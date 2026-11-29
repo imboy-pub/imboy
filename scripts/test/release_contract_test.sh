@@ -158,11 +158,89 @@ assert_all_preflight_before_write() {
   done
 }
 
+export IMBOY_RELEASE_EVIDENCE_FILE="$TMP/release-evidence.json"
+write_release_evidence() {
+  python3 - "$IMBOY_RELEASE_EVIDENCE_FILE" "$1" "$VERSION" "${REFS[@]}" <<'PY'
+import datetime as dt
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+destination, case, version, *images = sys.argv[1:]
+today = dt.datetime.now(dt.timezone.utc).date()
+review = {
+    "status": "NOT_APPLICABLE_WITH_BASIS",
+    "basis": "Synthetic registry contract fixture",
+    "responsible_party": "QA fixture",
+    "verified_on": today.isoformat(),
+    "review_due_on": (today + dt.timedelta(days=2)).isoformat(),
+}
+reviews = {name: dict(review) for name in (
+    "website_filing", "app_filing", "public_security_filing", "graded_protection",
+    "security_assessment", "operating_license", "content_service_license",
+    "privacy_impact_assessment", "privacy_compliance_audit", "cross_border_arrangement",
+    "channel_materials",
+)}
+attachment = Path(destination).with_name("synthetic-assessment.txt")
+contents = b"Isolated release test attachment\n"
+attachment.write_bytes(contents if case != "changed-attachment" else b"changed\n")
+reviews["security_assessment"].update(
+    status="READY", evidence_path=attachment.name, evidence_sha256=hashlib.sha256(contents).hexdigest(),
+    material_valid_until=(today + dt.timedelta(days=2)).isoformat(),
+)
+if case == "expired":
+    reviews["security_assessment"]["verified_on"] = (today - dt.timedelta(days=2)).isoformat()
+    reviews["security_assessment"]["review_due_on"] = (today - dt.timedelta(days=1)).isoformat()
+if case == "separate-review":
+    del reviews["privacy_compliance_audit"]
+if case == "expired-material":
+    reviews["security_assessment"]["material_valid_until"] = (today - dt.timedelta(days=1)).isoformat()
+if case == "identity-drift":
+    images[2] = images[2].rsplit(":", 1)[0] + ":" + "f" * 64
+evidence = {"schema_version": 1, "version": version, "images": images,
+            "operating_scope": "Synthetic isolated release", "reviews": reviews}
+Path(destination).write_text(json.dumps(evidence), encoding="utf-8")
+PY
+}
+
+prepare_promotion evidence-missing missing
+promote_reject
+grep -Fq 'missing or invalid evidence file' "$TMP/promote.err" || fail 'wrong missing-evidence reason'
+[[ ! -s "$MOCK_LOG" ]] || fail 'registry was accessed before evidence was checked'
+pass 'missing release evidence rejects apply before registry access'
+
+prepare_promotion invalid-evidence-filename missing
+(
+  IMBOY_RELEASE_EVIDENCE_FILE=--help
+  promote_reject
+)
+grep -Fq 'missing or invalid evidence file' "$TMP/promote.err" || fail 'option-like path was not rejected'
+[[ ! -s "$MOCK_LOG" ]] || fail 'registry was accessed despite invalid evidence path'
+pass 'evidence filename is parsed only as a path'
+
 prepare_promotion readonly missing
 promote_pass
 assert_no_write
 [[ $(grep -c '^inspect ' "$MOCK_LOG") == 8 ]] || fail 'read-only check did not inspect all four sources and targets'
-pass 'default invocation is read-only and checks all four images'
+pass 'default invocation is read-only without requiring evidence'
+
+for row in 'expired|security_assessment: review falls outside its validity period' \
+           'expired-material|security_assessment: supporting material expired' \
+           'separate-review|privacy_compliance_audit: review missing' \
+           'changed-attachment|security_assessment: supporting evidence absent or does not match its digest' \
+           'identity-drift|release identity changed'; do
+  case_name=${row%%|*}
+  expected=${row#*|}
+  prepare_promotion "$case_name" missing
+  write_release_evidence "$case_name"
+  promote_reject
+  grep -Fq "$expected" "$TMP/promote.err" || fail "wrong release evidence reason: $case_name"
+  [[ ! -s "$MOCK_LOG" ]] || fail "registry was accessed despite $case_name"
+  pass "release evidence check rejected $case_name before registry access"
+done
+
+write_release_evidence valid
 
 prepare_promotion create missing
 promote_pass --apply
@@ -212,8 +290,12 @@ pass 'post-write digest mismatch stops before the remaining three writes'
 prepare_promotion owner missing
 original_backend=${REFS[0]}
 REFS[0]=${REFS[0]/ghcr.io\/imboy-pub\//ghcr.io\/unapproved-owner\/}
+write_release_evidence valid
 promote_reject
+grep -Fxq 'Image owner does not match IMBOY_RELEASE_OWNER' "$TMP/promote.err" \
+  || fail 'unapproved owner coverage stopped before the owner guard'
 REFS[0]=$original_backend
+write_release_evidence valid
 [[ ! -s "$MOCK_LOG" ]] || fail 'unapproved owner reached a registry operation'
 pass 'an owner outside IMBOY_RELEASE_OWNER is rejected before registry access'
 

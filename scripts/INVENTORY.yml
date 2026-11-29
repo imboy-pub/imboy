@@ -1586,6 +1586,11 @@
   purpose: "现行脚本/Makefile 配方的离线回归测试（未接 CI，建议接线）"
   evidence: "zero-ref；目标脚本在仓且现役"
   notes: "unwired-regression"
+- path: scripts/test/compose_upgrade_evidence_test.sh
+  category: core
+  disposition: keep
+  purpose: "验证 Compose 升级在拉取镜像和启动前校验审核材料"
+  evidence: "backend-ci.yml deployment-config"
 - path: scripts/test/check_identity_http_contract.py
   category: acceptance
   disposition: keep
@@ -2218,6 +2223,11 @@
   disposition: keep
   purpose: "保留策略注册表校验"
   evidence: "retention-policy.yml; quality 链"
+- path: scripts/validate_release_evidence.py
+  category: core
+  disposition: keep
+  purpose: "正式镜像晋升前校验操作方复核记录、实际材料和目标摘要"
+  evidence: "scripts/release_promote.sh; scripts/test/release_contract_test.sh"
 - path: scripts/validate_sales_release_config.escript
   category: optional
   disposition: keep

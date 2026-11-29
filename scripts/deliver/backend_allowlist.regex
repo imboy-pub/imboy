@@ -5,7 +5,7 @@
 ^(LICENSE|VERSION|\.env\.example|\.env\.local\.example)$
 ^config/(sys\.config\.example|vm\.args|cron\.config|nginx-imboy\.conf|product-feature-manifest\.json)$
 ^config/product-feature-manifests/
-^deploy/(\.env\.example|ops\.env\.example|README\.md|install\.sh|preflight\.sh|init-cleanup-db\.sh|prepare-backend-runtime\.sh|render-compose-extension\.sh)$
+^deploy/(\.env\.example|ops\.env\.example|README\.md|install\.sh|preflight\.sh|init-cleanup-db\.sh|prepare-backend-runtime\.sh|upgrade-compose\.sh|render-compose-extension\.sh|validate-deployment-evidence\.sh|deployment-evidence\.jq)$
 ^deploy/(nginx|prometheus|grafana|uptrace|cron|widget|cleanup-db)/
 ^docs/(reference|concepts|api-contracts|legal|adr|tutorials|explanation|architecture|compliance|product|ops|deliver)/
 ^docs/guides/(operations|release|security|migrations)/

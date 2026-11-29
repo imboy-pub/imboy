@@ -9,6 +9,7 @@ for tool in sha256sum stat bash; do
 done
 for path in MANIFEST.sha256 FILE_MODES.tsv SOURCE_COMMIT install.sh \
     deploy/install.sh deploy/prepare-backend-runtime.sh deploy/preflight.sh deploy/.env.example \
+    deploy/upgrade-compose.sh deploy/validate-deployment-evidence.sh deploy/deployment-evidence.jq \
     docker-compose.yml deploy/nginx/start-production.sh deploy/nginx/init-letsencrypt.sh \
     deploy/nginx/templates/imboy.conf.template \
     deploy/nginx/templates/cs-widget.conf.template \

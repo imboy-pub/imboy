@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Promote four already-verified digests without rebuilding or overwriting tags.
-# 默认只检查；只有 --apply 才写 Registry。Default is read-only.
+# 默认只检查；--apply 写 Registry 前读取 IMBOY_RELEASE_EVIDENCE_FILE。
 set -euo pipefail
 apply=false
 if [[ "${1:-}" = --apply ]]; then apply=true; shift; fi
 [[ $# = 5 ]] || { echo 'Usage: release_promote.sh [--apply] VERSION BACKEND@sha256:... ADMIN@sha256:... WIDGET@sha256:... PG18@sha256:...' >&2; exit 2; }
 version="$1"; shift
-bash "$(dirname "${BASH_SOURCE[0]}")/release_version.sh" "v$version" >/dev/null
+script_dir="$(dirname "${BASH_SOURCE[0]}")"
+bash "$script_dir/release_version.sh" "v$version" >/dev/null
+if [[ "$apply" = true ]]; then
+  python3 "$script_dir/validate_release_evidence.py" -- "${IMBOY_RELEASE_EVIDENCE_FILE:-}" "$version" "$@"
+fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 refs=("$@")

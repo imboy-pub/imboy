@@ -75,6 +75,7 @@ jobs:
       - name: Check packaging and configuration contracts
         run: |
           bash scripts/test/install_one_click_test.sh
+          bash scripts/test/compose_upgrade_evidence_test.sh
           bash scripts/test/cleanup_db_shell_test.sh
           bash scripts/test/release_contract_test.sh
           python3 docker/test_build_images.py

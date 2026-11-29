@@ -675,32 +675,29 @@ release startup, while full application/database acceptance remains in the relea
 
 企业保留期清理使用 DBA 配置的 `imboy_enterprise_purge_worker` 角色；若该角色在迁移 264 之后才创建，由 DBA 对应用数据库执行 `scripts/grant_enterprise_direct_purge.sql`。缺少角色或授权时清理保持失败关闭。
 
-**社区版**（`../docker-compose.yml`）——迁移默认自动执行（`auto_migrate=true`，
-新镜像启动时自动跑数据库迁移）：
+先将所选服务的镜像固定为已审核的 OCI 摘要，单独的版本标签会被拒绝。根据[安装材料约定](../../../../deploy/README.md#经审核的-compose-安装材料--reviewed-compose-deployment-evidence)，用升级命令的同一组参数加 `--fingerprint`，生成待责任方审核的 `deployment_sha256`。通过审核后，设置 `IMBOY_DEPLOYMENT_EVIDENCE_FILE` 指向本机材料 JSON 的绝对路径。
+
+Pin the selected service images to the reviewed OCI digests. Version tags alone are rejected. Generate `deployment_sha256` for review by adding `--fingerprint` to the exact upgrade options below. Once the operator reviews the [deployment evidence](../../../../deploy/README.md#经审核的-compose-安装材料--reviewed-compose-deployment-evidence), set `IMBOY_DEPLOYMENT_EVIDENCE_FILE` to the absolute path of the local evidence JSON.
+
+**社区版 / Community**（`../docker-compose.yml`）
 
 ```bash
 cd deploy
-# 1) 改 .env 的 IMBOY_VERSION 为目标版本（单一版本来源）
-# 2) 拉新镜像并滚动更新（PG 不动，只重启 backend/admin）
-docker compose --env-file .env --profile prod -f ../docker-compose.yml pull
-bash prepare-backend-runtime.sh --env-file .env --profile prod -f ../docker-compose.yml
-docker compose --env-file .env --profile prod -f ../docker-compose.yml up -d prod_imboy_backend prod_imboy_admin
-# 3) 确认迁移成功（curl http://127.0.0.1:9800/healthz 返回 ok 即就绪，不依赖固定启动日志文案）
-docker compose --env-file .env --profile prod -f ../docker-compose.yml logs -f prod_imboy_backend
+bash upgrade-compose.sh --env-file .env --fingerprint
+bash upgrade-compose.sh --env-file .env
 ```
 
-**商务版**（prod.yml + sales-policy overlay）：
+**商务版 / Business**（`docker-compose.prod.yml` + business policy overlay）
 
 ```bash
 cd deploy
-# 1) 拉新镜像
-docker compose -f docker-compose.prod.yml -f "$business_policy" pull
-bash prepare-backend-runtime.sh -f docker-compose.prod.yml -f "$business_policy"
-# 2) 滚动更新（PG 不动，只重启 backend/admin）
-docker compose -f docker-compose.prod.yml -f "$business_policy" up -d imboy_backend imboy_admin
-# 3) 查日志确认迁移成功
-docker compose -f docker-compose.prod.yml -f "$business_policy" logs -f imboy_backend
+bash upgrade-compose.sh --site-compose --compose-file "$business_policy" --fingerprint
+bash upgrade-compose.sh --site-compose --compose-file "$business_policy"
 ```
+
+核对 Docker context 指向目标主机，并沿用现网项目名、所选 profile 和 overlay 顺序。根 Compose 默认 `prod`，其他入口用 `--gateway-profile prod-turn` 或 `--gateway-profile prod-sni`。用 `--profile` 逐一列出附加服务，显式选项覆盖 `COMPOSE_PROFILES`。商务版将渲染后的商务策略作为第一个 `--compose-file`，再按原顺序传入 Widget、TURN 等 overlay。镜像、所选配置和材料校验通过后，拉取、权限准备和启动共用私有临时 Compose 快照。升级只更新项目内已存在的后端和 Admin，依赖服务须已就绪。后续运维仍用原有 Compose 源文件和选项，容器标签可能记录升级时的临时配置路径。社区版新镜像默认自动迁移（`auto_migrate=true`）。完毕后检查后端日志、`/healthz` 和实际消息及附件路径。
+
+Confirm the Docker context points to the intended host. Keep the existing project name, active profiles, and overlay order. Root Compose defaults to `prod`. Use `--gateway-profile prod-turn` or `--gateway-profile prod-sni` when applicable and repeat `--profile` for additional services. Explicit profiles override `COMPOSE_PROFILES`. For a business deployment, pass the rendered business policy as the first `--compose-file`, then supply any Widget or TURN overlays in the original order. Pull, permission preparation, and startup use one private temporary Compose snapshot after review checks pass. The upgrade updates the existing backend and Admin containers, with their dependencies already running. Use the original Compose sources and options for later operations because container labels may record the temporary config path. New community images apply migrations by default (`auto_migrate=true`). Check backend logs, `/healthz`, and actual messaging and attachment behavior after the upgrade.
 
 蓝绿升级用 `bash scripts/imboy-deploy.sh api`（私有实现不接受直接调用；迁移时序与普通重启不同，
 详见 [scripts/README.md](../../../../scripts/README.md)）。

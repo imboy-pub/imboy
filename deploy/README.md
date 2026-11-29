@@ -22,6 +22,44 @@ Place the delivered `docker-compose.prod.yml` in this directory, prepare site se
 bash deploy/install.sh --site-compose
 ```
 
+### 经审核的 Compose 安装材料 / Reviewed Compose deployment evidence
+
+正式安装包含两个检查。先提供由部署责任方审阅的本机 JSON，令
+`IMBOY_DEPLOYMENT_EVIDENCE_FILE` 指向它的绝对路径。JSON 使用
+`schema_version: 1`、`operating_scope`、`deployment_sha256` 和 `reviews`。
+`reviews` 与镜像晋升采用同一组独立事项。每项须提供负责方、依据、核验日与复核截止日，
+状态须为 `READY` 或带依据的 `NOT_APPLICABLE_WITH_BASIS`。对 `READY` 提供
+`material_valid_until`（无截止日须明示 `null`）、相对材料路径与 SHA-256。材料保留现场，
+请勿放入仓库或交付包。安装器只验证记录和本机文件，适用性由记录上的责任方裁定。
+
+The installer's first check reads a local operator-reviewed JSON file from
+`IMBOY_DEPLOYMENT_EVIDENCE_FILE`. Use an absolute path. It requires
+`schema_version: 1`, `operating_scope`, `deployment_sha256` and `reviews`.
+Use the independent obligation keys from the release-promote evidence contract.
+Each review provides its owner, basis, review date and review due date. A
+`READY` review also provides a material expiration date (explicit `null` if
+it has none), a relative attachment path and its SHA-256. Retain materials on
+site. The installer checks the recorded operator decisions and attachment bytes.
+
+版本 tag 继续用于发布定位。现场安装前，应从已审核的发布记录取得各 OCI
+manifest 的 digest，再用 `BACKEND_IMAGE`、`ADMIN_IMAGE`、`IMBOY_WIDGET_IMAGE`、
+`PG_IMAGE` 或已选 Compose overlay 把镜像固定成
+`repository:version@sha256:<reviewed-digest>`。按实际安装选项渲染 Compose，
+把 JSON 通过管道交给
+`bash validate-deployment-evidence.sh fingerprint <layout> <profile> <active-profiles> <backend-service> <compose-files...>`，
+审核所选配置后将输出记录为 `deployment_sha256`。检查涵盖解析出的服务、固定镜像、
+端口、规定的启动配置和出站地址，以及有序 Compose 源文件。运行时数据库策略和外部服务
+实际位置仍需要各自的现场证据。
+
+Release tags are still useful references. Before installation, resolve the
+reviewed OCI manifest digests from the release record and pin each selected
+image through the image variables above or an installer-selected overlay. Render
+Compose using the actual install options, then pass its JSON to the fingerprint
+command above. The resulting digest covers the selected services, immutable
+images, ports, listed boot configuration and endpoints, and ordered Compose
+source bytes. Database policy and the actual location of external services
+still require separate site evidence.
+
 ## 展开目录时看哪里 / What each directory does
 
 日常安装只从上面的入口开始。商务安装器读取本机交付的 Compose，`deploy/` 提供部署脚本和配置。目录按用途速查如下。
