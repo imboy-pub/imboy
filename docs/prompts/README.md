@@ -9,7 +9,10 @@ IMBoy 的 ECC 可复制提示词统一索引。每个仓库维护自己的案例
 | Backend | ECC-001、ECC-005–022、ECC-043–045、ECC-051–089、ECC-110–116 | 68 | [ECC_USE_CASES.zh-CN.md](./ECC_USE_CASES.zh-CN.md) |
 | Flutter | ECC-002、ECC-023–034、ECC-090–101、ECC-117–118、ECC-124 | 28 | [Flutter 案例库](https://github.com/imboy-pub/imboy-flutter/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
 | Admin | ECC-003、ECC-035–042、ECC-102–107、ECC-119–123 | 20 | [Admin 案例库](https://github.com/imboy-pub/imboy-admin-frontend/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
-| geo_regions | ECC-004、ECC-046–050、ECC-108–109、ECC-125 | 9 | [geo_regions 案例库](https://github.com/imboy-pub/geo_regions/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |\n| erlang_migrate | ECC-126 | 1 | [erlang_migrate 案例库](https://github.com/imboy-pub/erlang_migrate/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |\n| erlang_pay | ECC-127–128 | 2 | [erlang_pay 案例库](https://github.com/imboy-pub/erlang_pay/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |\n| imboy-textguard | ECC-129–133 | 5 | [imboy-textguard 案例库](https://github.com/imboy-pub/imboy-textguard/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
+| geo_regions | ECC-004、ECC-046–050、ECC-108–109、ECC-125 | 9 | [geo_regions 案例库](https://github.com/imboy-pub/geo_regions/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
+| erlang_migrate | ECC-126 | 1 | [erlang_migrate 案例库](https://github.com/imboy-pub/erlang_migrate/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
+| erlang_pay | ECC-127–128 | 2 | [erlang_pay 案例库](https://github.com/imboy-pub/erlang_pay/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
+| imboy-textguard | ECC-129–133 | 5 | [imboy-textguard 案例库](https://github.com/imboy-pub/imboy-textguard/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
 | **合计** | **ECC-001–ECC-133** | **133** | |
 
 ## 四仓契约边界
@@ -19,7 +22,14 @@ IMBoy 的 ECC 可复制提示词统一索引。每个仓库维护自己的案例
 - TSID/EntityId 一致性只覆盖 Backend、Flutter、Admin 三端；geo_regions 的 country/region ID 与 pathIds 是独立稳定标识。
 - 四个 IMBoy 产品仓提示词中的代码路径和测试文件是当前定位锚点，不是封闭清单；每次执行都必须重新核对目标仓 HEAD、工作树和实际代码。
 
-## 三个独立基础设施仓边界\n\n- erlang_migrate 是独立 Erlang/OTP 数据库迁移库，负责迁移执行、dirty 状态、驱动锁和版本历史；它不是 Backend 的业务模块，PostgreSQL/MySQL/SQLite 的事务和锁保证必须按驱动分别判断。\n- erlang_pay 是独立 Erlang 支付网关库，提供 Alipay/WeChat Pay/Stripe 网关交互；验签不等于订单匹配或入账，订单状态、幂等和 POSTABLE 仍由调用方负责。\n- imboy-textguard 是独立 Rust 文本检测服务；Backend 是消费方和业务审核决策方。检测结果、规则包发布、人工复核和生产切流是不同责任边界。\n- 三个基础设施仓各自维护案例正文；跨仓集成案例 ECC-133 只作为 TextGuard 的消费端集成指导，不意味着允许在一个仓库 PR 中修改其他仓库。\n\n## 如何使用
+## 三个独立基础设施仓边界
+
+- erlang_migrate 是独立 Erlang/OTP 数据库迁移库，负责迁移执行、dirty 状态、驱动锁和版本历史；它不是 Backend 的业务模块，PostgreSQL/MySQL/SQLite 的事务和锁保证必须按驱动分别判断。
+- erlang_pay 是独立 Erlang 支付网关库，提供 Alipay/WeChat Pay/Stripe 网关交互；验签不等于订单匹配或入账，订单状态、幂等和 POSTABLE 仍由调用方负责。
+- imboy-textguard 是独立 Rust 文本检测服务；Backend 是消费方和业务审核决策方。检测结果、规则包发布、人工复核和生产切流是不同责任边界。
+- 三个基础设施仓各自维护案例正文；跨仓集成案例 ECC-133 只作为 TextGuard 的消费端集成指导，不意味着允许在一个仓库 PR 中修改其他仓库。
+
+## 如何使用
 
 1. 在 Codex 中打开对应仓库。
 2. 打开本仓库的 docs/prompts/ECC_USE_CASES.zh-CN.md。
