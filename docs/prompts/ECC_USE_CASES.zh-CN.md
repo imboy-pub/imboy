@@ -14,7 +14,7 @@
 > - 三端 EntityId/TSID 只比较 Backend、Flutter、Admin；geo_regions 的 country/region ID 与 pathIds 是独立稳定标识，不得强行当作 TSID。
 > - 功能状态必须结合编译 profile、服务端 feature gate、权限与真实验收判断；Handler、页面、测试或配置存在不等于功能已对用户开放。
 >
-> **案例编号全局唯一**：ECC-001 至 ECC-125。四个仓库按职责分配，后端主仓提供统一索引。
+> **案例编号全局唯一**：ECC-001 至 ECC-133。七个仓库按职责分配；四个产品仓与三个独立基础设施仓分层维护，后端主仓提供统一索引。
 
 ## 本仓库范围
 
