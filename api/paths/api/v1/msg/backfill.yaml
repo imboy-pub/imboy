@@ -1,17 +1,17 @@
 get:
   tags: [msg]
-  summary: 有界补扫会话历史，恢复过冲游标遗漏的晚到消息
+  summary: 有界补扫会话历史或读取当前账户的 C2C 编辑和撤回增量
   operationId: getMsgHistoryBackfill
   x-handler: msg_handler
   x-action: history_backfill
   security:
   - bearerAuth: []
   description: |
-    Flutter API.msgBackfill 的真实路径 GET /api/v1/msg。imboy_router 将 handler state
-    固定为 action=history_backfill，msg_handler:dispatch_rest_action 调用 history_backfill/2。
-    客户端既有 action=history_backfill query 可继续传入；省略也命中同一 action，
-    不引入新 query 分派协议。/api/v1/msg/history 仍固定为 history。
-    沿用 /api/v1/* 的现有客户端认证及 Access JWT 门；本路径不在 open()/option() 白名单。
+    Native 使用 GET /api/v1/msg，Web 使用鉴权别名 GET /api/v1/web/msg。
+    省略 action 或传 history_backfill 维持有界补扫，传 history_actions 则读取当前账户
+    已受理的 C2C 编辑和撤回增量。动作增量使用独立的账户游标 after_action_seq。
+    /api/v1/msg/history 仍固定为 history。两种读取都沿用各自客户端的 Access JWT 鉴权。
+    下列会话授权及扫描窗口规则适用于 history_backfill。
     C2C 由 JWT 用户和 peer_id 确定会话，不能指定他人的 conv_key；C2G 必须属于当前 open
     成员历史代次，after_seq 钳制到 start_seq-1；did 只过滤 per-device 信封，不授予访问权限。
     after_seq 必须非负；limit 默认 50，夹紧到 1..100。扫描窗口为授权下界钳制后的
@@ -23,7 +23,9 @@ get:
     未知 accepted_at 保持 null，不以当前时间或固定时差补造。
     业务错误使用 HTTP 200 + 非零 code：400 参数错误（含负 after_seq）；403 无群历史权限；
     500 历史存储未启用或归档查询失败。认证中间件可提前拒绝，见 401。
-    Existing Flutter path, required JWT authentication and bounded backfill; no new query protocol.
+    history_actions 按账户 action_seq 正序分页，limit 默认 50，范围 1..100，越界返回 HTTP 400。
+    action_seq 与 next_action_seq 为十进制字符串。原消息不可读取或已过期时，该动作的 message 为 null，
+    仍按 next_action_seq 续扫。确认本机持久化后再推进游标。读取存储不可用返回 HTTP 503。
   parameters:
   - in: query
     name: action
@@ -32,24 +34,24 @@ get:
       type: string
       enum:
       - history_backfill
-    description: 兼容 Flutter 已传的 action=history_backfill；路由固定 handler action，省略仍补扫，不按 query 切换。 / Existing
-      optional client field, not a query dispatcher.
+      - history_actions
+    description: 省略或传 history_backfill 时补扫会话，传 history_actions 时读取账户动作增量。
   - in: query
     name: chat_type
-    required: true
+    required: false
     schema:
       type: string
       enum:
       - c2c
       - c2g
-    description: 会话类别 / Conversation kind
+    description: 补扫会话时必填。 / Conversation kind, required for backfill.
   - in: query
     name: peer_id
-    required: true
+    required: false
     schema:
       type: string
       minLength: 1
-    description: 目标用户 UID（C2C）或群 ID（C2G）；仅接受正十进制整数，最大 9223372036854775807。兼容 +9/0009；小数、垃圾值和越界值返回业务 400，不访问归档或群授权。
+    description: 补扫会话时必填。目标用户 UID（C2C）或群 ID（C2G）；仅接受正十进制整数，最大 9223372036854775807。兼容 +9/0009；小数、垃圾值和越界值返回业务 400，不访问归档或群授权。
       / Positive int64 decimal, including compatible +9/0009 forms.
   - in: query
     name: after_seq
@@ -59,7 +61,15 @@ get:
       format: int64
       minimum: 0
       default: 0
-    description: 排他 conv_seq 下界，首次为 0。 / Exclusive sequence lower bound.
+    description: 会话补扫的排他 conv_seq 下界，首次为 0。 / Exclusive backfill sequence lower bound.
+  - in: query
+    name: after_action_seq
+    required: false
+    schema:
+      type: string
+      pattern: '^[0-9]{1,19}$'
+      default: '0'
+    description: 动作增量排他下界，范围 0..9223372036854775807，省略时从 0 读取。
   - in: query
     name: limit
     required: false
@@ -68,19 +78,82 @@ get:
       minimum: 1
       maximum: 100
       default: 50
-    description: 服务端将传入值夹紧为 1..100（0/负数归为 1，超过 100 归为 100）；设备过滤后实际返回数可能更少。 / Clamped to 1..100 before device
-      filtering.
+    description: 会话补扫夹紧至 1..100，设备过滤后可能少于 limit；动作增量严格接受 1..100。
   - in: query
     name: did
     required: false
     schema:
       type: string
-    description: 用于 per-device 接收信封过滤的设备 ID；不替代 JWT 身份。 / Optional device fan-out filter, not authorization.
+    description: 会话补扫的设备过滤条件，仍使用 JWT 鉴权。 / Optional backfill device fan-out filter.
   responses:
     '200':
-      $ref: ../../../../components/responses/HistoryBackfill.yaml
+      description: 会话补扫页、当前账户动作增量页，或会话补扫业务错误。
+      content:
+        application/json:
+          schema:
+            oneOf:
+            - $ref: ../../../../components/responses/HistoryBackfill.yaml#/content/application~1json/schema
+            - allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  code: {type: integer, const: 0}
+                  payload:
+                    type: object
+                    required: [actions, next_action_seq, has_more]
+                    properties:
+                      next_action_seq:
+                        type: string
+                        pattern: '^(0|[1-9][0-9]{0,18})$'
+                      has_more: {type: boolean}
+                      actions:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: object
+                          required: [action_seq, message]
+                          properties:
+                            action_seq:
+                              type: string
+                              pattern: '^[1-9][0-9]{0,18}$'
+                            message:
+                              oneOf:
+                              - type: 'null'
+                              - type: object
+                                required: [msg_id, chat_type, from, to, conv_seq, msg_type, history_action, payload]
+                                properties:
+                                  msg_id: {type: string}
+                                  chat_type: {type: string, const: c2c}
+                                  from: {type: string}
+                                  to: {type: string}
+                                  conv_seq:
+                                    type: string
+                                    pattern: '^[1-9][0-9]{0,18}$'
+                                  msg_type: {type: string}
+                                  history_action: {type: string, enum: [edit, revoke]}
+                                  payload:
+                                    $ref: ../../../../components/schemas/client/ArchivedMessage.yaml#/properties/payload
+                                  accepted_at: {type: [integer, 'null'], format: int64}
+    '400':
+      description: 动作增量参数非法或 action 重复。
+      content:
+        application/json:
+          schema:
+            $ref: ../../../../components/schemas/Envelope.yaml
     '401':
       description: JWT、设备会话或客户端认证失败。 / Authentication rejected.
+      content:
+        application/json:
+          schema:
+            $ref: ../../../../components/schemas/Envelope.yaml
+    '405':
+      description: 动作增量只接受 GET。
+      content:
+        application/json:
+          schema:
+            $ref: ../../../../components/schemas/Envelope.yaml
+    '503':
+      description: 动作增量暂不可读取，尚未确认持久化的游标可重试。
       content:
         application/json:
           schema:

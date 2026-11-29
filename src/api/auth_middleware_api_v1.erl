@@ -69,9 +69,11 @@ execute_web(Req, Env, Opts) ->
 
 web_action(Req, Env, #{action := history_backfill} = Opts) ->
     Actions = [V || {<<"action">>, V} <- cowboy_req:parse_qs(Req)],
-    case Actions =:= [] orelse Actions =:= [<<"history_backfill">>] of
-        true -> web_authorize(Req, Env, Opts);
-        false -> web_error(Req, 400, <<"Invalid action">>)
+    case {cowboy_req:method(Req), Actions} of
+        {_, []} -> web_authorize(Req, Env, Opts);
+        {_, [<<"history_backfill">>]} -> web_authorize(Req, Env, Opts);
+        {<<"GET">>, [<<"history_actions">>]} -> web_authorize(Req, Env, Opts);
+        _ -> web_error(Req, 400, <<"Invalid action">>)
     end;
 web_action(Req, Env, Opts) ->
     web_authorize(Req, Env, Opts).

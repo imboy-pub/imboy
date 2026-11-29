@@ -55,7 +55,7 @@ find_msg_by_id(MsgId) ->
     %% msg_type/e2ee 供转发链路复制原消息的渲染类型与加密标记：
     %% 只取 payload 的旧列集合会让转发方无从判断「这条能不能原样复刻」。
     Sql = <<
-        "SELECT from_id, to_id, created_at, server_ts, accepted_at, msg_type, payload, e2ee "
+        "SELECT from_id, to_id, created_at, server_ts, accepted_at, expire_at, msg_type, payload, e2ee "
         "FROM ",
         Tb/binary,
         " WHERE msg_id = $1 LIMIT 1"
@@ -310,9 +310,19 @@ write_msg_if_absent(CreatedAt, Id, Payload, FromId, ToId, ServerTS, MsgType, E2E
     end.
 
 -spec revoke_offline_atomic(
-    binary(), binary(), binary(), binary(), integer(), integer(), binary(), binary(), map() | null
-) -> ok | {error, term()}.
-revoke_offline_atomic(CreatedAt, Id, OriginalId, Payload, FromId, ToId, ServerTS, MsgType, E2EE) ->
+    binary(),
+    binary(),
+    binary(),
+    {binary(), integer()},
+    integer(),
+    integer(),
+    binary(),
+    binary(),
+    map() | null
+) -> {ok, new | duplicate, map()} | {error, term()}.
+revoke_offline_atomic(
+    CreatedAt, Id, OriginalId, {Payload, WindowMs}, FromId, ToId, ServerTS, MsgType, E2EE
+) ->
     Table = tablename(),
     E2EEValue =
         case E2EE of
@@ -331,14 +341,6 @@ revoke_offline_atomic(CreatedAt, Id, OriginalId, Payload, FromId, ToId, ServerTS
         Table,
         <<" WHERE msg_id = $7 AND to_id = $4) ON CONFLICT (msg_id, created_at) DO NOTHING">>
     ],
-    Update = [
-        <<"UPDATE ">>,
-        Table,
-        <<" SET payload = $1, server_ts = CURRENT_TIMESTAMP, ">>,
-        <<" action_version = action_version + 1 ">>,
-        <<"WHERE msg_id = $2 AND from_id = $3 AND to_id = $4 ">>,
-        <<"AND (expire_at IS NULL OR expire_at > CURRENT_TIMESTAMP)">>
-    ],
     Params = [
         elib_tsid:generate(msg_c2c),
         Payload,
@@ -356,23 +358,54 @@ revoke_offline_atomic(CreatedAt, Id, OriginalId, Payload, FromId, ToId, ServerTS
                 Conn, FromId, ToId, Id, Insert, Params
             ),
             case
-                c2c_action_receipt_repo:accept_tx(
-                    Conn, Id, OriginalId, FromId, ToId, <<"revoke">>, null
+                c2c_action_receipt_repo:commit_action_tx(
+                    Conn, Id, OriginalId, FromId, ToId, <<"revoke">>, WindowMs, <<>>
                 )
             of
-                {ok, _} -> ok;
-                {error, ReceiptError} -> throw({rollback, ReceiptError})
-            end,
-            case elib_pg:execute(Conn, Update, [Payload, OriginalId, FromId, ToId]) of
-                {ok, _} -> ok;
-                {ok, _, _} -> ok;
-                {error, Reason} -> throw({rollback, Reason})
+                {ok, new, Committed} ->
+                    %% Replace the provisional notification in the same transaction.
+                    %% The original's authoritative state comes from the receipt.
+                    Update = <<
+                        "UPDATE public.msg_c2c SET payload=$1,e2ee=NULL,"
+                        "server_ts=to_timestamp($5::double precision/1000) "
+                        "WHERE msg_id=$2 AND from_id=$3 AND to_id=$4"
+                    >>,
+                    case
+                        elib_pg:execute_count(Conn, Update, [
+                            jsone:encode(Committed, [native_utf8]),
+                            Id,
+                            FromId,
+                            ToId,
+                            maps:get(<<"revoked_at">>, Committed)
+                        ])
+                    of
+                        {ok, 1} -> {ok, new, Committed};
+                        {ok, _} -> throw({rollback, revoke_notification_missing});
+                        {error, Reason} -> throw({rollback, Reason})
+                    end;
+                {ok, duplicate, Committed} ->
+                    throw({rollback, {revoke_replay, Committed}});
+                {error, Reason} ->
+                    throw({rollback, Reason})
             end
         end)
     of
-        {rollback, formal_no_insert} -> {error, conflict_no_insert};
-        {rollback, Reason} -> {error, Reason};
-        Result -> Result
+        {rollback, {revoke_replay, Committed}} ->
+            {ok, duplicate, Committed};
+        {rollback, formal_no_insert} ->
+            case
+                c2c_action_receipt_repo:replay_action(
+                    Id, OriginalId, FromId, ToId, <<"revoke">>, <<>>
+                )
+            of
+                {ok, Committed} -> {ok, duplicate, Committed};
+                {error, not_found} -> {error, conflict_no_insert};
+                {error, Reason} -> {error, Reason}
+            end;
+        {rollback, Reason} ->
+            {error, Reason};
+        Result ->
+            Result
     end.
 
 %% @doc 写入带发送设备标识的 C2C 离线消息，并按 (msg_id, to_id) 判重。

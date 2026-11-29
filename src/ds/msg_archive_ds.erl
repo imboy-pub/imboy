@@ -22,11 +22,16 @@
 -export([history/3, history/4]).
 -export([history_batch/2]).
 -export([message_result/4]).
+-export([find_c2c_action_target/3]).
 -export([message_result_with_staging/6]).
 -export([history_context/7]).
 -export([conv_key_c2c/2, conv_key_c2g/1]).
 %% R02/D05：安全推进边界、一致快照历史与有界补扫
 -export([safe_head/4, safe_heads/2, safe_history/6, backfill/6]).
+
+-spec find_c2c_action_target(binary(), integer(), integer()) -> {ok, map()} | {error, term()}.
+find_c2c_action_target(MsgId, ActorUid, PeerUid) ->
+    msg_archive_repo:find_c2c_action_target(MsgId, ActorUid, PeerUid).
 
 message_result(ConvKey, MsgId, Sender, MinSeq) ->
     msg_archive_repo:message_result(ConvKey, MsgId, Sender, MinSeq).

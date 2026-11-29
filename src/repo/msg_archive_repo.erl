@@ -39,10 +39,29 @@
 -export([get_history/3, get_history/4]).
 -export([get_history_batch/2]).
 -export([message_result/4]).
+-export([find_c2c_action_target/3]).
 -export([message_result_with_staging/6]).
 -export([history_context/7]).
 %% R02/D05：归档增量的安全推进边界与受控补扫
 -export([safe_head/4, safe_heads/2, safe_history/6, backfill/6, backfill_range_limit/0]).
+
+%% A delivered message remains actionable after its delivery row is reclaimed.
+%% This lookup exposes only identity and the original accepted time sources.
+-spec find_c2c_action_target(binary(), integer(), integer()) -> {ok, map()} | {error, term()}.
+find_c2c_action_target(MsgId, ActorUid, PeerUid) ->
+    ConvKey = conv_key(<<"c2c">>, ActorUid, PeerUid),
+    Sql =
+        <<
+            "SELECT from_id,to_id,accepted_at,created_at,server_ts FROM public.msg_store "
+            "WHERE chat_type='c2c' AND conv_key=$1 AND msg_id=$2 AND from_id=$3 AND to_id=$4 "
+            "AND (expire_at IS NULL OR expire_at > statement_timestamp()) LIMIT 2"
+        >>,
+    case elib_pg:query(Sql, [ConvKey, MsgId, ActorUid, PeerUid]) of
+        {ok, [Target]} -> {ok, Target};
+        {ok, []} -> {error, not_found};
+        {ok, _} -> {error, ambiguous_archive_target};
+        {error, Reason} -> {error, Reason}
+    end.
 
 message_result(ConvKey, MsgId, Sender, MinSeq) ->
     elib_pg:query(
@@ -198,7 +217,8 @@ context_rows_tx(Conn, ConvKey, Target, Limit, MinSeq) ->
         " ORDER BY conv_seq ASC"
     >>,
     Before = (Limit - 1) div 2,
-    archive_query(Conn, Sql, [ConvKey, Target, MinSeq, Before, Limit - 1 - Before]).
+    Rows = archive_query(Conn, Sql, [ConvKey, Target, MinSeq, Before, Limit - 1 - Before]),
+    c2c_action_receipt_repo:project_visible_rows(Conn, Rows).
 
 %% ==================== API Functions ====================
 
@@ -565,7 +585,7 @@ get_history(ConvKey, AfterSeq, Limit, Order) ->
             ?TABLE/binary, " WHERE conv_key = $1 AND conv_seq", Cmp/binary, "$2 ",
             "AND (expire_at IS NULL OR expire_at > NOW()) ", "ORDER BY conv_seq ", OrderBin/binary,
             " LIMIT $3">>,
-    elib_pg:query(Sql, [ConvKey, AfterSeq, Limit]).
+    project_c2c_action_result(elib_pg:query(Sql, [ConvKey, AfterSeq, Limit])).
 
 %%-------------------------------------------------------------------
 %% @doc  批量游标查询：一次 LATERAL 拉取多个会话的增量消息(正序)
@@ -603,7 +623,7 @@ get_history_batch(Cursors, Limit) ->
         ") h "
         "ORDER BY c.conv_key, h.conv_seq ASC"
     >>,
-    elib_pg:query(Sql, Params).
+    project_c2c_action_result(elib_pg:query(Sql, Params)).
 
 %% ==================== Internal Functions ====================
 
@@ -809,7 +829,7 @@ history_rows_tx(Conn, ConvKey, AfterSeq, Limit) ->
             "ORDER BY conv_seq ASC LIMIT $3"
         >>,
     case elib_pg:query(Conn, Sql, [ConvKey, AfterSeq, Limit]) of
-        {ok, Rows} -> Rows;
+        {ok, Rows} -> c2c_action_receipt_repo:project_visible_rows(Conn, Rows);
         {error, Reason} -> throw({rollback, Reason})
     end.
 
@@ -898,9 +918,20 @@ backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit) ->
         "ORDER BY conv_seq ASC LIMIT $4"
     >>,
     case elib_pg:query(Conn, Sql, [ConvKey, AfterSeq, EndSeq, Limit]) of
-        {ok, Rows} -> Rows;
+        {ok, Rows} -> c2c_action_receipt_repo:project_visible_rows(Conn, Rows);
         {error, Reason} -> throw({rollback, Reason})
     end.
+
+%% The original archive is immutable for replay identity. Apply the latest
+%% committed plaintext edit, or the terminal revoke, only to a visible read.
+project_c2c_action_result({ok, Rows}) ->
+    try
+        {ok, c2c_action_receipt_repo:project_visible_rows(undefined, Rows)}
+    catch
+        throw:{rollback, Reason} -> {error, Reason}
+    end;
+project_c2c_action_result(Error) ->
+    Error.
 
 %% @private 构建归档数据，返回 {ok, ConvKey, DataMap} | skip | {error, Reason}
 build_archive_data(<<"c2c">>, Row) ->

@@ -16,6 +16,10 @@ properties:
   msg_type:
     type: string
     description: 内容类型，如 text/image/custom；不等同 chat_type。 / Content kind, independent of chat_type.
+  history_action:
+    type: string
+    enum: [edit, revoke]
+    description: C2C 历史行的服务端编辑或撤回标记。 / Server-projected C2C history action.
   from:
     type: string
     description: 十进制 TSID 字符串；不经 JavaScript Number。 / Decimal TSID string.

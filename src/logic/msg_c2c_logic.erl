@@ -430,15 +430,17 @@ c2c_revoke(MsgId, CurrentUid, Data) ->
     %% 【权限验证】只能撤销自己发送的消息
     case CurrentUid =:= FromId of
         true ->
-            %% 【新增】检查消息是否存在；正式表查不到时兜底查 staging，
-            %% 修复"秒撤"竞态：消息仍在异步管道内被误判 msg_not_found
-            FindResult =
-                case msg_c2c_ds:find_msg_by_id(OriginalMsgId) of
-                    {ok, Found} -> {ok, Found};
-                    {error, not_found} -> msg_store_ds:find_staged(<<"c2c">>, OriginalMsgId);
-                    {error, _} = FindError -> FindError
-                end,
-            case FindResult of
+            Replay = msg_c2c_ds:replay_action(
+                MsgId, OriginalMsgId, CurrentUid, ToId, <<"revoke">>, <<>>
+            ),
+            case replay_or_target(Replay, OriginalMsgId, CurrentUid, ToId) of
+                {committed, CommittedRevoke} ->
+                    Reply = action_reply_envelope(
+                        MsgId, From, To, <<"message_revoke_ack">>, <<"custom">>
+                    ),
+                    reply_committed_action(
+                        duplicate, Reply, CommittedRevoke, ToId, <<"revoked_at">>
+                    );
                 {ok, MsgData} ->
                     %% 【新增】检查消息撤回时间限制
                     %% 用 CurrentUid（鉴权得到）而非客户端自报的 FromId 做归属比对，
@@ -493,7 +495,6 @@ c2c_revoke(MsgId, CurrentUid, Data) ->
                                     {reply, ErrorMsg};
                                 ok ->
                                     % 未超过时间限制，继续原有逻辑
-                                    NowTs = elib_dt:now(),
                                     NowMs = elib_dt:millisecond(),
 
                                     % 构建撤销确认消息（v2.0 格式）
@@ -519,55 +520,61 @@ c2c_revoke(MsgId, CurrentUid, Data) ->
                                     case user_logic:is_online(ToId) of
                                         true ->
                                             case
-                                                persist_action_accept(
-                                                    OriginalMsgId,
+                                                msg_c2c_ds:commit_action(
                                                     MsgId,
+                                                    OriginalMsgId,
                                                     CurrentUid,
                                                     ToId,
                                                     <<"revoke">>,
-                                                    null
+                                                    ?REVOKE_TIMEOUT_MS,
+                                                    <<>>
                                                 )
                                             of
-                                                ok ->
-                                                    imboy_message_helper:encode_and_send(
-                                                        ToId, MsgId, RevokeMsg, <<"c2s">>
-                                                    ),
-                                                    cancel_revoke_delivery_timers(
-                                                        ToId, OriginalMsgId
-                                                    ),
-                                                    {reply, RevokeMsg};
-                                                {error, _} ->
-                                                    {reply,
-                                                        message_ds:assemble_s2c(
-                                                            MsgId, <<"internal_error">>, To
-                                                        )}
+                                                {ok, Disposition, Committed} ->
+                                                    case Disposition of
+                                                        new ->
+                                                            cancel_revoke_delivery_timers(
+                                                                ToId, OriginalMsgId
+                                                            );
+                                                        duplicate ->
+                                                            ok
+                                                    end,
+                                                    reply_committed_action(
+                                                        Disposition,
+                                                        RevokeMsg,
+                                                        Committed,
+                                                        ToId,
+                                                        <<"revoked_at">>
+                                                    );
+                                                {error, Reason} ->
+                                                    reply_action_commit_error(Reason, RevokeMsg)
                                             end;
                                         % 对端离线处理
                                         false ->
-                                            % v2.0: 使用 revoke_offline_msg/9 显式传递 msg_type 和 action
                                             case
-                                                msg_c2c_ds:revoke_offline_msg(
-                                                    RevokePayload,
-                                                    NowTs,
+                                                msg_c2c_ds:commit_offline_revoke(
                                                     MsgId,
                                                     OriginalMsgId,
                                                     CurrentUid,
                                                     ToId,
-                                                    <<"custom">>,
-                                                    <<"message_revoke_ack">>,
-                                                    null
+                                                    ?REVOKE_TIMEOUT_MS
                                                 )
                                             of
-                                                ok ->
-                                                    cancel_revoke_delivery_timers(
-                                                        ToId, OriginalMsgId
-                                                    ),
-                                                    {reply, RevokeMsg};
-                                                {error, _} ->
+                                                {ok, Disposition, Committed} ->
+                                                    case Disposition of
+                                                        new ->
+                                                            cancel_revoke_delivery_timers(
+                                                                ToId, OriginalMsgId
+                                                            );
+                                                        duplicate ->
+                                                            ok
+                                                    end,
                                                     {reply,
-                                                        message_ds:assemble_s2c(
-                                                            MsgId, <<"internal_error">>, To
-                                                        )}
+                                                        committed_reply(
+                                                            RevokeMsg, Committed, <<"revoked_at">>
+                                                        )};
+                                                {error, Reason} ->
+                                                    reply_action_commit_error(Reason, RevokeMsg)
                                             end
                                     end
                             end;
@@ -637,7 +644,12 @@ c2c_edit(MsgId, CurrentUid, Data) ->
         true ->
             %% 【新增】编辑时间窗校验（MIRROR c2c_revoke 的查找与时限路径）
             Recipient = ec_cnv:to_integer(To),
-            case c2c_edit_window_check(OriginalMsgId, CurrentUid, Recipient) of
+            case edit_replay_or_window(MsgId, OriginalMsgId, CurrentUid, Recipient, Data) of
+                {committed, Committed} ->
+                    Reply = action_reply_envelope(
+                        MsgId, From, To, <<"message_edit_ack">>, <<"text">>
+                    ),
+                    reply_committed_action(duplicate, Reply, Committed, Recipient, <<"edited_at">>);
                 ok ->
                     do_c2c_edit(MsgId, CurrentUid, Data);
                 {expired, NowMs} ->
@@ -689,6 +701,57 @@ c2c_edit(MsgId, CurrentUid, Data) ->
             {reply, ErrorMsg}
     end.
 
+edit_replay_or_window(MsgId, Original, Actor, Peer, Data) ->
+    case encrypted_edit_target(Data) of
+        {ok, _} ->
+            c2c_edit_window_check(Original, Actor, Peer);
+        error ->
+            Content =
+                case maps:get(<<"payload">>, Data, #{}) of
+                    Body when is_map(Body) -> maps:get(<<"content">>, Body, undefined);
+                    _ -> undefined
+                end,
+            case msg_c2c_ds:replay_action(MsgId, Original, Actor, Peer, <<"edit">>, Content) of
+                {ok, Payload} -> {committed, Payload};
+                {error, not_found} -> c2c_edit_window_check(Original, Actor, Peer);
+                {error, _} = Error -> Error
+            end
+    end.
+
+replay_or_target({ok, Payload}, _Original, _Actor, _Peer) ->
+    {committed, Payload};
+replay_or_target({error, not_found}, Original, Actor, Peer) ->
+    find_action_target(Original, Actor, Peer);
+replay_or_target({error, _} = Error, _Original, _Actor, _Peer) ->
+    Error.
+
+%% A pending message may precede archive materialization. Once delivered,
+%% the archive remains available after the delivery row has been reclaimed.
+-spec find_action_target(binary(), integer(), integer()) -> {ok, map()} | {error, term()}.
+find_action_target(MsgId, ActorUid, PeerUid) ->
+    case msg_c2c_ds:find_msg_by_id(MsgId) of
+        {error, not_found} ->
+            case msg_store_ds:find_staged(<<"c2c">>, MsgId) of
+                {error, not_found} ->
+                    msg_archive_ds:find_c2c_action_target(MsgId, ActorUid, PeerUid);
+                StagingResult ->
+                    check_action_target_expiry(StagingResult)
+            end;
+        DeliveryResult ->
+            check_action_target_expiry(DeliveryResult)
+    end.
+
+check_action_target_expiry({ok, #{<<"expire_at">> := ExpiresAt}} = Result) when
+    ExpiresAt =/= null
+->
+    Now = elib_dt:millisecond(),
+    case elib_dt:rfc3339_to(ExpiresAt) of
+        ExpiresMs when is_integer(ExpiresMs), ExpiresMs > Now -> Result;
+        _ -> {error, not_found}
+    end;
+check_action_target_expiry(Result) ->
+    Result.
+
 %% @private c2c_edit 通过权限与时间窗校验后的原编辑逻辑
 -spec do_c2c_edit(binary(), integer(), map()) -> ok | {reply, Msg :: map()}.
 do_c2c_edit(MsgId, CurrentUid, Data) ->
@@ -707,11 +770,7 @@ do_c2c_edit_plain(MsgId, CurrentUid, Data) ->
     Payload = maps:get(<<"payload">>, Data),
     OriginalMsgId = maps:get(<<"original_msg_id">>, Payload, <<>>),
     NewContent = maps:get(<<"content">>, Payload),
-    %% v2.0 信封把 msg_type 提升到顶层（payload 仅 original_msg_id/content），
-    %% 与 do_c2c_encrypted_edit 同源；旧明文协议仍从 payload 读，缺省 text。
-    MsgType = maps:get(
-        <<"msg_type">>, Data, maps:get(<<"msg_type">>, Payload, <<"text">>)
-    ),
+    MsgType = plaintext_edit_msg_type(Data),
     E2EE = maps:get(<<"e2ee">>, Data, null),
     ToId = ec_cnv:to_integer(To),
     %% 安全审计 P2-1：Data 含明文消息体，已注释。默认日志级别已改为 info。
@@ -741,37 +800,104 @@ do_c2c_edit_plain(MsgId, CurrentUid, Data) ->
     %% 透明 AI 豁免与发送链同源：对端是 agent 时放行明文编辑。
     case validate_agent_peer_c2c_write(ToId, MsgType, <<"message_edit">>, E2EE, EditPayloadJson) of
         ok ->
-            % 判断对方是否在线
-            case user_logic:is_online(ToId) of
-                true ->
-                    case
-                        persist_action_accept(
-                            OriginalMsgId,
-                            MsgId,
-                            CurrentUid,
-                            ToId,
-                            <<"edit">>,
-                            content_sha256(NewContent)
-                        )
-                    of
-                        ok ->
-                            imboy_message_helper:encode_and_send(
-                                ToId, MsgId, EditMsg, <<"c2s">>
-                            ),
-                            {reply, EditMsg};
-                        %% BE-04：撤回终态后受理被拒 = 显式冲突，非内部错误
-                        {error, revoked} ->
-                            {reply,
-                                revoked_edit_error_reply(MsgId, From, To, OriginalMsgId, NowMS)};
-                        {error, _} ->
-                            {reply, message_ds:assemble_s2c(MsgId, <<"internal_error">>, To)}
-                    end;
-                false ->
-                    {reply, message_ds:assemble_s2c(MsgId, <<"internal_error">>, To)}
+            case
+                msg_c2c_ds:commit_action(
+                    MsgId,
+                    OriginalMsgId,
+                    CurrentUid,
+                    ToId,
+                    <<"edit">>,
+                    msg_edit_window_ms(),
+                    edit_receipt_content(NewContent, MsgType)
+                )
+            of
+                {ok, Disposition, Committed} ->
+                    Reply = committed_reply(EditMsg, Committed, <<"edited_at">>),
+                    case Disposition =:= new andalso user_logic:is_online(ToId) of
+                        true -> imboy_message_helper:encode_and_send(ToId, MsgId, Reply, <<"c2s">>);
+                        false -> ok
+                    end,
+                    {reply, Reply};
+                {error, revoked} ->
+                    {reply, revoked_edit_error_reply(MsgId, From, To, OriginalMsgId, NowMS)};
+                {error, Reason} ->
+                    reply_action_commit_error(Reason, EditMsg)
             end;
         {error, Reason} ->
             policy_violation_reply(MsgId, Reason)
     end.
+
+%% v2.0 reads the top-level type first. Legacy plaintext envelopes carry it in payload.
+plaintext_edit_msg_type(Data) ->
+    Payload = maps:get(<<"payload">>, Data, #{}),
+    maps:get(<<"msg_type">>, Data, maps:get(<<"msg_type">>, Payload, <<"text">>)).
+
+%% The binary form is the established text edit receipt input.
+edit_receipt_content(Content, <<"text">>) ->
+    Content;
+edit_receipt_content(Content, MsgType) ->
+    {Content, MsgType}.
+
+action_reply_envelope(Id, From, To, Action, MsgType) ->
+    #{
+        <<"id">> => Id,
+        <<"type">> => <<"C2C">>,
+        <<"from">> => From,
+        <<"to">> => To,
+        <<"action">> => Action,
+        <<"msg_type">> => MsgType
+    }.
+
+reply_committed_action(Disposition, #{<<"id">> := Id} = Msg, Committed, ToId, TimeKey) ->
+    Reply = committed_reply(Msg, Committed, TimeKey),
+    case Disposition of
+        new -> imboy_message_helper:encode_and_send(ToId, Id, Reply, <<"c2s">>);
+        duplicate -> ok
+    end,
+    {reply, Reply}.
+
+committed_reply(Msg, #{ack_msg_type := MsgType} = Committed, TimeKey) ->
+    committed_reply(Msg#{<<"msg_type">> => MsgType}, maps:remove(ack_msg_type, Committed), TimeKey);
+committed_reply(Msg, Committed, TimeKey) ->
+    Msg#{
+        <<"payload">> => maps:remove(<<"action">>, Committed),
+        <<"server_ts">> => maps:get(TimeKey, Committed)
+    }.
+
+reply_action_commit_error(not_found, #{<<"id">> := Id, <<"to">> := To}) ->
+    {reply, message_ds:assemble_s2c(Id, <<"msg_not_found">>, To)};
+reply_action_commit_error(encrypted_target, #{<<"id">> := Id}) ->
+    policy_violation_reply(Id, <<"encrypted_message_required">>);
+reply_action_commit_error(Reason, #{<<"id">> := Id, <<"to">> := To} = Msg) ->
+    case Reason of
+        {expired, Now} ->
+            {reply, commit_action_error_message(Msg, <<"超过操作时间限制"/utf8>>, Now)};
+        conflict ->
+            {reply, commit_action_error_message(Msg, <<"操作请求冲突"/utf8>>, elib_dt:millisecond())};
+        stale ->
+            {reply, commit_action_error_message(Msg, <<"已有更新的操作"/utf8>>, elib_dt:millisecond())};
+        _ ->
+            {reply, message_ds:assemble_s2c(Id, <<"internal_error">>, To)}
+    end.
+
+commit_action_error_message(Msg, Text, Now) ->
+    Action =
+        case maps:get(<<"action">>, Msg) of
+            <<"message_edit_ack">> -> <<"message_edit_error">>;
+            <<"message_revoke_ack">> -> <<"message_revoke_error">>
+        end,
+    Body = maps:get(<<"payload">>, Msg),
+    Msg#{
+        <<"action">> => Action,
+        <<"msg_type">> => <<"custom">>,
+        <<"payload">> => #{
+            <<"original_msg_id">> => maps:get(<<"original_msg_id">>, Body),
+            <<"content">> => <<>>,
+            <<"code">> => ?ERR_REVOKE_TIMEOUT,
+            <<"error">> => Text
+        },
+        <<"server_ts">> => Now
+    }.
 
 %% @private E2EE 编辑：服务端只验证 edit_of 的归属/时间窗并原样转发密文。
 -spec do_c2c_encrypted_edit(binary(), integer(), map(), binary()) -> ok | {reply, Msg :: map()}.
@@ -896,7 +1022,7 @@ encrypted_payload_binary(Payload) when is_map(Payload) ->
 encrypted_payload_binary(_) ->
     <<>>.
 
-%% @private 编辑时间窗校验：查原消息（staging 兜底），核对归属并检查是否超窗
+%% @private 编辑时间窗校验：查原消息，核对归属并检查是否超窗。
 %% R04（IMBOY-TIMEZONE-REPAIR-V1）：窗口基准改为可信接受时间 accepted_at
 %% （旧行 NULL 回退 server_ts/created_at 低可信）；全部时间源缺失/非法返回
 %% {no_time_source, NowMs} 由调用方明确拒绝（fail-closed）。
@@ -908,14 +1034,7 @@ encrypted_payload_binary(_) ->
     | not_found
     | {error, term()}.
 c2c_edit_window_check(OriginalMsgId, CurrentUid, Recipient) ->
-    %% 正式表查不到时兜底查 staging（消息仍在异步管道内）
-    FindResult =
-        case msg_c2c_ds:find_msg_by_id(OriginalMsgId) of
-            {ok, Found} -> {ok, Found};
-            {error, not_found} -> msg_store_ds:find_staged(<<"c2c">>, OriginalMsgId);
-            {error, _} = FindError -> FindError
-        end,
-    case FindResult of
+    case find_action_target(OriginalMsgId, CurrentUid, Recipient) of
         {ok, #{<<"from_id">> := CurrentUid, <<"to_id">> := Recipient} = MsgData} ->
             trusted_window_decision(MsgData, msg_edit_window_ms());
         {ok, _} ->
