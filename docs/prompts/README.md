@@ -15,7 +15,7 @@ IMBoy 的 ECC 可复制提示词统一索引。每个仓库维护自己的案例
 | imboy-textguard | ECC-129–133 | 5 | [imboy-textguard 案例库](https://github.com/imboy-pub/imboy-textguard/blob/main/docs/prompts/ECC_USE_CASES.zh-CN.md) |
 | **合计** | **ECC-001–ECC-133** | **133** | |
 
-## 四仓契约边界
+## 四个产品仓契约边界
 
 - Backend 是 REST/WS 提供方，Flutter App 与 Admin 分别是消费端；API/WS 契约以 Backend 当前真源及各消费端实现为准。
 - geo_regions 是独立 Dart/Flutter 地区数据 SDK，当前由 Flutter 消费；地区协议以 geo_regions 的 `docs/PROTOCOL.md`、`docs/CONSUMER_CONTRACT.md` 为准，不把它当作 REST/WS 服务。
