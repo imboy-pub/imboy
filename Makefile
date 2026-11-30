@@ -398,7 +398,7 @@ e2ee-verify: security-gate
 .PHONY: docs-serve docs-stop
 docs-serve:
 	docker compose -f docker-compose.yml --profile docs up -d api_docs
-	@echo "API Docs: http://localhost:8080"
+	@echo "API Docs: http://localhost:8081 (default; see API_DOCS_PORT to override)"
 
 docs-stop:
 	docker compose -f docker-compose.yml --profile docs stop api_docs

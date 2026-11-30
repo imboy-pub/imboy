@@ -1,10 +1,23 @@
 # IMBoy 统一编排 / Unified Compose —— 开发、测试、生产单一 Compose 入口
 #
 # 在仓库根目录执行 / Run from the repository root.
-# 写法 / Convention: 第一个 --profile 写环境，后续写可选服务组。
-# Put the environment first, then optional service groups. Compose combines them in any order.
-# 每次只选一种环境。测试的可选服务使用 test- 前缀。
-# Select one environment per command. Test-only service groups use the test- prefix.
+#
+# Profile 使用约定 / Project convention:
+#   - 第一个 --profile 写运行环境：dev | test | prod；每条命令只选一个环境。
+#   - 后续 --profile 追加该环境需要的可选服务组，可写 0..N 个。
+#   - 这是本项目的命令书写约定，不是 Docker Compose 的特殊语法。
+#   - Compose 将所有 --profile 视为同级、累加的 OR 条件；顺序不影响启用结果。
+#   - Profile 本身不提供环境互斥或数据隔离；test 仍须使用独立 -p、.env、网络和数据卷。
+#   - 当前单文件保留 test-*、prod-turn、prod-sni 等环境专属/兼容组；
+#     生产 TURN/SNI 由 deploy/.env 和 install.sh 选择，不要手工混合网关组合。
+#
+# Examples:
+#   docker compose --profile dev --profile gateway --profile api --profile admin up -d
+#   docker compose --env-file deploy/.env --profile prod --profile monitoring up -d
+#   docker compose -p imboy-test --env-file .env.test --profile test --profile test-uptrace up -d
+#
+# 服务用途、是否必需、推荐组合和资源规划：
+# docs/guides/operations/deployment/compose-services.md
 #
 # 生产一键安装 / One-command production install（默认即本编排，prod_* 服务前缀）：
 #   cd deploy && bash install.sh
@@ -354,7 +367,8 @@ services:
     image: swaggerapi/swagger-ui@sha256:a6c9dae9b7bf7aa691ad8cf76574d0a9c3c8ce6e0d3946d6bb55acc36f24c4e5
     networks: [api_docs]
     ports:
-      - "127.0.0.1:8080:8080"
+      # 与开发 Nginx 默认 8080 分开；可通过 API_DOCS_PORT 覆盖。
+      - "127.0.0.1:${API_DOCS_PORT:-8081}:8080"
     volumes:
       - ./api/openapi.yaml:/openapi.yaml:ro
     environment:
