@@ -158,6 +158,9 @@ validate_avatar_tx(Conn, UserId, Config, Avatar, IsCreate) ->
             {error, avatar_session_missing}
     end.
 
+%% V3（F3）：新写值一律公开 URL 形态（elib_oss:public_url_for_key）——
+%% 非公开形态（含存量 edge 别名形态）拒绝写（avatar_url_mismatch）；
+%% 读侧 resolve/1 仍双形态兼容存量 edge 形态值。
 bind_avatar_url_tx(Conn, Key, Cid, UserId, IsCreate, AdminId, Avatar) ->
     case elib_oss:public_url_for_key(Key) =:= Avatar of
         true ->
@@ -166,17 +169,8 @@ bind_avatar_url_tx(Conn, Key, Cid, UserId, IsCreate, AdminId, Avatar) ->
                 Error -> Error
             end;
         false ->
-            case attachment_avatar_alias_repo:bind_tx(Conn, Key, Cid, UserId, IsCreate, AdminId) of
-                {ok, Alias} ->
-                    case attachment_avatar_alias_repo:public_url(Alias) of
-                        {ok, Avatar} ->
-                            attachment_avatar_alias_repo:revoke_other_tx(Conn, UserId, Key);
-                        _ ->
-                            {error, avatar_url_mismatch}
-                    end;
-                {error, _} = Error ->
-                    Error
-            end
+            _ = Conn,
+            {error, avatar_url_mismatch}
     end.
 
 legacy_avatar_tx(_Conn, _UserId, _Avatar, true) ->
