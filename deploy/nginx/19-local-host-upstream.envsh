@@ -19,6 +19,5 @@ imboy_host_upstream() {
     esac
 }
 API_UPSTREAM="$(imboy_host_upstream "${API_UPSTREAM:-}")" || return 1
-EDGE_UPSTREAM="$(imboy_host_upstream "${EDGE_UPSTREAM:-}")" || return 1
-export API_UPSTREAM EDGE_UPSTREAM
+export API_UPSTREAM
 unset -f imboy_host_upstream

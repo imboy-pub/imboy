@@ -48,9 +48,6 @@ server {
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
     }
-    location = /edge { access_log off; error_log /dev/null crit; return 400; }
-    location ^~ /_avatar/ { access_log off; error_log /dev/null crit; return 400; }
-    location = /api/v1/talk-records/client-audio-source { access_log off; error_log /dev/null crit; return 400; }
     location / {
         return 301 https://$host$request_uri;
     }
@@ -181,10 +178,6 @@ server {
     # proxy_set_header Host $host（与签名 host 一致），且路径剥 /s3 后与
     # Canonical URI 一致 —— 切勿把 Host 改为 $proxy_host，否则 Garage 重算
     # 签名不匹配返回 403 SignatureDoesNotMatch。
-    location = /edge { access_log off; error_log /dev/null crit; proxy_pass http://imboy_edge:13990; }
-    location ^~ /_avatar/ { access_log off; error_log /dev/null crit; proxy_pass http://imboy_edge:13990; }
-    location = /api/v1/talk-records/client-audio-source { access_log off; error_log /dev/null crit; proxy_pass http://imboy_edge:13990; }
-
     location /s3/ {
         # CORS（V3 直传直连合同；dev.conf.template /s3/ 同形态）：吃掉上游自带
         # CORS 头，nginx 单点单发防双 ACAO；未允许 Origin（map 空值）不回 ACAO。

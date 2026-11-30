@@ -83,7 +83,6 @@ server {
     server_name ${API_DOMAIN};
     if ($local_host_allowed = 0) { return 421; }
     set $api_upstream ${API_UPSTREAM};
-    set $edge_upstream ${EDGE_UPSTREAM};
     set $garage_upstream garage:3900;
 
     # Variable upstreams resolve per request; optional profiles may be absent.
@@ -94,21 +93,9 @@ server {
     proxy_buffering off;
     proxy_cache off;
 
-    location = /edge {
-        access_log off;
-        error_log /dev/null crit;
-        proxy_pass http://$edge_upstream;
-    }
-    location ^~ /_avatar/ {
-        access_log off;
-        error_log /dev/null crit;
-        proxy_pass http://$edge_upstream;
-    }
-    location = /api/v1/talk-records/client-audio-source {
-        access_log off;
-        error_log /dev/null crit;
-        proxy_pass http://$edge_upstream;
-    }
+    # B13: the retired download-edge routes (edge shell + avatar alias +
+    # talk client audio shell) are gone; the talk client audio endpoint now
+    # follows the main API upstream (own ticket validation).
     location ^~ /s3/ {
         access_log /var/log/nginx/access.log s3_nosig;
         proxy_hide_header Access-Control-Allow-Origin;
