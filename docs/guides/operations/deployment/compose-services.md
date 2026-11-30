@@ -138,8 +138,7 @@ Prometheus 和 Grafana 是监控主链；三个 Exporter/Pushgateway 是不同�
 | `uptrace_pg_init` | 在现有 PG 中幂等创建 Uptrace 专用角色和数据库 | Uptrace 的 PG 初始化任务；不是常驻业务服务。 |
 | `uptrace_clickhouse` | Uptrace 存储使用的 ClickHouse | Uptrace 存储依赖，持久化到独立数据目录。 |
 | `uptrace_redis` | Uptrace 内部缓存 | 仅在 Uptrace 私有网络中使用；不是 IMBoy 业务栈引入 Redis。 |
-| `uptrace` | Uptrace 控制台与接收服务 | 提供独立观测平台。 |
-| `uptrace_otelcol` | 抓取 Backend `/metrics` 并通过 OTLP 转发 | 当前 `deploy/uptrace/otel-collector.yml` 配置只有 Prometheus Metrics Pipeline；不能据此宣称已经采集 Traces 或 Logs。 |
+| `uptrace` | Uptrace 控制台与接收服务 | 提供独立观测平台；backend 遥测经 OTLP 直发 Uptrace（B12/B14 起 OTEL Collector 已退役）。 |
 
 Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不应依赖 ClickHouse、Redis 或 Uptrace。
 
@@ -164,7 +163,7 @@ Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不�
 | `test_pg18`、`test_garage`、`test_backend`、`test_edge` | `test` | 隔离测试的数据库、对象存储、API 和受控内容路由。 |
 | `test_livekit` | `test-rtc` | 测试 RTC 服务。 |
 | `test_prometheus` | `test-monitoring` | 测试 Prometheus 对测试 Backend 的抓取。 |
-| `test_uptrace_pg_init`、`test_uptrace_clickhouse`、`test_uptrace_redis`、`test_uptrace`、`test_uptrace_otelcol` | `test-uptrace` | 在测试 project/network/volume 内运行独立 Uptrace 依赖，避免连接生产 PG 或复用生产观测数据。 |
+| `test_uptrace_pg_init`、`test_uptrace_clickhouse`、`test_uptrace_redis`、`test_uptrace` | `test-uptrace` | 在测试 project/network/volume 内运行独立 Uptrace 依赖，避免连接生产 PG 或复用生产观测数据。 |
 
 测试服务不是生产基础服务的重复部署；它们是隔离测试的资源边界。由于目前所有环境共用一个 Compose 文件，服务名需要保持唯一，所以带有 `test_` / `prod_` 前缀。若未来按环境拆分 Compose 文件，才适合统一简化服务名。
 

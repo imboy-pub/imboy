@@ -254,7 +254,8 @@ sudo bash install-livekit-l4-sni.sh --apply
 backend -> PostgreSQL 18（业务数据）
 backend -> Garage（附件）；backend 签发 LiveKit token，媒体直连 TCP 7881/UDP 50000-50200
 backend -> 支付/短信/SMTP 第三方 HTTPS/TLS 服务（仅配置并启用后）
-OTel Collector -> 抓取 backend /metrics -> Uptrace
+backend -> Uptrace（OTLP 直发遥测；OTEL Collector 已退役 B12/B14）
+Prometheus -> 抓取 backend /metrics（不经 Collector）
 Uptrace -> PostgreSQL 18 的独立 uptrace 库 + 独立 ClickHouse + 独立 Redis
 ```
 

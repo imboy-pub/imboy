@@ -1403,20 +1403,6 @@ services:
         limits:
           memory: ${UPTRACE_MEM_LIMIT:-2048M}
 
-  uptrace_otelcol: &uptrace_otelcol_service
-    profiles: [uptrace]
-    networks: [uptrace_private, pro]
-    # digest pinned 2026-09-29（registry manifest HEAD 取多架构顶层；tag 保留便于人读）
-    image: ${UPTRACE_OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.145.0@sha256:a7343f01869071ea3f4c5e1e97df1bb1b3c4d5c77247db80e053a80b9df530c4}
-    container_name: imboy_uptrace_otelcol
-    restart: unless-stopped
-    depends_on:
-      - uptrace
-    environment:
-      UPTRACE_DSN: http://${UPTRACE_PROJECT_TOKEN:-}@uptrace:80?grpc=4317
-    volumes:
-      - ./deploy/uptrace/otel-collector.yml:/etc/otelcol-contrib/config.yaml:ro
-
   test_uptrace_pg_init:
     <<: *uptrace_pg_init_service
     profiles: [test-uptrace]
@@ -1464,13 +1450,6 @@ services:
       <<: *uptrace_environment
       UPTRACE_SITE_URL: http://127.0.0.1:${IMBOY_TEST_UPTRACE_PORT:-14318}
     ports: ["127.0.0.1:${IMBOY_TEST_UPTRACE_PORT:-14318}:80"]
-
-  test_uptrace_otelcol:
-    <<: *uptrace_otelcol_service
-    profiles: [test-uptrace]
-    container_name: ${COMPOSE_PROJECT_NAME}-uptrace-otelcol
-    networks: [test_uptrace_private, test]
-    depends_on: [test_uptrace]
 
 
 configs:

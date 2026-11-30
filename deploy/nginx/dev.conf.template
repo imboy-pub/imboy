@@ -47,6 +47,16 @@ map "$request_method:$local_storage_origin" $storage_cors_denied {
     'OPTIONS:' 1;
 }
 
+# Signed-query hygiene (V3 TTL policy §5): presigned query strings carry
+# X-Amz-Signature bearer capabilities; the /s3/ access log keeps the path only.
+map $request_uri $s3_log_uri {
+    default                 $request_uri;
+    ~^(?<s3_log_path>[^?]*) $s3_log_path;
+}
+log_format s3_nosig '$remote_addr - $remote_user [$time_local] '
+                    '"$request_method $s3_log_uri $server_protocol" '
+                    '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+
 proxy_http_version 1.1;
 # Every proxied server below requires local_host_allowed; signatures need the
 # exact original Host, including case and port, after that allowlist check.
@@ -100,6 +110,7 @@ server {
         proxy_pass http://$edge_upstream;
     }
     location ^~ /s3/ {
+        access_log /var/log/nginx/access.log s3_nosig;
         proxy_hide_header Access-Control-Allow-Origin;
         proxy_hide_header Access-Control-Allow-Credentials;
         proxy_hide_header Access-Control-Allow-Methods;
@@ -108,7 +119,7 @@ server {
         add_header Access-Control-Allow-Origin $local_storage_origin always;
         add_header Access-Control-Allow-Methods 'GET, HEAD, PUT, OPTIONS' always;
         add_header Access-Control-Allow-Headers 'Content-Type, x-amz-checksum-sha256' always;
-        add_header Access-Control-Expose-Headers 'ETag, x-amz-checksum-sha256' always;
+        add_header Access-Control-Expose-Headers 'ETag, Content-Range, Accept-Ranges, Content-Length' always;
         add_header Vary Origin always;
         if ($storage_cors_denied) { return 403; }
         if ($request_method = OPTIONS) { return 204; }
@@ -202,7 +213,7 @@ server {
         proxy_hide_header Access-Control-Expose-Headers;
         add_header Access-Control-Allow-Origin $local_storage_origin always;
         add_header Access-Control-Allow-Methods 'GET, HEAD, OPTIONS' always;
-        add_header Access-Control-Expose-Headers 'ETag, x-amz-checksum-sha256' always;
+        add_header Access-Control-Expose-Headers 'ETag, Content-Range, Accept-Ranges, Content-Length' always;
         add_header Vary Origin always;
         if ($storage_cors_denied) { return 403; }
         if ($request_method = OPTIONS) { return 204; }

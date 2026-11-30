@@ -170,8 +170,13 @@ class LocalComposeTests(unittest.TestCase):
         traced = self.model("test", "test-uptrace")
         self.assertEqual(set(traced["services"]), set(services) | {
             "test_uptrace_pg_init", "test_uptrace_clickhouse", "test_uptrace_redis",
-            "test_uptrace", "test_uptrace_otelcol",
+            "test_uptrace",
         })
+        # B12/B14: OTEL Collector 退役 —— backend 遥测经 OTLP 直发 Uptrace，不经 otelcol。
+        # B12/B14: OTEL Collector retired; backend ships telemetry straight to Uptrace.
+        self.assertNotIn("test_uptrace_otelcol", traced["services"])
+        prod_traced = self.model("prod-sni", "uptrace", UPTRACE_ENABLED="true")
+        self.assertNotIn("uptrace_otelcol", prod_traced["services"])
         self.assertTrue(traced["networks"]["test_uptrace_private"]["internal"])
         self.assertNotIn("pro", traced["networks"])
         self.assertEqual(traced["services"]["test_uptrace_pg_init"]["environment"]["PGHOST"], "test_pg18")
