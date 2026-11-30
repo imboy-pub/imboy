@@ -123,24 +123,6 @@ resolve(Url, Garage, Base, _Edge) when is_binary(Url) ->
 resolve(_, _, _, _) ->
     {error, forbidden}.
 
-ticket(Url, Base0, Edge) ->
-    Base = normalize_api_base(Base0),
-    case valid_base(Base) andalso valid_base(Edge) of
-        false ->
-            error;
-        true ->
-            Prefix = <<Base/binary, "/api/v1/attachment/content?ticket=">>,
-            case Url of
-                <<Prefix:(byte_size(Prefix))/binary, Ticket/binary>> when byte_size(Ticket) > 0 ->
-                    case re:run(Ticket, <<"^[A-Za-z0-9._~-]+$">>, [{capture, none}]) of
-                        match -> {ok, <<Edge/binary, "?ticket=", Ticket/binary>>};
-                        _ -> error
-                    end;
-                _ ->
-                    error
-            end
-    end.
-
 garage_url(Url, Garage) ->
     case valid_base(Garage) of
         false ->

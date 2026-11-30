@@ -150,9 +150,7 @@ client_reachable(Endpoint) when is_binary(Endpoint) ->
         _ -> false
     catch
         _:_ -> false
-    end;
-client_reachable(_) ->
-    false.
+    end.
 
 reachable_host(<<"localhost">>) ->
     true;

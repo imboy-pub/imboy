@@ -203,7 +203,6 @@ require_part_proof_tx(C, Path, Row) ->
     of
         {ok, [_]} -> {ok, Row};
         {ok, []} -> {error, part_proof_required};
-        {error, missing_table} -> {error, part_proof_required};
         {error, _} -> {error, part_proof_required}
     end.
 
