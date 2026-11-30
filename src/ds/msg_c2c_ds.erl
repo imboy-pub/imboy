@@ -27,7 +27,8 @@
 -export([update_payload_by_msg_id/2]).
 %% 拆分需要：msg_c2c_reply_ds 直写路径复用溢出清理。
 -export([check_and_delete_overflow/1]).
--export([accept_action/6, consume_action/6]).
+-export([accept_action/6, commit_action/7, replay_action/6, consume_action/6]).
+-export([commit_offline_revoke/5, history_actions/3]).
 -export([delete_by_msg_ids_and_to_id/2]).
 -export([count_unread_since/2, count_unread_since/3]).
 -export([set_expire_at/2]).
@@ -346,8 +347,29 @@ revoke_offline_msg(Payload, NowTs, MsgId, OriginalMsgId, FromId, ToId, MsgType, 
     PayloadWithAction = Payload#{<<"action">> => Action},
     PayloadBin = imboy_message_helper:encode_json(PayloadWithAction),
     Timestamp = elib_dt:to_rfc3339(NowTs),
+    case
+        msg_c2c_repo:revoke_offline_atomic(
+            Timestamp,
+            MsgId,
+            OriginalMsgId,
+            {PayloadBin, 120000},
+            FromId,
+            ToId,
+            Timestamp,
+            MsgType,
+            E2EE
+        )
+    of
+        {ok, _, _} -> ok;
+        {error, _} = Error -> Error
+    end.
+
+-spec commit_offline_revoke(binary(), binary(), integer(), integer(), integer()) ->
+    {ok, new | duplicate, map()} | {error, term()}.
+commit_offline_revoke(MsgId, OriginalMsgId, FromId, ToId, WindowMs) ->
+    Now = elib_dt:now(microsecond),
     msg_c2c_repo:revoke_offline_atomic(
-        Timestamp, MsgId, OriginalMsgId, PayloadBin, FromId, ToId, Timestamp, MsgType, E2EE
+        Now, MsgId, OriginalMsgId, {<<"{}">>, WindowMs}, FromId, ToId, Now, <<"custom">>, null
     ).
 
 %% @doc 编辑离线消息
@@ -516,12 +538,19 @@ read_msg_filter(Where0, Limit, Params) ->
             %% 同时反序列化 payload 与 e2ee 列：二者写入时均为 JSON 字符串，
             %% 离线/历史消息读取时若不 decode，e2ee 元数据会以转义字符串下发，
             %% 导致客户端无法解析密钥信封。json_decode_field 对 null/非 binary 安全。
-            [
-                elib_response:json_decode_field(
-                    elib_response:json_decode_field(Row, <<"payload">>), <<"e2ee">>
-                )
-             || Row <- Rows
-            ];
+            try c2c_action_receipt_repo:project_visible_rows(undefined, Rows) of
+                Visible ->
+                    [
+                        elib_response:json_decode_field(
+                            elib_response:json_decode_field(Row, <<"payload">>), <<"e2ee">>
+                        )
+                     || Row <- Visible
+                    ]
+            catch
+                throw:{rollback, Reason} ->
+                    _ = ?ERROR_LOG({c2c_action_projection_failed, Reason}),
+                    []
+            end;
         _ ->
             []
     end.
@@ -536,6 +565,11 @@ update_pinned(MsgId, ToUid, Pinned) ->
 update_payload_by_msg_id(MsgId, PayloadJson) ->
     msg_c2c_repo:update_payload_by_msg_id(MsgId, PayloadJson).
 
+-spec history_actions(pos_integer(), non_neg_integer(), pos_integer()) ->
+    {ok, [{pos_integer(), map() | null}], non_neg_integer(), boolean()} | {error, term()}.
+history_actions(CurrentUid, After, Limit) ->
+    c2c_action_feed_repo:page(CurrentUid, After, Limit).
+
 -spec accept_action(binary(), binary(), integer(), integer(), binary(), binary() | null) ->
     ok | {error, term()}.
 accept_action(RequestId, OriginalMsgId, ActorUid, PeerUid, Action, ContentHash) ->
@@ -547,6 +581,20 @@ accept_action(RequestId, OriginalMsgId, ActorUid, PeerUid, Action, ContentHash) 
         {ok, _} -> ok;
         {error, _} = Error -> Error
     end.
+
+-spec commit_action(
+    binary(), binary(), integer(), integer(), binary(), integer(), binary() | {binary(), binary()}
+) ->
+    {ok, new | duplicate, map()} | {error, term()}.
+commit_action(RequestId, Original, Actor, Peer, Action, WindowMs, Content) ->
+    c2c_action_receipt_repo:commit_action(
+        RequestId, Original, Actor, Peer, Action, WindowMs, Content
+    ).
+
+-spec replay_action(binary(), binary(), integer(), integer(), binary(), binary()) ->
+    {ok, map()} | {error, term()}.
+replay_action(RequestId, Original, Actor, Peer, Action, Content) ->
+    c2c_action_receipt_repo:replay_action(RequestId, Original, Actor, Peer, Action, Content).
 
 -spec consume_action(binary(), binary(), integer(), binary(), binary() | null, map()) ->
     ok | {error, term()}.

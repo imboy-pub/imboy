@@ -23,124 +23,120 @@
 -define(MOCK_TSID, {elib_tsid, [{'generate', 1, fun(_Table) -> 123456789 end}]}).
 
 revoke_offline_atomic_update_error_rolls_back_test_() ->
+    Committed = committed_revoke(),
+    RevokedAt = maps:get(<<"revoked_at">>, Committed),
     ?WITH_MECKS(
         [
             ?MOCK_ENV,
             ?MOCK_TSID,
             {personal_message_order_repo, [
-                {'execute_formal_tx', 6, fun(conn, 1, 2, <<"request">>, _, _) -> {ok, 1} end}
+                {'execute_formal_tx', 6, fun(
+                    conn,
+                    1,
+                    2,
+                    <<"request">>,
+                    _Insert,
+                    [_, <<"{}">>, 1, 2, _, _, <<"request">>, <<"custom">>, null]
+                ) ->
+                    {ok, 1}
+                end}
             ]},
-            %% BE-04：accept_tx 头部的 per-original advisory lock 与撤回终态
-            %% 守卫查询也走 elib_pg:query/3，替身必须覆盖，否则 passthrough
-            %% 落到真 epgsql 连接（noproc）在进入正式 UPDATE 前就崩。
-            {personal_history_repo, [
-                %% action=revoke 的 finish_accept 撤回墓碑标记（mark_revoked_tx/4）
-                {'mark_revoked_tx', 4, fun(_Conn, 1, 2, <<"original">>) -> ok end}
+            {c2c_action_receipt_repo, [
+                {'commit_action_tx', 8, fun(
+                    conn, <<"request">>, <<"original">>, 1, 2, <<"revoke">>, 120000, <<>>
+                ) ->
+                    {ok, new, Committed}
+                end}
             ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) ->
-                    try
-                        Fun(conn)
-                    catch
-                        throw:{rollback, Reason} -> {rollback, Reason}
-                    end
-                end},
-                {'query', 3, fun
-                    (
-                        conn,
-                        <<"SELECT pg_advisory_xact_lock", _/binary>>,
-                        [
-                            <<"c2c_forward_revoke:original">>
-                        ]
-                    ) ->
-                        {ok, [{true}]};
-                    (
-                        conn,
-                        <<"SELECT 1 FROM public.c2c_action_receipt", _/binary>>,
-                        [
-                            <<"original">>
-                        ]
-                    ) ->
-                        %% consumed_revoke_exists：无已消费撤回
-                        {ok, []}
-                end},
+                {'with_tx', 1, fun(Fun) -> expect_rollback(Fun, unavailable) end},
                 {'execute_count', 3, fun(
-                    conn, <<"INSERT INTO public.c2c_action_receipt", _/binary>>, Params
-                ) when
-                    Params =:= [<<"request">>, <<"original">>, 1, 2, <<"revoke">>, null]
-                ->
-                    {ok, 1}
-                end},
-                {'execute', 3, fun(conn, Sql, [<<"{}">>, <<"original">>, 1, 2]) ->
-                    Query = iolist_to_binary(Sql),
-                    ?assertNotEqual(
-                        nomatch, binary:match(Query, <<"from_id = $3 AND to_id = $4">>)
+                    conn, Sql, [Encoded, <<"request">>, 1, 2, At]
+                ) ->
+                    ?assertEqual(RevokedAt, At),
+                    ?assertMatch(
+                        <<"UPDATE public.msg_c2c SET payload=$1,e2ee=NULL,", _/binary>>, Sql
                     ),
                     ?assertNotEqual(
-                        nomatch, binary:match(Query, <<"expire_at > CURRENT_TIMESTAMP">>)
+                        nomatch,
+                        binary:match(Sql, <<"WHERE msg_id=$2 AND from_id=$3 AND to_id=$4">>)
                     ),
+                    ?assertEqual(Committed, jsone:decode(Encoded, [{object_format, map}])),
                     {error, unavailable}
                 end}
             ]}
         ],
         fun() ->
-            ?assertEqual(
-                {error, unavailable},
-                msg_c2c_repo:revoke_offline_atomic(
-                    <<"2026-01-01T00:00:00Z">>,
-                    <<"request">>,
-                    <<"original">>,
-                    <<"{}">>,
-                    1,
-                    2,
-                    <<"2026-01-01T00:00:00Z">>,
-                    <<"custom">>,
-                    null
-                )
-            ),
+            ?assertEqual({error, unavailable}, revoke_offline_atomic()),
+            ?assertEqual(1, meck:num_calls(elib_pg, with_tx, 1)),
             ?assertEqual(1, meck:num_calls(personal_message_order_repo, execute_formal_tx, 6)),
-            ?assertEqual(1, meck:num_calls(elib_pg, execute, 3))
+            ?assertEqual(1, meck:num_calls(c2c_action_receipt_repo, commit_action_tx, 8)),
+            ?assertEqual(0, meck:num_calls(c2c_action_receipt_repo, replay_action, 6)),
+            ?assertEqual(1, meck:num_calls(elib_pg, execute_count, 3))
         end
     ).
 
 revoke_offline_atomic_insert_failure_does_not_update_test_() ->
+    Committed = committed_revoke(),
+    [
+        {"without a matching receipt, report the insert conflict",
+            offline_revoke_insert_failure({error, not_found}, {error, conflict_no_insert})},
+        {"with a matching receipt, return the original result without rewriting",
+            offline_revoke_insert_failure({ok, Committed}, {ok, duplicate, Committed})}
+    ].
+
+offline_revoke_insert_failure(Replay, Expected) ->
     ?WITH_MECKS(
         [
             ?MOCK_ENV,
             ?MOCK_TSID,
             {personal_message_order_repo, [
-                {'execute_formal_tx', 6, fun(_, _, _, _, _, _) ->
+                {'execute_formal_tx', 6, fun(conn, 1, 2, <<"request">>, _, _) ->
                     throw({rollback, formal_no_insert})
                 end}
             ]},
-            {elib_pg, [
-                {'with_tx', 1, fun(Fun) ->
-                    try
-                        Fun(conn)
-                    catch
-                        throw:{rollback, Reason} -> {rollback, Reason}
-                    end
+            {c2c_action_receipt_repo, [
+                {'commit_action_tx', 8, fun(_, _, _, _, _, _, _, _) ->
+                    error(unexpected_action_commit)
                 end},
-                {'execute', 3, fun(_, _, _) -> {ok, 1} end}
+                {'replay_action', 6, fun(<<"request">>, <<"original">>, 1, 2, <<"revoke">>, <<>>) ->
+                    Replay
+                end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun(Fun) -> expect_rollback(Fun, formal_no_insert) end},
+                {'execute_count', 3, fun(_, _, _) -> error(unexpected_notification_update) end}
             ]}
         ],
         fun() ->
-            ?assertEqual(
-                {error, conflict_no_insert},
-                msg_c2c_repo:revoke_offline_atomic(
-                    <<"2026-01-01T00:00:00Z">>,
-                    <<"request">>,
-                    <<"original">>,
-                    <<"{}">>,
-                    1,
-                    2,
-                    <<"2026-01-01T00:00:00Z">>,
-                    <<"custom">>,
-                    null
-                )
-            ),
-            ?assertEqual(0, meck:num_calls(elib_pg, execute, 3))
+            ?assertEqual(Expected, revoke_offline_atomic()),
+            ?assertEqual(1, meck:num_calls(elib_pg, with_tx, 1)),
+            ?assertEqual(1, meck:num_calls(personal_message_order_repo, execute_formal_tx, 6)),
+            ?assertEqual(0, meck:num_calls(c2c_action_receipt_repo, commit_action_tx, 8)),
+            ?assertEqual(1, meck:num_calls(c2c_action_receipt_repo, replay_action, 6)),
+            ?assertEqual(0, meck:num_calls(elib_pg, execute_count, 3))
         end
+    ).
+
+expect_rollback(Fun, Expected) ->
+    try Fun(conn) of
+        Result -> error({expected_rollback, Expected, Result})
+    catch
+        throw:{rollback, Expected} -> {rollback, Expected}
+    end.
+
+committed_revoke() ->
+    #{
+        <<"action">> => <<"message_revoke_ack">>,
+        <<"original_msg_id">> => <<"original">>,
+        <<"content">> => <<>>,
+        <<"revoked_at">> => 1767225600000
+    }.
+
+revoke_offline_atomic() ->
+    Now = <<"2026-01-01T00:00:00Z">>,
+    msg_c2c_repo:revoke_offline_atomic(
+        Now, <<"request">>, <<"original">>, {<<"{}">>, 120000}, 1, 2, Now, <<"custom">>, null
     ).
 
 %% ===================================================================

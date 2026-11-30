@@ -223,18 +223,20 @@ load_timeline_messages([]) ->
 load_timeline_messages(Rows) ->
     MsgIds = [maps:get(<<"msg_id">>, Row) || Row <- Rows],
     Columns =
-        <<"id, payload, from_id, to_id, created_at, server_ts, msg_id, msg_type, e2ee, sender_did">>,
-    {ok, Contents} = msg_c2g_repo:list_by_ids(MsgIds, Columns),
+        <<"id, payload, from_id, to_id, created_at, server_ts, accepted_at, msg_id, msg_type, e2ee, sender_did">>,
+    {ok, Contents} = msg_c2g_repo:list_by_ids(MsgIds, {offline, Columns}),
     ById = maps:from_list([{maps:get(<<"msg_id">>, Row), Row} || Row <- Contents]),
     SeqById = timeline_seq_by_msg_id(Rows),
     [
-        attach_timeline_conv_seq(
-            decode_offline_message((maps:get(Id, ById))#{
-                <<"created_at">> => maps:get(
-                    <<"created_at">>, Row, maps:get(<<"created_at">>, maps:get(Id, ById), 0)
-                )
-            }),
-            SeqById
+        project_offline_edit(
+            attach_timeline_conv_seq(
+                decode_offline_message((maps:get(Id, ById))#{
+                    <<"created_at">> => maps:get(
+                        <<"created_at">>, Row, maps:get(<<"created_at">>, maps:get(Id, ById), 0)
+                    )
+                }),
+                SeqById
+            )
         )
      || Row <- Rows, Id <- [maps:get(<<"msg_id">>, Row)], maps:is_key(Id, ById)
     ].
@@ -285,6 +287,63 @@ attach_timeline_conv_seq(Msg, SeqByMsgId) ->
         {ok, ConvSeq} -> Msg#{<<"conv_seq">> => ConvSeq};
         error -> Msg
     end.
+
+%% 编辑事实必须与此收件人的时间线位置相同，正文不能自行声明动作。
+project_offline_edit(Source) ->
+    Msg = maps:without(
+        [<<"c2g_edit_original_id">>, <<"c2g_edit_accepted_seq">>, <<"c2g_edit_revoked_at_ms">>],
+        Source
+    ),
+    case Source of
+        #{<<"offline_terminal">> := _} ->
+            Msg;
+        #{
+            <<"c2g_edit_original_id">> := Original,
+            <<"c2g_edit_accepted_seq">> := Seq,
+            <<"c2g_edit_revoked_at_ms">> := RevokedAt,
+            <<"conv_seq">> := Seq
+        } when is_binary(Original), Original =/= <<>>, is_integer(Seq), Seq > 0 ->
+            project_offline_edit_payload(Msg, Original, RevokedAt);
+        #{<<"c2g_edit_original_id">> := Original} when Original =/= null ->
+            pending_offline_edit(Msg);
+        _ ->
+            Msg
+    end.
+
+project_offline_edit_payload(Msg, Original, RevokedAt) when is_integer(RevokedAt), RevokedAt > 0 ->
+    Msg#{
+        <<"offline_edit">> => <<"revoked">>,
+        <<"action">> => <<"message_edit_ack">>,
+        <<"payload">> => #{<<"original_msg_id">> => Original, <<"revoked_at">> => RevokedAt}
+    };
+project_offline_edit_payload(
+    #{
+        <<"payload">> := #{
+            <<"original_msg_id">> := Original,
+            <<"content">> := Content,
+            <<"edited_at">> := EditedAt
+        }
+    } = Msg,
+    Original,
+    null
+) when is_binary(Content), is_integer(EditedAt), EditedAt > 0 ->
+    Msg#{
+        <<"offline_edit">> => true,
+        <<"action">> => <<"message_edit_ack">>,
+        <<"payload">> => #{
+            <<"original_msg_id">> => Original, <<"content">> => Content, <<"edited_at">> => EditedAt
+        }
+    };
+project_offline_edit_payload(Msg, _Original, _RevokedAt) ->
+    pending_offline_edit(Msg).
+
+%% 事实存在但投影尚未核实，保留动作位置供补拉重试。
+pending_offline_edit(Msg) ->
+    Msg#{
+        <<"offline_edit">> => <<"pending">>,
+        <<"action">> => <<"message_edit_ack">>,
+        <<"payload">> => #{}
+    }.
 
 %% @doc 根据消息ID查找群聊消息（用于撤回权限验证和时间限制检查）
 %% @param MsgId 消息唯一ID
