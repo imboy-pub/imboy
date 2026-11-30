@@ -71,7 +71,19 @@ dispatch_rest_action(reaction_list, Req0, State) ->
 dispatch_rest_action(history, Req0, State) ->
     history(Req0, State);
 dispatch_rest_action(history_backfill, Req0, State) ->
-    history_backfill(Req0, State);
+    case proplists:get_all_values(<<"action">>, cowboy_req:parse_qs(Req0)) of
+        [<<"history_actions">>] ->
+            history_actions(Req0, State);
+        Actions ->
+            case lists:member(<<"history_actions">>, Actions) of
+                true ->
+                    elib_response:error_with_status(
+                        Req0, 400, <<"Invalid action">>, ?ERR_BAD_REQUEST
+                    );
+                false ->
+                    history_backfill(Req0, State)
+            end
+    end;
 dispatch_rest_action(message_result, Req0, State) ->
     message_result(Req0, State);
 dispatch_rest_action(false, Req0, _State) ->
@@ -327,17 +339,71 @@ history_backfill_do(Req0, CurrentUid, Qs, ChatType, PeerIdEnc, AfterSeq) ->
     end.
 
 history_success(Req, #{<<"messages">> := Messages} = Payload) ->
-    WireMessages = [
-        (elib_cnv:convert_at_timestamps(maps:remove(<<"accepted_at">>, Message)))#{
-            <<"accepted_at">> =>
-                case maps:get(<<"accepted_at">>, Message, null) of
-                    null -> null;
-                    AcceptedAt -> elib_dt:rfc3339_to(AcceptedAt)
-                end
-        }
-     || Message <- Messages
-    ],
+    WireMessages = [wire_history_message(Message) || Message <- Messages],
     elib_response:success_rfc3339(Req, Payload#{<<"messages">> => WireMessages}).
+
+wire_history_message(Message) ->
+    (elib_cnv:convert_at_timestamps(maps:remove(<<"accepted_at">>, Message)))#{
+        <<"accepted_at">> =>
+            case maps:get(<<"accepted_at">>, Message, null) of
+                null -> null;
+                AcceptedAt -> elib_dt:rfc3339_to(AcceptedAt)
+            end
+    }.
+
+history_actions(Req, State) ->
+    case {cowboy_req:method(Req), maps:get(current_uid, State, undefined)} of
+        {<<"GET">>, Uid} when is_integer(Uid), Uid > 0 ->
+            history_actions_get(Req, Uid);
+        {<<"GET">>, _} ->
+            elib_response:error_with_status(Req, 401, <<"Unauthorized">>, ?ERR_UNAUTHORIZED);
+        _ ->
+            Req405 = cowboy_req:set_resp_header(<<"allow">>, <<"GET">>, Req),
+            elib_response:error_with_status(Req405, 405, <<"Method Not Allowed">>, ?ERR_BAD_REQUEST)
+    end.
+
+history_actions_get(Req, Uid) ->
+    Qs = cowboy_req:parse_qs(Req),
+    case
+        {action_page_param(<<"after_action_seq">>, Qs, 0), action_page_param(<<"limit">>, Qs, 50)}
+    of
+        {{ok, After}, {ok, Limit}} when Limit >= 1, Limit =< 100 ->
+            case messaging_logic:history_actions(Uid, After, Limit) of
+                {ok, #{<<"actions">> := Actions} = Payload} ->
+                    Wire = [wire_history_action(Action) || Action <- Actions],
+                    elib_response:success_rfc3339(Req, Payload#{<<"actions">> => Wire});
+                {error, Reason, Code} ->
+                    elib_response:error_with_status(Req, 503, Reason, Code)
+            end;
+        _ ->
+            elib_response:error_with_status(
+                Req, 400, <<"Invalid history action cursor or limit">>, ?ERR_BAD_REQUEST
+            )
+    end.
+
+wire_history_action(#{<<"message">> := Message} = Action) when is_map(Message) ->
+    Action#{<<"message">> => wire_history_message(Message)};
+wire_history_action(Action) ->
+    Action.
+
+action_page_param(Key, Qs, Default) ->
+    case proplists:get_all_values(Key, Qs) of
+        [] ->
+            {ok, Default};
+        [Raw] when is_binary(Raw), byte_size(Raw) >= 1, byte_size(Raw) =< 19 ->
+            case lists:all(fun(Byte) -> Byte >= $0 andalso Byte =< $9 end, binary_to_list(Raw)) of
+                true ->
+                    Value = binary_to_integer(Raw),
+                    case Value =< 9223372036854775807 of
+                        true -> {ok, Value};
+                        false -> error
+                    end;
+                false ->
+                    error
+            end;
+        _ ->
+            error
+    end.
 
 %% Read only an original sender's persisted acceptance result.
 message_result(Req0, State) ->

@@ -163,6 +163,13 @@ tables:
     mechanism: delete rows by user ownership column
     review: self-evident
     retention: n/a
+  c2c_action_feed:
+    action: delete
+    owner: messages
+    reason: 按账户索引的 C2C 编辑与撤回序号，仅含账户、序号及回执引用
+    mechanism: request_id 外键 ON DELETE CASCADE，随 c2c_action_receipt 删除
+    review: self-evident
+    retention: n/a
   c2c_action_receipt:
     action: delete
     owner: messages
@@ -712,8 +719,8 @@ tables:
   msg_store_seq:
     action: delete
     owner: messages
-    reason: 会话序号（派生状态，随会话删除）
-    mechanism: delete rows by user ownership column
+    reason: 会话序号与按账户划分的 C2C 动作增量序号，均为派生计数
+    mechanism: conv_key 保存会话键或 c2ca:<账户 UID>，v1 注销不直接清理，迁移 293 回滚保留动作游标下界
     review: self-evident
     retention: n/a
   msg_store_staging:

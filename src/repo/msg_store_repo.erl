@@ -71,8 +71,8 @@ find_by_msg_id(Type, MsgId) ->
     %% R04：accepted_at/server_ts 供撤回/编辑窗口的可信时间基准解析
     %% （resolve_accepted_ms/1）；created_at 保留为低可信回退。
     Sql =
-        <<"SELECT msg_id, from_id, to_id, created_at, server_ts, accepted_at FROM ", Tb/binary,
-            " WHERE type = $1 AND msg_id = $2 AND processed_at IS NULL LIMIT 1">>,
+        <<"SELECT msg_id, from_id, to_id, created_at, server_ts, accepted_at, expire_at FROM ",
+            Tb/binary, " WHERE type = $1 AND msg_id = $2 AND processed_at IS NULL LIMIT 1">>,
     case elib_pg:query(Sql, [Type, MsgId]) of
         {ok, []} -> {error, not_found};
         {ok, [Row | _]} -> {ok, Row};

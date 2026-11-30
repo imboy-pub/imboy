@@ -9,6 +9,7 @@
     history/5,
     history/6,
     history_context/6,
+    history_actions/3,
     history_backfill/6,
     message_result/4,
     reaction_add/4,
@@ -346,6 +347,47 @@ history_backfill(CurrentUid, ChatType, PeerIdEnc, AfterSeq, Limit, DID) ->
         end
     ).
 
+-spec history_actions(pos_integer(), non_neg_integer(), pos_integer()) ->
+    {ok, map()} | {error, binary(), integer()}.
+history_actions(CurrentUid, After, Limit) ->
+    case msg_c2c_ds:history_actions(CurrentUid, After, Limit) of
+        {ok, Results, Next, HasMore} ->
+            Rows = [Row || {_, Row} <- Results, is_map(Row)],
+            %% Authoritative action rows contain plaintext or a redacted
+            %% tombstone. Apply the same quote-visibility projection as history.
+            Messages = history_deliver_msgs(Rows, <<>>, CurrentUid),
+            ByTarget = maps:from_list([
+                {{Id, From, To}, Message#{<<"conv_seq">> => integer_to_binary(Seq)}}
+             || #{
+                    <<"msg_id">> := Id,
+                    <<"conv_seq">> := Seq,
+                    <<"from">> := From,
+                    <<"to">> := To
+                } = Message <- Messages,
+                is_integer(Seq),
+                Seq > 0
+            ]),
+            {ok, #{
+                <<"actions">> => [
+                    #{
+                        <<"action_seq">> => integer_to_binary(Seq),
+                        <<"message">> => action_message(Row, ByTarget)
+                    }
+                 || {Seq, Row} <- Results
+                ],
+                <<"next_action_seq">> => integer_to_binary(Next),
+                <<"has_more">> => HasMore
+            }};
+        {error, Reason} ->
+            history_unavailable(Reason)
+    end.
+
+action_message(#{<<"msg_id">> := Id, <<"from_id">> := From, <<"to_id">> := To}, ByTarget) ->
+    Key = {Id, message_ds:envelope_id_to_binary(From), message_ds:envelope_id_to_binary(To)},
+    maps:get(Key, ByTarget, null);
+action_message(null, _ByTarget) ->
+    null.
+
 -spec history_context(integer(), binary(), binary(), binary(), integer(), binary()) ->
     {ok, map()} | {error, binary(), integer()}.
 history_context(Uid, ChatType, Peer, Target, Limit, DID) when
@@ -647,7 +689,14 @@ encode_history_msg(_CurrentUid, Row) ->
     FromId = maps:get(<<"from_id">>, Row, undefined),
     ToId = maps:get(<<"to_id">>, Row, undefined),
     GroupId = maps:get(<<"group_id">>, Row, undefined),
-    Row1 = Row#{
+    Base = maps:without([history_action, <<"history_action">>], Row),
+    Projected =
+        case maps:get(history_action, Row, undefined) of
+            edit -> Base#{<<"history_action">> => <<"edit">>};
+            revoke -> Base#{<<"history_action">> => <<"revoke">>};
+            _ -> Base
+        end,
+    Row1 = Projected#{
         <<"e2ee">> => decode_history_jsonb(maps:get(<<"e2ee">>, Row, null)),
         <<"payload">> => decode_history_jsonb(maps:get(<<"payload">>, Row, null))
     },
