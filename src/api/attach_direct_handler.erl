@@ -2,10 +2,12 @@
 -moduledoc "direct-v1 直传会话 HTTP 面（协议 §2；HTTP200 信封 + state/retry_action）。".
 %%%
 % 端点：POST /api/v1/attachment/direct/:action
-%   register | declare | grant | renew | finalize（POST，JSON 体）
+%   register | declare | grant | renew | finalize | abort | confirm（POST，JSON 体）
 %   status（GET ?object_key=）
 % 认证沿 auth_middleware + auth_ds:current_uid；跨主体一律 not found（不泄露）。
 % FINALIZING 等处理中状态以信封 state 表达（禁 202）；客户端按 retry_action 行动。
+% V3（B01 §4）：abort=幂等（只影响非 winner attempt，staging 入清理账）；
+% confirm=幂等确认复核点（winner+proof+mapping 原子后的只读验证）。
 %%%
 
 -export([init/2]).
@@ -190,6 +192,48 @@ route(<<"GET">>, <<"status">>, Req0, State) ->
                 {error, _} ->
                     reply_err(Req0, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>, poll)
             end
+    end;
+route(<<"POST">>, <<"abort">>, Req0, State) ->
+    Uid = auth_ds:current_uid(State),
+    Body = body_map(Req0),
+    case require_key(Body, Uid, Req0) of
+        {ok, Key} ->
+            %% V3（B01 §4）：abort 动作——幂等；只影响非 winner attempt；
+            %% staging/candidate 物理身份入清理账（fn_dv1_cancel）。
+            case attach_direct_logic:abort(Key, Uid) of
+                {ok, Info} ->
+                    reply_ok(Req0, Info);
+                {error, not_found} ->
+                    reply_err(Req0, ?ERR_NOT_FOUND, <<"not_found">>, retry_session);
+                {error, illegal_state} ->
+                    reply_err(Req0, ?ERR_CONFLICT, <<"illegal_state">>, poll);
+                {error, _} ->
+                    reply_err(Req0, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>, poll)
+            end;
+        {error, R} ->
+            R
+    end;
+route(<<"POST">>, <<"confirm">>, Req0, State) ->
+    Uid = auth_ds:current_uid(State),
+    Body = body_map(Req0),
+    case require_key(Body, Uid, Req0) of
+        {ok, Key} ->
+            %% V3（B01 §4）：confirm 动作——幂等确认复核点（winner+proof+
+            %% mapping 原子后的只读验证；唯一写路径仍是 finalize settle）。
+            case attach_direct_logic:confirm(Key, Uid) of
+                {ok, Info} ->
+                    reply_ok(Req0, Info);
+                {error, illegal_state} ->
+                    reply_err(Req0, ?ERR_CONFLICT, <<"illegal_state">>, poll);
+                {error, winner_unverified} ->
+                    reply_err(Req0, ?ERR_CONFLICT, <<"winner_unverified">>, poll);
+                {error, not_found} ->
+                    reply_err(Req0, ?ERR_NOT_FOUND, <<"not_found">>, retry_session);
+                {error, _} ->
+                    reply_err(Req0, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>, poll)
+            end;
+        {error, R} ->
+            R
     end;
 route(_, _, Req0, _State) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).

@@ -3,7 +3,8 @@
 -export([issue/3, verify/2, issue_web/3, verify_web/2]).
 
 %% Download capabilities use a purpose-derived key, never a Human access token.
--define(TTL, 600).
+%% V3 TTL 封顶：ordinary/web 下载票据 120s（兑换=一次 mint，重验 ACL）。
+-define(TTL, 120).
 
 issue(Uid, ObjectKey, Secret) when
     is_integer(Uid),

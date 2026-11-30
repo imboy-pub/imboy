@@ -56,6 +56,11 @@
 ) -> ok | {error, conflict | term()}.
 
 %% workspace 级列举
+%% V3（B01 §4 / BEAM=0）：confirm 完整性证据的 proof receipt 复核——
+%% WINNER attempt 链（checksum-PUT 存储端验证 + Copy 逐字节复制 +
+%% proof_sha256==file_hash256）。基础设施域实现；application 不直连账本。
+-callback winner_proof_ok(OrgId :: integer(), WorkspaceId :: integer(), ObjectKey :: binary()) ->
+    ok | {error, term()}.
 -callback list_assignments(OrgId :: integer(), WorkspaceId :: integer()) ->
     {ok, [assignment()]} | {error, term()}.
 

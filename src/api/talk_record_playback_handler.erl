@@ -1,9 +1,9 @@
 -module(talk_record_playback_handler).
--moduledoc "受JWT和短票据双重保护的回放入口：HEAD 有界元数据；GET 302 边缘承载（V3-18 P3）".
-%%% V3-18 P3 边缘化：GET 正文不再经 BEAM spool（attachment_artifact_reader
-%%% with_range/range_spool 收口）——旧接口保留有界鉴权壳（JWT+票据双重
-%%% 守卫、逐请求 recheck、416/HEAD 语义不变、302 不泄私有签名），字节由
-%%% 边缘 OS 进程承载（attachment_edge_proxy_handler）。
+-moduledoc "受JWT和短票据双重保护的回放入口：HEAD 有界元数据；GET 直签 presigned GET 信封（V3 下载直连）".
+%%% V3 下载直连：GET 不再 302 边缘/BEAM 取流——票据逐请求重验后直签
+%%% presigned GET（120s），回 JSON 信封 {url, expires_at(unix 秒), method}；
+%%% 播放器直连 S3（credentials omit；Range resume：403/过期 → 重新 mint）。
+%%% HEAD 有界元数据语义不变（206/416 Range 探测保留）。
 -export([init/2, byte_range/2]).
 
 init(Req, State) ->
@@ -40,49 +40,56 @@ ticket(Req) ->
         _ -> undefined
     end.
 
-respond(Req, #{size := Size}, Uid, Rid, Ticket) ->
-    case byte_range(cowboy_req:header(<<"range">>, Req), Size) of
-        {ok, Status, Start, Length} ->
-            Headers = headers(Status, Start, Length, Size),
-            case cowboy_req:method(Req) of
-                <<"HEAD">> ->
-                    %% HEAD 语义不变：只读元数据（零字节），逐请求 recheck。
+respond(Req, #{size := Size} = Meta, Uid, Rid, Ticket) ->
+    case cowboy_req:method(Req) of
+        <<"HEAD">> ->
+            %% HEAD 语义不变：只读元数据（零字节），逐请求 recheck；
+            %% Range 探测（206/416 头语义）保留。
+            case byte_range(cowboy_req:header(<<"range">>, Req), Size) of
+                {ok, Status, Start, Length} ->
+                    Headers = headers(Status, Start, Length, Size),
                     case talk_record_playback_stream:recheck(Uid, Rid, Ticket) of
                         ok -> {ok, cowboy_req:stream_reply(Status, Headers, Req)};
                         Error -> Error
                     end;
-                _ ->
-                    %% V3-18 P3 边缘承载：GET 正文不再经 BEAM spool
-                    %% （attachment_artifact_reader:with_range 收口）——同一
-                    %% 回放票据 302 到边缘 /edge?ticket=；边缘逐请求回调
-                    %% authorize 重放 ACL 后承载 Range/206/416（
-                    %% attachment_edge_proxy_handler，语义与原 spool 形态
-                    %% 一致）。fail-closed：边缘未配置 → 503，不回退 BEAM。
-                    case attachment_edge_redirect:edge_ready() of
-                        true ->
-                            {ok, attachment_edge_redirect:redirect(Req, Ticket)};
-                        false ->
-                            {ok,
-                                cowboy_req:reply(
-                                    503,
-                                    #{<<"cache-control">> => <<"private, no-store">>},
-                                    <<>>,
-                                    Req
-                                )}
-                    end
+                {error, range_not_satisfiable} ->
+                    {ok,
+                        cowboy_req:reply(
+                            416,
+                            #{
+                                <<"content-range">> =>
+                                    <<"bytes */", (integer_to_binary(Size))/binary>>,
+                                <<"cache-control">> => <<"no-store">>
+                            },
+                            <<>>,
+                            Req
+                        )}
             end;
-        {error, range_not_satisfiable} ->
-            {ok,
-                cowboy_req:reply(
-                    416,
-                    #{
-                        <<"content-range">> =>
-                            <<"bytes */", (integer_to_binary(Size))/binary>>,
-                        <<"cache-control">> => <<"no-store">>
-                    },
-                    <<>>,
-                    Req
-                )}
+        _ ->
+            %% V3 下载直连：GET 不再 302 边缘/BEAM 取流——逐请求 recheck
+            %% （metadata 已验票）后直签 presigned GET，回 200 JSON 信封
+            %% {"url","expires_at"(unix 秒),"method"}；播放器直连 S3
+            %% （Range resume 按 contract：403/过期 → 重新 mint → 按当前
+            %% 播放位置恢复）。本端点不再调用 Edge。
+            Aid = maps:get(attachment_id, Meta),
+            case talk_record_playback_stream:mint_published_audio(Rid, Aid) of
+                {ok, Url, ExpiresAt} ->
+                    Req1 = cowboy_req:set_resp_header(
+                        <<"cache-control">>, <<"private, no-store">>, Req
+                    ),
+                    {ok,
+                        elib_response:success(
+                            Req1,
+                            #{
+                                <<"url">> => Url,
+                                <<"expires_at">> => ExpiresAt,
+                                <<"method">> => <<"GET">>
+                            },
+                            "success."
+                        )};
+                {error, Reason} ->
+                    {error, Reason}
+            end
     end.
 
 headers(Status, Start, Length, Size) ->

@@ -1,78 +1,90 @@
 -module(attach_handler_upload_error_tests).
+-moduledoc "V3（B01 §4 / B10 / T51）：multipart BEAM 流式直传入口停签发——负向断言套件。".
+%% 旧负向矩阵（409/410/413/400 错误映射 + 私有文件生命周期）随端点退役；
+%% 本套件改为负向断言：POST /api/v1/attachment/upload 一律
+%% 410 multipart_upload_retired + retry_action=upgrade_direct_v1，不再流式
+%% 接收正文（不触 multipart 解析/attachment_upload_logic/DB）。
+%% presign &method=multipart 的 upload_url 同步停签发（同 410 信封）。
+
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("kernel/include/file.hrl").
 
-%% Exercise the public handler, real multipart parser/private file lifecycle and
-%% real response envelope. Only transport, authentication and logic are mocked.
-%% 覆盖公开 handler、真实 multipart/私有文件清理和响应构造，不启动数据库。
--define(KEY, <<"u7/file/20260911/file_1/x.jpg">>).
+upload_retired_test_() ->
+    [
+        {"POST upload returns 410 upgrade error without reading body", fun upload_retired/0},
+        {"presign method=multipart stops issuing upload_url", fun presign_multipart_retired/0}
+    ].
 
-upload_error_status_test_() ->
-    [{atom_to_list(Reason), fun() -> assert_upload_error(Reason, 409, 409) end}
-     || Reason <- [content_mismatch, tombstone, session_not_renewable, location_changed,
-                   location_unverified, scope_conflict, historical_location_unverified]] ++
-    [{"original expiry", fun() -> assert_upload_error(invalid_signature_context, 410, 410) end},
-     {"DB error retains envelope", fun() -> assert_upload_error({db_error, pool_down}, 200, 500) end},
-     {"storage error retains envelope", fun() ->
-         assert_upload_error({storage_error, timeout}, 200, 500) end},
-     {"legacy MIME error retains envelope", fun() ->
-         assert_upload_error(invalid_file_type, 200, 400) end},
-     {"legacy size error retains envelope", fun() ->
-         assert_upload_error(file_too_large, 200, 413) end}].
-
-assert_upload_error(Reason, Status, Code) ->
+upload_retired() ->
     Modules = [cowboy_req, auth_ds, attachment_upload_logic],
     meck:new(Modules, [passthrough, no_link]),
-    erase(multipart_handler_path),
     try
         Req = #{},
         meck:expect(auth_ds, current_uid, fun(_) -> 7 end),
         meck:expect(cowboy_req, method, fun(_) -> <<"POST">> end),
         meck:expect(cowboy_req, parse_qs, fun(_) ->
-            [{<<"object_key">>, ?KEY}, {<<"mime_type">>, <<"image/jpeg">>}]
+            [
+                {<<"object_key">>, <<"u7/file/20260911/file_1/x.jpg">>},
+                {<<"mime_type">>, <<"image/jpeg">>}
+            ]
         end),
-        meck:expect(cowboy_req, header, fun(<<"content-type">>, _) ->
-            <<"multipart/form-data; boundary=multipart-boundary-test">>
-        end),
-        meck:expect(cowboy_req, read_body, fun(R, _) ->
-            {ok, multipart_body(), R}
+        meck:expect(cowboy_req, header, fun(_, _) -> undefined end),
+        meck:expect(cowboy_req, set_resp_header, fun(_K, _V, R) -> R end),
+        %% 不再流式接收正文：任何 body 读取/解析都视为失败
+        meck:expect(cowboy_req, read_body, fun(_R, _O) ->
+            erlang:error(body_must_not_be_read)
         end),
         meck:expect(cowboy_req, reply, fun(HttpStatus, Headers, Body, R) ->
             R#{test_status => HttpStatus, test_headers => Headers, test_body => Body}
         end),
-        meck:expect(attachment_upload_logic, upload_multipart,
-            fun(7, ?KEY, <<"image/jpeg">>, Path, 8) ->
-                ?assertEqual({ok, <<"verified">>}, file:read_file(Path)),
-                {ok, #file_info{mode = FileMode}} = file:read_file_info(Path),
-                {ok, #file_info{mode = DirMode}} = file:read_file_info(filename:dirname(Path)),
-                ?assertEqual(8#600, FileMode band 8#777),
-                ?assertEqual(8#700, DirMode band 8#777),
-                put(multipart_handler_path, Path),
-                {error, Reason}
-            end),
+        meck:expect(attachment_upload_logic, upload_multipart, fun() ->
+            erlang:error(upload_logic_must_not_be_reached)
+        end),
         {ok, Result, #{}} = attach_handler:init(Req, #{action => upload}),
-        ?assertEqual(Status, maps:get(test_status, Result)),
+        ?assertEqual(410, maps:get(test_status, Result)),
         Envelope = jsone:decode(maps:get(test_body, Result)),
-        ?assertEqual(Code, maps:get(<<"code">>, Envelope)),
-        case Reason of
-            historical_location_unverified ->
-                ?assertEqual(#{<<"retry_action">> => <<"reupload_new_session">>},
-                    maps:get(<<"payload">>, Envelope));
-            _ -> ok
-        end,
-        Path = get(multipart_handler_path),
-        ?assert(is_list(Path)),
-        ?assertEqual({error, enoent}, file:read_file_info(Path)),
-        ?assertEqual({error, enoent}, file:read_file_info(filename:dirname(Path))),
-        ?assertEqual(1, meck:num_calls(attachment_upload_logic, upload_multipart, 5)),
+        ?assertEqual(410, maps:get(<<"code">>, Envelope)),
+        ?assertEqual(<<"multipart_upload_retired">>, maps:get(<<"msg">>, Envelope)),
+        Meta = maps:get(<<"payload">>, Envelope),
+        ?assertEqual(<<"upgrade_direct_v1">>, maps:get(<<"retry_action">>, Meta)),
+        ?assertEqual(
+            <<"/api/v1/attachment/direct/register">>, maps:get(<<"upgrade">>, Meta)
+        ),
+        ?assertEqual(0, meck:num_calls(attachment_upload_logic, upload_multipart, 0)),
         lists:foreach(fun(M) -> ?assert(meck:validate(M)) end, Modules)
     after
-        erase(multipart_handler_path),
         meck:unload(Modules)
     end.
 
-multipart_body() ->
-    <<"--multipart-boundary-test\r\n"
-      "Content-Disposition: form-data; name=\"file\"; filename=\"x.jpg\"\r\n"
-      "Content-Type: image/jpeg\r\n\r\nverified\r\n"
-      "--multipart-boundary-test--\r\n">>.
+presign_multipart_retired() ->
+    Modules = [cowboy_req, auth_ds, attach_logic],
+    meck:new(Modules, [passthrough, no_link]),
+    try
+        meck:expect(auth_ds, current_uid, fun(_) -> 7 end),
+        meck:expect(cowboy_req, method, fun(_) -> <<"GET">> end),
+        meck:expect(cowboy_req, parse_qs, fun(_) ->
+            [
+                {<<"filename">>, <<"x.jpg">>},
+                {<<"mime_type">>, <<"image/jpeg">>},
+                {<<"method">>, <<"multipart">>}
+            ]
+        end),
+        meck:expect(cowboy_req, header, fun(_, _) -> undefined end),
+        meck:expect(cowboy_req, set_resp_header, fun(_K, _V, R) -> R end),
+        meck:expect(cowboy_req, reply, fun(HttpStatus, Headers, Body, R) ->
+            R#{test_status => HttpStatus, test_headers => Headers, test_body => Body}
+        end),
+        %% multipart 在 presign 投影前即拒：attach_logic:presign 不应被触达
+        meck:expect(attach_logic, presign, fun(_U, _F, _M, _S, _R, _C) ->
+            erlang:error(presign_must_not_be_reached)
+        end),
+        {ok, Result, #{}} = attach_handler:init(#{}, #{action => presign}),
+        ?assertEqual(410, maps:get(test_status, Result)),
+        Envelope = jsone:decode(maps:get(test_body, Result)),
+        ?assertEqual(410, maps:get(<<"code">>, Envelope)),
+        ?assertEqual(<<"multipart_upload_retired">>, maps:get(<<"msg">>, Envelope)),
+        ?assertEqual(0, meck:num_calls(attach_logic, presign, 6)),
+        lists:foreach(fun(M) -> ?assert(meck:validate(M)) end, Modules)
+    after
+        meck:unload(Modules)
+    end.

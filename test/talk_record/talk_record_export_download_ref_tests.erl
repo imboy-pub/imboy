@@ -24,7 +24,7 @@ edge_target_uses_reference_without_reading_artifact_test() ->
             talk_record_export_download:edge_target(ticket())
         ),
         ?assertEqual(0, meck:num_calls(talk_record_export_artifact, read, '_')),
-        ?assertEqual(1, meck:num_calls(attachment_edge_redirect, presign_attachment, [21, 600])),
+        ?assertEqual(1, meck:num_calls(attachment_edge_redirect, presign_attachment, [21, 60])),
         ?assertEqual(1, meck:num_calls(talk_record_export_logic, authorize_tx, [conn, 7, 1]))
     end).
 
@@ -144,7 +144,7 @@ with_fixture(F) ->
         meck:expect(talk_record_export_repo, find_tx, fun(conn, 1, 9) -> {ok, ready_row()} end),
         meck:expect(talk_record_export_repo, expire_tx, fun(conn, 9) -> ok end),
         meck:expect(talk_record_export_artifact, read, fun(_) -> {ok, <<"export content">>} end),
-        meck:expect(attachment_edge_redirect, presign_attachment, fun(21, 600) ->
+        meck:expect(attachment_edge_redirect, presign_attachment, fun(21, 60) ->
             {ok, <<"https://storage.invalid/export">>}
         end),
         F()

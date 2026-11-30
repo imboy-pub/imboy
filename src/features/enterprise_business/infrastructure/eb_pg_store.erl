@@ -39,6 +39,7 @@
     append_message/3,
     advance_assignment/5,
     list_assignments/2,
+    winner_proof_ok/3,
     %% 同一 store 的其余资源写读（canonical 事务 / EB-05+ 复用；同样租户贯穿）
     insert_contact/3,
     ensure_contact_in/5,
@@ -1115,3 +1116,17 @@ truthy(true) -> true;
 truthy(<<"t">>) -> true;
 truthy(<<"true">>) -> true;
 truthy(_Other) -> false.
+
+%% V3（B01 §4 / BEAM=0）：WINNER attempt proof receipt 复核（基础设施域）——
+%% attachment_repo:verify_direct_winner_tx 校验 winner pin + proof_sha256==
+%% file_hash256 + frozen 映射一致；ObjectKey 为企业资产的存储引用。
+%% application 层经本 callback 取证，不直连持久化（铁律 5）。
+-spec winner_proof_ok(integer(), integer(), binary()) -> ok | {error, term()}.
+winner_proof_ok(_OrgId, _WorkspaceId, ObjectKey) when
+    is_binary(ObjectKey), byte_size(ObjectKey) > 0
+->
+    elib_pg:with_conn(fun(Conn) ->
+        attachment_repo:verify_direct_winner_tx(Conn, ObjectKey)
+    end);
+winner_proof_ok(_OrgId, _WorkspaceId, _ObjectKey) ->
+    {error, object_proof_required}.

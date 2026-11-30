@@ -16,6 +16,7 @@
 %%%
 
 -export([presign/5, presign/6, confirm/5, view_url/2, web_view_url/2, download/1, web_download/1]).
+-export([view_url_with_expiry/2, web_view_url_with_expiry/2, download_mint/1]).
 -export([reauthorize_upload_session/2, recheck_content_pin/3]).
 -export([authorize/2]).
 -export([normalize_cipher/1]).
@@ -31,8 +32,10 @@
 
 %% 上传 URL 有效期：1 小时（足够单文件上传）
 -define(PUT_EXPIRES, 3600).
-%% 下载 URL 有效期：受限资源统一 600s（不分级，见设计文档第 8 节）
--define(GET_EXPIRES, 600).
+%% 下载 URL 有效期：V3 TTL 封顶（docs/architecture/attachment-s3-ttl-policy-v3
+%% 冻结矩阵）——ordinary_private/group/channel/moment/talk_record/web 统一
+%% 120s 上限；每次 mint/renew 重验 ACL；已签发 URL 最大剩余窗口 = 120s。
+-define(GET_EXPIRES, 120).
 
 %% Called only by the Disk driver's deferred callback while its OS lock is held.
 %% Disk 持有 OS 锁后才执行短事务复核；原 receipt、冻结身份及结果原样传递。
@@ -912,10 +915,22 @@ can_upload(_Uid, _Scope, _ScopeRef) ->
 
 -spec view_url(integer(), binary()) -> {ok, binary()} | {error, forbidden}.
 view_url(Uid, ObjectKey) ->
+    case view_url_with_expiry(Uid, ObjectKey) of
+        {ok, Url, _ExpiresAt} -> {ok, Url};
+        {error, _} = Error -> Error
+    end.
+
+%% @doc V3 下载直连：view_url 的带过期形态——返回 {ok, Url, ExpiresAt}
+%% （ExpiresAt = unix 秒；每次调用即一次 mint，authorize 全量重验）。
+%% 受限 scope（group/channel/moment/talk_record/disk 历史行）不再签
+%% 下载票据，统一改为 Backend 直签 presigned GET（B01 冻结合同 §1/§2）。
+-spec view_url_with_expiry(integer(), binary()) ->
+    {ok, binary(), integer()} | {error, forbidden}.
+view_url_with_expiry(Uid, ObjectKey) ->
     case attachment_ds:find_by_path(ObjectKey) of
         {ok, Rec} ->
             case authorize(Uid, Rec) of
-                true -> authorized_view(Uid, Rec, ObjectKey);
+                true -> authorized_mint_view(Rec, ObjectKey);
                 false -> {error, forbidden}
             end;
         {error, not_found} ->
@@ -937,18 +952,28 @@ view_url(Uid, ObjectKey) ->
 %% Web never treats a legacy record URL as a trusted Garage location.
 %% Reuse the same authorization and frozen location as the Native view path.
 web_view_url(Uid, ObjectKey) ->
+    case web_view_url_with_expiry(Uid, ObjectKey) of
+        {ok, Url, _ExpiresAt} -> {ok, Url};
+        {error, _} = Error -> Error
+    end.
+
+%% @doc V3 下载直连（Web 面）：每次调用 = 一次 mint（authorize 全量重验）。
+%% 受限 scope 不再签 web 票据 → 直签 presigned GET（120s，客户端 endpoint）。
+-spec web_view_url_with_expiry(integer(), binary()) ->
+    {ok, binary(), integer()} | {error, forbidden}.
+web_view_url_with_expiry(Uid, ObjectKey) ->
     case attachment_ds:find_by_path(ObjectKey) of
         {ok, Rec} ->
             case authorize(Uid, Rec) of
-                true -> web_authorized_view(Uid, Rec, ObjectKey);
+                true -> web_authorized_mint(Rec, ObjectKey);
                 false -> {error, forbidden}
             end;
         _ ->
             {error, forbidden}
     end.
 
-web_authorized_view(
-    Uid, #{<<"storage_driver">> := <<"garage">>, <<"scope">> := Scope} = Rec, Key
+web_authorized_mint(
+    #{<<"storage_driver">> := <<"garage">>, <<"scope">> := Scope} = Rec, Key
 ) when
     Scope =:= <<"group">>;
     Scope =:= <<"channel">>;
@@ -956,10 +981,15 @@ web_authorized_view(
     Scope =:= <<"talk_record">>
 ->
     case trusted_frozen_garage(Key, Rec) of
-        {ok, _} -> web_ticket_view(Uid, Key);
-        _ -> {error, forbidden}
+        {ok, Frozen} ->
+            case attachment_client_presign:presign_frozen(Frozen, ?GET_EXPIRES) of
+                {ok, Url, ExpiresAt} -> {ok, Url, ExpiresAt};
+                {error, _} -> {error, forbidden}
+            end;
+        _ ->
+            {error, forbidden}
     end;
-web_authorized_view(_, #{<<"storage_driver">> := <<"garage">>} = Rec, Key) ->
+web_authorized_mint(#{<<"storage_driver">> := <<"garage">>} = Rec, Key) ->
     case attachment_storage:frozen_location(Key, Rec) of
         {ok, #{
             driver := garage,
@@ -979,22 +1009,18 @@ web_authorized_view(_, #{<<"storage_driver">> := <<"garage">>} = Rec, Key) ->
                         ?GET_EXPIRES,
                         Cfg
                     ),
-                    web_attachment_targets:resolve_garage(Url, Bucket, PhysicalKey);
+                    case web_attachment_targets:resolve_garage(Url, Bucket, PhysicalKey) of
+                        {ok, _} -> {ok, Url, mint_expires_at()};
+                        {error, _} = Error -> Error
+                    end;
                 _ ->
                     {error, forbidden}
             end;
         _ ->
             {error, forbidden}
     end;
-web_authorized_view(_, _, _) ->
+web_authorized_mint(_, _) ->
     {error, forbidden}.
-
-web_ticket_view(Uid, Key) ->
-    Secret = config_ds:env(jwt_key, <<>>),
-    case attachment_download_ticket:issue_web(Uid, Key, Secret) of
-        {ok, Ticket} -> web_attachment_targets:web_ticket_url(Ticket);
-        _ -> {error, forbidden}
-    end.
 
 %% Called by edge for every Web GET/HEAD. Never fall back to a legacy URL.
 web_download(Ticket) ->
@@ -1047,65 +1073,63 @@ trusted_frozen_garage(Key, Rec) ->
 %% Group/channel/moment URLs are checked again on every HTTP read.
 %% talk_record（T06/DESIGN §10.3 回听行）：同样逐次续票重验撤销版本——
 %% 记录撤权/删除后票据续签即失败，不签发长期直读地址。
-authorized_view(Uid, #{<<"storage_driver">> := <<"disk">>}, ObjectKey) ->
-    ticket_view(Uid, ObjectKey);
-authorized_view(Uid, #{<<"scope">> := Scope}, ObjectKey) when
-    Scope =:= <<"group">>;
-    Scope =:= <<"channel">>;
-    Scope =:= <<"moment">>;
-    Scope =:= <<"talk_record">>
-->
-    ticket_view(Uid, ObjectKey);
-authorized_view(_, Rec, ObjectKey) ->
-    client_sign_view(Rec, ObjectKey).
+%% V3：受限 scope 不再签下载票据（content 票据兑换入口保留为排空窗口
+%% 兼容路径），统一 Backend 直签 presigned GET（每次调用=一次 mint）。
+authorized_mint_view(#{<<"storage_driver">> := <<"disk">>}, _ObjectKey) ->
+    %% disk 历史行：边缘只承载 S3 → 直签链同样隐藏拒绝（V3-20 后不存在）。
+    {error, forbidden};
+authorized_mint_view(Rec, ObjectKey) ->
+    client_mint_view(Rec, ObjectKey).
 
-%% 仅客户端直读使用公共 endpoint；下载票据/edge 继续使用内部签名。
-client_sign_view(#{<<"storage_driver">> := <<"garage">>} = Rec, Key) ->
+%% @doc authorize 通过后的直签 mint：garage 冻结位置 → 客户端 endpoint
+%% presigned GET；public 资源 → 公开 URL；legacy fastdfs → 既有存储 URL；
+%% 其余（旧桶形态）→ elib_oss 公开 endpoint presign。统一 {ok, Url, Exp}。
+client_mint_view(#{<<"storage_driver">> := <<"garage">>} = Rec, Key) ->
     case attachment_storage:frozen_location(Key, Rec) of
-        {ok, #{
-            driver := garage,
-            container := Bucket,
-            key := PhysicalKey,
-            garage_config := Cfg
-        }} ->
-            case elib_s3_sign:client_endpoint(Cfg) of
-                {ok, Endpoint} ->
-                    {ok,
-                        elib_s3_sign:presign_url_at(
-                            <<"GET">>,
-                            Endpoint,
-                            Bucket,
-                            PhysicalKey,
-                            <<>>,
-                            calendar:universal_time(),
-                            ?GET_EXPIRES,
-                            Cfg
-                        )};
-                _ ->
-                    {error, forbidden}
+        {ok, #{driver := garage} = Location} ->
+            case attachment_client_presign:presign_frozen(Location, ?GET_EXPIRES) of
+                {ok, Url, ExpiresAt} -> {ok, Url, ExpiresAt};
+                {error, _} -> {error, forbidden}
             end;
         _ ->
             {error, forbidden}
     end;
-client_sign_view(Rec, Key) ->
-    sign_view(Rec, Key).
+client_mint_view(#{<<"scope">> := <<"public">>}, <<"u", _/binary>> = ObjectKey) ->
+    {ok, elib_oss:public_url_for_key(ObjectKey), mint_expires_at()};
+client_mint_view(Rec, <<"/", _/binary>> = ObjectKey) ->
+    %% 旧 go-fastdfs 历史附件：path 以 / 开头，非 Garage object_key。
+    Url =
+        case maps:get(<<"url">>, Rec, null) of
+            null -> ObjectKey;
+            <<>> -> ObjectKey;
+            U -> U
+        end,
+    {ok, Url, mint_expires_at()};
+client_mint_view(Rec, ObjectKey) ->
+    Scope = maps:get(<<"scope">>, Rec, <<"private">>),
+    Bucket = elib_oss:get_bucket(Scope),
+    {ok, elib_oss:presign_get_for_key(Bucket, ObjectKey, ?GET_EXPIRES), mint_expires_at()}.
 
-ticket_view(Uid, ObjectKey) ->
-    case attachment_download_ticket:issue(Uid, ObjectKey, config_ds:env(jwt_key, <<>>)) of
-        {ok, Ticket} ->
-            Base = config_ds:env(base_url, <<>>),
-            case uri_string:parse(Base) of
-                #{scheme := Scheme, host := Host} when
-                    (Scheme =:= <<"http">> orelse Scheme =:= <<"https">>), Host =/= <<>>
-                ->
-                    Query = uri_string:compose_query([{<<"ticket">>, Ticket}]),
-                    {ok, <<
-                        (string:trim(Base, trailing, "/"))/binary,
-                        "/api/v1/attachment/content?",
-                        Query/binary
-                    >>};
-                _ ->
-                    {error, forbidden}
+%% 公开 URL / legacy URL 无签名过期概念；expires_at 给出统一的重新 mint
+%% 节拍上限（与受限 mint 同 TTL，客户端按先到先失效处理）。
+mint_expires_at() -> erlang:system_time(second) + ?GET_EXPIRES.
+
+%% V3 下载直连：票据兑换 = 一次 mint（B01 合同 §2——旧 ticket 兑换语义
+%% 保留为排空窗口兼容路径：verify 票据 + 当前 ACL 全量重验 + 直签
+%% presigned GET，TTL=ordinary 120s）。Edge authorize 回调继续走
+%% download/1（内部签名，B13 才随 Edge 退役）。
+download_mint(Ticket) ->
+    case attachment_download_ticket:verify(Ticket, config_ds:env(jwt_key, <<>>)) of
+        {ok, Uid, ObjectKey} -> download_mint_authorized(Uid, ObjectKey);
+        _ -> {error, forbidden}
+    end.
+
+download_mint_authorized(Uid, ObjectKey) ->
+    case attachment_ds:find_by_path(ObjectKey) of
+        {ok, Rec} ->
+            case authorize(Uid, Rec) of
+                true -> authorized_mint_view(Rec, ObjectKey);
+                false -> {error, forbidden}
             end;
         _ ->
             {error, forbidden}

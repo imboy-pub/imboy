@@ -147,7 +147,7 @@ direct_row_signs_physical_key() ->
     end),
     ?assert(is_binary(Url)),
     ?assertEqual(PhysicalKey, CapturedKey),
-    ?assertEqual(600, Ttl),
+    ?assertEqual(120, Ttl),
     ok.
 
 legacy_row_falls_back_to_logical_key() ->
@@ -158,7 +158,7 @@ legacy_row_falls_back_to_logical_key() ->
     end),
     ?assert(is_binary(Url)),
     ?assertEqual(LogicalKey, CapturedKey, '历史行必须回落逻辑键'),
-    ?assertEqual(600, Ttl),
+    ?assertEqual(120, Ttl),
     ok.
 
 ticket_download_per_request_acl() ->
@@ -188,15 +188,15 @@ window_values_frozen() ->
             "sed -E 's/.*,[[:space:]]*([0-9]+)\\).*/\\1/' | tr -d '\\n'"
         )
     ),
-    ?assertEqual(600, GetExpires),
+    ?assertEqual(120, GetExpires),
     TicketTtl = list_to_integer(
         os:cmd(
             "grep -m1 'define(TTL' src/lib/attachment_download_ticket.erl | "
             "sed -E 's/.*,[[:space:]]*([0-9]+)\\).*/\\1/' | tr -d '\\n'"
         )
     ),
-    ?assertEqual(600, TicketTtl),
+    ?assertEqual(120, TicketTtl),
     %% 响应缓存策略：download handler 必须 private,no-store（缓存不跨身份）
     HandlerSrc = os:cmd("grep -c 'private, no-store' src/api/attachment_download_handler.erl"),
-    ?assertEqual(1, list_to_integer(string:trim(HandlerSrc))),
+    ?assert(list_to_integer(string:trim(HandlerSrc)) >= 1),
     ok.

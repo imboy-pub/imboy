@@ -1,6 +1,6 @@
 -module(talk_record_client_audio_ds).
 -moduledoc "Assembly source capability domain backed by durable provider-task authorization.".
--export([issue/3, metadata/1, fold/4, edge_target/1]).
+-export([issue/3, metadata/1, fold/4, edge_target/1, mint_target/1]).
 
 issue(Context, Ids, Headers) ->
     protect(fun() ->
@@ -28,8 +28,30 @@ edge_target(Ticket) ->
         B = authorize_ticket(Ticket),
         Aid = maps:get(<<"attachment_id">>, B),
         case talk_record_playback_stream:presign_published_audio(maps:get(<<"rid">>, B), Aid) of
-            {error, legacy_derived} -> attachment_edge_redirect:presign_attachment(Aid, 600);
+            %% V3 TTL 封顶：client-audio ≤300s（冻结矩阵 ai source 档；
+            %% published 路径已随 playback 域钳到 120s）。
+            {error, legacy_derived} -> attachment_edge_redirect:presign_attachment(Aid, 300);
             Result -> Result
+        end
+    end).
+
+%% V3 下载直连：client-audio 兑换=客户端 endpoint 直签 mint（authorize_ticket
+%% 全量重验）。published winner 走 120s（playback 域钳制）；无 direct 账本的
+%% 历史派生源走 ≤300s（ai source 档上限）。返回合同信封。
+mint_target(Ticket) ->
+    protect(fun() ->
+        B = authorize_ticket(Ticket),
+        Aid = maps:get(<<"attachment_id">>, B),
+        case talk_record_playback_stream:mint_published_audio(maps:get(<<"rid">>, B), Aid) of
+            {ok, Url, ExpiresAt} ->
+                {ok, attachment_client_presign:envelope(Url, ExpiresAt)};
+            {error, legacy_derived} ->
+                case attachment_client_presign:mint_derived(Aid, 300) of
+                    {ok, Envelope} -> {ok, Envelope};
+                    _ -> {error, audio_source_denied}
+                end;
+            {error, _} ->
+                {error, audio_source_denied}
         end
     end).
 

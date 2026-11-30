@@ -36,6 +36,7 @@
     verify_ticket_ref/1,
     verify_ticket_ref/4,
     edge_target/1,
+    mint_direct/1,
     stream_url/3,
     ttl_seconds/0
 ]).
@@ -43,7 +44,10 @@
 -include_lib("kernel/include/logger.hrl").
 -include("log.hrl").
 
--define(DEFAULT_TTL_SECONDS, 300).
+%% V3 TTL 封顶：export = min(60s, 导出剩余寿命)（冻结矩阵上限；env 钳制
+%% 30..60，ttl_seconds/0）。
+-define(DEFAULT_TTL_SECONDS, 60).
+-define(MAX_TTL_SECONDS, 60).
 -define(DOWNLOAD_AUDIENCE, <<"talk_record_export_download">>).
 
 %% ===================================================================
@@ -128,7 +132,8 @@ edge_target(Ticket) ->
                     <<"md">> -> <<"md">>;
                     _ -> <<"txt">>
                 end,
-            case attachment_edge_redirect:presign_attachment(Aid, 600) of
+            %% V3 TTL 封顶：export presign 60s（冻结矩阵上限）。
+            case attachment_edge_redirect:presign_attachment(Aid, 60) of
                 {ok, Url} ->
                     {ok, {Url, <<"talk-record-export.", Ext/binary>>}};
                 Error ->
@@ -139,6 +144,34 @@ edge_target(Ticket) ->
         {error, Reason} ->
             {error, Reason}
     end.
+
+%% V3 下载直连：同一 claim 校验链（verify_ticket_ref 全量 ACL 重验）→
+%% 客户端 endpoint 直签 presigned GET（min(60s, 导出剩余寿命)=60s TTL 上
+%% 限）。返回 {ok, {Url, ExpiresAt(unix 秒), Filename}}。
+mint_direct(Ticket) when is_binary(Ticket) ->
+    case verify_ticket_ref(Ticket) of
+        {ok, #{<<"attachment_id">> := Aid, <<"format">> := Format}} when
+            is_integer(Aid), Aid > 0
+        ->
+            Ext =
+                case Format of
+                    <<"md">> -> <<"md">>;
+                    _ -> <<"txt">>
+                end,
+            Filename = <<"talk-record-export.", Ext/binary>>,
+            case attachment_client_presign:mint_derived(Aid, 60) of
+                {ok, #{<<"url">> := Url, <<"expires_at">> := ExpiresAt}} ->
+                    {ok, {Url, ExpiresAt, Filename}};
+                _ ->
+                    {error, export_ticket_invalid}
+            end;
+        {ok, _} ->
+            {error, export_ticket_invalid};
+        {error, Reason} ->
+            {error, Reason}
+    end;
+mint_direct(_) ->
+    {error, export_ticket_invalid}.
 
 %% @private 字节自由形态：同一 claim 校验链，止于导出行复核（不触工件）。
 verify_bound_ref_ticket(Ticket, Expected) when is_binary(Ticket) ->
@@ -224,12 +257,13 @@ recheck_export_ref(_) ->
 %% 配置
 %% ===================================================================
 
-%% @doc 下载票据寿命（秒；默认 300——短时受控，导出寿命内多次下载各自
-%% 重新开票重验，§4"每次下载重验"）。
+%% @doc 下载票据寿命（秒；默认 60——V3 冻结上限 min(60s, 导出剩余寿命)，
+%% 导出寿命内多次下载各自重新开票重验，§4"每次下载重验"；env 覆盖允许
+%% 更短但不得超过 60s 合同上限）。
 -spec ttl_seconds() -> pos_integer().
 ttl_seconds() ->
     case config_ds:env(imboy, talk_record_export_download_ttl_seconds, ?DEFAULT_TTL_SECONDS) of
-        N when is_integer(N), N >= 30, N =< 3600 -> N;
+        N when is_integer(N), N >= 30, N =< ?MAX_TTL_SECONDS -> N;
         _ -> ?DEFAULT_TTL_SECONDS
     end.
 

@@ -26,28 +26,40 @@ open(Req) ->
 ticket([{<<"ticket">>, T}]) when is_binary(T), byte_size(T) > 0, byte_size(T) =< 8192 -> T;
 ticket(_) -> undefined.
 respond(Req, T, #{size := N, headers := Base}) ->
-    case byte_range(cowboy_req:header(<<"range">>, Req), N) of
-        {ok, Status, Start, Length} ->
-            H = headers(Status, Start, Length, N, Base),
-            case cowboy_req:method(Req) of
-                <<"HEAD">> ->
+    case cowboy_req:method(Req) of
+        <<"HEAD">> ->
+            %% HEAD 有界元数据语义不变（Range 探测 206/416 保留）。
+            case byte_range(cowboy_req:header(<<"range">>, Req), N) of
+                {ok, Status, Start, Length} ->
+                    H = headers(Status, Start, Length, N, Base),
                     case talk_record_client_audio_logic:metadata(T) of
                         {ok, _} -> cowboy_req:stream_reply(Status, H, Req);
                         _ -> deny(Req)
                     end;
                 _ ->
-                    cowboy_req:reply(503, #{<<"cache-control">> => <<"no-store">>}, <<>>, Req)
+                    cowboy_req:reply(
+                        416,
+                        #{
+                            <<"cache-control">> => <<"no-store">>,
+                            <<"content-range">> =>
+                                <<"bytes */", (integer_to_binary(N))/binary>>
+                        },
+                        <<>>,
+                        Req
+                    )
             end;
         _ ->
-            cowboy_req:reply(
-                416,
-                #{
-                    <<"cache-control">> => <<"no-store">>,
-                    <<"content-range">> => <<"bytes */", (integer_to_binary(N))/binary>>
-                },
-                <<>>,
-                Req
-            )
+            %% V3 下载直连：GET 直签 presigned GET，回 JSON 信封
+            %% {url, expires_at(unix 秒), method}（旧 503 边缘壳退役）。
+            case talk_record_client_audio_logic:mint_target(T) of
+                {ok, Envelope} ->
+                    Req1 = cowboy_req:set_resp_header(
+                        <<"cache-control">>, <<"private, no-store">>, Req
+                    ),
+                    elib_response:success(Req1, Envelope, "success.");
+                _ ->
+                    deny(Req)
+            end
     end.
 safe_open(Req) ->
     try

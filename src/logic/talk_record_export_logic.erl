@@ -501,13 +501,34 @@ download_ready(VisRow, #{<<"state">> := <<"ready">>} = Row) ->
             end),
             {error, export_expired};
         false ->
-            talk_record_export_download:issue(
-                maps:get(<<"record_id">>, Row),
-                maps:get(<<"id">>, Row),
-                maps:get(<<"requester_id">>, Row),
-                maps:get(<<"expires_at">>, Row),
-                maps:get(<<"acl_revision">>, VisRow, 1)
-            );
+            case
+                talk_record_export_download:issue(
+                    maps:get(<<"record_id">>, Row),
+                    maps:get(<<"id">>, Row),
+                    maps:get(<<"requester_id">>, Row),
+                    maps:get(<<"expires_at">>, Row),
+                    maps:get(<<"acl_revision">>, VisRow, 1)
+                )
+            of
+                {ok, Payload = #{<<"ticket">> := Ticket}} ->
+                    %% V3 下载直连：open 即 mint——导出工件直签 presigned
+                    %% GET（min(60s, 剩余)）；url/expires_at(unix 秒)/method/
+                    %% filename 一次给齐；mint 失败回退网关流 URL（票据链
+                    %% 排空窗口兼容，形状保持旧载荷）。
+                    case talk_record_export_download:mint_direct(Ticket) of
+                        {ok, {Url, ExpiresAt, Filename}} ->
+                            {ok, Payload#{
+                                <<"url">> => Url,
+                                <<"expires_at">> => ExpiresAt,
+                                <<"method">> => <<"GET">>,
+                                <<"filename">> => Filename
+                            }};
+                        _ ->
+                            {ok, Payload}
+                    end;
+                Other ->
+                    Other
+            end;
         _ ->
             %% expires_at 为 NULL（数据残缺）：按到期拒绝（fail-closed）
             {error, export_expired}

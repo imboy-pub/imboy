@@ -1,6 +1,6 @@
 -module(talk_record_playback_parts).
 -moduledoc "Authenticated playback of completed, confirmed source parts.".
--export([open/2, metadata/4, recheck/4, recheck_part/5, edge_target/2]).
+-export([open/2, metadata/4, recheck/4, recheck_part/5, edge_target/2, mint_part/4]).
 
 -define(AUD, <<"talk_record_playback_parts">>).
 
@@ -101,6 +101,41 @@ edge_target(_, _) ->
     {error, playback_ticket_invalid}.
 
 edge_part(Uid, Rid, Ticket, Seq, P) ->
+    case part_location(Uid, Rid, Ticket, Seq, P) of
+        {ok, Location, Size, Hash} ->
+            %% V3 TTL 封顶：parts presign 120s（冻结矩阵上限）。
+            case attachment_storage_garage:presign_snapshot(Location, 120) of
+                {ok, Url} -> {ok, {verified_part, Url, Size, Hash}};
+                Error -> Error
+            end;
+        Error ->
+            Error
+    end.
+
+%% V3 下载直连：同一 recheck/winner/legacy 链 → 客户端 endpoint 直签。
+%% 返回 {ok, Url, ExpiresAt, Size, Hash}（size/sha256 为既有有界 metadata）。
+%% 调用方必须已重验 ACL（票据 verify + recheck_part）。
+mint_part(Uid, Rid, Ticket, Seq) when is_binary(Ticket), is_integer(Seq), Seq >= 0 ->
+    case metadata(Uid, Rid, Ticket, Seq) of
+        {ok, P} ->
+            case part_location(Uid, Rid, Ticket, Seq, P) of
+                {ok, Location, Size, Hash} ->
+                    case attachment_client_presign:presign_frozen(Location, 120) of
+                        {ok, Url, ExpiresAt} -> {ok, {Url, ExpiresAt, Size, Hash}};
+                        {error, _} -> {error, playback_media_unavailable}
+                    end;
+                Error ->
+                    Error
+            end;
+        Error ->
+            Error
+    end;
+mint_part(_, _, _, _) ->
+    {error, playback_ticket_invalid}.
+
+%% @doc 分片 winner/legacy 位置解析（recheck_part + direct 账本复核；
+%% legacy 历史分片必须持可信 SHA-256 proof receipt，否则 fail-closed）。
+part_location(Uid, Rid, Ticket, Seq, P) ->
     Aid = maps:get(<<"attachment_id">>, P),
     Size = maps:get(<<"byte_size">>, P),
     Hash = maps:get(<<"sha256">>, P),
@@ -132,10 +167,7 @@ edge_part(Uid, Rid, Ticket, Seq, P) ->
                 {ok, #{<<"path">> := Path} = Row} ->
                     case attachment_storage:frozen_location(Path, Row) of
                         {ok, #{driver := garage} = Location} ->
-                            case attachment_storage_garage:presign_snapshot(Location, 300) of
-                                {ok, Url} -> {ok, {verified_part, Url, Size, Hash}};
-                                Error -> Error
-                            end;
+                            {ok, Location, Size, Hash};
                         _ ->
                             {error, playback_media_unavailable}
                     end;
@@ -147,14 +179,32 @@ edge_part(Uid, Rid, Ticket, Seq, P) ->
     end.
 
 %% Only an object with no direct ledger can take the legacy hash-verified path.
+%% V3（B01 §7 gate 4 / B09）：legacy 历史分片必须持**可信 SHA-256 proof
+%% receipt**（独立 worker 对物理对象字节核对后落账
+%% attachment_talk_part_proof）——无 proof fail-closed：不晋升、明确错误
+%% part_proof_required（Edge 的逐请求字节 hash 比对职责随其退役移交）。
 legacy_part_tx(C, Path, Row) ->
     Sql = <<
         "SELECT EXISTS (SELECT 1 FROM attach_pending WHERE object_key=$1 AND direct_state IS NOT NULL) "
         "OR EXISTS (SELECT 1 FROM attach_direct_attempt WHERE object_key=$1) AS direct"
     >>,
     case elib_pg:query(C, Sql, [Path]) of
-        {ok, [#{<<"direct">> := false}]} -> {ok, Row};
+        {ok, [#{<<"direct">> := false}]} -> require_part_proof_tx(C, Path, Row);
         _ -> {error, playback_media_unavailable}
+    end.
+
+require_part_proof_tx(C, Path, Row) ->
+    Sql = <<
+        "SELECT 1 FROM attachment_talk_part_proof"
+        " WHERE object_key=$1 AND sha256=$2 AND size=$3"
+    >>,
+    case
+        elib_pg:query(C, Sql, [Path, maps:get(<<"file_hash256">>, Row), maps:get(<<"size">>, Row)])
+    of
+        {ok, [_]} -> {ok, Row};
+        {ok, []} -> {error, part_proof_required};
+        {error, missing_table} -> {error, part_proof_required};
+        {error, _} -> {error, part_proof_required}
     end.
 
 verified(Uid, Rid, Ticket) when is_binary(Ticket) ->

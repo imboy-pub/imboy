@@ -13,7 +13,8 @@
 
 -export([issue/2, verify/1, verify/2, subject/0]).
 
--define(TTL, 300).
+%% V3 TTL 封顶：EB/Seat/Visitor 60s（冻结矩阵上限；edge 兑换=一次 mint 重验）。
+-define(TTL, 60).
 
 subject() ->
     <<"eb_asset_download">>.

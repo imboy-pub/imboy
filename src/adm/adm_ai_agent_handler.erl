@@ -316,7 +316,7 @@ roles(_, Req0, _State) ->
 %% ===================================================================
 %% direct-v1 AI 头像（step-13，协议 §5 Admin 身份域）：
 %%   POST /api/adm/ai_agent/avatar_direct  {op: register|declare|grant|
-%%     finalize|publish, ...} —— application 主体（org/app），不借 Human
+%%     finalize|publish|preview, ...} —— application 主体（org/app），不借 Human
 %%     凭据；正文不经本入口（FormData 旧入口保留至前端切换后退役）。
 %% ===================================================================
 -spec avatar_direct(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
@@ -415,6 +415,27 @@ avatar_direct_op(<<"finalize">>, Body, AdminId) ->
         attach_direct_logic:finalize(
             Key, elib_cnv:safe_to_integer(maps:get(<<"attempt_id">>, Body, 0))
         )
+    end);
+%% V3（B01 §3）：未发布预览 60s 直签（alias/actor 每次 mint 重验）——
+%% 响应载荷 = 合同信封 {url, expires_at(unix 秒), method}；published 返回
+%% 公开 URL（expires_at 缺省不携带，公开直读无窗口语义）。
+avatar_direct_op(<<"preview">>, Body, AdminId) ->
+    with_app_session(Body, AdminId, fun(Key) ->
+        case attach_direct_logic:avatar_preview(Key, maps:get(<<"agent_id">>, Body, <<>>)) of
+            {ok, #{public_url := Url} = Info} ->
+                case maps:get(expires_at, Info, undefined) of
+                    undefined ->
+                        {ok, #{<<"url">> => Url, <<"method">> => <<"GET">>}};
+                    ExpiresAt ->
+                        {ok, #{
+                            <<"url">> => Url,
+                            <<"expires_at">> => ExpiresAt,
+                            <<"method">> => <<"GET">>
+                        }}
+                end;
+            {error, _} = Error ->
+                Error
+        end
     end);
 avatar_direct_op(<<"publish">>, Body, AdminId) ->
     with_app_session(Body, AdminId, fun(Key) ->

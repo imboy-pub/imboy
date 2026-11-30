@@ -1030,31 +1030,45 @@ declared_matches_stored(Row, Claims) ->
         {Stored, Declared} -> {error, {object_hash_mismatch, Declared, Stored}}
     end.
 
-%% 对象仍必须存在且内容哈希与元数据一致（防「PUT 后对象被换/被删」）。
+%% V3（B01 §4 / BEAM=0）：confirm 完整性证据**全部对象存储侧**——
+%%   (a) 有界 HEAD：对象存在 + size 与元数据一致（防「PUT 后对象被换/被删」
+%%       的存在性/大小面）；
+%%   (b) 既有 proof receipt：WINNER attempt 链复核（checksum-PUT 存储端
+%%       验证 + Copy 逐字节复制 + proof_sha256==file_hash256）——
+%%       attachment_repo:verify_direct_winner_tx。
+%% 正文不再全量读进 BEAM（≤25MiB 旧形态退役）。无 proof 的对象 fail-closed
+%% （object_proof_required），不晋升。
 object_integrity(OrgId, Ws, Row, Params) ->
     Asset = port(Params, asset),
-    case Asset:stream_content(OrgId, Ws, maps:get(id, Row)) of
-        {ok, {content_stream, Bytes}} ->
-            check_bytes(Row, Bytes);
-        {ok, Other} ->
-            {error, {unexpected_content_stream, Other}};
+    Store = port(Params, store),
+    ObjectKey = maps:get(object_key, Row, undefined),
+    case Asset:head_content(OrgId, Ws, maps:get(id, Row)) of
+        {ok, #{size := Size}} ->
+            case size_matches(Row, Size) of
+                ok ->
+                    %% proof receipt 经 store 端口复核（铁律 5：不直连账本）。
+                    case Store:winner_proof_ok(OrgId, Ws, ObjectKey) of
+                        ok -> ok;
+                        {error, not_confirmed} -> {error, object_proof_required};
+                        {error, _} = Err -> Err
+                    end;
+                {error, _} = Err ->
+                    Err
+            end;
+        {error, not_found} ->
+            {error, {object_unreadable, not_found}};
         {error, Reason} ->
             {error, {object_unreadable, Reason}}
     end.
 
-check_bytes(Row, Bytes) ->
-    Expected = maps:get(object_hash, Row, undefined),
-    Actual = eb_asset_content:sha256_hex(Bytes),
-    case {Actual =:= Expected, byte_size(Bytes)} of
-        {false, _} ->
-            {error, {integrity_check_failed, Expected, Actual}};
-        {true, Size} ->
-            case maps:get(size_bytes, Row, undefined) of
-                Size -> ok;
-                undefined -> ok;
-                OtherSize -> {error, {size_mismatch, OtherSize, Size}}
-            end
-    end.
+size_matches(Row, Size) when is_integer(Size) ->
+    case maps:get(size_bytes, Row, undefined) of
+        Size -> ok;
+        undefined -> ok;
+        OtherSize -> {error, {size_mismatch, OtherSize, Size}}
+    end;
+size_matches(_, _) ->
+    {error, {object_unreadable, head_size_unavailable}}.
 
 %% 保留期：已确认附件的 retain_until **不得短于**所属消息；短了就 fail-closed
 %% （不缩短、也不偷偷延长元数据——元数据延长没有对应的冻结 callback）。
@@ -1229,47 +1243,31 @@ content_status_gate(_OrgId, _Ws, Row, _Params) ->
             {error, {not_confirmed, Other}}
     end.
 
-%% V3-17（G17）：正文读链切边缘——鉴权链（绑定门/ACL/status 门）全部原样
-%% 保留，止于 Row；此后 BEAM **不再读字节**：签 EB 下载票据（claims=本链已
-%% 确立的鉴权事实），302 到边缘 `/edge?ticket=`。边缘逐字节请求回调
-%% authorize 重放完整 ACL（edge_authorize_content/1）。fail-closed：边缘
-%% 未配置或位置非 garage 一律 {error,_}，不回退 BEAM 取流。
+%% V3 下载直连（B01 冻结合同 §1/§2；原 V3-17 边缘票据链退役为排空窗口
+%% 兼容路径）：鉴权链（绑定门/ACL/status 门）全部原样保留，止于 Row；
+%% BEAM 不读字节——content_read 直接经 download_location 冻结位置以
+%% **客户端 endpoint** 直签 presigned GET（60s，eb/seat/visitor 档上限）。
+%% 载荷沿用既有 redirect_url 键 + 新增 expires_at（unix 秒）+ method。
+%% fail-closed：位置非 garage / 签发凭据缺失一律 {error,_}，不回退 BEAM。
 content_read(OrgId, Ws, Row, Params) ->
     EdgeAsset = port(Params, edge_asset),
-    case EdgeAsset:check_download(OrgId, Ws, maps:get(id, Row)) of
-        ok ->
-            case actor_scope(Params) of
-                {ok, Actor} ->
-                    Claims0 = #{
-                        org_id => OrgId,
-                        workspace_id => Ws,
-                        asset_id => maps:get(id, Row),
-                        actor_kind => maps:get(kind, Actor),
-                        actor_id => maps:get(id, Actor)
-                    },
-                    Claims = lists:foldl(
-                        fun(K, Acc) ->
-                            case maps:get(K, Params, undefined) of
-                                undefined -> Acc;
-                                V -> Acc#{K => V}
-                            end
-                        end,
-                        Claims0,
-                        [
-                            conversation_id,
-                            visitor_session_id,
-                            visitor_token_id,
-                            visitor_installation_id
-                        ]
-                    ),
-                    issue_redirect(Claims, Row);
-                {error, _} = Err ->
-                    Err
-            end;
+    AssetId = maps:get(id, Row),
+    case EdgeAsset:presign_download_client(OrgId, Ws, AssetId) of
+        {ok, #{<<"url">> := Url, <<"expires_at">> := ExpiresAt}} ->
+            {ok, #{
+                redirect_url => Url,
+                expires_at => ExpiresAt,
+                method => <<"GET">>,
+                asset_id => AssetId,
+                object_hash => maps:get(object_hash, Row, undefined),
+                mime => maps:get(mime, Row, <<"application/octet-stream">>),
+                size_bytes => maps:get(size_bytes, Row, undefined)
+            }};
         {error, Reason} ->
             {error, {object_unreadable, Reason}}
     end.
 
+%% V3-17 排空窗口兼容（B13 随 Edge 清理批退役）：EB 票据 → 边缘 302 URL。
 issue_redirect(Claims, Row) ->
     case eb_asset_download_ticket:issue(Claims, config_ds:env(jwt_key, <<>>)) of
         {ok, Ticket} ->

@@ -39,6 +39,13 @@
 -callback stream_content(OrgId :: integer(), WorkspaceId :: integer(), AssetId :: asset_id()) ->
     {ok, content_stream()} | {error, term()}.
 
+%% V3（B01 §4 / BEAM=0）：confirm 完整性证据的对象存储侧形态——有界 HEAD
+%% 元数据（存在性 + size），正文不再全量读进 BEAM。只回元数据（无句柄/key）。
+%% 配套 proof 证据（checksum-PUT 存储端验证 + WINNER attempt proof）由
+%% application 层经直接账本复核函数取得。
+-callback head_content(OrgId :: integer(), WorkspaceId :: integer(), AssetId :: asset_id()) ->
+    {ok, #{size := non_neg_integer()}} | {error, term()}.
+
 %% @doc 仅由 Org policy 或未确认对象回收触发；不由 uploader 决定，
 %% 也不由离职流程触发。
 -callback delete_private(OrgId :: integer(), WorkspaceId :: integer(), AssetId :: asset_id()) ->
