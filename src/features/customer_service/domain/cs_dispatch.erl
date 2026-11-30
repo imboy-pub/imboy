@@ -6,7 +6,7 @@
 %%%
 %%% 纯净性（铁律 4）：无 I/O、无库读；坐席快照（含 `active_count`）由调用方
 %%% 显式传入，本模块只做选择与容量判定。真正的 DB 级并发裁决在
-%%% `cs_pg_session:claim/4`（seat 行锁内 CAS），本模块是同一判定的 domain 真源。
+%%% `cs_pg_session:claim_session/7`（seat 行锁内 CAS），本模块是同一判定的 domain 真源。
 %%%
 %%% presence 接入（CS-BE-05，渐进式契约）：seat 快照可选键 `derived_status`
 %%% （由 `cs_presence:annotate/3` 注入的运行态派生值）。键**存在**时，仅
@@ -48,29 +48,41 @@
 %% 无候选 → `{error, no_seat_available}`（上层保持会话 queued）。
 -spec select_seat(integer(), [seat()]) -> {ok, integer()} | {error, no_seat_available}.
 select_seat(OrgId, Seats) when is_integer(OrgId), is_list(Seats) ->
-    Candidates = [
-        S
-     || S <- Seats,
-        maps:get(organization_id, S, undefined) =:= OrgId,
-        maps:get(enabled, S, false) =:= true,
-        presence_online(S),
-        maps:get(active_count, S, 0) < maps:get(max_concurrent, S, 0)
-    ],
-    case Candidates of
-        [] ->
-            {error, no_seat_available};
-        _ ->
-            Sorted = lists:sort(
-                fun(A, B) ->
-                    {maps:get(active_count, A), maps:get(business_identity_id, A)} =<
-                        {maps:get(active_count, B), maps:get(business_identity_id, B)}
-                end,
-                Candidates
-            ),
-            {ok, maps:get(business_identity_id, hd(Sorted))}
+    case best_seat(OrgId, Seats, none) of
+        none -> {error, no_seat_available};
+        Seat when is_map(Seat) -> {ok, maps:get(business_identity_id, Seat)};
+        {_ActiveCount, IdentityId} -> {ok, IdentityId}
     end;
 select_seat(_OrgId, _Seats) ->
     {error, no_seat_available}.
+
+best_seat(_OrgId, [], Best) ->
+    Best;
+best_seat(OrgId, [Seat | Rest], Best) ->
+    Eligible =
+        maps:get(organization_id, Seat, undefined) =:= OrgId andalso
+            maps:get(enabled, Seat, false) =:= true andalso
+            presence_online(Seat) andalso
+            maps:get(active_count, Seat, 0) < maps:get(max_concurrent, Seat, 0),
+    Next =
+        case Eligible of
+            true ->
+                compare_seat(Seat, Best);
+            false ->
+                Best
+        end,
+    best_seat(OrgId, Rest, Next).
+
+%% 旧排序只有在至少两个候选时才读取排序键。
+compare_seat(Seat, none) ->
+    Seat;
+compare_seat(Seat, First) when is_map(First) ->
+    min(seat_rank(First), seat_rank(Seat));
+compare_seat(Seat, BestRank) ->
+    min(BestRank, seat_rank(Seat)).
+
+seat_rank(Seat) ->
+    {maps:get(active_count, Seat), maps:get(business_identity_id, Seat)}.
 
 %% CS-BE-05：presence 派生在线过滤——仅在快照带 `derived_status` 键时生效
 %% （渐进式契约：无键 = 旧调用方，行为与历史版本一致）。

@@ -38,6 +38,28 @@ tie_breaks_by_smallest_identity_test() ->
     {ok, Picked} = cs_dispatch:select_seat(?ORG, Seats),
     ?assertEqual(?SEAT_A, Picked).
 
+presence_filters_unavailable_seats_and_preserves_legacy_snapshots_test() ->
+    Seats = [
+        (seat(?SEAT_A, 0, 5, 1))#{derived_status => away},
+        (seat(?SEAT_B, 0, 5, 1))#{derived_status => busy},
+        (seat(?SEAT_C, 0, 5, 1))#{derived_status => offline},
+        (seat(?SEAT_C, 2, 5, 1))#{derived_status => online},
+        seat(?SEAT_B, 2, 5, 1)
+    ],
+    ?assertEqual({ok, ?SEAT_B}, cs_dispatch:select_seat(?ORG, Seats)),
+    ?assertEqual({ok, ?SEAT_C}, cs_dispatch:select_seat(?ORG, lists:sublist(Seats, 4))),
+    ?assertEqual(
+        {error, no_seat_available}, cs_dispatch:select_seat(?ORG, lists:sublist(Seats, 3))
+    ).
+
+missing_active_count_is_allowed_for_the_only_eligible_seat_test() ->
+    Missing = maps:remove(active_count, seat(?SEAT_A, 0, 5, 1)),
+    Full = seat(?SEAT_B, 5, 5, 1),
+    Eligible = seat(?SEAT_B, 1, 5, 1),
+    ?assertEqual({ok, ?SEAT_A}, cs_dispatch:select_seat(?ORG, [Full, Missing])),
+    ?assertError({badkey, active_count}, cs_dispatch:select_seat(?ORG, [Missing, Eligible])),
+    ?assertError({badkey, active_count}, cs_dispatch:select_seat(?ORG, [Eligible, Missing])).
+
 single_seat_org_works_test() ->
     Seats = [seat(?SEAT_A, 0, 3, 7)],
     {ok, ?SEAT_A} = cs_dispatch:select_seat(?ORG, Seats).
