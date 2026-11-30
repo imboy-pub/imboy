@@ -120,6 +120,29 @@ presign_operation(_, _Uid, _Qs, Req0, _State) ->
     elib_response:error(Req0, <<"不支持的操作"/utf8>>, ?ERR_BAD_REQUEST).
 
 do_presign_register(Uid, Qs, Req0) ->
+    %% V3：&method=multipart 的 upload_url **停签发**（multipart BEAM 入口
+    %% 410 退役，T51）——在 presign 登记之前即按升级错误返回（不给任何
+    %% upload 能力，不触发 pending 登记）；put_url 主路径不受影响。
+    case proplists:get_value(<<"method">>, Qs, <<"put">>) of
+        <<"multipart">> ->
+            Req1 = cowboy_req:set_resp_header(
+                <<"cache-control">>, <<"private, no-store">>, Req0
+            ),
+            elib_response:error_with_status(
+                Req1,
+                ?ERR_GONE,
+                <<"multipart_upload_retired">>,
+                #{
+                    <<"retry_action">> => <<"upgrade_direct_v1">>,
+                    <<"upgrade">> => <<"/api/v1/attachment/direct/register">>
+                },
+                ?ERR_GONE
+            );
+        _ ->
+            do_presign_register_(Uid, Qs, Req0)
+    end.
+
+do_presign_register_(Uid, Qs, Req0) ->
     FileName = proplists:get_value(<<"filename">>, Qs, <<"file">>),
     MimeType = proplists:get_value(<<"mime_type">>, Qs, <<"application/octet-stream">>),
     Scope = proplists:get_value(<<"scope">>, Qs, <<"private">>),
@@ -127,27 +150,7 @@ do_presign_register(Uid, Qs, Req0) ->
     ClientUploadId = proplists:get_value(<<"client_upload_id">>, Qs, undefined),
     case attach_logic:presign(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) of
         {ok, Data0} ->
-            %% V3：&method=multipart 的 upload_url **停签发**（multipart BEAM
-            %% 入口 410 退役，T51）——multipart 请求按升级错误返回，不再给
-            %% upload_url；put_url 主路径不变。
-            case proplists:get_value(<<"method">>, Qs, <<"put">>) of
-                <<"multipart">> ->
-                    Req1 = cowboy_req:set_resp_header(
-                        <<"cache-control">>, <<"private, no-store">>, Req0
-                    ),
-                    elib_response:error_with_status(
-                        Req1,
-                        ?ERR_GONE,
-                        <<"multipart_upload_retired">>,
-                        #{
-                            <<"retry_action">> => <<"upgrade_direct_v1">>,
-                            <<"upgrade">> => <<"/api/v1/attachment/direct/register">>
-                        },
-                        ?ERR_GONE
-                    );
-                _ ->
-                    elib_response:success(Req0, Data0, "success.")
-            end;
+            elib_response:success(Req0, Data0, "success.");
         {error, invalid_file_type} ->
             elib_response:error(Req0, <<"不支持的文件类型"/utf8>>, ?ERR_BAD_REQUEST);
         {error, invalid_client_upload_id} ->

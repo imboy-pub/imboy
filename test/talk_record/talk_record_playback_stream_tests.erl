@@ -83,26 +83,26 @@ stream_bytes_and_revocation_test_() ->
                 qs => <<"ticket=", T/binary>>,
                 headers => #{<<"range">> => <<"bytes=2-5">>}
             },
-            %% 边缘未配置：GET fail-closed 503（不回退 BEAM 取流）。
-            %% base_url 一并 unset：edge_base() 有 base_url+/edge 回退语义，
-            %% worker VM 配置注入 base_url 时 503 场景会误得 302。
-            ok = application:unset_env(imboy, base_url),
-            ok = application:unset_env(imboy, edge_base_url),
-            {ok, Resp503, _} = talk_record_playback_handler:init(Base, #{
+            %% V3 下载直连：GET 直签 presigned GET（200 JSON 信封，不再 302
+            %% 边缘/503）——mint 边界 mock（attachment_client_presign），
+            %% 播放器直连 S3（credentials omit；Range resume 按 contract）。
+            %% mint 边界 mock（handler 合同级：直签信封由 logic 产出）。
+            meck:new(talk_record_playback_stream, [passthrough, no_link, unstick]),
+            meck:expect(talk_record_playback_stream, mint_published_audio, fun(_Rid, _Aid) ->
+                {ok, <<"https://s3.example.invalid/b/k?X-Amz-Signature=x">>,
+                    erlang:system_time(second) + 120}
+            end),
+            {ok, RespMint, _} = talk_record_playback_handler:init(Base, #{
                 current_uid => 700001
             }),
-            ?assertEqual(503, maps:get(status, Resp503)),
-            Reads = meck:num_calls(attachment_artifact_reader, with_range, '_'),
-            %% 配置边缘基址：GET 302 到边缘（同一票据，不泄私有签名）。
-            ok = application:set_env(imboy, edge_base_url, <<"http://127.0.0.1:13992/edge">>),
-            {ok, Resp302, _} = talk_record_playback_handler:init(Base, #{
-                current_uid => 700001
-            }),
-            ?assertEqual(302, maps:get(status, Resp302)),
+            Payload = elib_response_test_payload(RespMint),
             ?assertEqual(
-                <<"http://127.0.0.1:13992/edge?ticket=", T/binary>>,
-                maps:get(<<"location">>, maps:get(response_headers, Resp302))
+                <<"https://s3.example.invalid/b/k?X-Amz-Signature=x">>,
+                maps:get(<<"url">>, Payload)
             ),
+            ?assert(is_integer(maps:get(<<"expires_at">>, Payload))),
+            ?assertEqual(<<"GET">>, maps:get(<<"method">>, Payload)),
+            Reads = meck:num_calls(attachment_artifact_reader, with_range, '_'),
             put(stream_bytes, []),
             {ok, Head, _} = talk_record_playback_handler:init(Base#{method => <<"HEAD">>}, #{
                 current_uid => 700001
@@ -188,10 +188,16 @@ edge_source_gate_test_() ->
                 ?assertEqual(1, meck:num_calls(attachment_edge_redirect, presign_attachment, '_')),
                 ?assertEqual(1, meck:num_calls(attachment_storage_garage, presign_snapshot, '_'))
             after
-                [meck:unload(M) || M <- Mods]
+                [catch meck:unload(M) || M <- Mods]
             end
         end)
     end}.
+
+%% elib_response 经 meck 的 cowboy_req:reply/4 落到 Req map（test_status/
+%% test_body 形状由 stream_setup 的 reply expect 决定）。
+elib_response_test_payload(Resp) ->
+    Envelope = jsone:decode(maps:get(response_body, Resp)),
+    maps:get(<<"payload">>, Envelope).
 
 stream_setup() ->
     Prev = setup(),
@@ -223,8 +229,8 @@ stream_setup() ->
         )
     end),
     ok = meck:new(cowboy_req, [passthrough, unstick, no_link]),
-    meck:expect(cowboy_req, reply, fun(Status, H, _B, Req) ->
-        Req#{status => Status, response_headers => H}
+    meck:expect(cowboy_req, reply, fun(Status, H, B, Req) ->
+        Req#{status => Status, response_headers => H, response_body => B}
     end),
     meck:expect(cowboy_req, stream_reply, fun(Status, H, Req) ->
         Req#{status => Status, response_headers => H}
@@ -247,10 +253,21 @@ stream_setup() ->
 stream_cleanup(Prev) ->
     application:unset_env(imboy, edge_base_url),
     application:unset_env(imboy, base_url),
-    lists:foreach(fun meck:unload/1, [cowboy_req, attachment_artifact_reader, elib_pg]),
+    %% 防御式卸载（前置用例失败跳过部分 mock 安装时不得级联崩溃）
+    [
+        catch meck:unload(M)
+     || M <- [
+            cowboy_req,
+            attachment_artifact_reader,
+            elib_pg,
+            attachment_edge_redirect,
+            talk_record_playback_stream,
+            attachment_client_presign
+        ]
+    ],
     erase(stream_bytes),
     erase(revoke_after_chunk),
-    cleanup(Prev).
+    catch cleanup(Prev).
 
 setup() ->
     Prev = application:get_env(imboy, jwt_key),
@@ -259,7 +276,7 @@ setup() ->
     meck:expect(talk_record_repo, find_visible, fun(_, _) -> {ok, row(1, <<"available">>)} end),
     Prev.
 cleanup(Prev) ->
-    meck:unload(talk_record_repo),
+    catch meck:unload(talk_record_repo),
     case Prev of
         {ok, V} -> application:set_env(imboy, jwt_key, V);
         undefined -> application:unset_env(imboy, jwt_key)

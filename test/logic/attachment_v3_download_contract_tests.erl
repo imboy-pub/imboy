@@ -102,12 +102,15 @@ ticket_ttl_cap() ->
     Key = <<"u990002/contract/y.png">>,
     Now = erlang:system_time(second),
     {ok, Token} = attachment_download_ticket:issue(Uid, Key, ?JWT_KEY),
-    #{<<"exp">> := Exp, <<"iat">> := Iat} = imboy_jwt:verify(Token, derived_key(?JWT_KEY)),
+    {ok, #{<<"exp">> := Exp, <<"iat">> := Iat}} = imboy_jwt:verify(
+        Token, derived_key(?JWT_KEY)
+    ),
     ?assert(Exp - Iat =< 120),
-    %% web 派生域同源同上限
+    %% web 派生域同源同上限（issue_web = issue 双层派生：
+    %% HMAC(HMAC(secret, web-purpose), attach-purpose)）
     {ok, WebToken} = attachment_download_ticket:issue_web(Uid, Key, ?JWT_KEY),
-    #{<<"exp">> := Exp2, <<"iat">> := Iat2} = imboy_jwt:verify(
-        WebToken, web_derived_key(?JWT_KEY)
+    {ok, #{<<"exp">> := Exp2, <<"iat">> := Iat2}} = imboy_jwt:verify(
+        WebToken, derived_key(web_derived_key(?JWT_KEY))
     ),
     ?assert(Exp2 - Iat2 =< 120),
     Now =:= Now orelse ok.
@@ -141,7 +144,9 @@ eb_ttl_cap() ->
     },
     Now = erlang:system_time(second),
     {ok, Token} = eb_asset_download_ticket:issue(Claims, ?JWT_KEY),
-    #{<<"exp">> := Exp, <<"iat">> := Iat} = imboy_jwt:verify(Token, eb_derived_key(?JWT_KEY)),
+    {ok, #{<<"exp">> := Exp, <<"iat">> := Iat}} = imboy_jwt:verify(
+        Token, eb_derived_key(?JWT_KEY)
+    ),
     ?assert(Exp - Iat =< 60),
     Now =:= Now orelse ok.
 

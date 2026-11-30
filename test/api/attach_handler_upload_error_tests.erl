@@ -37,7 +37,7 @@ upload_retired() ->
         meck:expect(cowboy_req, reply, fun(HttpStatus, Headers, Body, R) ->
             R#{test_status => HttpStatus, test_headers => Headers, test_body => Body}
         end),
-        meck:expect(attachment_upload_logic, upload_multipart, fun() ->
+        meck:expect(attachment_upload_logic, upload_multipart, fun(_, _, _, _, _) ->
             erlang:error(upload_logic_must_not_be_reached)
         end),
         {ok, Result, #{}} = attach_handler:init(Req, #{action => upload}),
