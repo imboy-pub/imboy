@@ -71,7 +71,7 @@ overseas_baseline_capabilities_match_community_test_() ->
 overseas_baseline_profile_normalize_test_() ->
     ?TEST_SIMPLE(fun() ->
         ?assertEqual(
-            [community, enterprise, overseas_baseline, phase1_delivery],
+            [standard, audited, overseas_baseline, phase1_delivery],
             imboy_profile_preset:supported_profiles()
         ),
         ?assertEqual(overseas_baseline, imboy_profile_preset:normalize_profile(overseas_baseline)),
