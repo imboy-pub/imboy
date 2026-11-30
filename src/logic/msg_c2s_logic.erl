@@ -220,7 +220,7 @@ send_service_response(To, MsgId, CurrentUid, From, Payload0, RespMap, TopicId, C
 -spec handle_sync(integer(), list(map()), non_neg_integer()) -> map().
 handle_sync(CurrentUid, Cursors, Limit) when is_list(Cursors) ->
     ClampedLimit = erlang:min(erlang:max(Limit, 1), 100),
-    %% 1. 先鉴权过滤，得到授权会话的 {ConvKey, Seq}
+    %% 1. 先鉴权过滤；群会话保留读者身份供归档事务复核。
     %% E2EE-2026-012（Task 8/LT-03）：c2g 游标钳制到当前 open 世代 start_seq-1，
     %% seq=0/越界游标不能拉到入群前归档；与 /msg/history 同源谓词。
     Authed = lists:filtermap(
@@ -248,7 +248,9 @@ handle_sync(CurrentUid, Cursors, Limit) when is_list(Cursors) ->
         end,
     %% 3. 按原授权顺序组装每个会话的结果(空会话过滤，语义同原逐条 {ok,[]}->false)
     Results = lists:filtermap(
-        fun({ConvKey, Seq}) ->
+        fun(Cursor) ->
+            ConvKey = element(1, Cursor),
+            Seq = element(2, Cursor),
             case maps:get(ConvKey, Grouped, []) of
                 [] ->
                     false;
@@ -257,7 +259,9 @@ handle_sync(CurrentUid, Cursors, Limit) when is_list(Cursors) ->
                     Rows = lists:reverse(RevRows),
                     Messages = [
                         messaging_logic:encode_history_msg(CurrentUid, R)
-                     || R <- Rows
+                     || R <- Rows,
+                        maps:get(history_action, R, undefined) =/= group_edit_skipped,
+                        maps:get(history_action, R, undefined) =/= group_revoke_skipped
                     ],
                     NextSeq = messaging_logic:next_seq_from_rows(Rows, Seq),
                     {true, #{
@@ -278,10 +282,10 @@ handle_sync(_CurrentUid, _Cursors, _Limit) ->
 %% conv_key 格式: "c2c:{min_uid}:{max_uid}" 或 "c2g:{group_id}"
 %% @doc E2EE-2026-012（Task 8/LT-03）：鉴权 + 游标钳制二合一。
 %% c2c：会话两端之一即可，游标不钳制。c2g：共享授权谓词（open 世代 start_seq），
-%% 返回 {true, {ConvKey, max(Seq, StartSeq-1)}}——下游 `seq > cursor` 查询因此
-%% 不会越过 join boundary；deny / 缺边界 fail-closed 丢弃该会话。
+%% 归档事务按同一读者再确认世代，且用真实起始序号处理编辑控制。
 -spec authorize_conv_cursor(integer(), binary(), integer()) ->
-    {true, {binary(), integer()}} | false.
+    {true, {binary(), integer()} | {binary(), integer(), {group_reader, integer(), integer()}}}
+    | false.
 authorize_conv_cursor(CurrentUid, <<"c2c:", Rest/binary>> = ConvKey, Seq) ->
     case binary:split(Rest, <<":">>) of
         [UidA, UidB] ->
@@ -298,7 +302,7 @@ authorize_conv_cursor(CurrentUid, <<"c2g:", GidBin/binary>> = ConvKey, Seq) ->
     Gid = ec_cnv:to_integer(GidBin),
     case group_ds:authorize_group_history(CurrentUid, Gid) of
         {ok, #{start_seq := StartSeq}} ->
-            {true, {ConvKey, erlang:max(Seq, StartSeq - 1)}};
+            {true, {ConvKey, erlang:max(Seq, StartSeq - 1), {group_reader, CurrentUid, Gid}}};
         {error, denied} ->
             false
     end;

@@ -632,15 +632,15 @@ put_sender_did(Data, _Did) ->
 
 %% @doc 根据消息ID列表查询群离线消息
 %% @param Ids 消息ID列表
-%% @param Column 要查询的列名
+%% @param Column 要查询的列名；{offline, Columns} 同时返回供离线投影使用的编辑事实
 %% @return {ok, Rows} 查询成功返回map列表 | {error, Reason} 查询失败
 %% @example msg_c2g_repo:list_by_ids([<<"msg1">>, <<"msg2">>], <<"payload">>).
--spec list_by_ids(list(binary()), binary()) -> {ok, list(map())} | {error, any()}.
+-spec list_by_ids(list(binary()), binary() | {offline, binary()}) ->
+    {ok, list(map())} | {error, any()}.
 list_by_ids([], _Column) ->
     {ok, []};
-list_by_ids(Ids, Column) ->
+list_by_ids(Ids, <<"accepted_at">>) ->
     Tb = tablename(),
-    % 使用安全的参数化查询，避免SQL注入
     Placeholders = iolist_to_binary(
         lists:join(
             <<",">>,
@@ -657,11 +657,28 @@ list_by_ids(Ids, Column) ->
         " AND (expire_at IS NULL OR expire_at > NOW())"
     >>,
     Sql =
-        <<"SELECT ", Column/binary, " FROM ", Tb/binary, Where/binary, " ORDER BY created_at ASC">>,
-    % 将Ids转换为参数列表
-    Params = [Id || Id <- Ids],
-    % ?DEBUG_LOG(Sql),
-    elib_pg:query(Sql, Params).
+        <<"SELECT accepted_at FROM ", Tb/binary, Where/binary, " ORDER BY created_at ASC">>,
+    elib_pg:query(Sql, Ids);
+list_by_ids(Ids, {offline, Column}) ->
+    EditColumns = <<
+        ", edit.c2g_edit_original_id, edit.c2g_edit_accepted_seq, edit.c2g_edit_revoked_at_ms"
+    >>,
+    EditJoin = <<
+        " LEFT JOIN LATERAL ("
+        "SELECT e.original_msg_id AS c2g_edit_original_id, e.accepted_seq AS c2g_edit_accepted_seq,"
+        " floor(extract(epoch FROM target_rev.accepted_at)*1000)::bigint AS c2g_edit_revoked_at_ms"
+        " FROM public.c2g_forward_edit_fact e"
+        " LEFT JOIN public.c2g_revoke_fact target_rev"
+        " ON target_rev.group_id=e.group_id AND target_rev.original_msg_id=e.original_msg_id"
+        " WHERE e.action_msg_id=m.msg_id AND e.group_id=m.to_id AND e.actor_uid=m.from_id"
+        " AND (m.e2ee IS NULL OR m.e2ee='null'::jsonb)"
+        ") edit ON true"
+    >>,
+    msg_history_projection_repo:list_c2g_projected_rows(
+        tablename(), Ids, Column, EditColumns, EditJoin
+    );
+list_by_ids(Ids, Column) ->
+    msg_history_projection_repo:list_c2g_projected_rows(tablename(), Ids, Column, <<>>, <<>>).
 
 %% @doc 根据消息ID查找群聊消息
 %% @param Id 消息ID

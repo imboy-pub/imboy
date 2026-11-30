@@ -68,7 +68,10 @@ history(ConvKey, AfterSeq, Limit) ->
 %% @param Cursors [{ConvKey :: binary(), AfterSeq :: integer()}]
 %% @end
 %%-------------------------------------------------------------------
--spec history_batch([{binary(), integer()}], pos_integer()) ->
+-spec history_batch(
+    [{binary(), integer()} | {binary(), integer(), {group_reader, integer(), integer()}}],
+    pos_integer()
+) ->
     {ok, list(map())} | {error, term()}.
 history_batch(Cursors, Limit) ->
     msg_archive_repo:get_history_batch(Cursors, Limit).
@@ -122,13 +125,27 @@ safe_heads(ChatType, Items) ->
     msg_archive_repo:safe_heads(ChatType, Items).
 
 %% @doc R02/D05：一致快照下的增量历史（行 + B 边界 + 终态空洞）。
--spec safe_history(binary(), integer(), pos_integer(), binary(), integer(), integer()) ->
+-spec safe_history(
+    binary(),
+    integer(),
+    pos_integer(),
+    binary(),
+    integer(),
+    integer() | {group_reader, pos_integer(), pos_integer()}
+) ->
     {ok, list(map()), non_neg_integer(), [{integer(), binary()}]} | {error, term()}.
 safe_history(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB) ->
     msg_archive_repo:safe_history(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB).
 
 %% @doc R02/D05：晚到补齐的有界范围补扫（见 msg_archive_repo:backfill/6）。
--spec backfill(binary(), integer(), pos_integer(), binary(), integer(), integer()) ->
+-spec backfill(
+    binary(),
+    integer(),
+    pos_integer(),
+    binary(),
+    integer(),
+    integer() | {group_reader, pos_integer(), pos_integer()}
+) ->
     {ok, list(map()), non_neg_integer(), boolean()} | {error, term()}.
 backfill(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB) ->
     msg_archive_repo:backfill(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB).

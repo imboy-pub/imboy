@@ -461,7 +461,10 @@ history_context_read(ConvKey, Target, Limit, ChatType, Uid, PeerA, MinSeq, DID) 
     integer(),
     binary(),
     binary(),
-    fun((binary(), integer(), integer(), integer()) -> {ok, map()} | {error, binary(), integer()})
+    fun(
+        (binary(), integer(), integer(), integer() | {group_reader, pos_integer(), pos_integer()}) ->
+            {ok, map()} | {error, binary(), integer()}
+    )
 ) ->
     {ok, map()} | {error, binary(), integer()}.
 run_history_scope(CurrentUid, ChatType, PeerIdEnc, Fun) ->
@@ -549,6 +552,8 @@ build_history_gaps(MinSeq, AfterSeq2, TerminalGaps) ->
 %% P3-3（审查发现修复轮）：safe_history/backfill 归档查询失败原先被
 %% `_Reason` 吞掉，两条路径失败不可区分且无日志。补 logger 级错误日志
 %% 保留完整错误元组；对外文案与状态码不变（API 合同零变化）。
+history_unavailable(permission_denied) ->
+    {error, <<"无权限访问该群消息历史"/utf8>>, ?ERR_ACCESS_DENIED};
 history_unavailable(Reason) ->
     ?ERROR_LOG([messaging_history_unavailable, Reason]),
     {error, <<"消息历史暂不可用，请确认服务已开启 msg_archive_enabled"/utf8>>, ?ERR_INTERNAL_SERVER_ERROR}.
@@ -650,7 +655,7 @@ validate_history_params(ChatType, _, _) ->
 
 %% @private R02：带原始 peer 信息的授权校验（B 边界/补扫需要 per-conv 范围）。
 %% 返回 {ok, ConvKey, MinSeq, PeerA, PeerB}：
-%%   C2C → PeerA=CurrentUid, PeerB=对方 uid；C2G → PeerA=Gid, PeerB=0。
+%%   C2C → PeerA=CurrentUid, PeerB=对方 uid；C2G → PeerA=Gid, PeerB=已授权成员及世代下界。
 validate_history_scope(<<"c2c">>, PeerIdEnc, CurrentUid) when PeerIdEnc =/= <<>> ->
     case parse_history_peer_id(PeerIdEnc) of
         {ok, PeerId} ->
@@ -663,7 +668,8 @@ validate_history_scope(<<"c2g">>, PeerIdEnc, CurrentUid) when PeerIdEnc =/= <<>>
         {ok, Gid} ->
             case group_ds:authorize_group_history(CurrentUid, Gid) of
                 {ok, #{start_seq := MinSeq}} ->
-                    {ok, msg_archive_ds:conv_key_c2g(Gid), MinSeq, Gid, 0};
+                    {ok, msg_archive_ds:conv_key_c2g(Gid), MinSeq, Gid,
+                        {group_reader, CurrentUid, MinSeq}};
                 {error, denied} ->
                     {error, permission_denied}
             end;
@@ -694,6 +700,11 @@ encode_history_msg(_CurrentUid, Row) ->
         case maps:get(history_action, Row, undefined) of
             edit -> Base#{<<"history_action">> => <<"edit">>};
             revoke -> Base#{<<"history_action">> => <<"revoke">>};
+            group_edit -> Base#{<<"history_action">> => <<"group_edit">>};
+            group_edit_revoked -> Base#{<<"history_action">> => <<"group_edit_revoked">>};
+            group_edit_skipped -> Base#{<<"history_action">> => <<"group_edit_skipped">>};
+            group_revoke_action -> Base#{<<"history_action">> => <<"group_revoke_action">>};
+            group_revoke_skipped -> Base#{<<"history_action">> => <<"group_revoke_skipped">>};
             _ -> Base
         end,
     Row1 = Projected#{

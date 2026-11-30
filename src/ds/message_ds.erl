@@ -714,13 +714,31 @@ check_and_notify_offline_msgs(Uid, DID) ->
     % 计算各类型消息数量
     C2CCount = length(C2CMsgs),
     C2GCount = length(C2GMsgs),
+
+    %% Terminal and edit projections need ordered HTTP processing before ACK.
+    C2GNeedsPull = lists:any(
+        fun
+            (#{<<"offline_edit">> := true}) ->
+                true;
+            (#{<<"offline_edit">> := <<"revoked">>}) ->
+                true;
+            (#{<<"offline_edit">> := <<"pending">>}) ->
+                true;
+            (#{<<"offline_terminal">> := Terminal}) ->
+                Terminal =:= <<"revoke">> orelse Terminal =:= <<"revoke_action">>;
+            (_) ->
+                false
+        end,
+        C2GMsgs
+    ),
     S2CCount = length(S2CMsgs),
     % ?DEBUG_LOG([<<"Offline msgs for Uid ">>, Uid,
     %             <<": C2C=">>, C2CCount, <<", C2G=">>, C2GCount, <<", S2C=">>, S2CCount]),
     % 处理各类型离线消息，收集是否需要发送pull通知
     {NeedPull1, NeedPull2, NeedPull3} = {
         handle_offline_msgs(Uid, DID, <<"C2C">>, C2CMsgs, C2CCount, Threshold),
-        handle_offline_msgs(Uid, DID, <<"C2G">>, C2GMsgs, C2GCount, Threshold),
+        C2GNeedsPull orelse
+            handle_offline_msgs(Uid, DID, <<"C2G">>, C2GMsgs, C2GCount, Threshold),
         handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, S2CCount, Threshold)
     },
 

@@ -1228,7 +1228,51 @@ handle_sync_clamps_c2g_cursor_to_open_generation_test_() ->
             %% clamp：客户端旧游标 3 → max(3, start_seq-1)=9，下游以此查询
             ?assertEqual(9, maps:get(<<"next_seq">>, R)),
             ?assertEqual(
-                1, meck:num_calls(msg_archive_ds, history_batch, [[{<<"c2g:777">>, 9}], 50])
+                1,
+                meck:num_calls(msg_archive_ds, history_batch, [
+                    [{<<"c2g:777">>, 9, {group_reader, 777, 777}}], 50
+                ])
+            )
+        end
+    ).
+
+handle_sync_preserves_skipped_control_cursor_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_ds, [
+                {'authorize_group_history', 2, fun(100, 777) -> {ok, #{start_seq => 10}} end}
+            ]},
+            {msg_archive_ds, [
+                {'history_batch', 2, fun([{<<"c2g:777">>, 9, {group_reader, 100, 777}}], 2) ->
+                    {ok, [
+                        #{
+                            <<"conv_key">> => <<"c2g:777">>,
+                            <<"conv_seq">> => 10,
+                            history_action => group_edit_skipped
+                        },
+                        #{
+                            <<"conv_key">> => <<"c2g:777">>,
+                            <<"conv_seq">> => 11,
+                            history_action => group_revoke_skipped
+                        }
+                    ]}
+                end}
+            ]}
+        ],
+        fun() ->
+            Cursors = [#{<<"conv_key">> => <<"c2g:777">>, <<"seq">> => 3}],
+            ?assertMatch(
+                #{
+                    <<"results">> := [
+                        #{
+                            <<"conv_key">> := <<"c2g:777">>,
+                            <<"messages">> := [],
+                            <<"next_seq">> := 11,
+                            <<"has_more">> := true
+                        }
+                    ]
+                },
+                msg_c2s_logic:handle_sync(100, Cursors, 2)
             )
         end
     ).
