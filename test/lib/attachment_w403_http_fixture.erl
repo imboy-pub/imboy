@@ -262,7 +262,9 @@ seed(S) ->
     }),
     Did = <<"w403-device-", (maps:get(run, S))/binary>>,
     own_resource(owned_cache_keys, [{user_device_active, Actor, Did}]),
-    ok = qr_login_logic:log_device_login(Actor, Did, <<"w403">>, <<"web">>),
+    %% web 分支按 -spec 返回 {ok, DeviceRowId}（非 web 平台才归一为 ok）；
+    %% 本调用点 Platform 恒为 <<"web">>，按产品合同解包（run18 实证 {ok, TSID} 被旧断言拒）。
+    {ok, _} = qr_login_logic:log_device_login(Actor, Did, <<"w403">>, <<"web">>),
     SeatToken = token_ds:encrypt_seat_token(Actor, Did),
     Installation = cs_pg_test_fixture:id(),
     Visitor = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),

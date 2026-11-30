@@ -12,7 +12,9 @@
     up_to_date/2,
     entry_route/1,
     receipt_collect/2,
+    receipt_collect/3,
     receipt_verify/3,
+    receipt_verify/4,
     write_receipt/2
 ]).
 
@@ -52,9 +54,22 @@ key_iolist(All) ->
         V = maps:get(K, All),
         [atom_to_list(K), $= | value_iolist(V)]
     end,
-    [[Field(K), $\n]
-     || K <- [otp, erts, arch, compiler_opts, erlc_opts,
-              test_mode, features, src, include, test, deps]].
+    [
+        [Field(K), $\n]
+     || K <- [
+            otp,
+            erts,
+            arch,
+            compiler_opts,
+            erlc_opts,
+            test_mode,
+            features,
+            src,
+            include,
+            test,
+            deps
+        ]
+    ].
 
 value_iolist(V) when is_map(V) ->
     Entries = lists:sort(maps:to_list(V)),
@@ -93,7 +108,8 @@ up_to_date(BuildDir, ExpectedMods) ->
 %%   3) 其余（裸 make eunit / 裸 make eunit-local）→ quality_full
 %% eunit-legacy 目标不进入本函数：它在 Makefile 两条分支都落
 %% eunit-local-legacy（强制 legacy，无需读取 MAKECMDGOALS）。
-entry_route(#{backend_acceptance := "1"}) -> backend_acceptance;
+entry_route(#{backend_acceptance := "1"}) ->
+    backend_acceptance;
 entry_route(Org) when is_map(Org) ->
     case defined(inner, Org) of
         true ->
@@ -136,6 +152,43 @@ receipt_collect(OutDir, AppFile) ->
             }};
         {error, Reason} ->
             {error, Reason}
+    end.
+
+receipt_collect(OutDir, AppFile, TestDirs) ->
+    case receipt_collect(OutDir, AppFile) of
+        {ok, Receipt} -> {ok, Receipt#{test_beams => test_beams(".", TestDirs)}};
+        Error -> Error
+    end.
+
+test_beams(Repo, Dirs) ->
+    maps:from_list([
+        {Dir,
+            maps:from_list([
+                {filename:basename(File), file_sha(File)}
+             || File <- filelib:wildcard(filename:join([Repo, Dir, "*.beam"]))
+            ])}
+     || Dir <- Dirs
+    ]).
+
+receipt_verify(ReceiptPath, Repo, Key, TestDirs) ->
+    case read_receipt(ReceiptPath) of
+        {ok, Receipt} ->
+            case verify_receipt(Repo, Key, Receipt) of
+                {hit, Key} ->
+                    case maps:find(test_beams, Receipt) of
+                        {ok, Bound} ->
+                            case test_beams(Repo, TestDirs) of
+                                Bound -> {hit, Key};
+                                _ -> {miss, test_beams_changed}
+                            end;
+                        error ->
+                            {miss, test_beams_unbound}
+                    end;
+                Miss ->
+                    Miss
+            end;
+        {error, Reason} ->
+            {miss, Reason}
     end.
 
 %% receipt_verify(ReceiptPath, Repo, Key) -> {hit, Key} | {miss, Reason}

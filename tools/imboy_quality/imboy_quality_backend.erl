@@ -4,15 +4,19 @@
 -include_lib("kernel/include/file.hrl").
 -export([selection/2, is_state/1, reserve/3, reserve_directory/1, read_state/1,
     authorize/2, resource_root/2, snapshot/1, context/1, verify_expected/4,
-    verify_result/3, expected/1, require_build/2, save/2, preview/2, verify_pg_exit/1, result_exit/1,
+    verify_result/3, expected/1, require_build/2, save/2, preview/2, test_beam_dirs/0, verify_pg_exit/1, result_exit/1,
     begin_resources/1, end_resources/0, enter_run/1, track_launch/3, track_pg/1, track_prepare/1, clear_prepare/0,
     provision_digest/4, verify_provision/1]).
 
 -define(SCHEMA, <<"IMBOY_BACKEND_ACCEPTANCE_V1">>).
 
 selection(false, ["backend-acceptance"]) -> error(backend_selector_required);
+selection(false, ["backend-prepare-build"]) -> error(backend_selector_required);
+selection(false, ["backend-expected", _]) -> error(backend_selector_required);
 selection(false, _) -> legacy;
 selection("1", ["backend-acceptance"]) -> backend;
+selection("1", ["backend-prepare-build"]) -> backend_prepare_build;
+selection("1", ["backend-expected", _]) -> backend_expected;
 selection("1", ["build-check"]) -> backend_build;
 selection("1", ["build-seal"]) -> backend_build;
 selection("1", _) -> error(backend_requires_explicit_operation);
@@ -193,8 +197,11 @@ expected(State) ->
 require_build(Repo,HexKey) ->
     Key=binary:decode_hex(HexKey),
     Path=os:getenv("IMBOY_QUALITY_BUILD_RECEIPT", ".erlang.mk/imboy.quality-test-build.receipt"),
-    {hit,Key}=imboy_quality_build:receipt_verify(Path,Repo,Key),
+    {hit,Key}=imboy_quality_build:receipt_verify(Path,Repo,Key,test_beam_dirs()),
     imboy_quality_full_budget:require_test_build(Repo), ok.
+
+test_beam_dirs() ->
+    ["test", ".erlang.mk/feature-test-ebin"].
 
 verify_expected(E,C,Roots0,PR) ->
     try

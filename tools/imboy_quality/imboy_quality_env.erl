@@ -42,6 +42,7 @@
 -define(W403_ROOTS, [
     {attachment_lifecycle_v5_w403_gateway_protocol_tests, "w403gw"},
     {attachment_lifecycle_v5_w403_driver_matrix_tests, "w403dm"},
+    {attachment_lifecycle_v5_confirm_pg_tests, "w202cf"},
     {attachment_ordinary_http_protocol_tests, "w403ord"},
     {eb_asset_frozen_storage_protocol_tests, "w403eb"},
     {enterprise_asset_driver_pg_tests, "w403ead"},
@@ -119,6 +120,18 @@
     %% 2026-11-09 attempt13 红根（普通分片共享克隆库残留致 42501 守卫拒绝 / cancel；
     %% 独占 fresh VM + 专属克隆库下分别 13/13、17/17、1/1 复绿）。
     cs_first_reply_pg_tests,
+    cs_seat_console_pg_tests,
+    cs_pg_widget,
+    healthz_handler,
+    imboy_real_lifecycle_tests,
+    enterprise_directory_sync_pg_tests,
+    talk_record_parent_fixture,
+    adm_organization_create_tests,
+    adm_organization_handler,
+    enterprise_channel_message_v323_pg_tests,
+    adm_owner_activation_tests,
+    attach_direct_bind_tests,
+    push_token_contract_pg_tests,
     login_security_logic,
     talk_record_assembly_relay_tests
 ]).
@@ -228,7 +241,7 @@ prepare_started(Ctrl, Workers, Repo, Base, Args, ResourceRoot, Handle) ->
         {error, enoent} = file:read_link_info(AacPath),
         Aac = {ok, _} = imboy_quality_resources:ensure_aac_fixture(Scratch),
         Attv5 = attv5(Repo, Base, ResourceRoot, Garage, Clone, SrcLiteral, Pid, Args),
-        Iso = isolated(Repo, Base, Clone, SrcLiteral, Pid),
+        Iso = isolated(Repo, Base, Clone, SrcLiteral, Pid, PgEnv),
         Textguard = textguard(Repo, ResourceRoot, Args, Pid),
         ExclusiveEnv = maps:merge(
             maps:merge(
@@ -256,11 +269,15 @@ prepare_started(Ctrl, Workers, Repo, Base, Args, ResourceRoot, Handle) ->
             ),
             maps:merge(
                 maps:merge(maps:get(env, Hird), maps:get(env, Attv5)),
-                maps:get(env, Textguard)
+                maps:merge(maps:get(env, Textguard), maps:get(env, Iso))
             )
         ),
         #{
-            env => maps:get(env, Talk) ++ talk_garage_env(Scratch, Garage, Aac, Pid),
+            env => [
+                {"I03_TEST_ROOT", Scratch},
+                {"I03_TEST_FIXTURE", filename:join(Repo, "test/fixtures/geo_regions/consumer_path.json")}
+                | maps:get(env, Talk) ++ talk_garage_env(Scratch, Garage, Aac, Pid)
+            ],
             report => #{
                 <<"reaped_orphans">> => Reaped,
                 <<"talk_owned">> => maps:get(report, Talk),
@@ -362,6 +379,8 @@ hird(Repo, Ctrl, Args, Clone, Pid) ->
                 {"HIRDPOC_PG_PORT", maps:get(port, PgEnv)},
                 {"HIRDPOC_PG_USER", maps:get(user, PgEnv)},
                 {"HIRDPOC_PG_PASSWORD", maps:get(pass, PgEnv)},
+                {"HIRDPOC_DB", Db},
+                {"HIRDPOC_MAINT_DB", Db},
                 {"HIRDPOC_PG_DB", Db},
                 {"HIRDPOC_PG_MAINT_DB", "postgres"}
             ],
@@ -464,20 +483,86 @@ attv5(Repo, Base, Ctrl, Garage, Clone, SrcLiteral, Pid, Args) ->
         }
     }.
 
-isolated(Repo, Base, Clone, SrcLiteral, Pid) ->
+isolated(Repo, Base, Clone, SrcLiteral, Pid, PgEnv) ->
     Prepared = [
         begin
             Tag = atom_to_list(R),
             Db = Clone(iso_db_name(R, Pid)),
-            {R, Db, imboy_quality_resources:write_config(Repo, Base, Tag, K, {SrcLiteral, Db})}
+            {R, Db, K, imboy_quality_resources:write_config(Repo, Base, Tag, K, {SrcLiteral, Db})}
         end
      || {K, R} <- lists:zip(lists:seq(40, 40 + length(?ISOLATED_ROOTS) - 1), ?ISOLATED_ROOTS)
     ],
     #{
-        config => maps:from_list([{R, Config} || {R, _, Config} <- Prepared]),
-        drop_dbs => [Db || {_, Db, _} <- Prepared],
-        report => #{<<"databases">> => [list_to_binary(Db) || {_, Db, _} <- Prepared]}
+        env => maps:from_list([
+            {R, isolated_env(R, Db, PgEnv, K)}
+         || {R, Db, K, _} <- Prepared
+        ]),
+        config => maps:from_list([{R, Config} || {R, _, _, Config} <- Prepared]),
+        drop_dbs => [Db || {_, Db, _, _} <- Prepared],
+        report => #{<<"databases">> => [list_to_binary(Db) || {_, Db, _, _} <- Prepared]}
     }.
+
+isolated_env(cs_seat_console_pg_tests, Db, Pg, _K) ->
+    marker_clone_env("CS_CONSOLE_MIGRATION", Db, Pg);
+isolated_env(cs_pg_widget, Db, Pg, _K) ->
+    marker_clone_env("CS_WIDGET_MIGRATION", Db, Pg);
+isolated_env(healthz_handler, Db, Pg, _K) ->
+    t02_pg_env(Db, Pg);
+isolated_env(imboy_real_lifecycle_tests, Db, Pg, K) ->
+    HttpPort = imboy_quality_resources:port_base() + K,
+    [
+        {"EUNIT_HTTP_PORT", integer_to_list(HttpPort)},
+        {"EUNIT_HTTP_ADM_PORT", integer_to_list(HttpPort - 10)}
+        | t02_pg_env(Db, Pg)
+    ];
+isolated_env(enterprise_directory_sync_pg_tests, Db, Pg, _K) ->
+    [{"DIRECTORY_SYNC_INTTEST_MAINT_DB", Db} | marker_pg_env("DIRECTORY_SYNC_INTTEST", Pg)];
+isolated_env(talk_record_parent_fixture, Db, Pg, _K) ->
+    [
+        {"TALK_PARENT_FIXTURE_DATABASE", Db},
+        {"T06_PG_DATABASE", Db}
+        | marker_pg_env("T06", Pg)
+    ];
+isolated_env(adm_organization_create_tests, Db, Pg, _K) ->
+    marker_clone_env("ADM_ORG_CREATE_INTTEST", Db, Pg);
+isolated_env(adm_organization_handler, Db, Pg, _K) ->
+    marker_clone_env("ADM_ORG_INTTEST", Db, Pg);
+isolated_env(enterprise_channel_message_v323_pg_tests, Db, Pg, _K) ->
+    marker_clone_env("V323_INTTEST", Db, Pg);
+isolated_env(adm_owner_activation_tests, Db, Pg, _K) ->
+    marker_clone_env("GZAPP06", Db, Pg);
+isolated_env(attach_direct_bind_tests, Db, Pg, _K) ->
+    marker_clone_env("ATTACH_BIND_INTTEST", Db, Pg);
+isolated_env(push_token_contract_pg_tests, Db, Pg, _K) ->
+    marker_clone_env("FULL06_INTTEST", Db, Pg);
+isolated_env(_, _, _, _) ->
+    [].
+
+t02_pg_env(Db, Pg) ->
+    [
+        {"T02_REAL_PG_DB", Db},
+        {"T02_REAL_PG_HOST", maps:get(host, Pg)},
+        {"T02_REAL_PG_PORT", maps:get(port, Pg)},
+        {"T02_REAL_PG_USER", maps:get(user, Pg)},
+        {"T02_REAL_PG_PASSWORD", maps:get(pass, Pg)}
+    ].
+
+%% Each child owns its fresh migration-target fixture. The gate-owned clone
+%% remains the maintenance database and the child's isolated app database.
+marker_clone_env(Prefix, Db, Pg) ->
+    [
+        {Prefix ++ "_DB", Db},
+        {Prefix ++ "_MAINT_DB", Db}
+        | marker_pg_env(Prefix, Pg)
+    ].
+
+marker_pg_env(Prefix, Pg) ->
+    [
+        {Prefix ++ "_PG_HOST", maps:get(host, Pg)},
+        {Prefix ++ "_PG_PORT", maps:get(port, Pg)},
+        {Prefix ++ "_PG_USER", maps:get(user, Pg)},
+        {Prefix ++ "_PG_PASSWORD", maps:get(pass, Pg)}
+    ].
 
 attv5_db_name(Short, Pid) -> "attv5_" ++ ?ATTV5_SLOT ++ "_" ++ Short ++ "_" ++ Pid.
 
@@ -527,7 +612,10 @@ v5_val(V) when is_atom(V) -> atom_to_list(V);
 v5_val(V) when is_binary(V) -> unicode:characters_to_list(V);
 v5_val(V) when is_list(V) -> V.
 
-iso_db_name(Root, Pid) -> "imboy_quality_iso_" ++ atom_to_list(Root) ++ "_" ++ Pid.
+iso_db_name(enterprise_channel_message_v323_pg_tests, Pid) ->
+    iso_db_name(channel_v323, Pid);
+iso_db_name(Root, Pid) ->
+    "imboy_quality_iso_" ++ atom_to_list(Root) ++ "_" ++ Pid.
 
 %% ---- textguard 资源（?TEXTGUARD_ROOTS，独占车道按根 env overlay） ----
 

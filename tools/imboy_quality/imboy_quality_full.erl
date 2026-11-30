@@ -6,6 +6,7 @@
 -include_lib("kernel/include/file.hrl").
 -export([
     inventory/1,
+    code_paths/1,
     summarize/2,
     combine_cleanup/2,
     finalize_run/4,
@@ -35,6 +36,16 @@
     agent_run_pg_tests,
     agent_tool_authorizer_pg_tests,
     cs_pg_widget,
+    healthz_handler,
+    imboy_real_lifecycle_tests,
+    enterprise_directory_sync_pg_tests,
+    talk_record_parent_fixture,
+    adm_organization_create_tests,
+    adm_organization_handler,
+    enterprise_channel_message_v323_pg_tests,
+    adm_owner_activation_tests,
+    attach_direct_bind_tests,
+    push_token_contract_pg_tests,
     cs_seat_console_pg_tests,
     imboy_hird_acceptance_tests,
     imboy_hird_replay_offline_tests,
@@ -47,6 +58,7 @@
     talk_record_delete_tests,
     attachment_lifecycle_v5_w403_gateway_protocol_tests,
     attachment_lifecycle_v5_w403_driver_matrix_tests,
+    attachment_lifecycle_v5_confirm_pg_tests,
     attachment_ordinary_http_protocol_tests,
     eb_asset_frozen_storage_protocol_tests,
     enterprise_asset_driver_pg_tests,
@@ -148,7 +160,24 @@
 %% standalone 车道同为非 peer VM，等价复刻 legacy 执行形态。根仍入 roots_total 并在
 %% standalone 车道真实执行、结果如实归属（不缩分母）；不预标 vm_killer_in_peer——
 %% 该标记保留给 peer 侧意外致死的历史证据（run_standalone_fallback 仍兜底）。
--define(STANDALONE_ROOTS, [isolated_pg_fixture, isolated_pg_fixture_tests]).
+-define(STANDALONE_ROOTS, [isolated_pg_fixture, isolated_pg_fixture_tests,
+    %% 自举/独占 VM 合同根：套件声明必须独占非 peer VM（user_region 断言
+    %% whereis(pgsql)=undefined），本车道 2026-11-30 实证落进共享 worker 即
+    %% 被先前夹具的 pooler 污染（run15/16 {badmatch,<pid>} 双复现）。
+    user_region_pg_tests,
+    %% talk_record owned 夹具族（原车道 standalone 形态：夹具自启全套）；
+    %% run18 实证：普通根身份落进共享 peer worker 仍致 owned_talk_incomplete。
+    talk_record_capture_tests, talk_record_t12_tests]).
+
+%% 自举夹具根（独占名单内的 standalone 形态执行：夹具 ensure_loaded/
+%% ensure_started 自启全套，不依赖 boot 协调器）：attv5 HTTP 夹具族。
+%% 2026-11-30 run15/16 双复现： exclusive fresh VM 内协调器先起 app、夹具
+%% setup_owned 再手工建池/设 env，seed 阶段 app 已停机（crypto/inets 停机级联）。
+%% 走 standalone 形态=复刻原车道执行形态（仍保留独占 env 覆盖与私有 -config）。
+-define(SELF_BOOT_ROOTS, [attachment_lifecycle_v5_w403_driver_matrix_tests,
+    attachment_lifecycle_v5_w601_w2_confirm_tests,
+    attachment_lifecycle_v5_w601_w2_pending_tests,
+    attachment_lifecycle_v5_w601_w2_upload_tests]).
 
 excluded() -> ?EXCL.
 
@@ -310,7 +339,7 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
         OutDir,
         PerRoot0
     ),
-    PerRoot = run_exclusive(Excl, Opts, Paths, CfgFn, PerRoot1),
+    PerRoot = run_exclusive(Excl, Opts, Paths, CfgFn, OutDir, PerRoot1),
     Wall = erlang:monotonic_time(millisecond) - T0,
     AllRoots = Roots0 ++ Excl,
     Summary = summarize(PerRoot, AllRoots),
@@ -503,9 +532,9 @@ run_standalone_direct([M | Rest], Opts, Paths, CfgFn, OutDir, Acc) ->
     R = imboy_quality_runner:run_standalone(M, WOpts, Paths, OutDir, Deadline),
     run_standalone_direct(Rest, Opts, Paths, CfgFn, OutDir, Acc#{M => R#{lane => standalone}}).
 
-run_exclusive([], _Opts, _Paths, _CfgFn, Acc) ->
+run_exclusive([], _Opts, _Paths, _CfgFn, _OutDir, Acc) ->
     Acc;
-run_exclusive([M | Rest], Opts, Paths, CfgFn, Acc) ->
+run_exclusive([M | Rest], Opts, Paths, CfgFn, OutDir, Acc) ->
     %% 按根 env 覆盖（如 PG*/AG31_PG_*）：仅注入本根的 fresh VM，绝不进入普通 worker
     Overlay =
         case maps:get(exclusive_env_fn, Opts, undefined) of
@@ -526,7 +555,15 @@ run_exclusive([M | Rest], Opts, Paths, CfgFn, Acc) ->
     },
     Deadline = maps:get(exclusive_deadline_ms, Opts, 900000),
     T0 = erlang:monotonic_time(millisecond),
-    R = imboy_quality_runner:run_group_in_worker([M], WOpts, Deadline, Paths),
+    %% 自举夹具根走 standalone 非 peer VM（复刻原车道形态：夹具自启全套，
+    %% 无 boot 协调器抢跑）；独占 env 覆盖与私有 -config 经 WOpts 原样带入。
+    R = case lists:member(M, ?SELF_BOOT_ROOTS) of
+        true ->
+            RS = imboy_quality_runner:run_standalone(M, WOpts, Paths, OutDir, Deadline),
+            RS#{lane => exclusive};
+        false ->
+            imboy_quality_runner:run_group_in_worker([M], WOpts, Deadline, Paths)
+    end,
     Entry =
         case R of
             #{per_root := #{M := PR}} ->
@@ -542,7 +579,7 @@ run_exclusive([M | Rest], Opts, Paths, CfgFn, Acc) ->
                     vm_failure => maps:without([per_root], R)
                 }
         end,
-    run_exclusive(Rest, Opts, Paths, CfgFn, Acc#{M => Entry}).
+    run_exclusive(Rest, Opts, Paths, CfgFn, OutDir, Acc#{M => Entry}).
 
 %% ---- 有界 VM 轮换（SCHED05/SCHED08） ----
 %% 一组的份额在一个长驻 VM 顺序执行；VM 死亡/超时时：已完成根从流文件恢复，

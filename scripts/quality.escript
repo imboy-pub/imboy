@@ -11,6 +11,8 @@ main(Args) ->
         case imboy_quality_backend:selection(os:getenv("IMBOY_BACKEND_ACCEPTANCE"),Args) of
             legacy -> legacy_main(Args);
             backend -> backend_main();
+            backend_expected -> backend_expected(Args);
+            backend_prepare_build -> backend_prepare_build();
             backend_build -> backend_build_main(Args)
         end
     catch Class:Reason:Stack ->
@@ -89,9 +91,50 @@ load_admission_modules() ->
             imboy_quality_compile,
             imboy_quality_u_leaves,
             imboy_quality_backend,
+            imboy_quality_expected,
             imboy_quality_leaf_identity
         ]
     ).
+
+%% Build preparation creates no acceptance state and runs no tests or services.
+backend_prepare_build() ->
+    "local" = os:getenv("IMBOYENV"),
+    {ok, Repo} = file:get_cwd(),
+    Make = os:find_executable(required_backend_env("IMBOY_BACKEND_MAKE")),
+    true = is_list(Make),
+    Frozen = imboy_quality_backend:snapshot(Repo),
+    BuildKey = maps:get(<<"build_key">>, Frozen),
+    0 = backend_command(Make, ["quality-test-rebuild"]),
+    Frozen = imboy_quality_backend:snapshot(Repo),
+    {#{ok := true}, undefined} = dispatch(build_seal, #{}, undefined),
+    Frozen = imboy_quality_backend:snapshot(Repo),
+    ok = imboy_quality_backend:require_build(Repo, BuildKey).
+
+%% The provider is source-reviewed input, not an acceptance result. It must
+%% define every root, including worker wrappers and any fixture substitutions.
+backend_expected(["backend-expected", Source]) ->
+    "local" = os:getenv("IMBOYENV"),
+    {ok, Repo} = file:get_cwd(),
+    Workers = env_int("IMBOY_QUALITY_WORKERS", 2),
+    Destination = filename:absname(required_backend_env("IMBOY_BACKEND_EXPECTED")),
+    false = lists:prefix(Repo ++ "/", Destination),
+    Preview = imboy_quality_backend:preview(Repo, Workers),
+    #{context := #{build := BuildKey}} = Preview,
+    ok = imboy_quality_backend:require_build(Repo, BuildKey),
+    Paths = filelib:wildcard("deps/*/ebin") ++ imboy_quality_full:code_paths(Repo),
+    lists:foreach(fun(P) ->
+        case filelib:is_dir(P) of
+            true -> true = code:add_patha(filename:absname(P));
+            false -> ok
+        end
+    end, Paths),
+    {ok, Provider, Beam} = compile:file(Source, [binary, report_errors, report_warnings]),
+    {module, Provider} = code:load_binary(Provider, Source, Beam),
+    Definitions = Provider:definitions(maps:get(roots, Preview), spec_wrapper(Repo)),
+    Preview = imboy_quality_backend:preview(Repo, Workers),
+    ok = imboy_quality_backend:require_build(Repo, BuildKey),
+    ok = imboy_quality_expected:generate(Preview, Definitions, Destination),
+    io:format("expected manifest: ~ts~n", [Destination]).
 
 %% Explicit, independent acceptance; legacy_main retains its original admission.
 backend_main() ->
@@ -293,7 +336,9 @@ dispatch(build_check, _Ctx, _Ctrl) ->
     %% test-build）；miss 退出码 1（Make 走 A1c 硬复位 + 全量重编 + seal）。
     {ok, Repo} = file:get_cwd(),
     #{key := Key} = imboy_quality_build:build_key(Repo, imboy_quality_full_budget:build_profile()),
-    case imboy_quality_build:receipt_verify(receipt_path(), Repo, Key) of
+    case imboy_quality_build:receipt_verify(
+        receipt_path(), Repo, Key, imboy_quality_backend:test_beam_dirs()
+    ) of
         {hit, Key} ->
             io:format("== quality-test-build HIT key=~s ==~n", [hex(Key)]),
             {#{op => build_check, verdict => hit, key => hex(Key)}, undefined};
@@ -319,7 +364,7 @@ dispatch(build_seal, _Ctx, _Ctrl) ->
     AppFile = filename:join(OutDir, Project ++ ".app"),
     %% 收据按仓库相对路径登记（见 imboy_quality_build:receipt_collect 文档）；
     %% escript 由 Make 配方在仓库根调用，相对路径即解析到 Repo。
-    case imboy_quality_build:receipt_collect(OutDir, AppFile) of
+    case imboy_quality_build:receipt_collect(OutDir, AppFile, imboy_quality_backend:test_beam_dirs()) of
         {ok, Collect} ->
             #{key := Key} = imboy_quality_build:build_key(
                 Repo, imboy_quality_full_budget:build_profile()

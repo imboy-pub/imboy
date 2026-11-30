@@ -103,7 +103,7 @@ export IMBOY_QUALITY_FEATURES = $(ERLC_EXCLUDE)
 IMBOY_QUALITY_BUILD_RECEIPT = $(ERLANG_MK_TMP)/$(PROJECT).quality-test-build.receipt
 export IMBOY_QUALITY_BUILD_RECEIPT
 
-.PHONY: quality-selftest quality-test-build quality-full eunit-all quality-group eunit-legacy
+.PHONY: quality-selftest quality-test-build quality-test-rebuild quality-full eunit-all quality-group eunit-legacy
 quality-selftest:
 	escript scripts/quality.escript selftest
 
@@ -112,19 +112,21 @@ quality-test-build:
 		: ; \
 	else \
 		echo "== quality-test-build: MISS -> A1c 硬复位 + 全量 TEST 重编 + seal =="; \
-		rm -f .erlang.mk/$(PROJECT).test; \
-		rm -rf .erlang.mk/beam-cache/$(PROJECT); \
-		rm -f ebin/imboy.app; \
-		IMBOYENV=local $(MAKE) test-build || exit 1; \
+		$(MAKE) quality-test-rebuild || exit 1; \
 		escript scripts/quality.escript build-seal || exit 1; \
 	fi
+
+quality-test-rebuild:
+	@rm -f .erlang.mk/$(PROJECT).test ebin/imboy.app
+	@rm -rf .erlang.mk/beam-cache/$(PROJECT)
+	IMBOYENV=local $(MAKE) test-build
 
 # 全量 worker 默认 4，可用 IMBOY_QUALITY_WORKERS 覆盖。
 IMBOY_QUALITY_WORKERS ?= 4
 
 # One foreground controller owns reservation, build, resources and final cleanup.
 # No implicit fallback is allowed when a selector or manifest is invalid.
-.PHONY: backend-acceptance
+.PHONY: backend-acceptance backend-prepare-build
 ## 仅当调用方显式给出 IMBOY_BACKEND_ACCEPTANCE 时才导出：GNU make 对
 ## `export VAR`（VAR 未定义）会以空串注入全部子进程环境，而
 ## imboy_quality_pg_register 的选择器只接受 "1"/false——空串触发
@@ -133,6 +135,10 @@ IMBOY_QUALITY_WORKERS ?= 4
 ifneq ($(origin IMBOY_BACKEND_ACCEPTANCE),undefined)
 export IMBOY_BACKEND_ACCEPTANCE
 endif
+backend-prepare-build:
+	@test "$(IMBOYENV)" = local || { echo "backend preparation requires IMBOYENV=local" >&2; exit 2; }
+	IMBOY_BACKEND_MAKE="$(MAKE)" escript scripts/quality.escript backend-prepare-build
+
 backend-acceptance:
 	@test "$(IMBOYENV)" = local || { echo "backend acceptance requires IMBOYENV=local" >&2; exit 2; }
 	@test -z "$(t)$(EUNIT_MODS)$(IMBOY_EUNIT_INNER)" || { echo "backend acceptance requires the complete root universe" >&2; exit 2; }
