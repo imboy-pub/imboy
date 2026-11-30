@@ -44,9 +44,6 @@
     upload_file/3,
     direct_group_file/4,
     enable_group_direct/0,
-    start_direct_edge/1,
-    stop_direct_edge/1,
-    follow_direct_edge/1,
     s3_stub_object/1,
     declare_real_garage/1,
     issue_credential/4,
@@ -1161,112 +1158,8 @@ direct_group_file(Gid, Uid, FileName, Bytes) ->
     ),
     {Ref, Key}.
 
-start_direct_edge(BackendPort) ->
-    {ok, Listener} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}]),
-    {ok, {_, EdgePort}} = inet:sockname(Listener),
-    ok = gen_tcp:close(Listener),
-    Token = binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(32), lowercase)),
-    PrevToken = application:get_env(imboy, edge_internal_token),
-    PrevBase = application:get_env(imboy, edge_base_url),
-    Script = direct_edge_script(),
-    Paths = lists:join(":", code:get_path()),
-    try
-        ok = application:set_env(imboy, edge_internal_token, list_to_binary(Token)),
-        ok = application:set_env(
-            imboy,
-            edge_base_url,
-            iolist_to_binary(["http://127.0.0.1:", integer_to_list(EdgePort), "/edge"])
-        ),
-        Edge = open_port({spawn_executable, os:find_executable("escript")}, [
-            exit_status,
-            stderr_to_stdout,
-            {args, [Script]},
-            {env, [
-                {"EDGE_PORT", integer_to_list(EdgePort)},
-                {"EDGE_AUTHORIZE_URL",
-                    "http://127.0.0.1:" ++ integer_to_list(BackendPort) ++
-                        "/api/v1/attachment/edge/authorize"},
-                {"EDGE_INTERNAL_TOKEN", Token},
-                {"EDGE_EBIN", filename:dirname(code:which(attachment_edge_proxy_handler))},
-                {"EDGE_CODE_PATHS", lists:flatten(Paths)}
-            ]}
-        ]),
-        State = {Edge, PrevToken, PrevBase},
-        try
-            ok = wait_direct_edge(EdgePort, 100),
-            State
-        catch
-            Class0:Reason0:Stack0 ->
-                stop_direct_edge(State),
-                erlang:raise(Class0, Reason0, Stack0)
-        end
-    catch
-        Class:Reason:Stack ->
-            restore_direct_edge_env(edge_internal_token, PrevToken),
-            restore_direct_edge_env(edge_base_url, PrevBase),
-            erlang:raise(Class, Reason, Stack)
-    end.
-
-direct_edge_script() ->
-    Local = filename:absname("priv/workers/download_edge.escript"),
-    case filelib:is_regular(Local) of
-        true -> Local;
-        false -> filename:join([code:priv_dir(imboy), "workers", "download_edge.escript"])
-    end.
-
-wait_direct_edge(_, 0) ->
-    error(edge_not_ready);
-wait_direct_edge(Port, Retries) ->
-    case gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}], 100) of
-        {ok, Socket} ->
-            gen_tcp:close(Socket),
-            ok;
-        _ ->
-            timer:sleep(100),
-            wait_direct_edge(Port, Retries - 1)
-    end.
-
-stop_direct_edge({Edge, PrevToken, PrevBase}) ->
-    try
-        case erlang:port_info(Edge, os_pid) of
-            {os_pid, Pid} ->
-                _ = os:cmd("kill -TERM " ++ integer_to_list(Pid)),
-                wait_direct_edge_exit(Pid, 30);
-            undefined ->
-                ok
-        end
-    after
-        catch erlang:port_close(Edge),
-        restore_direct_edge_env(edge_internal_token, PrevToken),
-        restore_direct_edge_env(edge_base_url, PrevBase)
-    end.
-
-wait_direct_edge_exit(_, 0) ->
-    error(edge_process_not_stopped);
-wait_direct_edge_exit(Pid, Retries) ->
-    case string:trim(os:cmd("ps -p " ++ integer_to_list(Pid) ++ " -o stat=")) of
-        "" ->
-            ok;
-        [$Z | _] ->
-            ok;
-        _ ->
-            timer:sleep(100),
-            wait_direct_edge_exit(Pid, Retries - 1)
-    end.
-
-restore_direct_edge_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);
-restore_direct_edge_env(Key, undefined) -> application:unset_env(imboy, Key).
-
-follow_direct_edge(#{status := 302, headers := #{<<"location">> := Url}}) ->
-    {ok, {{_, Status, _}, _, Body}} = httpc:request(
-        get,
-        {binary_to_list(Url), []},
-        [{autoredirect, false}, {timeout, 10000}],
-        [{body_format, binary}]
-    ),
-    #{status => Status, body => Body};
-follow_direct_edge(Response) ->
-    Response.
+%% B13：start_direct_edge/stop_direct_edge/follow_direct_edge 及其 escript
+%% 探针辅助已随下载边缘退役删除（V3 下载为 Backend 直签 presigned GET）。
 
 %%%===================================================================
 %%% V3-14 S3 直传替身（meck httpc passthrough 分流 + driver 供数）

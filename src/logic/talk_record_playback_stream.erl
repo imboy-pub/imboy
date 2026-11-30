@@ -92,7 +92,7 @@ edge_target(Ticket) ->
                         {error, legacy_derived} ->
                             %% V3 TTL 封顶：派生工件 presign 120s（playback 域
                             %% 上限）；F5：兜底腿切客户端 endpoint 直签（不再
-                            %% 经 attachment_edge_redirect 签内部 URL）。
+                            %% 经已退役边缘签内部 URL）。
                             case attachment_client_presign:presign_derived(Aid, 120) of
                                 {ok, Url, _Exp} -> {ok, Url};
                                 {error, _} = Error -> Error

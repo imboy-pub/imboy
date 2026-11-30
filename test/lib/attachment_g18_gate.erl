@@ -1,17 +1,15 @@
 -module(attachment_g18_gate).
--moduledoc "V3-18 G18：分片直传 presigned PUT→confirm→assembly(真 fork Worker)→播放 302/206/416/HEAD/错票→导出面→边缘承载 真 Garage 全链".
+-moduledoc "V3-18 G18：分片直传 presigned PUT→confirm→assembly(真 fork Worker)→播放 302/206/416/HEAD/错票→导出面 真 Garage 全链（B13：边缘承载段已随下载边缘退役删除）".
 %%%
 %%% 独立 app VM（talk_record_g18_gate.sh，eunit 之外 fork 正常）。
 %%% 每段落一行 G18_* 标记；全链 PASS → halt(0)，任一断言失败 → 异常退出非零。
 %%% 退出码由 gate 脚本透传。合成段：uid 700002（record/capture/part/job/attachment）。
 %%%
 
--export([main/2]).
+-export([main/1]).
 
 -define(UID, 700002).
--define(TOKEN, <<"v3run1-edge-internal-token">>).
-
-main(AppPort, EdgePort) ->
+main(AppPort) ->
     case os:getenv("A0_ENDPOINT") of
         false -> exit(a0_env_missing);
         _ -> ok
@@ -27,14 +25,11 @@ main(AppPort, EdgePort) ->
     install_garage_registry(),
     try
         {Rid, AudioAid, AudioBytes} = seg_direct_upload_then_assembly(Root),
-        seg_playback_http(AppPort, EdgePort, Rid, Secret),
-        seg_edge(EdgePort, Rid, Secret, AudioBytes),
+        seg_playback_http(AppPort, Rid, Secret),
         seg_export_surface(AppPort, Rid, Secret),
         io:format("G18 audio_attachment_id=~p bytes=~p~n", [AudioAid, byte_size(AudioBytes)]),
         io:format("G18_ALL_PASS~n"),
         halt(0)
-    after
-        stop_edge()
     end.
 
 %% --------------------------------------------------------------------------
@@ -294,7 +289,7 @@ read_assembly_audio(Aid) ->
 %% --------------------------------------------------------------------------
 %% 段D：播放 HTTP 面（302 边缘壳 + HEAD 元数据 + 416 + 错票）
 %% --------------------------------------------------------------------------
-seg_playback_http(AppPort, _EdgePort, Rid, _Secret) ->
+seg_playback_http(AppPort, Rid, _Secret) ->
     {ok, #{<<"ticket">> := Ticket}} = talk_record_grant_playback:open(?UID, Rid, undefined),
     Base =
         "http://127.0.0.1:" ++ integer_to_list(AppPort) ++
@@ -337,38 +332,6 @@ seg_playback_http(AppPort, _EdgePort, Rid, _Secret) ->
     ok.
 
 %% --------------------------------------------------------------------------
-%% 段E：边缘承载（302 Location → edge GET 200 / Range 206 / 坏票 404）
-%% --------------------------------------------------------------------------
-seg_edge(EdgePort, Rid, _Secret, AudioBytes) ->
-    ok = start_edge(EdgePort),
-    {ok, #{<<"ticket">> := Ticket}} = talk_record_grant_playback:open(?UID, Rid, undefined),
-    Base =
-        "http://127.0.0.1:" ++ integer_to_list(EdgePort) ++ "/edge?ticket=" ++
-            binary_to_list(Ticket),
-    {ok, {{_, 200, _}, H1, R1}} = httpc:request(get, {Base, []}, [{timeout, 20000}], [
-        {body_format, binary}
-    ]),
-    PrefixLen = min(byte_size(R1), byte_size(AudioBytes)),
-    <<Pre:PrefixLen/binary, _/binary>> = AudioBytes,
-    <<Pre:PrefixLen/binary, _/binary>> = R1,
-    io:format("G18_edge_get_200: ~pB prefix_match~n", [byte_size(R1)]),
-    {ok, {{_, 206, _}, H2, R2}} = httpc:request(
-        get, {Base, [{"range", "bytes=0-7"}]}, [{timeout, 20000}], [{body_format, binary}]
-    ),
-    8 = byte_size(R2),
-    true = lists:keymember("content-range", 1, lower(H2)),
-    io:format("G18_edge_range_206: ok~n"),
-    %% 边缘不泄 S3 签名/原始 Location
-    Lowered = lower(H1),
-    [] = [K || {K, _} <- Lowered, K =:= "x-amz-signature" orelse K =:= "x-amz-credential"],
-    %% 坏票 → 404
-    {ok, {{_, 404, _}, _, _}} = httpc:request(
-        get, {Base ++ "BAD", []}, [{timeout, 15000}], [{body_format, binary}]
-    ),
-    io:format("G18_edge_bad_ticket_404: ok~n"),
-    ok.
-
-%% --------------------------------------------------------------------------
 %% 段F：导出面（负例收口：未授权 401；错票 40x。授权导出全链 job 超本
 %% gate 预算——302 壳形态与段D同构，由 V3-29 汇总口径覆盖）
 %% --------------------------------------------------------------------------
@@ -394,7 +357,7 @@ seg_export_surface(AppPort, Rid, _Secret) ->
     ok.
 
 %% --------------------------------------------------------------------------
-%% 基建：garage registry / tone / edge 进程
+%% 基建：garage registry / tone
 %% --------------------------------------------------------------------------
 install_garage_registry() ->
     Ep = list_to_binary(os:getenv("A0_ENDPOINT")),
@@ -451,45 +414,5 @@ staging_put(#{url := Url, required_headers := Headers}, Body) ->
         {ok, {{_, S, _}, _, B}} -> exit({put_rejected, S, B});
         {error, R} -> exit({put_error, R})
     end.
-
-start_edge(EdgePort) ->
-    TestLibDir = filename:dirname(code:which(attachment_g18_gate)),
-    Backend = filename:dirname(filename:dirname(TestLibDir)),
-    Deps = filename:join(Backend, "deps"),
-    CodePaths = lists:join(":", [D || D <- filelib:wildcard(filename:join(Deps, "*/ebin"))]),
-    Script = filename:join([Backend, "priv", "workers", "download_edge.escript"]),
-    Es = os:find_executable("escript"),
-    AppPort = app_port(),
-    Cmd = lists:flatten(
-        io_lib:format(
-            "EDGE_PORT=~p EDGE_AUTHORIZE_URL=\"http://127.0.0.1:~p/api/v1/attachment/edge/authorize\" "
-            "EDGE_INTERNAL_TOKEN=\"~s\" EDGE_EBIN=\"~s\" EDGE_CODE_PATHS=\"~s\" \"~s\" \"~s\" 2>>/tmp/v3-g18-edge.log &",
-            [EdgePort, AppPort, ?TOKEN, filename:join(Backend, "ebin"), CodePaths, Es, Script]
-        )
-    ),
-    os:cmd(Cmd),
-    wait_ready(EdgePort, 30).
-
-app_port() ->
-    case application:get_env(imboy, http_port) of
-        {ok, P} when is_integer(P) -> P;
-        _ -> 19881
-    end.
-
-wait_ready(_, 0) ->
-    exit(edge_not_ready);
-wait_ready(Port, N) ->
-    case gen_tcp:connect("127.0.0.1", Port, [binary, {active, false}], 500) of
-        {ok, S} ->
-            gen_tcp:close(S),
-            timer:sleep(300),
-            ok;
-        _ ->
-            timer:sleep(500),
-            wait_ready(Port, N - 1)
-    end.
-
-stop_edge() ->
-    os:cmd("pkill -f download_edge.escript || true").
 
 lower(Hs) -> [{string:lowercase(K), V} || {K, V} <- Hs].

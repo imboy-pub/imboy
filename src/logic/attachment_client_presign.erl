@@ -77,7 +77,7 @@ presign_frozen(_, _) ->
     {error, invalid_signature_context}.
 
 %% @doc 派生工件（attachment_derived_artifact 行）→ 直签 GET + 信封。
-%% 与 attachment_edge_redirect:presign_attachment 同一解析链（metadata →
+%% 与已退役下载边缘的 presign 曾为同一解析链（metadata →
 %% frozen_location，非 garage fail-closed），但签客户端 endpoint（Edge
 %% 退役后客户端直连形态）。调用方必须已重验 ACL。
 -spec mint_derived(integer(), pos_integer()) ->
@@ -96,7 +96,7 @@ mint_derived(_, _) ->
     {error, invalid_signature_context}.
 
 %% @doc 派生工件直签 URL（无信封形态）——talk-record 域 edge_target
-%% 兜底腿（V3：不再经 attachment_edge_redirect 签内部 URL，统一客户端
+%% 兜底腿（V3：不经边缘签内部 URL，统一客户端
 %% endpoint 直签；Edge 兑换路径同样取公网可取 URL）。调用方必须已重验 ACL。
 -spec presign_derived(integer(), pos_integer()) ->
     {ok, binary(), integer()} | {error, term()}.

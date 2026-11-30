@@ -30,7 +30,7 @@ edge_target(Ticket) ->
         case talk_record_playback_stream:presign_published_audio(maps:get(<<"rid">>, B), Aid) of
             %% V3 TTL 封顶：client-audio ≤300s（冻结矩阵 ai source 档；
             %% published 路径已随 playback 域钳到 120s）；F5：兜底腿切客户
-            %% 端 endpoint 直签（不再经 attachment_edge_redirect）。
+            %% 端 endpoint 直签（下载边缘已退役）。
             {error, legacy_derived} ->
                 case attachment_client_presign:presign_derived(Aid, 300) of
                     {ok, Url, _Exp} -> {ok, Url};

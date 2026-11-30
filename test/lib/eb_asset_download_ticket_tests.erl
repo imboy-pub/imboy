@@ -3,7 +3,7 @@
 %%%
 %%% G17 的票据面窄口径：签发→验证往返、可选 claims（绑定门）往返、
 %%% 非法 claims fail-closed、跨 purpose（主域票据）互不接受、
-%%% 篡改/畸形输入统一 invalid。端到端见 eb_asset_edge_gate（真 Garage）。
+%%% 篡改/畸形输入统一 invalid。端到端覆盖见 enterprise_asset_garage_pg_checks（真 Garage；B13：eb_asset_edge_gate 已随边缘退役删除）。
 %%%
 
 -include_lib("eunit/include/eunit.hrl").

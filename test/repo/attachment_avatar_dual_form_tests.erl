@@ -9,7 +9,7 @@
 %% edge base 未配置 → 仅公开腿。
 %% 新写仅公开形态由 ai_agent_ds:bind_avatar_url_tx 形态门承载
 %% （非公开形态 → avatar_url_mismatch），PG 侧由
-%% attach_direct_avatar_alias_pg_tests / attach_direct_avatar_pg_garage
+%% attach_direct_avatar_real_tests / attach_direct_avatar_scan_tests（B13：alias_pg 边缘运行时套件已删除）
 %% 套件覆盖（publish→public form→bind/resolve 全链）。
 %%%
 

@@ -22,8 +22,8 @@ run() ->
         inttest_marker_db:release(H)
     end.
 
+%% B13：下载边缘已退役，去 start/stop_direct_edge 包装（原仅提供 302 承载）。
 run_with_edge(H, Config) ->
-    Edge = intbe02_http_support:start_direct_edge(maps:get(port, H)),
     try
         application:unset_env(imboy, eb_asset_object_store),
         stub_regression(),
@@ -85,8 +85,6 @@ run_with_edge(H, Config) ->
         io:format(
             "PASS: default Garage assembly; real PG presign/PUT/confirm/content, ACL, duplicate/concurrent PUT safety, metadata reservation, missing and invalid config~n"
         )
-    after
-        intbe02_http_support:stop_direct_edge(Edge)
     end.
 
 %% Governance and deletion must serialize even for a legacy row without EAR.

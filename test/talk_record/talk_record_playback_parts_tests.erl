@@ -232,9 +232,6 @@ stream_setup() ->
             _ -> {ok, #{<<"acl_revision">> => 1, <<"media_status">> => <<"assembling">>}}
         end
     end),
-    meck:new(attachment_edge_redirect, [passthrough, no_link]),
-    meck:expect(attachment_edge_redirect, edge_ready, fun() -> true end),
-    meck:expect(attachment_edge_redirect, redirect, fun(Req, _) -> Req#{status => 302} end),
     meck:new(cowboy_req, [passthrough, unstick, no_link]),
     meck:expect(cowboy_req, reply, fun(Status, H, B, Req) ->
         Req#{status => Status, headers => H, response_body => B}
@@ -254,7 +251,6 @@ stream_cleanup(_) ->
         catch meck:unload(M)
      || M <- [
             cowboy_req,
-            attachment_edge_redirect,
             attachment_repo,
             attachment_storage,
             attachment_client_presign

@@ -669,8 +669,6 @@ get_routes() ->
                 % 附件下载短时签发 URL，替代 bucket 公开读（需 JWT 认证）
                 {"/api/v1/attachment/view_url", attach_handler, #{action => view_url}},
                 {"/api/v1/attachment/content", attachment_download_handler, #{}},
-                % V3-08 下载边缘逐请求授权（仅 loopback 边缘调用；有界 JSON，零正文）
-                {"/api/v1/attachment/edge/authorize", attachment_edge_authorize_handler, #{}},
                 % 附件 multipart 直传（大文件流式：form-data file 字段 → 临时文件
                 % → Garage；需 JWT 认证；confirm 仍是唯一落库真源）
                 {"/api/v1/attachment/upload", attach_handler, #{action => upload}},
@@ -1754,9 +1752,9 @@ open() ->
         <<"/api/v1/app/features">>,
         %% Dedicated download capability; handler verifies signature and current ACL.
         <<"/api/v1/attachment/content">>,
-        %% V3-08 下载边缘逐请求授权：免 JWT 白名单原因是它自带边缘内部共享
-        %% 密钥（x-edge-internal-token，hash_equals 校验）且仅回有界 JSON。
-        <<"/api/v1/attachment/edge/authorize">>,
+        %% B13：/api/v1/attachment/edge/authorize 免 JWT 白名单已随下载边缘
+        %% 退役删除（x-edge-internal-token 共享密钥面不复存在）。
+        %% client-audio-source 保留：自有票据验证（非 JWT），直连合同。
         <<"/api/v1/talk-records/client-audio-source">>,
         <<"/api/v1/app/manifest">>,
         <<"/api/v1/app/policy">>,

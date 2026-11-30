@@ -133,7 +133,7 @@ edge_target(Ticket) ->
                     _ -> <<"txt">>
                 end,
             %% V3 TTL 封顶：export presign 60s（冻结矩阵上限）；F5：兜底腿
-            %% 切客户端 endpoint 直签（不再经 attachment_edge_redirect）。
+            %% 切客户端 endpoint 直签（下载边缘已退役）。
             case attachment_client_presign:presign_derived(Aid, 60) of
                 {ok, Url, _Exp} ->
                     {ok, {Url, <<"talk-record-export.", Ext/binary>>}};

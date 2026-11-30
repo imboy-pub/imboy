@@ -1,17 +1,15 @@
 -module(c08_widget_origin_tests).
 -include_lib("eunit/include/eunit.hrl").
+%% B13：edge_base 断言已随下载边缘退役删除，仅保留 widget origin 独立性断言。
 origins_are_independent_test() ->
     Base = application:get_env(imboy, base_url),
     Widget = application:get_env(imboy, widget_base_url),
-    Edge = application:get_env(imboy, edge_base_url),
     Domain = application:get_env(imboy, widget_domain),
     try
         application:set_env(imboy, base_url, <<"https://api.example.org">>),
         application:set_env(imboy, widget_base_url, <<"https://cs.example.org">>),
         application:set_env(imboy, widget_domain, <<"cs.example.org">>),
-        application:unset_env(imboy, edge_base_url),
         ?assertEqual(<<"https://cs.example.org">>, cs_widget_support:api_base()),
-        ?assertEqual(<<"https://api.example.org/edge">>, attachment_edge_redirect:edge_base()),
         lists:foreach(
             fun(Bad) ->
                 application:set_env(imboy, widget_base_url, Bad),
@@ -34,7 +32,6 @@ origins_are_independent_test() ->
     after
         restore(base_url, Base),
         restore(widget_base_url, Widget),
-        restore(edge_base_url, Edge),
         restore(widget_domain, Domain)
     end.
 restore(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);

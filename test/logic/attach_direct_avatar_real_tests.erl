@@ -47,7 +47,6 @@ avatar_real() ->
         elib_pg,
         attachment_repo,
         attachment_avatar_alias_repo,
-        attachment_edge_redirect,
         attachment_storage
     ],
     [meck:new(M, [passthrough, no_link]) || M <- Mods],
@@ -66,7 +65,6 @@ avatar_real() ->
                 }
             ]}
         end),
-        meck:expect(attachment_edge_redirect, edge_ready, fun() -> true end),
         meck:expect(attachment_avatar_alias_repo, reserve, fun(Key) ->
             case attachment_repo:find_by_path_for_update_tx(mock_conn, Key) of
                 {ok, Row0} -> {ok, Row0, #{<<"state">> => <<"unpublished">>}};

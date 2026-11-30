@@ -172,7 +172,7 @@ app_subject_full_chain_confirmed() ->
     ?assertEqual(<<"application">>, maps:get(<<"kind">>, Subject)),
     ok.
 
-%% C08（525c85c33）publish_avatar 改 edge/alias 合同，copy_cross 公开复制已删除；新合同由 attach_direct_avatar_alias_pg_tests 覆盖。
+%% C08（525c85c33）publish_avatar 改 edge/alias 合同，copy_cross 公开复制已删除；新合同由 attach_direct_avatar_real/scan_tests 覆盖（B13：alias_pg 边缘运行时套件已随边缘退役删除）。
 
 register_idempotent_same_declaration() ->
     %% T02 幂等键 = client_upload_id（undefined 无幂等，key 随机）

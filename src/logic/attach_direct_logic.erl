@@ -286,7 +286,7 @@ publish_avatar(ObjectKey, AgentRef, _SecretPlaceholder) ->
             {error, R}
     end.
 
-%% V3（B05）：avatar 发布解 Edge 依赖——不再 gate 在 edge_ready()；
+%% V3（B05）：avatar 发布解边缘依赖——不再 gate 在边缘就绪探针；
 %% 已发布头像 = 公开 URL 直读（elib_oss:public_url_for_key，公开桶 Website
 %% 基址）；alias 状态机保留作簿记。未发布态（pending）按合同给 60s 直签
 %% 预览（alias/state 每次重验，attachment_client_presign）。

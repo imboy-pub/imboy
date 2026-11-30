@@ -129,7 +129,7 @@ stream_bytes_and_revocation_test_() ->
 edge_source_gate_test_() ->
     {setup, fun stream_setup/0, fun stream_cleanup/1, fun(_) ->
         ?_test(begin
-            %% closeout：attachment_edge_redirect 已在 stream_setup 里
+            %% closeout：依赖的 meck 已在 stream_setup 里
             %% meck（passthrough），此处只重设期望即可，重复 meck:new 会
             %% already_started 崩溃；卸载统一留给 stream_cleanup
             Mods = [
@@ -161,7 +161,7 @@ edge_source_gate_test_() ->
                     end
                 end),
                 %% V3（F5）：legacy 兜底腿切客户端 endpoint 直签——不再经
-                %% attachment_edge_redirect 签内部 URL。
+                %% 已退役边缘签内部 URL。
                 meck:expect(attachment_derived_artifact, metadata, fun(_Aid) ->
                     {ok, #{<<"path">> => <<"legacy-key">>}}
                 end),
@@ -224,7 +224,7 @@ stream_setup() ->
     %% edge_target 现行链路先核 direct winner 台账（verify_direct_winner_tx
     %% 的 AS verified / direct_absence_tx 的 AS direct 两条 SELECT EXISTS），
     %% 按 SQL 形态分发：verified=false → direct=false → 判定 legacy_derived，
-    %% 才会回落 attachment_edge_redirect 预签（本用例的期望路径）
+    %% 才会回落客户端 endpoint 直签（本用例的期望路径）
     meck:expect(elib_pg, query, fun(_C, Sql, _Args) ->
         case
             {
@@ -266,7 +266,6 @@ stream_setup() ->
     end),
     Prev.
 stream_cleanup(Prev) ->
-    application:unset_env(imboy, edge_base_url),
     application:unset_env(imboy, base_url),
     %% 防御式卸载（前置用例失败跳过部分 mock 安装时不得级联崩溃）
     [
@@ -275,7 +274,6 @@ stream_cleanup(Prev) ->
             cowboy_req,
             attachment_artifact_reader,
             elib_pg,
-            attachment_edge_redirect,
             talk_record_playback_stream,
             attachment_client_presign
         ]
