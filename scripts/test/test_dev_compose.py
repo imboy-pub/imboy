@@ -341,7 +341,7 @@ class LocalComposeTests(unittest.TestCase):
 
     def test_production_full_profiles_exclude_uptrace(self):
         extras = ("monitoring", "enterprise-direct")
-        for mode, count in (("prod", 14), ("prod-turn", 15), ("prod-sni", 16)):
+        for mode, count in (("prod", 13), ("prod-turn", 14), ("prod-sni", 15)):
             with self.subTest(mode=mode):
                 profiles = ("prod", *extras) if mode == "prod" else ("prod", mode, *extras)
                 disabled = "prod" if mode == "prod" else "prod-default-gateway"

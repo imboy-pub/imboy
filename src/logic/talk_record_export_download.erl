@@ -123,15 +123,8 @@ verify_ticket_ref(Ticket, Uid, Rid, Eid) -> verify_bound_ref_ticket(Ticket, {Uid
 %% 以票据 claim 为主体重放完整 ACL（verify_ticket_ref/1——撤权/过期/软删/
 %% state=ready 复核，零字节读）后换短窗 presigned GET。
 edge_target(Ticket) ->
-    case verify_ticket_ref(Ticket) of
-        {ok, #{<<"attachment_id">> := Aid, <<"format">> := Format}} when
-            is_integer(Aid), Aid > 0
-        ->
-            Ext =
-                case Format of
-                    <<"md">> -> <<"md">>;
-                    _ -> <<"txt">>
-                end,
+    case export_claim(Ticket) of
+        {ok, Aid, Ext} ->
             %% V3 TTL 封顶：export presign 60s（冻结矩阵上限）；F5：兜底腿
             %% 切客户端 endpoint 直签（下载边缘已退役）。
             case attachment_client_presign:presign_derived(Aid, 60) of
@@ -140,25 +133,16 @@ edge_target(Ticket) ->
                 Error ->
                     Error
             end;
-        {ok, _} ->
-            {error, export_ticket_invalid};
-        {error, Reason} ->
-            {error, Reason}
+        Error ->
+            Error
     end.
 
 %% V3 下载直连：同一 claim 校验链（verify_ticket_ref 全量 ACL 重验）→
 %% 客户端 endpoint 直签 presigned GET（min(60s, 导出剩余寿命)=60s TTL 上
 %% 限）。返回 {ok, {Url, ExpiresAt(unix 秒), Filename}}。
 mint_direct(Ticket) when is_binary(Ticket) ->
-    case verify_ticket_ref(Ticket) of
-        {ok, #{<<"attachment_id">> := Aid, <<"format">> := Format}} when
-            is_integer(Aid), Aid > 0
-        ->
-            Ext =
-                case Format of
-                    <<"md">> -> <<"md">>;
-                    _ -> <<"txt">>
-                end,
+    case export_claim(Ticket) of
+        {ok, Aid, Ext} ->
             Filename = <<"talk-record-export.", Ext/binary>>,
             case attachment_client_presign:mint_derived(Aid, 60) of
                 {ok, #{<<"url">> := Url, <<"expires_at">> := ExpiresAt}} ->
@@ -166,13 +150,28 @@ mint_direct(Ticket) when is_binary(Ticket) ->
                 _ ->
                     {error, export_ticket_invalid}
             end;
+        Error ->
+            Error
+    end;
+mint_direct(_) ->
+    {error, export_ticket_invalid}.
+
+%% @private 导出票据公共 claim 校验（DRY：edge_target/mint_direct 同链）。
+export_claim(Ticket) ->
+    case verify_ticket_ref(Ticket) of
+        {ok, #{<<"attachment_id">> := Aid, <<"format">> := Format}} when
+            is_integer(Aid), Aid > 0
+        ->
+            {ok, Aid, export_ext(Format)};
         {ok, _} ->
             {error, export_ticket_invalid};
         {error, Reason} ->
             {error, Reason}
-    end;
-mint_direct(_) ->
-    {error, export_ticket_invalid}.
+    end.
+
+%% @private
+export_ext(<<"md">>) -> <<"md">>;
+export_ext(_) -> <<"txt">>.
 
 %% @private 字节自由形态：同一 claim 校验链，止于导出行复核（不触工件）。
 verify_bound_ref_ticket(Ticket, Expected) when is_binary(Ticket) ->
