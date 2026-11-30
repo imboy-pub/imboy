@@ -27,14 +27,12 @@ setup() ->
         {ok, _} ->
             Previous = eb_pg_test_fixture:select_asset_stub(),
             PreviousJwt = application:get_env(imboy, jwt_key),
-            PreviousEdge = application:get_env(imboy, edge_base_url),
             try
                 Registry = eb_pg_test_fixture:install_asset_registry(),
                 ok = application:set_env(imboy, jwt_key, <<"synthetic-eb-asset-test-key-only">>),
                 %% content 端点边缘视图 fail-closed：edge_base()/base_url() 皆空 →
-                %% edge_not_configured；本套件供给专用基址（勿依赖宿主 env）。
-                ok = application:set_env(imboy, edge_base_url, <<"http://eb-edge.eunit.test">>),
-                {asset_stub, Previous, Registry, PreviousJwt, PreviousEdge, Result}
+                %% 未配置基址时 fail-closed；本套件供给专用基址（勿依赖宿主 env）。
+                {asset_stub, Previous, Registry, PreviousJwt, Result}
             catch
                 Class:Reason:Stack ->
                     try
@@ -51,7 +49,7 @@ setup() ->
 setup_db() ->
     eunit_runner:eunit_setup_with_db().
 
-cleanup_db({asset_stub, Previous, Registry, PreviousJwt, PreviousEdge, Result}) ->
+cleanup_db({asset_stub, Previous, Registry, PreviousJwt, Result}) ->
     try
         cleanup_db(Result)
     after
@@ -62,10 +60,6 @@ cleanup_db({asset_stub, Previous, Registry, PreviousJwt, PreviousEdge, Result}) 
                 eb_pg_test_fixture:restore_asset_store(Previous)
             after
                 try
-                    case PreviousEdge of
-                        undefined -> application:unset_env(imboy, edge_base_url);
-                        {ok, Edge} -> application:set_env(imboy, edge_base_url, Edge)
-                    end
                 after
                     case PreviousJwt of
                         undefined -> application:unset_env(imboy, jwt_key);
@@ -81,7 +75,7 @@ cleanup_db({ok, Conn}) ->
 cleanup_db(_Other) ->
     ok.
 
-cases({asset_stub, _Previous, _Registry, _PreviousJwt, _PreviousEdge, Result}) ->
+cases({asset_stub, _Previous, _Registry, _PreviousJwt, Result}) ->
     cases(Result);
 cases({ok, _Conn}) ->
     [

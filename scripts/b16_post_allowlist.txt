@@ -1,0 +1,7 @@
+# B16 post-phase allowlist (B13, S3S-20261130-V3) — single entry per B0 dispatch.
+# F3 dual-form legacy alias read (ADR V3-TTL-POLICY §8.2 / B01 §3):
+# attachment_avatar_alias_repo keeps avatar_edge_base_url (config key + comment)
+# and the fail-closed edge_not_configured error — legacy /_avatar string-form
+# construction only, no HTTP, no default. The repo url/dual-form test suites
+# exercise exactly that kept surface.
+avatar_edge_base_url|edge_not_configured|attachment_avatar_alias_repo\.erl:|attachment_avatar_alias_url_tests\.erl:

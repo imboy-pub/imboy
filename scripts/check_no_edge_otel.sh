@@ -61,14 +61,16 @@ esac
 # git pathspec exclusions applied to every scan (history/evidence only).
 # Long-form exclude magic: this repo is built/tested with Apple Git, whose
 # short ':!'/':^' forms error out ("Unimplemented pathspec magic").
-EXCL=(':(exclude).git' ':(exclude)_build' ':(exclude)CHANGELOG*' ':(exclude)docs/qa' ':(exclude)docs/architecture' ':(exclude)scripts/archive')
+EXCL=(':(exclude).git' ':(exclude)_build' ':(exclude)CHANGELOG*' ':(exclude)docs/qa'
+    ':(exclude)docs/architecture' ':(exclude)scripts/archive'
+    ':(exclude)scripts/check_no_edge_otel.sh')
 
 # name|grep -E pattern|comma-separated extra pathspecs (empty = whole tree minus EXCL)
 # Edge bucket (zero in post; not-growing vs HEAD in pre):
 EDGE_RULES=(
   "modules|attachment_edge_proxy_handler|attachment_edge_redirect|attachment_edge_authorize_handler|"
   "env|EDGE_UPSTREAM|EDGE_AUTHORIZE_URL|EDGE_INTERNAL_TOKEN|EDGE_PORT|EDGE_EBIN|EDGE_CODE_PATHS|EDGE_READY|IMBOY_TEST_EDGE_PORT|"
-  "compose|imboy_edge|test_edge|prod_imboy_edge|edge_health_vm_args|edge_healthcheck|13990|"
+  "compose|imboy_edge|prod_imboy_edge|(^|[^A-Za-z0-9_])test_edge([^A-Za-z0-9_]|$)|edge_health_vm_args|edge_healthcheck|(^|[^0-9a-fA-F])13990([^0-9a-fA-F]|$)|"
   "helm|download-edge|edgeInternalToken|deploy/helm"
   "nginx|location[^\n]*/edge|/_avatar|edge_upstream|imboy_edge|deploy/nginx,:(exclude)deploy/nginx/prod-vhosts/s3.imboy.pub.conf"
   "config-keys|edge_base_url|edge_internal_token|avatar_edge_base_url|edge_ready|edge_not_configured|"

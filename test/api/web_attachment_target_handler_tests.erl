@@ -12,7 +12,6 @@ native_web_acl_boundary_test() ->
         meck:expect(auth_ds, current_uid, fun(_) -> 1 end),
         meck:expect(config_ds, env, fun
             (base_url, _) -> <<"https://api.test">>;
-            (edge_base_url, _) -> <<"https://edge.test/edge">>;
             (_, Default) -> Default
         end),
         meck:expect(elib_response, success, fun(R, P, _) -> R#{payload => P} end),

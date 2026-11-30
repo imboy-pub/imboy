@@ -1333,7 +1333,7 @@ $product-capability $orch-add-feature $tdd-workflow
 
 先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
 
-当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、attachment_edge_authorize_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_edge_authorize_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
+当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
 
 读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
 
@@ -1353,7 +1353,7 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
 
-当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、attachment_edge_authorize_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_edge_authorize_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
+当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
 
 按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
@@ -1375,7 +1375,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
 
-当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、attachment_edge_authorize_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_edge_authorize_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
+当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
 
 先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 

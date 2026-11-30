@@ -2275,12 +2275,6 @@
         "static": false
       },
       {
-        "action": null,
-        "handler": "attachment_edge_authorize_handler",
-        "path": "/api/v1/attachment/edge/authorize",
-        "static": false
-      },
-      {
         "action": "presign",
         "handler": "attach_handler",
         "path": "/api/v1/attachment/presign",
