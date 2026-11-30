@@ -477,77 +477,77 @@ complete_record(State, RecordUrl, CaptureUrl, Auth, Device, Cid, Part, Sha, Size
             cleanup_real_artifacts(State, Rid, RecordUrl, Auth)
     end.
 
-%% V3-18 P3 边缘承载契约（有界鉴权壳）：GET 正文一律 302 到边缘
-%% `/edge?ticket=<同一票据>`（Location 不泄 Garage 签名/endpoint/bucket/
-%% object key）；边缘未配置 → 503 fail-closed（不回退 BEAM spool）。
-%% HEAD 保留有界元数据（零字节 + 真实 content-length）；206/416 正文语义
-%% 随正文移交边缘。字节完整性由 client_audio_source_fixture 分支
-%% frozen_location 读回与边缘域测试覆盖，HTTP 层不再断言 200 正文/206 切片。
+%% V3 下载直连契约（B01 冻结合同 §1/§2；目标形态见
+%% test/logic/attachment_v3_download_contract_tests.erl）：playback open
+%% 即 mint——payload url=已签 presigned GET（120s），expires_at=unix 秒；
+%% stream 端点 GET 逐请求 recheck 后回 200 JSON 信封
+%% {url, expires_at(unix 秒), method:"GET"}（不再 302 边缘/BEAM 取流；
+%% Range/416 语义移交客户端直连 S3——任意 4xx → 重 mint → 位置续播）。
+%% HEAD 有界元数据保留（零字节 + 真实 content-length）。
 playback_over_http(State, RecordUrl, Auth) ->
     Session = post_json(RecordUrl ++ "/playback", Auth, #{}, 200),
-    Prefix = "http://127.0.0.1:" ++ integer_to_list(maps:get(http_port, State)),
-    Url = Prefix ++ binary_to_list(maps:get(<<"url">>, Session)),
-    PrevBase = application:get_env(imboy, base_url),
-    PrevEdge = application:get_env(imboy, edge_base_url),
-    try
-        playback_bounded_shell(Url, Auth, Session, RecordUrl)
-    after
-        restore_playback_env(base_url, PrevBase),
-        restore_playback_env(edge_base_url, PrevEdge)
-    end.
-
-restore_playback_env(_K, undefined) -> ok = application:unset_env(imboy, _K);
-restore_playback_env(K, {ok, V}) -> ok = application:set_env(imboy, K, V).
-
-playback_bounded_shell(Url, Auth, Session, RecordUrl) ->
+    %% open 即 mint：payload url 必为已签 presigned GET（无内部地址泄露）
+    OpenUrl = maps:get(<<"url">>, Session),
+    ?assert(is_binary(OpenUrl)),
+    ?assert(binary:match(OpenUrl, <<"X-Amz-Signature">>) =/= nomatch),
+    ?assert(binary:match(OpenUrl, <<"garage:3900">>) =:= nomatch),
+    ?assert(is_integer(maps:get(<<"expires_at">>, Session))),
     Ticket = maps:get(<<"ticket">>, Session),
-    %% 302 有界壳：同一票据重定向边缘；缓存头私有、无 origin 泄露。
-    ok = application:set_env(imboy, edge_base_url, <<"http://127.0.0.1:13993/edge">>),
-    {ok, {{_, 302, _}, RedirHeaders, _}} = httpc:request(
+    StreamUrl = RecordUrl ++ "/playback/stream?ticket=" ++ binary_to_list(Ticket),
+    playback_mint_envelope(StreamUrl, Auth, Session, RecordUrl).
+
+playback_mint_envelope(StreamUrl, Auth, _Session, RecordUrl) ->
+    %% GET 逐请求重验 → 200 直签信封；缓存头私有；无内部地址泄露。
+    {ok, {{_, 200, _}, MintHeaders, MintBody}} = httpc:request(
         get,
-        {Url, Auth},
+        {StreamUrl, Auth},
         [{timeout, 15000}, {autoredirect, false}],
         [{body_format, binary}]
     ),
     ?assertEqual(
-        <<"http://127.0.0.1:13993/edge?ticket=", Ticket/binary>>,
-        list_to_binary(proplists:get_value("location", RedirHeaders))
-    ),
-    ?assertEqual(
         <<"private, no-store">>,
-        list_to_binary(proplists:get_value("cache-control", RedirHeaders))
+        list_to_binary(proplists:get_value("cache-control", MintHeaders))
     ),
-    %% HEAD 有界元数据：零字节正文 + 真实 content-length，不 302。
+    MintEnvelope = jsone:decode(MintBody),
+    MintPayload = maps:get(<<"payload">>, MintEnvelope),
+    S3Url = maps:get(<<"url">>, MintPayload),
+    ?assert(is_binary(S3Url)),
+    ?assert(binary:match(S3Url, <<"X-Amz-Signature">>) =/= nomatch),
+    ?assert(binary:match(S3Url, <<"garage:3900">>) =:= nomatch),
+    ExpiresAt = maps:get(<<"expires_at">>, MintPayload),
+    ?assert(is_integer(ExpiresAt)),
+    Now = os:system_time(second),
+    ?assert(ExpiresAt > Now + 100),
+    ?assert(ExpiresAt =< Now + 120),
+    ?assertEqual(<<"GET">>, maps:get(<<"method">>, MintPayload)),
+    %% HEAD 有界元数据：零字节正文 + 真实 content-length，语义不变。
     {ok, {{_, 200, _}, HeadHeaders, Empty}} = httpc:request(
         head,
-        {Url, Auth},
+        {StreamUrl, Auth},
         [],
         [{body_format, binary}]
     ),
     ?assertEqual(<<>>, Empty),
     ?assert(list_to_integer(proplists:get_value("content-length", HeadHeaders)) > 42),
-    {ok, {{_, 401, _}, _, _}} = httpc:request(get, {Url, []}, [], []),
+    {ok, {{_, 401, _}, _, _}} = httpc:request(get, {StreamUrl, []}, [], []),
     Stranger = token_ds:encrypt_token(maps:get(u7, talk_record_t07_support:ids())),
     {ok, {{_, StrangerStatus, _}, _, _}} = httpc:request(
         get,
-        {Url, [{"authorization", "Bearer " ++ binary_to_list(Stranger)}]},
+        {StreamUrl, [{"authorization", "Bearer " ++ binary_to_list(Stranger)}]},
         [],
         []
     ),
     ?assertMatch({true, _}, {lists:member(StrangerStatus, [403, 404]), StrangerStatus}),
-    %% 边缘未配置 → fail-closed 503；base_url+/edge 回退语义一并 unset 封死
-    %% （worker VM 配置注入 base_url 时防止误走 302）。
-    ok = application:unset_env(imboy, edge_base_url),
-    ok = application:unset_env(imboy, base_url),
-    {ok, {{_, 503, _}, _, _}} = httpc:request(get, {Url, Auth}, [], [{body_format, binary}]),
-    %% 多段 range：BEAM 壳拒绝（416 正文语义已移交边缘；deny 默认 403）。
-    {ok, {{_, RangeStatus, _}, _, _}} = httpc:request(
+    %% 多段 range：GET 恒回 mint 信封（Range 语义移交客户端直连 S3）。
+    {ok, {{_, RangeStatus, _}, _, RangeBody}} = httpc:request(
         get,
-        {Url, [{"range", "bytes=0-1,7-9"} | Auth]},
+        {StreamUrl, [{"range", "bytes=0-1,7-9"} | Auth]},
         [],
         []
     ),
-    ?assertMatch({true, _}, {lists:member(RangeStatus, [403, 416]), RangeStatus}),
+    ?assertEqual(200, RangeStatus),
+    RangePayload = maps:get(<<"payload">>, jsone:decode(RangeBody)),
+    ?assert(is_binary(maps:get(<<"url">>, RangePayload))),
     {ok, {{_, 200, _}, RecordHeaders, _}} = httpc:request(
         get,
         {RecordUrl, Auth},
@@ -564,7 +564,7 @@ playback_bounded_shell(Url, Auth, Session, RecordUrl) ->
     ?assertEqual(true, maps:get(<<"logical_deleted">>, Deleted)),
     {ok, {{_, DeniedStatus, _}, _, _}} = httpc:request(
         get,
-        {Url, Auth},
+        {StreamUrl, Auth},
         [{autoredirect, false}],
         []
     ),

@@ -224,7 +224,9 @@ export_state_and_download_handler_test_() ->
         ?assertEqual(<<"txt">>, maps:get(<<"format">>, S)),
         ?assert(is_binary(maps:get(<<"expires_at">>, S))),
 
-        %% download 开票：200 {url, ticket, expiry, expires_at}
+        %% download 开票（V3 下载直连）：open 即 mint——200 {url(已签 presigned
+        %% GET, min(60s,剩余)), ticket, expiry, expires_at(unix 秒), method,
+        %% filename}
         R2 = talk_record_handler:handle_action(
             export_download,
             req(#{method => <<"GET">>, bindings => Bind, qs => <<>>}),
@@ -232,38 +234,36 @@ export_state_and_download_handler_test_() ->
         ),
         ?assertEqual(200, maps:get(response_status, R2)),
         D = maps:get(response_body, R2),
-        ?assert(is_binary(maps:get(<<"url">>, D))),
+        OpenUrl = maps:get(<<"url">>, D),
+        ?assert(is_binary(OpenUrl)),
+        ?assert(binary:match(OpenUrl, <<"X-Amz-Signature">>) =/= nomatch),
+        ?assert(is_integer(maps:get(<<"expires_at">>, D))),
+        ?assertEqual(<<"GET">>, maps:get(<<"method">>, D)),
+        ?assert(is_binary(maps:get(<<"filename">>, D))),
         Ticket = maps:get(<<"ticket">>, D),
 
-        %% 内容流（V3-18 P3/EXC-2 边缘承载）：download?ticket= → 302 到边缘
-        %% /edge?ticket=<同一票据>；Location 不泄 storage endpoint/presign；
-        %% 正文由边缘 OS 进程承载（G18 gate 端到端覆盖字节流）。
-        ok = application:set_env(imboy, edge_base_url, <<"http://127.0.0.1:13991/edge">>),
+        %% 兑换（V3 下载直连）：download?ticket= → 200 JSON 信封
+        %% {url, expires_at(unix 秒), method, filename}；逐请求 verify_ticket_ref
+        %% 全量 ACL 重验（撤权/过期/软删/他人票据即拒）；不再 302 边缘。
         R3 = talk_record_handler:handle_action(
             export_download,
             req(#{method => <<"GET">>, bindings => Bind, qs => <<"ticket=", Ticket/binary>>}),
             #{current_uid => U1}
         ),
-        ?assertEqual(302, maps:get(response_status, R3)),
-        Hdrs = maps:get(response_headers, R3),
-        Loc = maps:get(<<"location">>, Hdrs),
-        ?assert(binary:match(Loc, <<"http://127.0.0.1:13991/edge?ticket=">>) =/= nomatch),
-        ?assert(binary:match(Loc, Ticket) =/= nomatch),
-        ?assert(binary:match(Loc, <<"X-Amz">>) =:= nomatch),
-        ?assert(
-            binary:match(maps:get(<<"content-disposition">>, Hdrs), <<"attachment">>) =/= nomatch
-        ),
-        ok = application:unset_env(imboy, edge_base_url),
-        %% base_url 一并 unset：edge_ready() 有 base_url+/edge 回退语义，
-        %% worker VM 配置注入 base_url 时本场景会误走 302 redirect。
-        ok = application:unset_env(imboy, base_url),
-        %% 边缘未配置 → fail-closed（不回退 BEAM 字节直出）
-        R3N = talk_record_handler:handle_action(
-            export_download,
-            req(#{method => <<"GET">>, bindings => Bind, qs => <<"ticket=", Ticket/binary>>}),
-            #{current_uid => U1}
-        ),
-        ?assert(lists:member(maps:get(response_status, R3N), [403, 410, 500, 503])),
+        ?assertEqual(200, maps:get(response_status, R3)),
+        MintEnvelope = maps:get(response_body, R3),
+        MintPayload = maps:get(<<"payload">>, MintEnvelope),
+        MintUrl = maps:get(<<"url">>, MintPayload),
+        ?assert(is_binary(MintUrl)),
+        ?assert(binary:match(MintUrl, <<"X-Amz-Signature">>) =/= nomatch),
+        ?assert(is_integer(maps:get(<<"expires_at">>, MintPayload))),
+        Now = os:system_time(second),
+        ?assert(maps:get(<<"expires_at">>, MintPayload) > Now),
+        ?assert(maps:get(<<"expires_at">>, MintPayload) =< Now + 60),
+        ?assertEqual(<<"GET">>, maps:get(<<"method">>, MintPayload)),
+        ?assert(is_binary(maps:get(<<"filename">>, MintPayload))),
+        ReqHdrs = maps:get(response_headers, R3),
+        ?assertEqual(<<"private, no-store">>, maps:get(<<"cache-control">>, ReqHdrs)),
 
         %% 他人票据 → 403（5561）
         R4 = talk_record_handler:handle_action(
