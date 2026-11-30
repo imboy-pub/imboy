@@ -184,8 +184,16 @@ setup_all(LimiterOwner) ->
         {api_per_user_burst, 100000, per_second}
     ]),
     {ok, _} = application:ensure_all_started(throttle),
-    catch throttle:setup(api_per_user, 100000, per_minute),
-    catch throttle:setup(api_per_user_burst, 100000, per_second),
+    try
+        throttle:setup(api_per_user, 100000, per_minute)
+    catch
+        _:_ -> ok
+    end,
+    try
+        throttle:setup(api_per_user_burst, 100000, per_second)
+    catch
+        _:_ -> ok
+    end,
     %% WH-05：本链不起 imboy app，config_ds:set/get 依赖的 imboy_cache
     %% 实例须显式拉起（详见 eunit_runner:ensure_cache/0 头注）。
     ok = eunit_runner:ensure_cache(),
@@ -623,8 +631,14 @@ ensure_limiter_owner() ->
                 %% 即 {limiter_owner_not_restarted, Pid} 的另一条来源。
                 Class:Reason:Stack ->
                     case whereis(login_attempt_ds) of
-                        undefined -> ok;
-                        Leaked -> catch gen_server:stop(Leaked)
+                        undefined ->
+                            ok;
+                        Leaked ->
+                            try
+                                gen_server:stop(Leaked)
+                            catch
+                                _:_ -> ok
+                            end
                     end,
                     erlang:raise(Class, Reason, Stack)
             after
@@ -1056,7 +1070,13 @@ chunked(<<>>, Acc) ->
 chunked(Bin, Acc) ->
     case binary:split(Bin, <<"\r\n">>) of
         [SizeBin, Rest] ->
-            case catch binary_to_integer(SizeBin, 16) of
+            case
+                try
+                    binary_to_integer(SizeBin, 16)
+                catch
+                    _:_ -> error
+                end
+            of
                 0 ->
                     iolist_to_binary(lists:reverse(Acc));
                 Size when is_integer(Size), Size > 0 ->
@@ -1169,7 +1189,11 @@ direct_group_file(Gid, Uid, FileName, Bytes) ->
 %% passthrough 原实现）+ meck attachment_storage_garage（head_snapshot/
 %% read_snapshot 供数替身，其余 passthrough——presign 签名仍走真实现）。
 s3_stub_install() ->
-    catch meck:new(httpc, [unstick, passthrough, no_link]),
+    try
+        meck:new(httpc, [unstick, passthrough, no_link])
+    catch
+        _:_ -> ok
+    end,
     ok = meck:expect(httpc, request, fun
         (put, {Url, _Headers, Ct, Body} = Request, Opts, To) ->
             case s3_stub_claim(Url) of
@@ -1186,7 +1210,11 @@ s3_stub_install() ->
         (Method, Request, Opts, To) ->
             meck:passthrough([Method, Request, Opts, To])
     end),
-    catch meck:new(attachment_storage_garage, [unstick, passthrough, no_link]),
+    try
+        meck:new(attachment_storage_garage, [unstick, passthrough, no_link])
+    catch
+        _:_ -> ok
+    end,
     ok = meck:expect(attachment_storage_garage, head_snapshot, fun(I) ->
         Key = maps:get(key, I),
         case s3_stub_object(Key) of
@@ -1211,8 +1239,16 @@ s3_stub_install() ->
     ok.
 
 s3_stub_uninstall() ->
-    catch meck:unload(attachment_storage_garage),
-    catch meck:unload(httpc),
+    try
+        meck:unload(attachment_storage_garage)
+    catch
+        _:_ -> ok
+    end,
+    try
+        meck:unload(httpc)
+    catch
+        _:_ -> ok
+    end,
     [persistent_term:erase(K) || {{?S3_OBJ_NS, _} = K, _} <- persistent_term:get()],
     ok.
 
@@ -1282,7 +1318,11 @@ with_public_dns(Fun) ->
     try
         Fun()
     after
-        catch meck:unload(inet)
+        try
+            meck:unload(inet)
+        catch
+            _:_ -> ok
+        end
     end.
 
 %%%===================================================================

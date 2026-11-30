@@ -159,7 +159,7 @@ seed(C, W, G, Ch) ->
         Ch
     ]).
 
-verify_departure(H, W, G, Ch, DownloadPath, TicketPath, Headers) ->
+verify_departure(H, W, G, Ch, DownloadPath, _TicketPath, Headers) ->
     ?assertEqual(403, code(get(H, qr_path(Ch), Headers))),
     ?assertEqual(403, code(get(H, channel_path(Ch), Headers))),
     ?assertEqual(

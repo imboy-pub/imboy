@@ -297,8 +297,8 @@ temp_secret_file(Name, Content, Mode) ->
     ok = file:change_mode(Path, Mode),
     Path.
 
-%% B13：edge_internal_token 覆盖测试已随下载边缘退役删除
-%% （IMBOY_EDGE_INTERNAL_TOKEN[_FILE] 环境面不复存在）。
+%% B13：边缘内部令牌的 env 覆盖测试已随下载边缘退役删除
+%% （direct 与 _FILE 两个环境变量名不复存在）。
 
 cs_widget_file_variant_reads_0600_content_test() ->
     SavedApp = [{Key, application:get_env(imboy, Key)} || Key <- cs_widget_env_keys()],

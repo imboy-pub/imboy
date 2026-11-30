@@ -145,7 +145,7 @@ Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不�
 | 服务 | 环境/Profile | 用途与保留理由 |
 |---|---|---|
 | `imboy_pg18`、`garage` | `dev` | 本地开发数据库和对象存储。 |
-| `imboy_backend` | `api` | 本地 API 运行环境（B13：`imboy_edge` 边车已退役）。 |
+| `imboy_backend` | `api` | 本地 API 运行环境（B13：下载边车已退役）。 |
 | `imboy_admin` | `admin` | 本地管理后台。 |
 | `imboy_nginx` | `gateway` | 本地多域名反向代理、S3 和 Edge 路由。 |
 | `imboy_widget` | `widget` | 本地客服 Widget 联调；按需构建和启动。 |
@@ -158,7 +158,7 @@ Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不�
 
 | 服务 | Profile | 用途 |
 |---|---|---|
-| `test_pg18`、`test_garage`、`test_backend` | `test` | 隔离测试的数据库、对象存储和 API（B13：`test_edge` 已随边缘退役删除）。 |
+| `test_pg18`、`test_garage`、`test_backend` | `test` | 隔离测试的数据库、对象存储和 API（B13：边车测试服务已随边缘退役删除）。 |
 | `test_livekit` | `test-rtc` | 测试 RTC 服务。 |
 | `test_prometheus` | `test-monitoring` | 测试 Prometheus 对测试 Backend 的抓取。 |
 | `test_uptrace_pg_init`、`test_uptrace_clickhouse`、`test_uptrace_redis`、`test_uptrace` | `test-uptrace` | 在测试 project/network/volume 内运行独立 Uptrace 依赖，避免连接生产 PG 或复用生产观测数据。 |

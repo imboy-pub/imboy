@@ -70,7 +70,12 @@ group_web_ticket_acl_test() ->
                 driver => garage,
                 container => <<"bucket">>,
                 key => <<"u1/g">>,
-                garage_config => #{public_endpoint => <<"https://s3.test">>}
+                garage_config => #{
+                    public_endpoint => <<"https://s3.test">>,
+                    %% B13：presign_frozen 凭据缺失即 fail-closed，补签发凭据。
+                    access_key => <<"b02-test-access">>,
+                    secret_key => <<"b02-test-secret-0123456789abcdef">>
+                }
             }}
         end),
         meck:expect(elib_s3_sign, client_endpoint, fun(_) -> {ok, <<"https://s3.test">>} end),

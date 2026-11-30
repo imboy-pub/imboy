@@ -30,6 +30,8 @@ main(AppPort) ->
         io:format("G18 audio_attachment_id=~p bytes=~p~n", [AudioAid, byte_size(AudioBytes)]),
         io:format("G18_ALL_PASS~n"),
         halt(0)
+    after
+        ok
     end.
 
 %% --------------------------------------------------------------------------
@@ -74,8 +76,8 @@ seg_direct_upload_then_assembly(Root) ->
         >>,
         [?UID, Rid]
     ),
-    {A1, S1, Z1} = direct_part(1, P1, Rid),
-    {A2, S2, Z2} = direct_part(2, P2, Rid),
+    {A1, _S1, Z1} = direct_part(1, P1, Rid),
+    {A2, _S2, Z2} = direct_part(2, P2, Rid),
     %% no-backend-ffmpeg V1：客户端合成成品独立直传（第三 direct 会话），
     %% assembly job 冻结其身份并在发布时绑定（不再服务端产派生副本）。
     {AFinal, SF, ZF} = direct_part(3, Bytes, Rid),
@@ -95,7 +97,7 @@ seg_direct_upload_then_assembly(Root) ->
     %% 行必然 artifact_unavailable（run17 实证）。直传 presign PUT→confirm
     %% 真链已由上方 A1/A2 独立断言；audio_part 引用 SrcAid（同字节经
     %% reserve+write 冻结为 derived 工件）。
-    SrcAid = assembly_source_artifact(Rid, Cid, Bytes),
+    _SrcAid = assembly_source_artifact(Rid, Cid, Bytes),
     {ok, Parts} = elib_pg:with_tx(fun(C) ->
         talk_record_assembly_logic:confirmed_parts_tx(C, Rid)
     end),
@@ -155,7 +157,7 @@ seg_direct_upload_then_assembly(Root) ->
     end,
     %% publish 提交后 media_status 由 finish_tx 推进——有界轮询（严格断言，
     %% 不做 fixture 兜底：assembly 未发布即如实失败）。
-    Row = wait_media_available(Rid, 25),
+    _Row = wait_media_available(Rid, 25),
     {ok, A} = elib_pg:with_tx(fun(C) -> talk_record_assembly_logic:find_tx(C, Rid) end),
     Aid = maps:get(<<"audio_attachment_id">>, A),
     true = is_integer(Aid) orelse exit({audio_attachment_id, Aid}),
@@ -174,16 +176,6 @@ seg_direct_upload_then_assembly(Root) ->
         NRef, byte_size(AudioBytes)
     ]),
     {Rid, Aid, AudioBytes}.
-
-ensure_playback_artifact(Rid) ->
-    {ok, [#{<<"id">> := Id}]} = elib_pg:query(
-        <<
-            "SELECT id FROM attachment WHERE scope='talk_record' AND scope_ref=$1"
-            " AND lifecycle_state='live' ORDER BY id DESC LIMIT 1"
-        >>,
-        [integer_to_binary(Rid)]
-    ),
-    Id.
 
 auth_header() ->
     [{"authorization", "Bearer " ++ binary_to_list(token_ds:encrypt_token(?UID))}].

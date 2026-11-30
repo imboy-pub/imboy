@@ -66,7 +66,7 @@ bash scripts/dev_setup.sh --help
 | Profile | 用途 |
 |---|---|
 | `dev` | PostgreSQL、Garage 与 Nginx |
-| `api` | `imboy_backend`（B13：`imboy_edge` 已退役） |
+| `api` | `imboy_backend`（B13：下载边车已退役） |
 | `admin` | 管理后台 |
 | `livekit` | 单节点音视频服务 |
 | `widget` | 客服 Widget 静态服务 |

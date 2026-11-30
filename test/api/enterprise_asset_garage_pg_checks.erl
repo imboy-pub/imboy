@@ -85,6 +85,8 @@ run_with_edge(H, Config) ->
         io:format(
             "PASS: default Garage assembly; real PG presign/PUT/confirm/content, ACL, duplicate/concurrent PUT safety, metadata reservation, missing and invalid config~n"
         )
+    after
+        ok
     end.
 
 %% Governance and deletion must serialize even for a legacy row without EAR.
@@ -414,7 +416,11 @@ channel_delete_race(C, Channel, Uid) ->
             after 15000 -> error(channel_result_timeout)
             end
         after
-            catch intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            try
+                intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            catch
+                _:_ -> ok
+            end
         end
     after
         meck:unload(elib_pg)
@@ -474,7 +480,11 @@ channel_delete_eligible(C, Key) ->
         ok = intbe02_http_support:sql_exec(C, <<"COMMIT">>)
     catch
         Class:Reason:Stack ->
-            catch intbe02_http_support:sql_exec(C, <<"ROLLBACK">>),
+            try
+                intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            catch
+                _:_ -> ok
+            end,
             erlang:raise(Class, Reason, Stack)
     end.
 
@@ -555,7 +565,11 @@ direct_bind_revocation_race(C, Gid, Uid) ->
                     [Key]
                 )
         after
-            catch intbe02_http_support:sql_exec(C, <<"ROLLBACK">>),
+            try
+                intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            catch
+                _:_ -> ok
+            end,
             intbe02_http_support:sql_exec(
                 C,
                 <<"UPDATE workspace_member SET status='active' WHERE workspace_id=$1 AND user_id=$2">>,

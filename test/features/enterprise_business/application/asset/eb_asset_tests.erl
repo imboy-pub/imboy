@@ -59,12 +59,9 @@ cleanup_db({asset_stub, Previous, Registry, PreviousJwt, Result}) ->
             try
                 eb_pg_test_fixture:restore_asset_store(Previous)
             after
-                try
-                after
-                    case PreviousJwt of
-                        undefined -> application:unset_env(imboy, jwt_key);
-                        {ok, Key} -> application:set_env(imboy, jwt_key, Key)
-                    end
+                case PreviousJwt of
+                    undefined -> application:unset_env(imboy, jwt_key);
+                    {ok, Key} -> application:set_env(imboy, jwt_key, Key)
                 end
             end
         end

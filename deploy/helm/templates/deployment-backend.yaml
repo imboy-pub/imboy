@@ -246,6 +246,9 @@ spec:
             {{- end }}
 
 
+
+      volumes:
+        {{- if .Values.backend.persistence.log.enabled }}
         - name: backend-log
           persistentVolumeClaim:
             claimName: {{ include "imboy.fullname" . }}-backend-log

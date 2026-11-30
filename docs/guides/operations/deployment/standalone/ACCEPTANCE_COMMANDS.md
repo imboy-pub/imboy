@@ -51,7 +51,7 @@ chmod 700 "$IMBOY_ACCEPTANCE_DIR"
 )
 ```
 
-检查核心服务（B13 起 `prod_imboy_edge` 已退役移除）：
+检查核心服务（B13 起下载边车服务已退役移除）：
 
 ```bash
 (
