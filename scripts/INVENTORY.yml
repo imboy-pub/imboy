@@ -332,6 +332,11 @@
   disposition: keep
   purpose: "WS 压测入口 wrapper（任意 cwd 路径正确）"
   evidence: "backend-ci.yml; docs websocket-testing"
+- path: scripts/b16_post_allowlist.txt
+  category: acceptance
+  disposition: keep
+  purpose: "B16 post 门单条豁免（F3 avatar 双形态读兼容面）"
+  evidence: "check_no_edge_otel.sh --phase post; S3S-20261130-V3 B13"
 - path: scripts/cache_digest_bench.erl
   category: acceptance
   disposition: keep
@@ -402,6 +407,11 @@
   disposition: keep
   purpose: "ecron 配置一致性门禁"
   evidence: "Makefile:362; backend-ci.yml; sys.config.example"
+- path: scripts/check_no_edge_otel.sh
+  category: acceptance
+  disposition: keep
+  purpose: "S3-strict 静态门：无 Edge/OTEL Collector 残留（pre/post 双档，fail-closed）"
+  evidence: "S3S-20261130-V3 B13/B16; pre=otel 清零+edge 冻结, post=全零"
 - path: scripts/check_dco.sh
   category: optional
   disposition: keep
