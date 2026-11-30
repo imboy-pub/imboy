@@ -7,12 +7,18 @@ One-command deployment of IMBoy to a Linux server.
 > [本地开发指南](local-development.md)。本页保留生产安装、证书、升级与恢复流程。
 >
 > 文档分工：本页是 **Docker Compose 客户安装入口**，使用 `deploy/.env.example`；[day1-quickstart.md](day1-quickstart.md) 与 [deployment.md](deployment.md) 是裸机/release 或定制运行时参考，不能混用其配置模板和启动步骤。备份恢复见 [backup-restore.md](backup-restore.md)。
+>
+> Compose 各服务的必要性、可选组件保留理由、推荐组合、附件 Edge 边界和资源规划，见[Compose 服务目录与资源规划](compose-services.md)。
 
 ## 根 Compose 服务组合 / Root Compose profiles
 
-首个 profile 选环境：`dev`、`prod` 或 `test`。安装器始终使用 `--profile prod`，再按 `deploy/.env` 叠加服务。`COMPOSE_PROFILES` 可附加 `monitoring` 和 `enterprise-direct`；RTC、TURN、SNI 与 Uptrace 由专属开关选择。`pro` 是仅启动 `prod_imboy_pg18` 的兼容入口，不是生产整栈入口。
+本项目约定：命令中的第一个 `--profile` 写环境（`dev`、`test` 或 `prod`），后续 `--profile` 追加需要启动的服务组。**这只是本项目的书写约定**：Docker Compose 不区分第一个和后续参数，所有 Profile 都是同级、累加的 OR 条件，顺序不影响结果。每条命令只选一个环境；环境隔离还依赖独立的 project name、env-file、网络和数据卷。
 
-Choose the environment first: `dev`, `prod`, or `test`. The installer always invokes `--profile prod` and adds services selected in `deploy/.env`. Use `COMPOSE_PROFILES` for `monitoring` and `enterprise-direct`; use the dedicated flags for RTC, TURN, SNI and Uptrace. The legacy `pro` profile starts only `prod_imboy_pg18`, not the full production stack.
+安装器以 `prod` 为基础，再根据 `deploy/.env` 选择可选组件。常规可选 Profile 包括 `rtc`、`monitoring`、`uptrace` 和 `enterprise-direct`。TURN/SNI 是互斥的生产网关变体，由 `LIVEKIT_TURN_ENABLED`、`LIVEKIT_SNI_ENABLED` 和安装器共同选择。当前单文件仍保留 `test-*`、`prod-turn`、`prod-sni` 等环境专属或兼容 Profile。`pro` 是仅启动 `prod_imboy_pg18` 的历史兼容入口，不是生产整栈入口。
+
+The project convention is to put the environment in the first `--profile` argument (`dev`, `test`, or `prod`) and append the desired service groups with later `--profile` arguments. **This is only a project convention**: Docker Compose treats every profile equally as an additive OR condition; argument order has no special meaning. Select only one environment per command. Isolation still depends on separate project names, env files, networks, and volumes.
+
+The installer starts from `prod` and selects optional components from `deploy/.env`. Common optional profiles include `rtc`, `monitoring`, `uptrace`, and `enterprise-direct`. TURN/SNI are mutually exclusive production gateway variants selected by `LIVEKIT_TURN_ENABLED`, `LIVEKIT_SNI_ENABLED`, and the installer. The single-file layout still contains environment-specific or compatibility profiles such as `test-*`, `prod-turn`, and `prod-sni`. The legacy `pro` profile starts only `prod_imboy_pg18`; it is not the full production stack.
 
 | Profile | 启用条件 / Selection | 对外 HTTPS 和 TURN / Published HTTPS and TURN |
 |---|---|---|

@@ -18,8 +18,11 @@ page(Account, After, Limit) ->
 
 page_tx(Conn, Account, After, Limit) ->
     Rows = query(Conn, page_sql(), [Account, After, Limit + 1]),
-    Projected = c2c_action_receipt_repo:project_visible_rows(Conn, lists:sublist(Rows, Limit)),
-    Actions = [{maps:get(<<"action_seq">>, Row), action_message(Row)} || Row <- Projected],
+    %% The SQL query already applies participant scope and resolves one authoritative
+    %% message copy. Keep pagination projection local; do not call an absent receipt
+    %% repository helper or perform a second visibility query.
+    PageRows = lists:sublist(Rows, Limit),
+    Actions = [{maps:get(<<"action_seq">>, Row), action_message(Row)} || Row <- PageRows],
     Next =
         case Actions of
             [] -> After;
@@ -27,8 +30,12 @@ page_tx(Conn, Account, After, Limit) ->
         end,
     {ok, Actions, Next, length(Rows) > Limit}.
 
-action_message(#{history_action := Action, <<"conv_seq">> := Seq} = Row) when
-    (Action =:= edit orelse Action =:= revoke), is_integer(Seq), Seq > 0
+action_message(#{<<"history_action">> := <<"edit">>, <<"conv_seq">> := Seq} = Row)
+    when is_integer(Seq), Seq > 0
+->
+    maps:remove(<<"action_seq">>, Row);
+action_message(#{<<"history_action">> := <<"revoke">>, <<"conv_seq">> := Seq} = Row)
+    when is_integer(Seq), Seq > 0
 ->
     maps:remove(<<"action_seq">>, Row);
 action_message(_Row) ->
@@ -39,9 +46,10 @@ page_sql() ->
         "WITH page AS MATERIALIZED ("
         "SELECT account_uid,action_seq,request_id FROM public.c2c_action_feed "
         "WHERE account_uid=$1 AND action_seq>$2 ORDER BY action_seq LIMIT $3) "
-        "SELECT page.action_seq,m.msg_id,m.chat_type,m.conv_seq,m.msg_type,m.from_id,m.to_id, "
+        "SELECT page.action_seq,a.action AS history_action,m.msg_id,m.chat_type,"
+        "m.conv_seq,m.msg_type,m.from_id,m.to_id, "
         "NULL::bigint AS group_id,m.e2ee,m.sender_did,m.payload,m.created_at,m.server_ts,m.accepted_at "
-        "FROM page LEFT JOIN public.c2c_action_receipt a ON a.request_id=page.request_id "
+        "FROM page JOIN public.c2c_action_receipt a ON a.request_id=page.request_id "
         "AND (a.actor_uid=page.account_uid OR a.peer_uid=page.account_uid) "
         "LEFT JOIN LATERAL (SELECT * FROM ("
         "SELECT raw.*, count(*) OVER(PARTITION BY priority) AS source_count FROM (",
@@ -73,5 +81,5 @@ target_sql() ->
 query(Conn, Sql, Params) ->
     case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> Rows;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.

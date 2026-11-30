@@ -125,6 +125,7 @@ export default defineConfig({
           text: '运维部署',
           items: [
             { text: '本地开发', link: '/guides/operations/deployment/local-development' },
+            { text: 'Compose 服务与资源规划', link: '/guides/operations/deployment/compose-services' },
             { text: 'Day1 快速部署', link: '/guides/operations/deployment/day1-quickstart' },
             { text: '生产架构', link: '/guides/operations/deployment/production-architecture' },
             { text: '监控', link: '/guides/operations/deployment/monitoring' },
