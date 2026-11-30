@@ -298,7 +298,6 @@ fi
 check_var "JWT_KEY"
 check_var "POSTGRE_AES_KEY"
 check_var "ADM_COOKIE_SECRET"
-check_var "IMBOY_EDGE_INTERNAL_TOKEN"
 check_var "IMBOY_SOLIDIFIED_KEY"
 check_var "IMBOY_SOLIDIFIED_KEY_IV"
 # password_salt 是 imboy_app:validate_runtime_config/0 的 ensure_required_secret 强制项，
@@ -315,15 +314,11 @@ fi
 check_secret_strength "JWT_KEY" "${JWT_KEY:-}"
 check_secret_strength "POSTGRE_AES_KEY" "${POSTGRE_AES_KEY:-}"
 check_secret_strength "ADM_COOKIE_SECRET" "${ADM_COOKIE_SECRET:-}"
-check_secret_strength "IMBOY_EDGE_INTERNAL_TOKEN" "${IMBOY_EDGE_INTERNAL_TOKEN:-}"
 check_secret_strength "IMBOY_DIRECT_CLEANUP_PG_PASSWORD" "${IMBOY_DIRECT_CLEANUP_PG_PASSWORD:-}"
 check_secrets_distinct "IMBOY_DIRECT_CLEANUP_PG_PASSWORD" "${IMBOY_DIRECT_CLEANUP_PG_PASSWORD:-}" "POSTGRES_PASSWORD" "${POSTGRES_PASSWORD:-}"
 check_secrets_distinct "JWT_KEY" "${JWT_KEY:-}" "POSTGRE_AES_KEY" "${POSTGRE_AES_KEY:-}"
 check_secrets_distinct "JWT_KEY" "${JWT_KEY:-}" "ADM_COOKIE_SECRET" "${ADM_COOKIE_SECRET:-}"
 check_secrets_distinct "POSTGRE_AES_KEY" "${POSTGRE_AES_KEY:-}" "ADM_COOKIE_SECRET" "${ADM_COOKIE_SECRET:-}"
-check_secrets_distinct "IMBOY_EDGE_INTERNAL_TOKEN" "${IMBOY_EDGE_INTERNAL_TOKEN:-}" "JWT_KEY" "${JWT_KEY:-}"
-check_secrets_distinct "IMBOY_EDGE_INTERNAL_TOKEN" "${IMBOY_EDGE_INTERNAL_TOKEN:-}" "POSTGRE_AES_KEY" "${POSTGRE_AES_KEY:-}"
-check_secrets_distinct "IMBOY_EDGE_INTERNAL_TOKEN" "${IMBOY_EDGE_INTERNAL_TOKEN:-}" "ADM_COOKIE_SECRET" "${ADM_COOKIE_SECRET:-}"
 
 is_domain() {
     [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])$ ]] \

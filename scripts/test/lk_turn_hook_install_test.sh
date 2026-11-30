@@ -265,7 +265,6 @@ config_json() {
       IMBOY_BASE_URL: ("https://" + $e.API_DOMAIN),
       IMBOY_WIDGET_BASE_URL: ("https://" + $e.CS_WIDGET_DOMAIN),
       IMBOY_WIDGET_DOMAIN: $e.CS_WIDGET_DOMAIN,
-      IMBOY_EDGE_INTERNAL_TOKEN: $e.IMBOY_EDGE_INTERNAL_TOKEN,
       IMBOY_JWT_KEY: $e.JWT_KEY, IMBOY_POSTGRE_AES_KEY: $e.POSTGRE_AES_KEY,
       IMBOY_ADM_COOKIE_SECRET: $e.ADM_COOKIE_SECRET,
       IMBOY_PG_USER: $e.POSTGRES_USER, IMBOY_PG_PASSWORD: $e.POSTGRES_PASSWORD,
@@ -276,8 +275,6 @@ config_json() {
       IMBOY_LIVEKIT_API_SECRET: $e.LIVEKIT_API_SECRET,
       IMBOY_DIRECT_CLEANUP_PG_USER: $e.IMBOY_DIRECT_CLEANUP_PG_USER,
       IMBOY_DIRECT_CLEANUP_PG_PASSWORD: $e.IMBOY_DIRECT_CLEANUP_PG_PASSWORD}},
-    imboy_edge: {image: "registry.test/backend:fixture",
-      environment: {EDGE_INTERNAL_TOKEN: $e.IMBOY_EDGE_INTERNAL_TOKEN}},
     imboy_nginx: {environment: {API_DOMAIN: $e.API_DOMAIN,
       CS_WIDGET_DOMAIN: $e.CS_WIDGET_DOMAIN, RTC_DOMAIN: $e.RTC_DOMAIN}},
     imboy_pg18: {environment: {POSTGRES_USER: $e.POSTGRES_USER,
@@ -294,7 +291,7 @@ case " $* " in
     resolved_env | jq -r 'to_entries[] | select(.key | test("^(API|ADMIN|CS_WIDGET|RTC|TURN)_DOMAIN$")) | "\(.key)=\(.value)"'
     exit ;;
   *" compose "*" config --format json "*) config_json; exit ;;
-  *" create --network none --entrypoint /bin/sh "*) echo test-edge-probe; exit 0 ;;
+  *" create --network none --entrypoint /bin/sh "*) echo backend-probe; exit 0 ;;
   *" info "*) exit 0 ;;
   *" network create "*) exit 0 ;;
   *" compose "*" pull --policy missing "*)

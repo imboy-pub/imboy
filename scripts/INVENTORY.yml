@@ -117,17 +117,7 @@
   disposition: archive
   purpose: "历史工具归档（见 scripts/archive/README.md）"
   evidence: "scripts/archive/README.md"
-- path: scripts/archive/legacy-attachment-gates/attachment_edge_gate.sh
-  category: archived
-  disposition: archive
-  purpose: "历史工具归档（见 scripts/archive/README.md）"
-  evidence: "scripts/archive/README.md"
 - path: scripts/archive/legacy-attachment-gates/avatar_publish_gate.sh
-  category: archived
-  disposition: archive
-  purpose: "历史工具归档（见 scripts/archive/README.md）"
-  evidence: "scripts/archive/README.md"
-- path: scripts/archive/legacy-attachment-gates/eb_asset_edge_gate.sh
   category: archived
   disposition: archive
   purpose: "历史工具归档（见 scripts/archive/README.md）"
@@ -1030,11 +1020,6 @@
   disposition: keep
   purpose: "SSO OIDC dex 登录 E2E"
   evidence: "scripts/README.md; sso/dex-config.yaml"
-- path: scripts/start_download_edge.sh
-  category: core
-  disposition: keep
-  purpose: "边缘下载节点容器启动入口"
-  evidence: "Dockerfile; docker-compose.yml; helm; install.sh"
 - path: scripts/start_enterprise_direct_proof.sh
   category: core
   disposition: keep

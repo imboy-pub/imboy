@@ -155,7 +155,7 @@ fi
 #   *_KEY / IMBOY_SOLIDIFIED_KEY 需 32 字节 → rand -hex 16 得 32 个十六进制字符
 #   IMBOY_SOLIDIFIED_KEY_IV 需 16 字节      → rand -hex 8
 #   LIVEKIT_API_SECRET 需 ≥32 字符          → rand -hex 24 得 48 字符，留余量
-SECRET_VARS_32="IMBOY_DIRECT_CLEANUP_PG_PASSWORD POSTGRES_PASSWORD JWT_KEY POSTGRE_AES_KEY ADM_COOKIE_SECRET IMBOY_EDGE_INTERNAL_TOKEN GRAFANA_ADMIN_PASSWORD IMBOY_SOLIDIFIED_KEY IMBOY_PASSWORD_SALT LIVEKIT_API_KEY"
+SECRET_VARS_32="IMBOY_DIRECT_CLEANUP_PG_PASSWORD POSTGRES_PASSWORD JWT_KEY POSTGRE_AES_KEY ADM_COOKIE_SECRET GRAFANA_ADMIN_PASSWORD IMBOY_SOLIDIFIED_KEY IMBOY_PASSWORD_SALT LIVEKIT_API_KEY"
 SECRET_VARS_16="IMBOY_SOLIDIFIED_KEY_IV"
 SECRET_VARS_48="LIVEKIT_API_SECRET"
 UPTRACE_SECRET_VARS="UPTRACE_SERVICE_SECRET UPTRACE_PG_PASSWORD UPTRACE_CLICKHOUSE_PASSWORD UPTRACE_REDIS_PASSWORD UPTRACE_ADMIN_PASSWORD UPTRACE_PROJECT_TOKEN"
@@ -635,21 +635,19 @@ if [ "$UNIFIED_COMPOSE" = 1 ]; then
     if length != 1 then false else
       .[0].services as $services |
       $services[$prefix + "imboy_backend"].environment as $backend |
-      $services[$prefix + "imboy_edge"].environment as $edge |
       $services[$prefix + "imboy_nginx" + $nginx_suffix].environment as $nginx |
       $services[$prefix + "imboy_pg18"].environment as $pg |
-      [$backend.IMBOY_EDGE_INTERNAL_TOKEN, $backend.IMBOY_JWT_KEY,
+      [$backend.IMBOY_JWT_KEY,
        $backend.IMBOY_POSTGRE_AES_KEY, $backend.IMBOY_ADM_COOKIE_SECRET] as $core |
       ($services | type == "object") and ($backend | type == "object")
-      and ($edge | type == "object") and ($nginx | type == "object")
+      and ($nginx | type == "object")
       and ($pg | type == "object")
       and ($nginx.API_DOMAIN | type == "string")
       and ($nginx.CS_WIDGET_DOMAIN | type == "string")
       and ($backend.IMBOY_BASE_URL == "https://" + $nginx.API_DOMAIN)
       and ($backend.IMBOY_WIDGET_BASE_URL == "https://" + $nginx.CS_WIDGET_DOMAIN)
       and ($backend.IMBOY_WIDGET_DOMAIN == $nginx.CS_WIDGET_DOMAIN)
-      and all($core[]; valid(32)) and ($core | unique | length == 4)
-      and ($edge.EDGE_INTERNAL_TOKEN == $backend.IMBOY_EDGE_INTERNAL_TOKEN)
+      and all($core[]; valid(32)) and ($core | unique | length == 3)
       and all(["IMBOY_PG_USER", "IMBOY_PG_PASSWORD", "IMBOY_SOLIDIFIED_KEY",
                "IMBOY_SOLIDIFIED_KEY_IV", "IMBOY_PASSWORD_SALT"][];
               . as $key | $backend[$key] | valid(1))
@@ -714,33 +712,28 @@ compose pull --policy missing || die "镜像拉取失败，尚未启动任何服
     · 私有 GHCR 已由客户在部署机完成 docker login ghcr.io
     · Docker Hub 网络与登录状态正常"
 
-# Resolve exactly the images Compose will use, including environment overrides.
-# The JSON stays in the pipe; only image references leave the parser.
-resolved_edge_images="$(compose config --format json | jq -ers --arg prefix "$service_prefix" '
+# Resolve exactly the backend image Compose will use, including environment
+# overrides. The JSON stays in the pipe; only image references leave the parser.
+# B13: the download edge is retired; the probe checks the backend runtime
+# files only (escript + imboy_ctl), the edge files no longer exist.
+resolved_backend_image="$(compose config --format json | jq -ers --arg prefix "$service_prefix" '
   if length != 1 or (.[0].services | type) != "object" then
     error("invalid services")
   else
-    [.[0].services[$prefix + "imboy_backend"].image, .[0].services[$prefix + "imboy_edge"].image] as $images |
-    if all($images[]; if type == "string" then
-                         length > 0 and (contains("\n") | not)
-                       else false end) then
-      $images[0], (if $images[1] != $images[0] then $images[1] else empty end)
-    else error("invalid images") end
+    .[0].services[$prefix + "imboy_backend"].image as $image |
+    if ($image | type == "string") and ($image | length > 0) and ($image | contains("\n") | not)
+    then $image else error("invalid image") end
   end
 ' 2>/dev/null)" || die "Compose 镜像解析失败；服务尚未启动"
-[ -n "$resolved_edge_images" ] || die "Compose 镜像为空；服务尚未启动"
-# Keep exited probe containers for diagnosis; they have no credentials or network.
-while IFS= read -r edge_image; do
-  edge_probe_id="$(docker create --network none --entrypoint /bin/sh "$edge_image" -c '
-    test -r /opt/imboy/bin/start_download_edge.sh || exit 1
-    for p in /opt/imboy/erts-*/bin/escript; do test -x "$p" && break; done
-    test -x "$p" || exit 1
-    for p in /opt/imboy/lib/imboy-*/priv/workers/download_edge.escript; do test -r "$p" && exit 0; done
-    exit 1
-  ')" || die "无法创建 edge 镜像检查容器；服务尚未启动"
-  docker start -a "$edge_probe_id" >/dev/null || die "所选后端镜像缺少可运行的 edge 文件；服务尚未启动（检查容器: ${edge_probe_id}）"
-  say "edge 镜像文件检查通过（检查容器: ${edge_probe_id}）"
-done <<< "$resolved_edge_images"
+[ -n "$resolved_backend_image" ] || die "Compose 镜像为空；服务尚未启动"
+# Keep the exited probe container for diagnosis; it has no credentials or network.
+backend_probe_id="$(docker create --network none --entrypoint /bin/sh "$resolved_backend_image" -c '
+  for p in /opt/imboy/erts-*/bin/escript; do test -x "$p" && break; done
+  test -x "$p" || exit 1
+  test -r /opt/imboy/bin/imboy_ctl || exit 1
+')" || die "无法创建后端镜像检查容器；服务尚未启动"
+docker start -a "$backend_probe_id" >/dev/null || die "所选后端镜像缺少可运行的运行时文件；服务尚未启动（检查容器: ${backend_probe_id}）"
+say "后端镜像文件检查通过（检查容器: ${backend_probe_id}）"
 
 install_next_stage runtime_permissions
 say "准备后端非 root 运行目录权限"

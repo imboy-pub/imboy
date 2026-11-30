@@ -88,7 +88,6 @@ chmod 600 .env
 ensure_secret GARAGE_RPC_SECRET
 ensure_secret IMBOY_GARAGE_ACCESS_KEY GK
 ensure_secret IMBOY_GARAGE_SECRET_KEY
-ensure_secret IMBOY_EDGE_INTERNAL_TOKEN
 ensure_secret LIVEKIT_API_SECRET
 
 # Never let an ambient COMPOSE_PROFILES silently start the separate pro database.
@@ -107,7 +106,7 @@ for profile in "${PROFILES[@]}"; do COMPOSE+=(--profile "$profile"); done
 # config --environment, so inspect only empty fields in its rendered YAML.
 # Include api for this read-only validation even when starting infrastructure only.
 missing_keys="$("${COMPOSE[@]}" --profile api config | awk '
-  $1 ~ /^(POSTGRES_PASSWORD|GARAGE_DEFAULT_ACCESS_KEY|GARAGE_DEFAULT_SECRET_KEY|IMBOY_EDGE_INTERNAL_TOKEN|IMBOY_LIVEKIT_API_SECRET):$/ &&
+  $1 ~ /^(POSTGRES_PASSWORD|GARAGE_DEFAULT_ACCESS_KEY|GARAGE_DEFAULT_SECRET_KEY|IMBOY_LIVEKIT_API_SECRET):$/ &&
       (NF == 1 || $2 == "\"\"" || $2 == "\047\047") { sub(/:$/, "", $1); print $1 }
   $1 == "rpc_secret" && $2 == "=" && $3 == "\"\"" { print "GARAGE_RPC_SECRET" }
 ')"

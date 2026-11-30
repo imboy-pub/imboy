@@ -78,7 +78,6 @@ config_json() {
         IMBOY_BASE_URL: ("https://" + $e.API_DOMAIN),
         IMBOY_WIDGET_BASE_URL: ("https://" + $e.CS_WIDGET_DOMAIN),
         IMBOY_WIDGET_DOMAIN: $e.CS_WIDGET_DOMAIN,
-        IMBOY_EDGE_INTERNAL_TOKEN: $e.IMBOY_EDGE_INTERNAL_TOKEN,
         IMBOY_JWT_KEY: $e.JWT_KEY, IMBOY_POSTGRE_AES_KEY: $e.POSTGRE_AES_KEY,
         IMBOY_ADM_COOKIE_SECRET: $e.ADM_COOKIE_SECRET,
         IMBOY_PG_USER: $e.POSTGRES_USER, IMBOY_PG_PASSWORD: $e.POSTGRES_PASSWORD,
@@ -91,8 +90,6 @@ config_json() {
         IMBOY_PAYMENT_GATEWAY_ENABLED: "false",
         IMBOY_DIRECT_CLEANUP_PG_USER: $e.IMBOY_DIRECT_CLEANUP_PG_USER,
         IMBOY_DIRECT_CLEANUP_PG_PASSWORD: $e.IMBOY_DIRECT_CLEANUP_PG_PASSWORD}},
-      imboy_edge: {image: ($e.MOCK_EDGE_IMAGE // $image),
-        environment: {EDGE_INTERNAL_TOKEN: $e.IMBOY_EDGE_INTERNAL_TOKEN}},
       imboy_nginx: {environment: {API_DOMAIN: $e.API_DOMAIN,
         CS_WIDGET_DOMAIN: $e.CS_WIDGET_DOMAIN}},
       imboy_pg18: {environment: {POSTGRES_USER: $e.POSTGRES_USER,
@@ -102,7 +99,7 @@ config_json() {
       if (env.IMBOY_DEPLOY_PROFILE // "") == "" then . else
         .services |= with_entries(
           .value.container_name = .key |
-          (if .key == "imboy_backend" or .key == "imboy_edge" then . else
+          (if .key == "imboy_backend" then . else
              .value.image //= "registry.test/service:z" end) |
           .key = ("prod_" + .key +
                   if .key != "imboy_nginx" then ""
@@ -139,8 +136,8 @@ case " $* " in
   *" create --network none --entrypoint /bin/sh "*)
     printf '%s\n' "$6" >>"$MOCK_LOG.probes"
     [ "${MOCK_CREATE_FAIL:-0}" != 1 ] || exit 1
-    echo test-edge-probe; exit 0 ;;
-  *" start -a test-edge-probe "*) [ "${MOCK_PROBE_FAIL:-0}" != 1 ]; exit ;;
+    echo backend-probe; exit 0 ;;
+  *" start -a backend-probe "*) [ "${MOCK_PROBE_FAIL:-0}" != 1 ]; exit ;;
   *" compose "*" images -q imboy_backend "*|*" images -q prod_imboy_backend "*) echo test-backend-image-id; exit 0 ;;
   *" inspect --format "*) echo 'ghcr.io/imboy-pub/imboy-backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; exit 0 ;;
   *" compose "*" exec "*"imboy_ctl adm create "*)
@@ -435,7 +432,6 @@ JWT 太短|.services.imboy_backend.environment.IMBOY_JWT_KEY = "short"
 JWT CHANGE_ME 占位符|.services.imboy_backend.environment.IMBOY_JWT_KEY = "CHANGE_ME_00000000000000000000000000000000"
 JWT example 占位符不区分大小写|.services.imboy_backend.environment.IMBOY_JWT_KEY = "ExAmPlE_00000000000000000000000000000000"
 核心密钥复用|.services.imboy_backend.environment.IMBOY_POSTGRE_AES_KEY = .services.imboy_backend.environment.IMBOY_JWT_KEY
-edge token 不一致|.services.imboy_edge.environment.EDGE_INTERNAL_TOKEN = "different"
 PG 用户不一致|.services.imboy_pg18.environment.POSTGRES_USER = "different"
 PG 密码不一致|.services.imboy_pg18.environment.POSTGRES_PASSWORD = "different"
 Grafana 密码为空|.services.imboy_grafana.environment.GF_SECURITY_ADMIN_PASSWORD = ""
@@ -505,26 +501,27 @@ if run_install && cmp -s "$FIXTURE/.env" "$TMP_ROOT/env.before-capacity"; then
 else bad "恢复默认容量参数后 .env 重跑保持原状" "重跑失败或 .env 不一致"; fi
 
 echo "== 镜像识别与 probe =="
-if run_install BACKEND_IMAGE=registry.test/z-backend:override MOCK_EDGE_IMAGE=registry.test/a-edge:override; then
-  printf '%s\n' registry.test/z-backend:override registry.test/a-edge:override >"$TMP_ROOT/images.expected"
+# B13：下载边缘退役——镜像解析只针对 backend，单镜像单 probe。
+if run_install BACKEND_IMAGE=registry.test/z-backend:override; then
+  printf '%s\n' registry.test/z-backend:override >"$TMP_ROOT/images.expected"
   if cmp -s "$TMP_ROOT/images.expected" "$MOCK_LOG.probes"; then
-    ok "实际镜像覆盖值按 backend、edge 顺序分别检查"
-  else bad "镜像顺序或覆盖值" "probe 不符合实际 Compose 镜像"; fi
+    ok "实际镜像覆盖值检查（backend 单镜像）"
+  else bad "镜像覆盖值" "probe 不符合实际 Compose 镜像"; fi
 else bad "独立镜像覆盖" "有效配置失败"; fi
 if run_install && [ "$(wc -l <"$MOCK_LOG.probes")" -eq 1 ]; then
-  ok "相同 backend/edge 镜像只检查一次"
+  ok "backend 镜像只检查一次"
 else bad "镜像稳定去重" "probe 次数异常"; fi
 for filter in 'del(.services.imboy_backend.image)' \
-    '.services.imboy_backend.image = null' '.services.imboy_edge.image = 123' \
-    '.services.imboy_edge.image = ""' '.services.imboy_edge.image = "first\nsecond"'; do
+    '.services.imboy_backend.image = null' '.services.imboy_backend.image = 123' \
+    '.services.imboy_backend.image = ""' '.services.imboy_backend.image = "first\nsecond"'; do
   reject_before_start "无效镜像: $filter" 'Compose 镜像解析失败' "MOCK_IMAGE_JSON_FILTER=$filter"
 done
 for mode in empty malformed multiple; do
   reject_before_start "镜像阶段 JSON $mode 必须中止" 'Compose 镜像解析失败' "MOCK_IMAGE_JSON_MODE=$mode"
 done
 reject_before_start "镜像 JSON 有效但生产者失败必须中止" 'Compose 镜像解析失败' MOCK_IMAGE_JSON_RC=25
-reject_before_start "probe 创建失败不得启动服务" '无法创建 edge' MOCK_CREATE_FAIL=1
-reject_before_start "probe 文件检查失败不得启动服务" '缺少可运行的 edge' MOCK_PROBE_FAIL=1
+reject_before_start "probe 创建失败不得启动服务" '无法创建后端镜像检查容器' MOCK_CREATE_FAIL=1
+reject_before_start "probe 文件检查失败不得启动服务" '缺少可运行的运行时文件' MOCK_PROBE_FAIL=1
 
 echo "== Compose 环境覆盖与字面值解析 =="
 # Additive overlays must reach every original gate; invalid paths fail before
