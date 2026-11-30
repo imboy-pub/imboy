@@ -43,7 +43,6 @@ docker compose -p imboy-test --env-file .env.test \
 | `prod_imboy_widget` | 按产品功能启用；当前标准栈默认包含 | 客服 Widget 静态资源运行时。它不承载业务数据库或消息逻辑；使用客服 Widget 时需要。 |
 | `prod_imboy_nginx` | 默认网关必需 | TLS 入口、API/Admin/Widget 反向代理、S3 代理入口、限流和安全响应头；采用外部网关时应使用经过验收的替代部署，而不是同时占用 80/443。 |
 | `prod_imboy_certbot` | Compose 管理证书时必需 | 自动续期 Let's Encrypt 证书。若由外部平台独立管理证书，需按对应部署方案裁剪，不能只删容器而不调整证书挂载与续期流程。 |
-| `prod_imboy_edge` | 当前标准栈保留；架构边界待收敛 | 独立下载代理，服务于部分逐请求授权/隐藏存储源的受控内容路由。它不是普通 S3 上传下载的默认通道，详见第 3 节。 |
 
 ### 2.1 Edge 与 S3 直传的边界
 
@@ -85,8 +84,7 @@ Flutter / Web --------------------> Garage S3
 
 - `attach_logic:view_url/2` 对部分 `group`、`channel`、`moment`、`talk_record` scope 使用下载票据路径，而不是直接返回 S3 URL。
 - `attachment_download_handler` 对票据下载进行鉴权后重定向到 Edge。
-- Edge 还承载 `/edge`、`/_avatar/:alias` 和 `/api/v1/talk-records/client-audio-source`；企业/客服内容也有使用受控票据和边缘内容路由的场景。
-- Edge 的独立入口是 `priv/workers/download_edge.escript`。它向主 Backend 的内部授权端点请求有界 JSON，再从 Garage 拉取并向客户端流式转发正文。
+- B13 起下载边缘（`download_edge.escript` 边车及其路由）已退役；受控下载统一为 Backend 直签 presigned GET（V3 合同），client-audio-source 端点归主 Backend 承载。
 
 因此，Edge 的准确描述是：
 
@@ -147,7 +145,7 @@ Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不�
 | 服务 | 环境/Profile | 用途与保留理由 |
 |---|---|---|
 | `imboy_pg18`、`garage` | `dev` | 本地开发数据库和对象存储。 |
-| `imboy_backend`、`imboy_edge` | `api` | 本地 API 与当前受控内容路由的运行环境。 |
+| `imboy_backend` | `api` | 本地 API 运行环境（B13：`imboy_edge` 边车已退役）。 |
 | `imboy_admin` | `admin` | 本地管理后台。 |
 | `imboy_nginx` | `gateway` | 本地多域名反向代理、S3 和 Edge 路由。 |
 | `imboy_widget` | `widget` | 本地客服 Widget 联调；按需构建和启动。 |
@@ -160,7 +158,7 @@ Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不�
 
 | 服务 | Profile | 用途 |
 |---|---|---|
-| `test_pg18`、`test_garage`、`test_backend`、`test_edge` | `test` | 隔离测试的数据库、对象存储、API 和受控内容路由。 |
+| `test_pg18`、`test_garage`、`test_backend` | `test` | 隔离测试的数据库、对象存储和 API（B13：`test_edge` 已随边缘退役删除）。 |
 | `test_livekit` | `test-rtc` | 测试 RTC 服务。 |
 | `test_prometheus` | `test-monitoring` | 测试 Prometheus 对测试 Backend 的抓取。 |
 | `test_uptrace_pg_init`、`test_uptrace_clickhouse`、`test_uptrace_redis`、`test_uptrace` | `test-uptrace` | 在测试 project/network/volume 内运行独立 Uptrace 依赖，避免连接生产 PG 或复用生产观测数据。 |
@@ -176,7 +174,6 @@ Uptrace 不属于 IMBoy 核心业务依赖。不开启时，核心 IM 服务不�
 | Config | 用途 | 处理建议 |
 |---|---|---|
 | `test_prometheus_config` | 测试 Prometheus 的最小抓取配置 | 测试专用，保留。 |
-| `edge_health_vm_args` | Edge 健康探测使用的短命 Erlang VM 参数 | 开发和生产共用，保留。 |
 | `garage_config` | 开发 Garage 配置，包含本地 S3 Website | 与生产配置有实际差异，保留。 |
 | `prod_garage_config` | 生产 Garage 配置，不启用开发用 S3 Website | 保留。 |
 | `prod_haproxy_config` | SNI 模式的 HAProxy TCP/SNI 路由 | 只在 `prod-sni` 使用，保留。 |

@@ -77,7 +77,7 @@ IMBOY_BACKUP_DIR="/var/backups/imboy/$(date +%Y%m%d-%H%M%S)"
   chmod 700 "$IMBOY_BACKUP_DIR"
 
   # 暂停入口和业务写入；PG / Garage 此时保留，供逻辑备份使用。
-  dc stop "$nginx_service" "$livekit_service" prod_imboy_backend prod_imboy_edge \
+  dc stop "$nginx_service" "$livekit_service" prod_imboy_backend \
     prod_imboy_admin prod_imboy_widget prod_imboy_certbot
 
   pg_user=$(awk -F= '$1 == "POSTGRES_USER" {print $2; exit}' .env)
@@ -132,12 +132,12 @@ dc config --images
 ```bash
 (
   set -euo pipefail
-  dc pull prod_imboy_backend prod_imboy_admin prod_imboy_widget prod_imboy_edge
+  dc pull prod_imboy_backend prod_imboy_admin prod_imboy_widget
   # 新镜像以 UID/GID 10001:10001 运行；保留既有私钥所有权并准备最小 ACL。
   bash prepare-backend-runtime.sh "${IMBOY_MAINTENANCE_ARGS[@]}"
   dc start prod_garage prod_imboy_certbot "$livekit_service"
   # --no-deps 防止本次定向应用升级顺带重建 PostgreSQL 等依赖。
-  dc up -d --no-deps prod_imboy_backend prod_imboy_admin prod_imboy_widget prod_imboy_edge
+  dc up -d --no-deps prod_imboy_backend prod_imboy_admin prod_imboy_widget
   dc start "$nginx_service"
   dc ps
 )

@@ -365,7 +365,7 @@ sudo apt-get install -y bash jq curl openssl ca-certificates coreutils grep sed 
 
 | 检查类别 / Check category | 必须执行的内容 / Required evidence |
 |---|---|
-| 安装器强制门禁 | preflight；社区版实际 Compose 的 API/Widget origin、密钥强度与互异、backend/edge/PG 一致性；两版本的镜像可用性及 edge 文件检查、TLS、`/healthz`；社区版迁移清单与清理账号的真实正反认证/权限检查；`scripts/sanity_check.sh`。缺少必需脚本/SQL 即停止，不能省略交付材料后继续安装 |
+| 安装器强制门禁 | preflight；社区版实际 Compose 的 API/Widget origin、密钥强度与互异、backend/PG 一致性；两版本的镜像可用性及运行时文件检查、TLS、`/healthz`；社区版迁移清单与清理账号的真实正反认证/权限检查；`scripts/sanity_check.sh`。缺少必需脚本/SQL 即停止，不能省略交付材料后继续安装 |
 | 初始化与数据保护 | 首次超管初始化/登录；重复安装保留已有非占位密钥、RSA 和正式证书；升级前执行备份与适用迁移验收。重跑安装器不代表可以删除数据目录或重新生成存储凭据 |
 | 客户业务验收 | 用客户验收账号在实际 App/管理后台验证注册或既定开户方式、登录、双端消息发送和接收、断线重连、附件上传和下载；按启用功能补做 Widget、RTC/TURN、短信/SMTP 等验收。不得用端口通或 WS 握手成功替代消息收发结果 |
 | 开发 / CI | `scripts/smoke_8step.sh` 及相关测试仍保留其既有 Python/测试依赖；8 步链使用开发验证码、测试账号和直接 RPC，Golden 准备步骤会切换 `IMBOYENV=dev`，不能拿到正式客户实例上当通用验收脚本 |

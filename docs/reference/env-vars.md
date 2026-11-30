@@ -88,7 +88,6 @@ V10 has five runtime overrides and no persistent cursor/fence directory. Unique 
 | `JWT_KEY` | 核心 JWT 密钥（32 字节） |
 | `POSTGRE_AES_KEY` | PG 列加密 AES 密钥 |
 | `ADM_COOKIE_SECRET` | 管理后台 Cookie 签名密钥 |
-| `IMBOY_EDGE_INTERNAL_TOKEN` | edge 下载回源内部令牌（社区 compose 以 `:?` 强制必填） |
 | `IMBOY_SOLIDIFIED_KEY` / `IMBOY_SOLIDIFIED_KEY_IV` | 客户端 init 握手密钥（32B / 16B） |
 | `RSA 登录密钥对` | install.sh 生成至 `data/backend_priv/keys/login_rsa_{pub,priv}.pem` |
 
