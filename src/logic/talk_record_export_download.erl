@@ -132,9 +132,10 @@ edge_target(Ticket) ->
                     <<"md">> -> <<"md">>;
                     _ -> <<"txt">>
                 end,
-            %% V3 TTL 封顶：export presign 60s（冻结矩阵上限）。
-            case attachment_edge_redirect:presign_attachment(Aid, 60) of
-                {ok, Url} ->
+            %% V3 TTL 封顶：export presign 60s（冻结矩阵上限）；F5：兜底腿
+            %% 切客户端 endpoint 直签（不再经 attachment_edge_redirect）。
+            case attachment_client_presign:presign_derived(Aid, 60) of
+                {ok, Url, _Exp} ->
                     {ok, {Url, <<"talk-record-export.", Ext/binary>>}};
                 Error ->
                     Error

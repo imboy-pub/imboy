@@ -1267,44 +1267,6 @@ content_read(OrgId, Ws, Row, Params) ->
             {error, {object_unreadable, Reason}}
     end.
 
-%% V3-17 排空窗口兼容（B13 随 Edge 清理批退役）：EB 票据 → 边缘 302 URL。
-issue_redirect(Claims, Row) ->
-    case eb_asset_download_ticket:issue(Claims, config_ds:env(jwt_key, <<>>)) of
-        {ok, Ticket} ->
-            case edge_base() of
-                <<>> ->
-                    {error, edge_not_configured};
-                Base ->
-                    Url = <<
-                        (string:trim(Base, trailing, "/"))/binary,
-                        "?ticket=",
-                        Ticket/binary
-                    >>,
-                    {ok, #{
-                        redirect_url => Url,
-                        asset_id => maps:get(id, Row),
-                        object_hash => maps:get(object_hash, Row, undefined),
-                        mime => maps:get(mime, Row, <<"application/octet-stream">>),
-                        size_bytes => maps:get(size_bytes, Row, undefined)
-                    }}
-            end;
-        _ ->
-            {error, {ticket, invalid}}
-    end.
-
-%% 边缘对外基址：专用 `edge_base_url` 优先；缺省回退 `base_url` + `/edge`
-%% （同域反代形态）。两者皆空 → fail-closed（edge_not_configured）。
-edge_base() ->
-    case config_ds:env(edge_base_url, <<>>) of
-        <<>> ->
-            case config_ds:env(base_url, <<>>) of
-                <<>> -> <<>>;
-                Base -> <<(string:trim(Base, trailing, "/"))/binary, "/edge">>
-            end;
-        Url ->
-            Url
-    end.
-
 %% @doc V3-17：边缘 authorize 回调重放——票据 claims 重建 Params，走与
 %% content_stream **完全相同**的鉴权链（绑定门/ACL/status 门），通过后解析
 %% 精确 winner 并签短时 presign GET（仅回有界 URL，零正文）。撤权（成员

@@ -135,7 +135,9 @@ edge_source_gate_test_() ->
             Mods = [
                 attachment_repo,
                 attachment_storage,
-                attachment_storage_garage
+                attachment_storage_garage,
+                attachment_client_presign,
+                attachment_derived_artifact
             ],
             [meck:new(M, [passthrough, no_link]) || M <- Mods],
             try
@@ -145,9 +147,6 @@ edge_source_gate_test_() ->
                 end),
                 meck:expect(attachment_storage_garage, presign_snapshot, fun(_, _) ->
                     {ok, <<"direct-url">>}
-                end),
-                meck:expect(attachment_edge_redirect, presign_attachment, fun(_, _) ->
-                    {ok, <<"legacy-url">>}
                 end),
                 ?assertEqual(
                     {ok, <<"direct-url">>}, talk_record_playback_stream:edge_target(ticket())
@@ -161,8 +160,26 @@ edge_source_gate_test_() ->
                         _ -> {ok, [#{<<"direct">> => false}]}
                     end
                 end),
+                %% V3（F5）：legacy 兜底腿切客户端 endpoint 直签——不再经
+                %% attachment_edge_redirect 签内部 URL。
+                meck:expect(attachment_derived_artifact, metadata, fun(_Aid) ->
+                    {ok, #{<<"path">> => <<"legacy-key">>}}
+                end),
+                meck:expect(attachment_storage, frozen_location, fun(<<"legacy-key">>, _) ->
+                    {ok, #{
+                        driver => garage,
+                        container => <<"imboy">>,
+                        key => <<"legacy-key">>,
+                        garage_config => #{}
+                    }}
+                end),
+                meck:expect(attachment_client_presign, presign_derived, fun(_Aid, Ttl) ->
+                    ?assert(Ttl =< 120),
+                    {ok, <<"legacy-signed-url">>, erlang:system_time(second) + Ttl}
+                end),
                 ?assertEqual(
-                    {ok, <<"legacy-url">>}, talk_record_playback_stream:edge_target(ticket())
+                    {ok, <<"legacy-signed-url">>},
+                    talk_record_playback_stream:edge_target(ticket())
                 ),
                 meck:expect(elib_pg, query, fun(_, Sql, _) ->
                     case binary:match(Sql, <<"SELECT EXISTS">>) of
@@ -173,7 +190,6 @@ edge_source_gate_test_() ->
                 ?assertEqual(
                     {error, not_confirmed}, talk_record_playback_stream:edge_target(ticket())
                 ),
-                ?assertEqual(1, meck:num_calls(attachment_edge_redirect, presign_attachment, '_')),
                 meck:expect(elib_pg, query, fun(_, Sql, _) ->
                     case binary:match(Sql, <<"SELECT EXISTS">>) of
                         nomatch -> {ok, [published_row()]};
@@ -185,7 +201,6 @@ edge_source_gate_test_() ->
                 ),
                 meck:expect(talk_record_repo, find_visible, fun(_, _) -> {error, not_found} end),
                 ?assertMatch({error, _}, talk_record_playback_stream:edge_target(ticket())),
-                ?assertEqual(1, meck:num_calls(attachment_edge_redirect, presign_attachment, '_')),
                 ?assertEqual(1, meck:num_calls(attachment_storage_garage, presign_snapshot, '_'))
             after
                 [catch meck:unload(M) || M <- Mods]

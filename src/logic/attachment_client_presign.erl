@@ -18,6 +18,7 @@
     mint_frozen/2,
     presign_frozen/2,
     mint_derived/2,
+    presign_derived/2,
     envelope/2,
     client_endpoint/1
 ]).
@@ -92,6 +93,24 @@ mint_derived(Aid, Ttl) when is_integer(Aid), Aid > 0, is_integer(Ttl), Ttl > 0 -
             Error
     end;
 mint_derived(_, _) ->
+    {error, invalid_signature_context}.
+
+%% @doc 派生工件直签 URL（无信封形态）——talk-record 域 edge_target
+%% 兜底腿（V3：不再经 attachment_edge_redirect 签内部 URL，统一客户端
+%% endpoint 直签；Edge 兑换路径同样取公网可取 URL）。调用方必须已重验 ACL。
+-spec presign_derived(integer(), pos_integer()) ->
+    {ok, binary(), integer()} | {error, term()}.
+presign_derived(Aid, Ttl) when is_integer(Aid), Aid > 0, is_integer(Ttl), Ttl > 0 ->
+    case attachment_derived_artifact:metadata(Aid) of
+        {ok, Row} ->
+            case attachment_storage:frozen_location(maps:get(<<"path">>, Row), Row) of
+                {ok, #{driver := garage} = Location} -> presign_frozen(Location, Ttl);
+                _ -> {error, historical_location_unverified}
+            end;
+        Error ->
+            Error
+    end;
+presign_derived(_, _) ->
     {error, invalid_signature_context}.
 
 %% @doc 合同 §1 响应信封：{"url", "expires_at"(unix 秒), "method"}。

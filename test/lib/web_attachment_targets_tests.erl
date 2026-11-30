@@ -29,25 +29,27 @@ contract_test() ->
         #{version => 1, garage => null, edge => null},
         web_attachment_targets:contract(<<>>, <<>>, <<>>)
     ).
+%% V3（F5）：Edge 兑换腿退役——content-ticket URL 不再换发 Edge 地址，
+%% 恒 fail-closed（旧票兑换走 /attachment/content 的 mint 信封）。
 ticket_test() ->
     Base = <<"https://api.test">>,
     Edge = <<"https://edge.test/edge">>,
-    ?assertEqual(
-        {ok, <<"https://edge.test/edge?ticket=a.b-c_1">>},
-        web_attachment_targets:resolve(
-            <<"https://api.test/api/v1/attachment/content?ticket=a.b-c_1">>, <<>>, Base, Edge
-        )
-    ),
     lists:foreach(
         fun(Url) ->
             ?assertEqual({error, forbidden}, web_attachment_targets:resolve(Url, <<>>, Base, Edge))
         end,
         [
+            <<"https://api.test/api/v1/attachment/content?ticket=a.b-c_1">>,
             <<"https://api.test.evil/api/v1/attachment/content?ticket=x">>,
             <<"https://api.test/api/v1/attachment/content?ticket=x&other=y">>,
             <<"https://api.test/api/v1/attachment/content?ticket=x%2ey">>
         ]
-    ).
+    ),
+    ?assertEqual(
+        {error, forbidden}, web_attachment_targets:resolve_ticket(<<"https://api.test/x?ticket=t">>)
+    ),
+    ?assertEqual({error, forbidden}, web_attachment_targets:web_ticket_url(<<"a.b">>)),
+    ?assertEqual({error, forbidden}, web_attachment_targets:web_ticket_url(<<>>)).
 garage_test() ->
     Garage = <<"https://s3.test/prefix">>,
     ?assertEqual(
@@ -105,12 +107,15 @@ signer_byte_contract_test() ->
 
 api_base_trailing_slash_test() ->
     Url = <<"https://api.test/prefix/api/v1/attachment/content?ticket=a.b">>,
-    Edge = <<"https://edge.test/edge">>,
-    Expected = {ok, <<"https://edge.test/edge?ticket=a.b">>},
     lists:foreach(
         fun(Base) ->
-            ?assertEqual(Expected, web_attachment_targets:resolve(Url, <<>>, Base, Edge)),
-            ?assertEqual(Edge, maps:get(edge, web_attachment_targets:contract(<<>>, Base, Edge)))
+            %% V3（F5）：Edge 兑换腿退役 → ticket URL 恒 forbidden
+            ?assertEqual(
+                {error, forbidden}, web_attachment_targets:resolve(Url, <<>>, Base, <<>>)
+            ),
+            ?assertEqual(
+                null, maps:get(edge, web_attachment_targets:contract(<<>>, Base, <<>>))
+            )
         end,
         [
             <<"https://api.test/prefix">>,
@@ -120,7 +125,7 @@ api_base_trailing_slash_test() ->
     ),
     ?assertEqual(
         {error, forbidden},
-        web_attachment_targets:resolve(Url, <<>>, <<"https://api.test/prefix.evil/">>, Edge)
+        web_attachment_targets:resolve(Url, <<>>, <<"https://api.test/prefix.evil/">>, <<>>)
     ).
 
 typed_garage_percent_filename_test() ->
