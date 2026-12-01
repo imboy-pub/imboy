@@ -73,8 +73,8 @@ class WireExamplesTest(unittest.TestCase):
         request_check = validator(path, request_schema)
         cid = "5f0e9c1e-1111-4222-8333-444455556666"
         valid_requests = [
-            {"op": "register", "application_id": "1001", "client_upload_id": cid},
-            {"op": "register", "application_id": cid, "client_upload_id": cid, "filename": "avatar.png"},
+            {"op": "register", "application_id": "1001", "org_id": "0", "client_upload_id": cid},
+            {"op": "register", "application_id": cid, "org_id": "0", "client_upload_id": cid, "filename": "avatar.png"},
             {"op": "declare", "object_key": "app1001/avatar/a.png", "sha256": "a" * 64,
              "size_bytes": 12, "mime": "image/png"},
             {"op": "grant", "object_key": "app1001/avatar/a.png", "sha256": "a" * 64},
