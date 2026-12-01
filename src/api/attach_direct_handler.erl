@@ -24,29 +24,44 @@ init(Req0, State) ->
     {ok, Req, State}.
 
 route(<<"POST">>, <<"register">>, Req0, State) ->
-    Uid = auth_ds:current_uid(State),
-    Body = body_map(Req0),
-    FileName = maps:get(<<"filename">>, Body, <<"file">>),
-    Scope = maps:get(<<"scope">>, Body, <<"private">>),
-    ScopeRef = maps:get(<<"scope_ref">>, Body, undefined),
-    ClientUploadId = maps:get(<<"client_upload_id">>, Body, undefined),
-    Contract = maps:with([<<"cipher">>, <<"purpose">>, <<"anchor_msg_id">>], Body),
-    case attach_direct_logic:register(Uid, Scope, ScopeRef, ClientUploadId, FileName, Contract) of
-        {ok, Info} ->
-            reply_ok(Req0, Info);
-        {error, legacy_session_conflict} ->
-            reply_err(Req0, ?ERR_CONFLICT, <<"legacy_session_conflict">>, new_session);
-        {error, terminal_session_conflict} ->
-            reply_err(Req0, ?ERR_CONFLICT, <<"terminal_session_conflict">>, new_session);
-        {error, declaration_conflict} ->
-            reply_err(Req0, ?ERR_CONFLICT, <<"declaration_conflict">>, new_session);
-        {error, unsupported_cipher} ->
-            reply_err(Req0, ?ERR_BAD_REQUEST, <<"unsupported_cipher">>, abort);
-        {error, invalid_attachment_contract} ->
-            reply_err(Req0, ?ERR_BAD_REQUEST, <<"invalid_attachment_contract">>, abort);
-        {error, Err3} ->
-            logger:error("C12DBG3 register ~0100p", [Err3]),
-            reply_err(Req0, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>, retry_session)
+    %% U-BE-04：低于生效最低版本的客户端停开**新** direct-v1 会话（仅
+    %% register；declare/grant/renew/finalize/abort/confirm/status 不经此门，
+    %% 已有会话按 deadline 排空不受影响）。fail-closed：judge_error 不给任何
+    %% 会话能力。
+    case gate_new_upload_session(Req0) of
+        ok ->
+            Uid = auth_ds:current_uid(State),
+            Body = body_map(Req0),
+            FileName = maps:get(<<"filename">>, Body, <<"file">>),
+            Scope = maps:get(<<"scope">>, Body, <<"private">>),
+            ScopeRef = maps:get(<<"scope_ref">>, Body, undefined),
+            ClientUploadId = maps:get(<<"client_upload_id">>, Body, undefined),
+            Contract = maps:with([<<"cipher">>, <<"purpose">>, <<"anchor_msg_id">>], Body),
+            case
+                attach_direct_logic:register(
+                    Uid, Scope, ScopeRef, ClientUploadId, FileName, Contract
+                )
+            of
+                {ok, Info} ->
+                    reply_ok(Req0, Info);
+                {error, legacy_session_conflict} ->
+                    reply_err(Req0, ?ERR_CONFLICT, <<"legacy_session_conflict">>, new_session);
+                {error, terminal_session_conflict} ->
+                    reply_err(Req0, ?ERR_CONFLICT, <<"terminal_session_conflict">>, new_session);
+                {error, declaration_conflict} ->
+                    reply_err(Req0, ?ERR_CONFLICT, <<"declaration_conflict">>, new_session);
+                {error, unsupported_cipher} ->
+                    reply_err(Req0, ?ERR_BAD_REQUEST, <<"unsupported_cipher">>, abort);
+                {error, invalid_attachment_contract} ->
+                    reply_err(Req0, ?ERR_BAD_REQUEST, <<"invalid_attachment_contract">>, abort);
+                {error, Err3} ->
+                    logger:error("C12DBG3 register ~0100p", [Err3]),
+                    reply_err(
+                        Req0, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>, retry_session
+                    )
+            end;
+        {error, Reply} ->
+            Reply
     end;
 route(<<"POST">>, <<"declare">>, Req0, State) ->
     Uid = auth_ds:current_uid(State),
@@ -239,6 +254,32 @@ route(_, _, Req0, _State) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
 
 %% ===== 内部 =====
+
+%% U-BE-04/U-BE-05：新 direct-v1 会话硬版本门。判定复用
+%% app_version_logic:min_vsn_gate/2（与 V5 PUT presign 门、E2EE 硬门、check/3
+%% 同一 min_vsn 真源）；判定链异常一律 fail-closed（judge_error → 503 信封，
+%% 不给任何会话能力、无签名 URL）。被拒信封只含版本/升级指引元数据。
+gate_new_upload_session(Req0) ->
+    Vsn = cowboy_req:header(<<"vsn">>, Req0, undefined),
+    Cos = cowboy_req:header(<<"cos">>, Req0, <<>>),
+    case app_version_logic:safe_min_vsn_gate(Vsn, Cos) of
+        allow ->
+            ok;
+        {block, MinVsn} ->
+            {error,
+                reply_err(
+                    Req0,
+                    ?ERR_APP_VERSION_TOO_LOW,
+                    <<"version_too_low">>,
+                    upgrade_client,
+                    #{<<"min_vsn">> => MinVsn}
+                )};
+        judge_error ->
+            {error,
+                reply_err(
+                    Req0, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>, retry_session
+                )}
+    end.
 
 body_map(Req0) ->
     case cowboy_req:read_body(Req0) of

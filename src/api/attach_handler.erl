@@ -139,7 +139,47 @@ do_presign_register(Uid, Qs, Req0) ->
                 ?ERR_GONE
             );
         _ ->
-            do_presign_register_(Uid, Qs, Req0)
+            %% U-BE-04：低于生效最低版本的客户端停开**新** V5 PUT 会话（426 +
+            %% upgrade 信封，先于任何登记/签发，fail-closed 不给 URL）；
+            %% status/renew 不经此门——已有会话按 deadline 排空不受影响。
+            case gate_new_upload_session(Req0) of
+                ok ->
+                    do_presign_register_(Uid, Qs, Req0);
+                {blocked, ReqBlocked} ->
+                    ReqBlocked
+            end
+    end.
+
+%% U-BE-04/U-BE-05：新上传会话硬版本门。判定复用 app_version_logic:min_vsn_gate/2
+%% （与 E2EE 硬门、check/3 升级提示同一 min_vsn 真源）；判定链异常一律
+%% fail-closed（judge_error → 503，不签发任何上传能力）。被拒响应只含
+%% 版本/升级指引元数据，无 put_url、无凭据。
+gate_new_upload_session(Req0) ->
+    Vsn = cowboy_req:header(<<"vsn">>, Req0, undefined),
+    Cos = cowboy_req:header(<<"cos">>, Req0, <<>>),
+    case app_version_logic:safe_min_vsn_gate(Vsn, Cos) of
+        allow ->
+            ok;
+        {block, MinVsn} ->
+            {blocked,
+                elib_response:error_with_status(
+                    Req0,
+                    426,
+                    <<"app_version_too_low"/utf8>>,
+                    #{
+                        <<"retry_action">> => <<"upgrade_client">>,
+                        <<"min_vsn">> => MinVsn,
+                        <<"upgrade">> => <<"/api/v1/app_version/check">>
+                    },
+                    ?ERR_APP_VERSION_TOO_LOW
+                )};
+        judge_error ->
+            {blocked,
+                elib_response:error(
+                    Req0,
+                    <<"版本判定不可用，请稍后重试"/utf8>>,
+                    ?ERR_SERVICE_UNAVAILABLE
+                )}
     end.
 
 do_presign_register_(Uid, Qs, Req0) ->

@@ -491,6 +491,10 @@
 -define(ERR_CREATE_RESOURCE_UNAVAILABLE, 5465).
 % 客户端版本低于 E2EE 硬版本门（C12 / AC-25：旧端不能绕过 required E2EE 协议面）
 -define(ERR_E2EE_APP_VERSION_TOO_LOW, 5070).
+% 客户端版本低于生效最低版本，停开新上传会话（U-BE-04：V5 PUT register /
+% direct-v1 register 共用同一 min_vsn 真源；已有会话 status/renew 不受影响，
+% 按 deadline 排空）
+-define(ERR_APP_VERSION_TOO_LOW, 5071).
 % E2EE 收藏 v1（迁移 227 / PLAN 2026-10-24-e2ee-collect §9）：sealed 行对
 % legacy 接口只读（remove 由服务端代执行墓碑；remark/add 覆盖被拒）。
 -define(ERR_COLLECT_SEALED_READONLY, 5501).
