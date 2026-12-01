@@ -34,7 +34,7 @@ set -o pipefail
 export LC_ALL=C
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 2
 
 PHASE="pre"
 ALLOWLIST=""
@@ -58,12 +58,21 @@ case "$PHASE" in
   *) echo "check_no_edge_otel.sh: --phase must be pre or post (got: $PHASE)" >&2; exit 2 ;;
 esac
 
+if [ -n "$ALLOWLIST" ] && [ ! -r "$ALLOWLIST" ]; then
+  printf 'GATE-ERROR: unreadable allowlist: %s\n' "$ALLOWLIST" >&2
+  exit 2
+fi
+if [ "$PHASE" = post ] && [ "$ALLOW_MISSING_RETIRED" = 1 ]; then
+  printf 'GATE-ERROR: --allow-missing-retired is only for pre phase\n' >&2
+  exit 2
+fi
+
 # git pathspec exclusions applied to every scan (history/evidence only).
 # Long-form exclude magic: this repo is built/tested with Apple Git, whose
 # short ':!'/':^' forms error out ("Unimplemented pathspec magic").
 EXCL=(':(exclude).git' ':(exclude)_build' ':(exclude)CHANGELOG*' ':(exclude)docs/qa'
     ':(exclude)docs/architecture' ':(exclude)scripts/archive'
-    ':(exclude)scripts/check_no_edge_otel.sh')
+    ':(exclude)scripts/check_no_edge_otel.sh' ':(exclude)scripts/b16_post_allowlist.txt')
 
 # name|grep -E pattern|comma-separated extra pathspecs (empty = whole tree minus EXCL)
 # Edge bucket (zero in post; not-growing vs HEAD in pre):
@@ -106,9 +115,18 @@ parse_rule() {
 # it so worktree and HEAD hit lists compare line-for-line.
 grep_hits() {
   local rev="$1"; local pat="$2"; shift 2
-  # shellcheck disable=SC2086
-  git grep -nIE --no-color -e "$pat" $rev -- "${EXCL[@]}" "$@" 2>/dev/null \
-    | sed "s#^${rev:+$rev:}##" || true
+  local out rc
+  local revision=()
+  [ -z "$rev" ] || revision=("$rev")
+  if out="$(git grep -nIE --no-color -e "$pat" "${revision[@]}" -- "${EXCL[@]}" "$@")"; then
+    printf '%s\n' "$out" | sed "s#^${rev:+$rev:}##"
+  else
+    rc=$?
+    # git grep: 1 means no match; any other nonzero is a scan failure.
+    [ "$rc" -eq 1 ] && return 0
+    printf 'GATE-ERROR: git grep failed (status %s)\n' "$rc" >&2
+    return 2
+  fi
 }
 
 # allowlisted "file:line:text" -> return 0 if exempt
@@ -137,22 +155,23 @@ report_hits() { # RULE_NAME RULE_LABEL HITS
   done <<< "$hits"
 }
 
-emit "== check_no_edge_otel.sh phase=$PHASE (repo: $(git rev-parse --short HEAD)) =="
+head_sha="$(git rev-parse --short HEAD)" || exit 2
+emit "== check_no_edge_otel.sh phase=$PHASE (repo: $head_sha) =="
 
-# ---- OTEL rules: zero in both phases (negative guard assertions exempt) ----
+# ---- OTEL rules: zero in both phases (only explicit allowlist exemptions) ----
 for spec in "${OTEL_RULES[@]}"; do
   parse_rule "$spec"
-  hits="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}" | grep -v 'assertNot' || true)"
+  hits="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
   report_hits "$RULE_NAME" "$hits"
 done
 
 # ---- Reverse assertion: multipart_upload_retired must exist (item 9) ----
-retired="$(grep_hits '' "$RETIRED_MARKER" src test)"
+retired="$(grep_hits '' '^[[:space:]]*<<"multipart_upload_retired">>,?$' src/api/attach_handler.erl)" || exit 2
 if [ -z "$retired" ]; then
   if [ "$ALLOW_MISSING_RETIRED" = 1 ]; then
-    emit "GATE-WARN: '$RETIRED_MARKER' not found in src/ or test/ (allowed by --allow-missing-retired; B1 lane pending)"
+    emit "GATE-WARN: '$RETIRED_MARKER' not found in src/api/attach_handler.erl (allowed by --allow-missing-retired; B1 lane pending)"
   else
-    fail "item9 reverse assertion: '$RETIRED_MARKER' not found in src/ or test/ (multipart 410 retirement marker missing; lands with the B1 lane)"
+    fail "item9 reverse assertion: '$RETIRED_MARKER' not found in src/api/attach_handler.erl (multipart 410 retirement marker missing; lands with the B1 lane)"
   fi
 fi
 
@@ -161,7 +180,7 @@ if [ "$PHASE" = post ]; then
   # items 1-6, 8: zero-hit required
   for spec in "${EDGE_RULES[@]}"; do
     parse_rule "$spec"
-    hits="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}" | grep -v 'assertNot' || true)"
+    hits="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
     report_hits "$RULE_NAME" "$hits"
   done
   # item 1 file existence: must be gone
@@ -172,8 +191,10 @@ else
   # pre: per-rule count must not grow relative to HEAD (fail-closed on growth)
   for spec in "${EDGE_RULES[@]}"; do
     parse_rule "$spec"
-    wt="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}" | grep -v 'assertNot' | sort || true)"
-    hd="$(grep_hits HEAD "$RULE_PAT" "${RULE_PATHS[@]}" | grep -v 'assertNot' | sort || true)"
+    wt="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
+    wt="$(printf '%s\n' "$wt" | sort)" || exit 2
+    hd="$(grep_hits HEAD "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
+    hd="$(printf '%s\n' "$hd" | sort)" || exit 2
     grew="$(comm -13 <(printf '%s\n' "$hd") <(printf '%s\n' "$wt") | sed '/^$/d' || true)"
     newv=0
     while IFS= read -r line; do

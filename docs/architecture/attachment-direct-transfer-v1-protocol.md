@@ -1,6 +1,8 @@
 # direct-v1 附件直传协议合同（冻结版）
 
-状态：FROZEN_FOR_IMPLEMENTATION（step-3 交付）。计划族 `imboy-garage-direct-v1`。
+状态：FROZEN_FOR_IMPLEMENTATION（step-3 交付；2026-12-01 下载合同更新）。计划族 `imboy-garage-direct-v1`。
+
+**当前下载与退役合同 / Current download and retirement policy：** [V3-TTL-POLICY](attachment-s3-ttl-policy-v3.md)（Backend #107）取代本文旧 Edge、600s GET 和 540s URL 缓存规则。本文保留 direct-v1 上传状态机与锁序；历史计划不是当前运行配置。
 基线：backend a2fe60cd / flutter c61cd8d46 / admin 74af973。
 本文把 TASKS.md（V2.3 standalone-1）A 部分安全设计映射到三仓真实 Schema、API、锁序与错误码。
 任何实现与本文冲突处，先修订本文（ADR）再改码；不得默默放宽。
@@ -78,7 +80,7 @@ FINALIZING 期间消息不可发送：App/Admin/Seat/Widget journal 显示"服�
 
 1. `business_gateway`：同源业务端点（如 EB `/api/v1/enterprise/organizations/:org/assets/presign`、Seat `/api/v1/seat/enterprise/...`）——**保留现有同源 Bearer/upload_ref 合同**（seatApiClient.ts:266-274 与 cs_asset_put_transport putMember:46 的现状即本型基准），凭据仅送本实例允许路由（R05 现状锁定，不放宽也不误删）。
 2. `s3_put`：存储 staging 直传——**仅**发送 profile 允许集合内的 required_headers（Content-Type、x-amz-checksum-sha256）；绝不携带 IMBoy/Seat/Admin JWT、Cookie、业务 Authorization。
-3. `edge_content`：内容下载——使用原业务读凭据（§7）。
+3. 下载授权控制请求仅向业务 API 发送业务读凭据；成功后消费 `{url, expires_at, method: "GET"}` 并直接请求 S3（不转发业务凭据）。旧 `edge_content` 已退役，见 §7。
 
 s3_put presign 合同（step-5 实现，此处冻结语义）：
 - 签名 headers 至少绑定 `host;content-type;x-amz-checksum-sha256`（修复 G01 现状 host-only）。
@@ -98,13 +100,13 @@ s3_put presign 合同（step-5 实现，此处冻结语义）：
 
 | 认证面 | 传输型 | 上限 | 处理中/失败表达 | 撤权语义 |
 |---|---|---|---|---|
-| ordinary（App 用户 Bearer） | s3_put + edge_content | 104857600 B | FINALIZING 信封 state；journal"封存中" | scope 政策 §7 |
-| group file/album（成员） | s3_put + 确认后引用绑定 | 同 ordinary（step-11 收敛 multipart） | 同上 | 逐请求成员资格复核（复用现有 ACL） |
-| EB Member/Platform（business_gateway presign + upload_ref） | business_gateway 字节端点（现状保留）→ direct 化后 s3_put | 26214400 B | 同上 | 实例凭证 scope（现状） |
-| Seat（console 同源 Bearer） | business_gateway（仅同源白名单路径） | 25MiB | 同上 | 同 EB |
-| Visitor/Widget（upload_ref 无登录态） | business_gateway | 25MiB + 魔数/文本尾部规则（Worker） | durable journal 状态机 | upload_ref 单次性（现状） |
-| Admin AI 头像（Admin 身份域） | s3_put（新，替代 FormData 正文） | 图片策略预算 | 处理中不可引用 | 发布前匿名不可读（许可后由受控边缘别名读取已确认私有 winner，不做第二次复制） |
-| internal application | edge_content（原 content 路由保留 + 逐请求授权适配） | — | — | 撤权后下一请求拒绝 |
+| ordinary（App 用户 Bearer） | s3_put + S3 signed GET | 104857600 B | FINALIZING 信封 state；journal"封存中" | scope 政策 §7 |
+| group file/album（成员） | s3_put + 确认后引用绑定 | 同 ordinary（step-11 收敛 multipart） | 同上 | 每次签发/续签复核成员资格（复用现有 ACL） |
+| EB Member/Platform（business_gateway presign + upload_ref） | 业务授权控制面 + s3_put / signed GET | 26214400 B | 同上 | 实例凭证 scope（现状） |
+| Seat（console 同源 Bearer） | 业务授权控制面 + s3_put / signed GET | 25MiB | 同上 | 同 EB |
+| Visitor/Widget（upload_ref 无登录态） | 业务授权控制面 + s3_put / signed GET | 25MiB + 魔数/文本尾部规则（Worker） | durable journal 状态机 | upload_ref 单次性（现状） |
+| Admin AI 头像（Admin 身份域） | s3_put（新，替代 FormData 正文） | 图片策略预算 | 处理中不可引用 | 发布前匿名不可读（授权后由短期 S3 GET 预览已确认私有 winner；发布后公开 URL） |
+| internal application | 业务授权控制面 + signed GET | — | — | 签发/续签时重验 ACL，按 V3 策略限制 URL 寿命 |
 
 所有面共通：业务 Bearer 仅送本实例允许路由；`Content-Length` 不可由浏览器脚本自定义（T11）；native fixed-length streaming 验证归 step-8/20b。
 
@@ -115,13 +117,13 @@ s3_put presign 合同（step-5 实现，此处冻结语义）：
 - 映射行确认时与 winner 原子产生；所有 direct 新行**缺映射失败关闭**（解析不到 winner = 拒绝读取，不猜默认 driver/bucket，T41）。
 - 删除：元数据删除事务必须先捕获完整物理身份到 intent（attachment_object_deletion 现有 tombstone 机制扩展 physical winner 列）；主行删除后不得再查映射决定删哪个对象。
 
-## 7. 下载与撤权窗口（scope 政策冻结）
+## 7. 下载与撤权窗口（V3 当前政策）
 
-- group/channel/moment + 企业/Seat/Visitor content：**逐请求 edge_content**（业务 ACL 复核，正文不进 BEAM）。
-- private/c2c：**有限授权窗口**短 GET（与签名寿命一致，600s；客户端缓存 540s 现状即为此设计），窗口内不追溯撤销（如实描述，不强称强撤权）。
-- 历史已发 S3 GET URL：到期自然排空（最长 600s+余量），不宣称可主动召回；已下载字节不可召回。
-- staging/candidate 在 CONFIRMED 前**无任何面向用户的读取或匿名面**（I13）。
-- edge 的 auth_request 只保证请求前检查，不中断在途传输；HEAD/GET/Range/206/416/304 映射与 SSRF allowlist 归 step-10/15 实现验证。
+- 权威矩阵：[V3-TTL-POLICY §2–§4](attachment-s3-ttl-policy-v3.md)。普通私有/群/频道/朋友圈、录音播放/分片 GET 上限 120s；EB/Seat/Visitor/Widget、未发布头像 60s；导出 min(60s, remaining)，AI source ≤300s 且不超过 lease。普通 URL 内存缓存 ≤90s，并服从服务端 expires_at。
+- 每次签发/续签重验当前 ACL；已签发 URL 到期前仍可使用，已开始的请求、已下载或缓存字节不可远程撤回。不得声称即时撤权。
+- 主 BEAM 不代理附件正文；Edge 已退役。控制面返回短期 S3 GET 信封，客户端直取，禁止将业务 JWT/Cookie/visit token 转发至 S3。受控响应 no-store、签名 URL 不落普通日志和持久 journal。
+- 历史已发签名 URL 按原有效期排空；旧客户端不支持 direct-v1 时明确升级错误，不恢复旧 multipart 正文入口。
+- staging/candidate 在 CONFIRMED 前**无任何面向用户的读取或匿名面**（I13）。HEAD/Range/CORS 和完整跨端验收仍需真实环境证据，不能从配置或静态测试推导。
 
 ## 8. 恢复、兼容与回滚
 
