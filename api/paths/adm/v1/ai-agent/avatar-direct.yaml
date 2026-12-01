@@ -22,11 +22,8 @@ post:
                 const: register
               application_id:
                 type: string
-                minLength: 1
-                description: Agent UID；新建 Agent 时使用 client_upload_id UUID
               org_id:
                 type: string
-                default: "0"
               filename:
                 type: string
                 default: avatar.png
@@ -36,6 +33,7 @@ post:
             required:
             - op
             - application_id
+            - org_id
           - type: object
             properties:
               op:
