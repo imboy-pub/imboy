@@ -152,8 +152,13 @@ class HistoryTimezoneContractTest(unittest.TestCase):
         root = yaml.safe_load((API / "openapi-api.yaml").read_text())
         operation_path = API / root["paths"]["/api/v1/msg"]["$ref"]
         operation = yaml.safe_load(operation_path.read_text())["get"]
-        path = (operation_path.parent / operation["responses"]["200"]["$ref"]).resolve()
-        return path, yaml.safe_load(path.read_text())["content"]["application/json"]
+        r200 = operation["responses"]["200"]
+        # Baseline greenup (2026-12-01): 200 may be inline (backfill.yaml) or
+        # a $ref to a shared response; support both without assuming the ref.
+        if "$ref" in r200:
+            path = (operation_path.parent / r200["$ref"]).resolve()
+            return path, yaml.safe_load(path.read_text())["content"]["application/json"]
+        return operation_path, r200["content"]["application/json"]
 
     def test_archived_acceptance_is_required_nullable_epoch_milliseconds(self):
         path = API / "components/schemas/client/ArchivedMessage.yaml"
@@ -223,10 +228,12 @@ class HistoryTimezoneContractTest(unittest.TestCase):
         names = {parameter["name"] for parameter in operation["parameters"]}
         self.assertEqual(names, {"chat_type", "peer_id", "after_seq", "limit", "did", "target_msg_id"})
         names = {parameter["name"] for parameter in action["parameters"]}
-        self.assertEqual(names, {"action", "chat_type", "peer_id", "after_seq", "limit", "did"})
+        # after_action_seq: 动作增量账户游标（backfill.yaml 有意上线参数，测试期望滞后修正）
+        self.assertEqual(names, {"action", "chat_type", "peer_id", "after_seq",
+                                 "after_action_seq", "limit", "did"})
         selector = next(parameter for parameter in action["parameters"] if parameter["name"] == "action")
         self.assertFalse(selector["required"])
-        self.assertEqual(selector["schema"]["enum"], ["history_backfill"])
+        self.assertEqual(selector["schema"]["enum"], ["history_backfill", "history_actions"])
 
     def test_history_and_backfill_documented_wire_examples_validate(self):
         path, operation = self.history_operation()
