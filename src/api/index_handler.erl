@@ -52,7 +52,9 @@ api_init(Req0) ->
         end,
     Data = maps:merge(public_config(Req0, ws_url_for(Req0)), #{
         %% 旧字段保留空值，供旧版 Flutter 客户端过渡期使用
-        <<"upload_url">> => config_ds:env(upload_url, <<"https://s3.imboy.pub">>),
+        %%（A5-P03-3：默认改为真正空值——不再兜底硬编码 s3.imboy.pub，
+        %% 运营方可显式配 upload_url 覆盖；未配置即下发空串。）
+        <<"upload_url">> => config_ds:env(upload_url, <<>>),
         <<"upload_key">> => <<>>,
         <<"upload_scene">> => <<>>,
         %% 新附件直传接口（Garage S3 presigned URL）

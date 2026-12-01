@@ -114,8 +114,18 @@ download(<<"GET">>, Req0, State) ->
                         {ok, Path} ->
                             %% V3 TTL 封顶（F2，B0 cross-write 授权）：admin
                             %% 存储 download 与 ordinary 120s 合同上限对齐。
-                            Url = elib_oss:presign_get_for_key(Path, 120),
-                            elib_response:success(Req0, #{<<"url">> => Url}, "success.");
+                            case elib_oss:presign_get_for_key(Path, 120) of
+                                {ok, Url} ->
+                                    elib_response:success(Req0, #{<<"url">> => Url}, "success.");
+                                %% A5-P03-2：endpoint 非客户端可达 → fail-closed，
+                                %% 不回内部地址 URL（503，同配置型失败口径）。
+                                {error, _} ->
+                                    elib_response:error(
+                                        Req0,
+                                        <<"storage public endpoint unavailable">>,
+                                        ?ERR_SERVICE_UNAVAILABLE
+                                    )
+                            end;
                         {error, not_found} ->
                             elib_response:error(Req0, <<"附件不存在"/utf8>>, ?ERR_BAD_REQUEST);
                         {error, R} ->

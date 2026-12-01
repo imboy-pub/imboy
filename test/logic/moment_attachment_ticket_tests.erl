@@ -33,7 +33,8 @@ moment_ticket_case(Key) ->
             ]},
             {elib_oss, [
                 {'presign_get_for_key', 3, fun(_, K, _) when K =:= Key ->
-                    <<"https://synthetic-signed">>
+                    %% A5-P03-2：presign_get_for_key 收敛为 {ok, Url} 合同
+                    {ok, <<"https://synthetic-signed">>}
                 end}
             ]}
         ],

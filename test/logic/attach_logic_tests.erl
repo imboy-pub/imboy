@@ -737,7 +737,7 @@ authorize_private_owner_grants_test_() ->
                     {ok, #{<<"scope">> => <<"private">>, <<"creator_user_id">> => 1}}
                 end}
             ]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(1, <<"u1/file/a.png">>))
@@ -752,7 +752,7 @@ authorize_private_non_owner_denies_test_() ->
                     {ok, #{<<"scope">> => <<"private">>, <<"creator_user_id">> => 1}}
                 end}
             ]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             ?assertEqual({error, forbidden}, attach_logic:view_url(2, <<"u1/file/a.png">>)),
@@ -769,7 +769,7 @@ authorize_c2c_member_grants_test_() ->
                     {ok, #{<<"scope">> => <<"c2c">>, <<"scope_ref">> => <<"c2c:1:2">>}}
                 end}
             ]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(2, <<"u1/c2c/a.png">>))
@@ -804,7 +804,7 @@ authorize_group_member_grants_test_() ->
                 end},
                 {'authorize_group_access', 2, fun(<<"u1/g66/a.png">>, 7) -> true end}
             ]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             assert_gateway_url(7, <<"u1/g66/a.png">>)
@@ -845,7 +845,7 @@ authorize_channel_subscriber_grants_test_() ->
                 {'find_by_id', 2, fun(9, _Fields) -> #{<<"access_type">> => 0} end}
             ]},
             {channel_subscription_ds, [{'is_subscribed', 2, fun(9, 7) -> true end}]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             assert_gateway_url(7, <<"u1/ch9/a.png">>)
@@ -894,7 +894,7 @@ authorize_paid_channel_purchased_grants_test_() ->
             ]},
             {channel_admin_ds, [{'get_role', 2, fun(9, 7) -> 0 end}]},
             {channel_order_ds, [{'has_purchased', 2, fun(9, 7) -> true end}]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             assert_gateway_url(7, <<"u7/ch9/a.png">>)
@@ -994,7 +994,7 @@ authorize_channel_uploader_subscribed_grants_test_() ->
                 {'find_by_id', 2, fun(9, _Fields) -> #{<<"access_type">> => 0} end}
             ]},
             {channel_subscription_ds, [{'is_subscribed', 2, fun(9, 7) -> true end}]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             assert_gateway_url(7, <<"u7/ch9/a.png">>)
@@ -1051,7 +1051,9 @@ authorize_moment_visible_grants_test_() ->
                     {'get_post', 1, fun(555) -> #{<<"author_uid">> => 1, <<"status">> => 1} end},
                     {'can_view_post', 2, fun(7, _Post) -> true end}
                 ]},
-                {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+                {elib_oss, [
+                    {'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}
+                ]}
             ],
             fun() ->
                 assert_gateway_url(7, <<"u1/m555/a.png">>)
@@ -1112,7 +1114,7 @@ view_url_fails_closed_on_query_error_test_() ->
     ?WITH_MECKS(
         [
             {attachment_ds, [{'find_by_path', 1, fun(_K) -> {error, db_timeout} end}]},
-            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> <<"https://sig">> end}]}
+            {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
             ?assertEqual({error, forbidden}, attach_logic:view_url(1, <<"u1/file/a.png">>)),

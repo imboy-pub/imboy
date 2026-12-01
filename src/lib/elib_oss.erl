@@ -13,6 +13,9 @@
 %%%   public_endpoint presign/view 等发给客户端的 URL host，必须公网可达；
 %%%                  未配置时回落 endpoint（单 endpoint 部署形态）
 %%%   env 映射：IMBOY_GARAGE_ENDPOINT / IMBOY_GARAGE_PUBLIC_ENDPOINT（imboy_env）
+%%%   出站 presign URL 一律经 client_endpoint/0 守卫：回落值为容器内部
+%%%   地址（裸单标签主机名，如 garage）时 fail-closed 拒签——与
+%%%   attachment_client_presign:client_endpoint/1（下载路径守卫）同构。
 %%%
 
 -include_lib("kernel/include/logger.hrl").
@@ -26,7 +29,7 @@
 -export([build_object_key/2, build_object_key/4, owner_of_key/1]).
 -export([get_bucket/1, public_base_url/0, public_url_for_key/1]).
 -export([object_key_from_url/1]).
--export([endpoint/0, public_endpoint/0]).
+-export([endpoint/0, public_endpoint/0, client_endpoint/0, client_endpoint/1]).
 -export([garage_config/0, key_prefix/0]).
 -export([delete_object/1, delete_object/2, head_object/1, head_object/2, parse_head_response/1]).
 -export([object_sha256/2]).
@@ -173,28 +176,43 @@ http_put_object(Url, MimeType, Bin) ->
             {error, R}
     end.
 
-%% @doc 生成 presigned PUT URL（Flutter 直传，不经 Erlang 代理）
--spec presign_put(binary(), binary(), pos_integer()) -> binary().
+%% @doc 生成 presigned PUT URL（Flutter 直传，不经 Erlang 代理）。
+%% 出站 URL 一律签客户端可达 endpoint（client_endpoint/0 守卫，fail-closed）。
+-spec presign_put(binary(), binary(), pos_integer()) ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
 presign_put(FileName, MimeType, ExpiresSeconds) ->
-    Cfg = garage_config(),
-    %% presign URL 交给公网客户端直连，host 必须客户端可达（public_endpoint）
-    Endpoint = public_endpoint(),
-    Bucket = maps:get(bucket, Cfg, <<"imboy">>),
-    FileId = generate_file_id(),
-    SafeName = filename:basename(FileName),
-    ObjectKey = <<(key_prefix())/binary, FileId/binary, "/", SafeName/binary>>,
-    elib_s3_sign:presign_put(Endpoint, Bucket, ObjectKey, MimeType, ExpiresSeconds).
+    case client_endpoint() of
+        {ok, Endpoint} ->
+            Cfg = garage_config(),
+            Bucket = maps:get(bucket, Cfg, <<"imboy">>),
+            FileId = generate_file_id(),
+            SafeName = filename:basename(FileName),
+            ObjectKey = <<(key_prefix())/binary, FileId/binary, "/", SafeName/binary>>,
+            {ok, elib_s3_sign:presign_put(Endpoint, Bucket, ObjectKey, MimeType, ExpiresSeconds)};
+        {error, _} = Error ->
+            Error
+    end.
 
 %% @doc 用指定 ObjectKey 生成 presigned PUT URL（默认私桶，向后兼容入口）
--spec presign_put_for_key(binary(), binary(), pos_integer()) -> binary().
+-spec presign_put_for_key(binary(), binary(), pos_integer()) ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
 presign_put_for_key(ObjectKey, MimeType, ExpiresSeconds) ->
     presign_put_for_key(default_bucket(), ObjectKey, MimeType, ExpiresSeconds).
 
-%% @doc 指定桶 + ObjectKey 生成 presigned PUT URL（多桶上传链路用）
--spec presign_put_for_key(binary(), binary(), binary(), pos_integer()) -> binary().
+%% @doc 指定桶 + ObjectKey 生成 presigned PUT URL（多桶上传链路用）。
+%% fail-closed：endpoint 非客户端可达形态 → {error,
+%% internal_endpoint_not_client_reachable}，绝不把签给容器内部地址
+%% （如 http://garage:3900）的 PUT URL 发给客户端——错误语义与下载路径
+%% 守卫（attachment_client_presign:client_endpoint/1）一致。
+-spec presign_put_for_key(binary(), binary(), binary(), pos_integer()) ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
 presign_put_for_key(Bucket, ObjectKey, MimeType, ExpiresSeconds) ->
-    Endpoint = public_endpoint(),
-    elib_s3_sign:presign_put(Endpoint, Bucket, ObjectKey, MimeType, ExpiresSeconds).
+    case client_endpoint() of
+        {ok, Endpoint} ->
+            {ok, elib_s3_sign:presign_put(Endpoint, Bucket, ObjectKey, MimeType, ExpiresSeconds)};
+        {error, _} = Error ->
+            Error
+    end.
 
 %% @doc 生成绑定 uid 的 ObjectKey（向后兼容入口，等价 scope=private）。
 -spec build_object_key(integer() | binary(), binary()) -> binary().
@@ -292,15 +310,22 @@ owner_of_key(_) ->
     {error, invalid_key}.
 
 %% @doc 生成短时下载 presigned GET URL（默认私桶，向后兼容入口）
--spec presign_get_for_key(binary(), pos_integer()) -> binary().
+-spec presign_get_for_key(binary(), pos_integer()) ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
 presign_get_for_key(ObjectKey, ExpiresSeconds) ->
     presign_get_for_key(default_bucket(), ObjectKey, ExpiresSeconds).
 
-%% @doc 指定桶生成短时下载 presigned GET URL（受限资源读鉴权链路用）
--spec presign_get_for_key(binary(), binary(), pos_integer()) -> binary().
+%% @doc 指定桶生成短时下载 presigned GET URL（受限资源读鉴权链路用）。
+%% fail-closed 语义同 presign_put_for_key/4（client_endpoint/0 守卫）。
+-spec presign_get_for_key(binary(), binary(), pos_integer()) ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
 presign_get_for_key(Bucket, ObjectKey, ExpiresSeconds) ->
-    Endpoint = public_endpoint(),
-    elib_s3_sign:presign_get(Endpoint, Bucket, ObjectKey, ExpiresSeconds).
+    case client_endpoint() of
+        {ok, Endpoint} ->
+            {ok, elib_s3_sign:presign_get(Endpoint, Bucket, ObjectKey, ExpiresSeconds)};
+        {error, _} = Error ->
+            Error
+    end.
 
 %% @doc 单文件最大尺寸（字节），供 confirm 阶段服务端核实真实大小复用
 -spec max_file_size() -> pos_integer().
@@ -607,6 +632,62 @@ endpoint() ->
 -spec public_endpoint() -> binary().
 public_endpoint() ->
     maps:get(public_endpoint, garage_config(), endpoint()).
+
+%% @doc 出站 presign URL 的客户端可达 endpoint 守卫（A5-P03-2）。
+%% 解析顺序与 public_endpoint/0 一致（public_endpoint 优先、回落 endpoint），
+%% 但对「容器内部地址」fail-closed：裸单标签主机名（如 garage）客户端不可达
+%% → {error, internal_endpoint_not_client_reachable}。IP 字面量 / localhost /
+%% 带点域名视为客户端可达（单 endpoint 部署形态保留）——判定与错误原子均与
+%% 下载路径守卫 attachment_client_presign:client_endpoint/1 一致；lib 不依赖
+%% logic，故守卫在本模块实现（elib_s3_sign:client_endpoint/1 + 同构可达判定）。
+-spec client_endpoint() -> {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+client_endpoint() ->
+    client_endpoint(garage_config()).
+
+%% @doc 同 client_endpoint/0，接受已解析的 garage 配置（纯函数，便于单测）。
+-spec client_endpoint(map()) -> {ok, binary()} | {error, term()}.
+client_endpoint(Cfg) when is_map(Cfg) ->
+    %% endpoint 缺省与 endpoint/0 的默认对齐（bare eunit / 部分配置形态）
+    Cfg1 =
+        case maps:is_key(endpoint, Cfg) of
+            true -> Cfg;
+            false -> Cfg#{endpoint => <<"http://127.0.0.1:3900">>}
+        end,
+    case elib_s3_sign:client_endpoint(Cfg1) of
+        {ok, Endpoint} ->
+            case client_reachable(Endpoint) of
+                true -> {ok, Endpoint};
+                false -> {error, internal_endpoint_not_client_reachable}
+            end;
+        {error, _} = Error ->
+            Error
+    end;
+client_endpoint(_) ->
+    {error, invalid_public_endpoint}.
+
+%% endpoint 必须是 canonical origin（elib_s3_sign 已验），主机形态必须是
+%% 客户端可达之一：带点 DNS / IP 字面量 / localhost。
+-spec client_reachable(binary()) -> boolean().
+client_reachable(Endpoint) when is_binary(Endpoint) ->
+    try uri_string:parse(Endpoint) of
+        #{host := Host} -> reachable_host(Host);
+        _ -> false
+    catch
+        _:_ -> false
+    end;
+client_reachable(_) ->
+    false.
+
+-spec reachable_host(binary()) -> boolean().
+reachable_host(<<"localhost">>) ->
+    true;
+reachable_host(Host) when is_binary(Host), byte_size(Host) > 0 ->
+    case inet:parse_address(binary_to_list(Host)) of
+        {ok, _} -> true;
+        {error, _} -> binary:match(Host, <<".">>) =/= nomatch
+    end;
+reachable_host(_) ->
+    false.
 
 %% @doc 默认（私有）bucket
 -spec default_bucket() -> binary().

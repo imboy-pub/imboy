@@ -175,6 +175,14 @@ do_presign_register_(Uid, Qs, Req0) ->
                 Req0,
                 <<"登记未完成，请使用同一 client_upload_id 重试"/utf8>>,
                 ?ERR_SERVICE_UNAVAILABLE
+            );
+        {error, internal_endpoint_not_client_reachable} ->
+            %% A5-P03-2：storage endpoint 非客户端可达（public_endpoint 未配
+            %% 且内部 endpoint 为容器地址）——503，无 URL，不外发内部地址。
+            elib_response:error(
+                Req0,
+                <<"storage public endpoint unavailable">>,
+                ?ERR_SERVICE_UNAVAILABLE
             )
     end.
 

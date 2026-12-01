@@ -163,13 +163,19 @@ legacy_upload_url(_, Result) ->
     Result.
 
 presign_session(#{client_upload_id := undefined}, ObjectKey, Bucket, MimeType, Scope) ->
-    PutUrl = elib_oss:presign_put_for_key(Bucket, ObjectKey, MimeType, ?PUT_EXPIRES),
-    Base = #{
-        <<"put_url">> => PutUrl,
-        <<"object_key">> => ObjectKey,
-        <<"expires_at">> => erlang:system_time(second) + ?PUT_EXPIRES
-    },
-    {ok, maybe_public_url(Scope, ObjectKey, Base)};
+    case elib_oss:presign_put_for_key(Bucket, ObjectKey, MimeType, ?PUT_EXPIRES) of
+        {ok, PutUrl} ->
+            Base = #{
+                <<"put_url">> => PutUrl,
+                <<"object_key">> => ObjectKey,
+                <<"expires_at">> => erlang:system_time(second) + ?PUT_EXPIRES
+            },
+            {ok, maybe_public_url(Scope, ObjectKey, Base)};
+        %% A5-P03-2：endpoint 非客户端可达（未配 public_endpoint 的容器内部
+        %% 地址）→ fail-closed，不向客户端签发任何 PUT URL。
+        {error, _} = Error ->
+            Error
+    end;
 presign_session(Session, _ProposedKey, _Bucket, MimeType, Scope) ->
     Key = maps:get(object_key, Session),
     State = maps:get(session_state, Session),
@@ -1108,7 +1114,11 @@ client_mint_view(Rec, <<"/", _/binary>> = ObjectKey) ->
 client_mint_view(Rec, ObjectKey) ->
     Scope = maps:get(<<"scope">>, Rec, <<"private">>),
     Bucket = elib_oss:get_bucket(Scope),
-    {ok, elib_oss:presign_get_for_key(Bucket, ObjectKey, ?GET_EXPIRES), mint_expires_at()}.
+    case elib_oss:presign_get_for_key(Bucket, ObjectKey, ?GET_EXPIRES) of
+        {ok, Url} -> {ok, Url, mint_expires_at()};
+        %% A5-P03-2：endpoint 非客户端可达 → 与兄弟分支同口径隐藏拒绝。
+        {error, _} -> {error, forbidden}
+    end.
 
 %% 公开 URL / legacy URL 无签名过期概念；expires_at 给出统一的重新 mint
 %% 节拍上限（与受限 mint 同 TTL，客户端按先到先失效处理）。
@@ -1160,7 +1170,7 @@ download_target(Rec, Key) ->
     sign_view(Rec, Key).
 
 %% @doc 鉴权通过后出 URL：public 直读公开 URL（不签名），受限资源签短时 GET。
--spec sign_view(map(), binary()) -> {ok, binary()}.
+-spec sign_view(map(), binary()) -> {ok, binary()} | {error, forbidden}.
 sign_view(#{<<"storage_driver">> := <<"garage">>} = Rec, Key) ->
     case attachment_storage:frozen_location(Key, Rec) of
         {ok, I} when is_map(I) -> attachment_storage_garage:presign_snapshot(I, ?GET_EXPIRES);
@@ -1182,7 +1192,11 @@ sign_view(Rec, <<"/", _/binary>> = ObjectKey) ->
 sign_view(Rec, ObjectKey) ->
     Scope = maps:get(<<"scope">>, Rec, <<"private">>),
     Bucket = elib_oss:get_bucket(Scope),
-    {ok, elib_oss:presign_get_for_key(Bucket, ObjectKey, ?GET_EXPIRES)}.
+    case elib_oss:presign_get_for_key(Bucket, ObjectKey, ?GET_EXPIRES) of
+        {ok, Url} -> {ok, Url};
+        %% A5-P03-2：endpoint 非客户端可达 → fail-closed（download 链错误口径）。
+        {error, _} -> {error, forbidden}
+    end.
 
 %% @doc 读归属鉴权分发：Rec = #{scope, scope_ref, creator_user_id}
 -spec authorize(integer(), map()) -> boolean().

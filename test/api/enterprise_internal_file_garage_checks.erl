@@ -112,7 +112,7 @@ foreign_object(C, Bytes) ->
     ),
     Bucket = elib_oss:get_bucket(<<"enterprise">>),
     {ok, inserted} = enterprise_asset_repo:pending_add_tx(C, Foreign, Bucket, <<"enterprise">>),
-    ForeignUrl = elib_oss:presign_put_for_key(Bucket, Foreign, <<"text/plain">>, 60),
+    {ok, ForeignUrl} = elib_oss:presign_put_for_key(Bucket, Foreign, <<"text/plain">>, 60),
     {ok, {{_, ForeignPutStatus, _}, _, _}} = httpc:request(
         put,
         {binary_to_list(ForeignUrl), [], "text/plain", Bytes},

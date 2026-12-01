@@ -541,7 +541,10 @@ presign_put_for_key_returns_url_test_() ->
                 endpoint => <<"http://127.0.0.1:3900">>,
                 bucket => <<"imboy">>
             }),
-            Url = elib_oss:presign_put_for_key(<<"file_1/photo.jpg">>, <<"image/jpeg">>, 3600),
+            %% A5-P03-2：presign 出站 URL 收敛为 {ok, Url}（endpoint 守卫 fail-closed）
+            {ok, Url} = elib_oss:presign_put_for_key(
+                <<"file_1/photo.jpg">>, <<"image/jpeg">>, 3600
+            ),
             ?assert(is_binary(Url)),
             ?assert(binary:match(Url, <<"file_1/photo.jpg">>) =/= nomatch),
             ?assert(binary:match(Url, <<"X-Amz-Signature">>) =/= nomatch)
@@ -769,7 +772,7 @@ key_prefix_applies_to_presign_put_test_() ->
         fun() ->
             Cfg = (base_cfg())#{key_prefix => <<"dev-fixture/">>},
             with_garage_cfg(Cfg, fun() ->
-                Key = elib_oss:presign_put(<<"a.jpg">>, <<"image/jpeg">>, 60),
+                {ok, Key} = elib_oss:presign_put(<<"a.jpg">>, <<"image/jpeg">>, 60),
                 ?assertMatch(<<"dev-fixture/file_", _/binary>>, Key)
             end)
         end
@@ -783,8 +786,8 @@ key_prefix_not_applied_twice_on_read_test_() ->
             Cfg = (base_cfg())#{key_prefix => <<"dev-fixture/">>},
             with_garage_cfg(Cfg, fun() ->
                 %% 传入的 key 已含前缀，返回值必须原样
-                ?assertEqual(
-                    <<"dev-fixture/file_1/a.jpg">>,
+                ?assertMatch(
+                    {ok, <<"dev-fixture/file_1/a.jpg">>},
                     elib_oss:presign_get_for_key(<<"imboy">>, <<"dev-fixture/file_1/a.jpg">>, 60)
                 )
             end)
@@ -814,3 +817,132 @@ garage_config_resolves_env_placeholders_test_() ->
             os:unsetenv(Var)
         end
     end).
+
+%% ===================================================================
+%% client_endpoint/0 + presign_* 出站守卫测试（A5-P03-2）
+%%
+%% 出站 presign URL 的 endpoint 解析与下载路径守卫
+%% （attachment_client_presign:client_endpoint/1）同构：
+%%   - public_endpoint 配置 → 恒用之；
+%%   - 未配置 → 回落 endpoint，但回落值为容器内部地址（裸单标签主机名，
+%%     如 garage）→ {error, internal_endpoint_not_client_reachable}，
+%%     绝不把签给内部地址的 URL 发给客户端；
+%%   - 回落值为 IP / localhost / 带点域名 → 放行（单 endpoint 部署形态）。
+%% ===================================================================
+
+client_endpoint_configured_public_endpoint_wins_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Cfg = (base_cfg())#{public_endpoint => <<"https://s3.public.example">>},
+        with_garage_cfg(Cfg, fun() ->
+            ?assertEqual({ok, <<"https://s3.public.example">>}, elib_oss:client_endpoint())
+        end)
+    end).
+
+client_endpoint_rejects_container_internal_fallback_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        %% 未配置 public_endpoint 且 endpoint 为裸容器名 → 必失败
+        Cfg = (maps:remove(public_endpoint, base_cfg()))#{
+            endpoint => <<"http://garage:3900">>
+        },
+        with_garage_cfg(Cfg, fun() ->
+            ?assertEqual(
+                {error, internal_endpoint_not_client_reachable}, elib_oss:client_endpoint()
+            )
+        end)
+    end).
+
+client_endpoint_allows_single_endpoint_dotted_host_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        %% 单 endpoint 部署形态：endpoint 本身带点域名 → 允许回落
+        Cfg = (maps:remove(public_endpoint, base_cfg()))#{
+            endpoint => <<"https://s3.example.com">>
+        },
+        with_garage_cfg(Cfg, fun() ->
+            ?assertEqual({ok, <<"https://s3.example.com">>}, elib_oss:client_endpoint())
+        end)
+    end).
+
+client_endpoint_allows_localhost_fallback_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Cfg = (maps:remove(public_endpoint, base_cfg()))#{
+            endpoint => <<"http://localhost:3900">>
+        },
+        with_garage_cfg(Cfg, fun() ->
+            ?assertEqual({ok, <<"http://localhost:3900">>}, elib_oss:client_endpoint())
+        end)
+    end).
+
+client_endpoint_allows_ip_fallback_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Cfg = (maps:remove(public_endpoint, base_cfg()))#{
+            endpoint => <<"http://127.0.0.1:3900">>
+        },
+        with_garage_cfg(Cfg, fun() ->
+            ?assertEqual({ok, <<"http://127.0.0.1:3900">>}, elib_oss:client_endpoint())
+        end)
+    end).
+
+%% PUT 直签 fail-closed：内部 endpoint 下签名器绝不被调用、返回错误元组
+presign_put_for_key_rejects_internal_endpoint_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_s3_sign, [
+                {'presign_put', 5, fun(_E, _B, _K, _M, _X) ->
+                    erlang:error(signer_must_not_be_called)
+                end}
+            ]}
+        ],
+        fun() ->
+            Cfg = (maps:remove(public_endpoint, base_cfg()))#{
+                endpoint => <<"http://garage:3900">>
+            },
+            with_garage_cfg(Cfg, fun() ->
+                ?assertEqual(
+                    {error, internal_endpoint_not_client_reachable},
+                    elib_oss:presign_put_for_key(
+                        <<"imboy">>, <<"u1/file/x.bin">>, <<"application/octet-stream">>, 60
+                    )
+                )
+            end)
+        end
+    ).
+
+%% GET 直签 fail-closed：同上（受限资源读链路）
+presign_get_for_key_rejects_internal_endpoint_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_s3_sign, [
+                {'presign_get', 4, fun(_E, _B, _K, _X) ->
+                    erlang:error(signer_must_not_be_called)
+                end}
+            ]}
+        ],
+        fun() ->
+            Cfg = (maps:remove(public_endpoint, base_cfg()))#{
+                endpoint => <<"http://garage:3900">>
+            },
+            with_garage_cfg(Cfg, fun() ->
+                ?assertEqual(
+                    {error, internal_endpoint_not_client_reachable},
+                    elib_oss:presign_get_for_key(<<"imboy">>, <<"u1/file/x.bin">>, 60)
+                )
+            end)
+        end
+    ).
+
+%% 配置 public_endpoint 后 PUT 直签恒签公网 endpoint（守卫放行路径）
+presign_put_for_key_uses_public_endpoint_when_configured_test_() ->
+    ?WITH_MECKS(
+        [{elib_s3_sign, [{'presign_put', 5, fun(Endpoint, _B, _K, _M, _X) -> Endpoint end}]}],
+        fun() ->
+            Cfg = (base_cfg())#{public_endpoint => <<"https://s3.public.example">>},
+            with_garage_cfg(Cfg, fun() ->
+                ?assertEqual(
+                    {ok, <<"https://s3.public.example">>},
+                    elib_oss:presign_put_for_key(
+                        <<"imboy">>, <<"u1/file/x.bin">>, <<"application/octet-stream">>, 60
+                    )
+                )
+            end)
+        end
+    ).

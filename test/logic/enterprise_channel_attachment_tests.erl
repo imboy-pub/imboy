@@ -50,7 +50,8 @@ active_channel_admin_keeps_attachment_access_test_() ->
             {channel_subscription_ds, [{'is_subscribed', 2, fun(_, _) -> false end}]},
             {elib_oss, [
                 {'get_bucket', 1, fun(_) -> <<"bucket">> end},
-                {'presign_get_for_key', 3, fun(_, _, _) -> <<"https://signed">> end}
+                %% A5-P03-2：presign_get_for_key 收敛为 {ok, Url} 合同
+                {'presign_get_for_key', 3, fun(_, _, _) -> {ok, <<"https://signed">>} end}
             ]}
         ],
         fun() ->
