@@ -166,57 +166,7 @@ for spec in "${OTEL_RULES[@]}"; do
 done
 
 # ---- Reverse assertion: multipart_upload_retired must exist (item 9) ----
-retired="$(grep_hits '' '^[[:space:]]*<<"multipart_upload_retired">>,?
-if [ -z "$retired" ]; then
-  if [ "$ALLOW_MISSING_RETIRED" = 1 ]; then
-    emit "GATE-WARN: '$RETIRED_MARKER' not found in src/api/attach_handler.erl (allowed by --allow-missing-retired; B1 lane pending)"
-  else
-    fail "item9 reverse assertion: '$RETIRED_MARKER' not found in src/api/attach_handler.erl (multipart 410 retirement marker missing; lands with the B1 lane)"
-  fi
-fi
-
-# ---- Edge rules ----
-if [ "$PHASE" = post ]; then
-  # items 1-6, 8: zero-hit required
-  for spec in "${EDGE_RULES[@]}"; do
-    parse_rule "$spec"
-    hits="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
-    report_hits "$RULE_NAME" "$hits"
-  done
-  # item 1 file existence: must be gone
-  for f in priv/workers/download_edge.escript scripts/start_download_edge.sh; do
-    if [ -e "$f" ]; then fail "item1 file still present: $f"; fi
-  done
-else
-  # pre: per-rule count must not grow relative to HEAD (fail-closed on growth)
-  for spec in "${EDGE_RULES[@]}"; do
-    parse_rule "$spec"
-    wt="$(grep_hits '' "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
-    wt="$(printf '%s\n' "$wt" | sort)" || exit 2
-    hd="$(grep_hits HEAD "$RULE_PAT" "${RULE_PATHS[@]}")" || exit 2
-    hd="$(printf '%s\n' "$hd" | sort)" || exit 2
-    grew="$(comm -13 <(printf '%s\n' "$hd") <(printf '%s\n' "$wt") | sed '/^$/d' || true)"
-    newv=0
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      if is_exempt "$line"; then emit "GATE-ALLOW(ed) [$RULE_NAME] $line"; continue; fi
-      if [ "$newv" -eq 0 ]; then fail "edge rule '$RULE_NAME' grew vs HEAD; new refs:"; fi
-      newv=$((newv + 1))
-      emit "  + $line"
-    done <<< "$grew"
-    if [ "$newv" -eq 0 ]; then
-      emit "GATE-OK [$RULE_NAME] not-growing vs HEAD ($(printf '%s\n' "$wt" | grep -c .) refs)"
-    fi
-  done
-fi
-
-# ---- verdict ----
-if [ "$VIOLATIONS" -gt 0 ]; then
-  emit "== FAIL: $VIOLATIONS violation(s) =="
-  exit 1
-fi
-emit "== PASS: no violations (phase=$PHASE) =="
- src/api/attach_handler.erl)" || exit 2
+retired="$(grep_hits '' '^[[:space:]]*<<"multipart_upload_retired">>,?$' src/api/attach_handler.erl)" || exit 2
 if [ -z "$retired" ]; then
   if [ "$ALLOW_MISSING_RETIRED" = 1 ]; then
     emit "GATE-WARN: '$RETIRED_MARKER' not found in src/api/attach_handler.erl (allowed by --allow-missing-retired; B1 lane pending)"
