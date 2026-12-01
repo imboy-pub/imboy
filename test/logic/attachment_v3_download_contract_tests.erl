@@ -215,17 +215,33 @@ no_credential_headers() ->
 %% 无窗口语义）。B3 parseAvatarPreviewDownloadPayload 按此接线。
 
 avatar_preview_envelope() ->
-    Uid = 990005,
-    Key = <<"u990005/avatar/pending.png">>,
+    Uid = 0,
+    Principal = <<"990005">>,
+    Key = <<"app990005/avatar/pending.png">>,
+    Row = attachment_row(Uid, Key, <<"public">>),
+    SessionRow = Row#{<<"upload_registration">> => jsone:encode(#{
+        <<"subject">> => #{
+            <<"kind">> => <<"application">>,
+            <<"org_id">> => <<"0">>,
+            <<"principal">> => Principal
+        }
+    })},
     meck:new([attachment_avatar_alias_repo], [passthrough, no_link]),
     try
-        Row = attachment_row(Uid, Key, <<"public">>),
+        %% avatar_preview 先读取 session principal 并绑定 Agent，再访问 alias。
+        meck:expect(elib_pg, query, fun(Sql, Params) ->
+            case {binary:match(Sql, <<"FROM attach_pending WHERE object_key=$1">>), Params} of
+                {nomatch, _} -> meck:passthrough([Sql, Params]);
+                {_, [Key]} -> {ok, [SessionRow]};
+                _ -> meck:passthrough([Sql, Params])
+            end
+        end),
         meck:expect(attachment_avatar_alias_repo, reserve, fun(K) when K =:= Key ->
             {ok, Row, #{<<"state">> => <<"unpublished">>, <<"alias_id">> => <<"alias-1">>}}
         end),
         Frozen = frozen_stub(Uid, Key),
         meck:expect(attachment_storage, frozen_location, fun(_K, _Rec) -> {ok, Frozen} end),
-        {ok, Info} = attach_direct_logic:avatar_preview(Key, <<"agent-1">>),
+        {ok, Info} = attach_direct_logic:avatar_preview(Key, Principal),
         Url = maps:get(public_url, Info),
         ExpiresAt = maps:get(expires_at, Info),
         ?assert(is_binary(Url)),
@@ -237,7 +253,7 @@ avatar_preview_envelope() ->
         meck:expect(attachment_avatar_alias_repo, reserve, fun(K) when K =:= Key ->
             {ok, Row, #{<<"state">> => <<"published">>, <<"alias_id">> => <<"alias-1">>}}
         end),
-        {ok, PubInfo} = attach_direct_logic:avatar_preview(Key, <<"agent-1">>),
+        {ok, PubInfo} = attach_direct_logic:avatar_preview(Key, Principal),
         ?assert(is_binary(maps:get(public_url, PubInfo))),
         ?assertNot(maps:is_key(expires_at, PubInfo)),
         ok

@@ -341,6 +341,25 @@ avatar_alias_result(_Alias, ObjectKey, AgentRef) ->
 %% 未发布 → 60s 直签信封（{url, expires_at, method}）。
 -spec avatar_preview(binary(), binary()) -> {ok, map()} | {error, term()}.
 avatar_preview(ObjectKey, AgentRef) ->
+    %% 与 publish_avatar/3 使用同一 application principal 绑定：
+    %% Admin 只能预览当前会话所属的 Agent；新建 Agent 的 UUID principal
+    %% 允许空 agent_id（与 avatar_agent_matches/2 的既有规则一致）。
+    case session_row(ObjectKey) of
+        {ok, Row} ->
+            case avatar_subject(Row, ObjectKey) of
+                {ok, Principal} ->
+                    case avatar_agent_matches(Principal, AgentRef) of
+                        true -> avatar_preview_(ObjectKey, AgentRef);
+                        false -> {error, not_application_session}
+                    end;
+                error ->
+                    {error, not_application_session}
+            end;
+        {error, R} ->
+            {error, R}
+    end.
+
+avatar_preview_(ObjectKey, AgentRef) ->
     case attachment_avatar_alias_repo:reserve(ObjectKey) of
         {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
             {ok, #{

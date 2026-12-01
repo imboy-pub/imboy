@@ -5,8 +5,10 @@ post:
   tags:
   - admin
   summary: AI头像直传会话 / AI avatar direct-transfer session
-  description: 需 users:update。仅application会话；按register→declare→grant→finalize→publish推进，grant描述符用于存储PUT，publish返回公开头像引用。
-    / AI avatar direct-transfer session
+  description: >
+    需 users:update。仅管理员拥有的 application 会话可操作。使用 register →
+    declare → grant/renew → 客户端 S3 PUT → finalize；preview 在发布前签发
+    60 秒 GET，已发布资源返回公开 URL；publish 将确认后的 winner 发布并返回公开头像引用。
   operationId: admAiAgentAvatarDirectPost
   requestBody:
     required: true
@@ -20,8 +22,11 @@ post:
                 const: register
               application_id:
                 type: string
+                minLength: 1
+                description: Agent UID；新建 Agent 时使用 client_upload_id UUID
               org_id:
                 type: string
+                default: "0"
               filename:
                 type: string
                 default: avatar.png
@@ -31,7 +36,6 @@ post:
             required:
             - op
             - application_id
-            - org_id
           - type: object
             properties:
               op:
@@ -89,6 +93,40 @@ post:
             - op
             - object_key
             - agent_id
+          - type: object
+            properties:
+              op:
+                const: status
+              object_key:
+                type: string
+            required:
+            - op
+            - object_key
+          - type: object
+            properties:
+              op:
+                const: renew
+              object_key:
+                type: string
+              sha256:
+                type: string
+            required:
+            - op
+            - object_key
+            - sha256
+          - type: object
+            properties:
+              op:
+                const: preview
+              object_key:
+                type: string
+              agent_id:
+                type: string
+                default: ""
+                description: 必须与 application principal 一致；新建 Agent 的 UUID principal 可留空
+            required:
+            - op
+            - object_key
   responses:
     '200':
       description: 成功或业务错误；检查 code / Inspect business code
@@ -133,9 +171,21 @@ post:
                             container:
                               type: string
                             required_headers:
-                              type: object
-                              additionalProperties:
-                                type: string
+                              anyOf:
+                              - type: object
+                                additionalProperties:
+                                  type: string
+                              - type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    key:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                  - key
+                                  - value
                             expires_in:
                               type: integer
                     - type: object
@@ -161,6 +211,53 @@ post:
                           type: string
                         agent_ref:
                           type: string
+                    - type: object
+                      description: status 响应
+                      properties:
+                        object_key:
+                          type: string
+                        state:
+                          type: string
+                        session_state:
+                          type: string
+                        expected:
+                          anyOf:
+                          - type: object
+                          - type: string
+                          - type: "null"
+                        attempts:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              attempt_id:
+                                type: integer
+                              state:
+                                type: string
+                      required:
+                      - object_key
+                      - state
+                      - session_state
+                      - expected
+                      - attempts
+                    - type: object
+                      description: declare 成功响应
+                      maxProperties: 0
+                    - type: object
+                      description: preview 响应；未发布时 expires_at 为 Unix 秒，published 不携带 expires_at
+                      properties:
+                        url:
+                          type: string
+                          format: uri
+                        method:
+                          const: GET
+                        expires_at:
+                          type: integer
+                          minimum: 1
+                          description: 未发布头像预览签名 URL 的 Unix 秒到期时间，TTL 不超过 60 秒
+                      required:
+                      - url
+                      - method
               - type: object
                 properties:
                   code:

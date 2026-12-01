@@ -21,6 +21,9 @@ response_ok() ->
     [
         {elib_response, [
             {'success', 2, fun(Req, Data) -> Req#{response_status => 200, data => Data} end},
+            {'success_rfc3339', 2, fun(Req, Data) ->
+                Req#{response_status => 200, data => Data, timestamp_unit => unix_seconds}
+            end},
             {'success', 3, fun(Req, Data, _Msg) -> Req#{response_status => 200, data => Data} end},
             {'error', 3, fun(Req, _Msg, Code) -> Req#{response_status => Code} end}
         ]}
@@ -288,6 +291,144 @@ avatar_direct_declare_returns_empty_success_test_() ->
             ),
             ?assertEqual(200, maps:get(response_status, Resp)),
             ?assertEqual(#{}, maps:get(data, Resp))
+        end
+    ).
+
+avatar_direct_grant_normalizes_required_headers_test_() ->
+    ?WITH_MECKS(
+        with_perm_ok() ++
+            [
+                {cowboy_req, [{'method', 1, fun(_) -> <<"POST">> end}]},
+                {elib_req, [
+                    {'body', 2, fun(Req, []) ->
+                        {ok, #{
+                            <<"op">> => <<"grant">>,
+                            <<"object_key">> => <<"avatar-key">>,
+                            <<"sha256">> => <<"checksum">>
+                        }, Req}
+                    end}
+                ]},
+                {admin_avatar_session_repo, [
+                    {'owned', 2, fun(<<"avatar-key">>, 1) -> ok end}
+                ]},
+                {attach_direct_logic, [
+                    {'require_application_session', 1, fun(<<"avatar-key">>) -> ok end},
+                    {'grant', 2, fun(<<"avatar-key">>, <<"checksum">>) ->
+                        {ok, #{
+                            state => <<"GRANTED">>,
+                            object_key => <<"avatar-key">>,
+                            attempt_id => 1,
+                            grant => #{
+                                transport => <<"s3_put">>,
+                                url => <<"https://s3.example.test/staging">>,
+                                method => <<"PUT">>,
+                                required_headers => [
+                                    {<<"Content-Type">>, <<"image/png">>},
+                                    {<<"x-amz-checksum-sha256">>, <<"checksum">>}
+                                ],
+                                expires_in => 3600
+                            }
+                        }}
+                    end}
+                ]}
+            ] ++ response_ok(),
+        fun() ->
+            {ok, Resp, _} = adm_ai_agent_handler:init(
+                mock_req(), #{action => avatar_direct, adm_user_id => 1}
+            ),
+            ?assertEqual(200, maps:get(response_status, Resp)),
+            Grant = maps:get(grant, maps:get(data, Resp)),
+            ?assertEqual(
+                [
+                    #{key => <<"Content-Type">>, value => <<"image/png">>},
+                    #{key => <<"x-amz-checksum-sha256">>, value => <<"checksum">>}
+                ],
+                maps:get(required_headers, Grant)
+            )
+        end
+    ).
+
+avatar_direct_preview_returns_unix_seconds_envelope_test_() ->
+    ?WITH_MECKS(
+        with_perm_ok() ++
+            [
+                {cowboy_req, [{'method', 1, fun(_) -> <<"POST">> end}]},
+                {elib_req, [
+                    {'body', 2, fun(Req, []) ->
+                        {ok, #{
+                            <<"op">> => <<"preview">>,
+                            <<"object_key">> => <<"avatar-key">>,
+                            <<"agent_id">> => <<"1001">>
+                        }, Req}
+                    end}
+                ]},
+                {admin_avatar_session_repo, [
+                    {'owned', 2, fun(<<"avatar-key">>, 1) -> ok end}
+                ]},
+                {attach_direct_logic, [
+                    {'require_application_session', 1, fun(<<"avatar-key">>) -> ok end},
+                    {'avatar_preview', 2, fun(<<"avatar-key">>, <<"1001">>) ->
+                        {ok, #{
+                            public_url => <<"https://s3.example.test/pending">>,
+                            expires_at => 1796100000,
+                            preview => true
+                        }}
+                    end}
+                ]}
+            ] ++ response_ok(),
+        fun() ->
+            {ok, Resp, _} = adm_ai_agent_handler:init(
+                mock_req(), #{action => avatar_direct, adm_user_id => 1}
+            ),
+            ?assertEqual(200, maps:get(response_status, Resp)),
+            ?assertEqual(unix_seconds, maps:get(timestamp_unit, Resp)),
+            ?assertEqual(
+                #{
+                    <<"url">> => <<"https://s3.example.test/pending">>,
+                    <<"expires_at">> => 1796100000,
+                    <<"method">> => <<"GET">>
+                },
+                maps:get(data, Resp)
+            )
+        end
+    ).
+
+avatar_direct_preview_published_omits_expiry_test_() ->
+    ?WITH_MECKS(
+        with_perm_ok() ++
+            [
+                {cowboy_req, [{'method', 1, fun(_) -> <<"POST">> end}]},
+                {elib_req, [
+                    {'body', 2, fun(Req, []) ->
+                        {ok, #{
+                            <<"op">> => <<"preview">>,
+                            <<"object_key">> => <<"avatar-key">>,
+                            <<"agent_id">> => <<"1001">>
+                        }, Req}
+                    end}
+                ]},
+                {admin_avatar_session_repo, [
+                    {'owned', 2, fun(<<"avatar-key">>, 1) -> ok end}
+                ]},
+                {attach_direct_logic, [
+                    {'require_application_session', 1, fun(<<"avatar-key">>) -> ok end},
+                    {'avatar_preview', 2, fun(<<"avatar-key">>, <<"1001">>) ->
+                        {ok, #{public_url => <<"https://assets.example.test/avatar.png">>}}
+                    end}
+                ]}
+            ] ++ response_ok(),
+        fun() ->
+            {ok, Resp, _} = adm_ai_agent_handler:init(
+                mock_req(), #{action => avatar_direct, adm_user_id => 1}
+            ),
+            ?assertEqual(unix_seconds, maps:get(timestamp_unit, Resp)),
+            ?assertEqual(
+                #{
+                    <<"url">> => <<"https://assets.example.test/avatar.png">>,
+                    <<"method">> => <<"GET">>
+                },
+                maps:get(data, Resp)
+            )
         end
     ).
 

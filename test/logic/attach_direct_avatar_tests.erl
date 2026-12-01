@@ -22,6 +22,7 @@ avatar_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
         fun app_subject_full_chain_confirmed/0,
         fun register_idempotent_same_declaration/0,
+        fun avatar_preview_agent_binding/0,
         fun human_session_rejected_on_admin_face/0
     ]}.
 
@@ -186,6 +187,33 @@ register_idempotent_same_declaration() ->
     ?assertEqual(Key1, Key2),
     ok.
 
+avatar_preview_agent_binding() ->
+    %% preview 必须与 publish 使用同一 application principal → Agent 绑定。
+    {ok, #{object_key := Key}} = attach_direct_logic:register_application(
+        ?APP, ?ORG, <<"public">>, undefined, <<"preview-binding.png">>
+    ),
+    ok = meck:new([attachment_avatar_alias_repo, elib_oss], [passthrough, no_link]),
+    try
+        meck:expect(attachment_avatar_alias_repo, reserve, fun(K) when K =:= Key ->
+            {ok, #{}, #{<<"state">> => <<"published">>}}
+        end),
+        meck:expect(elib_oss, public_url_for_key, fun(K) when K =:= Key ->
+            <<"https://assets.example.test/avatar.png">>
+        end),
+        ?assertEqual(
+            {error, not_application_session},
+            attach_direct_logic:avatar_preview(Key, <<"990911">>)
+        ),
+        %% 错误 Agent 在 alias 查询前被拒绝，不能取得任何预览能力。
+        ?assertEqual(0, meck:num_calls(attachment_avatar_alias_repo, reserve, '_')),
+        ?assertMatch(
+            {ok, #{public_url := <<"https://assets.example.test/avatar.png">>}},
+            attach_direct_logic:avatar_preview(Key, ?APP)
+        )
+    after
+        meck:unload([attachment_avatar_alias_repo, elib_oss])
+    end.
+
 human_session_rejected_on_admin_face() ->
     %% review P1 修复验证：Human 用户会话绝不能经 Admin 面操作——
     %% require_application_session / publish_avatar 对 user 主体一律拒绝，
@@ -201,6 +229,10 @@ human_session_rejected_on_admin_face() ->
     ?assertEqual(
         {error, not_application_session},
         attach_direct_logic:require_application_session(Key)
+    ),
+    ?assertEqual(
+        {error, not_application_session},
+        attach_direct_logic:avatar_preview(Key, ?APP)
     ),
     {ok, #{object_key := AppKey}} = attach_direct_logic:register_application(
         ?APP, ?ORG, <<"public">>, undefined, <<"app-ok.png">>

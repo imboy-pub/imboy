@@ -97,9 +97,7 @@ normalize_text_fields(Data) when is_map(Data) ->
         end,
         Data,
         [<<"nickname">>, <<"email">>, <<"mobile">>]
-    );
-normalize_text_fields(Data) ->
-    Data.
+    ).
 
 %% @doc 删除管理员用户（软删除）
 -spec delete(integer()) -> {ok, integer()} | {error, any()}.
