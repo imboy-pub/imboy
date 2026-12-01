@@ -87,7 +87,7 @@ update(Id, Data) ->
 %% 因此「反复编辑 → 反复保存」不会叠加编码，也不会把已正确的中文改坏。
 %% 只处理自由文本列；role_id/status/password 等结构化字段不动。
 -spec normalize_text_fields(map()) -> map().
-normalize_text_fields(Data) when is_map(Data) ->
+normalize_text_fields(Data) ->
     lists:foldl(
         fun(Key, Acc) ->
             case maps:find(Key, Acc) of
@@ -97,9 +97,7 @@ normalize_text_fields(Data) when is_map(Data) ->
         end,
         Data,
         [<<"nickname">>, <<"email">>, <<"mobile">>]
-    );
-normalize_text_fields(Data) ->
-    Data.
+    ).
 
 %% @doc 删除管理员用户（软删除）
 -spec delete(integer()) -> {ok, integer()} | {error, any()}.

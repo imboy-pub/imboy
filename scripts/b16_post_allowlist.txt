@@ -1,7 +1,21 @@
-# B16 post-phase allowlist (B13, S3S-20261130-V3) — single entry per B0 dispatch.
-# F3 dual-form legacy alias read (ADR V3-TTL-POLICY §8.2 / B01 §3):
-# attachment_avatar_alias_repo keeps avatar_edge_base_url (config key + comment)
-# and the fail-closed edge_not_configured error — legacy /_avatar string-form
-# construction only, no HTTP, no default. The repo url/dual-form test suites
-# exercise exactly that kept surface.
-avatar_edge_base_url|edge_not_configured|attachment_avatar_alias_repo\.erl:|attachment_avatar_alias_url_tests\.erl:
+# B16 post-phase allowlist: exact legacy avatar config/read statements and negative Compose assertions.
+# No token-wide or file-wide exemptions; line numbers may change.
+^src/repo/attachment_avatar_alias_repo\.erl:[0-9]+:%% 为 edge 别名形态（<avatar_edge_base_url>/_avatar/<alias>），新写一律$
+^src/repo/attachment_avatar_alias_repo\.erl:[0-9]+:    Base = config_ds:env\(avatar_edge_base_url, <<>>\),$
+^src/repo/attachment_avatar_alias_repo\.erl:[0-9]+:        false -> \{error, edge_not_configured\}$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:    Saved = application:get_env\(imboy, avatar_edge_base_url\),$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:        application:unset_env\(imboy, avatar_edge_base_url\),$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:        \?assertEqual\(\{error, edge_not_configured\}, attachment_avatar_alias_repo:public_url\(Alias\)\),$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:                application:set_env\(imboy, avatar_edge_base_url, Base\),$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:                    \{error, edge_not_configured\}, attachment_avatar_alias_repo:public_url\(Alias\)$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:        application:set_env\(imboy, avatar_edge_base_url, <<"https://self\.example/">>\),$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:            \{ok, Old\} -> application:set_env\(imboy, avatar_edge_base_url, Old\);$
+^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:            undefined -> application:unset_env\(imboy, avatar_edge_base_url\)$
+^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:%% 存量 user\.avatar = edge 别名形态（<avatar_edge_base_url>/_avatar/<alias>）；$
+^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:            application:set_env\(imboy, avatar_edge_base_url, <<"https://edge\.test">>\),$
+^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:            application:unset_env\(imboy, avatar_edge_base_url\),$
+^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:    application:unset_env\(imboy, avatar_edge_base_url\),$
+^src/lib/imboy_env\.erl:[0-9]+:    ok = override_binary_key\("IMBOY_AVATAR_EDGE_BASE_URL", avatar_edge_base_url\),$
+^config/sys\.config\.example:[0-9]+:        \{avatar_edge_base_url, <<>>\},$
+^scripts/test/test_dev_compose\.py:[0-9]+:        self\.assertNotIn\("test_uptrace_otelcol", traced\["services"\]\)$
+^scripts/test/test_dev_compose\.py:[0-9]+:        self\.assertNotIn\("uptrace_otelcol", prod_traced\["services"\]\)$
