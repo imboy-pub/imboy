@@ -7,7 +7,7 @@
 
 | 脚本 | 用途 |
 |------|------|
-| `dev_setup.sh` | 根目录 Compose 启动入口；默认 API/Admin，`--infra-only` 供宿主机源码调试 |
+| `dev_setup.sh` | 根目录 Compose 起停唯一入口：预检、`.env` 与密钥补齐、`--check` / `--stop`、`--infra-only` 供宿主机源码调试 |
 | `seed_demo.sh` / `seed_ai_personas.sh` | 灌入演示数据 / AI 角色数据 |
 | `start_node.sh` / `stop_node.sh` | 本地节点启停 |
 | `onboarding_setup.sh` / `verify_onboarding.sh` | 新部署初始化与自检 |

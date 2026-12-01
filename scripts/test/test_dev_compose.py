@@ -69,6 +69,7 @@ with (root/'calls.jsonl').open('a') as stream:
                             'upstream':os.environ.get('API_UPSTREAM')})+'\n')
 def done(code=0): sys.exit(code)
 if args[0]=='info': done()
+if args[0]=='volume': done(0 if os.environ.get('MOCK_PG_VOLUME') else 1)
 if args[0]=='network': done(1 if args[1]=='inspect' else 0)
 if args[0]=='inspect':
     model=json.loads((root/'model.json').read_text())
@@ -77,9 +78,10 @@ if args[0]=='inspect':
 if args[:2]==['compose','version']:
     print(os.environ.get('MOCK_VERSION','2.23.1')); done()
 if args[0]!='compose': done(97)
-pos=next(i for i,a in enumerate(args) if a in ['config','up','ps','exec','build'])
+pos=next(i for i,a in enumerate(args) if a in ['config','up','ps','exec','build','stop'])
 prefix=args[1:pos]; action=args[pos]; tail=args[pos+1:]
 real=json.loads(os.environ['REAL_COMPOSE'])
+if action=='stop': done()
 if action=='config': done(subprocess.run(real+prefix+['config']+tail).returncode)
 if action=='up':
     phase='infra' if 'imboy_pg18' in tail else 'selected'
@@ -432,13 +434,49 @@ class LocalComposeTests(unittest.TestCase):
         self.assertEqual(model["services"]["imboy_backend"]["environment"]["IMBOY_PG_PASSWORD"].replace("$$", "$"), override)
         self.assertFalse(marker.exists())
 
-    def test_first_run_only_copies_private_env(self):
+    def test_first_run_generates_private_env_and_starts(self):
+        """缺 .env 时自动生成两个数据库密码并继续启动，不再要求手填。"""
         (self.root / ".env").unlink()
         result, calls = self.setup_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env_file = self.root / ".env"
+        self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+        values = {}
+        for line in env_file.read_text().splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key in ("IMBOY_PG_PASSWORD", "IMBOY_PG_PRO_PASSWORD"):
+                values[key] = value
+        for key in ("IMBOY_PG_PASSWORD", "IMBOY_PG_PRO_PASSWORD"):
+            self.assertRegex(values.get(key, ""), r"^[0-9a-f]{32}$", key)
+        self.assertNotEqual(values["IMBOY_PG_PASSWORD"], values["IMBOY_PG_PRO_PASSWORD"])
+        self.assertTrue(any("up" in c["args"] for c in calls))
+        # 生成只发生一次：第二次运行不得改写已就绪的 .env
+        before = env_file.read_bytes()
+        result, _ = self.setup_script("--no-build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(env_file.read_bytes(), before)
+
+    def test_existing_pg_volume_requires_manual_password(self):
+        """已有数据卷时不得静默换密码，必须让人填回原密码。"""
+        (self.root / ".env").unlink()
+        result, calls = self.setup_script(MOCK_PG_VOLUME="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.root / ".env").read_bytes(), (self.root / ".env.example").read_bytes())
-        self.assertEqual((self.root / ".env").stat().st_mode & 0o777, 0o600)
+        self.assertIn("imboy_pg18_data", result.stderr)
         self.assertFalse(any("up" in c["args"] or "build" in c["args"] for c in calls))
+
+    def test_check_prepares_env_without_starting(self):
+        (self.root / ".env").unlink()
+        result, calls = self.setup_script("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.root / ".env").read_text(), r"(?m)^IMBOY_PG_PASSWORD=[0-9a-f]{32}$")
+        self.assertFalse(any("up" in c["args"] or "build" in c["args"] or "config" in c["args"]
+                             for c in calls))
+
+    def test_stop_keeps_volumes(self):
+        result, calls = self.setup_script("--stop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum("stop" in c["args"] for c in calls), 1)
+        self.assertFalse(any("up" in c["args"] or "config" in c["args"] for c in calls))
 
     def test_default_order_preserves_env_and_uses_resolved_container_key(self):
         before = (self.root / ".env").read_bytes()
@@ -481,11 +519,12 @@ class LocalComposeTests(unittest.TestCase):
                 if failure in ("infra", "bucket"):
                     self.assertEqual(sum("up" in c["args"] for c in calls), 1)
 
-    def test_missing_password_stops_before_start(self):
+    def test_empty_password_is_filled_before_start(self):
         fixture(self.root, values={"IMBOY_PG_PASSWORD": ""})
         result, calls = self.setup_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any("up" in c["args"] for c in calls))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.root / ".env").read_text(), r"(?m)^IMBOY_PG_PASSWORD=[0-9a-f]{32}$")
+        self.assertTrue(any("up" in c["args"] for c in calls))
 
     def test_local_keys_resolving_empty_stop_before_start(self):
         for key in ("GARAGE_RPC_SECRET", "IMBOY_GARAGE_ACCESS_KEY", "IMBOY_GARAGE_SECRET_KEY",

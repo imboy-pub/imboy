@@ -6,6 +6,13 @@
 Local development uses one Compose file at the repository root. Community and
 enterprise modes share this stack. Production uses the separate deployment guide.
 
+> 第一次接触本项目、只想先跑起来：看[零基础本地上手](./local-quickstart.md)——一条
+> `bash scripts/dev_setup.sh` 完成依赖检查、`.env` 与数据库密码初始化、构建启动与健康检查。
+> 本页面向需要调配置、保留既有数据、宿主源码调试的场景。
+>
+> First time here? Start with the [beginner quickstart](./local-quickstart.md); this page
+> covers configuration, data retention and host-side source debugging.
+
 ## 首次启动
 
 需要 Docker 24+、Compose v2.23.1+、Bash 与 OpenSSL，并启动 Docker daemon。
@@ -15,16 +22,17 @@ enterprise modes share this stack. Production uses the separate deployment guide
 以下命令均在仓库根目录执行：
 
 ```bash
-test -f .env || cp .env.example .env
-chmod 600 .env
-${EDITOR:-vi} .env
 bash scripts/dev_setup.sh
 ```
 
-填写 `IMBOY_PG_PASSWORD` 与 `IMBOY_PG_PRO_PASSWORD`；Compose 解析时两者都必需，
-填写 pro 密码不会启动 pro 数据库。若未先复制模板，脚本会创建 `.env` 并退出，填写后重跑。
-脚本只补齐缺失的 Garage / edge / LiveKit 内部密钥，保留已有非空值。已有数据库必须沿用实际密码；
-修改 `.env` 不会修改 PostgreSQL 数据卷里已创建账号的密码。根目录 `.env` 供本地使用，
+面向零基础的完整步骤见[本地上手](./local-quickstart.md)。
+
+首次运行会自动从 `.env.example` 创建 `.env`，并随机生成 `IMBOY_PG_PASSWORD` 与
+`IMBOY_PG_PRO_PASSWORD`；Compose 解析时两者都必需，填写 pro 密码不会启动 pro 数据库。
+脚本只补齐缺失的 Garage / edge / LiveKit 内部密钥，保留已有非空值。
+已有数据库必须沿用实际密码：若本机已存在 `imboy_pg18_data` 数据卷而 `.env` 缺少密码，
+脚本会报错而不是生成新密码（新密码无法登录旧库），此时手工填回原密码后重跑即可。
+修改 `.env` 不会修改 PostgreSQL 数据卷里已创建账号的密码；根目录 `.env` 供本地使用，
 与生产 `deploy/.env` 分开维护。
 
 默认启动 PostgreSQL、Garage、API、Admin 和 Nginx，含附件下载边缘服务。

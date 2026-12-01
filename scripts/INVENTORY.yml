@@ -650,8 +650,8 @@
 - path: scripts/dev_setup.sh
   category: core
   disposition: keep
-  purpose: "本地 Compose 开发环境入口"
-  evidence: "README/CONTRIBUTING; backend-runtime.yml:12; install.sh"
+  purpose: "本地 Compose 起停唯一实现：依赖预检、.env 与密钥补齐、编排与健康检查"
+  evidence: "README/CONTRIBUTING; backend-runtime.yml:12; install.sh; scripts/test/test_dev_compose.py"
 - path: scripts/drill_migrate.escript
   category: core
   disposition: keep

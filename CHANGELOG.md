@@ -10,8 +10,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增零基础[本地上手指南](docs/guides/operations/deployment/local-quickstart.md)，本地入口统一为 `bash scripts/dev_setup.sh`。
+- 本地启动不再需要手工填写 `.env`：`scripts/dev_setup.sh` 首次运行会从 `.env.example` 生成 `.env`、随机生成两个数据库密码并直接继续启动；新增 `--check`（只做预检与 `.env` 初始化）与 `--stop`（停止并保留数据卷）。已有非空值一律保留；若本机已存在 `imboy_pg18_data` 数据卷而 `.env` 缺密码，则报错要求填回原密码，不静默换密码（新密码无法登录旧库）。
+
+### Changed
+
+- 本地起停收敛为单一入口 `scripts/dev_setup.sh`：原先独立的启动脚本重复实现了依赖预检与 `.env` 编辑（约 66 行），现全部合并；`README.en.md`、`docs/guides/operations/deployment/local-development.md` 的「先手填密码」步骤同步移除。
+
 ### Removed
 
+- 删除 `quickstart.sh` 本地起停别名（原位于 `scripts/` 目录，9 行纯别名）：功能与 `scripts/dev_setup.sh` 完全重叠，且与仓内 `day1-quickstart.md`（生产）、`local-quickstart.md`（本地）的命名互相混淆。本地入口统一为 `bash scripts/dev_setup.sh`，`README`、`README.en.md`、本地上手与本地开发指南中的命令已同步。
 - 仓根 `Dockerfile` 兼容软链接：后端镜像唯一配方为 `docker/backend_Dockerfile`，构建须显式 `docker build -f docker/backend_Dockerfile .`。仓根不再提供默认 Dockerfile，旧的 `docker build .` 会因找不到 Dockerfile 失败；`docker/README.md`、交付包清单、交付 allowlist 与 CI 触发路径已同步。
 
 ---

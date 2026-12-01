@@ -49,26 +49,30 @@ flowchart TB
 
 ## 本地启动
 
-准备 Docker 24+、Compose v2.23.1+、Bash 与 OpenSSL，在仓库根目录执行：
+只需要 Docker（含 Compose v2.23.1+）与 OpenSSL；宿主机不用装 Erlang / Bun。在仓库根目录执行一条命令：
 
 ```bash
-test -f .env || cp .env.example .env  # 保留已有配置
-${EDITOR:-vi} .env    # 填写 dev / pro 两个数据库密码
 bash scripts/dev_setup.sh
 ```
 
-默认启动 PostgreSQL、Garage、API、Admin 和 Nginx（含附件下载边缘服务）。访问
-[API](http://api.localhost:8080/api/v1/init) 与[管理后台](http://admin.localhost:8080)。
-新数据库先打开 [/setup](http://admin.localhost:8080/setup) 创建首个超级管理员；已有实例使用原账号登录。
-LiveKit 与 Widget 按需启用；本地栈不启动监控组件。首次构建与拉取镜像的耗时取决于网络和机器性能；镜像准备好后可重复快速启动。
+脚本会依次检查依赖、从 `.env.example` 生成 `.env`（随机生成两个数据库密码，已有的 `.env` 不会被覆盖）、
+构建并启动本地栈，最后等健康检查通过。跑完打开 [http://admin.localhost:8080/setup](http://admin.localhost:8080/setup)
+创建第一个超级管理员。
+
+默认启动 PostgreSQL、Garage、API、Admin 和 Nginx；LiveKit 与 Widget 按需启用；本地栈不启动监控组件。
+首次构建与拉取镜像的耗时取决于网络和机器性能；镜像准备好后可重复快速启动。
 
 ```bash
-bash scripts/dev_setup.sh --with-livekit --with-widget
+bash scripts/dev_setup.sh --with-livekit --with-widget   # 追加音视频 / 客服 Widget
+bash scripts/dev_setup.sh --no-build                     # 镜像已就绪，跳过构建
+bash scripts/dev_setup.sh --stop                         # 停止，保留数据卷
 ```
 
-后端源码调试使用 `bash scripts/dev_setup.sh --infra-only`，再按指南构建并启动宿主节点。
-配置、profiles、数据保留与手机联调见
+首次上手（依赖准备、镜像来源、启动后验证、常见失败对照）见
+[零基础本地上手](./docs/guides/operations/deployment/local-quickstart.md)；配置、profiles、数据保留与手机联调见
 [本地开发指南](./docs/guides/operations/deployment/local-development.md)。
+
+后端源码调试使用 `bash scripts/dev_setup.sh --infra-only`，再按指南构建并启动宿主节点。
 
 ## 常用命令
 

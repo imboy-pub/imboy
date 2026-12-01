@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # 根 Compose 本地开发入口 / Local Compose setup; preserves existing credentials/data.
+#
+# 本地起停的唯一入口 / Single entry: 预检、.env 与密钥补齐、Compose 编排全部在此。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -7,6 +9,10 @@ cd "$ROOT"
 usage() {
   cat <<'HELP'
 Usage: bash scripts/dev_setup.sh [options]
+
+  (无参数)           依赖预检 + 补齐 .env + 构建并启动默认栈（dev + api + admin）
+  --check            只做依赖预检与 .env 初始化，不启动任何容器
+  --stop             停止本地栈，保留数据卷
   --infra-only       PostgreSQL + Garage + gateway; route API to the host
   --with-livekit     Add local LiveKit signaling/media
   --with-widget      Build and start the hosted Widget/Seat static service
@@ -15,19 +21,24 @@ Usage: bash scripts/dev_setup.sh [options]
   --no-build         Use prepared/cached images; do not build application images
   -h, --help         Show this help
 
-Default: dev + api + admin. First run copies .env.example and asks for both PG
-passwords. Later runs preserve .env, keys and volumes. No production deployment.
+Default: dev + api + admin. Missing .env is created from .env.example and the two
+database passwords plus Garage/LiveKit keys are generated on first run. Later runs
+preserve .env, keys and volumes. No production deployment.
 HELP
 }
-die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 INFRA_ONLY=0
 BUILD=1
+CHECK_ONLY=0
+STOP=0
 EXTRA_PROFILES=()
 while (($#)); do
   case "$1" in
     --infra-only) INFRA_ONLY=1; shift ;;
     --no-build) BUILD=0; shift ;;
+    --check) CHECK_ONLY=1; shift ;;
+    --stop) STOP=1; shift ;;
     --with-garage) shift ;;
     --with-livekit) EXTRA_PROFILES+=(livekit); shift ;;
     --with-widget) EXTRA_PROFILES+=(widget); shift ;;
@@ -40,55 +51,104 @@ while (($#)); do
     *) die "Unknown option: $1 (see --help)" ;;
   esac
 done
-command -v docker >/dev/null || die 'Install Docker with Compose 2.23.1+ first'
-command -v openssl >/dev/null || die 'openssl is required for local internal keys'
+
+step 'Checking prerequisites'
+command -v docker >/dev/null || die '未找到 docker。安装 Docker Desktop（macOS/Windows）或 Docker Engine（Linux）后重试：https://docs.docker.com/get-docker/'
+command -v openssl >/dev/null || die '未找到 openssl，无法生成本地密钥。macOS/Linux 通常自带；Windows 请在 Git Bash 内执行。'
+docker compose version >/dev/null 2>&1 || die '未找到 docker compose 插件（Compose v2）。Docker Desktop 自带；Linux 需装 docker-compose-plugin。'
 version="$(docker compose version --short)"
 version="${version#v}"
 IFS=. read -r major minor patch <<< "${version%%-*}"
 [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]] || die "Unknown Compose version: $version"
-((major > 2 || (major == 2 && (minor > 23 || (minor == 23 && patch >= 1))))) || die 'Compose 2.23.1+ is required'
-docker info >/dev/null 2>&1 || die 'Docker daemon is unavailable'
+((major > 2 || (major == 2 && (minor > 23 || (minor == 23 && patch >= 1))))) ||
+  die "Compose 版本过低（当前 ${version}），需要 v2.23.1+。升级 Docker Desktop 或 docker-compose-plugin 后重试。"
+docker info >/dev/null 2>&1 ||
+  die 'Docker 守护进程未运行。启动 Docker Desktop（或 systemctl start docker），等状态显示 Running 后重试。'
 
+if ((STOP)); then
+  [[ -f .env ]] || die '未找到 .env：这台机器还没有用本项目启动过本地栈，无需停止。'
+  step 'Stopping the local stack'
+  COMPOSE=(docker compose --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/docker-compose.yml")
+  for profile in dev gateway api admin livekit widget; do COMPOSE+=(--profile "$profile"); done
+  "${COMPOSE[@]}" stop
+  printf '\n已停止，数据卷保留。再次启动：bash scripts/dev_setup.sh --no-build\n'
+  exit 0
+fi
+
+step 'Preparing .env'
 if [[ ! -f .env ]]; then
   (umask 077; cp .env.example .env)
-  printf 'Created .env. Set IMBOY_PG_PASSWORD and IMBOY_PG_PRO_PASSWORD, then rerun.\n'
-  exit 1
+  printf '    Created .env from .env.example\n'
+else
+  printf '    Keeping existing .env (non-empty values are never rewritten)\n'
 fi
+chmod 600 .env
 
 # Only detect absent/empty assignments; never execute .env as shell code. Compose
 # owns interpolation (including shell overrides, quotes and dollar signs).
 # Existing nonempty values are not rewritten, even if they look like placeholders.
-ensure_secret() {
-  local key="$1" value prefix="${2:-}" generated secret_file
-  [[ -n "${!key:-}" ]] && return 0
-  value="$(awk -v key="$key" '
-    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+env_file_value() {
+  awk -v key="$1" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" {
       v=$0; sub(/^[^=]*=/,"",v); sub(/\r$/,"",v)
       gsub(/^[[:space:]]+|[[:space:]]+$/,"",v)
       sub(/[[:space:]]+#.*$/,"",v)
-    } END {print v}' .env)"
-  case "$value" in ''|'""'|"''"|\#*)
-    generated="${prefix}$(openssl rand -hex 32)"
-    secret_file="$(mktemp "$ROOT/.env.XXXXXX")"
-    # Fill the last empty assignment where it occurs, so later ${KEY} aliases
-    # also work when start_node.sh sources this trusted local file in order.
-    # If the key is absent, define it before any possible references.
-    awk -v key="$key" -v generated="$generated" '
-      { lines[NR]=$0 }
-      $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { last=NR }
-      END {
-        if (!last) print key "=" generated
-        for (i=1; i<=NR; i++) print (i==last ? key "=" generated : lines[i])
-      }' .env > "$secret_file"
-    chmod 600 "$secret_file"
-    mv "$secret_file" .env ;;
-  esac
+      last=v
+    } END {print last}' .env
 }
-chmod 600 .env
+secret_missing() {
+  local value="${!1:-}"
+  [[ -n "$value" ]] || value="$(env_file_value "$1")"
+  case "$value" in ''|'""'|"''"|\#*) return 0 ;; esac
+  return 1
+}
+ensure_secret() {
+  local key="$1" prefix="${2:-}" bytes="${3:-32}" generated secret_file
+  [[ -n "${!key:-}" ]] && return 0
+  secret_missing "$key" || return 0
+  generated="${prefix}$(openssl rand -hex "$bytes")"
+  secret_file="$(mktemp "$ROOT/.env.XXXXXX")"
+  # Fill every empty assignment so duplicate lines and later ${KEY} aliases both
+  # resolve; append the key when it is absent entirely.
+  awk -v key="$key" -v generated="$generated" '
+    { lines[NR]=$0
+      if ($0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=") {
+        found=1
+        v=$0; sub(/^[^=]*=/,"",v); sub(/\r$/,"",v)
+        gsub(/^[[:space:]]+|[[:space:]]+$/,"",v)
+        sub(/[[:space:]]+#.*$/,"",v)
+        if (v=="" || v=="\"\"" || v=="\047\047") targets[NR]=1
+      } }
+    END {
+      if (!found) print key "=" generated
+      for (i=1; i<=NR; i++) print (targets[i] ? key "=" generated : lines[i])
+    }' .env > "$secret_file"
+  chmod 600 "$secret_file"
+  mv "$secret_file" .env
+  printf '    Generated %s\n' "$key"
+}
+
+# 已有数据卷说明 PostgreSQL 已完成 initdb，新密码无法登录旧库；此时必须由人填回原密码。
+if secret_missing IMBOY_PG_PASSWORD || secret_missing IMBOY_PG_PRO_PASSWORD; then
+  if docker volume inspect imboy_pg18_data >/dev/null 2>&1; then
+    die "检测到已有数据库数据卷 imboy_pg18_data，但 .env 缺少 IMBOY_PG_PASSWORD / IMBOY_PG_PRO_PASSWORD。
+  新生成的密码无法登录该卷里已创建的账号。请二选一：
+    1) 在 .env 中填回原密码后重跑；
+    2) 丢弃本地数据后重跑：docker volume rm imboy_pg18_data   # 会删除本地库数据"
+  fi
+fi
+ensure_secret IMBOY_PG_PASSWORD '' 16
+ensure_secret IMBOY_PG_PRO_PASSWORD '' 16
 ensure_secret GARAGE_RPC_SECRET
 ensure_secret IMBOY_GARAGE_ACCESS_KEY GK
 ensure_secret IMBOY_GARAGE_SECRET_KEY
 ensure_secret LIVEKIT_API_SECRET
+
+if ((CHECK_ONLY)); then
+  step 'Ready (no container started)'
+  printf '    依赖与 .env 已就绪，启动命令：bash scripts/dev_setup.sh\n'
+  exit 0
+fi
 
 # Never let an ambient COMPOSE_PROFILES silently start the separate pro database.
 export COMPOSE_PROFILES=

@@ -49,13 +49,18 @@ flowchart TB
 
 ## Run locally
 
-Prepare Docker 24+, Compose v2.23.1+, Bash and OpenSSL, then run from the repository root:
+Only Docker (Compose v2.23.1+) and OpenSSL are required; Erlang and Bun are not needed on
+the host. Run from the repository root:
 
 ```bash
-test -f .env || cp .env.example .env  # Preserve existing configuration
-${EDITOR:-vi} .env    # Set both dev and pro database passwords
 bash scripts/dev_setup.sh
 ```
+
+It checks prerequisites, creates `.env` from `.env.example` with randomly generated database
+passwords (an existing `.env` is never rewritten), then builds and starts the stack and waits
+for health checks. On a machine that already holds the `imboy_pg18_data` volume,
+a missing password is reported instead of regenerated, because a new password cannot log in
+to the existing database.
 
 The default stack starts PostgreSQL, Garage, API, Admin and Nginx, including the
 attachment download edge. Open the [API](http://api.localhost:8080/api/v1/init) or
