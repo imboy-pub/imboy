@@ -52,7 +52,7 @@ save(Data) ->
             Password = maps:get(<<"password">>, Data),
             PasswordHash = elib_password:generate(Password),
             Now = elib_dt:now(),
-            SaveData = Data#{
+            SaveData = (normalize_text_fields(Data))#{
                 <<"password">> => PasswordHash,
                 <<"login_count">> => 0,
                 <<"created_at">> => Now
@@ -65,19 +65,41 @@ save(Data) ->
 update(Id, Data) ->
     % 检查账号是否重复
     Account = maps:get(<<"account">>, Data, <<>>),
+    Normalized = normalize_text_fields(Data),
     case adm_user_ds:lookup(account, Account, <<"id">>) of
         {error, _} ->
             {error, service_unavailable};
         {ok, #{<<"id">> := Id}} ->
             % 账号相同，可以更新
-            UpdateData = maps:without([<<"id">>], Data),
+            UpdateData = maps:without([<<"id">>], Normalized),
             adm_user_ds:update(Id, UpdateData);
         {ok, #{<<"id">> := _}} ->
             {error, <<"账号已存在"/utf8>>};
         {ok, _} ->
-            UpdateData = maps:without([<<"id">>], Data),
+            UpdateData = maps:without([<<"id">>], Normalized),
             adm_user_ds:update(Id, UpdateData)
     end.
+
+%% @doc 写边界统一规范化文本字段（ADM-NICKNAME-MOJIBAKE-001）。
+%%
+%% 不把正确性押在某个 handler 上：创建（save/1）、编辑（update/2）以及未来任何
+%% 调用方都在这里过一遍 elib_str:normalize_binary/1。该函数对 UTF-8 是幂等的，
+%% 因此「反复编辑 → 反复保存」不会叠加编码，也不会把已正确的中文改坏。
+%% 只处理自由文本列；role_id/status/password 等结构化字段不动。
+-spec normalize_text_fields(map()) -> map().
+normalize_text_fields(Data) when is_map(Data) ->
+    lists:foldl(
+        fun(Key, Acc) ->
+            case maps:find(Key, Acc) of
+                {ok, Value} -> Acc#{Key => elib_str:normalize_binary(Value)};
+                error -> Acc
+            end
+        end,
+        Data,
+        [<<"nickname">>, <<"email">>, <<"mobile">>]
+    );
+normalize_text_fields(Data) ->
+    Data.
 
 %% @doc 删除管理员用户（软删除）
 -spec delete(integer()) -> {ok, integer()} | {error, any()}.

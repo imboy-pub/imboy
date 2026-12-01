@@ -617,14 +617,11 @@ normalize_permission_list(_) ->
     [].
 
 -spec normalize_binary(term()) -> binary().
-normalize_binary(Value) when is_binary(Value) ->
-    unicode:characters_to_binary(string:trim(ec_cnv:to_list(Value)));
-normalize_binary(Value) when is_list(Value) ->
-    unicode:characters_to_binary(string:trim(Value));
-normalize_binary(Value) when is_integer(Value) ->
-    integer_to_binary(Value);
-normalize_binary(_) ->
-    <<>>.
+normalize_binary(Value) ->
+    %% ADM-NICKNAME-MOJIBAKE-001：统一走 elib_str（binary 入参按 UTF-8 解释）。
+    %% 历史实现 ec_cnv:to_list(binary) → characters_to_binary 会把中文二次编码，
+    %% 导致 config 里存的中文角色名（写入侧是正确的）读出来变乱码。
+    elib_str:normalize_binary(Value).
 
 %% ===================================================================
 %% EUnit tests.

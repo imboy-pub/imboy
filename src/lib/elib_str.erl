@@ -8,6 +8,7 @@
 -export([replace/3]).
 -export([replace_single_quote/1]).
 -export([trunc/2, trunc/3]).
+-export([normalize_binary/1]).
 
 %%====================================================================
 %% @doc trunc/2
@@ -144,3 +145,34 @@ endswith(Suffix, Val) when is_binary(Suffix), is_binary(Val) ->
         false ->
             false
     end.
+
+%% @doc 把入参规范成 UTF-8 binary，并裁剪首尾空白。
+%%
+%% ⚠️ 编码陷阱（ADM-NICKNAME-MOJIBAKE-001）：不要写成
+%%     `unicode:characters_to_binary(string:trim(ec_cnv:to_list(Value)))`
+%% —— `ec_cnv:to_list/1` 对 binary 走的是 `binary_to_list/1`（逐字节），
+%% 随后 `characters_to_binary/1` 会把每个字节当成码点重新 UTF-8 编码，
+%% 于是 `<<"系统管理员1">>` 落库成 `<<"ç³»ç»Ÿç®¡ç†å‘˜1">>`（双重编码乱码）。
+%% binary 入参必须直接交给 string 模块按 UTF-8 解释。
+%%
+%% 非法 UTF-8 的 binary 原样返回：既不二次编码，也不抛异常（历史脏数据可能
+%% 来自 GBK 等编码，替换字面值比让请求 500 更安全）。list 入参按码点处理。
+-spec normalize_binary(term()) -> binary().
+normalize_binary(Value) when is_binary(Value) ->
+    try string:trim(Value) of
+        Trimmed when is_binary(Trimmed) -> Trimmed;
+        _ -> Value
+    catch
+        _:_ -> Value
+    end;
+normalize_binary(Value) when is_list(Value) ->
+    try unicode:characters_to_binary(string:trim(Value)) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> <<>>
+    catch
+        _:_ -> <<>>
+    end;
+normalize_binary(Value) when is_integer(Value) ->
+    integer_to_binary(Value);
+normalize_binary(_) ->
+    <<>>.

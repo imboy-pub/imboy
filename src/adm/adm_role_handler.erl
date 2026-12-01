@@ -658,6 +658,11 @@ is_charlist(_) ->
     false.
 
 -spec normalize_binary(term()) -> binary().
+%% 注意（ADM-NICKNAME-MOJIBAKE-001）：本模块**刻意**不复用 elib_str 的宽松版。
+%% 角色名是配置写入点，非法 UTF-8 必须 badarg 拒绝（见
+%% test/adm/adm_role_handler_tests.erl:init_create_role_success_test_ 的
+%% 契约用例：<<255>> 不得落 config）。本实现先 characters_to_list 解码再
+%% characters_to_binary 编码，对合法 UTF-8 是幂等且不会二次编码。
 normalize_binary(Value) when is_binary(Value) ->
     case unicode:characters_to_list(Value) of
         Chars when is_list(Chars) -> unicode:characters_to_binary(string:trim(Chars));

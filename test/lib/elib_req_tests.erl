@@ -686,6 +686,16 @@ parse_urlencoded_body_unicode_test_() ->
         ?assertEqual(<<"北京"/utf8>>, maps:get(<<"city">>, Params))
     end).
 
+%% ADM-NICKNAME-MOJIBAKE-001：未做百分号编码的裸 UTF-8 值也不能被二次编码。
+%% 旧实现 unquote(binary_to_list(Value)) 把 UTF-8 字节当 Latin-1 码点，
+%% characters_to_binary 再编码一次 → "系统管理员1" 变 "ç³»ç»Ÿ..."。
+parse_urlencoded_body_raw_utf8_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Body = <<"nickname=系统管理员1"/utf8>>,
+        {ok, Params} = elib_req:parse_urlencoded_body(Body),
+        ?assertEqual(<<"系统管理员1"/utf8>>, maps:get(<<"nickname">>, Params))
+    end).
+
 parse_key_value_pairs_special_chars_test_() ->
     ?TEST_SIMPLE(fun() ->
         Body = <<"email=user%40example.com&desc=test%20item">>,

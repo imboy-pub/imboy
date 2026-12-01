@@ -156,7 +156,10 @@ split_pair(Pair) ->
 decode_query_component(Value) when is_binary(Value) ->
     Value1 = binary:replace(Value, <<"+">>, <<" ">>, [global]),
     try
-        unicode:characters_to_binary(uri_string:unquote(binary_to_list(Value1)))
+        %% ADM-NICKNAME-MOJIBAKE-001：必须把 binary 直接交给 unquote/1。
+        %% 旧写法 unquote(binary_to_list(Value1)) 会把未转义的 UTF-8 字节当成
+        %% Latin-1 码点，characters_to_binary 再编码一次 → 中文变乱码。
+        unicode:characters_to_binary(uri_string:unquote(Value1))
     catch
         _:_ ->
             Value1

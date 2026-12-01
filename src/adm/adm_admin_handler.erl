@@ -490,14 +490,10 @@ maybe_put_binary(Data, Key, Value) ->
     Data#{Key => Value}.
 
 -spec normalize_binary(term()) -> binary().
-normalize_binary(Value) when is_binary(Value) ->
-    unicode:characters_to_binary(string:trim(ec_cnv:to_list(Value)));
-normalize_binary(Value) when is_list(Value) ->
-    unicode:characters_to_binary(string:trim(Value));
-normalize_binary(Value) when is_integer(Value) ->
-    integer_to_binary(Value);
-normalize_binary(_) ->
-    <<>>.
+normalize_binary(Value) ->
+    %% ADM-NICKNAME-MOJIBAKE-001：统一走 elib_str（binary 入参按 UTF-8 解释）。
+    %% 历史实现 ec_cnv:to_list(binary) → characters_to_binary 会把中文二次编码。
+    elib_str:normalize_binary(Value).
 
 -spec normalize_positive_int(term()) -> integer().
 normalize_positive_int(Value) when is_integer(Value), Value > 0 ->

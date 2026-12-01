@@ -112,6 +112,10 @@ init_create_success_test_() ->
                     ?assertEqual(<<"new_ops">>, maps:get(<<"account">>, Data)),
                     ?assertEqual([2], maps:get(<<"role_id">>, Data)),
                     ?assertEqual(1, maps:get(<<"status">>, Data)),
+                    %% ADM-NICKNAME-MOJIBAKE-001：中文昵称必须按 UTF-8 原样落库。
+                    %% 旧 normalize_binary 会把 UTF-8 字节当码点再编码，
+                    %% "运营新号" 会落成 "ç..." 开头的双重编码乱码（列表页症状）。
+                    ?assertEqual(<<"运营新号"/utf8>>, maps:get(<<"nickname">>, Data)),
                     %% ADM-CREATE-LOGIN-001：save 必须收到【解密后的明文】，
                     %% 而不是前端 RSA 密文（修复前这里收到的是密文本体）。
                     ?assertEqual(<<"123456">>, maps:get(<<"password">>, Data)),

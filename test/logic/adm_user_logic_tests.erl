@@ -63,6 +63,36 @@ update_success_test_() ->
         end
     ).
 
+%% ADM-NICKNAME-MOJIBAKE-001：编辑链路必须按 UTF-8 原样落库，且重复保存幂等。
+%% 旧 bug 的 normalize_binary 每保存一次就多叠加一层编码；修好后连续保存 N 次
+%% 昵称都应保持同一份正确文本。
+update_nickname_idempotent_test_() ->
+    ?WITH_IDENTITY_MECK(
+        adm_user_ds,
+        [
+            {'find_by_account', 2, fun(_Account, _Column) -> #{<<"id">> => 1} end},
+            {'update', 2, fun(_Id, Data) ->
+                put(update_payload, Data),
+                {ok, 1}
+            end}
+        ],
+        fun() ->
+            Padded = <<"  运营新号  "/utf8>>,
+            {ok, 1} = adm_user_logic:update(1, #{<<"nickname">> => Padded}),
+            First = maps:get(<<"nickname">>, erase(update_payload)),
+            ?assertEqual(<<"运营新号"/utf8>>, First),
+
+            %% 把上次落库值原样再保存两次（模拟反复编辑）
+            {ok, 1} = adm_user_logic:update(1, #{<<"nickname">> => First}),
+            Second = maps:get(<<"nickname">>, erase(update_payload)),
+            {ok, 1} = adm_user_logic:update(1, #{<<"nickname">> => Second}),
+            Third = maps:get(<<"nickname">>, erase(update_payload)),
+
+            ?assertEqual(<<"运营新号"/utf8>>, Second),
+            ?assertEqual(<<"运营新号"/utf8>>, Third)
+        end
+    ).
+
 delete_superuser_fails_test_() ->
     ?WITH_IDENTITY_MECK(
         adm_user_ds,

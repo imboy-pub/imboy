@@ -264,3 +264,76 @@ trunc_empty_string_test_() ->
         Result = elib_str:trunc(<<>>, 10),
         ?assertEqual(<<>>, Result)
     end).
+
+%% ===================================================================
+%% normalize_binary/1 测试（ADM-NICKNAME-MOJIBAKE-001）
+%% ===================================================================
+
+%% UTF-8 中文必须原样返回：旧实现会二次编码成 <<"ç³»ç»Ÿ...">>
+normalize_binary_keeps_utf8_chinese_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Input = <<"系统管理员1"/utf8>>,
+        ?assertEqual(Input, elib_str:normalize_binary(Input))
+    end).
+
+%% 首尾空白按 UTF-8 语义裁剪，中文字节不能被当码点重编码
+normalize_binary_trims_utf8_padding_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        ?assertEqual(
+            <<"运营新号"/utf8>>,
+            elib_str:normalize_binary(<<"  运营新号  "/utf8>>)
+        )
+    end).
+
+normalize_binary_ascii_trim_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        ?assertEqual(<<"admin1">>, elib_str:normalize_binary(<<"  admin1  ">>))
+    end).
+
+%% list 入参按码点处理（真实 charlist，不是 UTF-8 字节列表）
+normalize_binary_charlist_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Chars = [31995, 32479, 31649, 29702, 21592, $1],
+        ?assertEqual(
+            unicode:characters_to_binary(Chars),
+            elib_str:normalize_binary(Chars)
+        )
+    end).
+
+normalize_binary_integer_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        ?assertEqual(<<"42">>, elib_str:normalize_binary(42))
+    end).
+
+normalize_binary_other_terms_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        ?assertEqual(<<>>, elib_str:normalize_binary(undefined)),
+        ?assertEqual(<<>>, elib_str:normalize_binary(#{})),
+        ?assertEqual(<<>>, elib_str:normalize_binary(atom_value))
+    end).
+
+%% 非法 UTF-8 原样返回：不二次编码、不抛异常（历史 GBK 等脏值兜底）
+normalize_binary_invalid_utf8_passthrough_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Invalid = <<255, 254, 65>>,
+        ?assertEqual(Invalid, elib_str:normalize_binary(Invalid))
+    end).
+
+%% 幂等：重复编辑/重复保存不得叠加编码（ADM-NICKNAME-MOJIBAKE-001）
+normalize_binary_idempotent_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Once = elib_str:normalize_binary(<<"  系统管理员1  "/utf8>>),
+        Twice = elib_str:normalize_binary(Once),
+        Thrice = elib_str:normalize_binary(Twice),
+        ?assertEqual(<<"系统管理员1"/utf8>>, Once),
+        ?assertEqual(Once, Twice),
+        ?assertEqual(Once, Thrice)
+    end).
+
+%% 显式钉住「不得等于旧实现产物」：旧实现把 UTF-8 字节当码点再编码一次
+normalize_binary_not_double_encoded_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Input = <<"系统管理员1"/utf8>>,
+        DoubleEncoded = unicode:characters_to_binary(binary_to_list(Input)),
+        ?assertNotEqual(DoubleEncoded, elib_str:normalize_binary(Input))
+    end).
