@@ -12,15 +12,15 @@ Use Helm to evaluate IMBoy on an existing Kubernetes cluster. The chart is exper
 | Ingress 与证书 / Ingress and certificates | API 和管理后台入口 / API and Admin endpoints |
 | 受保护的 `site-values.yaml` / Protected values file | 固定镜像、域名、数据库和 Secret 配置 / Pinned images, domains, database, and Secret settings |
 
-后端与附件 Edge 共用一个独立密钥。使用至少 32 个字符的非占位值，并与 JWT、数据库加密及 Cookie 密钥区分。引用现有 Secret 时须包含 `IMBOY_EDGE_INTERNAL_TOKEN`。由 Chart 生成 Secret 时，须提供 `secrets.postgresUser`、`secrets.postgresPassword`，以及授予 `v5_worker` 的专用清理账号 `secrets.directCleanupPgUser`、`secrets.directCleanupPgPassword`。外部 Secret 使用相同的两组账号。
+后端使用独立密钥。JWT、数据库加密及 Cookie 密钥须互不相同。由 Chart 生成 Secret 时，须提供 `secrets.postgresUser`、`secrets.postgresPassword`，以及授予 `v5_worker` 的专用清理账号 `secrets.directCleanupPgUser`、`secrets.directCleanupPgPassword`。外部 Secret 使用相同的两组账号。
 
-Give the backend and attachment Edge the same dedicated non-placeholder token of at least 32 characters. Use separate JWT, database encryption, and cookie keys. An existing Secret must contain `IMBOY_EDGE_INTERNAL_TOKEN`. When the chart creates the Secret, supply `secrets.postgresUser`, `secrets.postgresPassword`, and a separate `v5_worker` login through `secrets.directCleanupPgUser` and `secrets.directCleanupPgPassword`. Supply both identities in the external Secret if you manage it separately.
+Use dedicated non-placeholder secrets. Keep the JWT, database encryption, and cookie keys separate. When the chart creates the Secret, supply `secrets.postgresUser`, `secrets.postgresPassword`, and a separate `v5_worker` login through `secrets.directCleanupPgUser` and `secrets.directCleanupPgPassword`. Supply both identities in the external Secret if you manage it separately.
 
 ## 预览和验证 / Preview and verify
 
-从仓根渲染。输出可能包含 Secret，请在受控终端查看。复用既有 Secret 的升级要在获准集群执行服务端 dry-run，以便模板读取该 Secret。升级镜像须包含 `/opt/imboy/bin/start_download_edge.sh`。
+从仓根渲染。输出可能包含 Secret，请在受控终端查看。复用既有 Secret 的升级要在获准集群执行服务端 dry-run，以便模板读取该 Secret。
 
-Render from the checkout root. Treat the output as sensitive. Use an authorized server-side dry-run for upgrades that reuse an existing Secret. The upgraded backend image must include `/opt/imboy/bin/start_download_edge.sh`.
+Render from the checkout root. Treat the output as sensitive. Use an authorized server-side dry-run for upgrades that reuse an existing Secret.
 
 ```bash
 helm template imboy ./deploy/helm -n imboy \

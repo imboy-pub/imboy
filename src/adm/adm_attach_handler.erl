@@ -112,7 +112,9 @@ download(<<"GET">>, Req0, State) ->
                 Id when Id > 0 ->
                     case attachment_ds:find_path_by_id(Id) of
                         {ok, Path} ->
-                            Url = elib_oss:presign_get_for_key(Path, 600),
+                            %% V3 TTL 封顶（F2，B0 cross-write 授权）：admin
+                            %% 存储 download 与 ordinary 120s 合同上限对齐。
+                            Url = elib_oss:presign_get_for_key(Path, 120),
                             elib_response:success(Req0, #{<<"url">> => Url}, "success.");
                         {error, not_found} ->
                             elib_response:error(Req0, <<"附件不存在"/utf8>>, ?ERR_BAD_REQUEST);

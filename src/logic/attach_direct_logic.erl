@@ -35,7 +35,10 @@
     publish_avatar/3,
     reason_bin/1,
     require_application_session/1,
-    reconcile/0
+    reconcile/0,
+    abort/2,
+    confirm/2,
+    avatar_preview/2
 ]).
 
 %% grant URL TTL（秒）——presign 生命周期与 DB 侧能力窗同源（零漂移）。
@@ -283,29 +286,29 @@ publish_avatar(ObjectKey, AgentRef, _SecretPlaceholder) ->
             {error, R}
     end.
 
+%% V3（B05）：avatar 发布解边缘依赖——不再 gate 在边缘就绪探针；
+%% 已发布头像 = 公开 URL 直读（elib_oss:public_url_for_key，公开桶 Website
+%% 基址）；alias 状态机保留作簿记。未发布态（pending）按合同给 60s 直签
+%% 预览（alias/state 每次重验，attachment_client_presign）。
 publish_avatar_(_SessionRow, ObjectKey, AgentRef) ->
-    case attachment_edge_redirect:edge_ready() of
-        false ->
-            {error, edge_not_configured};
-        true ->
-            case attachment_avatar_alias_repo:reserve(ObjectKey) of
-                {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
-                    {ok, #{
-                        public_url => elib_oss:public_url_for_key(ObjectKey),
-                        public_key => ObjectKey,
-                        agent_ref => AgentRef
-                    }};
-                {ok, _, #{<<"alias_id">> := Alias, <<"state">> := <<"published">>}} ->
-                    avatar_alias_result(Alias, ObjectKey, AgentRef);
-                {ok, Row, #{<<"state">> := <<"unpublished">>}} ->
-                    publish_avatar_alias(Row, ObjectKey, AgentRef);
-                {ok, _, #{<<"state">> := <<"pending">>}} ->
-                    {error, avatar_alias_pending_requires_reconciliation};
-                {ok, _, #{<<"state">> := <<"revoked">>}} ->
-                    {error, avatar_alias_revoked};
-                {error, _} = Error ->
-                    Error
-            end
+    case attachment_avatar_alias_repo:reserve(ObjectKey) of
+        {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
+            {ok, #{
+                public_url => elib_oss:public_url_for_key(ObjectKey),
+                public_key => ObjectKey,
+                agent_ref => AgentRef
+            }};
+        {ok, _, #{<<"alias_id">> := Alias, <<"state">> := <<"published">>}} ->
+            avatar_alias_result(Alias, ObjectKey, AgentRef);
+        {ok, Row, #{<<"state">> := <<"unpublished">>}} ->
+            publish_avatar_alias(Row, ObjectKey, AgentRef);
+        {ok, Row, #{<<"state">> := <<"pending">>}} ->
+            %% V3：pending 不再硬失败——未发布预览 60s 直签（fail-closed）。
+            avatar_preview_result(Row, ObjectKey, AgentRef);
+        {ok, _, #{<<"state">> := <<"revoked">>}} ->
+            {error, avatar_alias_revoked};
+        {error, _} = Error ->
+            Error
     end.
 
 publish_avatar_alias(Row, ObjectKey, AgentRef) ->
@@ -324,10 +327,61 @@ publish_avatar_alias(Row, ObjectKey, AgentRef) ->
             {error, location_unverified}
     end.
 
-avatar_alias_result(Alias, ObjectKey, AgentRef) ->
-    case attachment_avatar_alias_repo:public_url(Alias) of
-        {ok, Url} -> {ok, #{public_url => Url, public_key => ObjectKey, agent_ref => AgentRef}};
-        {error, _} = Error -> Error
+%% V3：已发布别名 → 公开 URL 直读（不再经 Edge /_avatar 拼接）。
+avatar_alias_result(_Alias, ObjectKey, AgentRef) ->
+    {ok, #{
+        public_url => elib_oss:public_url_for_key(ObjectKey),
+        public_key => ObjectKey,
+        agent_ref => AgentRef
+    }}.
+
+%% @doc V3（B05 / B2+B3 对接）：未发布预览端点语义（Admin avatar_direct
+%% op=preview）——alias/actor **每次 mint 重验**（reserve 幂等续预览窗；
+%% winner 未确认/主体不符即拒）；published/legacy_complete → 公开 URL 直读；
+%% 未发布 → 60s 直签信封（{url, expires_at, method}）。
+-spec avatar_preview(binary(), binary()) -> {ok, map()} | {error, term()}.
+avatar_preview(ObjectKey, AgentRef) ->
+    case attachment_avatar_alias_repo:reserve(ObjectKey) of
+        {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
+            {ok, #{
+                public_url => elib_oss:public_url_for_key(ObjectKey),
+                public_key => ObjectKey,
+                agent_ref => AgentRef
+            }};
+        {ok, _, #{<<"state">> := <<"published">>}} ->
+            {ok, #{
+                public_url => elib_oss:public_url_for_key(ObjectKey),
+                public_key => ObjectKey,
+                agent_ref => AgentRef
+            }};
+        {ok, Row, #{<<"state">> := State}} when
+            State =:= <<"unpublished">>; State =:= <<"pending">>
+        ->
+            avatar_preview_result(Row, ObjectKey, AgentRef);
+        {ok, _, #{<<"state">> := <<"revoked">>}} ->
+            {error, avatar_alias_revoked};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% V3：未发布预览 = 60s 直签（alias/state 每次重验，fail-closed 非 garage）。
+avatar_preview_result(Row, ObjectKey, AgentRef) ->
+    case attachment_storage:frozen_location(ObjectKey, Row) of
+        {ok, #{driver := garage} = Location} ->
+            case attachment_client_presign:mint_frozen(Location, 60) of
+                {ok, #{<<"url">> := Url, <<"expires_at">> := ExpiresAt}} ->
+                    {ok, #{
+                        public_url => Url,
+                        expires_at => ExpiresAt,
+                        preview => true,
+                        public_key => ObjectKey,
+                        agent_ref => AgentRef
+                    }};
+                {error, _} ->
+                    {error, avatar_alias_pending_requires_reconciliation}
+            end;
+        _ ->
+            {error, location_unverified}
     end.
 
 scan_avatar(Row, ObjectKey, PhysicalKey) ->
@@ -922,6 +976,96 @@ status(ObjectKey, Uid) ->
 -spec reconcile() -> {ok, [map()]} | {error, term()}.
 reconcile() ->
     elib_pg:query(<<"SELECT * FROM fn_dv1_reconcile_list($1)">>, [200]).
+
+%% ===== abort / confirm（V3：W2 HTTP 动作补齐，B01 冻结合同 §4）=====
+
+%% @doc abort 动作：幂等；只影响非 winner attempt。GRANTED/FINALIZING →
+%% fn_dv1_cancel（staging/candidate 物理身份入清理账，quota 释放）；
+%% RESERVED/DECLARED → 同函数（无 attempt，天然无清理行）——二者计入
+%% live quota，必须可释放。已终态（CANCELLED/FAILED/CONFIRMED）→ 幂等
+%% no-op（CONFIRMED 会话的 winner 永不被 abort 触碰）。
+-spec abort(binary(), integer() | binary()) -> {ok, map()} | {error, term()}.
+abort(ObjectKey, Uid) ->
+    UidInt = ec_cnv:to_integer(Uid),
+    case session_row(ObjectKey) of
+        {ok, Row} ->
+            case ec_cnv:to_integer(maps:get(<<"creator_user_id">>, Row)) of
+                UidInt ->
+                    abort_state(ObjectKey, maps:get(<<"direct_state">>, Row, null));
+                _ ->
+                    %% 跨主体一律 not found（不泄露会话存在性）
+                    {error, not_found}
+            end;
+        {error, R} ->
+            {error, R}
+    end.
+
+abort_state(ObjectKey, <<"GRANTED">>) ->
+    cancel_session(ObjectKey, <<"GRANTED">>);
+abort_state(ObjectKey, <<"FINALIZING">>) ->
+    cancel_session(ObjectKey, <<"FINALIZING">>);
+abort_state(ObjectKey, <<"RESERVED">>) ->
+    cancel_session(ObjectKey, <<"RESERVED">>);
+abort_state(ObjectKey, <<"DECLARED">>) ->
+    cancel_session(ObjectKey, <<"DECLARED">>);
+abort_state(_ObjectKey, State) when State =:= <<"CANCELLED">>; State =:= <<"FAILED">> ->
+    {ok, #{state => State, aborted => false}};
+abort_state(_ObjectKey, <<"CONFIRMED">>) ->
+    {ok, #{state => <<"CONFIRMED">>, aborted => false}};
+abort_state(_ObjectKey, null) ->
+    {error, illegal_state};
+abort_state(_, _) ->
+    {error, illegal_state}.
+
+cancel_session(ObjectKey, _From) ->
+    case
+        with_tx(fun(Conn) ->
+            elib_pg:query(Conn, <<"SELECT fn_dv1_cancel($1,$2)">>, [ObjectKey, <<"abort">>])
+        end)
+    of
+        {ok, _} ->
+            {ok, #{state => <<"CANCELLED">>, aborted => true}};
+        {error, #error{code = <<"23510">>}} ->
+            %% 竞态：另一请求已先收敛终态 → 幂等按已取消回报
+            {ok, #{state => <<"CANCELLED">>, aborted => false}};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @doc confirm 动作：幂等确认——winner + proof + mapping 原子确认后的
+%% 只读复核点。CONFIRMED 会话必须同时通过 winner 账本复核（防 winner pin
+%% 损坏被静默当作已确认）；非 CONFIRMED → illegal_state（retry=poll，
+%% confirm 的唯一写路径仍是 finalize 内 settle，本动作不产生第二条晋升边）。
+-spec confirm(binary(), integer() | binary()) -> {ok, map()} | {error, term()}.
+confirm(ObjectKey, Uid) ->
+    UidInt = ec_cnv:to_integer(Uid),
+    case session_row(ObjectKey) of
+        {ok, Row} ->
+            case ec_cnv:to_integer(maps:get(<<"creator_user_id">>, Row)) of
+                UidInt -> confirm_state(ObjectKey, maps:get(<<"direct_state">>, Row, null));
+                _ -> {error, not_found}
+            end;
+        {error, R} ->
+            {error, R}
+    end.
+
+confirm_state(ObjectKey, <<"CONFIRMED">>) ->
+    case
+        elib_pg:with_conn(fun(Conn) ->
+            attachment_repo:verify_direct_winner_tx(Conn, ObjectKey)
+        end)
+    of
+        ok ->
+            {ok, #{state => <<"CONFIRMED">>, confirmed => true}};
+        {error, not_confirmed} ->
+            {error, winner_unverified};
+        {error, _} ->
+            {error, winner_unverified}
+    end;
+confirm_state(_ObjectKey, State) when is_binary(State); State =:= null ->
+    {error, illegal_state};
+confirm_state(_, _) ->
+    {error, illegal_state}.
 
 %% ===== 内部 =====
 

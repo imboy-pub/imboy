@@ -337,8 +337,6 @@ jobs:
           IMBOY_AUTO_MIGRATE: "false"
           CONTRACT_REGRESSION_MODULES: >-
             attachment_derived_artifact_state_tests
-            attachment_edge_authorize_handler_tests
-            attachment_edge_proxy_handler_tests
             cs_handler_tests
             cs_quick_reply_validation_tests
             eb_asset_download_ticket_tests

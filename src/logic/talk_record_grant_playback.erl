@@ -33,7 +33,10 @@
 -include_lib("kernel/include/logger.hrl").
 -include("log.hrl").
 
--define(DEFAULT_TTL_SECONDS, 300).
+%% V3 TTL 封顶：talk_record playback 120s（冻结矩阵上限；env 覆盖不得超
+%% 上限——ttl_seconds/0 钳制 30..120）。
+-define(DEFAULT_TTL_SECONDS, 120).
+-define(MAX_TTL_SECONDS, 120).
 -define(PLAYBACK_AUDIENCE, <<"talk_record_playback">>).
 
 %% ===================================================================
@@ -98,13 +101,23 @@ issue_ticket(Uid, RecordId, Row, Pos) ->
                 <<"exp">> => Now + ttl_seconds()
             },
             Ticket = imboy_jwt:sign(Claims, Secret),
-            ExpiresAt = elib_dt:to_rfc3339(Now + ttl_seconds()),
+            TicketExpiry = Now + ttl_seconds(),
+            %% V3 下载直连：open 即 mint——已发布音频（或历史派生工件）直签
+            %% presigned GET（120s，客户端 endpoint）；签发失败回退网关流
+            %% URL（票据链仍逐请求重验，排空窗口兼容）。
+            {Url, UrlExpiresAt} =
+                case talk_record_playback_stream:mint_for_record(RecordId, 120) of
+                    {ok, S3Url, S3ExpiresAt} -> {S3Url, S3ExpiresAt};
+                    _ -> {playback_url(RecordId, Ticket), TicketExpiry}
+                end,
             {ok, #{
                 <<"record_id">> => RecordId,
-                <<"url">> => playback_url(RecordId, Ticket),
+                <<"url">> => Url,
                 <<"ticket">> => Ticket,
-                <<"expiry">> => Now + ttl_seconds(),
-                <<"expires_at">> => ExpiresAt,
+                <<"expiry">> => TicketExpiry,
+                %% V3：expires_at 统一为 unix 秒（= minted URL 过期时刻；
+                %% 旧 RFC3339 形态退役，B2 按 contract test 对接）。
+                <<"expires_at">> => UrlExpiresAt,
                 <<"position_ms">> => Pos,
                 <<"acl_revision">> => AclRevision
             }};
@@ -113,7 +126,7 @@ issue_ticket(Uid, RecordId, Row, Pos) ->
     end.
 
 %% @doc 受控回放 URL（票据在 query；流式网关逐段/Range 按 ticket 重验，
-%% 不暴露长期直读地址）。
+%% 不暴露长期直读地址）。V3：仅作为直签 mint 失败时的排空窗口回退。
 -spec playback_url(integer(), binary()) -> binary().
 playback_url(RecordId, Ticket) ->
     <<"/api/v1/talk-records/", (integer_to_binary(RecordId))/binary, "/playback/stream?ticket=",
@@ -180,7 +193,8 @@ recheck_claims(_) ->
 -spec ttl_seconds() -> pos_integer().
 ttl_seconds() ->
     case config_ds:env(imboy, talk_record_playback_ttl_seconds, ?DEFAULT_TTL_SECONDS) of
-        N when is_integer(N), N >= 30, N =< 3600 -> N;
+        %% V3 封顶：env 覆盖允许更短（>=30），但不得超过 120s 合同上限。
+        N when is_integer(N), N >= 30, N =< ?MAX_TTL_SECONDS -> N;
         _ -> ?DEFAULT_TTL_SECONDS
     end.
 

@@ -120,6 +120,29 @@ presign_operation(_, _Uid, _Qs, Req0, _State) ->
     elib_response:error(Req0, <<"不支持的操作"/utf8>>, ?ERR_BAD_REQUEST).
 
 do_presign_register(Uid, Qs, Req0) ->
+    %% V3：&method=multipart 的 upload_url **停签发**（multipart BEAM 入口
+    %% 410 退役，T51）——在 presign 登记之前即按升级错误返回（不给任何
+    %% upload 能力，不触发 pending 登记）；put_url 主路径不受影响。
+    case proplists:get_value(<<"method">>, Qs, <<"put">>) of
+        <<"multipart">> ->
+            Req1 = cowboy_req:set_resp_header(
+                <<"cache-control">>, <<"private, no-store">>, Req0
+            ),
+            elib_response:error_with_status(
+                Req1,
+                ?ERR_GONE,
+                <<"multipart_upload_retired">>,
+                #{
+                    <<"retry_action">> => <<"upgrade_direct_v1">>,
+                    <<"upgrade">> => <<"/api/v1/attachment/direct/register">>
+                },
+                ?ERR_GONE
+            );
+        _ ->
+            do_presign_register_(Uid, Qs, Req0)
+    end.
+
+do_presign_register_(Uid, Qs, Req0) ->
     FileName = proplists:get_value(<<"filename">>, Qs, <<"file">>),
     MimeType = proplists:get_value(<<"mime_type">>, Qs, <<"application/octet-stream">>),
     Scope = proplists:get_value(<<"scope">>, Qs, <<"private">>),
@@ -127,11 +150,7 @@ do_presign_register(Uid, Qs, Req0) ->
     ClientUploadId = proplists:get_value(<<"client_upload_id">>, Qs, undefined),
     case attach_logic:presign(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) of
         {ok, Data0} ->
-            %% &method=multipart → 附带 upload_url（put_url 保留，向后兼容）
-            Data = maybe_upload_url(
-                proplists:get_value(<<"method">>, Qs, <<"put">>), Req0, MimeType, Data0
-            ),
-            elib_response:success(Req0, Data, "success.");
+            elib_response:success(Req0, Data0, "success.");
         {error, invalid_file_type} ->
             elib_response:error(Req0, <<"不支持的文件类型"/utf8>>, ?ERR_BAD_REQUEST);
         {error, invalid_client_upload_id} ->
@@ -300,42 +319,8 @@ unix_seconds(Bin) when is_binary(Bin) ->
 unix_seconds(_) ->
     0.
 
-%% @doc multipart 上传 URL：以当前请求 Host 派生绝对地址（同源部署形态），
-%% query 携带 object_key 与 presign 时声明的 mime_type（mime 以 presign 为准，
-%% 不信任上传时客户端给的 Content-Type）。
--spec maybe_upload_url(binary(), cowboy_req:req(), binary(), map()) -> map().
-maybe_upload_url(<<"multipart">>, Req0, MimeType, #{<<"object_key">> := ObjectKey} = Data) ->
-    Qs =
-        <<"object_key=", (cow_qs:urlencode(ObjectKey))/binary, "&mime_type=",
-            (cow_qs:urlencode(MimeType))/binary>>,
-    %% cowboy_req:uri/2 返回 uri_string 解析结构而非二进制，直接手拼绝对地址。
-    %% scheme/1 返回的是 binary（原子匹配恒落 http）；反代形态真源是
-    %% x-forwarded-proto，有该头时优先（否则 TLS 部署会签发出 http:// 明文地址）。
-    Scheme =
-        case cowboy_req:header(<<"x-forwarded-proto">>, Req0) of
-            <<"https">> ->
-                <<"https">>;
-            _ ->
-                case cowboy_req:scheme(Req0) of
-                    <<"https">> -> <<"https">>;
-                    _ -> <<"http">>
-                end
-        end,
-    Host = cowboy_req:host(Req0),
-    HostPart =
-        case cowboy_req:port(Req0) of
-            P when
-                (P =:= 80 andalso Scheme =:= <<"http">>) orelse
-                    (P =:= 443 andalso Scheme =:= <<"https">>)
-            ->
-                Host;
-            P ->
-                <<Host/binary, ":", (integer_to_binary(P))/binary>>
-        end,
-    UploadUrl = <<Scheme/binary, "://", HostPart/binary, "/api/v1/attachment/upload?", Qs/binary>>,
-    Data#{<<"upload_url">> => UploadUrl};
-maybe_upload_url(_Method, _Req0, _MimeType, Data) ->
-    Data.
+%% V3：maybe_upload_url/4 已随 multipart 入口停签发退役（410 升级错误，
+%% 见 upload/3）——不再由请求 Host 派生 multipart upload_url。
 
 %% @doc POST /v1/attachment/confirm
 %% body: { object_key, file_hash256, mime_type, size }（旧客户端 md5 双读兼容）
@@ -400,8 +385,21 @@ view_url(<<"GET">>, Req0, State) ->
             elib_response:error(Req0, <<"缺少 object_key"/utf8>>, ?ERR_BAD_REQUEST);
         ObjectKey ->
             case view_url_for_surface(State, Uid, ObjectKey) of
-                {ok, Url} ->
-                    elib_response:success(Req0, #{<<"url">> => Url}, "success.");
+                {ok, Url, ExpiresAt} ->
+                    %% V3 下载直连：载荷 = 既有 url 键 + expires_at（unix 秒，
+                    %% B01 冻结合同 §1）；受控响应不落缓存。
+                    Req1 = cowboy_req:set_resp_header(
+                        <<"cache-control">>, <<"private, no-store">>, Req0
+                    ),
+                    elib_response:success(
+                        Req1,
+                        #{
+                            <<"url">> => Url,
+                            <<"expires_at">> => ExpiresAt,
+                            <<"method">> => <<"GET">>
+                        },
+                        "success."
+                    );
                 {error, forbidden} ->
                     %% fail-closed：非归属或归属校验失败，拒绝签发下载 URL
                     elib_response:error(Req0, <<"无权访问该附件"/utf8>>, ?ERR_BAD_REQUEST)
@@ -411,251 +409,32 @@ view_url(_, Req0, _State) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
 
 %% ===================================================================
-%% POST /v1/attachment/upload — multipart/form-data 流式直传
+%% POST /v1/attachment/upload — multipart/form-data 流式直传（已停用）
 %% ===================================================================
 
-%% @doc POST /v1/attachment/upload?object_key=xxx&mime_type=image/jpeg
-%% Content-Type: multipart/form-data; boundary=...（文件字段名 file）
-%% 契约：客户端先 presign（&method=multipart）拿 upload_url 与 object_key，
-%% 再把文件 POST 到该 URL，成功后照旧 confirm 落库。本端点只收文件：
-%% 流式读 body → 临时文件 → elib_oss 从文件 PUT Garage，全程不驻留内存；
-%% 失败可重传（幂等，覆盖 Garage 同 key 对象）。
+%% @doc V3（B01 §4 / B10 / T51）：multipart BEAM 流式直传入口**停签发**——
+%% 上传正文零过主 BEAM 与 direct-v1（staging PUT 直连 S3 + 服务端 Copy）
+%% 冲突，旧客户端得到明确升级错误（410 + error code），不再流式接收正文。
+%% 代码本体随 Edge 清理批（B13）退役；presign &method=multipart 的
+%% upload_url 签发同步停止。
 -spec upload(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
-upload(<<"POST">>, Req0, State) ->
-    Uid = auth_ds:current_uid(State),
-    Qs = cowboy_req:parse_qs(Req0),
-    ObjectKey = proplists:get_value(<<"object_key">>, Qs, <<>>),
-    MimeType = proplists:get_value(<<"mime_type">>, Qs, <<>>),
-    %% 先鉴权后收流：object_key 前缀快检不合法直接拒绝，不吃满请求体流量。
-    %% 归属（pending 行 creator）/范围/mime 白名单的完整校验仍在收流后执行。
-    case elib_oss:owner_of_key(ObjectKey) of
-        {ok, Uid} ->
-            case multipart_boundary(Req0) of
-                {ok, Boundary} ->
-                    upload_stream(Uid, ObjectKey, MimeType, Boundary, Req0);
-                {error, invalid_content_type} ->
-                    elib_response:error(
-                        Req0, <<"Content-Type 必须为 multipart/form-data"/utf8>>, ?ERR_BAD_REQUEST
-                    )
-            end;
-        {ok, _OtherUid} ->
-            elib_response:error(Req0, <<"非法对象归属"/utf8>>, ?ERR_BAD_REQUEST);
-        {error, invalid_key} ->
-            elib_response:error(Req0, <<"非法对象键"/utf8>>, ?ERR_BAD_REQUEST)
-    end;
+upload(<<"POST">>, Req0, _State) ->
+    Req1 = cowboy_req:set_resp_header(<<"cache-control">>, <<"private, no-store">>, Req0),
+    elib_response:error_with_status(
+        Req1,
+        ?ERR_GONE,
+        <<"multipart_upload_retired">>,
+        #{
+            <<"retry_action">> => <<"upgrade_direct_v1">>,
+            <<"upgrade">> => <<"/api/v1/attachment/direct/register">>
+        },
+        ?ERR_GONE
+    );
 upload(_, Req0, _State) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
 
-%% @doc 从 Content-Type 提取 multipart boundary（含引号剥离）。
--spec multipart_boundary(cowboy_req:req()) ->
-    {ok, binary()} | {error, invalid_content_type}.
-multipart_boundary(Req0) ->
-    case cowboy_req:header(<<"content-type">>, Req0) of
-        CT when is_binary(CT) ->
-            case binary:split(CT, <<"boundary=">>) of
-                [_Main, Rest] ->
-                    Part =
-                        case binary:split(Rest, <<";">>) of
-                            [P, _] -> P;
-                            [P] -> P
-                        end,
-                    case strip_quotes(Part) of
-                        <<>> -> {error, invalid_content_type};
-                        Boundary -> {ok, Boundary}
-                    end;
-                _ ->
-                    {error, invalid_content_type}
-            end;
-        _ ->
-            {error, invalid_content_type}
-    end.
-
--spec strip_quotes(binary()) -> binary().
-strip_quotes(Part0) ->
-    Part = string:trim(Part0),
-    case Part of
-        <<$", Inner/binary>> ->
-            %% 引号包裹：取闭合引号前的值（其后若还有 ; charset=... 一并忽略）
-            case binary:split(Inner, <<34>>) of
-                [Value, _Rest] -> Value;
-                [Value] -> Value
-            end;
-        _ ->
-            Part
-    end.
-
-%% @doc 流式收 body：cowboy 按小块读 → elib_multipart 提取 file part 写临时
-%% 文件 → logic 校验并转入 Garage。临时文件用后即删（含校验失败路径）。
--spec upload_stream(
-    integer(), binary(), binary(), binary(), cowboy_req:req()
-) -> cowboy_req:req().
-upload_stream(Uid, ObjectKey, MimeType, Boundary, Req0) ->
-    TmpDir = tmp_path(),
-    case file:make_dir(TmpDir) of
-        ok ->
-            try
-                case file:change_mode(TmpDir, 8#0700) of
-                    ok ->
-                        TmpPath = filename:join(TmpDir, "file.part"),
-                        case file:open(TmpPath, [write, binary, raw, exclusive]) of
-                            {ok, Fd} ->
-                                upload_stream_fd(
-                                    Fd, TmpPath, Uid, ObjectKey, MimeType, Boundary, Req0
-                                );
-                            {error, Reason} ->
-                                temporary_storage_error(Req0, Reason)
-                        end;
-                    {error, Reason} ->
-                        temporary_storage_error(Req0, Reason)
-                end
-            after
-                _ = file:del_dir(TmpDir)
-            end;
-        {error, Reason} ->
-            temporary_storage_error(Req0, Reason)
-    end.
-
-%% 私有目录先封闭访问，文件权限确认成功后才接收正文；所有出口清理。
--spec upload_stream_fd(
-    file:io_device(), string(), integer(), binary(), binary(), binary(), cowboy_req:req()
-) -> cowboy_req:req().
-upload_stream_fd(Fd, TmpPath, Uid, ObjectKey, MimeType, Boundary, Req0) ->
-    try
-        case file:change_mode(TmpPath, 8#0600) of
-            ok -> receive_upload(Fd, TmpPath, Uid, ObjectKey, MimeType, Boundary, Req0);
-            {error, Reason} -> temporary_storage_error(Req0, Reason)
-        end
-    after
-        _ = file:close(Fd),
-        _ = file:delete(TmpPath)
-    end.
-
-receive_upload(Fd, TmpPath, Uid, ObjectKey, MimeType, Boundary, Req0) ->
-    St0 = elib_multipart:new(
-        Boundary,
-        fun(Data) -> ok = file:write(Fd, Data) end,
-        elib_oss:max_file_size()
-    ),
-    case stream_body(Req0, St0) of
-        {ok, St} ->
-            case file:sync(Fd) of
-                ok -> upload_parsed_file(St, TmpPath, Uid, ObjectKey, MimeType, Req0);
-                {error, Reason} -> temporary_storage_error(Req0, Reason)
-            end;
-        {error, file_too_large} ->
-            elib_response:error(Req0, <<"文件超过大小限制"/utf8>>, ?ERR_PAYLOAD_TOO_LARGE);
-        {error, incomplete_body} ->
-            elib_response:error(Req0, <<"multipart 请求体不合法"/utf8>>, ?ERR_BAD_REQUEST);
-        {error, {bad_part, _Reason}} ->
-            elib_response:error(Req0, <<"multipart 请求体不合法"/utf8>>, ?ERR_BAD_REQUEST);
-        {error, {write_failed, Reason}} ->
-            temporary_storage_error(Req0, Reason);
-        {error, {read_body, _ReadReason}} ->
-            elib_response:error(Req0, <<"请求体读取失败"/utf8>>, ?ERR_BAD_REQUEST)
-    end.
-
-upload_parsed_file(St, TmpPath, Uid, ObjectKey, MimeType, Req0) ->
-    case elib_multipart:result(St) of
-        {ok, #{size := Size}} ->
-            case
-                attachment_upload_logic:upload_multipart(Uid, ObjectKey, MimeType, TmpPath, Size)
-            of
-                {ok, Data} -> elib_response:success(Req0, Data, "success.");
-                {error, Reason} -> upload_error(Req0, Reason)
-            end;
-        {error, no_file_part} ->
-            elib_response:error(Req0, <<"缺少 multipart 文件字段 file"/utf8>>, ?ERR_BAD_REQUEST)
-    end.
-
-temporary_storage_error(Req0, Reason) ->
-    ?ERROR_LOG(["attach_handler temporary storage failed: ", Reason]),
-    elib_response:error(Req0, <<"附件写入服务端临时存储失败"/utf8>>, ?ERR_INTERNAL_SERVER_ERROR).
-
-%% 循环 cowboy_req:read_body 直到读完；每块喂给 elib_multipart。
-%% 读完了解析仍未 done（缺 closing boundary）→ incomplete_body。
--spec stream_body(cowboy_req:req(), elib_multipart:state()) ->
-    {ok, elib_multipart:state()}
-    | {error,
-        file_too_large
-        | {bad_part, term()}
-        | {write_failed, term()}
-        | incomplete_body
-        | {read_body, term()}}.
-stream_body(Req0, St) ->
-    %% length 256KB 是单次读取目标，不是返回块的硬上限。
-    Opts = #{length => 262144, period => 30000, timeout => 60000},
-    try cowboy_req:read_body(Req0, Opts) of
-        {ok, Data, _Req} ->
-            case elib_multipart:stream(Data, St) of
-                {done, St2} -> {ok, St2};
-                {more, _} -> {error, incomplete_body};
-                {error, R} -> {error, R}
-            end;
-        {more, Data, Req} ->
-            case elib_multipart:stream(Data, St) of
-                {more, St2} -> stream_body(Req, St2);
-                {done, St2} -> {ok, St2};
-                {error, R} -> {error, R}
-            end;
-        {error, R} ->
-            {error, {read_body, R}}
-    catch
-        exit:timeout -> {error, {read_body, timeout}}
-    end.
-
-%% 错误映射与 confirm 同口径（forbidden_key/invalid_file_type 等共用文案），
-%% 超限用 413 与全局语义对齐。
--spec upload_error(cowboy_req:req(), term()) -> cowboy_req:req().
-upload_error(Req0, invalid_key) ->
-    elib_response:error(Req0, <<"非法对象键"/utf8>>, ?ERR_BAD_REQUEST);
-upload_error(Req0, forbidden_key) ->
-    elib_response:error(Req0, <<"非法对象归属"/utf8>>, ?ERR_BAD_REQUEST);
-upload_error(Req0, object_not_found) ->
-    elib_response:error(Req0, <<"对象未登记或已完成上传"/utf8>>, ?ERR_BAD_REQUEST);
-upload_error(Req0, invalid_file_type) ->
-    elib_response:error(Req0, <<"不支持的文件类型"/utf8>>, ?ERR_BAD_REQUEST);
-upload_error(Req0, file_too_large) ->
-    elib_response:error(Req0, <<"文件超过大小限制"/utf8>>, ?ERR_PAYLOAD_TOO_LARGE);
-upload_error(Req0, historical_location_unverified) ->
-    elib_response:error_with_status(
-        Req0,
-        ?ERR_CONFLICT,
-        <<"historical_location_unverified">>,
-        #{<<"retry_action">> => <<"reupload_new_session">>},
-        ?ERR_CONFLICT
-    );
-upload_error(Req0, Reason) when
-    Reason =:= content_mismatch;
-    Reason =:= tombstone;
-    Reason =:= session_not_renewable;
-    Reason =:= location_changed;
-    Reason =:= location_unverified;
-    Reason =:= scope_conflict
-->
-    elib_response:error_with_status(Req0, ?ERR_CONFLICT, atom_to_binary(Reason), ?ERR_CONFLICT);
-upload_error(Req0, invalid_signature_context) ->
-    elib_response:error_with_status(
-        Req0, ?ERR_GONE, <<"capability window invalid">>, ?ERR_GONE
-    );
-upload_error(Req0, {db_error, _Reason}) ->
-    elib_response:error(Req0, <<"附件服务暂不可用，请稍后重试"/utf8>>, ?ERR_INTERNAL_SERVER_ERROR);
-upload_error(Req0, {storage_error, _Reason}) ->
-    elib_response:error(
-        Req0, <<"附件存储服务暂不可用，请稍后重试"/utf8>>, ?ERR_INTERNAL_SERVER_ERROR
-    );
-upload_error(Req0, _Reason) ->
-    elib_response:error(Req0, <<"附件上传失败"/utf8>>, ?ERR_BAD_REQUEST).
-
-%% @doc 临时私有目录路径（正文写完即删，不依赖任何应用配置）。
--spec tmp_path() -> string().
-tmp_path() ->
-    Rand = binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(8))),
-    filename:join([
-        "/tmp",
-        "attach_upload_" ++ integer_to_list(erlang:unique_integer([positive])) ++ "_" ++ Rand ++
-            ".part"
-    ]).
-
-%% Native view_url keeps its existing behaviour.
-view_url_for_surface(#{surface := web_human}, Uid, Key) -> attach_logic:web_view_url(Uid, Key);
-view_url_for_surface(_, Uid, Key) -> attach_logic:view_url(Uid, Key).
+%% V3 下载直连：两种 surface 均返回 {ok, Url, ExpiresAt}（每次调用=mint）。
+view_url_for_surface(#{surface := web_human}, Uid, Key) ->
+    attach_logic:web_view_url_with_expiry(Uid, Key);
+view_url_for_surface(_, Uid, Key) ->
+    attach_logic:view_url_with_expiry(Uid, Key).

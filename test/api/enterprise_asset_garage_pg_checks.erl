@@ -22,8 +22,8 @@ run() ->
         inttest_marker_db:release(H)
     end.
 
+%% B13：下载边缘已退役，去 start/stop_direct_edge 包装（原仅提供 302 承载）。
 run_with_edge(H, Config) ->
-    Edge = intbe02_http_support:start_direct_edge(maps:get(port, H)),
     try
         application:unset_env(imboy, eb_asset_object_store),
         stub_regression(),
@@ -86,7 +86,7 @@ run_with_edge(H, Config) ->
             "PASS: default Garage assembly; real PG presign/PUT/confirm/content, ACL, duplicate/concurrent PUT safety, metadata reservation, missing and invalid config~n"
         )
     after
-        intbe02_http_support:stop_direct_edge(Edge)
+        ok
     end.
 
 %% Governance and deletion must serialize even for a legacy row without EAR.
@@ -416,7 +416,11 @@ channel_delete_race(C, Channel, Uid) ->
             after 15000 -> error(channel_result_timeout)
             end
         after
-            catch intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            try
+                intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            catch
+                _:_ -> ok
+            end
         end
     after
         meck:unload(elib_pg)
@@ -476,7 +480,11 @@ channel_delete_eligible(C, Key) ->
         ok = intbe02_http_support:sql_exec(C, <<"COMMIT">>)
     catch
         Class:Reason:Stack ->
-            catch intbe02_http_support:sql_exec(C, <<"ROLLBACK">>),
+            try
+                intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            catch
+                _:_ -> ok
+            end,
             erlang:raise(Class, Reason, Stack)
     end.
 
@@ -557,7 +565,11 @@ direct_bind_revocation_race(C, Gid, Uid) ->
                     [Key]
                 )
         after
-            catch intbe02_http_support:sql_exec(C, <<"ROLLBACK">>),
+            try
+                intbe02_http_support:sql_exec(C, <<"ROLLBACK">>)
+            catch
+                _:_ -> ok
+            end,
             intbe02_http_support:sql_exec(
                 C,
                 <<"UPDATE workspace_member SET status='active' WHERE workspace_id=$1 AND user_id=$2">>,

@@ -142,7 +142,7 @@ handle_callback(Req) ->
 %% @doc POST /api/v1/auth/oidc/exchange  Body: {"otc": "xxx"}
 %% G-01：cowboy read_body 超过 length 上限时返回 {more, 已读块, Req}——
 %% 只匹配 {ok,...} 会让超大请求体以 badmatch 崩溃收场（连接被杀、无干净响应）。
-%% 超限回 413（同 attachment_edge_authorize 既有惯例），合法请求行为零变化。
+%% 超限回 413（同已退役下载边缘 authorize 既有惯例），合法请求行为零变化。
 handle_exchange(Req) ->
     case cowboy_req:read_body(Req, #{length => ?OTC_BODY_LIMIT, period => 5000}) of
         {ok, Body, Req1} ->

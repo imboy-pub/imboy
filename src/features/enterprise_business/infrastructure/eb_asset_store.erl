@@ -42,6 +42,8 @@
     stream_content_chunked/3,
     check_download/3,
     presign_download/3,
+    presign_download_client/3,
+    head_content/3,
     delete_private/3,
     insert_asset/3,
     fetch_asset/3,
@@ -263,11 +265,44 @@ check_download(OrgId, WorkspaceId, AssetId) ->
         {error, _} = Error -> Error
     end.
 
+%% V3（B01 §4 / BEAM=0）：对象存储侧有界 HEAD 元数据（confirm 完整性证据
+%% 之一）；正文不再全量读进 BEAM。只回 size，不暴露 key/bucket/endpoint。
+-spec head_content(integer(), integer(), integer()) ->
+    {ok, #{size := non_neg_integer()}} | {error, term()}.
+head_content(OrgId, WorkspaceId, AssetId) ->
+    case download_location(OrgId, WorkspaceId, AssetId) of
+        {ok, #{namespace := Ns, container := Container, key := Key}} ->
+            case attachment_storage_garage:head_bounded(Ns, Container, Key) of
+                {ok, #{size := Size}} -> {ok, #{size => Size}};
+                {error, not_found} -> {error, not_found};
+                {error, R} -> {error, {object_store, R}}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
 -spec presign_download(integer(), integer(), integer()) -> {ok, binary()} | {error, term()}.
 presign_download(OrgId, WorkspaceId, AssetId) ->
     case download_location(OrgId, WorkspaceId, AssetId) of
-        {ok, Identity} -> attachment_storage_garage:presign_snapshot(Identity, 600);
+        %% V3 TTL 封顶：EB presign 60s（冻结矩阵 eb/seat/visitor 档上限）。
+        {ok, Identity} -> attachment_storage_garage:presign_snapshot(Identity, 60);
         {error, Reason} -> {error, {object_unreadable, Reason}}
+    end.
+
+%% V3 下载直连：同一 download_location 解析 → 客户端 endpoint 直签
+%% （60s，eb/seat/visitor 档上限），返回合同信封 {url, expires_at, method}。
+%% 调用方必须已重验 ACL。
+-spec presign_download_client(integer(), integer(), integer()) ->
+    {ok, map()} | {error, term()}.
+presign_download_client(OrgId, WorkspaceId, AssetId) ->
+    case download_location(OrgId, WorkspaceId, AssetId) of
+        {ok, Identity} ->
+            case attachment_client_presign:mint_frozen(Identity, 60) of
+                {ok, Envelope} -> {ok, Envelope};
+                {error, _} -> {error, {object_unreadable, location_unverified}}
+            end;
+        {error, Reason} ->
+            {error, {object_unreadable, Reason}}
     end.
 
 -spec download_location(integer(), integer(), integer()) ->

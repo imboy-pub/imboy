@@ -392,7 +392,9 @@ resolve_avatar_snapshot(Alias) ->
         {ok, #{<<"path">> := Path} = Row} ->
             case attachment_storage:frozen_location(Path, Row) of
                 {ok, #{driver := garage} = Location} ->
-                    attachment_storage_garage:presign_snapshot(Location, 300);
+                    %% V3 TTL 封顶：avatar 未发布预览 60s（alias/state 每次
+                    %% mint 重验；冻结矩阵 avatar_unpublished preview 60s）。
+                    attachment_storage_garage:presign_snapshot(Location, 60);
                 _ ->
                     {error, forbidden}
             end;

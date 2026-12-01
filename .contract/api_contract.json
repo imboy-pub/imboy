@@ -9,7 +9,6 @@
     "/api/v1/app/manifest",
     "/api/v1/app/policy",
     "/api/v1/attachment/content",
-    "/api/v1/attachment/edge/authorize",
     "/api/v1/auth/oidc/authorize",
     "/api/v1/auth/oidc/callback",
     "/api/v1/auth/oidc/exchange",
@@ -2272,12 +2271,6 @@
         "action": null,
         "handler": "attach_direct_handler",
         "path": "/api/v1/attachment/direct/:action",
-        "static": false
-      },
-      {
-        "action": null,
-        "handler": "attachment_edge_authorize_handler",
-        "path": "/api/v1/attachment/edge/authorize",
         "static": false
       },
       {

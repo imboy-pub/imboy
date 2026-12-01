@@ -46,7 +46,7 @@
 
 | 位点 | 定性 |
 |---|---|
-| `src/lib/attachment_edge_proxy_handler.erl:262` | ✅ watchdog：monitor owner + stop 消息 + 30s deadline kill，教科书式 |
+| （B13 已随下载边缘退役删除，原 262 行 watchdog） | ✅（历史）watchdog：monitor owner + stop 消息 + 30s deadline kill，教科书式 |
 | `src/ds/message_ds.erl:140` | **P3-1**：分块异步投递；`remote_group_batch`（:172-186）全路径 catch + unknown 语义正确；残余=catch 外异常（take_group_chunk/reroute）跳过剩余 targets → 客户端离线补拉兜底，无消息丢失仅延迟。微修=spawn 体套 try→`send_unexecuted_group_targets` |
 | `src/ds/group_file_ds.erl:298` | **P3-2**：下载计数 fire-and-forget，无 catch 崩溃仅计数丢失；一行 catch 可消除 |
 | `src/lib/elib_async.erl:36`（async/1） | ✅ 无生产调用方（仅测试）；async/2 spawn_monitor+超时 kill；async_retry 内部 catch+日志 |

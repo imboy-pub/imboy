@@ -151,7 +151,7 @@ echo "==== IMBoy 部署后自检（compose=${COMPOSE_LABEL} skip_tls=${SKIP_TLS}
 RUNNING_SERVICES="$(compose ps --status running --services 2>/dev/null)"
 EXPECTED_SERVICES="imboy_pg18 garage imboy_backend imboy_admin imboy_nginx imboy_certbot"
 if [ "$service_prefix" = prod_ ]; then
-    EXPECTED_SERVICES="$EXPECTED_SERVICES imboy_edge imboy_widget"
+    EXPECTED_SERVICES="$EXPECTED_SERVICES imboy_widget"
     CONFIGURED_SERVICES="$(compose config --services)" || {
         echo "[ERROR] 无法解析所选 Compose 服务 / Cannot resolve selected Compose services" >&2
         exit 1

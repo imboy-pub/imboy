@@ -129,7 +129,6 @@ server {
     listen 80;
     listen 8080;
     listen 9800;
-    listen 13990;
     listen 3900;
     default_type text/plain;
     access_log off;
@@ -141,7 +140,7 @@ NGINX
 "${DOCKER[@]}" network create --driver bridge "$NETWORK" >/dev/null
 network_created=true
 "${DOCKER[@]}" run -d --cidfile "$TMP/upstream.cid" --network "$NETWORK" \
-  --network-alias imboy_backend --network-alias imboy_edge --network-alias imboy_admin \
+  --network-alias imboy_backend --network-alias imboy_admin \
   --network-alias imboy_widget --network-alias garage \
   -v "$TMP/upstream.conf:/etc/nginx/conf.d/default.conf:ro" "$nginx_image" >/dev/null
 "${DOCKER[@]}" run -d --cidfile "$TMP/livekit.cid" --network "$NETWORK" \
@@ -198,10 +197,9 @@ check_route() {
 }
 check_route api.test.invalid /api/v1/healthz '9800 /api/v1/healthz'
 check_route api.test.invalid /s3/test-bucket/item '3900 /test-bucket/item'
-check_route api.test.invalid /edge '13990 /edge'
 check_route admin.test.invalid / '80 /'
 check_route cs.test.invalid /v1/loader.js '8080 /v1/loader.js'
-pass 'Existing API, S3, edge, Admin and Widget routes reach expected fixture upstreams'
+pass 'Existing API, S3, Admin and Widget routes reach expected fixture upstreams'
 for domain in api.test.invalid rtc.test.invalid; do
   status="$(local_https "$domain" -o /dev/null -w '%{http_code}' "https://$domain:$https_port/metrics")"
   [[ "$status" == 403 ]] || fail "Public metrics must remain denied on $domain"

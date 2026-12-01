@@ -201,7 +201,6 @@ secrets:
   admCookieSecret: ""
   directCleanupPgUser: ""
   directCleanupPgPassword: ""
-  edgeInternalToken: ""
   # 可选
   sentryDsn: ""
   # Grafana 管理员密码

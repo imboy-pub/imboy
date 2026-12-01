@@ -166,7 +166,6 @@ services:
       IMBOY_JWT_KEY: ${JWT_KEY}
       IMBOY_POSTGRE_AES_KEY: ${POSTGRE_AES_KEY}
       IMBOY_ADM_COOKIE_SECRET: ${ADM_COOKIE_SECRET}
-      IMBOY_EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:?IMBOY_EDGE_INTERNAL_TOKEN is required}
       IMBOY_SOLIDIFIED_KEY: ${IMBOY_SOLIDIFIED_KEY}
       IMBOY_SOLIDIFIED_KEY_IV: ${IMBOY_SOLIDIFIED_KEY_IV}
       # 生产强制项：imboy_app 的 ensure_required_secret(password_salt) 为空即
@@ -330,18 +329,6 @@ services:
         max-size: "50m"
         max-file: "30"
 
-  imboy_edge:
-    image: ${BACKEND_IMAGE:-ghcr.io/imboy-pub/imboy-backend:${IMBOY_VERSION:?Set IMBOY_VERSION to a verified release version}}
-    restart: unless-stopped
-    command: ["/bin/sh", "/opt/imboy/bin/start_download_edge.sh"]
-    environment:
-      EDGE_AUTHORIZE_URL: http://imboy_backend:9800/api/v1/attachment/edge/authorize
-      EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:?IMBOY_EDGE_INTERNAL_TOKEN is required}
-    expose:
-      - "13990"
-    healthcheck:
-      disable: true
-
   # Separate proof identity: credentials are never injected into the API container.
   imboy_enterprise_proof:
     profiles: ["enterprise-direct"]
@@ -382,7 +369,6 @@ services:
     restart: unless-stopped
     depends_on:
       - imboy_backend
-      - imboy_edge
       - imboy_admin
       - imboy_widget
       - imboy_livekit

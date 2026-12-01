@@ -51,14 +51,14 @@ chmod 700 "$IMBOY_ACCEPTANCE_DIR"
 )
 ```
 
-检查 9 个核心服务，补查原 sanity 未明确覆盖的 `imboy_widget` 和 `imboy_edge`：
+检查核心服务（B13 起下载边车服务已退役移除）：
 
 ```bash
 (
   set -euo pipefail
   running=$(dc ps --status running --services)
   for service in prod_imboy_pg18 prod_garage prod_imboy_backend prod_imboy_admin prod_imboy_widget \
-    prod_imboy_edge "$nginx_service" prod_imboy_certbot "$livekit_service"; do
+    "$nginx_service" prod_imboy_certbot "$livekit_service"; do
     if ! printf '%s\n' "$running" | grep -qx "$service"; then
       printf 'FAIL: %s 未运行\n' "$service" >&2
       exit 1
@@ -83,7 +83,7 @@ chmod 700 "$IMBOY_ACCEPTANCE_DIR"
 (
   set -euo pipefail
   for service in prod_imboy_pg18 prod_garage prod_imboy_backend prod_imboy_admin prod_imboy_widget \
-    prod_imboy_edge "$nginx_service" prod_imboy_certbot "$livekit_service"; do
+    "$nginx_service" prod_imboy_certbot "$livekit_service"; do
     cid=$(dc ps -q "$service")
     test -n "$cid"
     image_id=$(docker inspect --format '{{.Image}}' "$cid")

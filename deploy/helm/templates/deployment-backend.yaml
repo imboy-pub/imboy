@@ -1,13 +1,4 @@
 {{- if .Values.backend.enabled -}}
-{{- $edgeToken := required "secrets.edgeInternalToken is required for the download edge" .Values.secrets.edgeInternalToken -}}
-{{- if or (lt (len $edgeToken) 32) (contains "CHANGE_ME" $edgeToken) (contains "example" $edgeToken) -}}
-{{- fail "secrets.edgeInternalToken must be a non-placeholder secret of at least 32 characters" -}}
-{{- end -}}
-{{- range $name, $value := dict "jwtKey" .Values.secrets.jwtKey "postgreAesKey" .Values.secrets.postgreAesKey "admCookieSecret" .Values.secrets.admCookieSecret -}}
-{{- if and $value (eq $edgeToken $value) -}}
-{{- fail (printf "secrets.edgeInternalToken must differ from secrets.%s" $name) -}}
-{{- end -}}
-{{- end -}}
 {{- $installCleanupUser := required "secrets.directCleanupPgUser is required" .Values.secrets.directCleanupPgUser -}}
 {{- $installCleanupPassword := required "secrets.directCleanupPgPassword is required" .Values.secrets.directCleanupPgPassword -}}
 {{- $installPgUser := required "secrets.postgresUser is required" .Values.secrets.postgresUser -}}
@@ -19,10 +10,6 @@
 {{- $existing := lookup "v1" "Secret" .Release.Namespace (include "imboy.secretName" .) -}}
 {{- if not $existing -}}
 {{- fail "existing release Secret could not be read; use a server-side upgrade with Secret read access" -}}
-{{- end -}}
-{{- $oldToken := get $existing.data "IMBOY_EDGE_INTERNAL_TOKEN" | default "" | b64dec -}}
-{{- if or (eq $oldToken "") (ne $oldToken $edgeToken) -}}
-{{- fail "existing kept Secret must contain the same IMBOY_EDGE_INTERNAL_TOKEN before upgrade" -}}
 {{- end -}}
 {{- $oldCleanupUser := get $existing.data "IMBOY_DIRECT_CLEANUP_PG_USER" | default "" | b64dec -}}
 {{- $oldCleanupPassword := get $existing.data "IMBOY_DIRECT_CLEANUP_PG_PASSWORD" | default "" | b64dec -}}
@@ -40,9 +27,6 @@
 {{- $oldValue := get $existing.data $key | default "" | b64dec -}}
 {{- if eq $oldValue "" -}}
 {{- fail (printf "existing kept Secret must contain %s before upgrade" $key) -}}
-{{- end -}}
-{{- if eq $oldToken $oldValue -}}
-{{- fail (printf "existing edge token must differ from %s" $key) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -143,11 +127,6 @@ spec:
                 secretKeyRef:
                   name: {{ include "imboy.secretName" . }}
                   key: IMBOY_DIRECT_CLEANUP_PG_PASSWORD
-            - name: IMBOY_EDGE_INTERNAL_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "imboy.secretName" . }}
-                  key: IMBOY_EDGE_INTERNAL_TOKEN
             - name: SENTRY_DSN
               valueFrom:
                 secretKeyRef:
@@ -267,26 +246,6 @@ spec:
             {{- end }}
 
 
-        - name: download-edge
-          image: {{ include "imboy.image" (dict "global" .Values.global "image" .Values.backend.image) }}
-          imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
-          command: ["/bin/sh", "/opt/imboy/bin/start_download_edge.sh"]
-          ports:
-            - name: edge
-              containerPort: 13990
-          readinessProbe:
-            tcpSocket:
-              port: edge
-            periodSeconds: 5
-            timeoutSeconds: 2
-          env:
-            - name: EDGE_AUTHORIZE_URL
-              value: http://127.0.0.1:{{ .Values.backend.service.port }}/api/v1/attachment/edge/authorize
-            - name: EDGE_INTERNAL_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "imboy.secretName" . }}
-                  key: IMBOY_EDGE_INTERNAL_TOKEN
 
       volumes:
         {{- if .Values.backend.persistence.log.enabled }}

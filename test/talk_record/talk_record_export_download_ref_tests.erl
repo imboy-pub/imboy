@@ -24,7 +24,9 @@ edge_target_uses_reference_without_reading_artifact_test() ->
             talk_record_export_download:edge_target(ticket())
         ),
         ?assertEqual(0, meck:num_calls(talk_record_export_artifact, read, '_')),
-        ?assertEqual(1, meck:num_calls(attachment_edge_redirect, presign_attachment, [21, 600])),
+        %% B13：meck 目标从已退役下载边缘 presign 迁到现行
+        %% attachment_client_presign:presign_derived（V3 客户端 endpoint 直签）。
+        ?assertEqual(1, meck:num_calls(attachment_client_presign, presign_derived, [21, 60])),
         ?assertEqual(1, meck:num_calls(talk_record_export_logic, authorize_tx, [conn, 7, 1]))
     end).
 
@@ -83,7 +85,7 @@ presign_failure_is_preserved_without_reading_artifact_test() ->
     %% 工件字节不再内联读取（V3-18）；等价的失败透传点是 edge_target 的
     %% presign 错误——不得被吞掉或误报成其它错误。
     with_fixture(fun() ->
-        meck:expect(attachment_edge_redirect, presign_attachment, fun(_, _) ->
+        meck:expect(attachment_client_presign, presign_derived, fun(_, _) ->
             {error, artifact_unavailable}
         end),
         ?assertEqual(
@@ -122,7 +124,7 @@ ready_row() ->
 
 assert_no_byte_io() ->
     ?assertEqual(0, meck:num_calls(talk_record_export_artifact, read, '_')),
-    ?assertEqual(0, meck:num_calls(attachment_edge_redirect, presign_attachment, '_')).
+    ?assertEqual(0, meck:num_calls(attachment_client_presign, presign_derived, '_')).
 
 with_fixture(F) ->
     SavedKey = application:get_env(imboy, jwt_key),
@@ -131,7 +133,7 @@ with_fixture(F) ->
         talk_record_export_logic,
         talk_record_export_repo,
         talk_record_export_artifact,
-        attachment_edge_redirect
+        attachment_client_presign
     ],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Mods),
     try
@@ -144,8 +146,8 @@ with_fixture(F) ->
         meck:expect(talk_record_export_repo, find_tx, fun(conn, 1, 9) -> {ok, ready_row()} end),
         meck:expect(talk_record_export_repo, expire_tx, fun(conn, 9) -> ok end),
         meck:expect(talk_record_export_artifact, read, fun(_) -> {ok, <<"export content">>} end),
-        meck:expect(attachment_edge_redirect, presign_attachment, fun(21, 600) ->
-            {ok, <<"https://storage.invalid/export">>}
+        meck:expect(attachment_client_presign, presign_derived, fun(21, 60) ->
+            {ok, <<"https://storage.invalid/export">>, 60}
         end),
         F()
     after

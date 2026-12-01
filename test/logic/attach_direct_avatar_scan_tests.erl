@@ -7,7 +7,6 @@ avatar_scan_test_() ->
             Mods = [
                 elib_pg,
                 attachment_avatar_alias_repo,
-                attachment_edge_redirect,
                 attachment_storage,
                 attachment_worker_port,
                 attachment_storage_garage
@@ -35,7 +34,6 @@ avatar_scan_test_() ->
                     }
                 ]}
             end),
-            meck:expect(attachment_edge_redirect, edge_ready, fun() -> true end),
             meck:expect(attachment_avatar_alias_repo, reserve, fun(_) ->
                 {ok, Row, #{<<"state">> => <<"unpublished">>}}
             end),

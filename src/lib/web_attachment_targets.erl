@@ -12,15 +12,14 @@
 ]).
 
 %% Only explicitly configured public endpoints are shared with a Web client.
+%% V3（F5）：Edge 兑换腿退役——bootstrap 不再下发 edge 基址（B3/B2 直接
+%% 消费 url/expires_at/method 信封）；ticket→edge 解析/web_ticket_url
+%% fail-closed（不再产生 content-ticket URL，无生产调用者）。
 bootstrap() ->
-    contract(
-        garage_endpoint(), config_ds:env(base_url, <<>>), attachment_edge_redirect:edge_base()
-    ).
+    contract(garage_endpoint(), config_ds:env(base_url, <<>>), <<>>).
 
 resolve(Url) ->
-    resolve(
-        Url, garage_endpoint(), config_ds:env(base_url, <<>>), attachment_edge_redirect:edge_base()
-    ).
+    resolve(Url, garage_endpoint(), config_ds:env(base_url, <<>>), <<>>).
 
 garage_endpoint() ->
     Cfg0 = application:get_env(imboy, garage, #{}),
@@ -116,31 +115,13 @@ safe_path(<<"/", Rest/binary>>) when byte_size(Rest) > 0 ->
 safe_path(_) ->
     false.
 
-resolve(Url, Garage, Base, Edge) when is_binary(Url) ->
-    case ticket(Url, Base, Edge) of
-        {ok, _} = Result -> Result;
-        error -> garage_url(Url, Garage)
-    end;
+resolve(Url, Garage, Base, _Edge) when is_binary(Url) ->
+    %% V3（F5）：Edge 兑换腿退役——ticket→edge 解析恒不走；仅校验 garage
+    %% 公网直签 URL 形态（Base 保留参数位以兼容既有调用形状）。
+    _ = Base,
+    garage_url(Url, Garage);
 resolve(_, _, _, _) ->
     {error, forbidden}.
-
-ticket(Url, Base0, Edge) ->
-    Base = normalize_api_base(Base0),
-    case valid_base(Base) andalso valid_base(Edge) of
-        false ->
-            error;
-        true ->
-            Prefix = <<Base/binary, "/api/v1/attachment/content?ticket=">>,
-            case Url of
-                <<Prefix:(byte_size(Prefix))/binary, Ticket/binary>> when byte_size(Ticket) > 0 ->
-                    case re:run(Ticket, <<"^[A-Za-z0-9._~-]+$">>, [{capture, none}]) of
-                        match -> {ok, <<Edge/binary, "?ticket=", Ticket/binary>>};
-                        _ -> error
-                    end;
-                _ ->
-                    error
-            end
-    end.
 
 garage_url(Url, Garage) ->
     case valid_base(Garage) of
@@ -236,11 +217,13 @@ resolve_garage(Url, Bucket, Key) when is_binary(Url), is_binary(Bucket), is_bina
 resolve_garage(_, _, _) ->
     {error, forbidden}.
 
-resolve_ticket(Url) ->
-    case ticket(Url, config_ds:env(base_url, <<>>), attachment_edge_redirect:edge_base()) of
-        {ok, _} = Result -> Result;
-        error -> {error, forbidden}
-    end.
+resolve_ticket(Url) when is_binary(Url) ->
+    %% V3（F5）：content-ticket URL 不再产生/不再换发 Edge 地址——恒拒绝
+    %% （旧票兑换走 /api/v1/attachment/content 的 mint 信封）。
+    _ = Url,
+    {error, forbidden};
+resolve_ticket(_) ->
+    {error, forbidden}.
 
 valid_bucket(B) -> re:run(B, <<"^[a-z0-9][a-z0-9.-]*[a-z0-9]$">>, [{capture, none}]) =:= match.
 valid_raw_key(Key) when byte_size(Key) > 0 ->
@@ -261,15 +244,7 @@ matches_garage(Endpoint, Bucket, Key) ->
         valid_base(Endpoint) andalso is_binary(Bucket) andalso valid_bucket(Bucket) andalso
         is_binary(Key) andalso valid_raw_key(Key).
 
-web_ticket_url(Ticket) when is_binary(Ticket), byte_size(Ticket) > 0 ->
-    Base = normalize_api_base(config_ds:env(base_url, <<>>)),
-    Edge = attachment_edge_redirect:edge_base(),
-    case
-        valid_base(Base) andalso valid_base(Edge) andalso
-            valid_url_token(Ticket)
-    of
-        true -> {ok, <<Edge/binary, "?ticket=web.", Ticket/binary>>};
-        false -> {error, forbidden}
-    end;
-web_ticket_url(_) ->
+%% V3（F5）：web 票据→Edge URL 构造器退役——受限 scope 直签 mint 信封
+%% （attach_logic:web_view_url_with_expiry），恒拒绝。
+web_ticket_url(_Ticket) ->
     {error, forbidden}.

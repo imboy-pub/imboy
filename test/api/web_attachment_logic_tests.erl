@@ -70,23 +70,34 @@ group_web_ticket_acl_test() ->
                 driver => garage,
                 container => <<"bucket">>,
                 key => <<"u1/g">>,
-                garage_config => #{public_endpoint => <<"https://s3.test">>}
+                garage_config => #{
+                    public_endpoint => <<"https://s3.test">>,
+                    %% B13：presign_frozen 凭据缺失即 fail-closed，补签发凭据。
+                    access_key => <<"b02-test-access">>,
+                    secret_key => <<"b02-test-secret-0123456789abcdef">>
+                }
             }}
         end),
         meck:expect(elib_s3_sign, client_endpoint, fun(_) -> {ok, <<"https://s3.test">>} end),
         meck:expect(attachment_storage_garage, presign_snapshot, fun(_, _) ->
             {ok, <<"https://internal.test/signed">>}
         end),
+        %% B13：边缘基址桩已随下载边缘退役删除——V3 web 面为直签 presigned GET。
         meck:expect(config_ds, env, fun
             (base_url, _) -> <<"https://api.test/">>;
-            (edge_base_url, _) -> <<"https://edge.test/edge">>;
             (_, Default) -> Default
         end),
         ?assertEqual({error, forbidden}, attach_logic:web_view_url(2, <<"u1/g">>)),
         ?assertEqual(0, meck:num_calls(attachment_download_ticket, issue_web, '_')),
-        ?assertEqual(
-            {ok, <<"https://edge.test/edge?ticket=web.a.b-c">>},
-            attach_logic:web_view_url(1, <<"u1/g">>)
+        %% V3 直连（web 面）：group scope 经 presign_frozen 直签，URL 指向客户端
+        %% endpoint（s3.test）且带 SigV4 query；过期时间动态生成，故用模式断言。
+        {ok, WebUrl} = attach_logic:web_view_url(1, <<"u1/g">>),
+        ?assertEqual(0, meck:num_calls(attachment_download_ticket, issue_web, '_')),
+        ?assertMatch(
+            <<"https://s3.test/bucket/u1/g?X-Amz-Algorithm=", _/binary>>, WebUrl
+        ),
+        ?assertMatch(
+            {ok, _, _}, attach_logic:web_view_url_with_expiry(1, <<"u1/g">>)
         ),
         ?assertEqual(
             {ok, <<"https://internal.test/signed">>}, attach_logic:web_download(<<"a.b-c">>)

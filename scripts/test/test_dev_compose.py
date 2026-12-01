@@ -26,7 +26,6 @@ FIXTURE_VALUES = {
     "GARAGE_RPC_SECRET": "01" * 32,
     "IMBOY_GARAGE_ACCESS_KEY": "GK" + "02" * 16,
     "IMBOY_GARAGE_SECRET_KEY": "03" * 32,
-    "IMBOY_EDGE_INTERNAL_TOKEN": "04" * 32,
     "LIVEKIT_API_SECRET": "05" * 32,
 }
 
@@ -137,24 +136,23 @@ class LocalComposeTests(unittest.TestCase):
             ("dev",): {"imboy_pg18", "garage"},
             ("pro",): {"prod_imboy_pg18"},
             ("dev", "pro"): {"imboy_pg18", "garage", "prod_imboy_pg18"},
-            ("dev", "gateway", "api", "admin"): {"imboy_pg18", "garage", "imboy_nginx", "imboy_backend", "imboy_edge", "imboy_admin"},
+            ("dev", "gateway", "api", "admin"): {"imboy_pg18", "garage", "imboy_nginx", "imboy_backend", "imboy_admin"},
         }
         for profiles, expected in cases.items():
             with self.subTest(profiles=profiles):
                 self.assertEqual(set(self.model(*profiles).get("services", {})), expected)
         all_services = self.model("dev", "gateway", "api", "admin", "livekit", "widget")["services"]
         self.assertEqual(set(all_services), cases[("dev", "gateway", "api", "admin")] | {"imboy_livekit", "imboy_widget"})
-        # Both services inherit the backend image's healthcheck; disabling it on
-        # edge leaves Compose --wait without a usable probe after image merging.
-        for name in ("imboy_backend", "imboy_edge"):
-            health = all_services[name]["healthcheck"]
-            self.assertFalse(health.get("disable", False))
-            self.assertIn(health["test"][0], ("CMD", "CMD-SHELL"))
+        # The backend inherits the image healthcheck; a disabled probe would
+        # leave Compose --wait without a usable check after image merging.
+        health = all_services["imboy_backend"]["healthcheck"]
+        self.assertFalse(health.get("disable", False))
+        self.assertIn(health["test"][0], ("CMD", "CMD-SHELL"))
 
     def test_test_profile_is_project_scoped(self):
         model = self.model("test")
         services = model["services"]
-        self.assertEqual(set(services), {"test_pg18", "test_garage", "test_backend", "test_edge"})
+        self.assertEqual(set(services), {"test_pg18", "test_garage", "test_backend"})
         for service in services.values():
             self.assertNotIn("container_name", service)
             self.assertEqual(set(service["networks"]), {"test"})
@@ -170,8 +168,13 @@ class LocalComposeTests(unittest.TestCase):
         traced = self.model("test", "test-uptrace")
         self.assertEqual(set(traced["services"]), set(services) | {
             "test_uptrace_pg_init", "test_uptrace_clickhouse", "test_uptrace_redis",
-            "test_uptrace", "test_uptrace_otelcol",
+            "test_uptrace",
         })
+        # B12/B14: OTEL Collector 退役 —— backend 遥测经 OTLP 直发 Uptrace，不经 otelcol。
+        # B12/B14: OTEL Collector retired; backend ships telemetry straight to Uptrace.
+        self.assertNotIn("test_uptrace_otelcol", traced["services"])
+        prod_traced = self.model("prod-sni", "uptrace", UPTRACE_ENABLED="true")
+        self.assertNotIn("uptrace_otelcol", prod_traced["services"])
         self.assertTrue(traced["networks"]["test_uptrace_private"]["internal"])
         self.assertNotIn("pro", traced["networks"])
         self.assertEqual(traced["services"]["test_uptrace_pg_init"]["environment"]["PGHOST"], "test_pg18")
@@ -184,7 +187,7 @@ class LocalComposeTests(unittest.TestCase):
             set(services),
             {"prod_garage"} | {
                 "prod_imboy_" + name for name in (
-                    "pg18", "backend", "edge", "admin", "widget", "nginx", "certbot",
+                    "pg18", "backend", "admin", "widget", "nginx", "certbot",
                     "enterprise_proof", "prometheus", "grafana", "pushgateway",
                     "node_exporter", "postgres_exporter",
                 )
@@ -215,26 +218,20 @@ class LocalComposeTests(unittest.TestCase):
                                  "separate-production-password")
                 self.assertNotIn("imboy_pg18", model["services"])
 
-    def test_production_backend_capabilities_and_edge_read_only_rootfs(self):
+    def test_production_backend_capabilities_and_read_only_hardening(self):
         for profile in ("prod", "prod-turn", "prod-sni"):
             with self.subTest(profile=profile):
                 services = self.model(profile)["services"]
-                for name, required_tmpfs in (
-                    ("prod_imboy_backend", {"/tmp", "/home/imboy", "/opt/imboy/var"}),
-                    ("prod_imboy_edge", {"/tmp", "/home/imboy", "/opt/imboy/var", "/opt/imboy/log"}),
-                ):
-                    service = services[name]
-                    if name == "prod_imboy_backend":
-                        # The API retains the established writable app priv contract for
-                        # development-key, license and trial-state workflows.
-                        self.assertFalse(service.get("read_only", False), name)
-                    else:
-                        self.assertTrue(service["read_only"], name)
-                    self.assertEqual(service["cap_drop"], ["ALL"], name)
-                    self.assertIn("no-new-privileges:true", service["security_opt"], name)
-                    tmpfs = service["tmpfs"]
-                    self.assertTrue(required_tmpfs.issubset({item.split(":", 1)[0] for item in tmpfs}),
-                                    (name, tmpfs))
+                # B13: the read-only edge sidecar is retired with the edge itself;
+                # the API retains the established writable app priv contract for
+                # development-key, license and trial-state workflows.
+                service = services["prod_imboy_backend"]
+                self.assertFalse(service.get("read_only", False), "prod_imboy_backend")
+                self.assertEqual(service["cap_drop"], ["ALL"], "prod_imboy_backend")
+                self.assertIn("no-new-privileges:true", service["security_opt"], "prod_imboy_backend")
+                tmpfs = service["tmpfs"]
+                self.assertTrue({"/tmp", "/home/imboy", "/opt/imboy/var"}.issubset(
+                    {item.split(":", 1)[0] for item in tmpfs}), tmpfs)
                 backend = services["prod_imboy_backend"]
                 private_mount = next(v for v in backend["volumes"]
                                      if v["target"] == "/opt/imboy/priv_runtime")
@@ -249,20 +246,6 @@ class LocalComposeTests(unittest.TestCase):
         self.assertIn("no-new-privileges:true", proof["security_opt"])
         proof_tmpfs = {item.split(":", 1)[0] for item in proof["tmpfs"]}
         self.assertTrue({"/tmp", "/home/imboy", "/opt/imboy/var"}.issubset(proof_tmpfs))
-
-    def test_production_gateways_wait_for_a_working_edge_healthcheck(self):
-        dev_edge = self.model("dev", "api")["services"]["imboy_edge"]
-        for profile, gateway in (("prod", "prod_imboy_nginx"),
-                                 ("prod-turn", "prod_imboy_nginx_turn"),
-                                 ("prod-sni", "prod_imboy_nginx_sni")):
-            with self.subTest(profile=profile):
-                services = self.model(profile)["services"]
-                self.assertEqual(services[gateway]["depends_on"]["prod_imboy_edge"]["condition"],
-                                 "service_healthy")
-                edge = services["prod_imboy_edge"]
-                self.assertEqual(edge["healthcheck"], dev_edge["healthcheck"])
-                self.assertIn({"source": "edge_health_vm_args", "target": "/run/edge-health.vm.args"},
-                              edge["configs"])
 
     def test_turn_profile_selects_one_livekit_and_nginx(self):
         self.assertNotIn("prod_imboy_livekit", self.model("prod")["services"])
@@ -358,7 +341,7 @@ class LocalComposeTests(unittest.TestCase):
 
     def test_production_full_profiles_exclude_uptrace(self):
         extras = ("monitoring", "enterprise-direct")
-        for mode, count in (("prod", 14), ("prod-turn", 15), ("prod-sni", 16)):
+        for mode, count in (("prod", 13), ("prod-turn", 14), ("prod-sni", 15)):
             with self.subTest(mode=mode):
                 profiles = ("prod", *extras) if mode == "prod" else ("prod", mode, *extras)
                 disabled = "prod" if mode == "prod" else "prod-default-gateway"
@@ -415,18 +398,18 @@ class LocalComposeTests(unittest.TestCase):
         awk.chmod(0o755)
         cases = [
             ("127.0.0.1 localhost # host.docker.internal\n172.17.0.1 alias host.docker.internal\n",
-             "host.docker.internal:9801", "imboy_edge:13990", ["172.17.0.1:9801", "imboy_edge:13990"]),
-            ("fd00::1 host.docker.internal\n", "host.docker.internal:9800", "host.docker.internal:13991",
-             ["[fd00::1]:9800", "[fd00::1]:13991"]),
-            ("", "imboy_backend:9800", "imboy_edge:13990", ["imboy_backend:9800", "imboy_edge:13990"]),
+             "host.docker.internal:9801", ["172.17.0.1:9801"]),
+            ("fd00::1 host.docker.internal\n", "host.docker.internal:9800",
+             ["[fd00::1]:9800"]),
+            ("", "imboy_backend:9800", ["imboy_backend:9800"]),
         ]
-        for contents, api, edge, expected in cases:
+        for contents, api, expected in cases:
             with self.subTest(api=api, hosts=contents):
                 hosts.write_text(contents)
-                result = run(["sh", "-ec", '. "$1"; printf "%s\\n%s\\n" "$API_UPSTREAM" "$EDGE_UPSTREAM"',
+                result = run(["sh", "-ec", '. "$1"; printf "%s\\n" "$API_UPSTREAM"',
                               "sh", str(hook)],
                              env=environment(PATH=str(bindir) + os.pathsep + os.environ["PATH"],
-                                             HOSTS_FIXTURE=str(hosts), API_UPSTREAM=api, EDGE_UPSTREAM=edge))
+                                             HOSTS_FIXTURE=str(hosts), API_UPSTREAM=api))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
         hosts.write_text("127.0.0.1 localhost\n")
@@ -506,7 +489,7 @@ class LocalComposeTests(unittest.TestCase):
 
     def test_local_keys_resolving_empty_stop_before_start(self):
         for key in ("GARAGE_RPC_SECRET", "IMBOY_GARAGE_ACCESS_KEY", "IMBOY_GARAGE_SECRET_KEY",
-                    "IMBOY_EDGE_INTERNAL_TOKEN", "LIVEKIT_API_SECRET"):
+                    "LIVEKIT_API_SECRET"):
             with self.subTest(key=key):
                 fixture(self.root)
                 with (self.root / ".env").open("a") as stream:
@@ -577,21 +560,11 @@ def runtime_smoke(image, pg_image=None):
     (ROOT / ".env").write_text(text)
     (ROOT / ".env").chmod(0o600)
     try:
-        model = json.loads(execute(command + ["config", "--format", "json"], capture=True).stdout)
-        edge_probe = model["services"]["imboy_edge"]["healthcheck"]["test"]
-        # Exercise the exact rendered probe with no listener; the later --wait
-        # exercises its positive path against the real edge process.
-        refused = execute(command + ["run", "--rm", "--no-deps", "--entrypoint", "/bin/sh",
-                                     "imboy_edge", "-ec", edge_probe[1]],
-                          capture=True, check=False, timeout=30)
-        if refused.returncode != 1:
-            raise AssertionError("The edge health probe did not reject an absent HTTP listener")
-        print("PASS edge health probe rejects an absent HTTP listener", flush=True)
         execute(command + ["build", "imboy_admin", "imboy_widget"])
         # The first setup phase also proves Nginx starts without API/Admin/Widget/LiveKit.
         execute(["bash", "scripts/dev_setup.sh", "--no-build", "--with-widget", "--with-livekit"], timeout=600)
         services = execute(command + ["ps", "--services", "--status", "running"], capture=True).stdout.split()
-        expected = {"imboy_pg18", "garage", "imboy_nginx", "imboy_backend", "imboy_edge",
+        expected = {"imboy_pg18", "garage", "imboy_nginx", "imboy_backend",
                     "imboy_admin", "imboy_widget", "imboy_livekit"}
         if set(services) != expected:
             raise AssertionError("The selected stack did not start exactly the expected services")
@@ -623,14 +596,6 @@ def runtime_smoke(image, pg_image=None):
 
         diagnose("Container logs", command + ["logs", "--no-color", "--tail", "60"])
         diagnose("Container status", command + ["ps", "--all"])
-        try:
-            edge = execute(command + ["ps", "--all", "--quiet", "imboy_edge"],
-                           capture=True, check=False, timeout=15).stdout.split()
-        except (OSError, subprocess.SubprocessError):
-            edge = []
-        if edge:
-            diagnose("Edge health probe history", ["docker", "inspect", "--format",
-                                                   "{{json .State.Health}}", edge[0]])
         try:
             backend = execute(command + ["ps", "--all", "--quiet", "imboy_backend"],
                               capture=True, check=False, timeout=15).stdout.split()

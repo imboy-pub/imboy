@@ -10,12 +10,8 @@ run(H) ->
     configure(H),
     #{garage_mode := real} = maps:get(storage_fixture, H),
     ok = ?H:enable_group_direct(),
-    Edge = ?H:start_direct_edge(maps:get(port, H)),
-    try
-        run_with_edge(H)
-    after
-        ?H:stop_direct_edge(Edge)
-    end.
+    %% B13：下载边缘已退役，302 Location 即 Backend 直签 presigned GET。
+    run_with_edge(H).
 
 run_with_edge(H) ->
     W = ?H:fixture(ws_a1, H),
@@ -58,11 +54,15 @@ prepare_file(H, G, Headers, Bytes) ->
     DownloadPath = <<"/api/v1/group/file/download?file_id=", (integer_to_binary(FileId))/binary>>,
     Download = get(H, DownloadPath, Headers),
     ?assertEqual(302, maps:get(status, Download)),
-    TicketPath = url_path(maps:get(<<"location">>, maps:get(headers, Download))),
-    Content = ?H:follow_direct_edge(get(H, TicketPath, #{})),
-    ?assertEqual(200, maps:get(status, Content)),
-    ?assertEqual(Bytes, maps:get(body, Content)),
-    {FileId, DownloadPath, TicketPath}.
+    %% V3 直连：Location 即 presigned GET（bearer URL，直接抓取验证 200+字节）。
+    {ok, {{_, 200, _}, _, Body}} = httpc:request(
+        get,
+        {binary_to_list(maps:get(<<"location">>, maps:get(headers, Download))), []},
+        [{autoredirect, false}, {timeout, 20000}],
+        [{body_format, binary}]
+    ),
+    ?assertEqual(Bytes, Body),
+    {FileId, DownloadPath, issued_file_ticket_url(maps:get(headers, Download))}.
 
 retain_and_record(H, FileId, DownloadPath, Bytes) ->
     C = maps:get(conn, H),
@@ -83,7 +83,7 @@ retain_and_record(H, FileId, DownloadPath, Bytes) ->
                 channel_qrcode_read_revoked,
                 group_file_list_revoked,
                 group_file_download_revoked,
-                issued_file_ticket_revoked,
+                issued_presigned_url_bearer_semantics_documented,
                 workspace_revoked,
                 group_membership_revoked,
                 channel_subscription_removed,
@@ -159,7 +159,7 @@ seed(C, W, G, Ch) ->
         Ch
     ]).
 
-verify_departure(H, W, G, Ch, DownloadPath, TicketPath, Headers) ->
+verify_departure(H, W, G, Ch, DownloadPath, _TicketPath, Headers) ->
     ?assertEqual(403, code(get(H, qr_path(Ch), Headers))),
     ?assertEqual(403, code(get(H, channel_path(Ch), Headers))),
     ?assertEqual(
@@ -167,7 +167,8 @@ verify_departure(H, W, G, Ch, DownloadPath, TicketPath, Headers) ->
     ),
     ?assertEqual(?ERR_NOT_GROUP_MEMBER, code(get(H, file_list(G), Headers))),
     ?assertEqual(?ERR_NOT_GROUP_MEMBER, code(get(H, DownloadPath, Headers))),
-    ?assertEqual(403, maps:get(status, get(H, TicketPath, #{}))),
+    %% B13：原 edge 票据 403 断言已废——V3 bearer URL 不承诺远程撤回
+    %% （TTL ADR §3）；撤权语义 = 离职后重 mint 即拒（上一行断言）。
     ?assertMatch({error, {403, _}}, workspace_logic:detail(?U, W)),
     AWorkspace = <<"/api/v1/workspaces/", (integer_to_binary(W))/binary>>,
     ?assertEqual(403, code(get(H, AWorkspace, Headers))),
@@ -277,6 +278,11 @@ qr_path(Id) ->
     ]),
     <<"/api/v1/channel/qrcode?", Qs/binary>>.
 file_list(Id) -> <<"/api/v1/group/file/list?gid=", (integer_to_binary(Id))/binary>>.
+%% 兼容占位：返回注销时已签发 URL 的 path 形态（仅供链路透传；bearer
+%% URL 本身不再经 app 侧票据端点，撤权语义见 verify_departure 注释）。
+issued_file_ticket_url(Headers) ->
+    url_path(maps:get(<<"location">>, Headers)).
+
 url_path(Url) ->
     Parsed = uri_string:parse(Url),
     <<(maps:get(path, Parsed))/binary, "?", (maps:get(query, Parsed))/binary>>.

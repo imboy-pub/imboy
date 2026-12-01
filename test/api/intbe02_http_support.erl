@@ -44,9 +44,6 @@
     upload_file/3,
     direct_group_file/4,
     enable_group_direct/0,
-    start_direct_edge/1,
-    stop_direct_edge/1,
-    follow_direct_edge/1,
     s3_stub_object/1,
     declare_real_garage/1,
     issue_credential/4,
@@ -187,8 +184,16 @@ setup_all(LimiterOwner) ->
         {api_per_user_burst, 100000, per_second}
     ]),
     {ok, _} = application:ensure_all_started(throttle),
-    catch throttle:setup(api_per_user, 100000, per_minute),
-    catch throttle:setup(api_per_user_burst, 100000, per_second),
+    try
+        throttle:setup(api_per_user, 100000, per_minute)
+    catch
+        _:_ -> ok
+    end,
+    try
+        throttle:setup(api_per_user_burst, 100000, per_second)
+    catch
+        _:_ -> ok
+    end,
     %% WH-05：本链不起 imboy app，config_ds:set/get 依赖的 imboy_cache
     %% 实例须显式拉起（详见 eunit_runner:ensure_cache/0 头注）。
     ok = eunit_runner:ensure_cache(),
@@ -626,8 +631,14 @@ ensure_limiter_owner() ->
                 %% 即 {limiter_owner_not_restarted, Pid} 的另一条来源。
                 Class:Reason:Stack ->
                     case whereis(login_attempt_ds) of
-                        undefined -> ok;
-                        Leaked -> catch gen_server:stop(Leaked)
+                        undefined ->
+                            ok;
+                        Leaked ->
+                            try
+                                gen_server:stop(Leaked)
+                            catch
+                                _:_ -> ok
+                            end
                     end,
                     erlang:raise(Class, Reason, Stack)
             after
@@ -1059,7 +1070,13 @@ chunked(<<>>, Acc) ->
 chunked(Bin, Acc) ->
     case binary:split(Bin, <<"\r\n">>) of
         [SizeBin, Rest] ->
-            case catch binary_to_integer(SizeBin, 16) of
+            case
+                try
+                    binary_to_integer(SizeBin, 16)
+                catch
+                    _:_ -> error
+                end
+            of
                 0 ->
                     iolist_to_binary(lists:reverse(Acc));
                 Size when is_integer(Size), Size > 0 ->
@@ -1161,112 +1178,8 @@ direct_group_file(Gid, Uid, FileName, Bytes) ->
     ),
     {Ref, Key}.
 
-start_direct_edge(BackendPort) ->
-    {ok, Listener} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}, {active, false}]),
-    {ok, {_, EdgePort}} = inet:sockname(Listener),
-    ok = gen_tcp:close(Listener),
-    Token = binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(32), lowercase)),
-    PrevToken = application:get_env(imboy, edge_internal_token),
-    PrevBase = application:get_env(imboy, edge_base_url),
-    Script = direct_edge_script(),
-    Paths = lists:join(":", code:get_path()),
-    try
-        ok = application:set_env(imboy, edge_internal_token, list_to_binary(Token)),
-        ok = application:set_env(
-            imboy,
-            edge_base_url,
-            iolist_to_binary(["http://127.0.0.1:", integer_to_list(EdgePort), "/edge"])
-        ),
-        Edge = open_port({spawn_executable, os:find_executable("escript")}, [
-            exit_status,
-            stderr_to_stdout,
-            {args, [Script]},
-            {env, [
-                {"EDGE_PORT", integer_to_list(EdgePort)},
-                {"EDGE_AUTHORIZE_URL",
-                    "http://127.0.0.1:" ++ integer_to_list(BackendPort) ++
-                        "/api/v1/attachment/edge/authorize"},
-                {"EDGE_INTERNAL_TOKEN", Token},
-                {"EDGE_EBIN", filename:dirname(code:which(attachment_edge_proxy_handler))},
-                {"EDGE_CODE_PATHS", lists:flatten(Paths)}
-            ]}
-        ]),
-        State = {Edge, PrevToken, PrevBase},
-        try
-            ok = wait_direct_edge(EdgePort, 100),
-            State
-        catch
-            Class0:Reason0:Stack0 ->
-                stop_direct_edge(State),
-                erlang:raise(Class0, Reason0, Stack0)
-        end
-    catch
-        Class:Reason:Stack ->
-            restore_direct_edge_env(edge_internal_token, PrevToken),
-            restore_direct_edge_env(edge_base_url, PrevBase),
-            erlang:raise(Class, Reason, Stack)
-    end.
-
-direct_edge_script() ->
-    Local = filename:absname("priv/workers/download_edge.escript"),
-    case filelib:is_regular(Local) of
-        true -> Local;
-        false -> filename:join([code:priv_dir(imboy), "workers", "download_edge.escript"])
-    end.
-
-wait_direct_edge(_, 0) ->
-    error(edge_not_ready);
-wait_direct_edge(Port, Retries) ->
-    case gen_tcp:connect({127, 0, 0, 1}, Port, [{active, false}], 100) of
-        {ok, Socket} ->
-            gen_tcp:close(Socket),
-            ok;
-        _ ->
-            timer:sleep(100),
-            wait_direct_edge(Port, Retries - 1)
-    end.
-
-stop_direct_edge({Edge, PrevToken, PrevBase}) ->
-    try
-        case erlang:port_info(Edge, os_pid) of
-            {os_pid, Pid} ->
-                _ = os:cmd("kill -TERM " ++ integer_to_list(Pid)),
-                wait_direct_edge_exit(Pid, 30);
-            undefined ->
-                ok
-        end
-    after
-        catch erlang:port_close(Edge),
-        restore_direct_edge_env(edge_internal_token, PrevToken),
-        restore_direct_edge_env(edge_base_url, PrevBase)
-    end.
-
-wait_direct_edge_exit(_, 0) ->
-    error(edge_process_not_stopped);
-wait_direct_edge_exit(Pid, Retries) ->
-    case string:trim(os:cmd("ps -p " ++ integer_to_list(Pid) ++ " -o stat=")) of
-        "" ->
-            ok;
-        [$Z | _] ->
-            ok;
-        _ ->
-            timer:sleep(100),
-            wait_direct_edge_exit(Pid, Retries - 1)
-    end.
-
-restore_direct_edge_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);
-restore_direct_edge_env(Key, undefined) -> application:unset_env(imboy, Key).
-
-follow_direct_edge(#{status := 302, headers := #{<<"location">> := Url}}) ->
-    {ok, {{_, Status, _}, _, Body}} = httpc:request(
-        get,
-        {binary_to_list(Url), []},
-        [{autoredirect, false}, {timeout, 10000}],
-        [{body_format, binary}]
-    ),
-    #{status => Status, body => Body};
-follow_direct_edge(Response) ->
-    Response.
+%% B13：start_direct_edge/stop_direct_edge/follow_direct_edge 及其 escript
+%% 探针辅助已随下载边缘退役删除（V3 下载为 Backend 直签 presigned GET）。
 
 %%%===================================================================
 %%% V3-14 S3 直传替身（meck httpc passthrough 分流 + driver 供数）
@@ -1276,7 +1189,11 @@ follow_direct_edge(Response) ->
 %% passthrough 原实现）+ meck attachment_storage_garage（head_snapshot/
 %% read_snapshot 供数替身，其余 passthrough——presign 签名仍走真实现）。
 s3_stub_install() ->
-    catch meck:new(httpc, [unstick, passthrough, no_link]),
+    try
+        meck:new(httpc, [unstick, passthrough, no_link])
+    catch
+        _:_ -> ok
+    end,
     ok = meck:expect(httpc, request, fun
         (put, {Url, _Headers, Ct, Body} = Request, Opts, To) ->
             case s3_stub_claim(Url) of
@@ -1293,7 +1210,11 @@ s3_stub_install() ->
         (Method, Request, Opts, To) ->
             meck:passthrough([Method, Request, Opts, To])
     end),
-    catch meck:new(attachment_storage_garage, [unstick, passthrough, no_link]),
+    try
+        meck:new(attachment_storage_garage, [unstick, passthrough, no_link])
+    catch
+        _:_ -> ok
+    end,
     ok = meck:expect(attachment_storage_garage, head_snapshot, fun(I) ->
         Key = maps:get(key, I),
         case s3_stub_object(Key) of
@@ -1318,8 +1239,16 @@ s3_stub_install() ->
     ok.
 
 s3_stub_uninstall() ->
-    catch meck:unload(attachment_storage_garage),
-    catch meck:unload(httpc),
+    try
+        meck:unload(attachment_storage_garage)
+    catch
+        _:_ -> ok
+    end,
+    try
+        meck:unload(httpc)
+    catch
+        _:_ -> ok
+    end,
     [persistent_term:erase(K) || {{?S3_OBJ_NS, _} = K, _} <- persistent_term:get()],
     ok.
 
@@ -1389,7 +1318,11 @@ with_public_dns(Fun) ->
     try
         Fun()
     after
-        catch meck:unload(inet)
+        try
+            meck:unload(inet)
+        catch
+            _:_ -> ok
+        end
     end.
 
 %%%===================================================================

@@ -66,7 +66,7 @@ bash scripts/dev_setup.sh --help
 | Profile | 用途 |
 |---|---|
 | `dev` | PostgreSQL、Garage 与 Nginx |
-| `api` | `imboy_backend` 与 `imboy_edge` |
+| `api` | `imboy_backend`（B13：下载边车已退役） |
 | `admin` | 管理后台 |
 | `livekit` | 单节点音视频服务 |
 | `widget` | 客服 Widget 静态服务 |
@@ -97,7 +97,7 @@ Widget 还需要在后台配置 installation 与允许嵌入的来源。loader �
 
 ```bash
 bash scripts/dev_setup.sh --infra-only
-docker compose --profile dev --profile api stop imboy_backend imboy_edge
+docker compose --profile dev --profile api stop imboy_backend
 ${EDITOR:-vi} config/sys.local.config
 IMBOYENV=local make rel
 IMBOYENV=local bash scripts/start_node.sh imboy_local
@@ -118,8 +118,8 @@ IMBOYENV=local bash scripts/start_node.sh imboy_local
 赋值语法，密码等含 `$` 或空格的字面值使用单引号，例如 `IMBOY_PG_PASSWORD='your value'`。
 直接 `make run` 不会加载 `.env` 中全部数据库和存储配置，不能省略相应配置核对。
 
-基础设施模式不启动 `imboy_edge`。需要验证受控附件下载、头像边缘路由等完整链路时使用
-默认容器栈，或自行运行边缘服务并设置正确的 `EDGE_UPSTREAM`。修改代码后重新
+基础设施模式只起基础设施容器。需要验证受控附件下载等完整链路时使用
+默认容器栈（B13 起下载边缘已退役，受控下载为 Backend 直签 presigned GET）。修改代码后重新
 `IMBOYENV=local make rel` 再启动；数据库迁移随应用现有启动机制执行。
 请求 `http://127.0.0.1:9800/api/v1/init` 并检查业务响应与日志。定向测试可用
 `make eunit-local t=<模块>`；测试涉及真实数据库，应使用测试专用库。

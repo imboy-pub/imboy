@@ -96,7 +96,6 @@ COPY --from=builder /imboy/_rel/imboy /opt/imboy
 #   /opt/imboy/erts-*/bin/escript /opt/imboy/bin/imboy_ctl adm create ...
 # scripts/ 未被 .dockerignore 排除，构建上下文中始终存在。
 COPY scripts/imboy_ctl /opt/imboy/bin/imboy_ctl
-COPY scripts/start_download_edge.sh /opt/imboy/bin/start_download_edge.sh
 COPY scripts/start_enterprise_direct_proof.sh /opt/imboy/bin/start_enterprise_direct_proof.sh
 
 # 开发密钥放入独立运行目录，挂载 named volume 后重建容器仍保留登录密钥。

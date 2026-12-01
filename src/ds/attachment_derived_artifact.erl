@@ -234,7 +234,7 @@ metadata(Aid) ->
     end.
 
 %% V3-18 P3 收口登记：talk_record 回放/导出下载的 HTTP 正文已切边缘承载
-%% （attachment_edge_redirect）；attachment_artifact_reader:with_range/
+%% （已退役下载边缘）；attachment_artifact_reader:with_range/
 %% range_spool 剩余消费者仅本模块 with_range（派生工件受控小段读）与
 %% with_live_spool（≤Max 全量受控读）——均为有界控制面读，不再有全量
 %% 正文过 BEAM 的 HTTP 入口。

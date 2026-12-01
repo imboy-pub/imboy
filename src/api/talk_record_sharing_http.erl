@@ -255,38 +255,32 @@ export_download(Req0, State) ->
             talk_record_http:respond_error(Req0, Reason)
     end.
 
-%% @private 内容流（V3-18 P3/EXC-2 边缘承载）：验票（含 uid claim 与当前
-%% 身份比对——防拿他人票据）**不读正文** → 302 到边缘 /edge?ticket=（字节
-%% 由边缘 OS 进程承载；正文=派生工件，生成期已有 ?MAX_CONTENT_BYTES 有界
-%% 上限）。BEAM 直出 DB/工件字节的旧形态退役（EXC-2 收口）。
-%% fail-closed：边缘未配置 → 503，不回退 BEAM 取流。
+%% @private 兑换下载（V3 下载直连）：验票（含 uid claim 与当前身份比对——
+%% 防拿他人票据）+ 全量 ACL 重验 → 直签 presigned GET，回 JSON 信封
+%% {url, expires_at(unix 秒), method, filename}；不再 302 边缘（本端点
+%% 不再调用 Edge）。
 -spec stream_export(cowboy_req:req(), integer(), integer(), integer(), binary()) ->
     cowboy_req:req().
 stream_export(Req0, Uid, Id, ExportId, Ticket) ->
     case talk_record_export_download:verify_ticket_ref(Ticket, Uid, Id, ExportId) of
-        {ok, #{
-            <<"claims">> := #{
-                <<"uid">> := Uid,
-                <<"rid">> := Id,
-                <<"eid">> := ExportId
-            },
-            <<"format">> := Format
-        }} ->
-            Ext =
-                case Format of
-                    <<"md">> -> <<"md">>;
-                    _ -> <<"txt">>
-                end,
-            case attachment_edge_redirect:edge_ready() of
-                true ->
+        {ok, #{<<"claims">> := #{<<"uid">> := Uid, <<"rid">> := Id, <<"eid">> := ExportId}}} ->
+            case talk_record_export_download:mint_direct(Ticket) of
+                {ok, {Url, ExpiresAt, Filename}} ->
                     Req1 = cowboy_req:set_resp_header(
-                        <<"content-disposition">>,
-                        <<"attachment; filename=\"talk-record-export.", Ext/binary, "\"">>,
-                        Req0
+                        <<"cache-control">>, <<"private, no-store">>, Req0
                     ),
-                    attachment_edge_redirect:redirect(Req1, Ticket);
-                false ->
-                    talk_record_http:respond_error(Req0, edge_not_configured)
+                    elib_response:success(
+                        Req1,
+                        #{
+                            <<"url">> => Url,
+                            <<"expires_at">> => ExpiresAt,
+                            <<"method">> => <<"GET">>,
+                            <<"filename">> => Filename
+                        },
+                        "success."
+                    );
+                {error, Reason} ->
+                    talk_record_http:respond_error(Req0, Reason)
             end;
         {ok, _} ->
             %% 票据属他人：按无效票处理（不泄露导出存在性）

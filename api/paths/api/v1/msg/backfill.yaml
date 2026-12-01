@@ -134,6 +134,37 @@ get:
                                   payload:
                                     $ref: ../../../../components/schemas/client/ArchivedMessage.yaml#/properties/payload
                                   accepted_at: {type: [integer, 'null'], format: int64}
+          examples:
+            empty_window:
+              summary: 补扫空窗口推进，仍需继续
+              value:
+                code: 0
+                msg: success
+                sv_ts: 1792713600000
+                payload: {messages: [], next_seq: 1000, has_more: true, conv_key: 'c2c:101:102', range_limit: 1000}
+            actions_page:
+              summary: 账户动作增量页（编辑/撤回）
+              value:
+                code: 0
+                msg: success
+                sv_ts: 1792713600000
+                payload:
+                  next_action_seq: '42'
+                  has_more: false
+                  actions:
+                  - action_seq: '42'
+                    message:
+                      msg_id: synthetic-edit_1
+                      chat_type: c2c
+                      from: '101'
+                      to: '102'
+                      conv_seq: '2001'
+                      msg_type: text
+                      history_action: edit
+                      payload: {text: 'edited'}
+            business_error:
+              summary: 参数非法（非零 code）
+              value: {code: 400, msg: 'after_seq must be non-negative', sv_ts: 1792713600000, payload: {}}
     '400':
       description: 动作增量参数非法或 action 重复。
       content:

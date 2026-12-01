@@ -14,7 +14,7 @@
 | LiveKit | Compose 内联 `LIVEKIT_CONFIG`、五域证书/域名条件 | 默认单节点；产品权限按实际发布范围及镜像验证 |
 | TURN 可选 | 根 Compose 的 `prod-turn` / `prod-sni`、`LIVEKIT_TURN_CERT_DIR`、同域 Certbot archive 目录 | live 与 archive 只读挂载保留证书链接；默认关闭，端口和续期重启另验 |
 | monitoring 可选 | Prometheus 配置/规则、Grafana provisioning 与 dashboards | 全部本地配置随包；使用 Docker 命名卷 |
-| Uptrace 可选 profile | 仓根 `docker-compose.yml`、`uptrace/{uptrace.yml,otel-collector.yml,nginx.conf.template}` | 保留文件依赖并复用原回归；标准入口关闭 |
+| Uptrace 可选 profile | 仓根 `docker-compose.yml`、`uptrace/{uptrace.yml,nginx.conf.template}` | 保留文件依赖并复用原回归；标准入口关闭；backend 遥测 OTLP 直发（OTEL Collector 已退役 B12/B14） |
 | 离线回归 | 原安装回归、preflight 自测、交付入口测试及所引用安装文件 | 临时目录/mock；不包含实际数据或已执行业务结论 |
 | 既有 PG 备份 | `scripts/backup_pg.sh` → `scripts/lib/metrics_push.sh`、`backup_offsite.sh` | Shell 依赖齐全；异地/加密功能另需 rclone、age/gpg 与实际配置 |
 

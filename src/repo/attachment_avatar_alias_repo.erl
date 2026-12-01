@@ -114,11 +114,66 @@ publish_tx(C, #{<<"id">> := Id, <<"path">> := Key}) ->
         {error, _} = Error -> Error
     end.
 
+%% V3（F3）：双形态读兼容（fail-closed，无数据迁移）——存量 user.avatar
+%% 为 edge 别名形态（<avatar_edge_base_url>/_avatar/<alias>），新写一律
+%% 公开 URL 形态（elib_oss:public_url_for_key）。visibility fn 只匹配单
+%% 一字符串：先试 edge 形态，未命中再以 path 派生公开形态复核。两腿都过
+%% 同一 fn_avatar_alias_bound_visible（published/bound/preview 门不变）。
 resolve(Alias) ->
     case public_url(Alias) of
-        {ok, Url} -> resolve_url(Alias, Url);
-        {error, _} = Error -> Error
+        {ok, EdgeUrl} ->
+            case resolve_url(Alias, EdgeUrl) of
+                {ok, _} = Ok ->
+                    Ok;
+                _ ->
+                    resolve_public_form(Alias)
+            end;
+        {error, _} ->
+            resolve_public_form(Alias)
     end.
+
+%% 公开形态读腿：alias → published/live 候选 path（仅预筛）→ 以
+%% public_url_for_key(path) 过 visibility fn（fail-closed：fn 内含
+%% state/bound/preview 全部门），过门后走与 edge 腿一致的 winner 复核。
+resolve_public_form(Alias) ->
+    elib_pg:with_conn(fun(C) ->
+        case
+            elib_pg:query(
+                C,
+                <<
+                    "SELECT a.path FROM attachment_avatar_alias v"
+                    " JOIN attachment a ON a.id=v.attachment_id"
+                    " WHERE v.alias_id=$1::uuid AND v.state='published'"
+                    " AND a.status=1 AND a.lifecycle_state='live'"
+                >>,
+                [Alias]
+            )
+        of
+            {ok, [#{<<"path">> := Key}]} ->
+                case
+                    elib_pg:query(
+                        C,
+                        <<
+                            "SELECT public.fn_avatar_alias_bound_visible($1::uuid,$2::text)"
+                            " AS visible"
+                        >>,
+                        [Alias, elib_oss:public_url_for_key(Key)]
+                    )
+                of
+                    {ok, [#{<<"visible">> := true}]} ->
+                        case attachment_repo:verify_direct_winner_tx(C, Key) of
+                            ok -> attachment_repo:find_by_path_for_update_tx(C, Key);
+                            Error -> Error
+                        end;
+                    _ ->
+                        {error, not_found}
+                end;
+            {ok, _} ->
+                {error, not_found};
+            {error, _} = Error ->
+                Error
+        end
+    end).
 
 resolve_url(Alias, Url) ->
     elib_pg:with_conn(fun(C) ->

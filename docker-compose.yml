@@ -194,7 +194,6 @@ services:
       IMBOY_GARAGE_ACCESS_KEY: ${IMBOY_GARAGE_ACCESS_KEY:-}
       IMBOY_GARAGE_SECRET_KEY: ${IMBOY_GARAGE_SECRET_KEY:-}
       IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE: "true"
-      IMBOY_EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:-}
       IMBOY_DIRECT_CLEANUP_PG_USER: ${IMBOY_DIRECT_CLEANUP_PG_USER:-}
       IMBOY_DIRECT_CLEANUP_PG_PASSWORD: ${IMBOY_DIRECT_CLEANUP_PG_PASSWORD:-}
       IMBOY_LIVEKIT_WS_URL: ws://${RTC_DOMAIN:-rtc.localhost}:${NGINX_HTTP_PORT:-8080}
@@ -219,40 +218,6 @@ services:
       timeout: 10s
       retries: 30
       start_period: 60s
-    logging: *logging
-
-  # ========== imboy edge（附件下载边车 / download edge，开发）==========
-  imboy_edge: &dev_edge
-    profiles: [api]
-    image: ${BACKEND_IMAGE:-imboy-backend:local}
-    pull_policy: never
-    restart: unless-stopped
-    depends_on:
-      imboy_backend: {condition: service_healthy}
-    command: [/bin/sh, /opt/imboy/bin/start_download_edge.sh]
-    environment:
-      EDGE_AUTHORIZE_URL: http://imboy_backend:9800/api/v1/attachment/edge/authorize
-      EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:-}
-    configs:
-      - source: edge_health_vm_args
-        target: /run/edge-health.vm.args
-    healthcheck: &edge_healthcheck
-      # edge 是独立无名 VM：用一次性干净短命 VM 探测其 HTTP handler。
-      # POST 必须返回 405（路由存在、方法不允许），不触发票据授权。
-      # The edge is a separate, unnamed VM: probe its HTTP handler from a clean
-      # short-lived VM. POST must return 405, without invoking ticket authorization.
-      test:
-        - CMD-SHELL
-        - >-
-          VMARGS_PATH=/run/edge-health.vm.args /opt/imboy/bin/imboy console_clean -noshell
-          -eval '{ok, _} = application:ensure_all_started(inets),
-          case httpc:request(post, {"http://127.0.0.1:13990/edge", [], "text/plain", ""},
-          [{connect_timeout, 1000}, {timeout, 2000}, {autoredirect, false}], []) of
-          {ok, {{_, 405, _}, _, _}} -> halt(0); _ -> halt(1) end.'
-      interval: 10s
-      timeout: 8s
-      retries: 20
-      start_period: 5s
     logging: *logging
 
   # ========== imboy-admin-frontend（React + Vite，静态，开发）==========
@@ -343,12 +308,11 @@ services:
       RTC_DOMAIN: ${RTC_DOMAIN:-rtc.localhost}
       FILES_DOMAIN: ${FILES_DOMAIN:-files.localhost}
       API_UPSTREAM: ${API_UPSTREAM:-imboy_backend:9800}
-      EDGE_UPSTREAM: ${EDGE_UPSTREAM:-imboy_edge:13990}
       ADMIN_UPSTREAM: imboy_admin:80
       WIDGET_UPSTREAM: imboy_widget:8080
       LIVEKIT_UPSTREAM: imboy_livekit:7880
       GARAGE_PUBLIC_BUCKET: ${IMBOY_GARAGE_PUBLIC_BUCKET:-imboy-public}
-      NGINX_ENVSUBST_FILTER: "^(NGINX_HTTP_PORT|API_DOMAIN|ADMIN_DOMAIN|CS_WIDGET_DOMAIN|RTC_DOMAIN|FILES_DOMAIN|API_UPSTREAM|EDGE_UPSTREAM|ADMIN_UPSTREAM|WIDGET_UPSTREAM|LIVEKIT_UPSTREAM|GARAGE_PUBLIC_BUCKET)$$"
+      NGINX_ENVSUBST_FILTER: "^(NGINX_HTTP_PORT|API_DOMAIN|ADMIN_DOMAIN|CS_WIDGET_DOMAIN|RTC_DOMAIN|FILES_DOMAIN|API_UPSTREAM|ADMIN_UPSTREAM|WIDGET_UPSTREAM|LIVEKIT_UPSTREAM|GARAGE_PUBLIC_BUCKET)$$"
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - ./deploy/nginx/dev.conf.template:/etc/nginx/templates/default.conf.template:ro
@@ -412,23 +376,11 @@ services:
       IMBOY_GARAGE_PUBLIC_ENDPOINT: http://127.0.0.1:${IMBOY_TEST_S3_PORT:-13900}
       IMBOY_GARAGE_PUBLIC_BASE_URL: http://127.0.0.1:${IMBOY_TEST_S3_PORT:-13900}
       IMBOY_BASE_URL: http://127.0.0.1:${IMBOY_TEST_API_PORT:-19800}
-      IMBOY_AVATAR_EDGE_BASE_URL: http://127.0.0.1:${IMBOY_TEST_EDGE_PORT:-13991}
       IMBOY_WS_URL: ws://127.0.0.1:${IMBOY_TEST_API_PORT:-19800}/api/v1/ws
     volumes:
       - test_backend_runtime:/opt/imboy/priv_runtime
       - test_backend_logs:/opt/imboy/log
     ports: ["127.0.0.1:${IMBOY_TEST_API_PORT:-19800}:9800"]
-
-  test_edge:
-    <<: *dev_edge
-    profiles: [test]
-    networks: [test]
-    depends_on:
-      test_backend: {condition: service_healthy}
-    environment:
-      EDGE_AUTHORIZE_URL: http://test_backend:9800/api/v1/attachment/edge/authorize
-      EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:-}
-    ports: ["127.0.0.1:${IMBOY_TEST_EDGE_PORT:-13991}:13990"]
 
   test_livekit:
     profiles: [test-rtc]
@@ -613,7 +565,6 @@ services:
       IMBOY_JWT_KEY: ${JWT_KEY:-}
       IMBOY_POSTGRE_AES_KEY: ${POSTGRE_AES_KEY:-}
       IMBOY_ADM_COOKIE_SECRET: ${ADM_COOKIE_SECRET:-}
-      IMBOY_EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:-}
       IMBOY_SOLIDIFIED_KEY: ${IMBOY_SOLIDIFIED_KEY:-}
       IMBOY_SOLIDIFIED_KEY_IV: ${IMBOY_SOLIDIFIED_KEY_IV:-}
       # 生产强制项：imboy_app 的 ensure_required_secret(password_salt) 为空即
@@ -788,33 +739,6 @@ services:
         max-size: "50m"
         max-file: "30"
 
-  # ========== imboy edge（附件下载边车 / download edge，生产）==========
-  prod_imboy_edge:
-    networks:
-      pro:
-        aliases: [imboy_edge]
-    profiles: [prod, prod-turn, prod-sni]
-    image: ${BACKEND_IMAGE:-ghcr.io/imboy-pub/imboy-backend:${IMBOY_VERSION:-unset}}
-    restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,size=64m
-      - /home/imboy:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
-      - /opt/imboy/var:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0750
-      - /opt/imboy/log:rw,nosuid,nodev,size=32m,uid=10001,gid=10001,mode=0750
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    command: ["/bin/sh", "/opt/imboy/bin/start_download_edge.sh"]
-    environment:
-      EDGE_AUTHORIZE_URL: http://imboy_backend:9800/api/v1/attachment/edge/authorize
-      EDGE_INTERNAL_TOKEN: ${IMBOY_EDGE_INTERNAL_TOKEN:-}
-    expose:
-      - "13990"
-    configs:
-      - source: edge_health_vm_args
-        target: /run/edge-health.vm.args
-    healthcheck: *edge_healthcheck
-
   # ========== 企业 direct proof（独立身份）==========
   # 独立 proof 身份：凭据永不注入 API 容器。
   # Separate proof identity: credentials are never injected into the API container.
@@ -870,7 +794,6 @@ services:
     restart: unless-stopped
     depends_on:
       prod_imboy_backend: {condition: service_healthy}
-      prod_imboy_edge: {condition: service_healthy}
       prod_imboy_admin: {condition: service_healthy}
       prod_imboy_widget: {condition: service_healthy}
     environment:
@@ -915,7 +838,6 @@ services:
     profiles: [prod-turn]
     depends_on:
       prod_imboy_backend: {condition: service_healthy}
-      prod_imboy_edge: {condition: service_healthy}
       prod_imboy_admin: {condition: service_healthy}
       prod_imboy_widget: {condition: service_healthy}
       prod_imboy_livekit_turn: {condition: service_started}
@@ -1058,7 +980,6 @@ services:
     command: ["/bin/sh", "/etc/imboy/start-production.sh", "proxy-protocol"]
     depends_on:
       prod_imboy_backend: {condition: service_healthy}
-      prod_imboy_edge: {condition: service_healthy}
       prod_imboy_admin: {condition: service_healthy}
       prod_imboy_widget: {condition: service_healthy}
       prod_imboy_livekit_sni: {condition: service_started}
@@ -1403,20 +1324,6 @@ services:
         limits:
           memory: ${UPTRACE_MEM_LIMIT:-2048M}
 
-  uptrace_otelcol: &uptrace_otelcol_service
-    profiles: [uptrace]
-    networks: [uptrace_private, pro]
-    # digest pinned 2026-09-29（registry manifest HEAD 取多架构顶层；tag 保留便于人读）
-    image: ${UPTRACE_OTELCOL_IMAGE:-otel/opentelemetry-collector-contrib:0.145.0@sha256:a7343f01869071ea3f4c5e1e97df1bb1b3c4d5c77247db80e053a80b9df530c4}
-    container_name: imboy_uptrace_otelcol
-    restart: unless-stopped
-    depends_on:
-      - uptrace
-    environment:
-      UPTRACE_DSN: http://${UPTRACE_PROJECT_TOKEN:-}@uptrace:80?grpc=4317
-    volumes:
-      - ./deploy/uptrace/otel-collector.yml:/etc/otelcol-contrib/config.yaml:ro
-
   test_uptrace_pg_init:
     <<: *uptrace_pg_init_service
     profiles: [test-uptrace]
@@ -1465,13 +1372,6 @@ services:
       UPTRACE_SITE_URL: http://127.0.0.1:${IMBOY_TEST_UPTRACE_PORT:-14318}
     ports: ["127.0.0.1:${IMBOY_TEST_UPTRACE_PORT:-14318}:80"]
 
-  test_uptrace_otelcol:
-    <<: *uptrace_otelcol_service
-    profiles: [test-uptrace]
-    container_name: ${COMPOSE_PROJECT_NAME}-uptrace-otelcol
-    networks: [test_uptrace_private, test]
-    depends_on: [test_uptrace]
-
 
 configs:
   test_prometheus_config:
@@ -1482,16 +1382,6 @@ configs:
         - job_name: imboy-test
           static_configs:
             - targets: ["test_backend:9800"]
-  edge_health_vm_args:
-    # 探针 VM 只起 kernel/stdlib/inets，不带应用与 heart 进程。
-    # The probe boots only kernel/stdlib/inets, with no app or heart process.
-    content: |
-      -name edge_health@127.0.0.1
-      -setcookie local_edge_health
-      -kernel inet_dist_use_interface {127,0,0,1}
-      -dist_listen false
-      +S 1
-      +A 1
   garage_config:
     content: |
       metadata_dir = "/var/lib/garage/meta"

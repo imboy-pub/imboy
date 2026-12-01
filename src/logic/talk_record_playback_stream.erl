@@ -1,6 +1,14 @@
 -module(talk_record_playback_stream).
 -moduledoc "回放字节流：JWT主体与票据绑定，HEAD只读元数据，Range仅读必要字节。".
--export([metadata/3, with_range/7, recheck/3, edge_target/1, presign_published_audio/2]).
+-export([
+    metadata/3,
+    with_range/7,
+    recheck/3,
+    edge_target/1,
+    presign_published_audio/2,
+    mint_published_audio/2,
+    mint_for_record/2
+]).
 
 metadata(Uid, Rid, Ticket) ->
     case recheck(Uid, Rid, Ticket) of
@@ -82,7 +90,13 @@ edge_target(Ticket) ->
                 {ok, #{attachment_id := Aid}} ->
                     case presign_published_audio(Rid, Aid) of
                         {error, legacy_derived} ->
-                            attachment_edge_redirect:presign_attachment(Aid, 600);
+                            %% V3 TTL 封顶：派生工件 presign 120s（playback 域
+                            %% 上限）；F5：兜底腿切客户端 endpoint 直签（不再
+                            %% 经已退役边缘签内部 URL）。
+                            case attachment_client_presign:presign_derived(Aid, 120) of
+                                {ok, Url, _Exp} -> {ok, Url};
+                                {error, _} = Error -> Error
+                            end;
                         Result ->
                             Result
                     end;
@@ -97,14 +111,76 @@ edge_target(Ticket) ->
 
 %% Playback permits only the confirmed direct winner already anchored to this record.
 presign_published_audio(Rid, Aid) ->
+    case published_audio_resolved(Rid, Aid) of
+        {ok, Location, _Aid} ->
+            %% V3 TTL 封顶：playback presign 120s（冻结矩阵上限）。
+            attachment_storage_garage:presign_snapshot(Location, 120);
+        {error, _} = Error ->
+            Error
+    end.
+
+%% V3 下载直连：同一 winner 锚定链 → 客户端 endpoint 直签（120s）。
+%% 返回 {ok, Url, ExpiresAt}。调用方必须已重验 ACL（票据 verify/recheck）。
+mint_published_audio(Rid, Aid) ->
+    mint_audio_client(Rid, Aid, 120).
+
+%% @doc V3 下载直连（playback open 换载荷共用）：记录 → 已发布音频直签
+%% URL（无需调用方预知 attachment id）。direct winner 优先；无 direct
+%% 账本的历史派生工件走 attachment_client_presign:mint_derived
+%% （fail-closed 非 garage）。返回 {ok, Url, ExpiresAt} | {error, _}。
+mint_for_record(Rid, LegacyTtl) ->
+    mint_audio_client(Rid, undefined, LegacyTtl).
+
+mint_audio_client(Rid, AidFilter, LegacyTtl) ->
+    case published_audio_resolved(Rid, AidFilter) of
+        {ok, Location, _Aid} ->
+            case attachment_client_presign:presign_frozen(Location, 120) of
+                {ok, Url, ExpiresAt} -> {ok, Url, ExpiresAt};
+                {error, _} -> {error, playback_media_unavailable}
+            end;
+        {error, legacy_derived} ->
+            Aid =
+                case AidFilter of
+                    undefined ->
+                        case elib_pg:with_conn(fun(C) -> published_audio_tx(C, Rid) end) of
+                            {ok, #{<<"id">> := A}} -> A;
+                            _ -> undefined
+                        end;
+                    A ->
+                        A
+                end,
+            case Aid of
+                undefined ->
+                    {error, playback_media_unavailable};
+                _ ->
+                    case attachment_client_presign:mint_derived(Aid, LegacyTtl) of
+                        {ok, #{<<"url">> := Url, <<"expires_at">> := ExpiresAt}} ->
+                            {ok, Url, ExpiresAt};
+                        _ ->
+                            {error, playback_media_unavailable}
+                    end
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @doc 已发布音频的 garage 冻结位置解析（winner 锚定 + direct 账本复核；
+%% AidFilter=undefined 不做 id 绑定校验；无 direct 账本的历史派生工件 →
+%% {error, legacy_derived}）。
+published_audio_resolved(Rid, AidFilter) ->
     case
         elib_pg:with_conn(fun(C) ->
             case published_audio_tx(C, Rid) of
-                {ok, #{<<"id">> := Aid, <<"path">> := Path} = Row} ->
-                    case attachment_repo:verify_direct_winner_tx(C, Path) of
-                        ok -> {ok, Row};
-                        {error, not_confirmed} -> direct_absence_tx(C, Path);
-                        {error, _} = Error -> Error
+                {ok, #{<<"id">> := RowAid, <<"path">> := Path} = Row} ->
+                    case AidFilter =:= undefined orelse RowAid =:= AidFilter of
+                        true ->
+                            case attachment_repo:verify_direct_winner_tx(C, Path) of
+                                ok -> {ok, Row};
+                                {error, not_confirmed} -> direct_absence_tx(C, Path);
+                                {error, _} = Error -> Error
+                            end;
+                        false ->
+                            {error, playback_media_unavailable}
                     end;
                 {ok, _} ->
                     {error, playback_media_unavailable};
@@ -113,10 +189,10 @@ presign_published_audio(Rid, Aid) ->
             end
         end)
     of
-        {ok, #{<<"path">> := Path} = Row} ->
+        {ok, #{<<"id">> := Aid, <<"path">> := Path} = Row} ->
             case attachment_storage:frozen_location(Path, Row) of
                 {ok, #{driver := garage} = Location} ->
-                    attachment_storage_garage:presign_snapshot(Location, 600);
+                    {ok, Location, Aid};
                 _ ->
                     {error, historical_location_unverified}
             end;

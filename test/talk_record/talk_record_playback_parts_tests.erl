@@ -40,7 +40,7 @@ edge_target_test_() ->
             meck:new(attachment_storage_garage, [passthrough, no_link]),
             try
                 meck:expect(elib_pg, query, fun(_, _, _) ->
-                    {ok, [#{<<"path">> => <<"private-key">>}]}
+                    {ok, [winner_row()]}
                 end),
                 meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, _) -> ok end),
                 meck:expect(attachment_storage, frozen_location, fun(_, _) ->
@@ -58,25 +58,29 @@ edge_target_test_() ->
                 ),
                 ?assertMatch({error, _}, talk_record_playback_parts:edge_target(Ticket, 1)),
                 ?assertMatch({error, _}, talk_record_playback_parts:edge_target(<<"bad">>, 0)),
+                %% V3（B09）：winner 台账无账 → legacy 分片必须持可信 SHA-256
+                %% proof receipt——无 receipt → fail-closed part_proof_required。
                 meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, _) ->
                     {error, not_confirmed}
                 end),
-                ?assertMatch({error, _}, talk_record_playback_parts:edge_target(Ticket, 0)),
                 meck:expect(elib_pg, query, fun(_, Sql, _) ->
-                    case binary:match(Sql, <<"attach_direct_attempt">>) of
-                        nomatch -> {ok, [#{<<"path">> => <<"private-key">>}]};
-                        _ -> {ok, [#{<<"direct">> => false}]}
-                    end
+                    cond_gate(Sql, no_receipt)
+                end),
+                ?assertMatch(
+                    {error, part_proof_required},
+                    talk_record_playback_parts:edge_target(Ticket, 0)
+                ),
+                %% 有 receipt：legacy 分片可信晋升
+                meck:expect(elib_pg, query, fun(_, Sql, _) ->
+                    cond_gate(Sql, with_receipt)
                 end),
                 ?assertMatch(
                     {ok, {verified_part, <<"signed">>, 5, _}},
                     talk_record_playback_parts:edge_target(Ticket, 0)
                 ),
+                %% direct 账本有账（direct=true）→ 不走 legacy receipt 门
                 meck:expect(elib_pg, query, fun(_, Sql, _) ->
-                    case binary:match(Sql, <<"attach_direct_attempt">>) of
-                        nomatch -> {ok, [#{<<"path">> => <<"private-key">>}]};
-                        _ -> {ok, [#{<<"direct">> => true}]}
-                    end
+                    cond_gate(Sql, direct_ledger)
                 end),
                 ?assertMatch({error, _}, talk_record_playback_parts:edge_target(Ticket, 0)),
                 meck:expect(talk_record_content_common, visible_or_404, fun(_, _) ->
@@ -88,6 +92,39 @@ edge_target_test_() ->
             end
         end)
     end}.
+
+%% query/3 SQL 形态分发（winner 位置 / direct-absence / proof receipt）。
+winner_row() ->
+    #{
+        <<"path">> => <<"private-key">>,
+        <<"file_hash256">> => <<"aa">>,
+        <<"size">> => 5
+    }.
+cond_gate(Sql, no_receipt) ->
+    case binary:match(Sql, <<"FROM attachment WHERE id">>) of
+        nomatch ->
+            case binary:match(Sql, <<"attachment_talk_part_proof">>) of
+                nomatch -> {ok, [#{<<"direct">> => false}]};
+                _ -> {ok, []}
+            end;
+        _ ->
+            {ok, [winner_row()]}
+    end;
+cond_gate(Sql, with_receipt) ->
+    case binary:match(Sql, <<"FROM attachment WHERE id">>) of
+        nomatch ->
+            case binary:match(Sql, <<"attachment_talk_part_proof">>) of
+                nomatch -> {ok, [#{<<"direct">> => false}]};
+                _ -> {ok, [{1}]}
+            end;
+        _ ->
+            {ok, [winner_row()]}
+    end;
+cond_gate(Sql, direct_ledger) ->
+    case binary:match(Sql, <<"FROM attachment WHERE id">>) of
+        nomatch -> {ok, [#{<<"direct">> => true}]};
+        _ -> {ok, [winner_row()]}
+    end.
 
 stream_revocation_test_() ->
     {setup, fun stream_setup/0, fun stream_cleanup/1, fun(_) ->
@@ -108,17 +145,51 @@ stream_revocation_test_() ->
                 #{current_uid => 7, action => part}
             ),
             ?assertEqual(0, meck:num_calls(attachment_derived_artifact, with_live_spool, '_')),
+            %% 416 语义保留在 HEAD Range 探测（GET 一律回 mint 信封）。
             {ok, Bad, _} = talk_record_playback_parts_handler:init(
-                Req#{headers => #{<<"range">> => <<"bytes=999999-">>}}, #{
-                    current_uid => 7, action => part
-                }
+                Req#{
+                    method => <<"HEAD">>,
+                    headers => #{<<"range">> => <<"bytes=999999-">>}
+                },
+                #{current_uid => 7, action => part}
             ),
             ?assertEqual(416, maps:get(status, Bad)),
             ?assertEqual(0, meck:num_calls(attachment_derived_artifact, with_live_spool, '_')),
-            {ok, Redirect, _} = talk_record_playback_parts_handler:init(
+            %% V3 下载直连（B01 §1）：GET 逐请求 recheck → 直签 presigned
+            %% GET，200 JSON 信封 {url, expires_at(unix 秒), method} + 有界
+            %% metadata（size/sha256）；不再 302 边缘。
+            ok = meck:new(attachment_repo, [passthrough, no_link]),
+            ok = meck:new(attachment_storage, [passthrough, no_link]),
+            ok = meck:new(attachment_client_presign, [passthrough, no_link]),
+            meck:expect(elib_pg, query, fun(_, _, _) ->
+                {ok, [#{<<"path">> => <<"part-key">>}]}
+            end),
+            meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, _) -> ok end),
+            meck:expect(attachment_storage, frozen_location, fun(_, _) ->
+                {ok, #{
+                    driver => garage,
+                    container => <<"imboy">>,
+                    key => <<"part-key">>,
+                    garage_config => #{}
+                }}
+            end),
+            meck:expect(attachment_client_presign, presign_frozen, fun(_Loc, Ttl) ->
+                ?assert(Ttl =< 120),
+                {ok, <<"https://s3.example.invalid/b/part?sig=z">>,
+                    erlang:system_time(second) + Ttl}
+            end),
+            {ok, Minted, _} = talk_record_playback_parts_handler:init(
                 Req, #{current_uid => 7, action => part}
             ),
-            ?assertEqual(302, maps:get(status, Redirect)),
+            MintEnvelope = jsone:decode(maps:get(response_body, Minted)),
+            MintPayload = maps:get(<<"payload">>, MintEnvelope),
+            ?assertEqual(
+                <<"https://s3.example.invalid/b/part?sig=z">>, maps:get(<<"url">>, MintPayload)
+            ),
+            ?assertEqual(<<"GET">>, maps:get(<<"method">>, MintPayload)),
+            ?assert(is_integer(maps:get(<<"expires_at">>, MintPayload))),
+            ?assert(is_integer(maps:get(<<"size">>, MintPayload))),
+            ?assert(is_binary(maps:get(<<"sha256">>, MintPayload))),
             ?assertEqual(0, meck:num_calls(attachment_derived_artifact, with_live_spool, '_')),
             put(revoked, true),
             {ok, Denied, _} = talk_record_playback_parts_handler:init(
@@ -161,12 +232,9 @@ stream_setup() ->
             _ -> {ok, #{<<"acl_revision">> => 1, <<"media_status">> => <<"assembling">>}}
         end
     end),
-    meck:new(attachment_edge_redirect, [passthrough, no_link]),
-    meck:expect(attachment_edge_redirect, edge_ready, fun() -> true end),
-    meck:expect(attachment_edge_redirect, redirect, fun(Req, _) -> Req#{status => 302} end),
     meck:new(cowboy_req, [passthrough, unstick, no_link]),
-    meck:expect(cowboy_req, reply, fun(Status, H, _, Req) ->
-        Req#{status => Status, headers => H}
+    meck:expect(cowboy_req, reply, fun(Status, H, B, Req) ->
+        Req#{status => Status, headers => H, response_body => B}
     end),
     meck:expect(cowboy_req, stream_reply, fun(Status, H, Req) ->
         Req#{status => Status, headers => H}
@@ -179,7 +247,15 @@ stream_setup() ->
     ok.
 
 stream_cleanup(_) ->
-    meck:unload([cowboy_req, attachment_edge_redirect]),
+    [
+        catch meck:unload(M)
+     || M <- [
+            cowboy_req,
+            attachment_repo,
+            attachment_storage,
+            attachment_client_presign
+        ]
+    ],
     cleanup(ok).
 
 setup() ->

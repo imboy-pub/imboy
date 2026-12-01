@@ -52,7 +52,6 @@ updated: "2026-11-25"
 
 # 2026-11-07 回册 gradualizer 7 模块 + eqwalizer-lib 3 模块（nightly run 42314812455 首跑实测
 #   NEW=7/NEW=3；attachment-edge/worker-port + talk-record 批次带入，含两 gate 交叉的
-#   attachment_edge_redirect / attachment_worker_port）；eqwalizer 预算 52→55（nightly.yml
 #   fallback 同步）。同批移除 full-eunit 6 个 FIXED（该 run 全量实测通过，套件间干扰
 #   已随 #39 EUnit runner 加固消除，棘轮收紧为空册）。
 # 2026-11-01 回册 eqwalizer-lib 21 模块（run 41360214828 分类 NEW=21；channel-group-ux /
@@ -123,8 +122,6 @@ gates:
     source: "2026-11-07 回册：run 42314812455 NEW=3（attachment 批次），预算 52→55；2026-11-01 回册 21 后 52；首版 2026-08-22 elp 1.1.0 lib 层 31"
     known_failures:
       - alipay_openapi
-      - attachment_edge_proxy_handler
-      - attachment_edge_redirect
       - attachment_worker_port
       - bot_webhook_guard
       - elib_async
@@ -252,7 +249,6 @@ gates:
       - attach_logic
       - attachment_avatar_alias_repo
       - attachment_download_handler
-      - attachment_edge_redirect
       - attachment_repo
       - attachment_upload_logic
       - attachment_worker_port
@@ -902,7 +898,6 @@ gates:
       - src/lib/alipay_openapi.erl
       - src/lib/attachment_content_receipt.erl
       - src/lib/attachment_content_worker.erl
-      - src/lib/attachment_edge_proxy_handler.erl
       - src/lib/attachment_guards_activation_check.erl
       - src/lib/attachment_storage/attachment_storage.erl
       - src/lib/attachment_storage/attachment_storage_garage.erl

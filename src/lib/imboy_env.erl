@@ -225,7 +225,6 @@ override_from_env() ->
     %% IMBOY_CS_WIDGET_SUBJECT_KEY_FILE / IMBOY_CS_WIDGET_IDENTITY_KEYS_FILE
     %% 文件变体：读文件内容为值，文件权限必须 0600，双源同给 fail-closed。
     ok = imboy_env_overrides:override_cs_widget(),
-    ok = imboy_env_overrides:override_edge_token(),
 
     %% BE-W01：CORS 三面 origin 名单（widget 应用 origin / admin origin），
     %% 逗号分隔；消费方 cors_middleware 按 API 面精确校验。

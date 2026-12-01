@@ -53,40 +53,54 @@ stream(Req, Uid, Rid, Ticket, Seq) ->
 
 respond(Req, Uid, Rid, Ticket, Seq, P) ->
     Size = maps:get(<<"byte_size">>, P),
-    case talk_record_playback_handler:byte_range(cowboy_req:header(<<"range">>, Req), Size) of
-        {ok, Status, Start, Length} ->
-            H = headers(Status, Start, Length, Size),
-            case cowboy_req:method(Req) of
-                <<"HEAD">> ->
+    case cowboy_req:method(Req) of
+        <<"HEAD">> ->
+            %% HEAD 语义不变：有界元数据 + 逐请求 recheck（Range 探测保留）。
+            case
+                talk_record_playback_handler:byte_range(cowboy_req:header(<<"range">>, Req), Size)
+            of
+                {ok, Status, Start, Length} ->
+                    H = headers(Status, Start, Length, Size),
                     case talk_record_playback_parts:recheck_part(Uid, Rid, Ticket, Seq, P) of
                         ok -> cowboy_req:stream_reply(Status, H, Req);
                         {error, Reason} -> deny(Req, Reason)
                     end;
                 _ ->
-                    send_source(Req, Uid, Rid, Ticket, Seq, P, Status, Start, Length, H)
+                    cowboy_req:reply(
+                        416,
+                        #{
+                            <<"cache-control">> => <<"no-store">>,
+                            <<"content-range">> =>
+                                <<"bytes */", (integer_to_binary(Size))/binary>>
+                        },
+                        <<>>,
+                        Req
+                    )
             end;
         _ ->
-            cowboy_req:reply(
-                416,
-                #{
-                    <<"cache-control">> => <<"no-store">>,
-                    <<"content-range">> => <<"bytes */", (integer_to_binary(Size))/binary>>
-                },
-                <<>>,
-                Req
-            )
+            %% V3 下载直连：GET 不再 302 边缘——直签 presigned GET，回
+            %% JSON 信封 {url, expires_at(unix 秒), method} + 既有有界
+            %% metadata（size/sha256）；播放器直连 S3（Range resume）。
+            mint_envelope(Req, Uid, Rid, Ticket, Seq)
     end.
 
-send_source(Req, Uid, Rid, Ticket, Seq, Expected, _Status, _Start, _Length, _H) ->
-    case talk_record_playback_parts:recheck_part(Uid, Rid, Ticket, Seq, Expected) of
-        ok ->
-            case attachment_edge_redirect:edge_ready() of
-                true ->
-                    EdgeTicket = <<"parts:", (integer_to_binary(Seq))/binary, ":", Ticket/binary>>,
-                    attachment_edge_redirect:redirect(Req, EdgeTicket);
-                false ->
-                    cowboy_req:reply(503, #{<<"cache-control">> => <<"no-store">>}, <<>>, Req)
-            end;
+mint_envelope(Req, Uid, Rid, Ticket, Seq) ->
+    case talk_record_playback_parts:mint_part(Uid, Rid, Ticket, Seq) of
+        {ok, {Url, ExpiresAt, Size, Hash}} ->
+            Req1 = cowboy_req:set_resp_header(
+                <<"cache-control">>, <<"private, no-store">>, Req
+            ),
+            elib_response:success(
+                Req1,
+                #{
+                    <<"url">> => Url,
+                    <<"expires_at">> => ExpiresAt,
+                    <<"method">> => <<"GET">>,
+                    <<"size">> => Size,
+                    <<"sha256">> => Hash
+                },
+                "success."
+            );
         {error, Reason} ->
             deny(Req, Reason)
     end.
@@ -115,7 +129,9 @@ deny(Req, Reason) ->
     Status =
         case Reason of
             not_found -> 404;
-            playback_media_unavailable -> 409;
+            %% legacy 分片无 SHA-256 proof receipt → fail-closed（B09）：
+            %% 与媒体不可用同档 409，不晋升不隐藏为 403 授权噪声。
+            R when R =:= playback_media_unavailable; R =:= part_proof_required -> 409;
             playback_busy -> 429;
             _ -> 403
         end,
