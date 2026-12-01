@@ -378,8 +378,16 @@ groups:
             主机内存使用率为 {{ $value | humanizePercentage }}，系统即将 OOM（持续 2 分钟）。
             Host memory usage is {{ $value | humanizePercentage }}; system is near OOM (for 2 minutes).
 
-      # 磁盘使用率 > 80% → WARNING（等保2.0 日志留存 180 天要求）
-      # Disk usage > 80% → WARNING (MLPS 2.0 180-day log retention requirement)
+      # 磁盘使用率 > 80% → WARNING。
+      # 事实口径（P0-05 留存合同）：本告警保护的是宿主盘容量 —— Prometheus TSDB
+      # 指标样本按 --storage.tsdb.retention.time=180d 在本地保留
+      # （docker-compose.yml prod_imboy_prometheus），且未设 retention.size，
+      # 空间耗尽前仅靠本告警兜底。它**不构成**等保2.0「安全审计日志留存 ≥180 天」
+      # 的实现证据（审计日志留存 = TARGET/NOT_PROVEN，需外部归档；
+      # 见 docker-compose.yml 头部留存说明）。
+      # Disk usage > 80% → WARNING. Guards host disk capacity: Prometheus TSDB
+      # samples are kept locally for 180d by flag (no retention.size set), but
+      # this is metric retention only — NOT evidence of MLPS audit-log retention.
       - alert: IMBoyHighDiskUsage
         expr: >
           (

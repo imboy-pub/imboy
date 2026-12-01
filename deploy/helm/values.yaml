@@ -189,12 +189,31 @@ externalDatabase:
   database: imboy_pro
   # 用户名和密码来自 secret.yaml（不在此硬编码）
 
+# ---------- Garage S3 附件存储（P0-03 endpoint 三元组）----------
+# Garage 不在本 chart 内部署；三类 endpoint 语义与 docker-compose.yml /
+# deploy/.env.example 完全一致，不得混用：
+#   endpoint：服务端 Pod → Garage 的 S3 API（集群内可达地址，非客户端 URL）。
+#   publicEndpoint：客户端可达的 S3 API（presign 直传/下载 URL 基址）。
+#   publicBaseUrl：匿名公开资源（scope=public）的 Website 基址（客户端可达）。
+# 留空 = 沿用镜像内 sys.config 默认（s3.imboy.pub 为官方示例域，不强制）。
+# 客户端两值禁止指向集群内地址（如 garage:3900）；s3.imboy.pub 只是示例域名。
+garage:
+  endpoint: ""
+  publicEndpoint: ""
+  publicBaseUrl: ""
+  bucket: "imboy"
+  publicBucket: "imboy-public"
+  # access/secret key 来自 secret.yaml（不在此硬编码）
+
 # ---------- Secrets（值填入 values.prod.yaml 或通过 --set 传入）----------
 secrets:
   # 数据库
   postgresUser: ""
   postgresPassword: ""
   postgresDb: ""
+  # Garage S3 凭据（Garage 生态惯例 GK 前缀 access key；secret ≥ 32 字符）
+  garageAccessKey: ""
+  garageSecretKey: ""
   # 业务密钥
   jwtKey: ""
   postgreAesKey: ""

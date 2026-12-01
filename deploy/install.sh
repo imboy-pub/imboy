@@ -878,6 +878,22 @@ adm="$(get_var ADMIN_DOMAIN)"
 cs="$(get_var CS_WIDGET_DOMAIN)"
 rtc="$(get_var RTC_DOMAIN || true)"
 turn="$(get_var TURN_DOMAIN || true)"
+# P0-03：输出实际生效的 S3 API 公网 URL（.env 显式值优先，否则 compose 默认
+# https://<API_DOMAIN>/s3）。三元组的另一端 IMBOY_GARAGE_ENDPOINT（服务端内网
+# http://garage:3900）与 IMBOY_GARAGE_PUBLIC_BASE_URL（匿名公开 Website，可选）
+# 不在此展示；公开 Website 未显式配置时提示镜像默认基址仅为官方示例域。
+garage_public_endpoint="$(get_var IMBOY_GARAGE_PUBLIC_ENDPOINT || true)"
+if [ -n "$garage_public_endpoint" ]; then
+  s3_api_display="$garage_public_endpoint  (.env IMBOY_GARAGE_PUBLIC_ENDPOINT 显式配置)"
+else
+  s3_api_display="https://${api}/s3  (compose 默认：经 nginx /s3 反代，3900 不暴露公网)"
+fi
+garage_public_base="$(get_var IMBOY_GARAGE_PUBLIC_BASE_URL || true)"
+if [ -n "$garage_public_base" ]; then
+  s3_web_display="https://${api} 不承载匿名公开桶；Website = ${garage_public_base} (.env 显式配置)"
+else
+  s3_web_display="未显式配置（匿名公开资源沿用镜像内基址 = 官方示例域，客户部署请设置 IMBOY_GARAGE_PUBLIC_BASE_URL）"
+fi
 if [ -n "$ADMIN_PHONE" ]; then
   admin_hint="（超管已创建，ADMIN_ID=${admin_id:-见上方输出}，可直接登录）"
 else
@@ -898,7 +914,8 @@ cat <<EOF
    客服 Widget      : https://${cs}  (snippet: /v1/loader.js + data-widget-id)
    LiveKit 信令     : $(if [ "$IMBOY_DEPLOY_CHECK_RTC" = 1 ]; then printf "wss://%s" "$rtc"; else printf "未启用 / Disabled"; fi)
    LiveKit TURN     : $(is_true "$TURN_ENABLED_VALUE" && printf 'turn(s):%s:3478|%s  (UDP 3478 / TLS / relay 50201-50500)' "$turn" "$(is_true "$SNI_ENABLED_VALUE" && printf 443 || printf 5349)" || printf '未启用（LIVEKIT_TURN_ENABLED=true 开启，前置条件见 .env.example）')
-   Garage S3        : https://${api}/s3  (3900 不暴露公网)
+   Garage S3 API    : ${s3_api_display}
+   Garage S3 Website: ${s3_web_display}
 EOF
 if is_true "$UPTRACE_ENABLED_VALUE"; then
   cat <<EOF

@@ -402,6 +402,11 @@
   disposition: keep
   purpose: "W0 文档/证据 ledger 一致性校验"
   evidence: "w0 README/report"
+- path: scripts/check_compose_manifest.py
+  category: core
+  disposition: keep
+  purpose: "P2-05 Compose 与受控清单一致性门禁（渲染 vs fixture）"
+  evidence: "scripts/test/test_compose_manifest_gate.py; COMPOSE_GOVERNANCE_V2 P2-05"
 - path: scripts/check_cron_config.sh
   category: core
   disposition: keep
@@ -1622,6 +1627,11 @@
   disposition: keep
   purpose: "脚本/文档/.qa 锚定门禁"
   evidence: "community_rtc_wss_shell_test.sh; compose-operations.md"
+- path: scripts/test/compose_test_support.py
+  category: core
+  disposition: keep
+  purpose: "P2 车道 Compose 渲染测试共享夹具（hermetic env / render）"
+  evidence: "test_compose_profile_matrix.py; test_gateway_mutual_exclusion.py; check_compose_manifest.py"
 - path: scripts/test/cs_deploy_unit_test.sh
   category: acceptance
   disposition: keep
@@ -1911,6 +1921,11 @@
   disposition: keep
   purpose: "CI 点名的脚本自测/门禁"
   evidence: "backend-ci.yml:623; nightly.yml:170"
+- path: scripts/test/pg_exporter_least_privilege_test.sh
+  category: core
+  disposition: keep
+  purpose: "P0-04 postgres_exporter 最小权限合同（compose 无回退 + preflight fail-fast）"
+  evidence: "COMPOSE_GOVERNANCE_V2 P0-04; deploy/prometheus/postgres-exporter-account.sql"
 - path: scripts/test/pinned_pg_eunit_gate.sh
   category: acceptance
   disposition: keep
@@ -1960,6 +1975,11 @@
   disposition: keep
   purpose: "脚本/文档/.qa 锚定门禁"
   evidence: ".qa/yield-registry:36（phase1 g18 现役后继）"
+- path: scripts/test/test_api_docs_port_contract.py
+  category: core
+  disposition: keep
+  purpose: "P2-04 api_docs 端口合同（8081 loopback / 8080 不冲突 / prod 不隐式启用）"
+  evidence: "COMPOSE_GOVERNANCE_V2 P2-04"
 - path: scripts/test/test_attachment_lifecycle_v5_adapter_w3_evidence.py
   category: acceptance
   disposition: keep
@@ -2050,6 +2070,16 @@
   disposition: keep
   purpose: "CI 点名的脚本自测/门禁"
   evidence: "backend-ci.yml:146"
+- path: scripts/test/test_compose_manifest_gate.py
+  category: core
+  disposition: keep
+  purpose: "P2-05 门禁自测（当前一致 + 篡改必败 + 文档清单钩子）"
+  evidence: "scripts/check_compose_manifest.py; scripts/test/fixtures/compose_manifest.json"
+- path: scripts/test/test_compose_profile_matrix.py
+  category: core
+  disposition: keep
+  purpose: "P2-01 16 组合 Profile 展开矩阵（真实 compose config 渲染断言）"
+  evidence: "artifacts/A1_profile_matrix.tsv; COMPOSE_GOVERNANCE_V2 P2-01"
 - path: scripts/test/test_contract_route_sources.py
   category: acceptance
   disposition: keep
@@ -2061,6 +2091,16 @@
   disposition: keep
   purpose: "CI 点名的脚本自测/门禁"
   evidence: "backend-runtime.yml:16"
+- path: scripts/test/test_garage_disposable_roundtrip.py
+  category: acceptance
+  disposition: keep
+  purpose: "P2-03 disposable Garage PUT/GET/HEAD/Range/SigV4 实测（一次性实例，测毕销毁）"
+  evidence: "COMPOSE_GOVERNANCE_V2 P2-03; 本地 dxflrs/garage:v2.4.1 镜像"
+- path: scripts/test/test_gateway_mutual_exclusion.py
+  category: core
+  disposition: keep
+  purpose: "P2-02 网关互斥（默认/TURN/SNI 端口唯一、PROXY protocol 仅 SNI、非法混合被拒）"
+  evidence: "COMPOSE_GOVERNANCE_V2 P2-02; A2-D4"
 - path: scripts/test/test_gitleaks_gate.py
   category: core
   disposition: keep
@@ -2087,6 +2127,11 @@
   purpose: "目标模块/迁移/脚本的 unittest（无 CI 入口，建议接线 quality.yml）"
   evidence: "zero-ref；目标在仓"
   notes: "unwired-unittest"
+- path: scripts/test/test_s3_cors_static.py
+  category: core
+  disposition: keep
+  purpose: "P2-03 静态：nginx 层 CORS method/header/expose 与直传合同对齐、签名 query 不落日志"
+  evidence: "COMPOSE_GOVERNANCE_V2 P2-03; src signer 事实由 A5 车道负责"
 - path: scripts/test/test_sbom_workflow.py
   category: core
   disposition: keep

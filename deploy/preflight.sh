@@ -593,11 +593,63 @@ else
     ok "Garage S3 已配置（单机内置服务）"
 fi
 
+# ── P0-03 S3 endpoint 三元组泄漏门：客户端可达的 URL 不得指向 compose 内网地址 ──
+# IMBOY_GARAGE_ENDPOINT 允许（且默认）为 http://garage:3900（服务端容器内访问）；
+# IMBOY_GARAGE_PUBLIC_ENDPOINT（presign 直传/下载）与 IMBOY_GARAGE_PUBLIC_BASE_URL
+# （匿名公开资源 Website 基址）会下发到客户端，填内网地址等于附件功能全挂。
+garage_url_is_internal() {
+    local url="$1"
+    [[ "$url" == *"garage:3900"* || "$url" == *"garage:3902"* || "$url" == "http://garage"* || "$url" == "https://garage"* ]]
+}
+if [[ -n "${IMBOY_GARAGE_PUBLIC_ENDPOINT:-}" ]] && garage_url_is_internal "${IMBOY_GARAGE_PUBLIC_ENDPOINT}"; then
+    err "IMBOY_GARAGE_PUBLIC_ENDPOINT 是客户端可达地址，禁止指向 compose 内网（garage:3900/3902）；请用 https://<API_DOMAIN>/s3（默认）或独立 S3 域名"
+fi
+if [[ -n "${IMBOY_GARAGE_PUBLIC_BASE_URL:-}" ]] && garage_url_is_internal "${IMBOY_GARAGE_PUBLIC_BASE_URL}"; then
+    err "IMBOY_GARAGE_PUBLIC_BASE_URL 是匿名公开资源地址，禁止指向 compose 内网（garage:3900/3902）；请填客户端可达的公开 Website 域名"
+fi
+# 未显式配置不算错误（特殊部署形态不卡死），但必须告知将生效的兜底值（A5-P03-4）。
+if [[ -n "${IMBOY_GARAGE_PUBLIC_ENDPOINT:-}" ]]; then
+    ok "S3 API 公网 endpoint 已显式配置（已通过内网地址泄漏检查）"
+else
+    warn "IMBOY_GARAGE_PUBLIC_ENDPOINT 未设置：将生效兜底值 https://<API_DOMAIN>/s3（nginx /s3 反代 garage:3900，S3 API 经 API 域名）；独立 S3 域名部署需在 .env 显式设置"
+fi
+if [[ -n "${IMBOY_GARAGE_PUBLIC_BASE_URL:-}" ]]; then
+    ok "S3 公开 Website 基址已显式配置（已通过内网地址泄漏检查）"
+else
+    warn "IMBOY_GARAGE_PUBLIC_BASE_URL 未设置：将生效兜底值 = 镜像内 sys.config 默认（官方示例域名，仅供 imboy.pub 官方部署）；客户自部署应显式设置匿名公开资源 Website 地址"
+fi
+
 # 附件存储注册表 fail-closed：镜像内 sys.config 空根，不派生就意味着所有上传 503。
 REGISTRY_FROM_GARAGE=$(echo "${IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 case "$REGISTRY_FROM_GARAGE" in
     true|1) ok "附件存储注册表按 IMBOY_GARAGE_* 派生（IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE=true）" ;;
     *) warn "IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE 已关闭：除非镜像内 sys.config 显式登记了 attachment_storage_registry 根，否则附件上传将返回 503 upload_root_unavailable" ;;
+esac
+
+# ── P0-04：monitoring 启用时 postgres_exporter 必须使用专用只读账号 ───────────
+# Compose 已删除 PG_EXPORTER_* → POSTGRES_* 回退；这里 fail-fast 保证 monitoring
+# 档不会带着空账号或复用主库账号上线（exporter 只需要 pg_monitor 只读角色，
+# 幂等建号 SQL 见 deploy/prometheus/postgres-exporter-account.sql）。
+# 报错不回显任何 secret 值。monitoring 未启用时不要求配置 exporter 凭据。
+case ",${COMPOSE_PROFILES:-}," in
+    *,monitoring,*)
+        echo ""
+        echo "▶ 2d. 检查 monitoring 导出器账号 / Checking monitoring exporter account"
+        if [[ -z "${PG_EXPORTER_USER:-}" || -z "${PG_EXPORTER_PASSWORD:-}" ]]; then
+            err "monitoring 已启用但 PG_EXPORTER_USER / PG_EXPORTER_PASSWORD 未设置 —— postgres_exporter 禁止回退主库凭据，请先按 deploy/prometheus/postgres-exporter-account.sql 建号并在 .env 填写"
+        else
+            if [[ "${PG_EXPORTER_USER}" == "${POSTGRES_USER:-}" ]]; then
+                err "PG_EXPORTER_USER 不得与 POSTGRES_USER 相同（exporter 必须使用独立只读账号，不复用应用库账号）"
+            fi
+            if [[ "${PG_EXPORTER_PASSWORD}" == "${POSTGRES_PASSWORD:-}" ]]; then
+                err "PG_EXPORTER_PASSWORD 不得与 POSTGRES_PASSWORD 相同（监控凭据泄露不得波及主库）"
+            fi
+            if [[ "${PG_EXPORTER_USER}" == "postgres" ]]; then
+                err "PG_EXPORTER_USER 不得为 postgres 超级用户"
+            fi
+            ok "postgres_exporter 使用专用只读账号（独立于主库凭据）"
+        fi
+        ;;
 esac
 
 # SENTRY_DSN 是可选的，但警告

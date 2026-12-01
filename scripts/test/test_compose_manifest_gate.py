@@ -1,0 +1,74 @@
+"""P2-05 wrapper: the manifest gate passes on the current compose and fails
+on deliberate fixture tampering (proving it is not a no-op)."""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+GATE = ROOT / "scripts" / "check_compose_manifest.py"
+FIXTURE = ROOT / "scripts" / "test" / "fixtures" / "compose_manifest.json"
+
+
+class ManifestGateTests(unittest.TestCase):
+    @staticmethod
+    def make_mirror(tmp):
+        """Minimal repo mirror so the gate resolves its own ROOT layout."""
+        work = Path(tmp) / "repo-mirror"
+        (work / "scripts" / "test" / "fixtures").mkdir(parents=True)
+        (work / "deploy").mkdir()
+        shutil.copy2(GATE, work / "scripts" / "check_compose_manifest.py")
+        shutil.copy2(ROOT / "scripts" / "test" / "compose_test_support.py",
+                     work / "scripts" / "test" / "compose_test_support.py")
+        shutil.copy2(ROOT / "docker-compose.yml", work / "docker-compose.yml")
+        shutil.copy2(ROOT / ".env.example", work / ".env.example")
+        shutil.copy2(ROOT / "deploy" / ".env.example", work / "deploy" / ".env.example")
+        return work
+
+    def test_gate_passes_on_current_compose(self):
+        result = subprocess.run([sys.executable, "-I", str(GATE)],
+                                text=True, capture_output=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("== PASS", result.stdout)
+
+    def test_gate_fails_on_fixture_tampering(self):
+        with tempfile.TemporaryDirectory(prefix="imboy-manifest-tamper-") as tmp:
+            work = self.make_mirror(tmp)
+            tampered = json.loads(FIXTURE.read_text())
+            first_combo = next(iter(tampered["combos"]))
+            tampered["combos"][first_combo]["services"]["ghost_service"] = {
+                "image": "ghost:latest", "container_name": None, "profiles": [],
+                "ports": [], "volumes": [], "mem_limit": None, "cap_drop": [],
+                "security_opt": [], "read_only": False, "pid": None, "user": None,
+                "privileged": False, "healthcheck": False,
+            }
+            (work / "scripts" / "test" / "fixtures" / "compose_manifest.json").write_text(
+                json.dumps(tampered))
+            result = subprocess.run(
+                [sys.executable, "-I", str(work / "scripts" / "check_compose_manifest.py")],
+                text=True, capture_output=True, timeout=300, cwd=str(work))
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("== FAIL: compose manifest drift ==", result.stdout)
+            # The phantom service exists only in the (tampered) fixture.
+            self.assertIn("ghost_service", result.stdout)
+
+    def test_gate_fails_when_doc_inventory_diverges(self):
+        with tempfile.TemporaryDirectory(prefix="imboy-manifest-inventory-") as tmp:
+            work = self.make_mirror(tmp)
+            tampered = json.loads(FIXTURE.read_text())
+            tampered["services_doc_inventory"] = ["stale_service_only_in_docs"]
+            (work / "scripts" / "test" / "fixtures" / "compose_manifest.json").write_text(
+                json.dumps(tampered))
+            result = subprocess.run(
+                [sys.executable, "-I", str(work / "scripts" / "check_compose_manifest.py")],
+                text=True, capture_output=True, timeout=300, cwd=str(work))
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("services_doc_inventory diverges", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -2,140 +2,52 @@
 #
 # 在仓库根目录执行 / Run from the repository root.
 #
-# Profile 使用约定 / Project convention:
-#   - 第一个 --profile 写运行环境：dev | test | prod；每条命令只选一个环境。
-#   - 后续 --profile 追加该环境需要的可选服务组，可写 0..N 个。
-#   - 这是本项目的命令书写约定，不是 Docker Compose 的特殊语法。
-#   - Compose 将所有 --profile 视为同级、累加的 OR 条件；顺序不影响启用结果。
-#   - Profile 本身不提供环境互斥或数据隔离；test 仍须使用独立 -p、.env、网络和数据卷。
-#   - 当前单文件保留 test-*、prod-turn、prod-sni 等环境专属/兼容组；
-#     生产 TURN/SNI 由 deploy/.env 和 install.sh 选择，不要手工混合网关组合。
+# ─── Profile 约定 / Profile convention ────────────────────────────────────────
+#   - 第一个 --profile 写运行环境标签：dev | test | prod（pro 是历史兼容的单 PG 入口）；
+#     每条命令只选一个环境；后续 --profile 追加该环境需要的可选服务组（0..N 个）。
+#   - 这是本项目的命令书写约定，不是 Docker Compose 的特殊语法：Compose 将所有
+#     --profile 视为同级、累加的 OR 条件，顺序不影响启用结果；profile 不提供环境
+#     互斥或数据隔离，test 仍须使用独立 -p、.env、网络和数据卷。
+#   - 生产 TURN/SNI 网关由 deploy/.env + install.sh 选择：安装器用
+#     IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway 解除默认 nginx 绑定
+#     后才叠加 prod-turn / prod-sni。不要手工混选网关 profile —— 同族服务共享
+#     container_name，混选在 docker compose config 阶段即被拒绝（重名报错）。
 #
-# Examples:
-#   docker compose --profile dev --profile gateway --profile api --profile admin up -d
-#   docker compose --env-file deploy/.env --profile prod --profile monitoring up -d
-#   docker compose -p imboy-test --env-file .env.test --profile test --profile test-uptrace up -d
+# ─── 安全合同警告 / Security contract warnings ───────────────────────────────
+#   - SNI 网关（prod-sni）：HAProxy 独占公网 TCP 443 按 SNI 分流，nginx 只持 80；
+#     PROXY protocol 只在 SNI 路径启用（nginx realip 只信任 haproxy 固定 IP，
+#     LiveKit 同样只信任该 IP /32）。
+#   - TURN（prod-turn）：LiveKit 直接监听 TLS 5349（TURN_443=BLOCKED，443/TCP 只归
+#     nginx）；与默认网关互斥。
+#   - S3 SigV4 反代（nginx /s3/）：不得改写 Host、规范化路径与查询串 —— 签名依赖
+#     原样字节；access log 用 s3_nosig 格式，不落签名 query。
+#   - 数据卷不兼容变更禁改：imboy_pg18_data 及 prometheus/grafana/pushgateway 的
+#     固定卷名是数据兼容合同（改名 = 丢库）；PG 不迁移到 macOS bind mount。
 #
-# 服务用途、是否必需、推荐组合和资源规划：
-# docs/guides/operations/deployment/compose-services.md
-#
-# 生产一键安装 / One-command production install（默认即本编排，prod_* 服务前缀）：
-#   cd deploy && bash install.sh
-#
-# 本地开发依赖 / Local development dependencies (PostgreSQL, Garage)
-# docker compose --profile dev up -d
-#   该组合共启动 2 个容器 / 2 containers：
-#     garage     → (compose 默认名)   S3 兼容对象存储，附件落 Garage（3900）
-#     imboy_pg18 → imboy_pg18         PostgreSQL 18 + 扩展（4323，4 GiB 上限）
-#   ▸ 只有依赖服务：应用本体 imboy_backend 的 profile 是 api，需另加 --profile api；
-#     后台 / Widget / LiveKit 同理（admin / widget / livekit）。本地推荐 scripts/dev_setup.sh。
-#
-# 开发加反向代理 / Development with reverse proxy
-# docker compose --profile dev --profile gateway up -d
-#   该组合共启动 3 个容器：
-#     garage      → (compose 默认名)  对象存储（3900）
-#     imboy_pg18  → imboy_pg18         PostgreSQL 18（4323）
-#     imboy_nginx → (compose 默认名)   开发网关（8080）
-#   ▸ gateway 只增量 imboy_nginx 一个：它按 API_DOMAIN / ADMIN_DOMAIN / CS_WIDGET_DOMAIN /
-#     RTC_DOMAIN / FILES_DOMAIN 划分虚拟主机反代，故通常再叠 --profile api --profile admin。
-#
-# 基础生产栈 / Base production stack
-# docker compose --env-file deploy/.env --profile prod up -d
-#   该组合共启动 7 个容器 / 7 containers（服务名 → container_name）：
-#     prod_imboy_pg18    → prod_imboy_pg18  PostgreSQL 18 + 扩展（5432，4 GiB 上限）
-#     prod_garage        → imboy_garage      S3 兼容对象存储，承载附件（1 GiB）
-#     prod_imboy_backend → imboy_backend     Erlang/OTP 应用服务（9800，8 GiB）
-#     prod_imboy_admin   → imboy_admin       管理后台静态站点（256 MiB）
-#     prod_imboy_widget  → imboy_widget      客服托管 Widget 静态站点（128 MiB）
-#     prod_imboy_nginx   → imboy_nginx       反向代理与 TLS 终结（80/443）
-#     prod_imboy_certbot → imboy_certbot     TLS 证书自动续期（无对外端口）
-#   ▸ 不含音视频（+ rtc）与观测栈（+ monitoring / uptrace）；网关形态由 deploy/.env 与
-#     install.sh 选择，勿与 prod-turn / prod-sni 手工叠加。
-#
-# 生产加音视频 / Production with LiveKit
-# docker compose --env-file deploy/.env --profile prod --profile rtc up -d
-#   该组合共启动 8 个容器 / 8 containers（服务名 → container_name）：
-#     prod_imboy_pg18    → prod_imboy_pg18  PostgreSQL 18 + 扩展（PostGIS/TimescaleDB/pgRouting/roaringbitmap/pg_jieba）
-#     prod_garage        → imboy_garage      S3 兼容对象存储，承载附件
-#     prod_imboy_backend → imboy_backend     Erlang/OTP 应用服务（9800）
-#     prod_imboy_admin   → imboy_admin       管理后台静态站点
-#     prod_imboy_widget  → imboy_widget      客服托管 Widget 静态站点
-#     prod_imboy_nginx   → imboy_nginx       反向代理与 TLS 终结（80/443）
-#     prod_imboy_certbot → imboy_certbot     TLS 证书自动续期（无对外端口）
-#     prod_imboy_livekit → imboy_livekit     LiveKit SFU 音视频媒体面（rtc 唯一增量）
-#   ▸ rtc 只增量 prod_imboy_livekit 一个；其余 7 个由 prod 基础生产栈提供，
-#     因此「加音视频」不是另一套栈，只是在基础栈上追加媒体服务。
-#   ▸ LiveKit 端口：7880 仅绑 127.0.0.1（TLS 由 nginx 终结）、TCP 7881（ICE/TCP 兜底）、
-#     UDP 50000-50200 直连宿主 —— 后两者需在防火墙/云安全组放行。
-#   ▸ nginx 的 profile 为 ${IMBOY_PROD_DEFAULT_GATEWAY_PROFILE:-prod}；安装器切换到
-#     TURN/SNI 网关时会解除此默认绑定，故不要与 prod-turn / prod-sni 手工叠加。
-#   逐服务用途、必要性与资源规划见 docs/guides/operations/deployment/compose-services.md
-#
-# 生产加监控 / Production with Prometheus and Grafana
-# docker compose --env-file deploy/.env --profile prod --profile monitoring up -d
-#   该组合共启动 12 个容器（基础 7 + 监控 5）：
-#     基础 7 个同「基础生产栈」：prod_imboy_pg18 / prod_garage / prod_imboy_backend /
-#       prod_imboy_admin / prod_imboy_widget / prod_imboy_nginx / prod_imboy_certbot
-#     prod_imboy_prometheus        → imboy_prometheus   指标采集与存储（9090，1 GiB）
-#     prod_imboy_grafana           → imboy_grafana      仪表盘（3000，512 MiB）
-#     prod_imboy_node_exporter     → node_exporter      宿主指标导出（128 MiB）
-#     prod_imboy_postgres_exporter → postgres_exporter  PG 指标导出（128 MiB）
-#     prod_imboy_pushgateway       → imboy_pushgateway  短生命周期任务指标推送（9091，128 MiB）
-#
-# 生产加监控和追踪 / Production with monitoring and Uptrace
-# docker compose --env-file deploy/.env --profile prod --profile monitoring --profile uptrace up -d
-#   该组合共启动 16 个容器（基础 7 + 监控 5 + 追踪 4）：
-#     uptrace 额外增量的 4 个（其余 12 个同「生产加监控」）：
-#     uptrace            → imboy_uptrace            Trace/日志聚合与 UI（2 GiB，经 nginx 反代）
-#     uptrace_clickhouse → imboy_uptrace_clickhouse Trace 列存后端（4 GiB，uptrace_private 内网）
-#     uptrace_pg_init    → (compose 默认名)         一次性 Job：在 prod_imboy_pg18 建 uptrace 角色与库
-#     uptrace_redis      → imboy_uptrace_redis      Uptrace 内部缓存（uptrace_private 内网）
-#   ▸ uptrace_redis 是全仓「零 Redis」约束的唯一例外（仅追踪链路、独立 internal 网络、密码必填）；
-#     业务栈（含 LiveKit）仍零 Redis。
-#
-# 预览服务清单 / Preview the selected services
-# docker compose --env-file deploy/.env --profile prod --profile monitoring --profile uptrace config --services
-#   ▸ 上面每个用法标注的容器数量与服务名都可用这条命令复核（换成对应 --profile 组合即可）；
-#     它输出服务名而非 container_name，且已解析 depends_on 与 profile 变量
-#     （如 IMBOY_PROD_DEFAULT_GATEWAY_PROFILE）。加 -q 只做语法校验、不打印清单。
-#
-# 生产命令需要先填写 deploy/.env / Prepare deploy/.env before running production commands.
-# TURN 和共享 443 是 prod 的可选、互斥网关组合，均包含 LiveKit。
-# TURN and shared 443 replace the default gateway; do not combine these options.
-# IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway docker compose --env-file deploy/.env --profile prod --profile prod-turn up -d
-# IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway docker compose --env-file deploy/.env --profile prod --profile prod-sni up -d
-# 隔离测试 / Isolated test stack (prepare .env.test from .env.example with test credentials)
-# docker compose -p imboy-test --env-file .env.test --profile test up -d
-# docker compose -p imboy-test --env-file .env.test --profile test --profile test-rtc up -d
-# docker compose -p imboy-test --env-file .env.test --profile test --profile test-monitoring up -d
-# docker compose -p imboy-test --env-file .env.test --profile test --profile test-uptrace up -d
+# ─── 常用命令 / Common commands ───────────────────────────────────────────────
+#   本地依赖（garage + PG，2 容器）：
+#     docker compose --profile dev up -d
+#   开发全栈（再叠网关/API/管理台，可加 widget/livekit/docs）：
+#     docker compose --profile dev --profile gateway --profile api --profile admin up -d
+#   基础生产栈（7 容器；生产命令须先填 deploy/.env）：
+#     docker compose --env-file deploy/.env --profile prod up -d
+#   生产 + 监控（12 容器）/ + 追踪（16 容器，uptrace 含全栈唯一 Redis 例外）：
+#     docker compose --env-file deploy/.env --profile prod --profile monitoring up -d
+#     docker compose --env-file deploy/.env --profile prod --profile monitoring --profile uptrace up -d
+#   预览所选服务（只渲染不启动；加 -q 只做语法校验）：
+#     docker compose --env-file deploy/.env --profile prod --profile monitoring config --services
+#   隔离测试栈（独立 project/env-file/网络/数据卷）：
+#     docker compose -p imboy-test --env-file .env.test --profile test up -d
+#   生产一键安装（默认即本编排，prod_* 服务前缀；输出实际生效的 S3 API/Website URL）：
+#     cd deploy && bash install.sh
+#   逐服务用途/必要性/资源规划 —— 权威文档：
+#     docs/guides/operations/deployment/compose-services.md
 #
 # ─── 依赖镜像 / Image dependencies ────────────────────────────────────────────
-# 产品镜像 ghcr.io/imboy-pub/{imboy-backend,imboy-admin,imboy-widget}:${IMBOY_VERSION}，
-# 版本由 deploy/.env 的 IMBOY_VERSION 单一真源决定；第三方镜像全部 tag+digest 双钉，
-# 升级换 digest 前先核对 RELEASES.md 的 Release Identity 三元组。
+#   产品镜像 ghcr.io/imboy-pub/{imboy-backend,imboy-admin,imboy-widget}:${IMBOY_VERSION}，
+#   版本由 deploy/.env 的 IMBOY_VERSION 单一真源决定；第三方镜像全部 tag+digest 双钉，
+#   升级换 digest 前先核对 RELEASES.md 的 Release Identity 三元组。
 #
-# ─── 日志留存合规说明 / Log Retention Compliance Note ─────────────────────────
-# 等保2.0（GB/T 22239-2019）第三级要求：安全审计日志留存 ≥ 6 个月（约 180 天）。
-# MLPS 2.0 (GB/T 22239-2019) Level-3 requirement: security audit logs retained ≥ 6 months (≈180 days).
-#
-# 实现方案：
-#   prod 核心服务（backend / pg18 / nginx）：max-size=100m × max-file=30 ≈ 3GB，
-#   按平均日志量 ~500MB/天估算可覆盖 180 天（低峰期可超 360 天）。
-#   prod 辅助服务（garage / admin / widget / certbot / livekit / monitoring 等）：
-#   max-size=50m × max-file=30（监控三件套 20m×5），日志量小不影响合规。
-#   dev/test 环境（下方 x-logging 锚点 10m×10）不承载审计日志，不适用本口径。
-#
-# Implementation:
-#   Core prod services (backend / pg18 / nginx): max-size=100m × max-file=30 ≈ 3GB,
-#   covering ~180 days at avg ~500MB/day (may exceed 360 days during low traffic).
-#   Auxiliary prod services: max-size=50m × max-file=30 (monitoring trio 20m×5).
-#   dev/test (x-logging anchor 10m×10) carry no audit logs; not in scope.
-#
-# 注意：上述估算基于容器 stdout/stderr；业务详细日志另挂载 DATA_DIR/backend_log 目录持久化。
-# Note: estimates are based on container stdout/stderr; business logs are also persisted in DATA_DIR/backend_log.
-# ──────────────────────────────────────────────────────────────────────────────
-
 # ─── 共享锚点 / Shared anchors（dev/test 日志口径、开发 PG 模板）──────────────
 x-logging: &logging
   driver: json-file
@@ -225,7 +137,6 @@ services:
       IMBOY_PG_DATABASE: ${IMBOY_PG_DATABASE:-imboy_v1}
       IMBOY_BASE_URL: ${IMBOY_BASE_URL:-http://${API_DOMAIN:-api.localhost}:${NGINX_HTTP_PORT:-8080}}
       IMBOY_WS_URL: ${IMBOY_WS_URL:-ws://${API_DOMAIN:-api.localhost}:${NGINX_HTTP_PORT:-8080}/api/v1/ws}
-      IMBOY_AVATAR_EDGE_BASE_URL: ${IMBOY_BASE_URL:-http://${API_DOMAIN:-api.localhost}:${NGINX_HTTP_PORT:-8080}}
       IMBOY_WIDGET_BASE_URL: http://${CS_WIDGET_DOMAIN:-cs.localhost}:${NGINX_HTTP_PORT:-8080}
       IMBOY_WIDGET_DOMAIN: ${CS_WIDGET_DOMAIN:-cs.localhost}
       IMBOY_CORS_ADMIN_ORIGINS: http://${ADMIN_DOMAIN:-admin.localhost}:${NGINX_HTTP_PORT:-8080}
@@ -509,8 +420,9 @@ services:
       resources:
         limits:
           memory: ${PG_MEM_LIMIT:-4096M}
-    # 等保2.0：核心数据库日志保留 180 天（100m×30≈3GB）
-    # MLPS 2.0: core DB logs retained ~180 days (100m×30≈3GB)
+    # 容器本地日志轮转上限 100m×30≈3GB；轮转即删，不承诺留存天数
+    # （等保2.0 三级 180 天 = TARGET/NOT_PROVEN，需外部归档，见文件头说明）。
+    # Local json-file rotation cap only; no retention promise (MLPS 180d = TARGET).
     logging:
       driver: "json-file"
       options:
@@ -616,7 +528,6 @@ services:
       IMBOY_BASE_URL: https://${API_DOMAIN:-}
       IMBOY_WIDGET_BASE_URL: https://${CS_WIDGET_DOMAIN:-}
       IMBOY_WIDGET_DOMAIN: ${CS_WIDGET_DOMAIN:-}
-      IMBOY_AVATAR_EDGE_BASE_URL: https://${API_DOMAIN:-}
       IMBOY_WS_URL: wss://${API_DOMAIN:-}/api/v1/ws
       IMBOY_JWT_KEY: ${JWT_KEY:-}
       IMBOY_POSTGRE_AES_KEY: ${POSTGRE_AES_KEY:-}
@@ -640,6 +551,12 @@ services:
       #   客户端 PUT/GET https://<API_DOMAIN>/s3/<bucket>/<key>，由 nginx 剥前缀
       #   转发到 garage:3900，无需把 3900 发布公网。
       IMBOY_GARAGE_PUBLIC_ENDPOINT: ${IMBOY_GARAGE_PUBLIC_ENDPOINT:-https://${API_DOMAIN:-}/s3}
+      # public_base_url：匿名公开资源（scope=public）的 Website 基址（客户端可达，
+      # P0-03 三元组之一）。本 compose 栈内不内置 Garage website（3902）路由：
+      # 留空 = 沿用镜像内 sys.config 默认（官方示例域，仅 imboy.pub 官方部署适用；
+      # s3.imboy.pub 只是示例，不强制）；客户部署须在 deploy/.env 显式设置为
+      # 自己的公开 Website 地址。禁止填 garage:3900 等内网地址（preflight 拒绝）。
+      IMBOY_GARAGE_PUBLIC_BASE_URL: ${IMBOY_GARAGE_PUBLIC_BASE_URL:-}
       IMBOY_GARAGE_BUCKET: ${IMBOY_GARAGE_BUCKET:-imboy}
       IMBOY_GARAGE_PUBLIC_BUCKET: ${IMBOY_GARAGE_PUBLIC_BUCKET:-imboy-public}
       IMBOY_GARAGE_ACCESS_KEY: ${IMBOY_GARAGE_ACCESS_KEY:-}
@@ -720,8 +637,10 @@ services:
       resources:
         limits:
           memory: ${BACKEND_MEM_LIMIT:-8192M}
-    # 等保2.0：核心后端日志保留 180 天（100m×30≈3GB）
-    # MLPS 2.0: core backend logs retained ~180 days (100m×30≈3GB)
+    # 容器本地日志轮转上限 100m×30≈3GB；轮转即删，不承诺留存天数
+    # （等保2.0 三级 180 天 = TARGET/NOT_PROVEN，需外部归档，见文件头说明）。
+    # 业务持久化日志另挂载 DATA_DIR/backend_log（独立于本轮转上限，留存由运维归档策略决定）。
+    # Local json-file rotation cap only; business logs persist separately in DATA_DIR/backend_log.
     logging:
       driver: "json-file"
       options:
@@ -750,8 +669,8 @@ services:
       resources:
         limits:
           memory: 256M
-    # 等保2.0：辅助服务日志保留（50m×30≈1.5GB）
-    # MLPS 2.0: auxiliary service log retention (50m×30≈1.5GB)
+    # 容器本地日志轮转上限（50m×30≈1.5GB）；轮转即删，不承诺留存天数。
+    # Local json-file rotation cap only; no retention promise.
     logging:
       driver: "json-file"
       options:
@@ -849,8 +768,12 @@ services:
     container_name: imboy_nginx
     restart: unless-stopped
     depends_on:
-      prod_imboy_backend: {condition: service_healthy}
-      prod_imboy_admin: {condition: service_healthy}
+      # A2-D1：backend/admin 未定义 healthcheck（实证：Compose 对缺 healthcheck 的
+      # 依赖按 started 处理，healthy 条件静默退化）。按"不改运行时行为"原则显式
+      # 声明为 service_started；widget 有真实 healthcheck，保留 healthy 条件。
+      # 补 backend/admin healthcheck 需先在隔离环境实测探针（本轮禁拉镜像）。
+      prod_imboy_backend: {condition: service_started}
+      prod_imboy_admin: {condition: service_started}
       prod_imboy_widget: {condition: service_healthy}
     environment:
       UPTRACE_DOMAIN: ${UPTRACE_DOMAIN:-}
@@ -881,8 +804,11 @@ services:
     # 官方 entrypoint 遇到 /bin/sh 会跳过模板处理；显式以 nginx 重新进入，
     # 先渲染 HTTP 模板再启动 master。保留每 6h reload 加载续期证书。
     command: ["/bin/sh", "/etc/imboy/start-production.sh"]
-    # 等保2.0：nginx 访问日志保留 180 天（100m×30≈3GB）
-    # MLPS 2.0: nginx access logs retained ~180 days (100m×30≈3GB)
+    # 容器本地日志轮转上限 100m×30≈3GB（stdout/stderr）；轮转即删，不承诺留存天数。
+    # nginx access/error 日志落 DATA_DIR/nginx_log（见 volumes），其留存期由宿主机
+    # 归档/清理策略决定 —— 等保2.0 三级 180 天 = TARGET/NOT_PROVEN，需外部归档证据。
+    # Local json-file rotation cap for container std streams; host nginx logs in
+    # DATA_DIR/nginx_log are governed by ops archival policy (MLPS 180d = TARGET).
     logging:
       driver: "json-file"
       options:
@@ -893,8 +819,10 @@ services:
     <<: *production_nginx
     profiles: [prod-turn]
     depends_on:
-      prod_imboy_backend: {condition: service_healthy}
-      prod_imboy_admin: {condition: service_healthy}
+      # A2-D1：backend/admin 缺 healthcheck，healthy 条件是静默退化（见
+      # prod_imboy_nginx 处注释）；显式声明为 service_started。
+      prod_imboy_backend: {condition: service_started}
+      prod_imboy_admin: {condition: service_started}
       prod_imboy_widget: {condition: service_healthy}
       prod_imboy_livekit_turn: {condition: service_started}
 
@@ -1035,8 +963,10 @@ services:
         target: /etc/nginx/conf.d/00-proxy-realip.conf
     command: ["/bin/sh", "/etc/imboy/start-production.sh", "proxy-protocol"]
     depends_on:
-      prod_imboy_backend: {condition: service_healthy}
-      prod_imboy_admin: {condition: service_healthy}
+      # A2-D1：backend/admin 缺 healthcheck，healthy 条件是静默退化（见
+      # prod_imboy_nginx 处注释）；显式声明为 service_started。
+      prod_imboy_backend: {condition: service_started}
+      prod_imboy_admin: {condition: service_started}
       prod_imboy_widget: {condition: service_healthy}
       prod_imboy_livekit_sni: {condition: service_started}
     ports:
@@ -1257,11 +1187,15 @@ services:
     container_name: postgres_exporter
     restart: unless-stopped
     environment:
-      # 从主 compose 的同一套 .env 取值，不另起一份凭据。
-      # ⚠️ 建议为它单建一个只读账号（pg_monitor 角色）而不是复用超级用户 ——
-      # exporter 只需要读统计视图。
+      # P0-04 最小权限：专用只读监控账号，禁止回退主库凭据（无 ${POSTGRES_USER} 兜底）。
+      # Least privilege: dedicated read-only monitoring account; no fallback to
+      # the application DB credentials. monitoring 启用时 PG_EXPORTER_USER /
+      # PG_EXPORTER_PASSWORD 必填，缺失由 deploy/preflight.sh fail-fast（此处的
+      # 空值只会让 exporter 连接失败退出，不会拿主库账号静默上线）。
+      # 账号权限 = pg_monitor 只读角色，无 SUPERUSER/CREATEDB/CREATEROLE、无业务表写；
+      # 幂等建号 SQL 见 deploy/prometheus/postgres-exporter-account.sql。
       # 主机名是 imboy_pg18（容器名），不是 imboy_pg —— 已对统一编排核过。
-      DATA_SOURCE_NAME: "postgresql://${PG_EXPORTER_USER:-${POSTGRES_USER:-}}:${PG_EXPORTER_PASSWORD:-${POSTGRES_PASSWORD:-}}@imboy_pg18:5432/${POSTGRES_DB:-}?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://${PG_EXPORTER_USER:-}:${PG_EXPORTER_PASSWORD:-}@imboy_pg18:5432/${POSTGRES_DB:-}?sslmode=disable"
     expose:
       - "9187"
     deploy:

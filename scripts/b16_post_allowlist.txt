@@ -15,7 +15,4 @@
 ^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:            application:set_env\(imboy, avatar_edge_base_url, <<"https://edge\.test">>\),$
 ^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:            application:unset_env\(imboy, avatar_edge_base_url\),$
 ^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:    application:unset_env\(imboy, avatar_edge_base_url\),$
-^src/lib/imboy_env\.erl:[0-9]+:    ok = override_binary_key\("IMBOY_AVATAR_EDGE_BASE_URL", avatar_edge_base_url\),$
-^config/sys\.config\.example:[0-9]+:        \{avatar_edge_base_url, <<>>\},$
-^scripts/test/test_dev_compose\.py:[0-9]+:        self\.assertNotIn\("test_uptrace_otelcol", traced\["services"\]\)$
-^scripts/test/test_dev_compose\.py:[0-9]+:        self\.assertNotIn\("uptrace_otelcol", prod_traced\["services"\]\)$
+^src/lib/imboy_env\.erl:[0-9]+:    ok = override_binary_key\("IMBOY_AVATAR_EDGE_BASE_URL", avatar_edge_base_url\),

@@ -78,7 +78,7 @@ EXCL=(':(exclude).git' ':(exclude)_build' ':(exclude)CHANGELOG*' ':(exclude)docs
 # Edge bucket (zero in post; not-growing vs HEAD in pre):
 EDGE_RULES=(
   "modules|attachment_edge_proxy_handler|attachment_edge_redirect|attachment_edge_authorize_handler|"
-  "env|EDGE_UPSTREAM|EDGE_AUTHORIZE_URL|EDGE_INTERNAL_TOKEN|EDGE_PORT|EDGE_EBIN|EDGE_CODE_PATHS|EDGE_READY|IMBOY_TEST_EDGE_PORT|"
+  "env|EDGE_UPSTREAM|EDGE_AUTHORIZE_URL|EDGE_INTERNAL_TOKEN|EDGE_PORT|EDGE_EBIN|EDGE_CODE_PATHS|EDGE_READY|IMBOY_TEST_EDGE_PORT|EDGE_BASE_URL|"
   "compose|imboy_edge|prod_imboy_edge|(^|[^A-Za-z0-9_])test_edge([^A-Za-z0-9_]|$)|edge_health_vm_args|edge_healthcheck|(^|[^0-9a-fA-F])13990([^0-9a-fA-F]|$)|"
   "helm|download-edge|edgeInternalToken|deploy/helm"
   "nginx|location[^\n]*/edge|/_avatar|edge_upstream|imboy_edge|deploy/nginx,:(exclude)deploy/nginx/prod-vhosts/s3.imboy.pub.conf"

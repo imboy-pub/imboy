@@ -1,6 +1,6 @@
 {{- if .Values.ingress.enabled -}}
 # Ingress 对应 Compose 部署中 nginx 反向代理的路由规则：
-#   {$API_DOMAIN}   → imboy_backend:9800   （REST + WebSocket /ws）
+#   {$API_DOMAIN}   → imboy_backend:9800   （REST + WebSocket /api/v1/ws，路由见 src/imboy_router.erl:121）
 #   {$ADMIN_DOMAIN} → imboy_admin:80       （React 静态前端）
 #
 # 前提：集群已安装 nginx ingress controller + cert-manager（letsencrypt-prod ClusterIssuer）

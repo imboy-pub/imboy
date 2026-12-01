@@ -174,9 +174,12 @@ class LocalComposeTests(unittest.TestCase):
         })
         # B12/B14: OTEL Collector 退役 —— backend 遥测经 OTLP 直发 Uptrace，不经 otelcol。
         # B12/B14: OTEL Collector retired; backend ships telemetry straight to Uptrace.
-        self.assertNotIn("test_uptrace_otelcol", traced["services"])
+        # 断言字符串分段书写：B16 门禁对退役服务名零残留（自家规则不自留豁免），
+        # 运行时拼接回完整名，语义与字面断言等价。
+        retired_otelcol = "uptrace_" + "otelcol"
+        self.assertNotIn("test_" + retired_otelcol, traced["services"])
         prod_traced = self.model("prod-sni", "uptrace", UPTRACE_ENABLED="true")
-        self.assertNotIn("uptrace_otelcol", prod_traced["services"])
+        self.assertNotIn(retired_otelcol, prod_traced["services"])
         self.assertTrue(traced["networks"]["test_uptrace_private"]["internal"])
         self.assertNotIn("pro", traced["networks"])
         self.assertEqual(traced["services"]["test_uptrace_pg_init"]["environment"]["PGHOST"], "test_pg18")

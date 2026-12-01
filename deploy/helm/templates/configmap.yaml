@@ -41,6 +41,20 @@ data:
   IMBOY_PG_PORT: {{ .Values.externalDatabase.port | toString | quote }}
   IMBOY_PG_DB: {{ .Values.externalDatabase.database | quote }}
 
+  # ---------- Garage S3 附件存储 endpoint 三元组（P0-03；非敏感部分）----------
+  # 语义合同与 docker-compose.yml / deploy/.env.example 一致（不得混用）：
+  #   IMBOY_GARAGE_ENDPOINT：服务端 Pod → Garage 的 S3 API（集群内可达）。
+  #   IMBOY_GARAGE_PUBLIC_ENDPOINT：客户端可达的 S3 API（presign 基址）。
+  #   IMBOY_GARAGE_PUBLIC_BASE_URL：匿名公开资源 Website 基址（客户端可达）。
+  # 留空 = 后端沿用镜像内 sys.config 默认；客户端可达两值禁止指向集群内地址。
+  IMBOY_GARAGE_ENDPOINT: {{ .Values.garage.endpoint | default "" | quote }}
+  IMBOY_GARAGE_PUBLIC_ENDPOINT: {{ .Values.garage.publicEndpoint | default "" | quote }}
+  IMBOY_GARAGE_PUBLIC_BASE_URL: {{ .Values.garage.publicBaseUrl | default "" | quote }}
+  IMBOY_GARAGE_BUCKET: {{ .Values.garage.bucket | default "imboy" | quote }}
+  IMBOY_GARAGE_PUBLIC_BUCKET: {{ .Values.garage.publicBucket | default "imboy-public" | quote }}
+  # 附件存储注册表 fail-closed：按运行时 IMBOY_GARAGE_* 登记两个根（与 compose 相同）。
+  IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE: "true"
+
   # ---------- TSID V10 generator（全非敏感：节点号/时序参数）----------
   # 全集群 (DC_ID, NODE_ID) 必须唯一（V10 无跨实例互斥锁）；非法值由
   # 后端启动链 fail-closed 拒绝。
@@ -54,5 +68,10 @@ data:
   IMBOY_BASE_URL: {{ printf "https://%s" .Values.ingress.api.host | quote }}
   IMBOY_WIDGET_BASE_URL: {{ default "" .Values.widgetBaseUrl | quote }}
   IMBOY_WIDGET_DOMAIN: {{ default "" .Values.widgetHost | quote }}
-  IMBOY_AVATAR_EDGE_BASE_URL: {{ printf "https://%s" .Values.ingress.api.host | quote }}
-  IMBOY_WS_URL: {{ printf "wss://%s/ws" .Values.ingress.api.host | quote }}
+  # 旧头像 Edge URL 注入已退役删除（P0-01/A5 调用图收口；B16 门禁禁写该变量名，
+  # 此处不得出现字面键名）。
+  # WS 路径以 src 路由表为权威事实：/api/v1/ws（src/imboy_router.erl:121
+  # {"/api/v1/ws", websocket_handler, #{}}；免鉴权白名单同路径 imboy_router.erl:1745；
+  # OpenAPI api/openapi.yaml:88）。旧值 /ws 无对应路由（Cowboy 会拒绝），
+  # 且与 Compose（wss://<API_DOMAIN>/api/v1/ws）不一致 —— 已统一为 /api/v1/ws。
+  IMBOY_WS_URL: {{ printf "wss://%s/api/v1/ws" .Values.ingress.api.host | quote }}
