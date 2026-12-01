@@ -780,6 +780,40 @@ def gateway_object_roundtrip(command, execute):
         raise AssertionError("Private bucket was not denied on the Garage website endpoint")
 
 
+class RetiredAttachmentGateTests(unittest.TestCase):
+    def test_scan_failure_is_not_no_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "scripts/check_no_edge_otel.sh"
+            script.parent.mkdir()
+            shutil.copy2(ROOT / "scripts/check_no_edge_otel.sh", script)
+            handler = root / "src/api/attach_handler.erl"
+            handler.parent.mkdir(parents=True)
+            handler.write_text('    <<"multipart_upload_retired">>,\n')
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid",
+                            "commit", "-qm", "fixture"], check=True)
+            command = ["bash", str(script), "--phase", "post"]
+            clean = run(command, cwd=root)
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            handler.write_text(handler.read_text() + "assertNot " + "EDGE_" + "PORT\n")
+            violation = run(command, cwd=root)
+            self.assertEqual(violation.returncode, 1, violation.stdout + violation.stderr)
+            handler.write_text('    <<"multipart_upload_retired">>,\n')
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            git = shutil.which("git")
+            self.assertIsNotNone(git)
+            wrapper = fake_bin / "git"
+            wrapper.write_text('#!/bin/sh\nif [ "$1" = grep ]; then exit 128; fi\n'
+                               'exec ' + json.dumps(git) + ' "$@"\n')
+            wrapper.chmod(0o755)
+            env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+            broken = run(command, cwd=root, env=env)
+            self.assertEqual(broken.returncode, 2, broken.stdout + broken.stderr)
+
 if __name__ == "__main__":
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--docker":
         runtime_smoke(sys.argv[2], *(sys.argv[3:4] or [None]))

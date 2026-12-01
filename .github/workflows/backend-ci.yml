@@ -49,6 +49,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+      - name: Check retired attachment services (post phase)
+        run: bash scripts/check_no_edge_otel.sh --phase post --allowlist scripts/b16_post_allowlist.txt
       - name: Install offline test tools
         run: |
           sudo apt-get update
