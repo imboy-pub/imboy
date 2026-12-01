@@ -49,7 +49,7 @@ flowchart TB
 
 ## 本地启动
 
-只需要 Docker（含 Compose v2.23.1+）与 OpenSSL；宿主机不用装 Erlang / Bun。在仓库根目录执行一条命令：
+只需要 Docker 24+（含 Compose v2.23.1+）与 OpenSSL；宿主机不用装 Erlang / Bun。在仓库根目录执行一条命令：
 
 ```bash
 bash scripts/dev_setup.sh

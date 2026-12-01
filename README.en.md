@@ -49,7 +49,7 @@ flowchart TB
 
 ## Run locally
 
-Only Docker (Compose v2.23.1+) and OpenSSL are required; Erlang and Bun are not needed on
+Only Docker 24+ (Compose v2.23.1+) and OpenSSL are required; Erlang and Bun are not needed on
 the host. Run from the repository root:
 
 ```bash

@@ -1,7 +1,7 @@
 # 零基础本地上手 / Local quickstart for beginners
 
-> 目标：**不装 Erlang、不装 Bun、不手改配置文件**，用两条命令在本机跑起 IMBoy（PostgreSQL + 对象存储 + 后端 + 管理后台 + 网关）。
-> Goal: run the whole local stack with two commands, no host Erlang/Bun and no manual config editing.
+> 目标：**不装 Erlang、不装 Bun、不手改配置文件**，按「装 Docker → clone → 跑一个脚本」三步在本机跑起 IMBoy（PostgreSQL + 对象存储 + 后端 + 管理后台 + 网关）。
+> Goal: bring up the whole local stack in three steps (install Docker, clone, run one script) with no host Erlang/Bun and no manual config editing.
 >
 > 需要更细的配置、数据保留策略、手机联调、宿主源码调试 → [本地开发指南](./local-development.md)。
 > 要装到服务器对外提供服务 → [部署 README](../../../../deploy/README.md) → [Day-1 部署](./day1-quickstart.md)。
@@ -20,6 +20,20 @@
 
 默认只启动 **5 个容器**：PostgreSQL、Garage（S3 对象存储）、后端、管理后台、Nginx 网关。
 本地栈**不含** Prometheus / Uptrace 等监控组件。
+
+### 会占用哪些本机端口
+
+全部只绑在 `127.0.0.1`（`.env` 的 `IMBOY_BIND_ADDR`），同网段的其他机器访问不到，适合本机试跑。
+
+| 端口 | 服务 | 什么时候用 |
+|---|---|---|
+| `8080` | Nginx 网关（所有域名入口） | 默认就有；浏览器访问后台/API 都走它 |
+| `4323` | PostgreSQL | 想用 psql / 图形客户端连库时 |
+| `3900` | Garage S3 | 需要用 S3 客户端直连对象存储时 |
+| `9800` | 后端容器直连端口（绕过网关） | 调试接口、排查网关问题时 |
+| `7881`（TCP）、`50000-50200`（UDP） | LiveKit 音视频 | 仅 `--with-livekit` |
+
+端口被占用时不需要改 compose 文件，改 `.env` 里对应的 `NGINX_HTTP_PORT` / `IMBOY_PG_HOST_PORT` / `GARAGE_S3_PORT` / `IMBOY_API_HOST_PORT` 即可（见第 7 节）。
 
 ---
 
@@ -51,7 +65,10 @@ docker compose version    # 需要 v2.23.1 或更新
 docker info > /dev/null && echo daemon-ok
 ```
 
-> 低于 v2.23.1 会在启动时报错。升级 Docker Desktop 或 `docker-compose-plugin` 即可。
+> **版本要求**：Docker Engine / Docker Desktop **24+**，Compose **v2.23.1+**。
+> Docker Desktop 与官方 `docker-compose-plugin` 现在的版本都满足；只有很老的发行版仓库包会低于这条线。
+> 低于 v2.23.1 时 Garage 的内联配置（`configs.content`）解析不到，容器会在启动阶段报错。
+> 脚本启动前会逐项检查 `docker`、`openssl`、Compose 版本和 Docker 守护进程，任一项不满足就停下来告诉你缺什么，不会半启动。
 
 ---
 
@@ -131,9 +148,17 @@ bash scripts/dev_setup.sh
 bash scripts/dev_setup.sh --check
 ```
 
-### `.env` 里到底有什么要填？
+### `.env` 文件在哪？要填什么？
 
-**答案是：默认一个都不用填。** 下表说明谁负责填：
+**只有一个 `.env`，就在仓库根目录**（与 `docker-compose.yml` 同级）。逐服务各建一份 `.env` 是常见误解 —— 本地栈没有这回事：
+
+| 文件 | 用途 | 需要你创建吗 |
+|---|---|---|
+| `.env`（仓库根） | 本地 Compose 栈的全部变量 | **不用**，脚本从 `.env.example` 复制并补齐密钥 |
+| `.env.local.example` | 宿主源码调试（`start_node.sh`）的额外变量 | 不用，跑容器栈用不到 |
+| `deploy/.env.example` | 服务器部署变量 | 不用，那是 `deploy/install.sh` 的事，别拿来跑本地 |
+
+**要填的内容：默认一个都不用填。** 下表说明谁负责填：
 
 | 变量 | 谁初始化 | 说明 |
 |---|---|---|
@@ -143,6 +168,21 @@ bash scripts/dev_setup.sh --check
 | `IMBOY_JWT_KEY`、`IMBOY_POSTGRE_AES_KEY`、`IMBOY_ADM_COOKIE_SECRET`、`IMBOY_PASSWORD_SALT`、`IMBOY_SOLIDIFIED_KEY(_IV)` | 留空即可 | **local/dev 留空会使用稳定默认值**；`pro/prod` 才强制显式赋值（否则启动 fail-fast） |
 | `IMBOY_LOGIN_RSA_*_FILE` | 留空即可 | local 用 `priv/dev_keys/` 下持久化的默认密钥文件 |
 | `BIGMODEL_API_KEY`、短信 / 推送 / SMTP | 留空 | 只有启用对应功能才需要 |
+
+脚本补齐后，`.env` 里被自动填好的部分是这个形状（下面全是占位符，脚本写进去的是随机串）：
+
+```bash
+IMBOY_PG_PASSWORD=<32 位十六进制随机串>
+IMBOY_PG_PRO_PASSWORD=<32 位十六进制随机串>
+GARAGE_RPC_SECRET=<64 位十六进制随机串>
+IMBOY_GARAGE_ACCESS_KEY=GK<32 位十六进制随机串>
+IMBOY_GARAGE_SECRET_KEY=<64 位十六进制随机串>
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=<64 位十六进制随机串>
+IMBOY_JWT_KEY=          # 本地留空 = 稳定默认值
+```
+
+`<...>` 不是要你替换的字面量 —— 那是脚本生成的内容，你看到真实随机串说明已经就绪。`.env` 已在 `.gitignore` 中，别把真实密钥（`BIGMODEL_API_KEY` 之类）提交进仓库。
 
 改端口、改域名、换镜像时才需要动 `.env`（模板里每一项都有注释）。**生产不要用这个 `.env`**，生产配置是 `deploy/.env`，见 [Day-1 部署](./day1-quickstart.md)。
 
@@ -161,7 +201,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: api.localhost' http://127.0.
 # ② 管理后台健康检查 → 期望输出 200
 curl -sS -o /dev/null -w '%{http_code}\n' -H 'Host: admin.localhost' http://127.0.0.1:8080/health
 
-# ③ 容器状态 → 期望 imboy_pg18 / garage / imboy_backend 都是 healthy
+# ③ 容器状态 → 期望 SERVICE 列为 imboy_pg18 / garage / imboy_nginx / imboy_backend / imboy_admin，
+#    5 行 STATUS 都是 healthy（NAME 列带目录名前缀属正常）
 docker compose --profile dev --profile gateway --profile api --profile admin ps
 ```
 
@@ -186,6 +227,8 @@ bash scripts/dev_setup.sh
 
 数据放在命名卷 `imboy_pg18_data` 和 `garage_data` 里。
 
+> ⚠️ **同一台机器只跑一份本地栈**。容器名 `imboy_pg18` 与卷名 `imboy_pg18_data` 是固定的（改名等于丢库），另 clone 一份再启动会直接撞名、或误用另一份的数据卷。想并行试不同分支，请改 `IMBOY_BIND_ADDR`/端口并显式设 `COMPOSE_PROJECT_NAME`，或干脆一次只留一份。
+
 > ⚠️ **不要执行 `docker compose down -v`**。`-v` 会删除数据卷，等于清库；想彻底重置时先想清楚是否还要里面的数据。
 
 ---
@@ -196,9 +239,10 @@ bash scripts/dev_setup.sh
 |---|---|---|
 | `Cannot connect to the Docker daemon` | Docker 没启动 | 打开 Docker Desktop（Windows/macOS）或 `sudo systemctl start docker`（Linux），等状态变 Running |
 | `Compose 版本过低` / `unknown flag: --wait` | Compose < v2.23.1 | 升级 Docker Desktop，或安装新版 `docker-compose-plugin` |
-| `Bind for 0.0.0.0:8080 failed: port is already allocated` | 端口被别的程序占用 | 在 `.env` 里改 `NGINX_HTTP_PORT=18080` 并同步 `IMBOY_BASE_URL` / `IMBOY_WS_URL`；PostgreSQL 占用改 `IMBOY_PG_HOST_PORT`；Garage 改 `GARAGE_S3_PORT`；后端直连端口改 `IMBOY_API_HOST_PORT`（9800） |
+| `Bind for 127.0.0.1:8080 failed: port is already allocated`（部分版本显示 `0.0.0.0:8080`） | 端口被别的程序占用 | 在 `.env` 里改 `NGINX_HTTP_PORT=18080` 并同步 `IMBOY_BASE_URL` / `IMBOY_WS_URL`；PostgreSQL 占用改 `IMBOY_PG_HOST_PORT`；Garage 改 `GARAGE_S3_PORT`；后端直连端口改 `IMBOY_API_HOST_PORT`（9800） |
 | 浏览器返回 **421 Misdirected Request** | 访问用的 Host 不在网关允许列表里 | 用 `admin.localhost:8080` 这类配置中的域名访问；换域名要同步改 `.env` 的 `*_DOMAIN` 与公开 URL |
 | `password authentication failed for user "imboy_user"` | 数据卷里已存在旧密码，改 `.env` **不会**改卷内账号密码 | 把 `.env` 的 `IMBOY_PG_PASSWORD` 改回原密码；确实要换密码需进容器 `ALTER USER`，不要直接删卷 |
+| `Conflict. The container name "/imboy_pg18" is already in use` | 同一台机器上已有另一份本地栈在跑 | `docker ps` 找到它，到对应目录执行 `bash scripts/dev_setup.sh --stop`；不要为了启动新的去删正在用的数据卷 |
 | 拉 `imboy/pg18` 失败 / `toomanyrequests` | 网络受限或触发 Docker Hub 限流 | 重试；配置镜像加速器；或本地构建：`docker build -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-1 .` |
 | `no matching manifest for linux/arm64` | 该镜像没有你的 CPU 架构 | 换官方多架构镜像，或改用 amd64 机器 / 开启仿真 |
 | 构建或启动中途被 Killed / 卡在 `waiting for health` | Docker 可用内存不足（PG 上限 4 GB） | Docker Desktop → Settings → Resources 把内存调到 ≥ 8 GB 后重试 |
