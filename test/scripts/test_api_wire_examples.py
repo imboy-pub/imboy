@@ -66,6 +66,102 @@ class WireExamplesTest(unittest.TestCase):
         self.assertTrue(check.is_valid(response))
         self.assertFalse(check.is_valid({**response, "code": 0}))
 
+    def test_ai_agent_avatar_direct_request_and_response_contract(self):
+        path = API / "paths/adm/v1/ai-agent/avatar-direct.yaml"
+        operation = yaml.safe_load(path.read_text(encoding="utf-8"))["post"]
+        request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        request_check = validator(path, request_schema)
+        cid = "5f0e9c1e-1111-4222-8333-444455556666"
+        valid_requests = [
+            {"op": "register", "application_id": "1001", "org_id": "0", "client_upload_id": cid},
+            {"op": "register", "application_id": cid, "org_id": "0", "client_upload_id": cid, "filename": "avatar.png"},
+            {"op": "declare", "object_key": "app1001/avatar/a.png", "sha256": "a" * 64,
+             "size_bytes": 12, "mime": "image/png"},
+            {"op": "grant", "object_key": "app1001/avatar/a.png", "sha256": "a" * 64},
+            {"op": "finalize", "object_key": "app1001/avatar/a.png", "attempt_id": 1},
+            {"op": "publish", "object_key": "app1001/avatar/a.png", "agent_id": "1001"},
+            {"op": "status", "object_key": "app1001/avatar/a.png"},
+            {"op": "renew", "object_key": "app1001/avatar/a.png", "sha256": "a" * 64},
+            {"op": "preview", "object_key": "app1001/avatar/a.png", "agent_id": "1001"},
+            {"op": "preview", "object_key": "app-create/avatar/a.png"},
+        ]
+        for request in valid_requests:
+            with self.subTest(valid_request=request):
+                self.assertTrue(request_check.is_valid(request), list(request_check.iter_errors(request)))
+        for request in (
+            {"op": "preview"},
+            {"op": "publish"},
+            {"op": "unknown", "object_key": "app1001/avatar/a.png"},
+            {"op": "declare", "object_key": "k", "sha256": "bad", "size_bytes": 1},
+        ):
+            with self.subTest(invalid_request=request):
+                self.assertFalse(request_check.is_valid(request))
+
+        response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        response_check = validator(path, response_schema)
+        envelope = {"code": 0, "msg": "success", "sv_ts": 1796100000000}
+        grant = {
+            "state": "GRANTED",
+            "object_key": "app1001/avatar/a.png",
+            "attempt_id": 1,
+            "grant": {
+                "transport": "s3_put",
+                "url": "https://s3.example.test/staging",
+                "method": "PUT",
+                "container": "imboy",
+                "required_headers": [
+                    {"key": "Content-Type", "value": "image/png"},
+                    {"key": "x-amz-checksum-sha256", "value": "synthetic"},
+                ],
+                "expires_in": 3600,
+            },
+        }
+        payloads = [
+            {"object_key": "app1001/avatar/a.png", "state": "RESERVED",
+             "session_state": "registered", "deadline": 1796107200},
+            grant,
+            {"state": "CONFIRMED", "attempt_id": 1, "object_key": "app1001/avatar/a.png", "size": 12},
+            {"public_url": "https://assets.example.test/avatar.png",
+             "public_key": "app1001/avatar/a.png", "agent_ref": "1001"},
+            {"object_key": "app1001/avatar/a.png", "state": "CONFIRMED",
+             "session_state": "confirmed", "expected": {"sha256": "a" * 64, "size_bytes": 12},
+             "attempts": [{"attempt_id": 1, "state": "CONFIRMED"}]},
+            {},
+            {"url": "https://s3.example.test/pending", "method": "GET", "expires_at": 1796100060},
+            {"url": "https://assets.example.test/avatar.png", "method": "GET"},
+        ]
+        for payload in payloads:
+            with self.subTest(valid_payload=payload):
+                self.assertTrue(
+                    response_check.is_valid({**envelope, "payload": payload}),
+                    list(response_check.iter_errors({**envelope, "payload": payload})),
+                )
+
+        payload_schema = response_schema["anyOf"][0]["allOf"][1]["properties"]["payload"]
+        variants = payload_schema["anyOf"]
+        preview_schema = next(v for v in variants if v.get("description", "").startswith("preview"))
+        preview_check = Draft202012Validator(preview_schema)
+        self.assertTrue(preview_check.is_valid(payloads[-2]))
+        self.assertTrue(preview_check.is_valid(payloads[-1]))
+        self.assertFalse(preview_check.is_valid({
+            "url": "https://s3.example.test/pending", "method": "PUT", "expires_at": 1796100060,
+        }))
+        self.assertFalse(preview_check.is_valid({
+            "url": "https://s3.example.test/pending", "method": "GET", "expires_at": "1796100060",
+        }))
+
+        grant_schema = next(v for v in variants if "grant" in v.get("properties", {}))
+        grant_check = Draft202012Validator(grant_schema)
+        self.assertTrue(grant_check.is_valid(grant))
+        self.assertTrue(grant_check.is_valid({
+            **grant,
+            "grant": {**grant["grant"], "required_headers": {"Content-Type": "image/png"}},
+        }))
+        self.assertFalse(grant_check.is_valid({
+            **grant,
+            "grant": {**grant["grant"], "required_headers": ["invalid-header"]},
+        }))
+
     def test_visitor_session_list_does_not_require_private_contact_id(self):
         check = validator(API / "components/schemas/customer-service/VisitorSession.yaml")
         response = {"id": "101", "organization_id": "102", "workspace_id": "103",

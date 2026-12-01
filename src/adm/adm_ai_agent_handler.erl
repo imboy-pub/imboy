@@ -328,7 +328,7 @@ avatar_direct(<<"POST">>, Req0, State) ->
             ok ->
                 elib_response:success(Req1, #{});
             {ok, Data} ->
-                elib_response:success(Req1, Data);
+                avatar_direct_success(Req1, Op, Data);
             {error, not_confirmed} ->
                 elib_response:error(Req1, <<"会话未确认"/utf8>>, ?ERR_BAD_REQUEST);
             {error, not_session_owner} ->
@@ -358,6 +358,27 @@ avatar_direct(<<"POST">>, Req0, State) ->
     end);
 avatar_direct(_, Req0, _State) ->
     method_not_allowed(Req0).
+
+%% Admin avatar_direct 的 wire 适配：
+%% - preview.expires_at 是冻结合同的 Unix 秒，必须跳过通用 *_at 毫秒转换；
+%% - grant.required_headers 统一输出 [{key,value}] 对象数组，避免把 Erlang
+%%   tuple 直接交给 jsone，也与 Admin parseUploadDescriptor 保持一致。
+avatar_direct_success(Req, <<"preview">>, Data) ->
+    elib_response:success_rfc3339(Req, Data);
+avatar_direct_success(Req, _Op, Data) ->
+    elib_response:success(Req, avatar_direct_wire_payload(Data)).
+
+avatar_direct_wire_payload(#{grant := #{required_headers := Headers} = Grant} = Data)
+    when is_list(Headers)
+->
+    Data#{grant := Grant#{required_headers := [avatar_direct_header(H) || H <- Headers]}};
+avatar_direct_wire_payload(Data) ->
+    Data.
+
+avatar_direct_header({Key, Value}) when is_binary(Key), is_binary(Value) ->
+    #{key => Key, value => Value};
+avatar_direct_header(#{key := _Key, value := _Value} = Header) ->
+    Header.
 
 avatar_direct_op(<<"register">>, Body, AdminId) ->
     %% application_id/org_id 缺省派生（C08）：admin 页面管理的是具体 agent，
