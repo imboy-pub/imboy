@@ -25,7 +25,7 @@
 
 | # | 部署入口 | 证据（文件:行） | `+P` 请求值 → 实际 | `+Q` 请求值 → 实际 | `+S` | 其他 |
 |---|---|---|---|---|---|---|
-| E1 | Docker 镜像（社区版/商务版 compose、demo） | `Dockerfile:66` `make rel` → `relx.config:32` `{vm_args, "config/vm.args"}` → `config/vm.args:10-12` | 20480 → **32768** | 20480 → **32768** | 2 | `+K true +A 1024 +MSe true` |
+| E1 | Docker 镜像（社区版/商务版 compose、demo） | `docker/backend_Dockerfile`（原仓根 `Dockerfile:66`，兼容软链已移除）`make rel` → `relx.config:32` `{vm_args, "config/vm.args"}` → `config/vm.args:10-12` | 20480 → **32768** | 20480 → **32768** | 2 | `+K true +A 1024 +MSe true` |
 | E2 | 蓝绿部署（`imboy-deploy.sh api`） | `scripts/lib/blue_green_deploy.sh:1286-1304` 安装期整体重写 release 内 vm.args | 1048576 | 1048576 | 4 | `+A 256 +MSe true +sbwt/+sbwtdcpu/+sbwtdio none +swt very_low +stbt db +zdbbl 81920` |
 | E3 | native-shell 原生交付包 | `deploy/native-shell/lib/render.sh:232-239` → `/etc/imboy/vm.args`（systemd `VMARGS_PATH`） | 262144 | 65536 | 缺省（核数 / CPU quota） | `+K true +A 16` |
 | E4 | 本地 `make run` | `scripts/start_node.sh:82-93` | 20480 → 32768 | 20480 → 32768 | 2 | `+MSe true` |
@@ -71,7 +71,7 @@
 ### 1.5 相邻缺陷（与 R0 同路径，阶段 B 新发现）
 
 - **WS 连接数指标失真**：`imboy_ws_connections_current` 取 `ranch:info(imboy_listener).active_connections`（`src/api/metrics_handler.erl:128-136`），该值不含任何已建立的 WS → 面板“WebSocket 在线连接”结构性接近 0，告警 `ImBoyWSConnectionsDrop`（`deploy/prometheus/rules/imboy-alerts.yml:289-297`，`> 10` 才触发）不可能按设计触发。
-- **docker 路径 cookie 为仓库占位值**：镜像内 vm.args 的 `-setcookie imboy_local_dev_only`（`config/vm.args:5`，注释自称“生产构建必须用随机值覆盖”，但 `Dockerfile` 未覆盖；`deploy/install.sh:605-612` 要求 `IMBOY_CTL_COOKIE` 与之“一致”）。分发接口已绑回环，暴露面有限；属 W6-A02 范畴，**不在 R0 处理**，仅上报。
+- **docker 路径 cookie 为仓库占位值**：镜像内 vm.args 的 `-setcookie imboy_local_dev_only`（`config/vm.args:5`，注释自称“生产构建必须用随机值覆盖”，但 `docker/backend_Dockerfile` 未覆盖；`deploy/install.sh:605-612` 要求 `IMBOY_CTL_COOKIE` 与之“一致”）。分发接口已绑回环，暴露面有限；属 W6-A02 范畴，**不在 R0 处理**，仅上报。
 
 ## 2. 生产核验状态
 

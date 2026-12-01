@@ -109,7 +109,7 @@
 
 | 控制点 | 要求 | 状态 | 说明 |
 |--------|------|------|------|
-| 3.4.1 遵循最小安装原则 | 服务器只安装必需组件 | ✅ 已实现 | Docker 镜像基于精简 Alpine/OTP 基础镜像；`deploy/Dockerfile` 不含调试工具 |
+| 3.4.1 遵循最小安装原则 | 服务器只安装必需组件 | ✅ 已实现 | Docker 镜像为 Debian 13 slim + Erlang/OTP 29 多阶段构建（`docker/backend_Dockerfile`）：runtime 阶段只安装 `mawk`/`acl`/`libsctp1`，仅拷入自包含 release 与 ERTS 所需系统库，不含编译器与源码，并以非 root（UID 10001）运行 |
 | 3.4.2 关闭不必要的系统服务和端口 | 参照安全加固指南 | ✅ 已实现 | 见 `docs/guides/security/security-hardening.md` 端口最小化配置 |
 | 3.4.3 SQL 注入防护 | 参数化查询 | ✅ 已实现 | 所有 SQL 经 `elib_pg` 模块参数化执行（`src/lib/elib_pg.erl`）；代码审查强制要求无字符串拼接 SQL |
 | 3.4.4 代码安全加固（XSS/CSRF）| 管理后台防 XSS/CSRF | ✅ 已实现 | imboyadmin React 前端做输出转义；后台 Cookie 含 `HttpOnly`、`SameSite=Strict`（`adm_auth_middleware.erl`） |

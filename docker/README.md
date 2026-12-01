@@ -7,7 +7,7 @@
 ## 文件说明
 
 - `backend_Dockerfile`
-  Backend 多阶段生产运行镜像，Erlang/OTP 编译、自包含 release、Debian 13 slim 运行；仓根 `Dockerfile` 是兼容软链接。
+  Backend 多阶段生产运行镜像，Erlang/OTP 编译、自包含 release、Debian 13 slim 运行；仓根不提供默认 `Dockerfile`，构建须显式 `-f docker/backend_Dockerfile`。
 - `admin_Dockerfile` / `widget_Dockerfile`
   管理后台及客服 Widget 生产静态服务镜像；配方与批准的前端源码逐字节核对。
 - `backend_dev_Dockerfile`
@@ -152,7 +152,8 @@ manifest list 且含双平台。
 ## 四镜像统一构建与 Docker Hub 分发 / Four-image builds and Docker Hub distribution
 
 生产 Backend 唯一配方为 `docker/backend_Dockerfile`，构建上下文仍为仓根。
-仓根 `Dockerfile` 仅为兼容旧命令的软链接；新脚本、CI 与 Compose 显式使用新路径。
+仓根不再提供默认 `Dockerfile`（原兼容软链接已移除）：`docker build .` 会因找不到
+Dockerfile 失败，脚本、CI、Compose 与文档一律显式传入 `-f docker/backend_Dockerfile`。
 原 `imboy_Dockerfile_dev` 改名为 `backend_dev_Dockerfile`，是独立的交互开发工具，
 不是生产运行镜像。
 

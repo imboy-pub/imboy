@@ -747,7 +747,7 @@
   category: core
   disposition: keep
   purpose: "统一 CLI 管理工具（escript）"
-  evidence: "Makefile:305; Dockerfile; deploy tools; 17+ 脚本"
+  evidence: "Makefile:305; docker/backend_Dockerfile; deploy tools; 17+ 脚本"
 - path: scripts/install_guard.sh
   category: optional
   disposition: keep
@@ -1034,7 +1034,7 @@
   category: core
   disposition: keep
   purpose: "企业直证容器启动入口"
-  evidence: "Dockerfile; helm deployment-enterprise-proof"
+  evidence: "docker/backend_Dockerfile; helm deployment-enterprise-proof"
 - path: scripts/start_node.sh
   category: core
   disposition: keep

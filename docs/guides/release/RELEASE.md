@@ -40,10 +40,10 @@ docker build --build-arg VITE_API_BASE=https://api.yourdomain.com -t imboy/imboy
 ```
 
 ### 自动化发布（CI）
-- 镜像构建发布工作流 `release.yml`（打 tag → 构建推送 GHCR）规划于 **commercialization-readiness 计划 Task C1**；本仓后端 Dockerfile 已为其就绪。
+- 镜像构建发布工作流 `release.yml`（打 tag → 构建推送 GHCR）规划于 **commercialization-readiness 计划 Task C1**；后端配方 `docker/backend_Dockerfile` 已为其就绪（仓根不提供默认 `Dockerfile`，构建须带 `-f`）。
 - **C1 落地前的过渡**：本地 `docker build` 后手动推送：
   ```bash
-  docker tag imboy/imboy-backend:$(cat VERSION) ghcr.io/<your-org>/imboy-backend:$(cat VERSION)
+  docker tag imboy/backend:$(cat VERSION) ghcr.io/<your-org>/imboy-backend:$(cat VERSION)
   docker push ghcr.io/<your-org>/imboy-backend:$(cat VERSION)
   ```
 

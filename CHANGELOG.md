@@ -10,6 +10,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- 仓根 `Dockerfile` 兼容软链接：后端镜像唯一配方为 `docker/backend_Dockerfile`，构建须显式 `docker build -f docker/backend_Dockerfile .`。仓根不再提供默认 Dockerfile，旧的 `docker build .` 会因找不到 Dockerfile 失败；`docker/README.md`、交付包清单、交付 allowlist 与 CI 触发路径已同步。
+
 ---
 
 ## [1.0.0-alpha.85] - 2026-11-24

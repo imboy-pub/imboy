@@ -60,7 +60,7 @@ trivy fs . --format cyclonedx --include-dev-deps --output /tmp/sbom-trivy.json
 python3 scripts/sbom.py prepare --root . --input /tmp/sbom-trivy.json --output /tmp/sbom-current.json
 ```
 
-Backend CI 继续强制运行离线回归；SBOM 工作流在安装 Trivy 后同时强制运行真实扫描回归。完整镜像清单还需针对实际构建结果补充：当前 Dockerfile 用 Gitee 固定归档预置 `erlang_pay`，而 `include/deps.mk` 声明 GitHub tag；还从 builder 复制 ERTS 和共享库，不能从源码声明推断其最终安装版本。
+Backend CI 继续强制运行离线回归；SBOM 工作流在安装 Trivy 后同时强制运行真实扫描回归。完整镜像清单还需针对实际构建结果补充：后端镜像配方 `docker/backend_Dockerfile` 用 Gitee 固定归档预置 `erlang_pay`，而 `include/deps.mk` 声明 GitHub tag；还从 builder 复制 ERTS 和共享库，不能从源码声明推断其最终安装版本。
 
 Backend CI enforces the offline regressions; the SBOM workflow also enforces real Trivy scans. A release inventory must inspect actual build outputs, including Docker's archived `erlang_pay` override and libraries copied from the builder.
 

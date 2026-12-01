@@ -24,24 +24,80 @@
 #
 # 本地开发依赖 / Local development dependencies (PostgreSQL, Garage)
 # docker compose --profile dev up -d
+#   该组合共启动 2 个容器 / 2 containers：
+#     garage     → (compose 默认名)   S3 兼容对象存储，附件落 Garage（3900）
+#     imboy_pg18 → imboy_pg18         PostgreSQL 18 + 扩展（4323，4 GiB 上限）
+#   ▸ 只有依赖服务：应用本体 imboy_backend 的 profile 是 api，需另加 --profile api；
+#     后台 / Widget / LiveKit 同理（admin / widget / livekit）。本地推荐 scripts/dev_setup.sh。
 #
 # 开发加反向代理 / Development with reverse proxy
 # docker compose --profile dev --profile gateway up -d
+#   该组合共启动 3 个容器：
+#     garage      → (compose 默认名)  对象存储（3900）
+#     imboy_pg18  → imboy_pg18         PostgreSQL 18（4323）
+#     imboy_nginx → (compose 默认名)   开发网关（8080）
+#   ▸ gateway 只增量 imboy_nginx 一个：它按 API_DOMAIN / ADMIN_DOMAIN / CS_WIDGET_DOMAIN /
+#     RTC_DOMAIN / FILES_DOMAIN 划分虚拟主机反代，故通常再叠 --profile api --profile admin。
 #
 # 基础生产栈 / Base production stack
 # docker compose --env-file deploy/.env --profile prod up -d
+#   该组合共启动 7 个容器 / 7 containers（服务名 → container_name）：
+#     prod_imboy_pg18    → prod_imboy_pg18  PostgreSQL 18 + 扩展（5432，4 GiB 上限）
+#     prod_garage        → imboy_garage      S3 兼容对象存储，承载附件（1 GiB）
+#     prod_imboy_backend → imboy_backend     Erlang/OTP 应用服务（9800，8 GiB）
+#     prod_imboy_admin   → imboy_admin       管理后台静态站点（256 MiB）
+#     prod_imboy_widget  → imboy_widget      客服托管 Widget 静态站点（128 MiB）
+#     prod_imboy_nginx   → imboy_nginx       反向代理与 TLS 终结（80/443）
+#     prod_imboy_certbot → imboy_certbot     TLS 证书自动续期（无对外端口）
+#   ▸ 不含音视频（+ rtc）与观测栈（+ monitoring / uptrace）；网关形态由 deploy/.env 与
+#     install.sh 选择，勿与 prod-turn / prod-sni 手工叠加。
 #
 # 生产加音视频 / Production with LiveKit
 # docker compose --env-file deploy/.env --profile prod --profile rtc up -d
+#   该组合共启动 8 个容器 / 8 containers（服务名 → container_name）：
+#     prod_imboy_pg18    → prod_imboy_pg18  PostgreSQL 18 + 扩展（PostGIS/TimescaleDB/pgRouting/roaringbitmap/pg_jieba）
+#     prod_garage        → imboy_garage      S3 兼容对象存储，承载附件
+#     prod_imboy_backend → imboy_backend     Erlang/OTP 应用服务（9800）
+#     prod_imboy_admin   → imboy_admin       管理后台静态站点
+#     prod_imboy_widget  → imboy_widget      客服托管 Widget 静态站点
+#     prod_imboy_nginx   → imboy_nginx       反向代理与 TLS 终结（80/443）
+#     prod_imboy_certbot → imboy_certbot     TLS 证书自动续期（无对外端口）
+#     prod_imboy_livekit → imboy_livekit     LiveKit SFU 音视频媒体面（rtc 唯一增量）
+#   ▸ rtc 只增量 prod_imboy_livekit 一个；其余 7 个由 prod 基础生产栈提供，
+#     因此「加音视频」不是另一套栈，只是在基础栈上追加媒体服务。
+#   ▸ LiveKit 端口：7880 仅绑 127.0.0.1（TLS 由 nginx 终结）、TCP 7881（ICE/TCP 兜底）、
+#     UDP 50000-50200 直连宿主 —— 后两者需在防火墙/云安全组放行。
+#   ▸ nginx 的 profile 为 ${IMBOY_PROD_DEFAULT_GATEWAY_PROFILE:-prod}；安装器切换到
+#     TURN/SNI 网关时会解除此默认绑定，故不要与 prod-turn / prod-sni 手工叠加。
+#   逐服务用途、必要性与资源规划见 docs/guides/operations/deployment/compose-services.md
 #
 # 生产加监控 / Production with Prometheus and Grafana
 # docker compose --env-file deploy/.env --profile prod --profile monitoring up -d
+#   该组合共启动 12 个容器（基础 7 + 监控 5）：
+#     基础 7 个同「基础生产栈」：prod_imboy_pg18 / prod_garage / prod_imboy_backend /
+#       prod_imboy_admin / prod_imboy_widget / prod_imboy_nginx / prod_imboy_certbot
+#     prod_imboy_prometheus        → imboy_prometheus   指标采集与存储（9090，1 GiB）
+#     prod_imboy_grafana           → imboy_grafana      仪表盘（3000，512 MiB）
+#     prod_imboy_node_exporter     → node_exporter      宿主指标导出（128 MiB）
+#     prod_imboy_postgres_exporter → postgres_exporter  PG 指标导出（128 MiB）
+#     prod_imboy_pushgateway       → imboy_pushgateway  短生命周期任务指标推送（9091，128 MiB）
 #
 # 生产加监控和追踪 / Production with monitoring and Uptrace
 # docker compose --env-file deploy/.env --profile prod --profile monitoring --profile uptrace up -d
+#   该组合共启动 16 个容器（基础 7 + 监控 5 + 追踪 4）：
+#     uptrace 额外增量的 4 个（其余 12 个同「生产加监控」）：
+#     uptrace            → imboy_uptrace            Trace/日志聚合与 UI（2 GiB，经 nginx 反代）
+#     uptrace_clickhouse → imboy_uptrace_clickhouse Trace 列存后端（4 GiB，uptrace_private 内网）
+#     uptrace_pg_init    → (compose 默认名)         一次性 Job：在 prod_imboy_pg18 建 uptrace 角色与库
+#     uptrace_redis      → imboy_uptrace_redis      Uptrace 内部缓存（uptrace_private 内网）
+#   ▸ uptrace_redis 是全仓「零 Redis」约束的唯一例外（仅追踪链路、独立 internal 网络、密码必填）；
+#     业务栈（含 LiveKit）仍零 Redis。
 #
 # 预览服务清单 / Preview the selected services
 # docker compose --env-file deploy/.env --profile prod --profile monitoring --profile uptrace config --services
+#   ▸ 上面每个用法标注的容器数量与服务名都可用这条命令复核（换成对应 --profile 组合即可）；
+#     它输出服务名而非 container_name，且已解析 depends_on 与 profile 变量
+#     （如 IMBOY_PROD_DEFAULT_GATEWAY_PROFILE）。加 -q 只做语法校验、不打印清单。
 #
 # 生产命令需要先填写 deploy/.env / Prepare deploy/.env before running production commands.
 # TURN 和共享 443 是 prod 的可选、互斥网关组合，均包含 LiveKit。

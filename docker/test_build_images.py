@@ -64,11 +64,14 @@ class DockerfileLayoutTest(unittest.TestCase):
     def test_backend_production_and_dev_recipes_have_distinct_roles(self):
         production = ROOT / "docker/backend_Dockerfile"
         development = ROOT / "docker/backend_dev_Dockerfile"
-        legacy = ROOT / "Dockerfile"
+        root_dockerfile = ROOT / "Dockerfile"
         self.assertTrue(production.is_file())
         self.assertTrue(development.is_file())
-        self.assertTrue(legacy.is_symlink())
-        self.assertEqual(legacy.resolve(), production.resolve())
+        # 仓根兼容软链接已移除：单一配方是 docker/backend_Dockerfile，
+        # 构建须显式 `-f docker/backend_Dockerfile`，不得再出现默认 Dockerfile。
+        # 同时断言 is_symlink()，避免残留断链（悬空链接的 exists() 为 False）。
+        self.assertFalse(root_dockerfile.exists())
+        self.assertFalse(root_dockerfile.is_symlink())
         self.assertIn("AS runtime", production.read_text())
         self.assertIn('CMD ["/opt/imboy/bin/imboy", "foreground"]', production.read_text())
         self.assertIn('CMD ["bash"]', development.read_text())

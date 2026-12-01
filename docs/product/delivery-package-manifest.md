@@ -19,7 +19,7 @@
 
 **包含**
 
-- 源码/构建：`src/`、`include/`、`priv/`（迁移 + 静态）、`proto/`、`api/`（openapi/asyncapi；**`api/internal/v1/` 整目录**——集成方交付物，自含 README/endpoints/manifest/openapi）、`erlang.mk`、`Makefile`、`relx.config`、`elvis.config`、`erlang_ls.config`、`rebar.lock`、`dialyzer.baseline`、`Dockerfile`、`docker/`
+- 源码/构建：`src/`、`include/`、`priv/`（迁移 + 静态）、`proto/`、`api/`（openapi/asyncapi；**`api/internal/v1/` 整目录**——集成方交付物，自含 README/endpoints/manifest/openapi）、`erlang.mk`、`Makefile`、`relx.config`、`elvis.config`、`erlang_ls.config`、`rebar.lock`、`dialyzer.baseline`、`docker/`
 - 配置模板：`config/sys.config.example`、`config/vm.args`、`config/cron.config`、`config/nginx-imboy.conf`、`config/product-feature-manifest.json`、`config/product-feature-manifests/`（含 `phase1_delivery.json`）、`deploy/.env.example`、仓根 `.env.example` / `.env.local.example`
 - 部署：仓根 `docker-compose.yml`、`deploy/install.sh`、`preflight.sh`、Nginx 与 TLS、Prometheus、Grafana、Uptrace、Cron 及 Widget 运行资产。
 - scripts/：源码维护、构建、运维与自动化回归脚本及配套 fixture；运行日志和生成材料不包含。`agent_hub_*` 为二期域，保留源码不代表一期允许执行。
