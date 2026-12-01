@@ -273,11 +273,11 @@ read_msg_for_device(ToUid, _DID, Limit, Ts) ->
 -spec read_msg_for_conversation(integer(), integer(), undefined | integer() | binary()) -> [map()].
 read_msg_for_conversation(Uid, Limit, undefined) ->
     Where = <<"(to_id = $1 OR from_id = $1)">>,
-    read_msg_filter(Where, Limit, [Uid]);
+    read_msg_filter(Where, Limit, [Uid], fun msg_c2c_repo:read_latest_for_conversation/4);
 read_msg_for_conversation(Uid, Limit, Ts) ->
     FixedTs = elib_dt:to_rfc3339(Ts),
     Where = <<"(to_id = $1 OR from_id = $1) AND created_at >= $2">>,
-    read_msg_filter(Where, Limit, [Uid, FixedTs]).
+    read_msg_filter(Where, Limit, [Uid, FixedTs], fun msg_c2c_repo:read_latest_for_conversation/4).
 
 %% @doc 删除指定的点对点消息
 %%
@@ -520,6 +520,15 @@ check_and_delete_overflow(ToUid) ->
 %% @returns list() 处理后的消息列表
 -spec read_msg_filter(binary(), integer(), list()) -> [map()].
 read_msg_filter(Where0, Limit, Params) ->
+    read_msg_filter(Where0, Limit, Params, fun msg_c2c_repo:read_msg/4).
+
+-spec read_msg_filter(
+    binary(),
+    integer(),
+    list(),
+    fun((binary(), binary(), integer(), list()) -> {ok, list(map())} | {error, any()})
+) -> [map()].
+read_msg_filter(Where0, Limit, Params, ReadFun) ->
     %% D01（冻结合同）：服务端到期期限 expire_at 是唯一服务端权威——离线/
     %% 会话列表读取不返回已到期（expire_at <= NOW()）的自毁消息正文。过滤
     %% 片段不含参数占位符，不改变调用方 Where 内的 $N 编号；与 60s 物理删除
@@ -531,7 +540,7 @@ read_msg_filter(Where0, Limit, Params) ->
     Column =
         <<"id, payload, from_id, to_id, created_at, server_ts, msg_id, msg_type, e2ee, sender_did, conv_seq, reply_to_msg_id, reply_to_from_id, ",
             (msg_c2c_repo:visible_reply_snippet_sql())/binary>>,
-    Res = msg_c2c_repo:read_msg(Where, Column, Limit, Params),
+    Res = ReadFun(Where, Column, Limit, Params),
     % ?DEBUG_LOG([Res]),
     case Res of
         {ok, Rows} ->

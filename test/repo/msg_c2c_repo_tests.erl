@@ -170,6 +170,43 @@ read_msg_test_() ->
         end
     ).
 
+read_latest_for_conversation_test_() ->
+    Uid = 42,
+    Since = <<"2026-12-01T00:00:00Z">>,
+    Limit = 1000,
+    ?WITH_MECKS(
+        [
+            ?MOCK_ENV,
+            {elib_pg, [
+                {'query', 2, fun(Sql, Params) ->
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(Sql, <<"SELECT DISTINCT ON (CASE WHEN from_id = $1 THEN to_id ELSE from_id END)">>)
+                    ),
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(Sql, <<"ORDER BY CASE WHEN from_id = $1 THEN to_id ELSE from_id END, server_ts DESC NULLS LAST, id DESC">>)
+                    ),
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(Sql, <<"ORDER BY server_ts DESC NULLS LAST, id DESC LIMIT $3">>)
+                    ),
+                    ?assertEqual([Uid, Since, Limit], Params),
+                    {ok, []}
+                end}
+            ]}
+        ],
+        fun() ->
+            Result = msg_c2c_repo:read_latest_for_conversation(
+                <<"(to_id = $1 OR from_id = $1) AND created_at >= $2">>,
+                <<"id, msg_id, from_id, to_id, server_ts">>,
+                Limit,
+                [Uid, Since]
+            ),
+            ?assertEqual({ok, []}, Result)
+        end
+    ).
+
 %% ===================================================================
 %% 消息插入测试
 %% ===================================================================

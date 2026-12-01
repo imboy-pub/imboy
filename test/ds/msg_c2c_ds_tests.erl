@@ -200,6 +200,57 @@ read_msg_returns_list_test_() ->
         end
     ).
 
+read_msg_for_conversation_uses_latest_per_peer_reader_test_() ->
+    Uid = 42,
+    Limit = 10,
+    Row = #{
+        <<"id">> => 100,
+        <<"payload">> => <<"{\"text\":\"hello\"}">>,
+        <<"from_id">> => 7,
+        <<"to_id">> => Uid,
+        <<"created_at">> => <<"2026-01-01T00:00:00Z">>,
+        <<"server_ts">> => <<"2026-01-01T00:00:01Z">>,
+        <<"msg_id">> => <<"msg_latest_123">>,
+        <<"msg_type">> => <<"image">>,
+        <<"e2ee">> => null
+    },
+    ?WITH_MECKS(
+        [
+            {msg_c2c_repo, [
+                {'visible_reply_snippet_sql', 0, fun() -> <<"NULL AS reply_snippet">> end},
+                {'read_latest_for_conversation', 4, fun(Where, Column, ReadLimit, Params) ->
+                    ?assertEqual(
+                        <<"(to_id = $1 OR from_id = $1) AND (expire_at IS NULL OR expire_at > NOW())">>,
+                        Where
+                    ),
+                    ?assertEqual(Limit, ReadLimit),
+                    ?assertEqual([Uid], Params),
+                    ?assertNotEqual(nomatch, binary:match(Column, <<"server_ts">>)),
+                    {ok, [Row]}
+                end}
+            ]},
+            {c2c_action_receipt_repo, [
+                {'project_visible_rows', 2, fun(undefined, Rows) -> Rows end}
+            ]},
+            {elib_response, [
+                {'json_decode_field', 2, fun
+                    (R, <<"payload">>) -> R#{<<"payload">> => #{<<"text">> => <<"hello">>}};
+                    (R, <<"e2ee">>) -> R
+                end}
+            ]}
+        ],
+        fun() ->
+            Result = msg_c2c_ds:read_msg_for_conversation(Uid, Limit, undefined),
+            ?assertEqual(1, length(Result)),
+            ?assertEqual(<<"msg_latest_123">>, maps:get(<<"msg_id">>, hd(Result))),
+            ?assertEqual(
+                1,
+                meck:num_calls(msg_c2c_repo, read_latest_for_conversation, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(msg_c2c_repo, read_msg, 4))
+        end
+    ).
+
 read_msg_with_non_existent_msg_test_() ->
     Uid = 999999,
     Limit = 10,

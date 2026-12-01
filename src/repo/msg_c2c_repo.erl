@@ -8,6 +8,7 @@
 
 -export([tablename/0]).
 -export([read_msg/4]).
+-export([read_latest_for_conversation/4]).
 -export([find_msg_by_id/1]).
 -export([write_msg/8]).
 -export([write_msg/9]).
@@ -89,6 +90,27 @@ read_msg(Where, Column, Limit, Params) ->
         <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE ", Where/binary,
             " ORDER BY id ASC LIMIT ", LimitPlaceholder/binary>>,
     % 将参数列表合并：先传递WHERE条件的参数，最后是LIMIT参数
+    elib_pg:query(Sql, Params ++ [Limit]).
+
+%% @doc 读取会话列表所需的每个 C2C 对端最新消息。
+%%      先按对端分组取 server_ts 最大的一条，再按最新时间排序并限制会话数；
+%%      不可直接复用 read_msg/4 的 id ASC + LIMIT，否则活跃会话会被大量旧消息挤出。
+-spec read_latest_for_conversation(binary(), binary(), integer(), list()) ->
+    {ok, list(map())} | {error, any()}.
+read_latest_for_conversation(Where, Column, Limit, Params) ->
+    Tb = tablename(),
+    PeerExpr = <<"CASE WHEN from_id = $1 THEN to_id ELSE from_id END">>,
+    LimitParamIndex = length(Params) + 1,
+    LimitPlaceholder = iolist_to_binary(["$", integer_to_binary(LimitParamIndex)]),
+    Sql = <<
+        "SELECT * FROM (",
+        "SELECT DISTINCT ON (", PeerExpr/binary, ") ", Column/binary,
+        " FROM ", Tb/binary,
+        " WHERE ", Where/binary,
+        " ORDER BY ", PeerExpr/binary, ", server_ts DESC NULLS LAST, id DESC",
+        ") latest ",
+        "ORDER BY server_ts DESC NULLS LAST, id DESC LIMIT ", LimitPlaceholder/binary
+    >>,
     elib_pg:query(Sql, Params ++ [Limit]).
 
 %% @doc 写入C2C离线消息

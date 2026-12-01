@@ -184,6 +184,53 @@ r05b_2a_c2c_offline_reads_filter_expired_test_() ->
     end).
 
 %%%-------------------------------------------------------------------
+%%% 会话列表按对端取最新消息，不得被单个高频会话的旧消息挤出 LIMIT。
+%%%-------------------------------------------------------------------
+c2c_conversation_list_returns_latest_message_per_peer_test_() ->
+    with_fixture(fun() ->
+        Uid = 940001,
+        PeerA = 940002,
+        PeerB = 940003,
+        {ok, _} = elib_pg:query(
+            <<
+                "INSERT INTO public.msg_c2c "
+                "(id, from_id, to_id, msg_id, msg_type, payload, created_at, server_ts, "
+                "accepted_at, conv_seq, expire_at) "
+                "SELECT 9500000 + n, $1, $2, 'tzd01x_bulk_' || n::text, 'image', "
+                "jsonb_build_object('uri', 'tzd01x/object/' || n::text), "
+                "NOW() + (n * INTERVAL '1 second'), "
+                "NOW() + (n * INTERVAL '1 second'), "
+                "NOW() + (n * INTERVAL '1 second'), n, NULL "
+                "FROM generate_series(1, 1005) AS n"
+            >>,
+            [Uid, PeerA]
+        ),
+        {ok, _} = elib_pg:query(
+            <<
+                "INSERT INTO public.msg_c2c "
+                "(id, from_id, to_id, msg_id, msg_type, payload, created_at, server_ts, "
+                "accepted_at, conv_seq, expire_at) "
+                "VALUES ($1, $2, $3, $4, 'image', $5::jsonb, "
+                "NOW() + INTERVAL '2 days', NOW() + INTERVAL '2 days', "
+                "NOW() + INTERVAL '2 days', 1, NULL)"
+            >>,
+            [
+                9502006,
+                Uid,
+                PeerB,
+                <<"tzd01x_peer_b_latest">>,
+                <<"{\"uri\":\"tzd01x/object/peer-b\"}">>
+            ]
+        ),
+        Rows = msg_c2c_ds:read_msg_for_conversation(Uid, 1000, undefined),
+        ?assertEqual(
+            [<<"tzd01x_bulk_1005">>, <<"tzd01x_peer_b_latest">>],
+            lists:sort(msg_ids(Rows))
+        ),
+        ?assertEqual(2, length(Rows))
+    end).
+
+%%%-------------------------------------------------------------------
 %%% R05B-2b：history（safe_history）过滤 + safe_head 不受影响
 %%%-------------------------------------------------------------------
 r05b_2b_history_filters_expired_test_() ->
