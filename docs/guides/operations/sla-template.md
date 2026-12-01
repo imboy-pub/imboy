@@ -133,7 +133,7 @@
 | PostgreSQL 增量（WAL） | 实时 | pg_basebackup / WAL-G | 7 天 |
 | Garage S3 附件 | 每日 03:00 | `rclone sync` 至异地存储 | 90 天 |
 | imboy 应用配置 | 每次发布前 | Git tag + `/etc/imboy/` 归档 | 永久 |
-| 日志（Loki） | 实时写入 | 本地磁盘 + 压缩轮转 | 180 天 |
+| 应用/审计日志 | 实时写入 | 本地磁盘（Docker json-file 有界轮转 + `DATA_DIR/backend_log` 持久化）+ 部署方外部归档（Loki/SIEM） | 本地轮转上限视日志量而定；180 天留存为 TARGET——当前 Compose/`deploy/` 未内置外部日志归档，须由部署方建设并验证后才能写入合同（CURRENT_LIMITATION） |
 
 备份脚本：`imboy/scripts/backup_pg.sh`、`imboy/scripts/backup_garage.sh`
 

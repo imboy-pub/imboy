@@ -101,9 +101,9 @@
 |--------|------|------|------|
 | 3.3.1 重要用户行为审计 | 登录/注销/敏感操作记录 | ✅ 已实现 | lager 记录所有 API 请求（`src/api/imboy_handler.erl`）；账号注销申请写入审计表（`user_repo.erl apply_logout`）；管理后台操作记录在 `adm_audit_log` |
 | 3.3.2 审计记录内容完整 | 时间、用户、操作、结果 | ✅ 已实现 | 日志格式含时间戳、uid、IP、action、result_code |
-| 3.3.3 审计记录不可被普通用户删除 | 日志保护 | ⚠️ 部分实现 | lager 日志写本地文件，需 OS 层面配置 append-only 或写入 Loki（`docs/guides/operations/deployment/monitoring.md`）；Loki 日志不可删是架构设计但未强制配置 |
-| 3.3.4 审计记录保存不少于 6 个月 | 日志保留期 | ⚠️ 部分实现 | 由部署方配置审计日志留存，并验证可检索至少六个月的审计记录。 |
-| 3.3.5 [三级] 集中审计管理平台 | 日志统一收集、告警 | ⚠️ 部分实现 | Prometheus + Grafana + Loki 栈已就绪（`docs/guides/operations/deployment/monitoring.md`）；告警规则需客户按场景补充 |
+| 3.3.3 审计记录不可被普通用户删除 | 日志保护 | ⚠️ 部分实现 | lager 日志写本地文件（容器 stdout 经 Docker json-file 有界轮转 + `DATA_DIR/backend_log` 持久化业务日志）；防篡改需 OS 层面 append-only 或部署方自建外部日志平台（Loki/SIEM 未随 Compose/`deploy/` 交付）。见 [compose-services.md 日志职责](../guides/operations/deployment/compose-services.md#日志职责与留存合同) |
+| 3.3.4 审计记录保存不少于 6 个月 | 日志保留期 | ⚠️ 部分实现（CURRENT_LIMITATION） | **当前栈没有任何随附的 180 天日志归档机制**：容器 json-file 轮转（如 `100m×30`）只是本地容量上限，实际可回溯天数取决于真实日志增速（仓库内无实测数据），不得视同 180 天合规留存。180 天为 TARGET：由部署方接入外部归档/SIEM 并验证「最旧可检索审计事件 ≥ 6 个月」后才可标记已实现。 |
+| 3.3.5 [三级] 集中审计管理平台 | 日志统一收集、告警 | ⚠️ 部分实现 | Prometheus + Grafana（metrics，`monitoring` profile）已就绪（`docs/guides/operations/deployment/monitoring.md`）；**日志集中收集（Loki/Promtail/SIEM）未随 Compose 或 `deploy/` 交付**，需部署方另行建设；告警规则需客户按场景补充 |
 
 ### 3.4 入侵防范（计算环境）
 
@@ -147,7 +147,7 @@
 
 | 控制点 | 要求 | 状态 | 说明 |
 |--------|------|------|------|
-| 4.2.1 审计数据集中收集 | 日志集中存储 | ✅ 已实现 | lager → Loki 集中收集；Grafana Explore 查询历史日志 |
+| 4.2.1 审计数据集中收集 | 日志集中存储 | ⚠️ 部分实现（CURRENT_LIMITATION） | lager 落本地文件（`DATA_DIR/backend_log` 持久化）+ Docker stdout 有界轮转；**lager → Loki 集中收集未随当前栈交付**（Loki/Promtail 不在 Compose 或 `deploy/` 中）。集中查询/长期留存需部署方接入外部日志平台。 |
 | 4.2.2 审计管理员与系统管理员分离 | 职责隔离 | ⚠️ 部分实现 | 后台有角色区分但审计角色未完全独立；建议增加 `audit:view` 专属权限点 |
 
 ---
@@ -217,7 +217,7 @@
 | TLS 配置 | `deploy/nginx/nginx.conf` → `ssl_protocols` |
 | 身份鉴别配置 | `src/api/auth_middleware.erl`、`src/adm/adm_auth_middleware.erl` |
 | 访问控制矩阵 | `docs/business/edition-boundary.md` |
-| 审计日志样本 | Loki / Grafana 截图（测评前 30 天） |
+| 审计日志样本 | 部署方实际日志平台的查询截图（Loki/Grafana/SIEM 任一，测评前 30 天）；未建外部日志平台时提供 `DATA_DIR/backend_log` 文件样本并说明留存口径 |
 | 密钥管理配置 | `config/sys.config.example`（脱敏版） |
 | 备份恢复记录 | 仓外保存每环境的备份哈希、恢复校验与实测 RTO；操作见 `docs/guides/operations/deployment/backup-restore.md` |
 | 漏洞扫描报告 | 测评前由第三方出具 |

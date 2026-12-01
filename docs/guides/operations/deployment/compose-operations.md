@@ -4,11 +4,11 @@
 One-command deployment of IMBoy to a Linux server.
 
 > 本地开发与评估统一从仓库根目录运行 `bash scripts/dev_setup.sh`，见
-> [本地开发指南](local-development.md)。本页保留生产安装、证书、升级与恢复流程。
+> [本地开发指南](local-development.md)与[本地快速开始](local-quickstart.md)。本页保留生产安装、证书、升级与恢复流程。
 >
 > 文档分工：本页是 **Docker Compose 客户安装入口**，使用 `deploy/.env.example`；[day1-quickstart.md](day1-quickstart.md) 与 [deployment.md](deployment.md) 是裸机/release 或定制运行时参考，不能混用其配置模板和启动步骤。备份恢复见 [backup-restore.md](backup-restore.md)。
 >
-> Compose 各服务的必要性、可选组件保留理由、推荐组合、附件 Edge 边界和资源规划，见[Compose 服务目录与资源规划](compose-services.md)。
+> Compose 各服务的必要性、可选组件保留理由、推荐组合、附件直传与 S3 endpoint 三元组、资源权限和日志留存合同，见[Compose 服务目录与资源规划](compose-services.md)。
 
 ## 根 Compose 服务组合 / Root Compose profiles
 
@@ -29,9 +29,9 @@ The installer starts from `prod` and selects optional components from `deploy/.e
 | `monitoring` | 可选 / Optional | Prometheus、Grafana 和三类采集器 / Prometheus, Grafana, and three collectors |
 | `enterprise-direct` | 可选 / Optional | 保留独立企业验证身份和配置 / Separate enterprise verification identity and configuration |
 
-直接预览带共享 443 的服务时，须停用默认网关，且不可同时加 `rtc` 或 `prod-turn`；它们与 `prod-sni` 重复绑定端口。安装器会自动处理，正式安装仍从统一入口运行。单独使用旧 `prod-turn` 或 `prod-sni` 的历史命令仍兼容。
+默认网关、TURN 网关与 SNI 共享 443 网关是互斥拓扑。手工预览时注意两个具体冲突（`docker compose config`/`up` 会直接失败）：不解除默认绑定就叠加 `prod-turn` 会渲染两个都绑公网 `80/443` 的 nginx 变体（`prod_imboy_nginx` 与 `prod_imboy_nginx_turn` 端口冲突）；`prod + rtc` 与 `prod-turn`/`prod-sni` 同时使用会因 `imboy_livekit` 容器名冲突报错。安装器会自动置 `IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway` 解除默认绑定并选择网关形态，正式安装仍从统一入口运行。单独使用旧 `prod-turn` 或 `prod-sni` 的历史命令仍兼容。
 
-For direct preview of a shared-443 stack, suppress the default gateway and do not add `rtc` or `prod-turn` to `prod-sni`; they would bind overlapping ports. The installer sets this automatically. Use the unified installer for deployment. Standalone historical `prod-turn` and `prod-sni` commands remain compatible.
+For direct preview of a shared-443 stack, disarm the default gateway first: adding `prod-turn` to `prod` without disarming renders two nginx variants that both bind public `80/443`, and combining `prod + rtc` with `prod-turn`/`prod-sni` fails on the shared `imboy_livekit` container name. The installer sets `IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway` and selects the gateway topology automatically. Use the unified installer for deployment. Standalone historical `prod-turn` and `prod-sni` commands remain compatible.
 
 ```bash
 IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway docker compose \
@@ -45,9 +45,9 @@ After installation, run `bash scripts/sanity_check.sh` from the checkout root. F
 
 ## 隔离测试 / Isolated test stack
 
-从仓库根目录将 `.env.example` 复制为 `.env.test`，填写独立测试凭据和所需镜像。测试项目使用自己的网络和数据卷。API、S3 和附件 Edge 默认只监听回环地址的 19800、13900 和 13991 端口。
+从仓库根目录将 `.env.example` 复制为 `.env.test`，填写独立测试凭据和所需镜像。测试项目使用自己的网络和数据卷。测试 API、S3、RTC 和 Uptrace 控制台默认只监听回环地址的 19800、13900、17880、14318 端口（无任何附件 Edge 服务——Edge 已退役）。
 
-From the repository root, copy `.env.example` to `.env.test` and set dedicated test credentials and image references. The test project uses its own network and volumes. The API, S3 and attachment Edge bind to loopback ports 19800, 13900 and 13991 by default.
+From the repository root, copy `.env.example` to `.env.test` and set dedicated test credentials and image references. The test project uses its own network and volumes. The test API, S3, RTC and Uptrace dashboard bind to loopback ports 19800, 13900, 17880 and 14318 by default (there is no attachment Edge service — Edge is retired).
 
 ```bash
 docker compose -p imboy-test --env-file .env.test --profile test up -d
@@ -181,7 +181,7 @@ LOGIN，已有账号不改密、不补权。商务版、外部数据库或管理
 独立交付包的离线副本位于包根 `docs/DB_CLEANUP_ACCOUNT.md`。
 
 安装器在已有 `.env` 后自动补齐空值或 `CHANGE_ME` 内部密钥，保留已有非占位值：
-数据库密码、JWT/AES、管理 Cookie、edge token、密码盐、握手密钥/IV、Grafana、
+数据库密码、JWT/AES、管理 Cookie、密码盐、握手密钥/IV、Grafana、
 LiveKit、Garage，以及启用 Uptrace 时的六项内部密钥；登录 RSA 文件生成到
 `${DATA_DIR}/backend_priv/keys/`，已有私钥保留。DNS、第三方账号/凭据和
 数据库管理权限须由客户或交付方准备；脚本不会自动提权。正式 TLS 由 ACME 在网络条件满足后签发。
@@ -278,7 +278,7 @@ Uptrace 默认关闭。启用时在 `.env` 设置 `UPTRACE_ENABLED=true`，填�
 
 ### API 与客服上传地址
 
-`IMBOY_BASE_URL` 使用 `https://<API_DOMAIN>`，供 API、edge 回退及其他业务使用。社区 Compose 为旧 Widget/Seat 同源上传单独设置 `IMBOY_WIDGET_BASE_URL=https://<CS_WIDGET_DOMAIN>`；缺少该地址时旧上传不下发 URL。direct-v1 上传使用独立的存储授权。Helm 的 `widgetHost` 和 `widgetBaseUrl` 默认为空，启用旧同源上传时须配置同一实际 Widget 网关。
+`IMBOY_BASE_URL` 使用 `https://<API_DOMAIN>`，供 API 及其他业务使用。社区 Compose 为旧 Widget/Seat 同源上传单独设置 `IMBOY_WIDGET_BASE_URL=https://<CS_WIDGET_DOMAIN>`；缺少该地址时旧上传不下发 URL。direct-v1 上传使用独立的存储授权。Helm 的 `widgetHost` 和 `widgetBaseUrl` 默认为空，启用旧同源上传时须配置同一实际 Widget 网关。
 
 社区安装器以 Compose 实际解析的域名执行 preflight，并临时派生 API origin；商务安装
 与独立 preflight 读取 `.env`。因此仍须把 `.env` 的 `IMBOY_BASE_URL` 配成实际 API origin。
@@ -632,7 +632,7 @@ docker compose -f docker-compose.prod.yml -f "$business_policy" logs -f imboy_ba
 当前 `priv` 的可写范围也包含 `priv/workers/*.escript`，用于保留开发密钥、许可证与试用状态流程；
 生产密钥仍从只读 `/opt/imboy/priv_runtime` 挂载读取。API 进程丢弃全部 Linux capabilities
 并启用 `no-new-privileges`；临时目录、HOME 和 relx 生成目录使用受限 tmpfs。
-不需要写入应用目录的 edge 与 enterprise proof 服务采用只读根文件系统。
+不需要写入应用目录的 enterprise proof 服务采用只读根文件系统（客服 Widget 静态容器同样只读）。
 
 安装器与 Golden 升级在拉取镜像之后、启动服务之前调用
 `prepare-backend-runtime.sh`。它读取实际 Compose 的镜像和两个 bind 目录，
@@ -653,8 +653,8 @@ and BEAM directories remain root-owned. Home, logs, relx-generated configuration
 and the app `priv` directory are writable, including `priv/workers/*.escript`, preserving
 the existing development-key, license and trial-state workflows. Production keys are read
 from the read-only `/opt/imboy/priv_runtime` mount. The API drops all Linux capabilities,
-enables `no-new-privileges`, and uses bounded tmpfs for temporary paths. The edge and
-enterprise-proof services, which do not need writable application assets, use read-only root filesystems.
+enables `no-new-privileges`, and uses bounded tmpfs for temporary paths. The
+enterprise-proof service, which does not need writable application assets, uses a read-only root filesystem (the customer-service widget static container is read-only as well).
 The installer prepares the two
 resolved bind mounts with narrowly scoped POSIX ACLs before starting services.
 This preserves host ownership, private-key contents and the read-only secret mount.

@@ -250,7 +250,9 @@ ssl_session_tickets off;
             {level, error},
             {size, 104857600},  %% 100MB 轮转
             {date, "$D0"},      %% 每天轮转
-            {count, 90}         %% 保留 90 天（等保要求 6 个月，配合 Loki）
+            {count, 90}         %% 本地保留 90 个轮转文件——这只是本地容量上限，
+                                %% 不等于等保 6 个月合规留存；180 天需部署方接入外部归档（Loki/SIEM）
+                                %% 并验证可检索窗口后才算达成（当前 Compose 未内置该归档）
         ]},
         {lager_file_backend, [
             {file, "/var/log/imboy/info.log"},
@@ -410,8 +412,9 @@ psql -U postgres -d imboy -c "
 # STEP 3：评估影响范围
 # ============================================================
 # 确认：哪些数据可能受影响？影响了多少用户？
-# 查询最近异常 API 调用（Grafana / Loki）：
+# 查询最近异常 API 调用（部署方自建日志平台，如 Loki LogQL；未建平台时用 grep 检索本地日志文件）：
 #   {job="imboy"} |= "error" | json | action != "" | line_format "{{.ts}} {{.uid}} {{.action}} {{.ip}}"
+#   # 注意：Loki/日志平台未随 IMBoy Compose 栈交付，需部署方另行部署
 
 # ============================================================
 # STEP 4：修复与恢复

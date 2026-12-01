@@ -161,7 +161,7 @@ V10 has five runtime overrides and no persistent cursor/fence directory. Unique 
 | 支付 | `IMBOY_WECHAT_MCH_ID` / `APP_ID` / `API_V3_KEY` / `CERT_SERIAL` / `PRIVATE_KEY` / `PLATFORM_PUBLIC_KEY`；`IMBOY_ALIPAY_APP_ID` / `PRIVATE_KEY` / `PUBLIC_KEY`；`IMBOY_STRIPE_SECRET_KEY` / `WEBHOOK_SECRET`；`IMBOY_PAYMENT_MODE` |
 | 功能开关 | `IMBOY_AUTO_MIGRATE`→`auto_migrate`；`IMBOY_API_AUTH_SWITCH`；`IMBOY_PRODUCT_PROFILE`；`IMBOY_PRODUCT_EXPERIENCE`；`IMBOY_E2EE_MODE`；`IMBOY_FEATURE_E2EE` / `IMBOY_FEATURE_CHANNEL` / `IMBOY_FEATURE_CHANNEL_ORDER` |
 | 插件 | `IMBOY_PLUGIN_ROOT`（SEC-02 受控插件根）；`IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES`（逗号分隔公钥文件） |
-| 遥测 | `IMBOY_UPTRACE_DSN`（含 token 属敏感，只走 env；未设置则遥测关闭）；`IMBOY_UPTRACE_OTLP_ENDPOINT`（默认 `http://127.0.0.1:14318`） |
+| 遥测 | `IMBOY_UPTRACE_DSN`（含 token 属敏感，只走 env；**未设置则遥测整体关闭**）；`IMBOY_UPTRACE_OTLP_ENDPOINT`：OTLP/HTTP(protobuf) 上报地址，**仅 traces**（无 metrics/logs 出口），仅在 DSN 已设置时生效。未显式设置时按部署形态取值：Uptrace overlay / 安装器启用（`UPTRACE_ENABLED=true`）注入 `http://uptrace:80`（install.sh 装配 overlay 时写入，容器网直连）；其余形态回落代码默认 `http://127.0.0.1:14318`（Backend 与 Uptrace 同机假设，容器内/跨机部署必须显式设置）。不读取标准 `OTEL_EXPORTER_OTLP_ENDPOINT` |
 | CS Widget / CORS | `IMBOY_CS_WIDGET_*`、`IMBOY_CORS_*_ORIGINS` 各键由 `imboy_env_overrides` 装载（映射见该模块头注释） |
 
 ## 本地开发（IMBOYENV=local）
