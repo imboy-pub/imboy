@@ -161,20 +161,25 @@ git_source_head() {
 # 发布源码脏树门（fail-closed）：发布内容必须与 source_head 对应的提交一致。
 # 确要带脏工作树发布时，export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行（降级为 warn）。
 require_clean_source() {
-  local repo="$1" label="$2" mode="$3"
-  [[ -z "$(git -C "$repo" status --porcelain --untracked-files=normal)" ]] && return 0
+  local repo="$1" label="$2" mode="$3" dirty
+  dirty="$(git -C "$repo" status --porcelain --untracked-files=normal)"
+  [[ -z "$dirty" ]] && return 0
+  # 自诊断：先报源码路径与脏明细（前 10 行），再给处置建议。
+  printf '%s: source=%s\n' "$label" "$repo" >&2
+  printf '%s: 脏明细（untracked 也算脏，前 10 行）:\n' "$label" >&2
+  printf '%s\n' "$dirty" | head -n 10 >&2 || true
   if [[ "${IMBOY_DEPLOY_ALLOW_DIRTY:-0}" == "1" ]]; then
     if [[ "$mode" == worktree ]]; then
-      warn "$label 存在未提交或未跟踪改动；IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行，按当前工作树发布（source_head 仅记录 Git HEAD 基线）" >&2
+      warn "$label 存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行，按当前工作树发布（source_head 仅记录 Git HEAD 基线）" >&2
     else
-      warn "$label 存在未提交或未跟踪改动；IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行，本次远端 Git 发布不会包含这些本地改动" >&2
+      warn "$label 存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行，本次远端 Git 发布不会包含这些本地改动" >&2
     fi
     return 0
   fi
   if [[ "$mode" == worktree ]]; then
-    fail "$label 存在未提交或未跟踪改动；发布内容与 source_head 将不一致——先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行"
+    fail "$label 存在未提交或未跟踪改动（明细见上）；发布内容与 source_head 将不一致——先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行"
   fi
-  fail "$label 存在未提交或未跟踪改动；本次远端 Git 发布不会包含这些本地改动——先 commit 再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行"
+  fail "$label 存在未提交或未跟踪改动（明细见上）；本次远端 Git 发布不会包含这些本地改动——先 commit 再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行"
 }
 
 valid_fqdn() {

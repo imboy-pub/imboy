@@ -111,11 +111,17 @@ web_deploy() (
   # 发布内容 = 当前工作树的 Flutter 构建产物，而 source_head 只记录 Git HEAD；
   # 脏树发布会让 release 元数据指向与实际内容不符的提交（fail-closed，
   # IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行）。
-  if [[ -n "$(git -C "$WEB_SOURCE" status --porcelain --untracked-files=normal)" ]]; then
+  local dirty
+  dirty=$(git -C "$WEB_SOURCE" status --porcelain --untracked-files=normal)
+  if [[ -n "$dirty" ]]; then
+    # 自诊断：先报源码路径与脏明细（前 10 行），再给处置建议。
+    printf 'Web: source=%s\n' "$WEB_SOURCE" >&2
+    printf 'Web: 脏明细（untracked 也算脏，前 10 行）:\n' >&2
+    printf '%s\n' "$dirty" | head -n 10 >&2 || true
     if [[ "${IMBOY_DEPLOY_ALLOW_DIRTY:-0}" == "1" ]]; then
-      printf 'Web: ⚠ 源码存在未提交或未跟踪改动；IMBOY_DEPLOY_ALLOW_DIRTY=1 放行，source_head 仅记录 Git HEAD\n' >&2
+      printf 'Web: ⚠ 源码存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 放行，source_head 仅记录 Git HEAD\n' >&2
     else
-      web_error 'Web 源码存在未提交或未跟踪改动；先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行'
+      web_error 'Web 源码存在未提交或未跟踪改动（明细见上）；先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行'
       exit 1
     fi
   fi
