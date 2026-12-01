@@ -8,7 +8,7 @@ project_history_result({ok, Rows}) ->
     try
         {ok, project_history_rows(undefined, Rows, undefined)}
     catch
-        throw:{rollback, Reason} -> {error, Reason}
+        error:{rollback, Reason} -> {error, Reason}
     end;
 project_history_result(Error) ->
     Error.
@@ -67,7 +67,7 @@ query_facts(Conn, Sql, Params) ->
         end,
     case Result of
         {ok, Rows} -> Rows;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> error({rollback, Reason})
     end.
 
 %% Read action facts and their authorized original positions from one snapshot.
@@ -211,17 +211,23 @@ project_group_edit_body(
                 <<"edited_at">> := EditedAt
             }
         } when
-            (From =:= ActorBinary orelse From =:= Actor),
-            (To =:= GroupBinary orelse To =:= Gid),
             is_binary(Content),
             is_integer(EditedAt),
             EditedAt > 0
         ->
-            group_history_edit(Row, group_edit, #{
-                <<"original_msg_id">> => Original,
-                <<"content">> => Content,
-                <<"edited_at">> => EditedAt
-            });
+            %% guard_operators: actor/target 的 or 语义置于函数体（guard 保持纯 and 链）。
+            FromOk = (From =:= ActorBinary) orelse (From =:= Actor),
+            ToOk = (To =:= GroupBinary) orelse (To =:= Gid),
+            case FromOk andalso ToOk of
+                true ->
+                    group_history_edit(Row, group_edit, #{
+                        <<"original_msg_id">> => Original,
+                        <<"content">> => Content,
+                        <<"edited_at">> => EditedAt
+                    });
+                false ->
+                    skipped_group_history_edit(Row)
+            end;
         _ ->
             skipped_group_history_edit(Row)
     end;
