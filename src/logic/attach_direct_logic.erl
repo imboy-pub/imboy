@@ -341,6 +341,25 @@ avatar_alias_result(_Alias, ObjectKey, AgentRef) ->
 %% 未发布 → 60s 直签信封（{url, expires_at, method}）。
 -spec avatar_preview(binary(), binary()) -> {ok, map()} | {error, term()}.
 avatar_preview(ObjectKey, AgentRef) ->
+    %% Preview follows the same confirmed application-principal binding as publish.
+    case session_row(ObjectKey) of
+        {ok, Row = #{<<"direct_state">> := <<"CONFIRMED">>}} ->
+            case avatar_subject(Row, ObjectKey) of
+                {ok, Principal} ->
+                    case avatar_agent_matches(Principal, AgentRef) of
+                        true -> avatar_preview_(ObjectKey, AgentRef);
+                        false -> {error, not_application_session}
+                    end;
+                error ->
+                    {error, not_application_session}
+            end;
+        {ok, #{<<"direct_state">> := _}} ->
+            {error, not_confirmed};
+        {error, R} ->
+            {error, R}
+    end.
+
+avatar_preview_(ObjectKey, AgentRef) ->
     case attachment_avatar_alias_repo:reserve(ObjectKey) of
         {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
             {ok, #{
@@ -363,6 +382,7 @@ avatar_preview(ObjectKey, AgentRef) ->
         {error, _} = Error ->
             Error
     end.
+
 
 %% V3：未发布预览 = 60s 直签（alias/state 每次重验，fail-closed 非 garage）。
 avatar_preview_result(Row, ObjectKey, AgentRef) ->
