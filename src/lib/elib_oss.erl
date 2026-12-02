@@ -598,11 +598,9 @@ env_get(Var, Default) ->
 %% 一旦加前缀该判定就失效（当前 owner_of_key 是 stub，但仍不应依赖这点）。
 -spec key_prefix() -> binary().
 key_prefix() ->
-    case maps:get(key_prefix, garage_config(), <<>>) of
-        <<>> -> <<>>;
-        P when is_binary(P) -> ensure_trailing_slash(P);
-        _ -> <<>>
-    end.
+    %% garage_config() 中 key_prefix 的配置类型为 binary()；
+    %% ensure_trailing_slash/1 已处理空前缀，无需不可达的兜底分支。
+    ensure_trailing_slash(maps:get(key_prefix, garage_config(), <<>>)).
 
 ensure_trailing_slash(<<>>) ->
     <<>>;
