@@ -17,6 +17,11 @@ on:
 permissions:
   contents: read
 
+# Cancel obsolete PR quality runs when a newer commit arrives.
+concurrency:
+  group: backend-quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   repository-hygiene:
     name: Repository hygiene
