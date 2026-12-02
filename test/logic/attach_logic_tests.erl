@@ -807,7 +807,9 @@ authorize_group_member_grants_test_() ->
             {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
-            assert_gateway_url(7, <<"u1/g66/a.png">>)
+            %% V3 下载直连（B01 §1/§2）：受限 scope 授权后直签 presigned GET，
+            %% 不再签 gateway 票据 URL（attachment_download_ticket:issue 全仓零调用方）。
+            ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(7, <<"u1/g66/a.png">>))
         end
     ).
 
@@ -848,7 +850,7 @@ authorize_channel_subscriber_grants_test_() ->
             {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
-            assert_gateway_url(7, <<"u1/ch9/a.png">>)
+            ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(7, <<"u1/ch9/a.png">>))
         end
     ).
 
@@ -897,7 +899,7 @@ authorize_paid_channel_purchased_grants_test_() ->
             {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
-            assert_gateway_url(7, <<"u7/ch9/a.png">>)
+            ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(7, <<"u7/ch9/a.png">>))
         end
     ).
 
@@ -997,7 +999,7 @@ authorize_channel_uploader_subscribed_grants_test_() ->
             {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],
         fun() ->
-            assert_gateway_url(7, <<"u7/ch9/a.png">>)
+            ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(7, <<"u7/ch9/a.png">>))
         end
     ).
 
@@ -1056,7 +1058,7 @@ authorize_moment_visible_grants_test_() ->
                 ]}
             ],
             fun() ->
-                assert_gateway_url(7, <<"u1/m555/a.png">>)
+                ?assertEqual({ok, <<"https://sig">>}, attach_logic:view_url(7, <<"u1/m555/a.png">>))
             end
         )
     ).
@@ -1122,29 +1124,11 @@ view_url_fails_closed_on_query_error_test_() ->
         end
     ).
 
-assert_gateway_url(Uid, ObjectKey) ->
-    Previous = [{Key, application:get_env(imboy, Key)} || Key <- [jwt_key, base_url]],
-    Secret = <<"synthetic-attachment-url-secret-only">>,
-    try
-        application:set_env(imboy, jwt_key, Secret),
-        application:set_env(imboy, base_url, <<"http://127.0.0.1:9800">>),
-        {ok, Url} = attach_logic:view_url(Uid, ObjectKey),
-        #{
-            host := <<"127.0.0.1">>,
-            path := <<"/api/v1/attachment/content">>,
-            query := Query
-        } = uri_string:parse(Url),
-        Ticket = proplists:get_value(<<"ticket">>, uri_string:dissect_query(Query)),
-        ?assertEqual({ok, Uid, ObjectKey}, attachment_download_ticket:verify(Ticket, Secret))
-    after
-        lists:foreach(
-            fun
-                ({Key, {ok, Value}}) -> application:set_env(imboy, Key, Value);
-                ({Key, undefined}) -> application:unset_env(imboy, Key)
-            end,
-            Previous
-        )
-    end.
+%% assert_gateway_url（gateway 票据 URL 断言：host=127.0.0.1 +
+%% path=/api/v1/attachment/content + ticket= 可 verify）已随 V3 下载直连
+%% （B01 冻结合同 §1/§2）退役删除：受限 scope 不再签下载票据，
+%% attachment_download_ticket:issue/issue_web 在 src/ 零调用方；
+%% content 端点仅存票据兑换排空窗口（attachment_download_handler）。
 
 soft_deleted_group_and_channel_downloads_are_denied_test_() ->
     Secret = <<"synthetic-deleted-attachment-secret">>,

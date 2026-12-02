@@ -8,15 +8,8 @@ moment_ticket_rechecks_visibility_before_signing_test_() ->
 moment_ticket_case(Key) ->
     State = atomics:new(1, []),
     atomics:put(State, 1, 1),
-    Secret = <<"synthetic-moment-ticket-secret">>,
     ?WITH_MECKS(
         [
-            {config_ds, [
-                {'env', 2, fun
-                    (jwt_key, _) -> Secret;
-                    (base_url, _) -> <<"http://127.0.0.1:29831">>
-                end}
-            ]},
             {attachment_ds, [
                 {'find_by_path', 1, fun(K) when K =:= Key ->
                     {ok, #{
@@ -39,13 +32,12 @@ moment_ticket_case(Key) ->
             ]}
         ],
         fun() ->
-            {ok, Url} = attach_logic:view_url(1001, Key),
-            #{path := <<"/api/v1/attachment/content">>, query := Query} = uri_string:parse(Url),
-            Ticket = proplists:get_value(<<"ticket">>, uri_string:dissect_query(Query)),
-            ?assertEqual(0, meck:num_calls(elib_oss, presign_get_for_key, '_')),
-            ?assertEqual({ok, <<"https://synthetic-signed">>}, attach_logic:download(Ticket)),
+            %% V3 下载直连（B01 §1/§2）：view_url = 一次 mint（authorize 全量
+            %% 重验），moment 可见才签 presigned GET；不再签 gateway 票据
+            %% （attachment_download_ticket:issue 全仓零调用方）。
+            ?assertEqual({ok, <<"https://synthetic-signed">>}, attach_logic:view_url(1001, Key)),
             atomics:put(State, 1, -1),
-            ?assertEqual({error, forbidden}, attach_logic:download(Ticket)),
+            ?assertEqual({error, forbidden}, attach_logic:view_url(1001, Key)),
             ExpectedSigns =
                 case Key of
                     <<"/", _/binary>> -> 0;

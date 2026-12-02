@@ -50,7 +50,7 @@ group_rec(Status) ->
     }.
 
 %% @doc 在测试进程内设置/恢复 jwt_key 与 base_url（同 attach_logic_tests
-%% 的 assert_gateway_url 范式，config_ds:env 读 application env）
+%% 的 jwt_key/base_url 保存-恢复范式，config_ds:env 读 application env）
 with_env(Fun) ->
     Previous = [{Key, application:get_env(imboy, Key)} || Key <- [jwt_key, base_url]],
     try
@@ -67,10 +67,8 @@ with_env(Fun) ->
         )
     end.
 
-%% 从 view_url 产物中提取 ticket 参数
-extract_ticket(Url) ->
-    #{query := Query} = uri_string:parse(Url),
-    proplists:get_value(<<"ticket">>, uri_string:dissect_query(Query)).
+%% extract_ticket/1（从 gateway 票据 URL 提取 ticket 参数）已随 V3 下载直连
+%% （B01 §1/§2）退役删除：view_url 不再产出票据 URL。
 
 %% 动态授权开关：authorized 返回值由进程字典驱动，模拟"入群→撤权"时序
 authorize_mock() ->
@@ -94,14 +92,24 @@ revoked_member_old_ticket_and_new_request_denied_test_() ->
             {attachment_ds, [
                 {'find_by_path', 1, fun(_) -> {ok, ?GROUP_REC} end},
                 {'authorize_group_access', 2, authorize_mock()}
+            ]},
+            {elib_oss, [
+                {'presign_get_for_key', 3, fun(_, _, _) -> {ok, <<"https://signed">>} end}
             ]}
         ],
         fun() ->
             with_env(fun() ->
-                %% 时序 1：成员态——签发成功
+                %% 时序 1：成员态——V3 下载直连（B01 §1/§2）：view_url 授权后
+                %% 直签 mint；gateway 票据签发已退役（issue/issue_web 全仓
+                %% 零调用方），排空窗口票据改为直接经导出的 issue/3 构造。
                 put({group_access, ?MEMBER_UID}, true),
-                {ok, Url} = attach_logic:view_url(?MEMBER_UID, ?OBJ_KEY),
-                Ticket = extract_ticket(Url),
+                ?assertEqual(
+                    {ok, <<"https://signed">>},
+                    attach_logic:view_url(?MEMBER_UID, ?OBJ_KEY)
+                ),
+                {ok, Ticket} = attachment_download_ticket:issue(
+                    ?MEMBER_UID, ?OBJ_KEY, ?SECRET
+                ),
                 ?assertEqual(
                     {ok, ?MEMBER_UID, ?OBJ_KEY},
                     attachment_download_ticket:verify(Ticket, ?SECRET)
@@ -147,10 +155,12 @@ outsider_cannot_use_member_ticket_test_() ->
         ],
         fun() ->
             with_env(fun() ->
-                %% 成员 7 在群内签发 ticket
+                %% 成员 7 在群内签发票据（V3 下载直连：view_url 不再签 gateway
+                %% 票据，排空窗口票据直接经导出的 issue/3 构造）
                 put({group_access, ?MEMBER_UID}, true),
-                {ok, Url} = attach_logic:view_url(?MEMBER_UID, ?OBJ_KEY),
-                Ticket = extract_ticket(Url),
+                {ok, Ticket} = attachment_download_ticket:issue(
+                    ?MEMBER_UID, ?OBJ_KEY, ?SECRET
+                ),
                 %% 撤权 7（成员离开），此时 ticket 下载必须拒绝
                 put({group_access, ?MEMBER_UID}, false),
                 ?assertEqual({error, forbidden}, attach_logic:download(Ticket))
