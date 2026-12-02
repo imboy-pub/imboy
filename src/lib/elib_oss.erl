@@ -285,13 +285,9 @@ ymd() ->
 to_bin(V) when is_integer(V) -> integer_to_binary(V);
 to_bin(V) when is_binary(V) -> V;
 %% chars/chardata 列表（filename:extension 的 list 分支、io_lib:format 输出等）。
-%% characters_to_binary 的 error/incomplete 分支按坏输入显式崩（与原对非法
-%% 输入的 badarg 同语义）
+%% unicode:chardata() 只接受合法字符数据；非法输入由转换函数自身失败关闭。
 to_bin(V) when is_list(V) ->
-    case unicode:characters_to_binary(V) of
-        B when is_binary(B) -> B;
-        _ -> erlang:error(bad_chardata)
-    end.
+    unicode:characters_to_binary(V).
 
 %% @doc 从 ObjectKey 反解归属 uid（u<Uid>/... → Uid），用于 confirm 防越权
 -spec owner_of_key(binary()) -> {ok, integer()} | {error, invalid_key}.

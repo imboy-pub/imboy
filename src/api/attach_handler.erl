@@ -207,8 +207,6 @@ do_presign_register_(Uid, Qs, Req0) ->
             elib_response:error_with_status(
                 Req0, 410, <<"session expired, reupload_new_session">>, ?ERR_GONE
             );
-        {error, upload_base_url_required} ->
-            elib_response:error(Req0, <<"upload base URL unavailable">>, ?ERR_SERVICE_UNAVAILABLE);
         {error, registration_failed} ->
             %% AC01：登记失败/提交未知——503，无 URL；同 ID 重试可恢复
             elib_response:error(

@@ -130,10 +130,7 @@ presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
                 end,
             case RegResult of
                 {ok, Session} ->
-                    legacy_upload_url(
-                        ClientUploadId,
-                        presign_session(Session, ObjectKey, Bucket, MimeType, Scope)
-                    );
+                    presign_session(Session, ObjectKey, Bucket, MimeType, Scope);
                 {error, RegReason2} ->
                     %% fail-closed：无登记对象、无 URL；客户端同 ID 重试恢复。
                     ?ERROR_LOG([
@@ -146,21 +143,6 @@ presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
         {error, _} = E ->
             E
     end.
-
-%% Old clients expect an absolute PUT URL and need no knowledge of session UUIDs.
-legacy_upload_url(undefined, {ok, #{<<"gateway">> := true, <<"put_url">> := Path} = Data}) ->
-    Base = config_ds:env(base_url, <<>>),
-    case uri_string:parse(Base) of
-        #{scheme := Scheme, host := Host} when
-            (Scheme =:= <<"http">> orelse Scheme =:= <<"https">>), Host =/= <<>>
-        ->
-            Origin = string:trim(Base, trailing, "/"),
-            {ok, Data#{<<"put_url">> => <<Origin/binary, Path/binary>>}};
-        _ ->
-            {error, upload_base_url_required}
-    end;
-legacy_upload_url(_, Result) ->
-    Result.
 
 presign_session(#{client_upload_id := undefined}, ObjectKey, Bucket, MimeType, Scope) ->
     case elib_oss:presign_put_for_key(Bucket, ObjectKey, MimeType, ?PUT_EXPIRES) of
