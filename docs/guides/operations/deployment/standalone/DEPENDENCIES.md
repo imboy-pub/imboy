@@ -4,8 +4,8 @@
 
 | 路径/组件 | 文件依赖 | 来源及范围 |
 |---|---|---|
-| 包根入口 | `install.sh`、`scripts/check_delivery.sh`、`scripts/install_guard.sh`、清单文件 | 保护检查通过后调用原社区安装器 |
-| 原安装链 | `deploy/install.sh` → `.env.example`、社区 Compose、`preflight.sh`、`nginx/init-letsencrypt.sh`、`../scripts/sanity_check.sh` | 保持 `deploy/` 与 `scripts/` 同级 |
+| 包根入口 | `install.sh`、`scripts/checks/release/check_delivery.sh`、`scripts/release/install_guard.sh`、清单文件 | 保护检查通过后调用原社区安装器 |
+| 原安装链 | `deploy/install.sh` → `.env.example`、社区 Compose、`preflight.sh`、`nginx/init-letsencrypt.sh`、`../scripts/ops/verify/sanity_check.sh` | 保持 `deploy/` 与 `scripts/` 同级 |
 | 清理身份门禁 | `deploy/init-cleanup-db.sh` → `deploy/cleanup-db/{bootstrap,verify}.sql`、运行中 backend/PG 镜像 | 迁移后真实认证与权限检查；显式 `--init-cleanup-db` 才创建缺失 LOGIN，复用已有管理权限 |
 | Nginx | `deploy/nginx/templates/{imboy,cs-widget}.conf.template`、`deploy/nginx/rtc.conf.template` | 社区 Compose 显式挂载这三个 HTTP 模板，不加载宿主机 stream 模板 |
 | 证书与数据 | `deploy/data/certbot/{conf,www}`、`backend_priv/keys`、`backend_log`、`pg18`、`garage`、`nginx_log` | 安装时生成或由客户提供；ZIP 不携带真实内容 |
@@ -22,7 +22,7 @@
 
 客户服务器需要 Bash 4+、Docker 24+、Compose v2.23.1+、jq 1.6+、OpenSSL、curl、系统 CA、coreutils、awk/grep/sed、util-linux/flock、ss 与 DNS 查询工具。ZIP 校验和解压使用 sha256sum、stat、unzip；备份使用 tar。普通客户安装不依赖宿主机 Python、pip、Erlang、Node 或数据库客户端。
 
-制包维护者另需 Git、ZIP 与 GNU 文件工具，在源码仓库运行 `scripts/deliver/make_delivery_pack.sh`。这些不是客户服务器安装条件。额外 YAML/模板静态分析不能替代真实 `docker compose config` 或 `nginx -t`。
+制包维护者另需 Git、ZIP 与 GNU 文件工具，在源码仓库运行 `scripts/release/delivery/make_delivery_pack.sh`。这些不是客户服务器安装条件。额外 YAML/模板静态分析不能替代真实 `docker compose config` 或 `nginx -t`。
 
 ## 仍需现场确认 / Site requirements
 

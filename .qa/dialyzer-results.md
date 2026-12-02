@@ -42,5 +42,5 @@ Retries cannot turn incomplete analysis into a successful quality result.
 Artifacts: `dialyze.log[.retry]` 保存基线记录，`dialyze.log[.retry].raw` 保存各次原始分析；
 `summary`/`new_items` 供 Nightly 汇总，告警正文通过环境变量传入 issue 脚本。
 
-回归 / Regression: `bash scripts/test/dialyzer_nightly_test.sh`。
+回归 / Regression: `bash test/scripts/imboy/dialyzer_nightly_test.sh`。
 这些是传递契约测试，不能替代真实 Dialyzer 分析或数据库事务验收。

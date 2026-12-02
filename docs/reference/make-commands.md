@@ -25,7 +25,7 @@ Environment-specific files fall back independently. Release/run targets explicit
 
 The pinned erlang.mk eagerly evaluates release metadata. The project defers Erlang execution until parsing finishes and caches metadata on demand. LLM values are loaded only for the run process tree, preserving literal characters and existing precedence.
 
-裸 `make` 保留原有默认目标 `test-build`，并不等于官方原生默认 `all`。测试批量编译需要 GNU Make 4+；macOS 自带 Make 3.81 可执行帮助/审计，编译测试请使用 `gmake`。隔离构建回归：`python3 scripts/test/test_makefile.py`，仅使用临时假配置和纯函数测试，不连接数据库。
+裸 `make` 保留原有默认目标 `test-build`，并不等于官方原生默认 `all`。测试批量编译需要 GNU Make 4+；macOS 自带 Make 3.81 可执行帮助/审计，编译测试请使用 `gmake`。隔离构建回归：`python3 test/scripts/imboy/test_makefile.py`，仅使用临时假配置和纯函数测试，不连接数据库。
 
 Bare make retains the existing test-build default. Test compilation requires GNU Make 4+ (gmake on macOS). The build regression uses temporary configurations and pure tests without a database.
 
@@ -56,7 +56,7 @@ Bare make retains the existing test-build default. Test compilation requires GNU
 | `make e2ee-verify` | E2EE 全套验证（安全门禁 + 专项 EUnit 套件） |
 | `make ct` | Common Test（`CT_CONFIG ?= config/sys.config`，`TEST_HTTP_PORT ?= 0`） |
 | `make rest-api-test` | REST API 黑盒测试（runner 自持隔离 scratch DB，容器 `imboy_pg18` 127.0.0.1:4323；`REST_PG_PORT` 可覆盖） |
-| `make rest-contract-check` | REST 契约覆盖检查（`scripts/check_rest_contract_coverage.sh`） |
+| `make rest-contract-check` | REST 契约覆盖检查（`scripts/checks/contracts/check_rest_contract_coverage.sh`） |
 
 > 单模块跑 DB 注入用例须给 EUnit VM 传 `EUNIT_ERL_OPTS`（含 `-config`），`make eunit-local t=<模块>` 已封装该口径，无需手工拼参。
 

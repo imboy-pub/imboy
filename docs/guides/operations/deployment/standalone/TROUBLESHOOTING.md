@@ -8,7 +8,7 @@
 
 ```bash
 cd /opt/imboy-community
-bash scripts/check_delivery.sh
+bash scripts/checks/release/check_delivery.sh
 cd deploy
 docker version
 docker compose version
@@ -23,7 +23,7 @@ dc logs --tail=200 prod_imboy_backend
 
 | 症状 | 核对原因 | 处理及复验 |
 |---|---|---|
-| `缺少 ../scripts/sanity_check.sh` 或 cleanup 脚本/SQL | 只复制了部分文件或解压层级错误 | 完整解压 ZIP，保留 `deploy/` 与 `scripts/` 同级及 `cleanup-db/`；运行包完整性检查 |
+| `缺少 ../scripts/ops/verify/sanity_check.sh` 或 cleanup 脚本/SQL | 只复制了部分文件或解压层级错误 | 完整解压 ZIP，保留 `deploy/` 与 `scripts/` 同级及 `cleanup-db/`；运行包完整性检查 |
 | 校验和 / 文件权限 / 必需文件检查失败 | 不完整下载、跨平台复制丢权限、静态文件被修改 | 从原 ZIP 在 Linux 文件系统重新解压；保留已有 `.env` / 数据，不重算清单掩盖差异 |
 | 并发锁被占用 | 另一个安装进程仍在运行 | 确认操作者和进程状态；等当前操作结束 |
 | 存在数据但配置 / 密钥不完整，入口拒绝继续 | 误删 `.env`、换目录、遗失 RSA 或凭据 | 从对应备份恢复；不复制新模板，不随机更换存储凭据 |
@@ -112,4 +112,4 @@ dc logs --tail=200 prod_imboy_certbot
 
 修复后复验受影响步骤及其直接业务路径。缺服务器、DNS、镜像权限、DBA、客户端或账号时记录 `BLOCKED`，未执行项保留 `NOT_RUN`。分别描述静态配置检查和实际执行结果。
 
-依据：包内 `deploy/README.md`、`deploy/install.sh`、`deploy/preflight.sh`、`scripts/sanity_check.sh`，以及 `SOURCE_COMMIT` 对应的配置。仓库参考入口为 [部署说明](https://github.com/imboy-pub/imboy/blob/main/deploy/README.md)。
+依据：包内 `deploy/README.md`、`deploy/install.sh`、`deploy/preflight.sh`、`scripts/ops/verify/sanity_check.sh`，以及 `SOURCE_COMMIT` 对应的配置。仓库参考入口为 [部署说明](https://github.com/imboy-pub/imboy/blob/main/deploy/README.md)。

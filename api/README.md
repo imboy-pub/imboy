@@ -39,7 +39,7 @@ python3 api/gen_aggregate.py --check
 python3 api/flatten_internal.py --check
 python3 -m unittest discover -s test/scripts -p 'test_api_*.py'
 redocly lint api/openapi-api.yaml api/openapi-adm.yaml api/openapi-internal.yaml --config api/redocly.yaml
-python3 scripts/check_enterprise_release_manifest.py
+python3 scripts/release/validation/check_enterprise_release_manifest.py
 ```
 
 生成一致性、schema lint 和路由断言是静态检查，不能替代实际 HTTP／权限／业务验收。

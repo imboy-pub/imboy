@@ -4,7 +4,7 @@
 
 Worker 必须由独立 OS 用户或等价隔离单元启动，应用用户不能读取其环境、配置、进程和临时目录。单独注入 PostgreSQL 登录和只读 Garage 凭据；不要把凭据放入命令行、日志或仓库。数据库管理员在完成权限审查后，配置 `imboy_eb_proof_worker` 登录（NOINHERIT、无超级用户及角色管理权限），只授 `eb_direct_proof_worker` 成员资格。运行时角色及其登录不得直接或间接成为这两个角色的成员。
 
-启动 `scripts/enterprise_direct_proof_worker.sh`。Worker 环境需要 `EB_PROOF_PG_HOST`、`EB_PROOF_PG_PORT`、`EB_PROOF_PG_DB`、`EB_PROOF_PG_USER`、`EB_PROOF_PG_PASSWORD`、`EB_PROOF_PG_SSL`，以及 `EB_PROOF_HEALTH_KEY`（该 bucket 中由运维预置、proof 可读的健康探针对象），`EB_PROOF_STORAGE_NAMESPACE`、`EB_PROOF_STORAGE_ENDPOINT`、`EB_PROOF_STORAGE_CONTAINER`、`EB_PROOF_STORAGE_ACCESS_KEY`、`EB_PROOF_STORAGE_SECRET_KEY`。对象存储定位必须与资产冻结 registry 一致。`EB_PROOF_PG_SSL` 明确设置为 `true` 或 `false`；仅隔离的本地测试使用 `false`。
+启动 `scripts/ops/workers/enterprise_direct_proof_worker.sh`。Worker 环境需要 `EB_PROOF_PG_HOST`、`EB_PROOF_PG_PORT`、`EB_PROOF_PG_DB`、`EB_PROOF_PG_USER`、`EB_PROOF_PG_PASSWORD`、`EB_PROOF_PG_SSL`，以及 `EB_PROOF_HEALTH_KEY`（该 bucket 中由运维预置、proof 可读的健康探针对象），`EB_PROOF_STORAGE_NAMESPACE`、`EB_PROOF_STORAGE_ENDPOINT`、`EB_PROOF_STORAGE_CONTAINER`、`EB_PROOF_STORAGE_ACCESS_KEY`、`EB_PROOF_STORAGE_SECRET_KEY`。对象存储定位必须与资产冻结 registry 一致。`EB_PROOF_PG_SSL` 明确设置为 `true` 或 `false`；仅隔离的本地测试使用 `false`。
 
 源码目录默认查找 `deps/*/ebin`。OTP release 通过 `EB_PROOF_SCRIPT` 指定当前 release 的 `lib/imboy-<version>/priv/workers/enterprise_direct_proof.escript`，并通过 `EB_PROOF_CODE_PATHS` 指定当前 release 依赖 ebin 路径，使用冒号分隔；不得混入旧版本。配置及进程隔离需由部署环境实际验证。
 

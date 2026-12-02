@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "imboy:agent-hub/task-evidence/1",
   "title": "IMBoy Agent Hub task evidence",
-  "description": "主计划 §4.3 最低语义的机器契约。Python 标准库无 jsonschema，scripts/verify_agent_hub_task_evidence.py 以显式代码实现本 Schema 全部关键约束并追加 JSON Schema 无法表达的交叉一致性规则；两者不一致时以本文件与主计划 §4.3 为准并修 verifier。",
+  "description": "主计划 §4.3 最低语义的机器契约。Python 标准库无 jsonschema，test/acceptance/agent_hub/verify_agent_hub_task_evidence.py 以显式代码实现本 Schema 全部关键约束并追加 JSON Schema 无法表达的交叉一致性规则；两者不一致时以本文件与主计划 §4.3 为准并修 verifier。",
   "type": "object",
   "required": [
     "schema_version",

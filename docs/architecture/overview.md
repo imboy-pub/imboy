@@ -13,7 +13,7 @@
 
 ## 扩展点与兼容接口
 
-`src/lib/imboy_plugin_registry.erl` 提供 manifest 接口。`all/0` 与 `get/1` 是保留的弃用兼容包装，新调用应使用 `manifests/0` 与 `manifest/1`。模块边界检查入口为 `scripts/check_module_boundaries.sh`。
+`src/lib/imboy_plugin_registry.erl` 提供 manifest 接口。`all/0` 与 `get/1` 是保留的弃用兼容包装，新调用应使用 `manifests/0` 与 `manifest/1`。模块边界检查入口为 `scripts/checks/architecture/check_module_boundaries.sh`。
 
 迁移任务记录、历史编译和测试成绩保存在仓外，不构成当前候选通过的证明。
 

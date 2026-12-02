@@ -326,10 +326,10 @@ Grafana 面板：`deploy/grafana/dashboards/imboy-cache-sync.json`。
 | 工具 | 用途 |
 |---|---|
 | `test/lib/imboy_cache_sync_tests.erl` | 29 个 EUnit（含 C04 闭环/缺页/溢出 abort、C05 缺口补偿、授权栅栏） |
-| `scripts/cache_v21_dcheck.erl` | 三节点故障注入 dcheck（C9a–f；`main(["<out.json>"])`，`DCHECK_ONLY=<子串>` 单场景） |
-| `scripts/cache_v21_mixed_dcheck.erl` | 混合故障轮（M7–M10：摘要不符/epoch 漂移/旧化身重放/r2 帧） |
-| `scripts/cache_v2_bench.erl` | V2 全链路压测（`CACHE_V2_OUTPUT`/`CACHE_V2_OPERATIONS`/`CANDIDATE_SHA256` 环境变量约定） |
-| `scripts/check_cache_closeout_v1.py` | 证据机械复算校验器（只读；`--self-test` 自证 6 负例全拒） |
+| `test/acceptance/cache/cache_v21_dcheck.erl` | 三节点故障注入 dcheck（C9a–f；`main(["<out.json>"])`，`DCHECK_ONLY=<子串>` 单场景） |
+| `test/acceptance/cache/cache_v21_mixed_dcheck.erl` | 混合故障轮（M7–M10：摘要不符/epoch 漂移/旧化身重放/r2 帧） |
+| `test/bench/cache/cache_v2_bench.erl` | V2 全链路压测（`CACHE_V2_OUTPUT`/`CACHE_V2_OPERATIONS`/`CANDIDATE_SHA256` 环境变量约定） |
+| `scripts/checks/cache/check_cache_closeout_v1.py` | 证据机械复算校验器（只读；`--self-test` 自证 6 负例全拒） |
 
 ## 7. 文档地图
 

@@ -167,7 +167,7 @@ jobs:
           echo "::error::PG 未在 60s 内就绪"; docker logs imboy_pg_eunit; exit 1
 
       - name: Verify fresh initialization, restart and extension idempotency
-        run: bash scripts/test/pg18_init_gate.sh imboy-pg18:ci
+        run: bash test/scripts/imboy/pg18_init_gate.sh imboy-pg18:ci
 
       - name: Apply extensions and migrations to head
         # W1-A01 教训：迁移文件不含 CREATE EXTENSION，扩展必须先铺（foundation
@@ -185,7 +185,7 @@ jobs:
                      btree_gin btree_gist '"uuid-ossp"' hstore unaccent; do
             docker exec imboy_pg_eunit psql -X -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
-          ./scripts/drill_migrate.escript up
+          ./scripts/ops/migration/drill_migrate.escript up
 
       - name: Run full EUnit (owned storage, raw result)
         id: gate
@@ -197,7 +197,7 @@ jobs:
           # 不带 EUNIT_MODS = erlang.mk 默认全量 test/*_tests（本地 4 批分跑仅是
           # 宿主 8min SIGTERM 限制的适配，CI 单跑无此限制，见 W1-A01）。
           docker pull dxflrs/garage:v2.3.0
-          bash scripts/test/enterprise_asset_garage_gate.sh -- \
+          bash test/scripts/imboy/enterprise_asset_garage_gate.sh -- \
             bash .qa/nightly-gate.sh full-eunit eunit-full.log \
               -- env IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0
 
@@ -305,7 +305,7 @@ jobs:
           REST_PG_PASSWORD: "abc54321"
           REST_CT_CONFIG: ${{ github.workspace }}/config/sys.config
           REST_RUN_ID: "nightly-${{ github.run_id }}"
-        run: bash scripts/run_rest_api_tests.sh
+        run: bash test/acceptance/postgres/run_rest_api_tests.sh
 
       - name: Dump PG logs on failure
         if: failure()
@@ -337,7 +337,7 @@ jobs:
   # Dialyzer — nightly 真实结果（无 continue-on-error）
   # CI-00：命令换成 `make dialyze-check` = 全量 dialyzer 分析 + 递减基线门
   # （dialyzer.baseline 指纹比对，基线外新增 1 条即红；存量减少提示可收紧）。
-  # 阻塞判定由 scripts/check_dialyzer_baseline.sh 统一裁决（make dialyze 在
+  # 阻塞判定由 scripts/checks/general/check_dialyzer_baseline.sh 统一裁决（make dialyze 在
   # 存量告警下恒 exit 2，不构成红绿语义）。known-failures.yaml 的 dialyze 段
   # 由此由基线门接管（指纹粒度更细：模块+告警正文，非仅文件名）。
   # ----------------------------------------------------------------
@@ -373,7 +373,7 @@ jobs:
           key: ubuntu-24.04-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-dialyzer-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Regression test Dialyzer result transmission
-        run: bash scripts/test/dialyzer_nightly_test.sh
+        run: bash test/scripts/imboy/dialyzer_nightly_test.sh
 
       - name: Run Dialyzer + baseline gate (retry + classify)
         id: gate
@@ -651,7 +651,7 @@ jobs:
   #
   # ⚠️ 校验状态（勿误读为已验证）：本 job 的 docker-build 路径**未在本机验证**
   # （本机无 CI runner）；已在本机验证的是它调用的那一步——
-  # `scripts/run_pg_behavior_harnesses.sh`（含 head 自检、三支 harness、失败退出码），
+  # `test/acceptance/postgres/run_pg_behavior_harnesses.sh`（含 head 自检、三支 harness、失败退出码），
   # 见 run/FINAL/FIX-ROUND-2026-09-22.md 的 R3-5/门禁小节。首次 nightly 需人工盯。
   # ----------------------------------------------------------------
   pg-behavior-harnesses:
@@ -702,7 +702,7 @@ jobs:
 
       - name: Build deps and app beams for harnesses
         run: |
-          # scripts/drill_migrate.escript 依赖 deps/{epgsql,erlang_migrate}/ebin；
+          # scripts/ops/migration/drill_migrate.escript 依赖 deps/{epgsql,erlang_migrate}/ebin；
           # 行为 harness escript 依赖 ebin/ 下 imboy 自身 beam（escript 头注释：
           # 先 make compile）。本 job 此前只 make deps 从不编译主项目，ebin/ 为
           # 空，harness 首个 imboy 模块调用即 undef——同根因两种表象：
@@ -727,7 +727,7 @@ jobs:
                      btree_gin btree_gist '"uuid-ossp"' hstore unaccent; do
             docker exec imboy_pg_ci psql -X -U imboy_user -d imboy_ci -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
-          ./scripts/drill_migrate.escript up
+          ./scripts/ops/migration/drill_migrate.escript up
 
       - name: Run PG behavior harnesses (retry + classify)
         id: gate

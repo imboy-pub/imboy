@@ -38,7 +38,7 @@ encode(encrypt('<base64(明文)>', '<主密钥>', 'aes-cbc/pad:pkcs'), 'base64')
 | A-05 调用点 | `user_collect_handler:page/2`、`user_tag_relation_logic`、`adm_user_handler` | `decoded_field/1` 换成取原始列 + 应用层解密 |
 | A-07 config | `config_ds:pluck_decrypted_value/2` | 主密钥改走绑定参数 `$1`，不再进 SQL 文本 / 慢查询日志 / `pg_stat_statements` |
 | A-06 清洗 | `priv/migrations/00000053_user_collect_info_recrypt.{up,down}.sql` | 抹掉列里的密钥（随发布自动执行，幂等） |
-| A-06 重加密 | `scripts/recrypt_user_collect.escript` | 明文 → 新密钥密文，支持 `--dry-run` |
+| A-06 重加密 | `scripts/ops/security/recrypt_user_collect.escript` | 明文 → 新密钥密文，支持 `--dry-run` |
 
 > `elib_hasher:decoded_field/1` 与 `decoded_payload/0` 已删除（前者是密钥内联进 SQL 的源头，
 > 后者无任何生产调用方）。
@@ -89,7 +89,7 @@ pg_dump -h <HOST> -p <PORT> -U <USER> -d <DB> -t public.user_collect -Fc \
 ### 4.2 dry-run（只读，不写库）
 
 ```bash
-PGPASSWORD=<口令> escript scripts/recrypt_user_collect.escript --dry-run \
+PGPASSWORD=<口令> escript scripts/ops/security/recrypt_user_collect.escript --dry-run \
   --host <HOST> --port <PORT> --user <USER> --db <DB> \
   --key '<新密钥>'
 ```
@@ -142,7 +142,7 @@ SELECT info FROM public.user_collect LIMIT 20;                             -- �
 ### 4.4 重加密
 
 ```bash
-PGPASSWORD=<口令> escript scripts/recrypt_user_collect.escript --apply \
+PGPASSWORD=<口令> escript scripts/ops/security/recrypt_user_collect.escript --apply \
   --host <HOST> --port <PORT> --user <USER> --db <DB> \
   --key '<新密钥>' --batch 500
 ```

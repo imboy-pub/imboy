@@ -19,7 +19,7 @@
 ## 目录结构
 ```
 imboy/test/performance/{channel_perf,channel_ws_push,db_query,msg_send}_benchmark.erl
-imboy/scripts/bench_websocket.sh
+imboy/test/bench/websocket/bench_websocket.sh
 ```
 
 ## Mock 策略

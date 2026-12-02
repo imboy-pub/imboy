@@ -85,7 +85,7 @@ bash scripts/backup_garage.sh
 ```
 
 恢复与演练：`bash scripts/restore_pg.sh <backup-file.dump>`；可恢复性验证用
-`scripts/restore_smoke.sh`。完整手册见
+`scripts/ops/verify/restore_smoke.sh`。完整手册见
 [backup-restore.md](./docs/guides/operations/deployment/backup-restore.md)。
 
 #### 5. 回滚

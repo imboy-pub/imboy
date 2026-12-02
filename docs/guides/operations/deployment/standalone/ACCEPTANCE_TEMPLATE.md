@@ -39,7 +39,7 @@
 | ID | 检查项 | 状态 | 实际命令 / 证据位置 / 退出码 / 说明 |
 |---|---|---|---|
 | P01 | ZIP 校验值与解压目录完整性 | NOT_RUN | |
-| P02 | `scripts/check_delivery.sh` | NOT_RUN | |
+| P02 | `scripts/checks/release/check_delivery.sh` | NOT_RUN | |
 | P03 | 安装控制流离线回归 | NOT_RUN | |
 | P04 | preflight `--self-test` | NOT_RUN | |
 | P05 | Shell / Unix 工具齐全，客户安装路径不依赖宿主 Python | NOT_RUN | 不把“宿主机装了 Python”混同于“脚本依赖 Python” |

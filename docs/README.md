@@ -38,7 +38,7 @@
 
 ### 目录口径备注
 
-- 操作手册主阵地是 `guides/operations/`；`docs/runbooks/` 收运行手册；`docs/ops/support-matrix.md` 为支持矩阵（被 `scripts/check_release_consistency.sh` 引用，位置固定）。
+- 操作手册主阵地是 `guides/operations/`；`docs/runbooks/` 收运行手册；`docs/ops/support-matrix.md` 为支持矩阵（被 `scripts/checks/release/check_release_consistency.sh` 引用，位置固定）。
 - `adr/` 收编号 ADR；E2EE v2 体系（`guides/e2ee/v2/`）内部的编号 ADR 属于该体系，不并入。
 - 稳定架构和接口合同使用 `architecture/`、`api-contracts/`、`reference/`；可复用的 AI/ECC 提示词模板放在 `prompts/`，一次性任务计划、审查报告、测试报告和运行证据仍放仓外；自动化测试源码及必要合成 fixture 与代码一起维护。
 - 执行计划和 run 证据放在仓外目录；验收工具显式接收计划与 run 路径，禁止依赖开发者机器上的固定路径。

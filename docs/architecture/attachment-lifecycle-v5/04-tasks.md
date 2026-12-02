@@ -20,10 +20,10 @@
 - TASK_ID：`W0-01`；依赖：无；除W0外前一Wave Gate须PASS。
 - 代码证据：F18；01中的实际路径/函数及F19～F27、current-baseline。
 - 实际/新增文件：`docs/architecture/attachment-lifecycle-v5/evidence/w0-01-input-summary.json (new; sanitized task output, outside frozen input manifest)`。
-- 只读取证文件：`imboyapp:lib/service/message_retry.dart`；`scripts/check_migrations.sh`。
+- 只读取证文件：`imboyapp:lib/service/message_retry.dart`；`scripts/checks/operations/check_migrations.sh`。
 - 实现边界：复核HEAD、dirty文件哈希、迁移/依赖/运行时版本；后续编辑必须独占task路径。未跟踪冻结输入仅按JSON frozen_input_commit_paths核验原字节并与本任务摘要精确提交，不编辑或宽泛stage目录。
 - SQL影响：只读catalog和scratch库；schema-phase=base。
-- 测试命令：`bash scripts/check_migrations.sh`。
+- 测试命令：`bash scripts/checks/operations/check_migrations.sh`。
 - 断言：三仓与manifest匹配；foreign diff未变；迁移数非零且最新版本一致。
 - 必验Case：`W0-01/baseline`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -51,11 +51,11 @@
 
 - TASK_ID：`W0-03`；依赖：W0-02；除W0外前一Wave Gate须PASS。
 - 代码证据：F01, F10；01中的实际路径/函数及F19～F27、current-baseline。
-- 实际/新增文件：`scripts/attachment_lifecycle_v5_runner.py (new)`；`scripts/test/attachment_lifecycle_v5_gate.sh (new)`。
+- 实际/新增文件：`test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py (new)`；`test/scripts/imboy/attachment_lifecycle_v5_gate.sh (new)`。
 - 只读取证文件：`deps/erlang_migrate/src/erlang_migrate.erl`；`deps/erlang_migrate/src/erlang_migrate_pg.erl`。
 - 实现边界：主执行器与独立Reviewer均模型无关；只实现本计划的单writer日志、限次恢复、准入及证据验证，不造通用Agent平台；strict ledger在本任务生成runner后实测并追验W0-01/02；交付06的规划CLI、双W5任务调度/单writer合并验收、34变异与4项并行故障自测；不把runner当自动生成业务代码的通用平台。
 - SQL影响：不连接业务DB；runner状态在工作区.Codex/runs中；schema-phase=base。
-- 测试命令：`python3 scripts/attachment_lifecycle_v5_runner.py self-test`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W0-03`。
+- 测试命令：`python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py self-test`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W0-03`。
 - 断言：杀runner续跑不重做已提交任务；错hash/空测试/缺AC/伪exit/循环重试负例全部拒绝；活holder SIGSTOP后取锁≤2秒失败，权威state/events不变且无子动作。
 - 必验Case：`W0-03/runner-selftest`、`W0-03/strict-ledger-bootstrap`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -71,7 +71,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：将Proposed存储方向与V5安全边界对齐；不能继续引用缺失旧计划；不实施存储搬迁; base catalog plus static lifecycle contract only, no dependency on W1-02 SQL。
 - SQL影响：无DDL；冻结锁序/决策矩阵；schema-phase=base。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W1-01 --case contract`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W1-01`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W1-01 --case contract`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W1-01`。
 - 断言：八AC无空项；每个删除/引用入口映射；key终身不复用；Hold线性化明确。
 - 必验Case：`W1-01/contract`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -87,7 +87,7 @@
 - 只读取证文件：`priv/migrations/00000168_workspace_attachment_retention.up.sql`。
 - 实现边界：按03 SQL合同完成，不改既有迁移；迁移号动态冻结；未知行保护；按migration_function_install_contract将前置调用依赖全部放M2，禁止W4调用尚未安装的M3函数。
 - SQL影响：M1字段；M2两queue及全部协议函数/受限EXECUTE；M3仅独立scratch守卫/遗留权限收紧，正式M3仍W4-04进入priv；enterprise_recovery_tombstone合同必需，禁止另建session表。；schema-phase=expand-queue。
-- 测试命令：`bash scripts/check_migrations.sh`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W1-02`。
+- 测试命令：`bash scripts/checks/operations/check_migrations.sh`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W1-02`。
 - 断言：直接DML篡改位置/归属失败；合法首绑成功；NULL绕CHECK失败；旧数据无误标；非空Down阻断; preserve both existing queue PKs, attempts and tombstones; no third queue; confirmed FK compatible with metadata tombstone；两个队列最小权限与intent-authority真实角色DML负例；合法审计actor匿名化；expand已安装全部调用函数；M3不补缺函数；两个快照受约束且普通confirmed GC保留关联。
 - 必验Case：`W1-02/migration`、`W1-02/immutable`、`W1-02/down-block`、`W1-02/session-link-integrity`、`W1-02/intent-authority`、`W1-02/audit-actor-anonymization`、`W1-02/registration-integrity`、`W1-02/recovery-tombstone-integrity`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -103,7 +103,7 @@
 - 只读取证文件：`src/features/enterprise_business/enterprise_business_facade.erl`；`src/features/customer_service/customer_service_facade.erl`。
 - 实现边界：实现upload_recovery_api的register/status/renew；外层handler幂等事务只保存稳定登记结果，COMMIT后签名；普通/内部应用/EB坐席/widget全部入口保持旧字段；EB presign先登记，PUT复用CAS；动作参数投影按operation条件校验register声明/status查找/confirm二选一；新字段不得被action表丢弃，status响应不得误补upload.url；先交付Garage受控裸PUT gateway、upload_registration快照及upload_content首次pin，同字节重试；保留旧响应字段但不再给新会话可变内容直传能力；企业适配器同W2交付冻结签名Context端到端传递；恢复同时查live/queue终态，复用已有Widget epoch/Seat abort保护。
 - SQL影响：复用M1 client_upload_id/session deadline/last capability expiry；登记与稳定幂等结果同事务；未知COMMIT只读调和；不存签名URL；M1两个不可变JSON快照、M2 register/pin等函数已安装；网关pin COMMIT之后才发送已校验字节；enterprise_recovery_tombstone合同必需，禁止另建session表。；schema-phase=expand-queue。
-- 测试命令：`make eunit t=attachment_upload_logic_tests`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W2-01`。
+- 测试命令：`make eunit t=attachment_upload_logic_tests`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W2-01`。
 - 断言：登记失败无URL；DB异常0签名；scope mismatch拒绝；事务提交未知先查询恢复；不同字节409/provider PUT=0；pin未知COMMIT不PUT；旧客户端裸PUT成功且不能绕过网关。
 - 必验Case：`W2-01/pending-failclosed`、`W2-01/pending-multipart`、`W2-01/session-recovery-api`、`W2-01/upload-content-pin`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -119,7 +119,7 @@
 - 只读取证文件：`src/features/enterprise_business/enterprise_business_facade.erl`；`src/features/customer_service/customer_service_facade.erl`。
 - 实现边界：metadata insert-if-absent与真实引用新增拆开；同pending session原子confirm；首审计一次；保留md5输入回退；EB按授权asset_id恢复confirm不要求持久化upload_ref；动作参数投影按operation条件校验register声明/status查找/confirm二选一；新字段不得被action表丢弃，status响应不得误补upload.url；精确对象真实读流SHA256/size与durable content一致后确认，HEAD不代替字节校验。
 - SQL影响：session confirmed+asset同事务；EAR同事务注册；schema-phase=expand-queue。
-- 测试命令：`make eunit t=attach_logic_tests`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W2-02`。
+- 测试命令：`make eunit t=attach_logic_tests`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W2-02`。
 - 断言：100次同请求row=1、引用不增；conflicting scope/cipher拒绝；响应丢失回读同ID；真实对象hash/size匹配后确认；旧能力不能把已确认A改为B。
 - 必验Case：`W2-02/confirm-idempotent`、`W2-02/confirm-old-client`、`W2-02/confirmed-content-immutable`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -135,7 +135,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：真实双连接同步屏障，不用sleep猜并发；先使用存储调用记录器证明无未提交删除，W6再接真实字节；不宣称旧GC入口已修复。
 - SQL影响：对象锁/session行锁/CAS；schema-phase=expand-queue。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W2-03 --case confirm-gc-race`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W2-03`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W2-03 --case confirm-gc-race`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W2-03`。
 - 断言：生产Repo状态协议两个提交顺序唯一胜出；真实GC入口与字节保护W4/W6验收。
 - 必验Case：`W2-03/confirm-gc-race`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -151,7 +151,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：已有关系首绑/释放加入同锁；普通scope未知或收藏/密文映射不全则保留；不新建引用总账。
 - SQL影响：关系原子写；gc_verified只有覆盖证明后true；schema-phase=expand-queue。
-- 测试命令：`make eunit t=group_file_atomic_pg_tests`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W3-01`。
+- 测试命令：`make eunit t=group_file_atomic_pg_tests`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W3-01`。
 - 断言：收藏后原帖删除/上传者注销仍可读；历史/密文未知0删除；新增引用对墓碑失败。
 - 必验Case：`W3-01/reference-gc-race`、`W3-01/shared-owner`、`W3-01/history-unknown`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -167,7 +167,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：两域统一资格和Hold竞争协议；按12入口映射测试协议，真实入口改造及整矩阵复验属W4-01，不以前向未实施入口作为G3条件。
 - SQL影响：expand-queue中的M2资格/治理协议；direct DML触发器另在guards-contract证明，正式激活属W4-04；schema-phase=expand-queue。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W3-02 --case hold-all-entrypoints`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W3-02`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W3-02 --case hold-all-entrypoints`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W3-02`。
 - 断言：协议层48 Hold组合+24 Retention组合拒绝意图；intent先提交Hold冲突；不声称所有生产入口已安全。
 - 必验Case：`W3-02/hold-all-entrypoints`、`W3-02/hold-gc-race`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -183,7 +183,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：复用canonical append及asset_ids、组织/Workspace两键；修复只限锁顺序/资格，不碰Seat WIP；新引用只接受经过content校验的confirmed资产；旧历史继续原读兼容与未知保护。
 - SQL影响：绑定资产+消息+审计同事务；schema-phase=expand-queue。
-- 测试命令：`make eunit t=eb_message_assets_projection_tests`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W3-03`。
+- 测试命令：`make eunit t=eb_message_assets_projection_tests`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W3-03`。
 - 断言：重复client_msg_id无重复引用；多asset部分失败全回滚；无权跨组织业务归属访问拒绝。
 - 必验Case：`W3-03/enterprise-bind`、`W3-03/cs-bind`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -199,7 +199,7 @@
 - 只读取证文件：`priv/migrations/00000168_workspace_attachment_retention.up.sql`。
 - 实现边界：普通GC/拒绝上传/教学/注销/企业显式删除按所属域写对应既有队列意图，共享删除安全协议；不在DB事务中网络DELETE。
 - SQL影响：资格+metadata/job/audit同事务；失败rollback；schema-phase=expand-queue。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-01 --case intent-rollback`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-01`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-01 --case intent-rollback`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-01`。
 - 断言：扫描所有直接调用只允许driver/worker；audit/commit失败存储DELETE=0；未知返回不作ok；生产入口重跑三类竞态。
 - 必验Case：`W4-01/delete-entrypoints`、`W4-01/intent-rollback`、`W4-01/confirm-gc-race`、`W4-01/reference-gc-race`、`W4-01/hold-gc-race`、`W4-01/hold-entrypoints`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -215,7 +215,7 @@
 - 只读取证文件：`priv/migrations/00000168_workspace_attachment_retention.up.sql`。
 - 实现边界：Extend both existing queues; preserve ordinary tombstones and legacy attempts; CAS lease/backoff/reaper; enterprise pending flag joins enterprise queue; no queue consolidation；实际Purge先复制永久恢复UUID/快照再删metadata，register与Purge同UUID锁；与迁移172访客阅读级联兼容。
 - SQL影响：M2字段；SKIP LOCKED；旧flag→queue CAS；enterprise_recovery_tombstone合同必需，禁止另建session表。；schema-phase=expand-queue。
-- 测试命令：`make eunit t=eb_retention_purge_worker_tests`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-02`。
+- 测试命令：`make eunit t=eb_retention_purge_worker_tests`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-02`。
 - 断言：两个worker无丢任务；旧token0更新；8次终止；毒任务不饿死后续；无对象身份复用。
 - 必验Case：`W4-02/worker-crash`、`W4-02/worker-lease`、`W4-02/worker-db-fault`、`W4-02/queue-adoption`、`W4-02/last-attempt-crash`、`W4-02/old-attempts-preserved`、`W4-02/cross-queue-identity`、`W4-02/ordinary-queue-recovery`、`W4-02/claim-capacity-and-liveness`、`W4-02/purged-session-recovery`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -231,7 +231,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：按完整I dispatch；复制现有Garage行为到driver后逐调用替换，政策函数留业务侧；Disk流式网关/原子写/路径与签名校验；无COS/OSS占位；不配置外部域名; after storage-disk PASS rerun deferred predecessor Disk protocol scenarios before G4；gateway已由W2-01提供Garage路径，本任务迁移到统一driver并实现Disk同I OS锁；不依赖Garage条件写/版本，所有写路径必须经pin。
 - SQL影响：位置只影响新上传；无桶搬迁；schema-phase=expand-queue。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-03 --case storage-switch`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-03`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-03 --case storage-switch`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-03`。
 - 断言：真实两驱动PUT/HEAD/GET/Range/DELETE；改默认driver不改旧对象；符号链接/..拒绝；Garage迟到PUT未证则pending回收blocked；两driver同key内容不可变；Disk迟到PUT不得在DELETE后重建；Garage未知drain禁止GC；既有限额资源与兼容通过。
 - 必验Case：`W4-03/storage-garage`、`W4-03/storage-disk`、`W4-03/storage-switch`、`W4-03/late-put`、`W4-03/namespace-alias-integrity`、`W4-03/disk-predecessor-protocols`、`W4-03/driver-content-immutable`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -247,7 +247,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：只调和已登记精确对象；失败分类/age/attempt/blocked计数；日志不含签名URL或PII；最后激活M3迁移并验证所有已适配写入口。
 - SQL影响：bounded keyset扫描；不做全桶删除；schema-phase=integrated。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-04 --case reconcile`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W4-04`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-04 --case reconcile`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W4-04`。
 - 断言：DELETE后落账丢失能重试not_found；未知对象永不被删；队列积压可解释；M3激活后所有写入口通过直接DML/业务回归。
 - 必验Case：`W4-04/reconcile`、`W4-04/no-infinite-loop`、`W4-04/guards-activation`、`W4-04/all-writer-compat`、`W4-04/activation-commit-unknown`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -263,7 +263,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：扩展既有上传编排，保存key/cipher descriptor/阶段/业务幂等键；不持久化URL；敏感密钥只用既有安全存储；新key必须重新seal，不能复用绑定旧key密文；持久保存/安全引用同一contentKey、baseNonce、descriptor与密文文件，进程重启不得新随机seal到旧key；无法恢复同密文则显式新任务/新key；服务端只接收密文hash。
 - SQL影响：SQLite migration manifest additive edge; generated SQL only; Down protects pending sessions；schema-phase=integrated。
-- 测试命令：`flutter test test/unit_test/store/attachment_upload_presign_test.dart`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W5-01`。
+- 测试命令：`flutter test test/unit_test/store/attachment_upload_presign_test.dart`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W5-01`。
 - 断言：杀进程后PUT成功confirm未知可回读重试，无新key/重复发送；logout隔离用户；旧密文可读。
 - 必验Case：`W5-01/flutter-resume`、`W5-01/flutter-old-client`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -279,7 +279,7 @@
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：现有界面追加逻辑已删/物理待删/阻断原因，不建新控制台；保留EntityId与分页；与Seat WIP冲突则停该任务；attachmentUpload.ts在每个远程阶段边界await持久化回调；API adapters支持status/renew，不让seatSend只在confirm后收到结果；旧账号迟到回调禁止写入新账号journal。
 - SQL影响：查询状态接口；无客户端绕过hold的force按钮；schema-phase=integrated。
-- 测试命令：`bun run test src/pages/storage/StorageOverviewPage.test.tsx src/widget/customer_service/app/attachmentMachine.test.ts src/widget/customer_service/app/uploader.test.ts src/widget/customer_service/app/widgetApi.test.ts src/modules/customer_service/seat/workbench/workbenchApi.test.ts src/modules/customer_service/seat/workbench/seatSend.scopeCommit.test.tsx src/modules/customer_service/seat/workbench/seatSend.attachmentRecovery.test.tsx src/modules/customer_service/seat/workbench/seatSend.revocation.test.tsx`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W5-02`。
+- 测试命令：`bun run test src/pages/storage/StorageOverviewPage.test.tsx src/widget/customer_service/app/attachmentMachine.test.ts src/widget/customer_service/app/uploader.test.ts src/widget/customer_service/app/widgetApi.test.ts src/modules/customer_service/seat/workbench/workbenchApi.test.ts src/modules/customer_service/seat/workbench/seatSend.scopeCommit.test.tsx src/modules/customer_service/seat/workbench/seatSend.attachmentRecovery.test.tsx src/modules/customer_service/seat/workbench/seatSend.revocation.test.tsx`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W5-02`。
 - 断言：purged不误报字节已删；超时显示未知可恢复；无权访问其他组织/Workspace时看不到job；linked才成功。
 - 必验Case：`W5-02/admin-governance`、`W5-02/status-sync`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -291,11 +291,11 @@
 
 - TASK_ID：`W6-01`；依赖：W5-01,W5-02；除W0外前一Wave Gate须PASS。
 - 代码证据：F01, F05, F07, F10；01中的实际路径/函数及F19～F27、current-baseline。
-- 实际/新增文件：`test/repo/attachment_lifecycle_v5_pg_tests.erl (new)`；`scripts/test/attachment_lifecycle_v5_gate.sh (new)`。
+- 实际/新增文件：`test/repo/attachment_lifecycle_v5_pg_tests.erl (new)`；`test/scripts/imboy/attachment_lifecycle_v5_gate.sh (new)`。
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：一套合成固定种子数据；真实PG两连接/真实Garage专用bucket/专用Disk目录；注入仅影响本run子进程。
 - SQL影响：scratch升级/故障恢复；schema-phase=integrated。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W6-01 --case real-pg-garage-disk`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W6-01`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W6-01 --case real-pg-garage-disk`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W6-01`。
 - 断言：AC01-07每项实际执行；HTTP和SQL和字节hash三方对应；无skip无stub。
 - 必验Case：`W6-01/real-pg-garage-disk`、`W6-01/all-ac01-ac07`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -307,11 +307,11 @@
 
 - TASK_ID：`W6-02`；依赖：W6-01；除W0外前一Wave Gate须PASS。
 - 代码证据：F13, F14, F15, F16, F17；01中的实际路径/函数及F19～F27、current-baseline。
-- 实际/新增文件：`imboyapp:integration_test/attachment_lifecycle_v5_test.dart (new)`；`imboyadmin:tests/e2e/attachment-lifecycle-v5.spec.ts (new)`；`scripts/test/attachment_lifecycle_v5_gate.sh (new)`。
+- 实际/新增文件：`imboyapp:integration_test/attachment_lifecycle_v5_test.dart (new)`；`imboyadmin:tests/e2e/attachment-lifecycle-v5.spec.ts (new)`；`test/scripts/imboy/attachment_lifecycle_v5_gate.sh (new)`。
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：真机Android/macOS设备必须由W0核验可用，不改ios/macos保留区；Admin真实浏览器；真实后端/对象存储，禁止route.fulfill替换核心链路。
 - SQL影响：仅合成数据；schema-phase=integrated。
-- 测试命令：`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W6-02 --case e2e-compat`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W6-02`。
+- 测试命令：`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W6-02 --case e2e-compat`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W6-02`。
 - 断言：旧请求fixture和历史合成附件、E2EE、多业务、断网/重启全链路；UAT仍由用户签署。
 - 必验Case：`W6-02/e2e-compat`、`W6-02/ac08`、`W6-02/flutter-recovery-real`、`W6-02/admin-recovery-real`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。
@@ -323,11 +323,11 @@
 
 - TASK_ID：`W6-03`；依赖：W6-02；除W0外前一Wave Gate须PASS。
 - 代码证据：F01, F18；01中的实际路径/函数及F19～F27、current-baseline。
-- 实际/新增文件：`docs/architecture/attachment-lifecycle-v5/evidence/final-candidate-summary.json (new; task output, outside frozen input manifest)`；`scripts/attachment_lifecycle_v5_runner.py (new)`。
+- 实际/新增文件：`docs/architecture/attachment-lifecycle-v5/evidence/final-candidate-summary.json (new; task output, outside frozen input manifest)`；`test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py (new)`。
 - 只读取证文件：以FACT/source baseline为准。
 - 实现边界：独立Reviewer复核每AC、SHA、exit、执行数与证据hash；每候选全量EUnit一次；不得以测试总数替代矩阵。
 - SQL影响：不触生产；全量也必须指向scratch库；schema-phase=integrated。
-- 测试命令：`make eunit-local`；`bash scripts/test/attachment_lifecycle_v5_gate.sh --task W6-03`。
+- 测试命令：`make eunit-local`；`bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task W6-03`。
 - 断言：W0..W6-02与G0..G5通过，当前W6-03全部叶通过再提交并标PASS/G6；完整候选全量与真实证据齐；零required skip；UAT/生产UNVERIFIED。
 - 必验Case：`W6-03/final-regression`、`W6-03/ledger-verify`。
 - 失败恢复/回滚：R / B；迁移见03；外部WIP冲突先阻断。

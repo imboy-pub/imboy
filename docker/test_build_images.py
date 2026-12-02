@@ -84,9 +84,9 @@ class BuildImagesTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for name in ("docker", "scripts", "deploy", "bin", "state"):
-            (self.root / name).mkdir()
-        for path in ("docker/build_images.sh", "scripts/release_version.sh"):
+        for name in ("docker", "scripts/release", "deploy", "bin", "state"):
+            (self.root / name).mkdir(parents=True, exist_ok=True)
+        for path in ("docker/build_images.sh", "scripts/release/release_version.sh"):
             shutil.copy(ROOT / path, self.root / path)
         (self.root / "VERSION").write_text(VERSION + "\n")
         (self.root / "deploy/.env.example").write_text("IMBOY_VERSION=" + VERSION + "\n")

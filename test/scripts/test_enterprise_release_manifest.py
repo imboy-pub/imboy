@@ -21,7 +21,7 @@ class ManifestTest(unittest.TestCase):
     def run_gate(self, expected, raw=None):
         self.path.write_text(raw if raw is not None else yaml.safe_dump(self.document, sort_keys=False))
         result = subprocess.run(
-            [sys.executable, '-B', str(ROOT / 'scripts/check_enterprise_release_manifest.py'),
+            [sys.executable, '-B', str(ROOT / 'scripts/release/validation/check_enterprise_release_manifest.py'),
              '--repo', str(ROOT), '--manifest', str(self.path)],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)

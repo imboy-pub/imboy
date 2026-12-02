@@ -247,10 +247,10 @@ CT_OPTS += -erl_args $(CT_ERL_ARGS)
 REST_PG_PORT ?= 4323
 .PHONY: rest-api-test rest-contract-check
 rest-api-test:
-	@REST_PG_PORT='$(REST_PG_PORT)' bash scripts/run_rest_api_tests.sh
+	@REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
 
 rest-contract-check:
-	@bash scripts/check_rest_contract_coverage.sh
+	@bash scripts/checks/contracts/check_rest_contract_coverage.sh
 
 FEATURE_SMOKE_BASE_URL ?=
 FEATURE_SMOKE_PUBLIC_PATH ?= /v1/app/features
@@ -281,7 +281,7 @@ feature-smoke:
 		if [ -n "$$IMBOY_FEATURE_ADMIN_HEADER" ]; then set -- "$$@" --admin-header "$$IMBOY_FEATURE_ADMIN_HEADER"; fi; \
 		if [ -n "$$IMBOY_FEATURE_FORBIDDEN_HEADER" ]; then set -- "$$@" --forbidden-header "$$IMBOY_FEATURE_FORBIDDEN_HEADER"; fi; \
 		for item in $$IMBOY_FEATURE_EXPECTS; do set -- "$$@" --expect "$$item"; done; \
-		bash ./scripts/run_feature_flag_smoke.sh "$$@"
+		bash ./test/smoke/run_feature_flag_smoke.sh "$$@"
 
 # 冒烟：make smoke、smoke-8step。
 SMOKE_FROM ?= 1000000051
@@ -289,15 +289,15 @@ SMOKE_TO   ?= 1000000056
 
 .PHONY: smoke smoke-c2c smoke-ws smoke-ctl smoke-8step
 smoke-c2c:
-	@./scripts/smoke/c2c_smoke.sh $(SMOKE_FROM) $(SMOKE_TO)
+	@./test/smoke/c2c_smoke.sh $(SMOKE_FROM) $(SMOKE_TO)
 smoke-ws:
-	@./scripts/smoke/c2c_ws_smoke.sh $(SMOKE_FROM) $(SMOKE_TO)
+	@./test/smoke/c2c_ws_smoke.sh $(SMOKE_FROM) $(SMOKE_TO)
 smoke-ctl:
-	@./scripts/smoke/ctl_smoke.sh
+	@./test/smoke/ctl_smoke.sh
 smoke: smoke-c2c smoke-ws smoke-ctl
 	@echo "=== all Tier-0 smoke PASS ==="
 smoke-8step:
-	@SMOKE_C2C_FROM=$(SMOKE_FROM) SMOKE_C2C_TO=$(SMOKE_TO) bash ./scripts/smoke_8step.sh
+	@SMOKE_C2C_FROM=$(SMOKE_FROM) SMOKE_C2C_TO=$(SMOKE_TO) bash ./test/smoke/smoke_8step.sh
 
 CTL_NODE ?= imboy@127.0.0.1
 .PHONY: ctl
@@ -323,50 +323,50 @@ xref-strict: xref
 
 security-gate:
 	@echo "=== 服务端零密码学守护 (ADR 07 §6.3 / 08 §4) ==="
-	@bash scripts/check_server_zero_crypto.sh
+	@bash scripts/checks/security/check_server_zero_crypto.sh
 	@echo "=== 模块边界守护 (Handler→Logic→DS→Repo 单向依赖) ==="
-	@bash scripts/check_module_boundaries.sh
+	@bash scripts/checks/architecture/check_module_boundaries.sh
 	@echo "=== 纵切架构守护 (Feature Slice 九铁律 / ADR-0007) ==="
-	@bash scripts/check_feature_architecture.sh
+	@bash scripts/checks/features/check_feature_architecture.sh
 	@echo "=== 安全门禁全部通过 ==="
 
 arch-check: ## 校验 Feature Slice 九铁律（ADR-0007）
-	@bash scripts/check_feature_architecture.sh
+	@bash scripts/checks/features/check_feature_architecture.sh
 
 arch-check-self-test: ## 门禁自身金丝雀自检（10 条必须全触发）
-	@bash scripts/check_feature_architecture.sh --self-test
+	@bash scripts/checks/features/check_feature_architecture.sh --self-test
 
 migrations-check: ## 校验 priv/migrations/ 命名与 up-down 配对（ADR-0002）
-	@bash scripts/check_migrations.sh
+	@bash scripts/checks/operations/check_migrations.sh
 
 cs-migration-gate: ## 客服域迁移是否已全部落库（连真库；PGDATABASE=...）
-	@bash scripts/customer_service_migration_gate.sh
+	@bash test/acceptance/customer_service/customer_service_migration_gate.sh
 
 # 跨仓门缺少兄弟仓时退出 3（SKIPPED）；不得视为通过。
 widget-asset-pairing-check: ## CS widget 资产名后端↔admin 配对一致（ADMIN_REPO_DIR=...）
-	@bash scripts/check_widget_asset_pairing.sh
+	@bash scripts/checks/features/check_widget_asset_pairing.sh
 
 terminology-check: app ## 校验 priv/terminology/*.json 的结构、profile 与通用概念键
 	@erl -noinput -boot no_dot_erlang -pa imboy/ebin -pa ebin \
 		-eval 'ok = product_terminology:validate_all(), halt().'
 
 pg-harness-check: ## 跑三支真库行为 harness（需已迁移的同源 PG）
-	@bash scripts/run_pg_behavior_harnesses.sh
+	@bash test/acceptance/postgres/run_pg_behavior_harnesses.sh
 
 feature-cross-repo-check: ## 校验三仓特性产物与 config/product-feature-manifest.json 一致
-	@python3 scripts/check_product_feature_cross_repo.py \
+	@python3 scripts/checks/features/check_product_feature_cross_repo.py \
 		--app-dir "$${APP_DIR:-../imboyapp}" \
 		--admin-dir "$${ADMIN_DIR:-../imboyadmin}"
 
 cron-check: ## 校验 ecron 定时作业配置（模板真源硬门 + 逐机漂移告警）
-	@bash scripts/check_cron_config.sh
+	@bash scripts/checks/operations/check_cron_config.sh
 
 # 契约真源为路由、迁移约束和错误码；合法变更须更新落仓契约产物。
 contract-export: ## 导出 API 契约产物 .contract/api_contract.json（确定性输出）
-	@python3 scripts/contract_gate.py export
+	@python3 scripts/checks/contracts/contract_gate.py export
 
 contract-check: ## 契约校验：落仓产物 vs 真源自检 + admin/flutter 枚举 diff + EntityId 规则（漂移非零退出）
-	@python3 scripts/contract_gate.py check \
+	@python3 scripts/checks/contracts/contract_gate.py check \
 		$(if $(ADMIN_DIR),--admin $(ADMIN_DIR)) \
 		$(if $(FLUTTER_DIR),--flutter $(FLUTTER_DIR))
 
@@ -406,8 +406,8 @@ docs-stop:
 # 依赖审计/升级：mod-check；mod-up MOD="cowboy cowlib=2.17.0" 或 MOD=all。
 .PHONY: mod-check mod-up
 mod-check: ## 依赖审计: 检查 deps.mk 中哪些依赖可升级
-	@bash scripts/mod_check.sh check
+	@bash scripts/dev/dependencies/mod_check.sh check
 
 mod-up: ## 依赖升级: make mod-up MOD="name[=ver] ..." 或 MOD=all（图内全部）
 	@test -n "$(MOD)" || { echo "用法: make mod-up MOD=\"name[=ver] ...\"  例如 make mod-up MOD=\"cowboy cowlib=2.17.0\" 或 make mod-up MOD=all"; exit 1; }
-	@bash scripts/mod_check.sh up $(MOD)
+	@bash scripts/dev/dependencies/mod_check.sh up $(MOD)

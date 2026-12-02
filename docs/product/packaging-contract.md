@@ -3,7 +3,7 @@
 > 版本：v1.2 | 最后更新：2026-11-06（一期交付增加 App 一对一 RTC；群通话独立关闭，见 §9.5）
 > 任务：海外合规计划 **F-09 — Packaging Contract and Operator Documentation** 与 **F-08 — Migration and Stored-Data Compatibility**（兼容性 Runbook 见 §7）；一期交付收敛主计划 Q11 同步（`docs/design/2026-10-07-phase1-delivery-quality-plan.md`）
 > 受众：负责构建/发布 IMBoy 组合产物（Base-only / full-selected / overseas_baseline / agent_hub / **phase1_delivery** 等 profile）的运维与发布工程师
-> 关联：`scripts/generate_product_features.py`（契约源）、`scripts/verify_product_feature_artifacts.py`（产物验证）、`scripts/run_product_feature_matrix.sh`（三仓矩阵，支持 `phase1_delivery` preset）、[交付包清单](./delivery-package-manifest.md)。具体构建和验收记录保存在仓外，并绑定交付产物哈希。
+> 关联：`scripts/checks/features/generate_product_features.py`（契约源）、`scripts/checks/features/verify_product_feature_artifacts.py`（产物验证）、`test/acceptance/features/run_product_feature_matrix.sh`（三仓矩阵，支持 `phase1_delivery` preset）、[交付包清单](./delivery-package-manifest.md)。具体构建和验收记录保存在仓外，并绑定交付产物哈希。
 
 ---
 
@@ -26,7 +26,7 @@ Feature 全集的**唯一权威源**是代码：`imboy_feature:feature_names()`�
 ## 2. Immutable Base
 
 - `core` 是生成器的不变底座。`e2ee` 是可选 manifest 键；是否进入 `compiled_features` 以清单为准，运行时 policy 可进一步关闭已经编入的能力。
-- 契约真源与回归：`scripts/generate_product_features.py` 的 `BASE_FEATURES`、`test/scripts/test_generate_product_features.py` 与 `test/lib/imboy_feature_compiled_tests.erl`。
+- 契约真源与回归：`scripts/checks/features/generate_product_features.py` 的 `BASE_FEATURES`、`test/scripts/test_generate_product_features.py` 与 `test/lib/imboy_feature_compiled_tests.erl`。
 
 ## 3. Manifest schema（v1）
 
@@ -49,7 +49,7 @@ Feature 全集的**唯一权威源**是代码：`imboy_feature:feature_names()`�
 1. 物理裁剪（编译期）：在部署机用 Git 外 manifest 重跑生成器，产物同样落仓内路径但不回传 Git——
    ```bash
    # guangzhou.json = full-selected 清单去掉 "project"，存放在部署机（不入仓）
-   python3 imboy/scripts/generate_product_features.py --manifest /etc/imboy/guangzhou.json
+   python3 imboy/scripts/checks/features/generate_product_features.py --manifest /etc/imboy/guangzhou.json
    make -C imboy rel   # project_* 五 handler 经 ERLC_EXCLUDE 不进 beam
    ```
 2. 运行时开关（不重编译，双保险的第二道）：`sys.config` 的 policy `features` 段把 `project` 置 `false`（逐机配置文件 Git 外，同 `IMBOY_PG_*` 约定）——`imboy_feature:enabled/1` 按 `?IMBOY_COMPILED_FEATURES andalso effective_features` 双条件裁决，`compiled_routes/2` 同口径剔除路由。
@@ -67,14 +67,14 @@ Feature 全集的**唯一权威源**是代码：`imboy_feature:feature_names()`�
 | Admin | `src/generated/productFeatures.ts`、`generatedFeatureComposition.tsx` | 路由/菜单/chunk 编译集 |
 | Android | `product-features.properties` + debug/profile/release `AndroidManifest.xml` overlay | 权限/组件按需注入 |
 
-**一条命令流水线**（先将 `FEATURE_EVIDENCE_DIR` 设置为三仓之外的绝对路径；等价 `scripts/run_product_feature_matrix.sh <preset>`）：
+**一条命令流水线**（先将 `FEATURE_EVIDENCE_DIR` 设置为三仓之外的绝对路径；等价 `test/acceptance/features/run_product_feature_matrix.sh <preset>`）：
 
 ```bash
-python3 imboy/scripts/generate_product_features.py --manifest <manifest.json>
+python3 imboy/scripts/checks/features/generate_product_features.py --manifest <manifest.json>
 make -C imboy rel                                   # 后端 release
 (cd imboyapp && flutter pub get && flutter build apk --release)
 (cd imboyadmin && bun run build)
-python3 imboy/scripts/verify_product_feature_artifacts.py \
+python3 imboy/scripts/checks/features/verify_product_feature_artifacts.py \
   --manifest <manifest.json> \
   --backend-beam "$(find imboy/_rel -path '*/ebin/imboy_feature.beam' | tail -1)" \
   --flutter-apk imboyapp/build/app/outputs/flutter-apk/app-release.apk \
@@ -192,8 +192,8 @@ python3 imboy/scripts/verify_product_feature_artifacts.py \
 ### 9.4 构建入口
 
 ```bash
-bash scripts/run_product_feature_matrix.sh phase1_delivery
-# 单 manifest 复现：python3 scripts/generate_product_features.py \
+bash test/acceptance/features/run_product_feature_matrix.sh phase1_delivery
+# 单 manifest 复现：python3 scripts/checks/features/generate_product_features.py \
 #   --manifest config/product-feature-manifests/phase1_delivery.json
 ```
 

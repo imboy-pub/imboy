@@ -9,7 +9,7 @@
 # - trigger: 计时起点事件（created_at | account_deletion_completed | review_completed ...）
 # - legal_hold 在 counsel 设计落地前全仓不支持（见顶层声明）
 #
-# 校验: python3 scripts/validate_retention_policy.py
+# 校验: python3 scripts/checks/compliance/validate_retention_policy.py
 #       python3 -m unittest test.scripts.test_validate_retention_policy
 
 schema_version: 1

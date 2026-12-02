@@ -40,7 +40,7 @@ Authentication uses the administrator cookie pair `adm_user_id` and `adm_user_si
 ## MCP 脚本 / MCP script
 
 ```bash
-python3 scripts/agent_hub_ext01_mcp_client_smoke.py --self-test
+python3 test/acceptance/agent_hub/agent_hub_ext01_mcp_client_smoke.py --self-test
 ```
 
 自检验证脚本自身，不能证明产品链路通过。实际运行前阅读脚本参数及目标环境授权要求，设置 `IMBOY_BASE_URL`、`ADM_UID`、`ADM_SIG`，将 `--out` 指向仓库外的受控目录。非 loopback 目标须具备对应授权，才可设置 `EXT01_AUTHORIZED=yes`。

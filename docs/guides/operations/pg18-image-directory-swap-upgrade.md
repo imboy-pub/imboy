@@ -2,7 +2,7 @@
 
 > 适用：Pro01 形态——裸 `docker run` 的 `prod_imboy_pg18`（非 compose）、bind mount
 > `/data/docker/prod_imboy_pg18`、backend 为宿主机原生 beam 节点。
-> 脚本：`scripts/pg18_directory_swap_upgrade.sh`。
+> 脚本：`scripts/ops/database/pg18_directory_swap_upgrade.sh`。
 > **2026-11-25 已在 prod 实证全绿**（imboy/pg18:3.6.1-2 → 3.7.0-1，停机约 2 分钟）。
 > 取代已删除的蓝绿物理同步方案（`pg18_bluegreen_upgrade.sh`，git 历史 `30e462862` 可查）。
 
@@ -57,8 +57,8 @@ docker stop prod_imboy_pg18 && docker rm prod_imboy_pg18 \
 ## 清理
 
 ```bash
-bash scripts/pg18_directory_swap_upgrade.sh cleanup           # 过程残留（随时可跑）
-bash scripts/pg18_directory_swap_upgrade.sh cleanup-anchors   # 回滚锚：稳定 ≥7 天后
+bash scripts/ops/database/pg18_directory_swap_upgrade.sh cleanup           # 过程残留（随时可跑）
+bash scripts/ops/database/pg18_directory_swap_upgrade.sh cleanup-anchors   # 回滚锚：稳定 ≥7 天后
 ```
 
 - `cleanup`：/tmp 导出 dump、/root 历史脚本与基线/日志、`/data/docker/pg_backup`
@@ -71,5 +71,5 @@ bash scripts/pg18_directory_swap_upgrade.sh cleanup-anchors   # 回滚锚：稳�
 
 ```bash
 BAK=prod_imboy_pg18_bak361 FORCE=1 \
-  bash scripts/pg18_directory_swap_upgrade.sh cleanup-anchors
+  bash scripts/ops/database/pg18_directory_swap_upgrade.sh cleanup-anchors
 ```

@@ -180,7 +180,7 @@ make new t=imboy.ds n=demo_ds
 
 **Token 刷新**：WS 连接时 token 过期仍响应成功 → 发 S2C 要求 8s 内刷新 → 失败则强制下线。
 
-**E2EE**：C2C=Olm（X3DH+Double Ratchet，per-device fan-out）、C2G=Megolm（room key 经 Olm 包裹分发），密文走 PFv3 认证信封（vodozemac 0.8.x）；legacy RSA-OAEP+AES-GCM 仅保留历史密文解密（decrypt-only），不再产生新密文。服务端不解密 `ciphertext`，仅路由存储（`scripts/check_server_zero_crypto.sh` CI 守护）。API：`/api/v1/e2ee/*`、`/api/v1/e2ee/olm/*`（详见 `docs/reference/e2ee-protocol-specification.md`）。
+**E2EE**：C2C=Olm（X3DH+Double Ratchet，per-device fan-out）、C2G=Megolm（room key 经 Olm 包裹分发），密文走 PFv3 认证信封（vodozemac 0.8.x）；legacy RSA-OAEP+AES-GCM 仅保留历史密文解密（decrypt-only），不再产生新密文。服务端不解密 `ciphertext`，仅路由存储（`scripts/checks/security/check_server_zero_crypto.sh` CI 守护）。API：`/api/v1/e2ee/*`、`/api/v1/e2ee/olm/*`（详见 `docs/reference/e2ee-protocol-specification.md`）。
 
 **分布式**：基于 Erlang/OTP 分布式，`syn` 库进程注册发现，跨节点消息投递。
 
@@ -226,3 +226,47 @@ Keep code simple and reuse existing capabilities. Update authoritative docs; sum
 - 最终入口为 `IMBOYENV=local make eunit`，按现有 CI/专项门补足其排除套件及环境前置，不把该命令当全部验收的替代。依赖、OTP、共享基础设施变化、影响无法界定或强制门禁需扩大验证时说明理由；失败修复或候选变化使证据失效时必要重跑，不设绝对一次上限。
 
 Plan with static evidence and focused tests; validate affected modules and direct callers per step. The integrator runs applicable full EUnit and required specialized gates for the final candidate. Explain broader validation for dependency, OTP or shared-infrastructure changes and unknown impact; rerun when evidence becomes stale. Serialize shared BEAM/ETS/meck/database tests unless isolation is proven.
+
+
+---
+
+## Scripts and test assets governance (mandatory for humans and AI agents)
+
+This section is normative. When it conflicts with an old path mentioned in a historical plan or evidence record, preserve the historical record but use the current layout for all new work.
+
+### Directory ownership
+
+- `scripts/` root is an entrypoint layer, not a dumping ground. Only the allowlisted public entrypoints and the two temporary compatibility symlinks (`scripts/smoke`, `scripts/test`) may live directly below it. Do not add new root files without updating this rule and the registry in the same change.
+- `scripts/ops/`: production and operator tools (database, migration, backup, storage, diagnostics, scheduled jobs, workers, post-release verification). Production post-release checks belong here, not in local smoke tests.
+- `scripts/dev/`: local development setup, dependencies, plugins, mock services, onboarding and seed data.
+- `scripts/checks/`: deterministic repository, architecture, contract, security, compliance and release checks. Checks must be safe to run in CI and must not mutate production resources.
+- `scripts/ci/`: CI-only orchestration and adapters. Reusable assertions belong in `scripts/checks/` or tests, not in workflow-specific wrappers.
+- `scripts/lib/`: internal implementation libraries. They are not public commands and must not be invoked directly by users.
+- `scripts/release/`: release preparation, delivery packaging, SBOM, evidence and release validation.
+- `scripts/archive/`: retired historical tools only. Archived tools must not be referenced by Makefile, CI, deployment, installation, release or scheduled default flows.
+- `test/smoke/`: fast, repeatable local or test-environment smoke checks.
+- `test/bench/`: manually invoked performance benchmarks and experiments. Do not mix benchmark runners with EUnit performance regression tests.
+- `test/acceptance/`: business acceptance, integration and end-to-end runners, grouped by domain.
+- `test/scripts/imboy/`: migrated tests and fixtures that formerly lived under `scripts/test/`. Existing repository-wide script tests remain under `test/scripts/`; keep the two groups distinct by subject, not by creating another top-level test root.
+- `test/performance/`: automated performance regression tests (for example EUnit modules). `test/stress/`: concurrency and stress suites. `test/fixtures/`: reusable synthetic fixtures only.
+
+### Placement and lifecycle rules
+
+1. Before adding a script, identify its owner, user, lifecycle, execution environment and whether it mutates data. Prefer an existing Make target, EUnit or Common Test over another wrapper script.
+2. Choose the directory by responsibility, not by extension or implementation language. A production verifier is an ops tool; a smoke test is a test; a benchmark is a benchmark; a static rule is a check.
+3. Every maintained script/fixture in the managed inventory roots must have a unique `scripts/registry/INVENTORY.yml` entry with purpose and concrete caller/document evidence. Update the registry in the same change as a move, add or delete.
+4. Keep scripts independent of the caller's current working directory. Resolve repository-relative paths from the script's own location; quote paths and preserve macOS Bash 3.2 compatibility for scripts used on macOS.
+5. Do not merge scripts solely because their names or languages are similar. Merge only when behavior, safety boundary, lifecycle and callers are proven equivalent; preserve the old contract or provide an explicit migration.
+6. Do not delete a one-off, migration, DBA or acceptance tool merely because CI does not call it. Confirm lifecycle completion, documentation references, external/operator use and a safe replacement. Record the deletion rationale in the PR.
+7. For every move, update Makefile, `include/*.mk`, CI, deployment, Docker/Compose/Helm, cron, scripts that call it, active docs and registry. Historical plans/evidence keep their original paths and are not rewritten to manufacture current evidence.
+8. Compatibility symlinks are temporary migration aids only. Do not add new references to `scripts/smoke`, `scripts/test` or root `bench`; update callers to `test/smoke`, `test/scripts/imboy` and `test/bench`. Remove aliases only after a repository-wide caller audit.
+9. Never place secrets, real user data, production receipts or generated logs in the repository. Destructive operations must fail closed, require explicit target identity and confirmation, and have safe dry-run behavior.
+10. Keep documentation concise: `scripts/README.md` is the operations/tool navigation; `test/README.md` is the test navigation and authoring guide. Detailed runbooks belong under `docs/guides/` and should not be duplicated in these indexes.
+
+### Required checks for script changes
+
+- Run `python3 scripts/check_scripts_registry.py`.
+- Run the directly affected tests and script self-tests; run syntax/lint checks appropriate to each language.
+- Inspect all path references and test invocation from repository root and from an unrelated working directory.
+- For installation/deployment changes, retain the platform-specific checks (including macOS Bash 3.2 where applicable); never substitute a syntax-only check for the actual supported flow.
+- Do not claim a gate passed unless its command completed successfully on the exact candidate commit. Preserve failing CI evidence and fix the cause before marking the PR ready.

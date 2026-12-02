@@ -20,7 +20,7 @@ class CrossRepoPathTest(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_text('deliberately stale fixture\n')
             result = subprocess.run(
-                [sys.executable, str(ROOT / 'scripts/check_product_feature_cross_repo.py'),
+                [sys.executable, str(ROOT / 'scripts/checks/features/check_product_feature_cross_repo.py'),
                  '--app-dir', str(root / 'app'), '--admin-dir', str(root / 'admin')],
                 capture_output=True, text=True, cwd=ROOT,
             )
@@ -31,7 +31,7 @@ class CrossRepoPathTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             spec = importlib.util.spec_from_file_location(
-                'product_generator', ROOT / 'scripts/generate_product_features.py')
+                'product_generator', ROOT / 'scripts/checks/features/generate_product_features.py')
             generator = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(generator)
             manifest = generator.read_manifest(ROOT / 'config/product-feature-manifest.json')
@@ -41,7 +41,7 @@ class CrossRepoPathTest(unittest.TestCase):
                 if destination.is_relative_to(root):
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     destination.write_text(content)
-            command = [sys.executable, str(ROOT / 'scripts/check_product_feature_cross_repo.py'),
+            command = [sys.executable, str(ROOT / 'scripts/checks/features/check_product_feature_cross_repo.py'),
                        '--app-dir', str(root / 'app'), '--admin-dir', str(root / 'admin')]
             valid = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
             self.assertEqual(0, valid.returncode, valid.stdout + valid.stderr)

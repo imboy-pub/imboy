@@ -6,7 +6,7 @@
 > 字段级 schema 逐端点实证自 handler）；`api/openapi-internal.bundle.yaml`
 > （bundle 单文件，可直接导入 Postman / Apifox / openapi-generator）。
 > 本目录是面向集成方的交付文档。路由与合同由静态机械断言
-> （`scripts/check_enterprise_release_manifest.py`）持续检查；它们不替代字段级核对与真实 HTTP 验证。
+> （`scripts/release/validation/check_enterprise_release_manifest.py`）持续检查；它们不替代字段级核对与真实 HTTP 验证。
 
 本目录就是给集成方的交付物：整个 `v1/` 目录可直接打包发给对接方。
 Base URL（协议/域名/端口）由部署方提供，本文档只约定路径与协议语义。

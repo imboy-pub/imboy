@@ -1,6 +1,6 @@
 # 一期交付包说明（AC27）
 
-> 状态：current | 生成器：`scripts/deliver/make_delivery_pack.sh` | 合同：主计划 AC27
+> 状态：current | 生成器：`scripts/release/delivery/make_delivery_pack.sh` | 合同：主计划 AC27
 
 ## 一句话
 
@@ -11,22 +11,22 @@
 
 ```bash
 # manifest + 自检 + tar（输出到 /tmp/imboy-delivery-<sha8>-<时间戳>/）
-scripts/deliver/make_delivery_pack.sh
+scripts/release/delivery/make_delivery_pack.sh
 
 # 只要 manifest + 自检（不产 tar）
-scripts/deliver/make_delivery_pack.sh --no-tar
+scripts/release/delivery/make_delivery_pack.sh --no-tar
 
 # 默认已要求一期；显式写出同一要求也有效
-scripts/deliver/make_delivery_pack.sh --require-profile phase1_delivery
+scripts/release/delivery/make_delivery_pack.sh --require-profile phase1_delivery
 
 # 仅开发源包：明确指定实际已提交 profile，不获得一期交付资格
-scripts/deliver/make_delivery_pack.sh --require-profile full-selected --no-tar
+scripts/release/delivery/make_delivery_pack.sh --require-profile full-selected --no-tar
 
 # 指定输出目录（必须在仓库外，脚本会拒绝仓内路径）
-scripts/deliver/make_delivery_pack.sh --out-dir /path/outside/repo
+scripts/release/delivery/make_delivery_pack.sh --out-dir /path/outside/repo
 
 # 附加环境特定凭据指纹扫描（指纹文件一行一个字面量，仓外维护绝不提交）
-scripts/deliver/make_delivery_pack.sh --secret-fingerprints ~/.imboy/secret-fp.txt
+scripts/release/delivery/make_delivery_pack.sh --secret-fingerprints ~/.imboy/secret-fp.txt
 ```
 
 ## 排除规则（禁项 ↔ 规则对照）

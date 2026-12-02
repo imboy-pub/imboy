@@ -82,7 +82,7 @@ New community installations use the package root Compose file. Run `bash install
 
 ```bash
 cd /opt/imboy-community
-bash scripts/check_delivery.sh
+bash scripts/checks/release/check_delivery.sh
 ```
 
 这一步检查交付文件的字节、目录和权限，不启动服务。安装控制流与规则回归放在下一节的工具安装之后执行，避免在干净机器上把缺少 jq 等依赖误当成安装器失败。
@@ -108,7 +108,7 @@ Docker / Compose 应先按客户认可的安装渠道准备，版本须满足第
 
 ```bash
 cd /opt/imboy-community
-bash scripts/run_offline_checks.sh
+bash scripts/ci/run_offline_checks.sh
 ```
 
 它复用原有安装控制流回归与 preflight 自测，并检查本包入口保护。该过程不启动真实服务、不拉镜像、不签证书；Docker / 网络行为使用本地测试桩。通过后仍需执行现场验收。
@@ -197,7 +197,7 @@ cd /opt/imboy-community
 )
 ```
 
-包入口先检查文件完整性、受支持配置、重复安装数据保护与并发锁，再交给原安装器。流程为：补齐内部密钥 / RSA → preflight → 校验 Compose 实际配置 → 拉齐镜像 → 检查 edge 镜像文件 → 启动服务 → 签发 TLS → 等待 `/healthz` → 清理账号迁移、认证与权限门禁 → 强制运行 `scripts/sanity_check.sh`。
+包入口先检查文件完整性、受支持配置、重复安装数据保护与并发锁，再交给原安装器。流程为：补齐内部密钥 / RSA → preflight → 校验 Compose 实际配置 → 拉齐镜像 → 检查 edge 镜像文件 → 启动服务 → 签发 TLS → 等待 `/healthz` → 清理账号迁移、认证与权限门禁 → 强制运行 `scripts/ops/verify/sanity_check.sh`。
 
 已有账号或只需验证时使用不带该参数的 `bash install.sh`。服务和迁移已就绪后，也可从 `deploy/` 单独执行 `bash init-cleanup-db.sh`，不会启动服务或代跑迁移。创建事务未提交时失败会回滚；提交后认证/权限检查失败则保留账号和 `.env`，由 DBA 修复后复验。详细执行、幂等和安全退役步骤见[清理账号手册](DB_CLEANUP_ACCOUNT.md)。
 
@@ -238,4 +238,4 @@ dc --profile monitoring ps
 
 ## 依据
 
-本手册复用包内 `deploy/README.md`、`deploy/install.sh`、`deploy/preflight.sh`、`deploy/.env.example` 与 `scripts/sanity_check.sh`。仓库入口见 [部署手册](https://github.com/imboy-pub/imboy/blob/main/deploy/README.md)，审阅时切换至 `SOURCE_COMMIT` 对应提交。仓库部署手册也介绍商务版、源码构建及其他形态；本 ZIP 以根目录交付范围及本手册为客户操作路径。
+本手册复用包内 `deploy/README.md`、`deploy/install.sh`、`deploy/preflight.sh`、`deploy/.env.example` 与 `scripts/ops/verify/sanity_check.sh`。仓库入口见 [部署手册](https://github.com/imboy-pub/imboy/blob/main/deploy/README.md)，审阅时切换至 `SOURCE_COMMIT` 对应提交。仓库部署手册也介绍商务版、源码构建及其他形态；本 ZIP 以根目录交付范围及本手册为客户操作路径。

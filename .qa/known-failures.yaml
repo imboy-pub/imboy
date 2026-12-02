@@ -95,7 +95,7 @@ gates:
 
   # ---------------------------------------------------------------------------
   # pg-behavior-harnesses —— 失败标识粒度：harness 脚本路径（test/lib/.../*.escript）
-  # 提取依据：.qa/../scripts/run_pg_behavior_harnesses.sh 打印的 "FAIL: <harness>" 行。
+  # 提取依据：.qa/../test/acceptance/postgres/run_pg_behavior_harnesses.sh 打印的 "FAIL: <harness>" 行。
   # 零已知失败：真库行为矩阵是本 run 的核心证据面，任何一条探针红都必须阻断，
   # 不允许沉淀成 KNOWN 存量（沉淀等于把行为回归降级成噪声）。
   # ---------------------------------------------------------------------------

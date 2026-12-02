@@ -1,7 +1,7 @@
 # third-party-data-inventory.yml —— 第三方与数据流清单（Implementation Plan Task V-01）
 #
 # 作用：把实际构建/运行时的第三方提供商绑定到对外披露。校验脚本
-# scripts/validate_third_party_inventory.py 断言四道门：
+# scripts/checks/compliance/validate_third_party_inventory.py 断言四道门：
 #   1. schema —— active 行字段齐备、枚举值合法
 #   2. 覆盖 —— REQUIRED_CATEGORIES 每类至少一行（active/no_data/self-hosted 均算）
 #   3. 实证双向 —— 脚本内建 EVIDENCE 特征表与源码/配置互证：

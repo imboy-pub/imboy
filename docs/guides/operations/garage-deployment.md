@@ -16,7 +16,7 @@
 | 你的情况 | 选择 | 入口 |
 |---|---|---|
 | 新装整套 IMBoy，Linux 已装 Docker | 方式 A，推荐 | `deploy/install.sh`（默认仓根编排） |
-| 只给现有 Linux IMBoy 增加 Garage | 方式 B | `scripts/garage-install.sh` |
+| 只给现有 Linux IMBoy 增加 Garage | 方式 B | `scripts/ops/storage/garage-install.sh` |
 | macOS / Linux 本地开发 | 根目录 Compose | `bash scripts/dev_setup.sh --infra-only` |
 | 已有 Garage，需要升级 | 先备份再升级 | [安全升级](#安全升级已有-garage) |
 
@@ -132,7 +132,7 @@ Garage 根路径未签名访问返回 `403` 是正常安全行为，不代表服
 
 ```bash
 cd /path/to/imboy
-bash scripts/garage-install.sh
+bash scripts/ops/storage/garage-install.sh
 ```
 
 脚本会：

@@ -10,7 +10,7 @@
 # and creates DATA_DIR/backend/log/sasl and DATA_DIR/backend/mnesia afterwards.
 
 # Changing the upstream config requires a reviewed renderer update and new UAT.
-IMBOY_NATIVE_CONFIG_SHA256=cf111ef0af8d713fdd6c80e4fcfbfcaf01fd3161b048eb31dc1a1bb5a2da4616
+IMBOY_NATIVE_CONFIG_SHA256=f9965780e6b42b4c9fc8701f3aa7b0c3099c0aac8442c2136178327e3f0e3060
 
 render_backend_config() (
     set -euo pipefail
@@ -316,6 +316,12 @@ imboy_native_base_config() {
         {start_mode, http},
         % 启动时自动执行迁移；蓝绿部署通过 IMBOY_AUTO_MIGRATE=false 关闭，切流后显式迁移
         {auto_migrate, true},
+        % LEE-5：QR 扫码登录唯一权威 = PostgreSQL（仅接受 pg|postgres；其他值
+        % 触发节点级告警并按 pg 处理，绝不降级 cache）。claim 依赖 PG18 的
+        % UPDATE ... RETURNING OLD——server_version_num < 180000 或 PG 不可用时
+        % QR 登录 fail closed 明确拒绝（HTTP 200 信封业务码 503）。
+        % 迁移前提：00000170_qr_login_session。
+        {qr_login_authority, pg},
         %% D02（2026-10-27 冻结）：免打扰旧规则（user_dnd_rule.time_zone IS NULL）
         %% 的部署 fallback IANA zone。必须与本部署服务器 OS 时区/业务运营时区
         %% 一致（本部署 = Asia/Shanghai，用户确认）；缺省即 Asia/Shanghai。
@@ -343,6 +349,8 @@ imboy_native_base_config() {
         {certfile, "/ssl/public.crt"},
         {keyfile, "/ssl/server.key"},
         {base_url, <<"https://dev.imboy.pub">>},
+        %% 旧头像 Edge origin 配置项已退役删除（P0-01/A5 调用图收口）；
+        %% 存量别名 resolver 的运行时 env 读取保留（src/lib/imboy_env.erl，keep_compat）。
 
         % CORS 白名单（仅这些 Origin 允许跨域携带凭证）
         % 开发环境支持 localhost 任意端口
@@ -673,6 +681,15 @@ imboy_native_base_config() {
         {sql_driver, pgsql},
         %% PostgreSQL 单条语句上限（毫秒）；连接入池前设置，防慢查询长期占池。
         {statement_timeout_ms, 15000},
+        %% T02 生命周期三键（毫秒；imboy_app 启动期 fail-fast 校验）：
+        %%   drain_timeout_ms：SIGTERM 后等在途连接排空的预算（0..60000，
+        %%     只覆盖 drain 段——其后还有监听器关闭与监督树逆序关闭，
+        %%     部署侧 terminationGracePeriod/stop_grace_period 必须预留余量）；
+        %%   readyz_*：/readyz 探针独立预算（取连接/单查询各自 0..600000），
+        %%     与业务池耗尽退避解耦，误配负数会在启动期被拒。
+        {drain_timeout_ms, 5000},
+        {readyz_take_conn_timeout_ms, 2000},
+        {readyz_query_timeout_ms, 2000},
         {pg_conf, #{
             name => pgsql,
             max_count => 80,
@@ -723,7 +740,7 @@ imboy_native_base_config() {
         %% {ecron,[{local_jobs,[...]}]} 段（见下方注释）。逐机运行配置
         %% （config/sys.local.config / sys.pro.config / sys.dev.config，均被
         %% .gitignore 忽略）不会从本模板同步，故用
-        %% `bash scripts/check_cron_config.sh` 校验它们与模板一致。
+        %% `bash scripts/checks/operations/check_cron_config.sh` 校验它们与模板一致。
         %%
         %% 附件孤儿清理保留天数（ecron attachment_orphan_cleanup 用，下限 7，IMBOY_* 可覆盖）
         {attachment_orphan_cleanup_age_days, 30},

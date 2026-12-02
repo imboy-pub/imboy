@@ -310,8 +310,8 @@ Erlang 中 `-callback` 仅用于**定义** behaviour（用 `-behaviour(X)` 是**
 
 ## 3. 强制矩阵：规则 → 检查项 → 工具
 
-**未接线的规则视为不存在。** 全部落在 `make arch-check`，实现为 `scripts/check_feature_architecture.sh`。
-它与 `scripts/check_module_boundaries.sh` **职责分离、互补**：后者管旧四层（handler→logic→ds→repo）边界，本脚本管纵切九铁律；二者均由 `make security-gate` 串联执行。
+**未接线的规则视为不存在。** 全部落在 `make arch-check`，实现为 `scripts/checks/features/check_feature_architecture.sh`。
+它与 `scripts/checks/architecture/check_module_boundaries.sh` **职责分离、互补**：后者管旧四层（handler→logic→ds→repo）边界，本脚本管纵切九铁律；二者均由 `make security-gate` 串联执行。
 
 | 铁律 | 检查项 | 实现 |
 |---|---|---|
@@ -400,7 +400,7 @@ Erlang 中 `-callback` 仅用于**定义** behaviour（用 `-behaviour(X)` 是**
 
 | 轴 | 字段 | 含义 | 今天的状态 |
 |---|---|---|---|
-| **产品** | `product_id` | 产品业务组合（`imboy` / `moya` / …） | **生成器硬校验 == `imboy`**（`scripts/generate_product_features.py:108`）；放开该校验 + 新增 manifest 即可支持第二产品（生成宏不含产品名，机制天然产品无关） |
+| **产品** | `product_id` | 产品业务组合（`imboy` / `moya` / …） | **生成器硬校验 == `imboy`**（`scripts/checks/features/generate_product_features.py:108`）；放开该校验 + 新增 manifest 即可支持第二产品（生成宏不含产品名，机制天然产品无关） |
 | **交付档位** | `profile` | 同一产品内的交付预设（`community`/`enterprise`/`overseas_baseline`/`agent_hub`/`full-selected`），决定 `selected_features` | 现存唯一变体轴，机制已就绪 |
 
 ---
@@ -414,7 +414,7 @@ Erlang 中 `-callback` 仅用于**定义** behaviour（用 `-behaviour(X)` 是**
 | ADR 0003 | `imboy_plugin_*` 动态插件平台（**Plugin Runtime**）已冻结；本文 §0.4 已辨析"Runtime vs Plugin" |
 | `docs/architecture/module-layer-cheatsheet.md` | 旧术语来源；其中“Plugin=可开关业务功能”在代码归属上由本文的 Feature 取代，Capability 含义保留 |
 | `docs/explanation/product-profile-and-plugin-registry-design.md` | `product_profile` / `profile` 定义来源；§4.6 两轴辨析以其为准 |
-| `config/product-feature-manifest.json` + `scripts/generate_product_features.py` | Product 轴**现成机制**（manifest → 编译期宏 → 裁剪） |
+| `config/product-feature-manifest.json` + `scripts/checks/features/generate_product_features.py` | Product 轴**现成机制**（manifest → 编译期宏 → 裁剪） |
 | `docs/architecture/database-access.md` | 铁律 6/7 在 SQL 层的展开 |
 | `docs/concepts/customer-service.md` | 首个实施样本（客服系统）的概念说明 |
 | `docs/standards/feature-slice-checklist.md` | **待产出**：首个样本收官时沉淀的"新增纵切单元检查表" |
@@ -431,4 +431,4 @@ Erlang 中 `-callback` 仅用于**定义** behaviour（用 `-behaviour(X)` 是**
 | v1.3 | 2026-09-14 | **§0 重构为四层概念模型**（Core/Feature/Product/Plugin + 四问口诀 + Port≡扩展点 统一词汇 + Runtime/Plugin 辨析）；**新增铁律 9（Plugin = 可插拔实现机制）**；§1 增 `src/plugins/`；§3 增铁律 9 三项检查与三金丝雀；§4.4 第 2 步补"需替换实现时加 Plugin" |
 | v1.4 | 2026-09-14 | §0 改述为"**三个业务分类 + 一条横切扩展机制**"（Plugin 非第四种分类，两条栈正交）；铁律 9 补**「假 Plugin」边界**：Plugin 只可依赖**含 `-callback` 的模块**（扩展点），不得依赖 Feature 普通公共函数——判据由主观变**语法事实**；§3 增该检查行与第 4 条金丝雀 |
 | v1.5 | 2026-09-14 | 四层与 facade/manifest/sup 改为按需创建；租户与 CAS 规则改为条件约束；`-callback` 明确为必要非充分条件并结合 manifest 登记；澄清既有 Capability/Plugin 旧称 |
-| v1.6 | 2026-09-14 | **门禁实现落地并与文档对齐**：`scripts/check_feature_architecture.sh` 建成；`make arch-check` / `make arch-check-self-test`（10 条金丝雀全触发、基线零违规、真 Plugin 不误判）；本仓空态实跑 PASS；接线三处（Makefile+security-gate、lefthook pre-commit、CI 经 security-gate 传递）落地；铁律 9 的引用检查口径更正为"**任意引用边**"（不止 `-behaviour(X)`），manifest 登记明确为**软告警**；§3 引言更正为"独立脚本、与 check_module_boundaries.sh 职责分离"。 |
+| v1.6 | 2026-09-14 | **门禁实现落地并与文档对齐**：`scripts/checks/features/check_feature_architecture.sh` 建成；`make arch-check` / `make arch-check-self-test`（10 条金丝雀全触发、基线零违规、真 Plugin 不误判）；本仓空态实跑 PASS；接线三处（Makefile+security-gate、lefthook pre-commit、CI 经 security-gate 传递）落地；铁律 9 的引用检查口径更正为"**任意引用边**"（不止 `-behaviour(X)`），manifest 登记明确为**软告警**；§3 引言更正为"独立脚本、与 check_module_boundaries.sh 职责分离"。 |

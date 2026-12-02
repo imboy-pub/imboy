@@ -37,7 +37,7 @@ IMBOYENV=pro make rel            # 生产 release 打包（产物不含 sync 等
 #   && docker compose -f docker-compose.prod.yml up -d
 ```
 
-健康确认：`make ctl ARGS="smoke all"`（冒烟）与 `scripts/smoke/` 套件。
+健康确认：`make ctl ARGS="smoke all"`（冒烟）与 `test/smoke/` 套件。
 
 ## 验收入口（Verify）
 
@@ -55,10 +55,10 @@ IMBOYENV=pro make rel            # 生产 release 打包（产物不含 sync 等
 - 恢复：`scripts/restore_pg`（演练记录见 `docs/guides/operations/deployment/backup-restore.md`）
 - 升级/回退：`docs/guides/operations/upgrade-runbook.md`（迁移不可逆时走备份恢复路线，
   不假称 down 脚本即回滚）
-- 故障排查：`scripts/websocket_diagnose.sh`、`scripts/erl_crashdump_analyzer.sh`
+- 故障排查：`scripts/ops/diagnostics/websocket_diagnose.sh`、`scripts/ops/diagnostics/erl_crashdump_analyzer.sh`
 
 ## 四入口之外的纪律
 
 - 真实凭据只存在于 `config/sys.local*`（永不入 git 与交付包，见
-  `scripts/deliver/make_delivery_pack.sh` 排除规则 X1）。
+  `scripts/release/delivery/make_delivery_pack.sh` 排除规则 X1）。
 - 变更交付候选后必须重新走 Q12 冻结流程（AC30：三仓 SHA/构建/配置脱敏 hash 重录）。

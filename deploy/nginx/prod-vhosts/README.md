@@ -75,7 +75,7 @@ ssh -p 32 root@<host> 'cat /www/server/panel/vhost/nginx/<domain>.conf' \
 `127.0.0.1:9800/9801` 会在下一次切色后变成 502（2026-10-20 线上即因此 `/invite/` 502）。
 
 App 分享域名由构建参数 `WEB_BASE_URL` 统一指定（默认 `https://imboy.pub`，必须为 HTTPS origin）。
-发布后执行 `bash scripts/check_org_invite_landing.sh https://imboy.pub`，并对
+发布后执行 `bash test/acceptance/enterprise_invites/check_org_invite_landing.sh https://imboy.pub`，并对
 `https://www.imboy.pub` 重复验证；该检查验证公网状态码、无缓存头、无效链接提示和
 实际页面脚本的复制成功/失败分支。脚本使用合成码，不验证真实企业成员加入。
 频道入口另用 `curl -sI https://imboy.pub/channel/<channel_id>` 验证：应返回后端的

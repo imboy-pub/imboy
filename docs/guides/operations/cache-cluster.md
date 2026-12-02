@@ -93,7 +93,7 @@ status==1 持续 5 分钟：恢复轮耗尽路径（`RECOVER_ROUND_MS=5000` × `
 
 status<=0。0=降级，-1=进程不在。处置：先查进程是否因 `dsync_enabled` 被关或启动
 崩溃（`imboy_ctl` / 日志）；未有人为变更且 -1 持续 = 同步进程崩溃，拉 crash dump
-（参照 `scripts/erl_crashdump_analyzer.sh`）并按事件流程上报。
+（参照 `scripts/ops/diagnostics/erl_crashdump_analyzer.sh`）并按事件流程上报。
 
 ### 3.4 ImBoyCacheSyncRejected / ImBoyCacheSyncUnknownEvents
 
@@ -115,7 +115,7 @@ erl -pa ebin -pa deps/*/ebin -noshell -eval 'cache_v21_mixed_dcheck:main(["/tmp/
 ```
 
 - 输出 JSON 顶层含 `candidate_sha256` 与 `utc`，可直接被
-  `scripts/check_cache_closeout_v1.py` 校验。
+  `scripts/checks/cache/check_cache_closeout_v1.py` 校验。
 - 43181213 之后两驱动均要求 `CANDIDATE_SHA256` 环境变量绑定候选。
 
 ## 5. 配置变更注意

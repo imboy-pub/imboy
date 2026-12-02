@@ -39,7 +39,7 @@ make eunit-local
 # 静态检查
 make xref
 make dialyze
-scripts/check_module_boundaries.sh
+scripts/checks/architecture/check_module_boundaries.sh
 ```
 
 > `make eunit-local` 会自动带上 `-config config/sys.local -pa ebin -pa test`。
@@ -85,9 +85,9 @@ flutter test
 
 ```bash
 cd imboy
-scripts/license_inventory.sh --selftest   # 判别函数自检，应 10/10
-scripts/license_inventory.sh --check      # ⚠️ 当前必然退出 1，见 §4
-scripts/evidence_manifest.sh              # 输出证据清单
+scripts/release/compliance/license_inventory.sh --selftest   # 判别函数自检，应 10/10
+scripts/release/compliance/license_inventory.sh --check      # ⚠️ 当前必然退出 1，见 §4
+scripts/release/evidence/evidence_manifest.sh              # 输出证据清单
 ```
 
 ---

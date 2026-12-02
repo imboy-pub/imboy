@@ -50,7 +50,7 @@
 
 ### 应该完成 / Should-have
 
-- [x] **Demo 数据脚本**：`scripts/seed_demo.sh`（2026-09-19 核对：脚本已交付；灌库语义未逐项验证）
+- [x] **Demo 数据脚本**：`scripts/dev/seeds/seed_demo.sh`（2026-09-19 核对：脚本已交付；灌库语义未逐项验证）
 - [x] **升级 runbook**：`docs/guides/operations/upgrade-runbook.md`，alpha → 1.0.0 滚动更新 + 回滚 + PITR
 - [x] **DCO sign-off CI 强制**：`.github/workflows/backend-ci.yml` 的 `dco-check`（dco-org/dco-action）对所有 PR 生效
 - [x] **README.en.md 英文镜像**：仓库根 `README.en.md` 与中文版同步维护

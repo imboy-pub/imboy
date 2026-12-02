@@ -2,7 +2,7 @@
 
 > **权威真源**：[agent_hub_task_state_machine.json](./agent_hub_task_state_machine.json)。
 > 本文档只解释该 JSON，不新增任何契约语义，不得作为第二真源引用。
-> 机器校验：`python3 scripts/verify_agent_hub_task_state_machine.py docs/api-contracts/agent_hub_task_state_machine.json`（退出码 0=合法矩阵，2=违规）。
+> 机器校验：`python3 test/acceptance/agent_hub/verify_agent_hub_task_state_machine.py docs/api-contracts/agent_hub_task_state_machine.json`（退出码 0=合法矩阵，2=违规）。
 > 本契约由 FSM-00 冻结；后续 DATA-01/MCP-02 等实现任务必须以此矩阵为实现目标，不得自创状态。
 
 ## 1. 契约定位

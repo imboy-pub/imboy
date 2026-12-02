@@ -66,7 +66,7 @@ for module in "${modules[@]}"; do
     2>&1 | tee "$out/raw/$module/run.log"
 done
 # Compile the actual existing two-peer entry harness, not a look-alike test.
-erlc -I include -o "$out/beams" scripts/cache_v221_qr_entry_dcheck.erl
+erlc -I include -o "$out/beams" test/acceptance/cache/cache_v221_qr_entry_dcheck.erl
 epmd -daemon
 erl -noshell -kernel inet_dist_use_interface "{127,0,0,1}" \
   -pa "$out/beams" ebin test deps/*/ebin \

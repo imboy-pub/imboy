@@ -550,7 +550,7 @@ groups:
             3. 确认备份目录可写且磁盘未满：df -h
 
 
-      # ── B-22 恢复演练（指标由 scripts/restore_smoke.sh 经 Pushgateway 推送）──
+      # ── B-22 恢复演练（指标由 scripts/ops/verify/restore_smoke.sh 经 Pushgateway 推送）──
       # 备份"能生成"和备份"能恢复"是两件事。此前每日演练的结果只留在 cron 日志里，
       # 没有人会去看 —— 等于"备份不可恢复"永远不会有人被通知到。
 
@@ -569,7 +569,7 @@ groups:
             1. 查演练日志：tail -200 /var/log/imboy/restore_smoke.log
             2. 重点看是否报"源库有 N 行但恢复后 0 行" —— 那是 hypertable 未恢复
                （典型为缺 timescaledb_pre_restore 包裹）
-            3. 手工重跑：bash scripts/restore_smoke.sh
+            3. 手工重跑：bash scripts/ops/verify/restore_smoke.sh
 
       # 演练本身停摆比演练失败更隐蔽：没有结果就没有告警，看起来一切正常
       - alert: IMBoyRestoreDrillStalled
@@ -593,8 +593,8 @@ groups:
     interval: 300s
     rules:
 
-      # 指标由 scripts/check_tls_expiry.sh 经 Pushgateway 推送
-      # Metric is pushed by scripts/check_tls_expiry.sh via Pushgateway
+      # 指标由 scripts/checks/network/check_tls_expiry.sh 经 Pushgateway 推送
+      # Metric is pushed by scripts/checks/network/check_tls_expiry.sh via Pushgateway
       - alert: IMBoyTLSCertExpiringSoon
         expr: (imboy_tls_cert_expiry_timestamp - time()) < 14 * 86400
         for: 10m
@@ -642,7 +642,7 @@ groups:
             No TLS expiry metric received for over 6 hours.
           runbook: >
             1. 检查 cron：cat /etc/cron.d/imboy-ops
-            2. 手动跑一次：IMBOY_TLS_DOMAINS=... bash scripts/check_tls_expiry.sh
+            2. 手动跑一次：IMBOY_TLS_DOMAINS=... bash scripts/checks/network/check_tls_expiry.sh
             3. 确认 /etc/imboy/ops.env 里 IMBOY_TLS_DOMAINS 与 PUSHGATEWAY_URL 已设置
 
   - name: imboy.payment
@@ -1104,7 +1104,7 @@ groups:
 
   # ============================================================
   # 17. L4 SNI listen 漂移巡检 / L4 SNI listen-drift patrol (Task 2)
-  # 指标来源：宿主机 cron 每 5 分钟跑 scripts/check_l4_sni_listen.sh
+  # 指标来源：宿主机 cron 每 5 分钟跑 scripts/checks/network/check_l4_sni_listen.sh
   # --strict --push（deploy/cron/imboy-ops.cron），经 Pushgateway
   # job=imboy_l4_sni_check 推入；prometheus.yml 以 honor_labels 抓取
   # pushgateway，job 标签得以保留。巡检只校验配置文本的 listen 合同，
@@ -1141,7 +1141,7 @@ groups:
           runbook: >
             1. 查巡检日志：tail -100 /var/log/imboy/l4_sni_listen.log（诊断含 file:line）
             2. 核对受管 vhost 是否被宝塔面板/自动 reload 重写
-            3. 人工 reload 前必须先跑：cd /opt/imboy && bash scripts/check_l4_sni_listen.sh
+            3. 人工 reload 前必须先跑：cd /opt/imboy && bash scripts/checks/network/check_l4_sni_listen.sh
 
       # 巡检作业本身失败（输入/解析错误，脚本 exit 2 且推送成功路径）：
       # env 文件缺失、vhost 不可读、include/跨行指令等 fail-closed 场景。
@@ -1162,7 +1162,7 @@ groups:
           runbook: >
             1. 查巡检日志：tail -100 /var/log/imboy/l4_sni_listen.log
             2. 核对 /etc/imboy/livekit-l4-sni.env 的 NGINX_VHOST_DIR 与 HTTPS_VHOST_FILES
-            3. 手动复现：cd /opt/imboy && bash scripts/check_l4_sni_listen.sh --strict --push
+            3. 手动复现：cd /opt/imboy && bash scripts/checks/network/check_l4_sni_listen.sh --strict --push
 
       # 新鲜度兜底：cron 停跑、PUSHGATEWAY_URL 失效、推送持续失败（exit 3）
       # 都表现为时间戳停更——Pushgateway 里的旧 drift=0 不消失，唯独时间戳会老。
@@ -1181,7 +1181,7 @@ groups:
             （脚本 exit 3）都会停在这里，这是「推送失败不能假绿」的兜底告警。
           runbook: >
             1. 确认巡检行：grep l4_sni /etc/cron.d/imboy-ops
-            2. 手动跑一次看退出码：cd /opt/imboy && bash scripts/check_l4_sni_listen.sh --strict --push
+            2. 手动跑一次看退出码：cd /opt/imboy && bash scripts/checks/network/check_l4_sni_listen.sh --strict --push
             3. 核对 /etc/imboy/ops.env 的 PUSHGATEWAY_URL 与 pushgateway（127.0.0.1:9091）存活
 
       # 指标缺失：只在 Pushgateway 抓取存活（up=1）时判定「job 从未推过/

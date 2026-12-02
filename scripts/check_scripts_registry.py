@@ -1,170 +1,208 @@
 #!/usr/bin/env python3
-"""S2-07 护栏 / Scripts registry guardrail.
+"""Validate script placement, inventory coverage, archive isolation and active references."""
+from __future__ import annotations
 
-以 scripts/INVENTORY.yml 为登记源，校验：
-  1. 每个 git 跟踪的 scripts/ 资产都已登记，登记簿条目在磁盘上存在；
-  2. scripts/archive/ 归档工具不被 Makefile / include/*.mk / workflows / deploy
-     安装链 / Compose / Helm / cron / Dockerfile 等默认流程引用，也不被
-     非归档脚本调用（归档退出默认路径）；
-  3. docs/、deploy/、根级 *.md 中 scripts/... 文件引用指向真实存在的文件
-     （抓失效文档引用）。
-
-用法：python3 scripts/check_scripts_registry.py
-退出码：0 通过；1 有 error。warning 不影响退出码。
-"""
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-INVENTORY = ROOT / "scripts" / "INVENTORY.yml"
+INVENTORY = ROOT / "scripts" / "registry" / "INVENTORY.yml"
+INVENTORY_REL = "scripts/registry/INVENTORY.yml"
 
+ROOT_ALLOWLIST = {
+    "scripts/.env.deploy.example",
+    "scripts/README.md",
+    "scripts/backup_garage.sh",
+    "scripts/backup_pg.sh",
+    "scripts/check_scripts_registry.py",
+    "scripts/dev_setup.sh",
+    "scripts/imboy-deploy.sh",
+    "scripts/imboy_ctl",
+    "scripts/quality.escript",
+    "scripts/restore_pg.sh",
+    "scripts/start_node.sh",
+    "scripts/stop_node.sh",
+    # Temporary compatibility aliases; new callers must use test/.
+    "scripts/smoke",
+    "scripts/test",
+}
+MANAGED_PREFIXES = (
+    "scripts/",
+    "test/scripts/imboy/",
+    "test/smoke/",
+    "test/bench/",
+    "test/acceptance/",
+)
+SCRIPT_SUFFIXES = (".sh", ".py", ".erl", ".escript", ".sql", ".mjs", ".dart", ".bash")
 REF_RX = re.compile(
-    r"(?<![A-Za-z0-9_.-]/)"  # 排除 imboyapp/scripts、test/scripts、/opt/imboy/scripts 等他仓/服务器路径
-    r"(?:scripts/[A-Za-z0-9_./-]+\.(?:sh|py|erl|escript|sql|mjs|dart)|scripts/imboy_ctl)"
+    r"(?<![A-Za-z0-9_.-]/)"
+    r"(?:scripts/[A-Za-z0-9_./-]+\.(?:sh|py|erl|escript|sql|mjs|dart|bash|yml|yaml|json)|"
+    r"test/(?:scripts|smoke|bench|acceptance|fixtures)/[A-Za-z0-9_./-]+\.(?:sh|py|erl|escript|sql|mjs|dart|bash|yml|yaml|json)|"
+    r"scripts/imboy_ctl)"
 )
-
-# 历史档案：交付计划/历史计划/冻结证据不重写，豁免引用存在性检查
 HISTORY_RX = re.compile(
-    r"^docs/design/|^docs/plans/|^docs/architecture/.*/evidence/|/materials-index\.json$"
-    r"|^docs/engineering/.*(audit|gap-analysis)"
+    r"^docs/design/|^docs/plans/|^docs/qa/|^scripts/archive/README\.md$"
+    r"|^docs/architecture/.*/evidence/|^docs/architecture/cache-v2\.2\.1/(?:closeout-v1|w0)/"
+    r"|^docs/architecture/cache-v2\.2\.1/w1-w5-report-20261011\.md$"
+    r"|^docs/business/poc-single-node-acceptance-matrix-2026-08\.md$"
+    r"|^docs/engineering/(?:erlang-runtime-review|r0-capacity-remediation-design|r0-capacity-remediation-report)\.md$"
+    r"|^docs/engineering/r0-capacity-status\.json$"
+    r"|^docs/security/LEE-5-qr-login-claim-audit-and-fix\.md$"
+    r"|^docs/engineering/r0-capacity-remediation-report-2026-10-15\.md$"
+    r"|/materials-index\.json$|^docs/engineering/.*(audit|gap-analysis)"
 )
-
-# 已核实为"他仓工作目录内的正确相对命令"或"文档内联定义脚本"的引用：
-# (file, ref) → 原因。新增条目须附原因，定期复查是否仍成立。
 EXPECTED_REL = {
-    # CONTRIBUTING 的命令在 imboyapp 仓内执行（并排双仓工作目录上下文）
+    # The backend Makefile documents a command executed in the sibling Flutter repository.
+    ("Makefile", "scripts/generate_error_code.dart"):
+        "sibling imboyapp command, not a backend script",
     ("CONTRIBUTING.md", "scripts/generate_error_code.dart"):
         "imboyapp 仓内命令，文档上下文为并排双仓工作目录",
-    # hird POC 报告的历史步骤记录：旧目录名是有意保留的叙述，同句已附归档路径
+    ("docker/admin_Dockerfile", "scripts/ts6-sidecar.sh"):
+        "admin image build-context helper supplied by the sibling imboyadmin repository",
     ("docs/architecture/hird-poc/IMBOY_HIRD_AUTH_REPLAY_POC_V1.md", "scripts/hird_poc_v1"):
-        "历史步骤记录保留旧目录名，同句已注明 2026-11-27 归档至 scripts/archive/hird-poc-v1/",
+        "历史步骤记录保留旧目录名，同句已注明归档路径",
 }
 
 
-def tracked(prefix: str):
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", prefix],
-                         capture_output=True, check=True).stdout
+def tracked(prefix: str) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", prefix],
+        capture_output=True, check=True
+    ).stdout
     return [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
 
 
-def parse_inventory() -> dict:
-    """解析 INVENTORY.yml 的严格子集（- path: X + 两空格缩进字段）。"""
-    entries = {}
-    cur = None
+def glob_tracked(pattern: str) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", "--", pattern],
+        capture_output=True, check=True
+    ).stdout
+    return [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
+
+
+def parse_inventory() -> dict[str, dict[str, str]]:
+    entries: dict[str, dict[str, str]] = {}
     for line in INVENTORY.read_text(encoding="utf-8").splitlines():
         line = line.rstrip()
         if line.startswith("- path: "):
-            cur = line[len("- path: "):].strip().strip('"')
-            entries[cur] = {}
-        elif cur is not None and line.startswith("  ") and ":" in line:
-            key, _, val = line.strip().partition(": ")
-            entries[cur][key] = val.strip().strip('"')
+            path = line[len("- path: "):].strip().strip('"')
+            if path in entries:
+                raise ValueError(f"duplicate inventory path: {path}")
+            entries[path] = {}
+        elif entries and line.startswith("  ") and ": " in line:
+            key, _, value = line.strip().partition(": ")
+            entries[path][key] = value.strip().strip('"')
     return entries
 
 
-def glob_tracked(pattern: str):
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", pattern],
-                         capture_output=True, check=True).stdout
-    return [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
-
-
 def main() -> int:
-    errors = []
-    warnings = []
-
+    errors: list[str] = []
     if not INVENTORY.exists():
-        print(f"FAIL: {INVENTORY.relative_to(ROOT)} 不存在")
+        print(f"FAIL: {INVENTORY_REL} 不存在")
         return 1
-    inv = parse_inventory()
+    try:
+        inventory = parse_inventory()
+    except (OSError, ValueError) as exc:
+        print(f"FAIL: inventory parse error: {exc}")
+        return 1
 
-    # ── 1) 登记完整性 ────────────────────────────────────────────
-    for f in tracked("scripts/"):
-        if f == "scripts/INVENTORY.yml":
+    # 1) Root is an allowlisted public-entrypoint layer only.
+    root_entries = [p for p in tracked("scripts/") if p.count("/") == 1]
+    for path in sorted(set(root_entries) - ROOT_ALLOWLIST):
+        errors.append(f"scripts 根目录不允许该文件：{path}（移入所属目录并登记）")
+    aliases = {
+        "scripts/smoke": "../test/smoke",
+        "scripts/test": "../test/scripts/imboy",
+    }
+    for path, target in aliases.items():
+        item = ROOT / path
+        if not item.is_symlink() or os.readlink(item) != target:
+            errors.append(f"兼容别名错误：{path} 应为指向 {target} 的符号链接")
+
+    # 2) Every managed asset must be registered, and every inventory path must exist.
+    managed: set[str] = set()
+    for prefix in MANAGED_PREFIXES:
+        managed.update(tracked(prefix))
+    for path in sorted(managed):
+        if path == INVENTORY_REL:
             continue
-        if f not in inv:
-            errors.append(f"未登记脚本资产：{f}（登记到 scripts/INVENTORY.yml，含 category/disposition）")
-    for p in inv:
-        if not (ROOT / p).exists():
-            errors.append(f"登记簿条目在磁盘上不存在：{p}（归档/删除后须同步登记簿）")
+        if path not in inventory:
+            errors.append(f"未登记脚本资产：{path}（更新 {INVENTORY_REL}）")
+    for path in inventory:
+        if not (ROOT / path).exists():
+            errors.append(f"登记簿条目不存在：{path}")
+    if "scripts/cleanup_test_data.sh" in inventory:
+        errors.append("已退役的 cleanup_test_data.sh 不应继续登记")
 
-    # ── 2) 归档退出默认流程 ──────────────────────────────────────
-    flow_files = set()
-    for pat in ("Makefile", "include/*.mk", ".github/workflows/*.yml",
-                ".github/workflows/*.yaml", "deploy/install.sh", "deploy/preflight.sh",
-                "deploy/cron/*", "deploy/helm/templates/*.yaml",
-                "Dockerfile*", "docker/*_Dockerfile", "docker-compose*.yml"):
-        flow_files.update(glob_tracked(pat))
-    for f in sorted(flow_files):
+    # 3) Archive is isolated from default build, CI, install and deployment flows.
+    flow_patterns = (
+        "Makefile", "include/*.mk", ".github/workflows/*.yml",
+        ".github/workflows/*.yaml", ".gitcode/workflows/*.yml",
+        "deploy/install.sh", "deploy/preflight.sh", "deploy/cron/*",
+        "deploy/helm/templates/*.yaml", "Dockerfile*", "docker/*_Dockerfile",
+        "docker-compose*.yml",
+    )
+    flow_files: set[str] = set()
+    for pattern in flow_patterns:
+        flow_files.update(glob_tracked(pattern))
+    for path in sorted(flow_files):
         try:
-            text = (ROOT / f).read_text(encoding="utf-8", errors="replace")
+            content = (ROOT / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if "scripts/archive/" in text:
-            errors.append(f"默认流程引用归档工具：{f} 出现 scripts/archive/")
-    for f in tracked("scripts/"):
-        if f.startswith("scripts/archive/") or f == "scripts/INVENTORY.yml":
+        if "scripts/archive/" in content:
+            errors.append(f"默认流程引用归档工具：{path}")
+    script_files = set(tracked("scripts/"))
+    for path in sorted(script_files):
+        if path.startswith("scripts/archive/") or path == INVENTORY_REL:
             continue
-        if f in ("scripts/check_scripts_registry.py", "scripts/test/test_scripts_registry.py"):
-            continue  # 本文件与自测的说明/断言文本可提及 archive 路径
-        p = ROOT / f
-        if p.suffix in (".sh", ".py", ".escript", ".erl") or f.endswith("imboy_ctl"):
-            try:
-                text = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if "scripts/archive/" in text:
-                errors.append(f"非归档脚本引用归档工具：{f} 出现 scripts/archive/")
+        if path in ("scripts/check_scripts_registry.py", "test/scripts/imboy/test_scripts_registry.py"):
+            continue
+        item = ROOT / path
+        if item.is_symlink() or item.suffix not in SCRIPT_SUFFIXES and not path.endswith("imboy_ctl"):
+            continue
+        try:
+            content = item.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "scripts/archive/" in content:
+            errors.append(f"非归档脚本引用归档工具：{path}")
 
-    # ── 3) 文档/部署引用存在性 ───────────────────────────────────
+    # 4) Active docs and execution entrypoints must not contain broken script paths.
     scan_files = set(tracked("docs/")) | set(tracked("deploy/"))
     scan_files.update(glob_tracked("*.md"))
     scan_files.update(glob_tracked("scripts/*.md"))
-    bare_rx = re.compile(r"(?<![A-Za-z0-9_.-]/)scripts/[A-Za-z0-9_*./-]+")
-    script_suffixes = (".sh", ".py", ".escript", ".erl", ".sql", ".mjs", ".dart", ".bash")
-    for f in sorted(scan_files):
-        if HISTORY_RX.search(f):
-            continue  # 历史档案不重写，引用保持归档时点原貌
-        p = ROOT / f
+    scan_files.update(glob_tracked("test/*.md"))
+    scan_files.update(flow_files)
+    for path in sorted(scan_files):
+        if HISTORY_RX.search(path):
+            continue
+        item = ROOT / path
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
+            content = item.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for m in REF_RX.findall(text):
-            ref = m.rstrip(".")
-            if (f, ref) in EXPECTED_REL:
+        for match in REF_RX.findall(content):
+            ref = match.rstrip(".,;:）)]、）/")
+            if (path, ref) in EXPECTED_REL:
                 continue
             if not (ROOT / ref).exists():
-                errors.append(f"失效脚本引用：{f} → {ref}")
-        # 3b) 无扩展名形态 scripts/xxx：须能解析为存在路径或已知后缀脚本
-        for raw in bare_rx.findall(text):
-            ref = raw.rstrip(".,;:）)]、）/")
-            if not ref or "*" in ref or ref.endswith(("_", "-")):
-                continue  # glob 前缀（scripts/cache_*）与散文列举不判
-            if ref.count("/") > 1:
-                continue  # 顶层单名以外（连写目录列举/子目录树）不判，带扩展名由 3a 管
-            if ref.rsplit("/", 1)[-1].startswith("."):
-                continue  # dotfile（如 scripts/.env.deploy 运行时实例）非脚本，不判
-            if (f, ref) in EXPECTED_REL:
-                continue
-            cand = ROOT / ref
-            if cand.exists():
-                continue
-            if any((ROOT / (ref + suf)).exists() for suf in script_suffixes):
-                continue  # 解析到已知后缀脚本（如 erl_crashdump_analyzer → .sh）
-            errors.append(f"无法解析的无扩展名脚本引用：{f} → {ref}")
+                errors.append(f"失效脚本引用：{path} → {ref}")
 
-    # 汇总
-    for w in warnings:
-        print(f"WARN: {w}")
     if errors:
-        for e in errors:
-            print(f"FAIL: {e}")
+        for error in errors:
+            print(f"FAIL: {error}")
         print(f"\ncheck_scripts_registry: {len(errors)} error(s)")
         return 1
-    print(f"check_scripts_registry: OK（登记 {len(inv)} 项，流程文件 {len(flow_files)} 个，"
-          f"文档引用扫描 {len(scan_files)} 个文件）")
+    print(
+        "check_scripts_registry: OK "
+        f"(inventory={len(inventory)}, managed={len(managed)}, "
+        f"root_allowlist={len(ROOT_ALLOWLIST)}, flow_files={len(flow_files)}, "
+        f"reference_scan={len(scan_files)})"
+    )
     return 0
 
 

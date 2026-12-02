@@ -46,11 +46,11 @@ imboyapp/test/service/(websocket.dart 解码测试)
     # did-less legacy token：压测工具为每条连接生成唯一 DID header。
     TOKEN="$(escript scripts/imboy_ctl user token <uid>)" \
       CONNS=100 HOLD=30 RAMP_RATE=50 \
-      bash scripts/bench_websocket.sh
+      bash test/bench/websocket/bench_websocket.sh
 
     # 设备绑定模式：每行一个 JWT；每个 (uid,did) 必须是服务端有效且不同的设备。
     TOKENS_FILE=/secure/bench-tokens.txt CONNS=500 HOLD=30 RAMP_RATE=50 \
-      bash scripts/bench_websocket.sh
+      bash test/bench/websocket/bench_websocket.sh
 
 默认目标为 ws://127.0.0.1:9800/api/v1/ws（当前正式路由），默认从同主机 /metrics 读取 R0 指标。METRICS_URL 可指定内网指标地址。
 
@@ -73,7 +73,7 @@ imboyapp/test/service/(websocket.dart 解码测试)
 
 脚本自测：
 
-    python3 -m unittest discover -s scripts/test -p 'test_bench_websocket.py' -v
+    python3 -m unittest discover -s test/scripts/imboy -p 'test_bench_websocket.py' -v
 
 ## 覆盖率要求
 帧编解码 90%;**"非快乐路径 × v2 编码"矩阵 100%**;ACK 全语义覆盖。
