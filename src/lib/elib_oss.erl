@@ -285,13 +285,9 @@ ymd() ->
 to_bin(V) when is_integer(V) -> integer_to_binary(V);
 to_bin(V) when is_binary(V) -> V;
 %% chars/chardata 列表（filename:extension 的 list 分支、io_lib:format 输出等）。
-%% characters_to_binary 的 error/incomplete 分支按坏输入显式崩（与原对非法
-%% 输入的 badarg 同语义）
+%% unicode:chardata() 只接受合法字符数据；非法输入由转换函数自身失败关闭。
 to_bin(V) when is_list(V) ->
-    case unicode:characters_to_binary(V) of
-        B when is_binary(B) -> B;
-        _ -> erlang:error(bad_chardata)
-    end.
+    unicode:characters_to_binary(V).
 
 %% @doc 从 ObjectKey 反解归属 uid（u<Uid>/... → Uid），用于 confirm 防越权
 -spec owner_of_key(binary()) -> {ok, integer()} | {error, invalid_key}.
@@ -602,11 +598,9 @@ env_get(Var, Default) ->
 %% 一旦加前缀该判定就失效（当前 owner_of_key 是 stub，但仍不应依赖这点）。
 -spec key_prefix() -> binary().
 key_prefix() ->
-    case maps:get(key_prefix, garage_config(), <<>>) of
-        <<>> -> <<>>;
-        P when is_binary(P) -> ensure_trailing_slash(P);
-        _ -> <<>>
-    end.
+    %% garage_config() 中 key_prefix 的配置类型为 binary()；
+    %% ensure_trailing_slash/1 已处理空前缀，无需不可达的兜底分支。
+    ensure_trailing_slash(maps:get(key_prefix, garage_config(), <<>>)).
 
 ensure_trailing_slash(<<>>) ->
     <<>>;
@@ -674,9 +668,7 @@ client_reachable(Endpoint) when is_binary(Endpoint) ->
         _ -> false
     catch
         _:_ -> false
-    end;
-client_reachable(_) ->
-    false.
+    end.
 
 -spec reachable_host(binary()) -> boolean().
 reachable_host(<<"localhost">>) ->

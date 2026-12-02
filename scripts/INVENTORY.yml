@@ -1699,6 +1699,11 @@
   disposition: keep
   purpose: "CI 点名的脚本自测/门禁"
   evidence: "nightly.yml:200"
+- path: scripts/test/fixtures/compose_manifest.json
+  category: acceptance
+  disposition: keep
+  purpose: "Compose manifest fixture used by the offline manifest contract gate"
+  evidence: "scripts/check_compose_manifest.py; scripts/test/test_compose_manifest_gate.py"
 - path: scripts/test/fixtures/cs_deploy/README.md
   category: acceptance
   disposition: keep
