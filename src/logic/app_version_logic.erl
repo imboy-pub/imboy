@@ -154,8 +154,35 @@ determine_upgrade(ClientVsn, DID, VersionInfo, Policy) ->
             %% 强制机制选择（服务端守卫 vs 运维 runbook vs 客户端补动作）
             %% 属产品决策（BLOCKED_PRODUCT_DECISION），本候选不改。
             UpgradeType = calculate_upgrade_type(ClientVsn, DID, VersionInfo, Policy),
-            BaseInfo#{<<"upgrade_type">> => UpgradeType}
+            %% 平台 force 能力守卫（U-FL-05 跟进材料，未合入候选）：macOS App /
+            %% Web 当前无可执行的 force 更新动作（UpgradePage 无 macOS 分支、
+            %% Web 升级页不可用），且 force 页 canPop=false——对这两类平台下发
+            %% force 会造成「不可关闭且无法更新」的死锁弹窗。check/3 升级提示
+            %% 降级为 recommend（可关闭提示）；待客户端补齐平台更新动作后从
+            %% ?FORCE_UNCAPABLE_PLATFORMS 移除即可恢复。
+            GuardedType = force_platform_guard(
+                maps:get(<<"type">>, VersionInfo, <<>>), UpgradeType
+            ),
+            BaseInfo#{<<"upgrade_type">> => GuardedType}
     end.
+
+%% 平台 force 能力黑名单：这些平台的客户端无法完成 force 更新闭环。
+%% 修改本列表前必须先确认对应平台的 UpgradePage 具备可执行的更新动作
+%% （Android APK / iOS App Store 已具备；macOS App / Web 截至候选
+%% 7a4731b7d 尚未具备）。
+-define(FORCE_UNCAPABLE_PLATFORMS, [<<"macos">>, <<"web">>]).
+
+%% @doc 平台 force 能力守卫：force → recommend（仅当平台无法执行 force）。
+%% 其他配置类型（recommend/silent/none）原样透传。硬门（min_vsn_gate）
+%% 是服务端拒绝而非客户端弹窗，不做平台降级。
+-spec force_platform_guard(binary(), binary()) -> binary().
+force_platform_guard(Cos, <<"force">> = Type) ->
+    case lists:member(Cos, ?FORCE_UNCAPABLE_PLATFORMS) of
+        true -> <<"recommend">>;
+        false -> Type
+    end;
+force_platform_guard(_Cos, Type) ->
+    Type.
 
 %% @doc 计算具体的升级类型
 -spec calculate_upgrade_type(binary(), binary(), map(), map()) -> binary().
