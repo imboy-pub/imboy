@@ -63,3 +63,22 @@
 - Preserve historical evidence; do not rewrite historical docs as current instructions.
 - Every deletion requires caller audit, replacement or explicit no-replacement rationale, risk and recovery note.
 - No unexecuted test may be reported as PASS.
+
+
+## Execution status (2026-12-02)
+
+- [x] Confirmed the latest main baseline and full Git tree.
+- [x] Created branch refactor/scripts-test-layout-20261202 from a9fe9a1c058490ac168c6295022f84816b1626a7.
+- [x] Extended root AGENTS.md with mandatory script/test ownership, migration, deletion and validation rules.
+- [x] Added scripts/AGENTS.md and test/AGENTS.md for nearest-scope Agent instructions.
+- [x] Recorded this plan on the execution branch.
+- [ ] Produce and review the complete per-file move/keep/archive/delete manifest.
+- [ ] Move script/test assets and update all callers.
+- [ ] Update registry, READMEs, active docs, CI and build/deploy references.
+- [ ] Implement and execute the strengthened registry guardrails.
+- [ ] Run targeted tests and complete CI in a real repository runtime.
+- [ ] Open the final PR against main (do not merge).
+
+### Current execution limitation
+
+The GitHub connector can read and commit repository files, but this session does not provide a checked-out working tree or an executable shell/build runtime. The structural migration and its required test/CI verification must not be simulated with untested Git tree edits. No script files have been moved or deleted, and no test result is claimed. Continue this branch in a repository workspace with Erlang/OTP, GNU Make, Python, Bash and the project's required PostgreSQL test setup.
