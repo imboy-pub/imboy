@@ -542,7 +542,11 @@ if [ "$UNIFIED_COMPOSE" = 1 ]; then
     export IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway
     gateway_args=(--profile "$IMBOY_DEPLOY_PROFILE")
   fi
-  COMPOSE_ARGS=(--project-name "${IMBOY_DEPLOY_PROJECT:-imboy}" --profile prod "${gateway_args[@]}" --env-file .env "${COMPOSE_ARGS[@]}")
+  # gateway_args 默认 prod 网关时为空数组：bash 3.2（macOS /bin/bash）在
+  # set -u 下对空数组 "${arr[@]}" 直接 "unbound variable"，且因 EXIT trap
+  # 以 rc=0 静默退出（fail-open 部署假成功）。沿用本文件 COMPOSE_EXTRA_FILES/
+  # CLEANUP_ARGS 同款 ${arr[@]+...} 惯用法保证 3.2+/4.4+ 双兼容。
+  COMPOSE_ARGS=(--project-name "${IMBOY_DEPLOY_PROJECT:-imboy}" --profile prod ${gateway_args[@]+"${gateway_args[@]}"} --env-file .env "${COMPOSE_ARGS[@]}")
 fi
 if [ "$UNIFIED_COMPOSE" = 0 ]; then
   POLICY_DIR="$(mktemp -d)"
@@ -580,7 +584,7 @@ COMPOSE_DISPLAY="${COMPOSE_DISPLAY% }"
 if [ "$UNIFIED_COMPOSE" = 1 ]; then
   COMPOSE_DISPLAY="IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=$IMBOY_PROD_DEFAULT_GATEWAY_PROFILE $COMPOSE_DISPLAY"
   IFS=, read -r -a display_profiles <<< "$COMPOSE_PROFILES"
-  for profile in "${display_profiles[@]}"; do
+  for profile in ${display_profiles[@]+"${display_profiles[@]}"}; do
     [ -n "$profile" ] && COMPOSE_DISPLAY="$COMPOSE_DISPLAY --profile $profile"
   done
 fi
