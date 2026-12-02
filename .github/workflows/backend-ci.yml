@@ -30,8 +30,16 @@ name: Backend CI
 on:
   push:
     branches: [main, dev]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'website/**'
   pull_request:
     branches: [main, dev]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'website/**'
   workflow_dispatch:
 
 # 同一 PR 的后续 push 取消在跑旧 run（对齐 security-scan.yml 与 imboyapp ci.yml
