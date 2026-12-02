@@ -4,7 +4,7 @@ ce439423d55fcb05f939f5a781cc59e677e70affa98c17f0b04ee589b41fecc5  ./admin-init.s
 fe3ffcfd7e45850cba7bb4ca63c5585a643dd4549a212a355bcb1a0c551b2582  ./install.sh
 711e11a3cbb653cca6e0b99f096901635144f5d05c3061ea4e1d35da147d9aee  ./lib/common.sh
 f17db9ea07e080077abd04a603f8546172e4e9743a4ac7cc0f671032e05b822a  ./lib/maintenance.sh
-971097a53a39fb89f0a97d5d99fe4c7d285b7c6aee59acd7974c14f99e29be7f  ./lib/render.sh
+3b8c9896abae5832637d9c1f82d0d4d8cdeca0f33d742a50791f8e2f792efc6a  ./lib/render.sh
 aa3a1b92660aa1f8fee7020152b555262eb1291dd57d16968c06ea089a5b3d8c  ./lib/services.sh
 9aed91b7a6e7b4b3ec9516d47fbb1a0f803326e3ebcde4f706fd2b94de22e43d  ./metadata/IMBoy-LICENSE
 3bcd3050071895afed0321eece342a0a8bbceedabe7295b9fd1cac36dfe9e083  ./metadata/release.env

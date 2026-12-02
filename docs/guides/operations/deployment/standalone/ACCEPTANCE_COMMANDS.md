@@ -122,7 +122,7 @@ chmod 700 "$IMBOY_ACCEPTANCE_DIR"
 运行部署自检，保留 WARN 明细。脚本读取 `.env` 选择相同生产 profile。
 
 ```bash
-bash ../scripts/sanity_check.sh
+bash ../scripts/ops/verify/sanity_check.sh
 ```
 
 不传 `--skip-tls`。原 sanity 的 Nginx 探测忽略证书校验，迁移检查只看状态表是否有记录，必须继续下文检查。
@@ -316,7 +316,7 @@ dc run --rm --entrypoint certbot prod_imboy_certbot renew --dry-run
 
 ## 8. 管理员、登录、WebSocket 消息与附件
 
-这些步骤依赖匹配的真实客户端、两个验收账号和客户网络。Shell 基础设施命令不能代替端到端业务。缺少条件时记录 `BLOCKED`，不使用开发验证码、直接 RPC 造 token 或 `scripts/smoke_8step.sh`。
+这些步骤依赖匹配的真实客户端、两个验收账号和客户网络。Shell 基础设施命令不能代替端到端业务。缺少条件时记录 `BLOCKED`，不使用开发验证码、直接 RPC 造 token 或 `test/smoke/smoke_8step.sh`。
 
 | ID | 操作 | 通过要求 |
 |---|---|---|
@@ -372,6 +372,6 @@ cmp original/imboy-delivery-check.txt downloaded/imboy-delivery-check.txt
 
 源码定位入口如下；审阅时切换至包内 `SOURCE_COMMIT` 对应提交，运行镜像按实际 digest 另核对：
 
-- [社区 Compose](https://github.com/imboy-pub/imboy/blob/main/docker-compose.yml)、[原 sanity](https://github.com/imboy-pub/imboy/blob/main/scripts/sanity_check.sh)。
-- [迁移启动与守卫](https://github.com/imboy-pub/imboy/blob/main/src/lib/imboy_migrate.erl)、[迁移状态 / 历史表合同](https://github.com/imboy-pub/imboy/blob/main/scripts/customer_service_migration_gate.sh)。
-- [Garage 既有开桶与授权步骤](https://github.com/imboy-pub/imboy/blob/main/scripts/garage-install.sh)。
+- [社区 Compose](https://github.com/imboy-pub/imboy/blob/main/docker-compose.yml)、[原 sanity](https://github.com/imboy-pub/imboy/blob/main/scripts/ops/verify/sanity_check.sh)。
+- [迁移启动与守卫](https://github.com/imboy-pub/imboy/blob/main/src/lib/imboy_migrate.erl)、[迁移状态 / 历史表合同](https://github.com/imboy-pub/imboy/blob/main/test/acceptance/customer_service/customer_service_migration_gate.sh)。
+- [Garage 既有开桶与授权步骤](https://github.com/imboy-pub/imboy/blob/main/scripts/ops/storage/garage-install.sh)。

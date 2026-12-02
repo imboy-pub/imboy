@@ -1,6 +1,6 @@
 # ImBoy 测试说明
 
-> Last Updated: 2026-03-09  
+> Last Updated: 2026-12-02  
 > Scope: 当前仓库测试目录、推荐入口与维护约定
 
 ## 测试形态
@@ -25,7 +25,13 @@ test/
 ├── lib/                           # 公共库测试
 ├── logic/                         # 业务逻辑测试
 ├── mcp/                           # MCP 协议与工具测试
-├── performance/                   # 性能相关测试模块
+├── acceptance/                   # 按业务领域组织的验收 / E2E runners
+├── bench/                        # 手工性能基准与实验
+├── fixtures/                     # 可复用的合成测试资源
+├── performance/                   # 自动化性能回归测试（EUnit 等）
+├── scripts/                      # 仓库级脚本测试
+│   └── imboy/                     # 从 scripts/test 迁入的脚本测试与 fixtures
+├── smoke/                        # 快速冒烟检查
 ├── repo/                          # Repo 层测试
 ├── store/                         # 存储层测试
 ├── stress/                        # 压力 / 并发测试
@@ -102,15 +108,9 @@ make tests
 
 ## 性能测试说明
 
-性能相关模块位于 `test/performance/`，例如：
+自动化性能回归模块位于 `test/performance/`，例如 `msg_send_performance_tests.erl`、`db_query_performance_tests.erl`。手工基准和实验统一位于 `test/bench/`，按 `cache/`、`websocket/`、`erlang/` 和 `ws_parse_reuse/` 分类。压力/并发测试继续放在 `test/stress/`。
 
-- `msg_send_performance_tests.erl`
-- `db_query_performance_tests.erl`
-- `websocket_performance_tests.erl`
-- `channel_perf_benchmark.erl`
-- `channel_ws_push_benchmark.erl`
-
-建议按模块聚焦运行，而不是依赖额外包装脚本，例如：
+建议按模块聚焦运行自动化性能回归，而不是依赖额外包装脚本，例如：
 
 ```bash
 make eunit EUNIT_MODS='msg_send_performance_tests db_query_performance_tests websocket_performance_tests'
@@ -133,3 +133,14 @@ make eunit EUNIT_MODS='msg_send_performance_tests db_query_performance_tests web
 
 账号1:15001@imboy.pub   密码 admin888
 账号2:15002@imboy.pub   密码 admin888
+
+
+## Smoke、acceptance 与 benchmark
+
+- `test/smoke/`：快速、可重复的本地或测试环境冒烟。使用 `make smoke`、`make smoke-8step` 等已登记入口；不得把需要生产凭据的发布后核验放入此目录。
+- `test/acceptance/<domain>/`：按业务域组织的集成和验收 runner。每个 runner 应说明所需环境、数据库隔离方式、是否写入数据及清理策略。
+- `test/bench/<domain>/`：手工运行的性能基准。基准报告和原始日志默认保存在仓库外，并记录提交 SHA、硬件/运行环境、参数和命令。
+- `test/scripts/imboy/`：从原 `scripts/test/` 迁入的测试 harness、回归测试和 fixtures。不要再新增 `scripts/test/` 文件。
+- `test/fixtures/`：只放合成、可公开的测试输入；禁止真实用户数据、生产凭据和生产回执。
+
+`test/performance/` 是自动化回归测试，`test/bench/` 是手动性能实验，`test/stress/` 是并发/压力测试。三者不能因为名称相似而互相替代。

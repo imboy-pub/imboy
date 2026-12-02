@@ -53,7 +53,7 @@ export PGDATABASE='imboy_20260817_wallet_acceptance'
 export PGUSER='imboy_acceptance'
 export WALLET_ACCEPTANCE_MIN_ROWS='<expected-min-wallet-rows>'
 
-bash scripts/verify_wallet_constraint_clone.sh --precheck
+bash test/acceptance/wallet/verify_wallet_constraint_clone.sh --precheck
 ```
 
 预检只执行 SELECT。出现版本不符、标记缺失、其他会话、迁移状态不符、规模不足或历史
@@ -67,7 +67,7 @@ bash scripts/verify_wallet_constraint_clone.sh --precheck
 export WALLET_ACCEPTANCE_VALIDATE_TIMEOUT_MS='60000'
 export WALLET_ACCEPTANCE_APPLY='YES_ISOLATED_CLONE'
 
-bash scripts/verify_wallet_constraint_clone.sh --execute \
+bash test/acceptance/wallet/verify_wallet_constraint_clone.sh --execute \
   | tee '/approved/evidence/wallet-constraint-clone-acceptance.log'
 ```
 

@@ -3,7 +3,7 @@
 > 版本：1.0（冻结）
 >
 > 本文件是 Agent Hub 审计链的权威契约。机器可判定实现见
-> `scripts/verify_agent_hub_correlation_trace.py`，测试见
+> `test/acceptance/agent_hub/verify_agent_hub_correlation_trace.py`，测试见
 > `test/scripts/test_verify_agent_hub_correlation_trace.py`，正反例见
 > `test/fixtures/agent_hub/correlation/`。契约与 verifier 不一致时以本文件为准并修
 > verifier。
@@ -178,7 +178,7 @@ verifier 以字段白名单（§5）+ 敏感字段黑名单（`body`/`content`/`
 
 ## 9. verifier 判定语义（冻结）
 
-`scripts/verify_agent_hub_correlation_trace.py <audit-export.json>`：
+`test/acceptance/agent_hub/verify_agent_hub_correlation_trace.py <audit-export.json>`：
 
 - **0（OK）**：全部检查通过；stdout 输出 JSON 摘要（含每类实体计数与
   correlation 数）。

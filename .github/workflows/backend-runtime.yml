@@ -12,12 +12,12 @@ on:
       - scripts/dev_setup.sh
       - deploy/nginx/dev.conf.template
       - deploy/nginx/19-local-host-upstream.envsh
-      - scripts/test/dev_compose_test.sh
-      - scripts/test/test_dev_compose.py
+      - test/scripts/imboy/dev_compose_test.sh
+      - test/scripts/imboy/test_dev_compose.py
       - .github/workflows/backend-runtime.yml
       - deploy/prepare-backend-runtime.sh
       - deploy/install.sh
-      - scripts/test/backend_runtime_test.sh
+      - test/scripts/imboy/backend_runtime_test.sh
   workflow_dispatch:
 
 permissions:
@@ -65,8 +65,8 @@ jobs:
           cache-from: type=gha,scope=backend-runtime
           cache-to: type=gha,scope=backend-runtime,mode=max
       - name: Verify new-install and upgrade mount permissions with the real release
-        run: bash scripts/test/backend_runtime_test.sh imboy-backend:runtime-test
+        run: bash test/scripts/imboy/backend_runtime_test.sh imboy-backend:runtime-test
       - name: Verify real local setup, optional services and persistent keys
         # Reuse the backend image above; build pinned Admin/Widget sources once.
         # The smoke uses only fresh CI-owned containers, volumes and synthetic credentials.
-        run: bash scripts/test/dev_compose_test.sh --docker imboy-backend:runtime-test
+        run: bash test/scripts/imboy/dev_compose_test.sh --docker imboy-backend:runtime-test

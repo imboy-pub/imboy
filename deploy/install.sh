@@ -137,9 +137,9 @@ done
 # 客户安装/验收仅依赖 Shell 工具；缺依赖或验收文件时在任何安装副作用前失败。
 # Fail before changing configuration or installing/starting Docker.
 command -v jq >/dev/null 2>&1 || die "需要 jq 校验 Compose 配置，请先安装 jq（无需 Python）"
-[ -f ../scripts/sanity_check.sh ] && [ -r ../scripts/sanity_check.sh ] \
-  || die "缺少或无法读取 ../scripts/sanity_check.sh；交付包不完整，服务尚未启动"
-[ -r ../scripts/gen_login_rsa_keys.sh ] \
+[ -f ../scripts/ops/verify/sanity_check.sh ] && [ -r ../scripts/ops/verify/sanity_check.sh ] \
+  || die "缺少或无法读取 ../scripts/ops/verify/sanity_check.sh；交付包不完整，服务尚未启动"
+[ -r ../scripts/ops/security/gen_login_rsa_keys.sh ] \
   || die "缺少登录 RSA 密钥管理脚本 / Missing login RSA key initializer"
 [ -f prepare-backend-runtime.sh ] && [ -r prepare-backend-runtime.sh ] \
   || die "缺少 prepare-backend-runtime.sh；交付包不完整，服务尚未启动"
@@ -251,7 +251,7 @@ ensure_capacity_vars() {
 ensure_rsa_keys() {
   local data_dir
   data_dir="$(get_var DATA_DIR)"; data_dir="${data_dir:-./data}"
-  bash ../scripts/gen_login_rsa_keys.sh --ensure-only "$data_dir/backend_priv/keys" \
+  bash ../scripts/ops/security/gen_login_rsa_keys.sh --ensure-only "$data_dir/backend_priv/keys" \
     || die "登录 RSA 密钥检查失败，服务尚未启动 / Login RSA key setup failed"
 }
 
@@ -814,7 +814,7 @@ install_next_stage sanity
 say "部署后自检 (sanity_check)"
 SANITY_ARGS=()
 for compose_file in $COMPOSE_FILES; do SANITY_ARGS+=(--compose-file "$compose_file"); done
-bash ../scripts/sanity_check.sh "${SANITY_ARGS[@]}" \
+bash ../scripts/ops/verify/sanity_check.sh "${SANITY_ARGS[@]}" \
   || die "sanity_check 未通过；部署未达到可交付状态，请按上方 ERROR 排查"
 
 install_next_stage admin_setup

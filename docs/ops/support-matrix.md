@@ -1,6 +1,6 @@
 # IMBoy 支持矩阵 / Support Matrix
 
-> 私有化交付的依赖版本与支持范围。发布前由 `scripts/check_release_consistency.sh`
+> 私有化交付的依赖版本与支持范围。发布前由 `scripts/checks/release/check_release_consistency.sh`
 > 校验本文件存在且声明了关键依赖。
 >
 > 产品版本以仓库根目录的 `VERSION` 为准，打包版本在 `relx.config` 中与之同步。
@@ -50,13 +50,13 @@
 |---|---|---|
 | PostgreSQL 备份 | `scripts/backup_pg.sh` | 定时任务见 `deploy/cron/imboy-ops.cron` |
 | PostgreSQL 恢复 | `scripts/restore_pg.sh` | timescaledb 需 pre/post_restore 包裹，禁止并行恢复 |
-| 恢复演练 | `scripts/restore_smoke.sh` | 校验备份可用性 |
+| 恢复演练 | `scripts/ops/verify/restore_smoke.sh` | 校验备份可用性 |
 | 对象存储备份 | `scripts/backup_garage.sh` | — |
 
 ## 升级
 
 - 迁移由 `erlang_migrate` 驱动，序号为时间戳式递增；每个 `*.up.sql` 必须配套 `*.down.sql`
-  （由 `scripts/check_release_consistency.sh` 校验）。
+  （由 `scripts/checks/release/check_release_consistency.sh` 校验）。
 - 蓝绿升级统一使用 `bash scripts/imboy-deploy.sh api -v`；内部脚本会按 expand → 启动 → 切流 → 停旧节点 → 完整迁移编排。
 - API 部署要求远端提供 `flock`，从状态检查前至迁移结束持有项目锁；锁忙即退出，勿并行手工运行同仓库的 `make rel`。/ API deployments require remote `flock`; a project lock covers inspection through migration. Busy locks fail immediately; do not run manual release builds concurrently in the same checkout.
 - 每次在 `_rel/deploy.XXXXXX` 独立组装，以 `RELX_TAR=0` 直接复制到非活动 release，安装成功后删除本次构建目录；构建/复制失败保留现场，输出各阶段及总耗时。/ Each deployment assembles in `_rel/deploy.XXXXXX`, skips tar creation and copies to the inactive release. Successful installation removes its build directory; build/copy failures retain it. Logs report phase and total durations.

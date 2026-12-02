@@ -77,8 +77,8 @@
 | 后端 | Docker `imboy_pg18` + `make eunit-local` + `make e2ee-verify`（一键门禁） |
 | 客户端 | `flutter test test/service/e2ee/`（60 文件） + 契约测试（真后端） |
 | 双端 | ⛔ **不可用** —— 无跨进程 harness（IMB-2026-022），真机双端从未验证（IMB-2026-021） |
-| 许可证门 | `scripts/license_inventory.sh --check`（当前必然退出 1，AGPL 未解，属预期） |
-| 证据清单 | `scripts/evidence_manifest.sh` |
+| 许可证门 | `scripts/release/compliance/license_inventory.sh --check`（当前必然退出 1，AGPL 未解，属预期） |
+| 证据清单 | `scripts/release/evidence/evidence_manifest.sh` |
 
 已知会红 / 会跳过的项，以及理由，见已知问题台账（仓外执行材料） §5。
 

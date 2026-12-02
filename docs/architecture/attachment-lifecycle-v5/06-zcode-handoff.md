@@ -18,7 +18,7 @@ cwd为`/Users/leeyi/project/imboy.pub/imboy`。以下两项现在就存在且无
 
 ```bash
 (cd docs/architecture/attachment-lifecycle-v5 && shasum -a 256 -c manifest.sha256)
-bash scripts/check_migrations.sh
+bash scripts/checks/operations/check_migrations.sh
 ```
 
 其他既有编译/单测命令先按04的隔离配置包装，不能裸跑连接默认数据库的suite。
@@ -32,12 +32,12 @@ bash scripts/check_migrations.sh
 W0-03必须交付并以`--help`、正常与非法参数自测冻结这些CLI（当前尚不存在，禁止当成W0-01前置）：
 
 ```text
-python3 scripts/attachment_lifecycle_v5_runner.py self-test
-python3 scripts/attachment_lifecycle_v5_runner.py admit --plan-dir ABS --run-dir ABS --authorization ABS
-python3 scripts/attachment_lifecycle_v5_runner.py next --run-dir ABS
-python3 scripts/attachment_lifecycle_v5_runner.py resume --run-dir ABS
-python3 scripts/attachment_lifecycle_v5_runner.py verify --run-dir ABS --gate G0..G6
-bash scripts/test/attachment_lifecycle_v5_gate.sh --task TASK_ID [--case CASE] [--scenario SCENARIO] [--schema-phase ENUM] --run-dir ABS --slot SLOT_ID
+python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py self-test
+python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py admit --plan-dir ABS --run-dir ABS --authorization ABS
+python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py next --run-dir ABS
+python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py resume --run-dir ABS
+python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py verify --run-dir ABS --gate G0..G6
+bash test/scripts/imboy/attachment_lifecycle_v5_gate.sh --task TASK_ID [--case CASE] [--scenario SCENARIO] [--schema-phase ENUM] --run-dir ABS --slot SLOT_ID
 ```
 
 兼容04既有不带run-dir的命令只允许从`V5_RUN_DIR`取得显式绝对目录，未设置即参数错误；无默认目录/默认业务库。schema-phase只从任务/叶解析；可筛选W1-02已声明的两个阶段，拒绝未声明值或重写叶阶段，整任务仍必须两库两阶段齐全。gate的case或scenario筛选只用于调试/分片，task/Gate验收仍要求完整叶集合。

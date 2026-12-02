@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT="$ROOT/scripts/run_product_feature_matrix.sh"
+SCRIPT="$ROOT/test/acceptance/features/run_product_feature_matrix.sh"
 
 rg -Fq 'flutter --suppress-analytics pub get --offline' "$SCRIPT"
 rg -Fq 'flutter --suppress-analytics build apk --release --target-platform android-arm64 --config-only' "$SCRIPT"
@@ -34,9 +34,9 @@ generated_files=(
   "$app/android/app/src/release/AndroidManifest.xml"
 )
 
-mkdir -p "$backend/scripts" "$backend/test/fixtures/product_features" \
+mkdir -p "$backend/test/acceptance/features" "$backend/scripts/checks/features" "$backend/test/fixtures/product_features" \
   "$backend/_rel/imboy/lib/imboy-1/ebin" "$fake_bin" "$test_tmp"
-cp "$SCRIPT" "$backend/scripts/run_product_feature_matrix.sh"
+cp "$SCRIPT" "$backend/test/acceptance/features/run_product_feature_matrix.sh"
 printf '{}\n' >"$backend/test/fixtures/product_features/base-only.json"
 printf 'beam\n' >"$backend/_rel/imboy/lib/imboy-1/ebin/imboy_feature.beam"
 for file in "${generated_files[@]}"; do
@@ -44,10 +44,10 @@ for file in "${generated_files[@]}"; do
   printf 'original:%s\n' "${file#$workspace/}" >"$file"
 done
 
-cat >"$backend/scripts/generate_product_features.py" <<'PY'
+cat >"$backend/scripts/checks/features/generate_product_features.py" <<'PY'
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[3]
 workspace = root.parent
 paths = [
     root / "include/generated/imboy_product_features.hrl",
@@ -65,7 +65,7 @@ paths = [
 for path in paths:
     path.write_text("generated\n", encoding="utf-8")
 PY
-cat >"$backend/scripts/verify_product_feature_artifacts.py" <<'PY'
+cat >"$backend/scripts/checks/features/verify_product_feature_artifacts.py" <<'PY'
 print("stub artifact verification")
 PY
 cat >"$fake_bin/make" <<'SH'
@@ -166,7 +166,7 @@ run_matrix() {
     FAKE_CONFIG_MARKER="$tmp_dir/config-called" \
     FAKE_MAKE_STATUS="${FAKE_MAKE_STATUS:-0}" \
     FAKE_BUN_STATUS="${FAKE_BUN_STATUS:-0}" \
-    bash "$backend/scripts/run_product_feature_matrix.sh" base-only >/dev/null
+    bash "$backend/test/acceptance/features/run_product_feature_matrix.sh" base-only >/dev/null
 }
 
 # Existing Flutter-generated files are restored byte-for-byte after the release build.

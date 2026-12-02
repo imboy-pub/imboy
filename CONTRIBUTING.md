@@ -362,7 +362,7 @@ git checkout -b feat/your-feature
 
 ```bash
 cd imboy
-# 1. 修改真源：include/error_code.hrl / src/imboy_router.erl / priv/migrations（新枚举约束需在 scripts/contract_gate.py 的 ENUM_SOURCES 登记）
+# 1. 修改真源：include/error_code.hrl / src/imboy_router.erl / priv/migrations（新枚举约束需在 scripts/checks/contracts/contract_gate.py 的 ENUM_SOURCES 登记）
 # 2. 一行重生成全部契约物：
 make contract-regen
 #    ① 重新导出 .contract/api_contract.json（确定性输出：内容不变则文件不变）
@@ -389,7 +389,7 @@ git diff lib/config/error_code.dart              # 生成物 diff 可见可 revi
 | 漂移场景 | 红的 CI | 检查内容 |
 |----------|---------|----------|
 | 后端真源改了，`.contract/api_contract.json` 未同步提交 | imboy `.github/workflows/contract-gate.yml` | 重导出 vs 落仓产物 diff |
-| admin / flutter 枚举与后端注册表不一致（多值、缺关键值） | imboy `.github/workflows/contract-gate.yml` | 双端枚举 diff（`scripts/contract_gate.py check`） |
+| admin / flutter 枚举与后端注册表不一致（多值、缺关键值） | imboy `.github/workflows/contract-gate.yml` | 双端枚举 diff（`scripts/checks/contracts/contract_gate.py check`） |
 | EntityId 规则违规（ID 字段裸 `number` 等） | imboy `.github/workflows/contract-gate.yml` | EntityId/TSID 规则子集 |
 | 后端 `.hrl` 改了，imboyapp 生成物未重生成 | imboyapp `.github/workflows/contract.yml` | 双仓 checkout 后 `dart run scripts/generate_error_code.dart --check` 逐字断言 |
 | 手改 imboyapp 生成物（绕过生成器） | imboyapp `.github/workflows/contract.yml` | 同上（生成物与真源失配即红） |
@@ -423,7 +423,7 @@ dart run scripts/generate_error_code.dart --check
 - **canonical**：常规业务TSID保持JSON **integer**；已有显式string的Admin/专用端点遵循自身合同，不为文档统一而改协议。`server_ts`为毫秒number；完整边界见[TSID字段规范](docs/reference/tsid-field-convention.md)。
 - **V10生成**：静态Namespace独立游标；同实体入口共用，跨域同值合法，引用/缓存须带Domain。无持久化不保证同毫秒重启、跨重启回拨或同NodeId多实例唯一；生产实体禁用动态register与无参generate。
 - **admin 侧**：网络层经 `safeParseBigIntJson` 转 string，TS 类型一律 `EntityId`；ID 字段（`id`、`user_id`、`wallet_id`、`plan_id`、`tenant_id`、`subscription_id`、`group_id`、`channel_id` 等）**禁止裸 `number`**。
-- **校验**：以上规则由 `scripts/contract_gate.py` 的 EntityId 检查项承担（`make contract-check` 带 admin 目录时自动执行），违规逐条列出并非零退出。
+- **校验**：以上规则由 `scripts/checks/contracts/contract_gate.py` 的 EntityId 检查项承担（`make contract-check` 带 admin 目录时自动执行），违规逐条列出并非零退出。
 
 ### 当前已知漂移欠账（drift debt）
 

@@ -39,9 +39,9 @@ IMBOY_PROD_DEFAULT_GATEWAY_PROFILE=prod-default-gateway docker compose \
   --profile monitoring --profile enterprise-direct config --services
 ```
 
-安装后从仓根运行 `bash scripts/sanity_check.sh`。旧社区部署按原文件组合显式传入 `--compose-file`。
+安装后从仓根运行 `bash scripts/ops/verify/sanity_check.sh`。旧社区部署按原文件组合显式传入 `--compose-file`。
 
-After installation, run `bash scripts/sanity_check.sh` from the checkout root. For legacy deployments, pass the original file list with `--compose-file`.
+After installation, run `bash scripts/ops/verify/sanity_check.sh` from the checkout root. For legacy deployments, pass the original file list with `--compose-file`.
 
 ## 隔离测试 / Isolated test stack
 
@@ -365,10 +365,10 @@ sudo apt-get install -y bash jq curl openssl ca-certificates coreutils grep sed 
 
 | 检查类别 / Check category | 必须执行的内容 / Required evidence |
 |---|---|
-| 安装器强制门禁 | preflight；社区版实际 Compose 的 API/Widget origin、密钥强度与互异、backend/PG 一致性；两版本的镜像可用性及运行时文件检查、TLS、`/healthz`；社区版迁移清单与清理账号的真实正反认证/权限检查；`scripts/sanity_check.sh`。缺少必需脚本/SQL 即停止，不能省略交付材料后继续安装 |
+| 安装器强制门禁 | preflight；社区版实际 Compose 的 API/Widget origin、密钥强度与互异、backend/PG 一致性；两版本的镜像可用性及运行时文件检查、TLS、`/healthz`；社区版迁移清单与清理账号的真实正反认证/权限检查；`scripts/ops/verify/sanity_check.sh`。缺少必需脚本/SQL 即停止，不能省略交付材料后继续安装 |
 | 初始化与数据保护 | 首次超管初始化/登录；重复安装保留已有非占位密钥、RSA 和正式证书；升级前执行备份与适用迁移验收。重跑安装器不代表可以删除数据目录或重新生成存储凭据 |
 | 客户业务验收 | 用客户验收账号在实际 App/管理后台验证注册或既定开户方式、登录、双端消息发送和接收、断线重连、附件上传和下载；按启用功能补做 Widget、RTC/TURN、短信/SMTP 等验收。不得用端口通或 WS 握手成功替代消息收发结果 |
-| 开发 / CI | `scripts/smoke_8step.sh` 及相关测试仍保留其既有 Python/测试依赖；8 步链使用开发验证码、测试账号和直接 RPC，Golden 准备步骤会切换 `IMBOYENV=dev`，不能拿到正式客户实例上当通用验收脚本 |
+| 开发 / CI | `test/smoke/smoke_8step.sh` 及相关测试仍保留其既有 Python/测试依赖；8 步链使用开发验证码、测试账号和直接 RPC，Golden 准备步骤会切换 `IMBOYENV=dev`，不能拿到正式客户实例上当通用验收脚本 |
 
 `sanity_check.sh` 的成功只表示其既有基础设施检查通过。它不会验证真实用户 WS 往返、
 附件内容或外部证书信任链；其内部 nginx 探测使用 `--no-check-certificate`，部分管理页
@@ -403,15 +403,15 @@ test environment; do not enable development authentication shortcuts on a custom
 
 **离线回归 / Offline regression**（源码仓库执行；不启动真实服务，不申请证书）：
 
-独立交付包使用其 `scripts/run_offline_checks.sh`；以下专项回归由源码仓库和 CI 执行。
+独立交付包使用其 `scripts/ci/run_offline_checks.sh`；以下专项回归由源码仓库和 CI 执行。
 
 ```bash
 for script in deploy/install.sh deploy/init-cleanup-db.sh deploy/preflight.sh deploy/nginx/init-letsencrypt.sh \
-  scripts/sanity_check.sh scripts/test/install_one_click_test.sh; do
+  scripts/ops/verify/sanity_check.sh test/scripts/imboy/install_one_click_test.sh; do
   bash -n "$script" || exit 1
 done
-bash scripts/test/install_one_click_test.sh
-bash scripts/test/init_letsencrypt_test.sh
+bash test/scripts/imboy/install_one_click_test.sh
+bash test/scripts/imboy/init_letsencrypt_test.sh
 bash deploy/preflight.sh --self-test
 ```
 
@@ -436,7 +436,7 @@ preflight/Compose 和真实 WSS 各有独立步骤，便于区分配置失败与
 | `community_rtc_wss_test.sh --docker` | 真实 Nginx/LiveKit 的启动、五域 HTTP-01 路由、严格 TLS、认证 WSS 握手和既有代理路由 | 需要 Docker daemon 与固定镜像；不启用 TURN overlay，不替代双端媒体验收 |
 
 ```bash
-bash scripts/test/lk_preflight_rtc_turn_test.sh
+bash test/scripts/imboy/lk_preflight_rtc_turn_test.sh
 ```
 
 预检套件的 Compose 阶段需要 Docker CLI 和 Compose（仓库最低要求 v2.23.1，
@@ -454,8 +454,8 @@ Exit 77 means the environment is unavailable, never a pass; failed or empty rend
 **容器 RTC 回归 / Container RTC regression**：
 
 ```bash
-bash scripts/test/community_rtc_wss_shell_test.sh
-bash scripts/test/community_rtc_wss_test.sh --docker
+bash test/scripts/imboy/community_rtc_wss_shell_test.sh
+bash test/scripts/imboy/community_rtc_wss_test.sh --docker
 ```
 
 需要 Linux Docker/Compose、Bash、jq、curl、OpenSSL 和可拉取仓库锁定的 Nginx/LiveKit
@@ -474,7 +474,7 @@ not customer ACME issuance, product authorization, media connectivity or TURN.
 The Shell regression uses a Docker stub for CID/cleanup control flow only; it does not verify TLS/WSS.
 
 清理身份的 SQL、真实密码认证、角色授权、事务回滚、重复执行和服务端日志检查须从
-源码仓库在隔离 PostgreSQL 18 执行 `bash scripts/test/cleanup_db_postgres_test.sh`。
+源码仓库在隔离 PostgreSQL 18 执行 `bash test/scripts/imboy/cleanup_db_postgres_test.sh`。
 该开发专项不在独立交付包内；使用合成迁移台账和函数，不证明全量迁移或真实删除。
 其 Docker 前置以脚本为准，不能把生产实例作为故障注入目标。
 现场仍须验证实际镜像、网络/HBA、权限及附件生命周期；未执行项不记为通过。
@@ -613,7 +613,7 @@ docker compose -f docker-compose.prod.yml -f "$business_policy" logs -f imboy_ba
 
    \`\`\`bash
    PG_HOST=... PG_PORT=... PG_USER=... PG_PASSWORD=... PG_DATABASE=... \
-   scripts/seed_default_oa_application.escript
+   scripts/dev/seeds/seed_default_oa_application.escript
    \`\`\`
 
    脚本自动从 `config/sys.pro.config` 读取 `{oa_redirect_uri, ...}`（与节点同源；
@@ -673,7 +673,7 @@ release startup, while full application/database acceptance remains in the relea
 版本历史、每版升级说明与回滚指引见仓库根 [RELEASES.md](../../../../RELEASES.md)。
 升级前先备份（`scripts/backup_pg.sh` 等，见 backup-restore 手册）。
 
-企业保留期清理使用 DBA 配置的 `imboy_enterprise_purge_worker` 角色；若该角色在迁移 264 之后才创建，由 DBA 对应用数据库执行 `scripts/grant_enterprise_direct_purge.sql`。缺少角色或授权时清理保持失败关闭。
+企业保留期清理使用 DBA 配置的 `imboy_enterprise_purge_worker` 角色；若该角色在迁移 264 之后才创建，由 DBA 对应用数据库执行 `scripts/ops/database/grant_enterprise_direct_purge.sql`。缺少角色或授权时清理保持失败关闭。
 
 先将所选服务的镜像固定为已审核的 OCI 摘要，单独的版本标签会被拒绝。根据[安装材料约定](../../../../deploy/README.md#经审核的-compose-安装材料--reviewed-compose-deployment-evidence)，用升级命令的同一组参数加 `--fingerprint`，生成待责任方审核的 `deployment_sha256`。通过审核后，设置 `IMBOY_DEPLOYMENT_EVIDENCE_FILE` 指向本机材料 JSON 的绝对路径。
 

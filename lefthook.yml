@@ -59,7 +59,7 @@ pre-commit:
     # 卡死该版本之后的整条回滚链，故在提交前拦住。
     migrations:
       glob: "priv/migrations/*.sql"
-      run: bash scripts/check_migrations.sh
+      run: bash scripts/checks/operations/check_migrations.sh
     # 纵切架构门禁（ADR-0007 / feature-slice-rules 九铁律）：全仓扫描，故用 glob
     # 收窄为仅在涉及纵切单元或核心层时才跑，避免每次提交都付全仓代价。
     # 注意 lefthook 的 ** 不匹配零层目录：src/lib 一级直置文件（elib_pg.erl 等）
@@ -72,7 +72,7 @@ pre-commit:
       # 令 fork 密集门禁必崩。此前"剥离 MANPATH 9/9 崩→4/4 过"是相关非因果的巧合。
       # 修复见 .githooks/ 包装器（core.hooksPath 方案，exec 前剥离注入变量），
       # 此处 env -u 保留作纵深防御；bash 为 Apple 3.2（本机无 brew bash）。
-      run: env -u MANPATH bash scripts/check_feature_architecture.sh
+      run: env -u MANPATH bash scripts/checks/features/check_feature_architecture.sh
 
 commit-msg:
   commands:

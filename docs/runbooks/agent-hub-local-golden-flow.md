@@ -18,12 +18,12 @@ This guide describes local diagnostic prerequisites without certifying a candida
 
 ## 运行脚本 / Running the script
 
-先阅读 `scripts/agent_hub_golden_flow.sh` 的参数及资源创建、清理逻辑。输出目录必须位于工作区外且末级目录为 `E2E-01`：
+先阅读 `test/acceptance/agent_hub/agent_hub_golden_flow.sh` 的参数及资源创建、清理逻辑。输出目录必须位于工作区外且末级目录为 `E2E-01`：
 
 Read script arguments and resource creation and cleanup behavior first. The output directory must be outside the workspace and end with `E2E-01`:
 
 ```bash
-bash scripts/agent_hub_golden_flow.sh --profile local-fixture \
+bash test/acceptance/agent_hub/agent_hub_golden_flow.sh --profile local-fixture \
   --evidence-dir "$IMBOY_EVIDENCE_ROOT/E2E-01"
 ```
 

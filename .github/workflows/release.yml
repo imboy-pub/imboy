@@ -40,7 +40,7 @@ jobs:
           FRONTEND_SHA: ${{ vars.ADMIN_REPO_REF }}
         run: |
           set -euo pipefail
-          bash scripts/release_version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          bash scripts/release/release_version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           [[ "$FRONTEND_SHA" =~ ^[0-9a-f]{40}$ ]] || {
             echo '::error::ADMIN_REPO_REF must be an approved full frontend commit SHA'; exit 1;
           }
@@ -354,7 +354,7 @@ jobs:
           echo "WIDGET_IMAGE_NAME=$image" >> "$GITHUB_OUTPUT"
           echo "WIDGET_IMAGE_REF=$image:${{ needs.release-contract.outputs.CANDIDATE_TAG }}" >> "$GITHUB_OUTPUT"
           echo "FRONTEND_VERSION=$(jq -r .version imboyadmin/package.json)" >> "$GITHUB_OUTPUT"
-          ADMIN_REPO_DIR="$GITHUB_WORKSPACE/imboyadmin" bash scripts/check_widget_asset_pairing.sh
+          ADMIN_REPO_DIR="$GITHUB_WORKSPACE/imboyadmin" bash scripts/checks/features/check_widget_asset_pairing.sh
       - name: Build and verify the real Widget assets
         working-directory: imboyadmin
         run: |
@@ -414,7 +414,7 @@ jobs:
   #
   # 6e93ea281 下线社区版交付并删除 golden_* 交付脚本后，candidate 镜像在
   # 晋升前没有任何运行时验证。本门不复活 golden 交付脚本，只复用
-  # scripts/test/dev_compose_test.sh 的 --docker 真栈冒烟（与
+  # test/scripts/imboy/dev_compose_test.sh 的 --docker 真栈冒烟（与
   # backend-runtime.yml 同一 harness）：候选 backend + 候选 PG18 双 digest
   # 组网拉起 → 迁移与健康检查全绿 → 网关/S3/RSA 持久化断言。
   # 覆盖面说明：Widget candidate 已在 build job 内做容器级运行时冒烟
@@ -444,7 +444,7 @@ jobs:
           PG_REF: ${{ needs.build-pg-candidate.outputs.PG_IMAGE_DIGEST_REF }}
         run: |
           set -euo pipefail
-          python3 scripts/test/test_dev_compose.py --docker "$BACKEND_REF" "$PG_REF"
+          python3 test/scripts/imboy/test_dev_compose.py --docker "$BACKEND_REF" "$PG_REF"
 
   # ----------------------------------------------------------------
   # Release Identity — 三元组的 workflow 级出口（单一聚合点）

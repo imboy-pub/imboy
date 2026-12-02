@@ -27,7 +27,7 @@ digest_of() {
   docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}'
 }
 release_contract() {
-  IMBOY_RELEASE_ROOT="$ROOT" bash "$ROOT/scripts/release_version.sh" "v$1"
+  IMBOY_RELEASE_ROOT="$ROOT" bash "$ROOT/scripts/release/release_version.sh" "v$1"
 }
 
 build_images() {
@@ -76,7 +76,7 @@ build_images() {
     || die 'admin_Dockerfile differs from approved frontend Dockerfile; synchronize the recipe'
   cmp -s "$tmp/backend/docker/widget_Dockerfile" "$tmp/frontend/Dockerfile.widget" \
     || die 'widget_Dockerfile differs from approved frontend Dockerfile.widget; synchronize the recipe'
-  ADMIN_REPO_DIR="$tmp/frontend" bash "$tmp/backend/scripts/check_widget_asset_pairing.sh"
+  ADMIN_REPO_DIR="$tmp/frontend" bash "$tmp/backend/scripts/checks/features/check_widget_asset_pairing.sh"
   git -C "$tmp/frontend" archive "$frontend_sha" | tar -xf - -C "$tmp/admin"
 
   # Same verified asset build as release CI; Git HEAD is real, not an injected label.

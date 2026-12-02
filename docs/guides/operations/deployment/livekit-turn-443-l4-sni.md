@@ -235,14 +235,14 @@ eturnal 已恢复且不再需要该转换器后，才可另行人工卸载 HAPro
 
 ### 巡检脚本
 
-`scripts/check_l4_sni_listen.sh` 检查受管 vhost **配置文件文本**的 listen 合同：
+`scripts/checks/network/check_l4_sni_listen.sh` 检查受管 vhost **配置文件文本**的 listen 合同：
 每个受管 HTTPS server 的 HTTPS listener 必须为 loopback:10443 且含独立
 `proxy_protocol` token；任何直连 443（裸 `443`、指定 IPv4 地址、`0.0.0.0`、`*`、
 IPv6 形式）均为漂移。注释中的指令不算有效配置。它只检查文本，**不证明实际运行
 配置、端口归属或媒体健康**。
 
 ```bash
-sudo bash scripts/check_l4_sni_listen.sh --strict --push
+sudo bash scripts/checks/network/check_l4_sni_listen.sh --strict --push
 ```
 
 - 模式：`--strict`（默认，切换后合同）/ `--pre-switch`（切换前允许直连 443，
@@ -264,7 +264,7 @@ sudo bash scripts/check_l4_sni_listen.sh --strict --push
 5 分钟执行一次：
 
 ```cron
-*/5 * * * * root set -a; . /etc/imboy/ops.env; set +a; cd /opt/imboy && L4_SNI_ENV_FILE=/etc/imboy/livekit-l4-sni.env bash scripts/check_l4_sni_listen.sh --strict --push >> /var/log/imboy/l4_sni_listen.log 2>&1
+*/5 * * * * root set -a; . /etc/imboy/ops.env; set +a; cd /opt/imboy && L4_SNI_ENV_FILE=/etc/imboy/livekit-l4-sni.env bash scripts/checks/network/check_l4_sni_listen.sh --strict --push >> /var/log/imboy/l4_sni_listen.log 2>&1
 ```
 
 日志写入 `/var/log/imboy/l4_sni_listen.log`（诊断含 file:line）。`set -a` 确保

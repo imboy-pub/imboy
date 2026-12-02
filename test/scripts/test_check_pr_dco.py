@@ -15,7 +15,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECKER = ROOT / 'scripts/check_pr_dco.sh'
+CHECKER = ROOT / 'scripts/checks/repository/check_pr_dco.sh'
 BOT_NAME = 'dependabot[bot]'
 BOT_EMAIL = '49699333+dependabot[bot]@users.noreply.github.com'
 BOT_SIGNOFF = 'Signed-off-by: dependabot[bot] <support@github.com>'

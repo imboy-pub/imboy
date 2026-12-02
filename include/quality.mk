@@ -145,10 +145,10 @@ backend-acceptance:
 	IMBOY_BACKEND_MAKE="$(MAKE)" IMBOY_QUALITY_WORKERS=$(IMBOY_QUALITY_WORKERS) EUNIT_CONFIG="$(EUNIT_CONFIG)" escript scripts/quality.escript backend-acceptance
 
 quality-full:
-	@sh scripts/quality_timed.sh full_reserve escript scripts/quality.escript full-reserve
-	@sh scripts/quality_timed.sh test_build $(MAKE) quality-test-build
-	@sh scripts/quality_timed.sh full_build_complete escript scripts/quality.escript full-build-complete
-	@sh scripts/quality_timed.sh eunit_full env IMBOY_QUALITY_WORKERS=$(IMBOY_QUALITY_WORKERS) escript scripts/quality.escript eunit --full
+	@sh scripts/ci/quality_timed.sh full_reserve escript scripts/quality.escript full-reserve
+	@sh scripts/ci/quality_timed.sh test_build $(MAKE) quality-test-build
+	@sh scripts/ci/quality_timed.sh full_build_complete escript scripts/quality.escript full-build-complete
+	@sh scripts/ci/quality_timed.sh eunit_full env IMBOY_QUALITY_WORKERS=$(IMBOY_QUALITY_WORKERS) escript scripts/quality.escript eunit --full
 
 eunit-all: quality-full
 
@@ -273,6 +273,6 @@ eqwalize-all: ## 全量检查（CI 用；同时检查退出码和错误输出）
 dialyze-check:
 	@rc=0; $(MAKE) dialyze DIALYZER_OPTS="$(DIALYZER_OPTS)" > dialyze-last.log 2>&1 || rc=$$?; \
 		printf 'DIALYZER_ANALYSIS_EXIT=%s\n' "$$rc"
-	@bash scripts/check_dialyzer_baseline.sh dialyze-last.log
+	@bash scripts/checks/general/check_dialyzer_baseline.sh dialyze-last.log
 
 dialyze-local: dialyze-check

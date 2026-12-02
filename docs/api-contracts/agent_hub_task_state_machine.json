@@ -2,7 +2,7 @@
   "contract_id": "imboy:agent-hub/task-state-machine/1",
   "schema_version": 1,
   "title": "IMBoy Agent Hub 任务状态机机器契约（FSM-00 冻结）",
-  "description": "Agent Task 状态迁移的机器可读矩阵。本文件是唯一真源（single source of truth）；配套 agent_hub_task_state_machine.md 只作人读解释，不得另建第二真源。scripts/verify_agent_hub_task_state_machine.py 以冻结常量锁定本矩阵：状态全集、终态全集、初始态、合法边全集、动作全集，任何增删改都会 fail-closed。",
+  "description": "Agent Task 状态迁移的机器可读矩阵。本文件是唯一真源（single source of truth）；配套 agent_hub_task_state_machine.md 只作人读解释，不得另建第二真源。test/acceptance/agent_hub/verify_agent_hub_task_state_machine.py 以冻结常量锁定本矩阵：状态全集、终态全集、初始态、合法边全集、动作全集，任何增删改都会 fail-closed。",
   "initial_state": "submitted",
   "actors": [
     {
@@ -247,6 +247,6 @@
     "error_code": "invalid_transition",
     "state_change": false,
     "side_effect": false,
-    "verifier_guarantee": "scripts/verify_agent_hub_task_state_machine.py 以冻结常量锁定合法边全集并枚举补集：矩阵任何未声明的 (state, action) 组合（含 terminal 上的一切动作、expired 后补批准、approved 上直接 approve 等）均默认拒绝；补集全部被拒是机器可验证断言。"
+    "verifier_guarantee": "test/acceptance/agent_hub/verify_agent_hub_task_state_machine.py 以冻结常量锁定合法边全集并枚举补集：矩阵任何未声明的 (state, action) 组合（含 terminal 上的一切动作、expired 后补批准、approved 上直接 approve 等）均默认拒绝；补集全部被拒是机器可验证断言。"
   }
 }

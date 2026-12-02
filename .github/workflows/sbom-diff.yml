@@ -52,7 +52,7 @@ jobs:
       - name: Check SBOM completeness regressions
         env:
           SBOM_TRIVY_BINARY: trivy
-        run: python3 -m unittest discover -s scripts/test -p test_sbom_workflow.py -v
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_sbom_workflow.py -v
 
       # ── 2. 生成并验证源码 SBOM（不等同于已构建镜像清单）──────────
       - name: Generate SBOM (CycloneDX JSON)
@@ -62,7 +62,7 @@ jobs:
             --format cyclonedx \
             --include-dev-deps \
             --output /tmp/sbom-trivy.json
-          python3 scripts/sbom.py prepare --root . \
+          python3 scripts/release/sbom/sbom.py prepare --root . \
             --input /tmp/sbom-trivy.json --output /tmp/sbom-current.json
           echo "已验证源码依赖数：$(jq '[.components[] | select(.purl)] | length' /tmp/sbom-current.json)"
 
@@ -89,7 +89,7 @@ jobs:
           REBASELINE_LEGACY: ${{ github.event_name == 'workflow_dispatch' && inputs.rebaseline_legacy == true }}
         run: |
           set -euo pipefail
-          python3 scripts/sbom.py report --root . \
+          python3 scripts/release/sbom/sbom.py report --root . \
             --current /tmp/sbom-current.json \
             --previous /tmp/sbom-prev/sbom-current.json \
             --found "$PREVIOUS_SBOM_FOUND" \

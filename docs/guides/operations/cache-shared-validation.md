@@ -23,9 +23,9 @@ runtime ebins from the **same candidate source**:
 
 ```sh
 erlc +debug_info -I include -I src/lib -o ebin \
-  scripts/cache_v2_bench.erl scripts/cache_v21_dcheck.erl \
-  scripts/cache_stress_bench.erl scripts/cache_digest_bench.erl \
-  scripts/cache_shared_dcheck.erl scripts/cache_digest_upgrade_check.erl
+  test/bench/cache/cache_v2_bench.erl test/acceptance/cache/cache_v21_dcheck.erl \
+  test/bench/cache/cache_stress_bench.erl test/bench/cache/cache_digest_bench.erl \
+  test/acceptance/cache/cache_shared_dcheck.erl test/acceptance/cache/cache_digest_upgrade_check.erl
 
 # Complete behavioral checks on the candidate; isolated loopback epmd port.
 export ERL_EPMD_PORT=43729
@@ -38,7 +38,7 @@ ERL_AFLAGS='+S 3:3' erl -setcookie imboy_cache_isolated_bench -noshell \
 CACHE_BASELINE_DIR=/absolute/baseline \
 CACHE_CANDIDATE_DIR=/absolute/candidate \
 CACHE_RESULTS_DIR=/tmp/cache-comparison \
-  scripts/run_cache_comparison.sh
+  test/bench/cache/run_cache_comparison.sh
 
 # Caller memory and code replacement checks are separate from cache throughput.
 CACHE_DIGEST_CALLERS=1000 CACHE_DIGEST_CALLS=20 \

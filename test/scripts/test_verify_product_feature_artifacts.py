@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/verify_product_feature_artifacts.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/checks/features/verify_product_feature_artifacts.py"
 SPEC = importlib.util.spec_from_file_location("feature_artifacts", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

@@ -9,9 +9,9 @@
 
 ```bash
 cd imboy
-scripts/license_inventory.sh > /tmp/imboy-third-party-licenses.md
-scripts/license_inventory.sh --check      # 门禁：发现强 copyleft 退出 1
-scripts/license_inventory.sh --selftest   # 校验判别函数本身（10 条样本，含无标题行的裸 MIT）
+scripts/release/compliance/license_inventory.sh > /tmp/imboy-third-party-licenses.md
+scripts/release/compliance/license_inventory.sh --check      # 门禁：发现强 copyleft 退出 1
+scripts/release/compliance/license_inventory.sh --selftest   # 校验判别函数本身（10 条样本，含无标题行的裸 MIT）
 ```
 
 判定依据是磁盘上真实的 LICENSE **正文**，不是包管理器元数据——元数据可以填错，

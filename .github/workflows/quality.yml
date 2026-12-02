@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
-      - run: python3 scripts/check_repository_hygiene.py --revision HEAD
+      - run: python3 scripts/checks/repository/check_repository_hygiene.py --revision HEAD
       - run: python3 -m unittest discover -s test/scripts -p test_repository_hygiene.py
 
   # ----------------------------------------------------------------
@@ -46,7 +46,7 @@ jobs:
         with:
           python-version: '3.x'
       - run: python3 scripts/check_scripts_registry.py
-      - run: python3 -m unittest discover -s scripts/test -p test_scripts_registry.py -v
+      - run: python3 -m unittest discover -s test/scripts/imboy -p test_scripts_registry.py -v
 
   # ----------------------------------------------------------------
   # 1) Erlang lint — elvis 5.0.3 风格检查（不跑 dialyze/xref，那是业务 CI）
@@ -270,7 +270,7 @@ jobs:
           gitleaks version
 
       - name: Check secret gate failure propagation and historical exemptions
-        run: python3 -m unittest discover -s scripts/test -p test_gitleaks_gate.py -v
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_gitleaks_gate.py -v
 
       # 历史扫描（git 模式）——原先由 action 承担，不能因为换实现就悄悄丢掉。
       # 指纹绑定历史 commit；删除工作树文件不会删除 Git 历史中的扫描对象。
@@ -422,7 +422,7 @@ jobs:
       - name: Validate third-party data inventory
         run: |
           set -euo pipefail
-          python3 scripts/validate_third_party_inventory.py
+          python3 scripts/checks/compliance/validate_third_party_inventory.py
           # 注意勿改成 `python3 -m unittest test.scripts.xxx`：顶层包名 test 与 Python
           # 标准库 test 包冲突（ModuleNotFoundError: No module named 'test.scripts'），
           # 必须用 discover 形式（与 repository-hygiene job 同款）。
@@ -441,7 +441,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Check naming format / up-down pairs / unique versions
-        run: bash scripts/check_migrations.sh
+        run: bash scripts/checks/operations/check_migrations.sh
 
   # ----------------------------------------------------------------
   # 8) 跨仓特性产物一致性（GZAPP-C1 回归守卫，ADR-0007 特性机制）
@@ -488,5 +488,5 @@ jobs:
         working-directory: imboy
         run: |
           set -euo pipefail
-          python3 scripts/check_product_feature_cross_repo.py \
+          python3 scripts/checks/features/check_product_feature_cross_repo.py \
             --app-dir ../imboyapp --admin-dir ../imboyadmin

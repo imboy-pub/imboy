@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check retired attachment services (post phase)
-        run: bash scripts/check_no_edge_otel.sh --phase post --allowlist scripts/b16_post_allowlist.txt
+        run: bash scripts/checks/security/check_no_edge_otel.sh --phase post --allowlist test/acceptance/attachment_lifecycle_v5/b16_post_allowlist.txt
       - name: Install offline test tools
         run: |
           sudo apt-get update
@@ -74,19 +74,19 @@ jobs:
           nginx -v 2>&1 | tee "$GITHUB_STEP_SUMMARY"
       - name: Check packaging and configuration contracts
         run: |
-          bash scripts/test/install_one_click_test.sh
-          bash scripts/test/compose_upgrade_evidence_test.sh
-          bash scripts/test/cleanup_db_shell_test.sh
-          bash scripts/test/release_contract_test.sh
+          bash test/scripts/imboy/install_one_click_test.sh
+          bash test/scripts/imboy/compose_upgrade_evidence_test.sh
+          bash test/scripts/imboy/cleanup_db_shell_test.sh
+          bash test/scripts/imboy/release_contract_test.sh
           python3 docker/test_build_images.py
-          bash scripts/release_version.sh "v$(cat VERSION)"
-          bash scripts/test/init_letsencrypt_test.sh
+          bash scripts/release/release_version.sh "v$(cat VERSION)"
+          bash test/scripts/imboy/init_letsencrypt_test.sh
       - name: Check RTC/TURN preflight and Compose contracts
         run: |
-          bash scripts/test/lk_preflight_rtc_turn_test.sh
-          bash scripts/test/lk_turn_hook_install_test.sh
+          bash test/scripts/imboy/lk_preflight_rtc_turn_test.sh
+          bash test/scripts/imboy/lk_turn_hook_install_test.sh
       - name: Check local Compose profiles and setup failure paths
-        run: bash scripts/test/dev_compose_test.sh
+        run: bash test/scripts/imboy/dev_compose_test.sh
       - name: Validate Compose models without starting services
         shell: bash
         env:
@@ -116,7 +116,7 @@ jobs:
           sudo apt-get install -y jq openssl
       - name: Verify real PostgreSQL identity, authentication and rollback
         # Isolated synthetic migration/role fixture; not full application UAT.
-        run: bash scripts/test/cleanup_db_postgres_test.sh
+        run: bash test/scripts/imboy/cleanup_db_postgres_test.sh
 
   compile:
     name: Compile Gate (OTP ${{ matrix.otp }})
@@ -155,37 +155,37 @@ jobs:
           key: ubuntu-24.04-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Check duplicate module names
-        run: bash scripts/check_duplicate_modules.sh
+        run: bash scripts/checks/repository/check_duplicate_modules.sh
 
       - name: Check server zero-crypto (E2EE 私钥/明文永不经服务端, ADR 07 §6.3 / 08 §4)
-        run: bash scripts/check_server_zero_crypto.sh
+        run: bash scripts/checks/security/check_server_zero_crypto.sh
 
       - name: Check release, wallet migration, cron config gates
         run: |
-          bash scripts/check_release_consistency.sh
-          bash scripts/test/check_release_consistency_test.sh
-          bash scripts/check_cron_config.sh
-          bash scripts/check_cron_config.sh --self-test
+          bash scripts/checks/release/check_release_consistency.sh
+          bash test/scripts/imboy/check_release_consistency_test.sh
+          bash scripts/checks/operations/check_cron_config.sh
+          bash scripts/checks/operations/check_cron_config.sh --self-test
 
       - name: Check Makefile dependency and release evaluation
-        run: python3 -m unittest discover -s scripts/test -p test_makefile.py -v
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_makefile.py -v
 
       - name: Check WebSocket benchmark token and metrics contracts
         run: |
-          bash -n scripts/bench_websocket.sh
-          python3 -m unittest discover -s scripts/test -p test_bench_websocket.py -v
+          bash -n test/bench/websocket/bench_websocket.sh
+          python3 -m unittest discover -s test/scripts/imboy -p test_bench_websocket.py -v
 
       - name: Check nightly QA summary
-        run: python3 -m unittest discover -s scripts/test -p test_nightly_summary.py -v
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_nightly_summary.py -v
 
       - name: Check LEE-5 evidence guard regressions (no PostgreSQL)
         run: |
           python3 -m venv "$RUNNER_TEMP/lee5-python"
           "$RUNNER_TEMP/lee5-python/bin/python" -m pip install --disable-pip-version-check defusedxml==0.7.1
-          "$RUNNER_TEMP/lee5-python/bin/python" -m unittest discover -s scripts/test -p test_lee5_ci_evidence.py -v
+          "$RUNNER_TEMP/lee5-python/bin/python" -m unittest discover -s test/scripts/imboy -p test_lee5_ci_evidence.py -v
 
       - name: Check SBOM baseline and failure handling
-        run: python3 -m unittest discover -s scripts/test -p test_sbom_workflow.py -v
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_sbom_workflow.py -v
 
       - name: Compile
         run: |
@@ -442,14 +442,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/test/cs_quick_reply_pg_gate.sh 2>&1 | tee cs-quick-reply-pg.log
+          bash test/scripts/imboy/cs_quick_reply_pg_gate.sh 2>&1 | tee cs-quick-reply-pg.log
 
   # ----------------------------------------------------------------
   # Dialyzer 递减基线门（CI-00，阻塞）—— make dialyze-check = 全量分析 +
   # dialyzer.baseline 指纹比对：基线外新增 1 条告警即红（棘轮：存量只准减
   # 不准增；减少不红，提示人工收紧基线）。指纹 = 模块文件 + 归一化告警正文
   # （无行号列号），代码挪行不误伤。make dialyze 在存量告警下 exit 2（dialyzer
-  # 语义），dialyze-check 内部吞掉退出码、由 scripts/check_dialyzer_baseline.sh
+  # 语义），dialyze-check 内部吞掉退出码、由 scripts/checks/general/check_dialyzer_baseline.sh
   # 统一裁决 —— 零 continue-on-error，不是跳过检查而是换红绿裁决器。
   # ----------------------------------------------------------------
   dialyzer-baseline:
@@ -530,7 +530,7 @@ jobs:
           fi
 
       - name: Validate plugin manifests (p5)
-        run: bash scripts/validate_p5_manifest.sh
+        run: bash scripts/checks/compliance/validate_p5_manifest.sh
 
   # ----------------------------------------------------------------
   # Xref — 零容忍 ratchet（阻塞，undefined 数必须为 0）
@@ -566,7 +566,7 @@ jobs:
           key: ubuntu-24.04-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Test Xref failure handling
-        run: bash scripts/test/xref_gate_test.sh
+        run: bash test/scripts/imboy/xref_gate_test.sh
 
       - name: Run Xref and enforce successful execution / zero undefined calls
         id: xref
@@ -648,7 +648,7 @@ jobs:
           echo "::error::PG 未在 60s 内就绪"; docker logs imboy_pg_eunit; exit 1
 
       - name: Verify fresh initialization, restart and extension idempotency
-        run: bash scripts/test/pg18_init_gate.sh imboy-pg18:ci
+        run: bash test/scripts/imboy/pg18_init_gate.sh imboy-pg18:ci
 
       - name: Apply extensions and migrations to head
         # W1-A01 教训：迁移文件不含 CREATE EXTENSION，扩展必须先铺（foundation
@@ -666,7 +666,7 @@ jobs:
                      btree_gin btree_gist '"uuid-ossp"' hstore unaccent; do
             docker exec imboy_pg_eunit psql -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
-          ./scripts/drill_migrate.escript up
+          ./scripts/ops/migration/drill_migrate.escript up
 
       - name: Schedule reminder exclusive PostgreSQL gate
         env:
@@ -685,8 +685,8 @@ jobs:
           done
           IMBOY_TEST_PG_SYSTEM_ID=$(docker exec imboy_pg_eunit psql -U imboy_user -d schedule_remind_ci -At -c 'select system_identifier from pg_control_system()')
           export IMBOY_TEST_PG_SYSTEM_ID
-          ./scripts/drill_migrate.escript up
-          bash scripts/test/group_schedule_remind_pg_gate.sh
+          ./scripts/ops/migration/drill_migrate.escript up
+          bash test/scripts/imboy/group_schedule_remind_pg_gate.sh
 
       - name: Install ripgrep (check_module_boundaries.sh / check_feature_architecture.sh 依赖)
         run: |
@@ -810,7 +810,7 @@ jobs:
 
       - name: Test DCO range checks
         run: |
-          bash scripts/test/check_pr_dco_test.sh
+          bash test/scripts/imboy/check_pr_dco_test.sh
           python3 test/scripts/test_check_pr_dco.py
 
       - name: DCO check（shell 实现；dco-org/dco-action 仓库已下线）
@@ -819,4 +819,4 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # HEAD can be GitHub's unsigned synthetic merge, not a contributor commit.
-        run: bash scripts/check_pr_dco.sh
+        run: bash scripts/checks/repository/check_pr_dco.sh

@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("manifest_gate", ROOT / "scripts/check_enterprise_release_manifest.py")
+SPEC = importlib.util.spec_from_file_location("manifest_gate", ROOT / "scripts/release/validation/check_enterprise_release_manifest.py")
 GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 

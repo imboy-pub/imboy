@@ -20,7 +20,7 @@ IM 面临重连风暴、大群扇出、消息洪峰。评审:user_server 单进�
 ## 目录结构
 ```
 imboy/test/stress/{high_concurrency,group_member_limit}_stress_tests.erl
-imboy/scripts/bench_websocket.sh(并发扩展)
+imboy/test/bench/websocket/bench_websocket.sh(并发扩展)
 ```
 
 ## Mock 策略

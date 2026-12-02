@@ -217,7 +217,7 @@ sudo ss -lnup | grep -E ':(50000|50200)\b' && sudo ss -lntp | grep ':7881\b'
 
 ```bash
 # [机器: 部署机] [目录: /opt/imboy-stack] 端到端冒烟（真实信令 + token + 房间）
-bash scripts/rtc_e2e_test.sh
+bash test/acceptance/rtc/rtc_e2e_test.sh
 # 预期输出: group/c2c 合同与 TURN 路径断言全部 PASS。
 # 失败停止点: 按脚本输出的第一个 FAIL 项排查（后端未起 / LIVEKIT_API_SECRET 不匹配最常见）。
 ```
@@ -307,7 +307,7 @@ sudo ss -lnup | grep -E ':(50201|50500)\b'   # 预期: relay 段监听
 # [机器: 部署机] [目录: 任意] TURN 真实 relay 验证（端口可达不算数，必须有 relay 证据）
 docker logs imboy_livekit 2>&1 | grep -i 'turn' | tail -20
 # 预期输出: 出现 TURN allocation 相关日志；客户端侧 ICE candidate 的 selected 候选应为
-#           relay 类型。完整自动化验证跑 scripts/rtc_e2e_test.sh（其 TURN 断言即按此标准）。
+#           relay 类型。完整自动化验证跑 test/acceptance/rtc/rtc_e2e_test.sh（其 TURN 断言即按此标准）。
 ```
 
 ---

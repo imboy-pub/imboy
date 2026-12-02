@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 SPEC = importlib.util.spec_from_file_location(
-    "hygiene", Path(__file__).resolve().parents[2] / "scripts/check_repository_hygiene.py"
+    "hygiene", Path(__file__).resolve().parents[2] / "scripts/checks/repository/check_repository_hygiene.py"
 )
 HYGIENE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HYGIENE)

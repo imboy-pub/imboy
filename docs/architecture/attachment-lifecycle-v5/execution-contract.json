@@ -396,7 +396,7 @@
       "implementation_boundary": "复核HEAD、dirty文件哈希、迁移/依赖/运行时版本；后续编辑必须独占task路径；若执行仓计划输入未跟踪，仅在本任务提交上述frozen_input_commit_paths原字节及本任务摘要，不能修改输入或混入未来output；文档提交由plan_binding的docs-only后继规则绑定。",
       "sql_impact": "只读catalog和scratch库",
       "test_commands": [
-        "bash scripts/check_migrations.sh"
+        "bash scripts/checks/operations/check_migrations.sh"
       ],
       "required_cases": [
         "baseline"
@@ -425,7 +425,7 @@
       "source_evidence_revision": "2026-10-14 V5.5 current-baseline; runtime NOT_RUN",
       "read_only_files": [
         "imboyapp:lib/service/message_retry.dart",
-        "scripts/check_migrations.sh"
+        "scripts/checks/operations/check_migrations.sh"
       ],
       "preconditions": [
         "explicit implementation admission",
@@ -571,13 +571,13 @@
         "F10"
       ],
       "files": [
-        "scripts/attachment_lifecycle_v5_runner.py (new)",
+        "test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py (new)",
         "scripts/test/attachment_lifecycle_v5_gate.sh (new)"
       ],
       "implementation_boundary": "主执行器与独立Reviewer均模型无关；只实现本计划的单writer日志、限次恢复、准入及证据验证，不造通用Agent平台；strict ledger在本任务生成runner后实测并追验W0-01/02；交付06的规划CLI、双W5任务调度/单writer合并验收、34变异与4项并行故障自测；不把runner当自动生成业务代码的通用平台。",
       "sql_impact": "不连接业务DB；runner状态在工作区.Codex/runs中",
       "test_commands": [
-        "python3 scripts/attachment_lifecycle_v5_runner.py self-test",
+        "python3 test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py self-test",
         "bash scripts/test/attachment_lifecycle_v5_gate.sh --task W0-03"
       ],
       "required_cases": [
@@ -743,7 +743,7 @@
       "implementation_boundary": "按03 SQL合同完成，不改既有迁移；迁移号动态冻结；未知行保护；按migration_function_install_contract将前置调用依赖全部放M2，禁止W4调用尚未安装的M3函数",
       "sql_impact": "M1字段；M2两queue及全部协议函数/受限EXECUTE；M3仅独立scratch守卫/遗留权限收紧，正式M3仍W4-04进入priv；enterprise_recovery_tombstone合同必需，禁止另建session表。",
       "test_commands": [
-        "bash scripts/check_migrations.sh",
+        "bash scripts/checks/operations/check_migrations.sh",
         "bash scripts/test/attachment_lifecycle_v5_gate.sh --task W1-02"
       ],
       "required_cases": [
@@ -2145,7 +2145,7 @@
       ],
       "files": [
         "docs/architecture/attachment-lifecycle-v5/evidence/final-candidate-summary.json (new; task output, outside frozen input manifest)",
-        "scripts/attachment_lifecycle_v5_runner.py (new)"
+        "test/acceptance/attachment_lifecycle_v5/attachment_lifecycle_v5_runner.py (new)"
       ],
       "implementation_boundary": "独立Reviewer复核每AC、SHA、exit、执行数与证据hash；每候选全量EUnit一次；不得以测试总数替代矩阵",
       "sql_impact": "不触生产；全量也必须指向scratch库",

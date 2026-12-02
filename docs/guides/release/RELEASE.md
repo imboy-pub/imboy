@@ -64,8 +64,8 @@ docker build --build-arg VITE_API_BASE=https://api.yourdomain.com -t imboy/imboy
 ## 5. 部署后校验 / Post-deploy Sanity
 
 ```bash
-bash scripts/sanity_check.sh            # 完整 8 项
-bash scripts/sanity_check.sh --skip-tls # 本地无域名/TLS 时
+bash scripts/ops/verify/sanity_check.sh            # 完整 8 项
+bash scripts/ops/verify/sanity_check.sh --skip-tls # 本地无域名/TLS 时
 ```
 任一 `[ERROR]` 退出码非 0。校验项：容器/PG/后端 HTTP/启动日志/迁移/admin/nginx/Grafana。
 
@@ -78,7 +78,7 @@ bash scripts/sanity_check.sh --skip-tls # 本地无域名/TLS 时
 - [ ] admin 镜像在 `imboy-admin-frontend` 仓构建成功
 - [ ] 镜像已推送 registry（GHCR 或私有）
 - [ ] 全栈 `docker compose up -d` 起来
-- [ ] `bash scripts/sanity_check.sh` 全绿
+- [ ] `bash scripts/ops/verify/sanity_check.sh` 全绿
 - [ ] `/setup` 向导可建管理员并登录
 - [ ] 打 tag `v$(cat VERSION)` 并更新 CHANGELOG
 

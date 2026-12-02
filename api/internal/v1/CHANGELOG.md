@@ -155,6 +155,6 @@
 - 路由/授权冻结表：`src/api/enterprise_internal_routes.erl`（+ `enterprise_internal_boundary.erl`）
 - 字段级 schema：`api/openapi.yaml`（聚合入口，`api_internal` 组）与
   `.contract/api_contract.json`
-- 机械守护：`scripts/check_enterprise_release_manifest.py`（12 项断言：
+- 机械守护：`scripts/release/validation/check_enterprise_release_manifest.py`（12 项断言：
   冻结表 ↔ cowboy 路由 ↔ OpenAPI ↔ 接线测试逐条相等；`/api/open/v1` 生产面 = 0）
 - 本目录为面向集成方的交付文档；与真源冲突时以真源为准，并视为文档缺陷修复。

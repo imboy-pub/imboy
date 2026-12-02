@@ -39,8 +39,8 @@
 
 | 阶段 | 依照哪份材料 | 完成证据 |
 |---|---|---|
-| 收包与校验 | 根目录交付说明；`bash scripts/check_delivery.sh` | 外层校验值、包内校验输出、源码基线 |
-| 工具准备与离线复核 | INSTALL 第 5 节；`bash scripts/run_offline_checks.sh` | 工具版本、统一离线回归日志与退出码 |
+| 收包与校验 | 根目录交付说明；`bash scripts/checks/release/check_delivery.sh` | 外层校验值、包内校验输出、源码基线 |
+| 工具准备与离线复核 | INSTALL 第 5 节；`bash scripts/ci/run_offline_checks.sh` | 工具版本、统一离线回归日志与退出码 |
 | 现场准备 | INSTALL 第 6–7 节 | DNS 比对、网络条件、客户配置完成记录 |
 | 安装 | INSTALL 第 8 节 | 完整安装日志、退出码、失败阶段（若有） |
 | 清理账号 | DB_CLEANUP_ACCOUNT.md | 实际账号存在、最小成员资格、TCP 密码登录结果 |

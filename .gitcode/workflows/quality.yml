@@ -33,7 +33,7 @@ jobs:
         uses: checkout
 
       - name: 命名格式 / up-down 成对 / 版本号唯一
-        run: bash scripts/check_migrations.sh
+        run: bash scripts/checks/operations/check_migrations.sh
 
   architecture-gates:
     name: Architecture gates (layer / size / silent-catch)

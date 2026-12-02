@@ -139,7 +139,7 @@ get_routes() ->
 
 ## 依赖关系
 
-> 下表为各 handler 的**直接依赖模块**（Logic 层 + 跨层基础设施 DS：`auth_ds`/`config_ds`/`token_ds`），由 `scripts/check_module_boundaries.sh` 实测校验，截至 2026-06。Handler 不得直接依赖 `*_repo`（分层违规）。
+> 下表为各 handler 的**直接依赖模块**（Logic 层 + 跨层基础设施 DS：`auth_ds`/`config_ds`/`token_ds`），由 `scripts/checks/architecture/check_module_boundaries.sh` 实测校验，截至 2026-06。Handler 不得直接依赖 `*_repo`（分层违规）。
 
 | API Handler | 直接依赖模块 |
 |-------------|-----------|
