@@ -40,6 +40,7 @@ run(State) ->
                 group_session_attestation_migration_matrix(Conn),
                 historical_migration_roundtrip(),
                 authorization_matrix(Conn),
+                legacy_anchor_fallback_matrix(Conn),
                 action_recipient_matrix(Conn),
                 member_public_keys_matrix(Conn)
             end)}
@@ -334,6 +335,85 @@ authorization_matrix(Conn) ->
         assert_active_generation(Conn),
         assert_leave_and_rejoin(Conn),
         assert_dissolved_group(Conn)
+    after
+        ok = squery(Conn, <<"ROLLBACK">>)
+    end.
+
+%% 旧客户端兜底绑定（purpose="attachment" 旧合同不落 anchor_msg_id）：
+%% bind_group_attachment_anchors/6 在 anchor_msg_id 零命中时按 payload
+%% object_key 补绑；绑定后群成员 ACL 放行（世代边界 start_seq 仍生效）。
+legacy_anchor_fallback_matrix(Conn) ->
+    %% 纯函数面：payload 形状提取
+    ?assertEqual(
+        [<<"k1">>],
+        msg_store_repo:payload_object_keys(#{
+            <<"object_key">> => <<"k1">>, <<"name">> => <<"x.png">>
+        })
+    ),
+    ?assertEqual(
+        [<<"a">>, <<"b">>],
+        msg_store_repo:payload_object_keys(#{
+            <<"images">> => [#{<<"object_key">> => <<"a">>}, #{<<"object_key">> => <<"b">>}]
+        })
+    ),
+    ?assertEqual(
+        [],
+        msg_store_repo:payload_object_keys(#{<<"text">> => <<"plain">>})
+    ),
+    ?assertEqual([], msg_store_repo:payload_object_keys(<<"raw-bin">>)),
+    ok = squery(Conn, <<"BEGIN">>),
+    try
+        Path = <<"u91080101/g91080203/20261202/legacy.png">>,
+        ok = squery(Conn, <<
+            "INSERT INTO \"group\" (id,owner_uid,creator_uid,title,status) VALUES "
+            "(91080203,91080101,91080101,'ga-fallback',1);"
+            "INSERT INTO group_member (id,group_id,user_id,role,is_join,status) VALUES "
+            "(91080303,91080203,91080101,2,true,1),"
+            "(91080304,91080203,91080102,1,true,1);"
+            "INSERT INTO group_member_generation "
+            "(group_id,user_id,generation_no,start_seq,end_seq) VALUES "
+            "(91080203,91080101,1,10,NULL),"
+            "(91080203,91080102,1,10,NULL);"
+            "INSERT INTO attachment (id,creator_user_id,path,file_hash256,mime_type,name,"
+            "size,scope,scope_ref,status) VALUES "
+            "(91080501,91080101,'u91080101/g91080203/20261202/legacy.png',"
+            "'0000000000000000000000000000000000000000000000000000000000000000',"
+            "'image/png','legacy.png',69,'group','91080203',1);"
+        >>),
+        %% 未绑定（旧客户端发送后）：即便群成员也 fail-closed
+        ?assert(not allowed(Conn, Path, ?USER_CURRENT)),
+        ?assert(not allowed(Conn, Path, ?USER_NEW)),
+        %% 真实兜底路径：anchor_msg_id 零命中 + payload object_key 补绑
+        ok = msg_store_repo:bind_group_attachment_anchors(
+            Conn,
+            <<"legacy-msg-1">>,
+            ?USER_CURRENT,
+            91080203,
+            25,
+            [Path]
+        ),
+        SeqRow = scalar(
+            Conn,
+            <<"SELECT anchor_conv_seq FROM attachment WHERE path = 'u91080101/g91080203/20261202/legacy.png'">>
+        ),
+        ?assertEqual(25, SeqRow),
+        %% 绑定后：世代边界内成员放行（start_seq=10 <= 25）
+        ?assert(allowed(Conn, Path, ?USER_CURRENT)),
+        ?assert(allowed(Conn, Path, ?USER_NEW)),
+        %% 幂等保护：已锚行不被二次改写（anchor_conv_seq IS NULL 条件）
+        ok = msg_store_repo:bind_group_attachment_anchors(
+            Conn,
+            <<"legacy-msg-2">>,
+            ?USER_CURRENT,
+            91080203,
+            99,
+            [Path]
+        ),
+        SeqRow2 = scalar(
+            Conn,
+            <<"SELECT anchor_conv_seq FROM attachment WHERE path = 'u91080101/g91080203/20261202/legacy.png'">>
+        ),
+        ?assertEqual(25, SeqRow2)
     after
         ok = squery(Conn, <<"ROLLBACK">>)
     end.

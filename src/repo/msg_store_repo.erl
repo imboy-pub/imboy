@@ -16,6 +16,9 @@
 -export([msg_store_payload_to_jsonb/1]).
 -export([msg_store_e2ee_to_jsonb/1]).
 -export([group_session_operation/4]).
+%% 真库回归导出（group_attachment_acl_integration_tests 直执行生产绑定路径）
+-export([bind_group_attachment_anchors/6]).
+-export([payload_object_keys/1]).
 
 %% 表管理
 -export([ensure_table_exists/0]).
@@ -787,7 +790,9 @@ stage_c2g(
                             ok = forward_attachment_repo:accept_tx(
                                 Conn, <<"c2g">>, MsgId, FromId, ToId, Seq
                             ),
-                            ok = bind_group_attachment_anchors(Conn, MsgId, FromId, ToId, Seq);
+                            ok = bind_group_attachment_anchors(
+                                Conn, MsgId, FromId, ToId, Seq, payload_object_keys(Payload)
+                            );
                         _ ->
                             ok = persist_c2g_revoke_fact(
                                 Conn, Action, ToId, OriginalMsgId, MsgId, FromId, Seq
@@ -1393,40 +1398,89 @@ allocate_c2g_seq(Conn, ConvKey) ->
 
 %% @private C2G staging INSERT 成功后、事务提交前，把同一发送者预先确认的群附件
 %% 绑定到权威 conv_seq。普通消息无匹配行时是合法 no-op；未绑定附件下载侧仍拒绝。
--spec bind_group_attachment_anchors(pid(), binary(), integer(), integer(), integer()) -> ok.
-bind_group_attachment_anchors(Conn, MsgId, FromId, Gid, Seq) ->
+%% 旧客户端兜底（purpose="attachment" 旧合同不落 anchor_msg_id）：anchor_msg_id
+%% 匹配零行且 payload 引用了 object_key 时，按 creator+scope+scope_ref+path 补绑
+%% ——conv_seq 语义不变（发送时在群者可见）；否则该附件收发双方 mint 永久
+%% fail-closed（attachment_repo:group_access_sql/1 要求聊天附件 anchor 非空）。
+-spec bind_group_attachment_anchors(pid(), binary(), integer(), integer(), integer(), [binary()]) ->
+    ok.
+bind_group_attachment_anchors(Conn, MsgId, FromId, Gid, Seq, ObjectKeys) ->
     Sql =
         <<"UPDATE public.attachment SET anchor_conv_seq = $4, updated_at = now() ",
             "WHERE anchor_msg_id = $1 AND creator_user_id = $2 ",
             "AND scope = 'group' AND scope_ref = $3::text ",
             "AND group_file_id IS NULL AND anchor_conv_seq IS NULL AND status >= 0 RETURNING id">>,
     case elib_pg:query(Conn, Sql, [MsgId, FromId, Gid, Seq]) of
+        {ok, []} when ObjectKeys =/= [] ->
+            FallbackSql =
+                <<"UPDATE public.attachment SET anchor_conv_seq = $3, updated_at = now() ",
+                    "WHERE creator_user_id = $1 AND scope = 'group' ",
+                    "AND scope_ref = $2::text AND path = ANY($4::text[]) ",
+                    "AND group_file_id IS NULL AND anchor_conv_seq IS NULL AND status >= 0 ",
+                    "RETURNING id">>,
+            case elib_pg:query(Conn, FallbackSql, [FromId, Gid, Seq, ObjectKeys]) of
+                {ok, FallbackRows} ->
+                    audit_group_anchor_binds(Conn, MsgId, FromId, Gid, Seq, FallbackRows),
+                    ok;
+                {error, Reason} ->
+                    throw({rollback, {attachment_anchor_bind_failed, Reason}})
+            end;
         {ok, Rows} ->
-            lists:foreach(
-                fun(#{<<"id">> := Id}) ->
-                    case
-                        enterprise_audit_event_repo:append_scope_file_tx(
-                            Conn,
-                            {group, Gid},
-                            FromId,
-                            #{
-                                resource_type => <<"attachment">>,
-                                resource_id => Id,
-                                action => <<"file.message_bound">>,
-                                detail => #{<<"msg_id">> => MsgId, <<"conv_seq">> => Seq}
-                            }
-                        )
-                    of
-                        ok -> ok;
-                        {error, AuditReason} -> throw({rollback, AuditReason})
-                    end
-                end,
-                Rows
-            ),
+            audit_group_anchor_binds(Conn, MsgId, FromId, Gid, Seq, Rows),
             ok;
         {error, Reason} ->
             throw({rollback, {attachment_anchor_bind_failed, Reason}})
     end.
+
+%% @private 绑定成功的审计事件（file.message_bound）；审计失败整体回滚。
+audit_group_anchor_binds(_Conn, _MsgId, _FromId, _Gid, _Seq, []) ->
+    ok;
+audit_group_anchor_binds(Conn, MsgId, FromId, Gid, Seq, [#{<<"id">> := Id} | Rest]) ->
+    case
+        enterprise_audit_event_repo:append_scope_file_tx(
+            Conn,
+            {group, Gid},
+            FromId,
+            #{
+                resource_type => <<"attachment">>,
+                resource_id => Id,
+                action => <<"file.message_bound">>,
+                detail => #{<<"msg_id">> => MsgId, <<"conv_seq">> => Seq}
+            }
+        )
+    of
+        ok -> audit_group_anchor_binds(Conn, MsgId, FromId, Gid, Seq, Rest);
+        {error, AuditReason} -> throw({rollback, AuditReason})
+    end.
+
+%% @private 提取消息 payload 引用的附件 object_key（顶层 + 多图 images[] +
+%% 缩略图 thumbs[]）。形状未知时提不出即空表=不兜底，绝不猜测。
+-spec payload_object_keys(term()) -> [binary()].
+payload_object_keys(Payload) when is_map(Payload) ->
+    Top =
+        case maps:get(<<"object_key">>, Payload, null) of
+            K when is_binary(K), K =/= <<>> -> [K];
+            _ -> []
+        end,
+    Nested = lists:append(
+        [
+            payload_object_keys(V)
+         || Group <- [maps:get(<<"images">>, Payload, [])],
+            is_list(Group),
+            V <- Group,
+            is_map(V)
+        ] ++
+            [
+                payload_object_keys(V)
+             || Group <- [maps:get(<<"thumbs">>, Payload, [])],
+                is_list(Group),
+                V <- Group,
+                is_map(V)
+            ]
+    ),
+    lists:usort(Top ++ Nested);
+payload_object_keys(_) ->
+    [].
 
 %% @private sequence 行锁已由调用方持有；本查询在同一事务的新 READ COMMITTED
 %% snapshot 中重新验证发送者，并固化所有下游必须复用的 active recipient 集合。
