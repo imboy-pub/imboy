@@ -1449,6 +1449,13 @@ get_routes() ->
             %% handler 内按方法强制 adm_acl 权限位；与 OA Credential 的
             %% /api/internal/v1/* 链路不可互换。
             enterprise_application_governance_routes(),
+    %% BE01（RUN IMBOY_APP_DECOUPLING_20261203_RUN01）：第三方系统接入
+    %% 治理面 GI-01..GI-08（/api/adm/enterprise/integration/*）。
+    %% 与上面 A-01..A-14 族同款纪律：**不经 feature 门**（新增 feature
+    %% key 会改 IMBOY_PRODUCT_FEATURE_MANIFEST_HASH）；鉴权=
+    %% adm_auth_middleware（Admin Cookie 会话）+ handler 内按方法强制
+    %% adm_acl 权限位；与 /api/internal/v1/* 的 HMAC 链路不可互换。
+    enterprise_integration_governance_routes(),
     %% ---------------------------------------------------------------------------
     %% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
 
@@ -2205,6 +2212,34 @@ enterprise_application_governance_routes() ->
         %% A-14 审计（GET，before/after diff）
         {"/api/adm/enterprise/organizations/:org_id/applications/:application_id/audit-logs",
             adm_enterprise_application_handler, #{action => audit_logs}}
+    ].
+
+%% BE01（RUN IMBOY_APP_DECOUPLING_20261203_RUN01）：第三方系统接入治理面
+%% GI-01..GI-08（ADR-01；PRD §3.2/§5.1）。系统是**平台级实体**（org 归属在
+%% 绑定层），因此不挂 organizations/:org_id 前缀——与 A-01..A-14 族的前缀
+%% 不相交。绑定族端点（GI-09..13）归 BE02，届时在本函数追加，勿动既有行。
+-spec enterprise_integration_governance_routes() -> list().
+enterprise_integration_governance_routes() ->
+    [
+        %% GI-01 列表（GET）/ GI-02 创建+首密钥签发（POST，唯一 secret_once 响应之一）
+        {"/api/adm/enterprise/integration/systems", adm_enterprise_integration_handler, #{
+            action => systems
+        }},
+        %% GI-03 详情（GET，含密钥元数据数组——无 secret）
+        {"/api/adm/enterprise/integration/systems/:system_id", adm_enterprise_integration_handler,
+            #{action => system_detail}},
+        %% GI-04 生命周期迁移（POST，CAS expected_version）
+        {"/api/adm/enterprise/integration/systems/:system_id/status",
+            adm_enterprise_integration_handler, #{action => system_status}},
+        %% GI-05 密钥元数据列表（GET）/ GI-06 追加签发（POST，secret_once）
+        {"/api/adm/enterprise/integration/systems/:system_id/keys",
+            adm_enterprise_integration_handler, #{action => keys}},
+        %% GI-07 轮换（POST，secret_once；旧 key 原子 revoked + 新 key active）
+        {"/api/adm/enterprise/integration/systems/:system_id/keys/:key_id/rotate",
+            adm_enterprise_integration_handler, #{action => key_rotate}},
+        %% GI-08 撤销（DELETE，幂等）
+        {"/api/adm/enterprise/integration/systems/:system_id/keys/:key_id",
+            adm_enterprise_integration_handler, #{action => key_revoke}}
     ].
 
 %% ===================================================================

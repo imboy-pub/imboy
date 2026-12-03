@@ -197,7 +197,11 @@ namespaces() ->
         ai_cs_faq,
         cs_ai_job,
         %% 面聊聚合及其子资源共用已明确指定的发号游标。
-        talk_record
+        talk_record,
+        %% ── 第三方系统接入（BE01, RUN IMBOY_APP_DECOUPLING_20261203_RUN01；
+        %% enterprise_integration_system / enterprise_integration_access_key 表主键域）──
+        enterprise_integration_system,
+        enterprise_integration_access_key
     ].
 
 %% @doc 别名 → canonical 映射：写同一张表的旧标签静态归并到同一游标。
