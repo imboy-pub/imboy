@@ -28,7 +28,8 @@
     retry_on_first_failure/1,
     retry_intervals_configuration/1,
     deliver_to_all_devices/1,
-    ack_from_single_device/1
+    ack_from_single_device/1,
+    slow_group_device_recovers_via_offline_pull/1
 ]).
 
 %% ===================================================================
@@ -40,7 +41,8 @@ all() ->
         {group, full_flow},
         {group, offline_storage},
         {group, retry_mechanism},
-        {group, multi_device}
+        {group, multi_device},
+        slow_group_device_recovers_via_offline_pull
     ].
 
 groups() ->
@@ -354,3 +356,223 @@ ack_from_single_device(_Config) ->
     % 验证广播被调用
     ?assert(meck:validate(imboy_syn)),
     {comment, "单设备 ACK 不影响其他设备"}.
+
+slow_group_device_recovers_via_offline_pull(_Config) ->
+    Port = ranch:get_port(imboy_listener),
+    [Owner, Slow, Normal] = [create_delivery_user() || _ <- lists:seq(1, 3)],
+    try
+        {ok, Gid} = group_logic:add(0, Owner, 1, [
+            integer_to_binary(Slow), integer_to_binary(Normal)
+        ]),
+        with_delivery_sockets(Port, [Owner, Slow, Normal], [], fun([Sender, SlowWS, NormalWS]) ->
+            {_, _, SlowDid} = SlowWS,
+            SlowPid = await_delivery_socket(Slow, SlowDid, 100),
+            {_, _, NormalDid} = NormalWS,
+            _ = await_delivery_socket(Normal, NormalDid, 100),
+            MsgId = elib_id:gen("ct_slow_group"),
+            Text = <<"group delivery with one slow device">>,
+            Seq = verify_budgeted_delivery(
+                Sender, SlowWS, NormalWS, SlowPid, {Owner, Gid, MsgId, Text}
+            ),
+            verify_slow_pull(Port, Slow, SlowDid, MsgId, Seq, Text)
+        end)
+    after
+        [user_repo:delete(Uid) || Uid <- [Owner, Slow, Normal]]
+    end.
+
+with_delivery_sockets(_Port, [], Opened, Check) ->
+    Check(lists:reverse(Opened));
+with_delivery_sockets(Port, [Uid | Rest], Opened, Check) ->
+    {Pid, _, _} = Socket = open_delivery_ws(Port, Uid),
+    try
+        with_delivery_sockets(Port, Rest, [Socket | Opened], Check)
+    after
+        gun:close(Pid)
+    end.
+
+create_delivery_user() ->
+    Unique = {erlang:system_time(microsecond), erlang:unique_integer([positive]), self()},
+    Suffix = erlang:phash2(Unique, 100000000),
+    Mobile = iolist_to_binary(io_lib:format("138~8..0B", [Suffix])),
+    {ok, _} = passport_logic:signup(Mobile, <<"Test@123456">>, <<".@example.com">>, #{}),
+    #{<<"id">> := Uid} = user_repo:find_by_mobile(Mobile, <<"id">>),
+    Uid.
+
+open_delivery_ws(Port, Uid) ->
+    Did = elib_id:gen("ct_delivery"),
+    Pid = open_delivery_http(Port),
+    Ref = gun:ws_upgrade(Pid, "/api/v1/ws", delivery_headers(Uid, Did), #{
+        protocols => [{<<"imboy-json">>, gun_ws_h}]
+    }),
+    case gun:await(Pid, Ref, 5000) of
+        {upgrade, [<<"websocket">>], _} ->
+            {Pid, Ref, Did};
+        Other ->
+            gun:close(Pid),
+            ct:fail({ws_upgrade_failed, Other})
+    end.
+
+open_delivery_http(Port) ->
+    {ok, Pid} = gun:open("127.0.0.1", Port, #{protocols => [http], retry => 0}),
+    case gun:await_up(Pid, 5000) of
+        {ok, http} ->
+            Pid;
+        Other ->
+            gun:close(Pid),
+            ct:fail({delivery_connection_failed, Other})
+    end.
+
+delivery_headers(Uid, Did) ->
+    Token = token_ds:encrypt_token(Uid),
+    [{<<"authorization">>, <<"Bearer ", Token/binary>>}, {<<"did">>, Did}].
+
+await_delivery_socket(Uid, Did, Attempts) ->
+    case imboy_syn:list_by_uid(Uid) of
+        [{Pid, {_, Did}}] ->
+            Pid;
+        _ when Attempts > 1 ->
+            timer:sleep(20),
+            await_delivery_socket(Uid, Did, Attempts - 1);
+        Other ->
+            ct:fail({socket_not_registered, Uid, Other})
+    end.
+
+verify_budgeted_delivery(Sender, Slow, Normal, SlowPid, Msg) ->
+    MaxKey = delivery_budget_max_count,
+    ReserveKey = delivery_budget_reserve_count,
+    Max = application:get_env(imboy, MaxKey),
+    Reserve = application:get_env(imboy, ReserveKey),
+    ok = application:set_env(imboy, MaxKey, 2),
+    ok = application:set_env(imboy, ReserveKey, 1),
+    try
+        Seq = send_while_slow(Sender, Slow, Normal, SlowPid, Msg),
+        {_, _, MsgId, _} = Msg,
+        MatchesId = fun(Frame) -> maps:get(<<"id">>, Frame, undefined) =:= MsgId end,
+        #{
+            <<"action">> := <<"pull_offline_msg">>,
+            <<"payload">> := #{<<"reason">> := <<"delivery_budget">>, <<"deferred">> := 1}
+        } =
+            receive_delivery_json(Slow, fun(Frame) ->
+                MatchesId(Frame) orelse is_delivery_budget_notice(Frame)
+            end),
+        %% C2G uses immediate best-effort delivery, with no scheduled retry.
+        timeout = receive_delivery_json(Slow, MatchesId, erlang:monotonic_time(millisecond) + 250),
+        Seq
+    after
+        restore_delivery_env(MaxKey, Max),
+        restore_delivery_env(ReserveKey, Reserve)
+    end.
+
+is_delivery_budget_notice(#{
+    <<"action">> := <<"pull_offline_msg">>,
+    <<"payload">> := #{<<"reason">> := <<"delivery_budget">>}
+}) ->
+    true;
+is_delivery_budget_notice(_) ->
+    false.
+
+restore_delivery_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);
+restore_delivery_env(Key, undefined) -> application:unset_env(imboy, Key).
+
+send_while_slow(Sender, {SlowClient, SlowRef, _}, Normal, SlowPid, {Owner, Gid, MsgId, Text}) ->
+    true = erlang:suspend_process(SlowPid),
+    try
+        ok = gun:ws_send(SlowClient, SlowRef, {text, <<"ping">>}),
+        Pending = await_slow_backlog(SlowPid, 100),
+        Before = imboy_syn:delivery_budget_counters(),
+        send_group_delivery_message(Sender, Owner, Gid, MsgId, Text),
+        #{<<"type">> := <<"C2G_SERVER_ACK">>, <<"in_reply_to">> := MsgId} =
+            receive_delivery_json(Sender, fun(F) ->
+                maps:get(<<"in_reply_to">>, F, undefined) =:= MsgId
+            end),
+        #{
+            <<"type">> := <<"C2G">>,
+            <<"conv_seq">> := Seq,
+            <<"payload">> := #{<<"text">> := Text}
+        } =
+            receive_delivery_json(Normal, fun(F) -> maps:get(<<"id">>, F, undefined) =:= MsgId end),
+        ?assert(is_integer(Seq) andalso Seq > 0),
+        After = imboy_syn:delivery_budget_counters(),
+        ?assertEqual(1, budget_counter_delta(bulk_delivered, Before, After)),
+        ?assertEqual(1, budget_counter_delta(bulk_deferred, Before, After)),
+        ct:log(
+            "group id=~p message id=~p seq=~p slow_queue=~p max_count=2 reserve_count=1 delivered=1 deferred=1",
+            [Gid, MsgId, Seq, Pending]
+        ),
+        Seq
+    after
+        true = erlang:resume_process(SlowPid)
+    end.
+
+await_slow_backlog(Pid, Attempts) ->
+    case erlang:process_info(Pid, message_queue_len) of
+        {message_queue_len, N} when N > 0 -> N;
+        {message_queue_len, 0} when Attempts > 1 ->
+            timer:sleep(20),
+            await_slow_backlog(Pid, Attempts - 1);
+        Other ->
+            ct:fail({slow_socket_backlog_not_observed, Other})
+    end.
+
+budget_counter_delta(Key, Before, After) -> maps:get(Key, After, 0) - maps:get(Key, Before, 0).
+
+send_group_delivery_message({Pid, Ref, _}, Owner, Gid, MsgId, Text) ->
+    Json = jsone:encode(#{
+        <<"id">> => MsgId,
+        <<"type">> => <<"C2G">>,
+        <<"from">> => integer_to_binary(Owner),
+        <<"to">> => integer_to_binary(Gid),
+        <<"msg_type">> => <<"text">>,
+        <<"created_at">> => elib_dt:now(),
+        <<"payload">> => #{<<"text">> => Text}
+    }),
+    ok = gun:ws_send(Pid, Ref, {text, Json}).
+
+receive_delivery_json(Socket, Match) ->
+    case receive_delivery_json(Socket, Match, erlang:monotonic_time(millisecond) + 5000) of
+        timeout -> ct:fail(delivery_frame_timeout);
+        Frame -> Frame
+    end.
+
+receive_delivery_json({Pid, Ref, _} = Socket, Match, Deadline) ->
+    Timeout = max(0, Deadline - erlang:monotonic_time(millisecond)),
+    receive
+        {gun_ws, Pid, Ref, {text, <<"pong">>}} ->
+            receive_delivery_json(Socket, Match, Deadline);
+        {gun_ws, Pid, Ref, {text, Data}} ->
+            Frame = jsone:decode(Data, [{object_format, map}]),
+            case Match(Frame) of
+                true -> Frame;
+                false -> receive_delivery_json(Socket, Match, Deadline)
+            end;
+        {gun_down, Pid, _, Reason, _} ->
+            ct:fail({delivery_socket_down, Reason})
+    after Timeout ->
+        timeout
+    end.
+
+verify_slow_pull(Port, Uid, Did, MsgId, Seq, Text) ->
+    Pid = open_delivery_http(Port),
+    try
+        [#{<<"conv_seq">> := Seq, <<"payload">> := #{<<"text">> := Text}}] =
+            await_delivery_pull(Pid, delivery_headers(Uid, Did), Did, MsgId, 50),
+        ct:log("slow device recovered group message id=~p seq=~p via /api/v1/msg/offline", [
+            MsgId, Seq
+        ])
+    after
+        gun:close(Pid)
+    end.
+
+await_delivery_pull(Pid, Headers, Did, MsgId, Attempts) ->
+    Ref = gun:get(Pid, <<"/api/v1/msg/offline?limit=10&did=", Did/binary>>, Headers),
+    {response, nofin, 200, _} = gun:await(Pid, Ref, 5000),
+    {ok, Body} = gun:await_body(Pid, Ref, 5000),
+    #{<<"code">> := 0, <<"payload">> := #{<<"c2g">> := #{<<"list">> := List}}} =
+        jsone:decode(Body, [{object_format, map}]),
+    case [Row || #{<<"msg_id">> := Id} = Row <- List, Id =:= MsgId] of
+        [] when Attempts > 1 ->
+            timer:sleep(100),
+            await_delivery_pull(Pid, Headers, Did, MsgId, Attempts - 1);
+        Matches ->
+            Matches
+    end.

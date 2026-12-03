@@ -38,6 +38,7 @@
     %% 断线重连
     reconnection_after_disconnect_succeeds/1,
     reconnection_with_new_token_succeeds/1,
+    reconnection_delivers_one_offline_c2c/1,
     %% 并发连接
     multiple_connections_from_same_user/1,
     connection_limit_enforced/1,
@@ -157,7 +158,8 @@ message_test_cases() ->
 reconnection_test_cases() ->
     [
         reconnection_after_disconnect_succeeds,
-        reconnection_with_new_token_succeeds
+        reconnection_with_new_token_succeeds,
+        reconnection_delivers_one_offline_c2c
     ].
 
 concurrent_test_cases() ->
@@ -478,6 +480,134 @@ reconnection_with_new_token_succeeds(Config) ->
     ws_close(WS2),
     cleanup_user(Uid),
     {comment, "使用新 token 重连成功"}.
+
+reconnection_delivers_one_offline_c2c(Config) ->
+    Port = proplists:get_value(ws_port, Config),
+    {Recipient, Sender} = create_two_friends(Config),
+    Did = unique_did(),
+    RecipientQuery = [{<<"token">>, token_ds:encrypt_token(Recipient)}, {<<"did">>, Did}],
+    SenderQuery = [{<<"token">>, token_ds:encrypt_token(Sender)}, {<<"did">>, unique_did()}],
+    {ok, WS0} = ws_connect(Port, RecipientQuery, []),
+    {ok, SenderWS0} = ws_connect(Port, SenderQuery, []),
+    true = wait_online(Recipient, true),
+    ws_close(WS0),
+    true = wait_online(Recipient, false),
+
+    MsgId = unique_msgid(),
+    Text = <<"offline C2C after disconnect">>,
+    CreatedAt = elib_dt:now(millisecond),
+    {ok, ServerAck, SenderWS} = send_c2c_for_ack(
+        SenderWS0, Sender, Recipient, MsgId, CreatedAt, Text
+    ),
+    #{
+        <<"type">> := <<"C2C_SERVER_ACK">>,
+        <<"id">> := MsgId,
+        <<"conv_seq">> := Seq,
+        <<"server_ts">> := ServerTs
+    } = ServerAck,
+    #{
+        <<"list">> := [#{<<"msg_id">> := MsgId, <<"conv_seq">> := Seq}],
+        <<"total">> := 1,
+        <<"has_more">> := false,
+        <<"next_last_msg_at">> := Cursor
+    } =
+        await_offline_c2c(Recipient, Did, MsgId, Seq, 50),
+    ?assert(is_integer(Seq) andalso Seq > 0),
+    ?assertEqual(elib_dt:rfc3339_to(CreatedAt, millisecond), Cursor),
+
+    {ok, WS1} = ws_connect(Port, RecipientQuery, []),
+    WS2 = verify_offline_c2c_ack(WS1, MsgId, Did, Seq, ServerTs, Text),
+    #{
+        <<"list">> := [],
+        <<"total">> := 0,
+        <<"has_more">> := false,
+        <<"next_last_msg_at">> := Cursor
+    } = offline_c2c(Recipient, Did, Cursor),
+    ct:log(
+        "重连离线 C2C id=~p conv_seq=~p cursor=~p sender_ack=~p recipient_ack=~p",
+        [MsgId, Seq, Cursor, <<"C2C_SERVER_ACK">>, <<"CLIENT_ACK_CONFIRM">>]
+    ),
+    ws_close(WS2),
+    ws_close(SenderWS),
+    cleanup_users([Recipient, Sender]).
+
+send_c2c_for_ack(WS, Sender, Recipient, MsgId, CreatedAt, Text) ->
+    Msg = #{
+        <<"id">> => MsgId,
+        <<"type">> => <<"C2C">>,
+        <<"from">> => integer_to_binary(Sender),
+        <<"to">> => integer_to_binary(Recipient),
+        <<"msg_type">> => <<"text">>,
+        <<"created_at">> => CreatedAt,
+        <<"payload">> => #{<<"text">> => Text}
+    },
+    ok = ws_send_text(WS, jsone:encode(Msg, [native_utf8])),
+    recv_json_matching(WS, reply_for(MsgId), 5000).
+
+await_offline_c2c(Uid, Did, MsgId, Seq, Attempts) ->
+    Snapshot = offline_c2c(Uid, Did, 0),
+    case Attempts > 1 andalso offline_c2c_snapshot_pending(Snapshot, MsgId, Seq) of
+        true ->
+            timer:sleep(100),
+            await_offline_c2c(Uid, Did, MsgId, Seq, Attempts - 1);
+        false ->
+            Snapshot
+    end.
+
+offline_c2c_snapshot_pending(
+    #{<<"list">> := [], <<"total">> := 0, <<"has_more">> := false, <<"next_last_msg_at">> := 0},
+    _MsgId,
+    _Seq
+) ->
+    true;
+%% COUNT 在 SELECT 之前执行，异步落库时可能先读到 0，再读到预期消息。
+offline_c2c_snapshot_pending(
+    #{
+        <<"list">> := [#{<<"msg_id">> := MsgId, <<"conv_seq">> := Seq}],
+        <<"total">> := 0,
+        <<"has_more">> := false
+    },
+    MsgId,
+    Seq
+) ->
+    true;
+offline_c2c_snapshot_pending(_Snapshot, _MsgId, _Seq) ->
+    false.
+
+offline_c2c(Uid, Did, Cursor) ->
+    #{<<"c2c">> := C2C} = messaging_logic:offline(Uid, 10, Cursor, 0, 0, Did),
+    C2C.
+
+reply_for(MsgId) ->
+    fun(Frame) -> maps:get(<<"in_reply_to">>, Frame, undefined) =:= MsgId end.
+
+verify_offline_c2c_ack(WS0, MsgId, Did, Seq, ServerTs, Text) ->
+    Matches = fun
+        (#{<<"type">> := <<"C2C">>, <<"id">> := Id}) -> Id =:= MsgId;
+        (_) -> false
+    end,
+    [FirstDelivery, Retry | _] = elib_retry_config:intervals(<<"pull">>),
+    {ok,
+        #{
+            <<"conv_seq">> := Seq,
+            <<"server_ts">> := ServerTs,
+            <<"payload">> := #{<<"text">> := Text}
+        },
+        WS1} =
+        recv_json_matching(WS0, Matches, FirstDelivery + 5000),
+    ok = ws_send_text(WS1, <<"CLIENT_ACK,C2C,", MsgId/binary, ",", Did/binary>>),
+    Reply = reply_for(MsgId),
+    {ok, Ack, WS2} = recv_json_matching(
+        WS1, fun(Frame) -> Matches(Frame) orelse Reply(Frame) end, 5000
+    ),
+    #{
+        <<"type">> := <<"CLIENT_ACK_CONFIRM">>,
+        <<"id">> := MsgId,
+        <<"in_reply_to">> := MsgId
+    } = Ack,
+    %% 观察到下一次重投窗口之后，同一 ID 不应再次出现在 wire 上。
+    {error, timeout} = recv_json_matching(WS2, Matches, Retry + 1000),
+    WS2.
 
 %% ===================================================================
 %% 并发连接测试
