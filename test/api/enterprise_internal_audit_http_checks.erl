@@ -1,6 +1,8 @@
 %% Audit insertion failures must roll back the same real HTTP transaction.
 -module(enterprise_internal_audit_http_checks).
--export([reset/0, assert_complete/0, http/6, request/5, directory_sync/1, oa_login/1, seats/1]).
+-export([
+    reset/0, assert_complete/0, http/6, request/5, directory_sync/1, oa_login/1, seats/1, binding/1
+]).
 -include_lib("eunit/include/eunit.hrl").
 
 reset() ->
@@ -9,7 +11,7 @@ reset() ->
 
 assert_complete() ->
     Required = enterprise_internal_audit_policy:required_ids(),
-    ?assertEqual(29, length(Required)),
+    ?assertEqual(30, length(Required)),
     Seen = seen(),
     ?assertEqual(
         lists:sort(Required),
@@ -98,6 +100,30 @@ oa_login(#{conn := C, port := Port, cred_sso := Credential}) ->
     ?assertEqual(Before, snapshot(C)),
     _ = http(C, Port, <<"POST">>, Path, Params, Auth),
     intbe02_http_support:cover(<<"INT-44">>, ok).
+
+binding(#{conn := C, port := Port}) ->
+    Name = <<"audit-integration-binding">>,
+    {ok, #{<<"id">> := Sys}} = enterprise_integration_ops:create_system_tx(C, Name, Name, null),
+    ok = enterprise_integration_ops:set_system_status_cas_tx(C, Sys, 1, <<"active">>),
+    Secret = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
+    {ok, #{credential := Credential}} = enterprise_integration_ops:issue_key_tx(
+        C, Sys, Secret, undefined, null
+    ),
+    Org = <<"audit-external-org">>,
+    H = #{
+        signed_credential => Credential,
+        <<"x-imboy-organization">> => Org,
+        <<"idempotency-key">> => <<"audit-binding">>
+    },
+    _ = http(
+        C,
+        Port,
+        <<"POST">>,
+        <<"/api/internal/v1/integration/bindings">>,
+        #{<<"external_organization_id">> => Org},
+        H
+    ),
+    intbe02_http_support:cover(<<"INT-51">>, ok).
 
 assert_error(Reply, Code) ->
     ?assertEqual(enterprise_internal_error:http_status(Code), maps:get(status, Reply)),
@@ -207,9 +233,14 @@ audit_count(C, Id) ->
         end,
     Filter =
         case Id of
-            <<"INT-44">> -> <<"action=$1 AND resource_type='enterprise_application'">>;
-            <<"INT-43">> -> <<"action=$1 AND resource_type='directory_sync'">>;
-            _ -> <<"organization_id=995101 AND action=$1">>
+            <<"INT-44">> ->
+                <<"action=$1 AND resource_type='enterprise_application'">>;
+            <<"INT-43">> ->
+                <<"action=$1 AND resource_type='directory_sync'">>;
+            <<"INT-51">> ->
+                <<"action=$1 AND organization_id IS NULL AND resource_type='enterprise_integration_org_binding'">>;
+            _ ->
+                <<"organization_id=995101 AND action=$1">>
         end,
     {ok, [Row]} = elib_pg:query(
         C,
@@ -254,8 +285,13 @@ snapshot(C) ->
             %% Credential use time legitimately changes on every authenticated request.
             Expr =
                 case T of
-                    <<"enterprise_application_credential">> -> <<"to_jsonb(t)-'last_used_at'">>;
-                    _ -> <<"to_jsonb(t)">>
+                    KeyTable when
+                        KeyTable =:= <<"enterprise_application_credential">>;
+                        KeyTable =:= <<"enterprise_integration_access_key">>
+                    ->
+                        <<"to_jsonb(t)-'last_used_at'">>;
+                    _ ->
+                        <<"to_jsonb(t)">>
                 end,
             Safe = binary:replace(T, <<"\"">>, <<"\"\"">>, [global]),
             Sql =

@@ -44,7 +44,8 @@ organization_tx(Conn, #{
     Sql = <<
         "SELECT o.id FROM organization o,enterprise_integration_system s,"
         "enterprise_integration_access_key c,enterprise_integration_org_binding b "
-        "WHERE o.id=$1 AND s.id=$2 AND c.id=$3 AND b.system_id=s.id "
+        "WHERE o.id=$1 AND s.id=$2 AND c.id=$3 AND c.integration_system_id=s.id "
+        "AND b.system_id=s.id AND b.revoked_at IS NULL "
         "AND b.organization_id=o.id AND b.enabled "
         "AND b.confirmed_owner_user_id IS NOT NULL "
         "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
@@ -133,7 +134,7 @@ resolve_integration_organization_tx(Conn, Ctx, ExternalOrgId) when is_binary(Ext
     Sql = <<
         "SELECT b.organization_id FROM enterprise_integration_org_binding b "
         "WHERE b.system_id=$1 AND b.external_organization_id=$2 "
-        "AND b.enabled AND b.confirmed_owner_user_id IS NOT NULL "
+        "AND b.enabled AND b.revoked_at IS NULL AND b.confirmed_owner_user_id IS NOT NULL "
         "AND b.organization_id IS NOT NULL "
         "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
         "ORDER BY b.organization_id LIMIT 2"

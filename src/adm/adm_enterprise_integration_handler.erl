@@ -14,7 +14,7 @@
 % GI-06（POST 追加签发）/ GI-07（POST 轮换）三个写响应的 `secret_once` 键中；
 % 其余响应绝不出现 secret_once / signing_secret_enc / secret_sha256 族键。
 %
-% 绑定族端点（GI-09..13）归 BE02，本 handler 不实现。
+% 绑定族端点（GI-09..13）仅由 Admin 会话读写。
 %%%
 
 -export([init/2]).
@@ -55,6 +55,18 @@ dispatch(key_rotate, Method, Req0, State) ->
     key_rotate_action(Method, Req0, State);
 dispatch(key_revoke, Method, Req0, State) ->
     key_revoke_action(Method, Req0, State);
+dispatch(bindings, <<"GET">>, Req, State) ->
+    with_read(Req, State, fun bindings_action/1);
+dispatch(bindings, _, Req, _State) ->
+    method_not_allowed(Req);
+dispatch(binding_confirm, Method, Req, State) ->
+    binding_action(confirm, Method, Req, State);
+dispatch(binding_enable, Method, Req, State) ->
+    binding_action(enable, Method, Req, State);
+dispatch(binding_expires, Method, Req, State) ->
+    binding_action(expires, Method, Req, State);
+dispatch(binding_revoke, Method, Req, State) ->
+    binding_action(revoke, Method, Req, State);
 dispatch(_Unknown, _Method, Req0, _State) ->
     elib_response:error(Req0, <<"未知的集成系统治理动作"/utf8>>, ?ERR_NOT_FOUND).
 
@@ -247,6 +259,78 @@ key_revoke_action(_, Req0, _State) ->
     method_not_allowed(Req0).
 
 %% ===================================================================
+%% GI-09..GI-13 企业绑定
+%% ===================================================================
+bindings_action(Req) ->
+    {Page, Size} = elib_param:page(Req),
+    {ok, Sys} = elib_param:binary(system_id, Req, null),
+    {ok, Org} = elib_param:binary(organization_id, Req, null),
+    {ok, BindingState} = elib_param:binary(state, Req, null),
+    case
+        enterprise_integration_binding_logic:list(
+            optional_binding_id(Sys),
+            optional_binding_id(Org),
+            BindingState,
+            min(Page, 1000),
+            min(Size, 100)
+        )
+    of
+        {ok, Result} -> elib_response:success(Req, Result);
+        {error, Reason} -> reply_error(Req, Reason)
+    end.
+
+optional_binding_id(null) -> null;
+optional_binding_id(Value) -> int_field(#{<<"id">> => Value}, <<"id">>).
+
+binding_action(revoke, <<"DELETE">>, Req, State) ->
+    with_write(Req, State, fun(R) -> change_binding(revoke, R, State, #{}) end);
+binding_action(Action, <<"POST">>, Req, State) when Action =/= revoke ->
+    with_write(Req, State, fun(R) ->
+        case read_body_map(R) of
+            {ok, Body} -> change_binding(Action, R, State, Body);
+            {error, Msg} -> elib_response:error(R, Msg, ?ERR_BAD_REQUEST)
+        end
+    end);
+binding_action(_, _, Req, _) ->
+    method_not_allowed(Req).
+
+change_binding(Action, Req, State, Body) ->
+    Ext = cowboy_req:binding(external_organization_id, Req),
+    AdmId = maps:get(adm_user_id, State, 0),
+    case parse_id(Req, system_id) of
+        error ->
+            bad_id(Req);
+        {ok, Sys} ->
+            case
+                enterprise_integration_binding_logic:change(
+                    Sys, Ext, Action, binding_input(Action, Body), AdmId
+                )
+            of
+                {ok, _} -> elib_response:success(Req, #{<<"ok">> => true});
+                {error, Reason} -> reply_error(Req, Reason)
+            end
+    end.
+
+binding_input(confirm, Body) ->
+    #{
+        organization_id => int_field(Body, <<"organization_id">>),
+        owner_user_id => int_field(Body, <<"owner_user_id">>),
+        expected_version => int_field(Body, <<"expected_version">>)
+    };
+binding_input(enable, Body) ->
+    #{
+        enabled => maps:get(<<"enabled">>, Body, undefined),
+        expected_version => int_field(Body, <<"expected_version">>)
+    };
+binding_input(expires, Body) ->
+    #{
+        authorization_expires_at => maps:get(<<"authorization_expires_at">>, Body, undefined),
+        expected_version => int_field(Body, <<"expected_version">>)
+    };
+binding_input(revoke, _) ->
+    #{}.
+
+%% ===================================================================
 %% 鉴权包裹（读 / 写）
 %% ===================================================================
 
@@ -297,17 +381,21 @@ key_ids(Req) ->
 %% @doc 读 JSON body（空 body = #{}）；非 JSON 对象 → 400。
 -spec read_body_map(cowboy_req:req()) -> {ok, map()} | {error, binary()}.
 read_body_map(Req0) ->
-    {ok, Body, _Req} = cowboy_req:read_body(Req0),
-    case byte_size(Body) of
-        0 ->
+    case cowboy_req:read_body(Req0, #{length => 1048576, period => 15000}) of
+        {ok, <<>>, _Req} ->
             {ok, #{}};
-        _ ->
-            try jsone:decode(Body, [{object_format, map}]) of
-                Data when is_map(Data) -> {ok, Data};
-                _ -> {error, <<"请求体必须是 JSON 对象"/utf8>>}
-            catch
-                _:_ -> {error, <<"请求体必须是合法 JSON"/utf8>>}
-            end
+        {ok, Body, _Req} when byte_size(Body) =< 1048576 ->
+            decode_body_map(Body);
+        {_, _, _Req} ->
+            {error, <<"请求体超出允许大小"/utf8>>}
+    end.
+
+decode_body_map(Body) ->
+    try jsone:decode(Body, [{object_format, map}]) of
+        Data when is_map(Data) -> {ok, Data};
+        _ -> {error, <<"请求体必须是 JSON 对象"/utf8>>}
+    catch
+        _:_ -> {error, <<"请求体必须是合法 JSON"/utf8>>}
     end.
 
 -spec bin_field(map(), binary()) -> binary().
@@ -391,6 +479,10 @@ error_map(not_found) ->
     {?ERR_NOT_FOUND, <<"资源不存在"/utf8>>};
 error_map(system_not_found) ->
     {?ERR_NOT_FOUND, <<"接入系统不存在"/utf8>>};
+error_map(owner_verification_failed) ->
+    {?ERR_FORBIDDEN, <<"无法确认指定企业的有效 Owner"/utf8>>};
+error_map(binding_conflict) ->
+    {?ERR_CONFLICT, <<"当前绑定状态或归属不允许此操作"/utf8>>};
 error_map(version_conflict) ->
     {?ERR_CONFLICT, <<"版本冲突：资源已被他人更新，请刷新后重试"/utf8>>};
 error_map(not_active) ->

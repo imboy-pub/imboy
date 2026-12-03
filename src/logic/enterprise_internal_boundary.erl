@@ -172,6 +172,8 @@ spec(<<"INT-49">>) ->
 %% 再以 workspace_id enforce——与 INT-10 两步编排同款）
 spec(<<"INT-50">>) ->
     {ok, #{kind => workspace}};
+spec(<<"INT-51">>) ->
+    {ok, #{kind => none}};
 spec(_RouteId) ->
     error.
 
@@ -266,7 +268,8 @@ candidate_ids() ->
                 <<"INT-47">>,
                 <<"INT-48">>,
                 <<"INT-49">>,
-                <<"INT-50">>
+                <<"INT-50">>,
+                <<"INT-51">>
             ]
     ].
 

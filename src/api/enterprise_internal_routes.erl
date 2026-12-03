@@ -475,6 +475,16 @@ routes() ->
             rate_bucket => internal_write,
             idempotency => required,
             sender_mode => application_human
+        },
+        #{
+            id => <<"INT-51">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/bindings">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => none
         }
     ].
 
