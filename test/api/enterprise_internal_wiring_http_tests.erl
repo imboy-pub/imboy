@@ -246,6 +246,9 @@ normalize_code() ->
         {invalid_credential, <<"invalid_credential">>},
         {credential_expired, <<"credential_expired">>},
         {application_disabled, <<"application_disabled">>},
+        %% BE03 增补 1 码（ibs_ 域 system status 门；manifest 三件套由 BE15
+        %% 重生成收口，contract-delta 候选已备案）：
+        {integration_system_disabled, <<"integration_system_disabled">>},
         {organization_disabled, <<"organization_disabled">>},
         {resource_not_found, <<"resource_not_found">>},
         {identity_not_mapped, <<"identity_not_mapped">>},

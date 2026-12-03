@@ -1,7 +1,13 @@
 -module(enterprise_internal_access_repo).
 -moduledoc "HMAC authenticated OA integration with live business attribution checks.".
--export([organization_tx/2, workspace_tx/4, resolve_organization_tx/3]).
+-export([
+    organization_tx/2,
+    workspace_tx/4,
+    resolve_organization_tx/3,
+    resolve_integration_organization_tx/3
+]).
 
+%% App (ib_int_) boundary clause — byte-identical to the pre-BE03 behaviour.
 organization_tx(Conn, #{
     authentication := hmac,
     organization_id := Org,
@@ -20,6 +26,33 @@ organization_tx(Conn, #{
         "AND s.authorization_expires_at>clock_timestamp())) FOR SHARE OF o,a,c"
     >>,
     allowed(elib_pg:query(Conn, Sql, [Org, App, Cred]));
+%% Integration system (ibs_) boundary clause (BE03, surgery §A.8): parallel
+%% guard clause, the App clause above stays verbatim. Authority requires a
+%% live, admin-confirmed binding scoped to the authenticated system (ADR-03:
+%% confirmed_owner_user_id is written only via /api/adm) — enabled, not
+%% expired, pointing at an active organization, with an active key on an
+%% active system.
+organization_tx(Conn, #{
+    authentication := hmac,
+    organization_id := Org,
+    source_kind := integration_system,
+    source_id := SysId,
+    credential_id := Cred
+}) when
+    is_integer(Org), Org > 0, is_integer(SysId), SysId > 0, is_integer(Cred), Cred > 0
+->
+    Sql = <<
+        "SELECT o.id FROM organization o,enterprise_integration_system s,"
+        "enterprise_integration_access_key c,enterprise_integration_org_binding b "
+        "WHERE o.id=$1 AND s.id=$2 AND c.id=$3 AND b.system_id=s.id "
+        "AND b.organization_id=o.id AND b.enabled "
+        "AND b.confirmed_owner_user_id IS NOT NULL "
+        "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
+        "AND o.status='active' AND s.status='active' AND c.status='active' "
+        "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
+        "FOR SHARE OF o,s,c,b"
+    >>,
+    allowed(elib_pg:query(Conn, Sql, [Org, SysId, Cred]));
 organization_tx(_, _) ->
     {error, organization_boundary_violation}.
 
@@ -84,3 +117,50 @@ resolve_organization_tx(Conn, Ctx, Target) when is_binary(Target) ->
         error ->
             {error, invalid_request}
     end.
+
+%% ibs_ domain resolution (BE03, SD-01/REV-SD01). The required, shape-checked
+%% X-Imboy-Organization value is the SOURCE-SIDE external_organization_id; it
+%% is mapped to the internal organization exclusively through a binding row
+%% scoped to the authenticated system. There is deliberately no missing-header
+%% fallback and no directory-map LIMIT-2 fallback here (REV-SD01 i: the App
+%% resolve_organization_tx fallback semantics must never apply to the system
+%% domain); any failure collapses to the same boundary denial — unbound,
+%% pending (unconfirmed), disabled and expired bindings are indistinguishable
+%% from the caller's point of view (negative fixture #7/#10 anti-oracle).
+%% The internal org id returned here is the only organization identity that
+%% ever enters Ctx; the raw header value never touches attribution decisions.
+resolve_integration_organization_tx(Conn, Ctx, ExternalOrgId) when is_binary(ExternalOrgId) ->
+    Sql = <<
+        "SELECT b.organization_id FROM enterprise_integration_org_binding b "
+        "WHERE b.system_id=$1 AND b.external_organization_id=$2 "
+        "AND b.enabled AND b.confirmed_owner_user_id IS NOT NULL "
+        "AND b.organization_id IS NOT NULL "
+        "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
+        "ORDER BY b.organization_id LIMIT 2"
+    >>,
+    SysId = maps:get(source_id, Ctx),
+    case elib_pg:query(Conn, Sql, [SysId, ExternalOrgId]) of
+        {ok, [#{<<"organization_id">> := Org}]} when is_integer(Org), Org > 0 ->
+            Bound = Ctx#{organization_id => Org},
+            case organization_tx(Conn, Bound) of
+                ok ->
+                    {ok, Bound};
+                Error ->
+                    log_db_error(#{stage => integration_organization_boundary, reason => Error}),
+                    Error
+            end;
+        {ok, _} ->
+            {error, organization_boundary_violation};
+        {error, Reason} ->
+            log_db_error(#{stage => integration_organization_resolve, reason => Reason}),
+            {error, security_gate_closed}
+    end;
+resolve_integration_organization_tx(_Conn, _Ctx, _Other) ->
+    {error, invalid_request}.
+
+%% SQL 故障留痕（只记 stage/错误元组，无凭证无 header 值；对齐 auth 链
+%% db_error 日志纪律）。错误恒 fail-closed（security_gate_closed）。
+-spec log_db_error(map()) -> ok.
+log_db_error(Detail) ->
+    logger:warning(#{event => enterprise_internal_access_db_error, detail => Detail}),
+    ok.

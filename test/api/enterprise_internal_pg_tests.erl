@@ -194,6 +194,7 @@ error_envelope_status_test() ->
             <<"invalid_credential">> => 401,
             <<"credential_expired">> => 401,
             <<"application_disabled">> => 403,
+            <<"integration_system_disabled">> => 403,
             <<"organization_disabled">> => 403,
             <<"resource_not_found">> => 404,
             <<"identity_not_mapped">> => 422,

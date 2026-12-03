@@ -17,10 +17,19 @@ present(Headers) ->
 
 %% Nonces are opaque single-use values. Wall-clock validation is repeated in
 %% the database when reserving a nonce; parsing alone never authenticates.
+%%
+%% Prefix dispatch is deterministic and single-domain (ADR-01): ib_int_ routes
+%% to the application credential domain, ibs_ routes to the integration system
+%% domain. There is deliberately no A-then-B fallthrough — an unknown prefix
+%% shape (or the wrong shape for either domain) fails closed right here. The
+%% only change vs. the single-domain parser is the prefix pattern match and
+%% the additive credential_domain key on the Signed map; every other rule
+%% (timestamp window, nonce charset, signature algorithm) is domain-neutral
+%% and byte-identical, so App (ib_int_) parse behavior is unchanged.
 parse(Headers, Now) when is_map(Headers), is_integer(Now) ->
     try
         Prefix = maps:get(<<"x-imboy-credential">>, Headers),
-        <<"ib_int_", Id/binary>> = Prefix,
+        {Domain, Id} = prefix_domain(Prefix),
         true = ascii(Id, 1, 24, fun digit/1),
         Timestamp = maps:get(<<"x-imboy-timestamp">>, Headers),
         true = ascii(Timestamp, 1, 12, fun digit/1),
@@ -32,6 +41,7 @@ parse(Headers, Now) when is_map(Headers), is_integer(Now) ->
         {Algorithm, Hex} = algorithm(maps:get(<<"x-imboy-signature">>, Headers)),
         {ok, #{
             prefix => Prefix,
+            credential_domain => Domain,
             timestamp => Timestamp,
             seconds => Seconds,
             nonce => Nonce,
@@ -43,6 +53,11 @@ parse(Headers, Now) when is_map(Headers), is_integer(Now) ->
     end;
 parse(_, _) ->
     {error, invalid_credential}.
+
+%% Deterministic single-domain prefix routing (ADR-01). Both domains share
+%% the same Id strength (1..24 ASCII digits, enforced by the caller).
+prefix_domain(<<"ib_int_", Id/binary>>) -> {application, Id};
+prefix_domain(<<"ibs_", Id/binary>>) -> {integration_system, Id}.
 
 %% Each field occupies one line. Path and query are the exact wire bytes;
 %% the query is neither sorted nor decoded, and an empty query stays empty.

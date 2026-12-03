@@ -6,8 +6,11 @@
 % plan-gz §6 / manifest stable_error_codes）。
 %
 % 合同（冻结）：
-%   * 错误码只取 manifest stable_error_codes 的 15 个 snake_case 二进制，
+%   * 错误码只取 manifest stable_error_codes 的 snake_case 二进制，
 %     不新造码；未知码按 internal_error 处理（fail-safe）。
+%     BE03 增补 1 码：integration_system_disabled（403，ibs_ 域 system
+%     status 门；appended additive，既有 15 码一字不动）——manifest 三件套
+%     由 BE15 重生成时收口（contract-delta 候选已备案）。
 %   * HTTP 状态映射固定：401 invalid_credential/credential_expired；
 %     403 application_disabled/organization_disabled/organization_boundary_violation/
 %     organization_boundary_violation；404 resource_not_found；
@@ -35,6 +38,7 @@
     <<"invalid_credential">>,
     <<"credential_expired">>,
     <<"application_disabled">>,
+    <<"integration_system_disabled">>,
     <<"organization_disabled">>,
     <<"resource_not_found">>,
     <<"identity_not_mapped">>,
@@ -53,6 +57,7 @@
     <<"invalid_credential">> => 401,
     <<"credential_expired">> => 401,
     <<"application_disabled">> => 403,
+    <<"integration_system_disabled">> => 403,
     <<"organization_disabled">> => 403,
     <<"resource_not_found">> => 404,
     <<"identity_not_mapped">> => 422,
@@ -71,6 +76,7 @@
     <<"invalid_credential">> => <<"invalid credential">>,
     <<"credential_expired">> => <<"credential expired">>,
     <<"application_disabled">> => <<"application disabled">>,
+    <<"integration_system_disabled">> => <<"integration system disabled">>,
     <<"organization_disabled">> => <<"organization disabled">>,
     <<"resource_not_found">> => <<"resource not found">>,
     <<"identity_not_mapped">> => <<"identity not mapped">>,

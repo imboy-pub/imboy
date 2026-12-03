@@ -16,6 +16,13 @@
 %   rate_bucket   :: internal_read | internal_write | internal_sso
 %   idempotency   :: required | not_required | single_use_code（INT-14 豁免）
 %   sender_mode   :: none | application | human | application_human
+% BE03 增补（双凭证域，ADR-01；缺省即 application，既有 31 条零改动）：
+%   domain        :: application | integration_system —— 凭证域门：Ctx.source_kind
+%                    （服务端认证产物）必须与路由域一致，错域一律 resource_not_found
+%                    （fail-closed，无 oracle）；
+%   org_policy    :: binding（缺省）| none —— ibs_ 域 X-Imboy-Organization 的
+%                    解析策略：binding=经绑定解析为内部 org（SD-01）；none=仅做
+%                    必填/形态校验、跳过绑定解析（org-less 路由，如 BE02 绑定发起）。
 %%%
 
 -export([routes/0, match/2, prefix/0]).

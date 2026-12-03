@@ -29,7 +29,7 @@
 %%%
 
 -export([
-    serialize_tx/3,
+    serialize_tx/4,
     tablename/0,
     record_tx/7,
     find_tx/4,
@@ -205,8 +205,22 @@ reset_expired_tx(Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDigest
 
 %% Transaction-scoped request arbitration precedes FK, App, Org and resource locks.
 %% App/key deliberately precedes organization resolution for directory bootstrap.
-serialize_tx(Conn, App, Key) when is_integer(App), App > 0, is_binary(Key) ->
-    LockKey = <<"imboy:internal:", (integer_to_binary(App))/binary, ":", Key/binary>>,
+%% BE03 (PREP-03 latent finding): the lock key carries the source dimension —
+%% application and integration_system ids come from two independent TSID
+%% namespaces, so a bare numeric id could alias across domains. The lock key
+%% string is ephemeral arbitration state (never persisted), so changing its
+%% shape is behaviour-neutral for the App path.
+serialize_tx(Conn, SourceKind, SourceId, Key) when
+    is_atom(SourceKind), is_integer(SourceId), SourceId > 0, is_binary(Key)
+->
+    LockKey = <<
+        "imboy:internal:",
+        (atom_to_binary(SourceKind, utf8))/binary,
+        ":",
+        (integer_to_binary(SourceId))/binary,
+        ":",
+        Key/binary
+    >>,
     case
         elib_pg:query(
             Conn,

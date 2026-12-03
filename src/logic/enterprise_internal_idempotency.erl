@@ -283,5 +283,16 @@ is_printable_ascii(_) ->
     false.
 
 %% Call before business qualification locks when a writer resolves its org first.
+%% BE03: the advisory lock key is source-scoped — (source_kind, source_id)
+%% from the authentication Ctx. App rows keep the same arbitration semantics
+%% (source_id == application_id); the string form gains the domain prefix so
+%% the two independent TSID namespaces can never alias on one lock.
 serialize_tx(Conn, Ctx, Key) ->
-    enterprise_internal_idempotency_repo:serialize_tx(Conn, maps:get(application_id, Ctx), Key).
+    {SourceKind, SourceId} = source_dims(Ctx),
+    enterprise_internal_idempotency_repo:serialize_tx(Conn, SourceKind, SourceId, Key).
+
+source_dims(Ctx) ->
+    case maps:get(source_kind, Ctx, application) of
+        application -> {application, maps:get(application_id, Ctx)};
+        integration_system -> {integration_system, maps:get(source_id, Ctx)}
+    end.
