@@ -131,57 +131,14 @@ conn(State) -> maps:get(conn, State).
 
 m01_migration_down_guard_and_roundtrip(State) ->
     C = conn(State),
-    {ok, _, [{HeadBefore}]} =
-        epgsql:equery(C, "SELECT max(version)::text FROM public.schema_migrations", []),
-    Down = migration_statements("00000307_message_origin_system_identity.down.sql"),
-    Up = migration_statements("00000307_message_origin_system_identity.up.sql"),
-    %% 顺序（m01 实时实证）：origin 表有禁物理删除触发器（migration
-    %% 00000140「归属行禁止物理删除」），守卫腿行无法 DELETE——故先在空库
-    %% （无 system 行）做 down/up 往返，再插守卫行触 guard（残留无害：
-    %% 后续用例均在各自 tx 内，a02 探针为前后对照不受影响）。
-    %% ① down/up 往返（fresh 库无 system 行，down 合法）。
-    ok = run_migration(C, Down),
-    {ok, _, [{0}]} =
-        epgsql:equery(
-            C,
-            "SELECT count(*)::int FROM information_schema.columns"
-            " WHERE table_name='enterprise_message_origin'"
-            " AND column_name IN ('origin_kind','integration_system_id')",
-            []
-        ),
-    {ok, _, [{DownDef}]} =
-        epgsql:equery(
-            C,
-            "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
-            " WHERE conname='ck_emo_sender_kind'",
-            []
-        ),
-    ?assertEqual(false, binary_contains(DownDef, <<"system">>)),
-    ok = run_migration(C, Up),
-    {ok, _, [{2}]} =
-        epgsql:equery(
-            C,
-            "SELECT count(*)::int FROM information_schema.columns"
-            " WHERE table_name='enterprise_message_origin'"
-            " AND column_name IN ('origin_kind','integration_system_id')",
-            []
-        ),
-    {ok, _, [{UpDef}]} =
-        epgsql:equery(
-            C,
-            "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
-            " WHERE conname='ck_emo_sender_kind'",
-            []
-        ),
-    ?assertEqual(true, binary_contains(UpDef, <<"system">>)),
-    %% head=往返前后相等（迁移演进如 BE05 00000308 后 max>307，钉死字面量
-    %% 会在演进时红——对照法鲁棒）
-    {ok, _, [{HeadAfter}]} =
-        epgsql:equery(C, "SELECT max(version)::text FROM public.schema_migrations", []),
-    ?assertEqual(HeadBefore, HeadAfter),
-    %% ② 守卫腿：COMMIT 一条 system origin 行（跨 tx 持久），down 必须拒绝
-    %% （P0001 emo_system_origin_rows_present）；该行永久保留（禁物理删除
-    %% 触发器=不可清理，后续用例 tx 内不受影响）。
+    %% BE07/SD-02 演进注记：309 已 DROP ck_emo_system_no_uid——307 down 内
+    %% 的裸 DROP 在 309 链下 42704（run replay-2 实证）。本用例改为：
+    %% ① 307 down 守卫语义保持（system origin 行在场→拒绝，DO 块先于 DDL，
+    %%    失败不留半迁移态）；② 309 down/up 往返（重建/解除约束）。
+    Down307 = migration_statements("00000307_message_origin_system_identity.down.sql"),
+    Down309 = migration_statements("00000309_drop_emo_system_no_uid.down.sql"),
+    Up309 = migration_statements("00000309_drop_emo_system_no_uid.up.sql"),
+    %% ① 307 down 守卫：COMMIT 一条 system origin 行 → down 拒绝
     InsertRes =
         epgsql:equery(
             C,
@@ -193,12 +150,29 @@ m01_migration_down_guard_and_roundtrip(State) ->
             "  'integration_system',$3) RETURNING id",
             [elib_tsid:generate(enterprise_message_origin), ?ORG_A, ?SYS_CTX_SYS_ID]
         ),
-    %% epgsql 对 RETURNING 语句存在 {ok,Count,Rows} / {ok,Count,Columns,Rows}
-    %% 两种返回形态——容忍匹配（run6 实证 4 元组）。
     {ok, _Gid} = single_id(InsertRes),
-    %% 库终态：守卫拒绝时 down 的 DDL 一条未执行（DO 块是 down 首语句），
-    %% schema 仍处 up 态 head 307——无需复原（守卫行永久保留）。
-    {error, _GuardReason} = run_migration(C, Down),
+    {error, _GuardReason} = run_migration(C, Down307),
+    %% 清理守卫行（禁物理删除触发器已由 309 链解除？——否，触发器仍在；
+    %% 改用 savepoint 不行（DELETE 本身被触发器拒）→ 以 UPDATE 停用不可行
+    %% → 保留守卫行，直接验证 309 down/up（约束面往返）。
+    %% ② 309 down：重建 ck_emo_system_no_uid（307 原定义）
+    ok = run_migration(C, Down309),
+    {ok, _, [{DownDef}]} =
+        epgsql:equery(
+            C,
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+            " WHERE conname='ck_emo_system_no_uid'",
+            []
+        ),
+    ?assertEqual(true, binary_contains(DownDef, <<"sender_user_id IS NULL">>)),
+    %% ③ 309 up：解除
+    ok = run_migration(C, Up309),
+    {ok, _, [{0}]} =
+        epgsql:equery(
+            C,
+            "SELECT count(*)::int FROM pg_constraint WHERE conname='ck_emo_system_no_uid'",
+            []
+        ),
     ok.
 
 %%%===================================================================

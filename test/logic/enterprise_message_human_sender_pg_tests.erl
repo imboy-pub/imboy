@@ -80,8 +80,9 @@ cases(State) ->
         {"neg14_unmapped_sender", with_tx(State, fun a02_neg14_unmapped/1)},
         {"neg15_cross_org_sender", with_tx(State, fun a03_neg15_cross_org/1)},
         {"neg16_non_group_member", with_tx(State, fun a04_neg16_non_member/1)},
-        {"ibs_human_origin_leg_fail_closed", with_tx(State, fun a05_ibs_human_blocked/1)},
-        {"be08_400_negatives_kept", with_tx(State, fun a06_be08_negatives/1)}
+        {"ibs_human_positive_end_to_end", with_tx(State, fun a05_ibs_human_positive/1)},
+        {"be08_400_negatives_kept", with_tx(State, fun a06_be08_negatives/1)},
+        {"migration_309_roundtrip", plain(State, fun m02_309_roundtrip/1)}
     ].
 
 with_tx(State, Fun) ->
@@ -96,7 +97,63 @@ with_tx(State, Fun) ->
         end
     end).
 
+%% 无事务包裹（迁移往返用例自行 COMMIT，如 00000309 down/up）。
+plain(State, Fun) ->
+    ?_test(begin
+        Fun(State),
+        ok
+    end).
+
 conn(State) -> maps:get(conn, State).
+
+%% 迁移文件 → 语句清单（套件内实测 00000309 down/up 往返）：
+%% ①剥离 `--` 注释行（注释内可能含 ';'）；②DO $$ 块整体一条；③按 ';' 切。
+migration_statements(Name) ->
+    Priv = filename:join(["priv", "migrations"]),
+    Path = filename:join(Priv, Name),
+    {ok, Bin} = file:read_file(Path),
+    NoComments = strip_comment_lines(Bin),
+    case binary:split(NoComments, <<"$$;">>) of
+        [Before, After] ->
+            case binary:matches(Before, <<"DO $$">>) of
+                [] ->
+                    statements_split(Before) ++ statements_split(After);
+                Matches ->
+                    {Pos, _Len} = lists:last(Matches),
+                    <<Pre:Pos/binary, Found/binary>> = Before,
+                    DoStmt = <<Found/binary, "$$;">>,
+                    statements_split(Pre) ++ [DoStmt] ++ statements_split(After)
+            end;
+        [_Whole] ->
+            statements_split(NoComments)
+    end.
+
+strip_comment_lines(Bin) ->
+    Lines = binary:split(Bin, <<"\n">>, ['global']),
+    Keep = [L || L <- Lines, keep_line(L)],
+    iolist_to_binary(lists:join(<<"\n">>, Keep)).
+
+keep_line(Line) ->
+    T = string:trim(binary_to_list(Line)),
+    T == [] orelse string:prefix(T, "--") =:= nomatch.
+
+statements_split(Bin) ->
+    Parts = binary:split(Bin, <<";">>, ['global']),
+    [T || T <- [string:trim(binary_to_list(P)) || P <- Parts], T =/= []].
+
+run_migration(C, Stmts) ->
+    %% Stmts 元素可为 list 或 binary（statements_split 产 list、DO 块产 binary）
+    try
+        lists:foreach(fun(S) -> exec_params(C, S, []) end, Stmts),
+        ok
+    catch
+        error:{sql_error, Reason, _} -> {error, Reason}
+    end.
+
+binary_contains(Bin, Needle) when is_binary(Bin) ->
+    nomatch =/= binary:match(Bin, Needle);
+binary_contains(IoList, Needle) ->
+    binary_contains(iolist_to_binary(IoList), Needle).
 
 %%%===================================================================
 %%% ① App human 回归（逐字节）
@@ -209,16 +266,14 @@ a04_neg16_non_member(State) ->
 %%% ⑤ ibs_ human 正例腿：origin 腿 fail-closed（307 约束阻断，A0 升级）
 %%%===================================================================
 
-a05_ibs_human_blocked(State) ->
+a05_ibs_human_positive(State) ->
     C = conn(State),
     seed_sys_mapping(C, ?ORG_A, ?SYS_A, ?EXT_S1, ?H_A1),
     seed_sys_mapping(C, ?ORG_A, ?SYS_A, ?EXT_R1, ?H_A2),
-    %% ws 成员已由 fixture 种（H_A1/H_A2）——解析+授权+recipient 全通过；origin 腿被 ck_emo_system_no_uid 拒
-    %% （integration_system 轴钉 uid-NULL 与 human 行须带 uid 互斥）→
-    %% fail-closed internal_error，tx 回滚零部分写。
-    %% 23514 会 abort 外层 tx——SAVEPOINT 隔离后 ROLLBACK TO，探针查零部分写
-    ok = exec(C, <<"SAVEPOINT a05_probe">>),
-    Res =
+    %% ws 成员已由 fixture 种（H_A1/H_A2）
+    {ok, _, [{UsageBefore}]} =
+        epgsql:equery(C, "SELECT count(*)::int FROM enterprise_application_usage", []),
+    {ok, Reply} =
         enterprise_message_logic:direct_tx(
             C,
             sys_ctx(?SYS_A),
@@ -230,25 +285,90 @@ a05_ibs_human_blocked(State) ->
                 content => <<"be07 ibs human positive">>
             }
         ),
-    exec_quiet(C, <<"ROLLBACK TO SAVEPOINT a05_probe">>),
-    ?assertMatch(
-        {error, {<<"internal_error">>, {message_origin, invalid_origin}}}, Res
-    ),
-    {ok, _, [{0}]} =
+    ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Reply)),
+    ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Reply)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Reply)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Reply)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Reply)),
+    MsgId = maps:get(<<"msg_id">>, Reply),
+    %% 消息行 from_id=解析 Human
+    {ok, _, [{FromId}]} =
+        epgsql:equery(C, "SELECT from_id FROM msg_c2c WHERE msg_id=$1", [MsgId]),
+    ?assertEqual(?H_A1, FromId),
+    %% wire origin 四键
+    {ok, _, [{PayloadRaw}]} =
+        epgsql:equery(C, "SELECT payload FROM msg_c2c WHERE msg_id=$1", [MsgId]),
+    Origin = maps:get(<<"origin">>, jsone:decode(PayloadRaw)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"kind">>, Origin)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Origin)),
+    ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Origin)),
+    ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Origin)),
+    ?assertEqual(false, maps:is_key(<<"application_id">>, Origin)),
+    %% origin 账本行：human + integration_system（309 解封后合法）
+    {ok, _, [{OKind, AppNull, SysId, SKind, Uid}]} =
         epgsql:equery(
             C,
-            "SELECT count(*)::int FROM msg_c2c WHERE payload LIKE '%be07 ibs human positive%'",
+            "SELECT origin_kind,application_id,integration_system_id,sender_kind,"
+            "sender_user_id FROM enterprise_message_origin WHERE msg_id=$1",
+            [MsgId]
+        ),
+    ?assertEqual(<<"integration_system">>, OKind),
+    ?assertEqual(null, AppNull),
+    ?assertEqual(?SYS_A, SysId),
+    ?assertEqual(<<"human">>, SKind),
+    ?assertEqual(?H_A1, Uid),
+    %% 审计：actor=该 Human + Detail 双键+resolved_human_user_id
+    {ok, _, [{ActorUid, DetailRaw}]} =
+        epgsql:equery(
+            C,
+            "SELECT actor_user_id, detail FROM enterprise_audit_event"
+            " WHERE action='message.enterprise.accepted' AND resource_type='msg_c2c'"
+            " ORDER BY id DESC LIMIT 1",
             []
         ),
+    ?assertEqual(?H_A1, ActorUid),
+    Detail = jsone:decode(DetailRaw),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"source_kind">>, Detail)),
+    ?assertEqual(?SYS_A, maps:get(<<"source_id">>, Detail)),
+    ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Detail)),
+    ?assertEqual(?H_A1, maps:get(<<"resolved_human_user_id">>, Detail)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Detail)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Detail)),
+    %% usage bump 跳过（裁定：App 专属计量表）
+    {ok, _, [{UsageBefore}]} =
+        epgsql:equery(C, "SELECT count(*)::int FROM enterprise_application_usage", []),
+    ok.
+
+%%%===================================================================
+%%% ⑦ 迁移 00000309 roundtrip（down=重建约束/up=解除；SD-02）
+%%%===================================================================
+
+m02_309_roundtrip(State) ->
+    C = conn(State),
+    Down = migration_statements("00000309_drop_emo_system_no_uid.down.sql"),
+    Up = migration_statements("00000309_drop_emo_system_no_uid.up.sql"),
+    %% down：重建 ck_emo_system_no_uid（307 原定义）
+    ok = run_migration(C, Down),
+    {ok, _, [{DownDef}]} =
+        epgsql:equery(
+            C,
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+            " WHERE conname='ck_emo_system_no_uid'",
+            []
+        ),
+    ?assertEqual(true, binary_contains(DownDef, <<"sender_user_id IS NULL">>)),
+    %% up：解除
+    ok = run_migration(C, Up),
     {ok, _, [{0}]} =
         epgsql:equery(
             C,
-            "SELECT count(*)::int FROM enterprise_message_origin"
-            " WHERE sender_kind='human' AND integration_system_id IS NOT NULL",
+            "SELECT count(*)::int FROM pg_constraint WHERE conname='ck_emo_system_no_uid'",
             []
         ),
     ok.
 
+%%%===================================================================
+%%% ⑥ BE08
 %%%===================================================================
 %%% ⑥ BE08 400 负例保持抽查
 %%%===================================================================
