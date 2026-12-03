@@ -14,7 +14,8 @@
     find_tx/2,
     lock_tx/2,
     list_page_tx/4,
-    update_status_cas_tx/4
+    update_status_cas_tx/4,
+    update_display_name_cas_tx/4
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -163,6 +164,37 @@ update_status_cas_tx(Conn, Id, ExpectedVersion, Status) when
             {error, Reason}
     end;
 update_status_cas_tx(_Conn, _Id, _ExpectedVersion, _Status) ->
+    {error, invalid_request}.
+
+%% BE08 GI-15：display_name 受控配置修改（CAS 乐观锁，configuration_version
+%% 列已备零迁移——be01-be02-surgery.md DDL 纪律；镜像 GI-04 版本纪律：
+%% expected_version 落空/不符 → version_conflict，调用方映射 409）。
+%% 返回新 configuration_version 供响应体。
+-spec update_display_name_cas_tx(any(), integer(), pos_integer(), binary()) ->
+    {ok, pos_integer()} | {error, not_found | version_conflict | invalid_request | term()}.
+update_display_name_cas_tx(Conn, Id, ExpectedVersion, DisplayName) when
+    is_integer(Id), is_integer(ExpectedVersion), is_binary(DisplayName)
+->
+    case byte_size(DisplayName) >= 1 andalso byte_size(DisplayName) =< 256 of
+        false ->
+            {error, invalid_request};
+        true ->
+            Now = elib_dt:now(),
+            Sql =
+                <<"UPDATE ", (tablename())/binary,
+                    " SET display_name = $1, configuration_version = configuration_version + 1,"
+                    " updated_at = $2 WHERE id = $3 AND configuration_version = $4"
+                    " RETURNING configuration_version">>,
+            case elib_pg:query(Conn, Sql, [DisplayName, Now, Id, ExpectedVersion]) of
+                {ok, [#{<<"configuration_version">> := NewV}]} ->
+                    {ok, NewV};
+                {ok, []} ->
+                    cas_miss(Conn, Id);
+                {error, Reason} ->
+                    {error, Reason}
+            end
+    end;
+update_display_name_cas_tx(_Conn, _Id, _ExpectedVersion, _DisplayName) ->
     {error, invalid_request}.
 
 %% ===================================================================

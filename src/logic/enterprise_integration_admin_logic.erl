@@ -35,7 +35,8 @@
     list_keys/1,
     issue_key/3,
     rotate_key/4,
-    revoke_key/3
+    revoke_key/3,
+    set_display_name/4
 ]).
 
 %% 审计资源类型：Admin 治理面统一按 integration system 维度留痕。
@@ -176,6 +177,32 @@ set_system_status(SystemId, Version, Status, Actor) ->
             ),
         After = must(enterprise_integration_system_repo:find_tx(C, SystemId)),
         {<<"integration_system_status_changed">>, system_diff(Before), system_diff(After), ok}
+    end).
+
+%% BE08 GI-15：display_name 受控配置修改（POST，CAS expected_version 必填；
+%% 「仅 adm 可改、调用方请求面零配置字段」——display_name 无任何 internal
+%% HMAC 写路径）。审计 action=integration_system_display_name_changed，
+%% diff 仅 display_name（configuration_version 一并列出供调用方核对）。
+%% 创建登记即有 display_name（GI-02 必填），本端点是唯一的修改通道；
+%% 已落库 wire 快照与审计历史不追溯改写（快照语义）。
+-spec set_display_name(integer(), pos_integer(), binary(), map()) ->
+    {ok, pos_integer()} | {error, invalid_request | not_found | version_conflict | term()}.
+set_display_name(SystemId, Version, DisplayName, Actor) ->
+    audited(SystemId, Actor, fun(C) ->
+        Before = must(enterprise_integration_system_repo:find_tx(C, SystemId)),
+        NewVersion =
+            must(
+                enterprise_integration_ops:set_display_name_cas_tx(
+                    C, SystemId, Version, DisplayName
+                )
+            ),
+        After = must(enterprise_integration_system_repo:find_tx(C, SystemId)),
+        {
+            <<"integration_system_display_name_changed">>,
+            system_diff(Before),
+            system_diff(After),
+            {ok, #{configuration_version => NewVersion}}
+        }
     end).
 
 %% @doc GI-06 追加签发密钥（secret-once；同 system 允许多把 active 并存——

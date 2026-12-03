@@ -120,7 +120,13 @@ routes() ->
             path => <<"/api/internal/v1/messages/direct">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => application_human
+            sender_mode => application_human,
+            %% BE08（F-1 硬缺口，A0 冻结裁定）：双域翻转——无 domain 键时
+            %% route_domain_allows 缺省 application，ibs_ 凭证在认证层即拒。
+            %% 先例 INT-43/45-49（routes :421-475）。system 态进一步由 logic
+            %% system_sender 的 system_source_required 收口（App 凭证可用
+            %% application/human 态，system 态 fail-closed）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-10">>,
@@ -128,7 +134,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/messages">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => application_human
+            sender_mode => application_human,
+            %% BE08：同 INT-09 双域翻转（F-1）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-11">>,
@@ -486,7 +494,9 @@ routes() ->
             path => <<"/api/internal/v1/channels/{channel_id}/messages">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => application_human
+            sender_mode => application_human,
+            %% BE08：同 INT-09 双域翻转（F-1）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-51">>,

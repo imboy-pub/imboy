@@ -16,13 +16,23 @@
 %% 消息主体原子：要么都在、要么都不在。
 %%%
 
--export([tablename/0, next_id/0, insert_tx/8, count_for_msg_tx/3, find_by_msg_id_tx/2]).
+-export([
+    tablename/0,
+    next_id/0,
+    insert_tx/8,
+    insert_system_tx/8,
+    count_for_msg_tx/3,
+    find_by_msg_id_tx/2
+]).
 
 -include_lib("epgsql/include/epgsql.hrl").
 
+%% BE08（migration 00000307）：origin_kind / integration_system_id 双列追加；
+%% App 域既有列零改写（application_id 列仍在，system 行才为 NULL）。
 -define(COLUMNS, <<
     "id, conversation_kind, organization_id, application_id, sender_kind,"
-    " sender_user_id, non_e2ee, msg_row_id, msg_id, created_at"
+    " sender_user_id, non_e2ee, msg_row_id, msg_id, created_at,"
+    " origin_kind, integration_system_id"
 >>).
 
 %% ===================================================================
@@ -56,12 +66,15 @@ next_id() ->
 insert_tx(Conn, ConversationKind, OrgId, AppId, SenderKind, SenderUserId, MsgRowId, MsgId) when
     is_integer(OrgId), is_integer(AppId), is_integer(MsgRowId), MsgRowId > 0, is_binary(MsgId)
 ->
+    %% BE08（migration 00000307）：App 行显式落 origin_kind='enterprise_application'
+    %% （与该迁移的历史回填同值——App 行为语义零变化，仅补新 NOT NULL 列取值）。
     Sql =
         <<"INSERT INTO ", (tablename())/binary,
             " (id, conversation_kind, organization_id, application_id, sender_kind,"
-            "  sender_user_id, non_e2ee, msg_row_id, msg_id, created_at)",
-            " VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, NOW())", " RETURNING ",
-            ?COLUMNS/binary>>,
+            "  sender_user_id, non_e2ee, msg_row_id, msg_id, created_at, origin_kind,"
+            "  integration_system_id)",
+            " VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, NOW(),"
+            "  'enterprise_application', NULL)", " RETURNING ", ?COLUMNS/binary>>,
     Params = [
         next_id(),
         atom_to_binary(ConversationKind, utf8),
@@ -83,6 +96,64 @@ insert_tx(Conn, ConversationKind, OrgId, AppId, SenderKind, SenderUserId, MsgRow
             {error, Reason}
     end;
 insert_tx(_Conn, _Kind, _OrgId, _AppId, _SenderKind, _SenderUserId, _MsgRowId, _MsgId) ->
+    {error, invalid_origin}.
+
+%% BE08：系统来源行写入（surgery A.3 repo 草案）。ApplicationId 位恒 NULL、
+%% IntegrationSystemId 必填、sender_user_id 恒 NULL（sender_kind='system'）。
+%% display_name 是展示快照，只进 wire origin 与审计 Detail，**不进 origin
+%% 账本列**——账本存可验证 ID（integration_system_id 可随时反查注册配置，
+%% 避免名称漂移改写历史；human 行同样不落展示名，形态对称）。
+%% 形态非法由 DB CHECK 族拒绝（ck_emo_origin_identity / ck_emo_system_no_uid /
+%% ck_emo_sender_kind，migration 00000307）→ 归一 {error, invalid_origin}。
+-spec insert_system_tx(
+    any(),
+    direct | group | channel,
+    integer(),
+    pos_integer(),
+    system,
+    undefined,
+    pos_integer(),
+    binary()
+) ->
+    {ok, map()} | {error, invalid_origin | term()}.
+insert_system_tx(Conn, ConversationKind, OrgId, SystemId, system, undefined, MsgRowId, MsgId) when
+    is_integer(OrgId),
+    is_integer(SystemId),
+    SystemId > 0,
+    is_integer(MsgRowId),
+    MsgRowId > 0,
+    is_binary(MsgId)
+->
+    Sql =
+        <<"INSERT INTO ", (tablename())/binary,
+            " (id, conversation_kind, organization_id, application_id, sender_kind,"
+            "  sender_user_id, non_e2ee, msg_row_id, msg_id, created_at, origin_kind,"
+            "  integration_system_id)",
+            " VALUES ($1, $2, $3, NULL, 'system', NULL, true, $4, $5, NOW(),"
+            "  'integration_system', $6)", " RETURNING ", ?COLUMNS/binary>>,
+    Params = [
+        next_id(),
+        atom_to_binary(ConversationKind, utf8),
+        OrgId,
+        MsgRowId,
+        MsgId,
+        SystemId
+    ],
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [Row | _]} ->
+            {ok, Row};
+        {ok, []} ->
+            {error, insert_empty_result};
+        {error, #error{code = <<"23514">>}} ->
+            {error, invalid_origin};
+        {error, #error{code = <<"23503">>}} ->
+            %% fk_emo_integration_system RESTRICT：系统行不存在（程序错误族，
+            %% 与 App 路径 23503 处理同形——不静默吞）。
+            {error, invalid_origin};
+        {error, Reason} ->
+            {error, Reason}
+    end;
+insert_system_tx(_Conn, _Kind, _OrgId, _SystemId, _SenderKind, _SenderUid, _RowId, _MsgId) ->
     {error, invalid_origin}.
 
 %% @doc 计数（诊断/负例用）：本 (org, app) 针对某消息行的 origin 行数。

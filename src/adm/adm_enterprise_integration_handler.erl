@@ -49,6 +49,8 @@ dispatch(system_detail, Method, Req0, State) ->
     system_detail_action(Method, Req0, State);
 dispatch(system_status, Method, Req0, State) ->
     system_status_action(Method, Req0, State);
+dispatch(system_display_name, Method, Req0, State) ->
+    system_display_name_action(Method, Req0, State);
 dispatch(keys, Method, Req0, State) ->
     keys_action(Method, Req0, State);
 dispatch(key_rotate, Method, Req0, State) ->
@@ -164,6 +166,57 @@ system_status_action(<<"POST">>, Req0, State) ->
         end
     end);
 system_status_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% ===================================================================
+%% BE08 GI-15 display_name 受控配置（POST，CAS expected_version 必填；
+%% 落空/不符 → version_conflict 409；响应 {ok, configuration_version}）
+%% ===================================================================
+
+-spec system_display_name_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+system_display_name_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, system_id) of
+            error ->
+                bad_id(Req1);
+            {ok, SystemId} ->
+                case read_body_map(Req1) of
+                    {error, Msg} ->
+                        elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
+                    {ok, Body} ->
+                        case
+                            {
+                                bin_field(Body, <<"display_name">>),
+                                int_field(Body, <<"expected_version">>)
+                            }
+                        of
+                            {<<>>, _} ->
+                                elib_response:error(
+                                    Req1, <<"缺少 display_name"/utf8>>, ?ERR_BAD_REQUEST
+                                );
+                            {_, undefined} ->
+                                elib_response:error(
+                                    Req1, <<"缺少 expected_version"/utf8>>, ?ERR_BAD_REQUEST
+                                );
+                            {DisplayName, Version} ->
+                                case
+                                    enterprise_integration_admin_logic:set_display_name(
+                                        SystemId, Version, DisplayName, actor(State)
+                                    )
+                                of
+                                    {ok, NewVersion} ->
+                                        elib_response:success(Req1, #{
+                                            <<"ok">> => true,
+                                            <<"configuration_version">> => NewVersion
+                                        });
+                                    {error, Reason} ->
+                                        reply_error(Req1, Reason)
+                                end
+                        end
+                end
+        end
+    end);
+system_display_name_action(_, Req0, _State) ->
     method_not_allowed(Req0).
 
 %% ===================================================================

@@ -2230,6 +2230,10 @@ enterprise_integration_governance_routes() ->
         %% GI-04 生命周期迁移（POST，CAS expected_version）
         {"/api/adm/enterprise/integration/systems/:system_id/status",
             adm_enterprise_integration_handler, #{action => system_status}},
+        %% BE08 GI-15 display_name 受控配置修改（POST，CAS expected_version；
+        %% GI-14 已被 AD03 占用、GI-16..23 归 BE11——GI-15 为唯一空闲号）
+        {"/api/adm/enterprise/integration/systems/:system_id/display-name",
+            adm_enterprise_integration_handler, #{action => system_display_name}},
         %% GI-05 密钥元数据列表（GET）/ GI-06 追加签发（POST，secret_once）
         {"/api/adm/enterprise/integration/systems/:system_id/keys",
             adm_enterprise_integration_handler, #{action => keys}},

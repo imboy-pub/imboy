@@ -19,6 +19,7 @@
     bind_tx/5,
     find_by_external_tx/4,
     resolve_tx/4,
+    resolve_system_tx/4,
     unbind_tx/4,
     unbind_user_tx/4
 ]).
@@ -104,6 +105,24 @@ resolve_tx(Conn, OrgId, AppId, ExternalUserIds) when is_list(ExternalUserIds) ->
     Sql =
         <<"SELECT ", ?COLUMNS/binary, " FROM ", (tablename())/binary,
             " WHERE organization_id = $1 AND application_id = $2 AND status = 'active'",
+            " AND external_user_id IN (", Placeholders/binary, ")">>,
+    elib_pg:query(Conn, Sql, Params).
+
+%% BE08（F-6）：integration-system 作用域 resolve 读函数。BE04 只落 DB 层
+%% （00000303/00000304 已加 integration_system_id 列与 source 唯一键），本卡
+%% 补读路径。INT-09 system 态收件人解析作用域 =（organization_id,
+%% integration_system_id）——仅本系统映射（contract draft OPEN-8 推荐：
+%% 伪造他来源员工不可达，ADR-04 键含 source 维）。App 路径 resolve_tx/4 逐字不动。
+-spec resolve_system_tx(any(), integer(), integer(), [binary()]) ->
+    {ok, [map()]} | {error, term()}.
+resolve_system_tx(_Conn, _OrgId, _SystemId, []) ->
+    {ok, []};
+resolve_system_tx(Conn, OrgId, SystemId, ExternalUserIds) when is_list(ExternalUserIds) ->
+    Placeholders = placeholders(ExternalUserIds, 3, <<>>),
+    Params = [OrgId, SystemId | ExternalUserIds],
+    Sql =
+        <<"SELECT ", ?COLUMNS/binary, " FROM ", (tablename())/binary,
+            " WHERE organization_id = $1 AND integration_system_id = $2 AND status = 'active'",
             " AND external_user_id IN (", Placeholders/binary, ")">>,
     elib_pg:query(Conn, Sql, Params).
 

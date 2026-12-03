@@ -12,6 +12,7 @@
     pending_remove_tx/2,
     confirm_save_tx/5,
     find_confirmed_tx/4,
+    find_confirmed_system_tx/4,
     find_by_object_key_tx/2
 ]).
 
@@ -227,6 +228,33 @@ find_confirmed_tx(Conn, OrgId, AppId, ObjectKey) ->
         {ok, []} -> {error, not_found};
         {error, _} -> {error, not_found}
     end.
+
+%% BE08（F-6）：integration-system 作用域 find_confirmed。system 模式附件
+%% 必须由**同一来源系统** confirm（防跨来源资源引用，PRD §6.2 资源 ID 不
+%% 替代企业授权）。scope_ref 约定 `org:<org>/sys:<sys>`（镜像 App 侧
+%% org:/app: 形态；system 侧 confirm 写入面归 INT-07/08 域翻转后续卡，
+%% 本读函数先行落地，失败语义与 App 路径同形 not_found——调用方归一
+%% resource_not_found 不泄露存在性）。App 路径 find_confirmed_tx/4 逐字不动。
+-spec find_confirmed_system_tx(any(), integer(), integer(), binary()) ->
+    {ok, map()} | {error, not_found}.
+find_confirmed_system_tx(Conn, OrgId, SystemId, ObjectKey) ->
+    ScopeRef = system_scope_ref(OrgId, SystemId),
+    Sql =
+        <<
+            "SELECT id, path, name, mime_type, size, scope, scope_ref, info,"
+            " lifecycle_state"
+            " FROM attachment WHERE path = $1 AND status = 1 AND scope = 'enterprise'"
+            " AND scope_ref = $2"
+        >>,
+    case elib_pg:query(Conn, Sql, [ObjectKey, ScopeRef]) of
+        {ok, [Row | _]} -> {ok, Row};
+        {ok, []} -> {error, not_found};
+        {error, _} -> {error, not_found}
+    end.
+
+-spec system_scope_ref(integer(), integer()) -> binary().
+system_scope_ref(OrgId, SystemId) ->
+    <<"org:", (integer_to_binary(OrgId))/binary, "/sys:", (integer_to_binary(SystemId))/binary>>.
 
 -spec find_by_object_key_tx(any(), binary()) -> {ok, map()} | {error, not_found}.
 find_by_object_key_tx(Conn, ObjectKey) ->

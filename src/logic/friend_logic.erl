@@ -63,6 +63,16 @@ add_friend(_MsgId, CurrentUid, To, Payload, CreatedAt) ->
     ok | {error, binary(), binary()}.
 do_add_friend(CurrentUid, To, Payload, CreatedAt) ->
     ToId = ec_cnv:to_integer(To),
+    %% BE08（R1-b-C 四约束②）：影子服务账号（account_type=3）不可作为
+    %% 好友申请目标——复用「用户不存在」既有形态（不新增 oracle）。
+    case user_repo:find_by_uid(ToId) of
+        #{<<"account_type">> := 3} ->
+            {error, <<"user_not_exist">>, <<"用户不存在"/utf8>>};
+        _ ->
+            do_add_friend_gate(CurrentUid, To, ToId, Payload, CreatedAt)
+    end.
+
+do_add_friend_gate(CurrentUid, To, ToId, Payload, CreatedAt) ->
     case check_add_way_allowed(ToId, Payload) of
         ok ->
             do_add_friend_checked(CurrentUid, To, ToId, Payload, CreatedAt);

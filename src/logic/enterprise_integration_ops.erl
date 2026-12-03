@@ -37,10 +37,14 @@
     generate_secret/0,
     secret_sha256/1,
     credential_prefix/1,
-    credential_string/2
+    credential_string/2,
+    set_display_name_cas_tx/4,
+    set_display_name_cas/3,
+    ensure_shadow_account_tx/2
 ]).
 
 -include("log.hrl").
+-include_lib("epgsql/include/epgsql.hrl").
 
 %%%===================================================================
 %%% System 治理
@@ -49,8 +53,83 @@
 %% @doc 事务内创建系统（status 默认 draft；审计由 admin logic 层追加）。
 -spec create_system_tx(any(), binary(), binary(), integer() | null) ->
     {ok, map()} | {error, name_conflict | invalid_request | term()}.
+%% BE08（OPEN-1 案 a）：注册事务内铸造影子服务账号——不可登录非 Human
+%% service account（account_type=3 专用值；0=Human/1=AI Agent/2=system_bot
+%% 已占用，migration 00000027/00000035 值域实测；user 表无 CHECK，值域为
+%% 应用层约定）。from_id 承载：system 消息 from_id=影子 uid，零消息表 schema
+%% 改动；展示层凭 origin sender_kind=system 渲染系统徽标（FL04）。
+%% 平台四约束（R1-b-C，冻结前置）：①专用账号属性=account_type=3，登录链
+%% （passport 密码/验证码；web 链 account_type=0 先例）一律拒绝建立会话；
+%% ②不可作为目标（好友申请链同 user_not_found 形态拒绝）；③不可发现
+%% （用户搜索排除）；④E2EE 结构性排除（无会话即无 device 行/密钥材料）。
+%% account 约定 esys_<system_id>（uk_account 唯一索引承载幂等），昵称不带
+%% 可读语义（发现链另有排除；此列仅为空值兜底）。
+ensure_shadow_account_tx(Conn, SystemId) when is_integer(SystemId), SystemId > 0 ->
+    Account = shadow_account(SystemId),
+    case shadow_lookup(Conn, Account) of
+        {ok, Uid} ->
+            {ok, Uid};
+        {error, not_found} ->
+            Uid = elib_tsid:generate(user),
+            %% password 存不可校验随机串（永不匹配任何口令，属性断言兜底）。
+            LockedPassword = binary:encode_hex(crypto:strong_rand_bytes(32)),
+            Sql =
+                <<
+                    "INSERT INTO public.\"user\" (id, account, password, nickname,"
+                    " status, account_type, reg_ip, reg_cosv)"
+                    " VALUES ($1, $2, $3, '', 1, 3, 'shadow', 'integration_system')"
+                    " ON CONFLICT (account) DO NOTHING"
+                >>,
+            case elib_pg:execute(Conn, Sql, [Uid, Account, LockedPassword]) of
+                {ok, _} ->
+                    shadow_lookup(Conn, Account);
+                {error, Reason} ->
+                    {error, Reason}
+            end;
+        {error, Reason} ->
+            %% exists_non_shadow=命名冲突且非影子形态：fail-closed 不借行。
+            {error, Reason}
+    end;
+ensure_shadow_account_tx(_Conn, _SystemId) ->
+    {error, invalid_request}.
+
+%% 影子账号查找走**调用方事务连接**（elib_pg:query(Conn,...)）——不用
+%% user_repo:find_by_account（其内部 lookup 走 elib_pg:one 连接池 seam，
+%% system 发送事务与无池测试环境均不可用；DB 异常被 value_or_empty 吞成
+%% 空行会误判「冲突」）。
+-spec shadow_lookup(any(), binary()) ->
+    {ok, integer()} | {error, not_found | exists_non_shadow | term()}.
+shadow_lookup(Conn, Account) ->
+    Sql =
+        <<"SELECT id, account_type FROM public.\"user\" WHERE account = $1 LIMIT 1">>,
+    case elib_pg:query(Conn, Sql, [Account]) of
+        {ok, [#{<<"id">> := Uid, <<"account_type">> := 3}]} when is_integer(Uid) ->
+            {ok, Uid};
+        {ok, [_Other]} ->
+            {error, exists_non_shadow};
+        {ok, []} ->
+            {error, not_found};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+-spec shadow_account(integer()) -> binary().
+shadow_account(SystemId) ->
+    <<"esys_", (integer_to_binary(SystemId))/binary>>.
+
 create_system_tx(Conn, Name, DisplayName, ActorAdmUserId) ->
-    enterprise_integration_system_repo:create_tx(Conn, Name, DisplayName, ActorAdmUserId).
+    %% BE08：注册链铸造点增补（BE02 owned_paths）——system 行与影子账号同
+    %% 事务原子；ensure 幂等（uk_account ON CONFLICT DO NOTHING + 复核）。
+    case enterprise_integration_system_repo:create_tx(Conn, Name, DisplayName, ActorAdmUserId) of
+        {ok, Row} ->
+            SystemId = maps:get(<<"id">>, Row),
+            case ensure_shadow_account_tx(Conn, SystemId) of
+                {ok, _ShadowUid} -> {ok, Row};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, _} = Err ->
+            Err
+    end.
 
 %% @doc 池化创建系统。
 -spec create_system(binary(), binary(), integer() | null) -> {ok, map()} | {error, term()}.
@@ -70,6 +149,22 @@ set_system_status_cas_tx(Conn, SystemId, ExpectedVersion, Status) ->
         {error, _} = Err ->
             Err
     end.
+
+%% BE08 GI-15：事务内 display_name CAS 修改（返回新 configuration_version）。
+-spec set_display_name_cas_tx(any(), integer(), pos_integer(), binary()) ->
+    {ok, pos_integer()} | {error, not_found | version_conflict | invalid_request | term()}.
+set_display_name_cas_tx(Conn, SystemId, ExpectedVersion, DisplayName) ->
+    enterprise_integration_system_repo:update_display_name_cas_tx(
+        Conn, SystemId, ExpectedVersion, DisplayName
+    ).
+
+%% @doc 池化 display_name CAS 修改。
+-spec set_display_name_cas(integer(), pos_integer(), binary()) ->
+    {ok, pos_integer()} | {error, not_found | version_conflict | invalid_request | term()}.
+set_display_name_cas(SystemId, ExpectedVersion, DisplayName) ->
+    pool(fun(Conn) ->
+        set_display_name_cas_tx(Conn, SystemId, ExpectedVersion, DisplayName)
+    end).
 
 %% @doc 池化 CAS 启停系统。
 -spec set_system_status_cas(integer(), pos_integer(), binary()) ->
