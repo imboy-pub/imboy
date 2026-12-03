@@ -41,9 +41,13 @@ WIRING_TEST = "test/api/enterprise_internal_wiring_http_tests.erl"
 DEFAULT_MANIFEST = os.environ.get("IMBOY_INTERNAL_MANIFEST", str(Path(__file__).resolve().parents[3] / "api/internal/v1/manifest.yaml"))
 
 PREFIX = "/api/internal/v1/"
-# V2.1 只读扩面（INT-24..31）：路由 23→31、cowboy path 19→25（2026-09-24）
-MANIFEST_ROUTE_COUNT = 49
-ROUTER_PATH_COUNT = 34
+# 重锚（BE00, 2026-12-03）：f04268605（2026-11-02）加 INT-50 企业频道消息
+# （路由 49→50、cowboy path 34→35，wiring pins 同步 50/35），但本脚本常量未随更；
+# b498f3c0d（2026-11-06, #36）同步 manifest/OpenAPI 快照亦未回填本脚本。
+# manifest 总条目 51 = 50 INT + 1 HUMAN-SSO-01（769a552b4, 2026-10-01 加，
+# manifest_operations 按设计不计入本常量）。重算口径=本脚本自身统计逻辑。
+MANIFEST_ROUTE_COUNT = 50
+ROUTER_PATH_COUNT = 35
 # 代码类扫描根（§8「含 alias / handler / migration / OpenAPI 全谱」）
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}
