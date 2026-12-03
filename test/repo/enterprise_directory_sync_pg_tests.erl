@@ -171,6 +171,21 @@ empty_down_up(Conn) ->
 %% The three physically dropped/re-added columns take fresh attnums in
 %% the two tables retained by historic 177. Verify this exact catalog delta
 %% without dropping any schema fields from the comparison.
+%% BE17 306: scope down/up drops and re-adds exactly one organization
+%% column (owner_claim_status), advancing its attnum by one; ordinal_position
+%% and dtd_identifier both derive from attnum (information_schema.columns).
+expected_recreated_column(
+    #{
+        <<"table_name">> := <<"organization">>,
+        <<"column_name">> := <<"owner_claim_status">>,
+        <<"ordinal_position">> := Position,
+        <<"dtd_identifier">> := Dtd
+    } = C
+) ->
+    C#{
+        <<"ordinal_position">> := Position + 1,
+        <<"dtd_identifier">> := integer_to_binary(binary_to_integer(Dtd) + 1)
+    };
 expected_recreated_column(
     #{
         <<"table_name">> := Table,
@@ -227,7 +242,10 @@ scope_migrations(Conn, Direction) ->
     Names = [
         "00000303_directory_source_identity_columns",
         "00000304_directory_source_identity_keys",
-        "00000305_directory_source_identity_guards"
+        "00000305_directory_source_identity_guards",
+        %% BE17 (A0 授权扩窗, PREP-20 F-1 先例): head 迁移纳入范围,
+        %% 断言语义/快照比对逻辑不变——仅范围跟随新迁移。
+        "00000306_enterprise_owner_claim"
     ],
     Ordered =
         case Direction of

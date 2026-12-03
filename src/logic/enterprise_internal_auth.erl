@@ -187,7 +187,23 @@ resolve_integration_organization(Conn, Ctx, Target, Method, Path, Signed) ->
             %% external org id is the payload of the call, not an existing
             %% attribution — Ctx carries no organization_id yet; the handler
             %% owns the header/body byte-equality check (REV-SD01 ii).
-            reserve_signed_nonce_tx(Conn, Ctx, Signed)
+            reserve_signed_nonce_tx(Conn, Ctx, Signed);
+        bootstrap ->
+            %% BE17 Strategy-A first-sync admission (ADR-000-14 F-3): a usable
+            %% binding resolves exactly like the binding policy; a genuinely
+            %% unbound (system, external org id) is admitted with an org-less
+            %% Ctx carrying the raw external id so the directory sync chain can
+            %% run the single-tx bootstrap (org + binding + directory source).
+            %% Existing-but-unusable bindings (pending/disabled/revoked/expired)
+            %% keep the same boundary denial as before — never revived.
+            case enterprise_internal_access_repo:resolve_or_unbound_tx(Conn, Ctx, Target) of
+                {ok, Bound} ->
+                    reserve_signed_nonce_tx(Conn, Bound, Signed);
+                {error, unbound} ->
+                    reserve_signed_nonce_tx(Conn, Ctx#{external_organization_id => Target}, Signed);
+                Error ->
+                    Error
+            end
     end.
 
 %% Route-declared org resolution policy; default binding. The binding-policy
@@ -396,10 +412,13 @@ integration_rate_key(Route, Bucket, Ctx) ->
                     <<"integration_system:", (tsid_bin(SysId))/binary, ":",
                         (tsid_bin(OrgId))/binary>>}};
         is_integer(SysId), SysId > 0, OrgId =:= null ->
-            %% org-less integration 路由：org 维语义性缺席（非认证缺失）
+            %% org-less integration 路由：org 维语义性缺席（非认证缺失）。
+            %% bootstrap 政策（BE17 首同步）在绑定缺失时同样单维限流。
             case maps:get(org_policy, Route, binding) of
-                none -> {ok, {Bucket, <<"integration_system:", (tsid_bin(SysId))/binary>>}};
-                binding -> {error, security_gate_closed}
+                Policy when Policy =:= none; Policy =:= bootstrap ->
+                    {ok, {Bucket, <<"integration_system:", (tsid_bin(SysId))/binary>>}};
+                _ ->
+                    {error, security_gate_closed}
             end;
         true ->
             {error, security_gate_closed}

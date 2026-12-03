@@ -4,7 +4,8 @@
     organization_tx/2,
     workspace_tx/4,
     resolve_organization_tx/3,
-    resolve_integration_organization_tx/3
+    resolve_integration_organization_tx/3,
+    resolve_or_unbound_tx/3
 ]).
 
 %% App (ib_int_) boundary clause — byte-identical to the pre-BE03 behaviour.
@@ -27,11 +28,12 @@ organization_tx(Conn, #{
     >>,
     allowed(elib_pg:query(Conn, Sql, [Org, App, Cred]));
 %% Integration system (ibs_) boundary clause (BE03, surgery §A.8): parallel
-%% guard clause, the App clause above stays verbatim. Authority requires a
-%% live, admin-confirmed binding scoped to the authenticated system (ADR-03:
-%% confirmed_owner_user_id is written only via /api/adm) — enabled, not
-%% expired, pointing at an active organization, with an active key on an
-%% active system.
+%% guard clause, the App clause above stays verbatim. BE17 (ADR-000-13/14 F-2,
+%% amending ADR-03): binding availability = enabled + not expired + org pinned
+%% + active key on an active system. Admin Owner confirmation
+%% (confirmed_owner_user_id, written only via /api/adm) is retained as an
+%% optional governance/audit path and is NO LONGER a precondition — binding
+%% and ownership are independent relations (ADR-000-13 item 8).
 organization_tx(Conn, #{
     authentication := hmac,
     organization_id := Org,
@@ -47,7 +49,6 @@ organization_tx(Conn, #{
         "WHERE o.id=$1 AND s.id=$2 AND c.id=$3 AND c.integration_system_id=s.id "
         "AND b.system_id=s.id AND b.revoked_at IS NULL "
         "AND b.organization_id=o.id AND b.enabled "
-        "AND b.confirmed_owner_user_id IS NOT NULL "
         "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
         "AND o.status='active' AND s.status='active' AND c.status='active' "
         "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
@@ -126,15 +127,17 @@ resolve_organization_tx(Conn, Ctx, Target) when is_binary(Target) ->
 %% fallback and no directory-map LIMIT-2 fallback here (REV-SD01 i: the App
 %% resolve_organization_tx fallback semantics must never apply to the system
 %% domain); any failure collapses to the same boundary denial — unbound,
-%% pending (unconfirmed), disabled and expired bindings are indistinguishable
-%% from the caller's point of view (negative fixture #7/#10 anti-oracle).
+%% pending (organization unpinned), disabled and expired bindings are
+%% indistinguishable from the caller's point of view (negative fixture #7/#10
+%% anti-oracle). BE17 (ADR-000-14 F-2): the admin-confirmation precondition is
+%% lifted — availability is enabled + not revoked + org pinned + not expired.
 %% The internal org id returned here is the only organization identity that
 %% ever enters Ctx; the raw header value never touches attribution decisions.
 resolve_integration_organization_tx(Conn, Ctx, ExternalOrgId) when is_binary(ExternalOrgId) ->
     Sql = <<
         "SELECT b.organization_id FROM enterprise_integration_org_binding b "
         "WHERE b.system_id=$1 AND b.external_organization_id=$2 "
-        "AND b.enabled AND b.revoked_at IS NULL AND b.confirmed_owner_user_id IS NOT NULL "
+        "AND b.enabled AND b.revoked_at IS NULL "
         "AND b.organization_id IS NOT NULL "
         "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
         "ORDER BY b.organization_id LIMIT 2"
@@ -158,6 +161,65 @@ resolve_integration_organization_tx(Conn, Ctx, ExternalOrgId) when is_binary(Ext
     end;
 resolve_integration_organization_tx(_Conn, _Ctx, _Other) ->
     {error, invalid_request}.
+
+%% BE17 Strategy-A bootstrap admission (ADR-000-14 F-3) for org_policy =>
+%% bootstrap routes (INT-43 directory sync). Three outcomes, one code path:
+%%   * a usable binding exists (enabled + not revoked + org pinned + not
+%%     expired) -> resolved exactly like resolve_integration_organization_tx;
+%%   * NO binding row exists for (system, external org id) -> {error, unbound}:
+%%     the caller may run the first-sync bootstrap (single tx org+binding+source
+%%     creation); Ctx stays org-less and the caller gets the raw external id;
+%%   * a binding row exists but is NOT usable (pending/disabled/revoked/
+%%     expired) or the boundary re-check fails -> the same boundary denial as
+%%     every other unusable state. Disabled/revoked/expired/pending bindings
+%%     are never revived through the bootstrap path (fail-closed, no oracle).
+%% The PK (system_id, external_organization_id) makes >1 rows impossible.
+resolve_or_unbound_tx(Conn, Ctx, ExternalOrgId) when is_binary(ExternalOrgId) ->
+    Sql = <<
+        "SELECT b.organization_id,b.enabled,b.revoked_at IS NOT NULL AS revoked,"
+        "b.authorization_expires_at FROM enterprise_integration_org_binding b "
+        "WHERE b.system_id=$1 AND b.external_organization_id=$2 "
+    >>,
+    SysId = maps:get(source_id, Ctx),
+    case elib_pg:query(Conn, Sql, [SysId, ExternalOrgId]) of
+        {ok, []} ->
+            {error, unbound};
+        {ok, [Row]} ->
+            Usable =
+                (maps:get(<<"enabled">>, Row) =:= true) andalso
+                    (maps:get(<<"revoked">>, Row) =:= false) andalso
+                    is_integer(maps:get(<<"organization_id">>, Row)) andalso
+                    not expired(maps:get(<<"authorization_expires_at">>, Row)),
+            case Usable of
+                true ->
+                    Bound = Ctx#{organization_id => maps:get(<<"organization_id">>, Row)},
+                    case organization_tx(Conn, Bound) of
+                        ok ->
+                            {ok, Bound};
+                        Error ->
+                            log_db_error(#{
+                                stage => integration_organization_boundary, reason => Error
+                            }),
+                            Error
+                    end;
+                false ->
+                    {error, organization_boundary_violation}
+            end;
+        {error, Reason} ->
+            log_db_error(#{stage => integration_organization_resolve, reason => Reason}),
+            {error, security_gate_closed}
+    end;
+resolve_or_unbound_tx(_Conn, _Ctx, _Other) ->
+    {error, invalid_request}.
+
+expired(ExpiresAt) when is_binary(ExpiresAt), ExpiresAt =/= <<>> ->
+    try
+        elib_dt:compare_rfc3339(ExpiresAt, elib_dt:now(), lt) =:= true
+    catch
+        _:_ -> true
+    end;
+expired(_) ->
+    false.
 
 %% SQL 故障留痕（只记 stage/错误元组，无凭证无 header 值；对齐 auth 链
 %% db_error 日志纪律）。错误恒 fail-closed（security_gate_closed）。

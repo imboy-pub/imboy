@@ -11,7 +11,8 @@
     revoke_tx/4,
     reserve_replay_tx/4,
     finish_replay_tx/4,
-    lock_live_credential_tx/3
+    lock_live_credential_tx/3,
+    create_auto_tx/4
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -181,5 +182,21 @@ row(C, Sql, Params) ->
     case elib_pg:query(C, Sql, Params) of
         {ok, [Row]} -> {ok, Row};
         {ok, []} -> {error, not_found};
+        {error, _} = Error -> Error
+    end.
+
+%% BE17 Strategy-A first-sync bootstrap (ADR-000-14 F-3): create the binding
+%% with the internal organization pinned in the same transaction that creates
+%% the pending_claim organization and the directory source row. Enabled, no
+%% fixed expiry; confirmed_owner_user_id stays NULL (audit-only field under
+%% ADR-000-14 F-2). A losing race on the PK surfaces as binding_conflict.
+create_auto_tx(C, SystemId, ExternalId, OrgId) ->
+    Sql =
+        <<"INSERT INTO ", ?TABLE,
+            " (system_id,external_organization_id,organization_id,enabled) "
+            "VALUES ($1,$2,$3,true) ON CONFLICT DO NOTHING RETURNING *">>,
+    case row(C, Sql, [SystemId, ExternalId, OrgId]) of
+        {ok, _Row} -> ok;
+        {error, not_found} -> {error, binding_conflict};
         {error, _} = Error -> Error
     end.

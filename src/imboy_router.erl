@@ -1452,6 +1452,9 @@ get_routes() ->
             %% GI-01..13 使用同一 Admin Cookie 会话和 ACL，
             %% 与 /api/internal/v1/* 的 HMAC 鉴权分离。
             enterprise_integration_governance_routes(),
+    %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（provisional，
+    %% 终号 INT01 冻结）；仅追加本卡段，不动其他卡路由。
+    enterprise_owner_claim_routes(),
     %% ---------------------------------------------------------------------------
     %% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
 
@@ -2247,6 +2250,23 @@ enterprise_integration_governance_routes() ->
             adm_enterprise_integration_handler, #{action => binding_expires}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id",
             adm_enterprise_integration_handler, #{action => binding_revoke}}
+    ].
+
+%% ===================================================================
+%% BE17 (ADR-000-14 F-4)：Owner 认领治理面（GI-24 认领 / GI-25 变更 /
+%% GI-26 转移；provisional 草案号，终号 INT01 冻结）。路径绑定名
+%% `:organization_id` 与 adm_enterprise_owner_claim_handler 的 parse 逐字一致。
+%% ===================================================================
+
+-spec enterprise_owner_claim_routes() -> list().
+enterprise_owner_claim_routes() ->
+    [
+        {"/api/adm/enterprise/organizations/:organization_id/owner-claims/claim",
+            adm_enterprise_owner_claim_handler, #{action => claim}},
+        {"/api/adm/enterprise/organizations/:organization_id/owner-claims/change",
+            adm_enterprise_owner_claim_handler, #{action => change}},
+        {"/api/adm/enterprise/organizations/:organization_id/owner-claims/transfer",
+            adm_enterprise_owner_claim_handler, #{action => transfer}}
     ].
 
 %% ===================================================================

@@ -2,6 +2,8 @@
 -export([
     sync_binding_projection_tx/5,
     bootstrap_tx/4,
+    integration_bootstrap_tx/4,
+    claim_evidence_tx/3,
     pending_projections_tx/3,
     login_projections_tx/3,
     lock_source_tx/2,
@@ -74,6 +76,90 @@ lock_source_tx(Conn, #{source_kind := integration_system, organization_id := Org
     end;
 lock_source_tx(_, _) ->
     {error, invalid_source_context}.
+
+%% BE17 Strategy-A first-sync bootstrap (ADR-000-13 D-3 / ADR-000-14 F-3).
+%% Single transaction: HMAC is already verified by the auth chain; (system,
+%% external org id) must be genuinely unbound — an existing binding in ANY
+%% state (pending/disabled/revoked/expired) is an explicit failure and is
+%% never revived; then create organization(pending_claim) + binding (enabled,
+%% org pinned, no fixed expiry) + directory source row in one tx.
+integration_bootstrap_tx(Conn, Ctx, Spec, ExternalId) ->
+    SysId = maps:get(source_id, Ctx),
+    _ = must(claim_absent(binding_absent_tx(Conn, SysId, ExternalId))),
+    _ = must(claim_absent(source_absent_tx(Conn, SysId, ExternalId))),
+    {ok, Org} = organization_repo:create_unclaimed_tx(Conn, maps:get(<<"name">>, Spec)),
+    OrgId = maps:get(<<"id">>, Org),
+    _ = must(
+        enterprise_integration_org_binding_repo:create_auto_tx(Conn, SysId, ExternalId, OrgId)
+    ),
+    _ = must(
+        bootstrap_source_tx(
+            Conn,
+            SysId,
+            ExternalId,
+            OrgId,
+            maps:get(<<"owner_external_user_id">>, Spec, null)
+        )
+    ),
+    {ok, Org}.
+
+%% Anti-preemption (D-5 / F-5): any pre-existing binding row blocks bootstrap.
+binding_absent_tx(Conn, SysId, ExternalId) ->
+    enterprise_integration_org_binding_repo:lock_tx(Conn, SysId, ExternalId).
+
+source_absent_tx(Conn, SysId, ExternalId) ->
+    elib_pg:query(
+        Conn,
+        <<
+            "SELECT organization_id FROM enterprise_directory_organization_source "
+            "WHERE source_kind='integration_system' AND source_id=$1 "
+            "AND external_organization_id=$2 FOR UPDATE"
+        >>,
+        [SysId, ExternalId]
+    ).
+
+claim_absent({error, not_found}) -> ok;
+claim_absent({ok, []}) -> ok;
+claim_absent({error, Reason}) -> throw({abort_tx, Reason});
+claim_absent({ok, [_ | _]}) -> throw({abort_tx, organization_boundary_violation});
+claim_absent(_) -> throw({abort_tx, organization_boundary_violation}).
+
+bootstrap_source_tx(Conn, SysId, ExternalId, OrgId, Marker) ->
+    write(
+        elib_pg:execute(
+            Conn,
+            <<
+                "INSERT INTO enterprise_directory_organization_source "
+                "(integration_system_id,external_organization_id,organization_id,enabled,"
+                "authorization_expires_at,source_version,owner_external_user_id) "
+                "VALUES ($1,$2,$3,true,NULL,0,$4)"
+            >>,
+            [SysId, ExternalId, OrgId, Marker]
+        )
+    ).
+
+%% BE17 F-4: trusted claim evidence — the claimant user must map (via
+%% enterprise_source_person) to an external identity marked as owner in one of
+%% the organization's current directory sources. No marker / no mapping ->
+%% fail closed (claim_evidence_required).
+claim_evidence_tx(Conn, OrgId, UserId) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT p.user_id FROM enterprise_directory_organization_source s "
+                "JOIN enterprise_source_person p ON p.source_kind=s.source_kind "
+                "AND p.source_id=s.source_id AND p.external_user_id=s.owner_external_user_id "
+                "WHERE s.organization_id=$1 AND s.enabled AND s.owner_external_user_id IS NOT NULL "
+                "AND p.user_id=$2 AND p.status='active' AND NOT p.binding_retired LIMIT 1"
+            >>,
+            [OrgId, UserId]
+        )
+    of
+        {ok, [_]} -> ok;
+        {ok, []} -> {error, claim_evidence_required};
+        {error, Reason} -> {error, Reason}
+    end.
 
 authorize_tx(Conn, #{organization_id := OrgId} = Ctx) ->
     case lock_source_tx(Conn, Ctx) of
@@ -259,10 +345,19 @@ save_organization_tx(Conn, Source, ExternalId, OrgId, Spec) ->
             Conn,
             <<
                 "UPDATE enterprise_directory_organization_source"
-                " SET organization_id=$3,source_version=$4,payload_digest=$5"
+                " SET organization_id=$3,source_version=$4,payload_digest=$5,"
+                "owner_external_user_id=$7"
                 " WHERE source_id=$1 AND source_kind=$6 AND external_organization_id=$2"
             >>,
-            [SourceId, ExternalId, OrgId, maps:get(<<"version">>, Spec), digest(Spec), Kind]
+            [
+                SourceId,
+                ExternalId,
+                OrgId,
+                maps:get(<<"version">>, Spec),
+                digest(Spec),
+                Kind,
+                maps:get(<<"owner_external_user_id">>, Spec, null)
+            ]
         )
     ).
 
@@ -601,3 +696,7 @@ one({error, Reason}, _) -> {error, Reason}.
 write({ok, 1}) -> ok;
 write({error, Reason}) -> {error, Reason};
 write(Other) -> {error, {unexpected_write_result, Other}}.
+
+must(ok) -> ok;
+must({ok, Value}) -> Value;
+must({error, Reason}) -> throw({abort_tx, Reason}).

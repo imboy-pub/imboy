@@ -5,6 +5,7 @@
 -export([
     tablename/0,
     create_tx/4,
+    create_unclaimed_tx/2,
     find_by_id/1,
     find_for_update_tx/2,
     find_for_no_key_update_tx/2,
@@ -30,6 +31,21 @@ create_tx(Conn, OwnerUid, Name, Status) ->
             " VALUES ($1,$2,$3,$4,'{}'::jsonb,'{}'::jsonb,",
             "CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING ", ?COLUMNS/binary>>,
     one_tx(Conn, Sql, [Id, Name, OwnerUid, Status]).
+
+%% BE17 策略 A（ADR-000-13 D-3 / ADR-000-14 F-3）：第三方首次同步自动创建的
+%% 待认领企业——owner_id 为 NULL、owner_claim_status='pending_claim'，不建任何
+%% owner 成员行（迁移 00000306 的分域不变式放行零 active owner）。
+-spec create_unclaimed_tx(any(), binary()) -> {ok, map()} | {error, term()}.
+create_unclaimed_tx(Conn, Name) ->
+    Id = elib_tsid:generate(organization),
+    Sql =
+        <<"INSERT INTO ", (tablename())/binary,
+            " (id,name,owner_id,owner_claim_status,status,branding,settings,"
+            "created_at,updated_at) VALUES ($1,$2,NULL,'pending_claim','active',"
+            "'{}'::jsonb,'{}'::jsonb,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) "
+            "RETURNING id,name,owner_id,owner_claim_status,status,branding,settings,"
+            "created_at,updated_at">>,
+    one_tx(Conn, Sql, [Id, Name]).
 
 -spec find_by_id(integer()) -> {ok, map()} | {error, not_found | term()}.
 find_by_id(OrgId) when is_integer(OrgId), OrgId > 0 ->

@@ -424,7 +424,13 @@ routes() ->
             path => <<"/api/internal/v1/directory/sync">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE17 (ADR-000-14 F-3): ibs_ branch may admit a genuinely unbound
+            %% (system, external org id) so the sync chain can run the
+            %% single-tx first-sync bootstrap; usable bindings resolve exactly
+            %% like the default binding policy and unusable ones keep the same
+            %% boundary denial. App-branch resolution is untouched.
+            org_policy => bootstrap
         },
         #{
             id => <<"INT-45">>,

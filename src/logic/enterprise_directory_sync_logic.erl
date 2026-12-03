@@ -92,13 +92,14 @@ sync(Ctx, Key, Body) ->
         Error -> Error
     end.
 
-sync_tx(Conn, Ctx, Key, Body) ->
-    ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx, Key),
+sync_tx(Conn, Ctx0, Key, Body) ->
+    ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx0, Key),
     must(validate(Body)),
     case enterprise_internal_idempotency:valid_key(Key) of
         true -> ok;
         false -> fail(invalid_idempotency_key)
     end,
+    Ctx = admit(Conn, Ctx0, Body),
     Locked = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
     Scope = enterprise_source_scope:from_context(Ctx),
     OrgSpec = maps:get(<<"organization">>, Body),
@@ -152,6 +153,64 @@ bootstrap_organization(Conn, Ctx, Source, Spec) ->
         })
     ),
     Org.
+
+%% BE17 Strategy-A admission (ADR-000-14 F-3). An org-less ibs_ Ctx means the
+%% auth chain's bootstrap policy found NO binding for the header external org
+%% id. The body external id must equal the header byte-for-byte (SD-01), the
+%% credential must still be live, and then either the source is adopted (its
+%% binding is boundary-re-checked by the ordinary lock/authorize path) or the
+%% single-tx first-sync bootstrap runs: organization(pending_claim) + binding
+%% (org pinned, enabled) + directory source. Existing-but-unusable bindings
+%% never reach this function (the auth chain already denied them).
+admit(Conn, #{external_organization_id := HeaderExt} = Ctx, Body) ->
+    OrgSpec = maps:get(<<"organization">>, Body),
+    ExternalId = maps:get(<<"external_id">>, OrgSpec),
+    case HeaderExt =:= ExternalId of
+        false ->
+            fail(organization_boundary_violation);
+        true ->
+            _ = must(
+                enterprise_integration_org_binding_repo:lock_live_credential_tx(
+                    Conn, maps:get(source_id, Ctx), maps:get(credential_id, Ctx)
+                )
+            ),
+            Scope = enterprise_source_scope:from_context(Ctx),
+            case enterprise_directory_source_repo:organization_tx(Conn, Scope, ExternalId) of
+                {ok, #{<<"organization_id">> := OrgId}} when is_integer(OrgId) ->
+                    Ctx#{organization_id => OrgId};
+                {ok, #{<<"organization_id">> := null}} ->
+                    fail(organization_boundary_violation);
+                {error, directory_source_not_configured} ->
+                    bootstrap_integration_org(Conn, Ctx, OrgSpec, ExternalId);
+                {error, Reason} ->
+                    fail(Reason)
+            end
+    end;
+admit(_Conn, Ctx, _Body) ->
+    Ctx.
+
+bootstrap_integration_org(Conn, Ctx, OrgSpec, ExternalId) ->
+    Org = must(
+        enterprise_directory_source_repo:integration_bootstrap_tx(Conn, Ctx, OrgSpec, ExternalId)
+    ),
+    OrgId = maps:get(<<"id">>, Org),
+    _ = must(
+        enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
+            resource_type => <<"directory_sync">>,
+            resource_id => OrgId,
+            action => <<"directory.integration_bootstrapped">>,
+            actor_role => <<"enterprise_integration_system">>,
+            detail =>
+                (enterprise_internal_auth:audit_detail(Ctx))#{
+                    <<"credential_id">> => maps:get(credential_id, Ctx),
+                    <<"external_organization_id">> => ExternalId,
+                    <<"owner_marker">> =>
+                        maps:get(<<"owner_external_user_id">>, OrgSpec, null),
+                    <<"claim_status">> => <<"pending_claim">>
+                }
+        })
+    ),
+    Ctx#{organization_id => OrgId}.
 
 organization(Conn, #{<<"organization_id">> := OrgId}, _) ->
     case must(organization_repo:find_for_update_tx(Conn, OrgId)) of
@@ -526,10 +585,7 @@ validate(Body) ->
     try
         keys(Body, [<<"organization">>, <<"departments">>, <<"persons">>]),
         Org = maps:get(<<"organization">>, Body),
-        keys(Org, [<<"external_id">>, <<"name">>, <<"version">>]),
-        text(maps:get(<<"external_id">>, Org), 256),
-        text(maps:get(<<"name">>, Org), 200),
-        positive(maps:get(<<"version">>, Org)),
+        validate_org(Org, Body),
         Departments = maps:get(<<"departments">>, Body),
         Persons = maps:get(<<"persons">>, Body),
         bounded(Departments),
@@ -577,6 +633,31 @@ valid_person(Person) ->
     lists:foreach(fun(Dept) -> text(Dept, 256) end, Depts),
     unique(Depts),
     true = maps:get(<<"status">>, Membership) =:= <<"active">> orelse Depts =:= [].
+
+%% BE17 F-4: owner_external_user_id is an OPTIONAL source-declared owner
+%% marker inside the directory version; when present it must reference a
+%% person external id carried by the same payload (the claim evidence
+%% mapping needs a source person row to exist).
+validate_org(Org, Body) ->
+    Required = [<<"external_id">>, <<"name">>, <<"version">>],
+    case maps:is_key(<<"owner_external_user_id">>, Org) of
+        true -> keys(Org, [<<"owner_external_user_id">> | Required]);
+        false -> keys(Org, Required)
+    end,
+    text(maps:get(<<"external_id">>, Org), 256),
+    text(maps:get(<<"name">>, Org), 200),
+    positive(maps:get(<<"version">>, Org)),
+    case maps:get(<<"owner_external_user_id">>, Org, null) of
+        null ->
+            ok;
+        Marker ->
+            text(Marker, 256),
+            Persons = maps:get(<<"persons">>, Body),
+            true = lists:member(Marker, [
+                maps:get(<<"external_user_id">>, Person)
+             || Person <- Persons
+            ])
+    end.
 
 keys(Map, Keys) -> true = is_map(Map) andalso lists:sort(maps:keys(Map)) =:= lists:sort(Keys).
 text(Value, Max) ->
