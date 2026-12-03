@@ -27,6 +27,9 @@
 
 -export([
     parse_assertion/1,
+    aud_add/3,
+    aud_remove/3,
+    aud_list/1,
     build_canonical/7,
     sign_assertion/2,
     pkce_s256/1,
@@ -422,6 +425,73 @@ complete_exchange(Conn, Row, Did, TicketDigest) ->
 must({ok, V}) -> V;
 must({error, Reason}) -> throw({sso_error, Reason});
 must(V) when is_map(V) -> V.
+
+%% ---- GI-33 adm 平面（★草案号 provisional）：pooled with_tx；每系统
+%% aud 注册清单管理（简版：add/remove 幂等+版本 bump 轮次标记）。
+%% 审计 sso.audience_added/removed 同事务（detail=aud+adm_user_id）。
+aud_add(SystemId, Aud, AdmUserId) when is_integer(SystemId), is_binary(Aud) ->
+    elib_pg:with_tx(fun(Conn) ->
+        case enterprise_sso_repo:add_aud_tx(Conn, SystemId, Aud) of
+            {ok, added} ->
+                {ok, NewV} = bump(Conn, SystemId),
+                audit_aud(Conn, SystemId, <<"sso.audience_added">>, Aud, NewV, AdmUserId),
+                {ok, #{<<"aud">> => Aud, <<"configuration_version">> => NewV}, created};
+            {error, exists} = E ->
+                E;
+            {error, Reason} ->
+                {error, Reason}
+        end
+    end);
+aud_add(_, _, _) ->
+    {error, badarg}.
+
+aud_remove(SystemId, Aud, AdmUserId) when is_integer(SystemId), is_binary(Aud) ->
+    elib_pg:with_tx(fun(Conn) ->
+        case enterprise_sso_repo:remove_aud_tx(Conn, SystemId, Aud) of
+            {ok, removed} ->
+                {ok, NewV} = bump(Conn, SystemId),
+                audit_aud(Conn, SystemId, <<"sso.audience_removed">>, Aud, NewV, AdmUserId),
+                {ok, removed};
+            {error, Reason} ->
+                {error, Reason}
+        end
+    end);
+aud_remove(_, _, _) ->
+    {error, badarg}.
+
+aud_list(SystemId) when is_integer(SystemId) ->
+    elib_pg:with_tx(fun(Conn) ->
+        enterprise_sso_repo:list_auds_tx(Conn, SystemId)
+    end);
+aud_list(_) ->
+    {error, badarg}.
+
+bump(Conn, SystemId) ->
+    case enterprise_integration_system_repo:bump_configuration_version_tx(Conn, SystemId) of
+        {ok, V} -> {ok, V};
+        {error, Reason} -> throw({sso_error, Reason})
+    end.
+
+audit_aud(Conn, SystemId, Action, Aud, NewVersion, AdmUserId) ->
+    _ = enterprise_audit_event_repo:append_tx(Conn, null, #{
+        resource_type => <<"enterprise_integration_system">>,
+        resource_id => SystemId,
+        action => Action,
+        actor_user_id => null,
+        actor_role => <<"platform_admin">>,
+        detail => #{
+            <<"aud">> => Aud,
+            <<"adm_user_id">> =>
+                case AdmUserId of
+                    undefined -> null;
+                    null -> null;
+                    N when is_integer(N) -> N
+                end,
+            <<"configuration_version">> => NewVersion,
+            <<"correlation_id">> => null
+        }
+    }),
+    ok.
 
 valid_token(V, Min, Max) when is_binary(V) ->
     Len = byte_size(V),

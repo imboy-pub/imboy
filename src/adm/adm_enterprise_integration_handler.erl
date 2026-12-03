@@ -57,6 +57,10 @@ dispatch(identity_link_confirm, Method, Req0, State) ->
     identity_link_confirm_action(Method, Req0, State);
 dispatch(identity_link_revoke, Method, Req0, State) ->
     identity_link_revoke_action(Method, Req0, State);
+dispatch(sso_audiences, Method, Req0, State) ->
+    sso_audiences_action(Method, Req0, State);
+dispatch(sso_audience_item, Method, Req0, State) ->
+    sso_audience_item_action(Method, Req0, State);
 dispatch(keys, Method, Req0, State) ->
     keys_action(Method, Req0, State);
 dispatch(key_rotate, Method, Req0, State) ->
@@ -224,6 +228,94 @@ system_display_name_action(<<"POST">>, Req0, State) ->
     end);
 system_display_name_action(_, Req0, _State) ->
     method_not_allowed(Req0).
+
+%% ===================================================================
+%% BE10 GI-33（★草案号 provisional）：每系统 SSO aud 注册清单
+%% GET 列表 / POST 加 {aud} / DELETE .../:aud 移除——变更 bump
+%% configuration_version（轮次标记）+ 审计 sso.audience_*
+%% ===================================================================
+
+-spec sso_audiences_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+sso_audiences_action(<<"GET">>, Req0, State) ->
+    with_read(Req0, State, fun(Req1) ->
+        case parse_id(Req1, system_id) of
+            error ->
+                bad_id(Req1);
+            {ok, SystemId} ->
+                case enterprise_sso_logic:aud_list(SystemId) of
+                    {ok, Auds} ->
+                        elib_response:success(Req1, Auds);
+                    {error, Reason} ->
+                        reply_error(Req1, Reason)
+                end
+        end
+    end);
+sso_audiences_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+-spec sso_audience_item_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+sso_audience_item_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, system_id) of
+            error ->
+                bad_id(Req1);
+            {ok, SystemId} ->
+                case read_body_map(Req1) of
+                    {error, Msg} ->
+                        elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
+                    {ok, Body} ->
+                        case bin_field(Body, <<"aud">>) of
+                            <<>> ->
+                                elib_response:error(Req1, <<"缺少 aud"/utf8>>, ?ERR_BAD_REQUEST);
+                            Aud ->
+                                case enterprise_sso_logic:aud_add(SystemId, Aud, actor(State)) of
+                                    {ok, Res, created} ->
+                                        elib_response:success(
+                                            Req1,
+                                            #{
+                                                <<"aud">> => Aud,
+                                                <<"result">> => <<"created">>,
+                                                <<"configuration_version">> => Res
+                                            }
+                                        );
+                                    {ok, Res, exists} ->
+                                        elib_response:success(
+                                            Req1,
+                                            #{
+                                                <<"aud">> => Aud,
+                                                <<"result">> => <<"exists">>,
+                                                <<"configuration_version">> => Res
+                                            }
+                                        );
+                                    {error, Reason} ->
+                                        reply_error(Req1, Reason)
+                                end
+                        end
+                end
+        end
+    end);
+sso_audience_item_action(<<"DELETE">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case {parse_id(Req1, system_id), binding_aud(Req1)} of
+            {{ok, SystemId}, Aud} when is_binary(Aud), Aud =/= <<>> ->
+                case enterprise_sso_logic:aud_remove(SystemId, Aud, actor(State)) of
+                    {ok, removed} ->
+                        elib_response:success(Req1, #{<<"ok">> => true});
+                    {error, Reason} ->
+                        reply_error(Req1, Reason)
+                end;
+            _ ->
+                bad_id(Req1)
+        end
+    end);
+sso_audience_item_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+binding_aud(Req) ->
+    case cowboy_req:binding(<<"aud">>, Req) of
+        V when is_binary(V) -> V;
+        _ -> <<>>
+    end.
 
 %% ===================================================================
 %% BE05 GI-29 关联清单（GET；org 查询参数）★草案号 provisional

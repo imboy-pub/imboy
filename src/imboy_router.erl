@@ -82,6 +82,9 @@ get_routes() ->
             {"/api/v1/passport/alipay_login", passport_handler, #{action => alipay_login}},
             {"/api/v1/passport/alipay_authinfo", passport_handler, #{action => alipay_authinfo}},
             {"/api/v1/passport/login", passport_handler, #{action => login}},
+            %% BE10 GI-32（★草案号 provisional）：SSO 登录交换（公开匿名，
+            %% passport 家族同机制——根命名空间挂载不经 auth JWT 门）
+            {"/sso/login/exchange", enterprise_sso_exchange_handler, #{action => exchange}},
             {"/api/v1/passport/signup", passport_handler, #{action => signup}},
             {"/api/v1/passport/getcode", passport_handler, #{action => getcode}},
             {"/api/v1/passport/findpassword", passport_handler, #{action => find_password}},
@@ -2258,6 +2261,12 @@ enterprise_integration_governance_routes() ->
             adm_enterprise_integration_handler, #{action => identity_link_confirm}},
         {"/api/adm/enterprise/integration/identity-links/:link_id/revoke",
             adm_enterprise_integration_handler, #{action => identity_link_revoke}},
+        %% BE05-b/BE10 GI-33（★草案号 provisional）：每系统 SSO aud 注册清单
+        %% （PREP-12 §G-2 采纳：aud 缺省拒绝=需注册；adm 简版管理）
+        {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences",
+            adm_enterprise_integration_handler, #{action => sso_audiences}},
+        {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences/:aud",
+            adm_enterprise_integration_handler, #{action => sso_audience_item}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/confirm",
             adm_enterprise_integration_handler, #{action => binding_confirm}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/enable",
@@ -2830,6 +2839,10 @@ enterprise_internal_routes() ->
         %% INT-02(PUT 绑定)/INT-15(DELETE 撤销) 共用同一 path，方法分派在
         %% handler 内（cowboy 不允许同 path 重复登记；与 INT-05/06 同款口径）
         {"/api/internal/v1/identity-mappings", enterprise_identity_handler, #{action => mappings}},
+        %% BE10 GI-31（★草案号 provisional，终号 INT01 冻结）：SSO 登录
+        %% ticket 签发（ibs_ 域 HMAC 提交身份断言；幂等 not_required=单次
+        %% 工件自幂等 INT-44 同款；domain 双域=App/ibs_ 均可提交）
+        {"/api/internal/v1/sso/login/tickets", enterprise_sso_issue_handler, #{action => issue}},
         %% INT-16 映射受限游标目录（无全量导出形态）
         {"/api/internal/v1/identity-mappings/directory", enterprise_directory_handler, #{
             action => mappings

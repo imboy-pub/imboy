@@ -16,7 +16,10 @@
     binding_ext_org_tx/3,
     insert_ticket_tx/13,
     lock_ticket_tx/2,
-    consume_ticket_tx/2
+    consume_ticket_tx/2,
+    list_auds_tx/2,
+    add_aud_tx/3,
+    remove_aud_tx/3
 ]).
 
 %%%===================================================================
@@ -158,6 +161,62 @@ binding_ext_org_tx(_, _, _) ->
 %%%===================================================================
 %%% ticket（digest-only 存储）
 %%%===================================================================
+
+%% ---- aud 受众 adm 管理（GI-33 ★provisional；简版：无 CAS，add/remove
+%% 幂等+审计由调用方 logic 层落；configuration_version bump 沿 GI-15 模式
+%% 由调用方 logic 层经 system repo 执行）----
+
+-spec list_auds_tx(any(), integer()) -> {ok, [binary()]} | {error, term()}.
+list_auds_tx(Conn, SystemId) when is_integer(SystemId) ->
+    elib_pg:query(
+        Conn,
+        <<
+            "SELECT aud FROM enterprise_integration_sso_audience"
+            " WHERE integration_system_id=$1 ORDER BY aud"
+        >>,
+        [SystemId]
+    );
+list_auds_tx(_, _) ->
+    {error, badarg}.
+
+-spec add_aud_tx(any(), integer(), binary()) -> {ok, added | exists} | {error, term()}.
+add_aud_tx(Conn, SystemId, Aud) when is_integer(SystemId), is_binary(Aud) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "INSERT INTO enterprise_integration_sso_audience"
+                " (integration_system_id, aud) VALUES ($1,$2)"
+                " ON CONFLICT (integration_system_id, aud) DO NOTHING RETURNING aud"
+            >>,
+            [SystemId, Aud]
+        )
+    of
+        {ok, [_ | _]} -> {ok, added};
+        {ok, []} -> {error, exists};
+        {error, Reason} -> {error, Reason}
+    end;
+add_aud_tx(_, _, _) ->
+    {error, badarg}.
+
+-spec remove_aud_tx(any(), integer(), binary()) -> {ok, removed} | {error, not_found | term()}.
+remove_aud_tx(Conn, SystemId, Aud) when is_integer(SystemId), is_binary(Aud) ->
+    case
+        elib_pg:execute(
+            Conn,
+            <<
+                "DELETE FROM enterprise_integration_sso_audience"
+                " WHERE integration_system_id=$1 AND aud=$2"
+            >>,
+            [SystemId, Aud]
+        )
+    of
+        {ok, 1} -> {ok, removed};
+        {ok, 0} -> {error, not_found};
+        {error, Reason} -> {error, Reason}
+    end;
+remove_aud_tx(_, _, _) ->
+    {error, badarg}.
 
 %% @doc 票据落库（ticket/jti 均 digest 入库；明文只在传输/响应一次性出现）。
 -spec insert_ticket_tx(

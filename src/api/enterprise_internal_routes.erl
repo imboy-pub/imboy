@@ -59,6 +59,18 @@ routes() ->
             sender_mode => none
         },
         #{
+            %% BE10 GI-31（★草案号 provisional，终号 INT01 冻结）：SSO 登录
+            %% ticket 签发——单次工件自幂等（INT-44 同款 not_required）；
+            %% domain 双域（App/ibs_ 均可提交断言）
+            id => <<"GI-31">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/sso/login/tickets">>,
+            rate_bucket => internal_sso,
+            idempotency => not_required,
+            sender_mode => none,
+            domain => application_and_integration
+        },
+        #{
             id => <<"INT-02">>,
             method => <<"PUT">>,
             path => <<"/api/internal/v1/identity-mappings">>,

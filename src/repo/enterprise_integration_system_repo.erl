@@ -15,7 +15,8 @@
     lock_tx/2,
     list_page_tx/4,
     update_status_cas_tx/4,
-    update_display_name_cas_tx/4
+    update_display_name_cas_tx/4,
+    bump_configuration_version_tx/2
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -196,6 +197,24 @@ update_display_name_cas_tx(Conn, Id, ExpectedVersion, DisplayName) when
     end;
 update_display_name_cas_tx(_Conn, _Id, _ExpectedVersion, _DisplayName) ->
     {error, invalid_request}.
+
+%% BE10 GI-33：aud 变更后 bump configuration_version（无 CAS——aud 操作
+%% 幂等且经 adm 会话；版本仅作轮次标记）
+-spec bump_configuration_version_tx(any(), integer()) ->
+    {ok, pos_integer()} | {error, not_found | term()}.
+bump_configuration_version_tx(Conn, Id) when is_integer(Id) ->
+    Sql =
+        <<"UPDATE ", (tablename())/binary,
+            " SET configuration_version = configuration_version + 1, updated_at=$2"
+            " WHERE id = $1 RETURNING configuration_version">>,
+    Now = elib_dt:now(),
+    case elib_pg:query(Conn, Sql, [Now, Id]) of
+        {ok, [#{<<"configuration_version">> := NewV}]} -> {ok, NewV};
+        {ok, []} -> {error, not_found};
+        {error, Reason} -> {error, Reason}
+    end;
+bump_configuration_version_tx(_Conn, _Id) ->
+    {error, badarg}.
 
 %% ===================================================================
 %% Internal functions
