@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Behavioral regression: producer -> classifier -> nightly retry -> job outputs.
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export DIALYZER_BASELINE="$TMP/baseline"
 printf 'old.erl|Old warning\n' > "$DIALYZER_BASELINE"
-producer="$ROOT/scripts/check_dialyzer_baseline.sh"
+producer="$ROOT/scripts/checks/general/check_dialyzer_baseline.sh"
 classifier="$ROOT/.qa/classify.sh"
 n=0
 check() {

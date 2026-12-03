@@ -1181,7 +1181,7 @@ module_of(File) ->
 %% 生成器 FEATURE_BACKEND_MODULES 里 customer_service 段的模块名（按字面提取；
 %% 断言独立于被断言对象——清单直接来自生成器源码，不来自目录枚举的反面）。
 generator_customer_service_modules() ->
-    Src = read_source("scripts/generate_product_features.py"),
+    Src = read_source("scripts/checks/features/generate_product_features.py"),
     case string:find(Src, "\"customer_service\": (") of
         nomatch ->
             erlang:error(customer_service_mapping_missing);

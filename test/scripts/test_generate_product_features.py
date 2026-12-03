@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/checks/features/generate_product_features.py"
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "scripts/checks/features/generate_product_features.py"
 SPEC = importlib.util.spec_from_file_location("product_features", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
@@ -483,13 +484,13 @@ class ProductFeatureManifestTest(unittest.TestCase):
         self.assertNotIn("usesCleartextTraffic", outputs[release])
 
     def test_source_catalog_bootstraps_without_beams(self):
-        catalog = MODULE.source_catalog(SCRIPT.parents[1])
+        catalog = MODULE.source_catalog(REPO)
         self.assertEqual("core", catalog["features"][0])
         self.assertIn("channel", catalog["features"])
         self.assertEqual(["channel"], catalog["dependencies"]["channel_order"])
 
     def test_source_catalog_bootstraps_phase2_domains(self):
-        catalog = MODULE.source_catalog(SCRIPT.parents[1])
+        catalog = MODULE.source_catalog(REPO)
         for feature in ("rtc", "rtc_group", "live_room", "ai_assistant", "agent_hub", "mcp", "wallet"):
             with self.subTest(feature=feature):
                 self.assertIn(feature, catalog["features"])
@@ -504,7 +505,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
             for filename in ("imboy_feature.erl", "imboy_plugin_registry.erl", "imboy_policy_catalog.erl"):
                 target = repo / "src/lib" / filename
                 target.parent.mkdir(parents=True, exist_ok=True)
-                content = (SCRIPT.parents[1] / "src/lib" / filename).read_text()
+                content = (REPO / "src/lib" / filename).read_text()
                 if filename == "imboy_feature.erl":
                     content = content.replace("Phase2Domains = [", "Phase2Domains = [rtc_future, ", 1)
                 target.write_text(content)
@@ -518,7 +519,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
             for filename in ("imboy_feature.erl", "imboy_plugin_registry.erl", "imboy_policy_catalog.erl"):
                 target = repo / "src/lib" / filename
                 target.parent.mkdir(parents=True, exist_ok=True)
-                content = (SCRIPT.parents[1] / "src/lib" / filename).read_text()
+                content = (REPO / "src/lib" / filename).read_text()
                 if filename == "imboy_feature.erl":
                     content = content.replace("Phase2Domains =", "UnrecognisedDomains =", 1)
                 target.write_text(content)
@@ -526,7 +527,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
                 MODULE.source_catalog(repo)
 
     def test_rtc_group_requires_explicit_rtc_parent(self):
-        catalog = MODULE.source_catalog(SCRIPT.parents[1])
+        catalog = MODULE.source_catalog(REPO)
         self.assertEqual(["rtc"], catalog["dependencies"]["rtc_group"])
         with self.assertRaisesRegex(MODULE.ManifestError, "missing dependency for rtc_group: rtc"):
             MODULE.validate(self.manifest(["rtc_group"]), catalog)
@@ -534,7 +535,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
         self.assertEqual(["core", "rtc", "rtc_group"], contract["compiled_features"])
 
     def test_delivery_manifests_select_only_one_to_one_rtc(self):
-        repo = SCRIPT.parents[1]
+        repo = REPO
         default = MODULE.read_manifest(repo / "config/product-feature-manifest.json")
         delivery = MODULE.read_manifest(repo / "config/product-feature-manifests/phase1_delivery.json")
         self.assertEqual(default, delivery)
@@ -561,7 +562,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
         `Builtin = [...]` 解析平台内建键。企业业务/客服正是挂在 Builtin 上，
         漏解析会让三档矩阵在**新树**上被 validate 判成 unknown feature。
         """
-        catalog = MODULE.source_catalog(SCRIPT.parents[1])
+        catalog = MODULE.source_catalog(REPO)
         for feature in ("bot_webhook", "appeal", "enterprise_business", "customer_service"):
             with self.subTest(feature=feature):
                 self.assertIn(feature, catalog["features"])
@@ -571,7 +572,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
 
     def test_enterprise_backend_modules_cover_feature_directory(self):
         """物理裁剪清单必须与目录**逐项相等**（否则漏排的模块会被静默编译）。"""
-        feature_dir = SCRIPT.parents[1] / "src/features/enterprise_business"
+        feature_dir = REPO / "src/features/enterprise_business"
         modules = set()
         for path in feature_dir.rglob("*.erl"):
             match = re.search(r"^-module\(([a-z][a-z0-9_]*)\)", path.read_text(), re.M)
@@ -581,7 +582,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
         self.assertEqual(modules, set(MODULE.FEATURE_BACKEND_MODULES["enterprise_business"]))
 
     def test_customer_service_backend_modules_cover_feature_directory(self):
-        feature_dir = SCRIPT.parents[1] / "src/features/customer_service"
+        feature_dir = REPO / "src/features/customer_service"
         modules = {
             re.search(r"^-module\(([a-z][a-z0-9_]*)\)", path.read_text(), re.M).group(1)
             for path in feature_dir.rglob("*.erl")
@@ -590,7 +591,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
         self.assertEqual(modules, set(MODULE.FEATURE_BACKEND_MODULES["customer_service"]))
 
     def test_enterprise_selection_drives_erlc_exclude_and_defines(self):
-        catalog = MODULE.source_catalog(SCRIPT.parents[1])
+        catalog = MODULE.source_catalog(REPO)
         selected = MODULE.render(MODULE.validate(self.manifest(["enterprise_business"]), catalog))
         mk_path = next(
             path for path in selected if path.name == "imboy_product_features_erlc.mk"
@@ -611,7 +612,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
     def test_customer_service_requires_enterprise_business(self):
         """EB-10-A03：selected_features 里 customer_service 而无 enterprise_business
         ⇒ 生成期即失败（依赖边来自 imboy_policy_catalog:dependencies/1）。"""
-        catalog = MODULE.source_catalog(SCRIPT.parents[1])
+        catalog = MODULE.source_catalog(REPO)
         with self.assertRaisesRegex(
             MODULE.ManifestError,
             "missing dependency for customer_service: enterprise_business",

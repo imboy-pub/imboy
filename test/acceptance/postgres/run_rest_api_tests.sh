@@ -33,6 +33,7 @@ set -euo pipefail
 
 ROOT="$(_find_repo_root)" || { echo "error: cannot locate repository root" >&2; exit 2; }
 
+CONTRACT_GATE="$ROOT/scripts/checks/contracts/check_rest_contract_coverage.sh"
 MODE=${1:-run}
 
 die() {
@@ -120,6 +121,7 @@ if [[ "$MODE" == "--check" ]]; then
     echo "CHECK FAIL extension inventory parse (inttest_marker_db.erl)"
     FAIL=1
   fi
+  bash "$CONTRACT_GATE" || FAIL=1
   exit "$FAIL"
 fi
 
@@ -400,7 +402,7 @@ STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 RUNNER_LOG="$REPORT_ROOT/runner.log"
 RUN_STATUS=0
 
-bash "$ROOT/scripts/check_rest_contract_coverage.sh" 2>&1 | tee -a "$RUNNER_LOG" || RUN_STATUS=3
+bash "$CONTRACT_GATE" 2>&1 | tee -a "$RUNNER_LOG" || RUN_STATUS=3
 
 # RTF-02 unit gate (review P2): the redaction unit tests must EXECUTE on
 # every round, not merely compile. Pure in-memory eunit, no database.

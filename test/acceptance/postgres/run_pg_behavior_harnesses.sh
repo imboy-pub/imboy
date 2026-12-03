@@ -28,7 +28,7 @@ _find_repo_root() {
 #
 # 用法（本地）：
 #   PGHOST=127.0.0.1 PGPORT=4323 PGUSER=imboy_user PGPASSWORD=*** \
-#     PGDATABASE=scratch_gzapp_fix_verify scripts/run_pg_behavior_harnesses.sh
+#     PGDATABASE=scratch_gzapp_fix_verify test/acceptance/postgres/run_pg_behavior_harnesses.sh
 # 用法（CI）：由 .github/workflows/nightly.yml 的 pg-behavior-harnesses job 调用，
 #   该 job 先用 docker/pg18_Dockerfile 构建镜像再起 service 容器。
 # =============================================================================
@@ -59,7 +59,7 @@ HEAD="$(
 )"
 if [ -z "$HEAD" ]; then
   echo "FAIL: 连不上 $PGUSER@$PGHOST:$PGPORT/$PGDATABASE 或该库未迁移（schema_migrations 无行）" >&2
-  echo "      先跑：PGDATABASE=$PGDATABASE scripts/drill_migrate.escript up" >&2
+  echo "      先跑：PGDATABASE=$PGDATABASE scripts/ops/migration/drill_migrate.escript up" >&2
   exit 1
 fi
 EXPECTED_HEAD="$(
