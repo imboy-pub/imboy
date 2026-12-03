@@ -13,7 +13,9 @@ hmac_only_admission_test_() ->
                     R = hd(enterprise_internal_routes:routes()),
                     M = maps:get(method, R),
                     P = maps:get(path, R),
-                    Auth = fun() -> {ok, #{authentication => hmac, application_id => 1}} end,
+                    Auth = fun() ->
+                        {ok, #{authentication => hmac, application_id => 1, organization_id => 1}}
+                    end,
                     H = intbe02_http_support:signed_headers(
                         <<"ib_int_1.synthetic-secret">>, M, P, <<>>, #{}, sha256
                     ),
@@ -59,7 +61,9 @@ hmac_only_admission_test_() ->
                         #{},
                         sha256
                     ),
-                    Auth = fun() -> {ok, #{authentication => hmac, application_id => 1}} end,
+                    Auth = fun() ->
+                        {ok, #{authentication => hmac, application_id => 1, organization_id => 1}}
+                    end,
                     ?assertEqual(
                         {error, invalid_request},
                         enterprise_internal_auth:decide(

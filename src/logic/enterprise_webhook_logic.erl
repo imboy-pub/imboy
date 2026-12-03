@@ -1468,7 +1468,6 @@ audit_configure(Conn, Ctx, Url, Events, Status, Rotate) ->
         <<"events">> => Events,
         <<"status">> => atom_to_binary(Status, utf8),
         <<"rotated">> => Rotate,
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     },
     case
@@ -1477,8 +1476,8 @@ audit_configure(Conn, Ctx, Url, Events, Status, Rotate) ->
             resource_id => maps:get(application_id, Ctx, null),
             action => <<"webhook.configured">>,
             actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;
@@ -1495,7 +1494,6 @@ audit_mutation(Conn, Ctx, OriginalId, NewDeliveryId, EventType) ->
         <<"original_delivery_id">> => OriginalId,
         <<"delivery_id">> => NewDeliveryId,
         <<"event_type">> => EventType,
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     },
     case
@@ -1504,8 +1502,8 @@ audit_mutation(Conn, Ctx, OriginalId, NewDeliveryId, EventType) ->
             resource_id => null,
             action => <<"webhook.delivery.replayed">>,
             actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;
@@ -1522,7 +1520,6 @@ audit_test_delivery(Conn, Ctx, DeliveryId, Generation) ->
         <<"delivery_id">> => DeliveryId,
         <<"event_type">> => ?EVENT_PING,
         <<"endpoint_generation">> => Generation,
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     },
     case
@@ -1531,8 +1528,8 @@ audit_test_delivery(Conn, Ctx, DeliveryId, Generation) ->
             resource_id => null,
             action => <<"webhook.test_delivered">>,
             actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;

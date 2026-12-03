@@ -249,7 +249,6 @@ exchange_tx(Conn, Ctx, Params) ->
 audit_exchange(Conn, Ctx, Payload) ->
     Detail = #{
         <<"user_id">> => maps:get(<<"user_id">>, Payload, null),
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     },
     case
@@ -258,8 +257,8 @@ audit_exchange(Conn, Ctx, Payload) ->
             resource_id => null,
             action => <<"oa.sso.exchanged">>,
             actor_user_id => maps:get(<<"user_id">>, Payload, null),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;

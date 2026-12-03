@@ -31,15 +31,16 @@
 -export([
     serialize_tx/4,
     tablename/0,
-    record_tx/7,
-    find_tx/4,
-    claim_tx/7,
+    record_tx/8,
+    find_tx/5,
+    claim_tx/8,
     delete_expired/0
 ]).
 
 -define(COLUMNS, <<
-    "organization_id, application_id, idempotency_key, request_digest, "
-    "resource_type, resource_id, response_code, response_body, expires_at, created_at"
+    "organization_id, application_id, source_kind, source_id, idempotency_key, "
+    "request_digest, resource_type, resource_id, response_code, response_body, "
+    "expires_at, created_at"
 >>).
 
 %% ===================================================================
@@ -53,48 +54,91 @@ tablename() ->
 %% @doc 事务内登记幂等键（全部 internal mutation 的前置步骤；两步语义见
 %% moduledoc）。ExpiresAt 是二进制 RFC3339；RequestDigest 由上层按 §11 公式
 %% 生成（64 hex，长度约束由 ck_eii_request_digest 强制）。
--spec record_tx(any(), integer(), integer(), binary(), binary(), binary(), binary()) ->
+%% BE12（ADR-08）：作用域四元组 (org, source_kind, source_id, key)。
+%% application 域的 SourceId 与 application_id 恒等（回填恒等，App 行为不变）；
+%% integration_system 域 application_id 为 NULL，由 ck_eii_source_pair 双向钉。
+-spec record_tx(
+    any(),
+    integer(),
+    application | integration_system,
+    integer(),
+    binary(),
+    binary(),
+    binary(),
+    binary()
+) ->
     {ok, inserted | existing, map()} | {error, digest_conflict | term()}.
-record_tx(Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt) when
+record_tx(
+    Conn, OrgId, SourceKind, SourceId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt
+) when
     is_integer(OrgId),
-    is_integer(AppId),
+    SourceKind =:= application orelse SourceKind =:= integration_system,
+    is_integer(SourceId),
     is_binary(IdempotencyKey),
     is_binary(ResourceType),
     is_binary(RequestDigest),
     is_binary(ExpiresAt)
 ->
+    %% application 行的 application_id 列与 source_id 恒等（ck_eii_source_pair）；
+    %% integration_system 行恒为 NULL（同钉）。
+    ApplicationId =
+        case SourceKind of
+            application -> SourceId;
+            integration_system -> null
+        end,
     Tb = tablename(),
     Now = elib_dt:now(),
     InsertSql =
         <<"INSERT INTO ", Tb/binary,
-            " (organization_id, application_id, idempotency_key, request_digest,",
-            " resource_type, expires_at, created_at)",
-            " VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7)",
-            " ON CONFLICT (organization_id, application_id, idempotency_key)",
+            " (organization_id, application_id, source_kind, source_id, idempotency_key,",
+            " request_digest, resource_type, expires_at, created_at)",
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9)",
+            " ON CONFLICT (organization_id, source_kind, source_id, idempotency_key)",
             " DO NOTHING RETURNING ", ?COLUMNS/binary>>,
     case
         elib_pg:query(Conn, InsertSql, [
-            OrgId, AppId, IdempotencyKey, RequestDigest, ResourceType, ExpiresAt, Now
+            OrgId,
+            ApplicationId,
+            atom_to_binary(SourceKind, utf8),
+            SourceId,
+            IdempotencyKey,
+            RequestDigest,
+            ResourceType,
+            ExpiresAt,
+            Now
         ])
     of
         {ok, [Row | _]} ->
             {ok, inserted, Row};
         {ok, []} ->
             existing_or_reset_tx(
-                Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt
+                Conn,
+                OrgId,
+                SourceKind,
+                SourceId,
+                IdempotencyKey,
+                ResourceType,
+                RequestDigest,
+                ExpiresAt
             );
         {error, Reason} ->
             {error, Reason}
     end.
 
 %% @doc 事务内按主键取幂等行（含同行 expired 布尔，避免 Erlang 侧解析时间）。
--spec find_tx(any(), integer(), integer(), binary()) -> {ok, map()} | {error, not_found | term()}.
-find_tx(Conn, OrgId, AppId, IdempotencyKey) when is_binary(IdempotencyKey) ->
+%% BE12：WHERE 换新 PK 四列（App 域 source_id==application_id，行为不变）。
+-spec find_tx(any(), integer(), application | integration_system, integer(), binary()) ->
+    {ok, map()} | {error, not_found | term()}.
+find_tx(Conn, OrgId, SourceKind, SourceId, IdempotencyKey) when
+    is_binary(IdempotencyKey), is_integer(SourceId)
+->
     Sql =
         <<"SELECT ", ?COLUMNS/binary, ", (expires_at < CURRENT_TIMESTAMP) AS expired", " FROM ",
-            (tablename())/binary, " WHERE organization_id = $1 AND application_id = $2",
-            " AND idempotency_key = $3 LIMIT 1">>,
-    case elib_pg:query(Conn, Sql, [OrgId, AppId, IdempotencyKey]) of
+            (tablename())/binary, " WHERE organization_id = $1 AND source_kind = $2",
+            " AND source_id = $3 AND idempotency_key = $4 LIMIT 1">>,
+    case
+        elib_pg:query(Conn, Sql, [OrgId, atom_to_binary(SourceKind, utf8), SourceId, IdempotencyKey])
+    of
         {ok, [Row | _]} -> {ok, Row};
         {ok, []} -> {error, not_found};
         {error, Reason} -> {error, Reason}
@@ -106,22 +150,35 @@ find_tx(Conn, OrgId, AppId, IdempotencyKey) when is_binary(IdempotencyKey) ->
 %% 执行）。ResponseBody 为 JSON binary（**text 原样字节**——jsonb 会重排
 %% 键序/空白破坏 §11 字节精确重放，见迁移 00000144 文件头）；nil → NULL。
 -spec claim_tx(
-    any(), integer(), integer(), binary(), integer() | null, integer(), binary() | null
+    any(),
+    integer(),
+    application | integration_system,
+    integer(),
+    binary(),
+    integer() | null,
+    integer(),
+    binary() | null
 ) -> ok | {error, not_found | already_claimed | term()}.
-claim_tx(Conn, OrgId, AppId, IdempotencyKey, ResourceId, ResponseCode, ResponseBody) ->
+claim_tx(Conn, OrgId, SourceKind, SourceId, IdempotencyKey, ResourceId, ResponseCode, ResponseBody) ->
     Sql =
-        <<"UPDATE ", (tablename())/binary, " SET resource_id = $4, response_code = $5,",
-            " response_body = $6", " WHERE organization_id = $1 AND application_id = $2",
-            " AND idempotency_key = $3 AND response_code IS NULL">>,
+        <<"UPDATE ", (tablename())/binary, " SET resource_id = $5, response_code = $6,",
+            " response_body = $7", " WHERE organization_id = $1 AND source_kind = $2",
+            " AND source_id = $3 AND idempotency_key = $4 AND response_code IS NULL">>,
     case
         elib_pg:execute(Conn, Sql, [
-            OrgId, AppId, IdempotencyKey, ResourceId, ResponseCode, ResponseBody
+            OrgId,
+            atom_to_binary(SourceKind, utf8),
+            SourceId,
+            IdempotencyKey,
+            ResourceId,
+            ResponseCode,
+            ResponseBody
         ])
     of
         {ok, 1} ->
             ok;
         {ok, 0} ->
-            case find_tx(Conn, OrgId, AppId, IdempotencyKey) of
+            case find_tx(Conn, OrgId, SourceKind, SourceId, IdempotencyKey) of
                 {ok, _} -> {error, already_claimed};
                 {error, not_found} -> {error, not_found};
                 {error, Reason} -> {error, Reason}
@@ -149,19 +206,39 @@ delete_expired() ->
 %% READ COMMITTED 下 FOR UPDATE 会阻塞到持锁事务提交，并返回其提交后的
 %% 最新行版本——同 key 并发请求因此天然「等待首事务完成后重放」。
 -spec existing_or_reset_tx(
-    any(), integer(), integer(), binary(), binary(), binary(), binary()
+    any(),
+    integer(),
+    application | integration_system,
+    integer(),
+    binary(),
+    binary(),
+    binary(),
+    binary()
 ) -> {ok, inserted | existing, map()} | {error, digest_conflict | term()}.
-existing_or_reset_tx(Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt) ->
+existing_or_reset_tx(
+    Conn, OrgId, SourceKind, SourceId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt
+) ->
     SelectSql =
         <<"SELECT ", ?COLUMNS/binary, ", (expires_at < CURRENT_TIMESTAMP) AS expired FROM ",
-            (tablename())/binary, " WHERE organization_id = $1 AND application_id = $2",
-            " AND idempotency_key = $3 FOR UPDATE">>,
-    case elib_pg:query(Conn, SelectSql, [OrgId, AppId, IdempotencyKey]) of
+            (tablename())/binary, " WHERE organization_id = $1 AND source_kind = $2",
+            " AND source_id = $3 AND idempotency_key = $4 FOR UPDATE">>,
+    case
+        elib_pg:query(Conn, SelectSql, [
+            OrgId, atom_to_binary(SourceKind, utf8), SourceId, IdempotencyKey
+        ])
+    of
         {ok, [Row]} ->
             case maps:get(<<"expired">>, Row) of
                 true ->
                     reset_expired_tx(
-                        Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt
+                        Conn,
+                        OrgId,
+                        SourceKind,
+                        SourceId,
+                        IdempotencyKey,
+                        ResourceType,
+                        RequestDigest,
+                        ExpiresAt
                     );
                 false ->
                     case maps:get(<<"request_digest">>, Row) =:= RequestDigest of
@@ -180,19 +257,33 @@ existing_or_reset_tx(Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDi
 %% 过期行原子重置（§11 TTL：同事务内重置 digest/result/expiry，作为新请求
 %% 执行）。调用方已持该行的 FOR UPDATE 锁；WHERE 仍按 PK 精确命中。
 -spec reset_expired_tx(
-    any(), integer(), integer(), binary(), binary(), binary(), binary()
+    any(),
+    integer(),
+    application | integration_system,
+    integer(),
+    binary(),
+    binary(),
+    binary(),
+    binary()
 ) -> {ok, inserted, map()} | {error, term()}.
-reset_expired_tx(Conn, OrgId, AppId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt) ->
+reset_expired_tx(
+    Conn, OrgId, SourceKind, SourceId, IdempotencyKey, ResourceType, RequestDigest, ExpiresAt
+) ->
     Sql =
         <<"UPDATE ", (tablename())/binary,
-            " SET request_digest = $4, resource_type = $5, resource_id = NULL,",
-            " response_code = NULL, response_body = NULL, expires_at = $6::timestamptz,",
-            " created_at = CURRENT_TIMESTAMP",
-            " WHERE organization_id = $1 AND application_id = $2",
-            " AND idempotency_key = $3 RETURNING ", ?COLUMNS/binary>>,
+            " SET request_digest = $5, resource_type = $6, resource_id = NULL,",
+            " response_code = NULL, response_body = NULL, expires_at = $7::timestamptz,",
+            " created_at = CURRENT_TIMESTAMP", " WHERE organization_id = $1 AND source_kind = $2",
+            " AND source_id = $3 AND idempotency_key = $4 RETURNING ", ?COLUMNS/binary>>,
     case
         elib_pg:query(Conn, Sql, [
-            OrgId, AppId, IdempotencyKey, RequestDigest, ResourceType, ExpiresAt
+            OrgId,
+            atom_to_binary(SourceKind, utf8),
+            SourceId,
+            IdempotencyKey,
+            RequestDigest,
+            ResourceType,
+            ExpiresAt
         ])
     of
         {ok, [Row | _]} ->

@@ -801,7 +801,12 @@ route_domain_gate_test() ->
             <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
         %% App Ctx 打 App 路由（缺省域）→ 照常放行（回归钉）
-        AppCtx = #{authentication => hmac, source_kind => application, application_id => 1},
+        AppCtx = #{
+            authentication => hmac,
+            source_kind => application,
+            application_id => 1,
+            organization_id => null
+        },
         ?assertMatch(
             {ok, #{route_id := <<"INT-01">>}},
             enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end)

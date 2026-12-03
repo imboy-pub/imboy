@@ -189,13 +189,15 @@ audit(C, Ctx, User, From, To) ->
         resource_type => <<"organization_member">>,
         resource_id => User,
         action => <<"directory.member_status_changed">>,
-        actor_role => <<"enterprise_application">>,
-        detail => #{
-            <<"origin_application_id">> => maps:get(application_id, Ctx),
-            <<"correlation_id">> => maps:get(correlation_id, Ctx),
-            <<"from_status">> => From,
-            <<"to_status">> => To
-        }
+        actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+        detail => maps:merge(
+            #{
+                <<"correlation_id">> => maps:get(correlation_id, Ctx),
+                <<"from_status">> => From,
+                <<"to_status">> => To
+            },
+            enterprise_internal_auth:audit_detail(Ctx)
+        )
     }).
 
 %% V3-24 G-3：成员停启用（active<->suspended）改变映射可用性 → 与审计同

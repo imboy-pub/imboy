@@ -4,7 +4,11 @@
     authenticate_signed/5,
     authenticate_signed_tx/6,
     decide/4,
-    take_retry_after_seconds/0
+    take_retry_after_seconds/0,
+    rate_key/3,
+    audit_source/1,
+    audit_actor_role/1,
+    audit_detail/1
 ]).
 
 -include("log.hrl").
@@ -302,22 +306,91 @@ route_domain_allows(Route, Ctx) ->
 
 -spec rate_gate(map(), map(), map()) -> {ok, map()} | {error, atom()}.
 rate_gate(#{rate_bucket := Bucket} = Route, Headers, Ctx) ->
-    AppId = maps:get(application_id, Ctx, 0),
-    case enterprise_internal_rate:check(Bucket, AppId) of
-        {ok, _Remaining} ->
-            idempotency_gate(Route, Headers, Ctx);
-        {limited, RetryAfterMs} ->
-            log_reject(rate_limit, rate_limited),
-            %% 429 Retry-After 头数据源（纯追加，不改变拒绝语义）：
-            %% throttle 返回毫秒，HTTP delta-seconds 需整秒——向上取整且
-            %% 至少 1s，避免窗口尾沿发出 Retry-After: 0。
-            _ = erlang:put(?PD_RETRY_AFTER_SECONDS, ceil_seconds(RetryAfterMs)),
-            {error, rate_limited};
-        {error, rate_not_configured} ->
-            %% INV-9：缺配置 fail-closed，绝不放行
-            log_reject(rate_config, security_gate_closed),
+    case rate_key(Route, Bucket, Ctx) of
+        {ok, Key} ->
+            case enterprise_internal_rate:check(Bucket, Key) of
+                {ok, _Remaining} ->
+                    idempotency_gate(Route, Headers, Ctx);
+                {limited, RetryAfterMs} ->
+                    rate_limited(RetryAfterMs);
+                {error, rate_not_configured} ->
+                    %% INV-9：缺配置 fail-closed，绝不放行
+                    log_reject(rate_config, security_gate_closed),
+                    {error, security_gate_closed}
+            end;
+        {error, Code} ->
+            log_reject(rate_key_missing, Code),
+            {error, Code}
+    end.
+
+%% 429 Retry-After 头数据源（纯追加，不改变拒绝语义）：
+%% throttle 返回毫秒，HTTP delta-seconds 需整秒——向上取整且
+%% 至少 1s，避免窗口尾沿发出 Retry-After: 0。
+rate_limited(RetryAfterMs) ->
+    _ = erlang:put(?PD_RETRY_AFTER_SECONDS, ceil_seconds(RetryAfterMs)),
+    {error, rate_limited}.
+
+%% BE12（ADR-08）：限流桶键 =（来源身份, org）双维，派生自服务端认证产物
+%% Ctx（请求头/body 的任何声明不经边界验证进不了键空间——负例 #25 根基）。
+%% 桶生命周期：throttle ETS scope 每窗口 reset 全清计数（throttle_ets:reset，
+%% per_minute 间隔），键至多活一个窗口——「窗口过期回收」形态，无界桶被
+%% 结构性排除；enterprise_internal_rate 模块零改动（Key 本就是 term()）。
+%%
+%% 缺维 fail-closed（对齐 INV-9）：application 域缺 application_id/org、
+%% integration 域 binding 路由缺 org（认证链 org 解析后恒有值，此为双保险）
+%% ——一律 security_gate_closed，不再落缺省 0 号桶（GAP-04 结构性消灭）。
+%% 无组织的实例级路由使用来源身份单维键：App 仅限既有自检、
+%% SSO 与投递列表，且解析结果必须显式为 null；第三方路由须声明 org_policy=none。
+-spec rate_key(map(), atom(), map()) -> {ok, term()} | {error, atom()}.
+rate_key(Route, Bucket, Ctx) ->
+    case maps:get(source_kind, Ctx, application) of
+        application -> application_rate_key(Route, Bucket, Ctx);
+        integration_system -> integration_rate_key(Route, Bucket, Ctx)
+    end.
+
+application_rate_key(Route, Bucket, Ctx) ->
+    case {maps:get(application_id, Ctx, null), maps:find(organization_id, Ctx)} of
+        {AppId, {ok, OrgId}} when is_integer(AppId), AppId > 0, is_integer(OrgId), OrgId > 0 ->
+            {ok,
+                {Bucket,
+                    <<"application:", (tsid_bin(AppId))/binary, ":", (tsid_bin(OrgId))/binary>>}};
+        {AppId, {ok, null}} when is_integer(AppId), AppId > 0 ->
+            case maps:get(id, Route, undefined) of
+                Id when
+                    Id =:= <<"INT-01">>;
+                    Id =:= <<"INT-14">>;
+                    Id =:= <<"INT-23">>;
+                    Id =:= <<"INT-44">>
+                ->
+                    {ok, {Bucket, <<"application:", (tsid_bin(AppId))/binary>>}};
+                _ ->
+                    {error, security_gate_closed}
+            end;
+        _ ->
             {error, security_gate_closed}
     end.
+
+integration_rate_key(Route, Bucket, Ctx) ->
+    SysId = maps:get(source_id, Ctx, null),
+    OrgId = maps:get(organization_id, Ctx, null),
+    if
+        is_integer(SysId), SysId > 0, is_integer(OrgId), OrgId > 0 ->
+            {ok,
+                {Bucket,
+                    <<"integration_system:", (tsid_bin(SysId))/binary, ":",
+                        (tsid_bin(OrgId))/binary>>}};
+        is_integer(SysId), SysId > 0, OrgId =:= null ->
+            %% org-less integration 路由：org 维语义性缺席（非认证缺失）
+            case maps:get(org_policy, Route, binding) of
+                none -> {ok, {Bucket, <<"integration_system:", (tsid_bin(SysId))/binary>>}};
+                binding -> {error, security_gate_closed}
+            end;
+        true ->
+            {error, security_gate_closed}
+    end.
+
+tsid_bin(Id) when is_integer(Id) ->
+    integer_to_binary(Id).
 
 %% INV-7 + §11：mutation 必带 Idempotency-Key（INT-14 single_use_code 豁免）。
 %% Key 形态：1..128 个可打印 ASCII——空/过长/控制字符 400 invalid_request
@@ -487,3 +560,57 @@ log_reject(Stage, Code) ->
 -spec ceil_seconds(non_neg_integer()) -> pos_integer().
 ceil_seconds(Ms) when is_integer(Ms), Ms >= 0 ->
     max(1, (Ms + 999) div 1000).
+
+%%%===================================================================
+%%% 审计来源归因（BE12 §D：单一 helper，防 N 份拷贝）
+%%%===================================================================
+
+%% @doc 审计来源身份（ADR-08/PRD §6.5「审计可回答哪个系统」）。
+%% App 行：actor_role 保持 'enterprise_application'、origin_application_id
+%% 逐字保留（历史 App 审计事实不得改写，PRD §7.4）；integration 行：新值
+%% 'enterprise_integration_system'，不产 origin_application_id 键（不伪造
+%% null App 归属）。两侧恒写 source_kind/source_id 双键。
+-spec audit_source(map()) ->
+    #{
+        source_kind := application | integration_system,
+        source_id := integer() | null,
+        actor_role := binary(),
+        origin_application_id => integer() | null
+    }.
+audit_source(Ctx) when is_map(Ctx) ->
+    case maps:get(source_kind, Ctx, application) of
+        application ->
+            AppId = maps:get(application_id, Ctx, null),
+            #{
+                source_kind => application,
+                source_id => AppId,
+                actor_role => <<"enterprise_application">>,
+                origin_application_id => AppId
+            };
+        integration_system ->
+            #{
+                source_kind => integration_system,
+                source_id => maps:get(source_id, Ctx, null),
+                actor_role => <<"enterprise_integration_system">>
+            }
+    end.
+
+%% @doc 审计 actor_role（七字段口径之一，BE12 §D.2 扩展值域）。
+-spec audit_actor_role(map()) -> binary().
+audit_actor_role(Ctx) ->
+    maps:get(actor_role, audit_source(Ctx)).
+
+%% @doc 审计 detail 来源片断（binary 键，调用方 merge 进 Event detail）。
+%% App 行含 origin_application_id（逐字保留）+ source 双键（jsonb 追加，
+%% 零迁移）；integration 行仅 source 双键。
+-spec audit_detail(map()) -> map().
+audit_detail(Ctx) ->
+    Src = audit_source(Ctx),
+    Base = #{
+        <<"source_kind">> => atom_to_binary(maps:get(source_kind, Src), utf8),
+        <<"source_id">> => maps:get(source_id, Src)
+    },
+    case maps:find(origin_application_id, Src) of
+        {ok, AppId} -> Base#{<<"origin_application_id">> => AppId};
+        error -> Base
+    end.

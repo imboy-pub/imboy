@@ -92,11 +92,14 @@ begin_tx(Conn, Ctx, ResourceType, Key, Digest) when
 ->
     ok = serialize_tx(Conn, Ctx, Key),
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    %% BE12（ADR-08）：作用域取服务端认证产物 Ctx 的 (source_kind, source_id)。
+    %% App Ctx 两键为 BE03 追加（source_id==application_id），行为字节不变；
+    %% integration Ctx 无 application_id 键，作用域即系统主体。
+    {SourceKind, SourceId} = source_dims(Ctx),
     ExpiresAt = elib_dt:add(elib_dt:now(), {ttl_seconds(), second}),
     case
         enterprise_internal_idempotency_repo:record_tx(
-            Conn, OrgId, AppId, Key, ResourceType, Digest, ExpiresAt
+            Conn, OrgId, SourceKind, SourceId, Key, ResourceType, Digest, ExpiresAt
         )
     of
         {ok, inserted, _Row} ->
@@ -126,11 +129,11 @@ begin_tx(Conn, Ctx, ResourceType, Key, Digest) when
 ) -> ok | {error, already_claimed | not_found | term()}.
 complete_tx(Conn, Ctx, ResourceType, Key, ResourceId, ResponseCode, ResponseBody) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    {SourceKind, SourceId} = source_dims(Ctx),
     case seal_snapshot(Ctx, ResourceType, Key, ResourceId, ResponseCode, ResponseBody) of
         {ok, Stored} ->
             enterprise_internal_idempotency_repo:claim_tx(
-                Conn, OrgId, AppId, Key, ResourceId, ResponseCode, Stored
+                Conn, OrgId, SourceKind, SourceId, Key, ResourceId, ResponseCode, Stored
             );
         {error, _} = Error ->
             Error
@@ -227,10 +230,19 @@ open_snapshot(_Ctx, _Type, _Key, Replay) ->
     {ok, replay, Replay}.
 
 snapshot_binding(Ctx, Type, Key, Id, Code) ->
+    %% BE12：第 3 元素 application_id -> source_id。App 行 source_id ==
+    %% application_id（回填恒等）⇒ 已封存 webhook_config 快照 binding 字节
+    %% 逐位不变（迁移部署时点 TTL 内仍可解，00000144 legacy 明文兜底不变）。
+    {SourceKind, SourceId} = source_dims(Ctx),
+    Version =
+        case SourceKind of
+            application -> <<"internal-snapshot-v1">>;
+            integration_system -> <<"internal-snapshot-integration-v1">>
+        end,
     jsone:encode([
-        <<"internal-snapshot-v1">>,
+        Version,
         maps:get(organization_id, Ctx),
-        maps:get(application_id, Ctx),
+        SourceId,
         Type,
         Key,
         Id,

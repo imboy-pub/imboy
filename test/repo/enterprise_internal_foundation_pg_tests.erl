@@ -576,13 +576,13 @@ idempotency_oracle(C) ->
     Future = <<"2035-01-01T00:00:00+00:00">>,
     %% 首插
     {ok, inserted, Row1} = enterprise_internal_idempotency_repo:record_tx(
-        C, ?ORG_A, AppAId, <<"idem-001">>, <<"message.direct">>, Digest, Future
+        C, ?ORG_A, application, AppAId, <<"idem-001">>, <<"message.direct">>, Digest, Future
     ),
     ?assertEqual(null, maps:get(<<"resource_id">>, Row1)),
     ?assertEqual(null, maps:get(<<"response_code">>, Row1)),
     %% 同键同 body → existing（重放窗口命中）
     {ok, existing, Row2} = enterprise_internal_idempotency_repo:record_tx(
-        C, ?ORG_A, AppAId, <<"idem-001">>, <<"message.direct">>, Digest, Future
+        C, ?ORG_A, application, AppAId, <<"idem-001">>, <<"message.direct">>, Digest, Future
     ),
     ?assertEqual(
         maps:get(<<"idempotency_key">>, Row1),
@@ -594,6 +594,7 @@ idempotency_oracle(C) ->
         enterprise_internal_idempotency_repo:record_tx(
             C,
             ?ORG_A,
+            application,
             AppAId,
             <<"idem-001">>,
             <<"message.direct">>,
@@ -606,29 +607,35 @@ idempotency_oracle(C) ->
     %% 要求 (response_code IS NULL) = (response_body IS NULL) 且 body 为合法
     %% JSON——故完成回填必须带 JSON 响应体，不能传 null。
     ok = enterprise_internal_idempotency_repo:claim_tx(
-        C, ?ORG_A, AppAId, <<"idem-001">>, 987999, 200, <<"{}">>
+        C, ?ORG_A, application, AppAId, <<"idem-001">>, 987999, 200, <<"{}">>
     ),
     ?assertEqual(
         {error, already_claimed},
         enterprise_internal_idempotency_repo:claim_tx(
-            C, ?ORG_A, AppAId, <<"idem-001">>, 987998, 200, <<"{}">>
+            C, ?ORG_A, application, AppAId, <<"idem-001">>, 987998, 200, <<"{}">>
         )
     ),
-    {ok, Claimed} = enterprise_internal_idempotency_repo:find_tx(C, ?ORG_A, AppAId, <<"idem-001">>),
+    {ok, Claimed} = enterprise_internal_idempotency_repo:find_tx(
+        C, ?ORG_A, application, AppAId, <<"idem-001">>
+    ),
     ?assertEqual(987999, maps:get(<<"resource_id">>, Claimed)),
     ?assertEqual(200, maps:get(<<"response_code">>, Claimed)),
     ?assertEqual(false, maps:get(<<"expired">>, Claimed)),
     %% 过期标记：过去时间签发 → expired = true
     Past = <<"2020-01-01T00:00:00+00:00">>,
     {ok, inserted, _} = enterprise_internal_idempotency_repo:record_tx(
-        C, ?ORG_A, AppAId, <<"idem-old">>, <<"message.direct">>, Digest, Past
+        C, ?ORG_A, application, AppAId, <<"idem-old">>, <<"message.direct">>, Digest, Past
     ),
-    {ok, Old} = enterprise_internal_idempotency_repo:find_tx(C, ?ORG_A, AppAId, <<"idem-old">>),
+    {ok, Old} = enterprise_internal_idempotency_repo:find_tx(
+        C, ?ORG_A, application, AppAId, <<"idem-old">>
+    ),
     ?assertEqual(true, maps:get(<<"expired">>, Old)),
     %% 不存在的键
     ?assertEqual(
         {error, not_found},
-        enterprise_internal_idempotency_repo:find_tx(C, ?ORG_A, AppAId, <<"idem-missing">>)
+        enterprise_internal_idempotency_repo:find_tx(
+            C, ?ORG_A, application, AppAId, <<"idem-missing">>
+        )
     ).
 
 %%%===================================================================

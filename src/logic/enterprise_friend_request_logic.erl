@@ -80,7 +80,6 @@ audit_mutation(Conn, Ctx, SenderExt, TargetExt) ->
     Detail = #{
         <<"sender_user_id">> => SenderExt,
         <<"target_user_id">> => TargetExt,
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     },
     case
@@ -89,8 +88,8 @@ audit_mutation(Conn, Ctx, SenderExt, TargetExt) ->
             resource_id => null,
             action => <<"friend_request.created">>,
             actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;

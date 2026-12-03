@@ -355,7 +355,6 @@ base_reply(AttId, Att, PurgedAt) ->
 audit_mutation(Conn, Ctx, Op, ResourceId) ->
     Detail = #{
         <<"op">> => op_name(Op),
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     },
     case
@@ -364,8 +363,8 @@ audit_mutation(Conn, Ctx, Op, ResourceId) ->
             resource_id => ResourceId,
             action => <<"file.governance.op">>,
             actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;
