@@ -7,6 +7,7 @@
     create_tx/4,
     find_by_id/1,
     find_for_update_tx/2,
+    find_for_no_key_update_tx/2,
     update_tx/5,
     update_owner_tx/3,
     page_by_member/3
@@ -43,6 +44,14 @@ find_by_id(OrgId) when is_integer(OrgId), OrgId > 0 ->
 find_for_update_tx(Conn, OrgId) ->
     Sql =
         <<"SELECT ", ?COLUMNS/binary, " FROM ", (tablename())/binary, " WHERE id = $1 FOR UPDATE">>,
+    one_tx(Conn, Sql, [OrgId]).
+
+%% Serialize directory mutations without conflicting with foreign-key checks.
+-spec find_for_no_key_update_tx(any(), integer()) -> {ok, map()} | {error, not_found | term()}.
+find_for_no_key_update_tx(Conn, OrgId) ->
+    Sql =
+        <<"SELECT ", ?COLUMNS/binary, " FROM ", (tablename())/binary,
+            " WHERE id = $1 FOR NO KEY UPDATE">>,
     one_tx(Conn, Sql, [OrgId]).
 
 %% branding/settings 使用浅合并，保留其他客户端写入的命名空间。

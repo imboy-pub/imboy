@@ -131,6 +131,17 @@ change_valid(C, SystemId, ExternalId, Action, Input, AdmId) ->
         {_, S} ->
             check_change(Action, S, Input, Before),
             {Name, After} = apply_change(C, SystemId, ExternalId, Action, Input, AdmId, S),
+            OrgId = maps:get(<<"organization_id">>, After),
+            case OrgId of
+                null ->
+                    ok;
+                _ ->
+                    ok = must(
+                        enterprise_directory_source_repo:sync_binding_projection_tx(
+                            C, SystemId, ExternalId, OrgId, AdmId
+                        )
+                    )
+            end,
             audit(
                 C,
                 maps:get(<<"organization_id">>, After),

@@ -302,7 +302,13 @@ chain(Route, Headers, AuthFun) ->
 %% source_kind is a server-side authentication product — request-controlled
 %% fields can never influence this gate.
 route_domain_allows(Route, Ctx) ->
-    maps:get(domain, Route, application) =:= maps:get(source_kind, Ctx, application).
+    SourceKind = maps:get(source_kind, Ctx, application),
+    case maps:get(domain, Route, application) of
+        application_and_integration ->
+            SourceKind =:= application orelse SourceKind =:= integration_system;
+        Domain ->
+            Domain =:= SourceKind
+    end.
 
 -spec rate_gate(map(), map(), map()) -> {ok, map()} | {error, atom()}.
 rate_gate(#{rate_bucket := Bucket} = Route, Headers, Ctx) ->
@@ -339,8 +345,9 @@ rate_limited(RetryAfterMs) ->
 %% 缺维 fail-closed（对齐 INV-9）：application 域缺 application_id/org、
 %% integration 域 binding 路由缺 org（认证链 org 解析后恒有值，此为双保险）
 %% ——一律 security_gate_closed，不再落缺省 0 号桶（GAP-04 结构性消灭）。
-%% 无组织的实例级路由使用来源身份单维键：App 仅限既有自检、
-%% SSO 与投递列表，且解析结果必须显式为 null；第三方路由须声明 org_policy=none。
+%% App 实例级路由在解析明确返回 null 时保持单维限流。目录端点会
+%% 在业务事务中通过可信目录源解析组织，初次 App 建企时组织尚不存在。
+%% 第三方系统仅在路由声明 org_policy=none 时使用单维限流。
 -spec rate_key(map(), atom(), map()) -> {ok, term()} | {error, atom()}.
 rate_key(Route, Bucket, Ctx) ->
     case maps:get(source_kind, Ctx, application) of
@@ -360,7 +367,13 @@ application_rate_key(Route, Bucket, Ctx) ->
                     Id =:= <<"INT-01">>;
                     Id =:= <<"INT-14">>;
                     Id =:= <<"INT-23">>;
-                    Id =:= <<"INT-44">>
+                    Id =:= <<"INT-44">>;
+                    Id =:= <<"INT-43">>;
+                    Id =:= <<"INT-45">>;
+                    Id =:= <<"INT-46">>;
+                    Id =:= <<"INT-47">>;
+                    Id =:= <<"INT-48">>;
+                    Id =:= <<"INT-49">>
                 ->
                     {ok, {Bucket, <<"application:", (tsid_bin(AppId))/binary>>}};
                 <<"INT-24">> ->

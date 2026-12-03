@@ -141,6 +141,7 @@ empty_down_up(Conn) ->
         end,
         source_tables()
     ),
+    ok = scope_migrations(Conn, down),
     %% Recreate the historical prerequisite only while checking migration 177.
     {ok, _} = elib_pg:query(
         Conn,
@@ -159,9 +160,35 @@ empty_down_up(Conn) ->
     {ok, _} = elib_pg:query(
         Conn, <<"ALTER TABLE enterprise_application DROP COLUMN allowed_scopes">>, []
     ),
+    ok = scope_migrations(Conn, up),
     schema(Conn),
-    ?assertEqual(Before, schema_snapshot(Conn)),
+    ?assertEqual(
+        lists:sort([expected_recreated_column(C) || C <- jsone:decode(Before)]),
+        lists:sort(jsone:decode(schema_snapshot(Conn)))
+    ),
     ?assertEqual(BeforeRows, all_rows_snapshot(Conn)).
+
+%% The three physically dropped/re-added columns take fresh attnums in
+%% the two tables retained by historic 177. Verify this exact catalog delta
+%% without dropping any schema fields from the comparison.
+expected_recreated_column(
+    #{
+        <<"table_name">> := Table,
+        <<"column_name">> := Column,
+        <<"ordinal_position">> := Position,
+        <<"dtd_identifier">> := Dtd
+    } = C
+) when
+    (Table =:= <<"enterprise_source_person">> orelse Table =:= <<"enterprise_external_identity">>),
+    (Column =:= <<"integration_system_id">> orelse Column =:= <<"source_kind">> orelse
+        Column =:= <<"source_id">>)
+->
+    C#{
+        <<"ordinal_position">> := Position + 3,
+        <<"dtd_identifier">> := integer_to_binary(binary_to_integer(Dtd) + 3)
+    };
+expected_recreated_column(C) ->
+    C.
 
 populated_down_rejected(Conn) ->
     lists:foreach(
@@ -195,6 +222,39 @@ populated_down_rejected(Conn) ->
     schema(Conn),
     ?assertEqual(BeforeSchema, schema_snapshot(Conn)),
     ?assertEqual(BeforeRows, all_rows_snapshot(Conn)).
+
+scope_migrations(Conn, Direction) ->
+    Names = [
+        "00000303_directory_source_identity_columns",
+        "00000304_directory_source_identity_keys",
+        "00000305_directory_source_identity_guards"
+    ],
+    Ordered =
+        case Direction of
+            up -> Names;
+            down -> lists:reverse(Names)
+        end,
+    lists:foreach(
+        fun(Name) ->
+            File = filename:join(
+                "priv/migrations", Name ++ "." ++ atom_to_list(Direction) ++ ".sql"
+            ),
+            {ok, Sql} = file:read_file(File),
+            {ok, _, _} = epgsql:squery(Conn, "BEGIN"),
+            try
+                lists:foreach(
+                    fun(Result) -> ?assertNotMatch({error, _}, Result) end,
+                    sql_results(epgsql:squery(Conn, Sql))
+                ),
+                {ok, _, _} = epgsql:squery(Conn, "COMMIT")
+            catch
+                Class:Reason:Stack ->
+                    _ = epgsql:squery(Conn, "ROLLBACK"),
+                    erlang:raise(Class, Reason, Stack)
+            end
+        end,
+        Ordered
+    ).
 
 migration_tx(Conn, Direction) ->
     {ok, _, _} = epgsql:squery(Conn, "BEGIN"),

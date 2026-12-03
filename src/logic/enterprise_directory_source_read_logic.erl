@@ -95,6 +95,8 @@ authorized_page(Conn, Ctx, Kind, Opts, Key) ->
         Error -> Error
     end.
 
+context(_, #{source_kind := integration_system} = Ctx, organizations, _) ->
+    {ok, Ctx};
 context(_, Ctx, organizations, _) ->
     {ok, Ctx#{organization_id => 0}};
 context(Conn, Ctx, _, Filter) ->
@@ -126,13 +128,21 @@ pivot(Cursor, Ctx, Kind, Filter, Key) ->
         {ok, P} ->
             Bound =
                 maps:get(<<"family">>, P, undefined) =:= family(Kind) andalso
-                    maps:get(<<"application_id">>, P, undefined) =:= maps:get(application_id, Ctx) andalso
+                    cursor_source_matches(P, Ctx) andalso
                     maps:get(<<"organization_id">>, P, undefined) =:= maps:get(organization_id, Ctx) andalso
                     maps:get(<<"filter">>, P, undefined) =:= Filter,
             cursor_key(Bound, maps:get(<<"sort_tuple">>, P, []));
         {error, _} ->
             {error, invalid_request}
     end.
+
+cursor_source_matches(P, #{source_kind := integration_system, source_id := SystemId}) ->
+    maps:get(<<"source_kind">>, P, undefined) =:= <<"integration_system">> andalso
+        maps:get(<<"source_id">>, P, undefined) =:= SystemId andalso
+        not maps:is_key(<<"application_id">>, P);
+cursor_source_matches(P, #{application_id := AppId}) ->
+    maps:get(<<"application_id">>, P, undefined) =:= AppId andalso
+        not maps:is_key(<<"source_kind">>, P).
 
 cursor_key(true, [Last]) ->
     try
@@ -163,15 +173,35 @@ next_cursor(false, _, _, _, _, _) ->
     {ok, null};
 next_cursor(true, Ctx, Kind, Filter, Items, Key) ->
     Last = maps:get(id_field(Kind), lists:last(Items)),
-    Payload = enterprise_cursor_v2:build_payload(
+    Payload = cursor_payload(Ctx, Kind, Filter, Last),
+    enterprise_cursor_v2:sign(Payload, Key).
+
+cursor_payload(
+    #{source_kind := integration_system, source_id := SystemId} = Ctx,
+    Kind,
+    Filter,
+    Last
+) ->
+    Base = enterprise_cursor_v2:build_payload(
         family(Kind),
         maps:get(organization_id, Ctx),
-        maps:get(application_id, Ctx),
+        SystemId,
         Filter,
         [Last],
         os:system_time(second)
     ),
-    enterprise_cursor_v2:sign(Payload, Key).
+    (maps:remove(<<"application_id">>, Base))#{
+        <<"source_kind">> => <<"integration_system">>, <<"source_id">> => SystemId
+    };
+cursor_payload(#{application_id := AppId} = Ctx, Kind, Filter, Last) ->
+    enterprise_cursor_v2:build_payload(
+        family(Kind),
+        maps:get(organization_id, Ctx),
+        AppId,
+        Filter,
+        [Last],
+        os:system_time(second)
+    ).
 
 decode_item(#{<<"department_external_ids">> := Json} = R) when is_binary(Json) ->
     R#{<<"department_external_ids">> := jsone:decode(Json)};

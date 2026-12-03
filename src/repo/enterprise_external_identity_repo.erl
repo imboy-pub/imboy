@@ -59,7 +59,7 @@ bind_tx(Conn, OrgId, AppId, ExternalUserId, UserId) when
         <<"INSERT INTO ", Tb/binary, " AS existing",
             " (id, organization_id, application_id, external_user_id, user_id, status,",
             " created_at, updated_at)", " VALUES ($1, $2, $3, $4, $5, 'active', $6, $6)",
-            " ON CONFLICT (organization_id, application_id, external_user_id)",
+            " ON CONFLICT (organization_id, source_kind, source_id, external_user_id)",
             " DO UPDATE SET status = 'active', updated_at = EXCLUDED.updated_at",
             " WHERE existing.user_id = EXCLUDED.user_id", " RETURNING ", ?COLUMNS/binary>>,
     case elib_pg:query(Conn, Sql, [Id, OrgId, AppId, ExternalUserId, UserId, Now]) of

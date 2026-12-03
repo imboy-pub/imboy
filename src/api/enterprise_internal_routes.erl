@@ -419,6 +419,7 @@ routes() ->
         },
         #{
             id => <<"INT-43">>,
+            domain => application_and_integration,
             method => <<"POST">>,
             path => <<"/api/internal/v1/directory/sync">>,
             rate_bucket => internal_write,
@@ -427,6 +428,7 @@ routes() ->
         },
         #{
             id => <<"INT-45">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/organizations">>,
             rate_bucket => internal_read,
@@ -435,6 +437,7 @@ routes() ->
         },
         #{
             id => <<"INT-46">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/departments">>,
             rate_bucket => internal_read,
@@ -443,6 +446,7 @@ routes() ->
         },
         #{
             id => <<"INT-47">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/persons">>,
             rate_bucket => internal_read,
@@ -451,6 +455,7 @@ routes() ->
         },
         #{
             id => <<"INT-48">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/memberships">>,
             rate_bucket => internal_read,
@@ -459,6 +464,7 @@ routes() ->
         },
         #{
             id => <<"INT-49">>,
+            domain => application_and_integration,
             method => <<"PATCH">>,
             path => <<"/api/internal/v1/directory/memberships">>,
             rate_bucket => internal_write,

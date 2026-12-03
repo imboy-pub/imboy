@@ -111,6 +111,7 @@ sync_error(idempotency_pending) -> <<"idempotency_conflict">>;
 sync_error(stale_source_version) -> <<"version_conflict">>;
 sync_error(source_version_conflict) -> <<"version_conflict">>;
 sync_error(identity_conflict) -> <<"resource_conflict">>;
+sync_error(resource_conflict) -> <<"resource_conflict">>;
 sync_error(cycle) -> <<"invalid_request">>;
 sync_error(invalid_source_membership_status) -> <<"invalid_request">>;
 sync_error(department_archived) -> <<"resource_conflict">>;

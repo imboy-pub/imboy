@@ -99,16 +99,12 @@ sync_tx(Conn, Ctx, Key, Body) ->
         true -> ok;
         false -> fail(invalid_idempotency_key)
     end,
-    _ = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
-    AppId = maps:get(application_id, Ctx),
+    Locked = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
+    Scope = enterprise_source_scope:from_context(Ctx),
     OrgSpec = maps:get(<<"organization">>, Body),
     ExternalId = maps:get(<<"external_id">>, OrgSpec),
-    Source = must(enterprise_directory_source_repo:organization_tx(Conn, AppId, ExternalId)),
-    Org =
-        case maps:get(<<"organization_id">>, Source) of
-            null -> bootstrap_organization(Conn, Ctx, Source, OrgSpec);
-            _ -> organization(Conn, Source, OrgSpec)
-        end,
+    Source = must(enterprise_directory_source_repo:organization_tx(Conn, Scope, ExternalId)),
+    Org = sync_organization(Conn, Ctx, Locked, Source, OrgSpec),
     OrgId = maps:get(<<"id">>, Org),
     TxCtx = Ctx#{organization_id => OrgId},
     _ = must(enterprise_directory_source_repo:authorize_tx(Conn, TxCtx)),
@@ -123,6 +119,21 @@ sync_tx(Conn, Ctx, Key, Body) ->
         {error, Reason} -> fail(Reason);
         {ok, inserted} -> apply_sync(Conn, TxCtx, Key, Body, Source, Org)
     end.
+
+sync_organization(
+    _,
+    #{source_kind := integration_system, organization_id := OrgId},
+    #{<<"id">> := OrgId} = Org,
+    #{<<"organization_id">> := OrgId},
+    _
+) ->
+    Org;
+sync_organization(_, #{source_kind := integration_system}, _, _, _) ->
+    fail(organization_boundary_violation);
+sync_organization(Conn, Ctx, _, #{<<"organization_id">> := null} = Source, Spec) ->
+    bootstrap_organization(Conn, Ctx, Source, Spec);
+sync_organization(Conn, _, _, Source, Spec) ->
+    organization(Conn, Source, Spec).
 
 bootstrap_organization(Conn, Ctx, Source, Spec) ->
     Org = must(enterprise_directory_source_repo:bootstrap_tx(Conn, Ctx, Source, Spec)),
@@ -149,19 +160,17 @@ organization(Conn, #{<<"organization_id">> := OrgId}, _) ->
     end.
 
 apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
-    AppId = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     OrgId = maps:get(organization_id, Ctx),
     Spec = maps:get(<<"organization">>, Body),
     case version(Source, Spec) of
         replay ->
             ok;
         advance ->
-            _ = must(
-                organization_repo:update_tx(Conn, OrgId, maps:get(<<"name">>, Spec), null, null)
-            ),
+            ok = update_org_name(Conn, Ctx, OrgId, Spec),
             must(
                 enterprise_directory_source_repo:save_organization_tx(
-                    Conn, AppId, maps:get(<<"external_id">>, Spec), OrgId, Spec
+                    Conn, Scope, maps:get(<<"external_id">>, Spec), OrgId, Spec
                 )
             );
         {error, Reason} ->
@@ -169,15 +178,21 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
     end,
     Departments = maps:get(<<"departments">>, Body),
     lists:foreach(
-        fun(Dept) -> department(Conn, AppId, OrgId, Dept) end,
+        fun(Dept) -> department(Conn, Scope, OrgId, Dept) end,
         order_departments([
             Dept
          || Dept <- Departments, maps:get(<<"status">>, Dept) =:= <<"active">>
         ])
     ),
-    lists:foreach(fun(Person) -> person(Conn, Ctx, Person) end, maps:get(<<"persons">>, Body)),
+    %% Person identity spans this source's organizations. Consistent lock
+    %% order across their sync batches avoids AB/BA on overlapping people.
+    People = lists:keysort(1, [
+        {maps:get(<<"external_user_id">>, Person), Person}
+     || Person <- maps:get(<<"persons">>, Body)
+    ]),
+    lists:foreach(fun({_, Person}) -> person(Conn, Ctx, Person) end, People),
     lists:foreach(
-        fun(Dept) -> department(Conn, AppId, OrgId, Dept) end,
+        fun(Dept) -> department(Conn, Scope, OrgId, Dept) end,
         lists:reverse(
             order_departments([
                 Dept
@@ -192,12 +207,8 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
             resource_type => <<"directory_sync">>,
             resource_id => OrgId,
             action => <<"directory.synced">>,
-            actor_role => <<"directory_source">>,
-            detail => #{
-                <<"application_id">> => AppId,
-                <<"credential_id">> => maps:get(credential_id, Ctx),
-                <<"request_digest">> => digest(Body)
-            }
+            actor_role => sync_actor(Ctx),
+            detail => sync_audit_detail(Ctx, Body)
         })
     ),
     _ = must(enterprise_directory_source_repo:authorize_tx(Conn, Ctx)),
@@ -207,6 +218,28 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
         )
     ),
     {ok, applied, #{resource_id => OrgId, response_code => 200, response_body => Response}}.
+
+update_org_name(_, #{source_kind := integration_system}, _, _) ->
+    %% System labels are imported source data and do not overwrite the shared
+    %% local organization name when multiple systems bind the same organization.
+    ok;
+update_org_name(Conn, _, OrgId, Spec) ->
+    _ = must(organization_repo:update_tx(Conn, OrgId, maps:get(<<"name">>, Spec), null, null)),
+    ok.
+
+sync_actor(#{source_kind := integration_system}) -> <<"enterprise_integration_system">>;
+sync_actor(_) -> <<"directory_source">>.
+
+sync_audit_detail(Ctx, Body) ->
+    Base = (enterprise_internal_auth:audit_detail(Ctx))#{
+        <<"credential_id">> => maps:get(credential_id, Ctx),
+        <<"request_digest">> => digest(Body),
+        <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
+    },
+    case maps:find(application_id, Ctx) of
+        {ok, AppId} -> Base#{<<"application_id">> => AppId};
+        error -> Base
+    end.
 
 order_departments([]) ->
     [];
@@ -223,24 +256,24 @@ order_departments(Departments) ->
         _ -> Ready ++ order_departments(Pending)
     end.
 
-department(Conn, AppId, OrgId, Spec) ->
+department(Conn, Scope, OrgId, Spec) ->
     ExternalId = maps:get(<<"external_id">>, Spec),
-    Existing = enterprise_directory_source_repo:department_tx(Conn, AppId, OrgId, ExternalId),
+    Existing = enterprise_directory_source_repo:department_tx(Conn, Scope, OrgId, ExternalId),
     case Existing of
         {error, not_found} ->
-            create_department(Conn, AppId, OrgId, Spec);
+            create_department(Conn, Scope, OrgId, Spec);
         {ok, Source} ->
             case version(Source, Spec) of
                 replay -> ok;
-                advance -> update_department(Conn, AppId, OrgId, Source, Spec);
+                advance -> update_department(Conn, Scope, OrgId, Source, Spec);
                 {error, Reason} -> fail(Reason)
             end;
         {error, Reason} ->
             fail(Reason)
     end.
 
-create_department(Conn, AppId, OrgId, #{<<"status">> := <<"active">>} = Spec) ->
-    ParentId = parent(Conn, AppId, OrgId, maps:get(<<"parent_external_id">>, Spec)),
+create_department(Conn, Scope, OrgId, #{<<"status">> := <<"active">>} = Spec) ->
+    ParentId = parent(Conn, Scope, OrgId, maps:get(<<"parent_external_id">>, Spec)),
     Dept = must(
         organization_department_pg:insert_department_tx(
             Conn,
@@ -254,7 +287,7 @@ create_department(Conn, AppId, OrgId, #{<<"status">> := <<"active">>} = Spec) ->
     must(
         enterprise_directory_source_repo:save_department_tx(
             Conn,
-            AppId,
+            Scope,
             OrgId,
             maps:get(<<"external_id">>, Spec),
             maps:get(id, Dept),
@@ -264,14 +297,14 @@ create_department(Conn, AppId, OrgId, #{<<"status">> := <<"active">>} = Spec) ->
 create_department(_, _, _, _) ->
     fail(department_not_found).
 
-update_department(Conn, AppId, OrgId, Source, Spec) ->
+update_department(Conn, Scope, OrgId, Source, Spec) ->
     DeptId = maps:get(<<"department_id">>, Source),
     Dept = must(organization_department_pg:fetch_department_tx(Conn, OrgId, DeptId)),
-    apply_department(Conn, AppId, OrgId, Dept, Spec),
+    apply_department(Conn, Scope, OrgId, Dept, Spec),
     must(
         enterprise_directory_source_repo:save_department_tx(
             Conn,
-            AppId,
+            Scope,
             OrgId,
             maps:get(<<"external_id">>, Spec),
             DeptId,
@@ -279,9 +312,9 @@ update_department(Conn, AppId, OrgId, Source, Spec) ->
         )
     ).
 
-apply_department(Conn, AppId, OrgId, Dept, #{<<"status">> := <<"active">>} = Spec) ->
+apply_department(Conn, Scope, OrgId, Dept, #{<<"status">> := <<"active">>} = Spec) ->
     DeptId = maps:get(id, Dept),
-    ParentId = parent(Conn, AppId, OrgId, maps:get(<<"parent_external_id">>, Spec)),
+    ParentId = parent(Conn, Scope, OrgId, maps:get(<<"parent_external_id">>, Spec)),
     case maps:get(status, Dept) of
         active ->
             update_active_department(Conn, OrgId, Dept, ParentId, Spec);
@@ -321,8 +354,8 @@ update_active_department(Conn, OrgId, Dept, ParentId, Spec) ->
 
 parent(_, _, _, null) ->
     null;
-parent(Conn, AppId, OrgId, ExternalId) ->
-    Source = must(enterprise_directory_source_repo:department_tx(Conn, AppId, OrgId, ExternalId)),
+parent(Conn, Scope, OrgId, ExternalId) ->
+    Source = must(enterprise_directory_source_repo:department_tx(Conn, Scope, OrgId, ExternalId)),
     DeptId = maps:get(<<"department_id">>, Source),
     case must(organization_department_pg:fetch_department_tx(Conn, OrgId, DeptId)) of
         #{status := active} -> DeptId;
@@ -330,7 +363,7 @@ parent(Conn, AppId, OrgId, ExternalId) ->
     end.
 
 person(Conn, Ctx, Spec) ->
-    AppId = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     ExternalId = maps:get(<<"external_user_id">>, Spec),
     Membership = maps:get(<<"membership">>, Spec),
     SourceStatus = maps:get(<<"source_status">>, Spec),
@@ -344,7 +377,7 @@ person(Conn, Ctx, Spec) ->
             ok
     end,
     Person =
-        case {SourceStatus, enterprise_source_person_repo:find_tx(Conn, AppId, ExternalId)} of
+        case {SourceStatus, enterprise_source_person_repo:find_tx(Conn, Scope, ExternalId)} of
             {<<"removed">>, {ok, Existing}} ->
                 Existing;
             {_, {error, Reason}} when Reason =/= not_found -> fail(Reason);
@@ -352,7 +385,7 @@ person(Conn, Ctx, Spec) ->
                 must(
                     enterprise_source_person_repo:sync_tx(
                         Conn,
-                        AppId,
+                        Scope,
                         ExternalId,
                         maps:get(<<"display_name">>, Spec),
                         SourceStatus,
@@ -363,11 +396,11 @@ person(Conn, Ctx, Spec) ->
     membership(Conn, Ctx, ExternalId, Person, Membership),
     case SourceStatus of
         <<"removed">> ->
-            must(enterprise_directory_source_repo:retire_person_tx(Conn, AppId, ExternalId)),
+            must(enterprise_directory_source_repo:retire_person_tx(Conn, Scope, ExternalId)),
             _ = must(
                 enterprise_source_person_repo:sync_tx(
                     Conn,
-                    AppId,
+                    Scope,
                     ExternalId,
                     maps:get(<<"display_name">>, Spec),
                     SourceStatus,
@@ -379,9 +412,9 @@ person(Conn, Ctx, Spec) ->
     end.
 
 membership(Conn, Ctx, ExternalId, Person, Spec) ->
-    AppId = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     OrgId = maps:get(organization_id, Ctx),
-    Existing = enterprise_directory_source_repo:membership_tx(Conn, AppId, OrgId, ExternalId),
+    Existing = enterprise_directory_source_repo:membership_tx(Conn, Scope, OrgId, ExternalId),
     Source =
         case Existing of
             {error, not_found} ->
@@ -414,7 +447,7 @@ save_projection(Conn, Ctx, ExternalId, Person, Source, Spec) ->
     must(
         enterprise_directory_source_repo:save_membership_tx(
             Conn,
-            maps:get(application_id, Ctx),
+            enterprise_source_scope:from_context(Ctx),
             maps:get(organization_id, Ctx),
             ExternalId,
             Managed,
@@ -425,7 +458,7 @@ save_projection(Conn, Ctx, ExternalId, Person, Source, Spec) ->
     must(
         enterprise_directory_source_repo:save_offboarding_tx(
             Conn,
-            maps:get(application_id, Ctx),
+            enterprise_source_scope:from_context(Ctx),
             maps:get(organization_id, Ctx),
             ExternalId,
             RemovedAt
@@ -436,7 +469,7 @@ project_membership(_, _, #{<<"user_id">> := null}, Source, _) ->
     {maps:get(<<"managed">>, Source), null};
 project_membership(Conn, Ctx, #{<<"user_id">> := UserId}, Source, Spec) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     Status = maps:get(<<"status">>, Spec),
     Managed = maps:get(<<"managed">>, Source),
     case
@@ -447,21 +480,22 @@ project_membership(Conn, Ctx, #{<<"user_id">> := UserId}, Source, Spec) ->
         )
     of
         remove ->
+            must(enterprise_directory_member_repo:ensure_unshared_tx(Conn, Scope, OrgId, UserId)),
             must(
                 enterprise_directory_source_repo:department_members_tx(
-                    Conn, AppId, OrgId, UserId, []
+                    Conn, Scope, OrgId, UserId, []
                 )
             ),
             _ = must(organization_member_logic:directory_remove_tx(Conn, Ctx, OrgId, UserId)),
             {Managed, actual_removed};
         NewManaged ->
             DeptIds = [
-                parent(Conn, AppId, OrgId, ExternalDept)
+                parent(Conn, Scope, OrgId, ExternalDept)
              || ExternalDept <- maps:get(<<"department_external_ids">>, Spec)
             ],
             must(
                 enterprise_directory_source_repo:department_members_tx(
-                    Conn, AppId, OrgId, UserId, DeptIds
+                    Conn, Scope, OrgId, UserId, DeptIds
                 )
             ),
             RemovedAt =
