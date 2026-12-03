@@ -93,29 +93,37 @@ detail(Req0, State) ->
     Uid = maps:get(current_uid, State, 0),
     Qs1 = cowboy_req:parse_qs(Req0),
     Gid = proplists:get_value(<<"gid">>, Qs1, <<>>),
+    IncludeSendPermission =
+        proplists:get_value(<<"include_send_permission">>, Qs1) =:= <<"1">> andalso
+            cowboy_req:method(Req0) =:= <<"GET">>,
+    Req1 =
+        case IncludeSendPermission of
+            true -> cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0);
+            false -> Req0
+        end,
     case workspace_resolver:guard_group_gid(Uid, Gid) of
         {error, {403, Msg}} ->
-            elib_response:error(Req0, Msg, 403);
+            elib_response:error(Req1, Msg, 403);
         %% 边界守卫 DB 异常 fail-closed（503，不吞异常放行）
         {error, {503, Msg}} ->
-            elib_response:error(Req0, Msg, 503);
+            elib_response:error(Req1, Msg, 503);
         ok ->
-            detail_allowed(Req0, Gid, Uid)
+            detail_allowed(Req1, Gid, Uid, IncludeSendPermission)
     end.
 
--spec detail_allowed(cowboy_req:req(), binary(), integer()) -> cowboy_req:req().
-detail_allowed(Req0, Gid, Uid) ->
+-spec detail_allowed(cowboy_req:req(), binary(), integer(), boolean()) -> cowboy_req:req().
+detail_allowed(Req0, Gid, Uid, IncludeSendPermission) ->
     case imboy_error:validate_id(Req0, Gid) of
         {error, Req} ->
             Req;
         {ok, Gid2} ->
             case micro_community_access_logic:guard_group_detail(Uid, Gid2) of
-                ok -> detail_read(Req0, Gid2);
+                ok -> detail_read(Req0, Gid2, Uid, IncludeSendPermission);
                 {error, {Code, Msg}} -> elib_response:error(Req0, Msg, Code)
             end
     end.
 
-detail_read(Req0, Gid2) ->
+detail_read(Req0, Gid2, Uid, IncludeSendPermission) ->
     % P1-7b: 显式安全列（排除 chat_aes_key）
     % e2ee_mode 必须随详情下发：客户端（group_api.dart P0-B B4）依赖它
     % 同步本地加密旗标，覆盖「开关广播后才入群」的成员；此前列清单
@@ -130,8 +138,30 @@ detail_read(Req0, Gid2) ->
         {error, _Reason} ->
             elib_response:error(Req0, "群组不存在");
         G ->
-            elib_response:success(Req0, group_logic:group_transfer(G), "success.")
+            Detail = group_logic:group_transfer(G),
+            Payload = maybe_send_permission(IncludeSendPermission, Detail, G, Gid2, Uid),
+            elib_response:success(Req0, Payload, "success.")
     end.
+
+maybe_send_permission(true, Detail, Group, Gid, Uid) when is_integer(Uid), Uid > 0 ->
+    Detail#{
+        <<"send_permission">> => #{
+            <<"gid">> => Gid,
+            <<"self_uid">> => Uid,
+            <<"send_allowed">> => send_allowed(Group, Gid, Uid)
+        }
+    };
+maybe_send_permission(_, Detail, _, _, _) ->
+    Detail.
+
+send_allowed(#{<<"status">> := 1}, Gid, Uid) ->
+    try
+        group_member_logic:send_precheck(Gid, Uid) =:= member
+    catch
+        _:_ -> false
+    end;
+send_allowed(_, _, _) ->
+    false.
 
 %% @doc 面对面建群
 %% 通过面对面建群功能创建群组
@@ -739,7 +769,8 @@ qrcode_token(Req, State) ->
                 {ok, Invite} -> elib_response:success(Req, Invite);
                 {error, {Code, Msg}} -> elib_response:error(Req, Msg, Code)
             end;
-        _ -> elib_response:error(Req, <<"method not allowed">>, 405)
+        _ ->
+            elib_response:error(Req, <<"method not allowed">>, 405)
     end.
 
 -spec qrcode(cowboy_req:req(), map()) -> cowboy_req:req().
@@ -751,12 +782,14 @@ qrcode(Req, State) ->
     %% Legacy md5(exp + app key) is deliberately rejected. The query's exp is
     %% only a display hint; signed claims are the sole expiration authority.
     case group_logic:redeem_qrcode_invite(Uid, Gid, Token) of
-        ok -> qrcode_group_card(Req, Gid, Uid);
+        ok ->
+            qrcode_group_card(Req, Gid, Uid);
         {error, {Code, Msg}} when is_integer(Code) ->
             elib_response:error(Req, Msg, Code);
         {error, workspace_membership_required} ->
             elib_response:error(Req, <<"workspace_membership_required"/utf8>>, 409);
-        {error, JoinError} -> elib_response:error(Req, JoinError)
+        {error, JoinError} ->
+            elib_response:error(Req, JoinError)
     end.
 
 qrcode_group_card(Req, Gid, Uid) ->
@@ -766,12 +799,17 @@ qrcode_group_card(Req, Gid, Uid) ->
             case group_logic:find_member(Gid, Uid) of
                 Member when is_map(Member), map_size(Member) > 0 ->
                     [Card] = group_member_transfer:member_list([Member]),
-                    elib_response:success(Req, group_logic:group_transfer(
-                        Group#{<<"type">> => <<"group">>, <<"group_member">> => Card}
-                    ));
-                _ -> elib_response:error(Req, <<"群成员状态暂不可用"/utf8>>, 503)
+                    elib_response:success(
+                        Req,
+                        group_logic:group_transfer(
+                            Group#{<<"type">> => <<"group">>, <<"group_member">> => Card}
+                        )
+                    );
+                _ ->
+                    elib_response:error(Req, <<"群成员状态暂不可用"/utf8>>, 503)
             end;
-        _ -> elib_response:error(Req, <<"群组不存在"/utf8>>, 404)
+        _ ->
+            elib_response:error(Req, <<"群组不存在"/utf8>>, 404)
     end.
 
 %% @doc 获取或更新群备注（仅自己可见）
