@@ -139,6 +139,10 @@ t_rate_fail_closed() ->
         ?assertEqual(
             {error, security_gate_closed},
             enterprise_internal_auth:rate_key(#{id => <<"INT-02">>}, internal_write, InstanceAppCtx)
+        ),
+        ?assertEqual(
+            {error, organization_boundary_violation},
+            enterprise_internal_auth:rate_key(#{id => <<"INT-24">>}, internal_read, InstanceAppCtx)
         )
     after
         application:unset_env(imboy, enterprise_internal_rate_limits)

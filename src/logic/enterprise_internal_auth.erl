@@ -363,6 +363,9 @@ application_rate_key(Route, Bucket, Ctx) ->
                     Id =:= <<"INT-44">>
                 ->
                     {ok, {Bucket, <<"application:", (tsid_bin(AppId))/binary>>}};
+                <<"INT-24">> ->
+                    %% The workspace list requires a resolved organization.
+                    {error, organization_boundary_violation};
                 _ ->
                     {error, security_gate_closed}
             end;
