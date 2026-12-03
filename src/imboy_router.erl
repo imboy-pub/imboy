@@ -1492,6 +1492,7 @@ web_human_routes(Sources) ->
         {"msg", [<<"GET">>], access},
         {"msg/result", [<<"GET">>], access},
         {"e2ee/user_keys", [<<"GET">>], access},
+        {"e2ee/group_history_grant", [<<"GET">>], access},
         {"e2ee/report_device_key", [<<"POST">>], access},
         {"e2ee/devices", [<<"GET">>], access},
         {"e2ee/olm/get_identity", [<<"GET">>], access},
