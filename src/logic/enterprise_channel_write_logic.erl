@@ -144,22 +144,39 @@ locate(Conn, Ctx, Id, Lock) ->
         _ -> fail(internal_error)
     end.
 
+%% BE06 N-3（FP-06-5 §2）：actor_role/detail 走 BE12 §D 单一 helper 归因，
+%% 杜绝系统路径伪造 App actor（审计失真，ADR-08/PRD §6.5）。App 行 detail
+%% 保留 application_id/correlation_id 原键 + 追加 source 双键与
+%% origin_application_id（jsonb 追加，历史行不改写，PRD §7.4）；integration
+%% 行不产 application_id/origin 键（不伪造 null App 归属，BE03 §A6 同款），
+%% 以 source 双键归因。
 audit(Conn, Ctx, Id, Op) ->
     case
         enterprise_audit_event_repo:append_tx(Conn, maps:get(organization_id, Ctx), #{
             resource_type => <<"channel">>,
             resource_id => Id,
             action => <<"channel.", (atom_to_binary(Op, utf8))/binary>>,
-            actor_role => <<"application">>,
-            detail => #{
-                application_id => maps:get(application_id, Ctx),
-                correlation_id => maps:get(correlation_id, Ctx)
-            }
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => audit_detail(Ctx)
         })
     of
         {ok, _} -> ok;
         _ -> fail(internal_error)
     end.
+
+-spec audit_detail(map()) -> map().
+audit_detail(Ctx) ->
+    Base =
+        case maps:get(source_kind, Ctx, application) of
+            application ->
+                #{application_id => maps:get(application_id, Ctx, null)};
+            integration_system ->
+                #{}
+        end,
+    maps:merge(
+        Base#{correlation_id => maps:get(correlation_id, Ctx, null)},
+        enterprise_internal_auth:audit_detail(Ctx)
+    ).
 
 view(Row) ->
     (maps:with(

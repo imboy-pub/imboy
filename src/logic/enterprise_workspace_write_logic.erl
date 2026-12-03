@@ -80,7 +80,11 @@ mutate(Conn, Ctx, Op, Row, Body, _Digest) ->
 
 create_tx(Conn, Ctx, Body, Key) ->
     Owner = maps:get(<<"owner_user_id">>, Body),
-    App = integer_to_binary(maps:get(application_id, Ctx)),
+    %% BE06 FP-06-5：请求标记取认证来源身份（消灭 ibs_ Ctx 缺 application_id
+    %% 键的 badarg）。App 分支产物逐字不变；系统分支加 sys- 前缀+系统 id，
+    %% 隔离跨来源 request_id 同形碰撞（idempotency 主作用域已在 BE12 按
+    %% (source_kind, source_id) 分键，此处是资源侧二次标记）。
+    App = source_ref_bin(Ctx),
     Token = binary:encode_hex(crypto:hash(sha256, Key), lowercase),
     Request = <<"internal-", App/binary, "-", Token/binary>>,
     Result =
@@ -140,22 +144,47 @@ lock(Conn, Ctx, Id) ->
         {error, _} -> fail(internal_error)
     end.
 
+%% BE06 N-3（FP-06-5 §2）：actor_role/detail 走 BE12 §D 单一 helper 归因，
+%% 杜绝系统路径伪造 App actor（审计失真，ADR-08/PRD §6.5）。App 行 detail
+%% 保留 application_id/correlation_id 原键 + 追加 source 双键与
+%% origin_application_id（jsonb 追加，历史行不改写，PRD §7.4）；integration
+%% 行不产 application_id/origin 键（不伪造 null App 归属，BE03 §A6 同款），
+%% 以 source 双键归因。
 audit(Conn, Ctx, Id, Op) ->
     case
         enterprise_audit_event_repo:append_tx(Conn, maps:get(organization_id, Ctx), #{
             resource_type => <<"workspace">>,
             resource_id => Id,
             action => <<"workspace.", (atom_to_binary(Op, utf8))/binary>>,
-            actor_role => <<"application">>,
-            detail => #{
-                application_id => maps:get(application_id, Ctx),
-                correlation_id => maps:get(correlation_id, Ctx)
-            }
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => audit_detail(Ctx)
         })
     of
         {ok, _} -> ok;
         {error, _} -> fail(internal_error)
     end.
+
+-spec audit_detail(map()) -> map().
+audit_detail(Ctx) ->
+    Base =
+        case maps:get(source_kind, Ctx, application) of
+            application ->
+                #{application_id => maps:get(application_id, Ctx, null)};
+            integration_system ->
+                #{}
+        end,
+    maps:merge(
+        Base#{correlation_id => maps:get(correlation_id, Ctx, null)},
+        enterprise_internal_auth:audit_detail(Ctx)
+    ).
+
+%% @doc 资源侧请求标记的来源段：App=application_id（历史逐字）；系统=
+%% sys-<system_id>（FP-06-5；无 App 归属可写）。
+-spec source_ref_bin(map()) -> binary().
+source_ref_bin(#{source_kind := integration_system, source_id := SysId}) ->
+    <<"sys-", (integer_to_binary(SysId))/binary>>;
+source_ref_bin(#{application_id := AppId}) ->
+    integer_to_binary(AppId).
 
 view(Row) ->
     maps:merge(
