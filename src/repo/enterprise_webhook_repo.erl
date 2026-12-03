@@ -23,6 +23,8 @@
     bot_username/1,
     delivery_bot_id/1,
     principal_of_delivery/1,
+    system_delivery_bot_id/1,
+    system_of_delivery/1,
     find_application_by_principal_tx/3,
     find_bot_config_tx/2,
     upsert_config_tx/5,
@@ -31,8 +33,10 @@
     get_secret/1,
     encrypt_secret/1,
     insert_delivery_tx/2,
+    insert_system_delivery_tx/2,
     find_delivery_tx/2,
     page_deliveries_tx/6,
+    page_deliveries_system_tx/6,
     list_deliveries_admin_tx/6,
     delivery_stats_tx/3,
     purgeable_tx/4
@@ -60,7 +64,18 @@ bot_username(ApplicationKey) ->
 delivery_bot_id(PrincipalUid) ->
     <<?DELIVERY_PREFIX/binary, (integer_to_binary(PrincipalUid))/binary>>.
 
+%% BE11（ADR-08 来源解耦）：system 腿 bot_id 命名空间 'esys:<system_id>'。
+%% 只镜像 bot_id 冒号命名空间（PREP-25 F-4：bot 行 username 的 'eapp_' 下划线
+%% 形态是 App 腿载体专属，system 腿无 bot 行故无 username 形态）。
+-define(SYSTEM_DELIVERY_PREFIX, <<"esys:">>).
+
+-spec system_delivery_bot_id(integer()) -> binary().
+system_delivery_bot_id(SystemId) ->
+    <<?SYSTEM_DELIVERY_PREFIX/binary, (integer_to_binary(SystemId))/binary>>.
+
 %% @doc 从 bot_delivery.bot_id 提取 principal uid（非企业行返回 error）。
+%% BE11：'eapp:' 解析逐字节不变；'esys:' 反解 system_id（双证之一）；非两
+%% 前缀仍 error（PREP-25 §B-6 验证点 1）。
 -spec principal_of_delivery(binary()) -> {ok, integer()} | error.
 principal_of_delivery(<<"eapp:", Rest/binary>>) ->
     try
@@ -69,6 +84,18 @@ principal_of_delivery(<<"eapp:", Rest/binary>>) ->
         _:_ -> error
     end;
 principal_of_delivery(_) ->
+    error.
+
+%% @doc 'esys:' 前缀反解 integration_system_id（双证之一——replay owner 与
+%% worker secret 解析按行内 ewh_owner_integration_system_id 双证对照）。
+-spec system_of_delivery(binary()) -> {ok, integer()} | error.
+system_of_delivery(<<"esys:", Rest/binary>>) ->
+    try
+        {ok, binary_to_integer(Rest)}
+    catch
+        _:_ -> error
+    end;
+system_of_delivery(_) ->
     error.
 
 %%%===================================================================
@@ -288,7 +315,9 @@ insert_delivery_tx(
 %% @doc 按 delivery_id 取 outbox 行（tx 直连版——replay 在调用方事务内，
 %% 必须与业务写入同连接读取：池化连接读不到调用方未提交的状态变更，
 %% 且 eunit 直连模式下池不可用）。SQL 含 FULL-03 账本列（ownership/代际/
-%% 重放来源/版本/认领时刻）。
+%% 重放来源/版本/认领时刻）。BE11：增 ewh_owner_integration_system_id
+%% （system 腿 ownership 双证列；App 行恒 NULL——加列为加性，App 行值形态
+%% 逐字节不变）。
 -spec find_delivery_tx(any(), binary()) -> {ok, map()} | {error, notfound | term()}.
 find_delivery_tx(Conn, DeliveryId) ->
     Tb = elib_pg_sql:public_tablename(<<"bot_delivery">>),
@@ -297,7 +326,8 @@ find_delivery_tx(Conn, DeliveryId) ->
             "SELECT delivery_id, bot_id, event_type, payload::text AS payload,"
             " reply_context, correlation_id, idempotency_key, status,"
             " attempt_count, next_retry_at, webhook_url, webhook_host, pinned_ip,"
-            " ewh_owner_organization_id, ewh_owner_application_id, ewh_replay_of,"
+            " ewh_owner_organization_id, ewh_owner_application_id,"
+            " ewh_owner_integration_system_id, ewh_replay_of,"
             " ewh_endpoint_generation, ewh_ledger_version, ewh_claimed_at,"
             " created_at, updated_at FROM ",
             Tb/binary,
@@ -306,6 +336,121 @@ find_delivery_tx(Conn, DeliveryId) ->
     case elib_pg:query(Conn, Sql, [DeliveryId]) of
         {ok, [Row | _]} -> {ok, Row};
         {ok, []} -> {error, notfound};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% @doc BE11 system 腿投递入箱（ADR-08）：与 insert_delivery_tx/2 同表同
+%% ON CONFLICT 幂等语义；差异仅 ownership 列——ewh_owner_integration_system_id
+%% 非空（ck_bwd_owner_exclusive 下 App 列恒 NULL），bot_id 恒 'esys:' 命名
+%% 空间（跨域冒充由前缀物理可分派 + 恰一 CHECK 结构性封堵）。
+%% App 行 INSERT（insert_delivery_tx/2）逐字不动——PREP-25 §B-6 验证点 3。
+-spec insert_system_delivery_tx(any(), map()) ->
+    {ok, inserted | duplicate} | {error, term()}.
+insert_system_delivery_tx(
+    Conn,
+    #{
+        delivery_id := Did,
+        bot_id := BotId,
+        correlation_id := Corr,
+        idempotency_key := Idem,
+        webhook_url := WebhookUrl,
+        webhook_host := Host,
+        pinned_ip := PinnedIP
+    } = D
+) ->
+    EventType = maps:get(event_type, D, <<"message">>),
+    Payload = maps:get(payload, D, <<"{}">>),
+    Corr = maps:get(correlation_id, D, <<"">>),
+    Idem = maps:get(idempotency_key, D),
+    WebhookUrl = maps:get(webhook_url, D),
+    Host = maps:get(webhook_host, D),
+    PinnedIP = maps:get(pinned_ip, D),
+    OrgId = maps:get(owner_organization_id, D, null),
+    SysId = maps:get(owner_integration_system_id, D, null),
+    ReplayOf = maps:get(replay_of, D, null),
+    Generation = maps:get(endpoint_generation, D, 0),
+    Tb = elib_pg_sql:public_tablename(<<"bot_delivery">>),
+    Sql =
+        <<"INSERT INTO ", Tb/binary,
+            " (delivery_id, bot_id, event_type, payload, reply_context,"
+            " correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,"
+            " ewh_owner_organization_id, ewh_owner_integration_system_id, ewh_replay_of,"
+            " ewh_endpoint_generation)"
+            " VALUES ($1,$2,$3,$4::jsonb,'',$5,$6,$7,$8,$9,$10,$11,$12,$13)"
+            " ON CONFLICT (idempotency_key) DO NOTHING">>,
+    case
+        elib_pg:execute_count(Conn, Sql, [
+            Did,
+            BotId,
+            EventType,
+            Payload,
+            Corr,
+            Idem,
+            WebhookUrl,
+            Host,
+            PinnedIP,
+            OrgId,
+            SysId,
+            ReplayOf,
+            Generation
+        ])
+    of
+        {ok, 0} ->
+            {ok, duplicate};
+        {ok, _Count} ->
+            {ok, inserted};
+        {error, #error{code = <<"23505">>}} ->
+            {ok, duplicate};
+        {error, Reason} ->
+            ?ERROR_LOG("ewh insert_system_delivery error ~p~n", [Reason]),
+            {error, Reason}
+    end.
+
+%% @doc BE11 system 腿投递列表（INT-53）：与 page_deliveries_tx/6 同 keyset
+%% 方言/同排序/同硬上限，归属过滤换 (org, system) 双列（system 腿行由
+%% ck_bwd_owner_exclusive 保证 App 列 NULL——两读面互不可见）。
+-spec page_deliveries_system_tx(
+    any(),
+    integer(),
+    integer(),
+    undefined | binary(),
+    undefined | {binary(), binary()},
+    pos_integer()
+) ->
+    {ok, [map()]} | {error, term()}.
+page_deliveries_system_tx(Conn, OrgId, SystemId, Status, After, Limit) ->
+    Tb = elib_pg_sql:public_tablename(<<"bot_delivery">>),
+    BaseWhere =
+        case Status of
+            undefined ->
+                <<"ewh_owner_organization_id = $1 AND ewh_owner_integration_system_id = $2">>;
+            _ ->
+                <<
+                    "ewh_owner_organization_id = $1 AND ewh_owner_integration_system_id = $2"
+                    " AND status = $3"
+                >>
+        end,
+    BaseParams =
+        case Status of
+            undefined -> [OrgId, SystemId];
+            S -> [OrgId, SystemId, S]
+        end,
+    {Where, Params} = keyset_where(BaseWhere, BaseParams, After),
+    LimitP = length(Params) + 1,
+    Sql =
+        <<
+            "SELECT delivery_id, event_type, status, attempt_count, webhook_host,"
+            " ewh_replay_of, ewh_ledger_version, ewh_claimed_at, created_at, updated_at"
+            " FROM ",
+            Tb/binary,
+            " WHERE ",
+            Where/binary,
+            " ORDER BY created_at DESC, delivery_id DESC LIMIT $",
+            (integer_to_binary(LimitP))/binary
+        >>,
+    case elib_pg:query(Conn, Sql, Params ++ [Limit]) of
+        {ok, Rows} when is_list(Rows) -> {ok, Rows};
+        {ok, _N} when is_integer(_N) -> {ok, []};
         {error, Reason} -> {error, Reason}
     end.
 

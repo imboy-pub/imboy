@@ -531,6 +531,50 @@ routes() ->
             sender_mode => none,
             domain => integration_system,
             org_policy => none
+        },
+        %% ---- BE11（ADR-08 webhook 来源解耦）：INT-52..55 system 腿自服务
+        %% 新路径族（★草案号 provisional，终号 INT01 冻结；F-4 冻结=新路径族
+        %% 不与 INT-12/13/23/32 双 actor 同路径）。domain=integration_system
+        %% （INT-51 先例）；幂等 required（upsert/replay/ping 幂等资源）。
+        #{
+            id => <<"INT-52">>,
+            method => <<"PUT">>,
+            path => <<"/api/internal/v1/integration/webhook">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => none
+        },
+        #{
+            id => <<"INT-53">>,
+            method => <<"GET">>,
+            path => <<"/api/internal/v1/integration/webhook/deliveries">>,
+            rate_bucket => internal_read,
+            idempotency => not_required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => none
+        },
+        #{
+            id => <<"INT-54">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => none
+        },
+        #{
+            id => <<"INT-55">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/webhook/test-delivery">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => none
         }
     ].
 

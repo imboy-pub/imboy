@@ -235,10 +235,13 @@ insert_human_system_tx(_Conn, _Kind, _OrgId, _SystemId, _SenderKind, _Uid, _RowI
 %% 企业托管行有 origin（application_id 恒非空），Human/E2EE 行无行 → skip）。
 -spec find_by_msg_id_tx(any(), binary()) -> {ok, map()} | {error, term()}.
 find_by_msg_id_tx(Conn, MsgId) when is_binary(MsgId) ->
+    %% BE11：SELECT 补 origin_kind / integration_system_id（BE08 307 落列但
+    %% 本查询未带上——webhook delivered/read 链 origin_ctx B.3 system 分支
+    %% 依赖这两列，缺列恒 skip（focused 套件 t08 实证）；App 行两值不变。
     Sql =
         <<
             "SELECT id, conversation_kind, organization_id, application_id, sender_kind,"
-            " sender_user_id, msg_row_id, msg_id FROM ",
+            " sender_user_id, msg_row_id, msg_id, origin_kind, integration_system_id FROM ",
             (tablename())/binary,
             " WHERE msg_id = $1 LIMIT 1"
         >>,

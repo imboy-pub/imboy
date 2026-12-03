@@ -39,14 +39,18 @@
     events_whitelist/0,
     ping_event_type/0,
     envelope/3,
+    envelope_v2/3,
     envelope_keys/0,
+    envelope_keys/1,
     signature_base/2,
     signature_headers/0,
     sign/2,
     verify/4,
     verify_within/5,
     configure_tx/3,
+    configure_system_tx/3,
     replay_tx/3,
+    admin_replay_tx/2,
     emit_event_tx/4,
     emit_event_failed/4,
     emit_ping_tx/2,
@@ -55,6 +59,7 @@
     emit_cs_session_changed/2,
     execute_delivery/1,
     deliveries_tx/4,
+    deliveries_system_tx/4,
     delivery_stats_tx/2,
     purgeable_tx/3,
     retention_days/0,
@@ -101,6 +106,20 @@
     <<"application_id">>,
     <<"resource">>
 ]).
+%% BE11（ADR-08 / PREP-25 §B-9 冻结）：信封 v2——v1 去 application_id（system
+%% 来源无 App 语义，避免 null 键歧义）+ 新增 source{kind,id,display}。v1
+%% 字节不动（App 投递链红线，ADR-10）；消费侧未知 version fail-closed 丢弃
+%% + metric（ADR-05 Flutter 未知 origin 同范式）。
+-define(ENVELOPE_V2_KEYS, [
+    <<"event_id">>,
+    <<"delivery_id">>,
+    <<"event_type">>,
+    <<"version">>,
+    <<"occurred_at">>,
+    <<"organization_id">>,
+    <<"resource">>,
+    <<"source">>
+]).
 -define(ENVELOPE_RESOURCE_KEYS, [<<"type">>, <<"id">>]).
 
 %% 签名头名（冻结合同；rotation/重放两侧共用同一组名字）
@@ -135,10 +154,17 @@
 events_whitelist() ->
     ?EVENTS_WHITELIST.
 
-%% @doc 信封键集（封闭；测试逐键断言）。
+%% @doc 信封键集（封闭；测试逐键断言）。BE11：版本化 envelope_keys(1)/(2)；
+%% 无参形态保留（App 腿兼容=v1）。
 -spec envelope_keys() -> {[binary()], [binary()]}.
 envelope_keys() ->
     {?ENVELOPE_KEYS, ?ENVELOPE_RESOURCE_KEYS}.
+
+-spec envelope_keys(1 | 2) -> {[binary()], [binary()]}.
+envelope_keys(1) ->
+    {?ENVELOPE_KEYS, ?ENVELOPE_RESOURCE_KEYS};
+envelope_keys(2) ->
+    {?ENVELOPE_V2_KEYS, ?ENVELOPE_RESOURCE_KEYS}.
 
 %% @doc 投递头名合同（timestamp/signature/delivery/event 四头，名字稳定）。
 -spec signature_headers() -> map().
@@ -177,6 +203,29 @@ envelope(Ctx, EventType, Resource) ->
         <<"resource">> => #{
             <<"type">> => maps:get(resource_type, Resource),
             <<"id">> => maps:get(resource_id, Resource)
+        }
+    }.
+
+%% @doc BE11 信封 v2（system 腿）：version=2，键集 = v1 去 application_id +
+%% source{kind,id,display}（display=系统注册 display_name 快照——emit 时读
+%% 系统行，调用方不可逐请求伪造，ADR-05 纪律）。签名合同零变化。
+-spec envelope_v2(map(), binary(), map()) -> map().
+envelope_v2(Ctx, EventType, Resource) ->
+    #{
+        <<"event_id">> => maps:get(event_id, Resource),
+        <<"delivery_id">> => maps:get(delivery_id, Resource),
+        <<"event_type">> => EventType,
+        <<"version">> => 2,
+        <<"occurred_at">> => occurred_at(),
+        <<"organization_id">> => maps:get(organization_id, Ctx),
+        <<"resource">> => #{
+            <<"type">> => maps:get(resource_type, Resource),
+            <<"id">> => maps:get(resource_id, Resource)
+        },
+        <<"source">> => #{
+            <<"kind">> => <<"integration_system">>,
+            <<"id">> => maps:get(integration_system_id, Ctx),
+            <<"display">> => maps:get(source_display, Ctx, null)
         }
     }.
 
@@ -390,19 +439,43 @@ emit_event_tx(Conn, Ctx, EventType, Resource0) when is_binary(EventType) ->
         false ->
             {ok, skipped};
         true ->
-            Principal = maps:get(principal_user_id, Ctx, undefined),
-            case is_integer(Principal) andalso Principal > 0 of
-                false ->
-                    {ok, skipped};
+            case is_system_ctx(Ctx) of
                 true ->
-                    case subscribed(Conn, Principal, EventType) of
+                    %% BE11 system 腿（ADR-08）：配置查 enterprise_webhook_config
+                    %% （status=1 门镜像 subscribed/3 的 bot 行 status=1）。
+                    case subscribed_system(Conn, Ctx, EventType) of
                         true ->
-                            do_emit(Conn, Ctx, EventType, Resource0);
+                            do_emit_system(Conn, Ctx, EventType, Resource0);
                         false ->
                             {ok, skipped}
+                    end;
+                false ->
+                    %% App 腿逐字不动（ewh_owner_application_id 链红线，ADR-10）。
+                    Principal = maps:get(principal_user_id, Ctx, undefined),
+                    case is_integer(Principal) andalso Principal > 0 of
+                        false ->
+                            {ok, skipped};
+                        true ->
+                            case subscribed(Conn, Principal, EventType) of
+                                true ->
+                                    do_emit(Conn, Ctx, EventType, Resource0);
+                                false ->
+                                    {ok, skipped}
+                            end
                     end
             end
     end.
+
+%% @doc BE11 来源 Ctx 判别：system Ctx 形态 #{source_kind => integration_system,
+%% integration_system_id => Id}（origin_ctx B.3 / emit_cs 双轨 / ibs_ 认证域注入
+%% 三处同形）。非该形态一律按 App 腿处理（向后兼容）。
+-spec is_system_ctx(map()) -> boolean().
+is_system_ctx(#{source_kind := integration_system, integration_system_id := Id}) when
+    is_integer(Id)
+->
+    true;
+is_system_ctx(_) ->
+    false.
 
 do_emit(Conn, Ctx, EventType, Resource0) ->
     Principal = maps:get(principal_user_id, Ctx, undefined),
@@ -451,6 +524,108 @@ current_generation(Conn, Principal) ->
     case enterprise_webhook_repo:find_bot_config_tx(Conn, Principal) of
         {ok, Row} -> maps:get(<<"ewh_endpoint_generation">>, Row, 0);
         _ -> 0
+    end.
+
+%%%===================================================================
+%%% BE11 system 腿（ADR-08）：emit 入箱 / 配置解析 / 订阅判定
+%%%===================================================================
+
+%% @doc system 腿入箱：与 do_emit 同 guard→pin→入箱管线（guard 拒 → skipped
+%% 旁路不阻断主链，ACC-8.6.7 承载点逐字对等）；差异=信封 v2 + 'esys:' bot_id +
+%% system ownership 列（ck_bwd_owner_exclusive 下 App 列恒 NULL）。
+do_emit_system(Conn, Ctx, EventType, Resource0) ->
+    case bot_webhook_guard:validate_and_pin(system_url(Conn, Ctx)) of
+        {ok, Pin} ->
+            EventId = maps:get(event_id, Resource0, new_event_id()),
+            DeliveryId = new_delivery_id(),
+            Resource = Resource0#{
+                event_id => EventId,
+                delivery_id => DeliveryId
+            },
+            Env = envelope_v2(Ctx, EventType, Resource),
+            SysId = maps:get(integration_system_id, Ctx),
+            Delivery = #{
+                delivery_id => DeliveryId,
+                bot_id => enterprise_webhook_repo:system_delivery_bot_id(SysId),
+                event_type => EventType,
+                payload => jsone:encode(Env),
+                correlation_id => new_correlation_id(),
+                %% 幂等键作用域镜像 ADR-08 幂等 PK 形（PREP-15 F-5(a) 采纳）：
+                %% evt 键按 (org, system) 定域——system 行与 App 行物理分键
+                %% （bot_id 前缀可分派），event_id 全局唯一碰撞可忽略与 App 同源。
+                idempotency_key => <<"evt-", EventId/binary>>,
+                webhook_url => system_url(Conn, Ctx),
+                webhook_host => maps:get(host, Pin),
+                pinned_ip => ip_to_binary(maps:get(ip, Pin)),
+                owner_organization_id => maps:get(organization_id, Ctx),
+                owner_integration_system_id => SysId,
+                endpoint_generation => system_generation(Conn, Ctx)
+            },
+            case enterprise_webhook_repo:insert_system_delivery_tx(Conn, Delivery) of
+                {ok, inserted} ->
+                    metric_emit(emitted),
+                    {ok, emitted};
+                {ok, duplicate} ->
+                    metric_emit(duplicate),
+                    {ok, skipped};
+                {error, Reason} ->
+                    {error, Reason}
+            end;
+        {error, Reason} ->
+            ?WARN_LOG("[BE11] webhook system emit guard rejected: ~p~n", [Reason]),
+            metric_emit(skipped),
+            {ok, skipped}
+    end.
+
+%% @doc system 腿订阅判定：(org, system) 活配置行 status=1 且 event ∈ events
+%% （镜像 subscribed/3 bot 行 status=1 门；软删行不解析）。
+subscribed_system(Conn, Ctx, EventType) ->
+    case config_row(Conn, Ctx) of
+        {ok, #{<<"status">> := 1, <<"events">> := EventsJson}} ->
+            Events =
+                try
+                    jsone:decode(EventsJson)
+                catch
+                    _:_ -> []
+                end,
+            is_list(Events) andalso lists:member(EventType, Events);
+        _ ->
+            false
+    end.
+
+%% @doc system 腿端点解析：活配置 url（status=1 且非空；镜像 current_url/2）。
+system_url(Conn, Ctx) ->
+    case config_row(Conn, Ctx) of
+        {ok, #{<<"status">> := 1, <<"url">> := Url}} when Url =/= <<>> ->
+            Url;
+        _ ->
+            <<>>
+    end.
+
+%% @doc system 腿配置代际（镜像 current_generation/2 缺省 0）。
+system_generation(Conn, Ctx) ->
+    case config_row(Conn, Ctx) of
+        {ok, #{<<"endpoint_generation">> := G}} when is_integer(G) -> G;
+        _ -> 0
+    end.
+
+config_row(Conn, Ctx) ->
+    enterprise_webhook_config_repo:find_live_tx(
+        Conn, maps:get(organization_id, Ctx), maps:get(integration_system_id, Ctx)
+    ).
+
+%% @doc source.display 快照（信封 v2）：emit 时读系统注册 display_name——
+%% 调用方不可逐请求伪造（ADR-05 纪律）。读不到 → null（不阻断旁路纪律）。
+source_display_tx(Conn, SystemId) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<"SELECT display_name FROM enterprise_integration_system WHERE id = $1">>,
+            [SystemId]
+        )
+    of
+        {ok, [#{<<"display_name">> := D} | _]} -> D;
+        _ -> null
     end.
 
 %% @doc message.enterprise.failed（业务 {error} 后由 handler 在 ROLLBACK 之后
@@ -568,13 +743,27 @@ emit_read_for(_) ->
 
 %% origin 行 → emit Ctx（org/app/principal）。principal 缺失 → emit_event_tx
 %% 会按 skipped 旁路（此处只组装，不做硬失败）。
+%% BE11 B.3 必改（PREP-25 §C.2 差点 2 冻结）：ADR-05 后 system 来源消息的
+%% origin 行 application_id 为 NULL、integration_system_id 非空——原硬门
+%% is_integer(OrgId) andalso is_integer(AppId) 会把 system 消息的
+%% delivered/read 全部静默 error。App 分支逐字保留；system 分支组装
+%% is_system_ctx 形态 Ctx（with_principal_tx 对 system Ctx 原样返回——BE05
+%% guard 先例，禁直调硬取 application_id 的 App 预取）。
 origin_ctx(Conn, Origin) ->
     OrgId = maps:get(<<"organization_id">>, Origin, undefined),
     AppId = maps:get(<<"application_id">>, Origin, undefined),
+    SysId = maps:get(<<"integration_system_id">>, Origin, undefined),
     case is_integer(OrgId) andalso is_integer(AppId) of
         true ->
             Ctx0 = #{organization_id => OrgId, application_id => AppId},
             {ok, with_principal_tx(Conn, Ctx0)};
+        false when is_integer(OrgId), is_integer(SysId) ->
+            Ctx = #{
+                organization_id => OrgId,
+                source_kind => integration_system,
+                integration_system_id => SysId
+            },
+            {ok, Ctx#{source_display => source_display_tx(Conn, SysId)}};
         false ->
             error
     end.
@@ -636,11 +825,55 @@ emit_cs_session_changed(OrgId, Event) when is_integer(OrgId), is_map(Event) ->
             {error, Reason} ->
                 ?WARN_LOG("[V3-24] cs session apps lookup failed: ~p~n", [Reason]),
                 ok
+        end,
+        %% BE11 system 轨（ADR-08 emit 归属决策按来源遍历）：App 段逐字保留
+        %% （回归锚），system 段新 Ctx 形态；两段各自独立 emit_event_tx、各自
+        %% 独立 event_id——两来源两投递行的来源可辨性=ACC-8.6.5 断言。
+        case active_systems_by_org_tx(Conn, OrgId) of
+            {ok, Systems} ->
+                lists:foreach(
+                    fun(#{<<"id">> := SysId, <<"display_name">> := DisplayName}) ->
+                        Ctx = #{
+                            organization_id => OrgId,
+                            source_kind => integration_system,
+                            integration_system_id => SysId,
+                            source_display => DisplayName
+                        },
+                        _ = emit_event_tx(
+                            Conn,
+                            Ctx,
+                            <<"cs.session.changed">>,
+                            #{resource_type => <<"cs_session">>, resource_id => SessionId}
+                        ),
+                        ok
+                    end,
+                    Systems
+                ),
+                ok;
+            {error, ReasonSys} ->
+                ?WARN_LOG("[BE11] cs session systems lookup failed: ~p~n", [ReasonSys]),
+                ok
         end
     end,
     side_effect_tx(Fun, cs_session);
 emit_cs_session_changed(_OrgId, _Event) ->
     ok.
+
+%% org 下 active 且有 confirmed+enabled 绑定的 integration system 列表
+%% （system 轨归属决策真源；镜像 active_apps_by_org_tx 的 App 轨语义——
+%% PREP-15 §B.1 冻结 SQL）。App 轨 SQL 逐字不动（上一函数）。
+active_systems_by_org_tx(Conn, OrgId) ->
+    Sql =
+        <<
+            "SELECT s.id, s.display_name FROM enterprise_integration_system s"
+            " JOIN enterprise_integration_org_binding b"
+            "   ON b.system_id = s.id"
+            " WHERE b.organization_id = $1 AND b.enabled = true"
+            "   AND s.status = 'active'"
+            "   AND (b.authorization_expires_at IS NULL"
+            "        OR b.authorization_expires_at > now())"
+        >>,
+    elib_pg:query(Conn, Sql, [OrgId]).
 
 %% org 下 active 且 principal 可用的 Application 列表（归属决策真源）。
 active_apps_by_org_tx(Conn, OrgId) ->
@@ -663,17 +896,89 @@ active_apps_by_org_tx(Conn, OrgId) ->
 %% evt-<event_id>（同 ping 不重复入箱；重放走新行新键）。
 -spec emit_ping_tx(any(), map()) -> {ok, map()} | {error, {binary(), term()}}.
 emit_ping_tx(Conn, Ctx) ->
-    Principal = maps:get(principal_user_id, Ctx, undefined),
-    case is_integer(Principal) andalso Principal > 0 of
-        false ->
-            {error, {<<"invalid_request">>, no_principal}};
+    case is_system_ctx(Ctx) of
         true ->
-            case current_url(Conn, Principal) of
+            %% BE11 system 腿（PREP-15 §C.4）：principal 门 → source Ctx 门；
+            %% endpoint_not_configured 语义两域对等（url 为空）。
+            case system_url(Conn, Ctx) of
                 <<>> ->
                     {error, {<<"invalid_request">>, endpoint_not_configured}};
                 Url ->
-                    ping_emit(Conn, Ctx, Principal, Url)
+                    ping_emit_system(Conn, Ctx, Url)
+            end;
+        false ->
+            Principal = maps:get(principal_user_id, Ctx, undefined),
+            case is_integer(Principal) andalso Principal > 0 of
+                false ->
+                    {error, {<<"invalid_request">>, no_principal}};
+                true ->
+                    case current_url(Conn, Principal) of
+                        <<>> ->
+                            {error, {<<"invalid_request">>, endpoint_not_configured}};
+                        Url ->
+                            ping_emit(Conn, Ctx, Principal, Url)
+                    end
             end
+    end.
+
+%% @doc system 腿 ping 入箱：管线与 App ping_emit 同构（SSRF pin/信封 v2/
+%% 幂等键/审计 REQUIRED_AUDIT 同事务），差异=esys: bot_id + system ownership。
+ping_emit_system(Conn, Ctx, Url) ->
+    case bot_webhook_guard:validate_and_pin(Url) of
+        {ok, Pin} ->
+            EventId = new_event_id(),
+            DeliveryId = new_delivery_id(),
+            Generation = system_generation(Conn, Ctx),
+            Env = envelope_v2(Ctx, ?EVENT_PING, #{
+                resource_type => <<"webhook">>,
+                resource_id => Generation,
+                event_id => EventId,
+                delivery_id => DeliveryId
+            }),
+            Delivery = #{
+                delivery_id => DeliveryId,
+                bot_id =>
+                    enterprise_webhook_repo:system_delivery_bot_id(
+                        maps:get(integration_system_id, Ctx)
+                    ),
+                event_type => ?EVENT_PING,
+                payload => jsone:encode(Env),
+                correlation_id => new_correlation_id(),
+                idempotency_key => <<"evt-", EventId/binary>>,
+                webhook_url => Url,
+                webhook_host => maps:get(host, Pin),
+                pinned_ip => ip_to_binary(maps:get(ip, Pin)),
+                owner_organization_id => maps:get(organization_id, Ctx),
+                owner_integration_system_id => maps:get(integration_system_id, Ctx),
+                endpoint_generation => Generation
+            },
+            case enterprise_webhook_repo:insert_system_delivery_tx(Conn, Delivery) of
+                {ok, inserted} ->
+                    metric_emit(emitted),
+                    case audit_test_delivery(Conn, Ctx, DeliveryId, Generation) of
+                        ok ->
+                            {ok, #{
+                                <<"delivery_id">> => DeliveryId,
+                                <<"event_type">> => ?EVENT_PING,
+                                <<"enqueued">> => true,
+                                <<"endpoint_generation">> => Generation
+                            }};
+                        {error, Reason} ->
+                            {error, {<<"internal_error">>, {audit, Reason}}}
+                    end;
+                {ok, duplicate} ->
+                    metric_emit(duplicate),
+                    {ok, #{
+                        <<"delivery_id">> => DeliveryId,
+                        <<"event_type">> => ?EVENT_PING,
+                        <<"enqueued">> => false,
+                        <<"endpoint_generation">> => Generation
+                    }};
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, {ping_insert, Reason}}}
+            end;
+        {error, Reason} ->
+            {error, {<<"invalid_request">>, {ssrf_or_invalid_url, Reason}}}
     end.
 
 -spec ping_emit(any(), map(), integer(), binary()) ->
@@ -775,6 +1080,31 @@ replay_tx(_Conn, _Ctx, _DeliveryId) ->
 
 %% Match both ledger attribution and the authenticated application. Shared bot
 %% principals never authorize another application's delivery.
+%% BE11 system 腿分支（ADR-08/PREP-25 §B-6 验证点 4）：双证=ownership 列
+%% （ewh_owner_integration_system_id）+ 'esys:' 前缀反解同 Ctx.system_id
+%% （镜像 App 双证注释纪律）；active 复核对等物=配置行 status=enabled。
+%% 跨域冒充由「前缀物理可分派 + 恰一非空 CHECK」结构性封堵——system Ctx
+%% 永无 application_id 键，不可能命中 App 三元组；反向亦然。
+replay_owner_ok(
+    Conn,
+    #{organization_id := OrgId, source_kind := integration_system, integration_system_id := SysId},
+    Delivery
+) ->
+    case
+        {
+            maps:get(<<"ewh_owner_organization_id">>, Delivery, undefined),
+            maps:get(<<"ewh_owner_integration_system_id">>, Delivery, undefined),
+            enterprise_webhook_repo:system_of_delivery(maps:get(<<"bot_id">>, Delivery))
+        }
+    of
+        {OrgId, SysId, {ok, SysId}} ->
+            case config_row(Conn, #{organization_id => OrgId, integration_system_id => SysId}) of
+                {ok, #{<<"status">> := 1}} -> true;
+                _ -> false
+            end;
+        _ ->
+            false
+    end;
 replay_owner_ok(Conn, #{organization_id := OrgId, application_id := AppId}, Delivery) ->
     %% A principal may be shared by multiple applications. Never resolve the
     %% caller from that principal: match the authenticated app and delivery ledger.
@@ -810,6 +1140,59 @@ replay_finalize(Conn, Ctx, Delivery, BotId) ->
     end.
 
 replay_insert(Conn, Ctx, Delivery, BotId) ->
+    %% BE11 来源分派：'esys:' 行走 system 腿（端点/代际从配置解析）；其余
+    %% 前缀走 App 腿现行链逐字（principal_of_delivery 对 esys: 返回 error，
+    %% 若不分派会 crash——PREP-25 §B.3 警告同源）。
+    case enterprise_webhook_repo:system_of_delivery(BotId) of
+        {ok, SysId} ->
+            replay_insert_system(Conn, Ctx, Delivery, BotId, SysId);
+        error ->
+            replay_insert_app(Conn, Ctx, Delivery, BotId)
+    end.
+
+%% @doc system 腿重放入箱：信封沿用原 payload（改 delivery_id），url/代际
+%% 从 (org, system) 活配置解析；ownership 沿用原行（同 system），代际取当前。
+replay_insert_system(Conn, Ctx, Delivery, BotId, SysId) ->
+    case bot_webhook_guard:validate_and_pin(system_url(Conn, Ctx)) of
+        {ok, Pin} ->
+            NewDeliveryId = new_delivery_id(),
+            Env0 =
+                try
+                    jsone:decode(maps:get(<<"payload">>, Delivery, <<"{}">>))
+                catch
+                    _:_ -> #{}
+                end,
+            Env =
+                case is_map(Env0) of
+                    true -> Env0#{<<"delivery_id">> => NewDeliveryId};
+                    false -> #{<<"delivery_id">> => NewDeliveryId}
+                end,
+            OriginalId = maps:get(<<"delivery_id">>, Delivery),
+            Row = #{
+                delivery_id => NewDeliveryId,
+                bot_id => BotId,
+                event_type => maps:get(<<"event_type">>, Delivery, <<"message">>),
+                payload => jsone:encode(Env),
+                correlation_id => new_correlation_id(),
+                idempotency_key => <<"replay-", NewDeliveryId/binary>>,
+                webhook_url => system_url(Conn, Ctx),
+                webhook_host => maps:get(host, Pin),
+                pinned_ip => ip_to_binary(maps:get(ip, Pin)),
+                owner_organization_id => maps:get(
+                    <<"ewh_owner_organization_id">>, Delivery, undefined
+                ),
+                owner_integration_system_id =>
+                    maps:get(<<"ewh_owner_integration_system_id">>, Delivery, SysId),
+                replay_of => OriginalId,
+                endpoint_generation => system_generation(Conn, Ctx)
+            },
+            finish_replay_insert(Conn, Ctx, Delivery, Row);
+        {error, Reason} ->
+            {error, {<<"invalid_request">>, {ssrf_or_invalid_url, Reason}}}
+    end.
+
+%% @doc App 腿重放入箱：现行链逐字（PREP-25 §B-6 验证点 2/4 回归锚）。
+replay_insert_app(Conn, Ctx, Delivery, BotId) ->
     Original = maps:get(<<"payload">>, Delivery, <<"{}">>),
     EventId =
         try jsone:decode(Original) of
@@ -855,40 +1238,54 @@ replay_insert(Conn, Ctx, Delivery, BotId) ->
                 replay_of => OriginalId,
                 endpoint_generation => current_generation(Conn, Principal)
             },
-            case enterprise_webhook_repo:insert_delivery_tx(Conn, Row) of
-                {ok, inserted} ->
-                    %% INT-BE-03 冻结政策 INT-13=REQUIRED_AUDIT：重放审计与
-                    %% 新投递行同事务（审计失败 → error → 调用方整体回滚——
-                    %% 新投递行与审计行要么都在、要么都不在）。
-                    case
-                        audit_mutation(
-                            Conn,
-                            Ctx,
-                            OriginalId,
-                            NewDeliveryId,
-                            maps:get(<<"event_type">>, Delivery, <<"message">>)
-                        )
-                    of
-                        ok ->
-                            metric_replay(queued),
-                            %% INT-13 冻结合同（api/paths/internal/v1/webhook/replay.yaml
-                            %% '200'：required [replayed]，additionalProperties false）
-                            %% ——响应体恰为 {"replayed": true}；新投递行细节是服务端
-                            %% 内部状态，不外泄（INT-BE-02 conformance 实测漂移修复）。
-                            {ok, #{<<"replayed">> => true}};
-                        {error, Reason} ->
-                            {error, {<<"internal_error">>, {audit, Reason}}}
-                    end;
-                {ok, duplicate} ->
-                    %% 同一原行已有在途重放（唯一索引仲裁）
-                    metric_replay(rejected),
-                    {error, {<<"idempotency_conflict">>, replay_already_queued}};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
+            finish_replay_insert(Conn, Ctx, Delivery, Row, OriginalId);
         {error, Reason} ->
             metric_replay(rejected),
             {error, {<<"invalid_request">>, {ssrf_or_invalid_url, Reason}}}
+    end.
+
+%% @doc 重放共用收尾（两腿同形：入箱 → REQUIRED_AUDIT 同事务 → 冻结响应
+%% {"replayed": true}；duplicate=在途唯一索引仲裁 → idempotency_conflict）。
+%% BE11：5 元组=App 腿（insert_delivery_tx + audit_mutation）；4 元组=system
+%% 腿（insert_system_delivery_tx + 同 audit_mutation——BE12 审计三件套已
+%% source-aware，system Ctx 下 actor_role=enterprise_integration_system）。
+finish_replay_insert(Conn, Ctx, Delivery, Row, OriginalId) ->
+    case enterprise_webhook_repo:insert_delivery_tx(Conn, Row) of
+        {ok, inserted} ->
+            replay_audit(Conn, Ctx, OriginalId, Row, Delivery);
+        {ok, duplicate} ->
+            metric_replay(rejected),
+            {error, {<<"idempotency_conflict">>, replay_already_queued}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
+
+finish_replay_insert(Conn, Ctx, Delivery, Row) ->
+    case enterprise_webhook_repo:insert_system_delivery_tx(Conn, Row) of
+        {ok, inserted} ->
+            replay_audit(Conn, Ctx, maps:get(<<"delivery_id">>, Delivery), Row, Delivery);
+        {ok, duplicate} ->
+            metric_replay(rejected),
+            {error, {<<"idempotency_conflict">>, replay_already_queued}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
+
+replay_audit(Conn, Ctx, OriginalId, Row, Delivery) ->
+    case
+        audit_mutation(
+            Conn,
+            Ctx,
+            OriginalId,
+            maps:get(delivery_id, Row),
+            maps:get(<<"event_type">>, Delivery, <<"message">>)
+        )
+    of
+        ok ->
+            metric_replay(queued),
+            {ok, #{<<"replayed">> => true}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, {audit, Reason}}}
     end.
 
 %%%===================================================================
@@ -923,10 +1320,11 @@ do_execute_delivery(Delivery, AttemptNo) ->
             IP = maps:get(ip, Pin),
             PathQS = maps:get(path, Pin),
             IsTls = maps:get(tls, Pin, true),
-            {ok, Principal} = enterprise_webhook_repo:principal_of_delivery(
-                maps:get(<<"bot_id">>, Delivery)
-            ),
-            case enterprise_webhook_repo:get_secret(Principal) of
+            %% BE11（PREP-25 §B-6 验证点 2）：secret 解析按前缀分派——
+            %% 'eapp:' 现行链逐字；'esys:' 按行内 ewh_owner_* 双列解
+            %% enterprise_webhook_config AEAD secret。签名/头/重试/死信/
+            %% attempt 审计全链共用（无第二 worker，ADR-08 对等承诺）。
+            case resolve_delivery_secret(Delivery, maps:get(<<"bot_id">>, Delivery)) of
                 {ok, Secret} ->
                     Body = maps:get(<<"payload">>, Delivery, <<"{}">>),
                     Ts = integer_to_binary(os:system_time(second)),
@@ -952,6 +1350,31 @@ do_execute_delivery(Delivery, AttemptNo) ->
         {error, Reason} ->
             dead(Delivery, AttemptNo, guard_class(Reason), null, 0, Reason),
             ok
+    end.
+
+%% 'eapp:' → get_secret(Principal)（现行链逐字）；'esys:' → (org, system)
+%% 活配置行 signing_secret_enc 解密（池化连接——worker 无调用方事务，与
+%% get_verify_token 同款 elib_pg 池化 query）；两前缀皆非（防御：理论上
+%% 不可达——入箱侧前缀恒由本模块组装）→ credential_error 对等路径。
+resolve_delivery_secret(Delivery, BotId) ->
+    case enterprise_webhook_repo:principal_of_delivery(BotId) of
+        {ok, Principal} ->
+            enterprise_webhook_repo:get_secret(Principal);
+        error ->
+            case enterprise_webhook_repo:system_of_delivery(BotId) of
+                {ok, SysId} ->
+                    case
+                        enterprise_webhook_config_repo:secret_enc_of(
+                            maps:get(<<"ewh_owner_organization_id">>, Delivery), SysId
+                        )
+                    of
+                        {ok, Enc} -> enterprise_webhook_config_repo:decrypt_secret(Enc);
+                        {error, not_found} -> {error, config_missing};
+                        {error, Reason} -> {error, Reason}
+                    end;
+                error ->
+                    {error, unknown_delivery_namespace}
+            end
     end.
 
 settle(Delivery, AttemptNo, {ok, Code} = Res, Lat) ->
@@ -1563,6 +1986,23 @@ with_principal_tx(Conn, Ctx) ->
 %% {error, invalid_request | resource_not_found}。须在事务连接上调用。
 -spec delivery_ctx_tx(any(), map()) ->
     {ok, map()} | {error, binary()}.
+%% BE11 system 腿分支（PREP-15 §C.3）：ibs_ 认证域注入 Ctx（org+system）→
+%% 以活配置行存在性解析；无行 → resource_not_found（与 App 腿同一「不给
+%% 存在性 oracle」纪律——404 语义不区分未配置与越权）。
+delivery_ctx_tx(Conn, #{source_kind := integration_system} = Ctx0) ->
+    case
+        config_row(
+            Conn,
+            #{
+                organization_id => maps:get(organization_id, Ctx0),
+                integration_system_id => maps:get(integration_system_id, Ctx0)
+            }
+        )
+    of
+        {ok, _} -> {ok, Ctx0};
+        {error, not_found} -> {error, <<"resource_not_found">>};
+        {error, _Reason} -> {error, <<"internal_error">>}
+    end;
 delivery_ctx_tx(Conn, Ctx0) ->
     AppId = maps:get(application_id, Ctx0, undefined),
     case is_integer(AppId) of
@@ -1584,4 +2024,596 @@ delivery_ctx_tx(Conn, Ctx0) ->
             end;
         false ->
             {error, <<"invalid_request">>}
+    end.
+
+%%%===================================================================
+%%% BE11 来源维度配置面（INT-52 自服务 upsert / GI-23 admin 重放 /
+%%% INT-53 system 投递列表）
+%%%===================================================================
+
+%% @doc INT-52（★草案号 provisional，终号 INT01 冻结）：system 腿自服务
+%% webhook 配置（upsert 语义保留——INT-12 冻结合同镜像）。与 App configure_tx
+%% 两点有意差异：(a) 首建/rotate 响应含 secret_once（App 域现行 `secret` 裸键
+%% 逻辑不改——PRD §7 零回归）；(b) 无 App-principal 依赖（新配置表路径）。
+%% Ctx = ibs_ 认证域注入 #{organization_id, source_kind => integration_system,
+%% integration_system_id}（SD-01 X-Imboy-Organization 已解析内部 org）。
+%% Input（atom 键，INT-12 同形）：url 必填 / events 必填非空 ⊆ 8 值白名单 /
+%% status 可填 / rotate 可填 boolean。
+-spec configure_system_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
+configure_system_tx(Conn, Ctx, Input) when is_map(Input) ->
+    Url = maps:get(url, Input, undefined),
+    Events = maps:get(events, Input, undefined),
+    Status = status_of(maps:get(status, Input, enabled)),
+    Rotate = maps:get(rotate, Input, false) =:= true,
+    OrgId = maps:get(organization_id, Ctx, undefined),
+    SysId = maps:get(integration_system_id, Ctx, undefined),
+    case is_integer(OrgId) andalso is_integer(SysId) of
+        false ->
+            {error, {<<"invalid_request">>, invalid_request}};
+        true ->
+            %% 来源维度订阅必须显式选事件（PREP-15 §A.1 GI-16 前置校验 4：
+            %% 空列表非法——与 App INT-12「空列表=只停用」有意不同）。
+            case
+                Status =/= invalid andalso valid_url(Url) andalso
+                    valid_events_system(Events)
+            of
+                false ->
+                    {error, {<<"invalid_request">>, invalid_webhook_config}};
+                true ->
+                    case bot_webhook_guard:validate_and_pin(Url) of
+                        {ok, _Pin} ->
+                            configure_system_guarded(Conn, Ctx, Url, Events, Status, Rotate);
+                        {error, Reason} ->
+                            {error, {<<"invalid_request">>, {ssrf_or_invalid_url, Reason}}}
+                    end
+            end
+    end;
+configure_system_tx(_Conn, _Ctx, _Input) ->
+    {error, {<<"invalid_request">>, input_not_map}}.
+
+configure_system_guarded(Conn, Ctx, Url, Events, Status, Rotate) ->
+    StatusInt = status_int(Status),
+    case enterprise_webhook_config_repo:find_live_tx(Conn, org(Ctx), system_id(Ctx)) of
+        {ok, Row} ->
+            %% upsert 更新腿：rotate=true 时先换密钥（E-2 立即失效，无双
+            %% 密钥并行窗），endpoint 更新随后（同事务）。
+            SecretOnce =
+                case Rotate of
+                    true -> rotate_system_secret(Conn, Row);
+                    false -> {ok, no_rotation}
+                end,
+            case SecretOnce of
+                {ok, Secret0} ->
+                    case
+                        enterprise_webhook_config_repo:update_endpoint_tx(
+                            Conn,
+                            maps:get(<<"id">>, Row),
+                            Url,
+                            jsone:encode(Events),
+                            StatusInt,
+                            maps:get(<<"configuration_version">>, Row)
+                        )
+                    of
+                        {ok, bumped} ->
+                            finish_system_configure(
+                                Conn, Ctx, Row, Url, Events, Status, Rotate, Secret0
+                            );
+                        {error, version_conflict} ->
+                            %% 自服务 upsert 无 expected_version 入参——并发
+                            %% 版本漂移按 409 语义外抛（提示重读后重试）。
+                            {error, {<<"version_conflict">>, configuration_version_conflict}};
+                        {error, Reason} ->
+                            {error, {<<"internal_error">>, Reason}}
+                    end;
+                {error, {Code, _}} = Err when is_binary(Code) ->
+                    Err;
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end;
+        {error, not_found} ->
+            %% 首建腿：new_secret() CSPRNG 独立生成（输入零依赖任何入站密钥
+            %% ——ACC-8.6.4 生成侧证明点：本路径全程不经 bot_username/1）。
+            Secret = new_secret(),
+            case enterprise_webhook_config_repo:encrypt_secret(Secret) of
+                {ok, Enc} ->
+                    Row = #{
+                        id => enterprise_webhook_config_repo:next_id(),
+                        organization_id => org(Ctx),
+                        integration_system_id => system_id(Ctx),
+                        url => Url,
+                        events_json => jsone:encode(Events),
+                        status => StatusInt,
+                        signing_secret_enc => Enc
+                    },
+                    case enterprise_webhook_config_repo:insert_tx(Conn, Row) of
+                        {ok, Created} ->
+                            case audit_system_configure(Conn, Ctx, Url, Events, Status, true) of
+                                ok ->
+                                    {ok,
+                                        system_configure_result(
+                                            Created, Events, Status, true, Secret
+                                        )};
+                                {error, Reason} ->
+                                    {error, {<<"internal_error">>, {audit, Reason}}}
+                            end;
+                        {error, config_conflict} ->
+                            {error, {<<"webhook_config_conflict">>, config_exists_use_rotate}};
+                        {error, system_not_found} ->
+                            {error, {<<"system_not_found">>, system_not_found}};
+                        {error, Reason} ->
+                            {error, {<<"internal_error">>, Reason}}
+                    end;
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end;
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
+
+rotate_system_secret(Conn, Row) ->
+    Secret = new_secret(),
+    case enterprise_webhook_config_repo:encrypt_secret(Secret) of
+        {ok, Enc} ->
+            case
+                enterprise_webhook_config_repo:rotate_secret_tx(
+                    Conn, maps:get(<<"id">>, Row), Enc
+                )
+            of
+                {ok, bumped} -> {ok, Secret};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+finish_system_configure(Conn, Ctx, Row, Url, Events, Status, Rotate, Secret) ->
+    case audit_system_configure(Conn, Ctx, Url, Events, Status, Rotate) of
+        ok ->
+            {ok, system_configure_result(Row, Events, Status, Rotate, Secret)};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, {audit, Reason}}}
+    end.
+
+%% secret_once 外壳（PREP-15 §A.1.1）：明文仅首建/rotate 写响应出现一次；
+%% rotate=false 的更新响应不携带 secret 键（App 域 `secret` 裸键合同不动）。
+system_configure_result(Row, Events, Status, Rotated, Secret) ->
+    Base = #{
+        <<"url">> => maps:get(<<"url">>, Row, null),
+        <<"events">> => Events,
+        <<"status">> => atom_to_binary(Status, utf8),
+        <<"rotated">> => Rotated,
+        <<"endpoint_generation">> => maps:get(<<"endpoint_generation">>, Row, 0),
+        <<"configuration_version">> => maps:get(<<"configuration_version">>, Row, 1)
+    },
+    case Rotated of
+        true ->
+            Base#{
+                <<"secret_once">> => #{
+                    <<"webhook_id">> => tsid_str(maps:get(<<"id">>, Row, null)),
+                    <<"mode">> => <<"rotate">>,
+                    <<"secret">> => Secret,
+                    <<"generated_at">> => occurred_at()
+                }
+            };
+        false ->
+            Base
+    end.
+
+audit_system_configure(Conn, Ctx, Url, Events, Status, Rotated) ->
+    Detail = #{
+        <<"url">> => Url,
+        <<"events">> => Events,
+        <<"status">> => atom_to_binary(Status, utf8),
+        <<"rotated">> => Rotated,
+        <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
+    },
+    case
+        enterprise_audit_event_repo:append_tx(Conn, maps:get(organization_id, Ctx), #{
+            resource_type => <<"enterprise_webhook_config">>,
+            resource_id => maps:get(integration_system_id, Ctx, null),
+            action => <<"webhook.configured">>,
+            actor_user_id => null,
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
+        })
+    of
+        {ok, _AuditId} -> ok;
+        {error, Reason} -> {error, Reason}
+    end.
+
+valid_events_system(Events) when is_list(Events), Events =/= [] ->
+    length(Events) =< length(?EVENTS_WHITELIST) andalso
+        lists:all(fun(E) -> lists:member(E, ?EVENTS_WHITELIST) end, Events);
+valid_events_system(_) ->
+    false.
+
+status_int(enabled) -> 1;
+status_int(disabled) -> 0.
+
+org(#{organization_id := O}) -> O.
+system_id(#{integration_system_id := S}) -> S.
+
+tsid_str(null) -> null;
+tsid_str(Id) when is_integer(Id) -> integer_to_binary(Id);
+tsid_str(Id) -> Id.
+
+%% @doc GI-23（★草案号 provisional）：Admin 人工重放（ACC-NEG-24 ⑤ 权限
+%% 载体）。与 internal 重放共用同一 replay 核（终态判定 + uq_ewh_delivery_
+%% replay_inflight 在途唯一共享——PREP-15 §F-8 采纳）；owner Ctx 从账本行
+%% 重建（admin 不持 org/system 语境），actor 归 platform_admin（审计 actor_
+%% role 由调用面 adm 中间件注入 detail）。权限门（enterprise_business:write
+%% 仅 role_id=1）在路由 auth_context/required_permission 层执行（普通角色
+%% 403 在到达本函数前被拒——NEG-24⑤ 断言载体）。
+-spec admin_replay_tx(any(), binary()) -> {ok, map()} | {error, {binary(), term()}}.
+admin_replay_tx(Conn, DeliveryId) when is_binary(DeliveryId), DeliveryId =/= <<>> ->
+    case enterprise_webhook_repo:find_delivery_tx(Conn, DeliveryId) of
+        {ok, Delivery = #{<<"bot_id">> := BotId}} ->
+            case ledger_ctx_of(Delivery) of
+                {ok, Ctx} ->
+                    case replay_owner_ok(Conn, Ctx, Delivery) of
+                        true ->
+                            replay_finalize(Conn, Ctx, Delivery, BotId);
+                        false ->
+                            metric_replay(rejected),
+                            {error, {<<"resource_not_found">>, delivery_not_found}}
+                    end;
+                {error, Detail} ->
+                    {error, {<<"invalid_request">>, Detail}}
+            end;
+        {ok, _} ->
+            metric_replay(rejected),
+            {error, {<<"resource_not_found">>, delivery_not_found}};
+        {error, notfound} ->
+            metric_replay(rejected),
+            {error, {<<"resource_not_found">>, delivery_not_found}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end;
+admin_replay_tx(_Conn, _DeliveryId) ->
+    {error, {<<"invalid_request">>, invalid_delivery_id}}.
+
+%% 账本行 → owner Ctx（重放核复用的最小 Ctx；恰一 CHECK 保证恒一腿命中）。
+ledger_ctx_of(#{<<"ewh_owner_organization_id">> := OrgId} = Delivery) when is_integer(OrgId) ->
+    case maps:get(<<"ewh_owner_integration_system_id">>, Delivery, undefined) of
+        SysId when is_integer(SysId) ->
+            {ok, #{
+                organization_id => OrgId,
+                source_kind => integration_system,
+                integration_system_id => SysId
+            }};
+        _ ->
+            case maps:get(<<"ewh_owner_application_id">>, Delivery, undefined) of
+                AppId when is_integer(AppId) ->
+                    {ok, #{organization_id => OrgId, application_id => AppId}};
+                _ ->
+                    {error, unowned_delivery}
+            end
+    end;
+ledger_ctx_of(_) ->
+    {error, unowned_delivery}.
+
+%% @doc INT-53（★草案号 provisional）：system 腿投递列表（CURSOR-V2 keyset，
+%% 新页族 webhook_deliveries_system——与 App 族物理分族防串页；绑定
+%% family/org/system/filter 逐字段对照 App binds_current 同构）。
+-spec deliveries_system_tx(any(), map(), map(), pos_integer()) ->
+    {ok, map()} | {error, {binary(), term()}}.
+deliveries_system_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
+    case legacy_offset_params(Params) of
+        true ->
+            {error, {?CURSOR_REQUIRED_V1, legacy_offset_params_removed}};
+        false ->
+            OrgId = maps:get(organization_id, Ctx),
+            SysId = maps:get(integration_system_id, Ctx),
+            Status = status_filter(maps:get(status, Params, undefined)),
+            case page_size_opts(Params, DefaultSize) of
+                {ok, PageSize} ->
+                    case resolve_cursor_system(maps:get(cursor, Params, undefined), Ctx, Status) of
+                        {ok, After} ->
+                            case
+                                enterprise_webhook_repo:page_deliveries_system_tx(
+                                    Conn, OrgId, SysId, Status, After, PageSize + 1
+                                )
+                            of
+                                {ok, Rows} when length(Rows) > PageSize ->
+                                    {Items, _Extra} = lists:split(PageSize, Rows),
+                                    reply_deliveries_system_page(
+                                        Conn, Ctx, Status, Items, PageSize, true
+                                    );
+                                {ok, Rows} ->
+                                    reply_deliveries_system_page(
+                                        Conn, Ctx, Status, Rows, PageSize, false
+                                    );
+                                {error, Reason} ->
+                                    {error, {<<"internal_error">>, Reason}}
+                            end;
+                        {error, {<<"security_gate_closed">>, _}} = Gate ->
+                            Gate;
+                        {error, Detail} ->
+                            {error, {<<"invalid_request">>, Detail}}
+                    end;
+                {error, Detail} ->
+                    {error, {<<"invalid_request">>, Detail}}
+            end
+    end;
+deliveries_system_tx(_Conn, _Ctx, _Params, _DefaultSize) ->
+    {error, {<<"invalid_request">>, invalid_params}}.
+
+-define(CURSOR_FAMILY_SYSTEM, <<"webhook_deliveries_system">>).
+
+resolve_cursor_system(undefined, _Ctx, _Status) ->
+    {ok, undefined};
+resolve_cursor_system(Cursor, Ctx, Status) when is_binary(Cursor) ->
+    case enterprise_cursor_v2:signing_key() of
+        {ok, Key} ->
+            case enterprise_cursor_v2:verify(Cursor, Key) of
+                {ok, Payload} -> binds_current_system(Payload, Ctx, Status);
+                {error, _} -> {error, invalid_cursor}
+            end;
+        {error, key_unavailable} ->
+            {error, {<<"security_gate_closed">>, cursor_signing_key_unavailable}}
+    end;
+resolve_cursor_system(_Cursor, _Ctx, _Status) ->
+    {error, invalid_cursor}.
+
+binds_current_system(Payload, Ctx, Status) ->
+    Filter = status_filter_map(Status),
+    Binds =
+        maps:get(<<"family">>, Payload, undefined) =:= ?CURSOR_FAMILY_SYSTEM andalso
+            maps:get(<<"organization_id">>, Payload, undefined) =:=
+                maps:get(organization_id, Ctx, undefined) andalso
+            maps:get(<<"application_id">>, Payload, undefined) =:=
+                maps:get(integration_system_id, Ctx, undefined) andalso
+            maps:get(<<"filter">>, Payload, undefined) =:= Filter,
+    case Binds of
+        true -> pivot_of(maps:get(<<"sort_tuple">>, Payload, undefined));
+        false -> {error, invalid_cursor}
+    end.
+
+reply_deliveries_system_page(_Conn, Ctx, Status, Items, PageSize, HasMore) ->
+    Next =
+        case HasMore of
+            false -> null;
+            true -> sign_page_cursor_system(Ctx, Status, sort_tuple(Items))
+        end,
+    case Next of
+        {error, _} = Err ->
+            Err;
+        _ ->
+            {ok, #{
+                <<"items">> => Items,
+                <<"page_size">> => PageSize,
+                <<"has_more">> => HasMore,
+                <<"next_cursor">> => Next
+            }}
+    end.
+
+sign_page_cursor_system(Ctx, Status, SortTuple) ->
+    case enterprise_cursor_v2:signing_key() of
+        {ok, Key} ->
+            Payload = enterprise_cursor_v2:build_payload(
+                ?CURSOR_FAMILY_SYSTEM,
+                maps:get(organization_id, Ctx, undefined),
+                maps:get(integration_system_id, Ctx, undefined),
+                status_filter_map(Status),
+                SortTuple,
+                os:system_time(second)
+            ),
+            case enterprise_cursor_v2:sign(Payload, Key) of
+                {ok, Cursor} when is_binary(Cursor) -> Cursor;
+                {error, Reason} -> {error, {<<"internal_error">>, Reason}}
+            end;
+        {error, key_unavailable} ->
+            {error, {<<"security_gate_closed">>, cursor_signing_key_unavailable}}
+    end.
+
+%%%===================================================================
+%%% BE11 Admin 配置面（GI-16..21 ★草案号 provisional；GI-23 见 admin_replay_tx）
+%%% ===================================================================
+
+%% @doc GI-16 Admin 创建订阅（显式创建，不隐式 upsert——与 INT-52 自服务
+%% 盲 upsert 有意不同）。前置校验（PREP-15 §A.1 顺序）：system active →
+%% (system, org) 绑定 confirmed+enabled+未过期 → SSRF → events ⊆ 白名单
+%% 非空。首建即签发独立签名密钥（secret_once）。
+-spec admin_create_webhook_tx(any(), integer(), integer(), map()) ->
+    {ok, map()} | {error, {binary(), term()}}.
+admin_create_webhook_tx(Conn, SystemId, OrgId, Input) when is_map(Input) ->
+    Url = maps:get(url, Input, undefined),
+    Events = maps:get(events, Input, undefined),
+    Status = status_of(maps:get(status, Input, enabled)),
+    case
+        is_integer(SystemId) andalso is_integer(OrgId) andalso
+            Status =/= invalid andalso valid_url(Url) andalso valid_events_system(Events)
+    of
+        false ->
+            {error, {<<"invalid_request">>, invalid_webhook_config}};
+        true ->
+            case source_binding_gate(Conn, SystemId, OrgId) of
+                ok ->
+                    case bot_webhook_guard:validate_and_pin(Url) of
+                        {ok, _Pin} ->
+                            admin_create_guarded(Conn, SystemId, OrgId, Url, Events, Status);
+                        {error, Reason} ->
+                            {error, {<<"invalid_request">>, {ssrf_or_invalid_url, Reason}}}
+                    end;
+                {error, Code} ->
+                    {error, {Code, binding_gate_failed}}
+            end
+    end;
+admin_create_webhook_tx(_Conn, _SystemId, _OrgId, _Input) ->
+    {error, {<<"invalid_request">>, input_not_map}}.
+
+admin_create_guarded(Conn, SystemId, OrgId, Url, Events, Status) ->
+    case enterprise_webhook_config_repo:find_live_tx(Conn, OrgId, SystemId) of
+        {ok, _} ->
+            %% 同 (system, org) 已有配置行 → 409（提示走 GI-19/GI-20，
+            %% 不隐式覆盖）。
+            {error, {<<"webhook_config_conflict">>, config_exists_use_rotate}};
+        {error, not_found} ->
+            Secret = new_secret(),
+            case enterprise_webhook_config_repo:encrypt_secret(Secret) of
+                {ok, Enc} ->
+                    Row = #{
+                        id => enterprise_webhook_config_repo:next_id(),
+                        organization_id => OrgId,
+                        integration_system_id => SystemId,
+                        url => Url,
+                        events_json => jsone:encode(Events),
+                        status => status_int(Status),
+                        signing_secret_enc => Enc
+                    },
+                    case enterprise_webhook_config_repo:insert_tx(Conn, Row) of
+                        {ok, Created} ->
+                            case
+                                audit_admin_webhook(
+                                    Conn,
+                                    OrgId,
+                                    SystemId,
+                                    <<"integration_webhook_config_created">>,
+                                    #{
+                                        <<"url">> => Url,
+                                        <<"events">> => Events,
+                                        <<"status">> => atom_to_binary(Status, utf8)
+                                    }
+                                )
+                            of
+                                ok ->
+                                    {ok, #{
+                                        <<"webhook">> => Created,
+                                        <<"secret_once">> => #{
+                                            <<"webhook_id">> => tsid_str(
+                                                maps:get(<<"id">>, Created)
+                                            ),
+                                            <<"mode">> => <<"issue">>,
+                                            <<"secret">> => Secret,
+                                            <<"generated_at">> => occurred_at()
+                                        }
+                                    }};
+                                {error, Reason} ->
+                                    {error, {<<"internal_error">>, {audit, Reason}}}
+                            end;
+                        {error, config_conflict} ->
+                            {error, {<<"webhook_config_conflict">>, config_exists_use_rotate}};
+                        {error, system_not_found} ->
+                            {error, {<<"system_not_found">>, system_not_found}};
+                        {error, Reason} ->
+                            {error, {<<"internal_error">>, Reason}}
+                    end;
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end;
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
+
+%% GI-16 前置校验 1/2：system status=active + 绑定行 binding_state=confirmed
+%% 且 enabled 且未过期（ADR-03 绑定挂 system 不挂 key）。
+source_binding_gate(Conn, SystemId, OrgId) ->
+    SysSql =
+        <<"SELECT status FROM enterprise_integration_system WHERE id = $1 LIMIT 1">>,
+    case elib_pg:query(Conn, SysSql, [SystemId]) of
+        {ok, [#{<<"status">> := <<"active">>}]} ->
+            %% binding_state 为 repo 层 CASE 派生（与
+            %% enterprise_integration_org_binding_repo list SQL 同式）：
+            %% confirmed_at NULL -> pending；NOT enabled -> disabled；否则
+            %% confirmed。授权过期在 SQL 侧比较（expires > now()）——过滤后
+            %% 无行再查无过期条件区分 binding_expired vs 未确认。
+            BindSql =
+                <<
+                    "SELECT (CASE WHEN b.confirmed_at IS NULL THEN 'pending'"
+                    " WHEN NOT b.enabled THEN 'disabled' ELSE 'confirmed' END) AS binding_state"
+                    " FROM enterprise_integration_org_binding b"
+                    " WHERE b.system_id = $1 AND b.organization_id = $2"
+                    "   AND (b.authorization_expires_at IS NULL"
+                    "        OR b.authorization_expires_at > now()) LIMIT 1"
+                >>,
+            case elib_pg:query(Conn, BindSql, [SystemId, OrgId]) of
+                {ok, [#{<<"binding_state">> := <<"confirmed">>}]} ->
+                    ok;
+                {ok, [#{<<"binding_state">> := <<"disabled">>}]} ->
+                    {error, <<"binding_disabled">>};
+                {ok, [#{<<"binding_state">> := _Pending}]} ->
+                    {error, <<"owner_confirmation_required">>};
+                _ ->
+                    ExistsSql =
+                        <<
+                            "SELECT 1 FROM enterprise_integration_org_binding b"
+                            " WHERE b.system_id = $1 AND b.organization_id = $2"
+                            "   AND b.authorization_expires_at IS NOT NULL"
+                            "   AND b.authorization_expires_at <= now() LIMIT 1"
+                        >>,
+                    case elib_pg:query(Conn, ExistsSql, [SystemId, OrgId]) of
+                        {ok, [_ | _]} -> {error, <<"binding_expired">>};
+                        _ -> {error, <<"owner_confirmation_required">>}
+                    end
+            end;
+        {ok, [#{<<"status">> := _}]} ->
+            {error, <<"system_not_found">>};
+        _ ->
+            {error, <<"system_not_found">>}
+    end.
+
+%% @doc GI-19 Admin 轮换签名密钥（新 secret 原子失效旧密钥，E-2 无并行窗）。
+-spec admin_rotate_webhook_tx(any(), integer()) -> {ok, map()} | {error, {binary(), term()}}.
+admin_rotate_webhook_tx(Conn, WebhookId) when is_integer(WebhookId) ->
+    case enterprise_webhook_config_repo:find_by_id_tx(Conn, WebhookId) of
+        {error, not_found} ->
+            {error, {<<"resource_not_found">>, webhook_config_not_found}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}};
+        {ok, Row} ->
+            Secret = new_secret(),
+            case enterprise_webhook_config_repo:encrypt_secret(Secret) of
+                {ok, Enc} ->
+                    case enterprise_webhook_config_repo:rotate_secret_tx(Conn, WebhookId, Enc) of
+                        {ok, bumped} ->
+                            case
+                                audit_admin_webhook(
+                                    Conn,
+                                    maps:get(<<"organization_id">>, Row),
+                                    maps:get(<<"integration_system_id">>, Row),
+                                    <<"integration_webhook_key_rotated">>,
+                                    #{}
+                                )
+                            of
+                                ok ->
+                                    Fresh = maps:merge(Row, #{
+                                        <<"endpoint_generation">> =>
+                                            maps:get(<<"endpoint_generation">>, Row, 0) + 1
+                                    }),
+                                    {ok, #{
+                                        <<"webhook">> => Fresh,
+                                        <<"secret_once">> => #{
+                                            <<"webhook_id">> =>
+                                                tsid_str(maps:get(<<"id">>, Row)),
+                                            <<"mode">> => <<"rotate">>,
+                                            <<"secret">> => Secret,
+                                            <<"generated_at">> => occurred_at()
+                                        }
+                                    }};
+                                {error, Reason} ->
+                                    {error, {<<"internal_error">>, {audit, Reason}}}
+                            end;
+                        {error, Reason} ->
+                            {error, {<<"internal_error">>, Reason}}
+                    end;
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end
+    end.
+
+audit_admin_webhook(Conn, OrgId, SystemId, Action, Extra) ->
+    case
+        enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
+            resource_type => <<"enterprise_webhook_config">>,
+            resource_id => SystemId,
+            action => Action,
+            actor_user_id => null,
+            actor_role => <<"platform_admin">>,
+            detail => maps:merge(
+                #{<<"integration_system_id">> => SystemId}, Extra
+            )
+        })
+    of
+        {ok, _} -> ok;
+        {error, Reason} -> {error, Reason}
     end.

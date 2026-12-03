@@ -61,6 +61,16 @@ dispatch(sso_audiences, Method, Req0, State) ->
     sso_audiences_action(Method, Req0, State);
 dispatch(sso_audience_item, Method, Req0, State) ->
     sso_audience_item_action(Method, Req0, State);
+%% BE11 GI-16..21 / GI-23（★草案号 provisional，终号 INT01 冻结）：
+%% system 腿 Webhook 配置面 + Admin 人工重放（ACC-NEG-24 ⑤ 权限载体）。
+dispatch(webhook_configs, Method, Req0, State) ->
+    webhook_configs_action(Method, Req0, State);
+dispatch(webhook_config_item, Method, Req0, State) ->
+    webhook_config_item_action(Method, Req0, State);
+dispatch(webhook_config_rotate, Method, Req0, State) ->
+    webhook_config_rotate_action(Method, Req0, State);
+dispatch(webhook_replay, Method, Req0, State) ->
+    webhook_replay_action(Method, Req0, State);
 dispatch(keys, Method, Req0, State) ->
     keys_action(Method, Req0, State);
 dispatch(key_rotate, Method, Req0, State) ->
@@ -808,3 +818,283 @@ error_map(Reason) ->
 -spec reason_msg(term()) -> binary().
 reason_msg(_) ->
     <<"服务内部错误"/utf8>>.
+
+%%%===================================================================
+%%% BE11 GI-16..21 / GI-23（★草案号 provisional，终号 INT01 冻结）
+%%% ===================================================================
+
+%% GI-16 POST（创建，secret_once）/ GI-17 GET（列表）：
+%% /api/adm/enterprise/integration/systems/:system_id/webhooks
+webhook_configs_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, system_id) of
+            error ->
+                bad_id(Req1);
+            {ok, SystemId} ->
+                case read_body_map(Req1) of
+                    {error, Msg} ->
+                        elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
+                    {ok, Body} ->
+                        OrgId = int_field(Body, <<"organization_id">>),
+                        Input = maps:with([<<"url">>, <<"events">>, <<"status">>], Body),
+                        case
+                            elib_pg:with_tx(fun(Conn) ->
+                                enterprise_webhook_logic:admin_create_webhook_tx(
+                                    Conn, SystemId, OrgId, Input
+                                )
+                            end)
+                        of
+                            {ok, Result} ->
+                                elib_response:success(Req1, Result);
+                            {error, {Code, _Detail}} ->
+                                webhook_reply_error(Req1, Code)
+                        end
+                end
+        end
+    end);
+webhook_configs_action(<<"GET">>, Req0, State) ->
+    with_read(Req0, State, fun(Req1) ->
+        case parse_id(Req1, system_id) of
+            error ->
+                bad_id(Req1);
+            {ok, SystemId} ->
+                Qs = maps:from_list(cowboy_req:parse_qs(Req1)),
+                StatusF =
+                    case maps:get(<<"status">>, Qs, undefined) of
+                        <<"enabled">> -> 1;
+                        <<"disabled">> -> 0;
+                        _ -> undefined
+                    end,
+                Page = qs_int(Qs, <<"page">>, 1),
+                Size = qs_int(Qs, <<"size">>, 10),
+                case
+                    elib_pg:with_tx(fun(Conn) ->
+                        enterprise_webhook_config_repo:list_by_system_tx(
+                            Conn, SystemId, StatusF, Page, Size
+                        )
+                    end)
+                of
+                    {ok, Rows} -> elib_response:success(Req1, Rows);
+                    {error, _Reason} -> elib_response:error(Req1, <<"internal_error">>, 500)
+                end
+        end
+    end);
+webhook_configs_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% GI-18 GET 详情 / GI-20 POST status（CAS）/ GI-21 DELETE（软删 CAS）：
+%% /api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id
+webhook_config_item_action(<<"GET">>, Req0, State) ->
+    with_read(Req0, State, fun(Req1) ->
+        case parse_id(Req1, webhook_id) of
+            error ->
+                bad_id(Req1);
+            {ok, WebhookId} ->
+                case
+                    elib_pg:with_tx(fun(Conn) ->
+                        enterprise_webhook_config_repo:find_by_id_tx(Conn, WebhookId)
+                    end)
+                of
+                    {ok, Row} -> elib_response:success(Req1, Row);
+                    {error, not_found} -> webhook_reply_error(Req1, <<"resource_not_found">>);
+                    {error, _} -> elib_response:error(Req1, <<"internal_error">>, 500)
+                end
+        end
+    end);
+webhook_config_item_action(<<"POST">>, Req0, State) ->
+    %% GI-20 启停（CAS expected_version 必填）
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, webhook_id) of
+            error ->
+                bad_id(Req1);
+            {ok, WebhookId} ->
+                case read_body_map(Req1) of
+                    {error, Msg} ->
+                        elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
+                    {ok, Body} ->
+                        Status =
+                            case maps:get(<<"status">>, Body, undefined) of
+                                <<"enabled">> -> 1;
+                                <<"disabled">> -> 0;
+                                _ -> undefined
+                            end,
+                        Expected = int_field(Body, <<"expected_version">>),
+                        case is_integer(Status) andalso is_integer(Expected) of
+                            false ->
+                                elib_response:error(
+                                    Req1, <<"invalid_request"/utf8>>, ?ERR_BAD_REQUEST
+                                );
+                            true ->
+                                case
+                                    elib_pg:with_tx(fun(Conn) ->
+                                        R = enterprise_webhook_config_repo:set_status_tx(
+                                            Conn, WebhookId, Status, Expected
+                                        ),
+                                        case R of
+                                            {ok, _V} ->
+                                                enterprise_audit_event_repo:append_tx(
+                                                    Conn, null, #{
+                                                        resource_type =>
+                                                            <<"enterprise_webhook_config">>,
+                                                        resource_id => WebhookId,
+                                                        action =>
+                                                            <<"integration_webhook_status_changed">>,
+                                                        actor_user_id => null,
+                                                        actor_role => <<"platform_admin">>,
+                                                        detail => #{
+                                                            <<"status">> => Status,
+                                                            <<"expected_version">> => Expected
+                                                        }
+                                                    }
+                                                ),
+                                                R;
+                                            Err ->
+                                                Err
+                                        end
+                                    end)
+                                of
+                                    {ok, V} ->
+                                        elib_response:success(Req1, #{
+                                            <<"ok">> => true,
+                                            <<"configuration_version">> => V
+                                        });
+                                    {error, version_conflict} ->
+                                        webhook_reply_error(Req1, <<"version_conflict">>);
+                                    {error, _} ->
+                                        elib_response:error(Req1, <<"internal_error">>, 500)
+                                end
+                        end
+                end
+        end
+    end);
+webhook_config_item_action(<<"DELETE">>, Req0, State) ->
+    %% GI-21 软删（CAS；expected_version 走 query 参数）
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, webhook_id) of
+            error ->
+                bad_id(Req1);
+            {ok, WebhookId} ->
+                Qs = maps:from_list(cowboy_req:parse_qs(Req1)),
+                Expected = qs_int(Qs, <<"expected_version">>, undefined),
+                case is_integer(Expected) of
+                    false ->
+                        elib_response:error(
+                            Req1, <<"expected_version required"/utf8>>, ?ERR_BAD_REQUEST
+                        );
+                    true ->
+                        case
+                            elib_pg:with_tx(fun(Conn) ->
+                                R = enterprise_webhook_config_repo:soft_delete_tx(
+                                    Conn, WebhookId, Expected
+                                ),
+                                case R of
+                                    {ok, _V} ->
+                                        enterprise_audit_event_repo:append_tx(Conn, null, #{
+                                            resource_type => <<"enterprise_webhook_config">>,
+                                            resource_id => WebhookId,
+                                            action => <<"integration_webhook_config_deleted">>,
+                                            actor_user_id => null,
+                                            actor_role => <<"platform_admin">>,
+                                            detail => #{<<"soft_deleted">> => true}
+                                        }),
+                                        R;
+                                    Err ->
+                                        Err
+                                end
+                            end)
+                        of
+                            {ok, _V} ->
+                                elib_response:success(Req1, #{<<"ok">> => true});
+                            {error, version_conflict} ->
+                                webhook_reply_error(Req1, <<"version_conflict">>);
+                            {error, _} ->
+                                elib_response:error(Req1, <<"internal_error">>, 500)
+                        end
+                end
+        end
+    end);
+webhook_config_item_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% GI-19 POST rotate（secret_once）：
+%% /api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id/rotate
+webhook_config_rotate_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, webhook_id) of
+            error ->
+                bad_id(Req1);
+            {ok, WebhookId} ->
+                case
+                    elib_pg:with_tx(fun(Conn) ->
+                        enterprise_webhook_logic:admin_rotate_webhook_tx(Conn, WebhookId)
+                    end)
+                of
+                    {ok, Result} ->
+                        elib_response:success(Req1, Result);
+                    {error, {Code, _Detail}} ->
+                        webhook_reply_error(Req1, Code)
+                end
+        end
+    end);
+webhook_config_rotate_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% GI-23 POST Admin 人工重放（ACC-NEG-24 ⑤ 权限载体；普通角色 403 由
+%% required_permission=write 门在中间件层拒绝——与本动作无关）：
+%% /api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay
+webhook_replay_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        DeliveryId = cowboy_req:binding(delivery_id, Req1, undefined),
+        case
+            elib_pg:with_tx(fun(Conn) ->
+                enterprise_webhook_logic:admin_replay_tx(
+                    Conn, webhook_to_bin(DeliveryId)
+                )
+            end)
+        of
+            {ok, Result} ->
+                elib_response:success(Req1, Result);
+            {error, {Code, _Detail}} ->
+                webhook_reply_error(Req1, Code)
+        end
+    end);
+webhook_replay_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% BE11 新码本地信封直构（BE10-b 先例；BE15 错误码总表归一）。
+webhook_reply_error(Req0, <<"webhook_config_conflict">>) ->
+    elib_response:error(Req0, <<"webhook_config_conflict"/utf8>>, 409);
+webhook_reply_error(Req0, <<"system_not_found">>) ->
+    elib_response:error(Req0, <<"system_not_found"/utf8>>, 404);
+webhook_reply_error(Req0, <<"version_conflict">>) ->
+    elib_response:error(Req0, <<"version_conflict"/utf8>>, 409);
+webhook_reply_error(Req0, <<"resource_not_found">>) ->
+    elib_response:error(Req0, <<"resource_not_found"/utf8>>, 404);
+webhook_reply_error(Req0, <<"binding_disabled">>) ->
+    elib_response:error(Req0, <<"binding_disabled"/utf8>>, 403);
+webhook_reply_error(Req0, <<"binding_expired">>) ->
+    elib_response:error(Req0, <<"binding_expired"/utf8>>, 403);
+webhook_reply_error(Req0, <<"owner_confirmation_required">>) ->
+    elib_response:error(Req0, <<"owner_confirmation_required"/utf8>>, 403);
+webhook_reply_error(Req0, <<"invalid_request">>) ->
+    elib_response:error(Req0, <<"invalid_request"/utf8>>, ?ERR_BAD_REQUEST);
+webhook_reply_error(Req0, _Reason) ->
+    elib_response:error(Req0, <<"internal_error">>, 500).
+
+qs_int(Qs, Key, Default) ->
+    case maps:get(Key, Qs, undefined) of
+        undefined ->
+            Default;
+        Bin when is_binary(Bin) ->
+            try
+                binary_to_integer(Bin)
+            catch
+                _:_ -> Default
+            end;
+        Other ->
+            Other
+    end.
+
+webhook_to_bin(B) when is_binary(B) -> B;
+webhook_to_bin(I) when is_integer(I) -> integer_to_binary(I);
+webhook_to_bin(_) -> <<>>.

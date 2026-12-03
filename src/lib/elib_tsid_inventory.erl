@@ -203,7 +203,9 @@ namespaces() ->
         %% ── 第三方系统接入（BE01, RUN IMBOY_APP_DECOUPLING_20261203_RUN01；
         %% enterprise_integration_system / enterprise_integration_access_key 表主键域）──
         enterprise_integration_system,
-        enterprise_integration_access_key
+        enterprise_integration_access_key,
+        %% BE11（webhook 来源解耦，ADR-08）：integration_system 腿配置载体
+        enterprise_webhook_config
     ].
 
 %% @doc 别名 → canonical 映射：写同一张表的旧标签静态归并到同一游标。

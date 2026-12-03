@@ -2267,6 +2267,19 @@ enterprise_integration_governance_routes() ->
             adm_enterprise_integration_handler, #{action => sso_audiences}},
         {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences/:aud",
             adm_enterprise_integration_handler, #{action => sso_audience_item}},
+        %% BE11 GI-16..21（★草案号 provisional，终号 INT01 冻结）：system 腿
+        %% Webhook 配置面（GI-16 创建 secret_once / 17 列表 / 18 详情 /
+        %% 19 轮换 / 20 启停 CAS / 21 软删 CAS）。
+        {"/api/adm/enterprise/integration/systems/:system_id/webhooks",
+            adm_enterprise_integration_handler, #{action => webhook_configs}},
+        {"/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id",
+            adm_enterprise_integration_handler, #{action => webhook_config_item}},
+        {"/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id/rotate",
+            adm_enterprise_integration_handler, #{action => webhook_config_rotate}},
+        %% BE11 GI-23（★草案号 provisional）：Admin 人工重放（ACC-NEG-24 ⑤
+        %% 权限载体；write 权限码=仅 role_id=1 → 普通角色 403）。
+        {"/api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay",
+            adm_enterprise_integration_handler, #{action => webhook_replay}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/confirm",
             adm_enterprise_integration_handler, #{action => binding_confirm}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/enable",
@@ -2828,6 +2841,19 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/webhook/deliveries/:delivery_id/replay", enterprise_webhook_handler, #{
             action => replay
         }},
+        %% BE11 INT-52..55（★草案号 provisional，终号 INT01 冻结）：system 腿
+        %% Webhook 自服务新路径族（F-4 冻结；App 路由零改写——ADR-10 红线）。
+        {"/api/internal/v1/integration/webhook", enterprise_webhook_system_handler, #{
+            action => configure
+        }},
+        {"/api/internal/v1/integration/webhook/deliveries", enterprise_webhook_system_handler, #{
+            action => deliveries
+        }},
+        {"/api/internal/v1/integration/webhook/deliveries/:delivery_id/replay",
+            enterprise_webhook_system_handler, #{action => replay}},
+        {"/api/internal/v1/integration/webhook/test-delivery", enterprise_webhook_system_handler, #{
+                action => test_delivery
+            }},
         %% INT-14 OA SSO 一次性 code 原子交换
         {"/api/internal/v1/oa/login/tickets", enterprise_oa_login_handler, #{action => issue}},
         {"/api/internal/v1/oa/sso/exchange", enterprise_oa_sso_exchange_handler, #{
