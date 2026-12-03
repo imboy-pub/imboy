@@ -448,6 +448,8 @@ coerce(int, Raw) when is_binary(Raw) ->
     catch
         _:_ -> {error, invalid_value}
     end;
+coerce(message_body, Raw) when is_binary(Raw) ->
+    {ok, Raw};
 coerce(binary, Raw) when is_binary(Raw), Raw =/= <<>> ->
     {ok, Raw};
 %% CS-BE-01B：TSID string 数组（asset_ids 的传输形态）→ pos integer 数组。
@@ -578,6 +580,29 @@ reply_error(Req, Reason) ->
 %% fail-closed（500），防御未知调用方退回 BEAM 取流。
 -spec reply_content(cowboy_req:req(), term()) -> cowboy_req:req().
 reply_content(Req, #{redirect_url := Url} = View) when is_binary(Url), byte_size(Url) > 0 ->
+    case proplists:get_all_values(<<"delivery">>, cowboy_req:parse_qs(Req)) of
+        [<<"direct">>] ->
+            Grant = #{
+                url => Url,
+                method => maps:get(method, View),
+                expires_at => maps:get(expires_at, View),
+                asset_id => integer_to_binary(maps:get(asset_id, View)),
+                sha256 => maps:get(object_hash, View),
+                size => maps:get(size_bytes, View),
+                content_type => maps:get(mime, View)
+            },
+            elib_response:success(
+                cowboy_req:set_resp_header(<<"cache-control">>, <<"private, no-store">>, Req), Grant
+            );
+        [] ->
+            reply_content_redirect(Req, View, Url);
+        _ ->
+            reply_error(Req, {invalid_argument, delivery})
+    end;
+reply_content(Req, _RetiredBytesView) ->
+    cowboy_req:reply(500, #{<<"cache-control">> => <<"private, no-store">>}, <<>>, Req).
+
+reply_content_redirect(Req, View, Url) ->
     Headers = #{
         <<"location">> => Url,
         <<"cache-control">> => <<"private, no-store">>,
@@ -585,10 +610,7 @@ reply_content(Req, #{redirect_url := Url} = View) when is_binary(Url), byte_size
         <<"x-asset-id">> => to_bin(maps:get(asset_id, View, undefined)),
         <<"x-asset-sha256">> => to_bin(maps:get(object_hash, View, undefined))
     },
-    cowboy_req:reply(302, Headers, <<>>, Req);
-reply_content(Req, _RetiredBytesView) ->
-    %% 字节直出路径已随 V3-17 退役（S3-only 合同：BEAM 不传正文）
-    cowboy_req:reply(500, #{<<"cache-control">> => <<"private, no-store">>}, <<>>, Req).
+    cowboy_req:reply(302, Headers, <<>>, Req).
 
 to_bin(undefined) -> <<>>;
 to_bin(V) when is_binary(V) -> V;
@@ -681,6 +703,10 @@ classify({workspace_not_in_org, _}) ->
 %% --- 409：并发/状态竞争（CAS、重复占用、幂等冲突） ---
 classify(session_expired) ->
     ?ERR_GONE;
+classify(direct_attempt_rejected) ->
+    ?ERR_CONFLICT;
+classify(proof_pending) ->
+    ?ERR_CONFLICT;
 classify(session_not_renewable) ->
     ?ERR_CONFLICT;
 classify(conflict) ->

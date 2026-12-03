@@ -363,6 +363,7 @@ asset_presign(OrgId, Params) when is_map(Params) ->
                     operation => maps:get(operation, Params, <<"register">>),
                     client_upload_id => maps:get(client_upload_id, Params, undefined),
                     object_key => maps:get(object_key, Params, undefined),
+                    attempt_id => maps:get(attempt_id, Params, undefined),
                     asset_id => maps:get(asset_id, Params, undefined),
                     conversation_id => maps:get(conversation_id, Session),
                     mime => maps:get(mime, Params, undefined),

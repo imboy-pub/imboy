@@ -320,7 +320,7 @@ download_location(OrgId, WorkspaceId, AssetId) ->
     eb_pg_exec:with_tenant(OrgId, WorkspaceId, fun() ->
         case eb_pg_asset_meta:fetch_asset(OrgId, WorkspaceId, AssetId) of
             {ok, Row = #{status := Status}} when Status =/= deleted ->
-                case location(Row) of
+                case download_snapshot(Row) of
                     {ok, #{driver := garage} = I} -> {ok, I};
                     _ -> {error, location_unverified}
                 end;
@@ -328,7 +328,7 @@ download_location(OrgId, WorkspaceId, AssetId) ->
                 {error, not_found};
             {ok, Row} ->
                 %% status 字段缺省（历史行）：位置解析照常，状态门由调用方裁决
-                case location(Row) of
+                case download_snapshot(Row) of
                     {ok, #{driver := garage} = I} -> {ok, I};
                     _ -> {error, location_unverified}
                 end;
@@ -336,6 +336,42 @@ download_location(OrgId, WorkspaceId, AssetId) ->
                 Err
         end
     end).
+
+%% Active direct assets have already passed the EB binding gate. Their
+%% business key is logical; only the verified ordinary attachment has the bytes.
+download_snapshot(#{
+    upload_protocol := <<"direct-v1">>,
+    object_key := Key,
+    object_hash := Hash,
+    size_bytes := Size,
+    mime := Mime,
+    storage_driver := Driver,
+    storage_namespace := Namespace,
+    storage_container := Bucket,
+    storage_locator_sha256 := Digest
+}) ->
+    case eb_pg_asset_meta:direct_session_row(Key) of
+        {ok,
+            #{
+                <<"file_hash256">> := Hash,
+                <<"size">> := Size,
+                <<"mime_type">> := Mime,
+                <<"storage_driver">> := Driver,
+                <<"storage_namespace">> := Namespace,
+                <<"storage_container">> := Bucket,
+                <<"storage_locator_sha256">> := Digest,
+                <<"storage_physical_key">> := Physical
+            } = Winner} when
+            is_binary(Physical), byte_size(Physical) > 0
+        ->
+            attachment_storage:frozen_location(Key, Winner);
+        _ ->
+            {error, location_unverified}
+    end;
+download_snapshot(#{upload_protocol := <<"direct-v1">>}) ->
+    {error, location_unverified};
+download_snapshot(Row) ->
+    location(Row).
 
 put_reserved(eb_asset_object_stub = Store, Row, Payload, Meta) ->
     Store:put(maps:get(object_key, Row), Payload, Meta);
@@ -406,7 +442,13 @@ location(Row) ->
                 V -> V
             end
         }
-     || K <- [storage_driver, storage_namespace, storage_container, storage_locator_sha256]
+     || K <- [
+            storage_driver,
+            storage_namespace,
+            storage_container,
+            storage_locator_sha256,
+            storage_physical_key
+        ]
     ]),
     attachment_storage:frozen_location(maps:get(object_key, Row), Frozen#{
         <<"mime_type">> => maps:get(mime, Row, <<"application/octet-stream">>)

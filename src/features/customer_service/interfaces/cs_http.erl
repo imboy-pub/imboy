@@ -920,6 +920,10 @@ classify({identity_not_found, _}) ->
 %% --- 409：并发/状态竞争 + offboarding 降级（双通道：状态码 + envelope 标签）---
 classify(session_expired) ->
     ?ERR_GONE;
+classify(direct_attempt_rejected) ->
+    ?ERR_CONFLICT;
+classify(proof_pending) ->
+    ?ERR_CONFLICT;
 classify(session_not_renewable) ->
     ?ERR_CONFLICT;
 classify(conflict) ->

@@ -343,6 +343,10 @@ request_session_renew(OrgId, _Params) ->
 %% @doc confirm 必须重新鉴权：presign 后被 suspend 的 actor 在此 fail-closed。
 %% W2-02：upload_ref（常规）与 asset_id（响应丢失恢复，02 §137）二选一。
 -spec confirm_asset(integer(), map()) -> term().
+confirm_asset(OrgId, #{workspace_id := Ws, object_key := Key} = Params) when
+    is_integer(OrgId), is_integer(Ws), is_binary(Key)
+->
+    eb_asset_app:confirm_asset(OrgId, Params);
 confirm_asset(OrgId, #{workspace_id := WorkspaceId, upload_ref := UploadRef} = Params) when
     is_integer(OrgId), is_integer(WorkspaceId), is_binary(UploadRef), is_map(Params)
 ->
@@ -369,14 +373,14 @@ put_object(
     } = Params
 ) when
     is_integer(OrgId) andalso
-    is_integer(WorkspaceId) andalso
-    is_binary(UploadRef) andalso
-    (is_binary(Payload) orelse
-        (is_tuple(Payload) andalso tuple_size(Payload) =:= 4 andalso
-            element(1, Payload) =:= upload_spool andalso is_pid(element(2, Payload)) andalso
-            is_integer(element(3, Payload)) andalso element(3, Payload) >= 0 andalso
-            is_binary(element(4, Payload)))) andalso
-    is_map(Params)
+        is_integer(WorkspaceId) andalso
+        is_binary(UploadRef) andalso
+        (is_binary(Payload) orelse
+            (is_tuple(Payload) andalso tuple_size(Payload) =:= 4 andalso
+                element(1, Payload) =:= upload_spool andalso is_pid(element(2, Payload)) andalso
+                is_integer(element(3, Payload)) andalso element(3, Payload) >= 0 andalso
+                is_binary(element(4, Payload)))) andalso
+        is_map(Params)
 ->
     eb_asset_app:put_object(OrgId, Params);
 put_object(OrgId, Params) when is_integer(OrgId) andalso is_map(Params) ->

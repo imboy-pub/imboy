@@ -72,6 +72,8 @@
 
 %% @doc 会话回查：Params 需 `workspace_id` + (`asset_id` | `client_upload_id`)
 %% + actor/auth/store 端口（与 presign 同门）。只读，响应绝不含能力。
+session_status(OrgId, #{object_key := Key} = Params) when is_binary(Key) ->
+    direct_action(OrgId, Params, status);
 session_status(OrgId, Params) ->
     with_authorized_session(OrgId, Params, fun(_Org, _Ws, AssetId, Row, _Cid) ->
         {ok, v5_status_view(AssetId, Row)}
@@ -79,41 +81,49 @@ session_status(OrgId, Params) ->
 
 %% @doc 续期：min(now+既有TTL, deadline) 冻结后单调提交，COMMIT 后按已
 %% 提交绝对值重新 mint upload_ref（不延长 deadline；终态/越期 fail-closed）。
+session_renew(OrgId, #{object_key := Key} = Params) when is_binary(Key) ->
+    direct_action(OrgId, Params, renew);
 session_renew(OrgId, Params) ->
     with_authorized_session(OrgId, Params, fun(Org, Ws, AssetId, Row, _Cid) ->
-        Deadline = eb_deadline_sec(Row),
-        Now = (port(Params, clock)):now(),
-        case Now >= Deadline of
-            true ->
-                {error, session_expired};
-            false ->
-                NewExpiry = min(Now + upload_ttl_value(Params), Deadline),
-                Asset = port(Params, asset),
-                case Asset:renew_session(Org, Ws, AssetId, NewExpiry) of
-                    {ok, #{committed_expires_at := Committed}} ->
-                        case v5_session_mint(Org, Params, AssetId, Row, Now, Committed) of
-                            {ok, Token} ->
-                                Base = v5_status_view(AssetId, Row),
-                                {ok, Base#{
-                                    upload_ref => Token,
-                                    upload => #{
-                                        method => <<"PUT">>, token => Token, expires_at => Committed
-                                    },
-                                    expires_at => Committed,
-                                    renewed => true,
-                                    can_resume => true,
-                                    retry_action => <<"resume_same_asset">>
-                                }};
-                            {error, _} = Err ->
-                                Err
-                        end;
-                    {error, not_renewable} ->
-                        {error, session_not_renewable};
-                    {error, Reason} ->
-                        {error, Reason}
-                end
+        case maps:get(<<"protocol">>, registration_map(Row), undefined) of
+            <<"direct-v1">> -> {error, {invalid_argument, object_key}};
+            _ -> legacy_session_renew(Org, Ws, AssetId, Row, Params)
         end
     end).
+
+legacy_session_renew(Org, Ws, AssetId, Row, Params) ->
+    Deadline = eb_deadline_sec(Row),
+    Now = (port(Params, clock)):now(),
+    case Now >= Deadline of
+        true ->
+            {error, session_expired};
+        false ->
+            NewExpiry = min(Now + upload_ttl_value(Params), Deadline),
+            Asset = port(Params, asset),
+            case Asset:renew_session(Org, Ws, AssetId, NewExpiry) of
+                {ok, #{committed_expires_at := Committed}} ->
+                    case v5_session_mint(Org, Params, AssetId, Row, Now, Committed) of
+                        {ok, Token} ->
+                            Base = v5_status_view(AssetId, Row),
+                            {ok, Base#{
+                                upload_ref => Token,
+                                upload => #{
+                                    method => <<"PUT">>, token => Token, expires_at => Committed
+                                },
+                                expires_at => Committed,
+                                renewed => true,
+                                can_resume => true,
+                                retry_action => <<"resume_same_asset">>
+                            }};
+                        {error, _} = Err ->
+                            Err
+                    end;
+                {error, not_renewable} ->
+                    {error, session_not_renewable};
+                {error, Reason} ->
+                    {error, Reason}
+            end
+    end.
 
 %% 会话定位 + 授权门（复用 presign 同一 scope 门），然后执行回调。
 with_authorized_session(OrgId, Params, Fun) ->
@@ -123,7 +133,11 @@ with_authorized_session(OrgId, Params, Fun) ->
         {ok, Actor} ->
             locate_session(OrgId, Params, fun(Org, Ws, AssetId, Row, Cid) ->
                 Registration = registration_map(Row),
-                Expected = registration_subject(Org, Actor, Params),
+                Expected =
+                    case maps:get(<<"protocol">>, Registration, undefined) of
+                        <<"direct-v1">> -> direct_subject(Org, Actor, Params);
+                        _ -> registration_subject(Org, Actor, Params)
+                    end,
                 case
                     maps:get(<<"subject">>, Registration, undefined) =:= Expected andalso
                         maps:get(client_upload_id, Params, maps:get(<<"client_upload_id">>, Row)) =:=
@@ -143,6 +157,191 @@ with_authorized_session(OrgId, Params, Fun) ->
                         end
                 end
             end)
+    end.
+
+%% Resolve by the tenant-qualified logical key, then authorize the current actor
+%% against the frozen registration and the current conversation scope.
+direct_action(Org, #{workspace_id := Ws, object_key := Key} = Params, Operation) ->
+    Prefix =
+        <<"enterprise/", (integer_to_binary(Org))/binary, "/", (integer_to_binary(Ws))/binary,
+            "/">>,
+    Len = byte_size(Prefix),
+    case Key of
+        <<Prefix:Len/binary, Tail/binary>> when byte_size(Tail) > 0, byte_size(Tail) =< 19 ->
+            try binary_to_integer(Tail) of
+                Id when Id > 0, Id =< 9223372036854775807 ->
+                    with_authorized_session(
+                        Org,
+                        maps:remove(client_upload_id, Params#{asset_id => Id}),
+                        fun(_, _, _, Row, _) ->
+                            case
+                                {
+                                    maps:get(<<"protocol">>, registration_map(Row), undefined),
+                                    maps:get(<<"object_key">>, Row),
+                                    maps:get(<<"lifecycle_state">>, Row, undefined)
+                                }
+                            of
+                                {<<"direct-v1">>, Key, <<"live">>} ->
+                                    direct_operation(Operation, Org, Ws, Row, Params);
+                                _ ->
+                                    {error, not_found}
+                            end
+                        end
+                    );
+                _ ->
+                    {error, not_found}
+            catch
+                error:badarg -> {error, not_found}
+            end;
+        _ ->
+            {error, not_found}
+    end.
+
+direct_operation(status, _, _, #{<<"object_key">> := Key}, Params) ->
+    direct_view(Key, maps:get(attempt_id, Params, undefined));
+direct_operation(renew, _, _, Row, _) ->
+    Key = maps:get(<<"object_key">>, Row),
+    project_grant(attach_direct_logic:renew_grant(Key, maps:get(<<"object_hash">>, Row)));
+direct_operation(confirm, Org, Ws, Row, Params) ->
+    Key = maps:get(<<"object_key">>, Row),
+    case {maps:get(<<"status">>, Row), maps:get(attempt_id, Params, undefined)} of
+        {<<"active">>, _} ->
+            direct_public(Org, Ws, Row, Params);
+        {_, N} when is_integer(N), N > 0 ->
+            case finalize_or_replay(Key, N) of
+                {ok, #{state := <<"CONFIRMED">>}} -> bind_direct_asset(Org, Ws, Row, Params);
+                {ok, _} -> {error, proof_pending};
+                Error -> Error
+            end;
+        _ ->
+            bind_direct_asset(Org, Ws, Row, Params)
+    end.
+
+finalize_or_replay(Key, Attempt) ->
+    case direct_view(Key, Attempt) of
+        {ok, #{direct_state := <<"CONFIRMED">>}} ->
+            {ok, #{state => <<"CONFIRMED">>}};
+        {ok, #{attempt_state := <<"REJECTED">>}} ->
+            {error, direct_attempt_rejected};
+        {ok, #{attempt_state := <<"CREATED">>}} ->
+            case attach_direct_logic:finalize(Key, Attempt) of
+                {error, attempt_not_dispatchable} ->
+                    follow_attempt(Key, Attempt);
+                {error, _} = Error ->
+                    case direct_view(Key, Attempt) of
+                        {ok, #{attempt_state := <<"REJECTED">>}} ->
+                            {error, direct_attempt_rejected};
+                        _ ->
+                            Error
+                    end;
+                Result ->
+                    Result
+            end;
+        {ok, _} ->
+            {error, proof_pending};
+        Error ->
+            Error
+    end.
+
+follow_attempt(Key, Attempt) ->
+    case direct_view(Key, Attempt) of
+        {ok, #{direct_state := <<"CONFIRMED">>}} -> {ok, #{state => <<"CONFIRMED">>}};
+        {ok, #{attempt_state := <<"REJECTED">>}} -> {error, direct_attempt_rejected};
+        {ok, _} -> {error, proof_pending};
+        Error -> Error
+    end.
+
+direct_view(Key) ->
+    direct_view(Key, undefined).
+
+direct_view(Key, RequestedAttempt) ->
+    %% Direct EB reservations use the fixed internal creator 0; only the
+    %% authenticated, tenant-scoped caller above reaches this projection.
+    case attach_direct_logic:status(Key, 0) of
+        {ok, #{state := Direct, session_state := Session} = Status} ->
+            Attempts = maps:get(attempts, Status, []),
+            Latest = lists:foldl(fun(#{attempt_id := N}, Max) -> max(N, Max) end, 0, Attempts),
+            Selected =
+                case RequestedAttempt of
+                    undefined -> Latest;
+                    N -> N
+                end,
+            Base = #{
+                object_key => Key,
+                session_state => Session,
+                direct_state => Direct,
+                attempt_id =>
+                    case Latest of
+                        0 -> null;
+                        _ -> Latest
+                    end
+            },
+            case [State || #{attempt_id := Id, state := State} <- Attempts, Id =:= Selected] of
+                [AttemptState] ->
+                    {ok, Base#{attempt_status_id => Selected, attempt_state => AttemptState}};
+                _ ->
+                    {ok, Base}
+            end;
+        Error ->
+            Error
+    end.
+
+initial_grant(Key, Args) ->
+    case direct_view(Key) of
+        {ok, #{direct_state := <<"RESERVED">>}} ->
+            case
+                attach_direct_logic:declare(
+                    Key, maps:get(hash, Args), maps:get(size, Args), maps:get(mime, Args)
+                )
+            of
+                ok -> project_grant(attach_direct_logic:grant(Key, maps:get(hash, Args)));
+                Error -> Error
+            end;
+        {ok, #{direct_state := <<"DECLARED">>}} ->
+            project_grant(attach_direct_logic:grant(Key, maps:get(hash, Args)));
+        Existing ->
+            Existing
+    end.
+
+project_grant({ok, #{object_key := Key, attempt_id := No, grant := Grant}}) ->
+    Upload = (maps:with([transport, method, url, expires_in], Grant))#{
+        required_headers => maps:from_list(maps:get(required_headers, Grant))
+    },
+    {ok, #{
+        object_key => Key,
+        attempt_id => No,
+        session_state => <<"GRANTED">>,
+        direct_state => <<"GRANTED">>,
+        upload => Upload
+    }};
+project_grant({ok, #{object_key := Key}}) ->
+    direct_view(Key);
+project_grant(Error) ->
+    Error.
+
+bind_direct_asset(Org, Ws, Row, Params) ->
+    Subject = maps:get(<<"subject">>, registration_map(Row)),
+    case
+        eb_asset_direct:bind_confirmed(
+            Org,
+            Ws,
+            maps:get(<<"id">>, Row),
+            maps:get(<<"object_key">>, Row),
+            Subject,
+            maps:get(<<"mime">>, Row),
+            60000
+        )
+    of
+        {ok, _} -> direct_public(Org, Ws, Row, Params);
+        Error -> Error
+    end.
+
+direct_public(Org, Ws, Row, Params) ->
+    Asset = port(Params, asset),
+    case Asset:fetch_asset(Org, Ws, maps:get(<<"id">>, Row)) of
+        {ok, #{status := active} = Active} -> {ok, eb_asset_content:public_asset_view(Active)};
+        {ok, _} -> {error, proof_pending};
+        Error -> Error
     end.
 
 registration_map(Row) ->
@@ -166,6 +365,14 @@ registration_subject(Org, Actor, Params) ->
         contact -> Base#{<<"session_id">> => maps:get(visitor_session_id, Params, undefined)};
         member -> Base
     end.
+
+direct_subject(Org, #{kind := contact} = Actor, Params) ->
+    (registration_subject(Org, Actor, Params))#{
+        <<"token_id">> => maps:get(visitor_token_id, Params),
+        <<"installation_id">> => maps:get(visitor_installation_id, Params)
+    };
+direct_subject(Org, Actor, Params) ->
+    registration_subject(Org, Actor, Params).
 
 locate_session(OrgId, Params, Fun) ->
     Ws = maps:get(workspace_id, Params, undefined),
@@ -483,6 +690,8 @@ presign_mint(OrgId, Args, Retain, Params) ->
             of
                 {error, _} = Err ->
                     Err;
+                {ok, #{object_key := Key}} ->
+                    initial_grant(Key, Args);
                 {ok, Row} when is_map(Row) ->
                     resume_registered(OrgId, Params, Row, Now);
                 {ok, undefined} ->
@@ -557,18 +766,34 @@ maybe_v5_register(OrgId, Args, Params, AssetId, Now, ExpiresAt) ->
             },
             Ws = maps:get(ws, Args),
             Asset = port(Params, asset),
-            case
-                Asset:register_session(
-                    OrgId,
-                    Ws,
-                    Descriptor,
-                    Cid,
-                    Registration,
-                    {Now + ?V5_EB_SESSION_DEADLINE_SEC, ExpiresAt}
-                )
-            of
-                {ok, Id} -> Asset:fetch_session(OrgId, Ws, Id);
-                {error, _} = Err -> Err
+            case maps:get(operation, Params, undefined) of
+                <<"register">> ->
+                    Direct = Registration#{
+                        <<"protocol">> => <<"direct-v1">>,
+                        <<"subject">> => direct_subject(OrgId, Actor, Params)
+                    },
+                    Asset:register_direct_session(
+                        OrgId,
+                        Ws,
+                        Descriptor,
+                        Cid,
+                        Direct,
+                        {Now + ?V5_EB_SESSION_DEADLINE_SEC, ExpiresAt}
+                    );
+                _ ->
+                    case
+                        Asset:register_session(
+                            OrgId,
+                            Ws,
+                            Descriptor,
+                            Cid,
+                            Registration,
+                            {Now + ?V5_EB_SESSION_DEADLINE_SEC, ExpiresAt}
+                        )
+                    of
+                        {ok, Id} -> Asset:fetch_session(OrgId, Ws, Id);
+                        {error, _} = Err -> Err
+                    end
             end;
         _ ->
             {error, {invalid_argument, client_upload_id}}
@@ -862,6 +1087,8 @@ identity_of(Store, OrgId, Ws, ConversationId) when is_integer(ConversationId) ->
 %% asset_id 恢复 confirm，不要求持久化 upload_ref；授权以行派生 claims +
 %% scope 复核为准）。
 -spec confirm_asset(integer(), map()) -> {ok, map()} | {error, term()}.
+confirm_asset(OrgId, #{object_key := Key} = Params) when is_integer(OrgId), is_binary(Key) ->
+    direct_action(OrgId, Params, confirm);
 confirm_asset(OrgId, Params) when is_integer(OrgId), is_map(Params) ->
     case confirm_args(Params) of
         {error, _} = Err ->

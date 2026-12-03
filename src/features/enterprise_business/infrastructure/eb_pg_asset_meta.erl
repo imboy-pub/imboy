@@ -43,7 +43,8 @@
     " a.business_identity_id, a.uploaded_by_user_id, a.object_key, a.object_hash, a.mime,"
     " a.size_bytes, a.status, a.key_version, a.file_name, a.retain_until, a.version,"
     " a.created_at, a.deleted_at, a.pending_object_delete, a.upload_registration, a.upload_content, a.lifecycle_state,"
-    " a.storage_driver, a.storage_namespace, a.storage_container, a.storage_locator_sha256"
+    " a.storage_driver, a.storage_namespace, a.storage_container, a.storage_locator_sha256,"
+    " a.upload_registration->>'protocol' AS upload_protocol, a.storage_physical_key"
 ).
 
 %% 登记：status 恒为 pending_confirm（确认只能走 confirm_asset/3）。
@@ -225,7 +226,9 @@ asset_fields() ->
         {storage_driver, <<"storage_driver">>, bin},
         {storage_namespace, <<"storage_namespace">>, bin},
         {storage_container, <<"storage_container">>, bin},
-        {storage_locator_sha256, <<"storage_locator_sha256">>, bin}
+        {storage_locator_sha256, <<"storage_locator_sha256">>, bin},
+        {upload_protocol, <<"upload_protocol">>, bin},
+        {storage_physical_key, <<"storage_physical_key">>, bin}
     ].
 
 %%%===================================================================
@@ -420,7 +423,7 @@ register_session_v5(Org, Ws, Descriptor, Cid, Registration, {Deadline, Expiry}, 
                         Conn, Org, Ws, Descriptor, Cid, Registration, Deadline, Expiry
                     )
                 of
-                    {ok, Id} when Mode =:= direct ->
+                    {ok, Id} when Mode =:= direct, is_integer(Id) ->
                         Subject = maps:get(<<"subject">>, Registration),
                         [#{<<"object_key">> := Key}] = tx_query(
                             Conn,
@@ -484,7 +487,7 @@ register_session_live(Conn, Org, Ws, D, Cid, Registration, Deadline, Expiry) ->
         tx_query(
             Conn,
             <<
-                "SELECT id,organization_id,workspace_id,"
+                "SELECT id,organization_id,workspace_id,status,lifecycle_state,object_key,"
                 "upload_registration FROM enterprise_asset WHERE client_upload_id=$1::uuid FOR UPDATE"
             >>,
             [Cid]
@@ -496,7 +499,7 @@ register_session_live(Conn, Org, Ws, D, Cid, Registration, Deadline, Expiry) ->
                 <<"organization_id">> := Org,
                 <<"workspace_id">> := Ws,
                 <<"upload_registration">> := Stored
-            }
+            } = Existing
         ] ->
             Original =
                 case Stored of
@@ -504,6 +507,14 @@ register_session_live(Conn, Org, Ws, D, Cid, Registration, Deadline, Expiry) ->
                     M -> M
                 end,
             case Original of
+                Registration when
+                    map_get(<<"protocol">>, Registration) =:= <<"direct-v1">>,
+                    map_get(<<"status">>, Existing) =:= <<"active">>,
+                    map_get(<<"lifecycle_state">>, Existing) =:= <<"live">>
+                ->
+                    %% The locked registration already matched the full declaration and
+                    %% subject. An active direct asset has passed the database proof fence.
+                    {ok, #{asset_id => Id, object_key => maps:get(<<"object_key">>, Existing)}};
                 Registration ->
                     {ok, Id};
                 _ ->

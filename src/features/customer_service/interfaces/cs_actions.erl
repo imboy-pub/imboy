@@ -878,6 +878,7 @@ table(widget) ->
                             {operation, binary, optional},
                             {client_upload_id, binary, optional},
                             {object_key, binary, optional},
+                            {attempt_id, int, optional},
                             {asset_id, tsid, optional}
                         ],
                         [{id, session_id}]}

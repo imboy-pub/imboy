@@ -853,9 +853,12 @@ widget_asset_upload_scoped(Params) ->
 
 -spec widget_asset_confirm(integer(), map()) -> term().
 widget_asset_confirm(
-    _OrgId, #{installation_id := InstallationId, secret := Secret, upload_ref := UploadRef} = Params
+    _OrgId, #{installation_id := InstallationId, secret := Secret} = Params
 ) when
-    is_integer(InstallationId), is_binary(Secret), is_binary(UploadRef), is_map(Params)
+    is_integer(InstallationId),
+    is_binary(Secret),
+    ((is_map_key(object_key, Params) andalso is_binary(map_get(object_key, Params))) orelse
+        (is_map_key(upload_ref, Params) andalso is_binary(map_get(upload_ref, Params))))
 ->
     case cs_widget_support:derive_org_by_token(Params) of
         {error, _} = Err ->
