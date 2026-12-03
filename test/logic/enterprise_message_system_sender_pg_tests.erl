@@ -131,6 +131,8 @@ conn(State) -> maps:get(conn, State).
 
 m01_migration_down_guard_and_roundtrip(State) ->
     C = conn(State),
+    {ok, _, [{HeadBefore}]} =
+        epgsql:equery(C, "SELECT max(version)::text FROM public.schema_migrations", []),
     Down = migration_statements("00000307_message_origin_system_identity.down.sql"),
     Up = migration_statements("00000307_message_origin_system_identity.up.sql"),
     %% 顺序（m01 实时实证）：origin 表有禁物理删除触发器（migration
@@ -172,9 +174,11 @@ m01_migration_down_guard_and_roundtrip(State) ->
             []
         ),
     ?assertEqual(true, binary_contains(UpDef, <<"system">>)),
-    {ok, _, [{Head}]} =
+    %% head=往返前后相等（迁移演进如 BE05 00000308 后 max>307，钉死字面量
+    %% 会在演进时红——对照法鲁棒）
+    {ok, _, [{HeadAfter}]} =
         epgsql:equery(C, "SELECT max(version)::text FROM public.schema_migrations", []),
-    ?assertEqual(<<"307">>, Head),
+    ?assertEqual(HeadBefore, HeadAfter),
     %% ② 守卫腿：COMMIT 一条 system origin 行（跨 tx 持久），down 必须拒绝
     %% （P0001 emo_system_origin_rows_present）；该行永久保留（禁物理删除
     %% 触发器=不可清理，后续用例 tx 内不受影响）。

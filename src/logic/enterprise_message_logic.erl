@@ -206,7 +206,13 @@ resolve_sender_mode(Conn, Ctx, Input) ->
         <<"human">> ->
             case maps:get(sender_user_id, Input, undefined) of
                 SenderExt when is_binary(SenderExt), SenderExt =/= <<>> ->
-                    case resolve_active_human(Conn, Ctx, SenderExt) of
+                    %% BE07：human 代发解析按认证来源作用域（BE08
+                    %% resolve_active_identity 同款分派——App (org, app) 逐字
+                    %% 不变；ibs_ (org, integration_system_id) 本系统映射；
+                    %% resolve_active_human+active_human_fact 四重校验逐字
+                    %% 保持——离职/停用/解绑/非成员一律 identity_not_mapped
+                    %% 或 boundary 拒绝，NEG-14/15/16）。
+                    case resolve_active_identity(Conn, Ctx, SenderExt) of
                         {ok, Uid} -> {ok, <<"human">>, Uid, undefined};
                         {error, _} = Error -> Error
                     end;
@@ -690,6 +696,17 @@ origin(Ctx, SenderKind, SenderUid) ->
 %%   application/human 态逐字节不变（kind=enterprise_application）。
 %% system_display_name 是服务端发送事务内取的注册受控值快照（system_sender
 %% 读取），调用方不可逐请求伪造（ADR-05 纪律）。
+%% BE07：ibs_ 域 Human 代发 wire origin（ADR-05 human 语义 + 来源归属——
+%% 消息行 from_id=该 Human；origin 行 sender_kind=human + integration_system_id；
+%% 无 application_id 键。FL04 对该组合现渲染 fail-closed（合同 §C.2 前向
+%% 防御解析保留），扩展归 FL04 收尾卡。
+origin(#{source_kind := integration_system, source_id := SysId}, <<"human">>, SenderUid, _Extra) ->
+    #{
+        <<"kind">> => <<"integration_system">>,
+        <<"integration_system_id">> => SysId,
+        <<"sender_kind">> => <<"human">>,
+        <<"sender_user_id">> => SenderUid
+    };
 origin(_Ctx, <<"system">>, _SenderUid, Extra) when is_map(Extra) ->
     #{
         <<"kind">> => <<"integration_system">>,
@@ -728,8 +745,36 @@ finish_accept(Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId) ->
 finish_accept(Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId, Extra) ->
     OrgId = maps:get(organization_id, Ctx),
     Kind = conversation_kind(ResourceType),
-    case SenderKind of
-        <<"system">> when is_map(Extra) ->
+    %% 来源维度（BE07）：human 分支按认证域分派（App human 走现行 App 腿
+    %% 逐字节不变；ibs_ human 走 integration_system origin 腿）。
+    SourceKind = maps:get(source_kind, Ctx, application),
+    case {SenderKind, SourceKind} of
+        {<<"human">>, integration_system} ->
+            %% BE07：ibs_ 域 Human 代发受理收尾——origin 行 human+integration_
+            %% system（sender_user_id=解析 Human）；审计 Detail 双键+resolved
+            %% human_user_id+actor=该 Human；usage bump 跳过（FP-05-4 App
+            %% 专属计量表裁定，与 system 同）；emit 侧仍归 BE09/BE11。
+            SystemId = maps:get(source_id, Ctx),
+            case
+                enterprise_message_origin_repo:insert_human_system_tx(
+                    Conn,
+                    Kind,
+                    OrgId,
+                    SystemId,
+                    human,
+                    SenderUid,
+                    RowId,
+                    MsgId
+                )
+            of
+                {ok, _OriginRow} ->
+                    finish_audit_human_system(
+                        Conn, Ctx, SenderUid, ResourceType, RowId, MsgId, OrgId, SystemId
+                    );
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, {message_origin, Reason}}}
+            end;
+        {<<"system">>, _} when is_map(Extra) ->
             SystemId = maps:get(integration_system_id, Extra),
             case
                 enterprise_message_origin_repo:insert_system_tx(
@@ -917,6 +962,53 @@ finish_audit(
                 <<"sender_user_id">> => SenderUid,
                 <<"origin_kind">> => ?ORIGIN_KIND,
                 <<"origin_application_id">> => AppId,
+                <<"accepted_at">> => erlang:system_time(millisecond)
+            }};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
+
+%% BE07 ibs_ Human 代发审计与受理回执（PREP-11 §B.2/§B.3 human 列 + 来源
+%% 归因）：Detail 七字段口径的 ibs_ human 形态 + BE12 source 双键 + integration_
+%% system_id + resolved human_user_id；actor_user_id=该 Human（代发主体即
+%% 解析后的内部 Human，非 principal）；usage bump 跳过（FP-05-4 usage 行
+%% 裁定：App 专属计量表，ibs_ 以审计事件为准——与 BE08 system 同裁定）；
+%% webhook emit 侧归 BE09/BE11（共同编辑区时序）。
+finish_audit_human_system(Conn, Ctx, HumanUid, ResourceType, RowId, MsgId, OrgId, SystemId) ->
+    Detail =
+        #{
+            <<"msg_id">> => MsgId,
+            <<"origin_kind">> => <<"integration_system">>,
+            <<"origin_application_id">> => null,
+            <<"integration_system_id">> => SystemId,
+            <<"sender_kind">> => <<"human">>,
+            <<"sender_user_id">> => HumanUid,
+            <<"resolved_human_user_id">> => HumanUid,
+            <<"resource_type">> => ResourceType,
+            <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
+        },
+    case
+        enterprise_message_repo:insert_audit_tx(
+            Conn,
+            OrgId,
+            #{
+                resource_type => ResourceType,
+                resource_id => RowId,
+                action => <<"message.enterprise.accepted">>,
+                actor_user_id => HumanUid
+            },
+            maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
+        )
+    of
+        {ok, _AuditId} ->
+            {ok, #{
+                <<"msg_id">> => MsgId,
+                <<"webhook_resource_id">> => RowId,
+                <<"sender_kind">> => <<"human">>,
+                <<"sender_user_id">> => HumanUid,
+                <<"origin_kind">> => <<"integration_system">>,
+                <<"origin_application_id">> => null,
+                <<"integration_system_id">> => SystemId,
                 <<"accepted_at">> => erlang:system_time(millisecond)
             }};
         {error, Reason} ->

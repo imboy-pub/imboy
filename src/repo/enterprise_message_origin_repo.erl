@@ -21,6 +21,7 @@
     next_id/0,
     insert_tx/8,
     insert_system_tx/8,
+    insert_human_system_tx/8,
     count_for_msg_tx/3,
     find_by_msg_id_tx/2
 ]).
@@ -167,6 +168,68 @@ count_for_msg_tx(Conn, MsgRowId, MsgId) when is_integer(MsgRowId), is_binary(Msg
         {ok, []} -> {ok, 0};
         {error, Reason} -> {error, Reason}
     end.
+
+%% BE07：ibs_ 域 Human 代发 origin 行——sender_kind='human' + integration_system_id
+%% + sender_user_id=解析后的 Human uid（BE08 迁移 307 已备列）。
+%% ★已知阻断（A0 升级待裁定）：307 的 ck_emo_system_no_uid 将 uid-NULL 钉在
+%% origin_kind 轴（integration_system ⇒ uid NULL），与 human 腿（human 行须
+%% 带 uid，ck_emo_human_sender 同构要求）互斥——本函数在现行 schema 下恒被
+%% 23514 拒（归一 invalid_origin，fail-closed 零部分写）。ck_emo_human_sender
+%% 已完整承载「system 行无 uid」不变式（sender_kind='system' ≠ human ⇒ uid
+%% NULL），ck_emo_system_no_uid 为冗余——解除须 migration 309（A0 裁定，本卡
+%% 零新增迁移纪律禁擅动）。
+-spec insert_human_system_tx(
+    any(),
+    direct | group | channel,
+    integer(),
+    pos_integer(),
+    human,
+    pos_integer(),
+    pos_integer(),
+    binary()
+) ->
+    {ok, map()} | {error, invalid_origin | term()}.
+insert_human_system_tx(
+    Conn, ConversationKind, OrgId, SystemId, human, SenderUid, MsgRowId, MsgId
+) when
+    is_integer(OrgId),
+    is_integer(SystemId),
+    SystemId > 0,
+    is_integer(SenderUid),
+    SenderUid > 0,
+    is_integer(MsgRowId),
+    MsgRowId > 0,
+    is_binary(MsgId)
+->
+    Sql =
+        <<"INSERT INTO ", (tablename())/binary,
+            " (id, conversation_kind, organization_id, application_id, sender_kind,"
+            "  sender_user_id, non_e2ee, msg_row_id, msg_id, created_at, origin_kind,"
+            "  integration_system_id)"
+            " VALUES ($1, $2, $3, NULL, 'human', $4, true, $5, $6, NOW(),"
+            "  'integration_system', $7)"
+            " RETURNING ", ?COLUMNS/binary>>,
+    Params = [
+        next_id(),
+        atom_to_binary(ConversationKind, utf8),
+        OrgId,
+        SenderUid,
+        MsgRowId,
+        MsgId,
+        SystemId
+    ],
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [Row | _]} ->
+            {ok, Row};
+        {ok, []} ->
+            {error, insert_empty_result};
+        {error, #error{code = <<"23514">>}} ->
+            {error, invalid_origin};
+        {error, Reason} ->
+            {error, Reason}
+    end;
+insert_human_system_tx(_Conn, _Kind, _OrgId, _SystemId, _SenderKind, _Uid, _RowId, _MsgId) ->
+    {error, invalid_origin}.
 
 %% @doc 按业务消息 ID 反查 origin 行（V3-24 delivered/read 事件归属解析：
 %% 企业托管行有 origin（application_id 恒非空），Human/E2EE 行无行 → skip）。
