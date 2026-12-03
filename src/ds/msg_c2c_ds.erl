@@ -272,12 +272,29 @@ read_msg_for_device(ToUid, _DID, Limit, Ts) ->
 %% @returns list(map())
 -spec read_msg_for_conversation(integer(), integer(), undefined | integer() | binary()) -> [map()].
 read_msg_for_conversation(Uid, Limit, undefined) ->
-    Where = <<"(to_id = $1 OR from_id = $1)">>,
-    read_msg_filter(Where, Limit, [Uid], fun msg_c2c_repo:read_latest_for_conversation/4);
+    read_conversation_rows(<<"(to_id = $1 OR from_id = $1)">>, Limit, [Uid]);
 read_msg_for_conversation(Uid, Limit, Ts) ->
     FixedTs = elib_dt:to_rfc3339(Ts),
-    Where = <<"(to_id = $1 OR from_id = $1) AND created_at >= $2">>,
-    read_msg_filter(Where, Limit, [Uid, FixedTs], fun msg_c2c_repo:read_latest_for_conversation/4).
+    read_conversation_rows(
+        <<"(to_id = $1 OR from_id = $1) AND created_at >= $2">>, Limit, [Uid, FixedTs]
+    ).
+
+%% Only the conversation projection excludes offline read-control rows. Run
+%% the predicate before latest-per-peer selection so it cannot hide activity.
+%% read_offline_msg/5 emits exactly action and integer read_at with no E2EE.
+%% Match either JSON field order without casting arbitrary legacy text.
+read_conversation_rows(Scope, Limit, Params) ->
+    Where = <<
+        Scope/binary,
+        " AND CASE WHEN msg_type = 'custom' AND e2ee IS NULL"
+        " THEN payload !~ '^[[:space:]]*[{][[:space:]]*("
+        "\"action\"[[:space:]]*:[[:space:]]*\"message_read\"[[:space:]]*,[[:space:]]*"
+        "\"read_at\"[[:space:]]*:[[:space:]]*-?(0|[1-9][0-9]*)|"
+        "\"read_at\"[[:space:]]*:[[:space:]]*-?(0|[1-9][0-9]*)[[:space:]]*,[[:space:]]*"
+        "\"action\"[[:space:]]*:[[:space:]]*\"message_read\""
+        ")[[:space:]]*[}][[:space:]]*$' ELSE TRUE END"
+    >>,
+    read_msg_filter(Where, Limit, Params, fun msg_c2c_repo:read_latest_for_conversation/4).
 
 %% @doc 删除指定的点对点消息
 %%

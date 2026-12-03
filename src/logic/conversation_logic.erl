@@ -285,7 +285,7 @@ normalize_c2c_conversation(Uid, Msg) ->
     case peer_uid(Uid, FromId, ToId) of
         {ok, PeerId} ->
             Ts = extract_server_ts(Msg),
-            LastMsg = normalize_payload(maps:get(<<"payload">>, Msg, #{})),
+            LastMsg = last_message(Msg),
             {true, #{
                 <<"conversation_id">> => PeerId,
                 <<"conversation_type">> => <<"c2c">>,
@@ -324,7 +324,7 @@ normalize_c2g_conversation(Msg) ->
         GroupId when is_integer(GroupId), GroupId > 0 ->
             ConversationId = GroupId,
             Ts = extract_server_ts(Msg),
-            LastMsg = normalize_payload(maps:get(<<"payload">>, Msg, #{})),
+            LastMsg = last_message(Msg),
             {true, #{
                 <<"conversation_id">> => ConversationId,
                 <<"conversation_type">> => <<"c2g">>,
@@ -365,6 +365,15 @@ parse_int_or_zero(ValueBin) ->
         _ -> 0
     catch
         _:_ -> 0
+    end.
+
+%% Keep the stored message type alongside the flattened legacy preview fields.
+-spec last_message(map()) -> map().
+last_message(Msg) ->
+    Body = normalize_payload(maps:get(<<"payload">>, Msg, #{})),
+    case maps:get(<<"msg_type">>, Msg, undefined) of
+        Type when is_binary(Type), byte_size(Type) > 0 -> Body#{<<"msg_type">> => Type};
+        _ -> Body
     end.
 
 -spec normalize_payload(term()) -> map().
@@ -445,3 +454,20 @@ sort_conversations(Conversations) ->
 %% ===================================================================
 %% EUnit tests.
 %% ===================================================================
+
+-ifdef(TEST).
+last_message_projection_test() ->
+    Body = #{<<"name">> => <<"qa.png">>, <<"text">> => <<"qa.png">>},
+    Row = #{
+        <<"from_id">> => 1,
+        <<"to_id">> => 2,
+        <<"msg_type">> => <<"image">>,
+        <<"payload">> => jsone:encode(Body#{<<"msg_type">> => <<"text">>})
+    },
+    {true, Direct} = normalize_c2c_conversation(1, Row),
+    {true, Group} = normalize_c2g_conversation(Row),
+    Expected = Body#{<<"msg_type">> => <<"image">>},
+    ?assertEqual(Expected, maps:get(<<"last_msg">>, Direct)),
+    ?assertEqual(Expected, maps:get(<<"last_msg">>, Group)),
+    ?assertEqual(Body, last_message(#{<<"payload">> => Body})).
+-endif.

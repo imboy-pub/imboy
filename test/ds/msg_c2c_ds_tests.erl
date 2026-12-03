@@ -214,15 +214,23 @@ read_msg_for_conversation_uses_latest_per_peer_reader_test_() ->
         <<"msg_type">> => <<"image">>,
         <<"e2ee">> => null
     },
-    ?WITH_MECKS(
+    ?WITH_MOCKS(
         [
             {msg_c2c_repo, [
                 {'visible_reply_snippet_sql', 0, fun() -> <<"NULL AS reply_snippet">> end},
                 {'read_latest_for_conversation', 4, fun(Where, Column, ReadLimit, Params) ->
-                    ?assertEqual(
-                        <<"(to_id = $1 OR from_id = $1) AND (expire_at IS NULL OR expire_at > NOW())">>,
+                    ?assertMatch(
+                        <<
+                            "(to_id = $1 OR from_id = $1)"
+                            " AND CASE WHEN msg_type = 'custom' AND e2ee IS NULL",
+                            _/binary
+                        >>,
                         Where
                     ),
+                    [_, RegexTail] = binary:split(Where, <<" THEN payload !~ '">>),
+                    [Regex, Suffix] = binary:split(RegexTail, <<"' ELSE TRUE END">>),
+                    ?assertEqual(<<" AND (expire_at IS NULL OR expire_at > NOW())">>, Suffix),
+                    assert_read_control_pattern(Regex),
                     ?assertEqual(Limit, ReadLimit),
                     ?assertEqual([Uid], Params),
                     ?assertNotEqual(nomatch, binary:match(Column, <<"server_ts">>)),
@@ -249,6 +257,20 @@ read_msg_for_conversation_uses_latest_per_peer_reader_test_() ->
             ),
             ?assertEqual(0, meck:num_calls(msg_c2c_repo, read_msg, 4))
         end
+    ).
+
+assert_read_control_pattern(Regex) ->
+    Receipt = <<"{\"action\":\"message_read\",\"read_at\":1896580208000}">>,
+    ReverseOrder = <<" { \"read_at\" : 1896580208000, \"action\" : \"message_read\" } ">>,
+    BusinessCustom =
+        <<"{\"action\":\"message_read\",\"read_at\":1896580208000,\"text\":\"business\"}">>,
+    MissingReadAt = <<"{\"action\":\"message_read\"}">>,
+    UnrelatedControl = <<"{\"action\":\"message_edit\",\"read_at\":1896580208000}">>,
+    ?assertEqual(match, re:run(Receipt, Regex, [{capture, none}])),
+    ?assertEqual(match, re:run(ReverseOrder, Regex, [{capture, none}])),
+    lists:foreach(
+        fun(Payload) -> ?assertEqual(nomatch, re:run(Payload, Regex, [{capture, none}])) end,
+        [BusinessCustom, MissingReadAt, UnrelatedControl, <<"historical non-JSON payload">>]
     ).
 
 read_msg_with_non_existent_msg_test_() ->
