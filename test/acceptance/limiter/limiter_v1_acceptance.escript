@@ -242,7 +242,7 @@ run_ac01_runner(Opts) ->
     EvDir = abs_evidence_dir(Root, evidence_dir(Opts, <<"AC-01">>)),
     ok = filelib:ensure_dir(<<EvDir/binary, "/x">>),
     RunId = "limiter-l0-" ++ strftime_run_ref(),
-    %% 走项目正规 REST 通道（scripts/run_rest_api_tests.sh：scratch 数据库
+    %% 走项目正规 REST 通道（test/acceptance/postgres/run_rest_api_tests.sh：scratch 数据库
     %% + 完整环境 + evidence 交叉校验）。数据库凭据由调用方环境提供
     %% （REST_PG_*，runner 合同），本工具不读取、不落盘任何凭据。
     %% runner 自带 ct_imboy 共享节点等待（BLOCKED_SHARED_CT 退出码 75）。
@@ -254,7 +254,7 @@ run_ac01_runner(Opts) ->
     RestConfig = ensure_rest_ct_config(Root),
     Cmd = lists:flatten(
         io_lib:format(
-            "cd ~s && REST_RUN_ID=~s REST_CT_CONFIG=~s bash scripts/run_rest_api_tests.sh > ~s/output.log 2>&1",
+            "cd ~s && REST_RUN_ID=~s REST_CT_CONFIG=~s bash test/acceptance/postgres/run_rest_api_tests.sh > ~s/output.log 2>&1",
             [Root, RunId, RestConfig, EvDir]
         )
     ),

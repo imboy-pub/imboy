@@ -175,6 +175,14 @@ jobs:
           bash -n test/bench/websocket/bench_websocket.sh
           python3 -m unittest discover -s test/scripts/imboy -p test_bench_websocket.py -v
 
+      - name: Check Nightly script path contracts without PostgreSQL
+        run: |
+          repo="$PWD"
+          cd "$RUNNER_TEMP"
+          bash "$repo/test/scripts/imboy/dialyzer_nightly_test.sh"
+          bash "$repo/test/acceptance/postgres/run_rest_api_tests.sh" --check
+          python3 -m unittest discover -s "$repo/test/scripts" -p test_generate_product_features.py
+
       - name: Check nightly QA summary
         run: python3 -m unittest discover -s test/scripts/imboy -p test_nightly_summary.py -v
 
