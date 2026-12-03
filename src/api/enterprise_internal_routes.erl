@@ -64,7 +64,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-03">>,
@@ -72,7 +75,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings/resolve">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-04">>,
@@ -181,7 +187,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         %% INT-16 映射 cursor directory（受限分页；无全量导出形态）
         #{
@@ -190,7 +199,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings/directory">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         %% INT-17 成员 cursor directory（受限分页）
         #{

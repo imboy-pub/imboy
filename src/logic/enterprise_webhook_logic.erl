@@ -1540,6 +1540,11 @@ audit_test_delivery(Conn, Ctx, DeliveryId, Generation) ->
 %% 宽松降级：查不到不注入、不报错）。须在事务连接上调用（Conn 由调用方
 %% 传入，不自建连接不开新事务）。
 -spec with_principal_tx(any(), map()) -> map().
+%% BE05（FP-05-4 emit 行）：ibs_ Ctx 禁预取 App principal（函数体硬取
+%% application_id 会 badarg——BE08 F-2 message_logic 同款 guard 先例）；
+%% system/ibs_ 侧 principal 语义缺省，Ctx 原样返回，emit 旁路判定照旧。
+with_principal_tx(_Conn, #{source_kind := integration_system} = Ctx) ->
+    Ctx;
 with_principal_tx(Conn, Ctx) ->
     AppId = maps:get(application_id, Ctx),
     OrgId = maps:get(organization_id, Ctx),

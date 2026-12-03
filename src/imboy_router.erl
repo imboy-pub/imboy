@@ -2246,6 +2246,18 @@ enterprise_integration_governance_routes() ->
         {"/api/adm/enterprise/integration/bindings", adm_enterprise_integration_handler, #{
             action => bindings
         }},
+        %% BE05 GI-29（★草案号 provisional，终号 INT01 冻结）：跨来源可信
+        %% 关联清单查询（adm 会话面；ADR-03 红线=确认/撤销动作不在 internal
+        %% HMAC 面，本族仅 adm 挂载）。
+        {"/api/adm/enterprise/integration/identity-links", adm_enterprise_integration_handler, #{
+            action => identity_links
+        }},
+        %% BE05 GI-30（★草案号 provisional）：adm 确认（POST）/ 撤销
+        %% （POST :link_id/revoke）——每对一次性幂等+单向不可重建。
+        {"/api/adm/enterprise/integration/identity-links/confirm",
+            adm_enterprise_integration_handler, #{action => identity_link_confirm}},
+        {"/api/adm/enterprise/integration/identity-links/:link_id/revoke",
+            adm_enterprise_integration_handler, #{action => identity_link_revoke}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/confirm",
             adm_enterprise_integration_handler, #{action => binding_confirm}},
         {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/enable",

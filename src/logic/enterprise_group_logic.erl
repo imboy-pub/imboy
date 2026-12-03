@@ -1028,6 +1028,8 @@ validate_each_external([E | Rest]) ->
     end.
 
 %% @doc 批量解析 external -> uid；任一未映射即 identity_not_mapped（列出全部缺失）。
+%% BE05：App (org, app) 与 ibs_ (org, integration_system) 双作用域（FP-05-1
+%% 来源内自治；resolve_active_human/active_human_fact 四重校验逐字保持）。
 %% BE06 FP-06-5：App 分支 (org, app) 作用域逐字不变；ibs_ 分支 fail-closed——
 %% source-scoped resolve 待 BE05 eei repo 扩展后接线（FP-06-5 §3 / 执行序注记），
 %% 落地前系统来源成员解析恒 identity_not_mapped（稳定码，不触碰 App 域语义）。
@@ -1052,9 +1054,28 @@ resolve_all_mapped(Conn, OrgId, AppId, Members) when is_integer(AppId) ->
         {error, Reason} ->
             {error, {<<"internal_error">>, Reason}}
     end;
-resolve_all_mapped(_Conn, _OrgId, {<<"integration_system">>, _SystemId}, Members) ->
-    %% DEFERRED-BE05：be05 落 source-scoped resolve 后替换本子句并补验。
-    {error, {<<"identity_not_mapped">>, Members}}.
+%% BE05 DEFERRED 回填（BE06 收据遗留）：source-scoped resolve 已落地
+%% （enterprise_external_identity_repo:resolve_system_tx），ibs_ 分支改为
+%% 本系统映射作用域真解析；identity_not_mapped 语义/稳定码保持（未映射
+%% 即列缺失名单）。INT-04/05/06/20 ibs_ 核对行随本卡补验（BE05 收据）。
+resolve_all_mapped(Conn, OrgId, {<<"integration_system">>, SystemId}, Members) ->
+    case enterprise_external_identity_repo:resolve_system_tx(Conn, OrgId, SystemId, Members) of
+        {ok, Rows} ->
+            Mapped =
+                #{
+                    maps:get(<<"external_user_id">>, Row) => maps:get(<<"user_id">>, Row)
+                 || Row <- Rows
+                },
+            Missing = [M || M <- Members, not maps:is_key(M, Mapped)],
+            case Missing of
+                [] ->
+                    {ok, Mapped};
+                _ ->
+                    {error, {<<"identity_not_mapped">>, Missing}}
+            end;
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
 
 %% ===================================================================
 %% V2.1 Internal 只读面（INT-26/27）

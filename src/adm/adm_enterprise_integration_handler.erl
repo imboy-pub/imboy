@@ -51,6 +51,12 @@ dispatch(system_status, Method, Req0, State) ->
     system_status_action(Method, Req0, State);
 dispatch(system_display_name, Method, Req0, State) ->
     system_display_name_action(Method, Req0, State);
+dispatch(identity_links, Method, Req0, State) ->
+    identity_links_action(Method, Req0, State);
+dispatch(identity_link_confirm, Method, Req0, State) ->
+    identity_link_confirm_action(Method, Req0, State);
+dispatch(identity_link_revoke, Method, Req0, State) ->
+    identity_link_revoke_action(Method, Req0, State);
 dispatch(keys, Method, Req0, State) ->
     keys_action(Method, Req0, State);
 dispatch(key_rotate, Method, Req0, State) ->
@@ -217,6 +223,154 @@ system_display_name_action(<<"POST">>, Req0, State) ->
         end
     end);
 system_display_name_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% ===================================================================
+%% BE05 GI-29 关联清单（GET；org 查询参数）★草案号 provisional
+%% ===================================================================
+
+%% BE05 GI-29/30 本地助手：actor map 中的 adm id（镜像 admin logic
+%% adm_user_id_of 形态——adm_user 非租户 user，0/缺省=null）。
+-spec actor_adm_id_of(map()) -> integer() | null.
+actor_adm_id_of(Actor) when is_map(Actor) ->
+    case maps:get(adm_user_id, Actor, 0) of
+        N when is_integer(N), N > 0 -> N;
+        _ -> null
+    end;
+actor_adm_id_of(_) ->
+    null.
+
+%% 查询串整数参数（GET 清单用）。
+-spec int_qs(cowboy_req:req(), binary()) -> undefined | binary().
+int_qs(Req, Key) ->
+    Qs = cowboy_req:parse_qs(Req),
+    case proplists:get_value(Key, Qs) of
+        undefined -> undefined;
+        V when is_binary(V) -> V;
+        _ -> undefined
+    end.
+
+-spec identity_links_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+identity_links_action(<<"GET">>, Req0, State) ->
+    with_read(Req0, State, fun(Req1) ->
+        case int_qs(Req1, <<"organization_id">>) of
+            undefined ->
+                elib_response:error(Req1, <<"缺少 organization_id"/utf8>>, ?ERR_BAD_REQUEST);
+            OrgIdBin ->
+                case catch ec_cnv:to_integer(OrgIdBin) of
+                    OrgId when is_integer(OrgId), OrgId > 0 ->
+                        case enterprise_identity_link_logic:list_links_tx(undefined, OrgId) of
+                            {ok, Links} ->
+                                elib_response:success(Req1, Links);
+                            {error, Reason} ->
+                                reply_error(Req1, Reason)
+                        end;
+                    _ ->
+                        elib_response:error(Req1, <<"organization_id 非法"/utf8>>, ?ERR_BAD_REQUEST)
+                end
+        end
+    end);
+identity_links_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% ===================================================================
+%% BE05 GI-30 确认（POST {organization_id, left_integration_system_id,
+%% left_external_user_id, right_integration_system_id,
+%% right_external_user_id}）★草案号 provisional
+%% ===================================================================
+
+-spec identity_link_confirm_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+identity_link_confirm_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case read_body_map(Req1) of
+            {error, Msg} ->
+                elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
+            {ok, Body} ->
+                case
+                    {
+                        int_field(Body, <<"organization_id">>),
+                        int_field(Body, <<"left_integration_system_id">>),
+                        bin_field(Body, <<"left_external_user_id">>),
+                        int_field(Body, <<"right_integration_system_id">>),
+                        bin_field(Body, <<"right_external_user_id">>)
+                    }
+                of
+                    {OrgId, SysA, ExtA, SysB, ExtB} when
+                        is_integer(OrgId),
+                        is_integer(SysA),
+                        is_binary(ExtA),
+                        is_integer(SysB),
+                        is_binary(ExtB)
+                    ->
+                        AdmUserId = actor_adm_id_of(actor(State)),
+                        case
+                            enterprise_identity_link_logic:confirm_link_tx(
+                                undefined, OrgId, SysA, ExtA, SysB, ExtB, AdmUserId
+                            )
+                        of
+                            {ok, Row, CreatedFlag} ->
+                                elib_response:success(Req1, #{
+                                    <<"link">> => Row,
+                                    <<"result">> => atom_to_binary(CreatedFlag, utf8)
+                                });
+                            {error, one_way_non_rebuildable} ->
+                                elib_response:error(
+                                    Req1,
+                                    <<"该关联对已撤销，不可原样重建（单向语义）"/utf8>>,
+                                    409
+                                );
+                            {error, {Code, Detail}} ->
+                                reply_error(Req1, {Code, Detail});
+                            {error, Reason} ->
+                                reply_error(Req1, Reason)
+                        end;
+                    _ ->
+                        elib_response:error(Req1, <<"缺少必填字段"/utf8>>, ?ERR_BAD_REQUEST)
+                end
+        end
+    end);
+identity_link_confirm_action(_, Req0, _State) ->
+    method_not_allowed(Req0).
+
+%% ===================================================================
+%% BE05 GI-30 撤销（POST；org 在 body）
+%% ===================================================================
+
+-spec identity_link_revoke_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+identity_link_revoke_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        case parse_id(Req1, link_id) of
+            error ->
+                bad_id(Req1);
+            {ok, LinkId} ->
+                case read_body_map(Req1) of
+                    {error, Msg} ->
+                        elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
+                    {ok, Body} ->
+                        case int_field(Body, <<"organization_id">>) of
+                            OrgId when is_integer(OrgId) ->
+                                AdmUserId = actor_adm_id_of(actor(State)),
+                                case
+                                    enterprise_identity_link_logic:revoke_link_tx(
+                                        undefined, OrgId, LinkId, AdmUserId
+                                    )
+                                of
+                                    {ok, Row} ->
+                                        elib_response:success(Req1, #{<<"link">> => Row});
+                                    {error, {Code, Detail}} ->
+                                        reply_error(Req1, {Code, Detail});
+                                    {error, Reason} ->
+                                        reply_error(Req1, Reason)
+                                end;
+                            _ ->
+                                elib_response:error(
+                                    Req1, <<"缺少 organization_id"/utf8>>, ?ERR_BAD_REQUEST
+                                )
+                        end
+                end
+        end
+    end);
+identity_link_revoke_action(_, Req0, _State) ->
     method_not_allowed(Req0).
 
 %% ===================================================================

@@ -166,6 +166,8 @@ namespaces() ->
         enterprise_application_grant,
         enterprise_application_credential,
         enterprise_external_identity,
+        %% BE05 FP-05-2：跨来源可信关联记录（migration 00000308）
+        enterprise_source_identity_link,
         enterprise_oa_sso_code,
         %% ── Enterprise Business（动态 Kind 补录，W7 全量取证：这些 Kind 经
         %% eb_*_app:new_id(Kind) 变量传入，W0 字面量扫描未覆盖）──
