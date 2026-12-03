@@ -201,7 +201,15 @@ direct_operation(status, _, _, #{<<"object_key">> := Key}, Params) ->
     direct_view(Key, maps:get(attempt_id, Params, undefined));
 direct_operation(renew, _, _, Row, _) ->
     Key = maps:get(<<"object_key">>, Row),
-    project_grant(attach_direct_logic:renew_grant(Key, maps:get(<<"object_hash">>, Row)));
+    case attach_direct_logic:renew_grant(Key, maps:get(<<"object_hash">>, Row)) of
+        {error, illegal_state_or_winner} = Error ->
+            case direct_view(Key) of
+                {ok, #{direct_state := <<"CONFIRMED">>}} = Confirmed -> Confirmed;
+                _ -> Error
+            end;
+        Result ->
+            project_grant(Result)
+    end;
 direct_operation(confirm, Org, Ws, Row, Params) ->
     Key = maps:get(<<"object_key">>, Row),
     case {maps:get(<<"status">>, Row), maps:get(attempt_id, Params, undefined)} of
