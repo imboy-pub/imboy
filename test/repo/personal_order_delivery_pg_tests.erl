@@ -25,6 +25,8 @@ delivery_order_test_() ->
                     {"archive_false_23505_keeps_staging_then_retry", fun archive_unique_retry/1},
                     {"archive_replay_rejects_different_identity_and_content",
                         fun archive_replay_conflicts/1},
+                    {"cutover activation rejects stale high-water and accepts refreshed epoch",
+                        fun cutover_revalidates_high_water/1},
                     {"active Journal ownership fences both staging and direct formal C2C writers",
                         fun journal_owner_fences_legacy_writers/1},
                     {"c2g_legacy_archive_replay_keeps_original_sequence", fun c2g_replay/1}
@@ -52,6 +54,37 @@ run(F) ->
         cleanup(S)
     end.
 
+
+
+cutover_revalidates_high_water(S) ->
+    A = maps:get(a, S),
+    B = maps:get(b, S),
+    Key = maps:get(key, S),
+    Epoch1 = erlang:unique_integer([positive]),
+    Epoch2 = Epoch1 + 1000000,
+    M1 = msg(A, 9901),
+    M2 = msg(A, 9902),
+    {ok, new, 1} = stage_ordered(S, M1),
+    {ok, _Prepared1} = msg_journal_c2c_cutover_repo:prepare(A, B, Epoch1, 1),
+    {ok, new, 2} = stage_ordered(S, M2),
+    ?assertEqual(
+        {error, {legacy_high_water_changed_since_prepare, 1, 2}},
+        msg_journal_c2c_cutover_repo:activate(A, B, Epoch1)
+    ),
+    {ok, _Prepared2} = msg_journal_c2c_cutover_repo:prepare(A, B, Epoch2, 1),
+    ok = msg_journal_c2c_cutover_repo:activate(A, B, Epoch2),
+    try
+        ?assertMatch(
+            {error, {journal_owns_c2c_conversation, Epoch2}},
+            stage_ordered(S, msg(A, 9903))
+        )
+    after
+        execute(
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+            [Key, Epoch2]
+        )
+    end.
 
 journal_owner_fences_legacy_writers(S) ->
     A = maps:get(a, S),
