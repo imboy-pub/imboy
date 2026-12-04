@@ -1,0 +1,189 @@
+-module(msg_journal_projector).
+-behaviour(gen_server).
+
+-moduledoc """
+At-least-once Journal-to-PostgreSQL projection runner.
+
+The configured callback module owns one PostgreSQL transaction that writes the
+projection rows and its durable PostgreSQL checkpoint atomically. Only after
+that callback confirms commit does this runner advance the Journal checkpoint.
+This ordering makes crashes/retries safe: a committed PG batch may be replayed,
+so callback writes must be idempotent by event_id.
+""".
+
+-export([start_link/0, status/0, run_partition_once/1]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
+
+-define(DEFAULT_BATCH_SIZE, 100).
+-define(DEFAULT_POLL_MS, 1000).
+-define(DEFAULT_TIMEOUT_MS, 5000).
+
+start_link() ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
+
+status() ->
+    gen_server:call(?MODULE, status).
+
+init([]) ->
+    case validate_config() of
+        ok ->
+            State = #{
+                consumer_id => env(consumer_id, <<"postgres-projector-v1">>),
+                callback => env(projector_callback, undefined),
+                batch_size => env(batch_size, ?DEFAULT_BATCH_SIZE),
+                poll_ms => env(poll_interval_ms, ?DEFAULT_POLL_MS),
+                timeout_ms => env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
+                running => false,
+                last_error => undefined,
+                projected_batches => 0
+            },
+            self() ! poll,
+            {ok, State};
+        {error, Reason} ->
+            {stop, Reason}
+    end.
+
+handle_call(status, _From, State) ->
+    {reply, maps:without([callback], State), State};
+handle_call({run_partition, Partition}, _From, State) ->
+    {Result, NewState} = project_partition(Partition, State),
+    {reply, Result, NewState};
+handle_call(_Request, _From, State) ->
+    {reply, {error, unsupported_call}, State}.
+
+handle_cast(_Message, State) ->
+    {noreply, State}.
+
+handle_info(poll, #{running := false} = State) ->
+    case journal_partitions(State) of
+        {ok, Partitions} ->
+            NewState = lists:foldl(
+                fun(Partition, AccState) ->
+                    element(2, project_partition(Partition, AccState))
+                end,
+                State#{running => true},
+                Partitions
+            ),
+            erlang:send_after(maps:get(poll_ms, NewState), self(), poll),
+            {noreply, NewState#{running => false}};
+        {error, Reason} ->
+            erlang:send_after(maps:get(poll_ms, State), self(), poll),
+            {noreply, State#{last_error => {list_partitions, Reason}}}
+    end;
+handle_info(poll, State) ->
+    erlang:send_after(maps:get(poll_ms, State), self(), poll),
+    {noreply, State};
+handle_info(_Info, State) ->
+    {noreply, State}.
+
+terminate(_Reason, _State) ->
+    ok.
+
+code_change(_OldVersion, State, _Extra) ->
+    {ok, State}.
+
+run_partition_once(Partition) ->
+    gen_server:call(?MODULE, {run_partition, Partition}, infinity).
+
+project_partition(Partition, State) ->
+    Consumer = maps:get(consumer_id, State),
+    Callback = maps:get(callback, State),
+    BatchSize = maps:get(batch_size, State),
+    Timeout = maps:get(timeout_ms, State),
+    case imboy_journal:checkpoint_position(Consumer, Partition) of
+        {ok, Position, _ServerId} when is_integer(Position), Position >= 0 ->
+            FromSeq = Position + 1,
+            case imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout) of
+                {ok, Events, _ServerId} when is_list(Events), Events =/= [] ->
+                    case apply_projection(Callback, Consumer, Partition, Events) of
+                        ok ->
+                            LastSeq = maps:get(partition_seq, lists:last(Events)),
+                            case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
+                                {ok, _Reply, _Leader} ->
+                                    {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
+                                                last_error => undefined}};
+                                Error ->
+                                    {{error, {journal_checkpoint_failed, Error}},
+                                     State#{last_error => {journal_checkpoint, Error}}}
+                            end;
+                        {error, Reason} ->
+                            {{error, {projection_failed, Reason}},
+                             State#{last_error => {projection, Reason}}}
+                    end;
+                {ok, [], _ServerId} ->
+                    {ok, State};
+                {timeout, _} = TimeoutResult ->
+                    {{error, TimeoutResult}, State#{last_error => TimeoutResult}};
+                Error ->
+                    {{error, {journal_read_failed, Error}},
+                     State#{last_error => {journal_read, Error}}}
+            end;
+        {ok, Position} when is_integer(Position), Position >= 0 ->
+            project_from_position(Partition, Position, State);
+        Error ->
+            {{error, {checkpoint_position_failed, Error}},
+             State#{last_error => {checkpoint_position, Error}}}
+    end.
+
+project_from_position(Partition, Position, State) ->
+    %% Compatibility for Journal API adapters returning the bare checkpoint.
+    Consumer = maps:get(consumer_id, State),
+    Callback = maps:get(callback, State),
+    BatchSize = maps:get(batch_size, State),
+    Timeout = maps:get(timeout_ms, State),
+    case imboy_journal:read_partition_page(Partition, Position + 1, BatchSize, Timeout) of
+        {ok, Events, _ServerId} when is_list(Events), Events =/= [] ->
+            case apply_projection(Callback, Consumer, Partition, Events) of
+                ok ->
+                    LastSeq = maps:get(partition_seq, lists:last(Events)),
+                    case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
+                        {ok, _Reply, _Leader} ->
+                            {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
+                                        last_error => undefined}};
+                        Error ->
+                            {{error, {journal_checkpoint_failed, Error}},
+                             State#{last_error => {journal_checkpoint, Error}}}
+                    end;
+                {error, Reason} ->
+                    {{error, {projection_failed, Reason}},
+                     State#{last_error => {projection, Reason}}}
+            end;
+        {ok, [], _ServerId} ->
+            {ok, State};
+        Error ->
+            {{error, {journal_read_failed, Error}}, State#{last_error => Error}}
+    end.
+
+apply_projection(Callback, Consumer, Partition, Events) when is_atom(Callback) ->
+    try Callback:project_batch(Consumer, Partition, Events) of
+        ok -> ok;
+        {error, _} = Error -> Error;
+        Other -> {error, {invalid_projector_callback_result, Other}}
+    catch
+        Class:Reason:Stack ->
+            {error, {projector_callback_crash, Class, Reason, Stack}}
+    end;
+apply_projection(_Callback, _Consumer, _Partition, _Events) ->
+    {error, projector_callback_not_configured}.
+
+journal_partitions(_State) ->
+    case imboy_journal:list_partitions() of
+        {ok, Partitions, _ServerId} when is_list(Partitions) -> {ok, Partitions};
+        {ok, Partitions} when is_list(Partitions) -> {ok, Partitions};
+        Error -> {error, Error}
+    end.
+
+validate_config() ->
+    Callback = env(projector_callback, undefined),
+    BatchSize = env(batch_size, ?DEFAULT_BATCH_SIZE),
+    PollMs = env(poll_interval_ms, ?DEFAULT_POLL_MS),
+    Timeout = env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
+    case is_atom(Callback) andalso is_integer(BatchSize) andalso BatchSize > 0
+         andalso is_integer(PollMs) andalso PollMs > 0
+         andalso is_integer(Timeout) andalso Timeout > 0 of
+        true -> ok;
+        false -> {error, invalid_journal_projector_configuration}
+    end.
+
+env(Key, Default) ->
+    application:get_env(imboy, Key, Default).
