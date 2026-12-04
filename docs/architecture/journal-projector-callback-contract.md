@@ -38,3 +38,14 @@ The runner advances the Journal checkpoint only after callback `ok`. If the proc
 - No 30-minute PostgreSQL outage acceptance test exists.
 
 Do not enable this scaffold in production or claim PostgreSQL maintenance autonomy.
+## 2.1 Runner hardening / Runner 可靠性加固
+
+- The runner now refuses to start when `projector_callback` is `undefined`, the module cannot be loaded, or `project_batch/3` is not exported. This prevents a placeholder configuration from appearing healthy.
+- `run_partition_once/1` now has a bounded caller wait of `timeout_ms + 1000` instead of an infinite `gen_server:call`.
+- Journal WAL page reads return a nested effect result (`{ok, {ok, Events}, ServerId}`), while legacy leader queries return `{ok, Events, ServerId}`. The runner normalizes both forms and rejects unexpected shapes instead of silently treating them as empty.
+- Unit tests cover missing/invalid callback, invalid batch size, bounded manual call timeout, and both WAL/legacy result shapes.
+
+- Runner 在 `projector_callback` 为 `undefined`、模块无法加载或未导出 `project_batch/3` 时拒绝启动，避免占位配置伪装成健康状态。
+- `run_partition_once/1` 的调用等待时间改为 `timeout_ms + 1000`，不再无限等待。
+- Journal WAL 分页读取返回嵌套 effect 结果 `{ok, {ok, Events}, ServerId}`，legacy leader query 则返回 `{ok, Events, ServerId}`。Runner 现在兼容两种结果，并对未知形状明确报错，不会误当成空结果。
+- 单元测试覆盖 callback 缺失/无效、batch size 无效、有界调用超时，以及 WAL/legacy 两种结果形状。
