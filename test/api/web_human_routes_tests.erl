@@ -456,6 +456,8 @@ expected_routes() ->
         {"msg", "msg", msg_handler, history_backfill, [<<"GET">>], access},
         {"msg/result", "msg/result", msg_handler, message_result, [<<"GET">>], access},
         {"e2ee/user_keys", "e2ee/user_keys", e2ee_handler, user_keys, [<<"GET">>], access},
+        {"e2ee/group_history_grant", "e2ee/group_history_grant", e2ee_handler, group_history_grant,
+            [<<"GET">>], access},
         {"e2ee/report_device_key", "e2ee/report_device_key", e2ee_handler, report_device_key,
             [<<"POST">>], access},
         {"e2ee/devices", "e2ee/devices", olm_handler, list_devices, [<<"GET">>], access},

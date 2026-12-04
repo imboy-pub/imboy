@@ -158,6 +158,7 @@ full_chain_presign_put_confirm_send_assets() ->
 
         %% 发送附件消息：asset_ids（TSID string 数组）+ 空正文，出站坐席身份。
         SendResp = send_message(Actor, Org, Ws, Conv, MsgId, #{
+            <<"body">> => <<>>,
             <<"asset_ids">> => [AssetIdBin],
             <<"identity_id">> => integer_to_binary(Identity)
         }),
@@ -256,7 +257,13 @@ append_message_body_and_assets_both_empty_422() ->
         ?assertEqual(422, maps:get(status, Resp)),
         %% 稳定标签：{invalid_body, undefined} 的原子路径（undefined 是缺省
         %% 标记，非取值泄漏——body 未提供即 undefined）。
-        ?assertEqual(<<"invalid_body.undefined">>, ?S:msg(Resp))
+        ?assertEqual(<<"invalid_body.undefined">>, ?S:msg(Resp)),
+        Empty = send_message(Actor, Org, Ws, Conv, <<"explicit-empty">>, #{
+            <<"identity_id">> => integer_to_binary(Identity),
+            <<"body">> => <<>>,
+            <<"asset_ids">> => []
+        }),
+        ?assertEqual(422, maps:get(status, Empty))
     after
         _ = application:unset_env(imboy, eb_enterprise_keyring),
         ok = eb09_facts_probe:clear(),
@@ -282,6 +289,7 @@ append_message_invalid_asset_element_400() ->
             Conv,
             <<"csbe01b-badids-", (integer_to_binary(?FIX:id()))/binary>>,
             #{
+                <<"body">> => <<>>,
                 <<"asset_ids">> => [<<"not-a-tsid">>],
                 <<"identity_id">> => integer_to_binary(Identity)
             }

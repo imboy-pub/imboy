@@ -274,7 +274,7 @@ table(tenant) ->
                         [
                             {client_msg_id, binary, required},
                             {sender_type, binary, required},
-                            {body, binary, optional},
+                            {body, message_body, optional},
                             {asset_ids, list, optional},
                             {contact_id, tsid, optional},
                             {identity_id, tsid, optional}
@@ -340,6 +340,7 @@ table(tenant) ->
                             {operation, binary, optional},
                             {client_upload_id, binary, optional},
                             {object_key, binary, optional},
+                            {attempt_id, int, optional},
                             {asset_id, tsid, optional}
                         ],
                         []}
