@@ -66,7 +66,7 @@ valid_event() ->
 append_context_encodes_v1_before_journal_append_test() ->
     meck:new(imboy_journal, [non_strict]),
     meck:expect(imboy_journal, append, fun(Event) ->
-        ?assertEqual(<<"client-msg-1">>, maps:get(event_id, Event)),
+        ?assertMatch(<<"c2c:10:", _/binary>>, maps:get(event_id, Event)),
         ?assertEqual(1, maps:get(schema_version, Event)),
         {ok, {ok, committed, <<"client-msg-1">>, maps:get(partition_key, Event), 3}, node_a}
     end),
