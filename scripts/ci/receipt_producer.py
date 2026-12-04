@@ -20,9 +20,9 @@ def main():
  for name in sorted(set(a.input+[str(workflow)])):
   path=Path(name)
   if not path.is_file(): raise SystemExit('missing fingerprint input: '+name)
-  input_hash.update(name.encode()+b'\\0'+bytes.fromhex(file_sha(path).split(':',1)[1]))
+  input_hash.update(name.encode()+b'\0'+bytes.fromhex(file_sha(path).split(':',1)[1]))
  provenance='inherited-from-trusted-main' if event in {'push','schedule','workflow_dispatch'} and ref=='refs/heads/main' else 'untrusted-pr'
  now=datetime.datetime.now(datetime.timezone.utc)
  receipt={'schema_version':1,'scope':a.scope,'status':'PASS','input_fingerprint':'sha256:'+input_hash.hexdigest(),'workflow_fingerprint':file_sha(workflow),'toolchain':a.toolchain,'source_commit':commit,'run_id':run,'artifact_digest':file_sha(artifact),'artifact_path':str(artifact),'provenance':provenance,'event':event,'ref':ref,'created_at':now.isoformat(),'expires_at':(now+datetime.timedelta(days=30)).isoformat()}
- Path(a.output).write_text(json.dumps(receipt,indent=2)+'\\n');print(json.dumps(receipt,indent=2))
+ Path(a.output).write_text(json.dumps(receipt,indent=2)+'\n');print(json.dumps(receipt,indent=2))
 if __name__=='__main__':main()

@@ -37,13 +37,7 @@ jobs:
         env:
           CI_JOB_STATUS: success
         run: |
-          python3 scripts/ci/receipt_producer.py \\
-            --scope impact-analysis \\
-            --artifact ci-impact.json \\
-            --workflow .github/workflows/ci-impact.yml \\
-            --input scripts/ci/impact_analysis.py \\
-            --toolchain "$(python3 --version)" \\
-            --output ci-receipt.json
+          python3 scripts/ci/receipt_producer.py --scope impact-analysis --artifact ci-impact.json --workflow .github/workflows/ci-impact.yml --input scripts/ci/impact_analysis.py --toolchain "$(python3 --version)" --output ci-receipt.json
       - name: Publish report
         if: always()
         uses: actions/upload-artifact@v7
