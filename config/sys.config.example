@@ -902,7 +902,7 @@
         {mode, single},
         %% 必须是绝对路径，且位于独立持久化磁盘/卷；不要放容器临时层。
         {data_dir, "/var/lib/imboy/journal"},
-        {required_consumers, [<<"pg_projector">>]},
+        {required_consumers, [<<"postgres-projector-v1">>]},
         {max_pending_payload_bytes, 1073741824},
         {snapshot_interval, 1000}
         %% 三节点部署时改为：
