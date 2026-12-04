@@ -11,7 +11,7 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
--export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0]).
+-export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0, normalize_page_result/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -160,18 +160,19 @@ project_from_position(Partition, Position, State) ->
 read_page(Partition, FromSeq, BatchSize, Timeout) ->
     case imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout) of
         %% WAL engine: wal_read_command wraps the effect reply in the Ra command result.
-        {ok, {ok, Events}, _ServerId} when is_list(Events) ->
-            {ok, Events};
-        %% Legacy engine: leader_query returns the query result directly.
-        {ok, Events, _ServerId} when is_list(Events) ->
-            {ok, Events};
-        {timeout, _} = TimeoutResult ->
-            TimeoutResult;
-        {error, _} = Error ->
-            Error;
-        Other ->
-            {error, {unexpected_journal_page_result, Other}}
+        Result -> normalize_page_result(Result)
     end.
+
+normalize_page_result({ok, {ok, Events}, _ServerId}) when is_list(Events) ->
+    {ok, Events};
+normalize_page_result({ok, Events, _ServerId}) when is_list(Events) ->
+    {ok, Events};
+normalize_page_result({timeout, _} = TimeoutResult) ->
+    TimeoutResult;
+normalize_page_result({error, _} = Error) ->
+    Error;
+normalize_page_result(Other) ->
+    {error, {unexpected_journal_page_result, Other}}.
 
 apply_projection(Callback, Consumer, Partition, Events) when is_atom(Callback) ->
     try Callback:project_batch(Consumer, Partition, Events) of
