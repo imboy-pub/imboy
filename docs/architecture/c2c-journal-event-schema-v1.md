@@ -66,3 +66,9 @@ Journal owns `partition_seq`; it is not present in client input and must not be 
 - Added EUnit cases for payload/E2EE metadata round-trip, missing accepted timestamp, invalid sender, and unsupported schema version.
 
 **Limitations / 限制：** This encoder is not wired into `msg_c2c_logic:stage_and_send_c2c/11`; no caller currently supplies this complete server-validated context. The PostgreSQL projection transaction, delivery consumer, and offline reader are still missing. Do not switch the C2C ACK boundary to Journal yet.
+## 7. Encoder validation hardening / 编码器校验加固
+
+- `msg_journal_c2c_event:encode/1` now validates non-empty message ID, positive distinct sender/recipient IDs, required binary message/timestamp/payload fields, binary sender device ID, E2EE metadata as map or null, expiry as binary or null, reply ID as non-empty binary or null, reply author as positive integer or null, and reply snippet as binary or null.
+- Added tests for empty message ID and malformed E2EE, expiry, and reply-author values.
+- `msg_journal_writer:append_context/1` now has writer-level tests proving a validated context is encoded before `imboy_journal:append/1`, and missing trusted acceptance time is rejected without a Journal call.
+- Backend push workflow lookup for the latest feature-branch HEAD returned no runs. These tests are committed but not CI-verified.
