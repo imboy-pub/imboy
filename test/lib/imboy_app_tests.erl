@@ -4,18 +4,23 @@
 
 setup() ->
     Previous = {application:get_env(imboy, auto_migrate),
-                application:get_env(imboy, journal_enabled)},
+                application:get_env(imboy, journal_enabled),
+                application:get_env(imboy_journal, storage_engine)},
     meck:new(imboy_migrate, [passthrough, no_link]),
     Previous.
 
-cleanup({AutoMigrate, JournalEnabled}) ->
+cleanup({AutoMigrate, JournalEnabled, JournalStorageEngine}) ->
     meck:unload(imboy_migrate),
     restore_env(auto_migrate, AutoMigrate),
     restore_env(journal_enabled, JournalEnabled),
+    restore_env(imboy_journal, storage_engine, JournalStorageEngine),
     ok.
 
 restore_env(Key, undefined) -> application:unset_env(imboy, Key);
 restore_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value).
+
+restore_env(App, Key, undefined) -> application:unset_env(App, Key);
+restore_env(App, Key, {ok, Value}) -> application:set_env(App, Key, Value).
 
 auto_migrate_gate_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
