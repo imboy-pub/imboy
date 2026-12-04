@@ -56,7 +56,7 @@ Expose-Headers `ETag, Content-Range, Accept-Ranges, Content-Length`；Origin 一
 ## 6. Garage 实证修正（B02 实桶探针，2026-11-30）
 
 - **GAP-1**：Garage 过期 presigned URL 返回 `400 "Date is too old"`（非 AWS 式 403）。
-  统一口径：**S3 GET/PUT 任意 4xx = URL 失效 → 客户端立即重新 mint（重试一次）**，不区分错误码；
+  下载 GET 的可恢复 4xx（如 400/403/410）视为签名 URL 失效：客户端重新 mint 并最多重试一次；**404 表示对象不存在/已删除，不重签**。5xx 与网络错误直接冒泡，不自动重试。上传 PUT 的 4xx 按上传会话/校验错误处理，不套用下载 GET 的重签规则。
   重 mint 后仍失败才冒泡为业务错误；404=对象已删（终态不重签）。
 - checksum：PUT 带 `x-amz-checksum-sha256`（Base64 raw SHA-256）正确回显，坏值 400 InvalidDigest。
 - Range 206/416 正常；匿名 GET/PUT 全 403。

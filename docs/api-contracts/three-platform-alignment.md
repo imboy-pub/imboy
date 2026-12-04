@@ -65,7 +65,7 @@ App 对响应工作区、元数据白名单和游标推进做校验；切换账�
 | 响应信封 | `{code: integer, msg, payload}`（admin 侧另有 `sv_ts`）；`code=0` 成功 | 后端 `elib_response:reply_json/4`；App `HttpResponse`；Admin `ApiResponse`（`code!==0` reject） |
 | 错误码 | 整数区间 0/1/4xx/5xx/9xx，真源 `include/error_code.hrl` | 客户端不做 message 文本分支 |
 | 分页 | 常规列表 page/size 偏移分页；高基数/会话流键集分页（after_id） | Admin `DataTablePagination`（默认 size=10）+ `CursorPaginationBar`；App 列表页 + CS 队列键集 |
-| 时间 | UTC 毫秒 ISO-8601 | 见 [CONVENTIONS](../CONVENTIONS.md) |
+| 时间 | 通用 REST 信封 `_at` / `_ts`：epoch 毫秒整数；EB 企业业务域 `ts` kind：Unix 秒整数；服务端内部消息管线：RFC3339 微秒字符串（REST 出站归一为毫秒）；WS 实时 `server_ts`：毫秒整数 | 以 [CONVENTIONS §2](../CONVENTIONS.md#2-时间规则timestamps) 和 [时间字段合同](../reference/time-field-contract.md) 为准，按字段/出口通道判定，不得笼统声明全部 ISO-8601 |
 | WS action | `snake_case`，注册于 `imboy_ws_action_registry`（上行已入契约物 `.contract/api_contract.json` `ws_actions` 段） | App 侧常量真源 `lib/service/message_type_constants.dart` |
 | CAS 乐观锁 | 写操作带 `expected_version` | CS 会话/坐席、org 部门 |
 
