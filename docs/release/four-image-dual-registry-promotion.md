@@ -50,7 +50,7 @@ imboy-release-evidence-VERSION.tar.gz
 
 1. 打开 GitHub Actions → `Promote four images to both registries`。
 2. 选择 `Run workflow`，使用已审核的 `vVERSION` 对应分支/tag。
-3. 填写 VERSION 和四个 GHCR digest 引用。
+3. 将 `confirm_production` 明确选择为 `YES`（默认 `NO`），填写 VERSION 和四个 GHCR digest 引用。
 4. 提交后等待 `dockerhub-production` Environment 审批；审批人先核对 Release Evidence、镜像 digest 和目标版本。
 5. 审批通过后，工作流依次执行：输入校验 → 下载/安全解包证据 → 完整证据校验 → GHCR 晋升 → Docker Hub 登录 → Skopeo `--all --preserve-digests` 复制 → 双仓 digest 核验 → 上传 JSON receipt。
 

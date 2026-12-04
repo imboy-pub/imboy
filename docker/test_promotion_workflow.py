@@ -88,5 +88,14 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('IMBOY_RELEASE_EVIDENCE_FILE: ${{ steps.evidence.outputs.file }}', block)
         self.assertIn('"$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"', block)
 
+    def test_production_write_requires_explicit_yes_confirmation_defaulting_to_no(self):
+        self.assertIn('      confirm_production:', self.workflow)
+        self.assertIn('        default: NO', self.workflow)
+        self.assertIn('          - YES', self.workflow)
+        validation = self.workflow.split('      - name: Validate immutable inputs and release tag', 1)[1]
+        validation = validation.split('      - name: Download operator-reviewed evidence bundle', 1)[0]
+        self.assertIn('CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}', validation)
+        self.assertIn('[[ "$CONFIRM_PRODUCTION" = YES ]]', validation)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
