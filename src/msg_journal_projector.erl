@@ -172,22 +172,14 @@ project_from_position(Partition, Position, State) ->
     Callback = maps:get(callback, State),
     BatchSize = maps:get(batch_size, State),
     Timeout = maps:get(timeout_ms, State),
-    case read_page(Partition, Position + 1, BatchSize, Timeout) of
+    FromSeq = Position + 1,
+    case read_page(Partition, FromSeq, BatchSize, Timeout) of
         {ok, Events} when is_list(Events), Events =/= [] ->
-            case apply_projection(Callback, Consumer, Partition, Events) of
-                ok ->
-                    LastSeq = maps:get(partition_seq, lists:last(Events)),
-                    case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
-                        {ok, _Reply, _Leader} ->
-                            {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
-                                        last_error => undefined}};
-                        Error ->
-                            {{error, {journal_checkpoint_failed, Error}},
-                             State#{last_error => {journal_checkpoint, Error}}}
-                    end;
+            case validate_event_page(Partition, FromSeq, Events) of
+                ok -> project_validated_page(Callback, Consumer, Partition, Events, State);
                 {error, Reason} ->
-                    {{error, {projection_failed, Reason}},
-                     State#{last_error => {projection, Reason}}}
+                    {{error, {invalid_journal_page, Reason}},
+                     State#{last_error => {invalid_journal_page, Reason}}}
             end;
         {ok, []} ->
             {ok, State};
