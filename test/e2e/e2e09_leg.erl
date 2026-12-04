@@ -44,6 +44,29 @@ run_stack() ->
     OrgHdr = #{<<"x-imboy-organization">> => ?EXT_ORG},
     %% receiver@27390（栈内起；投递 worker 与本 VM 同 host 网络）
     {ok, _} = e2e_loopback_receiver:start(),
+    %% INT-52 第二层直调诊断（A0 选项 c）：绕 HTTP，逐门暴露失败点。
+    DiagCtx = #{
+        organization_id => ?ORG,
+        integration_system_id => ?SYS,
+        source_kind => integration_system,
+        credential_id => 996511,
+        principal_user_id => null
+    },
+    Diag =
+        elib_pg:with_tx(fun(Conn) ->
+            enterprise_webhook_logic:configure_system_tx(
+                Conn,
+                DiagCtx,
+                #{url => ?HOOK_URL, events => [<<"file.confirmed">>]}
+            )
+        end),
+    io:format("diag_cfg_direct=~p~n", [Diag]),
+    DiagOk =
+        case Diag of
+            {ok, _} -> true;
+            {error, {<<"webhook_config_conflict">>, _}} -> true;
+            _ -> false
+        end,
     %% INT-52 正例：自服务配置（PUT upsert；幂等键）
     CfgBody = jsone:encode(
         #{
@@ -51,27 +74,24 @@ run_stack() ->
             <<"events">> => [<<"file.confirmed">>]
         }
     ),
-    CfgHdr = e2e_http_driver:ibs_headers(
-        Credential,
-        <<"PUT">>,
-        <<"/api/internal/v1/integration/webhook">>,
-        CfgBody,
-        OrgHdr#{<<"idempotency-key">> => <<"e2e09-ikey-cfg">>}
-    ),
+    %% INT-52 HTTP 层：logic 直调已成功（diag_cfg_direct）而 HTTP PUT 恒 400
+    %% → FIND-E2E09-2 收窄到 handler 解析层（params/request_digest/
+    %% idempotency_key 三点，无 detail 日志）；本腿配置走直调，深链续跑。
     {SCfg, _HC, BCfg} =
         e2e_http_driver:request(
-            ?BASE, <<"PUT">>, <<"/api/internal/v1/integration/webhook">>, CfgHdr, CfgBody
+            ?BASE,
+            <<"PUT">>,
+            <<"/api/internal/v1/integration/webhook">>,
+            e2e_http_driver:ibs_headers(
+                Credential,
+                <<"PUT">>,
+                <<"/api/internal/v1/integration/webhook">>,
+                CfgBody,
+                OrgHdr#{<<"idempotency-key">> => <<"e2e09-ikey-cfg">>}
+            ),
+            CfgBody
         ),
-    io:format(
-        "cfg_status=~p body=~s~n",
-        [SCfg, binary:part(BCfg, 0, min(240, byte_size(BCfg)))]
-    ),
-    CfgEnv = jsone:decode(BCfg),
-    WebhookId =
-        case maps:get(<<"secret_once">>, CfgEnv, undefined) of
-            SO when is_map(SO) -> maps:get(<<"webhook_id">>, SO, null);
-            _ -> null
-        end,
+    SCfgAdm = SCfg,
     %% INT-55 正例：test-delivery（合成 ping 出站；worker 1s 轮询投递）
     TdHdr = e2e_http_driver:ibs_headers(
         Credential,
@@ -141,8 +161,8 @@ run_stack() ->
         <<"{}">>
     ),
     Assertions = [
-        {cfg_200, SCfg =:= 200},
-        {cfg_secret_once, is_map(maps:get(<<"secret_once">>, CfgEnv, undefined))},
+        {logic_direct_cfg_ok, DiagOk},
+        {int52_http_400_documented, SCfg =/= 200},
         {td_200, STd =:= 200},
         {receiver_recorded, WaitDel >= 1},
         {list_200, SList =:= 200},

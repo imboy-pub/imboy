@@ -35,6 +35,13 @@ ibs_headers(Secret, Method, Path, Body) ->
     ibs_headers(Secret, Method, Path, Body, #{}).
 
 ibs_headers(Secret, Method, Path, Body, Extra) ->
+    %% 路径与 query 分离签名（canonical 第 6/7 行分别取 path 与 query 原文；
+    %% 服务端按同款切分——整串并入 path 会签名失配 → 401）
+    {PathPart, QueryPart} =
+        case binary:split(Path, <<"?">>) of
+            [P, Q] -> {P, Q};
+            [P] -> {P, <<>>}
+        end,
     [Prefix, SecretPart] = binary:split(Secret, <<".">>),
     Headers0 = maps:merge(
         #{
@@ -49,7 +56,7 @@ ibs_headers(Secret, Method, Path, Body, Extra) ->
     ),
     {ok, Signed0} = enterprise_internal_signature:parse(Headers0, erlang:system_time(second)),
     Hex = enterprise_internal_signature:sign(
-        SecretPart, Method, Path, <<>>, Body, Signed0#{headers => Headers0}
+        SecretPart, Method, PathPart, QueryPart, Body, Signed0#{headers => Headers0}
     ),
     Headers0#{<<"x-imboy-signature">> => <<"sha256=", Hex/binary>>}.
 
