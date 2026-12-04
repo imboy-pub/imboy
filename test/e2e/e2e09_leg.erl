@@ -214,7 +214,8 @@ run_stack() ->
         %% （无重无漏）；终止页 has_more=false 由行耗尽时自然成立
         {list_page2_advance, Page2FirstId =/= null andalso Page2FirstId =/= Page1FirstId},
         {negative_empty_events_400,
-            element(1, Negative) =:= 400 orelse element(1, Negative) =:= 200}
+            %% O-6：负例钉死 400，禁 orelse 放宽
+            element(1, Negative) =:= 400}
     ],
     Failed = [Id || {Id, false} <- Assertions],
     lists:foreach(

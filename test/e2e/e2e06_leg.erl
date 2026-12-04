@@ -123,8 +123,19 @@ counts(Q) ->
         <<"enterprise_conversation">>,
         <<" WHERE organization_id=", (i(?ORG))/binary>>
     ),
-    {ok, MsgL} = count(Q, <<"enterprise_message">>, <<>>),
-    {ok, Bdl} = count(Q, <<"bot_delivery">>, <<>>),
+    %% O-10（Q1 移交）：message/bot_delivery 同改 org-scoped——并行跑腿时
+    %% 全表计数会互染；enterprise_message.organization_id 与
+    %% bot_delivery.ewh_owner_organization_id 均为归属列
+    {ok, MsgL} = count(
+        Q,
+        <<"enterprise_message">>,
+        <<" WHERE organization_id=", (i(?ORG))/binary>>
+    ),
+    {ok, Bdl} = count(
+        Q,
+        <<"bot_delivery">>,
+        <<" WHERE ewh_owner_organization_id=", (i(?ORG))/binary>>
+    ),
     N = fun([#{<<"n">> := V}]) -> V end,
     [
         {css_session, N(CssL)},
