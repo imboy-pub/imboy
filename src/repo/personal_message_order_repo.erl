@@ -178,6 +178,7 @@ execute_formal_tx(Conn, From, To, MsgId, Sql, Params) ->
 
 formal_tx(Conn, Key, Data, Sql, Params) ->
     Previous = lock_order(Conn, Key, Data),
+    assert_legacy_c2c_owner(Conn, Key),
     Seq =
         case query(Conn, identity_sql(), [maps:get(msg_id, Data)]) of
             [] -> Previous + 1;
