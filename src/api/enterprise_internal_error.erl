@@ -50,7 +50,9 @@
     <<"internal_error">>,
     <<"version_conflict">>,
     <<"resource_conflict">>,
-    <<"seat_limit_exceeded">>
+    <<"seat_limit_exceeded">>,
+    %% BE14 INT-56 ADR-07 门码（E6-2 冻结档 409；E2E06 腿 HTTP 面实测转正）
+    <<"cs_session_required">>
 ]).
 
 -define(STATUS_MAP, #{
@@ -69,7 +71,8 @@
     <<"version_conflict">> => 409,
     <<"resource_conflict">> => 409,
     <<"seat_limit_exceeded">> => 409,
-    <<"internal_error">> => 500
+    <<"internal_error">> => 500,
+    <<"cs_session_required">> => 409
 }).
 
 -define(MESSAGES, #{
@@ -88,7 +91,8 @@
     <<"version_conflict">> => <<"resource version conflict">>,
     <<"resource_conflict">> => <<"resource already exists">>,
     <<"seat_limit_exceeded">> => <<"seat limit exceeded">>,
-    <<"internal_error">> => <<"internal error">>
+    <<"internal_error">> => <<"internal error">>,
+    <<"cs_session_required">> => <<"customer service session required">>
 }).
 
 %%%===================================================================

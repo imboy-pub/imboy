@@ -122,7 +122,13 @@ with_idempotency(Req0, Ctx0, ConversationId, IdemKey, Digest) ->
                         {error, {Code, _Detail}} ->
                             throw({rollback, {business_error, Code}});
                         {error, Code} when is_binary(Code) ->
-                            throw({rollback, {business_error, Code}})
+                            throw({rollback, {business_error, Code}});
+                        %% 门 repo 原子码族（cs_session_required 等——
+                        %% enterprise_notification_gate:assert_tx 返回原子；
+                        %% 归一为 binary 走统一业务错误信封，E2E06 腿实测
+                        %% 原 case_clause 崩溃 → 500 违反 E6-2 冻结 409 档）
+                        {error, Code} when is_atom(Code) ->
+                            throw({rollback, {business_error, atom_to_binary(Code)}})
                     end;
                 Other ->
                     Other
