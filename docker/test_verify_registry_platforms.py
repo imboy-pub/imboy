@@ -27,7 +27,9 @@ class VerifyRegistryPlatformsTest(unittest.TestCase):
         docker = self.bin / "docker"
         docker.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, os\n"
+            "import json, os, sys\n"
+            "with open(os.environ['MOCK_DOCKER_CALLS'], 'a', encoding='utf-8') as calls:\n"
+            "    calls.write(sys.argv[5] + '\\n')\n"
             "doc = " + repr(INDEX) + "\n"
             "if os.environ.get('MOCK_MISSING_ARM') == '1':\n"
             "    doc['manifests'] = doc['manifests'][:1]\n"
@@ -36,7 +38,9 @@ class VerifyRegistryPlatformsTest(unittest.TestCase):
         )
         docker.chmod(0o755)
         self.receipt = self.bin / "platform-receipt.json"
+        self.calls = self.bin / "docker-calls.txt"
         self.env = os.environ.copy()
+        self.env["MOCK_DOCKER_CALLS"] = str(self.calls)
         self.env["IMBOY_REGISTRY_PLATFORM_RECEIPT"] = str(self.receipt)
         self.env["PATH"] = str(self.bin) + os.pathsep + self.env.get("PATH", "")
 
@@ -59,6 +63,18 @@ class VerifyRegistryPlatformsTest(unittest.TestCase):
         self.assertTrue(payload["all_platforms_present"])
         self.assertEqual(len(payload["images"]), 8)
         self.assertTrue(all(item["platforms"] == ["linux/amd64", "linux/arm64"] for item in payload["images"]))
+        expected = [
+            "ghcr.io/imboy-pub/imboy-backend:1.0.0",
+            "docker.io/imboy/backend:1.0.0",
+            "ghcr.io/imboy-pub/imboy-pg18:1.0.0",
+            "docker.io/imboy/pg18:1.0.0",
+            "ghcr.io/imboy-pub/imboy-admin:1.0.0",
+            "docker.io/imboy/admin:1.0.0",
+            "ghcr.io/imboy-pub/imboy-widget:1.0.0",
+            "docker.io/imboy/widget:1.0.0",
+        ]
+        self.assertEqual(self.calls.read_text(encoding="utf-8").splitlines(), expected)
+        self.assertEqual([item["reference"] for item in payload["images"]], expected)
 
     def test_missing_arm64_blocks_final_acceptance(self):
         result = self.run_check(missing_arm=True)
