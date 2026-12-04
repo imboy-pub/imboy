@@ -29,7 +29,7 @@ append(#{event_id := EventId,
          partition_key := Partition,
          payload := Payload,
          producer_id := ProducerId,
-         schema_version := SchemaVersion} = Event)
+         schema_version := SchemaVersion})
     when is_binary(EventId), byte_size(EventId) > 0,
          is_binary(IdempotencyKey), byte_size(IdempotencyKey) > 0,
          is_binary(Partition), byte_size(Partition) > 0,
