@@ -1,0 +1,147 @@
+# IMBoy Journal C2C Integration Contract (MVP 0.3)
+
+Status: design contract for implementation; **not yet wired into the Backend runtime**.
+
+Repositories:
+- Backend branch: `feat/message-journal-mvp-02`
+- Journal branch: `feat/journal-mvp-01`
+- Ra version target: `3.3.0`
+
+## 1. Current Backend behavior and migration boundary
+
+The current `msg_c2c_logic:stage_and_send_c2c/11` path:
+
+1. Validates friend/denylist and message policy.
+2. Normalizes payload and trusted timestamps.
+3. Calls `msg_store_ds:stage_with_sequence` in PostgreSQL.
+4. Receives `{ok, new | duplicate, ConvSeq}`.
+5. Sends SERVER_ACK containing `conv_seq`.
+6. Enqueues the staging row and performs realtime delivery asynchronously.
+
+The Journal migration must replace the durable acceptance/sequence allocation boundary, not bypass business validation, policy checks, reply-reference validation, sender-device binding, E2EE enforcement, or delivery semantics.
+
+## 2. Versioned event envelope
+
+Use one Journal partition per conversation. The partition key must be canonical and stable for both directions of the same conversation; do not use the sender or recipient alone.
+
+Suggested event fields:
+
+| Field | Meaning |
+|---|---|
+| `event_id` | Stable message ID from the existing client message ID |
+| `idempotency_key` | Stable producer-scoped key, derived from authenticated sender/device and message ID |
+| `partition_key` | Canonical C2C conversation key |
+| `schema_version` | Integer, initially 1 |
+| `event_type` | `message.c2c.accepted` |
+| `payload` | Versioned JSON/binary envelope containing the immutable message facts |
+| `producer_id` | Authenticated sender identity, not client-supplied free text |
+
+The immutable payload envelope must preserve:
+- message ID, conversation key, sender UID, recipient UID;
+- message type, action, E2EE envelope and encoded payload;
+- client-created timestamp and trusted server accepted timestamp;
+- trusted expiry deadline calculated from accepted time;
+- server-verified sender device ID;
+- validated reply/reference message ID and any reply snippet snapshot required by current semantics;
+- any existing fields required to reproduce the PostgreSQL message/staging rows.
+
+Do not persist transient WebSocket process state, connection PIDs, delivery attempt counters, or client ACK state as part of the immutable message event.
+
+## 3. Acceptance and ACK semantics
+
+1. Perform authorization/policy validation using a valid local authorization lease (see section 7) or live PG when available.
+2. Normalize and validate the message exactly once; calculate trusted accepted/expiry timestamps.
+3. Append the immutable event to Journal with the stable idempotency key.
+4. Only after Journal returns a durable committed result, send SERVER_ACK with the Journal partition sequence as `conv_seq`.
+5. For an idempotent duplicate, return the original sequence and ACK; do not enqueue a second business event or trigger duplicate side effects.
+6. If the Journal result is timeout/unknown, do not claim rejection and do not allocate a new message ID/key. Return a retryable/unknown outcome and require retry with the same ID/key.
+7. If Journal has no quorum or capacity is exhausted, do not ACK durable acceptance. Return a controlled retryable overload/unavailable response.
+8. Realtime delivery is a separate at-least-once side effect. It must not be part of the Ra command apply callback and must not determine durable acceptance.
+
+The Journal partition sequence becomes the conversation sequence. It must be allocated exactly once by the Journal state machine, be monotonic per conversation, and be returned consistently for retries.
+
+## 4. PostgreSQL Projector transaction contract
+
+Projector consumer identity: `pg_projector`.
+
+For each bounded page, ordered by partition sequence:
+
+1. Begin one PostgreSQL transaction.
+2. Insert/upsert the message business row and all required projection rows using stable unique keys.
+3. Update the PostgreSQL-owned projector cursor for that partition to the highest contiguous sequence included in the same transaction.
+4. Commit the transaction.
+5. Only after commit succeeds, submit the corresponding Journal consumer checkpoint.
+
+Required invariants:
+- Business rows and PG projector cursor are atomic in one PG transaction.
+- Journal checkpoint must never advance before the PG transaction commits.
+- A PG rollback leaves both business rows and PG cursor unchanged.
+- If PG commits but the process crashes before Journal checkpoint, replay is expected and must be idempotent.
+- If the same page is replayed, it must not create duplicate messages, increment sequence, or repeat non-idempotent side effects.
+- Cursor advancement is contiguous per partition; never skip a failed event.
+- A poison event blocks only its partition (or a clearly bounded failure policy), is retained for diagnosis, and must not be silently checkpointed.
+- The projector is independently supervised and rate-limited so catch-up cannot starve live Journal appends or realtime delivery.
+
+The Journal retention checkpoint is not a client delivery ACK. Keep these progress domains separate:
+- Journal append commit;
+- PostgreSQL projection checkpoint;
+- recipient/device delivery ACK;
+- offline sync/read cursor.
+
+## 5. Realtime delivery and offline replay
+
+After Journal commit, Backend may dispatch realtime delivery from the committed event. Delivery retries must use a stable delivery key and must be idempotent at the recipient/device layer.
+
+Offline history must be readable from Journal while PG is unavailable. The implementation must not rely on the PostgreSQL projection having completed before the receiver can fetch an accepted event.
+
+Do not advance the Journal retention checkpoint based on realtime socket send success or client delivery ACK unless that consumer is explicitly registered as retention-critical. The initial MVP retention-critical consumer is the PostgreSQL Projector; any offline-history consumer requiring independent replay must be included in the retention design.
+
+## 6. Migration and compatibility
+
+- Keep the current PostgreSQL staging path behind an explicit feature flag during rollout.
+- Do not dual-write PG and Journal as independent acceptance authorities. If shadow comparison is required, Journal remains non-authoritative until a cutover decision.
+- Define a one-way cutover boundary and a rollback procedure. After Journal has accepted events during PG outage, rollback must replay/project those events before returning to PG-only acceptance.
+- Existing messages retain their existing IDs and conversation sequence. Backfill/reconciliation must not renumber historical rows.
+- Release must include `ra` and `imboy_journal` as actual runtime dependencies; a version pin in `include/deps.mk` alone does not include them in Makefile `DEPS` or the release.
+
+## 7. Authorization lease requirement during PG outage
+
+The current C2C path queries friend/denylist and recipient account/agent state. Those checks cannot simply be skipped when PG is down.
+
+Before outage, Backend must maintain a signed/versioned local authorization lease for the relevant sender-recipient relationship and policy state, including:
+- subject/recipient identity and tenant/organization scope;
+- allowed operation and message class;
+- policy version and source revision;
+- issue time, expiry time, and maximum offline validity;
+- revocation epoch/version and issuer signature.
+
+During PG outage:
+- Accept only requests covered by an unexpired lease.
+- Fail closed for unknown, expired, revoked, or policy-incompatible relationships.
+- Do not let a lease authorize administrative changes or irreversible operations outside its scope.
+- Monitor lease expiry and report the number of blocked requests.
+- This is an explicit availability/security trade-off and needs product/security approval before production.
+
+## 8. MVP 0.3 acceptance tests
+
+1. Journal quorum unavailable: no durable SERVER_ACK is emitted.
+2. Journal append commits, Backend crashes before ACK: retry with same ID returns same sequence and one event.
+3. PostgreSQL stopped for 30 minutes: leased C2C messages continue to be durably accepted and realtime/offline delivered.
+4. During outage, PG projector is unavailable but Journal append and delivery remain healthy.
+5. Restore PG: projector replays every accepted event in bounded pages; PG business rows and PG cursor commit atomically.
+6. Crash after PG commit but before Journal checkpoint: replay creates no duplicates.
+7. Crash before PG commit: replay eventually projects the event.
+8. Disk capacity threshold reached: Journal backpressures/rejects before disk exhaustion; no uncheckpointed WAL is reclaimed.
+9. Reconcile Journal accepted IDs/sequences against PG projected IDs/sequences; no missing, duplicate, or reordered per-conversation events.
+10. Verify unleased/expired authorization is rejected during outage.
+
+## 9. Current implementation status
+
+This document specifies the integration contract only. As of this commit:
+- Backend Makefile `DEPS` does not yet include `ra` or `imboy_journal`.
+- `msg_c2c_logic:stage_and_send_c2c/11` still calls PostgreSQL `msg_store_ds:stage_with_sequence`.
+- No PostgreSQL Projector implementing the transaction/checkpoint contract is wired.
+- No authorization lease implementation is wired.
+- No end-to-end PostgreSQL outage drill has been executed.
+
+Do not mark MVP 0.3 complete until the acceptance tests above are executed against the integrated Backend release.
