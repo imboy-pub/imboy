@@ -52,5 +52,5 @@ unregistered_consumer_is_rejected_test() ->
                  msg_journal_projector:validate_journal_contract(wal, <<"other">>)).
 
 empty_consumer_is_rejected_test() ->
-    ?assertEqual({error, invalid_journal_storage_engine},
+    ?assertEqual({error, invalid_projector_consumer_id},
                  msg_journal_projector:validate_journal_contract(wal, <<>>)).
