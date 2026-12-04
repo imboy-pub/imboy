@@ -1,6 +1,6 @@
 -module(msg_journal_c2c_cutover_repo).
 -moduledoc "Durable preparation of per-conversation Journal C2C cutover origins.".
--export([prepare/4, activate/3, active_mapping/1]).
+-export([prepare/4, activate/3, active_mapping/1, validate_high_water/2]).
 
 %% Prepare is serialized by the same advisory lock used by legacy C2C sequence allocation.
 %% It records a mapping only; it does not activate Journal ownership.
@@ -40,10 +40,9 @@ activate(FromUid, ToUid, Epoch)
         Mapping = load_prepared(Conn, Key, Epoch),
         CurrentHighWater = legacy_high_water(Conn, Key, FromUid, ToUid),
         ExpectedHighWater = maps:get(<<"legacy_high_water_seq">>, Mapping),
-        case CurrentHighWater =:= ExpectedHighWater of
-            true -> ok;
-            false -> throw({rollback, {legacy_high_water_changed_since_prepare,
-                                       ExpectedHighWater, CurrentHighWater}})
+        case validate_high_water(ExpectedHighWater, CurrentHighWater) of
+            ok -> ok;
+            {error, Reason} -> throw({rollback, Reason})
         end,
         case elib_pg:execute(Conn,
             <<"UPDATE public.msg_journal_c2c_cutover ",
@@ -58,6 +57,16 @@ activate(FromUid, ToUid, Epoch)
     end));
 activate(_, _, _) ->
     {error, invalid_cutover_activation_arguments}.
+
+-spec validate_high_water(non_neg_integer(), non_neg_integer()) -> ok | {error, term()}.
+validate_high_water(Expected, Current)
+    when is_integer(Expected), Expected >= 0, is_integer(Current), Current >= 0 ->
+    case Expected =:= Current of
+        true -> ok;
+        false -> {error, {legacy_high_water_changed_since_prepare, Expected, Current}}
+    end;
+validate_high_water(_, _) ->
+    {error, invalid_legacy_high_water}.
 
 load_prepared(Conn, Key, Epoch) ->
     Sql = <<"SELECT partition_key,cutover_epoch,journal_start_seq,conv_start_seq,",
