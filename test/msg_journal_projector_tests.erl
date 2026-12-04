@@ -38,6 +38,14 @@ unexpected_page_result_fails_closed_test() ->
                  msg_journal_projector:normalize_page_result({ok, read_accepted, node_a})).
 
 
+
+default_projector_consumer_matches_required_consumer_test() ->
+    application:unset_env(imboy_journal, required_consumers),
+    ?assertEqual(
+        ok,
+        msg_journal_projector:validate_journal_contract(wal, <<"postgres-projector-v1">>)
+    ).
+
 wal_required_consumer_is_accepted_test() ->
     ok = application:set_env(imboy_journal, required_consumers, [<<"pg_projector">>]),
     ?assertEqual(ok, msg_journal_projector:validate_journal_contract(wal, <<"pg_projector">>)).
