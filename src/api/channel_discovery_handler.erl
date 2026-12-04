@@ -66,11 +66,8 @@ search(Req0, _State) ->
                 <<"temporarily_unavailable">>,
                 #{<<"meta">> => Meta}
             );
-        {error, Reason} when is_binary(Reason) ->
-            elib_response:error(Req0, Reason);
         {error, Reason} ->
-            ?ERROR_LOG([<<"channel_discovery_handler op failed">>, Reason]),
-            elib_response:error(Req0, <<"查询失败，请稍后重试"/utf8>>)
+            elib_response:error(Req0, Reason)
     end.
 
 %% @doc 发现页频道列表
@@ -97,11 +94,8 @@ discover(Req0, _State) ->
                 <<"temporarily_unavailable">>,
                 #{<<"meta">> => Meta}
             );
-        {error, Reason} when is_binary(Reason) ->
-            elib_response:error(Req0, Reason);
         {error, Reason} ->
-            ?ERROR_LOG([<<"channel_discovery_handler op failed">>, Reason]),
-            elib_response:error(Req0, <<"查询失败，请稍后重试"/utf8>>)
+            elib_response:error(Req0, Reason)
     end.
 
 %% @doc 精选频道
@@ -121,11 +115,8 @@ featured(Req0, _State) ->
                 <<"temporarily_unavailable">>,
                 #{<<"meta">> => Meta}
             );
-        {error, Reason} when is_binary(Reason) ->
-            elib_response:error(Req0, Reason);
         {error, Reason} ->
-            ?ERROR_LOG([<<"channel_discovery_handler op failed">>, Reason]),
-            elib_response:error(Req0, <<"查询失败，请稍后重试"/utf8>>)
+            elib_response:error(Req0, Reason)
     end.
 
 %% @doc 热门频道
@@ -152,11 +143,8 @@ trending(Req0, _State) ->
                 <<"temporarily_unavailable">>,
                 #{<<"meta">> => Meta}
             );
-        {error, Reason} when is_binary(Reason) ->
-            elib_response:error(Req0, Reason);
         {error, Reason} ->
-            ?ERROR_LOG([<<"channel_discovery_handler op failed">>, Reason]),
-            elib_response:error(Req0, <<"查询失败，请稍后重试"/utf8>>)
+            elib_response:error(Req0, Reason)
     end.
 
 %% @doc 频道分类列表
@@ -173,11 +161,8 @@ categories(Req0, _State) ->
                 <<"temporarily_unavailable">>,
                 #{<<"meta">> => Meta}
             );
-        {error, Reason} when is_binary(Reason) ->
-            elib_response:error(Req0, Reason);
         {error, Reason} ->
-            ?ERROR_LOG([<<"channel_discovery_handler op failed">>, Reason]),
-            elib_response:error(Req0, <<"查询失败，请稍后重试"/utf8>>)
+            elib_response:error(Req0, Reason)
     end.
 
 %% ===================================================================

@@ -66,7 +66,7 @@ run(ConnOpts) ->
     end.
 
 check(Name, Fun) ->
-    ok = fuse:reset({imboy_dependency, pgsql}),
+    ok = fuse:reset(imboy_dependency_pgsql),
     await(fun() -> pool_value(in_use_count) =:= 0 andalso pool_value(free_count) =:= 2 end),
     Start = erlang:monotonic_time(millisecond),
     Fun(),

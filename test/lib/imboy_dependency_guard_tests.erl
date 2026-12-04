@@ -188,7 +188,7 @@ exceptions() ->
 
 missing_fuse() ->
     with_guard(#{test => policy()}, fun(_) ->
-        ok = fuse:remove({imboy_dependency, test}),
+        ok = fuse:remove(imboy_dependency_test),
         lists:foreach(
             fun(_) ->
                 ?assertEqual(
@@ -198,7 +198,7 @@ missing_fuse() ->
             end,
             lists:seq(1, 3)
         ),
-        ?assertEqual({error, not_found}, fuse:ask({imboy_dependency, test}, async_dirty))
+        ?assertEqual({error, not_found}, fuse:ask(imboy_dependency_test, async_dirty))
     end).
 
 circuit_free() ->
@@ -272,11 +272,18 @@ llm_template() ->
         ?assertEqual(
             2, maps:get(max_in_flight, imboy_dependency_guard:status({llm, <<"qianfan">>}))
         ),
+        ?assertNotEqual(llm_fuse_name(<<"ark">>), llm_fuse_name(<<"qianfan">>)),
+        ?assertEqual(ok, fuse:ask(llm_fuse_name(<<"ark">>), async_dirty)),
+        ?assertEqual(ok, fuse:ask(llm_fuse_name(<<"qianfan">>), async_dirty)),
         ?assertEqual(
             {error, {dependency_unavailable, {llm, <<"arbitrary">>}}},
             imboy_dependency_guard:run({llm, <<"arbitrary">>}, fun(_) -> error(must_not_run) end)
         )
     end).
+
+llm_fuse_name(Name) ->
+    Encoded = base64:encode(Name, #{mode => urlsafe}),
+    binary_to_atom(<<"imboy_dependency_llm_", Encoded/binary>>, utf8).
 
 nested_deadline() ->
     with_guard(#{test => (policy())#{timeout_ms => 50}, inner => policy()}, fun(_) ->

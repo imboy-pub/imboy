@@ -47,7 +47,15 @@ erl -noshell -pa ebin deps/*/ebin -eval '
     <<"garage-primary-private">> => Root(<<"garage-primary-private">>, bucket),
     <<"garage-primary-public">> => Root(<<"garage-primary-public">>, public_bucket)}},
   NoMigration = lists:keystore(auto_migrate, 1, Imboy, {auto_migrate, false}),
-  SafeImboy = lists:keystore(attachment_storage_registry, 1, NoMigration,
+  %% The 100-way LEE-5 oracle verifies PostgreSQL row-lock arbitration, not
+  %% the production admission ceiling. Raise only this disposable fixture's
+  %% PG guard; production remains at 80 and pooler still caps live connections.
+  Guards = proplists:get_value(dependency_guards, Imboy),
+  #{pgsql := PgGuard} = Guards,
+  TestGuards = Guards#{pgsql := PgGuard#{max_in_flight => 128}},
+  TestImboy = lists:keystore(
+    dependency_guards, 1, NoMigration, {dependency_guards, TestGuards}),
+  SafeImboy = lists:keystore(attachment_storage_registry, 1, TestImboy,
     {attachment_storage_registry, Registry}),
   SafeTerms = lists:keystore(imboy, 1, Terms, {imboy, SafeImboy}),
   ok = file:write_file(os:getenv("IMBOY_TEST_CONFIG"),

@@ -258,8 +258,8 @@ circuit_state(_Name, #{circuit := false}, _State) ->
     ok;
 circuit_state(_Name, _Policy, #{fuse_ready := false}) ->
     unavailable;
-circuit_state(Name, _Policy, _State) ->
-    try fuse:ask(fuse_name(Name), async_dirty) of
+circuit_state(_Name, Policy, _State) ->
+    try fuse:ask(maps:get(fuse_name, Policy), async_dirty) of
         ok -> ok;
         blown -> blown;
         _ -> unavailable
@@ -281,10 +281,11 @@ release(Ref, #{leases := Leases, monitors := Monitors, counts := Counts} = State
     end.
 
 maybe_melt(Name, true, #{config := Config, fuse_ready := true}) ->
-    case maps:get(circuit, maps:get(Name, Config)) of
+    Policy = maps:get(Name, Config),
+    case maps:get(circuit, Policy) of
         true ->
             try
-                fuse:melt(fuse_name(Name))
+                fuse:melt(maps:get(fuse_name, Policy))
             catch
                 _:_ -> ok
             end;
@@ -303,11 +304,12 @@ install_fuses(Config) ->
             Pid = whereis(fuse_server),
             true = is_pid(Pid),
             lists:foreach(
-                fun({Name, P}) ->
-                    case fuse:ask(fuse_name(Name), async_dirty) of
+                fun({_Name, P}) ->
+                    FuseName = maps:get(fuse_name, P),
+                    case fuse:ask(FuseName, async_dirty) of
                         {error, not_found} ->
                             ok = fuse:install(
-                                fuse_name(Name),
+                                FuseName,
                                 {
                                     {standard, maps:get(failure_limit, P) - 1,
                                         maps:get(window_ms, P)},
@@ -323,7 +325,17 @@ install_fuses(Config) ->
             {Pid, erlang:monitor(process, Pid)}
     end.
 
-fuse_name(Name) -> {imboy_dependency, Name}.
+%% fuse_server requires atom names. At most 64 validated policy names are
+%% materialized at boot; request-supplied names never reach this function.
+%% LLM names are base64-encoded to keep custom provider IDs unique and safe.
+fuse_name(Name) when is_atom(Name) ->
+    binary_to_atom(
+        <<"imboy_dependency_", (atom_to_binary(Name, utf8))/binary>>,
+        utf8
+    );
+fuse_name({llm, Name}) when is_binary(Name) ->
+    Encoded = base64:encode(Name, #{mode => urlsafe}),
+    binary_to_atom(<<"imboy_dependency_llm_", Encoded/binary>>, utf8).
 
 policies() ->
     case application:get_env(imboy, dependency_guards, false) of
@@ -332,15 +344,23 @@ policies() ->
         Config when is_map(Config), map_size(Config) > 0, map_size(Config) =< 64 ->
             Expanded = expand_llm(Config),
             case map_size(Expanded) =< 64 of
-                true -> maps:map(fun validate_policy/2, Expanded);
+                true -> validate_policies(Expanded);
                 false -> error({invalid_config, dependency_guards})
             end;
         _ ->
             error({invalid_config, dependency_guards})
     end.
 
-%% A finite boot-time provider list creates independent circuits; arbitrary
-%% user-supplied provider names never create atoms or new fuse instances.
+validate_policies(Expanded) ->
+    Policies = maps:map(fun validate_policy/2, Expanded),
+    FuseNames = [maps:get(fuse_name, Policy) || Policy <- maps:values(Policies)],
+    case length(FuseNames) =:= length(lists:usort(FuseNames)) of
+        true -> Policies;
+        false -> error({invalid_config, dependency_fuse_name_collision})
+    end.
+
+%% Provider identifiers are read only from the finite, operator-controlled
+%% boot config. Request data never creates atoms or fuse instances.
 expand_llm(Config) ->
     case maps:take(llm, Config) of
         error ->
@@ -383,14 +403,16 @@ validate_policy(Name, Policy) when is_map(Policy) ->
         ]
     ),
     case maps:get(circuit, P) of
-        B when is_boolean(B) -> P;
+        B when is_boolean(B) -> P#{fuse_name => fuse_name(Name)};
         _ -> error({invalid_dependency_option, Name, circuit})
     end;
 validate_policy(Name, _Policy) ->
     error({invalid_dependency_policy, Name}).
 
-valid_name(Name) when is_atom(Name) -> true;
-valid_name({llm, Name}) when is_binary(Name), byte_size(Name) > 0, byte_size(Name) =< 128 -> true;
+valid_name(Name) when is_atom(Name) ->
+    byte_size(atom_to_binary(Name, utf8)) =< 220;
+valid_name({llm, Name}) when is_binary(Name), byte_size(Name) > 0, byte_size(Name) =< 128 ->
+    true;
 valid_name(_) -> false.
 
 max_option(Key, Config) ->

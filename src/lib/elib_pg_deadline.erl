@@ -167,12 +167,13 @@ return_member(Driver, Conn, Status, Caller) ->
     %% pooler call is waiting. It never touches Conn, which may already have
     %% been handed to another borrower when the reply is lost or delayed.
     {Watcher, Monitor} = spawn_monitor(fun() -> watch_return(Caller, Owner) end),
-    try
+    _ = try
         pooler:return_member(Driver, Conn, Status)
     after
         exit(Watcher, kill),
         erlang:demonitor(Monitor, [flush])
-    end.
+    end,
+    ok.
 
 watch_return(Caller, Owner) ->
     CallerMon = erlang:monitor(process, Caller),
