@@ -58,3 +58,15 @@ The runner currently has no concrete callback module. The C2C event produced by 
 Before implementing the concrete callback, first freeze a versioned C2C event schema and add a repository-layer function that accepts the Journal `partition_seq` as authoritative, writes the canonical message/staging representation idempotently by `event_id`, and updates the projector checkpoint on the same supplied PostgreSQL connection/transaction. It must not allocate a second conversation sequence.
 
 实现具体 Callback 前，必须先冻结版本化 C2C 事件 Schema，并在 Repository 层增加专用事务函数：以 Journal `partition_seq` 为权威序号，按 `event_id` 幂等写入现有 canonical message/staging 表，并在同一个 PostgreSQL connection/transaction 更新 Projector checkpoint。不得再次分配会话序号。
+## 4. WAL consumer registration gate / WAL 消费者注册门禁
+
+The runner now validates the Journal runtime contract before starting its polling loop:
+
+- `imboy_journal:storage_engine()` must be `wal`; legacy mode is rejected because its checkpoint APIs return `unsupported_storage_engine`.
+- The configured `consumer_id` must be non-empty and must appear in `imboy_journal.required_consumers`. This ensures the Projector is included in the WAL machine's retention-critical minimum checkpoint calculation; otherwise its checkpoint would not protect unprojected payload entries.
+- Missing required-consumer registration fails startup rather than running a projector whose progress does not protect the WAL.
+
+Runner 启动轮询前会校验 Journal 运行合同：
+- `imboy_journal:storage_engine()` 必须为 `wal`；legacy 模式因 checkpoint API 不支持而拒绝启动。
+- 配置的 `consumer_id` 必须非空，且必须登记在 `imboy_journal.required_consumers` 中，确保 Projector 参与 WAL 状态机的最小必要消费者 checkpoint 计算；否则其 checkpoint 无法保护尚未投影的正文日志。
+- 未登记的消费者会导致启动失败，不允许出现投影器看似运行、实际却不保护 WAL 正文的情况。
