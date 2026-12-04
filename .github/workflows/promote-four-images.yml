@@ -95,6 +95,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/release/validation/validate_release_evidence.py "$IMBOY_RELEASE_EVIDENCE_FILE" "$VERSION" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"
+          cd "$RUNNER_TEMP/release-evidence"
+          find . -type f ! -name .handoff.sha256 -print0 | sort -z | xargs -0 sha256sum > .handoff.sha256
       - uses: actions/upload-artifact@v6
         with:
           name: validated-release-evidence-${{ inputs.version }}
@@ -118,6 +120,12 @@ jobs:
         with:
           name: validated-release-evidence-${{ inputs.version }}
           path: ${{ runner.temp }}/release-evidence
+      - name: Verify validated evidence handoff integrity
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-evidence"
+          [[ -s .handoff.sha256 ]]
+          sha256sum --check --strict .handoff.sha256
       - name: Locate validated release evidence
         id: evidence
         run: |
