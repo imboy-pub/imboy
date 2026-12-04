@@ -448,8 +448,6 @@ coerce(int, Raw) when is_binary(Raw) ->
     catch
         _:_ -> {error, invalid_value}
     end;
-coerce(message_body, Raw) when is_binary(Raw) ->
-    {ok, Raw};
 coerce(binary, Raw) when is_binary(Raw), Raw =/= <<>> ->
     {ok, Raw};
 %% CS-BE-01B：TSID string 数组（asset_ids 的传输形态）→ pos integer 数组。
