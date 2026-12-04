@@ -18,7 +18,7 @@
 - imboy_ws_action_registry 注册 C2C/C2G 的 revoke、edit、read、input、e2ee_room_key 等 action。
 - msg_c2c_logic、msg_c2g_logic、msg_c2s_logic 和 msg_s2c_logic 目前包含业务规则及数据访问。
 - message_ds 负责实时投递、设备过滤、ACK 重试和离线通知。
-- 当前 Backend include/deps.mk 声明 Ra v2.15.4；Journal rebar.config 声明 Ra 3.3.0。Ra 版本兼容性未验证。
+- Backend `include/deps.mk` 与 Journal `rebar.config` 目前都 pin Ra 3.3.0；但 Backend Release 依赖图尚未加入 `ra` 或 `imboy_journal`，因此实际打包版本和运行时兼容性仍未验证。
 
 - websocket_handler decodes and validates frames before calling message_router_logic:route/5.
 - message_router_logic routes C2C, C2G, C2S, S2C, and webrtc_*.
@@ -115,13 +115,13 @@ Only Journal durable commit may be acknowledged as reliable acceptance. Realtime
 
 ## 8. 阻塞项 / Blockers
 
-- Ra 2.15.4 与 3.3.0 的版本收敛和干净 Release 集成尚未验证。
+- Ra 版本 pin 已统一到 3.3.0；Backend 干净 Release 纳入 Journal 后的依赖解析和实际运行时集成尚未验证。
 - Journal Ra Server/Cluster 生命周期、真实磁盘持久化和 Snapshot 恢复尚未完成证明。
 - 需要逐 action 完成 PostgreSQL 调用链与授权依赖审计。
 - 权限租约的签发、签名、TTL、撤权传播和时钟偏差合同尚未实现。
 - PostgreSQL Projector 和 realtime consumer 尚未形成可运行链路。
 
-- Ra 2.15.4 versus 3.3.0 convergence and clean-release integration are unverified.
+- Ra version pins are aligned at 3.3.0; clean Backend Release resolution and runtime integration with Journal remain unverified.
 - Journal Ra server/cluster lifecycle, real disk durability, and snapshot recovery are not yet proven.
 - PostgreSQL call chains and authorization dependencies require per-action audit.
 - Authorization lease issuance, signatures, TTL, revocation propagation, and clock-skew contracts are not implemented.
