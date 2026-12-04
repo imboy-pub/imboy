@@ -63,9 +63,14 @@ run_stack() ->
     Gid = maps:get(<<"group_id">>, Env0, 0),
     Path = iolist_to_binary(io_lib:format("/api/internal/v1/groups/~b/members", [Gid])),
     %% INT-05 加第二个已映射成员
-    BAdd = jsone:encode(#{<<"members">> => [<<"EXT-99074402">>]}),
+    %% A0: handler 合同键=external_user_ids（members 为腿侧错键）
+    BAdd = jsone:encode(#{<<"external_user_ids">> => [<<"EXT-99074402">>]}),
     HAdd = e2e_http_driver:ibs_headers(
-        Credential, <<"PUT">>, Path, BAdd, OrgHdr#{<<"idempotency-key">> => <<"e2e04-ikey-add">>}
+        Credential, <<"PUT">>, Path, BAdd, OrgHdr#{
+            <<"idempotency-key">> => (iolist_to_binary(
+                io_lib:format("e2e04-ikey-add-~b", [erlang:unique_integer([positive])])
+            ))
+        }
     ),
     {SAdd, _HA, BRAdd} = e2e_http_driver:request(?BASE, <<"PUT">>, Path, HAdd, BAdd),
     io:format(
@@ -76,7 +81,11 @@ run_stack() ->
     %% INT-06 移除
     BDel = jsone:encode(#{<<"external_user_ids">> => [<<"EXT-99074402">>]}),
     HDel = e2e_http_driver:ibs_headers(
-        Credential, <<"DELETE">>, Path, BDel, OrgHdr#{<<"idempotency-key">> => <<"e2e04-ikey-del">>}
+        Credential, <<"DELETE">>, Path, BDel, OrgHdr#{
+            <<"idempotency-key">> => (iolist_to_binary(
+                io_lib:format("e2e04-ikey-del-~b", [erlang:unique_integer([positive])])
+            ))
+        }
     ),
     {SDel, _HD, BRDel} = e2e_http_driver:request(?BASE, <<"DELETE">>, Path, HDel, BDel),
     io:format(

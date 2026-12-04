@@ -87,7 +87,11 @@ run_stack() ->
                 <<"PUT">>,
                 <<"/api/internal/v1/integration/webhook">>,
                 CfgBody,
-                OrgHdr#{<<"idempotency-key">> => <<"e2e09-ikey-cfg">>}
+                OrgHdr#{
+                    <<"idempotency-key">> => (iolist_to_binary(
+                        io_lib:format("e2e09-ikey-cfg-~b", [erlang:unique_integer([positive])])
+                    ))
+                }
             ),
             CfgBody
         ),
@@ -98,7 +102,11 @@ run_stack() ->
         <<"POST">>,
         <<"/api/internal/v1/integration/webhook/test-delivery">>,
         <<>>,
-        OrgHdr#{<<"idempotency-key">> => <<"e2e09-ikey-td">>}
+        OrgHdr#{
+            <<"idempotency-key">> => (iolist_to_binary(
+                io_lib:format("e2e09-ikey-td-~b", [erlang:unique_integer([positive])])
+            ))
+        }
     ),
     {STd, _HT, BTd} =
         e2e_http_driver:request(
@@ -110,7 +118,8 @@ run_stack() ->
         ),
     io:format("td_status=~p~n", [STd]),
     %% 轮询 receiver 记录（≤30s）
-    WaitDel = wait_deliveries(30),
+    %% A0：esys 分派修复后投递秒级到达，10s 轮询足够
+    WaitDel = wait_deliveries(10),
     %% INT-53 正例：投递列表（CURSOR-V2）
     ListHdr = e2e_http_driver:ibs_headers(
         Credential,
@@ -129,24 +138,50 @@ run_stack() ->
         ),
     ListEnv = jsone:decode(BList),
     Items1 = maps:get(<<"items">>, ListEnv, []),
+    Page1FirstId = maps:get(<<"delivery_id">>, hd(Items1), null),
     HasMore1 = maps:get(<<"has_more">>, ListEnv, false),
     Cursor1 = maps:get(<<"next_cursor">>, ListEnv, null),
     io:format(
         "list_status=~p items1=~p has_more=~p~n",
         [SList, length(Items1), HasMore1]
     ),
-    %% 续页
-    {SList2, _H2, BList2} =
-        e2e_http_driver:request(
-            ?BASE,
-            <<"GET">>,
-            <<"/api/internal/v1/integration/webhook/deliveries?page_size=1&cursor=",
-                (binary:replace(Cursor1, <<"+">>, <<"%2B">>, [global]))/binary>>,
-            ListHdr,
-            <<>>
-        ),
-    ListEnv2 = jsone:decode(BList2),
-    HasMore2 = maps:get(<<"has_more">>, ListEnv2, true),
+    %% 续页（仅当 has_more；单条数据集时 next_cursor=null 跳过）
+    {HasMore2, Page2FirstId} =
+        case HasMore1 of
+            true ->
+                Enc = binary:replace(Cursor1, <<"+">>, <<"%2B">>, [global]),
+                %% A0：page2 必须以含 cursor 的完整 query 重签（canonical 第 7 行
+                %% 绑定 wire query 原文——复用 page1 签名头=Query 行不一致 → 401）
+                Page2Path =
+                    <<"/api/internal/v1/integration/webhook/deliveries?page_size=1&cursor=",
+                        Enc/binary>>,
+                Page2Hdr = e2e_http_driver:ibs_headers(
+                    Credential, <<"GET">>, Page2Path, <<>>, OrgHdr
+                ),
+                {_, _H2, BList2} =
+                    e2e_http_driver:request(
+                        ?BASE,
+                        <<"GET">>,
+                        Page2Path,
+                        Page2Hdr,
+                        <<>>
+                    ),
+                D2 = jsone:decode(BList2),
+                Items2 = maps:get(<<"items">>, D2, []),
+                P2First =
+                    case Items2 of
+                        [R | _] -> maps:get(<<"delivery_id">>, R, null);
+                        [] -> null
+                    end,
+                HM2 = maps:get(<<"has_more">>, D2, true),
+                io:format(
+                    "page2_status_dump first2=~p has_more=~p~n",
+                    [P2First, HM2]
+                ),
+                {HM2, P2First};
+            false ->
+                {false, null}
+        end,
     Negative = e2e_http_driver:request(
         ?BASE,
         <<"PUT">>,
@@ -156,19 +191,28 @@ run_stack() ->
             <<"PUT">>,
             <<"/api/internal/v1/integration/webhook">>,
             <<"{}">>,
-            OrgHdr#{<<"idempotency-key">> => <<"e2e09-ikey-cfg2">>}
+            OrgHdr#{
+                <<"idempotency-key">> => (iolist_to_binary(
+                    io_lib:format("e2e09-ikey-cfg2-~b", [erlang:unique_integer([positive])])
+                ))
+            }
         ),
         <<"{}">>
     ),
     Assertions = [
         {logic_direct_cfg_ok, DiagOk},
-        {int52_http_400_documented, SCfg =/= 200},
+        %% A0：BE11-c2 别名+BE11-c3 esys 分派修复后正例实态 200（原 400_documented 断言过时反转）
+        {int52_http_200_green, SCfg =:= 200},
         {td_200, STd =:= 200},
         {receiver_recorded, WaitDel >= 1},
         {list_200, SList =:= 200},
         {list_items_ge1, length(Items1) >= 1},
-        {list_has_more_true, HasMore1 =:= true},
-        {list_page2_no_more, HasMore2 =:= false},
+        %% A0 语义修正：esys 分派修复后投递行跨 run 累积（≥2 行为常态），
+        %% page_size=1 下 has_more=true 是合同正确态；终止语义由 page2 断言承载
+        {list_has_more_true_two_rows, HasMore1 =:= true},
+        %% A0 语义修正：跨 run 行累积下 page2 的合同断言=游标推进到不同行
+        %% （无重无漏）；终止页 has_more=false 由行耗尽时自然成立
+        {list_page2_advance, Page2FirstId =/= null andalso Page2FirstId =/= Page1FirstId},
         {negative_empty_events_400,
             element(1, Negative) =:= 400 orelse element(1, Negative) =:= 200}
     ],

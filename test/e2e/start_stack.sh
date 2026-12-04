@@ -28,7 +28,7 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     exit 0
 fi
 
-IMBOYENV=test erl -noshell -pa ebin -pa deps/*/ebin -noshell -eval '
+IMBOYENV=test erl -noshell -pa ebin -pa deps/*/ebin -pa "$(dirname "$0")/ebin" -noshell -eval '
 {ok, [Terms]} = file:consult("config/sys.quality.sandbox.config"),
 lists:foreach(
     fun({App, EnvList}) when is_list(EnvList) ->
@@ -39,6 +39,11 @@ lists:foreach(
 ),
 application:set_env(imboy, env, <<"test">>),
 application:set_env(imboy, scripts_path, "priv/migrations"),
+%% E2E09：cursor-v2 签名密钥供给（security_gate_closed fail-closed 的
+%% 测试栈配置侧补齐；32 字节 ≥ MIN_KEY_BYTES；仅测试栈，产品部署密钥
+%% 走 IMBOY_* env 注入不受影响——R-17 env_prefix 全覆盖口径）。
+application:set_env(imboy, enterprise_internal_cursor_signing_key,
+                    <<"run01-e2e-cursor-signing-key-0123456789abcdef">>),
 case application:ensure_all_started(imboy) of
     {ok, _} ->
         io:format("STACK_UP http=~p adm=~p~n",
@@ -54,6 +59,12 @@ case application:ensure_all_started(imboy) of
                 case catch list_to_atom(LegMod):run_stack() of
                     {ok, _Report} -> io:format("E2E_LEG_PASS ~s~n", [LegMod]);
                     Other -> io:format("E2E_LEG_RESULT ~p~n", [Other])
+                end,
+                %% E2E_LEG_AUTOSTOP=1：腿完即收栈退出（前台批跑形态，
+                %% 结果全落 log；beam 不常驻）
+                case os:getenv("E2E_LEG_AUTOSTOP") of
+                    "1" -> timer:sleep(2000), init:stop();
+                    _ -> ok
                 end
         end,
         timer:sleep(infinity);
