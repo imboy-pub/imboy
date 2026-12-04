@@ -5,7 +5,7 @@
 > | 能力 | 当前状态 | 事实来源 |
 > |---|---|---|
 > | Docs Site 构建 | 已实现：`.github/workflows/docs.yml` 执行 VitePress 构建 | [docs.yml](../../.github/workflows/docs.yml) |
-> | 文档站内容同步 | 已实现：`docs-site/package.json` 的 `sync` / `build` 调用 `scripts/sync-content.sh` | [sync-content.sh](../../docs-site/scripts/sync-content.sh) |
+> | 文档站内容同步 | 已实现：`docs-site/package.json` 的 `sync` / `build` 调用 `docs-site/scripts/sync-content.sh` | [sync-content.sh](../../docs-site/scripts/sync-content.sh) |
 > | 同步范围 | 当前仅同步 `tutorials`、`concepts`、`guides`、`reference`、`explanation`、`compliance`、`architecture`、`business`、`product`、`adr`、`security`、`legal`，以及顶层 `glossary.md`、`CONVENTIONS.md` 和 `README.md` | [sync-content.sh](../../docs-site/scripts/sync-content.sh) |
 > | 文档站脚本回归 | 已实现：`bun test ./scripts/*.test.ts` | [docs.yml](../../.github/workflows/docs.yml) |
 > | Markdown 元信息校验 | 本文示例中的 `check-doc-meta.sh` 当前未实现/未接入 CI | — |
@@ -47,7 +47,7 @@ imboy/
     ├── .vitepress/config.ts    # 站点配置
     ├── public/                 # 静态资源（logo、favicon）
     └── scripts/
-        ├── sync-content.sh     # 拉取 docs/ + 各仓文档到站点
+        ├── docs-site/scripts/sync-content.sh     # 拉取 docs/ + 各仓文档到站点
         └── gen-api-reference.sh# openapi.yaml → reference/api/
 ```
 
