@@ -92,8 +92,12 @@ finish({Owner, OwnerMon, Watchdog, WatchMon, State, _Conn, Ref}, Health) ->
     %% After this barrier no old deadline can affect a subsequent borrower.
     drain_monitor(Watchdog, WatchMon),
     case Status of
-        ok -> Owner ! {release, Ref, Health};
-        _ -> exit(Owner, kill)
+        ok ->
+            _ = Owner ! {release, Ref, Health},
+            ok;
+        _ ->
+            _ = exit(Owner, kill),
+            ok
     end,
     %% Returning to pooler can itself hang. Kill only the old lease owner:
     %% the connection may already have been handed to a different borrower.
