@@ -628,6 +628,13 @@ def runtime_smoke(image, pg_image=None, admin_image=None, widget_image=None):
                     "imboy_admin", "imboy_widget", "imboy_livekit"}
         if set(services) != expected:
             raise AssertionError("The selected stack did not start exactly the expected services")
+        expected_platform = os.environ.get("IMBOY_EXPECTED_PLATFORM")
+        if expected_platform:
+            machine = os.uname().machine
+            actual_runner_platform = {"x86_64": "linux/amd64", "aarch64": "linux/arm64"}.get(machine)
+            if actual_runner_platform != expected_platform:
+                raise AssertionError(f"Runner architecture mismatch: {machine} != {expected_platform}")
+
         if candidate_frontends:
             for service, expected_image in (("imboy_backend", image),
                                             ("imboy_pg18", pg_image),
@@ -645,6 +652,19 @@ def runtime_smoke(image, pg_image=None, admin_image=None, widget_image=None):
                     raise AssertionError(
                         f"{service} runtime image mismatch: {actual_image} != {expected_image}"
                     )
+                if expected_platform:
+                    image_id = execute(
+                        ["docker", "inspect", "--format", "{{.Image}}", cid],
+                        capture=True,
+                    ).stdout.strip()
+                    actual_platform = execute(
+                        ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image_id],
+                        capture=True,
+                    ).stdout.strip()
+                    if actual_platform != expected_platform:
+                        raise AssertionError(
+                            f"{service} runtime platform mismatch: {actual_platform} != {expected_platform}"
+                        )
             for service in ("imboy_admin", "imboy_widget"):
                 cid = execute(command + ["ps", "--quiet", service],
                               capture=True).stdout.strip()

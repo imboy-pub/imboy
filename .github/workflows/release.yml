@@ -108,6 +108,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "IMAGE_NAME=${image}" >> "$GITHUB_ENV"
 
+      - name: Set up QEMU for ARM64 build
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -128,7 +132,7 @@ jobs:
         with:
           context: .
           file: ./docker/backend_Dockerfile
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
@@ -203,6 +207,10 @@ jobs:
             echo "ADMIN_GIT_SHA=${sha}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Set up QEMU for ARM64 build
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -219,7 +227,7 @@ jobs:
         with:
           context: imboyadmin
           file: imboyadmin/Dockerfile
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           labels: |
             org.opencontainers.image.source=https://github.com/imboy-pub/imboy-admin-frontend
             org.opencontainers.image.revision=${{ needs.release-contract.outputs.FRONTEND_SHA }}
@@ -259,7 +267,7 @@ jobs:
     if: github.event_name == 'push'
     needs: [release-contract]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     outputs:
       PG_IMAGE_NAME: ${{ steps.identity.outputs.PG_IMAGE_NAME }}
       PG_IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
@@ -281,6 +289,10 @@ jobs:
             echo "PG_IMAGE_REF=${image}:${{ needs.release-contract.outputs.CANDIDATE_TAG }}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Set up QEMU for ARM64 build
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -297,7 +309,7 @@ jobs:
         with:
           context: .
           file: ./docker/pg18_Dockerfile
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
@@ -362,6 +374,10 @@ jobs:
           bun install --frozen-lockfile
           bun run build:widget
           bun run verify:widget
+      - name: Set up QEMU for ARM64 build
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -374,7 +390,7 @@ jobs:
         with:
           context: imboyadmin
           file: imboyadmin/Dockerfile.widget
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.identity.outputs.WIDGET_IMAGE_REF }}
           cache-from: type=gha,scope=release-widget
@@ -422,11 +438,19 @@ jobs:
   # bun run verify:widget 覆盖），本门不重复。
   # ----------------------------------------------------------------
   smoke-candidate:
-    name: Runtime smoke (all four exact image candidates)
+    name: Runtime smoke (four exact candidates, ${{ matrix.platform }})
     if: github.event_name == 'push'
     needs: [build-candidate, build-pg-candidate, build-admin-candidate, build-widget-candidate]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - name: Checkout (harness + compose at tag)
         uses: actions/checkout@v7
@@ -444,12 +468,17 @@ jobs:
           PG_REF: ${{ needs.build-pg-candidate.outputs.PG_IMAGE_DIGEST_REF }}
           ADMIN_REF: ${{ needs.build-admin-candidate.outputs.ADMIN_IMAGE_DIGEST_REF }}
           WIDGET_REF: ${{ needs.build-widget-candidate.outputs.WIDGET_IMAGE_DIGEST_REF }}
+          IMBOY_EXPECTED_PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           [[ "$BACKEND_REF" =~ @sha256:[0-9a-f]{64}$ ]]
           [[ "$PG_REF" =~ @sha256:[0-9a-f]{64}$ ]]
           [[ "$ADMIN_REF" =~ @sha256:[0-9a-f]{64}$ ]]
           [[ "$WIDGET_REF" =~ @sha256:[0-9a-f]{64}$ ]]
+          case "$IMBOY_EXPECTED_PLATFORM:$(uname -m)" in
+            linux/amd64:x86_64|linux/arm64:aarch64) ;;
+            *) echo "Runner architecture does not match $IMBOY_EXPECTED_PLATFORM" >&2; exit 1 ;;
+          esac
           python3 test/scripts/imboy/test_dev_compose.py --docker "$BACKEND_REF" "$PG_REF" "$ADMIN_REF" "$WIDGET_REF"
 
   # ----------------------------------------------------------------
@@ -472,6 +501,32 @@ jobs:
       WIDGET_IMAGE_DIGEST_REF: ${{ needs.build-widget-candidate.outputs.WIDGET_IMAGE_DIGEST_REF }}
 
     steps:
+      - name: Login to GHCR for manifest verification
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx for manifest verification
+        uses: docker/setup-buildx-action@v4
+      - name: Verify all four candidate indexes include AMD64 and ARM64
+        env:
+          BACKEND_REF: ${{ needs.build-candidate.outputs.IMAGE_DIGEST_REF }}
+          PG18_REF: ${{ needs.build-pg-candidate.outputs.PG_IMAGE_DIGEST_REF }}
+          ADMIN_REF: ${{ needs.build-admin-candidate.outputs.ADMIN_IMAGE_DIGEST_REF }}
+          WIDGET_REF: ${{ needs.build-widget-candidate.outputs.WIDGET_IMAGE_DIGEST_REF }}
+        run: |
+          set -euo pipefail
+          for ref in "$BACKEND_REF" "$PG18_REF" "$ADMIN_REF" "$WIDGET_REF"; do
+            manifest="$(docker buildx imagetools inspect --raw "$ref")"
+            jq -e '
+              [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $arch
+              | ($arch | index("amd64") != null) and ($arch | index("arm64") != null)
+            ' <<< "$manifest" >/dev/null || {
+              echo "Candidate manifest lacks linux/amd64 or linux/arm64: $ref" >&2
+              exit 1
+            }
+          done
       - name: Emit Release Identity to job summary
         env:
           IMBOY_VERSION: ${{ needs.build-candidate.outputs.IMBOY_VERSION }}
@@ -502,7 +557,7 @@ jobs:
             echo "- PG18：\`${PG_IMAGE_DIGEST_REF}\`"
             echo "- Admin：\`${ADMIN_IMAGE_DIGEST_REF}\`"
             echo "- Widget：\`${WIDGET_IMAGE_DIGEST_REF}\`"
-            echo "- 四镜像候选均通过同一个 Compose 栈的真实运行时冒烟后才生成本摘要。"
+            echo "- 四镜像候选均通过 AMD64 与 ARM64 原生 runner 上的同一 Compose 栈真实运行时冒烟，并验证 manifest index 同时包含两种架构后才生成本摘要。"
             echo ""
             echo "> digest 复打完整 VERSION 镜像 tag，并在原 Git tag 创建 Release。"
           } >> "$GITHUB_STEP_SUMMARY"
