@@ -9,7 +9,7 @@ A successful result means the Ra quorum committed the event; it is the only
 result that may be used as the durable SERVER_ACK boundary.
 """.
 
--export([append/1, c2c_partition_key/2, c2c_idempotency_key/3]).
+-export([append/1, append_context/1, c2c_partition_key/2, c2c_idempotency_key/3]).
 
 -type event() :: #{
     event_id := binary(),
@@ -24,6 +24,14 @@ result that may be used as the durable SERVER_ACK boundary.
     {ok, new, binary(), pos_integer()} |
     {ok, duplicate, binary(), pos_integer()} |
     {error, term()}.
+%% Build the versioned canonical envelope from server-validated context.
+-spec append_context(map()) -> {ok, new | duplicate, binary(), pos_integer()} | {error, term()}.
+append_context(Context) ->
+    case msg_journal_c2c_event:encode(Context) of
+        {ok, Event} -> append(Event);
+        {error, _} = Error -> Error
+    end.
+
 append(#{event_id := EventId,
          idempotency_key := IdempotencyKey,
          partition_key := Partition,
