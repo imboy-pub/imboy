@@ -11,7 +11,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, feat/message-journal-mvp-02]
   workflow_dispatch:
 
 permissions:
