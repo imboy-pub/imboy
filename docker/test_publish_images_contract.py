@@ -35,7 +35,7 @@ class PublishImagesContractTest(unittest.TestCase):
 
     def test_existing_conflicting_dockerhub_tags_are_never_overwritten(self):
         self.assertIn('[[ "$actual" = "$expected" ]] || die "Refusing to replace existing tag:', self.script)
-        self.assertIn("Cannot establish target absence:", self.script)
+        self.assertIn('cat "$error" >&2; rm -f "$error"; return 1', self.script)
 
     def test_read_only_is_default_and_apply_is_required_for_copy(self):
         self.assertIn("local apply=false", self.publish)
