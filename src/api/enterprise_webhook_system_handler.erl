@@ -66,17 +66,6 @@ configure_tx(Req0, Ctx0, IdemKey, Digest, Params) ->
                 )
             of
                 {ok, inserted} ->
-                    %% E2E09 临时诊断（下窗移除或转正式）：INT-52 HTTP 400
-                    %% 的 Ctx 实态打印（直调 logic 同参成功已对照）
-                    io:format(
-                        "INT52_CTX_DIAG keys=~p org=~p sys=~p params=~p~n",
-                        [
-                            maps:keys(Ctx0),
-                            maps:get(organization_id, Ctx0, none),
-                            maps:get(integration_system_id, Ctx0, none),
-                            Params
-                        ]
-                    ),
                     case
                         enterprise_webhook_logic:configure_system_tx(
                             Conn, Ctx0, params_to_input(Params)
