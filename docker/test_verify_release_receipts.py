@@ -19,16 +19,24 @@ def fixtures():
         "schema_version": 1, "version": VERSION,
         "registries": list(REGISTRIES), "all_digests_match": True,
         "images": [
-            {"component": name, "digest": "sha256:" + str(i) * 64, "digest_match": True}
+            {
+                "component": name,
+                "ghcr_ref": "ghcr.io/imboy-pub/imboy-" + name + ":" + VERSION,
+                "docker_hub_ref": "docker.io/imboy/" + name + ":" + VERSION,
+                "digest": "sha256:" + str(i) * 64,
+                "digest_match": True,
+            }
             for i, name in enumerate(COMPONENTS, 1)
         ],
     }
     platform = {
         "schema_version": 1, "version": VERSION, "all_platforms_present": True,
         "images": [
-            {"component": component, "registry": registry,
-             "reference": registry + "/" + (("imboy-" + component) if registry.startswith("ghcr") else component) + ":" + VERSION,
-             "platforms": list(PLATFORMS)}
+            {
+                "component": component, "registry": registry,
+                "reference": registry + "/" + (("imboy-" + component) if registry == "ghcr.io/imboy-pub" else component) + ":" + VERSION,
+                "platforms": list(PLATFORMS),
+            }
             for component in COMPONENTS for registry in REGISTRIES
         ],
     }
@@ -74,6 +82,16 @@ class VerifyReleaseReceiptsTest(unittest.TestCase):
     def test_unverified_digest_fails(self):
         digest, platform = fixtures()
         digest["images"][0]["digest_match"] = False
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+
+    def test_wrong_digest_registry_reference_fails(self):
+        digest, platform = fixtures()
+        digest["images"][0]["docker_hub_ref"] = "docker.io/imboy/widget:" + VERSION
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+
+    def test_wrong_platform_image_reference_fails(self):
+        digest, platform = fixtures()
+        platform["images"][0]["reference"] = "docker.io/imboy/widget:" + VERSION
         self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
 
 
