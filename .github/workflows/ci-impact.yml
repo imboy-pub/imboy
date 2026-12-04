@@ -32,12 +32,26 @@ jobs:
         run: python3 -m unittest discover -s test/ci -p 'test_*.py' -v
       - name: Analyze impact (report-only)
         run: python3 scripts/ci/impact_analysis.py --repo-family backend --base "${{ steps.range.outputs.base }}" --head "${{ github.sha }}" --output ci-impact.json
+      - name: Create impact-analysis receipt
+        if: success()
+        env:
+          CI_JOB_STATUS: success
+        run: |
+          python3 scripts/ci/receipt_producer.py \\
+            --scope impact-analysis \\
+            --artifact ci-impact.json \\
+            --workflow .github/workflows/ci-impact.yml \\
+            --input scripts/ci/impact_analysis.py \\
+            --toolchain "$(python3 --version)" \\
+            --output ci-receipt.json
       - name: Publish report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ci-impact-${{ github.sha }}
-          path: ci-impact.json
+          path: |
+            ci-impact.json
+            ci-receipt.json
           if-no-files-found: warn
           retention-days: 30
       - name: Summary
