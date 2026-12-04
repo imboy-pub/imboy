@@ -4,7 +4,9 @@
 
 %% Prepare is serialized by the same advisory lock used by legacy C2C sequence allocation.
 %% It records a mapping only; it does not activate Journal ownership.
-% MVP 0.3 C2C partitions are created at Journal sequence 1. This keeps the PG and Journal\n% projector checkpoints aligned until an explicit offset-seeding protocol is implemented.\n-spec prepare(pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
+% MVP 0.3 C2C partitions start at Journal sequence 1.
+% This keeps PG and Journal checkpoints aligned until offset seeding exists.
+-spec prepare(pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
 prepare(FromUid, ToUid, Epoch, JournalStartSeq)
     when is_integer(FromUid), FromUid > 0, is_integer(ToUid), ToUid > 0,
@@ -22,7 +24,7 @@ prepare(FromUid, ToUid, Epoch, JournalStartSeq)
         >>,
         case elib_pg:execute(Conn, Sql, [Key, Epoch, JournalStartSeq, ConvStart, HighWater]) of
             {ok, _} -> verify_prepared(Conn, Key, Epoch, JournalStartSeq, ConvStart, HighWater);
-            {error, Reason} -> throw({rollback, Reason})
+            {error, Reason} -> elib_pg:abort({rollback, Reason})
         end
     end));
 prepare(_, _, _, _) ->
@@ -42,7 +44,7 @@ activate(FromUid, ToUid, Epoch)
         ExpectedHighWater = maps:get(<<"legacy_high_water_seq">>, Mapping),
         case validate_high_water(ExpectedHighWater, CurrentHighWater) of
             ok -> ok;
-            {error, Reason} -> throw({rollback, Reason})
+            {error, Reason} -> elib_pg:abort({rollback, Reason})
         end,
         case elib_pg:execute(Conn,
             <<"UPDATE public.msg_journal_c2c_cutover ",
@@ -50,9 +52,9 @@ activate(FromUid, ToUid, Epoch)
               "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='prepared'">>,
             [Key, Epoch]) of
             {ok, 1} -> ok;
-            {ok, 0} -> throw({rollback, cutover_mapping_not_prepared});
-            {ok, Count} -> throw({rollback, {unexpected_cutover_activation_count, Count}});
-            {error, Reason} -> throw({rollback, Reason})
+            {ok, 0} -> elib_pg:abort({rollback, cutover_mapping_not_prepared});
+            {ok, Count} -> elib_pg:abort({rollback, {unexpected_cutover_activation_count, Count}});
+            {error, Reason} -> elib_pg:abort({rollback, Reason})
         end
     end));
 activate(_, _, _) ->
@@ -74,10 +76,10 @@ load_prepared(Conn, Key, Epoch) ->
             "WHERE partition_key=$1 AND cutover_epoch=$2 FOR UPDATE">>,
     case elib_pg:query(Conn, Sql, [Key, Epoch]) of
         {ok, [#{<<"state">> := <<"prepared">>} = Mapping]} -> Mapping;
-        {ok, [_]} -> throw({rollback, cutover_mapping_not_prepared});
-        {ok, []} -> throw({rollback, cutover_mapping_not_found});
-        {ok, Other} -> throw({rollback, {ambiguous_cutover_mapping, Other}});
-        {error, Reason} -> throw({rollback, Reason})
+        {ok, [_]} -> elib_pg:abort({rollback, cutover_mapping_not_prepared});
+        {ok, []} -> elib_pg:abort({rollback, cutover_mapping_not_found});
+        {ok, Other} -> elib_pg:abort({rollback, {ambiguous_cutover_mapping, Other}});
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 -spec active_mapping(binary()) -> {ok, map()} | {error, term()}.
@@ -99,7 +101,7 @@ lock_conversation(Conn, Key) ->
     case elib_pg:query(Conn,
         <<"SELECT pg_advisory_xact_lock(hashtextextended('c2c_order:' || $1, 0))">>, [Key]) of
         {ok, _} -> ok;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 legacy_high_water(Conn, Key, FromUid, ToUid) ->
@@ -115,8 +117,8 @@ legacy_high_water(Conn, Key, FromUid, ToUid) ->
     >>,
     case elib_pg:query(Conn, Sql, [Key, min(FromUid, ToUid), max(FromUid, ToUid)]) of
         {ok, [#{<<"high_water">> := HighWater}]} when is_integer(HighWater), HighWater >= 0 -> HighWater;
-        {ok, Other} -> throw({rollback, {invalid_legacy_high_water_result, Other}});
-        {error, Reason} -> throw({rollback, Reason})
+        {ok, Other} -> elib_pg:abort({rollback, {invalid_legacy_high_water_result, Other}});
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 verify_prepared(Conn, Key, Epoch, JournalStart, ConvStart, HighWater) ->
@@ -128,10 +130,10 @@ verify_prepared(Conn, Key, Epoch, JournalStart, ConvStart, HighWater) ->
         {ok, [#{<<"journal_start_seq">> := JournalStart, <<"conv_start_seq">> := ConvStart,
                 <<"legacy_high_water_seq">> := HighWater, <<"state">> := <<"prepared">>} = Mapping]} ->
             {ok, Mapping};
-        {ok, [_]} -> throw({rollback, cutover_epoch_conflict});
-        {ok, []} -> throw({rollback, cutover_mapping_not_persisted});
-        {ok, Other} -> throw({rollback, {ambiguous_cutover_mapping, Other}});
-        {error, Reason} -> throw({rollback, Reason})
+        {ok, [_]} -> elib_pg:abort({rollback, cutover_epoch_conflict});
+        {ok, []} -> elib_pg:abort({rollback, cutover_mapping_not_persisted});
+        {ok, Other} -> elib_pg:abort({rollback, {ambiguous_cutover_mapping, Other}});
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 tx_result({ok, Value}) -> Value;

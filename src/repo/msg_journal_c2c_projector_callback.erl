@@ -38,7 +38,7 @@ lock_checkpoint(Conn, Consumer, Partition) ->
             "WHERE consumer_id=$1 AND partition_key=$2 FOR UPDATE">>,
     case query(Conn, Sql, [Consumer, Partition]) of
         [#{<<"last_partition_seq">> := Seq}] when is_integer(Seq), Seq >= 0 -> Seq;
-        Other -> throw({rollback, {invalid_projector_checkpoint, Other}})
+        Other -> elib_pg:abort({rollback, {invalid_projector_checkpoint, Other}})
     end.
 
 project_events(_Conn, _Partition, [], LastSeq, Mapping) ->
@@ -47,7 +47,7 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
     EventPartition = maps:get(partition_key, Event, undefined),
     JournalSeq = maps:get(partition_seq, Event, undefined),
     case EventPartition =:= Partition andalso is_integer(JournalSeq) andalso JournalSeq > 0 of
-        false -> throw({rollback, invalid_journal_event_position});
+        false -> elib_pg:abort({rollback, invalid_journal_event_position});
         true -> ok
     end,
     case msg_journal_c2c_event:decode(maps:get(payload, Event, undefined)) of
@@ -62,7 +62,7 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
                 JournalSeq, JournalStart, ConvStart
             ) of
                 {ok, Value} -> {ok, Value};
-                {error, Reason} -> throw({rollback, Reason})
+                {error, Reason} -> elib_pg:abort({rollback, Reason})
             end,
             case JournalSeq =< LastSeq of
                 true ->
@@ -72,13 +72,13 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
                     project_one(Conn, Payload, ConvSeq),
                     project_events(Conn, Partition, Rest, JournalSeq, Mapping);
                 false ->
-                    throw({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}})
+                    elib_pg:abort({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}})
             end;
         {error, Reason} ->
-            throw({rollback, {invalid_c2c_event_payload, Reason}})
+            elib_pg:abort({rollback, {invalid_c2c_event_payload, Reason}})
     end;
 project_events(_Conn, _Partition, [_ | _], _LastSeq, _Mapping) ->
-    throw({rollback, invalid_journal_event}).
+    elib_pg:abort({rollback, invalid_journal_event}).
 
 load_active_mapping(Conn, Partition) ->
     Sql = <<"SELECT journal_start_seq,conv_start_seq,cutover_epoch ",
@@ -91,8 +91,8 @@ load_active_mapping(Conn, Partition) ->
                  is_integer(Epoch), Epoch > 0 ->
             #{<<"journal_start_seq">> => JStart, <<"conv_start_seq">> => CStart,
               <<"cutover_epoch">> => Epoch};
-        [] -> throw({rollback, no_active_cutover});
-        Other -> throw({rollback, {invalid_active_cutover, Other}})
+        [] -> elib_pg:abort({rollback, no_active_cutover});
+        Other -> elib_pg:abort({rollback, {invalid_active_cutover, Other}})
     end.
 
 project_one(Conn, Payload, ConvSeq) ->
@@ -105,7 +105,7 @@ project_one(Conn, Payload, ConvSeq) ->
 verify_existing_projection(Conn, Payload, ConvSeq) ->
     MsgId = maps:get(<<"msg_id">>, Payload),
     case find_existing(Conn, MsgId) of
-        [] -> throw({rollback, {pg_checkpoint_ahead_of_projection, MsgId, ConvSeq}});
+        [] -> elib_pg:abort({rollback, {pg_checkpoint_ahead_of_projection, MsgId, ConvSeq}});
         Rows -> verify_identity_rows(Rows, Payload, ConvSeq)
     end.
 
@@ -140,14 +140,14 @@ verify_identity_rows(Rows, Payload, ConvSeq) ->
     end, Rows),
     case Matches of
         true -> ok;
-        false -> throw({rollback, {c2c_projection_identity_conflict, Rows}})
+        false -> elib_pg:abort({rollback, {c2c_projection_identity_conflict, Rows}})
     end.
 
 json_term(null) -> null;
 json_term(Value) when is_map(Value) -> Value;
 json_term(Value) when is_binary(Value) ->
     try jsone:decode(Value, [{object_format, map}])
-    catch _:_ -> Value
+    catch Class:Reason -> {invalid_json, Class, Reason, Value}
     end;
 json_term(Value) -> Value.
 
@@ -179,7 +179,7 @@ insert_staging(Conn, Payload, ConvSeq) ->
     {Sql, Params} = elib_pg_sql:insert(<<"public.msg_store_staging">>, Row),
     case elib_pg:execute(Conn, Sql, Params) of
         {ok, _} -> ok;
-        {error, Reason} -> throw({rollback, {c2c_staging_projection_failed, Reason}})
+        {error, Reason} -> elib_pg:abort({rollback, {c2c_staging_projection_failed, Reason}})
     end.
 
 optional_row_field(JsonKey, RowKey, Payload, Row) ->
@@ -203,21 +203,21 @@ update_checkpoint(Conn, Consumer, Partition, LastSeq) ->
             "WHERE consumer_id=$1 AND partition_key=$2 AND last_partition_seq <= $3">>,
     case elib_pg:execute(Conn, Sql, [Consumer, Partition, LastSeq]) of
         {ok, 1} -> ok;
-        {ok, 0} -> throw({rollback, projector_checkpoint_not_advanced});
-        {ok, Count} -> throw({rollback, {unexpected_projector_checkpoint_update, Count}});
-        {error, Reason} -> throw({rollback, Reason})
+        {ok, 0} -> elib_pg:abort({rollback, projector_checkpoint_not_advanced});
+        {ok, Count} -> elib_pg:abort({rollback, {unexpected_projector_checkpoint_update, Count}});
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 query(Conn, Sql, Params) ->
     case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> Rows;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 execute(Conn, Sql, Params) ->
     case elib_pg:execute(Conn, Sql, Params) of
         {ok, _} -> ok;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 tx_result({ok, ok}) -> ok;

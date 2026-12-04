@@ -10,6 +10,7 @@ result that may be used as the durable SERVER_ACK boundary.
 """.
 
 -export([append/1, append_context/1, c2c_partition_key/2, c2c_idempotency_key/3]).
+-export_type([event/0]).
 
 -type event() :: #{
     event_id := binary(),
