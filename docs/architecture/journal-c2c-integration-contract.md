@@ -146,3 +146,21 @@ This document specifies the integration contract only. As of this commit:
 - No end-to-end PostgreSQL outage drill has been executed.
 
 Do not mark MVP 0.3 complete until the acceptance tests above are executed against the integrated Backend release.
+
+ 
+## 10. Runtime dependency integration progress (2026-12-04)
+
+The Backend feature branch now:
+- Adds `ra` and `imboy_journal` to the Makefile `DEPS` list.
+- Pins `dep_imboy_journal` to the Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, whose OTP 28/29 Compile, EUnit and Xref jobs passed.
+- Adds `imboy_journal` to `relx.config`.
+- Adds `imboy_app:maybe_start_journal/0`; Journal is disabled by default and only starts when `{imboy, journal_enabled}=true`.
+- When enabled, startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute `data_dir`; Journal startup/configuration errors fail fast.
+- When enabled, application readiness checks `imboy_journal:health/0`; missing Ra membership/leader health changes readiness to `degraded`.
+- Adds an example `{imboy_journal, [...]}` config for persistent single-node storage and commented three-node topology.
+
+These changes only make the runtime dependency available behind a disabled-by-default gate. They do **not** change the C2C acceptance authority: `msg_c2c_logic:stage_and_send_c2c/11` still calls PostgreSQL `msg_store_ds:stage_with_sequence`.
+
+Backend branch commits include `3668e13`, `e918ddd`, `055896a`, `69bb40c`, `937f813`, `d47884f`, `03fd9dc`, `afe0d7b`, `c5e1890`, and `4d2ca50`. No GitHub Actions runs/check-runs were returned for the current Backend branch during this validation, so its build/release changes are **not yet CI-verified**.
+
+The next implementation slice is the C2C Journal writer + idempotent retry semantics, followed by a PostgreSQL projector that writes the existing message projections and its per-partition cursor in one transaction. Do not enable `journal_enabled` in production until both exist and the outage drill passes.
