@@ -99,9 +99,10 @@ list_keys(SystemId) ->
 
 %% @doc GI-02 创建系统并签发首把密钥（PRD §5.1 步骤 1-3 的唯一入口）。
 %% Input：#{name => binary(), display_name => binary(), expires_at => binary() | undefined}。
-%% 返回 {ok, #{<<"system">> => Summary, <<"credential">> => Once}}；
-%% Once 形如 #{key_id, prefix, credential, secret_once, expires_at}——
-%% `secret_once` 是明文 API Secret 的唯一规范读取键。
+%% 返回 {ok, #{<<"system">> => Summary, <<"secret_once">> => Once}}；
+%% Once 形如 #{key_id, credential_prefix, credential, expires_at, mode,
+%% rotated_from_prefix}（BE01 合同 §0.1 冻结六字段）——
+%% `secret_once.credential`（ibs_<id>.<secret> 完整串）是明文 API Secret 的唯一载体。
 %% 校验先于 DB（invalid_name / invalid_display_name）；同事务追加两条审计：
 %% integration_system_created + integration_key_issued。
 -spec create_system(map(), map()) ->
@@ -155,7 +156,7 @@ create_system(Input, Actor) when is_map(Input) ->
                         ),
                         {ok, #{
                             <<"system">> => system_summary(System),
-                            <<"credential">> => once_view(Issued)
+                            <<"secret_once">> => once_view(Issued)
                         }}
                     end)
             end
@@ -213,7 +214,7 @@ issue_key(SystemId, ExpiresAt, Actor) ->
         Issued = must(
             enterprise_integration_ops:issue_key_tx(C, SystemId, ExpiresAt, adm_user_id_of(Actor))
         ),
-        {<<"integration_key_issued">>, #{}, key_diff(Issued), {ok, once_view(Issued)}}
+        {<<"integration_key_issued">>, #{}, key_diff(Issued), {ok, issued_once_body(Issued)}}
     end).
 
 %% @doc GI-07 轮换密钥（旧 key 原子 revoked + 新 key active；secret-once；
@@ -229,7 +230,7 @@ rotate_key(SystemId, KeyId, ExpiresAt, Actor) ->
             )
         ),
         {<<"integration_key_rotated">>, key_meta_before(Old), key_diff(Issued),
-            {ok, once_view(Issued)}}
+            {ok, issued_once_body(Issued)}}
     end).
 
 %% @doc GI-08 撤销密钥（幂等：非 active → not_active 错误码）。
@@ -389,16 +390,57 @@ key_meta(Row) ->
         <<"revoked_at">> => maps:get(<<"revoked_at">>, Row, null)
     }.
 
-%% 一次性合同视图：明文只经 `secret_once` 键下发（创建/签发/轮换响应）；
-%% credential 是 `ibs_<id>.<secret>` 完整串（调用方直接配置用）。
+%% GI-06/GI-07 响应体（BE01 合同 §0.1：{key, secret_once} 顶层信封，
+%% 明文只存在于 secret_once.credential 值内，响应体不另设重复 secret 键）。
+-spec issued_once_body(map()) -> map().
+issued_once_body(Issued) when is_map(Issued) ->
+    #{
+        <<"key">> => issued_key_meta(Issued),
+        <<"secret_once">> => once_view(Issued)
+    }.
+
+%% GI-06/GI-07 响应的 "key" 投影（GI-05 单行形；新 key 必为 active）。
+-spec issued_key_meta(map()) -> map().
+issued_key_meta(Issued) when is_map(Issued) ->
+    #{
+        <<"id">> => id_bin(maps:get(key_id, Issued, 0)),
+        <<"credential_prefix">> => maps:get(prefix, Issued, <<>>),
+        <<"status">> => <<"active">>,
+        <<"created_at">> => null,
+        <<"expires_at">> =>
+            case maps:get(expires_at, Issued, undefined) of
+                undefined -> null;
+                E -> E
+            end,
+        <<"last_used_at">> => null,
+        <<"revoked_at">> => null
+    }.
+
+%% 一次性合同视图（BE01 合同 §0.1 冻结六字段）：明文只存在于
+%% `credential` 值内（ibs_<id>.<secret> 完整串，调用方直接配置用），
+%% 不另设重复 secret 明文键（明文单份纪律）。
 -spec once_view(map()) -> map().
 once_view(Issued) when is_map(Issued) ->
+    RotatedFrom =
+        case maps:get(rotated_from_prefix, Issued, undefined) of
+            undefined -> null;
+            RF -> RF
+        end,
     #{
         <<"key_id">> => id_bin(maps:get(key_id, Issued, 0)),
-        <<"prefix">> => maps:get(prefix, Issued, <<>>),
+        <<"credential_prefix">> => maps:get(prefix, Issued, <<>>),
         <<"credential">> => maps:get(credential, Issued, <<>>),
-        <<"secret_once">> => maps:get(secret_once, Issued, <<>>),
-        <<"expires_at">> => maps:get(expires_at, Issued, null)
+        <<"expires_at">> =>
+            case maps:get(expires_at, Issued, undefined) of
+                undefined -> null;
+                E -> E
+            end,
+        <<"mode">> =>
+            case RotatedFrom of
+                null -> <<"issue">>;
+                _ -> <<"rotate">>
+            end,
+        <<"rotated_from_prefix">> => RotatedFrom
     }.
 
 system_diff(Row) ->
