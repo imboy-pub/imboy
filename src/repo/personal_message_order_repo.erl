@@ -43,6 +43,7 @@ stage_c2c_ordered(Table, Data, Reply) ->
 stage_tx(Conn, Table, Key, Data, Reply) ->
     MsgId = maps:get(msg_id, Data),
     Previous = lock_order(Conn, Key, Data),
+    assert_legacy_c2c_owner(Conn, Key),
     case query(Conn, identity_sql(), [MsgId]) of
         [] ->
             Seq = Previous + 1,
@@ -57,6 +58,20 @@ stage_tx(Conn, Table, Key, Data, Reply) ->
         Rows ->
             Seq = existing_sequence(Data, Rows),
             throw({rollback, {accepted_duplicate, Seq}})
+    end.
+
+%% Journal cutover and legacy acceptance share the same conversation advisory lock.
+%% Once the durable mapping is active, the old PostgreSQL writer must fail closed.
+assert_legacy_c2c_owner(Conn, Key) ->
+    case query(
+        Conn,
+        <<"SELECT cutover_epoch FROM public.msg_journal_c2c_cutover "
+          "WHERE partition_key = $1 AND state = 'active' LIMIT 1 FOR SHARE">>,
+        [Key]
+    ) of
+        [] -> ok;
+        [#{<<"cutover_epoch">> := Epoch}] ->
+            throw({rollback, {journal_owns_c2c_conversation, Epoch}})
     end.
 
 stage_reply(_Conn, Data, undefined) ->
