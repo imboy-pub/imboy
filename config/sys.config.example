@@ -16,6 +16,9 @@
 
 [
     {imboy, [
+        %% Journal staged rollout. Disabled by default until Projector,
+        %% authorization leases and PostgreSQL outage drills are complete.
+        {journal_enabled, false},
         %% ====================================================================
         %% SECTION A — 网络与服务端口
         %% Section A — Networking & service ports
