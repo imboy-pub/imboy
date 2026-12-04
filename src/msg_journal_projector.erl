@@ -13,7 +13,7 @@ so callback writes must be idempotent by event_id.
 
 -export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
          normalize_page_result/1, validate_journal_contract/2,
-         validate_event_page/3]).
+         validate_event_page/3, retry_delay/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -254,16 +254,26 @@ schedule_next_poll(State, false) ->
     erlang:send_after(Delay, self(), poll),
     State#{consecutive_failures => 0, retry_delay_ms => Delay};
 schedule_next_poll(State, true) ->
-    Failures = min(maps:get(consecutive_failures, State, 0) + 1, 16),
-    Base = maps:get(poll_ms, State),
-    MaxDelay = env(projector_max_poll_interval_ms, 30000),
-    Exponent = min(Failures - 1, 10),
-    Backoff = min(MaxDelay, Base * (1 bsl Exponent)),
-    %% Bounded positive jitter (0..25%) prevents synchronized retry waves.
-    Jitter = rand:uniform(max(1, Backoff div 4)),
-    Delay = min(MaxDelay, Backoff + Jitter),
+    {Failures, Delay} = retry_delay(
+        maps:get(poll_ms, State),
+        env(projector_max_poll_interval_ms, 30000),
+        maps:get(consecutive_failures, State, 0)
+    ),
     erlang:send_after(Delay, self(), poll),
     State#{consecutive_failures => Failures, retry_delay_ms => Delay}.
+
+%% Pure, bounded retry policy: deterministic exponential base plus bounded
+%% positive jitter. Exported for unit tests so the outage policy is verifiable.
+-spec retry_delay(pos_integer(), pos_integer(), non_neg_integer()) ->
+    {pos_integer(), pos_integer()}.
+retry_delay(Base, MaxDelay, PreviousFailures)
+    when is_integer(Base), Base > 0, is_integer(MaxDelay), MaxDelay >= Base,
+         is_integer(PreviousFailures), PreviousFailures >= 0 ->
+    Failures = min(PreviousFailures + 1, 16),
+    Exponent = min(Failures - 1, 10),
+    Backoff = min(MaxDelay, Base * (1 bsl Exponent)),
+    Jitter = rand:uniform(max(1, Backoff div 4)),
+    {Failures, min(MaxDelay, Backoff + Jitter)}.
 
 validate_config() ->
     Callback = env(projector_callback, undefined),

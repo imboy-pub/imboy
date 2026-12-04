@@ -11,9 +11,9 @@ non_exporting_callback_fails_closed_test() ->
 
 invalid_batch_size_fails_closed_test() ->
     ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
-    ok = application:set_env(imboy, batch_size, 0),
+    ok = application:set_env(imboy, projector_batch_size, 0),
     assert_invalid_configuration(),
-    application:unset_env(imboy, batch_size).
+    application:unset_env(imboy, projector_batch_size).
 
 %% A rejecting OTP start_link can signal its linked caller as well as
 %% returning the startup error. Keep the EUnit process outside that link.
@@ -29,9 +29,28 @@ assert_invalid_configuration() ->
     end.
 
 timeout_override_is_bounded_test() ->
-    ok = application:set_env(imboy, timeout_ms, 250),
+    ok = application:set_env(imboy, projector_timeout_ms, 250),
     ?assertEqual(1250, msg_journal_projector:call_timeout_ms()),
-    application:unset_env(imboy, timeout_ms).
+    application:unset_env(imboy, projector_timeout_ms).
+
+
+retry_delay_starts_at_poll_interval_with_bounded_jitter_test() ->
+    {1, Delay} = msg_journal_projector:retry_delay(1000, 30000, 0),
+    ?assert(Delay >= 1000),
+    ?assert(Delay =< 1250).
+
+retry_delay_exponentially_increases_test() ->
+    {2, Delay} = msg_journal_projector:retry_delay(1000, 30000, 1),
+    ?assert(Delay >= 2000),
+    ?assert(Delay =< 2500).
+
+retry_delay_is_capped_test() ->
+    {16, Delay} = msg_journal_projector:retry_delay(1000, 30000, 15),
+    ?assert(Delay >= 30000),
+    ?assert(Delay =< 30000).
+
+retry_delay_caps_failure_counter_test() ->
+    {16, _Delay} = msg_journal_projector:retry_delay(1000, 30000, 100).
 
 wal_nested_page_result_test() ->
     Events = [#{partition_seq => 1}],
