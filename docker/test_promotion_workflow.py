@@ -123,5 +123,14 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('VERSION: ${{ inputs.version }}', platform_step)
         self.assertIn('verify_registry_platforms.py "$VERSION"', platform_step)
 
+    def test_receipt_cross_validation_precedes_artifact_upload(self):
+        cross_check = self.workflow.index('      - name: Cross-validate both release receipts')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        self.assertLess(cross_check, upload)
+        block = self.workflow[cross_check:upload]
+        self.assertIn('verify_release_receipts.py', block)
+        self.assertIn('IMBOY_DUAL_REGISTRY_RECEIPT:', block)
+        self.assertIn('IMBOY_REGISTRY_PLATFORM_RECEIPT:', block)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

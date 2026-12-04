@@ -34,7 +34,10 @@ def validate(digest, platform, expected_version):
     if len(digest_components) != 4 or set(digest_components) != set(COMPONENTS):
         raise ValueError("digest receipt component set is incomplete or duplicated")
     for item in digest_images:
-        if item.get("digest_match") is not True or not item.get("digest", "").startswith("sha256:"):
+        digest_value = item.get("digest")
+        if (item.get("digest_match") is not True or not isinstance(digest_value, str)
+                or len(digest_value) != 71 or not digest_value.startswith("sha256:")
+                or any(char not in "0123456789abcdef" for char in digest_value[7:])):
             raise ValueError(f"digest receipt contains an unverified image: {item.get('component')}")
     platform_images = platform.get("images")
     if not isinstance(platform_images, list) or len(platform_images) != 8:
