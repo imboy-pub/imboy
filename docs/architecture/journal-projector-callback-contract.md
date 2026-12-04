@@ -70,3 +70,10 @@ Runner 启动轮询前会校验 Journal 运行合同：
 - `imboy_journal:storage_engine()` 必须为 `wal`；legacy 模式因 checkpoint API 不支持而拒绝启动。
 - 配置的 `consumer_id` 必须非空，且必须登记在 `imboy_journal.required_consumers` 中，确保 Projector 参与 WAL 状态机的最小必要消费者 checkpoint 计算；否则其 checkpoint 无法保护尚未投影的正文日志。
 - 未登记的消费者会导致启动失败，不允许出现投影器看似运行、实际却不保护 WAL 正文的情况。
+## 5. Page integrity before checkpoint / Checkpoint 前的分页完整性校验
+
+The Projector validates every non-empty page before invoking the PostgreSQL callback. Starting at the requested `FromSeq`, each event must be a map whose `partition_key` equals the requested partition and whose `partition_seq` equals the next expected sequence. A gap, duplicate/out-of-order sequence, wrong partition, or malformed item rejects the page. Neither the PG callback nor the Journal checkpoint is advanced for a rejected page. The same gate applies to both checkpoint API result shapes.
+
+Projector 在调用 PostgreSQL callback 前校验每个非空分页：从请求的 `FromSeq` 开始，每条事件必须是 map，`partition_key` 必须等于请求分区，`partition_seq` 必须严格等于下一期望序号。出现缺口、重复/乱序序号、错误分区或非法元素时拒绝整页，不调用 PG callback，也不推进 Journal checkpoint。两种 checkpoint API 返回形态都经过该门禁。
+
+Tests cover a valid contiguous page, sequence gap, wrong partition, and malformed item. This is a guardrail; it does not replace integration tests against the real WAL API and PostgreSQL transaction.
