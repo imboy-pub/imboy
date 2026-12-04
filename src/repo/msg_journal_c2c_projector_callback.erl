@@ -96,41 +96,60 @@ load_active_mapping(Conn, Partition) ->
     end.
 
 project_one(Conn, Payload, ConvSeq) ->
-    From = maps:get(<<"from_id">>, Payload),
-    To = maps:get(<<"to_id">>, Payload),
     MsgId = maps:get(<<"msg_id">>, Payload),
     case find_existing(Conn, MsgId) of
         [] -> insert_staging(Conn, Payload, ConvSeq);
-        Rows -> verify_identity_rows(Rows, From, To, ConvSeq)
+        Rows -> verify_identity_rows(Rows, Payload, ConvSeq)
     end.
 
 verify_existing_projection(Conn, Payload, ConvSeq) ->
     MsgId = maps:get(<<"msg_id">>, Payload),
-    From = maps:get(<<"from_id">>, Payload),
-    To = maps:get(<<"to_id">>, Payload),
     case find_existing(Conn, MsgId) of
         [] -> throw({rollback, {pg_checkpoint_ahead_of_projection, MsgId, ConvSeq}});
-        Rows -> verify_identity_rows(Rows, From, To, ConvSeq)
+        Rows -> verify_identity_rows(Rows, Payload, ConvSeq)
     end.
 
 find_existing(Conn, MsgId) ->
-    Sql = <<"SELECT from_id,to_id,conv_seq FROM public.msg_store_staging ",
+    Sql = <<"SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "e2ee::text AS e2ee,sender_did FROM public.msg_store_staging ",
             "WHERE type='c2c' AND msg_id=$1 ",
-            "UNION ALL SELECT from_id,to_id,conv_seq FROM public.msg_c2c WHERE msg_id=$1 ",
-            "UNION ALL SELECT from_id,to_id,conv_seq FROM public.msg_store ",
+            "UNION ALL SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "e2ee::text AS e2ee,sender_did FROM public.msg_c2c WHERE msg_id=$1 ",
+            "UNION ALL SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "e2ee::text AS e2ee,sender_did FROM public.msg_store ",
             "WHERE chat_type='c2c' AND msg_id=$1">>,
     query(Conn, Sql, [MsgId]).
 
-verify_identity_rows(Rows, From, To, ConvSeq) ->
+verify_identity_rows(Rows, Payload, ConvSeq) ->
+    ExpectedPayload = json_term(maps:get(<<"payload_json">>, Payload)),
+    ExpectedE2EE = json_term(maps:get(<<"e2ee">>, Payload, null)),
+    ExpectedFrom = maps:get(<<"from_id">>, Payload),
+    ExpectedTo = maps:get(<<"to_id">>, Payload),
+    ExpectedType = maps:get(<<"msg_type">>, Payload),
+    ExpectedAction = maps:get(<<"action">>, Payload),
+    ExpectedDid = maps:get(<<"sender_did">>, Payload, <<>>),
     Matches = lists:all(fun(Row) ->
-        maps:get(<<"from_id">>, Row) =:= From andalso
-        maps:get(<<"to_id">>, Row) =:= To andalso
-        maps:get(<<"conv_seq">>, Row) =:= ConvSeq
+        maps:get(<<"from_id">>, Row) =:= ExpectedFrom andalso
+        maps:get(<<"to_id">>, Row) =:= ExpectedTo andalso
+        maps:get(<<"conv_seq">>, Row) =:= ConvSeq andalso
+        maps:get(<<"msg_type">>, Row) =:= ExpectedType andalso
+        maps:get(<<"action">>, Row) =:= ExpectedAction andalso
+        json_term(maps:get(<<"payload">>, Row)) =:= ExpectedPayload andalso
+        json_term(maps:get(<<"e2ee">>, Row, null)) =:= ExpectedE2EE andalso
+        maps:get(<<"sender_did">>, Row, <<>>) =:= ExpectedDid
     end, Rows),
     case Matches of
         true -> ok;
         false -> throw({rollback, {c2c_projection_identity_conflict, Rows}})
     end.
+
+json_term(null) -> null;
+json_term(Value) when is_map(Value) -> Value;
+json_term(Value) when is_binary(Value) ->
+    try jsone:decode(Value, [{object_format, map}])
+    catch _:_ -> Value
+    end;
+json_term(Value) -> Value.
 
 insert_staging(Conn, Payload, ConvSeq) ->
     From = maps:get(<<"from_id">>, Payload),
