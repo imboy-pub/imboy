@@ -75,10 +75,7 @@ validate_decoded(Payload) ->
         <<"action">>, <<"payload_json">>, <<"created_at">>,
         <<"server_ts">>, <<"accepted_at">>
     ],
-    BinaryFields = [
-        <<"msg_id">>, <<"msg_type">>, <<"action">>, <<"payload_json">>,
-        <<"created_at">>, <<"server_ts">>, <<"accepted_at">>
-    ],
+    BinaryFields = Required -- [<<"from_id">>, <<"to_id">>],
     case validate_fields(Payload, Required, BinaryFields) of
         {error, missing} ->
             {error, missing_c2c_event_payload_field};
@@ -104,29 +101,29 @@ validate_payload_values(Payload) ->
 validate_fields(Map, RequiredKeys, BinaryKeys) ->
     RequiredSet = maps:from_keys(RequiredKeys, true),
     BinarySet = maps:from_keys(BinaryKeys, true),
-    lists:foldl(
-        fun(Key, Result) ->
-            case Result of
-                ok ->
-                    case maps:find(Key, Map) of
-                        error ->
-                            case maps:is_key(Key, RequiredSet) of
-                                true -> {error, missing};
-                                false -> ok
-                            end;
-                        {ok, Value} ->
-                            case maps:is_key(Key, BinarySet) andalso not is_binary(Value) of
-                                true -> {error, invalid_type};
-                                false -> ok
-                            end
-                    end;
-                Error ->
-                    Error
-            end
-        end,
-        ok,
-        lists:usort(RequiredKeys ++ BinaryKeys)
-    ).
+    Keys = lists:usort(RequiredKeys ++ BinaryKeys),
+    case lists:foldl(
+        fun(Key, Acc) -> validate_field(Key, Acc) end,
+        {ok, Map, RequiredSet, BinarySet},
+        Keys
+    ) of
+        {ok, _ValidatedMap, _Required, _Binary} -> ok;
+        {error, _} = Error -> Error
+    end.
+
+validate_field(_Key, {error, _} = Error) ->
+    Error;
+validate_field(Key, {ok, Map, RequiredSet, BinarySet}) ->
+    case maps:find(Key, Map) of
+        error when is_map_key(Key, RequiredSet) ->
+            {error, missing};
+        error ->
+            {ok, Map, RequiredSet, BinarySet};
+        {ok, Value} when is_map_key(Key, BinarySet), not is_binary(Value) ->
+            {error, invalid_type};
+        {ok, _Value} ->
+            {ok, Map, RequiredSet, BinarySet}
+    end.
 
 validate_common({
     From, To, MsgId, SenderDid, E2EE, ExpireAt, ReplyMsgId, ReplyFromId, ReplySnippet
@@ -162,9 +159,7 @@ validate(Context) ->
         msg_id, from_id, to_id, msg_type, action, payload_json,
         created_at, server_ts, accepted_at
     ],
-    BinaryFields = [
-        msg_id, msg_type, action, payload_json, created_at, server_ts, accepted_at
-    ],
+    BinaryFields = Required -- [from_id, to_id],
     case validate_fields(Context, Required, BinaryFields) of
         {error, missing} ->
             {error, missing_c2c_event_field};
