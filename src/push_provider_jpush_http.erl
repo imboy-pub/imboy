@@ -29,42 +29,48 @@ post(Url, Headers, Body) ->
 
 post_until(Url, Headers, Body, Deadline) ->
     try
-        #{host := Host, path := Path} = uri_string:parse(Url),
-        Port = 443,
-        ConnPid = get_or_open_conn(Host, Port, Deadline),
-        HttpTimeout = config_ds:env(push_http_timeout, 15000),
-        BodyTimeout = config_ds:env(push_body_timeout, 8000),
-        _ = imboy_dependency_http:timeout(Deadline, HttpTimeout),
-        StreamRef = gun:post(ConnPid, Path, Headers, Body),
-        try
-            case
-                gun:await(ConnPid, StreamRef, imboy_dependency_http:timeout(Deadline, HttpTimeout))
-            of
-                {response, fin, Status, _RespHeaders} ->
-                    {ok, Status, <<>>};
-                {response, nofin, Status, _RespHeaders} ->
-                    case
-                        imboy_dependency_http:await_body(
-                            ConnPid, StreamRef, Deadline, BodyTimeout
-                        )
-                    of
-                        {ok, RespBody} -> {ok, Status, RespBody};
-                        {error, Reason} -> {error, Reason}
-                    end;
-                {error, Reason} ->
-                    %% 连接可能失效，清除缓存让下次重建
-                    close_cached_conn(Host),
-                    {error, Reason}
-            end
-        after
-            %% Cancel the stream even when an await expires; cached connection
-            %% reuse must not retain a timed-out response in flight.
-            _ = catch gun:cancel(ConnPid, StreamRef),
-            _ = catch gun:flush(StreamRef)
-        end
+        post_until_guarded(Url, Headers, Body, Deadline)
     catch
         error:dependency_deadline_expired -> {error, timeout};
         _:Error -> {error, Error}
+    end.
+
+post_until_guarded(Url, Headers, Body, Deadline) ->
+    #{host := Host, path := Path} = uri_string:parse(Url),
+    Port = 443,
+    ConnPid = get_or_open_conn(Host, Port, Deadline),
+    HttpTimeout = config_ds:env(push_http_timeout, 15000),
+    BodyTimeout = config_ds:env(push_body_timeout, 8000),
+    _ = imboy_dependency_http:timeout(Deadline, HttpTimeout),
+    StreamRef = gun:post(ConnPid, Path, Headers, Body),
+    await_response(ConnPid, StreamRef, Host, Deadline, HttpTimeout, BodyTimeout).
+
+await_response(ConnPid, StreamRef, Host, Deadline, HttpTimeout, BodyTimeout) ->
+    try
+        case
+            gun:await(ConnPid, StreamRef, imboy_dependency_http:timeout(Deadline, HttpTimeout))
+        of
+            {response, fin, Status, _RespHeaders} ->
+                {ok, Status, <<>>};
+            {response, nofin, Status, _RespHeaders} ->
+                case
+                    imboy_dependency_http:await_body(
+                        ConnPid, StreamRef, Deadline, BodyTimeout
+                    )
+                of
+                    {ok, RespBody} -> {ok, Status, RespBody};
+                    {error, Reason} -> {error, Reason}
+                end;
+            {error, Reason} ->
+                %% 连接可能失效，清除缓存让下次重建
+                close_cached_conn(Host),
+                {error, Reason}
+        end
+    after
+        %% Cancel the stream even when an await expires; cached connection
+        %% reuse must not retain a timed-out response in flight.
+        _ = catch gun:cancel(ConnPid, StreamRef),
+        _ = catch gun:flush(StreamRef)
     end.
 
 %% ===================================================================

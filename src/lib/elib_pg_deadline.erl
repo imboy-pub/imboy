@@ -17,6 +17,8 @@ checkout(Driver, AcquireMs, Deadline) when AcquireMs > 0 ->
     {Owner, OwnerMon} = spawn_monitor(fun() ->
         receive
             {start, Watchdog} -> lease(Caller, Ref, Watchdog, Driver, AcquireMs)
+        after infinity ->
+            ok
         end
     end),
     AcquireDeadline = erlang:monotonic_time(millisecond) + AcquireMs,
@@ -117,10 +119,15 @@ wait_down(Pid, Monitor) ->
         {'DOWN', Monitor, process, Pid, _} -> ok
     after 1000 ->
         exit(Pid, kill),
-        receive
-            {'DOWN', Monitor, process, Pid, _} -> ok
-        after 1000 -> erlang:demonitor(Monitor, [flush])
-        end
+        wait_down_after_kill(Pid, Monitor)
+    end.
+
+wait_down_after_kill(Pid, Monitor) ->
+    receive
+        {'DOWN', Monitor, process, Pid, _} -> ok
+    after 1000 ->
+        erlang:demonitor(Monitor, [flush]),
+        ok
     end.
 
 lease(Caller, Ref, Watchdog, Driver, AcquireMs) ->
@@ -140,6 +147,8 @@ lease(Caller, Ref, Watchdog, Driver, AcquireMs) ->
                 {'DOWN', CallerMon, process, Caller, CallerReason} ->
                     %% Never normal-exit with a live lease: pooler would reuse it.
                     exit({borrower_down, CallerReason})
+            after infinity ->
+                ok
             end;
         error_no_members ->
             Caller ! {Ref, {error, no_connection}}
@@ -225,14 +234,15 @@ discard(Conn) ->
     ConnMon = erlang:monitor(process, Conn),
     %% epgsql 4.8 cancel/close are asynchronous casts. A hung cancellation
     %% cannot retain the checked-out connection past this bounded grace.
-    _ = catch epgsql:cancel(Conn),
-    _ = catch epgsql:close(Conn),
+    _ = try epgsql:cancel(Conn) catch CancelClass:CancelReason ->
+        {error, {CancelClass, CancelReason}}
+    end,
+    _ = try epgsql:close(Conn) catch CloseClass:CloseReason ->
+        {error, {CloseClass, CloseReason}}
+    end,
     receive
         {'DOWN', ConnMon, process, Conn, _} -> ok
     after ?CANCEL_GRACE_MS ->
         exit(Conn, kill),
-        receive
-            {'DOWN', ConnMon, process, Conn, _} -> ok
-        after 1000 -> erlang:demonitor(ConnMon, [flush])
-        end
+        wait_down_after_kill(Conn, ConnMon)
     end.

@@ -130,7 +130,7 @@ categories() ->
     imboy_degradation:run(
         group_discovery,
         #{<<"list">> => []},
-        fun() -> categories_available() end,
+        fun categories_available/0,
         <<"查询失败，请稍后重试"/utf8>>
     ).
 
