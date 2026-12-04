@@ -54,14 +54,62 @@ encode(_) ->
 
 decode(Binary) when is_binary(Binary) ->
     try jsone:decode(Binary, [{object_format, map}]) of
-        #{<<"schema_version">> := ?SCHEMA_VERSION} = Payload -> {ok, Payload};
-        #{<<"schema_version">> := Version} -> {error, {unsupported_schema_version, Version}};
-        _ -> {error, invalid_c2c_event_payload}
+        #{<<"schema_version">> := ?SCHEMA_VERSION} = Payload ->
+            case validate_decoded(Payload) of
+                ok -> {ok, Payload};
+                {error, _} = Error -> Error
+            end;
+        #{<<"schema_version">> := Version} ->
+            {error, {unsupported_schema_version, Version}};
+        _ ->
+            {error, invalid_c2c_event_payload}
     catch
         Class:Reason -> {error, {event_decoding_failed, Class, Reason}}
     end;
 decode(_) ->
     {error, invalid_c2c_event_payload}.
+
+validate_decoded(Payload) ->
+    Required = [
+        <<"from_id">>, <<"to_id">>, <<"msg_id">>, <<"msg_type">>,
+        <<"action">>, <<"payload_json">>, <<"created_at">>,
+        <<"server_ts">>, <<"accepted_at">>
+    ],
+    case lists:all(fun(Key) -> maps:is_key(Key, Payload) end, Required) of
+        false ->
+            {error, missing_c2c_event_payload_field};
+        true ->
+            From = maps:get(<<"from_id">>, Payload),
+            To = maps:get(<<"to_id">>, Payload),
+            MsgId = maps:get(<<"msg_id">>, Payload),
+            BinaryFields = [
+                <<"msg_id">>, <<"msg_type">>, <<"action">>, <<"payload_json">>,
+                <<"created_at">>, <<"server_ts">>, <<"accepted_at">>
+            ],
+            BinariesValid = lists:all(
+                fun(Key) -> is_binary(maps:get(Key, Payload)) end,
+                BinaryFields
+            ),
+            OptionalValid =
+                (maps:get(<<"e2ee">>, Payload, null) =:= null orelse
+                    is_map(maps:get(<<"e2ee">>, Payload, null))) andalso
+                (maps:get(<<"expire_at">>, Payload, null) =:= null orelse
+                    is_binary(maps:get(<<"expire_at">>, Payload, null))) andalso
+                (maps:get(<<"reply_to_msg_id">>, Payload, null) =:= null orelse
+                    is_binary(maps:get(<<"reply_to_msg_id">>, Payload, null))) andalso
+                (maps:get(<<"reply_to_from_id">>, Payload, null) =:= null orelse
+                    (is_integer(maps:get(<<"reply_to_from_id">>, Payload)) andalso
+                     maps:get(<<"reply_to_from_id">>, Payload) > 0)) andalso
+                (maps:get(<<"reply_snippet">>, Payload, null) =:= null orelse
+                    is_binary(maps:get(<<"reply_snippet">>, Payload, null))),
+            case is_integer(From) andalso From > 0 andalso
+                 is_integer(To) andalso To > 0 andalso From =/= To andalso
+                 is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso
+                 BinariesValid andalso OptionalValid of
+                true -> ok;
+                false -> {error, invalid_c2c_event_payload}
+            end
+    end.
 
 event_id(Context) ->
     From = integer_to_binary(maps:get(from_id, Context)),
