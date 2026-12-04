@@ -133,8 +133,9 @@ class DockerHubProductionPreflightTest(unittest.TestCase):
     def test_workflow_is_environment_gated_and_read_only(self):
         workflow = (ROOT / ".github/workflows/dockerhub-production-preflight.yml").read_text()
         self.assertIn("environment: dockerhub-production", workflow)
-        self.assertIn("ref: v${{ inputs.version }}", workflow)
-        self.assertNotIn("ref: main", workflow)
+        self.assertIn("ref: main", workflow)
+        self.assertIn('git fetch --no-tags origin "refs/tags/v$VERSION:refs/tags/v$VERSION"', workflow)
+        self.assertIn('git show "refs/tags/v$VERSION:VERSION"', workflow)
         self.assertIn("packages: read", workflow)
         self.assertNotIn("packages: write", workflow)
         self.assertNotIn("release_promote.sh --apply", workflow)
