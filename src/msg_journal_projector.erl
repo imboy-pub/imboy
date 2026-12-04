@@ -203,7 +203,7 @@ journal_partitions(_State) ->
 
 validate_journal_contract(wal, ConsumerId) when is_binary(ConsumerId), byte_size(ConsumerId) > 0 ->
     RequiredConsumers = application:get_env(
-        imboy_journal, required_consumers, [<<"pg_projector">>]
+        imboy_journal, required_consumers, [<<"postgres-projector-v1">>]
     ),
     case lists:member(ConsumerId, RequiredConsumers) of
         true -> ok;
