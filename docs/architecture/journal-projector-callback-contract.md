@@ -96,3 +96,9 @@ Only after this callback returns `ok` does the generic Projector advance the Jou
 Backend 新增 `msg_journal_c2c_projector_callback:project_batch/3` 和迁移 `00000298_msg_journal_projector_checkpoint`。每批在一个 PG 事务内锁定 PG checkpoint、解码事件、读取 active mapping、映射 `conv_seq`、按现有 staging/formal/archive 身份检查幂等性、写入 `msg_store_staging`，最后更新 PG checkpoint。只有 Callback 返回 `ok` 后，通用 Projector 才推进 Journal checkpoint。
 
 **Not yet production-ready / 尚不能生产启用：** this callback has not been run in Backend CI or a live PostgreSQL integration environment. It is not configured in `application` env and the Projector is not added to the default supervisor. Required next tests: fresh install migration, duplicate replay, conflicting identity, PG rollback, crash-after-PG-commit-before-Journal-checkpoint, and worker consumption of projected staging rows.
+## 7. C2C callback validation hardening / C2C Callback 校验加强
+
+- MVP 0.3 cutover preparation now requires `journal_start_seq = 1`. The generic Projector and PG checkpoint both start at zero; non-one origins require an explicit Journal-consumer checkpoint seeding protocol and are rejected rather than silently creating a sequence gap.
+- Added a real PostgreSQL integration case to `personal_order_delivery_pg_tests`: insert an active mapping, project a valid Schema v1 event, assert the staging row and PG checkpoint commit, replay the same event and assert no duplicate row, then replay the same `msg_id` with altered payload and assert an identity conflict.
+- Replay identity verification now compares sender, recipient, mapped `conv_seq`, message type, action, decoded payload, E2EE metadata, and sender device across staging/formal/archive copies. A matching `msg_id` alone is no longer sufficient.
+- The integration case is committed but has not run in CI. This callback remains opt-in and must not be enabled in production until PostgreSQL CI passes.
