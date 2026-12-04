@@ -4,12 +4,12 @@
 
 %% Prepare is serialized by the same advisory lock used by legacy C2C sequence allocation.
 %% It records a mapping only; it does not activate Journal ownership.
--spec prepare(pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
+% MVP 0.3 C2C partitions are created at Journal sequence 1. This keeps the PG and Journal\n% projector checkpoints aligned until an explicit offset-seeding protocol is implemented.\n-spec prepare(pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
 prepare(FromUid, ToUid, Epoch, JournalStartSeq)
     when is_integer(FromUid), FromUid > 0, is_integer(ToUid), ToUid > 0,
          FromUid =/= ToUid, is_integer(Epoch), Epoch > 0,
-         is_integer(JournalStartSeq), JournalStartSeq > 0 ->
+         is_integer(JournalStartSeq), JournalStartSeq =:= 1 ->
     Key = msg_archive_repo:conv_key(<<"c2c">>, FromUid, ToUid),
     tx_result(elib_pg:with_tx(fun(Conn) ->
         lock_conversation(Conn, Key),
