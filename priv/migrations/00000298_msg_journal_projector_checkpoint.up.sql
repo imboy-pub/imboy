@@ -11,3 +11,6 @@ COMMENT ON TABLE public.msg_journal_projector_checkpoint IS
     'PG transaction checkpoint for Journal projection; updated atomically with C2C staging projection and independent of device ACK cursors.';
 COMMENT ON COLUMN public.msg_journal_projector_checkpoint.last_partition_seq IS
     'Highest contiguous Journal partition_seq committed to PostgreSQL by this consumer.';
+ALTER TABLE public.msg_journal_projector_checkpoint OWNER TO v5_fn_owner;
+REVOKE ALL ON public.msg_journal_projector_checkpoint FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE ON public.msg_journal_projector_checkpoint TO v5_app_runtime;
