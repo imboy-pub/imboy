@@ -1,0 +1,88 @@
+-module(msg_journal_c2c_cutover_repo).
+-moduledoc "Durable preparation of per-conversation Journal C2C cutover origins.".
+-export([prepare/4, active_mapping/1]).
+
+%% Prepare is serialized by the same advisory lock used by legacy C2C sequence allocation.
+%% It records a mapping only; it does not activate Journal ownership.
+-spec prepare(pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+prepare(FromUid, ToUid, Epoch, JournalStartSeq)
+    when is_integer(FromUid), FromUid > 0, is_integer(ToUid), ToUid > 0,
+         FromUid =/= ToUid, is_integer(Epoch), Epoch > 0,
+         is_integer(JournalStartSeq), JournalStartSeq > 0 ->
+    Key = msg_archive_repo:conv_key(<<"c2c">>, FromUid, ToUid),
+    tx_result(elib_pg:with_tx(fun(Conn) ->
+        lock_conversation(Conn, Key),
+        HighWater = legacy_high_water(Conn, Key, FromUid, ToUid),
+        ConvStart = HighWater + 1,
+        Sql = <<
+            "INSERT INTO public.msg_journal_c2c_cutover ",
+            "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state) ",
+            "VALUES ($1,$2,$3,$4,$5,'prepared') ON CONFLICT (partition_key,cutover_epoch) DO NOTHING"
+        >>,
+        case elib_pg:execute(Conn, Sql, [Key, Epoch, JournalStartSeq, ConvStart, HighWater]) of
+            {ok, _} -> verify_prepared(Conn, Key, Epoch, JournalStartSeq, ConvStart, HighWater);
+            {error, Reason} -> throw({rollback, Reason})
+        end
+    end));
+prepare(_, _, _, _) ->
+    {error, invalid_cutover_arguments}.
+
+-spec active_mapping(binary()) -> {ok, map()} | {error, term()}.
+active_mapping(PartitionKey) when is_binary(PartitionKey) ->
+    case elib_pg:query(
+        <<"SELECT partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq ",
+          "FROM public.msg_journal_c2c_cutover WHERE partition_key=$1 AND state='active' LIMIT 2">>,
+        [PartitionKey]
+    ) of
+        {ok, [Mapping]} -> {ok, Mapping};
+        {ok, []} -> {error, no_active_cutover};
+        {ok, _} -> {error, ambiguous_active_cutover};
+        {error, Reason} -> {error, Reason}
+    end;
+active_mapping(_) ->
+    {error, invalid_partition_key}.
+
+lock_conversation(Conn, Key) ->
+    case elib_pg:query(Conn,
+        <<"SELECT pg_advisory_xact_lock(hashtextextended('c2c_order:' || $1, 0))">>, [Key]) of
+        {ok, _} -> ok;
+        {error, Reason} -> throw({rollback, Reason})
+    end.
+
+legacy_high_water(Conn, Key, FromUid, ToUid) ->
+    Sql = <<
+        "SELECT greatest(",
+        "coalesce((SELECT seq FROM public.msg_store_seq WHERE conv_key=$1),0),",
+        "coalesce((SELECT max(conv_seq) FROM public.msg_store WHERE chat_type='c2c' AND conv_key=$1),0),",
+        "coalesce((SELECT max(conv_seq) FROM public.msg_store_staging WHERE type='c2c' ",
+        "AND least(from_id,to_id)=$2 AND greatest(from_id,to_id)=$3),0),",
+        "coalesce((SELECT max(conv_seq) FROM public.msg_c2c ",
+        "WHERE least(from_id,to_id)=$2 AND greatest(from_id,to_id)=$3),0)",
+        ") AS high_water"
+    >>,
+    case elib_pg:query(Conn, Sql, [Key, min(FromUid, ToUid), max(FromUid, ToUid)]) of
+        {ok, [#{<<"high_water">> := HighWater}]} when is_integer(HighWater), HighWater >= 0 -> HighWater;
+        {ok, Other} -> throw({rollback, {invalid_legacy_high_water_result, Other}});
+        {error, Reason} -> throw({rollback, Reason})
+    end.
+
+verify_prepared(Conn, Key, Epoch, JournalStart, ConvStart, HighWater) ->
+    Sql = <<
+        "SELECT partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state ",
+        "FROM public.msg_journal_c2c_cutover WHERE partition_key=$1 AND cutover_epoch=$2 FOR UPDATE"
+    >>,
+    case elib_pg:query(Conn, Sql, [Key, Epoch]) of
+        {ok, [#{<<"journal_start_seq">> := JournalStart, <<"conv_start_seq">> := ConvStart,
+                <<"legacy_high_water_seq">> := HighWater, <<"state">> := <<"prepared">>} = Mapping]} ->
+            {ok, Mapping};
+        {ok, [_]} -> throw({rollback, cutover_epoch_conflict});
+        {ok, []} -> throw({rollback, cutover_mapping_not_persisted});
+        {ok, Other} -> throw({rollback, {ambiguous_cutover_mapping, Other}});
+        {error, Reason} -> throw({rollback, Reason})
+    end.
+
+tx_result({ok, Value}) -> Value;
+tx_result({rollback, Reason}) -> {error, Reason};
+tx_result({error, Reason}) -> {error, Reason};
+tx_result(Other) -> Other.
