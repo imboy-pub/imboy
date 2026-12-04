@@ -82,15 +82,15 @@ default_projector_consumer_matches_required_consumer_test() ->
     ).
 
 wal_required_consumer_is_accepted_test() ->
-    ok = application:set_env(imboy_journal, required_consumers, [<<"pg_projector">>]),
-    ?assertEqual(ok, msg_journal_projector:validate_journal_contract(wal, <<"pg_projector">>)).
+    ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
+    ?assertEqual(ok, msg_journal_projector:validate_journal_contract(wal, <<"postgres-projector-v1">>)).
 
 legacy_engine_is_rejected_test() ->
     ?assertEqual({error, projector_requires_wal_storage_engine},
-                 msg_journal_projector:validate_journal_contract(legacy, <<"pg_projector">>)).
+                 msg_journal_projector:validate_journal_contract(legacy, <<"postgres-projector-v1">>)).
 
 unregistered_consumer_is_rejected_test() ->
-    ok = application:set_env(imboy_journal, required_consumers, [<<"pg_projector">>]),
+    ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
     ?assertEqual({error, {projector_not_required_consumer, <<"other">>}},
                  msg_journal_projector:validate_journal_contract(wal, <<"other">>)).
 
@@ -111,7 +111,7 @@ wal_replay_and_checkpoint_test_() ->
 
 wal_replay_and_checkpoint(Dir) ->
     ok = file:set_cwd(Dir),
-    Consumer = <<"pg_projector">>,
+    Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
     ok = application:load(imboy_journal),
     ok = application:set_env(imboy_journal, data_dir, filename:join(Dir, "journal")),
@@ -153,7 +153,7 @@ checkpoint_requires_exact_machine_ack_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun checkpoint_requires_exact_machine_ack/0) end}.
 
 checkpoint_requires_exact_machine_ack() ->
-    Consumer = <<"pg_projector">>,
+    Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
     Page = [#{partition_key => Partition, partition_seq => 1}],
     ok = meck:new(imboy_journal, [no_link]),
