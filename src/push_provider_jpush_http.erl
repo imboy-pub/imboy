@@ -69,8 +69,8 @@ await_response(ConnPid, StreamRef, Host, Deadline, HttpTimeout, BodyTimeout) ->
     after
         %% Cancel the stream even when an await expires; cached connection
         %% reuse must not retain a timed-out response in flight.
-        _ = catch gun:cancel(ConnPid, StreamRef),
-        _ = catch gun:flush(StreamRef)
+        _ = cancel_stream_safely(ConnPid, StreamRef),
+        _ = flush_stream_safely(StreamRef)
     end.
 
 %% ===================================================================
@@ -119,7 +119,7 @@ open_and_cache_conn(Key, Host, Port, Deadline) ->
                 end
             catch
                 Class:Reason:Stack ->
-                    _ = catch gun:close(ConnPid),
+                    _ = close_connection_safely(ConnPid),
                     erase(Key),
                     erlang:raise(Class, Reason, Stack)
             end;
@@ -140,4 +140,21 @@ close_cached_conn(Host) ->
             ok;
         _ ->
             ok
+    end.
+
+%% OTP 29-compatible best-effort cleanup helpers. Preserve the adapter's
+%% previous behavior: cleanup errors must not replace the primary result.
+cancel_stream_safely(ConnPid, StreamRef) ->
+    try gun:cancel(ConnPid, StreamRef)
+    catch Class:Reason -> {error, {Class, Reason}}
+    end.
+
+flush_stream_safely(StreamRef) ->
+    try gun:flush(StreamRef)
+    catch Class:Reason -> {error, {Class, Reason}}
+    end.
+
+close_connection_safely(ConnPid) ->
+    try gun:close(ConnPid)
+    catch Class:Reason -> {error, {Class, Reason}}
     end.
