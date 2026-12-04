@@ -83,6 +83,7 @@ jobs:
           python3 -m py_compile scripts/release/prepare_release_evidence_bundle.py
           python3 -m unittest discover -s docker -p test_release_evidence_bundle.py -v
           python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
+          python3 -m unittest discover -s docker -p test_publish_images_contract.py -v
           python3 -m unittest discover -s docker -p test_verify_registry_platforms.py -v
           python3 -m unittest discover -s docker -p test_promotion_workflow.py -v
           python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
