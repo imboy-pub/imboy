@@ -12,7 +12,8 @@ so callback writes must be idempotent by event_id.
 """.
 
 -export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
-         normalize_page_result/1, validate_journal_contract/2]).
+         normalize_page_result/1, validate_journal_contract/2,
+         validate_event_page/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -106,6 +107,28 @@ project_partition(Partition, State) ->
             FromSeq = Position + 1,
             case read_page(Partition, FromSeq, BatchSize, Timeout) of
                 {ok, Events} when is_list(Events), Events =/= [] ->
+                    case validate_event_page(Partition, FromSeq, Events) of
+                        ok -> project_validated_page(Callback, Consumer, Partition, Events, State);
+                        {error, Reason} ->
+                            {{error, {invalid_journal_page, Reason}},
+                             State#{last_error => {invalid_journal_page, Reason}}}
+                    end;
+                {ok, []} ->
+                    {ok, State};
+                {timeout, _} = TimeoutResult ->
+                    {{error, TimeoutResult}, State#{last_error => TimeoutResult}};
+                Error ->
+                    {{error, {journal_read_failed, Error}},
+                     State#{last_error => {journal_read, Error}}}
+            end;
+        {ok, Position} when is_integer(Position), Position >= 0 ->
+            project_from_position(Partition, Position, State);
+        Error ->
+            {{error, {checkpoint_position_failed, Error}},
+             State#{last_error => {checkpoint_position, Error}}}
+    end.
+
+project_validated_page(Callback, Consumer, Partition, Events, State) ->
                     case apply_projection(Callback, Consumer, Partition, Events) of
                         ok ->
                             LastSeq = maps:get(partition_seq, lists:last(Events)),
@@ -135,6 +158,26 @@ project_partition(Partition, State) ->
             {{error, {checkpoint_position_failed, Error}},
              State#{last_error => {checkpoint_position, Error}}}
     end.
+
+validate_event_page(Partition, FromSeq, Events)
+    when is_binary(Partition), is_integer(FromSeq), FromSeq > 0, is_list(Events), Events =/= [] ->
+    validate_event_page_items(Partition, FromSeq, Events);
+validate_event_page(_Partition, _FromSeq, []) ->
+    ok;
+validate_event_page(_Partition, _FromSeq, _Events) ->
+    {error, invalid_page_arguments}.
+
+validate_event_page_items(_Partition, _ExpectedSeq, []) ->
+    ok;
+validate_event_page_items(Partition, ExpectedSeq, [Event | Rest]) when is_map(Event) ->
+    EventPartition = maps:get(partition_key, Event, undefined),
+    EventSeq = maps:get(partition_seq, Event, undefined),
+    case EventPartition =:= Partition andalso EventSeq =:= ExpectedSeq of
+        true -> validate_event_page_items(Partition, ExpectedSeq + 1, Rest);
+        false -> {error, {sequence_or_partition_mismatch, ExpectedSeq, EventPartition, EventSeq}}
+    end;
+validate_event_page_items(_Partition, ExpectedSeq, [_ | _]) ->
+    {error, {invalid_event, ExpectedSeq}}.
 
 project_from_position(Partition, Position, State) ->
     %% Compatibility for Journal API adapters returning the bare checkpoint.
