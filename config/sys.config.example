@@ -26,6 +26,7 @@
         {projector_max_poll_interval_ms, 30000},
         {projector_timeout_ms, 5000},
         {projector_batch_size, 100},
+        {projector_max_partitions_per_poll, 8},
         %% ====================================================================
         %% SECTION A — 网络与服务端口
         %% Section A — Networking & service ports

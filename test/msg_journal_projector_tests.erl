@@ -34,6 +34,26 @@ timeout_override_is_bounded_test() ->
     application:unset_env(imboy, projector_timeout_ms).
 
 
+
+select_partition_batch_is_bounded_test() ->
+    Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}, {<<"p4">>, 4}],
+    ?assertEqual({[{<<"p1">>, 1}, {<<"p2">>, 2}], <<"p2">>},
+                 msg_journal_projector:select_partition_batch(Partitions, undefined, 2)).
+
+select_partition_batch_rotates_without_starvation_test() ->
+    Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}, {<<"p4">>, 4}],
+    {First, Cursor1} = msg_journal_projector:select_partition_batch(Partitions, undefined, 2),
+    {Second, Cursor2} = msg_journal_projector:select_partition_batch(Partitions, Cursor1, 2),
+    ?assertEqual([<<"p1">>, <<"p2">>], [P || {P, _} <- First]),
+    ?assertEqual([<<"p3">>, <<"p4">>], [P || {P, _} <- Second]),
+    ?assertEqual(<<"p4">>, Cursor2).
+
+select_partition_batch_wraps_around_test() ->
+    Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}],
+    {Selected, Cursor} = msg_journal_projector:select_partition_batch(Partitions, <<"p3">>, 2),
+    ?assertEqual([<<"p1">>, <<"p2">>], [P || {P, _} <- Selected]),
+    ?assertEqual(<<"p2">>, Cursor).
+
 retry_delay_starts_at_poll_interval_with_bounded_jitter_test() ->
     {1, Delay} = msg_journal_projector:retry_delay(1000, 30000, 0),
     ?assert(Delay >= 1000),

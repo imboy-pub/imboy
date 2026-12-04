@@ -13,7 +13,7 @@ so callback writes must be idempotent by event_id.
 
 -export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
          normalize_page_result/1, validate_journal_contract/2,
-         validate_event_page/3, retry_delay/3]).
+         validate_event_page/3, retry_delay/3, select_partition_batch/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -49,7 +49,9 @@ init_projector(ConsumerId) ->
                 last_error => undefined,
                 projected_batches => 0,
                 consecutive_failures => 0,
-                retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS)
+                retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
+                max_partitions_per_poll => env(projector_max_partitions_per_poll, 8),
+                partition_cursor => undefined
             },
     self() ! poll,
     {ok, State}.
@@ -68,6 +70,11 @@ handle_cast(_Message, State) ->
 handle_info(poll, #{running := false} = State) ->
     case journal_partitions(State) of
         {ok, Partitions} ->
+            {Selected, NextCursor} = select_partition_batch(
+                Partitions,
+                maps:get(partition_cursor, State, undefined),
+                maps:get(max_partitions_per_poll, State)
+            ),
             {NewState0, Failed} = lists:foldl(
                 fun({Partition, HighSeq}, {AccState, HadFailure}) ->
                     case project_partition(Partition, HighSeq, AccState) of
@@ -76,9 +83,10 @@ handle_info(poll, #{running := false} = State) ->
                     end
                 end,
                 {State#{running => true}, false},
-                Partitions
+                Selected
             ),
-            NewState = schedule_next_poll(NewState0#{running => false}, Failed),
+            NewState1 = NewState0#{partition_cursor => NextCursor},
+            NewState = schedule_next_poll(NewState1#{running => false}, Failed),
             {noreply, NewState};
         {error, Reason} ->
             NewState = schedule_next_poll(
@@ -249,6 +257,32 @@ validate_journal_contract(legacy, _ConsumerId) ->
 validate_journal_contract(_Engine, _ConsumerId) ->
     {error, invalid_journal_storage_engine}.
 
+%% Process a bounded rotating window of partitions per poll. This keeps
+%% one slow PG partition from monopolizing the single Projector process for
+%% an unbounded number of sequential timeouts, while ensuring later partitions
+%% are eventually visited. Per-partition ordering remains serial.
+-spec select_partition_batch([{binary(), term()}], binary() | undefined, pos_integer()) ->
+    {[{binary(), term()}], binary() | undefined}.
+select_partition_batch([], _Cursor, _Limit) ->
+    {[], undefined};
+select_partition_batch(Partitions, Cursor, Limit)
+    when is_list(Partitions), is_integer(Limit), Limit > 0 ->
+    Rotated = rotate_after_cursor(Partitions, Cursor),
+    Selected = lists:sublist(Rotated, Limit),
+    NextCursor = case Selected of
+        [] -> Cursor;
+        _ -> element(1, lists:last(Selected))
+    end,
+    {Selected, NextCursor}.
+
+rotate_after_cursor(Partitions, undefined) ->
+    Partitions;
+rotate_after_cursor(Partitions, Cursor) ->
+    case lists:splitwith(fun({Partition, _}) -> Partition =/= Cursor end, Partitions) of
+        {_Before, []} -> Partitions;
+        {Before, [_Current | After]} -> After ++ Before ++ [_Current]
+    end.
+
 schedule_next_poll(State, false) ->
     Delay = maps:get(poll_ms, State),
     erlang:send_after(Delay, self(), poll),
@@ -287,6 +321,8 @@ validate_config() ->
          is_integer(BatchSize) andalso BatchSize > 0
          andalso is_integer(PollMs) andalso PollMs > 0
          andalso is_integer(MaxPollMs) andalso MaxPollMs >= PollMs
+         andalso is_integer(env(projector_max_partitions_per_poll, 8))
+         andalso env(projector_max_partitions_per_poll, 8) > 0
          andalso is_integer(Timeout) andalso Timeout > 0 of
         true -> ok;
         false -> {error, invalid_journal_projector_configuration}
