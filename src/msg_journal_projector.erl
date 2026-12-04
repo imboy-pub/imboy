@@ -83,7 +83,8 @@ code_change(_OldVersion, State, _Extra) ->
     {ok, State}.
 
 run_partition_once(Partition) ->
-    gen_server:call(?MODULE, {run_partition, Partition}, infinity).
+    Timeout = env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
+    gen_server:call(?MODULE, {run_partition, Partition}, Timeout + 1000).
 
 project_partition(Partition, State) ->
     Consumer = maps:get(consumer_id, State),
@@ -178,7 +179,10 @@ validate_config() ->
     BatchSize = env(batch_size, ?DEFAULT_BATCH_SIZE),
     PollMs = env(poll_interval_ms, ?DEFAULT_POLL_MS),
     Timeout = env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
-    case is_atom(Callback) andalso is_integer(BatchSize) andalso BatchSize > 0
+    case is_atom(Callback) andalso Callback =/= undefined andalso
+         code:ensure_loaded(Callback) =:= {module, Callback} andalso
+         erlang:function_exported(Callback, project_batch, 3) andalso
+         is_integer(BatchSize) andalso BatchSize > 0
          andalso is_integer(PollMs) andalso PollMs > 0
          andalso is_integer(Timeout) andalso Timeout > 0 of
         true -> ok;
