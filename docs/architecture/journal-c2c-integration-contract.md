@@ -139,7 +139,7 @@ During PG outage:
 
 This document specifies the integration contract only. As of this commit:
 - Backend Makefile `DEPS` now includes `ra` and `imboy_journal`; `dep_imboy_journal` is pinned to the CI-verified Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, and `relx.config` packages the Journal application.
-- `imboy_app:maybe_start_journal/0` starts Journal only when `{imboy, journal_enabled}` is explicitly `true`; the example config defaults it to `false`, and an enabled-but-failing Journal startup fails fast.
+- `imboy_app:maybe_start_journal/0` starts Journal only when `{imboy, journal_enabled}` is explicitly `true`; the example config defaults it to `false`. Enabling requires `storage_engine=wal`, `mode=single|cluster`, and an absolute persistent `data_dir`; invalid config or Journal startup failure is fail-fast. Application readiness also becomes `degraded` when Journal is enabled but its Ra membership/leader health is unavailable.
 - `msg_c2c_logic:stage_and_send_c2c/11` still calls PostgreSQL `msg_store_ds:stage_with_sequence`.
 - No PostgreSQL Projector implementing the transaction/checkpoint contract is wired.
 - No authorization lease implementation is wired.
