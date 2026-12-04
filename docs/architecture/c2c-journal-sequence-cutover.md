@@ -90,3 +90,12 @@ A prepared mapping is not a reservation: legacy PostgreSQL C2C writes remain all
 prepared 映射不是写入预约：状态仍为 `prepared` 时旧 PostgreSQL C2C 写入继续允许。因此 `activate/3` 会重新获取同一会话 advisory lock、读取 prepared 行、重新计算所有旧消息副本的当前最大序号，只有它与记录的 `legacy_high_water_seq` 完全一致才激活。如果准备后又接受了旧 PG 消息，激活会以 `legacy_high_water_changed_since_prepare` 失败，必须使用新 epoch 重新准备。
 
 Pure validation is covered by `msg_journal_c2c_cutover_repo_tests`. Live PostgreSQL race/fencing integration tests are still required.
+## 2.5 Fence every legacy C2C writer / 覆盖全部旧 C2C 写入入口
+
+The ownership fence is applied after the shared conversation advisory lock in both `stage_tx/5` and `formal_tx/5`. This covers staging acceptance and direct formal-table C2C writes; protecting staging alone would leave a bypass around Journal ownership.
+
+旧写入 fencing 已在 `stage_tx/5` 和 `formal_tx/5` 中、共享会话 advisory lock 之后执行。这样同时覆盖 staging 接受路径和直接写正式表的 C2C 路径；只保护 staging 会留下绕过 Journal ownership 的入口。
+
+Added a real PostgreSQL integration case to `personal_order_delivery_pg_tests`: create an active cutover row, assert both staging and direct formal writers fail with `journal_owns_c2c_conversation`, assert neither message row is inserted, then retire (not delete) the immutable mapping fixture.
+
+**Validation pending:** this integration test has been committed but has not yet run against the repository's PostgreSQL CI environment.
