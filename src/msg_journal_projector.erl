@@ -306,6 +306,8 @@ partition_retry(Partition, Retries, Base, MaxDelay)
     Previous = maps:get(Partition, Retries, #{}),
     PreviousFailures = maps:get(failures, Previous, 0),
     {Failures, Delay} = retry_delay(Base, MaxDelay, PreviousFailures),
+    %% Retry deadlines are process-local monotonic timestamps. Keep them in
+    %% memory only; never persist or compare them across VM restarts.
     RetryAt = erlang:monotonic_time(millisecond) + Delay,
     {maps:put(Partition, #{failures => Failures, retry_after_ms => RetryAt}, Retries), Delay}.
 
