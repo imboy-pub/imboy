@@ -150,8 +150,9 @@ project_validated_page(Callback, Consumer, Partition, Events, State) ->
             LastSeq = maps:get(partition_seq, lists:last(Events)),
             case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
                 {ok, {ok, checkpointed, LastSeq}, _Leader} ->
-                    {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
-                                last_error => undefined}};
+                    %% Retry/error state is cleared by clear_partition_retry/2
+                    %% for this partition only; keep other partitions' errors visible.
+                    {ok, State#{projected_batches => maps:get(projected_batches, State) + 1}};
                 Error ->
                     {{error, {journal_checkpoint_failed, Error}},
                      State#{last_error => {journal_checkpoint, Error}}}
@@ -340,7 +341,11 @@ prune_partition_retries(Partitions, State) ->
         fun(Partition, _Entry) -> maps:is_key(Partition, Active) end,
         maps:get(partition_retries, State, #{})
     ),
-    State#{partition_retries => Retries}.
+    LastError = case map_size(Retries) of
+        0 -> undefined;
+        _ -> maps:get(last_error, State, undefined)
+    end,
+    State#{partition_retries => Retries, last_error => LastError}.
 
 schedule_partition_poll(State) ->
     Base = maps:get(poll_ms, State),
