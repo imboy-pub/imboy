@@ -285,7 +285,8 @@ offboarding_evidence_must_match_member_revision_test() ->
 
 offboarding_stamp_is_bound_to_projected_member_test() ->
     with_pg(fun() ->
-        meck:expect(elib_pg, execute, fun(conn, Sql, [1, 10, <<"person">>]) ->
+        %% BE16-c1：4 元参数序对齐（$1 source_id/$2 org/$3 ext/$4 source_kind）
+        meck:expect(elib_pg, execute, fun(conn, Sql, [1, 10, <<"person">>, <<"application">>]) ->
             ?assertNotEqual(nomatch, binary:match(Sql, <<"m.user_id=s.projected_user_id">>)),
             ?assertNotEqual(nomatch, binary:match(Sql, <<"m.organization_id=s.organization_id">>)),
             ?assertNotEqual(nomatch, binary:match(Sql, <<"m.status='removed'">>)),
@@ -316,9 +317,14 @@ source_department_admin_is_preserved_test() ->
     with_pg(fun() ->
         meck:new(organization_department_pg, [non_strict, no_link]),
         try
+            %% BE16-c1：BE04 签名演进（Source→parts 取 Kind/SourceId）后
+            %% SELECT 参数序=[$1 source_id, $2 org, $3 user, $4 source_kind]——
+            %% stub 子句随 4 元对齐（application 语义经 parts/1 整数兼容不变）
             meck:expect(elib_pg, query, fun
-                (conn, _, [1, 10, 42]) -> {ok, [#{<<"department_id">> => 20}]};
-                (conn, _, [20, 42]) -> {ok, [#{<<"user_id">> => 42}]}
+                (conn, _, [1, 10, 42, <<"application">>]) ->
+                    {ok, [#{<<"department_id">> => 20}]};
+                (conn, _, [20, 42]) ->
+                    {ok, [#{<<"user_id">> => 42}]}
             end),
             meck:expect(organization_department_pg, delete_member_tx, fun(conn, 20, 42) ->
                 {ok, not_present}
