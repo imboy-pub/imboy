@@ -66,5 +66,14 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('imboy-release-evidence-$VERSION.tar.gz', block)
         self.assertIn('gh release download "v$VERSION"', block)
 
+    def test_dockerhub_credentials_are_loaded_only_after_ghcr_evidence_gated_promotion(self):
+        ghcr_login = self.workflow.index('      - name: Login to GHCR')
+        promotion = self.workflow.index('      - name: Promote accepted GHCR digests to immutable release tags')
+        dockerhub_login = self.workflow.index('      - name: Login to Docker Hub')
+        copy = self.workflow.index('      - name: Copy four approved GHCR release tags to Docker Hub')
+        self.assertLess(ghcr_login, promotion)
+        self.assertLess(promotion, dockerhub_login)
+        self.assertLess(dockerhub_login, copy)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
