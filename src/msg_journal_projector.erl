@@ -13,7 +13,8 @@ so callback writes must be idempotent by event_id.
 
 -export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
          normalize_page_result/1, validate_journal_contract/2,
-         validate_event_page/3, retry_delay/3, select_partition_batch/3]).
+         validate_event_page/3, retry_delay/3, select_partition_batch/3,
+         partition_retry/4, partition_retry_due/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -51,7 +52,8 @@ init_projector(ConsumerId) ->
                 consecutive_failures => 0,
                 retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
                 max_partitions_per_poll => env(projector_max_partitions_per_poll, 8),
-                partition_cursor => undefined
+                partition_cursor => undefined,
+                partition_retries => #{}
             },
     self() ! poll,
     {ok, State}.
@@ -77,16 +79,27 @@ handle_info(poll, #{running := false} = State) ->
             ),
             {NewState0, Failed} = lists:foldl(
                 fun({Partition, HighSeq}, {AccState, HadFailure}) ->
-                    case project_partition(Partition, HighSeq, AccState) of
-                        {ok, NextState} -> {NextState, HadFailure};
-                        {{error, _Reason}, NextState} -> {NextState, true}
+                    case partition_retry_due(
+                        Partition,
+                        maps:get(partition_retries, AccState, #{}),
+                        erlang:monotonic_time(millisecond)
+                    ) of
+                        false ->
+                            {AccState, HadFailure};
+                        true ->
+                            case project_partition(Partition, HighSeq, AccState) of
+                                {ok, NextState} ->
+                                    {clear_partition_retry(Partition, NextState), HadFailure};
+                                {{error, Reason}, NextState} ->
+                                    {record_partition_retry(Partition, Reason, NextState), true}
+                            end
                     end
                 end,
                 {State#{running => true}, false},
                 Selected
             ),
             NewState1 = NewState0#{partition_cursor => NextCursor},
-            NewState = schedule_next_poll(NewState1#{running => false}, Failed),
+            NewState = schedule_partition_poll(NewState1#{running => false}),
             {noreply, NewState};
         {error, Reason} ->
             NewState = schedule_next_poll(
@@ -282,6 +295,53 @@ rotate_after_cursor(Partitions, Cursor) ->
         {_Before, []} -> Partitions;
         {Before, [_Current | After]} -> After ++ Before ++ [_Current]
     end.
+
+%% Per-partition retry state prevents a single unavailable/slow partition
+%% from applying a global backoff to healthy partitions.
+-spec partition_retry(binary(), map(), pos_integer(), pos_integer()) -> {map(), pos_integer()}.
+partition_retry(Partition, Retries, Base, MaxDelay)
+    when is_binary(Partition), is_map(Retries) ->
+    Previous = maps:get(Partition, Retries, #{}),
+    PreviousFailures = maps:get(failures, Previous, 0),
+    {Failures, Delay} = retry_delay(Base, MaxDelay, PreviousFailures),
+    RetryAt = erlang:monotonic_time(millisecond) + Delay,
+    {maps:put(Partition, #{failures => Failures, retry_after_ms => RetryAt}, Retries), Delay}.
+
+-spec partition_retry_due(binary(), map(), integer()) -> boolean().
+partition_retry_due(Partition, Retries, NowMs)
+    when is_binary(Partition), is_map(Retries), is_integer(NowMs) ->
+    case maps:find(Partition, Retries) of
+        error -> true;
+        {ok, Entry} -> maps:get(retry_after_ms, Entry, 0) =< NowMs
+    end.
+
+record_partition_retry(Partition, Reason, State) ->
+    Base = maps:get(poll_ms, State),
+    MaxDelay = env(projector_max_poll_interval_ms, 30000),
+    {Retries, Delay} = partition_retry(
+        Partition, maps:get(partition_retries, State, #{}), Base, MaxDelay
+    ),
+    State#{partition_retries => Retries,
+           last_error => {partition_projection, Partition, Reason},
+           retry_delay_ms => Delay}.
+
+clear_partition_retry(Partition, State) ->
+    Retries = maps:remove(Partition, maps:get(partition_retries, State, #{})),
+    State#{partition_retries => Retries, last_error => undefined}.
+
+schedule_partition_poll(State) ->
+    Base = maps:get(poll_ms, State),
+    Now = erlang:monotonic_time(millisecond),
+    Pending = [
+        max(1, maps:get(retry_after_ms, Entry) - Now)
+        || {_Partition, Entry} <- maps:to_list(maps:get(partition_retries, State, #{}))
+    ],
+    Delay = case Pending of
+        [] -> Base;
+        _ -> min(Base, lists:min(Pending))
+    end,
+    erlang:send_after(Delay, self(), poll),
+    State#{retry_delay_ms => Delay}.
 
 schedule_next_poll(State, false) ->
     Delay = maps:get(poll_ms, State),

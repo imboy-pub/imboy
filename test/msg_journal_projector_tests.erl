@@ -35,6 +35,23 @@ timeout_override_is_bounded_test() ->
 
 
 
+
+partition_retry_state_is_independent_test() ->
+    {Retries1, Delay1} = msg_journal_projector:partition_retry(<<"p1">>, #{}, 1000, 30000),
+    ?assert(Delay1 >= 1000),
+    ?assert(Delay1 =< 1250),
+    {Retries2, Delay2} = msg_journal_projector:partition_retry(<<"p2">>, Retries1, 1000, 30000),
+    ?assert(Delay2 >= 1000),
+    ?assert(Delay2 =< 1250),
+    ?assertEqual(1, maps:get(failures, maps:get(<<"p1">>, Retries2))),
+    ?assertEqual(1, maps:get(failures, maps:get(<<"p2">>, Retries2))).
+
+partition_retry_due_is_scoped_to_partition_test() ->
+    Retries = #{<<"p1">> => #{failures => 2, retry_after_ms => 5000}},
+    ?assertEqual(false, msg_journal_projector:partition_retry_due(<<"p1">>, Retries, 4999)),
+    ?assertEqual(true, msg_journal_projector:partition_retry_due(<<"p1">>, Retries, 5000)),
+    ?assertEqual(true, msg_journal_projector:partition_retry_due(<<"p2">>, Retries, 1)).
+
 select_partition_batch_is_bounded_test() ->
     Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}, {<<"p4">>, 4}],
     ?assertEqual({[{<<"p1">>, 1}, {<<"p2">>, 2}], <<"p2">>},
