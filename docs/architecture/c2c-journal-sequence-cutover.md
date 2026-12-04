@@ -67,3 +67,19 @@ The mapping origin fields are immutable at the database layer. Only `prepared ->
 - 尚未实现排空旧事务并原子切换会话 owner epoch 的 fencing 激活流程。
 - 尚未实现 Projector Callback 在同一事务读取映射、转换序号、写消息并提交 PG checkpoint。
 - 尚未完成真实 PostgreSQL 并发 prepare、epoch fencing、重复投影、回滚和提交后崩溃重放测试。
+## 2.3 Repository preparation and legacy writer fence / Repository 准备与旧写入入口 fencing
+
+Backend now adds `msg_journal_c2c_cutover_repo:prepare/4`, `activate/2`, and `active_mapping/1`.
+
+- `prepare/4` obtains the same `c2c_order:<conv_key>` transaction advisory lock used by `personal_message_order_repo`, computes the legacy high-water mark across `msg_store_seq`, `msg_store`, `msg_store_staging`, and `msg_c2c`, and inserts/verifies an immutable `prepared` mapping.
+- `activate/2` obtains the same lock, thereby waiting for in-flight legacy acceptance transactions to finish, then transitions exactly one prepared mapping to active.
+- `personal_message_order_repo:stage_tx/5` now checks for an active Journal mapping under that same conversation lock. If active, the legacy PostgreSQL C2C writer fails closed with `journal_owns_c2c_conversation`.
+- This serializes preparation/activation against the existing C2C sequence allocator and prevents old PostgreSQL acceptance from continuing after activation.
+
+Backend 现在新增 `msg_journal_c2c_cutover_repo:prepare/4`、`activate/2` 和 `active_mapping/1`：
+- `prepare/4` 使用与现有 C2C 序号分配相同的 `c2c_order:<conv_key>` 事务 advisory lock，跨 `msg_store_seq`、`msg_store`、`msg_store_staging`、`msg_c2c` 计算历史最大序号，并幂等写入/核验 prepared 映射。
+- `activate/2` 获取同一把锁，因此会等待在途旧接受事务完成，再将 prepared 映射原子切换为 active。
+- `personal_message_order_repo:stage_tx/5` 在同一会话锁下检查 active 映射；激活后旧 PostgreSQL C2C 写入会以 `journal_owns_c2c_conversation` 拒绝。
+- 这使切换准备/激活与既有 C2C 序号分配串行化，避免激活后旧 PostgreSQL 接受入口继续写入。
+
+**Not yet complete / 尚未完成：** the Journal-side acceptance path does not yet require/validate the active mapping epoch, and the Projector Callback does not yet read the mapping and atomically insert the message plus PostgreSQL checkpoint. No live PostgreSQL integration test has run for prepare/activate/fencing; this code must remain behind the feature branch until those tests pass.
