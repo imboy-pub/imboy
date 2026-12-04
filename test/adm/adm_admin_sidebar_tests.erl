@@ -33,9 +33,20 @@
     {<<"AI 满意度统计"/utf8>>, <<"/customer-service/ai/metrics">>, <<"customer_service:read">>, [1, 2]}
 ]).
 
+%% BE18（AD07 needs_review 闭合）：后端下发菜单补集成系统入口；
+%% C1 九项核心与 AI 四项扩展合同保持独立，BE18 叶单列。
+%% 叶形态逐字镜像前端兜底 public/sidebar-menu.json（admin 仓，只读参考）。
+-define(BE18_LEAVES, [
+    {<<"系统集成接入"/utf8>>, <<"/enterprise/integration-systems">>, <<"enterprise_business:read">>, [
+        1, 2
+    ]}
+]).
+
 current_leaves() ->
     {Before, After} = lists:split(6, ?C1_LEAVES),
-    Before ++ ?AI_LEAVES ++ After.
+    %% BE18 叶插入「应用与集成」之后（After 首元素即 /enterprise/applications）
+    [ApplicationsLeaf | Rest] = After,
+    Before ++ ?AI_LEAVES ++ [ApplicationsLeaf] ++ ?BE18_LEAVES ++ Rest.
 
 -define(SEAT_WORKBENCH_PATH, <<"/customer-service/workspace">>).
 
@@ -75,7 +86,10 @@ contract_triples(Children) ->
 sidebar_enterprise_group_exists_test_() ->
     [
         ?_assertMatch(#{<<"children">> := [_ | _]}, enterprise_group()),
-        ?_assertEqual(length(?C1_LEAVES) + length(?AI_LEAVES), length(enterprise_children()))
+        ?_assertEqual(
+            length(?C1_LEAVES) + length(?AI_LEAVES) + length(?BE18_LEAVES),
+            length(enterprise_children())
+        )
     ].
 
 %%--------------------------------------------------------------------
@@ -239,4 +253,38 @@ sidebar_enterprise_forbidden_entries_absent_test_() ->
     ],
     [
         ?_assertEqual([], [P || P <- Forbidden, lists:member(P, AllPaths)])
+    ].
+
+%%--------------------------------------------------------------------
+%% 7. BE18：items 树含 /enterprise/integration-systems 叶（唯一），
+%%    icon/label/roles/permission 形态与前端兜底逐字段一致
+%%    （oracle：fetchSidebarMenuConfig first-success-wins 无合并，
+%%    后端下发形态即生产部署形态的菜单入口真源）
+%%--------------------------------------------------------------------
+
+sidebar_integration_systems_entry_test_() ->
+    ByPath = [
+        C
+     || C <- enterprise_children(),
+        maps:get(<<"path">>, C) =:= <<"/enterprise/integration-systems">>
+    ],
+    [
+        ?_assertMatch(
+            [
+                #{
+                    <<"icon">> := <<"KeyRound">>,
+                    <<"label">> := <<"系统集成接入"/utf8>>
+                }
+            ],
+            [maps:with([<<"icon">>, <<"label">>], C) || C <- ByPath]
+        ),
+        ?_assertEqual(
+            [
+                #{
+                    <<"roles">> => [1, 2],
+                    <<"permission">> => <<"enterprise_business:read">>
+                }
+            ],
+            [maps:with([<<"roles">>, <<"permission">>], C) || C <- ByPath]
+        )
     ].
