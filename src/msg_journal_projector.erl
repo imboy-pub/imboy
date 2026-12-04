@@ -129,34 +129,21 @@ project_partition(Partition, State) ->
     end.
 
 project_validated_page(Callback, Consumer, Partition, Events, State) ->
-                    case apply_projection(Callback, Consumer, Partition, Events) of
-                        ok ->
-                            LastSeq = maps:get(partition_seq, lists:last(Events)),
-                            case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
-                                {ok, _Reply, _Leader} ->
-                                    {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
-                                                last_error => undefined}};
-                                Error ->
-                                    {{error, {journal_checkpoint_failed, Error}},
-                                     State#{last_error => {journal_checkpoint, Error}}}
-                            end;
-                        {error, Reason} ->
-                            {{error, {projection_failed, Reason}},
-                             State#{last_error => {projection, Reason}}}
-                    end;
-                {ok, []} ->
-                    {ok, State};
-                {timeout, _} = TimeoutResult ->
-                    {{error, TimeoutResult}, State#{last_error => TimeoutResult}};
+    Timeout = maps:get(timeout_ms, State),
+    case apply_projection(Callback, Consumer, Partition, Events) of
+        ok ->
+            LastSeq = maps:get(partition_seq, lists:last(Events)),
+            case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
+                {ok, _Reply, _Leader} ->
+                    {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
+                                last_error => undefined}};
                 Error ->
-                    {{error, {journal_read_failed, Error}},
-                     State#{last_error => {journal_read, Error}}}
+                    {{error, {journal_checkpoint_failed, Error}},
+                     State#{last_error => {journal_checkpoint, Error}}}
             end;
-        {ok, Position} when is_integer(Position), Position >= 0 ->
-            project_from_position(Partition, Position, State);
-        Error ->
-            {{error, {checkpoint_position_failed, Error}},
-             State#{last_error => {checkpoint_position, Error}}}
+        {error, Reason} ->
+            {{error, {projection_failed, Reason}},
+             State#{last_error => {projection, Reason}}}
     end.
 
 validate_event_page(Partition, FromSeq, Events)
