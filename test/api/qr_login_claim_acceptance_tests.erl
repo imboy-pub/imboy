@@ -178,13 +178,20 @@ pg_failure_fail_closed_real_dead_connection_test_() ->
         epgsql:close(Conn),
         try
             meck:new(pooler, [no_link, passthrough]),
-            meck:expect(pooler, take_member, fun(pgsql) -> Conn end),
-            meck:expect(pooler, return_member, fun(_, _) -> ok end),
+            %% elib_pg_deadline:checkout/3 now borrows through take_member/2
+            %% in its lease-owner process. Mock that active API (not the old
+            %% legacy take_member/1 path), and keep the synthetic dead member
+            %% out of the real pool when the lease owner discards it.
+            meck:expect(pooler, take_member, fun(pgsql, _Timeout) -> Conn end),
+            meck:expect(pooler, return_member, fun(_, _, _) -> ok end),
             install_transport_observer(),
             ?assertMatch(
                 {error, {pg_error, _}},
                 qr_login_session_repo:claim_login_token(ST)
             ),
+            %% Guard against silently regressing to the legacy pooler API:
+            %% the bounded checkout path must have consumed the dead fixture.
+            ?assert(meck:num_calls(pooler, take_member, 2) > 0),
             ?assertMatch(
                 {error, {pg_error, _}},
                 qr_login_session_repo:transition_confirm(ScannedST, ?UID, ?TOKEN)
