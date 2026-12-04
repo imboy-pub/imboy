@@ -51,6 +51,10 @@
     configure_system_tx/3,
     replay_tx/3,
     admin_replay_tx/2,
+    %% BE11-c1：GI-17/18 adm webhook 配置/轮换（adm_enterprise_integration_handler
+    %% 调用；BE11 落地时漏导出——dialyzer missing-or-unexported，运行时 undef）
+    admin_create_webhook_tx/4,
+    admin_rotate_webhook_tx/2,
     emit_event_tx/4,
     emit_event_failed/4,
     emit_ping_tx/2,
