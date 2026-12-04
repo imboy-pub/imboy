@@ -171,5 +171,18 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('actions/download-artifact@v6', promote)
         self.assertIn('environment: dockerhub-production', promote)
 
+    def test_promotion_script_revalidates_evidence_before_registry_reads_or_writes(self):
+        promoter = (ROOT / 'scripts/release/release_promote.sh').read_text(encoding='utf-8')
+        apply_guard = promoter.index('if [[ "$apply" = true ]]; then')
+        evidence_check = promoter.index('validation/validate_release_evidence.py')
+        temp_setup = promoter.index('tmp="$(mktemp -d)"')
+        source_lookup = promoter.index('source_digest="$(docker buildx imagetools inspect')
+        first_write = promoter.index('docker buildx imagetools create')
+        self.assertLess(apply_guard, evidence_check)
+        self.assertLess(evidence_check, temp_setup)
+        self.assertLess(temp_setup, source_lookup)
+        self.assertLess(source_lookup, first_write)
+        self.assertIn('IMBOY_RELEASE_EVIDENCE_FILE', promoter)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
