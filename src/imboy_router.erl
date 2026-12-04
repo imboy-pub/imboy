@@ -1772,6 +1772,11 @@ open() ->
         <<"/api/v1/user/show">>,
         <<"/api/v1/refreshtoken">>,
         <<"/api/v1/passport/login">>,
+        %% BE10 GI-32（INT01-FROZEN）：SSO 登录交换公开匿名——根命名空间
+        %% 挂载（:87）之外还须入本白名单，否则 auth_middleware 先 401
+        %% "未登录"（E2E10 腿实测接线缺口；持 ticket+code_verifier 自证，
+        %% handler 侧验签/consume fail-closed）
+        <<"/sso/login/exchange">>,
         <<"/api/v1/passport/quick_login">>,
         <<"/api/v1/passport/alipay_login">>,
         <<"/api/v1/passport/alipay_authinfo">>,
