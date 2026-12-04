@@ -245,7 +245,7 @@ formal_variants(S) ->
                 )
             end},
             {3, fun(T, M, P, F, To, ST, MT, E) ->
-                msg_c2c_repo:write_msg(T, M, P, F, To, ST, MT, E, <<"2026-12-01T00:00:00Z">>)
+                msg_c2c_repo:write_msg(T, M, P, F, To, ST, MT, E, <<"2026-12-01 00:00:00+00">>)
             end},
             {4, fun msg_c2c_repo:write_msg_if_absent/8},
             {5, fun(T, M, P, F, To, ST, MT, E) ->
