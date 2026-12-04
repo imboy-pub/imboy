@@ -72,10 +72,11 @@ handle_cast(_Message, State) ->
 handle_info(poll, #{running := false} = State) ->
     case journal_partitions(State) of
         {ok, Partitions} ->
+            State0 = prune_partition_retries(Partitions, State),
             {Selected, NextCursor} = select_partition_batch(
                 Partitions,
-                maps:get(partition_cursor, State, undefined),
-                maps:get(max_partitions_per_poll, State)
+                maps:get(partition_cursor, State0, undefined),
+                maps:get(max_partitions_per_poll, State0)
             ),
             {NewState0, _Failed} = lists:foldl(
                 fun({Partition, HighSeq}, {AccState, HadFailure}) ->
@@ -95,7 +96,7 @@ handle_info(poll, #{running := false} = State) ->
                             end
                     end
                 end,
-                {State#{running => true}, false},
+                {State0#{running => true}, false},
                 Selected
             ),
             NewState1 = NewState0#{partition_cursor => NextCursor},
@@ -327,7 +328,19 @@ record_partition_retry(Partition, Reason, State) ->
 
 clear_partition_retry(Partition, State) ->
     Retries = maps:remove(Partition, maps:get(partition_retries, State, #{})),
-    State#{partition_retries => Retries, last_error => undefined}.
+    LastError = case map_size(Retries) of
+        0 -> undefined;
+        _ -> maps:get(last_error, State, undefined)
+    end,
+    State#{partition_retries => Retries, last_error => LastError}.
+
+prune_partition_retries(Partitions, State) ->
+    Active = maps:from_list([{Partition, true} || {Partition, _} <- Partitions]),
+    Retries = maps:filter(
+        fun(Partition, _Entry) -> maps:is_key(Partition, Active) end,
+        maps:get(partition_retries, State, #{})
+    ),
+    State#{partition_retries => Retries}.
 
 schedule_partition_poll(State) ->
     Base = maps:get(poll_ms, State),
