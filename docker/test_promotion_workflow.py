@@ -100,14 +100,15 @@ class PromotionWorkflowTest(unittest.TestCase):
     def test_final_platform_verification_precedes_digest_receipt_generation(self):
         platforms = self.workflow.index('      - name: Verify AMD64 and ARM64 in all eight registry manifests')
         receipt = self.workflow.index('      - name: Verify four GHCR and Docker Hub digests and create receipt')
-        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6', receipt)
         self.assertLess(platforms, receipt)
         self.assertLess(receipt, upload)
         self.assertIn('verify_registry_platforms.py', self.workflow[platforms:receipt])
         self.assertIn('verify_dual_registry.sh', self.workflow[receipt:upload])
 
     def test_both_machine_readable_receipts_are_uploaded_as_one_audit_artifact(self):
-        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        cross_check = self.workflow.index('      - name: Cross-validate both release receipts')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6', cross_check)
         publish_summary = self.workflow.index('      - name: Publish receipt summary')
         block = self.workflow[upload:publish_summary]
         self.assertIn('dual-registry-receipt.json', block)
@@ -125,12 +126,74 @@ class PromotionWorkflowTest(unittest.TestCase):
 
     def test_receipt_cross_validation_precedes_artifact_upload(self):
         cross_check = self.workflow.index('      - name: Cross-validate both release receipts')
-        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6', cross_check)
         self.assertLess(cross_check, upload)
         block = self.workflow[cross_check:upload]
         self.assertIn('verify_release_receipts.py', block)
         self.assertIn('IMBOY_DUAL_REGISTRY_RECEIPT:', block)
         self.assertIn('IMBOY_REGISTRY_PLATFORM_RECEIPT:', block)
+
+    def test_registry_write_permissions_are_isolated_to_approval_gated_job(self):
+        self.assertIn('permissions:\n  contents: read', self.workflow)
+        self.assertNotIn('permissions:\n  contents: read\n  packages: write', self.workflow)
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        promote = self.workflow.split('  promote:', 1)[1]
+        self.assertIn('permissions:\n      contents: read', validate)
+        self.assertNotIn('packages: write', validate)
+        self.assertIn('needs: validate', promote)
+        self.assertIn('packages: write', promote)
+        self.assertIn('environment: dockerhub-production', promote)
+        self.assertIn('actions/upload-artifact@v6', validate)
+        self.assertIn('actions/download-artifact@v6', promote)
+
+    def test_read_only_preflight_has_no_registry_secrets_or_login_actions(self):
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        self.assertNotIn('secrets.', validate)
+        self.assertNotIn('docker/login-action', validate)
+        self.assertNotIn('packages: write', validate)
+        self.assertLess(validate.index('validate_release_evidence.py'), validate.index('actions/upload-artifact@v6'))
+
+    def test_protected_environment_is_declared_before_registry_credentials_are_loaded(self):
+        promote = self.workflow.split('  promote:', 1)[1]
+        environment = promote.index('environment: dockerhub-production')
+        ghcr_credentials = promote.index('password: ${{ secrets.GITHUB_TOKEN }}')
+        dockerhub_credentials = promote.index('password: ${{ secrets.DOCKERHUB_TOKEN }}')
+        self.assertLess(environment, ghcr_credentials)
+        self.assertLess(environment, dockerhub_credentials)
+        self.assertLess(promote.index('needs: validate') if 'needs: validate' in promote else 0, environment)
+
+    def test_validated_evidence_handoff_survives_production_approval_window(self):
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        promote = self.workflow.split('  promote:', 1)[1]
+        self.assertIn('retention-days: 7', validate)
+        self.assertIn('name: validated-release-evidence-${{ inputs.version }}', validate)
+        self.assertIn('name: validated-release-evidence-${{ inputs.version }}', promote)
+        self.assertIn('actions/download-artifact@v6', promote)
+        self.assertIn('environment: dockerhub-production', promote)
+
+    def test_promotion_script_revalidates_evidence_before_registry_reads_or_writes(self):
+        promoter = (ROOT / 'scripts/release/release_promote.sh').read_text(encoding='utf-8')
+        apply_guard = promoter.index('if [[ "$apply" = true ]]; then')
+        evidence_check = promoter.index('validation/validate_release_evidence.py')
+        temp_setup = promoter.index('tmp="$(mktemp -d)"')
+        source_lookup = promoter.index('source_digest="$(docker buildx imagetools inspect')
+        first_write = promoter.index('docker buildx imagetools create')
+        self.assertLess(apply_guard, evidence_check)
+        self.assertLess(evidence_check, temp_setup)
+        self.assertLess(temp_setup, source_lookup)
+        self.assertLess(source_lookup, first_write)
+        self.assertIn('IMBOY_RELEASE_EVIDENCE_FILE', promoter)
+
+    def test_evidence_handoff_hash_manifest_is_created_and_verified_before_registry_login(self):
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        promote = self.workflow.split('  promote:', 1)[1]
+        self.assertIn('find . -type f ! -name .handoff.sha256 -print0 | sort -z | xargs -0 sha256sum > .handoff.sha256', validate)
+        integrity = promote.index('Verify validated evidence handoff integrity')
+        locate = promote.index('Locate validated release evidence')
+        ghcr_login = promote.index('Login to GHCR')
+        self.assertLess(integrity, locate)
+        self.assertLess(locate, ghcr_login)
+        self.assertIn('sha256sum --check --strict .handoff.sha256', promote[integrity:locate])
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -53,8 +53,9 @@ imboy-release-evidence-VERSION.tar.gz
 1. 打开 GitHub Actions → `Promote four images to both registries`。
 2. 选择 `Run workflow`，使用已审核的 `vVERSION` 对应分支/tag。
 3. 将 `confirm_production` 明确选择为 `YES`（默认 `NO`），填写 VERSION 和四个 GHCR digest 引用。
-4. 提交后等待 `dockerhub-production` Environment 审批；审批人先核对 Release Evidence、镜像 digest 和目标版本。
-5. 审批通过后，工作流依次执行：输入校验 → 下载/安全解包证据 → 完整证据校验 → GHCR 晋升 → Docker Hub 登录 → Skopeo `--all --preserve-digests` 复制 → 对 GHCR 与 Docker Hub 共八个版本引用逐一验证 `linux/amd64` 和 `linux/arm64` manifest → 双仓 digest 核验 → 上传 JSON receipt。任一 Registry 镜像缺少任一平台时，流程必须在生成收据前失败。
+4. 提交后先由无 Registry 写权限的 `validate` Job 校验 Release Evidence 和四个 digest 输入，并将已验证证据暂存为 1 天有效的私有 Actions Artifact。
+5. `promote` Job 随后请求 `dockerhub-production` Environment 审批；审批人核对 Release Evidence、镜像 digest 和目标版本。只有审批通过后，具有 `packages: write` 的 Job 才会启动并加载 Registry 凭据。
+6. 审批通过后，工作流依次执行：输入校验 → 下载/安全解包证据 → 完整证据校验 → GHCR 晋升 → Docker Hub 登录 → Skopeo `--all --preserve-digests` 复制 → 对 GHCR 与 Docker Hub 共八个版本引用逐一验证 `linux/amd64` 和 `linux/arm64` manifest → 双仓 digest 核验 → 上传 JSON receipt。任一 Registry 镜像缺少任一平台时，流程必须在生成收据前失败。
 
 工作流不会重建镜像。它拒绝浮动 tag、错误仓库、证据过期、附件摘要不匹配、已有冲突版本标签和任何无法确认目标标签缺失的 Registry 错误。
 
@@ -81,3 +82,11 @@ imboy-release-evidence-VERSION.tar.gz
 - 不得把 CI 通过、候选构建成功或工作流已合并表述为真实双仓发布完成。
 
 发布成功后必须同时归档两个机器可读文件：`dual-registry-receipt.json`（四镜像 GHCR/Docker Hub manifest digest 一致性）和 `registry-platform-receipt.json`（GHCR 与 Docker Hub 八个版本引用的 AMD64/ARM64 完整性）。两者由同一个 Actions Artifact 保存；任一文件缺失都应使上传步骤失败。
+
+### Registry write permission isolation
+
+The workflow separates evidence preflight from Registry mutation. The `validate` job has only `contents: read`, downloads and safely validates the operator evidence, then transfers the extracted evidence through a seven-day private Actions artifact. Only the dependent `promote` job receives `packages: write` and enters the `dockerhub-production` Environment. The promotion script repeats the evidence validation immediately before GHCR writes.
+
+生产权限边界：顶层仅授予 `contents: read`；证据预检 Job 也仅有 `contents: read`。`packages: write` 仅授予受 `dockerhub-production` Environment 保护的 `promote` Job。不得将写权限提升到 workflow 顶层。
+
+The validated-evidence handoff artifact is retained for seven days so a normal human approval delay does not invalidate the preflight. If approval exceeds that window, the workflow fails closed and the operator must rerun preflight; it must not bypass approval or reuse stale evidence.

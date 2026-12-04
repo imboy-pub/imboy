@@ -34,18 +34,18 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: four-image-promotion-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
-  promote:
-    name: Evidence-gated GHCR and Docker Hub promotion
+  validate:
+    name: Read-only release evidence preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: dockerhub-production
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,6 +95,44 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/release/validation/validate_release_evidence.py "$IMBOY_RELEASE_EVIDENCE_FILE" "$VERSION" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"
+          cd "$RUNNER_TEMP/release-evidence"
+          find . -type f ! -name .handoff.sha256 -print0 | sort -z | xargs -0 sha256sum > .handoff.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: validated-release-evidence-${{ inputs.version }}
+          path: ${{ runner.temp }}/release-evidence/
+          if-no-files-found: error
+          retention-days: 7
+  promote:
+    name: Evidence-gated GHCR and Docker Hub promotion
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    environment: dockerhub-production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ inputs.version }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: validated-release-evidence-${{ inputs.version }}
+          path: ${{ runner.temp }}/release-evidence
+      - name: Verify validated evidence handoff integrity
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-evidence"
+          [[ -s .handoff.sha256 ]]
+          sha256sum --check --strict .handoff.sha256
+      - name: Locate validated release evidence
+        id: evidence
+        run: |
+          set -euo pipefail
+          mapfile -t evidence_files < <(find "$RUNNER_TEMP/release-evidence" -type f -name release-evidence.json -print)
+          [[ "${#evidence_files[@]}" = 1 ]] || { echo 'expected exactly one validated release-evidence.json' >&2; exit 1; }
+          echo "file=${evidence_files[0]}" >> "$GITHUB_OUTPUT"
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
