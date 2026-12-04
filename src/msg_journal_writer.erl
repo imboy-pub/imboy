@@ -9,7 +9,7 @@ A successful result means the Ra quorum committed the event; it is the only
 result that may be used as the durable SERVER_ACK boundary.
 """.
 
--export([append/1]).
+-export([append/1, c2c_partition_key/2, c2c_idempotency_key/3]).
 
 -type event() :: #{
     event_id := binary(),
@@ -62,3 +62,24 @@ append(#{event_id := EventId,
     end;
 append(_Event) ->
     {error, invalid_c2c_journal_event}.
+
+%% Canonical symmetric conversation partition. Reuse the same key function
+%% used by historical message archive/history queries; never partition by sender.
+-spec c2c_partition_key(integer(), integer()) -> binary().
+c2c_partition_key(FromUid, ToUid)
+    when is_integer(FromUid), FromUid > 0, is_integer(ToUid), ToUid > 0,
+         FromUid =/= ToUid ->
+    msg_archive_ds:conv_key_c2c(FromUid, ToUid).
+
+%% Stable producer-scoped retry identity. Sender device is included so two
+%% authenticated devices cannot accidentally share a client message namespace.
+-spec c2c_idempotency_key(integer(), binary(), binary()) -> binary().
+c2c_idempotency_key(FromUid, SenderDid, MsgId)
+    when is_integer(FromUid), FromUid > 0, is_binary(SenderDid),
+         is_binary(MsgId), byte_size(MsgId) > 0 ->
+    iolist_to_binary([
+        integer_to_binary(FromUid), <<":">>,
+        integer_to_binary(byte_size(SenderDid)), <<":">>, SenderDid, <<":">>,
+        integer_to_binary(byte_size(MsgId)), <<":">>, MsgId
+    ]).
+
