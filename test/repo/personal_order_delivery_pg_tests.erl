@@ -25,6 +25,8 @@ delivery_order_test_() ->
                     {"archive_false_23505_keeps_staging_then_retry", fun archive_unique_retry/1},
                     {"archive_replay_rejects_different_identity_and_content",
                         fun archive_replay_conflicts/1},
+                    {"active Journal ownership fences both staging and direct formal C2C writers",
+                        fun journal_owner_fences_legacy_writers/1},
                     {"c2g_legacy_archive_replay_keeps_original_sequence", fun c2g_replay/1}
                 ]
             ]}
@@ -48,6 +50,45 @@ run(F) ->
         F(S)
     after
         cleanup(S)
+    end.
+
+
+journal_owner_fences_legacy_writers(S) ->
+    A = maps:get(a, S),
+    B = maps:get(b, S),
+    Key = maps:get(key, S),
+    Epoch = 901,
+    execute(
+        <<"INSERT INTO public.msg_journal_c2c_cutover ",
+          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
+          "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
+        [Key, Epoch]
+    ),
+    try
+        StagingMsg = msg(A, 901),
+        ?assertMatch(
+            {error, {journal_owns_c2c_conversation, Epoch}},
+            stage(S, StagingMsg)
+        ),
+        FormalMsg = msg(A, 902),
+        Ts = timestamp(),
+        ?assertMatch(
+            {error, {journal_owns_c2c_conversation, Epoch}},
+            msg_c2c_repo:write_msg(Ts, FormalMsg, cipher(), A, B, Ts, <<"text">>, metadata())
+        ),
+        ?assertEqual(0, scalar(
+            <<"SELECT count(*) FROM public.msg_store_staging WHERE msg_id=$1">>,
+            [StagingMsg]
+        )),
+        ?assertEqual(0, scalar(
+            <<"SELECT count(*) FROM public.msg_c2c WHERE msg_id=$1">>,
+            [FormalMsg]
+        ))
+    after
+        execute(
+            <<"DELETE FROM public.msg_journal_c2c_cutover WHERE partition_key=$1 AND cutover_epoch=$2">>,
+            [Key, Epoch]
+        )
     end.
 
 formal_variants(S) ->
