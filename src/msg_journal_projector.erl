@@ -38,7 +38,7 @@ init([]) ->
     end.
 
 init_projector(ConsumerId) ->
-            State = #{
+    State = #{
                 consumer_id => ConsumerId,
                 callback => env(projector_callback, undefined),
                 batch_size => env(batch_size, ?DEFAULT_BATCH_SIZE),
@@ -48,8 +48,8 @@ init_projector(ConsumerId) ->
                 last_error => undefined,
                 projected_batches => 0
             },
-            self() ! poll,
-            {ok, State}.
+    self() ! poll,
+    {ok, State}.
 
 handle_call(status, _From, State) ->
     {reply, maps:without([callback], State), State};
@@ -209,6 +209,8 @@ validate_journal_contract(wal, ConsumerId) when is_binary(ConsumerId), byte_size
         true -> ok;
         false -> {error, {projector_not_required_consumer, ConsumerId}}
     end;
+validate_journal_contract(wal, _ConsumerId) ->
+    {error, invalid_projector_consumer_id};
 validate_journal_contract(legacy, _ConsumerId) ->
     {error, projector_requires_wal_storage_engine};
 validate_journal_contract(_Engine, _ConsumerId) ->
