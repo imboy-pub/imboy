@@ -47,12 +47,21 @@ invalid_config_fails_fast() ->
 journal_startup_gate_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
         fun journal_disabled_by_default/0,
+        fun journal_enabled_rejects_legacy_engine/0,
         fun journal_invalid_flag_fails_fast/0
     ]}.
 
 journal_disabled_by_default() ->
     application:unset_env(imboy, journal_enabled),
     ?assertEqual(ok, imboy_app:maybe_start_journal()).
+
+journal_enabled_rejects_legacy_engine() ->
+    application:set_env(imboy, journal_enabled, true),
+    application:unset_env(imboy_journal, storage_engine),
+    ?assertError(
+        {invalid_config, journal_storage_engine, legacy},
+        imboy_app:maybe_start_journal()
+    ).
 
 journal_invalid_flag_fails_fast() ->
     application:set_env(imboy, journal_enabled, "yes"),
