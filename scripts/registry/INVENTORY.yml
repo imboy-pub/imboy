@@ -942,6 +942,11 @@
   purpose: "四 digest promote（默认只读）"
   evidence: "scripts/test/release_contract_test.sh"
 
+- path: scripts/release/verify_release_receipts.py
+  category: acceptance
+  disposition: keep
+  purpose: "交叉验证四镜像双仓 digest 收据与八个 Registry 引用的双架构收据"
+  evidence: "promote-four-images.yml; test_verify_release_receipts.py"
 - path: scripts/release/verify_registry_platforms.py
   category: acceptance
   disposition: keep
