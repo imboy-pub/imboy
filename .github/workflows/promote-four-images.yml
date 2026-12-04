@@ -74,6 +74,17 @@ jobs:
           archive="$RUNNER_TEMP/release-evidence-download/imboy-release-evidence-$VERSION.tar.gz"
           evidence_file="$(python3 scripts/release/prepare_release_evidence_bundle.py "$archive" "$RUNNER_TEMP/release-evidence")"
           echo "file=$evidence_file" >> "$GITHUB_OUTPUT"
+      - name: Validate release evidence before loading registry credentials
+        env:
+          VERSION: ${{ inputs.version }}
+          BACKEND_REF: ${{ inputs.backend_ref }}
+          ADMIN_REF: ${{ inputs.admin_ref }}
+          WIDGET_REF: ${{ inputs.widget_ref }}
+          PG18_REF: ${{ inputs.pg18_ref }}
+          IMBOY_RELEASE_EVIDENCE_FILE: ${{ steps.evidence.outputs.file }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/validation/validate_release_evidence.py "$IMBOY_RELEASE_EVIDENCE_FILE" "$VERSION" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:

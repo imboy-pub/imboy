@@ -75,5 +75,18 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertLess(promotion, dockerhub_login)
         self.assertLess(dockerhub_login, copy)
 
+    def test_release_evidence_is_validated_before_any_registry_credentials_load(self):
+        evidence = self.workflow.index('      - name: Validate release evidence before loading registry credentials')
+        ghcr_login = self.workflow.index('      - name: Login to GHCR')
+        dockerhub_login = self.workflow.index('      - name: Login to Docker Hub')
+        promote = self.workflow.index('      - name: Promote accepted GHCR digests to immutable release tags')
+        self.assertLess(evidence, ghcr_login)
+        self.assertLess(evidence, dockerhub_login)
+        self.assertLess(ghcr_login, promote)
+        block = self.workflow[evidence:ghcr_login]
+        self.assertIn('validate_release_evidence.py', block)
+        self.assertIn('IMBOY_RELEASE_EVIDENCE_FILE: ${{ steps.evidence.outputs.file }}', block)
+        self.assertIn('"$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"', block)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
