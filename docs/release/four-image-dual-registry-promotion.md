@@ -15,6 +15,8 @@
 
 证据包必须包含且仅包含一个 `release-evidence.json`，以及该 JSON 引用的普通文件附件。压缩包路径必须相对、无 `..`，不允许符号链接/硬链接。解包总大小不得超过 100 MiB，成员数不得超过 2048。
 
+可从仓库模板 [`release-evidence.template.json`](./release-evidence.template.json) 复制起始结构。模板中的 `PENDING`、占位版本和占位 digest 都会被校验器拒绝；必须由责任人按实际情况填写，不能将模板直接作为正式证据包。
+
 JSON 顶层字段：
 
 - `schema_version`: 整数 `1`。
