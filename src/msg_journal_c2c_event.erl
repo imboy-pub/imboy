@@ -31,7 +31,7 @@ encode(Context) when is_map(Context) ->
             try jsone:encode(Payload) of
                 Encoded when is_binary(Encoded) ->
                     {ok, #{
-                        event_id => maps:get(msg_id, Context),
+                        event_id => event_id(Context),
                         idempotency_key => msg_journal_writer:c2c_idempotency_key(
                             maps:get(from_id, Context),
                             maps:get(sender_did, Context, <<>>),
@@ -62,6 +62,16 @@ decode(Binary) when is_binary(Binary) ->
     end;
 decode(_) ->
     {error, invalid_c2c_event_payload}.
+
+event_id(Context) ->
+    From = integer_to_binary(maps:get(from_id, Context)),
+    SenderDid = maps:get(sender_did, Context, <<>>),
+    MsgId = maps:get(msg_id, Context),
+    iolist_to_binary([
+        <<"c2c:">>, From, <<":">>,
+        integer_to_binary(byte_size(SenderDid)), <<":">>, SenderDid, <<":">>,
+        integer_to_binary(byte_size(MsgId)), <<":">>, MsgId
+    ]).
 
 validate(Context) ->
     Required = [msg_id, from_id, to_id, msg_type, action, payload_json, created_at, server_ts, accepted_at],
