@@ -10,6 +10,7 @@ components=(backend pg18 admin widget)
 ghcr=ghcr.io/imboy-pub
 hub=docker.io/imboy
 receipt="${IMBOY_DUAL_REGISTRY_RECEIPT:-$root/dual-registry-receipt.json}"
+rm -f -- "$receipt"
 rows=()
 for component in "${components[@]}"; do
   gh_ref="$ghcr/imboy-$component:$version"

@@ -82,6 +82,14 @@ class VerifyRegistryPlatformsTest(unittest.TestCase):
         self.assertIn("missing required platforms: linux/arm64", result.stderr)
         self.assertFalse(self.receipt.exists())
 
+    def test_failed_rerun_removes_previous_success_receipt(self):
+        success = self.run_check()
+        self.assertEqual(success.returncode, 0, success.stdout + success.stderr)
+        self.assertTrue(self.receipt.exists())
+        failure = self.run_check(missing_arm=True)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertFalse(self.receipt.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -43,6 +43,8 @@ def main():
     version = sys.argv[1]
     checked = 0
     images = []
+    output = Path(os.environ.get("IMBOY_REGISTRY_PLATFORM_RECEIPT", "registry-platform-receipt.json"))
+    output.unlink(missing_ok=True)
     for component in COMPONENTS:
         for registry in REGISTRIES:
             name = f"{registry}/imboy-{component}:{version}" if registry.startswith("ghcr") else f"{registry}/{component}:{version}"
@@ -54,7 +56,6 @@ def main():
     if checked != 8:
         raise SystemExit("incomplete platform verification")
     receipt = {"schema_version": 1, "version": version, "verified_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "required_platforms": ["linux/amd64", "linux/arm64"], "images": images, "all_platforms_present": True}
-    output = Path(os.environ.get("IMBOY_REGISTRY_PLATFORM_RECEIPT", "registry-platform-receipt.json"))
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(receipt, indent=2) + chr(10), encoding="utf-8")
     print(f"PASS all eight registry references contain both platforms; receipt: {output}")
