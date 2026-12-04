@@ -117,12 +117,30 @@ maybe_start_journal() ->
         false ->
             ok;
         true ->
+            ok = validate_journal_runtime_config(),
             case application:ensure_all_started(imboy_journal) of
                 {ok, _Started} -> ok;
                 {error, Reason} -> erlang:error({journal_start_failed, Reason})
             end;
         Other ->
             erlang:error({invalid_config, journal_enabled, Other})
+    end.
+
+
+validate_journal_runtime_config() ->
+    case application:get_env(imboy_journal, storage_engine, legacy) of
+        wal -> ok;
+        OtherEngine -> erlang:error({invalid_config, journal_storage_engine, OtherEngine})
+    end,
+    case application:get_env(imboy_journal, mode, single) of
+        single -> ok;
+        cluster -> ok;
+        OtherMode -> erlang:error({invalid_config, journal_mode, OtherMode})
+    end,
+    DataDir = application:get_env(imboy_journal, data_dir, "data/imboy_journal"),
+    case filename:pathtype(DataDir) of
+        absolute -> ok;
+        _ -> erlang:error({invalid_config, journal_data_dir_must_be_absolute, DataDir})
     end.
 
 start_listener(Dispatch, StartMode) ->
