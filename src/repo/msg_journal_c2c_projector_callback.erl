@@ -1,0 +1,208 @@
+-module(msg_journal_c2c_projector_callback).
+-moduledoc """
+C2C Journal projection callback.
+
+All staging writes and the PG-side contiguous checkpoint are committed in one
+PostgreSQL transaction. The Journal checkpoint is advanced by msg_journal_projector
+only after this callback returns ok.
+""".
+-export([project_batch/3]).
+
+-spec project_batch(binary(), binary(), [map()]) -> ok | {error, term()}.
+project_batch(ConsumerId, Partition, Events)
+    when is_binary(ConsumerId), byte_size(ConsumerId) > 0,
+         is_binary(Partition), byte_size(Partition) > 0,
+         is_list(Events), Events =/= [] ->
+    tx_result(elib_pg:with_tx(fun(Conn) ->
+        ensure_checkpoint(Conn, ConsumerId, Partition),
+        LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
+        {LastProjected, _Mapping} = project_events(
+            Conn, Partition, Events, LastCommitted, undefined
+        ),
+        update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
+        ok
+    end));
+project_batch(_ConsumerId, _Partition, []) ->
+    ok;
+project_batch(_, _, _) ->
+    {error, invalid_projector_batch}.
+
+ensure_checkpoint(Conn, Consumer, Partition) ->
+    Sql = <<"INSERT INTO public.msg_journal_projector_checkpoint ",
+            "(consumer_id,partition_key,last_partition_seq) VALUES ($1,$2,0) ",
+            "ON CONFLICT (consumer_id,partition_key) DO NOTHING">>,
+    execute(Conn, Sql, [Consumer, Partition]).
+
+lock_checkpoint(Conn, Consumer, Partition) ->
+    Sql = <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
+            "WHERE consumer_id=$1 AND partition_key=$2 FOR UPDATE">>,
+    case query(Conn, Sql, [Consumer, Partition]) of
+        [#{<<"last_partition_seq">> := Seq}] when is_integer(Seq), Seq >= 0 -> Seq;
+        Other -> throw({rollback, {invalid_projector_checkpoint, Other}})
+    end.
+
+project_events(_Conn, _Partition, [], LastSeq, Mapping) ->
+    {LastSeq, Mapping};
+project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(Event) ->
+    EventPartition = maps:get(partition_key, Event, undefined),
+    JournalSeq = maps:get(partition_seq, Event, undefined),
+    case EventPartition =:= Partition andalso is_integer(JournalSeq) andalso JournalSeq > 0 of
+        false -> throw({rollback, invalid_journal_event_position});
+        true -> ok
+    end,
+    case msg_journal_c2c_event:decode(maps:get(payload, Event, undefined)) of
+        {ok, Payload} ->
+            Mapping = case Mapping0 of
+                undefined -> load_active_mapping(Conn, Partition);
+                Existing -> Existing
+            end,
+            ConvStart = maps:get(<<"conv_start_seq">>, Mapping),
+            JournalStart = maps:get(<<"journal_start_seq">>, Mapping),
+            {ok, ConvSeq} = case msg_journal_c2c_sequence:map(
+                JournalSeq, JournalStart, ConvStart
+            ) of
+                {ok, Value} -> {ok, Value};
+                {error, Reason} -> throw({rollback, Reason})
+            end,
+            case JournalSeq =< LastSeq of
+                true ->
+                    verify_existing_projection(Conn, Payload, ConvSeq),
+                    project_events(Conn, Partition, Rest, LastSeq, Mapping);
+                false when JournalSeq =:= LastSeq + 1 ->
+                    project_one(Conn, Payload, ConvSeq),
+                    project_events(Conn, Partition, Rest, JournalSeq, Mapping);
+                false ->
+                    throw({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}})
+            end;
+        {error, Reason} ->
+            throw({rollback, {invalid_c2c_event_payload, Reason}})
+    end;
+project_events(_Conn, _Partition, [_ | _], _LastSeq, _Mapping) ->
+    throw({rollback, invalid_journal_event}).
+
+load_active_mapping(Conn, Partition) ->
+    Sql = <<"SELECT journal_start_seq,conv_start_seq,cutover_epoch ",
+            "FROM public.msg_journal_c2c_cutover ",
+            "WHERE partition_key=$1 AND state='active' FOR SHARE">>,
+    case query(Conn, Sql, [Partition]) of
+        [#{<<"journal_start_seq">> := JStart, <<"conv_start_seq">> := CStart,
+           <<"cutover_epoch">> := Epoch}]
+            when is_integer(JStart), JStart > 0, is_integer(CStart), CStart > 0,
+                 is_integer(Epoch), Epoch > 0 ->
+            #{<<"journal_start_seq">> => JStart, <<"conv_start_seq">> => CStart,
+              <<"cutover_epoch">> => Epoch};
+        [] -> throw({rollback, no_active_cutover});
+        Other -> throw({rollback, {invalid_active_cutover, Other}})
+    end.
+
+project_one(Conn, Payload, ConvSeq) ->
+    From = maps:get(<<"from_id">>, Payload),
+    To = maps:get(<<"to_id">>, Payload),
+    MsgId = maps:get(<<"msg_id">>, Payload),
+    case find_existing(Conn, MsgId) of
+        [] -> insert_staging(Conn, Payload, ConvSeq);
+        Rows -> verify_identity_rows(Rows, From, To, ConvSeq)
+    end.
+
+verify_existing_projection(Conn, Payload, ConvSeq) ->
+    MsgId = maps:get(<<"msg_id">>, Payload),
+    From = maps:get(<<"from_id">>, Payload),
+    To = maps:get(<<"to_id">>, Payload),
+    case find_existing(Conn, MsgId) of
+        [] -> throw({rollback, {pg_checkpoint_ahead_of_projection, MsgId, ConvSeq}});
+        Rows -> verify_identity_rows(Rows, From, To, ConvSeq)
+    end.
+
+find_existing(Conn, MsgId) ->
+    Sql = <<"SELECT from_id,to_id,conv_seq FROM public.msg_store_staging ",
+            "WHERE type='c2c' AND msg_id=$1 ",
+            "UNION ALL SELECT from_id,to_id,conv_seq FROM public.msg_c2c WHERE msg_id=$1 ",
+            "UNION ALL SELECT from_id,to_id,conv_seq FROM public.msg_store ",
+            "WHERE chat_type='c2c' AND msg_id=$1">>,
+    query(Conn, Sql, [MsgId]).
+
+verify_identity_rows(Rows, From, To, ConvSeq) ->
+    Matches = lists:all(fun(Row) ->
+        maps:get(<<"from_id">>, Row) =:= From andalso
+        maps:get(<<"to_id">>, Row) =:= To andalso
+        maps:get(<<"conv_seq">>, Row) =:= ConvSeq
+    end, Rows),
+    case Matches of
+        true -> ok;
+        false -> throw({rollback, {c2c_projection_identity_conflict, Rows}})
+    end.
+
+insert_staging(Conn, Payload, ConvSeq) ->
+    From = maps:get(<<"from_id">>, Payload),
+    To = maps:get(<<"to_id">>, Payload),
+    MsgId = maps:get(<<"msg_id">>, Payload),
+    Row0 = #{
+        id => elib_tsid:generate(msg_store),
+        type => <<"c2c">>,
+        msg_id => MsgId,
+        msg_type => maps:get(<<"msg_type">>, Payload),
+        action => maps:get(<<"action">>, Payload),
+        e2ee => jsonb_value(maps:get(<<"e2ee">>, Payload, null)),
+        payload => jsonb_value(maps:get(<<"payload_json">>, Payload)),
+        from_id => From,
+        to_id => To,
+        created_at => maps:get(<<"created_at">>, Payload),
+        server_ts => maps:get(<<"server_ts">>, Payload),
+        accepted_at => maps:get(<<"accepted_at">>, Payload),
+        retry_count => 0,
+        conv_seq => ConvSeq
+    },
+    Row1 = optional_row_field(<<"sender_did">>, sender_did, Payload, Row0),
+    Row2 = optional_row_field(<<"expire_at">>, expire_at, Payload, Row1),
+    Row3 = optional_row_field(<<"reply_to_msg_id">>, reply_to_msg_id, Payload, Row2),
+    Row4 = optional_row_field(<<"reply_to_from_id">>, reply_to_from_id, Payload, Row3),
+    Row = optional_row_field(<<"reply_snippet">>, reply_snippet, Payload, Row4),
+    {Sql, Params} = elib_pg_sql:insert(<<"public.msg_store_staging">>, Row),
+    case elib_pg:execute(Conn, Sql, Params) of
+        {ok, _} -> ok;
+        {error, Reason} -> throw({rollback, {c2c_staging_projection_failed, Reason}})
+    end.
+
+optional_row_field(JsonKey, RowKey, Payload, Row) ->
+    case maps:get(JsonKey, Payload, null) of
+        null -> Row;
+        Value -> Row#{RowKey => Value}
+    end.
+
+jsonb_value(null) -> null;
+jsonb_value(Value) when is_map(Value) -> jsone:encode(Value, [native_utf8]);
+jsonb_value(Value) when is_binary(Value) ->
+    try jsone:decode(Value, [{object_format, map}]) of
+        _ -> Value
+    catch
+        _:_ -> jsone:encode(Value, [native_utf8])
+    end.
+
+update_checkpoint(Conn, Consumer, Partition, LastSeq) ->
+    Sql = <<"UPDATE public.msg_journal_projector_checkpoint ",
+            "SET last_partition_seq=$3,updated_at=clock_timestamp() ",
+            "WHERE consumer_id=$1 AND partition_key=$2 AND last_partition_seq <= $3">>,
+    case elib_pg:execute(Conn, Sql, [Consumer, Partition, LastSeq]) of
+        {ok, 1} -> ok;
+        {ok, 0} -> throw({rollback, projector_checkpoint_not_advanced});
+        {ok, Count} -> throw({rollback, {unexpected_projector_checkpoint_update, Count}});
+        {error, Reason} -> throw({rollback, Reason})
+    end.
+
+query(Conn, Sql, Params) ->
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, Rows} -> Rows;
+        {error, Reason} -> throw({rollback, Reason})
+    end.
+
+execute(Conn, Sql, Params) ->
+    case elib_pg:execute(Conn, Sql, Params) of
+        {ok, _} -> ok;
+        {error, Reason} -> throw({rollback, Reason})
+    end.
+
+tx_result({ok, ok}) -> ok;
+tx_result({ok, {error, _} = Error}) -> Error;
+tx_result({rollback, Reason}) -> {error, Reason};
+tx_result({error, Reason}) -> {error, Reason};
+tx_result(Other) -> {error, {unexpected_projector_transaction_result, Other}}.
