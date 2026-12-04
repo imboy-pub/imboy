@@ -64,6 +64,8 @@ start(_Type, _Args) ->
     ok = ensure_rsa_keys(),
     ok = ensure_alipay_keys(),
     ok = maybe_migrate(),
+    %% Journal is optional during staged rollout; enabled deployments fail fast if it cannot start.
+    ok = maybe_start_journal(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
     %% 内部异常自吞，不阻断主启动链
     ok = imboy_telemetry:init(),
@@ -104,6 +106,24 @@ start(_Type, _Args) ->
     % cowboy_router:dispatch_rules()
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
+
+
+%% @private Start Journal only after an explicit feature flag.
+%% The release contains imboy_journal, but existing deployments remain on PG
+%% until topology and persistent data_dir are configured.
+-spec maybe_start_journal() -> ok.
+maybe_start_journal() ->
+    case application:get_env(imboy, journal_enabled, false) of
+        false ->
+            ok;
+        true ->
+            case application:ensure_all_started(imboy_journal) of
+                {ok, _Started} -> ok;
+                {error, Reason} -> erlang:error({journal_start_failed, Reason})
+            end;
+        Other ->
+            erlang:error({invalid_config, journal_enabled, Other})
+    end.
 
 start_listener(Dispatch, StartMode) ->
     ListenerResult =
