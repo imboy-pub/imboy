@@ -79,6 +79,9 @@ jobs:
           bash test/scripts/imboy/cleanup_db_shell_test.sh
           bash test/scripts/imboy/release_contract_test.sh
           python3 docker/test_build_images.py
+          bash -n scripts/release/verify_dual_registry.sh
+          python3 -m py_compile test/scripts/imboy/test_dev_compose.py
+          bash -n scripts/release/smoke_frontend_candidates.sh
           bash scripts/release/release_version.sh "v$(cat VERSION)"
           bash test/scripts/imboy/init_letsencrypt_test.sh
       - name: Check RTC/TURN preflight and Compose contracts

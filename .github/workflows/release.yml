@@ -422,9 +422,9 @@ jobs:
   # bun run verify:widget 覆盖），本门不重复。
   # ----------------------------------------------------------------
   smoke-candidate:
-    name: Runtime smoke (backend + PG18 candidates on dev compose)
+    name: Runtime smoke (all four exact image candidates)
     if: github.event_name == 'push'
-    needs: [build-candidate, build-pg-candidate]
+    needs: [build-candidate, build-pg-candidate, build-admin-candidate, build-widget-candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -442,18 +442,24 @@ jobs:
         env:
           BACKEND_REF: ${{ needs.build-candidate.outputs.IMAGE_DIGEST_REF }}
           PG_REF: ${{ needs.build-pg-candidate.outputs.PG_IMAGE_DIGEST_REF }}
+          ADMIN_REF: ${{ needs.build-admin-candidate.outputs.ADMIN_IMAGE_DIGEST_REF }}
+          WIDGET_REF: ${{ needs.build-widget-candidate.outputs.WIDGET_IMAGE_DIGEST_REF }}
         run: |
           set -euo pipefail
-          python3 test/scripts/imboy/test_dev_compose.py --docker "$BACKEND_REF" "$PG_REF"
+          [[ "$BACKEND_REF" =~ @sha256:[0-9a-f]{64}$ ]]
+          [[ "$PG_REF" =~ @sha256:[0-9a-f]{64}$ ]]
+          [[ "$ADMIN_REF" =~ @sha256:[0-9a-f]{64}$ ]]
+          [[ "$WIDGET_REF" =~ @sha256:[0-9a-f]{64}$ ]]
+          python3 test/scripts/imboy/test_dev_compose.py --docker "$BACKEND_REF" "$PG_REF" "$ADMIN_REF" "$WIDGET_REF"
 
   # ----------------------------------------------------------------
-  # Release Identity — 三元组的 workflow 级出口（单一聚合点）
+  # Release Identity — 四镜像候选身份的 workflow 级出口（单一聚合点）
   # ----------------------------------------------------------------
   release-identity:
-    name: Release Identity (triple)
+    name: Release Identity (four images)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [build-candidate, smoke-candidate]
+    needs: [build-candidate, build-pg-candidate, build-admin-candidate, build-widget-candidate, smoke-candidate]
     outputs:
       IMBOY_VERSION: ${{ needs.build-candidate.outputs.IMBOY_VERSION }}
       IMBOY_GIT_SHA: ${{ needs.build-candidate.outputs.IMBOY_GIT_SHA }}
@@ -461,6 +467,9 @@ jobs:
       IMAGE_NAME: ${{ needs.build-candidate.outputs.IMAGE_NAME }}
       IMAGE_REF: ${{ needs.build-candidate.outputs.IMAGE_REF }}
       IMAGE_DIGEST_REF: ${{ needs.build-candidate.outputs.IMAGE_DIGEST_REF }}
+      PG_IMAGE_DIGEST_REF: ${{ needs.build-pg-candidate.outputs.PG_IMAGE_DIGEST_REF }}
+      ADMIN_IMAGE_DIGEST_REF: ${{ needs.build-admin-candidate.outputs.ADMIN_IMAGE_DIGEST_REF }}
+      WIDGET_IMAGE_DIGEST_REF: ${{ needs.build-widget-candidate.outputs.WIDGET_IMAGE_DIGEST_REF }}
 
     steps:
       - name: Emit Release Identity to job summary
@@ -470,19 +479,30 @@ jobs:
           IMBOY_IMAGE_DIGEST: ${{ needs.build-candidate.outputs.IMBOY_IMAGE_DIGEST }}
           IMAGE_REF: ${{ needs.build-candidate.outputs.IMAGE_REF }}
           IMAGE_DIGEST_REF: ${{ needs.build-candidate.outputs.IMAGE_DIGEST_REF }}
+          PG_IMAGE_DIGEST_REF: ${{ needs.build-pg-candidate.outputs.PG_IMAGE_DIGEST_REF }}
+          ADMIN_IMAGE_DIGEST_REF: ${{ needs.build-admin-candidate.outputs.ADMIN_IMAGE_DIGEST_REF }}
+          WIDGET_IMAGE_DIGEST_REF: ${{ needs.build-widget-candidate.outputs.WIDGET_IMAGE_DIGEST_REF }}
         run: |
           set -euo pipefail
           {
-            echo "## Release Identity（三元组，计划 §3.1）"
+            echo "## Release Identity（四镜像候选）"
             echo ""
             echo '```'
             echo "IMBOY_VERSION=${IMBOY_VERSION}"
             echo "IMBOY_GIT_SHA=${IMBOY_GIT_SHA}"
             echo "IMBOY_IMAGE_DIGEST=${IMBOY_IMAGE_DIGEST}"
+            echo "BACKEND_REF=${IMAGE_DIGEST_REF}"
+            echo "PG18_REF=${PG_IMAGE_DIGEST_REF}"
+            echo "ADMIN_REF=${ADMIN_IMAGE_DIGEST_REF}"
+            echo "WIDGET_REF=${WIDGET_IMAGE_DIGEST_REF}"
             echo '```'
             echo ""
             echo "- candidate 镜像：\`${IMAGE_REF}\`"
-            echo "- digest 引用（Golden 门禁消费）：\`${IMAGE_DIGEST_REF}\`"
+            echo "- Backend：\`${IMAGE_DIGEST_REF}\`"
+            echo "- PG18：\`${PG_IMAGE_DIGEST_REF}\`"
+            echo "- Admin：\`${ADMIN_IMAGE_DIGEST_REF}\`"
+            echo "- Widget：\`${WIDGET_IMAGE_DIGEST_REF}\`"
+            echo "- 四镜像候选均通过同一个 Compose 栈的真实运行时冒烟后才生成本摘要。"
             echo ""
             echo "> digest 复打完整 VERSION 镜像 tag，并在原 Git tag 创建 Release。"
           } >> "$GITHUB_STEP_SUMMARY"
