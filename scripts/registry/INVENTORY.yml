@@ -586,6 +586,24 @@
   purpose: "v5 fixture"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
 
+- path: scripts/ci/evidence_gate.py
+  category: core
+  disposition: keep
+  purpose: "Fail-closed validator for CI evidence receipts"
+  evidence: "ci-impact.yml; test/ci/test_evidence_gate.py"
+
+- path: scripts/ci/impact_analysis.py
+  category: core
+  disposition: keep
+  purpose: "Conservative path-to-test-scope impact analysis"
+  evidence: "ci-impact.yml; test/ci/test_impact_analysis.py"
+
+- path: scripts/ci/receipt_producer.py
+  category: core
+  disposition: keep
+  purpose: "Generate provenance-bound CI evidence receipts after successful checks"
+  evidence: "ci-impact.yml; test/ci/test_receipt_producer.py"
+
 - path: scripts/ci/quality_timed.sh
   category: core
   disposition: keep
