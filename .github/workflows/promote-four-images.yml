@@ -130,6 +130,8 @@ jobs:
           PG18_REF: ${{ inputs.pg18_ref }}
         run: bash docker/build_images.sh publish --apply "$VERSION" "$BACKEND_REF" "$PG18_REF" "$ADMIN_REF" "$WIDGET_REF"
       - name: Verify AMD64 and ARM64 in all eight registry manifests
+        env:
+          IMBOY_REGISTRY_PLATFORM_RECEIPT: ${{ runner.temp }}/registry-platform-receipt.json
         run: python3 scripts/release/verify_registry_platforms.py "${{ inputs.version }}"
       - name: Verify four GHCR and Docker Hub digests and create receipt
         env:
@@ -139,7 +141,9 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: imboy-dual-registry-${{ inputs.version }}
-          path: ${{ runner.temp }}/dual-registry-receipt.json
+          path: |
+            ${{ runner.temp }}/dual-registry-receipt.json
+            ${{ runner.temp }}/registry-platform-receipt.json
           if-no-files-found: error
           retention-days: 365
       - name: Publish receipt summary
@@ -147,4 +151,5 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           echo "## Four-image dual-registry promotion: $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/registry-platform-receipt.json" >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/dual-registry-receipt.json" >> "$GITHUB_STEP_SUMMARY"

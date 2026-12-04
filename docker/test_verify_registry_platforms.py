@@ -35,7 +35,9 @@ class VerifyRegistryPlatformsTest(unittest.TestCase):
             encoding="utf-8",
         )
         docker.chmod(0o755)
+        self.receipt = self.bin / "platform-receipt.json"
         self.env = os.environ.copy()
+        self.env["IMBOY_REGISTRY_PLATFORM_RECEIPT"] = str(self.receipt)
         self.env["PATH"] = str(self.bin) + os.pathsep + self.env.get("PATH", "")
 
     def run_check(self, missing_arm=False):
@@ -52,11 +54,17 @@ class VerifyRegistryPlatformsTest(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("PASS "), 9)
+        payload = json.loads(self.receipt.read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], "1.0.0")
+        self.assertTrue(payload["all_platforms_present"])
+        self.assertEqual(len(payload["images"]), 8)
+        self.assertTrue(all(item["platforms"] == ["linux/amd64", "linux/arm64"] for item in payload["images"]))
 
     def test_missing_arm64_blocks_final_acceptance(self):
         result = self.run_check(missing_arm=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing required platforms: linux/arm64", result.stderr)
+        self.assertFalse(self.receipt.exists())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Verify both required platforms exist in all four images in both registries."""
+import datetime
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -39,15 +42,22 @@ def main():
         raise SystemExit("usage: verify_registry_platforms.py VERSION")
     version = sys.argv[1]
     checked = 0
+    images = []
     for component in COMPONENTS:
         for registry in REGISTRIES:
             name = f"{registry}/imboy-{component}:{version}" if registry.startswith("ghcr") else f"{registry}/{component}:{version}"
             platforms = inspect_index(name)
-            print(f"PASS {name}: " + ", ".join(f"{os}/{arch}" for os, arch in sorted(platforms & REQUIRED)))
+            platform_names = [f"{os}/{arch}" for os, arch in sorted(platforms & REQUIRED)]
+            print(f"PASS {name}: " + ", ".join(platform_names))
+            images.append({"component": component, "registry": registry, "reference": name, "platforms": platform_names})
             checked += 1
     if checked != 8:
         raise SystemExit("incomplete platform verification")
-    print("PASS all eight registry references contain linux/amd64 and linux/arm64")
+    receipt = {"schema_version": 1, "version": version, "verified_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "required_platforms": ["linux/amd64", "linux/arm64"], "images": images, "all_platforms_present": True}
+    output = Path(os.environ.get("IMBOY_REGISTRY_PLATFORM_RECEIPT", "registry-platform-receipt.json"))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(receipt, indent=2) + "\\n", encoding="utf-8")
+    print(f"PASS all eight registry references contain both platforms; receipt: {output}")
 
 
 if __name__ == "__main__":
