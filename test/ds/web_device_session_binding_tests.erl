@@ -105,7 +105,7 @@ check_native_rejection(Access, Refresh) ->
     try
         meck:expect(cowboy_req, header, fun(<<"imboy-refreshtoken">>, _) -> Refresh end),
         meck:expect(cowboy_req, reply, fun(Status, _, _, Req) -> Req#{status => Status} end),
-        meck:expect(throttle, check, fun(_, _) -> ok end),
+        meck:expect(throttle, check, fun(_, _) -> {ok, 99, 1000} end),
         meck:expect(user_logic, get_status, fun(123) -> 1 end),
         meck:expect(elib_response, error, fun(Req, _, Code) -> Req#{code => Code} end),
         meck:expect(elib_response, success, fun(_, _) -> error(must_not_refresh_web_on_native) end),

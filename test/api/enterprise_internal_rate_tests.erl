@@ -18,11 +18,35 @@
 }).
 
 setup_rate() ->
+    Running = lists:keymember(throttle, 1, application:which_applications()),
+    PreviousLimits = application:get_env(imboy, enterprise_internal_rate_limits),
     {ok, _} = application:ensure_all_started(throttle),
-    ok.
+    PreviousPolicies = [{B, throttle:configuration(B)} || B <- ?BUCKETS],
+    application:set_env(imboy, enterprise_internal_rate_limits, ?TEST_RATES),
+    ok = enterprise_internal_rate:ensure_configured(),
+    {Running, PreviousLimits, PreviousPolicies}.
 
-teardown_rate(_State) ->
-    application:unset_env(imboy, enterprise_internal_rate_limits),
+teardown_rate({Running, PreviousLimits, PreviousPolicies}) ->
+    lists:foreach(
+        fun
+            ({B, {ok, Limit, Interval, _}}) ->
+                ok = throttle:configure(B, Limit, Interval);
+            ({B, rate_not_set}) ->
+                _ = supervisor:terminate_child(throttle_sup, {throttle, B}),
+                _ = supervisor:delete_child(throttle_sup, {throttle, B}),
+                ets:delete(throttle_state_table, B),
+                ets:match_delete(throttle_counter_table, {{B, '_', '_'}, '_'})
+        end,
+        PreviousPolicies
+    ),
+    case PreviousLimits of
+        {ok, Value} -> application:set_env(imboy, enterprise_internal_rate_limits, Value);
+        undefined -> application:unset_env(imboy, enterprise_internal_rate_limits)
+    end,
+    case Running of
+        true -> ok;
+        false -> application:stop(throttle)
+    end,
     ok.
 
 rate_test_() ->
@@ -33,6 +57,9 @@ rate_test_() ->
         {"non_positive_limit_fail_closed", fun non_positive_limit_fail_closed/0},
         {"enforcement_allows_n_rejects_n_plus_1", fun enforcement_allows_n_rejects_n_plus_1/0},
         {"per_bucket_independent_counters", fun per_bucket_independent_counters/0},
+        {"parallel_setup_is_idempotent", fun parallel_setup_is_idempotent/0},
+        {"configuration_change_preserves_usage", fun configuration_change_preserves_usage/0},
+        {"stopped_worker_does_not_auto_register", fun stopped_worker_does_not_auto_register/0},
         {"shipped_config_declares_all_buckets", fun shipped_config_declares_all_buckets/0}
     ]}.
 
@@ -105,6 +132,58 @@ per_bucket_independent_counters() ->
     ?assertMatch({ok, _}, enterprise_internal_rate:check(internal_read, K)),
     ?assertMatch({ok, _}, enterprise_internal_rate:check(internal_write, K)),
     ?assertMatch({ok, _}, enterprise_internal_rate:check(internal_sso, K)).
+
+parallel_setup_is_idempotent() ->
+    K = unique_key(),
+    {ok, _} = enterprise_internal_rate:check(internal_read, K),
+    Parent = self(),
+    Ref = make_ref(),
+    [
+        spawn(fun() -> Parent ! {Ref, enterprise_internal_rate:ensure_configured()} end)
+     || _ <- lists:seq(1, 32)
+    ],
+    Results = [
+        receive
+            {Ref, R} -> R
+        after 5000 -> timeout
+        end
+     || _ <- lists:seq(1, 32)
+    ],
+    ?assertEqual(lists:duplicate(32, ok), Results),
+    ?assertMatch({ok, _}, enterprise_internal_rate:check(internal_read, K)),
+    ?assertMatch({ok, _}, enterprise_internal_rate:check(internal_read, K)),
+    ?assertMatch({limited, _}, enterprise_internal_rate:check(internal_read, K)),
+    Children = supervisor:which_children(throttle_sup),
+    ?assertEqual(
+        3,
+        length([
+            B
+         || {{throttle, B}, _, _, _} <- Children,
+            lists:member(B, ?BUCKETS)
+        ])
+    ).
+
+configuration_change_preserves_usage() ->
+    K = unique_key(),
+    {ok, _} = enterprise_internal_rate:check(internal_read, K),
+    {ok, _} = enterprise_internal_rate:check(internal_read, K),
+    application:set_env(
+        imboy,
+        enterprise_internal_rate_limits,
+        maps:put(internal_read, 2, ?TEST_RATES)
+    ),
+    ?assertMatch({limited, _}, enterprise_internal_rate:check(internal_read, K)).
+
+stopped_worker_does_not_auto_register() ->
+    K = unique_key(),
+    {ok, _} = enterprise_internal_rate:check(internal_read, K),
+    ok = supervisor:terminate_child(throttle_sup, {throttle, internal_read}),
+    try
+        ?assertEqual({error, rate_not_configured}, enterprise_internal_rate:check(internal_read, K))
+    after
+        {ok, _} = supervisor:restart_child(throttle_sup, {throttle, internal_read})
+    end,
+    ?assertMatch({ok, 1}, enterprise_internal_rate:check(internal_read, K)).
 
 %% ------------------------------------------------------------------
 %% 配置守护：随发布的 sys.config.example 必须声明全部三桶

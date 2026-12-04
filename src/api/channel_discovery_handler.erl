@@ -58,6 +58,14 @@ search(Req0, _State) ->
     case channel_discovery_logic:search(Keyword, Page, Size, CategoryId) of
         {ok, Result} ->
             elib_response:success(Req0, Result);
+        {degraded, Result, Meta} ->
+            Req1 = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0),
+            elib_response:success(
+                Req1,
+                Result,
+                <<"temporarily_unavailable">>,
+                #{<<"meta">> => Meta}
+            );
         {error, Reason} when is_binary(Reason) ->
             elib_response:error(Req0, Reason);
         {error, Reason} ->
@@ -81,6 +89,14 @@ discover(Req0, _State) ->
     case channel_discovery_logic:discover(Page, Size, CategoryId, Sort) of
         {ok, Result} ->
             elib_response:success(Req0, Result);
+        {degraded, Result, Meta} ->
+            Req1 = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0),
+            elib_response:success(
+                Req1,
+                Result,
+                <<"temporarily_unavailable">>,
+                #{<<"meta">> => Meta}
+            );
         {error, Reason} when is_binary(Reason) ->
             elib_response:error(Req0, Reason);
         {error, Reason} ->
@@ -97,6 +113,14 @@ featured(Req0, _State) ->
     case channel_discovery_logic:featured(Limit) of
         {ok, Result} ->
             elib_response:success(Req0, Result);
+        {degraded, Result, Meta} ->
+            Req1 = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0),
+            elib_response:success(
+                Req1,
+                Result,
+                <<"temporarily_unavailable">>,
+                #{<<"meta">> => Meta}
+            );
         {error, Reason} when is_binary(Reason) ->
             elib_response:error(Req0, Reason);
         {error, Reason} ->
@@ -120,6 +144,14 @@ trending(Req0, _State) ->
     case channel_discovery_logic:trending(Period, Limit) of
         {ok, Result} ->
             elib_response:success(Req0, Result);
+        {degraded, Result, Meta} ->
+            Req1 = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0),
+            elib_response:success(
+                Req1,
+                Result,
+                <<"temporarily_unavailable">>,
+                #{<<"meta">> => Meta}
+            );
         {error, Reason} when is_binary(Reason) ->
             elib_response:error(Req0, Reason);
         {error, Reason} ->
@@ -133,6 +165,14 @@ categories(Req0, _State) ->
     case channel_discovery_logic:categories() of
         {ok, Result} ->
             elib_response:success(Req0, Result);
+        {degraded, Result, Meta} ->
+            Req1 = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0),
+            elib_response:success(
+                Req1,
+                Result,
+                <<"temporarily_unavailable">>,
+                #{<<"meta">> => Meta}
+            );
         {error, Reason} when is_binary(Reason) ->
             elib_response:error(Req0, Reason);
         {error, Reason} ->

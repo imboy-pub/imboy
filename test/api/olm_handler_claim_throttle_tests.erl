@@ -90,7 +90,7 @@ claim_key_within_limit_succeeds_test_() ->
                 {'current_uid', 1, fun(_State) -> 100 end}
             ]},
             {throttle, [
-                {'check', 2, fun(_Key, _Uid) -> ok end}
+                {'check', 2, fun(_Key, _Uid) -> {ok, 99, 1000} end}
             ]},
             {elib_param, [
                 {'post', 1, fun(_Req) ->

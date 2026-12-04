@@ -89,7 +89,9 @@ handle_action(false, Req, _State) -> Req.
 -spec create(cowboy_req:req(), map()) -> cowboy_req:req().
 create(Req0, State) ->
     Uid = auth_ds:current_uid(State),
-    case throttle:check(three_second_once, {workspace_create, Uid}) of
+    case imboy_rate_limit:check(three_second_once, {workspace_create, Uid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ ->
@@ -493,7 +495,9 @@ member_invite(Req0, State) ->
 -spec invite_code(cowboy_req:req(), map()) -> cowboy_req:req().
 invite_code(Req0, State) ->
     Uid = auth_ds:current_uid(State),
-    case throttle:check(three_second_once, {workspace_invite_code, Uid}) of
+    case imboy_rate_limit:check(three_second_once, {workspace_invite_code, Uid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ ->
@@ -516,7 +520,9 @@ invite_code(Req0, State) ->
 -spec invite_code_revoke(cowboy_req:req(), map()) -> cowboy_req:req().
 invite_code_revoke(Req0, State) ->
     Uid = auth_ds:current_uid(State),
-    case throttle:check(three_second_once, {workspace_invite_code_revoke, Uid}) of
+    case imboy_rate_limit:check(three_second_once, {workspace_invite_code_revoke, Uid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ ->
@@ -541,7 +547,9 @@ invite_code_revoke(Req0, State) ->
 -spec join(cowboy_req:req(), map()) -> cowboy_req:req().
 join(Req0, State) ->
     Uid = auth_ds:current_uid(State),
-    case throttle:check(three_second_once, {workspace_join, Uid}) of
+    case imboy_rate_limit:check(three_second_once, {workspace_join, Uid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ ->

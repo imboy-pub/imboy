@@ -339,7 +339,7 @@ send_code_with_sms_type_calls_throttle_test_() ->
     ?WITH_IDENTITY_MECKS(
         [
             {throttle, [
-                {'check', 2, fun(_Type, _Key) -> ok end}
+                {'check', 2, fun(_Type, _Key) -> {ok, 99, 1000} end}
             ]},
             {verification_code_ds, [
                 {'find_by_id', 1, fun(_Id) -> #{} end},
@@ -399,7 +399,7 @@ send_code_with_email_type_succeeds_test_() ->
             ]},
             %% email 路径已补 throttle 守卫（此前只有 sms 有）
             {throttle, [
-                {'check', 2, fun(per_minute_once, {send_code, _Target}) -> ok end}
+                {'check', 2, fun(per_minute_once, {send_code, _Target}) -> {ok, 99, 1000} end}
             ]}
         ],
         fun() ->
@@ -429,7 +429,7 @@ send_code_email_resend_within_one_minute_blocked_on_plus08_test_() ->
     ?WITH_MECKS(
         [
             {throttle, [
-                {'check', 2, fun(_Type, _Key) -> ok end}
+                {'check', 2, fun(_Type, _Key) -> {ok, 99, 1000} end}
             ]},
             {verification_code_ds, [
                 {'find_by_id', 1, fun(_Id) ->
@@ -465,7 +465,7 @@ send_code_email_resend_after_window_proceeds_on_plus08_test_() ->
     ?WITH_MECKS(
         [
             {throttle, [
-                {'check', 2, fun(_Type, _Key) -> ok end}
+                {'check', 2, fun(_Type, _Key) -> {ok, 99, 1000} end}
             ]},
             {verification_code_ds, [
                 {'find_by_id', 1, fun(_Id) ->
@@ -499,7 +499,7 @@ send_code_sms_resend_within_two_minutes_blocked_on_plus08_test_() ->
     ?WITH_MECKS(
         [
             {throttle, [
-                {'check', 2, fun(_Type, _Key) -> ok end}
+                {'check', 2, fun(_Type, _Key) -> {ok, 99, 1000} end}
             ]},
             {verification_code_ds, [
                 {'find_by_id', 1, fun(_Id) ->
@@ -536,7 +536,7 @@ send_code_sms_resend_after_window_proceeds_on_plus08_test_() ->
     ?WITH_MECKS(
         [
             {throttle, [
-                {'check', 2, fun(_Type, _Key) -> ok end}
+                {'check', 2, fun(_Type, _Key) -> {ok, 99, 1000} end}
             ]},
             {verification_code_ds, [
                 {'find_by_id', 1, fun(_Id) ->

@@ -81,13 +81,15 @@ init_admitted(Req0, State0) ->
             _ -> DID
         end,
     State1 = State0#{dtype => DType, did => DID, vsn => AppVsn},
-    case throttle:check(throttle_ws, ThrottleKey) of
-        {limit_exceeded, _, _} ->
+    case imboy_rate_limit:check_all(throttle_ws, ThrottleKey) of
+        {limit_exceeded, _, RetryAfter} ->
             ok = elib_log:warning("DeviceID ~p exceeded api limit", [ThrottleKey]),
             % 429 Too Many Requests
-            Req = cowboy_req:reply(429, Req0),
+            Req = handshake_limited(Req0, RetryAfter),
             {ok, Req, State0};
-        _ ->
+        {error, unavailable} ->
+            {ok, cowboy_req:reply(503, Req0), State0};
+        {ok, _, _} ->
             % ?DEBUG_LOG([SubPt]),
             case websocket_ds:check_subprotocols(SubPt, Req0) of
                 {ok, Req1} ->
@@ -112,10 +114,12 @@ init_web(Req, State0) ->
             },
             case websocket_ds:auth(undefined, Req, State, websocket_options()) of
                 {cowboy_websocket, Req1, State1, Opt} ->
-                    case throttle:check(throttle_ws, maps:get(did, State1)) of
-                        {limit_exceeded, _, _} ->
-                            {ok, cowboy_req:reply(429, Req1), State1};
-                        _ ->
+                    case imboy_rate_limit:check_all(throttle_ws, maps:get(did, State1)) of
+                        {limit_exceeded, _, RetryAfter} ->
+                            {ok, handshake_limited(Req1, RetryAfter), State1};
+                        {error, unavailable} ->
+                            {ok, cowboy_req:reply(503, Req1), State1};
+                        {ok, _, _} ->
                             Req2 = cowboy_req:set_resp_header(
                                 <<"sec-websocket-protocol">>, <<"imboy.v2">>, Req1
                             ),
@@ -290,7 +294,14 @@ handle_throttled_text(Msg, State) ->
                 <<"消息发送过于频繁，请稍后再试"/utf8>>
             ),
             {reply, {text, jsone:encode(RateLimitMsg, [native_utf8])}, State, hibernate};
-        _ ->
+        {error, unavailable} ->
+            Error = ws_validation_error(
+                <<>>,
+                <<"service_unavailable">>,
+                <<"服务暂不可用，请稍后重试"/utf8>>
+            ),
+            {reply, {text, jsone:encode(Error, [native_utf8])}, State, hibernate};
+        {ok, _, _} ->
             handle_json_message(Msg, State)
     end.
 
@@ -298,13 +309,13 @@ handle_throttled_text(Msg, State) ->
 %% ICE trickle 一次通话可发 8~20 条 candidate，与普通聊天消息共用
 %% msg_per_user(60/min) 时极易超限——超限回 rate_limited 会随机丢弃
 %% candidate，表现为公网通话间歇性建立失败且难以排查。
-%% webrtc_per_user 未配置时 throttle:check 返回 rate_not_set（不限制）。
+%% 任一业务限流 scope 缺失时返回 service_unavailable，不重新建立连接。
 ws_throttle_check(Uid, Msg) ->
     case is_webrtc_signaling_json(Msg) of
         true ->
-            throttle:check(webrtc_per_user, Uid);
+            imboy_rate_limit:check(webrtc_per_user, Uid);
         false ->
-            throttle:check(msg_per_user, Uid)
+            imboy_rate_limit:check(msg_per_user, Uid)
     end.
 
 %% webrtc 信令字段白名单（按真实契约）：to 为 message_router_logic 路由
@@ -348,7 +359,7 @@ handle_legacy_binary(Msg, Protocol, State) ->
                     handle_protobuf_client_ack(Data, Msg, State);
                 Data0 ->
                     CurrentUid = auth_ds:current_uid(State),
-                    case throttle:check(msg_per_user, CurrentUid) of
+                    case imboy_rate_limit:check(msg_per_user, CurrentUid) of
                         {limit_exceeded, _, _} ->
                             ok = ?WARN_LOG({msg_rate_limited, CurrentUid}),
                             RateLimitMsg = ws_validation_error(
@@ -357,7 +368,14 @@ handle_legacy_binary(Msg, Protocol, State) ->
                                 <<"消息发送过于频繁，请稍后再试"/utf8>>
                             ),
                             {reply, reply_frame(RateLimitMsg, State), State, hibernate};
-                        _ ->
+                        {error, unavailable} ->
+                            Error = ws_validation_error(
+                                <<>>,
+                                <<"service_unavailable">>,
+                                <<"服务暂不可用，请稍后重试"/utf8>>
+                            ),
+                            {reply, reply_frame(Error, State), State, hibernate};
+                        {ok, _, _} ->
                             handle_protobuf_message_decoded(Data0, State)
                     end
             catch
@@ -1241,3 +1259,8 @@ maybe_cancel_delivery(Type, CurrentUid, DID, MsgId) ->
         _ ->
             websocket_logic:cancel_timer(CurrentUid, DID, MsgId)
     end.
+
+handshake_limited(Req, RetryAfter) ->
+    Req1 = cowboy_req:set_resp_header(<<"retry-after">>,
+        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)), Req),
+    cowboy_req:reply(429, Req1).

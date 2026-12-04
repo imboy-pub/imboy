@@ -136,7 +136,7 @@ send_fcm(Token, Title, Body, Data) ->
                 {<<"authorization">>, <<"Bearer ", AccessToken/binary>>},
                 {<<"content-type">>, <<"application/json">>}
             ],
-            case http_post(Url, Headers, Payload) of
+            case http_post(push_fcm, Url, Headers, Payload) of
                 {ok, 200, _RespBody} ->
                     ok;
                 {ok, StatusCode, RespBody} ->
@@ -204,7 +204,11 @@ send_apns(Token, Title, Body, Data) ->
                         {<<"apns-push-type">>, <<"alert">>},
                         {<<"apns-priority">>, <<"10">>}
                     ],
-                    case http_post(<<"https://", Host/binary, Path/binary>>, Headers, Payload) of
+                    case
+                        http_post(
+                            push_apns, <<"https://", Host/binary, Path/binary>>, Headers, Payload
+                        )
+                    of
                         {ok, 200, _RespBody} ->
                             ok;
                         {ok, StatusCode, RespBody} ->
@@ -389,7 +393,12 @@ get_apns_config() ->
     end.
 
 %% @doc HTTP POST 请求（使用 gun，连接按 Host 复用）
-http_post(Url, Headers, Body) ->
+http_post(Name, Url, Headers, Body) ->
+    imboy_dependency_http:run(Name, fun(Deadline) ->
+        http_post_until(Url, Headers, Body, Deadline)
+    end).
+
+http_post_until(Url, Headers, Body, Deadline) ->
     try
         %% 解析 URL；path 归一为 binary：uri_string:parse 的 path 是
         %% charlist() | unicode_binary() 联合，gun 要求 iodata()。
@@ -403,31 +412,47 @@ http_post(Url, Headers, Body) ->
                 _ -> <<>>
             end,
         Port = 443,
-        ConnPid = get_or_open_conn(Host, Port),
+        ConnPid = get_or_open_conn(Host, Port, Deadline),
         HttpTimeout = config_ds:env(push_http_timeout, 15000),
         BodyTimeout = config_ds:env(push_body_timeout, 8000),
+        _ = imboy_dependency_http:timeout(Deadline, HttpTimeout),
         StreamRef = gun:post(ConnPid, Path, Headers, Body),
-        case gun:await(ConnPid, StreamRef, HttpTimeout) of
-            {response, fin, Status, _RespHeaders} ->
-                {ok, Status, <<>>};
-            {response, nofin, Status, _RespHeaders} ->
-                {ok, RespBody} = gun:await_body(ConnPid, StreamRef, BodyTimeout),
-                {ok, Status, RespBody};
-            {error, Reason} ->
-                %% 连接可能失效，清除缓存让下次重建
-                close_cached_conn(Host),
-                {error, Reason}
+        try
+            case
+                gun:await(ConnPid, StreamRef, imboy_dependency_http:timeout(Deadline, HttpTimeout))
+            of
+                {response, fin, Status, _RespHeaders} ->
+                    {ok, Status, <<>>};
+                {response, nofin, Status, _RespHeaders} ->
+                    case
+                        imboy_dependency_http:await_body(
+                            ConnPid, StreamRef, Deadline, BodyTimeout
+                        )
+                    of
+                        {ok, RespBody} -> {ok, Status, RespBody};
+                        {error, Reason} -> {error, Reason}
+                    end;
+                {error, Reason} ->
+                    %% 连接可能失效，清除缓存让下次重建
+                    close_cached_conn(Host),
+                    {error, Reason}
+            end
+        after
+            %% Cancel the stream even when an await expires; cached connection
+            %% reuse must not retain a timed-out response in flight.
+            _ = catch gun:cancel(ConnPid, StreamRef),
+            _ = catch gun:flush(StreamRef)
         end
     catch
-        _:Error ->
-            {error, Error}
+        error:dependency_deadline_expired -> {error, timeout};
+        _:Error -> {error, Error}
     end.
 
 %% @doc 获取或建立到指定 Host 的 HTTP/2 连接（进程字典缓存）
 %% NOTE: 进程字典缓存仅在当前进程生命周期内有效。
 %% 由于 do_send_push 通过 elib_async:async_retry 在短生命周期进程中执行，
 %% 连接会随进程结束而释放。如果未来改为长生命周期进程池，需迁移至 ETS 全局缓存。
-get_or_open_conn(Host, Port) ->
+get_or_open_conn(Host, Port, Deadline) ->
     Key = {gun_conn, Host},
     case get(Key) of
         Pid when is_pid(Pid) ->
@@ -436,13 +461,13 @@ get_or_open_conn(Host, Port) ->
                     Pid;
                 false ->
                     erase(Key),
-                    open_and_cache_conn(Key, Host, Port)
+                    open_and_cache_conn(Key, Host, Port, Deadline)
             end;
         _ ->
-            open_and_cache_conn(Key, Host, Port)
+            open_and_cache_conn(Key, Host, Port, Deadline)
     end.
 
-open_and_cache_conn(Key, Host, Port) ->
+open_and_cache_conn(Key, Host, Port, Deadline) ->
     case
         gun:open(binary_to_list(Host), Port, #{
             transport => tls,
@@ -456,18 +481,19 @@ open_and_cache_conn(Key, Host, Port) ->
         })
     of
         {ok, ConnPid} ->
-            case gun:await_up(ConnPid, 5000) of
-                {ok, http2} ->
-                    put(Key, ConnPid),
-                    ConnPid;
-                {error, AwaitReason} ->
-                    try
-                        gun:close(ConnPid)
-                    catch
-                        _:_ -> ok
-                    end,
+            try
+                case gun:await_up(ConnPid, imboy_dependency_http:timeout(Deadline, 5000)) of
+                    {ok, http2} ->
+                        put(Key, ConnPid),
+                        ConnPid;
+                    {error, AwaitReason} ->
+                        error({gun_await_up_failed, AwaitReason})
+                end
+            catch
+                Class:Reason:Stack ->
+                    _ = catch gun:close(ConnPid),
                     erase(Key),
-                    error({gun_await_up_failed, AwaitReason})
+                    erlang:raise(Class, Reason, Stack)
             end;
         {error, OpenReason} ->
             error({gun_open_failed, OpenReason})

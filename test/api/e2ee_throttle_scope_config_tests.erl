@@ -2,16 +2,9 @@
 %%%
 %%% == 为什么需要它 ==
 %%%
-%%% 第二刀实证过一件事（`evidence/E2EE-062-per-target-throttle.md` §4.1）：
-%%% `throttle:check/2` 遇到**未注册的 scope 返回原子 `rate_not_set`，不崩**。
-%%% 生产代码 `olm_handler:scope_limited/2` 因此显式识别它并打 ERROR 日志——
-%%% 但**仍然放行**（scope 缺失是配置错误而非攻击，拒掉全部 claim 会让 E2EE 建会话
-%%% 不可用）。
-%%%
-%%% 净效果：**从 `config/sys.config` 里删掉一行，整道 OTK 限流就消失了**，
-%%% 而唯一的信号是一条运行时 ERROR 日志——没有任何测试会红。
-%%%
-%%% E2EE-062 前八刀的抗耗尽工作全部建立在这两个 scope 之上。本文件把它们钉死。
+%%% throttle 对未装配 scope 返回 rate_not_set；业务门面将其映射为 503。
+%%% 配置与代码级默认共同保证 OTK claimant/target 两道门启动时就绪，
+%%% 本测试守护发布配置与真实次数，缺 scope 的 HTTP 契约见 drift/target tests。
 %%%
 %%% == 本文件守护 ==
 %%%
@@ -69,13 +62,11 @@ otk_scopes_present_in_shipped_config_test() ->
     Rates = shipped_rates(),
     ?assert(
         lists:member(?EXPECTED_CLAIM, Rates),
-        "olm_claim 从 sys.config 消失 → per-claimant 限流静默失效，"
-        "只留一条 ERROR 日志"
+        "发布配置必须声明 olm_claim，避免 OTK 领取依赖缺省配置"
     ),
     ?assert(
         lists:member(?EXPECTED_CLAIM_TARGET, Rates),
-        "olm_claim_target 从 sys.config 消失 → 目标级抗耗尽静默失效；"
-        "E2EE-062 第二刀整刀的效果归零"
+        "发布配置必须声明 olm_claim_target，保证目标级抗耗尽额度可审查"
     ).
 
 %% 顺带钉住：这两个 scope 不得被声明成 per_second 之类（见下方单位用例的理由）
@@ -96,7 +87,7 @@ declared_rate_is_actually_enforced_test() ->
     Scope = otk_config_probe_scope,
     Limit = 3,
     ok = throttle:setup(Scope, Limit, per_minute),
-    Key = 4242,
+    Key = {self(), make_ref()},
     Results = [throttle:check(Scope, Key) || _ <- lists:seq(1, Limit)],
     ?assertEqual(
         [],

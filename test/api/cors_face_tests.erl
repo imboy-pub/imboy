@@ -235,6 +235,36 @@ admin_face_preflight_test() ->
         ?assertEqual(403, maps:get(status, Cross))
     end).
 
+retry_after_exposed_for_all_allowed_surfaces_test() ->
+    Saved = set_face_origins(),
+    persistent_term:put({cors_face_tests, saved}, Saved),
+    Routes = [
+        {"/web", cors_face_echo_handler, #{surface => web_human}},
+        {"/widget", cors_face_echo_handler, widget_opts()},
+        {"/seat", cors_face_echo_handler, seat_opts()},
+        {"/api/adm/test", cors_face_echo_handler, #{}},
+        {"/legacy", cors_face_echo_handler, #{}}
+    ],
+    with_face_listener(Routes, fun(Port) ->
+        lists:foreach(
+            fun({Path, Origin}) ->
+                Response = request(Port, <<"GET">>, Path, #{<<"origin">> => Origin}),
+                ?assertEqual(200, maps:get(status, Response)),
+                Headers = maps:get(headers, Response),
+                ?assertEqual(Origin, maps:get(<<"access-control-allow-origin">>, Headers)),
+                Exposed = string:lowercase(maps:get(<<"access-control-expose-headers">>, Headers)),
+                ?assertNotEqual(nomatch, binary:match(Exposed, <<"retry-after">>))
+            end,
+            [
+                {<<"/web">>, ?ADMIN_ORIGIN},
+                {<<"/widget">>, ?CS_ORIGIN},
+                {<<"/seat">>, ?ADMIN_ORIGIN},
+                {<<"/api/adm/test">>, ?ADMIN_ORIGIN},
+                {<<"/legacy">>, ?ADMIN_ORIGIN}
+            ]
+        )
+    end).
+
 seat_face_preflight_test() ->
     Saved = set_face_origins(),
     persistent_term:put({cors_face_tests, saved}, Saved),

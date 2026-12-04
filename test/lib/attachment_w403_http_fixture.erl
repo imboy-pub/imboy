@@ -146,82 +146,40 @@ own_resource(Key, Value) ->
     erlang:put(w403_setup_resources, (erlang:get(w403_setup_resources))#{Key => Value}),
     ok.
 
-%% A stopped throttle application can leave the production setup marker behind.
-%% An already-running application can own scope timers and counters. Preserve
-%% both: pause only the three old scope timers, use real owned throttle children,
-%% then restore the untouched old counters/markers before resuming their owners.
+%% Use the explicit control plane and restore policy without resetting usage.
+%% Fixture identities are unique; no second worker or persistent setup marker.
 setup_throttle() ->
     throttle_ets = application:get_env(throttle, driver, throttle_ets),
-    Buckets = enterprise_internal_rate:buckets(),
-    Before = [{B, persistent_value({enterprise_internal_rate, B})} || B <- Buckets],
-    own_resource(throttle_markers, Before),
     {ok, Started} = application:ensure_all_started(throttle),
     own_resource(throttle_owned_apps, lists:reverse(Started)),
-    own_resource(throttle_suspended, []),
-    own_resource(throttle_children, []),
+    Buckets = enterprise_internal_rate:buckets(),
+    Previous = [{B, throttle:configuration(B)} || B <- Buckets],
+    own_resource(throttle_configurations, Previous),
     lists:foreach(
-        fun({_, Pid, worker, [throttle]}) ->
-            {Scope, _, _} = sys:get_state(Pid, 5000),
-            case lists:member(Scope, Buckets) of
-                true ->
-                    ok = sys:suspend(Pid, 5000),
-                    S = erlang:get(w403_setup_resources),
-                    own_resource(throttle_suspended, [Pid | maps:get(throttle_suspended, S)]);
-                false ->
-                    ok
-            end
+        fun
+            ({B, rate_not_set}) -> ok = throttle:setup(B, 10000, per_minute);
+            ({B, {ok, _, _, _}}) -> ok = throttle:configure(B, 10000, per_minute)
         end,
-        supervisor:which_children(throttle_sup)
-    ),
-    Rows = [{B, ets:lookup(throttle_state_table, B)} || B <- Buckets],
-    own_resource(throttle_scope_rows, Rows),
-    lists:foreach(
-        fun(B) ->
-            {ok, Child} = supervisor:start_child(throttle_sup, [B, 10000, per_minute]),
-            S = erlang:get(w403_setup_resources),
-            own_resource(throttle_children, [Child | maps:get(throttle_children, S)]),
-            persistent_term:put({enterprise_internal_rate, B}, 10000)
-        end,
-        Buckets
+        Previous
     ).
-
-persistent_value(Key) ->
-    try
-        {present, persistent_term:get(Key)}
-    catch
-        error:badarg -> absent
-    end.
 
 cleanup_throttle(S) ->
     try
-        [
-            best_effort(fun() -> supervisor:terminate_child(throttle_sup, P) end)
-         || P <- maps:get(throttle_children, S, [])
-        ],
-        try
-            [
-                case Rows of
-                    [] -> ets:delete(throttle_state_table, Bucket);
-                    _ -> ets:insert(throttle_state_table, Rows)
-                end
-             || {Bucket, Rows} <- maps:get(throttle_scope_rows, S, [])
-            ]
-        after
-            [
-                case Previous of
-                    absent ->
-                        persistent_term:erase({enterprise_internal_rate, Bucket});
-                    {present, Value} ->
-                        persistent_term:put({enterprise_internal_rate, Bucket}, Value)
-                end
-             || {Bucket, Previous} <- maps:get(throttle_markers, S, [])
-            ]
-        end
+        lists:foreach(
+            fun
+                ({B, {ok, Limit, Interval, _}}) ->
+                    best_effort(fun() -> throttle:configure(B, Limit, Interval) end);
+                ({B, rate_not_set}) ->
+                    best_effort(fun() ->
+                        _ = supervisor:terminate_child(throttle_sup, {throttle, B}),
+                        _ = supervisor:delete_child(throttle_sup, {throttle, B}),
+                        ets:delete(throttle_state_table, B),
+                        ets:match_delete(throttle_counter_table, {{B, '_', '_'}, '_'})
+                    end)
+            end,
+            maps:get(throttle_configurations, S, [])
+        )
     after
-        [
-            best_effort(fun() -> sys:resume(P, 5000) end)
-         || P <- maps:get(throttle_suspended, S, [])
-        ],
         [
             best_effort(fun() -> application:stop(App) end)
          || App <- maps:get(throttle_owned_apps, S, [])

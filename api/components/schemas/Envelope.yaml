@@ -40,6 +40,28 @@ properties:
       业务载荷，形状因端点而异；错误响应允许为 null 或 {}。
       ## English
       Endpoint-specific business payload; may be null or {} on error.
+  meta:
+    type: object
+    description: |
+      可选响应元数据。degraded=true 表示可选功能返回兜底结果，不能将空载荷
+      当成正常无结果。正常响应可以没有 meta。
+      Optional response metadata. degraded=true identifies a fallback result;
+      an empty fallback is distinct from a healthy empty result.
+    properties:
+      degraded:
+        type: boolean
+      feature:
+        type: string
+        description: A finite server feature name, such as group_discovery.
+      reason:
+        type: string
+        enum: [feature_disabled, dependency_unavailable]
+      source:
+        type: string
+        enum: [empty_fallback]
+      retry_after_ms:
+        type: integer
+        minimum: 0
 example:
   code: 0
   msg: ok

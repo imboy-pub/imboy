@@ -118,7 +118,9 @@ join(Req0, State) ->
         is_list(MemberUids) andalso
             [ec_cnv:to_binary(U) || U <- MemberUids] ==
                 [ec_cnv:to_binary(CurrentUid)],
-    case throttle:check(three_second_once, {group_member, CurrentUid}) of
+    case imboy_rate_limit:check(three_second_once, {group_member, CurrentUid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ when Gid2 == 0 ->
@@ -269,7 +271,9 @@ leave(Req0, State) ->
     Gid = maps:get(<<"gid">>, PostVals, 0),
     MemberUids = maps:get(<<"member_uids">>, PostVals, []),
     Gid2 = elib_cnv:safe_to_integer(Gid),
-    case throttle:check(three_second_once, {group_member, CurrentUid}) of
+    case imboy_rate_limit:check(three_second_once, {group_member, CurrentUid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ when Gid2 == 0 ->
@@ -380,7 +384,9 @@ mute(Req0, State) ->
     Gid2 = elib_cnv:safe_to_integer(Gid),
     UserId2 = elib_cnv:safe_to_integer(UserId),
 
-    case throttle:check(three_second_once, {group_member_mute, CurrentUid}) of
+    case imboy_rate_limit:check(three_second_once, {group_member_mute, CurrentUid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ when Gid2 == 0 ->
@@ -418,7 +424,9 @@ unmute(Req0, State) ->
     Gid2 = elib_cnv:safe_to_integer(Gid),
     UserId2 = elib_cnv:safe_to_integer(UserId),
 
-    case throttle:check(three_second_once, {group_member_unmute, CurrentUid}) of
+    case imboy_rate_limit:check(three_second_once, {group_member_unmute, CurrentUid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ when Gid2 == 0 ->
@@ -454,7 +462,9 @@ role(Req0, State) ->
     Gid2 = elib_cnv:safe_to_integer(Gid),
     UserId2 = elib_cnv:safe_to_integer(UserId),
 
-    case throttle:check(three_second_once, {group_member_role, CurrentUid}) of
+    case imboy_rate_limit:check(three_second_once, {group_member_role, CurrentUid}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ when Gid2 == 0 ->

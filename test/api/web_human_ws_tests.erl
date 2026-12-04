@@ -51,7 +51,11 @@ with_mocks(Fun) ->
             (_, _, _, _) -> false
         end),
         meck:expect(config_ds, env, fun(_, Default) -> Default end),
-        meck:expect(throttle, check, fun(throttle_ws, <<"trusted-device">>) -> ok end),
+        meck:expect(throttle, check, fun(Scope, <<"trusted-device">>) when
+            Scope =:= throttle_ws_second; Scope =:= throttle_ws_minute
+        ->
+            {ok, 99, 1000}
+        end),
         meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
         meck:expect(elib_log, internal_log, fun(_, _, _, _, _) -> ok end),
         Fun()

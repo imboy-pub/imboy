@@ -64,6 +64,7 @@ App 对响应工作区、元数据白名单和游标推进做校验；切换账�
 | ID传输 | 常规业务JSON integer；显式string端点遵循各自合同，跨域引用带Domain | 原生Flutter 64位int；Admin safeParseBigIntJson + EntityId；Web独立保护精度，见[TSID规范](../reference/tsid-field-convention.md) |
 | 响应信封 | `{code: integer, msg, payload}`（admin 侧另有 `sv_ts`）；`code=0` 成功 | 后端 `elib_response:reply_json/4`；App `HttpResponse`；Admin `ApiResponse`（`code!==0` reject） |
 | 错误码 | 整数区间 0/1/4xx/5xx/9xx，真源 `include/error_code.hrl` | 客户端不做 message 文本分支 |
+| 降级与过载 | 可选发现接口 `code=0` 时仍可有顶层 `meta.degraded=true`，附 feature/reason/source/retry_after_ms；HTTP429/503优先于body业务码 | Flutter保留现有发现列表并显示失败状态；Admin拒绝降级信封；两端保留业务码、解析Retry-After；通用重试不重放写请求 |
 | 分页 | 常规列表 page/size 偏移分页；高基数/会话流键集分页（after_id） | Admin `DataTablePagination`（默认 size=10）+ `CursorPaginationBar`；App 列表页 + CS 队列键集 |
 | 时间 | UTC 毫秒 ISO-8601 | 见 [CONVENTIONS](../CONVENTIONS.md) |
 | WS action | `snake_case`，注册于 `imboy_ws_action_registry`（上行已入契约物 `.contract/api_contract.json` `ws_actions` 段） | App 侧常量真源 `lib/service/message_type_constants.dart` |

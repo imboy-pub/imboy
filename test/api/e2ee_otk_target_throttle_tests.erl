@@ -61,7 +61,7 @@ claim_key_checks_target_scope_test_() ->
             {throttle, [
                 {'check', 2, fun(Scope, Key) ->
                     record_scope(Scope, Key),
-                    ok
+                    {ok, 99, 1000}
                 end}
             ]},
             {elib_param, [
@@ -109,7 +109,7 @@ claim_key_target_limited_returns_429_test_() ->
                 {'check', 2, fun
                     %% 领取方自己**没超限**——这正是本用例的要点：
                     %% N 个协同账号各自都在配额内，只有目标层能拦住它们
-                    (olm_claim, _) -> ok;
+                    (olm_claim, _) -> {ok, 99, 1000};
                     (olm_claim_target, _) -> {limit_exceeded, 60, 10}
                 end}
             ]},
@@ -149,7 +149,7 @@ batch_claim_checks_target_scope_test_() ->
             {throttle, [
                 {'check', 2, fun(Scope, Key) ->
                     record_scope(Scope, Key),
-                    ok
+                    {ok, 99, 1000}
                 end}
             ]},
             {elib_param, [
@@ -191,7 +191,7 @@ batch_claim_target_limited_returns_429_test_() ->
             {auth_ds, [{'current_uid', 1, fun(_State) -> ?CLAIMANT end}]},
             {throttle, [
                 {'check', 2, fun
-                    (olm_claim, _) -> ok;
+                    (olm_claim, _) -> {ok, 99, 1000};
                     (olm_claim_target, _) -> {limit_exceeded, 60, 3}
                 end}
             ]},
@@ -232,7 +232,7 @@ claim_key_claimant_limit_still_enforced_test_() ->
             {throttle, [
                 {'check', 2, fun
                     (olm_claim, _) -> {limit_exceeded, 60, 30};
-                    (olm_claim_target, _) -> ok
+                    (olm_claim_target, _) -> {ok, 99, 1000}
                 end}
             ]},
             {elib_param, [
@@ -260,19 +260,15 @@ claim_key_claimant_limit_still_enforced_test_() ->
 %% 5. 配置漂移可见性（本轮实证发现）
 %% ===================================================================
 
-%% 已实证：`throttle:check/2` 遇到未注册 scope 返回原子 `rate_not_set`（不崩），
-%% 会被朴素的 `_ -> false` 当成「未超限」**静默放行**——整道限流无声消失。
-%% 此处钉死：该情形必须放行（不能拒掉全部 claim，那会让 E2EE 建会话不可用），
-%% 但实现必须显式识别该原子（生产代码里配 ERROR 日志），不得与「未超限」混为一谈。
-claim_key_missing_scope_degrades_visibly_test_() ->
+%% 缺失目标 scope 必须返回真实 503，不能用失效的限流预算消费 OTK。
+claim_key_missing_scope_returns_503_test_() ->
     ?WITH_MECKS(
         [
             {imboy_policy, [{'e2ee_enabled', 0, fun() -> true end}]},
             {auth_ds, [{'current_uid', 1, fun(_State) -> ?CLAIMANT end}]},
             {throttle, [
                 {'check', 2, fun
-                    (olm_claim, _) -> ok;
-                    %% 未注册 scope 的真实返回值（erl 实测，见 evidence §4.1）
+                    (olm_claim, _) -> {ok, 99, 1000};
                     (olm_claim_target, _) -> rate_not_set
                 end}
             ]},
@@ -282,21 +278,17 @@ claim_key_missing_scope_degrades_visibly_test_() ->
                 end}
             ]},
             {olm_identity_logic, [
-                {'claim_keys', 3, fun(_C, _T, _D) ->
-                    {ok, #{<<"type">> => <<"one_time">>}}
-                end}
+                {'claim_keys', 3, fun(_, _, _) -> error(must_not_consume_otk) end}
             ]},
             {elib_response, [
-                {'success', 2, fun(_Req, _P) -> {responded, success} end},
-                {'error', 3, fun(_Req, Msg, Code) -> {responded, error, Msg, Code} end}
+                {'error_with_status', 4, fun(_, Status, Msg, Code) ->
+                    {responded, Status, Msg, Code}
+                end}
             ]}
         ],
         fun() ->
             {ok, Result, _} = olm_handler:init(cowboy_req_ok, #{action => claim_key}),
-            ?assertEqual(
-                {responded, success},
-                Result,
-                "scope 缺失是配置错误不是攻击；拒掉全部 claim 会让 E2EE 建会话不可用"
-            )
+            ?assertEqual({responded, 503, <<"service_unavailable">>, 503}, Result),
+            ?assertEqual(0, meck:num_calls(olm_identity_logic, claim_keys, 3))
         end
     ).

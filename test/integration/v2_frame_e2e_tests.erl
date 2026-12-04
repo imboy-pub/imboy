@@ -141,7 +141,7 @@ v2_msg_c2c_json_routes_to_router() ->
                     {'current_uid', 1, fun(_State) -> 123 end}
                 ]},
                 {throttle, [
-                    {'check', 2, fun(msg_per_user, _) -> ok end}
+                    {'check', 2, fun(msg_per_user, _) -> {ok, 99, 1000} end}
                 ]},
                 {message_ds, [
                     {'decode_websocket_message', 1, fun(Bin) ->
@@ -274,7 +274,7 @@ v2_msg_c2c_garbage_payload() ->
                     {'current_uid', 1, fun(_State) -> 123 end}
                 ]},
                 {throttle, [
-                    {'check', 2, fun(msg_per_user, _) -> ok end}
+                    {'check', 2, fun(msg_per_user, _) -> {ok, 99, 1000} end}
                 ]}
             ],
         fun() ->

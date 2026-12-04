@@ -9,7 +9,7 @@
 % 不解析/不保存响应正文。
 %
 % FULL-03 加固（plan-full §7「timeout、response cap」）：
-%   * 超时：连接/响应各自有**有界**超时（默认 8000ms）；应用环境
+%   * 超时：连接/响应各自有**有界**超时（默认 8000ms），并共享总预算；应用环境
 %     bot_webhook_timeout_ms 可覆盖，夹紧到 [100, 30000]——出站超时是
 %     防挂死/防 SSRF 慢速读取的一部分，只能收紧，不能被关掉。
 %   * response cap：只读到响应头结束（\r\n\r\n）为止，头上限
@@ -54,46 +54,69 @@ response_cap_bytes() ->
 ) ->
     {ok, pos_integer()} | {error, term()}.
 post(IP, Port, IsTls, PathQS, Host, Headers, Body) ->
-    {ConnectMs, _RespMs} = timeouts(),
+    imboy_dependency_http:run(webhook, fun(GuardDeadline) ->
+        post_until(IP, Port, IsTls, PathQS, Host, Headers, Body, GuardDeadline)
+    end).
+
+post_until(IP, Port, IsTls, PathQS, Host, Headers, Body, GuardDeadline) ->
+    {ConnectMs, RespMs} = timeouts(),
+    Deadline = min(GuardDeadline, erlang:monotonic_time(millisecond) + ConnectMs + RespMs),
     case
         gen_tcp:connect(
             IP,
             Port,
-            [binary, {active, false}, {nodelay, true}],
-            ConnectMs
+            [
+                binary,
+                {active, false},
+                {nodelay, true},
+                {send_timeout, ConnectMs},
+                {send_timeout_close, true}
+            ],
+            imboy_dependency_http:timeout(Deadline, ConnectMs)
         )
     of
         {ok, Sock} when IsTls ->
-            case ssl:connect(Sock, ssl_opts(Host), ConnectMs) of
-                {ok, TlsSock} ->
-                    R = request(ssl, TlsSock, PathQS, Host, Headers, Body),
-                    try
-                        ssl:close(TlsSock)
-                    catch
-                        _:_ -> ok
-                    end,
-                    R;
-                {error, Reason} ->
-                    try
-                        gen_tcp:close(Sock)
-                    catch
-                        _:_ -> ok
-                    end,
-                    {error, {tls_connect, Reason}}
+            try
+                case ssl:connect(Sock, ssl_opts(Host), min(ConnectMs, remaining(Deadline))) of
+                    {ok, TlsSock} ->
+                        try
+                            request(
+                                ssl,
+                                TlsSock,
+                                PathQS,
+                                Host,
+                                Headers,
+                                Body,
+                                response_deadline(Deadline, RespMs)
+                            )
+                        after
+                            close(ssl, TlsSock)
+                        end;
+                    {error, Reason} ->
+                        {error, {tls_connect, Reason}}
+                end
+            after
+                close(gen_tcp, Sock)
             end;
         {ok, Sock} ->
-            R = request(gen_tcp, Sock, PathQS, Host, Headers, Body),
             try
-                gen_tcp:close(Sock)
-            catch
-                _:_ -> ok
-            end,
-            R;
+                request(
+                    gen_tcp,
+                    Sock,
+                    PathQS,
+                    Host,
+                    Headers,
+                    Body,
+                    response_deadline(Deadline, RespMs)
+                )
+            after
+                close(gen_tcp, Sock)
+            end;
         {error, Reason} ->
             {error, {connect, Reason}}
     end.
 
-request(Transport, Sock, PathQS, Host, ExtraHeaders, Body) ->
+request(Transport, Sock, PathQS, Host, ExtraHeaders, Body, Deadline) ->
     Hdrs = [
         {<<"host">>, Host},
         {<<"user-agent">>, <<"IMBoy-Webhook/1.0">>},
@@ -112,16 +135,15 @@ request(Transport, Sock, PathQS, Host, ExtraHeaders, Body) ->
             Body
         ]
     ),
-    case Transport:send(Sock, Req) of
-        ok -> read_status(Transport, Sock);
+    case send(Transport, Sock, Req, remaining(Deadline)) of
+        ok -> read_status(Transport, Sock, Deadline);
         {error, Reason} -> {error, {send, Reason}}
     end.
 
 %% 读状态行 + 头，取 status code（头结束后不继续读取正文；
 %% 头累计超 response_cap_bytes/0 即失败——不静默截断）。
-read_status(Transport, Sock) ->
-    {_ConnectMs, RespMs} = timeouts(),
-    case read_head(Transport, Sock, <<>>, RespMs) of
+read_status(Transport, Sock, Deadline) ->
+    case read_head(Transport, Sock, <<>>, Deadline) of
         {ok, HeadBin} ->
             case
                 re:run(
@@ -139,13 +161,18 @@ read_status(Transport, Sock) ->
             {error, Reason}
     end.
 
-read_head(Transport, Sock, Acc, Timeout) ->
-    case Transport:recv(Sock, 0, Timeout) of
+read_head(Transport, Sock, Acc, Deadline) ->
+    Result =
+        case remaining(Deadline) of
+            0 -> {error, timeout};
+            Timeout -> Transport:recv(Sock, 0, Timeout)
+        end,
+    case Result of
         {ok, Data} ->
             Acc2 = <<Acc/binary, Data/binary>>,
             case binary:match(Acc2, <<"\r\n\r\n">>) of
                 nomatch when byte_size(Acc2) < ?MAX_RESP_HEAD_BYTES ->
-                    read_head(Transport, Sock, Acc2, Timeout);
+                    read_head(Transport, Sock, Acc2, Deadline);
                 nomatch ->
                     {error, head_too_large};
                 {End, 4} when End + 4 =< ?MAX_RESP_HEAD_BYTES ->
@@ -155,6 +182,33 @@ read_head(Transport, Sock, Acc, Timeout) ->
             end;
         {error, Reason} ->
             {error, {recv, Reason}}
+    end.
+
+remaining(Deadline) ->
+    max(0, Deadline - erlang:monotonic_time(millisecond)).
+
+response_deadline(Deadline, ResponseMs) ->
+    min(Deadline, erlang:monotonic_time(millisecond) + ResponseMs).
+
+send(_Transport, _Sock, _Request, 0) ->
+    {error, timeout};
+send(Transport, Sock, Request, Timeout) ->
+    Opts = [{send_timeout, Timeout}, {send_timeout_close, true}],
+    Result =
+        case Transport of
+            gen_tcp -> inet:setopts(Sock, Opts);
+            ssl -> ssl:setopts(Sock, Opts)
+        end,
+    case Result of
+        ok -> Transport:send(Sock, Request);
+        Error -> Error
+    end.
+
+close(Transport, Sock) ->
+    try
+        Transport:close(Sock)
+    catch
+        _:_ -> ok
     end.
 
 ssl_opts(Host) ->

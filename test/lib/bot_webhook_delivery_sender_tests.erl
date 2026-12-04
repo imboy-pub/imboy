@@ -18,6 +18,65 @@ tls_options_verify_chain_and_hostname_test() ->
 transport_regression_test_() ->
     {timeout, 30, fun transport_regressions/0}.
 
+%% A peer sending bytes more often than the idle timeout must not renew the
+%% response budget. Exercise real TCP and confirm the caller closes the socket.
+slow_header_uses_one_response_deadline_test() ->
+    ok = meck:new(config_ds, [passthrough, no_link]),
+    ok = meck:expect(config_ds, env, fun(_, _) -> 200 end),
+    {ok, Listen} = gen_tcp:listen(0, [
+        binary,
+        {active, false},
+        {ip, {127, 0, 0, 1}},
+        {reuseaddr, true}
+    ]),
+    {ok, {_, Port}} = inet:sockname(Listen),
+    {Server, Monitor} = spawn_monitor(fun() ->
+        {ok, Socket} = gen_tcp:accept(Listen, 2000),
+        try
+            {ok, _} = gen_tcp:recv(Socket, 0, 2000),
+            ok = gen_tcp:send(Socket, <<"HTTP/1.1 200 OK\r\nX-Drip: ">>),
+            drip_header(Socket, 20)
+        after
+            gen_tcp:close(Socket)
+        end
+    end),
+    try
+        Started = erlang:monotonic_time(millisecond),
+        ?assertEqual(
+            {error, {recv, timeout}},
+            bot_webhook_delivery_sender:post(
+                {127, 0, 0, 1},
+                Port,
+                false,
+                <<"/hook">>,
+                <<"localhost">>,
+                [],
+                <<"{}">>
+            )
+        ),
+        ?assert(erlang:monotonic_time(millisecond) - Started < 1000),
+        receive
+            {'DOWN', Monitor, process, Server, normal} -> ok
+        after 2000 ->
+            error(sender_did_not_close_socket)
+        end
+    after
+        exit(Server, kill),
+        erlang:demonitor(Monitor, [flush]),
+        gen_tcp:close(Listen),
+        meck:unload(config_ds)
+    end.
+
+drip_header(_Socket, 0) ->
+    error(response_deadline_was_renewed);
+drip_header(Socket, Left) ->
+    timer:sleep(50),
+    case gen_tcp:send(Socket, <<"a">>) of
+        ok -> drip_header(Socket, Left - 1);
+        {error, closed} -> ok;
+        {error, econnreset} -> ok
+    end.
+
 transport_regressions() ->
     {ok, _} = application:ensure_all_started(ssl),
     Dir = filename:join(

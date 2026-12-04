@@ -342,6 +342,14 @@ init([]) ->
     ok = elib_tsid:init(tsid_init_config()),
     Specs =
         [
+            #{
+                id => imboy_dependency_guard,
+                start => {imboy_dependency_guard, start_link, []},
+                restart => permanent,
+                shutdown => 5000,
+                type => worker,
+                modules => [imboy_dependency_guard]
+            },
             IMBoyCache,
             % , PgoChildSpec
             DomainEventBus,

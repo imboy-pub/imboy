@@ -37,7 +37,7 @@ find(_Name, []) ->
     undefined;
 find(Name, [#{name := Name, module := Mod} = Provider | _]) ->
     Opts = resolve_env(maps:without([name, module], Provider)),
-    {ok, #{module => Mod, opts => Opts}};
+    {ok, #{module => Mod, opts => Opts#{dependency_guard => {llm, Name}}}};
 find(Name, [_ | Rest]) ->
     find(Name, Rest).
 

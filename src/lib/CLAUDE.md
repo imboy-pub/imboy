@@ -12,6 +12,16 @@
 |------|------|
 | `elib_pg` | PostgreSQL 连接与操作（核心，所有 DB 操作必须经此） |
 | `elib_pg_sql` | SQL 构建工具 |
+| `elib_pg_deadline` | 有界 pooler 租约、调用者监控与查询取消；业务事务留在原调用进程 |
+
+### 限流、熔断与降级 / Resilience
+
+| 模块 | 说明 |
+|------|------|
+| `imboy_rate_limit` | throttle ETS 门面；启动期装配，未装配明确拒绝，登录/IP 仍归 login_attempt_ds |
+| `imboy_dependency_guard` | 有界并发准入、总截止时间、fuse 失败窗口；纯 Erlang、节点内状态 |
+| `imboy_dependency_http` | HTTP 5xx/传输错误分类、剩余时间预算；不自动重试业务写入 |
+| `imboy_degradation` | 仅公开发现功能的显式空兜底；正常空与 meta.degraded 分离 |
 
 ### 缓存
 

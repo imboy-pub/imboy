@@ -117,7 +117,7 @@ refresh_mocks(Did, DeviceMocks) ->
         {cowboy_req, [
             {'header', 2, fun(<<"imboy-refreshtoken">>, _Req) -> <<"rtk">> end}
         ]},
-        {throttle, [{'check', 2, fun(_Type, _Token) -> ok end}]},
+        {throttle, [{'check', 2, fun(_Type, _Token) -> {ok, 99, 1000} end}]},
         {token_ds, [
             {'decrypt_token', 1, fun(<<"rtk">>) -> {ok, ?UID, ?EXP, <<"rtk">>, Did, 1} end},
             {'encrypt_token', 2, fun(?UID, D) when D =:= Did -> <<"new-token">> end}

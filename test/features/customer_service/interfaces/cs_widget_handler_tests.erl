@@ -1190,7 +1190,11 @@ a04_throttle_tests(_) ->
     [
         {"A04 third widget request inside the window is throttled with 429", fun() ->
             {ok, _} = application:ensure_all_started(throttle),
-            ok = throttle:setup(cs_widget_per_ip, 2, per_minute),
+            PreviousPolicy = throttle:configuration(cs_widget_per_ip),
+            ok = case PreviousPolicy of
+                rate_not_set -> throttle:setup(cs_widget_per_ip, 2, per_minute);
+                {ok, _, _, _} -> throttle:configure(cs_widget_per_ip, 2, per_minute)
+            end,
             {Pattern, Opts} = ?S:route_opt(widget, widget_bootstrap),
             Name = list_to_atom(
                 "csb03_throttle_" ++ integer_to_list(erlang:unique_integer([positive]))
@@ -1213,8 +1217,16 @@ a04_throttle_tests(_) ->
                 ?assertEqual(429, ?S:status(R3))
             after
                 ok = cowboy:stop_listener(Name),
-                %% 复位为代码级缺省，避免污染同节点后续套件。
-                _ = throttle:setup(cs_widget_per_ip, 30, per_minute)
+                %% 恢复原策略；不通过重复 setup 发放新额度。
+                case PreviousPolicy of
+                    {ok, Limit, Interval, _} ->
+                        ok = throttle:configure(cs_widget_per_ip, Limit, Interval);
+                    rate_not_set ->
+                        ok = supervisor:terminate_child(throttle_sup, {throttle, cs_widget_per_ip}),
+                        ok = supervisor:delete_child(throttle_sup, {throttle, cs_widget_per_ip}),
+                        ets:delete(throttle_state_table, cs_widget_per_ip),
+                        ets:match_delete(throttle_counter_table, {{cs_widget_per_ip, '_', '_'}, '_'})
+                end
             end
         end}
     ].

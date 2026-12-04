@@ -19,20 +19,31 @@
     {ok, #{binary() => term()}} | {error, term()}.
 chat(_Uid, [], _Opts) ->
     {error, empty_messages};
-chat(Uid, Messages, _Opts) ->
+chat(Uid, Messages, Opts) ->
+    imboy_dependency_http:run(
+        maps:get(dependency_guard, Opts, {llm, <<"qianfan">>}),
+        fun(Deadline) -> do_chat(Uid, Messages, Deadline) end
+    ).
+
+do_chat(Uid, Messages, Deadline) ->
     [Last | RevHistory] = lists:reverse(Messages),
     Content = maps:get(<<"content">>, Last, <<>>),
     History = lists:reverse(RevHistory),
-    try qianfan_api:create_chat(Uid, Content, History) of
+    try qianfan_chat(Uid, Content, History, Deadline) of
         #{<<"result">> := _} = RespMap ->
             {ok, RespMap};
         RespMap ->
             % 千帆错误响应无 result 字段（如 error_code/error_msg）
             {error, RespMap}
     catch
-        Class:Reason ->
-            {error, {Class, Reason}}
+        error:dependency_deadline_expired -> {error, timeout};
+        Class:Reason -> {error, {Class, Reason}}
     end.
+
+qianfan_chat(Uid, Content, History, infinity) ->
+    qianfan_api:create_chat(Uid, Content, History);
+qianfan_chat(Uid, Content, History, Deadline) ->
+    qianfan_api:create_chat(Uid, Content, History, Deadline).
 
 %% @doc 千帆 completions_pro 通路当前能力
 -spec capabilities() -> #{stream := boolean(), vision := boolean(), tools := boolean()}.

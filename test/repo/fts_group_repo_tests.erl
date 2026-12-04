@@ -36,7 +36,10 @@ count_for_group_search_uses_parameterized_query_test_() ->
             ]}
         ],
         fun() ->
-            ?assertEqual(0, fts_group_repo:count_for_group_search(<<"hello">>))
+            ?assertEqual(
+                {error, unexpected_count_response},
+                fts_group_repo:count_for_group_search(<<"hello">>)
+            )
         end
     ).
 

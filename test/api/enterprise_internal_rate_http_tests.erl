@@ -14,8 +14,7 @@
 %%   5) 另一 application 同刻不受牵连（配额按 application_id 计数，非全局/按 IP）。
 %%
 %% 配置恢复：用例结束恢复 setup_all 注入的原始限流值（10000/min），避免
-%% 同 VM 后续套件被 1/min 桶值毒化（enterprise_internal_rate:ensure_setup
-%% 仅在数值变化时重建 throttle scope，恢复即重建）。
+%% 同 VM 后续套件被 1/min 策略影响；配置更新保留已有计数，不重建 scope。
 -module(enterprise_internal_rate_http_tests).
 
 -include_lib("eunit/include/eunit.hrl").

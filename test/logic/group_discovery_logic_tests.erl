@@ -186,8 +186,8 @@ categories_returns_list_test_() ->
         end
     ).
 
-%% 分类查询出错时返回空列表
-categories_returns_empty_list_on_error_test_() ->
+%% 分类查询错误不伪装为正常空列表
+categories_returns_error_on_query_bug_test_() ->
     ?WITH_MECKS(
         [
             {elib_pg, [
@@ -195,8 +195,10 @@ categories_returns_empty_list_on_error_test_() ->
             ]}
         ],
         fun() ->
-            {ok, Result} = group_discovery_logic:categories(),
-            ?assertEqual([], maps:get(<<"list">>, Result))
+            ?assertEqual(
+                {error, <<"查询失败，请稍后重试"/utf8>>},
+                group_discovery_logic:categories()
+            )
         end
     ).
 

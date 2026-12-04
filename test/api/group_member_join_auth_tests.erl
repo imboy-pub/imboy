@@ -28,7 +28,7 @@ mocks(MemberUids, MembershipRow) ->
             end}
         ]},
         {throttle, [
-            {'check', 2, fun(three_second_once, {group_member, ?UID}) -> ok end}
+            {'check', 2, fun(three_second_once, {group_member, ?UID}) -> {ok, 99, 1000} end}
         ]},
         {group_member_logic, [
             {'build_invite_join_mode', 1, fun(?UID) -> <<"invite_12345_x">> end},

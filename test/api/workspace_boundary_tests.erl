@@ -171,7 +171,7 @@ group_notice_boundary_test_() ->
                 {'now', 0, fun() -> <<"2026-03-13T00:00:00Z">> end}
             ]},
             {throttle, [
-                {'check', 2, fun(_, _) -> ok end}
+                {'check', 2, fun(_, _) -> {ok, 99, 1000} end}
             ]},
             {group_notice_logic, [
                 {'insert', 2, fun(_, _) ->
@@ -389,7 +389,7 @@ workspace_invite_code_endpoints_test_() ->
                 {'current_uid', 1, fun(#{current_uid := Uid}) -> Uid end}
             ]},
             {throttle, [
-                {'check', 2, fun(_, _) -> ok end}
+                {'check', 2, fun(_, _) -> {ok, 99, 1000} end}
             ]},
             {workspace_logic, [
                 {'generate_invite_code', 2, fun

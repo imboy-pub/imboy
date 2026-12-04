@@ -330,6 +330,8 @@ do_batch_claim(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     %% S1.3 / P1：per-claimant 限流，防止高频 claim 耗尽目标 OTK 池
     case scope_limited(olm_claim, CurrentUid) of
+        unavailable ->
+            limiter_unavailable(Req0);
         true ->
             elib_response:error(Req0, <<"rate_limited">>, 429);
         false ->
@@ -347,6 +349,8 @@ do_batch_claim1(Req0, CurrentUid) ->
     case is_integer(TargetUid) andalso TargetUid > 0 andalso DeviceIds =/= [] of
         false ->
             elib_response:error(Req0, <<"bad_request">>, 400);
+        true when TargetLimited =:= unavailable ->
+            limiter_unavailable(Req0);
         true when TargetLimited ->
             elib_response:error(Req0, <<"rate_limited">>, 429);
         true ->
@@ -391,6 +395,8 @@ do_claim_key(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     %% S1.3 / P1：per-claimant 限流，防止高频 claim 耗尽目标 OTK 池
     case scope_limited(olm_claim, CurrentUid) of
+        unavailable ->
+            limiter_unavailable(Req0);
         true ->
             elib_response:error(Req0, <<"rate_limited">>, 429);
         false ->
@@ -419,6 +425,7 @@ do_web_claim_key(Req0, State, CurrentUid, RowId) ->
     of
         {ok, Payload} -> elib_response:success(Req0, Payload);
         {error, <<"rate_limited">>} -> elib_response:error(Req0, <<"rate_limited">>, 429);
+        {error, <<"service_unavailable">>} -> limiter_unavailable(Req0);
         {error, <<"bad_request">>} -> elib_response:error(Req0, <<"bad_request">>, 400);
         {error, Msg} -> elib_response:error(Req0, Msg, ?ERR_NOT_FOUND)
     end.
@@ -438,6 +445,8 @@ do_claim_key1(Req0, CurrentUid) ->
     case is_integer(TargetUid) andalso TargetUid > 0 andalso byte_size(DeviceId) > 0 of
         false ->
             elib_response:error(Req0, <<"bad_request">>, 400);
+        true when TargetLimited =:= unavailable ->
+            limiter_unavailable(Req0);
         true when TargetLimited ->
             elib_response:error(Req0, <<"rate_limited">>, 429);
         true ->
@@ -599,39 +608,21 @@ normalize_request_id(_) ->
 %%  ponytail: 只做单目标一层；playbook 还要求单租户 / 全局两层。
 %%    单机部署下「单租户」与「全局」等价，且全局面更应由网关承担；
 %%    等真有多租户部署或压测暴露出全局面时再加，届时在本函数内扩展。
-%%  ⚠️ 已实证：`throttle:check/2` 遇到**未注册的 scope** 返回原子
-%%  `rate_not_set`（不崩），会被 `_ -> false` 当成「未超限」静默放行——
-%%  也就是说配置漂移（sys.config 少了这条 scope）会让整道限流**无声消失**。
-%%  这里显式识别该原子并打 ERROR 日志，让配置错误可见。
-%%  不改成 fail-closed：scope 缺失是配置错误而非攻击，拒掉全部 claim 会让
-%%  整个 E2EE 建会话不可用，代价远大于「限流暂时失效」。
--spec target_rate_limited(term()) -> boolean().
+%%  限流状态不可用时返回 503，避免配置漂移或依赖重启放开 OTK 领取。
+-spec target_rate_limited(term()) -> boolean() | unavailable.
 target_rate_limited(TargetUid) when is_integer(TargetUid), TargetUid > 0 ->
     scope_limited(olm_claim_target, TargetUid);
 target_rate_limited(_) ->
     false.
 
-%% @private E2EE-062：**所有** OTK 限流门的统一判定。
-%%
-%%  两道门（per-claimant `olm_claim` 与 per-target `olm_claim_target`）此前各写
-%%  一份 case，目标层修过 `rate_not_set` 而领取方层没修——正是这种复制粘贴让
-%%  同一个缺陷在一处修好、在另一处继续存在。此处收敛成唯一判定点。
-%%
-%%  ⚠️ 已实证：`throttle:check/2` 遇到**未注册的 scope** 返回原子 `rate_not_set`
-%%  （不崩）。朴素的 `_ -> false` 会把它当成「未超限」静默放行——也就是说
-%%  `sys.config` 少写一条 scope，整道限流**无声消失**且没有任何信号。
-%%  这里显式识别该原子并打 ERROR 日志，让配置漂移可见。
-%%
-%%  **不**改成 fail-closed：scope 缺失是配置错误而非攻击，拒掉全部 claim 会让
-%%  整个 E2EE 建会话不可用，代价远大于「限流暂时失效」。
--spec scope_limited(atom(), term()) -> boolean().
+%% @private 两道 OTK 限流门使用同一结果映射，缺失 scope 不等同于有额度。
+-spec scope_limited(atom(), term()) -> boolean() | unavailable.
 scope_limited(Scope, Key) ->
-    case throttle:check(Scope, Key) of
-        {limit_exceeded, _, _} ->
-            true;
-        rate_not_set ->
-            _ = ?ERROR_LOG({olm_throttle_scope_missing, Scope}),
-            false;
-        _ ->
-            false
+    case imboy_rate_limit:check(Scope, Key) of
+        {limit_exceeded, _, _} -> true;
+        {ok, _, _} -> false;
+        {error, unavailable} -> unavailable
     end.
+
+limiter_unavailable(Req) ->
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503).

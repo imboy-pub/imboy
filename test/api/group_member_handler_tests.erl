@@ -40,7 +40,9 @@ mute_accepts_string_duration_test_() ->
                 end}
             ]},
             {throttle, [
-                {'check', 2, fun(three_second_once, {group_member_mute, 12345}) -> ok end}
+                {'check', 2, fun(three_second_once, {group_member_mute, 12345}) ->
+                    {ok, 99, 1000}
+                end}
             ]},
             {group_member_logic, [
                 {'mute', 4, fun(12345, 101, 202, 60) -> ok end}
@@ -69,7 +71,9 @@ role_accepts_string_role_test_() ->
                 end}
             ]},
             {throttle, [
-                {'check', 2, fun(three_second_once, {group_member_role, 12345}) -> ok end}
+                {'check', 2, fun(three_second_once, {group_member_role, 12345}) ->
+                    {ok, 99, 1000}
+                end}
             ]},
             {group_member_logic, [
                 {'update_role', 4, fun(12345, 101, 202, 3) -> ok end}

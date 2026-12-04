@@ -19,10 +19,11 @@ init_device_throttle_exceeded_test_() ->
                 {'peer', 1, fun(_) -> {{127, 0, 0, 1}, 12345} end},
                 {'header', 3, fun(_, _, _) -> undefined end},
                 {'parse_header', 2, fun(_, _) -> undefined end},
-                {'reply', 2, fun(429, _Req) -> req_429 end}
+                {'reply', 2, fun(429, _Req) -> req_429 end},
+                {'set_resp_header', 3, fun(<<"retry-after">>, <<"1">>, Req) -> Req end}
             ]},
             {throttle, [
-                {'check', 2, fun(throttle_ws, _Did) -> {limit_exceeded, 10, 60} end}
+                {'check', 2, fun(throttle_ws_second, _Did) -> {limit_exceeded, 10, 60} end}
             ]},
             {elib_log, [
                 {'warning', 2, fun(_Fmt, _Args) -> ok end}
@@ -50,7 +51,11 @@ init_subprotocol_ok_test_() ->
                 {'parse_header', 2, fun(_, _) -> undefined end}
             ]},
             {throttle, [
-                {'check', 2, fun(throttle_ws, _Did) -> ok end}
+                {'check', 2, fun(Scope, _Did) when
+                    Scope =:= throttle_ws_second; Scope =:= throttle_ws_minute
+                ->
+                    {ok, 9, 1000}
+                end}
             ]},
             {websocket_ds, [
                 {'check_subprotocols', 2, fun(undefined, _Req0) -> {ok, req1} end}
@@ -80,7 +85,11 @@ init_auth_path_test_() ->
                 {'parse_header', 2, fun(_, _) -> undefined end}
             ]},
             {throttle, [
-                {'check', 2, fun(throttle_ws, _Did) -> ok end}
+                {'check', 2, fun(Scope, _Did) when
+                    Scope =:= throttle_ws_second; Scope =:= throttle_ws_minute
+                ->
+                    {ok, 9, 1000}
+                end}
             ]},
             {websocket_ds, [
                 {'check_subprotocols', 2, fun(undefined, _Req0) ->
@@ -436,7 +445,11 @@ init_stores_protocol_json_test_() ->
                 {'parse_header', 2, fun(_, _) -> [<<"text">>] end}
             ]},
             {throttle, [
-                {'check', 2, fun(throttle_ws, _Did) -> ok end}
+                {'check', 2, fun(Scope, _Did) when
+                    Scope =:= throttle_ws_second; Scope =:= throttle_ws_minute
+                ->
+                    {ok, 9, 1000}
+                end}
             ]},
             {websocket_ds, [
                 {'check_subprotocols', 2, fun([<<"text">>], _Req) ->
@@ -473,7 +486,11 @@ init_stores_protocol_protobuf_test_() ->
                 {'parse_header', 2, fun(_, _) -> [<<"imboy-protobuf">>, <<"text">>] end}
             ]},
             {throttle, [
-                {'check', 2, fun(throttle_ws, _Did) -> ok end}
+                {'check', 2, fun(Scope, _Did) when
+                    Scope =:= throttle_ws_second; Scope =:= throttle_ws_minute
+                ->
+                    {ok, 9, 1000}
+                end}
             ]},
             {websocket_ds, [
                 {'check_subprotocols', 2, fun([<<"imboy-protobuf">>, <<"text">>], _Req) ->
@@ -861,7 +878,7 @@ v2_msg_c2c_json_payload_test_() ->
                     {'current_uid', 1, fun(_State) -> 123 end}
                 ]},
                 {throttle, [
-                    {'check', 2, fun(msg_per_user, _) -> ok end}
+                    {'check', 2, fun(msg_per_user, _) -> {ok, 59, 60000} end}
                 ]},
                 {message_ds, [
                     {'decode_websocket_message', 1, fun(Bin) ->
@@ -948,7 +965,7 @@ v2_msg_c2c_garbage_payload_replies_error_frame_test_() ->
                     {'current_uid', 1, fun(_State) -> 123 end}
                 ]},
                 {throttle, [
-                    {'check', 2, fun(msg_per_user, _) -> ok end}
+                    {'check', 2, fun(msg_per_user, _) -> {ok, 59, 60000} end}
                 ]}
             ],
         fun() ->
@@ -1125,7 +1142,7 @@ webrtc_real_signaling_frame_uses_webrtc_bucket_test_() ->
                 {auth_ds, [{'current_uid', 1, fun(_) -> 123 end}]},
                 {throttle, [
                     {'check', 2, fun
-                        (webrtc_per_user, _) -> ok;
+                        (webrtc_per_user, _) -> {ok, 239, 60000};
                         (msg_per_user, _) -> erlang:error(must_not_use_msg_bucket)
                     end}
                 ]},
@@ -1226,7 +1243,7 @@ w2h_bundle_skips_payload_injection_test_() ->
         log_mocks() ++
             [
                 {throttle, [
-                    {'check', 2, fun(msg_per_user, _) -> ok end}
+                    {'check', 2, fun(msg_per_user, _) -> {ok, 59, 60000} end}
                 ]},
                 {message_router_logic, [
                     {'route', 5, fun(_MsgId, _Uid, Data, _Type, _Raw) ->
@@ -1271,7 +1288,7 @@ w2h_text_payload_injection_unchanged_test_() ->
         log_mocks() ++
             [
                 {throttle, [
-                    {'check', 2, fun(msg_per_user, _) -> ok end}
+                    {'check', 2, fun(msg_per_user, _) -> {ok, 59, 60000} end}
                 ]},
                 {message_router_logic, [
                     {'route', 5, fun(_MsgId, _Uid, Data, _Type, _Raw) ->
@@ -1324,3 +1341,54 @@ w2h_sized_bundle_payload(FillerLen) ->
             }
         ]
     }.
+
+init_device_minute_window_or_missing_scope_test_() ->
+    [
+        ?WITH_MECKS(
+            [
+                {cowboy_req, [
+                    {'parse_qs', 1, fun(_) -> [] end},
+                    {'peer', 1, fun(_) -> {{127, 0, 0, 1}, 12345} end},
+                    {'header', 3, fun(_, _, _) -> undefined end},
+                    {'parse_header', 2, fun(_, _) -> undefined end},
+                    {'reply', 2, fun(Status, Req) -> Req#{status => Status} end}
+                ]},
+                {throttle, [{'check', 2, fun
+                    (throttle_ws_second, _) -> {ok, 9, 1000};
+                    (throttle_ws_minute, _) -> MinuteResult
+                end}]},
+                {elib_log, [{'warning', 2, fun(_, _) -> ok end}]},
+                {websocket_ds, [{'check_subprotocols', 2, fun(_, _) -> error(must_not_upgrade) end}]}
+            ],
+            fun() ->
+                State = #{state_key => v},
+                {ok, Req, State} = websocket_handler:init(#{}, State),
+                ?assertEqual(ExpectedStatus, maps:get(status, Req)),
+                ?assertEqual(2, meck:num_calls(throttle, check, 2)),
+                ?assertEqual(0, meck:num_calls(websocket_ds, check_subprotocols, 2)),
+                case ExpectedStatus of
+                    429 -> ?assertEqual(<<"2">>, maps:get(<<"retry-after">>, maps:get(resp_headers, Req)));
+                    503 -> ok
+                end
+            end
+        )
+     || {MinuteResult, ExpectedStatus} <- [{{limit_exceeded, 0, 1001}, 429}, {rate_not_set, 503}]
+    ].
+
+business_message_missing_scope_returns_unavailable_test_() ->
+    ?WITH_MECKS(
+        log_mocks() ++ [
+            {auth_ds, [{'current_uid', 1, fun(_) -> 123 end}]},
+            {elib_dt, [{'millisecond', 0, fun() -> 1700000000123 end}]},
+            {throttle, [{'check', 2, fun(msg_per_user, _) -> rate_not_set end}]},
+            {message_router_logic, [{'route', 5, fun(_, _, _, _, _) -> error(must_not_route) end}]}
+        ],
+        fun() ->
+            Msg = jsone:encode(#{<<"type">> => <<"C2C">>, <<"payload">> => #{}}),
+            {reply, {text, Bin}, _, hibernate} = websocket_handler:websocket_handle(
+                {text, Msg}, #{current_uid => 123}),
+            Decoded = jsone:decode(Bin, [{object_format, map}]),
+            ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Decoded)),
+            ?assertEqual(0, meck:num_calls(message_router_logic, route, 5))
+        end
+    ).

@@ -42,6 +42,8 @@ start(_Type, _Args) ->
     %% prime IMBOYENV 缓存：所有运行时模块统一走 imboy_env:current/0
     _ = imboy_env:current(),
     ok = validate_runtime_config(),
+    ok = imboy_dependency_guard:validate_config(),
+    ok = imboy_degradation:validate_config(),
     %% T02：drain 预算非法（负数/非整数/超上界）必须启动即拒——带非法停机
     %% 预算进入运行态，会在下次停机时才爆炸（prep_stop 崩溃），故障被推迟
     %% 到最不适合排查的时刻。
@@ -515,41 +517,7 @@ ensure_listener_started({error, Reason}, StartMode) ->
 -spec init_throttle_rates() -> ok.
 init_throttle_rates() ->
     ok = validate_limiter_ip_migration(),
-    Rates =
-        case application:get_env(throttle, rates) of
-            {ok, R} when is_list(R) -> R;
-            _ -> []
-        end,
-    RateFor = fun(Key, Default) ->
-        case lists:keyfind(Key, 1, Rates) of
-            {Key, N, per_minute} when is_integer(N), N > 0 -> N;
-            _ -> Default
-        end
-    end,
-    %% 每用户每分钟 API 调用上限（与 sys.config 保持一致）
-    ok = throttle:setup(api_per_user, RateFor(api_per_user, 3000), per_minute),
-    %% 每用户每秒 API 突发上限（与 sys.config 保持一致）：与分钟桶串联，
-    %% 挡住固定分钟窗口边界处的请求突刺（throttle 分钟桶是整点清零的固定窗口）
-    BurstN =
-        case lists:keyfind(api_per_user_burst, 1, Rates) of
-            {api_per_user_burst, N, per_second} when is_integer(N), N > 0 -> N;
-            _ -> 300
-        end,
-    ok = throttle:setup(api_per_user_burst, BurstN, per_second),
-    %% CSB-03：widget 接入面每 IP 每分钟限流（bootstrap/消息/SSE 共享；访客无
-    %% UID 恒按 IP）。代码级缺省与 sys.config.example 同值，配置仅用于覆写。
-    ok = throttle:setup(cs_widget_per_ip, RateFor(cs_widget_per_ip, 30), per_minute),
-    %% webrtc_* 信令独立高限额桶：ICE trickle 一次通话可发 8~20 条 candidate，
-    %% 与普通消息共用 60/min 会随机丢弃 candidate 致公网通话间歇性失败
-    ok = throttle:setup(webrtc_per_user, RateFor(webrtc_per_user, 240), per_minute),
-    %% RT-P3-02（2026-08-27）：OTK claim 双层限流 scope 启动期兜底注册。
-    %% 此前它们只存在于 sys.config——漏配即 rate_not_set 静默放行（scoped ERROR
-    %% 日志是唯一信号），配置漂移会让 E2EE-062 抗耗尽门无声消失。给与
-    %% sys.config.example 相同数值的代码级默认后，两个 scope 不可能未注册，
-    %% 配置仅用于覆写速率。改动须同步 e2ee_throttle_scope_config_tests。
-    ok = throttle:setup(olm_claim, RateFor(olm_claim, 30), per_minute),
-    ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 60), per_minute),
-    ok.
+    imboy_rate_limit:init().
 
 %% @doc limiter-v1 L3 装配校验（C.8 唯一装配）：{throttle, rates} 不得再含
 %% passport_per_ip / api_per_ip —— 两只 HTTP IP scope 已迁至

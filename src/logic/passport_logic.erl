@@ -287,10 +287,9 @@ auto_bind_alipay(Uid, Info, AlipayUid) ->
 % passport_logic:send_code(<<>>, <<"sms">>).
 % passport_logic:send_code(<<>>, <<"email">>).
 send_code(Mobile, <<"sms">>) ->
-    % Res = throttle:check(per_minute_once, Mobile),
-    % ?DEBUG_LOG([per_minute_once, Res]),
-    % case Res of
-    case throttle:check(per_minute_once, {send_code, Mobile}) of
+    case imboy_rate_limit:check(per_minute_once, {send_code, Mobile}) of
+        {error, unavailable} ->
+            {error, <<"service_unavailable">>};
         {limit_exceeded, _, _} ->
             {error, <<"per_minute_once">>};
         _ ->
@@ -300,7 +299,9 @@ send_code(EMail, <<"email">>) ->
     %% email 路径此前完全没有 throttle 守卫（只有 sms 有），补齐。
     %% 两条路径都按目标（手机号/邮箱）计数而非按调用方自报的值，
     %% 攻击者换 key 就等于换受害目标，无法用来放大对单一目标的轰炸。
-    case throttle:check(per_minute_once, {send_code, EMail}) of
+    case imboy_rate_limit:check(per_minute_once, {send_code, EMail}) of
+        {error, unavailable} ->
+            {error, <<"service_unavailable">>};
         {limit_exceeded, _, _} ->
             {error, <<"per_minute_once">>};
         _ ->

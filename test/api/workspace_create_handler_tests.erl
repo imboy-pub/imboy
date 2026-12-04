@@ -13,7 +13,7 @@ create_preserves_organization_scope_input_test_() ->
                 {'current_uid', 1, fun(_) -> ?UID end}
             ]},
             {throttle, [
-                {'check', 2, fun(three_second_once, {workspace_create, ?UID}) -> ok end}
+                {'check', 2, fun(three_second_once, {workspace_create, ?UID}) -> {ok, 99, 1000} end}
             ]},
             {elib_param, [
                 {'post', 1, fun

@@ -106,7 +106,10 @@ web_execute(Req, Env, Method, Origin, Opts) ->
                         R = cowboy_req:set_resp_header(
                             <<"access-control-allow-origin">>, Origin, Req
                         ),
-                        cowboy_req:set_resp_header(<<"vary">>, <<"Origin">>, R);
+                        R1 = cowboy_req:set_resp_header(<<"vary">>, <<"Origin">>, R),
+                        cowboy_req:set_resp_header(
+                            <<"access-control-expose-headers">>, <<"retry-after">>, R1
+                        );
                     false ->
                         Req
                 end,
@@ -280,7 +283,7 @@ face_policy(widget) ->
         %% 缺 PUT 时浏览器预检直接拒，宿主页跨域上传全挂）
         allow_methods => <<"GET, POST, PUT, OPTIONS">>,
         allow_headers => <<"Content-Type, x-cs-visit-token">>,
-        expose_headers => <<"content-type, content-length">>
+        expose_headers => <<"content-type, content-length, retry-after">>
     };
 face_policy(admin) ->
     #{
@@ -295,7 +298,7 @@ face_policy(admin) ->
                 "platform, user-agent, content-length, X-Auth-Token, referer, Referrer-Policy, "
                 "x-cs-visit-token, x-cs-shop-key, Last-Event-ID"
             >>,
-        expose_headers => <<"content-type, content-length, authorization">>
+        expose_headers => <<"content-type, content-length, authorization, retry-after">>
     };
 face_policy(seat) ->
     #{
@@ -303,7 +306,7 @@ face_policy(seat) ->
         allow_methods => <<"GET, POST, PUT, DELETE, OPTIONS, PATCH">>,
         allow_headers => <<"Content-Type, Authorization, Accept, Last-Event-ID">>,
         expose_headers =>
-            <<"content-type, content-length, authorization, X-CS-Event-Retention-Seconds">>
+            <<"content-type, content-length, authorization, X-CS-Event-Retention-Seconds, retry-after">>
     }.
 
 %% 面的 origin 名单：
@@ -377,7 +380,7 @@ legacy_execute(Req0, Env, Method, Origin) ->
 
     Req4 = cowboy_req:set_resp_header(
         <<"access-control-expose-headers">>,
-        <<"content-type, content-length, authorization">>,
+        <<"content-type, content-length, authorization, retry-after">>,
         Req3
     ),
 

@@ -28,7 +28,18 @@ read(Ns, C, K) -> with_snapshot(Ns, C, K, fun read_snapshot/1).
 read_snapshot(I) ->
     Url = signed(I, <<"GET">>, <<>>, calendar:universal_time(), 60),
     case
-        httpc:request(get, {binary_to_list(Url), []}, [{timeout, 30000}], [{body_format, binary}])
+        imboy_dependency_http:run(object_storage, fun(Deadline) ->
+            httpc:request(
+                get,
+                {binary_to_list(Url), []},
+                [
+                    {timeout, imboy_dependency_http:timeout(Deadline, 30000)},
+                    {connect_timeout, imboy_dependency_http:timeout(Deadline, 10000)},
+                    {autoredirect, false}
+                ],
+                [{body_format, binary}]
+            )
+        end)
     of
         {ok, {{_, 200, _}, _, Bytes}} -> {ok, Bytes};
         {ok, {{_, 404, _}, _, _}} -> {error, not_found};
@@ -42,7 +53,14 @@ put(Ns, C, K, Body) ->
         put_snapshot(I, Body, <<"application/octet-stream">>, #{issued_at => Now, expires_at => Exp})
     end).
 put_snapshot(I, Body, Mime, #{issued_at := Issued, expires_at := Expiry}) ->
-    Deadline = erlang:monotonic_time(millisecond) + 30000,
+    imboy_dependency_http:run(object_storage, fun(GuardDeadline) ->
+        put_snapshot_until(I, Body, Mime, Issued, Expiry, GuardDeadline)
+    end);
+put_snapshot(_, _, _, _) ->
+    {error, invalid_signature_context}.
+
+put_snapshot_until(I, Body, Mime, Issued, Expiry, GuardDeadline) ->
+    Deadline = min(GuardDeadline, erlang:monotonic_time(millisecond) + 30000),
     try
         Diff =
             calendar:datetime_to_gregorian_seconds(Expiry) -
@@ -59,9 +77,7 @@ put_snapshot(I, Body, Mime, #{issued_at := Issued, expires_at := Expiry}) ->
     catch
         error:badarg -> {error, invalid_signature_context};
         error:function_clause -> {error, invalid_signature_context}
-    end;
-put_snapshot(_, _, _, _) ->
-    {error, invalid_signature_context}.
+    end.
 
 put_source(I, Source, Mime, Issued, Ttl, ExpiryMs, Deadline) ->
     case request_window(ExpiryMs, Deadline) of
@@ -330,7 +346,13 @@ garage_creds(Cfg) ->
 %% 非 2xx 以完整 result 形态交付（错误体尺寸由 Garage 自身决定，收到后仍
 %% 做上限复核；对恶意存储端的收前硬上限依赖受信存储假设，A0/5a 实测登记）。
 %% 不做自动重定向、不在本层重试（上层按状态机裁决）。
-bounded_control_request(head, Url, [], 0) ->
+bounded_control_request(Method, Url, Headers, MaxBody) ->
+    imboy_dependency_http:run(object_storage, fun(GuardDeadline) ->
+        Deadline = min(GuardDeadline, erlang:monotonic_time(millisecond) + ?CONTROL_TIMEOUT_MS),
+        control_request_until(Method, Url, Headers, MaxBody, Deadline)
+    end).
+
+control_request_until(head, Url, [], 0, Deadline) ->
     #{scheme := Scheme, host := Host} = Uri = uri_string:parse(Url),
     Transport =
         case Scheme of
@@ -346,7 +368,7 @@ bounded_control_request(head, Url, [], 0) ->
         transport => Transport,
         protocols => [http],
         retry => 0,
-        connect_timeout => 10000,
+        connect_timeout => imboy_dependency_http:timeout(Deadline, 10000),
         http_opts => #{max_headers => 100, max_header_block_size => ?CONTROL_MAX_BODY}
     },
     TlsOptions =
@@ -366,7 +388,6 @@ bounded_control_request(head, Url, [], 0) ->
                 }
         end,
     {ok, _} = application:ensure_all_started(gun),
-    Deadline = erlang:monotonic_time(millisecond) + ?CONTROL_TIMEOUT_MS,
     case gun:open(binary_to_list(Host), maps:get(port, Uri, DefaultPort), TlsOptions) of
         {ok, Connection} ->
             try
@@ -378,18 +399,28 @@ bounded_control_request(head, Url, [], 0) ->
         {error, _} = Error ->
             Error
     end;
-bounded_control_request(Method, Url, Headers, MaxBody) ->
+control_request_until(Method, Url, Headers, MaxBody, Deadline) ->
     Request = {binary_to_list(Url), Headers, "application/octet-stream", <<>>},
     case
         httpc:request(
             Method,
             Request,
-            [{connect_timeout, 10000}, {autoredirect, false}],
+            [
+                {connect_timeout, imboy_dependency_http:timeout(Deadline, 10000)},
+                {timeout, imboy_dependency_http:timeout(Deadline, ?CONTROL_TIMEOUT_MS)},
+                {autoredirect, false}
+            ],
             [{sync, false}, {stream, {self, once}}, {body_format, binary}]
         )
     of
-        {ok, ReqId} -> collect_control(ReqId, MaxBody, ?CONTROL_TIMEOUT_MS);
-        {error, R} -> {error, R}
+        {ok, ReqId} ->
+            try
+                collect_first(ReqId, MaxBody, Deadline)
+            after
+                _ = httpc:cancel_request(ReqId)
+            end;
+        {error, R} ->
+            {error, R}
     end.
 
 head_response(Connection, Uri, Deadline) ->
@@ -428,10 +459,6 @@ await_head_response(Connection, Stream, Deadline) ->
         _ ->
             {error, timeout}
     end.
-
-collect_control(ReqId, MaxBody, TimeoutMs) ->
-    Deadline = erlang:monotonic_time(millisecond) + TimeoutMs,
-    collect_first(ReqId, MaxBody, Deadline).
 
 collect_first(ReqId, MaxBody, Deadline) ->
     Timeout = max(0, Deadline - erlang:monotonic_time(millisecond)),
@@ -517,7 +544,20 @@ with_snapshot(Ns, C, K, Fun) ->
 delete(Ns, C, K) -> with_snapshot(Ns, C, K, fun delete_snapshot/1).
 delete_snapshot(I) ->
     Url = signed(I, <<"DELETE">>, <<>>, calendar:universal_time(), 60),
-    case httpc:request(delete, {binary_to_list(Url), []}, [{timeout, 30000}], []) of
+    case
+        imboy_dependency_http:run(object_storage, fun(Deadline) ->
+            httpc:request(
+                delete,
+                {binary_to_list(Url), []},
+                [
+                    {timeout, imboy_dependency_http:timeout(Deadline, 30000)},
+                    {connect_timeout, imboy_dependency_http:timeout(Deadline, 10000)},
+                    {autoredirect, false}
+                ],
+                []
+            )
+        end)
+    of
         {ok, {{_, Status, _}, _, _}} when Status >= 200, Status < 300 -> ok;
         {ok, {{_, 404, _}, _, _}} -> {error, not_found};
         {ok, {{_, Status, _}, _, _}} -> {error, {storage_status, Status}};

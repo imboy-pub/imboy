@@ -58,6 +58,26 @@
             api_per_ip => {60, 60000},
             oidc_request => {100, 3600000}
         }},
+        %% Node-local admission and fuse 2.5.0 failure-window circuits.
+        %% timeout_ms is a total dependency operation deadline. These values
+        %% are initial budgets, not measured production capacity claims.
+        %% Add this map when upgrading an existing deployment: an absent key
+        %% retains legacy behavior. false is an explicit rollback switch.
+        {dependency_guards, #{
+            pgsql => #{timeout_ms => 15000, max_in_flight => 80,
+                failure_limit => 5, window_ms => 10000, reset_ms => 30000},
+            object_storage => #{timeout_ms => 10000, max_in_flight => 32},
+            push_jpush => #{timeout_ms => 15000, max_in_flight => 16},
+            push_fcm => #{timeout_ms => 15000, max_in_flight => 16},
+            push_apns => #{timeout_ms => 15000, max_in_flight => 16},
+            llm => #{timeout_ms => 120000, max_in_flight => 8},
+            %% Customer webhook hosts are unrelated failure domains. Bound
+            %% their concurrency without letting one host open a global fuse.
+            webhook => #{timeout_ms => 15000, max_in_flight => 32, circuit => false}
+        }},
+        %% Optional public discovery only. Each disabled feature returns an
+        %% explicit meta.degraded response; authentication/messages never do.
+        {degraded_features, []},
         %, {cacertfile, "/ssl/dev.imboy.pub_chain.csr"}
         %, {certfile, "/ssl/dev.imboy.pub_public.crt"}
         %, {keyfile, "/ssl/dev.imboy.pub.key"}
@@ -727,11 +747,13 @@
     %% =============================================================
 
     {throttle, [
+        %% imboy_app assembles final config after environment overrides.
+        {auto_setup, false},
         {rates, [
-            {refreshtoken, 11, per_minute},
-            {refreshtoken, 5, per_second},
-            {throttle_ws, 22, per_minute},
-            {throttle_ws, 10, per_second},
+            {refreshtoken_minute, 11, per_minute},
+            {refreshtoken_second, 5, per_second},
+            {throttle_ws_minute, 22, per_minute},
+            {throttle_ws_second, 10, per_second},
             % 3 秒 1次
             {three_second_once, 1, 3000},
             {per_hour_once, 1, per_hour},

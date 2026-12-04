@@ -30,7 +30,7 @@ report_key_cross_device_must_403_test_() ->
                 {'current_did', 1, fun(_State) -> <<"dev-A">> end}
             ]},
             {throttle, [
-                {'check', 2, fun(_Key, _Uid) -> ok end}
+                {'check', 2, fun(_Key, _Uid) -> {ok, 99, 1000} end}
             ]},
             {elib_param, [
                 {'post', 1, fun(_Req) ->
@@ -75,7 +75,7 @@ report_key_legacy_unbound_must_403_test_() ->
                 {'current_did', 1, fun(_State) -> <<>> end}
             ]},
             {throttle, [
-                {'check', 2, fun(_Key, _Uid) -> ok end}
+                {'check', 2, fun(_Key, _Uid) -> {ok, 99, 1000} end}
             ]},
             {elib_param, [
                 {'post', 1, fun(_Req) ->
@@ -118,7 +118,7 @@ report_key_matching_device_allowed_test_() ->
                 {'current_did', 1, fun(_State) -> <<"dev-A">> end}
             ]},
             {throttle, [
-                {'check', 2, fun(_Key, _Uid) -> ok end}
+                {'check', 2, fun(_Key, _Uid) -> {ok, 99, 1000} end}
             ]},
             {elib_param, [
                 {'post', 1, fun(_Req) ->
@@ -154,7 +154,7 @@ web_report_key_requires_exact_session_device_test_() ->
     ?WITH_MOCKS(
         [
             {imboy_policy, [{'e2ee_enabled', 0, fun() -> true end}]},
-            {throttle, [{'check', 2, fun(e2ee_report_key, 123) -> ok end}]},
+            {throttle, [{'check', 2, fun(e2ee_report_key, 123) -> {ok, 99, 1000} end}]},
             {elib_param, [
                 {'post', 1, fun(DeviceType) ->
                     #{

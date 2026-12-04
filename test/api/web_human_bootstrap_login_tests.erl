@@ -227,7 +227,13 @@ web_refresh_uses_only_verified_refresh_identity_test() ->
     with_mocks(
         [
             {cowboy_req, [{header, fun(<<"imboy-refreshtoken">>, _) -> <<"synthetic-rtk">> end}]},
-            {throttle, [{check, fun(refreshtoken, <<"synthetic-rtk">>) -> ok end}]},
+            {throttle, [
+                {check, fun(Scope, <<"synthetic-rtk">>) when
+                    Scope =:= refreshtoken_second; Scope =:= refreshtoken_minute
+                ->
+                    {ok, 99, 1000}
+                end}
+            ]},
             {auth_ds, [
                 {verify_web_refresh_token, fun(<<"synthetic-rtk">>) ->
                     {ok, ?UID, <<"verified-web-did">>, 7, 9999999999, 456}
@@ -249,7 +255,7 @@ web_refresh_rejection_never_signs_test() ->
     with_mocks(
         [
             {cowboy_req, [{header, fun(<<"imboy-refreshtoken">>, _) -> <<"wrong-purpose">> end}]},
-            {throttle, [{check, fun(_, _) -> ok end}]},
+            {throttle, [{check, fun(_, _) -> {ok, 99, 1000} end}]},
             {auth_ds, [{verify_web_refresh_token, fun(_) -> {error, 706, <<"invalid">>} end}]},
             {token_ds, []},
             {elib_response, response_mocks()}
@@ -269,7 +275,7 @@ web_refresh_does_not_upgrade_verified_epoch_after_revocation_test() ->
             {cowboy_req, [
                 {header, fun(<<"imboy-refreshtoken">>, _) -> <<"synthetic-old-rtk">> end}
             ]},
-            {throttle, [{check, fun(_, _) -> ok end}]},
+            {throttle, [{check, fun(_, _) -> {ok, 99, 1000} end}]},
             {auth_ds, [
                 {verify_web_refresh_token, fun(_) ->
                     {ok, ?UID, <<"web-did">>, 2, 9999999999, 456}
@@ -299,7 +305,13 @@ web_refresh_missing_header_yields_deterministic_rejection_test() ->
     with_mocks(
         [
             {cowboy_req, [{header, fun(<<"imboy-refreshtoken">>, _) -> undefined end}]},
-            {throttle, [{check, fun(refreshtoken, undefined) -> ok end}]},
+            {throttle, [
+                {check, fun(Scope, undefined) when
+                    Scope =:= refreshtoken_second; Scope =:= refreshtoken_minute
+                ->
+                    {ok, 99, 1000}
+                end}
+            ]},
             {auth_ds, [
                 {verify_web_refresh_token, fun(undefined) -> {error, 706, <<"invalid">>} end}
             ]},
@@ -324,7 +336,7 @@ web_refresh_storage_failure_is_rejection_not_fake_success_test() ->
                     {cowboy_req, [
                         {header, fun(<<"imboy-refreshtoken">>, _) -> <<"synthetic-rtk">> end}
                     ]},
-                    {throttle, [{check, fun(_, _) -> ok end}]},
+                    {throttle, [{check, fun(_, _) -> {ok, 99, 1000} end}]},
                     {auth_ds, [{verify_web_refresh_token, fun(_) -> Failure end}]},
                     {token_ds, []},
                     {elib_response, response_mocks()}
