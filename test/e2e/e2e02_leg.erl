@@ -52,8 +52,17 @@ run_stack() ->
     {S1, _H1, B1} = e2e_http_driver:request(?BASE, <<"POST">>, ?PATH, Headers, Body),
     Env1 = jsone:decode(B1),
     Gid1 = maps:get(<<"group_id">>, Env1, 0),
-    %% 幂等重放：同键同体 → 同 group_id（快照重放）
-    {S2, _H2, B2} = e2e_http_driver:request(?BASE, <<"POST">>, ?PATH, Headers, Body),
+    %% 幂等重放：同键同体 → 同 group_id（快照重放）。A0：重放须重签
+    %% （nonce 单用=INT01 冻结合同，复用签名头会被 nonce 拒绝 401），
+    %% Idempotency-Key 与 body 保持逐字一致=快照重放的判定输入。
+    Headers2 = e2e_http_driver:ibs_headers(
+        Credential,
+        <<"POST">>,
+        ?PATH,
+        Body,
+        #{<<"x-imboy-organization">> => ?EXT_ORG, <<"idempotency-key">> => <<"e2e02-ikey-1">>}
+    ),
+    {S2, _H2, B2} = e2e_http_driver:request(?BASE, <<"POST">>, ?PATH, Headers2, Body),
     Env2 = jsone:decode(B2),
     Gid2 = maps:get(<<"group_id">>, Env2, 0),
     %% 矩阵：同 system 换 ext org 映射同内部 org → uq_eiob_system_org 拒
