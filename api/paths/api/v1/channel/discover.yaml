@@ -30,6 +30,8 @@ get:
               - $ref: '../../../../components/schemas/Envelope.yaml'
               - type: object
                 properties:
+                  meta:
+                    $ref: '../../../../components/schemas/DegradedMeta.yaml'
                   payload:
                     type: object
                     properties:

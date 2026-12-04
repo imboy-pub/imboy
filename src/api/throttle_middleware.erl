@@ -65,17 +65,16 @@ do_throttle_passport(Req, Env) ->
     end.
 
 %% @doc widget 接入面专用限流（CSB-03）：cs_widget_per_ip 规则，按 IP。
-%% 与 passport 同款纪律：规则未初始化时 fail-open 并告警（代码级缺省在
-%% imboy_app:init_throttle_rates/0 注册，正常不会 rate_not_set）。
+%% 规则缺失或基础设施不可用时返回 503，不得静默放行。
 %% @private
 -spec do_throttle_cs_widget(cowboy_req:req(), map()) ->
     {ok, cowboy_req:req(), map()} | {stop, cowboy_req:req()}.
 do_throttle_cs_widget(Req, Env) ->
     Ip = elib_req:get_client_ip(Req),
-    case throttle:check(cs_widget_per_ip, Ip) of
+    case imboy_rate_limit:check(cs_widget_per_ip, Ip) of
         {ok, _Remaining, _RetryAfter} ->
             {ok, Req, Env};
-        {limit_exceeded, _, _} ->
+        {limit_exceeded, _, RetryAfter} ->
             ?WARN_LOG([
                 rate_limited,
                 #{
@@ -85,12 +84,9 @@ do_throttle_cs_widget(Req, Env) ->
                     path => cowboy_req:path(Req)
                 }
             ]),
-            reply_429(Req);
-        rate_not_set ->
-            ?WARN_LOG([
-                throttle_rate_not_set, #{scope => cs_widget_per_ip, path => cowboy_req:path(Req)}
-            ]),
-            {ok, Req, Env}
+            reply_429(Req, RetryAfter);
+        {error, unavailable} ->
+            reply_503(Req)
     end.
 
 %% @doc 执行限流检查
@@ -133,7 +129,7 @@ do_throttle(Req, Env) ->
             of
                 ok ->
                     {ok, Req, Env};
-                {limit_exceeded, Scope} ->
+                {limit_exceeded, Scope, RetryAfter} ->
                     ?WARN_LOG([
                         rate_limited,
                         #{
@@ -144,30 +140,22 @@ do_throttle(Req, Env) ->
                             path => cowboy_req:path(Req)
                         }
                     ]),
-                    reply_429(Req)
+                    reply_429(Req, RetryAfter);
+                {error, unavailable} ->
+                    reply_503(Req)
             end
     end.
 
-%% @doc 依次检查多只桶；全部通过返回 ok，任一超限返回 {limit_exceeded, Scope}。
-%% 某桶规则未初始化时 fail-open（跳过该桶继续检查剩余桶）并告警。
-%% @private
+%% Sequential conservative debit: a later rejection does not refund earlier scopes.
 -spec check_uid_scopes([{atom(), binary()}], binary()) ->
-    ok | {limit_exceeded, atom()}.
+    ok | {limit_exceeded, atom(), non_neg_integer()} | {error, unavailable}.
 check_uid_scopes([], _Path) ->
     ok;
 check_uid_scopes([{Scope, Key} | Rest], Path) ->
-    case throttle:check(Scope, Key) of
-        {ok, _Remaining, _RetryAfter} ->
-            check_uid_scopes(Rest, Path);
-        {limit_exceeded, _, _} ->
-            {limit_exceeded, Scope};
-        rate_not_set ->
-            %% 速率规则未初始化，放行并告警（fail-open）
-            ?WARN_LOG([
-                throttle_rate_not_set,
-                #{scope => Scope, uid => Key, path => Path}
-            ]),
-            check_uid_scopes(Rest, Path)
+    case imboy_rate_limit:check(Scope, Key) of
+        {ok, _, _} -> check_uid_scopes(Rest, Path);
+        {limit_exceeded, _, RetryAfter} -> {limit_exceeded, Scope, RetryAfter};
+        {error, unavailable} -> {error, unavailable}
     end.
 
 %% @doc 从 Env 中获取当前用户 ID
@@ -187,6 +175,11 @@ get_current_uid(Env) ->
 %% @private
 -spec reply_429(cowboy_req:req()) -> {stop, cowboy_req:req()}.
 reply_429(Req) ->
+    reply_429(Req, 1000).
+
+reply_429(Req0, RetryAfterMs) ->
+    Req = cowboy_req:set_resp_header(<<"retry-after">>,
+        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfterMs)), Req0),
     Req1 = elib_response:error_with_status(
         Req,
         429,
@@ -227,6 +220,9 @@ is_whitelisted(<<"/api/v1/init">>) -> true;
 is_whitelisted(<<"/api/v1/ws">>) -> true;
 is_whitelisted(<<"/health">>) -> true;
 is_whitelisted(<<"/healthz">>) -> true;
+is_whitelisted(<<"/livez">>) -> true;
+is_whitelisted(<<"/readyz">>) -> true;
+is_whitelisted(<<"/metrics">>) -> true;
 is_whitelisted(<<"/static/", _/binary>>) -> true;
 is_whitelisted(<<"/webrtc/", _/binary>>) -> true;
 is_whitelisted(_) -> false.

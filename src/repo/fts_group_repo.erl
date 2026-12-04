@@ -25,7 +25,7 @@ tablename() ->
 %% @doc 统计群组搜索结果数量
 %% @param Keyword 搜索关键词（空字符串返回0）
 %% @return Count 匹配的群组数量
--spec count_for_group_search(binary()) -> non_neg_integer().
+-spec count_for_group_search(binary()) -> non_neg_integer() | {error, term()}.
 count_for_group_search(<<>>) ->
     0;
 count_for_group_search(Keyword) ->
@@ -40,11 +40,15 @@ count_for_group_search(Keyword) ->
             case elib_pg:one(Sql, [Keyword2]) of
                 {ok, #{<<"count">> := Count}} ->
                     Count;
+                {error, Reason} ->
+                    {error, Reason};
                 _ ->
-                    0
+                    {error, unexpected_count_response}
             end;
+        {error, Reason} ->
+            {error, Reason};
         _ ->
-            0
+            {error, unexpected_token_response}
     end.
 
 %% @doc 分页搜索群组（全文搜索）
@@ -98,8 +102,10 @@ group_search_page(Keyword, Limit, Offset, CategoryId) ->
                     _ -> [Keyword2, CategoryId, Limit, Offset]
                 end,
             elib_pg:query(Sql, Params);
+        {error, Reason} ->
+            {error, Reason};
         _ ->
-            {ok, []}
+            {error, unexpected_token_response}
     end.
 
 %% ===================================================================

@@ -23,7 +23,7 @@
 %% ===================================================================
 
 %% @doc 统计群组搜索结果数量
--spec count_for_group_search(binary()) -> non_neg_integer().
+-spec count_for_group_search(binary()) -> non_neg_integer() | {error, term()}.
 count_for_group_search(Keyword) ->
     fts_group_repo:count_for_group_search(Keyword).
 

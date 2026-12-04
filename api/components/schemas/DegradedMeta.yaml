@@ -1,0 +1,20 @@
+# Metadata attached only to optional public discovery fallback responses.
+type: object
+required: [degraded, feature, reason, source, retry_after_ms]
+properties:
+  degraded:
+    type: boolean
+    enum: [true]
+  feature:
+    type: string
+    enum: [group_discovery, channel_discovery]
+  reason:
+    type: string
+    enum: [feature_disabled, dependency_unavailable]
+  source:
+    type: string
+    enum: [empty_fallback]
+  retry_after_ms:
+    type: integer
+    minimum: 0
+additionalProperties: false

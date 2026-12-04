@@ -39,7 +39,10 @@ chat(_Uid, [], _Opts) ->
     {error, empty_messages};
 chat(Uid, Messages, Opts) ->
     try
-        do_chat(Uid, Messages, Opts)
+        imboy_dependency_http:run(
+            maps:get(dependency_guard, Opts, {llm, <<"openai">>}),
+            fun(Deadline) -> do_chat(Uid, Messages, Opts, Deadline) end
+        )
     catch
         % 缺 base_url/api_key/model 等配置错误（badkey）在此兜住
         Class:Reason ->
@@ -55,7 +58,10 @@ chat_stream(_Uid, [], _Opts, _StreamFun) ->
     {error, empty_messages};
 chat_stream(Uid, Messages, Opts, StreamFun) when is_function(StreamFun, 1) ->
     try
-        do_chat_stream(Uid, Messages, Opts, StreamFun)
+        imboy_dependency_http:run(
+            maps:get(dependency_guard, Opts, {llm, <<"openai">>}),
+            fun(Deadline) -> do_chat_stream(Uid, Messages, Opts, StreamFun, Deadline) end
+        )
     catch
         Class:Reason ->
             {error, {Class, Reason}}
@@ -70,7 +76,7 @@ capabilities() ->
 %% Internal Function Definitions
 %% ===================================================================
 
-do_chat(_Uid, Messages, Opts) ->
+do_chat(_Uid, Messages, Opts, Deadline) ->
     BaseUrl = maps:get(base_url, Opts),
     ApiKey = maps:get(api_key, Opts),
     Model = maps:get(model, Opts),
@@ -85,7 +91,14 @@ do_chat(_Uid, Messages, Opts) ->
             EB when is_map(EB) -> maps:merge(Data0, EB);
             _ -> Data0
         end,
-    case elib_req:post(url(BaseUrl), Data, Headers, timeout_ms(Opts)) of
+    case
+        elib_req:post(
+            url(BaseUrl),
+            Data,
+            Headers,
+            imboy_dependency_http:timeout(Deadline, timeout_ms(Opts))
+        )
+    of
         {ok, #{<<"choices">> := [#{<<"message">> := #{<<"content">> := Content}} | _]}} ->
             {ok, #{<<"result">> => Content}};
         {ok, RespMap} ->
@@ -119,7 +132,7 @@ url(BaseUrl) ->
 
 %% ------------------- 流式实现 -------------------
 
-do_chat_stream(_Uid, Messages, Opts, StreamFun) ->
+do_chat_stream(_Uid, Messages, Opts, StreamFun, GuardDeadline) ->
     _ = application:ensure_started(ssl),
     _ = application:ensure_started(inets),
     BaseUrl = maps:get(base_url, Opts),
@@ -133,17 +146,24 @@ do_chat_stream(_Uid, Messages, Opts, StreamFun) ->
     Body = jsone:encode(Data, [native_utf8]),
     Url = ec_cnv:to_list(url(BaseUrl)),
     Request = {Url, Headers, "application/json", Body},
+    Deadline = min(GuardDeadline, erlang:monotonic_time(millisecond) + ?STREAM_TOTAL_TIMEOUT),
     case
         httpc:request(
             post,
             Request,
-            [{timeout, ?STREAM_TIMEOUT}],
+            [
+                {timeout, imboy_dependency_http:timeout(Deadline, ?STREAM_TIMEOUT)},
+                {connect_timeout, imboy_dependency_http:timeout(Deadline, 10000)}
+            ],
             [{sync, false}, {stream, self}, {body_format, binary}]
         )
     of
         {ok, ReqId} ->
-            Deadline = erlang:monotonic_time(millisecond) + ?STREAM_TOTAL_TIMEOUT,
-            stream_loop(ReqId, <<>>, <<>>, StreamFun, Deadline);
+            try
+                stream_loop(ReqId, <<>>, <<>>, StreamFun, Deadline)
+            after
+                _ = httpc:cancel_request(ReqId)
+            end;
         {error, Reason} ->
             {error, Reason}
     end.

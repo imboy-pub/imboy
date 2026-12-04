@@ -1,0 +1,57 @@
+name: CI Impact Analysis
+on:
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: ci-impact-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  impact:
+    name: Conservative change impact report
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Resolve base
+        id: range
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "base=${{ github.event.before || github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test impact and evidence helpers
+        run: python3 -m unittest discover -s test/ci -p 'test_*.py' -v
+      - name: Analyze impact (report-only)
+        run: python3 scripts/ci/impact_analysis.py --repo-family backend --base "${{ steps.range.outputs.base }}" --head "${{ github.sha }}" --output ci-impact.json
+      - name: Create impact-analysis receipt
+        if: success()
+        env:
+          CI_JOB_STATUS: success
+        run: |
+          python3 scripts/ci/receipt_producer.py --scope impact-analysis --artifact ci-impact.json --workflow .github/workflows/ci-impact.yml --input scripts/ci/impact_analysis.py --toolchain "$(python3 --version)" --output ci-receipt.json
+      - name: Publish report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-impact-${{ github.sha }}
+          path: |
+            ci-impact.json
+            ci-receipt.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Summary
+        if: always()
+        run: |
+          if [[ -f ci-impact.json ]]; then
+            echo '### CI impact report' >> "$GITHUB_STEP_SUMMARY"
+            cat ci-impact.json >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -45,6 +45,7 @@ lookup_configured_provider_strips_name_module_test_() ->
                 {ok, #{
                     module => imboy_llm_openai,
                     opts => #{
+                        dependency_guard => {llm, <<"openai">>},
                         base_url => <<"https://api.deepseek.com/v1">>,
                         api_key => <<"sk-test">>,
                         model => <<"deepseek-chat">>
@@ -58,7 +59,9 @@ lookup_configured_provider_strips_name_module_test_() ->
 lookup_builtin_qianfan_without_config_test_() ->
     with_config([], fun() ->
         ?assertEqual(
-            {ok, #{module => imboy_llm_qianfan, opts => #{}}},
+            {ok, #{
+                module => imboy_llm_qianfan, opts => #{dependency_guard => {llm, <<"qianfan">>}}
+            }},
             imboy_llm_registry:lookup(<<"qianfan">>)
         )
     end).

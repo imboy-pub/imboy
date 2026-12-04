@@ -125,6 +125,17 @@ in_pg_tx_scope() ->
 %% Retries: 最大重试次数
 %% Delay  : 初始重试延迟（毫秒）
 with_conn(Driver, Fun, Retries, Delay) ->
+    imboy_dependency_guard:run(
+        pgsql,
+        fun
+            (infinity) -> with_conn_legacy(Driver, Fun, Retries, Delay);
+            (Deadline) -> with_conn_bounded(Driver, Fun, Retries, Delay, Deadline)
+        end,
+        fun imboy_dependency_guard:postgres_failure/1
+    ).
+
+%% Compatibility path when dependency_guards is explicitly disabled.
+with_conn_legacy(Driver, Fun, Retries, Delay) ->
     Member =
         case pooler:take_member(Driver) of
             error_no_members when Retries > 0 ->
@@ -138,7 +149,7 @@ with_conn(Driver, Fun, Retries, Delay) ->
         end,
     case Member of
         error_no_members when Retries > 0 ->
-            with_conn(Driver, Fun, Retries - 1, Delay + 1000);
+            with_conn_legacy(Driver, Fun, Retries - 1, Delay + 1000);
         error_no_members ->
             {error, no_connection};
         Conn when is_pid(Conn) ->
@@ -150,7 +161,7 @@ with_conn(Driver, Fun, Retries, Delay) ->
                     %% fail 归还：池侧剔除/替换死成员（pooler 契约 'ok' | 'fail'）
                     pooler:return_member(Driver, Conn, fail),
                     timer:sleep(Delay),
-                    with_conn(Driver, Fun, Retries - 1, Delay + 1000);
+                    with_conn_legacy(Driver, Fun, Retries - 1, Delay + 1000);
                 false ->
                     pooler:return_member(Driver, Conn, fail),
                     {error, dead_connection};
@@ -158,6 +169,69 @@ with_conn(Driver, Fun, Retries, Delay) ->
                     run_with_conn(Driver, Conn, Fun)
             end
     end.
+
+%% The lease owner bounds pooler acquisition/return as well as connection
+%% occupancy. Only connection management moves to that owner; Fun executes
+%% here, preserving transaction process-dictionary state and after_commit.
+with_conn_bounded(Driver, Fun, Retries, Delay, Deadline) ->
+    AcquireMs = acquisition_budget(Retries, Delay, Deadline),
+    case elib_pg_deadline:checkout(Driver, AcquireMs, Deadline) of
+        {ok, Conn, Lease} ->
+            {Result, Health} =
+                try
+                    elib_pg_deadline:run(Lease, fun() ->
+                        case
+                            imboy_dependency_guard:remaining_ms(Deadline) > 0 andalso
+                                not elib_pg_deadline:expired()
+                        of
+                            true ->
+                                case is_process_alive(Conn) of
+                                    true -> connection_result(Conn, Fun);
+                                    false -> {{error, dead_connection}, discard}
+                                end;
+                            false ->
+                                {{error, {dependency_timeout, pgsql}}, discard}
+                        end
+                    end)
+                catch
+                    Class:Reason:Stack ->
+                        _ = elib_pg_deadline:finish(Lease, discard),
+                        erlang:raise(Class, Reason, Stack)
+                end,
+            Finish = elib_pg_deadline:finish(Lease, Health),
+            deadline_result(Result, Finish);
+        {error, {pool_unavailable, _, _}} ->
+            {error, {dependency_unavailable, pgsql}};
+        Error ->
+            Error
+    end.
+
+acquisition_budget(Retries, Delay, Deadline) ->
+    %% Keep the historical argument as an acquisition budget, not an operation
+    %% timeout. The configured overall deadline now caps all retry windows.
+    Legacy =
+        case {Retries, Delay} of
+            {0, 0} -> ?DEFAULT_TIMEOUT;
+            _ -> max(1, Retries * Delay + 1000 * Retries * (Retries - 1) div 2)
+        end,
+    min(Legacy, imboy_dependency_guard:remaining_ms(Deadline)).
+
+deadline_result(Result, ok) ->
+    Result;
+deadline_result({Tag, _, Actions} = Confirmed, _Status) when
+    is_reference(Tag), is_map(Actions)
+->
+    %% A confirmed COMMIT must not become a false failure because the timer
+    %% fired during bookkeeping. The old connection is still discarded.
+    Confirmed;
+deadline_result({error, {commit_not_confirmed, _}} = Unknown, _Status) ->
+    Unknown;
+deadline_result({error, {commit_not_confirmed, _, _}} = Unknown, _Status) ->
+    Unknown;
+deadline_result(_Result, expired) ->
+    {error, {dependency_timeout, pgsql}};
+deadline_result(Result, unavailable) ->
+    Result.
 
 take_member_with_retry_delay(Driver, Delay) ->
     Deadline = erlang:monotonic_time(millisecond) + Delay,
@@ -306,8 +380,20 @@ with_tx_unchecked(F, Opts0, RetriesLeft, Delay) ->
 -spec with_deadlock_retry_tx(fun((pid()) -> term())) -> term().
 with_deadlock_retry_tx(F) ->
     case get(elib_pg_commit_actions) of
-        undefined -> deadlock_retry_tx(F, 2);
-        _ -> {error, nested_transaction_unsupported}
+        undefined ->
+            Tag = make_ref(),
+            case
+                imboy_dependency_guard:run(
+                    pgsql,
+                    fun(Deadline) -> deadlock_retry_tx(F, 2, Deadline, Tag) end,
+                    fun imboy_dependency_guard:postgres_failure/1
+                )
+            of
+                {Tag, Result, Actions} -> run_commit_actions(Result, Actions);
+                Other -> Other
+            end;
+        _ ->
+            {error, nested_transaction_unsupported}
     end.
 
 %% Opt-in only for database-only physical-identity transactions.
@@ -315,40 +401,99 @@ with_deadlock_retry_tx(F) ->
 with_physical_guard_retry_tx(F) ->
     with_deadlock_retry_tx(F).
 
-deadlock_retry_tx(F, Retries) ->
+deadlock_retry_tx(F, Retries, Deadline, Tag) ->
     Driver = config_ds:env(sql_driver),
-    case pooler:take_member(Driver, ?DEFAULT_TIMEOUT) of
+    Member =
+        case Deadline of
+            infinity ->
+                pooler:take_member(Driver, ?DEFAULT_TIMEOUT);
+            _ ->
+                elib_pg_deadline:checkout(
+                    Driver,
+                    min(?DEFAULT_TIMEOUT, imboy_dependency_guard:remaining_ms(Deadline)),
+                    Deadline
+                )
+        end,
+    case Member of
         error_no_members ->
             {error, no_connection};
-        Conn when is_pid(Conn) ->
-            {Disposition, Outcome} =
-                try
-                    retry_tx_attempt(Conn, F)
-                catch
-                    Class:BoundaryReason ->
-                        {discard,
-                            {finished,
-                                {error, {transaction_boundary_exception, Class, BoundaryReason}}}}
+        {error, {pool_unavailable, _, _}} ->
+            {error, {dependency_unavailable, pgsql}};
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {Conn, Lease} =
+                case Member of
+                    C when is_pid(C) -> {C, undefined};
+                    {ok, C, L} -> {C, L}
                 end,
-            case Disposition of
-                reusable -> pooler:return_member(Driver, Conn);
-                discard -> pooler:return_member(Driver, Conn, fail)
-            end,
-            case Outcome of
+            {Disposition, Outcome} =
+                retry_tx_with_lease(Conn, F, Lease, Deadline),
+            Finish =
+                case Lease of
+                    undefined ->
+                        case Disposition of
+                            reusable -> pooler:return_member(Driver, Conn);
+                            discard -> pooler:return_member(Driver, Conn, fail)
+                        end,
+                        ok;
+                    _ ->
+                        elib_pg_deadline:finish(Lease, Disposition)
+                end,
+            case retry_deadline_outcome(Outcome, Finish) of
                 {retry_deadlock, #error{code = <<"40001">>, message = <<"physical key busy">>}} when
                     Retries > 0
                 ->
                     timer:sleep((3 - Retries) * 10),
-                    deadlock_retry_tx(F, Retries - 1);
-                {retry_deadlock, _} when Retries > 0 -> deadlock_retry_tx(F, Retries - 1);
+                    deadlock_retry_tx(F, Retries - 1, Deadline, Tag);
+                {retry_deadlock, _} when Retries > 0 ->
+                    deadlock_retry_tx(F, Retries - 1, Deadline, Tag);
                 {retry_deadlock, Reason} ->
                     {error, Reason};
                 {committed, Result, Actions} ->
-                    run_commit_actions(Result, Actions);
+                    %% Release the PostgreSQL admission permit before running
+                    %% post-commit work, just as ordinary with_tx does.
+                    {Tag, Result, Actions};
                 {finished, Result} ->
                     Result
             end
     end.
+
+retry_tx_with_lease(Conn, F, Lease, Deadline) ->
+    Attempt = fun() ->
+        try
+            retry_tx_attempt(Conn, F)
+        catch
+            Class:BoundaryReason ->
+                {discard,
+                    {finished, {error, {transaction_boundary_exception, Class, BoundaryReason}}}}
+        end
+    end,
+    case Lease of
+        undefined ->
+            Attempt();
+        _ ->
+            elib_pg_deadline:run(Lease, fun() ->
+                case
+                    imboy_dependency_guard:remaining_ms(Deadline) > 0 andalso
+                        not elib_pg_deadline:expired()
+                of
+                    true -> Attempt();
+                    false -> {discard, {finished, {error, {dependency_timeout, pgsql}}}}
+                end
+            end)
+    end.
+
+retry_deadline_outcome(Outcome, ok) ->
+    Outcome;
+retry_deadline_outcome({committed, _, _} = Confirmed, _Status) ->
+    Confirmed;
+retry_deadline_outcome({finished, {error, {commit_not_confirmed, _}}} = Unknown, _Status) ->
+    Unknown;
+retry_deadline_outcome(_Outcome, expired) ->
+    {finished, {error, {dependency_timeout, pgsql}}};
+retry_deadline_outcome(Outcome, unavailable) ->
+    Outcome.
 
 retry_tx_attempt(Conn, F) ->
     Previous = get(elib_pg_commit_actions),
@@ -441,10 +586,22 @@ after_commit(Conn, Id, Action) when is_function(Action, 0) ->
 
 transaction_with_actions(Conn, F, Opts, Tag) ->
     Previous = get(elib_pg_commit_actions),
+    PreviousPhase = get(elib_pg_commit_phase),
     put(elib_pg_commit_actions, {Conn, #{}}),
+    put(elib_pg_commit_phase, body),
     Ref = make_ref(),
     try
-        case epgsql:with_transaction(Conn, fun(C) -> {Ref, F(C)} end, Opts) of
+        case
+            epgsql:with_transaction(
+                Conn,
+                fun(C) ->
+                    Value = F(C),
+                    put(elib_pg_commit_phase, committing),
+                    {Ref, Value}
+                end,
+                Opts
+            )
+        of
             {Ref, Result} ->
                 {Conn, Actions} = erase(elib_pg_commit_actions),
                 confirm_actions(Conn, Result, Actions, Tag);
@@ -456,7 +613,22 @@ transaction_with_actions(Conn, F, Opts, Tag) ->
             Other ->
                 Other
         end
+    catch
+        Class:Reason:Stack ->
+            case get(elib_pg_commit_phase) =:= committing andalso elib_pg_deadline:expired() of
+                true ->
+                    throw(
+                        {discard_connection,
+                            {error, {commit_not_confirmed, {dependency_timeout, pgsql}}}}
+                    );
+                false ->
+                    erlang:raise(Class, Reason, Stack)
+            end
     after
+        case PreviousPhase of
+            undefined -> erase(elib_pg_commit_phase);
+            _ -> put(elib_pg_commit_phase, PreviousPhase)
+        end,
         case Previous of
             undefined -> erase(elib_pg_commit_actions);
             _ -> put(elib_pg_commit_actions, Previous)

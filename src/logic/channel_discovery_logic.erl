@@ -32,25 +32,33 @@
 %% @param Page 页码
 %% @param Size 每页数量
 %% @return {ok, #{list => [map()], total => integer()}} | {error, binary()}
--spec search(binary(), pos_integer(), pos_integer()) -> {ok, map()} | {error, binary()}.
+-spec search(binary(), pos_integer(), pos_integer()) -> imboy_degradation:result().
 search(Keyword, Page, Size) ->
     search(Keyword, Page, Size, undefined).
 
 %% @doc 搜索频道（全文搜索，支持分类筛选）
 -spec search(binary(), pos_integer(), pos_integer(), integer() | undefined) ->
-    {ok, map()} | {error, binary()}.
+    imboy_degradation:result().
 search(<<>>, _Page, _Size, _CategoryId) ->
     {error, <<"搜索关键词不能为空"/utf8>>};
 search(Keyword, Page, Size, CategoryId) ->
+    imboy_degradation:run(
+        channel_discovery,
+        #{<<"list">> => [], <<"total">> => 0},
+        fun() -> search_available(Keyword, Page, Size, CategoryId) end,
+        <<"搜索失败，请稍后重试"/utf8>>
+    ).
+
+search_available(Keyword, Page, Size, CategoryId) ->
     Offset = (Page - 1) * Size,
-    Total = count_channel_search(Keyword, CategoryId),
-    case channel_search_page(Keyword, Size, Offset, CategoryId) of
-        {ok, Rows} ->
-            {ok, #{<<"list">> => Rows, <<"total">> => Total}};
+    case count_channel_search(Keyword, CategoryId) of
+        Total when is_integer(Total), Total >= 0 ->
+            case channel_search_page(Keyword, Size, Offset, CategoryId) of
+                {ok, Rows} -> {ok, #{<<"list">> => Rows, <<"total">> => Total}};
+                {error, Reason} -> {error, Reason}
+            end;
         {error, Reason} ->
-            %% DB 错误 term 不 dump 给用户，记日志后返回中文兜底
-            ?ERROR_LOG([<<"channel_discovery search failed">>, Keyword, Reason]),
-            {error, <<"搜索失败，请稍后重试"/utf8>>}
+            {error, Reason}
     end.
 
 %% @doc 发现页频道列表
@@ -60,8 +68,16 @@ search(Keyword, Page, Size, CategoryId) ->
 %% @param Sort 排序方式（popular | newest | active）
 %% @return {ok, #{list => [map()], total => integer()}} | {error, binary()}
 -spec discover(pos_integer(), pos_integer(), integer() | undefined, binary()) ->
-    {ok, map()} | {error, binary()}.
+    imboy_degradation:result().
 discover(Page, Size, CategoryId, Sort) ->
+    imboy_degradation:run(
+        channel_discovery,
+        #{<<"list">> => [], <<"total">> => 0},
+        fun() -> discover_available(Page, Size, CategoryId, Sort) end,
+        <<"查询失败，请稍后重试"/utf8>>
+    ).
+
+discover_available(Page, Size, CategoryId, Sort) ->
     OrderBy =
         case Sort of
             <<"popular">> -> <<"subscriber_count DESC">>;
@@ -81,12 +97,20 @@ discover(Page, Size, CategoryId, Sort) ->
             {ok, #{<<"list">> => Rows, <<"total">> => length(Rows)}};
         {error, Reason} ->
             ?ERROR_LOG([<<"channel_discovery discover failed">>, Reason]),
-            {error, <<"查询失败，请稍后重试"/utf8>>}
+            {error, Reason}
     end.
 
 %% @doc 精选频道（运营推荐；G5：排除 workspace scope 频道）
--spec featured(pos_integer()) -> {ok, map()} | {error, binary()}.
+-spec featured(pos_integer()) -> imboy_degradation:result().
 featured(Limit) ->
+    imboy_degradation:run(
+        channel_discovery,
+        #{<<"list">> => []},
+        fun() -> featured_available(Limit) end,
+        <<"查询失败，请稍后重试"/utf8>>
+    ).
+
+featured_available(Limit) ->
     Sql = <<
         "SELECT c.id, c.name, c.description, c.avatar, c.visibility, c.custom_id, "
         "c.subscriber_count, c.is_verified, c.tags, c.category_id, c.created_at "
@@ -101,15 +125,23 @@ featured(Limit) ->
             {ok, #{<<"list">> => Rows}};
         {error, Reason} ->
             ?ERROR_LOG([<<"channel_discovery featured failed">>, Reason]),
-            {error, <<"查询失败，请稍后重试"/utf8>>}
+            {error, Reason}
     end.
 
 %% @doc 热门频道（基于订阅数 + 近期活跃度；G5：排除 workspace scope 频道）
 %% 使用 channel_stats_daily 表的统计数据进行排序
 %% @param Period 统计周期（7 | 30 天）
 %% @param Limit 返回数量
--spec trending(integer(), pos_integer()) -> {ok, map()} | {error, binary()}.
+-spec trending(integer(), pos_integer()) -> imboy_degradation:result().
 trending(Period, Limit) ->
+    imboy_degradation:run(
+        channel_discovery,
+        #{<<"list">> => []},
+        fun() -> trending_available(Period, Limit) end,
+        <<"查询失败，请稍后重试"/utf8>>
+    ).
+
+trending_available(Period, Limit) ->
     % 计算热门度：订阅数 + 近期消息数 + 活跃浏览数
     Sql = <<
         "SELECT c.id, c.name, c.description, c.avatar, c.visibility, c.custom_id, "
@@ -132,12 +164,20 @@ trending(Period, Limit) ->
             {ok, #{<<"list">> => Rows}};
         {error, Reason} ->
             ?ERROR_LOG([<<"channel_discovery trending failed">>, Reason]),
-            {error, <<"查询失败，请稍后重试"/utf8>>}
+            {error, Reason}
     end.
 
 %% @doc 获取频道分类列表
--spec categories() -> {ok, map()} | {error, binary()}.
+-spec categories() -> imboy_degradation:result().
 categories() ->
+    imboy_degradation:run(
+        channel_discovery,
+        #{<<"list">> => []},
+        fun categories_available/0,
+        <<"查询失败，请稍后重试"/utf8>>
+    ).
+
+categories_available() ->
     Sql = <<
         "SELECT id, name, icon, sort_order FROM public.channel_category "
         "WHERE status = 1 ORDER BY sort_order"
@@ -145,8 +185,8 @@ categories() ->
     case elib_pg:query(Sql, []) of
         {ok, Rows} ->
             {ok, #{<<"list">> => Rows}};
-        {error, _} ->
-            {ok, #{<<"list">> => []}}
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 %% ===================================================================
@@ -154,7 +194,7 @@ categories() ->
 %% ===================================================================
 
 %% @doc 统计频道搜索结果数量
--spec count_channel_search(binary(), integer() | undefined) -> non_neg_integer().
+-spec count_channel_search(binary(), integer() | undefined) -> non_neg_integer() | {error, term()}.
 count_channel_search(Keyword, CategoryId) ->
     Sql1 =
         <<"select replace(to_tsquery('jiebacfg', $1)::text, ' <-> ', ' | ') as keyword from (select 1) as temp">>,
@@ -174,10 +214,13 @@ count_channel_search(Keyword, CategoryId) ->
                 end,
             case elib_pg:one(Sql, Params) of
                 {ok, #{<<"count">> := Count}} -> Count;
-                _ -> 0
+                {error, Reason} -> {error, Reason};
+                _ -> {error, unexpected_count_response}
             end;
+        {error, Reason} ->
+            {error, Reason};
         _ ->
-            0
+            {error, unexpected_token_response}
     end.
 
 %% @doc 分页搜索频道（全文搜索）
@@ -228,8 +271,10 @@ channel_search_page(Keyword, Size, Offset, CategoryId) ->
                         _ -> [CategoryId]
                     end ++ [Size, Offset],
             elib_pg:query(Sql, Params);
+        {error, Reason} ->
+            {error, Reason};
         _ ->
-            {ok, []}
+            {error, unexpected_token_response}
     end.
 
 %% @doc 构建搜索 WHERE 子句（G5：排除 workspace scope 频道——企业频道不进公开搜索）

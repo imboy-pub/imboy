@@ -257,7 +257,9 @@ create_group(Args, Ctx) ->
 %% 关系门控（好友/黑名单）由 msg_c2c_logic:c2c/4 内建。E2EE 会话不经此通道。
 send_message(Args, Ctx) ->
     with_caller(Ctx, fun(Caller) ->
-        case throttle:check(three_second_once, Caller) of
+        case imboy_rate_limit:check(three_second_once, Caller) of
+            {error, unavailable} ->
+                tool_error(<<"service_unavailable">>);
             {limit_exceeded, _, _} ->
                 tool_error(<<"发送过于频繁，请稍后重试"/utf8>>);
             _ ->

@@ -191,7 +191,7 @@ handler_join_409_test_() ->
                 end}
             ]},
             {throttle, [
-                {'check', 2, fun(_, _) -> ok end}
+                {'check', 2, fun(_, _) -> {ok, 99, 1000} end}
             ]},
             {group_member_logic, [
                 {'find_by_gid_and_uid', 3, fun(_, _, _) -> #{<<"id">> => 1} end},

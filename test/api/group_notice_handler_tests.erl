@@ -51,7 +51,7 @@ add_rejects_out_of_range_status_test_() ->
                 {'now', 0, fun() -> <<"2026-03-13T00:00:00Z">> end}
             ]},
             {throttle, [
-                {'check', 2, fun(three_second_once, 12345) -> ok end}
+                {'check', 2, fun(three_second_once, 12345) -> {ok, 99, 1000} end}
             ]},
             {elib_response, [
                 {'error', 3, fun(_Req, _Msg, _Code) -> #{response_status => 400} end}
@@ -84,7 +84,7 @@ edit_rejects_out_of_range_status_test_() ->
                 end}
             ]},
             {throttle, [
-                {'check', 2, fun(three_second_once, 12345) -> ok end}
+                {'check', 2, fun(three_second_once, 12345) -> {ok, 99, 1000} end}
             ]},
             {elib_response, [
                 {'error', 3, fun(_Req, _Msg, _Code) -> #{response_status => 400} end}
@@ -121,7 +121,7 @@ edit_passes_rfc3339_expired_at_to_logic_test_() ->
                 {'now', 0, fun() -> <<"2026-03-12T00:00:00Z">> end}
             ]},
             {throttle, [
-                {'check', 2, fun(three_second_once, 12345) -> ok end}
+                {'check', 2, fun(three_second_once, 12345) -> {ok, 99, 1000} end}
             ]},
             {workspace_resolver, [
                 {'guard_group_gid', 2, fun(12345, 101) -> ok end}

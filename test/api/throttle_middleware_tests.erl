@@ -7,7 +7,7 @@
 %%% limiter-v1 L3（AC-14，计划 docs/plans/2026-10-13-limiter-v1-* §9.2）：
 %%% 两只 IP scope（passport_per_ip / api_per_ip）的权威 owner 已迁至
 %%% login_attempt_ds:admit/2（owner 故障 → 503，不再 rate_not_set fail-open）；
-%%% UID 双桶与 cs_widget_per_ip 仍走 throttle 原库。middleware 分支测试
+%%% UID 双桶与 cs_widget_per_ip 通过 imboy_rate_limit 门面使用 throttle。middleware 分支测试
 %%% meck admit 观测调用契约（被测单元是 middleware 分支，不是 DS 本体）；
 %%% owner 测试用真实 DS（eunit 环境带 imboy app）。
 
@@ -43,7 +43,7 @@ whitelist_passport_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
@@ -61,7 +61,7 @@ whitelist_init_ws_test_() ->
                 ]}
             ],
             fun() ->
-                Req = fake_req,
+                Req = #{},
                 Env = #{handler_opts => #{}},
                 Result = throttle_middleware:execute(Req, Env),
                 ?assertMatch({ok, _, _}, Result)
@@ -78,10 +78,64 @@ whitelist_health_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
+        end
+    ).
+
+operational_probes_do_not_consume_business_quota_test_() ->
+    [
+        ?WITH_MECKS(
+            [
+                {cowboy_req, [{'path', 1, fun(_) -> Path end}]},
+                {throttle, [{'check', 2, fun(_, _) -> error(unexpected_business_limit) end}]},
+                {login_attempt_ds, [{'admit', 2, fun(_, _) -> error(unexpected_ip_limit) end}]}
+            ],
+            fun() -> ?assertMatch({ok, _, _}, throttle_middleware:execute(#{}, #{})) end
+        )
+     || Path <- [<<"/livez">>, <<"/readyz">>, <<"/metrics">>]
+    ].
+
+required_scope_failure_returns_503_test_() ->
+    [
+        ?WITH_MECKS(
+            [
+                {cowboy_req, [
+                    {'path', 1, fun(_) -> Path end},
+                    {'reply', 4, fun(Status, _, Body, Req) ->
+                        ?assertEqual(503, Status),
+                        ?assertEqual(503, maps:get(<<"code">>, jsone:decode(Body))),
+                        Req
+                    end}
+                ]},
+                {elib_req, [{'get_client_ip', 1, fun(_) -> <<"203.0.113.22">> end}]},
+                {throttle, [{'check', 2, fun(_, _) -> rate_not_set end}]}
+            ],
+            fun() ->
+                ?assertMatch({stop, _}, throttle_middleware:execute(#{},
+                    #{handler_opts => #{current_uid => 123}}))
+            end
+        )
+     || Path <- [<<"/api/v1/user/info">>, <<"/api/v1/cs/widget/bootstrap">>]
+    ].
+
+uid_limit_carries_retry_after_seconds_test_() ->
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [
+                {'path', 1, fun(_) -> <<"/api/v1/user/info">> end},
+                {'reply', 4, fun(429, _, _, Req) ->
+                    ?assertEqual(<<"2">>, maps:get(<<"retry-after">>, maps:get(resp_headers, Req))),
+                    Req
+                end}
+            ]},
+            {throttle, [{'check', 2, fun(_, _) -> {limit_exceeded, 0, 1001} end}]}
+        ],
+        fun() ->
+            ?assertMatch({stop, _}, throttle_middleware:execute(#{},
+                #{handler_opts => #{current_uid => 123}}))
         end
     ).
 
@@ -93,7 +147,7 @@ whitelist_static_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
@@ -118,7 +172,7 @@ normal_uid_request_pass_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{current_uid => 12345}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
@@ -140,7 +194,7 @@ normal_ip_request_pass_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
@@ -164,7 +218,7 @@ passport_admit_rate_limited_429_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result)
@@ -186,7 +240,7 @@ passport_admit_owner_unavailable_503_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result)
@@ -211,7 +265,7 @@ uid_rate_limit_exceeded_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{current_uid => 12345}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result)
@@ -239,7 +293,7 @@ uid_burst_rate_limit_exceeded_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{current_uid => 12345}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result),
@@ -267,7 +321,7 @@ ip_rate_limit_exceeded_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result)
@@ -290,7 +344,7 @@ ip_limit_owner_capacity_503_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result)
@@ -314,7 +368,7 @@ ip_limit_owner_not_ready_503_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({stop, _}, Result)
@@ -340,7 +394,7 @@ uid_vs_ip_selection_uid_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{current_uid => 99}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
@@ -366,7 +420,7 @@ uid_vs_ip_selection_ip_test_() ->
             ]}
         ],
         fun() ->
-            Req = fake_req,
+            Req = #{},
             Env = #{handler_opts => #{}},
             Result = throttle_middleware:execute(Req, Env),
             ?assertMatch({ok, _, _}, Result)
@@ -493,7 +547,7 @@ middleware_ip_scopes_not_via_throttle_test_() ->
             %% owner 缺席时 admit 走 unavailable → 503 分支打真实
             %% cowboy reply（fake_req 崩）——自前置保证真实权威在位。
             with_limiter_owner(fun() ->
-                Req = fake_req,
+                Req = #{},
                 Env = #{handler_opts => #{}},
                 ?assertMatch({ok, _, _}, throttle_middleware:execute(Req, Env))
             end)

@@ -174,7 +174,7 @@ setup_all(LimiterOwner) ->
     catch
         _:_ -> ok
     end,
-    %% throttle rates 必须在 ensure_all_started 之前注入（throttle_app:start 读 env 初始化桶）。
+    %% 独立 HTTP 夹具显式装配限流，依赖启动和业务请求均不隐式创建桶。
     %% 夹具卫生（rv7 全量实证）：注入前保存、teardown 复原——共享 VM 内
     %% 不向后续根泄漏覆写后的 rates（app boot 启动校验按 -config 真值判
     %% 旧/新混跑，残留注入会连环拒启）。
@@ -200,6 +200,7 @@ setup_all(LimiterOwner) ->
     application:set_env(imboy, enterprise_internal_rate_limits, #{
         internal_read => 10000, internal_write => 10000, internal_sso => 10000
     }),
+    ok = enterprise_internal_rate:ensure_configured(),
     application:set_env(
         imboy, enterprise_internal_cursor_signing_key, <<"intbe02_cursor_key_0123456789abcdef">>
     ),

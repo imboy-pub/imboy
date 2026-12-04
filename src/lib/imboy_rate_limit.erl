@@ -1,0 +1,88 @@
+-module(imboy_rate_limit).
+-moduledoc "节点内限流门面：启动期装配，业务请求不创建或重置 scope。".
+
+-export([init/0, configured_rates/0, check/2, check_all/2, retry_after_seconds/1]).
+
+%% Called after IMBOY_* overrides, before listeners are made ready.
+%% login_attempt_ds remains the sole owner of the three IP/auth scopes.
+init() ->
+    Rates = configured_rates(),
+    ok = throttle:validate_rates(Rates),
+    lists:foreach(
+        fun({Scope, Limit, Period}) ->
+            ok = install(Scope, Limit, Period)
+        end,
+        Rates
+    ),
+    %% Missing internal-API configuration keeps that capability unavailable.
+    case enterprise_internal_rate:ensure_configured() of
+        ok -> ok;
+        {error, {bucket_missing, _}} -> ok
+    end.
+
+configured_rates() ->
+    Rates = application:get_env(throttle, rates, []),
+    ok = throttle:validate_rates(Rates),
+    Forbidden = [passport_per_ip, api_per_ip, oidc_request],
+    case [S || {S, _, _} <- Rates, lists:member(S, Forbidden)] of
+        [] -> ok;
+        Conflicts -> error({duplicate_limiter_owner, Conflicts})
+    end,
+    %% Existing code-level defaults; configured values keep precedence.
+    Defaults = [
+        {api_per_user, 3000, per_minute},
+        {api_per_user_burst, 300, per_second},
+        {cs_widget_per_ip, 30, per_minute},
+        {webrtc_per_user, 240, per_minute},
+        {olm_claim, 30, per_minute},
+        {olm_claim_target, 60, per_minute}
+    ],
+    Rates ++ [R || R = {Scope, _, _} <- Defaults, not lists:keymember(Scope, 1, Rates)].
+
+install(Scope, Limit, Period) ->
+    case throttle:setup(Scope, Limit, Period) of
+        ok -> ok;
+        {error, {configuration_mismatch, Scope}} -> throttle:configure(Scope, Limit, Period);
+        Error -> error({throttle_initialization_failed, Scope, Error})
+    end.
+
+%% Keep the dependency's successful result shape; infrastructure failure has
+%% its own result and must never be mistaken for quota exhaustion or success.
+check(Scope, Key) ->
+    try throttle:check(Scope, Key) of
+        {ok, Remaining, RetryAfter} when
+            is_integer(Remaining),
+            Remaining >= 0,
+            is_integer(RetryAfter)
+        ->
+            {ok, Remaining, max(0, RetryAfter)};
+        {limit_exceeded, Remaining, RetryAfter} when
+            is_integer(Remaining),
+            Remaining >= 0,
+            is_integer(RetryAfter)
+        ->
+            {limit_exceeded, Remaining, max(0, RetryAfter)};
+        _ ->
+            {error, unavailable}
+    catch
+        _:_ -> {error, unavailable}
+    end.
+
+check_all(refreshtoken, Key) ->
+    check_all([refreshtoken_second, refreshtoken_minute], Key);
+check_all(throttle_ws, Key) ->
+    check_all([throttle_ws_second, throttle_ws_minute], Key);
+check_all([], _Key) ->
+    {ok, 0, 0};
+check_all([Scope | Rest], Key) ->
+    case check(Scope, Key) of
+        {ok, _, _} = Allowed ->
+            case Rest of
+                [] -> Allowed;
+                _ -> check_all(Rest, Key)
+            end;
+        Rejected ->
+            Rejected
+    end.
+
+retry_after_seconds(Ms) when is_integer(Ms) -> max(1, (max(0, Ms) + 999) div 1000).

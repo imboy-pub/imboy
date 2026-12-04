@@ -38,7 +38,7 @@ base_mocks() ->
             {'cancel_timer', 3, fun(_Uid, _Did, _MsgId) -> ok end}
         ]},
         {throttle, [
-            {'check', 2, fun(_Scope, _Key) -> ok end}
+            {'check', 2, fun(_Scope, _Key) -> {ok, 99, 1000} end}
         ]},
         {elib_log, [
             {'internal_log', 4, fun(_Level, _Msg, _M, _L) -> ok end},

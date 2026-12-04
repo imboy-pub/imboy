@@ -167,7 +167,9 @@ report_device_key(Req0, State) ->
 -spec do_report_device_key(cowboy_req:req(), map()) -> cowboy_req:req().
 do_report_device_key(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
-    case throttle:check(e2ee_report_key, CurrentUid) of
+    case imboy_rate_limit:check(e2ee_report_key, CurrentUid) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"操作过于频繁，请稍后再试"/utf8>>, 429);
         _ ->

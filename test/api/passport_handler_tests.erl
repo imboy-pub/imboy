@@ -246,7 +246,7 @@ refresh_token_test_() ->
                 end}
             ]},
             {throttle, [
-                {'check', 2, fun(_Type, _Token) -> ok end}
+                {'check', 2, fun(_Type, _Token) -> {ok, 4, 1000} end}
             ]},
             {token_ds, [
                 %% E2EE-013：decrypt_token 返回 6 元组（含绑定 DID + ep）；刷新以原 DID 重签。
@@ -300,7 +300,7 @@ refresh_token_invalid_test_() ->
                 end}
             ]},
             {throttle, [
-                {'check', 2, fun(_Type, _Token) -> ok end}
+                {'check', 2, fun(_Type, _Token) -> {ok, 4, 1000} end}
             ]},
             {token_ds, [
                 {'decrypt_token', 1, fun(<<"invalid_token">>) ->
@@ -439,5 +439,26 @@ login_locked_message_test_() ->
             ?assertEqual(200, StatusCode),
             ?assertEqual(1, maps:get(code, Body)),
             ?assertEqual(?L3_LOCK_MSG, maps:get(msg, Body))
+        end
+    ).
+
+refresh_unavailable_does_not_mint_credentials_test_() ->
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [{'header', 2, fun(<<"imboy-refreshtoken">>, _) -> <<"probe-rtk">> end}]},
+            {throttle, [{'check', 2, fun
+                (refreshtoken_second, _) -> {ok, 4, 1000};
+                (refreshtoken_minute, _) -> rate_not_set
+            end}]},
+            {token_ds, [{'decrypt_token', 1, fun(_) -> error(must_not_mint_credentials) end}]},
+            {elib_response, [{'error_with_status', 4, fun(_, Status, _, Code) ->
+                #{status => Status, code => Code}
+            end}]}
+        ],
+        fun() ->
+            {ok, Req, _} = passport_handler:init(#{}, #{action => refreshtoken}),
+            ?assertEqual(#{status => 503, code => 503}, Req),
+            ?assertEqual(2, meck:num_calls(throttle, check, 2)),
+            ?assertEqual(0, meck:num_calls(token_ds, decrypt_token, 1))
         end
     ).

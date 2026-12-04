@@ -177,7 +177,9 @@ face2face(Req0, State) ->
     Lat = proplists:get_value(<<"latitude">>, Qs2, undefined),
     Code = proplists:get_value(<<"code">>, Qs2, <<>>),
     Uid = maps:get(current_uid, State),
-    case throttle:check(three_second_once, Uid) of
+    case imboy_rate_limit:check(three_second_once, Uid) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, "在处理中，请稍后重试");
         _ ->
@@ -275,7 +277,9 @@ add(Req0, State) ->
     Uid = maps:get(current_uid, State),
     % 类型: 1 公开群组  2 私有群组
     Type = 2,
-    case throttle:check(three_second_once, Uid) of
+    case imboy_rate_limit:check(three_second_once, Uid) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, "在处理中，请稍后重试");
         _ ->
@@ -556,7 +560,9 @@ dissolve(Req0, State) ->
     PostVals = elib_param:post(Req0),
     Gid = maps:get(<<"gid">>, PostVals, 0),
     Gid2 = elib_cnv:safe_to_integer(Gid),
-    case throttle:check(per_hour_once, {group, Gid2}) of
+    case imboy_rate_limit:check(per_hour_once, {group, Gid2}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, "在处理中，请稍后重试");
         _ when Gid2 == 0 ->
@@ -736,7 +742,9 @@ transfer(Req0, State) ->
     NewOwnerUid = maps:get(<<"new_owner_uid">>, PostVals, 0),
     NewOwnerUid2 = elib_cnv:safe_to_integer(NewOwnerUid),
 
-    case throttle:check(per_hour_once, {group_transfer, Gid2}) of
+    case imboy_rate_limit:check(per_hour_once, {group_transfer, Gid2}) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, "在处理中，请稍后重试");
         _ when Gid2 == 0 ->

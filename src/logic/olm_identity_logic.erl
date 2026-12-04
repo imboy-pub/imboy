@@ -746,7 +746,7 @@ claim_keys(_, _, _, _) ->
     integer(),
     binary(),
     binary(),
-    fun((integer()) -> boolean())
+    fun((integer()) -> boolean() | unavailable)
 ) -> {ok, map()} | {error, binary()}.
 claim_web_key(UserId, ActorDid, RowId, TargetUid, TargetDid, RequestId, TargetLimited) when
     is_integer(TargetUid), TargetUid > 0, is_binary(TargetDid), byte_size(TargetDid) > 0
@@ -775,6 +775,7 @@ claim_web_key_on_device(Conn, UserId, TargetUid, TargetDid, RequestId, TargetLim
             {error, <<"device_not_registered">>};
         {ok, Identity} ->
             case TargetLimited(TargetUid) of
+                unavailable -> {error, <<"service_unavailable">>};
                 true -> {error, <<"rate_limited">>};
                 false -> consume_web_key(Conn, UserId, TargetUid, TargetDid, RequestId, Identity)
             end;

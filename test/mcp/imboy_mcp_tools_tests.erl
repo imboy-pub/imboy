@@ -55,7 +55,7 @@ setup() ->
     meck:new(throttle, [no_link, passthrough]),
     meck:new(mcp_governance_logic, [no_link, passthrough]),
     %% 默认放行限流 + 固定 MsgId，个别用例覆盖
-    meck:expect(throttle, check, fun(_, _) -> ok end),
+    meck:expect(throttle, check, fun(_, _) -> {ok, 99, 1000} end),
     meck:expect(elib_uuid, gen_v7, fun() -> <<"018f0000-0000-7000-8000-000123456789">> end),
     meck:expect(mcp_governance_logic, check_rate, fun(_) -> allow end),
     meck:expect(mcp_governance_logic, authorize_client, fun(_, _, _) -> allow end),

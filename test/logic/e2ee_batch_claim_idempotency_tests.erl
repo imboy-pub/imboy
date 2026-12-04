@@ -185,7 +185,7 @@ handler_passes_request_id_test_() ->
         [
             {imboy_policy, [{'e2ee_enabled', 0, fun() -> true end}]},
             {auth_ds, [{'current_uid', 1, fun(_State) -> ?CLAIMER end}]},
-            {throttle, [{'check', 2, fun(_S, _K) -> ok end}]},
+            {throttle, [{'check', 2, fun(_S, _K) -> {ok, 99, 1000} end}]},
             {elib_param, [
                 {'post', 1, fun(_Req) ->
                     #{
@@ -220,7 +220,7 @@ handler_without_request_id_keeps_arity3_test_() ->
         [
             {imboy_policy, [{'e2ee_enabled', 0, fun() -> true end}]},
             {auth_ds, [{'current_uid', 1, fun(_State) -> ?CLAIMER end}]},
-            {throttle, [{'check', 2, fun(_S, _K) -> ok end}]},
+            {throttle, [{'check', 2, fun(_S, _K) -> {ok, 99, 1000} end}]},
             {elib_param, [
                 {'post', 1, fun(_Req) ->
                     #{

@@ -14,16 +14,14 @@
 % 未注册 —— 一律 {error, rate_not_configured}，上层映射
 % security_gate_closed（503）拒绝请求；绝不 fail-open。
 %
-% 实现：throttle 库 scope 与桶同名；throttle:setup/3 每次调用会向
-% throttle_sup 追加子进程，故仅在配置数值变化时 setup（persistent_term
-% 记录已 setup 的数值）。配置读取每次请求都做——运行期删除配置立即
-% 回到 fail-closed。
+% 启动期显式装配 scope；请求只检查现有 scope。配置数值变化时更新
+% 已有 worker 并保留本窗口计数；缺 scope 不在请求中重建，避免状态丢失
+% 变成额度重发。运行期删除配置立即回到 fail-closed。
 %%%
 
 -export([buckets/0, limit/1, check/2, ensure_configured/0]).
 
 -define(RATE_ENV_KEY, enterprise_internal_rate_limits).
--define(PT_KEY(Bucket), {enterprise_internal_rate, Bucket}).
 
 %%%===================================================================
 %%% API
@@ -61,31 +59,15 @@ check(Bucket, Key) ->
         {error, rate_not_configured} = Err ->
             Err;
         {ok, N} ->
-            ok = ensure_setup(Bucket, N),
-            case throttle:check(Bucket, Key) of
-                {ok, Remaining, _RetryAfter} ->
-                    {ok, Remaining};
-                {limit_exceeded, _Remaining, RetryAfter} ->
-                    {limited, RetryAfter};
-                rate_not_set ->
-                    %% 备忘与实际脱节自愈（rv8 全量实证）：throttle 应用中途
-                    %% 死亡后被 ensure_all_started 空重启时，persistent_term
-                    %% 备忘（跨应用重启存活）仍声称已 setup → ensure_setup
-                    %% 跳过 → scope 子进程缺失 → rate_not_set。强制重建
-                    %% scope 并重试一次；仍失败照旧 fail-closed，绝不放行。
-                    case rebuild_scope(Bucket, N) of
-                        ok ->
-                            case throttle:check(Bucket, Key) of
-                                {ok, Remaining2, _} ->
-                                    {ok, Remaining2};
-                                {limit_exceeded, _, RetryAfter2} ->
-                                    {limited, RetryAfter2};
-                                _ ->
-                                    {error, rate_not_configured}
-                            end;
-                        _ ->
-                            {error, rate_not_configured}
-                    end
+            case ensure_existing(Bucket, N) of
+                ok ->
+                    case imboy_rate_limit:check(Bucket, Key) of
+                        {ok, Remaining, _} -> {ok, Remaining};
+                        {limit_exceeded, _, RetryAfter} -> {limited, RetryAfter};
+                        {error, unavailable} -> {error, rate_not_configured}
+                    end;
+                _ ->
+                    {error, rate_not_configured}
             end
     end.
 
@@ -95,63 +77,37 @@ check(Bucket, Key) ->
 ensure_configured() ->
     Missing = [B || B <- buckets(), limit(B) =:= {error, rate_not_configured}],
     case Missing of
-        [] -> ok;
-        _ -> {error, {bucket_missing, Missing}}
+        [] ->
+            lists:foldl(
+                fun
+                    (B, ok) ->
+                        {ok, N} = limit(B),
+                        case throttle:setup(B, N, per_minute) of
+                            ok ->
+                                ok;
+                            {error, {configuration_mismatch, B}} ->
+                                throttle:configure(B, N, per_minute);
+                            _ ->
+                                {error, {bucket_missing, [B]}}
+                        end;
+                    (_, Error) ->
+                        Error
+                end,
+                ok,
+                buckets()
+            );
+        _ ->
+            {error, {bucket_missing, Missing}}
     end.
 
 %%%===================================================================
 %%% Internal
 %%%===================================================================
 
-%% 仅在配置数值变化时 setup（throttle:setup 每次调用都会追加子进程）。
--spec ensure_setup(atom(), pos_integer()) -> ok.
-ensure_setup(Bucket, N) ->
-    case persistent_term:get(?PT_KEY(Bucket), undefined) of
-        %% memo 比较必须走 guard：裸 N 模式是变量模式恒匹配（连 undefined
-        %% 都命中），setup 将永不被执行——首流量会一直依赖 rebuild_scope
-        %% 的 rate_not_set 自愈兜底才能建 scope。
-        V when V =:= N ->
-            ok;
-        _ ->
-            try throttle:setup(Bucket, N, per_minute) of
-                ok ->
-                    persistent_term:put(?PT_KEY(Bucket), N),
-                    ok
-            catch
-                %% simple_one_for_one 同参子进程已在：setup 以 badmatch 崩，
-                %% 语义等同成功（进程在），与 rebuild_scope 同构。
-                error:{badmatch, {error, {already_started, _Pid}}} ->
-                    persistent_term:put(?PT_KEY(Bucket), N),
-                    ok
-            end
-    end.
-
-%% 备忘脱节自愈（rv8 全量实证）：throttle 应用重启后 scope 子进程缺失而
-%% persistent_term 备忘声称已配置。throttle:setup/3 的真实契约
-%% （deps/throttle）：{ok,_Pid} = supervisor:start_child(...) 后返回 ok；
-%% throttle_sup 为 simple_one_for_one，同参子进程已在时 start_child 返回
-%% {error,{already_started,Pid}}，setup 以 badmatch 崩溃而非返回 error 元组
-%% （already_present 仅标准 supervisor 产生，此形态不存在）。自愈语义 =
-%% 「进程在即等同成功」，故捕获该 badmatch 视作自愈成功并记 WARN 留痕；
-%% 其余异常照旧传播，返回 error，调用方 fail-closed。
--spec rebuild_scope(internal_read | internal_write | internal_sso, pos_integer()) ->
-    ok | error.
-rebuild_scope(Bucket, N) ->
-    logger:warning(
-        "[enterprise_internal_rate] rate scope ~p missing despite memo (stale "
-        "persistent_term across throttle restart); rebuilding",
-        [Bucket]
-    ),
-    try throttle:setup(Bucket, N, per_minute) of
-        ok ->
-            persistent_term:put(?PT_KEY(Bucket), N),
-            ok
-    catch
-        error:{badmatch, {error, {already_started, _Pid}}} ->
-            persistent_term:put(?PT_KEY(Bucket), N),
-            ok;
-        %% 其余任何失败一律 error：调用方按「自愈失败照旧 fail-closed，
-        %% 绝不放行」收敛，异常不得穿透本函数。
-        _:_ ->
-            error
+%% Configuration updates cannot create a missing scope. That is boot work.
+ensure_existing(Bucket, N) ->
+    case throttle:configuration(Bucket) of
+        {ok, N, 60000, _} -> ok;
+        {ok, _, _, _} -> throttle:configure(Bucket, N, per_minute);
+        _ -> {error, rate_not_configured}
     end.

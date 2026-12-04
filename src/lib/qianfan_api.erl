@@ -5,7 +5,7 @@
 %%% @author leeyi
 %%% @since 2024-02-28
 
--export([create_chat/3]).
+-export([create_chat/3, create_chat/4]).
 
 -export([access_token/0]).
 
@@ -32,7 +32,10 @@
 %% @see https://cloud.baidu.com/doc/WENXINWORKSHOP/s/clntwmv7t
 -spec create_chat(integer(), binary(), list()) -> map().
 create_chat(Uid, Content, History) ->
-    Tk = access_token(),
+    create_chat(Uid, Content, History, infinity).
+
+create_chat(Uid, Content, History, Deadline) ->
+    Tk = access_token(Deadline),
     URL =
         <<"https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions_pro?access_token=",
             Tk/binary>>,
@@ -54,7 +57,12 @@ create_chat(Uid, Content, History) ->
             ]
     },
     % ?DEBUG_LOG([Data]),
-    {ok, RespMap} = elib_req:post(URL, Data, [{"Authorization", Authorization} | Headers]),
+    {ok, RespMap} = post(
+        URL,
+        Data,
+        [{"Authorization", Authorization} | Headers],
+        Deadline
+    ),
     ok = ?DEBUG_LOG([RespMap]),
     RespMap.
 
@@ -64,33 +72,126 @@ create_chat(Uid, Content, History) ->
 %% qianfan_api:access_token().
 -spec access_token() -> binary().
 access_token() ->
+    access_token(infinity).
+
+access_token(infinity) ->
+    % Keep legacy memo/singleflight semantics when dependency guards are disabled.
+    imboy_cache:memo(fun() -> request_access_token(infinity) end, qianfan_access_token, 2591997);
+access_token(Deadline) ->
     Key = qianfan_access_token,
-    Fun = fun() ->
-        % curl 'https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=[API
-        % Key]&client_secret=[Secret Key]'
-        Conf = config_ds:env(qianfan),
-        %
-        AppId = maps:get(api_key, Conf),
-        %
-        AppKey = maps:get(secret_key, Conf),
-        URL = <<"https://aip.baidubce.com/oauth/2.0/token">>,
-        Query = elib_cnv:implode("", [
-            "grant_type=client_credentials&",
-            "client_id=",
-            AppId,
-            "&"
-            "client_secret=",
-            AppKey,
-            "&"
-        ]),
-        Headers = [
-            {"Content-Type", "application/json"}
-        ],
-        {ok, RespMap} = elib_req:post(<<URL/binary, "?", Query/binary>>, [], Headers),
-        maps:get(<<"access_token">>, RespMap)
-    end,
-    % 有效期30天 - 3秒
-    imboy_cache:memo(Fun, Key, 2591997).
+    case token_cache({get, Key}, Deadline) of
+        {ok, {ok, Token}} ->
+            Token;
+        {error, timeout} ->
+            error(dependency_deadline_expired);
+        _ ->
+            % depcache:memo can wait 30s for another loader, independently of our
+            % deadline. Finite requests use public get/set instead: cold misses
+            % may refresh concurrently, bounded by the provider's max_in_flight.
+            % Both OAuth and chat HTTP remain in the original guarded caller.
+            Token = request_access_token(Deadline),
+            _ = token_cache({set, Key, Token}, Deadline),
+            Token
+    end.
+
+request_access_token(Deadline) ->
+    % curl 'https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=[API
+    % Key]&client_secret=[Secret Key]'
+    Conf = config_ds:env(qianfan),
+    %
+    AppId = maps:get(api_key, Conf),
+    %
+    AppKey = maps:get(secret_key, Conf),
+    URL = <<"https://aip.baidubce.com/oauth/2.0/token">>,
+    Query = elib_cnv:implode("", [
+        "grant_type=client_credentials&",
+        "client_id=",
+        AppId,
+        "&"
+        "client_secret=",
+        AppKey,
+        "&"
+    ]),
+    Headers = [
+        {"Content-Type", "application/json"}
+    ],
+    {ok, RespMap} = post(
+        <<URL/binary, "?", Query/binary>>,
+        [],
+        Headers,
+        Deadline
+    ),
+    maps:get(<<"access_token">>, RespMap).
+
+post(URL, Data, Headers, infinity) ->
+    elib_req:post(URL, Data, Headers);
+post(URL, Data, Headers, Deadline) ->
+    elib_req:post(URL, Data, Headers, imboy_dependency_http:timeout(Deadline, 30000)).
+
+%% Even public cache get/set may block on the depcache server. Only these local
+%% cache operations leave the caller; no worker may issue OAuth or chat HTTP.
+%% The bridge stays responsive while the worker is in gen_server:call, and joins
+%% the killed worker before replying on expiry. Monitoring the caller also
+%% prevents an abandoned request from retaining a cache worker until its timeout.
+token_cache(Operation, Deadline) ->
+    case imboy_dependency_guard:remaining_ms(Deadline) of
+        0 ->
+            {error, timeout};
+        _ ->
+            Caller = self(),
+            {Bridge, Monitor} = spawn_monitor(fun() ->
+                token_cache_bridge(Caller, Operation, Deadline)
+            end),
+            receive
+                {Bridge, Reply} ->
+                    demonitor(Monitor, [flush]),
+                    Reply;
+                {'DOWN', Monitor, process, Bridge, _} ->
+                    {error, unavailable}
+            end
+    end.
+
+token_cache_bridge(Caller, Operation, Deadline) ->
+    process_flag(trap_exit, true),
+    CallerMonitor = monitor(process, Caller),
+    Bridge = self(),
+    {Worker, WorkerMonitor} = spawn_opt(
+        fun() ->
+            Reply =
+                try token_cache_operation(Operation) of
+                    Value -> {ok, Value}
+                catch
+                    _:_ -> {error, unavailable}
+                end,
+            Bridge ! {self(), Reply}
+        end,
+        [link, monitor]
+    ),
+    receive
+        {Worker, Reply} ->
+            stop_cache_worker(Worker, WorkerMonitor),
+            Caller ! {self(), Reply};
+        {'DOWN', CallerMonitor, process, Caller, _} ->
+            stop_cache_worker(Worker, WorkerMonitor);
+        {'DOWN', WorkerMonitor, process, Worker, _} ->
+            Caller ! {self(), {error, unavailable}}
+    after imboy_dependency_guard:remaining_ms(Deadline) ->
+        stop_cache_worker(Worker, WorkerMonitor),
+        Caller ! {self(), {error, timeout}}
+    end.
+
+stop_cache_worker(Worker, Monitor) ->
+    exit(Worker, kill),
+    receive
+        {'DOWN', Monitor, process, Worker, _} -> ok
+    end.
+
+token_cache_operation({get, Key}) ->
+    imboy_cache:get(Key);
+token_cache_operation({set, Key, Token}) ->
+    % Cache persistence is best effort; never replace an acquired token with a
+    % cache error. The caller still checks the shared deadline before chat HTTP.
+    imboy_cache:set(Key, Token, 2591997).
 
 %% @doc 生成百度云 API 签名
 %% @param Method HTTP 方法（GET、POST 等）

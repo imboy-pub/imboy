@@ -160,7 +160,9 @@ add(<<"POST">>, Req0, State) ->
     ExpiredAt = maps:get(<<"expired_at">>, PostVals, <<>>),
     ExpiredAt2 = elib_dt:rfc3339_to(ExpiredAt, millisecond),
     Now = elib_dt:now(),
-    case throttle:check(three_second_once, Uid) of
+    case imboy_rate_limit:check(three_second_once, Uid) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, error_msg(?ERR_TOO_MANY_REQUESTS), ?ERR_TOO_MANY_REQUESTS);
         _ when Gid2 == 0 ->
@@ -223,7 +225,9 @@ edit(<<"POST">>, Req0, State) ->
     ExpiredAt = maps:get(<<"expired_at">>, PostVals, <<>>),
     Now = elib_dt:now(),
 
-    case throttle:check(three_second_once, Uid) of
+    case imboy_rate_limit:check(three_second_once, Uid) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, error_msg(?ERR_TOO_MANY_REQUESTS), ?ERR_TOO_MANY_REQUESTS);
         _ when Gid2 == 0; Id2 == 0 ->
@@ -275,7 +279,9 @@ publish(<<"POST">>, Req0, State) ->
     Id2 = elib_cnv:safe_to_integer(Id),
 
     Now = elib_dt:now(),
-    case throttle:check(three_second_once, Uid) of
+    case imboy_rate_limit:check(three_second_once, Uid) of
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, error_msg(?ERR_TOO_MANY_REQUESTS), ?ERR_TOO_MANY_REQUESTS);
         _ when Gid2 == 0; Id2 == 0 ->

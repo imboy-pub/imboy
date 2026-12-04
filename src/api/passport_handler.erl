@@ -323,18 +323,27 @@ refreshtoken(Req0, State) ->
     % Token = cowboy_req:header(<<"authorization">>, Req0),
     Refreshtoken = cowboy_req:header(<<"imboy-refreshtoken">>, Req0),
     % ?DEBUG_LOG(["refreshtoken ", Refreshtoken]),
-    case throttle:check(refreshtoken, Refreshtoken) of
-        {limit_exceeded, _, _} ->
+    case imboy_rate_limit:check_all(refreshtoken, Refreshtoken) of
+        {limit_exceeded, _, RetryAfter} ->
             % elib_log:warning("Auth ~p exceeded api limit~n", [Refreshtoken]),
             % P2-8f: 429 响应必须返回完整 envelope（code/msg/sv_ts/payload），
             % 避免客户端拿不到业务错误信息
+            LimitedReq = cowboy_req:set_resp_header(<<"retry-after">>,
+                integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)), Req0),
             elib_response:error_with_status(
-                Req0,
+                LimitedReq,
                 429,
                 <<"刷新过于频繁，请稍后再试"/utf8>>,
                 429
             );
-        _ when map_get(jwt_purpose, State) =:= web_human ->
+        {error, unavailable} ->
+            elib_response:error_with_status(
+                Req0,
+                503,
+                <<"服务暂不可用，请稍后重试"/utf8>>,
+                503
+            );
+        {ok, _, _} when map_get(jwt_purpose, State) =:= web_human ->
             case passport_logic:verify_web_refresh_token(Refreshtoken) of
                 {ok, Uid, Did, Ep, _ExpiresAt, DeviceRowId} ->
                     elib_response:success(Req0, #{
@@ -343,7 +352,7 @@ refreshtoken(Req0, State) ->
                 {error, Code, Msg} ->
                     elib_response:error_with_status(Req0, 401, Msg, Code)
             end;
-        _ ->
+        {ok, _, _} ->
             case token_ds:decrypt_token(Refreshtoken) of
                 {ok, Id, _ExpireDAt, <<"rtk">>, Did, Ep} ->
                     % 状态: -1 删除  0 禁用  1 启用
@@ -413,6 +422,8 @@ getcode(Req0) ->
         false ->
             % elib_response:success(Req0, #{}, "success.")
             case passport_logic:send_code(Account, Type) of
+                {error, <<"service_unavailable">>} ->
+                    identity_unavailable_response(Req0);
                 {ok, _} ->
                     elib_response:success(Req0, #{}, "success.");
                 {error, Msg} ->

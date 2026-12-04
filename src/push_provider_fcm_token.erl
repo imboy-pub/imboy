@@ -174,6 +174,11 @@ build_assertion(Email, TokenUri, Key) ->
 %% POST token_uri（gun HTTP/2 TLS；连接不复用——刷新 1 次/50min，无必要）
 -spec request_token(binary(), binary()) -> {ok, binary()} | {error, term()}.
 request_token(TokenUri, Jwt) ->
+    imboy_dependency_http:run(push_fcm, fun(Deadline) ->
+        request_token_until(TokenUri, Jwt, Deadline)
+    end).
+
+request_token_until(TokenUri, Jwt, Deadline) ->
     try
         #{host := Host0, path := Path0} = uri_string:parse(TokenUri),
         Host = unicode:characters_to_binary(Host0),
@@ -201,41 +206,50 @@ request_token(TokenUri, Jwt) ->
             })
         of
             {ok, ConnPid} ->
-                case gun:await_up(ConnPid, 5000) of
-                    {ok, http2} ->
-                        StreamRef = gun:post(ConnPid, Path, Headers, Body),
-                        Result =
-                            case gun:await(ConnPid, StreamRef, HttpTimeout) of
-                                {response, nofin, 200, _} ->
-                                    {ok, RespBody} = gun:await_body(ConnPid, StreamRef, 8000),
-                                    decode_token_response(RespBody);
-                                {response, fin, 200, _} ->
-                                    {error, {fcm_token_error, empty_body}};
-                                {response, _, Status, _} ->
-                                    {error, {fcm_token_error, Status}};
-                                {error, Reason} ->
-                                    {error, Reason}
-                            end,
-                        try
-                            gun:close(ConnPid)
-                        catch
-                            _:_ -> ok
-                        end,
-                        cache_on_success(Result);
-                    {error, AwaitReason} ->
-                        try
-                            gun:close(ConnPid)
-                        catch
-                            _:_ -> ok
-                        end,
-                        {error, AwaitReason}
+                try
+                    case gun:await_up(ConnPid, imboy_dependency_http:timeout(Deadline, 5000)) of
+                        {ok, http2} ->
+                            StreamRef = gun:post(ConnPid, Path, Headers, Body),
+                            Result =
+                                case
+                                    gun:await(
+                                        ConnPid,
+                                        StreamRef,
+                                        imboy_dependency_http:timeout(Deadline, HttpTimeout)
+                                    )
+                                of
+                                    {response, nofin, 200, _} ->
+                                        case
+                                            imboy_dependency_http:await_body(
+                                                ConnPid,
+                                                StreamRef,
+                                                Deadline,
+                                                8000
+                                            )
+                                        of
+                                            {ok, RespBody} -> decode_token_response(RespBody);
+                                            {error, Reason} -> {error, Reason}
+                                        end;
+                                    {response, fin, 200, _} ->
+                                        {error, {fcm_token_error, empty_body}};
+                                    {response, _, Status, _} ->
+                                        {error, {fcm_token_error, Status}};
+                                    {error, Reason} ->
+                                        {error, Reason}
+                                end,
+                            cache_on_success(Result);
+                        {error, AwaitReason} ->
+                            {error, AwaitReason}
+                    end
+                after
+                    _ = catch gun:close(ConnPid)
                 end;
             {error, OpenReason} ->
                 {error, OpenReason}
         end
     catch
-        _:Error ->
-            {error, Error}
+        error:dependency_deadline_expired -> {error, timeout};
+        _:Error -> {error, Error}
     end.
 
 -spec decode_token_response(binary()) -> {ok, binary()} | {error, term()}.
