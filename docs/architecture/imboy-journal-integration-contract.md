@@ -136,3 +136,27 @@ Only Journal durable commit may be acknowledged as reliable acceptance. Realtime
 - Journal OTP 28/29 compile, EUnit, xref CI 尚未运行 / Journal OTP 28/29 compile, EUnit, and xref CI has not run yet.
 - Backend 干净 Release 依赖解析未验证 / Backend clean Release dependency resolution is unverified.
 - Ra 单节点磁盘恢复、三节点 quorum 和故障测试未完成 / Ra single-node disk recovery, three-member quorum, and fault tests are incomplete.
+## 10. 双层 checkpoint 与事务边界 / Two-level checkpoints and transaction boundary
+
+**中文：** PostgreSQL 投影必须使用两层进度，不能把 Journal Ra checkpoint 当成 PostgreSQL 事务内的原子 checkpoint：
+
+1. **PG projector cursor（权威投影进度）**：在同一个 PostgreSQL transaction 中写入业务投影（消息/会话/离线索引等）和 projector cursor。事务提交表示这些事件已在 PG 中可靠投影。
+2. **Journal retention checkpoint（日志保留确认）**：PG transaction 成功提交后，再调用 Journal `checkpoint(ConsumerId, Partition, ThroughSeq)`。这只是通知 Journal 可以考虑回收相应 WAL，不是 PG 业务事务的一部分。
+
+故障语义：
+- PG transaction 提交前崩溃：PG 业务数据和 PG cursor 一起回滚；Journal checkpoint 不前进，恢复后重放。
+- PG transaction 提交后、Journal checkpoint 前崩溃：PG 数据和 PG cursor 已提交；恢复后按 PG cursor 继续，或重复投影时按 event_id 幂等，然后补交 Journal checkpoint。
+- Journal checkpoint 成功后崩溃：PG 已先提交，因此可安全回收对应 WAL。
+- **禁止**先推进 Journal checkpoint，再提交 PG 业务数据；否则 PG 失败可能导致 Journal 回收唯一可重放的消息正文。
+
+**English:** PostgreSQL projection must use two progress records. A Journal Ra checkpoint cannot be an atomic participant in a PostgreSQL transaction:
+
+1. **PG projector cursor (authoritative projection progress):** update the business projection (messages/conversations/offline indexes, etc.) and the projector cursor in the same PostgreSQL transaction. Commit means the events are durably projected in PG.
+2. **Journal retention checkpoint:** only after the PG transaction commits, call Journal `checkpoint(ConsumerId, Partition, ThroughSeq)`. This tells Journal that the corresponding WAL may become eligible for reclamation; it is not part of the PG business transaction.
+
+Failure semantics:
+- Crash before PG commit: both PG projection and PG cursor roll back; Journal checkpoint does not advance, so events are replayed.
+- Crash after PG commit but before Journal checkpoint: PG data and cursor are committed; resume from the PG cursor, or safely replay idempotently by event_id, then submit the Journal checkpoint.
+- Crash after Journal checkpoint: PG was committed first, so the corresponding WAL can safely be reclaimed.
+- **Never** advance the Journal checkpoint before committing PG projection; otherwise a PG failure could cause Journal to reclaim the only replayable message payload.
+
