@@ -1,0 +1,44 @@
+-module(msg_journal_c2c_event_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+encode_v1_preserves_payload_and_trusted_metadata_test() ->
+    Context = context(),
+    {ok, Event} = msg_journal_c2c_event:encode(Context),
+    ?assertEqual(<<"client-msg-1">>, maps:get(event_id, Event)),
+    ?assertEqual(1, maps:get(schema_version, Event)),
+    {ok, Payload} = msg_journal_c2c_event:decode(maps:get(payload, Event)),
+    ?assertEqual(<<"{\"ciphertext\":\"opaque\"}">>, maps:get(<<"payload_json">>, Payload)),
+    ?assertEqual(<<"device-A">>, maps:get(<<"sender_did">>, Payload)),
+    ?assertEqual(<<"2026-12-04T10:00:00.000Z">>, maps:get(<<"accepted_at">>, Payload)),
+    ?assertEqual(<<"reply-1">>, maps:get(<<"reply_to_msg_id">>, Payload)).
+
+missing_trusted_field_is_rejected_test() ->
+    ?assertEqual({error, missing_c2c_event_field},
+                 msg_journal_c2c_event:encode(maps:remove(accepted_at, context()))).
+
+invalid_sender_recipient_is_rejected_test() ->
+    ?assertEqual({error, invalid_c2c_event_field},
+                 msg_journal_c2c_event:encode((context())#{from_id => 0})).
+
+unsupported_schema_version_is_rejected_test() ->
+    ?assertEqual({error, {unsupported_schema_version, 2}},
+                 msg_journal_c2c_event:decode(<<"{\"schema_version\":2}">>)).
+
+context() ->
+    #{
+        msg_id => <<"client-msg-1">>,
+        from_id => 1001,
+        to_id => 2002,
+        msg_type => <<"text">>,
+        action => <<"message">>,
+        e2ee => #{<<"alg">> => <<"test">>},
+        payload_json => <<"{\"ciphertext\":\"opaque\"}">>,
+        sender_did => <<"device-A">>,
+        created_at => <<"2026-12-04T09:59:59.000Z">>,
+        server_ts => <<"2026-12-04T10:00:00.000Z">>,
+        accepted_at => <<"2026-12-04T10:00:00.000Z">>,
+        expire_at => null,
+        reply_to_msg_id => <<"reply-1">>,
+        reply_to_from_id => 2002,
+        reply_snippet => <<"quoted text">>
+    }.
