@@ -11,9 +11,9 @@ non_exporting_callback_fails_closed_test() ->
 
 invalid_batch_size_fails_closed_test() ->
     ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
-    ok = application:set_env(imboy, batch_size, 0),
+    ok = application:set_env(imboy, projector_batch_size, 0),
     assert_invalid_configuration(),
-    application:unset_env(imboy, batch_size).
+    application:unset_env(imboy, projector_batch_size).
 
 %% A rejecting OTP start_link can signal its linked caller as well as
 %% returning the startup error. Keep the EUnit process outside that link.
@@ -29,9 +29,65 @@ assert_invalid_configuration() ->
     end.
 
 timeout_override_is_bounded_test() ->
-    ok = application:set_env(imboy, timeout_ms, 250),
+    ok = application:set_env(imboy, projector_timeout_ms, 250),
     ?assertEqual(1250, msg_journal_projector:call_timeout_ms()),
-    application:unset_env(imboy, timeout_ms).
+    application:unset_env(imboy, projector_timeout_ms).
+
+
+
+
+partition_retry_state_is_independent_test() ->
+    {Retries1, Delay1} = msg_journal_projector:partition_retry(<<"p1">>, #{}, 1000, 30000),
+    ?assert(Delay1 >= 1000),
+    ?assert(Delay1 =< 1250),
+    {Retries2, Delay2} = msg_journal_projector:partition_retry(<<"p2">>, Retries1, 1000, 30000),
+    ?assert(Delay2 >= 1000),
+    ?assert(Delay2 =< 1250),
+    ?assertEqual(1, maps:get(failures, maps:get(<<"p1">>, Retries2))),
+    ?assertEqual(1, maps:get(failures, maps:get(<<"p2">>, Retries2))).
+
+partition_retry_due_is_scoped_to_partition_test() ->
+    Retries = #{<<"p1">> => #{failures => 2, retry_after_ms => 5000}},
+    ?assertEqual(false, msg_journal_projector:partition_retry_due(<<"p1">>, Retries, 4999)),
+    ?assertEqual(true, msg_journal_projector:partition_retry_due(<<"p1">>, Retries, 5000)),
+    ?assertEqual(true, msg_journal_projector:partition_retry_due(<<"p2">>, Retries, 1)).
+
+select_partition_batch_is_bounded_test() ->
+    Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}, {<<"p4">>, 4}],
+    ?assertEqual({[{<<"p1">>, 1}, {<<"p2">>, 2}], <<"p2">>},
+                 msg_journal_projector:select_partition_batch(Partitions, undefined, 2)).
+
+select_partition_batch_rotates_without_starvation_test() ->
+    Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}, {<<"p4">>, 4}],
+    {First, Cursor1} = msg_journal_projector:select_partition_batch(Partitions, undefined, 2),
+    {Second, Cursor2} = msg_journal_projector:select_partition_batch(Partitions, Cursor1, 2),
+    ?assertEqual([<<"p1">>, <<"p2">>], [P || {P, _} <- First]),
+    ?assertEqual([<<"p3">>, <<"p4">>], [P || {P, _} <- Second]),
+    ?assertEqual(<<"p4">>, Cursor2).
+
+select_partition_batch_wraps_around_test() ->
+    Partitions = [{<<"p1">>, 1}, {<<"p2">>, 2}, {<<"p3">>, 3}],
+    {Selected, Cursor} = msg_journal_projector:select_partition_batch(Partitions, <<"p3">>, 2),
+    ?assertEqual([<<"p1">>, <<"p2">>], [P || {P, _} <- Selected]),
+    ?assertEqual(<<"p2">>, Cursor).
+
+retry_delay_starts_at_poll_interval_with_bounded_jitter_test() ->
+    {1, Delay} = msg_journal_projector:retry_delay(1000, 30000, 0),
+    ?assert(Delay >= 1000),
+    ?assert(Delay =< 1250).
+
+retry_delay_exponentially_increases_test() ->
+    {2, Delay} = msg_journal_projector:retry_delay(1000, 30000, 1),
+    ?assert(Delay >= 2000),
+    ?assert(Delay =< 2500).
+
+retry_delay_is_capped_test() ->
+    {16, Delay} = msg_journal_projector:retry_delay(1000, 30000, 15),
+    ?assert(Delay >= 30000),
+    ?assert(Delay =< 30000).
+
+retry_delay_caps_failure_counter_test() ->
+    {16, _Delay} = msg_journal_projector:retry_delay(1000, 30000, 100).
 
 wal_nested_page_result_test() ->
     Events = [#{partition_seq => 1}],
@@ -118,8 +174,8 @@ wal_replay_and_checkpoint(Dir) ->
     ok = application:set_env(imboy_journal, storage_engine, wal),
     ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
     {ok, _} = application:ensure_all_started(imboy_journal),
-    ok = application:set_env(imboy, consumer_id, Consumer),
-    ok = application:set_env(imboy, poll_interval_ms, 60000),
+    ok = application:set_env(imboy, projector_consumer_id, Consumer),
+    ok = application:set_env(imboy, projector_poll_interval_ms, 60000),
     ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
     Owner = self(),
     ok = meck:new(msg_journal_projector_test_callback, [no_link]),
@@ -162,7 +218,7 @@ checkpoint_requires_exact_machine_ack() ->
     meck:expect(imboy_journal, checkpoint_position, 2, {ok, 0}),
     meck:expect(imboy_journal, read_partition_page, 4, {ok, {ok, Page}, node()}),
     ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
-    ok = application:set_env(imboy, consumer_id, Consumer),
+    ok = application:set_env(imboy, projector_consumer_id, Consumer),
     ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
     {ok, Pid} = msg_journal_projector:start_link(),
     lists:foreach(fun(MachineReply) ->
