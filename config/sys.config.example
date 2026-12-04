@@ -21,11 +21,11 @@
         {journal_enabled, false},
         %% PostgreSQL projection worker is independently gated and disabled by default.
         {journal_projector_enabled, false},
-        {journal_projector_callback, msg_journal_c2c_projector_callback},
-        {journal_projector_poll_interval_ms, 1000},
-        {journal_projector_max_poll_interval_ms, 30000},
-        {journal_projector_timeout_ms, 5000},
-        {journal_projector_batch_size, 100},
+        {projector_callback, msg_journal_c2c_projector_callback},
+        {projector_poll_interval_ms, 1000},
+        {projector_max_poll_interval_ms, 30000},
+        {projector_timeout_ms, 5000},
+        {projector_batch_size, 100},
         %% ====================================================================
         %% SECTION A — 网络与服务端口
         %% Section A — Networking & service ports
