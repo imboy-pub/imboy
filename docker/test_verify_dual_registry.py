@@ -9,7 +9,7 @@ COMPONENTS = ('backend', 'pg18', 'admin', 'widget')
 MOCK = r'''#!/usr/bin/env python3
 import os, sys
 a = sys.argv[1:]
-if a[:3] != ['buildx','imagetools','inspect'] or len(a) != 6: sys.exit(90)
+if a[:3] != ['buildx','imagetools','inspect'] or len(a) != 5 or a[4] != '--format': sys.exit(90)
 ref = a[3]
 if not ref.endswith(':' + os.environ['TEST_VERSION']): sys.exit(91)
 component = ref.rsplit('/',1)[-1].split(':',1)[0].removeprefix('imboy-')
