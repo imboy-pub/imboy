@@ -44,6 +44,17 @@ application:set_env(imboy, scripts_path, "priv/migrations"),
 %% 走 IMBOY_* env 注入不受影响——R-17 env_prefix 全覆盖口径）。
 application:set_env(imboy, enterprise_internal_cursor_signing_key,
                     <<"run01-e2e-cursor-signing-key-0123456789abcdef">>),
+%% E2E05：widget 面四类服务端事实的 env 装配（cs_widget_env）——
+%% 匿名 subject HMAC 材料（bootstrap 形状校验缺配置即 422）仅测试栈注入。
+application:set_env(imboy, cs_widget_subject_key,
+                    <<"run01-e2e-widget-subject-key-0123456789abcdef">>),
+%% E2E05：企业托管密钥环（F6）。widget bootstrap 建 contact（subject HMAC）
+%% 与访客/坐席消息 canonical 加密均经 eb_env_keyring 装配；缺配置即
+%% missing_key fail-closed。下方为测试专用 32-byte 占位键（非真实密钥）。
+application:set_env(imboy, eb_enterprise_keyring, #{
+    active_version => 1,
+    keys => #{1 => <<"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef">>}
+}),
 case application:ensure_all_started(imboy) of
     {ok, _} ->
         io:format("STACK_UP http=~p adm=~p~n",
@@ -83,6 +94,11 @@ for _ in $(seq 1 60); do
     if grep -q "STACK_FAIL" /tmp/run01_e2e_stack.log 2>/dev/null; then break; fi
     sleep 2
 done
+
+# 腿模式收尾补判（E2E05 首跑实证）：结果行可能与 STACK_UP 同轮落盘，
+# 循环先命中 E2E_LEG_RESULT 而 break 时 UP 尚未置位——已起栈不得误报
+# BOOT_FAILED（把「腿自身结果」与「栈没起来」两种事实分开）。
+if grep -q "STACK_UP" /tmp/run01_e2e_stack.log 2>/dev/null; then UP=1; fi
 
 if [ "$UP" -eq 1 ]; then
     echo "STACK_UP pid=$STACK_PID log=/tmp/run01_e2e_stack.log"
