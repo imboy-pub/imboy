@@ -1,6 +1,18 @@
 -module(msg_journal_writer_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+
+c2c_partition_key_is_symmetric_test() ->
+    ?assertEqual(
+        msg_journal_writer:c2c_partition_key(10, 20),
+        msg_journal_writer:c2c_partition_key(20, 10)
+    ).
+
+c2c_idempotency_key_is_stable_and_device_scoped_test() ->
+    Key = msg_journal_writer:c2c_idempotency_key(10, <<"device-a">>, <<"msg-1">>),
+    ?assertEqual(Key, msg_journal_writer:c2c_idempotency_key(10, <<"device-a">>, <<"msg-1">>)),
+    ?assertNotEqual(Key, msg_journal_writer:c2c_idempotency_key(10, <<"device-b">>, <<"msg-1">>)).
+
 invalid_event_is_rejected_without_journal_call_test() ->
     ?assertEqual({error, invalid_c2c_journal_event}, msg_journal_writer:append(#{})).
 
