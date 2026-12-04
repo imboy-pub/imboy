@@ -1,0 +1,111 @@
+name: Docker Hub production readiness preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version already built and accepted in Release Identity
+        required: true
+        type: string
+      backend_ref:
+        description: Accepted GHCR Backend image@sha256 digest
+        required: true
+        type: string
+      pg18_ref:
+        description: Accepted GHCR PG18 image@sha256 digest
+        required: true
+        type: string
+      admin_ref:
+        description: Accepted GHCR Admin image@sha256 digest
+        required: true
+        type: string
+      widget_ref:
+        description: Accepted GHCR Widget image@sha256 digest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: dockerhub-production-preflight-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Read-only GHCR and Docker Hub readiness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: dockerhub-production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ inputs.version }}
+      - name: Validate version and immutable GHCR references
+        env:
+          VERSION: ${{ inputs.version }}
+          BACKEND_REF: ${{ inputs.backend_ref }}
+          PG18_REF: ${{ inputs.pg18_ref }}
+          ADMIN_REF: ${{ inputs.admin_ref }}
+          WIDGET_REF: ${{ inputs.widget_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+          [[ "$(cat VERSION)" = "$VERSION" ]]
+          [[ "$BACKEND_REF" =~ ^ghcr\.io/imboy-pub/imboy-backend@sha256:[0-9a-f]{64}$ ]]
+          [[ "$PG18_REF" =~ ^ghcr\.io/imboy-pub/imboy-pg18@sha256:[0-9a-f]{64}$ ]]
+          [[ "$ADMIN_REF" =~ ^ghcr\.io/imboy-pub/imboy-admin@sha256:[0-9a-f]{64}$ ]]
+          [[ "$WIDGET_REF" =~ ^ghcr\.io/imboy-pub/imboy-widget@sha256:[0-9a-f]{64}$ ]]
+      - name: Login to GHCR with read-only package access
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Inspect the four accepted GHCR digest references
+        env:
+          BACKEND_REF: ${{ inputs.backend_ref }}
+          PG18_REF: ${{ inputs.pg18_ref }}
+          ADMIN_REF: ${{ inputs.admin_ref }}
+          WIDGET_REF: ${{ inputs.widget_ref }}
+        run: |
+          set -euo pipefail
+          for ref in "$BACKEND_REF" "$PG18_REF" "$ADMIN_REF" "$WIDGET_REF"; do
+            docker buildx imagetools inspect "$ref" >/dev/null
+          done
+      - name: Verify Docker Hub repositories and pull/push authorization without writes
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          BACKEND_REF: ${{ inputs.backend_ref }}
+          PG18_REF: ${{ inputs.pg18_ref }}
+          ADMIN_REF: ${{ inputs.admin_ref }}
+          WIDGET_REF: ${{ inputs.widget_ref }}
+          PREFLIGHT_RECEIPT: ${{ runner.temp }}/dockerhub-production-preflight.json
+        run: python3 scripts/release/dockerhub_production_preflight.py
+      - name: Upload read-only preflight receipt
+        uses: actions/upload-artifact@v6
+        with:
+          name: dockerhub-production-preflight-${{ inputs.version }}
+          path: ${{ runner.temp }}/dockerhub-production-preflight.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Publish preflight summary
+        env:
+          VERSION: ${{ inputs.version }}
+          RECEIPT: ${{ runner.temp }}/dockerhub-production-preflight.json
+        run: |
+          echo "## Docker Hub production readiness: $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          python3 - "$RECEIPT" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1],encoding="utf-8"))
+          for item in d["repositories"]:
+              print(f"- PASS `imboy/{item['repository']}`: repository exists; pull/push scopes granted (no write performed)")
+          print("- PASS four immutable GHCR references inspected")
+          print("- This is a permission/readiness preflight, not a production publication receipt.")
+          PY

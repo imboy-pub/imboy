@@ -90,3 +90,33 @@ The workflow separates evidence preflight from Registry mutation. The `validate`
 生产权限边界：顶层仅授予 `contents: read`；证据预检 Job 也仅有 `contents: read`。`packages: write` 仅授予受 `dockerhub-production` Environment 保护的 `promote` Job。不得将写权限提升到 workflow 顶层。
 
 The validated-evidence handoff artifact is retained for seven days so a normal human approval delay does not invalidate the preflight. If approval exceeds that window, the workflow fails closed and the operator must rerun preflight; it must not bypass approval or reuse stale evidence.
+
+## 0. Read-only production readiness preflight
+
+Before assembling the operator-reviewed Release Evidence bundle, run the manual
+GitHub Actions workflow **Docker Hub production readiness preflight**. It uses
+the protected `dockerhub-production` Environment, so required reviewers must
+approve the job before Environment secrets are made available.
+
+Inputs are copied verbatim from the matching Release Identity summary: VERSION
+and the four immutable GHCR `image@sha256:<64 hex>` references. The workflow:
+
+1. Checks VERSION against the checked-out main VERSION and validates all four
+   repository-qualified digest references.
+2. Inspects all four GHCR digests using read-only package permission.
+3. Requests Docker Hub repository tokens scoped to `pull,push` for
+   `imboy/backend`, `imboy/pg18`, `imboy/admin`, and `imboy/widget`.
+4. Verifies the token's repository-specific granted actions include both
+   `pull` and `push`, and verifies each Docker Hub repository exists.
+5. Checks the requested Docker Hub VERSION tag using a read-only manifest HEAD: an absent tag is ready for first publication, an identical digest is idempotently ready, and a conflicting digest blocks preflight.
+6. Uploads a 90-day JSON preflight receipt.
+
+This preflight has only `contents: read` and `packages: read`. It does not
+write Registry tags, create a release, or prove that an image push will succeed.
+The final proof remains the actual protected promotion workflow followed by
+the dual-registry digest and eight-manifest platform receipts. A successful
+preflight is not a production publication receipt.
+
+Required Environment secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
+Configure required reviewers on `dockerhub-production`; the workflow can
+confirm credential-backed repository access only after those reviewers approve.
