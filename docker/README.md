@@ -226,6 +226,8 @@ manifest，不重新编译。目标已存在且摘要不同则拒绝写入。所
 现有 `imboy/pg18:3.7.0-1` 标签与其独立发布流程保持不变；
 四镜像组合使用 IMBoy 的 VERSION 标签，不覆盖数据库历史标签。
 
+发布复制完成后，可手动运行 GitHub Actions `Verify Docker Hub mirror` workflow，输入已发布 VERSION。需配置 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` secrets。该工作流只读比较四个正式 tag 的 manifest digest，全部一致才生成并上传 `dual-registry-receipt.json`；它不推送、不覆盖任何标签。
+
 离线回归：`python3 docker/test_build_images.py`。不需要真实 registry 或 Docker。
 
 ## 使用开发工具镜像

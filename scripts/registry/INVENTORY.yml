@@ -918,6 +918,12 @@
   purpose: "四 digest promote（默认只读）"
   evidence: "scripts/test/release_contract_test.sh"
 
+- path: scripts/release/verify_dual_registry.sh
+  category: acceptance
+  disposition: keep
+  purpose: "核对 GHCR 与 Docker Hub 四个正式镜像 digest 并生成双仓验收收据"
+  evidence: "verify-dockerhub.yml; dual-registry-receipt.json artifact"
+
 - path: scripts/release/release_version.sh
   category: core
   disposition: keep

@@ -570,7 +570,7 @@ class LocalComposeTests(unittest.TestCase):
                 self.assertEqual(env_file.read_bytes(), before)
 
 
-def runtime_smoke(image, pg_image=None):
+def runtime_smoke(image, pg_image=None, admin_image=None, widget_image=None):
     """Use the workflow's already-built backend (and optionally candidate PG18);
     never publish or touch existing data."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -584,9 +584,13 @@ def runtime_smoke(image, pg_image=None):
     overrides = {"BACKEND_IMAGE": image,
                  "COMPOSE_PROJECT_NAME": "imboy-local-ci-" + os.environ["GITHUB_RUN_ID"]}
     if pg_image:
-        # Release smoke passes the candidate PG18 digest; without it the stock
-        # imboy/pg18 default keeps backend-runtime behavior unchanged.
         overrides["PG_IMAGE"] = pg_image
+    candidate_frontends = bool(admin_image and widget_image)
+    if candidate_frontends:
+        overrides["ADMIN_IMAGE"] = admin_image
+        overrides["WIDGET_IMAGE"] = widget_image
+    elif admin_image or widget_image:
+        raise RuntimeError("Admin and Widget candidate refs must be supplied together")
     env = environment(**overrides)
     command = ["docker", "compose", "--env-file", str(ROOT / ".env"),
                "-f", str(ROOT / "docker-compose.yml")]
@@ -602,7 +606,21 @@ def runtime_smoke(image, pg_image=None):
     (ROOT / ".env").write_text(text)
     (ROOT / ".env").chmod(0o600)
     try:
-        execute(command + ["build", "imboy_admin", "imboy_widget"])
+        if candidate_frontends:
+            model = json.loads(execute(command + ["config", "--format", "json"],
+                                       capture=True).stdout)
+            expected_images = {
+                "imboy_backend": image, "imboy_pg18": pg_image,
+                "imboy_admin": admin_image, "imboy_widget": widget_image,
+            }
+            for service, expected_image in expected_images.items():
+                actual = model["services"][service]["image"]
+                if actual != expected_image:
+                    raise AssertionError(
+                        f"{service} Compose image mismatch: {actual} != {expected_image}"
+                    )
+        else:
+            execute(command + ["build", "imboy_admin", "imboy_widget"])
         # The first setup phase also proves Nginx starts without API/Admin/Widget/LiveKit.
         execute(["bash", "scripts/dev_setup.sh", "--no-build", "--with-widget", "--with-livekit"], timeout=600)
         services = execute(command + ["ps", "--services", "--status", "running"], capture=True).stdout.split()
@@ -610,6 +628,32 @@ def runtime_smoke(image, pg_image=None):
                     "imboy_admin", "imboy_widget", "imboy_livekit"}
         if set(services) != expected:
             raise AssertionError("The selected stack did not start exactly the expected services")
+        if candidate_frontends:
+            for service, expected_image in (("imboy_backend", image),
+                                            ("imboy_pg18", pg_image),
+                                            ("imboy_admin", admin_image),
+                                            ("imboy_widget", widget_image)):
+                cid = execute(command + ["ps", "--quiet", service],
+                              capture=True).stdout.strip()
+                if not cid:
+                    raise AssertionError(f"{service} has no running candidate container")
+                actual_image = execute(
+                    ["docker", "inspect", "--format", "{{.Config.Image}}", cid],
+                    capture=True,
+                ).stdout.strip()
+                if actual_image != expected_image:
+                    raise AssertionError(
+                        f"{service} runtime image mismatch: {actual_image} != {expected_image}"
+                    )
+            for service in ("imboy_admin", "imboy_widget"):
+                cid = execute(command + ["ps", "--quiet", service],
+                              capture=True).stdout.strip()
+                state = execute(
+                    ["docker", "inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", cid],
+                    capture=True,
+                ).stdout.strip()
+                if state != "healthy":
+                    raise AssertionError(f"{service} candidate health is {state}")
         gateway_host_boundary()
         gateway_object_roundtrip(command, execute)
 
@@ -623,7 +667,8 @@ def runtime_smoke(image, pg_image=None):
         if before != after:
             raise AssertionError("Local RSA identity changed after container recreation")
         host_gateway_roundtrip(command, execute, env)
-        print("PASS real local stack: source builds, health, S3/public files, durable RSA and host gateway")
+        mode = "four exact candidate digests" if candidate_frontends else "local source builds"
+        print(f"PASS real local stack ({mode}): health, S3/public files, durable RSA and host gateway")
     except BaseException:
         # The fixture contains only synthetic credentials; redact those before diagnostics.
         def diagnose(label, args):
@@ -819,7 +864,10 @@ class RetiredAttachmentGateTests(unittest.TestCase):
             self.assertEqual(broken.returncode, 2, broken.stdout + broken.stderr)
 
 if __name__ == "__main__":
-    if len(sys.argv) in (3, 4) and sys.argv[1] == "--docker":
-        runtime_smoke(sys.argv[2], *(sys.argv[3:4] or [None]))
+    if sys.argv[1:2] == ["--docker"] and len(sys.argv) in (3, 4, 6):
+        refs = sys.argv[2:]
+        if len(refs) == 5:
+            raise SystemExit("expected four refs: backend pg18 admin widget")
+        runtime_smoke(refs[0], *(refs[1:] + [None] * (3 - len(refs[1:]))))
     else:
         unittest.main(verbosity=2)
