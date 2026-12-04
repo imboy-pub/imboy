@@ -34,12 +34,15 @@ exercise(State) ->
     Admin = admin_headers(Conn),
     {SysId, OrgId} = seed_system_binding(Conn),
     CreatePath = create_path(SysId),
-    %% GI-17 负（权限门）：无 adm 会话 cookie 直接拒
+    %% GI-17 负（权限门，Q1 O-2 钉码名）：无 adm 会话 cookie →
+    %% adm_auth_middleware 401 envelope：code=706（"Need to log in again"）
     Denied = request(State, CreatePath, valid_body(OrgId), #{}),
-    ?assertNotEqual(0, maps:get(<<"code">>, Denied, -1)),
-    %% GI-17 负（参数门）：events 空集 → invalid_webhook_config
+    ?assertEqual(706, maps:get(<<"code">>, Denied, -1)),
+    %% GI-17 负（参数门，Q1 O-2 钉码名）：events 空集 → 400 + invalid_request
+    %% （logic invalid_webhook_config → handler webhook_reply_error invalid_request）
     BadEvents = request(State, CreatePath, valid_body(OrgId, #{<<"events">> => []}), Admin),
-    ?assertNotEqual(0, maps:get(<<"code">>, BadEvents, -1)),
+    ?assertEqual(400, maps:get(<<"code">>, BadEvents, -1)),
+    ?assertEqual(<<"invalid_request">>, maps:get(<<"msg">>, BadEvents, undefined)),
     %% GI-17 正：创建 + secret_once(mode=issue)
     Created = payload(request(State, CreatePath, valid_body(OrgId), Admin)),
     Webhook = maps:get(<<"webhook">>, Created),
@@ -54,9 +57,10 @@ exercise(State) ->
     ?assertNotEqual(
         maps:get(<<"secret">>, IssueOnce), maps:get(<<"secret">>, RotateOnce)
     ),
-    %% GI-18 负：不存在的 webhook id → resource_not_found（非 0）
+    %% GI-18 负（Q1 O-2 钉码名）：不存在的 webhook id → 404 + resource_not_found
     Missing = request(State, rotate_path(SysId, 999984801), #{}, Admin),
-    ?assertNotEqual(0, maps:get(<<"code">>, Missing, -1)),
+    ?assertEqual(404, maps:get(<<"code">>, Missing, -1)),
+    ?assertEqual(<<"resource_not_found">>, maps:get(<<"msg">>, Missing, undefined)),
     ok.
 
 %%%===================================================================
@@ -86,7 +90,9 @@ seed_system_binding(Conn) ->
         Conn, <<"be11c1-webhook-sys">>, <<"BE11-c1 webhook 系统"/utf8>>, null
     ),
     SysId = maps:get(<<"id">>, Sys),
-    ok = enterprise_integration_ops:set_system_status_cas_tx(SysId, 1, <<"active">>),
+    %% /4：Conn + SystemId + ExpectedVersion（create 后 configuration_version=1）
+    %% + Status——RESIDUAL-P1 修：原 /3 调用为夹具元数 bug（BE11-c1 receipt §4a）。
+    ok = enterprise_integration_ops:set_system_status_cas_tx(Conn, SysId, 1, <<"active">>),
     {OrgId, OwnerUid} = seed_org(Conn),
     ok = intbe02_http_support:sql_exec(
         Conn,
@@ -132,7 +138,9 @@ request(State, Path, Body, Headers) ->
     Response = intbe02_http_support:http(maps:get(port, State), <<"POST">>, Path, Raw, Headers),
     jsone:decode(maps:get(body, Response)).
 
-payload(#{<<"code">> := 0, <<"payload">> := Value}) -> Value.
+payload(#{<<"code">> := 0, <<"payload">> := Value}) -> Value;
+%% RESIDUAL-P1：非 0 信封直接崩出全量 body（断言可诊断，不静默吞）
+payload(Bad) -> erlang:error({webhook_unexpected_envelope, Bad}).
 
 create_path(SysId) ->
     iolist_to_binary(
@@ -151,9 +159,13 @@ valid_body(OrgId) ->
     valid_body(OrgId, #{}).
 
 valid_body(OrgId, Over) ->
+    %% loopback URL：本机 DNS 为 fake-IP（198.18/15 benchmark 段被 SSRF 守卫
+    %% ban），公网 host 在此环境恒 forbidden_host；eunit VM IMBOYENV=local
+    %% 放行 loopback（bot_webhook_guard loopback_allowed），27390 对齐 E2E
+    %% loopback receiver（任务②）。
     Base = #{
         <<"organization_id">> => OrgId,
-        <<"url">> => <<"https://example.com/webhook">>,
+        <<"url">> => <<"http://127.0.0.1:27390/webhook">>,
         <<"events">> => [<<"file.confirmed">>]
     },
     maps:merge(Base, Over).

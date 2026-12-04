@@ -723,6 +723,17 @@ opt_bin_field(Body, Key) ->
     end.
 
 -spec int_field(map(), binary()) -> integer() | undefined.
+%% RESIDUAL-P1：GI-17 Input 契约键转换（binary→atom；镜像 App 域
+%% enterprise_webhook_handler:params_to_input 的 binary_to_atom 先例）。
+body_to_atom_input(Params) when is_map(Params) ->
+    maps:fold(
+        fun(K, V, Acc) ->
+            Acc#{binary_to_atom(K, utf8) => V}
+        end,
+        #{},
+        Params
+    ).
+
 int_field(Body, Key) ->
     case maps:get(Key, Body, undefined) of
         V when is_integer(V), V > 0 -> V;
@@ -836,7 +847,14 @@ webhook_configs_action(<<"POST">>, Req0, State) ->
                         elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
                     {ok, Body} ->
                         OrgId = int_field(Body, <<"organization_id">>),
-                        Input = maps:with([<<"url">>, <<"events">>, <<"status">>], Body),
+                        %% RESIDUAL-P1（BE11-c1 receipt §4）：logic configure 族
+                        %% 合同为 atom 键（configure_tx/configure_system_tx 同款
+                        %% “Input（atom 键）”；App 域 handler 以 params_to_input
+                        %% 做 binary→atom 转换）。BE11 落地时 adm 侧直接喂二进制
+                        %% 键——url/events/status 三键恒 undefined，GI-17 恒 400。
+                        Input = body_to_atom_input(
+                            maps:with([<<"url">>, <<"events">>, <<"status">>], Body)
+                        ),
                         case
                             elib_pg:with_tx(fun(Conn) ->
                                 enterprise_webhook_logic:admin_create_webhook_tx(

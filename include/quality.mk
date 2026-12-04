@@ -86,6 +86,16 @@ EUNIT_RELAY_TARGET ?= 4323
 EUNIT_HTTP_PORT ?= 19980
 EUNIT_HTTP_ADM_PORT ?= 19970
 
+# RESIDUAL-P1 fail-closed（BE11-c1 receipt §4b）：显式指定 EUNIT_RELAY_TARGET
+# 时，供给的 EUNIT_CONFIG 必须携带该字面量（env→config 供给链闭合）——缺失
+# 即解析期硬失败，禁止静默回落直连分支（直连指向开发实例端口，曾静默触
+# dev 4323）。缺省 4323（origin=file）不受影响。
+ifneq ($(filter-out file default undefined,$(origin EUNIT_RELAY_TARGET)),)
+  ifeq ($(shell grep -c -- "$(EUNIT_RELAY_TARGET)" "$(EUNIT_CONFIG).config" 2>/dev/null || echo 0),0)
+    $(error EUNIT_RELAY_TARGET=$(EUNIT_RELAY_TARGET) explicitly set but $(EUNIT_CONFIG).config lacks the literal - refusing silent dev direct-connect (RESIDUAL-P1))
+  endif
+endif
+
 eunit-legacy: eunit-local-legacy
 ifeq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:quality_full)
 eunit eunit-local: quality-full
