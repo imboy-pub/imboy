@@ -250,3 +250,8 @@ The development image runs as a non-root user by default (UID/GID 10001). Match 
 - 不在本文档中记录环境专属 IP、域名、面板地址、账号密码或本地绝对路径。
 - 生产环境部署参数应放在运维仓、部署平台或环境专属清单中维护。
 - 如果镜像依赖、扩展清单或初始化脚本发生变化，应同步更新本文档与对应 Dockerfile / shell 脚本。
+
+
+### Evidence-gated dual-registry production promotion
+
+The `Promote four images to both registries` workflow is a manual, protected-environment operation. It accepts the four immutable GHCR digest references from Release Identity, downloads `imboy-release-evidence-VERSION.tar.gz` from the matching GitHub Release, safely extracts the evidence bundle, runs the existing `release_promote.sh --apply` evidence gate, copies the promoted GHCR release tags to Docker Hub with `build_images.sh publish --apply`, and finally runs `verify_dual_registry.sh` to create a digest-parity receipt. Configure the `dockerhub-production` GitHub Environment with required reviewers and the `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets. The evidence archive must contain exactly one `release-evidence.json` plus its referenced evidence attachments; its paths are relative to that JSON. This workflow never rebuilds candidate images and refuses conflicting release tags.
