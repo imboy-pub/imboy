@@ -75,10 +75,16 @@ validate_decoded(Payload) ->
         <<"action">>, <<"payload_json">>, <<"created_at">>,
         <<"server_ts">>, <<"accepted_at">>
     ],
-    case has_all_keys(Payload, Required) of
-        false ->
+    BinaryFields = [
+        <<"msg_id">>, <<"msg_type">>, <<"action">>, <<"payload_json">>,
+        <<"created_at">>, <<"server_ts">>, <<"accepted_at">>
+    ],
+    case validate_fields(Payload, Required, BinaryFields) of
+        {error, missing} ->
             {error, missing_c2c_event_payload_field};
-        true ->
+        {error, invalid_type} ->
+            {error, invalid_c2c_event_payload};
+        ok ->
             validate_payload_values(Payload)
     end.
 
@@ -87,10 +93,6 @@ validate_payload_values(Payload) ->
         maps:get(<<"from_id">>, Payload),
         maps:get(<<"to_id">>, Payload),
         maps:get(<<"msg_id">>, Payload),
-        all_binary_values(Payload, [
-            <<"msg_id">>, <<"msg_type">>, <<"action">>, <<"payload_json">>,
-            <<"created_at">>, <<"server_ts">>, <<"accepted_at">>
-        ]),
         maps:get(<<"sender_did">>, Payload, <<>>),
         maps:get(<<"e2ee">>, Payload, null),
         maps:get(<<"expire_at">>, Payload, null),
@@ -99,17 +101,35 @@ validate_payload_values(Payload) ->
         maps:get(<<"reply_snippet">>, Payload, null)
     }, invalid_c2c_event_payload).
 
-all_binary_values(Map, Keys) ->
-    lists:all(fun(Key) -> is_binary(maps:get(Key, Map)) end, Keys).
-
-has_all_keys(_Map, []) ->
-    true;
-has_all_keys(Map, [Key | Rest]) ->
-    maps:is_key(Key, Map) andalso has_all_keys(Map, Rest).
+validate_fields(Map, RequiredKeys, BinaryKeys) ->
+    RequiredSet = maps:from_keys(RequiredKeys, true),
+    BinarySet = maps:from_keys(BinaryKeys, true),
+    lists:foldl(
+        fun(Key, Result) ->
+            case Result of
+                ok ->
+                    case maps:find(Key, Map) of
+                        error ->
+                            case maps:is_key(Key, RequiredSet) of
+                                true -> {error, missing};
+                                false -> ok
+                            end;
+                        {ok, Value} ->
+                            case maps:is_key(Key, BinarySet) andalso not is_binary(Value) of
+                                true -> {error, invalid_type};
+                                false -> ok
+                            end
+                    end;
+                Error ->
+                    Error
+            end
+        end,
+        ok,
+        lists:usort(RequiredKeys ++ BinaryKeys)
+    ).
 
 validate_common({
-    From, To, MsgId, BinariesValid, SenderDid, E2EE, ExpireAt,
-    ReplyMsgId, ReplyFromId, ReplySnippet
+    From, To, MsgId, SenderDid, E2EE, ExpireAt, ReplyMsgId, ReplyFromId, ReplySnippet
 }, Error) ->
     OptionalValid =
         is_binary(SenderDid) andalso
@@ -122,8 +142,7 @@ validate_common({
         (ReplySnippet =:= null orelse is_binary(ReplySnippet)),
     case is_integer(From) andalso From > 0 andalso
          is_integer(To) andalso To > 0 andalso From =/= To andalso
-         is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso
-         BinariesValid andalso OptionalValid of
+         is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso OptionalValid of
         true -> ok;
         false -> {error, Error}
     end.
@@ -139,10 +158,20 @@ event_id(Context) ->
     ]).
 
 validate(Context) ->
-    Required = [msg_id, from_id, to_id, msg_type, action, payload_json, created_at, server_ts, accepted_at],
-    case has_all_keys(Context, Required) of
-        false -> {error, missing_c2c_event_field};
-        true -> validate_values(Context)
+    Required = [
+        msg_id, from_id, to_id, msg_type, action, payload_json,
+        created_at, server_ts, accepted_at
+    ],
+    BinaryFields = [
+        msg_id, msg_type, action, payload_json, created_at, server_ts, accepted_at
+    ],
+    case validate_fields(Context, Required, BinaryFields) of
+        {error, missing} ->
+            {error, missing_c2c_event_field};
+        {error, invalid_type} ->
+            {error, invalid_c2c_event_field};
+        ok ->
+            validate_values(Context)
     end.
 
 validate_values(Context) ->
@@ -150,9 +179,6 @@ validate_values(Context) ->
         maps:get(from_id, Context),
         maps:get(to_id, Context),
         maps:get(msg_id, Context),
-        all_binary_values(Context, [
-            msg_type, action, payload_json, created_at, server_ts, accepted_at
-        ]),
         maps:get(sender_did, Context, <<>>),
         maps:get(e2ee, Context, null),
         maps:get(expire_at, Context, null),
