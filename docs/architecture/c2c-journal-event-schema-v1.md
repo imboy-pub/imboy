@@ -72,3 +72,10 @@ Journal owns `partition_seq`; it is not present in client input and must not be 
 - Added tests for empty message ID and malformed E2EE, expiry, and reply-author values.
 - `msg_journal_writer:append_context/1` now has writer-level tests proving a validated context is encoded before `imboy_journal:append/1`, and missing trusted acceptance time is rejected without a Journal call.
 - Backend push workflow lookup for the latest feature-branch HEAD returned no runs. These tests are committed but not CI-verified.
+## 8. Global event identity / 全局事件标识
+
+`event_id` is now deterministically namespaced as `c2c:<sender_uid>:<sender_did_length>:<sender_did>:<msg_id_length>:<msg_id>`. The original client `msg_id` remains inside the canonical payload for PostgreSQL/business projection. This avoids global event-ID collisions when different users/devices legitimately submit the same client message ID, while the idempotency key remains stable for retries from the same sender device.
+
+现在 `event_id` 按发送者 UID、发送设备 ID 和原始消息 ID 确定性命名空间化；原始客户端 `msg_id` 仍保留在事件 payload 中供 PG/业务投影使用。这样不同用户或设备合法使用相同客户端消息 ID 时不会发生 Journal 全局 event_id 冲突，同一设备重试仍保持幂等键稳定。
+
+Tests cover same client msg ID across different sender IDs and devices. Backend CI has not yet run for the latest commits.
