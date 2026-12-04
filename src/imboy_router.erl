@@ -2862,6 +2862,10 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/integration/webhook/test-delivery", enterprise_webhook_system_handler, #{
                 action => test_delivery
             }},
+        %% BE14 INT-56（★草案号 provisional，终号 INT01 冻结）：System 自动
+        %% 通知 CS 会话入口骨架——门=同事务首条只读谓词（ADR-07 最强不变量）。
+        {"/api/internal/v1/conversations/:conversation_id/notifications",
+            enterprise_notification_handler, #{action => notifications}},
         %% INT-14 OA SSO 一次性 code 原子交换
         {"/api/internal/v1/oa/login/tickets", enterprise_oa_login_handler, #{action => issue}},
         {"/api/internal/v1/oa/sso/exchange", enterprise_oa_sso_exchange_handler, #{

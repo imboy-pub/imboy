@@ -575,6 +575,22 @@ routes() ->
             sender_mode => none,
             domain => integration_system,
             org_policy => none
+        },
+        %% ---- BE14（ADR-07 最强不变量）：INT-56（★草案号 provisional，终号
+        %% INT01 冻结；SD-04 O-03——INT-52..55 已被 BE11 占用，草案号改 56）
+        %% System 自动通知 CS 会话入口骨架：sender_mode 不设（零身份字段，
+        %% Ctx 承载）；display 族禁字段 INV-5 fail-loud（handler 黑名单）；
+        %% conversation_id 在路径。门=同事务首条只读谓词（enterprise lane
+        %% O-02(b) 只读 repo 直查）。
+        #{
+            id => <<"INT-56">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/conversations/{conversation_id}/notifications">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => none
         }
     ].
 
