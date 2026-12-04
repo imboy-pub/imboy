@@ -77,7 +77,7 @@ handle_info(poll, #{running := false} = State) ->
                 maps:get(partition_cursor, State, undefined),
                 maps:get(max_partitions_per_poll, State)
             ),
-            {NewState0, Failed} = lists:foldl(
+            {NewState0, _Failed} = lists:foldl(
                 fun({Partition, HighSeq}, {AccState, HadFailure}) ->
                     case partition_retry_due(
                         Partition,
