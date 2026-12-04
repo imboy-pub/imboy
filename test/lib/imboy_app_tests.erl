@@ -5,11 +5,13 @@
 setup() ->
     Previous = {application:get_env(imboy, auto_migrate),
                 application:get_env(imboy, journal_enabled),
-                application:get_env(imboy_journal, storage_engine)},
+                application:get_env(imboy_journal, storage_engine),
+                application:get_env(imboy_journal, mode),
+                application:get_env(imboy_journal, data_dir)},
     meck:new(imboy_migrate, [passthrough, no_link]),
     Previous.
 
-cleanup({AutoMigrate, JournalEnabled, JournalStorageEngine}) ->
+cleanup({AutoMigrate, JournalEnabled, JournalStorageEngine, JournalMode, JournalDataDir}) ->
     meck:unload(imboy_migrate),
     restore_env(auto_migrate, AutoMigrate),
     restore_env(journal_enabled, JournalEnabled),
@@ -53,6 +55,7 @@ journal_startup_gate_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
         fun journal_disabled_by_default/0,
         fun journal_enabled_rejects_legacy_engine/0,
+        fun journal_enabled_rejects_relative_data_dir/0,
         fun journal_invalid_flag_fails_fast/0
     ]}.
 
@@ -65,6 +68,16 @@ journal_enabled_rejects_legacy_engine() ->
     application:unset_env(imboy_journal, storage_engine),
     ?assertError(
         {invalid_config, journal_storage_engine, legacy},
+        imboy_app:maybe_start_journal()
+    ).
+
+journal_enabled_rejects_relative_data_dir() ->
+    application:set_env(imboy, journal_enabled, true),
+    application:set_env(imboy_journal, storage_engine, wal),
+    application:set_env(imboy_journal, mode, single),
+    application:set_env(imboy_journal, data_dir, "data/imboy_journal"),
+    ?assertError(
+        {invalid_config, journal_data_dir_must_be_absolute, "data/imboy_journal"},
         imboy_app:maybe_start_journal()
     ).
 
