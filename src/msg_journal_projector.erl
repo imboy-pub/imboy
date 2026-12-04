@@ -96,8 +96,8 @@ project_partition(Partition, State) ->
     case imboy_journal:checkpoint_position(Consumer, Partition) of
         {ok, Position, _ServerId} when is_integer(Position), Position >= 0 ->
             FromSeq = Position + 1,
-            case imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout) of
-                {ok, Events, _ServerId} when is_list(Events), Events =/= [] ->
+            case read_page(Partition, FromSeq, BatchSize, Timeout) of
+                {ok, Events} when is_list(Events), Events =/= [] ->
                     case apply_projection(Callback, Consumer, Partition, Events) of
                         ok ->
                             LastSeq = maps:get(partition_seq, lists:last(Events)),
@@ -113,7 +113,7 @@ project_partition(Partition, State) ->
                             {{error, {projection_failed, Reason}},
                              State#{last_error => {projection, Reason}}}
                     end;
-                {ok, [], _ServerId} ->
+                {ok, []} ->
                     {ok, State};
                 {timeout, _} = TimeoutResult ->
                     {{error, TimeoutResult}, State#{last_error => TimeoutResult}};
@@ -134,8 +134,8 @@ project_from_position(Partition, Position, State) ->
     Callback = maps:get(callback, State),
     BatchSize = maps:get(batch_size, State),
     Timeout = maps:get(timeout_ms, State),
-    case imboy_journal:read_partition_page(Partition, Position + 1, BatchSize, Timeout) of
-        {ok, Events, _ServerId} when is_list(Events), Events =/= [] ->
+    case read_page(Partition, Position + 1, BatchSize, Timeout) of
+        {ok, Events} when is_list(Events), Events =/= [] ->
             case apply_projection(Callback, Consumer, Partition, Events) of
                 ok ->
                     LastSeq = maps:get(partition_seq, lists:last(Events)),
@@ -151,10 +151,26 @@ project_from_position(Partition, Position, State) ->
                     {{error, {projection_failed, Reason}},
                      State#{last_error => {projection, Reason}}}
             end;
-        {ok, [], _ServerId} ->
+        {ok, []} ->
             {ok, State};
         Error ->
             {{error, {journal_read_failed, Error}}, State#{last_error => Error}}
+    end.
+
+read_page(Partition, FromSeq, BatchSize, Timeout) ->
+    case imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout) of
+        %% WAL engine: wal_read_command wraps the effect reply in the Ra command result.
+        {ok, {ok, Events}, _ServerId} when is_list(Events) ->
+            {ok, Events};
+        %% Legacy engine: leader_query returns the query result directly.
+        {ok, Events, _ServerId} when is_list(Events) ->
+            {ok, Events};
+        {timeout, _} = TimeoutResult ->
+            TimeoutResult;
+        {error, _} = Error ->
+            Error;
+        Other ->
+            {error, {unexpected_journal_page_result, Other}}
     end.
 
 apply_projection(Callback, Consumer, Partition, Events) when is_atom(Callback) ->
