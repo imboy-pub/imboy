@@ -54,6 +54,33 @@ event_id_is_namespaced_by_sender_and_device_test() ->
     ?assertEqual(<<"client-msg-1">>, maps:get(<<"msg_id">>,
         element(2, msg_journal_c2c_event:decode(maps:get(payload, EventA))))).
 
+
+decode_rejects_missing_canonical_fields_test() ->
+    Malformed = jsone:encode(#{
+        <<"schema_version">> => 1,
+        <<"msg_id">> => <<"msg-1">>,
+        <<"from_id">> => 1,
+        <<"to_id">> => 2
+    }),
+    ?assertEqual({error, missing_c2c_event_payload_field},
+                 msg_journal_c2c_event:decode(Malformed)).
+
+decode_rejects_invalid_payload_types_test() ->
+    Malformed = jsone:encode(#{
+        <<"schema_version">> => 1,
+        <<"msg_id">> => <<"msg-1">>,
+        <<"from_id">> => 1,
+        <<"to_id">> => 2,
+        <<"msg_type">> => <<"text">>,
+        <<"action">> => <<"message">>,
+        <<"payload_json">> => 123,
+        <<"created_at">> => <<"2026-12-04T10:00:00Z">>,
+        <<"server_ts">> => <<"2026-12-04T10:00:00Z">>,
+        <<"accepted_at">> => <<"2026-12-04T10:00:00Z">>
+    }),
+    ?assertEqual({error, invalid_c2c_event_payload},
+                 msg_journal_c2c_event:decode(Malformed)).
+
 context() ->
     #{
         msg_id => <<"client-msg-1">>,
