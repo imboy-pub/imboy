@@ -81,6 +81,27 @@ decode_rejects_invalid_payload_types_test() ->
     ?assertEqual({error, invalid_c2c_event_payload},
                  msg_journal_c2c_event:decode(Malformed)).
 
+
+decode_rejects_non_binary_sender_device_test() ->
+    Payload = valid_decoded_payload()#{<<"sender_did">> => 42},
+    ?assertEqual({error, invalid_c2c_event_payload},
+                 msg_journal_c2c_event:decode(jsone:encode(Payload))).
+
+valid_decoded_payload() ->
+    #{
+        <<"schema_version">> => 1,
+        <<"from_id">> => 1,
+        <<"to_id">> => 2,
+        <<"msg_id">> => <<"msg-1">>,
+        <<"msg_type">> => <<"text">>,
+        <<"action">> => <<"message">>,
+        <<"payload_json">> => <<"{}">>,
+        <<"sender_did">> => <<"device-a">>,
+        <<"created_at">> => <<"2026-12-04T10:00:00Z">>,
+        <<"server_ts">> => <<"2026-12-04T10:00:00Z">>,
+        <<"accepted_at">> => <<"2026-12-04T10:00:00Z">>
+    }.
+
 context() ->
     #{
         msg_id => <<"client-msg-1">>,
