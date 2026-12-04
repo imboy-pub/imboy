@@ -146,5 +146,21 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('actions/upload-artifact@v6', validate)
         self.assertIn('actions/download-artifact@v6', promote)
 
+    def test_read_only_preflight_has_no_registry_secrets_or_login_actions(self):
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        self.assertNotIn('secrets.', validate)
+        self.assertNotIn('docker/login-action', validate)
+        self.assertNotIn('packages: write', validate)
+        self.assertLess(validate.index('validate_release_evidence.py'), validate.index('actions/upload-artifact@v6'))
+
+    def test_protected_environment_is_declared_before_registry_credentials_are_loaded(self):
+        promote = self.workflow.split('  promote:', 1)[1]
+        environment = promote.index('environment: dockerhub-production')
+        ghcr_credentials = promote.index('password: ${{ secrets.GITHUB_TOKEN }}')
+        dockerhub_credentials = promote.index('password: ${{ secrets.DOCKERHUB_TOKEN }}')
+        self.assertLess(environment, ghcr_credentials)
+        self.assertLess(environment, dockerhub_credentials)
+        self.assertLess(promote.index('needs: validate') if 'needs: validate' in promote else 0, environment)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
