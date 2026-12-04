@@ -41,6 +41,8 @@ ibs_headers(Secret, Method, Path, Body, Extra) ->
             <<"x-imboy-credential">> => Prefix,
             <<"x-imboy-timestamp">> => integer_to_binary(erlang:system_time(second)),
             <<"x-imboy-nonce">> => binary:encode_hex(crypto:strong_rand_bytes(24), lowercase),
+            %% parse 要求签名头先在（C 轨同款占位 64 hex；真签随后覆盖）
+            <<"x-imboy-signature">> => <<"sha256=", (binary:copy(<<"0">>, 64))/binary>>,
             <<"content-type">> => <<"application/json">>
         },
         Extra
@@ -58,34 +60,55 @@ app_jwt_headers(Token) ->
         <<"content-type">> => <<"application/json">>
     }.
 
-%% @doc 真链单发：{HttpStatus, RespHeaders, BodyBinary}。
+%% @doc 真链单发（gen_tcp 裸 HTTP——与 C 轨 intbe02_http_support 同款传输，
+%% httpc 在本环境/栈 VM 出现 invalid_method 判定不做依赖）。
+%% 返回 {HttpStatus, RespHeaders, BodyBinary}。
 request(BaseUrl, Method, Path, Headers) ->
     request(BaseUrl, Method, Path, Headers, <<>>).
 
 request(BaseUrl, Method, Path, Headers, Body) ->
-    Url = lists:flatten([binary_to_list(BaseUrl), binary_to_list(Path)]),
-    Hdrs = [
-        {binary_to_list(K), binary_to_list(V)}
-     || K := V <- Headers, is_binary(K), is_binary(V)
-    ],
-    Req = {
-        Url,
-        Hdrs,
-        binary_to_list(Method),
-        case Body of
-            <<>> -> [];
-            B -> [{binary_to_list(<<"content-type">>), "application/json"}, B]
-        end
-    },
-    %% E2E 真链超时：connect 5s / request 15s（重试腿由 loopback receiver
-    %% 注入延迟场景时按用例显式放宽）。
-    HttpOpts = [{timeout, 15000}, {connect_timeout, 5000}, autoredirect],
-    case httpc:request(Method, Req, HttpOpts, [{body_format, binary}]) of
-        {ok, {{_Ver, Status, _Reason}, RespHeaders, RespBody}} ->
-            {Status, RespHeaders, RespBody};
-        {error, Reason} ->
-            {error, Reason}
+    <<"http://", Rest/binary>> = BaseUrl,
+    {Host, Port} =
+        case binary:split(Rest, <<":">>) of
+            [H, P] -> {H, binary_to_integer(P)};
+            [H] -> {H, 80}
+        end,
+    HeaderBin =
+        iolist_to_binary([
+            [[K, <<": ">>, V, <<"\r\n">>] || {K, V} <- maps:to_list(Headers)],
+            <<"content-length: ", (integer_to_binary(byte_size(Body)))/binary, "\r\n">>,
+            <<"host: ", Host/binary, "\r\n">>,
+            <<"connection: close\r\n">>
+        ]),
+    Req = iolist_to_binary([
+        Method, <<" ">>, Path, <<" HTTP/1.1\r\n">>, HeaderBin, <<"\r\n">>, Body
+    ]),
+    {ok, Socket} = gen_tcp:connect(binary_to_list(Host), Port, [binary, {active, false}], 15000),
+    ok = gen_tcp:send(Socket, Req),
+    Raw = recv_all(Socket, []),
+    ok = gen_tcp:close(Socket),
+    parse_response(Raw).
+
+recv_all(Socket, Acc) ->
+    case gen_tcp:recv(Socket, 0, 15000) of
+        {ok, Data} -> recv_all(Socket, [Data | Acc]);
+        {error, closed} -> iolist_to_binary(lists:reverse(Acc))
     end.
+
+parse_response(Raw) ->
+    case binary:split(Raw, <<"\r\n\r\n">>) of
+        [Head, Body] -> build(Head, Body);
+        [HeadOnly] -> build(HeadOnly, <<>>)
+    end.
+
+build(Head, Body) ->
+    [StatusLine | HeaderLines] = binary:split(Head, <<"\r\n">>, [global]),
+    Status =
+        case binary:split(StatusLine, <<" ">>, [global]) of
+            [_Ver, CodeBin | _] -> binary_to_integer(CodeBin);
+            _ -> 0
+        end,
+    {Status, HeaderLines, Body}.
 
 %% @doc elib_response envelope 码位取值（业务码 integer；缺失返回 -1 哨兵）。
 envelope_code(Decoded) when is_map(Decoded) ->

@@ -44,6 +44,18 @@ case application:ensure_all_started(imboy) of
         io:format("STACK_UP http=~p adm=~p~n",
                   [application:get_env(imboy, http_port),
                    application:get_env(imboy, http_port_adm)]),
+        %% RESIDUAL-E2E01（Q1 X-8 栈 VM 同路径）：E2E_LEG_MOD=e2e01_leg 时
+        %% STACK_UP 后栈内执行 Mod:run_stack()（elib_pg 池同编码/同触发顺序
+        %% ——独立 VM epgsql 直连的 22021 对照路径保留 run/0）。
+        case os:getenv("E2E_LEG_MOD") of
+            false -> ok;
+            "" -> ok;
+            LegMod ->
+                case catch list_to_atom(LegMod):run_stack() of
+                    {ok, _Report} -> io:format("E2E_LEG_PASS ~s~n", [LegMod]);
+                    Other -> io:format("E2E_LEG_RESULT ~p~n", [Other])
+                end
+        end,
         timer:sleep(infinity);
     {error, Reason} ->
         io:format("STACK_FAIL ~p~n", [Reason]),
@@ -54,7 +66,9 @@ echo "$STACK_PID" > "$PIDFILE"
 
 UP=0
 for _ in $(seq 1 60); do
-    if grep -q "STACK_UP" /tmp/run01_e2e_stack.log 2>/dev/null; then UP=1; break; fi
+    if grep -q "E2E_LEG_PASS\|E2E_LEG_RESULT\|STACK_FAIL" /tmp/run01_e2e_stack.log 2>/dev/null; then break; fi
+    if grep -q "STACK_UP" /tmp/run01_e2e_stack.log 2>/dev/null && [ -z "${E2E_LEG_MOD:-}" ]; then UP=1; break; fi
+    if grep -q "STACK_UP" /tmp/run01_e2e_stack.log 2>/dev/null; then UP=1; fi
     if grep -q "STACK_FAIL" /tmp/run01_e2e_stack.log 2>/dev/null; then break; fi
     sleep 2
 done
