@@ -173,3 +173,8 @@ Failure semantics:
 **Cutover rule / 切换规则：** Do not replace the PostgreSQL staging call with Journal append in isolation. The first production vertical slice must include a committed-event delivery consumer, durable delivery retry state, idempotent PostgreSQL projection and checkpoint in one transaction, Journal-backed offline backfill/history path, and authorization lease. Only then may SERVER_ACK move to the Journal quorum-commit boundary.
 
 **中文：** 不允许只把 PostgreSQL staging 调用替换成 Journal append。第一条生产垂直链路必须同时具备 committed-event 投递消费者、可靠投递重试状态、同一事务内幂等 PG 投影与 checkpoint、Journal 离线补拉/历史读取路径，以及权限租约。全部验证后才能将 SERVER_ACK 移到 Journal quorum commit 边界。
+## PostgreSQL projector consumer identity / PostgreSQL Projector 消费者标识
+
+The canonical WAL consumer ID is `postgres-projector-v1`. It must be identical in Backend `imboy.consumer_id` and Journal `imboy_journal.required_consumers`. The Backend example config and Journal application default now use this same value. A mismatch prevents Projector startup or prevents the WAL retention gate from recognizing the intended required consumer.
+
+规范 WAL 消费者 ID 为 `postgres-projector-v1`。Backend 的 `imboy.consumer_id` 与 Journal 的 `imboy_journal.required_consumers` 必须使用同一个值。Backend 示例配置与 Journal Application 默认值现已统一；不一致会导致 Projector 启动门禁失败，或 WAL 保留门禁无法识别预期消费者。
