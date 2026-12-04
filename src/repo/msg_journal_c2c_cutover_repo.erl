@@ -24,7 +24,7 @@ prepare(FromUid, ToUid, Epoch, JournalStartSeq)
         >>,
         case elib_pg:execute(Conn, Sql, [Key, Epoch, JournalStartSeq, ConvStart, HighWater]) of
             {ok, _} -> verify_prepared(Conn, Key, Epoch, JournalStartSeq, ConvStart, HighWater);
-            {error, Reason} -> elib_pg:abort({rollback, Reason})
+            {error, UpdateReason} -> elib_pg:abort({rollback, UpdateReason})
         end
     end));
 prepare(_, _, _, _) ->
@@ -44,7 +44,7 @@ activate(FromUid, ToUid, Epoch)
         ExpectedHighWater = maps:get(<<"legacy_high_water_seq">>, Mapping),
         case validate_high_water(ExpectedHighWater, CurrentHighWater) of
             ok -> ok;
-            {error, Reason} -> elib_pg:abort({rollback, Reason})
+            {error, HighWaterReason} -> elib_pg:abort({rollback, HighWaterReason})
         end,
         case elib_pg:execute(Conn,
             <<"UPDATE public.msg_journal_c2c_cutover ",
