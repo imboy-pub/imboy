@@ -48,11 +48,23 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertLess(validate, ghcr_login)
         self.assertLess(validate, dockerhub_login)
         block = self.workflow[validate:download]
-        for name, image in (('BACKEND_REF', 'imboy-backend'), ('ADMIN_REF', 'imboy-admin'), ('WIDGET_REF', 'imboy-widget'), ('PG18_REF', 'imboy-pg18')):
-            input_name = name.lower()
-            self.assertIn(name + ': ${{ inputs.' + input_name + ' }}', block)
-            self.assertIn('imboy-pub/' + image + '@sha256:[0-9a-f]{64}$', block)
-            self.assertIn('ghcr', block)
+        expected = (('BACKEND_REF', 'imboy-backend'), ('ADMIN_REF', 'imboy-admin'),
+                    ('WIDGET_REF', 'imboy-widget'), ('PG18_REF', 'imboy-pg18'))
+        for variable, image in expected:
+            self.assertIn(variable + ': ${{ inputs.' + variable.lower() + ' }}', block)
+            line = next(line for line in block.splitlines() if variable in line and '@sha256:' in line)
+            self.assertIn('ghcr', line)
+            self.assertIn('imboy-pub/' + image + '@sha256:[0-9a-f]{64}', line)
+
+    def test_evidence_asset_name_is_version_scoped_and_downloaded_before_registry_login(self):
+        download = self.workflow.index('      - name: Download operator-reviewed evidence bundle from GitHub Release')
+        extract = self.workflow.index('      - name: Safely extract and validate evidence bundle structure')
+        login = self.workflow.index('      - name: Login to GHCR')
+        block = self.workflow[download:extract]
+        self.assertLess(download, extract)
+        self.assertLess(extract, login)
+        self.assertIn('imboy-release-evidence-$VERSION.tar.gz', block)
+        self.assertIn('gh release download "v$VERSION"', block)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
