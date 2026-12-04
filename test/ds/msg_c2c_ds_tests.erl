@@ -393,37 +393,60 @@ find_msg_by_id_non_existent_msg_test_() ->
 %% ===================================================================
 
 revoke_offline_msg_v2_write_results_test_() ->
+    Committed = #{
+        <<"action">> => <<"message_revoke_ack">>,
+        <<"original_msg_id">> => <<"original">>,
+        <<"content">> => <<>>,
+        <<"revoked_at">> => 1767225600000
+    },
+    Expired = {error, {expired, 1767225720001}},
+    [
+        {"first revoke returns ok", offline_revoke_write_result({ok, new, Committed}, ok)},
+        {"duplicate revoke returns ok",
+            offline_revoke_write_result({ok, duplicate, Committed}, ok)},
+        {"expired revoke preserves the repository reason and server time",
+            offline_revoke_write_result(Expired, Expired)},
+        {"repository write failure propagates",
+            offline_revoke_write_result({error, unavailable}, {error, unavailable})}
+    ].
+
+%% Contract checks only: transaction durability is verified by the PG suite.
+offline_revoke_write_result(RepoResult, Expected) ->
+    PayloadBin = <<"{\"action\":\"message_revoke_ack\"}">>,
     ?WITH_MECKS(
         [
             {elib_dt, [{'to_rfc3339', 1, fun(_) -> <<"2026-01-01T00:00:00Z">> end}]},
-            {imboy_message_helper, [{'encode_json', 1, fun(_) -> <<"{}">> end}]},
+            {imboy_message_helper, [
+                {'encode_json', 1, fun(Payload) ->
+                    ?assertEqual(#{<<"action">> => <<"message_revoke_ack">>}, Payload),
+                    PayloadBin
+                end}
+            ]},
             {msg_c2c_repo, [
                 {'revoke_offline_atomic', 9, fun(_, _, _, _, _, _, _, _, _) ->
-                    {error, unavailable}
+                    RepoResult
                 end}
             ]}
         ],
         fun() ->
-            Call = fun() ->
-                msg_c2c_ds:revoke_offline_msg(
-                    #{},
-                    1,
-                    <<"request">>,
-                    <<"original">>,
-                    1,
-                    2,
-                    <<"custom">>,
-                    <<"message_revoke_ack">>,
-                    null
-                )
-            end,
-            ?assertEqual({error, unavailable}, Call()),
+            Result = msg_c2c_ds:revoke_offline_msg(
+                #{},
+                1,
+                <<"request">>,
+                <<"original">>,
+                1,
+                2,
+                <<"custom">>,
+                <<"message_revoke_ack">>,
+                null
+            ),
+            ?assertEqual(Expected, Result),
             ?assert(
                 meck:called(msg_c2c_repo, revoke_offline_atomic, [
                     <<"2026-01-01T00:00:00Z">>,
                     <<"request">>,
                     <<"original">>,
-                    <<"{}">>,
+                    {PayloadBin, 120000},
                     1,
                     2,
                     <<"2026-01-01T00:00:00Z">>,
@@ -431,10 +454,7 @@ revoke_offline_msg_v2_write_results_test_() ->
                     null
                 ])
             ),
-            meck:expect(msg_c2c_repo, revoke_offline_atomic, fun(_, _, _, _, _, _, _, _, _) ->
-                ok
-            end),
-            ?assertEqual(ok, Call())
+            ?assertEqual(1, meck:num_calls(msg_c2c_repo, revoke_offline_atomic, 9))
         end
     ).
 

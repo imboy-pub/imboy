@@ -1,10 +1,11 @@
 -module(c2c_action_receipt_pg_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("epgsql/include/epgsql.hrl").
 
 c2c_action_receipt_pg_test_() ->
     {timeout, 900,
-        {setup, fun setup/0, fun cleanup/1, fun(_State) ->
+        {setup, fun setup/0, fun cleanup/1, fun(State) ->
             [
                 ?_test(authenticity_and_replay()),
                 ?_test(forward_revoke_serializes()),
@@ -23,6 +24,8 @@ c2c_action_receipt_pg_test_() ->
                 ?_test(offline_device_edit_keeps_plain_message_shape()),
                 ?_test(offline_archive_revoke_replays_after_delivery_cleanup()),
                 ?_test(offline_revoke_missing_or_expired_rolls_back()),
+                ?_test(offline_revoke_outside_window_rolls_back(State)),
+                ?_test(offline_revoke_notification_write_error_rolls_back(State)),
                 ?_test(action_feed_scoped_decimal_pagination()),
                 ?_test(action_feed_legacy_and_unarchived_targets()),
                 ?_test(action_feed_legacy_sql_and_rollback()),
@@ -899,6 +902,120 @@ offline_revoke_missing_or_expired_rolls_back() ->
     ?assertEqual(
         0, scalar(<<"SELECT count(*) FROM public.msg_store_seq WHERE conv_key=$1">>, [Key])
     ).
+
+%% Expire_at is unrelated to the fixed 120000 ms revoke window. Keep a live
+%% original with a fresh created_at but an authoritative accepted_at outside it.
+offline_revoke_outside_window_rolls_back(State) ->
+    Conn = maps:get(conn, State),
+    Actor = 93101,
+    Peer = 93202,
+    Original = <<"qs-revoke-outside-original">>,
+    Request = <<"qs-revoke-outside-request">>,
+    insert_pair(Original, Actor, Peer, <<"outside-window-body">>),
+    Accepted = elib_dt:to_rfc3339(elib_dt:millisecond() - 300000, millisecond),
+    {ok, 1} = elib_pg:execute_count(
+        <<"UPDATE public.msg_c2c SET accepted_at=$1::text::timestamptz WHERE msg_id=$2">>,
+        [Accepted, Original]
+    ),
+    Before = offline_revoke_state(Conn, Original, Request, Actor, Peer),
+    ?assertMatch(
+        {error, {expired, _}},
+        msg_c2c_ds:commit_offline_revoke(Request, Original, Actor, Peer, 120000)
+    ),
+    ?assertEqual(Before, offline_revoke_state(Conn, Original, Request, Actor, Peer)).
+
+%% A real SQL failure after the receipt and original updates must undo all
+%% writes. INSERT of the provisional notification is deliberately allowed;
+%% only its final UPDATE fails, with a precise SQLSTATE/constraint oracle.
+offline_revoke_notification_write_error_rolls_back(State) ->
+    Conn = maps:get(conn, State),
+    Actor = 93301,
+    Peer = 93402,
+    Original = <<"qs-revoke-write-original">>,
+    Request = <<"qs-revoke-write-request">>,
+    insert_pair(Original, Actor, Peer, <<"write-failure-body">>),
+    {ok, 1} = elib_pg:execute_count(
+        <<"UPDATE public.msg_c2c SET e2ee=$1::jsonb WHERE msg_id=$2">>,
+        [<<"{\"meta_version\":3}">>, Original]
+    ),
+    Before = offline_revoke_state(Conn, Original, Request, Actor, Peer),
+    {ok, []} = elib_pg:query(
+        Conn,
+        <<
+            "CREATE FUNCTION public.qs_revoke_notification_write_failure() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic revoke update failure' "
+            "USING ERRCODE='23514', CONSTRAINT='qs_revoke_notification_update'; END; $$"
+        >>,
+        []
+    ),
+    try
+        {ok, []} = elib_pg:query(
+            Conn,
+            <<
+                "CREATE TRIGGER qs_revoke_notification_update BEFORE UPDATE ON public.msg_c2c "
+                "FOR EACH ROW WHEN (OLD.msg_id='qs-revoke-write-request') "
+                "EXECUTE FUNCTION public.qs_revoke_notification_write_failure()"
+            >>,
+            []
+        ),
+        try
+            {error, #error{code = <<"23514">>, extra = Extra}} =
+                msg_c2c_ds:commit_offline_revoke(Request, Original, Actor, Peer, 120000),
+            ?assertEqual(
+                <<"qs_revoke_notification_update">>, proplists:get_value(constraint_name, Extra)
+            ),
+            ?assertEqual(Before, offline_revoke_state(Conn, Original, Request, Actor, Peer))
+        after
+            {ok, []} = elib_pg:query(
+                Conn,
+                <<"DROP TRIGGER qs_revoke_notification_update ON public.msg_c2c">>,
+                []
+            )
+        end
+    after
+        {ok, []} = elib_pg:query(
+            Conn,
+            <<"DROP FUNCTION public.qs_revoke_notification_write_failure()">>,
+            []
+        )
+    end,
+    %% The aborted request must still be eligible for a first successful commit.
+    ?assertMatch(
+        {ok, new, _},
+        msg_c2c_ds:commit_offline_revoke(Request, Original, Actor, Peer, 120000)
+    ).
+
+%% Observe committed state from the marker connection, outside the writer pool.
+offline_revoke_state(Conn, Original, Request, Actor, Peer) ->
+    {ok, Messages} = elib_pg:query(
+        Conn,
+        <<"SELECT * FROM public.msg_c2c WHERE msg_id IN ($1,$2) ORDER BY msg_id,created_at">>,
+        [Original, Request]
+    ),
+    {ok, Receipts} = elib_pg:query(
+        Conn,
+        <<"SELECT * FROM public.c2c_action_receipt WHERE request_id=$1">>,
+        [Request]
+    ),
+    {ok, Feed} = elib_pg:query(
+        Conn,
+        <<"SELECT * FROM public.c2c_action_feed WHERE request_id=$1 ORDER BY account_uid">>,
+        [Request]
+    ),
+    Key = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
+    {ok, Sequences} = elib_pg:query(
+        Conn,
+        <<
+            "SELECT conv_key,seq FROM public.msg_store_seq "
+            "WHERE conv_key IN ($1,$2,$3) ORDER BY conv_key"
+        >>,
+        [
+            Key,
+            <<"c2ca:", (integer_to_binary(Actor))/binary>>,
+            <<"c2ca:", (integer_to_binary(Peer))/binary>>
+        ]
+    ),
+    #{messages => Messages, receipts => Receipts, action_feed => Feed, sequences => Sequences}.
 
 action_feed_scoped_decimal_pagination() ->
     Actor = 8115,
