@@ -1,0 +1,13 @@
+-- Durable PostgreSQL-side checkpoint for at-least-once Journal projection.
+CREATE TABLE public.msg_journal_projector_checkpoint (
+    consumer_id text NOT NULL CHECK (consumer_id <> ''),
+    partition_key text NOT NULL CHECK (partition_key <> ''),
+    last_partition_seq bigint NOT NULL DEFAULT 0 CHECK (last_partition_seq >= 0),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (consumer_id, partition_key)
+);
+
+COMMENT ON TABLE public.msg_journal_projector_checkpoint IS
+    'PG transaction checkpoint for Journal projection; updated atomically with C2C staging projection and independent of device ACK cursors.';
+COMMENT ON COLUMN public.msg_journal_projector_checkpoint.last_partition_seq IS
+    'Highest contiguous Journal partition_seq committed to PostgreSQL by this consumer.';
