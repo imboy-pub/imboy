@@ -1,0 +1,128 @@
+# IMBoy Journal 集成合同 / IMBoy Journal Integration Contract
+
+- **状态 / Status：** 设计基线；未实现 / Design baseline; not implemented
+- **Backend 分支 / Backend branch：** feat/message-journal-mvp-02
+- **Journal 分支 / Journal branch：** feat/journal-mvp-01
+- **关联 / Related：** imboy-journal ADR-0001, ADR-0002, ADR-0003
+
+## 1. 目标 / Goal
+
+**中文：** 本文定义 Backend 与独立 imboy_journal 的集成边界，目标是 Journal durable commit 后立即允许实时投递；PostgreSQL 只负责异步投影和查询，不再是新消息可靠接受的同步前置条件。
+
+**English:** This document defines the integration boundary between Backend and the independent imboy_journal. After Journal durable commit, realtime delivery may proceed immediately. PostgreSQL becomes an asynchronous projection and query store, not a synchronous prerequisite for accepting new reliable messages.
+
+## 2. 当前观察 / Current observations
+
+- websocket_handler 解码并验证消息，随后调用 message_router_logic:route/5。
+- message_router_logic 按 C2C、C2G、C2S、S2C、webrtc_* 路由。
+- imboy_ws_action_registry 注册 C2C/C2G 的 revoke、edit、read、input、e2ee_room_key 等 action。
+- msg_c2c_logic、msg_c2g_logic、msg_c2s_logic 和 msg_s2c_logic 目前包含业务规则及数据访问。
+- message_ds 负责实时投递、设备过滤、ACK 重试和离线通知。
+- 当前 Backend include/deps.mk 声明 Ra v2.15.4；Journal rebar.config 声明 Ra 3.3.0。Ra 版本兼容性未验证。
+
+- websocket_handler decodes and validates frames before calling message_router_logic:route/5.
+- message_router_logic routes C2C, C2G, C2S, S2C, and webrtc_*.
+- imboy_ws_action_registry registers C2C/C2G actions such as revoke, edit, read, input, and e2ee_room_key.
+- msg_c2c_logic, msg_c2g_logic, msg_c2s_logic, and msg_s2c_logic currently contain business rules and data access.
+- message_ds handles realtime delivery, device filtering, ACK retries, and offline notifications.
+- Backend include/deps.mk currently declares Ra v2.15.4 while Journal rebar.config declares Ra 3.3.0. Compatibility is not yet verified.
+
+## 3. 建议的集成结构 / Proposed integration structure
+
+```text
+websocket_handler
+  -> decode / validate / authenticate
+  -> message_router_logic
+  -> domain logic: authorize + construct canonical event
+  -> imboy_journal_client:append_durable(Event, IdempotencyKey)
+  -> on COMMITTED: realtime delivery + asynchronous projectors
+```
+
+**中文：** 不要在 websocket_handler 中直接构造 Journal Ra 命令。业务 Logic 负责完成权限校验、业务约束和规范化事件；Journal Client 负责稳定传输、deadline、幂等键和 unknown outcome 处理。Journal 不直接调用 PostgreSQL。
+
+**English:** Do not construct Ra commands directly in websocket_handler. Domain Logic performs authorization, business validation, and canonical event construction. The Journal Client handles stable transport, deadlines, idempotency keys, and unknown-outcome resolution. Journal does not call PostgreSQL directly.
+
+## 4. 统一事件信封 / Canonical event envelope
+
+必需字段 / Required fields:
+
+| 字段 / Field | 语义 / Meaning |
+|---|---|
+| event_id | 服务端生成的稳定事件 ID / Stable server-generated event ID |
+| idempotency_key | 稳定生产者重试键 / Stable producer retry key |
+| schema_version | 事件 Schema 版本 / Event schema version |
+| event_type | 服务端 allowlist 中的事件类型 / Server-allowlisted event type |
+| tenant_id | 租户边界 / Tenant boundary |
+| actor_id | 已认证操作者 / Authenticated actor |
+| authorization_version | 授权租约版本 / Authorization lease version |
+| partition_key | 会话或业务聚合分片键 / Conversation or aggregate partition key |
+| durability | 服务端策略确定，不接受客户端覆盖 / Server policy; never client-overridable |
+| occurred_at | 业务事件时间，仅用于审计，不用于排序 / Event time for audit only, not ordering |
+| payload | 不透明、大小受限的事件数据 / Opaque, size-bounded event payload |
+
+事件持久化等级由服务端 action registry/schema policy 决定。客户端不能通过字段把 durable 降为 ephemeral。E2EE payload 对 Journal 保持不透明，不记录明文日志。
+
+Durability class is selected by server-side action registry/schema policy. Clients cannot downgrade durable events by setting a field. E2EE payload remains opaque to Journal and must not be logged in plaintext.
+
+## 5. 确认与错误语义 / Acknowledgement and error semantics
+
+| Journal result | Backend behaviour |
+|---|---|
+| committed | 返回 durable accepted；启动实时投递 / Return durable accepted; start realtime delivery |
+| duplicate | 返回原 event_id / Return the original event_id |
+| no_quorum | 不确认成功；可提示稍后重试 / Do not acknowledge success; advise retry later |
+| capacity_exceeded | 明确拒绝 durable 写入 / Explicitly reject durable write |
+| unavailable | 明确服务不可用，不回退到 PG-only 写入 / Report unavailable; do not silently fall back to PG-only write |
+| timeout_unknown | 使用同一幂等键查询/重试，不生成新事件 / Resolve with same idempotency key; do not create a new event |
+
+只有 Journal durable commit 后才能对客户端确认可靠接受。实时投递失败不撤销已提交事件；投递消费者必须能够重试或由离线补拉恢复。
+
+Only Journal durable commit may be acknowledged as reliable acceptance. Realtime delivery failure does not roll back a committed event; the delivery consumer must retry or allow offline backfill.
+
+## 6. PostgreSQL 投影合同 / PostgreSQL projection contract
+
+- Projector 按 Journal partition 顺序读取 committed events。
+- 每个 Projector consumer/partition 有独立 checkpoint。
+- PG 业务写入与 checkpoint 更新必须在同一 PG transaction。
+- 重放至少一次，按 event_id 幂等。
+- PG 不可用时停止或有界退避，不允许内存无限积压。
+- PG 恢复后限速追平，并优先保障实时聊天查询资源。
+- 不得在未审计所有消费者之前回收 Ra 日志。
+
+- Projectors read committed events in Journal partition order.
+- Each consumer/partition has an independent checkpoint.
+- PostgreSQL business writes and checkpoint updates commit in one PG transaction.
+- Replay is at-least-once and idempotent by event_id.
+- When PG is unavailable, pause or back off within bounds; never accumulate unbounded in-memory work.
+- After recovery, catch up at a controlled rate while reserving database capacity for realtime chat queries.
+- Do not reclaim Ra logs before all consumers have been audited.
+
+## 7. 迁移策略 / Migration strategy
+
+1. 保留现有 PostgreSQL 历史消息查询路径。
+2. 选择一个低风险 durable action 做垂直切片，先实现 Journal append、投递、PG projection 和离线补拉。
+3. 完成双写禁止策略：同一业务事件不能由 Backend 分别独立写 PG 和 Journal 并各自确认。
+4. 验证新旧消息 ID、会话序号、历史查询合并和重复投递。
+5. 逐个迁移 action registry 中的 action，并为每项补充故障测试。
+6. 完成全部目标 WebSocket 业务事件清单后，才可宣称全量 Journal 接入。
+
+1. Preserve the existing PostgreSQL historical-message query path.
+2. Select one low-risk durable action as a vertical slice covering Journal append, delivery, PG projection, and offline backfill.
+3. Prohibit independent dual-write acknowledgements: one business event must not be independently written and acknowledged by both Backend PG and Journal.
+4. Verify new/legacy message IDs, conversation sequences, merged history reads, and duplicate delivery.
+5. Migrate actions from the registry one by one, adding fault tests for each.
+6. Claim full WebSocket business-event integration only after the complete target inventory is covered.
+
+## 8. 阻塞项 / Blockers
+
+- Ra 2.15.4 与 3.3.0 的版本收敛和干净 Release 集成尚未验证。
+- Journal Ra Server/Cluster 生命周期、真实磁盘持久化和 Snapshot 恢复尚未完成证明。
+- 需要逐 action 完成 PostgreSQL 调用链与授权依赖审计。
+- 权限租约的签发、签名、TTL、撤权传播和时钟偏差合同尚未实现。
+- PostgreSQL Projector 和 realtime consumer 尚未形成可运行链路。
+
+- Ra 2.15.4 versus 3.3.0 convergence and clean-release integration are unverified.
+- Journal Ra server/cluster lifecycle, real disk durability, and snapshot recovery are not yet proven.
+- PostgreSQL call chains and authorization dependencies require per-action audit.
+- Authorization lease issuance, signatures, TTL, revocation propagation, and clock-skew contracts are not implemented.
+- PostgreSQL Projector and realtime consumer are not yet an executable end-to-end path.
