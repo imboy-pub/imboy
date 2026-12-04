@@ -21013,16 +21013,26 @@ paths:
         ibIntHmacTimestamp: []
         ibIntHmacNonce: []
         ibIntHmacSignature: []
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_sso
+      x-imboy-idempotency: not_required
       parameters:
-      - name: Idempotency-Key
+      - name: X-Imboy-Organization
         in: header
         required: true
-        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        description: 来源侧外部企业 ID（SD-01：参与 canonical 第 4 行签名；body 同名字段逐字节一致）。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: 单次工件自幂等（INT-44 同款 not_required）。
         schema:
           type: string
           minLength: 1
           maxLength: 128
-          pattern: ^[ -~]+$
       requestBody:
         required: true
         content:
@@ -21044,7 +21054,7 @@ paths:
                   description: 签发系统接入密钥 ID（ibs_ 前缀）
                 ext_org:
                   type: string
-                  description: 来源侧外部企业 ID（须与 X-Imboy-Organization 头逐字节一致）
+                  description: 来源侧外部企业 ID（与头逐字节一致）
                 ext_sub:
                   type: string
                   description: 来源侧外部用户 ID（须已在 BE05 映射）
