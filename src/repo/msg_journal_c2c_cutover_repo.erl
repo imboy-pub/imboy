@@ -1,6 +1,6 @@
 -module(msg_journal_c2c_cutover_repo).
 -moduledoc "Durable preparation of per-conversation Journal C2C cutover origins.".
--export([prepare/4, activate/2, active_mapping/1]).
+-export([prepare/4, activate/3, active_mapping/1]).
 
 %% Prepare is serialized by the same advisory lock used by legacy C2C sequence allocation.
 %% It records a mapping only; it does not activate Journal ownership.
@@ -30,23 +30,46 @@ prepare(_, _, _, _) ->
 
 %% Activation takes the same conversation lock as legacy C2C acceptance.
 %% It waits for in-flight legacy transactions, then atomically fences future ones.
--spec activate(binary(), pos_integer()) -> ok | {error, term()}.
-activate(PartitionKey, Epoch) when is_binary(PartitionKey), is_integer(Epoch), Epoch > 0 ->
+-spec activate(pos_integer(), pos_integer(), pos_integer()) -> ok | {error, term()}.
+activate(FromUid, ToUid, Epoch)
+    when is_integer(FromUid), FromUid > 0, is_integer(ToUid), ToUid > 0,
+         FromUid =/= ToUid, is_integer(Epoch), Epoch > 0 ->
+    Key = msg_archive_repo:conv_key(<<"c2c">>, FromUid, ToUid),
     tx_result(elib_pg:with_tx(fun(Conn) ->
-        lock_conversation(Conn, PartitionKey),
+        lock_conversation(Conn, Key),
+        Mapping = load_prepared(Conn, Key, Epoch),
+        CurrentHighWater = legacy_high_water(Conn, Key, FromUid, ToUid),
+        ExpectedHighWater = maps:get(<<"legacy_high_water_seq">>, Mapping),
+        case CurrentHighWater =:= ExpectedHighWater of
+            true -> ok;
+            false -> throw({rollback, {legacy_high_water_changed_since_prepare,
+                                       ExpectedHighWater, CurrentHighWater}})
+        end,
         case elib_pg:execute(Conn,
             <<"UPDATE public.msg_journal_c2c_cutover ",
               "SET state='active', activated_at=clock_timestamp() ",
               "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='prepared'">>,
-            [PartitionKey, Epoch]) of
+            [Key, Epoch]) of
             {ok, 1} -> ok;
             {ok, 0} -> throw({rollback, cutover_mapping_not_prepared});
             {ok, Count} -> throw({rollback, {unexpected_cutover_activation_count, Count}});
             {error, Reason} -> throw({rollback, Reason})
         end
     end));
-activate(_, _) ->
+activate(_, _, _) ->
     {error, invalid_cutover_activation_arguments}.
+
+load_prepared(Conn, Key, Epoch) ->
+    Sql = <<"SELECT partition_key,cutover_epoch,journal_start_seq,conv_start_seq,",
+            "legacy_high_water_seq,state FROM public.msg_journal_c2c_cutover ",
+            "WHERE partition_key=$1 AND cutover_epoch=$2 FOR UPDATE">>,
+    case elib_pg:query(Conn, Sql, [Key, Epoch]) of
+        {ok, [#{<<"state">> := <<"prepared">>} = Mapping]} -> Mapping;
+        {ok, [_]} -> throw({rollback, cutover_mapping_not_prepared});
+        {ok, []} -> throw({rollback, cutover_mapping_not_found});
+        {ok, Other} -> throw({rollback, {ambiguous_cutover_mapping, Other}});
+        {error, Reason} -> throw({rollback, Reason})
+    end.
 
 -spec active_mapping(binary()) -> {ok, map()} | {error, term()}.
 active_mapping(PartitionKey) when is_binary(PartitionKey) ->
