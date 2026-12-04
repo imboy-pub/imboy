@@ -164,3 +164,15 @@ These changes only make the runtime dependency available behind a disabled-by-de
 Backend branch commits include `3668e13`, `e918ddd`, `055896a`, `69bb40c`, `937f813`, `d47884f`, `03fd9dc`, `afe0d7b`, `c5e1890`, and `4d2ca50`. No GitHub Actions runs/check-runs were returned for the current Backend branch during this validation, so its build/release changes are **not yet CI-verified**.
 
 The next implementation slice is the C2C Journal writer + idempotent retry semantics, followed by a PostgreSQL projector that writes the existing message projections and its per-partition cursor in one transaction. Do not enable `journal_enabled` in production until both exist and the outage drill passes.
+
+## 10. C2C Writer adapter progress / C2C Writer 适配器进度
+
+Backend now contains `src/msg_journal_writer.erl` as a narrow durable-append adapter. It maps Journal's committed and duplicate responses to an outcome containing the original partition sequence, and maps append timeout to `outcome_unknown` (never a definite rejection). It also exposes:
+- `c2c_partition_key/2`, delegating to the existing symmetric `msg_archive_ds:conv_key_c2c/2`;
+- `c2c_idempotency_key/3`, scoped by authenticated sender UID, sender device ID, and message ID.
+
+Unit tests cover committed/duplicate/unknown outcomes, invalid events, symmetric partition keys, and device-scoped stable idempotency keys.
+
+**This adapter is not yet called by `msg_c2c_logic:stage_and_send_c2c/11`.** The existing C2C path still stages to PostgreSQL and performs its current post-commit enqueue/delivery flow. It is unsafe to switch the path until a PG-independent committed-event delivery reader and the PostgreSQL Projector are implemented. In particular, simply ACKing a Journal event and then invoking `c2c_delivery_snapshot/5` would still query PostgreSQL and fail during the requested outage.
+
+Backend branch CI is not currently reporting any Actions runs or Check Runs for HEAD `2966d2e0b7642528bb443326c75fc0a9cdfbfc76`; the new Erlang module and tests therefore remain unverified by CI.
