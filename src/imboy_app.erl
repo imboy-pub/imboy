@@ -270,13 +270,29 @@ readiness() ->
                 Available andalso imboy_cache_sync:status() =:= ready andalso limiter_ready() andalso
                     group_event_subscription:ready()
             of
-                true -> ready;
-                false -> degraded
+                true when journal_ready() -> ready;
+                _ -> degraded
             end;
         draining ->
             draining;
         _ ->
             starting
+    end.
+
+
+journal_ready() ->
+    case application:get_env(imboy, journal_enabled, false) of
+        false ->
+            true;
+        true ->
+            case imboy_journal:health() of
+                {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
+                    true;
+                _ ->
+                    false
+            end;
+        _ ->
+            false
     end.
 
 limiter_ready() ->
