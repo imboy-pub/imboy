@@ -133,5 +133,18 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('IMBOY_DUAL_REGISTRY_RECEIPT:', block)
         self.assertIn('IMBOY_REGISTRY_PLATFORM_RECEIPT:', block)
 
+    def test_registry_write_permissions_are_isolated_to_approval_gated_job(self):
+        self.assertIn('permissions:\n  contents: read', self.workflow)
+        self.assertNotIn('permissions:\n  contents: read\n  packages: write', self.workflow)
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        promote = self.workflow.split('  promote:', 1)[1]
+        self.assertIn('permissions:\n      contents: read', validate)
+        self.assertNotIn('packages: write', validate)
+        self.assertIn('needs: validate', promote)
+        self.assertIn('packages: write', promote)
+        self.assertIn('environment: dockerhub-production', promote)
+        self.assertIn('actions/upload-artifact@v6', validate)
+        self.assertIn('actions/download-artifact@v6', promote)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
