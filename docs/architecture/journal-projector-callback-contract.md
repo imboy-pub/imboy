@@ -49,3 +49,12 @@ Do not enable this scaffold in production or claim PostgreSQL maintenance autono
 - `run_partition_once/1` 的调用等待时间改为 `timeout_ms + 1000`，不再无限等待。
 - Journal WAL 分页读取返回嵌套 effect 结果 `{ok, {ok, Events}, ServerId}`，legacy leader query 则返回 `{ok, Events, ServerId}`。Runner 现在兼容两种结果，并对未知形状明确报错，不会误当成空结果。
 - 单元测试覆盖 callback 缺失/无效、batch size 无效、有界调用超时，以及 WAL/legacy 两种结果形状。
+## 3. Current implementation note / 当前实现说明
+
+The runner currently has no concrete callback module. The C2C event produced by the existing `msg_journal_writer` also does not yet carry the full canonical staging envelope needed by `msg_store_repo` and `personal_message_order_repo` (trusted sender/device, message type/action, E2EE metadata, accepted/expiry timestamps, reply snapshot, and schema mapping). Therefore a production PG callback cannot safely be added by simply calling `msg_store_ds:stage_with_sequence`: that function allocates a PostgreSQL conversation sequence and starts its own acceptance transaction, while a projector must preserve the Journal-assigned sequence and atomically commit projection rows with the PG-side projector checkpoint.
+
+当前 runner 尚无具体 Callback。现有 `msg_journal_writer` 产生的 C2C 事件也尚未携带 `msg_store_repo` / `personal_message_order_repo` 所需的完整规范 staging envelope（可信发送者/设备、消息类型/动作、E2EE 元数据、接受/过期时间、回复快照和 schema 映射）。因此不能简单调用 `msg_store_ds:stage_with_sequence` 来冒充生产 PG Callback：该函数会在自己的接受事务中分配 PostgreSQL 会话序号，而 Projector 必须保留 Journal 已分配的序号，并将投影行与 PG 侧 Projector checkpoint 原子提交。
+
+Before implementing the concrete callback, first freeze a versioned C2C event schema and add a repository-layer function that accepts the Journal `partition_seq` as authoritative, writes the canonical message/staging representation idempotently by `event_id`, and updates the projector checkpoint on the same supplied PostgreSQL connection/transaction. It must not allocate a second conversation sequence.
+
+实现具体 Callback 前，必须先冻结版本化 C2C 事件 Schema，并在 Repository 层增加专用事务函数：以 Journal `partition_seq` 为权威序号，按 `event_id` 幂等写入现有 canonical message/staging 表，并在同一个 PostgreSQL connection/transaction 更新 Projector checkpoint。不得再次分配会话序号。
