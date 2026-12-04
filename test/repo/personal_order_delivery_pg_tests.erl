@@ -27,6 +27,8 @@ delivery_order_test_() ->
                         fun archive_replay_conflicts/1},
                     {"cutover activation rejects stale high-water and accepts refreshed epoch",
                         fun cutover_revalidates_high_water/1},
+                    {"C2C Journal projection commits staging and PG checkpoint atomically",
+                        fun c2c_journal_projection_is_idempotent/1},
                     {"active Journal ownership fences both staging and direct formal C2C writers",
                         fun journal_owner_fences_legacy_writers/1},
                     {"c2g_legacy_archive_replay_keeps_original_sequence", fun c2g_replay/1}
@@ -56,6 +58,76 @@ run(F) ->
 
 
 
+c2c_journal_projection_is_idempotent(S) ->
+    A = maps:get(a, S),
+    B = maps:get(b, S),
+    Partition = maps:get(key, S),
+    Epoch = erlang:unique_integer([positive]),
+    MsgId = msg(A, 9904),
+    Ts = timestamp(),
+    Payload = jsone:encode(#{
+        <<"schema_version">> => 1,
+        <<"from_id">> => A,
+        <<"to_id">> => B,
+        <<"msg_id">> => MsgId,
+        <<"msg_type">> => <<"text">>,
+        <<"action">> => <<"message">>,
+        <<"e2ee">> => metadata(),
+        <<"payload_json">> => jsone:encode(#{<<"text">> => <<"journal">>}),
+        <<"sender_did">> => <<"device-a">>,
+        <<"created_at">> => Ts,
+        <<"server_ts">> => Ts,
+        <<"accepted_at">> => Ts,
+        <<"expire_at">> => null,
+        <<"reply_to_msg_id">> => null,
+        <<"reply_to_from_id">> => null,
+        <<"reply_snippet">> => null
+    }),
+    execute(
+        <<"INSERT INTO public.msg_journal_c2c_cutover 
+          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) 
+          "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
+        [Partition, Epoch]
+    ),
+    Event = #{
+        event_id => <<"c2c-test-event">>,
+        partition_key => Partition,
+        partition_seq => 1,
+        payload => Payload
+    },
+    try
+        ok = msg_journal_c2c_projector_callback:project_batch(
+            <<"postgres-projector-v1">>, Partition, [Event]
+        ),
+        ?assertEqual(1, scalar(
+            <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+            [MsgId]
+        )),
+        ?assertEqual(1, scalar(
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint 
+              "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
+            [Partition]
+        )),
+        %% Replaying the same committed page must not create a second staging row.
+        ok = msg_journal_c2c_projector_callback:project_batch(
+            <<"postgres-projector-v1">>, Partition, [Event]
+        ),
+        ?assertEqual(1, scalar(
+            <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+            [MsgId]
+        )),
+        ?assertEqual(1, scalar(
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint 
+              "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
+            [Partition]
+        ))
+    after
+        execute(
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' 
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+            [Partition, Epoch]
+        )
+    end.
 cutover_revalidates_high_water(S) ->
     A = maps:get(a, S),
     B = maps:get(b, S),
