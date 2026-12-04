@@ -36,3 +36,21 @@ legacy_page_result_test() ->
 unexpected_page_result_fails_closed_test() ->
     ?assertMatch({error, {unexpected_journal_page_result, _}},
                  msg_journal_projector:normalize_page_result({ok, read_accepted, node_a})).
+
+
+wal_required_consumer_is_accepted_test() ->
+    ok = application:set_env(imboy_journal, required_consumers, [<<"pg_projector">>]),
+    ?assertEqual(ok, msg_journal_projector:validate_journal_contract(wal, <<"pg_projector">>)).
+
+legacy_engine_is_rejected_test() ->
+    ?assertEqual({error, projector_requires_wal_storage_engine},
+                 msg_journal_projector:validate_journal_contract(legacy, <<"pg_projector">>)).
+
+unregistered_consumer_is_rejected_test() ->
+    ok = application:set_env(imboy_journal, required_consumers, [<<"pg_projector">>]),
+    ?assertEqual({error, {projector_not_required_consumer, <<"other">>}},
+                 msg_journal_projector:validate_journal_contract(wal, <<"other">>)).
+
+empty_consumer_is_rejected_test() ->
+    ?assertEqual({error, invalid_journal_storage_engine},
+                 msg_journal_projector:validate_journal_contract(wal, <<>>)).
