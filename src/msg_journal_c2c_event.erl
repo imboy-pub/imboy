@@ -79,39 +79,49 @@ validate_decoded(Payload) ->
         false ->
             {error, missing_c2c_event_payload_field};
         true ->
-            From = maps:get(<<"from_id">>, Payload),
-            To = maps:get(<<"to_id">>, Payload),
-            MsgId = maps:get(<<"msg_id">>, Payload),
-            BinaryFields = [
-                <<"msg_id">>, <<"msg_type">>, <<"action">>, <<"payload_json">>,
-                <<"created_at">>, <<"server_ts">>, <<"accepted_at">>
-            ],
-            BinariesValid = lists:all(
-                fun(Key) -> is_binary(maps:get(Key, Payload)) end,
-                BinaryFields
-            ),
-            SenderDid = maps:get(<<"sender_did">>, Payload, <<>>),
-            OptionalValid =
-                is_binary(SenderDid) andalso
-                (maps:get(<<"e2ee">>, Payload, null) =:= null orelse
-                    is_map(maps:get(<<"e2ee">>, Payload, null))) andalso
-                (maps:get(<<"expire_at">>, Payload, null) =:= null orelse
-                    is_binary(maps:get(<<"expire_at">>, Payload, null))) andalso
-                (maps:get(<<"reply_to_msg_id">>, Payload, null) =:= null orelse
-                    (is_binary(maps:get(<<"reply_to_msg_id">>, Payload)) andalso
-                     byte_size(maps:get(<<"reply_to_msg_id">>, Payload)) > 0)) andalso
-                (maps:get(<<"reply_to_from_id">>, Payload, null) =:= null orelse
-                    (is_integer(maps:get(<<"reply_to_from_id">>, Payload)) andalso
-                     maps:get(<<"reply_to_from_id">>, Payload) > 0)) andalso
-                (maps:get(<<"reply_snippet">>, Payload, null) =:= null orelse
-                    is_binary(maps:get(<<"reply_snippet">>, Payload, null))),
-            case is_integer(From) andalso From > 0 andalso
-                 is_integer(To) andalso To > 0 andalso From =/= To andalso
-                 is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso
-                 BinariesValid andalso OptionalValid of
-                true -> ok;
-                false -> {error, invalid_c2c_event_payload}
-            end
+            validate_payload_values(Payload)
+    end.
+
+validate_payload_values(Payload) ->
+    validate_common(
+        maps:get(<<"from_id">>, Payload),
+        maps:get(<<"to_id">>, Payload),
+        maps:get(<<"msg_id">>, Payload),
+        all_binary_values(Payload, [
+            <<"msg_id">>, <<"msg_type">>, <<"action">>, <<"payload_json">>,
+            <<"created_at">>, <<"server_ts">>, <<"accepted_at">>
+        ]),
+        maps:get(<<"sender_did">>, Payload, <<>>),
+        maps:get(<<"e2ee">>, Payload, null),
+        maps:get(<<"expire_at">>, Payload, null),
+        maps:get(<<"reply_to_msg_id">>, Payload, null),
+        maps:get(<<"reply_to_from_id">>, Payload, null),
+        maps:get(<<"reply_snippet">>, Payload, null),
+        invalid_c2c_event_payload
+    ).
+
+all_binary_values(Map, Keys) ->
+    lists:all(fun(Key) -> is_binary(maps:get(Key, Map)) end, Keys).
+
+validate_common(
+    From, To, MsgId, BinariesValid, SenderDid, E2EE, ExpireAt,
+    ReplyMsgId, ReplyFromId, ReplySnippet, Error
+) ->
+    OptionalValid =
+        is_binary(SenderDid) andalso
+        (E2EE =:= null orelse is_map(E2EE)) andalso
+        (ExpireAt =:= null orelse is_binary(ExpireAt)) andalso
+        (ReplyMsgId =:= null orelse
+            (is_binary(ReplyMsgId) andalso byte_size(ReplyMsgId) > 0)) andalso
+        (ReplyFromId =:= null orelse
+            (is_integer(ReplyFromId) andalso ReplyFromId > 0)) andalso
+        (ReplySnippet =:= null orelse is_binary(ReplySnippet)),
+    case is_integer(From) andalso From > 0 andalso
+         is_integer(To) andalso To > 0 andalso From =/= To andalso
+         is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso
+         BinariesValid andalso OptionalValid of
+        true -> ok;
+        false -> {error, Error}
     end.
 
 event_id(Context) ->
@@ -132,30 +142,18 @@ validate(Context) ->
     end.
 
 validate_values(Context) ->
-    From = maps:get(from_id, Context),
-    To = maps:get(to_id, Context),
-    MsgId = maps:get(msg_id, Context),
-    BinaryFields = [msg_type, action, payload_json, created_at, server_ts, accepted_at],
-    BinariesValid = lists:all(
-        fun(Key) -> is_binary(maps:get(Key, Context)) end,
-        BinaryFields
-    ),
-    SenderDid = maps:get(sender_did, Context, <<>>),
-    E2EE = maps:get(e2ee, Context, null),
-    ExpireAt = maps:get(expire_at, Context, null),
-    ReplyMsgId = maps:get(reply_to_msg_id, Context, null),
-    ReplyFromId = maps:get(reply_to_from_id, Context, null),
-    ReplySnippet = maps:get(reply_snippet, Context, null),
-    OptionalValid =
-        (E2EE =:= null orelse is_map(E2EE)) andalso
-        (ExpireAt =:= null orelse is_binary(ExpireAt)) andalso
-        (ReplyMsgId =:= null orelse (is_binary(ReplyMsgId) andalso byte_size(ReplyMsgId) > 0)) andalso
-        (ReplyFromId =:= null orelse (is_integer(ReplyFromId) andalso ReplyFromId > 0)) andalso
-        (ReplySnippet =:= null orelse is_binary(ReplySnippet)),
-    case is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso
-         is_integer(From) andalso From > 0 andalso is_integer(To) andalso To > 0
-         andalso From =/= To andalso BinariesValid andalso is_binary(SenderDid)
-         andalso OptionalValid of
-        true -> ok;
-        false -> {error, invalid_c2c_event_field}
-    end.
+    validate_common(
+        maps:get(from_id, Context),
+        maps:get(to_id, Context),
+        maps:get(msg_id, Context),
+        all_binary_values(Context, [
+            msg_type, action, payload_json, created_at, server_ts, accepted_at
+        ]),
+        maps:get(sender_did, Context, <<>>),
+        maps:get(e2ee, Context, null),
+        maps:get(expire_at, Context, null),
+        maps:get(reply_to_msg_id, Context, null),
+        maps:get(reply_to_from_id, Context, null),
+        maps:get(reply_snippet, Context, null),
+        invalid_c2c_event_field
+    ).
