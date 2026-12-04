@@ -40,7 +40,7 @@ run_stack() ->
     %% INT-04 建群（owner=首成员 EXT-99074401 → H1）
     B0 = jsone:encode(
         #{
-            <<"workspace_id">> => 996801,
+            <<"workspace_id">> => 996802,
             <<"title">> => <<"e2e04-group">>,
             <<"members">> => [<<"EXT-99074401">>],
             <<"owner_external_user_id">> => <<"EXT-99074401">>
@@ -55,6 +55,10 @@ run_stack() ->
     ),
     {S0, _H, B0R} =
         e2e_http_driver:request(?BASE, <<"POST">>, <<"/api/internal/v1/groups">>, H0, B0),
+    io:format(
+        "create_raw=~p body=~s~n",
+        [S0, binary:part(B0R, 0, min(240, byte_size(B0R)))]
+    ),
     Env0 = jsone:decode(B0R),
     Gid = maps:get(<<"group_id">>, Env0, 0),
     Path = iolist_to_binary(io_lib:format("/api/internal/v1/groups/~b/members", [Gid])),
@@ -64,6 +68,10 @@ run_stack() ->
         Credential, <<"PUT">>, Path, BAdd, OrgHdr#{<<"idempotency-key">> => <<"e2e04-ikey-add">>}
     ),
     {SAdd, _HA, BRAdd} = e2e_http_driver:request(?BASE, <<"PUT">>, Path, HAdd, BAdd),
+    io:format(
+        "add_raw=~p body=~s~n",
+        [SAdd, binary:part(BRAdd, 0, min(240, byte_size(BRAdd)))]
+    ),
     EnvAdd = jsone:decode(BRAdd),
     %% INT-06 移除
     BDel = jsone:encode(#{<<"external_user_ids">> => [<<"EXT-99074402">>]}),
@@ -71,6 +79,10 @@ run_stack() ->
         Credential, <<"DELETE">>, Path, BDel, OrgHdr#{<<"idempotency-key">> => <<"e2e04-ikey-del">>}
     ),
     {SDel, _HD, BRDel} = e2e_http_driver:request(?BASE, <<"DELETE">>, Path, HDel, BDel),
+    io:format(
+        "del_raw=~p body=~s~n",
+        [SDel, binary:part(BRDel, 0, min(240, byte_size(BRDel)))]
+    ),
     EnvDel = jsone:decode(BRDel),
     {ok, MRows} = Q(
         <<"SELECT count(*)::int AS n FROM group_member WHERE group_id=$1 AND status=1">>,
@@ -161,7 +173,7 @@ seed(Q) ->
         >>,
         [?SYS, ?ORG, ?OWNER]
     ),
-    case Exists(<<"workspace">>, 996801) of
+    case Exists(<<"workspace">>, 996802) of
         true ->
             ok;
         false ->
@@ -169,7 +181,7 @@ seed(Q) ->
                 <<
                     "INSERT INTO workspace (id, name, owner_id, status, type, branding,"
                     " created_at, updated_at, organization_id, version)"
-                    " VALUES (996801,'e2e04-ws',$1,'active','enterprise','{}'::jsonb,"
+                    " VALUES (996802,'e2e04-ws',$1,'active','enterprise','{}'::jsonb,"
                     " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,$2,1)"
                 >>,
                 [?OWNER, ?ORG]
@@ -217,7 +229,7 @@ seed(Q) ->
             case
                 Q(
                     <<
-                        "SELECT 1 AS one FROM workspace_member WHERE workspace_id=996801"
+                        "SELECT 1 AS one FROM workspace_member WHERE workspace_id=996802"
                         " AND user_id=$1"
                     >>,
                     [Uid]
@@ -230,7 +242,7 @@ seed(Q) ->
                         <<
                             "INSERT INTO workspace_member (workspace_id, user_id, role,"
                             " invited_by, joined_at, status, created_at, updated_at)"
-                            " VALUES (996801,$1,'member',$2,CURRENT_TIMESTAMP,'active',"
+                            " VALUES (996802,$1,'member',$2,CURRENT_TIMESTAMP,'active',"
                             " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
                         >>,
                         [Uid, ?OWNER]

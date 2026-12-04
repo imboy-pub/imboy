@@ -93,13 +93,39 @@ authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed) ->
                             Secret, Method, Path, Query, Body, Signed
                         )
                     of
-                        true -> signed_integration_status_tx(Conn, Row, Method, Path, Signed);
-                        false -> {error, invalid_credential}
+                        true ->
+                            signed_integration_status_tx(Conn, Row, Method, Path, Signed);
+                        false ->
+                            %% E2E02 残留诊断：签名字节比对失败（secret 取自 AEAD
+                            %% 解密、prefix 命中）——多为 canonical 输入差异
+                            %% （组织头/幂等键行）或时间窗；不回显给客户端。
+                            ?WARN_LOG([
+                                enterprise_internal_auth_diag,
+                                #{
+                                    stage => ibs_verify_false,
+                                    prefix => maps:get(prefix, Signed),
+                                    method => Method,
+                                    path => Path
+                                }
+                            ]),
+                            {error, invalid_credential}
                     end;
-                {error, _} ->
+                {error, SignErr} ->
+                    %% AEAD 解密失败等——与 not_found 区分（E2E02 残留诊断）
+                    ?WARN_LOG([
+                        enterprise_internal_auth_diag,
+                        #{stage => ibs_signing_secret_error, reason => SignErr}
+                    ]),
                     {error, invalid_credential}
             end;
         {error, not_found} ->
+            ?WARN_LOG([
+                enterprise_internal_auth_diag,
+                #{
+                    stage => ibs_prefix_not_found,
+                    prefix => maps:get(prefix, Signed)
+                }
+            ]),
             {error, invalid_credential};
         {error, _} ->
             {error, security_gate_closed}
