@@ -56,7 +56,7 @@ def main():
     receipt = {"schema_version": 1, "version": version, "verified_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "required_platforms": ["linux/amd64", "linux/arm64"], "images": images, "all_platforms_present": True}
     output = Path(os.environ.get("IMBOY_REGISTRY_PLATFORM_RECEIPT", "registry-platform-receipt.json"))
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(receipt, indent=2) + "\\n", encoding="utf-8")
+    output.write_text(json.dumps(receipt, indent=2) + chr(10), encoding="utf-8")
     print(f"PASS all eight registry references contain both platforms; receipt: {output}")
 
 
