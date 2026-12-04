@@ -4,7 +4,8 @@
 encode_v1_preserves_payload_and_trusted_metadata_test() ->
     Context = context(),
     {ok, Event} = msg_journal_c2c_event:encode(Context),
-    ?assertEqual(<<"client-msg-1">>, maps:get(event_id, Event)),
+    ?assertNotEqual(<<"client-msg-1">>, maps:get(event_id, Event)),
+    ?assertMatch(<<"c2c:1001:", _/binary>>, maps:get(event_id, Event)),
     ?assertEqual(1, maps:get(schema_version, Event)),
     {ok, Payload} = msg_journal_c2c_event:decode(maps:get(payload, Event)),
     ?assertEqual(<<"{\"ciphertext\":\"opaque\"}">>, maps:get(<<"payload_json">>, Payload)),
@@ -40,6 +41,18 @@ invalid_expiry_shape_is_rejected_test() ->
 invalid_reply_author_is_rejected_test() ->
     ?assertEqual({error, invalid_c2c_event_field},
                  msg_journal_c2c_event:encode((context())#{reply_to_from_id => 0})).
+
+
+event_id_is_namespaced_by_sender_and_device_test() ->
+    {ok, EventA} = msg_journal_c2c_event:encode(context()),
+    ContextB = (context())#{from_id => 3003},
+    {ok, EventB} = msg_journal_c2c_event:encode(ContextB),
+    ContextC = (context())#{sender_did => <<"device-B">>},
+    {ok, EventC} = msg_journal_c2c_event:encode(ContextC),
+    ?assertNotEqual(maps:get(event_id, EventA), maps:get(event_id, EventB)),
+    ?assertNotEqual(maps:get(event_id, EventA), maps:get(event_id, EventC)),
+    ?assertEqual(<<"client-msg-1">>, maps:get(<<"msg_id">>,
+        element(2, msg_journal_c2c_event:decode(maps:get(payload, EventA))))).
 
 context() ->
     #{
