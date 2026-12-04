@@ -553,7 +553,11 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => none
+            %% E2E09（A0 拍板，INT01-FROZEN F-6）：自服务配置必然服务某个
+            %% org——org_policy=none 为 BE11 草案残留，与 F-6 per (system,org)
+            %% 唯一活配置合同冲突；改显式 binding（ibs_ 组织头→Ctx org，
+            %% 与 INT-04/05/06 同机制）。
+            org_policy => binding
         },
         #{
             %% GI-22 编号钉死（BE15-c1 / INT01-FROZEN F-10）：GI-22 为本条
@@ -567,7 +571,9 @@ routes() ->
             idempotency => not_required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => none
+            %% E2E09（A0 拍板，F-6）：同 INT-52——列表按 (org, system) 双列
+            %% 归因过滤，org 上下文必需；none→显式 binding。
+            org_policy => binding
         },
         #{
             id => <<"INT-54">>,
