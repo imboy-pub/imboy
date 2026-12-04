@@ -53,7 +53,7 @@ run:: export BAILIAN_API_KEY = $(or $(call _llm_key,BAILIAN_API_KEY),$(_BAILIAN_
 include include/deps.mk
 
 DEPS = ranch cowlib cowboy gun
-DEPS += erlware_commons jose gen_smtp throttle
+DEPS += erlware_commons jose gen_smtp throttle ra imboy_journal
 DEPS += goldrush jsone  # goldrush: lager transitive dep, pin version explicitly
 DEPS += epgsql pooler erlang_migrate depcache syn ecron uid
 DEPS += telemetry lager observer_cli recon redbug
