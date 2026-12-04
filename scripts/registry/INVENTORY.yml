@@ -931,7 +931,7 @@
   notes: "H3 步骤属历史演练遗留，下次发布复核"
 
 - path: scripts/release/prepare_release_evidence_bundle.py
-  category: release
+  category: acceptance
   disposition: keep
   purpose: "安全解包并验证正式镜像晋升所需的人工审核证据包"
   evidence: "promote-four-images.yml; evidence bundle validation tests"
