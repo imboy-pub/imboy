@@ -1,6 +1,6 @@
 -module(msg_journal_c2c_cutover_repo).
 -moduledoc "Durable preparation of per-conversation Journal C2C cutover origins.".
--export([prepare/4, active_mapping/1]).
+-export([prepare/4, activate/2, active_mapping/1]).
 
 %% Prepare is serialized by the same advisory lock used by legacy C2C sequence allocation.
 %% It records a mapping only; it does not activate Journal ownership.
@@ -27,6 +27,26 @@ prepare(FromUid, ToUid, Epoch, JournalStartSeq)
     end));
 prepare(_, _, _, _) ->
     {error, invalid_cutover_arguments}.
+
+%% Activation takes the same conversation lock as legacy C2C acceptance.
+%% It waits for in-flight legacy transactions, then atomically fences future ones.
+-spec activate(binary(), pos_integer()) -> ok | {error, term()}.
+activate(PartitionKey, Epoch) when is_binary(PartitionKey), is_integer(Epoch), Epoch > 0 ->
+    tx_result(elib_pg:with_tx(fun(Conn) ->
+        lock_conversation(Conn, PartitionKey),
+        case elib_pg:execute(Conn,
+            <<"UPDATE public.msg_journal_c2c_cutover ",
+              "SET state='active', activated_at=clock_timestamp() ",
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='prepared'">>,
+            [PartitionKey, Epoch]) of
+            {ok, 1} -> ok;
+            {ok, 0} -> throw({rollback, cutover_mapping_not_prepared});
+            {ok, Count} -> throw({rollback, {unexpected_cutover_activation_count, Count}});
+            {error, Reason} -> throw({rollback, Reason})
+        end
+    end));
+activate(_, _) ->
+    {error, invalid_cutover_activation_arguments}.
 
 -spec active_mapping(binary()) -> {ok, map()} | {error, term()}.
 active_mapping(PartitionKey) when is_binary(PartitionKey) ->
