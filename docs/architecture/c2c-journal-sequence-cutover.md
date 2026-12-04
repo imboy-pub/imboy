@@ -99,3 +99,10 @@ The ownership fence is applied after the shared conversation advisory lock in bo
 Added a real PostgreSQL integration case to `personal_order_delivery_pg_tests`: create an active cutover row, assert both staging and direct formal writers fail with `journal_owns_c2c_conversation`, assert neither message row is inserted, then retire (not delete) the immutable mapping fixture.
 
 **Validation pending:** this integration test has been committed but has not yet run against the repository's PostgreSQL CI environment.
+## 2.6 PostgreSQL integration coverage for prepare/activate race / prepare/activate 竞态的 PG 集成测试
+
+`personal_order_delivery_pg_tests` now exercises the real repository path: accept sequence 1, prepare epoch A, accept another legacy message at sequence 2, verify activation of epoch A is rejected with the stale high-water error, prepare epoch B against the new high-water, activate epoch B, and verify the legacy staging writer is fenced.
+
+`personal_order_delivery_pg_tests` 现在通过真实 Repository 路径验证：先接受序号 1，准备 epoch A，再由旧 PG 接受序号 2；确认 epoch A 因历史水位过期而激活失败；随后以新水位准备 epoch B 并成功激活，最后验证旧 staging 写入被 fencing。
+
+The test is committed but has not yet run in Backend CI. The direct formal writer fence is also covered by a separate integration case.
