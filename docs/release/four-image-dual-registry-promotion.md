@@ -54,7 +54,7 @@ imboy-release-evidence-VERSION.tar.gz
 2. 选择 `Run workflow`，使用已审核的 `vVERSION` 对应分支/tag。
 3. 将 `confirm_production` 明确选择为 `YES`（默认 `NO`），填写 VERSION 和四个 GHCR digest 引用。
 4. 提交后等待 `dockerhub-production` Environment 审批；审批人先核对 Release Evidence、镜像 digest 和目标版本。
-5. 审批通过后，工作流依次执行：输入校验 → 下载/安全解包证据 → 完整证据校验 → GHCR 晋升 → Docker Hub 登录 → Skopeo `--all --preserve-digests` 复制 → 双仓 digest 核验 → 上传 JSON receipt。
+5. 审批通过后，工作流依次执行：输入校验 → 下载/安全解包证据 → 完整证据校验 → GHCR 晋升 → Docker Hub 登录 → Skopeo `--all --preserve-digests` 复制 → 对 GHCR 与 Docker Hub 共八个版本引用逐一验证 `linux/amd64` 和 `linux/arm64` manifest → 双仓 digest 核验 → 上传 JSON receipt。任一 Registry 镜像缺少任一平台时，流程必须在生成收据前失败。
 
 工作流不会重建镜像。它拒绝浮动 tag、错误仓库、证据过期、附件摘要不匹配、已有冲突版本标签和任何无法确认目标标签缺失的 Registry 错误。
 
