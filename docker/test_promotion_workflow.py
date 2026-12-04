@@ -162,5 +162,14 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertLess(environment, dockerhub_credentials)
         self.assertLess(promote.index('needs: validate') if 'needs: validate' in promote else 0, environment)
 
+    def test_validated_evidence_handoff_survives_production_approval_window(self):
+        validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
+        promote = self.workflow.split('  promote:', 1)[1]
+        self.assertIn('retention-days: 7', validate)
+        self.assertIn('name: validated-release-evidence-${{ inputs.version }}', validate)
+        self.assertIn('name: validated-release-evidence-${{ inputs.version }}', promote)
+        self.assertIn('actions/download-artifact@v6', promote)
+        self.assertIn('environment: dockerhub-production', promote)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -85,6 +85,8 @@ imboy-release-evidence-VERSION.tar.gz
 
 ### Registry write permission isolation
 
-The workflow separates evidence preflight from Registry mutation. The `validate` job has only `contents: read`, downloads and safely validates the operator evidence, then transfers the extracted evidence through a one-day private Actions artifact. Only the dependent `promote` job receives `packages: write` and enters the `dockerhub-production` Environment. The promotion script repeats the evidence validation immediately before GHCR writes.
+The workflow separates evidence preflight from Registry mutation. The `validate` job has only `contents: read`, downloads and safely validates the operator evidence, then transfers the extracted evidence through a seven-day private Actions artifact. Only the dependent `promote` job receives `packages: write` and enters the `dockerhub-production` Environment. The promotion script repeats the evidence validation immediately before GHCR writes.
 
 生产权限边界：顶层仅授予 `contents: read`；证据预检 Job 也仅有 `contents: read`。`packages: write` 仅授予受 `dockerhub-production` Environment 保护的 `promote` Job。不得将写权限提升到 workflow 顶层。
+
+The validated-evidence handoff artifact is retained for seven days so a normal human approval delay does not invalidate the preflight. If approval exceeds that window, the workflow fails closed and the operator must rerun preflight; it must not bypass approval or reuse stale evidence.

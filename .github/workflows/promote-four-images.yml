@@ -100,7 +100,7 @@ jobs:
           name: validated-release-evidence-${{ inputs.version }}
           path: ${{ runner.temp }}/release-evidence/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
   promote:
     name: Evidence-gated GHCR and Docker Hub promotion
     needs: validate
