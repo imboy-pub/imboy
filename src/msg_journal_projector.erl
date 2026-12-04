@@ -11,7 +11,7 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
--export([start_link/0, status/0, run_partition_once/1]).
+-export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -83,8 +83,10 @@ code_change(_OldVersion, State, _Extra) ->
     {ok, State}.
 
 run_partition_once(Partition) ->
-    Timeout = env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
-    gen_server:call(?MODULE, {run_partition, Partition}, Timeout + 1000).
+    gen_server:call(?MODULE, {run_partition, Partition}, call_timeout_ms()).
+
+call_timeout_ms() ->
+    env(timeout_ms, ?DEFAULT_TIMEOUT_MS) + 1000.
 
 project_partition(Partition, State) ->
     Consumer = maps:get(consumer_id, State),
