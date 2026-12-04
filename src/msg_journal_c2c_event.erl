@@ -90,7 +90,9 @@ validate_decoded(Payload) ->
                 fun(Key) -> is_binary(maps:get(Key, Payload)) end,
                 BinaryFields
             ),
+            SenderDid = maps:get(<<"sender_did">>, Payload, <<>>),
             OptionalValid =
+                is_binary(SenderDid) andalso
                 (maps:get(<<"e2ee">>, Payload, null) =:= null orelse
                     is_map(maps:get(<<"e2ee">>, Payload, null))) andalso
                 (maps:get(<<"expire_at">>, Payload, null) =:= null orelse
