@@ -268,10 +268,10 @@ readiness() ->
             Available = lists:all(fun(Name) -> is_pid(whereis(Name)) end, Required),
             case
                 Available andalso imboy_cache_sync:status() =:= ready andalso limiter_ready() andalso
-                    group_event_subscription:ready()
+                    group_event_subscription:ready() andalso journal_ready()
             of
-                true when journal_ready() -> ready;
-                _ -> degraded
+                true -> ready;
+                false -> degraded
             end;
         draining ->
             draining;
