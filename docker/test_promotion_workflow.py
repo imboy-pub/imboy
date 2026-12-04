@@ -114,5 +114,14 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('registry-platform-receipt.json', block)
         self.assertIn('if-no-files-found: error', block)
 
+    def test_untrusted_version_is_not_interpolated_directly_into_shell_run(self):
+        for line in self.workflow.splitlines():
+            if line.lstrip().startswith('run:'):
+                self.assertNotIn('${{ inputs.version }}', line)
+        platform_step = self.workflow.split('      - name: Verify AMD64 and ARM64 in all eight registry manifests', 1)[1]
+        platform_step = platform_step.split('      - name: Verify four GHCR and Docker Hub digests', 1)[0]
+        self.assertIn('VERSION: ${{ inputs.version }}', platform_step)
+        self.assertIn('verify_registry_platforms.py "$VERSION"', platform_step)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
