@@ -94,7 +94,19 @@ authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed) ->
                         )
                     of
                         true ->
-                            signed_integration_status_tx(Conn, Row, Method, Path, Signed);
+                            %% BE11-c2（E2E09）：Ctx 键名别名——ADR-01 真实
+                            %% 认证 Ctx 用 source_id（source-scoped 命名），
+                            %% BE11 system 族 logic 按 integration_system_id
+                            %% 键读（列名同形）。纯追加别名键，零行为变更。
+                            case signed_integration_status_tx(Conn, Row, Method, Path, Signed) of
+                                {ok, Ctx} ->
+                                    {ok, Ctx#{
+                                        integration_system_id =>
+                                            maps:get(source_id, Ctx, undefined)
+                                    }};
+                                Other ->
+                                    Other
+                            end;
                         false ->
                             %% E2E02 残留诊断：签名字节比对失败（secret 取自 AEAD
                             %% 解密、prefix 命中）——多为 canonical 输入差异

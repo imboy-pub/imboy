@@ -113,8 +113,13 @@ execute(Delivery) ->
             execute_bot(Delivery, Did)
     end.
 
+%% BE11-c3（E2E09）：system 命名空间 esys: 与 eapp: 同属企业 Webhook 合同
+%% （F-3 双读单写共享 bot_delivery 出箱；ADR-08 无第二 worker 承诺）——
+%% 缺 esys: 分派曾使 system 投递恒 credential_error 落死信（attempt
+%% notfound）。纯前缀命中追加，bot 纯数字 bot_id 分派不变。
 is_enterprise_delivery(#{<<"bot_id">> := BotId}) when is_binary(BotId) ->
-    binary:longest_common_prefix([BotId, <<"eapp:">>]) =:= byte_size(<<"eapp:">>);
+    binary:longest_common_prefix([BotId, <<"eapp:">>]) =:= byte_size(<<"eapp:">>) orelse
+        binary:longest_common_prefix([BotId, <<"esys:">>]) =:= byte_size(<<"esys:">>);
 is_enterprise_delivery(_) ->
     false.
 

@@ -440,7 +440,9 @@ page_deliveries_system_tx(Conn, OrgId, SystemId, Status, After, Limit) ->
     Sql =
         <<
             "SELECT delivery_id, event_type, status, attempt_count, webhook_host,"
-            " ewh_replay_of, ewh_ledger_version, ewh_claimed_at, created_at, updated_at"
+            " ewh_replay_of, ewh_ledger_version, ewh_claimed_at,"
+            " to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS created_at,"
+            " to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS updated_at"
             " FROM ",
             Tb/binary,
             " WHERE ",
@@ -485,7 +487,9 @@ page_deliveries_tx(Conn, OrgId, AppId, Status, After, Limit) ->
     Sql =
         <<
             "SELECT delivery_id, event_type, status, attempt_count, webhook_host,"
-            " ewh_replay_of, ewh_ledger_version, ewh_claimed_at, created_at, updated_at"
+            " ewh_replay_of, ewh_ledger_version, ewh_claimed_at,"
+            " to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS created_at,"
+            " to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS updated_at"
             " FROM ",
             Tb/binary,
             " WHERE ",
