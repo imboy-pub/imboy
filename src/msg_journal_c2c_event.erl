@@ -98,7 +98,8 @@ validate_decoded(Payload) ->
                 (maps:get(<<"expire_at">>, Payload, null) =:= null orelse
                     is_binary(maps:get(<<"expire_at">>, Payload, null))) andalso
                 (maps:get(<<"reply_to_msg_id">>, Payload, null) =:= null orelse
-                    is_binary(maps:get(<<"reply_to_msg_id">>, Payload, null))) andalso
+                    (is_binary(maps:get(<<"reply_to_msg_id">>, Payload)) andalso
+                     byte_size(maps:get(<<"reply_to_msg_id">>, Payload)) > 0)) andalso
                 (maps:get(<<"reply_to_from_id">>, Payload, null) =:= null orelse
                     (is_integer(maps:get(<<"reply_to_from_id">>, Payload)) andalso
                      maps:get(<<"reply_to_from_id">>, Payload) > 0)) andalso
