@@ -39,6 +39,31 @@ unexpected_page_result_fails_closed_test() ->
 
 
 
+
+valid_contiguous_page_is_accepted_test() ->
+    Events = [
+        #{partition_key => <<"conv-1">>, partition_seq => 7},
+        #{partition_key => <<"conv-1">>, partition_seq => 8}
+    ],
+    ?assertEqual(ok, msg_journal_projector:validate_event_page(<<"conv-1">>, 7, Events)).
+
+page_with_sequence_gap_is_rejected_test() ->
+    Events = [
+        #{partition_key => <<"conv-1">>, partition_seq => 7},
+        #{partition_key => <<"conv-1">>, partition_seq => 9}
+    ],
+    ?assertMatch({error, {sequence_or_partition_mismatch, 8, _, 9}},
+                 msg_journal_projector:validate_event_page(<<"conv-1">>, 7, Events)).
+
+page_from_wrong_partition_is_rejected_test() ->
+    Events = [#{partition_key => <<"conv-2">>, partition_seq => 7}],
+    ?assertMatch({error, {sequence_or_partition_mismatch, 7, <<"conv-2">>, 7}},
+                 msg_journal_projector:validate_event_page(<<"conv-1">>, 7, Events)).
+
+malformed_event_in_page_is_rejected_test() ->
+    ?assertMatch({error, {invalid_event, 7}},
+                 msg_journal_projector:validate_event_page(<<"conv-1">>, 7, [not_a_map])).
+
 default_projector_consumer_matches_required_consumer_test() ->
     application:unset_env(imboy_journal, required_consumers),
     ?assertEqual(
