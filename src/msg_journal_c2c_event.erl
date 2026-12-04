@@ -99,30 +99,18 @@ validate_payload_values(Payload) ->
     }, invalid_c2c_event_payload).
 
 validate_fields(Map, RequiredKeys, BinaryKeys) ->
-    RequiredSet = maps:from_keys(RequiredKeys, true),
-    BinarySet = maps:from_keys(BinaryKeys, true),
-    Keys = lists:usort(RequiredKeys ++ BinaryKeys),
-    case lists:foldl(
-        fun(Key, Acc) -> validate_field(Key, Acc) end,
-        {ok, Map, RequiredSet, BinarySet},
-        Keys
-    ) of
-        {ok, _ValidatedMap, _Required, _Binary} -> ok;
-        {error, _} = Error -> Error
-    end.
-
-validate_field(_Key, {error, _} = Error) ->
-    Error;
-validate_field(Key, {ok, Map, RequiredSet, BinarySet}) ->
-    case maps:find(Key, Map) of
-        error when is_map_key(Key, RequiredSet) ->
-            {error, missing};
-        error ->
-            {ok, Map, RequiredSet, BinarySet};
-        {ok, Value} when is_map_key(Key, BinarySet), not is_binary(Value) ->
-            {error, invalid_type};
-        {ok, _Value} ->
-            {ok, Map, RequiredSet, BinarySet}
+    Missing = [
+        Key || Key <- RequiredKeys,
+        not maps:is_key(Key, Map)
+    ],
+    Invalid = [
+        Key || Key <- BinaryKeys,
+        not is_binary(maps:get(Key, Map, undefined))
+    ],
+    case {Missing, Invalid} of
+        {[_ | _], _} -> {error, missing};
+        {[], [_ | _]} -> {error, invalid_type};
+        {[], []} -> ok
     end.
 
 validate_common({
