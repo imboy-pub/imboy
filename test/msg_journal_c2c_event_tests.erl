@@ -87,6 +87,12 @@ decode_rejects_non_binary_sender_device_test() ->
     ?assertEqual({error, invalid_c2c_event_payload},
                  msg_journal_c2c_event:decode(jsone:encode(Payload))).
 
+
+decode_rejects_empty_reply_identity_test() ->
+    Payload = (valid_decoded_payload())#{<<"reply_to_msg_id">> => <<>>},
+    ?assertEqual({error, invalid_c2c_event_payload},
+                 msg_journal_c2c_event:decode(jsone:encode(Payload))).
+
 valid_decoded_payload() ->
     #{
         <<"schema_version">> => 1,
