@@ -39,7 +39,6 @@ jobs:
       - name: Verify all four production tags and create receipt
         env:
           IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json
-        env:
           VERSION: ${{ inputs.version }}
         run: bash scripts/release/verify_dual_registry.sh "$VERSION"
       - uses: actions/upload-artifact@v6
