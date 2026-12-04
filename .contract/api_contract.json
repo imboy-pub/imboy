@@ -800,6 +800,132 @@
         "static": false
       },
       {
+        "action": "bindings",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/bindings",
+        "static": false
+      },
+      {
+        "action": "binding_revoke",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id",
+        "static": false
+      },
+      {
+        "action": "binding_confirm",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/confirm",
+        "static": false
+      },
+      {
+        "action": "binding_enable",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/enable",
+        "static": false
+      },
+      {
+        "action": "binding_expires",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/expires",
+        "static": false
+      },
+      {
+        "action": "identity_links",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/identity-links",
+        "static": false
+      },
+      {
+        "action": "identity_link_revoke",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/identity-links/:link_id/revoke",
+        "static": false
+      },
+      {
+        "action": "identity_link_confirm",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/identity-links/confirm",
+        "static": false
+      },
+      {
+        "action": "systems",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems",
+        "static": false
+      },
+      {
+        "action": "system_detail",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id",
+        "static": false
+      },
+      {
+        "action": "system_display_name",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/display-name",
+        "static": false
+      },
+      {
+        "action": "keys",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/keys",
+        "static": false
+      },
+      {
+        "action": "key_revoke",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/keys/:key_id",
+        "static": false
+      },
+      {
+        "action": "key_rotate",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/keys/:key_id/rotate",
+        "static": false
+      },
+      {
+        "action": "sso_audiences",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/sso-audiences",
+        "static": false
+      },
+      {
+        "action": "sso_audience_item",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/sso-audiences/:aud",
+        "static": false
+      },
+      {
+        "action": "system_status",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/status",
+        "static": false
+      },
+      {
+        "action": "webhook_configs",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/webhooks",
+        "static": false
+      },
+      {
+        "action": "webhook_config_item",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id",
+        "static": false
+      },
+      {
+        "action": "webhook_config_rotate",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id/rotate",
+        "static": false
+      },
+      {
+        "action": "webhook_replay",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay",
+        "static": false
+      },
+      {
         "action": "delete",
         "handler": "adm_feedback_handler",
         "path": "/api/adm/feedback/delete",
@@ -1948,6 +2074,12 @@
         "static": false
       },
       {
+        "action": "notifications",
+        "handler": "enterprise_notification_handler",
+        "path": "/api/internal/v1/conversations/:conversation_id/notifications",
+        "static": false
+      },
+      {
         "action": "seats",
         "handler": "enterprise_cs_seat_handler",
         "path": "/api/internal/v1/customer-service/seats",
@@ -2068,6 +2200,36 @@
         "static": false
       },
       {
+        "action": null,
+        "handler": "enterprise_internal_integration_handler",
+        "path": "/api/internal/v1/integration/bindings",
+        "static": false
+      },
+      {
+        "action": "configure",
+        "handler": "enterprise_webhook_system_handler",
+        "path": "/api/internal/v1/integration/webhook",
+        "static": false
+      },
+      {
+        "action": "deliveries",
+        "handler": "enterprise_webhook_system_handler",
+        "path": "/api/internal/v1/integration/webhook/deliveries",
+        "static": false
+      },
+      {
+        "action": "replay",
+        "handler": "enterprise_webhook_system_handler",
+        "path": "/api/internal/v1/integration/webhook/deliveries/:delivery_id/replay",
+        "static": false
+      },
+      {
+        "action": "test_delivery",
+        "handler": "enterprise_webhook_system_handler",
+        "path": "/api/internal/v1/integration/webhook/test-delivery",
+        "static": false
+      },
+      {
         "action": "direct",
         "handler": "enterprise_message_handler",
         "path": "/api/internal/v1/messages/direct",
@@ -2095,6 +2257,12 @@
         "action": "project",
         "handler": "enterprise_project_handler",
         "path": "/api/internal/v1/projects/:project_id",
+        "static": false
+      },
+      {
+        "action": "issue",
+        "handler": "enterprise_sso_issue_handler",
+        "path": "/api/internal/v1/sso/login/tickets",
         "static": false
       },
       {
@@ -2871,6 +3039,12 @@
         "action": "seat_contexts",
         "handler": "cs_tenant_handler",
         "path": "/api/v1/cs/me/seat-contexts",
+        "static": false
+      },
+      {
+        "action": "contact_human_link",
+        "handler": "cs_tenant_handler",
+        "path": "/api/v1/cs/organizations/:org_id/contact/human-link",
         "static": false
       },
       {
@@ -5523,6 +5697,12 @@
         "action": "seat_console_frame_html",
         "handler": "cs_seat_console_handler",
         "path": "/seat/:public_seat_console_id",
+        "static": false
+      },
+      {
+        "action": "exchange",
+        "handler": "enterprise_sso_exchange_handler",
+        "path": "/sso/login/exchange",
         "static": false
       },
       {

@@ -1,0 +1,25 @@
+# BE15 重生成（PREP-18/SD-04；端点运行时真源见对应 handler/logic 模块）。
+get:
+  tags: [internal]
+  summary: 集成系统 Webhook 投递列表（INT-53，CURSOR-V2 keyset）
+  description: |
+    system 族投递元数据读面（无 payload/无 secret）。归属按 (org, system) 双列过滤；cursor/page_size/status 同 App 族方言。
+  operationId: integrationWebhookDeliveries
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  parameters:
+  - name: cursor
+    in: query
+    schema: {type: string}
+  - name: page_size
+    in: query
+    schema: {type: integer, minimum: 1, maximum: 50}
+  - name: status
+    in: query
+    schema: {type: string}
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_read
+  x-imboy-idempotency: not_required

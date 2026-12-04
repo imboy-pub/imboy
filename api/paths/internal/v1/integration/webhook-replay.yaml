@@ -1,0 +1,25 @@
+# BE15 重生成（PREP-18/SD-04；端点运行时真源见对应 handler/logic 模块）。
+post:
+  tags: [internal]
+  summary: 集成系统 Webhook 投递重放（INT-54，system leg）
+  description: |
+    与 App 重放共享同一 replay 核与 uq_ewh_delivery_replay_inflight 在途唯一仲裁；仅终态（success/dead）可重放。
+  operationId: integrationWebhookReplay
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  parameters:
+  - name: delivery_id
+    in: path
+    required: true
+    schema: {type: string}
+  - name: Idempotency-Key
+    in: header
+    required: true
+    description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+    schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[ -~]+$'}
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_write
+  x-imboy-idempotency: required

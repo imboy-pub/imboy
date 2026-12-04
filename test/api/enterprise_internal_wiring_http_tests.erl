@@ -53,23 +53,23 @@ route_table() ->
     %% escript 直证 routes=50/nonget=33/required=29）；注册形态另由
     %% manifest_v21_entries 断言。
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(50, length(Manifest)),
-    %% 多方法共享 cowboy path，50 条 operation 对应 35 条唯一 path。
+    ?assertEqual(57, length(Manifest)),
+    %% 多方法共享 cowboy path，57 条 operation 对应 42 条唯一 path。
     Wired = Manifest,
-    ?assertEqual(50, length(Wired)),
+    ?assertEqual(57, length(Wired)),
     %% 冻结表用 {name} 占位符语法，cowboy 路由用 :name —— 归一后逐条比对。
     WiredPaths = lists:usort([
         cowboy_path(binary_to_list(maps:get(path, R)))
      || R <- Wired
     ]),
-    ?assertEqual(35, length(WiredPaths)),
+    ?assertEqual(42, length(WiredPaths)),
     lists:foreach(
         fun(P) ->
             ?assert(lists:member(P, Paths))
         end,
         WiredPaths
     ),
-    ?assertEqual(35, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
+    ?assertEqual(42, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
 
     %% ③ internal 前缀不在匿名白名单；零 open 面
     Open = imboy_router:open(),
@@ -98,7 +98,7 @@ manifest_v21_entries_test_() ->
 
 manifest_v21_entries() ->
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(50, length(Manifest)),
+    ?assertEqual(57, length(Manifest)),
     Ids = lists:sort([maps:get(id, R) || R <- Manifest]),
     ?assertEqual(
         [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 50)], Ids
@@ -1333,7 +1333,7 @@ assert_coverage() ->
     Expected =
         lists:sort([maps:get(id, R) || R <- enterprise_internal_routes:routes()]),
     Actual = intbe02_http_support:covered_ids(),
-    ?assertEqual(50, length(Expected)),
+    ?assertEqual(57, length(Expected)),
     ?assertEqual(Expected, Actual, {coverage_gap, Expected -- Actual, Actual -- Expected}),
     write_coverage(Actual).
 

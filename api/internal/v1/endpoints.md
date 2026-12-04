@@ -1,4 +1,4 @@
-# Internal API v1 — 端点参考（50 个 Internal 操作）
+# Internal API v1 — 端点参考（56 个 Internal 操作）
 
 > 与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致；
 > 字段级机器契约见 `../../openapi-internal.yaml`（编辑真源，

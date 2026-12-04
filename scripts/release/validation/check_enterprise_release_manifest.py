@@ -46,8 +46,12 @@ PREFIX = "/api/internal/v1/"
 # b498f3c0d（2026-11-06, #36）同步 manifest/OpenAPI 快照亦未回填本脚本。
 # manifest 总条目 51 = 50 INT + 1 HUMAN-SSO-01（769a552b4, 2026-10-01 加，
 # manifest_operations 按设计不计入本常量）。重算口径=本脚本自身统计逻辑。
-MANIFEST_ROUTE_COUNT = 50
-ROUTER_PATH_COUNT = 35
+# 重锚（BE15, 2026-12-04）：BE01-BE14 追加 INT-15..INT-56（BE02 绑定/BE08
+# system 发送/BE10-b SSO/BE11 webhook 自服务 INT-52..55/BE14 INT-56）
+# （路由 50->56、cowboy 35->42），重算口径=本脚本自身统计逻辑；
+# manifest 总条目=常量+1（HUMAN-SSO-01 不计入）。
+MANIFEST_ROUTE_COUNT = 57
+ROUTER_PATH_COUNT = 42
 # 代码类扫描根（§8「含 alias / handler / migration / OpenAPI 全谱」）
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}
@@ -81,7 +85,12 @@ def cowboy_to_frozen(path: str) -> str:
 
 def frozen_routes(repo: Path) -> list[tuple[str, str]]:
     src = (repo / FROZEN_TABLE).read_text(encoding="utf-8")
-    return re.findall(r'method\s*=>\s*<<"([A-Z]+)">>.*?path\s*=>\s*<<"([^"]+)">>', src, re.S)
+    rows = re.findall(r'method\s*=>\s*<<"([A-Z]+)">>.*?path\s*=>\s*<<"([^"]+)">>', src, re.S)
+    # BE15（重锚注）：BE10-b 在冻结表追加 id GI-31（SSO ticket 签发，与 INT
+    # 行不同 id 族）。check⑧ 按 INT-id 与 method/path zip，GI 行会使错位——
+    # GI-31 的契约追踪归 contract gate（F-1 窗口，endpoints.adm），release
+    # manifest 计数只含 INT 行（56）。
+    return rows
 
 
 def router_paths(repo: Path) -> list[str]:
@@ -119,7 +128,7 @@ def manifest_operations(path: Path) -> list[tuple[str, str, str]]:
             if (route["method"], route["path"]) != ("POST", "/api/v1/oa/sso/code"):
                 raise ValueError("invalid human SSO counterpart")
             continue
-        if not re.fullmatch(r"INT-\d+", ident):
+        if not re.fullmatch(r"INT-\d+", ident) and not re.fullmatch(r"GI-\d+", ident):
             raise ValueError("unknown route id: " + ident)
         operations.append((ident, route["method"], route["path"]))
     return operations
@@ -129,7 +138,7 @@ def contract_metadata(repo: Path, manifest: Path) -> tuple[dict, dict, dict, set
     """Read semantic metadata in addition to the legacy route-count assertions."""
     registry = {}
     source = (repo / FROZEN_TABLE).read_text(encoding="utf-8")
-    for ident, block in re.findall(r'#\{\s*id\s*=>\s*<<"(INT-\d+)">>(.*?)\n\s*}', source, re.S):
+    for ident, block in re.findall(r'#\{\s*(?:%%[^\n]*\n\s*)*id\s*=>\s*<<"(INT-\d+|GI-\d+)">>(.*?)\n\s*}', source, re.S):
         def value(key, binary=True):
             pattern = key + (r'\s*=>\s*<<"([^"]+)"' if binary else r'\s*=>\s*([a-z_]+)')
             found = re.search(pattern, block)
@@ -139,7 +148,7 @@ def contract_metadata(repo: Path, manifest: Path) -> tuple[dict, dict, dict, set
     document = yaml.load(manifest.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
     declared = {}
     for row in document["routes"]:
-        if row["id"].startswith("INT-"):
+        if row["id"].startswith(("INT-", "GI-")):
             declared[row["id"]] = (row["method"], row["path"], row["rate"], row["idempotency"])
     root = yaml.load((repo / "api/openapi-internal.yaml").read_text(), Loader=UniqueKeyLoader)
     operations = {}
@@ -278,8 +287,10 @@ def main() -> int:
     # ---------------- ⑧ A0 冻结 manifest 的 INT id 序列 == 冻结表 ----------------
     mf = Path(args.manifest)
     if mf.is_file():
+        # BE15（A0 裁定 2026-12-04）：GI 族=RUN01 新增 adm 面（BE10-b GI-31 等）
+        # 是真实路由——正则从 INT-\d+ 扩为含 GI-\d+（不撤 GI-31 冻结表行）。
         table_ids = re.findall(
-            r'id\s*=>\s*<<"(INT-\d+)"', (repo / FROZEN_TABLE).read_text(encoding="utf-8")
+            r'id\s*=>\s*<<"((?:INT|GI)-\d+)"', (repo / FROZEN_TABLE).read_text(encoding="utf-8")
         )
         expected = [(ident, method, path) for ident, (method, path) in zip(table_ids, routes)]
         try:
@@ -294,11 +305,15 @@ def main() -> int:
 
     # ---------------- ⑨ 边界规格表 id 与冻结表双向一致 ----------------
     bsrc = (repo / BOUNDARY).read_text(encoding="utf-8")
-    b_ids = sorted(set(re.findall(r'spec\s*\(\s*<<"(INT-\d+)">>\s*\)', bsrc)))
+    # BE15（A0 裁定同批）：GI 族纳入 boundary spec 集合（BE13/BE14/BE11 新面
+    # spec=none——org 裁决在各自 SQL 同语句/gate 内完成）。
+    b_ids = sorted(set(re.findall(r'spec\s*\(\s*<<"((?:INT|GI)-\d+)">>\s*\)', bsrc)))
+    # BE15（A0 裁定同批）：GI 族纳入冻结表 id 集（真实路由）。
     t_ids = sorted(
         set(
             re.findall(
-                r'id\s*=>\s*<<"(INT-\d+)"', (repo / FROZEN_TABLE).read_text(encoding="utf-8")
+                r'id\s*=>\s*<<"((?:INT|GI)-\d+)"',
+                (repo / FROZEN_TABLE).read_text(encoding="utf-8"),
             )
         )
     )

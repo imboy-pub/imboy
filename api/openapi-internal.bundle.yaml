@@ -14,8 +14,8 @@ info:
   x-stability: stable
   summary: IMBoy 企业内部集成 API（Internal API v1，冻结）
   description: |
-    本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 35 条
-    path（50 个操作）。受众为企业 OA / 第三方集成系统开发者。
+    本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 42 条
+    path（57 个操作）。受众为企业 OA / 第三方集成系统开发者。
 
     **认证**：仅使用 HMAC-SHA256 请求签名。
     签名头为 X-Imboy-Credential、X-Imboy-Timestamp、X-Imboy-Nonce、X-Imboy-Signature；
@@ -156,6 +156,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -201,6 +202,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -254,6 +256,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -298,6 +301,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -342,6 +346,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -462,6 +467,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -506,6 +512,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -551,6 +558,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -597,6 +605,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -641,6 +650,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -692,6 +702,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -736,6 +747,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -780,6 +792,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -893,6 +906,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -937,6 +951,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -982,6 +997,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1028,6 +1044,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1072,6 +1089,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1123,6 +1141,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1167,6 +1186,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1211,6 +1231,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1316,6 +1337,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1360,6 +1382,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1405,6 +1428,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1458,6 +1482,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1502,6 +1527,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1546,6 +1572,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1673,6 +1700,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1717,6 +1745,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1762,6 +1791,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1815,6 +1845,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1859,6 +1890,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -1903,6 +1935,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2038,6 +2071,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2082,6 +2116,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2127,6 +2162,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2172,6 +2208,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2216,6 +2253,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2266,6 +2304,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2310,6 +2349,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2483,6 +2523,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2527,6 +2568,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2572,6 +2614,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2617,6 +2660,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2661,6 +2705,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2711,6 +2756,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2755,6 +2801,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2926,6 +2973,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -2970,6 +3018,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3015,6 +3064,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3060,6 +3110,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3104,6 +3155,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3154,6 +3206,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3198,6 +3251,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3307,6 +3361,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3351,6 +3406,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3396,6 +3452,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3441,6 +3498,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3485,6 +3543,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3535,6 +3594,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3579,6 +3639,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3622,6 +3683,7 @@ paths:
                         - invalid_credential
                         - credential_expired
                         - application_disabled
+                        - integration_system_disabled
                         - organization_disabled
                         - organization_boundary_violation
                         - resource_not_found
@@ -3869,6 +3931,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3913,6 +3976,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -3958,6 +4022,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4003,6 +4068,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4047,6 +4113,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4097,6 +4164,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4141,6 +4209,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4394,6 +4463,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4438,6 +4508,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4483,6 +4554,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4529,6 +4601,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4573,6 +4646,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4619,6 +4693,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4663,6 +4738,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4707,6 +4783,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4847,6 +4924,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4891,6 +4969,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4936,6 +5015,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -4989,6 +5069,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5033,6 +5114,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5077,6 +5159,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5213,6 +5296,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5257,6 +5341,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5302,6 +5387,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5355,6 +5441,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5399,6 +5486,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5443,6 +5531,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5572,6 +5661,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5616,6 +5706,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5661,6 +5752,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5707,6 +5799,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5751,6 +5844,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5795,6 +5889,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5846,6 +5941,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5890,6 +5986,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -5934,6 +6031,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6055,6 +6153,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6099,6 +6198,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6144,6 +6244,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6190,6 +6291,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6241,6 +6343,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6285,6 +6388,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6329,6 +6433,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6449,6 +6554,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6493,6 +6599,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6538,6 +6645,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6584,6 +6692,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6628,6 +6737,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6679,6 +6789,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6723,6 +6834,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6767,6 +6879,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6870,6 +6983,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6914,6 +7028,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -6959,6 +7074,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7005,6 +7121,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7049,6 +7166,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7100,6 +7218,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7144,6 +7263,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7188,6 +7308,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7327,6 +7448,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7371,6 +7493,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7416,6 +7539,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7462,6 +7586,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7513,6 +7638,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7557,6 +7683,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7601,6 +7728,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7721,6 +7849,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7765,6 +7894,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7810,6 +7940,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7856,6 +7987,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7900,6 +8032,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7944,6 +8077,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -7995,6 +8129,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8039,6 +8174,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8083,6 +8219,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8201,6 +8338,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8245,6 +8383,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8290,6 +8429,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8336,6 +8476,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8380,6 +8521,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8424,6 +8566,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8475,6 +8618,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8519,6 +8663,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8563,6 +8708,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8726,6 +8872,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8770,6 +8917,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8815,6 +8963,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8861,6 +9010,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8905,6 +9055,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -8949,6 +9100,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9000,6 +9152,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9044,6 +9197,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9088,6 +9242,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9286,6 +9441,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9330,6 +9486,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9375,6 +9532,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9421,6 +9579,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9465,6 +9624,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9509,6 +9669,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9560,6 +9721,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9604,6 +9766,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9648,6 +9811,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9842,6 +10006,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9886,6 +10051,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9931,6 +10097,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -9977,6 +10144,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10021,6 +10189,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10065,6 +10234,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10116,6 +10286,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10160,6 +10331,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10204,6 +10376,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10402,6 +10575,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10450,6 +10624,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10498,6 +10673,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10542,6 +10718,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10587,6 +10764,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10633,6 +10811,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10688,6 +10867,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10732,6 +10912,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10776,6 +10957,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10895,6 +11077,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10939,6 +11122,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -10984,6 +11168,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11030,6 +11215,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11074,6 +11260,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11125,6 +11312,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11169,6 +11357,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11213,6 +11402,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11375,6 +11565,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11419,6 +11610,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11464,6 +11656,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11510,6 +11703,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11554,6 +11748,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11605,6 +11800,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11649,6 +11845,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11693,6 +11890,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11811,6 +12009,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11855,6 +12054,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11900,6 +12100,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11946,6 +12147,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -11990,6 +12192,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12034,6 +12237,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12085,6 +12289,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12129,6 +12334,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12173,6 +12379,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12345,6 +12552,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12389,6 +12597,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12434,6 +12643,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12480,6 +12690,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12531,6 +12742,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12575,6 +12787,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12619,6 +12832,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12801,6 +13015,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12846,6 +13061,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12899,6 +13115,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12943,6 +13160,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -12987,6 +13205,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13087,6 +13306,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13131,6 +13351,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13176,6 +13397,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13222,6 +13444,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13266,6 +13489,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13317,6 +13541,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13361,6 +13586,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13405,6 +13631,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13520,6 +13747,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13564,6 +13792,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13609,6 +13838,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13655,6 +13885,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13706,6 +13937,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13750,6 +13982,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13794,6 +14027,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13919,6 +14153,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -13963,6 +14198,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14008,6 +14244,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14061,6 +14298,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14105,6 +14343,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14149,6 +14388,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14267,6 +14507,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14311,6 +14552,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14356,6 +14598,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14402,6 +14645,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14446,6 +14690,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14497,6 +14742,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14541,6 +14787,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14585,6 +14832,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14720,6 +14968,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14764,6 +15013,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14809,6 +15059,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14862,6 +15113,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14906,6 +15158,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -14950,6 +15203,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15088,6 +15342,7 @@ paths:
                         - invalid_credential
                         - credential_expired
                         - application_disabled
+                        - integration_system_disabled
                         - organization_disabled
                         - organization_boundary_violation
                         - resource_not_found
@@ -15126,6 +15381,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15170,6 +15426,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15215,6 +15472,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15261,6 +15519,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15312,6 +15571,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15356,6 +15616,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15400,6 +15661,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15520,6 +15782,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15564,6 +15827,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15609,6 +15873,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15655,6 +15920,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15706,6 +15972,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15750,6 +16017,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15794,6 +16062,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -15941,6 +16210,7 @@ paths:
                         - invalid_credential
                         - credential_expired
                         - application_disabled
+                        - integration_system_disabled
                         - organization_disabled
                         - organization_boundary_violation
                         - resource_not_found
@@ -15979,6 +16249,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16023,6 +16294,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16068,6 +16340,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16114,6 +16387,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16165,6 +16439,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16209,6 +16484,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16253,6 +16529,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16438,6 +16715,7 @@ paths:
                         - invalid_credential
                         - credential_expired
                         - application_disabled
+                        - integration_system_disabled
                         - organization_disabled
                         - organization_boundary_violation
                         - resource_not_found
@@ -16476,6 +16754,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16520,6 +16799,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16565,6 +16845,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16611,6 +16892,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16662,6 +16944,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16706,6 +16989,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16750,6 +17034,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16926,6 +17211,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -16970,6 +17256,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17015,6 +17302,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17068,6 +17356,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17112,6 +17401,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17156,6 +17446,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17266,6 +17557,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17310,6 +17602,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17355,6 +17648,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17401,6 +17695,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17452,6 +17747,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17496,6 +17792,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17540,6 +17837,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17689,6 +17987,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17733,6 +18032,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17778,6 +18078,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17831,6 +18132,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17875,6 +18177,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -17919,6 +18222,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18022,6 +18326,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18066,6 +18371,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18111,6 +18417,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18157,6 +18464,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18201,6 +18509,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18252,6 +18561,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18296,6 +18606,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18340,6 +18651,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18526,6 +18838,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18570,6 +18883,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18615,6 +18929,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18661,6 +18976,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18712,6 +19028,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18756,6 +19073,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18800,6 +19118,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18906,6 +19225,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18950,6 +19270,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -18995,6 +19316,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19041,6 +19363,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19085,6 +19408,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19136,6 +19460,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19180,6 +19505,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19224,6 +19550,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19395,6 +19722,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19439,6 +19767,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19484,6 +19813,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19530,6 +19860,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19574,6 +19905,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19625,6 +19957,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19669,6 +20002,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -19713,6 +20047,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20107,6 +20442,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20151,6 +20487,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20196,6 +20533,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20242,6 +20580,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20286,6 +20625,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20330,6 +20670,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20381,6 +20722,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20425,6 +20767,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20469,6 +20812,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20489,6 +20833,281 @@ paths:
                       code:
                         enum:
                         - security_gate_closed
+  /api/internal/v1/integration/bindings:
+    post:
+      tags:
+      - internal
+      summary: 集成系统绑定自服务回执重放（INT-51）
+      description: |
+        绑定 intake 的幂等重放面：同一 (system, idempotency-key) 重放首次受理结果。触发与归属校验同语句完成（O-02(b) enterprise lane 只读面）。
+      operationId: integrationBindingReplay
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[ -~]+$
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
+  /api/internal/v1/integration/webhook:
+    put:
+      tags:
+      - internal
+      summary: 集成系统 Webhook 端点自配置（INT-52，upsert）
+      description: |
+        F-4 新路径族（system 自服务）。secret_once 仅在首建/rotate 响应出现一次；同一 (organization, system) 唯一活配置。
+      operationId: integrationWebhookConfigure
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[ -~]+$
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - url
+              - events
+              properties:
+                url:
+                  type: string
+                events:
+                  type: array
+                  items:
+                    type: string
+                status:
+                  type: string
+                  enum:
+                  - enabled
+                  - disabled
+                rotate:
+                  type: boolean
+  /api/internal/v1/integration/webhook/deliveries:
+    get:
+      tags:
+      - internal
+      summary: 集成系统 Webhook 投递列表（INT-53，CURSOR-V2 keyset）
+      description: |
+        system 族投递元数据读面（无 payload/无 secret）。归属按 (org, system) 双列过滤；cursor/page_size/status 同 App 族方言。
+      operationId: integrationWebhookDeliveries
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: cursor
+        in: query
+        schema:
+          type: string
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+      - name: status
+        in: query
+        schema:
+          type: string
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_read
+      x-imboy-idempotency: not_required
+  /api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay:
+    post:
+      tags:
+      - internal
+      summary: 集成系统 Webhook 投递重放（INT-54，system leg）
+      description: |
+        与 App 重放共享同一 replay 核与 uq_ewh_delivery_replay_inflight 在途唯一仲裁；仅终态（success/dead）可重放。
+      operationId: integrationWebhookReplay
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: delivery_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[ -~]+$
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
+  /api/internal/v1/integration/webhook/test-delivery:
+    post:
+      tags:
+      - internal
+      summary: 集成系统 Webhook 测试投递（INT-55，webhook.ping）
+      description: |
+        向当前已配置且 enabled 的端点投递一条合成 webhook.ping 事件（验证回调链路）；不入订阅白名单。
+      operationId: integrationWebhookTestDelivery
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[ -~]+$
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
+  /api/internal/v1/sso/login/tickets:
+    post:
+      tags:
+      - internal
+      summary: 可信身份断言换 SSO 登录 ticket（GI-31，INT-51 绑定前置；仅 login 范围=ADR-000-15 G-4）
+      description: |
+        第三方系统后端（持接入密钥）提交可信身份断言（HMAC 签名，canonical 首行
+        IMBOY-ASSERTION-V1 域分隔），IMBoy 验证（系统身份→绑定→唯一映射→签名→nonce→
+        重放→iat≤now+300 时间窗→aud 缺省拒绝）后签发一次性 code/ticket（PKCE S256）。
+        断言 nonce 与请求 nonce 按用途域分键。SSO 只证明身份不授予权限；会话=普通 Human
+        登录等价（G-6 非唯一映射 fail-closed）。断言原文/Secret 零入审计。
+      operationId: integrationSsoLoginTicketIssue
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[ -~]+$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - iss
+              - ext_org
+              - ext_sub
+              - iat
+              - exp
+              - nonce
+              - aud
+              - signature
+              properties:
+                iss:
+                  type: string
+                  description: 签发系统接入密钥 ID（ibs_ 前缀）
+                ext_org:
+                  type: string
+                  description: 来源侧外部企业 ID（须与 X-Imboy-Organization 头逐字节一致）
+                ext_sub:
+                  type: string
+                  description: 来源侧外部用户 ID（须已在 BE05 映射）
+                iat:
+                  type: integer
+                  format: int64
+                exp:
+                  type: integer
+                  format: int64
+                nonce:
+                  type: string
+                aud:
+                  type: string
+                  description: 受众（缺省拒绝，无通配）
+                code_challenge:
+                  type: string
+                  description: PKCE S256 challenge（43..128）
+                signature:
+                  type: string
+                  description: 断言 HMAC 签名（IMBOY-ASSERTION-V1 canonical）
+      responses:
+        '200':
+          description: 一次性 ticket 签发（exchange 由公开端点 GI-32 完成）
+        '401':
+          description: 认证/断言验证失败（assertion_expired/assertion_replay/audience_mismatch 等）
+        '404':
+          description: 映射不存在或唯一性 fail-closed（G-6）
+  /api/internal/v1/conversations/{conversation_id}/notifications:
+    post:
+      tags:
+      - internal
+      summary: System 自动通知入 CS 会话（INT-56，ADR-07 强制门）
+      description: |
+        ADR-07：门=System 投递入 CS 域唯一合法路径——同事务首条只读谓词
+        `status <> 'closed'`（与 uq_csss_org_conv_open 逐字一致）；无开放会话 → cs_session_required 零副作用（E2E06 五表 Oracle）；已关闭会话视为无（不隐式重开）。O-01 拒绝零 webhook failed 事件；O-10 拒绝零审计行。sender_mode 不设（零身份字段，BE03 Ctx 承载）。
+      operationId: systemNotificationIntoConversation
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        description: 目标顾客 conversation TSID（org 归属同语句裁决）。
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[ -~]+$
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
   /api/internal/v1/customer-service/seats:
     get:
       tags:
@@ -20606,6 +21225,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20650,6 +21270,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20695,6 +21316,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20741,6 +21363,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20792,6 +21415,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20836,6 +21460,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20880,6 +21505,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -20988,6 +21614,7 @@ paths:
                         - invalid_credential
                         - credential_expired
                         - application_disabled
+                        - integration_system_disabled
                         - organization_disabled
                         - organization_boundary_violation
                         - resource_not_found
@@ -21026,6 +21653,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21070,6 +21698,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21115,6 +21744,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21161,6 +21791,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21212,6 +21843,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21256,6 +21888,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21300,6 +21933,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21433,6 +22067,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21477,6 +22112,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21522,6 +22158,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21568,6 +22205,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21619,6 +22257,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21663,6 +22302,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21707,6 +22347,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21824,6 +22465,7 @@ paths:
                         - invalid_credential
                         - credential_expired
                         - application_disabled
+                        - integration_system_disabled
                         - organization_disabled
                         - organization_boundary_violation
                         - resource_not_found
@@ -21862,6 +22504,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21906,6 +22549,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21951,6 +22595,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -21997,6 +22642,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -22048,6 +22694,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -22092,6 +22739,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found
@@ -22136,6 +22784,7 @@ paths:
                           - invalid_credential
                           - credential_expired
                           - application_disabled
+                          - integration_system_disabled
                           - organization_disabled
                           - organization_boundary_violation
                           - resource_not_found

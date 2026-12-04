@@ -12,6 +12,10 @@ def uncomment(source):
 
 
 def get_routes_expressions(source):
+    # BE15 (F-1 batch hardening): ASCII parens inside Erlang comments drift
+    # the naive depth counter (BE01-BE14 comments are the empirical case),
+    # so strip comments before scanning (uncomment keeps quoted strings).
+    source = uncomment(source)
     heads = list(re.finditer(r'^get_routes\(\)\s*->', source, re.M))
     if not heads:
         return []
@@ -67,6 +71,13 @@ def registered_talk_record(source):
     for expression in expressions[:-1]:
         match = re.fullmatch(r'([A-Z][A-Za-z0-9_]*)\s*=\s*(.*)', expression, re.S)
         if not match:
+            # BE17 (ADR-000-14 F-4) introduced a bare owner-claim routes
+            # augmentation expression inside the assignment chain (verbatim
+            # `enterprise_owner_claim_routes()`); it consumes the same pruned
+            # CS/EB feature set, so allow it verbatim and fail closed on any
+            # other unknown form.
+            if re.fullmatch(r'enterprise_owner_claim_routes\(\)', expression):
+                continue
             raise ValueError('Unsupported get_routes expression')
         assignments.append((match.group(1), re.sub(r'\s+', '', match.group(2))))
     if [name for name, _ in assignments] != names:

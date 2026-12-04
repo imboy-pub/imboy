@@ -3413,6 +3413,59 @@
               }
             }
           ]
+        },
+        {
+          "name": "GI-31 SSO login ticket issue (provisional)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Imboy-Access-Key-Id",
+                "value": "{{ibs_access_key_id}}"
+              },
+              {
+                "key": "X-Imboy-Signature",
+                "value": "{{signature}}"
+              },
+              {
+                "key": "X-Imboy-Timestamp",
+                "value": "{{timestamp}}"
+              },
+              {
+                "key": "X-Imboy-Nonce",
+                "value": "{{nonce}}"
+              },
+              {
+                "key": "X-Imboy-Organization",
+                "value": "{{external_organization_id}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/sso/login/tickets",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "sso",
+                "login",
+                "tickets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"iss\": \"ibs_example\",\n  \"ext_org\": \"ext-org-1\",\n  \"ext_sub\": \"ext-user-1\",\n  \"iat\": 0,\n  \"exp\": 0,\n  \"nonce\": \"unique-nonce\",\n  \"aud\": \"imboy\",\n  \"code_challenge\": \"pkce_s256_challenge\",\n  \"signature\": \"assertion_signature\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "BE10 GI-31 (provisional): trusted identity assertion -> one-time SSO login ticket (ADR-09; login scope only per G-4; assertion nonce keyed separately from request nonce)."
+          },
+          "response": []
         }
       ]
     },
@@ -4640,6 +4693,211 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "系统集成（ibs_ 密钥域）",
+      "item": [
+        {
+          "name": "INT-51 绑定回执重放",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/integration/bindings",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "integration",
+                "bindings"
+              ]
+            },
+            "description": "绑定 intake 幂等重放面。"
+          }
+        },
+        {
+          "name": "INT-52 Webhook 配置",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/integration/webhook",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "integration",
+                "webhook"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://example.com/hook\",\n  \"events\": [\"message.enterprise.accepted\"],\n  \"status\": \"enabled\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "system 自服务 upsert；secret_once 仅首建/rotate 一次。"
+          }
+        },
+        {
+          "name": "INT-53 投递列表",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/integration/webhook/deliveries?page_size=20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "integration",
+                "webhook",
+                "deliveries"
+              ],
+              "query": [
+                {
+                  "key": "page_size",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "CURSOR-V2 keyset；元数据读面无 payload。"
+          }
+        },
+        {
+          "name": "INT-54 重放投递",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/integration/webhook/deliveries/{{delivery_id}}/replay",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "integration",
+                "webhook",
+                "deliveries",
+                ":delivery_id",
+                "replay"
+              ],
+              "variable": [
+                {
+                  "key": "delivery_id",
+                  "value": "{{delivery_id}}"
+                }
+              ]
+            },
+            "description": "system leg 重放；共享在途唯一仲裁。"
+          }
+        },
+        {
+          "name": "INT-55 测试投递",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/integration/webhook/test-delivery",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "integration",
+                "webhook",
+                "test-delivery"
+              ]
+            },
+            "description": "合成 webhook.ping；不入订阅白名单。"
+          }
+        },
+        {
+          "name": "INT-56 会话自动通知",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/conversations/{{conversation_id}}/notifications",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "conversations",
+                ":conversation_id",
+                "notifications"
+              ],
+              "variable": [
+                {
+                  "key": "conversation_id",
+                  "value": "{{conversation_id}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "ADR-07 强制门：无开放会话 → cs_session_required 零副作用；请求体零标识字段。"
+          }
         }
       ]
     }

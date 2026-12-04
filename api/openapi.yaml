@@ -1989,6 +1989,20 @@ paths:
     $ref: './paths/internal/v1/channel/detail.yaml'
   /api/internal/v1/channels/{channel_id}/messages:
     $ref: './paths/internal/v1/channel/messages.yaml'
+  /api/internal/v1/integration/bindings:
+    $ref: './paths/internal/v1/integration/bindings.yaml'
+  /api/internal/v1/integration/webhook:
+    $ref: './paths/internal/v1/integration/webhook.yaml'
+  /api/internal/v1/integration/webhook/deliveries:
+    $ref: './paths/internal/v1/integration/webhook-deliveries.yaml'
+  /api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay:
+    $ref: './paths/internal/v1/integration/webhook-replay.yaml'
+  /api/internal/v1/integration/webhook/test-delivery:
+    $ref: './paths/internal/v1/integration/webhook-test-delivery.yaml'
+  /api/internal/v1/sso/login/tickets:
+    $ref: './paths/internal/v1/sso/login-tickets.yaml'
+  /api/internal/v1/conversations/{conversation_id}/notifications:
+    $ref: './paths/internal/v1/conversation/notifications.yaml'
   /api/internal/v1/customer-service/seats:
     $ref: './paths/internal/v1/customer-service/seats.yaml'
   /api/internal/v1/customer-service/seats/{business_identity_id}:
