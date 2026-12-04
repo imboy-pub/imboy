@@ -644,7 +644,7 @@ jobs:
         # config/sys 口径零改动即连；scratch 容器随 runner 销毁。
         run: |
           set -euo pipefail
-          docker run -d --name imboy_pg_eunit             -e POSTGRES_USER=imboy_user             -e POSTGRES_PASSWORD=abc54321             -e POSTGRES_DB=imboy_v1             -p 4323:5432 imboy-pg18:ci
+          docker run -d --name imboy_pg_eunit             -e POSTGRES_USER=imboy_user             -e POSTGRES_PASSWORD=abc54321             -e POSTGRES_DB=imboy_v1             -p 4323:5432 imboy-pg18:ci             -c max_connections=200
           for i in $(seq 1 60); do
             # The entrypoint temporary server only listens on Unix sockets.
             # TCP becomes available after all init scripts complete successfully.

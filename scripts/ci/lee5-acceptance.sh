@@ -48,13 +48,16 @@ erl -noshell -pa ebin deps/*/ebin -eval '
     <<"garage-primary-public">> => Root(<<"garage-primary-public">>, public_bucket)}},
   NoMigration = lists:keystore(auto_migrate, 1, Imboy, {auto_migrate, false}),
   %% The 100-way LEE-5 oracle verifies PostgreSQL row-lock arbitration, not
-  %% the production admission ceiling. Raise only the disposable test fixture
-  %% PG guard; production remains at 80 and pooler still caps live connections.
+  %% production admission or pool sizing. Increase both limits only in this
+  %% disposable fixture; production remains max_in_flight/max_count=80.
   Guards = proplists:get_value(dependency_guards, Imboy),
   #{pgsql := PgGuard} = Guards,
   TestGuards = Guards#{pgsql := PgGuard#{max_in_flight => 128}},
+  PgConf = proplists:get_value(pg_conf, NoMigration),
+  TestPgConf = PgConf#{max_count => 128},
+  TestImboyWithPg = lists:keystore(pg_conf, 1, NoMigration, {pg_conf, TestPgConf}),
   TestImboy = lists:keystore(
-    dependency_guards, 1, NoMigration, {dependency_guards, TestGuards}),
+    dependency_guards, 1, TestImboyWithPg, {dependency_guards, TestGuards}),
   SafeImboy = lists:keystore(attachment_storage_registry, 1, TestImboy,
     {attachment_storage_registry, Registry}),
   SafeTerms = lists:keystore(imboy, 1, Terms, {imboy, SafeImboy}),
