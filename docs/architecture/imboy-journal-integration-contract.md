@@ -160,3 +160,16 @@ Failure semantics:
 - Crash after Journal checkpoint: PG was committed first, so the corresponding WAL can safely be reclaimed.
 - **Never** advance the Journal checkpoint before committing PG projection; otherwise a PG failure could cause Journal to reclaim the only replayable message payload.
 
+
+## 10. C2C 当前调用链复核 / C2C call-path re-audit
+
+**Observed current behaviour / 当前观察：**
+
+- `msg_journal_writer:append/1` exists and maps Ra committed/duplicate/timeout-unknown outcomes, but no call site in `msg_c2c_logic` invokes it.
+- `msg_c2c_logic:stage_and_send_c2c/11` still invokes `msg_store_ds:stage_with_sequence/13` (with a reply-reference overload), sends SERVER_ACK using the returned PostgreSQL conversation sequence, then calls `msg_store_ds:enqueue/3`.
+- Async delivery still loads `c2c_delivery_snapshot/5`, reply-source data, assembles the delivery envelope, sends to recipient devices, syncs sender devices, and triggers offline push.
+- This means Journal is not yet the source of truth for C2C acceptance, sequence assignment, realtime delivery, or offline replay.
+
+**Cutover rule / 切换规则：** Do not replace the PostgreSQL staging call with Journal append in isolation. The first production vertical slice must include a committed-event delivery consumer, durable delivery retry state, idempotent PostgreSQL projection and checkpoint in one transaction, Journal-backed offline backfill/history path, and authorization lease. Only then may SERVER_ACK move to the Journal quorum-commit boundary.
+
+**中文：** 不允许只把 PostgreSQL staging 调用替换成 Journal append。第一条生产垂直链路必须同时具备 committed-event 投递消费者、可靠投递重试状态、同一事务内幂等 PG 投影与 checkpoint、Journal 离线补拉/历史读取路径，以及权限租约。全部验证后才能将 SERVER_ACK 移到 Journal quorum commit 边界。
