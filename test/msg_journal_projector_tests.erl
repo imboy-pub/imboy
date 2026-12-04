@@ -3,20 +3,30 @@
 
 missing_callback_fails_closed_test() ->
     ok = application:set_env(imboy, projector_callback, undefined),
-    ?assertMatch({error, invalid_journal_projector_configuration},
-                 msg_journal_projector:start_link()).
+    assert_invalid_configuration().
 
 non_exporting_callback_fails_closed_test() ->
     ok = application:set_env(imboy, projector_callback, lists),
-    ?assertMatch({error, invalid_journal_projector_configuration},
-                 msg_journal_projector:start_link()).
+    assert_invalid_configuration().
 
 invalid_batch_size_fails_closed_test() ->
     ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
     ok = application:set_env(imboy, batch_size, 0),
-    ?assertMatch({error, invalid_journal_projector_configuration},
-                 msg_journal_projector:start_link()),
+    assert_invalid_configuration(),
     application:unset_env(imboy, batch_size).
+
+%% A rejecting OTP start_link can signal its linked caller as well as
+%% returning the startup error. Keep the EUnit process outside that link.
+assert_invalid_configuration() ->
+    {Pid, Ref} = spawn_monitor(fun() ->
+        process_flag(trap_exit, true),
+        exit({start_result, msg_journal_projector:start_link()})
+    end),
+    receive
+        {'DOWN', Ref, process, Pid, Result} ->
+            ?assertEqual({start_result, {error, invalid_journal_projector_configuration}}, Result)
+    after 1000 -> error(projector_start_timeout)
+    end.
 
 timeout_override_is_bounded_test() ->
     ok = application:set_env(imboy, timeout_ms, 250),
@@ -87,3 +97,83 @@ unregistered_consumer_is_rejected_test() ->
 empty_consumer_is_rejected_test() ->
     ?assertEqual({error, invalid_projector_consumer_id},
                  msg_journal_projector:validate_journal_contract(wal, <<>>)).
+
+%% A fresh VM keeps Ra's node-global applications and directories isolated.
+wal_replay_and_checkpoint_test_() ->
+    {timeout, 30, fun() ->
+        Dir = filename:join(os:getenv("TMPDIR", "/tmp"),
+            "imboy-projector-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(16)))),
+        ok = file:make_dir(Dir),
+        try pure_mock_fixture:run(fun() -> wal_replay_and_checkpoint(Dir) end)
+        after file:del_dir_r(Dir)
+        end
+    end}.
+
+wal_replay_and_checkpoint(Dir) ->
+    ok = file:set_cwd(Dir),
+    Consumer = <<"pg_projector">>,
+    Partition = <<"c2c:1:2">>,
+    ok = application:load(imboy_journal),
+    ok = application:set_env(imboy_journal, data_dir, filename:join(Dir, "journal")),
+    ok = application:set_env(imboy_journal, storage_engine, wal),
+    ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
+    {ok, _} = application:ensure_all_started(imboy_journal),
+    ok = application:set_env(imboy, consumer_id, Consumer),
+    ok = application:set_env(imboy, poll_interval_ms, 60000),
+    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+    Owner = self(),
+    ok = meck:new(msg_journal_projector_test_callback, [no_link]),
+    Event = #{event_id => <<"alice-1">>, idempotency_key => <<"phone-1">>,
+              partition_key => Partition, schema_version => 1,
+              event_type => <<"message.c2c.accepted">>, payload => <<0, 255, 127>>},
+    ExpectedPage = [Event#{partition_seq => 1}],
+    {ok, {ok, committed, _, Partition, 1}, _} = imboy_journal:append(Event),
+    meck:expect(msg_journal_projector_test_callback, project_batch,
+        fun(C, P, Page) -> Owner ! {attempted, C, P, Page}, {error, pg_unavailable} end),
+    {ok, Pid1} = msg_journal_projector:start_link(),
+    ?assertMatch(#{projected_batches := 0, last_error := {projection, pg_unavailable}},
+                 msg_journal_projector:status()),
+    ?assertEqual({attempted, Consumer, Partition, ExpectedPage}, next_projection_attempt()),
+    ?assertMatch({ok, {_, 0}, _}, imboy_journal:checkpoint_position(Consumer, Partition)),
+    ok = gen_server:stop(Pid1),
+    meck:expect(msg_journal_projector_test_callback, project_batch,
+        fun(C, P, Page) -> Owner ! {replayed, C, P, Page}, ok end),
+    {ok, Pid2} = msg_journal_projector:start_link(),
+    ?assertMatch(#{projected_batches := 1, last_error := undefined},
+                 msg_journal_projector:status()),
+    ?assertEqual({replayed, Consumer, Partition, ExpectedPage}, next_projection_attempt()),
+    {ok, {Position, 1}, _} = imboy_journal:checkpoint_position(Consumer, Partition),
+    Pid2 ! poll,
+    ?assertMatch(#{projected_batches := 1}, msg_journal_projector:status()),
+    %% Completed partitions don't submit an empty read command on every poll.
+    ?assertMatch({ok, {Position, 1}, _}, imboy_journal:checkpoint_position(Consumer, Partition)),
+    ok = gen_server:stop(Pid2).
+
+checkpoint_requires_exact_machine_ack_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun checkpoint_requires_exact_machine_ack/0) end}.
+
+checkpoint_requires_exact_machine_ack() ->
+    Consumer = <<"pg_projector">>,
+    Partition = <<"c2c:1:2">>,
+    Page = [#{partition_key => Partition, partition_seq => 1}],
+    ok = meck:new(imboy_journal, [no_link]),
+    meck:expect(imboy_journal, storage_engine, 0, wal),
+    meck:expect(imboy_journal, list_partitions, 0, {ok, [], node()}),
+    meck:expect(imboy_journal, checkpoint_position, 2, {ok, 0}),
+    meck:expect(imboy_journal, read_partition_page, 4, {ok, {ok, Page}, node()}),
+    ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
+    ok = application:set_env(imboy, consumer_id, Consumer),
+    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+    {ok, Pid} = msg_journal_projector:start_link(),
+    lists:foreach(fun(MachineReply) ->
+        Reply = {ok, MachineReply, node()},
+        meck:expect(imboy_journal, checkpoint, 4, Reply),
+        ?assertEqual({error, {journal_checkpoint_failed, Reply}},
+                     msg_journal_projector:run_partition_once(Partition)),
+        ?assertMatch(#{projected_batches := 0, last_error := {journal_checkpoint, Reply}},
+                     msg_journal_projector:status())
+    end, [{error, unknown_consumer}, {ok, checkpointed, 2}]),
+    ok = gen_server:stop(Pid).
+
+next_projection_attempt() ->
+    receive Message -> Message after 1000 -> timeout end.

@@ -67,8 +67,8 @@ handle_info(poll, #{running := false} = State) ->
     case journal_partitions(State) of
         {ok, Partitions} ->
             NewState = lists:foldl(
-                fun(Partition, AccState) ->
-                    element(2, project_partition(Partition, AccState))
+                fun({Partition, HighSeq}, AccState) ->
+                    element(2, project_partition(Partition, HighSeq, AccState))
                 end,
                 State#{running => true},
                 Partitions
@@ -98,31 +98,16 @@ call_timeout_ms() ->
     env(timeout_ms, ?DEFAULT_TIMEOUT_MS) + 1000.
 
 project_partition(Partition, State) ->
+    project_partition(Partition, unknown, State).
+
+project_partition(Partition, HighSeq, State) ->
     Consumer = maps:get(consumer_id, State),
-    Callback = maps:get(callback, State),
-    BatchSize = maps:get(batch_size, State),
-    Timeout = maps:get(timeout_ms, State),
-    case imboy_journal:checkpoint_position(Consumer, Partition) of
-        {ok, Position, _ServerId} when is_integer(Position), Position >= 0 ->
-            FromSeq = Position + 1,
-            case read_page(Partition, FromSeq, BatchSize, Timeout) of
-                {ok, Events} when is_list(Events), Events =/= [] ->
-                    case validate_event_page(Partition, FromSeq, Events) of
-                        ok -> project_validated_page(Callback, Consumer, Partition, Events, State);
-                        {error, Reason} ->
-                            {{error, {invalid_journal_page, Reason}},
-                             State#{last_error => {invalid_journal_page, Reason}}}
-                    end;
-                {ok, []} ->
-                    {ok, State};
-                {timeout, _} = TimeoutResult ->
-                    {{error, TimeoutResult}, State#{last_error => TimeoutResult}};
-                Error ->
-                    {{error, {journal_read_failed, Error}},
-                     State#{last_error => {journal_read, Error}}}
-            end;
+    case query_reply(imboy_journal:checkpoint_position(Consumer, Partition)) of
         {ok, Position} when is_integer(Position), Position >= 0 ->
-            project_from_position(Partition, Position, State);
+            case is_integer(HighSeq) andalso Position >= HighSeq of
+                true -> {ok, State};
+                false -> project_from_position(Partition, Position, State)
+            end;
         Error ->
             {{error, {checkpoint_position_failed, Error}},
              State#{last_error => {checkpoint_position, Error}}}
@@ -134,7 +119,7 @@ project_validated_page(Callback, Consumer, Partition, Events, State) ->
         ok ->
             LastSeq = maps:get(partition_seq, lists:last(Events)),
             case imboy_journal:checkpoint(Consumer, Partition, LastSeq, Timeout) of
-                {ok, _Reply, _Leader} ->
+                {ok, {ok, checkpointed, LastSeq}, _Leader} ->
                     {ok, State#{projected_batches => maps:get(projected_batches, State) + 1,
                                 last_error => undefined}};
                 Error ->
@@ -167,7 +152,6 @@ validate_event_page_items(_Partition, ExpectedSeq, [_ | _]) ->
     {error, {invalid_event, ExpectedSeq}}.
 
 project_from_position(Partition, Position, State) ->
-    %% Compatibility for Journal API adapters returning the bare checkpoint.
     Consumer = maps:get(consumer_id, State),
     Callback = maps:get(callback, State),
     BatchSize = maps:get(batch_size, State),
@@ -183,18 +167,19 @@ project_from_position(Partition, Position, State) ->
             end;
         {ok, []} ->
             {ok, State};
+        {timeout, _} = TimedOut ->
+            {{error, TimedOut}, State#{last_error => TimedOut}};
         Error ->
-            {{error, {journal_read_failed, Error}}, State#{last_error => Error}}
+            {{error, {journal_read_failed, Error}}, State#{last_error => {journal_read, Error}}}
     end.
 
 read_page(Partition, FromSeq, BatchSize, Timeout) ->
-    case imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout) of
-        %% WAL engine: wal_read_command wraps the effect reply in the Ra command result.
-        Result -> normalize_page_result(Result)
-    end.
+    normalize_page_result(imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout)).
 
 normalize_page_result({ok, {ok, Events}, _ServerId}) when is_list(Events) ->
     {ok, Events};
+normalize_page_result({ok, {error, _} = Error, _ServerId}) ->
+    Error;
 normalize_page_result({ok, Events, _ServerId}) when is_list(Events) ->
     {ok, Events};
 normalize_page_result({timeout, _} = TimeoutResult) ->
@@ -217,11 +202,29 @@ apply_projection(_Callback, _Consumer, _Partition, _Events) ->
     {error, projector_callback_not_configured}.
 
 journal_partitions(_State) ->
-    case imboy_journal:list_partitions() of
-        {ok, Partitions, _ServerId} when is_list(Partitions) -> {ok, Partitions};
-        {ok, Partitions} when is_list(Partitions) -> {ok, Partitions};
+    case query_reply(imboy_journal:list_partitions()) of
+        {ok, Partitions} when is_list(Partitions) -> partition_watermarks(Partitions, []);
         Error -> {error, Error}
     end.
+
+%% Ra leader queries attach the index/term of the responding state. Some
+%% Journal adapters return the value directly, with or without a server id.
+query_reply({ok, {{Index, Term}, Value}, _ServerId}) when is_integer(Index), is_integer(Term) ->
+    {ok, Value};
+query_reply({ok, Value, _ServerId}) ->
+    {ok, Value};
+query_reply(Result) ->
+    Result.
+
+partition_watermarks([], Acc) ->
+    {ok, lists:reverse(Acc)};
+partition_watermarks([{Partition, HighSeq} = Entry | Rest], Acc)
+    when is_binary(Partition), is_integer(HighSeq), HighSeq >= 0 ->
+    partition_watermarks(Rest, [Entry | Acc]);
+partition_watermarks([Partition | Rest], Acc) when is_binary(Partition) ->
+    partition_watermarks(Rest, [{Partition, unknown} | Acc]);
+partition_watermarks([Invalid | _], _) ->
+    {error, {invalid_partition_entry, Invalid}}.
 
 validate_journal_contract(wal, ConsumerId) when is_binary(ConsumerId), byte_size(ConsumerId) > 0 ->
     RequiredConsumers = application:get_env(
