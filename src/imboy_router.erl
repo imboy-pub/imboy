@@ -2402,6 +2402,14 @@ customer_service_human_routes() ->
             action => session_queue,
             auth_context => cs_shop_key
         }},
+        %% BE13（PREP-08 §A.1）：访客升级 Human 安全关联——双凭证
+        %% cs_visit_human_link（第 6 类 principal）。credential 面：无
+        %% Authorization 直通（visit token 头），带 Authorization 照常过 JWT
+        %% 门注入 current_uid——双证齐全由 cs_auth credential_missing 兜底。
+        {"/api/v1/cs/organizations/:org_id/contact/human-link", cs_tenant_handler, #{
+            action => contact_human_link,
+            auth_context => cs_visit_human_link
+        }},
         %% 坐席会话生命周期（claim/transfer/close）：cs_seat 主体；T-2 裁定——
         %% 服务端逐字校验 path org_id == session.org_id == 坐席 active member org。
         {"/api/v1/cs/organizations/:org_id/sessions/:id/claim", cs_tenant_handler, #{

@@ -48,6 +48,7 @@
     issue_visit_token/2,
     revoke_visit_token/2,
     verify_visit_token/2,
+    contact_human_link/2,
     list_visit_tokens/2,
     %% widget installation 管理
     list_widget_installations/2,
@@ -393,6 +394,24 @@ revoke_visit_token(OrgId, #{id := TokenId, at := At} = Params) when
 revoke_visit_token(OrgId, Params) when is_integer(OrgId), is_map(Params) ->
     {error, {invalid_argument, revoke_visit_token}};
 revoke_visit_token(OrgId, _Params) ->
+    {error, {invalid_argument, {organization_id, OrgId}}}.
+
+%% BE13（ADR-06/PREP-08 §C.1）：访客升级 Human 安全关联——CS 侧唯一公开
+%% 入口（铁律 5：CS 只准经 facade 引用 EB——binding 写入在其内部经
+%% enterprise_business_facade:bind_contact_human_tx 完成）。Params 键：
+%% auth_context（cs_auth 授权上下文：org/contact/user 三元组）/ visit_token_raw
+%% （tx 内 digest 重取行锁；不入 ctx 不落库）/ installation_id 可选。
+-spec contact_human_link(integer(), map()) -> term().
+contact_human_link(OrgId, #{auth_context := Ctx, visit_token_raw := Raw} = Params) when
+    is_integer(OrgId), is_binary(Raw), is_map(Ctx)
+->
+    cs_human_link_app:link_tx(
+        undefined,
+        Ctx#{organization_id => OrgId},
+        Raw,
+        maps:get(installation_id, Params, undefined)
+    );
+contact_human_link(OrgId, _Params) ->
     {error, {invalid_argument, {organization_id, OrgId}}}.
 
 -spec verify_visit_token(integer(), map()) -> term().
