@@ -11,7 +11,8 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
--export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0, normalize_page_result/1]).
+-export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
+         normalize_page_result/1, validate_journal_contract/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -27,8 +28,18 @@ status() ->
 init([]) ->
     case validate_config() of
         ok ->
+            ConsumerId = env(consumer_id, <<"postgres-projector-v1">>),
+            case validate_journal_contract(imboy_journal:storage_engine(), ConsumerId) of
+                ok -> init_projector(ConsumerId);
+                {error, Reason} -> {stop, Reason}
+            end;
+        {error, Reason} ->
+            {stop, Reason}
+    end.
+
+init_projector(ConsumerId) ->
             State = #{
-                consumer_id => env(consumer_id, <<"postgres-projector-v1">>),
+                consumer_id => ConsumerId,
                 callback => env(projector_callback, undefined),
                 batch_size => env(batch_size, ?DEFAULT_BATCH_SIZE),
                 poll_ms => env(poll_interval_ms, ?DEFAULT_POLL_MS),
@@ -38,10 +49,7 @@ init([]) ->
                 projected_batches => 0
             },
             self() ! poll,
-            {ok, State};
-        {error, Reason} ->
-            {stop, Reason}
-    end.
+            {ok, State}.
 
 handle_call(status, _From, State) ->
     {reply, maps:without([callback], State), State};
@@ -192,6 +200,19 @@ journal_partitions(_State) ->
         {ok, Partitions} when is_list(Partitions) -> {ok, Partitions};
         Error -> {error, Error}
     end.
+
+validate_journal_contract(wal, ConsumerId) when is_binary(ConsumerId), byte_size(ConsumerId) > 0 ->
+    RequiredConsumers = application:get_env(
+        imboy_journal, required_consumers, [<<"pg_projector">>]
+    ),
+    case lists:member(ConsumerId, RequiredConsumers) of
+        true -> ok;
+        false -> {error, {projector_not_required_consumer, ConsumerId}}
+    end;
+validate_journal_contract(legacy, _ConsumerId) ->
+    {error, projector_requires_wal_storage_engine};
+validate_journal_contract(_Engine, _ConsumerId) ->
+    {error, invalid_journal_storage_engine}.
 
 validate_config() ->
     Callback = env(projector_callback, undefined),
