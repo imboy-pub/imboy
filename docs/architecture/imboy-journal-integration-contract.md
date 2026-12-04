@@ -126,3 +126,13 @@ Only Journal durable commit may be acknowledged as reliable acceptance. Realtime
 - PostgreSQL call chains and authorization dependencies require per-action audit.
 - Authorization lease issuance, signatures, TTL, revocation propagation, and clock-skew contracts are not implemented.
 - PostgreSQL Projector and realtime consumer are not yet an executable end-to-end path.
+## 9. Ra 版本对齐进展 / Ra version alignment status
+
+**中文：** Backend `include/deps.mk` 的 `dep_ra` 已更新为官方上游 `rabbitmq/ra` tag `v3.3.0`，与 Journal `rebar.config` 的 Ra `3.3.0` 对齐。注意 Backend 当前 Makefile 显式 `DEPS` 列表尚未包含 `ra` 或 `imboy_journal`，所以目前是版本 pin 对齐，不代表 Backend Release 已实际打包 Ra 3.3.0。Journal 纳入 Release 依赖图后必须执行干净构建并验证最终应用版本。
+
+**English:** Backend `include/deps.mk` now pins `dep_ra` to the official upstream `rabbitmq/ra` tag `v3.3.0`, matching Ra `3.3.0` in Journal `rebar.config`. Note that Backend's current explicit Makefile `DEPS` list does not yet include `ra` or `imboy_journal`; this is version-pin alignment, not proof that the Backend release already packages Ra 3.3.0. After Journal is added to the release dependency graph, perform a clean build and verify the resolved application version.
+
+当前未完成的门禁 / Remaining gates:
+- Journal OTP 28/29 compile, EUnit, xref CI 尚未运行 / Journal OTP 28/29 compile, EUnit, and xref CI has not run yet.
+- Backend 干净 Release 依赖解析未验证 / Backend clean Release dependency resolution is unverified.
+- Ra 单节点磁盘恢复、三节点 quorum 和故障测试未完成 / Ra single-node disk recovery, three-member quorum, and fault tests are incomplete.
