@@ -54,7 +54,14 @@ erl -noshell -pa ebin deps/*/ebin -eval '
   #{pgsql := PgGuard} = Guards,
   TestGuards = Guards#{pgsql := PgGuard#{max_in_flight => 128}},
   PgConf = proplists:get_value(pg_conf, NoMigration),
-  TestPgConf = PgConf#{max_count => 128},
+  %% pooler:take_member/2 is deadline-bounded; lazy connection growth can
+  %% still reject a burst before new members are ready. Pre-open the full
+  %% 100-way test capacity in this disposable PG fixture.
+  TestPgConf = PgConf#{init_count => 128, max_count => 128},
+  128 = maps:get(init_count, TestPgConf),
+  128 = maps:get(max_count, TestPgConf),
+  io:format("LEE5 PG fixture pool: init_count=~p max_count=~p~n",
+    [maps:get(init_count, TestPgConf), maps:get(max_count, TestPgConf)]),
   TestImboyWithPg = lists:keystore(pg_conf, 1, NoMigration, {pg_conf, TestPgConf}),
   TestImboy = lists:keystore(
     dependency_guards, 1, TestImboyWithPg, {dependency_guards, TestGuards}),
