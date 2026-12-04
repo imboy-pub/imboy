@@ -86,7 +86,8 @@ journal_owner_fences_legacy_writers(S) ->
         ))
     after
         execute(
-            <<"DELETE FROM public.msg_journal_c2c_cutover WHERE partition_key=$1 AND cutover_epoch=$2">>,
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
             [Key, Epoch]
         )
     end.
