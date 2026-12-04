@@ -90,6 +90,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-05
     method: PUT
@@ -99,6 +100,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-06
     method: DELETE
@@ -108,6 +110,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-07
     method: POST
@@ -251,6 +254,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-21
     method: DELETE

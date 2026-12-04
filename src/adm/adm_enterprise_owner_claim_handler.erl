@@ -4,7 +4,7 @@
 
 %%%
 % Owner 认领治理面 handler（BE17, RUN IMBOY_APP_DECOUPLING_20261203_RUN01;
-% GI-24 认领 / GI-25 变更 / GI-26 转移，provisional 草案号，终号 INT01 冻结；
+% GI-24 认领 / GI-25 变更 / GI-26 转移，INT01-FROZEN；
 % 镜像 adm_enterprise_integration_handler 的会话/ACL/审计纪律）。
 %
 % 路由绑定名与 imboy_router:enterprise_owner_claim_routes/0 的

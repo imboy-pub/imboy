@@ -2031,7 +2031,7 @@ delivery_ctx_tx(Conn, Ctx0) ->
 %%% INT-53 system 投递列表）
 %%%===================================================================
 
-%% @doc INT-52（★草案号 provisional，终号 INT01 冻结）：system 腿自服务
+%% @doc INT-52（INT01-FROZEN）：system 腿自服务
 %% webhook 配置（upsert 语义保留——INT-12 冻结合同镜像）。与 App configure_tx
 %% 两点有意差异：(a) 首建/rotate 响应含 secret_once（App 域现行 `secret` 裸键
 %% 逻辑不改——PRD §7 零回归）；(b) 无 App-principal 依赖（新配置表路径）。
@@ -2237,7 +2237,7 @@ tsid_str(null) -> null;
 tsid_str(Id) when is_integer(Id) -> integer_to_binary(Id);
 tsid_str(Id) -> Id.
 
-%% @doc GI-23（★草案号 provisional）：Admin 人工重放（ACC-NEG-24 ⑤ 权限
+%% @doc GI-23（INT01-FROZEN）：Admin 人工重放（ACC-NEG-24 ⑤ 权限
 %% 载体）。与 internal 重放共用同一 replay 核（终态判定 + uq_ewh_delivery_
 %% replay_inflight 在途唯一共享——PREP-15 §F-8 采纳）；owner Ctx 从账本行
 %% 重建（admin 不持 org/system 语境），actor 归 platform_admin（审计 actor_
@@ -2292,7 +2292,7 @@ ledger_ctx_of(#{<<"ewh_owner_organization_id">> := OrgId} = Delivery) when is_in
 ledger_ctx_of(_) ->
     {error, unowned_delivery}.
 
-%% @doc INT-53（★草案号 provisional）：system 腿投递列表（CURSOR-V2 keyset，
+%% @doc INT-53（INT01-FROZEN）：system 腿投递列表（CURSOR-V2 keyset，
 %% 新页族 webhook_deliveries_system——与 App 族物理分族防串页；绑定
 %% family/org/system/filter 逐字段对照 App binds_current 同构）。
 -spec deliveries_system_tx(any(), map(), map(), pos_integer()) ->
@@ -2407,7 +2407,7 @@ sign_page_cursor_system(Ctx, Status, SortTuple) ->
     end.
 
 %%%===================================================================
-%%% BE11 Admin 配置面（GI-16..21 ★草案号 provisional；GI-23 见 admin_replay_tx）
+%%% BE11 Admin 配置面（GI-16..21 INT01-FROZEN；GI-23 见 admin_replay_tx）
 %%% ===================================================================
 
 %% @doc GI-16 Admin 创建订阅（显式创建，不隐式 upsert——与 INT-52 自服务

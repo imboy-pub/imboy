@@ -82,7 +82,7 @@ get_routes() ->
             {"/api/v1/passport/alipay_login", passport_handler, #{action => alipay_login}},
             {"/api/v1/passport/alipay_authinfo", passport_handler, #{action => alipay_authinfo}},
             {"/api/v1/passport/login", passport_handler, #{action => login}},
-            %% BE10 GI-32（★草案号 provisional）：SSO 登录交换（公开匿名，
+            %% BE10 GI-32（INT01-FROZEN）：SSO 登录交换（公开匿名，
             %% passport 家族同机制——根命名空间挂载不经 auth JWT 门）
             {"/sso/login/exchange", enterprise_sso_exchange_handler, #{action => exchange}},
             {"/api/v1/passport/signup", passport_handler, #{action => signup}},
@@ -1455,8 +1455,7 @@ get_routes() ->
             %% GI-01..13 使用同一 Admin Cookie 会话和 ACL，
             %% 与 /api/internal/v1/* 的 HMAC 鉴权分离。
             enterprise_integration_governance_routes(),
-    %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（provisional，
-    %% 终号 INT01 冻结）；仅追加本卡段，不动其他卡路由。
+    %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（INT01-FROZEN）；仅追加本卡段，不动其他卡路由。
     enterprise_owner_claim_routes(),
     %% ---------------------------------------------------------------------------
     %% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
@@ -2249,25 +2248,25 @@ enterprise_integration_governance_routes() ->
         {"/api/adm/enterprise/integration/bindings", adm_enterprise_integration_handler, #{
             action => bindings
         }},
-        %% BE05 GI-29（★草案号 provisional，终号 INT01 冻结）：跨来源可信
+        %% BE05 GI-29（INT01-FROZEN）：跨来源可信
         %% 关联清单查询（adm 会话面；ADR-03 红线=确认/撤销动作不在 internal
         %% HMAC 面，本族仅 adm 挂载）。
         {"/api/adm/enterprise/integration/identity-links", adm_enterprise_integration_handler, #{
             action => identity_links
         }},
-        %% BE05 GI-30（★草案号 provisional）：adm 确认（POST）/ 撤销
+        %% BE05 GI-30（INT01-FROZEN）：adm 确认（POST）/ 撤销
         %% （POST :link_id/revoke）——每对一次性幂等+单向不可重建。
         {"/api/adm/enterprise/integration/identity-links/confirm",
             adm_enterprise_integration_handler, #{action => identity_link_confirm}},
         {"/api/adm/enterprise/integration/identity-links/:link_id/revoke",
             adm_enterprise_integration_handler, #{action => identity_link_revoke}},
-        %% BE05-b/BE10 GI-33（★草案号 provisional）：每系统 SSO aud 注册清单
+        %% BE05-b/BE10 GI-33（INT01-FROZEN）：每系统 SSO aud 注册清单
         %% （PREP-12 §G-2 采纳：aud 缺省拒绝=需注册；adm 简版管理）
         {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences",
             adm_enterprise_integration_handler, #{action => sso_audiences}},
         {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences/:aud",
             adm_enterprise_integration_handler, #{action => sso_audience_item}},
-        %% BE11 GI-16..21（★草案号 provisional，终号 INT01 冻结）：system 腿
+        %% BE11 GI-16..21（INT01-FROZEN）：system 腿
         %% Webhook 配置面（GI-16 创建 secret_once / 17 列表 / 18 详情 /
         %% 19 轮换 / 20 启停 CAS / 21 软删 CAS）。
         {"/api/adm/enterprise/integration/systems/:system_id/webhooks",
@@ -2276,7 +2275,7 @@ enterprise_integration_governance_routes() ->
             adm_enterprise_integration_handler, #{action => webhook_config_item}},
         {"/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id/rotate",
             adm_enterprise_integration_handler, #{action => webhook_config_rotate}},
-        %% BE11 GI-23（★草案号 provisional）：Admin 人工重放（ACC-NEG-24 ⑤
+        %% BE11 GI-23（INT01-FROZEN）：Admin 人工重放（ACC-NEG-24 ⑤
         %% 权限载体；write 权限码=仅 role_id=1 → 普通角色 403）。
         {"/api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay",
             adm_enterprise_integration_handler, #{action => webhook_replay}},
@@ -2292,7 +2291,7 @@ enterprise_integration_governance_routes() ->
 
 %% ===================================================================
 %% BE17 (ADR-000-14 F-4)：Owner 认领治理面（GI-24 认领 / GI-25 变更 /
-%% GI-26 转移；provisional 草案号，终号 INT01 冻结）。路径绑定名
+%% GI-26 转移；INT01-FROZEN）。路径绑定名
 %% `:organization_id` 与 adm_enterprise_owner_claim_handler 的 parse 逐字一致。
 %% ===================================================================
 
@@ -2849,7 +2848,7 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/webhook/deliveries/:delivery_id/replay", enterprise_webhook_handler, #{
             action => replay
         }},
-        %% BE11 INT-52..55（★草案号 provisional，终号 INT01 冻结）：system 腿
+        %% BE11 INT-52..55（INT01-FROZEN）：system 腿
         %% Webhook 自服务新路径族（F-4 冻结；App 路由零改写——ADR-10 红线）。
         {"/api/internal/v1/integration/webhook", enterprise_webhook_system_handler, #{
             action => configure
@@ -2862,7 +2861,7 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/integration/webhook/test-delivery", enterprise_webhook_system_handler, #{
                 action => test_delivery
             }},
-        %% BE14 INT-56（★草案号 provisional，终号 INT01 冻结）：System 自动
+        %% BE14 INT-56（INT01-FROZEN）：System 自动
         %% 通知 CS 会话入口骨架——门=同事务首条只读谓词（ADR-07 最强不变量）。
         {"/api/internal/v1/conversations/:conversation_id/notifications",
             enterprise_notification_handler, #{action => notifications}},
@@ -2877,7 +2876,7 @@ enterprise_internal_routes() ->
         %% INT-02(PUT 绑定)/INT-15(DELETE 撤销) 共用同一 path，方法分派在
         %% handler 内（cowboy 不允许同 path 重复登记；与 INT-05/06 同款口径）
         {"/api/internal/v1/identity-mappings", enterprise_identity_handler, #{action => mappings}},
-        %% BE10 GI-31（★草案号 provisional，终号 INT01 冻结）：SSO 登录
+        %% BE10 GI-31（INT01-FROZEN）：SSO 登录
         %% ticket 签发（ibs_ 域 HMAC 提交身份断言；幂等 not_required=单次
         %% 工件自幂等 INT-44 同款；domain 双域=App/ibs_ 均可提交）
         {"/api/internal/v1/sso/login/tickets", enterprise_sso_issue_handler, #{action => issue}},

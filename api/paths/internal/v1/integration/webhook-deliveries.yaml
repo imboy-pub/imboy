@@ -1,4 +1,6 @@
 # BE15 重生成（PREP-18/SD-04；端点运行时真源见对应 handler/logic 模块）。
+# 编号钉死（BE15-c1 / INT01-FROZEN F-10）：草案号 GI-22 = 本条（同端点两编号），
+# INT01 冻结终号 INT-53；CURSOR-V2 keyset 方言已随 BE11 落地，GI-22 不再是独立列表面。
 get:
   tags: [internal]
   summary: 集成系统 Webhook 投递列表（INT-53，CURSOR-V2 keyset）

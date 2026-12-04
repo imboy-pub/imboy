@@ -96,7 +96,8 @@ roundtrip_test() ->
         end,
         enterprise_cursor_v2:families()
     ),
-    ?assertEqual(11, length(enterprise_cursor_v2:families())).
+    %% BE15-c1：第 12 族 webhook_deliveries_system（INT-53 / GI-22 处置）
+    ?assertEqual(12, length(enterprise_cursor_v2:families())).
 
 %%%===================================================================
 %%% ③ 负例五类（tampered / malformed / foreign family / 结构非法 / expired）

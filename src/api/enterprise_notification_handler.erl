@@ -1,6 +1,6 @@
 -module(enterprise_notification_handler).
 
--moduledoc "BE14 INT-56（★草案号 provisional，终号 INT01 冻结）：System 自动\n"
+-moduledoc "BE14 INT-56（INT01-FROZEN）：System 自动\n"
 "通知 CS 会话入口骨架（SD-04 O-03：conversation_id 在路径 + sender_mode\n"
 "不设——发送者身份由 BE03 认证 Ctx 承载，请求面零身份字段；display 族/\n"
 "sender_user_id/as_user_id/actor_user_id 出现即 422，INV-5 fail-loud）。\n"

@@ -1,6 +1,6 @@
 -module(enterprise_owner_claim_repo).
 
-%% BE17 (ADR-000-14 F-4, GI-24/25/26 provisional): organization owner
+%% BE17 (ADR-000-14 F-4, GI-24/25/26 INT01-FROZEN): organization owner
 %% claim/change/transfer persistence. All writes run inside the caller's
 %% transaction; the deferred invariant triggers from migration 00000306
 %% arbitrate at COMMIT (claimed domain: exactly one active Human owner and

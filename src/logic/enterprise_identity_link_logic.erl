@@ -3,7 +3,7 @@
 -moduledoc "跨来源可信关联确认流语义层（FP-05-2/FP-05-3；ADR-000-15 adm 聚合平面）。".
 %%%
 % 语义层职责（freeze FP-05-2 §冻结建议 #4：internal 语义层=schema/守卫/审计/负例；
-% GI-29（申请态查询）/GI-30（adm 确认）★草案号 provisional，终号 INT01 冻结）：
+% GI-29（申请态查询）/GI-30（adm 确认）INT01-FROZEN）：
 %
 % 红线（ADR-03 / ADR-000-15）：确认/撤销类权限写操作**只能**由 adm 会话面
 % 触发——/api/internal HMAC 端点不得暴露或触发确认动作（本模块仅被 adm
@@ -38,7 +38,7 @@
 %% API functions
 %% ===================================================================
 
-%% @doc GI-30（provisional）：adm 确认跨来源关联。
+%% @doc GI-30（INT01-FROZEN）：adm 确认跨来源关联。
 %% 输入双侧 (system_id, external_user_id)；双侧映射行必须 active（控制权
 %% 事实=现存映射行）。重复提交同对 confirmed → 幂等 {ok, Row, idempotent}；
 %% 撤销后同对 → {error, one_way_non_rebuildable}。
@@ -136,7 +136,7 @@ confirm_link_tx(Conn, OrgId, SysA, ExtA, SysB, ExtB, AdmUserId) when
 confirm_link_tx(_Conn, _OrgId, _SysA, _ExtA, _SysB, _ExtB, _AdmUserId) ->
     {error, {<<"invalid_request">>, input_not_map}}.
 
-%% @doc GI-30 撤销面（provisional，同族）：confirmed→revoked 单向；
+%% @doc GI-30 撤销面（INT01-FROZEN，同族）：confirmed→revoked 单向；
 %% 已 revoked → not_confirmed（幂等事实口径）。
 -spec revoke_link_tx(any(), integer(), integer(), integer() | null) ->
     {ok, map()} | {error, {binary(), term()} | term()}.
@@ -170,7 +170,7 @@ revoke_link_tx(Conn, OrgId, LinkId, AdmUserId) when
 revoke_link_tx(_Conn, _OrgId, _LinkId, _AdmUserId) ->
     {error, {<<"invalid_request">>, invalid_link_id}}.
 
-%% @doc GI-29（provisional）：org 关联清单（confirmed/revoked 状态查询）。
+%% @doc GI-29（INT01-FROZEN）：org 关联清单（confirmed/revoked 状态查询）。
 -spec list_links_tx(any(), integer()) -> {ok, [map()]} | {error, {binary(), term()}}.
 list_links_tx(Conn, OrgId) when is_integer(OrgId) ->
     enterprise_source_identity_link_repo:list_by_org_tx(Conn, OrgId);

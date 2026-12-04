@@ -1,6 +1,6 @@
 -module(enterprise_sso_exchange_handler).
 
--moduledoc "BE10-B SSO 登录交换端点（GI-32 ★provisional，终号 INT01 冻结）——\n"
+-moduledoc "BE10-B SSO 登录交换端点（GI-32 INT01-FROZEN）——\n"
 "公开匿名（passport 家族同机制：根命名空间挂载，不经 auth_middleware JWT 门）。\n"
 "持一次性 ticket + code_verifier + did 换短期 Human 会话（token 零第三方中转）.\n"
 "错误信封=标准 transformer 形态 {\"error\":{\"code\"}}（oa_login_handler 母版）.".

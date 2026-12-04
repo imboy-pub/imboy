@@ -1,6 +1,6 @@
 -module(enterprise_sso_issue_handler).
 
--moduledoc "BE10-A SSO 登录 ticket 签发端点（GI-31 ★provisional，终号 INT01 冻结）——\n"
+-moduledoc "BE10-A SSO 登录 ticket 签发端点（GI-31 INT01-FROZEN）——\n"
 "内部 ibs_ 域 HMAC 认证链（enterprise_internal_middleware），持钥系统后端提交\n"
 "身份断言换一次性 ticket。错误信封=仓内现行 internal 统一信封\n"
 "{\"error\":{\"code\",\"message\"}}；新码 HTTP 档位随 BE15 错误码总表并入.".

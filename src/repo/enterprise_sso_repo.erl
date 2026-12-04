@@ -162,7 +162,7 @@ binding_ext_org_tx(_, _, _) ->
 %%% ticket（digest-only 存储）
 %%%===================================================================
 
-%% ---- aud 受众 adm 管理（GI-33 ★provisional；简版：无 CAS，add/remove
+%% ---- aud 受众 adm 管理（GI-33 INT01-FROZEN；简版：无 CAS，add/remove
 %% 幂等+审计由调用方 logic 层落；configuration_version bump 沿 GI-15 模式
 %% 由调用方 logic 层经 system repo 执行）----
 

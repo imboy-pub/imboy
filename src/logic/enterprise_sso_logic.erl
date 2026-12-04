@@ -426,7 +426,7 @@ must({ok, V}) -> V;
 must({error, Reason}) -> throw({sso_error, Reason});
 must(V) when is_map(V) -> V.
 
-%% ---- GI-33 adm 平面（★草案号 provisional）：pooled with_tx；每系统
+%% ---- GI-33 adm 平面（INT01-FROZEN）：pooled with_tx；每系统
 %% aud 注册清单管理（简版：add/remove 幂等+版本 bump 轮次标记）。
 %% 审计 sso.audience_added/removed 同事务（detail=aud+adm_user_id）。
 aud_add(SystemId, Aud, AdmUserId) when is_integer(SystemId), is_binary(Aud) ->

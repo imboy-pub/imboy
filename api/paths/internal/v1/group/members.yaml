@@ -6,6 +6,8 @@
 # 调用方：api/openapi-internal.yaml#/paths/~1api~1internal~1v1~1groups~1{group_id}~1members
 # Handler：src/api/enterprise_group_handler.erl members_op（实证：external_user_ids 数组；
 # 响应实证自 logic 690-696：{group_id, member_count, added|removed, already_member|already_absent}）
+# 凭证域：INT-05/06 domain dual（application and integration；BE15-c1 翻转，
+# 路由真源 src/api/enterprise_internal_routes.erl；ibs_ 组织头走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
 # GET    /api/internal/v1/groups/{group_id}/members — 成员列表（INT-27，V2.1 新增；只读）
 # ----------------------------------------------------------------------------

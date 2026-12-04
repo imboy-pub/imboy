@@ -76,6 +76,7 @@ auth_domain_dispatch_test_() ->
                 {"organization_required_and_shape", with_tx(C, fun t_org_required/1)},
                 {"binding_negatives_no_oracle", with_tx(C, fun t_binding_negatives/1)},
                 {"route_domain_gate", route_domain_gate_test()},
+                {"route_domain_flip_be15c1_ibs_legs", with_tx(C, fun t_route_domain_flip_be15c1/1)},
                 {"serialize_lock_source_scope", with_tx(C, fun t_serialize_lock/1)}
             ]
         end}}.
@@ -822,7 +823,80 @@ route_domain_gate_test() ->
     end).
 
 %%%===================================================================
-%%% ⑬ 幂等 advisory 锁键 source 作用域
+%%% ⑬ BE15-c1：INT-04/05/06/20 路由域四面翻转 ibs_ 回归腿
+%%%（INT01-FROZEN ④ b6；每端点 1 正=ibs_ 全链可达+SD-01 org 解析，
+%%%  1 负=无组织头按 SD01 码表 invalid_request（log organization_required）
+%%%  且零 nonce 消耗——翻转面不旁路 ibs_ 组织头门）
+%%%===================================================================
+
+%% 翻转四面（注册表真源机械钉：domain 键值 + method/path 逐字）
+be15c1_flipped_routes() ->
+    [
+        {<<"INT-04">>, <<"POST">>, <<"/api/internal/v1/groups">>},
+        {<<"INT-05">>, <<"PUT">>, <<"/api/internal/v1/groups/984801/members">>},
+        {<<"INT-06">>, <<"DELETE">>, <<"/api/internal/v1/groups/984801/members">>},
+        {<<"INT-20">>, <<"PUT">>, <<"/api/internal/v1/groups/984801/members/roles">>}
+    ].
+
+t_route_domain_flip_be15c1(C) ->
+    seed_org(C, ?ORG_A, ?OWNER_A),
+    SysId = seed_system(C, <<"be15c1-sys">>),
+    Key = seed_key(C, SysId, ?SYS_A_KEY_SECRET),
+    seed_binding(C, SysId, <<"EXT-B15C1">>, ?ORG_A, true, future),
+    %% 注册表级：四条 route domain 键=application_and_integration（翻转直钉）
+    lists:foreach(
+        fun({Id, Method, Path}) ->
+            {ok, Route} = enterprise_internal_routes:match(Method, Path),
+            ?assertEqual(Id, maps:get(id, Route)),
+            ?assertEqual(application_and_integration, maps:get(domain, Route))
+        end,
+        be15c1_flipped_routes()
+    ),
+    %% 每端点正例：ibs_ 凭据全链可达（域门过 + SD-01 绑定解析出内部 org；
+    %% 四端点 idempotency=required，携带形态合法 Idempotency-Key 过幂等门）
+    lists:foreach(
+        fun({_Id, Method, Path}) ->
+            IKey = <<"be15c1-ikey-", Method/binary, "-", Path/binary>>,
+            {ok, Ctx} = auth_ibs(
+                C,
+                SysId,
+                <<"EXT-B15C1">>,
+                Key,
+                Method,
+                Path,
+                #{<<"idempotency-key">> => IKey}
+            ),
+            ?assertEqual(integration_system, maps:get(source_kind, Ctx)),
+            ?assertEqual(?ORG_A, maps:get(organization_id, Ctx)),
+            ?assertEqual(SysId, maps:get(source_id, Ctx))
+        end,
+        be15c1_flipped_routes()
+    ),
+    %% 每端点负例：无组织头 → invalid_request（SD01 码表；log organization_required）
+    %% 且 nonce 零消耗（组织头门在 nonce 预留之前，翻转未旁路）
+    lists:foreach(
+        fun({_Id, Method, Path}) ->
+            Headers = signed_headers(
+                maps:get(prefix, Key),
+                ?SYS_A_KEY_SECRET,
+                Method,
+                Path,
+                <<>>,
+                <<>>,
+                #{},
+                now_ts()
+            ),
+            ?assertEqual(
+                {error, invalid_request}, run_auth(C, Method, Path, Headers)
+            ),
+            ?assertEqual(0, nonce_count_any(C, maps:get(<<"x-imboy-nonce">>, Headers)))
+        end,
+        be15c1_flipped_routes()
+    ),
+    ok.
+
+%%%===================================================================
+%%% ⑭ 幂等 advisory 锁键 source 作用域
 %%%===================================================================
 
 t_serialize_lock(C) ->

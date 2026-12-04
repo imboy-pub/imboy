@@ -1,7 +1,7 @@
 -module(enterprise_webhook_system_handler).
 
 %% BE11（ADR-08 / PREP-15 §A.0 F-4 新路径族）：integration_system 腿 Webhook
-%% 自服务端点（INT-52..55 ★草案号 provisional，终号 INT01 冻结）。
+%% 自服务端点（INT-52..55 INT01-FROZEN，终号 INT01 冻结）。
 %%   PUT  /api/internal/v1/integration/webhook                           -> configure
 %%   GET  /api/internal/v1/integration/webhook/deliveries                -> deliveries
 %%   POST /api/internal/v1/integration/webhook/deliveries/:id/replay     -> replay

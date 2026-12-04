@@ -59,7 +59,7 @@ routes() ->
             sender_mode => none
         },
         #{
-            %% BE10 GI-31（★草案号 provisional，终号 INT01 冻结）：SSO 登录
+            %% BE10 GI-31（INT01-FROZEN）：SSO 登录
             %% ticket 签发——单次工件自幂等（INT-44 同款 not_required）；
             %% domain 双域（App/ibs_ 均可提交断言）
             id => <<"GI-31">>,
@@ -98,7 +98,10 @@ routes() ->
             path => <<"/api/internal/v1/groups">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转——logic 层 ibs_ 已可用
+            %% （BE05SBX a04 实证；org 走 SD-01 绑定解析）；E2E01/02 主链依赖。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-05">>,
@@ -106,7 +109,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-06">>,
@@ -114,7 +119,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-07">>,
@@ -250,7 +257,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members/roles">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
+            domain => application_and_integration
         },
         %% INT-21 群归档（DELETE = 归档语义）
         #{
@@ -533,7 +542,7 @@ routes() ->
             org_policy => none
         },
         %% ---- BE11（ADR-08 webhook 来源解耦）：INT-52..55 system 腿自服务
-        %% 新路径族（★草案号 provisional，终号 INT01 冻结；F-4 冻结=新路径族
+        %% 新路径族（INT01-FROZEN；F-4 冻结=新路径族
         %% 不与 INT-12/13/23/32 双 actor 同路径）。domain=integration_system
         %% （INT-51 先例）；幂等 required（upsert/replay/ping 幂等资源）。
         #{
@@ -547,6 +556,10 @@ routes() ->
             org_policy => none
         },
         #{
+            %% GI-22 编号钉死（BE15-c1 / INT01-FROZEN F-10）：GI-22 为本条
+            %% 草案号（同端点两编号），INT01 冻结终号=INT-53，CURSOR-V2 keyset
+            %% 方言已随 BE11 落地（logic deliveries_system_tx，system 页族）。
+            %% F-10「端点缺」以本条为准销项；GI-22 不再是独立列表面。
             id => <<"INT-53">>,
             method => <<"GET">>,
             path => <<"/api/internal/v1/integration/webhook/deliveries">>,
@@ -576,8 +589,7 @@ routes() ->
             domain => integration_system,
             org_policy => none
         },
-        %% ---- BE14（ADR-07 最强不变量）：INT-56（★草案号 provisional，终号
-        %% INT01 冻结；SD-04 O-03——INT-52..55 已被 BE11 占用，草案号改 56）
+        %% ---- BE14（ADR-07 最强不变量）：INT-56（INT01-FROZEN；SD-04 O-03——INT-52..55 已被 BE11 占用，草案号改 56）
         %% System 自动通知 CS 会话入口骨架：sender_mode 不设（零身份字段，
         %% Ctx 承载）；display 族禁字段 INV-5 fail-loud（handler 黑名单）；
         %% conversation_id 在路径。门=同事务首条只读谓词（enterprise lane

@@ -61,7 +61,7 @@ dispatch(sso_audiences, Method, Req0, State) ->
     sso_audiences_action(Method, Req0, State);
 dispatch(sso_audience_item, Method, Req0, State) ->
     sso_audience_item_action(Method, Req0, State);
-%% BE11 GI-16..21 / GI-23（★草案号 provisional，终号 INT01 冻结）：
+%% BE11 GI-16..21 / GI-23（INT01-FROZEN）：
 %% system 腿 Webhook 配置面 + Admin 人工重放（ACC-NEG-24 ⑤ 权限载体）。
 dispatch(webhook_configs, Method, Req0, State) ->
     webhook_configs_action(Method, Req0, State);
@@ -240,7 +240,7 @@ system_display_name_action(_, Req0, _State) ->
     method_not_allowed(Req0).
 
 %% ===================================================================
-%% BE10 GI-33（★草案号 provisional）：每系统 SSO aud 注册清单
+%% BE10 GI-33（INT01-FROZEN）：每系统 SSO aud 注册清单
 %% GET 列表 / POST 加 {aud} / DELETE .../:aud 移除——变更 bump
 %% configuration_version（轮次标记）+ 审计 sso.audience_*
 %% ===================================================================
@@ -328,7 +328,7 @@ binding_aud(Req) ->
     end.
 
 %% ===================================================================
-%% BE05 GI-29 关联清单（GET；org 查询参数）★草案号 provisional
+%% BE05 GI-29 关联清单（GET；org 查询参数）INT01-FROZEN
 %% ===================================================================
 
 %% BE05 GI-29/30 本地助手：actor map 中的 adm id（镜像 admin logic
@@ -378,7 +378,7 @@ identity_links_action(_, Req0, _State) ->
 %% ===================================================================
 %% BE05 GI-30 确认（POST {organization_id, left_integration_system_id,
 %% left_external_user_id, right_integration_system_id,
-%% right_external_user_id}）★草案号 provisional
+%% right_external_user_id}）INT01-FROZEN
 %% ===================================================================
 
 -spec identity_link_confirm_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
@@ -820,7 +820,7 @@ reason_msg(_) ->
     <<"服务内部错误"/utf8>>.
 
 %%%===================================================================
-%%% BE11 GI-16..21 / GI-23（★草案号 provisional，终号 INT01 冻结）
+%%% BE11 GI-16..21 / GI-23（INT01-FROZEN）
 %%% ===================================================================
 
 %% GI-16 POST（创建，secret_once）/ GI-17 GET（列表）：
