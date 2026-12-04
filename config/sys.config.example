@@ -893,6 +893,23 @@
             % 6个星号分别表示 秒，分钟、小时、日、月、周几
             % {global_crontab_job, "*/1 * * * * *", {demo_cron_logic, inspect, ["Runs on 0, 15, 30, 45 seconds"]}}
         ]}
+    ]},
+    %% IMBoy Journal：默认不启用。只有完成 C2C Writer、PG Projector、权限租约
+    %% 和 30 分钟故障演练后，才允许把 {imboy, journal_enabled} 改为 true。
+    %% 单节点：
+    {imboy_journal, [
+        {storage_engine, wal},
+        {mode, single},
+        %% 必须是绝对路径，且位于独立持久化磁盘/卷；不要放容器临时层。
+        {data_dir, "/var/lib/imboy/journal"},
+        {required_consumers, [<<"pg_projector">>]},
+        {max_pending_payload_bytes, 1073741824},
+        {snapshot_interval, 1000}
+        %% 三节点部署时改为：
+        %% {mode, cluster},
+        %% {cluster_members, ['imboy1@10.0.0.1', 'imboy2@10.0.0.2', 'imboy3@10.0.0.3']},
+        %% {cluster_seed_node, 'imboy1@10.0.0.1'},
+        %% {cluster_bootstrap_timeout, 60000}
     ]}
     %% OPS-03：删除此前重复的 {kernel,[{logger_level,all}]} 段——它会覆盖上方
     %% logger_level=info 放开 debug 日志，且重复 kernel 键加载行为不确定。
