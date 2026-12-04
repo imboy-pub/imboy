@@ -573,7 +573,11 @@ authorized_photo_urls(#{<<"photo_url">> := Url} = Photo, Uid) ->
         Key when is_binary(Key), Key =/= <<>> ->
             case attach_logic:view_url(Uid, Key) of
                 {ok, ViewUrl} ->
-                    {ok, Photo#{<<"photo_url">> => ViewUrl, <<"thumbnail_url">> => ViewUrl}};
+                    {ok, Photo#{
+                        <<"photo_url">> => ViewUrl,
+                        <<"thumbnail_url">> => ViewUrl,
+                        <<"photo_object_key">> => Key
+                    }};
                 {error, _} = Error ->
                     Error
             end;

@@ -68,7 +68,8 @@ assert_signed(Photo) ->
     ?assertEqual(
         <<"https://storage/signed?X-Amz-Signature=token">>, maps:get(<<"photo_url">>, Photo)
     ),
-    ?assertEqual(maps:get(<<"photo_url">>, Photo), maps:get(<<"thumbnail_url">>, Photo)).
+    ?assertEqual(maps:get(<<"photo_url">>, Photo), maps:get(<<"thumbnail_url">>, Photo)),
+    ?assertEqual(<<"file_1_1/a.png">>, maps:get(<<"photo_object_key">>, Photo)).
 
 nonmember_list_has_no_signature() ->
     ?assertMatch({error, _}, group_album_ds:list_photos(<<"album">>, 101, 1, 10)),
