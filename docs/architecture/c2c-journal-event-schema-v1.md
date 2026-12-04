@@ -57,3 +57,12 @@ Journal owns `partition_seq`; it is not present in client input and must not be 
 - Crash after PG COMMIT but before Journal checkpoint replays without duplicate row or sequence allocation.
 - Reply source revoke/expiry race preserves existing `stage_reply` locking and snapshot semantics.
 - Existing history, offline pull, burn expiry, revoke/edit, sender-device binding, and multi-device sync tests remain green.
+## 6. Encoder implementation / 编码器实现
+
+- Added `src/msg_journal_c2c_event.erl` with `encode/1` and `decode/1` for schema v1.
+- `encode/1` accepts a server-validated context map, validates required identity/timestamp/payload fields, preserves the exact `payload_json` bytes as a binary field, carries opaque E2EE metadata, and creates stable partition/idempotency keys through `msg_journal_writer` helpers.
+- `decode/1` rejects unknown schema versions rather than interpreting them as v1.
+- Added `msg_journal_writer:append_context/1` as a safe adapter from validated context to encoded Journal event.
+- Added EUnit cases for payload/E2EE metadata round-trip, missing accepted timestamp, invalid sender, and unsupported schema version.
+
+**Limitations / 限制：** This encoder is not wired into `msg_c2c_logic:stage_and_send_c2c/11`; no caller currently supplies this complete server-validated context. The PostgreSQL projection transaction, delivery consumer, and offline reader are still missing. Do not switch the C2C ACK boundary to Journal yet.
