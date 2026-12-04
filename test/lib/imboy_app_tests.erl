@@ -3,17 +3,19 @@
 -include_lib("eunit/include/eunit.hrl").
 
 setup() ->
-    Previous = application:get_env(imboy, auto_migrate),
+    Previous = {application:get_env(imboy, auto_migrate),
+                application:get_env(imboy, journal_enabled)},
     meck:new(imboy_migrate, [passthrough, no_link]),
     Previous.
 
-cleanup(Previous) ->
+cleanup({AutoMigrate, JournalEnabled}) ->
     meck:unload(imboy_migrate),
-    case Previous of
-        undefined -> application:unset_env(imboy, auto_migrate);
-        {ok, Value} -> application:set_env(imboy, auto_migrate, Value)
-    end,
+    restore_env(auto_migrate, AutoMigrate),
+    restore_env(journal_enabled, JournalEnabled),
     ok.
+
+restore_env(Key, undefined) -> application:unset_env(imboy, Key);
+restore_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value).
 
 auto_migrate_gate_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
@@ -39,6 +41,24 @@ invalid_config_fails_fast() ->
     ?assertError(
         {invalid_config, auto_migrate, enabled},
         imboy_app:maybe_migrate()
+    ).
+
+
+journal_startup_gate_test_() ->
+    {foreach, fun setup/0, fun cleanup/1, [
+        fun journal_disabled_by_default/0,
+        fun journal_invalid_flag_fails_fast/0
+    ]}.
+
+journal_disabled_by_default() ->
+    application:unset_env(imboy, journal_enabled),
+    ?assertEqual(ok, imboy_app:maybe_start_journal()).
+
+journal_invalid_flag_fails_fast() ->
+    application:set_env(imboy, journal_enabled, "yes"),
+    ?assertError(
+        {invalid_config, journal_enabled, "yes"},
+        imboy_app:maybe_start_journal()
     ).
 
 listener_bind_test_() ->
