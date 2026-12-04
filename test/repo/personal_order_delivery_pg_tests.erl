@@ -120,7 +120,32 @@ c2c_journal_projection_is_idempotent(S) ->
             <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint 
               "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
             [Partition]
-        ))
+        )),
+        ConflictingPayload = jsone:encode(#{
+            <<"schema_version">> => 1,
+            <<"from_id">> => A,
+            <<"to_id">> => B,
+            <<"msg_id">> => MsgId,
+            <<"msg_type">> => <<"text">>,
+            <<"action">> => <<"message">>,
+            <<"e2ee">> => metadata(),
+            <<"payload_json">> => jsone:encode(#{<<"text">> => <<"tampered">>}),
+            <<"sender_did">> => <<"device-a">>,
+            <<"created_at">> => Ts,
+            <<"server_ts">> => Ts,
+            <<"accepted_at">> => Ts,
+            <<"expire_at">> => null,
+            <<"reply_to_msg_id">> => null,
+            <<"reply_to_from_id">> => null,
+            <<"reply_snippet">> => null
+        }),
+        ?assertMatch(
+            {error, _},
+            msg_journal_c2c_projector_callback:project_batch(
+                <<"postgres-projector-v1">>, Partition,
+                [Event#{payload => ConflictingPayload}]
+            )
+        )
     after
         execute(
             <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' 
