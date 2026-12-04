@@ -77,3 +77,22 @@ The Projector validates every non-empty page before invoking the PostgreSQL call
 Projector 在调用 PostgreSQL callback 前校验每个非空分页：从请求的 `FromSeq` 开始，每条事件必须是 map，`partition_key` 必须等于请求分区，`partition_seq` 必须严格等于下一期望序号。出现缺口、重复/乱序序号、错误分区或非法元素时拒绝整页，不调用 PG callback，也不推进 Journal checkpoint。两种 checkpoint API 返回形态都经过该门禁。
 
 Tests cover a valid contiguous page, sequence gap, wrong partition, and malformed item. This is a guardrail; it does not replace integration tests against the real WAL API and PostgreSQL transaction.
+## 6. First concrete C2C callback / 首个具体 C2C Callback
+
+Backend adds `msg_journal_c2c_projector_callback:project_batch/3` and migration `00000298_msg_journal_projector_checkpoint`.
+
+The callback runs one PostgreSQL transaction per batch:
+
+1. Insert the `(consumer_id, partition_key)` PG checkpoint row if absent and lock it `FOR UPDATE`.
+2. Decode and validate every Schema v1 event.
+3. Load the active immutable cutover mapping inside the same transaction.
+4. Map Journal `partition_seq` to legacy `conv_seq` using the stored mapping.
+5. Check all existing staging/formal/archive copies by `msg_id`; an existing row is accepted only if sender, recipient and `conv_seq` match. A missing row for a sequence already covered by the PG checkpoint is treated as corruption.
+6. Insert new events into `msg_store_staging` with the existing worker contract fields (E2EE, payload JSONB, sender device, accepted/expiry timestamps, reply snapshot, mapped `conv_seq`).
+7. Advance `msg_journal_projector_checkpoint.last_partition_seq` in the same transaction.
+
+Only after this callback returns `ok` does the generic Projector advance the Journal checkpoint. A crash after PG commit replays the same page; the PG checkpoint and identity verification make replay idempotent.
+
+Backend 新增 `msg_journal_c2c_projector_callback:project_batch/3` 和迁移 `00000298_msg_journal_projector_checkpoint`。每批在一个 PG 事务内锁定 PG checkpoint、解码事件、读取 active mapping、映射 `conv_seq`、按现有 staging/formal/archive 身份检查幂等性、写入 `msg_store_staging`，最后更新 PG checkpoint。只有 Callback 返回 `ok` 后，通用 Projector 才推进 Journal checkpoint。
+
+**Not yet production-ready / 尚不能生产启用：** this callback has not been run in Backend CI or a live PostgreSQL integration environment. It is not configured in `application` env and the Projector is not added to the default supervisor. Required next tests: fresh install migration, duplicate replay, conflicting identity, PG rollback, crash-after-PG-commit-before-Journal-checkpoint, and worker consumption of projected staging rows.
