@@ -75,7 +75,7 @@ validate_decoded(Payload) ->
         <<"action">>, <<"payload_json">>, <<"created_at">>,
         <<"server_ts">>, <<"accepted_at">>
     ],
-    case lists:all(fun(Key) -> maps:is_key(Key, Payload) end, Required) of
+    case has_all_keys(Payload, Required) of
         false ->
             {error, missing_c2c_event_payload_field};
         true ->
@@ -83,7 +83,7 @@ validate_decoded(Payload) ->
     end.
 
 validate_payload_values(Payload) ->
-    validate_common(
+    validate_common({
         maps:get(<<"from_id">>, Payload),
         maps:get(<<"to_id">>, Payload),
         maps:get(<<"msg_id">>, Payload),
@@ -96,17 +96,21 @@ validate_payload_values(Payload) ->
         maps:get(<<"expire_at">>, Payload, null),
         maps:get(<<"reply_to_msg_id">>, Payload, null),
         maps:get(<<"reply_to_from_id">>, Payload, null),
-        maps:get(<<"reply_snippet">>, Payload, null),
-        invalid_c2c_event_payload
-    ).
+        maps:get(<<"reply_snippet">>, Payload, null)
+    }, invalid_c2c_event_payload).
 
 all_binary_values(Map, Keys) ->
     lists:all(fun(Key) -> is_binary(maps:get(Key, Map)) end, Keys).
 
-validate_common(
+has_all_keys(_Map, []) ->
+    true;
+has_all_keys(Map, [Key | Rest]) ->
+    maps:is_key(Key, Map) andalso has_all_keys(Map, Rest).
+
+validate_common({
     From, To, MsgId, BinariesValid, SenderDid, E2EE, ExpireAt,
-    ReplyMsgId, ReplyFromId, ReplySnippet, Error
-) ->
+    ReplyMsgId, ReplyFromId, ReplySnippet
+}, Error) ->
     OptionalValid =
         is_binary(SenderDid) andalso
         (E2EE =:= null orelse is_map(E2EE)) andalso
@@ -136,13 +140,13 @@ event_id(Context) ->
 
 validate(Context) ->
     Required = [msg_id, from_id, to_id, msg_type, action, payload_json, created_at, server_ts, accepted_at],
-    case lists:all(fun(Key) -> maps:is_key(Key, Context) end, Required) of
+    case has_all_keys(Context, Required) of
         false -> {error, missing_c2c_event_field};
         true -> validate_values(Context)
     end.
 
 validate_values(Context) ->
-    validate_common(
+    validate_common({
         maps:get(from_id, Context),
         maps:get(to_id, Context),
         maps:get(msg_id, Context),
@@ -154,6 +158,5 @@ validate_values(Context) ->
         maps:get(expire_at, Context, null),
         maps:get(reply_to_msg_id, Context, null),
         maps:get(reply_to_from_id, Context, null),
-        maps:get(reply_snippet, Context, null),
-        invalid_c2c_event_field
-    ).
+        maps:get(reply_snippet, Context, null)
+    }, invalid_c2c_event_field).

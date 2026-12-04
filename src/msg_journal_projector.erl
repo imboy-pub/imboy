@@ -348,11 +348,8 @@ prune_partition_retries(Partitions, State) ->
         fun(Partition, _Entry) -> maps:is_key(Partition, Active) end,
         maps:get(partition_retries, State, #{})
     ),
-    LastError = case map_size(Retries) of
-        0 -> undefined;
-        _ -> maps:get(last_error, State, undefined)
-    end,
-    State#{partition_retries => Retries, last_error => LastError}.
+    State#{partition_retries => Retries,
+           last_error => retry_error_status(Retries, State)}.
 
 retry_error_status(Retries, State) ->
     case map_size(Retries) of
