@@ -539,7 +539,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => none
+            org_policy => binding
         },
         %% ---- BE11（ADR-08 webhook 来源解耦）：INT-52..55 system 腿自服务
         %% 新路径族（INT01-FROZEN；F-4 冻结=新路径族
@@ -583,7 +583,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => none
+            org_policy => binding
         },
         #{
             id => <<"INT-55">>,
@@ -593,7 +593,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => none
+            org_policy => binding
         },
         %% ---- BE14（ADR-07 最强不变量）：INT-56（INT01-FROZEN；SD-04 O-03——INT-52..55 已被 BE11 占用，草案号改 56）
         %% System 自动通知 CS 会话入口骨架：sender_mode 不设（零身份字段，
@@ -608,7 +608,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => none
+            org_policy => binding
         }
     ].
 

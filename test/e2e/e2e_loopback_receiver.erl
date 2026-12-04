@@ -63,7 +63,10 @@ deliveries() ->
             [];
         _ ->
             [{seq, Last}] = ets:lookup(?TAB, seq),
-            [ets:lookup_element(?TAB, K, 2) || K <- lists:seq(0, erlang:max(Last - 1, 0))]
+            case Last of
+                0 -> [];
+                _ -> [ets:lookup_element(?TAB, K, 2) || K <- lists:seq(0, Last - 1)]
+            end
     end.
 
 delivery_count() ->

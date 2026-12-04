@@ -110,7 +110,7 @@ N=$(grep -c "^  - id:" api/internal/v1/manifest.yaml)
 [ "$N" -eq 58 ]; chk "E12-1" "manifest routes =58（57+HUMAN-SSO-01；got=$N）" $?
 
 # ---- E2E09：INT-52/53 org_policy 显式 binding（F-6 per (system,org) 合同）----
-for id in INT-52 INT-53; do
+for id in INT-52 INT-53 INT-54 INT-55; do
     grep -A14 "id => <<\"$id\">>" src/api/enterprise_internal_routes.erl | grep -q "org_policy => binding"
     chk "E2E09" "$id org_policy=binding（A0 拍板接线）" $?
 done
