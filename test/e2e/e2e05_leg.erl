@@ -209,7 +209,10 @@ run_stack() ->
         {bootstrap_secret_issued, is_binary(Secret) andalso Secret =/= <<>>},
         {bootstrap_installation_matches, InstId =:= ?INSTALL},
         {session_create_200, SS =:= 200},
-        {session_open_not_closed, SessStatus =:= <<"queued">>},
+        %% 开放态断言按 Q1 判据（§E2E05-2：status <> 'closed'，实值 queued/active）
+        %% ——重跑时同一 subject 复用既有会话（可能已 active），禁写死 'queued'
+        %% 否则腿不可重跑（首跑 22/22 绿、复跑必红）。
+        {session_open_not_closed, lists:member(SessStatus, [<<"queued">>, <<"active">>])},
         {session_id_returned, is_integer(SessionId) andalso SessionId > 0},
         {conversation_id_returned, is_integer(ConvId) andalso ConvId > 0},
         {visitor_message_200, SV =:= 200},
