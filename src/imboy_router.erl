@@ -1454,9 +1454,12 @@ get_routes() ->
             enterprise_application_governance_routes() ++
             %% GI-01..13 使用同一 Admin Cookie 会话和 ACL，
             %% 与 /api/internal/v1/* 的 HMAC 鉴权分离。
-            enterprise_integration_governance_routes(),
-    %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（INT01-FROZEN）；仅追加本卡段，不动其他卡路由。
-    enterprise_owner_claim_routes(),
+            enterprise_integration_governance_routes() ++
+            %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（INT01-FROZEN）。
+            %% RESIDUAL（第 4 窗锤死）：原追加行落在 AdmRoutes 列表字面量之后
+            %% （独立表达式，结果被丢弃）——claim 族自 BE17 起全环境 404；
+            %% 现移入链内（同前缀 /api/adm/enterprise/*，同 Admin Cookie 会话/ACL）。
+            enterprise_owner_claim_routes(),
     %% ---------------------------------------------------------------------------
     %% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
 
