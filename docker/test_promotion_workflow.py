@@ -106,5 +106,13 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.assertIn('verify_registry_platforms.py', self.workflow[platforms:receipt])
         self.assertIn('verify_dual_registry.sh', self.workflow[receipt:upload])
 
+    def test_both_machine_readable_receipts_are_uploaded_as_one_audit_artifact(self):
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        publish_summary = self.workflow.index('      - name: Publish receipt summary')
+        block = self.workflow[upload:publish_summary]
+        self.assertIn('dual-registry-receipt.json', block)
+        self.assertIn('registry-platform-receipt.json', block)
+        self.assertIn('if-no-files-found: error', block)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
