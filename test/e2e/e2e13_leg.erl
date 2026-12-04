@@ -28,6 +28,8 @@
 -define(EXT_NEW, <<"EXT-99042201">>).
 %% owner 字段携带负例用（全新未绑）
 -define(EXT_NEW2, <<"EXT-99042202">>).
+%% O-9 N1 同名腿用（全新未绑；bootstrap 名与背景企相同→D-5 新独立企）
+-define(EXT_SAME_NAME, <<"EXT-99042203">>).
 %% 背景企的既有绑定 ext
 -define(EXT_OWNED, <<"EXT-99042099">>).
 -define(BASE_DIR_SYNC, <<"/api/internal/v1/directory/sync">>).
@@ -96,6 +98,18 @@ run_stack() ->
         []
     ),
     AuditN = maps:get(<<"n">>, hd(AuditRows)),
+    %% A0：断言对象改用 same_name bootstrap（本轮新 ext 首次同步=确定写
+    %% 审计行；EXT_NEW 跨轮幂等分支不重复写，10 分钟窗口会漏上轮行）
+    {ok, SameNameAuditRows} = Q(
+        <<
+            "SELECT count(*)::int AS n FROM enterprise_audit_event "
+            "WHERE action='directory.integration_bootstrapped' AND resource_type="
+            "'directory_sync' AND created_at > (CURRENT_TIMESTAMP - "
+            "INTERVAL '10 minutes') AND detail::text LIKE '%EXT-99042203%'"
+        >>,
+        []
+    ),
+    SameNameAuditN = maps:get(<<"n">>, hd(SameNameAuditRows)),
     %% 幂等：同 external_org 二次同步（新 key）→ 2xx 不重复建企
     PosBody2 = sync_body(?EXT_NEW, <<"e2e13-bootstrap-org">>, []),
     PosHdr2 = hdr(Credential, PosBody2, ?EXT_NEW, <<"e2e13-ikey-pos-0002">>),
@@ -169,12 +183,37 @@ run_stack() ->
     Code = fun(B) ->
         maps:get(<<"code">>, maps:get(<<"error">>, jsone:decode(B), #{}), undefined)
     end,
+    %% O-9 N1 同名腿（BE17SBX D-5 先例）：与背景企同名的新 ext bootstrap
+    %% → 新独立组织创建（不报错/不改写/不合并既有企）
+    SameNameBody = sync_body(?EXT_SAME_NAME, <<"t99042_e2e13_owned_org">>, []),
+    SameNameHdr = hdr(Credential, SameNameBody, ?EXT_SAME_NAME, <<"e2e13-ikey-samename-0001">>),
+    {SSame, _, BSame} = post(SameNameHdr, SameNameBody),
+    io:format(
+        "same_name_status=~p raw=~s~n",
+        [SSame, binary:part(BSame, 0, min(160, byte_size(BSame)))]
+    ),
+    {ok, SameNameRows} = Q(
+        <<"SELECT count(*)::int AS n FROM organization WHERE name='t99042_e2e13_owned_org'">>,
+        []
+    ),
+    SameNameOrgN = maps:get(<<"n">>, hd(SameNameRows)),
+    {ok, OwnedAfterRows} = Q(
+        <<"SELECT owner_id, owner_claim_status FROM organization WHERE id=$1">>,
+        [?OWNED_ORG]
+    ),
+    {OwnedOwner2, OwnedClaim2} =
+        case OwnedAfterRows of
+            [R2 | _] ->
+                {maps:get(<<"owner_id">>, R2), maps:get(<<"owner_claim_status">>, R2)};
+            [] ->
+                {missing, missing}
+        end,
     Assertions = [
         {bootstrap_2xx, SPos =:= 200 orelse SPos =:= 201},
         {org_owner_null, OwnerId =:= null},
         {org_pending_claim, ClaimStatus =:= <<"pending_claim">>},
         {binding_enabled, Enabled =:= true},
-        {bootstrap_audit_row, AuditN >= 1},
+        {bootstrap_audit_row, SameNameAuditN >= 1},
         {resync_2xx, SResync =:= 200 orelse SResync =:= 201},
         {no_duplicate_org, OrgCnt =:= 1},
         {owner_field_rejected, SOwner =/= 200 andalso SOwner =/= 201},
@@ -182,6 +221,10 @@ run_stack() ->
         {owned_binding_still_one_row, NegOrgCnt =:= 1},
         {owned_org_owner_unchanged, OwnedOwner =:= ?OWNED_OWNER},
         {owned_org_claimed, OwnedClaim =:= <<"claimed">>},
+        %% O-9 N1 同名腿（D-5：同名→新独立企，背景企零变化）
+        {same_name_new_org_created, SSame =:= 200 andalso SameNameOrgN >= 2},
+        {same_name_owned_org_unchanged,
+            OwnedOwner2 =:= ?OWNED_OWNER andalso OwnedClaim2 =:= <<"claimed">>},
         {pos_response_no_owner_leak, Code(BPos) =:= undefined}
     ],
     Failed = [Id || {Id, false} <- Assertions],
