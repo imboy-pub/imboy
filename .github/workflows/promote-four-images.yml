@@ -129,6 +129,8 @@ jobs:
           WIDGET_REF: ${{ inputs.widget_ref }}
           PG18_REF: ${{ inputs.pg18_ref }}
         run: bash docker/build_images.sh publish --apply "$VERSION" "$BACKEND_REF" "$PG18_REF" "$ADMIN_REF" "$WIDGET_REF"
+      - name: Verify AMD64 and ARM64 in all eight registry manifests
+        run: python3 scripts/release/verify_registry_platforms.py "${{ inputs.version }}"
       - name: Verify four GHCR and Docker Hub digests and create receipt
         env:
           VERSION: ${{ inputs.version }}

@@ -942,6 +942,11 @@
   purpose: "四 digest promote（默认只读）"
   evidence: "scripts/test/release_contract_test.sh"
 
+- path: scripts/release/verify_registry_platforms.py
+  category: acceptance
+  disposition: keep
+  purpose: "正式双仓发布后验证八个 Registry 镜像引用均包含 AMD64 与 ARM64 manifest"
+  evidence: "promote-four-images.yml; test_verify_registry_platforms.py"
 - path: scripts/release/verify_dual_registry.sh
   category: acceptance
   disposition: keep
