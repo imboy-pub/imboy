@@ -86,7 +86,7 @@ validate_values(Context) ->
     ReplyFromId = maps:get(reply_to_from_id, Context, null),
     ReplySnippet = maps:get(reply_snippet, Context, null),
     OptionalValid =
-        (E2EE =:= null orelse is_map(E2EE) orelse is_binary(E2EE)) andalso
+        (E2EE =:= null orelse is_map(E2EE)) andalso
         (ExpireAt =:= null orelse is_binary(ExpireAt)) andalso
         (ReplyMsgId =:= null orelse (is_binary(ReplyMsgId) andalso byte_size(ReplyMsgId) > 0)) andalso
         (ReplyFromId =:= null orelse (is_integer(ReplyFromId) andalso ReplyFromId > 0)) andalso
