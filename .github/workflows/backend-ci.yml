@@ -85,6 +85,7 @@ jobs:
           python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
           python3 -m unittest discover -s docker -p test_publish_images_contract.py -v
           python3 -m unittest discover -s docker -p test_verify_registry_platforms.py -v
+          python3 -m unittest discover -s docker -p test_verify_release_receipts.py -v
           python3 -m unittest discover -s docker -p test_promotion_workflow.py -v
           python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
           python3 -m py_compile test/scripts/imboy/test_dev_compose.py

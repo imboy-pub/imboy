@@ -139,6 +139,12 @@ jobs:
           VERSION: ${{ inputs.version }}
           IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json
         run: bash scripts/release/verify_dual_registry.sh "$VERSION"
+      - name: Cross-validate both release receipts
+        env:
+          VERSION: ${{ inputs.version }}
+          IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json
+          IMBOY_REGISTRY_PLATFORM_RECEIPT: ${{ runner.temp }}/registry-platform-receipt.json
+        run: python3 scripts/release/verify_release_receipts.py "$VERSION" "$IMBOY_DUAL_REGISTRY_RECEIPT" "$IMBOY_REGISTRY_PLATFORM_RECEIPT"
       - uses: actions/upload-artifact@v6
         with:
           name: imboy-dual-registry-${{ inputs.version }}
