@@ -85,6 +85,11 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Install Skopeo for digest-preserving Docker Hub copy
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes skopeo
+          skopeo --version
       - name: Promote accepted GHCR digests to immutable release tags
         env:
           VERSION: ${{ inputs.version }}

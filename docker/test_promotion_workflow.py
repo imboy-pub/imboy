@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Workflow contract tests for the protected four-image promotion job."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+class PromotionWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (ROOT / '.github/workflows/promote-four-images.yml').read_text(encoding='utf-8')
+
+    def test_skopeo_is_installed_before_registry_copy(self):
+        install = self.workflow.index('      - name: Install Skopeo for digest-preserving Docker Hub copy')
+        publish = self.workflow.index('      - name: Copy four approved GHCR release tags to Docker Hub')
+        self.assertLess(install, publish)
+        self.assertIn('sudo apt-get install --yes skopeo', self.workflow[install:publish])
+        self.assertIn('skopeo --version', self.workflow[install:publish])
+
+    def test_production_promotion_remains_manual_and_environment_gated(self):
+        self.assertIn('  workflow_dispatch:', self.workflow)
+        self.assertIn('    environment: dockerhub-production', self.workflow)
+
+    def test_registry_cli_argument_order_matches_the_release_scripts(self):
+        promote = self.workflow.split('      - name: Promote accepted GHCR digests to immutable release tags', 1)[1]
+        promote = promote.split('      - name: Copy four approved GHCR release tags to Docker Hub', 1)[0]
+        self.assertIn('release_promote.sh --apply "$VERSION" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"', promote)
+        publish = self.workflow.split('      - name: Copy four approved GHCR release tags to Docker Hub', 1)[1]
+        publish = publish.split('      - name: Verify four GHCR and Docker Hub digests', 1)[0]
+        self.assertIn('build_images.sh publish --apply "$VERSION" "$BACKEND_REF" "$PG18_REF" "$ADMIN_REF" "$WIDGET_REF"', publish)
+
+    def test_evidence_validation_precedes_any_registry_write(self):
+        extract = self.workflow.index('      - name: Safely extract and validate evidence bundle structure')
+        promote = self.workflow.index('      - name: Promote accepted GHCR digests to immutable release tags')
+        publish = self.workflow.index('      - name: Copy four approved GHCR release tags to Docker Hub')
+        self.assertLess(extract, promote)
+        self.assertLess(promote, publish)
+        evidence_step = self.workflow[extract:promote]
+        promotion_step = self.workflow[promote:publish]
+        self.assertIn('echo "file=$evidence_file" >> "$GITHUB_OUTPUT"', evidence_step)
+        self.assertIn('IMBOY_RELEASE_EVIDENCE_FILE: ${{ steps.evidence.outputs.file }}', promotion_step)
+
+    def test_all_four_digest_refs_are_validated_before_evidence_or_registry_access(self):
+        validate = self.workflow.index('      - name: Validate immutable inputs and release tag')
+        download = self.workflow.index('      - name: Download operator-reviewed evidence bundle from GitHub Release')
+        ghcr_login = self.workflow.index('      - name: Login to GHCR')
+        dockerhub_login = self.workflow.index('      - name: Login to Docker Hub')
+        self.assertLess(validate, download)
+        self.assertLess(validate, ghcr_login)
+        self.assertLess(validate, dockerhub_login)
+        block = self.workflow[validate:download]
+        for name, image in (('BACKEND_REF', 'imboy-backend'), ('ADMIN_REF', 'imboy-admin'), ('WIDGET_REF', 'imboy-widget'), ('PG18_REF', 'imboy-pg18')):
+            input_name = name.lower()
+            self.assertIn(name + ': ${{ inputs.' + input_name + ' }}', block)
+            self.assertIn('imboy-pub/' + image + '@sha256:[0-9a-f]{64}
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
+, block)
+            self.assertIn('ghcr', block)
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
