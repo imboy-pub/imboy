@@ -255,3 +255,8 @@ The development image runs as a non-root user by default (UID/GID 10001). Match 
 ### Evidence-gated dual-registry production promotion
 
 The `Promote four images to both registries` workflow is a manual, protected-environment operation. It accepts the four immutable GHCR digest references from Release Identity, downloads `imboy-release-evidence-VERSION.tar.gz` from the matching GitHub Release, safely extracts the evidence bundle, runs the existing `release_promote.sh --apply` evidence gate, copies the promoted GHCR release tags to Docker Hub with `build_images.sh publish --apply`, and finally runs `verify_dual_registry.sh` to create a digest-parity receipt. Configure the `dockerhub-production` GitHub Environment with required reviewers and the `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets. The evidence archive must contain exactly one `release-evidence.json` plus its referenced evidence attachments; its paths are relative to that JSON. This workflow never rebuilds candidate images and refuses conflicting release tags.
+
+
+### Production release runbook
+
+See [Four-image dual-registry production release Runbook](../docs/release/four-image-dual-registry-promotion.md) for the operator checklist, Release Evidence schema, digest mapping, protected approval steps, success criteria and safe retry procedure.

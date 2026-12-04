@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "version": "REPLACE_WITH_VERSION",
+  "images": [
+    "ghcr.io/imboy-pub/imboy-backend@sha256:REPLACE_WITH_64_HEX",
+    "ghcr.io/imboy-pub/imboy-admin@sha256:REPLACE_WITH_64_HEX",
+    "ghcr.io/imboy-pub/imboy-widget@sha256:REPLACE_WITH_64_HEX",
+    "ghcr.io/imboy-pub/imboy-pg18@sha256:REPLACE_WITH_64_HEX"
+  ],
+  "operating_scope": "PENDING: describe the actual operator, target jurisdictions, deployment scope and distribution channels",
+  "reviews": {
+    "website_filing": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "app_filing": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "public_security_filing": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "graded_protection": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "security_assessment": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "operating_license": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "content_service_license": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "privacy_impact_assessment": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "privacy_compliance_audit": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "cross_border_arrangement": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    },
+    "channel_materials": {
+      "status": "PENDING",
+      "basis": "",
+      "responsible_party": "",
+      "verified_on": "",
+      "review_due_on": ""
+    }
+  }
+}

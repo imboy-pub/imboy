@@ -7,6 +7,14 @@ on:
         description: Existing vVERSION GitHub Release with an evidence bundle asset
         required: true
         type: string
+      confirm_production:
+        description: Explicitly confirm that this run may write production registry tags
+        required: true
+        type: choice
+        options:
+          - NO
+          - YES
+        default: NO
       backend_ref:
         description: Accepted GHCR Backend image@sha256 digest from Release Identity
         required: true
@@ -45,6 +53,7 @@ jobs:
       - name: Validate immutable inputs and release tag
         env:
           VERSION: ${{ inputs.version }}
+          CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
           BACKEND_REF: ${{ inputs.backend_ref }}
           ADMIN_REF: ${{ inputs.admin_ref }}
           WIDGET_REF: ${{ inputs.widget_ref }}
@@ -53,6 +62,7 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
           [[ "$(cat VERSION)" = "$VERSION" ]]
+          [[ "$CONFIRM_PRODUCTION" = YES ]] || { echo 'Production confirmation must be YES' >&2; exit 1; }
           [[ "$BACKEND_REF" =~ ^ghcr\.io/imboy-pub/imboy-backend@sha256:[0-9a-f]{64}$ ]]
           [[ "$ADMIN_REF" =~ ^ghcr\.io/imboy-pub/imboy-admin@sha256:[0-9a-f]{64}$ ]]
           [[ "$WIDGET_REF" =~ ^ghcr\.io/imboy-pub/imboy-widget@sha256:[0-9a-f]{64}$ ]]
@@ -74,17 +84,28 @@ jobs:
           archive="$RUNNER_TEMP/release-evidence-download/imboy-release-evidence-$VERSION.tar.gz"
           evidence_file="$(python3 scripts/release/prepare_release_evidence_bundle.py "$archive" "$RUNNER_TEMP/release-evidence")"
           echo "file=$evidence_file" >> "$GITHUB_OUTPUT"
+      - name: Validate release evidence before loading registry credentials
+        env:
+          VERSION: ${{ inputs.version }}
+          BACKEND_REF: ${{ inputs.backend_ref }}
+          ADMIN_REF: ${{ inputs.admin_ref }}
+          WIDGET_REF: ${{ inputs.widget_ref }}
+          PG18_REF: ${{ inputs.pg18_ref }}
+          IMBOY_RELEASE_EVIDENCE_FILE: ${{ steps.evidence.outputs.file }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/validation/validate_release_evidence.py "$IMBOY_RELEASE_EVIDENCE_FILE" "$VERSION" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Install Skopeo for digest-preserving Docker Hub copy
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes skopeo
+          skopeo --version
       - name: Promote accepted GHCR digests to immutable release tags
         env:
           VERSION: ${{ inputs.version }}
@@ -95,6 +116,11 @@ jobs:
           IMBOY_RELEASE_EVIDENCE_FILE: ${{ steps.evidence.outputs.file }}
           IMBOY_RELEASE_OWNER: imboy-pub
         run: bash scripts/release/release_promote.sh --apply "$VERSION" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF"
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Copy four approved GHCR release tags to Docker Hub
         env:
           VERSION: ${{ inputs.version }}
@@ -103,15 +129,28 @@ jobs:
           WIDGET_REF: ${{ inputs.widget_ref }}
           PG18_REF: ${{ inputs.pg18_ref }}
         run: bash docker/build_images.sh publish --apply "$VERSION" "$BACKEND_REF" "$PG18_REF" "$ADMIN_REF" "$WIDGET_REF"
+      - name: Verify AMD64 and ARM64 in all eight registry manifests
+        env:
+          VERSION: ${{ inputs.version }}
+          IMBOY_REGISTRY_PLATFORM_RECEIPT: ${{ runner.temp }}/registry-platform-receipt.json
+        run: python3 scripts/release/verify_registry_platforms.py "$VERSION"
       - name: Verify four GHCR and Docker Hub digests and create receipt
         env:
           VERSION: ${{ inputs.version }}
           IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json
         run: bash scripts/release/verify_dual_registry.sh "$VERSION"
+      - name: Cross-validate both release receipts
+        env:
+          VERSION: ${{ inputs.version }}
+          IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json
+          IMBOY_REGISTRY_PLATFORM_RECEIPT: ${{ runner.temp }}/registry-platform-receipt.json
+        run: python3 scripts/release/verify_release_receipts.py "$VERSION" "$IMBOY_DUAL_REGISTRY_RECEIPT" "$IMBOY_REGISTRY_PLATFORM_RECEIPT"
       - uses: actions/upload-artifact@v6
         with:
           name: imboy-dual-registry-${{ inputs.version }}
-          path: ${{ runner.temp }}/dual-registry-receipt.json
+          path: |
+            ${{ runner.temp }}/dual-registry-receipt.json
+            ${{ runner.temp }}/registry-platform-receipt.json
           if-no-files-found: error
           retention-days: 365
       - name: Publish receipt summary
@@ -119,4 +158,5 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           echo "## Four-image dual-registry promotion: $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/registry-platform-receipt.json" >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/dual-registry-receipt.json" >> "$GITHUB_STEP_SUMMARY"

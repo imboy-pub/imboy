@@ -32,4 +32,15 @@ class EvidenceBundleTest(unittest.TestCase):
   self.write_bundle([('attachments/review.txt','file',b'reviewed')]); self.run_unpack(False)
  def test_invalid_evidence_schema_is_rejected(self):
   self.write_bundle([('release-evidence.json','file',b'{"schema_version":2}')]); self.run_unpack(False)
+ def test_repository_template_is_rejected_by_production_evidence_validator(self):
+  validator=ROOT/'scripts/release/validation/validate_release_evidence.py'
+  template=ROOT/'docs/release/release-evidence.template.json'
+  refs=['ghcr.io/imboy-pub/imboy-backend@sha256:REPLACE_WITH_64_HEX',
+        'ghcr.io/imboy-pub/imboy-admin@sha256:REPLACE_WITH_64_HEX',
+        'ghcr.io/imboy-pub/imboy-widget@sha256:REPLACE_WITH_64_HEX',
+        'ghcr.io/imboy-pub/imboy-pg18@sha256:REPLACE_WITH_64_HEX']
+  result=subprocess.run(['python3',str(validator),str(template),'REPLACE_WITH_VERSION',*refs],
+                        capture_output=True,text=True)
+  self.assertNotEqual(result.returncode,0)
+  self.assertIn('review pending or expired',result.stderr)
 if __name__=='__main__': unittest.main(verbosity=2)
