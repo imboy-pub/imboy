@@ -42,4 +42,13 @@ class VerifyDualRegistryTest(unittest.TestCase):
   r=self.run_script(version='latest',success=False); self.assertIn('invalid semver',r.stderr); self.assertFalse(self.receipt.exists())
  def test_checkout_version_mismatch_fails(self):
   r=self.run_script(version='2.4.1',success=False); self.assertIn('checked-out release VERSION mismatch',r.stderr); self.assertFalse(self.receipt.exists())
+ def test_verify_workflow_keeps_receipt_path_and_version_in_one_env_block(self):
+  workflow=(ROOT/'.github/workflows/verify-dockerhub.yml').read_text(encoding='utf-8')
+  step=workflow.split('      - name: Verify all four production tags and create receipt',1)[1]
+  step=step.split('      - uses: actions/upload-artifact@',1)[0]
+  self.assertEqual(step.count('        env:'),1)
+  self.assertIn('          IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json',step)
+  self.assertIn('          VERSION: ${{ inputs.version }}',step)
+  self.assertIn('        run: bash scripts/release/verify_dual_registry.sh "$VERSION"',step)
+
 if __name__=='__main__': unittest.main(verbosity=2)
