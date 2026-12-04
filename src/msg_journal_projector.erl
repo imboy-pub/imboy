@@ -29,7 +29,7 @@ status() ->
 init([]) ->
     case validate_config() of
         ok ->
-            ConsumerId = env(consumer_id, <<"postgres-projector-v1">>),
+            ConsumerId = env(projector_consumer_id, <<"postgres-projector-v1">>),
             case validate_journal_contract(imboy_journal:storage_engine(), ConsumerId) of
                 ok -> init_projector(ConsumerId);
                 {error, Reason} -> {stop, Reason}
@@ -42,12 +42,14 @@ init_projector(ConsumerId) ->
     State = #{
                 consumer_id => ConsumerId,
                 callback => env(projector_callback, undefined),
-                batch_size => env(batch_size, ?DEFAULT_BATCH_SIZE),
-                poll_ms => env(poll_interval_ms, ?DEFAULT_POLL_MS),
-                timeout_ms => env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
+                batch_size => env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
+                poll_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
+                timeout_ms => env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS),
                 running => false,
                 last_error => undefined,
-                projected_batches => 0
+                projected_batches => 0,
+                consecutive_failures => 0,
+                retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS)
             },
     self() ! poll,
     {ok, State}.
@@ -66,18 +68,24 @@ handle_cast(_Message, State) ->
 handle_info(poll, #{running := false} = State) ->
     case journal_partitions(State) of
         {ok, Partitions} ->
-            NewState = lists:foldl(
-                fun({Partition, HighSeq}, AccState) ->
-                    element(2, project_partition(Partition, HighSeq, AccState))
+            {NewState0, Failed} = lists:foldl(
+                fun({Partition, HighSeq}, {AccState, HadFailure}) ->
+                    case project_partition(Partition, HighSeq, AccState) of
+                        {ok, NextState} -> {NextState, HadFailure};
+                        {{error, _Reason}, NextState} -> {NextState, true}
+                    end
                 end,
-                State#{running => true},
+                {State#{running => true}, false},
                 Partitions
             ),
-            erlang:send_after(maps:get(poll_ms, NewState), self(), poll),
-            {noreply, NewState#{running => false}};
+            NewState = schedule_next_poll(NewState0#{running => false}, Failed),
+            {noreply, NewState};
         {error, Reason} ->
-            erlang:send_after(maps:get(poll_ms, State), self(), poll),
-            {noreply, State#{last_error => {list_partitions, Reason}}}
+            NewState = schedule_next_poll(
+                State#{last_error => {list_partitions, Reason}},
+                true
+            ),
+            {noreply, NewState}
     end;
 handle_info(poll, State) ->
     erlang:send_after(maps:get(poll_ms, State), self(), poll),
@@ -95,7 +103,7 @@ run_partition_once(Partition) ->
     gen_server:call(?MODULE, {run_partition, Partition}, call_timeout_ms()).
 
 call_timeout_ms() ->
-    env(timeout_ms, ?DEFAULT_TIMEOUT_MS) + 1000.
+    env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS) + 1000.
 
 project_partition(Partition, State) ->
     project_partition(Partition, unknown, State).
@@ -241,16 +249,34 @@ validate_journal_contract(legacy, _ConsumerId) ->
 validate_journal_contract(_Engine, _ConsumerId) ->
     {error, invalid_journal_storage_engine}.
 
+schedule_next_poll(State, false) ->
+    Delay = maps:get(poll_ms, State),
+    erlang:send_after(Delay, self(), poll),
+    State#{consecutive_failures => 0, retry_delay_ms => Delay};
+schedule_next_poll(State, true) ->
+    Failures = min(maps:get(consecutive_failures, State, 0) + 1, 16),
+    Base = maps:get(poll_ms, State),
+    MaxDelay = env(projector_max_poll_interval_ms, 30000),
+    Exponent = min(Failures - 1, 10),
+    Backoff = min(MaxDelay, Base * (1 bsl Exponent)),
+    %% Bounded positive jitter (0..25%) prevents synchronized retry waves.
+    Jitter = rand:uniform(max(1, Backoff div 4)),
+    Delay = min(MaxDelay, Backoff + Jitter),
+    erlang:send_after(Delay, self(), poll),
+    State#{consecutive_failures => Failures, retry_delay_ms => Delay}.
+
 validate_config() ->
     Callback = env(projector_callback, undefined),
-    BatchSize = env(batch_size, ?DEFAULT_BATCH_SIZE),
-    PollMs = env(poll_interval_ms, ?DEFAULT_POLL_MS),
-    Timeout = env(timeout_ms, ?DEFAULT_TIMEOUT_MS),
+    BatchSize = env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
+    PollMs = env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
+    Timeout = env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS),
+    MaxPollMs = env(projector_max_poll_interval_ms, 30000),
     case is_atom(Callback) andalso Callback =/= undefined andalso
          code:ensure_loaded(Callback) =:= {module, Callback} andalso
          erlang:function_exported(Callback, project_batch, 3) andalso
          is_integer(BatchSize) andalso BatchSize > 0
          andalso is_integer(PollMs) andalso PollMs > 0
+         andalso is_integer(MaxPollMs) andalso MaxPollMs >= PollMs
          andalso is_integer(Timeout) andalso Timeout > 0 of
         true -> ok;
         false -> {error, invalid_journal_projector_configuration}
