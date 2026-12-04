@@ -45,3 +45,25 @@ The Backend primitive is `msg_journal_c2c_sequence:map/3`. It rejects invalid in
 - Integration tests against PostgreSQL and the actual Journal WAL API.
 
 Therefore this module is a pure mapping primitive and its unit tests, not a production projector or proof of PostgreSQL outage autonomy. Do not enable Journal C2C acceptance based on this change alone.
+
+## 2.1 Durable mapping schema / 持久化映射表
+
+Migration `00000297_msg_journal_c2c_cutover` adds `public.msg_journal_c2c_cutover`. The primary key is `(partition_key, cutover_epoch)`; each row records `journal_start_seq`, `legacy_high_water_seq`, and `conv_start_seq`, with a database constraint requiring `conv_start_seq = legacy_high_water_seq + 1`.
+
+The mapping origin fields are immutable at the database layer. Only `prepared -> active -> retired` state transitions are allowed; only one active epoch can exist for a partition. The down migration is intended only before production cutover rows exist.
+
+迁移 `00000297_msg_journal_c2c_cutover` 新增 `public.msg_journal_c2c_cutover`。主键为 `(partition_key, cutover_epoch)`，记录 Journal 起始序号、旧 PostgreSQL 最大会话序号和新会话起始序号，并由数据库约束保证 `conv_start_seq = legacy_high_water_seq + 1`。
+
+映射起点字段由数据库触发器保护为不可变，只允许 `prepared -> active -> retired` 状态迁移；同一分区最多存在一个 active epoch。down 迁移仅适用于尚未产生生产切换记录的环境。
+
+## 2.2 Remaining implementation / 剩余实现
+
+- Repository transaction to lock the conversation, compute the high-water mark across staging/formal/archive rows, and insert the prepared mapping idempotently.
+- Fenced activation that drains legacy in-flight writes and changes the per-conversation owner epoch atomically.
+- Projector callback that reads the active mapping, applies `msg_journal_c2c_sequence:map/3`, and commits message projection plus PG checkpoint in one transaction.
+- Real PostgreSQL integration tests for concurrent prepare, epoch fencing, duplicate projection, rollback, and crash-after-commit replay.
+
+- 尚未实现 Repository 事务来锁定会话、跨 staging/formal/archive 计算历史最大序号并幂等插入 prepared 映射。
+- 尚未实现排空旧事务并原子切换会话 owner epoch 的 fencing 激活流程。
+- 尚未实现 Projector Callback 在同一事务读取映射、转换序号、写消息并提交 PG checkpoint。
+- 尚未完成真实 PostgreSQL 并发 prepare、epoch fencing、重复投影、回滚和提交后崩溃重放测试。
