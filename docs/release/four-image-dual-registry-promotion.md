@@ -60,7 +60,7 @@ imboy-release-evidence-VERSION.tar.gz
 
 ## 5. 成功判定
 
-只有当工作流成功生成 `dual-registry-receipt.json`，且其中 Backend、PG18、Admin、Widget 四项均 `digest_match: true`、`all_digests_match: true`，才可声明 GHCR 与 Docker Hub 的四镜像版本标签摘要一致。保存 Actions run URL、receipt artifact、Release Evidence 和候选 Release Identity 作为同一发布审计记录。
+只有当工作流同时生成 `dual-registry-receipt.json` 和 `registry-platform-receipt.json`，且两份收据的 `version` 一致、前者 `all_digests_match: true`、后者 `all_platforms_present: true`，并且分别包含完整的四镜像 digest 项与八个 Registry 平台项，才可声明四镜像双仓双架构验收通过。任一文件缺失、版本不一致或布尔结果为 false，都不得宣布发布完成。保存 Actions run URL、两份 receipt artifact、Release Evidence 和候选 Release Identity 作为同一发布审计记录。
 
 该收据证明两个 Registry 的 manifest digest 一致，不单独证明生产 ECS 部署、数据库备份恢复、升级回滚或业务可用性；这些仍需部署环境的独立验收记录。
 
