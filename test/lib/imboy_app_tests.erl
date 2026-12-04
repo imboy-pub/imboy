@@ -16,6 +16,8 @@ cleanup({AutoMigrate, JournalEnabled, JournalStorageEngine, JournalMode, Journal
     restore_env(auto_migrate, AutoMigrate),
     restore_env(journal_enabled, JournalEnabled),
     restore_env(imboy_journal, storage_engine, JournalStorageEngine),
+    restore_env(imboy_journal, mode, JournalMode),
+    restore_env(imboy_journal, data_dir, JournalDataDir),
     ok.
 
 restore_env(Key, undefined) -> application:unset_env(imboy, Key);
