@@ -83,3 +83,10 @@ Backend 现在新增 `msg_journal_c2c_cutover_repo:prepare/4`、`activate/2` 和
 - 这使切换准备/激活与既有 C2C 序号分配串行化，避免激活后旧 PostgreSQL 接受入口继续写入。
 
 **Not yet complete / 尚未完成：** the Journal-side acceptance path does not yet require/validate the active mapping epoch, and the Projector Callback does not yet read the mapping and atomically insert the message plus PostgreSQL checkpoint. No live PostgreSQL integration test has run for prepare/activate/fencing; this code must remain behind the feature branch until those tests pass.
+## 2.4 Reject stale prepared mappings / 拒绝过期 prepared 映射
+
+A prepared mapping is not a reservation: legacy PostgreSQL C2C writes remain allowed while the row is `prepared`. Therefore `activate/3` now reacquires the same conversation advisory lock, reloads the prepared row, recomputes the current high-water mark across all legacy copies, and activates only if it exactly equals the recorded `legacy_high_water_seq`. If a legacy message was accepted after preparation, activation fails with `legacy_high_water_changed_since_prepare`; prepare a new epoch and mapping instead.
+
+prepared 映射不是写入预约：状态仍为 `prepared` 时旧 PostgreSQL C2C 写入继续允许。因此 `activate/3` 会重新获取同一会话 advisory lock、读取 prepared 行、重新计算所有旧消息副本的当前最大序号，只有它与记录的 `legacy_high_water_seq` 完全一致才激活。如果准备后又接受了旧 PG 消息，激活会以 `legacy_high_water_changed_since_prepare` 失败，必须使用新 epoch 重新准备。
+
+Pure validation is covered by `msg_journal_c2c_cutover_repo_tests`. Live PostgreSQL race/fencing integration tests are still required.
