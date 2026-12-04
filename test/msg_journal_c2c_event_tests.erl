@@ -83,7 +83,7 @@ decode_rejects_invalid_payload_types_test() ->
 
 
 decode_rejects_non_binary_sender_device_test() ->
-    Payload = valid_decoded_payload()#{<<"sender_did">> => 42},
+    Payload = (valid_decoded_payload())#{<<"sender_did">> => 42},
     ?assertEqual({error, invalid_c2c_event_payload},
                  msg_journal_c2c_event:decode(jsone:encode(Payload))).
 
