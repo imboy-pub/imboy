@@ -24,6 +24,23 @@ unsupported_schema_version_is_rejected_test() ->
     ?assertEqual({error, {unsupported_schema_version, 2}},
                  msg_journal_c2c_event:decode(<<"{\"schema_version\":2}">>)).
 
+
+empty_message_id_is_rejected_test() ->
+    ?assertEqual({error, invalid_c2c_event_field},
+                 msg_journal_c2c_event:encode((context())#{msg_id => <<>>})).
+
+invalid_e2ee_shape_is_rejected_test() ->
+    ?assertEqual({error, invalid_c2c_event_field},
+                 msg_journal_c2c_event:encode((context())#{e2ee => <<"not-a-map">>})).
+
+invalid_expiry_shape_is_rejected_test() ->
+    ?assertEqual({error, invalid_c2c_event_field},
+                 msg_journal_c2c_event:encode((context())#{expire_at => 12345})).
+
+invalid_reply_author_is_rejected_test() ->
+    ?assertEqual({error, invalid_c2c_event_field},
+                 msg_journal_c2c_event:encode((context())#{reply_to_from_id => 0})).
+
 context() ->
     #{
         msg_id => <<"client-msg-1">>,
