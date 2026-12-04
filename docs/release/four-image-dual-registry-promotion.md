@@ -81,3 +81,7 @@ imboy-release-evidence-VERSION.tar.gz
 - 不得把 CI 通过、候选构建成功或工作流已合并表述为真实双仓发布完成。
 
 发布成功后必须同时归档两个机器可读文件：`dual-registry-receipt.json`（四镜像 GHCR/Docker Hub manifest digest 一致性）和 `registry-platform-receipt.json`（GHCR 与 Docker Hub 八个版本引用的 AMD64/ARM64 完整性）。两者由同一个 Actions Artifact 保存；任一文件缺失都应使上传步骤失败。
+
+### Registry write permission isolation
+
+The workflow separates evidence preflight from Registry mutation. The `validate` job has only `contents: read`, downloads and safely validates the operator evidence, then transfers the extracted evidence through a one-day private Actions artifact. Only the dependent `promote` job receives `packages: write` and enters the `dockerhub-production` Environment. The promotion script repeats the evidence validation immediately before GHCR writes.

@@ -100,14 +100,15 @@ class PromotionWorkflowTest(unittest.TestCase):
     def test_final_platform_verification_precedes_digest_receipt_generation(self):
         platforms = self.workflow.index('      - name: Verify AMD64 and ARM64 in all eight registry manifests')
         receipt = self.workflow.index('      - name: Verify four GHCR and Docker Hub digests and create receipt')
-        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6', receipt)
         self.assertLess(platforms, receipt)
         self.assertLess(receipt, upload)
         self.assertIn('verify_registry_platforms.py', self.workflow[platforms:receipt])
         self.assertIn('verify_dual_registry.sh', self.workflow[receipt:upload])
 
     def test_both_machine_readable_receipts_are_uploaded_as_one_audit_artifact(self):
-        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        cross_check = self.workflow.index('      - name: Cross-validate both release receipts')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6', cross_check)
         publish_summary = self.workflow.index('      - name: Publish receipt summary')
         block = self.workflow[upload:publish_summary]
         self.assertIn('dual-registry-receipt.json', block)
@@ -125,7 +126,7 @@ class PromotionWorkflowTest(unittest.TestCase):
 
     def test_receipt_cross_validation_precedes_artifact_upload(self):
         cross_check = self.workflow.index('      - name: Cross-validate both release receipts')
-        upload = self.workflow.index('      - uses: actions/upload-artifact@v6')
+        upload = self.workflow.index('      - uses: actions/upload-artifact@v6', cross_check)
         self.assertLess(cross_check, upload)
         block = self.workflow[cross_check:upload]
         self.assertIn('verify_release_receipts.py', block)
