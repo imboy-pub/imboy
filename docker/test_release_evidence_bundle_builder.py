@@ -44,6 +44,23 @@ class BundleBuilderTests(unittest.TestCase):
  def test_symlink_rejected(self):
   a=self.root/"attachments/review.pdf";a.unlink();o=self.root/"inside-target.pdf";o.write_bytes(b"reviewed");a.symlink_to(o)
   with self.assertRaisesRegex(ValueError,"symlink"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
+ def test_output_cannot_overwrite_evidence_json(self):
+  before=self.path.read_bytes()
+  with self.assertRaisesRegex(ValueError,"must not overwrite evidence inputs"):B.build(self.path,"1.2.3",self.refs,self.path)
+  self.assertEqual(self.path.read_bytes(),before)
+ def test_output_cannot_overwrite_attachment(self):
+  attachment=self.root/"attachments/review.pdf";before=attachment.read_bytes()
+  with self.assertRaisesRegex(ValueError,"must not overwrite evidence inputs"):B.build(self.path,"1.2.3",self.refs,attachment)
+  self.assertEqual(attachment.read_bytes(),before)
+ def test_output_symlink_is_rejected(self):
+  target=self.root/"existing-target";target.write_bytes(b"keep")
+  link=self.root/"output-link";link.symlink_to(target)
+  with self.assertRaisesRegex(ValueError,"must not be a symlink"):B.build(self.path,"1.2.3",self.refs,link)
+  self.assertEqual(target.read_bytes(),b"keep")
+ def test_existing_output_is_not_overwritten(self):
+  output=self.root/"existing.tar.gz";output.write_bytes(b"keep")
+  with self.assertRaisesRegex(ValueError,"already exists"):B.build(self.path,"1.2.3",self.refs,output)
+  self.assertEqual(output.read_bytes(),b"keep")
  def test_reproducible(self):
   x=self.root/"a";y=self.root/"b";B.build(self.path,"1.2.3",self.refs,x);B.build(self.path,"1.2.3",self.refs,y);self.assertEqual(x.read_bytes(),y.read_bytes())
 if __name__=="__main__":unittest.main(verbosity=2)
