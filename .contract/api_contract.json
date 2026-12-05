@@ -6262,22 +6262,23 @@
       {
         "action": "msg_not_found",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:363",
-          "src/logic/msg_c2c_logic.erl:371",
-          "src/logic/msg_c2c_logic.erl:634",
-          "src/logic/msg_c2c_logic.erl:740",
-          "src/logic/msg_c2c_logic.erl:914",
+          "src/logic/msg_c2c_logic.erl:517",
+          "src/logic/msg_c2c_logic.erl:525",
+          "src/logic/msg_c2c_logic.erl:788",
+          "src/logic/msg_c2c_logic.erl:894",
+          "src/logic/msg_c2c_logic.erl:1068",
           "src/logic/msg_c2g_logic.erl:399",
           "src/logic/msg_c2g_logic.erl:826",
           "src/logic/msg_c2g_logic.erl:1011",
-          "src/logic/msg_s2c_logic.erl:145"
+          "src/logic/msg_c2s_logic.erl:164",
+          "src/logic/msg_s2c_logic.erl:62"
         ]
       },
       {
         "action": "not_a_friend",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:117",
-          "src/logic/msg_c2c_logic.erl:1203",
+          "src/logic/msg_c2c_logic.erl:146",
+          "src/logic/msg_c2c_logic.erl:1357",
           "src/logic/webrtc_ws_logic.erl:72"
         ]
       },
@@ -6297,20 +6298,9 @@
       {
         "action": "permission_denied",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:629",
-          "src/logic/msg_c2c_logic.erl:641",
-          "src/logic/msg_c2c_logic.erl:738",
-          "src/logic/msg_c2c_logic.erl:746",
-          "src/logic/msg_c2c_logic.erl:1208",
-          "src/logic/msg_c2g_logic.erl:824",
-          "src/logic/msg_c2g_logic.erl:831",
-          "src/logic/msg_c2g_logic.erl:1006",
-          "src/logic/msg_c2g_logic.erl:1018",
-          "src/logic/msg_c2g_logic.erl:1099",
-          "src/logic/msg_s2c_logic.erl:88",
-          "src/logic/msg_s2c_logic.erl:108",
-          "src/logic/msg_s2c_logic.erl:140",
-          "src/logic/msg_s2c_logic.erl:143"
+          "src/logic/msg_c2c_logic.erl:783",
+          "src/logic/msg_c2c_logic.erl:795",
+          "src/logic/msg_c2c_logic.erl:892"
         ]
       },
       {
