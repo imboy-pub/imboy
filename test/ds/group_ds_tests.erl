@@ -96,6 +96,21 @@ authorize_group_history_without_finite_snapshot_denies_test_() ->
         end
     ).
 
+authorize_group_history_strict_separates_query_failure_from_denied_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [{'query', 2, fun(_Sql, _Vals) -> {error, no_connection} end}],
+        fun() ->
+            %% strict：查询失败带原因上抛（供 sync 区分「无权访问」与「存储故障」）
+            ?assertEqual(
+                {error, {storage_unavailable, no_connection}},
+                group_ds:authorize_group_history_strict(123, 42)
+            ),
+            %% 既有 /2 合同不变：查询失败仍折叠为 denied（REST history 等调用方零影响）
+            ?assertEqual({error, denied}, group_ds:authorize_group_history(123, 42))
+        end
+    ).
+
 authorize_group_history_session_delegates_attested_session_test_() ->
     ?WITH_MECK(
         msg_store_repo,

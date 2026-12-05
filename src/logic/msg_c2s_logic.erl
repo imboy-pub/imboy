@@ -213,79 +213,125 @@ send_service_response(To, MsgId, CurrentUid, From, Payload0, RespMap, TopicId, C
 %% ===================================================================
 
 %% @doc 处理客户端 sync 请求
-%% 客户端传入多个会话的游标 [{conv_key, seq}...]，服务端返回每个会话的增量消息
+%% 客户端传入多个会话的游标 [{conv_key, seq}...]，服务端返回每个会话的增量消息。
+%% 成功一律 `#{<<"results">> := [...]}`（空成功也只有 results 键）。存储故障（群游标
+%% 鉴权或归档批量查询失败）不下发 results，改为与 message_read_ack 同款的扁平可重试
+%% 错误 `#{<<"error">> := <<"storage_unavailable">>, <<"retryable">> := true}`——
+%% 调用方不得把它当作「无增量」而推进游标。
+%% SYNC-01（IMBOY_SYNC_V2_5_20261204/T06，PRD §9）：存储故障原先被吞成空结果——
+%% 群游标鉴权查询失败在 repo 层折叠成 denied（游标被静默丢弃，全 c2g 请求短路成
+%% {ok, []}）、归档批量查询失败被吞成空 map——响应伪装成「无增量」空成功，客户端
+%% 据此推进游标会丢数据窗口。REST history 路径（safe_history/backfill）对归档查询
+%% 失败返回 500 并由 P3-3 补了日志，唯独本函数把失败吞成空成功。现改为：任一环节
+%% 存储故障即补 logger 级错误日志（保留完整错误元组），payload 返回显式可重试错误
+%% 且不下发 results。
+%% 返回形状如上；Erlang 类型语法不支持二进制字面量作 map 键类型，故 -spec 的键只能
+%% 声明为 binary()（值域：results 列表 / error 错误码 / retryable 布尔）。
 %% @param CurrentUid 当前用户 ID
 %% @param Cursors 游标列表，每项为 #{<<"conv_key">> => Key, <<"seq">> => Seq}
 %% @param Limit 每个会话最多返回条数
--spec handle_sync(integer(), list(map()), non_neg_integer()) -> map().
+-spec handle_sync(integer(), list(map()), non_neg_integer()) ->
+    #{binary() => [map()] | binary() | boolean()}.
 handle_sync(CurrentUid, Cursors, Limit) when is_list(Cursors) ->
     ClampedLimit = erlang:min(erlang:max(Limit, 1), 100),
     %% 1. 先鉴权过滤；群会话保留读者身份供归档事务复核。
     %% E2EE-2026-012（Task 8/LT-03）：c2g 游标钳制到当前 open 世代 start_seq-1，
     %% seq=0/越界游标不能拉到入群前归档；与 /msg/history 同源谓词。
-    Authed = lists:filtermap(
-        fun(Cursor) ->
-            ConvKey = maps:get(<<"conv_key">>, Cursor, <<>>),
-            Seq = maps:get(<<"seq">>, Cursor, 0),
-            authorize_conv_cursor(CurrentUid, ConvKey, Seq)
-        end,
-        Cursors
-    ),
-    %% 2. 一次 LATERAL 批量查所有授权会话增量，再按 conv_key 分组(消除逐会话 N+1)
-    Grouped =
-        case msg_archive_ds:history_batch(Authed, ClampedLimit) of
-            {ok, AllRows} ->
-                lists:foldl(
-                    fun(Row, Acc) ->
-                        CK = maps:get(<<"conv_key">>, Row),
-                        Acc#{CK => [Row | maps:get(CK, Acc, [])]}
-                    end,
-                    #{},
-                    AllRows
-                );
-            {error, _} ->
-                #{}
-        end,
-    %% 3. 按原授权顺序组装每个会话的结果(空会话过滤，语义同原逐条 {ok,[]}->false)
-    Results = lists:filtermap(
-        fun(Cursor) ->
-            ConvKey = element(1, Cursor),
-            Seq = element(2, Cursor),
-            case maps:get(ConvKey, Grouped, []) of
-                [] ->
-                    false;
-                RevRows ->
-                    %% 分组时前插致倒序，还原为 conv_seq ASC
-                    Rows = lists:reverse(RevRows),
-                    Messages = [
-                        messaging_logic:encode_history_msg(CurrentUid, R)
-                     || R <- Rows,
-                        maps:get(history_action, R, undefined) =/= group_edit_skipped,
-                        maps:get(history_action, R, undefined) =/= group_revoke_skipped
-                    ],
-                    NextSeq = messaging_logic:next_seq_from_rows(Rows, Seq),
-                    {true, #{
-                        <<"conv_key">> => ConvKey,
-                        <<"messages">> => Messages,
-                        <<"next_seq">> => NextSeq,
-                        <<"has_more">> => length(Rows) >= ClampedLimit
-                    }}
-            end
-        end,
-        Authed
-    ),
-    #{<<"results">> => Results};
+    case authorize_conv_cursors(CurrentUid, Cursors) of
+        {error, {storage_unavailable, Reason}} ->
+            sync_storage_error(c2s_sync_authorize_failed, Reason);
+        {ok, Authed} ->
+            sync_authorized_cursors(CurrentUid, Authed, ClampedLimit)
+    end;
 handle_sync(_CurrentUid, _Cursors, _Limit) ->
+    %% 非列表游标（畸形请求）沿用空成功：无合法游标可推进，不属存储故障
     #{<<"results">> => []}.
+
+%% @private 已授权游标的增量查询；成功路径的组装逻辑原样保留
+sync_authorized_cursors(CurrentUid, Authed, ClampedLimit) ->
+    %% 2. 一次 LATERAL 批量查所有授权会话增量，再按 conv_key 分组(消除逐会话 N+1)
+    case msg_archive_ds:history_batch(Authed, ClampedLimit) of
+        {error, Reason} ->
+            sync_storage_error(c2s_sync_history_batch_failed, Reason);
+        {ok, AllRows} ->
+            Grouped = lists:foldl(
+                fun(Row, Acc) ->
+                    CK = maps:get(<<"conv_key">>, Row),
+                    Acc#{CK => [Row | maps:get(CK, Acc, [])]}
+                end,
+                #{},
+                AllRows
+            ),
+            %% 3. 按原授权顺序组装每个会话的结果(空会话过滤，语义同原逐条 {ok,[]}->false)
+            Results = lists:filtermap(
+                fun(Cursor) ->
+                    ConvKey = element(1, Cursor),
+                    Seq = element(2, Cursor),
+                    case maps:get(ConvKey, Grouped, []) of
+                        [] ->
+                            false;
+                        RevRows ->
+                            %% 分组时前插致倒序，还原为 conv_seq ASC
+                            Rows = lists:reverse(RevRows),
+                            Messages = [
+                                messaging_logic:encode_history_msg(CurrentUid, R)
+                             || R <- Rows,
+                                maps:get(history_action, R, undefined) =/= group_edit_skipped,
+                                maps:get(history_action, R, undefined) =/= group_revoke_skipped
+                            ],
+                            NextSeq = messaging_logic:next_seq_from_rows(Rows, Seq),
+                            {true, #{
+                                <<"conv_key">> => ConvKey,
+                                <<"messages">> => Messages,
+                                <<"next_seq">> => NextSeq,
+                                <<"has_more">> => length(Rows) >= ClampedLimit
+                            }}
+                    end
+                end,
+                Authed
+            ),
+            %% 空成功（results==[] 且无 error 键）与失败响应严格可区分
+            #{<<"results">> => Results}
+    end.
+
+sync_storage_error(Event, Reason) ->
+    ?ERROR_LOG([Event, Reason]),
+    #{<<"error">> => <<"storage_unavailable">>, <<"retryable">> => true}.
+
+%% @private 逐游标鉴权。deny 的游标照常过滤；任一群游标鉴权遇存储故障即整体短路——
+%% 丢弃该游标继续会让该群增量被静默漏掉（空成功伪装）。返回的是 authorize_conv_cursor/3
+%% 解包后的 {ConvKey, Seq[, Reader]}（即 filtermap 的语义），直接喂给 history_batch/2。
+-spec authorize_conv_cursors(integer(), [map()]) ->
+    {ok, [{binary(), integer()} | {binary(), integer(), {group_reader, integer(), integer()}}]}
+    | {error, {storage_unavailable, term()}}.
+authorize_conv_cursors(CurrentUid, Cursors) ->
+    authorize_conv_cursors(CurrentUid, Cursors, []).
+
+authorize_conv_cursors(_CurrentUid, [], Acc) ->
+    {ok, lists:reverse(Acc)};
+authorize_conv_cursors(CurrentUid, [Cursor | Rest], Acc) ->
+    ConvKey = maps:get(<<"conv_key">>, Cursor, <<>>),
+    Seq = maps:get(<<"seq">>, Cursor, 0),
+    case authorize_conv_cursor(CurrentUid, ConvKey, Seq) of
+        {true, AuthedCursor} ->
+            authorize_conv_cursors(CurrentUid, Rest, [AuthedCursor | Acc]);
+        false ->
+            authorize_conv_cursors(CurrentUid, Rest, Acc);
+        {error, {storage_unavailable, _}} = Unavailable ->
+            Unavailable
+    end.
 
 %% @doc 验证用户是否有权访问该会话
 %% conv_key 格式: "c2c:{min_uid}:{max_uid}" 或 "c2g:{group_id}"
 %% @doc E2EE-2026-012（Task 8/LT-03）：鉴权 + 游标钳制二合一。
 %% c2c：会话两端之一即可，游标不钳制。c2g：共享授权谓词（open 世代 start_seq），
 %% 归档事务按同一读者再确认世代，且用真实起始序号处理编辑控制。
+%% 群游标鉴权的存储故障以 {error, {storage_unavailable, Reason}} 上抛（不折叠成
+%% false）：折叠即静默丢游标，全 c2g 请求会伪装成「无增量」空成功（SYNC-01）。
 -spec authorize_conv_cursor(integer(), binary(), integer()) ->
     {true, {binary(), integer()} | {binary(), integer(), {group_reader, integer(), integer()}}}
-    | false.
+    | false
+    | {error, {storage_unavailable, term()}}.
 authorize_conv_cursor(CurrentUid, <<"c2c:", Rest/binary>> = ConvKey, Seq) ->
     case binary:split(Rest, <<":">>) of
         [UidA, UidB] ->
@@ -300,11 +346,13 @@ authorize_conv_cursor(CurrentUid, <<"c2c:", Rest/binary>> = ConvKey, Seq) ->
     end;
 authorize_conv_cursor(CurrentUid, <<"c2g:", GidBin/binary>> = ConvKey, Seq) ->
     Gid = ec_cnv:to_integer(GidBin),
-    case group_ds:authorize_group_history(CurrentUid, Gid) of
+    case group_ds:authorize_group_history_strict(CurrentUid, Gid) of
         {ok, #{start_seq := StartSeq}} ->
             {true, {ConvKey, erlang:max(Seq, StartSeq - 1), {group_reader, CurrentUid, Gid}}};
         {error, denied} ->
-            false
+            false;
+        {error, {storage_unavailable, _}} = Unavailable ->
+            Unavailable
     end;
 authorize_conv_cursor(_CurrentUid, _ConvKey, _Seq) ->
     false.

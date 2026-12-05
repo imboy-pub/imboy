@@ -179,7 +179,7 @@ handle_sync_authorizes_c2g_member_test_() ->
             {group_ds, [
                 {'is_member', 2, fun(100, 500) -> true end},
                 %% E2EE-2026-012：sync 游标授权改走共享谓词（start_seq=1 = 无钳制）
-                {'authorize_group_history', 2, fun(100, 500) ->
+                {'authorize_group_history_strict', 2, fun(100, 500) ->
                     {ok, #{generation_no => 1, start_seq => 1}}
                 end}
             ]},
@@ -218,7 +218,7 @@ handle_sync_rejects_c2g_non_member_test_() ->
             {group_ds, [
                 {'is_member', 2, fun(_Uid, _Gid) -> false end},
                 %% E2EE-2026-012：无 open 世代（非成员）fail-closed deny
-                {'authorize_group_history', 2, fun(_Uid, _Gid) -> {error, denied} end}
+                {'authorize_group_history_strict', 2, fun(_Uid, _Gid) -> {error, denied} end}
             ]}
         ],
         fun() ->
@@ -330,6 +330,181 @@ handle_sync_non_list_cursors_returns_empty_test_() ->
         Result = msg_c2s_logic:handle_sync(100, not_a_list, 50),
         ?assertEqual(#{<<"results">> => []}, Result)
     end).
+
+%% ===================================================================
+%% SYNC-01（IMBOY_SYNC_V2_5_20261204/T06，PRD §9）：
+%% 存储故障（群游标鉴权 / 归档批量查询）不得伪装为「无增量」空成功
+%% ===================================================================
+
+handle_sync_storage_failure_returns_explicit_retryable_error_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_archive_ds, [
+                {'history_batch', 2, fun(_Authed, _Limit) -> {error, {db_down, conn_refused}} end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            Result = msg_c2s_logic:handle_sync(
+                100,
+                [#{<<"conv_key">> => <<"c2c:100:200">>, <<"seq">> => 5}],
+                50
+            ),
+            %% 失败响应：与 message_read_ack 同款的扁平可重试错误，且不含 results 键——
+            %% 调用方无法把它误读为「无增量」而推进游标（fail-closed）
+            ?assertEqual(
+                #{<<"error">> => <<"storage_unavailable">>, <<"retryable">> => true},
+                Result
+            ),
+            ?assertNot(maps:is_key(<<"results">>, Result)),
+            %% 完整错误元组必须进 logger 级错误日志（不得静默）
+            ?assert(
+                meck:called(
+                    elib_log,
+                    internal_log,
+                    [
+                        error,
+                        [c2s_sync_history_batch_failed, {db_down, conn_refused}],
+                        msg_c2s_logic,
+                        '_'
+                    ]
+                )
+            )
+        end
+    ).
+
+%% 群游标鉴权的存储故障原先在 repo 层折叠成 denied → 游标被静默丢弃 → 全 c2g 请求
+%% 短路成 {ok, []} → 回空成功且零日志（SYNC-01 的群会话残留面）。
+handle_sync_c2g_authorization_storage_failure_is_not_empty_success_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_ds, [
+                %% sync 必须走 strict 变体：回落到折叠版即回归本缺陷
+                {'authorize_group_history', 2, fun(_Uid, _Gid) -> error(legacy_authorize_path) end},
+                {'authorize_group_history_strict', 2, fun(_Uid, _Gid) ->
+                    {error, {storage_unavailable, {db_down, conn_refused}}}
+                end}
+            ]},
+            {msg_archive_ds, [
+                {'history_batch', 2, fun(_Authed, _Limit) -> {ok, []} end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            Result = msg_c2s_logic:handle_sync(
+                100,
+                [#{<<"conv_key">> => <<"c2g:500">>, <<"seq">> => 120}],
+                50
+            ),
+            ?assertEqual(
+                #{<<"error">> => <<"storage_unavailable">>, <<"retryable">> => true},
+                Result
+            ),
+            %% 鉴权已失败：不得再以（可能被截短的）授权表查询归档
+            ?assertEqual(0, meck:num_calls(msg_archive_ds, history_batch, 2)),
+            ?assert(
+                meck:called(
+                    elib_log,
+                    internal_log,
+                    [
+                        error,
+                        [c2s_sync_authorize_failed, {db_down, conn_refused}],
+                        msg_c2s_logic,
+                        '_'
+                    ]
+                )
+            )
+        end
+    ).
+
+%% 混合请求同样整体失败：不能带着被静默丢掉的群游标返回部分成功
+handle_sync_c2g_authorization_storage_failure_aborts_whole_request_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_ds, [
+                {'authorize_group_history_strict', 2, fun(_Uid, _Gid) ->
+                    {error, {storage_unavailable, timeout}}
+                end}
+            ]},
+            {msg_archive_ds, [
+                {'history_batch', 2, fun(_Authed, _Limit) -> {ok, []} end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            Result = msg_c2s_logic:handle_sync(
+                100,
+                [
+                    #{<<"conv_key">> => <<"c2c:100:200">>, <<"seq">> => 5},
+                    #{<<"conv_key">> => <<"c2g:500">>, <<"seq">> => 120}
+                ],
+                50
+            ),
+            ?assertEqual(
+                #{<<"error">> => <<"storage_unavailable">>, <<"retryable">> => true},
+                Result
+            ),
+            ?assertEqual(0, meck:num_calls(msg_archive_ds, history_batch, 2))
+        end
+    ).
+
+handle_sync_empty_success_distinct_from_failure_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_archive_ds, [
+                {'history_batch', 2, fun(_Authed, _Limit) -> {ok, []} end}
+            ]}
+        ],
+        fun() ->
+            Result = msg_c2s_logic:handle_sync(
+                100,
+                [#{<<"conv_key">> => <<"c2c:100:200">>, <<"seq">> => 5}],
+                50
+            ),
+            %% 真空成功：results==[] 且无 error 键——与失败响应严格可区分（PRD §9）
+            ?assertEqual(#{<<"results">> => []}, Result)
+        end
+    ).
+
+c2s_sync_storage_failure_returns_error_payload_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_archive_ds, [
+                {'history_batch', 2, fun(_Authed, _Limit) -> {error, timeout} end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            MsgId = <<"msg_sync_err">>,
+            Data = #{
+                <<"to">> => <<"sync">>,
+                <<"payload">> => #{
+                    <<"cursors">> => [#{<<"conv_key">> => <<"c2c:100:200">>, <<"seq">> => 0}],
+                    <<"limit">> => 50
+                }
+            },
+            {reply, Resp} = msg_c2s_logic:c2s(MsgId, 100, Data),
+            ?assertEqual(<<"sync_resp">>, maps:get(<<"action">>, Resp)),
+            Payload = maps:get(<<"payload">>, Resp),
+            ?assertMatch(
+                #{<<"error">> := <<"storage_unavailable">>, <<"retryable">> := true},
+                Payload
+            ),
+            ?assertNot(maps:is_key(<<"results">>, Payload))
+        end
+    ).
 
 %% ===================================================================
 %% authorize_conv/2 单元测试（通过 handle_sync 间接测试）
@@ -1206,7 +1381,7 @@ handle_sync_clamps_c2g_cursor_to_open_generation_test_() ->
     ?WITH_MECKS(
         [
             {group_ds, [
-                {'authorize_group_history', 2, fun(_Uid, _Gid) ->
+                {'authorize_group_history_strict', 2, fun(_Uid, _Gid) ->
                     {ok, #{generation_no => 2, start_seq => 10, end_seq => undefined}}
                 end}
             ]},
@@ -1240,7 +1415,7 @@ handle_sync_preserves_skipped_control_cursor_test_() ->
     ?WITH_MECKS(
         [
             {group_ds, [
-                {'authorize_group_history', 2, fun(100, 777) -> {ok, #{start_seq => 10}} end}
+                {'authorize_group_history_strict', 2, fun(100, 777) -> {ok, #{start_seq => 10}} end}
             ]},
             {msg_archive_ds, [
                 {'history_batch', 2, fun([{<<"c2g:777">>, 9, {group_reader, 100, 777}}], 2) ->
@@ -1281,7 +1456,7 @@ handle_sync_drops_denied_c2g_session_test_() ->
     ?WITH_MECKS(
         [
             {group_ds, [
-                {'authorize_group_history', 2, fun(_Uid, _Gid) -> {error, denied} end}
+                {'authorize_group_history_strict', 2, fun(_Uid, _Gid) -> {error, denied} end}
             ]},
             {msg_archive_ds, [
                 {'history_batch', 2, fun(_Authed, _Limit) -> {ok, []} end}

@@ -1,9 +1,24 @@
 -module(group_history_access_repo).
 -moduledoc "Current group history generation authorized with fresh discussion entitlement.".
--export([authorize/2]).
+-export([authorize/2, authorize_strict/2]).
 
+%% @doc 既有 fail-closed 合同：查询失败折叠成 denied，供只需要「可见/不可见」
+%% 二值结论的调用方使用。需要区分「无权访问」与「存储故障」的调用方必须改用
+%% authorize_strict/2——折叠会让存储故障在下游被伪装成「无增量」空成功（SYNC-01）。
 -spec authorize(integer(), integer()) -> {ok, map()} | {error, denied}.
 authorize(Uid, Gid) ->
+    case authorize_strict(Uid, Gid) of
+        {error, {storage_unavailable, _}} ->
+            {error, denied};
+        Other ->
+            Other
+    end.
+
+%% @doc 与 authorize/2 同一谓词，但查询失败返回 {error, {storage_unavailable, Reason}}
+%% 而非折叠成 denied；0 行/多行仍为 denied（fail-closed）。
+-spec authorize_strict(integer(), integer()) ->
+    {ok, map()} | {error, denied} | {error, {storage_unavailable, term()}}.
+authorize_strict(Uid, Gid) ->
     Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"$2">>),
     Sql =
         <<"SELECT gmg.generation_no, gmg.start_seq, ",
@@ -28,6 +43,6 @@ authorize(Uid, Gid) ->
         {ok, _} ->
             %% 0 行或多行（多行被部分唯一索引排除，防御性 deny）→ fail-closed
             {error, denied};
-        {error, _Reason} ->
-            {error, denied}
+        {error, Reason} ->
+            {error, {storage_unavailable, Reason}}
     end.

@@ -4,7 +4,7 @@
 > 本文是速查契约表，不重复 API 用法（见 [websocket-api-2.md](./websocket-api-2.md)）
 > 与帧格式设计（真源 [`api/proto/`](https://github.com/imboy-pub/imboy/blob/main/api/proto/README.md)，实现 `src/lib/imboy_frame.erl`）。
 >
-> 最后更新：2026-10-19（补充业务消息 ID 契约）
+> 最后更新：2026-12-05（补登 `sync_resp` 存储故障形状）
 
 ---
 
@@ -164,6 +164,18 @@ claimed message type and ID; archive uniqueness is unchanged, and `conv_seq` def
 | `channel_message_edited` | 频道消息编辑成功后通知全部订阅者（save 落 msg_s2c，离线可拉） | `channel_id` / `message_id` / `content` / `edited_at`（⚠️ `edited_at` 为 `elib_dt:now()` 生成的 **RFC3339 微秒字符串**，非整数毫秒，见 api-format.md 时间戳格式一节） | 客户端按 `message_id` 原位更新消息内容与编辑标记 |
 | `channel_message_revoked` | 频道消息撤回后通知全部订阅者 | `channel_id` / `message_id` / `revoked_by` / `revoked_at` | 客户端按 `message_id` 将消息置为撤回态 |
 | `channel_message_deleted` | 频道消息删除后通知全部订阅者 | `channel_id` / `message_id` | 客户端按 `message_id` 移除消息 |
+
+### 2026-12-05 补登：`sync_resp` 存储故障形状（发射点 `src/logic/msg_c2s_logic.erl` `handle_sync/3`）
+
+群游标鉴权或归档批量查询遇到存储故障时，`sync_resp` 不下发 `results`，payload 改为与
+`message_read_ack` 同款的扁平可重试错误：
+
+```json
+{"error": "storage_unavailable", "retryable": true}
+```
+
+与真空成功（`{"results": []}`，无 `error` 键）严格可区分；客户端**不得**把带 `error` 的
+响应当作「无增量」推进游标。纯加性：此前该故障被伪装成 `{"results": []}`。
 
 ### REST 离线接口的设备维度（2026-07-02）
 

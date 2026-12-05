@@ -19,6 +19,7 @@
 -export([is_member/2]).
 -export([mark_read/3]).
 -export([authorize_group_history/2]).
+-export([authorize_group_history_strict/2]).
 -export([authorize_group_history/3]).
 -export([e2ee_mode/1]).
 -export([flush_e2ee_mode/1]).
@@ -89,6 +90,14 @@ mark_read(Uid, Gid, MsgIds) ->
     {ok, map()} | {error, denied}.
 authorize_group_history(Uid, Gid) ->
     group_history_access_repo:authorize(Uid, Gid).
+
+%% @doc 与 authorize_group_history/2 同谓词，但查询失败返回
+%% {error, {storage_unavailable, Reason}} 而非折叠成 denied——供必须区分
+%% 「无权访问」与「存储故障」的路径使用（同 member_uids_strict/1 先例）。
+-spec authorize_group_history_strict(integer(), integer()) ->
+    {ok, map()} | {error, denied} | {error, {storage_unavailable, term()}}.
+authorize_group_history_strict(Uid, Gid) ->
+    group_history_access_repo:authorize_strict(Uid, Gid).
 
 %% @doc D3 historical room-key grant. Unlike /2 archive authorization, this
 %% requires a server-attested Megolm session bound to the caller's current generation.
