@@ -68,7 +68,7 @@ check_offline(State, Lease) ->
 
 enabled(State) ->
     maps:get(surface, State, native) =/= web_human andalso
-        application:get_env(imboy, journal_native_session_enabled, false) =:= true.
+        application:get_env(imboy, journal_native_session_enabled, false).
 
 
 issue(State) ->
