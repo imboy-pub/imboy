@@ -16,6 +16,26 @@
 
 [
     {imboy, [
+        %% Journal staged rollout. Disabled by default until Projector,
+        %% authorization leases and PostgreSQL outage drills are complete.
+        {journal_enabled, false},
+        %% PostgreSQL projection worker is independently gated and disabled by default.
+        {journal_projector_enabled, false},
+        %% Requires a protected producer and a signed grant on each native recipient socket.
+        {journal_c2c_online_delivery_enabled, false},
+        %% On dedicated, explicitly enrolled test instances, require an existing
+        %% active user/device/session fence before admitting native sockets.
+        %% Bind the tenant with {journal_lease_tenant, {dedicated, <<"tenant-id">>}}.
+        {journal_native_session_enabled, false},
+        {journal_lease_ttl_seconds, 1800},
+        {projector_callback, msg_journal_c2c_projector_callback},
+        {projector_poll_interval_ms, 1000},
+        {projector_max_poll_interval_ms, 30000},
+        %% Journal operation and C2C PostgreSQL batch budget. PG row locks
+        %% use at most half the batch budget so an ordinary timeout can roll back.
+        {projector_timeout_ms, 5000},
+        {projector_batch_size, 100},
+        {projector_max_partitions_per_poll, 8},
         %% ====================================================================
         %% SECTION A — 网络与服务端口
         %% Section A — Networking & service ports
@@ -58,26 +78,6 @@
             api_per_ip => {60, 60000},
             oidc_request => {100, 3600000}
         }},
-        %% Node-local admission and fuse 2.5.0 failure-window circuits.
-        %% timeout_ms is a total dependency operation deadline. These values
-        %% are initial budgets, not measured production capacity claims.
-        %% Add this map when upgrading an existing deployment: an absent key
-        %% retains legacy behavior. false is an explicit rollback switch.
-        {dependency_guards, #{
-            pgsql => #{timeout_ms => 15000, max_in_flight => 80,
-                failure_limit => 5, window_ms => 10000, reset_ms => 30000},
-            object_storage => #{timeout_ms => 10000, max_in_flight => 32},
-            push_jpush => #{timeout_ms => 15000, max_in_flight => 16},
-            push_fcm => #{timeout_ms => 15000, max_in_flight => 16},
-            push_apns => #{timeout_ms => 15000, max_in_flight => 16},
-            llm => #{timeout_ms => 120000, max_in_flight => 8},
-            %% Customer webhook hosts are unrelated failure domains. Bound
-            %% their concurrency without letting one host open a global fuse.
-            webhook => #{timeout_ms => 15000, max_in_flight => 32, circuit => false}
-        }},
-        %% Optional public discovery only. Each disabled feature returns an
-        %% explicit meta.degraded response; authentication/messages never do.
-        {degraded_features, []},
         %, {cacertfile, "/ssl/dev.imboy.pub_chain.csr"}
         %, {certfile, "/ssl/dev.imboy.pub_public.crt"}
         %, {keyfile, "/ssl/dev.imboy.pub.key"}
@@ -747,13 +747,11 @@
     %% =============================================================
 
     {throttle, [
-        %% imboy_app assembles final config after environment overrides.
-        {auto_setup, false},
         {rates, [
-            {refreshtoken_minute, 11, per_minute},
-            {refreshtoken_second, 5, per_second},
-            {throttle_ws_minute, 22, per_minute},
-            {throttle_ws_second, 10, per_second},
+            {refreshtoken, 11, per_minute},
+            {refreshtoken, 5, per_second},
+            {throttle_ws, 22, per_minute},
+            {throttle_ws, 10, per_second},
             % 3 秒 1次
             {three_second_once, 1, 3000},
             {per_hour_once, 1, per_hour},
@@ -912,6 +910,23 @@
             % 6个星号分别表示 秒，分钟、小时、日、月、周几
             % {global_crontab_job, "*/1 * * * * *", {demo_cron_logic, inspect, ["Runs on 0, 15, 30, 45 seconds"]}}
         ]}
+    ]},
+    %% IMBoy Journal：默认不启用。只有完成 C2C Writer、PG Projector、权限租约
+    %% 和 30 分钟故障演练后，才允许把 {imboy, journal_enabled} 改为 true。
+    %% 单节点：
+    {imboy_journal, [
+        {storage_engine, wal},
+        {mode, single},
+        %% 必须是绝对路径，且位于独立持久化磁盘/卷；不要放容器临时层。
+        {data_dir, "/var/lib/imboy/journal"},
+        {required_consumers, [<<"postgres-projector-v1">>]},
+        {max_pending_payload_bytes, 1073741824},
+        {snapshot_interval, 1000}
+        %% 三节点部署时改为：
+        %% {mode, cluster},
+        %% {cluster_members, ['imboy1@10.0.0.1', 'imboy2@10.0.0.2', 'imboy3@10.0.0.3']},
+        %% {cluster_seed_node, 'imboy1@10.0.0.1'},
+        %% {cluster_bootstrap_timeout, 60000}
     ]}
     %% OPS-03：删除此前重复的 {kernel,[{logger_level,all}]} 段——它会覆盖上方
     %% logger_level=info 放开 debug 日志，且重复 kernel 键加载行为不确定。
