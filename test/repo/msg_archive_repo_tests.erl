@@ -463,6 +463,24 @@ get_history_batch_converts_error_crash_to_error_tuple_test_() ->
         end
     ).
 
+get_history_batch_converts_discard_connection_throw_to_error_tuple_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [
+            {'with_tx', 1, fun(_F) ->
+                throw({discard_connection, {error, {commit_not_confirmed, x}}})
+            end}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error,
+                    {history_batch_crash, discard_connection,
+                        {discard_connection, {error, {commit_not_confirmed, x}}}}},
+                msg_archive_repo:get_history_batch([{<<"c2c:1:2">>, 0}], 10)
+            )
+        end
+    ).
+
 get_history_batch_converts_exit_crash_to_error_tuple_test_() ->
     ?WITH_MECK(
         elib_pg,

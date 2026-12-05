@@ -615,11 +615,24 @@ get_history_batch(Cursors, Limit) ->
     catch
         throw:{rollback, Reason} ->
             {error, Reason};
-        Class:Reason when Class =:= error; Class =:= exit ->
-            %% T06 残留边缘（round-2 review）：epgsql 连接进程死亡等 error/exit
-            %% 类故障原样穿透，会把 sync 失败交回 WS 通用 catch-all（invalid_json
-            %% 无 in_reply_to，客户端既不可关联也不可识别为可重试）——转 {error, _}
-            %% 走 handle_sync 既有的扁平 retryable 错误面（游标不推进，无数据丢失）。
+        throw:{discard_connection, _} = DiscardErr ->
+            %% 提交阶段歧义（elib_pg commit_not_confirmed 族）：round-2 前此
+            %% throw 仍穿透到 WS 通用 catch-all（invalid_json，无 in_reply_to，
+            %% 客户端不可关联也不可识别为可重试）——转 {error, _} 走 handle_sync
+            %% 既有的扁平 retryable 错误面（游标不推进，无数据丢失）。
+            ok = elib_log:internal_log(
+                error, [history_batch_discard_connection, DiscardErr], ?MODULE, ?LINE
+            ),
+            {error, {history_batch_crash, discard_connection, DiscardErr}};
+        Class:Reason:Stack when Class =:= error; Class =:= exit ->
+            %% 事务体内的 error/exit 早已由 elib_pg:connection_result（PR #119）
+            %% 转为 {error, {db_exception, _}} 值——本子句覆盖的是其 try 之外的
+            %% 逃逸面：with_conn_bounded 的 deadline 守卫重抛、pooler return
+            %% 失败、config_ds:env 等。保留完整 stack 到 ERROR 日志以便定位，
+            %% 返回值走 handle_sync 既有的扁平 retryable 面。
+            ok = elib_log:internal_log(
+                error, {history_batch_crash, Class, Reason, Stack}, ?MODULE, ?LINE
+            ),
             {error, {history_batch_crash, Class, Reason}}
     end.
 

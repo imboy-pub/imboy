@@ -177,7 +177,15 @@ claimed message type and ID; archive uniqueness is unchanged, and `conv_seq` def
 与真空成功（`{"results": []}`，无 `error` 键）严格可区分；客户端**不得**把带 `error` 的
 响应当作「无增量」推进游标。纯加性：此前该故障被伪装成 `{"results": []}`。
 
-### REST 离线接口的设备维度（2026-07-02）
+### REST 离线接口的设备维度（2026-07-02，2026-12-05 补注）
+
+> **载荷组合注记（R01-S2C/R01-C2C-MARK 之后）**：带 `did` 的拉取为按设备未 ACK
+> 集合语义（`created_at` 时间游标被服务端忽略，晚到旧 `created_at` 行不漏）。
+> `has_more=false ∧ total>0 ∧ list=[]` 是**可达组合**，意为「整页被投递过滤或
+> 延迟判定，阻塞待重拉」：带 `did` 时阻塞行已在读取时标记（自愈）；无 `did` 的
+> legacy 客户端该状态可能持续（服务端有 `*_empty_page_blocked_pending` INFO
+> 观测）。客户端不得把该组合当作「已同步完成」而清告警。
+
 
 `GET /offline` 与 `POST /offline_ack` 新增**可选** `did` 参数：携带时 C2C/S2C 按设备
 过滤/标记（配合 `msg_delivery`）；缺省保持按 uid 的旧语义（旧客户端零破坏，但多端

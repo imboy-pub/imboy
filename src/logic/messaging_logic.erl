@@ -1041,9 +1041,22 @@ filter_c2c_for_device(Msgs, DID, Uid) when is_binary(DID), DID =/= <<>> ->
         [] ->
             lists:reverse(KeepRev);
         _ ->
-            _ = msg_delivery_repo:mark_acked_batch(<<"c2c">>, DropIds, Uid, DID),
-            ok =
-                ?INFO_LOG([e2ee_envelope_filtered, Uid, DID, length(DropIds)]),
+            %% 标记失败不阻断下发（行留待下次重试），但失败必须可见——
+            %% 先读后数的 C2C 计数隐式依赖标记成功，静默失败会把同页反复重拉。
+            case msg_delivery_repo:mark_acked_batch(<<"c2c">>, DropIds, Uid, DID) of
+                {ok, _} ->
+                    ok =
+                        ?INFO_LOG([e2ee_envelope_filtered, Uid, DID, length(DropIds)]);
+                {error, MarkReason} ->
+                    ok =
+                        ?ERROR_LOG([
+                            c2c_envelope_mark_failed,
+                            Uid,
+                            DID,
+                            length(DropIds),
+                            MarkReason
+                        ])
+            end,
             lists:reverse(KeepRev)
     end;
 filter_c2c_for_device(Msgs, _DID, _Uid) ->
