@@ -26,6 +26,10 @@ class BundleBuilderTests(unittest.TestCase):
   self.assertEqual(unpacked["version"],"1.2.3")
   self.assertEqual(unpacked["images"],self.refs)
   self.assertEqual(hashlib.sha256((destination/"attachments/review.pdf").read_bytes()).hexdigest(),unpacked["reviews"]["website_filing"]["evidence_sha256"])
+  validator=ROOT/"scripts/release/validation/validate_release_evidence.py"
+  verify=[sys.executable,str(validator),str(evidence_path),"1.2.3",*self.refs]
+  checked=subprocess.run(verify,capture_output=True,text=True)
+  self.assertEqual(checked.returncode,0,checked.stderr)
  def test_duplicate_or_misordered_image_components_rejected(self):
   invalid=[self.refs[0],self.refs[0],self.refs[2],self.refs[3]]
   with self.assertRaisesRegex(ValueError,"exactly backend, admin, widget, pg18"):B.build(self.path,"1.2.3",invalid,self.root/"bad")
