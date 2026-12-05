@@ -5,6 +5,12 @@ on:
   push:
     tags:
       - 'v*' # 仅 v 前缀 tag 触发；下方第一步再做严格 semver 校验
+  workflow_dispatch:
+    inputs:
+      admin_repo_ref:
+        description: Approved full 40-character commit SHA from imboy-admin-frontend main
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -18,7 +24,7 @@ concurrency:
 jobs:
   release-contract:
     name: Validate release and immutable source identity
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -37,7 +43,7 @@ jobs:
       - name: Validate tag, VERSION, environment and frontend source
         id: contract
         env:
-          FRONTEND_SHA: ${{ vars.ADMIN_REPO_REF }}
+          FRONTEND_SHA: ${{ inputs.admin_repo_ref || vars.ADMIN_REPO_REF }}
         run: |
           set -euo pipefail
           bash scripts/release/release_version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
@@ -71,7 +77,7 @@ jobs:
   # ----------------------------------------------------------------
   build-candidate:
     name: Build & push candidate image
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [release-contract]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -173,7 +179,7 @@ jobs:
   # ----------------------------------------------------------------
   build-admin-candidate:
     name: Build & push admin candidate image
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [release-contract]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -264,7 +270,7 @@ jobs:
   # ----------------------------------------------------------------
   build-pg-candidate:
     name: Build & push PostgreSQL 18 candidate image
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [release-contract]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -337,7 +343,7 @@ jobs:
 
   build-widget-candidate:
     name: Build, verify and push Widget candidate
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [release-contract]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -439,7 +445,7 @@ jobs:
   # ----------------------------------------------------------------
   smoke-candidate:
     name: Runtime smoke (four exact candidates, ${{ matrix.platform }})
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [build-candidate, build-pg-candidate, build-admin-candidate, build-widget-candidate]
     strategy:
       fail-fast: false

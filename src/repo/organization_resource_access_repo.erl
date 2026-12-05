@@ -74,8 +74,7 @@ channel_predicate_sql(ChannelExpr, UidExpr) ->
         " AND ", Resource/binary, ")">>.
 
 channel_allowed(ChannelId, Uid) ->
-    Predicate = channel_predicate_sql(<<"$1">>, <<"$2">>),
-    case elib_pg:one(<<"SELECT ", Predicate/binary, " AS allowed">>, [ChannelId, Uid]) of
+    case channel_allowed_query(ChannelId, Uid) of
         {ok, #{<<"allowed">> := true}} -> true;
         _ -> false
     end.
@@ -85,9 +84,12 @@ channel_allowed(ChannelId, Uid) ->
 %% 折叠会把存储抖动伪装成拒绝，配不可逆 ACK 标记会永久丢单设备投递）。
 -spec channel_allowed_strict(integer(), integer()) -> {ok, boolean()} | {error, term()}.
 channel_allowed_strict(ChannelId, Uid) ->
-    Predicate = channel_predicate_sql(<<"$1">>, <<"$2">>),
-    case elib_pg:one(<<"SELECT ", Predicate/binary, " AS allowed">>, [ChannelId, Uid]) of
+    case channel_allowed_query(ChannelId, Uid) of
         {ok, #{<<"allowed">> := Allowed}} when is_boolean(Allowed) -> {ok, Allowed};
         {ok, Other} -> {error, {unexpected_channel_allowed_row, Other}};
         {error, Reason} -> {error, Reason}
     end.
+
+channel_allowed_query(ChannelId, Uid) ->
+    Predicate = channel_predicate_sql(<<"$1">>, <<"$2">>),
+    elib_pg:one(<<"SELECT ", Predicate/binary, " AS allowed">>, [ChannelId, Uid]).
