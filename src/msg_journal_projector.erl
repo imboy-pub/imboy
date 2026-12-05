@@ -80,16 +80,16 @@ handle_info(poll, #{running := false} = State) ->
                 maps:get(partition_cursor, State0, undefined),
                 maps:get(max_partitions_per_poll, State0)
             ),
-            {NewState0, _Failed} = lists:foldl(
-                fun({Partition, HighSeq}, {AccState, HadFailure}) ->
+            NewState0 = lists:foldl(
+                fun({Partition, HighSeq}, AccState) ->
                     case project_partition_if_due(Partition, HighSeq, AccState) of
                         {ok, NextState} ->
-                            {NextState, HadFailure};
+                            NextState;
                         {{error, _Reason}, NextState} ->
-                            {NextState, true}
+                            NextState
                     end
                 end,
-                {State0#{running => true}, false},
+                State0#{running => true},
                 Selected
             ),
             NewState1 = NewState0#{partition_cursor => NextCursor},
