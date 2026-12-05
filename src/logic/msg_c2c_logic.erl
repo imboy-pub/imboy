@@ -203,17 +203,20 @@ prepare_journal_lease(MsgId, CurrentUid, Data) ->
             %% Journal rollout is enabled on the server.
             self() ! {reply, message_policy:build_server_ack(MsgId, elib_dt:millisecond())},
             ok;
-        true when maps:get(current_uid, Auth, 0) =:= CurrentUid, Peer > 0 ->
-            case msg_journal_c2c_lease_cache:prepare(Auth, Peer, journal_timeout()) of
-                {ok, _Lease, _Proof} ->
-                    self() ! {reply, message_policy:build_server_ack(MsgId, elib_dt:millisecond())},
-                    ok;
-                {error, Reason} ->
-                    logger:warning("Journal C2C lease preparation failed: ~p", [Reason]),
-                    {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
-            end;
         true ->
-            {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
+            case {maps:get(current_uid, Auth, 0) =:= CurrentUid, Peer > 0} of
+                {true, true} ->
+                    case msg_journal_c2c_lease_cache:prepare(Auth, Peer, journal_timeout()) of
+                        {ok, _Lease, _Proof} ->
+                            self() ! {reply, message_policy:build_server_ack(MsgId, elib_dt:millisecond())},
+                            ok;
+                        {error, Reason} ->
+                            logger:warning("Journal C2C lease preparation failed: ~p", [Reason]),
+                            {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
+                    end;
+                _ ->
+                    {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
+            end
     end.
 
 journal_timeout() ->
