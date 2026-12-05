@@ -234,14 +234,22 @@ materialize_journal_staging(#{<<"msg_id">> := MsgId}, _Epoch) ->
     {error, {stale_lease, <<"c2c">>, MsgId}}.
 
 materialize_claimed_row(Conn, StagingId) ->
-    Sql = <<"INSERT INTO public.msg_c2c "
+    Sql = <<"INSERT INTO public.msg_c2c AS m "
             "(id,from_id,to_id,msg_id,msg_type,e2ee,payload,server_ts,created_at,"
             "sender_did,accepted_at,expire_at,reply_to_msg_id,reply_to_from_id,reply_snippet,conv_seq) "
             "SELECT $1,from_id,to_id,msg_id,msg_type,e2ee,"
             "CASE WHEN jsonb_typeof(payload)='string' THEN payload #>> '{}' ELSE payload::text END,"
             "server_ts,created_at,nullif(sender_did,''),accepted_at,expire_at,reply_to_msg_id,"
             "reply_to_from_id,reply_snippet,conv_seq FROM public.msg_store_staging WHERE id=$2 "
-            "ON CONFLICT (msg_id,created_at) DO NOTHING">>,
+            %% Preserve the existing reply writer's repair of partial legacy
+            %% copies. First acceptance, ciphertext and nonempty bindings stay put.
+            "ON CONFLICT (msg_id,created_at) DO UPDATE SET "
+            "reply_to_msg_id=coalesce(m.reply_to_msg_id,EXCLUDED.reply_to_msg_id),"
+            "reply_to_from_id=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_to_from_id ELSE m.reply_to_from_id END,"
+            "reply_snippet=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_snippet ELSE m.reply_snippet END,"
+            "sender_did=coalesce(m.sender_did,EXCLUDED.sender_did) "
+            "WHERE EXCLUDED.reply_to_msg_id IS NOT NULL AND "
+            "(m.reply_to_msg_id IS NULL OR (m.sender_did IS NULL AND EXCLUDED.sender_did IS NOT NULL))">>,
     case elib_pg:execute(Conn, Sql, [elib_tsid:generate(msg_c2c), StagingId]) of
         {ok, 1} -> ok;
         {ok, 0} ->
