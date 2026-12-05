@@ -10,7 +10,17 @@ class BundleBuilderTests(unittest.TestCase):
   self.refs=["ghcr.io/imboy-pub/imboy-backend@sha256:"+"a"*64,"ghcr.io/imboy-pub/imboy-admin@sha256:"+"b"*64,"ghcr.io/imboy-pub/imboy-widget@sha256:"+"c"*64,"ghcr.io/imboy-pub/imboy-pg18@sha256:"+"d"*64]
   reviews={k:{"status":"NOT_APPLICABLE_WITH_BASIS","basis":"test scope","responsible_party":"test-owner","verified_on":"2026-12-05","review_due_on":"2027-12-05"} for k in B.V.OBLIGATIONS}
   reviews["website_filing"]={"status":"READY","basis":"fixture","responsible_party":"test-owner","verified_on":"2026-12-05","review_due_on":"2027-12-05","material_valid_until":None,"evidence_path":"attachments/review.pdf","evidence_sha256":hashlib.sha256(b"reviewed").hexdigest()}
-  self.data={"schema_version":1,"version":"1.2.3","images":self.refs,"operating_scope":"test only","reviews":reviews};self.path=self.root/"release-evidence.json";self.path.write_text(json.dumps(self.data))
+  self.data={"schema_version":1,"version":"1.2.3","images":self.refs,"operating_scope":"test only","public_disclosure":{"status":"APPROVED","reviewer":"test-reviewer","approved_on":"2026-12-05","scope":"test fixture files and metadata are public-safe"},"reviews":reviews};self.path=self.root/"release-evidence.json";self.path.write_text(json.dumps(self.data))
+ def test_public_disclosure_approval_is_required(self):
+  self.data.pop("public_disclosure");self.path.write_text(json.dumps(self.data))
+  with self.assertRaisesRegex(ValueError,"public disclosure approval missing"):B.build(self.path,"1.2.3",self.refs,self.root/"blocked")
+ def test_public_disclosure_must_be_explicit_and_complete(self):
+  cases=[{"status":"PENDING","reviewer":"reviewer","approved_on":"2026-12-05","scope":"reviewed"},{"status":"APPROVED","reviewer":"","approved_on":"2026-12-05","scope":"reviewed"},{"status":"APPROVED","reviewer":"reviewer","approved_on":"2026-12-05","scope":""},{"status":"APPROVED","reviewer":"reviewer","approved_on":"invalid","scope":"reviewed"}]
+  for value in cases:
+   self.data["public_disclosure"]=value;self.path.write_text(json.dumps(self.data))
+   with self.assertRaises(ValueError):B.build(self.path,"1.2.3",self.refs,self.root/"blocked")
+  self.data["public_disclosure"]={"status":"APPROVED","reviewer":"reviewer","approved_on":"2026-12-06","scope":"reviewed"};self.path.write_text(json.dumps(self.data))
+  with self.assertRaisesRegex(ValueError,"future"):B.build(self.path,"1.2.3",self.refs,self.root/"blocked")
  def test_exact_bundle_members(self):
   out=self.root/"bundle.tar.gz";B.build(self.path,"1.2.3",self.refs,out)
   with tarfile.open(out,"r:gz") as t:self.assertEqual(set(t.getnames()),{"release-evidence.json","attachments/review.pdf"})

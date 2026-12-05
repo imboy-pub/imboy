@@ -115,6 +115,17 @@ def validate_release(evidence, version, images, today, evidence_root):
         return ["release identity changed; review the requested image set"]
     if not present(evidence.get("operating_scope")):
         return ["explicit operating and distribution scope missing"]
+    disclosure = evidence.get("public_disclosure")
+    if not isinstance(disclosure, dict) or disclosure.get("status") != "APPROVED":
+        return ["public disclosure approval missing; public repository artifacts must be reviewed before upload"]
+    if not present(disclosure.get("reviewer")) or not present(disclosure.get("scope")):
+        return ["public disclosure reviewer or scope missing"]
+    try:
+        disclosure_date = date_of(disclosure.get("approved_on"))
+    except ValueError:
+        return ["public disclosure approval date invalid"]
+    if disclosure_date > today:
+        return ["public disclosure approval date is in the future"]
     reviews = evidence.get("reviews")
     if not isinstance(reviews, dict):
         return ["required reviews missing"]
