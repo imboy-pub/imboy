@@ -6,12 +6,15 @@ and its actual PG endpoint. See test/README.md. JSON lines go to stdout.
 """
 import argparse
 import asyncio
+import base64
 import hashlib
+import http.client
 import json
 import os
 import sys
 import time
 import uuid
+from urllib.parse import urlencode, urlsplit
 
 from psycopg import AsyncConnection, Error as PGError, pq
 from websockets.asyncio.client import connect
@@ -53,19 +56,39 @@ def client(url, token, did):
     })
 
 
+RECEIPT_TIMEOUT = 8
+
+
 async def matching(ws, mid, direction):
-    async with asyncio.timeout(8):
-        async for raw in ws:
-            try:
-                msg = json.loads(raw)
-            except (ValueError, UnicodeError):
-                continue
-            if not isinstance(msg, dict) or msg.get("id") != mid:
-                continue
-            if msg.get("type") != direction:
-                raise RuntimeError(f"expected {direction} for {mid}, received {msg.get('type')!r}")
-            return msg
-    raise RuntimeError(f"socket closed before {direction} for {mid}")
+    # A late reply can explain a failure, but can never satisfy the ACK deadline.
+    windows = (False, True) if direction == "C2C_SERVER_ACK" else (False,)
+    for late in windows:
+        try:
+            async with asyncio.timeout(RECEIPT_TIMEOUT):
+                async for raw in ws:
+                    try:
+                        msg = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(msg, dict) or msg.get("id") != mid:
+                        continue
+                    received = msg.get("type")
+                    if received == "S2C":
+                        action = msg.get("action")
+                        valid = isinstance(action, str) and len(action) <= 64 and action.isascii() and action.isidentifier()
+                        name = action if valid else "<invalid>"
+                        emit("s2c_rejection", id=mid, action=name, expected=direction, after_deadline=late)
+                        raise RuntimeError(f"expected {direction} for {mid}, received S2C action={name}")
+                    if received != direction:
+                        raise RuntimeError(f"expected {direction} for {mid}, received {received!r}")
+                    if late:
+                        raise RuntimeError(f"{direction} arrived after deadline for {mid}")
+                    return msg
+                raise RuntimeError(f"socket closed before {direction} for {mid}")
+        except TimeoutError:
+            if not late:
+                emit("receipt_timeout", id=mid, expected=direction, seconds=RECEIPT_TIMEOUT)
+    raise RuntimeError(f"no {direction} for {mid} within {RECEIPT_TIMEOUT}s")
 
 
 def sequence(msg):
@@ -105,6 +128,86 @@ async def exchange(sender, receiver, a_uid, b_uid, b_did, phase, retry):
     return mid, seq
 
 
+def require_device_claims(token, uid, did):
+    # The backend verifies the signature. This checks the intended fixture identity
+    # against the credential sent on both transports, without logging any claims.
+    try:
+        _, payload, _ = token.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if str(claims["uid"]) == uid and claims["did"] == did and claims["sub"] == "tk":
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise ValueError("offline mode requires Bob's device-bound native access tokens to match UID and DID")
+
+
+def offline_request(ws_url, token, did, ids=None):
+    """Use the Flutter client's device-scoped endpoints on the same backend."""
+    url = urlsplit(ws_url)
+    connection = http.client.HTTPSConnection if url.scheme == "wss" else http.client.HTTPConnection
+    conn = connection(url.hostname, url.port, timeout=8)
+    headers = {"authorization": f"Bearer {token}", "did": did, "cos": "mac", "vsn": "1.0.0"}
+    try:
+        if ids is None:
+            query = urlencode({"limit": 100, "did": did})
+            conn.request("GET", "/api/v1/msg/offline?" + query, headers=headers)
+        else:
+            headers["content-type"] = "application/json"
+            body = json.dumps({"type": "c2c", "msg_ids": ids, "did": did})
+            conn.request("POST", "/api/v1/msg/offline_ack", body=body, headers=headers)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"offline {'GET' if ids is None else 'ACK'} HTTP {resp.status}")
+        data = json.load(resp)
+    finally:
+        conn.close()
+    if data.get("code") != 0:
+        raise RuntimeError(f"offline API returned code {data.get('code')!r}")
+    if ids is not None:
+        if data["payload"].get("processed_count") != len(ids):
+            raise RuntimeError("offline ACK count differs")
+        return
+    page = data["payload"]["c2c"]
+    if not isinstance(page["list"], list) or type(page["has_more"]) is not bool:
+        raise RuntimeError("invalid offline C2C page")
+    return page
+
+
+async def catch_up(url, token, did, a_uid, b_uid, expected, phase, timeout):
+    # The dedicated device stays disconnected while its other device receives and ACKs.
+    # Reconnect first, then exercise Flutter's ordinary pull / per-device ACK loop.
+    completed = 0
+    async with asyncio.timeout(timeout), client(url, token, did) as ws:
+        if ws.subprotocol != "imboy-json":
+            raise RuntimeError("offline device must reconnect with imboy-json")
+        while True:
+            page = await asyncio.to_thread(offline_request, url, token, did)
+            rows = page["list"]
+            if not rows:
+                if page["has_more"]:
+                    raise RuntimeError("offline API reports more C2C with an empty page")
+                if completed == len(expected):
+                    break
+                await asyncio.sleep(0.5)
+                continue
+            ids = []
+            for row in rows:
+                if completed + len(ids) >= len(expected):
+                    raise RuntimeError("dedicated offline device has unexpected or already ACKed C2C")
+                mid, seq = expected[completed + len(ids)]
+                if (row.get("msg_id") != mid or sequence(row) != seq or str(row.get("from")) != a_uid or
+                        str(row.get("to")) != b_uid or row.get("msg_type") != "text" or
+                        (row.get("payload") or {}).get("content") != "mvp03/" + mid):
+                    raise RuntimeError(f"offline order, identity, sequence or payload differs for {mid}")
+                ids.append(mid)
+                emit("offline_delivery", phase=phase, id=mid, conv_seq=seq)
+            # Only ACK this run's verified messages and only on the offline device.
+            await asyncio.to_thread(offline_request, url, token, did, ids)
+            completed += len(ids)
+            emit("offline_batch_ack", phase=phase, count=len(ids))
+    emit("offline_device_drained", phase=phase, count=completed)
+
+
 async def observe_outage(start, seconds, chat_finished):
     previous = start
     while True:
@@ -126,6 +229,15 @@ async def run(args):
     b_did = os.environ["BOB_DID"]
     if a_uid == b_uid:
         raise ValueError("two distinct test accounts required")
+    offline = args.offline
+    if offline:
+        second_did, second_token = os.environ["BOB_OFFLINE_DID"], os.environ["BOB_OFFLINE_TOKEN"]
+        if not second_did or not second_token or second_did == b_did or second_token == os.environ["BOB_TOKEN"]:
+            raise ValueError("Bob's offline device requires its own registered DID and device token")
+        require_device_claims(os.environ["BOB_TOKEN"], b_uid, b_did)
+        require_device_claims(second_token, b_uid, second_did)
+        if args.seconds < 7:
+            raise ValueError("--offline requires at least 7 seconds for three or more messages")
     if await readiness() != pq.Ping.OK:
         raise RuntimeError("configured PG must accept connections before the outage")
     async with (client(args.ws, os.environ["ALICE_TOKEN"], os.environ["ALICE_DID"]) as sender,
@@ -133,8 +245,21 @@ async def run(args):
         if sender.subprotocol != "imboy-json" or receiver.subprotocol != "imboy-json":
             raise RuntimeError("IMBoy JSON WebSocket subprotocol required")
         peers = sender, receiver, a_uid, b_uid, b_did
+        if offline:
+            replay_args = args.ws, second_token, second_did, a_uid, b_uid
+            await catch_up(*replay_args, [], "initial", args.recovery_wait)
         mid, last = await exchange(*peers, "warmup", False)
         await verify_pg_target(mid)
+        if offline:
+            controls = [(mid, last)]
+            for _ in range(2):
+                entry = await exchange(*peers, "warmup", False)
+                if entry[1] != last + 1:
+                    raise RuntimeError("noncontiguous healthy control conversation")
+                controls.append(entry)
+                last = entry[1]
+            await catch_up(*replay_args, controls, "healthy_control", args.recovery_wait)
+            pending = []
         emit("ready_for_test_pg_stop", warmup_id=mid)
         # During an orderly shutdown PQping may alternate between rejecting
         # and no response. Start the clock after two consecutive quiet samples.
@@ -158,9 +283,11 @@ async def run(args):
                 if now - last_send > 20:
                     raise RuntimeError("chat traffic gap exceeded 20s")
                 last_send = now
-                _, seq = await exchange(*peers, "outage", count == 0)
+                mid, seq = await exchange(*peers, "outage", count == 0)
                 if seq != last + 1:
                     raise RuntimeError(f"noncontiguous dedicated conversation: {last} -> {seq}")
+                if offline:
+                    pending.append((mid, seq))
                 count += 1
                 last = seq
                 await asyncio.sleep(min(3, max(0, args.seconds - (time.monotonic() - start))))
@@ -168,6 +295,15 @@ async def run(args):
         if not count or time.monotonic() - last_send > 20:
             raise RuntimeError("insufficient chat traffic near end of observation")
         emit("online_probe_pass", messages=count, observed_seconds=round(sample.result(), 3))
+    if offline:
+        if len(pending) < 3:
+            raise RuntimeError("fewer than three outage messages to verify offline")
+        emit("ready_for_test_pg_restore", expected=len(pending))
+        async with asyncio.timeout(args.recovery_wait):
+            while await readiness() != pq.Ping.OK:
+                await asyncio.sleep(0.5)
+        await catch_up(*replay_args, pending, "after_pg_recovery", args.recovery_wait)
+        emit("offline_probe_pass", messages=len(pending), observed_seconds=round(sample.result(), 3))
 
 
 def main():
@@ -175,8 +311,10 @@ def main():
     parser.add_argument("--ws", required=True, help="test Backend WebSocket URL")
     parser.add_argument("--seconds", type=int, default=1800, help="PG outage duration, default 1800")
     parser.add_argument("--wait", type=int, default=120, help="seconds to wait for fault injection")
+    parser.add_argument("--offline", action="store_true", help="also check per-device catch-up after PG recovery")
+    parser.add_argument("--recovery-wait", type=int, default=120, help="time limit for PG recovery and each offline phase")
     args = parser.parse_args()
-    if min(args.seconds, args.wait) <= 0:
+    if min(args.seconds, args.wait, args.recovery_wait) <= 0:
         parser.error("time limits must be positive")
     try:
         asyncio.run(run(args))

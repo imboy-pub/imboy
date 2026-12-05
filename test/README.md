@@ -153,6 +153,18 @@ make eunit EUNIT_MODS='msg_send_performance_tests db_query_performance_tests web
 python3 test/acceptance/delivery/c2c_pg_outage.py --ws "$TEST_WS_URL" > "$EVIDENCE_DIR/online.jsonl"
 ```
 
-探针通过两条真实 WebSocket 连接发送预热消息，并在指定 PG 中查到该条记录后输出 `ready_for_test_pg_stop`。此时由演练环境停止专属测试 PG，保持停机直到探针结束，再恢复 PG。默认观测 1800 秒。日志包含单调时钟计算的采样间隔、消息 ID、内容摘要、发送端 ACK、接收端投递序号以及首条断库消息的同键重试结果。`--seconds` 可缩短协议调试，实际时长见 `observed_seconds`。运行端应与 Backend 处于相同的 PG 网络路径，并另存 PG 实例的停机/恢复日志。
+探针通过两条真实 WebSocket 连接发送预热消息，并在指定 PG 中查到该条记录后输出 `ready_for_test_pg_stop`。此时由演练环境停止专属测试 PG。默认在线模式结束后恢复 PG。默认观测 1800 秒。日志包含单调时钟计算的采样间隔、消息 ID、内容摘要、发送端 ACK、接收端投递序号以及首条断库消息的同键重试结果。`--seconds` 可缩短协议调试，实际时长见 `observed_seconds`。运行端应与 Backend 处于相同的 PG 网络路径，并另存 PG 实例的停机/恢复日志。发送端 8 秒内未收到 ACK 会记录 `receipt_timeout`，随后最多再用 8 秒识别迟到同 ID 的 `S2C` 及其 `action`。迟到的 ACK 仍判失败。
 
-`online_probe_pass` 仅记录既有会话中的在线投递及 ACK。完整演练还须核对 Journal 多数派提交与重启后的记录、离线设备补拉、授权租约到期行为和 PG 恢复后的连续 checkpoint。隔离环境需独立保留候选 SHA 和拓扑。探针自身的协议回归可运行 `python3 -m unittest discover -s test/scripts -p test_c2c_pg_outage.py`。
+### 可选的离线设备恢复验收
+
+另备 Bob 账号下第二台已登记、当前 C2C 待收件为空的原生设备。将该设备自己的 DID、登录令牌分别填入 `BOB_OFFLINE_DID` 和 `BOB_OFFLINE_TOKEN`，由探针独占该设备及会话。在线 Bob 仍使用原先的 DID 和令牌。附加探针沿用 Flutter 的同源 `/api/v1/msg/offline` 与 `/api/v1/msg/offline_ack`，使用设备 JWT。与在线模式一样，隔离服务须接受该探针的原生客户端请求头。
+
+```sh
+python3 test/acceptance/delivery/c2c_pg_outage.py --ws "$TEST_WS_URL" --offline > "$EVIDENCE_DIR/online-and-offline.jsonl"
+```
+
+1. PG 正常时第二台设备先鉴权上线，检查其待收件为空，然后断开。Alice 向在线 Bob 连发三条，Bob 逐条 ACK。第二台设备重连，按服务器返回顺序核对三条的 `msg_id`、`conv_seq`、正文及收发身份，按 DID 批量确认，再拉应为空。成功后该设备再次断开，才输出 `ready_for_test_pg_stop`。
+2. 停库期间保持第二台设备断开。探针逐条记录 Alice 的 ACK 及在线 Bob 的到件，首条重投须保持相同序号。收到 `ready_for_test_pg_restore` 后恢复专属 PG。若探针以失败退出，演练环境也应恢复该实例。
+3. PG 重新接受连接后，第二台设备重连并按上述协议补拉停机窗口内的**全部**已确认消息。每一页按原发送顺序、原 ID、原序号逐条比对并 ACK，最后再查待收件为空。成功后输出 `offline_probe_pass`。停库期间主动重连补拉需要另外演练。`--recovery-wait` 默认 120 秒，分别限制 PG 恢复等待时间及每次补拉总时长。短测至少 7 秒且实际要有三条断库消息。
+
+30 分钟的在线加离线验收应同时具有 `online_probe_pass`、`offline_probe_pass`、至少 1800 秒的 PG 不响应记录，以及同一轮 PG 的停机和恢复日志。仅有健康正控、夹具测试或较短窗口可用于调试。完整演练还需独立核对 Journal 多数派提交与重启后的记录、授权租约和恢复后的连续 checkpoint，并保留候选 SHA 和拓扑。探针协议回归可运行 `python3 -m unittest discover -s test/scripts -p test_c2c_pg_outage.py`。
