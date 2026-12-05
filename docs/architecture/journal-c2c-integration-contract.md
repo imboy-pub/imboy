@@ -194,3 +194,7 @@ Unit tests cover committed/duplicate/unknown outcomes, invalid events, symmetric
 **This adapter is not yet called by `msg_c2c_logic:stage_and_send_c2c/11`.** The existing C2C path still stages to PostgreSQL and performs its current post-commit enqueue/delivery flow. It is unsafe to switch the path until a PG-independent committed-event delivery reader and the PostgreSQL Projector are implemented. In particular, simply ACKing a Journal event and then invoking `c2c_delivery_snapshot/5` would still query PostgreSQL and fail during the requested outage.
 
 Backend branch CI is not currently reporting any Actions runs or Check Runs for HEAD `2966d2e0b7642528bb443326c75fc0a9cdfbfc76`; the new Erlang module and tests therefore remain unverified by CI.
+
+## Ra authorization admission-time semantics
+
+The Journal dependency for this integration is the compatibility merge commit `c586f10ed01d85251a62c693c60e227877b0c12f`. Lease validity is evaluated at the immutable Ra leader command-admission timestamp (decision A): a command admitted before expiry may commit after quorum recovery, while a command admitted at/after expiry is rejected. Revocation and append are ordered in the same Ra log. A timeout is outcome-unknown and retries must use the same idempotency key. This does not extend the lease TTL or authorize new appends after expiry.
