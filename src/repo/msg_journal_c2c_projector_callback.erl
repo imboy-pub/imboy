@@ -13,7 +13,9 @@ project_batch(ConsumerId, Partition, Events)
     when is_binary(ConsumerId), byte_size(ConsumerId) > 0,
          is_binary(Partition), byte_size(Partition) > 0,
          is_list(Events), Events =/= [] ->
+    Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(elib_pg:with_tx(fun(Conn) ->
+        set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
         ensure_checkpoint(Conn, ConsumerId, Partition),
         LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
         {LastProjected, _Mapping} = project_events(
@@ -26,6 +28,22 @@ project_batch(_ConsumerId, _Partition, []) ->
     ok;
 project_batch(_, _, _) ->
     {error, invalid_projector_batch}.
+
+%% A lock waiter can normally roll back on the same pool member. PostgreSQL's
+%% transaction timeout also bounds a whole batch of otherwise short statements.
+%% Both settings are transaction-local and preserve stricter database settings.
+set_batch_deadline(_Conn, Remaining) when Remaining =< 0 ->
+    elib_pg:abort({rollback, projector_deadline_exceeded});
+set_batch_deadline(Conn, Remaining) ->
+    Timeout = min(Remaining, 2147483647),
+    LockTimeout = max(1, Timeout div 2),
+    Sql = <<"SELECT set_config(name,least(nullif(setting::integer,0),ms)::text,true) "
+            "FROM pg_catalog.pg_settings JOIN (VALUES ('transaction_timeout',$1::integer),"
+            "('lock_timeout',$2::integer)) AS limits(name,ms) USING (name)">>,
+    case query(Conn, Sql, [Timeout, LockTimeout]) of
+        [_, _] -> ok;
+        _ -> elib_pg:abort({rollback, projector_timeouts_unavailable})
+    end.
 
 ensure_checkpoint(Conn, Consumer, Partition) ->
     Sql = <<"INSERT INTO public.msg_journal_projector_checkpoint ",

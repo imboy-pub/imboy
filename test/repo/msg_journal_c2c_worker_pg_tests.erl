@@ -1,5 +1,6 @@
 -module(msg_journal_c2c_worker_pg_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("epgsql/include/epgsql.hrl").
 
 -define(CONSUMER, <<"postgres-projector-v1">>).
 
@@ -36,6 +37,7 @@ projected_message_reaches_archive(Conn) ->
             <<"INSERT INTO public.msg_store_seq (conv_key,seq) VALUES ($1,14)">>, [Partition]),
         {ok, #{<<"conv_start_seq">> := 15}} = msg_journal_c2c_cutover_repo:prepare(From, To, Epoch, 1),
         ok = msg_journal_c2c_cutover_repo:activate(From, To, Epoch),
+        checkpoint_lock_timeout(Conn, Partition, MsgId, Events),
         ok = msg_journal_c2c_projector_callback:project_batch(?CONSUMER, Partition, Events),
         ?assert(is_pid(whereis(msg_store_worker))),
         gen_statem:cast(msg_store_worker, kick),
@@ -84,6 +86,35 @@ projected_message_reaches_archive(Conn) ->
         {ok, _} = elib_pg:execute(Conn,
             <<"DELETE FROM public.msg_journal_projector_checkpoint WHERE consumer_id=$1 AND partition_key=$2">>,
             [?CONSUMER, Partition])
+    end.
+
+checkpoint_lock_timeout(Conn, Partition, MsgId, Events) ->
+    Params = [?CONSUMER, Partition],
+    {ok, 1} = elib_pg:execute(Conn,
+        <<"INSERT INTO public.msg_journal_projector_checkpoint "
+          "(consumer_id,partition_key,last_partition_seq) VALUES ($1,$2,0)">>, Params),
+    Previous = application:get_env(imboy, projector_timeout_ms),
+    {ok, _} = elib_pg:execute(Conn, <<"BEGIN">>, []),
+    try
+        {ok, [_]} = elib_pg:query(Conn,
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint "
+              "WHERE consumer_id=$1 AND partition_key=$2 FOR UPDATE">>, Params),
+        ok = application:set_env(imboy, projector_timeout_ms, 500),
+        Start = erlang:monotonic_time(millisecond),
+        ?assertMatch({error, #error{code = <<"55P03">>}},
+            msg_journal_c2c_projector_callback:project_batch(?CONSUMER, Partition, Events)),
+        ?assert(erlang:monotonic_time(millisecond) - Start < 2000),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 0, <<"staged">> := 0}]},
+            elib_pg:query(Conn,
+                <<"SELECT last_partition_seq, (SELECT count(*) FROM public.msg_store_staging "
+                  "WHERE type='c2c' AND msg_id=$3) AS staged FROM public.msg_journal_projector_checkpoint "
+                  "WHERE consumer_id=$1 AND partition_key=$2">>, [?CONSUMER, Partition, MsgId]))
+    after
+        case Previous of
+            {ok, Value} -> application:set_env(imboy, projector_timeout_ms, Value);
+            undefined -> application:unset_env(imboy, projector_timeout_ms)
+        end,
+        {ok, _} = elib_pg:execute(Conn, <<"ROLLBACK">>, [])
     end.
 
 await_worker(Conn, MsgId, Deadline) ->

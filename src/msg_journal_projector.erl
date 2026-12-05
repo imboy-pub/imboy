@@ -13,7 +13,7 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
--export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
+-export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0, timeout_ms/0,
          normalize_page_result/1, validate_journal_contract/2,
          validate_event_page/3, retry_delay/3, select_partition_batch/3,
          partition_retry/4, partition_retry_due/3]).
@@ -47,7 +47,7 @@ init_projector(ConsumerId) ->
                 callback => env(projector_callback, undefined),
                 batch_size => env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
                 poll_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
-                timeout_ms => env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS),
+                timeout_ms => timeout_ms(),
                 running => false,
                 last_error => undefined,
                 projected_batches => 0,
@@ -110,7 +110,10 @@ run_partition_once(Partition) ->
     gen_server:call(?MODULE, {run_partition, Partition}, call_timeout_ms()).
 
 call_timeout_ms() ->
-    env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS) + 1000.
+    timeout_ms() + 1000.
+
+timeout_ms() ->
+    env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS).
 
 project_partition(Partition, State) ->
     project_partition(Partition, unknown, State).
@@ -389,7 +392,7 @@ validate_config() ->
     Callback = env(projector_callback, undefined),
     BatchSize = env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
     PollMs = env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
-    Timeout = env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS),
+    Timeout = timeout_ms(),
     MaxPollMs = env(projector_max_poll_interval_ms, 30000),
     case is_atom(Callback) andalso Callback =/= undefined andalso
          code:ensure_loaded(Callback) =:= {module, Callback} andalso

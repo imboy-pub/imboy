@@ -24,6 +24,8 @@
         {projector_callback, msg_journal_c2c_projector_callback},
         {projector_poll_interval_ms, 1000},
         {projector_max_poll_interval_ms, 30000},
+        %% Journal operation and C2C PostgreSQL batch budget. PG row locks
+        %% use at most half the batch budget so an ordinary timeout can roll back.
         {projector_timeout_ms, 5000},
         {projector_batch_size, 100},
         {projector_max_partitions_per_poll, 8},
