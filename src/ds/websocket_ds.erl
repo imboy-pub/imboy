@@ -9,7 +9,7 @@
 -export([auth/4]).
 -export([idle_timeout/1]).
 %% Task 10 / LT-04：websocket_handler 心跳点跨模块消费
--export([session_still_valid/1]).
+-export([session_still_valid/1, heartbeat_status/1]).
 
 -include("log.hrl").
 
@@ -101,7 +101,8 @@ auth(Token, Req, State, Opt) when is_binary(Token) ->
                 token_type => <<"tk">>,
                 session_epoch => Ep
             },
-            auth_device(Uid, Did, Req, State1, Opt);
+            Bound = lease_identity(Token, Uid, Did, Ep, ExpireDAt, State1),
+            auth_device(Uid, Did, Req, Bound, Opt);
         %% refresh token（356 天有效期）不是 WS 门票：只接受 <<"tk">>，
         %% 与 HTTP 侧 auth_ds:verify_token/1 的既有行为对齐。
         {ok, _Uid, _ExpireDAt, _OtherType, _Did, _Ep} ->
@@ -168,6 +169,28 @@ auth(_Auth, Req0, State0, _Opt) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% Only explicitly device-bound native access credentials enter the
+%% Journal lease path. Legacy normalized token claims are not promoted.
+lease_identity(Token, Uid, Did, Ep, Exp, State)
+    when is_binary(Did), byte_size(Did) > 0, is_integer(Ep), Ep > 0 ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0,
+                                       byte_size(Tenant) =< 128 ->
+            Key = config_ds:env(jwt_key, <<>>),
+            case imboy_jwt:verify(Token, Key) of
+                {ok, #{<<"sub">> := <<"tk">>, <<"uid">> := Uid, <<"did">> := Did,
+                       <<"ep">> := Ep, <<"exp">> := Exp}} when byte_size(Key) >= 32 ->
+                    State#{auth_did => Did,
+                           journal_session_id => binary:encode_hex(
+                               crypto:hash(sha256, Token)
+                           )};
+                _ -> State
+            end;
+        _ -> State
+    end;
+lease_identity(_, _, _, _, _, State) ->
+    State.
 
 %% @doc 设备维度校验：token 的 did 权威 + 设备吊销检查
 %%
@@ -246,20 +269,29 @@ auth_after(Uid, Req, State, Opt) ->
 %% 60s 上界）；legacy 会话（无 token did / 无 ep）豁免，与握手侧同口径。
 %% 该函数只读不踢；关闭由调用方执行。
 -spec session_still_valid(map()) -> boolean().
-session_still_valid(#{surface := web_human} = State) ->
-    web_session_still_valid(State);
-session_still_valid(State) when is_map(State) ->
+session_still_valid(State) ->
+    heartbeat_status(State) =:= active.
+
+-spec heartbeat_status(term()) -> active | revoked | unavailable.
+heartbeat_status(#{surface := web_human} = State) ->
+    case web_session_still_valid(State) of
+        true -> active;
+        false -> revoked
+    end;
+heartbeat_status(State) when is_map(State) ->
     Did = maps:get(auth_did, State, maps:get(did, State, <<>>)),
     Ep = maps:get(session_epoch, State, undefined),
     case Did =:= <<>> orelse Ep =:= undefined of
-        true ->
-            true;
+        true -> active;
         false ->
             Uid = maps:get(current_uid, State, 0),
-            user_device_ds:is_active_native(Uid, Did) andalso not auth_session_ds:revoked(Uid, Ep)
+            case user_device_ds:native_status(Uid, Did) of
+                active -> auth_session_ds:epoch_status(Uid, Ep);
+                Status -> Status
+            end
     end;
-session_still_valid(_) ->
-    true.
+heartbeat_status(_) ->
+    active.
 
 web_session_still_valid(#{
     jwt_purpose := web_human,
