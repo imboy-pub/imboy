@@ -1,7 +1,7 @@
 name: CI Impact Analysis
 on:
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, feat/mvp03-c2c-lease-prefetch-v2]
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * 1'
