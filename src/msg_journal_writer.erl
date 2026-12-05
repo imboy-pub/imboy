@@ -24,36 +24,38 @@ result that may be used as the durable SERVER_ACK boundary.
 %% Build the versioned canonical envelope from server-validated context.
 -spec append_context(map()) -> {ok, new | duplicate, binary(), pos_integer()} | {error, term()}.
 append_context(Context) ->
-    case msg_journal_c2c_event:encode(Context) of
-        {ok, Event} ->
-            Timeout = case application:get_env(imboy_journal, default_timeout, 5000) of
-                Millis when is_integer(Millis), Millis > 0 -> Millis;
-                _ -> 5000
-            end,
-            Deadline = erlang:monotonic_time(millisecond) + Timeout,
-            case append(Event, Timeout) of
-                {error, idempotency_conflict} -> recover_retry(Event, Deadline);
-                Result -> Result
-            end;
-        {error, _} = Error -> Error
-    end.
+    append_context_with(Context, default_timeout(), fun(Event, Timeout) ->
+        append(Event, Timeout)
+    end).
 
 %% Journal-owned C2C uses one Ra command for owner epoch + lease fence + append.
 -spec append_context_with_lease(map(), pos_integer(), map(), pos_integer()) ->
     {ok, new | duplicate, binary(), pos_integer()} | {error, term()}.
 append_context_with_lease(Context, Epoch, Proof, Timeout)
     when is_integer(Epoch), Epoch > 0, is_map(Proof), is_integer(Timeout), Timeout > 0 ->
+    append_context_with(Context, Timeout, fun(Event, Remaining) ->
+        append_owned(Event, Epoch, Proof, Remaining)
+    end);
+append_context_with_lease(_, _, _, _) ->
+    {error, invalid_owner_lease_append}.
+
+append_context_with(Context, Timeout, AppendFun) ->
     case msg_journal_c2c_event:encode(Context) of
         {ok, Event} ->
             Deadline = erlang:monotonic_time(millisecond) + Timeout,
-            case append_owned(Event, Epoch, Proof, Timeout) of
+            case AppendFun(Event, Timeout) of
                 {error, idempotency_conflict} -> recover_retry(Event, Deadline);
                 Result -> Result
             end;
-        {error, _} = Error -> Error
-    end;
-append_context_with_lease(_, _, _, _) ->
-    {error, invalid_owner_lease_append}.
+        {error, _} = Error ->
+            Error
+    end.
+
+default_timeout() ->
+    case application:get_env(imboy_journal, default_timeout, 5000) of
+        Millis when is_integer(Millis), Millis > 0 -> Millis;
+        _ -> 5000
+    end.
 
 append_owned(#{event_id := EventId, partition_key := Partition} = Event, Epoch, Proof, Timeout) ->
     case imboy_journal:append_if_owner_and_lease(Event, Epoch, Proof, Timeout) of
