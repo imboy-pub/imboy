@@ -40,6 +40,10 @@ builtin_actions_test_() ->
             {ok, {msg_c2c_logic, c2c_read}},
             imboy_ws_action_registry:lookup(<<"c2c">>, <<"message_read">>)
         ),
+        ?assertEqual(
+            {ok, {msg_c2c_logic, prepare_journal_lease}},
+            imboy_ws_action_registry:lookup(<<"c2c">>, <<"journal_c2c_lease">>)
+        ),
         %% C2G 内置 action
         ?assertEqual(
             {ok, {msg_c2g_logic, c2g_revoke}},
