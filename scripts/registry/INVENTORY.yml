@@ -936,6 +936,12 @@
   purpose: "安全解包并验证正式镜像晋升所需的人工审核证据包"
   evidence: "promote-four-images.yml; evidence bundle validation tests"
 
+- path: scripts/release/dockerhub_production_preflight.py
+  category: acceptance
+  disposition: keep
+  purpose: "Docker Hub 四仓正式发布前只读权限、仓库和版本标签冲突预检"
+  evidence: ".github/workflows/dockerhub-production-preflight.yml; docker/test_dockerhub_production_preflight.py; four-image dual-registry release runbook"
+
 - path: scripts/release/release_promote.sh
   category: core
   disposition: keep
