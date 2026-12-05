@@ -158,9 +158,26 @@ class DockerHubProductionPreflightTest(unittest.TestCase):
             "ghcr.io/imboy-pub/imboy-pg18@sha256:" + "d" * 64,
         ]
         import datetime as dt
+        today = dt.datetime.now(dt.timezone.utc).date()
+        # The public-disclosure gate is evaluated before review records. First
+        # prove the untouched template fails closed at that boundary.
         failures = EVIDENCE_VALIDATOR.validate_release(
-            template, "1.2.3", template["images"],
-            dt.datetime.now(dt.timezone.utc).date(), template_path.parent,
+            template, "1.2.3", template["images"], today, template_path.parent,
+        )
+        self.assertEqual(
+            failures,
+            ["public disclosure approval missing; public repository artifacts must be reviewed before upload"],
+        )
+        # With only a synthetic disclosure approval added, every real review
+        # remains PENDING and must still fail closed independently.
+        template["public_disclosure"] = {
+            "status": "APPROVED",
+            "reviewer": "synthetic test reviewer",
+            "approved_on": today.isoformat(),
+            "scope": "synthetic fixture only; no real evidence is approved",
+        }
+        failures = EVIDENCE_VALIDATOR.validate_release(
+            template, "1.2.3", template["images"], today, template_path.parent,
         )
         self.assertEqual(len(failures), len(EVIDENCE_VALIDATOR.OBLIGATIONS))
         self.assertTrue(all(": review pending or expired" in item for item in failures))
@@ -169,8 +186,9 @@ class DockerHubProductionPreflightTest(unittest.TestCase):
         runbook = (ROOT / "docs/release/four-image-dual-registry-promotion.md").read_text()
         workflow = (ROOT / ".github/workflows/promote-four-images.yml").read_text()
         self.assertIn("retention-days: 7", workflow)
-        self.assertIn("7 天有效的私有 Actions Artifact", runbook)
-        self.assertNotIn("1 天有效的私有 Actions Artifact", runbook)
+        self.assertIn("7 天有效的 Actions Artifact", runbook)
+        self.assertIn("不具有私密性", runbook)
+        self.assertNotIn("7 天有效的私有 Actions Artifact", runbook)
 
     def test_workflow_is_environment_gated_and_read_only(self):
         workflow = (ROOT / ".github/workflows/dockerhub-production-preflight.yml").read_text()
