@@ -36,6 +36,8 @@
     message_audit_enabled/0,
     message_body_visible/0,
     message_encryption_required/0,
+    lease_encryption_modes/2,
+    lease_allows_plaintext/1,
     e2ee_enabled/0,
     e2ee_disabled/0,
     validate_message_write/5,
@@ -167,7 +169,36 @@ message_body_visible() ->
 
 -spec message_encryption_required() -> boolean().
 message_encryption_required() ->
-    Capabilities = effective_capabilities(),
+    encryption_required(effective_capabilities()).
+
+%% An authorization issuer must distinguish an absent row from a failed read.
+%% The caller supplies decoded settings from the same fresh snapshot as its facts.
+-spec lease_encryption_modes(term(), map()) -> map().
+lease_encryption_modes(ProfileConfig, CapabilityConfig) when is_map(CapabilityConfig) ->
+    {ok, Profile} = normalize_profile_input(ProfileConfig),
+    Raw = normalize_capability_map(CapabilityConfig),
+    ok = validate_lease_modes(Raw, stored),
+    maps:with([storage_mode, e2ee_mode], effective_capabilities_for_profile(Profile, CapabilityConfig)).
+
+-spec lease_allows_plaintext(map()) -> boolean().
+lease_allows_plaintext(Base) ->
+    Runtime = application:get_env(imboy, capabilities, #{}),
+    ok = validate_lease_modes(Runtime, runtime),
+    not encryption_required(maps:merge(Base, Runtime)).
+
+validate_lease_modes(Caps, Source) when is_map(Caps) ->
+    Modes = [{storage_mode, fun imboy_policy_normalize:normalize_storage_mode/2},
+             {e2ee_mode, fun imboy_policy_normalize:normalize_e2ee_mode/2}],
+    lists:foreach(fun({K, Normalize}) ->
+        case maps:find(K, Caps) of
+            error -> ok;
+            {ok, V} ->
+                Mode = Normalize(V, invalid),
+                true = Mode =/= invalid andalso (Source =:= stored orelse V =:= Mode)
+        end
+    end, Modes).
+
+encryption_required(Capabilities) ->
     StorageMode = maps:get(storage_mode, Capabilities, archived),
     E2eeMode = maps:get(e2ee_mode, Capabilities, disabled),
     %% storage_mode=disabled 是硬闸（E2EE 整体关闭）：任一加密档判据都不再生效，
