@@ -1,0 +1,13 @@
+# oasdiff 配置（RUN01-CI-SYNC B1-W18，2026-12-05；裁定=A0 批准的最小侵入路径）
+#
+# 消费者：.github/workflows/quality.yml 的 oasdiff-breaking job。
+# CI 布局下 head checkout 在 `path: head` 子目录、run 步 CWD=workspace 根，
+# oasdiff 的 `.oasdiff.*` 自动查找扫不到本文件，因此该 job 以
+#   env: OASDIFF_CONFIG: head/.oasdiff.yaml
+# 显式指向本文件（--config 同义，env 形态 diff 最小）。
+#
+# err-ignore 相对路径按本文件所在目录解析（docs/CONFIG-FILES.md）。
+# 本文件只登记「response error.code 枚举按 INT01 冻结决议增长」这一类豁免；
+# --fail-on ERR 维持不动：任何**其他**新 ERR 级变更、以及未来同路径**其他**
+# 新枚举值（描述行含值名，不同行不命中）仍照常 fail——豁免是值级不是路径级。
+err-ignore: oasdiff-err-ignore.txt

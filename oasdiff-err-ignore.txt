@@ -1,0 +1,33 @@
+# =============================================================================
+# oasdiff breaking --err-ignore 登记（RUN01-CI-SYNC B1-W18，2026-12-05）
+#
+# 机制：oasdiff 1.35 --err-ignore 按行匹配「方法+路径+变更描述」；命中行不再计入
+# --fail-on ERR 的失败判定，未命中行不受影响（实测：部分覆盖时未命中变更仍 exit 1）。
+# 格式依据 oasdiff 官方 docs/IGNORING-CHANGES.md；`#` 开头行为文档注释（不命中任何
+# 变更，仅人工说明）。消费：.oasdiff.yaml err-ignore 键 ← quality.yml oasdiff-breaking
+# job 的 OASDIFF_CONFIG=head/.oasdiff.yaml。
+#
+# 登记理由（INT01 冻结，全部 12 条 ERR 恰为两码在 409 的 response 枚举增长，
+# CI run 47484396353 job 145562554787 实测 748 changes: 12 error, 736 warning）：
+#   - integration_system_disabled：BE14 错误码，INT01 已冻结为 16 稳定码之一，
+#     admin/flutter 客户端四源钉死（错误码注册表/契约/admin TS/flutter dart）。
+#   - cs_session_required：CS 会话门错误码，同批 INT01 冻结清单成员。
+#   增长=服务端可选错误集合扩宽（response enum growth），客户端按 unknown-code
+#   回落处理，非 schema 破坏；错误码清单以 INT01 冻结册为真源。
+# =============================================================================
+
+# --- INT01 冻结：cs_session_required @409 ---
+POST /api/internal/v1/customer-service/seats added the new `cs_session_required` enum value to the `error/code` response property for the response status `409`
+PATCH /api/internal/v1/customer-service/seats/{business_identity_id} added the new `cs_session_required` enum value to the `error/code` response property for the response status `409`
+PATCH /api/internal/v1/directory/memberships added the new `cs_session_required` enum value to the `error/code` response property for the response status `409`
+POST /api/internal/v1/workspaces added the new `cs_session_required` enum value to the `error/code` response property for the response status `409`
+DELETE /api/internal/v1/workspaces/{workspace_id} added the new `cs_session_required` enum value to the `error/code` response property for the response status `409`
+PATCH /api/internal/v1/workspaces/{workspace_id} added the new `cs_session_required` enum value to the `error/code` response property for the response status `409`
+
+# --- INT01 冻结：integration_system_disabled @409 ---
+POST /api/internal/v1/customer-service/seats added the new `integration_system_disabled` enum value to the `error/code` response property for the response status `409`
+PATCH /api/internal/v1/customer-service/seats/{business_identity_id} added the new `integration_system_disabled` enum value to the `error/code` response property for the response status `409`
+PATCH /api/internal/v1/directory/memberships added the new `integration_system_disabled` enum value to the `error/code` response property for the response status `409`
+POST /api/internal/v1/workspaces added the new `integration_system_disabled` enum value to the `error/code` response property for the response status `409`
+DELETE /api/internal/v1/workspaces/{workspace_id} added the new `integration_system_disabled` enum value to the `error/code` response property for the response status `409`
+PATCH /api/internal/v1/workspaces/{workspace_id} added the new `integration_system_disabled` enum value to the `error/code` response property for the response status `409`

@@ -226,6 +226,12 @@ jobs:
           /tmp/oasdiff diff /tmp/oas.base.yaml /tmp/oas.head.yaml --format markup || true
 
       - name: Breaking changes (fail PR if any)
+        env:
+          # RUN01-CI-SYNC B1-W18（A0 裁定最小侵入路径）：head checkout 在 `path: head`
+          # 子目录、run 步 CWD=workspace 根，oasdiff 的 .oasdiff.* 自动查找扫不到，
+          # 显式指向仓根 .oasdiff.yaml（err-ignore=INT01 冻结错误码枚举增长的
+          # 值级豁免登记；--fail-on ERR 不动，其他任何 ERR 级变更仍失败）。
+          OASDIFF_CONFIG: head/.oasdiff.yaml
         run: |
           set -euo pipefail
           if /tmp/oasdiff breaking /tmp/oas.base.yaml /tmp/oas.head.yaml --fail-on ERR; then
