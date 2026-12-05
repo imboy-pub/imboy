@@ -99,7 +99,7 @@ jobs:
           find . -type f ! -name handoff.sha256 -print0 | sort -z | xargs -0 sha256sum > handoff.sha256
       - uses: actions/upload-artifact@v6
         with:
-          name: public-public-validated-release-evidence-${{ inputs.version }}
+          name: public-validated-release-evidence-${{ inputs.version }}
           path: ${{ runner.temp }}/release-evidence/
           if-no-files-found: error
           retention-days: 7
