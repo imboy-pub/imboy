@@ -14,6 +14,9 @@
 %%%         钳制）跨群推进，重复拉取无丢失、无无限循环
 %%%   R01-4 cursor 版本化：旧 v1 token 继续解码；v2 roundtrip；坏 token 拒绝
 %%%   R01-5 补扫恢复位置可断言：批次推进、终点=已消费 seq、B 钳制
+%%%   R01-S2C（IMBOY_SYNC_V2_5_20261204/T09）：S2C 通道同款对齐——带 DID 的
+%%%         按设备拉取不再按 created_at 过滤（晚到旧 created_at 不漏）；
+%%%         ACK 后 per-device 集合收缩（重复拉取有界）
 %%%===================================================================
 
 -define(R1_GA, 997001).
@@ -24,6 +27,8 @@
 -define(R1_SENDER, 99701002).
 -define(C2C_A, 99702001).
 -define(C2C_B, 99702002).
+-define(S2C_UID, 99702003).
+-define(S2C_SENDER, 99702004).
 -define(C2C_KEY, <<"c2c:99702001:99702002">>).
 -define(DID, <<"d1">>).
 
@@ -55,7 +60,11 @@ cleanup() ->
     _ = elib_pg:execute(
         <<"DELETE FROM public.msg_store_staging WHERE msg_id LIKE $1">>, [<<"r01c2c_%">>]
     ),
+    _ = elib_pg:execute(
+        <<"DELETE FROM public.msg_s2c WHERE msg_id LIKE $1">>, [<<"r01s2c_%">>]
+    ),
     _ = elib_pg:execute(<<"DELETE FROM public.msg_delivery WHERE uid = $1">>, [?C2C_A]),
+    _ = elib_pg:execute(<<"DELETE FROM public.msg_delivery WHERE uid = $1">>, [?S2C_UID]),
     _ = elib_pg:execute(<<"DELETE FROM public.msg_store_seq WHERE conv_key = $1">>, [?C2C_KEY]),
     _ = elib_pg:execute(<<"DELETE FROM msg_c2g_timeline WHERE to_gid = $1">>, [?R1_GA]),
     _ = elib_pg:execute(<<"DELETE FROM msg_c2g_timeline WHERE to_gid = $1">>, [?R1_GB]),
@@ -167,6 +176,69 @@ c2c_offline_ids(CursorMs) ->
         maps:get(<<"msg_id">>, M)
      || M <- maps:get(<<"list">>, maps:get(<<"c2c">>, Payload))
     ]).
+
+%% S2C 直插正式行（未 ACK；created_at 显式给出，action/msg_type 取 S2C 系统通知常规值）
+insert_s2c(MsgId, CreatedAtRfc, N) ->
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "INSERT INTO msg_s2c (id, from_id, to_id, msg_id, action, msg_type, e2ee, "
+                "payload, server_ts, created_at) ",
+                "VALUES ($1, $2, $3, $4, 'notification', 'system', null, '{}', $5, $5)"
+            >>,
+            [99730000 + N, ?S2C_SENDER, ?S2C_UID, MsgId, CreatedAtRfc]
+        ),
+    ok.
+
+%% 带 DID 的 S2C 按设备拉取：pending 集合语义（时间游标被丢弃）
+s2c_offline_ids(CursorMs) ->
+    Payload = messaging_logic:offline(?S2C_UID, 50, 0, 0, CursorMs, ?DID, undefined),
+    lists:sort([
+        maps:get(<<"id">>, M)
+     || M <- maps:get(<<"list">>, maps:get(<<"s2c">>, Payload))
+    ]).
+
+%% ------------------------------------------------------------------
+%% R01-S2C-1：晚到旧 created_at 带 DID 不漏；无 DID（旧客户端）仍按时间过滤
+%% ------------------------------------------------------------------
+r01_s2c_1_late_old_created_at_reachable_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        cleanup(),
+        MsgLate = <<"r01s2c_late">>,
+        %% 服务端在游标之后新接受的 created_at=11:51（客户端时钟慢 9 分钟）
+        insert_s2c(MsgLate, before_cursor_rfc(9), 1),
+
+        %% 旧客户端（无 DID）保持时间游标语义：该消息按 created_at 过滤不取回
+        PayloadOld = messaging_logic:offline(?S2C_UID, 50, 0, 0, ?CURSOR_1200_MS, <<>>, undefined),
+        ?assertEqual(
+            [],
+            maps:get(<<"list">>, maps:get(<<"s2c">>, PayloadOld))
+        ),
+
+        %% 新语义（带 DID，按设备未 ACK 集合）：晚到旧时间消息不漏
+        ?assertEqual([MsgLate], s2c_offline_ids(?CURSOR_1200_MS))
+    end).
+
+%% ------------------------------------------------------------------
+%% R01-S2C-2：时钟 ±10 分钟不遗漏；按设备 ACK 后集合收缩（有界）
+%% ------------------------------------------------------------------
+r01_s2c_2_clock_skew_no_miss_and_bounded_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        cleanup(),
+        MsgA = <<"r01s2c_sk1">>,
+        MsgB = <<"r01s2c_sk2">>,
+        %% 服务端接受顺序 1、2，created_at 分别比游标早 10 分钟 / 8 分钟
+        insert_s2c(MsgA, before_cursor_rfc(10), 1),
+        insert_s2c(MsgB, before_cursor_rfc(8), 2),
+
+        ?assertEqual(
+            lists:sort([MsgA, MsgB]), s2c_offline_ids(?CURSOR_1200_MS)
+        ),
+
+        %% 按设备 ACK 后未确认集合收缩：重复拉取有界（不再重取）
+        {ok, _} = msg_operation_ds:ack_s2c_batch([MsgA, MsgB], ?S2C_UID, ?DID),
+        ?assertEqual([], s2c_offline_ids(?CURSOR_1200_MS))
+    end).
 
 %% ------------------------------------------------------------------
 %% R01-1：晚到旧 created_at 仍可获取（11:51 < 游标 12:00）
