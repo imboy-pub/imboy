@@ -6328,6 +6328,8 @@
       {
         "action": "service_unavailable",
         "sources": [
+          "src/logic/msg_c2c_logic.erl:177",
+          "src/logic/msg_c2c_logic.erl:180",
           "src/logic/msg_c2g_logic.erl:1112",
           "src/logic/msg_c2g_logic.erl:1114"
         ]
