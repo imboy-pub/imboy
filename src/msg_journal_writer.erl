@@ -51,6 +51,7 @@ append_context(Context, OwnerEpoch, Proof)
                 Millis when is_integer(Millis), Millis > 0 -> Millis;
                 _ -> 5000
             end,
+            Deadline = erlang:monotonic_time(millisecond) + Timeout,
             case imboy_journal:append_if_owner_and_lease(Event, OwnerEpoch, Proof, Timeout) of
                 {ok, {ok, committed, _EventId, Partition, Sequence}, _Leader}
                     when is_integer(Sequence), Sequence > 0 ->
@@ -58,6 +59,8 @@ append_context(Context, OwnerEpoch, Proof)
                 {ok, {ok, duplicate, _EventId, Partition, Sequence}, _Leader}
                     when is_integer(Sequence), Sequence > 0 ->
                     {ok, duplicate, Partition, Sequence};
+                {ok, {error, idempotency_conflict}, _Leader} ->
+                    recover_retry(Event, Deadline);
                 {ok, {error, Reason}, _Leader} ->
                     {error, Reason};
                 {timeout, _ServerId} ->
