@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Security regression tests for release evidence bundle extraction."""
 import io
+import json
 from pathlib import Path
 import subprocess
 import tarfile
@@ -39,7 +40,15 @@ class EvidenceBundleTest(unittest.TestCase):
         'ghcr.io/imboy-pub/imboy-admin@sha256:REPLACE_WITH_64_HEX',
         'ghcr.io/imboy-pub/imboy-widget@sha256:REPLACE_WITH_64_HEX',
         'ghcr.io/imboy-pub/imboy-pg18@sha256:REPLACE_WITH_64_HEX']
-  result=subprocess.run(['python3',str(validator),str(template),'REPLACE_WITH_VERSION',*refs],
+  # Satisfy the new public-disclosure gate in this isolated fixture so this
+  # test continues to prove that the untouched PENDING review template is rejected.
+  evidence=json.loads(template.read_text(encoding='utf-8'))
+  evidence['public_disclosure']={'status':'APPROVED','reviewer':'test-reviewer',
+                                 'approved_on':'2026-12-05',
+                                 'scope':'Synthetic fixture only; no real evidence is published'}
+  candidate=self.root/'release-evidence.json'
+  candidate.write_text(json.dumps(evidence),encoding='utf-8')
+  result=subprocess.run(['python3',str(validator),str(candidate),'REPLACE_WITH_VERSION',*refs],
                         capture_output=True,text=True)
   self.assertNotEqual(result.returncode,0)
   self.assertIn('review pending or expired',result.stderr)
