@@ -5,6 +5,7 @@
 %%%
 
 -export([c2c/3]).
+-export([prepare_journal_lease/3]).
 -export([c2c/4]).
 -export([c2c_client_ack/3]).
 -export([c2c_revoke/3]).
@@ -21,7 +22,7 @@
 %% 直接约束边界语义（== 窗口在窗内，> 窗口过期）与低可信回退行为。
 -export([trusted_window_decision/2]).
 -ifdef(TEST).
--export([trusted_window_decision/3]).
+-export([trusted_window_decision/3, journal_cutover_route/2, journal_plain_text/3]).
 -endif.
 
 -include("chat.hrl").
@@ -59,6 +60,35 @@ c2c(MsgId, CurrentUid, Data) ->
 
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
+    case journal_cutover_route(CurrentUid, ToId) of
+        legacy ->
+            c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data);
+        {journal, Mapping} ->
+            journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
+        unavailable ->
+            {reply, message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>)}
+    end.
+
+%% A failed/unknown Ra owner lookup must never fall back to PostgreSQL. Only an
+%% explicit quorum result of unowned selects the legacy writer.
+journal_cutover_route(CurrentUid, ToId) ->
+    Partition = msg_journal_writer:c2c_partition_key(CurrentUid, ToId),
+    case imboy_journal:partition_cutover(Partition, journal_timeout()) of
+        {ok, {ok, unowned}, _Leader} ->
+            legacy;
+        {ok, {ok, Mapping}, _Leader} when is_map(Mapping) ->
+            {journal, Mapping};
+        {ok, {error, _Reason}, _Leader} ->
+            unavailable;
+        {timeout, _ServerId} ->
+            unavailable;
+        {error, _Reason} ->
+            unavailable;
+        _ ->
+            unavailable
+    end.
+
+c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data) ->
     case c2c_send_decision(ToId, CurrentUid) of
         unavailable ->
             %% Connection-local notice: Flutter preserves the pending send when the id is empty.
@@ -149,6 +179,166 @@ c2c(MsgId, CurrentUid, To, Payload) ->
         <<"e2ee">> => maps:get(<<"e2ee">>, PayloadMap, null)
     },
     c2c(MsgId, CurrentUid, Data).
+
+%% Pre-issue a bounded per-peer lease while PostgreSQL is healthy.
+%% Flutter calls this when opening a conversation; the lease is local to this
+%% authenticated WebSocket process and is consumed by the Journal-owned route.
+-spec prepare_journal_lease(binary(), integer(), map()) -> ok | {reply, map()}.
+prepare_journal_lease(MsgId, CurrentUid, Data) ->
+    To = maps:get(<<"to">>, Data, <<>>),
+    Peer = ec_cnv:to_integer(To),
+    Auth = maps:get(journal_auth_context, Data, #{}),
+    case {maps:get(current_uid, Auth, 0) =:= CurrentUid, Peer > 0} of
+        {true, true} ->
+            case msg_journal_c2c_lease_cache:prepare(Auth, Peer, journal_timeout()) of
+                {ok, _Lease, _Proof} ->
+                    self() ! {reply, message_policy:build_server_ack(MsgId, elib_dt:millisecond())},
+                    ok;
+                {error, Reason} ->
+                    logger:warning("Journal C2C lease preparation failed: ~p", [Reason]),
+                    {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
+            end;
+        _ ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
+    end.
+
+journal_timeout() ->
+    case application:get_env(imboy_journal, default_timeout, 5000) of
+        N when is_integer(N), N > 0 -> N;
+        _ -> 5000
+    end.
+
+%% Journal-owned scope in this first cutover is deliberately narrow: ordinary
+%% plaintext text without expiry or reply metadata. Unsupported message classes
+%% fail closed; they must not fall through to the fenced PostgreSQL writer.
+journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
+    case journal_text_context(MsgId, CurrentUid, ToId, Data) of
+        {ok, Context, Event} ->
+            Auth = maps:get(journal_auth_context, Data, #{}),
+            Timeout = journal_timeout(),
+            case msg_journal_c2c_lease_cache:get(Auth, ToId, Timeout) of
+                {ok, _Lease, Proof} ->
+                    Epoch = maps:get(cutover_epoch, Mapping),
+                    case msg_journal_writer:append_context_with_lease(
+                        Context, Epoch, Proof, Timeout
+                    ) of
+                        {ok, new, Partition, JournalSeq} ->
+                            journal_c2c_committed(
+                                new, MsgId, To, Partition, JournalSeq, Event, Mapping
+                            );
+                        {ok, duplicate, Partition, JournalSeq} ->
+                            journal_c2c_committed(
+                                duplicate, MsgId, To, Partition, JournalSeq, Event, Mapping
+                            );
+                        {error, outcome_unknown} ->
+                            journal_c2c_unavailable(MsgId, To);
+                        {error, Reason} ->
+                            logger:warning("Journal C2C append rejected: ~p", [Reason]),
+                            journal_c2c_unavailable(MsgId, To)
+                    end;
+                {error, Reason} ->
+                    logger:warning("Journal C2C lease unavailable: ~p", [Reason]),
+                    journal_c2c_unavailable(MsgId, To)
+            end;
+        {error, Reason} ->
+            logger:warning("Journal C2C message class rejected: ~p", [Reason]),
+            journal_c2c_unavailable(MsgId, To)
+    end.
+
+journal_text_context(MsgId, CurrentUid, ToId, Data) ->
+    {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),
+    PayloadJson = message_policy:encode_payload(Payload),
+    SenderDid = maps:get(<<"sender_did">>, Data, <<>>),
+    Reply = reply_reference(Data, MsgType, Payload),
+    #{now_ts := ServerTs, created_at_rfc := CreatedAt, accepted_at_rfc := AcceptedAt,
+      expire_at_rfc := ExpireAt} = Timestamps,
+    case journal_plain_text(Payload, ToId, SenderDid) andalso
+         MsgType =:= <<"text">> andalso Action =:= <<>> andalso E2EE =:= null andalso
+         ExpireAt =:= null andalso Reply =:= none andalso
+         is_binary(SenderDid) andalso byte_size(SenderDid) > 0 of
+        true ->
+            Context = #{
+                msg_id => MsgId,
+                from_id => From,
+                to_id => ToId,
+                msg_type => MsgType,
+                action => Action,
+                e2ee => null,
+                payload_json => PayloadJson,
+                sender_did => SenderDid,
+                created_at => CreatedAt,
+                server_ts => ServerTs,
+                accepted_at => AcceptedAt,
+                expire_at => null,
+                reply_to_msg_id => null,
+                reply_to_from_id => null,
+                reply_snippet => null
+            },
+            case msg_journal_c2c_event:encode(Context) of
+                {ok, Event} -> {ok, Context, Event};
+                {error, _} = Error -> Error
+            end;
+        false ->
+            {error, unsupported_journal_c2c_message}
+    end.
+
+journal_plain_text(Payload, ToId, SenderDid) when is_map(Payload) ->
+    Text = case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
+        {{ok, Value}, error} -> Value;
+        {error, {ok, Value}} -> Value;
+        _ -> undefined
+    end,
+    Allowed = [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>],
+    Peer = maps:get(<<"peer_id">>, Payload, integer_to_binary(ToId)),
+    PeerMatches = Peer =:= ToId orelse Peer =:= integer_to_binary(ToId),
+    is_binary(Text) andalso byte_size(Text) > 0 andalso
+        map_size(maps:without(Allowed, Payload)) =:= 0 andalso PeerMatches andalso
+        maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
+        is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>));
+journal_plain_text(_, _, _) ->
+    false.
+
+journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+    case msg_journal_c2c_sequence:map(
+        JournalSeq,
+        maps:get(journal_start_seq, Mapping),
+        maps:get(conv_start_seq, Mapping)
+    ) of
+        {ok, ConvSeq} ->
+            self() ! {reply, (message_policy:build_server_ack(
+                MsgId, elib_dt:millisecond()
+            ))#{<<"conv_seq">> => ConvSeq}},
+            case Kind of
+                new ->
+                    _ = billing_meter:meter(<<"messages_sent">>, 1),
+                    DeliveryMapping = #{
+                        <<"partition_key">> => Partition,
+                        <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
+                        <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
+                        <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
+                    },
+                    _ = elib_async:async(fun() ->
+                        case msg_journal_c2c_delivery:after_append(
+                            {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                        ) of
+                            {error, Reason} ->
+                                logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
+                            _ -> ok
+                        end
+                    end);
+                duplicate ->
+                    %% A duplicate only restores the original SERVER_ACK. It
+                    %% never allocates a new sequence or repeats billing.
+                    ok
+            end,
+            ok;
+        {error, Reason} ->
+            logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
+            journal_c2c_unavailable(MsgId, To)
+    end.
+
+journal_c2c_unavailable(MsgId, To) ->
+    {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}.
 
 %% ===================================================================
 %% Internal Functions

@@ -25,6 +25,12 @@ delivery_order_test_() ->
                     {"archive_false_23505_keeps_staging_then_retry", fun archive_unique_retry/1},
                     {"archive_replay_rejects_different_identity_and_content",
                         fun archive_replay_conflicts/1},
+                    {"cutover activation rejects stale high-water and accepts refreshed epoch",
+                        fun cutover_revalidates_high_water/1},
+                    {"C2C Journal projection commits staging and PG checkpoint atomically",
+                        fun c2c_journal_projection_is_idempotent/1},
+                    {"active Journal ownership fences both staging and direct formal C2C writers",
+                        fun journal_owner_fences_legacy_writers/1},
                     {"c2g_legacy_archive_replay_keeps_original_sequence", fun c2g_replay/1}
                 ]
             ]}
@@ -50,6 +56,205 @@ run(F) ->
         cleanup(S)
     end.
 
+
+
+c2c_journal_projection_is_idempotent(S) ->
+    A = maps:get(a, S),
+    B = maps:get(b, S),
+    Partition = maps:get(key, S),
+    Epoch = erlang:unique_integer([positive]),
+    MsgId = msg(A, 9904),
+    Ts = timestamp(),
+    Payload = jsone:encode(#{
+        <<"schema_version">> => 1,
+        <<"from_id">> => A,
+        <<"to_id">> => B,
+        <<"msg_id">> => MsgId,
+        <<"msg_type">> => <<"text">>,
+        <<"action">> => <<"message">>,
+        <<"e2ee">> => metadata(),
+        <<"payload_json">> => jsone:encode(#{<<"text">> => <<"journal">>}),
+        <<"sender_did">> => <<"device-a">>,
+        <<"created_at">> => Ts,
+        <<"server_ts">> => Ts,
+        <<"accepted_at">> => Ts,
+        <<"expire_at">> => <<"2099-01-01T00:00:00Z">>,
+        <<"reply_to_msg_id">> => <<"original">>,
+        <<"reply_to_from_id">> => B,
+        <<"reply_snippet">> => <<"original snippet">>
+    }),
+    execute(
+        <<"INSERT INTO public.msg_journal_c2c_cutover ",
+          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
+          "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
+        [Partition, Epoch]
+    ),
+    Event = #{
+        event_id => <<"c2c-test-event">>,
+        partition_key => Partition,
+        partition_seq => 1,
+        payload => Payload
+    },
+    try
+        WrongPeer = (json_map(Payload))#{<<"to_id">> => A + B + 1},
+        ?assertEqual({error, c2c_event_conversation_mismatch},
+            msg_journal_c2c_projector_callback:project_batch(
+                <<"postgres-projector-v1">>, Partition, [Event#{payload => jsone:encode(WrongPeer)}])),
+        ok = msg_journal_c2c_projector_callback:project_batch(
+            <<"postgres-projector-v1">>, Partition, [Event]
+        ),
+        ?assertEqual(1, scalar(
+            <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+            [MsgId]
+        )),
+        ?assertEqual(1, scalar(
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
+              "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
+            [Partition]
+        )),
+        %% Replaying the same committed page must not create a second staging row.
+        ok = msg_journal_c2c_projector_callback:project_batch(
+            <<"postgres-projector-v1">>, Partition, [Event]
+        ),
+        ?assertEqual(1, scalar(
+            <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+            [MsgId]
+        )),
+        ?assertEqual(1, scalar(
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
+              "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
+            [Partition]
+        )),
+        %% Worker path for an already Journal-fenced partition. Claim the fixture
+        %% row by its own ID only; other suites may share this database.
+        [Claim] = query(<<"SELECT *, available_at::text AS lease_token "
+                          "FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>, [MsgId]),
+        ?assertMatch({error, {stale_lease, _, _}}, msg_store_worker:do_write(c2c,
+            Claim#{<<"lease_token">> => <<"2000-01-01T00:00:00Z">>})),
+        ?assertEqual({error, cutover_owner_changed},
+                     personal_message_order_repo:materialize_journal_staging(Claim, Epoch + 1)),
+        %% Once fenced, the formal insert takes its bytes from locked staging.
+        ok = msg_store_worker:do_write(c2c, Claim#{<<"payload">> => <<"not the stored bytes">>}),
+        %% A pre-cutover direct copy can lack the accepted reply/device binding.
+        %% Repair it without replacing already accepted bytes or allocating a seq.
+        execute(<<"UPDATE public.msg_c2c SET reply_to_msg_id=NULL,reply_to_from_id=NULL,"
+                  "reply_snippet=NULL,sender_did=NULL WHERE msg_id=$1">>, [MsgId]),
+        ok = msg_store_worker:do_write(c2c, Claim),
+        [Formal] = query(<<"SELECT conv_seq,payload,sender_did,e2ee,reply_to_msg_id,reply_to_from_id,reply_snippet, "
+                          "expire_at='2099-01-01T00:00:00Z'::timestamptz AS same_expiry "
+                          "FROM public.msg_c2c WHERE msg_id=$1">>,
+                         [MsgId]),
+        ?assertEqual(1, maps:get(<<"conv_seq">>, Formal)),
+        ?assertEqual(#{<<"text">> => <<"journal">>}, json_map(maps:get(<<"payload">>, Formal))),
+        ?assertEqual(<<"device-a">>, maps:get(<<"sender_did">>, Formal)),
+        ?assertEqual(metadata(), json_map(maps:get(<<"e2ee">>, Formal))),
+        ?assertMatch(#{<<"reply_to_msg_id">> := <<"original">>, <<"reply_to_from_id">> := B,
+                       <<"reply_snippet">> := <<"original snippet">>, <<"same_expiry">> := true}, Formal),
+        execute(<<"DELETE FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>, [MsgId]),
+        %% A replay after staging cleanup uses the formal row and committed PG cursor.
+        ok = msg_journal_c2c_projector_callback:project_batch(
+            <<"postgres-projector-v1">>, Partition, [Event]),
+        ConflictingPayload = jsone:encode(#{
+            <<"schema_version">> => 1,
+            <<"from_id">> => A,
+            <<"to_id">> => B,
+            <<"msg_id">> => MsgId,
+            <<"msg_type">> => <<"text">>,
+            <<"action">> => <<"message">>,
+            <<"e2ee">> => metadata(),
+            <<"payload_json">> => jsone:encode(#{<<"text">> => <<"tampered">>}),
+            <<"sender_did">> => <<"device-a">>,
+            <<"created_at">> => Ts,
+            <<"server_ts">> => Ts,
+            <<"accepted_at">> => Ts,
+            <<"expire_at">> => null,
+            <<"reply_to_msg_id">> => null,
+            <<"reply_to_from_id">> => null,
+            <<"reply_snippet">> => null
+        }),
+        ?assertMatch(
+            {error, _},
+            msg_journal_c2c_projector_callback:project_batch(
+                <<"postgres-projector-v1">>, Partition,
+                [Event#{payload => ConflictingPayload}]
+            )
+        )
+    after
+        execute(
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+            [Partition, Epoch]
+        )
+    end.
+cutover_revalidates_high_water(S) ->
+    A = maps:get(a, S),
+    B = maps:get(b, S),
+    Key = maps:get(key, S),
+    Epoch1 = erlang:unique_integer([positive]),
+    Epoch2 = Epoch1 + 1000000,
+    M1 = msg(A, 9901),
+    M2 = msg(A, 9902),
+    {ok, new, 1} = stage_ordered(S, M1),
+    {ok, _Prepared1} = msg_journal_c2c_cutover_repo:prepare(A, B, Epoch1, 1),
+    {ok, new, 2} = stage_ordered(S, M2),
+    ?assertEqual(
+        {error, {legacy_high_water_changed_since_prepare, 1, 2}},
+        msg_journal_c2c_cutover_repo:activate(A, B, Epoch1)
+    ),
+    {ok, _Prepared2} = msg_journal_c2c_cutover_repo:prepare(A, B, Epoch2, 1),
+    ok = msg_journal_c2c_cutover_repo:activate(A, B, Epoch2),
+    try
+        ?assertMatch(
+            {error, {journal_owns_c2c_conversation, Epoch2}},
+            stage_ordered(S, msg(A, 9903))
+        )
+    after
+        execute(
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+            [Key, Epoch2]
+        )
+    end.
+
+journal_owner_fences_legacy_writers(S) ->
+    A = maps:get(a, S),
+    B = maps:get(b, S),
+    Key = maps:get(key, S),
+    Epoch = 901,
+    execute(
+        <<"INSERT INTO public.msg_journal_c2c_cutover ",
+          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
+          "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
+        [Key, Epoch]
+    ),
+    try
+        StagingMsg = msg(A, 901),
+        ?assertMatch(
+            {error, {journal_owns_c2c_conversation, Epoch}},
+            stage_ordered(S, StagingMsg)
+        ),
+        FormalMsg = msg(A, 902),
+        Ts = timestamp(),
+        ?assertMatch(
+            {error, {journal_owns_c2c_conversation, Epoch}},
+            msg_c2c_repo:write_msg(Ts, FormalMsg, cipher(), A, B, Ts, <<"text">>, metadata())
+        ),
+        ?assertEqual(0, scalar(
+            <<"SELECT count(*) FROM public.msg_store_staging WHERE msg_id=$1">>,
+            [StagingMsg]
+        )),
+        ?assertEqual(0, scalar(
+            <<"SELECT count(*) FROM public.msg_c2c WHERE msg_id=$1">>,
+            [FormalMsg]
+        ))
+    after
+        execute(
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
+              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+            [Key, Epoch]
+        )
+    end.
+
 formal_variants(S) ->
     A = maps:get(a, S),
     B = maps:get(b, S),
@@ -73,7 +278,7 @@ formal_variants(S) ->
                 )
             end},
             {3, fun(T, M, P, F, To, ST, MT, E) ->
-                msg_c2c_repo:write_msg(T, M, P, F, To, ST, MT, E, <<"2026-12-01T00:00:00Z">>)
+                msg_c2c_repo:write_msg(T, M, P, F, To, ST, MT, E, <<"2026-12-01 00:00:00+00">>)
             end},
             {4, fun msg_c2c_repo:write_msg_if_absent/8},
             {5, fun(T, M, P, F, To, ST, MT, E) ->

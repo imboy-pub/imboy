@@ -67,7 +67,7 @@ DEPS += sync
 endif
 
 LOCAL_DEPS = mnesia sasl ssl inets eunit crypto public_key
-BUILD_DEPS = relx gpb bbmustache
+BUILD_DEPS = relx gpb bbmustache ra imboy_journal
 # Cowboy 插件只供 new 模板使用，避免审计、帮助和编译触发下载。
 DEP_PLUGINS = $(if $(filter new,$(MAKECMDGOALS)),cowboy)
 TEST_DEPS += meck proper

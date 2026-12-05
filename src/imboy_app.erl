@@ -3,7 +3,7 @@
 
 -export([start/2]).
 -export([prep_stop/1, stop/1, accepting_requests/0, readiness/0]).
--export([maybe_migrate/0]).
+-export([maybe_migrate/0, maybe_start_journal/0]).
 
 %% 导出供守护测试直调（e2ee_throttle_scope_config_tests：RT-P3-02 兜底注册）
 -export([init_throttle_rates/0]).
@@ -42,8 +42,6 @@ start(_Type, _Args) ->
     %% prime IMBOYENV 缓存：所有运行时模块统一走 imboy_env:current/0
     _ = imboy_env:current(),
     ok = validate_runtime_config(),
-    ok = imboy_dependency_guard:validate_config(),
-    ok = imboy_degradation:validate_config(),
     %% T02：drain 预算非法（负数/非整数/超上界）必须启动即拒——带非法停机
     %% 预算进入运行态，会在下次停机时才爆炸（prep_stop 崩溃），故障被推迟
     %% 到最不适合排查的时刻。
@@ -66,6 +64,8 @@ start(_Type, _Args) ->
     ok = ensure_rsa_keys(),
     ok = ensure_alipay_keys(),
     ok = maybe_migrate(),
+    %% Journal is a normal OTP application; startup validates its persistent topology and data directory.
+    ok = maybe_start_journal(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
     %% 内部异常自吞，不阻断主启动链
     ok = imboy_telemetry:init(),
@@ -106,6 +106,58 @@ start(_Type, _Args) ->
     % cowboy_router:dispatch_rules()
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
+
+
+%% @private Journal is part of the normal Backend OTP lifecycle.
+-spec maybe_start_journal() -> ok.
+maybe_start_journal() ->
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok;
+        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
+    end,
+    ok = validate_journal_runtime_config(),
+    case application:ensure_all_started(imboy_journal) of
+        {ok, _Started} -> ok;
+        {error, Reason} -> erlang:error({journal_start_failed, Reason})
+    end.
+
+
+validate_journal_runtime_config() ->
+    case application:get_env(imboy_journal, storage_engine, legacy) of
+        wal -> ok;
+        OtherEngine -> erlang:error({invalid_config, journal_storage_engine, OtherEngine})
+    end,
+    case application:get_env(imboy_journal, mode, single) of
+        single -> ok;
+        cluster -> validate_journal_members();
+        OtherMode -> erlang:error({invalid_config, journal_mode, OtherMode})
+    end,
+    DataDir = application:get_env(imboy_journal, data_dir, "data/imboy_journal"),
+    case filename:pathtype(DataDir) of
+        absolute -> ok;
+        _ -> erlang:error({invalid_config, journal_data_dir_must_be_absolute, DataDir})
+    end.
+
+%% Match the pinned Journal's three-member topology before starting the Ra app.
+validate_journal_members() ->
+    Members = application:get_env(imboy_journal, cluster_members, []),
+    Seed = application:get_env(imboy_journal, cluster_seed_node, undefined),
+    ValidNode = fun
+        (N) when is_atom(N), N =/= nonode@nohost ->
+            case string:split(atom_to_list(N), "@", all) of
+                [Name, Host] when Name =/= [], Host =/= [] -> true;
+                _ -> false
+            end;
+        (_) -> false
+    end,
+    case is_list(Members) andalso length(Members) =:= 3 andalso
+        lists:all(ValidNode, Members) andalso length(lists:usort(Members)) =:= 3 andalso
+        lists:member(node(), Members) andalso lists:member(Seed, Members)
+    of
+        true -> ok;
+        false -> erlang:error({invalid_config, journal_cluster_members, Members, Seed})
+    end.
 
 start_listener(Dispatch, StartMode) ->
     ListenerResult =
@@ -232,7 +284,7 @@ readiness() ->
             Available = lists:all(fun(Name) -> is_pid(whereis(Name)) end, Required),
             case
                 Available andalso imboy_cache_sync:status() =:= ready andalso limiter_ready() andalso
-                    group_event_subscription:ready()
+                    group_event_subscription:ready() andalso journal_ready()
             of
                 true -> ready;
                 false -> degraded
@@ -241,6 +293,15 @@ readiness() ->
             draining;
         _ ->
             starting
+    end.
+
+
+journal_ready() ->
+    case imboy_journal:health() of
+        {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
+            true;
+        _ ->
+            false
     end.
 
 limiter_ready() ->
@@ -517,7 +578,41 @@ ensure_listener_started({error, Reason}, StartMode) ->
 -spec init_throttle_rates() -> ok.
 init_throttle_rates() ->
     ok = validate_limiter_ip_migration(),
-    imboy_rate_limit:init().
+    Rates =
+        case application:get_env(throttle, rates) of
+            {ok, R} when is_list(R) -> R;
+            _ -> []
+        end,
+    RateFor = fun(Key, Default) ->
+        case lists:keyfind(Key, 1, Rates) of
+            {Key, N, per_minute} when is_integer(N), N > 0 -> N;
+            _ -> Default
+        end
+    end,
+    %% 每用户每分钟 API 调用上限（与 sys.config 保持一致）
+    ok = throttle:setup(api_per_user, RateFor(api_per_user, 3000), per_minute),
+    %% 每用户每秒 API 突发上限（与 sys.config 保持一致）：与分钟桶串联，
+    %% 挡住固定分钟窗口边界处的请求突刺（throttle 分钟桶是整点清零的固定窗口）
+    BurstN =
+        case lists:keyfind(api_per_user_burst, 1, Rates) of
+            {api_per_user_burst, N, per_second} when is_integer(N), N > 0 -> N;
+            _ -> 300
+        end,
+    ok = throttle:setup(api_per_user_burst, BurstN, per_second),
+    %% CSB-03：widget 接入面每 IP 每分钟限流（bootstrap/消息/SSE 共享；访客无
+    %% UID 恒按 IP）。代码级缺省与 sys.config.example 同值，配置仅用于覆写。
+    ok = throttle:setup(cs_widget_per_ip, RateFor(cs_widget_per_ip, 30), per_minute),
+    %% webrtc_* 信令独立高限额桶：ICE trickle 一次通话可发 8~20 条 candidate，
+    %% 与普通消息共用 60/min 会随机丢弃 candidate 致公网通话间歇性失败
+    ok = throttle:setup(webrtc_per_user, RateFor(webrtc_per_user, 240), per_minute),
+    %% RT-P3-02（2026-08-27）：OTK claim 双层限流 scope 启动期兜底注册。
+    %% 此前它们只存在于 sys.config——漏配即 rate_not_set 静默放行（scoped ERROR
+    %% 日志是唯一信号），配置漂移会让 E2EE-062 抗耗尽门无声消失。给与
+    %% sys.config.example 相同数值的代码级默认后，两个 scope 不可能未注册，
+    %% 配置仅用于覆写速率。改动须同步 e2ee_throttle_scope_config_tests。
+    ok = throttle:setup(olm_claim, RateFor(olm_claim, 30), per_minute),
+    ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 60), per_minute),
+    ok.
 
 %% @doc limiter-v1 L3 装配校验（C.8 唯一装配）：{throttle, rates} 不得再含
 %% passport_per_ip / api_per_ip —— 两只 HTTP IP scope 已迁至
