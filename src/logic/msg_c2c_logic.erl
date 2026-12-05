@@ -61,8 +61,10 @@ c2c(MsgId, CurrentUid, Data) ->
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
     case c2c_send_decision(ToId, CurrentUid) of
         unavailable ->
-            %% Connection-local notice: Flutter preserves the pending send when the id is empty.
+            %% An ownership lookup error is not evidence that the conversation is legacy.
             {reply, message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>)};
+        {journal, Mapping} ->
+            journal_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
         allow ->
             {From, PayloadJson, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(
                 CurrentUid, Data
@@ -118,13 +120,193 @@ c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
             {reply, Msg}
     end.
 
+journal_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
+    {From, Payload, MsgType, Action, E2EE, Timestamps} =
+        prepare_c2c_data(CurrentUid, Data),
+    PayloadJson = message_policy:encode_payload(Payload),
+    case validate_agent_peer_c2c_write(ToId, MsgType, Action, E2EE, PayloadJson) of
+        {error, Reason} ->
+            policy_violation_reply(MsgId, Reason);
+        ok ->
+            case journal_ordinary_text(MsgType, Action, E2EE, Payload, Data, Timestamps) of
+                false ->
+                    {reply, message_ds:assemble_s2c(
+                        MsgId, <<"journal_feature_not_supported">>, To
+                    )};
+                true ->
+                    case journal_c2c_lease(ToId, Data) of
+                        {ok, Proof} ->
+                            journal_append_and_ack(
+                                MsgId, CurrentUid, To, ToId, From, PayloadJson,
+                                MsgType, Action, E2EE, Timestamps, Data, Mapping, Proof
+                            );
+                        {error, _} ->
+                            {reply, message_ds:assemble_s2c(
+                                MsgId, <<"service_unavailable">>, To
+                            )}
+                    end
+            end
+    end.
+
+journal_ordinary_text(<<"text">>, <<>>, null, Payload, Data, Timestamps) when is_map(Payload) ->
+    maps:get(<<"expire_at_rfc">>, Timestamps, null) =:= null andalso
+        reply_reference(Data, <<"text">>, Payload) =:= none andalso
+        maps:get(<<"sender_did">>, Data, <<>>) =/= <<>> andalso
+        journal_payload_is_plain_text(Payload);
+journal_ordinary_text(_, _, _, _, _, _) ->
+    false.
+
+journal_payload_is_plain_text(Payload) ->
+    Keys = [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>],
+    Text = case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
+        {{ok, Value}, error} -> Value;
+        {error, {ok, Value}} -> Value;
+        _ -> undefined
+    end,
+    is_binary(Text) andalso byte_size(Text) > 0 andalso
+        map_size(maps:without(Keys, Payload)) =:= 0.
+
+journal_c2c_lease(Peer, Data) ->
+    case maps:get(journal_auth_state, Data, undefined) of
+        State when is_map(State) ->
+            SessionId = maps:get(journal_session_id, State, <<>>),
+            Key = {?MODULE, journal_lease, SessionId, Peer},
+            case get(Key) of
+                Lease when is_tuple(Lease) ->
+                    case msg_journal_auth_lease:verify(
+                        Lease, State, {ordinary_c2c_text, Peer}
+                    ) of
+                        {ok, Proof} -> {ok, Proof};
+                        {error, _} ->
+                            erase(Key),
+                            issue_journal_c2c_lease(Key, State, Peer)
+                    end;
+                _ ->
+                    issue_journal_c2c_lease(Key, State, Peer)
+            end;
+        _ ->
+            {error, missing_journal_auth_context}
+    end.
+
+issue_journal_c2c_lease(Key, State, Peer) ->
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+    Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+    case msg_journal_auth_lease:issue(
+        State, {ordinary_c2c_text, Peer}, Ttl, Timeout
+    ) of
+        {ok, Lease} ->
+            put(Key, Lease),
+            msg_journal_auth_lease:verify(Lease, State, {ordinary_c2c_text, Peer});
+        {error, _} = Error ->
+            Error
+    end.
+
+journal_append_and_ack(
+    MsgId, CurrentUid, To, ToId, From, PayloadJson, MsgType, Action, E2EE,
+    Timestamps, Data, Mapping, Proof
+) ->
+    AcceptedAt = maps:get(accepted_at_rfc, Timestamps),
+    Context = #{
+        msg_id => MsgId,
+        from_id => CurrentUid,
+        to_id => ToId,
+        msg_type => MsgType,
+        action => Action,
+        e2ee => E2EE,
+        payload_json => PayloadJson,
+        sender_did => maps:get(<<"sender_did">>, Data, <<>>),
+        created_at => maps:get(created_at_rfc, Timestamps),
+        server_ts => AcceptedAt,
+        accepted_at => AcceptedAt,
+        expire_at => null,
+        reply_to_msg_id => null,
+        reply_to_from_id => null,
+        reply_snippet => null
+    },
+    case msg_journal_c2c_event:encode(Context) of
+        {ok, Event} ->
+            Epoch = maps:get(cutover_epoch, Mapping),
+            case msg_journal_writer:append_context(Context, Epoch, Proof) of
+                {ok, new, Partition, JournalSeq} ->
+                    case msg_journal_c2c_sequence:map(
+                        JournalSeq, maps:get(journal_start_seq, Mapping),
+                        maps:get(conv_start_seq, Mapping)
+                    ) of
+                        {ok, ConvSeq} ->
+                            NowMs = elib_dt:millisecond(),
+                            self() ! {reply, (message_policy:build_server_ack(MsgId, NowMs))#{
+                                <<"conv_seq">> => ConvSeq
+                            }},
+                            _ = msg_journal_c2c_delivery:after_append(
+                                {ok, new, Partition, JournalSeq}, Event, Mapping
+                            ),
+                            _ = ai_agent_reply:maybe_dispatch(CurrentUid, ToId, Data),
+                            _ = maybe_webhook_push(CurrentUid, ToId, MsgId, Data),
+                            _ = billing_meter:meter(<<"messages_sent">>, 1),
+                            {ok, new};
+                        {error, _} ->
+                            {error, outcome_unknown}
+                    end;
+                {ok, duplicate, _Partition, JournalSeq} ->
+                    case msg_journal_c2c_sequence:map(
+                        JournalSeq, maps:get(journal_start_seq, Mapping),
+                        maps:get(conv_start_seq, Mapping)
+                    ) of
+                        {ok, ConvSeq} ->
+                            self() ! {reply, (message_policy:build_server_ack(
+                                MsgId, elib_dt:millisecond()
+                            ))#{<<"conv_seq">> => ConvSeq}},
+                            {ok, duplicate};
+                        {error, _} -> {error, outcome_unknown}
+                    end;
+                {error, outcome_unknown} ->
+                    {reply, message_ds:assemble_s2c(
+                        MsgId, <<"outcome_unknown">>, To
+                    )};
+                {error, Reason} ->
+                    {reply, message_ds:assemble_s2c(
+                        MsgId, elib_cnv:safe_to_binary(Reason), To
+                    )}
+            end;
+        {error, _} ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"invalid_message">>, To)}
+    end.
+
 c2c_send_decision(ToId, CurrentUid) ->
+    case journal_cutover_decision(CurrentUid, ToId) of
+        {journal, _} = Journal ->
+            Journal;
+        legacy ->
+            legacy_c2c_send_decision(ToId, CurrentUid);
+        unavailable ->
+            unavailable
+    end.
+
+journal_cutover_decision(FromUid, ToUid) ->
+    case application:get_env(imboy, journal_enabled, false) of
+        false ->
+            legacy;
+        true ->
+            Partition = msg_journal_writer:c2c_partition_key(FromUid, ToUid),
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            case imboy_journal:partition_cutover(Partition, Timeout) of
+                {ok, {ok, unowned}, _Leader} ->
+                    legacy;
+                {ok, {ok, Mapping}, _Leader} when is_map(Mapping) ->
+                    {journal, Mapping};
+                _ ->
+                    %% An unavailable owner quorum must never fall back to PG:
+                    %% this partition may already be Journal-owned.
+                    unavailable
+            end
+    end.
+
+legacy_c2c_send_decision(ToId, CurrentUid) ->
     case friend_ds:check_relationship_result(ToId, CurrentUid) of
         unavailable ->
             unavailable;
         {IsFriend, InDenylist} ->
             elib_log:info([<<"msg_c2c">>, CurrentUid, ToId, IsFriend, InDenylist]),
-            %% The agent exception only applies after authoritative denylist clearance.
             case message_policy:send_decision(IsFriend, InDenylist) of
                 {reject, not_a_friend} = Rejection ->
                     case ai_agent_ds:is_agent(ToId) of
