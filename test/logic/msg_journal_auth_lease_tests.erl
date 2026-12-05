@@ -30,7 +30,7 @@ version_and_signature() ->
                 (#{versions := VV}, _) when VV =:= V -> {ok, ok, leader};
                 (_, _) -> {ok, {error, lease_fence_mismatch}, leader}
             end},
-            {current_lease_versions, 3, fun(session, #{actor := 17}, _) ->
+            {ensure_lease_versions, 3, fun(session, #{actor := 17}, _) ->
                 {ok, {ok, V}, leader}
             end}
         ]}
