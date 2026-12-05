@@ -23,7 +23,7 @@ permission_errors_test_() ->
             fun(_) -> ?_test(relationship_malformed_is_denied()) end,
             fun(_) -> ?_test(pending_status_failure_is_blocked()) end,
             fun(_) -> ?_test(forward_failure_is_denied()) end,
-            fun(_) -> ?_test(c2c_failure_is_denied()) end,
+            fun(_) -> ?_test(c2c_relationship_failure_preserves_retry()) end,
             fun(_) -> ?_test(read_receipt_failure_is_denied()) end,
             fun(_) -> ?_test(webrtc_failure_is_denied()) end
         ]
@@ -88,8 +88,6 @@ forward_failure_is_denied() ->
     ).
 
 with_message_mocks(F) ->
-    meck:new(message_ds, [no_link, passthrough]),
-    meck:expect(message_ds, assemble_s2c, fun(_, Action, _) -> #{<<"action">> => Action} end),
     meck:new(msg_rate_logic, [no_link, passthrough]),
     meck:expect(msg_rate_logic, check_and_record, fun(_) -> ok end),
     meck:new(ai_agent_ds, [no_link, passthrough]),
@@ -97,13 +95,24 @@ with_message_mocks(F) ->
     try
         F()
     after
-        [meck:unload(M) || M <- [ai_agent_ds, msg_rate_logic, message_ds]]
+        [meck:unload(M) || M <- [ai_agent_ds, msg_rate_logic]]
     end.
-c2c_failure_is_denied() ->
+c2c_relationship_failure_preserves_retry() ->
     with_message_mocks(fun() ->
+        MsgId = <<"fixture">>,
+        Send = fun() -> msg_c2c_logic:c2c(MsgId, 1, #{<<"to">> => <<"2">>}) end,
         ?assertMatch(
-            {reply, #{<<"action">> := <<"in_denylist">>}},
-            msg_c2c_logic:c2c(<<"fixture">>, 1, #{<<"to">> => <<"2">>})
+            {reply, #{<<"type">> := <<"S2C">>, <<"id">> := <<>>, <<"action">> := <<"service_unavailable">>}},
+            Send()
+        ),
+        ?assertEqual(undefined, depcache:get({check_relationship3, 2, 1}, imboy_cache)),
+        ?assertEqual(0, meck:num_calls(ai_agent_ds, is_agent, 1)),
+        meck:expect(elib_pg, query, fun(_, _) ->
+            {ok, [#{<<"is_friend">> => true, <<"in_denylist">> => true}]}
+        end),
+        ?assertMatch(
+            {reply, #{<<"type">> := <<"S2C">>, <<"id">> := MsgId, <<"action">> := <<"in_denylist">>}},
+            Send()
         )
     end).
 read_receipt_failure_is_denied() ->
