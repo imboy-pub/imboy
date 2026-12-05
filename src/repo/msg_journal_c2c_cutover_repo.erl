@@ -39,22 +39,30 @@ activate(FromUid, ToUid, Epoch)
     Key = msg_archive_repo:conv_key(<<"c2c">>, FromUid, ToUid),
     case tx_result(elib_pg:with_tx(fun(Conn) ->
         lock_conversation(Conn, Key),
-        Mapping = load_prepared(Conn, Key, Epoch),
+        Mapping = load_for_activation(Conn, Key, Epoch),
         CurrentHighWater = legacy_high_water(Conn, Key, FromUid, ToUid),
         ExpectedHighWater = maps:get(<<"legacy_high_water_seq">>, Mapping),
         case validate_high_water(ExpectedHighWater, CurrentHighWater) of
             ok -> ok;
             {error, HighWaterReason} -> elib_pg:abort({rollback, HighWaterReason})
         end,
-        case elib_pg:execute(Conn,
-            <<"UPDATE public.msg_journal_c2c_cutover ",
-              "SET state='active', activated_at=clock_timestamp() ",
-              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='prepared'">>,
-            [Key, Epoch]) of
-            {ok, 1} -> ok;
-            {ok, 0} -> elib_pg:abort({rollback, cutover_mapping_not_prepared});
-            {ok, Count} -> elib_pg:abort({rollback, {unexpected_cutover_activation_count, Count}});
-            {error, Reason} -> elib_pg:abort({rollback, Reason})
+        case maps:get(<<"state">>, Mapping) of
+            <<"active">> ->
+                %% Retry after PG activation but a lost Journal response.
+                ok;
+            <<"prepared">> ->
+                case elib_pg:execute(Conn,
+                    <<"UPDATE public.msg_journal_c2c_cutover ",
+                      "SET state='active', activated_at=clock_timestamp() ",
+                      "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='prepared'">>,
+                    [Key, Epoch]) of
+                    {ok, 1} -> ok;
+                    {ok, 0} -> elib_pg:abort({rollback, cutover_mapping_not_prepared});
+                    {ok, Count} -> elib_pg:abort({rollback, {unexpected_cutover_activation_count, Count}});
+                    {error, Reason} -> elib_pg:abort({rollback, Reason})
+                end;
+            OtherState ->
+                elib_pg:abort({rollback, {invalid_cutover_state, OtherState}})
         end
     end)) of
         ok -> publish_cutover_to_journal(Key, Epoch);
@@ -92,12 +100,13 @@ validate_high_water(Expected, Current)
 validate_high_water(_, _) ->
     {error, invalid_legacy_high_water}.
 
-load_prepared(Conn, Key, Epoch) ->
+load_for_activation(Conn, Key, Epoch) ->
     Sql = <<"SELECT partition_key,cutover_epoch,journal_start_seq,conv_start_seq,",
             "legacy_high_water_seq,state FROM public.msg_journal_c2c_cutover ",
             "WHERE partition_key=$1 AND cutover_epoch=$2 FOR UPDATE">>,
     case elib_pg:query(Conn, Sql, [Key, Epoch]) of
-        {ok, [#{<<"state">> := <<"prepared">>} = Mapping]} -> Mapping;
+        {ok, [#{<<"state">> := State} = Mapping]}
+            when State =:= <<"prepared">>; State =:= <<"active">> -> Mapping;
         {ok, [_]} -> elib_pg:abort({rollback, cutover_mapping_not_prepared});
         {ok, []} -> elib_pg:abort({rollback, cutover_mapping_not_found});
         {ok, Other} -> elib_pg:abort({rollback, {ambiguous_cutover_mapping, Other}});
