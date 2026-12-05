@@ -446,3 +446,31 @@ c2g_archive_mocks(Existing, Match, Insert) ->
             end}
         ]}
     ].
+
+%% ===================================================================
+%% get_history_batch — error/exit 类故障转 {error, _}（T06 残留边缘）
+%% ===================================================================
+
+get_history_batch_converts_error_crash_to_error_tuple_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [{'with_tx', 1, fun(_F) -> error(pg_conn_dead) end}],
+        fun() ->
+            ?assertEqual(
+                {error, {history_batch_crash, error, pg_conn_dead}},
+                msg_archive_repo:get_history_batch([{<<"c2c:1:2">>, 0}], 10)
+            )
+        end
+    ).
+
+get_history_batch_converts_exit_crash_to_error_tuple_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [{'with_tx', 1, fun(_F) -> exit(pooler_noproc) end}],
+        fun() ->
+            ?assertEqual(
+                {error, {history_batch_crash, exit, pooler_noproc}},
+                msg_archive_repo:get_history_batch([{<<"c2c:1:2">>, 0}], 10)
+            )
+        end
+    ).

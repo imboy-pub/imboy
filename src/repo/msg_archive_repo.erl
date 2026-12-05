@@ -613,7 +613,14 @@ get_history_batch(Cursors, Limit) ->
         {rollback, Reason} -> {error, Reason};
         Result -> Result
     catch
-        throw:{rollback, Reason} -> {error, Reason}
+        throw:{rollback, Reason} ->
+            {error, Reason};
+        Class:Reason when Class =:= error; Class =:= exit ->
+            %% T06 残留边缘（round-2 review）：epgsql 连接进程死亡等 error/exit
+            %% 类故障原样穿透，会把 sync 失败交回 WS 通用 catch-all（invalid_json
+            %% 无 in_reply_to，客户端既不可关联也不可识别为可重试）——转 {error, _}
+            %% 走 handle_sync 既有的扁平 retryable 错误面（游标不推进，无数据丢失）。
+            {error, {history_batch_crash, Class, Reason}}
     end.
 
 history_batch_tx(Conn, Cursors, Limit) ->

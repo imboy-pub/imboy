@@ -224,6 +224,112 @@ offline_s2c_counts_after_read_test_() ->
         end
     ).
 
+%% C2C 计数在读取+过滤之后（同 R01-S2C）：base 先数后读，本用例钉住新序。
+offline_c2c_counts_after_read_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_dt, [
+                {'to_rfc3339', 2, fun(Ms, millisecond) -> integer_to_binary(Ms) end}
+            ]},
+            {msg_c2c_repo, [
+                {'tablename', 0, fun() -> <<"public.msg_c2c">> end}
+            ]},
+            {msg_c2g_timeline_repo, [
+                {'tablename', 0, fun() -> <<"public.msg_c2g_timeline">> end}
+            ]},
+            {msg_s2c_repo, [
+                {'tablename', 0, fun() -> <<"public.msg_s2c">> end}
+            ]},
+            {elib_pg, [
+                {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
+            ]},
+            {msg_c2c_ds, [
+                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) ->
+                    self() ! {c2c_call, read},
+                    []
+                end},
+                {'count_unread_since', 3, fun(_Uid, _Since, _DID) ->
+                    self() ! {c2c_call, count},
+                    1
+                end}
+            ]},
+            {msg_c2g_ds, [
+                {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
+            ]},
+            {msg_s2c_ds, [
+                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+                {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            messaging_logic:offline(12345, 1000, 1000, 2000, 0, <<"device-a">>),
+            Steps = [
+                receive
+                    {c2c_call, Step} -> Step
+                after 1000 ->
+                    timeout
+                end
+             || _ <- [1, 2]
+            ],
+            ?assertEqual([read, count], Steps)
+        end
+    ).
+
+%% C2C 空页不报 has_more（同 R01-S2C 空页守卫），且阻塞留 INFO 观测面。
+offline_c2c_empty_page_never_reports_has_more_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_dt, [
+                {'to_rfc3339', 2, fun(Ms, millisecond) -> integer_to_binary(Ms) end}
+            ]},
+            {msg_c2c_repo, [
+                {'tablename', 0, fun() -> <<"public.msg_c2c">> end}
+            ]},
+            {msg_c2g_timeline_repo, [
+                {'tablename', 0, fun() -> <<"public.msg_c2g_timeline">> end}
+            ]},
+            {msg_s2c_repo, [
+                {'tablename', 0, fun() -> <<"public.msg_s2c">> end}
+            ]},
+            {elib_pg, [
+                {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
+            ]},
+            {msg_c2c_ds, [
+                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+                {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 1 end}
+            ]},
+            {msg_c2g_ds, [
+                {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
+            ]},
+            {msg_s2c_ds, [
+                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+                {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 0, <<"device-a">>),
+            C2c = maps:get(<<"c2c">>, Payload),
+            ?assertEqual([], maps:get(<<"list">>, C2c)),
+            ?assertEqual(false, maps:get(<<"has_more">>, C2c)),
+            ?assert(
+                meck:called(elib_log, internal_log, [
+                    info,
+                    [c2c_empty_page_blocked_pending, 12345, <<"device-a">>, 1],
+                    messaging_logic,
+                    '_'
+                ])
+            )
+        end
+    ).
+
 %% 空页不报 has_more：整页都是无权接收的行（读取时已标记）时 count 仍可能
 %% 大于 0，但本页不可能产生任何游标/ACK 进度——报 true 会让客户端按
 %% 「offline pagination made no cursor progress」失败，并放弃落任何游标。

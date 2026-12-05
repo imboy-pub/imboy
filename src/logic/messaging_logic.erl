@@ -59,12 +59,10 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
     %% 保存游标之后新接受的晚到旧 created_at 消息（客户端时钟偏移/重试）不再
     %% 被漏取；ACK 收缩未确认集合保证重复拉取有界（不会无限重取）。
     %% DID 缺省的旧客户端保持时间游标语义不变（协议兼容）。
-    {C2cSince, CountC2CMsg} =
+    C2cSince =
         case DID of
-            <<>> ->
-                {C2CLastMsgAt, msg_c2c_ds:count_unread_since(CurrentUid, C2CLastMsgAt, <<>>)};
-            _ ->
-                {undefined, msg_c2c_ds:count_unread_since(CurrentUid, undefined, DID)}
+            <<>> -> C2CLastMsgAt;
+            _ -> undefined
         end,
     %% R01：v2 cursor 的 per-group 投递进度 marks 只解析一次（两处消费：
     %% count 与 read；绑定名字不同避免 unsafe variable）
@@ -96,6 +94,9 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
     %% （密文构造时就不含该设备，客户端恢复密钥也永远解不开）；滤掉的同时
     %% 按 (uid, did) 标记已确认，pending_filter/count 随即排除，不会每轮重取
     C2CMsgs = filter_c2c_for_device(C2CMsgs0, DID, CurrentUid),
+    %% C2C 计数放在读取+过滤之后（同 R01-S2C 先读后数）：带 DID 的过滤会把本设备
+    %% 不可投递行按 (uid, did) 标记已确认，count 与 list 落在同一 pending 集上。
+    CountC2CMsg = msg_c2c_ds:count_unread_since(CurrentUid, C2cSince, DID),
     C2GMsgs =
         case C2gV2 of
             {ok, MarksRead} ->
@@ -123,6 +124,15 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
         )
      || Msg <- C2CMsgs
     ],
+    %% 空页但有 pending：has_more 守卫会把本轮「完成」静默化（旧版是响亮的
+    %% no-cursor-progress 失败）——无 DID 的旧路径行永不标记、阻塞会持续，须留
+    %% 观测面（带 DID 的阻塞行已被读取时标记，通常自愈，此日志同帧可对照）。
+    case ProcessedC2CMsgs =:= [] andalso CountC2CMsg > 0 of
+        false ->
+            ok;
+        true ->
+            ok = ?INFO_LOG([c2c_empty_page_blocked_pending, CurrentUid, DID, CountC2CMsg])
+    end,
     ProcessedC2GMsgs = [process_message(Msg) || Msg <- C2GMsgs],
     ProcessedS2CMsgs = [process_message(Msg) || Msg <- S2CMsgs],
     %% 空页但有 pending：has_more 守卫会把本轮「完成」静默化（旧版是响亮的
@@ -138,7 +148,8 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
     #{
         <<"c2c">> =>
             #{
-                <<"has_more">> => length(ProcessedC2CMsgs) < CountC2CMsg,
+                <<"has_more">> =>
+                    length(ProcessedC2CMsgs) < CountC2CMsg andalso length(ProcessedC2CMsgs) > 0,
                 <<"next_last_msg_at">> =>
                     calculate_next_last_msg_at(ProcessedC2CMsgs, C2CLastMsgAtInt),
                 <<"total">> => CountC2CMsg,
