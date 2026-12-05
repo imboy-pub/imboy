@@ -37,7 +37,7 @@ activate(FromUid, ToUid, Epoch)
     when is_integer(FromUid), FromUid > 0, is_integer(ToUid), ToUid > 0,
          FromUid =/= ToUid, is_integer(Epoch), Epoch > 0 ->
     Key = msg_archive_repo:conv_key(<<"c2c">>, FromUid, ToUid),
-    tx_result(elib_pg:with_tx(fun(Conn) ->
+    case tx_result(elib_pg:with_tx(fun(Conn) ->
         lock_conversation(Conn, Key),
         Mapping = load_prepared(Conn, Key, Epoch),
         CurrentHighWater = legacy_high_water(Conn, Key, FromUid, ToUid),
@@ -56,9 +56,31 @@ activate(FromUid, ToUid, Epoch)
             {ok, Count} -> elib_pg:abort({rollback, {unexpected_cutover_activation_count, Count}});
             {error, Reason} -> elib_pg:abort({rollback, Reason})
         end
-    end));
+    end)) of
+        ok -> publish_cutover_to_journal(Key, Epoch);
+        {error, _} = Error -> Error
+    end;
 activate(_, _, _) ->
     {error, invalid_cutover_activation_arguments}.
+
+publish_cutover_to_journal(Key, Epoch) ->
+    case {application:get_env(imboy, journal_lease_tenant),
+          active_mapping(Key)} of
+        {{ok, {dedicated, Tenant}}, {ok, Mapping}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            JournalStart = maps:get(<<"journal_start_seq">>, Mapping),
+            ConvStart = maps:get(<<"conv_start_seq">>, Mapping),
+            HighWater = maps:get(<<"legacy_high_water_seq">>, Mapping),
+            case imboy_journal:activate_partition_cutover(
+                Key, Tenant, Epoch, JournalStart, ConvStart, HighWater, 5000
+            ) of
+                {ok, {ok, _}, _Leader} -> ok;
+                {ok, {error, Reason}, _Leader} -> {error, {journal_cutover_rejected, Reason}};
+                {timeout, _} -> {error, journal_cutover_outcome_unknown};
+                Other -> {error, {journal_cutover_unavailable, Other}}
+            end;
+        {{ok, _}, {error, _} = Error} -> Error;
+        _ -> {error, journal_cutover_tenant_unavailable}
+    end.
 
 -spec validate_high_water(non_neg_integer(), non_neg_integer()) -> ok | {error, term()}.
 validate_high_water(Expected, Current)
