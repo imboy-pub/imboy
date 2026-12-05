@@ -2,19 +2,29 @@
 -include_lib("eunit/include/eunit.hrl").
 
 native_session_without_tenant_keeps_legacy_auth_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
     application:unset_env(imboy, journal_lease_tenant),
-    State = #{auth_did => <<"test-device">>},
-    ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
-    ?assertEqual({active, State}, msg_journal_ws_session:heartbeat(active, State)),
-    ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State)).
+    try
+        State = #{auth_did => <<"test-device">>},
+        ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
+        ?assertEqual({active, State}, msg_journal_ws_session:heartbeat(active, State)),
+        ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State))
+    after
+        restore_tenant(PreviousTenant)
+    end.
 
 web_human_session_does_not_use_journal_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
-    State = #{surface => web_human, auth_did => <<"test-device">>},
-    ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
-    ?assertEqual({active, State}, msg_journal_ws_session:heartbeat(active, State)),
-    ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State)),
-    ?assertEqual(revoked, msg_journal_ws_session:heartbeat(revoked, State)).
+    try
+        State = #{surface => web_human, auth_did => <<"test-device">>},
+        ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
+        ?assertEqual({active, State}, msg_journal_ws_session:heartbeat(active, State)),
+        ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State)),
+        ?assertEqual(revoked, msg_journal_ws_session:heartbeat(revoked, State))
+    after
+        restore_tenant(PreviousTenant)
+    end.
 
 native_session_lease_rejects_unsigned_fallback_test() ->
     PreviousTenant = application:get_env(imboy, journal_lease_tenant),
