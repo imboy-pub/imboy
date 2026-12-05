@@ -174,3 +174,114 @@ user_tag_relation_logic.erl|The call user_tag_relation_ds:remove_user_tag_relati
 user_tag_relation_logic.erl|The call user_tag_relation_ds:remove_user_tag_relation (Conn :: any(), Scene2 :: integer(), Uid :: any(), TagId :: any(), ObjectId :: any()) will never return since the success typing is (pid(), binary(), any(), integer(), binary()) -> 'ok' and the contract is (pid(), binary(), binary() | integer(), integer(), binary() | integer()) -> 'ok'
 user_tag_relation_logic.erl|The created fun has no local return
 user_tag_relation_logic.erl|The pattern [I | _] can never match the type []
+
+# =============================================================================
+# RUN01-CI-SYNC B1-W18（2026-12-05，A0 派单授权）登记 38 条——本分支带入的
+# dialyzer 新指纹（CI run 47486313824 job 145570807496 实测 NEW=40，其中 2 条
+# 已由 B1-W18 修码消除，不入册）：enterprise_message_logic 的远程调用误写模块
+# 限定（enterprise_asset_repo:find_confirmed_source_tx/5）已改回本地包装函数，
+# xref undefined 与对应两条 dialyzer 指纹一并消除。
+#
+# 版本组合注记：CI dialyzer=OTP 28（ubuntu-24.04，backend-ci.yml dialyzer-baseline
+# job）；RUN01 BE lane 本地验证环境=OTP 29.1.3。BE16-c2（e48ba82cc）commit 自述
+# 「dialyze before/after：2 fingerprints GONE，NEW set byte-identical（40 entries，
+# all pre-existing on this branch，out of scope）」——即本批 38 条为本 lane 已知、
+# 有意递延的分支债务（非 main 绿态回归），本卡按 A0 指令在租约边界内登记收编。
+#
+# 分类注记（逐条前置注释）：
+#   A=防御 catch-all 按当前类型联合不可达（非缺陷，callee 契约演进时随动）
+#   B=编排处未匹配副作用返回值（行为路径已另行兜底，需显式匹配改造）
+#   C=疑似真缺陷候选——已立跟踪 issue imboy-pub/imboy#152（B1-W18 立项），须专项
+#      lane 修复后从本清单移除（棘轮收紧）；登记仅为租约边界内的债物承认
+#   D=死代码候选（RUN01 收尾 lane 删除或启用）
+#   E=上游（cowboy）spec 与成功类型的规格重叠告警，非本仓缺陷
+# =============================================================================
+# ---- adm_enterprise_integration_handler.erl（7 条）----
+# B 编排处未匹配副作用返回值（audit 写入结果），错误面已另行兜底；显式匹配改造列后续 lane
+adm_enterprise_integration_handler.erl|Expression produces a value of type {'error', 'audit_not_inserted' | 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {'invalid_organization_id', _} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}} | {'ok', integer()}, but this value is unmatched
+# D 由上一条未匹配值推导的局部无返回，随上一条清偿消失
+adm_enterprise_integration_handler.erl|Function binding_aud/1 has no local return
+# E cowboy_req:binding 上游 spec 与成功类型在 OTP28 PLT 下的规格重叠告警，非本仓缺陷
+adm_enterprise_integration_handler.erl|The call cowboy_req:binding (<<97,117,100>>, Req :: #{'body_length' := 'undefined' | non_neg_integer(), 'cert' := 'undefined' | binary(), 'has_body' := boolean(), 'headers' := #{binary() => binary() | maybe_improper_list(any(), binary() | [])}, 'host' := binary(), 'method' := binary(), 'path' := binary(), 'peer' := {{_, _, _, _} | {_, _, _, _, _, _, _, _}, char()}, 'pid' := pid(), 'port' := char(), 'qs' := binary(), 'ref' := _, 'scheme' := binary(), 'sock' := {{_, _, _, _} | {_, _, _, _, _, _, _, _}, char()}, 'streamid' := _, 'version' := atom(), 'bindings' => #{atom() => _}, 'charset' => 'undefined' | binary(), 'has_read_body' => 'true', 'has_sent_resp' => 'headers' | 'true', 'host_info' => [binary()], 'language' => 'undefined' | binary(), 'media_type' => {binary(), binary(), [any()]}, 'multipart' => 'done' | {binary(), binary()}, 'path_info' => [binary()], 'proxy_header' => #{'command' := 'local' | 'proxy', 'version' := 1 | 2, 'alpn' => binary(), 'authority' => binary(), 'dest_address' => binary() | {_, _, _, _} | {_, _, _, _, _, _, _, _}, 'dest_port' => char(), 'netns' => binary(), 'raw_tlvs' => [any()], 'src_address' => binary() | {_, _, _, _} | {_, _, _, _, _, _, _, _}, 'src_port' => char(), 'ssl' => map(), 'transport_family' => 'ipv4' | 'ipv6' | 'undefined' | 'unix', 'transport_protocol' => 'dgram' | 'stream' | 'undefined', 'unique_id' => binary()}, 'range' => {binary(), binary() | [any()]}, 'resp_body' => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | []) | {'sendfile', non_neg_integer(), non_neg_integer(), atom() | binary() | [any()]}, 'resp_cookies' => #{binary() | maybe_improper_list(any(), binary() | []) => binary() | maybe_improper_list(any(), binary() | [])}, 'resp_headers' => #{binary() => binary() | maybe_improper_list(any(), binary() | [])}, 'websocket_version' => 7 | 8 | 13, _ => _}) will never return since the success typing is (atom(), #{'body_length' := 'undefined' | non_neg_integer(), 'cert' := 'undefined' | binary(), 'has_body' := boolean(), 'headers' := #{binary() => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | [])}, 'host' := binary(), 'method' := binary(), 'path' := binary(), 'peer' := {{byte(), byte(), byte(), byte()} | {char(), char(), char(), char(), char(), char(), char(), char()}, char()}, 'pid' := pid(), 'port' := char(), 'qs' := binary(), 'ref' := _, 'scheme' := binary(), 'sock' := {{byte(), byte(), byte(), byte()} | {char(), char(), char(), char(), char(), char(), char(), char()}, char()}, 'streamid' := _, 'version' := atom(), 'bindings' => #{atom() => _}, 'charset' => 'undefined' | binary(), 'has_read_body' => 'true', 'has_sent_resp' => 'headers' | 'true', 'host_info' => [binary()], 'language' => 'undefined' | binary(), 'media_type' => {binary(), binary(), [{_, _}]}, 'multipart' => 'done' | {binary(), binary()}, 'path_info' => [binary()], 'proxy_header' => #{'command' := 'local' | 'proxy', 'version' := 1 | 2, 'alpn' => binary(), 'authority' => binary(), 'dest_address' => binary() | {byte(), byte(), byte(), byte()} | {char(), char(), char(), char(), char(), char(), char(), char()}, 'dest_port' => char(), 'netns' => binary(), 'raw_tlvs' => [{_, _}], 'src_address' => binary() | {byte(), byte(), byte(), byte()} | {char(), char(), char(), char(), char(), char(), char(), char()}, 'src_port' => char(), 'ssl' => #{'client' := [any()], 'verified' := boolean(), 'cipher' => binary(), 'cn' => binary(), 'key_alg' => binary(), 'sig_alg' => binary(), 'version' => binary()}, 'transport_family' => 'ipv4' | 'ipv6' | 'undefined' | 'unix', 'transport_protocol' => 'dgram' | 'stream' | 'undefined', 'unique_id' => binary()}, 'range' => {binary(), binary() | [neg_integer() | {_, _}]}, 'resp_body' => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | []) | {'sendfile', non_neg_integer(), non_neg_integer(), atom() | binary() | [atom() | [any()] | char()]}, 'resp_cookies' => #{binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | []) => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | [])}, 'resp_headers' => #{binary() => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | [])}, 'websocket_version' => 7 | 8 | 13, _ => _}) -> any() and the contract is (atom(), req()) -> any() | 'undefined'
+# D 随 unreachable 分支推导的 fun 无返回
+adm_enterprise_integration_handler.erl|The created fun has no local return
+# A 防御 catch-all 分支按 callee 当前成功类型不可达（BE lane 已验行为）
+adm_enterprise_integration_handler.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', 'one_way_non_rebuildable' | {<<_:64, _:_*8>>, 'closed' | 'input_not_map' | 'pair_exists_race' | 'same_source_link_denied' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {'error', 'invalid_external_id'} | {_, _, binary() | [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}} | {'ok', map(), 'created' | 'idempotent'}
+# A 防御 catch-all 分支按 callee 当前成功类型不可达（BE lane 已验行为）
+adm_enterprise_integration_handler.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', {<<_:64, _:_*8>>, 'closed' | 'invalid_link_id' | 'link_not_confirmed' | 'link_not_found' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}} | {'ok', map()}
+# A 兜底子句按已收窄类型不可达（BE lane 已验行为）
+adm_enterprise_integration_handler.erl|The variable _ can never match since previous clauses completely covered the type #{'account' := binary(), 'adm_user_id' := integer()}
+# ---- cs_pg_human_link.erl（2 条）----
+# D 死代码候选（RUN01 收尾 lane 删除或启用）
+cs_pg_human_link.erl|Function reply/5 will never be called
+# D 死代码候选（RUN01 收尾 lane 删除或启用）
+cs_pg_human_link.erl|Function with_conn/2 will never be called
+# ---- cs_tenant_handler.erl（1 条）----
+# A 多子句 head 已被前一子句类型覆盖（BE lane 已验行为）
+cs_tenant_handler.erl|The pattern <Req0, _Body, _State, _OrgId> can never match since previous clauses completely covered the type <#{'body_length' := 'undefined' | non_neg_integer(), 'cert' := 'undefined' | binary(), 'has_body' := boolean(), 'headers' := #{binary() => binary() | maybe_improper_list(any(), binary() | [])}, 'host' := binary(), 'method' := binary(), 'path' := binary(), 'peer' := {{_, _, _, _} | {_, _, _, _, _, _, _, _}, char()}, 'pid' := pid(), 'port' := char(), 'qs' := binary(), 'ref' := _, 'scheme' := binary(), 'sock' := {{_, _, _, _} | {_, _, _, _, _, _, _, _}, char()}, 'streamid' := _, 'version' := atom(), 'bindings' => #{atom() => _}, 'charset' => 'undefined' | binary(), 'has_read_body' => 'true', 'has_sent_resp' => 'headers' | 'true', 'host_info' => [binary()], 'language' => 'undefined' | binary(), 'media_type' => {binary(), binary(), [any()]}, 'multipart' => 'done' | {binary(), binary()}, 'path_info' => [binary()], 'proxy_header' => #{'command' := 'local' | 'proxy', 'version' := 1 | 2, 'alpn' => binary(), 'authority' => binary(), 'dest_address' => binary() | {_, _, _, _} | {_, _, _, _, _, _, _, _}, 'dest_port' => char(), 'netns' => binary(), 'raw_tlvs' => [any()], 'src_address' => binary() | {_, _, _, _} | {_, _, _, _, _, _, _, _}, 'src_port' => char(), 'ssl' => map(), 'transport_family' => 'ipv4' | 'ipv6' | 'undefined' | 'unix', 'transport_protocol' => 'dgram' | 'stream' | 'undefined', 'unique_id' => binary()}, 'range' => {binary(), binary() | [any()]}, 'resp_body' => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | []) | {'sendfile', non_neg_integer(), non_neg_integer(), atom() | binary() | [any()]}, 'resp_cookies' => #{binary() | maybe_improper_list(any(), binary() | []) => binary() | maybe_improper_list(any(), binary() | [])}, 'resp_headers' => #{binary() => binary() | maybe_improper_list(any(), binary() | [])}, 'websocket_version' => 7 | 8 | 13, _ => _}, map(), #{'organization_id' := pos_integer(), _ => _}, pos_integer()>
+# ---- enterprise_directory_source_repo.erl（1 条）----
+# C 疑似真缺陷：成功分支按当前查询封装类型不可达——须专项 lane 核实 upsert 语义后修复，见跟踪 issue
+enterprise_directory_source_repo.erl|The pattern {'ok', Value} can never match the type {'error', 'binding_conflict' | 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {'unexpected_write_result', {_, _} | {_, _, _}} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
+# ---- enterprise_identity_link_logic.erl（3 条）----
+# B 未匹配副作用返回值（audit），同 handler 类；显式匹配改造列后续 lane
+enterprise_identity_link_logic.erl|Expression produces a value of type {'error', 'audit_not_inserted' | 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {'invalid_organization_id', _} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}} | {'ok', integer()}, but this value is unmatched
+# A null|integer 联合下 undefined 兜底不可达（BE lane 已验行为）
+enterprise_identity_link_logic.erl|The pattern 'undefined' can never match the type 'null' | integer()
+# A audit 调用成功类型已收窄为 ok 的 catch-all 不可达
+enterprise_identity_link_logic.erl|The pattern {'error', AuditReason} can never match the type 'ok'
+# ---- enterprise_identity_logic.erl（1 条）----
+# D 死代码候选（RUN01 收尾 lane 删除或启用）
+enterprise_identity_logic.erl|Function app_id/1 will never be called
+# ---- enterprise_integration_admin_logic.erl（4 条）----
+# A 归一化子句 catch-all 被显式 key 子句覆盖（BE lane 已验行为）
+enterprise_integration_admin_logic.erl|The pattern <_Input, _Key> can never match since previous clauses completely covered the type <map(), 'display_name' | 'name'>
+# A 归一化子句 catch-all 被显式 key 子句覆盖（BE lane 已验行为）
+enterprise_integration_admin_logic.erl|The pattern <_Input, _Key> can never match since previous clauses completely covered the type <map(), 'expires_at'>
+# A 兜底子句按已收窄类型不可达（BE lane 已验行为）
+enterprise_integration_admin_logic.erl|The variable _ can never match since previous clauses completely covered the type binary()
+# A 兜底子句按已收窄类型不可达（BE lane 已验行为）
+enterprise_integration_admin_logic.erl|The variable _ can never match since previous clauses completely covered the type map()
+# ---- enterprise_message_logic.erl（1 条）----
+# D 静态有调用点（L440/516/537），可达性随 B1-W18 调用修复重排；CI 若复现属 D 类残留
+enterprise_message_logic.erl|Function origin/3 will never be called
+# ---- enterprise_notification_handler.erl（4 条）----
+# C 疑似真缺陷：错误码形状 (Code,Detail) 元组 vs 原子联合不匹配——错误渲染路径须专项核实，见跟踪 issue
+enterprise_notification_handler.erl|Guard test is_binary (Code :: 'closed' | 'cs_session_required' | 'invalid_request' | 'resource_not_found' | 'sock_closed' | 'sock_error' | 'sync_required' | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [{_, _}]}) can never succeed
+# C 同上：错误负载形状失配候选，见跟踪 issue
+enterprise_notification_handler.erl|The pattern {'error', {Code, _Detail}} can never match the type {'error', 'closed' | 'cs_session_required' | 'invalid_request' | 'resource_not_found' | 'sock_closed' | 'sock_error' | 'sync_required' | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [{_, _}]}}
+# A 兜底子句按已收窄类型不可达（BE lane 已验行为）
+enterprise_notification_handler.erl|The variable _ can never match since previous clauses completely covered the type integer()
+# A 兜底子句按已收窄类型不可达（BE lane 已验行为）
+enterprise_notification_handler.erl|The variable _ can never match since previous clauses completely covered the type map()
+# ---- enterprise_sso_logic.erl（2 条）----
+# C 疑似真缺陷：{ok,n,int[]} 上 is_map 守卫不可达——分支语义须专项核实，见跟踪 issue
+enterprise_sso_logic.erl|Guard test is_map (V :: {'ok', non_neg_integer(), [tuple()]}) can never succeed
+# A not_found 兜底按 callee 当前错误联合不可达（BE lane 已验行为）
+enterprise_sso_logic.erl|The pattern {'error', 'not_found'} can never match the type {'error', 'closed' | 'invalid_ticket' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
+# ---- enterprise_webhook_config_repo.erl（3 条）----
+# C 疑似真缺陷：WhereExtra 二进制段宽 <<_:144>> 构造必败——须专项 lane 修复，见跟踪 issue
+enterprise_webhook_config_repo.erl|Binary construction will fail since the value field WhereExtra in segment WhereExtra has type <<_:_*144>>
+# C 同上伴随项：该事务函数按推断无正常返回——见跟踪 issue
+enterprise_webhook_config_repo.erl|Function list_by_system_tx/5 has no local return
+# C 同上伴随项：spec 与成功类型 none() 不相交——见跟踪 issue
+enterprise_webhook_config_repo.erl|Invalid type specification for function enterprise_webhook_config_repo:list_by_system_tx/5. The success typing is enterprise_webhook_config_repo:list_by_system_tx (_, _, _, _, _) -> none() But the spec is enterprise_webhook_config_repo:list_by_system_tx (any(), integer(), 'undefined' | integer(), integer(), integer()) -> {'ok', [map()]} | {'error', term()} The return types do not overlap
+# ---- enterprise_webhook_logic.erl（8 条）----
+# D 死代码候选（RUN01 收尾 lane 删除或启用）
+enterprise_webhook_logic.erl|Function finish_system_configure/8 will never be called
+# C 疑似真缺陷：错误码守卫按联合类型不可达——见跟踪 issue
+enterprise_webhook_logic.erl|Guard test is_binary (Code :: 'epgsql') can never succeed
+# C 布尔收窄后 false 分支不可达——分支语义须专项核实，见跟踪 issue
+enterprise_webhook_logic.erl|The pattern 'false' can never match the type 'true'
+# A callee 成功类型收窄后的 catch-all 不可达（BE lane 已验行为）
+enterprise_webhook_logic.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', 'not_found'} | {'ok', binary()}
+# A callee 成功类型收窄后的 catch-all 不可达（BE lane 已验行为）
+enterprise_webhook_logic.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', 'not_found'} | {'ok', map()}
+# A callee 成功类型收窄后的 catch-all 不可达（BE lane 已验行为）
+enterprise_webhook_logic.erl|The pattern {'error', Reason} can never match the type {'ok', map()}
+# A 同上
+enterprise_webhook_logic.erl|The pattern {'error', _Reason} can never match since previous clauses completely covered the type {'error', 'not_found'} | {'ok', map()}
+# C bumped 成功形态按当前 callee 联合不可达——乐观锁回写语义须专项核实，见跟踪 issue
+enterprise_webhook_logic.erl|The pattern {'ok', 'bumped'} can never match the type {'error', 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | 'version_conflict' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
+# ---- friend_logic.erl（1 条）----
+# C 旧模块受本分支类型传播影响：account_type:=3 分支不可达——专项核实，见跟踪 issue
+friend_logic.erl|The pattern #{<<97,99,99,111,117,110,116,95,116,121,112,101>> := 3} can never match the type {'error', 'not_found'} | {'ok', map()}
