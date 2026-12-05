@@ -122,6 +122,14 @@ eunit_setup() ->
     %% 才能覆写。启动结果自此与根调度顺序解耦。
     application:unset_env(throttle, rates),
     load_test_config(),
+    %% Journal is a normal OTP dependency in the test VM. Isolate its single-node
+    %% WAL in a per-VM absolute temp directory; tests never use checkout data/.
+    application:set_env(imboy_journal, mode, single),
+    application:set_env(
+        imboy_journal,
+        data_dir,
+        filename:join("/tmp", "imboy-journal-eunit-" ++ os:getpid())
+    ),
     snapshot_pg_conf_baseline(),
     enforce_pool_capacity(),
     application:set_env(imboy, sql_driver, pgsql),

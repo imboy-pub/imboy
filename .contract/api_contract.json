@@ -6115,6 +6115,12 @@
         "route": "c2c"
       },
       {
+        "action": "journal_c2c_lease",
+        "function": "prepare_journal_lease",
+        "handler": "msg_c2c_logic",
+        "route": "c2c"
+      },
+      {
         "action": "message_edit",
         "function": "c2c_edit",
         "handler": "msg_c2c_logic",
@@ -6213,22 +6219,22 @@
       {
         "action": "in_denylist",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:113",
-          "src/logic/msg_c2c_logic.erl:1164",
+          "src/logic/msg_c2c_logic.erl:143",
+          "src/logic/msg_c2c_logic.erl:1354",
           "src/logic/webrtc_ws_logic.erl:69"
         ]
       },
       {
         "action": "internal_error",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:601",
-          "src/logic/msg_c2c_logic.erl:706",
-          "src/logic/msg_c2c_logic.erl:890",
-          "src/logic/msg_c2c_logic.erl:967",
-          "src/logic/msg_c2c_logic.erl:1009",
-          "src/logic/msg_c2c_logic.erl:1224",
-          "src/logic/msg_c2c_logic.erl:1274",
-          "src/logic/msg_c2c_logic.erl:1293",
+          "src/logic/msg_c2c_logic.erl:791",
+          "src/logic/msg_c2c_logic.erl:896",
+          "src/logic/msg_c2c_logic.erl:1080",
+          "src/logic/msg_c2c_logic.erl:1157",
+          "src/logic/msg_c2c_logic.erl:1199",
+          "src/logic/msg_c2c_logic.erl:1414",
+          "src/logic/msg_c2c_logic.erl:1464",
+          "src/logic/msg_c2c_logic.erl:1483",
           "src/logic/msg_c2g_logic.erl:828",
           "src/logic/msg_c2g_logic.erl:1014",
           "src/logic/msg_c2s_logic.erl:164",
@@ -6250,17 +6256,17 @@
       {
         "action": "invalid_operation",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:1151"
+          "src/logic/msg_c2c_logic.erl:1341"
         ]
       },
       {
         "action": "msg_not_found",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:327",
-          "src/logic/msg_c2c_logic.erl:335",
-          "src/logic/msg_c2c_logic.erl:598",
-          "src/logic/msg_c2c_logic.erl:704",
-          "src/logic/msg_c2c_logic.erl:878",
+          "src/logic/msg_c2c_logic.erl:517",
+          "src/logic/msg_c2c_logic.erl:525",
+          "src/logic/msg_c2c_logic.erl:788",
+          "src/logic/msg_c2c_logic.erl:894",
+          "src/logic/msg_c2c_logic.erl:1068",
           "src/logic/msg_c2g_logic.erl:399",
           "src/logic/msg_c2g_logic.erl:826",
           "src/logic/msg_c2g_logic.erl:1011",
@@ -6270,8 +6276,8 @@
       {
         "action": "not_a_friend",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:116",
-          "src/logic/msg_c2c_logic.erl:1167",
+          "src/logic/msg_c2c_logic.erl:146",
+          "src/logic/msg_c2c_logic.erl:1357",
           "src/logic/webrtc_ws_logic.erl:72"
         ]
       },
@@ -6291,11 +6297,11 @@
       {
         "action": "permission_denied",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:593",
-          "src/logic/msg_c2c_logic.erl:605",
-          "src/logic/msg_c2c_logic.erl:702",
-          "src/logic/msg_c2c_logic.erl:710",
-          "src/logic/msg_c2c_logic.erl:1172",
+          "src/logic/msg_c2c_logic.erl:783",
+          "src/logic/msg_c2c_logic.erl:795",
+          "src/logic/msg_c2c_logic.erl:892",
+          "src/logic/msg_c2c_logic.erl:900",
+          "src/logic/msg_c2c_logic.erl:1362",
           "src/logic/msg_c2g_logic.erl:824",
           "src/logic/msg_c2g_logic.erl:831",
           "src/logic/msg_c2g_logic.erl:1006",
@@ -6310,18 +6316,21 @@
       {
         "action": "pull_offline_msg",
         "sources": [
-          "src/ds/message_ds.erl:797"
+          "src/ds/message_ds.erl:808"
         ]
       },
       {
         "action": "rate_limited",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:55"
+          "src/logic/msg_c2c_logic.erl:56"
         ]
       },
       {
         "action": "service_unavailable",
         "sources": [
+          "src/logic/msg_c2c_logic.erl:199",
+          "src/logic/msg_c2c_logic.erl:202",
+          "src/logic/msg_c2c_logic.erl:341",
           "src/logic/msg_c2g_logic.erl:1112",
           "src/logic/msg_c2g_logic.erl:1114"
         ]

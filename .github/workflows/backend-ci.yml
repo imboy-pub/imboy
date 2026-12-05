@@ -282,6 +282,11 @@ jobs:
       - name: Run the shared core EUnit selection (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
 
+      - name: Verify Journal lifecycle in the packaged release
+        run: |
+          make rel RELX_TAR=0
+          timeout 120 bash test/smoke/journal_release_boot.sh _rel/imboy
+
   moment-eunit:
     name: Moment EUnit Gate
     runs-on: ubuntu-24.04
@@ -690,6 +695,13 @@ jobs:
             docker exec imboy_pg_eunit psql -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
           ./scripts/ops/migration/drill_migrate.escript up
+
+      - name: Run Journal crash recovery and C2C archive replay against migrated PostgreSQL
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+        run: |
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS='msg_journal_c2c_worker_pg_tests msg_journal_projector_recovery_pg_tests'
 
       - name: Schedule reminder exclusive PostgreSQL gate
         env:

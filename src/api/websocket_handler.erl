@@ -194,19 +194,24 @@ initialize_socket(State) ->
             %% 路径指数退避）。已提交的名额永不超上限（原子 admit）。
             case ws_admission:admit() of
                 {ok, _Admitted} ->
-                    CurrentUid = auth_ds:current_uid(State),
-                    % 用户上线
-                    DID = maps:get(did, State, <<>>),
-                    DType = maps:get(dtype, State, <<>>),
-                    user_logic:online(CurrentUid, DType, self(), DID),
-                    %% 版本保护：检查客户端版本是否过低，发送升级提醒
-                    AppVsn = maps:get(vsn, State, undefined),
-                    maybe_send_upgrade_notice(AppVsn, DType, DID),
-                    {ok, State, hibernate};
+                    case msg_journal_ws_session:attach(State) of
+                        {ok, NextState} ->
+                            register_online_socket(NextState);
+                        {error, unavailable} ->
+                            {reply, {close, 1013, <<"session_check_unavailable">>}, State}
+                    end;
                 {rejected, _Current} ->
                     {reply, {close, 1013, <<"ws_capacity_full">>}, State}
             end
     end.
+
+register_online_socket(State) ->
+    CurrentUid = auth_ds:current_uid(State),
+    DID = maps:get(did, State, <<>>),
+    DType = maps:get(dtype, State, <<>>),
+    user_logic:online(CurrentUid, DType, self(), DID),
+    maybe_send_upgrade_notice(maps:get(vsn, State, undefined), DType, DID),
+    {ok, State, hibernate}.
 
 %% @doc 处理WebSocket消息
 %% 处理客户端发送的WebSocket消息
@@ -227,6 +232,22 @@ websocket_handle(Frame, #{surface := web_human} = State) ->
         true -> dispatch_frame(Frame, State);
         false -> {reply, {close, 4001, <<"session_revoked">>}, State}
     end;
+websocket_handle({text, <<"ping">>} = Frame, #{journal_restricted := true} = State) ->
+    dispatch_frame(Frame, State);
+websocket_handle({text, <<"PING">>}, #{journal_restricted := true} = State) ->
+    heartbeat_reply({text, <<"PONG">>}, State);
+websocket_handle({binary, Msg}, #{journal_restricted := true, framing := v2} = State) ->
+    handle_v2_binary(Msg, State);
+websocket_handle(Frame, #{journal_restricted := true} = State) when
+    Frame =:= ping; Frame =:= pong
+->
+    {ok, State, hibernate};
+websocket_handle({Kind, _}, #{journal_restricted := true} = State) when
+    Kind =:= ping; Kind =:= pong
+->
+    {ok, State, hibernate};
+websocket_handle(_Frame, #{journal_restricted := true} = State) ->
+    restricted_reply(State);
 websocket_handle(Frame, State) ->
     dispatch_frame(Frame, State).
 
@@ -246,13 +267,7 @@ dispatch_frame({ping, Payload}, State) ->
 %% Task 10 / LT-04：心跳点重校验会话（设备+epoch 现势），
 %% 改密/禁用/全端登出后于下一心跳关闭（冻结时限 = 心跳间隔 + epoch 缓存 60s 上界）
 dispatch_frame({text, <<"ping">>}, State) ->
-    case websocket_ds:session_still_valid(State) of
-        true ->
-            {reply, {text, <<"pong">>}, State, hibernate};
-        false ->
-            ok = ?WARN_LOG({ws_session_revoked_close, auth_ds:current_uid(State)}),
-            {reply, {close, 4001, <<"session_revoked">>}, State}
-    end;
+    heartbeat_reply({text, <<"pong">>}, State);
 dispatch_frame({text, <<"PING">>}, State) ->
     {reply, {text, <<"PONG">>}, State, hibernate};
 % 客户端确认消息
@@ -281,6 +296,23 @@ dispatch_frame({binary, Msg}, State) ->
     end;
 dispatch_frame(_Frame, State) ->
     {ok, State, hibernate}.
+
+heartbeat_reply(Pong, State) ->
+    case msg_journal_ws_session:heartbeat(websocket_ds:heartbeat_status(State), State) of
+        {active, NextState} ->
+            {reply, Pong, NextState, hibernate};
+        revoked ->
+            ok = ?WARN_LOG({ws_session_revoked_close, auth_ds:current_uid(State)}),
+            {reply, {close, 4001, <<"session_revoked">>}, State};
+        unavailable ->
+            {reply, {close, 1013, <<"session_check_unavailable">>}, State}
+    end.
+
+restricted_reply(#{framing := v2} = State) ->
+    {reply, {binary, imboy_frame:error_frame(service_unavailable)}, State, hibernate};
+restricted_reply(State) ->
+    Notice = message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>),
+    {reply, reply_frame(Notice, State), State, hibernate}.
 
 handle_throttled_text(Msg, State) ->
     %% 对用户发送的业务消息进行速率限制（CLIENT_ACK 不受限）
@@ -412,15 +444,8 @@ handle_v2_binary(Msg, State) ->
 %% @doc 根据 v2 帧 Type 分派处理（Flags 仅 ACK 帧用于解析消息方向）
 dispatch_v2_frame(?FRAME_TYPE_HEARTBEAT_PING, _Flags, <<Seq:16/big-unsigned>>, State) ->
     ok = ?DEBUG_LOG({v2_heartbeat_ping, Seq}),
-    %% Task 10 / LT-04：v2 心跳同样重校验会话（与 v1 文本心跳同口径）
-    case websocket_ds:session_still_valid(State) of
-        true ->
-            Pong = imboy_frame:heartbeat_pong(Seq),
-            {reply, {binary, Pong}, State, hibernate};
-        false ->
-            ok = ?WARN_LOG({ws_session_revoked_close, auth_ds:current_uid(State)}),
-            {reply, {close, 4001, <<"session_revoked">>}, State}
-    end;
+    %% v2 heartbeat uses the same lease/quorum validation as the legacy heartbeat.
+    heartbeat_reply({binary, imboy_frame:heartbeat_pong(Seq)}, State);
 dispatch_v2_frame(?FRAME_TYPE_HEARTBEAT_PING, _Flags, _Bad, State) ->
     ok = ?WARN_LOG({v2_heartbeat_ping_bad_payload}),
     {ok, State, hibernate};
@@ -698,9 +723,11 @@ handle_json_message(Msg, State) ->
                 % 同时盖到信封顶层：E2EE 消息的 payload 对服务端不透明
                 % （v1/v2 是密文串、v3 恒为空串），注入拿不到落脚点。
                 % 接收侧 context binding 比对的正是信封顶层这一份。
-                Data2 = websocket_logic:stamp_sender_device(
+                Data2a = websocket_logic:stamp_sender_device(
                     maps:put(<<"payload">>, Payload, ValidatedData), State
                 ),
+                %% Internal server-authenticated context; never copied from client JSON.
+                Data2 = Data2a#{journal_auth_context => journal_auth_context(State)},
 
                 %% 统一消息路由：根据 action 和 type 分发到对应的 logic 模块
                 Result = message_router_logic:route(MsgId, CurrentUid, Data2, Type, Msg),
@@ -729,6 +756,20 @@ handle_json_message(Msg, State) ->
             {reply, reply_frame(ErrorMsg2, State), State, hibernate}
     end.
 
+journal_auth_context(State) ->
+    maps:with(
+        [
+            current_uid,
+            auth_did,
+            token_type,
+            session_epoch,
+            journal_session_id,
+            token_expire_at,
+            surface
+        ],
+        State
+    ).
+
 %% @doc 处理从其他进程发送到 WebSocket 进程的消息
 -spec websocket_info(term(), map()) ->
     {ok, map()}
@@ -742,6 +783,17 @@ websocket_info(Info, #{surface := web_human} = State) ->
         true -> dispatch_info(Info, State);
         false -> {reply, {close, 4001, <<"session_revoked">>}, State}
     end;
+websocket_info({close, _, _} = Info, #{journal_restricted := true} = State) ->
+    websocket_info_authorized(Info, State);
+websocket_info({kick_device, _} = Info, #{journal_restricted := true} = State) ->
+    websocket_info_authorized(Info, State);
+websocket_info(stop, #{journal_restricted := true} = State) ->
+    {stop, State};
+websocket_info({ack_cancel, _, _, _, _} = Info, #{journal_restricted := true} = State) ->
+    websocket_info_authorized(Info, State);
+websocket_info(_Info, #{journal_restricted := true} = State) ->
+    %% Legacy queued deliveries are not authorized by a Journal recipient grant.
+    {ok, State, hibernate};
 websocket_info(Info, State) ->
     dispatch_info(Info, State).
 
@@ -810,7 +862,10 @@ websocket_info_authorized({kick_device, ReasonMap}, State) ->
     },
     {reply, [{text, jsone:encode(Msg, [native_utf8])}, {close, 4000, Reason}], State, hibernate};
 websocket_info_authorized(_Info, State) ->
-    {ok, State}.
+    %% The module contract (see websocket_info/2 spec) is a 3-tuple; the
+    %% catch-all must hibernate like every other authorized clause, otherwise
+    %% e.g. {journal_c2c_delivery, ...} offers reach cowboy as a 2-tuple.
+    {ok, State, hibernate}.
 
 %% 断开socket onclose
 %% Rename websocket_terminate/3 to terminate/3
@@ -1003,9 +1058,10 @@ handle_protobuf_message_decoded(Data0, State) ->
                 % 见 inject_payload_sender_device/3 注释）
                 Payload = inject_payload_sender_device(ValidatedData, Payload0, State),
                 % 与 JSON 分支同理：payload 不透明时信封顶层是唯一有效落脚点
-                Data2 = websocket_logic:stamp_sender_device(
+                Data2a = websocket_logic:stamp_sender_device(
                     maps:put(<<"payload">>, Payload, ValidatedData), State
                 ),
+                Data2 = Data2a#{journal_auth_context => journal_auth_context(State)},
 
                 %% 路由（当前投递管道使用 JSON，迭代4 将适配 protobuf）
                 RawJson = jsone:encode(maps:remove(sender_sync_plain_eligible, Data2), [native_utf8]),
@@ -1261,6 +1317,9 @@ maybe_cancel_delivery(Type, CurrentUid, DID, MsgId) ->
     end.
 
 handshake_limited(Req, RetryAfter) ->
-    Req1 = cowboy_req:set_resp_header(<<"retry-after">>,
-        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)), Req),
+    Req1 = cowboy_req:set_resp_header(
+        <<"retry-after">>,
+        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)),
+        Req
+    ),
     cowboy_req:reply(429, Req1).

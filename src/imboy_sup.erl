@@ -342,14 +342,6 @@ init([]) ->
     ok = elib_tsid:init(tsid_init_config()),
     Specs =
         [
-            #{
-                id => imboy_dependency_guard,
-                start => {imboy_dependency_guard, start_link, []},
-                restart => permanent,
-                shutdown => 5000,
-                type => worker,
-                modules => [imboy_dependency_guard]
-            },
             IMBoyCache,
             % , PgoChildSpec
             DomainEventBus,
@@ -392,7 +384,8 @@ init([]) ->
                 {mcp, McpTools}
             ]) ++
             attachment_delete_reaper:child_specs() ++
-            eb_retention_purge_children() ++ CacheSyncSpec,
+            eb_retention_purge_children() ++
+            journal_projector_specs() ++ CacheSyncSpec,
     % intensity/period 放宽：顶层 supervisor 下挂了十余个 worker，
     % 5次/50s 门槛偏紧，短时多个worker同时重启（如DB抖动）易触发supervisor整体退出
     % CI-00：再放宽到 50/60s——全量 eunit 实测单个 child（imboy_cache）被
@@ -400,6 +393,19 @@ init([]) ->
     % 拖垮整个 app（run10）；单子进程崩溃风暴不应带崩整个 IM 服务。
     Restart = #{strategy => one_for_one, intensity => 50, period => 60},
     {ok, {Restart, Specs}}.
+
+%% Journal Projector is supervised with Journal. PG outages are handled by
+%% the worker's bounded backoff; the consumer never blocks Journal append.
+-spec journal_projector_specs() -> [map()].
+journal_projector_specs() ->
+    [#{
+        id => msg_journal_projector,
+        start => {msg_journal_projector, start_link, []},
+        restart => permanent,
+        shutdown => 10000,
+        type => worker,
+        modules => [msg_journal_projector]
+    }].
 
 %% @private feature 门控的 child spec 过滤：域 feature 关闭时不启动。
 %% imboy_feature:enabled/1 读 policy 有效特性（profile 白名单 + 运行时
