@@ -9,7 +9,7 @@ on:
       - 'deploy/README.md'
       - '.github/workflows/docs.yml'
   pull_request:
-    branches: [main]
+    branches: [main, feat/mvp03-c2c-lease-prefetch-v2]
     paths:
       - 'docs/**'
       - 'docs-site/**'
