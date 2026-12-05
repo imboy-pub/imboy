@@ -56,6 +56,10 @@
     "coalesce((SELECT max(conv_seq) FROM public.msg_c2c "
     "WHERE least(from_id,to_id)=$3 AND greatest(from_id,to_id)=$4),0)) AS seq"
 >>).
+-define(ACTIVE_CUTOVER_SQL, <<
+    "SELECT cutover_epoch FROM public.msg_journal_c2c_cutover "
+    "WHERE partition_key = $1 AND state = 'active' LIMIT 1 FOR SHARE"
+>>).
 -define(IDENTITY_SQL, <<
     "SELECT from_id, to_id, conv_seq FROM public.msg_store_staging WHERE type = 'c2c' AND msg_id = $1 "
     "UNION ALL SELECT from_id, to_id, conv_seq FROM public.msg_c2c WHERE msg_id = $1 "
@@ -198,6 +202,8 @@ capture_insert() ->
             {ok, []};
         (sender_did_test_connection, ?OBSERVED_HEAD_SQL, [?CONV_KEY, 0, 100, 200]) ->
             {ok, [#{<<"seq">> => 0}]};
+        (sender_did_test_connection, ?ACTIVE_CUTOVER_SQL, [?CONV_KEY]) ->
+            {ok, []};
         (sender_did_test_connection, ?IDENTITY_SQL, [<<"m-1">>]) ->
             {ok, []}
     end),
@@ -250,6 +256,7 @@ stage_persists_sender_did_test() ->
                 {query, ?COUNTER_SELECT_SQL, [?CONV_KEY]},
                 {query, ?MESSAGE_LOCK_SQL, [<<"m-1">>]},
                 {query, ?OBSERVED_HEAD_SQL, [?CONV_KEY, 0, 100, 200]},
+                {query, ?ACTIVE_CUTOVER_SQL, [?CONV_KEY]},
                 {query, ?IDENTITY_SQL, [<<"m-1">>]},
                 {execute, <<"INSERT INTO t DEFAULT VALUES">>, []},
                 {execute, ?COUNTER_UPDATE_SQL, [?CONV_KEY, 1]}
