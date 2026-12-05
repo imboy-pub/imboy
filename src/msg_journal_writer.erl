@@ -25,7 +25,7 @@ result that may be used as the durable SERVER_ACK boundary.
 -spec append_context(map()) -> {ok, new | duplicate, binary(), pos_integer()} | {error, term()}.
 append_context(Context) ->
     Timeout = default_timeout(),
-    append_encoded_context(Context, Timeout, fun(Event, T) -> append(Event, T) end).
+    append_encoded_context(Context, Timeout, fun append/2).
 
 %% Journal-owned C2C uses one Ra command for owner epoch + lease fence + append.
 -spec append_context_with_lease(map(), pos_integer(), map(), pos_integer()) ->
@@ -53,16 +53,11 @@ append_encoded_context(Context, Timeout, AppendFun) ->
     end.
 
 append_owned(#{event_id := EventId, partition_key := Partition} = Event, Epoch, Proof, Timeout) ->
-    case imboy_journal:append_if_owner_and_lease(Event, Epoch, Proof, Timeout) of
-        {ok, {ok, committed, EventId, Partition, Seq}, _Leader}
-            when is_integer(Seq), Seq > 0 -> {ok, new, Partition, Seq};
-        {ok, {ok, duplicate, EventId, Partition, Seq}, _Leader}
-            when is_integer(Seq), Seq > 0 -> {ok, duplicate, Partition, Seq};
-        {ok, {error, Reason}, _Leader} -> {error, Reason};
-        {timeout, _ServerId} -> {error, outcome_unknown};
-        {error, _} = Error -> Error;
-        Other -> {error, {unexpected_journal_append_result, Other}}
-    end.
+    normalize_append_result(
+        imboy_journal:append_if_owner_and_lease(Event, Epoch, Proof, Timeout),
+        EventId,
+        Partition
+    ).
 
 default_timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of
@@ -122,24 +117,26 @@ append(#{event_id := EventId,
         producer_id => ProducerId,
         payload => Payload
     },
-    case imboy_journal:append(JournalEvent, Timeout) of
-        {ok, {ok, committed, EventId, Partition, Sequence}, _Leader}
-            when is_integer(Sequence), Sequence > 0 ->
-            {ok, new, Partition, Sequence};
-        {ok, {ok, duplicate, EventId, Partition, Sequence}, _Leader}
-            when is_integer(Sequence), Sequence > 0 ->
-            {ok, duplicate, Partition, Sequence};
-        {ok, {error, Reason}, _Leader} ->
-            {error, Reason};
-        {timeout, _ServerId} ->
-            {error, outcome_unknown};
-        {error, _} = Error ->
-            Error;
-        Other ->
-            {error, {unexpected_journal_append_result, Other}}
-    end;
+    normalize_append_result(imboy_journal:append(JournalEvent, Timeout), EventId, Partition);
 append(_Event, _Timeout) ->
     {error, invalid_c2c_journal_event}.
+
+normalize_append_result(
+    {ok, {ok, committed, EventId, Partition, Seq}, _Leader}, EventId, Partition
+) when is_integer(Seq), Seq > 0 ->
+    {ok, new, Partition, Seq};
+normalize_append_result(
+    {ok, {ok, duplicate, EventId, Partition, Seq}, _Leader}, EventId, Partition
+) when is_integer(Seq), Seq > 0 ->
+    {ok, duplicate, Partition, Seq};
+normalize_append_result({ok, {error, Reason}, _Leader}, _EventId, _Partition) ->
+    {error, Reason};
+normalize_append_result({timeout, _ServerId}, _EventId, _Partition) ->
+    {error, outcome_unknown};
+normalize_append_result({error, _} = Error, _EventId, _Partition) ->
+    Error;
+normalize_append_result(Other, _EventId, _Partition) ->
+    {error, {unexpected_journal_append_result, Other}}.
 
 %% Canonical symmetric conversation partition. Reuse the same key function
 %% used by historical message archive/history queries; never partition by sender.
