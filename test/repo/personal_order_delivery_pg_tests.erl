@@ -84,8 +84,8 @@ c2c_journal_projection_is_idempotent(S) ->
         <<"reply_snippet">> => null
     }),
     execute(
-        <<"INSERT INTO public.msg_journal_c2c_cutover 
-          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) 
+        <<"INSERT INTO public.msg_journal_c2c_cutover ",
+          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
           "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
         [Partition, Epoch]
     ),
@@ -104,7 +104,7 @@ c2c_journal_projection_is_idempotent(S) ->
             [MsgId]
         )),
         ?assertEqual(1, scalar(
-            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint 
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
               "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
             [Partition]
         )),
@@ -117,7 +117,7 @@ c2c_journal_projection_is_idempotent(S) ->
             [MsgId]
         )),
         ?assertEqual(1, scalar(
-            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint 
+            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
               "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
             [Partition]
         )),
