@@ -195,7 +195,8 @@ initialize_socket(State) ->
             case ws_admission:admit() of
                 {ok, _Admitted} ->
                     case msg_journal_ws_session:attach(State) of
-                        {ok, NextState} -> register_online_socket(NextState);
+                        {ok, NextState} ->
+                            register_online_socket(NextState);
                         {error, unavailable} ->
                             {reply, {close, 1013, <<"session_check_unavailable">>}, State}
                     end;
@@ -237,11 +238,13 @@ websocket_handle({text, <<"PING">>}, #{journal_restricted := true} = State) ->
     heartbeat_reply({text, <<"PONG">>}, State);
 websocket_handle({binary, Msg}, #{journal_restricted := true, framing := v2} = State) ->
     handle_v2_binary(Msg, State);
-websocket_handle(Frame, #{journal_restricted := true} = State)
-    when Frame =:= ping; Frame =:= pong ->
+websocket_handle(Frame, #{journal_restricted := true} = State) when
+    Frame =:= ping; Frame =:= pong
+->
     {ok, State, hibernate};
-websocket_handle({Kind, _}, #{journal_restricted := true} = State)
-    when Kind =:= ping; Kind =:= pong ->
+websocket_handle({Kind, _}, #{journal_restricted := true} = State) when
+    Kind =:= ping; Kind =:= pong
+->
     {ok, State, hibernate};
 websocket_handle(_Frame, #{journal_restricted := true} = State) ->
     restricted_reply(State);
@@ -754,10 +757,18 @@ handle_json_message(Msg, State) ->
     end.
 
 journal_auth_context(State) ->
-    maps:with([
-        current_uid, auth_did, token_type, session_epoch, journal_session_id,
-        token_expire_at, surface
-    ], State).
+    maps:with(
+        [
+            current_uid,
+            auth_did,
+            token_type,
+            session_epoch,
+            journal_session_id,
+            token_expire_at,
+            surface
+        ],
+        State
+    ).
 
 %% @doc 处理从其他进程发送到 WebSocket 进程的消息
 -spec websocket_info(term(), map()) ->
@@ -851,7 +862,10 @@ websocket_info_authorized({kick_device, ReasonMap}, State) ->
     },
     {reply, [{text, jsone:encode(Msg, [native_utf8])}, {close, 4000, Reason}], State, hibernate};
 websocket_info_authorized(_Info, State) ->
-    {ok, State}.
+    %% The module contract (see websocket_info/2 spec) is a 3-tuple; the
+    %% catch-all must hibernate like every other authorized clause, otherwise
+    %% e.g. {journal_c2c_delivery, ...} offers reach cowboy as a 2-tuple.
+    {ok, State, hibernate}.
 
 %% 断开socket onclose
 %% Rename websocket_terminate/3 to terminate/3
@@ -1303,6 +1317,9 @@ maybe_cancel_delivery(Type, CurrentUid, DID, MsgId) ->
     end.
 
 handshake_limited(Req, RetryAfter) ->
-    Req1 = cowboy_req:set_resp_header(<<"retry-after">>,
-        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)), Req),
+    Req1 = cowboy_req:set_resp_header(
+        <<"retry-after">>,
+        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)),
+        Req
+    ),
     cowboy_req:reply(429, Req1).
