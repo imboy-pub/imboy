@@ -98,7 +98,7 @@ Do not advance the Journal retention checkpoint based on realtime socket send su
 
 ## 6. Migration and compatibility
 
-- Keep the current PostgreSQL staging path behind an explicit feature flag during rollout.
+- Keep the current PostgreSQL staging path only for partitions explicitly owned by the legacy PostgreSQL path; do not introduce a Journal feature flag.
 - Do not dual-write PG and Journal as independent acceptance authorities. If shadow comparison is required, Journal remains non-authoritative until a cutover decision.
 - Define a one-way cutover boundary and a rollback procedure. After Journal has accepted events during PG outage, rollback must replay/project those events before returning to PG-only acceptance.
 - Existing messages retain their existing IDs and conversation sequence. Backfill/reconciliation must not renumber historical rows.
@@ -173,8 +173,8 @@ The Backend feature branch now:
 - Pins `dep_imboy_journal` to the Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, whose OTP 28/29 Compile, EUnit and Xref jobs passed.
 - Adds `imboy_journal` to `relx.config`.
 - Adds `imboy_app:maybe_start_journal/0`; Journal is started as a normal OTP-managed subsystem without a feature flag.
-- When enabled, startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute `data_dir`; Journal startup/configuration errors fail fast.
-- When enabled, application readiness checks `imboy_journal:health/0`; missing Ra membership/leader health changes readiness to `degraded`.
+- Journal starts as a normal OTP application. Startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute `data_dir`; Journal startup/configuration errors fail fast.
+- Application readiness checks `imboy_journal:health/0`; missing Ra membership/leader health changes readiness to `degraded`.
 - Adds an example `{imboy_journal, [...]}` config for persistent single-node storage and commented three-node topology.
 
 These changes only make the runtime dependency available behind a disabled-by-default gate. They do **not** change the C2C acceptance authority: `msg_c2c_logic:stage_and_send_c2c/11` still calls PostgreSQL `msg_store_ds:stage_with_sequence`.
