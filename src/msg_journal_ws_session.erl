@@ -61,7 +61,9 @@ check_offline(State, Lease) ->
                 {active, State#{journal_restricted => true}};
             _ -> unavailable
         end
-    catch _:_ -> unavailable
+    catch Class:Reason ->
+        logger:warning("Journal session lease check failed: ~p:~p", [Class, Reason]),
+        unavailable
     end.
 
 enabled(State) ->
