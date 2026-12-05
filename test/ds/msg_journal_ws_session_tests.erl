@@ -48,6 +48,32 @@ lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
         restore_setting(Previous)
     end.
 
+postgres_failure_during_renewal_keeps_only_verified_restricted_session_test() ->
+    Previous = application:get_env(imboy, journal_native_session_enabled),
+    meck:new(msg_journal_auth_lease, [non_strict]),
+    meck:new(imboy_journal, [non_strict]),
+    try
+        application:set_env(imboy, journal_native_session_enabled, true),
+        State = #{journal_session_lease => existing_lease},
+        Proof = #{expires_at_ms => erlang:system_time(millisecond) + 5000},
+        meck:expect(msg_journal_auth_lease, issue, 4, {error, lease_storage_unavailable}),
+        meck:expect(msg_journal_auth_lease, verify, 3, {ok, Proof}),
+        meck:expect(imboy_journal, check_session_lease, 2, {ok, ok, member}),
+        ?assertEqual({active, State#{journal_restricted => true}},
+                     msg_journal_ws_session:heartbeat(active, State)),
+        ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(active, #{})),
+        meck:expect(imboy_journal, check_session_lease, 2, {ok, {error, lease_fence_mismatch}, member}),
+        ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(active, State)),
+        meck:expect(msg_journal_auth_lease, issue, 4, {error, denied}),
+        meck:expect(imboy_journal, check_session_lease, 2, {ok, ok, member}),
+        ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(active, State)),
+        ?assertEqual(2, meck:num_calls(imboy_journal, check_session_lease, [Proof, '_']))
+    after
+        meck:unload(imboy_journal),
+        meck:unload(msg_journal_auth_lease),
+        restore_setting(Previous)
+    end.
+
 restricted_connection_drops_unchecked_delivery_test() ->
     State = #{journal_restricted => true, current_uid => 123},
     ?assertEqual({ok, State, hibernate}, websocket_handler:websocket_info({reply, #{<<"id">> => <<"unverified">>}}, State)),

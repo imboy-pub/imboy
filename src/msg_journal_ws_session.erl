@@ -10,12 +10,18 @@ Journal notifications. A heartbeat does not grant permission to send a message.
 
 -spec attach(map()) -> {ok, map()} | {error, unavailable}.
 attach(State) ->
+    case attach_session(State) of
+        {ok, _} = Result -> Result;
+        {error, _} -> {error, unavailable}
+    end.
+
+attach_session(State) ->
     case enabled(State) of
         true ->
             case issue(State) of
                 {ok, Lease} ->
                     {ok, maps:remove(journal_restricted, State#{journal_session_lease => Lease})};
-                {error, _} -> {error, unavailable}
+                {error, _} = Error -> Error
             end;
         false when is_map_key(journal_session_lease, State) -> {error, unavailable};
         false -> {ok, State}
@@ -28,9 +34,11 @@ heartbeat(revoked, _State) ->
 heartbeat(active, State) ->
     %% An opted-in instance does not fall back to a bare PG-authenticated
     %% session when its ordered controls are missing or revoked.
-    case attach(State) of
+    case attach_session(State) of
         {ok, NextState} -> {active, NextState};
-        {error, unavailable} -> unavailable
+        %% PostgreSQL can fail between the liveness query and lease renewal.
+        {error, lease_storage_unavailable} -> heartbeat(unavailable, State);
+        {error, _} -> unavailable
     end;
 heartbeat(unavailable, #{journal_session_lease := Lease} = State) ->
     case enabled(State) of

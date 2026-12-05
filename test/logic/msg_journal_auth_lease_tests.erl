@@ -68,6 +68,10 @@ version_and_signature() ->
             {error, invalid_signature},
             msg_journal_auth_lease:verify({Claims#{until_mono => 0}, Mac}, State, P)
         ),
+        meck:expect(msg_journal_lease_repo, read, 5, {error, unavailable}),
+        ?assertEqual({error, lease_storage_unavailable}, msg_journal_auth_lease:issue(State, P, 30, 5000)),
+        meck:expect(msg_journal_lease_repo, read, 5, {error, denied}),
+        ?assertEqual({error, denied}, msg_journal_auth_lease:issue(State, P, 30, 5000)),
         application:set_env(imboy, journal_lease_tenant, {dedicated, <<"other">>}),
         ?assertMatch({error, _}, msg_journal_auth_lease:verify(L, State, P))
     end).

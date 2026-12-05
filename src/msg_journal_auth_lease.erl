@@ -76,6 +76,8 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
                 require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
                 ok = check_time(Claims),
                 {ok, {Claims, signature(Claims, Key)}};
+            {error, unavailable} ->
+                {error, lease_storage_unavailable};
             {error, Reason} ->
                 {error, Reason}
         end
