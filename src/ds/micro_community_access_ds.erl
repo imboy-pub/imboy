@@ -95,8 +95,13 @@ delivery_allowed(_, _) ->
 -spec delivery_allowed_strict(integer() | binary(), map() | binary()) ->
     {ok, boolean()} | {error, term()}.
 delivery_allowed_strict(Uid, Data) when is_binary(Data) ->
+    %% 解码结果收窄为 object 才递归；非 object（数组/标量）信封无法判定通道
+    %% 语义，按「存疑」上抛而非伪装成拒绝（配不可逆 ACK 的调用方据此延迟标记）。
     try
-        delivery_allowed_strict(Uid, jsone:decode(Data, [{object_format, map}]))
+        case jsone:decode(Data, [{object_format, map}]) of
+            M when is_map(M) -> delivery_allowed_strict(Uid, M);
+            _ -> {error, {delivery_predicate_exception, decode_failed}}
+        end
     catch
         _:_ -> {error, {delivery_predicate_exception, decode_failed}}
     end;
@@ -124,7 +129,7 @@ group_delivery_allowed_strict(Gid, Uid) ->
             ec_cnv:to_integer(Gid), ec_cnv:to_integer(Uid)
         )
     catch
-        _:_R -> {error, {delivery_predicate_exception, _R}}
+        _:Reason -> {error, {delivery_predicate_exception, Reason}}
     end.
 
 channel_delivery_allowed_strict(Uid, Payload) ->
@@ -137,7 +142,7 @@ channel_delivery_allowed_strict(Uid, Payload) ->
                     ec_cnv:to_integer(ChannelId), ec_cnv:to_integer(Uid)
                 )
             catch
-                _:_R -> {error, {delivery_predicate_exception, _R}}
+                _:Reason -> {error, {delivery_predicate_exception, Reason}}
             end
     end.
 
