@@ -2920,3 +2920,9 @@
   disposition: keep
   purpose: "C2C 停库探针协议夹具单元测试"
   evidence: "MVP 0.3 acceptance probe; test/README.md"
+
+- path: test/smoke/journal_release_boot.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Journal release boot lifecycle smoke test with isolated WAL data directory"
+  evidence: "MVP 0.3 release lifecycle; test/README.md"
