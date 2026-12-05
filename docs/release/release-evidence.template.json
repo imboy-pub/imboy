@@ -14,77 +14,111 @@
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_website_filing.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "app_filing": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_app_filing.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "public_security_filing": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_public_security_filing.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "graded_protection": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_graded_protection.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "security_assessment": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_security_assessment.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "operating_license": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_operating_license.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "content_service_license": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_content_service_license.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "privacy_impact_assessment": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_privacy_impact_assessment.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "privacy_compliance_audit": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_privacy_compliance_audit.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "cross_border_arrangement": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_cross_border_arrangement.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     },
     "channel_materials": {
       "status": "PENDING",
       "basis": "",
       "responsible_party": "",
       "verified_on": "",
-      "review_due_on": ""
+      "review_due_on": "",
+      "material_valid_until": null,
+      "evidence_path": "attachments/REPLACE_channel_materials.pdf",
+      "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     }
-  }
+  },
+  "operator_notes": "Template only. Replace every placeholder, attach actual supporting files, compute SHA-256, and have the responsible party review applicability and dates. Never mark READY or NOT_APPLICABLE_WITH_BASIS without real evidence and authorization."
 }

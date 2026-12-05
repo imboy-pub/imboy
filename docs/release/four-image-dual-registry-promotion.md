@@ -53,7 +53,7 @@ imboy-release-evidence-VERSION.tar.gz
 1. 打开 GitHub Actions → `Promote four images to both registries`。
 2. 选择 `Run workflow`，使用已审核的 `vVERSION` 对应分支/tag。
 3. 将 `confirm_production` 明确选择为 `YES`（默认 `NO`），填写 VERSION 和四个 GHCR digest 引用。
-4. 提交后先由无 Registry 写权限的 `validate` Job 校验 Release Evidence 和四个 digest 输入，并将已验证证据暂存为 1 天有效的私有 Actions Artifact。
+4. 提交后先由无 Registry 写权限的 `validate` Job 校验 Release Evidence 和四个 digest 输入，并将已验证证据暂存为 7 天有效的私有 Actions Artifact。
 5. `promote` Job 随后请求 `dockerhub-production` Environment 审批；审批人核对 Release Evidence、镜像 digest 和目标版本。只有审批通过后，具有 `packages: write` 的 Job 才会启动并加载 Registry 凭据。
 6. 审批通过后，工作流依次执行：输入校验 → 下载/安全解包证据 → 完整证据校验 → GHCR 晋升 → Docker Hub 登录 → Skopeo `--all --preserve-digests` 复制 → 对 GHCR 与 Docker Hub 共八个版本引用逐一验证 `linux/amd64` 和 `linux/arm64` manifest → 双仓 digest 核验 → 上传 JSON receipt。任一 Registry 镜像缺少任一平台时，流程必须在生成收据前失败。
 
