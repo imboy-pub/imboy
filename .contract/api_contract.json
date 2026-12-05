@@ -43,6 +43,7 @@
     "/metrics",
     "/privacy-policy",
     "/readyz",
+    "/sso/login/exchange",
     "GET",
     "POST",
     "PUT",
