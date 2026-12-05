@@ -117,6 +117,13 @@ maybe_start_journal() ->
         false ->
             ok;
         true ->
+            %% Direct OTP startup also needs the .app defaults and sys.config
+            %% overrides loaded before validation. Loading starts no workers.
+            case application:load(imboy_journal) of
+                ok -> ok;
+                {error, {already_loaded, imboy_journal}} -> ok;
+                {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
+            end,
             ok = validate_journal_runtime_config(),
             case application:ensure_all_started(imboy_journal) of
                 {ok, _Started} -> ok;
@@ -134,13 +141,33 @@ validate_journal_runtime_config() ->
     end,
     case application:get_env(imboy_journal, mode, single) of
         single -> ok;
-        cluster -> ok;
+        cluster -> validate_journal_members();
         OtherMode -> erlang:error({invalid_config, journal_mode, OtherMode})
     end,
     DataDir = application:get_env(imboy_journal, data_dir, "data/imboy_journal"),
     case filename:pathtype(DataDir) of
         absolute -> ok;
         _ -> erlang:error({invalid_config, journal_data_dir_must_be_absolute, DataDir})
+    end.
+
+%% Match the pinned Journal's three-member topology before starting the Ra app.
+validate_journal_members() ->
+    Members = application:get_env(imboy_journal, cluster_members, []),
+    Seed = application:get_env(imboy_journal, cluster_seed_node, undefined),
+    ValidNode = fun
+        (N) when is_atom(N), N =/= nonode@nohost ->
+            case string:split(atom_to_list(N), "@", all) of
+                [Name, Host] when Name =/= [], Host =/= [] -> true;
+                _ -> false
+            end;
+        (_) -> false
+    end,
+    case is_list(Members) andalso length(Members) =:= 3 andalso
+        lists:all(ValidNode, Members) andalso length(lists:usort(Members)) =:= 3 andalso
+        lists:member(node(), Members) andalso lists:member(Seed, Members)
+    of
+        true -> ok;
+        false -> erlang:error({invalid_config, journal_cluster_members, Members, Seed})
     end.
 
 start_listener(Dispatch, StartMode) ->

@@ -19,6 +19,23 @@
         %% Journal staged rollout. Disabled by default until Projector,
         %% authorization leases and PostgreSQL outage drills are complete.
         {journal_enabled, false},
+        %% PostgreSQL projection worker is independently gated and disabled by default.
+        {journal_projector_enabled, false},
+        %% Requires a protected producer and a signed grant on each native recipient socket.
+        {journal_c2c_online_delivery_enabled, false},
+        %% On dedicated, explicitly enrolled test instances, require an existing
+        %% active user/device/session fence before admitting native sockets.
+        %% Bind the tenant with {journal_lease_tenant, {dedicated, <<"tenant-id">>}}.
+        {journal_native_session_enabled, false},
+        {journal_lease_ttl_seconds, 1800},
+        {projector_callback, msg_journal_c2c_projector_callback},
+        {projector_poll_interval_ms, 1000},
+        {projector_max_poll_interval_ms, 30000},
+        %% Journal operation and C2C PostgreSQL batch budget. PG row locks
+        %% use at most half the batch budget so an ordinary timeout can roll back.
+        {projector_timeout_ms, 5000},
+        {projector_batch_size, 100},
+        {projector_max_partitions_per_poll, 8},
         %% ====================================================================
         %% SECTION A — 网络与服务端口
         %% Section A — Networking & service ports

@@ -13,7 +13,7 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
--export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0,
+-export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0, timeout_ms/0,
          normalize_page_result/1, validate_journal_contract/2,
          validate_event_page/3, retry_delay/3, select_partition_batch/3,
          partition_retry/4, partition_retry_due/3]).
@@ -47,7 +47,7 @@ init_projector(ConsumerId) ->
                 callback => env(projector_callback, undefined),
                 batch_size => env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
                 poll_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
-                timeout_ms => env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS),
+                timeout_ms => timeout_ms(),
                 running => false,
                 last_error => undefined,
                 projected_batches => 0,
@@ -80,26 +80,18 @@ handle_info(poll, #{running := false} = State) ->
                 maps:get(partition_cursor, State0, undefined),
                 maps:get(max_partitions_per_poll, State0)
             ),
-            {NewState0, _Failed} = lists:foldl(
-                fun({Partition, HighSeq}, {AccState, HadFailure}) ->
-                    case project_partition_if_due(Partition, HighSeq, AccState) of
-                        {ok, NextState} ->
-                            {NextState, HadFailure};
-                        {{error, _Reason}, NextState} ->
-                            {NextState, true}
-                    end
+            NewState0 = lists:foldl(
+                fun({Partition, HighSeq}, AccState) ->
+                    project_partition_if_due(Partition, HighSeq, AccState)
                 end,
-                {State0#{running => true}, false},
+                State0#{running => true},
                 Selected
             ),
             NewState1 = NewState0#{partition_cursor => NextCursor},
             NewState = schedule_partition_poll(NewState1#{running => false}),
             {noreply, NewState};
         {error, Reason} ->
-            NewState = schedule_next_poll(
-                State#{last_error => {list_partitions, Reason}},
-                true
-            ),
+            NewState = schedule_discovery_retry(State#{last_error => {list_partitions, Reason}}),
             {noreply, NewState}
     end;
 handle_info(poll, State) ->
@@ -118,7 +110,10 @@ run_partition_once(Partition) ->
     gen_server:call(?MODULE, {run_partition, Partition}, call_timeout_ms()).
 
 call_timeout_ms() ->
-    env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS) + 1000.
+    timeout_ms() + 1000.
+
+timeout_ms() ->
+    env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS).
 
 project_partition(Partition, State) ->
     project_partition(Partition, unknown, State).
@@ -270,13 +265,13 @@ project_partition_if_due(Partition, HighSeq, State) ->
     Now = erlang:monotonic_time(millisecond),
     case partition_retry_due(Partition, Retries, Now) of
         false ->
-            {ok, State};
+            State;
         true ->
             case project_partition(Partition, HighSeq, State) of
                 {ok, NextState} ->
-                    {ok, clear_partition_retry(Partition, NextState)};
+                    clear_partition_retry(Partition, NextState);
                 {{error, Reason}, NextState} ->
-                    {{error, Reason}, record_partition_retry(Partition, Reason, NextState)}
+                    record_partition_retry(Partition, Reason, NextState)
             end
     end.
 
@@ -369,13 +364,9 @@ schedule_partition_poll(State) ->
         _ -> min(Base, lists:min(Pending))
     end,
     erlang:send_after(Delay, self(), poll),
-    State#{retry_delay_ms => Delay}.
+    State#{consecutive_failures => 0, retry_delay_ms => Delay}.
 
-schedule_next_poll(State, false) ->
-    Delay = maps:get(poll_ms, State),
-    erlang:send_after(Delay, self(), poll),
-    State#{consecutive_failures => 0, retry_delay_ms => Delay};
-schedule_next_poll(State, true) ->
+schedule_discovery_retry(State) ->
     {Failures, Delay} = retry_delay(
         maps:get(poll_ms, State),
         env(projector_max_poll_interval_ms, 30000),
@@ -401,7 +392,7 @@ validate_config() ->
     Callback = env(projector_callback, undefined),
     BatchSize = env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
     PollMs = env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
-    Timeout = env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS),
+    Timeout = timeout_ms(),
     MaxPollMs = env(projector_max_poll_interval_ms, 30000),
     case is_atom(Callback) andalso Callback =/= undefined andalso
          code:ensure_loaded(Callback) =:= {module, Callback} andalso

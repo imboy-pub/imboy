@@ -330,9 +330,9 @@ session_still_valid_flips_after_bump_real_db_test_() ->
     ?WITH_MECKS(
         [
             {user_device_ds, [
-                %% E2EE-013：session_still_valid 原生路径走 ds 层 is_active_native/2
+                %% 原生设备在本测试中有效，只验证真实数据库的 session epoch。
                 %%（旧 is_active/2 已不被该链消费，mock 钉错层→真查 PG 缺行→恒 false）
-                {'is_active_native', 2, fun(_Uid, _Did) -> true end}
+                {'native_status', 2, fun(_Uid, _Did) -> active end}
             ]}
         ],
         fun() ->

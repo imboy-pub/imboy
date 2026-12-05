@@ -54,12 +54,20 @@ invalid_config_fails_fast() ->
 
 
 journal_startup_gate_test_() ->
-    {foreach, fun setup/0, fun cleanup/1, [
+    {foreach, fun journal_setup/0, fun cleanup/1, [
         fun journal_disabled_by_default/0,
         fun journal_enabled_rejects_legacy_engine/0,
         fun journal_enabled_rejects_relative_data_dir/0,
         fun journal_invalid_flag_fails_fast/0
     ]}.
+
+journal_setup() ->
+    %% Fixture overrides must follow .app/sys.config loading, as in a release.
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok
+    end,
+    setup().
 
 journal_disabled_by_default() ->
     application:unset_env(imboy, journal_enabled),
