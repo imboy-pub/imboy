@@ -10,6 +10,16 @@ receipt nor a durable consumer checkpoint.
 
 %% Event is the canonical event submitted by the trusted producer. Mapping is
 %% the active mapping used for this acceptance, never a value from the client.
+after_append({ok, new, Partition, Seq} = Receipt, Event,
+             #{partition_key := Partition, cutover_epoch := Epoch,
+               journal_start_seq := JStart, conv_start_seq := CStart})
+    when is_integer(Epoch), Epoch > 0 ->
+    after_append(Receipt, Event, #{
+        <<"partition_key">> => Partition,
+        <<"cutover_epoch">> => Epoch,
+        <<"journal_start_seq">> => JStart,
+        <<"conv_start_seq">> => CStart
+    });
 after_append({ok, duplicate, _Partition, _Seq}, _Event, _Mapping) ->
     skipped;
 after_append({ok, new, Partition, Seq}, #{event_id := EventId, partition_key := Partition} = Event,
