@@ -258,13 +258,6 @@ enterprise_notification_handler.erl|The variable _ can never match since previou
 enterprise_sso_logic.erl|Guard test is_map (V :: {'ok', non_neg_integer(), [tuple()]}) can never succeed
 # A not_found 兜底按 callee 当前错误联合不可达（BE lane 已验行为）
 enterprise_sso_logic.erl|The pattern {'error', 'not_found'} can never match the type {'error', 'closed' | 'invalid_ticket' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
-# ---- enterprise_webhook_config_repo.erl（3 条）----
-# C 疑似真缺陷：WhereExtra 二进制段宽 <<_:144>> 构造必败——须专项 lane 修复，见跟踪 issue
-enterprise_webhook_config_repo.erl|Binary construction will fail since the value field WhereExtra in segment WhereExtra has type <<_:_*144>>
-# C 同上伴随项：该事务函数按推断无正常返回——见跟踪 issue
-enterprise_webhook_config_repo.erl|Function list_by_system_tx/5 has no local return
-# C 同上伴随项：spec 与成功类型 none() 不相交——见跟踪 issue
-enterprise_webhook_config_repo.erl|Invalid type specification for function enterprise_webhook_config_repo:list_by_system_tx/5. The success typing is enterprise_webhook_config_repo:list_by_system_tx (_, _, _, _, _) -> none() But the spec is enterprise_webhook_config_repo:list_by_system_tx (any(), integer(), 'undefined' | integer(), integer(), integer()) -> {'ok', [map()]} | {'error', term()} The return types do not overlap
 # ---- enterprise_webhook_logic.erl（8 条）----
 # D 死代码候选（RUN01 收尾 lane 删除或启用）
 enterprise_webhook_logic.erl|Function finish_system_configure/8 will never be called
