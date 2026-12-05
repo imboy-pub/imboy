@@ -476,9 +476,13 @@ with_confirmed_attachment(Conn, Ctx, Input, SenderKind, SenderUid, Key, Extra) -
         true ->
             OrgId = maps:get(organization_id, Ctx),
             AppId = maps:get(application_id, Ctx),
-            case
-                enterprise_asset_repo:find_confirmed_source_tx(Conn, Ctx, OrgId, AppId, ObjectKey)
-            of
+            %% RUN01-CI-SYNC B1-W18：来源作用域分支在本模块本地包装
+            %% find_confirmed_source_tx/5（BE08 A.2；上接 repo 的
+            %% find_confirmed_system_tx/4 与 find_confirmed_tx/4）。
+            %% 误写远程模块限定导致 xref undefined call +
+            %% dialyzer missing-or-unexported-function 告警
+            %% （CI run 47486313824），改回本地包装调用。
+            case find_confirmed_source_tx(Conn, Ctx, OrgId, AppId, ObjectKey) of
                 {ok, Att} ->
                     Att0 = #{
                         <<"file_id">> => maps:get(<<"id">>, Att),
