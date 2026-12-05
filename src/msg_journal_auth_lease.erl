@@ -49,8 +49,6 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
         Deadline = Mono + Timeout,
         Wall = erlang:system_time(millisecond),
         {Scope, Ep, TkExp, Peer} = identity(State, Purpose),
-        Versions = versions(Scope, WantedVersions, Deadline),
-        validate_versions(Scope, Versions),
         Key = signing_key(),
         #{actor := Uid, device := Did} = Scope,
         case msg_journal_lease_repo:read(Uid, Did, Ep, Peer, Deadline) of
@@ -58,6 +56,11 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
                 require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
                 Modes = policy(Purpose, Facts),
                 ok = check_policy(Purpose, Modes),
+                %% Only seed missing fences after the authoritative writable-PG
+                %% snapshot has confirmed the user/device/session/relationship.
+                %% Existing revoked fences are never revived by ordinary issuance.
+                Versions = versions(Scope, WantedVersions, Deadline),
+                validate_versions(Scope, Versions),
                 Iat = min(Wall, DbWall),
                 Exp = min(Iat + Ttl * 1000, TkExp * 1000),
                 Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
@@ -153,7 +156,7 @@ identity(_, _) ->
 versions(#{aud := Aud} = Scope, current, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     require(Remaining > 0, unavailable),
-    case imboy_journal:current_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
+    case imboy_journal:ensure_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
         {ok, {ok, V}, _} -> V;
         {ok, {error, _}, _} -> error({deny, fence_rejected});
         _ -> error({deny, unavailable})
