@@ -19,7 +19,8 @@ projected_message_reaches_archive(Conn) ->
     Partition = msg_archive_repo:conv_key(<<"c2c">>, From, To),
     MsgId = <<"jrnl-", (integer_to_binary(From))/binary>>,
     Epoch = erlang:unique_integer([positive]),
-    %% Valid JSON number syntax must remain opaque ciphertext bytes in jsonb.\n    Cipher = <<"1e00">>,
+    %% Valid JSON number syntax must remain opaque ciphertext bytes in jsonb.
+    Cipher = <<"1e00">>,
     Meta = #{<<"meta_version">> => 3},
     Ts = elib_dt:now(),
     {ok, Encoded} = msg_journal_c2c_event:encode(#{
