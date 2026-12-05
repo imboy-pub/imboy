@@ -132,16 +132,44 @@ bump(Uid) ->
 -spec bump_in_tx(pid(), integer()) -> ok.
 bump_in_tx(Conn, Uid) ->
     case epgsql:equery(Conn, ?UPSERT_SQL, [Uid]) of
-        {ok, _, _, [_]} ->
+        {ok, _, _, [{Epoch}]} when is_integer(Epoch), Epoch >= 2 ->
             elib_pg:after_commit(
-                Conn, {auth_session_epoch, Uid}, fun() -> evict(Uid) end
+                Conn,
+                {auth_session_epoch, Uid},
+                fun() ->
+                    evict(Uid),
+                    publish_user_fence(Uid, Epoch)
+                end
             );
+        {ok, _, _, _} ->
+            erlang:throw({abort_tx, session_epoch_bump_invalid_result});
         {error, Reason} ->
             erlang:throw({abort_tx, {session_epoch_bump_failed, Reason}})
     end.
 
 %% @doc 踢掉该用户全部在线会话（imboy_syn 全局注册表，跨节点生效）。
 %% 与 auth_logic:logout/2 的单端踢法同构，区别仅在不过滤 did。
+%% Publish the new authoritative auth epoch into the Journal control log.
+%% A higher active version invalidates every lease carrying the previous user
+%% version, including leases where this user is the C2C recipient.
+publish_user_fence(Uid, Epoch) ->
+    case {
+        application:get_env(imboy, journal_enabled, false),
+        application:get_env(imboy, journal_lease_tenant)
+    } of
+        {true, {ok, {dedicated, Tenant}}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            case imboy_journal:set_lease_fence(
+                {user, Tenant, Uid}, Epoch, active, 2000
+            ) of
+                {ok, ok, _Leader} -> ok;
+                Other ->
+                    logger:warning("Journal user lease epoch publication failed: ~p", [Other]),
+                    ok
+            end;
+        _ ->
+            ok
+    end.
+
 -spec kick_all_sessions(integer()) -> ok.
 kick_all_sessions(Uid) ->
     Devices = imboy_syn:list_by_uid(Uid),
