@@ -130,6 +130,23 @@ class DockerHubProductionPreflightTest(unittest.TestCase):
                 MODULE.verify_release_tag("token", "backend", "1.2.3",
                                            "sha256:" + "a" * 64)
 
+    def test_release_evidence_template_covers_all_obligations_and_attachment_fields(self):
+        template_path = ROOT / "docs/release/release-evidence.template.json"
+        template = json.loads(template_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(template["reviews"]), set(MODULE.OBLIGATIONS))
+        for review in template["reviews"].values():
+            self.assertEqual(review["status"], "PENDING")
+            self.assertIn("material_valid_until", review)
+            self.assertIn("evidence_path", review)
+            self.assertIn("evidence_sha256", review)
+
+    def test_runbook_matches_seven_day_evidence_handoff_retention(self):
+        runbook = (ROOT / "docs/release/four-image-dual-registry-promotion.md").read_text()
+        workflow = (ROOT / ".github/workflows/promote-four-images.yml").read_text()
+        self.assertIn("retention-days: 7", workflow)
+        self.assertIn("7 天有效的私有 Actions Artifact", runbook)
+        self.assertNotIn("1 天有效的私有 Actions Artifact", runbook)
+
     def test_workflow_is_environment_gated_and_read_only(self):
         workflow = (ROOT / ".github/workflows/dockerhub-production-preflight.yml").read_text()
         self.assertIn("environment: dockerhub-production", workflow)
