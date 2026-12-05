@@ -1140,6 +1140,12 @@
   purpose: "客服域迁移落库门"
   evidence: "Makefile:343; ACCEPTANCE_COMMANDS"
 
+- path: test/acceptance/delivery/c2c_pg_outage.py
+  category: acceptance
+  disposition: keep
+  purpose: "PG 停机期间核对发送端 ACK、同键重试和在线 C2C 投递"
+  evidence: "test/README.md; test/scripts/test_c2c_pg_outage.py"
+
 - path: test/acceptance/delivery/verify_unified_delivery_acceptance.py
   category: acceptance
   disposition: keep

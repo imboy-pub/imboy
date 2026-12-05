@@ -144,3 +144,15 @@ make eunit EUNIT_MODS='msg_send_performance_tests db_query_performance_tests web
 - `test/fixtures/`：只放合成、可公开的测试输入；禁止真实用户数据、生产凭据和生产回执。
 
 `test/performance/` 是自动化回归测试，`test/bench/` 是手动性能实验，`test/stress/` 是并发/压力测试。三者不能因为名称相似而互相替代。
+
+## PostgreSQL 停机时的在线 C2C 验证
+
+在隔离演练环境中准备两个可互发文本消息的账号，独占该会话。设置 `ALICE_UID`、`ALICE_DID`、`ALICE_TOKEN` 和对应的 `BOB_*` 环境变量，DID 与登录设备一致。用 libpq 环境变量指定后端实际使用的数据库。运行端需要 Python 3.11+、websockets 14+ 和 psycopg 3（含 libpq）。
+
+```sh
+python3 test/acceptance/delivery/c2c_pg_outage.py --ws "$TEST_WS_URL" > "$EVIDENCE_DIR/online.jsonl"
+```
+
+探针通过两条真实 WebSocket 连接发送预热消息，并在指定 PG 中查到该条记录后输出 `ready_for_test_pg_stop`。此时由演练环境停止专属测试 PG，保持停机直到探针结束，再恢复 PG。默认观测 1800 秒。日志包含单调时钟计算的采样间隔、消息 ID、内容摘要、发送端 ACK、接收端投递序号以及首条断库消息的同键重试结果。`--seconds` 可缩短协议调试，实际时长见 `observed_seconds`。运行端应与 Backend 处于相同的 PG 网络路径，并另存 PG 实例的停机/恢复日志。
+
+`online_probe_pass` 仅记录既有会话中的在线投递及 ACK。完整演练还须核对 Journal 多数派提交与重启后的记录、离线设备补拉、授权租约到期行为和 PG 恢复后的连续 checkpoint。隔离环境需独立保留候选 SHA 和拓扑。探针自身的协议回归可运行 `python3 -m unittest discover -s test/scripts -p test_c2c_pg_outage.py`。
