@@ -1,6 +1,6 @@
 -module(msg_journal_ws_session).
 -moduledoc """
-Optional, native WebSocket session liveness during a PostgreSQL interruption.
+Native WebSocket session liveness during a PostgreSQL interruption.
 Only a server-issued local handle and a fresh majority decision can keep the
 connection alive while the ordinary authentication check is unavailable.
 The handler restricts this state to heartbeats and separately authorized
@@ -32,7 +32,7 @@ attach_session(State) ->
 heartbeat(revoked, _State) ->
     revoked;
 heartbeat(active, State) ->
-    %% An opted-in instance does not fall back to a bare PG-authenticated
+    %% A lease-capable native session does not fall back to a bare PG-authenticated
     %% session when its ordered controls are missing or revoked.
     case attach_session(State) of
         {ok, NextState} -> {active, NextState};

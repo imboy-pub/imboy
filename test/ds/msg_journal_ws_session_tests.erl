@@ -8,7 +8,7 @@ web_human_session_does_not_use_journal_test() ->
     ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State)),
     ?assertEqual(revoked, msg_journal_ws_session:heartbeat(revoked, State)).
 
-enrolled_mode_has_no_unsigned_fallback_test() ->
+native_session_lease_rejects_unsigned_fallback_test() ->
     meck:new(msg_journal_auth_lease, [non_strict]),
     try
         meck:expect(msg_journal_auth_lease, issue, 4, {error, fence_rejected}),
@@ -16,7 +16,7 @@ enrolled_mode_has_no_unsigned_fallback_test() ->
         ?assertEqual({error, unavailable}, msg_journal_ws_session:attach(State)),
         ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(active, State))
     after
-        meck:unload(msg_journal_auth_lease),
+        meck:unload(msg_journal_auth_lease)
     end.
 
 lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
@@ -33,7 +33,7 @@ lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
         ?assertEqual(1, meck:num_calls(imboy_journal, check_session_lease, [Proof, '_']))
     after
         meck:unload(imboy_journal),
-        meck:unload(msg_journal_auth_lease),
+        meck:unload(msg_journal_auth_lease)
     end.
 
 postgres_failure_during_renewal_keeps_only_verified_restricted_session_test() ->
