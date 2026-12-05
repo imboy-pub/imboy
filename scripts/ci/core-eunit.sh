@@ -3,9 +3,12 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-log_file=$(mktemp "${TMPDIR:-/tmp}/imboy-core-eunit.XXXXXXXX")
-trap 'rm -f "$log_file"' EXIT
-erl -noshell -pa ebin test deps/*/ebin \
+core_dir=$(mktemp -d "${TMPDIR:-/tmp}/imboy-core-eunit.XXXXXXXX")
+trap 'rm -rf -- "$core_dir"' EXIT
+log_file="$core_dir/eunit.log"
+# Keep the lease clock test export available even when ebin contains a release BEAM.
+erlc -DTEST -o "$core_dir" src/msg_journal_auth_lease.erl
+erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
   -eval 'Tests = [
     {generator, fun eb_direct_purge_mixed_pg_tests:environment_restore_test_/0},
     {generator, fun enterprise_asset_driver_pg_tests:environment_isolation_test_/0},
