@@ -8,10 +8,10 @@ clock_bounds_test() ->
         until_mono => -100
     },
     ?assertEqual(ok, msg_journal_auth_lease:check_time(Claims, 1000, -1000)),
-    ?assertThrow({deny, expired}, msg_journal_auth_lease:check_time(Claims, 999, -1000)),
-    ?assertThrow({deny, expired}, msg_journal_auth_lease:check_time(Claims, 2000, -500)),
+    ?assertError({deny, expired}, msg_journal_auth_lease:check_time(Claims, 999, -1000)),
+    ?assertError({deny, expired}, msg_journal_auth_lease:check_time(Claims, 2000, -500)),
     %% Even a wall clock rolled back to the very first valid millisecond cannot extend it.
-    ?assertThrow({deny, expired}, msg_journal_auth_lease:check_time(Claims, 1000, -100)).
+    ?assertError({deny, expired}, msg_journal_auth_lease:check_time(Claims, 1000, -100)).
 
 version_and_signature_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun version_and_signature/0) end}.
