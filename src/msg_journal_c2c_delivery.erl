@@ -22,7 +22,9 @@ after_append({ok, new, Partition, Seq}, #{event_id := EventId, partition_key := 
             case msg_journal_c2c_sequence:map(Seq, JStart, CStart) of
                 {ok, ConvSeq} ->
                     try read_and_route(Tenant, EventId, Event, Seq, ConvSeq)
-                    catch _:_ -> {error, journal_delivery_unavailable}
+                    catch Class:Reason ->
+                        logger:warning("Journal C2C delivery failed: ~p:~p", [Class, Reason]),
+                        {error, journal_delivery_unavailable}
                     end;
                 Error -> Error
             end;
@@ -127,7 +129,9 @@ authorized_recipient(Tenant, Uid, Did,
         %% Re-check both the signed wall-clock and recipient VM monotonic deadlines.
         {ok, Proof} = msg_journal_auth_lease:verify(Lease, State, ordinary_session),
         true
-    catch _:_ -> false
+    catch Class:Reason ->
+        logger:warning("Journal recipient authorization failed: ~p:~p", [Class, Reason]),
+        false
     end;
 authorized_recipient(_, _, _, _) -> false.
 
