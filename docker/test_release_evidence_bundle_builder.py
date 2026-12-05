@@ -1,0 +1,28 @@
+import hashlib,importlib.util,json,tarfile,tempfile,unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+SPEC=importlib.util.spec_from_file_location("builder",ROOT/"scripts/release/build_release_evidence_bundle.py")
+B=importlib.util.module_from_spec(SPEC);SPEC.loader.exec_module(B)
+class BundleBuilderTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+  a=self.root/"attachments/review.pdf";a.parent.mkdir();a.write_bytes(b"reviewed")
+  self.refs=["ghcr.io/imboy-pub/imboy-backend@sha256:"+"a"*64,"ghcr.io/imboy-pub/imboy-admin@sha256:"+"b"*64,"ghcr.io/imboy-pub/imboy-widget@sha256:"+"c"*64,"ghcr.io/imboy-pub/imboy-pg18@sha256:"+"d"*64]
+  reviews={k:{"status":"NOT_APPLICABLE_WITH_BASIS","basis":"test scope","responsible_party":"test-owner","verified_on":"2026-12-05","review_due_on":"2027-12-05"} for k in B.V.OBLIGATIONS}
+  reviews["website_filing"]={"status":"READY","basis":"fixture","responsible_party":"test-owner","verified_on":"2026-12-05","review_due_on":"2027-12-05","material_valid_until":None,"evidence_path":"attachments/review.pdf","evidence_sha256":hashlib.sha256(b"reviewed").hexdigest()}
+  self.data={"schema_version":1,"version":"1.2.3","images":self.refs,"operating_scope":"test only","reviews":reviews};self.path=self.root/"release-evidence.json";self.path.write_text(json.dumps(self.data))
+ def test_exact_bundle_members(self):
+  out=self.root/"bundle.tar.gz";B.build(self.path,"1.2.3",self.refs,out)
+  with tarfile.open(out,"r:gz") as t:self.assertEqual(set(t.getnames()),{"release-evidence.json","attachments/review.pdf"})
+ def test_pending_fails_closed(self):
+  self.data["reviews"]["website_filing"]["status"]="PENDING";self.path.write_text(json.dumps(self.data))
+  with self.assertRaisesRegex(ValueError,"release evidence blocked"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
+ def test_bad_attachment_hash_fails_closed(self):
+  self.data["reviews"]["website_filing"]["evidence_sha256"]="0"*64;self.path.write_text(json.dumps(self.data))
+  with self.assertRaisesRegex(ValueError,"release evidence blocked"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
+ def test_symlink_rejected(self):
+  a=self.root/"attachments/review.pdf";a.unlink();o=self.root/"inside-target.pdf";o.write_bytes(b"reviewed");a.symlink_to(o)
+  with self.assertRaisesRegex(ValueError,"symlink"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
+ def test_reproducible(self):
+  x=self.root/"a";y=self.root/"b";B.build(self.path,"1.2.3",self.refs,x);B.build(self.path,"1.2.3",self.refs,y);self.assertEqual(x.read_bytes(),y.read_bytes())
+if __name__=="__main__":unittest.main(verbosity=2)
