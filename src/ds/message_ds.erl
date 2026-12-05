@@ -17,6 +17,7 @@
 -export([send_next/4, send_next/6, send_group_next/4]).
 %% 跨节点投递使用 erpc 在连接所在节点执行预算检查和定时器调度。
 -export([budgeted_immediate/5, budgeted_retry/9, deliver_group_batch/3]).
+-export([offer_journal_c2c/5]).
 -export([check_and_notify_offline_msgs/1, check_and_notify_offline_msgs/2]).
 -export([inject_sender_device/2]).
 -export([stamp_sender_device/2, with_sender_device/2]).
@@ -392,6 +393,16 @@ schedule_budgeted_retry(Pid, ToUid, DID, MsgId, Delay, Tail, Msg) ->
     TimerKey = {ToUid, DID, MsgId},
     imboy_syn:schedule_ack_retry(Delay, Pid, TimerKey, {Tail, TimerKey, Msg}, Delay + 5000),
     ok = ?DEBUG_LOG({timer_set, MsgId, Delay, DID}).
+
+%% Explicit internal protocol. Old gateways lack this function and cannot
+%% deliver an unguarded frame during a rolling upgrade.
+offer_journal_c2c(Pid, Tenant, Uid, Did, Frame) when node(Pid) =:= node() ->
+    deliver_with_budget(Pid, Uid, direct, byte_size(Frame), fun() ->
+        Pid ! {journal_c2c_delivery, Tenant, Uid, Did, Frame},
+        ok
+    end);
+offer_journal_c2c(Pid, Tenant, Uid, Did, Frame) ->
+    erpc:cast(node(Pid), ?MODULE, offer_journal_c2c, [Pid, Tenant, Uid, Did, Frame]).
 
 remote_delivery(Node, Operation, Args, Legacy) ->
     case imboy_syn:supports_remote_delivery_budget(Node) of

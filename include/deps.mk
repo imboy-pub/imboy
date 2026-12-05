@@ -46,7 +46,7 @@ dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 # IMBoy durable Journal; pin the CI-verified feature commit until the MVP release tag exists.
 # Do not use a moving branch ref in a production release.
 # Compatibility API with crash-safe recovery of the original Ra member (Journal PR #4).
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 205e62b42ee8b75931ee5b2a9080d763588065c9
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 744fb2e9ab2a390be14b0df960ba19ef6353b433
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
