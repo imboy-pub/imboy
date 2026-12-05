@@ -48,10 +48,10 @@ source_group_locks(Conn, Gid, Uid) ->
         ok ->
             case workspace_guard:ensure_writable_tx_retryable(Conn, {group, Gid}) of
                 ok ->
-                    case micro_community_access_repo:lock_group_tx(Conn, Gid) of
-                        ok -> lock_group_member(Conn, Gid, Uid);
-                        Error -> Error
-                    end;
+                    %% lock_group_tx/2 signals failure only via {abort_tx,_} throw
+                    %% (checked/3); its only normal return is the atom ok.
+                    ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+                    lock_group_member(Conn, Gid, Uid);
                 Error ->
                     Error
             end;

@@ -121,8 +121,6 @@ enterprise_oa_sso_logic.erl|The pattern {'ok', _Other} can never match the type 
 enterprise_webhook_repo.erl|The pattern {'ok', _N} can never match the type {'error', 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | #error{severity :: 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', code :: binary(), codename :: atom(), message :: binary(), extra :: [any()]}}
 feedback_handler.erl|The pattern {'error', Reason} can never match the type 'ok'
 finance_adm_logic.erl|The pattern {'rollback', Reason} can never match the type {'error', _}
-forward_attachment_repo.erl|The call forward_attachment_repo:ensure ({'error', _}) will never return since it differs in the 1st argument from the success typing arguments: ('ok')
-forward_attachment_source_repo.erl|The variable Error can never match since previous clauses completely covered the type 'ok'
 group_discovery_handler.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', <<_:192, _:_*24>>} | {'ok', #{<<_:32, _:_*8>> => [map()] | non_neg_integer()}}
 group_discovery_handler.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', <<_:216>>} | {'ok', map()}
 group_discovery_handler.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', <<_:240>>} | {'ok', #{<<_:32, _:_*8>> => [map()] | non_neg_integer()}}

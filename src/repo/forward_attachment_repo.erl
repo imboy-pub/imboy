@@ -130,7 +130,9 @@ ensure_forward_record(Conn, Ctx, Type, MsgId, Sender, Target) ->
     },
     case msg_forward_repo:insert_tx(Conn, Record) of
         {ok, _} -> ok;
-        {error, Reason} -> ensure({error, Reason})
+        %% The error is already matched here; ensure/1's success typing is ok-only,
+        %% so route straight to the rollback throw instead of re-entering ensure.
+        {error, Reason} -> throw({rollback, rollback_reason(Reason)})
     end.
 
 source_validate(Conn, #{
@@ -297,8 +299,12 @@ insert_ref(Conn, Key, Ctx, Type, MsgId, Sender, Target, Seq) ->
     end.
 
 ensure(ok) -> ok;
-ensure({error, #error{code = <<"40P01">>} = Reason}) -> throw({rollback, Reason});
-ensure({error, Reason}) -> throw({rollback, {forward_attachment, Reason}}).
+ensure({error, Reason}) -> throw({rollback, rollback_reason(Reason)}).
+
+%% Deadlock reasons stay unwrapped so the deadlock-retry tx can detect 40P01;
+%% every other reason is wrapped into the forward_attachment rollback envelope.
+rollback_reason(#error{code = <<"40P01">>} = Reason) -> Reason;
+rollback_reason(Reason) -> {forward_attachment, Reason}.
 
 %% The SECURITY DEFINER function reads only the target audience and parent policy.
 authorize(Key, Uid) when is_binary(Key), is_integer(Uid), Uid > 0 ->
