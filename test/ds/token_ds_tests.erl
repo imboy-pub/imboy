@@ -217,3 +217,39 @@ web_seat_token_strict_claims_test_() ->
             ?assertError(badarg, token_ds:encrypt_web_seat_token(123, <<"web-seat">>, 7, 0))
         end
     ).
+
+%% FIND-FL08-3：web/native 双形态签发-校验合同（两侧门语义均 fail-closed）。
+%% web 形态（issue_web_session：dsid 绑定）必须被 web 别名面解析器
+%% （decrypt_web_token）接受、且不被 native 解析器接受；native 形态
+%% （issue_device_session：无 dsid）必须被 web 面拒绝——否则 OA exchange
+%% 签发 native 形态给 Web Human 时工作台数据腿恒 706/401（W16.6 根因）。
+issue_web_session_matches_web_face_contract_test_() ->
+    ?WITH_MECK(
+        config_ds,
+        [{'env', 2, fun(jwt_key, _) -> <<"unit-fl08-web-session-key">> end}],
+        fun() ->
+            Key = <<"unit-fl08-web-session-key">>,
+            #{<<"token">> := Tk, <<"refreshtoken">> := Rtk} =
+                token_ds:issue_web_session(99, <<"web-fl08">>, 5, 7001),
+            ?assertMatch(
+                {ok, 99, _, <<"tk">>, <<"web-fl08">>, 5, 7001},
+                token_ds:decrypt_web_token(Tk, <<"tk">>)
+            ),
+            ?assertMatch(
+                {ok, 99, _, <<"rtk">>, <<"web-fl08">>, 5, 7001},
+                token_ds:decrypt_web_token(Rtk, <<"rtk">>)
+            ),
+            %% 反门：web 形态 token 不被 native 解析器接受。
+            ?assertMatch({error, 706, _, _}, token_ds:decrypt_token(Tk)),
+            %% 对照：native 形态（无 dsid）不被 web 面接受、native 解析器接受。
+            #{<<"token">> := NatTk} = token_ds:issue_device_session(99, <<"web-fl08">>, 5),
+            ?assertMatch({error, 706, _, _}, token_ds:decrypt_web_token(NatTk, <<"tk">>)),
+            ?assertMatch(
+                {ok, 99, _, <<"tk">>, <<"web-fl08">>, 5},
+                token_ds:decrypt_token(NatTk)
+            ),
+            {ok, WebClaims} = imboy_jwt:verify(Tk, Key),
+            ?assertEqual(7001, maps:get(<<"dsid">>, WebClaims)),
+            ok
+        end
+    ).
