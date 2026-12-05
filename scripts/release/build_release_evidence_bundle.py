@@ -28,7 +28,7 @@ def build(evidence_path,version,images,output):
  if sum(x.stat().st_size for x in members.values())>100*1024*1024: raise ValueError("evidence bundle exceeds 100 MiB")
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open("wb") as raw:
-  with gzip.GzipFile(fileobj=raw,mode="wb",mtime=0) as gz:
+  with gzip.GzipFile(filename="",fileobj=raw,mode="wb",mtime=0) as gz:
    with tarfile.open(fileobj=gz,mode="w|") as tar:
     for name,source in sorted(members.items()):
      info=tarfile.TarInfo(name);info.size=source.stat().st_size;info.mode=0o644;info.uid=info.gid=0;info.uname=info.gname="";info.mtime=0
