@@ -1,4 +1,4 @@
-import hashlib,importlib.util,json,tarfile,tempfile,unittest
+import hashlib,importlib.util,json,tarfile,tempfile,unittest,subprocess,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location("builder",ROOT/"scripts/release/build_release_evidence_bundle.py")
@@ -14,6 +14,18 @@ class BundleBuilderTests(unittest.TestCase):
  def test_exact_bundle_members(self):
   out=self.root/"bundle.tar.gz";B.build(self.path,"1.2.3",self.refs,out)
   with tarfile.open(out,"r:gz") as t:self.assertEqual(set(t.getnames()),{"release-evidence.json","attachments/review.pdf"})
+ def test_generated_archive_is_accepted_by_promotion_unpacker(self):
+  out=self.root/"imboy-release-evidence-1.2.3.tar.gz"
+  B.build(self.path,"1.2.3",self.refs,out)
+  destination=self.root/"unpacked"
+  command=[sys.executable,str(ROOT/"scripts/release/prepare_release_evidence_bundle.py"),str(out),str(destination)]
+  result=subprocess.run(command,capture_output=True,text=True,check=True)
+  evidence_path=Path(result.stdout.strip())
+  self.assertEqual(evidence_path,destination/"release-evidence.json")
+  unpacked=json.loads(evidence_path.read_text())
+  self.assertEqual(unpacked["version"],"1.2.3")
+  self.assertEqual(unpacked["images"],self.refs)
+  self.assertEqual(hashlib.sha256((destination/"attachments/review.pdf").read_bytes()).hexdigest(),unpacked["reviews"]["website_filing"]["evidence_sha256"])
  def test_duplicate_or_misordered_image_components_rejected(self):
   invalid=[self.refs[0],self.refs[0],self.refs[2],self.refs[3]]
   with self.assertRaisesRegex(ValueError,"exactly backend, admin, widget, pg18"):B.build(self.path,"1.2.3",invalid,self.root/"bad")
