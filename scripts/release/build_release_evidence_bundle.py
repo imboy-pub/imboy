@@ -32,8 +32,9 @@ def build(evidence_path,version,images,output):
  output.parent.mkdir(parents=True,exist_ok=True)
  if output.is_symlink(): raise ValueError("output path must not be a symlink")
  output=output.parent.resolve(strict=True)/output.name
+ if output in {source.resolve(strict=True) for source in members.values()}:
+  raise ValueError("output path must not overwrite evidence inputs")
  if output.exists(): raise ValueError("output path already exists; choose a new destination")
- if output in {source.resolve(strict=True) for source in members.values()}: raise ValueError("output path must not overwrite evidence inputs")
  with output.open("xb") as raw:
   with gzip.GzipFile(filename="",fileobj=raw,mode="wb",mtime=0) as gz:
    with tarfile.open(fileobj=gz,mode="w|") as tar:
