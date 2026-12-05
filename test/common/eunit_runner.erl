@@ -130,7 +130,14 @@ eunit_setup() ->
     %% ensure_dir 在 macOS enoent → imboy_journal_sup start_error 循环 →
     %% eunit_app_boot_failed（worker_pg/recovery_pg 实证）。先 load 再 set_env，
     %% 与 msg_journal_projector_tests 的 wal_replay 夹具同序。
-    ok = application:load(imboy_journal),
+    %% G-9（2026-12-06，M08 车道发现）：共享测试 VM 中 imboy_journal 可能已被
+    %% 先行套件 load，严格 ok= 断言在此 badmatch → message_ds_tests 等三套件
+    %% setup 全灭（基线 db4250727 实证）。already_loaded 语义等价（set_env
+    %% 对已 load 未 start 的 app 依旧生效），容忍之。
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok
+    end,
     application:set_env(imboy_journal, mode, single),
     application:set_env(
         imboy_journal,
