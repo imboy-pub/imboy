@@ -118,7 +118,7 @@ list_by_system_tx(Conn, SystemId, StatusFilter, Page0, Size0) ->
             SysTb/binary,
             " s ON s.id = c.integration_system_id"
             " WHERE c.integration_system_id = $1",
-            WhereExtra,
+            WhereExtra/binary,
             " ORDER BY c.created_at DESC, c.id DESC LIMIT $",
             (integer_to_binary(length(Params0) + 1))/binary,
             " OFFSET $",
