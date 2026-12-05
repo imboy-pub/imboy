@@ -58,10 +58,11 @@ routes() ->
             idempotency => not_required,
             sender_mode => none
         },
+        %% BE10 GI-31（INT01-FROZEN）：SSO 登录
+        %% ticket 签发——单次工件自幂等（INT-44 同款 not_required）；
+        %% domain 双域（App/ibs_ 均可提交断言）
+        %% （B1-W18 RUN01-CI-SYNC：注释块上移出 #{…} 体，同 INT-53，行为零变更。）
         #{
-            %% BE10 GI-31（INT01-FROZEN）：SSO 登录
-            %% ticket 签发——单次工件自幂等（INT-44 同款 not_required）；
-            %% domain 双域（App/ibs_ 均可提交断言）
             id => <<"GI-31">>,
             method => <<"POST">>,
             path => <<"/api/internal/v1/sso/login/tickets">>,
@@ -563,11 +564,14 @@ routes() ->
             %% 与 INT-04/05/06 同机制）。
             org_policy => binding
         },
+        %% GI-22 编号钉死（BE15-c1 / INT01-FROZEN F-10）：GI-22 为本条
+        %% 草案号（同端点两编号），INT01 冻结终号=INT-53，CURSOR-V2 keyset
+        %% 方言已随 BE11 落地（logic deliveries_system_tx，system 页族）。
+        %% F-10「端点缺」以本条为准销项；GI-22 不再是独立列表面。
+        %% （B1-W18 RUN01-CI-SYNC：注释块上移出 #{…} 体，保持
+        %% test_api_internal registered_routes() 的 `#{` 后紧跟 id 的
+        %% 解析形状，行为零变更。）
         #{
-            %% GI-22 编号钉死（BE15-c1 / INT01-FROZEN F-10）：GI-22 为本条
-            %% 草案号（同端点两编号），INT01 冻结终号=INT-53，CURSOR-V2 keyset
-            %% 方言已随 BE11 落地（logic deliveries_system_tx，system 页族）。
-            %% F-10「端点缺」以本条为准销项；GI-22 不再是独立列表面。
             id => <<"INT-53">>,
             method => <<"GET">>,
             path => <<"/api/internal/v1/integration/webhook/deliveries">>,
