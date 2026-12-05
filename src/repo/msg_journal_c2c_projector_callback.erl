@@ -99,7 +99,13 @@ project_one(Conn, Payload, ConvSeq) ->
     MsgId = maps:get(<<"msg_id">>, Payload),
     case find_existing(Conn, MsgId) of
         [] -> insert_staging(Conn, Payload, ConvSeq);
-        Rows -> verify_identity_rows(Rows, Payload, ConvSeq)
+        Rows ->
+            %% An existing formal/archive row cannot prove the submitted action.
+            %% Before this sequence has a PG checkpoint, require staging evidence.
+            case lists:any(fun(Row) -> maps:get(<<"is_staging">>, Row) end, Rows) of
+                true -> verify_identity_rows(Rows, Payload, ConvSeq);
+                false -> elib_pg:abort({rollback, {c2c_projection_identity_unproven, MsgId}})
+            end
     end.
 
 verify_existing_projection(Conn, Payload, ConvSeq) ->
@@ -110,12 +116,12 @@ verify_existing_projection(Conn, Payload, ConvSeq) ->
     end.
 
 find_existing(Conn, MsgId) ->
-    Sql = <<"SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+    Sql = <<"SELECT true AS is_staging,from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_store_staging ",
             "WHERE type='c2c' AND msg_id=$1 ",
-            "UNION ALL SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "UNION ALL SELECT false,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_c2c WHERE msg_id=$1 ",
-            "UNION ALL SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "UNION ALL SELECT false,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_store ",
             "WHERE chat_type='c2c' AND msg_id=$1">>,
     query(Conn, Sql, [MsgId]).
@@ -133,15 +139,19 @@ verify_identity_rows(Rows, Payload, ConvSeq) ->
         maps:get(<<"to_id">>, Row) =:= ExpectedTo andalso
         maps:get(<<"conv_seq">>, Row) =:= ConvSeq andalso
         maps:get(<<"msg_type">>, Row) =:= ExpectedType andalso
-        maps:get(<<"action">>, Row) =:= ExpectedAction andalso
+        (not maps:get(<<"is_staging">>, Row) orelse
+         maps:get(<<"action">>, Row) =:= ExpectedAction) andalso
         json_term(maps:get(<<"payload">>, Row)) =:= ExpectedPayload andalso
         json_term(maps:get(<<"e2ee">>, Row, null)) =:= ExpectedE2EE andalso
-        maps:get(<<"sender_did">>, Row, <<>>) =:= ExpectedDid
+        normalize_did(maps:get(<<"sender_did">>, Row, null)) =:= ExpectedDid
     end, Rows),
     case Matches of
         true -> ok;
         false -> elib_pg:abort({rollback, {c2c_projection_identity_conflict, Rows}})
     end.
+
+normalize_did(null) -> <<>>;
+normalize_did(Did) -> Did.
 
 json_term(null) -> null;
 json_term(Value) when is_map(Value) -> Value;
@@ -220,8 +230,7 @@ execute(Conn, Sql, Params) ->
         {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
-tx_result({ok, ok}) -> ok;
-tx_result({ok, {error, _} = Error}) -> Error;
+tx_result(ok) -> ok;
 tx_result({rollback, Reason}) -> {error, Reason};
 tx_result({error, Reason}) -> {error, Reason};
 tx_result(Other) -> {error, {unexpected_projector_transaction_result, Other}}.

@@ -136,7 +136,6 @@ verify_prepared(Conn, Key, Epoch, JournalStart, ConvStart, HighWater) ->
         {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
-tx_result({ok, Value}) -> Value;
 tx_result({rollback, Reason}) -> {error, Reason};
 tx_result({error, Reason}) -> {error, Reason};
 tx_result(Other) -> Other.

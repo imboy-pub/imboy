@@ -82,12 +82,7 @@ handle_info(poll, #{running := false} = State) ->
             ),
             NewState0 = lists:foldl(
                 fun({Partition, HighSeq}, AccState) ->
-                    case project_partition_if_due(Partition, HighSeq, AccState) of
-                        {ok, NextState} ->
-                            NextState;
-                        {{error, _Reason}, NextState} ->
-                            NextState
-                    end
+                    project_partition_if_due(Partition, HighSeq, AccState)
                 end,
                 State0#{running => true},
                 Selected
@@ -96,10 +91,7 @@ handle_info(poll, #{running := false} = State) ->
             NewState = schedule_partition_poll(NewState1#{running => false}),
             {noreply, NewState};
         {error, Reason} ->
-            NewState = schedule_next_poll(
-                State#{last_error => {list_partitions, Reason}},
-                true
-            ),
+            NewState = schedule_discovery_retry(State#{last_error => {list_partitions, Reason}}),
             {noreply, NewState}
     end;
 handle_info(poll, State) ->
@@ -270,13 +262,13 @@ project_partition_if_due(Partition, HighSeq, State) ->
     Now = erlang:monotonic_time(millisecond),
     case partition_retry_due(Partition, Retries, Now) of
         false ->
-            {ok, State};
+            State;
         true ->
             case project_partition(Partition, HighSeq, State) of
                 {ok, NextState} ->
-                    {ok, clear_partition_retry(Partition, NextState)};
+                    clear_partition_retry(Partition, NextState);
                 {{error, Reason}, NextState} ->
-                    {{error, Reason}, record_partition_retry(Partition, Reason, NextState)}
+                    record_partition_retry(Partition, Reason, NextState)
             end
     end.
 
@@ -369,13 +361,9 @@ schedule_partition_poll(State) ->
         _ -> min(Base, lists:min(Pending))
     end,
     erlang:send_after(Delay, self(), poll),
-    State#{retry_delay_ms => Delay}.
+    State#{consecutive_failures => 0, retry_delay_ms => Delay}.
 
-schedule_next_poll(State, false) ->
-    Delay = maps:get(poll_ms, State),
-    erlang:send_after(Delay, self(), poll),
-    State#{consecutive_failures => 0, retry_delay_ms => Delay};
-schedule_next_poll(State, true) ->
+schedule_discovery_retry(State) ->
     {Failures, Delay} = retry_delay(
         maps:get(poll_ms, State),
         env(projector_max_poll_interval_ms, 30000),
