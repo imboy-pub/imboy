@@ -41,7 +41,7 @@ dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
 dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 
 # Pinned to the reviewed Journal compatibility API; update only after its CI passes.
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 0aaa42b44b5bee9f352cfa18f54e6ebef89ef479
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git f5f212ac22ade9c97c375a21d9fcfc7a03d26edd
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
