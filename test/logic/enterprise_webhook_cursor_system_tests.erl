@@ -7,7 +7,7 @@
 %% 单元层真链路：logic ↔ 真 enterprise_cursor_v2（非 mock）；仓储 meck
 %% （无 PG 依赖；配方同 enterprise_webhook_cursor_tests 的 App 族姊妹篇）。
 %% 契约钉点：
-%%   * 注册表：GET 该路径 → INT-53 + domain=integration_system + org_policy=none
+%%   * 注册表：GET 该路径 → INT-53 + domain=integration_system + org_policy=binding
 %%   * 旧 offset 参数（page/size）→ {error, {<<"cursor_required_v1">>, _}}，
 %%     仓储零触达
 %%   * 首页/续页：pivot {created_at, delivery_id} 原样透传 repo；has_more
@@ -56,7 +56,9 @@ gi22_alias_pin_test_() ->
         {ok, Route} = enterprise_internal_routes:match(<<"GET">>, ?PATH),
         ?assertEqual(<<"INT-53">>, maps:get(id, Route)),
         ?assertEqual(integration_system, maps:get(domain, Route)),
-        ?assertEqual(none, maps:get(org_policy, Route)),
+        %% FIND-BE20-1：org_policy 随 E2E09（A0 拍板，F-6）翻 binding——
+        %% per-(system,org) 企业域合同（anchor_scan E2E09 pin 同口径）。
+        ?assertEqual(binding, maps:get(org_policy, Route)),
         ?assertEqual(<<"GET">>, maps:get(method, Route)),
         ok
     end}.
