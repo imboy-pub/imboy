@@ -63,7 +63,8 @@ cleanup() ->
         <<"DELETE FROM public.msg_store WHERE msg_id LIKE $1">>, [<<"r01c2c_%">>]
     ),
     _ = elib_pg:execute(
-        <<"DELETE FROM public.msg_store_staging WHERE msg_id LIKE $1">>, [<<"r01c2c_%">>]
+        <<"DELETE FROM public.msg_store_staging WHERE msg_id LIKE $1 OR msg_id LIKE $2">>,
+        [<<"r01c2c_%">>, <<"r01stg_%">>]
     ),
     _ = elib_pg:execute(
         <<"DELETE FROM public.msg_s2c WHERE msg_id LIKE $1">>, [<<"r01s2c_%">>]
