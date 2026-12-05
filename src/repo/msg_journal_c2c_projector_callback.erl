@@ -225,8 +225,13 @@ jsonb_value(null) -> null;
 jsonb_value(Value) when is_map(Value) -> jsone:encode(Value, [native_utf8]);
 jsonb_value(Value) when is_binary(Value) ->
     try jsone:decode(Value, [{object_format, map}]) of
-        Decoded when is_map(Decoded); is_list(Decoded); is_binary(Decoded);
-                     Decoded =:= null; Decoded =:= true; Decoded =:= false ->
+        Decoded when is_map(Decoded); is_list(Decoded); is_binary(Decoded) ->
+            Value;
+        null ->
+            Value;
+        true ->
+            Value;
+        false ->
             Value;
         _NumberOrScalar ->
             %% A ciphertext such as <<"1e00">> is valid JSON numeric syntax.
