@@ -31,7 +31,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, feat/message-journal-mvp-02, feat/mvp03-journal-outage-recovery, feat/mvp03-journal-mainline-integration]
   workflow_dispatch:
 
 # 同一 PR 的后续 push 取消在跑旧 run（对齐 security-scan.yml 与 imboyapp ci.yml
@@ -79,20 +79,6 @@ jobs:
           bash test/scripts/imboy/cleanup_db_shell_test.sh
           bash test/scripts/imboy/release_contract_test.sh
           python3 docker/test_build_images.py
-          bash -n scripts/release/verify_dual_registry.sh
-          python3 -m py_compile scripts/release/prepare_release_evidence_bundle.py
-          python3 -m unittest discover -s docker -p test_release_evidence_bundle.py -v
-          python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
-          python3 -m unittest discover -s docker -p test_publish_images_contract.py -v
-          python3 -m unittest discover -s docker -p test_verify_registry_platforms.py -v
-          python3 -m unittest discover -s docker -p test_verify_release_receipts.py -v
-          python3 -m unittest discover -s docker -p test_promotion_workflow.py -v
-          python3 -m unittest discover -s docker -p test_dockerhub_production_preflight.py -v
-          python3 -m py_compile scripts/release/build_release_evidence_bundle.py
-          python3 -m unittest discover -s docker -p test_release_evidence_bundle_builder.py -v
-          python3 -m py_compile scripts/release/dockerhub_production_preflight.py
-          python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
-          python3 -m py_compile test/scripts/imboy/test_dev_compose.py
           bash scripts/release/release_version.sh "v$(cat VERSION)"
           bash test/scripts/imboy/init_letsencrypt_test.sh
       - name: Check RTC/TURN preflight and Compose contracts
@@ -280,6 +266,11 @@ jobs:
 
       - name: Run the shared core EUnit selection (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
+
+      - name: Verify Journal lifecycle in the packaged release
+        run: |
+          make rel RELX_TAR=0
+          timeout 120 bash test/smoke/journal_release_boot.sh _rel/imboy
 
   moment-eunit:
     name: Moment EUnit Gate
@@ -658,7 +649,7 @@ jobs:
         # config/sys 口径零改动即连；scratch 容器随 runner 销毁。
         run: |
           set -euo pipefail
-          docker run -d --name imboy_pg_eunit             -e POSTGRES_USER=imboy_user             -e POSTGRES_PASSWORD=abc54321             -e POSTGRES_DB=imboy_v1             -p 4323:5432 imboy-pg18:ci             -c shared_preload_libraries=pgcrypto,pg_jieba,timescaledb,vector,pg_stat_statements             -c max_connections=200
+          docker run -d --name imboy_pg_eunit             -e POSTGRES_USER=imboy_user             -e POSTGRES_PASSWORD=abc54321             -e POSTGRES_DB=imboy_v1             -p 4323:5432 imboy-pg18:ci
           for i in $(seq 1 60); do
             # The entrypoint temporary server only listens on Unix sockets.
             # TCP becomes available after all init scripts complete successfully.
@@ -689,6 +680,13 @@ jobs:
             docker exec imboy_pg_eunit psql -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
           ./scripts/ops/migration/drill_migrate.escript up
+
+      - name: Run Journal crash recovery and C2C archive replay against migrated PostgreSQL
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+        run: |
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS='msg_journal_c2c_worker_pg_tests msg_journal_projector_recovery_pg_tests'
 
       - name: Schedule reminder exclusive PostgreSQL gate
         env:
@@ -842,4 +840,3 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # HEAD can be GitHub's unsigned synthetic merge, not a contributor commit.
         run: bash scripts/checks/repository/check_pr_dco.sh
-

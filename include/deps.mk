@@ -37,7 +37,16 @@ dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
 
 # https://github.com/rabbitmq/ra
 # A Multi-Raft implementation for Erlang and Elixir that
-dep_ra = git https://gitee.com/imboy-tripartite-deps/ra.git v2.15.4
+# Ra 是 IMBoy Journal 的生产共识引擎；与 imboy-journal 统一到 v3.3.0。
+# Ra is the production consensus engine for IMBoy Journal; keep both repositories on v3.3.0.
+# Official upstream tag: https://github.com/rabbitmq/ra/tree/v3.3.0
+# Do not mix multiple Ra versions in one BEAM release.
+dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
+
+# IMBoy durable Journal; pin the CI-verified feature commit until the MVP release tag exists.
+# Do not use a moving branch ref in a production release.
+# Compatibility API with crash-safe recovery of the original Ra member (Journal PR #4).
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git c586f10ed01d85251a62c693c60e227877b0c12f
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
@@ -79,8 +88,8 @@ dep_qdate_localtime = git https://gitee.com/imboy-tripartite-deps/qdate_localtim
 dep_qdate = hex 0.7.3
 
 # Erlang/OTP 应用程序限制资源访问速率
-# Upstream 0.3.0 plus reviewed ETS lifecycle overrides in vendor/throttle.
-dep_throttle = git https://github.com/lambdaclass/throttle.git 4f5fb17c9d4a86ba016e7011648ae5dfe539ac01
+# 4years https://github.com/lambdaclass/throttle.git
+dep_throttle = git https://github.com/lambdaclass/throttle.git 0.3.0
 
 
 # ecron 用于 Erlang 的轻量级/高效的类似 cron 的作业调度库。
@@ -89,8 +98,9 @@ dep_ecron = git https://github.com/zhongwencool/ecron.git v1.1.1
 # Erlang 的纯函数式和泛型编程
 # 6months
 dep_datum = git https://gitee.com/imboy-tripartite-deps/datum.git 4.6.1
-# Pure Erlang circuit breaker; immutable upstream commit for release 2.5.0.
-dep_fuse = git https://github.com/jlouis/fuse.git 2187bb52b4d7f5af78ec1ce73a0683403d8a46db
+# Erlang 的断路器
+# 4years https://github.com/jlouis/fuse.git
+dep_fuse = git https://gitee.com/imboy-tripartite-deps/fuse.git 2.5.0
 # Erlang 的简单持久队列
 # 3years https://github.com/fogfish/esq.git
 # dep_esq = git https://gitee.com/imboy-tripartite-deps/esq.git master
