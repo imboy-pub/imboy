@@ -592,7 +592,7 @@ do_write(c2c, Row) ->
     %% R05-A：自毁绝对期限同样从 staging 行搬运（接受事务内落库）；
     %% 旧行/无自毁缺失为 null（不自毁）。
     ExpireAt = maps:get(<<"expire_at">>, Row, null),
-    case maps:get(<<"reply_to_msg_id">>, Row, null) of
+    Result = case maps:get(<<"reply_to_msg_id">>, Row, null) of
         ReplyId when is_binary(ReplyId), ReplyId =/= <<>> ->
             msg_c2c_reply_ds:write_msg_with_reply(
                 CreatedAt,
@@ -624,6 +624,11 @@ do_write(c2c, Row) ->
                 AcceptedAt,
                 ExpireAt
             )
+    end,
+    case Result of
+        {error, {journal_owns_c2c_conversation, Epoch}} ->
+            personal_message_order_repo:materialize_journal_staging(Row, Epoch);
+        _ -> Result
     end;
 do_write(c2g, #{<<"c2g_materialized">> := true}) ->
     %% The same acceptance transaction wrote the formal rows. Replaying here

@@ -2908,3 +2908,21 @@
   disposition: keep
   purpose: "C2G WS 发送 helper"
   evidence: "手动冒烟（scripts/README 登记）"
+
+- path: test/acceptance/delivery/c2c_pg_outage.py
+  category: acceptance
+  disposition: keep
+  purpose: "真实 WebSocket C2C 停库验收探针（外部控制隔离 PG）"
+  evidence: "MVP 0.3 acceptance; test/README.md"
+
+- path: test/scripts/test_c2c_pg_outage.py
+  category: acceptance
+  disposition: keep
+  purpose: "C2C 停库探针协议夹具单元测试"
+  evidence: "MVP 0.3 acceptance probe; test/README.md"
+
+- path: test/smoke/journal_release_boot.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Journal release boot lifecycle smoke test with isolated WAL data directory"
+  evidence: "MVP 0.3 release lifecycle; test/README.md"

@@ -53,7 +53,7 @@ run:: export BAILIAN_API_KEY = $(or $(call _llm_key,BAILIAN_API_KEY),$(_BAILIAN_
 include include/deps.mk
 
 DEPS = ranch cowlib cowboy gun
-DEPS += erlware_commons jose gen_smtp throttle fuse
+DEPS += erlware_commons jose gen_smtp throttle
 DEPS += goldrush jsone  # goldrush: lager transitive dep, pin version explicitly
 DEPS += epgsql pooler erlang_migrate depcache syn ecron uid
 DEPS += telemetry lager observer_cli recon redbug
@@ -67,7 +67,9 @@ DEPS += sync
 endif
 
 LOCAL_DEPS = mnesia sasl ssl inets eunit crypto public_key
-BUILD_DEPS = relx gpb bbmustache
+# erlang.mk writes DEPS into imboy.app as mandatory OTP startup dependencies.
+# Compile the Journal and its pinned Ra here. relx packages both as load-only.
+BUILD_DEPS = relx gpb bbmustache ra imboy_journal
 # Cowboy 插件只供 new 模板使用，避免审计、帮助和编译触发下载。
 DEP_PLUGINS = $(if $(filter new,$(MAKECMDGOALS)),cowboy)
 TEST_DEPS += meck proper
@@ -171,27 +173,6 @@ autopatch-hird_runtime::
 	$(verbose) printf '%s\n' 'PROJECT = hird_runtime' \
 		'PROJECT_VERSION = $(word 3,$(dep_hird_runtime))' 'ERLC_OPTS = +debug_info' \
 		'include $(CURDIR)/erlang.mk' > $(DEPS_DIR)/hird_runtime/Makefile
-
-# Apply source overlays before erlang.mk's single dependency-build loop.
-# clean-tmp-deps.log is a prerequisite of that loop (and local apps), so this
-# also orders cached refreshes under make -j without a second compiler.
-.PHONY: throttle-overrides
-autopatch-throttle:: throttle-overrides
-ifeq ($(SKIP_DEPS),)
-clean-tmp-deps.log: throttle-overrides
-endif
-throttle-overrides: $(DEPS_DIR)/throttle
-	$(verbose) set -e; \
-	test "$$(git -C $(DEPS_DIR)/throttle rev-parse HEAD)" = "4f5fb17c9d4a86ba016e7011648ae5dfe539ac01" || \
-		{ echo "throttle checkout must match the pinned overlay base" >&2; exit 1; }; \
-	changed=0; for source in $$(find $(CURDIR)/vendor/throttle/src -name '*.erl' -type f); do \
-		relative=$${source#$(CURDIR)/vendor/throttle/}; \
-		target="$(DEPS_DIR)/throttle/$$relative"; \
-		if ! cmp -s "$$source" "$$target"; then \
-			mkdir -p "$$(dirname "$$target")"; cp "$$source" "$$target"; changed=1; \
-		fi; \
-	done; \
-	if test "$$changed" = 1; then rm -f $(ERLANG_MK_TMP)/dep_built/throttle; fi
 
 # 原生裁剪只覆盖 src/，这里按 basename 覆盖递归子目录。
 ERLC_EXCLUDE_PATHS = $(foreach m,$(ERLC_EXCLUDE),$(filter %/$(m).erl,$(ERL_FILES)))
