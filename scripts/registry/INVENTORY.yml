@@ -586,24 +586,6 @@
   purpose: "v5 fixture"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
 
-- path: scripts/ci/evidence_gate.py
-  category: core
-  disposition: keep
-  purpose: "Fail-closed validator for CI evidence receipts"
-  evidence: "ci-impact.yml; test/ci/test_evidence_gate.py"
-
-- path: scripts/ci/impact_analysis.py
-  category: core
-  disposition: keep
-  purpose: "Conservative path-to-test-scope impact analysis"
-  evidence: "ci-impact.yml; test/ci/test_impact_analysis.py"
-
-- path: scripts/ci/receipt_producer.py
-  category: core
-  disposition: keep
-  purpose: "Generate provenance-bound CI evidence receipts after successful checks"
-  evidence: "ci-impact.yml; test/ci/test_receipt_producer.py"
-
 - path: scripts/ci/quality_timed.sh
   category: core
   disposition: keep
@@ -930,45 +912,11 @@
   evidence: "CHANGELOG.md; sanitized_snapshot/h3_rehearsal 出链"
   notes: "H3 步骤属历史演练遗留，下次发布复核"
 
-- path: scripts/release/prepare_release_evidence_bundle.py
-  category: acceptance
-  disposition: keep
-  purpose: "安全解包并验证正式镜像晋升所需的人工审核证据包"
-  evidence: "promote-four-images.yml; evidence bundle validation tests"
-
-- path: scripts/release/build_release_evidence_bundle.py
-  category: acceptance
-  disposition: keep
-  purpose: "校验真实 Release Evidence 并生成可重复的晋升证据压缩包"
-  evidence: "backend-ci.yml; docker/test_release_evidence_bundle_builder.py; four-image dual-registry release runbook"
-
-- path: scripts/release/dockerhub_production_preflight.py
-  category: acceptance
-  disposition: keep
-  purpose: "Docker Hub 四仓正式发布前只读权限、仓库和版本标签冲突预检"
-  evidence: ".github/workflows/dockerhub-production-preflight.yml; docker/test_dockerhub_production_preflight.py; four-image dual-registry release runbook"
-
 - path: scripts/release/release_promote.sh
   category: core
   disposition: keep
   purpose: "四 digest promote（默认只读）"
   evidence: "scripts/test/release_contract_test.sh"
-
-- path: scripts/release/verify_release_receipts.py
-  category: acceptance
-  disposition: keep
-  purpose: "交叉验证四镜像双仓 digest 收据与八个 Registry 引用的双架构收据"
-  evidence: "promote-four-images.yml; test_verify_release_receipts.py"
-- path: scripts/release/verify_registry_platforms.py
-  category: acceptance
-  disposition: keep
-  purpose: "正式双仓发布后验证八个 Registry 镜像引用均包含 AMD64 与 ARM64 manifest"
-  evidence: "promote-four-images.yml; test_verify_registry_platforms.py"
-- path: scripts/release/verify_dual_registry.sh
-  category: acceptance
-  disposition: keep
-  purpose: "核对 GHCR 与 Docker Hub 四个正式镜像 digest 并生成双仓验收收据"
-  evidence: "verify-dockerhub.yml; dual-registry-receipt.json artifact"
 
 - path: scripts/release/release_version.sh
   category: core
@@ -1191,6 +1139,12 @@
   disposition: keep
   purpose: "客服域迁移落库门"
   evidence: "Makefile:343; ACCEPTANCE_COMMANDS"
+
+- path: test/acceptance/delivery/c2c_pg_outage.py
+  category: acceptance
+  disposition: keep
+  purpose: "PG 停机期间核对 ACK、同键重试和在线 C2C 投递，可选恢复后按设备补拉"
+  evidence: "test/README.md; test/scripts/test_c2c_pg_outage.py"
 
 - path: test/acceptance/delivery/verify_unified_delivery_acceptance.py
   category: acceptance
@@ -2877,6 +2831,12 @@
   disposition: keep
   purpose: "imboy_ctl 冒烟（make smoke）"
   evidence: "Makefile:292-300; smoke_8step.sh"
+
+- path: test/smoke/journal_release_boot.sh
+  category: core
+  disposition: keep
+  purpose: "校验发布包中的 Journal 启动开关、Ra 拓扑与 WAL"
+  evidence: ".github/workflows/backend-ci.yml"
 
 - path: test/smoke/multipart_upload_smoke.sh
   category: optional
