@@ -22,6 +22,10 @@ def load(path):
 
 
 def validate(digest, platform, expected_version):
+    if digest.get("schema_version") != 1 or platform.get("schema_version") != 1:
+        raise ValueError("receipt schema_version is missing or unsupported")
+    if platform.get("required_platforms") != list(PLATFORMS):
+        raise ValueError("platform receipt required_platforms contract is unexpected")
     if digest.get("version") != expected_version or platform.get("version") != expected_version:
         raise ValueError("receipt versions do not match the requested release version")
     if digest.get("all_digests_match") is not True:
