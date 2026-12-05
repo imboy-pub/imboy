@@ -466,7 +466,7 @@ jobs:
       - name: Checkout (harness + compose at tag)
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
+          ref: ${{ needs.build-candidate.outputs.IMBOY_GIT_SHA }}
       - name: Login to GHCR (compose pull candidate digests)
         uses: docker/login-action@v4
         with:

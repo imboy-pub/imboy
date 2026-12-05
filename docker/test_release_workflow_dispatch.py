@@ -37,7 +37,7 @@ class ReleaseWorkflowDispatchTest(unittest.TestCase):
 
     def test_release_tag_and_version_contract_remains_mandatory(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn('bash scripts/release/release_version.sh "$GITHUB_REF_NAME"', text)
+        self.assertIn('bash scripts/release/release_version.sh "${RELEASE_TAG}"', text)
         self.assertIn('git fetch --no-tags https://github.com/imboy-pub/imboy-admin-frontend.git main', text)
 
 if __name__ == "__main__":
