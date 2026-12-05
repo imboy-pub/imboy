@@ -17,6 +17,11 @@
 %%%   R01-S2C（IMBOY_SYNC_V2_5_20261204/T09）：S2C 通道同款对齐——带 DID 的
 %%%         按设备拉取不再按 created_at 过滤（晚到旧 created_at 不漏）；
 %%%         ACK 后 per-device 集合收缩（重复拉取有界）
+%%%   R01-C2C-MARK（IMBOY_SYNC_V2_5_20261204/T-扩展）：E2EE per_device 信封行
+%%%         的 PG 级标记路径——本设备不可交付（devices 无本机 DID）的 C2C 行
+%%%         带 DID 拉取时被滤除并按 (uid, did) 标记 msg_delivery（出 pending
+%%%         集合，重复拉取不再取回，主行保留），结果空页不报 has_more=true；
+%%%         可交付行（devices 含本机 DID）保持 R01 pending 集合语义（ACK 收缩）
 %%%===================================================================
 
 -define(R1_GA, 997001).
@@ -65,6 +70,17 @@ cleanup() ->
     ),
     _ = elib_pg:execute(<<"DELETE FROM public.msg_delivery WHERE uid = $1">>, [?C2C_A]),
     _ = elib_pg:execute(<<"DELETE FROM public.msg_delivery WHERE uid = $1">>, [?S2C_UID]),
+    %% user_device fixture（r01_s2c_2 的第二未 ACK 活跃设备），随套件自清
+    _ = elib_pg:execute(
+        <<"DELETE FROM public.user_device WHERE user_id = $1">>, [?S2C_UID]
+    ),
+    %% msg_delivery 实际列是 to_uid（上面两条 uid 语句为历史遗留，恒 {error,_}
+    %% 被忽略，ACK/标记行会跨运行残留）；R01-C2C-MARK 的标记路径依赖
+    %% 「首轮拉取前 (uid, did) 无标记」这一前提，故按本套件 msg_id 前缀补一条
+    %% 有效的清理（S2C/C2C 的 ACK 行同受益，全部 msg_id 均以 r01 开头）。
+    _ = elib_pg:execute(
+        <<"DELETE FROM public.msg_delivery WHERE msg_id LIKE $1">>, [<<"r01%">>]
+    ),
     _ = elib_pg:execute(<<"DELETE FROM public.msg_store_seq WHERE conv_key = $1">>, [?C2C_KEY]),
     _ = elib_pg:execute(<<"DELETE FROM msg_c2g_timeline WHERE to_gid = $1">>, [?R1_GA]),
     _ = elib_pg:execute(<<"DELETE FROM msg_c2g_timeline WHERE to_gid = $1">>, [?R1_GB]),
@@ -133,6 +149,25 @@ insert_c2c(MsgId, FromId, ToId, CreatedAtRfc, Seq) ->
                 "VALUES ($1, $2, $3, $4, 'text', '{}', $5, $5, $6)"
             >>,
             [99710000 + Seq, FromId, ToId, MsgId, CreatedAtRfc, Seq]
+        ),
+    ok.
+
+%% C2C 直插正式行（带 E2EE per_device fan-out 信封）。信封形态对齐 PFv3 客户端
+%% 上报（meta_version/fan_out/devices，设备项形态与
+%% test/lib/messaging_envelope_filter_tests.erl 的纯判定矩阵一致）；
+%% DevicesJson 是 devices 对象的 JSON 文本——是否含本机 DID（"d1"）决定
+%% filter_c2c_for_device 的 keep/drop（drop 分支会按 (uid, did) 标记 msg_delivery）。
+insert_c2c_envelope(MsgId, FromId, ToId, CreatedAtRfc, Seq, DevicesJson) ->
+    E2ee =
+        <<"{\"meta_version\":3,\"fan_out\":\"per_device\",\"devices\":", DevicesJson/binary, "}">>,
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "INSERT INTO msg_c2c (id, from_id, to_id, msg_id, msg_type, payload, e2ee, "
+                "created_at, server_ts, conv_seq) ",
+                "VALUES ($1, $2, $3, $4, 'text', '{}', $5::jsonb, $6, $6, $7)"
+            >>,
+            [99710000 + Seq, FromId, ToId, MsgId, E2ee, CreatedAtRfc, Seq]
         ),
     ok.
 
@@ -235,9 +270,125 @@ r01_s2c_2_clock_skew_no_miss_and_bounded_test_() ->
             lists:sort([MsgA, MsgB]), s2c_offline_ids(?CURSOR_1200_MS)
         ),
 
-        %% 按设备 ACK 后未确认集合收缩：重复拉取有界（不再重取）
+        %% 注册第二台活跃设备（从不 ACK）：delete_delivered_batch 的
+        %% 「全部活跃设备均有标记才删主行」谓词因此不删主行——
+        %% 下方 ACK 后的 [] 必须来自 pending_filter 读侧排除，而非主行删除，
+        %% 本腿才真正钉住 per-device 未确认集合语义。
+        {ok, _} =
+            elib_pg:execute(
+                <<
+                    "INSERT INTO public.user_device (id, user_id, device_id, status, "
+                    "last_active_at) VALUES (99740001, $1, 'd2', 1, NOW())"
+                >>,
+                [?S2C_UID]
+            ),
+
+        %% 按设备 ACK 后未确认集合收缩：重复拉取有界（不再重取；主行仍在）
         {ok, _} = msg_operation_ds:ack_s2c_batch([MsgA, MsgB], ?S2C_UID, ?DID),
-        ?assertEqual([], s2c_offline_ids(?CURSOR_1200_MS))
+        ?assertEqual([], s2c_offline_ids(?CURSOR_1200_MS)),
+        %% 主行确实存活（排除来自 pending_filter 而非删除）
+        {ok, [_Alive1, _Alive2]} =
+            elib_pg:query(
+                <<
+                    "SELECT msg_id FROM public.msg_s2c WHERE msg_id = ANY($1::varchar[]) "
+                    "ORDER BY msg_id"
+                >>,
+                [[MsgA, MsgB]]
+            )
+    end).
+
+%% ------------------------------------------------------------------
+%% R01-C2C-MARK-1：本设备不可交付的 per_device 信封行（devices 无本机 DID）
+%% 带 DID 拉取时被滤除，且被按 (uid, did) 标记 msg_delivery——出 pending
+%% 集合（重复拉取不再取回），主行保留（标记是排除不是删除）；
+%% 滤除后的空页不报 has_more=true（total 同步收缩）
+%% ------------------------------------------------------------------
+r01_c2c_mark_1_denied_envelope_marked_off_pending_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        cleanup(),
+        MsgDeny = <<"r01c2c_dn1">>,
+        %% 换设备场景：信封只装对端设备 d2（无本机 d1），本设备永远解不开
+        insert_c2c_envelope(
+            MsgDeny,
+            ?C2C_B,
+            ?C2C_A,
+            before_cursor_rfc(9),
+            1,
+            <<"{\"d2\":{\"ciphertext\":\"x\"}}">>
+        ),
+
+        Payload = messaging_logic:offline(?C2C_A, 50, 0, 0, 0, ?DID, undefined),
+        C2c = maps:get(<<"c2c">>, Payload),
+        %% 不可交付行不下发
+        ?assertEqual([], maps:get(<<"list">>, C2c)),
+        %% 先读后数：被滤行已按 (uid, did) 标记，total 不再计入
+        ?assertEqual(0, maps:get(<<"total">>, C2c)),
+        %% 结果空页绝不报 has_more=true
+        ?assertEqual(false, maps:get(<<"has_more">>, C2c)),
+
+        %% PG 级证明：filter 副作用已写 msg_delivery（c2c, msg_id, uid, did）
+        {ok, [Marked]} =
+            elib_pg:query(
+                <<"SELECT to_did FROM public.msg_delivery WHERE msg_kind = 'c2c' ",
+                    "AND msg_id = $1 AND to_uid = $2 AND to_did = $3">>,
+                [MsgDeny, ?C2C_A, ?DID]
+            ),
+        ?assertMatch(#{<<"to_did">> := <<"d1">>}, Marked),
+
+        %% 标记是排除不是删除：主行仍在 msg_c2c
+        {ok, [Main]} =
+            elib_pg:query(<<"SELECT msg_id FROM public.msg_c2c WHERE msg_id = $1">>, [MsgDeny]),
+        ?assertMatch(#{<<"msg_id">> := MsgDeny}, Main),
+
+        %% pending 集合已排除：重复拉取有界（不再取回）
+        ?assertEqual([], c2c_offline_ids(?CURSOR_1200_MS))
+    end).
+
+%% ------------------------------------------------------------------
+%% R01-C2C-MARK-2：可交付的 per_device 信封行（devices 含本机 DID）保持
+%% R01 pending 集合语义——与同页不可交付行（devices 无本机 DID）精确切分；
+%% ACK 后集合收缩（重复拉取有界）
+%% ------------------------------------------------------------------
+r01_c2c_mark_2_deliverable_envelope_keeps_pending_semantics_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        cleanup(),
+        MsgKeep = <<"r01c2c_kp1">>,
+        MsgDeny = <<"r01c2c_dn2">>,
+        %% 同页两行 per_device 信封：kp1 装本机 d1（可交付）、dn2 只装对端 d2
+        insert_c2c_envelope(
+            MsgKeep,
+            ?C2C_B,
+            ?C2C_A,
+            before_cursor_rfc(10),
+            1,
+            <<"{\"d1\":{\"ciphertext\":\"x\"}}">>
+        ),
+        insert_c2c_envelope(
+            MsgDeny,
+            ?C2C_B,
+            ?C2C_A,
+            before_cursor_rfc(8),
+            2,
+            <<"{\"d2\":{\"ciphertext\":\"x\"}}">>
+        ),
+
+        Payload = messaging_logic:offline(?C2C_A, 50, 0, 0, 0, ?DID, undefined),
+        C2c = maps:get(<<"c2c">>, Payload),
+        %% 不可交付行被切分滤除，可交付行照常下发
+        ?assertEqual(
+            [MsgKeep],
+            [maps:get(<<"msg_id">>, M) || M <- maps:get(<<"list">>, C2c)]
+        ),
+        %% 被滤行首轮已标记：total 只计可交付行，has_more 不被钉成 true
+        ?assertEqual(1, maps:get(<<"total">>, C2c)),
+        ?assertEqual(false, maps:get(<<"has_more">>, C2c)),
+
+        %% 可交付行保持 pending 集合语义：未 ACK 重复拉取仍取回（时间游标被丢弃）
+        ?assertEqual([MsgKeep], c2c_offline_ids(?CURSOR_1200_MS)),
+
+        %% ACK 后集合收缩：重复拉取有界（kp1 出集合；dn2 首轮已被标记不再取回）
+        {ok, _} = msg_operation_ds:ack_c2c_batch([MsgKeep], ?C2C_A, ?DID),
+        ?assertEqual([], c2c_offline_ids(?CURSOR_1200_MS))
     end).
 
 %% ------------------------------------------------------------------
