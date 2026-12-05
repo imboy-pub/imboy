@@ -88,7 +88,7 @@ imboy-release-evidence-VERSION.tar.gz
 
 ### Public evidence disclosure and Registry write permission isolation
 
-The workflow separates evidence preflight from Registry mutation. An authorized reviewer must explicitly approve the public disclosure scope in `public_disclosure`; this approval covers every JSON field and every included file. A hash proves integrity only, not redaction or permission to publish. The `validate` job has only `contents: read`, downloads and safely validates the operator evidence, then transfers the extracted evidence through a seven-day private Actions artifact. Only the dependent `promote` job receives `packages: write` and enters the `dockerhub-production` Environment. The promotion script repeats the evidence validation immediately before GHCR writes.
+The workflow separates evidence preflight from Registry mutation. An authorized reviewer must explicitly approve the public disclosure scope in `public_disclosure`; this approval covers every JSON field and every included file. A hash proves integrity only, not redaction or permission to publish. The `validate` job has only `contents: read`, downloads and safely validates the operator evidence, then transfers the extracted evidence through a seven-day Actions artifact. Only the dependent `promote` job receives `packages: write` and enters the `dockerhub-production` Environment. The promotion script repeats the evidence validation immediately before GHCR writes.
 
 生产权限边界：顶层仅授予 `contents: read`；证据预检 Job 也仅有 `contents: read`。`packages: write` 仅授予受 `dockerhub-production` Environment 保护的 `promote` Job。不得将写权限提升到 workflow 顶层。
 
