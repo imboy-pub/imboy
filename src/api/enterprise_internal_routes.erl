@@ -539,7 +539,11 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             domain => integration_system,
-            org_policy => binding
+            %% BE20（A0 三源裁定）：绑定发起=org-less 路由（见头部 org_policy
+            %% 注释），首绑无 org 可解析——4e6504a84 将本条连带翻转 binding
+            %% 属超范围（INT-51 不属 INT-52..55 family），致首绑死锁 403
+            %% organization_boundary_violation（E2E11-c2 B4 FINDING）。
+            org_policy => none
         },
         %% ---- BE11（ADR-08 webhook 来源解耦）：INT-52..55 system 腿自服务
         %% 新路径族（INT01-FROZEN；F-4 冻结=新路径族
