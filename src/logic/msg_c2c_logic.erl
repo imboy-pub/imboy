@@ -149,7 +149,7 @@ journal_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
     end.
 
 journal_ordinary_text(<<"text">>, <<>>, null, Payload, Data, Timestamps) when is_map(Payload) ->
-    maps:get(<<"expire_at_rfc">>, Timestamps, null) =:= null andalso
+    maps:get(expire_at_rfc, Timestamps, null) =:= null andalso
         reply_reference(Data, <<"text">>, Payload) =:= none andalso
         maps:get(<<"sender_did">>, Data, <<>>) =/= <<>> andalso
         journal_payload_is_plain_text(Payload);
@@ -261,7 +261,7 @@ journal_append_and_ack(
                     end;
                 {error, outcome_unknown} ->
                     {reply, message_ds:assemble_s2c(
-                        MsgId, <<"outcome_unknown">>, To
+                        <<>>, <<"service_unavailable">>, <<>>
                     )};
                 {error, Reason} ->
                     {reply, message_ds:assemble_s2c(
