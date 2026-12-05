@@ -42,7 +42,17 @@ page_for_uid(Uid, Size, Offset) ->
 %% @return {ok, integer()} | {error, any()}
 -spec add(integer(), integer(), binary()) -> {ok, integer()} | {error, any()}.
 add(Uid, DeniedUserId, CreatedAt) ->
-    user_denylist_repo:add(Uid, DeniedUserId, CreatedAt).
+    case user_denylist_repo:add(Uid, DeniedUserId, CreatedAt) of
+        {ok, _} = Ok ->
+            %% M04-C：PG 拉黑已落 → Journal 关系围栏双向轮换（best-effort，
+            %% 异步、不阻塞、失败仅告警重试）。轮换仅作废在飞 proof；解除
+            %% 拉黑后签发自然取新版本，不砖化（故不用 revoked 状态）。
+            msg_journal_lease_revoke:rotate_relation(Uid, DeniedUserId),
+            msg_journal_lease_revoke:rotate_relation(DeniedUserId, Uid),
+            Ok;
+        Error ->
+            Error
+    end.
 
 %% @doc 移除黑名单
 %% @param Uid 用户ID
