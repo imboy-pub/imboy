@@ -137,7 +137,7 @@ journal_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                     case journal_c2c_lease(ToId, Data) of
                         {ok, Proof} ->
                             journal_append_and_ack(
-                                MsgId, CurrentUid, To, ToId, From, PayloadJson,
+                                MsgId, CurrentUid, To, ToId, _From, PayloadJson,
                                 MsgType, Action, E2EE, Timestamps, Data, Mapping, Proof
                             );
                         {error, _} ->
@@ -243,7 +243,7 @@ journal_append_and_ack(
                             _ = ai_agent_reply:maybe_dispatch(CurrentUid, ToId, Data),
                             _ = maybe_webhook_push(CurrentUid, ToId, MsgId, Data),
                             _ = billing_meter:meter(<<"messages_sent">>, 1),
-                            {ok, new};
+                            ok;
                         {error, _} ->
                             {error, outcome_unknown}
                     end;
@@ -256,7 +256,7 @@ journal_append_and_ack(
                             self() ! {reply, (message_policy:build_server_ack(
                                 MsgId, elib_dt:millisecond()
                             ))#{<<"conv_seq">> => ConvSeq}},
-                            {ok, duplicate};
+                            ok;
                         {error, _} -> {error, outcome_unknown}
                     end;
                 {error, outcome_unknown} ->
