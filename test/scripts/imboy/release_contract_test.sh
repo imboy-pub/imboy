@@ -239,7 +239,7 @@ for row in 'expired|security_assessment: review falls outside its validity perio
   prepare_promotion "$case_name" missing
   write_release_evidence "$case_name"
   promote_reject
-  grep -Fq "$expected" "$TMP/promote.err" || { cat "$TMP/promote.err" >&2; fail "wrong release evidence reason: $case_name (expected: $expected)"; }
+  grep -Fq "$expected" "$TMP/promote.err" || { echo "Expected: $expected" >&2; echo "--- stderr ---" >&2; cat "$TMP/promote.err" >&2; echo "--- stdout ---" >&2; cat "$TMP/promote.out" >&2; fail "wrong release evidence reason: $case_name"; }
   [[ ! -s "$MOCK_LOG" ]] || fail "registry was accessed despite $case_name"
   pass "release evidence check rejected $case_name before registry access"
 done
