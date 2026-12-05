@@ -43,11 +43,6 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
         undefined = whereis(imboy_journal_cluster),
         {error, enoent} = file:read_file_info(Dir)
     end,
-    false = application:get_env(imboy, journal_enabled, false),
-    ok = imboy_app:maybe_start_journal(),
-    Idle(),
-
-    ok = application:set_env(imboy, journal_enabled, true),
     ok = application:set_env(imboy_journal, storage_engine, wal, [{persistent, true}]),
     ok = application:set_env(imboy_journal, mode, cluster, [{persistent, true}]),
     try imboy_app:maybe_start_journal() of
@@ -65,5 +60,5 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
     {ok, <<"wal">>} = file:read_file(filename:join(Dir, ".imboy_journal_storage_engine")),
     ok = application:stop(imboy_journal),
     ok = application:stop(ra),
-    io:format("PASS packaged Journal gated startup and WAL~n"),
+    io:format("PASS packaged Journal OTP startup and WAL~n"),
     halt(0).'

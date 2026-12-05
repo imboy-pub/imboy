@@ -134,7 +134,7 @@ The lease is signed under a dedicated HMAC purpose derived from the existing aut
 
 ### Native session heartbeat during a PostgreSQL outage
 
-On a dedicated enrolled instance, `journal_native_session_enabled` requires every native connection to obtain a valid session grant before registering online. The default is false. Set `journal_lease_tenant` only on an instance exclusively bound to that tenant. The trusted controller must register the user, device and token-specific session versions. A missing version, a committed revocation, an unhealthy authority or an ineligible token prevents enrollment. The application does not create or re-enable control records during handshake or heartbeat.
+Native WebSocket sessions use the Journal lease path as part of the normal session lifecycle. The `web_human` surface is excluded from native-session leases. Set `journal_lease_tenant` only on an instance exclusively bound to that tenant. The trusted controller must register the user, device and token-specific session versions. A missing version, a committed revocation, an unhealthy authority or an ineligible token prevents enrollment. The application does not create or re-enable control records during handshake or heartbeat.
 
 A healthy PostgreSQL heartbeat can renew a grant from fresh authority. When PostgreSQL cannot confirm the native device or session, the socket needs both an unexpired local signature and a live Journal quorum confirmation. It verifies the wall and monotonic deadlines a second time after the quorum response. A surviving socket accepts application heartbeats and explicitly authorized committed-event notifications. Unchecked queued deliveries are discarded and other client operations receive a temporary refusal. Default PostgreSQL-owned sessions still close on uncertain state, with retryable close code 1013. A confirmed device deactivation or old session epoch keeps code 4001.
 
@@ -157,7 +157,7 @@ The pinned Journal refuses all ordinary writes on lease-protected partitions. Re
 
 This document specifies the integration contract only. As of this commit:
 - Backend Makefile `DEPS` now includes `ra` and `imboy_journal`; `dep_imboy_journal` is pinned to the CI-verified Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, and `relx.config` packages the Journal application.
-- `imboy_app:maybe_start_journal/0` starts Journal only when `{imboy, journal_enabled}` is explicitly `true`; the example config defaults it to `false`. Enabling requires `storage_engine=wal`, `mode=single|cluster`, and an absolute persistent `data_dir`; invalid config or Journal startup failure is fail-fast. Application readiness also becomes `degraded` when Journal is enabled but its Ra membership/leader health is unavailable.
+- `imboy_app:maybe_start_journal/0` starts Journal as part of the normal OTP application lifecycle. Startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute persistent `data_dir`; invalid config or Journal startup failure is fail-fast. Application readiness becomes `degraded` when Journal's Ra membership/leader health is unavailable.
 - `msg_c2c_logic:stage_and_send_c2c/11` still calls PostgreSQL `msg_store_ds:stage_with_sequence`.
 - No PostgreSQL Projector implementing the transaction/checkpoint contract is wired.
 - No authorization lease implementation is wired.
@@ -172,7 +172,7 @@ The Backend feature branch now:
 - Adds `ra` and `imboy_journal` to the Makefile `DEPS` list.
 - Pins `dep_imboy_journal` to the Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, whose OTP 28/29 Compile, EUnit and Xref jobs passed.
 - Adds `imboy_journal` to `relx.config`.
-- Adds `imboy_app:maybe_start_journal/0`; Journal is disabled by default and only starts when `{imboy, journal_enabled}=true`.
+- Adds `imboy_app:maybe_start_journal/0`; Journal is started as a normal OTP-managed subsystem without a feature flag.
 - When enabled, startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute `data_dir`; Journal startup/configuration errors fail fast.
 - When enabled, application readiness checks `imboy_journal:health/0`; missing Ra membership/leader health changes readiness to `degraded`.
 - Adds an example `{imboy_journal, [...]}` config for persistent single-node storage and commented three-node topology.
@@ -181,7 +181,7 @@ These changes only make the runtime dependency available behind a disabled-by-de
 
 Backend branch commits include `3668e13`, `e918ddd`, `055896a`, `69bb40c`, `937f813`, `d47884f`, `03fd9dc`, `afe0d7b`, `c5e1890`, and `4d2ca50`. No GitHub Actions runs/check-runs were returned for the current Backend branch during this validation, so its build/release changes are **not yet CI-verified**.
 
-The next implementation slice is the C2C Journal writer + idempotent retry semantics, followed by a PostgreSQL projector that writes the existing message projections and its per-partition cursor in one transaction. Do not enable `journal_enabled` in production until both exist and the outage drill passes.
+The next implementation slice is the C2C Journal writer + idempotent retry semantics, followed by a PostgreSQL projector that writes the existing message projections and its per-partition cursor in one transaction. Production traffic must not be assigned Journal ownership until both exist and the outage drill passes.
 
 ## 10. C2C Writer adapter progress / C2C Writer 适配器进度
 
