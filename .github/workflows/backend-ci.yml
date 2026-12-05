@@ -90,6 +90,7 @@ jobs:
           python3 -m unittest discover -s docker -p test_dockerhub_production_preflight.py -v
           python3 -m py_compile scripts/release/build_release_evidence_bundle.py
           python3 -m unittest discover -s docker -p test_release_evidence_bundle_builder.py -v
+          python3 -m unittest discover -s docker -p test_release_workflow_dispatch.py -v
           python3 -m py_compile scripts/release/dockerhub_production_preflight.py
           python3 -m unittest discover -s docker -p test_verify_dual_registry.py -v
           python3 -m py_compile test/scripts/imboy/test_dev_compose.py
@@ -712,7 +713,12 @@ jobs:
 
       - name: Install ripgrep (check_module_boundaries.sh / check_feature_architecture.sh 依赖)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo add-apt-repository -y universe
+            sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+            sudo apt-get install -y ripgrep
+          fi
+          rg --version
 
       - name: Run E2EE verify suite
         env:
