@@ -23,11 +23,15 @@ def build(evidence_path,version,images,output):
   if item["status"]!="READY": continue
   rel=PurePosixPath(item["evidence_path"])
   if rel.is_absolute() or not rel.parts or any(x in ("",".","..") for x in rel.parts): raise ValueError("unsafe attachment path")
-  source=root.joinpath(*rel.parts)
-  if source.is_symlink(): raise ValueError("symlink attachments are forbidden")
+  member_name=rel.as_posix()
+  if member_name in members: raise ValueError("duplicate evidence attachment path")
+  source=root
+  for part in rel.parts:
+   source=source/part
+   if source.is_symlink(): raise ValueError("symlink attachments are forbidden")
   source=source.resolve(strict=True);source.relative_to(root)
   if not source.is_file(): raise ValueError("attachment must be a regular file")
-  members[rel.as_posix()]=source
+  members[member_name]=source
  if sum(x.stat().st_size for x in members.values())>100*1024*1024: raise ValueError("evidence bundle exceeds 100 MiB")
  output.parent.mkdir(parents=True,exist_ok=True)
  if output.is_symlink(): raise ValueError("output path must not be a symlink")

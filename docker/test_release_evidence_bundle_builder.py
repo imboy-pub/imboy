@@ -35,6 +35,17 @@ class BundleBuilderTests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,"exactly backend, admin, widget, pg18"):B.build(self.path,"1.2.3",invalid,self.root/"bad")
   invalid=[self.refs[1],self.refs[0],self.refs[2],self.refs[3]]
   with self.assertRaisesRegex(ValueError,"exactly backend, admin, widget, pg18"):B.build(self.path,"1.2.3",invalid,self.root/"bad")
+ def test_duplicate_attachment_paths_rejected(self):
+  other=next(k for k in B.V.OBLIGATIONS if k!="website_filing")
+  self.data["reviews"][other]={"status":"READY","basis":"same attachment fixture","responsible_party":"test-owner","verified_on":"2026-12-05","review_due_on":"2027-12-05","material_valid_until":None,"evidence_path":"attachments/review.pdf","evidence_sha256":hashlib.sha256(b"reviewed").hexdigest()}
+  self.path.write_text(json.dumps(self.data))
+  with self.assertRaisesRegex(ValueError,"duplicate evidence attachment path"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
+ def test_symlink_parent_directory_rejected(self):
+  original=self.root/"attachments/review.pdf";original.unlink()
+  target=self.root/"real-attachments";target.mkdir();(target/"review.pdf").write_bytes(b"reviewed")
+  (self.root/"attachments").rmdir();(self.root/"attachments").symlink_to(target,target_is_directory=True)
+  self.data["reviews"]["website_filing"]["evidence_sha256"]=hashlib.sha256(b"reviewed").hexdigest();self.path.write_text(json.dumps(self.data))
+  with self.assertRaisesRegex(ValueError,"symlink attachments"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
  def test_pending_fails_closed(self):
   self.data["reviews"]["website_filing"]["status"]="PENDING";self.path.write_text(json.dumps(self.data))
   with self.assertRaisesRegex(ValueError,"release evidence blocked"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")
