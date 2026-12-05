@@ -1143,7 +1143,7 @@
 - path: test/acceptance/delivery/c2c_pg_outage.py
   category: acceptance
   disposition: keep
-  purpose: "PG 停机期间核对发送端 ACK、同键重试和在线 C2C 投递"
+  purpose: "PG 停机期间核对 ACK、同键重试和在线 C2C 投递，可选恢复后按设备补拉"
   evidence: "test/README.md; test/scripts/test_c2c_pg_outage.py"
 
 - path: test/acceptance/delivery/verify_unified_delivery_acceptance.py
