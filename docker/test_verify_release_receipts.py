@@ -31,6 +31,7 @@ def fixtures():
     }
     platform = {
         "schema_version": 1, "version": VERSION, "all_platforms_present": True,
+        "required_platforms": list(PLATFORMS),
         "images": [
             {
                 "component": component, "registry": registry,
@@ -63,6 +64,30 @@ class VerifyReleaseReceiptsTest(unittest.TestCase):
         digest, platform = fixtures()
         result = self.run_check(digest, platform)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_or_unsupported_schema_version_fails(self):
+        digest, platform = fixtures()
+        digest.pop("schema_version")
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+        digest, platform = fixtures()
+        platform["schema_version"] = 2
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+
+    def test_boolean_schema_version_is_rejected(self):
+        digest, platform = fixtures()
+        digest["schema_version"] = True
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+        digest, platform = fixtures()
+        platform["schema_version"] = True
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+
+    def test_missing_or_wrong_required_platforms_contract_fails(self):
+        digest, platform = fixtures()
+        platform.pop("required_platforms")
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+        digest, platform = fixtures()
+        platform["required_platforms"] = ["linux/amd64"]
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
 
     def test_version_mismatch_fails(self):
         digest, platform = fixtures()
