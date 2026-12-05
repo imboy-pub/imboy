@@ -35,12 +35,40 @@
 #   elvis          实测 308 条（elvis 5.0.4 homebrew, 10397 violations / 308 FAIL 文件）
 # =============================================================================
 schema_version: 1
-updated: "2026-11-25"
+updated: "2026-12-05"
 # 2026-11-25 追加 2 文件（greenup-5 拆分）：msg_c2c_reply_ds / msg_c2g_reply_repo
 #   为 ≤800 行质量门自 msg_c2c_ds / msg_c2g_repo 拆出的新模块，继承源模块既有
 #   KNOWN 形状（write_msg_with_reply 超 arity——源模块本就在清单）；行为逐字未动。
 # 2026-11-25 Issue #84：统一查询结果判定后，Elvis 5.0.3 确认个人历史、
 #   游标和注销任务三个 Repo 的 dont_repeat_yourself 清零，移除对应登记。
+# 2026-12-05 回册 24 文件（run01/backend 解耦批次 PR #150，CI Quality Gate elvis
+#   分类 NEW=24；RUN01-CI-SYNC B1-W18，tracking issue imboy-pub/imboy#151）。全部为风格/
+#   结构类，无缺陷指示类规则。逐文件构成（run 47484396353 job 145562554754 实测）：
+#   no_throw（throw/1→error/1 会改异常类、涉 catch 子句语义，租期内不改）：
+#     src/api/enterprise_notification_handler.erl（3 处 throw/1）
+#     src/api/enterprise_webhook_system_handler.erl（5 处 throw/1）
+#     src/logic/enterprise_integration_admin_logic.erl（7 处 throw/1）
+#     src/logic/enterprise_integration_binding_logic.erl（17 处 throw/1，另有
+#       guard_operators 1 处、no_invalid_dynamic_calls 11 处——binding 回调分发面）
+#     src/logic/enterprise_integration_ops.erl（1 处）
+#     src/logic/enterprise_owner_claim_logic.erl（1 处）
+#     src/logic/enterprise_sso_logic.erl（2 处，另有 no_deep_nesting 4 处）
+#   dont_repeat_yourself（repo SQL 面对称语句结构对，与 2026-10-24 user_collect_repo
+#     先例同类）：cs_pg_human_link、eb_pg_contact_human、enterprise_directory_source_
+#     read_logic、enterprise_directory_member_repo、enterprise_integration_access_key_
+#     repo（2 组）、enterprise_integration_system_repo（2 组）、enterprise_internal_
+#     access_repo（2 组，另有 no_boolean_in_comparison 3 处）、enterprise_message_
+#     origin_repo、enterprise_notification_gate_repo、enterprise_oa_login_repo、
+#     enterprise_owner_claim_repo、enterprise_source_identity_link_repo（2 组）、
+#     enterprise_webhook_config_repo
+#   no_deep_nesting：adm_enterprise_integration_handler（22 处，另 no_catch_
+#     expressions 1 处、DRY 2 组）、cs_pg_human_link（1 处）、
+#     enterprise_identity_link_logic（3 处，另 guard_operators 1 处）
+#   max_function_arity（SQL 事务构造参数本征多）：enterprise_source_identity_link_
+#     repo insert_confirmed_tx/9、enterprise_sso_repo insert_ticket_tx/13
+#   max_line_length：enterprise_directory_source_read_repo（L68）
+# 同批移除 2 个 FIXED（CI 本期违规已消失，棘轮收紧）：src/api/enterprise_internal_rate.erl
+#   、src/lib/license_notice_worker.erl。elvis 段现 608 文件。
 # 2026-11-06 回册 12 文件（CI imboy Quality Gate elvis 分类 NEW=12：ai-agent avatar/
 #   direct-upload 相关 ds/repo、attachment edge proxy/worker、talk_record_playback_stream、
 #   msg_forward/forward_attachment、eb_asset_download_ticket 等近期批次带入；规则为
@@ -641,7 +669,6 @@ gates:
       - workspace_member_repo
       - workspace_repo
   elvis:
-    known_failures:
       - include/barrel_mcp.hrl
       - include/chat.hrl
       - include/imboy_plugin.hrl
@@ -652,6 +679,7 @@ gates:
       - src/adm/adm_cs_ai_handler.erl
       - src/adm/adm_enterprise_application_handler.erl
       - src/adm/adm_enterprise_filter.erl
+      - src/adm/adm_enterprise_integration_handler.erl
       - src/adm/adm_feedback_handler.erl
       - src/adm/adm_finance_handler.erl
       - src/adm/adm_group_content_handler.erl
@@ -696,10 +724,11 @@ gates:
       - src/api/enterprise_friend_request_handler.erl
       - src/api/enterprise_group_handler.erl
       - src/api/enterprise_identity_handler.erl
-      - src/api/enterprise_internal_rate.erl
       - src/api/enterprise_internal_write_handler.erl
       - src/api/enterprise_message_handler.erl
+      - src/api/enterprise_notification_handler.erl
       - src/api/enterprise_webhook_handler.erl
+      - src/api/enterprise_webhook_system_handler.erl
       - src/api/friend_category_handler.erl
       - src/api/friend_handler.erl
       - src/api/group_album_handler.erl
@@ -848,6 +877,7 @@ gates:
       - src/features/customer_service/domain/cs_visitor_read.erl
       - src/features/customer_service/domain/cs_widget.erl
       - src/features/customer_service/infrastructure/cs_pg_ai.erl
+      - src/features/customer_service/infrastructure/cs_pg_human_link.erl
       - src/features/customer_service/infrastructure/cs_pg_seat.erl
       - src/features/customer_service/infrastructure/cs_pg_seat_console.erl
       - src/features/customer_service/infrastructure/cs_pg_seat_governance.erl
@@ -888,6 +918,7 @@ gates:
       - src/features/enterprise_business/infrastructure/eb_pg_asset_meta.erl
       - src/features/enterprise_business/infrastructure/eb_pg_audit.erl
       - src/features/enterprise_business/infrastructure/eb_pg_canonical_tx.erl
+      - src/features/enterprise_business/infrastructure/eb_pg_contact_human.erl
       - src/features/enterprise_business/infrastructure/eb_pg_identity_ext.erl
       - src/features/enterprise_business/infrastructure/eb_pg_purge.erl
       - src/features/enterprise_business/infrastructure/eb_pg_store.erl
@@ -957,7 +988,6 @@ gates:
       - src/lib/imboy_syn.erl
       - src/lib/imboy_telemetry.erl
       - src/lib/imboy_ws_action_registry.erl
-      - src/lib/license_notice_worker.erl
       - src/lib/list_cursor.erl
       - src/lib/llm_stream.erl
       - src/lib/organization/application/organization_agent_facts_app.erl
@@ -1013,16 +1043,23 @@ gates:
       - src/logic/enterprise_cs_seat_logic.erl
       - src/logic/enterprise_directory_member_logic.erl
       - src/logic/enterprise_directory_source_config_logic.erl
+      - src/logic/enterprise_directory_source_read_logic.erl
       - src/logic/enterprise_directory_sync_logic.erl
       - src/logic/enterprise_friend_request_logic.erl
       - src/logic/enterprise_group_logic.erl
+      - src/logic/enterprise_identity_link_logic.erl
       - src/logic/enterprise_identity_logic.erl
+      - src/logic/enterprise_integration_admin_logic.erl
+      - src/logic/enterprise_integration_binding_logic.erl
+      - src/logic/enterprise_integration_ops.erl
       - src/logic/enterprise_internal_auth.erl
       - src/logic/enterprise_internal_idempotency.erl
       - src/logic/enterprise_internal_ops.erl
       - src/logic/enterprise_message_logic.erl
       - src/logic/enterprise_oa_login_logic.erl
       - src/logic/enterprise_oa_sso_logic.erl
+      - src/logic/enterprise_owner_claim_logic.erl
+      - src/logic/enterprise_sso_logic.erl
       - src/logic/enterprise_webhook_logic.erl
       - src/logic/enterprise_workspace_write_logic.erl
       - src/logic/feedback_logic.erl
@@ -1144,14 +1181,26 @@ gates:
       - src/repo/enterprise_asset_repo.erl
       - src/repo/enterprise_attachment_retention_repo.erl
       - src/repo/enterprise_audit_event_repo.erl
+      - src/repo/enterprise_directory_member_repo.erl
       - src/repo/enterprise_directory_repo.erl
+      - src/repo/enterprise_directory_source_read_repo.erl
       - src/repo/enterprise_directory_source_repo.erl
       - src/repo/enterprise_external_identity_repo.erl
       - src/repo/enterprise_group_repo.erl
+      - src/repo/enterprise_integration_access_key_repo.erl
+      - src/repo/enterprise_integration_system_repo.erl
+      - src/repo/enterprise_internal_access_repo.erl
       - src/repo/enterprise_internal_idempotency_repo.erl
+      - src/repo/enterprise_message_origin_repo.erl
       - src/repo/enterprise_message_repo.erl
+      - src/repo/enterprise_notification_gate_repo.erl
+      - src/repo/enterprise_oa_login_repo.erl
       - src/repo/enterprise_oa_sso_code_repo.erl
+      - src/repo/enterprise_owner_claim_repo.erl
+      - src/repo/enterprise_source_identity_link_repo.erl
       - src/repo/enterprise_source_person_repo.erl
+      - src/repo/enterprise_sso_repo.erl
+      - src/repo/enterprise_webhook_config_repo.erl
       - src/repo/enterprise_webhook_repo.erl
       - src/repo/feedback_repo.erl
       - src/repo/forward_attachment_repo.erl
@@ -1182,8 +1231,8 @@ gates:
       - src/repo/moment_like_repo.erl
       - src/repo/msg_archive_repo.erl
       - src/repo/msg_c2c_repo.erl
-      - src/repo/msg_c2g_repo.erl
       - src/repo/msg_c2g_reply_repo.erl
+      - src/repo/msg_c2g_repo.erl
       - src/repo/msg_c2g_timeline_repo.erl
       - src/repo/msg_forward_repo.erl
       - src/repo/msg_reaction_repo.erl
@@ -1193,9 +1242,6 @@ gates:
       - src/repo/organization_member_repo.erl
       - src/repo/organization_repo.erl
       - src/repo/payment_transaction_repo.erl
-      # 2026-11-26 RATCHET 收紧（main 3bf4fce / quality run 45735308218）：
-      # personal_history_repo、personal_history_cursor_repo、user_deletion_job_repo
-      # 在 Elvis 5.0.3 实测中均已 FIXED（NEW=0、FIXED=3），从 known_failures 移除。
       - src/repo/personal_message_order_repo.erl
       - src/repo/project_channel_agg_repo.erl
       - src/repo/project_milestone_repo.erl
