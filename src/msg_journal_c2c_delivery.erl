@@ -53,10 +53,15 @@ route_committed(Tenant, #{schema_version := 1, payload := Payload, partition_key
                <<"e2ee">> := null, <<"expire_at">> := null, <<"reply_to_msg_id">> := null,
                <<"reply_to_from_id">> := null, <<"reply_snippet">> := null} = Row}
             when byte_size(Did) > 0 ->
+            ExpectedEventId = iolist_to_binary([
+                <<"c2c:">>, integer_to_binary(From), <<":">>,
+                integer_to_binary(byte_size(Did)), <<":">>, Did, <<":">>,
+                integer_to_binary(byte_size(Id)), <<":">>, Id
+            ]),
             case Partition =:= msg_journal_writer:c2c_partition_key(From, To) andalso
                  Producer =:= integer_to_binary(From) andalso
                  Idem =:= msg_journal_writer:c2c_idempotency_key(From, Did, Id) andalso
-                 EventId =:= <<"c2c:", Idem/binary>> of
+                 EventId =:= ExpectedEventId of
                 true -> notify(Tenant, To, Row, ConvSeq);
                 false -> {error, committed_delivery_mismatch}
             end;
