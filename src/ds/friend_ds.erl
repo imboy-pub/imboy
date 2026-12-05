@@ -7,7 +7,7 @@
 -export([is_friend_fields/3]).
 -export([friends_fields_map/3]).
 %% 新增：联合查询函数
--export([check_relationship/2]).
+-export([check_relationship/2, check_relationship_result/2]).
 -export([list_by_uid/1]).
 -export([page_by_uid/1, page_by_uid/3]).
 -export([page_by_cid/4]).
@@ -395,6 +395,15 @@ convert_friend_ids(Row) ->
 %% @doc 朋友关系和黑名单联合查询
 -spec check_relationship(integer(), integer()) -> {boolean(), boolean()}.
 check_relationship(FromUid, ToUid) ->
+    case check_relationship_result(FromUid, ToUid) of
+        unavailable -> {false, true};
+        Relationship -> Relationship
+    end.
+
+%% Ordinary C2C distinguishes a failed read from an authoritative denial.
+%% Reuse the existing cache key and successful tuple representation.
+-spec check_relationship_result(integer(), integer()) -> {boolean(), boolean()} | unavailable.
+check_relationship_result(FromUid, ToUid) ->
     Key = {check_relationship3, FromUid, ToUid},
     Fun = fun() ->
         % 使用 LEFT JOIN 同时查询好友关系和黑名单状态
@@ -417,10 +426,8 @@ check_relationship(FromUid, ToUid) ->
                 is_boolean(IsFriend), is_boolean(InDenylist)
             ->
                 {IsFriend, InDenylist};
-            {error, _Reason} ->
-                imboy_cache:uncached({false, true});
             _ ->
-                imboy_cache:uncached({false, true})
+                imboy_cache:uncached(unavailable)
         end
     end,
     imboy_cache:memo(Fun, Key, ?CACHE_TTL_FRIEND).

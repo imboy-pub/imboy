@@ -6,7 +6,7 @@ c2c_success_sends_server_ack_and_dispatch_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -133,7 +133,7 @@ c2c_not_friend_returns_reply_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {false, 0} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {false, 0} end}
             ]},
             {ai_agent_ds, [
                 %% ToId=456 非 agent：好友校验原样生效
@@ -160,7 +160,7 @@ c2c_in_denylist_returns_reply_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, 2} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, 2} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -193,7 +193,7 @@ c2c_to_enabled_agent_skips_friend_check_test_() ->
             {friend_ds, [
                 %% 非好友 + 未拉黑（check_relationship 真实协议为 {boolean(), boolean()}）：
                 %% 无豁免时会被 not_a_friend 拒绝
-                {'check_relationship', 2, fun(456, 123) -> {false, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {false, false} end}
             ]},
             {ai_agent_ds, [
                 %% ToId=456 是启用中 agent → 应豁免好友校验
@@ -262,7 +262,7 @@ c2c_to_agent_still_blocked_when_denylisted_test_() ->
         [
             {friend_ds, [
                 %% 用户拉黑了 agent（InDenylist=2）：黑名单优先，仍拒发
-                {'check_relationship', 2, fun(456, 123) -> {false, 2} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {false, 2} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> {true, #{}} end}
@@ -288,7 +288,7 @@ c2c_to_non_agent_keeps_friend_check_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {false, 0} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {false, 0} end}
             ]},
             {ai_agent_ds, [
                 %% 普通用户不是 agent：好友校验原样生效
@@ -315,7 +315,7 @@ c2c_reply_to_missing_message_emits_msg_not_found_reply_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -432,7 +432,7 @@ c2c_plaintext_blocked_when_encryption_required_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -483,7 +483,7 @@ c2c_plaintext_allowed_for_agent_peer_when_encryption_required_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {false, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {false, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> {true, #{<<"role_status">> => 1}} end}
@@ -549,7 +549,7 @@ c2c_e2ee_message_allowed_when_encryption_required_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -1832,7 +1832,7 @@ c2c_duplicate_resend_acks_without_redelivery_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -1919,7 +1919,7 @@ policy_config_meck(Caps) ->
 c2c_pipeline_mecks() ->
     [
         {friend_ds, [
-            {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+            {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
         ]},
         {ai_agent_ds, [
             {'is_agent', 1, fun(_) -> false end}
@@ -2179,7 +2179,7 @@ c2c_agent_gate_rejection_zero_side_effects_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
@@ -2269,7 +2269,7 @@ c2c_stage_failure_no_ack_no_dispatch_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}
