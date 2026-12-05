@@ -168,6 +168,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -214,6 +215,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -268,6 +270,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -313,6 +316,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -358,6 +362,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -479,6 +484,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -524,6 +530,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -570,6 +577,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -617,6 +625,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -662,6 +671,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -714,6 +724,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -759,6 +770,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -804,6 +816,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -918,6 +931,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -963,6 +977,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1009,6 +1024,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1056,6 +1072,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1101,6 +1118,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1153,6 +1171,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1198,6 +1217,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1243,6 +1263,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1349,6 +1370,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1394,6 +1416,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1440,6 +1463,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1494,6 +1518,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1539,6 +1564,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1584,6 +1610,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1712,6 +1739,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1757,6 +1785,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1803,6 +1832,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1857,6 +1887,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1902,6 +1933,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -1947,6 +1979,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2083,6 +2116,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2128,6 +2162,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2174,6 +2209,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2220,6 +2256,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2265,6 +2302,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2316,6 +2354,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2361,6 +2400,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2535,6 +2575,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2580,6 +2621,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2626,6 +2668,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2672,6 +2715,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2717,6 +2761,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2768,6 +2813,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2813,6 +2859,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -2985,6 +3032,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3030,6 +3078,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3076,6 +3125,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3122,6 +3172,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3167,6 +3218,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3218,6 +3270,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3263,6 +3316,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3373,6 +3427,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3418,6 +3473,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3464,6 +3520,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3510,6 +3567,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3555,6 +3613,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3606,6 +3665,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3651,6 +3711,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3695,6 +3756,7 @@ paths:
                         - version_conflict
                         - resource_conflict
                         - seat_limit_exceeded
+                        - cs_session_required
                       message:
                         type: string
                         description: 人类可读说明（文案不保证稳定）
@@ -3943,6 +4005,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -3988,6 +4051,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4034,6 +4098,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4080,6 +4145,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4125,6 +4191,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4176,6 +4243,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4221,6 +4289,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4475,6 +4544,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4520,6 +4590,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4566,6 +4637,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4613,6 +4685,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4658,6 +4731,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4705,6 +4779,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4750,6 +4825,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4795,6 +4871,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4936,6 +5013,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -4981,6 +5059,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5027,6 +5106,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5081,6 +5161,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5126,6 +5207,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5171,6 +5253,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5308,6 +5391,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5353,6 +5437,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5399,6 +5484,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5453,6 +5539,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5498,6 +5585,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5543,6 +5631,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5673,6 +5762,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5718,6 +5808,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5764,6 +5855,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5811,6 +5903,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5856,6 +5949,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5901,6 +5995,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5953,6 +6048,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -5998,6 +6094,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6043,6 +6140,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6165,6 +6263,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6210,6 +6309,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6256,6 +6356,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6303,6 +6404,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6355,6 +6457,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6400,6 +6503,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6445,6 +6549,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6566,6 +6671,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6611,6 +6717,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6657,6 +6764,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6704,6 +6812,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6749,6 +6858,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6801,6 +6911,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6846,6 +6957,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6891,6 +7003,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -6995,6 +7108,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7040,6 +7154,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7086,6 +7201,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7133,6 +7249,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7178,6 +7295,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7230,6 +7348,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7275,6 +7394,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7320,6 +7440,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7460,6 +7581,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7505,6 +7627,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7551,6 +7674,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7598,6 +7722,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7650,6 +7775,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7695,6 +7821,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7740,6 +7867,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7861,6 +7989,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7906,6 +8035,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7952,6 +8082,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -7999,6 +8130,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8044,6 +8176,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8089,6 +8222,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8141,6 +8275,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8186,6 +8321,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8231,6 +8367,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8350,6 +8487,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8395,6 +8533,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8441,6 +8580,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8488,6 +8628,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8533,6 +8674,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8578,6 +8720,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8630,6 +8773,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8675,6 +8819,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8720,6 +8865,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8884,6 +9030,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8929,6 +9076,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -8975,6 +9123,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9022,6 +9171,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9067,6 +9217,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9112,6 +9263,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9164,6 +9316,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9209,6 +9362,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9254,6 +9408,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9453,6 +9608,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9498,6 +9654,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9544,6 +9701,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9591,6 +9749,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9636,6 +9795,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9681,6 +9841,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9733,6 +9894,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9778,6 +9940,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -9823,6 +9986,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10018,6 +10182,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10063,6 +10228,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10109,6 +10275,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10156,6 +10323,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10201,6 +10369,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10246,6 +10415,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10298,6 +10468,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10343,6 +10514,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10388,6 +10560,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10587,6 +10760,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10636,6 +10810,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10685,6 +10860,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10730,6 +10906,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10776,6 +10953,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10823,6 +11001,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10879,6 +11058,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10924,6 +11104,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -10969,6 +11150,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11089,6 +11271,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11134,6 +11317,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11180,6 +11364,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11227,6 +11412,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11272,6 +11458,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11324,6 +11511,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11369,6 +11557,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11414,6 +11603,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11577,6 +11767,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11622,6 +11813,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11668,6 +11860,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11715,6 +11908,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11760,6 +11954,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11812,6 +12007,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11857,6 +12053,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -11902,6 +12099,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12021,6 +12219,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12066,6 +12265,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12112,6 +12312,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12159,6 +12360,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12204,6 +12406,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12249,6 +12452,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12301,6 +12505,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12346,6 +12551,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12391,6 +12597,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12564,6 +12771,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12609,6 +12817,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12655,6 +12864,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12702,6 +12912,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12754,6 +12965,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12799,6 +13011,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -12844,6 +13057,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13027,6 +13241,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13073,6 +13288,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13127,6 +13343,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13172,6 +13389,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13217,6 +13435,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13318,6 +13537,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13363,6 +13583,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13409,6 +13630,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13456,6 +13678,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13501,6 +13724,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13553,6 +13777,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13598,6 +13823,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13643,6 +13869,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13759,6 +13986,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13804,6 +14032,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13850,6 +14079,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13897,6 +14127,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13949,6 +14180,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -13994,6 +14226,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14039,6 +14272,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14165,6 +14399,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14210,6 +14445,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14256,6 +14492,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14310,6 +14547,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14355,6 +14593,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14400,6 +14639,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14519,6 +14759,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14564,6 +14805,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14610,6 +14852,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14657,6 +14900,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14702,6 +14946,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14754,6 +14999,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14799,6 +15045,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14844,6 +15091,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -14980,6 +15228,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15025,6 +15274,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15071,6 +15321,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15125,6 +15376,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15170,6 +15422,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15215,6 +15468,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15354,6 +15608,7 @@ paths:
                         - version_conflict
                         - resource_conflict
                         - seat_limit_exceeded
+                        - cs_session_required
                       message:
                         type: string
                         description: 人类可读说明（文案不保证稳定）
@@ -15393,6 +15648,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15438,6 +15694,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15484,6 +15741,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15531,6 +15789,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15583,6 +15842,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15628,6 +15888,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15673,6 +15934,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15794,6 +16056,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15839,6 +16102,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15885,6 +16149,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15932,6 +16197,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -15984,6 +16250,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16029,6 +16296,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16074,6 +16342,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16222,6 +16491,7 @@ paths:
                         - version_conflict
                         - resource_conflict
                         - seat_limit_exceeded
+                        - cs_session_required
                       message:
                         type: string
                         description: 人类可读说明（文案不保证稳定）
@@ -16261,6 +16531,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16306,6 +16577,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16352,6 +16624,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16399,6 +16672,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16451,6 +16725,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16496,6 +16771,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16541,6 +16817,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16727,6 +17004,7 @@ paths:
                         - version_conflict
                         - resource_conflict
                         - seat_limit_exceeded
+                        - cs_session_required
                       message:
                         type: string
                         description: 人类可读说明（文案不保证稳定）
@@ -16766,6 +17044,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16811,6 +17090,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16857,6 +17137,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16904,6 +17185,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -16956,6 +17238,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17001,6 +17284,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17046,6 +17330,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17223,6 +17508,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17268,6 +17554,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17314,6 +17601,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17368,6 +17656,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17413,6 +17702,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17458,6 +17748,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17569,6 +17860,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17614,6 +17906,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17660,6 +17953,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17707,6 +18001,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17759,6 +18054,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17804,6 +18100,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17849,6 +18146,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -17999,6 +18297,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18044,6 +18343,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18090,6 +18390,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18144,6 +18445,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18189,6 +18491,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18234,6 +18537,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18338,6 +18642,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18383,6 +18688,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18429,6 +18735,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18476,6 +18783,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18521,6 +18829,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18573,6 +18882,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18618,6 +18928,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18663,6 +18974,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18850,6 +19162,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18895,6 +19208,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18941,6 +19255,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -18988,6 +19303,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19040,6 +19356,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19085,6 +19402,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19130,6 +19448,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19237,6 +19556,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19282,6 +19602,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19328,6 +19649,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19375,6 +19697,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19420,6 +19743,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19472,6 +19796,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19517,6 +19842,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19562,6 +19888,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19734,6 +20061,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19779,6 +20107,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19825,6 +20154,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19872,6 +20202,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19917,6 +20248,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -19969,6 +20301,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20014,6 +20347,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20059,6 +20393,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20454,6 +20789,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20499,6 +20835,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20545,6 +20882,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20592,6 +20930,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20637,6 +20976,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20682,6 +21022,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20734,6 +21075,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20779,6 +21121,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -20824,6 +21167,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21247,6 +21591,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21292,6 +21637,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21338,6 +21684,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21385,6 +21732,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21437,6 +21785,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21482,6 +21831,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21527,6 +21877,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21636,6 +21987,7 @@ paths:
                         - version_conflict
                         - resource_conflict
                         - seat_limit_exceeded
+                        - cs_session_required
                       message:
                         type: string
                         description: 人类可读说明（文案不保证稳定）
@@ -21675,6 +22027,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21720,6 +22073,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21766,6 +22120,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21813,6 +22168,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21865,6 +22221,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21910,6 +22267,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -21955,6 +22313,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22089,6 +22448,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22134,6 +22494,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22180,6 +22541,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22227,6 +22589,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22279,6 +22642,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22324,6 +22688,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22369,6 +22734,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22487,6 +22853,7 @@ paths:
                         - version_conflict
                         - resource_conflict
                         - seat_limit_exceeded
+                        - cs_session_required
                       message:
                         type: string
                         description: 人类可读说明（文案不保证稳定）
@@ -22526,6 +22893,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22571,6 +22939,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22617,6 +22986,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22664,6 +23034,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22716,6 +23087,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22761,6 +23133,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
@@ -22806,6 +23179,7 @@ paths:
                           - version_conflict
                           - resource_conflict
                           - seat_limit_exceeded
+                          - cs_session_required
                         message:
                           type: string
                           description: 人类可读说明（文案不保证稳定）
