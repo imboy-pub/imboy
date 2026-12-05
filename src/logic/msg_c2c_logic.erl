@@ -22,7 +22,7 @@
 %% 直接约束边界语义（== 窗口在窗内，> 窗口过期）与低可信回退行为。
 -export([trusted_window_decision/2]).
 -ifdef(TEST).
--export([trusted_window_decision/3]).
+-export([trusted_window_decision/3, journal_cutover_route/2, journal_plain_text/3]).
 -endif.
 
 -include("chat.hrl").
