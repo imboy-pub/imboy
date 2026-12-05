@@ -25,20 +25,20 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
     Loads = [A || {apply, {application, load, [{application, A, _}]}} <- Instructions],
     Starts = [A || {apply, {application, start_boot, [A, _]}} <- Instructions],
     true = lists:member(imboy, Starts),
+    Optional = [aten, gen_batch_server, seshat, ra, imboy_journal],
     lists:foreach(fun(A) ->
         true = lists:member(A, Loads),
         false = lists:member(A, Starts)
-    end, [ra, imboy_journal]),
+    end, Optional),
     ok = application:load(imboy),
     {ok, Required} = application:get_key(imboy, applications),
-    [] = [A || A <- [ra, imboy_journal], lists:member(A, Required)],
+    [] = [A || A <- Optional, lists:member(A, Required)],
 
     Dir = os:getenv("JOURNAL_SMOKE_DIR"),
     ok = application:set_env(imboy_journal, data_dir, Dir, [{persistent, true}]),
     Idle = fun() ->
         Running = application:which_applications(),
-        false = lists:keymember(imboy_journal, 1, Running),
-        false = lists:keymember(ra, 1, Running),
+        [] = [A || A <- Optional, lists:keymember(A, 1, Running)],
         undefined = whereis(ra_sup),
         undefined = whereis(imboy_journal_cluster),
         {error, enoent} = file:read_file_info(Dir)
