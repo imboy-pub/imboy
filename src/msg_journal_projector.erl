@@ -69,23 +69,72 @@ init_projector(ConsumerId) ->
         retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
         max_partitions_per_poll => env(projector_max_partitions_per_poll, 8),
         partition_cursor => undefined,
-        partition_retries => #{}
+        partition_retries => #{},
+        %% O-1（M06J 合同 §7）：身份必须与**运行中的 journal** required_consumers
+        %% 精确一致——首轮 poll 时经 overview() 探针验证；cluster 模式下 journal
+        %% 可能尚未就绪（member_not_ready），此时延迟重试而非失败。
+        ownership_verified => false,
+        %% 错误动作表（M06J §1/§3）：sequence_reclaimed / 损坏三兄弟 / checkpoint
+        %% unknown_consumer·invalid_checkpoint 为 fatal —— fail-closed 停消费
+        %% （进程保留以便 status 观测与告警，绝不当作空页继续推进）。
+        halted => false,
+        halted_reason => undefined
     },
     self() ! poll,
     {ok, State}.
 
 handle_call(status, _From, State) ->
     {reply, maps:without([callback], State), State};
-handle_call({run_partition, Partition}, _From, State) ->
-    {Result, NewState} = project_partition(Partition, State),
-    {reply, Result, NewState};
+handle_call({run_partition, Partition}, _From, State0) ->
+    case maps:get(halted, State0, false) of
+        true ->
+            %% fail-closed halt 生效期：诊断钩子同样短路（M06J 错误动作表）
+            Reason = maps:get(halted_reason, State0, undefined),
+            {reply, {error, {projection_halted, Reason}}, State0};
+        false ->
+            run_partition_call(Partition, State0)
+    end;
 handle_call(_Request, _From, State) ->
     {reply, {error, unsupported_call}, State}.
+
+run_partition_call(Partition, State0) ->
+    case ensure_ownership(State0) of
+        {ok, State} ->
+            {Result, NewState} = project_partition(Partition, State),
+            {reply, Result, NewState};
+        {{halt, Reason}, State} ->
+            Halted = halt_projector(Reason, State),
+            {reply, {error, {projection_halted, Reason}}, Halted};
+        {defer, State} ->
+            {reply, {error, ownership_probe_deferred}, State}
+    end.
 
 handle_cast(_Message, State) ->
     {noreply, State}.
 
-handle_info(poll, #{running := false} = State) ->
+handle_info(poll, #{running := false, halted := false} = State0) ->
+    case ensure_ownership(State0) of
+        {ok, State} ->
+            poll_partitions(State);
+        {{halt, Reason}, State} ->
+            {noreply, halt_projector(Reason, State)};
+        {defer, State} ->
+            %% journal 未就绪（single 冷启/cluster 引导窗口）：退避重试探针
+            {noreply, schedule_discovery_retry(State)}
+    end;
+handle_info(poll, State) ->
+    %% running=true（上一轮未收尾）或 halted=true：halted 不再排程任何轮询
+    case maps:get(halted, State, false) of
+        true ->
+            {noreply, State};
+        false ->
+            erlang:send_after(maps:get(poll_ms, State), self(), poll),
+            {noreply, State}
+    end;
+handle_info(_Info, State) ->
+    {noreply, State}.
+
+poll_partitions(State) ->
     case journal_partitions(State) of
         {ok, Partitions} ->
             State0 = prune_partition_retries(Partitions, State),
@@ -96,23 +145,65 @@ handle_info(poll, #{running := false} = State) ->
             ),
             NewState0 = lists:foldl(
                 fun({Partition, HighSeq}, AccState) ->
-                    project_partition_if_due(Partition, HighSeq, AccState)
+                    %% fail-closed：本批余下分区不再消费（M06J 错误动作表）
+                    case maps:get(halted, AccState, false) of
+                        true -> AccState;
+                        false -> project_partition_if_due(Partition, HighSeq, AccState)
+                    end
                 end,
                 State0#{running => true},
                 Selected
             ),
             NewState1 = NewState0#{partition_cursor => NextCursor},
-            NewState = schedule_partition_poll(NewState1#{running => false}),
-            {noreply, NewState};
+            case maps:get(halted, NewState1, false) of
+                true ->
+                    %% halted：不再排程任何轮询（进程保留供 status/告警观测）
+                    {noreply, NewState1#{running => false}};
+                false ->
+                    NewState = schedule_partition_poll(NewState1#{running => false}),
+                    {noreply, NewState}
+            end;
         {error, Reason} ->
             NewState = schedule_discovery_retry(State#{last_error => {list_partitions, Reason}}),
             {noreply, NewState}
-    end;
-handle_info(poll, State) ->
-    erlang:send_after(maps:get(poll_ms, State), self(), poll),
-    {noreply, State};
-handle_info(_Info, State) ->
-    {noreply, State}.
+    end.
+
+%% O-1：运行时身份探针。已验证 → 直通；journal 不可用 → defer（退避重试）；
+%% overview 成功但消费者不在 required_consumers → 配置漂移，fail-closed halt
+%% （未注册身份的读取可能撞 sequence_reclaimed，M06J §1）。
+ensure_ownership(State = #{ownership_verified := true}) ->
+    {ok, State};
+ensure_ownership(State = #{consumer_id := Consumer}) ->
+    case query_reply(imboy_journal:overview()) of
+        {ok, #{required_consumers := Required}} when is_list(Required) ->
+            case lists:member(Consumer, Required) of
+                true ->
+                    {ok, State#{ownership_verified => true}};
+                false ->
+                    {{halt, {consumer_not_required_by_journal, Consumer}}, State#{
+                        ownership_verified => false
+                    }}
+            end;
+        {ok, Overview} when is_map(Overview) ->
+            {{halt, {journal_overview_missing_required_consumers, Overview}}, State#{
+                ownership_verified => false
+            }};
+        _Unavailable ->
+            {defer, State}
+    end.
+
+halt_projector(Reason, State) ->
+    ok = logger:error(
+        "[msg_journal_projector] FAIL-CLOSED halt: ~p — consumer stops consuming; "
+        "operator intervention required (M06J error-action table)",
+        [Reason]
+    ),
+    State#{
+        halted => true,
+        halted_reason => Reason,
+        last_error => {halted, Reason},
+        partition_retries => #{}
+    }.
 
 terminate(_Reason, _State) ->
     ok.
@@ -156,10 +247,20 @@ project_validated_page(Callback, Consumer, Partition, Events, State) ->
                     %% Retry/error state is cleared by clear_partition_retry/2
                     %% for this partition only; keep other partitions' errors visible.
                     {ok, State#{projected_batches => maps:get(projected_batches, State) + 1}};
-                Error ->
-                    {{error, {journal_checkpoint_failed, Error}}, State#{
-                        last_error => {journal_checkpoint, Error}
-                    }}
+                %% O-7：{timeout,_} = unknown-outcome，等值幂等重试——重试轮以
+                %% checkpoint_position 复核实际提交值，读取游标不前跳。
+                {timeout, _} = TimedOut ->
+                    {{error, {journal_checkpoint_failed, TimedOut}}, State#{
+                        last_error => {journal_checkpoint, TimedOut}
+                    }};
+                %% 错误动作表（M06J §3）：unknown_consumer=配置漂移、
+                %% invalid_checkpoint=游标回归/超前（程序 bug）——fail-closed
+                %% 停机告警，不得静默重试；机器回执与已投影 LastSeq 不等=契约违约。
+                CheckpointError ->
+                    {
+                        {error, {projection_halted, {journal_checkpoint_failed, CheckpointError}}},
+                        halt_projector({journal_checkpoint_failed, CheckpointError}, State)
+                    }
             end;
         {error, Reason} ->
             {{error, {projection_failed, Reason}}, State#{last_error => {projection, Reason}}}
@@ -206,13 +307,42 @@ project_from_position(Partition, Position, State) ->
             {ok, State};
         {timeout, _} = TimedOut ->
             {{error, TimedOut}, State#{last_error => TimedOut}};
+        %% 错误动作表（M06J §1）：page_size_exceeded 可自愈——按 journal
+        %% max_read_page_size 钳制后重读（配置收敛，非数据损坏）。
+        {error, page_size_exceeded} ->
+            Clamped = journal_max_read_page_size(),
+            ok = logger:warning(
+                "[msg_journal_projector] batch_size ~p exceeded journal page limit; "
+                "clamping to ~p",
+                [BatchSize, Clamped]
+            ),
+            project_from_position(Partition, Position, State#{batch_size => Clamped});
+        %% required 消费者读到 sequence_reclaimed = 数据已不可补（回收下界越过
+        %% 自己的 checkpoint：配置漂移/外部推进）——告警+停机，绝不当作空页。
+        %% 损坏三兄弟（sequence_index_gap/metadata_missing/index_error）同理 fail-closed。
+        {error, {Fatal, _}} = Error when
+            Fatal =:= sequence_reclaimed;
+            Fatal =:= sequence_index_gap;
+            Fatal =:= sequence_metadata_missing;
+            Fatal =:= sequence_index_error
+        ->
+            {
+                {error, {projection_halted, Error}},
+                halt_projector({journal_read_failed, Error}, State)
+            };
         Error ->
             {{error, {journal_read_failed, Error}}, State#{last_error => {journal_read, Error}}}
     end.
 
+journal_max_read_page_size() ->
+    application:get_env(imboy_journal, max_read_page_size, 1000).
+
 read_page(Partition, FromSeq, BatchSize, Timeout) ->
+    %% 双保险钳制：init 校验只看 batch_size>0；journal 侧 page_size_exceeded
+    %% 才是硬上限（max_read_page_size 默认 1000）。
+    Effective = min(BatchSize, journal_max_read_page_size()),
     normalize_page_result(
-        imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout)
+        imboy_journal:read_partition_page(Partition, FromSeq, Effective, Timeout)
     ).
 
 normalize_page_result({ok, {ok, Events}, _ServerId}) when is_list(Events) ->
@@ -288,7 +418,14 @@ project_partition_if_due(Partition, HighSeq, State) ->
                 {ok, NextState} ->
                     clear_partition_retry(Partition, NextState);
                 {{error, Reason}, NextState} ->
-                    record_partition_retry(Partition, Reason, NextState)
+                    case maps:get(halted, NextState, false) of
+                        true ->
+                            %% fail-closed halt：halt 语义不被 per-partition
+                            %% retry 状态覆盖（last_error 保持 {halted, _}）
+                            NextState;
+                        false ->
+                            record_partition_retry(Partition, Reason, NextState)
+                    end
             end
     end.
 

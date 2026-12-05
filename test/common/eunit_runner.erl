@@ -124,6 +124,13 @@ eunit_setup() ->
     load_test_config(),
     %% Journal is a normal OTP dependency in the test VM. Isolate its single-node
     %% WAL in a per-VM absolute temp directory; tests never use checkout data/.
+    %% M06-B（2026-12-06）：imboy_journal 段已进 sys.config.example（M03-B 起），
+    %% -config 口径会在 application:load 时覆写 load 前的 set_env（OTP 语义），
+    %% data_dir 回落 /var/lib/imboy/journal → ensure_storage_format_marker 的
+    %% ensure_dir 在 macOS enoent → imboy_journal_sup start_error 循环 →
+    %% eunit_app_boot_failed（worker_pg/recovery_pg 实证）。先 load 再 set_env，
+    %% 与 msg_journal_projector_tests 的 wal_replay 夹具同序。
+    ok = application:load(imboy_journal),
     application:set_env(imboy_journal, mode, single),
     application:set_env(
         imboy_journal,

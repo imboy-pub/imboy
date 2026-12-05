@@ -251,31 +251,337 @@ checkpoint_requires_exact_machine_ack() ->
     Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
     Page = [#{partition_key => Partition, partition_seq => 1}],
+    %% 错误动作表（M06J §3）：checkpoint 收到 unknown_consumer（配置漂移）或
+    %% invalid_checkpoint（游标回归/超前）或机器回执与已投影 LastSeq 不等
+    %% （契约违约）→ fail-closed halt 停机告警，不得静默重试。
+    lists:foreach(
+        fun(MachineReply) ->
+            ok = meck:new(imboy_journal, [no_link]),
+            meck:expect(imboy_journal, list_partitions, 0, {ok, [], node()}),
+            meck:expect(
+                imboy_journal,
+                overview,
+                0,
+                {ok, #{required_consumers => [Consumer]}, node()}
+            ),
+            meck:expect(imboy_journal, checkpoint_position, 2, {ok, 0}),
+            meck:expect(imboy_journal, read_partition_page, 4, {ok, {ok, Page}, node()}),
+            ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
+            ok = application:set_env(imboy, projector_consumer_id, Consumer),
+            ok = application:set_env(
+                imboy, projector_callback, msg_journal_projector_test_callback
+            ),
+            {ok, Pid} = msg_journal_projector:start_link(),
+            Reply = {ok, MachineReply, node()},
+            meck:expect(imboy_journal, checkpoint, 4, Reply),
+            ?assertEqual(
+                {error, {projection_halted, {journal_checkpoint_failed, Reply}}},
+                msg_journal_projector:run_partition_once(Partition)
+            ),
+            ?assertMatch(
+                #{
+                    projected_batches := 0,
+                    halted := true,
+                    halted_reason := {journal_checkpoint_failed, Reply}
+                },
+                msg_journal_projector:status()
+            ),
+            %% halt 后同分区直接调用被短路（不再触发任何 journal 交互）
+            #{halted := true} = msg_journal_projector:status(),
+            ok = gen_server:stop(Pid),
+            ok = meck:unload(imboy_journal)
+        end,
+        [{error, unknown_consumer}, {error, invalid_checkpoint}, {ok, checkpointed, 2}]
+    ).
+
+%% ── M06-B：错误动作表（M06J §1/§3）fail-closed halt ──────────────────
+
+fatal_read_halts_consumer_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun fatal_read_halts_consumer/0) end}.
+
+fatal_read_halts_consumer() ->
+    Consumer = <<"postgres-projector-v1">>,
+    Partition = <<"c2c:1:2">>,
+    %% sequence_reclaimed：required 消费者读到即配置漂移/外部推进——数据不可补，
+    %% 告警+停机，绝不当作空页；损坏三兄弟同理 fail-closed。
+    FatalErrors = [
+        {sequence_reclaimed, 5},
+        {sequence_index_gap, 3, 5},
+        {sequence_metadata_missing, 3, <<"evt-1">>},
+        {sequence_index_error, 3}
+    ],
+    lists:foreach(
+        fun(Fatal) ->
+            ok = meck:new(imboy_journal, [no_link]),
+            meck:expect(
+                imboy_journal,
+                overview,
+                0,
+                {ok, #{required_consumers => [Consumer]}, node()}
+            ),
+            meck:expect(imboy_journal, checkpoint_position, 2, {ok, 0}),
+            meck:expect(
+                imboy_journal,
+                read_partition_page,
+                4,
+                {ok, {error, Fatal}, node()}
+            ),
+            ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
+            ok = application:set_env(imboy, projector_consumer_id, Consumer),
+            ok = application:set_env(
+                imboy,
+                projector_callback,
+                msg_journal_projector_test_callback
+            ),
+            {ok, Pid} = msg_journal_projector:start_link(),
+            ?assertEqual(
+                {error, {projection_halted, {journal_read_failed, Fatal}}},
+                msg_journal_projector:run_partition_once(Partition)
+            ),
+            Status = msg_journal_projector:status(),
+            ?assertMatch(#{halted := true}, Status),
+            ?assertEqual(
+                {journal_read_failed, Fatal},
+                maps:get(halted_reason, Status)
+            ),
+            %% 进程保留（观测/告警用），但不再消费：后续直接调用短路
+            ?assertEqual(
+                {error, {projection_halted, {journal_read_failed, Fatal}}},
+                msg_journal_projector:run_partition_once(Partition)
+            ),
+            ?assert(is_process_alive(Pid)),
+            ok = gen_server:stop(Pid),
+            ok = meck:unload(imboy_journal)
+        end,
+        FatalErrors
+    ).
+
+%% ── M06-B：O-7 checkpoint {timeout,_} 幂等重试，不推进读取游标 ────────
+
+checkpoint_timeout_retries_idempotently_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun checkpoint_timeout_retries/0) end}.
+
+checkpoint_timeout_retries() ->
+    Consumer = <<"postgres-projector-v1">>,
+    Partition = <<"c2c:1:2">>,
+    Page = [#{partition_key => Partition, partition_seq => 1}],
     ok = meck:new(imboy_journal, [no_link]),
-    %% storage_engine/0 no longer exists on the WAL-only journal facade.
+    meck:expect(
+        imboy_journal,
+        overview,
+        0,
+        {ok, #{required_consumers => [Consumer]}, node()}
+    ),
     meck:expect(imboy_journal, list_partitions, 0, {ok, [], node()}),
     meck:expect(imboy_journal, checkpoint_position, 2, {ok, 0}),
     meck:expect(imboy_journal, read_partition_page, 4, {ok, {ok, Page}, node()}),
+    %% timeout = unknown-outcome：PG 已提交但 journal 回执未知
+    meck:expect(imboy_journal, checkpoint, 4, {timeout, node()}),
     ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
     ok = application:set_env(imboy, projector_consumer_id, Consumer),
     ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
     {ok, Pid} = msg_journal_projector:start_link(),
+    ?assertEqual(
+        {error, {journal_checkpoint_failed, {timeout, node()}}},
+        msg_journal_projector:run_partition_once(Partition)
+    ),
+    %% 不是 halt：退避重试状态（O-7 允许幂等重试）
+    ?assertMatch(#{halted := false}, msg_journal_projector:status()),
+    %% 复核轮：checkpoint 实际已提交（timeout 期间多数派落盘）→ checkpoint_position
+    %% 复核跳过重投影（读取游标不前跳、无重复副作用，O-7 合同）；
+    %% 契约：空页/已追平的回执是 ok（(Result, NewState) 元组的 Result 位）
+    meck:expect(imboy_journal, checkpoint_position, 2, {ok, 1}),
+    meck:expect(imboy_journal, read_partition_page, 4, {ok, {ok, []}, node()}),
+    ?assertEqual(ok, msg_journal_projector:run_partition_once(Partition)),
+    ?assertMatch(
+        #{projected_batches := 0, halted := false},
+        msg_journal_projector:status()
+    ),
+    ok = gen_server:stop(Pid),
+    ok = meck:unload(imboy_journal).
+
+%% ── M06-B：page_size 钳制（错误动作表：page_size_exceeded 可自愈）──────
+
+batch_size_clamped_to_journal_limit_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun batch_size_clamped/0) end}.
+
+batch_size_clamped() ->
+    Consumer = <<"postgres-projector-v1">>,
+    Partition = <<"c2c:1:2">>,
+    ok = meck:new(imboy_journal, [no_link]),
+    Owner = self(),
+    meck:expect(
+        imboy_journal,
+        overview,
+        0,
+        {ok, #{required_consumers => [Consumer]}, node()}
+    ),
+    meck:expect(imboy_journal, list_partitions, 0, {ok, [], node()}),
+    meck:expect(imboy_journal, checkpoint_position, 2, {ok, 0}),
+    meck:expect(
+        imboy_journal,
+        read_partition_page,
+        4,
+        fun(_P, _From, Limit, _T) ->
+            %% meck fun 在调用方（projector 进程）内执行，显式回投测试进程
+            Owner ! {read_limit, Limit},
+            {ok, {ok, []}, node()}
+        end
+    ),
+    ok = application:set_env(imboy_journal, required_consumers, [Consumer]),
+    ok = application:set_env(imboy_journal, max_read_page_size, 5),
+    ok = application:set_env(imboy, projector_consumer_id, Consumer),
+    ok = application:set_env(imboy, projector_batch_size, 2000),
+    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+    {ok, Pid} = msg_journal_projector:start_link(),
+    ?assertEqual(ok, msg_journal_projector:run_partition_once(Partition)),
+    Limits = [L || {read_limit, L} <- collect_messages(2)],
+    ?assert(Limits =/= []),
+    ?assert(lists:all(fun(L) -> L =< 5 end, Limits)),
+    ok = gen_server:stop(Pid),
+    ok = application:unset_env(imboy, projector_batch_size),
+    application:unset_env(imboy_journal, max_read_page_size),
+    ok = meck:unload(imboy_journal).
+
+%% ── M06-B：O-1 运行时身份探针 ────────────────────────────────────────
+
+live_consumer_mismatch_halts_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun live_consumer_mismatch_halts/0) end}.
+
+live_consumer_mismatch_halts() ->
+    Consumer = <<"postgres-projector-v1">>,
+    Partition = <<"c2c:1:2">>,
+    ok = meck:new(imboy_journal, [no_link]),
+    %% 运行中 journal 的 required_consumers 不含本消费者 = 配置漂移：
+    %% 禁止消费（其读取可能撞 sequence_reclaimed，M06J §1）
+    meck:expect(
+        imboy_journal,
+        overview,
+        0,
+        {ok, #{required_consumers => [<<"other-consumer">>]}, node()}
+    ),
+    ok = application:set_env(imboy, projector_consumer_id, Consumer),
+    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+    {ok, Pid} = msg_journal_projector:start_link(),
+    ?assertEqual(
+        {error, {projection_halted, {consumer_not_required_by_journal, Consumer}}},
+        msg_journal_projector:run_partition_once(Partition)
+    ),
+    ?assertMatch(
+        #{halted := true, ownership_verified := false},
+        msg_journal_projector:status()
+    ),
+    ok = gen_server:stop(Pid),
+    ok = meck:unload(imboy_journal).
+
+live_probe_deferred_when_journal_unavailable_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun live_probe_deferred/0) end}.
+
+live_probe_deferred() ->
+    Consumer = <<"postgres-projector-v1">>,
+    Partition = <<"c2c:1:2">>,
+    ok = meck:new(imboy_journal, [no_link]),
+    %% cluster 冷启/引导窗口：overview 不可用 → defer（退避重试），不误停
+    meck:expect(
+        imboy_journal,
+        overview,
+        0,
+        {error, {journal_unavailable, noproc}}
+    ),
+    ok = application:set_env(imboy, projector_consumer_id, Consumer),
+    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+    {ok, Pid} = msg_journal_projector:start_link(),
+    ?assertEqual(
+        {error, ownership_probe_deferred},
+        msg_journal_projector:run_partition_once(Partition)
+    ),
+    ?assertMatch(
+        #{halted := false, ownership_verified := false},
+        msg_journal_projector:status()
+    ),
+    ok = gen_server:stop(Pid),
+    ok = meck:unload(imboy_journal).
+
+%% ── M06-B：C-02/O-6 设备 ACK 不推进 projector checkpoint（静态审计）──
+
+device_ack_never_touches_projector_checkpoint_test() ->
+    Root = beam_path_root(),
+    CheckpointWriters = [
+        <<"src/msg_journal_projector.erl">>,
+        <<"src/repo/msg_journal_c2c_projector_callback.erl">>
+    ],
+    %% projector checkpoint 的两个写点（journal checkpoint 调用 / PG checkpoint 表）
+    %% 只允许存在于 projector 消费循环与 PG 回调
+    ?assertEqual(
+        {ok, CheckpointWriters},
+        checkpoint_writers_under(
+            Root,
+            "src",
+            [
+                <<"imboy_journal:checkpoint">>,
+                <<"msg_journal_projector_checkpoint">>
+            ]
+        )
+    ),
+    %% 设备 ACK 路径（websocket_handler CLIENT_ACK → msg_c2c_logic:c2c_client_ack
+    %% → msg_ack_logic:client_ack）与上述写点零交集
+    AckFiles = [
+        "src/api/websocket_handler.erl",
+        "src/logic/msg_c2c_logic.erl",
+        "src/logic/msg_ack_logic.erl"
+    ],
     lists:foreach(
-        fun(MachineReply) ->
-            Reply = {ok, MachineReply, node()},
-            meck:expect(imboy_journal, checkpoint, 4, Reply),
+        fun(Rel) ->
+            Path = filename:join(Root, Rel),
+            {ok, Bin} = file:read_file(Path),
             ?assertEqual(
-                {error, {journal_checkpoint_failed, Reply}},
-                msg_journal_projector:run_partition_once(Partition)
-            ),
-            ?assertMatch(
-                #{projected_batches := 0, last_error := {journal_checkpoint, Reply}},
-                msg_journal_projector:status()
+                false,
+                binary:match(Bin, <<"imboy_journal:checkpoint">>) =/= nomatch orelse
+                    binary:match(Bin, <<"msg_journal_projector_checkpoint">>) =/=
+                        nomatch
             )
         end,
-        [{error, unknown_consumer}, {ok, checkpointed, 2}]
+        AckFiles
+    ).
+
+checkpoint_writers_under(Root, Dir, Needles) ->
+    Paths = filelib:wildcard(filename:join([Root, Dir, "**", "*.erl"])),
+    Hits = lists:sort(
+        [
+            list_to_binary(path_relative(Root, P))
+         || P <- Paths,
+            begin
+                {ok, Bin} = file:read_file(P),
+                lists:any(fun(N) -> binary:match(Bin, N) =/= nomatch end, Needles)
+            end
+        ]
     ),
-    ok = gen_server:stop(Pid).
+    case Hits of
+        CheckpointWriters -> {ok, CheckpointWriters};
+        Other -> {unexpected_writers, Other}
+    end.
+
+path_relative(Root, Path) ->
+    RootS = lists:flatten(Root) ++ "/",
+    case string:prefix(lists:flatten(Path), RootS) of
+        nomatch -> Path;
+        Rest -> Rest
+    end.
+
+beam_path_root() ->
+    Beam = code:which(msg_journal_projector),
+    %% <root>/ebin/msg_journal_projector.beam → <root>
+    filename:dirname(filename:dirname(Beam)).
+
+collect_messages(N) ->
+    collect_messages(N, []).
+collect_messages(0, Acc) ->
+    lists:reverse(Acc);
+collect_messages(N, Acc) ->
+    receive
+        M -> collect_messages(N - 1, [M | Acc])
+    after 1000 -> lists:reverse(Acc)
+    end.
 
 next_projection_attempt() ->
     receive
