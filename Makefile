@@ -182,7 +182,7 @@ clean-tmp-deps.log: throttle-overrides
 endif
 throttle-overrides: $(DEPS_DIR)/throttle
 	$(verbose) set -e; \
-	test "$$(git -C $(DEPS_DIR)/throttle rev-parse HEAD)" = "4f5fb17c9d4a86ba016e7011648ae5dfe539ac01" || \
+	test "$$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C $(DEPS_DIR)/throttle rev-parse HEAD)" = "4f5fb17c9d4a86ba016e7011648ae5dfe539ac01" || \
 		{ echo "throttle checkout must match the pinned overlay base" >&2; exit 1; }; \
 	changed=0; for source in $$(find $(CURDIR)/vendor/throttle/src -name '*.erl' -type f); do \
 		relative=$${source#$(CURDIR)/vendor/throttle/}; \
