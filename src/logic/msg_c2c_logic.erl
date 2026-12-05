@@ -60,6 +60,42 @@ c2c(MsgId, CurrentUid, Data) ->
 
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
+    case journal_cutover_route(CurrentUid, ToId) of
+        legacy ->
+            c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data);
+        {journal, Mapping} ->
+            journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
+        unavailable ->
+            {reply, message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>)}
+    end.
+
+%% A failed/unknown Ra owner lookup must never fall back to PostgreSQL. Only an
+%% explicit quorum result of unowned selects the legacy writer.
+journal_cutover_route(CurrentUid, ToId) ->
+    Enabled = application:get_env(imboy, journal_enabled, false) andalso
+        application:get_env(imboy, journal_c2c_online_delivery_enabled, false),
+    case Enabled of
+        false ->
+            legacy;
+        true ->
+            Partition = msg_journal_writer:c2c_partition_key(CurrentUid, ToId),
+            case imboy_journal:partition_cutover(Partition, journal_timeout()) of
+                {ok, {ok, unowned}, _Leader} ->
+                    legacy;
+                {ok, {ok, Mapping}, _Leader} when is_map(Mapping) ->
+                    {journal, Mapping};
+                {ok, {error, _Reason}, _Leader} ->
+                    unavailable;
+                {timeout, _ServerId} ->
+                    unavailable;
+                {error, _Reason} ->
+                    unavailable;
+                _ ->
+                    unavailable
+            end
+    end.
+
+c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data) ->
     case c2c_send_decision(ToId, CurrentUid) of
         unavailable ->
             %% Connection-local notice: Flutter preserves the pending send when the id is empty.
