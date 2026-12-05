@@ -73,6 +73,14 @@ class VerifyReleaseReceiptsTest(unittest.TestCase):
         platform["schema_version"] = 2
         self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
 
+    def test_boolean_schema_version_is_rejected(self):
+        digest, platform = fixtures()
+        digest["schema_version"] = True
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+        digest, platform = fixtures()
+        platform["schema_version"] = True
+        self.assertNotEqual(self.run_check(digest, platform).returncode, 0)
+
     def test_missing_or_wrong_required_platforms_contract_fails(self):
         digest, platform = fixtures()
         platform.pop("required_platforms")
