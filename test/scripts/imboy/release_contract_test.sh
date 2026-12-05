@@ -199,7 +199,11 @@ if case == "expired-material":
 if case == "identity-drift":
     images[2] = images[2].rsplit(":", 1)[0] + ":" + "f" * 64
 evidence = {"schema_version": 1, "version": version, "images": images,
-            "operating_scope": "Synthetic isolated release", "reviews": reviews}
+            "operating_scope": "Synthetic isolated release",
+            "public_disclosure": {"status": "APPROVED", "reviewer": "Offline QA fixture",
+                                  "approved_on": today.isoformat(),
+                                  "scope": "Synthetic test-only JSON and attachment; no real records"},
+            "reviews": reviews}
 Path(destination).write_text(json.dumps(evidence), encoding="utf-8")
 PY
 }
@@ -235,7 +239,7 @@ for row in 'expired|security_assessment: review falls outside its validity perio
   prepare_promotion "$case_name" missing
   write_release_evidence "$case_name"
   promote_reject
-  grep -Fq "$expected" "$TMP/promote.err" || fail "wrong release evidence reason: $case_name"
+  grep -Fq "$expected" "$TMP/promote.err" || { echo "Expected: $expected" >&2; echo "--- stderr ---" >&2; cat "$TMP/promote.err" >&2; echo "--- stdout ---" >&2; cat "$TMP/promote.out" >&2; fail "wrong release evidence reason: $case_name"; }
   [[ ! -s "$MOCK_LOG" ]] || fail "registry was accessed despite $case_name"
   pass "release evidence check rejected $case_name before registry access"
 done

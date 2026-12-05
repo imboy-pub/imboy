@@ -166,8 +166,8 @@ class PromotionWorkflowTest(unittest.TestCase):
         validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
         promote = self.workflow.split('  promote:', 1)[1]
         self.assertIn('retention-days: 7', validate)
-        self.assertIn('name: validated-release-evidence-${{ inputs.version }}', validate)
-        self.assertIn('name: validated-release-evidence-${{ inputs.version }}', promote)
+        self.assertIn('name: public-validated-release-evidence-${{ inputs.version }}', validate)
+        self.assertIn('name: public-validated-release-evidence-${{ inputs.version }}', promote)
         self.assertIn('actions/download-artifact@v6', promote)
         self.assertIn('environment: dockerhub-production', promote)
 
@@ -187,13 +187,13 @@ class PromotionWorkflowTest(unittest.TestCase):
     def test_evidence_handoff_hash_manifest_is_created_and_verified_before_registry_login(self):
         validate = self.workflow.split('  validate:', 1)[1].split('  promote:', 1)[0]
         promote = self.workflow.split('  promote:', 1)[1]
-        self.assertIn('find . -type f ! -name .handoff.sha256 -print0 | sort -z | xargs -0 sha256sum > .handoff.sha256', validate)
+        self.assertIn('find . -type f ! -name handoff.sha256 -print0 | sort -z | xargs -0 sha256sum > handoff.sha256', validate)
         integrity = promote.index('Verify validated evidence handoff integrity')
         locate = promote.index('Locate validated release evidence')
         ghcr_login = promote.index('Login to GHCR')
         self.assertLess(integrity, locate)
         self.assertLess(locate, ghcr_login)
-        self.assertIn('sha256sum --check --strict .handoff.sha256', promote[integrity:locate])
+        self.assertIn('sha256sum --check --strict handoff.sha256', promote[integrity:locate])
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
