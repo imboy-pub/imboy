@@ -34,8 +34,7 @@ wal_drill(Dir) ->
     {ok, new, Partition, 1} = Fresh = msg_journal_writer:append(Event),
     Mapping = #{<<"partition_key">> => Partition, <<"cutover_epoch">> => 1001,
                 <<"journal_start_seq">> => 1, <<"conv_start_seq">> => 43},
-    ?assertEqual(skipped, msg_journal_c2c_delivery:after_append(Fresh, Event, Mapping)),
-    ok = application:set_env(imboy, journal_c2c_online_delivery_enabled, true),
+    ?assertEqual({error, invalid_delivery_tenant}, msg_journal_c2c_delivery:after_append(Fresh, Event, Mapping)),
     ?assertEqual({error, invalid_delivery_tenant}, msg_journal_c2c_delivery:after_append(Fresh, Event, Mapping)),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
     ?assertEqual({error, invalid_delivery_mapping}, msg_journal_c2c_delivery:after_append(

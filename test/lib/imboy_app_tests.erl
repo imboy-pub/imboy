@@ -4,17 +4,15 @@
 
 setup() ->
     Previous = {application:get_env(imboy, auto_migrate),
-                application:get_env(imboy, journal_enabled),
                 application:get_env(imboy_journal, storage_engine),
                 application:get_env(imboy_journal, mode),
                 application:get_env(imboy_journal, data_dir)},
     meck:new(imboy_migrate, [passthrough, no_link]),
     Previous.
 
-cleanup({AutoMigrate, JournalEnabled, JournalStorageEngine, JournalMode, JournalDataDir}) ->
+cleanup({AutoMigrate, JournalStorageEngine, JournalMode, JournalDataDir}) ->
     meck:unload(imboy_migrate),
     restore_env(auto_migrate, AutoMigrate),
-    restore_env(journal_enabled, JournalEnabled),
     restore_env(imboy_journal, storage_engine, JournalStorageEngine),
     restore_env(imboy_journal, mode, JournalMode),
     restore_env(imboy_journal, data_dir, JournalDataDir),
@@ -53,48 +51,33 @@ invalid_config_fails_fast() ->
     ).
 
 
-journal_startup_gate_test_() ->
+journal_startup_config_test_() ->
     {foreach, fun journal_setup/0, fun cleanup/1, [
-        fun journal_disabled_by_default/0,
-        fun journal_enabled_rejects_legacy_engine/0,
-        fun journal_enabled_rejects_relative_data_dir/0,
-        fun journal_invalid_flag_fails_fast/0
+        fun journal_rejects_legacy_engine/0,
+        fun journal_rejects_relative_data_dir/0
     ]}.
 
 journal_setup() ->
-    %% Fixture overrides must follow .app/sys.config loading, as in a release.
+    %% Fixture overrides follow .app/sys.config loading, as in a release.
     case application:load(imboy_journal) of
         ok -> ok;
         {error, {already_loaded, imboy_journal}} -> ok
     end,
     setup().
 
-journal_disabled_by_default() ->
-    application:unset_env(imboy, journal_enabled),
-    ?assertEqual(ok, imboy_app:maybe_start_journal()).
-
-journal_enabled_rejects_legacy_engine() ->
-    application:set_env(imboy, journal_enabled, true),
+journal_rejects_legacy_engine() ->
     application:unset_env(imboy_journal, storage_engine),
     ?assertError(
         {invalid_config, journal_storage_engine, legacy},
         imboy_app:maybe_start_journal()
     ).
 
-journal_enabled_rejects_relative_data_dir() ->
-    application:set_env(imboy, journal_enabled, true),
+journal_rejects_relative_data_dir() ->
     application:set_env(imboy_journal, storage_engine, wal),
     application:set_env(imboy_journal, mode, single),
     application:set_env(imboy_journal, data_dir, "data/imboy_journal"),
     ?assertError(
         {invalid_config, journal_data_dir_must_be_absolute, "data/imboy_journal"},
-        imboy_app:maybe_start_journal()
-    ).
-
-journal_invalid_flag_fails_fast() ->
-    application:set_env(imboy, journal_enabled, "yes"),
-    ?assertError(
-        {invalid_config, journal_enabled, "yes"},
         imboy_app:maybe_start_journal()
     ).
 
