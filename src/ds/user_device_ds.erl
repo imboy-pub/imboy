@@ -14,7 +14,7 @@
 -export([login_count/2]).
 -export([device_name/2]).
 -export([delete/2]).
--export([is_active/2, is_active_native/2]).
+-export([is_active/2, is_active_native/2, native_status/2]).
 -export([bump_identity_version/2]).
 -export([reconcile_olm_material/0]).
 -export([update_by_did/4]).
@@ -342,9 +342,14 @@ get_public_by_uid(Uid) -> user_device_repo:get_public_by_uid(Uid).
 
 -spec is_active_native(integer(), binary()) -> boolean().
 is_active_native(Uid, DID) ->
+    native_status(Uid, DID) =:= active.
+
+-spec native_status(integer(), binary()) -> active | revoked | unavailable.
+native_status(Uid, DID) ->
     try user_device_repo:is_active_native(Uid, DID) of
-        {ok, true} -> true;
-        _ -> false
+        {ok, true} -> active;
+        {ok, false} -> revoked;
+        _ -> unavailable
     catch
-        _:_ -> false
+        _:_ -> unavailable
     end.
