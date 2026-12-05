@@ -37,7 +37,11 @@ dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
 
 # https://github.com/rabbitmq/ra
 # A Multi-Raft implementation for Erlang and Elixir that
-dep_ra = git https://gitee.com/imboy-tripartite-deps/ra.git v2.15.4
+# Ra 3.3.0 is the Journal production consensus engine; do not mix Ra versions.
+dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
+
+# Pinned to the reviewed Journal compatibility API; update only after its CI passes.
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 0aaa42b44b5bee9f352cfa18f54e6ebef89ef479
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
