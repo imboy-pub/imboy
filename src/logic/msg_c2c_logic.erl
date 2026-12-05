@@ -256,6 +256,9 @@ journal_append_and_ack(
                             self() ! {reply, (message_policy:build_server_ack(
                                 MsgId, elib_dt:millisecond()
                             ))#{<<"conv_seq">> => ConvSeq}},
+                            _ = msg_journal_c2c_delivery:after_append(
+                                {ok, duplicate, _Partition, JournalSeq}, Event, Mapping
+                            ),
                             ok;
                         {error, _} -> {error, outcome_unknown}
                     end;
