@@ -2826,6 +2826,12 @@
   purpose: "imboy_ctl 冒烟（make smoke）"
   evidence: "Makefile:292-300; smoke_8step.sh"
 
+- path: test/smoke/journal_release_boot.sh
+  category: core
+  disposition: keep
+  purpose: "校验发布包中的 Journal 启动开关、Ra 拓扑与 WAL"
+  evidence: ".github/workflows/backend-ci.yml"
+
 - path: test/smoke/multipart_upload_smoke.sh
   category: optional
   disposition: keep

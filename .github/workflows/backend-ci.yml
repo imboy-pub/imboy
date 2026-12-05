@@ -267,6 +267,11 @@ jobs:
       - name: Run the shared core EUnit selection (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
 
+      - name: Verify Journal lifecycle in the packaged release
+        run: |
+          make rel RELX_TAR=0
+          timeout 120 bash test/smoke/journal_release_boot.sh _rel/imboy
+
   moment-eunit:
     name: Moment EUnit Gate
     runs-on: ubuntu-24.04
