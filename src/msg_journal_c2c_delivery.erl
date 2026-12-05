@@ -16,9 +16,8 @@ after_append({ok, new, Partition, Seq}, #{event_id := EventId, partition_key := 
              #{<<"partition_key">> := Partition, <<"cutover_epoch">> := Epoch,
                <<"journal_start_seq">> := JStart, <<"conv_start_seq">> := CStart})
     when is_integer(Epoch), Epoch > 0 ->
-    case {enabled(), application:get_env(imboy, journal_lease_tenant)} of
-        {false, _} -> skipped;
-        {true, {ok, {dedicated, Tenant}}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
             case msg_journal_c2c_sequence:map(Seq, JStart, CStart) of
                 {ok, ConvSeq} ->
                     try read_and_route(Tenant, EventId, Event, Seq, ConvSeq)
@@ -122,7 +121,6 @@ authorized_recipient(Tenant, Uid, Did,
                      #{current_uid := Uid, auth_did := Did, journal_session_lease := Lease} = State)
     when is_integer(Uid), Uid > 0, is_binary(Did), byte_size(Did) > 0 ->
     try
-        true = enabled(),
         native = maps:get(surface, State, native),
         {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
         {ok, #{aud := session, actor := Uid, device := Did, tenant := Tenant,
@@ -139,9 +137,6 @@ authorized_recipient(Tenant, Uid, Did,
         false
     end;
 authorized_recipient(_, _, _, _) -> false.
-
-enabled() ->
-    true.
 
 timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of
