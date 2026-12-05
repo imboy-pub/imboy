@@ -70,7 +70,13 @@ async def matching(ws, mid, direction):
                         msg = json.loads(raw)
                     except (ValueError, UnicodeError):
                         continue
-                    if not isinstance(msg, dict) or msg.get("id") != mid:
+                    if not isinstance(msg, dict):
+                        continue
+                    if (direction == "C2C_SERVER_ACK" and msg.get("id") == ""
+                            and msg.get("type") == "S2C" and msg.get("action") == "service_unavailable"):
+                        # Socket-level control has no message correlation. Keep waiting for the ACK.
+                        emit("sender_unavailable", awaiting_id=mid, after_deadline=late)
+                    if msg.get("id") != mid:
                         continue
                     received = msg.get("type")
                     if received == "S2C":

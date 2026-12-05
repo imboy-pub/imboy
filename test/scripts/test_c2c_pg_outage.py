@@ -135,6 +135,26 @@ class OnlineProbeTests(unittest.IsolatedAsyncioTestCase):
             if reply["type"] == "S2C":
                 self.assertEqual((logs[-1]["action"], logs[-1]["after_deadline"]), ("in_denylist", True))
 
+    async def test_uncorrelated_sender_control_is_logged_without_satisfying_ack(self):
+        async def handle(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"id": "", "type": "S2C", "action": "service_unavailable",
+                                      "payload": "private"}))
+            await ws.wait_closed()
+
+        out = io.StringIO()
+        async with serve(handle, "127.0.0.1", 0, subprotocols=["imboy-json"]) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            async with probe.client(url, "token", "did") as ws:
+                with (patch.object(probe, "RECEIPT_TIMEOUT", .1), contextlib.redirect_stdout(out),
+                      self.assertRaisesRegex(RuntimeError, "no C2C_SERVER_ACK for m")):
+                    await ws.send("start")
+                    await probe.matching(ws, "m", "C2C_SERVER_ACK")
+        control = json.loads(out.getvalue().splitlines()[0])
+        self.assertEqual((control["event"], control["awaiting_id"], control["after_deadline"]),
+                         ("sender_unavailable", "m", False))
+        self.assertNotIn("private", out.getvalue())
+
     def test_offline_credentials_must_match_the_intended_native_device(self):
         for uid, did in [("12", "other"), ("13", "bob2")]:
             with self.assertRaisesRegex(ValueError, "device-bound"):
