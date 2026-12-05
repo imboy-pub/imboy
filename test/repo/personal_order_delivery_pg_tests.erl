@@ -135,6 +135,10 @@ c2c_journal_projection_is_idempotent(S) ->
                      personal_message_order_repo:materialize_journal_staging(Claim, Epoch + 1)),
         %% Once fenced, the formal insert takes its bytes from locked staging.
         ok = msg_store_worker:do_write(c2c, Claim#{<<"payload">> => <<"not the stored bytes">>}),
+        %% A pre-cutover direct copy can lack the accepted reply/device binding.
+        %% Repair it without replacing already accepted bytes or allocating a seq.
+        execute(<<"UPDATE public.msg_c2c SET reply_to_msg_id=NULL,reply_to_from_id=NULL,"
+                  "reply_snippet=NULL,sender_did=NULL WHERE msg_id=$1">>, [MsgId]),
         ok = msg_store_worker:do_write(c2c, Claim),
         [Formal] = query(<<"SELECT conv_seq,payload,sender_did,e2ee,reply_to_msg_id,reply_to_from_id,reply_snippet, "
                           "expire_at='2099-01-01T00:00:00Z'::timestamptz AS same_expiry "
