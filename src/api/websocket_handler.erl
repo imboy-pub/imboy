@@ -237,6 +237,11 @@ websocket_handle({text, <<"PING">>}, #{journal_restricted := true} = State) ->
     heartbeat_reply({text, <<"PONG">>}, State);
 websocket_handle({binary, Msg}, #{journal_restricted := true, framing := v2} = State) ->
     handle_v2_binary(Msg, State);
+websocket_handle({text, Msg}, #{journal_restricted := true} = State) ->
+    case split_ci_client_ack(Msg) of
+        {ok, Tail} -> handle_client_ack(Tail, State);
+        error -> restricted_reply(State)
+    end;
 websocket_handle(Frame, #{journal_restricted := true} = State)
     when Frame =:= ping; Frame =:= pong ->
     {ok, State, hibernate};
@@ -445,8 +450,6 @@ dispatch_v2_frame(?FRAME_TYPE_HEARTBEAT_PING, _Flags, <<Seq:16/big-unsigned>>, S
 dispatch_v2_frame(?FRAME_TYPE_HEARTBEAT_PING, _Flags, _Bad, State) ->
     ok = ?WARN_LOG({v2_heartbeat_ping_bad_payload}),
     {ok, State, hibernate};
-dispatch_v2_frame(_Type, _Flags, _Payload, #{journal_restricted := true} = State) ->
-    restricted_reply(State);
 dispatch_v2_frame(?FRAME_TYPE_ACK, Flags, <<MsgIdInt:64/big-unsigned>>, State) ->
     %% 方向编码在 flags bit4-3，修复此前硬编码 C2C 导致 C2G/S2C 走错清理路径的 bug
     Direction = ack_dir_to_binary(imboy_frame:ack_direction(Flags)),
@@ -470,6 +473,8 @@ dispatch_v2_frame(?FRAME_TYPE_ACK, Flags, <<MsgIdInt:64/big-unsigned>>, State) -
 dispatch_v2_frame(?FRAME_TYPE_NACK, _Flags, <<MsgIdInt:64/big-unsigned>>, State) ->
     ok = ?WARN_LOG({v2_nack_received, MsgIdInt}),
     {ok, State, hibernate};
+dispatch_v2_frame(_Type, _Flags, _Payload, #{journal_restricted := true} = State) ->
+    restricted_reply(State);
 dispatch_v2_frame(?FRAME_TYPE_MSG_C2S, _Flags, Payload, State) ->
     %% msg_c2s 帧中的纯文本 CLIENT_ACK（Dart 客户端兼容路径）
     %% 等价于老的 websocket_handle({text, <<"CLIENT_ACK,...">>}, State)。
