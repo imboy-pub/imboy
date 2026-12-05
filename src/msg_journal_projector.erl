@@ -13,10 +13,20 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
--export([start_link/0, status/0, run_partition_once/1, call_timeout_ms/0, timeout_ms/0,
-         normalize_page_result/1, validate_journal_contract/2,
-         validate_event_page/3, retry_delay/3, select_partition_batch/3,
-         partition_retry/4, partition_retry_due/3]).
+-export([
+    start_link/0,
+    status/0,
+    run_partition_once/1,
+    call_timeout_ms/0,
+    timeout_ms/0,
+    normalize_page_result/1,
+    validate_journal_contract/1,
+    validate_event_page/3,
+    retry_delay/3,
+    select_partition_batch/3,
+    partition_retry/4,
+    partition_retry_due/3
+]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
 -define(DEFAULT_BATCH_SIZE, 100).
@@ -33,7 +43,11 @@ init([]) ->
     case validate_config() of
         ok ->
             ConsumerId = env(projector_consumer_id, <<"postgres-projector-v1">>),
-            case validate_journal_contract(imboy_journal:storage_engine(), ConsumerId) of
+            %% Journal main (4c2c07fd6e) is WAL-only by construction: the
+            %% storage_engine/0 facade API is gone and the journal itself
+            %% refuses legacy engine markers at startup, so only the
+            %% required-consumer contract remains on the projector side.
+            case validate_journal_contract(ConsumerId) of
                 ok -> init_projector(ConsumerId);
                 {error, Reason} -> {stop, Reason}
             end;
@@ -43,20 +57,20 @@ init([]) ->
 
 init_projector(ConsumerId) ->
     State = #{
-                consumer_id => ConsumerId,
-                callback => env(projector_callback, undefined),
-                batch_size => env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
-                poll_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
-                timeout_ms => timeout_ms(),
-                running => false,
-                last_error => undefined,
-                projected_batches => 0,
-                consecutive_failures => 0,
-                retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
-                max_partitions_per_poll => env(projector_max_partitions_per_poll, 8),
-                partition_cursor => undefined,
-                partition_retries => #{}
-            },
+        consumer_id => ConsumerId,
+        callback => env(projector_callback, undefined),
+        batch_size => env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
+        poll_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
+        timeout_ms => timeout_ms(),
+        running => false,
+        last_error => undefined,
+        projected_batches => 0,
+        consecutive_failures => 0,
+        retry_delay_ms => env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
+        max_partitions_per_poll => env(projector_max_partitions_per_poll, 8),
+        partition_cursor => undefined,
+        partition_retries => #{}
+    },
     self() ! poll,
     {ok, State}.
 
@@ -127,8 +141,9 @@ project_partition(Partition, HighSeq, State) ->
                 false -> project_from_position(Partition, Position, State)
             end;
         Error ->
-            {{error, {checkpoint_position_failed, Error}},
-             State#{last_error => {checkpoint_position, Error}}}
+            {{error, {checkpoint_position_failed, Error}}, State#{
+                last_error => {checkpoint_position, Error}
+            }}
     end.
 
 project_validated_page(Callback, Consumer, Partition, Events, State) ->
@@ -142,16 +157,17 @@ project_validated_page(Callback, Consumer, Partition, Events, State) ->
                     %% for this partition only; keep other partitions' errors visible.
                     {ok, State#{projected_batches => maps:get(projected_batches, State) + 1}};
                 Error ->
-                    {{error, {journal_checkpoint_failed, Error}},
-                     State#{last_error => {journal_checkpoint, Error}}}
+                    {{error, {journal_checkpoint_failed, Error}}, State#{
+                        last_error => {journal_checkpoint, Error}
+                    }}
             end;
         {error, Reason} ->
-            {{error, {projection_failed, Reason}},
-             State#{last_error => {projection, Reason}}}
+            {{error, {projection_failed, Reason}}, State#{last_error => {projection, Reason}}}
     end.
 
-validate_event_page(Partition, FromSeq, Events)
-    when is_binary(Partition), is_integer(FromSeq), FromSeq > 0, is_list(Events), Events =/= [] ->
+validate_event_page(Partition, FromSeq, Events) when
+    is_binary(Partition), is_integer(FromSeq), FromSeq > 0, is_list(Events), Events =/= []
+->
     validate_event_page_items(Partition, FromSeq, Events);
 validate_event_page(_Partition, _FromSeq, []) ->
     ok;
@@ -179,10 +195,12 @@ project_from_position(Partition, Position, State) ->
     case read_page(Partition, FromSeq, BatchSize, Timeout) of
         {ok, Events} when is_list(Events), Events =/= [] ->
             case validate_event_page(Partition, FromSeq, Events) of
-                ok -> project_validated_page(Callback, Consumer, Partition, Events, State);
+                ok ->
+                    project_validated_page(Callback, Consumer, Partition, Events, State);
                 {error, Reason} ->
-                    {{error, {invalid_journal_page, Reason}},
-                     State#{last_error => {invalid_journal_page, Reason}}}
+                    {{error, {invalid_journal_page, Reason}}, State#{
+                        last_error => {invalid_journal_page, Reason}
+                    }}
             end;
         {ok, []} ->
             {ok, State};
@@ -193,7 +211,9 @@ project_from_position(Partition, Position, State) ->
     end.
 
 read_page(Partition, FromSeq, BatchSize, Timeout) ->
-    normalize_page_result(imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout)).
+    normalize_page_result(
+        imboy_journal:read_partition_page(Partition, FromSeq, BatchSize, Timeout)
+    ).
 
 normalize_page_result({ok, {ok, Events}, _ServerId}) when is_list(Events) ->
     {ok, Events};
@@ -237,15 +257,16 @@ query_reply(Result) ->
 
 partition_watermarks([], Acc) ->
     {ok, lists:reverse(Acc)};
-partition_watermarks([{Partition, HighSeq} = Entry | Rest], Acc)
-    when is_binary(Partition), is_integer(HighSeq), HighSeq >= 0 ->
+partition_watermarks([{Partition, HighSeq} = Entry | Rest], Acc) when
+    is_binary(Partition), is_integer(HighSeq), HighSeq >= 0
+->
     partition_watermarks(Rest, [Entry | Acc]);
 partition_watermarks([Partition | Rest], Acc) when is_binary(Partition) ->
     partition_watermarks(Rest, [{Partition, unknown} | Acc]);
 partition_watermarks([Invalid | _], _) ->
     {error, {invalid_partition_entry, Invalid}}.
 
-validate_journal_contract(wal, ConsumerId) when is_binary(ConsumerId), byte_size(ConsumerId) > 0 ->
+validate_journal_contract(ConsumerId) when is_binary(ConsumerId), byte_size(ConsumerId) > 0 ->
     RequiredConsumers = application:get_env(
         imboy_journal, required_consumers, [<<"postgres-projector-v1">>]
     ),
@@ -253,12 +274,8 @@ validate_journal_contract(wal, ConsumerId) when is_binary(ConsumerId), byte_size
         true -> ok;
         false -> {error, {projector_not_required_consumer, ConsumerId}}
     end;
-validate_journal_contract(wal, _ConsumerId) ->
-    {error, invalid_projector_consumer_id};
-validate_journal_contract(legacy, _ConsumerId) ->
-    {error, projector_requires_wal_storage_engine};
-validate_journal_contract(_Engine, _ConsumerId) ->
-    {error, invalid_journal_storage_engine}.
+validate_journal_contract(_ConsumerId) ->
+    {error, invalid_projector_consumer_id}.
 
 project_partition_if_due(Partition, HighSeq, State) ->
     Retries = maps:get(partition_retries, State, #{}),
@@ -283,14 +300,16 @@ project_partition_if_due(Partition, HighSeq, State) ->
     {[{binary(), term()}], binary() | undefined}.
 select_partition_batch([], _Cursor, _Limit) ->
     {[], undefined};
-select_partition_batch(Partitions, Cursor, Limit)
-    when is_list(Partitions), is_integer(Limit), Limit > 0 ->
+select_partition_batch(Partitions, Cursor, Limit) when
+    is_list(Partitions), is_integer(Limit), Limit > 0
+->
     Rotated = rotate_after_cursor(Partitions, Cursor),
     Selected = lists:sublist(Rotated, Limit),
-    NextCursor = case Selected of
-        [] -> Cursor;
-        _ -> element(1, lists:last(Selected))
-    end,
+    NextCursor =
+        case Selected of
+            [] -> Cursor;
+            _ -> element(1, lists:last(Selected))
+        end,
     {Selected, NextCursor}.
 
 rotate_after_cursor(Partitions, undefined) ->
@@ -304,8 +323,9 @@ rotate_after_cursor(Partitions, Cursor) ->
 %% Per-partition retry state prevents a single unavailable/slow partition
 %% from applying a global backoff to healthy partitions.
 -spec partition_retry(binary(), map(), pos_integer(), pos_integer()) -> {map(), pos_integer()}.
-partition_retry(Partition, Retries, Base, MaxDelay)
-    when is_binary(Partition), is_map(Retries) ->
+partition_retry(Partition, Retries, Base, MaxDelay) when
+    is_binary(Partition), is_map(Retries)
+->
     Previous = maps:get(Partition, Retries, #{}),
     PreviousFailures = maps:get(failures, Previous, 0),
     {Failures, Delay} = retry_delay(Base, MaxDelay, PreviousFailures),
@@ -315,8 +335,9 @@ partition_retry(Partition, Retries, Base, MaxDelay)
     {maps:put(Partition, #{failures => Failures, retry_after_ms => RetryAt}, Retries), Delay}.
 
 -spec partition_retry_due(binary(), map(), integer()) -> boolean().
-partition_retry_due(Partition, Retries, NowMs)
-    when is_binary(Partition), is_map(Retries), is_integer(NowMs) ->
+partition_retry_due(Partition, Retries, NowMs) when
+    is_binary(Partition), is_map(Retries), is_integer(NowMs)
+->
     case maps:find(Partition, Retries) of
         error -> true;
         {ok, Entry} -> maps:get(retry_after_ms, Entry, 0) =< NowMs
@@ -328,14 +349,18 @@ record_partition_retry(Partition, Reason, State) ->
     {Retries, Delay} = partition_retry(
         Partition, maps:get(partition_retries, State, #{}), Base, MaxDelay
     ),
-    State#{partition_retries => Retries,
-           last_error => {partition_projection, Partition, Reason},
-           retry_delay_ms => Delay}.
+    State#{
+        partition_retries => Retries,
+        last_error => {partition_projection, Partition, Reason},
+        retry_delay_ms => Delay
+    }.
 
 clear_partition_retry(Partition, State) ->
     Retries = maps:remove(Partition, maps:get(partition_retries, State, #{})),
-    State#{partition_retries => Retries,
-           last_error => retry_error_status(Retries, State)}.
+    State#{
+        partition_retries => Retries,
+        last_error => retry_error_status(Retries, State)
+    }.
 
 prune_partition_retries(Partitions, State) ->
     Active = maps:from_list([{Partition, true} || {Partition, _} <- Partitions]),
@@ -343,8 +368,10 @@ prune_partition_retries(Partitions, State) ->
         fun(Partition, _Entry) -> maps:is_key(Partition, Active) end,
         maps:get(partition_retries, State, #{})
     ),
-    State#{partition_retries => Retries,
-           last_error => retry_error_status(Retries, State)}.
+    State#{
+        partition_retries => Retries,
+        last_error => retry_error_status(Retries, State)
+    }.
 
 retry_error_status(Retries, State) ->
     case map_size(Retries) of
@@ -357,12 +384,13 @@ schedule_partition_poll(State) ->
     Now = erlang:monotonic_time(millisecond),
     Pending = [
         max(1, maps:get(retry_after_ms, Entry) - Now)
-        || {_Partition, Entry} <- maps:to_list(maps:get(partition_retries, State, #{}))
+     || {_Partition, Entry} <- maps:to_list(maps:get(partition_retries, State, #{}))
     ],
-    Delay = case Pending of
-        [] -> Base;
-        _ -> min(Base, lists:min(Pending))
-    end,
+    Delay =
+        case Pending of
+            [] -> Base;
+            _ -> min(Base, lists:min(Pending))
+        end,
     erlang:send_after(Delay, self(), poll),
     State#{consecutive_failures => 0, retry_delay_ms => Delay}.
 
@@ -379,9 +407,14 @@ schedule_discovery_retry(State) ->
 %% positive jitter. Exported for unit tests so the outage policy is verifiable.
 -spec retry_delay(pos_integer(), pos_integer(), non_neg_integer()) ->
     {pos_integer(), pos_integer()}.
-retry_delay(Base, MaxDelay, PreviousFailures)
-    when is_integer(Base), Base > 0, is_integer(MaxDelay), MaxDelay >= Base,
-         is_integer(PreviousFailures), PreviousFailures >= 0 ->
+retry_delay(Base, MaxDelay, PreviousFailures) when
+    is_integer(Base),
+    Base > 0,
+    is_integer(MaxDelay),
+    MaxDelay >= Base,
+    is_integer(PreviousFailures),
+    PreviousFailures >= 0
+->
     Failures = min(PreviousFailures + 1, 16),
     Exponent = min(Failures - 1, 10),
     Backoff = min(MaxDelay, Base * (1 bsl Exponent)),
@@ -394,15 +427,17 @@ validate_config() ->
     PollMs = env(projector_poll_interval_ms, ?DEFAULT_POLL_MS),
     Timeout = timeout_ms(),
     MaxPollMs = env(projector_max_poll_interval_ms, 30000),
-    case is_atom(Callback) andalso Callback =/= undefined andalso
-         code:ensure_loaded(Callback) =:= {module, Callback} andalso
-         erlang:function_exported(Callback, project_batch, 3) andalso
-         is_integer(BatchSize) andalso BatchSize > 0
-         andalso is_integer(PollMs) andalso PollMs > 0
-         andalso is_integer(MaxPollMs) andalso MaxPollMs >= PollMs
-         andalso is_integer(env(projector_max_partitions_per_poll, 8))
-         andalso env(projector_max_partitions_per_poll, 8) > 0
-         andalso is_integer(Timeout) andalso Timeout > 0 of
+    case
+        is_atom(Callback) andalso Callback =/= undefined andalso
+            code:ensure_loaded(Callback) =:= {module, Callback} andalso
+            erlang:function_exported(Callback, project_batch, 3) andalso
+            is_integer(BatchSize) andalso BatchSize > 0 andalso
+            is_integer(PollMs) andalso PollMs > 0 andalso
+            is_integer(MaxPollMs) andalso MaxPollMs >= PollMs andalso
+            is_integer(env(projector_max_partitions_per_poll, 8)) andalso
+            env(projector_max_partitions_per_poll, 8) > 0 andalso
+            is_integer(Timeout) andalso Timeout > 0
+    of
         true -> ok;
         false -> {error, invalid_journal_projector_configuration}
     end.

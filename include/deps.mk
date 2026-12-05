@@ -43,10 +43,11 @@ dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
 # Do not mix multiple Ra versions in one BEAM release.
 dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 
-# IMBoy durable Journal; pin the CI-verified feature commit until the MVP release tag exists.
+# IMBoy durable Journal; pin the CI-verified WAL-only main commit until the MVP release tag exists.
 # Do not use a moving branch ref in a production release.
-# Compatibility API with crash-safe recovery of the original Ra member (Journal PR #4).
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git c586f10ed01d85251a62c693c60e227877b0c12f
+# MVP0.3 WAL-only architecture + disk_guard (Journal main @ 4c2c07fd6e, M01 contract-frozen
+# on 2026-12-06; supersedes the pre-cutover PR #4 compat pin c586f10 which was an unmerged PR #9 head).
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 4c2c07fd6e2994da2886fd7b8099359a09fbfe2b
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
