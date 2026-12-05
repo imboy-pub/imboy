@@ -52,6 +52,11 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
     end,
     case msg_journal_c2c_event:decode(maps:get(payload, Event, undefined)) of
         {ok, Payload} ->
+            case msg_archive_repo:conv_key(<<"c2c">>, maps:get(<<"from_id">>, Payload),
+                                           maps:get(<<"to_id">>, Payload)) of
+                Partition -> ok;
+                _ -> elib_pg:abort({rollback, c2c_event_conversation_mismatch})
+            end,
             Mapping = case Mapping0 of
                 undefined -> load_active_mapping(Conn, Partition);
                 Existing -> Existing
@@ -157,7 +162,7 @@ json_term(null) -> null;
 json_term(Value) when is_map(Value) -> Value;
 json_term(Value) when is_binary(Value) ->
     try jsone:decode(Value, [{object_format, map}])
-    catch Class:Reason -> {invalid_json, Class, Reason, Value}
+    catch error:_ -> Value  %% Formal rows store opaque ciphertext as raw text.
     end;
 json_term(Value) -> Value.
 

@@ -78,10 +78,10 @@ c2c_journal_projection_is_idempotent(S) ->
         <<"created_at">> => Ts,
         <<"server_ts">> => Ts,
         <<"accepted_at">> => Ts,
-        <<"expire_at">> => null,
-        <<"reply_to_msg_id">> => null,
-        <<"reply_to_from_id">> => null,
-        <<"reply_snippet">> => null
+        <<"expire_at">> => <<"2099-01-01T00:00:00Z">>,
+        <<"reply_to_msg_id">> => <<"original">>,
+        <<"reply_to_from_id">> => B,
+        <<"reply_snippet">> => <<"original snippet">>
     }),
     execute(
         <<"INSERT INTO public.msg_journal_c2c_cutover ",
@@ -96,6 +96,10 @@ c2c_journal_projection_is_idempotent(S) ->
         payload => Payload
     },
     try
+        WrongPeer = (json_map(Payload))#{<<"to_id">> => A + B + 1},
+        ?assertEqual({error, c2c_event_conversation_mismatch},
+            msg_journal_c2c_projector_callback:project_batch(
+                <<"postgres-projector-v1">>, Partition, [Event#{payload => jsone:encode(WrongPeer)}])),
         ok = msg_journal_c2c_projector_callback:project_batch(
             <<"postgres-projector-v1">>, Partition, [Event]
         ),
@@ -121,6 +125,31 @@ c2c_journal_projection_is_idempotent(S) ->
               "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
             [Partition]
         )),
+        %% Worker path for an already Journal-fenced partition. Claim the fixture
+        %% row by its own ID only; other suites may share this database.
+        [Claim] = query(<<"SELECT *, available_at::text AS lease_token "
+                          "FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>, [MsgId]),
+        ?assertMatch({error, {stale_lease, _, _}}, msg_store_worker:do_write(c2c,
+            Claim#{<<"lease_token">> => <<"2000-01-01T00:00:00Z">>})),
+        ?assertEqual({error, cutover_owner_changed},
+                     personal_message_order_repo:materialize_journal_staging(Claim, Epoch + 1)),
+        %% Once fenced, the formal insert takes its bytes from locked staging.
+        ok = msg_store_worker:do_write(c2c, Claim#{<<"payload">> => <<"not the stored bytes">>}),
+        ok = msg_store_worker:do_write(c2c, Claim),
+        [Formal] = query(<<"SELECT conv_seq,payload,sender_did,e2ee,reply_to_msg_id,reply_to_from_id,reply_snippet, "
+                          "expire_at='2099-01-01T00:00:00Z'::timestamptz AS same_expiry "
+                          "FROM public.msg_c2c WHERE msg_id=$1">>,
+                         [MsgId]),
+        ?assertEqual(1, maps:get(<<"conv_seq">>, Formal)),
+        ?assertEqual(#{<<"text">> => <<"journal">>}, json_map(maps:get(<<"payload">>, Formal))),
+        ?assertEqual(<<"device-a">>, maps:get(<<"sender_did">>, Formal)),
+        ?assertEqual(metadata(), json_map(maps:get(<<"e2ee">>, Formal))),
+        ?assertMatch(#{<<"reply_to_msg_id">> := <<"original">>, <<"reply_to_from_id">> := B,
+                       <<"reply_snippet">> := <<"original snippet">>, <<"same_expiry">> := true}, Formal),
+        execute(<<"DELETE FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>, [MsgId]),
+        %% A replay after staging cleanup uses the formal row and committed PG cursor.
+        ok = msg_journal_c2c_projector_callback:project_batch(
+            <<"postgres-projector-v1">>, Partition, [Event]),
         ConflictingPayload = jsone:encode(#{
             <<"schema_version">> => 1,
             <<"from_id">> => A,
@@ -198,7 +227,7 @@ journal_owner_fences_legacy_writers(S) ->
         StagingMsg = msg(A, 901),
         ?assertMatch(
             {error, {journal_owns_c2c_conversation, Epoch}},
-            stage(S, StagingMsg)
+            stage_ordered(S, StagingMsg)
         ),
         FormalMsg = msg(A, 902),
         Ts = timestamp(),
