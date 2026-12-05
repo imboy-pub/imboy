@@ -136,7 +136,7 @@ authorized_recipient(Tenant, Uid, Did,
 authorized_recipient(_, _, _, _) -> false.
 
 enabled() ->
-    application:get_env(imboy, journal_c2c_online_delivery_enabled, false) =:= true.
+    application:get_env(imboy, journal_c2c_online_delivery_enabled, false).
 
 timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of
