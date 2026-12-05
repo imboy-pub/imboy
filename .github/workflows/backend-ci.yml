@@ -681,6 +681,13 @@ jobs:
           done
           ./scripts/ops/migration/drill_migrate.escript up
 
+      - name: Run Journal C2C worker and archive replay against migrated PostgreSQL
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+        run: |
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS=msg_journal_c2c_worker_pg_tests
+
       - name: Schedule reminder exclusive PostgreSQL gate
         env:
           PGHOST: 127.0.0.1
