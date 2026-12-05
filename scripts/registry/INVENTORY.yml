@@ -936,6 +936,12 @@
   purpose: "安全解包并验证正式镜像晋升所需的人工审核证据包"
   evidence: "promote-four-images.yml; evidence bundle validation tests"
 
+- path: scripts/release/build_release_evidence_bundle.py
+  category: acceptance
+  disposition: keep
+  purpose: "校验真实 Release Evidence 并生成可重复的晋升证据压缩包"
+  evidence: "backend-ci.yml; docker/test_release_evidence_bundle_builder.py; four-image dual-registry release runbook"
+
 - path: scripts/release/dockerhub_production_preflight.py
   category: acceptance
   disposition: keep

@@ -120,3 +120,13 @@ preflight is not a production publication receipt.
 Required Environment secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
 Configure required reviewers on `dockerhub-production`; the workflow can
 confirm credential-backed repository access only after those reviewers approve.
+
+## 2.1 Build the validated evidence archive locally
+
+After reviewers complete the evidence JSON and attach actual supporting files, run:
+
+```bash
+python3 scripts/release/build_release_evidence_bundle.py ./release-evidence/release-evidence.json "$(cat VERSION)" "$BACKEND_REF" "$ADMIN_REF" "$WIDGET_REF" "$PG18_REF" --output "imboy-release-evidence-$(cat VERSION).tar.gz"
+```
+
+The builder invokes the same validator used by the protected promotion workflow. It refuses pending reviews, expired review dates, changed image identity, missing or hash-mismatched attachments, symlinks, and oversized bundles. It creates a deterministic archive containing one `release-evidence.json` and only referenced READY attachments. It never invents reviewer decisions or regulatory evidence. Upload the result to the matching `vVERSION` GitHub Release with the exact asset name required by the promotion workflow.
