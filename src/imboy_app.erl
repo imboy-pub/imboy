@@ -3,7 +3,7 @@
 
 -export([start/2]).
 -export([prep_stop/1, stop/1, accepting_requests/0, readiness/0]).
--export([maybe_migrate/0]).
+-export([maybe_migrate/0, maybe_start_journal/0]).
 
 %% 导出供守护测试直调（e2ee_throttle_scope_config_tests：RT-P3-02 兜底注册）
 -export([init_throttle_rates/0]).
@@ -66,6 +66,7 @@ start(_Type, _Args) ->
     ok = ensure_rsa_keys(),
     ok = ensure_alipay_keys(),
     ok = maybe_migrate(),
+    ok = maybe_start_journal(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
     %% 内部异常自吞，不阻断主启动链
     ok = imboy_telemetry:init(),
@@ -106,6 +107,68 @@ start(_Type, _Args) ->
     % cowboy_router:dispatch_rules()
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
+
+%% @private Start Journal only after an explicit feature flag.
+%% The release contains imboy_journal, but existing deployments remain on PG
+%% until topology and persistent data_dir are configured.
+-spec maybe_start_journal() -> ok.
+maybe_start_journal() ->
+    case application:get_env(imboy, journal_enabled, false) of
+        false ->
+            ok;
+        true ->
+            %% Direct OTP startup also needs the .app defaults and sys.config
+            %% overrides loaded before validation. Loading starts no workers.
+            case application:load(imboy_journal) of
+                ok -> ok;
+                {error, {already_loaded, imboy_journal}} -> ok;
+                {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
+            end,
+            ok = validate_journal_runtime_config(),
+            case application:ensure_all_started(imboy_journal) of
+                {ok, _Started} -> ok;
+                {error, Reason} -> erlang:error({journal_start_failed, Reason})
+            end;
+        Other ->
+            erlang:error({invalid_config, journal_enabled, Other})
+    end.
+
+
+validate_journal_runtime_config() ->
+    case application:get_env(imboy_journal, storage_engine, legacy) of
+        wal -> ok;
+        OtherEngine -> erlang:error({invalid_config, journal_storage_engine, OtherEngine})
+    end,
+    case application:get_env(imboy_journal, mode, single) of
+        single -> ok;
+        cluster -> validate_journal_members();
+        OtherMode -> erlang:error({invalid_config, journal_mode, OtherMode})
+    end,
+    DataDir = application:get_env(imboy_journal, data_dir, "data/imboy_journal"),
+    case filename:pathtype(DataDir) of
+        absolute -> ok;
+        _ -> erlang:error({invalid_config, journal_data_dir_must_be_absolute, DataDir})
+    end.
+
+%% Match the pinned Journal's three-member topology before starting the Ra app.
+validate_journal_members() ->
+    Members = application:get_env(imboy_journal, cluster_members, []),
+    Seed = application:get_env(imboy_journal, cluster_seed_node, undefined),
+    ValidNode = fun
+        (N) when is_atom(N), N =/= nonode@nohost ->
+            case string:split(atom_to_list(N), "@", all) of
+                [Name, Host] when Name =/= [], Host =/= [] -> true;
+                _ -> false
+            end;
+        (_) -> false
+    end,
+    case is_list(Members) andalso length(Members) =:= 3 andalso
+        lists:all(ValidNode, Members) andalso length(lists:usort(Members)) =:= 3 andalso
+        lists:member(node(), Members) andalso lists:member(Seed, Members)
+    of
+        true -> ok;
+        false -> erlang:error({invalid_config, journal_cluster_members, Members, Seed})
+    end.
 
 start_listener(Dispatch, StartMode) ->
     ListenerResult =
