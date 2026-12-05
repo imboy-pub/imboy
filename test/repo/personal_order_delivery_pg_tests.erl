@@ -148,7 +148,7 @@ c2c_journal_projection_is_idempotent(S) ->
         )
     after
         execute(
-            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' 
+            <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
               "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
             [Partition, Epoch]
         )
