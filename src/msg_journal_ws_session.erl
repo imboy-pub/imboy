@@ -67,7 +67,14 @@ check_offline(State, Lease) ->
     end.
 
 enabled(State) ->
-    maps:get(surface, State, native) =/= web_human.
+    maps:get(surface, State, native) =/= web_human andalso
+        case application:get_env(imboy, journal_lease_tenant) of
+            {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0,
+                                           byte_size(Tenant) =< 128 ->
+                true;
+            _ ->
+                false
+        end.
 
 
 issue(State) ->

@@ -16,6 +16,8 @@
 
 [
     {imboy, [
+        %% Set only on a dedicated instance exclusively bound to one tenant.
+        %% The same tenant binding scopes native-session leases and Journal C2C delivery.
         {journal_lease_ttl_seconds, 1800},
         {projector_callback, msg_journal_c2c_projector_callback},
         {projector_poll_interval_ms, 1000},

@@ -1,7 +1,15 @@
 -module(msg_journal_ws_session_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+native_session_without_tenant_keeps_legacy_auth_test() ->
+    application:unset_env(imboy, journal_lease_tenant),
+    State = #{auth_did => <<"test-device">>},
+    ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
+    ?assertEqual({active, State}, msg_journal_ws_session:heartbeat(active, State)),
+    ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State)).
+
 web_human_session_does_not_use_journal_test() ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
     State = #{surface => web_human, auth_did => <<"test-device">>},
     ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
     ?assertEqual({active, State}, msg_journal_ws_session:heartbeat(active, State)),
@@ -9,6 +17,8 @@ web_human_session_does_not_use_journal_test() ->
     ?assertEqual(revoked, msg_journal_ws_session:heartbeat(revoked, State)).
 
 native_session_lease_rejects_unsigned_fallback_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
     meck:new(msg_journal_auth_lease, [non_strict]),
     try
         meck:expect(msg_journal_auth_lease, issue, 4, {error, fence_rejected}),
@@ -16,10 +26,13 @@ native_session_lease_rejects_unsigned_fallback_test() ->
         ?assertEqual({error, unavailable}, msg_journal_ws_session:attach(State)),
         ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(active, State))
     after
-        meck:unload(msg_journal_auth_lease)
+        meck:unload(msg_journal_auth_lease),
+        restore_tenant(PreviousTenant)
     end.
 
 lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
     meck:new(msg_journal_auth_lease, [non_strict]),
     meck:new(imboy_journal, [non_strict]),
     try
@@ -33,10 +46,13 @@ lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
         ?assertEqual(1, meck:num_calls(imboy_journal, check_session_lease, [Proof, '_']))
     after
         meck:unload(imboy_journal),
-        meck:unload(msg_journal_auth_lease)
+        meck:unload(msg_journal_auth_lease),
+        restore_tenant(PreviousTenant)
     end.
 
 postgres_failure_during_renewal_keeps_only_verified_restricted_session_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
     meck:new(msg_journal_auth_lease, [non_strict]),
     meck:new(imboy_journal, [non_strict]),
     try
@@ -57,7 +73,11 @@ postgres_failure_during_renewal_keeps_only_verified_restricted_session_test() ->
     after
         meck:unload(imboy_journal),
         meck:unload(msg_journal_auth_lease),
+        restore_tenant(PreviousTenant)
     end.
+
+restore_tenant(undefined) -> application:unset_env(imboy, journal_lease_tenant);
+restore_tenant({ok, Value}) -> application:set_env(imboy, journal_lease_tenant, Value).
 
 restricted_connection_drops_unchecked_delivery_test() ->
     State = #{journal_restricted => true, current_uid => 123},
