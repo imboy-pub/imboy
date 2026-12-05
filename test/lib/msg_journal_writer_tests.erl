@@ -1,5 +1,6 @@
 -module(msg_journal_writer_tests).
 -include_lib("eunit/include/eunit.hrl").
+-export([exercise_wal_retry/1]).
 
 
 c2c_partition_key_is_symmetric_test() ->
@@ -48,7 +49,7 @@ unknown_outcome_must_not_be_reported_as_rejection_test() ->
 
 with_journal_mock(Result, Fun) ->
     meck:new(imboy_journal, [non_strict]),
-    meck:expect(imboy_journal, append, fun(_Event) -> Result end),
+    meck:expect(imboy_journal, append, fun(_Event, _Timeout) -> Result end),
     try Fun()
     after meck:unload(imboy_journal)
     end.
@@ -65,10 +66,10 @@ valid_event() ->
 
 append_context_encodes_v1_before_journal_append_test() ->
     meck:new(imboy_journal, [non_strict]),
-    meck:expect(imboy_journal, append, fun(Event) ->
+    meck:expect(imboy_journal, append, fun(Event, _Timeout) ->
         ?assertMatch(<<"c2c:10:", _/binary>>, maps:get(event_id, Event)),
         ?assertEqual(1, maps:get(schema_version, Event)),
-        {ok, {ok, committed, <<"client-msg-1">>, maps:get(partition_key, Event), 3}, node_a}
+        {ok, {ok, committed, maps:get(event_id, Event), maps:get(partition_key, Event), 3}, node_a}
     end),
     try
         ?assertMatch(
@@ -84,6 +85,84 @@ append_context_rejects_missing_trusted_timestamp_test() ->
         {error, missing_c2c_event_field},
         msg_journal_writer:append_context(maps:remove(accepted_at, valid_context()))
     ).
+
+lost_ack_retry_returns_original_sequence_only_for_same_message_test() ->
+    First = (valid_context())#{expire_at => <<"2026-12-04T10:05:00.100Z">>},
+    Retry = First#{
+        server_ts => <<"2026-12-04T10:00:30.000Z">>,
+        accepted_at => <<"2026-12-04T10:00:30.000Z">>,
+        expire_at => <<"2026-12-04T10:05:30.000Z">>
+    },
+    {ok, Encoded} = msg_journal_c2c_event:encode(First),
+    Stored = Encoded#{event_type => <<"message.c2c.accepted">>, partition_seq => 7},
+    with_journal_mock({ok, {error, idempotency_conflict}, node_a}, fun() ->
+        Id = maps:get(event_id, Stored),
+        meck:expect(imboy_journal, get_event, fun(FetchedId, Time) ->
+            ?assertEqual(Id, FetchedId),
+            ?assert(Time > 0),
+            {ok, {ok, Stored}, node_a}
+        end),
+        ?assertEqual({ok, duplicate, maps:get(partition_key, Stored), 7},
+                     msg_journal_writer:append_context(Retry)),
+        lists:foreach(fun(Change) ->
+            ?assertEqual({error, idempotency_conflict},
+                         msg_journal_writer:append_context(maps:merge(Retry, Change)))
+        end, [#{payload_json => <<"{}">>}, #{to_id => 21}, #{expire_at => null},
+              #{expire_at => <<"2026-12-04T10:05:31.000Z">>}, #{expire_at => <<"bad">>},
+              #{reply_to_msg_id => <<"different">>}, #{e2ee => #{<<"version">> => 3}}]),
+        meck:expect(imboy_journal, get_event, fun(_, _) ->
+            {ok, {ok, Stored#{event_id => <<"wrong">>}}, node_a}
+        end),
+        ?assertEqual({error, idempotency_conflict}, msg_journal_writer:append_context(Retry)),
+        lists:foreach(fun(LookupResult) ->
+            meck:expect(imboy_journal, get_event, fun(_, _) -> LookupResult end),
+            ?assertEqual({error, outcome_unknown}, msg_journal_writer:append_context(Retry))
+        end, [{ok, {error, not_found}, node_a}, {timeout, node_a},
+              {ok, {ok, Stored#{partition_seq => 0}}, node_a}])
+    end).
+
+retained_retry_against_real_wal_test_() ->
+    {timeout, 45, fun() ->
+        %% Isolate the Ra application, registered processes and data from other
+        %% EUnit suites, including suites which mock the Journal public API.
+        Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
+        Opts = #{connection => standard_io, args => ["+S", "2", "-pa" | lists:reverse(Paths)]},
+        Name = "imboy-c2c-wal-" ++ os:getpid() ++ "-" ++
+               integer_to_list(erlang:unique_integer([positive])),
+        Dir = filename:join("/tmp", Name),
+        ok = file:make_dir(Dir),
+        try
+            {ok, Peer, _Node} = peer:start_link(Opts),
+            try
+                ok = peer:call(Peer, ?MODULE, exercise_wal_retry, [Dir], 30000)
+            after
+                peer:stop(Peer)
+            end
+        after
+            ok = file:del_dir_r(Dir)
+        end
+    end}.
+
+exercise_wal_retry(Dir) ->
+    ok = file:set_cwd(Dir),
+    ok = application:load(imboy_journal),
+    ok = application:set_env(imboy_journal, storage_engine, wal),
+    ok = application:set_env(imboy_journal, data_dir, filename:join(Dir, "journal")),
+    {ok, _Apps} = application:ensure_all_started(imboy_journal),
+    Context = (valid_context())#{expire_at => <<"2026-12-04T10:05:00.100Z">>},
+    {ok, new, Partition, 1} = msg_journal_writer:append_context(Context),
+    Retry = Context#{server_ts => <<"2026-12-04T10:01:01.000Z">>,
+                     accepted_at => <<"2026-12-04T10:01:01.000Z">>,
+                     expire_at => <<"2026-12-04T10:06:01.000Z">>},
+    {ok, duplicate, Partition, 1} = msg_journal_writer:append_context(Retry),
+    {error, idempotency_conflict} = msg_journal_writer:append_context(Retry#{e2ee => #{}}),
+    {ok, {ok, [Stored]}, _} = imboy_journal:read_partition_page(Partition, 1, 10, 5000),
+    {ok, Event} = msg_journal_c2c_event:encode(Context),
+    ?assertEqual(Event#{event_type => <<"message.c2c.accepted">>, partition_seq => 1}, Stored),
+    {ok, {ok, checkpointed, 1}, _} = imboy_journal:checkpoint(<<"pg_projector">>, Partition, 1),
+    {error, outcome_unknown} = msg_journal_writer:append_context(Retry),
+    {ok, duplicate, Partition, 1} = msg_journal_writer:append_context(Context),
+    ok.
 
 valid_context() ->
     #{

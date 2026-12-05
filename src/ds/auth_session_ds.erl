@@ -20,7 +20,7 @@
 %%%
 
 -export([current_epoch/1]).
--export([revoked/2]).
+-export([revoked/2, epoch_status/2]).
 -export([bump/1]).
 -export([bump_in_tx/2]).
 -export([kick_all_sessions/1]).
@@ -94,16 +94,20 @@ safe_query_epoch(Uid) ->
 %% TokenEpoch = undefined（legacy 无 ep claim）→ 豁免（did 先例）。
 %% epoch 现势不可确认 → true（fail-closed）。
 -spec revoked(integer(), term()) -> boolean().
-revoked(Uid, TokenEpoch) when is_integer(Uid), is_integer(TokenEpoch) ->
+revoked(Uid, TokenEpoch) ->
+    epoch_status(Uid, TokenEpoch) =/= active.
+
+-spec epoch_status(term(), term()) -> active | revoked | unavailable.
+epoch_status(Uid, TokenEpoch) when is_integer(Uid), is_integer(TokenEpoch) ->
     case current_epoch(Uid) of
-        {ok, Current} -> TokenEpoch < Current;
-        {error, _} -> true
+        {ok, Current} when TokenEpoch < Current -> revoked;
+        {ok, _} -> active;
+        {error, _} -> unavailable
     end;
-revoked(_Uid, undefined) ->
-    false;
-revoked(_Uid, _Malformed) ->
-    %% ep claim 畸形 = 无法确认签发时态，fail-closed
-    true.
+epoch_status(_Uid, undefined) ->
+    active;
+epoch_status(_Uid, _Malformed) ->
+    revoked.
 
 %% @doc 独立事务 bump（调用方无外层事务时用），成功后失效缓存并广播。
 -spec bump(integer()) -> ok | {error, term()}.

@@ -13,7 +13,9 @@ project_batch(ConsumerId, Partition, Events)
     when is_binary(ConsumerId), byte_size(ConsumerId) > 0,
          is_binary(Partition), byte_size(Partition) > 0,
          is_list(Events), Events =/= [] ->
+    Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(elib_pg:with_tx(fun(Conn) ->
+        set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
         ensure_checkpoint(Conn, ConsumerId, Partition),
         LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
         {LastProjected, _Mapping} = project_events(
@@ -26,6 +28,22 @@ project_batch(_ConsumerId, _Partition, []) ->
     ok;
 project_batch(_, _, _) ->
     {error, invalid_projector_batch}.
+
+%% A lock waiter can normally roll back on the same pool member. PostgreSQL's
+%% transaction timeout also bounds a whole batch of otherwise short statements.
+%% Both settings are transaction-local and preserve stricter database settings.
+set_batch_deadline(_Conn, Remaining) when Remaining =< 0 ->
+    elib_pg:abort({rollback, projector_deadline_exceeded});
+set_batch_deadline(Conn, Remaining) ->
+    Timeout = min(Remaining, 2147483647),
+    LockTimeout = max(1, Timeout div 2),
+    Sql = <<"SELECT set_config(name,least(nullif(setting::integer,0),ms)::text,true) "
+            "FROM pg_catalog.pg_settings JOIN (VALUES ('transaction_timeout',$1::integer),"
+            "('lock_timeout',$2::integer)) AS limits(name,ms) USING (name)">>,
+    case query(Conn, Sql, [Timeout, LockTimeout]) of
+        [_, _] -> ok;
+        _ -> elib_pg:abort({rollback, projector_timeouts_unavailable})
+    end.
 
 ensure_checkpoint(Conn, Consumer, Partition) ->
     Sql = <<"INSERT INTO public.msg_journal_projector_checkpoint ",
@@ -52,6 +70,11 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
     end,
     case msg_journal_c2c_event:decode(maps:get(payload, Event, undefined)) of
         {ok, Payload} ->
+            case msg_archive_repo:conv_key(<<"c2c">>, maps:get(<<"from_id">>, Payload),
+                                           maps:get(<<"to_id">>, Payload)) of
+                Partition -> ok;
+                _ -> elib_pg:abort({rollback, c2c_event_conversation_mismatch})
+            end,
             Mapping = case Mapping0 of
                 undefined -> load_active_mapping(Conn, Partition);
                 Existing -> Existing
@@ -99,7 +122,13 @@ project_one(Conn, Payload, ConvSeq) ->
     MsgId = maps:get(<<"msg_id">>, Payload),
     case find_existing(Conn, MsgId) of
         [] -> insert_staging(Conn, Payload, ConvSeq);
-        Rows -> verify_identity_rows(Rows, Payload, ConvSeq)
+        Rows ->
+            %% An existing formal/archive row cannot prove the submitted action.
+            %% Before this sequence has a PG checkpoint, require staging evidence.
+            case lists:any(fun(Row) -> maps:get(<<"is_staging">>, Row) end, Rows) of
+                true -> verify_identity_rows(Rows, Payload, ConvSeq);
+                false -> elib_pg:abort({rollback, {c2c_projection_identity_unproven, MsgId}})
+            end
     end.
 
 verify_existing_projection(Conn, Payload, ConvSeq) ->
@@ -110,12 +139,12 @@ verify_existing_projection(Conn, Payload, ConvSeq) ->
     end.
 
 find_existing(Conn, MsgId) ->
-    Sql = <<"SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+    Sql = <<"SELECT true AS is_staging,from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_store_staging ",
             "WHERE type='c2c' AND msg_id=$1 ",
-            "UNION ALL SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "UNION ALL SELECT false,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_c2c WHERE msg_id=$1 ",
-            "UNION ALL SELECT from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+            "UNION ALL SELECT false,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_store ",
             "WHERE chat_type='c2c' AND msg_id=$1">>,
     query(Conn, Sql, [MsgId]).
@@ -133,21 +162,25 @@ verify_identity_rows(Rows, Payload, ConvSeq) ->
         maps:get(<<"to_id">>, Row) =:= ExpectedTo andalso
         maps:get(<<"conv_seq">>, Row) =:= ConvSeq andalso
         maps:get(<<"msg_type">>, Row) =:= ExpectedType andalso
-        maps:get(<<"action">>, Row) =:= ExpectedAction andalso
+        (not maps:get(<<"is_staging">>, Row) orelse
+         maps:get(<<"action">>, Row) =:= ExpectedAction) andalso
         json_term(maps:get(<<"payload">>, Row)) =:= ExpectedPayload andalso
         json_term(maps:get(<<"e2ee">>, Row, null)) =:= ExpectedE2EE andalso
-        maps:get(<<"sender_did">>, Row, <<>>) =:= ExpectedDid
+        normalize_did(maps:get(<<"sender_did">>, Row, null)) =:= ExpectedDid
     end, Rows),
     case Matches of
         true -> ok;
         false -> elib_pg:abort({rollback, {c2c_projection_identity_conflict, Rows}})
     end.
 
+normalize_did(null) -> <<>>;
+normalize_did(Did) -> Did.
+
 json_term(null) -> null;
 json_term(Value) when is_map(Value) -> Value;
 json_term(Value) when is_binary(Value) ->
     try jsone:decode(Value, [{object_format, map}])
-    catch Class:Reason -> {invalid_json, Class, Reason, Value}
+    catch error:_ -> Value  %% Formal rows store opaque ciphertext as raw text.
     end;
 json_term(Value) -> Value.
 
@@ -220,8 +253,7 @@ execute(Conn, Sql, Params) ->
         {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
-tx_result({ok, ok}) -> ok;
-tx_result({ok, {error, _} = Error}) -> Error;
+tx_result(ok) -> ok;
 tx_result({rollback, Reason}) -> {error, Reason};
 tx_result({error, Reason}) -> {error, Reason};
 tx_result(Other) -> {error, {unexpected_projector_transaction_result, Other}}.

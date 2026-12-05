@@ -53,7 +53,7 @@ run:: export BAILIAN_API_KEY = $(or $(call _llm_key,BAILIAN_API_KEY),$(_BAILIAN_
 include include/deps.mk
 
 DEPS = ranch cowlib cowboy gun
-DEPS += erlware_commons jose gen_smtp throttle ra imboy_journal
+DEPS += erlware_commons jose gen_smtp throttle
 DEPS += goldrush jsone  # goldrush: lager transitive dep, pin version explicitly
 DEPS += epgsql pooler erlang_migrate depcache syn ecron uid
 DEPS += telemetry lager observer_cli recon redbug
@@ -67,7 +67,9 @@ DEPS += sync
 endif
 
 LOCAL_DEPS = mnesia sasl ssl inets eunit crypto public_key
-BUILD_DEPS = relx gpb bbmustache
+# erlang.mk writes DEPS into imboy.app as mandatory OTP startup dependencies.
+# Compile the Journal and its pinned Ra here. relx packages both as load-only.
+BUILD_DEPS = relx gpb bbmustache ra imboy_journal
 # Cowboy 插件只供 new 模板使用，避免审计、帮助和编译触发下载。
 DEP_PLUGINS = $(if $(filter new,$(MAKECMDGOALS)),cowboy)
 TEST_DEPS += meck proper

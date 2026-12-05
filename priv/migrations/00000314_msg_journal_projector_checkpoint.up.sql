@@ -1,4 +1,7 @@
 -- Durable PostgreSQL-side checkpoint for at-least-once Journal projection.
+-- Renumbered after migrations 00000297-00000312 were allocated by the
+-- already-merged Application Integration release. The schema contract is
+-- unchanged; only the globally unique migration version changes.
 CREATE TABLE public.msg_journal_projector_checkpoint (
     consumer_id text NOT NULL CHECK (consumer_id <> ''),
     partition_key text NOT NULL CHECK (partition_key <> ''),

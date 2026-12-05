@@ -471,7 +471,7 @@ private_message(Type) ->
     Previous = application:get_env(imboy, capabilities),
     application:set_env(imboy, capabilities, #{storage_mode => secure_e2ee, e2ee_mode => required}),
     meck:expect(msg_rate_logic, check_and_record, fun(_) -> ok end),
-    meck:expect(friend_ds, check_relationship, fun(_, _) -> {true, false} end),
+    meck:expect(friend_ds, check_relationship_result, fun(_, _) -> {true, false} end),
     meck:expect(ai_agent_ds, is_agent, fun(_) -> false end),
     meck:expect(group_member_logic, send_precheck, fun(_, _) -> member end),
     meck:expect(group_ds, is_member, fun(_, _) -> true end),

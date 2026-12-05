@@ -1,5 +1,7 @@
 -- IMBoy Journal C2C cutover mapping (expand-only).
--- One immutable sequence origin per conversation and ownership epoch.
+-- Renumbered after migrations 00000297-00000312 were allocated by the
+-- already-merged Application Integration release. Keep the schema contract
+-- unchanged; only the globally unique migration version changes.
 CREATE TABLE public.msg_journal_c2c_cutover (
     partition_key text NOT NULL,
     cutover_epoch bigint NOT NULL CHECK (cutover_epoch > 0),

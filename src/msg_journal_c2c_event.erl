@@ -1,7 +1,7 @@
 -module(msg_journal_c2c_event).
 -moduledoc "Versioned canonical C2C event encoder for the Journal acceptance boundary.".
 
--export([encode/1, decode/1]).
+-export([encode/1, decode/1, same_request/2]).
 
 -define(SCHEMA_VERSION, 1).
 
@@ -68,6 +68,34 @@ decode(Binary) when is_binary(Binary) ->
     end;
 decode(_) ->
     {error, invalid_c2c_event_payload}.
+
+%% Compare a retransmission with the first committed v1 payload. Absolute
+%% expiry belongs to the first acceptance; a change to the requested TTL is
+%% still a different message. All remaining fields, including opaque payload
+%% bytes, the sender device and the reply snapshot, must match exactly.
+-spec same_request(binary(), binary()) -> boolean().
+same_request(First, Second) ->
+    case {request_fields(First), request_fields(Second)} of
+        {{ok, Fields}, {ok, Fields}} -> true;
+        _ -> false
+    end.
+
+request_fields(Binary) ->
+    case decode(Binary) of
+        {ok, Payload} ->
+            Fields = maps:without([<<"server_ts">>, <<"accepted_at">>, <<"expire_at">>], Payload),
+            case maps:get(<<"expire_at">>, Payload, null) of
+                null -> {ok, {Fields, null}};
+                Expires ->
+                    Start = elib_dt:rfc3339_to(maps:get(<<"accepted_at">>, Payload), nanosecond),
+                    End = elib_dt:rfc3339_to(Expires, nanosecond),
+                    case is_integer(Start) andalso is_integer(End) andalso End > Start of
+                        true -> {ok, {Fields, End - Start}};
+                        false -> error
+                    end
+            end;
+        {error, _} -> error
+    end.
 
 validate_decoded(Payload) ->
     Required = [

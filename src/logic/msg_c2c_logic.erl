@@ -59,18 +59,10 @@ c2c(MsgId, CurrentUid, Data) ->
 
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
-    % 【优化】使用联合查询函数同时检查好友关系和黑名单状态
-    {IsFriend, InDenylist} = friend_ds:check_relationship(ToId, CurrentUid),
-    elib_log:info([<<"msg_c2c">>, CurrentUid, ToId, IsFriend, InDenylist]),
-    %% AI agent 豁免好友校验：启用中的 agent（ai_agent_ds:is_agent）允许任何用户私聊
-    %% 触发回复，无需互为好友；黑名单（InDenylist）依然优先拦截。
-    SendIsFriend =
-        case ai_agent_ds:is_agent(ToId) of
-            {true, _} -> true;
-            false -> IsFriend
-        end,
-    %% T1.2：可发决策退化为外壳调用纯函数 message_policy:send_decision/2
-    case message_policy:send_decision(SendIsFriend, InDenylist) of
+    case c2c_send_decision(ToId, CurrentUid) of
+        unavailable ->
+            %% Connection-local notice: Flutter preserves the pending send when the id is empty.
+            {reply, message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>)};
         allow ->
             {From, PayloadJson, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(
                 CurrentUid, Data
@@ -124,6 +116,24 @@ c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
             Msg = message_ds:assemble_s2c(MsgId, <<"not_a_friend">>, To),
             % elib_log:info(Msg),
             {reply, Msg}
+    end.
+
+c2c_send_decision(ToId, CurrentUid) ->
+    case friend_ds:check_relationship_result(ToId, CurrentUid) of
+        unavailable ->
+            unavailable;
+        {IsFriend, InDenylist} ->
+            elib_log:info([<<"msg_c2c">>, CurrentUid, ToId, IsFriend, InDenylist]),
+            %% The agent exception only applies after authoritative denylist clearance.
+            case message_policy:send_decision(IsFriend, InDenylist) of
+                {reject, not_a_friend} = Rejection ->
+                    case ai_agent_ds:is_agent(ToId) of
+                        {true, _Agent} -> allow;
+                        false -> Rejection
+                    end;
+                Decision ->
+                    Decision
+            end
     end.
 
 %% @doc 兼容旧入口：保留 To/Payload 形态并复用当前 c2c/3
