@@ -14,6 +14,11 @@ class BundleBuilderTests(unittest.TestCase):
  def test_exact_bundle_members(self):
   out=self.root/"bundle.tar.gz";B.build(self.path,"1.2.3",self.refs,out)
   with tarfile.open(out,"r:gz") as t:self.assertEqual(set(t.getnames()),{"release-evidence.json","attachments/review.pdf"})
+ def test_duplicate_or_misordered_image_components_rejected(self):
+  invalid=[self.refs[0],self.refs[0],self.refs[2],self.refs[3]]
+  with self.assertRaisesRegex(ValueError,"exactly backend, admin, widget, pg18"):B.build(self.path,"1.2.3",invalid,self.root/"bad")
+  invalid=[self.refs[1],self.refs[0],self.refs[2],self.refs[3]]
+  with self.assertRaisesRegex(ValueError,"exactly backend, admin, widget, pg18"):B.build(self.path,"1.2.3",invalid,self.root/"bad")
  def test_pending_fails_closed(self):
   self.data["reviews"]["website_filing"]["status"]="PENDING";self.path.write_text(json.dumps(self.data))
   with self.assertRaisesRegex(ValueError,"release evidence blocked"):B.build(self.path,"1.2.3",self.refs,self.root/"bad")

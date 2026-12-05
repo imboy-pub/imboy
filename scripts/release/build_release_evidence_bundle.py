@@ -9,7 +9,10 @@ VERSION=re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Z
 IMAGE=re.compile(r"^ghcr\.io/imboy-pub/imboy-(backend|admin|widget|pg18)@sha256:[0-9a-f]{64}$")
 def build(evidence_path,version,images,output):
  if not VERSION.fullmatch(version): raise ValueError("invalid semantic version")
- if len(images)!=4 or any(not IMAGE.fullmatch(x) for x in images) or len(set(images))!=4: raise ValueError("four unique immutable GHCR digest references required")
+ expected_components=("backend","admin","widget","pg18")
+ if len(images)!=4 or any(not IMAGE.fullmatch(x) for x in images): raise ValueError("four immutable GHCR digest references required")
+ actual_components=tuple(IMAGE.fullmatch(x).group(1) for x in images)
+ if actual_components!=expected_components: raise ValueError("image references must be exactly backend, admin, widget, pg18 in promotion CLI order")
  evidence_path=evidence_path.resolve(strict=True);root=evidence_path.parent.resolve(strict=True)
  data=json.loads(evidence_path.read_text(encoding="utf-8"),object_pairs_hook=V.unique_object)
  failures=V.validate_release(data,version,images,dt.datetime.now(dt.timezone.utc).date(),root)
