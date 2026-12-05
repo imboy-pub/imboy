@@ -191,8 +191,8 @@ user_tag_relation_logic.erl|The pattern [I | _] can never match the type []
 # 分类注记（逐条前置注释）：
 #   A=防御 catch-all 按当前类型联合不可达（非缺陷，callee 契约演进时随动）
 #   B=编排处未匹配副作用返回值（行为路径已另行兜底，需显式匹配改造）
-#   C=疑似真缺陷候选——已立跟踪 issue imboy-pub/imboy#152（B1-W18 立项），须专项
-#      lane 修复后从本清单移除（棘轮收紧）；登记仅为租约边界内的债物承认
+#   C=疑似真缺陷候选——imboy#152 已于 2026-12-05 全量清偿（2 项真缺陷修复后指纹移除、
+#      5 项证伪重分类 A/D 注根因），C 类自此归零；新疑似缺陷另行立项
 #   D=死代码候选（RUN01 收尾 lane 删除或启用）
 #   E=上游（cowboy）spec 与成功类型的规格重叠告警，非本仓缺陷
 # =============================================================================
@@ -220,7 +220,9 @@ cs_pg_human_link.erl|Function with_conn/2 will never be called
 # A 多子句 head 已被前一子句类型覆盖（BE lane 已验行为）
 cs_tenant_handler.erl|The pattern <Req0, _Body, _State, _OrgId> can never match since previous clauses completely covered the type <#{'body_length' := 'undefined' | non_neg_integer(), 'cert' := 'undefined' | binary(), 'has_body' := boolean(), 'headers' := #{binary() => binary() | maybe_improper_list(any(), binary() | [])}, 'host' := binary(), 'method' := binary(), 'path' := binary(), 'peer' := {{_, _, _, _} | {_, _, _, _, _, _, _, _}, char()}, 'pid' := pid(), 'port' := char(), 'qs' := binary(), 'ref' := _, 'scheme' := binary(), 'sock' := {{_, _, _, _} | {_, _, _, _, _, _, _, _}, char()}, 'streamid' := _, 'version' := atom(), 'bindings' => #{atom() => _}, 'charset' => 'undefined' | binary(), 'has_read_body' => 'true', 'has_sent_resp' => 'headers' | 'true', 'host_info' => [binary()], 'language' => 'undefined' | binary(), 'media_type' => {binary(), binary(), [any()]}, 'multipart' => 'done' | {binary(), binary()}, 'path_info' => [binary()], 'proxy_header' => #{'command' := 'local' | 'proxy', 'version' := 1 | 2, 'alpn' => binary(), 'authority' => binary(), 'dest_address' => binary() | {_, _, _, _} | {_, _, _, _, _, _, _, _}, 'dest_port' => char(), 'netns' => binary(), 'raw_tlvs' => [any()], 'src_address' => binary() | {_, _, _, _} | {_, _, _, _, _, _, _, _}, 'src_port' => char(), 'ssl' => map(), 'transport_family' => 'ipv4' | 'ipv6' | 'undefined' | 'unix', 'transport_protocol' => 'dgram' | 'stream' | 'undefined', 'unique_id' => binary()}, 'range' => {binary(), binary() | [any()]}, 'resp_body' => binary() | maybe_improper_list(binary() | maybe_improper_list(any(), binary() | []) | byte(), binary() | []) | {'sendfile', non_neg_integer(), non_neg_integer(), atom() | binary() | [any()]}, 'resp_cookies' => #{binary() | maybe_improper_list(any(), binary() | []) => binary() | maybe_improper_list(any(), binary() | [])}, 'resp_headers' => #{binary() => binary() | maybe_improper_list(any(), binary() | [])}, 'websocket_version' => 7 | 8 | 13, _ => _}, map(), #{'organization_id' := pos_integer(), _ => _}, pos_integer()>
 # ---- enterprise_directory_source_repo.erl（1 条）----
-# C 疑似真缺陷：成功分支按当前查询封装类型不可达——须专项 lane 核实 upsert 语义后修复，见跟踪 issue
+# A i152 已核实证伪：must/1 四个调用点（claim_absent=ok|throw / bootstrap_source_tx=write(execute)
+# 返回 ok|{error,...} / create_auto_tx 同族）均不产 {ok,_}——{ok,Value} 子句为防御死分支，
+# 运行时无失配路径；must(ok) 成功腿覆盖在位。非 upsert 语义缺陷。
 enterprise_directory_source_repo.erl|The pattern {'ok', Value} can never match the type {'error', 'binding_conflict' | 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {'unexpected_write_result', {_, _} | {_, _, _}} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
 # ---- enterprise_identity_link_logic.erl（3 条）----
 # B 未匹配副作用返回值（audit），同 handler 类；显式匹配改造列后续 lane
@@ -245,32 +247,36 @@ enterprise_integration_admin_logic.erl|The variable _ can never match since prev
 # D 静态有调用点（L440/516/537），可达性随 B1-W18 调用修复重排；CI 若复现属 D 类残留
 enterprise_message_logic.erl|Function origin/3 will never be called
 # ---- enterprise_notification_handler.erl（4 条）----
-# C 疑似真缺陷：错误码形状 (Code,Detail) 元组 vs 原子联合不匹配——错误渲染路径须专项核实，见跟踪 issue
+# A i152 已核实证伪：assert_tx 返回 ok | {error, 原子族}（spec 的 term() 过宽致 dialyzer 收
+# 集错误形状噪声）；二进制/二元组守卫为防御死分支，原子腿 is_atom 实活（E2E06 腿实测
+# 原 case_clause 已修），运行时无失配路径。
 enterprise_notification_handler.erl|Guard test is_binary (Code :: 'closed' | 'cs_session_required' | 'invalid_request' | 'resource_not_found' | 'sock_closed' | 'sock_error' | 'sync_required' | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [{_, _}]}) can never succeed
-# C 同上：错误负载形状失配候选，见跟踪 issue
+# A 同上（i152 已核实证伪）：{Code,Detail} 二元组错误形状无生产方，防御性保留。
 enterprise_notification_handler.erl|The pattern {'error', {Code, _Detail}} can never match the type {'error', 'closed' | 'cs_session_required' | 'invalid_request' | 'resource_not_found' | 'sock_closed' | 'sock_error' | 'sync_required' | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [{_, _}]}}
 # A 兜底子句按已收窄类型不可达（BE lane 已验行为）
 enterprise_notification_handler.erl|The variable _ can never match since previous clauses completely covered the type integer()
 # A 兜底子句按已收窄类型不可达（BE lane 已验行为）
 enterprise_notification_handler.erl|The variable _ can never match since previous clauses completely covered the type map()
 # ---- enterprise_sso_logic.erl（2 条）----
-# C 疑似真缺陷：{ok,n,int[]} 上 is_map 守卫不可达——分支语义须专项核实，见跟踪 issue
+# A i152 已核实证伪：{ok,Count,Rows} 三元组仅类型联合可见——epoch_tx 的 INSERT 无 RETURNING
+# 运行时恒 {ok,Count} 命中 {ok,_} 腿，elib_pg:query 成功归一 {ok,[map()]}；must 仅有 403/404
+# 两个调用点且均入包装形态，is_map 第三子句为防御死分支。
 enterprise_sso_logic.erl|Guard test is_map (V :: {'ok', non_neg_integer(), [tuple()]}) can never succeed
 # A not_found 兜底按 callee 当前错误联合不可达（BE lane 已验行为）
 enterprise_sso_logic.erl|The pattern {'error', 'not_found'} can never match the type {'error', 'closed' | 'invalid_ticket' | 'sock_closed' | 'sock_error' | 'sync_required' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
-# ---- enterprise_webhook_config_repo.erl（3 条）----
-# C 疑似真缺陷：WhereExtra 二进制段宽 <<_:144>> 构造必败——须专项 lane 修复，见跟踪 issue
-enterprise_webhook_config_repo.erl|Binary construction will fail since the value field WhereExtra in segment WhereExtra has type <<_:_*144>>
-# C 同上伴随项：该事务函数按推断无正常返回——见跟踪 issue
-enterprise_webhook_config_repo.erl|Function list_by_system_tx/5 has no local return
-# C 同上伴随项：spec 与成功类型 none() 不相交——见跟踪 issue
-enterprise_webhook_config_repo.erl|Invalid type specification for function enterprise_webhook_config_repo:list_by_system_tx/5. The success typing is enterprise_webhook_config_repo:list_by_system_tx (_, _, _, _, _) -> none() But the spec is enterprise_webhook_config_repo:list_by_system_tx (any(), integer(), 'undefined' | integer(), integer(), integer()) -> {'ok', [map()]} | {'error', term()} The return types do not overlap
+# ---- enterprise_webhook_config_repo.erl（0 条）----
+# i152 真缺陷已清偿（WhereExtra 显式 /binary 修复）：原 3 条指纹（隐式段构造必败 badarg
+# →list_by_system_tx no-local-return→spec 不相交级联）随修复消失，指纹移除（棘轮收紧）。
 # ---- enterprise_webhook_logic.erl（8 条）----
-# D 死代码候选（RUN01 收尾 lane 删除或启用）
+# A i152 已核实证伪：经 2101 {ok,bumped} 腿可达（update_endpoint_tx CAS 成功即调用），
+# 非死代码——dialyzer 对 execute_count 推断联合在该调用域丢失 {ok,Count} 形态的级联假象
+# （i152 探针3 复刻：同函数签名孤立复现，运行时 UPDATE 无 RETURNING 恒 {ok,Count}）。
 enterprise_webhook_logic.erl|Function finish_system_configure/8 will never be called
-# C 疑似真缺陷：错误码守卫按联合类型不可达——见跟踪 issue
+# A i152 已核实证伪：{Code,_} 仅 {'epgsql','empty_batch_result'} 二元组入域（elib_pg:execute
+# 空批次噪声），is_binary 守卫为防御死分支——真空批次走 {error,Reason} 兜底无崩溃路径。
 enterprise_webhook_logic.erl|Guard test is_binary (Code :: 'epgsql') can never succeed
-# C 布尔收窄后 false 分支不可达——分支语义须专项核实，见跟踪 issue
+# A i152 已核实证伪：false 腿经 finish_system_configure（Rotate=false 路径）运行时可达，
+# 上两项同根级联假象（dialyzer 误判 finish 不可达所致）。
 enterprise_webhook_logic.erl|The pattern 'false' can never match the type 'true'
 # A callee 成功类型收窄后的 catch-all 不可达（BE lane 已验行为）
 enterprise_webhook_logic.erl|The pattern {'error', Reason} can never match since previous clauses completely covered the type {'error', 'not_found'} | {'ok', binary()}
@@ -280,8 +286,10 @@ enterprise_webhook_logic.erl|The pattern {'error', Reason} can never match since
 enterprise_webhook_logic.erl|The pattern {'error', Reason} can never match the type {'ok', map()}
 # A 同上
 enterprise_webhook_logic.erl|The pattern {'error', _Reason} can never match since previous clauses completely covered the type {'error', 'not_found'} | {'ok', map()}
-# C bumped 成功形态按当前 callee 联合不可达——乐观锁回写语义须专项核实，见跟踪 issue
+# A i152 已核实证伪：{ok,1}->{ok,bumped} 运行时可达（CAS 命中行数 1），version_conflict 来自
+# {ok,0}——与上三项同根：dialyzer 对 execute_count 推断联合在定型参调用点丢失 {ok,Count}
+# 形态的假象；乐观锁回写语义无缺陷。
 enterprise_webhook_logic.erl|The pattern {'ok', 'bumped'} can never match the type {'error', 'closed' | 'sock_closed' | 'sock_error' | 'sync_required' | 'version_conflict' | {'epgsql', 'empty_batch_result'} | {_, _, [any()]} | {'error', 'debug' | 'error' | 'fatal' | 'info' | 'log' | 'notice' | 'panic' | 'warning', binary(), atom(), binary(), [any()]}}
-# ---- friend_logic.erl（1 条）----
-# C 旧模块受本分支类型传播影响：account_type:=3 分支不可达——专项核实，见跟踪 issue
-friend_logic.erl|The pattern #{<<97,99,99,111,117,110,116,95,116,121,112,101>> := 3} can never match the type {'error', 'not_found'} | {'ok', map()}
+# ---- friend_logic.erl（0 条）----
+# i152 真缺陷已清偿（BE08 影子账号守卫补 {ok,} 包装）：find_by_uid 合同为 {ok,map()}|{error,_}，
+# 旧裸 map 模式永不匹配——account_type=3 好友申请被放行直落状态机。随修复指纹消失（棘轮收紧）。
