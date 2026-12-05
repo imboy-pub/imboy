@@ -22,4 +22,4 @@ A native WebSocket connection must acquire a bounded authorization lease for a p
 
 ## Remaining integration
 
-This preflight/cache slice does not itself switch C2C sends. The follow-up cutover must resolve ownership from Journal, call `append_context_with_lease/4`, ACK only after quorum commit, and drive online/offline delivery from committed events. Flutter must invoke preflight on conversation open while the backend feature flag is enabled.
+This preflight/cache slice does not itself switch C2C sends. The follow-up cutover must resolve ownership from Journal, call `append_context_with_lease/4`, ACK only after quorum commit, and drive online/offline delivery from committed events. Flutter invokes preflight on conversation open for Journal-owned conversations; Backend remains the authority for ownership and lease validation. No feature flag is used.
