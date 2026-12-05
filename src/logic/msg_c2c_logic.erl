@@ -137,7 +137,7 @@ journal_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                     case journal_c2c_lease(ToId, Data) of
                         {ok, Proof} ->
                             journal_append_and_ack(
-                                MsgId, CurrentUid, To, ToId, _From, PayloadJson,
+                                MsgId, CurrentUid, To, ToId, From, PayloadJson,
                                 MsgType, Action, E2EE, Timestamps, Data, Mapping, Proof
                             );
                         {error, _} ->
