@@ -119,6 +119,151 @@ offline_next_cursor_millisecond_contract_test_() ->
         end
     ).
 
+%% R01-S2C 系列共用 mock。to_rfc3339 回显输入毫秒，使断言能区分转发的
+%% 是哪一路游标（C2C=1000 / C2G=2000 / S2C=3000）。
+offline_s2c_mocks(S2cMocks) ->
+    [
+        {elib_dt, [
+            {'to_rfc3339', 2, fun(Ms, millisecond) -> integer_to_binary(Ms) end}
+        ]},
+        {msg_c2c_repo, [
+            {'tablename', 0, fun() -> <<"public.msg_c2c">> end}
+        ]},
+        {msg_c2g_timeline_repo, [
+            {'tablename', 0, fun() -> <<"public.msg_c2g_timeline">> end}
+        ]},
+        {msg_s2c_repo, [
+            {'tablename', 0, fun() -> <<"public.msg_s2c">> end}
+        ]},
+        {elib_pg, [
+            {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
+        ]},
+        {msg_c2c_ds, [
+            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+        ]},
+        {msg_c2g_ds, [
+            {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
+        ]},
+        {msg_s2c_ds, S2cMocks}
+    ].
+
+%% R01-S2C（正例）：带 DID 的 S2C 拉取改「按设备未 ACK 集合」语义——
+%% read/count 均以 Ts=undefined 调用 ds 层，不得携带 created_at >=
+%% 客户端时间游标（客户端时钟偏移会把晚到旧 created_at 消息永久跳过）。
+offline_s2c_did_discards_time_cursor_test_() ->
+    ?WITH_MECKS(
+        offline_s2c_mocks([
+            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+        ]),
+        fun() ->
+            DID = <<"device-a">>,
+            Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, DID),
+            %% 时间游标被丢弃：read/count 均以 undefined 走纯 per-device 未 ACK 集
+            ?assertEqual(
+                1, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, DID, 1000, undefined])
+            ),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, count_since, [12345, undefined, DID])),
+            %% S2C 时间游标（3000ms）不得出现在任何 S2C 调用里
+            ?assertEqual(
+                0, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, DID, 1000, <<"3000">>])
+            ),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, count_since, [12345, <<"3000">>, DID])),
+            ?assertEqual(false, maps:get(<<"has_more">>, maps:get(<<"s2c">>, Payload)))
+        end
+    ).
+
+%% R01-S2C（反例）：DID 缺省的旧客户端保持时间游标语义不变（协议兼容）——
+%% read/count 原样收到 s2c_last_msg_at。
+offline_s2c_without_did_keeps_time_cursor_test_() ->
+    ?WITH_MECKS(
+        offline_s2c_mocks([
+            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+        ]),
+        fun() ->
+            Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, <<>>),
+            ?assertEqual(
+                1, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, <<>>, 1000, <<"3000">>])
+            ),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, count_since, [12345, <<"3000">>, <<>>])),
+            ?assertEqual(false, maps:get(<<"has_more">>, maps:get(<<"s2c">>, Payload)))
+        end
+    ).
+
+%% S2C 计数必须在读取之后：带 DID 的读取会把本设备已无权接收的行标记已确认，
+%% 先读后数才能让 count 与 list 落在同一 pending 集上。
+offline_s2c_counts_after_read_test_() ->
+    ?WITH_MECKS(
+        offline_s2c_mocks([
+            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) ->
+                self() ! {s2c_call, read},
+                []
+            end},
+            {'count_since', 3, fun(_Uid, _Since, _DID) ->
+                self() ! {s2c_call, count},
+                0
+            end}
+        ]),
+        fun() ->
+            messaging_logic:offline(12345, 1000, 1000, 2000, 3000, <<"device-a">>),
+            Steps = [
+                receive
+                    {s2c_call, Step} -> Step
+                after 1000 ->
+                    timeout
+                end
+             || _ <- [1, 2]
+            ],
+            ?assertEqual([read, count], Steps)
+        end
+    ).
+
+%% 空页不报 has_more：整页都是无权接收的行（读取时已标记）时 count 仍可能
+%% 大于 0，但本页不可能产生任何游标/ACK 进度——报 true 会让客户端按
+%% 「offline pagination made no cursor progress」失败，并放弃落任何游标。
+offline_s2c_empty_page_never_reports_has_more_test_() ->
+    ?WITH_MECKS(
+        offline_s2c_mocks([
+            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_since', 3, fun(_Uid, _Since, _DID) -> 1 end}
+        ]),
+        fun() ->
+            Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, <<"device-a">>),
+            S2c = maps:get(<<"s2c">>, Payload),
+            ?assertEqual([], maps:get(<<"list">>, S2c)),
+            ?assertEqual(false, maps:get(<<"has_more">>, S2c))
+        end
+    ).
+
+%% cowboy 把无值参数（裸 `?did`）解析成原子 true：非 binary DID 必须按「未携带」
+%% 处理，否则 ds 层的 is_binary 守卫会把它静默降级成无时间过滤的 uid 级读取。
+offline_non_binary_did_falls_back_to_time_cursor_test_() ->
+    ?WITH_MECKS(
+        offline_s2c_mocks([
+            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+        ]),
+        fun() ->
+            Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, true),
+            %% S2C / C2C 均走 uid 级 + 时间游标的旧语义
+            ?assertEqual(
+                1, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, <<>>, 1000, <<"3000">>])
+            ),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, count_since, [12345, <<"3000">>, <<>>])),
+            ?assertEqual(
+                1, meck:num_calls(msg_c2c_ds, read_msg_for_device, [12345, <<>>, 1000, <<"1000">>])
+            ),
+            %% 原子 true 不得渗到 ds 层
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, count_since, [12345, '_', true])),
+            ?assertEqual(
+                0, meck:num_calls(msg_c2c_ds, read_msg_for_device, [12345, true, '_', '_'])
+            ),
+            ?assertEqual(3000, maps:get(<<"next_last_msg_at">>, maps:get(<<"s2c">>, Payload)))
+        end
+    ).
+
 encode_history_msg_decodes_jsonb_columns_test() ->
     E2EEJson = <<"{\"protocol\":\"olm\",\"version\":3}">>,
     Row = #{

@@ -386,6 +386,7 @@ read_msg(ToUid, Limit, Ts) ->
 
 %% @doc 读取指定设备尚未确认的 S2C 消息（T03/P0-1 按设备送达）
 %% DID 为空时退回 read_msg/3 的按 uid 语义。
+%% 本设备已无权接收的行在读取时按 (uid, did) 标记已确认（见 read_msg_for_device_rows/6）。
 -spec read_msg_for_device(any(), binary(), integer(), undefined | integer() | binary()) -> [map()].
 read_msg_for_device(ToUid, DID, Limit, Ts) when is_binary(DID), DID =/= <<>> ->
     Column = <<
@@ -396,13 +397,13 @@ read_msg_for_device(ToUid, DID, Limit, Ts) when is_binary(DID), DID =/= <<>> ->
         undefined ->
             Where =
                 <<"WHERE to_id = $1", (msg_delivery_repo:pending_filter(<<"s2c">>, 1, 2))/binary>>,
-            read_msg(Where, [ToUid, DID], Column, Limit);
+            read_msg_for_device_rows(Where, [ToUid, DID], Column, Limit, ToUid, DID);
         _ ->
             FixedTs = elib_dt:to_rfc3339(Ts),
             Where =
                 <<"WHERE to_id = $1 AND created_at >= $2",
                     (msg_delivery_repo:pending_filter(<<"s2c">>, 1, 3))/binary>>,
-            read_msg(Where, [ToUid, FixedTs, DID], Column, Limit)
+            read_msg_for_device_rows(Where, [ToUid, FixedTs, DID], Column, Limit, ToUid, DID)
     end;
 read_msg_for_device(ToUid, _DID, Limit, Ts) ->
     read_msg(ToUid, Limit, Ts).
@@ -432,19 +433,62 @@ delete_msg(Id) ->
 %% @returns list() 处理后的消息列表（map 格式）
 -spec read_msg(binary(), list(), binary(), integer()) -> [map()].
 read_msg(Where, Vals, Column, Limit) ->
+    {Msgs, _UndeliverableIds} = read_msg_split(Where, Vals, Column, Limit),
+    Msgs.
+
+%% @private 按设备读取：delivery_allowed 在 LIMIT 之后才滤行，被拒的行（如退群后的
+%% 群通知）既不下发、客户端也永远不会 ACK。若不处理，它们会永久留在 per-device
+%% pending 集里——count 数得到、list 读不出，has_more 被钉成 true，还会挡住排在
+%% 其后的可投递行。故按 (uid, did) 标记已确认（同 C2C filter_c2c_for_device 先例），
+%% pending_filter/count 随即排除。标记失败不阻断下发：行留待下次读取重试。
+-spec read_msg_for_device_rows(binary(), list(), binary(), integer(), integer(), binary()) ->
+    [map()].
+read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID) ->
+    {Msgs, DropIds} = read_msg_split(Where, Vals, Column, Limit),
+    case DropIds of
+        [] ->
+            ok;
+        _ ->
+            _ = msg_delivery_repo:mark_acked_batch(<<"s2c">>, DropIds, ToUid, DID),
+            ok = ?INFO_LOG([s2c_undeliverable_marked, ToUid, DID, length(DropIds)])
+    end,
+    Msgs.
+
+%% @private 读取并按 delivery_allowed 拆分；第二个元素为被拒行的 msg_id
+%% （无法定位 msg_id 的被拒行只丢弃——无处标记）
+-spec read_msg_split(binary(), list(), binary(), integer()) -> {[map()], [binary()]}.
+read_msg_split(Where, Vals, Column, Limit) ->
     Res = msg_s2c_repo:read_msg(Where, Vals, Column, Limit),
     % ?DEBUG_LOG([Res]),
     case Res of
         {ok, Rows} ->
             Uid = hd(Vals),
             Messages = [process_s2c_row(Row) || Row <- Rows],
-            [
-                Msg
-             || Msg <- Messages,
-                micro_community_access_ds:delivery_allowed(Uid, Msg#{<<"type">> => <<"S2C">>})
-            ];
+            {Keep, Drop} =
+                lists:foldl(
+                    fun(Msg, {KeepAcc, DropAcc}) ->
+                        case
+                            micro_community_access_ds:delivery_allowed(
+                                Uid, Msg#{<<"type">> => <<"S2C">>}
+                            )
+                        of
+                            true ->
+                                {[Msg | KeepAcc], DropAcc};
+                            false ->
+                                case maps:get(<<"id">>, Msg, <<>>) of
+                                    <<>> ->
+                                        {KeepAcc, DropAcc};
+                                    MsgId ->
+                                        {KeepAcc, [MsgId | DropAcc]}
+                                end
+                        end
+                    end,
+                    {[], []},
+                    Messages
+                ),
+            {lists:reverse(Keep), Drop};
         _ ->
-            []
+            {[], []}
     end.
 
 %% @doc 处理 S2C 消息行数据

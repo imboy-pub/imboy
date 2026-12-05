@@ -100,6 +100,66 @@ read_msg_returns_processed_rows_test_() ->
         end
     ).
 
+%% 按设备读取：delivery_allowed 在 LIMIT 之后才拒行，被拒行须按 (uid, did) 标记
+%% 已确认，否则会永久留在 per-device pending 集里（count 数得到、list 读不出）。
+read_msg_for_device_marks_undeliverable_rows_test_() ->
+    ToUid = 1,
+    DID = <<"device-a">>,
+    Row = fun(MsgId) ->
+        #{
+            <<"id">> => 100,
+            <<"payload">> => <<"payload-json">>,
+            <<"from_id">> => 0,
+            <<"to_id">> => ToUid,
+            <<"created_at">> => <<"2026-03-16T00:00:00Z">>,
+            <<"server_ts">> => <<"2026-03-16T00:00:01Z">>,
+            <<"msg_id">> => MsgId,
+            <<"msg_type">> => <<"system">>,
+            <<"action">> => <<"notification">>,
+            <<"e2ee">> => null
+        }
+    end,
+    ?WITH_MECKS(
+        [
+            {msg_s2c_repo, [
+                {'read_msg', 4, fun(_Where, _Vals, _Column, _Limit) ->
+                    {ok, [Row(<<"s2c_allowed">>), Row(<<"s2c_denied">>)]}
+                end}
+            ]},
+            {elib_response, [
+                {'json_decode_field', 2, fun
+                    (R, <<"payload">>) -> R#{<<"payload">> => #{}};
+                    (R, <<"e2ee">>) -> R
+                end}
+            ]},
+            {micro_community_access_ds, [
+                {'delivery_allowed', 2, fun
+                    (_Uid, #{<<"id">> := <<"s2c_denied">>}) -> false;
+                    (_Uid, _Msg) -> true
+                end}
+            ]},
+            {msg_delivery_repo, [
+                {'mark_acked_batch', 4, fun(Kind, Ids, Uid, Did) ->
+                    self() ! {mark_acked, Kind, Ids, Uid, Did},
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            %% 被拒行不下发，且按 (uid, did) 标记已确认
+            [Msg] = msg_s2c_ds:read_msg_for_device(ToUid, DID, 20, undefined),
+            ?assertEqual(<<"s2c_allowed">>, maps:get(<<"id">>, Msg)),
+            receive
+                {mark_acked, <<"s2c">>, [<<"s2c_denied">>], ToUid, DID} -> ok
+            after 1000 ->
+                ?assert(false)
+            end,
+            %% uid 级读取（旧客户端）无设备维度可记：只丢弃、不标记
+            [_] = msg_s2c_ds:read_msg(ToUid, 20),
+            ?assertEqual(1, meck:num_calls(msg_delivery_repo, mark_acked_batch, 4))
+        end
+    ).
+
 delete_msg_returns_repo_result_test_() ->
     MsgId = <<"msg_to_delete_123">>,
     ?WITH_MECK(

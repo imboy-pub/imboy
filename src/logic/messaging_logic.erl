@@ -39,9 +39,17 @@
 offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, DID) ->
     offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, DID, undefined).
 
-offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, DID, Cursor) ->
+offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, RequestedDid, Cursor) ->
     %% 【P0-1】可选 did：客户端携带时 C2C/S2C 按设备过滤（排除本设备已确认的消息）；
     %% 缺省保持按 uid 的旧语义（旧客户端零破坏）
+    %% cowboy 把无值参数（裸 `?did`）解析成原子 true；DID 的权威形态是 binary，
+    %% 非 binary 一律按「未携带」处理——否则 ds 层的 is_binary 守卫会把它静默
+    %% 降级成无时间过滤的 uid 级读取（C2C R01 与 R01-S2C 的设备分支同病）。
+    DID =
+        case RequestedDid of
+            _ when is_binary(RequestedDid) -> RequestedDid;
+            _ -> <<>>
+        end,
     C2CLastMsgAt = ms_to_since_ts(C2CLastMsgAtInt),
     C2GLastMsgAt = ms_to_since_ts(C2GLastMsgAtInt),
     S2CLastMsgAt = ms_to_since_ts(S2CLastMsgAtInt),
@@ -71,7 +79,17 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, DI
                     _ -> msg_c2g_ds:count_pending_after(CurrentUid, Cursor)
                 end
         end,
-    CountS2CMsg = msg_s2c_ds:count_since(CurrentUid, S2CLastMsgAt, DID),
+    %% R01-S2C（对齐 C2C R01 语义）：带 DID 的 S2C 拉取同样改「按设备未 ACK
+    %% 集合」语义——DID 分支丢弃 created_at >= 客户端时间游标（ds 层
+    %% read_msg_for_device/4 与 count_since/3 的 Ts=undefined 分支），
+    %% 消除客户端时钟偏移/晚到旧 created_at 消息被永久跳过的风险；
+    %% ACK 收缩未确认集合保证重复拉取有界。DID 缺省的旧客户端保持
+    %% 时间游标语义不变（协议兼容）。
+    S2cSince =
+        case DID of
+            <<>> -> S2CLastMsgAt;
+            _ -> undefined
+        end,
 
     C2CMsgs0 = msg_c2c_ds:read_msg_for_device(CurrentUid, DID, Limit, C2cSince),
     %% 路径2：per_device fan-out 信封里没有本机 DID 的收件消息不下发
@@ -88,7 +106,12 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, DI
                     _ -> msg_c2g_ds:read_msg_after(CurrentUid, Limit, Cursor)
                 end
         end,
-    S2CMsgs = msg_s2c_ds:read_msg_for_device(CurrentUid, DID, Limit, S2CLastMsgAt),
+    S2CMsgs = msg_s2c_ds:read_msg_for_device(CurrentUid, DID, Limit, S2cSince),
+    %% S2C 计数放在读取之后：带 DID 的读取会把本设备已无权接收的行（如退群后的
+    %% 群通知）按 (uid, did) 标记已确认（msg_s2c_ds:read_msg_for_device/4），先读
+    %% 后数让 count 与 list 落在同一 pending 集上——否则这些行「数得到、读不出」，
+    %% has_more 会被永久钉成 true（客户端按「无游标进度」失败处理）。
+    CountS2CMsg = msg_s2c_ds:count_since(CurrentUid, S2cSince, DID),
 
     ProcessedC2CMsgs = [
         process_message(
@@ -123,7 +146,11 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, DI
             },
         <<"s2c">> =>
             #{
-                <<"has_more">> => length(ProcessedS2CMsgs) < CountS2CMsg,
+                %% 空页不报 has_more：整页都是无权接收的行时本页不可能产生任何游标/
+                %% ACK 进度，报 true 只会让客户端按「无游标进度」失败；阻塞行已被
+                %% 标记清除，余下可投递行留待下一周期拉取。
+                <<"has_more">> =>
+                    length(ProcessedS2CMsgs) < CountS2CMsg andalso length(ProcessedS2CMsgs) > 0,
                 <<"next_last_msg_at">> =>
                     calculate_next_last_msg_at(ProcessedS2CMsgs, S2CLastMsgAtInt),
                 <<"total">> => CountS2CMsg,
