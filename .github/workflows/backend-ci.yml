@@ -31,7 +31,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main, dev, feat/message-journal-mvp-02, feat/mvp03-journal-outage-recovery]
+    branches: [main, dev, feat/message-journal-mvp-02, feat/mvp03-journal-outage-recovery, feat/mvp03-c2c-lease-prefetch-v2]
   workflow_dispatch:
 
 # 同一 PR 的后续 push 取消在跑旧 run（对齐 security-scan.yml 与 imboyapp ci.yml
