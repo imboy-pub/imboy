@@ -133,9 +133,9 @@ read_msg_for_device_marks_undeliverable_rows_test_() ->
                 end}
             ]},
             {micro_community_access_ds, [
-                {'delivery_allowed', 2, fun
-                    (_Uid, #{<<"id">> := <<"s2c_denied">>}) -> false;
-                    (_Uid, _Msg) -> true
+                {'delivery_allowed_strict', 2, fun
+                    (_Uid, #{<<"id">> := <<"s2c_denied">>}) -> {ok, false};
+                    (_Uid, _Msg) -> {ok, true}
                 end}
             ]},
             {msg_delivery_repo, [
@@ -157,6 +157,207 @@ read_msg_for_device_marks_undeliverable_rows_test_() ->
             %% uid 级读取（旧客户端）无设备维度可记：只丢弃、不标记
             [_] = msg_s2c_ds:read_msg(ToUid, 20),
             ?assertEqual(1, meck:num_calls(msg_delivery_repo, mark_acked_batch, 4))
+        end
+    ).
+
+%% 资格判定遇存储故障（{error, _}）：fail-closed 不下发、**不标记**——存储抖动不得
+%% 被放大成永久丢单设备投递（标记只准给确定性拒绝；SYNC-01 同类教训）。
+read_msg_for_device_check_error_rows_defer_mark_test_() ->
+    ToUid = 1,
+    DID = <<"device-a">>,
+    Row = fun(MsgId) ->
+        #{
+            <<"id">> => 100,
+            <<"payload">> => <<"payload-json">>,
+            <<"from_id">> => 0,
+            <<"to_id">> => ToUid,
+            <<"created_at">> => <<"2026-03-16T00:00:00Z">>,
+            <<"server_ts">> => <<"2026-03-16T00:00:01Z">>,
+            <<"msg_id">> => MsgId,
+            <<"msg_type">> => <<"system">>,
+            <<"action">> => <<"notification">>,
+            <<"e2ee">> => null
+        }
+    end,
+    ?WITH_MECKS(
+        [
+            {msg_s2c_repo, [
+                {'read_msg', 4, fun(_Where, _Vals, _Column, _Limit) ->
+                    {ok, [Row(<<"s2c_ok">>), Row(<<"s2c_blip">>)]}
+                end}
+            ]},
+            {elib_response, [
+                {'json_decode_field', 2, fun
+                    (R, <<"payload">>) -> R#{<<"payload">> => #{}};
+                    (R, <<"e2ee">>) -> R
+                end}
+            ]},
+            {micro_community_access_ds, [
+                {'delivery_allowed_strict', 2, fun
+                    (_Uid, #{<<"id">> := <<"s2c_blip">>}) -> {error, {pg_down, conn_refused}};
+                    (_Uid, _Msg) -> {ok, true}
+                end}
+            ]},
+            {msg_delivery_repo, [
+                {'mark_acked_batch', 4, fun(_K, _I, _U, _D) ->
+                    self() ! {unexpected_mark},
+                    {ok, 1}
+                end}
+            ]},
+            {elib_log, [
+                {'internal_log', 4, fun(_, _, _, _) -> ok end},
+                {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            %% 存疑行不下发，但也不标记（下次拉取重判）
+            [Msg] = msg_s2c_ds:read_msg_for_device(ToUid, DID, 20, undefined),
+            ?assertEqual(<<"s2c_ok">>, maps:get(<<"id">>, Msg)),
+            ?assertEqual(0, meck:num_calls(msg_delivery_repo, mark_acked_batch, 4)),
+            receive
+                {unexpected_mark} -> ?assert(false)
+            after 0 ->
+                ok
+            end,
+            ?assert(
+                meck:called(elib_log, internal_log, [
+                    error,
+                    [s2c_delivery_check_failed, ToUid, 1, {pg_down, conn_refused}],
+                    msg_s2c_ds,
+                    '_'
+                ])
+            )
+        end
+    ).
+
+%% 拆分保持行序（reverse 语义）：拒绝中间行，前后可投递行顺序不变。
+read_msg_for_device_preserves_order_test_() ->
+    ToUid = 1,
+    DID = <<"device-a">>,
+    Row = fun(MsgId) ->
+        #{
+            <<"id">> => 100,
+            <<"payload">> => <<"payload-json">>,
+            <<"from_id">> => 0,
+            <<"to_id">> => ToUid,
+            <<"created_at">> => <<"2026-03-16T00:00:00Z">>,
+            <<"server_ts">> => <<"2026-03-16T00:00:01Z">>,
+            <<"msg_id">> => MsgId,
+            <<"msg_type">> => <<"system">>,
+            <<"action">> => <<"notification">>,
+            <<"e2ee">> => null
+        }
+    end,
+    ?WITH_MECKS(
+        [
+            {msg_s2c_repo, [
+                {'read_msg', 4, fun(_Where, _Vals, _Column, _Limit) ->
+                    {ok, [Row(<<"r1">>), Row(<<"r2">>), Row(<<"r3">>)]}
+                end}
+            ]},
+            {elib_response, [
+                {'json_decode_field', 2, fun
+                    (R, <<"payload">>) -> R#{<<"payload">> => #{}};
+                    (R, <<"e2ee">>) -> R
+                end}
+            ]},
+            {micro_community_access_ds, [
+                {'delivery_allowed_strict', 2, fun
+                    (_Uid, #{<<"id">> := <<"r2">>}) -> {ok, false};
+                    (_Uid, _Msg) -> {ok, true}
+                end}
+            ]},
+            {msg_delivery_repo, [
+                {'mark_acked_batch', 4, fun(_K, _I, _U, _D) ->
+                    self() ! {mark_acked, _K, _I, _U, _D},
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            Msgs = msg_s2c_ds:read_msg_for_device(ToUid, DID, 20, undefined),
+            ?assertEqual([<<"r1">>, <<"r3">>], [maps:get(<<"id">>, M) || M <- Msgs]),
+            receive
+                {mark_acked, <<"s2c">>, [<<"r2">>], ToUid, DID} -> ok
+            after 1000 ->
+                ?assert(false)
+            end
+        end
+    ).
+
+%% repo 查询失败：与 base 语义一致回空列表，且零标记。
+read_msg_repo_error_returns_empty_and_marks_nothing_test_() ->
+    ToUid = 1,
+    ?WITH_MECKS(
+        [
+            {msg_s2c_repo, [
+                {'read_msg', 4, fun(_Where, _Vals, _Column, _Limit) -> {error, boom} end}
+            ]},
+            {micro_community_access_ds, [
+                {'delivery_allowed_strict', 2, fun(_Uid, _Msg) -> {ok, true} end}
+            ]},
+            {msg_delivery_repo, [
+                {'mark_acked_batch', 4, fun(_K, _I, _U, _D) ->
+                    self() ! {unexpected_mark},
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual([], msg_s2c_ds:read_msg_for_device(ToUid, <<"device-a">>, 20, undefined)),
+            ?assertEqual([], msg_s2c_ds:read_msg(ToUid, 20)),
+            ?assertEqual(0, meck:num_calls(msg_delivery_repo, mark_acked_batch, 4))
+        end
+    ).
+
+%% 被拒行无法定位 msg_id（id 为空）：只丢弃——无处标记，不得空串入标记集。
+read_msg_denied_row_without_msg_id_dropped_without_mark_test_() ->
+    ToUid = 1,
+    DID = <<"device-a">>,
+    Row = fun(MsgId) ->
+        #{
+            <<"id">> => 100,
+            <<"payload">> => <<"payload-json">>,
+            <<"from_id">> => 0,
+            <<"to_id">> => ToUid,
+            <<"created_at">> => <<"2026-03-16T00:00:00Z">>,
+            <<"server_ts">> => <<"2026-03-16T00:00:01Z">>,
+            <<"msg_id">> => MsgId,
+            <<"msg_type">> => <<"system">>,
+            <<"action">> => <<"notification">>,
+            <<"e2ee">> => null
+        }
+    end,
+    ?WITH_MECKS(
+        [
+            {msg_s2c_repo, [
+                {'read_msg', 4, fun(_Where, _Vals, _Column, _Limit) ->
+                    {ok, [Row(<<"r_ok">>), Row(<<>>)]}
+                end}
+            ]},
+            {elib_response, [
+                {'json_decode_field', 2, fun
+                    (R, <<"payload">>) -> R#{<<"payload">> => #{}};
+                    (R, <<"e2ee">>) -> R
+                end}
+            ]},
+            {micro_community_access_ds, [
+                {'delivery_allowed_strict', 2, fun
+                    (_Uid, #{<<"id">> := <<>>}) -> {ok, false};
+                    (_Uid, _Msg) -> {ok, true}
+                end}
+            ]},
+            {msg_delivery_repo, [
+                {'mark_acked_batch', 4, fun(_K, _I, _U, _D) ->
+                    self() ! {unexpected_mark},
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            [Msg] = msg_s2c_ds:read_msg_for_device(ToUid, DID, 20, undefined),
+            ?assertEqual(<<"r_ok">>, maps:get(<<"id">>, Msg)),
+            ?assertEqual(0, meck:num_calls(msg_delivery_repo, mark_acked_batch, 4))
         end
     ).
 

@@ -411,6 +411,64 @@ direct_s2c_payload_shapes_cannot_bypass_authorization_test_() ->
         end
     ).
 
+%% strict 链（SYNC-01 同类教训）：repo 查询失败不得折叠成 false——投递侧据此做
+%% 按设备 ACK 等不可逆动作会把存储抖动放大成永久丢单设备投递。
+repo_strict_delivery_allowed_separates_error_from_deny_test_() ->
+    ?MC_WITH_MECKS(
+        [{elib_pg, [{'one', 2, fun(_Sql, _Params) -> {error, no_connection} end}]}],
+        fun() ->
+            ?assertEqual(
+                {error, no_connection},
+                micro_community_access_repo:delivery_allowed_strict(20, 7)
+            ),
+            %% 折叠版同帧仍答 false（既有 fail-closed 调用方零影响）
+            ?assertEqual(false, micro_community_access_repo:delivery_allowed(20, 7))
+        end
+    ).
+
+ds_strict_delivery_allowed_distinguishes_error_from_deny_test_() ->
+    ?MC_WITH_MECKS(
+        [
+            {micro_community_access_repo, [
+                {'delivery_allowed_strict', 2, fun(20, 7) -> {error, {pg_down, conn_refused}} end}
+            ]},
+            {organization_resource_access_repo, [
+                {'channel_allowed_strict', 2, fun(30, 7) -> {ok, true} end}
+            ]}
+        ],
+        fun() ->
+            GroupMsg = #{<<"type">> => <<"S2C">>, <<"payload">> => #{<<"gid">> => <<"20">>}},
+            ?assertEqual(
+                {error, {pg_down, conn_refused}},
+                micro_community_access_ds:delivery_allowed_strict(7, GroupMsg)
+            ),
+            %% 折叠版同帧仍答 false（fail-closed 投递语义不变）
+            ?assertNot(micro_community_access_ds:delivery_allowed(7, GroupMsg)),
+            %% 无 gid、带 channel_id 的 S2C 走 channel strict 链
+            ChannelMsg = #{
+                <<"type">> => <<"S2C">>, <<"payload">> => #{<<"channel_id">> => <<"30">>}
+            },
+            ?assertEqual(
+                {ok, true},
+                micro_community_access_ds:delivery_allowed_strict(7, ChannelMsg)
+            )
+        end
+    ).
+
+ds_strict_s2c_malformed_payload_is_deny_not_error_test() ->
+    %% 畸形 payload 是确定性拒绝（与折叠版一致），不是「无法判定」
+    ?assertEqual(
+        {ok, false},
+        micro_community_access_ds:delivery_allowed_strict(
+            7,
+            #{<<"type">> => <<"S2C">>, <<"payload">> => <<"{invalid">>}
+        )
+    ),
+    ?assertEqual(
+        {error, {delivery_predicate_exception, decode_failed}},
+        micro_community_access_ds:delivery_allowed_strict(7, <<"{invalid">>)
+    ).
+
 %% Real handler -> logic -> DS -> repo; only transport, legacy detail transfer,
 %% workspace boundary and the SQL adapter are fixtures. No authorization mock.
 discussion_detail_guard_regression_test_() ->

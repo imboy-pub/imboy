@@ -145,6 +145,10 @@ offline_s2c_mocks(S2cMocks) ->
         {msg_c2g_ds, [
             {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
         ]},
+        {elib_log, [
+            {'internal_log', 4, fun(_, _, _, _) -> ok end},
+            {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+        ]},
         {msg_s2c_ds, S2cMocks}
     ].
 
@@ -233,7 +237,16 @@ offline_s2c_empty_page_never_reports_has_more_test_() ->
             Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, <<"device-a">>),
             S2c = maps:get(<<"s2c">>, Payload),
             ?assertEqual([], maps:get(<<"list">>, S2c)),
-            ?assertEqual(false, maps:get(<<"has_more">>, S2c))
+            ?assertEqual(false, maps:get(<<"has_more">>, S2c)),
+            %% P3 观测面：空页但有 pending 必须留 INFO 日志（静默完成会掩盖阻塞）
+            ?assert(
+                meck:called(elib_log, internal_log, [
+                    info,
+                    [s2c_empty_page_blocked_pending, 12345, <<"device-a">>, 1],
+                    messaging_logic,
+                    '_'
+                ])
+            )
         end
     ).
 

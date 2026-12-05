@@ -6,7 +6,8 @@
     group_predicate_sql/2,
     workspace_parent_allowed/2,
     channel_predicate_sql/2,
-    channel_allowed/2
+    channel_allowed/2,
+    channel_allowed_strict/2
 ]).
 
 %% Expressions are fixed identifiers/placeholders from source, never user input.
@@ -77,4 +78,16 @@ channel_allowed(ChannelId, Uid) ->
     case elib_pg:one(<<"SELECT ", Predicate/binary, " AS allowed">>, [ChannelId, Uid]) of
         {ok, #{<<"allowed">> := true}} -> true;
         _ -> false
+    end.
+
+%% @doc 与 channel_allowed/2 同谓词，但查询失败/行形态异常返回 {error, Reason}
+%% 而非折叠成 false（调用方见 micro_community_access_ds 投递资格 strict 链；
+%% 折叠会把存储抖动伪装成拒绝，配不可逆 ACK 标记会永久丢单设备投递）。
+-spec channel_allowed_strict(integer(), integer()) -> {ok, boolean()} | {error, term()}.
+channel_allowed_strict(ChannelId, Uid) ->
+    Predicate = channel_predicate_sql(<<"$1">>, <<"$2">>),
+    case elib_pg:one(<<"SELECT ", Predicate/binary, " AS allowed">>, [ChannelId, Uid]) of
+        {ok, #{<<"allowed">> := Allowed}} when is_boolean(Allowed) -> {ok, Allowed};
+        {ok, Other} -> {error, {unexpected_channel_allowed_row, Other}};
+        {error, Reason} -> {error, Reason}
     end.

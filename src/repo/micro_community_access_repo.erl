@@ -8,6 +8,7 @@
     lock_group_tx/2,
     lock_channel_tx/2,
     delivery_allowed/2,
+    delivery_allowed_strict/2,
     deactivate_tx/3
 ]).
 
@@ -75,9 +76,11 @@ eligible_tx(Conn, Gid, Uid) ->
 lock_group_tx(Conn, Gid) ->
     _ = checked(Conn, <<"LOCK TABLE public.channel IN ROW EXCLUSIVE MODE">>, []),
     Binding =
-        checked(Conn, <<"SELECT id FROM public.channel WHERE discussion_group_id=$1 FOR UPDATE">>, [
-            Gid
-        ]),
+        checked(
+            Conn, <<"SELECT id FROM public.channel WHERE discussion_group_id=$1 FOR UPDATE">>, [
+                Gid
+            ]
+        ),
     %% Membership writes, invitation checks and message staging must all take
     %% the group lock before member/sequence locks, including unbound groups.
     _ = checked(Conn, <<"SELECT id FROM public.\"group\" WHERE id=$1 FOR UPDATE">>, [Gid]),
@@ -138,6 +141,30 @@ delivery_allowed(Gid, Uid) ->
     case elib_pg:one(Sql, [Gid, Uid]) of
         {ok, #{<<"allowed">> := true}} -> true;
         _ -> false
+    end.
+
+%% @doc 与 delivery_allowed/2 同谓词，但查询失败/行形态异常返回 {error, Reason}
+%% 而非折叠成 false——供投递侧区分「无权投递」与「存储故障」使用：折叠会把
+%% 存储抖动伪装成拒绝，投递侧据此做按设备 ACK 等不可逆动作时会永久丢单设备
+%% 投递（SYNC-01 同类教训，见 msg_s2c_ds read_msg_split）。
+-spec delivery_allowed_strict(integer(), integer()) -> {ok, boolean()} | {error, term()}.
+delivery_allowed_strict(Gid, Uid) ->
+    Predicate = predicate_sql(<<"$1">>, <<"$2">>),
+    Parent = organization_resource_access_repo:group_predicate_sql(<<"$1">>, <<"$2">>),
+    Sql = <<
+        "SELECT (",
+        Parent/binary,
+        " AND (NOT EXISTS(SELECT 1 FROM public.channel WHERE discussion_group_id=$1) "
+        "OR ((",
+        Predicate/binary,
+        ") AND EXISTS(SELECT 1 FROM public.group_member gm "
+        "JOIN public.\"group\" g ON g.id=gm.group_id WHERE gm.group_id=$1 "
+        "AND gm.user_id=$2 AND gm.status=1 AND g.status=1)))) AS allowed"
+    >>,
+    case elib_pg:one(Sql, [Gid, Uid]) of
+        {ok, #{<<"allowed">> := Allowed}} when is_boolean(Allowed) -> {ok, Allowed};
+        {ok, Other} -> {error, {unexpected_delivery_predicate_row, Other}};
+        {error, Reason} -> {error, Reason}
     end.
 
 deactivate_tx(Conn, Gid, Uid) ->

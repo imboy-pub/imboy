@@ -125,6 +125,15 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
     ],
     ProcessedC2GMsgs = [process_message(Msg) || Msg <- C2GMsgs],
     ProcessedS2CMsgs = [process_message(Msg) || Msg <- S2CMsgs],
+    %% 空页但有 pending：has_more 守卫会把本轮「完成」静默化（旧版是响亮的
+    %% no-cursor-progress 失败）——无 DID 的旧路径行永不标记、阻塞会持续，须留
+    %% 观测面（带 DID 的阻塞行已被读取时标记，通常自愈，此日志同帧可对照）。
+    case ProcessedS2CMsgs =:= [] andalso CountS2CMsg > 0 of
+        false ->
+            ok;
+        true ->
+            ok = ?INFO_LOG([s2c_empty_page_blocked_pending, CurrentUid, DID, CountS2CMsg])
+    end,
 
     #{
         <<"c2c">> =>

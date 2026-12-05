@@ -3,6 +3,7 @@
     eligible/2,
     eligible_tx/3,
     delivery_allowed/2,
+    delivery_allowed_strict/2,
     revoke_channel_tx/3,
     join/2,
     group_detail_allowed/2
@@ -85,6 +86,60 @@ delivery_allowed(Uid, Messages) when is_list(Messages) ->
 delivery_allowed(_Uid, Msg) when is_map(Msg) -> true;
 delivery_allowed(_, _) ->
     false.
+
+%% @doc delivery_allowed/2 的严格变体：{ok, boolean()} | {error, Reason}。
+%% 与折叠版的语义差异仅在「无法判定」——存储查询失败/求值异常上抛 {error, ...}，
+%% 供投递侧区分「确定性拒绝」（可安全做按设备 ACK 等不可逆动作）与「存疑」
+%% （fail-closed 不下发、但不做不可逆动作，留待下次重判）。畸形 payload
+%% （normalize 失败）仍视为确定性拒绝 {ok, false}，与折叠版一致。
+-spec delivery_allowed_strict(integer() | binary(), map() | binary()) ->
+    {ok, boolean()} | {error, term()}.
+delivery_allowed_strict(Uid, Data) when is_binary(Data) ->
+    try
+        delivery_allowed_strict(Uid, jsone:decode(Data, [{object_format, map}]))
+    catch
+        _:_ -> {error, {delivery_predicate_exception, decode_failed}}
+    end;
+delivery_allowed_strict(Uid, #{<<"type">> := <<"C2G">>} = Msg) ->
+    Gid = maps:get(<<"to">>, Msg, maps:get(<<"to_id">>, Msg, 0)),
+    group_delivery_allowed_strict(Gid, Uid);
+delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
+    case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
+        {ok, Payload} ->
+            case maps:get(<<"gid">>, Payload, maps:get(<<"group_id">>, Payload, undefined)) of
+                undefined ->
+                    channel_delivery_allowed_strict(Uid, Payload);
+                Gid ->
+                    group_delivery_allowed_strict(Gid, Uid)
+            end;
+        error ->
+            {ok, false}
+    end;
+delivery_allowed_strict(_Uid, Msg) when is_map(Msg) ->
+    {ok, true}.
+
+group_delivery_allowed_strict(Gid, Uid) ->
+    try
+        micro_community_access_repo:delivery_allowed_strict(
+            ec_cnv:to_integer(Gid), ec_cnv:to_integer(Uid)
+        )
+    catch
+        _:_R -> {error, {delivery_predicate_exception, _R}}
+    end.
+
+channel_delivery_allowed_strict(Uid, Payload) ->
+    case maps:get(<<"channel_id">>, Payload, undefined) of
+        undefined ->
+            {ok, true};
+        ChannelId ->
+            try
+                organization_resource_access_repo:channel_allowed_strict(
+                    ec_cnv:to_integer(ChannelId), ec_cnv:to_integer(Uid)
+                )
+            catch
+                _:_R -> {error, {delivery_predicate_exception, _R}}
+            end
+    end.
 
 channel_delivery_allowed(Uid, Payload) ->
     case maps:get(<<"channel_id">>, Payload, undefined) of

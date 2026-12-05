@@ -440,7 +440,15 @@ read_msg(Where, Vals, Column, Limit) ->
 %% 群通知）既不下发、客户端也永远不会 ACK。若不处理，它们会永久留在 per-device
 %% pending 集里——count 数得到、list 读不出，has_more 被钉成 true，还会挡住排在
 %% 其后的可投递行。故按 (uid, did) 标记已确认（同 C2C filter_c2c_for_device 先例），
-%% pending_filter/count 随即排除。标记失败不阻断下发：行留待下次读取重试。
+%% pending_filter/count 随即排除。
+%% 语义边界（与 C2C 先例的实质差异，产品语义呈属主）：C2C 的不可投递是信封层
+%% 永久事实（本设备密钥不在信封里，永远不可能变为可投递），标记零损失；S2C 的
+%% 不可投递是可逆的成员策略——重新获得访问后，缺访问窗口内的通知**不会**向做过
+%% 按设备拉取的该设备重放（其他设备与无 DID 旧客户端仍会收到）。若产品要求重放，
+%% 需另立卡（重入群时清 (uid,did) 群消息标记或引入宽限窗）。
+%% 只对「确定性拒绝」标记：资格判定遇存储故障/求值异常（{error, _}）仅丢弃不标记，
+%% 行留待下次拉取重判——存储抖动不得被放大成永久丢单设备投递（SYNC-01 同类教训）。
+%% 标记失败不阻断下发：行留待下次读取重试（失败进 ERROR 日志）。
 -spec read_msg_for_device_rows(binary(), list(), binary(), integer(), integer(), binary()) ->
     [map()].
 read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID) ->
@@ -449,13 +457,25 @@ read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID) ->
         [] ->
             ok;
         _ ->
-            _ = msg_delivery_repo:mark_acked_batch(<<"s2c">>, DropIds, ToUid, DID),
-            ok = ?INFO_LOG([s2c_undeliverable_marked, ToUid, DID, length(DropIds)])
+            case msg_delivery_repo:mark_acked_batch(<<"s2c">>, DropIds, ToUid, DID) of
+                {ok, _} ->
+                    ok = ?INFO_LOG([s2c_undeliverable_marked, ToUid, DID, length(DropIds)]);
+                {error, MarkReason} ->
+                    ok =
+                        ?ERROR_LOG([
+                            s2c_undeliverable_mark_failed,
+                            ToUid,
+                            DID,
+                            length(DropIds),
+                            MarkReason
+                        ])
+            end
     end,
     Msgs.
 
-%% @private 读取并按 delivery_allowed 拆分；第二个元素为被拒行的 msg_id
-%% （无法定位 msg_id 的被拒行只丢弃——无处标记）
+%% @private 读取并按投递资格拆分；第二个元素为「确定性拒绝」行的 msg_id
+%% （无法定位 msg_id 的被拒行只丢弃——无处标记；资格判定 {error, _} 的行
+%% 同样只丢弃——不标记，见 read_msg_for_device_rows/6 注释）
 -spec read_msg_split(binary(), list(), binary(), integer()) -> {[map()], [binary()]}.
 read_msg_split(Where, Vals, Column, Limit) ->
     Res = msg_s2c_repo:read_msg(Where, Vals, Column, Limit),
@@ -464,28 +484,42 @@ read_msg_split(Where, Vals, Column, Limit) ->
         {ok, Rows} ->
             Uid = hd(Vals),
             Messages = [process_s2c_row(Row) || Row <- Rows],
-            {Keep, Drop} =
+            {Keep, Drop, CheckErrors} =
                 lists:foldl(
-                    fun(Msg, {KeepAcc, DropAcc}) ->
+                    fun(Msg, {KeepAcc, DropAcc, ErrAcc}) ->
                         case
-                            micro_community_access_ds:delivery_allowed(
+                            micro_community_access_ds:delivery_allowed_strict(
                                 Uid, Msg#{<<"type">> => <<"S2C">>}
                             )
                         of
-                            true ->
-                                {[Msg | KeepAcc], DropAcc};
-                            false ->
+                            {ok, true} ->
+                                {[Msg | KeepAcc], DropAcc, ErrAcc};
+                            {ok, false} ->
                                 case maps:get(<<"id">>, Msg, <<>>) of
                                     <<>> ->
-                                        {KeepAcc, DropAcc};
+                                        {KeepAcc, DropAcc, ErrAcc};
                                     MsgId ->
-                                        {KeepAcc, [MsgId | DropAcc]}
-                                end
+                                        {KeepAcc, [MsgId | DropAcc], ErrAcc}
+                                end;
+                            {error, Reason} ->
+                                {KeepAcc, DropAcc, [Reason | ErrAcc]}
                         end
                     end,
-                    {[], []},
+                    {[], [], []},
                     Messages
                 ),
+            case CheckErrors of
+                [] ->
+                    ok;
+                _ ->
+                    ok =
+                        ?ERROR_LOG([
+                            s2c_delivery_check_failed,
+                            Uid,
+                            length(CheckErrors),
+                            hd(CheckErrors)
+                        ])
+            end,
             {lists:reverse(Keep), Drop};
         _ ->
             {[], []}
