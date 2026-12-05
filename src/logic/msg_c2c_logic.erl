@@ -252,7 +252,7 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     Reply = reply_reference(Data, MsgType, Payload),
     #{now_ts := ServerTs, created_at_rfc := CreatedAt, accepted_at_rfc := AcceptedAt,
       expire_at_rfc := ExpireAt} = Timestamps,
-    case journal_plain_text(Payload, ToId, SenderDid) andalso
+    case journal_plain_text(compat_payload_map(Payload), ToId, SenderDid) andalso
          MsgType =:= <<"text">> andalso Action =:= <<>> andalso E2EE =:= null andalso
          ExpireAt =:= null andalso Reply =:= none andalso
          is_binary(SenderDid) andalso byte_size(SenderDid) > 0 of
@@ -439,7 +439,7 @@ prepare_c2c_data(CurrentUid, Data) ->
     binary(),
     binary(),
     integer(),
-    binary(),
+    integer(),
     binary() | map(),
     binary(),
     binary(),
