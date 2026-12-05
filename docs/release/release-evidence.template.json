@@ -120,5 +120,11 @@
       "evidence_sha256": "REPLACE_WITH_64_HEX_SHA256"
     }
   },
-  "operator_notes": "Template only. Replace every placeholder, attach actual supporting files, compute SHA-256, and have the responsible party review applicability and dates. Never mark READY or NOT_APPLICABLE_WITH_BASIS without real evidence and authorization."
+  "operator_notes": "Template only. GitHub Releases and Actions artifacts in this public repository are readable by repository readers. Never include unredacted security assessment PDFs, privacy audit PDFs, internal receipts, credentials, personal data, or confidential metadata. Keep originals in independently controlled reviewer-only storage. Before upload, an authorized reviewer must inspect every JSON field and every included attachment, then complete public_disclosure with APPROVED, reviewer, date, and explicit scope.",
+  "public_disclosure": {
+    "status": "PENDING",
+    "reviewer": "",
+    "approved_on": "",
+    "scope": "Reviewer must inspect every JSON field and every included attachment. Only redacted copies or public proofs may be included; original security/privacy audit PDFs and internal receipts stay outside this public repository."
+  }
 }
