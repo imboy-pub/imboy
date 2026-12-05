@@ -1118,7 +1118,7 @@ human_e2ee_regression_test_() ->
     unit_mecks(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(456, 123) -> {true, false} end}
+                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
             ]},
             {ai_agent_ds, [
                 {'is_agent', 1, fun(456) -> false end}

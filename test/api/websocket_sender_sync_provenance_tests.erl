@@ -26,7 +26,7 @@ sender_sync_case(Format, Kind, Recipients, Echoes) ->
             ]},
             {auth_ds, [{current_uid, 1, fun(_) -> 100 end}]},
             {throttle, [{check, 2, fun(_, _) -> ok end}]},
-            {friend_ds, [{check_relationship, 2, fun(200, 100) -> {true, false} end}]},
+            {friend_ds, [{check_relationship_result, 2, fun(200, 100) -> {true, false} end}]},
             {ai_agent_ds, [{is_agent, 1, fun(200) -> false end}]},
             {bot_ds, [{is_bot, 1, fun(_) -> false end}]},
             {msg_store_ds, [
