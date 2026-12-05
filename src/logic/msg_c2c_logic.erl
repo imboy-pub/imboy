@@ -5,6 +5,7 @@
 %%%
 
 -export([c2c/3]).
+-export([prepare_journal_lease/3]).
 -export([c2c/4]).
 -export([c2c_client_ack/3]).
 -export([c2c_revoke/3]).
@@ -149,6 +150,44 @@ c2c(MsgId, CurrentUid, To, Payload) ->
         <<"e2ee">> => maps:get(<<"e2ee">>, PayloadMap, null)
     },
     c2c(MsgId, CurrentUid, Data).
+
+%% Pre-issue a bounded per-peer lease while PostgreSQL is healthy.
+%% Flutter calls this when opening a conversation; the lease is local to this
+%% authenticated WebSocket process and is consumed by the Journal-owned route.
+-spec prepare_journal_lease(binary(), integer(), map()) -> {reply, map()}.
+prepare_journal_lease(MsgId, CurrentUid, Data) ->
+    To = maps:get(<<"to">>, Data, <<>>),
+    Peer = ec_cnv:to_integer(To),
+    Auth = maps:get(journal_auth_context, Data, #{}),
+    Enabled = application:get_env(imboy, journal_enabled, false) andalso
+        application:get_env(imboy, journal_c2c_online_delivery_enabled, false),
+    case Enabled andalso maps:get(current_uid, Auth, 0) =:= CurrentUid andalso Peer > 0 of
+        false ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"feature_disabled">>, To)};
+        true ->
+            case msg_journal_c2c_lease_cache:prepare(Auth, Peer, journal_timeout()) of
+                {ok, _Lease, Proof} ->
+                    {reply, #{
+                        <<"id">> => MsgId,
+                        <<"type">> => <<"S2C">>,
+                        <<"action">> => <<"journal_c2c_lease_ack">>,
+                        <<"payload">> => #{
+                            <<"peer_id">> => integer_to_binary(Peer),
+                            <<"expires_at_ms">> => maps:get(expires_at_ms, Proof)
+                        },
+                        <<"server_ts">> => elib_dt:millisecond()
+                    }};
+                {error, Reason} ->
+                    logger:warning("Journal C2C lease preparation failed: ~p", [Reason]),
+                    {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}
+            end
+    end.
+
+journal_timeout() ->
+    case application:get_env(imboy_journal, default_timeout, 5000) of
+        N when is_integer(N), N > 0 -> N;
+        _ -> 5000
+    end.
 
 %% ===================================================================
 %% Internal Functions
