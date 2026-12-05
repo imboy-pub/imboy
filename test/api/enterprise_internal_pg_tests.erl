@@ -194,6 +194,7 @@ error_envelope_status_test() ->
             <<"invalid_credential">> => 401,
             <<"credential_expired">> => 401,
             <<"application_disabled">> => 403,
+            <<"integration_system_disabled">> => 403,
             <<"organization_disabled">> => 403,
             <<"resource_not_found">> => 404,
             <<"identity_not_mapped">> => 422,
@@ -363,7 +364,7 @@ middleware_rate_limited_test() ->
         try
             H = headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
             AuthFun = fun() ->
-                {ok, #{application_id => AppId, authentication => hmac}}
+                {ok, #{application_id => AppId, organization_id => null, authentication => hmac}}
             end,
             ?assertMatch(
                 {ok, _},
@@ -403,7 +404,7 @@ middleware_retry_after_test() ->
         try
             H = headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
             AuthFun = fun() ->
-                {ok, #{application_id => AppId, authentication => hmac}}
+                {ok, #{application_id => AppId, organization_id => null, authentication => hmac}}
             end,
             %% 同进程前序用例（如 middleware_rate_limited_test）直调 decide
             %% 触发 put 而不经 middleware 的 take——生产路径 put/take 恒配对

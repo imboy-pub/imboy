@@ -172,6 +172,22 @@ spec(<<"INT-49">>) ->
 %% 再以 workspace_id enforce——与 INT-10 两步编排同款）
 spec(<<"INT-50">>) ->
     {ok, #{kind => workspace}};
+spec(<<"INT-51">>) ->
+    {ok, #{kind => none}};
+%% BE15（SD-04 落点登记）：INT-51..56/GI-31 的新面边界=none（org 裁决在
+%% 各自 SQL 同语句/gate 内完成——BE11/BE13/BE14 handler 先例）。
+spec(<<"GI-31">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-52">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-53">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-54">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-55">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-56">>) ->
+    {ok, #{kind => none}};
 spec(_RouteId) ->
     error.
 
@@ -266,7 +282,14 @@ candidate_ids() ->
                 <<"INT-47">>,
                 <<"INT-48">>,
                 <<"INT-49">>,
-                <<"INT-50">>
+                <<"INT-50">>,
+                <<"INT-51">>,
+                <<"GI-31">>,
+                <<"INT-52">>,
+                <<"INT-53">>,
+                <<"INT-54">>,
+                <<"INT-55">>,
+                <<"INT-56">>
             ]
     ].
 

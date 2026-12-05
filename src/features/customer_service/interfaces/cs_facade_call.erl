@@ -202,6 +202,10 @@ actions() ->
     [
         open_session,
         list_contact_sessions,
+        %% BE13：升级关联声明名（调用由 cs_tenant_handler 特例直连
+        %% cs_human_link_app:link_tx——tx 需 visit token 明文 FOR SHARE 行锁，
+        %% 凭证不入四参调用面）。
+        contact_human_link,
         append_session_message,
         rate,
         claim,

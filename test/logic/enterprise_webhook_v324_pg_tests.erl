@@ -303,8 +303,13 @@ seed_mapping(C, OrgId, AppId, Ext, Uid) ->
 seed_origin(C, MsgId, RowId, Kind, AppId) ->
     exec(C, [
         <<
+            %% BE11 迁移头演进（BE07 收据 m01 先例——测试维护）：307 落
+            %% origin_kind/integration_system_id 两列后本 seed 必须显式给
+            %% App 行值（'enterprise_application', NULL）——非空缺省缺失即
+            %% 23502。App 行两值不变形（App 投递链零 diff 锚）。
             "INSERT INTO enterprise_message_origin (id, conversation_kind, organization_id,"
-            " application_id, sender_kind, msg_row_id, msg_id) VALUES ("
+            " application_id, sender_kind, msg_row_id, msg_id, origin_kind,"
+            " integration_system_id) VALUES ("
         >>,
         integer_to_binary(elib_tsid:generate(enterprise_message_origin)),
         <<", '">>,
@@ -317,7 +322,7 @@ seed_origin(C, MsgId, RowId, Kind, AppId) ->
         integer_to_binary(RowId),
         <<", '">>,
         MsgId,
-        <<"')">>
+        <<"', 'enterprise_application', NULL)">>
     ]).
 
 %%%===================================================================

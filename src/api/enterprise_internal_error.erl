@@ -6,8 +6,11 @@
 % plan-gz §6 / manifest stable_error_codes）。
 %
 % 合同（冻结）：
-%   * 错误码只取 manifest stable_error_codes 的 15 个 snake_case 二进制，
+%   * 错误码只取 manifest stable_error_codes 的 snake_case 二进制，
 %     不新造码；未知码按 internal_error 处理（fail-safe）。
+%     BE03 增补 1 码：integration_system_disabled（403，ibs_ 域 system
+%     status 门；appended additive，既有 15 码一字不动）——manifest 三件套
+%     由 BE15 重生成时收口（contract-delta 候选已备案）。
 %   * HTTP 状态映射固定：401 invalid_credential/credential_expired；
 %     403 application_disabled/organization_disabled/organization_boundary_violation/
 %     organization_boundary_violation；404 resource_not_found；
@@ -35,6 +38,7 @@
     <<"invalid_credential">>,
     <<"credential_expired">>,
     <<"application_disabled">>,
+    <<"integration_system_disabled">>,
     <<"organization_disabled">>,
     <<"resource_not_found">>,
     <<"identity_not_mapped">>,
@@ -46,13 +50,16 @@
     <<"internal_error">>,
     <<"version_conflict">>,
     <<"resource_conflict">>,
-    <<"seat_limit_exceeded">>
+    <<"seat_limit_exceeded">>,
+    %% BE14 INT-56 ADR-07 门码（E6-2 冻结档 409；E2E06 腿 HTTP 面实测转正）
+    <<"cs_session_required">>
 ]).
 
 -define(STATUS_MAP, #{
     <<"invalid_credential">> => 401,
     <<"credential_expired">> => 401,
     <<"application_disabled">> => 403,
+    <<"integration_system_disabled">> => 403,
     <<"organization_disabled">> => 403,
     <<"resource_not_found">> => 404,
     <<"identity_not_mapped">> => 422,
@@ -64,13 +71,15 @@
     <<"version_conflict">> => 409,
     <<"resource_conflict">> => 409,
     <<"seat_limit_exceeded">> => 409,
-    <<"internal_error">> => 500
+    <<"internal_error">> => 500,
+    <<"cs_session_required">> => 409
 }).
 
 -define(MESSAGES, #{
     <<"invalid_credential">> => <<"invalid credential">>,
     <<"credential_expired">> => <<"credential expired">>,
     <<"application_disabled">> => <<"application disabled">>,
+    <<"integration_system_disabled">> => <<"integration system disabled">>,
     <<"organization_disabled">> => <<"organization disabled">>,
     <<"resource_not_found">> => <<"resource not found">>,
     <<"identity_not_mapped">> => <<"identity not mapped">>,
@@ -82,7 +91,8 @@
     <<"version_conflict">> => <<"resource version conflict">>,
     <<"resource_conflict">> => <<"resource already exists">>,
     <<"seat_limit_exceeded">> => <<"seat limit exceeded">>,
-    <<"internal_error">> => <<"internal error">>
+    <<"internal_error">> => <<"internal error">>,
+    <<"cs_session_required">> => <<"customer service session required">>
 }).
 
 %%%===================================================================

@@ -19,8 +19,13 @@
     bind_tx/5,
     find_by_external_tx/4,
     resolve_tx/4,
+    resolve_system_tx/4,
+    bind_system_tx/5,
+    list_system_tx/3,
     unbind_tx/4,
-    unbind_user_tx/4
+    unbind_system_tx/4,
+    unbind_user_tx/4,
+    unbind_user_system_tx/4
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -59,7 +64,7 @@ bind_tx(Conn, OrgId, AppId, ExternalUserId, UserId) when
         <<"INSERT INTO ", Tb/binary, " AS existing",
             " (id, organization_id, application_id, external_user_id, user_id, status,",
             " created_at, updated_at)", " VALUES ($1, $2, $3, $4, $5, 'active', $6, $6)",
-            " ON CONFLICT (organization_id, application_id, external_user_id)",
+            " ON CONFLICT (organization_id, source_kind, source_id, external_user_id)",
             " DO UPDATE SET status = 'active', updated_at = EXCLUDED.updated_at",
             " WHERE existing.user_id = EXCLUDED.user_id", " RETURNING ", ?COLUMNS/binary>>,
     case elib_pg:query(Conn, Sql, [Id, OrgId, AppId, ExternalUserId, UserId, Now]) of
@@ -106,6 +111,116 @@ resolve_tx(Conn, OrgId, AppId, ExternalUserIds) when is_list(ExternalUserIds) ->
             " WHERE organization_id = $1 AND application_id = $2 AND status = 'active'",
             " AND external_user_id IN (", Placeholders/binary, ")">>,
     elib_pg:query(Conn, Sql, Params).
+
+%% BE08（F-6）：integration-system 作用域 resolve 读函数。BE04 只落 DB 层
+%% （00000303/00000304 已加 integration_system_id 列与 source 唯一键），本卡
+%% 补读路径。INT-09 system 态收件人解析作用域 =（organization_id,
+%% integration_system_id）——仅本系统映射（contract draft OPEN-8 推荐：
+%% 伪造他来源员工不可达，ADR-04 键含 source 维）。App 路径 resolve_tx/4 逐字不动。
+-spec resolve_system_tx(any(), integer(), integer(), [binary()]) ->
+    {ok, [map()]} | {error, term()}.
+resolve_system_tx(_Conn, _OrgId, _SystemId, []) ->
+    {ok, []};
+resolve_system_tx(Conn, OrgId, SystemId, ExternalUserIds) when is_list(ExternalUserIds) ->
+    Placeholders = placeholders(ExternalUserIds, 3, <<>>),
+    Params = [OrgId, SystemId | ExternalUserIds],
+    Sql =
+        <<"SELECT ", ?COLUMNS/binary, " FROM ", (tablename())/binary,
+            " WHERE organization_id = $1 AND integration_system_id = $2 AND status = 'active'",
+            " AND external_user_id IN (", Placeholders/binary, ")">>,
+    elib_pg:query(Conn, Sql, Params).
+
+%% BE05（FP-05-4 对照表 INT-02 行）：ibs_ 域同构 bind——写 integration_system_id
+%% FK（ck_eei_source_fk 恰一非空兜底），拒绝码与守卫与 App 同构（恢复原 user
+%% 允许 / 换绑 identity_already_mapped / user 已绑他 ext 23505→
+%% user_already_mapped；目标非 active Human member 触发器 23514→invalid_member，
+%% ck_eei_source_identity_conflict 特例同 App）。ON CONFLICT 目标=source 唯一键
+%% （BE04 已换键先例；source_kind/source_id GENERATED STORED 可用作冲突目标）。
+%% 不借 App 行、不互读（uq_eei_source_org_ext 含 source 维，跨来源同 ext 为
+%% 两行独立槽位=NEG-11 结构承载）。
+-spec bind_system_tx(any(), integer(), integer(), binary(), integer()) ->
+    {ok, map()} | {error, invalid_member | user_already_mapped | identity_already_mapped | term()}.
+bind_system_tx(Conn, OrgId, SystemId, ExternalUserId, UserId) when
+    is_integer(OrgId), is_integer(SystemId), is_binary(ExternalUserId), is_integer(UserId)
+->
+    Tb = tablename(),
+    Id = next_id(),
+    Now = elib_dt:now(),
+    Sql =
+        <<"INSERT INTO ", Tb/binary, " AS existing",
+            " (id, organization_id, integration_system_id, external_user_id, user_id,"
+            " status, created_at, updated_at)", " VALUES ($1, $2, $3, $4, $5, 'active', $6, $6)",
+            " ON CONFLICT (organization_id, source_kind, source_id, external_user_id)",
+            " DO UPDATE SET status = 'active', updated_at = EXCLUDED.updated_at",
+            " WHERE existing.user_id = EXCLUDED.user_id", " RETURNING ", ?COLUMNS/binary>>,
+    case elib_pg:query(Conn, Sql, [Id, OrgId, SystemId, ExternalUserId, UserId, Now]) of
+        {ok, [Row | _]} ->
+            {ok, Row};
+        {ok, []} ->
+            {error, identity_already_mapped};
+        {error, #error{code = <<"23514">>, extra = Extra}} ->
+            case proplists:get_value(constraint_name, Extra) of
+                <<"ck_eei_source_identity_conflict">> -> {error, identity_already_mapped};
+                _ -> {error, invalid_member}
+            end;
+        {error, #error{code = <<"23505">>}} ->
+            {error, user_already_mapped};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% BE05（FP-05-4 INT-16 行）：ibs_ 域 list（含 removed 历史；Admin 治理面用）。
+%% 上限 500 行同 App 口径。
+-spec list_system_tx(any(), integer(), integer()) -> {ok, [map()]} | {error, term()}.
+list_system_tx(Conn, OrgId, SystemId) when is_integer(OrgId), is_integer(SystemId) ->
+    Sql =
+        <<"SELECT ", ?COLUMNS/binary, " FROM ", (tablename())/binary,
+            " WHERE organization_id = $1 AND integration_system_id = $2",
+            " ORDER BY id LIMIT 500">>,
+    elib_pg:query(Conn, Sql, [OrgId, SystemId]);
+list_system_tx(_Conn, _OrgId, _SystemId) ->
+    {error, badarg}.
+
+%% BE05（FP-05-4 INT-15 行）：ibs_ 域同构 unbind（软删；恢复原 user 允许/
+%% 换绑拒绝语义由 bind_system_tx 承接；removed 行保留历史；幂等 not_active）。
+-spec unbind_system_tx(any(), integer(), integer(), binary()) ->
+    ok | {error, not_found | not_active | term()}.
+unbind_system_tx(Conn, OrgId, SystemId, ExternalUserId) when is_binary(ExternalUserId) ->
+    Now = elib_dt:now(),
+    Sql =
+        <<"UPDATE ", (tablename())/binary, " SET status = 'removed', updated_at = $1",
+            " WHERE organization_id = $2 AND integration_system_id = $3",
+            " AND external_user_id = $4 AND status = 'active'">>,
+    case elib_pg:execute(Conn, Sql, [Now, OrgId, SystemId, ExternalUserId]) of
+        {ok, 1} ->
+            ok;
+        {ok, 0} ->
+            Sql2 =
+                <<"SELECT 1 FROM ", (tablename())/binary,
+                    " WHERE organization_id = $1 AND integration_system_id = $2",
+                    " AND external_user_id = $3 LIMIT 1">>,
+            case elib_pg:query(Conn, Sql2, [OrgId, SystemId, ExternalUserId]) of
+                {ok, [_ | _]} -> {error, not_active};
+                {ok, []} -> {error, not_found};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% BE05：ibs_ 域按 user_id 解除（成员离场路径同构；无 active 行返回 not_found）。
+-spec unbind_user_system_tx(any(), integer(), integer(), integer()) ->
+    {ok, non_neg_integer()} | {error, term()}.
+unbind_user_system_tx(Conn, OrgId, SystemId, UserId) when is_integer(UserId) ->
+    Now = elib_dt:now(),
+    Sql =
+        <<"UPDATE ", (tablename())/binary, " SET status = 'removed', updated_at = $1",
+            " WHERE organization_id = $2 AND integration_system_id = $3",
+            " AND user_id = $4 AND status = 'active'">>,
+    case elib_pg:execute(Conn, Sql, [Now, OrgId, SystemId, UserId]) of
+        {ok, Count} when is_integer(Count) -> {ok, Count};
+        {error, Reason} -> {error, Reason}
+    end.
 
 %% @doc 事务内列出某应用全部身份映射（含 removed 历史；Admin 治理面用）。
 %% 上限 500 行防误拉全量；分页需求出现时再扩展。

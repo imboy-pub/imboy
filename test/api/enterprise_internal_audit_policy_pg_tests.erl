@@ -8,7 +8,7 @@
 %
 % 覆盖（冻结表 enterprise_internal_audit_policy）：
 %   ① 政策覆盖完整性：policies() 精确覆盖路由表全部非 GET operation
-%      （REQUIRED 28 + DEVIATION 4 = 32，无遗漏无表外）；
+%      （REQUIRED 30 + DEVIATION 4 = 34，无遗漏无表外）；
 %   ② REQUIRED_AUDIT 逐条：真 HTTP mutation 成功 → 对应 action 审计计数
 %      +1，且审计行含七字段口径（organization_id / resource_type +
 %      resource_id / action / actor_role+actor_user_id /
@@ -56,9 +56,9 @@ policy_coverage() ->
         length(lists:usort(Required ++ Deviation)),
         overlapping_verdicts
     ),
-    ?assertEqual(50, length(enterprise_internal_routes:routes())),
-    ?assertEqual(33, length(NonGet)),
-    ?assertEqual(29, length(Required)),
+    ?assertEqual(51, length(enterprise_internal_routes:routes())),
+    ?assertEqual(34, length(NonGet)),
+    ?assertEqual(30, length(Required)),
     ?assertEqual(4, length(Deviation)),
     lists:foreach(
         fun(Policy) ->
@@ -79,7 +79,9 @@ policy_coverage() ->
         [
             {<<"INT-43">>, <<"directory.synced">>, <<"directory_sync">>},
             {<<"INT-44">>, <<"oa.login_ticket_issued">>, <<"enterprise_application">>},
-            {<<"INT-49">>, <<"directory.member_status_changed">>, <<"organization_member">>}
+            {<<"INT-49">>, <<"directory.member_status_changed">>, <<"organization_member">>},
+            {<<"INT-51">>, <<"integration_binding_requested">>,
+                <<"enterprise_integration_org_binding">>}
         ]
     ),
     %% DEVIATION 冻结集合（豁免不得静默扩散）
@@ -161,6 +163,7 @@ run_audit(S) ->
     ok = enterprise_internal_audit_http_checks:directory_sync(S),
     enterprise_directory_member_http_checks:run(S),
     ok = enterprise_internal_audit_http_checks:oa_login(S),
+    ok = enterprise_internal_audit_http_checks:binding(S),
     enterprise_internal_audit_http_checks:assert_complete(),
     [].
 

@@ -9,6 +9,7 @@
     person_tx/3,
     human_tx/2,
     device_tx/4,
+    web_device_tx/4,
     epoch_tx/2
 ]).
 
@@ -121,6 +122,37 @@ device_tx(C, Uid, Did, Device) ->
             ]
         )
     ).
+
+%% FIND-FL08-3：Web Human 交换/注册路径的设备腿。与 device_tx 同形，但
+%% device_type 由服务端钉死 'web'（信任客户端自报 cos 仅作分流，不落库），
+%% 且 ON CONFLICT 仅在既有行本就是活跃 web 行时收敛（跨面复用 did 或停用
+%% 行一律空返回 → invalid_session fail-closed，票据不消费、可整轮重试）。
+web_device_tx(C, Uid, Did, Device) ->
+    case
+        elib_pg:query(
+            C,
+            <<
+                "INSERT INTO user_device "
+                "(id,user_id,device_id,device_type,device_name,device_vsn,status,login_count) "
+                "VALUES($1,$2,$3,'web',$4,$5,1,1) "
+                "ON CONFLICT(user_id,device_id) DO UPDATE SET "
+                "login_count=user_device.login_count+1,last_login_at=clock_timestamp() "
+                "WHERE user_device.status=1 AND user_device.device_type='web' "
+                "RETURNING id"
+            >>,
+            [
+                elib_tsid:generate(user_device),
+                Uid,
+                Did,
+                maps:get(<<"dname">>, Device, <<>>),
+                maps:get(<<"dvsn">>, Device, <<>>)
+            ]
+        )
+    of
+        {ok, [Row]} -> {ok, Row};
+        {ok, []} -> {error, invalid_session};
+        {error, Reason} -> {error, Reason}
+    end.
 
 epoch_tx(C, Uid) ->
     case

@@ -16,6 +16,13 @@
 %   rate_bucket   :: internal_read | internal_write | internal_sso
 %   idempotency   :: required | not_required | single_use_code（INT-14 豁免）
 %   sender_mode   :: none | application | human | application_human
+% BE03 增补（双凭证域，ADR-01；缺省即 application，既有 31 条零改动）：
+%   domain        :: application | integration_system —— 凭证域门：Ctx.source_kind
+%                    （服务端认证产物）必须与路由域一致，错域一律 resource_not_found
+%                    （fail-closed，无 oracle）；
+%   org_policy    :: binding（缺省）| none —— ibs_ 域 X-Imboy-Organization 的
+%                    解析策略：binding=经绑定解析为内部 org（SD-01）；none=仅做
+%                    必填/形态校验、跳过绑定解析（org-less 路由，如 BE02 绑定发起）。
 %%%
 
 -export([routes/0, match/2, prefix/0]).
@@ -51,13 +58,29 @@ routes() ->
             idempotency => not_required,
             sender_mode => none
         },
+        %% BE10 GI-31（INT01-FROZEN）：SSO 登录
+        %% ticket 签发——单次工件自幂等（INT-44 同款 not_required）；
+        %% domain 双域（App/ibs_ 均可提交断言）
+        %% （B1-W18 RUN01-CI-SYNC：注释块上移出 #{…} 体，同 INT-53，行为零变更。）
+        #{
+            id => <<"GI-31">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/sso/login/tickets">>,
+            rate_bucket => internal_sso,
+            idempotency => not_required,
+            sender_mode => none,
+            domain => application_and_integration
+        },
         #{
             id => <<"INT-02">>,
             method => <<"PUT">>,
             path => <<"/api/internal/v1/identity-mappings">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-03">>,
@@ -65,7 +88,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings/resolve">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-04">>,
@@ -73,7 +99,10 @@ routes() ->
             path => <<"/api/internal/v1/groups">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转——logic 层 ibs_ 已可用
+            %% （BE05SBX a04 实证；org 走 SD-01 绑定解析）；E2E01/02 主链依赖。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-05">>,
@@ -81,7 +110,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-06">>,
@@ -89,7 +120,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-07">>,
@@ -113,7 +146,13 @@ routes() ->
             path => <<"/api/internal/v1/messages/direct">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => application_human
+            sender_mode => application_human,
+            %% BE08（F-1 硬缺口，A0 冻结裁定）：双域翻转——无 domain 键时
+            %% route_domain_allows 缺省 application，ibs_ 凭证在认证层即拒。
+            %% 先例 INT-43/45-49（routes :421-475）。system 态进一步由 logic
+            %% system_sender 的 system_source_required 收口（App 凭证可用
+            %% application/human 态，system 态 fail-closed）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-10">>,
@@ -121,7 +160,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/messages">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => application_human
+            sender_mode => application_human,
+            %% BE08：同 INT-09 双域翻转（F-1）。
+            domain => application_and_integration
         },
         #{
             id => <<"INT-11">>,
@@ -166,7 +207,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         %% INT-16 映射 cursor directory（受限分页；无全量导出形态）
         #{
@@ -175,7 +219,10 @@ routes() ->
             path => <<"/api/internal/v1/identity-mappings/directory">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
+            %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
+            domain => application_and_integration
         },
         %% INT-17 成员 cursor directory（受限分页）
         #{
@@ -211,7 +258,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members/roles">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
+            domain => application_and_integration
         },
         %% INT-21 群归档（DELETE = 归档语义）
         #{
@@ -412,14 +461,22 @@ routes() ->
         },
         #{
             id => <<"INT-43">>,
+            domain => application_and_integration,
             method => <<"POST">>,
             path => <<"/api/internal/v1/directory/sync">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% BE17 (ADR-000-14 F-3): ibs_ branch may admit a genuinely unbound
+            %% (system, external org id) so the sync chain can run the
+            %% single-tx first-sync bootstrap; usable bindings resolve exactly
+            %% like the default binding policy and unusable ones keep the same
+            %% boundary denial. App-branch resolution is untouched.
+            org_policy => bootstrap
         },
         #{
             id => <<"INT-45">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/organizations">>,
             rate_bucket => internal_read,
@@ -428,6 +485,7 @@ routes() ->
         },
         #{
             id => <<"INT-46">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/departments">>,
             rate_bucket => internal_read,
@@ -436,6 +494,7 @@ routes() ->
         },
         #{
             id => <<"INT-47">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/persons">>,
             rate_bucket => internal_read,
@@ -444,6 +503,7 @@ routes() ->
         },
         #{
             id => <<"INT-48">>,
+            domain => application_and_integration,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/memberships">>,
             rate_bucket => internal_read,
@@ -452,6 +512,7 @@ routes() ->
         },
         #{
             id => <<"INT-49">>,
+            domain => application_and_integration,
             method => <<"PATCH">>,
             path => <<"/api/internal/v1/directory/memberships">>,
             rate_bucket => internal_write,
@@ -467,7 +528,95 @@ routes() ->
             path => <<"/api/internal/v1/channels/{channel_id}/messages">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => application_human
+            sender_mode => application_human,
+            %% BE08：同 INT-09 双域翻转（F-1）。
+            domain => application_and_integration
+        },
+        #{
+            id => <<"INT-51">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/bindings">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            %% BE20（A0 三源裁定）：绑定发起=org-less 路由（见头部 org_policy
+            %% 注释），首绑无 org 可解析——4e6504a84 将本条连带翻转 binding
+            %% 属超范围（INT-51 不属 INT-52..55 family），致首绑死锁 403
+            %% organization_boundary_violation（E2E11-c2 B4 FINDING）。
+            org_policy => none
+        },
+        %% ---- BE11（ADR-08 webhook 来源解耦）：INT-52..55 system 腿自服务
+        %% 新路径族（INT01-FROZEN；F-4 冻结=新路径族
+        %% 不与 INT-12/13/23/32 双 actor 同路径）。domain=integration_system
+        %% （INT-51 先例）；幂等 required（upsert/replay/ping 幂等资源）。
+        #{
+            id => <<"INT-52">>,
+            method => <<"PUT">>,
+            path => <<"/api/internal/v1/integration/webhook">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            %% E2E09（A0 拍板，INT01-FROZEN F-6）：自服务配置必然服务某个
+            %% org——org_policy=none 为 BE11 草案残留，与 F-6 per (system,org)
+            %% 唯一活配置合同冲突；改显式 binding（ibs_ 组织头→Ctx org，
+            %% 与 INT-04/05/06 同机制）。
+            org_policy => binding
+        },
+        %% GI-22 编号钉死（BE15-c1 / INT01-FROZEN F-10）：GI-22 为本条
+        %% 草案号（同端点两编号），INT01 冻结终号=INT-53，CURSOR-V2 keyset
+        %% 方言已随 BE11 落地（logic deliveries_system_tx，system 页族）。
+        %% F-10「端点缺」以本条为准销项；GI-22 不再是独立列表面。
+        %% （B1-W18 RUN01-CI-SYNC：注释块上移出 #{…} 体，保持
+        %% test_api_internal registered_routes() 的 `#{` 后紧跟 id 的
+        %% 解析形状，行为零变更。）
+        #{
+            id => <<"INT-53">>,
+            method => <<"GET">>,
+            path => <<"/api/internal/v1/integration/webhook/deliveries">>,
+            rate_bucket => internal_read,
+            idempotency => not_required,
+            sender_mode => none,
+            domain => integration_system,
+            %% E2E09（A0 拍板，F-6）：同 INT-52——列表按 (org, system) 双列
+            %% 归因过滤，org 上下文必需；none→显式 binding。
+            org_policy => binding
+        },
+        #{
+            id => <<"INT-54">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => binding
+        },
+        #{
+            id => <<"INT-55">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/webhook/test-delivery">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => binding
+        },
+        %% ---- BE14（ADR-07 最强不变量）：INT-56（INT01-FROZEN；SD-04 O-03——INT-52..55 已被 BE11 占用，草案号改 56）
+        %% System 自动通知 CS 会话入口骨架：sender_mode 不设（零身份字段，
+        %% Ctx 承载）；display 族禁字段 INV-5 fail-loud（handler 黑名单）；
+        %% conversation_id 在路径。门=同事务首条只读谓词（enterprise lane
+        %% O-02(b) 只读 repo 直查）。
+        #{
+            id => <<"INT-56">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/conversations/{conversation_id}/notifications">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            domain => integration_system,
+            org_policy => binding
         }
     ].
 

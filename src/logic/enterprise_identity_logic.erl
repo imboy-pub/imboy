@@ -71,12 +71,20 @@ bind_mapping_tx(Conn, Ctx, ExternalUserId, UserId) ->
     {ok, [map()]} | {error, {binary(), term()}}.
 resolve_mappings_tx(Conn, Ctx, ExternalUserIds) when is_list(ExternalUserIds) ->
     OrgId = org_id(Ctx),
-    AppId = app_id(Ctx),
+    %% BE05（FP-05-4 INT-03 行）：按域×操作分派——App (org, app) 作用域现行
+    %% 不变；ibs_ (org, integration_system_id) 本系统映射作用域。
+    Resolve =
+        case source_dims(Ctx) of
+            {application, AppId} ->
+                enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, ExternalUserIds);
+            {integration_system, SystemId} ->
+                enterprise_external_identity_repo:resolve_system_tx(
+                    Conn, OrgId, SystemId, ExternalUserIds
+                )
+        end,
     case validate_resolve_batch(ExternalUserIds) of
         ok ->
-            case
-                enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, ExternalUserIds)
-            of
+            case Resolve of
                 {ok, Rows} ->
                     {ok, rows_to_pairs(Rows)};
                 {error, Reason} ->
@@ -106,18 +114,31 @@ revoke_mapping_tx(Conn, Ctx, ExternalUserId) ->
     case validate_external_id(ExternalUserId) of
         ok ->
             OrgId = org_id(Ctx),
-            AppId = app_id(Ctx),
-            case
-                enterprise_external_identity_repo:unbind_tx(
-                    Conn, OrgId, AppId, ExternalUserId
-                )
-            of
+            %% BE05（FP-05-4 INT-15 行）：按域×操作分派；usage bump App 专属。
+            {Unbind, Bump} =
+                case source_dims(Ctx) of
+                    {application, AppId} ->
+                        {
+                            enterprise_external_identity_repo:unbind_tx(
+                                Conn, OrgId, AppId, ExternalUserId
+                            ),
+                            fun() ->
+                                enterprise_application_usage_repo:bump_tx(
+                                    Conn, OrgId, AppId, <<"identity.revoked">>
+                                )
+                            end
+                        };
+                    {integration_system, SystemId} ->
+                        {
+                            enterprise_external_identity_repo:unbind_system_tx(
+                                Conn, OrgId, SystemId, ExternalUserId
+                            ),
+                            fun() -> ok end
+                        }
+                end,
+            case Unbind of
                 ok ->
-                    case
-                        enterprise_application_usage_repo:bump_tx(
-                            Conn, OrgId, AppId, <<"identity.revoked">>
-                        )
-                    of
+                    case Bump() of
                         ok ->
                             %% INT-BE-03 冻结政策 INT-15=REQUIRED_AUDIT：撤销
                             %% 审计与业务写同事务（resource_id 未知 → null，
@@ -163,9 +184,24 @@ revoke_mapping_tx(Conn, Ctx, ExternalUserId) ->
 org_id(Ctx) ->
     maps:get(organization_id, Ctx).
 
+%% App 路径专用（BE05 后仅 App 分支取用；ibs_ Ctx 无此键不得硬取）。
 -spec app_id(map()) -> integer().
 app_id(Ctx) ->
     maps:get(application_id, Ctx).
+
+%% BE05（N-2 机械键替换 / FP-05-4 对照表）：认证来源作用域二元组。
+%% application（ib_int_ Ctx）→ {application, AppId}；
+%% integration_system（ibs_ Ctx）→ {integration_system, SystemId}。
+%% 跨来源取数在 SQL 层不可能（resolve 按 (org, source_kind, source_id)
+%% 三元作用域，FP-05-1 来源内自治、无切换操作）。
+-spec source_dims(map()) -> {application, integer()} | {integration_system, integer()}.
+source_dims(Ctx) ->
+    case maps:get(source_kind, Ctx, application) of
+        integration_system ->
+            {integration_system, maps:get(source_id, Ctx)};
+        application ->
+            {application, maps:get(application_id, Ctx)}
+    end.
 
 -spec validate_external_id(binary()) -> ok | {error, term()}.
 validate_external_id(E) when
@@ -225,13 +261,34 @@ classify_target(Conn, OrgId, UserId) ->
     {ok, map()} | {error, {binary(), term()}}.
 do_bind(Conn, Ctx, ExternalUserId, UserId) ->
     OrgId = org_id(Ctx),
-    AppId = app_id(Ctx),
-    case enterprise_external_identity_repo:bind_tx(Conn, OrgId, AppId, ExternalUserId, UserId) of
+    %% BE05（FP-05-4 INT-02 行）：按域×操作分派——App 列逐字不动；ibs_ 域
+    %% 同构 bind_system_tx（守卫/拒绝码同构，不借 App 行不互读）。
+    Bind =
+        case source_dims(Ctx) of
+            {application, AppId} ->
+                enterprise_external_identity_repo:bind_tx(
+                    Conn, OrgId, AppId, ExternalUserId, UserId
+                );
+            {integration_system, SystemId} ->
+                enterprise_external_identity_repo:bind_system_tx(
+                    Conn, OrgId, SystemId, ExternalUserId, UserId
+                )
+        end,
+    case Bind of
         {ok, Row} ->
             %% 聚合计量（只计数，不含 external_user_id/正文/PII，plan-full §5）。
-            case
-                enterprise_application_usage_repo:bump_tx(Conn, OrgId, AppId, <<"identity.bound">>)
-            of
+            %% BE05（FP-05-4 usage 行★备案）：ibs_ 域不写 App 专属计量表
+            %% enterprise_application_usage（ibs_ 以审计事件 detail 为准）。
+            Bump =
+                case source_dims(Ctx) of
+                    {application, AppId0} ->
+                        enterprise_application_usage_repo:bump_tx(
+                            Conn, OrgId, AppId0, <<"identity.bound">>
+                        );
+                    {integration_system, _} ->
+                        ok
+                end,
+            case Bump of
                 ok ->
                     %% INT-BE-03 冻结政策 INT-02=REQUIRED_AUDIT：绑定审计与业务
                     %% 写同事务（审计失败 → 本返回 error → 调用方整体回滚）。
@@ -272,7 +329,6 @@ do_bind(Conn, Ctx, ExternalUserId, UserId) ->
 -spec audit_mutation(any(), map(), binary(), term(), map()) -> ok | {error, term()}.
 audit_mutation(Conn, Ctx, Action, ResourceId, ExtraDetail) ->
     Detail = maps:merge(ExtraDetail, #{
-        <<"origin_application_id">> => maps:get(application_id, Ctx, null),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
     }),
     case
@@ -281,8 +337,8 @@ audit_mutation(Conn, Ctx, Action, ResourceId, ExtraDetail) ->
             resource_id => ResourceId,
             action => Action,
             actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => <<"enterprise_application">>,
-            detail => Detail
+            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
         })
     of
         {ok, _AuditId} -> ok;

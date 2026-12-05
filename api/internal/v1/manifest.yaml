@@ -53,6 +53,16 @@ routes:
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+  - id: GI-31
+    method: POST
+    path: /api/internal/v1/sso/login/tickets
+    resource: SSO login ticket issue (single-use artifact; ADR-09 assertion exchange entry)
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_sso
+    sender_mode: none
+    sender_constraints: single-use ticket artifact (INT-44 semantics); domain dual (application and integration)
+    resource_constraints: assertion signature + aud registry + nonce split-key (BE10 contract)
 
   - id: INT-02
     method: PUT
@@ -80,6 +90,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-05
     method: PUT
@@ -89,6 +100,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-06
     method: DELETE
@@ -98,6 +110,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-07
     method: POST
@@ -241,6 +254,7 @@ routes:
     idempotency: required
     rate: internal_write
     sender_mode: none
+    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
 
   - id: INT-21
     method: DELETE
@@ -504,10 +518,73 @@ routes:
     sender_constraints: active application principal; human additionally requires active source mapping, member and channel subscription
     resource_constraints: matching organization attribution; scope=workspace; active channel and Workspace
 
+  - id: INT-51
+    method: POST
+    path: /api/internal/v1/integration/bindings
+    resource: integration system self-service binding replay (idempotent replay of binding intake)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate); binding pair (system, external org) proven by digest
+    resource_constraints: same-statement org attribution; replay window by idempotency key
+  - id: INT-52
+    method: PUT
+    path: /api/internal/v1/integration/webhook
+    resource: integration system webhook endpoint self-configuration (upsert, F-4 new path family)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate)
+    resource_constraints: (organization, system) unique live config; secret_once disclosed only on create/rotate
+  - id: INT-53
+    method: GET
+    path: /api/internal/v1/integration/webhook/deliveries
+    resource: integration system webhook delivery list (CURSOR-V2 keyset, system family)
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate)
+    resource_constraints: (organization, system) attribution double-column filter
+  - id: INT-54
+    method: POST
+    path: /api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay
+    resource: integration system webhook delivery replay (system leg, shared inflight arbiter)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate)
+    resource_constraints: ownership dual-proof (owner column plus esys prefix reverse)
+  - id: INT-55
+    method: POST
+    path: /api/internal/v1/integration/webhook/test-delivery
+    resource: integration system webhook test delivery (webhook.ping synthetic event)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate)
+    resource_constraints: endpoint configured and enabled; SSRF pin snapshot
+  - id: INT-56
+    method: POST
+    path: /api/internal/v1/conversations/{conversation_id}/notifications
+    resource: system automatic notification into customer-service conversation (ADR-07 gate = only legal entry)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: zero identity fields (sender from BE03 Ctx); display family fields rejected INV-5
+    resource_constraints: ADR-07 gate predicate status<>'closed' verbatim (first read-only SELECT, zero side effects on rejection)
+
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
-  application_disabled, organization_disabled, resource_not_found, identity_not_mapped,
+  application_disabled, integration_system_disabled, organization_disabled,
+  resource_not_found, identity_not_mapped,
   organization_boundary_violation, idempotency_conflict, rate_limited,
-  security_gate_closed, internal_error, version_conflict, resource_conflict, seat_limit_exceeded]
+  security_gate_closed, internal_error, version_conflict, resource_conflict,
+  seat_limit_exceeded, cs_session_required]
 
 mechanical_assertions:  # re-runnable script: control/assert_manifest.sh
   - name: open_v1_production_surface_zero

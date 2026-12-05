@@ -69,6 +69,14 @@ tenant_literal_routes() ->
         %% 冻结主体），GET=坐席队列（case_auth 覆盖，审计见 entry_violations）。
         %% T-2 后 org 显式在路径（旧 /api/v1/cs/sessions/queue 已删）。
         {<<O/binary, "/sessions/queue">>, session_queue, [<<"GET">>, <<"POST">>], cs_shop_key},
+        %% BE13：访客升级 Human 安全关联（双凭证 cs_visit_human_link——第 6 类
+        %% principal，PREP-08 §A.1 / OPEN-4 定稿）。
+        {
+            <<O/binary, "/contact/human-link">>,
+            contact_human_link,
+            [<<"POST">>],
+            cs_visit_human_link
+        },
         {<<"/api/v1/cs/sessions">>, visitor_sessions, [<<"GET">>], cs_visit},
         {<<"/api/v1/cs/sessions/:id/messages">>, session_messages, [<<"POST">>], cs_visit},
         {<<"/api/v1/cs/sessions/:id/rating">>, session_rating, [<<"POST">>], cs_visit},
@@ -493,15 +501,18 @@ a01_action_table_covers_frozen_paths_test() ->
 %% A01：五类 principal 各自的凭证类别互不相同（机制上的「无混淆」）。
 a01_credential_classes_are_distinct_test() ->
     Classes = [{P, cs_auth:credential_class(P)} || P <- cs_auth:principals()],
-    ?assertEqual(5, length(Classes)),
+    ?assertEqual(6, length(Classes)),
     %% enterprise_owner_admin 与 cs_seat 同为 imboy_jwt（成员类凭证，由事实装配
-    %% 区分职能），其余三类各持专属凭证类别——共 4 类。
-    ?assertEqual(4, length(lists:usort([C || {_P, C} <- Classes]))),
+    %% 区分职能），其余四类各持专属凭证类别——共 5 类（BE13 增
+    %% visit_token_and_jwt 双证类）。
+    ?assertEqual(5, length(lists:usort([C || {_P, C} <- Classes]))),
     ?assertEqual(imboy_jwt, cs_auth:credential_class(enterprise_owner_admin)),
     ?assertEqual(imboy_jwt, cs_auth:credential_class(cs_seat)),
     ?assertEqual(adm_session, cs_auth:credential_class(platform_admin)),
     ?assertEqual(visit_token, cs_auth:credential_class(cs_visit)),
-    ?assertEqual(shop_key, cs_auth:credential_class(cs_shop_key)).
+    ?assertEqual(shop_key, cs_auth:credential_class(cs_shop_key)),
+    %% BE13：双证类定稿（PREP-08 OPEN-4）。
+    ?assertEqual(visit_token_and_jwt, cs_auth:credential_class(cs_visit_human_link)).
 
 %% A01：每条客服路由的运行时 feature 门都归到 customer_service。
 a01_runtime_feature_gate_wired_test() ->
@@ -709,7 +720,10 @@ credential_surface_matches_principal_declaration_test() ->
         fun({_Path, Action, _Methods, Principal}) ->
             {ok, Entry} = cs_actions:tenant(Action),
             PathBin = path_of(tenant, Action),
-            ExpectCredential = lists:member(Principal, [cs_visit, cs_shop_key]),
+            %% BE13：第 6 类 principal cs_visit_human_link 同属凭证面（visit token 头
+            %% + JWT 双证——中间件 option 语义已支撑，PREP-08 §A.1）。
+            ExpectCredential =
+                lists:member(Principal, [cs_visit, cs_shop_key, cs_visit_human_link]),
             ?assertEqual(
                 {PathBin, ExpectCredential},
                 {PathBin, cs_http:is_credential_surface_path(PathBin)}

@@ -166,6 +166,8 @@ namespaces() ->
         enterprise_application_grant,
         enterprise_application_credential,
         enterprise_external_identity,
+        %% BE05 FP-05-2：跨来源可信关联记录（migration 00000308）
+        enterprise_source_identity_link,
         enterprise_oa_sso_code,
         %% ── Enterprise Business（动态 Kind 补录，W7 全量取证：这些 Kind 经
         %% eb_*_app:new_id(Kind) 变量传入，W0 字面量扫描未覆盖）──
@@ -197,7 +199,15 @@ namespaces() ->
         ai_cs_faq,
         cs_ai_job,
         %% 面聊聚合及其子资源共用已明确指定的发号游标。
-        talk_record
+        talk_record,
+        %% ── 第三方系统接入（BE01, RUN IMBOY_APP_DECOUPLING_20261203_RUN01；
+        %% enterprise_integration_system / enterprise_integration_access_key 表主键域）──
+        enterprise_integration_system,
+        enterprise_integration_access_key,
+        %% BE11（webhook 来源解耦，ADR-08）：integration_system 腿配置载体
+        enterprise_webhook_config,
+        %% BE13（ADR-06）：Contact→Human 关联账本（insert-only；升级端点）
+        enterprise_contact_human_binding
     ].
 
 %% @doc 别名 → canonical 映射：写同一张表的旧标签静态归并到同一游标。

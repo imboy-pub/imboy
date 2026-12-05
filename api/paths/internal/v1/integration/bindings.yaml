@@ -1,0 +1,21 @@
+# BE15 重生成（PREP-18/SD-04；端点运行时真源见对应 handler/logic 模块）。
+post:
+  tags: [internal]
+  summary: 集成系统绑定自服务回执重放（INT-51）
+  description: |
+    绑定 intake 的幂等重放面：同一 (system, idempotency-key) 重放首次受理结果。触发与归属校验同语句完成（O-02(b) enterprise lane 只读面）。
+  operationId: integrationBindingReplay
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  parameters:
+  - name: Idempotency-Key
+    in: header
+    required: true
+    description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+    schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[ -~]+$'}
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_write
+  x-imboy-idempotency: required

@@ -20,7 +20,10 @@ def read_yaml(path):
 
 def registered_routes():
     source = (ROOT / "src/api/enterprise_internal_routes.erl").read_text(encoding="utf-8")
-    blocks = re.findall(r'#\{\s*id => <<"(INT-\d+)">>,(.*?)\n\s*\}', source, re.S)
+    # RUN01-CI-SYNC B1-W18（A0 裁定）：内部冻结路由 id 族扩为 INT-* + GI-*
+    # （GI-31 BE10/INT01 冻结，BE15 起入内部契约 42 路径冻结）；这是补解析
+    # 盲区、扩大门覆盖，不是放松——GI 条目同样受全字段校验。
+    blocks = re.findall(r'#\{\s*id => <<"((?:INT|GI)-\d+)">>,(.*?)\n\s*\}', source, re.S)
     routes = {}
     for identifier, block in blocks:
         route = {}
@@ -32,7 +35,7 @@ def registered_routes():
             raise AssertionError(f"duplicate runtime route {identifier}")
         routes[identifier] = route
     # Refuse to silently miss a registered route if the Erlang source shape changes.
-    declared = re.findall(r'id => <<"(INT-\d+)">>', source)
+    declared = re.findall(r'id => <<"((?:INT|GI)-\d+)">>', source)
     if sorted(routes) != sorted(declared):
         raise AssertionError("not every runtime route was parsed")
     return routes
@@ -49,7 +52,7 @@ class InternalInventoryTest(unittest.TestCase):
     def test_runtime_manifest_and_openapi_operations_match(self):
         runtime = registered_routes()
         manifest = read_yaml(API / "internal/v1/manifest.yaml")
-        entries = [r for r in manifest["routes"] if r["id"].startswith("INT-")]
+        entries = [r for r in manifest["routes"] if r["id"].startswith(("INT-", "GI-"))]
         self.assertEqual(len(entries), len({r["id"] for r in entries}))
         self.assertEqual(set(runtime), {r["id"] for r in entries})
         root = read_yaml(API / "openapi-internal.yaml")

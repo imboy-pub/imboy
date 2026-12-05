@@ -30,6 +30,7 @@
     %% contact / note
     create_contact/2,
     ensure_contact_in/2,
+    bind_contact_human_tx/4,
     append_note/2,
     %% contact 读 / 改 / 经办（EB-05 重开新增：§5 GET /contacts、GET /contacts/{id}、
     %% PATCH /contacts/{id}、POST /contacts/{id}/assignment）
@@ -135,6 +136,14 @@ ensure_contact_in(OrgId, Params) when is_integer(OrgId), is_map(Params) ->
     {error, {invalid_argument, ensure_contact_in}};
 ensure_contact_in(OrgId, _Params) ->
     {error, {invalid_argument, {organization_id, OrgId}}}.
+
+%% BE13（ADR-06 / PREP-08 §C.1 模块边界）：Contact→Human 关联账本唯一写入口
+%% —— CS 应用层持 Conn 注入（铁律 5 跨 Feature 只准引用 facade）。
+-spec bind_contact_human_tx(any(), integer(), integer(), integer()) ->
+    {ok, inserted | already_linked, map()}
+    | {error, slot_retired | term()}.
+bind_contact_human_tx(Conn, OrgId, ContactId, UserId) ->
+    eb_pg_contact_human:bind_tx(Conn, OrgId, ContactId, UserId).
 
 -spec create_contact(integer(), map()) -> term().
 create_contact(OrgId, #{channel := Channel, subject := Subject} = Params) when

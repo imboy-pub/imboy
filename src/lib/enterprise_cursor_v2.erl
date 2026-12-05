@@ -42,7 +42,10 @@
     ttl_seconds/0
 ]).
 
-%% 原 8 个 internal list family，加 3 个来源核对 family（INT-45..47）。
+%% 原 8 个 internal list family，加 3 个来源核对 family（INT-45..47），
+%% BE15-c1 加第 12 族 webhook_deliveries_system（INT-53 system 族投递列表；
+%% GI-22 处置 / INT01-FROZEN F-10「方言已冻、端点缺」——缺的正是本注册，
+%% 未登记则 INT-53 自签续页游标过不了本模块 verify，翻页恒 400）。
 -define(INTERNAL_FAMILIES, [
     <<"identity_mappings">>,
     <<"directory_users">>,
@@ -54,7 +57,8 @@
     <<"channels">>,
     <<"source_organizations">>,
     <<"source_departments">>,
-    <<"source_persons">>
+    <<"source_persons">>,
+    <<"webhook_deliveries_system">>
 ]).
 
 %% A4 Human Directory 复用同一算法，但 payload 域不同（绑定 Human uid，

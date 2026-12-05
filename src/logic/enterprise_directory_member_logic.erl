@@ -5,7 +5,19 @@
 read_tx(C, Ctx, Query) ->
     must(validate(read, Query)),
     {Bound, Row} = target(C, Ctx, Query, read),
-    {ok, view(C, Bound, Row)}.
+    View = view(C, Bound, Row),
+    ok = recheck_read_scope(C, Bound, Query),
+    {ok, View}.
+
+recheck_read_scope(C, #{source_kind := integration_system} = Ctx, Query) ->
+    _ = must(
+        enterprise_directory_source_read_repo:organization_tx(
+            C, Ctx, maps:get(<<"external_organization_id">>, Query)
+        )
+    ),
+    ok;
+recheck_read_scope(_, _, _) ->
+    ok.
 
 write_tx(C, Ctx, update, Key, Digest, _Id, Body) ->
     ok = enterprise_internal_idempotency:serialize_tx(C, Ctx, Key),
@@ -30,7 +42,7 @@ write_tx(C, Ctx, update, Key, Digest, _Id, Body) ->
     end.
 
 target(C, Ctx, Input, Mode) ->
-    App = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     ExtOrg = maps:get(<<"external_organization_id">>, Input),
     ExtUser = maps:get(<<"external_user_id">>, Input),
     case Mode of
@@ -45,16 +57,16 @@ target(C, Ctx, Input, Mode) ->
         write -> lock_target(C, Bound, ExtOrg, ExtUser);
         read -> ok
     end,
-    Row = must(enterprise_directory_member_repo:target_tx(C, App, Org, ExtUser)),
+    Row = must(enterprise_directory_member_repo:target_tx(C, Scope, Org, ExtUser)),
     {Bound, Row}.
 
 lock_target(C, Ctx, ExtOrg, External) ->
-    App = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     Org = maps:get(organization_id, Ctx),
-    _ = must(enterprise_directory_source_repo:organization_tx(C, App, ExtOrg)),
-    _ = must(organization_repo:find_for_update_tx(C, Org)),
-    Person = must(enterprise_source_person_repo:find_tx(C, App, External)),
-    _ = must(enterprise_directory_source_repo:membership_tx(C, App, Org, External)),
+    _ = must(enterprise_directory_source_repo:organization_tx(C, Scope, ExtOrg)),
+    ok = lock_org_for_app(C, Ctx, Org),
+    Person = must(enterprise_source_person_repo:find_tx(C, Scope, External)),
+    _ = must(enterprise_directory_source_repo:membership_tx(C, Scope, Org, External)),
     case maps:get(<<"user_id">>, Person) of
         User when is_integer(User) ->
             _ = must(organization_member_repo:find_for_update_tx(C, Org, User, <<"role,status">>)),
@@ -63,22 +75,30 @@ lock_target(C, Ctx, ExtOrg, External) ->
             fail(resource_conflict)
     end.
 
+lock_org_for_app(_, #{source_kind := integration_system}, _) ->
+    %% The system source lock already owns the non-key update lock.
+    ok;
+lock_org_for_app(C, _, Org) ->
+    _ = must(organization_repo:find_for_update_tx(C, Org)),
+    ok.
+
 change(C, Ctx, Row, Key, Body) ->
     To = maps:get(<<"status">>, Body),
     Version = maps:get(<<"expected_member_version">>, Body),
     must(transition(Row, To, Version)),
     Org = maps:get(organization_id, Ctx),
-    App = maps:get(application_id, Ctx),
+    Scope = enterprise_source_scope:from_context(Ctx),
     User = maps:get(<<"user_id">>, Row),
     External = maps:get(<<"external_user_id">>, Row),
     From = maps:get(<<"member_status">>, Row),
+    must(enterprise_directory_member_repo:ensure_unshared_tx(C, Scope, Org, User)),
     New = must(enterprise_directory_member_repo:status_tx(C, Org, User, From, To, Version)),
     Marker =
         case To of
             <<"suspended">> -> New;
             <<"active">> -> null
         end,
-    must(enterprise_directory_member_repo:remember_tx(C, App, Org, External, Marker)),
+    must(enterprise_directory_member_repo:remember_tx(C, Scope, Org, External, Marker)),
     must(audit(C, Ctx, User, From, To)),
     %% V3-24 G-3：成员停启用影响映射可用性 → user.mapping.changed 与审计
     %% 同事务 emit（resource_type=enterprise_member；旁路语义不变）。
@@ -140,6 +160,7 @@ managed(R) ->
 
 view(C, Ctx, Row) ->
     Version = maps:get(<<"member_version">>, Row),
+    CanManage = can_manage_member(C, Ctx, Row),
     Counts =
         case maps:get(<<"user_id">>, Row) of
             U when is_integer(U) ->
@@ -178,29 +199,49 @@ view(C, Ctx, Row) ->
         <<"member_version">> => Version,
         <<"blocker_counts">> => Counts,
         <<"blockers">> => lists:sort(Reasons),
-        <<"can_suspend">> => transition(Row, <<"suspended">>, Version) =:= ok,
-        <<"can_restore">> => transition(Row, <<"active">>, Version) =:= ok,
-        <<"can_remove">> => Reasons =:= [] andalso
+        <<"can_suspend">> => CanManage andalso transition(Row, <<"suspended">>, Version) =:= ok,
+        <<"can_restore">> => CanManage andalso transition(Row, <<"active">>, Version) =:= ok,
+        <<"can_remove">> => CanManage andalso Reasons =:= [] andalso
             lists:member(maps:get(<<"member_status">>, Row), [<<"active">>, <<"suspended">>])
     }.
+
+can_manage_member(C, Ctx, Row) ->
+    case managed(Row) of
+        false ->
+            false;
+        true ->
+            Scope = enterprise_source_scope:from_context(Ctx),
+            Org = maps:get(organization_id, Ctx),
+            User = maps:get(<<"user_id">>, Row),
+            case enterprise_directory_member_repo:ensure_unshared_tx(C, Scope, Org, User) of
+                ok -> true;
+                {error, resource_conflict} -> false;
+                {error, Reason} -> fail(Reason)
+            end
+    end.
 
 audit(C, Ctx, User, From, To) ->
     enterprise_audit_event_repo:append_tx(C, maps:get(organization_id, Ctx), #{
         resource_type => <<"organization_member">>,
         resource_id => User,
         action => <<"directory.member_status_changed">>,
-        actor_role => <<"enterprise_application">>,
-        detail => #{
-            <<"origin_application_id">> => maps:get(application_id, Ctx),
-            <<"correlation_id">> => maps:get(correlation_id, Ctx),
-            <<"from_status">> => From,
-            <<"to_status">> => To
-        }
+        actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
+        detail => maps:merge(
+            #{
+                <<"correlation_id">> => maps:get(correlation_id, Ctx),
+                <<"from_status">> => From,
+                <<"to_status">> => To
+            },
+            enterprise_internal_auth:audit_detail(Ctx)
+        )
     }).
 
 %% V3-24 G-3：成员停启用（active<->suspended）改变映射可用性 → 与审计同
 %% 事务 emit user.mapping.changed（resource_type=enterprise_member）。旁路
 %% 语义不变：guard 拒/未订阅/无 principal 一律 skipped，不阻断主链。
+emit_member_changed(_, #{source_kind := integration_system}, _) ->
+    %% System Webhook routing is owned by BE11.
+    ok;
 emit_member_changed(C, Ctx, User) ->
     CtxW = enterprise_webhook_logic:with_principal_tx(C, Ctx),
     _ = enterprise_webhook_logic:emit_event_tx(

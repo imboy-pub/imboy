@@ -214,7 +214,7 @@ INT-14 的 code 本身一次性（`single_use_code`）；INT-44 不要求该头�
 { "error": { "code": "invalid_credential", "message": "..." } }
 ```
 
-通用模型含 15 个稳定错误码（`code` 为机器可读、snake_case、**长期稳定**，勿按 message 文案做逻辑）：
+通用模型含 17 个稳定错误码（`code` 为机器可读、snake_case、**长期稳定**，勿按 message 文案做逻辑）：
 
 | code | HTTP | 含义 |
 |---|---|---|
@@ -222,6 +222,7 @@ INT-14 的 code 本身一次性（`single_use_code`）；INT-44 不要求该头�
 | `invalid_credential` | 401 | 凭证缺失/格式错/不存在的 locator |
 | `credential_expired` | 401 | 凭证已过期 |
 | `application_disabled` | 403 | 应用被停用/归档 |
+| `integration_system_disabled` | 403 | 应用被停用/归档 |
 | `organization_disabled` | 403 | 所属组织被停用 |
 | `organization_boundary_violation` | 403 | 跨组织访问（IDOR 防线） |
 | `resource_not_found` | 404 | 资源不存在或不属于本组织 |
@@ -233,6 +234,7 @@ INT-14 的 code 本身一次性（`single_use_code`）；INT-44 不要求该头�
 | `version_conflict` | 409 | 资源版本已变化，刷新后重新提交 |
 | `resource_conflict` | 409 | 资源已存在，例如坐席重复开通 |
 | `seat_limit_exceeded` | 409 | 企业坐席额度不足 |
+| `cs_session_required` | 409 | 无开放顾客服务会话（ADR-07 门拒，零副作用） |
 
 INT-23 还保留一个端点特定的兼容错误：旧 `page`/`size` 参数返回 HTTP 400
 `cursor_required_v1`，详见该端点 schema；通用错误枚举不代表每个端点的全部例外。
@@ -344,7 +346,7 @@ application and device binding, short expiration and one-time consumption. Never
 - **机器契约**：`../../openapi-internal.yaml`（编辑真源）与
   `../../openapi-internal.bundle.yaml`（bundle 单文件）——字段级请求/响应
   schema 逐端点从 handler 实证（`src/api/enterprise_*_handler.erl`），
-  15 个稳定错误码为可复用 response 组件；限流桶 / 幂等要求以
+  17 个稳定错误码为可复用 response 组件；限流桶 / 幂等要求以
   `x-imboy-rate-bucket` / `x-imboy-idempotency` 扩展字段
   标注。工具导入用 bundle 单文件。
 - **动手联调**：[IMBoy-Internal-API-v1.postman_collection.json](./IMBoy-Internal-API-v1.postman_collection.json)

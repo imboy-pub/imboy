@@ -88,6 +88,20 @@ is_credential_surface_path(Path) when is_binary(Path) ->
                 <<"queue">>
             ] ->
                 true;
+            %% BE13：POST /api/v1/cs/organizations/:org_id/contact/human-link
+            %% （访客升级 Human 关联——双凭证面：x-cs-visit-token 头 + 带 EZ
+            %% Authorization 时中间件照常过 JWT 门注入 current_uid，缺任一由
+            %% cs_auth credential_missing fail-closed；PREP-08 §A.1）。
+            [
+                <<"api">>,
+                <<"v1">>,
+                <<"cs">>,
+                <<"organizations">>,
+                _OrgId,
+                <<"contact">>,
+                <<"human-link">>
+            ] ->
+                true;
             %% POST /api/v1/cs/sessions/:id/messages | /rating（访客消息/评分）
             [<<"api">>, <<"v1">>, <<"cs">>, <<"sessions">>, _Id, Last] when
                 Last =:= <<"messages">>; Last =:= <<"rating">>
@@ -867,6 +881,17 @@ classify(platform_identity_mismatch) ->
     ?ERR_FORBIDDEN;
 classify(cross_org) ->
     ?ERR_FORBIDDEN;
+%% BE13（PREP-08 §A.4 新码——409/403 族；零副作用断言见 BE13SBX 套件）。
+classify(contact_archived) ->
+    409;
+classify(contact_already_bound) ->
+    409;
+classify(human_contact_slot_conflict) ->
+    409;
+classify(contact_human_binding_retired) ->
+    409;
+classify(human_not_active) ->
+    403;
 %% CS-BE-03：客户上下文的 session ownership 门——请求坐席不是该会话当前
 %% 经办（含 queued 无经办 undefined）：授权面拒绝（403），不是资源不存在
 %% （会话存在性已由坐席工作台可见，404 反而制造枚举歧义）。

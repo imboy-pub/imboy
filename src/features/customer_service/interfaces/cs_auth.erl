@@ -51,18 +51,31 @@
 -define(VISIT_HEADER, <<"x-cs-visit-token">>).
 -define(SHOP_KEY_HEADER, <<"x-cs-shop-key">>).
 
-%% @doc 五类 principal（顺序冻结，便于逐字审计）。
+%% @doc 六类 principal（前五类顺序冻结便于逐字审计；BE13 追加第 6 类
+%% cs_visit_human_link——双凭证 visit_token+JWT，PREP-08 §A.1 / OPEN-4
+%% 定稿：FL05 NA-with-evidence 后命名由本卡落定）。
 -spec principals() -> [principal()].
 principals() ->
-    [enterprise_owner_admin, platform_admin, cs_seat, cs_visit, cs_shop_key].
+    [
+        enterprise_owner_admin,
+        platform_admin,
+        cs_seat,
+        cs_visit,
+        cs_shop_key,
+        cs_visit_human_link
+    ].
 
 %% @doc principal 要求的凭证类别（互斥；类别不符即 credential_missing/不采信）。
--spec credential_class(principal()) -> imboy_jwt | adm_session | visit_token | shop_key.
+-spec credential_class(principal()) ->
+    imboy_jwt | adm_session | visit_token | shop_key | visit_token_and_jwt.
 credential_class(enterprise_owner_admin) -> imboy_jwt;
 credential_class(cs_seat) -> imboy_jwt;
 credential_class(platform_admin) -> adm_session;
 credential_class(cs_visit) -> visit_token;
-credential_class(cs_shop_key) -> shop_key.
+credential_class(cs_shop_key) -> shop_key;
+%% BE13：双凭证类（visit token 头 + 中间件 JWT 会话键缺一即 401；
+%% 两类凭证不得互相替代、不得由 body 传入——PREP-08 §A.1 无混淆纪律）。
+credential_class(cs_visit_human_link) -> visit_token_and_jwt.
 
 -spec visit_header() -> binary().
 visit_header() ->
@@ -140,7 +153,21 @@ credential(platform_admin, _Req, State) ->
 credential(cs_visit, Req, _State) ->
     header_credential(Req, ?VISIT_HEADER, visit_token);
 credential(cs_shop_key, Req, _State) ->
-    header_credential(Req, ?SHOP_KEY_HEADER, shop_key).
+    header_credential(Req, ?SHOP_KEY_HEADER, shop_key);
+%% BE13：visit token 头 + JWT current_uid 双证齐全才算本 principal 凭证
+%%（缺一即 credential_missing——两类凭证不互替）。
+credential(cs_visit_human_link, Req, State) ->
+    case header_credential(Req, ?VISIT_HEADER, visit_token_and_jwt) of
+        {ok, Cred} ->
+            case current_uid(State) of
+                Uid when is_integer(Uid), Uid > 0 ->
+                    {ok, Cred#{user_id => Uid}};
+                _ ->
+                    {error, credential_missing}
+            end;
+        {error, _} = Err ->
+            Err
+    end.
 
 header_credential(Req, Header, Class) ->
     case header(Req, Header) of
@@ -249,6 +276,33 @@ decide_in(cs_shop_key, _Route, Credential, OrgId, _State) ->
             end;
         {error, not_found} ->
             %% digest 未命中（含跨 Org key）＝凭证错误（401 语义）。
+            {error, credential_invalid};
+        {error, _} = Err ->
+            Err
+    end;
+%% —— BE13 访客升级双证类：Visitor 侧同 cs_visit verify 链；contact_id 只
+%% 来自 token 作用域（请求体永不接受标识字段——跨企业/任意 contact 定位
+%% 的结构性拒绝层，PREP-08 §B/D.2）；Human 侧 user_id 由 credential 层
+%% 供入，活性复核在写事务内（cs_human_link_app 步骤 3）。
+decide_in(cs_visit_human_link, _Route, Credential, OrgId, State) ->
+    case
+        customer_service_facade:verify_visit_token(OrgId, #{
+            secret => maps:get(raw, Credential), at => now_sec(State)
+        })
+    of
+        {ok, Scope} ->
+            case maps:get(organization_id, Scope, undefined) of
+                OrgId when is_integer(OrgId) ->
+                    {ok, #{
+                        auth_context => cs_visit_human_link,
+                        organization_id => OrgId,
+                        contact_id => maps:get(contact_id, Scope, undefined),
+                        user_id => maps:get(user_id, Credential)
+                    }};
+                _ ->
+                    {error, cross_org}
+            end;
+        {error, not_found} ->
             {error, credential_invalid};
         {error, _} = Err ->
             Err

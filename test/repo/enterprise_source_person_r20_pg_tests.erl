@@ -26,7 +26,7 @@ metadata_down(Restore) ->
     try
         seed(Conn),
         AppId = app(Conn),
-        {ok, _} = enterprise_external_identity_repo:bind_tx(
+        {ok, _} = legacy_bind_tx(
             Conn, 976100, AppId, <<"metadata-down">>, 976002
         ),
         {ok, _} = query(
@@ -47,7 +47,7 @@ metadata_down(Restore) ->
         ),
         case Restore of
             true ->
-                {ok, _} = enterprise_external_identity_repo:bind_tx(
+                {ok, _} = legacy_bind_tx(
                     Conn, 976100, AppId, <<"metadata-down">>, 976002
                 );
             false ->
@@ -58,9 +58,12 @@ metadata_down(Restore) ->
         MigConfig = #{conn => Conn, dir => "priv/migrations", strict => true},
         ?assertEqual({ok, 176, false}, erlang_migrate:version(MigConfig)),
         ok = erlang_migrate:up(MigConfig),
-        ?assertEqual({ok, inttest_marker_db:migration_head(), false},
-            erlang_migrate:version(MigConfig)),
-        ?assertEqual(BeforeUpgrade, metadata_snapshot(Conn))
+        ?assertEqual(
+            {ok, inttest_marker_db:migration_head(), false},
+            erlang_migrate:version(MigConfig)
+        ),
+        ?assertEqual(BeforeUpgrade, metadata_snapshot(Conn)),
+        assert_generated_attribution(Conn)
     after
         inttest_marker_db:release(State)
     end.
@@ -96,14 +99,42 @@ check_metadata_down(Conn, Restore) ->
 
 metadata_snapshot(Conn) ->
     {ok, Legacy} = query(
-        Conn, <<"SELECT to_jsonb(e) AS row FROM enterprise_external_identity e ORDER BY id">>, []
+        Conn,
+        <<"SELECT to_jsonb(e)-'integration_system_id'-'source_kind'-'source_id' AS row FROM enterprise_external_identity e ORDER BY id">>,
+        []
     ),
     {ok, Source} = query(
         Conn,
-        <<"SELECT to_jsonb(p) AS row FROM enterprise_source_person p ORDER BY application_id,external_user_id">>,
+        <<"SELECT to_jsonb(p)-'integration_system_id'-'source_kind'-'source_id' AS row FROM enterprise_source_person p ORDER BY application_id,external_user_id">>,
         []
     ),
     {Legacy, Source}.
+
+%% Run the historical fixture using the contract that existed at 176.
+legacy_bind_tx(Conn, Org, App, External, User) ->
+    Id = enterprise_external_identity_repo:next_id(),
+    query(
+        Conn,
+        <<
+            "INSERT INTO enterprise_external_identity (id,organization_id,application_id,external_user_id,user_id,status)"
+            " VALUES($1,$2,$3,$4,$5,'active')"
+            " ON CONFLICT (organization_id,application_id,external_user_id)"
+            " DO UPDATE SET status='active',updated_at=clock_timestamp()"
+        >>,
+        [Id, Org, App, External, User]
+    ).
+
+assert_generated_attribution(Conn) ->
+    lists:foreach(
+        fun(Table) ->
+            Sql =
+                <<"SELECT count(*) AS n FROM ", Table/binary,
+                    " WHERE integration_system_id IS NOT NULL OR source_kind IS DISTINCT FROM 'application'"
+                    " OR source_id IS DISTINCT FROM application_id">>,
+            ?assertMatch({ok, [#{<<"n">> := 0}]}, query(Conn, Sql, []))
+        end,
+        [<<"enterprise_external_identity">>, <<"enterprise_source_person">>]
+    ).
 
 run() ->
     elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}),

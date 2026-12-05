@@ -265,11 +265,15 @@ user_search_page(Keyword, Limit, Offset) ->
     case elib_pg:query(Sql1, [Keyword]) of
         {ok, [#{<<"keyword">> := Keyword2}]} ->
             Sql =
+                %% BE08（R1-b-C 四约束③）：影子服务账号（account_type=3）
+                %% 排除出用户搜索发现面（结构上影子账号无 fts_user 索引行，
+                %% 此为属性断言兜底）。
                 <<"select ", ?DEF_USER_COLUMN/binary,
                     ",u.created_at,ts_rank_cd(fts.token, to_tsquery('jiebacfg',"
                     " $1)) as rank from public.fts_user fts left join public.user u on u.id = fts.user_id where "
                     "fts.allow_search = 1 AND fts.token @@ to_tsquery('jiebacfg',"
-                    " $2) order by rank desc LIMIT $3 OFFSET $4">>,
+                    " $2) AND (u.account_type IS DISTINCT FROM 3)"
+                    " order by rank desc LIMIT $3 OFFSET $4">>,
             elib_pg:query(Sql, [Keyword2, Keyword2, Limit, Offset]);
         _ ->
             {ok, []}

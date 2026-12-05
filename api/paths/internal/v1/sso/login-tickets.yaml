@@ -1,0 +1,63 @@
+# BE15 重生成（BE10-a GI-31 草案 provisional；ADR-09/SD-04；运行时真源 enterprise_sso_issue_handler/enterprise_sso_logic）。
+post:
+  tags:
+  - internal
+  summary: 可信身份断言换 SSO 登录 ticket（GI-31，INT-51 绑定前置；仅 login 范围=ADR-000-15 G-4）
+  description: |
+    第三方系统后端（持接入密钥）提交可信身份断言（HMAC 签名，canonical 首行
+    IMBOY-ASSERTION-V1 域分隔），IMBoy 验证（系统身份→绑定→唯一映射→签名→nonce→
+    重放→iat≤now+300 时间窗→aud 缺省拒绝）后签发一次性 code/ticket（PKCE S256）。
+    断言 nonce 与请求 nonce 按用途域分键。SSO 只证明身份不授予权限；会话=普通 Human
+    登录等价（G-6 非唯一映射 fail-closed）。断言原文/Secret 零入审计。
+  operationId: integrationSsoLoginTicketIssue
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_sso
+  x-imboy-idempotency: not_required
+  parameters:
+    - name: X-Imboy-Organization
+      in: header
+      required: true
+      description: 来源侧外部企业 ID（SD-01：参与 canonical 第 4 行签名；body 同名字段逐字节一致）。
+      schema: {type: string, minLength: 1, maxLength: 255}
+    - name: Idempotency-Key
+      in: header
+      required: false
+      description: 单次工件自幂等（INT-44 同款 not_required）。
+      schema: {type: string, minLength: 1, maxLength: 128}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required:
+          - iss
+          - ext_org
+          - ext_sub
+          - iat
+          - exp
+          - nonce
+          - aud
+          - signature
+          properties:
+            iss: {type: string, description: 签发系统接入密钥 ID（ibs_ 前缀）}
+            ext_org: {type: string, description: 来源侧外部企业 ID（与头逐字节一致）}
+            ext_sub: {type: string, description: 来源侧外部用户 ID（须已在 BE05 映射）}
+            iat: {type: integer, format: int64}
+            exp: {type: integer, format: int64}
+            nonce: {type: string}
+            aud: {type: string, description: 受众（缺省拒绝，无通配）}
+            code_challenge: {type: string, description: PKCE S256 challenge（43..128）}
+            signature: {type: string, description: 断言 HMAC 签名（IMBOY-ASSERTION-V1 canonical）}
+  responses:
+    '200':
+      description: 一次性 ticket 签发（exchange 由公开端点 GI-32 完成）
+    '401':
+      description: 认证/断言验证失败（assertion_expired/assertion_replay/audience_mismatch 等）
+    '404':
+      description: 映射不存在或唯一性 fail-closed（G-6）

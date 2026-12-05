@@ -333,6 +333,20 @@ table(tenant) ->
                 server_common() ++ [contact_id],
                 param
             )},
+        %% BE13（PREP-08 §A.1/A.2）：访客升级 Human 安全关联——双凭证
+        %% cs_visit_human_link（x-cs-visit-token 头 + JWT current_uid，缺一即
+        %% 401 credential_missing；两类凭证不互替、不由 body 传入）。
+        %% 请求体零标识字段：contact 只来自 token 作用域（client_forbidden
+        %% 显式拒收 contact_id/user_id/organization_id——跨企业/任意 contact
+        %% 定位的输入通道封死）；installation_id 可选（审计设备证据快照，
+        %% 不参与判定）。幂等=三元组唯一约束（DB 层，ADR-06+R1）。
+        {contact_human_link,
+            entry(
+                [{<<"POST">>, contact_human_link, [], []}],
+                #{auth_context => cs_visit_human_link},
+                server_common() ++ [contact_id, user_id, organization_id],
+                path
+            )},
         %% 访客入站消息：client_msg_id 是 application 的无默认 maps:get 键——
         %% handler 必须前置结构化校验，缺失返回 422 而不是 500。
         %% F6（RULING-2026-09-15 §七）：主密钥材料不经 HTTP/JSON 面——`key_ref`

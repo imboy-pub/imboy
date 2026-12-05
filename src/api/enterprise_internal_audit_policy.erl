@@ -373,6 +373,15 @@ policies() ->
             audit_action => <<"message.enterprise.accepted">>,
             audit_resource_type => <<"msg_channel">>,
             reason => <<"OA 频道代发消息（已有审计：message.enterprise.accepted，同事务）"/utf8>>
+        },
+        #{
+            id => <<"INT-51">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/bindings">>,
+            verdict => required_audit,
+            audit_action => <<"integration_binding_requested">>,
+            audit_resource_type => <<"enterprise_integration_org_binding">>,
+            reason => <<"Binding creation and its first audit event commit together">>
         }
     ].
 

@@ -182,6 +182,14 @@ def extract_routes(router_src: str, repo: Path = None) -> dict:
         router_src,
         re.compile(r"^-spec customer_service_platform_routes\(\) ->", re.M),
         re.compile(r"^-endif\.", re.M))
+    # BE15（F-1，PREP-20 §1.3）：GI-01..13 企业集成治理面（BE01/BE02/BE05-b/
+    # BE10-b/BE11/BE13 落点）位于独立 helper `enterprise_integration_governance_routes/0`
+    # （src/imboy_router.erl 调用点在 adm 面 paths 装配处）——同样不在上面任何
+    # 文本窗口内。仿 EB-10/CS-02 先例显式并入 adm 面（不放宽窗口）。
+    seg_adm += _slice_between(
+        router_src,
+        re.compile(r"^-spec enterprise_integration_governance_routes\(\) ->", re.M),
+        re.compile(r"^-spec enterprise_owner_claim_routes\(\) ->", re.M))
     # EPGZ-08 W4（精确 internal 行）：企业 internal 面（/api/internal/v1/*，
     # Application Credential 认证）的路由在文件末尾的 `enterprise_internal_routes()`
     # helper 内（位于所有 feature ifdef 之后，故不在上面任何窗口内）。该 helper 是

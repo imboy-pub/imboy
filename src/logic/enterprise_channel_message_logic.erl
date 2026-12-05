@@ -43,13 +43,13 @@
 channel_tx(Conn, Ctx, ChannelId, Input) when is_map(Input), is_integer(ChannelId), ChannelId > 0 ->
     OrgId = maps:get(organization_id, Ctx),
     case enterprise_message_logic:resolve_sender(Conn, Ctx, Input) of
-        {ok, SenderKind, SenderUid} ->
+        {ok, SenderKind, SenderUid, Extra} ->
             case channel_repo:internal_find_tx(Conn, OrgId, ChannelId) of
                 {ok, _Channel} ->
                     case sender_channel_authorized(Conn, SenderKind, SenderUid, ChannelId) of
                         ok ->
                             channel_payload_and_insert(
-                                Conn, Ctx, Input, SenderKind, SenderUid, ChannelId
+                                Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extra
                             );
                         {error, _} = E ->
                             E
@@ -65,8 +65,8 @@ channel_tx(Conn, Ctx, ChannelId, Input) when is_map(Input), is_integer(ChannelId
 channel_tx(_Conn, _Ctx, _ChannelId, _Input) ->
     {error, {<<"invalid_request">>, input_not_map}}.
 
-channel_payload_and_insert(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId) ->
-    case enterprise_message_logic:build_payload(Conn, Ctx, Input, SenderKind, SenderUid) of
+channel_payload_and_insert(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extra) ->
+    case enterprise_message_logic:build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) of
         {ok, MsgType, Payload} ->
             MsgId = next_msg_id(),
             case
@@ -82,7 +82,7 @@ channel_payload_and_insert(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId) -
             of
                 {ok, RowId} ->
                     enterprise_message_logic:finish_accept(
-                        Conn, Ctx, SenderKind, SenderUid, <<"msg_channel">>, RowId, MsgId
+                        Conn, Ctx, SenderKind, SenderUid, <<"msg_channel">>, RowId, MsgId, Extra
                     );
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
@@ -97,6 +97,11 @@ channel_payload_and_insert(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId) -
 
 sender_channel_authorized(_Conn, <<"application">>, _SenderUid, _ChannelId) ->
     ok;
+%% BE08：system 态频道目标 fail-closed 拒绝（BE08-OPEN-2 白名单空=拒缺省，
+%% 与 sender_group_authorized 同判同码——配置面 INT01 开放点，详见
+%% enterprise_message_logic 同名注记）。
+sender_channel_authorized(_Conn, <<"system">>, _SenderUid, _ChannelId) ->
+    {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
 sender_channel_authorized(Conn, <<"human">>, SenderUid, ChannelId) ->
     %% 事务连接上读（与业务写同一快照；SQL 口径同
     %% channel_subscription_repo:subscription_status/2，status=1 active）。

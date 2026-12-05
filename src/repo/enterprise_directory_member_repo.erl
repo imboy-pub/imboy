@@ -1,8 +1,9 @@
 -module(enterprise_directory_member_repo).
 -moduledoc "Source-owned member state and bounded offboarding counts; no account or role changes.".
--export([target_tx/4, blockers_tx/3, status_tx/6, remember_tx/5]).
+-export([target_tx/4, blockers_tx/3, status_tx/6, remember_tx/5, ensure_unshared_tx/4]).
 
-target_tx(C, App, Org, External) ->
+target_tx(C, Scope, Org, External) ->
+    {Kind, Id} = enterprise_source_scope:parts(Scope),
     case
         elib_pg:query(
             C,
@@ -13,17 +14,37 @@ target_tx(C, App, Org, External) ->
                 " COALESCE(u.status=1 AND u.account_type=0,false) AS valid_user,"
                 " (extract(epoch FROM m.updated_at)*1000000)::bigint AS member_version"
                 " FROM enterprise_directory_membership_source s"
-                " JOIN enterprise_source_person p USING(application_id,external_user_id)"
+                " JOIN enterprise_source_person p USING(source_kind,source_id,external_user_id)"
                 " LEFT JOIN \"user\" u ON u.id=p.user_id"
                 " LEFT JOIN organization_member m ON m.organization_id=s.organization_id AND m.user_id=p.user_id"
-                " WHERE s.application_id=$1 AND s.organization_id=$2 AND s.external_user_id=$3"
+                " WHERE s.source_kind=$4 AND s.source_id=$1 AND s.organization_id=$2 AND s.external_user_id=$3"
             >>,
-            [App, Org, External]
+            [Id, Org, External, Kind]
         )
     of
         {ok, [Row]} -> {ok, Row};
         {ok, []} -> {error, resource_not_found};
         {error, _} -> {error, internal_error}
+    end.
+
+%% A source-owned projection is still a shared platform member. Prevent a
+%% directory source from suspending/removing that member if a separate source
+%% currently links them. Mutators hold the organization row before this query.
+ensure_unshared_tx(C, Scope, Org, User) ->
+    {Kind, Id} = enterprise_source_scope:parts(Scope),
+    Sql = <<
+        "SELECT EXISTS (SELECT 1 FROM enterprise_directory_membership_source m "
+        " JOIN enterprise_source_person p USING(source_kind,source_id,external_user_id)"
+        " WHERE m.organization_id=$1 AND p.user_id=$2 AND m.status='active'"
+        " AND p.status='active' AND NOT p.binding_retired AND (m.source_kind,m.source_id)<>($3,$4)"
+        " UNION ALL SELECT 1 FROM enterprise_external_identity i"
+        " WHERE i.organization_id=$1 AND i.user_id=$2 AND i.status='active'"
+        " AND (i.source_kind,i.source_id)<>($3,$4)) AS shared"
+    >>,
+    case elib_pg:query(C, Sql, [Org, User, Kind, Id]) of
+        {ok, [#{<<"shared">> := false}]} -> ok;
+        {ok, [#{<<"shared">> := true}]} -> {error, resource_conflict};
+        {error, Reason} -> {error, Reason}
     end.
 
 blockers_tx(C, Org, User) ->
@@ -72,15 +93,16 @@ status_tx(C, Org, User, From, To, Version) ->
         {error, _} -> {error, internal_error}
     end.
 
-remember_tx(C, App, Org, External, Version) ->
+remember_tx(C, Scope, Org, External, Version) ->
+    {Kind, Id} = enterprise_source_scope:parts(Scope),
     case
         elib_pg:execute(
             C,
             <<
                 "UPDATE enterprise_directory_membership_source SET suspension_member_version=$4"
-                " WHERE application_id=$1 AND organization_id=$2 AND external_user_id=$3"
+                " WHERE source_kind=$5 AND source_id=$1 AND organization_id=$2 AND external_user_id=$3"
             >>,
-            [App, Org, External, Version]
+            [Id, Org, External, Version, Kind]
         )
     of
         {ok, 1} -> ok;

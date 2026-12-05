@@ -35,7 +35,8 @@ if ROOT is None:
 # 映射只需逐步覆盖有物理裁剪意义的模块；其余 feature 由 BUILD-01 补齐。
 FEATURE_BACKEND_MODULES = {
     "enterprise_business": (
-        # EB-10：src/features/enterprise_business/** 的 71 个模块（含 facade）。
+        # EB-10：src/features/enterprise_business/** 的 72 个模块（含 facade）。
+        # （RUN01 BE13 访客转人工补登 eb_pg_contact_human；B1-W18 CI 同步，2026-12-05）
         # 未选中 enterprise_business 时按 ERLC_EXCLUDE 不参与编译，并自动退出
         # .app modules 与 release 包；路由段的编译期剔除另见 src/imboy_router.erl
         # 的 -ifdef(IMBOY_FEATURE_ENTERPRISE_BUSINESS) helper。清单与目录的
@@ -89,6 +90,7 @@ FEATURE_BACKEND_MODULES = {
         "eb_pg_canonical_tx",
         "eb_pg_consent_evidence",
         "eb_pg_contact_ext",
+        "eb_pg_contact_human",
         "eb_pg_exec",
         "eb_pg_identity_ext",
         "eb_pg_message_ext",
@@ -123,6 +125,10 @@ FEATURE_BACKEND_MODULES = {
         # customer_service -> enterprise_business 由 imboy_policy_catalog 声明
         # （customer_service 无 enterprise 生成即失败）。
         "cs_access_app",
+        # BE13：访客升级 Human 安全关联（ADR-06/PREP-08）——编排（application）
+        # 与 SQL 面（infrastructure）双模块。
+        "cs_human_link_app",
+        "cs_pg_human_link",
         "cs_actions",
         # v4 AI 管理面/运行时（P0-9 冻结名单 8 模块 + P0-7 purge worker；
         # 2026-10-15 技术债拆分：cs_ai_app 编排按域分出 consume/budget/gate/

@@ -109,6 +109,9 @@ resolve(_Cursor, _Ctx, _Family, _Filter) ->
 
 %% @doc 下一页游标签发：Tuple 是当前页末行的 {CreatedAt, Id}。
 %% Filter 与 resolve/4 同源（当前请求的冻结过滤 map）。
+%% BE06 FP-06-7：签发者绑定由 bound_payload/5 按来源分支——消灭原 encode
+%% 硬取 application_id 的 ibs_ badarg（崩 500）缺陷；wire 不变（cursor 仍
+%% 单字符串，payload 内部结构变化对客户端不可见）。
 -spec encode(map(), binary(), map(), {binary(), integer()}) ->
     {ok, binary()} | {error, security_gate_closed | term()}.
 encode(Ctx, Family, Filter, {CreatedAt, Id}) when
@@ -116,10 +119,9 @@ encode(Ctx, Family, Filter, {CreatedAt, Id}) when
 ->
     case enterprise_cursor_v2:signing_key() of
         {ok, Secret} ->
-            Payload = enterprise_cursor_v2:build_payload(
+            Payload = bound_payload(
+                Ctx,
                 Family,
-                maps:get(organization_id, Ctx),
-                maps:get(application_id, Ctx),
                 Filter,
                 [CreatedAt, Id],
                 os:system_time(second)
@@ -130,6 +132,36 @@ encode(Ctx, Family, Filter, {CreatedAt, Id}) when
     end;
 encode(_Ctx, _Family, _Filter, _Tuple) ->
     {error, invalid_sort_tuple}.
+
+%% BE06 FP-06-7：payload 追加 source 双键（source_kind/source_id），不删不改
+%% application_id 旧键。App 域签发 source_kind='application'、source_id=AppId
+%% （与 application_id 同值冗余一版）；ibs_ 域签发 source_kind=
+%% 'integration_system'、source_id=SystemId，payload 不含 application_id 键
+%% （缺省——系统无 App 归属可写，禁止伪造 null App 语义）。
+-spec bound_payload(map(), binary(), map(), [term()], integer()) -> map().
+bound_payload(Ctx, Family, Filter, SortTuple, IssuedAt) ->
+    OrgId = maps:get(organization_id, Ctx),
+    case maps:get(source_kind, Ctx, application) of
+        application ->
+            AppId = maps:get(application_id, Ctx),
+            (enterprise_cursor_v2:build_payload(
+                Family, OrgId, AppId, Filter, SortTuple, IssuedAt
+            ))#{
+                <<"source_kind">> => <<"application">>,
+                <<"source_id">> => AppId
+            };
+        integration_system ->
+            #{
+                <<"v">> => 2,
+                <<"family">> => Family,
+                <<"organization_id">> => OrgId,
+                <<"filter">> => Filter,
+                <<"sort_tuple">> => SortTuple,
+                <<"issued_at">> => IssuedAt,
+                <<"source_kind">> => <<"integration_system">>,
+                <<"source_id">> => maps:get(source_id, Ctx)
+            }
+    end.
 
 -spec default_limit() -> pos_integer().
 default_limit() ->
@@ -144,8 +176,8 @@ max_limit() ->
 %%%===================================================================
 
 %% 绑定比对（§10.1 handler 义务）：family / organization_id /
-%% application_id / filter 逐字段与当前请求上下文相等；sort_tuple 形态
-%% 必须是 [RFC3339 binary, integer]（供 repo keyset 谓词回传）。
+%% 来源绑定（FP-06-7 矩阵）/ filter 逐字段与当前请求上下文相等；sort_tuple
+%% 形态必须是 [RFC3339 binary, integer]（供 repo keyset 谓词回传）。
 -spec binds_current(map(), map(), binary(), map()) ->
     {ok, {binary(), integer()}} | {error, invalid_request}.
 binds_current(Payload, Ctx, Family, Filter) ->
@@ -154,14 +186,33 @@ binds_current(Payload, Ctx, Family, Filter) ->
         maps:get(<<"family">>, Payload, undefined) =:= Family andalso
             maps:get(<<"organization_id">>, Payload, undefined) =:=
                 maps:get(organization_id, Ctx, undefined) andalso
-            maps:get(<<"application_id">>, Payload, undefined) =:=
-                maps:get(application_id, Ctx, undefined) andalso
+            source_binds(Payload, Ctx) andalso
             maps:get(<<"filter">>, Payload, undefined) =:= Filter,
     case Binds of
         true ->
             pivot_of(SortTuple);
         false ->
             {error, invalid_request}
+    end.
+
+%% BE06 FP-06-7 绑定矩阵：App Ctx ⇔ 旧键 application_id + source 双键全比对
+%% （同 org 双系统/跨域游标重放全落 invalid_request）；ibs_ Ctx ⇔ source
+%% 双键比对且 payload application_id 键必须缺省（ibs_ 签发行=无 App 归属）。
+%% 同 org 两系统 A/B 游标互不可重放（source_id 失配）；App 游标→ibs_ 请求与
+%% ibs_ 游标→App 请求均失配拒绝。
+-spec source_binds(map(), map()) -> boolean().
+source_binds(Payload, Ctx) ->
+    case maps:get(source_kind, Ctx, application) of
+        application ->
+            AppId = maps:get(application_id, Ctx, undefined),
+            maps:get(<<"application_id">>, Payload, undefined) =:= AppId andalso
+                maps:get(<<"source_kind">>, Payload, undefined) =:= <<"application">> andalso
+                maps:get(<<"source_id">>, Payload, undefined) =:= AppId;
+        integration_system ->
+            SystemId = maps:get(source_id, Ctx, undefined),
+            maps:get(<<"application_id">>, Payload, undefined) =:= undefined andalso
+                maps:get(<<"source_kind">>, Payload, undefined) =:= <<"integration_system">> andalso
+                maps:get(<<"source_id">>, Payload, undefined) =:= SystemId
     end.
 
 -spec pivot_of(term()) -> {ok, {binary(), integer()}} | {error, invalid_request}.

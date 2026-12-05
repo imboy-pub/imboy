@@ -1117,6 +1117,18 @@ default_sidebar_config() ->
                         <<"roles">> => [1, 2],
                         <<"permission">> => <<"enterprise_business:read">>
                     },
+                    %% BE18（AD07 needs_review 闭合）：后端下发菜单补
+                    %% /enterprise/integration-systems 叶——fetchSidebarMenuConfig
+                    %% first-success-wins 无合并，后端下发缺项=生产部署形态（无
+                    %% 兜底文件）菜单缺入口；形态逐字镜像前端兜底
+                    %% public/sidebar-menu.json（admin 仓，只读参考）。
+                    #{
+                        <<"path">> => <<"/enterprise/integration-systems">>,
+                        <<"icon">> => <<"KeyRound">>,
+                        <<"label">> => <<"系统集成接入"/utf8>>,
+                        <<"roles">> => [1, 2],
+                        <<"permission">> => <<"enterprise_business:read">>
+                    },
                     #{
                         <<"path">> => <<"/enterprise-business/offboarding">>,
                         <<"icon">> => <<"ListChecks">>,

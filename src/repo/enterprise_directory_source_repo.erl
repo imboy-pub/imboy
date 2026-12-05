@@ -1,6 +1,9 @@
 -module(enterprise_directory_source_repo).
 -export([
+    sync_binding_projection_tx/5,
     bootstrap_tx/4,
+    integration_bootstrap_tx/4,
+    claim_evidence_tx/3,
     pending_projections_tx/3,
     login_projections_tx/3,
     lock_source_tx/2,
@@ -21,6 +24,23 @@
     restore_department_tx/5
 ]).
 
+sync_binding_projection_tx(Conn, Sys, ExternalId, OrgId, AdmId) ->
+    Sql = <<
+        "INSERT INTO enterprise_directory_organization_source (integration_system_id,"
+        " external_organization_id, organization_id, confirmed_owner_user_id,"
+        " enabled, authorization_expires_at, configured_by_adm_user_id)"
+        " SELECT system_id,external_organization_id,"
+        " organization_id,confirmed_owner_user_id,enabled AND revoked_at IS NULL,"
+        " authorization_expires_at,$4 FROM enterprise_integration_org_binding"
+        " WHERE system_id=$1 AND external_organization_id=$2 AND organization_id=$3"
+        " AND confirmed_at IS NOT NULL AND confirmed_owner_user_id IS NOT NULL"
+        " ON CONFLICT (source_kind,source_id,external_organization_id) DO UPDATE SET"
+        " enabled=excluded.enabled,authorization_expires_at=excluded.authorization_expires_at,"
+        " configured_by_adm_user_id=excluded.configured_by_adm_user_id"
+        " WHERE enterprise_directory_organization_source.organization_id=excluded.organization_id"
+    >>,
+    write(elib_pg:execute(Conn, Sql, [Sys, ExternalId, OrgId, AdmId])).
+
 lock_source_tx(Conn, #{application_id := AppId, credential_id := CredId}) when
     is_integer(AppId), AppId > 0, is_integer(CredId), CredId > 0
 ->
@@ -38,8 +58,108 @@ lock_source_tx(Conn, #{application_id := AppId, credential_id := CredId}) when
         ),
         invalid_credential
     );
+lock_source_tx(Conn, #{source_kind := integration_system, organization_id := OrgId} = Ctx) when
+    is_integer(OrgId), OrgId > 0
+->
+    case organization_repo:find_for_no_key_update_tx(Conn, OrgId) of
+        {ok, #{<<"status">> := <<"active">>} = Org} ->
+            case enterprise_internal_access_repo:organization_tx(Conn, Ctx) of
+                ok -> {ok, Org};
+                Error -> Error
+            end;
+        {ok, _} ->
+            {error, organization_boundary_violation};
+        {error, not_found} ->
+            {error, organization_boundary_violation};
+        Error ->
+            Error
+    end;
 lock_source_tx(_, _) ->
     {error, invalid_source_context}.
+
+%% BE17 Strategy-A first-sync bootstrap (ADR-000-13 D-3 / ADR-000-14 F-3).
+%% Single transaction: HMAC is already verified by the auth chain; (system,
+%% external org id) must be genuinely unbound — an existing binding in ANY
+%% state (pending/disabled/revoked/expired) is an explicit failure and is
+%% never revived; then create organization(pending_claim) + binding (enabled,
+%% org pinned, no fixed expiry) + directory source row in one tx.
+integration_bootstrap_tx(Conn, Ctx, Spec, ExternalId) ->
+    SysId = maps:get(source_id, Ctx),
+    _ = must(claim_absent(binding_absent_tx(Conn, SysId, ExternalId))),
+    _ = must(claim_absent(source_absent_tx(Conn, SysId, ExternalId))),
+    {ok, Org} = organization_repo:create_unclaimed_tx(Conn, maps:get(<<"name">>, Spec)),
+    OrgId = maps:get(<<"id">>, Org),
+    _ = must(
+        enterprise_integration_org_binding_repo:create_auto_tx(Conn, SysId, ExternalId, OrgId)
+    ),
+    _ = must(
+        bootstrap_source_tx(
+            Conn,
+            SysId,
+            ExternalId,
+            OrgId,
+            maps:get(<<"owner_external_user_id">>, Spec, null)
+        )
+    ),
+    {ok, Org}.
+
+%% Anti-preemption (D-5 / F-5): any pre-existing binding row blocks bootstrap.
+binding_absent_tx(Conn, SysId, ExternalId) ->
+    enterprise_integration_org_binding_repo:lock_tx(Conn, SysId, ExternalId).
+
+source_absent_tx(Conn, SysId, ExternalId) ->
+    elib_pg:query(
+        Conn,
+        <<
+            "SELECT organization_id FROM enterprise_directory_organization_source "
+            "WHERE source_kind='integration_system' AND source_id=$1 "
+            "AND external_organization_id=$2 FOR UPDATE"
+        >>,
+        [SysId, ExternalId]
+    ).
+
+claim_absent({error, not_found}) -> ok;
+claim_absent({ok, []}) -> ok;
+claim_absent({error, Reason}) -> throw({abort_tx, Reason});
+claim_absent({ok, [_ | _]}) -> throw({abort_tx, organization_boundary_violation});
+claim_absent(_) -> throw({abort_tx, organization_boundary_violation}).
+
+bootstrap_source_tx(Conn, SysId, ExternalId, OrgId, Marker) ->
+    write(
+        elib_pg:execute(
+            Conn,
+            <<
+                "INSERT INTO enterprise_directory_organization_source "
+                "(integration_system_id,external_organization_id,organization_id,enabled,"
+                "authorization_expires_at,source_version,owner_external_user_id) "
+                "VALUES ($1,$2,$3,true,NULL,0,$4)"
+            >>,
+            [SysId, ExternalId, OrgId, Marker]
+        )
+    ).
+
+%% BE17 F-4: trusted claim evidence — the claimant user must map (via
+%% enterprise_source_person) to an external identity marked as owner in one of
+%% the organization's current directory sources. No marker / no mapping ->
+%% fail closed (claim_evidence_required).
+claim_evidence_tx(Conn, OrgId, UserId) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT p.user_id FROM enterprise_directory_organization_source s "
+                "JOIN enterprise_source_person p ON p.source_kind=s.source_kind "
+                "AND p.source_id=s.source_id AND p.external_user_id=s.owner_external_user_id "
+                "WHERE s.organization_id=$1 AND s.enabled AND s.owner_external_user_id IS NOT NULL "
+                "AND p.user_id=$2 AND p.status='active' AND NOT p.binding_retired LIMIT 1"
+            >>,
+            [OrgId, UserId]
+        )
+    of
+        {ok, [_]} -> ok;
+        {ok, []} -> {error, claim_evidence_required};
+        {error, Reason} -> {error, Reason}
+    end.
 
 authorize_tx(Conn, #{organization_id := OrgId} = Ctx) ->
     case lock_source_tx(Conn, Ctx) of
@@ -203,111 +323,128 @@ restore_department_tx(Conn, OrgId, DeptId, ParentId, Name) ->
         )
     ).
 
-organization_tx(Conn, AppId, ExternalId) ->
+organization_tx(Conn, Source, ExternalId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     one(
         elib_pg:query(
             Conn,
             <<
                 "SELECT * FROM enterprise_directory_organization_source"
-                " WHERE application_id=$1 AND external_organization_id=$2"
-                " AND enabled AND authorization_expires_at>clock_timestamp() FOR UPDATE"
+                " WHERE source_id=$1 AND source_kind=$3 AND external_organization_id=$2"
+                " AND enabled AND (authorization_expires_at IS NULL OR authorization_expires_at>clock_timestamp()) FOR UPDATE"
             >>,
-            [AppId, ExternalId]
+            [SourceId, ExternalId, Kind]
         ),
         directory_source_not_configured
     ).
 
-save_organization_tx(Conn, AppId, ExternalId, OrgId, Spec) ->
+save_organization_tx(Conn, Source, ExternalId, OrgId, Spec) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     write(
         elib_pg:execute(
             Conn,
             <<
                 "UPDATE enterprise_directory_organization_source"
-                " SET organization_id=$3,source_version=$4,payload_digest=$5"
-                " WHERE application_id=$1 AND external_organization_id=$2"
+                " SET organization_id=$3,source_version=$4,payload_digest=$5,"
+                "owner_external_user_id=$7"
+                " WHERE source_id=$1 AND source_kind=$6 AND external_organization_id=$2"
             >>,
-            [AppId, ExternalId, OrgId, maps:get(<<"version">>, Spec), digest(Spec)]
+            [
+                SourceId,
+                ExternalId,
+                OrgId,
+                maps:get(<<"version">>, Spec),
+                digest(Spec),
+                Kind,
+                maps:get(<<"owner_external_user_id">>, Spec, null)
+            ]
         )
     ).
 
-department_tx(Conn, AppId, OrgId, ExternalId) ->
+department_tx(Conn, Source, OrgId, ExternalId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     one(
         elib_pg:query(
             Conn,
             <<
                 "SELECT * FROM enterprise_directory_department_source"
-                " WHERE application_id=$1 AND organization_id=$2 AND external_department_id=$3"
+                " WHERE source_id=$1 AND source_kind=$4 AND organization_id=$2 AND external_department_id=$3"
                 " FOR UPDATE"
             >>,
-            [AppId, OrgId, ExternalId]
+            [SourceId, OrgId, ExternalId, Kind]
         ),
         not_found
     ).
 
-save_department_tx(Conn, AppId, OrgId, ExternalId, DeptId, Spec) ->
+save_department_tx(Conn, Source, OrgId, ExternalId, DeptId, Spec) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     write(
         elib_pg:execute(
             Conn,
             <<
                 "INSERT INTO enterprise_directory_department_source"
-                " (application_id,organization_id,external_department_id,department_id,source_version,payload_digest)"
-                " VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (application_id,organization_id,external_department_id)"
+                " (application_id,integration_system_id,organization_id,external_department_id,department_id,source_version,payload_digest)"
+                " VALUES (CASE WHEN $7::text='application' THEN $1::bigint ELSE NULL END,CASE WHEN $7='integration_system' THEN $1::bigint ELSE NULL END,$2,$3,$4,$5,$6) ON CONFLICT (source_kind,source_id,organization_id,external_department_id)"
                 " DO UPDATE SET source_version=EXCLUDED.source_version,payload_digest=EXCLUDED.payload_digest"
             >>,
-            [AppId, OrgId, ExternalId, DeptId, maps:get(<<"version">>, Spec), digest(Spec)]
+            [SourceId, OrgId, ExternalId, DeptId, maps:get(<<"version">>, Spec), digest(Spec), Kind]
         )
     ).
 
-membership_tx(Conn, AppId, OrgId, ExternalId) ->
+membership_tx(Conn, Source, OrgId, ExternalId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     one(
         elib_pg:query(
             Conn,
             <<
                 "SELECT * FROM enterprise_directory_membership_source"
-                " WHERE application_id=$1 AND organization_id=$2 AND external_user_id=$3 FOR UPDATE"
+                " WHERE source_id=$1 AND source_kind=$4 AND organization_id=$2 AND external_user_id=$3 FOR UPDATE"
             >>,
-            [AppId, OrgId, ExternalId]
+            [SourceId, OrgId, ExternalId, Kind]
         ),
         not_found
     ).
 
 %% Login must distinguish an unavailable configured source from missing write scope.
-login_projections_tx(Conn, AppId, ExternalId) ->
+login_projections_tx(Conn, Source, ExternalId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     elib_pg:query(
         Conn,
         <<
-            "SELECT m.*, (o.enabled AND o.authorization_expires_at>clock_timestamp()) "
+            "SELECT m.*, (o.enabled AND (o.authorization_expires_at IS NULL OR o.authorization_expires_at>clock_timestamp())) "
             "AS source_current FROM enterprise_directory_membership_source m "
-            "JOIN enterprise_directory_organization_source o USING(application_id,organization_id) "
-            "WHERE m.application_id=$1 AND m.external_user_id=$2 AND m.status='active' "
+            "JOIN enterprise_directory_organization_source o USING(source_kind,source_id,organization_id) "
+            "WHERE m.source_id=$1 AND m.source_kind=$3 AND m.external_user_id=$2 AND m.status='active' "
             "AND m.projected_user_id IS NULL ORDER BY m.organization_id FOR UPDATE OF o,m"
         >>,
-        [AppId, ExternalId]
+        [SourceId, ExternalId, Kind]
     ).
 
-pending_projections_tx(Conn, AppId, ExternalId) ->
+pending_projections_tx(Conn, Source, ExternalId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     elib_pg:query(
         Conn,
         <<
             "SELECT m.* FROM enterprise_directory_membership_source m"
-            " JOIN enterprise_directory_organization_source o USING(application_id,organization_id)"
-            " WHERE m.application_id=$1 AND m.external_user_id=$2 AND o.enabled"
-            " AND o.authorization_expires_at>clock_timestamp()"
+            " JOIN enterprise_directory_organization_source o USING(source_kind,source_id,organization_id)"
+            " WHERE m.source_id=$1 AND m.source_kind=$3 AND m.external_user_id=$2 AND o.enabled"
+            " AND (o.authorization_expires_at IS NULL OR o.authorization_expires_at>clock_timestamp())"
             " AND m.status='active' AND m.projected_user_id IS NULL"
             " ORDER BY m.organization_id FOR UPDATE OF o,m"
         >>,
-        [AppId, ExternalId]
+        [SourceId, ExternalId, Kind]
     ).
 
-save_membership_tx(Conn, AppId, OrgId, ExternalId, Managed, UserId, Spec) ->
+save_membership_tx(Conn, Source, OrgId, ExternalId, Managed, UserId, Spec) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     write(
         elib_pg:execute(
             Conn,
             <<
                 "INSERT INTO enterprise_directory_membership_source"
-                " (application_id,organization_id,external_user_id,managed,source_version,payload_digest,status,"
+                " (application_id,integration_system_id,organization_id,external_user_id,managed,source_version,payload_digest,status,"
                 "projected_user_id,department_external_ids)"
-                " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT (application_id,organization_id,"
+                " VALUES (CASE WHEN $10::text='application' THEN $1::bigint ELSE NULL END,CASE WHEN $10='integration_system' THEN $1::bigint ELSE NULL END,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT (source_kind,source_id,organization_id,"
                 "external_user_id)"
                 " DO UPDATE SET managed=EXCLUDED.managed,source_version=EXCLUDED.source_version,"
                 " suspension_member_version=CASE WHEN EXCLUDED.status='removed' THEN NULL"
@@ -319,7 +456,7 @@ save_membership_tx(Conn, AppId, OrgId, ExternalId, Managed, UserId, Spec) ->
                 " department_external_ids=EXCLUDED.department_external_ids"
             >>,
             [
-                AppId,
+                SourceId,
                 OrgId,
                 ExternalId,
                 Managed,
@@ -327,12 +464,14 @@ save_membership_tx(Conn, AppId, OrgId, ExternalId, Managed, UserId, Spec) ->
                 digest(Spec),
                 maps:get(<<"status">>, Spec),
                 UserId,
-                jsone:encode(maps:get(<<"department_external_ids">>, Spec))
+                jsone:encode(maps:get(<<"department_external_ids">>, Spec)),
+                Kind
             ]
         )
     ).
 
-authorize_member_tx(Conn, AppId, OrgId, UserId) ->
+authorize_member_tx(Conn, Source, OrgId, UserId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     case
         one(
             elib_pg:query(
@@ -340,12 +479,12 @@ authorize_member_tx(Conn, AppId, OrgId, UserId) ->
                 <<
                     "SELECT m.external_user_id"
                     " FROM enterprise_directory_membership_source m"
-                    " JOIN enterprise_directory_organization_source o USING(application_id,organization_id)"
-                    " JOIN enterprise_source_person p USING(application_id,external_user_id)"
-                    " WHERE m.application_id=$1 AND m.organization_id=$2 AND p.user_id=$3"
+                    " JOIN enterprise_directory_organization_source o USING(source_kind,source_id,organization_id)"
+                    " JOIN enterprise_source_person p USING(source_kind,source_id,external_user_id)"
+                    " WHERE m.source_id=$1 AND m.source_kind=$4 AND m.organization_id=$2 AND p.user_id=$3"
                     " AND m.managed AND o.enabled FOR UPDATE OF o,m"
                 >>,
-                [AppId, OrgId, UserId]
+                [SourceId, OrgId, UserId, Kind]
             ),
             directory_membership_not_managed
         )
@@ -354,30 +493,32 @@ authorize_member_tx(Conn, AppId, OrgId, UserId) ->
         Error -> Error
     end.
 
-save_offboarding_tx(Conn, AppId, OrgId, ExternalId, actual_removed) ->
+save_offboarding_tx(Conn, Source, OrgId, ExternalId, actual_removed) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     write(
         elib_pg:execute(
             Conn,
             <<
                 "UPDATE enterprise_directory_membership_source s"
                 " SET offboarding_member_updated_at=m.updated_at FROM organization_member m"
-                " WHERE s.application_id=$1 AND s.organization_id=$2 AND s.external_user_id=$3"
+                " WHERE s.source_id=$1 AND s.source_kind=$4 AND s.organization_id=$2 AND s.external_user_id=$3"
                 " AND m.organization_id=s.organization_id AND m.user_id=s.projected_user_id"
                 " AND m.status='removed' AND m.updated_at IS NOT NULL"
             >>,
-            [AppId, OrgId, ExternalId]
+            [SourceId, OrgId, ExternalId, Kind]
         )
     );
-save_offboarding_tx(Conn, AppId, OrgId, ExternalId, RemovedAt) ->
+save_offboarding_tx(Conn, Source, OrgId, ExternalId, RemovedAt) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     write(
         elib_pg:execute(
             Conn,
             <<
                 "UPDATE enterprise_directory_membership_source"
                 " SET offboarding_member_updated_at=$4::timestamptz"
-                " WHERE application_id=$1 AND organization_id=$2 AND external_user_id=$3"
+                " WHERE source_id=$1 AND source_kind=$5 AND organization_id=$2 AND external_user_id=$3"
             >>,
-            [AppId, OrgId, ExternalId, RemovedAt]
+            [SourceId, OrgId, ExternalId, RemovedAt, Kind]
         )
     ).
 
@@ -444,25 +585,27 @@ project_member_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) ->
             Error
     end.
 
-department_members_tx(Conn, AppId, OrgId, UserId, DeptIds) ->
+department_members_tx(Conn, Source, OrgId, UserId, DeptIds) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     case
         elib_pg:query(
             Conn,
             <<
                 "SELECT department_id FROM enterprise_directory_department_member_source"
-                " WHERE application_id=$1 AND organization_id=$2 AND user_id=$3 ORDER BY department_id FOR UPDATE"
+                " WHERE source_id=$1 AND source_kind=$4 AND organization_id=$2 AND user_id=$3 ORDER BY department_id FOR UPDATE"
             >>,
-            [AppId, OrgId, UserId]
+            [SourceId, OrgId, UserId, Kind]
         )
     of
         {ok, Rows} ->
             Existing = [maps:get(<<"department_id">>, Row) || Row <- Rows],
-            reconcile_departments(Conn, AppId, OrgId, UserId, Existing, DeptIds);
+            reconcile_departments(Conn, Source, OrgId, UserId, Existing, DeptIds);
         Error ->
             Error
     end.
 
-reconcile_departments(Conn, AppId, OrgId, UserId, Existing, Desired) ->
+reconcile_departments(Conn, Source, OrgId, UserId, Existing, Desired) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     lists:foreach(
         fun(DeptId) ->
             case organization_department_pg:delete_member_tx(Conn, DeptId, UserId) of
@@ -474,9 +617,9 @@ reconcile_departments(Conn, AppId, OrgId, UserId, Existing, Desired) ->
                 Conn,
                 <<
                     "DELETE FROM enterprise_directory_department_member_source"
-                    " WHERE application_id=$1 AND department_id=$2 AND user_id=$3"
+                    " WHERE source_id=$1 AND source_kind=$4 AND department_id=$2 AND user_id=$3"
                 >>,
-                [AppId, DeptId, UserId]
+                [SourceId, DeptId, UserId, Kind]
             )
         end,
         Existing -- Desired
@@ -490,11 +633,11 @@ reconcile_departments(Conn, AppId, OrgId, UserId, Existing, Desired) ->
                             Conn,
                             <<
                                 "INSERT INTO enterprise_directory_department_member_source"
-                                " (application_id,organization_id,department_id,user_id) VALUES ($1,$2,$3,$4)"
-                                " ON CONFLICT (application_id,department_id,user_id) DO UPDATE"
+                                " (application_id,integration_system_id,organization_id,department_id,user_id) VALUES (CASE WHEN $5::text='application' THEN $1::bigint ELSE NULL END,CASE WHEN $5='integration_system' THEN $1::bigint ELSE NULL END,$2,$3,$4)"
+                                " ON CONFLICT (source_kind,source_id,department_id,user_id) DO UPDATE"
                                 " SET organization_id=EXCLUDED.organization_id"
                             >>,
-                            [AppId, OrgId, DeptId, UserId]
+                            [SourceId, OrgId, DeptId, UserId, Kind]
                         )
                     );
                 {ok, _, already_member} ->
@@ -523,15 +666,16 @@ ensure_no_admin(Conn, DeptId, UserId) ->
         {error, Reason} -> throw({abort_tx, Reason})
     end.
 
-retire_person_tx(Conn, AppId, ExternalId) ->
+retire_person_tx(Conn, Source, ExternalId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
     case
         elib_pg:query(
             Conn,
             <<
                 "SELECT organization_id FROM enterprise_directory_membership_source"
-                " WHERE application_id=$1 AND external_user_id=$2 AND status='active'"
+                " WHERE source_id=$1 AND source_kind=$3 AND external_user_id=$2 AND status='active'"
             >>,
-            [AppId, ExternalId]
+            [SourceId, ExternalId, Kind]
         )
     of
         {ok, []} -> ok;
@@ -552,3 +696,7 @@ one({error, Reason}, _) -> {error, Reason}.
 write({ok, 1}) -> ok;
 write({error, Reason}) -> {error, Reason};
 write(Other) -> {error, {unexpected_write_result, Other}}.
+
+must(ok) -> ok;
+must({ok, Value}) -> Value;
+must({error, Reason}) -> throw({abort_tx, Reason}).

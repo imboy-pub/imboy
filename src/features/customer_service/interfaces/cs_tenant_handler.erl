@@ -53,6 +53,11 @@ handle(Action, Req0, State0) ->
                     %% BE-S01b：seat_events 走同一解析→验证→认证链，命中后进
                     %% 流式分支（不落 cs_http:respond 的 JSON 面）。
                     events(Entry, Case, Req0, State0);
+                {ok, _Case} when Action =:= contact_human_link ->
+                    %% BE13（PREP-08 §A.1/C.1）：升级关联走专用编排分支——
+                    %% tx 需 visit token 明文重取行锁（FOR SHARE），经
+                    %% customer_service_facade:contact_human_link/2（铁律 3/5）。
+                    contact_human_link(Req0, State0);
                 {ok, Case} ->
                     dispatch(Entry, Case, Req0, State0)
             end
@@ -591,3 +596,104 @@ positive(N) when is_integer(N), N > 0 ->
     N;
 positive(_) ->
     1.
+
+%%%===================================================================
+%%% BE13：访客升级 Human 安全关联（cs_human_link_app 编排；PREP-08 §B/C）
+%%% ===================================================================
+
+contact_human_link(Req0, State0) ->
+    case cs_http:read_body(Req0) of
+        {error, Reason} ->
+            cs_http:reply_error(Req0, Reason);
+        {ok, Body} ->
+            case org_binding(Req0) of
+                {error, Reason} ->
+                    cs_http:reply_error(Req0, Reason);
+                {ok, OrgId} ->
+                    State = State0#{organization_id => OrgId},
+                    authorize_link(Req0, Body, State, OrgId)
+            end
+    end.
+
+%% 请求体零标识字段（PREP-08 §A.2/N9）：contact_id/user_id/organization_id
+%% 恒拒（字段不存在强于被忽略）；允许集 = {} 或 {installation_id}（TSID，
+%% 仅作审计设备证据快照）。
+authorize_link(Req0, Body, State, OrgId) when is_map(Body) ->
+    case identity_fields(Body) of
+        [] ->
+            Metadata = #{auth_context => cs_visit_human_link},
+            case cs_auth:authorize(Metadata, Req0, State) of
+                {error, Reason} ->
+                    cs_http:reply_error(Req0, Reason);
+                {ok, AuthContext} ->
+                    execute_link(Req0, Body, OrgId, AuthContext)
+            end;
+        Forbidden ->
+            cs_http:reply_error(Req0, {unexpected_argument, Forbidden})
+    end;
+authorize_link(Req0, _Body, _State, _OrgId) ->
+    cs_http:reply_error(Req0, body_not_object).
+
+execute_link(Req0, Body, OrgId, AuthContext) ->
+    Raw = visit_raw(Req0),
+    InstallationId =
+        case maps:get(<<"installation_id">>, Body, undefined) of
+            undefined ->
+                undefined;
+            Bin when is_binary(Bin) ->
+                try
+                    binary_to_integer(Bin)
+                catch
+                    _:_ -> undefined
+                end;
+            _ ->
+                undefined
+        end,
+    run_link(Req0, OrgId, AuthContext, Raw, InstallationId).
+
+run_link(Req0, OrgId, AuthContext, Raw, InstallationId) ->
+    Params = #{
+        auth_context => AuthContext,
+        visit_token_raw => Raw,
+        installation_id => InstallationId
+    },
+    case customer_service_facade:contact_human_link(OrgId, Params) of
+        {ok, _Kind, Reply} ->
+            cs_http:respond(#{reply => ok}, Req0, {ok, Reply});
+        {error, Reason} ->
+            cs_http:reply_error(Req0, Reason)
+    end.
+
+org_binding(Req) ->
+    case cowboy_req:binding(org_id, Req) of
+        Bin when is_binary(Bin) ->
+            case cs_http:tsid(Bin) of
+                {ok, Id} -> {ok, Id};
+                _ -> {error, invalid_org_id}
+            end;
+        _ ->
+            {error, missing_org_id}
+    end.
+
+identity_fields(Body) ->
+    Forbidden = [
+        contact_id,
+        user_id,
+        organization_id,
+        actor_user_id,
+        created_by_user_id,
+        workspace_id
+    ],
+    Allowed = [<<"installation_id">>],
+    [
+        K
+     || K <- maps:keys(Body),
+        lists:member(K, [atom_to_binary(F, utf8) || F <- Forbidden]) orelse
+            not lists:member(K, Allowed)
+    ].
+
+visit_raw(Req) ->
+    case cowboy_req:header(cs_auth:visit_header(), Req) of
+        V when is_binary(V), V =/= <<>> -> V;
+        _ -> <<>>
+    end.

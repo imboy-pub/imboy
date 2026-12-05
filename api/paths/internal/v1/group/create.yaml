@@ -6,6 +6,8 @@
 # Handler：src/api/enterprise_group_handler.erl + enterprise_group_logic create_group_tx
 # 请求/响应字段实证：logic 模块注释（workspace_id/title/members/owner/introduction；
 # 返回 {group_id, workspace_id, owner_user_id, member_count}）
+# 凭证域：POST(INT-04) domain dual（application and integration；BE15-c1 翻转，
+# 路由真源 src/api/enterprise_internal_routes.erl；ibs_ 组织头走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
 # GET    /api/internal/v1/groups — 企业群列表（INT-26，V2.1 新增；只读）
 # ----------------------------------------------------------------------------

@@ -5,6 +5,8 @@
 # Handler：src/api/enterprise_group_handler.erl member_roles/3
 # 请求实证：handler 读 roles 数组，元素 {external_user_id, role}（json_role/1）
 # 响应实证：logic §243 {group_id, updated, unchanged, members}
+# 凭证域：INT-20 domain dual（application and integration；BE15-c1 翻转，
+# 路由真源 src/api/enterprise_internal_routes.erl；ibs_ 组织头走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
 put:
   tags: [internal]

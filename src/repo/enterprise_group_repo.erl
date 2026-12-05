@@ -460,6 +460,15 @@ internal_member_page_tx(Conn, Gid, Pivot, Limit) when
         {error, Reason} -> {error, Reason}
     end.
 
+%% BE06 N-5 fail-closed：INT-26 行集**定义上**=本 App 归属群（下方 SQL inner
+%% join enterprise_group_origin o.application_id=...）；系统来源不建 App 归属
+%% 行（FP-06-5）⇒ 系统侧行集=空集（核对行预期 200+空列表），不执行 App 作用
+%% 域查询。若属主要求系统见「本系统建群」列表，依赖 BE08 origin_kind 词表归
+%% 属行，转 BE08/BE16 范围。
+internal_signature_page_tx(
+    _Conn, #{authentication := hmac, source_kind := integration_system}, _Pivot, _Limit
+) ->
+    {ok, []};
 internal_signature_page_tx(Conn, #{authentication := hmac} = Ctx, Pivot, Limit) ->
     case enterprise_internal_access_repo:organization_tx(Conn, Ctx) of
         ok ->

@@ -82,6 +82,9 @@ get_routes() ->
             {"/api/v1/passport/alipay_login", passport_handler, #{action => alipay_login}},
             {"/api/v1/passport/alipay_authinfo", passport_handler, #{action => alipay_authinfo}},
             {"/api/v1/passport/login", passport_handler, #{action => login}},
+            %% BE10 GI-32（INT01-FROZEN）：SSO 登录交换（公开匿名，
+            %% passport 家族同机制——根命名空间挂载不经 auth JWT 门）
+            {"/sso/login/exchange", enterprise_sso_exchange_handler, #{action => exchange}},
             {"/api/v1/passport/signup", passport_handler, #{action => signup}},
             {"/api/v1/passport/getcode", passport_handler, #{action => getcode}},
             {"/api/v1/passport/findpassword", passport_handler, #{action => find_password}},
@@ -1448,7 +1451,15 @@ get_routes() ->
             %% 鉴权：/api/adm 前缀的 adm_auth_middleware（Admin Cookie 会话）+
             %% handler 内按方法强制 adm_acl 权限位；与 OA Credential 的
             %% /api/internal/v1/* 链路不可互换。
-            enterprise_application_governance_routes(),
+            enterprise_application_governance_routes() ++
+            %% GI-01..13 使用同一 Admin Cookie 会话和 ACL，
+            %% 与 /api/internal/v1/* 的 HMAC 鉴权分离。
+            enterprise_integration_governance_routes() ++
+            %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（INT01-FROZEN）。
+            %% RESIDUAL（第 4 窗锤死）：原追加行落在 AdmRoutes 列表字面量之后
+            %% （独立表达式，结果被丢弃）——claim 族自 BE17 起全环境 404；
+            %% 现移入链内（同前缀 /api/adm/enterprise/*，同 Admin Cookie 会话/ACL）。
+            enterprise_owner_claim_routes(),
     %% ---------------------------------------------------------------------------
     %% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
 
@@ -1762,6 +1773,11 @@ open() ->
         <<"/api/v1/user/show">>,
         <<"/api/v1/refreshtoken">>,
         <<"/api/v1/passport/login">>,
+        %% BE10 GI-32（INT01-FROZEN）：SSO 登录交换公开匿名——根命名空间
+        %% 挂载（:87）之外还须入本白名单，否则 auth_middleware 先 401
+        %% "未登录"（E2E10 腿实测接线缺口；持 ticket+code_verifier 自证，
+        %% handler 侧验签/consume fail-closed）
+        <<"/sso/login/exchange">>,
         <<"/api/v1/passport/quick_login">>,
         <<"/api/v1/passport/alipay_login">>,
         <<"/api/v1/passport/alipay_authinfo">>,
@@ -2208,6 +2224,97 @@ enterprise_application_governance_routes() ->
             adm_enterprise_application_handler, #{action => audit_logs}}
     ].
 
+%% BE01（RUN IMBOY_APP_DECOUPLING_20261203_RUN01）：第三方系统接入治理面
+%% GI-01..GI-08（ADR-01；PRD §3.2/§5.1）。系统是**平台级实体**（org 归属在
+%% 绑定层），因此不挂 organizations/:org_id 前缀——与 A-01..A-14 族的前缀
+%% 不相交。绑定族端点（GI-09..13）由 BE02 追加。
+-spec enterprise_integration_governance_routes() -> list().
+enterprise_integration_governance_routes() ->
+    [
+        %% GI-01 列表（GET）/ GI-02 创建+首密钥签发（POST，唯一 secret_once 响应之一）
+        {"/api/adm/enterprise/integration/systems", adm_enterprise_integration_handler, #{
+            action => systems
+        }},
+        %% GI-03 详情（GET，含密钥元数据数组——无 secret）
+        {"/api/adm/enterprise/integration/systems/:system_id", adm_enterprise_integration_handler,
+            #{action => system_detail}},
+        %% GI-04 生命周期迁移（POST，CAS expected_version）
+        {"/api/adm/enterprise/integration/systems/:system_id/status",
+            adm_enterprise_integration_handler, #{action => system_status}},
+        %% BE08 GI-15 display_name 受控配置修改（POST，CAS expected_version；
+        %% GI-14 已被 AD03 占用、GI-16..23 归 BE11——GI-15 为唯一空闲号）
+        {"/api/adm/enterprise/integration/systems/:system_id/display-name",
+            adm_enterprise_integration_handler, #{action => system_display_name}},
+        %% GI-05 密钥元数据列表（GET）/ GI-06 追加签发（POST，secret_once）
+        {"/api/adm/enterprise/integration/systems/:system_id/keys",
+            adm_enterprise_integration_handler, #{action => keys}},
+        %% GI-07 轮换（POST，secret_once；旧 key 原子 revoked + 新 key active）
+        {"/api/adm/enterprise/integration/systems/:system_id/keys/:key_id/rotate",
+            adm_enterprise_integration_handler, #{action => key_rotate}},
+        %% GI-08 撤销（DELETE，幂等）
+        {"/api/adm/enterprise/integration/systems/:system_id/keys/:key_id",
+            adm_enterprise_integration_handler, #{action => key_revoke}},
+        {"/api/adm/enterprise/integration/bindings", adm_enterprise_integration_handler, #{
+            action => bindings
+        }},
+        %% BE05 GI-29（INT01-FROZEN）：跨来源可信
+        %% 关联清单查询（adm 会话面；ADR-03 红线=确认/撤销动作不在 internal
+        %% HMAC 面，本族仅 adm 挂载）。
+        {"/api/adm/enterprise/integration/identity-links", adm_enterprise_integration_handler, #{
+            action => identity_links
+        }},
+        %% BE05 GI-30（INT01-FROZEN）：adm 确认（POST）/ 撤销
+        %% （POST :link_id/revoke）——每对一次性幂等+单向不可重建。
+        {"/api/adm/enterprise/integration/identity-links/confirm",
+            adm_enterprise_integration_handler, #{action => identity_link_confirm}},
+        {"/api/adm/enterprise/integration/identity-links/:link_id/revoke",
+            adm_enterprise_integration_handler, #{action => identity_link_revoke}},
+        %% BE05-b/BE10 GI-33（INT01-FROZEN）：每系统 SSO aud 注册清单
+        %% （PREP-12 §G-2 采纳：aud 缺省拒绝=需注册；adm 简版管理）
+        {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences",
+            adm_enterprise_integration_handler, #{action => sso_audiences}},
+        {"/api/adm/enterprise/integration/systems/:system_id/sso-audiences/:aud",
+            adm_enterprise_integration_handler, #{action => sso_audience_item}},
+        %% BE11 GI-16..21（INT01-FROZEN）：system 腿
+        %% Webhook 配置面（GI-16 创建 secret_once / 17 列表 / 18 详情 /
+        %% 19 轮换 / 20 启停 CAS / 21 软删 CAS）。
+        {"/api/adm/enterprise/integration/systems/:system_id/webhooks",
+            adm_enterprise_integration_handler, #{action => webhook_configs}},
+        {"/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id",
+            adm_enterprise_integration_handler, #{action => webhook_config_item}},
+        {"/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id/rotate",
+            adm_enterprise_integration_handler, #{action => webhook_config_rotate}},
+        %% BE11 GI-23（INT01-FROZEN）：Admin 人工重放（ACC-NEG-24 ⑤
+        %% 权限载体；write 权限码=仅 role_id=1 → 普通角色 403）。
+        {"/api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay",
+            adm_enterprise_integration_handler, #{action => webhook_replay}},
+        {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/confirm",
+            adm_enterprise_integration_handler, #{action => binding_confirm}},
+        {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/enable",
+            adm_enterprise_integration_handler, #{action => binding_enable}},
+        {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id/expires",
+            adm_enterprise_integration_handler, #{action => binding_expires}},
+        {"/api/adm/enterprise/integration/bindings/:system_id/:external_organization_id",
+            adm_enterprise_integration_handler, #{action => binding_revoke}}
+    ].
+
+%% ===================================================================
+%% BE17 (ADR-000-14 F-4)：Owner 认领治理面（GI-24 认领 / GI-25 变更 /
+%% GI-26 转移；INT01-FROZEN）。路径绑定名
+%% `:organization_id` 与 adm_enterprise_owner_claim_handler 的 parse 逐字一致。
+%% ===================================================================
+
+-spec enterprise_owner_claim_routes() -> list().
+enterprise_owner_claim_routes() ->
+    [
+        {"/api/adm/enterprise/organizations/:organization_id/owner-claims/claim",
+            adm_enterprise_owner_claim_handler, #{action => claim}},
+        {"/api/adm/enterprise/organizations/:organization_id/owner-claims/change",
+            adm_enterprise_owner_claim_handler, #{action => change}},
+        {"/api/adm/enterprise/organizations/:organization_id/owner-claims/transfer",
+            adm_enterprise_owner_claim_handler, #{action => transfer}}
+    ].
+
 %% ===================================================================
 %% CS-02：customer_service 路由段的**编译期物理裁剪** helper
 %% ===================================================================
@@ -2302,6 +2409,14 @@ customer_service_human_routes() ->
         {"/api/v1/cs/organizations/:org_id/sessions/queue", cs_tenant_handler, #{
             action => session_queue,
             auth_context => cs_shop_key
+        }},
+        %% BE13（PREP-08 §A.1）：访客升级 Human 安全关联——双凭证
+        %% cs_visit_human_link（第 6 类 principal）。credential 面：无
+        %% Authorization 直通（visit token 头），带 Authorization 照常过 JWT
+        %% 门注入 current_uid——双证齐全由 cs_auth credential_missing 兜底。
+        {"/api/v1/cs/organizations/:org_id/contact/human-link", cs_tenant_handler, #{
+            action => contact_human_link,
+            auth_context => cs_visit_human_link
         }},
         %% 坐席会话生命周期（claim/transfer/close）：cs_seat 主体；T-2 裁定——
         %% 服务端逐字校验 path org_id == session.org_id == 坐席 active member org。
@@ -2742,6 +2857,23 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/webhook/deliveries/:delivery_id/replay", enterprise_webhook_handler, #{
             action => replay
         }},
+        %% BE11 INT-52..55（INT01-FROZEN）：system 腿
+        %% Webhook 自服务新路径族（F-4 冻结；App 路由零改写——ADR-10 红线）。
+        {"/api/internal/v1/integration/webhook", enterprise_webhook_system_handler, #{
+            action => configure
+        }},
+        {"/api/internal/v1/integration/webhook/deliveries", enterprise_webhook_system_handler, #{
+            action => deliveries
+        }},
+        {"/api/internal/v1/integration/webhook/deliveries/:delivery_id/replay",
+            enterprise_webhook_system_handler, #{action => replay}},
+        {"/api/internal/v1/integration/webhook/test-delivery", enterprise_webhook_system_handler, #{
+                action => test_delivery
+            }},
+        %% BE14 INT-56（INT01-FROZEN）：System 自动
+        %% 通知 CS 会话入口骨架——门=同事务首条只读谓词（ADR-07 最强不变量）。
+        {"/api/internal/v1/conversations/:conversation_id/notifications",
+            enterprise_notification_handler, #{action => notifications}},
         %% INT-14 OA SSO 一次性 code 原子交换
         {"/api/internal/v1/oa/login/tickets", enterprise_oa_login_handler, #{action => issue}},
         {"/api/internal/v1/oa/sso/exchange", enterprise_oa_sso_exchange_handler, #{
@@ -2753,6 +2885,10 @@ enterprise_internal_routes() ->
         %% INT-02(PUT 绑定)/INT-15(DELETE 撤销) 共用同一 path，方法分派在
         %% handler 内（cowboy 不允许同 path 重复登记；与 INT-05/06 同款口径）
         {"/api/internal/v1/identity-mappings", enterprise_identity_handler, #{action => mappings}},
+        %% BE10 GI-31（INT01-FROZEN）：SSO 登录
+        %% ticket 签发（ibs_ 域 HMAC 提交身份断言；幂等 not_required=单次
+        %% 工件自幂等 INT-44 同款；domain 双域=App/ibs_ 均可提交）
+        {"/api/internal/v1/sso/login/tickets", enterprise_sso_issue_handler, #{action => issue}},
         %% INT-16 映射受限游标目录（无全量导出形态）
         {"/api/internal/v1/identity-mappings/directory", enterprise_directory_handler, #{
             action => mappings
@@ -2807,5 +2943,6 @@ enterprise_internal_routes() ->
         %% V3-23 INT-50 企业频道消息代发（application / 指定 human，固定非 E2EE）
         {"/api/internal/v1/channels/:channel_id/messages", enterprise_message_handler, #{
             action => channel
-        }}
+        }},
+        {"/api/internal/v1/integration/bindings", enterprise_internal_integration_handler, #{}}
     ].

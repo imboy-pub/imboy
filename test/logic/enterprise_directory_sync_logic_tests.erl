@@ -253,47 +253,56 @@ source_authorization_failure_test() ->
 
 org_departure_does_not_retire_source_test() ->
     with_sync_mocks(fun() ->
-        prepare_person(),
-        Spec = (person())#{
-            <<"membership">> => #{
-                <<"version">> => 2,
-                <<"status">> => <<"removed">>,
-                <<"department_external_ids">> => []
-            }
-        },
-        meck:expect(
-            enterprise_directory_source_repo,
-            project_member_tx,
-            fun(conn, 10, 42, <<"removed">>, true, #{<<"status">> := <<"active">>}) ->
-                {ok, remove}
-            end
-        ),
-        meck:expect(
-            organization_member_logic,
-            directory_remove_tx,
-            fun(conn, #{application_id := 1}, 10, 42) -> {ok, #{}} end
-        ),
-        ?assertMatch(
-            {ok, applied, _},
-            enterprise_directory_sync_logic:sync_tx(
-                conn, ctx(), <<"key">>, (body())#{<<"persons">> => [Spec]}
-            )
-        ),
-        ?assertEqual(0, meck:num_calls(enterprise_directory_source_repo, retire_person_tx, '_')),
-        ?assertEqual(
-            1,
-            meck:num_calls(
-                enterprise_directory_source_repo,
-                save_offboarding_tx,
-                [conn, 1, 10, '_', actual_removed]
-            )
-        ),
-        ?assertEqual([{<<"active">>, 1}], [
-            {Status, Version}
-         || {_, {enterprise_source_person_repo, sync_tx, [conn, 1, _, _, Status, Version]}, _} <-
-                meck:history(enterprise_source_person_repo)
-        ])
+        meck:new(enterprise_directory_member_repo, [non_strict, no_link]),
+        try
+            assert_org_departure()
+        after
+            meck:unload(enterprise_directory_member_repo)
+        end
     end).
+
+assert_org_departure() ->
+    meck:expect(enterprise_directory_member_repo, ensure_unshared_tx, fun(conn, 1, 10, 42) -> ok end),
+    prepare_person(),
+    Spec = (person())#{
+        <<"membership">> => #{
+            <<"version">> => 2,
+            <<"status">> => <<"removed">>,
+            <<"department_external_ids">> => []
+        }
+    },
+    meck:expect(
+        enterprise_directory_source_repo,
+        project_member_tx,
+        fun(conn, 10, 42, <<"removed">>, true, #{<<"status">> := <<"active">>}) ->
+            {ok, remove}
+        end
+    ),
+    meck:expect(
+        organization_member_logic,
+        directory_remove_tx,
+        fun(conn, #{application_id := 1}, 10, 42) -> {ok, #{}} end
+    ),
+    ?assertMatch(
+        {ok, applied, _},
+        enterprise_directory_sync_logic:sync_tx(
+            conn, ctx(), <<"key">>, (body())#{<<"persons">> => [Spec]}
+        )
+    ),
+    ?assertEqual(0, meck:num_calls(enterprise_directory_source_repo, retire_person_tx, '_')),
+    ?assertEqual(
+        1,
+        meck:num_calls(
+            enterprise_directory_source_repo,
+            save_offboarding_tx,
+            [conn, 1, 10, '_', actual_removed]
+        )
+    ),
+    ?assertEqual([{<<"active">>, 1}], [
+        {Status, Version}
+     || {_, {enterprise_source_person_repo, sync_tx, [conn, 1, _, _, Status, Version]}, _} <-
+            meck:history(enterprise_source_person_repo)
+    ]).
 
 restore_preserves_local_role_test() ->
     with_mocks([organization_member_repo, elib_pg], fun() ->

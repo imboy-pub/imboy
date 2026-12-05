@@ -1,4 +1,4 @@
-# Internal API v1 错误信封（15 稳定错误码，README §7 冻结）。
+# Internal API v1 错误信封（16 稳定错误码，README §7 冻结；BE15 重锚 +integration_system_disabled）。
 # 成功通常为裸 payload，OA login tickets 使用业务信封；本组件仅定义通用错误。
 type: object
 required: [error]
@@ -15,6 +15,7 @@ properties:
           - invalid_credential
           - credential_expired
           - application_disabled
+          - integration_system_disabled
           - organization_disabled
           - organization_boundary_violation
           - resource_not_found
@@ -26,6 +27,7 @@ properties:
           - version_conflict
           - resource_conflict
           - seat_limit_exceeded
+          - cs_session_required
       message:
         type: string
         description: 人类可读说明（文案不保证稳定）

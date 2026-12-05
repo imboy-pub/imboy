@@ -545,6 +545,15 @@ do_code_consume(Ref, Identity, Account, Code, User, DType, Did) ->
     Did :: binary()
 ) -> {ok, map()} | {{error, conflict}, map()} | {error, binary() | service_unavailable}.
 do_code_finish(Ref, _Identity, User, DType, Did) ->
+    %% BE08（R1-b-C 四约束①）：影子服务账号验证码登录链同判拒绝。
+    case maps:get(<<"account_type">>, User, 0) of
+        3 ->
+            finish_login_error(Ref, no_count, <<"账号不存在"/utf8>>);
+        _ ->
+            do_code_finish_status(Ref, User, DType, Did)
+    end.
+
+do_code_finish_status(Ref, User, DType, Did) ->
     Status = maps:get(<<"status">>, User, -2),
     case Status of
         -2 ->
@@ -1146,6 +1155,15 @@ verify_credential(_Pwd, User) when map_size(User) =:= 0 ->
     {fail, <<"账号不存在"/utf8>>};
 verify_credential(Pwd, User) ->
     Pwd2 = maps:get(<<"password">>, User, <<>>),
+    %% BE08（R1-b-C 四约束①）：影子服务账号（account_type=3，不可登录
+    %% 非 Human service account）一律拒绝建立会话——复用「账号不存在」
+    %% 既有形态（不新增 oracle，R1-b-C (2) 原文）。
+    case maps:get(<<"account_type">>, User, 0) of
+        3 -> {reject, <<"账号不存在"/utf8>>};
+        _ -> verify_credential_status(Pwd, Pwd2, User)
+    end.
+
+verify_credential_status(Pwd, Pwd2, User) ->
     % 状态: -1 删除  0 禁用  1 启用  2 申请注销中
     Status = maps:get(<<"status">>, User, -2),
     case elib_password:verify(Pwd, Pwd2) of

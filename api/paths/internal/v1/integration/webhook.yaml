@@ -1,0 +1,39 @@
+# BE15 重生成（PREP-18/SD-04；端点运行时真源见对应 handler/logic 模块）。
+put:
+  tags: [internal]
+  summary: 集成系统 Webhook 端点自配置（INT-52，upsert）
+  description: |
+    F-4 新路径族（system 自服务）。secret_once 仅在首建/rotate 响应出现一次；同一 (organization, system) 唯一活配置。
+  operationId: integrationWebhookConfigure
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  parameters:
+  - name: Idempotency-Key
+    in: header
+    required: true
+    description: 同一业务操作重试须复用同一 key 和相同规范化正文。
+    schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[ -~]+$'}
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_write
+  x-imboy-idempotency: required
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [url, events]
+          properties:
+            url:
+              type: string
+            events:
+              type: array
+              items: {type: string}
+            status:
+              type: string
+              enum: [enabled, disabled]
+            rotate:
+              type: boolean

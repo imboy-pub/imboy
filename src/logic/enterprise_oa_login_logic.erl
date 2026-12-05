@@ -196,7 +196,7 @@ verified_ticket(C, P, Stage, Field) ->
 
 complete(C, Row, Digest, Uid, Did, P) ->
     User = must(enterprise_oa_login_repo:human_tx(C, Uid)),
-    _ = must(enterprise_oa_login_repo:device_tx(C, Uid, Did, P)),
+    #{<<"id">> := DeviceRowId} = session_device_leg(C, Uid, Did, P),
     #{<<"epoch">> := Epoch} = must(enterprise_oa_login_repo:epoch_tx(C, Uid)),
     audit(C, maps:get(<<"application_id">>, Row), <<"oa.login_completed">>, #{<<"user_id">> => Uid}),
     _ = must(
@@ -211,8 +211,38 @@ complete(C, Row, Digest, Uid, Did, P) ->
                 <<"user_id">> => Uid,
                 <<"projection_pending">> => maps:get(projection_pending, P, false)
             },
-            token_ds:issue_device_session(Uid, Did, Epoch)
+            session_tokens(Uid, Did, Epoch, DeviceRowId, P)
         )}.
+
+%% FIND-FL08-3：会话形态与调用面同源。exchange/register 负载的 `cos` 由
+%% 客户端设备信息固定携带（Web Human=<<"web">>，native=平台值），与设备行
+%% device_type 同源落库。Web Human 的数据面是 `/api/v1/web/*` 别名
+%% （jwt_purpose=web_human，auth_ds:verify_web_token 只收 dsid 绑定且设备行
+%% web 活跃的 web 形态 token）——native 形态 token（无 dsid）在 web 面恒
+%% 706/401，即工作台数据腿全 401 的根因（W16.6）。故 cos=web 时设备腿走
+%% web_device_tx（device_type 服务端钉死 web、既有行仅在本就是活跃 web 行时
+%% 收敛，否则 invalid_session fail-closed 不烧票）并签发 web 形态会话；
+%% 其余调用面沿 native 设备腿与 native 形态（native 面签名门 + verify_token
+%% 语义零变化；web 面校验未放宽，两侧门语义均保持 fail-closed）。
+session_device_leg(C, Uid, Did, #{<<"cos">> := <<"web">>} = P) ->
+    must(enterprise_oa_login_repo:web_device_tx(C, Uid, Did, P));
+session_device_leg(C, Uid, Did, P) ->
+    must(enterprise_oa_login_repo:device_tx(C, Uid, Did, P)).
+
+-spec session_tokens(integer(), binary(), integer(), integer(), map()) -> map().
+session_tokens(Uid, Did, Epoch, DeviceRowId, #{<<"cos">> := <<"web">>}) when
+    is_integer(Uid),
+    Uid > 0,
+    is_binary(Did),
+    byte_size(Did) > 0,
+    is_integer(Epoch),
+    Epoch > 0,
+    is_integer(DeviceRowId),
+    DeviceRowId > 0
+->
+    token_ds:issue_web_session(Uid, Did, Epoch, DeviceRowId);
+session_tokens(Uid, Did, Epoch, _DeviceRowId, _P) ->
+    token_ds:issue_device_session(Uid, Did, Epoch).
 
 require_device(C, Uid, Did) ->
     Result = elib_pg:query(
