@@ -122,6 +122,24 @@ During PG outage:
 - Monitor lease expiry and report the number of blocked requests.
 - This is an explicit availability/security trade-off and needs product/security approval before production.
 
+### Native lease issuer
+
+`msg_journal_auth_lease:issue(State, Purpose, TtlSeconds, TimeoutMs)` warms an opaque local lease. Its tenant comes from the trusted deployment setting `{journal_lease_tenant,{dedicated,<<"tenant-id">>}}`. The operator must own the whole instance for that tenant. The default and shared instances have no resolver. The native WebSocket handshake supplies a signed access-token device ID, a SHA-256 session identifier and the existing epoch and access expiry. Legacy and Web credentials cannot obtain a lease.
+
+`ordinary_session` is specific to one native session. `{ordinary_c2c_text, PeerUid}` additionally requires active human endpoints, both friendship directions, neither deny direction, and an effective policy permitting plaintext. The issuer reads these facts, the server time and encrypted deployment settings from one snapshot on a PostgreSQL primary. Independent Journal checks require every scope and version to be active before issuing. The issuer never creates or revives scopes. A control authority must order the relevant version changes, including revocations and deployment policy changes, on all affected scopes.
+
+The lease is signed under a dedicated HMAC purpose derived from the existing authentication key. Its lifetime is capped by the requested 1–1800 seconds and the original access-token expiry. Issuance rejects local/DB wall clocks differing by more than five seconds. Verification requires both the signed wall interval and a nonrenewable monotonic deadline from the issuing BEAM. An old handle cannot be reopened after VM restart or transferred to another VM. A different VM can obtain a distinct lease while the authorities are reachable. Runtime encryption restrictions are also rechecked locally.
+
+`verify(Lease, State, Purpose)` returns an authenticated proof. Consumption requires the matching ordered Journal check, followed by a final expiry check before the operation. Durable message acceptance additionally requires an expiry- and revocation-safe append contract. The issuer alone supplies neither a send acknowledgment nor online delivery.
+
+### Native session heartbeat during a PostgreSQL outage
+
+On a dedicated enrolled instance, `journal_native_session_enabled` requires every native connection to obtain a valid session grant before registering online. The default is false. Set `journal_lease_tenant` only on an instance exclusively bound to that tenant. The trusted controller must register the user, device and token-specific session versions. A missing version, a committed revocation, an unhealthy authority or an ineligible token prevents enrollment. The application does not create or re-enable control records during handshake or heartbeat.
+
+A healthy PostgreSQL heartbeat can renew a grant from fresh authority. When PostgreSQL cannot confirm the native device or session, the socket needs both an unexpired local signature and a live Journal quorum confirmation. It verifies the wall and monotonic deadlines a second time after the quorum response. A surviving socket accepts application heartbeats and explicitly authorized committed-event notifications. Unchecked queued deliveries are discarded and other client operations receive a temporary refusal. Default PostgreSQL-owned sessions still close on uncertain state, with retryable close code 1013. A confirmed device deactivation or old session epoch keeps code 4001.
+
+The pinned Journal refuses all ordinary writes on lease-protected partitions. Read-only authorization checks do not issue a durable message ACK. Cutover still needs message identity coordination with legacy PG writers, atomic authorization for durable acceptance, reliable device replay and production revocation publishing.
+
 ## 8. MVP 0.3 acceptance tests
 
 1. Journal quorum unavailable: no durable SERVER_ACK is emitted.
