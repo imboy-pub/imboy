@@ -944,3 +944,52 @@ add_friend_allowed_when_switch_absent_test_() ->
             ?assertMatch({error, <<"already_requested">>, _}, Result)
         end
     ).
+
+%% ===================================================================
+%% i152 BE08 影子账号守卫回归（user_repo:find_by_uid 返回 {ok, Map}
+%% 包装——旧裸 map 模式 #{account_type := 3} 永不匹配，account_type=3
+%% 的好友申请被放行直落状态机，BE08 R1-b-C 四约束②失效）
+%% ===================================================================
+
+add_friend_shadow_account_rejected_test_() ->
+    ?WITH_MECKS(
+        [
+            {user_repo, [
+                {'find_by_uid', 1, fun(_Uid) ->
+                    {ok, #{<<"id">> => 991001, <<"account_type">> => 3}}
+                end}
+            ]}
+        ],
+        fun() ->
+            %% 影子服务账号不可为好友申请目标——复用「用户不存在」既有
+            %% 形态；修复前本腿不返此错误（守卫失配直落 gate）。
+            Result =
+                friend_logic:add_friend(
+                    1, <<"991001">>, #{<<"msg">> => <<"hi">>}, 1640995200
+                ),
+            ?assertEqual({error, <<"user_not_exist">>, <<"用户不存在"/utf8>>}, Result)
+        end
+    ).
+
+add_friend_human_account_not_blocked_by_shadow_guard_test_() ->
+    ?WITH_MECKS(
+        [
+            {user_repo, [
+                {'find_by_uid', 1, fun(_Uid) ->
+                    {ok, #{<<"id">> => 991002, <<"account_type">> => 0}}
+                end}
+            ]},
+            {friend_ds, [
+                {'pending_status', 2, fun(_From, _To) -> pending end}
+            ]}
+        ],
+        fun() ->
+            %% 普通人类账号越过守卫进入状态机（pending 拦截收口）——
+            %% 证明守卫不误杀。
+            Result =
+                friend_logic:add_friend(
+                    1, <<"991002">>, #{<<"msg">> => <<"hi">>}, 1640995200
+                ),
+            ?assertMatch({error, <<"already_requested">>, _}, Result)
+        end
+    ).

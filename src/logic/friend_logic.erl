@@ -65,8 +65,10 @@ do_add_friend(CurrentUid, To, Payload, CreatedAt) ->
     ToId = ec_cnv:to_integer(To),
     %% BE08（R1-b-C 四约束②）：影子服务账号（account_type=3）不可作为
     %% 好友申请目标——复用「用户不存在」既有形态（不新增 oracle）。
+    %% find_by_uid 返回 {ok, Map} | {error, term()}（i152 核实：旧裸 map
+    %% 模式永不匹配，守卫失效——影子账号申请被放行直落 gate）。
     case user_repo:find_by_uid(ToId) of
-        #{<<"account_type">> := 3} ->
+        {ok, #{<<"account_type">> := 3}} ->
             {error, <<"user_not_exist">>, <<"用户不存在"/utf8>>};
         _ ->
             do_add_friend_gate(CurrentUid, To, ToId, Payload, CreatedAt)
