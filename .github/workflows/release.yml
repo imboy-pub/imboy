@@ -7,6 +7,10 @@ on:
       - 'v*' # 仅 v 前缀 tag 触发；下方第一步再做严格 semver 校验
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Existing immutable IMBoy release tag to build (for example v1.0.0-alpha.85)
+        required: true
+        type: string
       admin_repo_ref:
         description: Approved full 40-character commit SHA from imboy-admin-frontend main
         required: true
@@ -18,7 +22,7 @@ permissions:
 
 # Serialize each version; do not cancel halfway through four-image promotion.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -39,14 +43,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.release_tag || github.sha }}
       - name: Validate tag, VERSION, environment and frontend source
         id: contract
         env:
           FRONTEND_SHA: ${{ inputs.admin_repo_ref || vars.ADMIN_REPO_REF }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          bash scripts/release/release_version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          bash scripts/release/release_version.sh "${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           [[ "$FRONTEND_SHA" =~ ^[0-9a-f]{40}$ ]] || {
             echo '::error::ADMIN_REPO_REF must be an approved full frontend commit SHA'; exit 1;
           }
@@ -93,7 +98,7 @@ jobs:
       - name: Checkout (pinned to tag ref)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }} # 固定检出发 tag 的 commit；fetch-depth 默认 1 足够
+          ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }} # 固定检出 release-contract 已验证的不可变 commit
 
       - name: Resolve release identity
         id: identity
@@ -283,7 +288,7 @@ jobs:
       - name: Checkout (pinned to tag ref)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
 
       - name: Resolve PostgreSQL release identity
         id: identity
@@ -354,7 +359,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
       - uses: actions/checkout@v7
         with:
           repository: imboy-pub/imboy-admin-frontend
@@ -461,7 +466,7 @@ jobs:
       - name: Checkout (harness + compose at tag)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.build-candidate.outputs.IMBOY_GIT_SHA }}
       - name: Login to GHCR (compose pull candidate digests)
         uses: docker/login-action@v4
         with:
