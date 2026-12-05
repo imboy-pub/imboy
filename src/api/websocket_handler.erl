@@ -791,6 +791,17 @@ websocket_info(stop, #{journal_restricted := true} = State) ->
     {stop, State};
 websocket_info({ack_cancel, _, _, _, _} = Info, #{journal_restricted := true} = State) ->
     websocket_info_authorized(Info, State);
+%% A Journal C2C delivery offer is consumed only after the recipient's signed
+%% session lease verifies against this connection and a fresh majority decision
+%% re-checks the session fences (msg_journal_c2c_delivery:authorized_recipient/4).
+%% No grant, a foreign/expired lease or a failed quorum check drops the offer
+%% fail-closed; this holds in both normal and journal_restricted states, so the
+%% catch-alls below keep rejecting legacy queued deliveries.
+websocket_info({journal_c2c_delivery, Tenant, Uid, Did, Frame}, State) ->
+    case msg_journal_c2c_delivery:authorized_recipient(Tenant, Uid, Did, State) of
+        true -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
+        false -> {ok, State, hibernate}
+    end;
 websocket_info(_Info, #{journal_restricted := true} = State) ->
     %% Legacy queued deliveries are not authorized by a Journal recipient grant.
     {ok, State, hibernate};
