@@ -739,10 +739,10 @@
 
     {throttle, [
         {rates, [
-            {refreshtoken, 11, per_minute},
-            {refreshtoken, 5, per_second},
-            {throttle_ws, 22, per_minute},
-            {throttle_ws, 10, per_second},
+            {refreshtoken_minute, 11, per_minute},
+            {refreshtoken_second, 5, per_second},
+            {throttle_ws_minute, 22, per_minute},
+            {throttle_ws_second, 10, per_second},
             % 3 秒 1次
             {three_second_once, 1, 3000},
             {per_hour_once, 1, per_hour},
