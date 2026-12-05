@@ -17,7 +17,10 @@ erl -noshell -pa ebin test deps/*/ebin \
     e2ee_presign_mime_binding_tests,
     qr_login_pg_failure_tests,
     attachment_v3_download_contract_tests,
-    group_event_subscription_tests
+    group_event_subscription_tests,
+    msg_journal_auth_lease_tests,
+    msg_journal_ws_session_tests,
+    msg_journal_c2c_delivery_tests
   ], case eunit:test(Tests, [verbose]) of ok -> halt(0); _ -> halt(1) end.' \
   2>&1 | tee "$log_file"
 
