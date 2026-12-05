@@ -13,8 +13,8 @@ receipt nor a durable consumer checkpoint.
 after_append({ok, Result, Partition, Seq} = Receipt, Event,
              #{partition_key := Partition, cutover_epoch := Epoch,
                journal_start_seq := JStart, conv_start_seq := CStart})
-    when (Result =:= new orelse Result =:= duplicate)
-    when is_integer(Epoch), Epoch > 0 ->
+    when (Result =:= new orelse Result =:= duplicate),
+         is_integer(Epoch), Epoch > 0 ->
     after_append(Receipt, Event, #{
         <<"partition_key">> => Partition,
         <<"cutover_epoch">> => Epoch,
