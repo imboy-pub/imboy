@@ -82,7 +82,7 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
                 {error, Reason}
         end
     catch
-        throw:{deny, Why} -> {error, Why};
+        error:{deny, Why} -> {error, Why};
         _:_ -> {error, unavailable}
     end;
 issue(_, _, _, _, _) ->
@@ -108,7 +108,7 @@ verify(
         ok = check_time(Claims),
         {ok, Proof}
     catch
-        throw:{deny, Why} -> {error, Why};
+        error:{deny, Why} -> {error, Why};
         _:_ -> {error, invalid_lease}
     end;
 verify(_, _, _) ->
@@ -135,7 +135,7 @@ identity(
     Tenant =
         case application:get_env(imboy, journal_lease_tenant) of
             {ok, {dedicated, T}} when is_binary(T), byte_size(T) > 0, byte_size(T) =< 128 -> T;
-            _ -> throw({deny, tenant_unavailable})
+            _ -> error({deny, tenant_unavailable})
         end,
     Base = #{tenant => Tenant, actor => Uid, device => Did, session => Sid},
     case Purpose of
@@ -145,18 +145,18 @@ identity(
             require(positive(Peer) andalso Peer =/= Uid, invalid_scope),
             {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
         _ ->
-            throw({deny, invalid_scope})
+            error({deny, invalid_scope})
     end;
 identity(_, _) ->
-    throw({deny, invalid_session}).
+    error({deny, invalid_session}).
 
 versions(#{aud := Aud} = Scope, current, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     require(Remaining > 0, unavailable),
     case imboy_journal:current_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
         {ok, {ok, V}, _} -> V;
-        {ok, {error, _}, _} -> throw({deny, fence_rejected});
-        _ -> throw({deny, unavailable})
+        {ok, {error, _}, _} -> error({deny, fence_rejected});
+        _ -> error({deny, unavailable})
     end;
 versions(_, V, _) ->
     V.
@@ -173,7 +173,7 @@ validate_versions(#{aud := Aud}, Versions) when is_map(Versions) ->
         invalid_versions
     );
 validate_versions(_, _) ->
-    throw({deny, invalid_versions}).
+    error({deny, invalid_versions}).
 
 policy(ordinary_session, _) ->
     undefined;
@@ -216,18 +216,18 @@ active(#{aud := Aud} = Proof, Timeout) ->
         end,
     case Result of
         {ok, ok, _} -> ok;
-        {ok, {error, _}, _} -> throw({deny, fence_rejected});
-        _ -> throw({deny, unavailable})
+        {ok, {error, _}, _} -> error({deny, fence_rejected});
+        _ -> error({deny, unavailable})
     end.
 
 signing_key() ->
     case config_ds:env(jwt_key, undefined) of
         K when is_binary(K), byte_size(K) >= 32 -> crypto:mac(hmac, sha256, K, ?PURPOSE);
-        _ -> throw({deny, signing_key_unavailable})
+        _ -> error({deny, signing_key_unavailable})
     end.
 
 signature(Claims, Key) ->
     crypto:mac(hmac, sha256, Key, term_to_binary({?PURPOSE, Claims}, [deterministic])).
 positive(I) -> is_integer(I) andalso I > 0 andalso I =< ?MAX_INT.
 require(true, _) -> ok;
-require(false, R) -> throw({deny, R}).
+require(false, R) -> error({deny, R}).
