@@ -172,9 +172,9 @@ poll_partitions(State) ->
 %% O-1：运行时身份探针。已验证 → 直通；journal 不可用 → defer（退避重试）；
 %% overview 成功但消费者不在 required_consumers → 配置漂移，fail-closed halt
 %% （未注册身份的读取可能撞 sequence_reclaimed，M06J §1）。
-ensure_ownership(State = #{ownership_verified := true}) ->
+ensure_ownership(#{ownership_verified := true} = State) ->
     {ok, State};
-ensure_ownership(State = #{consumer_id := Consumer}) ->
+ensure_ownership(#{consumer_id := Consumer} = State) ->
     case query_reply(imboy_journal:overview()) of
         {ok, #{required_consumers := Required}} when is_list(Required) ->
             case lists:member(Consumer, Required) of

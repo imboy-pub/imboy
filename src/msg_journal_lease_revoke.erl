@@ -42,7 +42,7 @@ Retry policy table (`set_lease_fence` error shapes, M04J §9):
 """.
 -export([rotate_user/1, rotate_device/2, rotate_relation/2]).
 -export([rotate_key_sync/2, rotate_scopes_sync/1]).
--export_type([scope/0]).
+-export_type([scope/0, rotate_result/0]).
 
 -define(MAX_CAS_ATTEMPTS, 16).
 %% = max lease TTL; past it in-flight leases expired anyway
