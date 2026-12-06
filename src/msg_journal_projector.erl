@@ -25,7 +25,8 @@ so callback writes must be idempotent by event_id.
     retry_delay/3,
     select_partition_batch/3,
     partition_retry/4,
-    partition_retry_due/3
+    partition_retry_due/3,
+    c2c_domain_partitions/1
 ]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
 
@@ -372,9 +373,40 @@ apply_projection(_Callback, _Consumer, _Partition, _Events) ->
 
 journal_partitions(_State) ->
     case query_reply(imboy_journal:list_partitions()) of
-        {ok, Partitions} when is_list(Partitions) -> partition_watermarks(Partitions, []);
-        Error -> {error, Error}
+        {ok, Partitions} when is_list(Partitions) ->
+            partition_watermarks(c2c_domain_partitions(Partitions), []);
+        Error ->
+            {error, Error}
     end.
+
+%% F-M09-02（2026-12-06 M09 演练发现）：C2C projector 的消费域=唯一 cutover
+%% 分区（`c2c:` 前缀）。Journal 是共享 Ra 系统，探针/工具分区（非 C2C 事件）
+%% 不属于本消费者域——按域跳过并逐分区 WARN 留痕（绝不静默吞掉），而域内
+%% 事件损坏仍走既有 fail-closed halt 语义。此前全域轮询会让任何非 C2C 分区
+%% 永久停机 projector（实证：m09-smoke-partition → invalid_c2c_event_payload）。
+c2c_domain_partitions(Partitions) ->
+    lists:filter(fun keep_c2c_partition/1, Partitions).
+
+keep_c2c_partition({Partition, _HighSeq}) when is_binary(Partition) ->
+    keep_c2c_partition(Partition);
+keep_c2c_partition(Partition) when is_binary(Partition) ->
+    case Partition of
+        <<"c2c:", _/binary>> ->
+            true;
+        _ ->
+            ok = logger:warning(
+                "[msg_journal_projector] skip non-c2c partition ~ts (outside c2c domain)",
+                [Partition]
+            ),
+            false
+    end;
+keep_c2c_partition(Invalid) ->
+    %% 异形条目交给 partition_watermarks 的既有 fail-closed 校验
+    ok = logger:warning(
+        "[msg_journal_projector] malformed partition entry ~p passthrough",
+        [Invalid]
+    ),
+    true.
 
 %% Ra leader queries attach the index/term of the responding state. Some
 %% Journal adapters return the value directly, with or without a server id.
