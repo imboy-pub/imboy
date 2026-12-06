@@ -1,4 +1,4 @@
-import hashlib,importlib.util,json,tarfile,tempfile,unittest,subprocess,sys
+import datetime,hashlib,importlib.util,json,tarfile,tempfile,unittest,subprocess,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location("builder",ROOT/"scripts/release/build_release_evidence_bundle.py")
@@ -19,7 +19,7 @@ class BundleBuilderTests(unittest.TestCase):
   for value in cases:
    self.data["public_disclosure"]=value;self.path.write_text(json.dumps(self.data))
    with self.assertRaises(ValueError):B.build(self.path,"1.2.3",self.refs,self.root/"blocked")
-  self.data["public_disclosure"]={"status":"APPROVED","reviewer":"reviewer","approved_on":"2026-12-06","scope":"reviewed"};self.path.write_text(json.dumps(self.data))
+  future_on=(datetime.date.today()+datetime.timedelta(days=1)).isoformat();self.data["public_disclosure"]={"status":"APPROVED","reviewer":"reviewer","approved_on":future_on,"scope":"reviewed"};self.path.write_text(json.dumps(self.data))
   with self.assertRaisesRegex(ValueError,"future"):B.build(self.path,"1.2.3",self.refs,self.root/"blocked")
  def test_exact_bundle_members(self):
   out=self.root/"bundle.tar.gz";B.build(self.path,"1.2.3",self.refs,out)
