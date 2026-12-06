@@ -141,6 +141,12 @@ moment_logic_notify.erl|Guard test is_integer (Uid :: map()) can never succeed
 moment_logic_notify.erl|The variable _ can never match since previous clauses completely covered the type [map()]
 moment_logic.erl|The pattern <_AuthorUid, _PostId, _AtUids, _Post> can never match since previous clauses completely covered the type <integer(), integer(), [pos_integer()], map()>
 msg_c2c_logic.erl|Function c2c_conv_key/2 will never be called
+msg_c2c_logic.erl|Function journal_c2c_committed/7 will never be called
+msg_c2c_logic.erl|The pattern 'true' can never match the type 'false'
+msg_c2c_logic.erl|The pattern <_, _, _> can never match since previous clauses completely covered the type <map(), pos_integer(), _>
+msg_c2c_logic.erl|The pattern {'ok', Context, Event} can never match the type {'error', 'unsupported_journal_c2c_message'}
+msg_c2c_logic.erl|The pattern {'ok', _Lease, _Proof} can never match the type {'error', atom()}
+msg_c2c_logic.erl|The test map() =:= 'null' can never evaluate to 'true'
 msg_c2c_logic.erl|Function maybe_webhook_push/4 will never be called
 msg_c2g_logic.erl|The call bot_webhook_logic:dispatch_group_mention (CurrentUid :: integer(), ToGID :: integer(), Data :: map(), Payload :: any(), MemberUids :: [integer()]) breaks the contract (integer(), integer(), binary(), map(), [integer()]) -> 'ok'
 msg_c2g_logic.erl|The pattern 'error' can never match the type {'error', atom()} | {'ok', 'duplicate'} | {'ok', 'new', pos_integer(), [integer()]}
