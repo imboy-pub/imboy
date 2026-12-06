@@ -1,6 +1,6 @@
 # 工程守则（跨车道硬规则 / engineering-guardrails）
 
-> 版本 1.0 | 2026-11-25 | 源出 R0 容量治理车道（P1-1）实证
+> 版本 1.1 | 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）
 > 证据链：同目录 `r0-capacity-remediation-design.md`（§11 勘误）、`r0-capacity-test-results.md`（六态总账）、`r0-capacity-status.json`；实施 PR #78（merge commit `62ebb54ed`）。
 > 根级 `AGENTS.md`「AI 使用指引」第 9 条指向本文件。修改任一条前先复核证据是否仍然成立。
 
@@ -46,3 +46,16 @@
 **背景（R0 实证）**：`pkill -f "_rel/imboy/bin/imboy"` 两次误杀主检出 prodready_e2e（worktree 与主检出 argv 同含该路径；`pgrep -fl beam` 因 argv 重写漏检）；heart 连带清掉后 beam 自停。
 
 **操作要求**：先 `lsof -ti :<端口>` 等精确手段枚举 → 逐 PID 核对 cwd/argv → 按 PID 处理；停止 release 节点用 RPC `init:stop`（见 §1）。
+
+## 5. 跨仓引用路径：移动文件当次必须同步清扫消费仓
+
+**规则**：本仓移动/重组任何被其他仓（imboyapp/imboyadmin 等）引用的脚本、配置或 include 文件，**移动的同一个 PR 内**必须 sweep 全部下游仓引用并同步修改；下游仓的 CI source-lock 重钉（relock）前，必须先把新钉 SHA 的仓树与消费侧全部引用路径逐条对账。
+
+**背景（MVP03 WAL-only 车道实证，2026-12-06）**：PR #112（`0faee67205`，scripts 重组）把 `generate_product_features.py` 移到 `scripts/checks/features/`；imboyapp 侧 14 处引用停留旧路径。旧 source-lock 恰好钉 pre-#112 的 backend SHA，引用一直命中，缺陷隐身 4 天；relock 到 `8f30136ac` 当天**七类 CI 红门同根因爆发**（PR tests 矩阵 14 job 经 framework gate 全量 ENV_MISSING 连坐、Route Smoke 177 例 BLOCKED、Debian 13 core 6 例 `PRODUCT_MANIFEST_VALIDATION_FAILED:FileNotFoundError`、UIUX shared gates seal BLOCKED、Auto-test framework 门等）。修复跨两轮：轮 1 修了连续串引用，轮 2 才抓到拆分串形态（test_gate.py 夹具 `'scripts' / 'generate_product_features.py'`）。
+
+**操作要求**：
+
+- 移动文件的 PR：提交前跑一次双形态 sweep——连续串 `grep -rn "<旧路径>"` **加**拆分串 `grep -rn "<文件名>" | grep -v <新路径>`（pathlib `'scripts' / 'x.py'`、bash 拼接、f-string 都会让连续串 grep 盲区）。
+- source-lock relock 的 PR：先 `GET /repos/<o>/<r>/git/trees/<新SHA>?recursive=1` dump 仓树，消费侧引用路径逐条 `grep -qx` 对账后再改锁。
+- 测试夹具若以 `__file__` 深度推导仓根（`parents[N]`），随夹具文件移动同步改 N。
+- CI 判据：重跑（rerun --failed）**原样复现 = 系统性缺陷**，速死 ≠ infra 抖动；ENV_MISSING 的真因直证在 evidence artifact 的 `environment_missing` 行，不在 job 日志首屏。
