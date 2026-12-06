@@ -175,6 +175,15 @@ wal_replay_and_checkpoint_test_() ->
         try
             pure_mock_fixture:run(fun() -> wal_replay_and_checkpoint(Dir) end)
         after
+            %% 逐项还原共享 VM 环境（否则污染后续整 app 启动的 projector 契约校验）：
+            catch application:stop(imboy_journal),
+            application:unset_env(imboy_journal, required_consumers),
+            application:unset_env(imboy_journal, data_dir),
+            application:unset_env(imboy_journal, storage_engine),
+            application:unset_env(imboy, projector_consumer_id),
+            application:unset_env(imboy, projector_poll_interval_ms),
+            application:unset_env(imboy, projector_max_poll_interval_ms),
+            application:unset_env(imboy, projector_callback),
             file:del_dir_r(Dir)
         end
     end}.

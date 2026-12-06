@@ -139,6 +139,11 @@ eunit_setup() ->
         {error, {already_loaded, imboy_journal}} -> ok
     end,
     application:set_env(imboy_journal, mode, single),
+    %% required_consumers 必须在 load 之后补设：journal main .app 文件默认
+    %% [pg_projector]，application:load 覆写 load 前的 set_env（OTP 语义，同
+    %% data_dir 注释）——不补则整 app boot 的 projector 契约校验 fail-closed
+    %% （projector_not_required_consumer，E2EE gate 2026-12-06 实证）。
+    application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
     application:set_env(
         imboy_journal,
         data_dir,
