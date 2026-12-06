@@ -5,6 +5,12 @@ C2C Journal projection callback.
 All staging writes and the PG-side contiguous checkpoint are committed in one
 PostgreSQL transaction. The Journal checkpoint is advanced by msg_journal_projector
 only after this callback returns ok.
+
+M08 event-type routing: `c2c:` partitions keep the message staging projection
+(fail-closed on corruption); `devack:{uid}:{did}` partitions fold
+`sync.device_ack.v1` events into public.device_sync_cursor with a monotonic
+CAS UPSERT. Decode failures on the devack lane are isolated (WARN + skip) and
+never halt the message projection lane sharing this consumer.
 """.
 -export([project_batch/3]).
 
@@ -17,6 +23,20 @@ project_batch(ConsumerId, Partition, Events) when
     is_list(Events),
     Events =/= []
 ->
+    case is_devack_partition(Partition) of
+        true -> project_devack_batch(ConsumerId, Partition, Events);
+        false -> project_c2c_batch(ConsumerId, Partition, Events)
+    end;
+project_batch(_ConsumerId, _Partition, []) ->
+    ok;
+project_batch(_, _, _) ->
+    {error, invalid_projector_batch}.
+
+%% M08 / C-04 方案A §5 分型路由：`message.c2c.accepted` → 既有消息投影路径；
+%% `sync.device_ack.v1` → device_sync_cursor CAS UPSERT（同一 PG 事务）。
+%% 分型隔离硬要求：devack 事件 decode 失败 → WARN+skip 计数，绝不 halt
+%% 消息投影；c2c 分区内事件损坏仍走既有 fail-closed halt 语义（F-M09-02）。
+project_c2c_batch(ConsumerId, Partition, Events) ->
     Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(
         elib_pg:with_tx(fun(Conn) ->
@@ -29,11 +49,91 @@ project_batch(ConsumerId, Partition, Events) when
             update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
             ok
         end)
-    );
-project_batch(_ConsumerId, _Partition, []) ->
-    ok;
-project_batch(_, _, _) ->
-    {error, invalid_projector_batch}.
+    ).
+
+%% Device ACK cursor projection: one CAS UPSERT per event, checkpoint written
+%% in the same transaction with the existing (consumer, devack partition) key.
+%% The device cursor table is NOT a checkpoint (ADR-4 / C-02): this branch only
+%% folds the devack event stream into it deterministically. Decode failures are
+%% isolated (WARN + skip + advance) so a corrupt ack event can never stop the
+%% message projection lane sharing this consumer loop.
+project_devack_batch(ConsumerId, Partition, Events) ->
+    Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
+    tx_result(
+        elib_pg:with_tx(fun(Conn) ->
+            set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
+            ensure_checkpoint(Conn, ConsumerId, Partition),
+            LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
+            LastProjected = project_devack_events(Conn, Partition, Events, LastCommitted),
+            update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
+            ok
+        end)
+    ).
+
+is_devack_partition(<<"devack:", _/binary>>) -> true;
+is_devack_partition(_) -> false.
+
+%% Deterministic fold over the devack partition: the final cursor state depends
+%% only on the event set (CAS guard makes re-application a 0-row no-op), so a
+%% replay from a zeroed checkpoint rebuilds the same table contents.
+project_devack_events(_Conn, _Partition, [], LastSeq) ->
+    LastSeq;
+project_devack_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Event) ->
+    EventPartition = maps:get(partition_key, Event, undefined),
+    JournalSeq = maps:get(partition_seq, Event, undefined),
+    case EventPartition =:= Partition andalso is_integer(JournalSeq) andalso JournalSeq > 0 of
+        false -> elib_pg:abort({rollback, invalid_journal_event_position});
+        true -> ok
+    end,
+    case JournalSeq > LastSeq + 1 of
+        true -> elib_pg:abort({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}});
+        false -> ok
+    end,
+    case msg_journal_device_ack:decode_event(maps:get(payload, Event, undefined)) of
+        {ok, Ack} ->
+            upsert_device_cursor(Conn, Ack),
+            project_devack_events(Conn, Partition, Rest, JournalSeq);
+        {error, Reason} ->
+            %% 分型隔离（冻结稿 §5）：坏 ack 事件不回滚、不 halt——留痕后跳过，
+            %% checkpoint 照常推进越过该位（否则同一页会永久重放失败）。
+            ok = logger:warning(
+                "[msg_journal_c2c_projector_callback] skip undecodable devack event "
+                "partition=~ts seq=~p reason=~p",
+                [Partition, JournalSeq, Reason]
+            ),
+            project_devack_events(Conn, Partition, Rest, JournalSeq)
+    end;
+project_devack_events(_Conn, _Partition, [_ | _], _LastSeq) ->
+    elib_pg:abort({rollback, invalid_journal_event}).
+
+%% Frozen CAS UPSERT (C-04 方案A §5): monotonic guard `acked_seq < applied_seq`
+%% in the WHERE clause makes replayed/stale ack events 0-row no-ops.
+%% NOTE: the frozen snippet wrote `WHERE ... < EXCLUDED.applied_seq`, but the
+%% proposed row carries the column `acked_seq` (no `applied_seq` column exists),
+%% so the guard is bound as a statement parameter with identical semantics.
+upsert_device_cursor(Conn, Ack) ->
+    Sql =
+        <<"INSERT INTO public.device_sync_cursor ",
+            "(env,uid,did,partition_key,acked_seq,last_event_id,protocol_version) ",
+            "VALUES ($1,$2,$3,$4,$5,$6,$7) ", "ON CONFLICT (env,uid,did,partition_key) DO UPDATE ",
+            "SET acked_seq=EXCLUDED.acked_seq, last_event_id=EXCLUDED.last_event_id, ",
+            "protocol_version=EXCLUDED.protocol_version, updated_at=clock_timestamp() ",
+            "WHERE device_sync_cursor.acked_seq < $8">>,
+    case
+        elib_pg:execute(Conn, Sql, [
+            maps:get(<<"env">>, Ack),
+            maps:get(<<"uid">>, Ack),
+            maps:get(<<"did">>, Ack),
+            maps:get(<<"partition_key">>, Ack),
+            maps:get(<<"applied_seq">>, Ack),
+            maps:get(<<"last_event_id">>, Ack),
+            maps:get(<<"protocol_version">>, Ack),
+            maps:get(<<"applied_seq">>, Ack)
+        ])
+    of
+        {ok, _RowCount} -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, {device_cursor_projection_failed, Reason}})
+    end.
 
 %% A lock waiter can normally roll back on the same pool member. PostgreSQL's
 %% transaction timeout also bounds a whole batch of otherwise short statements.

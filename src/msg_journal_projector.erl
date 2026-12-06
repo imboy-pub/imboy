@@ -379,11 +379,14 @@ journal_partitions(_State) ->
             {error, Error}
     end.
 
-%% F-M09-02（2026-12-06 M09 演练发现）：C2C projector 的消费域=唯一 cutover
-%% 分区（`c2c:` 前缀）。Journal 是共享 Ra 系统，探针/工具分区（非 C2C 事件）
+%% F-M09-02（2026-12-06 M09 演练发现）：C2C projector 的消费域=cutover
+%% 分区（`c2c:` 前缀）+ 设备 ACK 分区（`devack:` 前缀，M08/C-04 方案A §5 扩域）。
+%% Journal 是共享 Ra 系统，探针/工具分区（非 C2C/设备 ACK 事件）
 %% 不属于本消费者域——按域跳过并逐分区 WARN 留痕（绝不静默吞掉），而域内
 %% 事件损坏仍走既有 fail-closed halt 语义。此前全域轮询会让任何非 C2C 分区
 %% 永久停机 projector（实证：m09-smoke-partition → invalid_c2c_event_payload）。
+%% devack 分区由回调按 event_type 分型路由，decode 失败 WARN+skip，
+%% 不得 halt 消息投影（分型隔离，见 msg_journal_c2c_projector_callback）。
 c2c_domain_partitions(Partitions) ->
     lists:filter(fun keep_c2c_partition/1, Partitions).
 
@@ -392,6 +395,8 @@ keep_c2c_partition({Partition, _HighSeq}) when is_binary(Partition) ->
 keep_c2c_partition(Partition) when is_binary(Partition) ->
     case Partition of
         <<"c2c:", _/binary>> ->
+            true;
+        <<"devack:", _/binary>> ->
             true;
         _ ->
             ok = logger:warning(
