@@ -254,8 +254,8 @@
         %% timeout_ms = 单次检测总预算（连接+请求，plan §5 默认 150ms），
         %% 失败立即上抛、零自动重试；熔断/重试由调用方装配（T19）。
         {moderation_detector, [
-            {transport, legacy}
-            , {timeout_ms, 150}
+            {transport, legacy},
+            {timeout_ms, 150}
             %% , {http_base_url, <<"http://127.0.0.1:7463">>}
             %% , {grpc_host, <<"127.0.0.1">>}
             %% , {grpc_port, 7464}
@@ -529,7 +529,7 @@
         {jwt_key, <<>>},
 
         %% 管理后台 Cookie 签名密钥（独立于 jwt_key；缺失时 dev 派生，交付 profile fail-closed）
-%% 可选：管理后台 cookie 会话 TTL（秒），默认 28800=8h —— adm_session_ttl_sec
+        %% 可选：管理后台 cookie 会话 TTL（秒），默认 28800=8h —— adm_session_ttl_sec
         %% 生产环境通过 IMBOY_ADM_COOKIE_SECRET 环境变量设置
         {adm_cookie_secret, ""},
 
@@ -888,8 +888,7 @@
             %% 运营者 uid / 发送方 agent uid 经 config 表 ops_report.* 键配置。
             {ops_weekly_report, "0 9 * * 1", {ops_report_logic, run_weekly_report, []}},
             %% R18：日程提醒派发（每分钟扫 pending；claim CAS 幂等，多 worker 安全）
-            {group_schedule_remind, "* * * * *",
-                {group_schedule_logic, process_reminders, []}},
+            {group_schedule_remind, "* * * * *", {group_schedule_logic, process_reminders, []}},
             %% G3/Q09：推送过期 token 定期清理。把超过 N 天未更新的不活跃
             %% token 行翻转为 status=0（不物理删除），补齐 cleanup_inactive_tokens
             %% 的生产挂载点（此前仅 provider 404/410/1003 被动下线）。
@@ -903,9 +902,12 @@
         ]}
     ]},
     %% IMBoy Journal is a normal OTP application; use persistent storage and valid topology.
+    %% {enabled, true} 是 Journal 全链（启动链/Ra/WAL 目录/Projector）的唯一使能
+    %% 开关（#145，缺省 false=默认关；BEAM 仍随 release 打包可动态启动）。
+    %% WAL-only 唯一架构：无 storage_engine 选择键（Legacy 双引擎词已清理）。
     %% 单节点：
     {imboy_journal, [
-        {storage_engine, wal},
+        {enabled, true},
         {mode, single},
         %% 必须是绝对路径，且位于独立持久化磁盘/卷；不要放容器临时层。
         {data_dir, "/var/lib/imboy/journal"},

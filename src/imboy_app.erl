@@ -3,7 +3,7 @@
 
 -export([start/2]).
 -export([prep_stop/1, stop/1, accepting_requests/0, readiness/0]).
--export([maybe_migrate/0, maybe_start_journal/0]).
+-export([maybe_migrate/0, maybe_start_journal/0, journal_enabled/0]).
 
 %% 导出供守护测试直调（e2ee_throttle_scope_config_tests：RT-P3-02 兜底注册）
 -export([init_throttle_rates/0]).
@@ -18,7 +18,7 @@
 -export([ensure_rsa_keys/0]).
 
 -ifdef(TEST).
--export([start_clear/2, start_tls/2, start_runtime/2]).
+-export([start_clear/2, start_tls/2, start_runtime/2, validate_journal_runtime_config/0]).
 -endif.
 
 % -include("log.hrl").
@@ -107,25 +107,35 @@ start(_Type, _Args) ->
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
 
-%% @private Journal is part of the normal Backend OTP lifecycle.
+%% @private Journal 是 normal Backend OTP 生命周期的一部分，但必须显式 opt-in：
+%% {imboy_journal, [{enabled, true}, ...]} 缺失/为 false 时（#145，默认关）
+%% Journal BEAM 仍随 release 打包（load），可动态 ensure_all_started，
+%% 但启动链/Ra system/WAL 目录/Projector 全部不启动（PG-only 升级友好）。
 -spec maybe_start_journal() -> ok.
 maybe_start_journal() ->
-    case application:load(imboy_journal) of
-        ok -> ok;
-        {error, {already_loaded, imboy_journal}} -> ok;
-        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-    end,
-    ok = validate_journal_runtime_config(),
-    case application:ensure_all_started(imboy_journal) of
-        {ok, _Started} -> ok;
-        {error, Reason} -> erlang:error({journal_start_failed, Reason})
+    case journal_enabled() of
+        true ->
+            case application:load(imboy_journal) of
+                ok -> ok;
+                {error, {already_loaded, imboy_journal}} -> ok;
+                {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
+            end,
+            ok = validate_journal_runtime_config(),
+            case application:ensure_all_started(imboy_journal) of
+                {ok, _Started} -> ok;
+                {error, Reason} -> erlang:error({journal_start_failed, Reason})
+            end;
+        false ->
+            ok
     end.
 
+%% Journal 全链唯一使能开关（#145）：imboy_sup 的 Projector child spec 与本函数同源判定。
+journal_enabled() ->
+    application:get_env(imboy_journal, enabled, false).
+
 validate_journal_runtime_config() ->
-    case application:get_env(imboy_journal, storage_engine, legacy) of
-        wal -> ok;
-        OtherEngine -> erlang:error({invalid_config, journal_storage_engine, OtherEngine})
-    end,
+    %% WAL-only 唯一架构（#145 清理 Legacy 残留）：storage_engine 双引擎选择词
+    %% 已随 Journal main 删除，Backend 不再校验该键（配置里写它也无效果）。
     case application:get_env(imboy_journal, mode, single) of
         single -> ok;
         cluster -> validate_journal_members();

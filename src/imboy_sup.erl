@@ -8,6 +8,11 @@
 %% TSID-07：部署配置链合同测试直调（env > application env > 默认 的合成结果）
 -export([tsid_init_config/0]).
 
+-ifdef(TEST).
+%% #145：Projector 门控合同测试直调（journal_projector_specs 同源判定）
+-export([journal_projector_specs/0]).
+-endif.
+
 %% @doc 启动 supervisor
 -spec start_link() -> {ok, pid()} | {error, term()}.
 start_link() ->
@@ -394,18 +399,26 @@ init([]) ->
     Restart = #{strategy => one_for_one, intensity => 50, period => 60},
     {ok, {Restart, Specs}}.
 
-%% Journal Projector is supervised with Journal. PG outages are handled by
-%% the worker's bounded backoff; the consumer never blocks Journal append.
+%% Journal Projector 与 Journal 同源门控（#145）：{imboy_journal, enabled} 缺省
+%% false 时不出现在监督树（默认关）。PG outages are handled by the worker's
+%% bounded backoff; the consumer never blocks Journal append.
 -spec journal_projector_specs() -> [map()].
 journal_projector_specs() ->
-    [#{
-        id => msg_journal_projector,
-        start => {msg_journal_projector, start_link, []},
-        restart => permanent,
-        shutdown => 10000,
-        type => worker,
-        modules => [msg_journal_projector]
-    }].
+    case imboy_app:journal_enabled() of
+        true ->
+            [
+                #{
+                    id => msg_journal_projector,
+                    start => {msg_journal_projector, start_link, []},
+                    restart => permanent,
+                    shutdown => 10000,
+                    type => worker,
+                    modules => [msg_journal_projector]
+                }
+            ];
+        false ->
+            []
+    end.
 
 %% @private feature 门控的 child spec 过滤：域 feature 关闭时不启动。
 %% imboy_feature:enabled/1 读 policy 有效特性（profile 白名单 + 运行时
