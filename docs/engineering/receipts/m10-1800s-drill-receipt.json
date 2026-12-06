@@ -1,0 +1,53 @@
+{
+  "card": "M10-drill-1800s",
+  "plan_id": "IMBOY_MVP03_SYNC25_WAL_ONLY_20261206",
+  "date": "2026-12-06",
+  "verdict": "PASS_WITH_FINDINGS",
+  "window": {
+    "t0_utc": "2026-12-06T06:11:06Z (epoch 1796537466)",
+    "pg_recovered_utc": "2026-12-06T06:41:21Z",
+    "outage_seconds": 1815,
+    "method": "docker stop imboy-m10-pg (FD-PG 15440, db m10_demo)"
+  },
+  "code_sha": {
+    "git_head": "0712bf7ad0a12624f47280f7ff7ab58058d07fe1 (PR #168 branch mvp03-wal-only-backend-20261206)",
+    "msg_c2c_logic_beam_sha256": "0916f10aaedc7599f487b53ede21e4de5fb6ec2b789c8971222bc79ca3acae48",
+    "msg_journal_projector_beam_sha256": "706761f8f17ad1b9f1c3863362b612d64a1e782f0ce4afd448e0fd27a2be7c13"
+  },
+  "topology": "FD 三域: imboy_fd1/2/3@127.0.0.1 (WS 9801/9802/9803), journal cluster 三成员 (leader=fd1), tenant=m10, {imboy_journal,enabled}=true, 演练对 61001/61002 (uid 6000000000000000001/2) cutover 双侧 active conv_start=1",
+  "results": {
+    "real_c2c_server_ack": "PASS — 15123/15123 journal-owned SERVER_ACK (W1 在线腿 13536 + W2 B离线腿 1587), ack_seq 5→15127 严格连续, 零断档零重复零 service_unavailable, 跨 FD2+FD3 路由, 停机全程持续受理",
+    "online_delivery": "PASS_WITH_NOTE — 额定负载下在线投递全收 (基线 seq1-4 recv 2/2; M09 RATE=1 全收); 38x 意外超载 (loadgen tick 整除致 19.3/s) 下 syn delivery budget 按设计 defer (256 量化突发后停推), B 在线收 2171/13536, WS 进程零崩溃零内存失控 (预算守卫按设计保护慢消费者)",
+    "wal_probes": "PASS — wal_append_smoke t30/t900/t1790 三探针全 PASS (append committed + GET_EVENT + READ_PARTITION, 停机中 journal 零 PG 依赖直证)",
+    "service_survival": "PASS — 三 FD 全程 healthz (degraded/db:down, beam 不崩); fd2 crash.log 5248 条全部=epgsql econnrefused 连接池重试 (设计内降级, 非服务崩溃)",
+    "recovery_catchup": "PASS — PG 恢复 (pg_isready rc=0) 后 projector 精确收敛: msg_store=15127/15127 distinct (4 基线+15123 演练), checkpoint=15127=水位, 零重复",
+    "offline_pull": "PASS — REST /api/v1/msg/offline (authorization 头) 恢复后取回 5007 行分页至 has_more 排空; msg_c2c 队列余 5000 行保留未投递消息",
+    "ordering": "PASS — journal seq 端到端连续 (5..15127); recv manifest 单调 (out_of_order 空)",
+    "idempotency": "PASS — 零 duplicated_recv; projector 拒绝式幂等四守卫已在 M09 T12 实证"
+  },
+  "findings": [
+    {
+      "id": "F-M10-01",
+      "severity": "P2-accounting",
+      "issue": "38x 超载下 delivery budget defer 面与补拉队列账目差 (~12956 deferred vs 队列 5007 取回+5000 保留): offline 端点 cursor 语义 × delivered-cleanup 交互需专项审计; 非可用性缺陷 (msg_store 精确收敛+seq 连续=零数据丢失, durability 层无恙)",
+      "action": "M11 前专项小卡: offline 端点 cursor/cleanup 账目审计"
+    },
+    {
+      "id": "F-M10-02",
+      "severity": "P3-tool",
+      "issue": "loadgen RATE=0.5 意图 vs 19.3/s 实达 (tick_ms 整数除法 max(1,0.5)=1 分频失效); 38x 超载本身成为压力证据, 额定速率行为由基线+M09 实证",
+      "action": "演练工具记录在案, 无产品影响"
+    }
+  ],
+  "evidence_files": [
+    "/private/tmp/m10/outage1800/drill.log (精确时间戳全程)",
+    "/private/tmp/m10/outage1800/w1_online/ (13536 send+ack manifest + recv 2171)",
+    "/private/tmp/m10/outage1800/w2_boffline/ (1587 send+ack manifest, B 离线)",
+    "/private/tmp/m10/outage1800/wal_smoke.log (3 探针 PASS 原始输出)",
+    "/private/tmp/m10/outage1800/consistency_w1.json",
+    "/private/tmp/m10/outage1800/offline_pull_summary.json + offline_pull_b.json",
+    "/private/tmp/m10/outage1800/code_sha.json",
+    "fd{1,2,3} erlang.log.* (原始日志, /private/tmp/m10/fd*/imboy/log/)",
+    "PG: msg_store=15127/15127 distinct, checkpoint=15127, cutover row active, msg_c2c=5000 队列余量"
+  ]
+}
