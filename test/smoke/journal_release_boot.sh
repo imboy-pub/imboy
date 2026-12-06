@@ -43,7 +43,13 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
         undefined = whereis(imboy_journal_cluster),
         {error, enoent} = file:read_file_info(Dir)
     end,
-    ok = application:set_env(imboy_journal, storage_engine, wal, [{persistent, true}]),
+    %% #145 gate contract: {imboy_journal, enabled} default false — startup
+    %% short-circuits (no validation, no WAL dir), then explicit opt-in enables
+    %% validation and start.
+    ok = imboy_app:maybe_start_journal(),
+    Idle(),
+
+    ok = application:set_env(imboy_journal, enabled, true, [{persistent, true}]),
     ok = application:set_env(imboy_journal, mode, cluster, [{persistent, true}]),
     try imboy_app:maybe_start_journal() of
         _ -> error(invalid_cluster_accepted)
