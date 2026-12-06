@@ -50,7 +50,9 @@ erl -noshell -pa ebin deps/*/ebin -eval '
   %% The 100-way LEE-5 oracle verifies PostgreSQL row-lock arbitration, not
   %% production admission or pool sizing. Increase both limits only in this
   %% disposable fixture; production remains max_in_flight/max_count=80.
-  Guards = proplists:get_value(dependency_guards, Imboy),
+  %% config/sys.config.example 从未携带 dependency_guards（测试库注入键）；
+  %% 缺省时按 fixture 语义合成（100-way 容量在下方 TestGuards 提到 128）。
+  Guards = proplists:get_value(dependency_guards, Imboy, #{pgsql => #{max_in_flight => 80}}),
   #{pgsql := PgGuard} = Guards,
   TestGuards = Guards#{pgsql := PgGuard#{max_in_flight => 128}},
   PgConf = proplists:get_value(pg_conf, NoMigration),
