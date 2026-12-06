@@ -60,7 +60,8 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
     ok = application:set_env(imboy_journal, mode, single),
     ok = imboy_app:maybe_start_journal(),
     ok = imboy_app:maybe_start_journal(),
-    {ok, #{mode := single, storage_engine := wal, data_dir := Dir}} =
+    %% journal main (7c9b4c4d) removed storage_engine from status (WAL-only):
+    {ok, #{mode := single, data_dir := Dir}} =
         imboy_journal_cluster:status(),
     true = filelib:is_dir(filename:join(Dir, "ra")),
     {ok, <<"wal">>} = file:read_file(filename:join(Dir, ".imboy_journal_storage_engine")),
