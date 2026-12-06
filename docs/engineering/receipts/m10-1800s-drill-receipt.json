@@ -29,7 +29,7 @@
     {
       "id": "F-M10-01",
       "severity": "P2-accounting",
-      "issue": "38x 超载下 delivery budget defer 面与补拉队列账目差 (~12956 deferred vs 队列 5007 取回+5000 保留): offline 端点 cursor 语义 × delivered-cleanup 交互需专项审计; 非可用性缺陷 (msg_store 精确收敛+seq 连续=零数据丢失, durability 层无恙)",
+      "issue": "38x 超载下 delivery budget defer 面(12956)与补拉可见面(5007+队列5066)账目差 ~7900。锐化证据(复盘实测): ①msg_store 15127/15127 精确(durability 零丢失) ②staging 15487 全 processed ③msg_delivery 仅 2 行(B 未 ACK 行缺失) ④msg_c2c=5066=conv 10070..15127 精确吻合(W1 早段 conv 5..10069 约 10065 条未入队) ⑤offline 端点=纯读(独立 offline_ack, pull 未删行) ⑥created_at 无碰撞(15127 distinct)排除分页丢行 ⑦defer=仅计数器+pull_offline_msg 通知帧, 无持久兜底。嫌疑=staging processor 对'commit 时设备在线'事件跳过 msg_c2c 入队(在线语义), 而 budget defer 使在线推送也未达 → 该类消息仅存 msg_store, 补拉/队列双通道不可见, 需客户端 seq-gap 检测+history 兜底。非可用性缺陷(过载场景), M11 前专项审计卡: staging processor 入队谓词+delivered-cleanup 触发源+dead-socket 投递语义",
       "action": "M11 前专项小卡: offline 端点 cursor/cleanup 账目审计"
     },
     {
