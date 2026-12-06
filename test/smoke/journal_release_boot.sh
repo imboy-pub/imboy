@@ -64,7 +64,8 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
     {ok, #{mode := single, data_dir := Dir}} =
         imboy_journal_cluster:status(),
     true = filelib:is_dir(filename:join(Dir, "ra")),
-    {ok, <<"wal">>} = file:read_file(filename:join(Dir, ".imboy_journal_storage_engine")),
+    %% journal main (7c9b4c4d) writes the wal-v1 storage format marker:
+    {ok, <<"wal-v1">>} = file:read_file(filename:join(Dir, ".imboy_journal_storage_format")),
     ok = application:stop(imboy_journal),
     ok = application:stop(ra),
     io:format("PASS packaged Journal OTP startup and WAL~n"),
