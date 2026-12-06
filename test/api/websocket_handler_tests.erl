@@ -987,6 +987,52 @@ v2_msg_c2c_garbage_payload_replies_error_frame_test_() ->
         end
     ).
 
+%% P17（2026-12-06）：v2 业务帧路径限流器不可用（{error, unavailable}）必须
+%% fail-closed 回 service_unavailable 帧——修复前 `_` 通配把 unavailable 与
+%% 放行混在一起，限流器故障即静默失去整道 WS 业务门。
+v2_rate_limiter_unavailable_replies_service_unavailable_test_() ->
+    ?WITH_MECKS(
+        log_mocks() ++
+            [
+                {auth_ds, [
+                    {'current_uid', 1, fun(_State) -> 123 end}
+                ]},
+                {throttle, [
+                    {'check', 2, fun(msg_per_user, _) -> {error, unavailable} end}
+                ]}
+            ],
+        fun() ->
+            State = #{
+                did => <<"did_unavail">>,
+                current_uid => 123,
+                protocol => protobuf,
+                framing => v2
+            },
+            JsonBin = jsone:encode(
+                #{
+                    <<"id">> => <<"mid-unavail-1">>,
+                    <<"type">> => <<"C2C">>,
+                    <<"from">> => 111,
+                    <<"to">> => 222,
+                    <<"payload">> => #{<<"text">> => <<"hi">>}
+                },
+                [native_utf8]
+            ),
+            Frame = imboy_codec:wrap_v2_frame(16#20, 0, JsonBin),
+            {reply, {binary, RespBin}, State2, hibernate} =
+                websocket_handler:websocket_handle({binary, Frame}, State),
+            ?assertEqual(State, State2),
+            {ok, RespFrame, <<>>} = imboy_frame:decode(RespBin),
+            %% ws_validation_error 的 type=S2C → msg_to_v2_frame_type 映射
+            %% MSG_S2C(0x23)（合同：确认类统一走 S2C 管道，非 ERROR 帧）；
+            %% ws_reply 对 protobuf 协议走 PayloadS2C 编码，payload 断言用
+            %% 语义子串（service_unavailable 只在 action/reason 出现）。
+            ?assertEqual(16#23, imboy_frame:type(RespFrame)),
+            PayloadBin = imboy_frame:payload(RespFrame),
+            ?assertMatch({_, _}, binary:match(PayloadBin, <<"service_unavailable">>))
+        end
+    ).
+
 %% 【T14/P1-3】未知 v2 帧类型应回 ERROR 帧（原为静默丢弃）
 v2_unknown_frame_type_replies_error_frame_test_() ->
     ?WITH_MECKS(
@@ -1353,12 +1399,16 @@ init_device_minute_window_or_missing_scope_test_() ->
                     {'parse_header', 2, fun(_, _) -> undefined end},
                     {'reply', 2, fun(Status, Req) -> Req#{status => Status} end}
                 ]},
-                {throttle, [{'check', 2, fun
-                    (throttle_ws_second, _) -> {ok, 9, 1000};
-                    (throttle_ws_minute, _) -> MinuteResult
-                end}]},
+                {throttle, [
+                    {'check', 2, fun
+                        (throttle_ws_second, _) -> {ok, 9, 1000};
+                        (throttle_ws_minute, _) -> MinuteResult
+                    end}
+                ]},
                 {elib_log, [{'warning', 2, fun(_, _) -> ok end}]},
-                {websocket_ds, [{'check_subprotocols', 2, fun(_, _) -> error(must_not_upgrade) end}]}
+                {websocket_ds, [
+                    {'check_subprotocols', 2, fun(_, _) -> error(must_not_upgrade) end}
+                ]}
             ],
             fun() ->
                 State = #{state_key => v},
@@ -1367,8 +1417,12 @@ init_device_minute_window_or_missing_scope_test_() ->
                 ?assertEqual(2, meck:num_calls(throttle, check, 2)),
                 ?assertEqual(0, meck:num_calls(websocket_ds, check_subprotocols, 2)),
                 case ExpectedStatus of
-                    429 -> ?assertEqual(<<"2">>, maps:get(<<"retry-after">>, maps:get(resp_headers, Req)));
-                    503 -> ok
+                    429 ->
+                        ?assertEqual(
+                            <<"2">>, maps:get(<<"retry-after">>, maps:get(resp_headers, Req))
+                        );
+                    503 ->
+                        ok
                 end
             end
         )
@@ -1377,16 +1431,20 @@ init_device_minute_window_or_missing_scope_test_() ->
 
 business_message_missing_scope_returns_unavailable_test_() ->
     ?WITH_MECKS(
-        log_mocks() ++ [
-            {auth_ds, [{'current_uid', 1, fun(_) -> 123 end}]},
-            {elib_dt, [{'millisecond', 0, fun() -> 1700000000123 end}]},
-            {throttle, [{'check', 2, fun(msg_per_user, _) -> rate_not_set end}]},
-            {message_router_logic, [{'route', 5, fun(_, _, _, _, _) -> error(must_not_route) end}]}
-        ],
+        log_mocks() ++
+            [
+                {auth_ds, [{'current_uid', 1, fun(_) -> 123 end}]},
+                {elib_dt, [{'millisecond', 0, fun() -> 1700000000123 end}]},
+                {throttle, [{'check', 2, fun(msg_per_user, _) -> rate_not_set end}]},
+                {message_router_logic, [
+                    {'route', 5, fun(_, _, _, _, _) -> error(must_not_route) end}
+                ]}
+            ],
         fun() ->
             Msg = jsone:encode(#{<<"type">> => <<"C2C">>, <<"payload">> => #{}}),
             {reply, {text, Bin}, _, hibernate} = websocket_handler:websocket_handle(
-                {text, Msg}, #{current_uid => 123}),
+                {text, Msg}, #{current_uid => 123}
+            ),
             Decoded = jsone:decode(Bin, [{object_format, map}]),
             ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Decoded)),
             ?assertEqual(0, meck:num_calls(message_router_logic, route, 5))

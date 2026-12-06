@@ -107,7 +107,6 @@ start(_Type, _Args) ->
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
 
-
 %% @private Journal is part of the normal Backend OTP lifecycle.
 -spec maybe_start_journal() -> ok.
 maybe_start_journal() ->
@@ -121,7 +120,6 @@ maybe_start_journal() ->
         {ok, _Started} -> ok;
         {error, Reason} -> erlang:error({journal_start_failed, Reason})
     end.
-
 
 validate_journal_runtime_config() ->
     case application:get_env(imboy_journal, storage_engine, legacy) of
@@ -149,11 +147,13 @@ validate_journal_members() ->
                 [Name, Host] when Name =/= [], Host =/= [] -> true;
                 _ -> false
             end;
-        (_) -> false
+        (_) ->
+            false
     end,
-    case is_list(Members) andalso length(Members) =:= 3 andalso
-        lists:all(ValidNode, Members) andalso length(lists:usort(Members)) =:= 3 andalso
-        lists:member(node(), Members) andalso lists:member(Seed, Members)
+    case
+        is_list(Members) andalso length(Members) =:= 3 andalso
+            lists:all(ValidNode, Members) andalso length(lists:usort(Members)) =:= 3 andalso
+            lists:member(node(), Members) andalso lists:member(Seed, Members)
     of
         true -> ok;
         false -> erlang:error({invalid_config, journal_cluster_members, Members, Seed})
@@ -294,7 +294,6 @@ readiness() ->
         _ ->
             starting
     end.
-
 
 journal_ready() ->
     case imboy_journal:health() of
@@ -612,6 +611,13 @@ init_throttle_rates() ->
     %% 配置仅用于覆写速率。改动须同步 e2ee_throttle_scope_config_tests。
     ok = throttle:setup(olm_claim, RateFor(olm_claim, 30), per_minute),
     ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 60), per_minute),
+    %% P17（2026-12-06）：WS 业务消息限流 scope 启动期兜底注册（RT-P3-02 同款）。
+    %% 此前只存在于 sys.config——演练/裁剪配置漏掉该键即 rate_not_set：
+    %% v2 业务帧路径静默放行（限流失效），legacy text/protobuf 路径回
+    %% service_unavailable 全拒。给与 sys.config.example 相同数值（60/min）
+    %% 的代码级默认后，scope 不可能未注册，配置仅用于覆写速率。
+    %% 改动须同步 e2ee_throttle_scope_config_tests。
+    ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 60), per_minute),
     ok.
 
 %% @doc limiter-v1 L3 装配校验（C.8 唯一装配）：{throttle, rates} 不得再含
