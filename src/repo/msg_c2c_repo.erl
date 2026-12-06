@@ -32,6 +32,7 @@
 -export([update_payload_by_msg_id/2]).
 -export([find_by_reply_to_msg_id/1, visible_reply_snippet_sql/0, visible_reply_snippets/1]).
 -export([count_unread_since/1, count_unread_since/2, count_unread_since/3]).
+-export([max_committed_seq/1]).
 -export([set_expire_at/2]).
 -export([delete_expired/1]).
 
@@ -104,12 +105,20 @@ read_latest_for_conversation(Where, Column, Limit, Params) ->
     LimitPlaceholder = iolist_to_binary(["$", integer_to_binary(LimitParamIndex)]),
     Sql = <<
         "SELECT * FROM (",
-        "SELECT DISTINCT ON (", PeerExpr/binary, ") ", Column/binary,
-        " FROM ", Tb/binary,
-        " WHERE ", Where/binary,
-        " ORDER BY ", PeerExpr/binary, ", server_ts DESC NULLS LAST, id DESC",
+        "SELECT DISTINCT ON (",
+        PeerExpr/binary,
+        ") ",
+        Column/binary,
+        " FROM ",
+        Tb/binary,
+        " WHERE ",
+        Where/binary,
+        " ORDER BY ",
+        PeerExpr/binary,
+        ", server_ts DESC NULLS LAST, id DESC",
         ") latest ",
-        "ORDER BY server_ts DESC NULLS LAST, id DESC LIMIT ", LimitPlaceholder/binary
+        "ORDER BY server_ts DESC NULLS LAST, id DESC LIMIT ",
+        LimitPlaceholder/binary
     >>,
     elib_pg:query(Sql, Params ++ [Limit]).
 
@@ -1106,4 +1115,18 @@ delete_expired(BatchSize) ->
         {ok, Count} when is_integer(Count), Count >= 0 -> Count;
         {error, _} = Error -> Error;
         _ -> {error, invalid_cleanup_result}
+    end.
+
+%% GAP-4（M08 / C-04 方案A 冻结稿 §2）：offline 响应级 committed_seq 的 PG 侧
+%% 观测源——msg_store 正式归档行（chat_type='c2c'）在该 uid 参与会话域内的
+%% conv_seq 最大值。该路径 PG 停机时本就不可用（offline 读同依赖 PG），
+%% 查询失败按 0 观测（客户端 committed 观察值只进不退，低观测值无害）。
+-spec max_committed_seq(integer()) -> non_neg_integer().
+max_committed_seq(Uid) when is_integer(Uid), Uid > 0 ->
+    Sql =
+        <<"SELECT coalesce(max(conv_seq),0) AS max_seq FROM public.msg_store ",
+            "WHERE chat_type='c2c' AND (to_id=$1 OR from_id=$1)">>,
+    case elib_pg:query(Sql, [Uid]) of
+        {ok, [#{<<"max_seq">> := Seq}]} when is_integer(Seq), Seq >= 0 -> Seq;
+        _ -> 0
     end.

@@ -120,7 +120,13 @@ manifest_withholds_contract_when_journal_identity_unavailable_test_() ->
                 {supply, 0, fun() -> {error, not_started} end}
             ]),
             Manifest = app_manifest_handler:build_manifest(),
-            ?assertNot(maps:is_key(<<"message_contracts">>, Manifest))
+            %% M08 §7 per-contract merge: a withheld supplier loses only its own
+            %% keys — the static journal_device_cursor contract still ships.
+            Contracts = maps:get(<<"message_contracts">>, Manifest, #{}),
+            ?assertNot(maps:is_key(<<"journal_c2c_text">>, Contracts)),
+            ?assertNot(maps:is_key(<<"instance_id">>, Contracts)),
+            ?assertNot(maps:is_key(<<"message_id_prefix">>, Contracts)),
+            ?assert(maps:is_key(<<"journal_device_cursor">>, Contracts))
         end
     end}.
 
@@ -132,12 +138,23 @@ manifest_carries_contract_when_journal_identity_ready_test_() ->
                 {supply, 0, fun() -> {ok, Contract} end}
             ]),
             Manifest = app_manifest_handler:build_manifest(),
-            ?assertEqual(Contract, maps:get(<<"message_contracts">>, Manifest, undefined)),
+            Contracts = maps:get(<<"message_contracts">>, Manifest, undefined),
+            ?assert(is_map(Contracts)),
+            %% Per-contract merge (M08 §7): the id contract keys land unchanged
+            %% alongside the second (static) contract.
+            ?assertEqual(
+                Contract,
+                maps:with(
+                    [<<"journal_c2c_text">>, <<"instance_id">>, <<"message_id_prefix">>],
+                    Contracts
+                )
+            ),
+            ?assert(maps:is_key(<<"journal_device_cursor">>, Contracts)),
             %% Stable content keeps the ETag stable; the contract participates
             %% in the ETag so rotation is picked up by If-None-Match clients.
             Etag1 = app_manifest_handler:compute_etag(Manifest),
             Etag2 = app_manifest_handler:compute_etag(
-                Manifest#{<<"message_contracts">> => Contract#{<<"instance_id">> => ?INSTANCE_B}}
+                Manifest#{<<"message_contracts">> => Contracts#{<<"instance_id">> => ?INSTANCE_B}}
             ),
             ?assert(Etag1 =/= Etag2)
         end
@@ -147,16 +164,21 @@ manifest_real_build_stays_consistent_with_supply_test_() ->
     {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
         fun() ->
             %% Un-mocked real build: whatever the ambient journal state, the
-            %% manifest must never carry a malformed contract.
+            %% manifest must never carry a malformed contract; the static
+            %% device-cursor contract always supplies.
             Manifest = app_manifest_handler:build_manifest(),
-            case maps:get(<<"message_contracts">>, Manifest, undefined) of
+            Contracts = maps:get(<<"message_contracts">>, Manifest, undefined),
+            ?assert(is_map(Contracts)),
+            ?assert(maps:is_key(<<"journal_device_cursor">>, Contracts)),
+            case maps:get(<<"journal_c2c_text">>, Contracts, undefined) of
                 undefined ->
                     ?assertMatch({error, _}, msg_journal_id_contract:supply());
-                Contract ->
-                    ?assertEqual(1, maps:get(<<"journal_c2c_text">>, Contract)),
+                1 ->
                     ?assertMatch(
                         {match, _},
-                        re:run(maps:get(<<"message_id_prefix">>, Contract), <<"^j[0-9a-f]{8}_$">>)
+                        re:run(
+                            maps:get(<<"message_id_prefix">>, Contracts), <<"^j[0-9a-f]{8}_$">>
+                        )
                     )
             end
         end

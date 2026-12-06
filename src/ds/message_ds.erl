@@ -882,8 +882,19 @@ offline_envelope(Type, Row) ->
     %% 旧行（迁移 48 之前落库）与非 C2C 类型的列值为 null，走此分支。
     WithSequence =
         case {Type, maps:get(<<"conv_seq">>, Row, null)} of
-            {<<"C2C">>, Seq} when is_integer(Seq), Seq > 0 -> Msg#{<<"conv_seq">> => Seq};
-            _ -> Msg
+            {<<"C2C">>, Seq} when is_integer(Seq), Seq > 0 ->
+                %% GAP-4（M08 冻结稿 §2）：committed_seq 与 conv_seq 同级并入——
+                %% 投递时观测的分区高水位映射值（在线投递由
+                %% msg_journal_c2c_delivery 注入 Row）。与 sender_did 同原则：
+                %% 没有观测值就不补（legacy 行/未供给路径缺键，不得伪造 0）。
+                case maps:get(<<"committed_seq">>, Row, null) of
+                    Committed when is_integer(Committed), Committed > 0 ->
+                        Msg#{<<"conv_seq">> => Seq, <<"committed_seq">> => Committed};
+                    _ ->
+                        Msg#{<<"conv_seq">> => Seq}
+                end;
+            _ ->
+                Msg
         end,
     case maps:get(<<"sender_did">>, Row, null) of
         Did when is_binary(Did), Did =/= <<>> -> WithSequence#{<<"sender_did">> => Did};

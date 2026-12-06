@@ -141,3 +141,128 @@ etag_changes_with_content_test_() ->
             ?assertNotEqual(Etag1, Etag2)
         end
     end}.
+
+%% ===================================================================
+%% M08 (C-04 方案A §7): per-contract supply-merge. The second contract
+%% journal_device_cursor ships alongside journal_c2c_text; a failing
+%% supplier withholds only its own keys.
+%% ===================================================================
+
+message_contracts_merge_ships_both_contracts_test_() ->
+    contracts_fixture(fun() ->
+        IdContract = #{
+            <<"journal_c2c_text">> => 1,
+            <<"instance_id">> => <<"imboy_journal@imboy@127.0.0.1">>,
+            <<"message_id_prefix">> => <<"j0b053eb9_">>
+        },
+        meck_helper:setup_mock(msg_journal_id_contract, [
+            {supply, 0, fun() -> {ok, IdContract} end}
+        ]),
+        meck_helper:setup_mock(msg_journal_device_cursor_contract, [
+            {supply, 0, fun() ->
+                {ok, #{
+                    <<"journal_device_cursor">> => #{
+                        <<"version">> => 1, <<"partitions">> => [<<"c2c">>]
+                    }
+                }}
+            end}
+        ]),
+        Manifest = app_manifest_handler:build_manifest(),
+        Contracts = maps:get(<<"message_contracts">>, Manifest),
+        ?assertEqual(
+            IdContract,
+            maps:with(
+                [<<"journal_c2c_text">>, <<"instance_id">>, <<"message_id_prefix">>],
+                Contracts
+            )
+        ),
+        ?assertEqual(
+            #{<<"version">> => 1, <<"partitions">> => [<<"c2c">>]},
+            maps:get(<<"journal_device_cursor">>, Contracts)
+        )
+    end).
+
+message_contracts_failure_only_drops_own_key_test_() ->
+    contracts_fixture(fun() ->
+        %% journal_c2c_text identity unavailable -> withheld entirely, while the
+        %% second contract still ships.
+        meck_helper:setup_mock(msg_journal_id_contract, [
+            {supply, 0, fun() -> {error, instance_unavailable} end}
+        ]),
+        meck_helper:setup_mock(msg_journal_device_cursor_contract, [
+            {supply, 0, fun() ->
+                {ok, #{
+                    <<"journal_device_cursor">> => #{
+                        <<"version">> => 1, <<"partitions">> => [<<"c2c">>]
+                    }
+                }}
+            end}
+        ]),
+        Manifest = app_manifest_handler:build_manifest(),
+        Contracts = maps:get(<<"message_contracts">>, Manifest),
+        ?assertNot(maps:is_key(<<"journal_c2c_text">>, Contracts)),
+        ?assertNot(maps:is_key(<<"instance_id">>, Contracts)),
+        ?assertEqual(
+            #{<<"version">> => 1, <<"partitions">> => [<<"c2c">>]},
+            maps:get(<<"journal_device_cursor">>, Contracts)
+        ),
+
+        %% Inverse: device-cursor supplier failing leaves journal_c2c_text intact.
+        meck_helper:setup_mock(msg_journal_id_contract, [
+            {supply, 0, fun() ->
+                {ok, #{
+                    <<"journal_c2c_text">> => 1,
+                    <<"instance_id">> => <<"i">>,
+                    <<"message_id_prefix">> => <<"j00000000_">>
+                }}
+            end}
+        ]),
+        meck_helper:setup_mock(msg_journal_device_cursor_contract, [
+            {supply, 0, fun() -> {error, impossible_path} end}
+        ]),
+        Manifest2 = app_manifest_handler:build_manifest(),
+        Contracts2 = maps:get(<<"message_contracts">>, Manifest2),
+        ?assertEqual(1, maps:get(<<"journal_c2c_text">>, Contracts2)),
+        ?assertNot(maps:is_key(<<"journal_device_cursor">>, Contracts2))
+    end).
+
+message_contracts_static_device_cursor_contract_shape_test() ->
+    {ok, Contract} = msg_journal_device_cursor_contract:supply(),
+    ?assertEqual(
+        #{
+            <<"journal_device_cursor">> => #{
+                <<"version">> => 1, <<"partitions">> => [<<"c2c">>]
+            }
+        },
+        Contract
+    ),
+    ?assertEqual(Contract, msg_journal_device_cursor_contract:contract()).
+
+%% Minimal fixture: only the collaborators build_manifest touches besides the
+%% contract suppliers themselves.
+contracts_fixture(Test) ->
+    Mocks = [
+        {imboy_feature, [
+            {all, 0, fun() -> #{<<"channel">> => false} end}
+        ]},
+        {imboy_policy, [{effective_view, 0, fun() -> #{} end}]},
+        {imboy_plugin_registry, [
+            {enabled_app_entries, 1, fun(_) -> [] end},
+            {enabled_admin_entries, 1, fun(_) -> [] end},
+            {plugin_names, 0, fun() -> [] end}
+        ]}
+    ],
+    {setup,
+        fun() ->
+            lists:foreach(
+                fun({Mod, Exp}) -> {ok, _} = meck_helper:setup_mock(Mod, Exp) end,
+                Mocks
+            )
+        end,
+        fun(_) ->
+            meck_helper:cleanup_mocks(
+                [Mod || {Mod, _} <- Mocks] ++
+                    [msg_journal_id_contract, msg_journal_device_cursor_contract]
+            )
+        end,
+        fun(_) -> ?_test(Test()) end}.

@@ -26,7 +26,8 @@ offline_returns_expected_shape_test_() ->
             ]},
             {msg_c2c_ds, [
                 {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
-                {'count_unread_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end}
+                {'count_unread_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end},
+                {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) ->
@@ -96,7 +97,8 @@ offline_next_cursor_millisecond_contract_test_() ->
                         }
                     ]
                 end},
-                {'count_unread_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 2 end}
+                {'count_unread_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 2 end},
+                {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
@@ -140,7 +142,8 @@ offline_s2c_mocks(S2cMocks) ->
         ]},
         {msg_c2c_ds, [
             {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-            {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+            {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 0 end},
+            {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
         ]},
         {msg_c2g_ds, [
             {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
@@ -251,7 +254,8 @@ offline_c2c_counts_after_read_test_() ->
                 {'count_unread_since', 3, fun(_Uid, _Since, _DID) ->
                     self() ! {c2c_call, count},
                     1
-                end}
+                end},
+                {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
@@ -300,7 +304,8 @@ offline_c2c_empty_page_never_reports_has_more_test_() ->
             ]},
             {msg_c2c_ds, [
                 {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-                {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 1 end}
+                {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 1 end},
+                {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}

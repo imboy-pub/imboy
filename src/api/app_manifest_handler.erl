@@ -64,18 +64,40 @@ build_manifest() ->
     },
     maps:merge(Base, message_contracts()).
 
-%% M08 GAP-2: journal_c2c_text contract supply. Withheld entirely when the
-%% journal instance identity is unavailable (not started / Ra member not
-%% admission-ready / id out of budget): a missing key means clients fall back
-%% to the bare 20-char xid, never a 500 and never a malformed contract.
+%% Message contract supply, merged per-contract (M08 freeze §7). Each supplier
+%% answers {ok, Map} | {error, _}; a failing supplier only withholds its own
+%% keys — the remaining contracts still ship, never a 500 and never a malformed
+%% manifest. Existing behaviour is preserved: journal_c2c_text keeps landing its
+%% flat 3-key map under <<"message_contracts">> exactly as before, and when it
+%% is withheld (journal instance identity unavailable — not started / Ra member
+%% not admission-ready / id out of budget) clients fall back to the bare
+%% 20-char xid.
 -spec message_contracts() -> map().
 message_contracts() ->
-    case msg_journal_id_contract:supply() of
-        {ok, Contract} ->
-            #{<<"message_contracts">> => Contract};
-        {error, Reason} ->
-            logger:debug("journal_c2c_text contract withheld: ~p", [Reason]),
-            #{}
+    Suppliers = [
+        fun msg_journal_id_contract:supply/0,
+        fun msg_journal_device_cursor_contract:supply/0
+    ],
+    Merged =
+        lists:foldl(
+            fun(Supply, Acc) ->
+                case Supply() of
+                    {ok, Contract} when is_map(Contract) ->
+                        maps:merge(Acc, Contract);
+                    {error, Reason} ->
+                        logger:debug("message contract withheld: ~p", [Reason]),
+                        Acc;
+                    _Other ->
+                        logger:debug("message contract withheld: invalid_supply_result"),
+                        Acc
+                end
+            end,
+            #{},
+            Suppliers
+        ),
+    case map_size(Merged) of
+        0 -> #{};
+        _ -> #{<<"message_contracts">> => Merged}
     end.
 
 -spec build_plugin_list(map()) -> [map()].
