@@ -45,9 +45,10 @@ dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 
 # IMBoy durable Journal; pin the CI-verified WAL-only main commit until the MVP release tag exists.
 # Do not use a moving branch ref in a production release.
-# MVP0.3 WAL-only architecture + disk_guard (Journal main @ 4c2c07fd6e, M01 contract-frozen
-# on 2026-12-06; supersedes the pre-cutover PR #4 compat pin c586f10 which was an unmerged PR #9 head).
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 4c2c07fd6e2994da2886fd7b8099359a09fbfe2b
+# MVP0.3 WAL-only architecture + disk_guard (Journal main @ 7c9b4c4d, repinned 2026-12-06 per
+# D-010/D-012 latest-main policy, B-08/M03-C; prior pin 4c2c07fd6e — M01 contract-frozen head;
+# original c586f10 was an unmerged PR #9 head).
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 7c9b4c4d2c1a6f7e2a8ed25de9276338c9dd4eef
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
