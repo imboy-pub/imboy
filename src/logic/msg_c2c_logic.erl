@@ -219,9 +219,11 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
             case msg_journal_c2c_lease_cache:get(Auth, ToId, Timeout) of
                 {ok, _Lease, Proof} ->
                     Epoch = maps:get(cutover_epoch, Mapping),
-                    case msg_journal_writer:append_context_with_lease(
-                        Context, Epoch, Proof, Timeout
-                    ) of
+                    case
+                        msg_journal_writer:append_context_with_lease(
+                            Context, Epoch, Proof, Timeout
+                        )
+                    of
                         {ok, new, Partition, JournalSeq} ->
                             journal_c2c_committed(
                                 new, MsgId, To, Partition, JournalSeq, Event, Mapping
@@ -231,6 +233,14 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                                 duplicate, MsgId, To, Partition, JournalSeq, Event, Mapping
                             );
                         {error, outcome_unknown} ->
+                            journal_c2c_unavailable(MsgId, To);
+                        {error, lease_fence_mismatch} = Mismatch ->
+                            %% M04-C：围栏在受理点被轮换/撤权（本进程缓存的
+                            %% proof 版本已过期）。只清本地 per-peer 缓存，
+                            %% 下一次发送在 PG 健康时重签新版本 proof；绝不
+                            %% 回退 legacy writer（fail-closed 不变）。
+                            msg_journal_c2c_lease_cache:clear(),
+                            logger:warning("Journal C2C append fence mismatch: ~p", [Mismatch]),
                             journal_c2c_unavailable(MsgId, To);
                         {error, Reason} ->
                             logger:warning("Journal C2C append rejected: ~p", [Reason]),
@@ -250,12 +260,18 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     PayloadJson = message_policy:encode_payload(Payload),
     SenderDid = maps:get(<<"sender_did">>, Data, <<>>),
     Reply = reply_reference(Data, MsgType, Payload),
-    #{now_ts := ServerTs, created_at_rfc := CreatedAt, accepted_at_rfc := AcceptedAt,
-      expire_at_rfc := ExpireAt} = Timestamps,
-    case journal_plain_text(compat_payload_map(Payload), ToId, SenderDid) andalso
-         MsgType =:= <<"text">> andalso Action =:= <<>> andalso E2EE =:= null andalso
-         ExpireAt =:= null andalso Reply =:= none andalso
-         is_binary(SenderDid) andalso byte_size(SenderDid) > 0 of
+    #{
+        now_ts := ServerTs,
+        created_at_rfc := CreatedAt,
+        accepted_at_rfc := AcceptedAt,
+        expire_at_rfc := ExpireAt
+    } = Timestamps,
+    case
+        journal_plain_text(compat_payload_map(Payload), ToId, SenderDid) andalso
+            MsgType =:= <<"text">> andalso Action =:= <<>> andalso E2EE =:= null andalso
+            ExpireAt =:= null andalso Reply =:= none andalso
+            is_binary(SenderDid) andalso byte_size(SenderDid) > 0
+    of
         true ->
             Context = #{
                 msg_id => MsgId,
@@ -283,11 +299,12 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     end.
 
 journal_plain_text(Payload, ToId, SenderDid) when is_map(Payload) ->
-    Text = case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
-        {{ok, Value}, error} -> Value;
-        {error, {ok, Value}} -> Value;
-        _ -> undefined
-    end,
+    Text =
+        case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
+            {{ok, Value}, error} -> Value;
+            {error, {ok, Value}} -> Value;
+            _ -> undefined
+        end,
     Allowed = [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>],
     Peer = maps:get(<<"peer_id">>, Payload, integer_to_binary(ToId)),
     PeerMatches = Peer =:= ToId orelse Peer =:= integer_to_binary(ToId),
@@ -299,15 +316,20 @@ journal_plain_text(_, _, _) ->
     false.
 
 journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
-    case msg_journal_c2c_sequence:map(
-        JournalSeq,
-        maps:get(journal_start_seq, Mapping),
-        maps:get(conv_start_seq, Mapping)
-    ) of
+    case
+        msg_journal_c2c_sequence:map(
+            JournalSeq,
+            maps:get(journal_start_seq, Mapping),
+            maps:get(conv_start_seq, Mapping)
+        )
+    of
         {ok, ConvSeq} ->
-            self() ! {reply, (message_policy:build_server_ack(
-                MsgId, elib_dt:millisecond()
-            ))#{<<"conv_seq">> => ConvSeq}},
+            self() !
+                {reply, (message_policy:build_server_ack(
+                    MsgId, elib_dt:millisecond()
+                ))#{
+                    <<"conv_seq">> => ConvSeq
+                }},
             case Kind of
                 new ->
                     _ = billing_meter:meter(<<"messages_sent">>, 1),
@@ -318,12 +340,15 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
                         <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
                     },
                     _ = elib_async:async(fun() ->
-                        case msg_journal_c2c_delivery:after_append(
-                            {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
-                        ) of
+                        case
+                            msg_journal_c2c_delivery:after_append(
+                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                            )
+                        of
                             {error, Reason} ->
                                 logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
-                            _ -> ok
+                            _ ->
+                                ok
                         end
                     end);
                 duplicate ->

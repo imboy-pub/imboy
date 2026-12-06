@@ -43,7 +43,13 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
         undefined = whereis(imboy_journal_cluster),
         {error, enoent} = file:read_file_info(Dir)
     end,
-    ok = application:set_env(imboy_journal, storage_engine, wal, [{persistent, true}]),
+    %% #145 gate contract: {imboy_journal, enabled} default false — startup
+    %% short-circuits (no validation, no WAL dir), then explicit opt-in enables
+    %% validation and start.
+    ok = imboy_app:maybe_start_journal(),
+    Idle(),
+
+    ok = application:set_env(imboy_journal, enabled, true, [{persistent, true}]),
     ok = application:set_env(imboy_journal, mode, cluster, [{persistent, true}]),
     try imboy_app:maybe_start_journal() of
         _ -> error(invalid_cluster_accepted)
@@ -54,10 +60,12 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
     ok = application:set_env(imboy_journal, mode, single),
     ok = imboy_app:maybe_start_journal(),
     ok = imboy_app:maybe_start_journal(),
-    {ok, #{mode := single, storage_engine := wal, data_dir := Dir}} =
+    %% journal main (7c9b4c4d) removed storage_engine from status (WAL-only):
+    {ok, #{mode := single, data_dir := Dir}} =
         imboy_journal_cluster:status(),
     true = filelib:is_dir(filename:join(Dir, "ra")),
-    {ok, <<"wal">>} = file:read_file(filename:join(Dir, ".imboy_journal_storage_engine")),
+    %% journal main (7c9b4c4d) writes the wal-v1 storage format marker:
+    {ok, <<"wal-v1">>} = file:read_file(filename:join(Dir, ".imboy_journal_storage_format")),
     ok = application:stop(imboy_journal),
     ok = application:stop(ra),
     io:format("PASS packaged Journal OTP startup and WAL~n"),

@@ -157,7 +157,7 @@ The pinned Journal refuses all ordinary writes on lease-protected partitions. Re
 
 This document specifies the integration contract only. As of this commit:
 - Backend Makefile `DEPS` now includes `ra` and `imboy_journal`; `dep_imboy_journal` is pinned to the CI-verified Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, and `relx.config` packages the Journal application.
-- `imboy_app:maybe_start_journal/0` starts Journal as part of the normal OTP application lifecycle. Startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute persistent `data_dir`; invalid config or Journal startup failure is fail-fast. Application readiness becomes `degraded` when Journal's Ra membership/leader health is unavailable.
+- `imboy_app:maybe_start_journal/0` starts Journal as part of the normal OTP application lifecycle. Startup is gated by `{imboy_journal, enabled}` (default `false`; opt-in) and requires `mode=single|cluster` plus an absolute persistent `data_dir`; invalid config or Journal startup failure is fail-fast. WAL is the only storage architecture (no engine selection key). Application readiness becomes `degraded` when Journal's Ra membership/leader health is unavailable.
 - `msg_c2c_logic:stage_and_send_c2c/11` still calls PostgreSQL `msg_store_ds:stage_with_sequence`.
 - No PostgreSQL Projector implementing the transaction/checkpoint contract is wired.
 - No authorization lease implementation is wired.
@@ -173,7 +173,7 @@ The Backend feature branch now:
 - Pins `dep_imboy_journal` to the Journal commit `08e024ad644d79d6cdc37e241f4f43561b0d8e68`, whose OTP 28/29 Compile, EUnit and Xref jobs passed.
 - Adds `imboy_journal` to `relx.config`.
 - Adds `imboy_app:maybe_start_journal/0`; Journal is started as a normal OTP-managed subsystem without a feature flag.
-- Journal starts as a normal OTP application. Startup requires `storage_engine=wal`, `mode=single|cluster`, and an absolute `data_dir`; Journal startup/configuration errors fail fast.
+- Journal starts as a normal OTP application. Startup is gated by `{imboy_journal, enabled}` (default `false`) and requires `mode=single|cluster` plus an absolute `data_dir`; Journal startup/configuration errors fail fast. WAL is the only storage architecture.
 - Application readiness checks `imboy_journal:health/0`; missing Ra membership/leader health changes readiness to `degraded`.
 - Adds an example `{imboy_journal, [...]}` config for persistent single-node storage and commented three-node topology.
 

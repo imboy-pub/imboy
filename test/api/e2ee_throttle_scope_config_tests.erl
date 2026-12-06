@@ -129,3 +129,30 @@ throttled_request_counts_when_scope_registered_test() ->
         lists:last(Results),
         "第 3 次调用必须触发 limit_exceeded（限额=2/min）：兜底注册不能只注册不计数"
     ).
+
+%% ===================================================================
+%% 5. P17（2026-12-06）：WS 业务消息桶 msg_per_user 同款守护
+%% ===================================================================
+%%
+%% 此前 msg_per_user 只存在于 sys.config：演练/裁剪配置漏掉该键即
+%% rate_not_set——v2 业务帧路径静默放行（限流失效）、legacy text/protobuf
+%% 路径回 service_unavailable 全拒。现由 init_throttle_rates 代码级兜底
+%% （与 sys.config.example 同值 60/min），配置仅用于覆写。
+
+msg_per_user_present_in_shipped_config_test() ->
+    Rates = shipped_rates(),
+    ?assert(
+        lists:member({msg_per_user, 60, per_minute}, Rates),
+        "发布配置必须声明 msg_per_user（60/min），避免 WS 业务限流依赖缺省配置"
+    ).
+
+imboy_app_boot_registers_msg_per_user_test() ->
+    ok = ensure_throttle(),
+    %% 幂等重跑启动期初始化（与 imboy_app start/2 同一函数）
+    ok = imboy_app:init_throttle_rates(),
+    ?assertMatch(
+        {ok, _, _},
+        throttle:check(msg_per_user, self()),
+        "msg_per_user 必须由 init_throttle_rates 兜底注册；出现 rate_not_set "
+        "说明代码级默认被移除，WS 业务限流门重新暴露于配置漂移"
+    ).

@@ -179,6 +179,9 @@ delete(Uid, DID) ->
     %% 反过来若删行失败，会变成"密钥没了但 token 还有效"的最坏组合。
     ok = user_device_repo:delete(Uid, DID),
     ok = cleanup_olm_material(Uid, DID),
+    %% M04-C：PG 撤权记录已落 → Journal 设备围栏轮换（best-effort，异步、
+    %% 不阻塞、失败仅告警重试）——PG 停机窗口内该设备在飞租约即失效。
+    ok = msg_journal_lease_revoke:rotate_device(Uid, DID),
     ok.
 
 %% @doc 吊销级联：清掉该设备的 Olm 身份键/一次性键/fallback 键。

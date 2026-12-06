@@ -1094,9 +1094,16 @@ validate_message_by_type(<<"C2G">> = Type, Msg) ->
         true -> validate_content_message(Type, Msg);
         false -> {error, <<"invalid_msgid">>}
     end;
-validate_message_by_type(Type, Msg) when
-    Type =:= <<"C2C">>; Type =:= <<"C2S">>
-->
+%% M08 GAP-6：C2C 客户端 msg_id 与 C2G 同款 ≤40 字节宽松长度门。
+%% persistence 面（msg_c2c/msg_delivery 等）均为 varchar(40)：legacy 20 位
+%% xid 与 30 位 journal 前缀形态（^j[0-9a-f]{8}_[0-9a-zA-Z]{20}$，任意
+%% instance 前缀）全部放行；只拦必然落库失败的 >40 形态，不做格式硬拒。
+validate_message_by_type(<<"C2C">> = Type, Msg) ->
+    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
+        true -> validate_content_message(Type, Msg);
+        false -> {error, <<"invalid_msgid">>}
+    end;
+validate_message_by_type(<<"C2S">> = Type, Msg) ->
     validate_content_message(Type, Msg);
 validate_message_by_type(Type, Msg) when is_binary(Type) ->
     case is_webrtc_type(Type) of

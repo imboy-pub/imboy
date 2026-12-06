@@ -1,0 +1,14 @@
+{
+  "card": "T145-FM0902",
+  "date": "2026-12-06",
+  "lane_head": "3e6ced1d5 (PR #168, 12 commits)",
+  "commits": [
+    {"sha": "86f16ddc6", "title": "gate journal behind enabled flag, drop storage_engine (#145)", "files": ["src/imboy_app.erl", "src/imboy_sup.erl", "config/sys.config.example", "test/msg_journal_release_lifecycle_tests.erl"]},
+    {"sha": "3e6ced1d5", "title": "scope c2c projector to c2c partition domain, skip probes (F-M09-02)", "files": ["src/msg_journal_projector.erl", "test/msg_journal_projector_c2c_domain_tests.erl"]}
+  ],
+  "audit": "8 项验收全审计（见 imboy#145 评论）；#2/#6/#8 缺 gate → enabled 缺省 false 同源门控修复；#3 storage_engine Legacy 残留 → validate 删分支+模板替换",
+  "tests": "msg_journal_release_lifecycle_tests 5 例 + msg_journal_projector_c2c_domain_tests 2 例 + projector 回归 32 例 = 39/39 绿（worktree 实跑两轮，TEST-beam 陷阱一次按已知配方恢复）",
+  "config_templates": "7 份演练模板 storage_engine→{enabled,true}（worktree sys.m09.config + 任务包 m09 + 副本 + 任务包 m10 single/fd1/fd2/fd3）",
+  "known_trap_replay": "commit 钩子 compile-dialyze 用非 TEST 定义重编 ebin → ifdef 导出 undef 伪败 4 例 → test-build 恢复 39 绿（CI playbook 已知第 41 条前科）",
+  "evidence": ["imboy#145 issuecomment-7452493701", "PR #168 issuecomment-7452495170", "/tmp/t145_testbuild2.log"]
+}

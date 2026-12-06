@@ -1,0 +1,86 @@
+-module(msg_journal_lease_revoke_wiring_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+%% M04-C wiring: the three PG revocation entries must hand the Journal fence
+%% rotation off best-effort — the revocation result itself never depends on
+%% the Journal being available.
+wiring_test_() ->
+    {foreach, fun setup/0, fun cleanup/1, [
+        fun bump_publishes_user_fence/0,
+        fun bump_in_tx_publishes_user_fence_after_commit/0,
+        fun device_delete_publishes_device_fence/0,
+        fun denylist_add_publishes_relation_fences_both_ways/0,
+        fun denylist_add_failure_skips_rotation/0
+    ]}.
+
+setup() ->
+    ok = meck:new(msg_journal_lease_revoke, [non_strict, no_link]),
+    ok = meck:new(elib_pg, [non_strict, no_link]),
+    ok = meck:new(imboy_cache, [non_strict, no_link]),
+    meck:expect(imboy_cache, invalidate, 1, ok),
+    Saved = application:get_env(imboy, journal_lease_tenant),
+    Saved.
+
+cleanup(Saved) ->
+    lists:foreach(
+        fun(M) -> catch meck:unload(M) end,
+        [
+            msg_journal_lease_revoke,
+            elib_pg,
+            imboy_cache,
+            user_device_repo,
+            olm_identity_repo,
+            user_denylist_repo,
+            epgsql
+        ]
+    ),
+    restore_tenant(Saved),
+    ok.
+
+restore_tenant(undefined) -> application:unset_env(imboy, journal_lease_tenant);
+restore_tenant({ok, Value}) -> application:set_env(imboy, journal_lease_tenant, Value).
+
+bump_publishes_user_fence() ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    meck:expect(elib_pg, with_tx, 1, ok),
+    meck:expect(msg_journal_lease_revoke, rotate_user, 1, ok),
+    ?assertEqual(ok, auth_session_ds:bump(17)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_user, [17])).
+
+%% The rotation must run in the after-commit hook: a rolled-back password
+%% transaction must NOT rotate the fence.
+bump_in_tx_publishes_user_fence_after_commit() ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    Conn = self(),
+    meck:expect(epgsql, equery, 3, {ok, 1, 1, [{}]}),
+    meck:expect(elib_pg, after_commit, 3, fun(_Conn, _Tag, Fun) -> Fun() end),
+    meck:expect(msg_journal_lease_revoke, rotate_user, 1, ok),
+    ?assertEqual(ok, auth_session_ds:bump_in_tx(Conn, 18)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_user, [18])).
+
+device_delete_publishes_device_fence() ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    ok = meck:new(user_device_repo, [non_strict, no_link]),
+    ok = meck:new(olm_identity_repo, [non_strict, no_link]),
+    meck:expect(user_device_repo, delete, 2, ok),
+    meck:expect(olm_identity_repo, delete_by_device, 2, {ok, 0}),
+    meck:expect(msg_journal_lease_revoke, rotate_device, 2, ok),
+    ?assertEqual(ok, user_device_ds:delete(21, <<"did-x">>)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_device, [21, <<"did-x">>])).
+
+denylist_add_publishes_relation_fences_both_ways() ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    ok = meck:new(user_denylist_repo, [non_strict, no_link]),
+    meck:expect(user_denylist_repo, add, 3, {ok, 1}),
+    meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
+    ?assertEqual({ok, 1}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_relation, [31, 32])),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_relation, [32, 31])).
+
+denylist_add_failure_skips_rotation() ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    ok = meck:new(user_denylist_repo, [non_strict, no_link]),
+    meck:expect(user_denylist_repo, add, 3, {error, pg_down}),
+    meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
+    ?assertEqual({error, pg_down}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).

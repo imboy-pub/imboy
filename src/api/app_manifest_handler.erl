@@ -48,7 +48,7 @@ build_manifest() ->
     AppEntries = imboy_plugin_registry:enabled_app_entries(Features),
     AdminEntries = imboy_plugin_registry:enabled_admin_entries(Features),
     PluginList = build_plugin_list(Features),
-    #{
+    Base = #{
         <<"manifest_hash">> => imboy_feature:manifest_hash(),
         <<"manifest_schema_version">> => imboy_feature:manifest_schema_version(),
         <<"compiled_features">> => [
@@ -61,7 +61,22 @@ build_manifest() ->
         <<"admin_entries">> => [atom_to_binary(E, utf8) || E <- AdminEntries],
         <<"plugins">> => PluginList,
         <<"generated_at">> => erlang:system_time(millisecond)
-    }.
+    },
+    maps:merge(Base, message_contracts()).
+
+%% M08 GAP-2: journal_c2c_text contract supply. Withheld entirely when the
+%% journal instance identity is unavailable (not started / Ra member not
+%% admission-ready / id out of budget): a missing key means clients fall back
+%% to the bare 20-char xid, never a 500 and never a malformed contract.
+-spec message_contracts() -> map().
+message_contracts() ->
+    case msg_journal_id_contract:supply() of
+        {ok, Contract} ->
+            #{<<"message_contracts">> => Contract};
+        {error, Reason} ->
+            logger:debug("journal_c2c_text contract withheld: ~p", [Reason]),
+            #{}
+    end.
 
 -spec build_plugin_list(map()) -> [map()].
 build_plugin_list(EnabledFeatures) ->

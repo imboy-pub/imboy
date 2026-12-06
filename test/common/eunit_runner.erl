@@ -124,7 +124,26 @@ eunit_setup() ->
     load_test_config(),
     %% Journal is a normal OTP dependency in the test VM. Isolate its single-node
     %% WAL in a per-VM absolute temp directory; tests never use checkout data/.
+    %% M06-B（2026-12-06）：imboy_journal 段已进 sys.config.example（M03-B 起），
+    %% -config 口径会在 application:load 时覆写 load 前的 set_env（OTP 语义），
+    %% data_dir 回落 /var/lib/imboy/journal → ensure_storage_format_marker 的
+    %% ensure_dir 在 macOS enoent → imboy_journal_sup start_error 循环 →
+    %% eunit_app_boot_failed（worker_pg/recovery_pg 实证）。先 load 再 set_env，
+    %% 与 msg_journal_projector_tests 的 wal_replay 夹具同序。
+    %% G-9（2026-12-06，M08 车道发现）：共享测试 VM 中 imboy_journal 可能已被
+    %% 先行套件 load，严格 ok= 断言在此 badmatch → message_ds_tests 等三套件
+    %% setup 全灭（基线 db4250727 实证）。already_loaded 语义等价（set_env
+    %% 对已 load 未 start 的 app 依旧生效），容忍之。
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok
+    end,
     application:set_env(imboy_journal, mode, single),
+    %% required_consumers 必须在 load 之后补设：journal main .app 文件默认
+    %% [pg_projector]，application:load 覆写 load 前的 set_env（OTP 语义，同
+    %% data_dir 注释）——不补则整 app boot 的 projector 契约校验 fail-closed
+    %% （projector_not_required_consumer，E2EE gate 2026-12-06 实证）。
+    application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
     application:set_env(
         imboy_journal,
         data_dir,

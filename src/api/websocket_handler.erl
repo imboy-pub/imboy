@@ -506,7 +506,20 @@ v2_throttled_business(Type, Payload, State) ->
                 <<"消息发送过于频繁，请稍后再试"/utf8>>
             ),
             {reply, ws_reply(protobuf, v2, RateLimitMsg), State, hibernate};
-        _ ->
+        {error, unavailable} ->
+            %% P17（2026-12-06）：限流器不可用（scope 缺失/基础设施故障）必须
+            %% 与 legacy text 路径同款 fail-closed——原 `_` 通配把 unavailable
+            %% 与放行混在一起，限流器故障即静默失去整道 WS 业务门。
+            %% scope 兜底注册（imboy_app/init_throttle_rates）后正常运行
+            %% 不再触达本分支；触达即基础设施异常，WARN 留痕。
+            ok = ?WARN_LOG({ws_rate_limiter_unavailable, CurrentUid}),
+            UnavailMsg = ws_validation_error(
+                <<>>,
+                <<"service_unavailable">>,
+                <<"服务暂不可用，请稍后重试"/utf8>>
+            ),
+            {reply, ws_reply(protobuf, v2, UnavailMsg), State, hibernate};
+        {ok, _, _} ->
             dispatch_v2_business_payload(Type, Payload, State)
     end.
 
@@ -791,6 +804,17 @@ websocket_info(stop, #{journal_restricted := true} = State) ->
     {stop, State};
 websocket_info({ack_cancel, _, _, _, _} = Info, #{journal_restricted := true} = State) ->
     websocket_info_authorized(Info, State);
+%% A Journal C2C delivery offer is consumed only after the recipient's signed
+%% session lease verifies against this connection and a fresh majority decision
+%% re-checks the session fences (msg_journal_c2c_delivery:authorized_recipient/4).
+%% No grant, a foreign/expired lease or a failed quorum check drops the offer
+%% fail-closed; this holds in both normal and journal_restricted states, so the
+%% catch-alls below keep rejecting legacy queued deliveries.
+websocket_info({journal_c2c_delivery, Tenant, Uid, Did, Frame}, State) ->
+    case msg_journal_c2c_delivery:authorized_recipient(Tenant, Uid, Did, State) of
+        true -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
+        false -> {ok, State, hibernate}
+    end;
 websocket_info(_Info, #{journal_restricted := true} = State) ->
     %% Legacy queued deliveries are not authorized by a Journal recipient grant.
     {ok, State, hibernate};

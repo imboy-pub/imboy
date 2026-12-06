@@ -1,0 +1,54 @@
+{
+  "card": "M09-drill-v2",
+  "plan_id": "IMBOY_MVP03_SYNC25_WAL_ONLY_20261206",
+  "date": "2026-12-06",
+  "status": "PASS_WITH_FINDINGS",
+  "upgrade_from": "PARTIAL_PASS_WITH_FINDINGS (M09-drill-receipt.json)",
+  "environment": {
+    "release": "/private/tmp/lane_backup/imboy/_rel/imboy (diag build: 5x F-M09-01 diag + journal_lease_tenant baked)",
+    "base_commit": "16c912d87 (worktree mvp03-wal-only-backend-20261206, pushed github PR #168)",
+    "journal_dep": "imboy-journal 7c9b4c4d",
+    "pg": "imboy-m10-pg 15440 db m09_demo",
+    "beam": "fresh rebuild 13:09-13:11, healthz ok"
+  },
+  "f_m09_01_closure": {
+    "verdict": "CLOSED — 工具侧缺陷，产品代码零缺陷",
+    "four_layers_unlocked": [
+      "cutover 双侧激活 (activate_partition_cutover + PG msg_journal_c2c_cutover active 行 conv_start=15/high_water=14)",
+      "journal_lease_tenant={dedicated,<<\"m09\">>} env (此前全模板缺失; 现已注入 worktree/任务包/副本三处 sys.m09.config)",
+      "lease facts 供给 (user_device 9001/9002 + user_auth_epoch + user_friend)",
+      "did-bound token (JWT did+ep claims) + 窄域 payload"
+    ],
+    "root_cause": "loadgen.escript build_frame payload 同时带 text+content 双键，违反 journal_plain_text text XOR content 契约 → unsupported_journal_c2c_message → service_unavailable",
+    "fix": "loadgen.escript payload 改单 text 键 (selftest 8 项 PASS)",
+    "diagnosis_evidence": "diag beam 5 处 logger:warning (msg_c2c_logic.erl 副本) → erlang.log.4: journal_owned entered → plain-text narrow domain false → message class rejected"
+  },
+  "results_v2": {
+    "T1_full": "PASS — loadgen_diag5: 5/5 C2C_SERVER_ACK ack_seq 15-19 连续, recv 5/5 在线推送, p50=3ms; consistency_check PASS (0丢0重, seq 单调)",
+    "T6_lease": "PASS — 10 笔 journal-owned 发送全部经 lease 消费链 (attach→lease_cache→check_c2c_lease) 成功; M07 drill 套件 lease 语义在案",
+    "T7_owner_isolation": "PASS — 反向 B→A C2C_SERVER_ACK seq 22-23 同分区序列连续 (c2c_partition_key 配对规范化 SAME=true); 合成对 c2c:900...1:900...2 unowned→legacy 路由隔离; 附发现: from/uid 身份不匹配发送静默无 ACK (fail-closed)",
+    "T12_projector_replay": "PASS_WITH_NOTES — 拒绝式幂等: ①Ra 游标单调 (checkpoint 回拨→invalid_checkpoint) ②checkpoint 后即时回收 (read→sequence_reclaimed) ③PG gap guard (pg_projector_sequence_gap(0,6) fail-closed halt 实证) ④staging unique(type,msg_id) ⑤halt 后重启精确消费后缀 6-7 零重复 (store 7/7 distinct, cp=7=水位)"
+  },
+  "f_m09_02_finding": {
+    "verdict": "RECORDED (M10 前修)",
+    "issue": "msg_journal_projector journal_partitions() 轮询 list_partitions() 全部分区，M09-prep 的 wal_append_smoke 探针分区 m09-smoke-partition (非 C2C 事件) → 回调 decode 失败 → fail-closed halt (running=false)",
+    "impact": "演练工具探针分区永久停机 C2C projector; 生产面风险=任何非 c2c: 前缀分区写入即停机",
+    "drill_accommodation": "imboy_journal:checkpoint(consumer, m09-smoke-partition, 1) 探针分区推过水位 (drill env only)",
+    "fix_plan": "journal_partitions 过滤 c2c: 前缀 + 每 skip WARN 留痕 (独立 lane 卡, 不与 F-M09-01 混合)"
+  },
+  "evidence_files": [
+    "/private/tmp/m09/drill/loadgen_diag5/ (T1-full manifest)",
+    "/private/tmp/m09/drill/loadgen_t12wake/ (seq 20-21)",
+    "/private/tmp/m09/drill/loadgen_t7_reverse2/ (反向 seq 22-23)",
+    "/tmp/consistency_diag5.json (PASS)",
+    "/private/tmp/lane_backup/imboy/_rel/imboy/log/erlang.log.4 (diag 链)",
+    "PG: msg_store 7/7 distinct, msg_c2c=0+msg_delivery=0 (delivered-cleanup), cutover active|15|14, cp=10"
+  ],
+  "next_actions": [
+    "M09 判定升级回填 Issue #130",
+    "journal/flutter lane 推送 + Draft PR (副本已备: journal@8a63543, flutter@de0ae4334)",
+    "#145 最小修改卡 (journal_enabled gate + 去 storage_engine Legacy 残留)",
+    "F-M09-02 fix (c2c: 前缀过滤)",
+    "M10 三域 1800s 正式演练"
+  ]
+}

@@ -118,6 +118,9 @@ bump(Uid) ->
         end)
     of
         ok ->
+            %% M04-C：PG 撤权记录已提交 → Journal 围栏轮换（best-effort，
+            %% 异步、不阻塞、失败仅告警重试）。
+            msg_journal_lease_revoke:rotate_user(Uid),
             ok;
         {rollback, Reason} ->
             {error, Reason};
@@ -134,7 +137,11 @@ bump_in_tx(Conn, Uid) ->
     case epgsql:equery(Conn, ?UPSERT_SQL, [Uid]) of
         {ok, _, _, [_]} ->
             elib_pg:after_commit(
-                Conn, {auth_session_epoch, Uid}, fun() -> evict(Uid) end
+                Conn, {auth_session_epoch, Uid}, fun() ->
+                    evict(Uid),
+                    %% M04-C：同上——事务提交成功后才轮换 Journal 围栏。
+                    msg_journal_lease_revoke:rotate_user(Uid)
+                end
             );
         {error, Reason} ->
             erlang:throw({abort_tx, {session_epoch_bump_failed, Reason}})
