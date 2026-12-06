@@ -10,17 +10,27 @@
 
 ## [Unreleased]
 
+---
+
+## [1.0.0-alpha.86] - 2026-12-06
+
 ### Added
 
+- **Journal-backed C2C（WAL-only 架构）**：C2C 文本消息经 imboy_journal（Ra 3.3.0 WAL-only）受理并由 projector 投影归档；PostgreSQL 停机期间核心聊天持续受理、恢复后精确追平——已通过 1815 秒真实停机演练（15123/15123 SERVER_ACK、ack_seq 端到端连续零断档、REST 离线补拉排空）。
+- `{imboy_journal, enabled}` 缺省 `false` 门控：未启用不加载 Journal/Projector 子进程；启动期 validate 校验 mode/data_dir，新增 release 生命周期守卫测试（5 例）。
+- Authorization Lease 撤权围栏：撤权三入口发布 lease fence，websocket 投递消费经 `authorized_recipient` 租约校验，无租约/异纪元/quorum 失败 fail-closed 丢弃。
+- Journal C2C projector 仅消费 `c2c:` 前缀域分区，非域分区 WARN 跳过不再 halt（守卫测试 2 例）。
 - 新增零基础[本地上手指南](docs/guides/operations/deployment/local-quickstart.md)，本地入口统一为 `bash scripts/dev_setup.sh`。
 - 本地启动不再需要手工填写 `.env`：`scripts/dev_setup.sh` 首次运行会从 `.env.example` 生成 `.env`、随机生成两个数据库密码并直接继续启动；新增 `--check`（只做预检与 `.env` 初始化）与 `--stop`（停止并保留数据卷）。已有非空值一律保留；若本机已存在 `imboy_pg18_data` 数据卷而 `.env` 缺密码，则报错要求填回原密码，不静默换密码（新密码无法登录旧库）。
 
 ### Changed
 
+- imboy_journal 依赖升级至 WAL-only main（`4c2c07fd6e`）：journal 侧移除 `storage_engine/0` facade，projector 合同校验收敛为 required-consumer 检查，engine 前置改由 journal 自身启动期拒绝 legacy marker。
 - 本地起停收敛为单一入口 `scripts/dev_setup.sh`：原先独立的启动脚本重复实现了依赖预检与 `.env` 编辑（约 66 行），现全部合并；`README.en.md`、`docs/guides/operations/deployment/local-development.md` 的「先手填密码」步骤同步移除。
 
 ### Removed
 
+- `storage_engine` 配置键随 Legacy 双引擎一并移除（WAL-only 唯一架构）：validate 不再校验该键，`config/sys.config.example` 模板改为 `{enabled, true}`。
 - 删除 `quickstart.sh` 本地起停别名（原位于 `scripts/` 目录，9 行纯别名）：功能与 `scripts/dev_setup.sh` 完全重叠，且与仓内 `day1-quickstart.md`（生产）、`local-quickstart.md`（本地）的命名互相混淆。本地入口统一为 `bash scripts/dev_setup.sh`，`README`、`README.en.md`、本地上手与本地开发指南中的命令已同步。
 - 仓根 `Dockerfile` 兼容软链接：后端镜像唯一配方为 `docker/backend_Dockerfile`，构建须显式 `docker build -f docker/backend_Dockerfile .`。仓根不再提供默认 Dockerfile，旧的 `docker build .` 会因找不到 Dockerfile 失败；`docker/README.md`、交付包清单、交付 allowlist 与 CI 触发路径已同步。
 
