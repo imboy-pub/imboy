@@ -52,7 +52,10 @@ erl -noshell -pa ebin deps/*/ebin -eval '
   %% disposable fixture; production remains max_in_flight/max_count=80.
   %% config/sys.config.example 从未携带 dependency_guards（测试库注入键）；
   %% 缺省时按 fixture 语义合成（100-way 容量在下方 TestGuards 提到 128）。
-  Guards = proplists:get_value(dependency_guards, Imboy, #{pgsql => #{max_in_flight => 80}}),
+  Guards = proplists:get_value(dependency_guards, Imboy, #{
+    pgsql => #{
+      timeout_ms => 250, max_in_flight => 128,
+      failure_limit => 2, window_ms => 5000, reset_ms => 5000}}),
   #{pgsql := PgGuard} = Guards,
   TestGuards = Guards#{pgsql := PgGuard#{max_in_flight => 128}},
   PgConf = proplists:get_value(pg_conf, NoMigration),
