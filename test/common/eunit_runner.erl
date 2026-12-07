@@ -122,6 +122,7 @@ eunit_setup() ->
     %% 才能覆写。启动结果自此与根调度顺序解耦。
     application:unset_env(throttle, rates),
     load_test_config(),
+    maybe_start_lee5_dependency_guard(),
     %% Journal is a normal OTP dependency in the test VM. Isolate its single-node
     %% WAL in a per-VM absolute temp directory; tests never use checkout data/.
     %% M06-B（2026-12-06）：imboy_journal 段已进 sys.config.example（M03-B 起），
@@ -897,6 +898,31 @@ test_config_path() ->
             filename:join([project_root_dir(), "config", "sys.config"]);
         Path ->
             filename:absname(Path)
+    end.
+
+%% LEE-5 uses an explicitly enabled dependency guard with a disposable, enlarged
+%% PostgreSQL pool. Production does not start this optional guard implicitly;
+%% the acceptance VM must start it before app workers and test calls use elib_pg.
+maybe_start_lee5_dependency_guard() ->
+    case {os:getenv("LEE5_ACCEPTANCE"), application:get_env(imboy, dependency_guards, false)} of
+        {"1", Policies} when is_map(Policies) ->
+            %% The LEE-5 suite injects deliberate PG failures but verifies row-lock
+            %% arbitration, not circuit-breaker behavior. Disable only this fixture's
+            %% fuse so one failure-injection case cannot poison later cases in the VM.
+            #{pgsql := PgPolicy} = Policies,
+            TestPolicies = Policies#{pgsql := PgPolicy#{circuit => false}},
+            ok = application:set_env(imboy, dependency_guards, TestPolicies),
+            {ok, _} = application:ensure_all_started(fuse),
+            case whereis(imboy_dependency_guard) of
+                undefined ->
+                    {ok, Guard} = imboy_dependency_guard:start_link(),
+                    unlink(Guard),
+                    ok;
+                _Pid ->
+                    ok
+            end;
+        _ ->
+            ok
     end.
 
 %% ===================================================================

@@ -283,7 +283,28 @@ jobs:
       - name: Scan git history (ratchet — baseline 0)
         run: |
           set -euo pipefail
-          gitleaks detect --config .gitleaks.toml --redact --no-banner
+          report="$RUNNER_TEMP/gitleaks-history-report.json"
+          if gitleaks detect --config .gitleaks.toml --redact --no-banner --report-format json --report-path "$report"; then
+            exit 0
+          else
+            rc=$?
+            if [ -s "$report" ]; then
+              python3 - "$report" <<'PY'
+          import json, sys
+          findings = json.load(open(sys.argv[1], encoding="utf-8"))
+          for item in findings:
+              print("GITLEAKS_FINDING " + json.dumps({
+                  "rule": item.get("RuleID"),
+                  "file": item.get("File"),
+                  "line": item.get("StartLine"),
+                  "commit": item.get("Commit"),
+                  "fingerprint": item.get("Fingerprint"),
+                  "description": item.get("Description"),
+              }, ensure_ascii=False))
+          PY
+            fi
+            exit "$rc"
+          fi
 
       - name: Verify no new leaks
         run: |

@@ -40,7 +40,8 @@ class GitleaksGateTest(unittest.TestCase):
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="CI Fixture", GIT_COMMITTER_NAME="CI Fixture",
                         GIT_AUTHOR_EMAIL="fixture@example.invalid",
-                        GIT_COMMITTER_EMAIL="fixture@example.invalid")
+                        GIT_COMMITTER_EMAIL="fixture@example.invalid",
+                        RUNNER_TEMP=str(self.root))
         self.run_command(["git", "init", "-q"])
 
     def run_command(self, args, success=True):
