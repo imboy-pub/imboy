@@ -586,14 +586,22 @@ count_by_to_id(ToUid) ->
 %% @details 使用单条 SQL 批量删除最旧消息，避免 N+1 问题
 -spec delete_overflow_msg(integer(), integer()) -> ok | {error, any()}.
 delete_overflow_msg(ToUid, Limit) ->
+    %% Journal-owned pending rows remain available for the existing offline pull.
+    %% The overflow quota may evict older PG-owned rows only. A retired cutover
+    %% still identifies messages that were durably accepted by Journal.
     Tb = tablename(),
     Sql = <<
         "DELETE FROM ",
         Tb/binary,
-        " WHERE ctid IN ("
-        "   SELECT ctid FROM ",
+        " WHERE (tableoid, ctid) IN ("
+        "   SELECT q.tableoid, q.ctid FROM ",
         Tb/binary,
-        "   WHERE to_id = $1 ORDER BY id ASC LIMIT $2"
+        " AS q WHERE q.to_id = $1"
+        "   AND NOT EXISTS (SELECT 1 FROM public.msg_journal_c2c_cutover AS c"
+        "     WHERE c.partition_key = 'c2c:' || least(q.from_id,q.to_id)::text"
+        "       || ':' || greatest(q.from_id,q.to_id)::text"
+        "       AND c.activated_at IS NOT NULL AND q.conv_seq >= c.conv_start_seq)"
+        "   ORDER BY q.id ASC LIMIT $2"
         " )"
     >>,
     case elib_pg:execute(Sql, [ToUid, Limit]) of

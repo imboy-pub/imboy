@@ -181,15 +181,23 @@ read_latest_for_conversation_test_() ->
                 {'query', 2, fun(Sql, Params) ->
                     ?assertNotEqual(
                         nomatch,
-                        binary:match(Sql, <<"SELECT DISTINCT ON (CASE WHEN from_id = $1 THEN to_id ELSE from_id END)">>)
+                        binary:match(
+                            Sql,
+                            <<"SELECT DISTINCT ON (CASE WHEN from_id = $1 THEN to_id ELSE from_id END)">>
+                        )
                     ),
                     ?assertNotEqual(
                         nomatch,
-                        binary:match(Sql, <<"ORDER BY CASE WHEN from_id = $1 THEN to_id ELSE from_id END, server_ts DESC NULLS LAST, id DESC">>)
+                        binary:match(
+                            Sql,
+                            <<"ORDER BY CASE WHEN from_id = $1 THEN to_id ELSE from_id END, server_ts DESC NULLS LAST, id DESC">>
+                        )
                     ),
                     ?assertNotEqual(
                         nomatch,
-                        binary:match(Sql, <<"ORDER BY server_ts DESC NULLS LAST, id DESC LIMIT $3">>)
+                        binary:match(
+                            Sql, <<"ORDER BY server_ts DESC NULLS LAST, id DESC LIMIT $3">>
+                        )
                     ),
                     ?assertEqual([Uid, Since, Limit], Params),
                     {ok, []}
@@ -563,12 +571,19 @@ delete_by_msg_ids_and_to_id_empty_list_test_() ->
 %% delete_overflow_msg/2 测试
 %% ===================================================================
 
-delete_overflow_msg_test_() ->
-    ?WITH_MECKS(
+delete_overflow_msg_test() ->
+    pure_mock_fixture:with_mocks(
         [
-            ?MOCK_ENV,
             {elib_pg, [
-                {'execute', 2, fun(_Sql, _Params) -> {ok, 0} end}
+                {'execute', 2, fun(Sql, [1, 100]) ->
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"(tableoid, ctid) IN">>)),
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"q.to_id = $1">>)),
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"c.activated_at IS NOT NULL">>)),
+                    ?assertNotEqual(
+                        nomatch, binary:match(Sql, <<"q.conv_seq >= c.conv_start_seq">>)
+                    ),
+                    {ok, 0}
+                end}
             ]}
         ],
         fun() ->
