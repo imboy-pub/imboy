@@ -1,7 +1,7 @@
 -module(msg_journal_lease_revoke_wiring_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-%% M04-C wiring: the three PG revocation entries must hand the Journal fence
+%% M04-C wiring: the PG revocation entries must hand the Journal fence
 %% rotation off best-effort — the revocation result itself never depends on
 %% the Journal being available.
 wiring_test_() ->
@@ -10,7 +10,10 @@ wiring_test_() ->
         fun bump_in_tx_publishes_user_fence_after_commit/0,
         fun device_delete_publishes_device_fence/0,
         fun denylist_add_publishes_relation_fences_both_ways/0,
-        fun denylist_add_failure_skips_rotation/0
+        fun denylist_add_failure_skips_rotation/0,
+        fun friend_delete_rotates_both_directions/0,
+        fun friend_delete_failure_skips_rotation/0,
+        fun friend_delete_without_active_relation_skips_rotation/0
     ]}.
 
 setup() ->
@@ -23,7 +26,7 @@ setup() ->
 
 cleanup(Saved) ->
     lists:foreach(
-        fun(M) -> catch meck:unload(M) end,
+        fun(M) -> lists:member(M, meck:mocked()) andalso meck:unload(M) end,
         [
             msg_journal_lease_revoke,
             elib_pg,
@@ -31,6 +34,7 @@ cleanup(Saved) ->
             user_device_repo,
             olm_identity_repo,
             user_denylist_repo,
+            friend_repo,
             epgsql
         ]
     ),
@@ -83,4 +87,26 @@ denylist_add_failure_skips_rotation() ->
     meck:expect(user_denylist_repo, add, 3, {error, pg_down}),
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual({error, pg_down}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
+
+friend_delete_rotates_both_directions() ->
+    ok = meck:new(friend_repo, [non_strict, no_link]),
+    meck:expect(friend_repo, delete_relationship, 2, {ok, true}),
+    meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
+    ?assertEqual(ok, friend_ds:delete(31, 32)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_relation, [31, 32])),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_relation, [32, 31])).
+
+friend_delete_failure_skips_rotation() ->
+    ok = meck:new(friend_repo, [non_strict, no_link]),
+    meck:expect(friend_repo, delete_relationship, 2, {error, pg_down}),
+    meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
+    ?assertEqual({error, pg_down}, friend_ds:delete(31, 32)),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
+
+friend_delete_without_active_relation_skips_rotation() ->
+    ok = meck:new(friend_repo, [non_strict, no_link]),
+    meck:expect(friend_repo, delete_relationship, 2, {ok, false}),
+    meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
+    ?assertEqual(ok, friend_ds:delete(31, 32)),
     ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).

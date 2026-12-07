@@ -13,7 +13,7 @@
 -export([friend_fields_batch/3]).
 -export([confirm_friend/7]).
 -export([insert_pending/4, find_pending/2, delete_pending/2]).
--export([delete/2]).
+-export([delete/2, delete_relationship/2]).
 -export([move_to_category/3]).
 -export([change_remark/3]).
 -export([set_category_by_cid/3]).
@@ -200,16 +200,26 @@ count_by_uid(UID) ->
 %% @return ok | {error, any()}
 -spec delete(integer(), integer()) -> ok | {error, any()}.
 delete(FromID, ToID) ->
+    case delete_relationship(FromID, ToID) of
+        {ok, _} -> ok;
+        {error, _} = Error -> Error
+    end.
+
+-spec delete_relationship(integer(), integer()) -> {ok, boolean()} | {error, term()}.
+delete_relationship(FromID, ToID) ->
     Tb = tablename(),
     Sql = <<
         "DELETE FROM ",
         Tb/binary,
         " WHERE (from_user_id = $1 AND to_user_id = $2)"
         "    OR (from_user_id = $2 AND to_user_id = $1)"
+        " RETURNING status"
     >>,
-    case elib_pg:execute(Sql, [FromID, ToID]) of
-        {ok, _} -> ok;
-        {error, Reason} -> {error, Reason}
+    case elib_pg:query(Sql, [FromID, ToID]) of
+        {ok, Rows} ->
+            {ok, lists:any(fun(#{<<"status">> := Status}) -> Status =:= 1 end, Rows)};
+        {error, _} = Error ->
+            Error
     end.
 
 %% @doc 移动好友到指定分类

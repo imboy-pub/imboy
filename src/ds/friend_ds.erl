@@ -483,12 +483,23 @@ pending_status(FromID, ToID) ->
 %% @return ok | {error, Reason}
 -spec delete(integer(), integer()) -> ok | {error, any()}.
 delete(FromID, ToID) ->
-    Result = friend_repo:delete(FromID, ToID),
-    %% 【缓存一致性修复】删除后主动失效缓存
-    case Result of
-        ok -> invalidate_cache(FromID, ToID);
-        {error, _} -> Result
+    case friend_repo:delete_relationship(FromID, ToID) of
+        {ok, true} ->
+            rotate_deleted_relationship(FromID, ToID),
+            invalidate_cache(FromID, ToID);
+        {ok, false} ->
+            invalidate_cache(FromID, ToID);
+        {error, _} = Error ->
+            Error
     end.
+
+rotate_deleted_relationship(From, To) when
+    is_integer(From), From > 0, is_integer(To), To > 0, From =/= To
+->
+    ok = msg_journal_lease_revoke:rotate_relation(From, To),
+    msg_journal_lease_revoke:rotate_relation(To, From);
+rotate_deleted_relationship(_, _) ->
+    ok.
 
 %% @doc 移动好友到分组
 %% @param FromUID 源用户ID
