@@ -1,5 +1,28 @@
 -module(enterprise_internal_access_repo).
 -moduledoc "HMAC authenticated OA integration with live business attribution checks.".
+%% Keep the two domain-specific SQL predicates byte-for-byte explicit while
+%% removing duplicated query-construction scaffolding from organization_tx/2.
+-define(APP_ORGANIZATION_SQL, <<
+    "SELECT o.id FROM organization o,enterprise_application a,"
+    "enterprise_application_credential c WHERE o.id=$1 AND a.id=$2 AND c.id=$3 "
+    "AND c.application_id=a.id AND o.status='active' AND a.status='active' "
+    "AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
+    "AND (a.organization_id=o.id OR EXISTS(SELECT 1 FROM enterprise_directory_organization_source s "
+    "WHERE s.application_id=a.id AND s.organization_id=o.id AND s.enabled "
+    "AND s.authorization_expires_at>clock_timestamp())) FOR SHARE OF o,a,c"
+>>).
+-define(INTEGRATION_SYSTEM_ORGANIZATION_SQL, <<
+    "SELECT o.id FROM organization o,enterprise_integration_system s,"
+    "enterprise_integration_access_key c,enterprise_integration_org_binding b "
+    "WHERE o.id=$1 AND s.id=$2 AND c.id=$3 AND c.integration_system_id=s.id "
+    "AND b.system_id=s.id AND b.revoked_at IS NULL "
+    "AND b.organization_id=o.id AND b.enabled "
+    "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
+    "AND o.status='active' AND s.status='active' AND c.status='active' "
+    "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
+    "FOR SHARE OF o,s,c,b"
+>>).
+
 -export([
     organization_tx/2,
     workspace_tx/4,
@@ -8,8 +31,16 @@
     resolve_or_unbound_tx/3
 ]).
 
+%% Keep domain-specific SQL and guards in the selector; execute both through
+%% one shared query/result path so the fail-closed contract cannot drift.
+organization_tx(Conn, Ctx) ->
+    case organization_query(Ctx) of
+        {ok, Sql, Params} -> allowed_query(Conn, Sql, Params);
+        error -> {error, organization_boundary_violation}
+    end.
+
 %% App (ib_int_) boundary clause — byte-identical to the pre-BE03 behaviour.
-organization_tx(Conn, #{
+organization_query(#{
     authentication := hmac,
     organization_id := Org,
     application_id := App,
@@ -17,24 +48,13 @@ organization_tx(Conn, #{
 }) when
     is_integer(Org), Org > 0, is_integer(App), App > 0, is_integer(Cred), Cred > 0
 ->
-    Sql = <<
-        "SELECT o.id FROM organization o,enterprise_application a,"
-        "enterprise_application_credential c WHERE o.id=$1 AND a.id=$2 AND c.id=$3 "
-        "AND c.application_id=a.id AND o.status='active' AND a.status='active' "
-        "AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
-        "AND (a.organization_id=o.id OR EXISTS(SELECT 1 FROM enterprise_directory_organization_source s "
-        "WHERE s.application_id=a.id AND s.organization_id=o.id AND s.enabled "
-        "AND s.authorization_expires_at>clock_timestamp())) FOR SHARE OF o,a,c"
-    >>,
-    allowed(elib_pg:query(Conn, Sql, [Org, App, Cred]));
+    {ok, ?APP_ORGANIZATION_SQL, [Org, App, Cred]};
 %% Integration system (ibs_) boundary clause (BE03, surgery §A.8): parallel
-%% guard clause, the App clause above stays verbatim. BE17 (ADR-000-13/14 F-2,
-%% amending ADR-03): binding availability = enabled + not expired + org pinned
-%% + active key on an active system. Admin Owner confirmation
-%% (confirmed_owner_user_id, written only via /api/adm) is retained as an
-%% optional governance/audit path and is NO LONGER a precondition — binding
+%% guard clause. BE17 (ADR-000-13/14 F-2, amending ADR-03): binding availability
+%% = enabled + not expired + org pinned + active key on an active system.
+%% Admin Owner confirmation remains an optional governance/audit path; binding
 %% and ownership are independent relations (ADR-000-13 item 8).
-organization_tx(Conn, #{
+organization_query(#{
     authentication := hmac,
     organization_id := Org,
     source_kind := integration_system,
@@ -43,20 +63,9 @@ organization_tx(Conn, #{
 }) when
     is_integer(Org), Org > 0, is_integer(SysId), SysId > 0, is_integer(Cred), Cred > 0
 ->
-    Sql = <<
-        "SELECT o.id FROM organization o,enterprise_integration_system s,"
-        "enterprise_integration_access_key c,enterprise_integration_org_binding b "
-        "WHERE o.id=$1 AND s.id=$2 AND c.id=$3 AND c.integration_system_id=s.id "
-        "AND b.system_id=s.id AND b.revoked_at IS NULL "
-        "AND b.organization_id=o.id AND b.enabled "
-        "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
-        "AND o.status='active' AND s.status='active' AND c.status='active' "
-        "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
-        "FOR SHARE OF o,s,c,b"
-    >>,
-    allowed(elib_pg:query(Conn, Sql, [Org, SysId, Cred]));
-organization_tx(_, _) ->
-    {error, organization_boundary_violation}.
+    {ok, ?INTEGRATION_SYSTEM_ORGANIZATION_SQL, [Org, SysId, Cred]};
+organization_query(_) ->
+    error.
 
 workspace_tx(Conn, Ctx, WorkspaceId, LockMode) when is_integer(WorkspaceId), WorkspaceId > 0 ->
     case organization_tx(Conn, Ctx) of
@@ -81,9 +90,22 @@ workspace_tx(Conn, Ctx, WorkspaceId, LockMode) when is_integer(WorkspaceId), Wor
 workspace_tx(_, _, _, _) ->
     {error, organization_boundary_violation}.
 
+allowed_query(Conn, Sql, Params) ->
+    allowed(elib_pg:query(Conn, Sql, Params)).
+
 allowed({ok, [_]}) -> ok;
 allowed({ok, []}) -> {error, organization_boundary_violation};
 allowed({error, _}) -> {error, security_gate_closed}.
+
+resolve_bound_organization_tx(Conn, Ctx, Org) ->
+    Bound = Ctx#{organization_id => Org},
+    case organization_tx(Conn, Bound) of
+        ok ->
+            {ok, Bound};
+        Error ->
+            log_db_error(#{stage => integration_organization_boundary, reason => Error}),
+            Error
+    end.
 
 %% Organization is business addressing, not a tenant. A signed client may pick
 %% only the application's attribution or a live, Admin-configured source map.
@@ -145,14 +167,7 @@ resolve_integration_organization_tx(Conn, Ctx, ExternalOrgId) when is_binary(Ext
     SysId = maps:get(source_id, Ctx),
     case elib_pg:query(Conn, Sql, [SysId, ExternalOrgId]) of
         {ok, [#{<<"organization_id">> := Org}]} when is_integer(Org), Org > 0 ->
-            Bound = Ctx#{organization_id => Org},
-            case organization_tx(Conn, Bound) of
-                ok ->
-                    {ok, Bound};
-                Error ->
-                    log_db_error(#{stage => integration_organization_boundary, reason => Error}),
-                    Error
-            end;
+            resolve_bound_organization_tx(Conn, Ctx, Org);
         {ok, _} ->
             {error, organization_boundary_violation};
         {error, Reason} ->
@@ -192,16 +207,9 @@ resolve_or_unbound_tx(Conn, Ctx, ExternalOrgId) when is_binary(ExternalOrgId) ->
                     not expired(maps:get(<<"authorization_expires_at">>, Row)),
             case Usable of
                 true ->
-                    Bound = Ctx#{organization_id => maps:get(<<"organization_id">>, Row)},
-                    case organization_tx(Conn, Bound) of
-                        ok ->
-                            {ok, Bound};
-                        Error ->
-                            log_db_error(#{
-                                stage => integration_organization_boundary, reason => Error
-                            }),
-                            Error
-                    end;
+                    resolve_bound_organization_tx(
+                        Conn, Ctx, maps:get(<<"organization_id">>, Row)
+                    );
                 false ->
                     {error, organization_boundary_violation}
             end;
