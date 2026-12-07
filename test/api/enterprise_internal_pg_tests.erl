@@ -206,7 +206,9 @@ error_envelope_status_test() ->
             <<"internal_error">> => 500,
             <<"version_conflict">> => 409,
             <<"resource_conflict">> => 409,
-            <<"seat_limit_exceeded">> => 409
+            <<"seat_limit_exceeded">> => 409,
+            %% human-link/CS 会话门（BE13 域增补）
+            <<"cs_session_required">> => 409
         },
         ?assertEqual(
             lists:sort(maps:keys(Expected)), lists:sort(enterprise_internal_error:codes())

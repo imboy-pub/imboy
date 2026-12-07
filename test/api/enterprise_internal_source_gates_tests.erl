@@ -158,9 +158,14 @@ t_bucket_lifecycle() ->
         Key = {internal_read, <<"lifecycle:probe">>},
         {ok, 999} = enterprise_internal_rate:check(internal_read, Key),
         {ok, 999, _} = throttle:peek(internal_read, Key),
-        %% 窗口 reset（throttle_ets:reset 全清 scope 计数）：键至多活一个窗口
-        NextReset = erlang:system_time(millisecond) + 60000,
-        ok = throttle_driver:reset(internal_read, NextReset),
+        %% 窗口 reset：overlay 版 throttle_ets 的 reset/2 只清**旧 generation**
+        %% 计数（防 stale timer 清新用量）；纪元推进由 current/1 在 Deadline
+        %% 过期后惰性完成。测试把 Deadline 回拨 1ms → reset 内的 current()
+        %% 即推进新 generation 并清掉本键旧计数（「键至多活一个窗口」语义）。
+        true = ets:update_element(
+            throttle_state_table, internal_read, {4, throttle_time:now() - 1}
+        ),
+        ok = throttle_driver:reset(internal_read, throttle_time:now() + 60000),
         {ok, 1000, _} = throttle:peek(internal_read, Key),
         ok
     after

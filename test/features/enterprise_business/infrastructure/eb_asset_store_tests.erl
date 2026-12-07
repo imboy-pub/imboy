@@ -24,7 +24,8 @@ edge_download_location_is_private_and_fails_closed_test() ->
         end),
         Identity = #{driver => garage, key => <<"private-key">>},
         meck:expect(attachment_storage, frozen_location, fun(_, _) -> {ok, Identity} end),
-        meck:expect(attachment_storage_garage, presign_snapshot, fun(Actual, 600) ->
+        %% V3 TTL 封顶：EB presign 60s（冻结矩阵 eb/seat/visitor 档上限）。
+        meck:expect(attachment_storage_garage, presign_snapshot, fun(Actual, 60) ->
             ?assertEqual(Identity, Actual),
             {ok, <<"https://synthetic.invalid/signed">>}
         end),

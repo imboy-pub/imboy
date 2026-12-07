@@ -447,9 +447,19 @@ t_integration_happy_path(C) ->
     ?assertNot(maps:is_key(application_organization_id, Ctx)),
     ?assertNot(maps:is_key(application_key, Ctx)),
     ?assertEqual(
-        [authentication, credential_id, organization_id, principal_user_id, source_id, source_kind],
+        [
+            authentication,
+            credential_id,
+            integration_system_id,
+            organization_id,
+            principal_user_id,
+            source_id,
+            source_kind
+        ],
         lists:sort(maps:keys(Ctx))
     ),
+    %% BE13 域增补：system 腿 ctx 携带 integration_system_id（真源=ibs 行 id）
+    ?assertEqual(SysId, maps:get(integration_system_id, Ctx)),
     %% nonce 恰 1 行 + key last_used 触碰（复用本头组跑一次成功认证）
     Headers = signed_headers(
         maps:get(prefix, Key),
