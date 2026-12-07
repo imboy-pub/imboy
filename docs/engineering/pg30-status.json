@@ -1,0 +1,813 @@
+{
+  "plan_id": "IMBOY_PG30_CLOSEOUT_20261207",
+  "state": "HANDOFF_READY",
+  "started_at": null,
+  "coordinator": null,
+  "backend_path": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy",
+  "backend_branch": "work/pg30-closeout",
+  "backend_base": "24e60cb8b",
+  "client": {
+    "root": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboyapp",
+    "baseline": "8dfe00c43",
+    "authorized": [
+      "Xiaomi MI 8 UD",
+      "macOS App",
+      "macOS Web"
+    ],
+    "android_qa_application_id": "pub.imboy.app.pg30qa",
+    "isolation": "小米独立 QA 包已安装，保留原广州客服包。macOS 隔离集成测试独立存储，普通窗口未通过。Web 初始验收使用独立 Chrome profile。",
+    "isolated_backend_runtime": {
+      "state": "RUNNING_ISOLATED_FIXTURE",
+      "bind": "127.0.0.1:19381",
+      "backend_pid": 13788,
+      "command_session": 2778,
+      "owned_postgres": "../evidence/client-live.9svvv0y5/owned-container",
+      "backend_log": "../evidence/client-live.9svvv0y5/backend.log",
+      "checks": "livez=200, readyz=200, isolated PG18 schema 319, local Journal bda68e9 healthy",
+      "android_build": "debug APK 已生成，manifest pub.imboy.app.pg30qa，versionCode 1；小米 MI 8 UD 安装成功，原 pub.imboy.app.demo.customer_alpha 仍在；本次 adb reverse TCP 19381。",
+      "next": "预建正确切换映射的干净会话，验证端发送、补拉、端上 ID/conv_seq 全量对账；当前为在线单向收件，普通 macOS 窗口及 Web 未验过。",
+      "web_build": "JS debug build 通过，127.0.0.1:19382（会话6726），已验静态入口、指定来源 CORS 和本地 WS bootstrap。Wasm dry-run 提示插件不兼容。",
+      "synthetic_fixture": "仅 pg30-client-live 隔离库，UID 71001/71002/71003 和 6 条双向好友关系已核对。",
+      "android_launch": "MI 8 UD 的 pub.imboy.app.pg30qa 使用合成账号进入消息主界面。进程日志记录登录 HTTP 200 和 WS connecting -> connected，均指向 127.0.0.1:19381。拒绝了输入法第三方权限提示。",
+      "macos_build": "debug arm64 构建通过（94230），Info.plist CFBundleIdentifier 为 pub.imboy.app。未启动客户端，避免与现有 macOS App 共用存储身份；拟使用已有 macOS storage isolation 集成入口验证。",
+      "web_ui": "独立系统 Chrome 新 profile 同样复现 AccountStorageInventoryUnavailableException。首次 IndexedDB 打开成功，目录 v1 含 blocks/files；底层失败待定位。证据 ../evidence/client-chrome-startup.log 与 client-chrome-idb.log。",
+      "web_inventory_tests": "存储清点 Flutter 单测 6/6；Chrome fresh schema 1 通过、1 失败，旧断言预期 41、实际 42，与启动失败分别记录。日志 ../evidence/client-chrome-schema-test.log。",
+      "macos_login": "仅 flutter test -d macos 的隔离存储测试进程通过 1/1：合成账号进入主界面，补齐隔离环境 WS 限流规则后自动重连。日志 ../evidence/client-macos-login-signed.log:1488。用户反馈桌面上打开的 macOS App 没有登录成功，常规窗口的登录仍待实测，不能用隔离进程结果核销。",
+      "web_diagnostic_attempt": "仅临时插桩隔离 Web 生成物，诊断浏览器这轮出现 Failed to fetch，未取得包装异常的底层值。已恢复原 JS。日志 ../evidence/client-chrome-inventory-cause-direct.log。",
+      "wal_c2c_fixture": "在线冒烟：隔离会话 c2c:71001:71002 按先 PG cutover mapping 后 Ra ownership 顺序激活。Backend 注入合成发送方上下文调用 C2C，pg30-android-wal-smoke-2 获 WAL ACK seq=1、PG msg_store 同 ID seq=1、小米同 ID 存储与设备 ACK，UI 显示正文。证据 ../evidence/client-live.9svvv0y5/android-wal-smoke-2.log。此前会话 71001/71003 仅设 Ra，投影 no_active_cutover，补建 PG mapping 时高水位已1，映射与 WAL 起点不一致，标为污染夹具，不用于正式验收。",
+      "android_offline_reconnect": {
+        "scope": "PG 正常。只 force-stop 小米独立 QA 包，确认进程消失；合成 Backend 发送端进入生产 WAL 接收逻辑；启动原包后自动同步。",
+        "expected": [
+          [
+            "pg30-android-wal-offline-3",
+            2
+          ],
+          [
+            "pg30-android-wal-offline-4",
+            3
+          ]
+        ],
+        "retry": "对 offline-3 原 ID、原客户端时间及载荷重试，ACK 仍为 seq 2；PG 每个 ID 恰一行。",
+        "terminal": "小米保存两个精确 ID、设备 ACK 均获服务端确认，聊天界面两条各出现一次。端上序号尚未导出。",
+        "evidence": [
+          "../evidence/client-live.9svvv0y5/android-offline-commit.log",
+          "../evidence/client-live.9svvv0y5/android-offline-projection.log",
+          "../evidence/client-live.9svvv0y5/android-offline-terminal.log"
+        ],
+        "remaining": "离线队列裁剪后 344 条终端逐条对账；客户端本地 conv_seq 导出；正式停库窗口。"
+      },
+      "android_overflow_threshold": "PG 在线，小米 QA 进程停止。WAL 确认 clip-5 seq4、clip-6 seq5。添加 5000 条隔离 PG filler，实际队列 5003，调用生产 delete_overflow_msg(71001,4) 裁剪 4 条，余 4999，两条 WAL pending 仍各存在。移除对应 4996 条剩余 filler 后重开 QA，界面中两条各出现一次。只验两条 WAL 跨真实阈值，端上全量 344 ID/seq 尚未核对。证据 ../evidence/client-live.9svvv0y5/android-clip-{commit,trim,terminal}.log。"
+    }
+  },
+  "additional_worktrees": [
+    {
+      "repo": "imboy-journal",
+      "path": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-journal",
+      "branch": "work/pg30-c2g-journal",
+      "base": "2849a6b"
+    }
+  ],
+  "active_processes": [],
+  "cards": {
+    "T0": "STATIC_COMPLETE",
+    "T1": "ANDROID_THRESHOLD_SMOKE_PASS_FULL_LEDGER_PENDING",
+    "T2": "FOCUSED_PASS",
+    "T3": "WAL_RUNTIME_VERIFIED",
+    "T4": "SHORT_PASS",
+    "T5": "PASS_C2C_SCOPE",
+    "T6": "PENDING",
+    "T7": "C2G_TEXT_REAL_WS_SHORT_OUTAGE_PASS",
+    "T8": "C2S_SYNC_FAILURE_PROBED_TRUST_NOTICE_PG_OFFLINE_PASS",
+    "T9": "REAL_WS_OUTAGE_UNAVAILABLE_CONFIRMED",
+    "T10": "PENDING"
+  },
+  "card_handoffs": {
+    "T9": {
+      "rtc_real_authorization_bridge": "真实隔离 PG18 存储 RTC 功能开关，两个真实测试账号/设备签发通话租约。移除测试 VM 的 pgsql pool 后，Backend 实际验签并提交 offer/answer/bye，旧游标冲突后重读成功，回放为 ended，重复和迟到信令受控。首次夹具误调用私有 on_load 函数，移除后复验通过。",
+      "rtc_delivery_guard_live": "隔离 PG 签发两端真实通话租约，移除测试 VM 的 PG 池后提交 OFFER，再直接调用受限连接的 WebSocket 回调。真实 WAL 事件能生成预期 JSON；缺接收租约、替换 payload、Ra 关系撤权均拒绝。",
+      "rtc_delivery_atomic_lease": "Journal Ra 状态机 v11 在同一状态和准入时刻验证同租户互为对端的两个 proof。OTP28/29 公开 API 回归各通过，验证对端设备撤权后双端拒绝且发送方单独租约仍有效。注入当前 Journal 候选后，Backend 真实签名与受限回调定向回归通过。常规 Backend 构建仍锁定 7c9b4c4。",
+      "rtc_delivery_phase_guard": "按当前信令之后的 WAL 序号读取，拒绝已被应答或终态取代的信令。Ra 原子检查观察到的分区头和双端租约；分区头变化时在同一时限内继续读取。隔离 Backend 验证 BYE 可下发而终态后的旧 OFFER 被拒绝；OTP28/29 公开 API 各通过并验证过期分区头被拒绝。未做持续并发压测。",
+      "rtc_delivery_phase_evidence": [
+        "../evidence/t9-rtc-head-api-otp28.log",
+        "../evidence/t9-rtc-head-api-otp29.log",
+        "../evidence/t9-rtc-head-backend.log"
+      ],
+      "rtc_delivery_atomic_evidence": [
+        "../evidence/t9-rtc-pair-api-otp28.log",
+        "../evidence/t9-rtc-pair-api-otp29.log",
+        "../evidence/t9-rtc-pair-backend.log"
+      ],
+      "rtc_delivery_guard_evidence": "../evidence/t9-webrtc-rtc-delivery-live.log",
+      "rtc_delivery_connection_dedup": "同一 WebSocket 回调状态按已下发 EventId 去重，失败不消耗 ID，缓存按单调时间清理。隔离回归验证重复只输出一次、过期清理、伪造帧后真实帧仍可下发；1024 条容量满时，确认有效的新信令显式触发 1013。尚未实现过载重试与跨连接去重。",
+      "rtc_delivery_connection_evidence": "../evidence/t9-rtc-dedup-backend.log",
+      "rtc_media_authorization": "现有 Flutter 接听后调用 /api/v1/rtc/room/join，随后连接 LiveKit。Backend 的 C2C 房间授权已加入 RTC 功能开关和双向好友/黑名单检查，查询不可用返回业务码 503，明确拒绝不签发 token。逻辑 EUnit 13 条通过。该路径仍使用 PG 关系读取，未接 Ra 通话租约，实际 HTTP/LiveKit 停库链路待验证。",
+      "rtc_media_room_pg": "隔离 PG18 克隆库用实际双向关系签发并验签 LiveKit 入房令牌；反向拉黑并失效缓存后拒签。移除 Backend 测试 VM 的 PG 池后，热关系缓存仍签发，清缓存后返回 unavailable。HTTP handler 直调单独验证业务码 503。热缓存签发不能作为 30 分钟或撤权验收证据，仍需可信通话租约和 Ra 撤权/过期复核。",
+      "rtc_media_uncached": "已关闭上轮发现的热缓存签发路径。当前 C2C Media 授权用单条无缓存 PG 查询检查双方好友关系及双向黑名单，同一查询拒绝恢复中的只读节点。隔离 PG18 实测反向拉黑无需失效缓存即拒签；撤掉测试 VM 的 PG 池时，即使旧好友缓存仍命中也返回不可用。当前停库入房仍缺 Ra 通话租约签发。",
+      "rtc_media_journal_grant": "内部签发路径使用双方服务端签名通话租约、当前 active Journal 状态及 Ra 分区头/撤权原子检查。按租户、双方和通话隔离 LiveKit 房间，令牌期限受双方租约、通话及既有上限约束。隔离 PG18 签发租约后移除测试进程 PG 池，双方获同房间设备绑定令牌；未接听、已结束、通话不匹配、活跃通话期间对端设备撤权均拒签。逻辑回归 13 条通过。",
+      "rtc_media_answer_race": "内部签发路径在 ringing 时用同一游标等待已提交 ANSWER，受请求、租约和呼叫时限约束。隔离真实 Ra 通过追踪确认入房请求先等待，提交 ANSWER 后双方得到同一房间；未应答请求在 100ms 预算内拒绝续等，撤权及挂断仍拒签。HTTP 接入待验证。",
+      "rtc_media_answer_race_evidence": [
+        "../evidence/t9-rtc-answer-race.log",
+        "../evidence/t9-rtc-answer-race-eunit.log"
+      ],
+      "rtc_media_session_binding": "Ra v15 从已核验 lease proof 派生设备和认证会话哈希，随 OFFER/ANSWER 写入通话索引。媒体授权只给实际发起/接听的两份身份；隔离测试移除 PG 池后，双方同房间入房令牌成功，同设备另一有效签名会话作为申请人或对端均拒绝。OTP28/29 各 14 条定向回归通过。",
+      "rtc_multidevice_stop_ringing": "Ra v16 同一次检查接听设备与被叫另一设备的租约和分区头。Backend 精确绑定已提交 ANSWER、摘要和接听设备，向旁设备下发原协议 BYE(reason=answered_elsewhere)，不写额外 WAL。真实三条回环 WS 在 PG 池移除后两台被叫设备先收 OFFER，接听者无合成 BYE，另一设备只收一次，ANSWER 重试无重复，WAL 仍只有 OFFER 和 ANSWER。OTP28/29 各 14 条回归通过。",
+      "rtc_winner_signal_control": "Ra v17 在追加时按 OFFER/ANSWER 绑定鉴别设备和登录会话。重复确认同时校验分区头与租约；下发复验当前获胜会话，防止接听前已提交的旁设备 candidate 在接听后迟到。隔离三条 WS、PG 池移除后，旁设备 BYE、照抄 ANSWER 和重试旧 candidate 均拒绝；延迟注入已提交旧 candidate 不出帧，获胜设备 BYE 正常提交并下发。OTP28/29 各 14 项通过。",
+      "rtc_winner_signal_evidence": [
+        "../evidence/t9-rtc-winner-v17-ws.log",
+        "../evidence/t9-rtc-winner-v17-otp28.log",
+        "../evidence/t9-rtc-winner-v17-otp29.log"
+      ],
+      "rtc_multidevice_stop_ringing_evidence": [
+        "../evidence/t9-rtc-sibling-ws.log",
+        "../evidence/t9-rtc-sibling-otp28.log",
+        "../evidence/t9-rtc-sibling-otp29.log"
+      ],
+      "rtc_media_session_binding_limits": "绑定设备和 access token 会话，不能区分使用同一 token 的并行 WS。旧 v14 及以前事件无绑定，内部授权拒绝当轮旧通话，需重新发起。多设备停止响铃有回环证据；HTTP 入口、真实媒体及实际终端 UI 待验。",
+      "rtc_media_socket_lookup": "同节点 Backend 内部按可信登录会话和对端用户查 WebSocket 通话租约，无需 Flutter 提交通话 ID。候选按 Ra 中已提交的 OFFER/ANSWER 会话绑定筛选，错误会话、非获胜设备、多个候选拒绝。隔离 3 条真实 WS，PG 池移除后主叫、获胜被叫从实际连接取得同房间令牌；第三台无关设备不响应查找时仍成功。首次新用例夹具未先消费 stop-ringing 帧，调整观测顺序后通过。",
+      "rtc_media_socket_lookup_limits": "已接到 opt-in HTTP Native token 路由。只支持同 BEAM 持有双方租约；本方同设备还有无响应连接时可能被拒；不同 token 和设备绑定，不区分同 token 的并行 socket。",
+      "rtc_media_signed_http": "现有 /api/v1/rtc/room/join opt-in 接入同节点 WS 通话租约和 Ra；请求必须通过独立配置的原有 app HMAC，严格 Native tk 排除带 dsid 的 Web JWT，使用 token 设备和会话哈希，忽略 body DID。群分支仍重验普通 PG token。隔离实际 HTTP 中间件、真实路由和三条回环 WS，移除 PG 池后双方 200/code 0、验签同房间；未接听设备 503、错误 HMAC 902、Web JWT HTTP 401。",
+      "rtc_media_signed_http_limits": "实验开关默认关闭；须通过部署注入 app 签名密钥，默认不提供密钥。仅同 BEAM，测试未运行全量生产 middleware、客户端真机或 LiveKit 音视频。不覆盖实际 PG 容器 30 分钟停机。正式接线须同步更新 Journal 依赖锁和 app 密钥轮换机制。",
+      "rtc_transport_real_pg_short": "另外创建独占 pg30-rtc-short PG18 容器，回环固定端口，从合成库克隆。OFFER 与租约在停机前建立；docker stop 后独立 TCP 探测拒绝，期间两个真实 WS 心跳、ANSWER、同 ID 重试、多设备停止响铃及签名 HTTP 入房通过。断开至少 2325ms，附属设备及伪造凭证的拒绝断言通过。相同端口恢复后 SELECT 1 通过，随后清理本轮容器。日志最后一行沿用旧夹具 pool removal 的提示，本轮实际使用 docker stop，未移除池。最初恢复探针未处理 connect exit 和 Docker 动态端口重分配，改为独立探针和固定绑定后全程通过。",
+      "rtc_transport_real_pg_short_limits": "使用已建立的通话及短停库；没有连接 LiveKit 媒体、测试真实 Flutter 或执行 20＋30 分钟。不验证客户端入房回复与媒体流的最终可见性。",
+      "rtc_transport_real_pg_short_evidence": "../evidence/t9-rtc-real-pg-short.log",
+      "rtc_media_signed_http_evidence": "../evidence/t9-rtc-signed-http-join.log",
+      "rtc_media_socket_lookup_evidence": "../evidence/t9-rtc-room-ws-lookup.log",
+      "rtc_media_session_binding_evidence": [
+        "../evidence/t9-rtc-media-connection-binding.log",
+        "../evidence/t9-rtc-media-binding-otp28.log",
+        "../evidence/t9-rtc-media-binding-otp29.log"
+      ],
+      "rtc_media_journal_grant_limits": "已由 opt-in HTTP 路由复用。真实 Flutter 发 ANSWER 后立即 join 的完整路径仍待验证；跨节点租约仍需可信路由或校验。撤权测试覆盖新的签发，已发 LiveKit token 和已入房会话撤销及网络媒体待验。",
+      "rtc_media_journal_grant_evidence": [
+        "../evidence/t9-rtc-journal-media.log",
+        "../evidence/t9-rtc-journal-media-eunit.log"
+      ],
+      "rtc_media_uncached_evidence": [
+        "../evidence/t9-rtc-room-uncached-pg.log",
+        "../evidence/t9-rtc-room-uncached-eunit.log"
+      ],
+      "rtc_media_authorization_evidence": [
+        "../evidence/t9-rtc-room-policy-eunit.log",
+        "../evidence/t9-rtc-room-policy-pg.log",
+        "../evidence/t9-rtc-room-policy-handler.log"
+      ],
+      "rtc_submit_head": "Backend 内部 submit 从已授权会话重建 WAL 游标，并发头冲突沿已读游标和原请求预算重读。返回持久事件 ID、序号和下发 proof；精确重试仅在 Ra 仍授权时返回 duplicate。隔离 PG 池移除后两次并发 OFFER 仅写一条，重复结果各一份；已撤设备不能取得 duplicate，回环 WS 收到双向帧。",
+      "rtc_wal_capacity": "Journal Ra v12 起的新 RTC 事件受共享事件数、payload 字节、幂等项和分区预算各十分之一约束；每条 payload 上限 1024 字节，事件 ID 和幂等键各 128 字节，只允许固定事件字段。RTC 达上限后拒绝新 RTC，原 ID 重试和普通 WAL 写入仍可通过。旧版本日志按原规则重放。OTP28/29 各 12 条租约/容量用例和 1 条真实 Ra API 用例通过，未做滚动升级。",
+      "rtc_wal_call_index": "Ra v13 同一次应用追加 WAL 和轻量通话索引。按租户、双方和通话键读取，仅返回该通话最多 257 条元数据及分区头；元数据方向绑定 Ra proof，动作、哈希和字段集受限。真实 API 测试验证逆向参与者读取同通话、不同通话键为空；OTP28/29 各 13 项通过。",
+      "rtc_indexed_backend": "Backend submit 和内部媒体授权改用 v13 按通话读取，用同一快照分区头执行并发复核。隔离 PG 池移除后，真实 Ra 验证同桶两通呼叫分别恢复 ended 与 ringing，均取得头 4；并发重复、撤权、JSON/v2 下发和 ANSWER 等待回归通过。首次夹具用无上限读按单条断言，改用 limit=1 后通过。",
+      "rtc_indexed_delivery": "Backend 下发改用 v13 单通话索引，一次读取命中已提交事件和同通话后续终态；Ra 复核分区头和双端租约，遇分区变化有界重读。本次真实回环 WebSocket/隔离 Ra 复验 JSON/v2、错事件 ID、缺另一通话租约、终态后的旧 OFFER，以及同分区其他通话活动时当前 BYE 可下发。",
+      "rtc_indexed_delivery_evidence": "../evidence/t9-rtc-indexed-delivery.log",
+      "rtc_indexed_backend_evidence": [
+        "../evidence/t9-rtc-indexed-backend.log",
+        "../evidence/t9-rtc-indexed-media.log"
+      ],
+      "rtc_wal_reclaim": "Ra v14 添加 reclaim_expired_rtc/2，每次从固定 RTC 桶的连续前缀最多回收 128 条，使用已复制的 Ra 准入时间和 35001ms 保留期，释放元数据、通话索引及去重占用。普通消费者 checkpoint 不得清理 RTC。OTP28/29 各 14 项定向通过，状态机测试覆盖提前拒绝回收、保留另一活跃通话、重复回收及重新准入。隔离 Backend v14 回环回归通过。",
+      "rtc_periodic_reclaim": "Ra leader 的 tick 轮转已过期 RTC 桶，每次最多提出一条复制回收命令，实际应用时重新检查过期。真实单节点 OTP29 Ra 静置 40 秒期间无应用命令，旧通话自动消失、活跃通话可读、释放配额后同桶新事件写入。OTP28/29 各 14 条定向通过。",
+      "rtc_periodic_reclaim_evidence": [
+        "../evidence/t9-rtc-auto-reclaim-live.log",
+        "../evidence/t9-rtc-auto-reclaim-otp28.log",
+        "../evidence/t9-rtc-auto-reclaim-otp29.log"
+      ],
+      "rtc_wal_reclaim_limits": "自动调度已接，未验证 leader 切换。v13 以前无回收索引的历史前缀会阻挡自动推进，启用前须核实 RTC 无旧历史或迁移。活跃前缀后面的过期项需等待前缀过期或推进，持续负载与物理 WAL 空间回收待验。",
+      "rtc_wal_reclaim_evidence": [
+        "../evidence/t9-rtc-reclaim-otp28.log",
+        "../evidence/t9-rtc-reclaim-otp29.log",
+        "../evidence/t9-rtc-reclaim-backend.log"
+      ],
+      "rtc_wal_call_index_limits": "Backend 提交、媒体授权和下发均使用按通话索引；RTC 已由 Ra leader 定期回收。无索引的 v10–12 非空 RTC 桶拒绝 v13 索引读及新增 RTC 写，升级前须确认无 RTC 历史或做可信索引回填，未做滚动升级。",
+      "rtc_wal_call_index_evidence": [
+        "../evidence/t9-rtc-call-index-otp28.log",
+        "../evidence/t9-rtc-call-index-otp29.log"
+      ],
+      "rtc_wal_capacity_evidence": [
+        "../evidence/t9-rtc-capacity-otp28.log",
+        "../evidence/t9-rtc-capacity-otp29.log"
+      ],
+      "rtc_prepared_ws_ingress": "WebSocket 在服务端连接已持有该通话租约时调用 Journal submit。隔离节点移除 PG 池后，真实 v2/JSON 双端上行和下发通过，OFFER/ANSWER 各一条 WAL，原样重试仍确认且对端无第二帧，无租约通话拒绝。首轮发现通用聊天解码丢 ts 后以接收时间替代，重试身份改变；已改用原信令时间并复验。",
+      "rtc_auto_lease_ws": "默认关闭的 journal_rtc_enabled 启用后，现有 OFFER 可触发发送方和接收方用实际 PG 绑定签发租约。隔离真实 WS 只注入已认证身份，不预填通话租约；收到 OFFER 后移除 PG 池并将连接切受限，ANSWER 和原帧重试仍成功，无准备的新通话拒绝。查找已准备通话按 peer+call 精确匹配。",
+      "rtc_auto_lease_ws_limits": "已补提交前接收租约确认。原帧精确重试可恢复已提交的暂时丢失投递；跨连接租约恢复、客户端实际消费反馈及持续失败最坏耗时仍待验。异节点、多设备、媒体入口和实际 30 分钟尚未验收。",
+      "rtc_offer_prepare_before_commit": "试验 WS 路由先异步收取至少一个当前对端连接的租约安装回执，再提交 OFFER；发送方本地已签租约不能绕过准备。同一 pending OFFER 原样重试合并；提交前 BYE 取消准备，迟到回执不提交。隔离真实双端验证接收侧不可签发时回明确失败且 WAL 头仍为 0，受控延迟回执的取消场景也未落 WAL；随后双端重新准备，移除 PG 池后 ANSWER 与精确重试仍通过。",
+      "rtc_exact_redelivery": "精确重试复核本地签名和 Ra 撤权后返回原已提交事件 ID 并重新投递；恢复时校验索引事件 ID 与规范派生一致。真实回环双端丢弃第一次已提交 OFFER，移除 PG 池后原帧恢复下发。同连接再重试无第二帧，改 payload 拒绝，设备撤权后无 ACK 和重投。WAL 最终仅 OFFER/ANSWER 各一条。",
+      "rtc_exact_redelivery_evidence": "../evidence/t9-rtc-exact-redelivery.log",
+      "rtc_offer_prepare_evidence": "../evidence/t9-rtc-prepare-before-commit.log",
+      "rtc_auto_lease_ws_evidence": "../evidence/t9-rtc-auto-lease-ws.log",
+      "rtc_prepared_ws_ingress_limits": "测试夹具注入真实租约到连接，后续 opt-in 已增加自动安装，安装确认边界见本卡最新记录。ACK 只证明 WAL 提交；对端缺租约/断线/下发拒绝时仍可能静默，当前精确 duplicate 可重投，跨连接恢复待补。多设备停止响铃已有隔离回环证据；跨节点、HTTP/媒体实际接线待完成。",
+      "rtc_prepared_ws_ingress_evidence": [
+        "../evidence/t9-rtc-ws-ingress.log",
+        "../evidence/t9-rtc-ws-ingress.escript",
+        "../evidence/pg30_rtc_ingress_fixture.erl"
+      ],
+      "rtc_submit_head_limits": "已接具备通话租约的 WS 上行，opt-in 已接自动签发及双端准备确认。按通话有界恢复已接入，RTC 定期回收已验证，配额压力下持续可用待验。",
+      "rtc_submit_head_evidence": [
+        "../evidence/t9-rtc-submit-live.log",
+        "../evidence/t9-rtc-submit-eunit.log"
+      ],
+      "rtc_delivery_loopback": "回环临时端口实际 Cowboy/Gun WebSocket，两个隔离账号预签通话租约并移除测试 BEAM 的 PG 池。真实 WebSocket 接收 JSON OFFER 和 v2 S2C 包裹 ANSWER；重复 OFFER 不出帧；新连接终态后不收迟到 OFFER，仍收当前 BYE。首次夹具按错误解码返回结构断言，修正后通过。",
+      "rtc_delivery_loopback_evidence": [
+        "../evidence/t9-rtc-loopback-ws.log",
+        "../evidence/t9-rtc-loopback-ws.escript",
+        "../evidence/pg30_rtc_ws_fixture.erl"
+      ],
+      "rtc_delivery_guard_limits": "已验证服务器发送侧回环网络；夹具提供已授权连接状态并直接给回调发内部消息。开放实际产品入口前仍需更新 Backend Journal 依赖锁、保证按通话保序、定义过载重试，并接入可信生产者与接收端租约安装。真实客户端入口、媒体和停 PG 时长待验。",
+      "rtc_real_authorization_bridge_evidence": "../evidence/t9-backend-rtc-real-auth-bridge.log",
+      "rtc_real_authorization_bridge_limits": "单节点 Ra、直接调用 Backend bridge。未启动实际 WS，未停 PG 容器，未验收媒体/双端可见结果和 30 分钟存续。",
+      "rtc_backend_live_replay": "Backend read_page 直接回读实际 Ra 页，校验分区、序号、通话摘要、双方和外层生产者一致。隔离单 Ra + Backend 桥接完成 offer→answer，落后游标的 bye 被拒，重读后 bye 提交；从零回放恢复 ended，重复 offer 和迟到 candidate 不再转发。Backend 签名验签边界被测试替身替代，Ra 关系版本检查真实。",
+      "rtc_backend_live_replay_evidence": "../evidence/t9-backend-rtc-replay-live.log",
+      "rtc_current_binding_replay": {
+        "candidate": "Backend 7f81547fa + WIP RTC 三模块重编；Journal 2849a6b + WIP 同 T3 OTP28 产物",
+        "result": "真实 Ra 中 offer、answer、拒绝落后游标的 bye、重读后提交 bye；从零回放恢复 ended，同 ID offer 和迟到 candidate 无新提交",
+        "checks": "live rc=0；重编现有 pure_mock_fixture 后 EUnit 5/5",
+        "limits": "签名验签使用替身，未验证 PostgreSQL 或真实 WS 投递",
+        "evidence_dir": "../evidence/t9-current.Ebmbga"
+      },
+      "rtc_backend_replay_identity_eunit": "../evidence/t9-backend-rtc-replay-identity-eunit.log",
+      "rtc_backend_replay": "Backend cursor 按租户和双向配对绑定；WAL 使用同一通话摘要，不保存原始 call_id、SDP、ICE。顺序重放能跳过同分区其它通话，遇序号缺口或终态后非法事件返回错误。定向 EUnit 通过。",
+      "rtc_backend_replay_evidence": "../evidence/t9-backend-rtc-replay-eunit.log",
+      "rtc_backend_replay_remaining": "回放函数基于调用方提供的已提交事件页，尚未接线上分区消费者及安全保留点。需绑定可信游标、回收/重启策略、WS 双端授权后再启用。",
+      "rtc_backend_transition": "Backend transition commit validates call-scoped lease, tenant/call cursor and participants, applies call-state rules, and uses Journal v10 conditional append. WAL event contains only transition identity/digest/deadline (no SDP or ICE payload); unchanged retries do not append again; unknown outcomes require authoritative reload.",
+      "rtc_backend_transition_evidence": "../evidence/t9-backend-rtc-transition-eunit.log",
+      "rtc_backend_transition_remaining": "调用端仍需从 Journal 恢复可信 cursor 并确保跨节点唯一、持久结果未知后重读、双端受授权实时下发与显式 ACK。投递不能依赖 WAL 重放媒体信令正文。未接 WS。",
+      "rtc_live_journal_api": "真实隔离单节点 Ra 通过 Journal 公共 API 验证 RTC 普通追加被拒，专用追加提交成功，旧序号冲突，同 ID 重试去重，关系撤权后新事件拒绝，重启后原 RTC 事件回读一致。OTP28/29 各 1 条完整集成用例通过。",
+      "rtc_live_journal_api_otp28": "../evidence/t9-journal-rtc-live-api-otp28.log",
+      "rtc_live_journal_api_otp29": "../evidence/t9-journal-rtc-live-api-otp29.log",
+      "rtc_atomic_journal_append": "Journal machine v10 的 RTC 专用追加在同一 Ra 命令校验发送者、双方关系版本、租约时效和预期序号；64 个固定分区按租户和双方散列。普通追加及显式受保护分区均不可借道。旧租约轮换后拒绝再次提交，读回保留原序号。",
+      "rtc_atomic_journal_append_otp28": "../evidence/t9-journal-rtc-atomic-append-otp28.log",
+      "rtc_atomic_journal_append_otp29": "../evidence/t9-journal-rtc-atomic-append-otp29.log",
+      "rtc_atomic_journal_append_limits": "OTP 28/29 各 26/26 定向通过。已修原 Owner 能力测试硬编码旧 machine version。RTC 专用命令在状态机和读回测试，尚未接 Backend WS。调用方须保留用途/通话校验、双端投递与有效期、短期消费者回收，以及 PG 到 Ra 的异步撤权追赶。",
+      "rtc_conditional_append": "Journal Ra machine v10 adds append_if_sequence/3 on normal unowned partitions. Competing writes based on the same sequence reject the loser; re-read and revalidate before retry. WAL integration verifies actual replay; OTP28/29 each 15/15 PASS.",
+      "rtc_conditional_append_otp28": "../evidence/t9-journal-conditional-append-otp28.log",
+      "rtc_conditional_append_otp29": "../evidence/t9-journal-conditional-append-otp29.log",
+      "rtc_conditional_append_remaining": "尚未接通话。必须使用有界分区，而非每通话永久占一个分区；通过消费/回收策略保留有效状态和终态，提交边界另需原子租约/撤权检查。新命令要求 Ra 集群已协商 machine v10。",
+      "rtc_ringing_compat": "现役 Flutter ringing 现已纳入，仅允许被叫在响铃阶段使用。解析与状态 EUnit 4/4 PASS，日志 ../evidence/t9-webrtc-ringing-contract.log。",
+      "rtc_signal_frame": "Backend 规范化四类基础信令和 Flutter busy/track_state。使用认证调用方给出的双方身份，同一通话同一信令同一时间戳产生一致摘要，后续相同轨道状态变化保留不同摘要。接收 ts 与旧协议 created_at，当前候选时间窗为过去 30 秒、未来 5 秒；窗外和未知动作拒绝。",
+      "rtc_signal_frame_evidence": "../evidence/t9-webrtc-signal-frame-eunit.log",
+      "rtc_signal_frame_limits": "解析与状态规则 4/4 EUnit 通过，尚未挂到真实 WS；时间窗仍需客户端重试与时钟偏差实测，投递端也要按有效期拒绝迟到帧。",
+      "rtc_call_state": "Backend 纯状态规则实现：限定两端及期限，识别相同信令摘要，拒绝错误方向接听、第二次不同 ACK/ANSWER 和结束后续帧。高频信令最多 256 个记录，仍保留合法接听和终态迁移。2/2 EUnit PASS。",
+      "rtc_call_state_evidence": "../evidence/t9-webrtc-call-state-eunit.log",
+      "rtc_call_state_remaining": "状态模块还未接入 WS。需按 tenant、通话 ID 和双方原子共享状态，投递端再次校验双方与关系版本，同批处理 revoke/ttl，保留终态直到迟到窗口结束。业务状态规则保留 Backend，Journal 使用既有有序事件与去重契约。",
+      "rtc_policy_authority": "WebRTC 签发从相同 PG 权威查询取 features 快照，配置不可读或缺失时拒绝，Ra 版本确定后复读授权，再按固定版本检查。隔离 PG18 测试确认错误 features 不影响普通聊天授权查询；租约 EUnit 覆盖中途撤权和禁用。",
+      "rtc_policy_authority_pg": "../evidence/t9-webrtc-authoritative-policy-pg.log",
+      "rtc_policy_authority_eunit": "../evidence/t9-webrtc-authoritative-policy-eunit.log",
+      "rtc_native_protocol": "当前 Flutter 1:1 走 LiveKit；应用层邀请、接听、忙线、挂断和 track_state 使用顶层 id 复用通话 ID，媒体协商另有链路。保留旧版 CANDIDATE 测试；实际客户端验证还要覆盖 busy、track_state 和媒体接入，不能只复用合成四类帧。",
+      "rtc_bound_lease": "新增签名租约用途绑定 WebRTC 通话 ID、对端和本机原有会话/设备。复用严格 PG 双向好友及黑名单与 Ra 关系版本作为底层约束。3/3 EUnit PASS；错误通话、对端、设备、文本用途和关闭 RTC 均拒绝。",
+      "rtc_bound_lease_evidence": "../evidence/t9-webrtc-call-lease-eunit.log",
+      "rtc_bound_lease_limits": "仅 Backend 本地签名用途验证，Ra 底层仍为关系 proof。未接 WS，未验证功能开关变更后撤销在飞租约、异步关系轮换窗口、只允许同一次通话的对端下发或终态去重。",
+      "friend_active_delete_pg": "../evidence/t9-friend-active-delete-pg.log",
+      "friend_active_delete_result": "真实 PG 验证空删除及仅清理待确认项不触发轮换条件，确实删掉有效关系才双向轮换。wiring EUnit 8/8 PASS。",
+      "friend_active_delete_wiring": "../evidence/t9-friend-active-delete-fence-wiring.log",
+      "relation_revoke_wiring": "删除好友成功后接入已有 Ra 双向关系版本轮换，PG 删除失败不轮换。现有拉黑也复用该路径。EUnit wiring 7/7 PASS，未验证请求提交到 Ra 的时间窗。",
+      "relation_revoke_wiring_evidence": "../evidence/t9-friend-delete-fence-wiring.log",
+      "rtc_lease_boundary": "普通 WS 会话租约不包含对端或关系权限。现有单聊租约使用双向好友/黑名单/关系版本，仅能作为更严格服务端总线的底层检查；RTC 尚缺专用用途、通话绑定与双端实时复核。现有轮换为 PG 成功后异步提交，仍有旧 proof 未轮换窗口，不能把它当作停库信令授权已完成。",
+      "real_ws_short_result": "复用既有隔离 pg30-c2g-network Backend 19491，未替换运行 BEAM。两个真实鉴权 WS：PG 在线时四类信令均由另一端收到；PG 容器确认停止后双端 ping 有响应，但四类信令均返回 service_unavailable，接收端无对应帧。确认停机窗口内 3.86 秒，恢复后数据库 ready 且重新连接的双端四类信令均收到。现工作树源码的 restricted 入站只允许 C2C/C2G，出站丢弃常规帧。未验媒体或真实 Flutter。",
+      "real_ws_short_evidence": "../evidence/t9-webrtc-real-ws-short.log",
+      "real_ws_recovery_evidence": "../evidence/t9-webrtc-real-ws-recovered.log",
+      "pool_shutdown_evidence": "../evidence/t9-webrtc-pool-shutdown-eunit.log",
+      "pool_shutdown_result": "覆盖查询已经开始后连接池 shutdown。退出归一为 service_unavailable，故障不缓存；恢复查询重新得出授权。独立缓存权限全套 12/12 PASS。",
+      "pool_loss_evidence": "../evidence/t9-webrtc-pool-loss.log",
+      "pool_loss_result": "真实隔离 PG18 加单节点缓存，移除该测试 VM 的 pgsql pool。预热时四种动作到达转发调用并有 ACK；失效后冷查询四种动作都返回 service_unavailable，不新增转发。首次冷查询发现连接池进程退出可逃逸；针对 noproc/timeout 归一化后复验通过。末端转发使用 mock，PG 容器保持运行。",
+      "directional_cache_pg": "../evidence/t9-webrtc-directional-cache-pg.log",
+      "directional_cache_result": "隔离 PG18 加单节点实际 depcache/sync，只有发送者到接收者的关系时不授权；补齐原方向后授权，黑名单增加即时拒绝，解除后立即恢复。首次夹具未启动缓存失效进程，修正后通过。未验跨节点缓存。",
+      "cache_permission_eunit": "../evidence/t9-webrtc-cache-permission-eunit.log",
+      "cache_permission_eunit_result": "cache_permission_authority_tests 11/11 PASS，退出码 0。",
+      "storage_error_fix": "Backend WebRTC 使用严格定向好友/黑名单合并查询，保留原方向，不把反向关系放行。存储不可用返回 service_unavailable，真实黑名单和非好友返回原动作。独立缓存键随关系变更失效，失败结果不缓存。四类动作定向验证通过，均无错误路径转发。",
+      "storage_error_fix_evidence": "../evidence/t9-webrtc-storage-error-contract.log",
+      "storage_error_fix_limits": "改动模块与受影响测试编译通过。未跑整套 EUnit，未验证 Flutter 对新错误帧的展示，未验证实际 PG 停机期间的会话存续。",
+      "candidate": "Backend 7f81547fa + working tree",
+      "cold_storage_failure": "真实 signaling handler 和好友/黑名单服务注入冷查询故障。OFFER、ANSWER、CANDIDATE、BYE 全部返回 in_denylist，而且零转发。存储故障被伪装成真实拉黑；没有真实停库、双端会话或媒体证据。",
+      "evidence": "../evidence/t9-webrtc-cold-storage-failure.log",
+      "next": "区分存储故障、缺少授权与真实撤权；核对现有会话是否能复用 Ra 已有授权及撤权边界。验证全部信令时序和终态，禁止把临时信令补发为幽灵通话。",
+      "48h_remaining": "复用实际 PG 短停机 2325ms 夹具与既有多设备重复/迟到帧抑制。新候选仍须验证停库中新发起通话、真实 Flutter + LiveKit 媒体、忙线/拒绝/取消/track_state 及跨节点。长测需要启用 RTC、新旧签名材料隔离和 3600 秒租约，令牌有效期覆盖窗口。"
+    },
+    "T8": {
+      "group_notice_card_explicit_retry": "显式 publish 后读取仍有效的唯一待发行，按固定发送者、正文、创建时间和资源 ID 重试；先复核原发布者管理员角色，只有持久 ACK 才标记完成。定向故障注入覆盖降级、拒发、重试和 ACK；隔离 PG 验证待发查询和已完成标记幂等。实际 Ra 写入授权、原子撤权、后台消费者仍待接入。",
+      "group_notice_card_explicit_retry_evidence": "../evidence/t8-group-notice-card-sync-retry.log",
+      "group_notice_card_explicit_retry_pg": "../evidence/t8-group-notice-card-sync-pg.log",
+      "group_notice_card_outbox": "迁移 319 增加按 notice_id 唯一的持久卡片待发记录；首次发布的群 ID、发布者和正文随公告及 S2C 同一事务提交。隔离 PG18 验证失败一起回滚，重试恰有一行待发，普通编辑不改变待发内容，down 可回滚。",
+      "group_notice_card_outbox_evidence": "../evidence/t8-group-notice-card-outbox.log",
+      "group_notice_card_outbox_remaining": "后台消费者尚未接入；显式发布已从唯一待发行读取固定内容，消费者须复用相同逻辑。Ra 目前仅提供普通会话的群提交授权，后台服务授权待实现。",
+      "group_notice_wal_reader": "Backend shared reader accepts v1 text and schema v2 restricted groupNotice; SQL projection and realtime frame use the same payload. Isolated PG18 mixed synthetic events kept original recipient set and continuous conversation sequence; unknown schema rejected. Frame probe supplies mocked authorization, no real WS session.",
+      "group_notice_wal_reader_pg": "../evidence/t8-wal-group-notice-projection.log",
+      "group_notice_wal_reader_frame": "../evidence/t8-wal-group-notice-delivery.log",
+      "group_notice_ra_role_boundary": "Ra 成员行当前只有 version/status/muted_until_ms，不保存管理员角色；PG 切换 fence 阻止对已切换群直接修改 role。后台卡片不能把普通 session proof 当管理员证明，仍需独立绑定群、发布者、权限和不可变公告事件。",
+      "group_notice_wal_writer_gate": "新 schema 2 写入前须部署所有兼容的投影和下发节点。当前未接写入，仍需受限的持久服务端授权、可靠 pending 重试、真实 Ra 提交和 WS 及 PG 追平验收。",
+      "group_notice_flutter_contract": "Flutter 8dfe00c43 定向运行卡片 renderer、S2C 解析和分派、群协作消息 4 个文件，退出码 0。现有端可识别 groupNotice，并用 group_id/title/content 渲染；保留其现有格式，不改 Flutter。测试未接真实 Backend。",
+      "group_notice_flutter_contract_evidence": "../evidence/t8-group-notice-flutter-contract.log",
+      "group_notice_wal_boundary": "现有 Ra accepted 事件绑定生产者、群、成员与收件人；payload 作为版本化数据承载。Writer、投影和实时帧仍只识别 schema 1 纯文本。下一步须先接收端兼容旧 schema 1 与受限结构化 schema，再启用可信服务端写入，后台任务不能伪造普通 WS 租约。",
+      "group_notice_card_journal": "协作消息调用点接受同 ID journal_commit_ack 和传统 reply ACK，处理同步拒绝且不消费无关帧。定向故障注入证实即使 proof 有效，当前已切换 WAL 群仅接受纯文本，结构化 groupNotice 被拒绝；单独重试无法恢复。",
+      "group_notice_card_journal_evidence": "../evidence/t8-group-collab-journal-ack.log",
+      "group_notice_card_next": "实现受限的可信服务端公告卡片 WAL 事件与鉴权、投影和客户端渲染；公告事务中持久化卡片意图，恢复任务用同一逻辑 ID 重试并在持久 ACK 后完成。禁止从 WAL 群回落旧写路径。",
+      "group_notice_edit_s2c": "edit(status=1) 接入同一事务。真实 PG18 验证第二收件人失败时仍为旧草稿且通知 0；重试以编辑后的标题正文暂存两份；已发布普通编辑保存标题且无新增通知。",
+      "group_notice_edit_s2c_evidence": "../evidence/t8-group-notice-edit-transaction.log",
+      "group_notice_publication_marker": "迁移 318：公告标记与 S2C 暂存同事务提交。历史发布记录默认未标记，显式 publish 可补发一次，无法区分旧版此前已经发送的历史通知。DB trigger 在取消发布时清除标记，覆盖不认识新列的旧写节点；旧节点自身仍不具备原子暂存。",
+      "group_notice_publication_marker_evidence": "../evidence/t8-group-notice-publication-marker.log",
+      "group_notice_publication_marker_pg": "PG18 克隆库验证迁移 up/down、历史已发布首位暂存后第二位失败时标记仍为 false、重试补两条并标记 true、重复调用无新增、旧式 SQL 取消发布清标记后可再次发布。",
+      "group_notice_explicit_publish": "显式 publish 入口按公告 ID 和群 ID 锁定实际公告，复用事务内发布者权限和活跃名单。公告状态与 S2C 暂存原子提交；状态已发布时重复请求不再生成 S2C，仍可按稳定 C2G 卡片 ID 尝试投递。真实 PG18 验证第二位失败后仍为草稿且暂存 0 条，重试发布后两条、再次请求仍为两条。",
+      "group_notice_explicit_publish_evidence": "../evidence/t8-group-notice-publish-transaction.log",
+      "group_notice_explicit_publish_limits": "本轮 PG 测至 DS；HTTP、自动恢复 C2G 卡片及真机仍待验证；edit 的 S2C 事务另见本卡验证。有持久标记的已发布公告不重复广播 S2C；历史未标记公告可显式补发一次。",
+      "group_notice_publisher_race": "隔离 PG18 双连接观察到新增发布等待管理员角色更新持有的行锁；降级事务提交后发布返回 933，公告和 S2C 暂存均为 0。首次观测受事务内统计快照影响，关闭缓存后验证通过。",
+      "group_notice_publisher_race_evidence": "../evidence/t8-group-notice-publisher-race.log",
+      "group_notice_add_s2c": "Flutter 使用的 add(status=1) 已接入事务内活跃名单、发布者行锁与 Ra 复核，公告与 S2C 按收件人一同提交。隔离 PG18 注入第二位收件人的 SQL 拒绝，公告和首位通知均回滚；解除故障后提交一条公告和两条通知。编译 -Werror 通过。",
+      "group_notice_add_s2c_evidence": "../evidence/t8-group-notice-add2-transaction.log",
+      "group_notice_add_s2c_remaining": "实测入口为 DS；实际 HTTP/WS 未运行。响应丢失后的重复 add 仍会创建新公告，现有稳定通知 ID 仅针对同一已创建公告。显式 publish、edit 进入发布态及 C2G 公告卡片恢复仍待补。",
+      "group_notice_delivery_guard": "S2C 实时与离线守卫复用当前群代际授权。隔离 PG18 + Ra 实测当前成员允许、非成员拒绝、Ra 撤权已提交且 PG 撤权投影仍为 0 时两入口均拒绝。另验证查询错误和异常不会变成离线 ACK 所用的明确拒绝。仅验证守卫入口，未运行真实 WS 或客户端。",
+      "group_notice_delivery_guard_live": "../evidence/t8-group-notice-delivery-guard-live.log",
+      "group_notice_delivery_guard_fault": "../evidence/t8-group-notice-delivery-guard.log",
+      "group_notice_add_attempt": "新增发布事务试作已撤回。定向逻辑验证通过（隔离 mock，名单和暂存故障拒绝、毫秒过期值、稳定 ID），审查发现事务外缓存名单可包含提交前已退群成员，现有普通群投递不会复核实际成员。必须先修复公告投递的实际成员检查，并将收件人快照移至写事务。",
+      "group_notice_add_mock": "../evidence/t8-group-notice-add-contract.log",
+      "group_notice_add_pg_attempt": "../evidence/t8-group-notice-add-transaction.log",
+      "group_notice_add_pg_result": "隔离 PG 夹具在 workspace_guard 返回 503，未进入通知暂存，回滚与成功提交均未验收。后续需修正工作区解析夹具后重试。",
+      "group_notice_failure_probe": "../evidence/t8-group-notice-publish-failure.log",
+      "group_notice_failure_result": "真实 publish_notice/3 注入 S2C 暂存失败与 C2G 卡片提交失败，两个分支均调用一次，函数仍返回 ok。HTTP 发布路径先提交公告 UPDATE，再调用该函数。成员列表查询错误也可经 member_uids/1 降为空名单。未执行真实 HTTP 停库。",
+      "group_notice_next": "覆盖 add(status=1)、edit 进入发布态和显式 publish 三个写入口。复用 workspace_guard，在 PG 同一事务确定公告归属和授权成员、变更公告状态并按发布效果 ID 暂存 S2C；区分无效重试、发布态普通编辑和显式重新发布。C2G 公告卡片须保留持久恢复意图并验证跨存储重试去重；验收须由现有 Flutter 的 add(status=1) 入口发起，并完成两路补回对账。",
+      "group_notice_client_entry": "现有 Flutter GroupAnnouncementProvider.publishAnnouncement 调用 /api/v1/group_notice/add 且 status=1；Backend add 只 insert，未调两路通知。edit 也可写 status=1，只 update。显式 publish 是目前唯一触发两路通知的 HTTP 入口。静态核对，未运行 Flutter。",
+      "trust_notice_fix": "信任审计与按事件和收件人固定 ID 的通知同事务暂存。首次插入才暂存，提交后投递。PG18 克隆库验证第二位故障时撤销审计与第一位暂存均回滚，原事件重试只提交一条审计和两个收件人，再次重放无重复。实际 WS 送达与重连待验。",
+      "trust_notice_pg": "../evidence/t8-trust-notice-transaction.log",
+      "trust_notice_eunit": "../evidence/t8-trust-notice-fix-eunit.log",
+      "trust_notice_offline": "../evidence/t8-trust-notice-offline.log",
+      "trust_notice_offline_result": "隔离 PG18，实际 send_tx 和 after_commit，注入两个收件人实时推送失败。实际 worker 写入路径手动执行两遍，两接收方各从设备离线读接口读到同 ID 一条，设备 ACK 后不再返回。未启动真实 WS 会话或模拟客户端自动补拉。",
+      "trust_notice_next": "隔离 WS 双设备重连验证实际客户端触发、最终可见与 ACK；继续处理群公告和账号注销。",
+      "s2c_stage_failure_probe": "../evidence/t8-s2c-stage-failure.log",
+      "s2c_stage_failure": "真实 msg_s2c_ds:send/7 注入首位接收方 staging disconnected。退出码 0，断言错误返回给调用方、未入队或推送第二位也未尝试。代码检查确认 e2ee_trust_changed、group_notice_published、user_cancel 生产者忽略此返回值。两者之间的实际 PG 故障窗口与重连补回仍待验证。",
+      "s2c_next": "复用 send_tx 的事务内暂存和提交后投递。信任审计首次插入与两个收件人暂存必须同一事务；暂存失败整笔回滚，合法重复事件不新建通知。保留原 insert_event/1 的其他调用者及现有验签、时效、归属与版本检查。先用隔离 PG 验证失败回滚、同 ID 重试和两个去重消息，再验证恢复补拉。",
+      "trust_notice_replay": "../evidence/t8-trust-notice-replay.log",
+      "trust_notice_replay_result": "使用真实 Ed25519 签名及实际 record_trust_event/2，两次提交相同 ID。故障注入模拟审计首次提交、通知暂存失败、第二次命中重复。两次都返回 ok，通知入口仅调用一次，现有客户端重试无法补回。未使用真实 PG。",
+      "candidate": "Backend 7f81547fa + worktree changes",
+      "c2s_sync_storage_error": "真实 C2S 处理函数，注入归档连接错误。sync_resp 保留原请求 ID，返回 storage_unavailable / retryable=true，无 results。仅覆盖错误响应；PG 停机可用性待验。",
+      "probe": "../evidence/t8-c2s-sync-storage-contract.log",
+      "suite_attempt": "../evidence/t8-c2s-s2c-focused.log",
+      "suite_result": "退出码 1，6 个独立用例通过，其余因测试 VM 未载入 eunit_runner 被取消。不得计为套件通过。",
+      "remaining": "用隔离测试配置运行正式套件，并验证真实 WS 增量同步错误和 PG 恢复后沿原游标补回；随后验证后台 S2C 持久通知与重连。",
+      "48h_candidate_c2s": "已在同一个本地候选和隔离 PG 启动重跑 msg_c2s_logic_tests：44/44、rc=0。停库仍依赖 PG 归档的增量同步不能核销停库时可用；现有测试覆盖故障显式返回，待真实 WS 同游标恢复对账、公告后台消费者和账号通知重试。",
+      "current_ws_c2s_pg_recovery": "同一 b62cd7e41+WIP / bda68e9 本地候选，隔离 PG18 迁移319，实际 Cowboy WS。真实停库并确认 TCP 拒绝后，C2S sync 返回 retryable storage_unavailable、无 results；恢复后同一 WS、同一 seq=0 游标返回准确归档 ID/seq=1。测试握手注入合成会话，非正式客户端。初次用随机映射端口，容器重启后重映射，改为本机固定测试端口后通过。仅核销故障告知与恢复，同步停库可用仍待。日志 ../evidence/t8-ws-sync-recovery.5P7Xyw/boot-current.log。"
+    },
+    "T0": {
+      "evidence": "docs/engineering/pg30-t0-inventory.md",
+      "remaining": "实际终端、隔离 PG 实例与动态生产者逐 action 运行时核验",
+      "baseline": "24e60cb8bb86f9c25287a4133d1d290b61aa22c1"
+    },
+    "T2": {
+      "current_lease_eunit": "Backend 7f81547fa + WIP，OTP28 重编授权、撤权、WS 会话及好友层后 17/17、rc=0。覆盖时钟和签名、旧围栏拒绝、好友删除双向撤权、失败不撤权、PG 续租失败仅保留已校验受限会话及窗口内到期拒绝。首次混用旧 friend_ds BEAM 有 3 项 undef，重编直接调用方后消除。未重跑真实 PG 停库。日志 ../evidence/t2-current.St1agt/eunit-rebuilt.log。",
+      "base": "24e60cb8b",
+      "source": "aab1e6932 + 旧工作树补丁",
+      "ported": "签名租约上限、Ra 时间窗、过期检查、撤权重试期限、受限 WS 授权路由和提交 ACK、测试和租约配置文档",
+      "skipped": "旧依赖 pin、删除引擎配置和检查、Release marker 及对应测试清理已由现基线覆盖；event_type 已在 writer 修复；接收方授权投递已在线路中",
+      "focused": "17 PASS，含真实单节点 Ra 围栏轮换；Journal 7d6fa50 runtime 源与 pin 7c9b4c4 相同",
+      "evidence": "../evidence/t2-eunit.log（相对于 Backend 工作树根）",
+      "archive": "../evidence/journal-pg30-aab1e6932.patch",
+      "remaining": "WS 真实链路、定向集成与 20＋30 尚未验收"
+    },
+    "T1": {
+      "catchup_audit": {
+        "candidate": "Backend 本地 main 78aa1b0e6，编译该提交的 messaging_logic、msg_c2c_ds 和 msg_c2c_repo。",
+        "method": "在独立 Erlang VM 注入 elib_pg 查询结果，隔离 C2G 与 S2C，无真实数据库或设备访问，三项断言通过。",
+        "results": [
+          "正文失败、计数成功：list=[]，total=7，has_more=false，committed_seq=520。",
+          "正文与计数同时失败：list=[]，total=0，has_more=false，committed_seq=520，与正常空页相同。"
+        ],
+        "current_candidate_reproduction": "Backend 7f81547fa + WIP，重编 messaging_logic、msg_c2c_ds、msg_c2c_repo。OTP28 隔离 VM、三项故障/对照断言通过，复现和 main 相同的空页假完成；不连接实际 PG。命令脚本、源码指纹与结果见 ../evidence/t1-current-fault.lXE4pa。",
+        "other_message_offline_failures": "当前工作树 S2C 故障四组 OTP28 断言：正文失败、计数失败、双失败、健康空页均返回 HTTP 200/code=0；正文失败而计数有 7 条时仍 has_more=false。真实 handler/编码，模拟 PG，无 socket。C2G 静态核对：计数或 Ra 授权失败已有 503 边界；群离线正文的普通故障抛 c2g_offline_page_failed，当前 handler 未显式映射，该分支尚未实际发请求验证。日志 ../evidence/t1-s2c-fault.3hGkKT/result-retry.log。",
+        "http_fault_reproduction": "Backend 7f81547fa + WIP，实际 msg_handler、elib_response 和 cowboy_req 编码响应。三项断言通过：C2C 正文失败计数成功、正文和计数均失败、正常空页都返回 HTTP 200 code=0。现有 503 映射仅接受已传播的错误，C2C 当前吞掉故障。使用构造请求，无真实 HTTP socket 或 PG。证据 ../evidence/t1-http-fault.T8QpKn/result.log。",
+        "flutter_paging_regression": "Flutter 8dfe00c43，message_offline_pagination_test.dart 10/10。相同时间戳超过 20 页可依设备 ACK 排空；ACK 失败后保持游标，重试去重。344 条历史接口脚本只推进时间游标，未发送逐页 ACK，带 DID 时 Backend 不按此游标筛 C2C，不能直接用该脚本验证 5001 条。须走实际逐页 ACK。日志 ../evidence/t1-flutter-pagination.hfX51d/result.log。",
+        "backend_http_paging": "独立 Cowboy 回环监听绑定实际 msg_handler GET/POST，测试路由固定合成用户，未走生产鉴权中间件。一次性 PG18 和接力 ebin：HTTP driver 断言六页 5001 个 ID/seq、逐页 ACK 数并确认末页后 total=0，escript 返回 0。stdout 通过 Erlang port 未转写，shell 最后的 PASS 字串 rg 返回 1；原日志可见 5×1000 和 1×1 ACK，未见 driver 或 escript 失败。容器已清理。日志与可复跑脚本 ../evidence/t1-http-pages.GoU6x5。",
+        "backend_real_pg_paging": "接力树既有 ebin，OTP28、一次性 PG18 原演练结构迁移 316。直接调用生产 messaging_logic:offline/6 和 offline_ack/4，5001 合成行按六页逐条验 ID/seq，逐页核对 ACK 数，并在末页 ACK 后再次读取确认 total=0。rc=0；无 HTTP/设备客户端，同上一轮 SQL 裁剪为独立证据。容器和临时密码已清理。日志 ../evidence/t1-backend-pages.JtGDeL/result.log。",
+        "queue_threshold_paging": "一次性 PG18 中先执行真实裁剪 SQL，再按设备未确认过滤、id 升序与 1000 上限模拟 SQL 分页及每页 ACK。六页 1000+1000+1000+1000+1000+1；下一页为空，5001 组 ID/conv_seq 与保留集完全一致且唯一，其他设备 ACK 不影响。未调用 REST、真实 ACK 处理或 Flutter。日志 ../evidence/t1-threshold-pages.bc6uqA/result.log。",
+        "queue_threshold_sql_check": "接力工作树 delete_overflow_msg 实际 SQL，从源码提取后在无端口一次性 PG18 最小相关结构执行。单接收方 5021 条、按 5000 阈值计算删除上限 22；删除 20 条普通 PG 记录，Journal 覆盖的 5001 序号全部保留，另一接收方不变。事务回滚且容器清理。未触发生产异步采样、未通过 WebSocket 或客户端逐条对账。日志 ../evidence/t1-threshold.QWsX92/result.log。",
+        "offline_error_boundary": "生产调用复核：read_msg_for_device/4 同时用于 REST 和登录/上线补发（message_ds:check_and_notify_offline_msgs/2），底层 read_msg_filter 还用于会话列表。正式实现需要显式区分已知查询/投影错误与可正常返回的空页，保留登录、上线及会话列表既有行为。定向回归覆盖 DID 和无 DID、健康空页、过期与设备信封过滤、三类存储故障。",
+        "rest_scoped_503_prototype": "在仓外从当前 Backend 派生的第二版原型，显式失败限定当前 REST C2C 补拉，旧设备读接口故障仍返回空列表。OTP28 故障注入 8 组 HTTP 断言：有和无 DID，各自正文、计数或双失败返回 503，健康空页保留 200。未放入业务工作树；正式落地仍需代码审查、全调用方定向回归和恢复通知。日志 ../evidence/t1-scoped-prototype.C4E6t1/result.log。",
+        "http_503_prototype": "仓外 OTP28 原型，实际 handler、响应编码及模拟 PG 故障：正文失败、计数失败、两者失败均返回 HTTP 503 code=503；健康空页仍为 HTTP 200 code=0。原型使用共享读取函数，未验证其他调用者；正式改造需将错误语义限制在补拉入口，并补验恢复通知。业务源码未改。日志 ../evidence/t1-503-prototype.s5wma5/result.log。",
+        "flutter_503_check": "Flutter 8dfe00c43，HTTP adapter 注入 503 失败及恢复。冷却期间普通请求返回 true 但不发 HTTP；冷却结束无自行重试；之后普通触发重新请求并成功，沿用原游标。定向测试通过，未验证真实 WS 或真机。证据 ../evidence/t1-flutter-503.Dmx5t0/cooldown.log。",
+        "flutter_retry_check": "本地 Flutter 8dfe00c43，message_offline_failure_test.dart 4/4 通过。HTTP 200 业务失败和 HTTP 429 会返回失败，并保留持久游标；最长退避 30 秒。失败只设置冷却，没有单次失败后自行调度的定时器。保留旧包时，须验证 Backend 在冷却后可靠重发 pull_offline_msg，或验证现有触发能覆盖连接保持且无新流量的恢复窗口。测试未覆盖 HTTP 503、真机或自动重试时序。",
+        "historical_source_limit": "M10 回执仍可用于确认证据报告的 1815 秒窗口及 15123 次连续 C2C 写入确认。回执所列 W1/W2 逐条清单、补拉摘要及原响应的 /private/tmp 路径已不存在。F-M10-01 同时记录摘要 5007 行和另一个原响应文件 401，当前无法按请求或消息 ID 验证两份记录的归属。即便把 2171 个在线观测及 5007 行全部视为不同有效收件，已报道两条渠道至多覆盖 7178 条，至少 7945 条没有被这些汇总覆盖。这只是可观测覆盖下界，不能判为最终丢失数量。",
+        "historical_count": "7890 是累计延迟投递 12956 减末尾队列存量 5066，不能推定唯一漏收数。历史 1815 秒演练和 344 条 Backend 对账继续复用。",
+        "backend_notice_check": "接力候选 7f81547fa + WIP 静态核对：超载通知只在新的 defer 发生时触发，WebSocket 消费该帧即释放合并槽；登录/上线检查是另一入口。Flutter 收到该帧后发布异步事件，WS ACK 不代表 REST 成功。未发现保持连接且无新流量时，由 REST 失败或 PG 恢复触发后续通知的路径。优先验证按设备、退避、有界的恢复通知，覆盖首次失败、冷却期间通知和旧连接替换；仍须实测。",
+        "acceptance": "正文或计数故障不得转成补拉完成，客户端须可重试且进度不越过缺口。断线重连须验证实际裁剪阈值，按接收方逐条对比已确认与坐席最终可见的 ID、会话序号，核对顺序和零缺失、零重复。已有 344 条清单复用；阈值用例保留独立逐条清单。",
+        "rest_scoped_503_worktree": "Backend b62cd7e41 + WIP：C2C REST 专用错误传播保留共享设备读取语义。真实 handler/DS/repo、模拟 PG 的故障回归 8/8；独立 PG18 的 messaging_logic_tests 与 msg_handler_tests 共 45/45，rc=0。C2G 503 依赖原 C2G WIP，剩余 v2/正文错误仍待收口。未暂存或提交。证据 ../evidence/t1-rest-gate.AooqGm。",
+        "s2c_scoped_503_worktree": "接力 Backend S2C REST 健康空页保持 200；读、计数、授权查询和拒绝标记写入故障可重试 503。未知授权不写设备 ACK，WS 上线入口仍按原策略。C2C/S2C 故障与设备边界 18/18，独立 PG 双套件 45/45，rc=0，容器清理。成功标记但首屏均无权时的分页边界、C2G 正文、恢复通知及真机仍待。未暂存或提交。日志 ../evidence/t1-rest-gate.AooqGm。",
+        "s2c_filtered_page_gate": "S2C REST 带 DID 时，全拒绝页设备标记成功后重查，最多 4 页；第 4 页仍全拒绝先持久标记再 503，查询/标记失败仍 503。并发已标记返回 0 行也可推进。WS/无 DID 保持既有行为。故障与边界 21/21，独立 PG 双套件 45/45，审查无阻塞。无新流量的恢复通知与真机对账仍未完成，未暂存或提交。日志 ../evidence/t1-rest-gate.AooqGm/filtered-page.log 与 eunit-final.log。",
+        "c2g_scoped_503_worktree": "C2G 时间/序号页的时间线、正文与安全水位查询失败经实际 REST handler 返回 503。编辑/撤回事实与正文 SQL 同读，已知 Ra 授权失败仍先于正文。上线补发隔离 C2G 存储故障，继续 S2C 并保留补拉通知。定向 7/7，未使用真实终端；未暂存或提交。日志 ../evidence/t1-c2g-final.DYXP8t/c2g-rest-ws-probe-rebuilt.log。",
+        "recovery_notice_socket_check": "Backend WIP：用令牌认证 UID/DID 绑定 WS 定时通知，后发失败刷新期限，单 timer，35 秒延迟；受限到期不下发，心跳恢复可重新调度。定向 EUnit 5/5。隔离 Cowboy 真正 HTTP/WS：同账号两设备，连续两次 503，无新消息，35007ms 后仅目标设备收一个补拉通知，随后 HTTP 200。模拟存储故障/恢复与测试路由注入认证身份，无真实 PG/Flutter。首次验证复用空闲 HTTP 连接超时，重试用新 HTTP 连接通过。日志 ../evidence/t1-recovery.KL8qlv/live-retry.log。未暂存或提交。"
+      },
+      "evidence": "../evidence/t1-clip-db.log",
+      "method": "历史隔离 PG 中有 ACK 清单对应的队列行，事务内执行与当前仓一致的裁剪 SQL 后验证缺失和检查点，强制回滚",
+      "remaining": "通过隔离 Backend 的正常签名注册建立测试会话后，触发真实客户端断线重连；按接收方逐条对账终端最终可见的 message_id 和 conv_seq，要求各 172 条且恰好出现一次。",
+      "candidate": "7f81547fa + existing WIP + C2C overflow guard",
+      "before": "../evidence/t1-offline-before.json",
+      "after": "../evidence/t1-offline-after.json",
+      "manifest": "../evidence/t1-offline-reconciliation.tsv",
+      "backend": "Real isolated PG18; invoked actual delete_overflow_msg then pulled authenticated offline API for both devices. 344 ACK IDs checked against exact conv_seq; 172 per receiver, no missing or duplicates.",
+      "flutter": "8dfe00c43; existing offline live path, pagination and S2C tests passed, evidence ../evidence/t1-existing-flutter.log. Flutter source untouched.",
+      "regression": "../evidence/t1-c2c-overflow.log",
+      "limits": "Rule protects queued messages in activated Journal cutovers including retired mappings; affected pending rows can exceed count-based queue quota until ACK or normal retention. Does not recreate historical removed rows automatically. The test fixture restored the target from its own staging for the after comparison.",
+      "native": {
+        "apk": "pub.imboy.app.demo.customer_alpha 1.0.0-alpha.20 (11251055)",
+        "observed": "真实 Android APP 经 localhost:9800 和 adb reverse 到隔离 Backend 19371。GET /api/v1/init 返回 HTTP 200，业务码 902 签名验证失败。未建立测试会话，未发生重连补拉。APK 非 debuggable，不能使用 adb run-as 读取 SQLite。",
+        "latest_recheck": "本轮复核：USB 真机安装 1.0.0-alpha.20 (11251055)，非 debuggable；当前无 adb reverse。隔离 Backend 19371 回环探测 HTTP 200，归属标签 isolated-journal-outage 的 journal_drill 中该包 app_version 记录为 0。沿用此前真实 APK 初始化业务码 902 的记录；本轮未启动 APK 或登录。Backend 基准 TSV 有 344 个唯一 ID、两接收方各 172，接收方内序号无重复，visible_count 全为 1。真实客户端重连和自动补拉未执行，坐席最终可见列表待取证。",
+        "reconciliation_preflight": "USB 真机仍连接，广州客服 APK 1.0.0-alpha.20 (11251055) 非 debuggable，无 adb reverse；19371 回环仍由 BEAM 监听，HTTP 200 只证明存活。本轮未启动 APK 或更改设备。Flutter 8dfe00c43 的聊天导出源码只导出显示字段，排除服务端主键且不含 conv_seq，因此不能用普通聊天导出完成 ID/序号对账。仍需获准测试签名配置与实际终端账目取证路径。",
+        "seat_reconciliation": "待验。已连接 USB 真机并确认广州客服包仍在，隔离 Backend 19371 回环返回 HTTP 200。已有真机初始化记录的业务码为 902。本轮未找到该包可用于隔离环境的签名配置，未能建立测试会话或触发自动补拉。复核现有对账基准为 344 个唯一 ID、每个接收账号 172 条、同账号序号无重复且服务端可见次数均为 1。终端实际可见 ID 和序号未取得。",
+        "evidence": "../evidence/t1-guangzhou-native-bootstrap.log",
+        "remaining": "隔离运行时须加载 APK 对应 pkg/cos/sk 的获准测试 API 签名配置（当前 Flutter 入口默认 sk=1），先验证 /api/v1/init 和测试账号登录。app_version 缺行只作旁证，签名中间件从 config_ds 读取密钥。再核验该 APK 的本地导出能否提供 message_id 与 conv_seq，并复用 344 条清单。",
+        "cleanup": "恢复原飞行模式，移除新增 adb reverse，撤销临时测试密码。",
+        "48h_preparation": "用户确认隔离签名和终端原始 ID/conv_seq 取证两项都待准备。现装 APK 固化签名值且普通导出缺字段。独立验收包是可并行准备的路径，等待确认是否允许替代现装 APK 的验收。",
+        "three_surface_scope": "用户授权小米 MI 8 UD 真机、macOS App 和 macOS Web。三端均被 Flutter 识别。Android 使用已有 gzCustomer flavor 加独立后缀，保留现装广州客服包；三端共用隔离 Backend，输出按测试清单限定的客户端原始 ID/conv_seq 并核 UI。当前尚无真实终端验收通过。"
+      }
+    },
+    "T4": {
+      "combined_candidate_smoke": "Backend 58 个重编业务模块源码指纹复核相同；Journal fresh compile，和 T3 OTP28 产物的 BEAM 代码指纹一致。用同一组合运行两条独立真实 Ra 夹具：C2G 写入/移除成员/原收件集合去重/正文冲突，以及 RTC offer/answer/bye/终止回放/重放抑制均通过。未启 PostgreSQL 或公网服务，RTC bridge 验签仍使用替身。证据 ../evidence/t4-live-candidate.SzTtAx。",
+      "current_backend_compile_and_imports": "Backend 7f81547fa + WIP，OTP28 对 58 个修改或新增 Erlang 业务模块独立编译，rc=0、无诊断。检查 BEAM 中 27 个 Journal 唯一导入接口，默认 pin 7c9b4c4 缺 14 个 C2G/RTC 导出，同 T3 的 2849a6b + WIP 产物缺 0。当前发布不能直接使用旧 pin；仍需绑定最终 Journal 版本并重跑干净 release/集成验证。指纹与接口清单 ../evidence/t4-current-build.eHI4Y5。",
+      "current_journal_binding": {
+        "backend": "7f81547fa + WIP，独立重编 msg_journal_writer 与 msg_journal_c2g_event",
+        "journal": "2849a6b + WIP，同 T3 OTP28 的独立编译产物",
+        "default_dependency": "include/deps.mk 与 deps/imboy_journal 仍为 7c9b4c4，Ra v3.3.0；本次在测试进程中加载 T3 产物",
+        "result": "实际 Ra 使用独立临时目录，群消息 seq 43、成员撤销后同 ID 返回原序号及收件集合、正文冲突拒绝，rc=0",
+        "log": "../evidence/t4-binding.i231Qk/live.log",
+        "limits": "未启动 PostgreSQL、HTTP 或 WebSocket；未改发布依赖，最终 release 候选待绑定"
+      },
+      "build_log": "/tmp/pg30-closeout-build.log",
+      "dependency": "Journal 7c9b4c4，独立依赖副本",
+      "runtime_workspace": "/tmp/imboy-outage.FNqowR",
+      "boot": "closeout_boot.escript",
+      "ctl": "closeout_ctl.escript",
+      "eunit": "18 PASS",
+      "candidate": "24e60cb8b + worktree diff, compiled with pinned Journal 7c9b4c4",
+      "ws": "real JSON WS ACK and delivered conv_seq=162",
+      "evidence": "../evidence/short-regression.log and ../evidence/ws-preflight.log",
+      "48h_candidate_boot": "Backend b62cd7e41 + 当前工作树独立编译 60 个变更 Erlang 模块，无编译诊断。Journal bda68e9 新编，隔离 OTP28 实际 Backend 启动并断言加载本地 Journal 提供群聊及 RTC 导出，Ra 健康，PG18.7 迁移 319 且归档开启。依赖仍未修改发布 pin。证据 ../evidence/pg30-48h-candidate.nUyBif/boot-current.log。"
+    },
+    "T5": {
+      "archive_real_pg_regression": "Backend 接力树本地 ebin + 当前 personal_order_delivery_pg_tests 两个实际用例。一次性 PG18.7，从原演练库只读导出结构并应用 317–319 DDL，测试数据库标记 319 干净。真正的 PG trigger 分别拒绝一般归档写和 23505，worker 保留原序号与 staging 重试；解除触发后归档及 processed 一致，两项通过 rc=0。测试容器与临时密码已清理；未重跑长演练，未对 344 条做归档验收。证据 ../evidence/t5-real-archive.bsZEEC/receipt.txt。",
+      "historical_pg_readonly_recheck": "确认原容器 purpose=isolated-journal-outage 后，用 BEGIN READ ONLY 与 t5-confirmed.tsv 的 344 个 ID/seq 关联。原 PG18.7 迁移 316 无 dirty，msg_c2c=344、staging=0、msg_store=0。历史窗口 staging=344 的记录保留，当前已无这批 staging 行。现接力候选迁移头为 319，真实归档回归使用另建的一次性匹配数据库，不能在原演练数据库执行测试触发器或重放。",
+      "archive_worker_regression": "Backend 7f81547fa + WIP，OTP28 重编 worker，msg_store_ack_durability_tests 和 msg_store_worker_scheduling_tests 共 14/14，rc=0。C2C 归档失败进入重试，不标记完成或清理 ACK；已物化 C2G 在有效 claim 下归档成功后完成。测试替身覆盖调用顺序，无真实 PG，不能替代归档逐条验收。日志 ../evidence/t5-archive-worker.MwKTv9/eunit.log。",
+      "archive_scope": "复核原隔离 closeout_boot.escript 的配置白名单、closeout_ctl.escript 和 imboy.app。示例 sys.config 中 msg_archive_enabled=true，但演练 bootstrap 未传入该键，worker 缺键默认 false。该配置与 344 条队列匹配、归档表 0 条一致。无历史进程环境快照；沿用原演练的队列/检查点证据，独立验收须显式启用归档并核对同一 ACK 清单在 msg_store 的 ID/seq。历史 M10 的归档追平仍只绑定其候选。",
+      "evidence_recheck": "原 runner 在建立会话前设置 TTL=3600，先双向交换，再只发送 WebSocket ping 预热 1200.258 秒。回执年龄按初次双向交换后计时，未独立记录租约签发字段。容器时间戳差 1800.675 秒，最后两向收发确认在停库后 1800.461 秒。重新比对 T5 与 T1 清单的 ID/seq 集完全相同，344 条连续 177–520，双向各 172。恢复后 WAL 和 PG projector checkpoint 均为 520，staging 与 msg_c2c 各恰好匹配 344，msg_store 匹配 0；只能证明此候选的投影检查点与在线/离线队列存储，不能据此签收归档表。",
+      "first_attempt": "../evidence/t5-first-attempt/t5-receipt.json",
+      "short": "../evidence/short-outage-fixed.log",
+      "finding": "停库后首帧为 S2C pull_offline_msg，随后双方都收到 pong。原演练断言拒绝了合法插入帧。",
+      "runtime": "/tmp/imboy-outage.FNqowR/closeout_retry.py",
+      "next": "观察现有长演练",
+      "receipt": "../evidence/t5-receipt.json",
+      "log": "../evidence/long-run.log",
+      "pg_state": "../evidence/pg-state.jsonl",
+      "manifest": "../evidence/t5-confirmed.tsv",
+      "result": {
+        "lease_warmup_seconds": 1200.2579239581246,
+        "pg_container_stopped_seconds": 1800.675464,
+        "last_confirmed_while_stopped": 1800.460537625011,
+        "script_elapsed_until_docker_start_completed": 1800.643527542008,
+        "bidirectional_rounds": 172,
+        "unique_outage_messages": 344,
+        "duplicate_ids_in_manifest": 0,
+        "duplicate_sequences_in_manifest": 0,
+        "contiguous_sequences": true,
+        "runner_projection_checkpoint": 520,
+        "pg_checkpoints": [
+          520
+        ],
+        "table_counts": {
+          "msg_store_staging": {
+            "matched": 344,
+            "duplicate_pairs": 0,
+            "unexpected_pairs": 0
+          },
+          "msg_c2c": {
+            "matched": 344,
+            "duplicate_pairs": 0,
+            "unexpected_pairs": 0
+          },
+          "msg_store": {
+            "matched": 0,
+            "duplicate_pairs": 0,
+            "unexpected_pairs": 0
+          }
+        },
+        "verified_full_window": true,
+        "wal_highwater": 520,
+        "scope": "Single member Ra, isolated PG18, existing authorized JSON WebSocket ordinary C2C text, synthetic clients",
+        "first_heartbeat_frame": {
+          "type": "S2C",
+          "action": "pull_offline_msg",
+          "code": null,
+          "reason": null
+        },
+        "retry_delivery_check": "Original conv_seq returned on each retry; recipient checked for extra known C2C frames after each retry and at subsequent exchanges"
+      }
+    },
+    "eunit_dialyze_lane": {
+      "merge": "7f81547fa",
+      "commits": [
+        "60d813de7",
+        "f02c4648f",
+        "83d314bca",
+        "81a4ee448"
+      ],
+      "journal": "62 PASS",
+      "journal_log": "../evidence/eunit-lane-journal.log",
+      "enterprise_log": "../evidence/eunit-lane-enterprise-verified.log",
+      "build": "../evidence/eunit-lane-build.log",
+      "prior_t5": "原收据绑定 24e60cb8b + 演练时 diff",
+      "wip_backup": "../evidence/pre-eunit-lane-merge.patch",
+      "enterprise": "81 PASS including real HTTP and isolated PG fixture",
+      "cleanup": "local branch and worktree removed; private local artifacts archived",
+      "long_drill_decision": "当前无需因本次合并重跑；已启用 Journal 的租约、提交与投影路径未变。原 T5 收据仍绑定旧候选。发布候选或该路径若变化，按影响重验。",
+      "dialyzer": "未运行全量 Dialyzer，合并钩子记录该树缺 PLT"
+    },
+    "T3": {
+      "ra_v08_isolated_leader": {
+        "candidate": "Journal 2849a6b + WIP，同 T3 双 OTP 产物",
+        "result": "OTP28/29 各 1/1。原 leader 保持运行但被隔离，写入超时；多数派重选并提交 seq 2，新 leader 接受先前超时事件为 seq 3；旧 leader 识别新 leader 后从旧入口重复提交仍返回同一 seq",
+        "rejoin_limit": "首次 OTP28 在连通恢复后立即只向旧节点重试，15 秒调用超时。通过的用例改向新 leader 重试，并显式等待旧节点识别新 leader 后验证旧入口",
+        "evidence_dir": "../evidence/t3-isolated-leader.zDTUnf"
+      },
+      "ra_v08_minority": {
+        "candidate": "Journal 2849a6b + WIP，同 T3 双 OTP 产物",
+        "result": "OTP28/29 各 1/1，rc=0。保留三个 BEAM 进程，通过测试节点专用 cookie 和断开分布式连接隔离单 follower。少数派追加超时，多数派提交 seq 2；恢复连接后重试为 seq 3，再重试只返回同一提交",
+        "limits": "本机 Erlang 分布式连接隔离，未验证跨主机网络、孤立原 leader 或与 Backend 停库组合",
+        "evidence_dir": "../evidence/t3-minority.GkUDMh"
+      },
+      "ra_v08_current": {
+        "candidate": "Journal 2849a6b + WIP，同 T3 的双 OTP 构建",
+        "result": "OTP28/29 各 2/2、rc=0。真实三 BEAM 节点：停止 follower 后多数派继续提交；主动转主后停止新 leader，重选后连续追加、去重和读取，旧成员用原 WAL 目录重新加入",
+        "remaining": "未运行存活节点网络少数派隔离，也未与 Backend 全消息停库演练合并",
+        "logs": [
+          "../evidence/t3-current.yIDiKI/ra-failover-otp28.log",
+          "../evidence/t3-current.yIDiKI/ra-failover-otp29.log"
+        ]
+      },
+      "current_candidate_gate": {
+        "head": "2849a6b",
+        "scope": "Journal 接力工作树，当时含群授权、WAL 状态机与相关测试；验证前后 tracked/untracked 指纹一致",
+        "otp28": "compile、EUnit 65/65、xref 通过，rc=0",
+        "otp29": "compile、EUnit 65/65、xref 通过，rc=0",
+        "evidence_dir": "../evidence/t3-current.yIDiKI",
+        "remaining": "Backend 最终候选集成、真实 Ra 成员故障注入及全消息停库验收另行核销"
+      },
+      "baseline": "Journal github/main tracked ref 2849a6b, local main 5b73f1d",
+      "findings": "No old engine selector or alternate runtime/build path found. Remaining storage_engine references are old on-disk marker adoption/rejection and associated tests/docs. Legacy hash is old WAL idempotency compatibility, and legacy_high_water_seq bridges pre-cutover PG sequence. WS inventory legacy writers refer to pre-cutover Backend, with historical/current sections. Ra/WS status backfill exists on 2849a6b.",
+      "remaining": "Check production WAL-only gates at the final Journal candidate. Historical/format guards are intentionally retained pending any explicit retirement of preexisting WAL directories.",
+      "otp28": "Compile, EUnit 56/56, xref PASS; serial rerun after concurrent fixed Erlang node-name collision.",
+      "otp29": "Compile, EUnit 56/56, xref PASS.",
+      "logs": [
+        "../evidence/t3-journal-otp28-serial.log",
+        "../evidence/t3-journal-otp29.log"
+      ]
+    },
+    "T7": {
+      "evidence": "docs/engineering/pg30-t0-inventory.md#t7-首个缺口的源码定位",
+      "finding": "C2G 写入和群成员授权依赖 PG；当前 Journal 授权仅有会话/单聊关系版本，不能表达群成员或禁言。",
+      "next": "先接 C2G PostgreSQL projector 及快照投递，再接 WebSocket 常规入口，避免 ACK 后无补拉。补齐成员变更的 Ra 控制路径。",
+      "implementation": "群成员查询保留存储错误，确认无成员仍返回 403，存储不可用使 WS 群发返回 service_unavailable，发送前 fail-closed。原有 repo find/3 调用接口保持。",
+      "regression": "编译通过；2 项 EUnit 覆盖 repo/DS 错误透传以及群发中的成员、禁言、不存在、不可用。",
+      "logs": [
+        "../evidence/t7-c2g-precheck-build.log",
+        "../evidence/t7-c2g-precheck.log"
+      ],
+      "remaining": "群级授权权威、群序号与幂等提交、扇出、恢复投影及端到端停库验证。",
+      "cutover_contract": "docs/engineering/pg30-t0-inventory.md#群聊切换合同",
+      "pg_write_fence": "迁移 00000317；群消息 PG 接受事务在群锁内、分配序号前查 fence；有 fence 拒绝，查询失败回滚。运行账号只读，非空记录拒绝降级。PG18 真库通过，执行于回滚事务。",
+      "fence_evidence": [
+        "../evidence/t7-c2g-fence-build.log",
+        "../evidence/t7-c2g-fence-pg.log"
+      ],
+      "pg_prepare": "msg_journal_c2g_cutover_repo:prepare_tx/3；特权事务与常规群写取同一锁，保存 PG 序号高水位；同 epoch 幂等，异 epoch 拒绝。应用账号仍仅 SELECT。未接操作或 Ra 激活入口。",
+      "prepare_evidence": [
+        "../evidence/t7-c2g-prepare-build.log",
+        "../evidence/t7-c2g-prepare-pg.log"
+      ],
+      "ra_group_auth": "Journal Ra v8：有序成员版本和撤权记录，校验租户与切换 epoch、会话租约、成员版本及禁言。当前是独立授权判断命令，未接原子 append。",
+      "ra_worktree": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-journal",
+      "ra_evidence": [
+        "../evidence/t7-ra-group-otp28.log",
+        "../evidence/t7-ra-group-otp29.log"
+      ],
+      "ra_gates": "OTP 28/29 compile, 58 EUnit pass each, xref pass. The older machine v7 rejects group control; no production node was upgraded.",
+      "ra_append": "Ra v8 原子群授权 + WAL append，授权有效的精确重试返回原序号；Ra 校验有序收件人集合，WAL 回读保留原快照；快照字节计入 pending 容量。",
+      "ra_append_evidence": [
+        "../evidence/t7-group-append-otp28.log",
+        "../evidence/t7-group-append-otp29.log"
+      ],
+      "ra_append_gates": "OTP 28/29 compile + 59 EUnit each + xref all pass",
+      "ra_snapshot": "group_send_context/4：有效的 Ra 群 epoch、会话和发送成员校验后返回成员版本及排序后的收件人。Ra append 按提交时状态重验。",
+      "ra_snapshot_evidence": [
+        "../evidence/t7-group-snapshot-focused.log",
+        "../evidence/t7-group-snapshot-live.log",
+        "../evidence/t7-group-snapshot-xref.log"
+      ],
+      "activation": "Backend activate/3 用独立已提交 PG 读取校验围栏与期望 epoch；仅启用且专属租户可调用；Ra v8 以 PG 高水位+1 为会话起点，重试取原映射。内部控制操作仍未提供启用入口。",
+      "activation_evidence": [
+        "../evidence/t7-group-activate-backend-tests.log",
+        "../evidence/t7-group-activate-ra-tests.log",
+        "../evidence/t7-group-activate-ra-live.log"
+      ],
+      "baseline": "Ra activate_group_baseline/6 同一命令安装完整成员数据和所有权；相同基线重试不覆盖后续撤权，异基线冲突，任一环节失败无部分状态。",
+      "baseline_evidence": [
+        "../evidence/t7-group-baseline-focused.log",
+        "../evidence/t7-group-baseline-live.log",
+        "../evidence/t7-group-baseline-xref.log"
+      ],
+      "pg_baseline": "常规群锁内冻结活跃成员及禁言截止，与 PG 高水位同写 00000317；拒绝空群、超限和频道讨论群。成员、群状态和频道绑定直接写入有 DB fence；Backend 激活读取已提交 JSON，提交给 Ra activate_group_baseline/6。",
+      "pg_baseline_evidence": [
+        "../evidence/t7-pg-group-baseline-live.log",
+        "../evidence/t7-pg-group-baseline-eunit.log",
+        "../evidence/t7-pg-group-baseline-build.log"
+      ],
+      "writer": "Backend append_group_text/4：使用已验明会话证明和 Ra 收件人快照构造稳定文本事件，统一预算，提交后映射群会话序号。成员变化后精确重试重用 WAL 中的原快照；正文变化冲突。原事件不可回读时返回结果未知。",
+      "writer_evidence": [
+        "../evidence/t7-group-writer-build.log",
+        "../evidence/t7-group-writer-live.log"
+      ],
+      "group_projection": {
+        "candidate": "7f81547fa + pg30-closeout 未提交改动",
+        "evidence": "../evidence/t7-c2g-projection-pg.log",
+        "writer_recheck": "../evidence/t7-group-writer-projection-candidate.log",
+        "observed": "隔离 PG18 事务回滚夹具中，真实物化函数写入 1 条群消息、2 条收件人时间线和原始收件人快照，PG 水位由 42 推进至 43；拒绝非规范收件人顺序。真实 Ra 重试返回原序号和收件人，正文冲突拒绝。",
+        "remaining": "接入 WebSocket 和群状态写入；验证从真实 Journal 消费到 PG 检查点的短停库群聊链路。",
+        "batch_evidence": "../evidence/t7-c2g-projector-batch.log",
+        "batch_check": "隔离 PG18 临时数据库，生产 project_batch/3 + pooler + 实际事务。重复页未增加正文；第 2 条消息写入后遇序号缺口，正文、时间线、收件人快照与 PG 水位回滚，检查点仍为 1；混合重放后检查点为 2，水位为 44，收件人时间线各一条。"
+      },
+      "e2ee_cutover_fence": {
+        "evidence": "../evidence/t7-c2g-e2ee-fence.log",
+        "observed": "真实隔离 PG18：当前明文群切换拒绝 E2EE 必需群；已设切换围栏的群拒绝直接修改 e2ee_mode。保留现有群加密约束。",
+        "remaining": "接通群状态权威控制后，连同密文消息、群加密开关及撤权端到端验收。"
+      },
+      "ws_session_proof": {
+        "evidence": "../evidence/t7-session-proof-eunit.log",
+        "observed": "共 8 项通过。提取可由群 WAL 发送入口复用的服务端会话证明，保持心跳 quorum 前后同一短窗校验，补查跨窗拒绝。",
+        "remaining": "将已验证的签名证明和 Ra writer 接入实际群聊 WebSocket，接通授权投递和群状态写入，再运行隔离短停库演练。",
+        "live_ra_evidence": "../evidence/t7-group-writer-session-proof.log",
+        "live_ra_scope": "生产 Backend 签名和 writer，真实单节点 Ra；仅模拟签发时 PG 授权事实，随后模拟 PG 查询不可用。错误设备拒绝；原消息持久化后同 ID 保持序号和收件人；离群拒发；Ra 会话撤权后新消息和旧 ID 重试均拒绝。未走真实 WebSocket 入口。"
+      },
+      "group_idempotency_namespace": {
+        "evidence": "../evidence/t7-group-writer-global-id.log",
+        "observed": "真实单节点 Ra：对齐 PG 收件人快照的全局 C2G 消息 ID；跨发送者及跨群复用 ID 都在提交前拒绝，正常重试仍保持原序号与收件人。",
+        "remaining": "切换期仍需定义如何保留 PG 既有消息 ID 的冲突检查，以及 PG 所有群与 WAL 所有群并行时的 ID 所有权；试验数据不作为现役格式滚动升级证据。"
+      },
+      "group_delivery_auth": {
+        "evidence": "../evidence/t7-group-delivery-live.log",
+        "observed": "真实单节点 Ra 对生产 get_event 返回的已提交事件验证指纹及分区序号，要求原快照收件人仍为有效成员且会话未撤权；改收件人、改序号、错群、退群及会话撤权均拒绝。",
+        "remaining": "补正式发送入口、批量授权扇出和群状态控制，再验收设备收发、真实短停库恢复和吞吐。",
+        "batch_evidence": "../evidence/t7-group-delivery-batch-live.log",
+        "batch_scope": "每批最多 256 份设备证明，共用一份提交事件和快照校验，逐设备复验成员及会话并按输入顺序返回。真实 Ra 覆盖混合允许与拒绝、篡改序号和超限；Journal EUnit 60 项通过，补充断言后定向 4 项通过。",
+        "websocket_callback_evidence": "../evidence/t7-c2g-websocket-delivery.log",
+        "websocket_callback_scope": "真实 Ra 加生产 Cowboy websocket_info 回调；受限连接产出 C2G JSON 帧，检查 ID、正文、双方标识与 conv_seq=43；成员撤权后同一通知不出帧。直接调用回调，未使用实际网络连接。",
+        "authoritative_sequence_evidence": "../evidence/t7-c2g-websocket-authoritative-seq.log",
+        "authoritative_sequence_scope": "Ra 同一次授权核验已提交 WAL 序号及切换 epoch，再用 journal_start_seq 和 conv_start_seq 计算输出序号；单设备、批量及限制态 Cowboy 回调均验证 1 映射至 43。内部通知无会话序号字段。"
+      },
+      "ws_send_route": {
+        "evidence": "../evidence/t7-c2g-send-route-live.log",
+        "config": "默认关闭，隔离候选显式设置 imboy.journal_c2g_enabled=true，并且仅路由 Ra 已切换普通群。",
+        "observed": "真实 Ra、生产发送路由和接收回调，合成连接注册表。首次提交发 C2G_SERVER_ACK 并投递一次，重试同序号仅 ACK。受限态未切换群拒绝，引用拒绝，protobuf 原始 JSON 不含内部签名租约。",
+        "remaining": "批量授权扇出、群状态 WAL 控制、历史 ID 协调、较高吞吐和加密/引用等动作；未做全范围 30 分钟验收。",
+        "network_short_evidence": "../evidence/t7-c2g-network-short-outage.log",
+        "network_short_scope": "独立回环 Backend 与隔离 PG18 克隆，低写量真实 WebSocket。停前写入 1 条；停库后小写心跳续活及双方各发 1 条；同 ID 重试原 ACK 且观察窗无重复对端帧。PG 恢复后检查点追至 5，当轮 3 个 ID 正文各 1 条、收件时间线各 2 条，与 ACK 序号一致。",
+        "network_runtime": "/tmp/pg30-c2g-network.bfEMQt"
+      },
+      "offline_send_latency": {
+        "before": "../evidence/t7-c2g-network-latency-before.log",
+        "after": "../evidence/t7-c2g-network-latency-after.log",
+        "lease_tests": "../evidence/t7-c2g-policy-lease-eunit.log",
+        "observed": "同隔离组低写量双向实测：停库首次与重试 ACK 约 12 秒降至 3–6 毫秒，收件帧 4–7 毫秒，心跳仍约 6 秒。恢复后检查点追至 11，逐 ID 正文与时间线对账通过。群明文发送使用签发时从 PG 读取的签名策略快照，缺快照或必需加密则拒绝。",
+        "remaining": "正式群状态写入、动态策略 Ra 控制、批量扇出和全范围验收。",
+        "heartbeat_fast_evidence": "../evidence/t7-c2g-heartbeat-fast.log",
+        "heartbeat_fast_observed": "已有签名租约的心跳使用一次权威 PG 签发事实读取，PG 读取预算 1 秒，保留 Ra 正常配置预算；PG 无连接时检查旧签名租约及 Ra 撤权围栏。隔离实际停库复测，小写心跳约 1 秒，双向发送/重试及 PG 恢复对账通过。8 项定向 EUnit 通过。",
+        "global_policy_fence": {
+          "pg": "../evidence/t7-c2g-global-policy-pg.log",
+          "network": "../evidence/t7-c2g-global-policy-network.log",
+          "eunit": "../evidence/t7-c2g-global-policy-eunit.log",
+          "scope": "首次准备成功时冻结本实例 product_profile/capabilities。准备和修改共享同一 PG 行并发保护；普通运行角色只读该行。明文只接受带签名冻结标记的策略快照；未冻结旧租约仍可用于心跳。",
+          "limit": "即使 Ra 激活未成功，第一次已提交的 PG 准备也会冻结全实例这两项策略。动态策略变更仍需后续 Ra 授权控制和完整验收。"
+        }
+      },
+      "group_leave_fence_visibility": {
+        "evidence": "../evidence/t7-c2g-leave-fence-focused.log",
+        "observed": "隔离 PG18 已切换群：Backend 实际调用退群及管理踢人均返回 service_unavailable；带签名本地 HTTP POST /api/v1/group_member/leave 实测 503，随后 DB 成员仍为 active=1。权限预检的数据库错误也传播，不当作成员不存在；管理成功审计只在 ok 分支。定向回归通过。",
+        "limits": "群状态 Ra 写入仍未接通，目前以明确失败阻止假成功。两整个成员测试模块的直接运行因夹具缺 meck_helper 失败，已停止；本轮有效覆盖为独立聚焦回归和隔离 HTTP。"
+      },
+      "ra_self_leave": {
+        "live": "../evidence/t7-c2g-self-leave-live.log",
+        "eunit": "../evidence/t7-c2g-self-leave-eunit.log",
+        "observed": "Ra 命令从会话证明提取 actor，校验群切换 epoch、会话围栏、成员版本，随后原子标记离群。重复请求返回原撤销版本，旧请求不能覆盖重新加群的版本，已撤权会话不能退群。真实单节点 Ra 与 5 项定向测试通过。",
+        "remaining": "附件即时撤销、退群停库认证、重入群世代、跨域场景和完整验收。",
+        "wal_live": "../evidence/t7-c2g-leave-wal-live.log",
+        "wal_eunit": "../evidence/t7-c2g-leave-wal-eunit.log",
+        "wal_observed": "公开 leave_group 命令经 Ra 磁盘准入后原子更新成员和追加 group.member.left。c2gctl 分区回读唯一事件，群消息分区序号无变化；通用 append 注入拒绝，容量失败时成员状态原样返回。",
+        "machine_version": "新追加命令及控制命名空间启用需要 Ra machine v9；v8 旧命令保留供历史日志重放。真实验证是单节点新建数据目录，滚动升级未验。",
+        "pg_projection_live": "../evidence/t7-c2g-control-projection-live.log",
+        "pg_projection_scope": "实际 v9 Ra 退群后回读 c2gctl，调用生产 PG18 批次回调；撤销事实与检查点原子落库。序号缺口中途回滚，原消费者和新消费者精确重放均无重复。原 PG 成员行和正文水位不被改写。",
+        "revocation_reads_evidence": "../evidence/t7-c2g-revocation-reads-live.log",
+        "revocation_reads_scope": "实际 Ra v9 + PG18：撤销投影前允许成员、历史世代、投递、离线计数及序号补拉；投影后相关允许结果消失，原 PG 成员行不动。归档上下文及未读查询使用同一谓词，本轮仅编译未运行其入口。",
+        "immediate_history_read": {
+          "live": "../evidence/t7-c2g-immediate-read-deny-live.log",
+          "repo_eunit": "../evidence/t7-c2g-immediate-read-repo-focused.log",
+          "observed": "真实 Ra v9 + PG18 中，普通群历史在退群 Ra 提交后、PG 尚无撤销行时立即变成 denied；较新 Ra 成员版本仍拒绝使用旧 PG 世代。归档上下文补同一复核，11 项仓储用例通过。",
+          "limits": "同测试模块全量启动无 PG 池，49 通过、10 失败；主要失败轨迹为未模拟的 C2C 引用查询。离线和投递路径当前仍依赖投影，E2EE 历史另有入口，Ra 不可用时锁和池压力待实测。"
+        },
+        "offline_page_ra_guard": {
+          "live": "../evidence/t7-c2g-offline-ra-live.log",
+          "handler": "../evidence/t7-c2g-offline-ra-handler.log",
+          "notice": "../evidence/t7-c2g-offline-ra-notice.log",
+          "observed": "真实 Ra v9/PG18：时间及群序号正文页在撤销未投影窗口被显式拒绝；HTTP 定向断言 503，不返回正文或新游标；上线补发保留单聊及系统检查并发补拉提示。Ra 按群去重，最多 1000 群每批，共用超时预算。",
+          "limits": "独立会话未读徽标仍依赖 PG 投影；v2 正文页仍逐群读；尚未跑多群吞吐。正式退群 API、重入群投影及完整停库验收尚未完成。",
+          "count_live": "../evidence/t7-c2g-offline-count-ra-live.log",
+          "count_handler": "../evidence/t7-c2g-offline-count-ra-handler.log",
+          "count_observed": "真实 Ra v9/PG18 核对旧时间、复合时间游标及群序号三种离线 pending count；撤销投影前的旧计数拒绝，投影后准确归零。HTTP 定向测试验证 Ra 拒绝和 PG 计数故障均返回 503。",
+          "v2_batch_count": "../evidence/t7-c2g-v2-batch-count-live.log",
+          "v2_batch_count_observed": "v2 多群计数改为单次参数化 PostgreSQL 聚合，正常协议最多 50 个群标记，经去重后最多一次 Ra 授权复核。真实 Ra v9+PG18 验证同群重复标记和序号边界保持原语义、撤销未投影时不返回旧计数、投影后仍保留未撤销群计数。"
+        },
+        "native_http": {
+          "evidence": "../evidence/t7-c2g-native-self-leave.log",
+          "observed": "隔离真实签名 HTTP 使用现有客户端退群请求：个人普通群成员从版本 1 主动退群返回 200/code 0，原样重试 200/code 0，群主退群拒绝。Ra v9 后台消费自动将唯一撤销行 71002|2|1 和 c2gctl 检查点 1 写入 PG。初次演练漏配 three_second_once，补齐后在新群重验。",
+          "limits": "实验开关 journal_c2g_self_leave_enabled 默认关闭；当前 HTTP 入口需要 PG 正常认证和签发。只支持非群主自退初始版本，成员名单/计数、通知、重入群世代及停库期间退群尚未完成。"
+        },
+        "roster_projection": {
+          "evidence": "../evidence/t7-c2g-roster-projection-live.log",
+          "observed": "Ra v9 + 隔离 PG18：原生名单/指定成员查询、原生和管理分页、缓存收件人复核排除已投影退群成员。撤销事实、member_count、检查点同事务；中途序号断裂回滚，重复页面及新消费者重放不重复。",
+          "limits": "群名单依赖 PG 投影，退群通知未接。",
+          "runtime_grants": "实际运行角色 v5_app_runtime 没有 group.member_count UPDATE；用受限重算函数，只能刷新存在切换围栏的群、不能任意写人数。隔离 PG SET ROLE 验证生效。"
+        },
+        "joined_keys_projection": {
+          "evidence": "../evidence/t7-c2g-joined-keys-live.log",
+          "observed": "真实 Ra v9 + 隔离 PG18：退群投影后，已加入群偏移页和 keyset 页不再列出该群，共同群无论参数顺序都剔除该群；已退群调用者不能取群公钥，在群调用者名单不含已退群设备。管理群分页/键集同一谓词，已编译未实测。",
+          "limits": "上述读取依赖 PG 追平；退群通知、重新入群世代、停库退群仍待完成。"
+        },
+        "leave_notice": {
+          "evidence": "../evidence/t7-c2g-leave-notice-live.log",
+          "observed": "隔离 HTTP 自退 + Ra v9 自动投影：在撤销事务内按投影后群成员 staging group_member_leave，群主 WebSocket 收到通知。PG 只有一条持久 S2C 通知、member_count=1、控制检查点=1，原样重试无第二条。",
+          "limits": "旧试验已投影事件不补发；外部推送、大群逐收件人 SQL 与停库即时通知尚未验收。",
+          "self_notice": {
+            "live": "../evidence/t7-c2g-self-notice-live.log",
+            "eunit": "../evidence/t7-c2g-self-notice-regression.log",
+            "observed": "已退群者与留群者在两条真实 WS 上分别收到其通知；PG 每个接收者一条，原样重试无重复。真实授权复验拒绝伪造 ID、错 action、错发送者和普通 C2G。",
+            "limits": "退群者按设备持久补拉授权已复核但未运行实际离线设备补拉；外部推送与停库中即时通知尚未覆盖。"
+          }
+        },
+        "attachment_revoke_projection": {
+          "evidence": "../evidence/t7-c2g-attachment-revocation-live.log",
+          "observed": "真实 Ra v9 和 PG18：成员原先可访问锚定群附件和群范围；退群撤销投影后两者拒绝。未绑定附件前后均拒绝。群范围锁内 ACL 使用同一条件；企业合成 schema 夹具已更新并编译。",
+          "limits": "当前依赖 PG 投影；Ra 已撤销而 PG 尚未追平的窗口、已签发下载链接及真实附件下载尚未验收。"
+        }
+      }
+    }
+  },
+  "next_action": "ZCODE 在原 Backend 工作树核对 HEAD、剩余差异、隔离进程及候选绑定。先补 T1 小米本地 ID/序号导出及 344 条对账，同时定位 Web 启动和 macOS 普通窗口；交叉核查 T7–T9、长租约、发版权威 pin 后，用同一候选执行 T10，最后 T6。",
+  "resume_interrupted": "短暂恢复期间将 C2C REST 显式错误与 C2G 正文 503 映射及测试适配写入 Backend 工作树。用户再次暂停时审查已停止，此批未编译、未运行测试、未暂存或提交。续接先检查这些差异并完成定向验证；变更前快照 ../evidence/t1-resume.M4TNmj/before.patch。",
+  "pause_checkpoint": {
+    "at": "2026-12-07T16:20:04+08:00",
+    "backend_commit": "b62cd7e41",
+    "journal_commit": "bda68e9",
+    "working_tree": "Backend 剩余 69 个已跟踪文件改动、25 个未跟踪路径，含 T7–T9 与接力文件；Journal 接力树干净，两边暂存区为空。保留原工作树、原隔离运行时和 Journal main 的 .gitignore 暂存区。",
+    "progress": "11 张卡：T0 静态盘点完成，T1–T5 与 T7–T9 共 8 张有阶段证据，T6/T10 待开始。全范围验收待完成。",
+    "verification": "Journal OTP28/29 compile、EUnit 65/65、xref；Backend 防裁剪定向 EUnit 和实际 PG 容量对账通过，提交钩子编译/格式/泄漏扫描通过，因缺 PLT 未执行 Dialyzer。",
+    "estimates": "获准隔离签名和终端账目取证后，T1 预计 2–4 个工作日；若需调整测试包或签名材料延迟到位，时间另计。全范围现估剩余 10–20 个工作日，与可复用证据、最终依赖绑定和各 action 缺口变化有关。",
+    "resume": "按现有快照复核 HEAD/dirty/资源归属，优先推进 REST C2C/S2C 显式可重试错误、C2G 正文错误映射及无新流量恢复通知。获准测试签名和客户端 ID/seq 提取后跑 T1 真机。用 bda68e9 做本地联调，发布 pin 待可获取的 Journal 版本；继承证据并按影响复验 T7–T9，T10 同候选全范围演练，最后 T6。"
+  },
+  "zcode_handoff": {
+    "checkpoint_at": "2026-12-07T17:25:42+08:00",
+    "requested_deadline": "2026-12-07T18:10:00+08:00",
+    "backend_path": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy",
+    "backend_branch": "work/pg30-closeout",
+    "last_code_commit": "4c5f64bb6",
+    "code_commits": [
+      [
+        "bc3b3cccb",
+        "C2C/S2C 补拉存储错误改为 503；OTP28 隔离 PG 定向 66/66。"
+      ],
+      [
+        "1bf4e414a",
+        "删除有效好友关系后双向轮换 Journal 围栏；撤权接线 8/8，真实 PG DELETE RETURNING 验证有效、待确认及不存在。"
+      ],
+      [
+        "4b3a83b80",
+        "受影响设备收到补拉重试通知；定向 5/5，隔离 Cowboy 两次 503、35.005 秒后唯一通知、成功补拉。"
+      ],
+      [
+        "4c5f64bb6",
+        "C2C 全页为其他设备信封时扫描后续页，标记失败或扫描到上限明确可重试；OTP28 隔离 PG 定向 26/26。"
+      ]
+    ],
+    "verification_logs": "../evidence/zcode-handoff.uYEoZ8yH/",
+    "verification_limits": "只统计暂存候选定向回归。提交钩子编译、格式、泄漏检查通过；缺 .imboy.plt，未运行 Dialyzer。复用仍匹配的历史收据；格式变更及新增 C2C 扫描后的最终候选须重建并复核相关证据。",
+    "backend_remaining": "T7–T9、旧租约续期和相关迁移等 WIP 在原工作树；按文件/块继续拆分。当前发布依赖还固定 7c9b4c4；Journal 同级工作树 bda68e9，干净。Flutter QA 树 8dfe00c43 留有生成物差异，主工作树用户暂存保持。",
+    "live_fixtures": [
+      {
+        "role": "isolated Backend",
+        "pid": 13788,
+        "port": 19381,
+        "health": "HTTP 200",
+        "evidence": "../evidence/client-live.9svvv0y5/"
+      },
+      {
+        "role": "isolated PG",
+        "ownership_label": "pg30-client-live",
+        "state": "running",
+        "identity_file": "../evidence/client-live.9svvv0y5/owned-container"
+      },
+      {
+        "role": "isolated Web asset server",
+        "pid": 15049,
+        "port": 19382,
+        "health": "HTTP 200 static files"
+      }
+    ],
+    "active_outage": "无本轮在途停库演练。实时夹具使用较早候选，外部调用前重验 PID、归属、端口和加载模块。",
+    "full_gate": "T10/T6 未执行。客户可见 ID/conv_seq、撤权过期、20+30 租约、全类型、投影和三端证据未齐。保留主工作树；单独重新获得 push/发布/部署授权。"
+  }
+}
