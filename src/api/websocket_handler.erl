@@ -13,6 +13,9 @@
 -include("chat.hrl").
 -include("imboy_frame.hrl").
 
+%% Released clients cap the failure cooldown at 30 seconds.
+-define(OFFLINE_PULL_RETRY_MS, 35000).
+
 %% @doc WebSocket握手
 %% 初始化WebSocket连接，验证设备限流和认证
 %%
@@ -300,13 +303,31 @@ dispatch_frame(_Frame, State) ->
 heartbeat_reply(Pong, State) ->
     case msg_journal_ws_session:heartbeat(websocket_ds:heartbeat_status(State), State) of
         {active, NextState} ->
-            {reply, Pong, NextState, hibernate};
+            {reply, Pong, maybe_schedule_recovered_pull(State, NextState), hibernate};
         revoked ->
             ok = ?WARN_LOG({ws_session_revoked_close, auth_ds:current_uid(State)}),
             {reply, {close, 4001, <<"session_revoked">>}, State};
         unavailable ->
             {reply, {close, 1013, <<"session_check_unavailable">>}, State}
     end.
+
+maybe_schedule_recovered_pull(
+    #{journal_restricted := true}, #{current_uid := Uid, did := Did} = State
+) when is_integer(Uid), is_binary(Did), Did =/= <<>> ->
+    case maps:get(journal_restricted, State, false) of
+        false -> schedule_offline_pull_retry(State);
+        true -> State
+    end;
+maybe_schedule_recovered_pull(_, State) ->
+    State.
+
+schedule_offline_pull_retry(State) ->
+    case maps:find(offline_pull_retry_timer, State) of
+        {ok, OldTimer} -> _ = erlang:cancel_timer(OldTimer);
+        error -> ok
+    end,
+    Timer = erlang:start_timer(?OFFLINE_PULL_RETRY_MS, self(), offline_pull_retry),
+    State#{offline_pull_retry_timer => Timer}.
 
 restricted_reply(#{framing := v2} = State) ->
     {reply, {binary, imboy_frame:error_frame(service_unavailable)}, State, hibernate};
@@ -796,6 +817,10 @@ websocket_info(Info, #{surface := web_human} = State) ->
         true -> dispatch_info(Info, State);
         false -> {reply, {close, 4001, <<"session_revoked">>}, State}
     end;
+websocket_info({schedule_offline_pull_retry, Uid, Did}, State) ->
+    offline_pull_retry_info({schedule_offline_pull_retry, Uid, Did}, State);
+websocket_info({timeout, _, offline_pull_retry} = Info, State) ->
+    offline_pull_retry_info(Info, State);
 websocket_info({close, _, _} = Info, #{journal_restricted := true} = State) ->
     websocket_info_authorized(Info, State);
 websocket_info({kick_device, _} = Info, #{journal_restricted := true} = State) ->
@@ -821,10 +846,36 @@ websocket_info(_Info, #{journal_restricted := true} = State) ->
 websocket_info(Info, State) ->
     dispatch_info(Info, State).
 
+dispatch_info({schedule_offline_pull_retry, _, _} = Info, State) ->
+    offline_pull_retry_info(Info, State);
+dispatch_info({timeout, _, offline_pull_retry} = Info, State) ->
+    offline_pull_retry_info(Info, State);
 dispatch_info(Info, State) ->
     websocket_delivery_guard:run(
         Info, State, fun websocket_info_authorized/2, fun websocket_info_binary/3
     ).
+
+offline_pull_retry_info(
+    {schedule_offline_pull_retry, Uid, Did}, #{current_uid := Uid, did := Did} = State
+) when is_binary(Did), Did =/= <<>> ->
+    {ok, schedule_offline_pull_retry(State), hibernate};
+offline_pull_retry_info(
+    {timeout, Timer, offline_pull_retry},
+    #{
+        offline_pull_retry_timer := Timer, current_uid := Uid
+    } = State
+) ->
+    NextState = maps:remove(offline_pull_retry_timer, State),
+    case maps:get(journal_restricted, State, false) of
+        true ->
+            {ok, NextState, hibernate};
+        false ->
+            Id = elib_id:gen("pull_offline"),
+            Notice = message_ds:assemble_s2c(Id, <<"pull_offline_msg">>, Uid),
+            {reply, reply_frame(Notice, State), NextState, hibernate}
+    end;
+offline_pull_retry_info(_, State) ->
+    {ok, State, hibernate}.
 
 websocket_info_binary({reply, Msg}, State, Decoded) ->
     {reply, encode_delivery_frame(Msg, State, Decoded), State, hibernate};

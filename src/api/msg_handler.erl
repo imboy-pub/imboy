@@ -148,20 +148,28 @@ offline_for_device(Req0, State, TrustedDid) ->
                         Payload -> elib_response:success(Req0, Payload)
                     catch
                         throw:c2g_page_authority_unavailable ->
-                            offline_unavailable(Req0);
+                            offline_unavailable(Req0, CurrentUid, DID, State);
                         error:{c2g_offline_page_failed, _} ->
-                            offline_unavailable(Req0);
+                            offline_unavailable(Req0, CurrentUid, DID, State);
                         error:{offline_read_failed, _} ->
-                            offline_unavailable(Req0);
+                            offline_unavailable(Req0, CurrentUid, DID, State);
                         error:{offline_count_failed, _} ->
-                            offline_unavailable(Req0)
+                            offline_unavailable(Req0, CurrentUid, DID, State)
                     end;
                 {error, _} ->
                     elib_response:error(Req0, <<"invalid_offline_cursor">>, ?ERR_BAD_REQUEST)
             end
     end.
 
-offline_unavailable(Req) ->
+offline_unavailable(Req, Uid, Did, #{current_did := Did}) when
+    is_binary(Did), Did =/= <<>>
+->
+    [
+        Pid ! {schedule_offline_pull_retry, Uid, Did}
+     || {Pid, {_, Device}} <- imboy_syn:list_by_uid(Uid), Device =:= Did
+    ],
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503);
+offline_unavailable(Req, _Uid, _Did, _State) ->
     elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503).
 
 %% @doc 处理离线消息确认
