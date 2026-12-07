@@ -964,7 +964,6 @@ src/repo/enterprise_attachment_retention_repo.erl	dont_repeat_yourself	1
 src/repo/enterprise_audit_event_repo.erl	guard_operators	2
 src/repo/enterprise_directory_member_repo.erl	dont_repeat_yourself	1
 src/repo/enterprise_directory_repo.erl	dont_repeat_yourself	1
-src/repo/enterprise_directory_source_read_repo.erl	max_line_length	1
 src/repo/enterprise_directory_source_repo.erl	dont_repeat_yourself	1
 src/repo/enterprise_directory_source_repo.erl	max_line_length	8
 src/repo/enterprise_directory_source_repo.erl	no_boolean_in_comparison	1
@@ -982,7 +981,6 @@ src/repo/enterprise_message_origin_repo.erl	dont_repeat_yourself	1
 src/repo/enterprise_message_repo.erl	dont_repeat_yourself	2
 src/repo/enterprise_message_repo.erl	no_single_clause_case	1
 src/repo/enterprise_message_repo.erl	no_throw	2
-src/repo/enterprise_notification_gate_repo.erl	dont_repeat_yourself	1
 src/repo/enterprise_oa_login_repo.erl	dont_repeat_yourself	1
 src/repo/enterprise_oa_sso_code_repo.erl	guard_operators	1
 src/repo/enterprise_owner_claim_repo.erl	dont_repeat_yourself	1
