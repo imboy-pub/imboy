@@ -846,6 +846,18 @@ websocket_info(_Info, #{journal_restricted := true} = State) ->
 websocket_info(Info, State) ->
     dispatch_info(Info, State).
 
+%% The Web branch has already checked the current PG-backed session.
+%% Keep its ordinary delivery guard after binding the WAL offer to this socket.
+dispatch_info(
+    {journal_c2c_delivery, Tenant, Uid, Did, Frame},
+    #{surface := web_human, current_uid := Uid, current_did := Did} = State
+) when is_integer(Uid), Uid > 0, is_binary(Did), Did =/= <<>>, is_binary(Frame) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), Tenant =/= <<>> ->
+            dispatch_info({reply, Frame}, State);
+        _ ->
+            {ok, State, hibernate}
+    end;
 dispatch_info({schedule_offline_pull_retry, _, _} = Info, State) ->
     offline_pull_retry_info(Info, State);
 dispatch_info({timeout, _, offline_pull_retry} = Info, State) ->

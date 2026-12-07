@@ -398,6 +398,47 @@ active_web_and_native_init_outbound_preserve_dispatch_and_acl_test() ->
         )
     end).
 
+web_wal_offer_obeys_session_tenant_and_recipient_test() ->
+    with_outbound_mocks(fun() ->
+        S = active_state(),
+        Tenant = <<"synthetic-tenant">>,
+        Did = <<"trusted-device">>,
+        Frame = jsone:encode(#{<<"id">> => <<"synthetic-wal-message">>, <<"type">> => <<"C2C">>}),
+        Offer = {journal_c2c_delivery, Tenant, 123, Did, Frame},
+        Previous = application:get_env(imboy, journal_lease_tenant),
+        try
+            ok = application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
+            {reply, {binary, Encoded}, S, hibernate} = websocket_handler:websocket_info(Offer, S),
+            ?assertMatch(
+                {ok, #imboy_frame{type = ?FRAME_TYPE_MSG_C2C, payload = Frame}, <<>>},
+                imboy_frame:decode(Encoded)
+            ),
+            lists:foreach(
+                fun(Invalid) ->
+                    ?assertEqual({ok, S, hibernate}, websocket_handler:websocket_info(Invalid, S))
+                end,
+                [
+                    setelement(2, Offer, <<"other-tenant">>),
+                    setelement(3, Offer, 124),
+                    setelement(4, Offer, <<"other-device">>)
+                ]
+            ),
+            meck:expect(micro_community_access_logic, delivery_allowed, fun(_, _) -> false end),
+            ?assertEqual({ok, S, hibernate}, websocket_handler:websocket_info(Offer, S)),
+            meck:expect(auth_ds, web_session_valid, fun(_, _, _, _) -> false end),
+            ?assertEqual(
+                {reply, {close, 4001, <<"session_revoked">>}, S},
+                websocket_handler:websocket_info(Offer, S)
+            ),
+            ?assertEqual(1, meck:num_calls(imboy_codec, wrap_v2_frame, '_'))
+        after
+            case Previous of
+                {ok, Old} -> application:set_env(imboy, journal_lease_tenant, Old);
+                undefined -> application:unset_env(imboy, journal_lease_tenant)
+            end
+        end
+    end).
+
 outbound_infos() ->
     Ref = make_ref(),
     Msg = #{<<"id">> => <<"synthetic-message">>, <<"type">> => <<"C2C">>},
