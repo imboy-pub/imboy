@@ -36,12 +36,7 @@
 open_session_exists_tx(Conn, OrgId, ConversationId) when
     is_integer(OrgId), is_integer(ConversationId)
 ->
-    case epgsql:equery(Conn, ?OPEN_SESSION_SQL, [OrgId, ConversationId]) of
-        {ok, _, [_ | _]} -> true;
-        {ok, _, []} -> false;
-        {ok, _Count} when is_integer(_Count) -> false;
-        {error, Reason} -> {error, Reason}
-    end;
+    exists_tx(Conn, ?OPEN_SESSION_SQL, [OrgId, ConversationId]);
 open_session_exists_tx(_, _, _) ->
     {error, invalid_request}.
 
@@ -52,11 +47,16 @@ open_session_exists_tx(_, _, _) ->
 conversation_exists_tx(Conn, OrgId, ConversationId) when
     is_integer(OrgId), is_integer(ConversationId)
 ->
-    case epgsql:equery(Conn, ?CONVERSATION_SQL, [OrgId, ConversationId]) of
+    exists_tx(Conn, ?CONVERSATION_SQL, [OrgId, ConversationId]);
+conversation_exists_tx(_, _, _) ->
+    {error, invalid_request}.
+
+%% Both gates use the same epgsql result contract. Keep row/no-row and driver
+%% error handling in one place so the two read-only predicates cannot drift.
+exists_tx(Conn, Sql, Params) ->
+    case epgsql:equery(Conn, Sql, Params) of
         {ok, _, [_ | _]} -> true;
         {ok, _, []} -> false;
         {ok, _Count} when is_integer(_Count) -> false;
         {error, Reason} -> {error, Reason}
-    end;
-conversation_exists_tx(_, _, _) ->
-    {error, invalid_request}.
+    end.
