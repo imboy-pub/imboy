@@ -332,7 +332,7 @@
   category: core
   disposition: keep
   purpose: "CI-blocking per-file Erlang 1200 production / 2000 test line ratchet against the PR base SHA"
-  evidence: "quality.yml Erlang lint job; test/scripts/test_file_size_ratchet.py"
+  evidence: "quality.yml architecture-gates job; test/scripts/test_file_size_ratchet.py"
 
 - path: scripts/check_scripts_registry.py
   category: core
