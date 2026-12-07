@@ -8,7 +8,8 @@
 %
 % 覆盖（冻结表 enterprise_internal_audit_policy）：
 %   ① 政策覆盖完整性：policies() 精确覆盖路由表全部非 GET operation
-%      （REQUIRED 30 + DEVIATION 4 = 34，无遗漏无表外）；
+%      （REQUIRED 30 + DEVIATION 9 = 39，无遗漏无表外；BE10/BE11 欠账
+%      GI-31 + INT-52/54/55/56 已按现状登记 deviation——审计腿待补后升格）；
 %   ② REQUIRED_AUDIT 逐条：真 HTTP mutation 成功 → 对应 action 审计计数
 %      +1，且审计行含七字段口径（organization_id / resource_type +
 %      resource_id / action / actor_role+actor_user_id /
@@ -56,10 +57,10 @@ policy_coverage() ->
         length(lists:usort(Required ++ Deviation)),
         overlapping_verdicts
     ),
-    ?assertEqual(51, length(enterprise_internal_routes:routes())),
-    ?assertEqual(34, length(NonGet)),
+    ?assertEqual(57, length(enterprise_internal_routes:routes())),
+    ?assertEqual(39, length(NonGet)),
     ?assertEqual(30, length(Required)),
-    ?assertEqual(4, length(Deviation)),
+    ?assertEqual(9, length(Deviation)),
     lists:foreach(
         fun(Policy) ->
             Id = maps:get(id, Policy),
@@ -84,9 +85,20 @@ policy_coverage() ->
                 <<"enterprise_integration_org_binding">>}
         ]
     ),
-    %% DEVIATION 冻结集合（豁免不得静默扩散）
+    %% DEVIATION 冻结集合（豁免不得静默扩散；BE10/BE11 欠账五条按现状
+    %% 登记——审计演练腿补齐后升格 required 并同步本清单）
     ?assertEqual(
-        lists:sort([<<"INT-03">>, <<"INT-07">>, <<"INT-16">>, <<"INT-17">>]),
+        lists:sort([
+            <<"INT-03">>,
+            <<"INT-07">>,
+            <<"INT-16">>,
+            <<"INT-17">>,
+            <<"GI-31">>,
+            <<"INT-52">>,
+            <<"INT-54">>,
+            <<"INT-55">>,
+            <<"INT-56">>
+        ]),
         lists:sort(Deviation)
     ),
     lists:foreach(

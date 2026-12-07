@@ -450,6 +450,14 @@ coerce(int, Raw) when is_binary(Raw) ->
     end;
 coerce(binary, Raw) when is_binary(Raw), Raw =/= <<>> ->
     {ok, Raw};
+%% CS-BE-01B/#120（eb_enterprise_actions append_message）：message_body 传输
+%% 形态 = 文本 binary（**可空**——空正文 + 有效 asset_ids 是合法附件消息；
+%% 「body 与 asset_ids 皆空 = 422 invalid_body」由应用层
+%% eb_message_app:validate_body 裁决，HTTP 层只做形状）。缺本子句时落
+%% _Type 兜底 → 租户发送面全部 400 invalid_param.body（#120 回归，
+%% 全量 EUnit seat-http 腿实证）。
+coerce(message_body, Bin) when is_binary(Bin) ->
+    {ok, Bin};
 %% CS-BE-01B：TSID string 数组（asset_ids 的传输形态）→ pos integer 数组。
 %% 逐元素走 `tsid/1`（十进制 string / number 兼容，> 0；A02 投影口径），
 %% 任一元素非法即整体 `{error, invalid_value}`（调用方报 `{invalid_param, Key}`）。

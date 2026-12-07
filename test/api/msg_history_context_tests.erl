@@ -281,25 +281,33 @@ repo_bounded_single_statement_test_() ->
         {integer_to_list(Limit), fun() ->
             with_repo(
                 fun(_Conn, Sql, Params) ->
-                    ?assertEqual([?KEY, ?TARGET, 0, Before, After], Params),
-                    put(repo_queries, pdict(repo_queries) + 1),
-                    lists:foreach(
-                        fun(Fragment) ->
-                            ?assertNotEqual(nomatch, binary:match(Sql, Fragment))
-                        end,
-                        [
-                            <<"target AS MATERIALIZED">>,
-                            <<"msg_id=$2">>,
-                            <<"conv_key=$1">>,
-                            <<"conv_seq >= $3">>,
-                            <<"LIMIT 1">>,
-                            <<"DESC LIMIT $4">>,
-                            <<"ASC LIMIT $5">>,
-                            <<"expire_at > statement_timestamp()">>,
-                            <<"FROM context WHERE">>
-                        ]
-                    ),
-                    {ok, [row(?TARGET, 7)]}
+                    case binary:match(Sql, <<"target AS MATERIALIZED">>) =/= nomatch of
+                        true ->
+                            ?assertEqual([?KEY, ?TARGET, 0, Before, After], Params),
+                            put(repo_queries, pdict(repo_queries) + 1),
+                            lists:foreach(
+                                fun(Fragment) ->
+                                    ?assertNotEqual(nomatch, binary:match(Sql, Fragment))
+                                end,
+                                [
+                                    <<"target AS MATERIALIZED">>,
+                                    <<"msg_id=$2">>,
+                                    <<"conv_key=$1">>,
+                                    <<"conv_seq >= $3">>,
+                                    <<"LIMIT 1">>,
+                                    <<"DESC LIMIT $4">>,
+                                    <<"ASC LIMIT $5">>,
+                                    <<"expire_at > statement_timestamp()">>,
+                                    <<"FROM context WHERE">>
+                                ]
+                            ),
+                            {ok, [row(?TARGET, 7)]};
+                        false ->
+                            %% 撤回可见性投影（c2c_action_receipt facts）是
+                            %% 行查询之后的独立 bounded 语句：不计入单语句
+                            %% 计数，返回零事实（无可投影撤回/编辑）。
+                            {ok, []}
+                    end
                 end,
                 fun() ->
                     put(repo_queries, 0),
@@ -329,7 +337,11 @@ repo_rechecks_current_generation_and_uses_fresh_floor_test() ->
                     ),
                     {ok, [generation(2, 5)]};
                 [<<"c2g:300">>, ?TARGET, 5, 24, 25] ->
-                    {ok, [row(?TARGET, 7)]}
+                    {ok, [row(?TARGET, 7)]};
+                _Other ->
+                    %% 撤回可见性投影（c2c_action_receipt facts，三列 unnest
+                    %% 形状）与行/授权查询共用 stub：返回零事实。
+                    {ok, []}
             end
         end,
         fun() ->

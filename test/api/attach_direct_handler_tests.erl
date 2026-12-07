@@ -72,6 +72,11 @@ register_conflict_contract_test_() ->
                 [meck:new(M, [passthrough, no_link]) || M <- Modules],
                 meck:expect(cowboy_req, method, fun(_) -> <<"POST">> end),
                 meck:expect(cowboy_req, bindings, fun(_) -> #{action => <<"register">>} end),
+                %% U-BE-04：新 direct 会话有硬版本门（header("vsn"/"cos")），
+                %% mock_req() 非 cowboy req 形状 → passthrough 必 function_clause；
+                %% 缺省回 Default（vsn=undefined/cos=<<>> → 门 allow，本套件
+                %% 焦点是 register 冲突合同，非版本门）。
+                meck:expect(cowboy_req, header, fun(_, _, Default) -> Default end),
                 meck:expect(cowboy_req, read_body, fun(_) -> {ok, <<"{}">>, req_left} end),
                 meck:expect(auth_ds, current_uid, fun(_) -> ?UID end),
                 meck:expect(attach_direct_logic, register, fun(_, _, _, _, _, _) ->

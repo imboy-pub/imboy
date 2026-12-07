@@ -174,7 +174,9 @@ assert_audits(S, W) ->
     C = maps:get(conn, S),
     #{<<"n">> := 4} = intbe02_http_support:one(
         C,
-        <<"SELECT count(*) AS n FROM enterprise_audit_event WHERE resource_type='channel' AND resource_id=$1 AND actor_user_id IS NULL AND actor_role='application' AND detail ? 'application_id' AND detail ? 'correlation_id'">>,
+        %% BE12 §D.2 值域扩展：application 腿 actor_role 落库为
+        %% enterprise_application（audit_source 真源）。
+        <<"SELECT count(*) AS n FROM enterprise_audit_event WHERE resource_type='channel' AND resource_id=$1 AND actor_user_id IS NULL AND actor_role='enterprise_application' AND detail ? 'application_id' AND detail ? 'correlation_id'">>,
         [W]
     ),
     #{<<"n">> := 1} = intbe02_http_support:one(

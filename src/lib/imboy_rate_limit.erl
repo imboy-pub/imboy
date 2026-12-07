@@ -15,6 +15,9 @@ init() ->
         Rates
     ),
     %% Missing internal-API configuration keeps that capability unavailable.
+    %% BE11 三桶的启动装配在 imboy_app:init_throttle_rates/0（真 boot 路径，
+    %% 调 enterprise_internal_rate:boot_install/0）；本函数当前无 boot 调用方，
+    %% 校验语义保留供测试直调。
     case enterprise_internal_rate:ensure_configured() of
         ok -> ok;
         {error, {bucket_missing, _}} -> ok

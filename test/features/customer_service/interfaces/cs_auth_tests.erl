@@ -423,14 +423,16 @@ confusion_tests(_) ->
                 )
             )
         end},
-        {"five principals resolve to four credential classes (JWT shared by member-class)", fun() ->
+        {"six principals resolve to five credential classes (JWT shared by member-class)", fun() ->
             Classes = [{P, cs_auth:credential_class(P)} || P <- cs_auth:principals()],
-            ?assertEqual(5, length(Classes)),
+            ?assertEqual(6, length(Classes)),
             %% enterprise_owner_admin 与 cs_seat 同为 imboy_jwt（成员类凭证，
-            %% 由事实装配区分职能），其余三类各持专属凭证类别。
-            ?assertEqual(4, length(lists:usort([C || {_P, C} <- Classes]))),
+            %% 由事实装配区分职能）；BE13 新增 cs_visit_human_link 持双凭证
+            %% 类（visit_token_and_jwt），其余各持专属凭证类别。
+            ?assertEqual(5, length(lists:usort([C || {_P, C} <- Classes]))),
             ?assertEqual(imboy_jwt, cs_auth:credential_class(enterprise_owner_admin)),
-            ?assertEqual(imboy_jwt, cs_auth:credential_class(cs_seat))
+            ?assertEqual(imboy_jwt, cs_auth:credential_class(cs_seat)),
+            ?assertEqual(visit_token_and_jwt, cs_auth:credential_class(cs_visit_human_link))
         end}
     ].
 

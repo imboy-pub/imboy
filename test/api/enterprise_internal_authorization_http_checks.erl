@@ -13,7 +13,8 @@ run() ->
 
 run(#{conn := C} = S) ->
     Routes = enterprise_internal_routes:routes(),
-    ?assertEqual(50, length(Routes)),
+    %% BE10 GI-31 + INT-51..56 合入后 manifest 共 57 条。
+    ?assertEqual(57, length(Routes)),
     {ok, App} = enterprise_application_repo:create_tx(
         C,
         995101,

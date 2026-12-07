@@ -135,10 +135,11 @@ prefix_disjoint() ->
     Gov = [P || P <- Paths, is_governance(P)],
     Eb = [P || P <- Paths, is_eb_platform(P)],
     Internal = [P || P <- Paths, is_internal(P)],
-    %% A-01..A-18 共 10 条唯一路径（credentials/identities 各为同路径多方法
+    %% A-01..A-18 共 13 条唯一路径（credentials/identities 各为同路径多方法
     %% 收敛成一条；A-04 scopes / A-09 grants / A-11 grant 已随 HMAC-only
-    %% 迁移 210_internal_hmac_only 删除）；与 imboy_router 治理面注册逐条对账
-    ?assertEqual(10, length(Gov)),
+    %% 迁移 210_internal_hmac_only 删除；owner-claims claim/change/transfer
+    %% 三条后增——与 imboy_router 治理面注册逐条对账）
+    ?assertEqual(13, length(Gov)),
     %% 治理面路径不落在 enterprise-business 运营面或 OA internal 面之下
     ?assertEqual([], [P || P <- Gov, is_eb_platform(P)]),
     ?assertEqual([], [P || P <- Gov, is_internal(P)]),

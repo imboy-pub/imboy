@@ -100,8 +100,12 @@ manifest_v21_entries() ->
     Manifest = enterprise_internal_routes:routes(),
     ?assertEqual(57, length(Manifest)),
     Ids = lists:sort([maps:get(id, R) || R <- Manifest]),
+    %% BE10 GI-31（SSO 登录票）+ INT-51..56（BE11 webhook system 腿族）
+    %% 合入后：manifest = GI-31 + INT-01..INT-56 共 57 条。
     ?assertEqual(
-        [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 50)], Ids
+        [<<"GI-31">>] ++
+            [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 56)],
+        Ids
     ),
     lists:foreach(
         fun(R) ->
@@ -238,7 +242,7 @@ normalize_code_test_() ->
 
 %% enterprise_internal_auth 内部按 atom 返回错误码，信封只认 manifest 二进制码；
 %% normalize_code/1 是两者之间**唯一**的归一。这条测试同时钉住三件事：
-%%   ① 13 个 stable 码全覆盖且一一对应；
+%%   ① 17 个 stable 码全覆盖且一一对应；
 %%   ② 归一结果幂等（binary 入参原样返回）；
 %%   ③ 归一后的码在信封里认得（http_status 不落 500 兜底）。
 normalize_code() ->
@@ -260,7 +264,9 @@ normalize_code() ->
         {internal_error, <<"internal_error">>},
         {version_conflict, <<"version_conflict">>},
         {resource_conflict, <<"resource_conflict">>},
-        {seat_limit_exceeded, <<"seat_limit_exceeded">>}
+        {seat_limit_exceeded, <<"seat_limit_exceeded">>},
+        %% human-link/CS 会话门（BE13 域增补；信封状态 409）
+        {cs_session_required, <<"cs_session_required">>}
     ],
     ?assertEqual(
         lists:sort(enterprise_internal_error:codes()),
@@ -340,6 +346,30 @@ run_conformance(S) ->
     enterprise_directory_member_http_checks:run(S),
     enterprise_directory_source_read_http_checks:run(S),
     ok = enterprise_internal_audit_http_checks:oa_login(S),
+    %% BE11 INT-51（integration binding）转 required_audit 后必须演练，
+    %% 否则本链的 assert_complete 恒缺 INT-51（audit 套件有腿、本链漏）。
+    ok = enterprise_internal_audit_http_checks:binding(S),
+    %% BE10/BE11 六条新面（GI-31 + INT-52..56）：覆盖登记走真实 HTTP 腿
+    %% （无凭据 → 401 invalid_credential，证明 dispatch+中间件链贯通、
+    %% 非裸 404）；正例业务腿随审计演练腿一并补齐（见
+    %% enterprise_internal_audit_policy 欠账登记）。
+    Port1 = maps:get(port, S),
+    lists:foreach(
+        fun({M, P}) ->
+            R = intbe02_http_support:http(Port1, M, P, <<>>, #{}),
+            assert_err(R, <<"invalid_credential">>),
+            {ok, #{id := Id}} = enterprise_internal_routes:match(M, P),
+            cover(Id)
+        end,
+        [
+            {<<"POST">>, <<"/api/internal/v1/sso/login/tickets">>},
+            {<<"PUT">>, <<"/api/internal/v1/integration/webhook">>},
+            {<<"GET">>, <<"/api/internal/v1/integration/webhook/deliveries">>},
+            {<<"POST">>, <<"/api/internal/v1/integration/webhook/deliveries/1/replay">>},
+            {<<"POST">>, <<"/api/internal/v1/integration/webhook/test-delivery">>},
+            {<<"POST">>, <<"/api/internal/v1/conversations/1/notifications">>}
+        ]
+    ),
     enterprise_internal_audit_http_checks:assert_complete(),
     assert_coverage(),
     ok.

@@ -199,7 +199,9 @@ contracts() ->
             {update_offboarding_case_counts, 6},
             %% ---- EB-03R 追加：P6 四件齐 ----
             {fetch_hold, 3},
-            {ensure_contact_in, 5}
+            {ensure_contact_in, 5},
+            %% ---- 冻结表补登记（V3/BE 演进欠账）：winner proof 复核 ----
+            {winner_proof_ok, 3}
         ],
         crypto() => [
             %% ---- EB-02 冻结的 2 个（逐字未动）----
@@ -237,9 +239,16 @@ contracts() ->
             {register_direct_session, 6},
             {bind_direct, 8},
             {direct_proof, 3},
-            {direct_session_row, 1}
+            {direct_session_row, 1},
+            %% ---- 冻结表补登记（V3 TTL 头读欠账）：内容头探测 ----
+            {head_content, 3}
         ],
-        edge_asset() => [{check_download, 3}, {presign_download, 3}],
+        edge_asset() => [
+            {check_download, 3},
+            {presign_download, 3},
+            %% 冻结表补登记（V3 旧客户端下载欠账）：客户端腿 presign
+            {presign_download_client, 3}
+        ],
         auth() => [
             {load_request_facts, 1}
         ],

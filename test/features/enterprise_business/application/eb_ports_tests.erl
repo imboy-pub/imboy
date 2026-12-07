@@ -144,7 +144,8 @@ ports_have_explicit_frozen_contracts_test() ->
             {update_contact, 3},
             {update_conversation_assignee, 4},
             {update_offboarding_case_counts, 6},
-            {update_offboarding_item, 3}
+            {update_offboarding_item, 3},
+            {winner_proof_ok, 3}
         ],
         lists:sort(maps:get(eb_store_port, Contracts))
     ),
@@ -168,6 +169,7 @@ ports_have_explicit_frozen_contracts_test() ->
             {direct_session_row, 1},
             {fetch_asset, 3},
             {fetch_session, 3},
+            {head_content, 3},
             {insert_asset, 3},
             {put_private, 3},
             {register_direct_session, 6},
@@ -319,6 +321,7 @@ asset_port_callback_names_cannot_leak_storage_handle_test() ->
             direct_session_row,
             fetch_asset,
             fetch_session,
+            head_content,
             insert_asset,
             put_private,
             register_direct_session,
@@ -391,12 +394,23 @@ facade_covers_required_plan_actions_test() ->
 
 facade_exports_are_convergence_delegates_test() ->
     %% 每个对外函数都是「收敛校验 + 委派」两段式：(OrgId, Params) 同形状。
+    %% BE13 显式例外：bind_contact_human_tx/4 是唯一 Conn 注入事务入口
+    %% （铁律 5 跨 Feature 事务委托，见 facade 内注释）。
+    TxEntry = {bind_contact_human_tx, 4},
     Exports = [
         {Name, Arity}
      || {Name, Arity} <- enterprise_business_facade:module_info(exports), Name =/= module_info
     ],
     ?assert(length(Exports) >= 20),
-    lists:foreach(fun({_Name, Arity}) -> ?assertEqual(2, Arity) end, Exports).
+    lists:foreach(
+        fun({Name, Arity}) ->
+            case {Name, Arity} of
+                TxEntry -> ?assertEqual(4, Arity);
+                _ -> ?assertEqual(2, Arity)
+            end
+        end,
+        Exports
+    ).
 
 facade_references_only_application_layer_test() ->
     %% **本卡 A04 的核心证据。**

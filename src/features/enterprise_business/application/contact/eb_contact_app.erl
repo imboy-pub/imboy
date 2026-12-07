@@ -45,7 +45,8 @@
     update_contact/2,
     assign_contact/2,
     append_note/2,
-    seal_note_body/3
+    seal_note_body/3,
+    bind_human_tx/4
 ]).
 
 %% 与迁移 00000115 的 ck_eci_channel 白名单逐字一致（早失败、错误可区分）。
@@ -905,3 +906,15 @@ is_pos_int(Value) ->
 
 is_non_empty_binary(Value) ->
     is_binary(Value) andalso byte_size(Value) > 0.
+
+%% ===================================================================
+%% Contact → Human 关联账本（BE13）
+%% ===================================================================
+
+%% 调用方拥有事务（CS 应用层持 Conn 注入，铁律 5 跨 Feature 只准引用
+%% facade）；本入口只做应用层委派归位——facade 不直调 infrastructure。
+-spec bind_human_tx(any(), integer(), integer(), integer()) ->
+    {ok, inserted | already_linked, map()}
+    | {error, slot_retired | term()}.
+bind_human_tx(Conn, OrgId, ContactId, UserId) ->
+    eb_pg_contact_human:bind_tx(Conn, OrgId, ContactId, UserId).

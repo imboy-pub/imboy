@@ -50,7 +50,6 @@ fence_rotation_semantics_test_() ->
 wal_drill(Dir) ->
     ok = file:set_cwd(Dir),
     ok = application:load(imboy_journal),
-    ok = application:set_env(imboy_journal, storage_engine, wal),
     ok = application:set_env(imboy_journal, data_dir, filename:join(Dir, "journal")),
     {ok, _} = application:ensure_all_started(imboy_journal),
     Tenant = <<"tests">>,

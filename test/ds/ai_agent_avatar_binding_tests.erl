@@ -10,7 +10,7 @@ avatar_binding_test_() ->
         fun(_) -> fun create_rejects_unbound_local_avatar/0 end,
         fun(_) -> fun reject_untrusted_admin_actor/0 end,
         fun(_) -> fun preserve_existing_external_avatar_only/0 end,
-        fun(_) -> fun bind_alias_atomically/0 end
+        fun(_) -> fun bind_avatar_and_revoke_others_atomically/0 end
     ]}.
 
 setup() ->
@@ -118,15 +118,13 @@ preserve_existing_external_avatar_only() ->
     ],
     ?assertMatch({error, _}, ai_agent_ds:create(Legacy#{<<"avatar">> => Existing})).
 
-bind_alias_atomically() ->
-    Alias = <<"11111111-2222-4333-8444-555555555555">>,
-    Url = <<"https://public.example/_avatar/", Alias/binary>>,
-    meck:expect(attachment_avatar_alias_repo, bind_tx, fun(fake_conn, _, _, 123, false, 81) ->
-        {ok, Alias}
-    end),
-    meck:expect(attachment_avatar_alias_repo, public_url, fun(Alias) -> {ok, Url} end),
-    meck:expect(attachment_avatar_alias_repo, revoke_other_tx, fun(fake_conn, 123, _) -> ok end),
-    ?assertMatch({ok, _}, ai_agent_ds:update(123, (config())#{<<"avatar">> => Url})),
+bind_avatar_and_revoke_others_atomically() ->
+    %% V3（F3/#107 后重写）：新写值一律公开 URL 形态——绑定走
+    %% ai_agent_repo:bind_avatar_tx（avatar_object_key+client_upload_id+admin
+    %% actor 三件套），成功后同事务撤销同主体旧别名（revoke_other_tx）；
+    %% 非 public_url_for_key 形态（evil.invalid）拒绝（avatar_url_mismatch）。
+    meck:expect(ai_agent_repo, bind_avatar_tx, fun(fake_conn, _, _, 123, false, 81) -> ok end),
+    ?assertMatch({ok, _}, ai_agent_ds:update(123, config())),
     ?assert(meck:called(attachment_avatar_alias_repo, revoke_other_tx, '_')),
     ?assertMatch(
         {error, _}, ai_agent_ds:update(123, (config())#{<<"avatar">> => <<"https://evil.invalid">>})

@@ -22,6 +22,9 @@
 - Journal C2C projector 仅消费 `c2c:` 前缀域分区，非域分区 WARN 跳过不再 halt（守卫测试 2 例）。
 - 新增零基础[本地上手指南](docs/guides/operations/deployment/local-quickstart.md)，本地入口统一为 `bash scripts/dev_setup.sh`。
 - 本地启动不再需要手工填写 `.env`：`scripts/dev_setup.sh` 首次运行会从 `.env.example` 生成 `.env`、随机生成两个数据库密码并直接继续启动；新增 `--check`（只做预检与 `.env` 初始化）与 `--stop`（停止并保留数据卷）。已有非空值一律保留；若本机已存在 `imboy_pg18_data` 数据卷而 `.env` 缺密码，则报错要求填回原密码，不静默换密码（新密码无法登录旧库）。
+- **设备 ACK 事件通道（M08A 激活卡，C-04 方案A）**：新增 `sync.device_ack.v1` 事件类型（`devack:{uid}:{did}` 每设备一分区，经 Journal 通用摄入零 Journal 代码改动）；Backend 迁移 316 新增 `device_sync_cursor` 表（CAS 单调投影，幂等/重建确定性 fold）；WS 新增 `device_ack` / `device_ack_confirm` / `device_ack_rejected`（AHEAD / TRANSIENT fail-closed，帧 uid/did 由连接上下文盖戳不采信客户端）。
+- **GAP-4 seq 水位供给**：在线投递信封与 `/msg/offline` 响应新增 `committed_seq`（Journal 分区高水位经 cutover 映射 + PG msg_store 会话最大值双源），客户端可检测离线队列裁剪造成的数据缺口。
+- manifest 契约新增 `journal_device_cursor`（与 `journal_c2c_text` 逐契约 supply-合并下发，任一契约失败只丢自身 key）；契约文档 `docs/engineering/journal-device-ack-contract.md`。
 
 ### Changed
 
@@ -33,6 +36,12 @@
 - `storage_engine` 配置键随 Legacy 双引擎一并移除（WAL-only 唯一架构）：validate 不再校验该键，`config/sys.config.example` 模板改为 `{enabled, true}`。
 - 删除 `quickstart.sh` 本地起停别名（原位于 `scripts/` 目录，9 行纯别名）：功能与 `scripts/dev_setup.sh` 完全重叠，且与仓内 `day1-quickstart.md`（生产）、`local-quickstart.md`（本地）的命名互相混淆。本地入口统一为 `bash scripts/dev_setup.sh`，`README`、`README.en.md`、本地上手与本地开发指南中的命令已同步。
 - 仓根 `Dockerfile` 兼容软链接：后端镜像唯一配方为 `docker/backend_Dockerfile`，构建须显式 `docker build -f docker/backend_Dockerfile .`。仓根不再提供默认 Dockerfile，旧的 `docker build .` 会因找不到 Dockerfile 失败；`docker/README.md`、交付包清单、交付 allowlist 与 CI 触发路径已同步。
+
+### Fixed
+
+- Journal 门测试与 Legacy 残留清理：`imboy_app_tests` 两个 Legacy 时代用例对齐 `#145` enabled 门控（修复前 2 failed / 9 passed）；projector 回调提取共享事件位置守卫（elvis dont_repeat_yourself NEW=1）；移除 `msg_journal_device_ack` 不可达 `cache_put` 兜底子句（dialyzer NEW=1）。
+- 发布一致性：`deploy/.env.example` 与 `deploy/helm/Chart.yaml` 版本声明同步 alpha.86（切版残留两处）；API 契约产物重导出补 `device_ack_confirm` / `device_ack_rejected` 两个 WS action。
+- Flutter web 分片：fresh-schema chrome 守卫测试断言同步 v42（随 imboyapp alpha.21 发布）。
 
 ---
 
