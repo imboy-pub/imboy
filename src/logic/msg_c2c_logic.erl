@@ -72,6 +72,16 @@ c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
 %% A failed/unknown Ra owner lookup must never fall back to PostgreSQL. Only an
 %% explicit quorum result of unowned selects the legacy writer.
 journal_cutover_route(CurrentUid, ToId) ->
+    %% #145 使能门：Journal 关闭（默认）时 PG legacy 是唯一权威路径，不得
+    %% 触碰 journal 任何入口（cluster gen_server 未启动 → noproc/不可达 →
+    %% 曾把全量 c2c 发送打成 service_unavailable）。开启但集群未就绪仍
+    %% fail-closed（WAL-only 无 PG 回退合同不变）。
+    case msg_journal_writer:enabled() of
+        false -> legacy;
+        true -> journal_cutover_route_enabled(CurrentUid, ToId)
+    end.
+
+journal_cutover_route_enabled(CurrentUid, ToId) ->
     Partition = msg_journal_writer:c2c_partition_key(CurrentUid, ToId),
     case imboy_journal:partition_cutover(Partition, journal_timeout()) of
         {ok, {ok, unowned}, _Leader} ->

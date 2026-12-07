@@ -14,7 +14,8 @@ result that may be used as the durable SERVER_ACK boundary.
     append_context/1,
     append_context_with_lease/4,
     c2c_partition_key/2,
-    c2c_idempotency_key/3
+    c2c_idempotency_key/3,
+    enabled/0
 ]).
 -export_type([event/0]).
 
@@ -177,6 +178,13 @@ c2c_partition_key(FromUid, ToUid) when
     FromUid =/= ToUid
 ->
     msg_archive_ds:conv_key_c2c(FromUid, ToUid).
+
+%% #145 全链唯一使能开关（与 imboy_app:journal_enabled/0 同源判定）：关闭时
+%% cutover 路由直落 legacy，不得触碰 journal 任何入口——cluster gen_server
+%% 未启动即 noproc。开启但集群未就绪仍走 fail-closed（unavailable）。
+-spec enabled() -> boolean().
+enabled() ->
+    application:get_env(imboy_journal, enabled, false).
 
 %% Stable producer-scoped retry identity. Sender device is included so two
 %% authenticated devices cannot accidentally share a client message namespace.
