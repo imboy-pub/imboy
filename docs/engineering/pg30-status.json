@@ -30,7 +30,7 @@
       "synthetic_fixture": "仅 pg30-client-live 隔离库，UID 71001/71002/71003 和 6 条双向好友关系已核对。",
       "android_launch": "MI 8 UD 的 pub.imboy.app.pg30qa 使用合成账号进入消息主界面。进程日志记录登录 HTTP 200 和 WS connecting -> connected，均指向 127.0.0.1:19381。拒绝了输入法第三方权限提示。",
       "macos_build": "debug arm64 构建通过（94230），Info.plist CFBundleIdentifier 为 pub.imboy.app。未启动客户端，避免与现有 macOS App 共用存储身份；拟使用已有 macOS storage isolation 集成入口验证。",
-      "web_ui": "独立系统 Chrome 新 profile 同样复现 AccountStorageInventoryUnavailableException。首次 IndexedDB 打开成功，目录 v1 含 blocks/files；底层失败待定位。证据 ../evidence/client-chrome-startup.log 与 client-chrome-idb.log。",
+      "web_ui": "旧构建在新 Chrome profile 复现启动失败；展开异常证实漏配显式 Web API origin。用 WEB_API_BASE_URL=http://127.0.0.1:19381 重建后，真实隔离 Chrome 应用触发 /api/v1/web/bootstrap GET 200，出现 ImBoy 界面。尚未验证 Web 登录、WS 和消息。",
       "web_inventory_tests": "存储清点 Flutter 单测 6/6；Chrome fresh schema 1 通过、1 失败，旧断言预期 41、实际 42，与启动失败分别记录。日志 ../evidence/client-chrome-schema-test.log。",
       "macos_login": "仅 flutter test -d macos 的隔离存储测试进程通过 1/1：合成账号进入主界面，补齐隔离环境 WS 限流规则后自动重连。日志 ../evidence/client-macos-login-signed.log:1488。用户反馈桌面上打开的 macOS App 没有登录成功，常规窗口的登录仍待实测，不能用隔离进程结果核销。",
       "web_diagnostic_attempt": "仅临时插桩隔离 Web 生成物，诊断浏览器这轮出现 Failed to fetch，未取得包装异常的底层值。已恢复原 JS。日志 ../evidence/client-chrome-inventory-cause-direct.log。",
@@ -56,7 +56,20 @@
         ],
         "remaining": "离线队列裁剪后 344 条终端逐条对账；客户端本地 conv_seq 导出；正式停库窗口。"
       },
-      "android_overflow_threshold": "PG 在线，小米 QA 进程停止。WAL 确认 clip-5 seq4、clip-6 seq5。添加 5000 条隔离 PG filler，实际队列 5003，调用生产 delete_overflow_msg(71001,4) 裁剪 4 条，余 4999，两条 WAL pending 仍各存在。移除对应 4996 条剩余 filler 后重开 QA，界面中两条各出现一次。只验两条 WAL 跨真实阈值，端上全量 344 ID/seq 尚未核对。证据 ../evidence/client-live.9svvv0y5/android-clip-{commit,trim,terminal}.log。"
+      "android_overflow_threshold": "PG 在线，小米 QA 进程停止。WAL 确认 clip-5 seq4、clip-6 seq5。添加 5000 条隔离 PG filler，实际队列 5003，调用生产 delete_overflow_msg(71001,4) 裁剪 4 条，余 4999，两条 WAL pending 仍各存在。移除对应 4996 条剩余 filler 后重开 QA，界面中两条各出现一次。只验两条 WAL 跨真实阈值，端上全量 344 ID/seq 尚未核对。证据 ../evidence/client-live.9svvv0y5/android-clip-{commit,trim,terminal}.log。",
+      "web_root_cause": "新 Chrome profile 诊断展开清点包装异常：Bad state: Web requires an explicit public API origin。旧 QA 构建缺 WEB_API_BASE_URL；独立复现未写入应用源码。按 WEB_API_BASE_URL=http://127.0.0.1:19381 重建，待确认初始化和登录。证据 ../evidence/zcode-handoff.uYEoZ8yH/web-inventory-probe.log。",
+      "web_origin_verification": [
+        "../evidence/zcode-handoff.uYEoZ8yH/web-inventory-probe.log",
+        "../evidence/zcode-handoff.uYEoZ8yH/web-build-explicit-origin.log",
+        "../evidence/zcode-handoff.uYEoZ8yH/web-ui-origin-check.log"
+      ],
+      "web_human_login": "隔离 Chrome 多轮测试中已有两轮合成账号进入已登录通讯录主界面。最新一轮同一真实客户端记录 Web 登录、WebSocket 连接成功和 /api/v1/web/ws 升级 101。探针到握手即结束，未观察到应用帧。其他复跑曾在登录界面等待超时；整段登录稳定性、应用消息、断线补拉及离线时的可见性留待下一步。证据 ../evidence/zcode-handoff.uYEoZ8yH/web-native-ui-diagnostic.log。",
+      "web_wal_authority_gap": "源码复核：websocket_handler:websocket_info 首先匹配 web_human，检查 PG 背书的 Web 会话后进入没有 journal_c2c_delivery 分支的 dispatch_info；移动端 journal_c2c_delivery 授权器又明确只接受 native 和有效 Journal session lease。Web heartbeat 仍经 auth_ds:web_session_valid 读取用户/设备/epoch；PG 无法确认时会按当前设计关闭。Web 握手 101 无法核销 WAL 实时收件或 30 分钟停库。修复须保持 Web 设备记录、epoch、撤权和 token 过期绑定。",
+      "web_live_message_probe": "PG 在线，独立 Chrome 合成 UID71003 登录成功并在同一连接完成 WS 101；隔离发送端 WAL 确认 pg30-web-wal-delivery-2，conv_seq=1；PG 同 ID/seq 唯一一行。约 68 秒观察期收到一帧入站应用数据（未解码分类），目标消息没有出现在 Web 会话列表。探针进程退出 0 只代表拿到应用帧和 UI 观测，Web 实时 WAL 消息验收失败。日志 ../evidence/zcode-handoff.uYEoZ8yH/web-wal-delivery-fresh-account.log 与 web-wal-delivery-projection.log。",
+      "web_wal_revocation_contract": "既有 Web JWT 带 dsid；新离线授权需绑定经验证的 Web surface、UID、DID、同一设备行 dsid、epoch、过期和接收用途。现有设备删除旋转设备围栏、密码变更 bump 用户围栏；管理员强退目前只踢连接，不能代替持久撤权证据。回归应验证同 DID 重登记新 dsid 不接受旧票据或租约。",
+      "web_login_failed_retry_root_cause": "两层测试条件：非等待式浏览器输入提交了 10 位而非 11 位账号（业务码 1，账号不存在）；校验真实活跃输入后请求为 11 位，但隔离 UID71002 权威登录限流器已锁定。未清除或调整限流。为不阻塞独立消息取证，另选已有未锁定合成 UID71003，洁净切换 c2c:71002:71003。",
+      "web_password_fixture_note": "正确输入后，独立合成账号单击产生两次请求：兼容预哈希路径先返回 errorPassword，原密码兼容路径成功。应避免脚本重复提交导致触发限流。",
+      "web_wal_online_fix": "PG 在线：Web 继续校验会话有效性，仅把匹配租户、UID、DID 的 WAL 单聊事件交给原有出站权限路径。暂存候选 Web 回归 9/9；实际隔离 Chrome 登录、WS 101，pg30-web-wal-delivery-3 得到 WAL ACK seq=2，PG 存一行，Web 会话列表可见。日志 ../evidence/zcode-handoff.uYEoZ8yH/web-c2c-online-ui.log、web-c2c-online-projection.log 和 web-online-staged-eunit.log。"
     }
   },
   "additional_worktrees": [
@@ -747,7 +760,7 @@
       }
     }
   },
-  "next_action": "ZCODE 在原 Backend 工作树核对 HEAD、剩余差异、隔离进程及候选绑定。先补 T1 小米本地 ID/序号导出及 344 条对账，同时定位 Web 启动和 macOS 普通窗口；交叉核查 T7–T9、长租约、发版权威 pin 后，用同一候选执行 T10，最后 T6。",
+  "next_action": "接手后补 Web 停库租约和授权边界、端上 344 条 ID/序号、macOS 普通窗口及 T7–T9 未覆盖路径。固定可获取 Journal 发布候选，再执行 T10/T6。",
   "resume_interrupted": "短暂恢复期间将 C2C REST 显式错误与 C2G 正文 503 映射及测试适配写入 Backend 工作树。用户再次暂停时审查已停止，此批未编译、未运行测试、未暂存或提交。续接先检查这些差异并完成定向验证；变更前快照 ../evidence/t1-resume.M4TNmj/before.patch。",
   "pause_checkpoint": {
     "at": "2026-12-07T16:20:04+08:00",
@@ -760,11 +773,11 @@
     "resume": "按现有快照复核 HEAD/dirty/资源归属，优先推进 REST C2C/S2C 显式可重试错误、C2G 正文错误映射及无新流量恢复通知。获准测试签名和客户端 ID/seq 提取后跑 T1 真机。用 bda68e9 做本地联调，发布 pin 待可获取的 Journal 版本；继承证据并按影响复验 T7–T9，T10 同候选全范围演练，最后 T6。"
   },
   "zcode_handoff": {
-    "checkpoint_at": "2026-12-07T17:25:42+08:00",
+    "checkpoint_at": "2026-12-07T17:45:19+08:00",
     "requested_deadline": "2026-12-07T18:10:00+08:00",
     "backend_path": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy",
     "backend_branch": "work/pg30-closeout",
-    "last_code_commit": "4c5f64bb6",
+    "last_code_commit": "7de275d46",
     "code_commits": [
       [
         "bc3b3cccb",
@@ -781,6 +794,10 @@
       [
         "4c5f64bb6",
         "C2C 全页为其他设备信封时扫描后续页，标记失败或扫描到上限明确可重试；OTP28 隔离 PG 定向 26/26。"
+      ],
+      [
+        "7de275d46",
+        "Web 在线 WAL 单聊实时收件；暂存候选 9/9 与真实 Chrome 在线收件通过。"
       ]
     ],
     "verification_logs": "../evidence/zcode-handoff.uYEoZ8yH/",
@@ -807,7 +824,8 @@
         "health": "HTTP 200 static files"
       }
     ],
-    "active_outage": "无本轮在途停库演练。实时夹具使用较早候选，外部调用前重验 PID、归属、端口和加载模块。",
+    "active_outage": "无在途停库演练。隔离 QA Backend 临时加载了本地 Web 收件候选模块，仍需重建最终候选。",
     "full_gate": "T10/T6 未执行。客户可见 ID/conv_seq、撤权过期、20+30 租约、全类型、投影和三端证据未齐。保留主工作树；单独重新获得 push/发布/部署授权。"
-  }
+  },
+  "resumed_at": "2026-12-07T17:28:40+08:00"
 }
