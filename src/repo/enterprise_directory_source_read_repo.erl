@@ -65,8 +65,9 @@ page_tx(Conn, departments, Ctx, Filter, After, Limit) ->
             " FROM enterprise_directory_organization_source o"
             " JOIN enterprise_directory_department_source d USING(source_kind,source_id,organization_id)"
             " JOIN organization_department n ON n.organization_id=d.organization_id AND n.id=d.department_id"
-            " LEFT JOIN enterprise_directory_department_source p ON p.source_kind=d.source_kind AND p.source_id=d.source_id"
-            " AND p.organization_id=d.organization_id AND p.department_id=n.parent_id WHERE ",
+            " LEFT JOIN enterprise_directory_department_source p ON p.source_kind=d.source_kind"
+            " AND p.source_id=d.source_id AND p.organization_id=d.organization_id"
+            " AND p.department_id=n.parent_id WHERE ",
             (authority(Ctx))/binary,
             " AND o.external_organization_id=$4) rows"
             " WHERE ($5::text IS NULL OR external_department_id COLLATE \"C\">$5 COLLATE \"C\")"
