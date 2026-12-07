@@ -488,8 +488,6 @@ cache_put(PartitionKey, {ok, _} = Ok) ->
         Cache
     ),
     persistent_term:put(cache_key(), Fresh#{PartitionKey => {Now, Ok}}),
-    ok;
-cache_put(_, _) ->
     ok.
 
 cache_clear() ->
