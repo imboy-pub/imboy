@@ -139,11 +139,12 @@ ensure_contact_in(OrgId, _Params) ->
 
 %% BE13（ADR-06 / PREP-08 §C.1 模块边界）：Contact→Human 关联账本唯一写入口
 %% —— CS 应用层持 Conn 注入（铁律 5 跨 Feature 只准引用 facade）。
+%% 分层归位：facade 只委派 application 层（铁律 3），不直调 infrastructure。
 -spec bind_contact_human_tx(any(), integer(), integer(), integer()) ->
     {ok, inserted | already_linked, map()}
     | {error, slot_retired | term()}.
 bind_contact_human_tx(Conn, OrgId, ContactId, UserId) ->
-    eb_pg_contact_human:bind_tx(Conn, OrgId, ContactId, UserId).
+    eb_contact_app:bind_human_tx(Conn, OrgId, ContactId, UserId).
 
 -spec create_contact(integer(), map()) -> term().
 create_contact(OrgId, #{channel := Channel, subject := Subject} = Params) when

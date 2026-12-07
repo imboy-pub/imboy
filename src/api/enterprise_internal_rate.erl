@@ -19,7 +19,7 @@
 % 变成额度重发。运行期删除配置立即回到 fail-closed。
 %%%
 
--export([buckets/0, limit/1, check/2, ensure_configured/0]).
+-export([buckets/0, limit/1, check/2, ensure_configured/0, boot_install/0]).
 
 -define(RATE_ENV_KEY, enterprise_internal_rate_limits).
 
@@ -31,6 +31,34 @@
 -spec buckets() -> [internal_read | internal_write | internal_sso, ...].
 buckets() ->
     [internal_read, internal_write, internal_sso].
+
+%% @doc 启动期显式装配（#119 语义「缺 scope 不在请求中重建」的配套半边）：
+%% 配置在的桶逐个 throttle:setup（per_minute，imboy_app:init_throttle_rates/0
+%% 期调用）；配置缺失的桶保持缺省不可用（运行期 limit/1 继续把守
+%% fail-closed）。simple_one_for_one 同参子进程已在时 setup 以 badmatch 崩
+%%（78cfbee2a 实证契约），语义等同成功。
+-spec boot_install() -> ok.
+boot_install() ->
+    lists:foreach(
+        fun(Bucket) ->
+            case limit(Bucket) of
+                {ok, N} ->
+                    try throttle:setup(Bucket, N, per_minute) of
+                        ok ->
+                            ok;
+                        %% scope 已在但限速参数漂移：对齐既有 worker（保留
+                        %% 本窗口计数，与请求路径 ensure_existing 同语义）。
+                        {error, {configuration_mismatch, _}} ->
+                            ok = throttle:configure(Bucket, N, per_minute)
+                    catch
+                        error:{badmatch, {error, {already_started, _Pid}}} -> ok
+                    end;
+                {error, rate_not_configured} ->
+                    ok
+            end
+        end,
+        buckets()
+    ).
 
 %% @doc 读取桶的每分钟限额。配置缺失/非正整数 → {error, rate_not_configured}。
 -spec limit(internal_read | internal_write | internal_sso) ->

@@ -628,6 +628,11 @@ init_throttle_rates() ->
     %% 的代码级默认后，scope 不可能未注册，配置仅用于覆写速率。
     %% 改动须同步 e2ee_throttle_scope_config_tests。
     ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 60), per_minute),
+    %% BE11 三桶（internal_read/write/sso）启动期装配：#119 把 internal 限流
+    %% 改成「请求只检查现有 scope、缺桶不在请求中重建」，但 boot 半边漏落 —
+    %% fresh 节点首请求即 rate_not_configured（503）且无自愈。配置在的桶
+    %% 逐个注册；配置缺失的桶保持缺省不可用（请求路径照旧 fail-closed）。
+    ok = enterprise_internal_rate:boot_install(),
     ok.
 
 %% @doc limiter-v1 L3 装配校验（C.8 唯一装配）：{throttle, rates} 不得再含

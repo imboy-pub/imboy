@@ -220,7 +220,10 @@ facade_targets() ->
         cs_widget_support,
         %% CSB-02R：widget env 装配（subject_key/default_workspace/intake/
         %% assertion_verifier 的解析与合并——facade 参数收敛职责的一部分）。
-        cs_widget_env
+        cs_widget_env,
+        %% BE13：访客升级 Human 安全关联（contact_human_link → link_tx 的
+        %% application 编排；冻结名单欠登记由 cs_closure_tests 暴露）。
+        cs_human_link_app
     ].
 
 %% @doc facade 可引用的非 application 模块白名单：空集（纯「参数收敛 + 委派」）。

@@ -35,10 +35,11 @@
 -export_type([verdict/0]).
 
 %%%===================================================================
-%%% 冻结政策表（路由表全部 31 条非 GET，含 INT-43/44）
+%%% 冻结政策表（路由表全部 39 条非 GET；REQUIRED 30 + REGISTERED_-
+%%% DEVIATION 9 —— 后者含 BE10/BE11 欠账五条 GI-31/INT-52/54/55/56）
 %%%===================================================================
 
-%% @doc 逐项审计政策（31 条；顺序无关，测试按 id 比对）。
+%% @doc 逐项审计政策（39 条；顺序无关，测试按 id 比对）。
 -spec policies() -> [map(), ...].
 policies() ->
     [
@@ -382,6 +383,78 @@ policies() ->
             audit_action => <<"integration_binding_requested">>,
             audit_resource_type => <<"enterprise_integration_org_binding">>,
             reason => <<"Binding creation and its first audit event commit together">>
+        },
+        %% ---- BE10/BE11 欠账补登记（GI-31 + INT-52/54/55/56）：此前完全
+        %% 未登记 → verdict/1 fail-closed（audit_policy_missing → 业务 500）。
+        %% 现按**现状如实**登记为 registered_deviation（落地即无审计行），
+        %% 零生产行为变化；升格 required_audit 需先补五条审计演练腿
+        %% （系统域 SSRF/DNS 门 + 幂等重放 + 投递种子，见
+        %% enterprise_internal_audit_http_checks）——动作命名建议镜像
+        %% INT-44/12/13/32（sso.login_ticket_issued / webhook.configured /
+        %% webhook.delivery.replayed / webhook.test_delivered）。
+        #{
+            id => <<"GI-31">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/sso/login/tickets">>,
+            verdict => registered_deviation,
+            audit_action => null,
+            audit_resource_type => null,
+            reason =>
+                <<
+                    "BE10 落地即无审计；单次工件自幂等（INT-44 同款）。"
+                    "升格 required_audit 前需补演练腿"/utf8
+                >>
+        },
+        #{
+            id => <<"INT-52">>,
+            method => <<"PUT">>,
+            path => <<"/api/internal/v1/integration/webhook">>,
+            verdict => registered_deviation,
+            audit_action => null,
+            audit_resource_type => null,
+            reason =>
+                <<
+                    "BE11 落地即无审计；system 腿自服务配置（INT-12 App 腿"
+                    "已有 webhook.configured）。升格前需补演练腿"/utf8
+                >>
+        },
+        #{
+            id => <<"INT-54">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay">>,
+            verdict => registered_deviation,
+            audit_action => null,
+            audit_resource_type => null,
+            reason =>
+                <<
+                    "BE11 落地即无审计；system 腿重投（INT-13 App 腿已有"
+                    " webhook.delivery.replayed）。升格前需补演练腿"/utf8
+                >>
+        },
+        #{
+            id => <<"INT-55">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/integration/webhook/test-delivery">>,
+            verdict => registered_deviation,
+            audit_action => null,
+            audit_resource_type => null,
+            reason =>
+                <<
+                    "BE11 落地即无审计；system 腿试投（INT-32 App 腿已有"
+                    " webhook.test_delivered）。升格前需补演练腿"/utf8
+                >>
+        },
+        #{
+            id => <<"INT-56">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/conversations/{conversation_id}/notifications">>,
+            verdict => registered_deviation,
+            audit_action => null,
+            audit_resource_type => null,
+            reason =>
+                <<
+                    "BE11 落地即无审计；system 腿会话通知。升格前需补演练腿"/utf8
+                >>
         }
     ].
 
