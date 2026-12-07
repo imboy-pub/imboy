@@ -6109,6 +6109,12 @@
   "ws_actions": {
     "actions": [
       {
+        "action": "device_ack",
+        "function": "device_ack",
+        "handler": "msg_journal_device_ack",
+        "route": "c2c"
+      },
+      {
         "action": "e2ee_room_key",
         "function": "c2c",
         "handler": "msg_c2c_logic",
@@ -6208,6 +6214,18 @@
         "action": "c2s_unsupported",
         "sources": [
           "src/logic/msg_c2s_logic.erl:51"
+        ]
+      },
+      {
+        "action": "device_ack_confirm",
+        "sources": [
+          "src/msg_journal_device_ack.erl:270"
+        ]
+      },
+      {
+        "action": "device_ack_rejected",
+        "sources": [
+          "src/msg_journal_device_ack.erl:292"
         ]
       },
       {
