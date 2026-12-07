@@ -28,6 +28,11 @@
 # =============================================================================
 set -euo pipefail
 
+# Elvis is governed by per-file/per-rule/finding-count ratchet, not file-only YAML entries.
+if [ "${1:-}" = "elvis" ]; then
+  exec bash "$(dirname "${BASH_SOURCE[0]}")/classify-elvis.sh" "$@"
+fi
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_KNOWN="${REPO_ROOT}/.qa/known-failures.yaml"
 

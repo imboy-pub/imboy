@@ -58,21 +58,26 @@ stage_tx(Conn, Table, Key, Data, Reply) ->
             {ok, maps:get(id, Data), Seq};
         Rows ->
             Seq = existing_sequence(Data, Rows),
-            throw({rollback, {accepted_duplicate, Seq}})
+            elib_pg:abort({rollback, {accepted_duplicate, Seq}})
     end.
 
 %% Journal cutover and legacy acceptance share the same conversation advisory lock.
 %% Once the durable mapping is active, the old PostgreSQL writer must fail closed.
 assert_legacy_c2c_owner(Conn, Key) ->
-    case query(
-        Conn,
-        <<"SELECT cutover_epoch FROM public.msg_journal_c2c_cutover "
-          "WHERE partition_key = $1 AND state = 'active' LIMIT 1 FOR SHARE">>,
-        [Key]
-    ) of
-        [] -> ok;
+    case
+        query(
+            Conn,
+            <<
+                "SELECT cutover_epoch FROM public.msg_journal_c2c_cutover "
+                "WHERE partition_key = $1 AND state = 'active' LIMIT 1 FOR SHARE"
+            >>,
+            [Key]
+        )
+    of
+        [] ->
+            ok;
         [#{<<"cutover_epoch">> := Epoch}] ->
-            throw({rollback, {journal_owns_c2c_conversation, Epoch}})
+            elib_pg:abort({rollback, {journal_owns_c2c_conversation, Epoch}})
     end.
 
 stage_reply(_Conn, Data, undefined) ->
@@ -110,7 +115,7 @@ stage_reply(Conn, #{from_id := From, to_id := To} = Data, {Id, ExtractSnippet}) 
                 reply_snippet => ExtractSnippet(Source)
             };
         [] ->
-            throw({rollback, reply_source_not_found})
+            elib_pg:abort({rollback, reply_source_not_found})
     end.
 
 %% Conversation -> counter -> msg_id matches the formal dedup trigger's existing namespace.
@@ -187,46 +192,67 @@ formal_tx(Conn, Key, Data, Sql, Params) ->
         end,
     case elib_pg:execute(Conn, Sql, Params ++ [Seq]) of
         {ok, 0} ->
-            throw({rollback, formal_no_insert});
+            elib_pg:abort({rollback, formal_no_insert});
         {ok, Count} ->
             set_counter(Conn, Key, max(Previous, Seq)),
             {ok, Count};
         {error, Reason} ->
-            throw({rollback, Reason})
+            elib_pg:abort({rollback, Reason})
     end.
 
 %% A cutover fences *new* direct PG writes. The staging worker can still copy
 %% an already accepted row to the delivery table. Read every message field from
 %% the locked database row; the claim supplies only identity and lease proof.
-materialize_journal_staging(#{
-    <<"type">> := <<"c2c">>, <<"id">> := Id, <<"msg_id">> := MsgId,
-    <<"from_id">> := From, <<"to_id">> := To, <<"conv_seq">> := Seq,
-    <<"lease_token">> := Token
-}, Epoch) when is_integer(Seq), Seq > 0, is_binary(Token) ->
+materialize_journal_staging(
+    #{
+        <<"type">> := <<"c2c">>,
+        <<"id">> := Id,
+        <<"msg_id">> := MsgId,
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"conv_seq">> := Seq,
+        <<"lease_token">> := Token
+    },
+    Epoch
+) when is_integer(Seq), Seq > 0, is_binary(Token) ->
     Key = msg_archive_repo:conv_key(<<"c2c">>, From, To),
     Identity = #{from_id => From, to_id => To, msg_id => MsgId},
-    case elib_pg:with_tx(fun(Conn) ->
-        Head = lock_order(Conn, Key, Identity),
-        Owner = query(Conn, <<"SELECT cutover_epoch FROM public.msg_journal_c2c_cutover "
-                              "WHERE partition_key=$1 AND state='active' FOR SHARE">>, [Key]),
-        case Owner of
-            [#{<<"cutover_epoch">> := Epoch}] -> ok;
-            _ -> throw({rollback, cutover_owner_changed})
-        end,
-        Claim = query(Conn, <<"SELECT conv_seq FROM public.msg_store_staging "
-                              "WHERE id=$1 AND type='c2c' AND msg_id=$2 AND from_id=$3 AND to_id=$4 "
-                              "AND processed_at IS NULL AND available_at=$5::text::timestamptz "
-                              "FOR UPDATE">>, [Id, MsgId, From, To, Token]),
-        case Claim of
-            [#{<<"conv_seq">> := Seq}] -> ok;
-            _ -> throw({rollback, {stale_lease, <<"c2c">>, MsgId}})
-        end,
-        %% Check all accepted copies before writing. Never allocate a sequence here.
-        Seq = existing_sequence(Identity, query(Conn, identity_sql(), [MsgId])),
-        materialize_claimed_row(Conn, Id),
-        set_counter(Conn, Key, max(Head, Seq)),
-        ok
-    end) of
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            Head = lock_order(Conn, Key, Identity),
+            Owner = query(
+                Conn,
+                <<
+                    "SELECT cutover_epoch FROM public.msg_journal_c2c_cutover "
+                    "WHERE partition_key=$1 AND state='active' FOR SHARE"
+                >>,
+                [Key]
+            ),
+            case Owner of
+                [#{<<"cutover_epoch">> := Epoch}] -> ok;
+                _ -> elib_pg:abort({rollback, cutover_owner_changed})
+            end,
+            Claim = query(
+                Conn,
+                <<
+                    "SELECT conv_seq FROM public.msg_store_staging "
+                    "WHERE id=$1 AND type='c2c' AND msg_id=$2 AND from_id=$3 AND to_id=$4 "
+                    "AND processed_at IS NULL AND available_at=$5::text::timestamptz "
+                    "FOR UPDATE"
+                >>,
+                [Id, MsgId, From, To, Token]
+            ),
+            case Claim of
+                [#{<<"conv_seq">> := Seq}] -> ok;
+                _ -> elib_pg:abort({rollback, {stale_lease, <<"c2c">>, MsgId}})
+            end,
+            %% Check all accepted copies before writing. Never allocate a sequence here.
+            Seq = existing_sequence(Identity, query(Conn, identity_sql(), [MsgId])),
+            materialize_claimed_row(Conn, Id),
+            set_counter(Conn, Key, max(Head, Seq)),
+            ok
+        end)
+    of
         {rollback, Reason} -> {error, Reason};
         Result -> Result
     end;
@@ -234,35 +260,46 @@ materialize_journal_staging(#{<<"msg_id">> := MsgId}, _Epoch) ->
     {error, {stale_lease, <<"c2c">>, MsgId}}.
 
 materialize_claimed_row(Conn, StagingId) ->
-    Sql = <<"INSERT INTO public.msg_c2c AS m "
-            "(id,from_id,to_id,msg_id,msg_type,e2ee,payload,server_ts,created_at,"
-            "sender_did,accepted_at,expire_at,reply_to_msg_id,reply_to_from_id,reply_snippet,conv_seq) "
-            "SELECT $1,from_id,to_id,msg_id,msg_type,e2ee,"
-            "CASE WHEN jsonb_typeof(payload)='string' THEN payload #>> '{}' ELSE payload::text END,"
-            "server_ts,created_at,nullif(sender_did,''),accepted_at,expire_at,reply_to_msg_id,"
-            "reply_to_from_id,reply_snippet,conv_seq FROM public.msg_store_staging WHERE id=$2 "
-            %% Preserve the existing reply writer's repair of partial legacy
-            %% copies. First acceptance, ciphertext and nonempty bindings stay put.
-            "ON CONFLICT (msg_id,created_at) DO UPDATE SET "
-            "reply_to_msg_id=coalesce(m.reply_to_msg_id,EXCLUDED.reply_to_msg_id),"
-            "reply_to_from_id=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_to_from_id ELSE m.reply_to_from_id END,"
-            "reply_snippet=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_snippet ELSE m.reply_snippet END,"
-            "sender_did=coalesce(m.sender_did,EXCLUDED.sender_did) "
-            "WHERE EXCLUDED.reply_to_msg_id IS NOT NULL AND "
-            "(m.reply_to_msg_id IS NULL OR (m.sender_did IS NULL AND EXCLUDED.sender_did IS NOT NULL))">>,
+    Sql = <<
+        "INSERT INTO public.msg_c2c AS m "
+        "(id,from_id,to_id,msg_id,msg_type,e2ee,payload,server_ts,created_at,"
+        "sender_did,accepted_at,expire_at,reply_to_msg_id,reply_to_from_id,reply_snippet,conv_seq) "
+        "SELECT $1,from_id,to_id,msg_id,msg_type,e2ee,"
+        "CASE WHEN jsonb_typeof(payload)='string' THEN payload #>> '{}' ELSE payload::text END,"
+        "server_ts,created_at,nullif(sender_did,''),accepted_at,expire_at,reply_to_msg_id,"
+        "reply_to_from_id,reply_snippet,conv_seq FROM public.msg_store_staging WHERE id=$2 "
+        %% Preserve the existing reply writer's repair of partial legacy
+        %% copies. First acceptance, ciphertext and nonempty bindings stay put.
+        "ON CONFLICT (msg_id,created_at) DO UPDATE SET "
+        "reply_to_msg_id=coalesce(m.reply_to_msg_id,EXCLUDED.reply_to_msg_id),"
+        "reply_to_from_id=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_to_from_id ELSE m.reply_to_from_id END,"
+        "reply_snippet=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_snippet ELSE m.reply_snippet END,"
+        "sender_did=coalesce(m.sender_did,EXCLUDED.sender_did) "
+        "WHERE EXCLUDED.reply_to_msg_id IS NOT NULL AND "
+        "(m.reply_to_msg_id IS NULL OR (m.sender_did IS NULL AND EXCLUDED.sender_did IS NOT NULL))"
+    >>,
     case elib_pg:execute(Conn, Sql, [elib_tsid:generate(msg_c2c), StagingId]) of
-        {ok, 1} -> ok;
+        {ok, 1} ->
+            ok;
         {ok, 0} ->
             %% Both ON CONFLICT and the cross-timestamp trigger can skip an insert.
             %% Only report success when the accepted formal copy actually exists.
-            case query(Conn, <<"SELECT 1 FROM public.msg_c2c m JOIN public.msg_store_staging s "
-                               "ON (m.msg_id,m.from_id,m.to_id,m.conv_seq) = "
-                               "(s.msg_id,s.from_id,s.to_id,s.conv_seq) WHERE s.id=$1">>,
-                       [StagingId]) of
+            case
+                query(
+                    Conn,
+                    <<
+                        "SELECT 1 FROM public.msg_c2c m JOIN public.msg_store_staging s "
+                        "ON (m.msg_id,m.from_id,m.to_id,m.conv_seq) = "
+                        "(s.msg_id,s.from_id,s.to_id,s.conv_seq) WHERE s.id=$1"
+                    >>,
+                    [StagingId]
+                )
+            of
                 [_] -> ok;
-                _ -> throw({rollback, msg_id_conflict})
+                _ -> elib_pg:abort({rollback, msg_id_conflict})
             end;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} ->
+            elib_pg:abort({rollback, Reason})
     end.
 
 %% Read-only compatibility for a worker's pre-migration claimed NULL copy.
@@ -281,7 +318,7 @@ accepted_sequence(From, To, MsgId) ->
 
 existing_sequence(Data, Rows) ->
     case identity_result(Data, Rows) of
-        {error, msg_id_conflict} -> throw({rollback, msg_id_conflict});
+        {error, msg_id_conflict} -> elib_pg:abort({rollback, msg_id_conflict});
         _ -> ok
     end,
     Seqs = lists:usort([
@@ -291,8 +328,8 @@ existing_sequence(Data, Rows) ->
     ]),
     case Seqs of
         [Seq] when is_integer(Seq), Seq > 0 -> Seq;
-        [] -> throw({rollback, c2c_sequence_missing});
-        _ -> throw({rollback, c2c_sequence_conflict})
+        [] -> elib_pg:abort({rollback, c2c_sequence_missing});
+        _ -> elib_pg:abort({rollback, c2c_sequence_conflict})
     end.
 
 %% 23505 等待获胜事务提交后才返回；先回滚，再读取其权威 from/to。
@@ -340,22 +377,22 @@ insert_staging(Conn, Sql, Params) ->
         {error, {error, _, <<"23505">>, unique_violation, _, Extra} = Reason} ->
             case proplists:get_value(constraint_name, Extra) of
                 <<"msg_store_staging_type_msg_id_key">> ->
-                    throw({rollback, {message_id_collision, Reason}});
+                    elib_pg:abort({rollback, {message_id_collision, Reason}});
                 _ ->
-                    throw({rollback, Reason})
+                    elib_pg:abort({rollback, Reason})
             end;
         {error, Reason} ->
-            throw({rollback, Reason})
+            elib_pg:abort({rollback, Reason})
     end.
 
 query(Conn, Sql, Params) ->
     case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> Rows;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 execute(Conn, Sql, Params) ->
     case elib_pg:execute(Conn, Sql, Params) of
         {ok, _} -> ok;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.

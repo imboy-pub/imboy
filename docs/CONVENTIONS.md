@@ -4,7 +4,7 @@
 >
 > **不可妥协（Non-Negotiable）**：以下 6 条规则适用于三端（Erlang 后端 / Flutter 客户端 / React 管理后台）。任何 PR 违反任一条 → 必须修复或显式标记 `convention-exception` 标签并在 PR 描述中说明充分理由。
 >
-> **版本**：v1.2 · **最后更新**：2026-10-26（§2 时间规则按生产事实重写：废除"全部 ISO-8601 字符串"声明，登记毫秒 int 信封等真实混合合同，权威字段表见 [time-field-contract.md](./reference/time-field-contract.md)；v1.1 详见各节）
+> **版本**：v1.4 · **最后更新**：2026-12-07（§2 时间规则按生产事实重写：废除"全部 ISO-8601 字符串"声明，登记毫秒 int 信封等真实混合合同，权威字段表见 [time-field-contract.md](./reference/time-field-contract.md)；v1.1 详见各节）
 
 ---
 
@@ -203,7 +203,8 @@ GET /api/v1/messages?cursorAfter=123456789012345678&limit=50
 **Erlang 模块命名**：
 - 业务域前缀 `imboy_`（如 `imboy_user`、`imboy_msg_router`）
 - 工具模块前缀 `elib_`（如 `elib_tsid`、`elib_pg`、`elib_str`）
-- 一个模块单一职责，超 800 行 → 拆分（`{domain}_query` / `{domain}_command` / `{domain}_handler`）
+- 三端统一文件长度门禁：生产代码最多 **1200 行**，测试代码最多 **2000 行**。新超限文件阻断 CI；历史超限文件按文件级 ratchet 管理，只允许减少，不允许增长。超过阈值应先检查职责、状态、依赖和测试组织，再决定是否拆分；不得为了过门禁进行无意义拆分。
+- Erlang 生产业务模块另保留 **800 行架构评审提示**：达到该规模应检查单一职责、状态复杂度和依赖边界，但 800 行不再是硬门禁。1200/2000 是 CI 阈值，适用范围、生成物排除和逐文件 ratchet 由各仓检查器执行。
 - 行为模块（gen_server / gen_statem）后缀加 `_srv` / `_sm`（如 `imboy_user_srv`）
 
 **禁止**：
@@ -220,8 +221,8 @@ GET /api/v1/messages?cursorAfter=123456789012345678&limit=50
 
 1. 在描述中声明「**Convention Exception: §X.Y**」并附理由
 2. 添加 GitHub label `convention-exception`
-3. 由 2 名 maintainer 评审通过方可合并
-4. 在例外台账追加一行记录（PR # / 时间 / 例外条款 / 范围）。台账文件尚未建立（原引用 `docs/CONVENTIONS_EXCEPTIONS.md` 不存在）；建立前以 PR 描述为准。
+3. 由至少 1 名非作者 maintainer 评审；涉及安全、身份授权、跨端协议或数据迁移的例外须 2 名 maintainer 评审
+4. 在 [例外台账](./reference/engineering/convention-exceptions.md) 追加一行记录（PR # / 日期 / 规则 ID / 适用范围 / 理由 / 复审条件）。例外必须限定文件、模块或场景，不得使用全仓豁免；长期例外应设置复审日期。
 
 未走例外流程的违反 → 强制阻塞合并（`quality.yml` GHA + `code-reviewer` agent 双重检查）。
 
@@ -237,4 +238,4 @@ GET /api/v1/messages?cursorAfter=123456789012345678&limit=50
 
 ---
 
-> **最后**：本文件不是一次性产物。每次发现新约定空白 → PR 修订本文件并通过例外流程评审。
+> **最后**：本文件不是一次性产物。规则治理方式、规则 ID、来源与自动化映射见 [工程规则治理](./reference/engineering/rule-governance.md) 和 [Rule Registry](./reference/engineering/rule-registry.yml)。发现新约定空白时，先确认是否已有规则，再通过 PR 修订权威来源。

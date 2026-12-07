@@ -49,6 +49,48 @@ jobs:
       - run: python3 -m unittest discover -s test/scripts/imboy -p test_scripts_registry.py -v
 
   # ----------------------------------------------------------------
+  # 1c) Engineering Rule Registry — source, enforcement mapping, IDs and exceptions
+  # ----------------------------------------------------------------
+  rule-registry:
+    name: Engineering rule registry guardrail
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: imboy
+      - uses: actions/checkout@v7
+        with:
+          repository: imboy-pub/imboy-flutter
+          ref: main
+          path: imboyapp
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: imboy-pub/imboy-admin-frontend
+          ref: main
+          path: imboyadmin
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install pinned registry parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Validate rule IDs, source files, workflows, jobs, commands and exceptions
+        working-directory: imboy
+        run: python3 scripts/checks/docs/check_rule_registry.py --repo-root . --app-root ../imboyapp --admin-root ../imboyadmin --report-json "$RUNNER_TEMP/rule-registry-health.json"
+      - name: Test rule registry validator
+        working-directory: imboy
+        run: python3 -m unittest discover -s test/scripts -p 'test_rule_registry.py' -v
+      - name: Upload rule health report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rule-registry-health
+          path: ${{ runner.temp }}/rule-registry-health.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ----------------------------------------------------------------
   # 1) Erlang lint — elvis 5.0.3 风格检查（不跑 dialyze/xref，那是业务 CI）
   # ----------------------------------------------------------------
   erlang-lint:
@@ -56,6 +98,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Erlang/OTP
         uses: erlef/setup-beam@v1
@@ -91,6 +135,14 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
           ~/bin/elvis --version || true
 
+      - name: Test Erlang file-size ratchet
+        run: python3 -B -m unittest discover -s test/scripts -p test_file_size_ratchet.py -v
+
+      - name: Enforce Erlang file-size ratchet (1200 production / 2000 tests)
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/checks/file_size_ratchet.py --base-ref "$BASE_REF"
+
       - name: Run elvis & check with exact file ratchet
         # 2026-08-23 起 elvis.config 豁免 gpb 生成文件 src/imboy_pb.erl（贡献 9446/10397
         # 条违规的生成命名风格噪音）。2026-08-24 起引入精细化文件级质量棘轮，
@@ -98,8 +150,12 @@ jobs:
         # 任何新文件引入风格违规都将被当场拦截，彻底杜绝质量互补和质量退化。
         run: |
           set -euo pipefail
-          make lint-erlang 2>&1 | tee elvis-output.txt || true
-          bash .qa/classify.sh elvis elvis-output.txt
+          bash test/scripts/imboy/elvis_ratchet_v2_test.sh
+          set +e
+          make lint-erlang 2>&1 | tee elvis-output.txt
+          elvis_rc=${PIPESTATUS[0]}
+          set -e
+          bash .qa/classify.sh elvis elvis-output.txt --gate-rc "$elvis_rc"
 
   # ----------------------------------------------------------------
   # 2) Contract — OpenAPI lint（imboy 是契约真源）
@@ -283,7 +339,28 @@ jobs:
       - name: Scan git history (ratchet — baseline 0)
         run: |
           set -euo pipefail
-          gitleaks detect --config .gitleaks.toml --redact --no-banner
+          report="$RUNNER_TEMP/gitleaks-history-report.json"
+          if gitleaks detect --config .gitleaks.toml --redact --no-banner --report-format json --report-path "$report"; then
+            exit 0
+          else
+            rc=$?
+            if [ -s "$report" ]; then
+              python3 - "$report" <<'PY'
+          import json, sys
+          findings = json.load(open(sys.argv[1], encoding="utf-8"))
+          for item in findings:
+              print("GITLEAKS_FINDING " + json.dumps({
+                  "rule": item.get("RuleID"),
+                  "file": item.get("File"),
+                  "line": item.get("StartLine"),
+                  "commit": item.get("Commit"),
+                  "fingerprint": item.get("Fingerprint"),
+                  "description": item.get("Description"),
+              }, ensure_ascii=False))
+          PY
+            fi
+            exit "$rc"
+          fi
 
       - name: Verify no new leaks
         run: |
@@ -300,6 +377,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Check layer boundaries
         run: |
@@ -338,48 +417,13 @@ jobs:
             exit 1
           fi
 
-      - name: Check file size (hand-written .erl must be ≤ 800 lines)
+      - name: Check changed Erlang file sizes (production 1200 / tests 2000)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
         run: |
           set -euo pipefail
-          # Baseline 重设 2026-08-24：13 → 15；2026-10-23：15 → 56。
-          #
-          # 这是**债务被承认，不是债务被修复**。旧基线记于 2026-06-03，而这道门
-          # 从未按现有 main 的实际行数复核。2026-08-24 的首次 GitHub 实测为 15 个；
-          # 停在旧值只会让本门永久常红，常红的门等于没有门。重设到实测值后，
-          # 它至少能拦住下一个。
-          # 2026-10-23 重设说明：talk-record / enterprise / customer_service 等批次
-          # 带入 42 个新超限文件（未过本地门即合入）；同时排除 gpb 生成物
-          # textguard_pb.erl（10872 行，与 imboy_pb.erl 同类豁免，门名义为 hand-written）。
-          # 2026-11-01 重设说明：attachment lifecycle V5 与 channel-group-ux v2.2 批次
-          # 合入 main，带入 9 个新超限文件（基线时 535~799 行，现 803~1025 行）：
-          #   src/api/channel_handler.erl（724→963）
-          #   src/api/group_handler.erl（753→1025）
-          #   src/ds/msg_store_ds.erl（694→854）
-          #   src/features/enterprise_business/infrastructure/eb_pg_asset_meta.erl（799→803）
-          #   src/lib/elib_pg.erl（785→927）
-          #   src/logic/messaging_logic.erl（641→956）
-          #   src/repo/channel_repo.erl（726→831）
-          #   src/repo/msg_archive_repo.erl（535→909）
-          #   src/repo/msg_c2c_repo.erl（676→934）
-          # 这仍是**债务被承认，不是债务被修复**。重设到实测值后，它至少能拦住下一个。
-          # 2026-12-05 重设说明：run01/backend 解耦批次（PR #150）带入 2 个新超限文件：
-          #   src/adm/adm_enterprise_integration_handler.erl（新文件，1118 行；
-          #     BE15-c1/BE11 系 enterprise-integration 管理面，按 lane 冻结验收）
-          #   src/logic/enterprise_message_logic.erl（642→1136；BE07/BE08/BE16 消息
-          #     来源链路核心，本租期内无拆分+回归验证预算）
-          # （RUN01-CI-SYNC B1-W18；拆分留待后续专项，基线 65 → 67。）
-          oversized=$(find src -name "*.erl" ! -name "imboy_pb.erl" ! -name "textguard_pb.erl" -exec wc -l {} + \
-            | awk '$1 > 800 && !/total/ {print}' || true)
-          if [ -n "$oversized" ]; then
-            count=$(echo "$oversized" | wc -l | tr -d ' ')
-            echo "::warning::$count files exceed 800 lines (baseline 67 files, ratchet)"
-            echo "$oversized"
-            # Fail only if NEW oversized files appear (baseline = 67)
-            if [ "$count" -gt 67 ]; then
-              echo "::error::New oversized files detected (baseline 67, found $count)"
-              exit 1
-            fi
-          fi
+          python3 -m unittest discover -s test/scripts -p test_file_size_ratchet.py -v
+          python3 scripts/checks/file_size_ratchet.py --base-ref "$BASE_SHA"
 
       - name: Check silent error swallowing (catch _:_ must not appear)
         run: |

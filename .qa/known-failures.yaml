@@ -8,7 +8,7 @@
 #   FLAKY        = 失败后 step 级 retry 即过 -> 单独计数不阻断（连续 3 次升级 issue 属 Q4 统计口径）
 #   INFRA_FAILURE= CI/环境问题        -> 不计入产品质量（启发式自动判定 + 人工复核）
 #
-# 消费者：.qa/classify.sh（known 清单按「缩进 6 空格的 - 项」解析，勿改变缩进层级）
+# 消费者：.qa/classify.sh；Elvis 使用 .qa/elvis-baseline.tsv（文件+规则+数量），本 gates.elvis 列表仅保留历史审计记录。
 # 产出者：bash .qa/classify.sh <gate> <log> --emit-known  -> 输出片段，人工 review 后贴回本文件
 # 注意：改本清单是人工 review 动作，CI/脚本只读不写（棘轮收紧也是人工确认后移除）。
 #

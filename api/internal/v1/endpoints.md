@@ -1,6 +1,7 @@
-# Internal API v1 — 端点参考（56 个 Internal 操作）
+# Internal API v1 — 端点参考（56 个编号 INT 操作）
 
-> 与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致；
+> 本文列出 56 个编号 INT 操作，与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致。OpenAPI 当前另含 1 个 provisional GI-31 操作，因此为 42 paths / 57 operations；GI-31 不计入本页正式 INT 操作数。
+>
 > 字段级机器契约见 `../../openapi-internal.yaml`（编辑真源，
 > `../../paths/internal/v1/`）与 `../../openapi-internal.bundle.yaml`（bundle 单文件）。
 > 认证、限流桶、幂等、`sender_mode` 语义见 [README.md](./README.md)。

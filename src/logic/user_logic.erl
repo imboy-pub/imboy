@@ -450,7 +450,7 @@ update_region_selection(Uid, Region, Selection) ->
         {error, invalid_selection} ->
             {error, {1, <<>>, <<"Invalid region selection">>}}
     end.
-%% 地区簇已拆至 user_region_logic（质量门 ≤800 行）；导出 API 保持：
+%% 地区簇已拆至 user_region_logic（职责边界拆分；导出 API 保持）：
 %% profile_region_selection 仍由本模块入口承接（内部委托）。
 -spec profile_region_selection(binary(), map() | binary() | null) -> map().
 profile_region_selection(Region, EncodedSelection) ->

@@ -2,7 +2,7 @@
 
 > **版本**：v1.0（冻结）｜ **受众**：企业 OA / 第三方集成系统开发者
 > **Base Path**：`/api/internal/v1`
-> **机器契约**：`api/openapi-internal.yaml`（编辑真源，35 path / 50 端点，
+> **机器契约**：`api/openapi-internal.yaml`（编辑真源，42 paths / 57 operations：56 个编号 INT 操作 + 1 个 provisional GI-31，
 > 字段级 schema 逐端点实证自 handler）；`api/openapi-internal.bundle.yaml`
 > （bundle 单文件，可直接导入 Postman / Apifox / openapi-generator）。
 > 本目录是面向集成方的交付文档。路由与合同由静态机械断言
@@ -58,9 +58,10 @@ Base URL（协议/域名/端口）由部署方提供，本文档只约定路径�
 
 ## 2. 快速开始
 
-1. 平台管理员创建 OA 连接并签发集成凭证。
-   完整凭证形如 `ib_int_...<定位符>.<secret>`，secret 仅在签发/轮换时返回一次。
-2. 设置部署方提供的 `BASE_URL` 和环境变量 `IMBOY_CREDENTIAL`，按下列标准库示例读取应用自身。
+1. 平台管理员创建 OA 连接或系统集成并签发对应凭证。
+   应用凭证形如 `ib_int_<数字定位符>.<secret>`；系统凭证形如 `ibs_<数字定位符>.<secret>`。
+   secret 仅在签发/轮换时返回一次。两种凭证均使用 HMAC-SHA256，但认证域、归属解析和组织头语义不同。
+2. 设置部署方提供的 `BASE_URL` 和环境变量 `IMBOY_CREDENTIAL`。下列标准库示例演示应用凭证（`ib_int_`）；系统凭证（`ibs_`）还必须发送并签名 `X-Imboy-Organization`，值为 OA 来源侧外部企业 ID。
    正式环境使用 HTTPS；secret 留在 OA 服务端，不放进浏览器或移动端。
 3. 之后按 [endpoints.md](./endpoints.md) 与 `../../openapi-internal.yaml` 开发。
    随附 Postman 集合自动生成签名，每次发送均使用新 nonce。
@@ -102,7 +103,7 @@ with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as resp
 
 | 头 | 内容 |
 |---|---|
-| `X-Imboy-Credential` | 签发返回的完整 `ib_int_...` 定位符，即完整凭证第一个 `.` 之前的部分 |
+| `X-Imboy-Credential` | 应用凭证为 `ib_int_<数字定位符>`；系统凭证为 `ibs_<数字定位符>`；只发送完整凭证第一个 `.` 之前的定位符 |
 | `X-Imboy-Timestamp` | Unix 秒，十进制、无前导零；与服务端时间相差不超过 300 秒 |
 | `X-Imboy-Nonce` | 每请求随机生成，16..128 字符，仅 `A-Z a-z 0-9 _ -` |
 | `X-Imboy-Signature` | `sha256=<64位小写hex>` |
@@ -140,10 +141,12 @@ idempotency key and body are signed.
 
 ## 4. 业务数据校验
 
-`X-Imboy-Organization` 可选，填写目标业务组织的十进制 ID，并参与签名。
-未指定时使用应用的业务归属；无归属的来源连接在仅有一个有效已建立组织时自动定位该组织。
-多个来源组织时须显式选择。平台只接受应用原归属或管理员已配置且当前有效的来源组织，
-不会因请求头指定其他 ID 就放开访问。来源目录接口仍以正文/query 的外部组织标识寻址。
+`X-Imboy-Organization` 的含义取决于凭证域，且始终参与签名：
+
+- `ib_int_` 应用凭证：可选，填写目标业务组织的十进制内部 ID。未指定时使用应用业务归属；来源连接的多组织选择按应用凭证规则处理。平台只接受应用原归属或管理员配置且当前有效的来源组织。
+- `ibs_` 系统凭证：**必填**，填写 OA 来源侧的外部企业 ID（1..255 字节、无控制字符），不是 IMBoy 内部 organization_id。平台按当前系统的有效绑定解析为内部组织；不允许使用应用凭证的自动组织回退。目录同步 INT-43 首次建企时，可信来源策略 A 允许在尚无绑定时受控 bootstrap。
+
+不能把两种凭证的组织头互换，也不能仅修改凭证前缀模拟另一个认证域。
 
 签名验证通过后即可调用本集成的 Internal API，无逐接口权限表、无通配权限配置。
 平台继续校验资源所属组织/工作区、应用创建来源、成员有效状态、版本和幂等关系。
@@ -342,7 +345,7 @@ application and device binding, short expiration and one-time consumption. Never
 
 ## 10. 端点参考与 Postman 集合
 
-- 人类阅读：[endpoints.md](./endpoints.md)（50 个 Internal 操作，按域分组）。
+- 人类阅读：[endpoints.md](./endpoints.md)（56 个编号 INT 操作，按域分组；provisional GI-31 单独标识，不计入正式 INT 操作数）。
 - **机器契约**：`../../openapi-internal.yaml`（编辑真源）与
   `../../openapi-internal.bundle.yaml`（bundle 单文件）——字段级请求/响应
   schema 逐端点从 handler 实证（`src/api/enterprise_*_handler.erl`），
@@ -351,8 +354,7 @@ application and device binding, short expiration and one-time consumption. Never
   标注。工具导入用 bundle 单文件。
 - **动手联调**：[IMBoy-Internal-API-v1.postman_collection.json](./IMBoy-Internal-API-v1.postman_collection.json)
   —— 导入 Postman / Apifox 的请求示例集合；目录结构、变量配置、推荐联调顺序和当前集合使用限制见 [Postman 集合使用指南](./POSTMAN_COLLECTION_GUIDE.md)。
-  —— Postman / Apifox 直接导入（Collection v2.1），已含全部 50 个 Internal 操作、按域分文件夹、
-  示例请求体与 base_url / credential 等变量；另含 3 个 Human 入站伴随请求，其认证分别配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
+  —— Postman / Apifox 直接导入（Collection v2.1），含 56 个编号 INT 操作、1 个 provisional GI-31 请求和 3 个 Human 侧伴随请求；请求按功能分文件夹，示例请求体及 base_url / credential 等变量已配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
   集合收录全部 Internal 冻结路由及上述 Human 伴随请求，不包含尚未实现的接口。
   注意：示例体为合成数据（ID / 域名 / object_key 均为占位值，替换后使用）；
   首页请求省略 cursor，翻页时填上一次真实响应的 next_cursor。

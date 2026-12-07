@@ -1,6 +1,8 @@
 # gitleaks 历史发现精确豁免 / Exact historical findings only
 # 保留9项既有记录，恢复1791项已审查误报；全部绑定历史提交。
 # Retain 9 existing findings and restore 1791 reviewed false positives, all commit-bound.
+# Reviewed false positive: documentation-only Idempotency-Key example (not a credential).
+c6018aaceab12ca0c72a69a56869b8b34cb7ffc5:api/internal/v1/POSTMAN_COLLECTION_GUIDE.md:generic-api-key:231
 # Retain commit-bound fingerprints after files leave HEAD: git history still scans them.
 # Every restored entry was reviewed before d5875165 removed it; no path-wide exclusion.
 # Future commits at the same path/line remain scanned, even if they reintroduce the file.
