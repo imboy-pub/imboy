@@ -58,7 +58,7 @@ stage_tx(Conn, Table, Key, Data, Reply) ->
             {ok, maps:get(id, Data), Seq};
         Rows ->
             Seq = existing_sequence(Data, Rows),
-            throw({rollback, {accepted_duplicate, Seq}})
+            elib_pg:abort({rollback, {accepted_duplicate, Seq}})
     end.
 
 %% Journal cutover and legacy acceptance share the same conversation advisory lock.
@@ -72,7 +72,7 @@ assert_legacy_c2c_owner(Conn, Key) ->
     ) of
         [] -> ok;
         [#{<<"cutover_epoch">> := Epoch}] ->
-            throw({rollback, {journal_owns_c2c_conversation, Epoch}})
+            elib_pg:abort({rollback, {journal_owns_c2c_conversation, Epoch}})
     end.
 
 stage_reply(_Conn, Data, undefined) ->
@@ -110,7 +110,7 @@ stage_reply(Conn, #{from_id := From, to_id := To} = Data, {Id, ExtractSnippet}) 
                 reply_snippet => ExtractSnippet(Source)
             };
         [] ->
-            throw({rollback, reply_source_not_found})
+            elib_pg:abort({rollback, reply_source_not_found})
     end.
 
 %% Conversation -> counter -> msg_id matches the formal dedup trigger's existing namespace.
@@ -187,12 +187,12 @@ formal_tx(Conn, Key, Data, Sql, Params) ->
         end,
     case elib_pg:execute(Conn, Sql, Params ++ [Seq]) of
         {ok, 0} ->
-            throw({rollback, formal_no_insert});
+            elib_pg:abort({rollback, formal_no_insert});
         {ok, Count} ->
             set_counter(Conn, Key, max(Previous, Seq)),
             {ok, Count};
         {error, Reason} ->
-            throw({rollback, Reason})
+            elib_pg:abort({rollback, Reason})
     end.
 
 %% A cutover fences *new* direct PG writes. The staging worker can still copy
@@ -211,7 +211,7 @@ materialize_journal_staging(#{
                               "WHERE partition_key=$1 AND state='active' FOR SHARE">>, [Key]),
         case Owner of
             [#{<<"cutover_epoch">> := Epoch}] -> ok;
-            _ -> throw({rollback, cutover_owner_changed})
+            _ -> elib_pg:abort({rollback, cutover_owner_changed})
         end,
         Claim = query(Conn, <<"SELECT conv_seq FROM public.msg_store_staging "
                               "WHERE id=$1 AND type='c2c' AND msg_id=$2 AND from_id=$3 AND to_id=$4 "
@@ -219,7 +219,7 @@ materialize_journal_staging(#{
                               "FOR UPDATE">>, [Id, MsgId, From, To, Token]),
         case Claim of
             [#{<<"conv_seq">> := Seq}] -> ok;
-            _ -> throw({rollback, {stale_lease, <<"c2c">>, MsgId}})
+            _ -> elib_pg:abort({rollback, {stale_lease, <<"c2c">>, MsgId}})
         end,
         %% Check all accepted copies before writing. Never allocate a sequence here.
         Seq = existing_sequence(Identity, query(Conn, identity_sql(), [MsgId])),
@@ -260,9 +260,9 @@ materialize_claimed_row(Conn, StagingId) ->
                                "(s.msg_id,s.from_id,s.to_id,s.conv_seq) WHERE s.id=$1">>,
                        [StagingId]) of
                 [_] -> ok;
-                _ -> throw({rollback, msg_id_conflict})
+                _ -> elib_pg:abort({rollback, msg_id_conflict})
             end;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 %% Read-only compatibility for a worker's pre-migration claimed NULL copy.
@@ -281,7 +281,7 @@ accepted_sequence(From, To, MsgId) ->
 
 existing_sequence(Data, Rows) ->
     case identity_result(Data, Rows) of
-        {error, msg_id_conflict} -> throw({rollback, msg_id_conflict});
+        {error, msg_id_conflict} -> elib_pg:abort({rollback, msg_id_conflict});
         _ -> ok
     end,
     Seqs = lists:usort([
@@ -291,8 +291,8 @@ existing_sequence(Data, Rows) ->
     ]),
     case Seqs of
         [Seq] when is_integer(Seq), Seq > 0 -> Seq;
-        [] -> throw({rollback, c2c_sequence_missing});
-        _ -> throw({rollback, c2c_sequence_conflict})
+        [] -> elib_pg:abort({rollback, c2c_sequence_missing});
+        _ -> elib_pg:abort({rollback, c2c_sequence_conflict})
     end.
 
 %% 23505 等待获胜事务提交后才返回；先回滚，再读取其权威 from/to。
@@ -340,22 +340,22 @@ insert_staging(Conn, Sql, Params) ->
         {error, {error, _, <<"23505">>, unique_violation, _, Extra} = Reason} ->
             case proplists:get_value(constraint_name, Extra) of
                 <<"msg_store_staging_type_msg_id_key">> ->
-                    throw({rollback, {message_id_collision, Reason}});
+                    elib_pg:abort({rollback, {message_id_collision, Reason}});
                 _ ->
-                    throw({rollback, Reason})
+                    elib_pg:abort({rollback, Reason})
             end;
         {error, Reason} ->
-            throw({rollback, Reason})
+            elib_pg:abort({rollback, Reason})
     end.
 
 query(Conn, Sql, Params) ->
     case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> Rows;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
 execute(Conn, Sql, Params) ->
     case elib_pg:execute(Conn, Sql, Params) of
         {ok, _} -> ok;
-        {error, Reason} -> throw({rollback, Reason})
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
