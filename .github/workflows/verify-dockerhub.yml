@@ -41,7 +41,7 @@ jobs:
           IMBOY_DUAL_REGISTRY_RECEIPT: ${{ runner.temp }}/dual-registry-receipt.json
           VERSION: ${{ inputs.version }}
         run: bash scripts/release/verify_dual_registry.sh "$VERSION"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: imboy-dual-registry-${{ inputs.version }}
           path: ${{ runner.temp }}/dual-registry-receipt.json
