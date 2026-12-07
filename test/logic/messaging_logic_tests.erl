@@ -293,6 +293,90 @@ offline_c2c_counts_after_read_test_() ->
         end
     ).
 
+offline_c2c_filtered_page_advances_test() ->
+    check_c2c_envelope_pages(advance).
+
+offline_c2c_marker_failure_is_retryable_test() ->
+    check_c2c_envelope_pages(marker_failure).
+
+offline_c2c_filter_scan_limit_is_retryable_test() ->
+    check_c2c_envelope_pages(scan_limit).
+
+check_c2c_envelope_pages(Scenario) ->
+    pure_mock_fixture:run(fun() -> check_c2c_envelope_pages_on_peer(Scenario) end).
+
+check_c2c_envelope_pages_on_peer(Scenario) ->
+    Uid = 12345,
+    Did = <<"device-a">>,
+    Other = #{
+        <<"msg_id">> => <<"other-device">>,
+        <<"from_id">> => 55,
+        <<"e2ee">> => #{<<"fan_out">> => <<"per_device">>, <<"devices">> => #{<<"b">> => #{}}}
+    },
+    Visible = #{
+        <<"msg_id">> => <<"device-a-message">>,
+        <<"id">> => 15,
+        <<"from_id">> => 55,
+        <<"to_id">> => Uid,
+        <<"created_at">> => <<"1000">>,
+        <<"msg_type">> => <<"text">>,
+        <<"payload">> => #{<<"text">> => <<"visible">>}
+    },
+    Progress = atomics:new(2, []),
+    Read = fun(_, _, _, _) ->
+        case {Scenario, atomics:add_get(Progress, 1, 1)} of
+            {advance, 2} ->
+                ?assertEqual(1, atomics:get(Progress, 2)),
+                [Visible];
+            _ ->
+                [Other]
+        end
+    end,
+    Mark = fun(Kind, Ids, Target, Device) ->
+        ?assertEqual({<<"c2c">>, [<<"other-device">>], Uid, Did}, {Kind, Ids, Target, Device}),
+        atomics:add(Progress, 2, 1),
+        case Scenario of
+            marker_failure -> {error, no_connection};
+            _ -> {ok, 1}
+        end
+    end,
+    Base = offline_s2c_mocks([
+        {read_offline_page, 4, []},
+        {count_offline_pending, 3, 0}
+    ]),
+    Mocks = [
+        {elib_dt, [
+            {to_rfc3339, 2, fun(Ms, millisecond) -> integer_to_binary(Ms) end},
+            {rfc3339_to, 2, fun(<<"1000">>, millisecond) -> 1000 end}
+        ]},
+        {msg_c2c_ds, [
+            {read_offline_page, 4, Read},
+            {count_offline_pending, 3, 1},
+            {pg_committed_seq, 1, 0}
+        ]},
+        {msg_delivery_repo, [{mark_acked_batch, 4, Mark}]}
+        | lists:keydelete(elib_dt, 1, lists:keydelete(msg_c2c_ds, 1, Base))
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        Pull = fun() -> messaging_logic:offline(Uid, 1, 0, 0, 0, Did) end,
+        case Scenario of
+            advance ->
+                #{
+                    <<"c2c">> := #{
+                        <<"list">> := [#{<<"msg_id">> := <<"device-a-message">>}],
+                        <<"has_more">> := false
+                    }
+                } = Pull(),
+                ?assertEqual(2, atomics:get(Progress, 1));
+            marker_failure ->
+                ?assertError({offline_read_failed, c2c_delivery_marker}, Pull()),
+                ?assertEqual(1, atomics:get(Progress, 1));
+            scan_limit ->
+                ?assertError({offline_read_failed, c2c_filtered_page_limit}, Pull()),
+                ?assertEqual(4, atomics:get(Progress, 1))
+        end
+    end).
+
 %% C2C 空页不报 has_more（同 R01-S2C 空页守卫），且阻塞留 INFO 观测面。
 offline_c2c_empty_page_never_reports_has_more_test_() ->
     ?WITH_MECKS(

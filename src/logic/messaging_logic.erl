@@ -89,11 +89,7 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
             _ -> undefined
         end,
 
-    C2CMsgs0 = msg_c2c_ds:read_offline_page(CurrentUid, DID, Limit, C2cSince),
-    %% 路径2：per_device fan-out 信封里没有本机 DID 的收件消息不下发
-    %% （密文构造时就不含该设备，客户端恢复密钥也永远解不开）；滤掉的同时
-    %% 按 (uid, did) 标记已确认，pending_filter/count 随即排除，不会每轮重取
-    C2CMsgs = filter_c2c_for_device(C2CMsgs0, DID, CurrentUid),
+    C2CMsgs = read_c2c_offline_page(CurrentUid, DID, Limit, C2cSince, 3),
     %% C2C 计数放在读取+过滤之后（同 R01-S2C 先读后数）：带 DID 的过滤会把本设备
     %% 不可投递行按 (uid, did) 标记已确认，count 与 list 落在同一 pending 集上。
     CountC2CMsg = msg_c2c_ds:count_offline_pending(CurrentUid, C2cSince, DID),
@@ -1021,6 +1017,23 @@ offline_ack_result(_Success, MsgIds) -> {ok, length(MsgIds)}.
 %%
 %% 方向语义：C2C fan-out 的 devices 只装**收件人**设备——from_id=当前用户
 %% 的消息（自己发出的）信封里没有本机 DID 属预期，不得据此过滤。
+%% Device markers advance the pending set without hiding a deliverable page
+%% behind envelopes addressed only to the user's other devices.
+read_c2c_offline_page(Uid, Did, Limit, Since, Advances) ->
+    case msg_c2c_ds:read_offline_page(Uid, Did, Limit, Since) of
+        [] ->
+            [];
+        Rows ->
+            case filter_c2c_for_device(Rows, Did, Uid) of
+                [] when Advances > 0 ->
+                    read_c2c_offline_page(Uid, Did, Limit, Since, Advances - 1);
+                [] ->
+                    error({offline_read_failed, c2c_filtered_page_limit});
+                Visible ->
+                    Visible
+            end
+    end.
+
 -spec filter_c2c_for_device([map()], binary(), integer()) -> [map()].
 filter_c2c_for_device(Msgs, DID, Uid) when is_binary(DID), DID =/= <<>> ->
     {KeepRev, DropIds} =
@@ -1044,21 +1057,11 @@ filter_c2c_for_device(Msgs, DID, Uid) when is_binary(DID), DID =/= <<>> ->
         [] ->
             lists:reverse(KeepRev);
         _ ->
-            %% 标记失败不阻断下发（行留待下次重试），但失败必须可见——
-            %% 先读后数的 C2C 计数隐式依赖标记成功，静默失败会把同页反复重拉。
             case msg_delivery_repo:mark_acked_batch(<<"c2c">>, DropIds, Uid, DID) of
                 {ok, _} ->
-                    ok =
-                        ?INFO_LOG([e2ee_envelope_filtered, Uid, DID, length(DropIds)]);
-                {error, MarkReason} ->
-                    ok =
-                        ?ERROR_LOG([
-                            c2c_envelope_mark_failed,
-                            Uid,
-                            DID,
-                            length(DropIds),
-                            MarkReason
-                        ])
+                    ok = ?INFO_LOG([e2ee_envelope_filtered, Uid, DID, length(DropIds)]);
+                {error, _} ->
+                    error({offline_read_failed, c2c_delivery_marker})
             end,
             lists:reverse(KeepRev)
     end;
