@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing immutable IMBoy release tag to build (for example v1.0.0-alpha.85)
+        description: Existing immutable IMBoy release tag to build (for example v1.0.0-alpha.86)
         required: true
         type: string
       admin_repo_ref:
