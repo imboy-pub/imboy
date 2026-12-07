@@ -1,0 +1,131 @@
+schema_version: 1
+registry_owner: imboy-pub/imboy
+authority: docs/CONVENTIONS.md
+governance: docs/reference/engineering/rule-governance.md
+exceptions: docs/reference/engineering/convention-exceptions.md
+
+# This is an index, not a duplicate copy of technical specifications.
+# Keep thresholds and contract details in the source documents below.
+rules:
+  - id: IMBOY-CROSS-ID-001
+    title: Cross-platform business identifiers use TSID
+    owner: cross-platform
+    source: docs/CONVENTIONS.md
+    enforcement:
+      level: ci_blocking
+      evidence:
+        - imboy: contract-gate.yml
+        - imboyadmin: quality.yml
+        - imboyapp: contract.yml
+    status: active
+
+  - id: IMBOY-CROSS-TIME-001
+    title: Timestamp fields follow the registered per-field contract
+    owner: cross-platform
+    source: docs/reference/time-field-contract.md
+    enforcement:
+      level: review_required
+      note: Field-specific parsing and contract checks exist; complete field coverage is not asserted here.
+    status: active
+
+  - id: IMBOY-BE-LAYER-001
+    title: Backend Handler to Logic to DS to Repo dependency direction
+    owner: backend
+    source: AGENTS.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: architecture-gates
+    status: active
+
+  - id: IMBOY-BE-FILE-001
+    title: Erlang production module size is an architecture review trigger
+    owner: backend
+    source: docs/CONVENTIONS.md
+    enforcement:
+      level: review_required
+      threshold_lines: 800
+      note: Architecture review trigger, not the universal CI file-size ceiling.
+    status: active
+
+  - id: IMBOY-CROSS-FILE-001
+    title: Cross-platform source files use 1200 production / 2000 test line ceilings
+    owner: cross-platform
+    source: docs/CONVENTIONS.md
+    enforcement:
+      level: review_required
+      thresholds:
+        production_lines: 1200
+        test_lines: 2000
+      evidence:
+        - imboy: quality.yml
+        - imboyapp: quality.yml
+        - imboyadmin: quality.yml
+      note: Backend gate is implemented in this PR. Flutter PR #131 and Admin PR #179 contain their changed-file gates and remain pending merge/CI. Promote this cross-repository enforcement to ci_blocking after both sibling PRs merge and main-branch checks pass. GitCode Backend retains a secondary historical count gate.
+    status: active
+
+  - id: IMBOY-APP-FILE-001
+    title: Dart file-size ratchet uses source-type thresholds
+    owner: app
+    source: ../imboyapp/scripts/quality/README.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboyapp: quality.yml
+      thresholds:
+        production_dart_lines: 1200
+        test_dart_lines: 2000
+      status_note: PR #131 replaces the legacy baseline enforcement with a base/head changed-file ratchet; promote after merge and successful main CI.
+    status: active
+
+  - id: IMBOY-APP-ANALYZER-001
+    title: Dart analyzer findings are guarded by a fingerprint ratchet
+    owner: app
+    source: ../imboyapp/scripts/quality/README.md
+    enforcement:
+      level: ci_blocking
+      evidence:
+        - imboyapp: quality.yml
+    status: active
+
+  - id: IMBOY-ADMIN-FILE-001
+    title: Admin frontend file-size ratchet uses shared 1200 / 2000 thresholds
+    owner: admin
+    source: docs/CONVENTIONS.md
+    enforcement:
+      level: planned
+      thresholds:
+        production_lines: 1200
+        test_lines: 2000
+      note: Proposed in imboy-admin-frontend PR #179; activate after its changed-file CI gate is merged and verified.
+    status: planned
+
+  - id: IMBOY-ADMIN-TS-001
+    title: TypeScript unused-variable diagnostics use typescript-eslint
+    owner: admin
+    source: ../imboyadmin/eslint.config.js
+    enforcement:
+      level: ci_blocking
+      command: bun run lint
+    status: active
+
+  - id: IMBOY-ADMIN-MODULE-001
+    title: Admin modules expose public import surfaces
+    owner: admin
+    source: ../imboyadmin/eslint.config.js
+    enforcement:
+      level: ci_blocking
+      command: bun run lint
+      note: Current restriction patterns cover declared module families; full auto-discovery is a follow-up.
+    status: active
+
+  - id: IMBOY-GOV-REGISTRY-001
+    title: Engineering rules and exceptions are validated against repository sources
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: rule-registry
+      command: python3 scripts/checks/docs/check_rule_registry.py
+    status: active
