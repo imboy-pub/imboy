@@ -134,20 +134,35 @@ offline_for_device(Req0, State, TrustedDid) ->
             Token = proplists:get_value(<<"c2g_cursor">>, cowboy_req:parse_qs(Req0), <<>>),
             case msg_offline_cursor:decode(Token) of
                 {ok, Cursor} ->
-                    Payload = messaging_logic:offline(
-                        CurrentUid,
-                        Limit,
-                        C2CLastMsgAtInt,
-                        C2GLastMsgAtInt,
-                        S2CLastMsgAtInt,
-                        DID,
-                        Cursor
-                    ),
-                    elib_response:success(Req0, Payload);
+                    try
+                        messaging_logic:offline(
+                            CurrentUid,
+                            Limit,
+                            C2CLastMsgAtInt,
+                            C2GLastMsgAtInt,
+                            S2CLastMsgAtInt,
+                            DID,
+                            Cursor
+                        )
+                    of
+                        Payload -> elib_response:success(Req0, Payload)
+                    catch
+                        throw:c2g_page_authority_unavailable ->
+                            offline_unavailable(Req0);
+                        error:{c2g_offline_page_failed, _} ->
+                            offline_unavailable(Req0);
+                        error:{offline_read_failed, _} ->
+                            offline_unavailable(Req0);
+                        error:{offline_count_failed, _} ->
+                            offline_unavailable(Req0)
+                    end;
                 {error, _} ->
                     elib_response:error(Req0, <<"invalid_offline_cursor">>, ?ERR_BAD_REQUEST)
             end
     end.
+
+offline_unavailable(Req) ->
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503).
 
 %% @doc 处理离线消息确认
 %% 处理客户端确认已接收的离线消息

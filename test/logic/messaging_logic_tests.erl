@@ -25,18 +25,19 @@ offline_returns_expected_shape_test_() ->
                 {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
             ]},
             {msg_c2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
-                {'count_unread_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end},
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
+                {'count_offline_pending', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end},
                 {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) ->
                     [#{<<"msg_id">> => <<"m1">>, <<"conv_seq">> => 481}]
                 end}
             ]},
             {msg_s2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
-                {'count_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end}
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
+                {'count_offline_pending', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end}
             ]}
         ],
         fun() ->
@@ -84,7 +85,7 @@ offline_next_cursor_millisecond_contract_test_() ->
                 {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
             ]},
             {msg_c2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) ->
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) ->
                     [
                         #{
                             <<"msg_id">> => <<"c2c-1">>,
@@ -97,15 +98,16 @@ offline_next_cursor_millisecond_contract_test_() ->
                         }
                     ]
                 end},
-                {'count_unread_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 2 end},
+                {'count_offline_pending', 3, fun(_Uid, _LastMsgAt, _DID) -> 2 end},
                 {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
             ]},
             {msg_s2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
-                {'count_since', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end}
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end},
+                {'count_offline_pending', 3, fun(_Uid, _LastMsgAt, _DID) -> 0 end}
             ]}
         ],
         fun() ->
@@ -141,11 +143,12 @@ offline_s2c_mocks(S2cMocks) ->
             {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
         ]},
         {msg_c2c_ds, [
-            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-            {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 0 end},
+            {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 0 end},
             {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
         ]},
         {msg_c2g_ds, [
+            {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
             {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
         ]},
         {elib_log, [
@@ -161,22 +164,26 @@ offline_s2c_mocks(S2cMocks) ->
 offline_s2c_did_discards_time_cursor_test_() ->
     ?WITH_MECKS(
         offline_s2c_mocks([
-            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-            {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+            {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 0 end}
         ]),
         fun() ->
             DID = <<"device-a">>,
             Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, DID),
             %% 时间游标被丢弃：read/count 均以 undefined 走纯 per-device 未 ACK 集
             ?assertEqual(
-                1, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, DID, 1000, undefined])
+                1, meck:num_calls(msg_s2c_ds, read_offline_page, [12345, DID, 1000, undefined])
             ),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, count_since, [12345, undefined, DID])),
+            ?assertEqual(
+                1, meck:num_calls(msg_s2c_ds, count_offline_pending, [12345, undefined, DID])
+            ),
             %% S2C 时间游标（3000ms）不得出现在任何 S2C 调用里
             ?assertEqual(
-                0, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, DID, 1000, <<"3000">>])
+                0, meck:num_calls(msg_s2c_ds, read_offline_page, [12345, DID, 1000, <<"3000">>])
             ),
-            ?assertEqual(0, meck:num_calls(msg_s2c_ds, count_since, [12345, <<"3000">>, DID])),
+            ?assertEqual(
+                0, meck:num_calls(msg_s2c_ds, count_offline_pending, [12345, <<"3000">>, DID])
+            ),
             ?assertEqual(false, maps:get(<<"has_more">>, maps:get(<<"s2c">>, Payload)))
         end
     ).
@@ -186,15 +193,17 @@ offline_s2c_did_discards_time_cursor_test_() ->
 offline_s2c_without_did_keeps_time_cursor_test_() ->
     ?WITH_MECKS(
         offline_s2c_mocks([
-            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-            {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+            {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 0 end}
         ]),
         fun() ->
             Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, <<>>),
             ?assertEqual(
-                1, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, <<>>, 1000, <<"3000">>])
+                1, meck:num_calls(msg_s2c_ds, read_offline_page, [12345, <<>>, 1000, <<"3000">>])
             ),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, count_since, [12345, <<"3000">>, <<>>])),
+            ?assertEqual(
+                1, meck:num_calls(msg_s2c_ds, count_offline_pending, [12345, <<"3000">>, <<>>])
+            ),
             ?assertEqual(false, maps:get(<<"has_more">>, maps:get(<<"s2c">>, Payload)))
         end
     ).
@@ -204,11 +213,11 @@ offline_s2c_without_did_keeps_time_cursor_test_() ->
 offline_s2c_counts_after_read_test_() ->
     ?WITH_MECKS(
         offline_s2c_mocks([
-            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) ->
+            {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) ->
                 self() ! {s2c_call, read},
                 []
             end},
-            {'count_since', 3, fun(_Uid, _Since, _DID) ->
+            {'count_offline_pending', 3, fun(_Uid, _Since, _DID) ->
                 self() ! {s2c_call, count},
                 0
             end}
@@ -247,22 +256,23 @@ offline_c2c_counts_after_read_test_() ->
                 {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
             ]},
             {msg_c2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) ->
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) ->
                     self() ! {c2c_call, read},
                     []
                 end},
-                {'count_unread_since', 3, fun(_Uid, _Since, _DID) ->
+                {'count_offline_pending', 3, fun(_Uid, _Since, _DID) ->
                     self() ! {c2c_call, count},
                     1
                 end},
                 {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
             ]},
             {msg_s2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-                {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+                {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 0 end}
             ]},
             {elib_log, [
                 {'internal_log', 4, fun(_, _, _, _) -> ok end},
@@ -303,16 +313,17 @@ offline_c2c_empty_page_never_reports_has_more_test_() ->
                 {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
             ]},
             {msg_c2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-                {'count_unread_since', 3, fun(_Uid, _Since, _DID) -> 1 end},
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+                {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 1 end},
                 {'pg_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
             ]},
             {msg_s2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-                {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+                {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 0 end}
             ]},
             {elib_log, [
                 {'internal_log', 4, fun(_, _, _, _) -> ok end},
@@ -341,8 +352,8 @@ offline_c2c_empty_page_never_reports_has_more_test_() ->
 offline_s2c_empty_page_never_reports_has_more_test_() ->
     ?WITH_MECKS(
         offline_s2c_mocks([
-            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-            {'count_since', 3, fun(_Uid, _Since, _DID) -> 1 end}
+            {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 1 end}
         ]),
         fun() ->
             Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, <<"device-a">>),
@@ -366,23 +377,25 @@ offline_s2c_empty_page_never_reports_has_more_test_() ->
 offline_non_binary_did_falls_back_to_time_cursor_test_() ->
     ?WITH_MECKS(
         offline_s2c_mocks([
-            {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
-            {'count_since', 3, fun(_Uid, _Since, _DID) -> 0 end}
+            {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _Since) -> [] end},
+            {'count_offline_pending', 3, fun(_Uid, _Since, _DID) -> 0 end}
         ]),
         fun() ->
             Payload = messaging_logic:offline(12345, 1000, 1000, 2000, 3000, true),
             %% S2C / C2C 均走 uid 级 + 时间游标的旧语义
             ?assertEqual(
-                1, meck:num_calls(msg_s2c_ds, read_msg_for_device, [12345, <<>>, 1000, <<"3000">>])
+                1, meck:num_calls(msg_s2c_ds, read_offline_page, [12345, <<>>, 1000, <<"3000">>])
             ),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, count_since, [12345, <<"3000">>, <<>>])),
             ?assertEqual(
-                1, meck:num_calls(msg_c2c_ds, read_msg_for_device, [12345, <<>>, 1000, <<"1000">>])
+                1, meck:num_calls(msg_s2c_ds, count_offline_pending, [12345, <<"3000">>, <<>>])
+            ),
+            ?assertEqual(
+                1, meck:num_calls(msg_c2c_ds, read_offline_page, [12345, <<>>, 1000, <<"1000">>])
             ),
             %% 原子 true 不得渗到 ds 层
-            ?assertEqual(0, meck:num_calls(msg_s2c_ds, count_since, [12345, '_', true])),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, count_offline_pending, [12345, '_', true])),
             ?assertEqual(
-                0, meck:num_calls(msg_c2c_ds, read_msg_for_device, [12345, true, '_', '_'])
+                0, meck:num_calls(msg_c2c_ds, read_offline_page, [12345, true, '_', '_'])
             ),
             ?assertEqual(3000, maps:get(<<"next_last_msg_at">>, maps:get(<<"s2c">>, Payload)))
         end

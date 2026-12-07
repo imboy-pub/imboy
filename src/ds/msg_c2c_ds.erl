@@ -19,7 +19,7 @@
 -export([write_msg_if_absent_with_sender/9]).
 -export([read_msg/2]).
 -export([read_msg/3]).
--export([read_msg_for_device/4]).
+-export([read_msg_for_device/4, read_offline_page/4, count_offline_pending/3]).
 -export([read_msg_for_conversation/3]).
 -export([find_msg_by_id/1]).
 -export([delete_msg/1]).
@@ -247,20 +247,41 @@ read_msg(ToUid, Limit, Ts) ->
 %% 通过 msg_delivery 反连接过滤掉该设备已 ACK 的消息；
 %% DID 为空时退回 read_msg/3 的按 uid 语义。
 -spec read_msg_for_device(any(), binary(), integer(), undefined | integer() | binary()) -> [map()].
-read_msg_for_device(ToUid, DID, Limit, Ts) when is_binary(DID), DID =/= <<>> ->
-    case Ts of
-        undefined ->
-            Where = <<"to_id = $1", (msg_delivery_repo:pending_filter(<<"c2c">>, 1, 2))/binary>>,
-            read_msg_filter(Where, Limit, [ToUid, DID]);
+read_msg_for_device(ToUid, DID, Limit, Ts) ->
+    {Where, Params} = device_read_filter(ToUid, DID, Ts),
+    read_msg_filter(Where, Limit, Params).
+
+%% REST must distinguish a storage failure from a fully drained device queue.
+-spec read_offline_page(integer(), binary(), pos_integer(), undefined | binary()) -> [map()].
+read_offline_page(ToUid, DID, Limit, Ts) ->
+    {Where, Params} = device_read_filter(ToUid, DID, Ts),
+    case read_msg_result(Where, Limit, Params, fun msg_c2c_repo:read_msg/4) of
+        {ok, Rows} -> Rows;
+        {error, Reason} -> error({offline_read_failed, Reason})
+    end.
+
+-spec count_offline_pending(integer(), undefined | binary(), binary()) -> non_neg_integer().
+count_offline_pending(ToUid, Since, DID) ->
+    case msg_c2c_repo:count_offline_pending(ToUid, Since, DID) of
+        {ok, Count} -> Count;
+        {error, Reason} -> error({offline_count_failed, Reason})
+    end.
+
+device_read_filter(ToUid, DID, Ts) ->
+    {Base, Args} =
+        case Ts of
+            undefined -> {<<"to_id = $1">>, [ToUid]};
+            _ -> {<<"to_id = $1 AND created_at >= $2">>, [ToUid, elib_dt:to_rfc3339(Ts)]}
+        end,
+    case DID of
+        <<>> ->
+            {Base, Args};
+        _ when is_binary(DID) ->
+            Filter = msg_delivery_repo:pending_filter(<<"c2c">>, 1, length(Args) + 1),
+            {<<Base/binary, Filter/binary>>, Args ++ [DID]};
         _ ->
-            FixedTs = elib_dt:to_rfc3339(Ts),
-            Where =
-                <<"to_id = $1 AND created_at >= $2",
-                    (msg_delivery_repo:pending_filter(<<"c2c">>, 1, 3))/binary>>,
-            read_msg_filter(Where, Limit, [ToUid, FixedTs, DID])
-    end;
-read_msg_for_device(ToUid, _DID, Limit, Ts) ->
-    read_msg(ToUid, Limit, Ts).
+            {Base, Args}
+    end.
 
 %% @doc 为会话列表读取消息：同时返回「自己收到」与「自己发出」的 c2c 消息。
 %%
@@ -547,6 +568,12 @@ read_msg_filter(Where0, Limit, Params) ->
     fun((binary(), binary(), integer(), list()) -> {ok, list(map())} | {error, any()})
 ) -> [map()].
 read_msg_filter(Where0, Limit, Params, ReadFun) ->
+    case read_msg_result(Where0, Limit, Params, ReadFun) of
+        {ok, Rows} -> Rows;
+        {error, _} -> []
+    end.
+
+read_msg_result(Where0, Limit, Params, ReadFun) ->
     %% D01（冻结合同）：服务端到期期限 expire_at 是唯一服务端权威——离线/
     %% 会话列表读取不返回已到期（expire_at <= NOW()）的自毁消息正文。过滤
     %% 片段不含参数占位符，不改变调用方 Where 内的 $N 编号；与 60s 物理删除
@@ -567,19 +594,19 @@ read_msg_filter(Where0, Limit, Params, ReadFun) ->
             %% 导致客户端无法解析密钥信封。json_decode_field 对 null/非 binary 安全。
             try c2c_action_receipt_repo:project_visible_rows(undefined, Rows) of
                 Visible ->
-                    [
+                    {ok, [
                         elib_response:json_decode_field(
                             elib_response:json_decode_field(Row, <<"payload">>), <<"e2ee">>
                         )
                      || Row <- Visible
-                    ]
+                    ]}
             catch
                 throw:{rollback, Reason} ->
                     _ = ?ERROR_LOG({c2c_action_projection_failed, Reason}),
-                    []
+                    {error, c2c_projection}
             end;
         _ ->
-            []
+            {error, c2c_query}
     end.
 
 %% G3: msg_reaction_logic / msg_pinned_logic 不应直调 msg_c2c_repo

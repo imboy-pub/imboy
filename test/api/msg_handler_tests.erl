@@ -61,6 +61,46 @@ init_with_missing_uid_test_() ->
 %% 参数处理测试
 %% ===================================================================
 
+offline_ra_authority_failure_returns_503_test_() ->
+    fun() -> pure_mock_fixture:run(fun offline_storage_failures_return_503/0) end.
+
+offline_storage_failures_return_503() ->
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_param, [{int, 3, fun(_, _, Default) -> {ok, Default} end}]},
+            {cowboy_req, [{parse_qs, 1, fun(_) -> [] end}]},
+            {messaging_logic, [
+                {offline, 7, fun(_, _, _, _, _, _, _) ->
+                    throw(c2g_page_authority_unavailable)
+                end}
+            ]},
+            {elib_response, [
+                {error_with_status, 4, fun(Req, 503, <<"service_unavailable">>, 503) ->
+                    Req#{returned_503 => true}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(#{returned_503 => true}, msg_handler:offline(#{}, #{current_uid => 42})),
+            lists:foreach(
+                fun(Failure) ->
+                    meck:expect(messaging_logic, offline, fun(_, _, _, _, _, _, _) ->
+                        error(Failure)
+                    end),
+                    ?assertEqual(
+                        #{returned_503 => true},
+                        msg_handler:offline(#{}, #{current_uid => 42})
+                    )
+                end,
+                [
+                    {offline_count_failed, no_connection},
+                    {offline_read_failed, c2c_query},
+                    {c2g_offline_page_failed, no_connection}
+                ]
+            )
+        end
+    ).
+
 offline_with_default_parameters_test_() ->
     ?WITH_MECKS(
         [
@@ -83,13 +123,14 @@ offline_with_default_parameters_test_() ->
                 {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
             ]},
             {msg_c2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end}
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
                 {'read_msg', 3, fun(_Uid, _Limit, _LastMsgAt) -> [] end}
             ]},
             {msg_s2c_ds, [
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end}
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end}
             ]},
             {elib_response, [
                 {'success', 2, fun(_Req, Data) ->
@@ -161,7 +202,7 @@ offline_with_custom_parameters_test_() ->
                 end}
             ]},
             {msg_c2c_ds, [
-                {'read_msg_for_device', 4, fun(12345, _DID, 500, <<"ts-c2c">>) ->
+                {'read_offline_page', 4, fun(12345, _DID, 500, <<"ts-c2c">>) ->
                     [
                         #{
                             <<"id">> => 1,
@@ -171,9 +212,11 @@ offline_with_custom_parameters_test_() ->
                             <<"created_at">> => 1640995201
                         }
                     ]
-                end}
+                end},
+                {'pg_committed_seq', 1, fun(12345) -> 0 end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 3 end},
                 {'read_msg', 3, fun(12345, 500, <<"ts-c2g">>) ->
                     [
                         #{
@@ -192,7 +235,7 @@ offline_with_custom_parameters_test_() ->
                 end}
             ]},
             {msg_s2c_ds, [
-                {'read_msg_for_device', 4, fun(12345, _DID, 500, <<"ts-s2c">>) ->
+                {'read_offline_page', 4, fun(12345, _DID, 500, <<"ts-s2c">>) ->
                     [
                         #{
                             <<"id">> => 3,
@@ -547,22 +590,23 @@ offline_limit_clamp_case(InputLimit, ExpectedLimit) ->
                 {'query', 2, fun(_Sql, _Params) -> {ok, [#{<<"count">> => 0}]} end}
             ]},
             {msg_c2c_ds, [
-                {'count_unread_since', 3, fun(_Uid, _Ts, _DID) -> 0 end},
-                {'read_msg_for_device', 4, fun(_Uid, _DID, Limit, _LastMsgAt) ->
+                {'count_offline_pending', 3, fun(_Uid, _Ts, _DID) -> 0 end},
+                {'read_offline_page', 4, fun(_Uid, _DID, Limit, _LastMsgAt) ->
                     %% 钉住夹紧后的 limit 直通 DS 查询
                     self() ! {ds_received_limit, Limit},
                     []
                 end}
             ]},
             {msg_c2g_ds, [
+                {'count_unread_timeline_since', 2, fun(_, _) -> 0 end},
                 {'read_msg', 3, fun(_Uid, Limit, _LastMsgAt) ->
                     self() ! {ds_received_limit_c2g, Limit},
                     []
                 end}
             ]},
             {msg_s2c_ds, [
-                {'count_since', 3, fun(_Uid, _Ts, _DID) -> 0 end},
-                {'read_msg_for_device', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end}
+                {'count_offline_pending', 3, fun(_Uid, _Ts, _DID) -> 0 end},
+                {'read_offline_page', 4, fun(_Uid, _DID, _Limit, _LastMsgAt) -> [] end}
             ]},
             {elib_response, [
                 {'success', 2, fun(_Req, _Data) -> req_ok end}

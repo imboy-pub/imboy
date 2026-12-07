@@ -11,7 +11,7 @@
 -export([write_msg/9, write_msg/10]).
 -export([read_msg/2]).
 -export([read_msg/3]).
--export([read_msg_for_device/4]).
+-export([read_msg_for_device/4, read_offline_page/4]).
 -export([delete_msg/1]).
 -export([send/7]).
 -export([stage_schedule_remind_tx/3]).
@@ -22,7 +22,7 @@
 %% 外部调用在运行时即 undef。
 -export([deterministic_msg_id/2]).
 -export([delete_by_msg_ids_and_to_id/2]).
--export([count_since/2, count_since/3]).
+-export([count_since/2, count_since/3, count_offline_pending/3]).
 
 %% @doc 发送服务端到客户端的消息（v2.0 格式，完整参数）
 %%
@@ -386,27 +386,45 @@ read_msg(ToUid, Limit, Ts) ->
 
 %% @doc 读取指定设备尚未确认的 S2C 消息（T03/P0-1 按设备送达）
 %% DID 为空时退回 read_msg/3 的按 uid 语义。
-%% 本设备已无权接收的行在读取时按 (uid, did) 标记已确认（见 read_msg_for_device_rows/6）。
+%% 本设备已无权接收的行在读取时按 (uid, did) 标记已确认（见 read_msg_for_device_rows/7）。
 -spec read_msg_for_device(any(), binary(), integer(), undefined | integer() | binary()) -> [map()].
-read_msg_for_device(ToUid, DID, Limit, Ts) when is_binary(DID), DID =/= <<>> ->
-    Column = <<
-        "id, payload, from_id, to_id,\n"
-        "        created_at, server_ts, msg_id, msg_type, action, e2ee"
-    >>,
-    case Ts of
-        undefined ->
-            Where =
-                <<"WHERE to_id = $1", (msg_delivery_repo:pending_filter(<<"s2c">>, 1, 2))/binary>>,
-            read_msg_for_device_rows(Where, [ToUid, DID], Column, Limit, ToUid, DID);
-        _ ->
-            FixedTs = elib_dt:to_rfc3339(Ts),
-            Where =
-                <<"WHERE to_id = $1 AND created_at >= $2",
-                    (msg_delivery_repo:pending_filter(<<"s2c">>, 1, 3))/binary>>,
-            read_msg_for_device_rows(Where, [ToUid, FixedTs, DID], Column, Limit, ToUid, DID)
-    end;
-read_msg_for_device(ToUid, _DID, Limit, Ts) ->
-    read_msg(ToUid, Limit, Ts).
+read_msg_for_device(ToUid, DID, Limit, Ts) ->
+    read_msg_for_device(ToUid, DID, Limit, Ts, false).
+
+-spec read_offline_page(integer(), binary(), pos_integer(), undefined | binary()) -> [map()].
+read_offline_page(ToUid, DID, Limit, Ts) ->
+    read_msg_for_device(ToUid, DID, Limit, Ts, true).
+
+read_msg_for_device(ToUid, DID, Limit, Ts, Strict) ->
+    Column =
+        <<"id, payload, from_id, to_id, created_at, server_ts, msg_id, msg_type, action, e2ee">>,
+    Since =
+        case Ts of
+            undefined -> undefined;
+            _ -> elib_dt:to_rfc3339(Ts)
+        end,
+    {Where, Vals} = pending_query(ToUid, Since, DID),
+    case is_binary(DID) andalso DID =/= <<>> of
+        true ->
+            read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict);
+        false ->
+            {Msgs, _} = read_msg_split(Where, Vals, Column, Limit, Strict),
+            Msgs
+    end.
+
+pending_query(ToUid, Since, DID) ->
+    {Base, Args} =
+        case Since of
+            undefined -> {<<"WHERE to_id = $1">>, [ToUid]};
+            _ -> {<<"WHERE to_id = $1 AND created_at >= $2">>, [ToUid, Since]}
+        end,
+    case is_binary(DID) andalso DID =/= <<>> of
+        true ->
+            Filter = msg_delivery_repo:pending_filter(<<"s2c">>, 1, length(Args) + 1),
+            {<<Base/binary, Filter/binary>>, Args ++ [DID]};
+        false ->
+            {Base, Args}
+    end.
 
 %% @doc 删除指定的服务端到客户端的消息
 %%
@@ -433,7 +451,7 @@ delete_msg(Id) ->
 %% @returns list() 处理后的消息列表（map 格式）
 -spec read_msg(binary(), list(), binary(), integer()) -> [map()].
 read_msg(Where, Vals, Column, Limit) ->
-    {Msgs, _UndeliverableIds} = read_msg_split(Where, Vals, Column, Limit),
+    {Msgs, _UndeliverableIds} = read_msg_split(Where, Vals, Column, Limit, false),
     Msgs.
 
 %% @private 按设备读取：delivery_allowed 在 LIMIT 之后才滤行，被拒的行（如退群后的
@@ -448,11 +466,16 @@ read_msg(Where, Vals, Column, Limit) ->
 %% 需另立卡（重入群时清 (uid,did) 群消息标记或引入宽限窗）。
 %% 只对「确定性拒绝」标记：资格判定遇存储故障/求值异常（{error, _}）仅丢弃不标记，
 %% 行留待下次拉取重判——存储抖动不得被放大成永久丢单设备投递（SYNC-01 同类教训）。
-%% 标记失败不阻断下发：行留待下次读取重试（失败进 ERROR 日志）。
--spec read_msg_for_device_rows(binary(), list(), binary(), integer(), integer(), binary()) ->
+%% 上线补发保留其他可投递消息。REST 标记失败返回可重试错误，避免空页假完成。
+-spec read_msg_for_device_rows(
+    binary(), list(), binary(), integer(), integer(), binary(), boolean()
+) ->
     [map()].
-read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID) ->
-    {Msgs, DropIds} = read_msg_split(Where, Vals, Column, Limit),
+read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict) ->
+    read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict, 3).
+
+read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict, Advances) ->
+    {Msgs, DropIds} = read_msg_split(Where, Vals, Column, Limit, Strict),
     case DropIds of
         [] ->
             ok;
@@ -460,6 +483,8 @@ read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID) ->
             case msg_delivery_repo:mark_acked_batch(<<"s2c">>, DropIds, ToUid, DID) of
                 {ok, _} ->
                     ok = ?INFO_LOG([s2c_undeliverable_marked, ToUid, DID, length(DropIds)]);
+                {error, _} when Strict ->
+                    error({offline_read_failed, s2c_delivery_marker});
                 {error, MarkReason} ->
                     ok =
                         ?ERROR_LOG([
@@ -471,13 +496,22 @@ read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID) ->
                         ])
             end
     end,
-    Msgs.
+    %% A fully rejected page can hide deliverable rows behind it. Only REST
+    %% advances here, after the device markers have been persisted.
+    case {Strict, Msgs, DropIds, Advances} of
+        {true, [], [_ | _], 0} ->
+            error({offline_read_failed, s2c_filtered_page_limit});
+        {true, [], [_ | _], _} ->
+            read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict, Advances - 1);
+        _ ->
+            Msgs
+    end.
 
 %% @private 读取并按投递资格拆分；第二个元素为「确定性拒绝」行的 msg_id
 %% （无法定位 msg_id 的被拒行只丢弃——无处标记；资格判定 {error, _} 的行
-%% 同样只丢弃——不标记，见 read_msg_for_device_rows/6 注释）
--spec read_msg_split(binary(), list(), binary(), integer()) -> {[map()], [binary()]}.
-read_msg_split(Where, Vals, Column, Limit) ->
+%% 同样只丢弃——不标记，见 read_msg_for_device_rows/7 注释）
+-spec read_msg_split(binary(), list(), binary(), integer(), boolean()) -> {[map()], [binary()]}.
+read_msg_split(Where, Vals, Column, Limit, Strict) ->
     Res = msg_s2c_repo:read_msg(Where, Vals, Column, Limit),
     % ?DEBUG_LOG([Res]),
     case Res of
@@ -511,6 +545,8 @@ read_msg_split(Where, Vals, Column, Limit) ->
             case CheckErrors of
                 [] ->
                     ok;
+                [_ | _] when Strict ->
+                    error({offline_read_failed, s2c_delivery_authority});
                 _ ->
                     ok =
                         ?ERROR_LOG([
@@ -521,6 +557,8 @@ read_msg_split(Where, Vals, Column, Limit) ->
                         ])
             end,
             {lists:reverse(Keep), Drop};
+        _ when Strict ->
+            error({offline_read_failed, s2c_query});
         _ ->
             {[], []}
     end.
@@ -580,41 +618,29 @@ delete_by_msg_ids_and_to_id(MsgIds, Uid) ->
 
 %% G3: messaging_logic 不应直调 msg_s2c_repo:tablename()
 -spec count_since(integer(), binary() | undefined) -> non_neg_integer().
-count_since(ToId, undefined) ->
-    Tb = msg_s2c_repo:tablename(),
-    Sql = <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1">>,
-    case elib_pg:query(Sql, [ToId]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
-    end;
 count_since(ToId, Since) ->
-    Tb = msg_s2c_repo:tablename(),
-    Sql = <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1 AND created_at >= $2">>,
-    case elib_pg:query(Sql, [ToId, Since]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
+    count_since(ToId, Since, <<>>).
+
+%% Existing consumers retain the best-effort count contract.
+-spec count_since(integer(), binary() | undefined, binary()) -> non_neg_integer().
+count_since(ToId, Since, DID) ->
+    case count_pending_result(ToId, Since, DID) of
+        {ok, Count} -> Count;
+        {error, _} -> 0
     end.
 
-%% @doc 按设备统计未确认 S2C 消息数（T03/P0-1），与 read_msg/4 过滤一致；
-%% DID 为空退回 uid 语义
--spec count_since(integer(), binary() | undefined, binary()) -> non_neg_integer().
-count_since(ToId, undefined, DID) when is_binary(DID), DID =/= <<>> ->
-    Tb = msg_s2c_repo:tablename(),
-    Sql =
-        <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1",
-            (msg_delivery_repo:pending_filter(<<"s2c">>, 1, 2))/binary>>,
-    case elib_pg:query(Sql, [ToId, DID]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
-    end;
-count_since(ToId, Since, DID) when is_binary(DID), DID =/= <<>> ->
-    Tb = msg_s2c_repo:tablename(),
-    Sql =
-        <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1 AND created_at >= $2",
-            (msg_delivery_repo:pending_filter(<<"s2c">>, 1, 3))/binary>>,
-    case elib_pg:query(Sql, [ToId, Since, DID]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
-    end;
-count_since(ToId, Since, _DID) ->
-    count_since(ToId, Since).
+-spec count_offline_pending(integer(), undefined | binary(), binary()) -> non_neg_integer().
+count_offline_pending(ToId, Since, DID) ->
+    case count_pending_result(ToId, Since, DID) of
+        {ok, Count} -> Count;
+        {error, Reason} -> error({offline_count_failed, Reason})
+    end.
+
+count_pending_result(ToId, Since, DID) ->
+    Table = msg_s2c_repo:tablename(),
+    {Where, Params} = pending_query(ToId, Since, DID),
+    Sql = <<"SELECT count(*) as count FROM ", Table/binary, " ", Where/binary>>,
+    case elib_pg:query(Sql, Params) of
+        {ok, [#{<<"count">> := Count}]} -> {ok, Count};
+        _ -> {error, s2c_count}
+    end.

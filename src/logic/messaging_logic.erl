@@ -89,14 +89,14 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
             _ -> undefined
         end,
 
-    C2CMsgs0 = msg_c2c_ds:read_msg_for_device(CurrentUid, DID, Limit, C2cSince),
+    C2CMsgs0 = msg_c2c_ds:read_offline_page(CurrentUid, DID, Limit, C2cSince),
     %% 路径2：per_device fan-out 信封里没有本机 DID 的收件消息不下发
     %% （密文构造时就不含该设备，客户端恢复密钥也永远解不开）；滤掉的同时
     %% 按 (uid, did) 标记已确认，pending_filter/count 随即排除，不会每轮重取
     C2CMsgs = filter_c2c_for_device(C2CMsgs0, DID, CurrentUid),
     %% C2C 计数放在读取+过滤之后（同 R01-S2C 先读后数）：带 DID 的过滤会把本设备
     %% 不可投递行按 (uid, did) 标记已确认，count 与 list 落在同一 pending 集上。
-    CountC2CMsg = msg_c2c_ds:count_unread_since(CurrentUid, C2cSince, DID),
+    CountC2CMsg = msg_c2c_ds:count_offline_pending(CurrentUid, C2cSince, DID),
     C2GMsgs =
         case C2gV2 of
             {ok, MarksRead} ->
@@ -107,12 +107,12 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
                     _ -> msg_c2g_ds:read_msg_after(CurrentUid, Limit, Cursor)
                 end
         end,
-    S2CMsgs = msg_s2c_ds:read_msg_for_device(CurrentUid, DID, Limit, S2cSince),
+    S2CMsgs = msg_s2c_ds:read_offline_page(CurrentUid, DID, Limit, S2cSince),
     %% S2C 计数放在读取之后：带 DID 的读取会把本设备已无权接收的行（如退群后的
     %% 群通知）按 (uid, did) 标记已确认（msg_s2c_ds:read_msg_for_device/4），先读
     %% 后数让 count 与 list 落在同一 pending 集上——否则这些行「数得到、读不出」，
     %% has_more 会被永久钉成 true（客户端按「无游标进度」失败处理）。
-    CountS2CMsg = msg_s2c_ds:count_since(CurrentUid, S2cSince, DID),
+    CountS2CMsg = msg_s2c_ds:count_offline_pending(CurrentUid, S2cSince, DID),
 
     ProcessedC2CMsgs = [
         process_message(

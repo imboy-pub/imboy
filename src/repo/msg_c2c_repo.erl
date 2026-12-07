@@ -31,7 +31,7 @@
 -export([update_pinned/3]).
 -export([update_payload_by_msg_id/2]).
 -export([find_by_reply_to_msg_id/1, visible_reply_snippet_sql/0, visible_reply_snippets/1]).
--export([count_unread_since/1, count_unread_since/2, count_unread_since/3]).
+-export([count_unread_since/1, count_unread_since/2, count_unread_since/3, count_offline_pending/3]).
 -export([max_committed_seq/1]).
 -export([set_expire_at/2]).
 -export([delete_expired/1]).
@@ -1046,41 +1046,33 @@ find_by_reply_to_msg_id(ReplyToMsgId) ->
     elib_pg:query(Sql, [ReplyToMsgId]).
 
 count_unread_since(ToId) ->
-    Tb = tablename(),
-    Sql = <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1">>,
-    case elib_pg:query(Sql, [ToId]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
-    end.
+    count_unread_since(ToId, undefined, <<>>).
 
 count_unread_since(ToId, Since) ->
-    Tb = tablename(),
-    Sql = <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1 AND created_at >= $2">>,
-    case elib_pg:query(Sql, [ToId, Since]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
+    count_unread_since(ToId, Since, <<>>).
+
+count_unread_since(ToId, Since, DID) ->
+    case count_offline_pending(ToId, Since, DID) of
+        {ok, Count} -> Count;
+        {error, _} -> 0
     end.
 
-%% @doc 按设备统计未确认消息数（T03/P0-1），与 read_msg 的按设备过滤保持一致，
-%% 否则 has_more 会因计入已确认消息而虚高，导致客户端空拉循环
--spec count_unread_since(integer(), binary() | undefined, binary()) -> non_neg_integer().
-count_unread_since(ToId, undefined, DID) ->
+count_offline_pending(ToId, Since, DID) ->
     Tb = tablename(),
-    Sql =
-        <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1",
-            (msg_delivery_repo:pending_filter(<<"c2c">>, 1, 2))/binary>>,
-    case elib_pg:query(Sql, [ToId, DID]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
-    end;
-count_unread_since(ToId, Since, DID) ->
-    Tb = tablename(),
-    Sql =
-        <<"SELECT count(*) as count FROM ", Tb/binary, " WHERE to_id = $1 AND created_at >= $2",
-            (msg_delivery_repo:pending_filter(<<"c2c">>, 1, 3))/binary>>,
-    case elib_pg:query(Sql, [ToId, Since, DID]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
+    {Where, Args} =
+        case Since of
+            undefined -> {<<" WHERE to_id = $1">>, [ToId]};
+            _ -> {<<" WHERE to_id = $1 AND created_at >= $2">>, [ToId, Since]}
+        end,
+    {Filter, Params} =
+        case DID of
+            <<>> -> {<<>>, Args};
+            _ -> {msg_delivery_repo:pending_filter(<<"c2c">>, 1, length(Args) + 1), Args ++ [DID]}
+        end,
+    Sql = <<"SELECT count(*) as count FROM ", Tb/binary, Where/binary, Filter/binary>>,
+    case elib_pg:query(Sql, Params) of
+        {ok, [#{<<"count">> := Count}]} -> {ok, Count};
+        _ -> {error, c2c_count}
     end.
 
 %% @doc R05-A（IMBOY-TIMEZONE-REPAIR-V1）：设置自毁期限（收敛兜底）。
