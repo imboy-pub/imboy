@@ -571,28 +571,36 @@ delete_by_msg_ids_and_to_id_empty_list_test_() ->
 %% delete_overflow_msg/2 测试
 %% ===================================================================
 
+%% run/1 的 peer 隔离保证 with_mocks 要求的免 app 窗口：同模块先行 DB 用例
+%% 可能遗留运行中的 imboy app，宿主 VM 内直接调用会在夹具守卫处失败。
 delete_overflow_msg_test() ->
-    pure_mock_fixture:with_mocks(
-        [
-            {elib_pg, [
-                {'execute', 2, fun(Sql, [1, 100]) ->
-                    ?assertNotEqual(nomatch, binary:match(Sql, <<"(tableoid, ctid) IN">>)),
-                    ?assertNotEqual(nomatch, binary:match(Sql, <<"q.to_id = $1">>)),
-                    ?assertNotEqual(nomatch, binary:match(Sql, <<"c.activated_at IS NOT NULL">>)),
-                    ?assertNotEqual(
-                        nomatch, binary:match(Sql, <<"q.conv_seq >= c.conv_start_seq">>)
-                    ),
-                    {ok, 0}
-                end}
-            ]}
-        ],
-        fun() ->
-            ToUid = 1,
-            Limit = 100,
-            Result = msg_c2c_repo:delete_overflow_msg(ToUid, Limit),
-            ?assertEqual(ok, Result)
-        end
-    ).
+    {timeout, 45, fun() ->
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {elib_pg, [
+                        {'execute', 2, fun(Sql, [1, 100]) ->
+                            ?assertNotEqual(nomatch, binary:match(Sql, <<"(tableoid, ctid) IN">>)),
+                            ?assertNotEqual(nomatch, binary:match(Sql, <<"q.to_id = $1">>)),
+                            ?assertNotEqual(
+                                nomatch, binary:match(Sql, <<"c.activated_at IS NOT NULL">>)
+                            ),
+                            ?assertNotEqual(
+                                nomatch, binary:match(Sql, <<"q.conv_seq >= c.conv_start_seq">>)
+                            ),
+                            {ok, 0}
+                        end}
+                    ]}
+                ],
+                fun() ->
+                    ToUid = 1,
+                    Limit = 100,
+                    Result = msg_c2c_repo:delete_overflow_msg(ToUid, Limit),
+                    ?assertEqual(ok, Result)
+                end
+            )
+        end)
+    end}.
 
 delete_overflow_msg_zero_limit_test_() ->
     ?WITH_MECKS(

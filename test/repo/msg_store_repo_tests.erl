@@ -565,6 +565,15 @@ c2g_stage_commits_authorized_snapshot_and_role_test_() ->
                     {'query_named', 3, fun(C, Sql, P) -> elib_pg:query(C, Sql, P) end},
                     {'with_tx', 1, fun(Tx) -> Tx(fake_conn) end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -717,6 +726,15 @@ c2g_stage_sequence_failures_are_rolled_back_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -881,6 +899,15 @@ c2g_stage_attachment_bind_error_rolls_back_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -971,6 +998,15 @@ c2g_stage_duplicate_does_not_bind_attachment_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"SELECT id FROM public.channel", _/binary>>, _) ->
                             {ok, []};
@@ -1087,6 +1123,15 @@ c2g_stage_rejects_msg_id_owned_by_another_sender_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -1175,6 +1220,15 @@ c2g_stage_5000_recipients_commits_test_() ->
                     {'query_named', 3, fun(C, Sql, P) -> elib_pg:query(C, Sql, P) end},
                     {'with_tx', 1, fun(Tx) -> Tx(fake_conn) end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -1272,6 +1326,15 @@ c2g_stage_5001_recipients_rolls_back_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -1343,6 +1406,15 @@ c2g_stage_snapshot_error_rolls_back_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -1429,6 +1501,15 @@ c2g_action_stage_uses_original_snapshot_and_generation_test_() ->
                             {ok, 1}
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"SELECT id FROM public.channel", _/binary>>, _) ->
                             {ok, []};
@@ -1542,6 +1623,15 @@ c2g_action_stage_snapshot_primary_key_is_durable_idempotency_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};
@@ -1655,6 +1745,15 @@ c2g_action_stage_rejects_invisible_original_test_() ->
                         end
                     end},
                     {'query', 3, fun
+                        %% Cutover fence lookup (msg_journal_c2g_cutover_repo:lookup/2):
+                        %% staging under a PG-owned group must see zero cutover rows.
+                        (
+                            _,
+                            <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover",
+                                _/binary>>,
+                            [_Gid]
+                        ) ->
+                            {ok, []};
                         %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                         (_, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                             {ok, []};

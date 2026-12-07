@@ -52,6 +52,7 @@ rtc_room_logic_test_() ->
         fun test_group_parent_disabled_before_membership/0,
         fun test_c2c_friend_ok/0,
         fun test_c2c_stranger_rejected/0,
+        fun test_c2c_policy_failure/0,
         fun test_c2c_room_name_symmetric/0,
         fun test_unknown_kind_rejected/0,
         fun test_token_claims/0,
@@ -72,7 +73,7 @@ test_group_non_member_rejected() ->
     ?assertMatch({error, _}, rtc_room_logic:join(2, <<"did1">>, <<"group">>, 100)).
 
 test_c2c_friend_ok() ->
-    meck:expect(friend_ds, is_friend, fun(1, 2) -> true end),
+    meck:expect(friend_ds, check_rtc_pair, fun(_, _) -> allowed end),
     rtc_features(true, false),
     try
         {ok, Grant} = rtc_room_logic:join(1, <<"did1">>, <<"c2c">>, 2),
@@ -104,8 +105,16 @@ assert_group_disabled_before_membership(Rtc, RtcGroup) ->
     end.
 
 test_c2c_stranger_rejected() ->
-    meck:expect(friend_ds, is_friend, fun(1, 999) -> false end),
+    meck:expect(friend_ds, check_rtc_pair, fun(1, 999) -> denied end),
     ?assertMatch({error, _}, rtc_room_logic:join(1, <<"did1">>, <<"c2c">>, 999)).
+
+test_c2c_policy_failure() ->
+    meck:expect(friend_ds, check_rtc_pair, fun(1, 2) -> unavailable end),
+    ?assertEqual({error, service_unavailable}, rtc_room_logic:join(1, <<"did1">>, <<"c2c">>, 2)),
+    meck:expect(friend_ds, check_rtc_pair, fun(1, 2) -> denied end),
+    ?assertMatch(
+        {error, Msg} when is_binary(Msg), rtc_room_logic:join(1, <<"did1">>, <<"c2c">>, 2)
+    ).
 
 test_c2c_room_name_symmetric() ->
     %% 两端各自发起，必须落到同一个房间
@@ -169,7 +178,7 @@ test_missing_livekit_config_controlled_error() ->
 
 %% 配置不完整（缺 api_secret）：同样受控错误，不崩
 test_partial_livekit_config_controlled_error() ->
-    meck:expect(friend_ds, is_friend, fun(10, 11) -> true end),
+    meck:expect(friend_ds, check_rtc_pair, fun(_, _) -> allowed end),
     application:set_env(imboy, livekit, #{
         ws_url => <<"wss://test.example.com/livekit">>, api_key => <<"testkey">>
     }),

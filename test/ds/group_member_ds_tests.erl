@@ -3,31 +3,67 @@
 -include("eunit_setup.hrl").
 
 join_rejects_removed_inviter_before_membership_write_test_() ->
-    ?WITH_MECKS([{group_member_repo, [
-        {lock_inviter_tx, 3, fun(conn, 101, 7) -> {ok, []} end}
-    ]}], fun() ->
-        ?assertThrow({abort_tx, invalid_group_invitation},
-            group_member_ds:join_group(conn, <<"scan_qr_code">>, 8, 101,
-                #{invite_issuer => 7}))
-    end).
+    ?WITH_MECKS(
+        [
+            {group_member_repo, [
+                {lock_inviter_tx, 3, fun(conn, 101, 7) -> {ok, []} end}
+            ]}
+        ],
+        fun() ->
+            ?assertThrow(
+                {abort_tx, invalid_group_invitation},
+                group_member_ds:join_group(
+                    conn,
+                    <<"scan_qr_code">>,
+                    8,
+                    101,
+                    #{invite_issuer => 7}
+                )
+            )
+        end
+    ).
 
 join_rechecks_public_policy_in_transaction_test_() ->
-    ?WITH_MECKS([{group_member_repo, [
-        {lock_public_join_policy_tx, 2, fun(conn, 101) -> {ok, []} end}
-    ]}], fun() ->
-        ?assertThrow({abort_tx, invalid_group_invitation},
-            group_member_ds:join_group(conn, <<"public">>, 8, 101,
-                #{public_self_join => true}))
-    end).
+    ?WITH_MECKS(
+        [
+            {group_member_repo, [
+                {lock_public_join_policy_tx, 2, fun(conn, 101) -> {ok, []} end}
+            ]}
+        ],
+        fun() ->
+            ?assertThrow(
+                {abort_tx, invalid_group_invitation},
+                group_member_ds:join_group(
+                    conn,
+                    <<"public">>,
+                    8,
+                    101,
+                    #{public_self_join => true}
+                )
+            )
+        end
+    ).
 
 join_authorization_database_error_fails_closed_test_() ->
-    ?WITH_MECKS([{group_member_repo, [
-        {lock_inviter_tx, 3, fun(conn, 101, 7) -> {error, unavailable} end}
-    ]}], fun() ->
-        ?assertThrow({abort_tx, invalid_group_invitation},
-            group_member_ds:join_group(conn, <<"scan_qr_code">>, 8, 101,
-                #{invite_issuer => 7}))
-    end).
+    ?WITH_MECKS(
+        [
+            {group_member_repo, [
+                {lock_inviter_tx, 3, fun(conn, 101, 7) -> {error, unavailable} end}
+            ]}
+        ],
+        fun() ->
+            ?assertThrow(
+                {abort_tx, invalid_group_invitation},
+                group_member_ds:join_group(
+                    conn,
+                    <<"scan_qr_code">>,
+                    8,
+                    101,
+                    #{invite_issuer => 7}
+                )
+            )
+        end
+    ).
 
 list_member_all_success_test_() ->
     ?WITH_MECKS(
@@ -368,12 +404,23 @@ get_member_info_not_found_test_() ->
     ?WITH_MECK(
         group_member_repo,
         [
-            {'find', 3, fun(1, 100, <<"*">>) ->
-                #{}
+            {'find_result', 3, fun(1, 100, <<"*">>) ->
+                {ok, #{}}
             end}
         ],
         fun() ->
             ?assertEqual({error, not_found}, group_member_ds:get_member_info(1, 100, <<"*">>))
+        end
+    ).
+
+get_member_info_preserves_storage_error_test() ->
+    pure_mock_fixture:with_mocks(
+        [{elib_pg, [{one, 2, fun(_Sql, [1, 100]) -> {error, connection_unavailable} end}]}],
+        fun() ->
+            ?assertEqual(
+                {error, connection_unavailable},
+                group_member_ds:get_member_info(1, 100, <<"gm.id, gm.mute_until">>)
+            )
         end
     ).
 
@@ -437,7 +484,11 @@ join_guard_failure(Kind) ->
                         [1]
                     ) ->
                         personal_access_query(Sql, [1]);
-                    (_Conn, Sql = <<"SELECT id FROM public.\"group\" WHERE id=$1 FOR UPDATE">>, [1]) ->
+                    (
+                        _Conn,
+                        Sql = <<"SELECT id FROM public.\"group\" WHERE id=$1 FOR UPDATE">>,
+                        [1]
+                    ) ->
                         personal_access_query(Sql, [1]);
                     (_Conn, Sql, [1, 100]) ->
                         {ok, [#{<<"allowed">> := true}]} = personal_access_query(Sql, [1, 100]),

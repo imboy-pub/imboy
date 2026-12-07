@@ -278,7 +278,6 @@ publish(<<"POST">>, Req0, State) ->
     Gid2 = elib_cnv:safe_to_integer(Gid),
     Id2 = elib_cnv:safe_to_integer(Id),
 
-    Now = elib_dt:now(),
     case imboy_rate_limit:check(three_second_once, Uid) of
         {error, unavailable} ->
             elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
@@ -287,18 +286,8 @@ publish(<<"POST">>, Req0, State) ->
         _ when Gid2 == 0; Id2 == 0 ->
             elib_response:error(Req0, error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST);
         _ ->
-            Data =
-                #{
-                    edit_user_id => Uid,
-                    status => 1,
-                    updated_at => Now
-                },
-            case group_notice_logic:update(Uid, Id2, Data) of
-                {ok, _} ->
-                    %% W1.1：持久化成功后向群内所有成员广播 S2C
-                    %% `group_notice_published`，客户端据此刷新公告列表或展示
-                    %% toast。广播失败不影响 HTTP 成功响应（`_ = ...`）。
-                    _ = group_notice_logic:publish_notice(Uid, Gid2, Id2),
+            case group_notice_logic:publish(Uid, Gid2, Id2) of
+                ok ->
                     elib_response:success(Req0, #{<<"notice_id">> => Id});
                 {error, not_found} ->
                     elib_response:error(Req0, error_msg(?ERR_NOT_FOUND), ?ERR_NOT_FOUND);

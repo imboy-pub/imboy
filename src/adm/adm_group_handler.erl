@@ -269,15 +269,21 @@ kick_member(<<"POST">>, Req0, State) ->
                 true ->
                     %% 管理员不在群成员表，必须走 admin_kick（leave/3 的群内
                     %% 角色校验对管理员恒失败，且失败被吞成假成功）。
-                    group_member_logic:admin_kick(Uid, Gid, AdminUid),
-                    _ = audit_group_governance(
-                        AdminUid,
-                        Gid,
-                        <<"kick_member">>,
-                        Uid,
-                        #{<<"scope">> => <<"member">>}
-                    ),
-                    elib_response:success(Req0, #{gid => Gid, uid => Uid}, "操作成功")
+                    case group_member_logic:admin_kick(Uid, Gid, AdminUid) of
+                        ok ->
+                            _ = audit_group_governance(
+                                AdminUid,
+                                Gid,
+                                <<"kick_member">>,
+                                Uid,
+                                #{<<"scope">> => <<"member">>}
+                            ),
+                            elib_response:success(Req0, #{gid => Gid, uid => Uid}, "操作成功");
+                        {error, <<"service_unavailable">>} ->
+                            elib_response:error_with_status(
+                                Req0, 503, <<"service_unavailable">>, 503
+                            )
+                    end
             end
     end;
 kick_member(_, Req0, _State) ->

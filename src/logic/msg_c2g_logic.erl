@@ -105,12 +105,17 @@ c2g(MsgId, CurrentUid, Data) ->
                 }},
             ok;
         _ ->
-            c2g_send(MsgId, CurrentUid, Gid, ToGID, Data)
+            case msg_journal_c2g_send:route(MsgId, CurrentUid, Gid, ToGID, Data) of
+                pg_owned -> c2g_send(MsgId, CurrentUid, Gid, ToGID, Data);
+                Result -> Result
+            end
     end.
 
 -spec c2g_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2g_send(MsgId, CurrentUid, Gid, ToGID, Data) ->
     case group_member_logic:send_precheck(ToGID, CurrentUid) of
+        unavailable ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, Gid)};
         muted ->
             _ = ?WARN_LOG("用户 ~p 在群组 ~p 中被禁言，无法发送消息", [CurrentUid, ToGID]),
             self() !

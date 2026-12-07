@@ -61,6 +61,8 @@ c2c(MsgId, CurrentUid, Data) ->
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
     case journal_cutover_route(CurrentUid, ToId) of
+        legacy when is_map_key(journal_only, Data) ->
+            journal_c2c_unavailable(MsgId, To);
         legacy ->
             c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data);
         {journal, Mapping} ->
@@ -335,7 +337,7 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
     of
         {ok, ConvSeq} ->
             self() !
-                {reply, (message_policy:build_server_ack(
+                {journal_commit_ack, (message_policy:build_server_ack(
                     MsgId, elib_dt:millisecond()
                 ))#{
                     <<"conv_seq">> => ConvSeq

@@ -783,8 +783,7 @@ page_joined(Uid, Page, Size) ->
 
 page_joined(Uid, Page, Size, Q) ->
     GTb = group_repo:tablename(),
-    MTb = group_member_repo:tablename(),
-    Tb = <<GTb/binary, " g LEFT JOIN ", MTb/binary, " m ON g.id = m.group_id">>,
+    Tb = joined_groups_from_sql(GTb),
     Where0 = #{
         <<"g.status">> => 1,
         <<"m.status">> => 1,
@@ -803,8 +802,7 @@ page_managed(Uid, Page, Size) ->
 
 page_managed(Uid, Page, Size, Q) ->
     GTb = group_repo:tablename(),
-    MTb = group_member_repo:tablename(),
-    Tb = <<GTb/binary, " g LEFT JOIN ", MTb/binary, " m ON g.id = m.group_id">>,
+    Tb = joined_groups_from_sql(GTb),
     Where0 = #{
         <<"g.status">> => 1,
         <<"__or">> =>
@@ -836,14 +834,20 @@ page_by_owner_keyset(Uid, BeforeId, Limit, Q) ->
             " ORDER BY g.created_at DESC, g.id DESC LIMIT $3">>,
     elib_pg:query(Sql, [Uid, BeforeId, Limit | Params]).
 
+joined_groups_from_sql(GroupTable) ->
+    MemberTable = group_member_repo:tablename(),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"m.group_id">>, <<"m.user_id">>),
+    <<GroupTable/binary, " g LEFT JOIN ", MemberTable/binary, " m ON g.id = m.group_id AND ",
+        Active/binary>>.
+
 -spec page_joined_keyset(integer(), integer(), pos_integer(), binary()) ->
     {ok, list(map())} | {error, any()}.
 page_joined_keyset(Uid, BeforeId, Limit, Q) ->
     GTb = group_repo:tablename(),
-    MTb = group_member_repo:tablename(),
+    From = joined_groups_from_sql(GTb),
     {QSql, Params} = q_clause(Q, 4),
     Sql =
-        <<"SELECT g.* FROM ", GTb/binary, " g LEFT JOIN ", MTb/binary, " m ON g.id = m.group_id",
+        <<"SELECT g.* FROM ", From/binary,
             " WHERE g.status = 1 AND m.status = 1 AND m.user_id = $1", " AND g.owner_uid <> $1",
             QSql/binary,
             " AND g.id < $2"
@@ -854,10 +858,10 @@ page_joined_keyset(Uid, BeforeId, Limit, Q) ->
     {ok, list(map())} | {error, any()}.
 page_managed_keyset(Uid, BeforeId, Limit, Q) ->
     GTb = group_repo:tablename(),
-    MTb = group_member_repo:tablename(),
+    From = joined_groups_from_sql(GTb),
     {QSql, Params} = q_clause(Q, 4),
     Sql =
-        <<"SELECT g.* FROM ", GTb/binary, " g LEFT JOIN ", MTb/binary, " m ON g.id = m.group_id",
+        <<"SELECT g.* FROM ", From/binary,
             " WHERE g.status = 1 AND (g.owner_uid = $1 OR (m.status = 1",
             " AND m.user_id = $1 AND m.role >= 3))", QSql/binary,
             " AND g.id < $2"

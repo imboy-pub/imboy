@@ -1,6 +1,6 @@
 -module(msg_journal_writer).
 -moduledoc """
-Durable C2C acceptance adapter for IMBoy Journal.
+Durable C2C and C2G acceptance adapter for IMBoy Journal.
 
 This module deliberately does not perform authorization, payload normalization,
 reply validation, expiry calculation, or delivery side effects. Callers must
@@ -13,6 +13,7 @@ result that may be used as the durable SERVER_ACK boundary.
     append/1,
     append_context/1,
     append_context_with_lease/4,
+    append_group_text/4,
     c2c_partition_key/2,
     c2c_idempotency_key/3,
     enabled/0
@@ -72,6 +73,136 @@ append_owned(#{event_id := EventId, partition_key := Partition} = Encoded, Epoch
         EventId,
         Partition
     ).
+
+%% The body contains immutable client input. The server acceptance timestamp
+%% lives in the envelope, and a retry recovers the original envelope.
+%% Replays re-use the original recipient snapshot if membership has changed.
+-spec append_group_text(map(), map(), map(), pos_integer()) ->
+    {ok, new | duplicate, pos_integer(), map()} | {error, term()}.
+append_group_text(
+    #{
+        group_id := Group,
+        from_id := Actor,
+        sender_did := Device,
+        msg_id := Id,
+        text := Text,
+        created_at := Created
+    },
+    #{cutover_epoch := Epoch, journal_start_seq := JournalStart, conv_start_seq := ConvStart},
+    #{actor := Actor, device := Device} = Proof,
+    Timeout
+) when
+    is_integer(Group),
+    Group > 0,
+    is_integer(Actor),
+    Actor > 0,
+    is_binary(Device),
+    byte_size(Device) > 0,
+    byte_size(Device) =< 256,
+    is_binary(Id),
+    byte_size(Id) > 0,
+    byte_size(Id) =< 40,
+    is_binary(Text),
+    byte_size(Text) > 0,
+    is_integer(Created),
+    Created > 0,
+    is_integer(Timeout),
+    Timeout > 0
+->
+    Partition = msg_archive_repo:conv_key(<<"c2g">>, Actor, Group),
+    %% The PostgreSQL recipient snapshot uses a single C2G message-ID namespace.
+    %% Keep it global in the WAL while binding retries to the full event body.
+    EventId = <<"c2g:", (binary:encode_hex(crypto:hash(sha256, Id)))/binary>>,
+    Body = jsone:encode(#{
+        <<"group_id">> => Group,
+        <<"from_id">> => Actor,
+        <<"sender_did">> => Device,
+        <<"msg_id">> => Id,
+        <<"text">> => Text,
+        <<"created_at">> => Created
+    }),
+    Event = #{
+        event_id => EventId,
+        idempotency_key => EventId,
+        partition_key => Partition,
+        event_type => <<"message.c2g.accepted">>,
+        producer_id => integer_to_binary(Actor),
+        schema_version => 1,
+        accepted_at_ms => erlang:system_time(millisecond),
+        payload => Body
+    },
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    case imboy_journal:group_send_context(Group, Epoch, Proof, Timeout) of
+        {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
+            Append = fun(Request, Budget) ->
+                normalize_append_result(
+                    imboy_journal:append_group(Request, Group, Epoch, Version, Proof, Budget),
+                    EventId,
+                    Partition
+                )
+            end,
+            case group_append(Event#{recipient_uids => Uids}, Append, Deadline) of
+                {ok, Kind, Partition, Seq, Committed} ->
+                    case msg_journal_c2c_sequence:map(Seq, JournalStart, ConvStart) of
+                        {ok, ConvSeq} -> {ok, Kind, ConvSeq, Committed};
+                        Error -> Error
+                    end;
+                Error ->
+                    Error
+            end;
+        Other ->
+            normalize_append_result(Other, EventId, Partition)
+    end;
+append_group_text(_, _, _, _) ->
+    {error, invalid_group_text}.
+
+group_append(Event, Append, Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Remaining when Remaining > 0 ->
+            case Append(Event, Remaining) of
+                {ok, Kind, Partition, Seq} -> {ok, Kind, Partition, Seq, Event};
+                {error, idempotency_conflict} -> group_retry(Event, Append, Deadline);
+                Error -> Error
+            end;
+        _ ->
+            {error, outcome_unknown}
+    end.
+
+group_retry(#{event_id := EventId} = Event, Append, Deadline) ->
+    ReadBudget = (Deadline - erlang:monotonic_time(millisecond)) div 3,
+    case ReadBudget > 0 of
+        true ->
+            case imboy_journal:get_event(EventId, ReadBudget) of
+                {ok,
+                    {ok,
+                        #{recipient_uids := OriginalUids, accepted_at_ms := OriginalTime} = Stored},
+                    _} ->
+                    Original = maps:remove(partition_seq, Stored),
+                    case
+                        Original =:=
+                            Event#{recipient_uids => OriginalUids, accepted_at_ms => OriginalTime}
+                    of
+                        true -> retry_group_append(Original, Append, Deadline);
+                        false -> {error, idempotency_conflict}
+                    end;
+                _ ->
+                    {error, outcome_unknown}
+            end;
+        false ->
+            {error, outcome_unknown}
+    end.
+
+retry_group_append(Original, Append, Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Remaining when Remaining > 0 ->
+            case Append(Original, Remaining) of
+                {ok, duplicate, Partition, Seq} -> {ok, duplicate, Partition, Seq, Original};
+                {error, _} = Error -> Error;
+                {ok, new, _, _} -> {error, unexpected_group_retry_commit}
+            end;
+        _ ->
+            {error, outcome_unknown}
+    end.
 
 default_timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of

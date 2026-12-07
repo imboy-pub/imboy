@@ -72,8 +72,13 @@ setup_ok(PubB64) ->
     meck:expect(trust_audit_ds, actor_device_state, 2, fun(_, _) ->
         {ok, #{<<"status">> => 1, <<"device_generation">> => 1}}
     end),
-    meck:expect(trust_audit_ds, insert_event, 1, fun(_) -> {ok, inserted} end),
-    meck:expect(msg_s2c_ds, send, 7, fun(_, _, _, _, _, _, _) -> ok end),
+    meck:expect(trust_audit_ds, insert_event, 2, fun(_, StageNotice) ->
+        case StageNotice(self()) of
+            ok -> {ok, inserted};
+            {error, _} = Error -> Error
+        end
+    end),
+    meck:expect(msg_s2c_ds, send_tx, 6, fun(_, _, _, _, _, _) -> ok end),
     meck:expect(elib_dt, millisecond, 0, fun() -> ?NOW end).
 
 record(F) ->
@@ -108,14 +113,14 @@ trust_database_failure_log_case(Stage, Event) ->
                     meck:expect(
                         trust_audit_ds,
                         insert_event,
-                        1,
-                        fun(_) -> {error, Canary} end
+                        2,
+                        fun(_, _) -> {error, Canary} end
                     )
             end,
             ?assertEqual({error, <<"internal_error">>}, record(F)),
             ?assertEqual(1, meck:num_calls(elib_log, internal_log, [error, Event, '_', '_'])),
             ?assertEqual(1, meck:num_calls(elib_log, internal_log, 4)),
-            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send_tx, 6))
         after
             meck:unload(elib_log)
         end
@@ -144,7 +149,7 @@ valid_event_writes_and_broadcasts_test() ->
         ?assertEqual(ok, record(F)),
         ?assertEqual(1, meck:num_calls(trust_audit_ds, insert_event, '_')),
         [{_, {_, _, Args}, _}] = meck:history(msg_s2c_ds),
-        [_From, ToUids, Action | _] = Args,
+        [_Conn, _From, ToUids, Action | _] = Args,
         ?assertEqual(<<"e2ee_trust_changed">>, Action),
         ?assertEqual([100], ToUids)
     end).
@@ -156,7 +161,7 @@ revoked_event_broadcasts_to_target_test() ->
         setup_ok(Pub),
         ?assertEqual(ok, record(F)),
         [{_, {_, _, Args}, _}] = meck:history(msg_s2c_ds),
-        [_From, ToUids | _] = Args,
+        [_Conn, _From, ToUids | _] = Args,
         ?assertEqual([100, 200], ToUids)
     end).
 
@@ -172,7 +177,7 @@ bad_signature_rejects_test() ->
         setup_ok(WrongPub),
         ?assertEqual({error, <<"invalid_signature">>}, record(F)),
         ?assertEqual(0, meck:num_calls(trust_audit_ds, insert_event, '_')),
-        ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, '_'))
+        ?assertEqual(0, meck:num_calls(msg_s2c_ds, send_tx, '_'))
     end).
 
 %% canonical 单射守卫：字段值含 \n 破坏 key=value\n 结构（信任伪造），normalize 拒收。
@@ -271,10 +276,10 @@ duplicate_event_id_idempotent_test() ->
     ?WITH_MECKS(fun() ->
         {Pub, F} = sign(100, base_fields()),
         setup_ok(Pub),
-        meck:expect(trust_audit_ds, insert_event, 1, fun(_) -> {ok, duplicate} end),
+        meck:expect(trust_audit_ds, insert_event, 2, fun(_, _) -> {ok, duplicate} end),
         ?assertEqual(ok, record(F)),
         %% 幂等命中：不广播
-        ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, '_'))
+        ?assertEqual(0, meck:num_calls(msg_s2c_ds, send_tx, '_'))
     end).
 
 %% ===================================================================
@@ -287,7 +292,7 @@ identity_version_rollback_rejected_test() ->
         setup_ok(Pub),
         %% 版本单调校验已下沉进 insert_event 单事务（锁内读 MAX 后决定），
         %% 回退作为 insert_event 的语义错误返回，logic 透传（不再是插入前拦截）。
-        meck:expect(trust_audit_ds, insert_event, 1, fun(_) ->
+        meck:expect(trust_audit_ds, insert_event, 2, fun(_, _) ->
             {error, <<"identity_version_rollback">>}
         end),
         ?assertEqual({error, <<"identity_version_rollback">>}, record(F)),
@@ -299,7 +304,7 @@ event_id_conflict_rejected_test() ->
     ?WITH_MECKS(fun() ->
         {Pub, F} = sign(100, base_fields()),
         setup_ok(Pub),
-        meck:expect(trust_audit_ds, insert_event, 1, fun(_) ->
+        meck:expect(trust_audit_ds, insert_event, 2, fun(_, _) ->
             {error, <<"event_id_conflict">>}
         end),
         ?assertEqual({error, <<"event_id_conflict">>}, record(F))

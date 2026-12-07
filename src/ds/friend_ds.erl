@@ -7,8 +7,8 @@
 -export([is_friend_fields/3]).
 -export([friends_fields_map/3]).
 %% 新增：联合查询函数
--export([check_relationship/2, check_relationship_result/2]).
--export([list_by_uid/1]).
+-export([check_relationship/2, check_relationship_result/2, check_directional_relationship_result/2]).
+-export([list_by_uid/1, check_rtc_pair/2]).
 -export([page_by_uid/1, page_by_uid/3]).
 -export([page_by_cid/4]).
 -export([page_by_tag/5]).
@@ -404,7 +404,29 @@ check_relationship(FromUid, ToUid) ->
 %% Reuse the existing cache key and successful tuple representation.
 -spec check_relationship_result(integer(), integer()) -> {boolean(), boolean()} | unavailable.
 check_relationship_result(FromUid, ToUid) ->
-    Key = {check_relationship3, FromUid, ToUid},
+    relationship_result(
+        {check_relationship3, FromUid, ToUid},
+        FromUid,
+        ToUid,
+        <<"((from_user_id = $1 AND to_user_id = $2 AND status = 1) OR ",
+            "(from_user_id = $2 AND to_user_id = $1 AND status = 1))">>
+    ).
+
+-spec check_directional_relationship_result(integer(), integer()) ->
+    {boolean(), boolean()} | unavailable.
+check_directional_relationship_result(FromUid, ToUid) ->
+    relationship_result(
+        {check_directional_relationship, FromUid, ToUid},
+        FromUid,
+        ToUid,
+        <<"from_user_id = $1 AND to_user_id = $2 AND status = 1">>
+    ).
+
+-spec check_rtc_pair(pos_integer(), pos_integer()) -> allowed | denied | unavailable.
+check_rtc_pair(Uid, Peer) ->
+    friend_repo:check_rtc_pair(Uid, Peer).
+
+relationship_result(Key, FromUid, ToUid, FriendPredicate) ->
     Fun = fun() ->
         % 使用 LEFT JOIN 同时查询好友关系和黑名单状态
         UserDTable = elib_pg_sql:public_tablename(<<"user_denylist">>),
@@ -413,20 +435,26 @@ check_relationship_result(FromUid, ToUid) ->
             "EXISTS(SELECT 1 FROM ",
             (friend_repo:tablename())/binary,
             " "
-            "WHERE ((from_user_id = $1 AND to_user_id = $2 AND status = 1) OR "
-            "(from_user_id = $2 AND to_user_id = $1 AND status = 1))) as is_friend, "
+            "WHERE ",
+            FriendPredicate/binary,
+            ") as is_friend, "
             "EXISTS(SELECT 1 FROM ",
             UserDTable/binary,
             " "
             "WHERE user_id = $1 AND denied_user_id = $2) as in_denylist"
         >>,
         % elib_log:info([<<"check_relationship">>, Sql]),
-        case elib_pg:query(Sql, [FromUid, ToUid]) of
+        try elib_pg:query(Sql, [FromUid, ToUid]) of
             {ok, [#{<<"is_friend">> := IsFriend, <<"in_denylist">> := InDenylist}]} when
                 is_boolean(IsFriend), is_boolean(InDenylist)
             ->
                 {IsFriend, InDenylist};
             _ ->
+                imboy_cache:uncached(unavailable)
+        catch
+            exit:{Reason, {gen_server, call, _}} when
+                Reason =:= noproc; Reason =:= timeout; Reason =:= shutdown
+            ->
                 imboy_cache:uncached(unavailable)
         end
     end,
@@ -532,6 +560,8 @@ invalidate_cache(FromUid, ToUid) ->
     %% 清除 check_relationship3 缓存（双向）
     imboy_cache:invalidate({check_relationship3, FromUid, ToUid}),
     imboy_cache:invalidate({check_relationship3, ToUid, FromUid}),
+    imboy_cache:invalidate({check_directional_relationship, FromUid, ToUid}),
+    imboy_cache:invalidate({check_directional_relationship, ToUid, FromUid}),
     %% 级联清除 is_friend_fields2 缓存（键含 Fields 无法逐一枚举，经依赖标签失效，双向）
     imboy_cache:invalidate(?FRIEND_REL_DEP(FromUid, ToUid)),
     imboy_cache:invalidate(?FRIEND_REL_DEP(ToUid, FromUid)),

@@ -1,6 +1,6 @@
 {
   "plan_id": "IMBOY_PG30_CLOSEOUT_20261207",
-  "state": "HANDOFF_READY",
+  "state": "IN_PROGRESS",
   "started_at": null,
   "coordinator": null,
   "backend_path": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy",
@@ -17,7 +17,7 @@
     "android_qa_application_id": "pub.imboy.app.pg30qa",
     "isolation": "小米独立 QA 包已安装，保留原广州客服包。macOS 隔离集成测试独立存储，普通窗口未通过。Web 初始验收使用独立 Chrome profile。",
     "isolated_backend_runtime": {
-      "state": "RUNNING_ISOLATED_FIXTURE",
+      "state": "STOPPED_AT_20261207T1824",
       "bind": "127.0.0.1:19381",
       "backend_pid": 13788,
       "command_session": 2778,
@@ -25,7 +25,7 @@
       "backend_log": "../evidence/client-live.9svvv0y5/backend.log",
       "checks": "livez=200, readyz=200, isolated PG18 schema 319, local Journal bda68e9 healthy",
       "android_build": "debug APK 已生成，manifest pub.imboy.app.pg30qa，versionCode 1；小米 MI 8 UD 安装成功，原 pub.imboy.app.demo.customer_alpha 仍在；本次 adb reverse TCP 19381。",
-      "next": "预建正确切换映射的干净会话，验证端发送、补拉、端上 ID/conv_seq 全量对账；当前为在线单向收件，普通 macOS 窗口及 Web 未验过。",
+      "next": "重启隔离 QA Backend 前先重建最终候选;随后按 web_restricted_mode/web_wal_online_fix 记录恢复验证入口。",
       "web_build": "JS debug build 通过，127.0.0.1:19382（会话6726），已验静态入口、指定来源 CORS 和本地 WS bootstrap。Wasm dry-run 提示插件不兼容。",
       "synthetic_fixture": "仅 pg30-client-live 隔离库，UID 71001/71002/71003 和 6 条双向好友关系已核对。",
       "android_launch": "MI 8 UD 的 pub.imboy.app.pg30qa 使用合成账号进入消息主界面。进程日志记录登录 HTTP 200 和 WS connecting -> connected，均指向 127.0.0.1:19381。拒绝了输入法第三方权限提示。",
@@ -69,7 +69,12 @@
       "web_wal_revocation_contract": "既有 Web JWT 带 dsid；新离线授权需绑定经验证的 Web surface、UID、DID、同一设备行 dsid、epoch、过期和接收用途。现有设备删除旋转设备围栏、密码变更 bump 用户围栏；管理员强退目前只踢连接，不能代替持久撤权证据。回归应验证同 DID 重登记新 dsid 不接受旧票据或租约。",
       "web_login_failed_retry_root_cause": "两层测试条件：非等待式浏览器输入提交了 10 位而非 11 位账号（业务码 1，账号不存在）；校验真实活跃输入后请求为 11 位，但隔离 UID71002 权威登录限流器已锁定。未清除或调整限流。为不阻塞独立消息取证，另选已有未锁定合成 UID71003，洁净切换 c2c:71002:71003。",
       "web_password_fixture_note": "正确输入后，独立合成账号单击产生两次请求：兼容预哈希路径先返回 errorPassword，原密码兼容路径成功。应避免脚本重复提交导致触发限流。",
-      "web_wal_online_fix": "PG 在线：Web 继续校验会话有效性，仅把匹配租户、UID、DID 的 WAL 单聊事件交给原有出站权限路径。暂存候选 Web 回归 9/9；实际隔离 Chrome 登录、WS 101，pg30-web-wal-delivery-3 得到 WAL ACK seq=2，PG 存一行，Web 会话列表可见。日志 ../evidence/zcode-handoff.uYEoZ8yH/web-c2c-online-ui.log、web-c2c-online-projection.log 和 web-online-staged-eunit.log。"
+      "web_wal_online_fix": "PG 在线：Web 继续校验会话有效性，仅把匹配租户、UID、DID 的 WAL 单聊事件交给原有出站权限路径。暂存候选 Web 回归 9/9；实际隔离 Chrome 登录、WS 101，pg30-web-wal-delivery-3 得到 WAL ACK seq=2，PG 存一行，Web 会话列表可见。日志 ../evidence/zcode-handoff.uYEoZ8yH/web-c2c-online-ui.log、web-c2c-online-projection.log 和 web-online-staged-eunit.log。",
+      "web_c2c_receive_grant": "Backend WIP：新增 Web 单聊接收专用签名租约；签发从可写 PG 核对 Web 设备行和 epoch，Ra 取得围栏版本后再读 PG；验证绑定 dsid 与 Web 用途、安全保持 token 到期和 VM 单调时钟。无池判不可用，明确身份错误判拒绝。OTP28 定向 EUnit 4/4；实际隔离 PG + Ra 验证设备删除后旧租约围栏拒绝，同 DID 新设备行无法复用旧租约。用例刻意注入合成 WS 身份进行隔离单层验证，尚未接入真实 WebSocket。证据 ../evidence/zcode-handoff.uYEoZ8yH/web-session-authority/",
+      "web_c2c_receive_ws_identity": "已由 Web WS 经过校验的访问凭据与 dsid 生成服务器端会话绑定，接入专用接收租约的 opt-in attach；仅隔离节点开启验证，探针结束关闭开关。三组定向 EUnit 合计 20/20。真实隔离 Chrome 合成登录、101、客户端连接成功、并在该期间观察到两次专用 PostgreSQL 授权查询，证明真实连接进入签发路径。现有 Web PG 控制分支仍需接通掉库受限态和发帧前 Ra 审核。证据 ../evidence/zcode-handoff.uYEoZ8yH/web-session-authority/web-ws-attach-live.log。",
+      "web_restricted_mode": "Backend WIP：已有 Web 收件租约时，PG 逾时/不可用转 Ra 围栏与本地过期复核，PG 明确拒绝仍关闭。受限 Web 仅允许心跳和匹配的已提交普通 C2C，拒绝 Web 发件及 ACK。PG 恢复时续租再恢复普通分派。定向 EUnit 21/21。",
+      "web_real_short_outage": "真实隔离 PG 停库两次均恢复，第一次实停约 13.246 秒，WAL ACK seq3、PG 恢复后追平；第二次约 7.657 秒，PG TCP 明确拒绝时 WAL ACK seq4、同一 Chrome WebSocket 捕获精确 v2 PONG 与 pg30-web-wal-outage-2 正文帧。观察收尾时 WebSocket readyState=3，消息未在会话列表显示，端到端验收失败。两条恢复归档逐 ID/seq 各一行。下一轮区分 close code、设备 ACK 拒绝与客户端持久化/渲染。证据 ../evidence/zcode-handoff.uYEoZ8yH/web-session-authority/web-ws-real-short-outage{,-2}.log。第三轮实停约 7.681 秒，WAL ACK seq5，Chrome 捕获对应 WAL 正文和 PONG，但客户端记录保存阶段处理失败，列表不可见，WS 关闭码 1005，PG 恢复后该 ID/seq 唯一一行。第四轮 WAL ACK seq6，Chrome 收到正文并完成后台处理，列表可见，WS 保持 OPEN，但探针未捕获 PONG，且容器停止至再启动约 1.435 秒，本轮联合断言失败。第四轮的可见性仍需与明确停库窗口及 PONG 在同一轮核对。证据同目录 web-ws-real-short-outage-3.log 和 -4.log。无在途停库。",
+      "stopped_note": "QA Backend(pid 13788,端口 19381)与 Web 静态服务(pid 15049,端口 19382)在 18:24 左右干净退出(日志尾部 os_mon 关闭行;当时系统内存高水位+数据盘几乎满告警)。隔离 PG 容器 pg30-client-live(stoic_wescoff)仍运行。zcode 本轮验证全部使用独立一次性容器,不受影响;下一窗口做终端/Web 验收前须重建并重启该隔离运行时(且应重建为最终候选,旧进程还带着临时 Web 收件候选模块)。"
     }
   },
   "additional_worktrees": [
@@ -422,6 +427,21 @@
         "cleanup": "恢复原飞行模式，移除新增 adb reverse，撤销临时测试密码。",
         "48h_preparation": "用户确认隔离签名和终端原始 ID/conv_seq 取证两项都待准备。现装 APK 固化签名值且普通导出缺字段。独立验收包是可并行准备的路径，等待确认是否允许替代现装 APK 的验收。",
         "three_surface_scope": "用户授权小米 MI 8 UD 真机、macOS App 和 macOS Web。三端均被 Flutter 识别。Android 使用已有 gzCustomer flavor 加独立后缀，保留现装广州客服包；三端共用隔离 Backend，输出按测试清单限定的客户端原始 ID/conv_seq 并核 UI。当前尚无真实终端验收通过。"
+      },
+      "reverify_20261207_zcode": {
+        "candidate": "Backend df9390fbd + 当前未提交 WIP（57 个 src 模块 -Werror +debug_info 重编 0 诊断）+ Journal bda68e9",
+        "journal_binding": "deps/imboy_journal 检出已对齐 bda68e9d3a 并以 rebar3 重编；门禁以 relay 树 _build 产物加载，日志打印 wal_machine 实际路径确证（deps.mk 声明仍未提交）",
+        "results": [
+          "messaging_logic_tests + msg_handler_tests + msg_c2g_offline_storage_tests + offline_pull_retry_tests：58/58",
+          "msg_c2c_offline_storage_tests + msg_s2c_offline_storage_tests + message_ds_tests：42/42",
+          "msg_c2g_timeline_repo_tests：7/7（早前一次未绑 Journal 的门禁跑，仓储面不依赖 Journal 运行时）",
+          "delete_overflow_msg_test 聚焦免 app：PASS（T1 溢出守卫 SQL 断言 activated_at/conv_start_seq 保持）",
+          "live 冷却重试探针两跑 PASS：真实 Cowboy HTTP+WS，两次 503、无新流量、35010/35009ms 后仅目标设备收到一次补拉通知、恢复后 200、无重复通知（用户点名的同连接首败→冷却结束→再次补拉场景）"
+        ],
+        "c2g_body_error": "C2G 时间线/正文/安全水位查询失败经 msg_c2g_ds WIP 归一为 c2g_offline_page_failed，Ra 权威不可用为 c2g_page_authority_unavailable，handler 已提交映射 503；故障注入 5/5 与 handler 映射断言在当前候选复验",
+        "evidence_dir": "../evidence/t1-reverify-df9390fbd-zcode/",
+        "live_retry_log": "../evidence/t1-live-retry-reverify-df9390fbd.log",
+        "limits": "344 条清单与 5001 六页分页 ACK 按用户指示复用既有证据（历史候选绑定）；核心分页/ACK 逻辑断言含于 58 例。广州客服包终端 ID/conv_seq 对账仍 BLOCKED：隔离签名配置（pkg/cos/sk）与终端原始账目取证路径未获提供，17:50 后证据目录无新增签名材料"
       }
     },
     "T4": {
@@ -760,8 +780,8 @@
       }
     }
   },
-  "next_action": "接手后补 Web 停库租约和授权边界、端上 344 条 ID/序号、macOS 普通窗口及 T7–T9 未覆盖路径。固定可获取 Journal 发布候选，再执行 T10/T6。",
-  "resume_interrupted": "短暂恢复期间将 C2C REST 显式错误与 C2G 正文 503 映射及测试适配写入 Backend 工作树。用户再次暂停时审查已停止，此批未编译、未运行测试、未暂存或提交。续接先检查这些差异并完成定向验证；变更前快照 ../evidence/t1-resume.M4TNmj/before.patch。",
+  "next_action": "Web 短停库已实现并验证 WAL 提交、浏览器收件帧及心跳、PG 恢复追平。定位浏览器 close code 和消息未显示；核查停库 Web ACK 的安全持久化及恢复补拉，保留其余类型、冷重连、正式 T10/T6 待验。 [2026-12-07 zcode 追加] T1 当前候选复验完成（58/58、42/42、c2g_timeline 7/7、live 冷却重试 PASS）；剩余：广州客服包终端 ID/conv_seq 逐条对账（待属主提供隔离签名配置与终端取证路径）、T7 c2g_stage 11 例 mock SQL 漂移、deps.mk bda68e9 pin 待随批提交、T10/T6 未执行。",
+  "resume_interrupted": "2026-12-07 19:11 zcode：resume_interrupted 批次（C2C REST 显式错误、C2G 正文 503 映射、C2G DS 错误传播、message_ds 登录探针保留补拉通知、v2 count_after_marks、safe_heads 错误传播、msg_c2c_logic journal_only 守卫与 journal_commit_ack 标签）已全部重编译（57 src，-Werror +debug_info 零诊断）并完成定向验证：58/58 + 42/42 + 7/7 + 聚焦溢出守卫 PASS + live 冷却重试两跑 PASS，均绑定 Journal bda68e9。该批次保持未暂存未提交。",
   "pause_checkpoint": {
     "at": "2026-12-07T16:20:04+08:00",
     "backend_commit": "b62cd7e41",
@@ -827,5 +847,22 @@
     "active_outage": "无在途停库演练。隔离 QA Backend 临时加载了本地 Web 收件候选模块，仍需重建最终候选。",
     "full_gate": "T10/T6 未执行。客户可见 ID/conv_seq、撤权过期、20+30 租约、全类型、投影和三端证据未齐。保留主工作树；单独重新获得 push/发布/部署授权。"
   },
-  "resumed_at": "2026-12-07T17:28:40+08:00"
+  "post_main_alignment": {
+    "backend_head": "df9390fbd",
+    "journal_head": "bda68e9d3a5ffbdab60a8f80e23ccd2d03f99813",
+    "dependency": "接力树 include/deps.mk 已改用远端可获取的精确 Journal SHA，尚未提交。git ls-remote 与独立 clone main 均验证 bda68e9。以新依赖重建 Backend 并验证实际加载路径后才能关闭发行门禁。",
+    "journal_t3": "bda68e9 静态复核只有一个 Ra WAL 状态机，无旧引擎选择、构建与发行路径。旧数据拒绝/校验及序号桥接仍有用途。两份状态清单区分历史与现状；待校正 README/ADR 历史措辞及一处回执路径。",
+    "runtime": "隔离 PG 容器归属 pg30-client-live，running，Backend /readyz 返回 db=up。无在途停库，尚未重新演练。",
+    "clone": "../evidence/pg30-post-align.Zg2PKfZn/journal",
+    "checks": "远端独立 clone 的 Journal bda68e9：OTP29 compile/EUnit 65/65/xref，rc=0（会话 34231）。Backend 仓储 EUnit 缺失隔离 PG 配置，在 epgsql:to_map(undefined) 初始化反复失败，已终止该测试 VM，未形成验收结果；日志 ../evidence/pg30-post-align.Zg2PKfZn/eunit-with-support.log。OTP28 隔离启动验证 rc=0：df9390fbd 加 WIP 重编 62 个 Backend 文件，从远端检出构建产物实际加载 bda68e9，验证 group/RTC 导出、Ra health、PG schema 319、归档开启，C2S 定向 EUnit 44/44；日志 ../evidence/pg30-post-align.Zg2PKfZn/boot-current.log。OTP28 用仓库 relx.config 在全新输出目录组装 Release rc=0；产物 imboy.rel 中 Ra 3.3.0、Journal 0.1.0 均为 load。产物 imboy_journal.beam 与远端 bda68e9 检出编译产物逐字节相同。首次未配置 lib_dirs 的手工组装未发现 imboy；显式 lib_dirs 后成功。复用了 Backend 基础 BEAM 及依赖缓存并覆盖当前重编模块，尚未核销从零构建与正式 Release 冷启动。日志 ../evidence/pg30-post-align.Zg2PKfZn/release-check/relx-with-lib-dirs.log。受影响仓储待核验。Journal README/ADR 已标历史范围，Ra 清单两条回执文件名已按 Backend Git 跟踪路径校正，保留未验证状态。",
+    "repo_suites_reverified": {
+      "at": "2026-12-07T19:11:00+08:00",
+      "method": "eunit_runner 按用例自启自停 + 一次性 PG18 容器（pgcrypto/pg_jieba/postgis/timescaledb 预启用 + auto_migrate 至 319）+ IMBOY_PG_* 覆盖",
+      "result": "msg_c2c_repo_tests + msg_store_repo_tests：88/88 全绿（2026-12-07 修复后终版）",
+      "failure_analysis": "12 败已修复并随本批提交：msg_store_repo_tests 11 例补 cutover fence lookup 子句（WIP 在 stage_c2g 引入 ensure_pg_owner_tx 后未更新 mock，属测试/生产漂移而非产品回归）；msg_c2c_repo_tests delete_overflow_msg_test 改经 pure_mock_fixture:run/1 peer 隔离（与 msg_store 套件 ?PURE_MOCKS 同款），套件内先行 DB 用例遗留运行态不再破坏免 app 窗口。格式化后终跑 rc=0",
+      "log": "../evidence/t1-reverify-df9390fbd-zcode/eunit-repo-76pass-12mock-drift.log",
+      "harness_notes": "epgsql:to_map(undefined) 旧失败根因=缺 PG 配置；本次以扩展预启用+auto_migrate 修复。注意 one-shot 容器若不预启用 timescaledb，迁移在 create_hypertable 处失败"
+    }
+  },
+  "resumed_at": "2026-12-07T19:11:00+08:00"
 }

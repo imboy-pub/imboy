@@ -279,13 +279,37 @@ leave(Req0, State) ->
         _ when Gid2 == 0 ->
             elib_response:error(Req0, <<"group id 格式有误"/utf8>>);
         _ ->
-            [
-                group_member_logic:leave(
-                    elib_cnv:safe_to_integer(Uid), Gid2, CurrentUid
+            case leave_members(MemberUids, Gid2, CurrentUid, Req0, State) of
+                ok ->
+                    elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
+                {error, <<"service_unavailable">>} ->
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503)
+            end
+    end.
+
+leave_members([Uid] = MemberUids, Gid, CurrentUid, Req, State) ->
+    case elib_cnv:safe_to_integer(Uid) =:= CurrentUid of
+        true ->
+            case
+                msg_journal_c2g_leave:route(
+                    Gid, CurrentUid, cowboy_req:header(<<"authorization">>, Req), State
                 )
-             || Uid <- MemberUids
-            ],
-            elib_response:success(Req0, #{<<"gid">> => Gid}, "success.")
+            of
+                pg_owned -> leave_members_pg(MemberUids, Gid, CurrentUid);
+                Result -> Result
+            end;
+        false ->
+            leave_members_pg(MemberUids, Gid, CurrentUid)
+    end;
+leave_members(MemberUids, Gid, CurrentUid, _Req, _State) ->
+    leave_members_pg(MemberUids, Gid, CurrentUid).
+
+leave_members_pg([], _Gid, _CurrentUid) ->
+    ok;
+leave_members_pg([Uid | Rest], Gid, CurrentUid) ->
+    case group_member_logic:leave(elib_cnv:safe_to_integer(Uid), Gid, CurrentUid) of
+        ok -> leave_members_pg(Rest, Gid, CurrentUid);
+        {error, _} = Error -> Error
     end.
 
 %% @doc 设置群内昵称

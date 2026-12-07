@@ -287,7 +287,13 @@ c2g_one_joined_precheck_test_() ->
                 )
             ),
             assert_c2g_precheck_denied({error, not_found}),
-            assert_c2g_precheck_denied({error, connection_unavailable})
+            install_precheck_member_read({error, connection_unavailable}),
+            Id = <<"c2g-membership-unavailable">>,
+            ?assertMatch(
+                {reply, #{<<"action">> := <<"service_unavailable">>}},
+                msg_c2g_logic:c2g(Id, 1001, #{<<"to">> => <<"100">>})
+            ),
+            assert_single_member_read()
         end}.
 
 precheck_with_member_read(Result) ->

@@ -60,6 +60,10 @@ delivery_allowed(Uid, #{<<"type">> := <<"C2G">>} = Msg) ->
     catch
         _:_ -> false
     end;
+delivery_allowed(
+    Uid, #{<<"type">> := <<"S2C">>, <<"action">> := <<"group_notice_published">>} = Msg
+) ->
+    delivery_allowed_strict(Uid, Msg) =:= {ok, true};
 delivery_allowed(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
     case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
         {ok, Payload} ->
@@ -67,13 +71,7 @@ delivery_allowed(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
                 undefined ->
                     channel_delivery_allowed(Uid, Payload);
                 Gid ->
-                    try
-                        micro_community_access_repo:delivery_allowed(
-                            ec_cnv:to_integer(Gid), ec_cnv:to_integer(Uid)
-                        )
-                    catch
-                        _:_ -> false
-                    end
+                    s2c_group_delivery_allowed_bool(Gid, Uid, Msg, Payload)
             end;
         error ->
             false
@@ -108,6 +106,16 @@ delivery_allowed_strict(Uid, Data) when is_binary(Data) ->
 delivery_allowed_strict(Uid, #{<<"type">> := <<"C2G">>} = Msg) ->
     Gid = maps:get(<<"to">>, Msg, maps:get(<<"to_id">>, Msg, 0)),
     group_delivery_allowed_strict(Gid, Uid);
+delivery_allowed_strict(
+    Uid, #{<<"type">> := <<"S2C">>, <<"action">> := <<"group_notice_published">>} = Msg
+) ->
+    case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
+        {ok, Payload} ->
+            Gid = maps:get(<<"gid">>, Payload, maps:get(<<"group_id">>, Payload, 0)),
+            group_notice_delivery_allowed(Gid, Uid);
+        error ->
+            {ok, false}
+    end;
 delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
     case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
         {ok, Payload} ->
@@ -115,13 +123,90 @@ delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
                 undefined ->
                     channel_delivery_allowed_strict(Uid, Payload);
                 Gid ->
-                    group_delivery_allowed_strict(Gid, Uid)
+                    s2c_group_delivery_allowed(Gid, Uid, Msg, Payload)
             end;
         error ->
             {ok, false}
     end;
 delivery_allowed_strict(_Uid, Msg) when is_map(Msg) ->
     {ok, true}.
+
+%% Announcements carry group content, including when replayed from offline storage.
+group_notice_delivery_allowed(Gid0, Uid0) ->
+    Gid = elib_cnv:safe_to_integer(Gid0),
+    Uid = elib_cnv:safe_to_integer(Uid0),
+    case Gid > 0 andalso Uid > 0 of
+        false ->
+            {ok, false};
+        true ->
+            try group_history_access_repo:authorize_strict(Uid, Gid) of
+                {ok, _} -> {ok, true};
+                {error, denied} -> {ok, false};
+                {error, _} = Error -> Error
+            catch
+                _:Reason -> {error, {delivery_predicate_exception, Reason}}
+            end
+    end.
+
+s2c_group_delivery_allowed_bool(
+    Gid, Uid, #{<<"action">> := <<"group_member_leave">>} = Msg, Payload
+) ->
+    s2c_group_delivery_allowed(Gid, Uid, Msg, Payload) =:= {ok, true};
+s2c_group_delivery_allowed_bool(Gid, Uid, _Msg, _Payload) ->
+    try
+        micro_community_access_repo:delivery_allowed(ec_cnv:to_integer(Gid), ec_cnv:to_integer(Uid))
+    catch
+        _:_ -> false
+    end.
+
+s2c_group_delivery_allowed(Gid, Uid, Msg, Payload) ->
+    case group_delivery_allowed_strict(Gid, Uid) of
+        {ok, false} -> journal_self_leave_notice(Gid, Uid, Msg, Payload);
+        Result -> Result
+    end.
+
+journal_self_leave_notice(
+    Gid0,
+    Uid0,
+    #{
+        <<"action">> := <<"group_member_leave">>, <<"id">> := Id
+    } = Msg,
+    #{<<"leave_uid">> := Leaver}
+) when is_binary(Id) ->
+    try
+        Gid = ec_cnv:to_integer(Gid0),
+        Uid = ec_cnv:to_integer(Uid0),
+        From = maps:get(<<"from">>, Msg, maps:get(<<"from_id">>, Msg, 0)),
+        To = maps:get(<<"to">>, Msg, maps:get(<<"to_id">>, Msg, 0)),
+        case
+            Uid > 0 andalso Gid > 0 andalso Uid =:= ec_cnv:to_integer(Leaver) andalso
+                Uid =:= ec_cnv:to_integer(From) andalso Uid =:= ec_cnv:to_integer(To)
+        of
+            true -> committed_leave_notice(Gid, Uid, Id);
+            false -> {ok, false}
+        end
+    catch
+        _:Reason -> {error, {delivery_predicate_exception, Reason}}
+    end;
+journal_self_leave_notice(_, _, _, _) ->
+    {ok, false}.
+
+committed_leave_notice(Gid, Uid, Id) ->
+    case msg_journal_c2g_cutover_repo:leave_notice_versions(Gid, Uid) of
+        {ok, Versions} ->
+            {ok,
+                lists:any(
+                    fun(#{<<"cutover_epoch">> := Epoch, <<"member_version">> := Version}) ->
+                        Key = msg_journal_c2g_cutover_repo:leave_notice_key(
+                            Gid, Epoch, Uid, Version
+                        ),
+                        Id =:= msg_s2c_ds:deterministic_msg_id(Key, Uid)
+                    end,
+                    Versions
+                )};
+        {error, _} = Error ->
+            Error
+    end.
 
 group_delivery_allowed_strict(Gid, Uid) ->
     try

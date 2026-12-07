@@ -15,7 +15,7 @@
 -behaviour(gen_event).
 
 -export([attach/0, detach/0]).
--export([stage_tx/3]).
+-export([stage_tx/3, stage_journal_leave_tx/5]).
 -export([init/1, handle_event/2, handle_call/2, handle_info/2, terminate/2, code_change/3]).
 
 %% @doc 挂载到领域事件总线（由 imboy_app 启动时、总线就绪后调用）。
@@ -59,13 +59,32 @@ stage_tx(Conn, {owner_transferred, Gid, FromUid, ToUid}, EffectId) ->
         []
     ).
 
+%% The control partition projects each revoke before staging its notice.
+%% Recipient membership is read on the same connection after that change.
+-spec stage_journal_leave_tx(pid(), pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
+    ok | {error, term()}.
+stage_journal_leave_tx(Conn, Gid, Epoch, Uid, MemberVersion) ->
+    EffectKey = msg_journal_c2g_cutover_repo:leave_notice_key(Gid, Epoch, Uid, MemberVersion),
+    stage_notice_key_tx(
+        Conn,
+        Gid,
+        Uid,
+        <<"group_member_leave">>,
+        #{<<"gid">> => Gid, <<"leave_uid">> => Uid},
+        EffectKey,
+        [Uid]
+    ).
+
 stage_notice_tx(Conn, Gid, FromUid, Action, Payload, EffectId, ExtraRecipients) ->
+    EffectKey =
+        <<Action/binary, $|, (integer_to_binary(Gid))/binary, $|,
+            (integer_to_binary(EffectId))/binary>>,
+    stage_notice_key_tx(Conn, Gid, FromUid, Action, Payload, EffectKey, ExtraRecipients).
+
+stage_notice_key_tx(Conn, Gid, FromUid, Action, Payload, EffectKey, ExtraRecipients) ->
     case group_member_ds:member_uids_tx(Conn, Gid) of
         {ok, Members} ->
             Recipients = lists:usort(ExtraRecipients ++ Members),
-            EffectKey =
-                <<Action/binary, $|, (integer_to_binary(Gid))/binary, $|,
-                    (integer_to_binary(EffectId))/binary>>,
             msg_s2c_ds:send_tx(Conn, FromUid, Recipients, Action, Payload, EffectKey);
         {error, _} = Error ->
             Error

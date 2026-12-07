@@ -1,10 +1,10 @@
 -module(msg_journal_auth_lease).
 -moduledoc """
-Internal native-session and ordinary human C2C-text authorization leases.
+Internal session, Web C2C receipt and ordinary human C2C-text authorization leases.
 Verify authenticates a proof. The consumer must perform its ordered Journal
 check (or append) before acting. Issuance never registers or revives a fence.
 """.
--export([issue/4, issue/5, verify/3]).
+-export([issue/4, issue/5, issue_heartbeat/3, verify/3]).
 -on_load(init/0).
 
 -ifdef(TEST).
@@ -13,8 +13,15 @@ check (or append) before acting. Issuance never registers or revives a fence.
 
 -define(MAX_INT, 16#7fffffffffffffff).
 -define(MAX_SKEW_MS, 5000).
+-define(MAX_GRANT_SECONDS, 36000).
+-define(RA_PROOF_MS, 1800000).
 -define(PURPOSE, <<"imboy/internal/native-chat-lease/v1">>).
--type purpose() :: ordinary_session | {ordinary_c2c_text, pos_integer()}.
+-type issue_purpose() ::
+    ordinary_session
+    | web_c2c_receive
+    | {ordinary_c2c_text, pos_integer()}
+    | {webrtc, pos_integer(), binary()}.
+-type purpose() :: issue_purpose() | ordinary_group_text.
 -opaque lease() :: {map(), binary()}.
 -export_type([lease/0, purpose/0]).
 
@@ -26,21 +33,33 @@ init() ->
         %% Uniqueness identifies the VM time domain. The HMAC key is separate.
         undefined ->
             persistent_term:put(Key, {erlang:system_time(nanosecond), make_ref()});
-        _ -> ok
+        _ ->
+            ok
     end,
     ok.
 
 %% Resolve active versions from Ra. Normal issuance never creates a scope.
--spec issue(map(), purpose(), pos_integer(), pos_integer()) -> {ok, lease()} | {error, atom()}.
+-spec issue(map(), issue_purpose(), pos_integer(), pos_integer()) ->
+    {ok, lease()} | {error, atom()}.
 issue(State, Purpose, Ttl, Timeout) ->
     issue(State, Purpose, current, Ttl, Timeout).
 
--spec issue(map(), purpose(), map() | current, pos_integer(), pos_integer()) ->
+-spec issue(map(), issue_purpose(), map() | current, pos_integer(), pos_integer()) ->
     {ok, lease()} | {error, atom()}.
-issue(State, Purpose, WantedVersions, Ttl, Timeout) when
+issue(State, Purpose, WantedVersions, Ttl, Timeout) ->
+    issue_with_read_budget(State, Purpose, WantedVersions, Ttl, Timeout, Timeout).
+
+-spec issue_heartbeat(map(), pos_integer(), pos_integer()) -> {ok, lease()} | {error, atom()}.
+issue_heartbeat(#{surface := web_human} = State, Ttl, Timeout) ->
+    issue_with_read_budget(State, web_c2c_receive, current, Ttl, Timeout, min(1000, Timeout));
+issue_heartbeat(State, Ttl, Timeout) ->
+    issue_with_read_budget(State, ordinary_session, current, Ttl, Timeout, min(1000, Timeout)).
+
+issue_with_read_budget(State, Purpose, WantedVersions, Ttl, Timeout, ReadBudget) when
+    Purpose =/= ordinary_group_text,
     is_integer(Ttl),
     Ttl > 0,
-    Ttl =< 1800,
+    Ttl =< ?MAX_GRANT_SECONDS,
     is_integer(Timeout),
     Timeout > 0
 ->
@@ -54,18 +73,22 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
         %% Obtain authoritative PG facts first. Only after user/device/session/
         %% relation/denylist/policy checks pass may missing Journal fences be
         %% initialized; an existing revoked fence is never revived.
-        case msg_journal_lease_repo:read(Uid, Did, Ep, Peer, Deadline) of
+        case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Mono + ReadBudget) of
             {ok, #{now_ms := DbWall} = Facts} ->
                 require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
                 Versions = versions(Scope, WantedVersions, Deadline),
                 validate_versions(Scope, Versions),
-                Modes = policy(Purpose, Facts),
+                ConfirmedFacts = confirm_authorization(
+                    Purpose, State, Uid, Did, Ep, Peer, Deadline, Facts
+                ),
+                Modes = policy(Purpose, ConfirmedFacts),
                 ok = check_policy(Purpose, Modes),
                 Iat = min(Wall, DbWall),
                 Exp = min(Iat + Ttl * 1000, TkExp * 1000),
                 Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
                 Claims = #{
                     proof => Proof,
+                    binding => purpose_binding(Purpose, State),
                     policy => Modes,
                     session_epoch => Ep,
                     access_expires_at => TkExp,
@@ -75,7 +98,7 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
                 ok = check_time(Claims),
                 Remaining = Deadline - erlang:monotonic_time(millisecond),
                 require(Remaining > 0, unavailable),
-                ok = active(Proof, Remaining),
+                ok = active(ra_proof(Proof, Wall), Remaining),
                 require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
                 ok = check_time(Claims),
                 {ok, {Claims, signature(Claims, Key)}};
@@ -88,8 +111,31 @@ issue(State, Purpose, WantedVersions, Ttl, Timeout) when
         error:{deny, Why} -> {error, Why};
         _:_ -> {error, unavailable}
     end;
-issue(_, _, _, _, _) ->
+issue_with_read_budget(_, _, _, _, _, _) ->
     {error, invalid_request}.
+
+read_authorization(web_c2c_receive, #{device_session_id := Row}, Uid, Did, Ep, 0, Deadline) ->
+    msg_journal_lease_repo:read_web_session(Uid, Did, Ep, Row, Deadline);
+read_authorization({webrtc, _, _}, _State, Uid, Did, Ep, Peer, Deadline) ->
+    msg_journal_lease_repo:read_rtc(Uid, Did, Ep, Peer, Deadline);
+read_authorization(_, _State, Uid, Did, Ep, Peer, Deadline) ->
+    msg_journal_lease_repo:read(Uid, Did, Ep, Peer, Deadline).
+
+confirm_authorization(Purpose, State, Uid, Did, Ep, Peer, Deadline, _) when
+    Purpose =:= web_c2c_receive; element(1, Purpose) =:= webrtc
+->
+    %% Recheck the device row after Ra resolved the fence versions.
+    case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Deadline) of
+        {ok, #{now_ms := DbWall} = Facts} ->
+            require(abs(DbWall - erlang:system_time(millisecond)) =< ?MAX_SKEW_MS, clock_uncertain),
+            Facts;
+        {error, unavailable} ->
+            error({deny, lease_storage_unavailable});
+        {error, Reason} ->
+            error({deny, Reason})
+    end;
+confirm_authorization(_, _, _, _, _, _, _, Facts) ->
+    Facts.
 
 -spec verify(lease(), map(), purpose()) -> {ok, map()} | {error, atom()}.
 verify(
@@ -107,9 +153,11 @@ verify(
         require(Boot =:= persistent_term:get({?MODULE, boot}), foreign_lease),
         require(crypto:hash_equals(Sig, signature(Claims, signing_key())), invalid_signature),
         Scope = maps:without([versions, issued_at_ms, expires_at_ms], Proof),
+        require(maps:get(binding, Claims, chat) =:= purpose_binding(Purpose, State), invalid_scope),
         ok = check_policy(Purpose, maps:get(policy, Claims)),
-        ok = check_time(Claims),
-        {ok, Proof}
+        Wall = erlang:system_time(millisecond),
+        ok = check_time(Claims, Wall, erlang:monotonic_time(millisecond)),
+        {ok, ra_proof(Proof, Wall)}
     catch
         error:{deny, Why} -> {error, Why};
         _:_ -> {error, invalid_lease}
@@ -129,7 +177,7 @@ identity(
     Purpose
 ) ->
     require(
-        maps:get(surface, State, native) =/= web_human andalso
+        authorized_surface(State, Purpose) andalso
             is_binary(Did) andalso byte_size(Did) > 0 andalso byte_size(Did) =< 256 andalso
             is_binary(Sid) andalso byte_size(Sid) =:= 64 andalso
             positive(Uid) andalso positive(Ep) andalso positive(TkExp),
@@ -142,16 +190,48 @@ identity(
         end,
     Base = #{tenant => Tenant, actor => Uid, device => Did, session => Sid},
     case Purpose of
-        ordinary_session ->
+        Purpose when
+            Purpose =:= ordinary_session;
+            Purpose =:= ordinary_group_text;
+            Purpose =:= web_c2c_receive
+        ->
             {Base#{aud => session}, Ep, TkExp, 0};
         {ordinary_c2c_text, Peer} ->
             require(positive(Peer) andalso Peer =/= Uid, invalid_scope),
+            {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
+        {webrtc, Peer, CallId} ->
+            require(
+                positive(Peer) andalso Peer =/= Uid andalso is_binary(CallId) andalso
+                    byte_size(CallId) > 0 andalso byte_size(CallId) =< 128,
+                invalid_scope
+            ),
             {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
         _ ->
             error({deny, invalid_scope})
     end;
 identity(_, _) ->
     error({deny, invalid_session}).
+
+authorized_surface(
+    #{
+        surface := web_human,
+        jwt_purpose := web_human,
+        web_auth := ws,
+        auth_did := Did,
+        current_did := Did,
+        device_session_id := Row
+    },
+    web_c2c_receive
+) ->
+    positive(Row);
+authorized_surface(_, web_c2c_receive) ->
+    false;
+authorized_surface(State, _) ->
+    maps:get(surface, State, native) =/= web_human.
+
+purpose_binding(web_c2c_receive, #{device_session_id := Row}) -> {web_c2c_receive, Row};
+purpose_binding({webrtc, _Peer, CallId}, _) -> {webrtc, CallId};
+purpose_binding(_, _) -> chat.
 
 versions(#{aud := Aud} = Scope, current, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
@@ -178,17 +258,49 @@ validate_versions(#{aud := Aud}, Versions) when is_map(Versions) ->
 validate_versions(_, _) ->
     error({deny, invalid_versions}).
 
+policy(ordinary_session, #{group_policy_frozen := true} = Facts) ->
+    (encryption_modes(Facts))#{group_policy_frozen => true};
+policy(web_c2c_receive, _) ->
+    undefined;
 policy(ordinary_session, _) ->
     undefined;
-policy({ordinary_c2c_text, _}, #{profile := P, capabilities := C}) ->
+policy({ordinary_c2c_text, _}, Facts) ->
+    encryption_modes(Facts);
+policy({webrtc, _, _}, #{
+    profile := Profile, capabilities := Capabilities, features := [_] = Features
+}) ->
+    case setting(Features, features, #{}) of
+        FeatureConfig when is_map(FeatureConfig) ->
+            #{
+                rtc => imboy_policy:lease_rtc_enabled(
+                    setting(Profile, product_profile, standard),
+                    setting(Capabilities, capabilities, #{}),
+                    FeatureConfig
+                )
+            };
+        _ ->
+            #{rtc => false}
+    end;
+policy({webrtc, _, _}, _) ->
+    #{rtc => false}.
+
+encryption_modes(#{profile := P, capabilities := C}) ->
     imboy_policy:lease_encryption_modes(
         setting(P, product_profile, standard), setting(C, capabilities, #{})
     ).
 
-check_policy(ordinary_session, undefined) ->
+check_policy(web_c2c_receive, _) ->
     ok;
+check_policy(ordinary_session, _) ->
+    ok;
+check_policy(ordinary_group_text, #{group_policy_frozen := true} = Modes) ->
+    require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden);
+check_policy(ordinary_group_text, _) ->
+    error({deny, plaintext_policy_unavailable});
 check_policy({ordinary_c2c_text, _}, Modes) ->
-    require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden).
+    require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden);
+check_policy({webrtc, _, _}, Modes) ->
+    require(Modes =:= #{rtc => true}, rtc_unavailable).
 
 setting([], Key, Default) -> application:get_env(imboy, Key, Default);
 setting([Bin], _, _) when is_binary(Bin) -> jsone:decode(Bin, [{object_format, map}]).
@@ -206,10 +318,16 @@ check_time(
     Mono
 ) ->
     require(
-        I > 0 andalso E > I andalso E - I =< 1800000 andalso E =< TkExp * 1000 andalso
+        I > 0 andalso E > I andalso E - I =< ?MAX_GRANT_SECONDS * 1000 andalso E =< TkExp * 1000 andalso
             Wall >= I andalso Wall < E andalso Mono < M,
         expired
     ).
+
+%% A PG-authorized grant has one immutable deadline. Each Ra command uses
+%% the current bounded interval with the exact versions signed at issuance.
+ra_proof(#{issued_at_ms := I, expires_at_ms := E} = Proof, Wall) ->
+    Start = I + ((Wall - I) div ?RA_PROOF_MS) * ?RA_PROOF_MS,
+    Proof#{issued_at_ms => Start, expires_at_ms => min(E, Start + ?RA_PROOF_MS)}.
 
 active(#{aud := Aud} = Proof, Timeout) ->
     Result =

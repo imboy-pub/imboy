@@ -10,7 +10,7 @@
 -include("log.hrl").
 
 -export([tablename/0]).
--export([insert_event/1]).
+-export([insert_event/1, insert_event/2]).
 -export([actor_device_state/2]).
 -export([list_by_target/2]).
 
@@ -28,21 +28,29 @@ tablename() ->
 %%      不一致说明被他人抢占同一 event_id → {error, event_id_conflict}，不静默吞掉合法事件。
 -spec insert_event(map()) ->
     {ok, inserted | duplicate} | {error, binary() | term()}.
-insert_event(#{
-    actor_uid := ActorUid,
-    target_uid := TargetUid,
-    target_device_id := TargetDeviceId,
-    target_ed25519 := TargetEd25519,
-    from_state := FromState,
-    to_state := ToState,
-    method := Method,
-    actor_signature := ActorSignature,
-    event_id := EventId,
-    issued_at := IssuedAt,
-    expires_at := ExpiresAt,
-    actor_device_generation := ActorGen,
-    target_identity_version := TargetVer
-}) when is_integer(ActorUid), is_integer(TargetUid) ->
+insert_event(Fields) ->
+    insert_event(Fields, fun(_Conn) -> ok end).
+
+-spec insert_event(map(), fun((pid()) -> ok | {error, term()})) ->
+    {ok, inserted | duplicate} | {error, term()}.
+insert_event(
+    #{
+        actor_uid := ActorUid,
+        target_uid := TargetUid,
+        target_device_id := TargetDeviceId,
+        target_ed25519 := TargetEd25519,
+        from_state := FromState,
+        to_state := ToState,
+        method := Method,
+        actor_signature := ActorSignature,
+        event_id := EventId,
+        issued_at := IssuedAt,
+        expires_at := ExpiresAt,
+        actor_device_generation := ActorGen,
+        target_identity_version := TargetVer
+    },
+    StageNotice
+) when is_integer(ActorUid), is_integer(TargetUid) ->
     Tb = tablename(),
     LockKey =
         <<(integer_to_binary(TargetUid))/binary, ":", TargetDeviceId/binary>>,
@@ -82,9 +90,7 @@ insert_event(#{
         ActorGen,
         TargetVer
     ],
-    %% with_tx 的 spec 含 {rollback, term()} 臂（供钱路径 throw({rollback,_}) 用）；
-    %% 本事务不抛该信号，运行时不可达，但类型上必须收编才能兑现 insert_event 承诺。
-    case
+    try
         elib_pg:with_tx(fun(Conn) ->
             %% 1. per-target 事务级 advisory 锁（同一 target device 的写入串行化）
             _ = elib_pg:query(
@@ -95,7 +101,7 @@ insert_event(#{
                 {ok, [#{<<"v">> := MaxVer} | _]} when TargetVer < MaxVer ->
                     {error, <<"identity_version_rollback">>};
                 {ok, _} ->
-                    insert_locked(
+                    Result = insert_locked(
                         Conn,
                         InsertSql,
                         Params,
@@ -105,18 +111,27 @@ insert_event(#{
                         TargetUid,
                         TargetDeviceId,
                         ToState
-                    );
+                    ),
+                    stage_inserted_notice(Conn, Result, StageNotice);
                 {error, Reason} ->
                     {error, Reason}
             end
         end)
     of
-        %% 三臂显式枚举：with_tx spec 的 {rollback,_} 臂在本事务不可达（本 fun
-        %% 不抛该信号），收编为 {error,_}；catch-all 变量不收窄会携带全型。
         {rollback, Reason} -> {error, Reason};
         {error, Reason} -> {error, Reason};
         {ok, Status} -> {ok, Status}
+    catch
+        throw:{abort_tx, Reason} -> {error, Reason}
     end.
+
+stage_inserted_notice(Conn, {ok, inserted} = Result, StageNotice) ->
+    case StageNotice(Conn) of
+        ok -> Result;
+        {error, Reason} -> throw({abort_tx, {trust_notice_stage_failed, Reason}})
+    end;
+stage_inserted_notice(_Conn, Result, _StageNotice) ->
+    Result.
 
 %% 锁内幂等插入 + 冲突归属核对（见 insert_event 文档）。
 insert_locked(

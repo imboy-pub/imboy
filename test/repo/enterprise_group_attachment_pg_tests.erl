@@ -40,6 +40,8 @@ schema(C) ->
         "CREATE TABLE \"group\"(id bigint PRIMARY KEY,status int,scope text,workspace_id bigint);"
         "CREATE TABLE channel(id bigint PRIMARY KEY,status int,scope text,workspace_id bigint);"
         "CREATE TABLE group_member(group_id bigint,user_id bigint,status int);"
+        "CREATE TABLE msg_journal_c2g_cutover(group_id bigint,cutover_epoch bigint);"
+        "CREATE TABLE msg_journal_c2g_member_revocation(group_id bigint,cutover_epoch bigint,user_id bigint);"
         "CREATE TABLE group_member_generation(group_id bigint,user_id bigint,start_seq bigint,end_seq bigint);"
         "CREATE TABLE group_file(id bigint,group_id bigint,status int);"
         "CREATE TABLE attachment(path text,scope text,scope_ref text,status int,"

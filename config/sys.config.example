@@ -18,7 +18,12 @@
     {imboy, [
         %% Set only on a dedicated instance exclusively bound to one tenant.
         %% The same tenant binding scopes native-session leases and Journal C2C delivery.
+        %% PG-authorized seconds (1..36000), capped by access-token expiry.
         {journal_lease_ttl_seconds, 1800},
+        %% 实验性单聊 RTC Journal 路径。启用时入房请求必须通过客户端 HMAC。
+        %% 由部署注入签名密钥，键为 {Pkg, ClientOS, SignKeyVersion}，值为至少 32 字节 binary。
+        {journal_rtc_enabled, false},
+        {journal_rtc_http_signing_keys, #{}},
         {projector_callback, msg_journal_c2c_projector_callback},
         {projector_poll_interval_ms, 1000},
         {projector_max_poll_interval_ms, 30000},

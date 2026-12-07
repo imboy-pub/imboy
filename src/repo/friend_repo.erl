@@ -5,7 +5,7 @@
 
 -include("log.hrl").
 
--export([tablename/0]).
+-export([tablename/0, check_rtc_pair/2]).
 -export([list_by_uid/2, list_by_uid/3]).
 -export([count_by_uid/1]).
 -export([friend_field/3]).
@@ -28,6 +28,29 @@
 -spec tablename() -> binary().
 tablename() ->
     elib_pg_sql:public_tablename(<<"user_friend">>).
+
+%% A media grant requires both directions from one current PG snapshot.
+-spec check_rtc_pair(pos_integer(), pos_integer()) -> allowed | denied | unavailable.
+check_rtc_pair(Uid, Peer) when is_integer(Uid), Uid > 0, is_integer(Peer), Peer > 0, Uid =/= Peer ->
+    Sql = <<
+        "SELECT NOT pg_is_in_recovery() AS writable, "
+        "EXISTS (SELECT 1 FROM public.user_friend WHERE from_user_id=$1 AND to_user_id=$2 AND status=1)"
+        " AND EXISTS (SELECT 1 FROM public.user_friend WHERE from_user_id=$2 AND to_user_id=$1 AND status=1)"
+        " AND NOT EXISTS (SELECT 1 FROM public.user_denylist "
+        "WHERE (user_id=$1 AND denied_user_id=$2) OR (user_id=$2 AND denied_user_id=$1)) AS allowed"
+    >>,
+    try elib_pg:query(Sql, [Uid, Peer]) of
+        {ok, [#{<<"writable">> := true, <<"allowed">> := true}]} -> allowed;
+        {ok, [#{<<"writable">> := true, <<"allowed">> := false}]} -> denied;
+        _ -> unavailable
+    catch
+        exit:{Reason, {gen_server, call, _}} when
+            Reason =:= noproc; Reason =:= timeout; Reason =:= shutdown
+        ->
+            unavailable
+    end;
+check_rtc_pair(_, _) ->
+    denied.
 
 %% @doc 确认好友关系
 %% @param IsConfirmed 是否已确认，true表示已存在好友关系，false需要创建新关系

@@ -34,6 +34,7 @@ chain_test_() ->
 chain_drill(Dir) ->
     ok = file:set_cwd(Dir),
     ok = application:load(imboy_journal),
+    ok = application:set_env(imboy_journal, enabled, true),
     ok = application:set_env(imboy_journal, data_dir, filename:join(Dir, "journal")),
     {ok, _} = application:ensure_all_started(imboy_journal),
     ok = imboy_syn:init(),
@@ -258,6 +259,7 @@ send_reply_forged_did(Uid, PeerUid, Did, MsgId) ->
 
 ack() ->
     receive
+        {journal_commit_ack, Ack} -> {reply, Ack};
         {reply, Ack} -> {reply, Ack}
     after 15000 -> error(no_ack)
     end.

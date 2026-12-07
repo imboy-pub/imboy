@@ -55,6 +55,19 @@ version_and_signature() ->
         {ok, Proof} = msg_journal_auth_lease:verify(L, State, P),
         ?assertEqual(maps:get(token_expire_at, State) * 1000, maps:get(expires_at_ms, Proof)),
         ?assertEqual(V, maps:get(versions, Proof)),
+        LongState = State#{token_expire_at => erlang:system_time(second) + 37000},
+        lists:foreach(
+            fun(Ttl) ->
+                {ok, LongLease = {#{proof := Grant}, _}} =
+                    msg_journal_auth_lease:issue(LongState, P, Ttl, 5000),
+                {ok, Slice} = msg_journal_auth_lease:verify(LongLease, LongState, P),
+                Start = maps:get(issued_at_ms, Grant),
+                ?assertEqual(Start + Ttl * 1000, maps:get(expires_at_ms, Grant)),
+                ?assertEqual(Start + min(1800, Ttl) * 1000, maps:get(expires_at_ms, Slice)),
+                ?assertEqual(V, maps:get(versions, Slice))
+            end,
+            [600, 3600, 7200, 36000]
+        ),
         ?assertMatch(
             {error, _}, msg_journal_auth_lease:verify(L, State, {ordinary_c2c_text, 18})
         ),
@@ -68,10 +81,207 @@ version_and_signature() ->
             {error, invalid_signature},
             msg_journal_auth_lease:verify({Claims#{until_mono => 0}, Mac}, State, P)
         ),
+        ?assertEqual(
+            {error, plaintext_policy_unavailable},
+            msg_journal_auth_lease:verify(L, State, ordinary_group_text)
+        ),
+        PreviousGroup = application:get_env(imboy, journal_c2g_enabled),
+        try
+            application:set_env(imboy, journal_c2g_enabled, true),
+            meck:expect(msg_journal_lease_repo, read, fun(_, _, _, _, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    group_policy_frozen => true,
+                    profile => [],
+                    capabilities => [
+                        <<"{\"storage_mode\":\"archived\",\"e2ee_mode\":\"required\"}">>
+                    ]
+                }}
+            end),
+            {ok, EncryptedSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
+            ?assertMatch({ok, _}, msg_journal_auth_lease:verify(EncryptedSession, State, P)),
+            ?assertEqual(
+                {error, plaintext_forbidden},
+                msg_journal_auth_lease:verify(EncryptedSession, State, ordinary_group_text)
+            ),
+            meck:expect(msg_journal_lease_repo, read, fun(_, _, _, _, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    group_policy_frozen => true,
+                    profile => [],
+                    capabilities => [
+                        <<"{\"storage_mode\":\"archived\",\"e2ee_mode\":\"disabled\"}">>
+                    ]
+                }}
+            end),
+            {ok, PlainSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
+            ?assertMatch(
+                {ok, _}, msg_journal_auth_lease:verify(PlainSession, State, ordinary_group_text)
+            )
+        after
+            case PreviousGroup of
+                undefined -> application:unset_env(imboy, journal_c2g_enabled);
+                {ok, Value} -> application:set_env(imboy, journal_c2g_enabled, Value)
+            end
+        end,
         meck:expect(msg_journal_lease_repo, read, 5, {error, unavailable}),
-        ?assertEqual({error, lease_storage_unavailable}, msg_journal_auth_lease:issue(State, P, 30, 5000)),
+        ?assertEqual(
+            {error, lease_storage_unavailable}, msg_journal_auth_lease:issue(State, P, 30, 5000)
+        ),
         meck:expect(msg_journal_lease_repo, read, 5, {error, denied}),
         ?assertEqual({error, denied}, msg_journal_auth_lease:issue(State, P, 30, 5000)),
         application:set_env(imboy, journal_lease_tenant, {dedicated, <<"other">>}),
         ?assertMatch({error, _}, msg_journal_auth_lease:verify(L, State, P))
+    end).
+
+webrtc_call_binding_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun webrtc_call_binding/0) end}.
+
+webrtc_call_binding() ->
+    Versions = #{actor => 1, device => 2, session => 3, subject => 4, forward => 5, reverse => 6},
+    Mocks = [
+        {msg_journal_lease_repo, [
+            {read_rtc, 5, fun(17, <<"did">>, 2, 18, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    profile => [],
+                    capabilities => [],
+                    features => [<<"{\"rtc\":true}">>]
+                }}
+            end}
+        ]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, fun(c2c_send, #{actor := 17, subject := 18}, _) ->
+                {ok, {ok, Versions}, leader}
+            end},
+            {check_c2c_lease, 2, fun(#{versions := V}, _) when V =:= Versions -> {ok, ok, leader}
+            end}
+        ]},
+        {imboy_policy, [{lease_rtc_enabled, 3, fun(_, _, #{<<"rtc">> := Enabled}) -> Enabled end}]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        State = #{
+            current_uid => 17,
+            auth_did => <<"did">>,
+            journal_session_id => binary:copy(<<"a">>, 64),
+            token_type => <<"tk">>,
+            session_epoch => 2,
+            token_expire_at => erlang:system_time(second) + 60
+        },
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        Purpose = {webrtc, 18, <<"call-one">>},
+        {ok, Lease} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertMatch({ok, #{subject := 18}}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        ?assertEqual(
+            {error, invalid_scope},
+            msg_journal_auth_lease:verify(Lease, State, {webrtc, 18, <<"call-two">>})
+        ),
+        ?assertMatch(
+            {error, _}, msg_journal_auth_lease:verify(Lease, State, {webrtc, 19, <<"call-one">>})
+        ),
+        ?assertMatch(
+            {error, _},
+            msg_journal_auth_lease:verify(Lease, State#{auth_did => <<"other">>}, Purpose)
+        ),
+        ?assertEqual(
+            {error, invalid_scope},
+            msg_journal_auth_lease:verify(Lease, State, {ordinary_c2c_text, 18})
+        ),
+        Allowed =
+            {ok, #{
+                now_ms => erlang:system_time(millisecond),
+                profile => [],
+                capabilities => [],
+                features => [<<"{\"rtc\":true}">>]
+            }},
+        ok = meck:expect(msg_journal_lease_repo, read_rtc, 5, meck:seq([Allowed, {error, denied}])),
+        ?assertEqual({error, denied}, msg_journal_auth_lease:issue(State, Purpose, 30, 5000)),
+        ok = meck:expect(msg_journal_lease_repo, read_rtc, 5, fun(_, _, _, _, _) ->
+            {ok, #{
+                now_ms => erlang:system_time(millisecond),
+                profile => [],
+                capabilities => [],
+                features => [<<"{\"rtc\":false}">>]
+            }}
+        end),
+        ?assertEqual(
+            {error, rtc_unavailable}, msg_journal_auth_lease:issue(State, Purpose, 30, 5000)
+        )
+    end).
+
+web_c2c_receive_lease_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun web_c2c_receive_lease/0) end}.
+
+web_c2c_receive_lease() ->
+    V = #{actor => 1, device => 2, session => 3},
+    Facts = fun(17, <<"web-did">>, 2, 456, _) ->
+        {ok, #{now_ms => erlang:system_time(millisecond)}}
+    end,
+    Mocks = [
+        {msg_journal_lease_repo, [{read_web_session, 5, Facts}]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, {ok, {ok, V}, leader}},
+            {check_session_lease, 2, {ok, ok, leader}}
+        ]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        State = #{
+            surface => web_human,
+            jwt_purpose => web_human,
+            web_auth => ws,
+            current_uid => 17,
+            current_did => <<"web-did">>,
+            auth_did => <<"web-did">>,
+            device_session_id => 456,
+            token_type => <<"tk">>,
+            session_epoch => 2,
+            journal_session_id => binary:copy(<<"a">>, 64),
+            token_expire_at => erlang:system_time(second) + 60
+        },
+        Purpose = web_c2c_receive,
+        {ok, Lease} = msg_journal_auth_lease:issue(State, Purpose, 3600, 5000),
+        {ok, #{aud := session, expires_at_ms := Exp}} =
+            msg_journal_auth_lease:verify(Lease, State, Purpose),
+        ?assertEqual(maps:get(token_expire_at, State) * 1000, Exp),
+        ?assertEqual(
+            {error, invalid_scope},
+            msg_journal_auth_lease:verify(
+                Lease, State#{device_session_id => 457}, Purpose
+            )
+        ),
+        ?assertMatch(
+            {error, _},
+            msg_journal_auth_lease:verify(
+                Lease, State#{session_epoch => 3}, Purpose
+            )
+        ),
+        ?assertEqual(
+            {error, invalid_session},
+            msg_journal_auth_lease:issue(
+                State#{surface => native}, Purpose, 3600, 5000
+            )
+        ),
+        ?assertEqual(
+            {error, invalid_session},
+            msg_journal_auth_lease:issue(
+                State, {ordinary_c2c_text, 18}, 3600, 5000
+            )
+        ),
+        ?assertEqual(
+            {error, invalid_session},
+            msg_journal_auth_lease:verify(
+                Lease, State, {webrtc, 18, <<"call">>}
+            )
+        ),
+        ?assertEqual(2, meck:num_calls(msg_journal_lease_repo, read_web_session, '_')),
+        meck:expect(
+            msg_journal_lease_repo,
+            read_web_session,
+            5,
+            meck:seq([Facts(17, <<"web-did">>, 2, 456, 0), {error, denied}])
+        ),
+        ?assertEqual({error, denied}, msg_journal_auth_lease:issue(State, Purpose, 3600, 5000))
     end).

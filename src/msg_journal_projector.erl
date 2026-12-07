@@ -396,6 +396,10 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
     case Partition of
         <<"c2c:", _/binary>> ->
             true;
+        <<"c2g:", _/binary>> ->
+            true;
+        <<"c2gctl:", _/binary>> ->
+            true;
         <<"devack:", _/binary>> ->
             true;
         _ ->

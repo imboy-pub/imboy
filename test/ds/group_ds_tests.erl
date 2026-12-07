@@ -52,7 +52,8 @@ authorize_group_history_returns_finite_sequence_snapshot_test_() ->
                     #{
                         <<"generation_no">> => 2,
                         <<"start_seq">> => 481,
-                        <<"end_seq">> => 900
+                        <<"end_seq">> => 900,
+                        <<"journal_epoch">> => 0
                     }
                 ]}
             end}
@@ -74,7 +75,8 @@ authorize_group_history_allows_empty_current_generation_test_() ->
                     #{
                         <<"generation_no">> => 1,
                         <<"start_seq">> => 1,
-                        <<"end_seq">> => 0
+                        <<"end_seq">> => 0,
+                        <<"journal_epoch">> => 0
                     }
                 ]}
             end}

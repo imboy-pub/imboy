@@ -8,7 +8,7 @@
 -export([add/1]).
 -export([add/2]).
 -export([upsert_active/5]).
--export([find/3]).
+-export([find/3, find_result/3]).
 -export([find_tx/4, member_uids_tx/2]).
 -export([lock_inviter_tx/3, lock_public_join_policy_tx/2]).
 -export([list_same_group/2]).
@@ -98,10 +98,14 @@ upsert_active(Conn, Gid, Uid, Role, JoinMode) ->
 %% @example group_member_repo:find(6, 1, <<"*">>).
 -spec find(integer(), integer(), binary()) -> map().
 find(Gid, Uid, Column) ->
-    case elib_pg:one(find_sql(Column), [Gid, Uid]) of
+    case find_result(Gid, Uid, Column) of
         {ok, Row} -> Row;
         _ -> #{}
     end.
+
+-spec find_result(integer(), integer(), binary() | list()) -> {ok, map()} | {error, term()}.
+find_result(Gid, Uid, Column) ->
+    elib_pg:one(find_sql(Column), [Gid, Uid]).
 
 -spec find_tx(pid(), integer(), integer(), binary()) -> {ok, map()} | {error, term()}.
 find_tx(Conn, Gid, Uid, Column) ->
@@ -116,37 +120,45 @@ lock_inviter_tx(Conn, Gid, Uid) ->
     %% Preserve the established channel -> group order for discussion groups.
     ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
     GroupTb = group_repo:tablename(),
-    case elib_pg:query(Conn,
-        <<"SELECT id FROM ", GroupTb/binary, " WHERE id = $1 AND status = 1 FOR UPDATE">>,
-        [Gid]) of
+    case
+        elib_pg:query(
+            Conn,
+            <<"SELECT id FROM ", GroupTb/binary, " WHERE id = $1 AND status = 1 FOR UPDATE">>,
+            [Gid]
+        )
+    of
         {ok, [_ | _]} ->
             Sql = <<(find_sql(<<"gm.id">>))/binary, " FOR SHARE OF gm">>,
             elib_pg:query(Conn, Sql, [Gid, Uid]);
-        Other -> Other
+        Other ->
+            Other
     end.
 
 lock_public_join_policy_tx(Conn, Gid) ->
     ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
     Tb = group_repo:tablename(),
-    elib_pg:query(Conn,
+    elib_pg:query(
+        Conn,
         <<"SELECT id FROM ", Tb/binary,
-          " WHERE id = $1 AND status = 1 AND type = 1 AND join_limit = 1 FOR UPDATE">>,
-        [Gid]).
+            " WHERE id = $1 AND status = 1 AND type = 1 AND join_limit = 1 FOR UPDATE">>,
+        [Gid]
+    ).
 
 find_sql(Column) ->
     Tb = tablename(),
     Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     % use index uk_Gid_Uid
     % 使用安全的参数化查询，避免SQL注入
     <<"SELECT ", Column/binary, " FROM ", Tb/binary,
-        " gm WHERE gm.group_id = $1 AND gm.user_id = $2 AND gm.status = 1 AND ",
-        Entitlement/binary>>.
+        " gm WHERE gm.group_id = $1 AND gm.user_id = $2 AND gm.status = 1 AND ", Entitlement/binary,
+        " AND ", Active/binary>>.
 
 %% A durable notice snapshots every eligible recipient in the business transaction.
 -spec member_uids_tx(pid(), integer()) -> {ok, [map()]} | {error, term()}.
 member_uids_tx(Conn, Gid) ->
     Tb = tablename(),
-    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Entitlement = active_member_entitlement(),
     elib_pg:query(
         Conn,
         <<"SELECT gm.user_id FROM ", Tb/binary, " gm WHERE gm.group_id = $1 AND gm.status = 1 AND ",
@@ -158,10 +170,11 @@ member_uids_tx(Conn, Gid) ->
 -spec list_active_relation_uids(integer()) -> {ok, [map()]} | {error, term()}.
 list_active_relation_uids(Gid) ->
     Tb = tablename(),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     elib_pg:query(
-        <<"SELECT user_id FROM ", Tb/binary, " WHERE group_id = $1 AND status = 1 LIMIT 10000">>, [
-            Gid
-        ]
+        <<"SELECT gm.user_id FROM ", Tb/binary, " gm WHERE gm.group_id=$1 AND gm.status=1 AND ",
+            Active/binary, " LIMIT 10000">>,
+        [Gid]
     ).
 
 %% @doc 查询群组成员列表（使用默认限制10000）
@@ -180,7 +193,7 @@ list_by_gid(Gid, Column) ->
 -spec list_by_gid(integer(), binary(), integer()) -> {ok, list(map())} | {error, any()}.
 list_by_gid(Gid, Column, Limit) ->
     Tb = tablename(),
-    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Entitlement = active_member_entitlement(),
     Where =
         <<" gm WHERE gm.group_id = $1 AND gm.status = 1 AND ", Entitlement/binary, " LIMIT $2">>,
     Sql = <<"SELECT ", Column/binary, " FROM ", Tb/binary, Where/binary>>,
@@ -199,7 +212,7 @@ list_by_gid(Gid, Column, Limit) ->
     {ok, list(map())} | {error, any()}.
 list_by_gid_tx(Conn, Gid, Column, Limit) ->
     Tb = tablename(),
-    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Entitlement = active_member_entitlement(),
     Where =
         <<" gm WHERE gm.group_id = $1 AND gm.status = 1 AND ", Entitlement/binary, " LIMIT $2">>,
     Sql = <<"SELECT ", Column/binary, " FROM ", Tb/binary, Where/binary>>,
@@ -215,15 +228,17 @@ list_authorized_public_keys(Gid, CurrentUid, Limit) ->
 
 -spec authorized_public_keys_sql() -> binary().
 authorized_public_keys_sql() ->
+    Caller = msg_journal_c2g_cutover_repo:active_member_sql(<<"grp.id">>, <<"caller.user_id">>),
+    Recipient = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     <<"WITH authorized_group AS MATERIALIZED ( ", "SELECT grp.id FROM public.\"group\" grp ",
         "JOIN public.group_member caller ON caller.group_id = grp.id ",
         "AND caller.user_id = $2 AND caller.status = 1 ", "WHERE grp.id = $1 AND grp.status = 1 ",
         "AND NOT EXISTS(SELECT 1 FROM public.channel mc WHERE mc.discussion_group_id=grp.id) ",
-        "), recipient_snapshot AS MATERIALIZED ( ",
+        "AND ", Caller/binary, " ", "), recipient_snapshot AS MATERIALIZED ( ",
         "SELECT recipient.user_id FROM authorized_group ", "CROSS JOIN LATERAL ( ",
         "SELECT gm.user_id FROM public.group_member gm ",
-        "WHERE gm.group_id = authorized_group.id AND gm.status = 1 ", "LIMIT $3 ", ") recipient ",
-        "), recipient_guard AS MATERIALIZED ( ",
+        "WHERE gm.group_id = authorized_group.id AND gm.status = 1 AND ", Recipient/binary,
+        " LIMIT $3 ", ") recipient ", "), recipient_guard AS MATERIALIZED ( ",
         "SELECT count(*) AS member_count FROM recipient_snapshot ", ") ",
         "SELECT authorized_group.id AS authorized_group_id, ",
         "recipient_guard.member_count >= $3 AS member_overflow, ",
@@ -239,6 +254,11 @@ authorized_public_keys_sql() ->
         "AND ud.public_key IS NOT NULL AND ud.public_key <> '' ", "LIMIT $3 ", ") device ",
         "WHERE recipient_guard.member_count < $3 ", "LIMIT $3 ", ") key_rows ON TRUE">>.
 
+active_member_entitlement() ->
+    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    <<Entitlement/binary, " AND ", Active/binary>>.
+
 %% @doc 分页查询群组成员列表
 %% @param Gid 群组ID
 %% @param Page 页码（从1开始）
@@ -248,7 +268,7 @@ authorized_public_keys_sql() ->
 -spec page_by_gid(integer(), integer(), integer(), binary()) -> {ok, map()} | {error, any()}.
 page_by_gid(Gid, Page, Size, Column) ->
     Tb = tablename(),
-    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Entitlement = active_member_entitlement(),
     % 计算偏移量
     Offset = (Page - 1) * Size,
     % 查询总数
@@ -335,22 +355,14 @@ list_same_group(0, _) ->
 list_same_group(_, 0) ->
     [];
 list_same_group(Uid1, Uid2) ->
-    % use index i_Uid_Status
-    % T1 = elib_dt:microsecond(),
-    Sql = <<
-        "SELECT group_id\n"
-        "        FROM (\n"
-        "            SELECT group_id\n"
-        "            FROM public.group_member\n"
-        "            WHERE user_id = $1 AND status = 1\n"
-        "        ) AS subquery\n"
-        "        WHERE EXISTS (\n"
-        "            SELECT 1\n"
-        "              FROM public.group_member gm2\n"
-        "             WHERE gm2.group_id = subquery.group_id\n"
-        "               AND gm2.user_id = $2 AND gm2.status = 1\n"
-        "        );"
-    >>,
+    First = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm1.group_id">>, <<"gm1.user_id">>),
+    Second = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm2.group_id">>, <<"gm2.user_id">>),
+    Sql =
+        <<"SELECT gm1.group_id FROM public.group_member gm1 ",
+            "WHERE gm1.user_id=$1 AND gm1.status=1 AND ", First/binary,
+            " AND EXISTS (SELECT 1 FROM public.group_member gm2 ",
+            "WHERE gm2.group_id=gm1.group_id AND gm2.user_id=$2 AND gm2.status=1 AND ",
+            Second/binary, ")">>,
     case elib_pg:query(Sql, [Uid1, Uid2]) of
         {ok, []} ->
             [];

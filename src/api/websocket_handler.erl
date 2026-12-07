@@ -231,14 +231,20 @@ register_online_socket(State) ->
 
 %% Web 的任意入站流量都不能越过会话有效期或吊销门而刷新 idle timeout。
 websocket_handle(Frame, #{surface := web_human} = State) ->
-    case websocket_ds:session_still_valid(State) of
-        true -> dispatch_frame(Frame, State);
-        false -> {reply, {close, 4001, <<"session_revoked">>}, State}
+    case web_activity_state(State) of
+        {active, #{journal_restricted := true} = Next} ->
+            web_restricted_frame(Frame, Next);
+        {active, Next} ->
+            dispatch_frame(Frame, Next);
+        Failure ->
+            web_session_close(Failure, State)
     end;
 websocket_handle({text, <<"ping">>} = Frame, #{journal_restricted := true} = State) ->
     dispatch_frame(Frame, State);
 websocket_handle({text, <<"PING">>}, #{journal_restricted := true} = State) ->
     heartbeat_reply({text, <<"PONG">>}, State);
+websocket_handle({text, Msg}, #{journal_restricted := true, protocol := json} = State) ->
+    handle_throttled_text(Msg, State);
 websocket_handle({binary, Msg}, #{journal_restricted := true, framing := v2} = State) ->
     handle_v2_binary(Msg, State);
 websocket_handle(Frame, #{journal_restricted := true} = State) when
@@ -253,6 +259,47 @@ websocket_handle(_Frame, #{journal_restricted := true} = State) ->
     restricted_reply(State);
 websocket_handle(Frame, State) ->
     dispatch_frame(Frame, State).
+
+%% Preserve the old Web gate until a connection has a server-issued lease.
+web_activity_state(State) ->
+    case websocket_ds:heartbeat_status(State) of
+        active ->
+            case maps:get(journal_restricted, State, false) of
+                true ->
+                    case msg_journal_ws_session:renew_heartbeat(State) of
+                        {active, Next} -> {active, maybe_schedule_recovered_pull(State, Next)};
+                        Failure -> Failure
+                    end;
+                false ->
+                    {active, State}
+            end;
+        Status ->
+            msg_journal_ws_session:heartbeat(Status, State)
+    end.
+
+web_session_close(revoked, State) ->
+    {reply, {close, 4001, <<"session_revoked">>}, State};
+web_session_close(unavailable, State) ->
+    {reply, {close, 1013, <<"session_check_unavailable">>}, State}.
+
+%% Web cannot send or ACK while relying on a receive-only outage lease.
+web_restricted_frame({binary, Msg}, State) ->
+    case imboy_codec:unwrap_v2_frame(Msg) of
+        {ok, #imboy_frame{type = ?FRAME_TYPE_HEARTBEAT_PING, payload = <<Seq:16/big-unsigned>>}} ->
+            {reply, {binary, imboy_frame:heartbeat_pong(Seq)}, State, hibernate};
+        _ ->
+            restricted_reply(State)
+    end;
+web_restricted_frame({text, <<"ping">>}, State) ->
+    {reply, {text, <<"pong">>}, State, hibernate};
+web_restricted_frame({text, <<"PING">>}, State) ->
+    {reply, {text, <<"PONG">>}, State, hibernate};
+web_restricted_frame(Frame, State) when Frame =:= ping; Frame =:= pong ->
+    {ok, State, hibernate};
+web_restricted_frame({Kind, _}, State) when Kind =:= ping; Kind =:= pong ->
+    {ok, State, hibernate};
+web_restricted_frame(_, State) ->
+    restricted_reply(State).
 
 %% WebSocket 协议层 Ping 帧（RFC 6455 标准）
 %% Cowboy 会自动回复 Pong，这里仅用于监控/日志
@@ -301,7 +348,7 @@ dispatch_frame(_Frame, State) ->
     {ok, State, hibernate}.
 
 heartbeat_reply(Pong, State) ->
-    case msg_journal_ws_session:heartbeat(websocket_ds:heartbeat_status(State), State) of
+    case msg_journal_ws_session:renew_heartbeat(State) of
         {active, NextState} ->
             {reply, Pong, maybe_schedule_recovered_pull(State, NextState), hibernate};
         revoked ->
@@ -764,9 +811,11 @@ handle_json_message(Msg, State) ->
                 Data2 = Data2a#{journal_auth_context => journal_auth_context(State)},
 
                 %% 统一消息路由：根据 action 和 type 分发到对应的 logic 模块
-                Result = message_router_logic:route(MsgId, CurrentUid, Data2, Type, Msg),
+                Result = route_validated(MsgId, CurrentUid, Data2, Type, Msg, State),
 
                 case Result of
+                    {journal_rtc_state, Next} ->
+                        {ok, Next, hibernate};
                     {close, _, _} = Close ->
                         {reply, Close, State};
                     ok ->
@@ -790,6 +839,38 @@ handle_json_message(Msg, State) ->
             {reply, reply_frame(ErrorMsg2, State), State, hibernate}
     end.
 
+route_validated(Id, Uid, Data, Type, Raw, State) ->
+    case cowboy_bstr:to_lower(Type) of
+        <<"webrtc_", _/binary>> = RtcType ->
+            case
+                webrtc_ws_logic:has_call_lease(Id, Data, State) orelse
+                    webrtc_ws_logic:journal_enabled(State)
+            of
+                true ->
+                    %% Use the original timestamp so an exact retransmit keeps its identity.
+                    webrtc_ws_logic:journal_event(Id, RtcType, jsone:decode(Raw), State);
+                false ->
+                    route_journal_or_standard(Id, Uid, Data, Type, Raw, State)
+            end;
+        _ ->
+            route_journal_or_standard(Id, Uid, Data, Type, Raw, State)
+    end.
+
+route_journal_or_standard(Id, Uid, Data, Type, Raw, #{journal_restricted := true} = State) ->
+    case {cowboy_bstr:to_lower(Type), maps:get(<<"action">>, Data, <<>>)} of
+        {Direction, <<>>} when Direction =:= <<"c2c">>; Direction =:= <<"c2g">> ->
+            case msg_journal_ws_session:heartbeat(unavailable, State) of
+                {active, _} ->
+                    message_router_logic:route(Id, Uid, Data#{journal_only => true}, Type, Raw);
+                _ ->
+                    {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, <<>>)}
+            end;
+        _ ->
+            {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, <<>>)}
+    end;
+route_journal_or_standard(Id, Uid, Data, Type, Raw, _State) ->
+    message_router_logic:route(Id, Uid, Data, Type, Raw).
+
 journal_auth_context(State) ->
     maps:with(
         [
@@ -798,6 +879,7 @@ journal_auth_context(State) ->
             token_type,
             session_epoch,
             journal_session_id,
+            journal_session_lease,
             token_expire_at,
             surface
         ],
@@ -813,9 +895,13 @@ journal_auth_context(State) ->
     | {reply, {close, integer(), binary()}, map()}
     | {stop, map()}.
 websocket_info(Info, #{surface := web_human} = State) ->
-    case websocket_ds:session_still_valid(State) of
-        true -> dispatch_info(Info, State);
-        false -> {reply, {close, 4001, <<"session_revoked">>}, State}
+    case web_activity_state(State) of
+        {active, #{journal_restricted := true} = Next} ->
+            web_restricted_info(Info, Next);
+        {active, Next} ->
+            dispatch_info(Info, Next);
+        Failure ->
+            web_session_close(Failure, State)
     end;
 websocket_info({schedule_offline_pull_retry, Uid, Did}, State) ->
     offline_pull_retry_info({schedule_offline_pull_retry, Uid, Did}, State);
@@ -835,16 +921,81 @@ websocket_info({ack_cancel, _, _, _, _} = Info, #{journal_restricted := true} = 
 %% No grant, a foreign/expired lease or a failed quorum check drops the offer
 %% fail-closed; this holds in both normal and journal_restricted states, so the
 %% catch-alls below keep rejecting legacy queued deliveries.
+websocket_info({journal_commit_ack, Ack}, State) ->
+    {reply, reply_frame(Ack, State), State, hibernate};
 websocket_info({journal_c2c_delivery, Tenant, Uid, Did, Frame}, State) ->
     case msg_journal_c2c_delivery:authorized_recipient(Tenant, Uid, Did, State) of
         true -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
         false -> {ok, State, hibernate}
     end;
+websocket_info({journal_c2g_delivery, Group, Epoch, Event}, State) ->
+    case msg_journal_c2g_delivery:frame(Group, Epoch, Event, State) of
+        {ok, Frame} -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
+        {error, _} -> {ok, State, hibernate}
+    end;
+websocket_info({journal_rtc_room_grants, Requester, Ref, Peer, Selector}, State) when
+    is_pid(Requester), node(Requester) =:= node(), is_reference(Ref)
+->
+    Grants = webrtc_room_session:socket_grants(Peer, Selector, State),
+    Requester ! {journal_rtc_room_grants, Ref, self(), Grants},
+    {ok, State, hibernate};
+websocket_info({journal_rtc_prepare_offer, Id, Data}, State) ->
+    case webrtc_ws_logic:prepare_offer(Id, Data, State) of
+        {ok, Next} -> {ok, Next, hibernate};
+        {reply, Msg, Next} -> {reply, reply_frame(Msg, Next), Next, hibernate}
+    end;
+websocket_info({journal_rtc_install, Peer, Id, Sender, Key, Ref}, State) ->
+    case webrtc_ws_logic:install_call_lease(Peer, Id, State) of
+        {ok, Next} ->
+            Sender ! {journal_rtc_prepared, Key, Ref, {self(), true}},
+            {ok, Next, hibernate};
+        {error, _} ->
+            Sender ! {journal_rtc_prepared, Key, Ref, {self(), false}},
+            {ok, State, hibernate}
+    end;
+websocket_info({journal_rtc_prepared, Key, Ref, Result}, State) ->
+    case webrtc_ws_logic:offer_prepared(Key, Ref, Result, State) of
+        {ok, Next} -> {ok, Next, hibernate};
+        {reply, Msg, Next} -> {reply, reply_frame(Msg, Next), Next, hibernate}
+    end;
+websocket_info({journal_rtc_ack, Ack}, State) ->
+    {reply, encode_delivery_frame(Ack, State), State, hibernate};
+websocket_info({journal_rtc_delivery, EventId, Data, SenderProof}, State) ->
+    rtc_delivery_reply(webrtc_journal_delivery:deliver(EventId, Data, SenderProof, State));
+websocket_info({journal_rtc_answered_elsewhere, EventId, Data, WinnerProof}, State) ->
+    rtc_delivery_reply(webrtc_journal_delivery:deliver_sibling(EventId, Data, WinnerProof, State));
 websocket_info(_Info, #{journal_restricted := true} = State) ->
     %% Legacy queued deliveries are not authorized by a Journal recipient grant.
     {ok, State, hibernate};
 websocket_info(Info, State) ->
     dispatch_info(Info, State).
+
+rtc_delivery_reply({ok, Frame, Next}) ->
+    {reply, encode_delivery_frame(Frame, Next), Next, hibernate};
+rtc_delivery_reply({overloaded, Next}) ->
+    {reply, {close, 1013, <<"rtc_delivery_capacity">>}, Next};
+rtc_delivery_reply({skip, Next}) ->
+    {ok, Next, hibernate}.
+
+%% web_activity_state has just checked Ra and reverified the local deadline.
+web_restricted_info(
+    {journal_c2c_delivery, Tenant, Uid, Did, Frame},
+    #{current_uid := Uid, current_did := Did} = State
+) when is_integer(Uid), Uid > 0, is_binary(Did), Did =/= <<>>, is_binary(Frame) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), Tenant =/= <<>> ->
+            {reply, encode_delivery_frame(Frame, State), State, hibernate};
+        _ ->
+            {ok, State, hibernate}
+    end;
+web_restricted_info({close, _, _} = Info, State) ->
+    websocket_info_authorized(Info, State);
+web_restricted_info({kick_device, _} = Info, State) ->
+    websocket_info_authorized(Info, State);
+web_restricted_info(stop, State) ->
+    {stop, State};
+web_restricted_info(_, State) ->
+    {ok, State, hibernate}.
 
 %% The Web branch has already checked the current PG-backed session.
 %% Keep its ordinary delivery guard after binding the WAL offer to this socket.
@@ -1151,10 +1302,14 @@ handle_protobuf_message_decoded(Data0, State) ->
                 Data2 = Data2a#{journal_auth_context => journal_auth_context(State)},
 
                 %% 路由（当前投递管道使用 JSON，迭代4 将适配 protobuf）
-                RawJson = jsone:encode(maps:remove(sender_sync_plain_eligible, Data2), [native_utf8]),
-                Result = message_router_logic:route(MsgId, CurrentUid, Data2, Type, RawJson),
+                RawJson = jsone:encode(maps:remove(sender_sync_plain_eligible, Data2a), [
+                    native_utf8
+                ]),
+                Result = route_validated(MsgId, CurrentUid, Data2, Type, RawJson, State),
 
                 case Result of
+                    {journal_rtc_state, Next} ->
+                        {ok, Next, hibernate};
                     {close, _, _} = Close ->
                         {reply, Close, State};
                     ok ->
