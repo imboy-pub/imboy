@@ -43,7 +43,6 @@ ws_session_drill_test_() ->
 ws_session_drill(Dir) ->
     ok = file:set_cwd(Dir),
     ok = application:load(imboy_journal),
-    ok = application:set_env(imboy_journal, storage_engine, wal),
     ok = application:set_env(imboy_journal, data_dir, filename:join(Dir, "journal")),
     {ok, _} = application:ensure_all_started(imboy_journal),
     Tenant = <<"m07">>,
