@@ -350,6 +350,7 @@ application and device binding, short expiration and one-time consumption. Never
   `x-imboy-rate-bucket` / `x-imboy-idempotency` 扩展字段
   标注。工具导入用 bundle 单文件。
 - **动手联调**：[IMBoy-Internal-API-v1.postman_collection.json](./IMBoy-Internal-API-v1.postman_collection.json)
+  —— 导入 Postman / Apifox 的请求示例集合；目录结构、变量配置、推荐联调顺序和当前集合使用限制见 [Postman 集合使用指南](./POSTMAN_COLLECTION_GUIDE.md)。
   —— Postman / Apifox 直接导入（Collection v2.1），已含全部 50 个 Internal 操作、按域分文件夹、
   示例请求体与 base_url / credential 等变量；另含 3 个 Human 入站伴随请求，其认证分别配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
   集合收录全部 Internal 冻结路由及上述 Human 伴随请求，不包含尚未实现的接口。
