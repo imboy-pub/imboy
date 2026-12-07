@@ -91,7 +91,7 @@ jobs:
           PREFLIGHT_RECEIPT: ${{ runner.temp }}/dockerhub-production-preflight.json
         run: python3 scripts/release/dockerhub_production_preflight.py
       - name: Upload read-only preflight receipt
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: dockerhub-production-preflight-${{ inputs.version }}
           path: ${{ runner.temp }}/dockerhub-production-preflight.json
