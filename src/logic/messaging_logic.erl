@@ -1019,14 +1019,14 @@ offline_ack_result(_Success, MsgIds) -> {ok, length(MsgIds)}.
 %% 的消息（自己发出的）信封里没有本机 DID 属预期，不得据此过滤。
 %% Device markers advance the pending set without hiding a deliverable page
 %% behind envelopes addressed only to the user's other devices.
-read_c2c_offline_page(Uid, Did, Limit, Since, Advances) ->
-    case msg_c2c_ds:read_offline_page(Uid, Did, Limit, Since) of
+read_c2c_offline_page(Uid, DID, Limit, Since, Advances) ->
+    case msg_c2c_ds:read_offline_page(Uid, DID, Limit, Since) of
         [] ->
             [];
         Rows ->
-            case filter_c2c_for_device(Rows, Did, Uid) of
+            case filter_c2c_for_device(Rows, DID, Uid) of
                 [] when Advances > 0 ->
-                    read_c2c_offline_page(Uid, Did, Limit, Since, Advances - 1);
+                    read_c2c_offline_page(Uid, DID, Limit, Since, Advances - 1);
                 [] ->
                     error({offline_read_failed, c2c_filtered_page_limit});
                 Visible ->

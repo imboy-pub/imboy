@@ -308,7 +308,8 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
             {error, unsupported_journal_c2c_message}
     end.
 
-journal_plain_text(Payload, ToId, SenderDid) when is_map(Payload) ->
+-spec journal_plain_text(map(), integer(), term()) -> boolean().
+journal_plain_text(Payload, ToId, SenderDid) ->
     Text =
         case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
             {{ok, Value}, error} -> Value;
@@ -321,9 +322,7 @@ journal_plain_text(Payload, ToId, SenderDid) when is_map(Payload) ->
     is_binary(Text) andalso byte_size(Text) > 0 andalso
         map_size(maps:without(Allowed, Payload)) =:= 0 andalso PeerMatches andalso
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
-        is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>));
-journal_plain_text(_, _, _) ->
-    false.
+        is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
 
 journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
     case
