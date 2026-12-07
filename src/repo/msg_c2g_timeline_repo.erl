@@ -11,7 +11,7 @@
 -export([delete_timeline/2]).
 -export([list_by_uid/2, list_by_uid/3]).
 -export([list_by_uid_since/4, list_by_uid_after/4, count_pending_after/2]).
--export([list_by_uid_after_seq/4, count_after_seq/3]).
+-export([list_by_uid_after_seq/4, count_after_seq/3, count_after_marks/2]).
 -export([count_pending_by_uid/2]).
 -export([count_unread_by_uid/2, unread_message_predicate/0]).
 -export([check_msg/1]).
@@ -54,22 +54,18 @@ list_authorized(Uid, Column, Limit, Since) ->
             _ -> {<<" AND tl.created_at >= $2">>, [Uid, Since, Limit]}
         end,
     LimitParam = integer_to_binary(length(Params)),
-    Sql = authorized_pending_sql(Tb, Column, SinceSql, LimitParam),
-    elib_pg:query(Sql, Params).
+    Sql = authorized_pending_sql(Tb, auth_columns(Column), SinceSql, LimitParam),
+    authorized_page(Uid, Sql, Params).
 
 %% Composite cursor uses exactly the same ordering for the page and count.
 list_by_uid_after(Uid, Column, Limit, {At, Id}) ->
     Where = <<" AND (tl.created_at, tl.msg_id) > ($2::timestamptz, $3::varchar)">>,
-    Sql = authorized_pending_sql(tablename(), Column, Where, <<"4">>),
-    elib_pg:query(Sql, [Uid, At, Id, Limit]).
+    Sql = authorized_pending_sql(tablename(), auth_columns(Column), Where, <<"4">>),
+    authorized_page(Uid, Sql, [Uid, At, Id, Limit]).
 
 count_pending_after(Uid, {At, Id}) ->
     Where = <<" AND (tl.created_at, tl.msg_id) > ($2::timestamptz, $3::varchar)">>,
-    Sql = authorized_pending_sql(tablename(), <<"count(*) AS count">>, Where, undefined),
-    case elib_pg:query(Sql, [Uid, At, Id]) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        {error, Reason} -> error({offline_count_failed, Reason})
-    end.
+    pending_count(fun authorized_pending_sql/4, tablename(), Uid, Where, [Uid, At, Id]).
 
 %% R01：单群 conv_seq 游标读取——服务端投递进度基于权威接受顺序，
 %% 与客户端 created_at 无关。授权谓词（成员代际 + 读取资格）与
@@ -78,27 +74,116 @@ count_pending_after(Uid, {At, Id}) ->
     {ok, list(map())} | {error, term()}.
 list_by_uid_after_seq(Uid, Column, Limit, {Gid, Seq}) ->
     Where = <<" AND tl.to_gid = $2 AND tl.conv_seq > $3">>,
-    Sql = authorized_pending_seq_sql(tablename(), Column, Where, <<"4">>),
-    elib_pg:query(Sql, [Uid, Gid, Seq, Limit]).
+    Sql = authorized_pending_seq_sql(tablename(), auth_columns(Column), Where, <<"4">>),
+    authorized_page(Uid, Sql, [Uid, Gid, Seq, Limit]).
 
 -spec count_after_seq(integer(), integer(), integer()) -> non_neg_integer().
 count_after_seq(Uid, Gid, Seq) ->
     Where = <<" AND tl.to_gid = $2 AND tl.conv_seq > $3">>,
-    Sql = authorized_pending_seq_sql(tablename(), <<"count(*) AS count">>, Where, undefined),
-    case elib_pg:query(Sql, [Uid, Gid, Seq]) of
-        {ok, [#{<<"count">> := Count}]} when is_integer(Count) -> Count;
-        _ -> 0
+    pending_count(fun authorized_pending_seq_sql/4, tablename(), Uid, Where, [Uid, Gid, Seq]).
+
+%% Preserve the existing per-mark sum, including duplicate marks accepted by
+%% the v2 cursor decoder. Authorization is still deduplicated by group/epoch.
+-spec count_after_marks(integer(), [{integer(), integer()}]) -> non_neg_integer().
+count_after_marks(_Uid, []) ->
+    0;
+count_after_marks(Uid, Marks) ->
+    {Groups, Sequences} = lists:unzip(Marks),
+    Join =
+        <<"JOIN unnest($2::bigint[], $3::bigint[]) AS mark(gid,seq) ",
+            "ON mark.gid = tl.to_gid AND tl.conv_seq > mark.seq ">>,
+    BuildSql = fun(Table, Column, Where, Limit) ->
+        authorized_pending_seq_sql(Table, Column, Where, Limit, Join)
+    end,
+    pending_count(BuildSql, tablename(), Uid, <<>>, [Uid, Groups, Sequences]).
+
+pending_count(BuildSql, Table, Uid, Filter, Params) ->
+    Grouped = <<Filter/binary, " GROUP BY tl.to_gid">>,
+    Sql = BuildSql(Table, auth_columns(<<"count(*) AS count">>), Grouped, undefined),
+    case authorized_page(Uid, Sql, Params) of
+        {ok, Rows} -> lists:sum([maps:get(<<"count">>, Row) || Row <- Rows]);
+        {error, c2g_page_authority_unavailable} -> throw(c2g_page_authority_unavailable);
+        {error, Reason} -> error({offline_count_failed, Reason})
     end.
 
 %% 与 authorized_pending_sql 同谓词；ORDER BY 换权威 seq 序（同群内 msg_id 决胜）。
-authorized_pending_seq_sql(Tb, Column, Where, LimitParam) ->
+auth_columns(Column) ->
+    Epoch = msg_journal_c2g_cutover_repo:epoch_sql(<<"tl.to_gid">>),
+    <<Column/binary, ", tl.to_gid AS journal_group_id, ", Epoch/binary, " AS journal_epoch">>.
+
+authorized_page(Uid, Sql, Params) ->
+    case elib_pg:query(Sql, Params) of
+        {ok, Rows} ->
+            try
+                Groups = lists:usort(
+                    lists:filtermap(
+                        fun
+                            (#{<<"journal_group_id">> := _, <<"journal_epoch">> := 0}) ->
+                                false;
+                            (#{<<"journal_group_id">> := Gid, <<"journal_epoch">> := Epoch}) when
+                                is_integer(Gid), Gid > 0, is_integer(Epoch), Epoch > 0
+                            ->
+                                {true, {Gid, Epoch}}
+                        end,
+                        Rows
+                    )
+                ),
+                case authorize_groups(Uid, Groups) of
+                    true ->
+                        {ok, [
+                            maps:without([<<"journal_group_id">>, <<"journal_epoch">>], Row)
+                         || Row <- Rows
+                        ]};
+                    false ->
+                        {error, c2g_page_authority_unavailable}
+                end
+            catch
+                _:_ -> {error, c2g_page_authority_unavailable}
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+authorize_groups(_, []) ->
+    true;
+authorize_groups(Uid, Groups) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            Deadline = erlang:monotonic_time(millisecond) + Timeout,
+            authorize_group_batches(Tenant, Uid, Groups, Deadline);
+        _ ->
+            false
+    end.
+
+authorize_group_batches(_Tenant, _Uid, [], _Deadline) ->
+    true;
+authorize_group_batches(Tenant, Uid, Groups, Deadline) ->
+    {Page, Rest} = lists:split(min(1000, length(Groups)), Groups),
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    case
+        Remaining > 0 andalso imboy_journal:group_member_status_batch(Tenant, Uid, Page, Remaining)
+    of
+        {ok, {ok, true}, _} -> authorize_group_batches(Tenant, Uid, Rest, Deadline);
+        _ -> false
+    end.
+
+recipient_entitlement_sql() ->
     Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"tl.to_uid">>),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"tl.to_gid">>, <<"tl.to_uid">>),
+    <<Entitlement/binary, " AND ", Active/binary>>.
+
+authorized_pending_seq_sql(Tb, Column, Where, LimitParam) ->
+    authorized_pending_seq_sql(Tb, Column, Where, LimitParam, <<>>).
+
+authorized_pending_seq_sql(Tb, Column, Where, LimitParam, JoinSql) ->
+    Entitlement = recipient_entitlement_sql(),
     LimitSql =
         case LimitParam of
             undefined -> <<>>;
             _ -> <<" ORDER BY tl.conv_seq ASC, tl.msg_id ASC LIMIT $", LimitParam/binary>>
         end,
-    <<"SELECT ", Column/binary, " FROM ", Tb/binary, " tl ",
+    <<"SELECT ", Column/binary, " FROM ", Tb/binary, " tl ", JoinSql/binary,
         "JOIN public.\"group\" grp ON grp.id = tl.to_gid AND grp.status = 1 ",
         "JOIN public.group_member gm ON gm.group_id = tl.to_gid ",
         "AND gm.user_id = tl.to_uid AND gm.status = 1 ",
@@ -115,11 +200,7 @@ count_pending_by_uid(Uid, Since) ->
             undefined -> {<<>>, [Uid]};
             _ -> {<<" AND tl.created_at >= $2">>, [Uid, Since]}
         end,
-    Sql = authorized_pending_sql(Tb, <<"count(*) AS count">>, SinceSql, undefined),
-    case elib_pg:query(Sql, Params) of
-        {ok, [#{<<"count">> := Count}]} -> Count;
-        _ -> 0
-    end.
+    pending_count(fun authorized_pending_sql/4, Tb, Uid, SinceSql, Params).
 
 %% Q04/F05（I3）：pending 过滤只保留成员代际 ACL（generation boundary），
 %% 不再排除 client_ack = true 的行——timeline 行是 per (to_uid, msg_id) 的
@@ -127,7 +208,7 @@ count_pending_by_uid(Uid, Since) ->
 %% 离线取回仍必须拿到该行（客户端按各自时间游标 next_last_msg_at 增量拉取，
 %% 行保留不会造成重复下发）。行清理交给 retention（30 天）与容量治理。
 authorized_pending_sql(Tb, Column, SinceSql, LimitParam) ->
-    Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"tl.to_uid">>),
+    Entitlement = recipient_entitlement_sql(),
     LimitSql =
         case LimitParam of
             undefined -> <<>>;
@@ -148,7 +229,7 @@ authorized_pending_sql(Tb, Column, SinceSql, LimitParam) ->
 %% 未过期、非撤回确认。与 client_ack（送达）完全解耦：送达 ACK 永不减未读。
 -spec count_unread_by_uid(integer(), integer()) -> non_neg_integer().
 count_unread_by_uid(Uid, Gid) ->
-    Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"tl.to_uid">>),
+    Entitlement = recipient_entitlement_sql(),
     Visible = unread_message_predicate(),
     Tb = tablename(),
     Sql =

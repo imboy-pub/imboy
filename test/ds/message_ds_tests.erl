@@ -130,6 +130,33 @@ decode_websocket_message_defaults_ver_when_absent_test_() ->
 %% W0-PERF-01a 登录离线消息探测上限
 %% ===================================================================
 
+offline_probe_retains_pull_notice_when_group_authority_pending_test_() ->
+    [
+        fun() -> failed_group_probe_keeps_other_message_types(Failure) end
+     || Failure <- [
+            fun(_, _, _) -> throw(c2g_page_authority_unavailable) end,
+            fun(_, _, _) -> error({c2g_offline_page_failed, unavailable}) end
+        ]
+    ].
+
+failed_group_probe_keeps_other_message_types(Failure) ->
+    pure_mock_fixture:run(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {msg_c2c_ds, [{read_msg_for_device, 4, fun(_, _, _, _) -> [] end}]},
+                {msg_c2g_ds, [{read_msg, 3, Failure}]},
+                {msg_s2c_ds, [{read_msg_for_device, 4, fun(_, _, _, _) -> [] end}]},
+                {elib_id, [{gen, 1, fun("pull_offline") -> <<"pull-offline-1">> end}]},
+                {elib_retry_config, [{intervals, 1, fun(<<"pull">>) -> [] end}]}
+            ],
+            fun() ->
+                ?assertEqual(ok, message_ds:check_and_notify_offline_msgs(123, <<"device-1">>)),
+                ?assertEqual(1, meck:num_calls(msg_s2c_ds, read_msg_for_device, 4)),
+                ?assertEqual(1, meck:num_calls(elib_id, gen, ["pull_offline"]))
+            end
+        )
+    end).
+
 offline_message_probe_reads_only_threshold_plus_one_test_() ->
     offline_message_probe_limit_test(10, 11).
 

@@ -719,7 +719,13 @@ check_and_notify_offline_msgs(Uid, DID) ->
     %% 保留原有 SAVE_MSG_LIMIT 资源上界，避免异常的大阈值放大登录查询。
     ProbeLimit = erlang:min(Threshold + 1, ?SAVE_MSG_LIMIT),
     C2CMsgs = msg_c2c_ds:read_msg_for_device(Uid, DID, ProbeLimit, undefined),
-    C2GMsgs = msg_c2g_ds:read_msg(Uid, ProbeLimit, undefined),
+    {C2GMsgs, C2GAuthorityPending} =
+        try msg_c2g_ds:read_msg(Uid, ProbeLimit, undefined) of
+            GroupMsgs -> {GroupMsgs, false}
+        catch
+            throw:c2g_page_authority_unavailable -> {[], true};
+            error:{c2g_offline_page_failed, _} -> {[], true}
+        end,
     S2CMsgs = msg_s2c_ds:read_msg_for_device(Uid, DID, ProbeLimit, undefined),
 
     % 计算各类型消息数量
@@ -748,7 +754,7 @@ check_and_notify_offline_msgs(Uid, DID) ->
     % 处理各类型离线消息，收集是否需要发送pull通知
     {NeedPull1, NeedPull2, NeedPull3} = {
         handle_offline_msgs(Uid, DID, <<"C2C">>, C2CMsgs, C2CCount, Threshold),
-        C2GNeedsPull orelse
+        C2GAuthorityPending orelse C2GNeedsPull orelse
             handle_offline_msgs(Uid, DID, <<"C2G">>, C2GMsgs, C2GCount, Threshold),
         handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, S2CCount, Threshold)
     },

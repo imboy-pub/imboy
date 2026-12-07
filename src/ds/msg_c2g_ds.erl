@@ -9,7 +9,7 @@
 -export([write_msg_with_reply/13]).
 -export([read_msg/1]).
 -export([read_msg/3, read_msg_after/3, count_pending_after/2]).
--export([read_after_seq/3, count_after_seq/3]).
+-export([read_after_seq/3, count_after_seq/3, count_after_marks/2]).
 -export([find_msg_by_id/1]).
 -export([delete_msg/1]).
 -export([timeline_find_by_msg_id/1]).
@@ -185,18 +185,22 @@ read_msg(GroupId, Columns, Limit) when
 % msg_c2g_ds:read_msg(3, 1000, 1707686743435).
 read_msg(ToUid, Limit, undefined) ->
     Column = <<"tl.msg_id, tl.created_at, tl.conv_seq">>,
-    {ok, Rows} = msg_c2g_timeline_repo:list_by_uid(ToUid, Column, Limit),
-    load_timeline_messages(Rows);
+    load_offline_page(msg_c2g_timeline_repo:list_by_uid(ToUid, Column, Limit));
 read_msg(ToUid, Limit, LastMsgAt) ->
     Column = <<"tl.msg_id, tl.created_at, tl.conv_seq">>,
     Since = elib_dt:to_rfc3339(LastMsgAt),
-    {ok, Rows} = msg_c2g_timeline_repo:list_by_uid_since(ToUid, Column, Limit, Since),
-    load_timeline_messages(Rows).
+    load_offline_page(msg_c2g_timeline_repo:list_by_uid_since(ToUid, Column, Limit, Since)).
 
 read_msg_after(ToUid, Limit, Cursor) ->
     Column = <<"tl.msg_id, tl.created_at, tl.conv_seq">>,
-    {ok, Rows} = msg_c2g_timeline_repo:list_by_uid_after(ToUid, Column, Limit, Cursor),
-    load_timeline_messages(Rows).
+    load_offline_page(msg_c2g_timeline_repo:list_by_uid_after(ToUid, Column, Limit, Cursor)).
+
+load_offline_page({ok, Rows}) ->
+    load_timeline_messages(Rows);
+load_offline_page({error, c2g_page_authority_unavailable}) ->
+    throw(c2g_page_authority_unavailable);
+load_offline_page({error, Reason}) ->
+    error({c2g_offline_page_failed, Reason}).
 
 count_pending_after(ToUid, Cursor) ->
     msg_c2g_timeline_repo:count_pending_after(ToUid, Cursor).
@@ -205,16 +209,16 @@ count_pending_after(ToUid, Cursor) ->
 %% 的 B 边界钳制），不依赖客户端 created_at。Mark = {Gid, Seq}。
 read_after_seq(ToUid, Limit, {Gid, Seq}) when is_integer(Limit), Limit >= 1 ->
     Column = <<"tl.msg_id, tl.created_at, tl.conv_seq, tl.to_gid">>,
-    case msg_c2g_timeline_repo:list_by_uid_after_seq(ToUid, Column, Limit, {Gid, Seq}) of
-        {ok, Rows} ->
-            load_timeline_messages(Rows);
-        {error, Reason} ->
-            ?ERROR_LOG([c2g_read_after_seq_failed, ToUid, Gid, Reason]),
-            []
-    end.
+    load_offline_page(
+        msg_c2g_timeline_repo:list_by_uid_after_seq(ToUid, Column, Limit, {Gid, Seq})
+    ).
 
 count_after_seq(ToUid, Gid, Seq) ->
     msg_c2g_timeline_repo:count_after_seq(ToUid, Gid, Seq).
+
+-spec count_after_marks(integer(), [{integer(), integer()}]) -> non_neg_integer().
+count_after_marks(ToUid, Marks) ->
+    msg_c2g_timeline_repo:count_after_marks(ToUid, Marks).
 
 %% The content query can return timestamp ties in a different order. Keep
 %% the timeline's total ordering, including its authoritative timestamp.
@@ -224,7 +228,12 @@ load_timeline_messages(Rows) ->
     MsgIds = [maps:get(<<"msg_id">>, Row) || Row <- Rows],
     Columns =
         <<"id, payload, from_id, to_id, created_at, server_ts, accepted_at, msg_id, msg_type, e2ee, sender_did">>,
-    {ok, Contents} = msg_c2g_repo:list_by_ids(MsgIds, {offline, Columns}),
+    case msg_c2g_repo:list_by_ids(MsgIds, {offline, Columns}) of
+        {ok, Contents} -> join_timeline_contents(Rows, Contents);
+        {error, Reason} -> error({c2g_offline_page_failed, Reason})
+    end.
+
+join_timeline_contents(Rows, Contents) ->
     ById = maps:from_list([{maps:get(<<"msg_id">>, Row), Row} || Row <- Contents]),
     SeqById = timeline_seq_by_msg_id(Rows),
     [
