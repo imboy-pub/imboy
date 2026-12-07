@@ -8,7 +8,7 @@
 #         disposition(keep|move|merge|archive|delete) / purpose / evidence / notes.
 # Guard: scripts/check_scripts_registry.py validates coverage, root allowlist,
 #        archive isolation and active documentation/flow references.
-# Stats: total=471 optional=44 core=120 archived=48 acceptance=259 | disposition keep=423 archive=48
+# Stats: total=473 optional=44 core=122 archived=48 acceptance=259 | disposition keep=425 archive=48
 
 - path: bench
   category: optional
@@ -321,6 +321,18 @@
   disposition: keep
   purpose: "PG 全量备份（pg_dump -Fc，env 可配，--full/--schema-only）"
   evidence: "deploy/cron/imboy-ops.cron; backup-restore.md; release gate"
+
+- path: scripts/checks/docs/check_rule_registry.py
+  category: core
+  disposition: keep
+  purpose: "Validate the machine-readable engineering Rule Registry and exception ledger"
+  evidence: "quality.yml rule-registry job; test_rule_registry.py"
+
+- path: scripts/checks/file_size_ratchet.py
+  category: core
+  disposition: keep
+  purpose: "CI-blocking per-file Erlang 1200 production / 2000 test line ratchet against the PR base SHA"
+  evidence: "quality.yml Erlang lint job; test/scripts/test_file_size_ratchet.py"
 
 - path: scripts/check_scripts_registry.py
   category: core

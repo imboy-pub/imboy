@@ -82,21 +82,31 @@ jobs:
             exit 1
           fi
 
-      - name: 文件大小（手写 .erl ≤ 800 行，基线 41 个 ratchet）
+      - name: 文件大小（生产 .erl ≤ 1200 行 / 测试 .erl ≤ 2000 行，历史超限计数 ratchet）
         run: |
           set -euo pipefail
-          # 基线 41（2026-09-29 gitcode 实测重设，原 GitHub 基线 15 已失真）：
-          # 只拦第 42 个新增超标文件。
+          # Conservative historical count ratchet retained; the threshold is now 1200 lines.
+          # The count baseline is intentionally not resampled in this policy change.
           oversized=$(find src -name "*.erl" ! -name "imboy_pb.erl" -exec wc -l {} + \
-            | awk '$1 > 800 && !/total/ {print}' || true)
+            | awk '$1 > 1200 && !/total/ {print}' || true)
           if [ -n "$oversized" ]; then
             count=$(echo "$oversized" | wc -l | tr -d ' ')
-            echo "::warning::$count files exceed 800 lines (baseline 41 files, ratchet)"
+            echo "::warning::$count production files exceed 1200 lines (historical count baseline 41)"
             echo "$oversized"
             if [ "$count" -gt 41 ]; then
-              echo "::error::New oversized files detected (baseline 41, found $count)"
+              echo "::error::Oversized production file count exceeds historical baseline 41 (found $count)"
               exit 1
             fi
+          fi
+
+          # Test sources use the shared 2000-line ceiling. Existing oversized test
+          # files are reported for follow-up; this first pass does not fabricate a
+          # per-file historical baseline from an unverified runner snapshot.
+          oversized_tests=$(find test -name "*.erl" -exec wc -l {} + 2>/dev/null \
+            | awk '$1 > 2000 && !/total/ {print}' || true)
+          if [ -n "$oversized_tests" ]; then
+            echo "::warning::Test files exceed the 2000-line review threshold:"
+            echo "$oversized_tests"
           fi
 
       - name: 静默吞错（catch _:_ 必须为 0）

@@ -1,0 +1,124 @@
+# 工程规则治理 / Engineering Rule Governance
+
+> 状态：第一阶段治理约定。本文定义规则如何被维护，不替代各仓库的技术规范。
+> Status: Phase-one governance policy. This document governs rule maintenance; it does not replace repository-specific technical standards.
+
+## 1. 目标 / Goals
+
+- 每条跨端规则只有一个权威定义；其他仓库通过链接引用或维护本端实现说明。
+- 文档规则必须说明是否自动执行；没有自动化的规则不得描述为 CI 强制门。
+- 能稳定机器判定的规则优先转成脚本、Lint、类型检查或 CI。
+- 规则和检查器一起变更；规则删除、调整阈值或豁免必须留下可审查记录。
+- 不为追求规则数量而增加低价值门禁。
+
+- Every cross-platform rule has one authoritative definition; other repositories link to it or document platform-specific implementation.
+- Each documented rule states whether it is automated. A manual guideline must not be described as a CI-enforced gate.
+- Deterministic rules should be enforced by scripts, linters, type checks, or CI where practical.
+- Change the rule and its enforcement together. Removal, threshold changes, and exceptions require reviewable evidence.
+- Do not add low-value gates merely to increase rule count.
+
+## 2. 权威来源 / Sources of Truth
+
+| 范围 / Scope | 权威来源 / Authority |
+|---|---|
+| 跨端 API、ID、时间、错误码和通用工程约定 / Cross-platform contracts | `docs/CONVENTIONS.md` |
+| Backend Erlang 架构、测试与运行约束 / Backend architecture and operations | `imboy/AGENTS.md` 及对应目录级规则 |
+| Flutter 架构、UI、测试与平台约束 / Flutter architecture, UI, tests and platforms | `imboyapp/CLAUDE.md`、`DESIGN.md`、测试专项文档 |
+| Admin 架构、类型、UI 与测试约束 / Admin architecture, types, UI and tests | `imboyadmin/AGENTS.md`、`DESIGN.md` |
+| 规则 ID、所有者、执行方式索引 / Rule IDs, owners and enforcement index | 本目录的 `rule-registry.yml` |
+| 例外 / Exceptions | 本目录的 `convention-exceptions.md` |
+
+目录级文档可以细化规则，但不得另行定义与权威来源冲突的阈值或合同。
+
+Directory-level documents may refine a rule but must not redefine conflicting thresholds or contracts.
+
+## 3. 自动化状态 / Enforcement Levels
+
+每条规则必须归入以下一种状态：
+
+| 状态 / Level | 含义 / Meaning |
+|---|---|
+| `ci_blocking` | CI 检查失败会阻断合并 |
+| `local_advisory` | 本地工具提示，不保证 CI 阻断 |
+| `review_required` | 需要人工评审，没有机器强制检查 |
+| `planned` | 尚未实施，不得宣称已生效 |
+| `retired` | 已废止，保留历史记录但不再执行 |
+
+CI 工作流名称、Job、Step 和命令必须以当前仓库实际配置为准。若映射无法确认，应标记 `review_required`，不得猜测。
+
+Workflow, job, step, and command mappings must match the current repository configuration. If the mapping is unverified, use `review_required` rather than guessing.
+
+## 4. 规则变更流程 / Rule Change Process
+
+1. 搜索现有规则 ID 和权威文档，确认不是重复规则。
+2. 写明问题、适用范围、风险和预期行为。
+3. 更新权威文档及 Rule Registry。
+4. 若规则可自动判定，同一 PR 更新检查器和负向测试。
+5. 证明新门能拦截违规输入，并允许合法输入通过。
+6. 对阈值或基线变更提供前后差异；禁止仅为变绿而重采基线。
+7. PR 描述列出规则 ID、执行命令、退出码和未执行的验证。
+
+1. Search existing rule IDs and authoritative sources to avoid duplication.
+2. State the problem, scope, risk, and expected behavior.
+3. Update the authoritative document and Rule Registry.
+4. For automatable rules, update the checker and negative tests in the same PR.
+5. Demonstrate both rejection of invalid input and acceptance of valid input.
+6. Provide before/after evidence for threshold or baseline changes; never resample a baseline merely to turn CI green.
+7. List rule IDs, commands, exit codes, and unrun validations in the PR.
+
+## 5. 例外管理 / Exceptions
+
+例外必须精确限定对象和原因，并有复审条件。禁止全局关闭规则、宽泛目录豁免或无期限静默豁免。记录格式见 `convention-exceptions.md`。
+
+Exceptions must identify the exact scope, rationale, and review condition. Global disablement, broad directory exclusions, and silent indefinite waivers are prohibited. See `convention-exceptions.md`.
+
+## 6. 自动校验 / Automated Validation
+
+Backend Quality Gate 的 `rule-registry` job 调用：
+
+```bash
+python3 scripts/checks/docs/check_rule_registry.py \
+  --repo-root . --app-root ../imboyapp --admin-root ../imboyadmin
+python3 -m unittest discover -s test/scripts -p 'test_rule_registry.py' -v
+```
+
+校验器检查：
+
+- Rule ID 格式与唯一性；
+- Registry 的 authority / governance / exceptions 引用；
+- 每条规则的权威来源文件；
+- Workflow 文件及声明的 Job 是否存在；
+- 跨仓 evidence workflow 是否存在；
+- `bash/sh/python/python3/dart` 脚本入口是否存在；
+- `bun run <script>` 是否已在对应仓库 `package.json` 声明；
+- `ci_blocking` 是否声明至少一种执行映射；
+- planned 规则不得冒充 active 强制门；
+- 例外记录状态、规则 ID、日期和复审期限。
+
+CI 通过 checkout 三仓当前 main 来校验跨仓路径，并上传 30 天保留期的 `rule-registry-health` JSON artifact。报告记录三仓 SHA、规则总数与状态分布、执行映射数量、例外状态及校验结果。该检查证明文件和入口存在，不证明脚本语义正确或每条规则覆盖了所有代码路径；负向测试、真实 CI 执行和人工架构评审仍不可替代。
+
+The Backend Quality Gate `rule-registry` job runs the validator and its unit tests. It checks unique rule IDs, source and governance references, workflow/job mappings, cross-repository workflow evidence, script entrypoints, Bun package scripts, enforcement declarations, planned-vs-active status, and exception lifecycle metadata.
+
+The job checks cross-repository paths against the checked-out sibling `main` branches and uploads a 30-day `rule-registry-health` JSON artifact. The report records the three repository SHAs, rule counts/statuses, enforcement mapping counts, exception states, and validation result. A passing path check does not prove the enforcement is semantically complete or covers every code path; negative tests, actual CI execution, and architecture review remain necessary.
+
+## 7. 规则健康度 / Rule Health
+
+至少每季度或每次大型工程治理收口时检查：
+
+- 文档引用是否存在；
+- 规则 ID 是否唯一；
+- 自动化映射是否仍然存在；
+- CI 是否真的执行且失败语义正确；
+- 是否有长期未复审的例外；
+- 是否存在重复、矛盾或已失效规则；
+- 是否有脚本静默跳过、缺目录按零违规、扫描不完整却报告 PASS 的风险。
+
+Review these items quarterly or during major engineering-governance closeouts:
+
+- whether referenced documents exist;
+- whether rule IDs are unique;
+- whether enforcement mappings still exist;
+- whether CI executes the intended check with correct failure semantics;
+- whether exceptions are overdue for review;
+- whether rules are duplicated, contradictory, or retired;
+- whether scripts can silently skip, treat missing paths as zero violations, or report PASS after incomplete analysis.
