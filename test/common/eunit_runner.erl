@@ -214,6 +214,12 @@ eunit_setup() ->
             logger:error("[eunit_setup] boot coordinator timeout"),
             error(eunit_app_boot_timeout)
         end,
+    %% LEE-5 owns a disposable dependency-guard fixture. Bootstrap it before
+    %% app startup for workers, then re-assert it after coordinated boot because
+    %% app boot may replace test runtime state. Without this post-boot check,
+    %% QR repository tests fail closed with {dependency_unavailable,pgsql}
+    %% even though the disposable PostgreSQL is reachable and migrated.
+    ok = ensure_lee5_dependency_guard_ready(),
     %% 禁用 sync 热重载器（IMBOYENV=local 时它随 DEPS 进 VM）。实证
     %% （2026-09-29 probe3/probe4）：sync 重编任一模块（如 config_ds）后
     %% 数百毫秒内 msg_store_worker 无声消失（无 crash、无 terminate 日志，
@@ -903,6 +909,18 @@ test_config_path() ->
 %% LEE-5 uses an explicitly enabled dependency guard with a disposable, enlarged
 %% PostgreSQL pool. Production does not start this optional guard implicitly;
 %% the acceptance VM must start it before app workers and test calls use elib_pg.
+ensure_lee5_dependency_guard_ready() ->
+    case os:getenv("LEE5_ACCEPTANCE") of
+        "1" ->
+            maybe_start_lee5_dependency_guard(),
+            case ets:lookup(imboy_dependency_guard, pgsql) of
+                [{pgsql, _Policy}] -> ok;
+                _ -> error(lee5_dependency_guard_not_ready)
+            end;
+        _ ->
+            ok
+    end.
+
 maybe_start_lee5_dependency_guard() ->
     case {os:getenv("LEE5_ACCEPTANCE"), application:get_env(imboy, dependency_guards, false)} of
         {"1", Policies} when is_map(Policies) ->
