@@ -2203,6 +2203,12 @@
   purpose: "CI 点名的脚本自测/门禁"
   evidence: "nightly.yml:266"
 
+- path: test/scripts/imboy/elvis_ratchet_v2_test.sh
+  category: core
+  disposition: keep
+  purpose: "Elvis 文件+规则+违规数量棘轮的 CI 回归测试"
+  evidence: "quality.yml: Erlang lint (elvis)"
+
 - path: test/scripts/imboy/e2ee_verify_compile_gate_test.sh
   category: acceptance
   disposition: keep

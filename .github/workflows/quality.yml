@@ -98,8 +98,12 @@ jobs:
         # 任何新文件引入风格违规都将被当场拦截，彻底杜绝质量互补和质量退化。
         run: |
           set -euo pipefail
-          make lint-erlang 2>&1 | tee elvis-output.txt || true
-          bash .qa/classify.sh elvis elvis-output.txt
+          bash test/scripts/imboy/elvis_ratchet_v2_test.sh
+          set +e
+          make lint-erlang 2>&1 | tee elvis-output.txt
+          elvis_rc=${PIPESTATUS[0]}
+          set -e
+          bash .qa/classify.sh elvis elvis-output.txt --gate-rc "$elvis_rc"
 
   # ----------------------------------------------------------------
   # 2) Contract — OpenAPI lint（imboy 是契约真源）
