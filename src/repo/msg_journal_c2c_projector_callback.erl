@@ -73,18 +73,25 @@ project_devack_batch(ConsumerId, Partition, Events) ->
 is_devack_partition(<<"devack:", _/binary>>) -> true;
 is_devack_partition(_) -> false.
 
-%% Deterministic fold over the devack partition: the final cursor state depends
-%% only on the event set (CAS guard makes re-application a 0-row no-op), so a
-%% replay from a zeroed checkpoint rebuilds the same table contents.
-project_devack_events(_Conn, _Partition, [], LastSeq) ->
-    LastSeq;
-project_devack_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Event) ->
+%% Shared position guard for both projector lanes (c2c / devack): the event
+%% must belong to the partition being projected and carry a positive
+%% integer journal seq. Returns the validated JournalSeq; aborts otherwise.
+validate_event_position(Event, Partition) ->
     EventPartition = maps:get(partition_key, Event, undefined),
     JournalSeq = maps:get(partition_seq, Event, undefined),
     case EventPartition =:= Partition andalso is_integer(JournalSeq) andalso JournalSeq > 0 of
         false -> elib_pg:abort({rollback, invalid_journal_event_position});
         true -> ok
     end,
+    JournalSeq.
+
+%% Deterministic fold over the devack partition: the final cursor state depends
+%% only on the event set (CAS guard makes re-application a 0-row no-op), so a
+%% replay from a zeroed checkpoint rebuilds the same table contents.
+project_devack_events(_Conn, _Partition, [], LastSeq) ->
+    LastSeq;
+project_devack_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Event) ->
+    JournalSeq = validate_event_position(Event, Partition),
     case JournalSeq > LastSeq + 1 of
         true -> elib_pg:abort({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}});
         false -> ok
@@ -172,12 +179,7 @@ lock_checkpoint(Conn, Consumer, Partition) ->
 project_events(_Conn, _Partition, [], LastSeq, Mapping) ->
     {LastSeq, Mapping};
 project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(Event) ->
-    EventPartition = maps:get(partition_key, Event, undefined),
-    JournalSeq = maps:get(partition_seq, Event, undefined),
-    case EventPartition =:= Partition andalso is_integer(JournalSeq) andalso JournalSeq > 0 of
-        false -> elib_pg:abort({rollback, invalid_journal_event_position});
-        true -> ok
-    end,
+    JournalSeq = validate_event_position(Event, Partition),
     case msg_journal_c2c_event:decode(maps:get(payload, Event, undefined)) of
         {ok, Payload} ->
             case
