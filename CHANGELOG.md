@@ -16,6 +16,15 @@
 
 ### Added
 
+**企业集成与 OA / Enterprise Integration**
+
+- **企业应用解耦与第三方集成**：建立统一 Internal API v1 集成面，支持应用接入、集成凭证生命周期、企业组织绑定及可信目录来源管理。
+- **中央 OA 目录同步**：新增 INT-43～49，支持可信来源下企业首次初始化、部门/人员/企业任职增量同步、目录核对、成员离职检查、暂停与恢复；首次建企受可信来源配置约束，Owner Claim 采用策略 A。
+- **系统级集成认证**：新增 `ibs_` 系统凭证域及 HMAC-SHA256 认证，强化应用、凭证、来源、组织和资源归属校验。
+- **OA 双方向 SSO**：支持 IMBoy → OA 一次性 code 交换，以及 OA → IMBoy 入站登录票据、PKCE、账号关联和显式注册流程。
+- **集成质量验收**：新增 E2E01～13 端到端验收，覆盖企业绑定、目录同步、认证、Webhook、消息身份及自动通知安全边界。
+
+
 - **Journal-backed C2C（WAL-only 架构）**：C2C 文本消息经 imboy_journal（Ra 3.3.0 WAL-only）受理并由 projector 投影归档；PostgreSQL 停机期间核心聊天持续受理、恢复后精确追平——已通过 1815 秒真实停机演练（15123/15123 SERVER_ACK、ack_seq 端到端连续零断档、REST 离线补拉排空）。
 - `{imboy_journal, enabled}` 缺省 `false` 门控：未启用不加载 Journal/Projector 子进程；启动期 validate 校验 mode/data_dir，新增 release 生命周期守卫测试（5 例）。
 - Authorization Lease 撤权围栏：撤权三入口发布 lease fence，websocket 投递消费经 `authorized_recipient` 租约校验，无租约/异纪元/quorum 失败 fail-closed 丢弃。
@@ -28,6 +37,7 @@
 
 ### Changed
 
+- **企业集成行为解耦**：将企业群组、频道、Webhook、限流和消息发送从单一 OA 应用模型调整为可区分 Application/System/Human 身份的集成模型；平台按应用、凭证、可信来源、组织和资源归属进行校验。
 - imboy_journal 依赖升级至 WAL-only main（`4c2c07fd6e`）：journal 侧移除 `storage_engine/0` facade，projector 合同校验收敛为 required-consumer 检查，engine 前置改由 journal 自身启动期拒绝 legacy marker。
 - 本地起停收敛为单一入口 `scripts/dev_setup.sh`：原先独立的启动脚本重复实现了依赖预检与 `.env` 编辑（约 66 行），现全部合并；`README.en.md`、`docs/guides/operations/deployment/local-development.md` 的「先手填密码」步骤同步移除。
 

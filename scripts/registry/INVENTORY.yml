@@ -2570,6 +2570,12 @@
   purpose: "P2-04 api_docs 端口合同（8081 loopback / 8080 不冲突 / prod 不隐式启用）"
   evidence: "COMPOSE_GOVERNANCE_V2 P2-04"
 
+- path: test/scripts/imboy/test_api_internal_postman_collection.py
+  category: core
+  disposition: keep
+  purpose: "Internal API Postman Collection URL / dual credential HMAC structure contract"
+  evidence: "Internal API v1 Postman collection QA; POSTMAN_COLLECTION_QA.md"
+
 - path: test/scripts/imboy/test_attachment_lifecycle_v5_adapter_w3_evidence.py
   category: acceptance
   disposition: keep
