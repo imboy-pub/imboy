@@ -6038,3 +6038,130 @@ commit_cache_tx(Fun) ->
 record_cache_commit(_Conn, _Id, Action) ->
     put(channel_test_commit_actions, [Action | get(channel_test_commit_actions)]),
     ok.
+
+%% ===================================================================
+%% G-C13（2026-12-08 四链路复审）主腿：归档频道内容写路径一致性
+%% publish 已拒归档（channel.status≠1，do_publish_message）；pin/删/撤/编
+%% 四条写入口补同一状态门（guard_channel_status_writable），稳定错误码 980。
+%% ===================================================================
+
+-define(GC13_ARCHIVED_980, {error, {980, _}}).
+
+gc13_message_base_mocks() ->
+    [
+        {channel_message_ds, [
+            {find_by_id, 1, fun(991) ->
+                #{
+                    <<"id">> => 991,
+                    <<"channel_id">> => 11,
+                    <<"author_id">> => 1001,
+                    <<"created_at">> => <<"2026-02-22T10:00:00Z">>,
+                    <<"revoked">> => false
+                }
+            end},
+            {update, 2, fun(_, _) -> {ok, 1} end},
+            {delete, 1, fun(_Id) -> {ok, 1} end},
+            {revoke, 3, fun(_Id, _Uid, _At) -> {ok, 1} end},
+            {update_checked, 3, fun(_Id, _Data, _Msg) -> {ok, 1} end}
+        ]},
+        {channel_logic_common, [
+            {get_user_role, 2, fun(11, 1001) -> 0 end},
+            {resolve_channel_id, 1, fun(<<"11">>) -> 11 end}
+        ]},
+        {channel_ds, [
+            {find_by_id, 2, fun(11, <<"status">>) -> #{<<"status">> => 0} end}
+        ]},
+        {application, [
+            {get_env, 2, fun(App, Key) ->
+                case {App, Key} of
+                    {imboy, channel_edit_window_seconds} -> {ok, 86400};
+                    {imboy, channel_revoke_window_seconds} -> {ok, 120};
+                    _ -> undefined
+                end
+            end}
+        ]},
+        {elib_dt, [
+            {rfc3339_to, 2, fun(<<"2026-02-22T10:00:00Z">>, millisecond) -> 1708596000000 end},
+            {millisecond, 0, fun() -> 1708596060000 end},
+            {now, 0, fun() -> <<"2026-02-22T10:01:00Z">> end}
+        ]},
+        {channel_logic_notify, [
+            {notify_message_deleted, 2, fun(_, _) -> ok end},
+            {notify_message_revoked, 4, fun(_, _, _, _) -> ok end},
+            {notify_message_edited, 4, fun(_, _, _, _) -> ok end}
+        ]},
+        {moderation_business, [
+            {inspect_channel, 4, fun(_, _, _, _) -> allow end}
+        ]}
+    ].
+
+gc13_archived_channel_rejects_pin_message_test_() ->
+    MockConfigs = gc13_message_base_mocks(),
+    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
+        ?_test(begin
+            ?assertMatch(
+                ?GC13_ARCHIVED_980,
+                channel_logic_message:pin_message(1001, <<"991">>, true)
+            ),
+            ?assertEqual(0, meck:num_calls(channel_message_ds, update, 2))
+        end)
+    end}.
+
+gc13_archived_channel_rejects_delete_message_test_() ->
+    MockConfigs = gc13_message_base_mocks(),
+    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
+        ?_test(begin
+            ?assertMatch(
+                ?GC13_ARCHIVED_980,
+                channel_logic_message:delete_message(1001, <<"991">>)
+            ),
+            ?assertEqual(0, meck:num_calls(channel_message_ds, delete, 1))
+        end)
+    end}.
+
+gc13_archived_channel_rejects_revoke_message_test_() ->
+    MockConfigs = gc13_message_base_mocks(),
+    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
+        ?_test(begin
+            ?assertMatch(
+                ?GC13_ARCHIVED_980,
+                channel_logic_message:revoke_message(1001, <<"11">>, <<"991">>)
+            ),
+            ?assertEqual(0, meck:num_calls(channel_message_ds, revoke, 3))
+        end)
+    end}.
+
+gc13_archived_channel_rejects_edit_message_test_() ->
+    MockConfigs = gc13_message_base_mocks(),
+    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
+        ?_test(begin
+            ?assertMatch(
+                ?GC13_ARCHIVED_980,
+                channel_logic_message:edit_message(1001, <<"11">>, <<"991">>, <<"x">>)
+            ),
+            ?assertEqual(0, meck:num_calls(channel_message_ds, update_checked, 3))
+        end)
+    end}.
+
+gc13_message_mocks(Status) ->
+    %% 仅替换 channel_ds 的 status 行为（0=归档 / 1=活跃回归）
+    lists:map(
+        fun
+            ({channel_ds, _}) ->
+                {channel_ds, [
+                    {find_by_id, 2, fun(11, <<"status">>) -> #{<<"status">> => Status} end}
+                ]};
+            (Entry) ->
+                Entry
+        end,
+        gc13_message_base_mocks()
+    ).
+
+gc13_active_channel_allows_message_writes_test_() ->
+    MockConfigs = gc13_message_mocks(1),
+    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
+        ?_test(begin
+            ?assertEqual(ok, channel_logic_message:delete_message(1001, <<"991">>)),
+            ?assertEqual(1, meck:num_calls(channel_message_ds, delete, 1))
+        end)
+    end}.
