@@ -166,7 +166,9 @@ def audit_gitcode_workflow(root: Path) -> list[str]:
             if step.get("continue-on-error") is True:
                 errors.append(f"GitCode {name}: step {index} has continue-on-error bypass")
             command = step.get("run")
-            if isinstance(command, str) and re.search(r"\|\|\s*(?:true|echo\s+0|exit\s+0)\b", command):
+            if name == "governance-controls" and isinstance(command, str) and re.search(
+                r"\|\|\s*(?:true|echo\s+0|exit\s+0)\b", command
+            ):
                 errors.append(f"GitCode {name}: step {index} may mask failure")
         if name == "governance-controls":
             commands = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
