@@ -328,6 +328,12 @@
   purpose: "GOV-V2: audit mandatory workflow bypasses, test assurance approvals and ratchet baseline evidence"
   evidence: "quality.yml governance-controls job; test/scripts/test_governance_controls.py"
 
+- path: scripts/checks/docs/check_message_reliability_contracts.py
+  category: core
+  disposition: keep
+  purpose: "Validate independent C2C/C2G/C2S/S2C message reliability contracts and fail-closed runtime evidence claims"
+  evidence: "quality.yml message-reliability-contracts job; test/scripts/test_message_reliability_contracts.py"
+
 - path: scripts/checks/docs/check_rule_registry.py
   category: core
   disposition: keep

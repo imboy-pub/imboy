@@ -115,6 +115,34 @@ jobs:
         run: python3 scripts/checks/docs/check_governance_controls.py --repo-root .
 
   # ----------------------------------------------------------------
+  # 1e) Independent four-direction message reliability contract gate.
+  # Definition consistency is distinct from runtime acceptance; BLOCKED is
+  # recorded in the artifact and must never be interpreted as reliability PASS.
+  # ----------------------------------------------------------------
+  message-reliability-contracts:
+    name: Message reliability contract definitions (C2C/C2G/C2S/S2C)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install pinned contract parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Test fail-closed acceptance semantics
+        run: python3 -m unittest discover -s test/scripts -p 'test_message_reliability_contracts.py' -v
+      - name: Validate four contracts and test-to-source mappings
+        run: python3 scripts/checks/docs/check_message_reliability_contracts.py --repo-root . --report-json "$RUNNER_TEMP/message-reliability-contract-status.json"
+      - name: Upload contract status (runtime acceptance may remain BLOCKED)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: message-reliability-contract-status
+          path: ${{ runner.temp }}/message-reliability-contract-status.json
+          if-no-files-found: error
+          retention-days: 90
+
+  # ----------------------------------------------------------------
   # 1) Erlang lint — elvis 5.0.3 风格检查（不跑 dialyze/xref，那是业务 CI）
   # ----------------------------------------------------------------
   erlang-lint:

@@ -1,0 +1,164 @@
+schema_version: 1
+source_inventory: docs/engineering/pg30-t0-inventory.md
+protocol_contract: docs/reference/ws-protocol-contract.md
+historical_evidence:
+  m09: docs/engineering/receipts/m09-drill-receipt-v2.json
+  m10: docs/engineering/receipts/m10-1800s-drill-receipt.json
+  evidence_rule: "Historical receipts are candidate-bound; they are not PASS evidence for another commit or client build."
+contracts:
+  MSG-C2C:
+    direction: "client -> client"
+    inventory_complete: false
+    unclassified:
+      - "unmigrated conversation types, encrypted payloads, attachments, quotes and disappearing messages"
+      - "runtime plugin actions and client/device variants not enumerated in T0"
+    identity: "Preserve opaque client msg_id as the idempotency key; same key and same payload returns the original accepted identity/conv_seq; same key with different payload must conflict."
+    acceptance_point: "Legacy path: successful msg_store staging transaction. Journal-owned path: committed Ra append under the active partition owner. Unknown owner/commit outcome must not fall back to PG or issue a false acceptance ACK."
+    acknowledgement: "C2C_SERVER_ACK proves server acceptance only. CLIENT_ACK is per (msg_id, uid, did) delivery receipt; it is not proof of user-visible rendering."
+    ordering: "conv_seq is authoritative within a conversation. Message IDs and timestamps do not establish order. Action events must not overtake their target message."
+    retry: "Client send retry [3000, 5000, 10000, 20000] ms; server delivery retry [0, 3000] ms. Duplicate retry must not redeliver or repeat side effects."
+    persistence: "Ordinary accepted messages, revoke/edit/read state and device delivery receipts are durable. message_input is ephemeral presence. e2ee_room_key is opaque security material relay and needs separate device/key evidence."
+    authorization: "Friend/peer policy, sender identity and device identity are checked at acceptance. Journal lease validity/revocation and cold-login authorization are separate prerequisites."
+    unknown_outcome: "Lost ACK after commit must be resolved by same-ID retry returning the original receipt; timeout before known commit must not create a second logical message."
+    recovery: "Crash before append means no acceptance; crash after append must replay exactly once logically. PG recovery/projector must converge without duplicate rows, sequence gaps or invisible queue entries."
+    telemetry: "Record direction, opaque message id, conversation sequence, acceptance result, retry count and per-device receipt state; never log plaintext or E2EE keys."
+    actions:
+      - {action: "message (empty action)", class: durable, source: "pg30-t0-inventory.md C2C ordinary message"}
+      - {action: "message_revoke", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_edit", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_read", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_revoke_ack", class: control, source: "imboy_ws_action_registry; compatibility no-op requires effect verification"}
+      - {action: "message_edit_ack", class: control, source: "imboy_ws_action_registry; compatibility no-op requires effect verification"}
+      - {action: "message_read_ack", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_input", class: ephemeral, source: "imboy_ws_action_registry"}
+      - {action: "journal_c2c_lease", class: security_control, source: "imboy_ws_action_registry"}
+      - {action: "device_ack", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "e2ee_room_key", class: security_control, source: "imboy_ws_action_registry"}
+    tests:
+      - {id: C2C-ACCEPT-ACK, test: "test/logic/msg_c2c_logic_tests.erl", selector: "c2c_success_sends_server_ack_and_dispatch_test_", evidence: mocked_eunit}
+      - {id: C2C-DUPLICATE, test: "test/logic/msg_c2c_logic_tests.erl", selector: "c2c_duplicate_resend_acks_without_redelivery_test_", evidence: mocked_eunit}
+      - {id: C2C-STAGE-FAILURE, test: "test/logic/msg_c2c_logic_tests.erl", selector: "c2c_stage_failure_no_ack_no_dispatch_test_", evidence: mocked_eunit}
+      - {id: C2C-ACTION-REPLAY, test: "test/logic/msg_c2c_logic_tests.erl", selector: "c2c_edit_plain_offline_commits_and_replays_test_", evidence: mocked_eunit}
+      - {id: C2C-DEVICE-ACK, test: "test/repo/msg_delivery_ack_pg_tests.erl", selector: "two_devices(_)", evidence: real_postgresql}
+      - {id: C2C-PG-OUTAGE, test: "test/acceptance/delivery/c2c_pg_outage.py", selector: "async def exchange(", evidence: historical_websocket_postgresql_drill}
+      - {id: C2C-OUTAGE-RECOVERY, test: "test/acceptance/delivery/c2c_pg_outage.py", selector: "async def observe_outage(", evidence: historical_websocket_postgresql_drill}
+    runtime:
+      status: BLOCKED
+      blocked_reasons:
+        - "M10 receipt is bound to Backend commit 0712bf7ad0a12624f47280f7ff7ab58058d07fe1, not the current candidate."
+        - "M10 finding F-M10-01 remains unresolved: under overload a class of accepted messages was not visible through either online delivery or offline pull."
+        - "Current JSON/Protobuf paths, current client builds, real device ACK and lease/revocation evidence must be bound to one candidate."
+  MSG-C2G:
+    direction: "client -> group"
+    inventory_complete: false
+    unclassified:
+      - "group membership generation, mute/revoke and role changes under PG outage"
+      - "runtime plugin actions and full group fan-out delivery matrix"
+    identity: "Stable client msg_id/request identity; duplicate same-content submission returns the original logical group event and does not repeat fan-out; same id with changed content conflicts."
+    acceptance_point: "One authoritative transaction/append must bind authorization snapshot, group epoch, message identity, conv_seq and recipient snapshot. No acceptance ACK before that point."
+    acknowledgement: "C2G_SERVER_ACK proves acceptance, not that every group member/device received the event. CLIENT_ACK and group read cursor are distinct signals."
+    ordering: "Ordering is per group conversation sequence. Do not infer global order or reuse C2C ordering claims. Action order is constrained by target message and recipient generation."
+    retry: "Client send retry follows messageSendRetryIntervals. Current server delivery intervals are [0] for C2G; do not invent a retry loop. Fan-out retry must be independently idempotent."
+    persistence: "Ordinary group messages, edits, revokes and read cursor changes are durable. e2ee_room_key is opaque relay. Recipient snapshot and membership generation are part of the durable acceptance contract."
+    authorization: "Membership, role, mute, group E2EE policy and recipient visibility must be authoritative at acceptance. PG failure must not be interpreted as not-member or as permission granted."
+    unknown_outcome: "Same-ID retry resolves accepted-but-unacknowledged submissions. A partially completed fan-out must resume without duplicate member events."
+    recovery: "Projector and offline replay use committed recipient snapshots and group sequence; never recompute old visibility from current membership. Group ownership/epoch must fence PG and Journal dual writers."
+    telemetry: "Record group id, epoch, sequence, sender, recipient snapshot version, fan-out progress and per-device ACK without message plaintext."
+    actions:
+      - {action: "message (empty action)", class: durable, source: "pg30-t0-inventory.md C2G ordinary group message"}
+      - {action: "message_revoke", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_edit", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_read", class: durable, source: "imboy_ws_action_registry"}
+      - {action: "message_revoke_ack", class: control, source: "imboy_ws_action_registry"}
+      - {action: "message_edit_ack", class: control, source: "imboy_ws_action_registry"}
+      - {action: "e2ee_room_key", class: security_control, source: "imboy_ws_action_registry"}
+    tests:
+      - {id: C2G-ACCEPT-ACK, test: "test/logic/msg_c2g_logic_tests.erl", selector: "c2g_success_sends_server_ack_and_dispatch_test_", evidence: mocked_eunit}
+      - {id: C2G-DUPLICATE, test: "test/logic/msg_c2g_logic_tests.erl", selector: "c2g_duplicate_only_acks_without_downstream_side_effects_test_", evidence: mocked_eunit}
+      - {id: C2G-AUTHORIZATION, test: "test/logic/msg_c2g_logic_tests.erl", selector: "c2g_revoke_stage_forbidden_has_no_downstream_effects_test_", evidence: mocked_eunit}
+      - {id: C2G-ACTION-COMMIT, test: "test/logic/msg_c2g_logic_tests.erl", selector: "c2g_revoke_stages_with_committed_snapshot_test_", evidence: mocked_eunit}
+      - {id: C2G-OFFLINE-ORDER, test: "test/ds/msg_c2g_ds_tests.erl", selector: "offline_payload_case(", evidence: unit_eunit}
+      - {id: C2G-ACK, test: "test/msg_ack_logic_SUITE.erl", selector: "c2g_ack_marks_timeline", evidence: common_test}
+    runtime:
+      status: BLOCKED
+      blocked_reasons:
+        - "No current-candidate PostgreSQL outage drill proves group message acceptance, authorization and replay."
+        - "Group membership generation, revocation, recipient snapshot and cross-node fan-out are not proven by the C2C Journal receipt."
+        - "C2G server delivery retry remains [0]; fan-out retry semantics require explicit evidence."
+  MSG-C2S:
+    direction: "client -> server"
+    inventory_complete: false
+    unclassified:
+      - "all side-effecting C2S entrypoints outside the current sync and c2s_to_external helper paths"
+      - "runtime plugins and external service idempotency beyond the existing staging key"
+    identity: "Every side-effecting request carries a stable request/message idempotency key. Read-only sync uses request id for correlation and may be retried without advancing a cursor on error."
+    acceptance_point: "sync is a read-only query and has no durable message acceptance point. c2s_to_external stages the request synchronously before ACK/enqueue/API callback; helper reachability from production routing is not assumed."
+    acknowledgement: "sync_resp is correlated by in_reply_to and distinguishes empty success from storage_unavailable. C2S_SERVER_ACK for staged external work proves durable staging, not third-party completion."
+    ordering: "Sync cursor advancement is controlled by the client only after a successful complete response. Side-effecting external requests require per-request ordering only where the external provider contract requires it."
+    retry: "sync may retry on retryable storage error without advancing cursor. External side effects use bounded async retry; duplicate staged request must not invoke the external API twice."
+    persistence: "sync request/response is read-only and not a durable chat message. External side-effect requests are staged and queued before asynchronous provider invocation."
+    authorization: "Authenticate sender/device and authorize every conversation cursor before history read. Storage/authorization backend failure is explicit retryable failure, never empty success."
+    unknown_outcome: "A lost sync response is safe to retry with the same cursor. A lost external-work ACK is resolved by duplicate staging and must not repeat provider side effects."
+    recovery: "After process restart, staged external work resumes from the queue according to retry policy. sync resumes from the last client-committed cursor; storage error cannot be treated as an empty page."
+    telemetry: "Record request id, action, authorized cursor count, retryable result and external work state; do not log message content or provider credentials."
+    actions:
+      - {action: "to=sync", class: read_only, source: "src/logic/msg_c2s_logic.erl"}
+      - {action: "to=bot_*", class: unsupported, source: "src/logic/msg_c2s_logic.erl; deprecated response only"}
+      - {action: "c2s_to_external/5", class: side_effecting, source: "internal helper; current public route is not established by this contract"}
+      - {action: "C2S client ACK", class: control, source: "msg_ack_logic"}
+    tests:
+      - {id: C2S-SYNC-AUTH, test: "test/logic/msg_c2s_logic_tests.erl", selector: "handle_sync_rejects_unauthorized_c2c_test_", evidence: mocked_eunit}
+      - {id: C2S-SYNC-FAILURE, test: "test/logic/msg_c2s_logic_tests.erl", selector: "handle_sync_storage_failure_returns_explicit_retryable_error_test_", evidence: mocked_eunit}
+      - {id: C2S-EMPTY-VS-FAILURE, test: "test/logic/msg_c2s_logic_tests.erl", selector: "handle_sync_empty_success_distinct_from_failure_test_", evidence: mocked_eunit}
+      - {id: C2S-EXTERNAL-DUPLICATE, test: "test/logic/msg_c2s_logic_tests.erl", selector: "c2s_to_external_with_valid_data_succeeds_test_", evidence: mocked_eunit}
+      - {id: C2S-ACK-IDEMPOTENCY, test: "test/logic/msg_c2s_logic_tests.erl", selector: "c2s_client_ack_duplicate_calls_idempotent_test_", evidence: mocked_eunit}
+      - {id: C2S-ACK-SQL, test: "test/msg_ack_logic_SUITE.erl", selector: "c2s_ack_uses_parameterized_query", evidence: common_test}
+    runtime:
+      status: BLOCKED
+      blocked_reasons:
+        - "No current-candidate PostgreSQL outage evidence for sync authorization/history reads."
+        - "c2s_to_external/5 is an internal helper and is not proof of a currently reachable public C2S route."
+        - "Third-party side-effect replay and crash-after-provider-success behavior need an isolated provider fixture."
+  MSG-S2C:
+    direction: "server -> client"
+    inventory_complete: false
+    unclassified:
+      - "dynamic group_*, channel_*, moment_* and plugin-generated actions not yet exhaustively enumerated"
+      - "per-action persistence policy for all system, account, security and channel notifications"
+    identity: "Durable server-origin events require a stable event id and per-recipient/device delivery identity. Ephemeral events must declare no durable replay guarantee and have an explicit expiry/drop policy."
+    acceptance_point: "Durable S2C event is accepted only after its authoritative business transaction and message staging/persistence commit. Ephemeral events have no durable acceptance ACK."
+    acknowledgement: "CLIENT_ACK/CLIENT_ACK_CONFIRM is per-device delivery receipt, not proof that the user applied the business state. Business-state synchronization remains owned by the domain cursor/API."
+    ordering: "Ordering scope is per source aggregate or conversation as defined by that domain; no global order is implied across group/channel/moment/account actions."
+    retry: "Server delivery intervals are [0, 1500, 1500, 3000, 5000, 7000] ms for S2C. Offline pull is a separate recovery path; ephemeral actions do not enter durable retry."
+    persistence: "T0 groups durable deletion/system/account/security/channel notifications separately from ephemeral agent_task working/submitted/progress and llm_stream stream_delta. Final agent replies are durable message content. Each action's save policy still requires source transaction verification."
+    authorization: "Recipient and device targeting must be checked against current account/tenant/security scope. Revocation/security events cannot rely solely on best-effort online push."
+    unknown_outcome: "Duplicate delivery is expected and deduplicated by stable event id and device receipt. A sender-side retry must not duplicate the originating business mutation."
+    recovery: "Durable events replay from per-device offline storage after reconnect. Ephemeral events may be dropped on disconnect and must not be represented as durable chat history."
+    telemetry: "Record action family, event id, recipient/device, save policy, retry outcome and expiry; never include secrets or private message content."
+    actions:
+      - {action: "C2C_DEL_EVERYONE", class: durable, source: "src/logic/msg_s2c_logic.erl"}
+      - {action: "C2G_DEL_FOR_ME", class: durable, source: "src/logic/msg_s2c_logic.erl"}
+      - {action: "C2G_DEL_EVERYONE", class: durable, source: "src/logic/msg_s2c_logic.erl"}
+      - {action: "e2ee_key_changed_ack", class: security_control, source: "src/logic/msg_s2c_logic.erl; current implementation logs and responds"}
+      - {action: "group_member_*", class: durable, source: "pg30-t0-inventory.md group system notifications"}
+      - {action: "logged_another_device/user_cancel/e2ee_device_key_changed/e2ee_trust_changed", class: security_control, source: "pg30-t0-inventory.md account and key notifications"}
+      - {action: "message_reaction/message_pinned/conversation_pin_*", class: durable, source: "pg30-t0-inventory.md message and conversation notifications"}
+      - {action: "channel_*", class: durable, source: "pg30-t0-inventory.md channel notifications"}
+      - {action: "agent_task_observer working/submitted/progress", class: ephemeral, source: "pg30-t0-inventory.md backend agent events"}
+      - {action: "llm_stream stream_delta", class: ephemeral, source: "pg30-t0-inventory.md streaming events"}
+      - {action: "ai_agent_reply/ai_agent_group_reply", class: durable, source: "pg30-t0-inventory.md final agent replies"}
+      - {action: "moment_logic_notify dynamic actions", class: unknown, source: "pg30-t0-inventory.md; action names incomplete"}
+      - {action: "pull_offline_msg", class: control, source: "ws-protocol-contract.md"}
+    tests:
+      - {id: S2C-SEND-STAGE, test: "test/logic/msg_s2c_logic_tests.erl", selector: "send_system_message_success_test_", evidence: mocked_eunit}
+      - {id: S2C-OFFLINE-PULL, test: "test/logic/msg_s2c_logic_tests.erl", selector: "s2c_with_pull_offline_msg_action_test_", evidence: mocked_eunit}
+      - {id: S2C-DELETE-AUTH, test: "test/logic/msg_s2c_logic_tests.erl", selector: "c2g_del_everyone_rejects_non_owner_test_", evidence: mocked_eunit}
+      - {id: S2C-UNKNOWN-ACTION, test: "test/logic/msg_s2c_logic_tests.erl", selector: "s2c_unknown_action_returns_unknown_action_test_", evidence: mocked_eunit}
+      - {id: S2C-DEVICE-ACK, test: "test/repo/msg_delivery_ack_pg_tests.erl", selector: "s2c_save_lifecycle(_)", evidence: real_postgresql}
+      - {id: S2C-ACK-CT, test: "test/msg_ack_logic_SUITE.erl", selector: "s2c_ack_deletes_offline_msg", evidence: common_test}
+    runtime:
+      status: BLOCKED
+      blocked_reasons:
+        - "No current-candidate outage and reconnect replay evidence for the complete durable S2C action inventory."
+        - "T0 explicitly leaves dynamic action families and per-action save policies incomplete."
+        - "Security/account notification revocation and recipient/device targeting require independent evidence."
