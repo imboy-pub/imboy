@@ -33,7 +33,7 @@ class GitleaksGateTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="imboy-gitleaks-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for name in (".gitleaks.toml", ".gitleaksignore"):
+        for name in (".gitleaks.toml", ".gitleaks-worktree.toml", ".gitleaksignore"):
             shutil.copyfile(ROOT / name, self.root / name)
         self.env = {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", "LANG")
                     if name in os.environ}
@@ -125,6 +125,33 @@ class GitleaksGateTest(unittest.TestCase):
         self.assertEqual(self.run_step(CURRENT).returncode, 0)
         self.assertEqual(self.run_step(HISTORY).returncode, 1)
 
+    def test_successful_history_scan_requires_a_valid_empty_report(self):
+        binary = self.root / "bin/gitleaks"
+        binary.parent.mkdir()
+        binary.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, sys\n'
+            'from pathlib import Path\n'
+            'report = Path(sys.argv[sys.argv.index("--report-path") + 1])\n'
+            'report.write_text(os.environ["TEST_REPORT"])\n'
+        )
+        binary.chmod(0o755)
+        self.env["PATH"] = str(binary.parent) + os.pathsep + self.env["PATH"]
+        for report in ("", "{", "{}", '[{"RuleID":"generic-api-key"}]', "[]"):
+            with self.subTest(report=report):
+                self.env["TEST_REPORT"] = report
+                result = self.run_step(HISTORY)
+                self.assertEqual(result.returncode == 0, report == "[]", result.stderr)
+
+    def test_history_step_rejects_an_unbound_ignore_even_with_a_clean_tree(self):
+        self.commit()
+        self.assertEqual(self.run_step(HISTORY).returncode, 0)
+        with (self.root / ".gitleaksignore").open("a") as stream:
+            stream.write("config/gate.env:generic-api-key:3\n")
+        result = self.run_step(HISTORY)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected a commit-bound history fingerprint", result.stderr)
+
     def test_invalid_configuration_is_an_execution_failure(self):
         (self.root / ".gitleaks.toml").write_text("not valid TOML [\n")
         for name in (HISTORY, CURRENT):
@@ -172,6 +199,39 @@ class GitleaksGateTest(unittest.TestCase):
             and finding["RuleID"] == "generic-api-key"
             for finding in findings
         ))
+
+    def test_receipt_worktree_exemption_requires_reviewed_path_field_and_digest(self):
+        relative = "docs/engineering/receipts/rtc-dual-session-probe-receipt.json"
+        receipt = self.root / relative
+        receipt.parent.mkdir(parents=True)
+        original = (ROOT / relative).read_text()
+        receipt.write_text(original)
+        self.assertEqual(self.run_step(CURRENT).returncode, 0)
+
+        duplicate = receipt.with_name("receipt-copy.json")
+        duplicate.write_text(original)
+        self.assertEqual(self.run_step(CURRENT).returncode, 1)
+        duplicate.unlink()
+
+        snapshots = json.loads(original)["journal_ledger"]["read_rtc_call_snapshots_after_recovery"]
+        for call in ("call1", "call2"):
+            digest = snapshots[call]["call_key"]
+            with self.subTest(call=call, changed="value"):
+                receipt.write_text(original.replace(digest, self.canary_token()))
+                self.assertEqual(self.run_step(CURRENT).returncode, 1)
+            with self.subTest(call=call, changed="field"):
+                field = f'"call_key": "{digest}"'
+                receipt.write_text(original.replace(field, f'"api_key": "{digest}"'))
+                self.assertEqual(self.run_step(CURRENT).returncode, 1)
+
+        # A fresh commit containing even the reviewed values still needs its
+        # own history fingerprints. A clean directory scan cannot exempt it.
+        receipt.write_text(original)
+        self.commit()
+        self.assertEqual(self.run_step(HISTORY).returncode, 1)
+        lines = {f["StartLine"] for f in self.history_findings()
+                 if f["File"] == relative and f["RuleID"] == "generic-api-key"}
+        self.assertEqual(lines, {65, 66})
 
     def test_new_secret_at_historical_vector_path_is_not_exempt(self):
         entries = [line for line in (ROOT / ".gitleaksignore").read_text().splitlines()
