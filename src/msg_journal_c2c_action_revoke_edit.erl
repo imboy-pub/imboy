@@ -5,14 +5,19 @@ freeze v1).
 
 Acceptance-time window judgment: the WS handler decides with the **server
 clock** at acceptance time (`judged_at`), so the decision happens while BEAM is
-running — even when PostgreSQL is down (short-stop probe). A passing judgment
-is committed to the Journal as `message.c2c.action.v1` and acknowledged with
-`{accepted, judged_at}`. After recovery the projector (in
-`msg_journal_c2c_action_revoke_edit_projection`) trusts that acceptance-time
-judgment, re-verifies the same window against the **authoritative PG
-created_at** (a forged widened window is logged as `window_violation` and
-refused), and replays the action through the existing replay-safe PG action
-logic (`msg_c2c_ds:commit_action/7`).
+running — even when PostgreSQL is down (short-stop probe). Before judging, the
+handler verifies the target's birth time from the **journal record itself**
+(bounded backward scan of the conversation's `c2c:` message partition for the
+target msg_id; the window bounds the scan — a 120s revoke can only target
+events newer than `judged_at - window`): the journal is the upstream authority
+PG's `accepted_at` is projected FROM. A passing judgment is committed to the
+Journal as `message.c2c.action.v1` and acknowledged with `{accepted,
+judged_at}`. After recovery the projector (in
+`msg_journal_c2c_action_revoke_edit_projection`) re-verifies the window with
+the FUSED guard — `commit_action_tx/9` anchors the PG-side window at the
+frozen `judged_at` against the PG-authoritative target time — so a forged
+widened window is refused at the effect with no separate lookup, and the
+action replays through the existing replay-safe PG action logic.
 
 Contract (freeze v1):
   - event_type = `message.c2c.action.v1`;
@@ -27,11 +32,14 @@ Contract (freeze v1):
     msg_c2c_logic:trusted_window_decision). Missing client
     `target_created_at` fails closed (rejected).
 
-The client frame carries `target_created_at` from its local store for the
-provisional judgment only. The authoritative check at projection time uses the
-PG stored created_at with the **frozen `judged_at`**, so a legitimately
-accepted action is not spuriously expired by recovery lag, while a lying
-claim cannot widen the window.
+Time anchors (wedge-fix round 2 — the client claim is no longer trusted):
+  1. journal birth verified → judged against the journal server timestamp;
+  2. scan definitively covers the window bound without the target → rejected
+     `target_not_found` at admission (forged fresh claim, ancient or
+     nonexistent target — never enters the WAL);
+  3. journal read unavailable / page cap hit → provisional judgment on the
+     client claim (event marked `birth_source=client_claim`); the fused PG
+     guard at projection is the anti-forgery backstop.
 
 Unsupported classes fail closed: E2EE (ciphertext) frames and non-text edits
 are rejected at acceptance (E2EE-in-WAL is an owner-marked TODO for a separate
@@ -42,10 +50,10 @@ Wire receipts (FRAME_TYPE_MSG_S2C shapes, devack-isomorphic):
     `partition_key`, `correlation=event_id`;
   - rejected: `journal_action_rejected` with `status=rejected` and a
     SCREAMING_SNAKE `reason` (`WINDOW_EXPIRED`,
-    `MISSING_TARGET_CREATED_AT`, `INVALID_FRAME`, `ACTION_JOURNAL_TRANSIENT`,
-    `AUTH_CONTEXT_INVALID`). Journal unreachability answers TRANSIENT so the
-    client's retry queue backs off; the deterministic id keeps retries
-    idempotent.
+    `MISSING_TARGET_CREATED_AT`, `TARGET_NOT_FOUND`, `INVALID_FRAME`,
+    `ACTION_JOURNAL_TRANSIENT`, `AUTH_CONTEXT_INVALID`). Journal
+    unreachability answers TRANSIENT so the client's retry queue backs off;
+    the deterministic id keeps retries idempotent.
 """.
 
 -export([
@@ -69,6 +77,14 @@ Wire receipts (FRAME_TYPE_MSG_S2C shapes, devack-isomorphic):
 %% freeze v1 §3: revoke 2 minutes, edit 24 hours (accepted-time basis).
 -define(REVOKE_WINDOW_MS, 120000).
 -define(EDIT_WINDOW_MS, 86400000).
+%% Admission-time journal birth scan (wedge-fix round 2): the window bounds
+%% the scan, a page-granular stop needs a skew margin (NTP between BEAM and
+%% the Ra nodes), and the cap keeps a busy 24h edit scan bounded (cap hit =
+%% unverifiable = provisional claim judgment; the fused PG guard backstops).
+-define(BIRTH_SCAN_SKEW_MS, 10000).
+-define(BIRTH_SCAN_MAX_PAGES, 10).
+-define(BIRTH_SCAN_PAGE_SIZE, 200).
+-define(C2C_MSG_EVENT_TYPE, <<"message.c2c.accepted">>).
 
 %% ===================================================================
 %% WS entries (registered in imboy_ws_action_registry:
@@ -255,9 +271,33 @@ window_ms(?ACTION_EDIT) -> ?EDIT_WINDOW_MS.
 
 judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Claimed, Frame) ->
     Now = now_ms(),
-    case window_decision(Action, Now, Claimed) of
+    case journal_birth_verify(Action, Now, Uid, PeerId, Target) of
+        {verified, BirthMs} ->
+            judge_and_append(
+                Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, journal, BirthMs
+            );
+        definitive_not_found ->
+            %% The authoritative scan covered the whole window bound without
+            %% finding the target: forged fresh claim, ancient or nonexistent
+            %% message — the action cannot be admitted and never enters the
+            %% WAL (wedge prevention at the source).
+            {reply, reject_reply(MsgId, To, Action, Target, target_not_found, Now)};
+        unverifiable ->
+            %% Journal read unavailable or scan cap hit: provisional judgment
+            %% on the client claim (frozen v1 behavior); the event is marked
+            %% and the fused PG guard at projection is the anti-forgery
+            %% backstop.
+            judge_and_append(
+                Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, client_claim, Claimed
+            )
+    end.
+
+judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, BirthSource, BirthMs) ->
+    case window_decision(Action, Now, BirthMs) of
         ok ->
-            append_to_journal(Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame);
+            append_to_journal(
+                Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, BirthSource, BirthMs
+            );
         {expired, _ExpiredAt} ->
             {reply, reject_reply(MsgId, To, Action, Target, window_expired, Now)};
         {error, invalid_created_at} ->
@@ -269,7 +309,9 @@ judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Claimed, Frame) ->
 %% Steps: durable append to the Journal (Ra quorum). Machine idempotency —
 %% deterministic event id — answers a duplicate with the same-shape accepted
 %% receipt (freeze v1 §1/§3).
-append_to_journal(Action, MsgId, Uid, Did, To, PeerId, Target, JudgedAt, Frame) ->
+append_to_journal(
+    Action, MsgId, Uid, Did, To, PeerId, Target, JudgedAt, Frame, BirthSource, BirthMs
+) ->
     EventId = event_id(Uid, PeerId, Action, Target),
     Partition = partition_key(Uid, PeerId),
     JournalEvent = #{
@@ -279,7 +321,8 @@ append_to_journal(Action, MsgId, Uid, Did, To, PeerId, Target, JudgedAt, Frame) 
         schema_version => ?SCHEMA_VERSION,
         event_type => ?EVENT_TYPE,
         producer_id => ?PRODUCER_ID,
-        payload => event_payload(Uid, Did, PeerId, Action, Target, JudgedAt, Frame)
+        payload =>
+            event_payload(Uid, Did, PeerId, Action, Target, JudgedAt, Frame, BirthSource, BirthMs)
     },
     Transient = fun(InternalReason) ->
         %% Internal detail stays in the log; the wire keeps the minimal shape.
@@ -307,7 +350,7 @@ append_to_journal(Action, MsgId, Uid, Did, To, PeerId, Target, JudgedAt, Frame) 
             Transient(journal_unavailable)
     end.
 
-event_payload(Uid, Did, PeerId, Action, Target, JudgedAt, Frame) ->
+event_payload(Uid, Did, PeerId, Action, Target, JudgedAt, Frame, BirthSource, BirthMs) ->
     jsone:encode(
         #{
             <<"env">> => ?DEFAULT_ENV,
@@ -321,9 +364,21 @@ event_payload(Uid, Did, PeerId, Action, Target, JudgedAt, Frame) ->
             %% deterministic event id above stays the Journal identity only —
             %% the receipt column is varchar(50) and cannot hold two TSIDs.
             <<"request_msg_id">> => maps:get(request_msg_id, Frame),
-            %% Provisional client claim; the projector re-judges with the
-            %% authoritative PG created_at and this event's frozen judged_at.
+            %% Provisional client claim; the projector's fused PG guard
+            %% re-judges the window with this event's frozen judged_at and the
+            %% PG-authoritative target time.
             <<"target_created_at">> => maps:get(claimed_created_at, Frame),
+            %% Where the admission-time judgment basis came from:
+            %% `journal` = the journal record's server timestamp (authoritative
+            %% upstream of the PG accepted_at projection); `client_claim` =
+            %% unverifiable at admission (journal read failed / page cap) and
+            %% the fused PG guard is the only backstop.
+            <<"birth_source">> =>
+                case BirthSource of
+                    journal -> <<"journal">>;
+                    client_claim -> <<"client_claim">>
+                end,
+            <<"birth_ms">> => BirthMs,
             <<"content">> => maps:get(content, Frame, <<>>),
             <<"judged_at">> => JudgedAt,
             <<"protocol_version">> => ?PROTOCOL_VERSION
@@ -367,6 +422,173 @@ reject_partition(To) ->
     case parse_peer(To) of
         {ok, PeerId} -> <<"act:*:", (integer_to_binary(PeerId))/binary>>;
         _ -> <<>>
+    end.
+
+%% ===================================================================
+%% Admission-time journal birth verification (wedge-fix round 2)
+%% ===================================================================
+
+%% Verify the target message's birth time from the journal record before the
+%% window judgment: bounded backward scan of the conversation's `c2c:` message
+%% partition (same builder the writer used) for the target msg_id. The window
+%% itself bounds the scan — an in-window revoke can only target events newer
+%% than `judged_at - window - skew`, so a forged fresh claim finds nothing in
+%% that range and is rejected at admission, never entering the WAL.
+%%
+%% Verdicts:
+%%   - {verified, BirthMs}: the journal record's server timestamp
+%%     (accepted_at > server_ts > created_at — mirrors
+%%     msg_store_repo:resolve_accepted_ms) — the authoritative basis;
+%%   - definitive_not_found: the scan covered the whole window bound (or the
+%%     partition never existed / reached seq 1) without the target — forged,
+%%     ancient or nonexistent target, fail closed;
+%%   - unverifiable: journal read failed or page cap hit before covering the
+%%     bound — provisional claim judgment, fused PG guard backstops.
+-spec journal_birth_verify(binary(), integer(), integer(), integer(), binary()) ->
+    {verified, integer()} | definitive_not_found | unverifiable.
+journal_birth_verify(Action, JudgedAt, Uid, PeerId, Target) ->
+    Partition = msg_journal_writer:c2c_partition_key(Uid, PeerId),
+    BoundMs = JudgedAt - window_ms(Action) - ?BIRTH_SCAN_SKEW_MS,
+    case journal_partition_head(Partition) of
+        {ok, Head} when is_integer(Head), Head > 0 ->
+            scan_pages(Partition, Head, Target, BoundMs, ?BIRTH_SCAN_MAX_PAGES);
+        {ok, 0} ->
+            %% Partition never existed: no journal-mode message was ever
+            %% appended for this conversation — a young in-window target is
+            %% impossible (cutover long past), so the claim is false or the
+            %% message is ancient. Either way fail closed.
+            definitive_not_found;
+        _ ->
+            unverifiable
+    end.
+
+scan_pages(_Partition, _High, _Target, _BoundMs, PagesLeft) when PagesLeft =< 0 ->
+    unverifiable;
+scan_pages(Partition, High, Target, BoundMs, PagesLeft) ->
+    Limit = ?BIRTH_SCAN_PAGE_SIZE,
+    FromSeq = max(1, High - Limit + 1),
+    case read_birth_page(Partition, FromSeq, Limit) of
+        {ok, Events} ->
+            case scan_events(Events, Target, undefined) of
+                {match, BirthMs} when is_integer(BirthMs), BirthMs > 0 ->
+                    {verified, BirthMs};
+                {match, _Unparseable} ->
+                    %% Found the target but its record carries no usable time:
+                    %% cannot judge authoritatively — degrade, don't guess.
+                    unverifiable;
+                {none, Min} ->
+                    case page_covered_bound(Min, BoundMs) of
+                        true ->
+                            %% The whole page is older than the window bound;
+                            %% everything further back is older still.
+                            definitive_not_found;
+                        _ ->
+                            case FromSeq of
+                                1 ->
+                                    definitive_not_found;
+                                _ ->
+                                    scan_pages(
+                                        Partition, FromSeq - 1, Target, BoundMs, PagesLeft - 1
+                                    )
+                            end
+                    end
+            end;
+        error ->
+            unverifiable
+    end.
+
+page_covered_bound(MinMs, BoundMs) when is_integer(MinMs) -> MinMs < BoundMs;
+page_covered_bound(_, _) -> false.
+
+%% Walk one page: {match, BirthMsOrUndefined} stops the scan; none carries the
+%% minimum parseable birth on the page for the page-granular bound stop.
+scan_events([], _Target, Min) ->
+    {none, Min};
+scan_events([Event | Rest], Target, Min) ->
+    case birth_from_event(Event, Target) of
+        {match, Birth} ->
+            {match, Birth};
+        {no_match, Birth} ->
+            scan_events(Rest, Target, min_birth_ms(Min, Birth))
+    end.
+
+birth_from_event(Event, Target) when is_map(Event) ->
+    case maps:get(event_type, Event, undefined) =:= ?C2C_MSG_EVENT_TYPE of
+        false ->
+            {no_match, undefined};
+        true ->
+            try jsone:decode(maps:get(payload, Event, undefined), [{object_format, map}]) of
+                #{<<"msg_id">> := MsgId} = Payload when is_binary(MsgId) ->
+                    Birth = resolve_event_birth_ms(Payload),
+                    case MsgId =:= Target of
+                        true -> {match, Birth};
+                        false -> {no_match, Birth}
+                    end;
+                _ ->
+                    {no_match, undefined}
+            catch
+                _:_ ->
+                    {no_match, undefined}
+            end
+    end;
+birth_from_event(_, _) ->
+    {no_match, undefined}.
+
+%% Same trust hierarchy as msg_store_repo:resolve_accepted_ms — accepted_at is
+%% the trusted server acceptance stamp, server_ts/created_at are low-trust
+%% fallbacks; all arrive as RFC3339 binaries.
+resolve_event_birth_ms(Payload) ->
+    resolve_event_birth_ms([<<"accepted_at">>, <<"server_ts">>, <<"created_at">>], Payload).
+
+resolve_event_birth_ms([], _Payload) ->
+    undefined;
+resolve_event_birth_ms([Key | Rest], Payload) ->
+    case maps:get(Key, Payload, undefined) of
+        Bin when is_binary(Bin) ->
+            try elib_dt:rfc3339_to(Bin, millisecond) of
+                Ms when is_integer(Ms), Ms > 0 -> Ms;
+                _ -> resolve_event_birth_ms(Rest, Payload)
+            catch
+                _:_ -> resolve_event_birth_ms(Rest, Payload)
+            end;
+        _ ->
+            resolve_event_birth_ms(Rest, Payload)
+    end.
+
+min_birth_ms(undefined, Birth) ->
+    case is_integer(Birth) of
+        true -> Birth;
+        false -> undefined
+    end;
+min_birth_ms(Min, Birth) when is_integer(Min), is_integer(Birth) ->
+    min(Min, Birth);
+min_birth_ms(Min, _) ->
+    Min.
+
+read_birth_page(Partition, FromSeq, Limit) ->
+    try imboy_journal:read_partition_page(Partition, FromSeq, Limit, journal_timeout()) of
+        {ok, {ok, Events}, _Leader} when is_list(Events) -> {ok, Events};
+        {ok, Events, _Leader} when is_list(Events) -> {ok, Events};
+        _ -> error
+    catch
+        _:_ -> error
+    end.
+
+journal_partition_head(Partition) ->
+    try imboy_journal:list_partitions() of
+        {ok, Partitions} when is_list(Partitions) ->
+            case lists:keyfind(Partition, 1, Partitions) of
+                {Partition, HighSeq} when is_integer(HighSeq), HighSeq >= 0 ->
+                    {ok, HighSeq};
+                {Partition, _Malformed} ->
+                    error;
+                false ->
+                    {ok, 0}
+            end;
+        _ ->
+            error
+    catch
+        _:_ -> error
     end.
 
 %% ===================================================================

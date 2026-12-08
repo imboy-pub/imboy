@@ -46,7 +46,7 @@ project_batch(ConsumerId, <<"act:", _/binary>> = Partition, Events) when
     %% moves forward, so a concurrently advanced checkpoint converges.
     case read_checkpoint(ConsumerId, Partition) of
         {ok, Baseline} ->
-            case apply_events(Partition, Events, Baseline) of
+            case apply_events(ConsumerId, Partition, Events, Baseline) of
                 {ok, LastProjected} ->
                     advance_checkpoint(ConsumerId, Partition, LastProjected);
                 {error, _} = Error ->
@@ -64,12 +64,12 @@ project_batch(_, _, _) ->
 %% Event fold (no outer tx: DS functions own their connections)
 %% ===================================================================
 
-apply_events(Partition, Events, Baseline) ->
-    fold(Partition, Events, Baseline, sets:new([{version, 2}])).
+apply_events(ConsumerId, Partition, Events, Baseline) ->
+    fold(ConsumerId, Partition, Events, Baseline, sets:new([{version, 2}])).
 
-fold(_Partition, [], LastSeq, _SeenIds) ->
+fold(_ConsumerId, _Partition, [], LastSeq, _SeenIds) ->
     {ok, LastSeq};
-fold(Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event) ->
+fold(ConsumerId, Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event) ->
     case event_position(Event, Partition) of
         {ok, JournalSeq} when JournalSeq > LastSeq + 1 ->
             {error, {pg_projector_sequence_gap, LastSeq, JournalSeq}};
@@ -84,11 +84,12 @@ fold(Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event) ->
                         "partition=~ts seq=~p event_id=~ts",
                         [Partition, JournalSeq, EventId]
                     ),
-                    fold(Partition, Rest, JournalSeq, SeenIds);
+                    fold(ConsumerId, Partition, Rest, JournalSeq, SeenIds);
                 false ->
-                    case apply_one(EventId, Partition, JournalSeq, Event) of
+                    case apply_one(ConsumerId, EventId, Partition, JournalSeq, Event) of
                         ok ->
                             fold(
+                                ConsumerId,
                                 Partition,
                                 Rest,
                                 JournalSeq,
@@ -100,7 +101,7 @@ fold(Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event) ->
                                 "action event partition=~ts seq=~p reason=~p",
                                 [Partition, JournalSeq, Reason]
                             ),
-                            fold(Partition, Rest, JournalSeq, SeenIds);
+                            fold(ConsumerId, Partition, Rest, JournalSeq, SeenIds);
                         {error, _} = Error ->
                             Error
                     end
@@ -108,7 +109,7 @@ fold(Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event) ->
         {error, _} = Error ->
             Error
     end;
-fold(_Partition, [_ | _], _LastSeq, _SeenIds) ->
+fold(_ConsumerId, _Partition, [_ | _], _LastSeq, _SeenIds) ->
     {error, invalid_journal_event}.
 
 %% Shared position guard (same contract as the c2c/devack lanes): the event
@@ -128,7 +129,7 @@ event_id(Event) ->
         _ -> <<>>
     end.
 
-apply_one(EventId, Partition, JournalSeq, Event) ->
+apply_one(ConsumerId, EventId, Partition, JournalSeq, Event) ->
     case msg_journal_c2c_action:decode_event(maps:get(payload, Event, undefined)) of
         {ok, Action} ->
             case apply_read_model(Action) of
@@ -149,7 +150,7 @@ apply_one(EventId, Partition, JournalSeq, Event) ->
             case
                 elib_pg:with_tx(fun(Conn) ->
                     msg_journal_c2c_action_revoke_edit_projection:apply_event_tx(
-                        Conn, Partition, JournalSeq, Event
+                        ConsumerId, Conn, Partition, JournalSeq, Event
                     )
                 end)
             of

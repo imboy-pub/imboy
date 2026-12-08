@@ -10,12 +10,17 @@ revoke/edit action channel —
   - re-projection / deterministic rebuild is replay-safe (duplicate receipt
     path, zero new effects);
   - a forged widened window (fresh `target_created_at` claim over an old PG
-    created_at) is refused as window_violation: no receipt row, checkpoint
-    still advances (refuse the action, never wedge the partition);
+    target time) is refused by the FUSED guard (commit_action_tx/9, judged_at
+    anchor): no receipt row, checkpoint still advances (refuse the action,
+    never wedge the partition);
   - a revoke terminal state beats a later edit (best-effort refusal);
   - a corrupt action event is isolated (WARN + skip + advance);
   - a target not yet projected is retryable (`act_target_pending`, checkpoint
-    holds) and resolves once the target lands.
+    holds) and resolves once the target lands;
+  - a permanently absent target is refused once the conversation's `c2c:`
+    message partition is drained (journal head <= checkpoint): skip + advance,
+    never a wedge; while the journal head is ahead of the checkpoint the
+    target is still retryable (act_target_pending).
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -30,23 +35,19 @@ projection_suite_test_() ->
 
 pure_suite_test_() ->
     [
-        %% Boundary semantics mirror msg_c2c_logic:trusted_window_decision.
-        ?_assertEqual(ok, authoritative_window(1000, 1000 - 100, 200)),
-        ?_assertEqual(ok, authoritative_window(1000, 1000 - 200, 200)),
-        ?_assertMatch(
-            {violation, #{window_ms := 200, delta_ms := 201}},
-            authoritative_window(1000, 1000 - 201, 200)
-        ),
-        %% A future authoritative created_at (nonsense data) can never widen a
-        %% refused window into a pass: negative delta stays inside — the
-        %% decision is only ever wrong on the safe side.
-        ?_assertEqual(ok, authoritative_window(1000, 1000 + 5000, 200)),
-        ?_assertMatch(
-            {error, no_authoritative_time},
-            authoritative_window(1000, 0, 200)
-        ),
-        ?_assertMatch({ok, _}, created_at_to_ms(<<"2026-12-08 12:00:00+00">>)),
-        ?_assertMatch({error, no_authoritative_time}, created_at_to_ms(null))
+        %% Boundary semantics live in the admission suite (window_decision);
+        %% the projection's fused guard is exercised end-to-end by the lie leg
+        %% (window_violation_authoritative refusal) in run_suite below.
+        %% Journal-drain verdict (wedge fix): drained iff head <= checkpoint;
+        %% a head ahead of the checkpoint keeps the retry (target in flight).
+        ?_assertEqual(drained, drain_decision(0, 0)),
+        ?_assertEqual(drained, drain_decision(3, 5)),
+        ?_assertEqual(drained, drain_decision(5, 5)),
+        ?_assertEqual(pending, drain_decision(6, 5)),
+        %% The REAL windows passed into the fused commit_action_tx/9 guard
+        %% mirror the acceptance-time freeze v1 §3 windows.
+        ?_assertEqual(120000, window_ms(<<"revoke">>)),
+        ?_assertEqual(86400000, window_ms(<<"edit">>))
     ].
 
 run_suite(Conn) ->
@@ -162,8 +163,40 @@ run_suite(Conn) ->
         ok = insert_target(Conn, T6, Uid, Peer, 6, Now - 1000),
         ?assertEqual(ok, project_batch(Partition, PendingBatch)),
         {ok, [_]} = receipt_row(Conn, <<"pend-req-1">>),
-        ?assertMatch({ok, [#{<<"last_partition_seq">> := 8}]}, checkpoint_row(Conn, Partition))
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 8}]}, checkpoint_row(Conn, Partition)),
+
+        %% --- 8. Drained message partition: a permanently absent target is
+        %%        refused (skip + advance), never a wedge. Leg 7 above doubles
+        %%        as the degraded-verdict regression: with no journal node the
+        %%        drain verdict is undecidable and degrades to the retry. -----
+        T7 = <<"act-p-t7-", (integer_to_binary(Uid))/binary>>,
+        C2cPartition = msg_journal_writer:c2c_partition_key(Uid, Peer),
+        ok = meck:new(imboy_journal, [no_link, passthrough]),
+        meck:expect(imboy_journal, list_partitions, fun() ->
+            {ok, [{C2cPartition, 0}]}
+        end),
+        MissingBatch = [
+            event(Partition, 9, T7, <<"miss-req-1">>, <<"revoke">>, <<>>, Now - 1000, Now + 4)
+        ],
+        ?assertEqual(ok, project_batch(Partition, MissingBatch)),
+        ?assertEqual({ok, []}, receipt_row(Conn, <<"miss-req-1">>)),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition)),
+
+        %% --- 9. Head ahead of checkpoint: the target may still land, so the
+        %%        batch aborts retryable and the checkpoint holds -------------
+        meck:expect(imboy_journal, list_partitions, fun() ->
+            {ok, [{C2cPartition, 42}]}
+        end),
+        StillPending = [
+            event(Partition, 10, T7, <<"miss-req-2">>, <<"revoke">>, <<>>, Now - 1000, Now + 4)
+        ],
+        ?assertMatch(
+            {error, {act_target_pending, T7}}, project_batch(Partition, StillPending)
+        ),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition)),
+        ok = meck:unload(imboy_journal)
     after
+        catch meck:unload(imboy_journal),
         cleanup_rows(Conn, Uid, Peer, Partition)
     end.
 
@@ -174,13 +207,11 @@ run_suite(Conn) ->
 project_batch(Partition, Events) ->
     msg_journal_c2c_action_revoke_edit_projection:project_batch(?CONSUMER, Partition, Events).
 
-authoritative_window(JudgedAt, CreatedAt, WindowMs) ->
-    msg_journal_c2c_action_revoke_edit_projection:authoritative_window_decision(
-        JudgedAt, CreatedAt, WindowMs
-    ).
+window_ms(ActionKind) ->
+    msg_journal_c2c_action_revoke_edit_projection:window_ms(ActionKind).
 
-created_at_to_ms(Value) ->
-    msg_journal_c2c_action_revoke_edit_projection:created_at_to_ms(Value).
+drain_decision(Head, Ckpt) ->
+    msg_journal_c2c_action_revoke_edit_projection:drain_decision(Head, Ckpt).
 
 %% One staging target per case; created_at is the authoritative basis the
 %% projector re-checks the window against.

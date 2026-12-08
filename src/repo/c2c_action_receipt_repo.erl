@@ -5,6 +5,7 @@
     accept_tx/7,
     commit_action/7,
     commit_action_tx/8,
+    commit_action_tx/9,
     replay_action/6,
     consume/6,
     lock_original_tx/2,
@@ -84,19 +85,95 @@ commit_action_tx(
 ) when
     is_binary(Content), is_binary(MsgType), MsgType =/= <<>>
 ->
+    %% Live-path arity/8: the window guard anchors at the current clock (the
+    %% live decision IS happening now).
     commit_action_locked(
-        Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType
+        Conn,
+        RequestId,
+        Original,
+        Actor,
+        Peer,
+        Action,
+        WindowMs,
+        Content,
+        MsgType,
+        elib_dt:millisecond()
     );
 commit_action_tx(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content) when
     (Action =:= <<"edit">> orelse Action =:= <<"revoke">>), is_binary(Content)
 ->
     commit_action_locked(
-        Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, <<"text">>
+        Conn,
+        RequestId,
+        Original,
+        Actor,
+        Peer,
+        Action,
+        WindowMs,
+        Content,
+        <<"text">>,
+        elib_dt:millisecond()
     );
 commit_action_tx(_Conn, _RequestId, _Original, _Actor, _Peer, _Action, _WindowMs, _Content) ->
     {error, invalid_action}.
 
-commit_action_locked(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType) ->
+%% Journal-projection arity/9: AnchorMs freezes the window judgment at the
+%% acceptance-time server clock (judged_at) so a legitimately accepted action
+%% is not spuriously expired by recovery lag, while the guard still reads the
+%% PG-authoritative target time — a forged fresh target_created_at claim
+%% cannot widen the window. The payload stamps (revoked_at/edited_at) stay on
+%% the current clock regardless of the anchor.
+-spec commit_action_tx(
+    pid(),
+    binary(),
+    binary(),
+    integer(),
+    integer(),
+    binary(),
+    integer(),
+    binary() | {binary(), binary()},
+    integer()
+) ->
+    {ok, new | duplicate, map()} | {error, term()}.
+commit_action_tx(
+    Conn,
+    RequestId,
+    Original,
+    Actor,
+    Peer,
+    <<"edit">> = Action,
+    WindowMs,
+    {Content, MsgType},
+    AnchorMs
+) when
+    is_binary(Content),
+    is_binary(MsgType),
+    MsgType =/= <<>>,
+    is_integer(AnchorMs),
+    AnchorMs > 0
+->
+    commit_action_locked(
+        Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType, AnchorMs
+    );
+commit_action_tx(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, AnchorMs) when
+    (Action =:= <<"edit">> orelse Action =:= <<"revoke">>),
+    is_binary(Content),
+    is_integer(AnchorMs),
+    AnchorMs > 0
+->
+    commit_action_locked(
+        Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, <<"text">>, AnchorMs
+    );
+commit_action_tx(
+    _Conn, _RequestId, _Original, _Actor, _Peer, _Action, _WindowMs, _Content, _Anchor
+) ->
+    {error, invalid_action}.
+
+%% AnchorMs freezes the WINDOW judgment only; payload stamps below stay on the
+%% current clock (see arity/9 commit_action_tx).
+commit_action_locked(
+    Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType, AnchorMs
+) ->
     Hash = action_hash(Action, Content),
     ok = lock_original_tx(Conn, Original),
     case lock_receipt(Conn, RequestId) of
@@ -120,15 +197,25 @@ commit_action_locked(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, C
             <<"consumed_at">> := null
         }} ->
             commit_live_action(
-                Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType
+                Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType, AnchorMs
             );
         {ok, _} ->
             {error, conflict};
         {error, not_found} ->
+            %% Refusal-before-write (wedge-fix round 2): the fused guard
+            %% (window anchored at AnchorMs vs the PG-authoritative target
+            %% time, ownership, ambiguity, expiry, terminal-state) is
+            %% evaluated READ-ONLY via live_action_payload BEFORE accept_tx
+            %% inserts the receipt row, so a refusal throws with NOTHING
+            %% written — the journal projector folds refusals forward inside
+            %% its own batch tx and must never commit partial receipt state.
+            Payload = live_action_payload(
+                Conn, Original, Actor, Peer, Action, WindowMs, Content, AnchorMs
+            ),
             case accept_tx(Conn, RequestId, Original, Actor, Peer, Action, Hash) of
                 {ok, _} ->
-                    commit_live_action(
-                        Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType
+                    commit_live_action_payload(
+                        Conn, RequestId, Original, Actor, Peer, Action, Payload, MsgType
                     );
                 {error, Reason} ->
                     throw({rollback, Reason})
@@ -207,8 +294,19 @@ with_ack_msg_type(<<"revoke">>, Result, _MsgType) ->
 decode_action_payload(Payload) when is_map(Payload) -> Payload;
 decode_action_payload(Payload) -> jsone:decode(Payload, [{object_format, map}]).
 
-commit_live_action(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType) ->
-    Payload = live_action_payload(Conn, Original, Actor, Peer, Action, WindowMs, Content),
+commit_live_action(
+    Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType, AnchorMs
+) ->
+    Payload = live_action_payload(
+        Conn, Original, Actor, Peer, Action, WindowMs, Content, AnchorMs
+    ),
+    commit_live_action_payload(Conn, RequestId, Original, Actor, Peer, Action, Payload, MsgType).
+
+%% Guard has already fired (payload built); the receipt row exists (accept_tx
+%% or a previous accepted-but-unconsumed call). Remaining refusals here
+%% (consume-guard, replayed race) keep the pre-existing accepted-but-unconsumed
+%% receipt semantics.
+commit_live_action_payload(Conn, RequestId, Original, Actor, Peer, Action, Payload, MsgType) ->
     case edit_consume_guards(Conn, Action, Original, RequestId) of
         ok -> ok;
         {error, GuardError} -> throw({rollback, GuardError})
@@ -251,11 +349,13 @@ redact_live_staging(Conn, Original, Actor, Peer, <<"revoke">>, Payload) ->
 redact_live_staging(_Conn, _Original, _Actor, _Peer, _Action, _Payload) ->
     ok.
 
-live_action_payload(Conn, Original, Actor, Peer, Action, WindowMs, Content) ->
+%% Window guard anchors at AnchorMs (live: current clock; journal projection:
+%% the frozen judged_at); payload stamps stay on the current clock.
+live_action_payload(Conn, Original, Actor, Peer, Action, WindowMs, Content, AnchorMs) ->
     case live_action_target(Conn, Original, Actor, Peer) of
         {ok, Target} ->
             Now = elib_dt:millisecond(),
-            ok = action_time_allowed(Target, WindowMs, Now),
+            ok = action_time_allowed(Target, WindowMs, AnchorMs),
             action_payload(Action, Original, Content, Target, Now);
         {error, Reason} ->
             throw({rollback, Reason})
