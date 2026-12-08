@@ -128,10 +128,12 @@ stale_refunding_scan_targets_status5_only() ->
     end),
     {ok, 1} = payment_reconcile_logic:scan_stale_refunding().
 
-%% 扫描失败不得掀掉对账 job（一条脏查询让每小时对账停摆 = 不可接受）
+%% 扫描崩溃不得掀掉对账 job（一条脏查询让每小时对账停摆 = 不可接受）
 scan_failure_does_not_crash_run_hourly() ->
     meck:expect(payment_transaction_ds, reconcile_list, fun(_F, _T, _S) -> {ok, []} end),
-    meck:expect(elib_pg, query, fun(_Sql, _Args) -> {error, boom} end),
+    meck:expect(elib_pg, query, fun(_Sql, _Args) ->
+        meck:exception(error, boom)
+    end),
     ?assertEqual(ok, payment_reconcile_logic:run_hourly(3)),
     ?assert(lists:member(payment_reconcile_error_total, metric_names())).
 
