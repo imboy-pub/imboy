@@ -272,7 +272,8 @@ materialize_claimed_row(Conn, StagingId) ->
         %% copies. First acceptance, ciphertext and nonempty bindings stay put.
         "ON CONFLICT (msg_id,created_at) DO UPDATE SET "
         "reply_to_msg_id=coalesce(m.reply_to_msg_id,EXCLUDED.reply_to_msg_id),"
-        "reply_to_from_id=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_to_from_id ELSE m.reply_to_from_id END,"
+        "reply_to_from_id=CASE WHEN m.reply_to_msg_id IS NULL "
+        "THEN EXCLUDED.reply_to_from_id ELSE m.reply_to_from_id END,"
         "reply_snippet=CASE WHEN m.reply_to_msg_id IS NULL THEN EXCLUDED.reply_snippet ELSE m.reply_snippet END,"
         "sender_did=coalesce(m.sender_did,EXCLUDED.sender_did) "
         "WHERE EXCLUDED.reply_to_msg_id IS NOT NULL AND "
