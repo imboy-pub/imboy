@@ -221,7 +221,8 @@ gc04_moderation_queued_enqueues_review_test_() ->
                 {bind_version, 2, fun(V, _Ver) -> V end}
             ]},
             {moderation_policy, [
-                {enqueue, 7, fun(channel_message, 7002, 42, 1001, <<>>, <<"c">>, Hits) ->
+                {enqueue, 7, fun(channel_message, 7002, 42, 1001, <<>>, Content, Hits) ->
+                    ?assertEqual(<<"m">>, Content),
                     ?assertMatch([#{<<"word">> := <<"m">>}], Hits),
                     ok
                 end}
