@@ -4,6 +4,7 @@
 # Usage:
 #   bash deploy/preflight.sh                                  # 检查 .env 和系统资源
 #   bash deploy/preflight.sh --docker                         # 同上，附加检查 Docker 环境
+#   bash deploy/preflight.sh --pg                             # 同上，附加检查 PG journal 租据 policy 前置（config 表三行）
 #   bash deploy/preflight.sh --without-payment              # 所选服务未启用外部支付
 #   bash deploy/preflight.sh --self-test                      # LT-06 secret 规则自测（不读 .env）
 #
@@ -23,14 +24,16 @@ DOCKER_CHECK=0
 SELF_TEST=0
 DNS_CHECK_FLAG=0
 WITHOUT_PAYMENT=0
+PG_CHECK=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --docker) DOCKER_CHECK=1 ;;
         --dns) DNS_CHECK_FLAG=1 ;;
         --self-test) SELF_TEST=1 ;;
         --without-payment) WITHOUT_PAYMENT=1 ;;
+        --pg) PG_CHECK=1 ;;
         *)
-            echo "未知参数：$1（支持 --docker、--dns 与 --without-payment）" >&2
+            echo "未知参数：$1（支持 --docker、--dns、--pg 与 --without-payment）" >&2
             exit 1
             ;;
     esac
@@ -911,6 +914,46 @@ if [[ "$DOCKER_CHECK" -eq 1 ]]; then
         err "Docker daemon 未运行，请启动 Docker"
     else
         ok "Docker daemon 运行中"
+    fi
+fi
+
+# ── 5b. journal 租据 policy 前置（PG config 表三行；--pg 开启）──────────────
+# 根因（PG30 2026-12-08 实证）：租据仓 msg_journal_lease_repo 的 policy 面要求
+# public.config 存在可解密的 product_profile/capabilities/features 行——features
+# 为空数组时 msg_journal_auth_lease:policy({webrtc,_,_}) 首 clause（要求 [_]）
+# 落到 #{rtc=>false} 回退，租据签发 fail-closed rtc_unavailable；而 /api/v1/app
+# 策略视图走 config_ds 预设回退仍显示 rtc=true —— 双读分歧，运维极难定位。
+# 注意：本检查只能验「行存在」，解密有效性由 postgre_aes_key（已在第 1 步校验）
+# 决定；解密失败在 SQL 侧与缺行同形，故缺行即告警。
+if [[ "$PG_CHECK" -eq 1 ]]; then
+    echo ""
+    echo "▶ 5b. 检查 journal 租据 policy 前置（config 表）/ Checking journal lease policy prerequisites"
+
+    if ! command -v docker &>/dev/null; then
+        warn "docker 命令不存在，跳过 PG config 前置检查（--pg 依赖 compose exec）"
+    else
+        PGSVC=""
+        for svc in imboy_pg18 postgres; do
+            if docker compose ps --status running --services 2>/dev/null | grep -qx "$svc"; then
+                PGSVC="$svc"
+                break
+            fi
+        done
+        if [[ -z "$PGSVC" ]]; then
+            warn "未发现运行中的 PG 服务（imboy_pg18/postgres），跳过 config 前置检查"
+        else
+            CONF_KEYS=$(docker compose exec -T "$PGSVC" psql -U "${POSTGRES_USER:-}" -d "${POSTGRES_DB:-}" \
+                -Atqc "SELECT string_agg(key, ',') FROM public.config WHERE key IN ('product_profile','capabilities','features')" 2>/dev/null || echo "")
+            if [[ -z "$CONF_KEYS" ]]; then
+                warn "无法查询 public.config（连库失败或表为空），跳过；可部署后人工核对三行是否存在"
+            else
+                if [[ "$CONF_KEYS" == *features* ]]; then
+                    ok "config 三行前置满足（含 features：$CONF_KEYS）"
+                else
+                    warn "config 缺 features 行（现仅：$CONF_KEYS）——RTC webrtc 租据签发将 fail-closed rtc_unavailable，且策略视图仍显示 rtc=true（预设回退假绿）。修复：backend 节点执行 config_ds:set(<<\"features\">>, #{<<\"rtc\">> => true}, <<\"sys\">>, <<\"lease policy face\">>)，或等效 admin/seed 路径；product_profile/capabilities 缺行同理可按需补"
+                fi
+            fi
+        fi
     fi
 fi
 
