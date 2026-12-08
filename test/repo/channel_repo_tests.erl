@@ -266,3 +266,57 @@ list_subscribed_uses_qualified_column_prefix_test_() ->
             ?assertEqual(0, maps:get(<<"user_role">>, Row))
         end
     ).
+
+%% ===================================================================
+%% G-C02（2026-12-08 四链路复审）：搜索面不得泄漏私有频道
+%% search/3 的 WHERE 只有 status=1 AND scope<>'workspace'，缺 visibility
+%% 过滤——visibility=1（私有，迁移 00000072 编码：0 public / 1 private）
+%% 的频道会出现在公开搜索结果中。一次性库真实 PG 合成行验证。
+%% ===================================================================
+
+-define(GC02_ID_PUBLIC, 910000000000001).
+-define(GC02_ID_PRIVATE, 910000000000002).
+
+gc02_search_excludes_private_channel_pg_test_() ->
+    {timeout, 120,
+        {setup, fun eunit_runner:eunit_setup_with_db/0, fun eunit_runner:eunit_cleanup_db/1, fun
+            ({error, _}) ->
+                [];
+            ({ok, Conn}) ->
+                gc02_seed_channels(Conn),
+                try
+                    {ok, Rows} =
+                        channel_repo:search(<<"zqxneedle">>, 10, <<"id, name, visibility">>),
+                    Ids = [maps:get(<<"id">>, R) || R <- Rows, is_map(R)],
+                    ?assert(
+                        lists:member(?GC02_ID_PUBLIC, Ids),
+                        "公开频道（visibility=0）必须保留在搜索结果"
+                    ),
+                    ?assertNot(
+                        lists:member(?GC02_ID_PRIVATE, Ids),
+                        "私有频道（visibility=1）不得出现在搜索结果"
+                    )
+                after
+                    gc02_cleanup_channels(Conn)
+                end
+        end}}.
+
+gc02_seed_channels(Conn) ->
+    gc02_cleanup_channels(Conn),
+    {ok, _} =
+        epgsql:equery(
+            Conn,
+            "INSERT INTO public.channel (id, name, creator_uid, visibility, status) "
+            "VALUES ($1, $2, 910000000001, 0, 1), ($3, $4, 910000000001, 1, 1)",
+            [?GC02_ID_PUBLIC, <<"zqxneedle pub">>, ?GC02_ID_PRIVATE, <<"zqxneedle priv">>]
+        ),
+    ok.
+
+gc02_cleanup_channels(Conn) ->
+    {ok, _} =
+        epgsql:equery(
+            Conn,
+            "DELETE FROM public.channel WHERE id IN ($1, $2)",
+            [?GC02_ID_PUBLIC, ?GC02_ID_PRIVATE]
+        ),
+    ok.
