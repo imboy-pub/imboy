@@ -224,6 +224,111 @@ yuan_to_fen_test() ->
     ?assertEqual(0, payment_callback_logic:yuan_to_fen(<<"bad">>)).
 
 %%%===================================================================
+%%% G-B03：biz_type=3（SaaS 账单）回调分支 + BILL 前缀推导。
+%%%
+%%% billing do_pay_invoice 第三方网关只创建支付意图（不 mark_paid）后，
+%%% 回调侧的 biz_type=3 入账分支成了订阅账单**唯一**的入账路径。
+%%% 按 biz_order_no=invoice_no 查账单 → billing_invoice_repo:mark_paid
+%%% 条件更新（幂等）→ ok；查不到拒绝；重复回调/已付账单幂等成功。
+%%%===================================================================
+
+-define(BILL_INV, <<"BILL1771481621000_ABCD1234">>).
+-define(BILL_SUB, 500001).
+-define(BILL_OWNER, 9100).
+
+billing_callback_test_() ->
+    {foreach, fun bill_cb_setup/0, fun bill_cb_cleanup/1, [
+        fun bill_prefix_derives_biz_type_3/0,
+        fun billing_callback_marks_invoice_paid/0,
+        fun billing_repeat_callback_is_idempotent/0,
+        fun billing_invoice_missing_rejected/0,
+        fun billing_tx_row_uses_invoice_amount_and_owner/0
+    ]}.
+
+bill_cb_setup() ->
+    meck:new(payment_sign, [passthrough, non_strict]),
+    meck:expect(payment_sign, verify, fun(_G, _R, _H) -> {ok, #{}} end),
+    meck:new(elib_metric, [passthrough, non_strict]),
+    meck:expect(elib_metric, increment, fun(_N, _D, _L) -> ok end),
+    meck:new(billing_invoice_ds, [no_link, passthrough]),
+    meck:new(billing_subscription_ds, [no_link, passthrough]),
+    meck:new(payment_transaction_ds, [no_link, passthrough]),
+    meck:expect(billing_invoice_ds, find_by_invoice_no, fun(?BILL_INV) ->
+        #{
+            <<"invoice_no">> => ?BILL_INV,
+            <<"subscription_id">> => ?BILL_SUB,
+            <<"amount">> => 39000,
+            <<"currency">> => <<"CNY">>,
+            <<"status">> => 0
+        }
+    end),
+    meck:expect(billing_invoice_ds, mark_paid, fun(_Inv, _PayNo) -> ok end),
+    meck:expect(billing_subscription_ds, find_by_id, fun(?BILL_SUB) ->
+        #{<<"id">> => ?BILL_SUB, <<"owner_uid">> => ?BILL_OWNER}
+    end),
+    meck:expect(payment_transaction_ds, find_by_gateway_no, fun(_G, _No) -> #{} end),
+    meck:expect(payment_transaction_ds, create, fun(_Data) -> {ok, 1} end),
+    meck:expect(payment_transaction_ds, mark_success, fun(_TradeNo, _Extra) -> {ok, 1} end),
+    ok.
+
+bill_cb_cleanup(_) ->
+    catch meck:unload(payment_transaction_ds),
+    catch meck:unload(billing_subscription_ds),
+    catch meck:unload(billing_invoice_ds),
+    catch meck:unload(elib_metric),
+    catch meck:unload(payment_sign),
+    ok.
+
+bill_cb_notify() ->
+    #{<<"gateway_payment_no">> => <<"ALI_7577">>, <<"out_trade_no">> => ?BILL_INV}.
+
+bill_cb_handle() ->
+    payment_callback_logic:handle(<<"alipay">>, bill_cb_notify(), #{
+        raw => <<"{\"x\":1}">>, headers => #{}
+    }).
+
+%% BILL 前缀 → biz_type=3（现状：前缀表无 BILL，落到显式兜底 0 → 拒绝）
+bill_prefix_derives_biz_type_3() ->
+    ?assertEqual(3, payment_callback_logic:biz_type_of(?BILL_INV, 0)),
+    ?assertEqual(3, payment_callback_logic:biz_type_of(?BILL_INV, 1)).
+
+%% 回调到达 → 账单条件更新 mark_paid（幂等）+ 流水置成功
+billing_callback_marks_invoice_paid() ->
+    ?assertEqual({ok, paid}, bill_cb_handle()),
+    ?assert(meck:called(billing_invoice_ds, mark_paid, [?BILL_INV, <<"ALI_7577">>])),
+    ?assert(meck:called(payment_transaction_ds, mark_success, '_')).
+
+%% 重复回调 / 已付账单：mark_paid 条件更新返回 not_found_or_paid → 幂等成功，
+%% 流水仍置成功（让网关停推）
+billing_repeat_callback_is_idempotent() ->
+    meck:expect(billing_invoice_ds, mark_paid, fun(_Inv, _PayNo) ->
+        {error, not_found_or_paid}
+    end),
+    ?assertEqual({ok, paid}, bill_cb_handle()),
+    ?assert(meck:called(payment_transaction_ds, mark_success, '_')).
+
+%% 账单查不到 → 拒绝且不写流水（fail-closed）
+billing_invoice_missing_rejected() ->
+    meck:expect(billing_invoice_ds, find_by_invoice_no, fun(_) -> #{} end),
+    ?assertEqual({error, <<"账单不存在"/utf8>>}, bill_cb_handle()),
+    ?assertEqual(0, meck:num_calls(payment_transaction_ds, create, 1)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%% 流水行金额以账单为准（分）、user_id 从订阅归属反查、biz_type=3
+billing_tx_row_uses_invoice_amount_and_owner() ->
+    ?assertEqual({ok, paid}, bill_cb_handle()),
+    [Data] = [
+        D
+     || {_P, {payment_transaction_ds, create, [D]}, _R} <- meck:history(
+            payment_transaction_ds
+        )
+    ],
+    ?assertEqual(39000, maps:get(<<"amount">>, Data)),
+    ?assertEqual(?BILL_OWNER, maps:get(<<"user_id">>, Data)),
+    ?assertEqual(3, maps:get(<<"biz_type">>, Data)),
+    ?assertEqual(?BILL_INV, maps:get(<<"biz_order_no">>, Data)).
+
+%%%===================================================================
 %%% B-08：回调侧带过期宽限 —— 第 31 分钟到达的回调仍能入账。
 %%% 钱是真收了的，被 expires_at 守卫挡掉等于"收了钱不发货"。
 %%%===================================================================

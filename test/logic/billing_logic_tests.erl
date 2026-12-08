@@ -193,6 +193,7 @@ pay_invoice_test_() ->
         fun t11_pay_gateway_extra_passthrough/0,
         fun t12_pay_gateway_no_extra_compat/0,
         fun t13_pay_envelope_aligned_with_recharge/0,
+        fun t13b_wallet_instant_keeps_mark_paid/0,
         fun t14_gateway_failure_log_privacy/0,
         fun t15_mark_paid_failure_log_privacy/0,
         fun t16_unknown_invoice_status_rejected/0,
@@ -246,8 +247,10 @@ t12_pay_gateway_no_extra_compat() ->
     ?assertEqual(#{}, maps:get(<<"pay_params">>, Result, missing)),
     ?assertEqual(?PAY_NO, maps:get(<<"payment_no">>, Result)).
 
-%% 13) 成功响应信封与 wallet recharge_pay 同构：
-%%     payment_method/payment_no/pay_params/order_no(=invoice_no)/amount/status
+%% 13) 第三方网关（alipay）信封与 recharge 同构：payment_method/payment_no/
+%%     pay_params/order_no(=invoice_no)/amount 透传；G-B03 方案 A——第三方网关
+%%     只创建支付意图：status=0（待支付）且不得 mark_paid（先斩后奏封堵），
+%%     入账由 payment_callback_logic biz_type=3 回调分支幂等完成。
 t13_pay_envelope_aligned_with_recharge() ->
     meck:expect(payment_gateway, pay, fun(<<"alipay">>, ?INV_NO, _Opts) ->
         {ok, ?PAY_NO, ?ALIPAY_EXTRA}
@@ -258,9 +261,21 @@ t13_pay_envelope_aligned_with_recharge() ->
     ?assertEqual(?ALIPAY_EXTRA, maps:get(<<"pay_params">>, Result)),
     ?assertEqual(?INV_NO, maps:get(<<"order_no">>, Result)),
     ?assertEqual(39000, maps:get(<<"amount">>, Result)),
-    ?assertEqual(1, maps:get(<<"status">>, Result)),
+    %% 用户尚未付款：不得置 1、不得标记已付
+    ?assertEqual(0, maps:get(<<"status">>, Result)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)),
     %% 保留 invoice_no 字段，兼容旧客户端按账单号取值
     ?assertEqual(?INV_NO, maps:get(<<"invoice_no">>, Result)).
+
+%% 13b) 即时结算网关（wallet）保持同步 mark_paid + status=1（G-B03 现状路径）
+t13b_wallet_instant_keeps_mark_paid() ->
+    meck:expect(payment_gateway, pay, fun(<<"wallet">>, ?INV_NO, _Opts) ->
+        {ok, ?PAY_NO}
+    end),
+    {ok, Result} = billing_logic:pay_invoice(?INV_NO, <<"wallet">>),
+    ?assertEqual(1, maps:get(<<"status">>, Result)),
+    ?assertEqual(?PAY_NO, maps:get(<<"payment_no">>, Result)),
+    ?assertEqual(1, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
 
 t14_gateway_failure_log_privacy() ->
     meck:expect(payment_gateway, pay, fun(_, _, _) ->
