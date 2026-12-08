@@ -149,7 +149,7 @@ Rule Registry schema v2 要求每条规则必须有唯一 Rule ID、单一 `sour
 
 本护栏不引入新的全仓覆盖率百分比，也不把普通测试重构误判为覆盖率降低。它保证高风险变更必须显式评审；实际覆盖率阈值和 changed-code coverage 仍需先完成稳定性盘点，再独立立项。
 
-### NEW-08 — Ratchet 基线更新需要审批与证据
+### NEW-08 — Ratchet 基线更新需要审批与可复核的 Git 对象证据
 
 修改受管基线时，PR 必须同时满足：
 - maintainer 添加 `ratchet-baseline-approved` 标签；

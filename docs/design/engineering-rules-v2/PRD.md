@@ -170,7 +170,7 @@ Acceptance:
 Problem/value: stop technical debt being silently accepted as the new normal.
 
 Requirements:
-- Baseline update requires before/after diff, affected fingerprints/files, reason, linked issue, owner and explicit reviewer approval.
+- Baseline update requires before/after diff, affected fingerprints/files, reason, linked issue, owner and explicit reviewer approval. The record binds the PR base commit SHA plus each exact baseline file's Git blob SHA at base and head; it must not self-reference the PR head commit because the record is stored in that commit.
 - Baseline generation must be deterministic and use pinned toolchain/command.
 - A baseline update cannot be bundled with unrelated feature changes.
 - CI must reject unexplained mass baseline growth, empty/missing baseline, malformed fingerprints or a baseline regenerated from an incomplete scan.

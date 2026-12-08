@@ -119,7 +119,7 @@ rules:
     source: docs/CONVENTIONS.md
     enforcement:
       level: ci_blocking
-      workflow: .github/workflows/quality.yml
+      workflow: ../imboyadmin/.github/workflows/quality.yml
       thresholds:
         production_lines: 1200
         test_lines: 2000
