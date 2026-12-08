@@ -269,6 +269,18 @@ class GovernanceControlsTests(unittest.TestCase):
             workflow.write_text(yaml.safe_dump(spec), encoding="utf-8")
             self.assertEqual([], guard.audit_gitcode_workflow(root))
 
+    def test_github_quality_gate_rechecks_approval_labels_and_pr_description(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/quality.yml"
+        spec = yaml.safe_load(workflow.read_text())
+        triggers = spec.get("on", spec.get(True))
+        pr = triggers["pull_request"]
+        expected = {"opened", "synchronize", "reopened", "labeled", "unlabeled", "edited"}
+        self.assertTrue(expected.issubset(pr.get("types", [])), pr)
+        governance = spec["jobs"]["governance-controls"]
+        self.assertNotIn("if", governance)
+        [audit] = [step for step in governance["steps"] if "check_governance_controls.py" in step.get("run", "")]
+        self.assertNotIn("if", audit)
+
     def test_gitcode_workflow_requires_documented_events_and_checker_step_context(self):
         path = Path(".gitcode/workflows/quality.yml")
         source = Path(__file__).resolve().parents[2] / path
