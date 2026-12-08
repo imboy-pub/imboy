@@ -72,3 +72,16 @@
 - `backend-ci.yml` → build + eunit + dialyze（业务 CI）
 
 合并前所有上述 status check 必须 ✅。
+
+## 工程规则治理变更 / Engineering Governance Changes
+
+- [ ] 新增/修改规则时已填写 Rule ID、Owner、Priority、Scope、Rationale 和唯一权威来源。
+- [ ] 自动化规则已同步更新 checker、正向/负向测试和 Workflow 映射。
+- [ ] 删除测试或修改覆盖率配置时，已由 maintainer 添加 `test-assurance-approved`，并填写下方理由。
+- [ ] 修改 Ratchet 基线时，已由 maintainer 添加 `ratchet-baseline-approved`，并登记基线变更证据。
+
+**Rule IDs changed:** <!-- 如不适用填写 NONE -->
+
+**Test assurance rationale:** <!-- 如不适用填写 N/A；适用时说明替代测试及覆盖影响 -->
+
+**Baseline change record:** <!-- 如不适用填写 NONE；适用时填写唯一记录 ID -->

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "checks" / "file_size_ratchet.py"
@@ -13,7 +16,7 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.git("init", "-q")
+        self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Ratchet Test")
         self.git("config", "user.email", "ratchet@example.invalid")
         (self.root / "src").mkdir()
@@ -50,16 +53,44 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
             stderr=subprocess.PIPE,
         )
 
+    def run_pr_step(self, base: str, head: str, event_sha: str) -> subprocess.CompletedProcess[str]:
+        # Replay the actual quality.yml run block. The PR identity guard lives in
+        # this shell step, so invoking the checker alone cannot test a wrong checkout.
+        script_path = "scripts/checks/file_size_ratchet.py"
+        workflow = SCRIPT.parents[2] / ".github/workflows/quality.yml"
+        lines = workflow.read_text().splitlines()
+        [gate] = [i for i, line in enumerate(lines) if f"python3 {script_path} " in line]
+        start = max(i for i in range(gate) if lines[i].strip() == "run: |")
+        indent = lines[start].index("run:")
+        end = next(
+            (i for i in range(gate + 1, len(lines))
+             if lines[i].strip() and not lines[i].startswith(" " * (indent + 1))),
+            len(lines),
+        )
+        command = dedent("\n".join(lines[start + 1 : end]))
+        dest = self.root / script_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SCRIPT, dest)
+        return subprocess.run(
+            ["bash", "-ec", command], cwd=self.root, text=True, capture_output=True,
+            env={**os.environ, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": event_sha,
+                 "BASE_SHA": "HEAD^1", "PR_PARENTS": f"{base} {head}"},
+        )
+
     def test_production_boundary_1200_1201(self) -> None:
+        base = self.commit("empty")
         self.write_lines("src/valid.erl", 1200)
-        base = self.commit("base")
+        self.commit("at limit")
+        self.assertEqual(0, self.run_gate(base).returncode)
         self.write_lines("src/new.erl", 1201)
         self.commit("new oversized")
         self.assertEqual(1, self.run_gate(base).returncode)
 
     def test_test_boundary_2000_2001(self) -> None:
+        base = self.commit("empty")
         self.write_lines("test/valid_tests.erl", 2000)
-        base = self.commit("base")
+        self.commit("at limit")
+        self.assertEqual(0, self.run_gate(base).returncode)
         self.write_lines("test/new_tests.erl", 2001)
         self.commit("new oversized test")
         self.assertEqual(1, self.run_gate(base).returncode)
@@ -77,6 +108,126 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
         self.write_lines("test/legacy_tests.erl", 2101)
         self.commit("grow")
         self.assertEqual(1, self.run_gate(base).returncode)
+
+    def test_parallel_prs_only_exceed_limit_after_merge(self) -> None:
+        module = self.root / "src" / "parallel.erl"
+        initial = "".join(f"line {i}\n" for i in range(1190))
+        module.write_text(initial, encoding="utf-8")
+        fork = self.commit("fork")
+        self.git("checkout", "-qb", "feature")
+        module.write_text("top\n" * 10 + initial, encoding="utf-8")
+        self.commit("add at start")
+        self.assertEqual(0, self.run_gate(fork).returncode)
+        self.git("checkout", "-q", "main")
+        module.write_text(initial + "bottom\n" * 10, encoding="utf-8")
+        target = self.commit("add at end")
+        self.assertEqual(0, self.run_gate(fork).returncode)
+        self.git("merge", "--no-ff", "-qm", "test merge", "feature")
+        self.assertEqual(target, self.git("rev-parse", "HEAD^1").strip())
+        gate = self.run_gate("HEAD^1")
+        self.assertEqual(1, gate.returncode)
+        self.assertIn("1200 -> 1210", gate.stderr)
+
+    def test_parallel_shrinks_merge_above_current_base(self) -> None:
+        path = self.root / "src" / "legacy.erl"
+        original = [f"% original {i}\n" for i in range(1500)]
+        path.write_text("".join(original))
+        ancestor = self.commit("1500 lines")
+        self.git("branch", "feature")
+
+        # Identical 200-line deletion, plus separate additions at opposite ends.
+        common = original[:300] + original[500:]
+        path.write_text("% main addition\n" * 100 + "".join(common))
+        base = self.commit("main shrinks to 1400")
+        self.git("switch", "feature")
+        path.write_text("".join(common) + "% feature addition\n" * 50)
+        feature = self.commit("feature shrinks to 1350")
+        self.assertEqual(0, self.run_gate(ancestor).returncode)
+        self.assertEqual(0, self.run_gate(base).returncode)
+
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-edit", "feature")
+        self.assertEqual([1400, 1350, 1450], [
+            len(self.git("show", f"{ref}:src/legacy.erl").splitlines())
+            for ref in (base, feature, "HEAD")
+        ])
+        merge = self.git("rev-parse", "HEAD").strip()
+        result = self.run_pr_step(base, feature, merge)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("1400 -> 1450", result.stderr)
+        self.assertEqual(2, self.run_pr_step(ancestor, feature, merge).returncode)
+        self.assertEqual(2, self.run_pr_step(base, ancestor, merge).returncode)
+        self.git("switch", "feature")
+        self.assertEqual(2, self.run_pr_step(base, feature, merge).returncode)
+        self.assertEqual(2, self.run_pr_step(base, feature, feature).returncode)
+
+    def test_behind_feature_can_merge_with_shrinking_result(self) -> None:
+        self.write_lines("src/legacy.erl", 1350)
+        self.commit("ancestor")
+        self.git("branch", "feature")
+        self.write_lines("src/on_main.erl", 10)
+        base = self.commit("main advances")
+        self.git("switch", "feature")
+        self.write_lines("src/legacy.erl", 1300)
+        head = self.commit("shrink")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-edit", "feature")
+        merge = self.git("rev-parse", "HEAD").strip()
+        result = self.run_pr_step(base, head, merge)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_conflict_has_no_valid_merge_checkout(self) -> None:
+        path = self.root / "src" / "conflict.erl"
+        path.write_text("ancestor\n")
+        self.commit("ancestor")
+        self.git("branch", "feature")
+        path.write_text("main\n")
+        base = self.commit("main edit")
+        self.git("switch", "feature")
+        path.write_text("feature\n")
+        head = self.commit("feature edit")
+        self.git("switch", "main")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "--no-ff", "--no-edit", "feature")
+        self.assertIn("src/conflict.erl", self.git("diff", "--name-only", "--diff-filter=U"))
+        self.assertEqual(2, self.run_pr_step(base, head, base).returncode)
+
+    def test_multi_commit_push_uses_previous_tip(self) -> None:
+        before = self.commit("push starting point")
+        self.write_lines("src/big.erl", 1201)
+        self.commit("introduce new debt")
+        self.write_lines("src/other.erl", 1)
+        self.commit("last pushed commit")
+        self.assertEqual(0, self.run_gate("HEAD^1").returncode)
+        self.assertEqual(1, self.run_gate(before).returncode)
+        self.assertEqual(2, self.run_gate("").returncode)
+
+    def test_same_class_rename_retains_only_previous_size(self) -> None:
+        self.write_lines("src/original.erl", 1250)
+        base = self.commit("legacy")
+        renamed = "src/新 文件.erl"
+        self.git("mv", "src/original.erl", renamed)
+        self.commit("rename")
+        self.assertEqual(0, self.run_gate(base).returncode)
+        self.write_lines(renamed, 1251)
+        self.commit("grow")
+        self.assertEqual(1, self.run_gate(base).returncode)
+
+    def test_move_from_tests_to_production_has_new_limit(self) -> None:
+        self.write_lines("test/old.erl", 1500)
+        base = self.commit("test module")
+        self.git("mv", "test/old.erl", "src/new.erl")
+        self.commit("move to production")
+        self.assertEqual(1, self.run_gate(base).returncode)
+
+    def test_missing_revision_or_blob_blocks(self) -> None:
+        base = self.commit("empty")
+        self.write_lines("src/new.erl", 25)
+        self.commit("add")
+        self.assertEqual(2, self.run_gate("missing-ref").returncode)
+        oid = self.git("rev-parse", "HEAD:src/new.erl").strip()
+        (self.root / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+        self.assertEqual(2, self.run_gate(base).returncode)
 
     def test_generated_protobuf_is_excluded(self) -> None:
         base = self.commit("base")

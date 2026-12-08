@@ -30,8 +30,6 @@
 -export([accept_action/6, commit_action/7, replay_action/6, consume_action/6]).
 -export([commit_offline_revoke/5, history_actions/3]).
 -export([delete_by_msg_ids_and_to_id/2]).
--export([count_unread_since/2, count_unread_since/3]).
--export([pg_committed_seq/1]).
 -export([set_expire_at/2]).
 -export([delete_expired/2]).
 
@@ -666,19 +664,6 @@ consume_action(RequestId, OriginalMsgId, AckUid, Action, ContentHash, Payload) -
 -spec delete_by_msg_ids_and_to_id(list(binary()), integer()) -> {ok, integer()} | {error, any()}.
 delete_by_msg_ids_and_to_id(MsgIds, Uid) -> msg_c2c_repo:delete_by_msg_ids_and_to_id(MsgIds, Uid).
 
--spec count_unread_since(integer(), binary() | undefined) -> non_neg_integer().
-count_unread_since(ToId, undefined) ->
-    msg_c2c_repo:count_unread_since(ToId);
-count_unread_since(ToId, Since) ->
-    msg_c2c_repo:count_unread_since(ToId, Since).
-
-%% @doc 按设备统计未确认消息数（T03/P0-1）；DID 为空退回 uid 语义
--spec count_unread_since(integer(), binary() | undefined, binary()) -> non_neg_integer().
-count_unread_since(ToId, Since, DID) when is_binary(DID), DID =/= <<>> ->
-    msg_c2c_repo:count_unread_since(ToId, Since, DID);
-count_unread_since(ToId, Since, _DID) ->
-    count_unread_since(ToId, Since).
-
 %% R05-A：返回 {ok, Count} | {error, Reason}（repo 层语义，见
 %% msg_c2c_repo:set_expire_at/2 注释）。
 -spec set_expire_at(binary(), binary()) -> {ok, non_neg_integer()} | {error, term()}.
@@ -688,9 +673,3 @@ set_expire_at(MsgId, ExpireAt) ->
 -spec delete_expired(binary(), non_neg_integer()) -> non_neg_integer() | {error, term()}.
 delete_expired(_Now, BatchSize) ->
     msg_c2c_repo:delete_expired(BatchSize).
-
-%% GAP-4（M08 冻结稿 §2）：offline 响应级 committed_seq（PG msg_store 会话 max，
-%% L3 owner——该路径 PG 停机时本就不可用）。
--spec pg_committed_seq(integer()) -> non_neg_integer().
-pg_committed_seq(Uid) ->
-    msg_c2c_repo:max_committed_seq(Uid).

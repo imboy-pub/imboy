@@ -1,0 +1,284 @@
+"""Regression tests for GOV-V2 mandatory-gate, test-assurance and baseline controls."""
+from pathlib import Path
+import os
+import sys
+from unittest.mock import patch
+import subprocess
+import tempfile
+import unittest
+import yaml
+
+from scripts.checks.docs import check_governance_controls as guard
+
+
+class GovernanceControlsTests(unittest.TestCase):
+    def fixture(self, root: Path, job_extra: str = "", step_extra: str = "", run: str = "python3 scripts/checks/docs/check_rule_registry.py"):
+        (root / "docs/reference/engineering").mkdir(parents=True)
+        (root / ".github/workflows").mkdir(parents=True)
+        workflow = (
+            "name: quality\njobs:\n  required:\n"
+            "    runs-on: ubuntu-latest\n"
+            + job_extra
+            + "    steps:\n"
+            + step_extra
+            + f"      - name: Run mandatory checker\n        run: {run}\n"
+        )
+        (root / ".github/workflows/quality.yml").write_text(workflow, encoding="utf-8")
+        registry = {
+            "rules": [{
+                "id": "DEMO-GATE-001",
+                "enforcement": {
+                    "level": "ci_blocking",
+                    "workflow": ".github/workflows/quality.yml",
+                    "job": "required",
+                    "command": "python3 scripts/checks/docs/check_rule_registry.py",
+                },
+            }]
+        }
+        (root / "docs/reference/engineering/rule-registry.yml").write_text(
+            yaml.safe_dump(registry), encoding="utf-8"
+        )
+
+    def test_required_job_continue_on_error_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root, job_extra="    continue-on-error: true\n")
+            errors = guard.audit_workflow_bypasses(root)
+            self.assertTrue(any("job-level continue-on-error" in e for e in errors), errors)
+
+    def test_required_step_false_condition_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root, step_extra="      - name: disabled\n        if: false\n        run: echo skipped\n")
+            errors = guard.audit_workflow_bypasses(root)
+            self.assertTrue(any("unconditional false condition" in e for e in errors), errors)
+
+    def test_mandatory_command_success_fallback_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root, run="python3 scripts/checks/docs/check_rule_registry.py || true")
+            errors = guard.audit_workflow_bypasses(root)
+            self.assertTrue(any("masked by success fallback" in e for e in errors), errors)
+
+
+    def test_cross_repository_workflow_is_not_misread_as_local_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root)
+            registry_path = root / "docs/reference/engineering/rule-registry.yml"
+            registry = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+            registry["rules"][0]["enforcement"]["workflow"] = "../imboyadmin/.github/workflows/quality.yml"
+            registry_path.write_text(yaml.safe_dump(registry), encoding="utf-8")
+            self.assertEqual([], guard.audit_workflow_bypasses(root))
+
+    def test_local_blocking_workflow_requires_explicit_job_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root)
+            registry_path = root / "docs/reference/engineering/rule-registry.yml"
+            registry = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+            del registry["rules"][0]["enforcement"]["job"]
+            registry_path.write_text(yaml.safe_dump(registry), encoding="utf-8")
+            errors = guard.audit_workflow_bypasses(root)
+            self.assertTrue(any("must name a job" in error for error in errors), errors)
+
+    def test_registry_change_requires_checker_tests_and_rule_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            event = {"pull_request": {"body": "Rule IDs changed: IMBOY-GOV-NEW-01"}}
+            incomplete = [("M", "docs/reference/engineering/rule-registry.yml")]
+            errors = guard.validate_change_approvals(root, incomplete, event)
+            self.assertTrue(any("update a checker" in e for e in errors), errors)
+            self.assertTrue(any("validator tests" in e for e in errors), errors)
+            complete = incomplete + [
+                ("M", "scripts/checks/docs/check_rule_registry.py"),
+                ("M", "test/scripts/test_rule_registry.py"),
+            ]
+            self.assertEqual([], guard.validate_change_approvals(root, complete, event))
+
+    def test_deleted_test_requires_maintainer_approval_and_rationale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changes = [("D", "test/example_test.erl")]
+            self.assertTrue(guard.validate_change_approvals(root, changes, {"pull_request": {}}))
+            event = {"pull_request": {
+                "labels": [{"name": "test-assurance-approved"}],
+                "body": "Test assurance rationale: replaced by an equivalent property test.",
+            }}
+            self.assertEqual([], guard.validate_change_approvals(root, changes, event, base='a' * 40, head='b' * 40))
+
+
+    def test_removing_test_assertion_requires_assurance_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+            test_file = root / "test/example_test.py"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("def test_delivery():\n    assert deliver() == 'accepted'\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=True)
+            base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            test_file.write_text("def test_delivery():\n    pass\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "remove assertion"], check=True)
+            head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            self.assertTrue(guard.removed_test_assertions(root, base, head, [("M", "test/example_test.py")]))
+
+    def test_coverage_config_change_requires_review_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changes = [("M", "sonar-project.properties")]
+            errors = guard.validate_change_approvals(root, changes, {"pull_request": {}})
+            self.assertTrue(any("test-assurance-approved" in e for e in errors), errors)
+
+    def make_baseline_git_fixture(self, root: Path):
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+        baseline = root / ".qa/elvis-baseline.tsv"
+        baseline.parent.mkdir(parents=True, exist_ok=True)
+        baseline.write_text("old fingerprint\\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", ".qa/elvis-baseline.tsv"], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "baseline before"], check=True)
+        base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        before_blob = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", f"{base}:.qa/elvis-baseline.tsv"], text=True
+        ).strip()
+        baseline.write_text("new fingerprint\\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", ".qa/elvis-baseline.tsv"], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "baseline after"], check=True)
+        head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        after_blob = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", f"{head}:.qa/elvis-baseline.tsv"], text=True
+        ).strip()
+        ledger = root / "docs/reference/engineering/baseline-change-records.yml"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(yaml.safe_dump({
+            "schema_version": 2,
+            "records": [{
+                "id": "BASELINE-2026-001",
+                "files": [".qa/elvis-baseline.tsv"],
+                "reason": "remove verified stale fingerprints",
+                "linked_issue": "#123",
+                "owner": "backend",
+                "reviewer": "core",
+                "before_commit_sha": base,
+                "before_blob_shas": {".qa/elvis-baseline.tsv": before_blob},
+                "after_blob_shas": {".qa/elvis-baseline.tsv": after_blob},
+                "generated_by": "pinned elvis baseline command",
+                "summary": "replaced one verified stale fingerprint",
+            }],
+        }), encoding="utf-8")
+        return base, head, before_blob, after_blob
+
+    def test_baseline_change_requires_label_record_and_real_blob_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, _, _ = self.make_baseline_git_fixture(root)
+            changes = [("M", ".qa/elvis-baseline.tsv")]
+            body = "Baseline change record: BASELINE-2026-001"
+            event = {"pull_request": {
+                "labels": [{"name": "ratchet-baseline-approved"}],
+                "body": body,
+            }}
+            self.assertEqual(
+                [],
+                guard.validate_change_approvals(root, changes, event, base=base, head=head),
+            )
+
+    def test_baseline_record_rejects_impossible_head_commit_self_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, _, _ = self.make_baseline_git_fixture(root)
+            ledger = root / "docs/reference/engineering/baseline-change-records.yml"
+            data = yaml.safe_load(ledger.read_text(encoding="utf-8"))
+            data["records"][0]["after_blob_shas"][".qa/elvis-baseline.tsv"] = head
+            ledger.write_text(yaml.safe_dump(data), encoding="utf-8")
+            errors = guard.validate_baseline_record(
+                root, {".qa/elvis-baseline.tsv"},
+                "Baseline change record: BASELINE-2026-001", base, head,
+            )
+            self.assertTrue(any("does not match" in error for error in errors), errors)
+
+    def test_baseline_record_must_cover_exact_changed_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, _, _ = self.make_baseline_git_fixture(root)
+            errors = guard.validate_baseline_record(
+                root,
+                {".qa/elvis-baseline.tsv", "dialyzer.baseline"},
+                "Baseline change record: BASELINE-2026-001",
+                base,
+                head,
+            )
+            self.assertTrue(any("does not cover changed file" in e for e in errors), errors)
+
+    def test_missing_pull_request_event_payload_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=True)
+            base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            (root / "changed.txt").write_text("change\\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "head"], check=True)
+            head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            env = {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "BASE_SHA": base,
+                "HEAD_SHA": head,
+                "GITHUB_EVENT_PATH": "",
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(sys, "argv", ["checker", "--repo-root", str(root)]):
+                self.assertEqual(1, guard.main())
+
+    def test_js_and_jsx_spec_files_are_classified_as_tests(self):
+        for path in (
+            "src/features/user/user.test.js",
+            "src/features/user/user.test.jsx",
+            "src/features/user/user.spec.js",
+            "src/features/user/user.spec.jsx",
+        ):
+            self.assertTrue(guard.is_test(path), path)
+
+    def test_removed_skip_marker_is_detected_as_test_assurance_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+            test_file = root / "test/example_test.py"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("import pytest\\n@pytest.mark.skip(reason='temporary')\\ndef test_case():\\n    assert True\\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=True)
+            base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            test_file.write_text("def test_case():\\n    assert True\\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "remove skip"], check=True)
+            head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            self.assertTrue(guard.removed_test_assertions(root, base, head, [("M", "test/example_test.py")]))
+
+    def test_baseline_record_requires_real_before_and_after_blob_shas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, _, _ = self.make_baseline_git_fixture(root)
+            ledger = root / "docs/reference/engineering/baseline-change-records.yml"
+            data = yaml.safe_load(ledger.read_text(encoding="utf-8"))
+            data["records"][0]["before_blob_shas"][".qa/elvis-baseline.tsv"] = "a" * 40
+            ledger.write_text(yaml.safe_dump(data), encoding="utf-8")
+            errors = guard.validate_baseline_record(
+                root, {".qa/elvis-baseline.tsv"},
+                "Baseline change record: BASELINE-2026-001", base, head,
+            )
+            self.assertTrue(any("does not match" in e for e in errors), errors)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

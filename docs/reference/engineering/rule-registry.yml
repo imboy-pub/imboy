@@ -1,13 +1,17 @@
-schema_version: 1
+schema_version: 2
 registry_owner: imboy-pub/imboy
 authority: docs/CONVENTIONS.md
 governance: docs/reference/engineering/rule-governance.md
 exceptions: docs/reference/engineering/convention-exceptions.md
+baseline_change_records: docs/reference/engineering/baseline-change-records.yml
 
 # This is an index, not a duplicate copy of technical specifications.
 # Keep thresholds and contract details in the source documents below.
 rules:
   - id: IMBOY-CROSS-ID-001
+    priority: P0
+    scope: ["Cross-repository API/Proto payloads and identifier fields"]
+    rationale: "Prevent identifier precision loss and incompatible identity semantics across producers and consumers."
     title: Cross-platform business identifiers use TSID
     owner: cross-platform
     source: docs/CONVENTIONS.md
@@ -20,6 +24,9 @@ rules:
     status: active
 
   - id: IMBOY-CROSS-TIME-001
+    priority: P0
+    scope: ["Cross-repository timestamp fields and API contracts"]
+    rationale: "Prevent timezone, unit and serialization drift across Backend, Flutter and Admin."
     title: Timestamp fields follow the registered per-field contract
     owner: cross-platform
     source: docs/reference/time-field-contract.md
@@ -29,6 +36,9 @@ rules:
     status: active
 
   - id: IMBOY-BE-LAYER-001
+    priority: P1
+    scope: ["Backend src/api, src/logic, src/ds and src/repo dependency edges"]
+    rationale: "Keep dependency direction explicit and prevent architecture erosion."
     title: Backend Handler to Logic to DS to Repo dependency direction
     owner: backend
     source: AGENTS.md
@@ -39,6 +49,9 @@ rules:
     status: active
 
   - id: IMBOY-BE-FILE-001
+    priority: P1
+    scope: ["Handwritten Erlang production modules under src/"]
+    rationale: "Use file size as an architecture review signal without confusing it with the 1200-line CI ceiling."
     title: Erlang production module size is an architecture review trigger
     owner: backend
     source: docs/CONVENTIONS.md
@@ -49,11 +62,14 @@ rules:
     status: active
 
   - id: IMBOY-CROSS-FILE-001
+    priority: P0
+    scope: ["Handwritten production and test source files in all three repositories"]
+    rationale: "Prevent unbounded single-file growth while allowing historical debt to shrink incrementally."
     title: Cross-platform source files use 1200 production / 2000 test line ceilings
     owner: cross-platform
     source: docs/CONVENTIONS.md
     enforcement:
-      level: review_required
+      level: ci_blocking
       thresholds:
         production_lines: 1200
         test_lines: 2000
@@ -61,24 +77,30 @@ rules:
         - imboy: quality.yml
         - imboyapp: quality.yml
         - imboyadmin: quality.yml
-      note: Backend gate is implemented in this PR. Flutter PR #131 and Admin PR #179 contain their changed-file gates and remain pending merge/CI. Promote this cross-repository enforcement to ci_blocking after both sibling PRs merge and main-branch checks pass. GitCode Backend retains a secondary historical count gate.
+      note: All three GitHub repositories now enforce the changed-file ratchet on PR base/head revisions. Backend main Quality Gate and Admin main Quality Gate/Security Scan passed after merge; Flutter main CI is running its post-merge build and platform test matrix. GitCode Backend retains a secondary historical count gate.
     status: active
 
   - id: IMBOY-APP-FILE-001
+    priority: P0
+    scope: ["Handwritten Dart files in lib/, test/ and integration_test/"]
+    rationale: "Apply the shared production/test file-size policy to Flutter."
     title: Dart file-size ratchet uses source-type thresholds
     owner: app
     source: ../imboyapp/scripts/quality/README.md
     enforcement:
-      level: review_required
+      level: ci_blocking
       evidence:
         - imboyapp: quality.yml
       thresholds:
         production_dart_lines: 1200
         test_dart_lines: 2000
-      status_note: PR #131 replaces the legacy baseline enforcement with a base/head changed-file ratchet; promote after merge and successful main CI.
+      status_note: Merged in PR #131; post-merge main CI is validating iOS build, route smoke, and platform test matrix.
     status: active
 
   - id: IMBOY-APP-ANALYZER-001
+    priority: P1
+    scope: ["Dart analyzer findings in maintained Flutter source"]
+    rationale: "Prevent analyzer debt from increasing without forcing unrelated historical cleanup."
     title: Dart analyzer findings are guarded by a fingerprint ratchet
     owner: app
     source: ../imboyapp/scripts/quality/README.md
@@ -89,18 +111,25 @@ rules:
     status: active
 
   - id: IMBOY-ADMIN-FILE-001
+    priority: P0
+    scope: ["Handwritten TS/TSX/JS/JSX in Admin source and test scopes"]
+    rationale: "Apply the shared production/test file-size policy to Admin."
     title: Admin frontend file-size ratchet uses shared 1200 / 2000 thresholds
     owner: admin
     source: docs/CONVENTIONS.md
     enforcement:
-      level: planned
+      level: ci_blocking
+      workflow: ../imboyadmin/.github/workflows/quality.yml
       thresholds:
         production_lines: 1200
         test_lines: 2000
-      note: Proposed in imboy-admin-frontend PR #179; activate after its changed-file CI gate is merged and verified.
-    status: planned
+      note: Merged in Admin PR #179; its checker lives in the Admin repository and is enforced by that repository's quality.yml. Admin Frontend CI, Quality Gate, E2E, and Security Scan passed on main.
+    status: active
 
   - id: IMBOY-ADMIN-TS-001
+    priority: P1
+    scope: ["TypeScript source lint diagnostics"]
+    rationale: "Avoid duplicate or inconsistent unused-variable diagnostics."
     title: TypeScript unused-variable diagnostics use typescript-eslint
     owner: admin
     source: ../imboyadmin/eslint.config.js
@@ -110,6 +139,9 @@ rules:
     status: active
 
   - id: IMBOY-ADMIN-MODULE-001
+    priority: P0
+    scope: ["Imports, re-exports and dynamic imports crossing Admin modules"]
+    rationale: "Prevent unreviewed module coupling while preserving approved public surfaces and exact exceptions."
     title: Admin modules expose public import surfaces
     owner: admin
     source: ../imboyadmin/eslint.config.js
@@ -119,7 +151,122 @@ rules:
       note: Current restriction patterns cover declared module families; full auto-discovery is a follow-up.
     status: active
 
+  - id: IMBOY-GOV-NEW-01
+    priority: P0
+    scope: ["All three repositories; each registered rule ID"]
+    rationale: "Prevent duplicate or conflicting normative definitions."
+    title: One authoritative source per rule
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: rule-registry
+      command: python3 scripts/checks/docs/check_rule_registry.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-02
+    priority: P0
+    scope: ["All registered rules and CI mappings"]
+    rationale: "Prevent manual guidance from being misrepresented as an enforced gate."
+    title: Document automation status truthfully
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: rule-registry
+      command: python3 scripts/checks/docs/check_rule_registry.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-03
+    priority: P0
+    scope: ["Rule proposals and rule-changing pull requests"]
+    rationale: "Prevent low-value rule sprawl and redundant checks."
+    title: New rules justify value and scope
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: rule-registry
+      command: python3 scripts/checks/docs/check_rule_registry.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-04
+    priority: P0
+    scope: ["Automatable rules, checkers, tests and workflow mappings"]
+    rationale: "Prevent documentation and CI enforcement drift."
+    title: Rule and checker change together
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: rule-registry
+      command: python3 scripts/checks/docs/check_rule_registry.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-05
+    priority: P0
+    scope: ["Rule exception ledger and repository-specific manifests"]
+    rationale: "Prevent broad, permanent and ownerless exemptions."
+    title: Exceptions have exact scope and lifecycle
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: rule-registry
+      command: python3 scripts/checks/docs/check_rule_registry.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-06
+    priority: P0
+    scope: ["Required CI jobs and mapped blocking rule checks"]
+    rationale: "Prevent false-green outcomes caused by continue-on-error or explicit false conditions."
+    title: Mandatory quality gates cannot be silently bypassed
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: governance-controls
+      command: python3 scripts/checks/docs/check_governance_controls.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-07
+    priority: P0
+    scope: ["Test deletions, coverage configuration and test quarantine changes"]
+    rationale: "Prevent weakening tests or coverage controls solely to pass CI."
+    title: Test assurance cannot be silently reduced
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: governance-controls
+      command: python3 scripts/checks/docs/check_governance_controls.py
+    status: active
+
+  - id: IMBOY-GOV-NEW-08
+    priority: P0
+    scope: ["Analyzer, lint, security and other maintained ratchet baseline files"]
+    rationale: "Prevent unexplained baseline regeneration from accepting technical debt."
+    title: Ratchet baselines require evidence and approval
+    owner: backend
+    source: docs/reference/engineering/rule-governance.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: governance-controls
+      command: python3 scripts/checks/docs/check_governance_controls.py
+    status: active
+
   - id: IMBOY-GOV-REGISTRY-001
+    priority: P0
+    scope: ["Cross-repository rule registry, source files, workflow mappings and exceptions"]
+    rationale: "Ensure rules are uniquely identified, traceable and mapped to truthful enforcement."
     title: Engineering rules and exceptions are validated against repository sources
     owner: backend
     source: docs/reference/engineering/rule-governance.md

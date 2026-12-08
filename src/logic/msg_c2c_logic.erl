@@ -310,7 +310,8 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
             {error, unsupported_journal_c2c_message}
     end.
 
-journal_plain_text(Payload, ToId, SenderDid) when is_map(Payload) ->
+-spec journal_plain_text(map(), integer(), term()) -> boolean().
+journal_plain_text(Payload, ToId, SenderDid) ->
     Text =
         case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
             {{ok, Value}, error} -> Value;
@@ -323,9 +324,7 @@ journal_plain_text(Payload, ToId, SenderDid) when is_map(Payload) ->
     is_binary(Text) andalso byte_size(Text) > 0 andalso
         map_size(maps:without(Allowed, Payload)) =:= 0 andalso PeerMatches andalso
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
-        is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>));
-journal_plain_text(_, _, _) ->
-    false.
+        is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
 
 journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
     case
@@ -1172,14 +1171,7 @@ do_c2c_encrypted_edit(MsgId, CurrentUid, Data, OriginalMsgId) ->
             case user_logic:is_online(ToId) of
                 true ->
                     case
-                        persist_action_accept(
-                            OriginalMsgId,
-                            MsgId,
-                            CurrentUid,
-                            ToId,
-                            <<"edit">>,
-                            content_sha256(encrypted_payload_binary(Payload))
-                        )
+                        persist_edit_action_accept(OriginalMsgId, MsgId, CurrentUid, ToId, Payload)
                     of
                         ok ->
                             imboy_message_helper:encode_and_send(
@@ -1209,13 +1201,8 @@ do_c2c_encrypted_edit(MsgId, CurrentUid, Data, OriginalMsgId) ->
                     of
                         ok ->
                             case
-                                persist_action_accept(
-                                    OriginalMsgId,
-                                    MsgId,
-                                    CurrentUid,
-                                    ToId,
-                                    <<"edit">>,
-                                    content_sha256(encrypted_payload_binary(Payload))
+                                persist_edit_action_accept(
+                                    OriginalMsgId, MsgId, CurrentUid, ToId, Payload
                                 )
                             of
                                 ok ->
@@ -1669,6 +1656,19 @@ extract_snippet_plain(OriginalMsg) ->
 persist_action_accept(OriginalMsgId, RequestId, RequestUid, PeerUid, Action, ContentHash) ->
     msg_c2c_ds:accept_action(
         RequestId, OriginalMsgId, RequestUid, PeerUid, Action, ContentHash
+    ).
+
+%% @private Share the edit acceptance hash and receipt across online/offline delivery paths.
+-spec persist_edit_action_accept(binary(), binary(), integer(), integer(), term()) ->
+    ok | {error, term()}.
+persist_edit_action_accept(OriginalMsgId, MsgId, CurrentUid, ToId, Payload) ->
+    persist_action_accept(
+        OriginalMsgId,
+        MsgId,
+        CurrentUid,
+        ToId,
+        <<"edit">>,
+        content_sha256(encrypted_payload_binary(Payload))
     ).
 
 %% BE-04：编辑撞撤回终态的显式冲突回执（受理被拒 ≠ 内部错误，两端交互一致）。

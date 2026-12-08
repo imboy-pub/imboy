@@ -90,6 +90,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+
+  # ----------------------------------------------------------------
+  # 1d) GOV-V2 mandatory-gate, test-assurance and baseline approval controls
+  # ----------------------------------------------------------------
+  governance-controls:
+    name: Governance controls (NEW-06/07/08)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install pinned governance parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Test governance control failure semantics
+        run: python3 -m unittest discover -s test/scripts -p 'test_governance_controls.py' -v
+      - name: Audit required gate bypasses and PR change approvals
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: python3 scripts/checks/docs/check_governance_controls.py --repo-root .
+
   # ----------------------------------------------------------------
   # 1) Erlang lint — elvis 5.0.3 风格检查（不跑 dialyze/xref，那是业务 CI）
   # ----------------------------------------------------------------
@@ -134,14 +158,6 @@ jobs:
           chmod +x ~/bin/elvis
           echo "$HOME/bin" >> "$GITHUB_PATH"
           ~/bin/elvis --version || true
-
-      - name: Test Erlang file-size ratchet
-        run: python3 -B -m unittest discover -s test/scripts -p test_file_size_ratchet.py -v
-
-      - name: Enforce Erlang file-size ratchet (1200 production / 2000 tests)
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 scripts/checks/file_size_ratchet.py --base-ref "$BASE_REF"
 
       - name: Run elvis & check with exact file ratchet
         # 2026-08-23 起 elvis.config 豁免 gpb 生成文件 src/imboy_pb.erl（贡献 9446/10397
@@ -417,12 +433,21 @@ jobs:
             exit 1
           fi
 
+      - name: Test Erlang file-size ratchet
+        run: python3 -B -m unittest discover -s test/scripts -p test_file_size_ratchet.py -v
+
       - name: Check changed Erlang file sizes (production 1200 / tests 2000)
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          BASE_SHA: ${{ github.event_name != 'push' && 'HEAD^1' || github.event.before }}
+          PR_PARENTS: ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s test/scripts -p test_file_size_ratchet.py -v
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo 'BLOCKED: checkout differs from event SHA' >&2; exit 2; }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$(git show -s --format=%P HEAD)" == "$PR_PARENTS" ]] || {
+              echo 'BLOCKED: expected a test merge with the event base and PR head as parents' >&2; exit 2
+            }
+          fi
           python3 scripts/checks/file_size_ratchet.py --base-ref "$BASE_SHA"
 
       - name: Check silent error swallowing (catch _:_ must not appear)

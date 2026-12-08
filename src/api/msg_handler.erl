@@ -164,7 +164,7 @@ offline_for_device(Req0, State, TrustedDid) ->
 offline_unavailable(Req, Uid, Did, #{current_did := Did}) when
     is_binary(Did), Did =/= <<>>
 ->
-    [
+    _ = [
         Pid ! {schedule_offline_pull_retry, Uid, Did}
      || {Pid, {_, Device}} <- imboy_syn:list_by_uid(Uid), Device =:= Did
     ],

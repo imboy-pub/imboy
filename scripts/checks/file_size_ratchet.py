@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import PurePosixPath
 import subprocess
 import sys
@@ -12,55 +13,53 @@ TEST_LIMIT = 2000
 EXCLUDED = {"imboy_pb.erl", "textguard_pb.erl"}
 
 
-def git(root: str, *args: str, check: bool = True) -> str:
+def git(root: str, *args: str) -> bytes:
     result = subprocess.run(
         ["git", "-C", root, *args],
         check=False,
-        text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    if check and result.returncode:
-        raise RuntimeError(result.stderr.strip() or f"git {' '.join(args)} failed")
+    if result.returncode:
+        raise RuntimeError(os.fsdecode(result.stderr).strip() or f"git {' '.join(args)} failed")
     return result.stdout
 
 
-def included(path: str) -> bool:
+def limit_for(path: str) -> int | None:
     p = PurePosixPath(path)
-    return (
-        p.suffix == ".erl"
-        and p.name not in EXCLUDED
-        and (p.parts[0] == "src" or p.parts[0] == "test")
-    )
+    if p.suffix != ".erl" or p.name in EXCLUDED:
+        return None
+    return {"src": PRODUCTION_LIMIT, "test": TEST_LIMIT}.get(p.parts[0])
 
 
 def line_count(root: str, revision: str, path: str) -> int:
-    content = git(root, "show", f"{revision}:{path}")
-    return len(content.splitlines())
+    content = git(root, "cat-file", "blob", f"{revision}:{path}")
+    return len(content.decode("utf-8", errors="surrogateescape").splitlines())
 
 
 def check(root: str, base_ref: str) -> list[str]:
-    base = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
-    head = git(root, "rev-parse", "HEAD").strip()
-    changed = git(
-        root, "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"
-    ).splitlines()
+    base = git(
+        root, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"
+    ).decode().strip()
+    head = git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    changes = git(
+        root, "diff", "--name-status", "-z", "--find-renames",
+        "--diff-filter=ACMRT", base, head, "--",
+    )
+    fields = iter(os.fsdecode(changes).split("\0")[:-1])
     errors: list[str] = []
-    for path in changed:
-        if not included(path):
+    for status in fields:
+        old_path = next(fields)
+        path = next(fields) if status[0] in ("R", "C") else old_path
+        limit = limit_for(path)
+        if limit is None:
             continue
         current = line_count(root, head, path)
-        is_test = PurePosixPath(path).parts[0] == "test"
-        limit = TEST_LIMIT if is_test else PRODUCTION_LIMIT
         if current <= limit:
             continue
-        exists_in_base = subprocess.run(
-            ["git", "-C", root, "cat-file", "-e", f"{base}:{path}"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode == 0
-        previous = line_count(root, base, path) if exists_in_base else 0
+        # A copy or a move into another policy class has no inherited allowance.
+        inherited = status[0] in ("M", "R", "T") and limit_for(old_path) == limit
+        previous = line_count(root, base, old_path) if inherited else 0
         if current > previous:
             errors.append(
                 f"{path}: {previous} -> {current} lines (limit {limit}); "
@@ -76,7 +75,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         errors = check(args.root, args.base_ref)
-    except RuntimeError as exc:
+    except (OSError, RuntimeError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
     if errors:

@@ -48,34 +48,15 @@ eligible_tx(Conn, Gid, Uid) ->
 
 %% Called at the actual websocket delivery boundary, including fired retries.
 delivery_allowed(Uid, Data) when is_binary(Data) ->
-    try
-        delivery_allowed(Uid, jsone:decode(Data, [{object_format, map}]))
-    catch
-        _:_ -> false
+    case decode_delivery_binary(Data) of
+        {ok, Decoded} -> delivery_allowed(Uid, Decoded);
+        error -> false
     end;
 delivery_allowed(Uid, #{<<"type">> := <<"C2G">>} = Msg) ->
     Gid = maps:get(<<"to">>, Msg, maps:get(<<"to_id">>, Msg, 0)),
-    try
-        micro_community_access_repo:delivery_allowed(ec_cnv:to_integer(Gid), ec_cnv:to_integer(Uid))
-    catch
-        _:_ -> false
-    end;
-delivery_allowed(
-    Uid, #{<<"type">> := <<"S2C">>, <<"action">> := <<"group_notice_published">>} = Msg
-) ->
-    delivery_allowed_strict(Uid, Msg) =:= {ok, true};
+    legacy_delivery_result(group_delivery_allowed_strict(Gid, Uid));
 delivery_allowed(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
-    case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
-        {ok, Payload} ->
-            case maps:get(<<"gid">>, Payload, maps:get(<<"group_id">>, Payload, undefined)) of
-                undefined ->
-                    channel_delivery_allowed(Uid, Payload);
-                Gid ->
-                    s2c_group_delivery_allowed_bool(Gid, Uid, Msg, Payload)
-            end;
-        error ->
-            false
-    end;
+    legacy_delivery_result(delivery_allowed_strict(Uid, Msg));
 delivery_allowed(Uid, Messages) when is_list(Messages) ->
     case normalize_delivery_object(Messages) of
         {ok, Map} when Messages =/= [] -> delivery_allowed(Uid, Map);
@@ -93,15 +74,10 @@ delivery_allowed(_, _) ->
 -spec delivery_allowed_strict(integer() | binary(), map() | binary()) ->
     {ok, boolean()} | {error, term()}.
 delivery_allowed_strict(Uid, Data) when is_binary(Data) ->
-    %% 解码结果收窄为 object 才递归；非 object（数组/标量）信封无法判定通道
-    %% 语义，按「存疑」上抛而非伪装成拒绝（配不可逆 ACK 的调用方据此延迟标记）。
-    try
-        case jsone:decode(Data, [{object_format, map}]) of
-            M when is_map(M) -> delivery_allowed_strict(Uid, M);
-            _ -> {error, {delivery_predicate_exception, decode_failed}}
-        end
-    catch
-        _:_ -> {error, {delivery_predicate_exception, decode_failed}}
+    %% 严格路径只接受 object 信封；数组/标量无法判定通道，按「存疑」上抛。
+    case decode_delivery_binary(Data) of
+        {ok, M} when is_map(M) -> delivery_allowed_strict(Uid, M);
+        _ -> {error, {delivery_predicate_exception, decode_failed}}
     end;
 delivery_allowed_strict(Uid, #{<<"type">> := <<"C2G">>} = Msg) ->
     Gid = maps:get(<<"to">>, Msg, maps:get(<<"to_id">>, Msg, 0)),
@@ -131,6 +107,20 @@ delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
 delivery_allowed_strict(_Uid, Msg) when is_map(Msg) ->
     {ok, true}.
 
+%% @private Decode once for both the legacy boolean and strict tri-state APIs.
+decode_delivery_binary(Data) ->
+    try
+        {ok, jsone:decode(Data, [{object_format, map}])}
+    catch
+        _:_ -> error
+    end.
+
+%% Legacy delivery remains fail-closed: an authority error is represented as false.
+legacy_delivery_result({ok, Allowed}) ->
+    Allowed;
+legacy_delivery_result({error, _Reason}) ->
+    false.
+
 %% Announcements carry group content, including when replayed from offline storage.
 group_notice_delivery_allowed(Gid0, Uid0) ->
     Gid = elib_cnv:safe_to_integer(Gid0),
@@ -146,17 +136,6 @@ group_notice_delivery_allowed(Gid0, Uid0) ->
             catch
                 _:Reason -> {error, {delivery_predicate_exception, Reason}}
             end
-    end.
-
-s2c_group_delivery_allowed_bool(
-    Gid, Uid, #{<<"action">> := <<"group_member_leave">>} = Msg, Payload
-) ->
-    s2c_group_delivery_allowed(Gid, Uid, Msg, Payload) =:= {ok, true};
-s2c_group_delivery_allowed_bool(Gid, Uid, _Msg, _Payload) ->
-    try
-        micro_community_access_repo:delivery_allowed(ec_cnv:to_integer(Gid), ec_cnv:to_integer(Uid))
-    catch
-        _:_ -> false
     end.
 
 s2c_group_delivery_allowed(Gid, Uid, Msg, Payload) ->
@@ -228,20 +207,6 @@ channel_delivery_allowed_strict(Uid, Payload) ->
                 )
             catch
                 _:Reason -> {error, {delivery_predicate_exception, Reason}}
-            end
-    end.
-
-channel_delivery_allowed(Uid, Payload) ->
-    case maps:get(<<"channel_id">>, Payload, undefined) of
-        undefined ->
-            true;
-        ChannelId ->
-            try
-                organization_resource_access_repo:channel_allowed(
-                    ec_cnv:to_integer(ChannelId), ec_cnv:to_integer(Uid)
-                )
-            catch
-                _:_ -> false
             end
     end.
 

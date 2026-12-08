@@ -357,18 +357,20 @@ send_next_loop(ToUid, MsgId, Msg, [Delay | Tail], DIDLi, IncludeDIDLi) ->
 %% BE-14：立即帧的预算化投递：allow 直投；defer 降级（合并轻通知）。
 budgeted_immediate(Pid, ToUid, Msg, Lane, FrameBytes) when node(Pid) =/= node() ->
     remote_delivery(
-        node(Pid), budgeted_immediate, [Pid, ToUid, Msg, Lane, FrameBytes], fun() ->
-            %% 投递 thunk 的返回值（ok | timer ref）刻意丢弃：fire-and-forget
-            %% （消费侧 deliver_with_budget/remote_delivery 亦不使用）。
-            _ = imboy_syn:start_delivery_timer(0, Pid, Msg),
-            ok
-        end
+        node(Pid),
+        budgeted_immediate,
+        [Pid, ToUid, Msg, Lane, FrameBytes],
+        immediate_delivery(Pid, Msg)
     );
 budgeted_immediate(Pid, ToUid, Msg, Lane, FrameBytes) ->
-    deliver_with_budget(Pid, ToUid, Lane, FrameBytes, fun() ->
+    deliver_with_budget(Pid, ToUid, Lane, FrameBytes, immediate_delivery(Pid, Msg)).
+
+%% @private 立即投递回调：返回值刻意归一为 ok，timer ref 不向预算门传播。
+immediate_delivery(Pid, Msg) ->
+    fun() ->
         _ = imboy_syn:start_delivery_timer(0, Pid, Msg),
         ok
-    end).
+    end.
 
 %% BE-14：重试跳的预算化续排：allow 续排 timer；defer 停链降级。
 budgeted_retry(Pid, ToUid, DID, MsgId, Delay, Tail, Msg, Lane, FrameBytes) when
@@ -1106,16 +1108,9 @@ validate_message_by_type(<<"S2C">>, Msg) ->
                 _ -> {error, <<"s2c_message_not_support_e2ee">>}
             end
     end;
-validate_message_by_type(<<"C2G">> = Type, Msg) ->
-    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
-        true -> validate_content_message(Type, Msg);
-        false -> {error, <<"invalid_msgid">>}
-    end;
-%% M08 GAP-6：C2C 客户端 msg_id 与 C2G 同款 ≤40 字节宽松长度门。
-%% persistence 面（msg_c2c/msg_delivery 等）均为 varchar(40)：legacy 20 位
-%% xid 与 30 位 journal 前缀形态（^j[0-9a-f]{8}_[0-9a-zA-Z]{20}$，任意
-%% instance 前缀）全部放行；只拦必然落库失败的 >40 形态，不做格式硬拒。
-validate_message_by_type(<<"C2C">> = Type, Msg) ->
+%% C2C/C2G 持久化消息 ID 均为 varchar(40)：保留 legacy xid 与 Journal
+%% 前缀形态，只拒绝必然无法落库的 >40 字节 ID；不增加格式硬拒。
+validate_message_by_type(Type, Msg) when Type =:= <<"C2G">>; Type =:= <<"C2C">> ->
     case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
         true -> validate_content_message(Type, Msg);
         false -> {error, <<"invalid_msgid">>}

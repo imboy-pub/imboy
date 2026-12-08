@@ -18,19 +18,24 @@ class RuleRegistryTests(unittest.TestCase):
         (root / "docs/rule.md").write_text("# rule")
         (root / "docs/governance.md").write_text("# governance")
         (root / "docs/exceptions.md").write_text("# exceptions")
+        (root / "docs/baseline-records.yml").write_text("schema_version: 1\nrecords: []\n")
         (root / "src/check.sh").write_text("#!/bin/sh")
         (root / ".github/workflows/quality.yml").write_text(
             "name: q\njobs:\n  quality:\n    runs-on: ubuntu-latest\n"
         )
         registry = root / "registry.yml"
         registry.write_text(
-            "schema_version: 1\n"
+            "schema_version: 2\n"
             "authority: docs/rule.md\n"
             "governance: docs/governance.md\n"
             "exceptions: docs/exceptions.md\n"
+            "baseline_change_records: docs/baseline-records.yml\n"
             "rules:\n"
             "  - id: DEMO-RULE-001\n"
             "    title: Demo\n"
+            "    priority: P0\n"
+                '    scope: ["src/"]\n'
+            "    rationale: Prevent the demo failure mode.\n"
             "    owner: backend\n"
             "    source: docs/rule.md\n"
             "    status: active\n"
@@ -43,11 +48,48 @@ class RuleRegistryTests(unittest.TestCase):
         ledger = root / "exceptions.md"
         ledger.write_text(
             "# Exceptions\n"
-            "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\n"
-            "|---|---|---|---|---|---|---|---|\n"
-            "| — | — | — | — | none | — | — | — |\n"
+            "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+            "|---|---|---|---|---|---|---|---|---|---|\n"
+            "| — | — | — | — | — | — | — | — | — | — |\n"
         )
         return registry, ledger
+
+
+    def test_rule_requires_priority_scope_rationale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry, _ = self._fixture(root)
+            text = registry.read_text()
+            text = text.replace("    priority: P0\n", "")
+            text = text.replace('    scope: ["src/"]\n', "    scope: []\n")
+            text = text.replace("    rationale: Prevent the demo failure mode.\n", "    rationale: \n")
+            registry.write_text(text)
+            roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
+            errors = guard.validate_registry(registry, roots)
+            self.assertTrue(any("priority must be" in e for e in errors), errors)
+            self.assertTrue(any("scope must be" in e for e in errors), errors)
+            self.assertTrue(any("rationale must explain" in e for e in errors), errors)
+
+    def test_duplicate_authoritative_definition_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry, _ = self._fixture(root)
+            duplicate = (
+                "  - id: DEMO-RULE-002\n"
+                "    title: Demo\n"
+                "    priority: P1\n"
+                '    scope: ["src/"]\n'
+                "    rationale: Prevent the demo failure mode.\n"
+                "    owner: backend\n"
+                "    source: docs/rule.md\n"
+                "    status: active\n"
+                "    enforcement:\n"
+                "      level: review_required\n"
+            )
+            registry.write_text(registry.read_text() + duplicate)
+            roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
+            errors = guard.validate_registry(registry, roots)
+            self.assertTrue(any("duplicate authoritative definition" in e for e in errors), errors)
 
     def test_valid_registry_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,12 +152,35 @@ class RuleRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "exceptions.md"
             ledger.write_text(
-                "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | reviewer | review by 2026-12-02 | active |\n"
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | review by 2026-12-02 | active |\n"
             )
             errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
             self.assertTrue(any("review date has expired" in e for e in errors), errors)
+
+
+    def test_active_exception_rejects_broad_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/ | reason | monitor | backend | reviewer | review by 2027-01-01 | active |\n"
+            )
+            errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
+            self.assertTrue(any("scope is too broad" in e for e in errors), errors)
+
+    def test_malformed_exception_row_is_not_silently_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | reviewer | review by 2027-01-01 | active |\n"
+            )
+            errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
+            self.assertTrue(any("exactly 10 columns" in e for e in errors), errors)
 
     def test_missing_bun_script_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,8 +199,8 @@ class RuleRegistryTests(unittest.TestCase):
             root = Path(tmp)
             (root / "docs/reference/engineering").mkdir(parents=True)
             (root / "docs/reference/engineering/convention-exceptions.md").write_text(
-                "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\\n"
-                "|---|---|---|---|---|---|---|---|\\n"
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\\n"
+                "|---|---|---|---|---|---|---|---|---|---|\\n"
                 "| — | — | — | — | none | — | — | — |\\n"
             )
             data = {"rules": [{
@@ -161,9 +226,9 @@ class RuleRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "exceptions.md"
             ledger.write_text(
-                "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | reviewer | review by 2026-12-02 | closed |\n"
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | review by 2026-12-02 | closed |\n"
             )
             self.assertEqual([], guard.validate_exceptions(ledger, set(), date(2026, 12, 7)))
 
