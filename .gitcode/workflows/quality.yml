@@ -20,10 +20,38 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+    types: [open, update, reopen, labeled, unlabeled]
     branches: [main, dev]
   workflow_dispatch:
 
 jobs:
+  governance-controls:
+    name: GOV-V2 test assurance and baseline approvals
+    runs-on: [ubuntu-latest, x64, slim]
+    timeout-minutes: 10
+    steps:
+      - name: 检出完整提交历史
+        uses: checkout
+        with:
+          fetch-depth: 0
+
+      - name: 安装固定版本 PyYAML
+        run: python3 -m pip install --user PyYAML==6.0.2
+
+      - name: 治理门禁正向/负向回归测试
+        run: python3 -m unittest discover -s test/scripts -p 'test_governance_controls.py' -v
+
+      - name: AtomGit/GitCode PR 审批与基线证据审计
+        env:
+          ATOMGIT_EVENT_NAME: ${{ atomgit.event_name }}
+          ATOMGIT_EVENT_PATH: ${{ atomgit.event_path }}
+        run: |
+          set -euo pipefail
+          test -n "$ATOMGIT_EVENT_NAME" || { echo "BLOCKED: ATOMGIT_EVENT_NAME missing"; exit 2; }
+          if [[ "$ATOMGIT_EVENT_NAME" == "pull_request" || "$ATOMGIT_EVENT_NAME" == "MR" || "$ATOMGIT_EVENT_NAME" == "merge_request" ]]; then
+            test -s "$ATOMGIT_EVENT_PATH" || { echo "BLOCKED: AtomGit PR event payload missing"; exit 2; }
+          fi
+          python3 scripts/checks/docs/check_governance_controls.py --repo-root .
   migrations:
     name: Migration files gate (ADR-0002)
     runs-on: [ubuntu-latest, x64, slim]
