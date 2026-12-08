@@ -45,9 +45,9 @@
 - A1-d：既有测试覆盖基线审计（57 API × 现有正例/负例/PG 断言映射）只读
 - 写入纪律：同 worktree 同时刻仅 A0 一个代码写入者（ZCode 降级执行，真实能力如实申报）
 
-## 终态（2026-12-09T07:5xZ · P12）
+## 终态（2026-12-09T05:35+08:00 · P12；12-09 复审修订）
 
 - **RUN CLOSED_CANDIDATE**：T-00..T-12 全 DONE；P10 安全专项/P11 门禁/P12 终审全收口
-- 57/57 op 参数级覆盖 · 480 例真 HTTP 绿 · 37 commits · 零 push/PR
-- 缺陷账：CD-001..037（新增 31）+ IDEFC-001..006（4 CONFIRMED / 2 CANDIDATE）——全部 HTTP 实证留证未擅修
+- 57/57 op 参数级覆盖 · 480 例真 HTTP 绿 · 38 commits（58cd22299）+复审修订 · 零 push/PR
+- 缺陷账：CD-001..037 共 37 条（本 RUN 台账登记：P02 首批 3 → T-05/T-12b 扩至 30 → P04e..P10 执行期 +7）+ IDEFC-001..006（4 CONFIRMED / 2 CANDIDATE）——全部 HTTP 实证留证未擅修
 - 门禁 GREEN（EVD-033）；终审报告 FINAL_REPORT.md；唯一未决=属主 push/PR 裁决与 6 条缺陷修复排期
