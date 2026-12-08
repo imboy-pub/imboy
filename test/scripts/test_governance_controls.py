@@ -36,6 +36,24 @@ class GovernanceControlsTests(unittest.TestCase):
             yaml.safe_dump(registry), encoding="utf-8"
         )
 
+    def git_fixture(self, before: str, after: str):
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+        test_file = root / "test" / "example_test.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(before, encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=True)
+        base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        test_file.write_text(after, encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "change"], check=True)
+        head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        return tmp, root, base, head
+
     def test_required_job_continue_on_error_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -165,6 +183,110 @@ class GovernanceControlsTests(unittest.TestCase):
                                       "body": "Baseline change record: BASELINE-2026-002"}}
             errors = guard.validate_change_approvals(root, changes, event)
             self.assertTrue(any("does not cover changed file" in e for e in errors), errors)
+
+
+    def test_assertion_api_variants_are_detected(self):
+        variants = [
+            "    self.assertEqual(expected, actual)\n",
+            "    mock.assert_called_once_with(payload)\n",
+            "    assertRaises(ValueError, run)\n",
+            "    expect(actual).toBe(expected)\n",
+            "    ?assertMatch({ok, _}, result)\n",
+        ]
+        for assertion in variants:
+            with self.subTest(assertion=assertion):
+                tmp, root, base, head = self.git_fixture(
+                    "def test_delivery():\n" + assertion,
+                    "def test_delivery():\n    pass\n",
+                )
+                try:
+                    self.assertTrue(
+                        guard.removed_test_assertions(root, base, head, [("M", "test/example_test.py")])
+                    )
+                finally:
+                    tmp.cleanup()
+
+    def test_assertion_removal_requires_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            errors = guard.validate_change_approvals(
+                root, [("M", "test/example_test.py")], {"pull_request": {}},
+                assertions_removed=True,
+            )
+            self.assertTrue(any("test-assurance-approved" in e for e in errors), errors)
+            self.assertTrue(any("Test assurance rationale" in e for e in errors), errors)
+
+    def test_test_file_name_coverage_includes_renamed_and_common_patterns(self):
+        for path in (
+            "test/foo_test.py", "src/test_widget.py", "lib/widget.spec.ts",
+            "lib/widget.test.jsx", "pkg/widget_test.go", "spec/widget_spec.rb",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(guard.is_test(path))
+
+    def _write_baseline_record(self, root: Path, files: list[str]):
+        path = root / "docs/reference/engineering/baseline-change-records.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump({"schema_version": 1, "records": [{
+            "id": "BASELINE-2026-001", "files": files, "reason": "approved cleanup",
+            "linked_issue": "#123", "owner": "backend", "reviewer": "core",
+            "before_sha": "a" * 40, "after_sha": "b" * 40,
+            "generated_by": "pinned generator command", "summary": "verified baseline update",
+        }]}), encoding="utf-8")
+
+    def test_feature_prune_baseline_path_is_protected(self):
+        self.assertTrue(guard.is_baseline("scripts/checks/features/feature-prune-baseline.tsv"))
+        self.assertTrue(guard.is_baseline("config/product-feature-manifests/overseas_baseline.json"))
+
+    def test_baseline_change_requires_approval_and_exact_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changed = {"scripts/checks/features/feature-prune-baseline.tsv"}
+            self._write_baseline_record(root, sorted(changed))
+            event = {"pull_request": {
+                "labels": [{"name": "ratchet-baseline-approved"}],
+                "body": "Baseline change record: BASELINE-2026-001",
+            }}
+            self.assertEqual([], guard.validate_change_approvals(
+                root, [("M", next(iter(changed))),
+                       ("M", "docs/reference/engineering/baseline-change-records.yml")],
+                event, base="a" * 40, head="b" * 40
+            ))
+
+    def test_baseline_ledger_cannot_change_without_baseline_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            errors = guard.validate_change_approvals(
+                root,
+                [("M", "docs/reference/engineering/baseline-change-records.yml")],
+                {"pull_request": {}},
+            )
+            self.assertTrue(any("ledger cannot be changed without" in e for e in errors), errors)
+
+    def test_baseline_record_must_exactly_match_changed_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_baseline_record(root, [".qa/elvis-baseline.tsv", "extra.baseline"])
+            errors = guard.validate_baseline_record(
+                root, {".qa/elvis-baseline.tsv"}, "Baseline change record: BASELINE-2026-001",
+                "a" * 40, "b" * 40,
+            )
+            self.assertTrue(any("exactly match changed baselines" in e for e in errors), errors)
+
+    def test_baseline_requires_exactly_one_record_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_baseline_record(root, [".qa/elvis-baseline.tsv"])
+            errors = guard.validate_baseline_record(
+                root, {".qa/elvis-baseline.tsv"},
+                "Baseline change record: BASELINE-2026-001\nBaseline change record: BASELINE-2026-001",
+            )
+            self.assertTrue(any("exactly one" in e for e in errors), errors)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
 
 
 if __name__ == "__main__":
