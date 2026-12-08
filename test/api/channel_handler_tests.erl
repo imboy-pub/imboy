@@ -1184,6 +1184,9 @@ stats_uses_path_channel_id_test_() ->
             {channel_logic_subscription, [
                 {'is_subscribed', 2, fun(_, _) -> true end}
             ]},
+            {channel_logic_common, [
+                {'ensure_channel_content_access', 2, fun(_, _) -> ok end}
+            ]},
             {channel_logic, [
                 {'get_channel_stats', 2, fun(1001, <<"ch_hash_path">>) ->
                     {ok, #{<<"subscriber_count">> => 42}}
@@ -1198,6 +1201,42 @@ stats_uses_path_channel_id_test_() ->
             State = #{current_uid => 1001},
             Result = channel_handler:handle_action(stats, Req, State),
             ?assertEqual({ok_resp, #{<<"subscriber_count">> => 42}}, Result)
+        end
+    ).
+
+% G-C10 回归：stats 闸口径必须与内容门（ensure_channel_content_access）一致。
+% is_subscribed 由订阅行决定（channel_subscription_repo 到期后仍 true），
+% 付费频道过期订阅者借此绕过统计闸。修复后：内容门拒绝 → 403 + 门错误文案，
+% 且 get_channel_stats 不得被调用。
+stats_gate_follows_content_access_for_expired_paid_subscriber_test_() ->
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [
+                {'binding', 2, fun(channel_id, _Req) -> <<"ch_expired_pay">> end}
+            ]},
+            {channel_logic_subscription, [
+                {'is_subscribed', 2, fun(_, _) -> true end}
+            ]},
+            {channel_logic_common, [
+                {'ensure_channel_content_access', 2, fun(_, _) ->
+                    {error, <<"付费频道需要先购买"/utf8>>}
+                end}
+            ]},
+            {channel_logic, [
+                {'get_channel_stats', 2, fun(_, _) ->
+                    erlang:error(should_not_call_get_channel_stats)
+                end}
+            ]},
+            {elib_response, [
+                {'error', 3, fun(_Req, Msg, Code) -> {error_resp, Code, Msg} end}
+            ]}
+        ],
+        fun() ->
+            Req = req_mock(),
+            State = #{current_uid => 1001},
+            Result = channel_handler:handle_action(stats, Req, State),
+            ?assertEqual({error_resp, 403, <<"付费频道需要先购买"/utf8>>}, Result),
+            ?assertEqual(0, meck:num_calls(channel_logic, get_channel_stats, 2))
         end
     ).
 
@@ -1237,6 +1276,9 @@ subscribers_parses_cursor_and_limit_test_() ->
             {channel_logic_subscription, [
                 {'is_subscribed', 2, fun(_, _) -> true end}
             ]},
+            {channel_logic_common, [
+                {'ensure_channel_content_access', 2, fun(_, _) -> ok end}
+            ]},
             {channel_logic, [
                 {'get_subscribers', 3, fun(<<"ch_hash_path">>, 99, 10) ->
                     {ok, [#{<<"user_id">> => <<"u_1">>}]}
@@ -1254,6 +1296,41 @@ subscribers_parses_cursor_and_limit_test_() ->
                 {ok_resp, #{list => [#{<<"user_id">> => <<"u_1">>}], cursor => 99, limit => 10}},
                 Result
             )
+        end
+    ).
+
+% G-C10 回归：subscribers 闸口径与内容门一致——过期付费订单订阅者
+% （is_subscribed 恒 true）换口径后被拒，get_subscribers 不被调用。
+subscribers_gate_follows_content_access_for_expired_paid_subscriber_test_() ->
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [
+                {'binding', 2, fun(channel_id, _Req) -> <<"ch_expired_pay">> end},
+                {'parse_qs', 1, fun(_Req) -> [] end}
+            ]},
+            {channel_logic_subscription, [
+                {'is_subscribed', 2, fun(_, _) -> true end}
+            ]},
+            {channel_logic_common, [
+                {'ensure_channel_content_access', 2, fun(_, _) ->
+                    {error, <<"付费频道需要先购买"/utf8>>}
+                end}
+            ]},
+            {channel_logic, [
+                {'get_subscribers', 3, fun(_, _, _) ->
+                    erlang:error(should_not_call_get_subscribers)
+                end}
+            ]},
+            {elib_response, [
+                {'error', 3, fun(_Req, Msg, Code) -> {error_resp, Code, Msg} end}
+            ]}
+        ],
+        fun() ->
+            Req = req_mock(),
+            State = #{current_uid => 1001},
+            Result = channel_handler_message:handle_action(subscribers, Req, State),
+            ?assertEqual({error_resp, 403, <<"付费频道需要先购买"/utf8>>}, Result),
+            ?assertEqual(0, meck:num_calls(channel_logic, get_subscribers, 3))
         end
     ).
 
