@@ -22,9 +22,6 @@
     install_call_lease/3
 ]).
 -export_type([offer_result/0]).
-
--export_type([offer_result/0]).
-
 -define(MAX_CALL_LEASES, 32).
 
 -include_lib("eunit/include/eunit.hrl").
