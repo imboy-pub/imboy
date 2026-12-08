@@ -6238,7 +6238,7 @@
         "action": "in_denylist",
         "sources": [
           "src/logic/msg_c2c_logic.erl:153",
-          "src/logic/msg_c2c_logic.erl:1388",
+          "src/logic/msg_c2c_logic.erl:1374",
           "src/logic/webrtc_ws_logic.erl:69"
         ]
       },
@@ -6248,11 +6248,11 @@
           "src/logic/msg_c2c_logic.erl:825",
           "src/logic/msg_c2c_logic.erl:930",
           "src/logic/msg_c2c_logic.erl:1114",
-          "src/logic/msg_c2c_logic.erl:1191",
-          "src/logic/msg_c2c_logic.erl:1233",
-          "src/logic/msg_c2c_logic.erl:1448",
-          "src/logic/msg_c2c_logic.erl:1498",
-          "src/logic/msg_c2c_logic.erl:1517",
+          "src/logic/msg_c2c_logic.erl:1184",
+          "src/logic/msg_c2c_logic.erl:1219",
+          "src/logic/msg_c2c_logic.erl:1434",
+          "src/logic/msg_c2c_logic.erl:1484",
+          "src/logic/msg_c2c_logic.erl:1503",
           "src/logic/msg_c2g_logic.erl:828",
           "src/logic/msg_c2g_logic.erl:1014",
           "src/logic/msg_c2s_logic.erl:164",
@@ -6274,7 +6274,7 @@
       {
         "action": "invalid_operation",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:1375"
+          "src/logic/msg_c2c_logic.erl:1361"
         ]
       },
       {
@@ -6295,7 +6295,7 @@
         "action": "not_a_friend",
         "sources": [
           "src/logic/msg_c2c_logic.erl:156",
-          "src/logic/msg_c2c_logic.erl:1391",
+          "src/logic/msg_c2c_logic.erl:1377",
           "src/logic/webrtc_ws_logic.erl:72"
         ]
       },
@@ -6319,7 +6319,7 @@
           "src/logic/msg_c2c_logic.erl:829",
           "src/logic/msg_c2c_logic.erl:926",
           "src/logic/msg_c2c_logic.erl:934",
-          "src/logic/msg_c2c_logic.erl:1396",
+          "src/logic/msg_c2c_logic.erl:1382",
           "src/logic/msg_c2g_logic.erl:824",
           "src/logic/msg_c2g_logic.erl:831",
           "src/logic/msg_c2g_logic.erl:1006",
