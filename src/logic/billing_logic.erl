@@ -68,6 +68,7 @@
 
 %% 账单状态
 -define(INV_UNPAID, 0).
+-define(INV_PAID, 1).
 
 %% 统一支付 biz_type：3 = SaaS 账单
 -define(BIZ_TYPE_BILLING, 3).
@@ -280,21 +281,51 @@ renew(SubId) ->
                 true ->
                     {error, <<"订阅已取消，不可续费"/utf8>>};
                 false ->
-                    PlanId = maps:get(<<"plan_id">>, Sub),
-                    Plan = billing_plan_ds:find_by_id(PlanId),
-                    Period = maps:get(<<"billing_period">>, Plan, <<"month">>),
-                    %% 从当前周期末顺延一个周期；若已过期则从当下顺延
-                    BaseMs = renew_base_ms(Sub),
-                    NewStartMs = BaseMs,
-                    NewEndMs = BaseMs + period_ms(Period),
-                    case billing_subscription_ds:renew(SubId, NewStartMs, NewEndMs) of
-                        {ok, _} ->
-                            {ok, NewEndMs};
-                        {error, _Reason} ->
-                            ?ERROR_LOG([billing_renew_error]),
-                            {error, <<"续费失败，请稍后重试"/utf8>>}
+                    %% G-B01：先校验当前周期账单已付，再推进周期——
+                    %% 无 invoice 行或未付一律拒绝（否则等于完全免费续费）。
+                    case current_period_invoice_paid(Sub) of
+                        false ->
+                            {error, <<"当前周期账单未支付，不可续费"/utf8>>};
+                        true ->
+                            PlanId = maps:get(<<"plan_id">>, Sub),
+                            Plan = billing_plan_ds:find_by_id(PlanId),
+                            Period = maps:get(<<"billing_period">>, Plan, <<"month">>),
+                            %% 从当前周期末顺延一个周期；若已过期则从当下顺延
+                            BaseMs = renew_base_ms(Sub),
+                            NewStartMs = BaseMs,
+                            NewEndMs = BaseMs + period_ms(Period),
+                            case billing_subscription_ds:renew(SubId, NewStartMs, NewEndMs) of
+                                {ok, _} ->
+                                    {ok, NewEndMs};
+                                {error, _Reason} ->
+                                    ?ERROR_LOG([billing_renew_error]),
+                                    {error, <<"续费失败，请稍后重试"/utf8>>}
+                            end
                     end
             end
+    end.
+
+%% @doc 当前周期账单是否已付（G-B01 续费前置门）。
+%%
+%% 匹配口径：subscription_id 相同 **且** invoice 的 period_start/period_end 与
+%% 订阅 current_period_start/current_period_end 精确相等（毫秒）——周期错配的
+%% 已付账单不得当作本周期已付凭据。无匹配行 / 非 status=1（已付）→ false。
+%% current_period 字段缺失（=0）时无账单可匹配 → fail-closed 拒绝。
+-spec current_period_invoice_paid(map()) -> boolean().
+current_period_invoice_paid(Sub) ->
+    SubId = maps:get(<<"id">>, Sub, 0),
+    StartMs = period_field_ms(Sub, <<"current_period_start">>),
+    EndMs = period_field_ms(Sub, <<"current_period_end">>),
+    Invoices = billing_invoice_ds:list_by_subscription(SubId),
+    Matching = [
+        Inv
+     || Inv <- Invoices,
+        period_field_ms(Inv, <<"period_start">>) =:= StartMs,
+        period_field_ms(Inv, <<"period_end">>) =:= EndMs
+    ],
+    case Matching of
+        [Inv | _] -> maps:get(<<"status">>, Inv, 0) =:= ?INV_PAID;
+        [] -> false
     end.
 
 %% @doc 取消订阅（置取消状态，关闭自动续费）
