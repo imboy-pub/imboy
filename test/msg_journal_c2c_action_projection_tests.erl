@@ -34,6 +34,47 @@ mixed_fold_suite_test_() ->
             {timeout, 120, fun() -> run_mixed_suite(Conn) end}
         end}.
 
+notice_guard_suite_test_() ->
+    {setup, fun eunit_runner:eunit_setup_with_db/0,
+        fun({ok, Conn}) -> eunit_runner:eunit_cleanup_db(Conn) end, fun({ok, Conn}) ->
+            {timeout, 120, fun() -> run_notice_guard_suite(Conn) end}
+        end}.
+
+%% T-B lane wedge fix (round-2 companion): under an ACTIVE journal cutover the
+%% offline read notice row is refused by the ownership guard BY DESIGN (the
+%% journal is the seq authority). The refusal is the sanctioned skip signal —
+%% the fold commits (cursor legs apply, checkpoint advances) instead of
+%% wedging the whole act: partition on one conversation.
+run_notice_guard_suite(Conn) ->
+    Uid = elib_tsid:generate(user),
+    Peer = elib_tsid:generate(user),
+    Did = <<"act-projection-device">>,
+    Partition = iolist_to_binary([
+        <<"act:">>, integer_to_binary(Uid), <<":">>, integer_to_binary(Peer)
+    ]),
+    Target1 = integer_to_binary(elib_tsid:generate(msg_store)),
+    try
+        ok = meck:new(msg_c2c_ds, [no_link, passthrough]),
+        meck:expect(msg_c2c_ds, read_offline_msg, 5, fun(_M, _F, _T, _R, _A) ->
+            {error, {journal_owns_c2c_conversation, 2}}
+        end),
+        ?assertEqual(
+            ok,
+            project_batch(Partition, [
+                action_event(Partition, 1, read_event(Uid, Peer, Did, [Target1]))
+            ])
+        ),
+        %% The guard-free cursor leg still landed.
+        ?assertEqual({ok, 1}, read_row_count(Conn, Target1, Uid)),
+        %% The notice leg was skipped, not written.
+        ?assertEqual({ok, 0}, notice_row_count(Conn, Target1, Uid)),
+        %% Checkpoint advanced past the event — no wedge.
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 1}]}, checkpoint_row(Conn, Partition))
+    after
+        catch meck:unload(msg_c2c_ds),
+        cleanup_rows(Conn, Uid, Peer, Did, Partition, [Target1])
+    end.
+
 run_suite(Conn) ->
     Uid = elib_tsid:generate(user),
     Peer = elib_tsid:generate(user),
