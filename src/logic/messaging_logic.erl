@@ -150,7 +150,7 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
                     calculate_next_last_msg_at(ProcessedC2CMsgs, C2CLastMsgAtInt),
                 %% GAP-4（M08 冻结稿 §2）：响应级 committed_seq 观测（PG msg_store
                 %% 会话 max，L3 owner；行不加列——行已带 conv_seq）。
-                <<"committed_seq">> => msg_c2c_ds:pg_committed_seq(CurrentUid),
+                <<"committed_seq">> => msg_c2c_read_model_ds:pg_committed_seq(CurrentUid),
                 <<"total">> => CountC2CMsg,
                 <<"list">> => ProcessedC2CMsgs
             },
