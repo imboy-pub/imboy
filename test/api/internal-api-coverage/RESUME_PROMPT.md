@@ -6,7 +6,7 @@
 
 1. `cd /private/tmp/imboy-intapi-cov && git status --short` 核对现场（worktree 已因 iCloud 驱逐迁出 umbrella `_task_worktrees`，勿回旧路径）。
 2. 核对 `test/api/internal-api-coverage/TASKS.md` 与 `CHECKPOINT.md` 最新 CP。
-3. 继续「最早未 PASS 的可执行任务」＝**P04g：INT-07/08 files 族评估或 P05 组（INT-15..23）**（INT-07/12 先核 garage_mode stub 支持度）。执行入口：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_USER=imboy_user INTBE02_INTTEST_PG_PASSWORD=abc54321 make eunit t=<module>`。
+3. 继续「最早未 PASS 的可执行任务」＝**P04h：INT-12（App webhook PUT）或 P05 组（INT-15..23）**（模式已熟，复用 enterprise_*_param_http_tests 骨架）。执行入口：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_USER=imboy_user INTBE02_INTTEST_PG_PASSWORD=abc54321 make eunit t=<module>`。
 4. 每完成一卡：更新 TASKS.md/CHECKPOINT.md/EVIDENCE_INDEX.md，独立 commit（conventional+DCO，只含本任务文件）。
 
 ## 续跑纪律提醒

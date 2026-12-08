@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-09T02:1xZ — CP-11
+
+- DONE: **P04g INT-07+08 files 族 19/19 全绿**（EVD-014；**IDEFC-005 CONFIRMED×2：INT-07 status 未知 id→500**）；CASE_CATALOG 178 行零占位；T-07 累计 123 例（INT-01..11 全收，仅余 INT-12/13/14）
+- IN_PROGRESS: T-07 余 INT-12（App webhook PUT——需评估 with_public_dns）/13/14（special 语义）
+- 下一步唯一动作: P04h——INT-12（复用 INT-52 模式+App 域凭证）或直接进 P05（INT-15..23，模式已熟）；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-09T01:3xZ — CP-10
 
 - DONE: **P04f INT-04/05/06 群族合并卡 26/26 全绿**（EVD-013；CD-032 开：INT-04 缺 ws=503）；CASE_CATALOG 159 行零占位；T-07 累计 104 例（INT-01..06/09/10/11）

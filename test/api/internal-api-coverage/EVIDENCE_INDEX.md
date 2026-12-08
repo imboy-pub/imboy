@@ -144,3 +144,12 @@
 - INT-05：valid add→200 added=1+member 行/缺键/空数组→400/未映射→422/**已映射非 ws 成员（setup 补绑 ALICE↔新 ext）→400**/未知群 404/**同 key 换群路径 409**/重放存证行恰一
 - INT-06：移非 owner→200 removed≥1/移 owner→400 cannot_remove_group_owner/重复移→200 already_absent/空 body→400
 - **夹具重大发现**：harness grp_human 无 role=4 owner 成员行→count_active_owners_tx=0→任意 remove 撞 last_owner_not_removable 400（r2 实证）——INT-05/06 夹具必须经真实 INT-04 建群（owner 自动落角色行）；bind_tx 自带 classify（非 org 成员 invalid_member），"已映射非 ws 成员"锚只能用 ALICE 系 org 成员
+
+## EVD-014 — T-07/P04g INT-07 presign + INT-08 confirm 参数矩阵 19 例全绿（2026-12-09T02:0xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_asset_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04g_r3.log`（`All 19 tests passed.`，MAKE_EXIT=0；r1=4 红（attachment 列名+500 未钉）/r2=2 红（确定性取证）/r3 全绿）
+- 新文件：`test/api/enterprise_asset_param_http_tests.erl`（INT-07×11 + INT-08×8）
+- INT-07：valid register（稳定字段+put_url+UUID 透传）/缺 file_name/mime、size=0、短 uuid→400/未知 operation 落 register→200（枚举不拒真值）/status 无定位键→400/未知 id→**500（IDEFC-005 CONFIRMED×2）**/已知 id→200 只读视图/缺幂等键 400/**replay=稳定字段逐字一致+put_url 重签**（断稳定子集非全 body——:352-372 语义）
+- INT-08：**E2E presign→httpc PUT(s3_stub 拦截)→confirm→200+attachment 行**/缺 key/非 eoa 域→400/跨 org well-formed→404/own 域未登记→400 invalid_request（not_presigned=detail 原子不外显，:482 真值）/hash 63B→400/缺幂等键 400/重放快照行恰一
+- 复用：**S3 全 stub 可行**——garage_mode=stub meck 拦 httpc:request，测试进程直接 httpc PUT put_url 即入库；attachment 键列=**path**（非 object_key，r1 42703 实证）
