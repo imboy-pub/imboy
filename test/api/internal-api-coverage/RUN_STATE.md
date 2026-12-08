@@ -1,0 +1,44 @@
+# RUN_STATE — IMBoy Internal API 参数级 HTTP+PG 集成测试建设
+
+- **PLAN_ID**: `PLAN-INTAPI-PARAMCOV-V1`
+- **RUN_ID**: `intapi-cov-20261208T1250Z`
+- **创建时间**: 2026-12-08 12:50 UTC（首次执行，无先前 RUN 可恢复）
+- **仓库**: `/Users/leeyi/project/imboy.pub/imboy`（imboy 产品主仓）
+- **Worktree**: `/Users/leeyi/project/imboy.pub/_task_worktrees/imboy-intapi-cov`（`imboy-` 前缀，eunit priv_dir 纪律）
+- **分支**: `feat/intapi-cov-20261208T1250Z`
+- **基线 HEAD**: `cc76d61e4`（main @ 2026-12-08，PG30 收口态）
+- **主检出状态**: main @ cc76d61e4，含 RTC media 车道 2 个脏文件（docs/engineering/rtc-device-media-card.md + receipts/rtc-media-campaign-receipt.json）——**非本任务所有，不触碰**
+
+## 恢复判据（每次续跑先核对本节）
+
+1. worktree 存在且分支 `feat/intapi-cov-20261208T1250Z` 可达 → 恢复本 RUN。
+2. 主检出不得切分支；本 RUN 全部写入只发生在 worktree 内。
+3. 每个任务卡独立 commit（conventional + DCO `Signed-off-by`，author email == 签行 email）。
+4. 不 push、不开 PR、不合并、不部署。
+
+## 已核实的基线事实（2026-12-08，来自最新代码）
+
+| 事实 | 值 | 证据 |
+|---|---|---|
+| 正式内部 API 总数 | **57**（GI-31 + INT-01..INT-56；HUMAN-SSO-01 在 /api/v1/* 人类面不计） | `api/internal/v1/manifest.yaml`（58 条 route 记录 − 1 人类面）；`src/api/enterprise_internal_routes.erl:routes()` 57 条 |
+| 唯一 cowboy path | 42（同 path 多方法） | `enterprise_internal_wiring_http_tests.erl` route_table 断言 |
+| 幂等 required | 29 条写/双侧路由 | routes 注册表 idempotency 字段 |
+| 特殊幂等语义 | INT-14=single_use_code；INT-44/GI-31=not_required（单次票据工件自幂等） | manifest.yaml |
+| 凭证域 | application(ib_int_) / integration_system(ibs_) / 双域 application_and_integration | routes 注册表 domain 字段 |
+| 稳定错误码 | 16 个（invalid_request..cs_session_required） | manifest.yaml:582-587 |
+| 现有 REST 契约门禁 | `test/rest/contracts.tsv` 仅 9 行人类面；**internal 57 条未入契约台账** | test/rest/contracts.tsv |
+| 既有测试基架 | `intbe02_http_support`（真节点+独占 scratch PG+真 HTTP）；`enterprise_internal_wiring_http_tests`（路由接线黑盒）；`enterprise_internal_pg_tests` | test/api/ |
+| 入口清单漂移 | 任务提示词列的 `src/api/enterprise_internal_boundary.erl` 实际位于 **`src/logic/enterprise_internal_boundary.erl`**；`enterprise_internal_auth.erl` 同在 `src/logic/`；`enterprise_internal_rate.erl` 在 `src/api/`。boundary:spec/1 与 routes 表机械比对测试存在 | 定位证据 2026-12-08 |
+
+## 当前阶段
+
+- P00 恢复现场 + API 清点：**DONE**（本文件 + TASKS.md + CHECKPOINT.md 即产物）
+- P01 参数盘点：**IN_PROGRESS**（A1 只读 Agent 并行盘点中）
+
+## Agent 编排（Coordinator = A0 / 本会话）
+
+- A1-a：INT-01..14 + INT-44 + GI-31（核心写面/SSO）只读盘点
+- A1-b：INT-15..32（identity 撤销/目录/群详情/ws+channel 读写/webhook 扩面）只读盘点
+- A1-c：INT-33..56（seats/ws/channel CRUD/directory sync/integration system 族/INT-56）只读盘点
+- A1-d：既有测试覆盖基线审计（57 API × 现有正例/负例/PG 断言映射）只读
+- 写入纪律：同 worktree 同时刻仅 A0 一个代码写入者（ZCode 降级执行，真实能力如实申报）
