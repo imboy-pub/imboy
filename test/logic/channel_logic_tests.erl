@@ -1018,6 +1018,9 @@ get_messages_returns_error_when_channel_payload_invalid_test_() ->
 pin_message_returns_error_when_reload_after_update_fails_test_() ->
     MessageIdBin = integer_to_binary(99),
     MockConfigs = [
+        {channel_ds, [
+            {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end}
+        ]},
         {channel_message_ds, [
             {'find_by_id', 1, fun(99) ->
                 Calls =
@@ -1034,6 +1037,7 @@ pin_message_returns_error_when_reload_after_update_fails_test_() ->
             {'update', 2, fun(99, _) -> {ok, 1} end}
         ]},
         {channel_logic_common, [
+            {'guard_channel_status_writable', 1, fun(_) -> ok end},
             {'get_user_role', 2, fun(11, 1001) -> 2 end}
         ]}
     ],
@@ -1145,9 +1149,11 @@ delete_message_author_success_still_returns_ok_when_notify_fails_test_() ->
             {'delete', 1, fun(99) -> {ok, 1} end}
         ]},
         {channel_logic_common, [
+            {'guard_channel_status_writable', 1, fun(_) -> ok end},
             {'get_user_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
+            {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
         ]},
         {msg_s2c_ds, [
@@ -1187,9 +1193,11 @@ delete_message_admin_success_still_returns_ok_when_notify_crashes_test_() ->
             {'delete', 1, fun(100) -> {ok, 1} end}
         ]},
         {channel_logic_common, [
+            {'guard_channel_status_writable', 1, fun(_) -> ok end},
             {'get_user_role', 2, fun(11, 1001) -> 2 end}
         ]},
         {channel_ds, [
+            {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
         ]},
         {msg_s2c_ds, [
@@ -1288,9 +1296,11 @@ delete_message_returns_repo_error_as_binary_test_() ->
             {'delete', 1, fun(102) -> {error, db_down} end}
         ]},
         {channel_logic_common, [
+            {'guard_channel_status_writable', 1, fun(_) -> ok end},
             {'get_user_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
+            {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end},
             {'subscriber_uids', 1, fun(_) ->
                 erlang:error(should_not_load_subscribers_when_delete_failed)
             end}
@@ -4685,7 +4695,10 @@ revoke_message_author_success_within_window_test_() ->
             {'get_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
-            {'find_by_id', 2, fun(11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003} end},
+            {'find_by_id', 2, fun
+                (11, <<"status">>) -> #{<<"status">> => 1};
+                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
+            end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
         ]},
         {application, [
@@ -4744,7 +4757,10 @@ revoke_message_author_success_still_returns_ok_when_notify_crashes_test_() ->
             {'get_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
-            {'find_by_id', 2, fun(11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003} end},
+            {'find_by_id', 2, fun
+                (11, <<"status">>) -> #{<<"status">> => 1};
+                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
+            end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
         ]},
         {application, [
@@ -4797,7 +4813,10 @@ revoke_message_returns_timeout_error_when_window_expired_test_() ->
             {'get_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
-            {'find_by_id', 2, fun(11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003} end}
+            {'find_by_id', 2, fun
+                (11, <<"status">>) -> #{<<"status">> => 1};
+                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
+            end}
         ]},
         {application, [
             {'get_env', 2, fun(App, Key) ->
@@ -4840,7 +4859,10 @@ revoke_message_is_idempotent_when_already_revoked_test_() ->
             {'get_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
-            {'find_by_id', 2, fun(11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003} end}
+            {'find_by_id', 2, fun
+                (11, <<"status">>) -> #{<<"status">> => 1};
+                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
+            end}
         ]},
         {msg_s2c_ds, [
             {'send', 7, fun(_, _, _, _, _, _, _) -> erlang:error(should_not_send_event_again) end}
@@ -5008,7 +5030,10 @@ revoke_message_treats_non_boolean_revoked_field_as_not_revoked_test_() ->
             {'get_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
-            {'find_by_id', 2, fun(11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003} end}
+            {'find_by_id', 2, fun
+                (11, <<"status">>) -> #{<<"status">> => 1};
+                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
+            end}
         ]},
         {application, [
             {'get_env', 2, fun(App, Key) ->
@@ -5054,7 +5079,10 @@ revoke_message_returns_timeout_error_when_created_at_invalid_test_() ->
             {'get_role', 2, fun(11, 1001) -> 0 end}
         ]},
         {channel_ds, [
-            {'find_by_id', 2, fun(11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003} end}
+            {'find_by_id', 2, fun
+                (11, <<"status">>) -> #{<<"status">> => 1};
+                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
+            end}
         ]},
         {application, [
             {'get_env', 2, fun(App, Key) ->
@@ -5742,6 +5770,7 @@ edit_message_author_success_within_window_writes_edited_at_test_() ->
             end}
         ]},
         {channel_ds, [
+            {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
         ]},
         {application, [
@@ -5807,6 +5836,9 @@ edit_message_returns_permission_denied_for_non_author_test_() ->
 
 edit_message_returns_timeout_error_when_window_expired_test_() ->
     MockConfigs = [
+        {channel_ds, [
+            {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end}
+        ]},
         {channel_message_ds, [
             {'find_by_id', 1, fun(991) ->
                 #{
@@ -6064,9 +6096,11 @@ gc13_message_base_mocks() ->
             {revoke, 3, fun(_Id, _Uid, _At) -> {ok, 1} end},
             {update_checked, 3, fun(_Id, _Data, _Msg) -> {ok, 1} end}
         ]},
-        {channel_logic_common, [
-            {get_user_role, 2, fun(11, 1001) -> 0 end},
-            {resolve_channel_id, 1, fun(<<"11">>) -> 11 end}
+        %% 角色经 channel_admin_ds（真 channel_logic_common 不 mock——G-C13 门
+        %% guard_channel_status_writable 本身就是被测对象，须走真实实现）；
+        %% setup_mocks 无 passthrough，mock channel_logic_common 会让该门 undef。
+        {channel_admin_ds, [
+            {get_role, 2, fun(11, 1001) -> 2 end}
         ]},
         {channel_ds, [
             {find_by_id, 2, fun(11, <<"status">>) -> #{<<"status">> => 0} end}

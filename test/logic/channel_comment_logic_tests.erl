@@ -5,6 +5,10 @@
 create_parent_id_contract_test_() ->
     ?WITH_MECKS(
         [
+            {channel_ds, [
+                %% G-C13：channel.status 门缺省放行（本套件只测 parent_id 契约）
+                {find_by_id, 2, fun(42, <<"status">>) -> #{<<"status">> => 1} end}
+            ]},
             {channel_logic_common, [
                 {resolve_channel_id, 1, fun(_) -> 42 end},
                 {ensure_channel_content_access, 2, fun(_, _) -> ok end}
@@ -104,6 +108,10 @@ paid_comment_unlike_requires_content_access_test_() ->
 comment_like_after_content_access_updates_count_test_() ->
     ?WITH_MECKS(
         [
+            {channel_ds, [
+                %% G-C13：channel.status 门缺省放行（本套件只测点赞计数语义）
+                {find_by_id, 2, fun(42, <<"status">>) -> #{<<"status">> => 1} end}
+            ]},
             {channel_comment_ds, [
                 {'find_by_id', 1, fun(7001) -> #{<<"channel_id">> => 42} end},
                 {'like', 1, fun(7001) -> {ok, 3} end}
@@ -149,6 +157,10 @@ comment_like_missing_comment_is_rejected_test_() ->
 
 gc04_mocks() ->
     [
+        {channel_ds, [
+            %% G-C13：channel.status 门缺省放行（本组只测审核门语义）
+            {find_by_id, 2, fun(42, <<"status">>) -> #{<<"status">> => 1} end}
+        ]},
         {channel_logic_common, [
             {resolve_channel_id, 1, fun(_) -> 42 end},
             {ensure_channel_content_access, 2, fun(_, _) -> ok end}

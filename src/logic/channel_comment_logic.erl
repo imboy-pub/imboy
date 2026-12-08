@@ -39,16 +39,25 @@ create(Uid, ChannelIdBin, MessageIdBin, Content, ParentId) ->
                 _ ->
                     case channel_logic_common:ensure_channel_content_access(Uid, ChannelId) of
                         ok ->
-                            %% T7 归档写守卫（R3 #9 收口）：守卫已下沉
-                            %% channel_comment_ds 写事务（FOR UPDATE 同事务），
-                            %% 此处不再前置检查（消除"检查-写窗口"）。
-                            case parse_parent_id(ParentId) of
-                                {ok, ParsedParentId} ->
-                                    do_create_comment(
-                                        Uid, ChannelId, MessageIdBin, Content, ParsedParentId
-                                    );
-                                error ->
-                                    {error, {400, <<"无效的父评论ID"/utf8>>}}
+                            %% G-C13 主腿：channel.status 门（publish 同口径）。
+                            %% personal 频道不在 workspace_guard 射程，DS 写事务
+                            %% 的 workspace 守卫拦不住频道自身归档，须在此收口。
+                            case channel_logic_common:guard_channel_status_writable(ChannelId) of
+                                ok ->
+                                    case parse_parent_id(ParentId) of
+                                        {ok, ParsedParentId} ->
+                                            do_create_comment(
+                                                Uid,
+                                                ChannelId,
+                                                MessageIdBin,
+                                                Content,
+                                                ParsedParentId
+                                            );
+                                        error ->
+                                            {error, {400, <<"无效的父评论ID"/utf8>>}}
+                                    end;
+                                {error, _} = StatusErr ->
+                                    StatusErr
                             end;
                         {error, Reason} ->
                             {error, Reason}
@@ -83,15 +92,21 @@ list_by_message(Uid, ChannelIdBin, MessageIdBin, Cursor, Limit) ->
 -spec delete(integer(), integer()) -> ok | {error, binary() | {integer(), binary()}}.
 delete(Uid, CommentId) ->
     case channel_comment_ds:find_by_id(CommentId) of
-        #{<<"user_id">> := Uid, <<"channel_id">> := _OwnChannelId} ->
-            %% T7 归档写守卫（R3 #9 收口）：守卫在 DS 写事务内（{channel_comment, Id}）
-            do_delete(CommentId);
+        #{<<"user_id">> := Uid, <<"channel_id">> := OwnChannelId} ->
+            %% G-C13 主腿：channel.status 门（G-C02 语义同源：归档频道只读）
+            case channel_logic_common:guard_channel_status_writable(OwnChannelId) of
+                ok -> do_delete(CommentId);
+                {error, _} = StatusErr -> StatusErr
+            end;
         #{<<"channel_id">> := ChannelId} ->
             Role = channel_logic_common:get_user_role(ChannelId, Uid),
             case Role >= ?CHANNEL_ROLE_ADMIN of
                 true ->
-                    %% T7 归档写守卫（R3 #9 收口）：同上，DS 事务内
-                    do_delete(CommentId);
+                    %% G-C13 主腿：channel.status 门（同上）
+                    case channel_logic_common:guard_channel_status_writable(ChannelId) of
+                        ok -> do_delete(CommentId);
+                        {error, _} = StatusErr -> StatusErr
+                    end;
                 false ->
                     {error, <<"无权删除该评论"/utf8>>}
             end;
@@ -103,13 +118,18 @@ delete(Uid, CommentId) ->
 -spec like(integer(), integer()) -> ok | {error, binary() | {integer(), binary()}}.
 like(Uid, CommentId) ->
     case ensure_comment_access(Uid, CommentId) of
-        {ok, _ChannelId} ->
-            %% T7 归档写守卫（R3 #9 收口）：守卫在 DS 写事务内；
-            %% 稳定错误码（980 等）原样透传供 handler envelope 映射
-            case channel_comment_ds:like(CommentId) of
-                {ok, _} -> ok;
-                {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
-                {error, _} -> {error, <<"操作失败"/utf8>>}
+        {ok, ChannelId} ->
+            %% G-C13 主腿：channel.status 门（同 create）；随后 DS 写事务
+            %% 内 workspace 守卫与稳定错误码（980 等）原样透传
+            case channel_logic_common:guard_channel_status_writable(ChannelId) of
+                ok ->
+                    case channel_comment_ds:like(CommentId) of
+                        {ok, _} -> ok;
+                        {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
+                        {error, _} -> {error, <<"操作失败"/utf8>>}
+                    end;
+                {error, _} = StatusErr ->
+                    StatusErr
             end;
         {error, Reason} ->
             {error, Reason}
@@ -119,12 +139,17 @@ like(Uid, CommentId) ->
 -spec unlike(integer(), integer()) -> ok | {error, binary() | {integer(), binary()}}.
 unlike(Uid, CommentId) ->
     case ensure_comment_access(Uid, CommentId) of
-        {ok, _ChannelId} ->
-            %% T7 归档写守卫（R3 #9 收口）：守卫在 DS 写事务内；稳定错误码透传
-            case channel_comment_ds:unlike(CommentId) of
-                {ok, _} -> ok;
-                {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
-                {error, _} -> {error, <<"操作失败"/utf8>>}
+        {ok, ChannelId} ->
+            %% G-C13 主腿：channel.status 门（同 create）；稳定错误码透传
+            case channel_logic_common:guard_channel_status_writable(ChannelId) of
+                ok ->
+                    case channel_comment_ds:unlike(CommentId) of
+                        {ok, _} -> ok;
+                        {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
+                        {error, _} -> {error, <<"操作失败"/utf8>>}
+                    end;
+                {error, _} = StatusErr ->
+                    StatusErr
             end;
         {error, Reason} ->
             {error, Reason}
