@@ -249,7 +249,9 @@ class GovernanceControlsTests(unittest.TestCase):
                 "  migrations:\n    steps:\n      - run: bash migration.sh\n"
                 "  architecture-gates:\n    steps:\n      - run: grep pattern file || true\n"
                 "  governance-controls:\n    steps:\n"
-                "      - run: python3 scripts/checks/docs/check_governance_controls.py\n",
+                "      - run: python3 -m unittest discover -s test/scripts -p test_governance_controls.py\n"
+                "      - run: python3 scripts/checks/docs/check_governance_controls.py\n"
+                "      - run: test -n \"$ATOMGIT_EVENT_PATH\"\n",
                 encoding="utf-8",
             )
             self.assertEqual([], guard.audit_gitcode_workflow(root))
@@ -264,7 +266,9 @@ class GovernanceControlsTests(unittest.TestCase):
                 "  migrations:\n    steps:\n      - run: bash migration.sh\n"
                 "  architecture-gates:\n    steps:\n      - run: bash arch.sh\n"
                 "  governance-controls:\n    steps:\n"
-                "      - run: python3 scripts/checks/docs/check_governance_controls.py || true\n",
+                "      - run: python3 -m unittest discover -s test/scripts -p test_governance_controls.py\n"
+                "      - run: python3 scripts/checks/docs/check_governance_controls.py || true\n"
+                "      - run: test -n \"$ATOMGIT_EVENT_PATH\"\n",
                 encoding="utf-8",
             )
             errors = guard.audit_gitcode_workflow(root)
