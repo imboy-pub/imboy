@@ -32,6 +32,15 @@
 - 定性：**main 基线既有红（非本 RUN 引入）**，测试夹具缺口；修复=夹具补 `ok = enterprise_internal_rate:boot_install()`（对齐 intbe02_http_support 序列，零断言降低）
 - 附带发现：判读管道退出码不可靠——`cmd | tail; echo $?` 取的是 tail 的退出码，已立纪律：长跑命令一律重定向落盘 + 单独取 RC。
 
+## EVD-002 — T-04 既有覆盖基线审计（A1-d，2026-12-08T13:2xZ）
+
+- 产出：`/tmp/intapi-cov-a1/coverage-baseline.md`（仓库零改动）；关键结论入 COVERAGE 报告
+- **覆盖分布**：IMPLEMENTED 51 / PARTIAL 6（GI-31、INT-52..56 = BE10/BE11 system 腿，eunit 门内仅 401 transport 腿）/ NOT_IMPLEMENTED 0
+- **Top 缺口**：INT-54 全缺行为腿；INT-52/55/56/53 仅 e2e 轨道单 happy-path；GI-31/INT-03/07/09/11/12/22/32 无 HTTP 层参数负例；群族跨 Org 头注入负例缺
+- **审计欠账白名单**：DEVIATION 九条（GI-31、INT-52/54/55/56 + 只读 INT-03/07/16/17）登记于 `enterprise_internal_audit_policy_pg_tests.erl:88-101`
+- **执行入口事实核查**：A1-d 报告的 `make eunit-local` 目标在本分支 Makefile **不存在**（仅注释提及）——已验证入口 = `IMBOYENV=test INTBE02_INTTEST_PG_USER=… INTBE02_INTTEST_PG_PASSWORD=… make eunit t=<module>`（`intbe02_http_support.erl:347` 硬断言 `IMBOYENV=:= "test"` 实证；EPGZ02 前缀套件无此断言，T-06 无 IMBOYENV 亦通过）
+- P04..P12 优先级据此重排：system 腿六条 + HTTP 参数负例缺口为第一批
+
 ## 后续收据
 
 （T-05 / T-06 / T-07.. 各自追加于此）
