@@ -156,9 +156,62 @@ class RuleRegistryTests(unittest.TestCase):
                 "|---|---|---|---|---|---|---|---|---|---|\n"
                 "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | review by 2026-12-02 | active |\n"
             )
-            errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
+            errors = guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7))
             self.assertTrue(any("review date has expired" in e for e in errors), errors)
 
+
+    def test_exception_must_reference_registered_rule_even_when_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | UNKNOWN-1 | src/a/file | reason | monitor | backend | reviewer | review by 2027-01-01 | closed |\n"
+            )
+            errors = guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7))
+            self.assertTrue(any("registered rule id" in e for e in errors), errors)
+
+    def test_review_date_trigger_must_not_have_unparsed_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | review by 2027-01-01 maybe | active |\n"
+            )
+            errors = guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7))
+            self.assertTrue(any("objective issue/PR/commit completion condition" in e for e in errors), errors)
+
+    def test_active_exception_rejects_vague_until_trigger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | until further notice | active |\n"
+            )
+            errors = guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7))
+            self.assertTrue(any("objective issue/PR/commit completion condition" in e for e in errors), errors)
+
+    def test_active_exception_accepts_objective_issue_trigger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR / Issue | Date | Rule ID | Exact scope | Reason | Compensating control | Owner | Reviewer(s) | Expiry / review trigger | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | until issue #123 is closed | active |\n"
+            )
+            self.assertEqual([], guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7)))
+
+    def test_local_ci_blocking_workflow_requires_job_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry, _ = self._fixture(root)
+            text = registry.read_text().replace("      job: quality\n", "")
+            registry.write_text(text)
+            roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
+            errors = guard.validate_registry(registry, roots)
+            self.assertTrue(any("local ci_blocking workflow must declare a job" in e for e in errors), errors)
 
     def test_active_exception_rejects_broad_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -168,7 +221,7 @@ class RuleRegistryTests(unittest.TestCase):
                 "|---|---|---|---|---|---|---|---|---|---|\n"
                 "| #1 | 2026-12-01 | DEMO-1 | src/ | reason | monitor | backend | reviewer | review by 2027-01-01 | active |\n"
             )
-            errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
+            errors = guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7))
             self.assertTrue(any("scope is too broad" in e for e in errors), errors)
 
     def test_malformed_exception_row_is_not_silently_ignored(self):
@@ -179,7 +232,7 @@ class RuleRegistryTests(unittest.TestCase):
                 "|---|---|---|---|---|---|---|---|---|---|\n"
                 "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | reviewer | review by 2027-01-01 | active |\n"
             )
-            errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
+            errors = guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7))
             self.assertTrue(any("exactly 10 columns" in e for e in errors), errors)
 
     def test_missing_bun_script_is_reported(self):
@@ -230,7 +283,7 @@ class RuleRegistryTests(unittest.TestCase):
                 "|---|---|---|---|---|---|---|---|---|---|\n"
                 "| #1 | 2026-12-01 | DEMO-1 | src/a/file | reason | monitor | backend | reviewer | review by 2026-12-02 | closed |\n"
             )
-            self.assertEqual([], guard.validate_exceptions(ledger, set(), date(2026, 12, 7)))
+            self.assertEqual([], guard.validate_exceptions(ledger, {"DEMO-1"}, date(2026, 12, 7)))
 
 
 if __name__ == "__main__":

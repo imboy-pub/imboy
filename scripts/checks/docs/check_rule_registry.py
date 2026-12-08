@@ -142,6 +142,9 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
                 errors.append(f"{label} {rule_id}: workflow does not exist: {workflow!r}")
             else:
                 job = enforcement.get("job")
+                is_local_workflow = not str(workflow).startswith("../")
+                if level == "ci_blocking" and is_local_workflow and not job:
+                    errors.append(f"{label} {rule_id}: local ci_blocking workflow must declare a job")
                 if job:
                     try:
                         wf_data = load_yaml(wf_path)
@@ -229,8 +232,8 @@ def validate_exceptions(ledger: Path, known_rule_ids: set[str], today: date | No
         pr, raw_date, rule_id, scope, rationale, compensating, owner, reviewers, condition, status = cells
         if status.lower() not in {"active", "closed", "retired"}:
             errors.append(f"ledger line {line_no}: invalid exception status {status!r}")
-        if rule_id.startswith("IMBOY-") and rule_id not in known_rule_ids:
-            errors.append(f"ledger line {line_no}: unknown rule id {rule_id!r}")
+        if not rule_id or rule_id not in known_rule_ids:
+            errors.append(f"ledger line {line_no}: exception must reference a registered rule id, got {rule_id!r}")
         if status.lower() == "active":
             if not all((pr, raw_date, rule_id, scope, rationale, compensating, owner, reviewers, condition)):
                 errors.append(f"ledger line {line_no}: active exception has incomplete fields")
@@ -242,15 +245,24 @@ def validate_exceptions(ledger: Path, known_rule_ids: set[str], today: date | No
                     errors.append(f"ledger line {line_no}: exception date is in the future")
             except ValueError:
                 errors.append(f"ledger line {line_no}: date must use YYYY-MM-DD")
-            match = re.search(r"(?:review by|复审日期)[:： ]*(\d{4}-\d{2}-\d{2})", condition, re.I)
-            if match:
+            date_trigger = re.fullmatch(r"(?:review by|复审日期)[:： ]*(\d{4}-\d{2}-\d{2})", condition, re.I)
+            if date_trigger:
                 try:
-                    if date.fromisoformat(match.group(1)) < today:
+                    if date.fromisoformat(date_trigger.group(1)) < today:
                         errors.append(f"ledger line {line_no}: exception review date has expired")
                 except ValueError:
                     errors.append(f"ledger line {line_no}: review date must use a valid YYYY-MM-DD date")
-            elif "until" not in condition.lower() and "直至" not in condition:
-                errors.append(f"ledger line {line_no}: active exception needs a review date or explicit condition")
+            else:
+                objective_trigger = re.fullmatch(
+                    r"until (?:issue #\d+ is closed|PR #\d+ is merged|commit [0-9a-f]{40} is superseded)",
+                    condition.strip(),
+                    re.I,
+                )
+                if not objective_trigger:
+                    errors.append(
+                        f"ledger line {line_no}: review trigger must be 'review by YYYY-MM-DD' "
+                        "or an objective issue/PR/commit completion condition"
+                    )
     return errors
 
 

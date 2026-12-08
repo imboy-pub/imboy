@@ -14,6 +14,7 @@ from scripts.checks.docs import check_governance_controls as guard
 class GovernanceControlsTests(unittest.TestCase):
     def fixture(self, root: Path, job_extra: str = "", step_extra: str = "", run: str = "python3 scripts/checks/docs/check_rule_registry.py"):
         (root / "docs/reference/engineering").mkdir(parents=True)
+        (root / "docs/reference/engineering/rule-registry.yml").write_text("rules: []\n", encoding="utf-8")
         (root / ".github/workflows").mkdir(parents=True)
         workflow = (
             "name: quality\njobs:\n  required:\n"
@@ -81,6 +82,25 @@ class GovernanceControlsTests(unittest.TestCase):
             registry_path.write_text(yaml.safe_dump(registry), encoding="utf-8")
             errors = guard.audit_workflow_bypasses(root)
             self.assertTrue(any("must name a job" in error for error in errors), errors)
+
+    def test_automated_normative_source_change_requires_checker_and_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fixture(root)
+            registry_path = root / "docs/reference/engineering/rule-registry.yml"
+            registry = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+            registry["rules"][0]["source"] = "docs/rule.md"
+            registry_path.write_text(yaml.safe_dump(registry), encoding="utf-8")
+            event = {"pull_request": {"body": "Rule IDs changed: DEMO-RULE-001"}}
+            changes = [("M", "docs/rule.md")]
+            errors = guard.validate_change_approvals(root, changes, event)
+            self.assertTrue(any("update a governance checker" in e for e in errors), errors)
+            self.assertTrue(any("update positive/negative checker tests" in e for e in errors), errors)
+            complete = changes + [
+                ("M", "scripts/checks/docs/check_rule_registry.py"),
+                ("M", "test/scripts/test_rule_registry.py"),
+            ]
+            self.assertEqual([], guard.validate_change_approvals(root, complete, event))
 
     def test_registry_change_requires_checker_tests_and_rule_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
