@@ -348,6 +348,7 @@ renew_failure_privacy_test() ->
         meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
         meck:expect(billing_subscription_ds, find_by_id, fun(?SUB_ID) ->
             #{
+                <<"id">> => ?SUB_ID,
                 <<"status">> => 1,
                 <<"plan_id">> => 7,
                 <<"current_period_start">> => ?PER_START,
@@ -715,3 +716,60 @@ r5_period_mismatch_not_accepted() ->
         billing_logic:renew(?SUB_ID)
     ),
     ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%%%===================================================================
+%%% G-B04：读时过期比对 —— 配额/计量门
+%%%
+%%% report_usage/check_quota 经 find_by_id 直读订阅，绕过 find_active 的
+%%% 惰性过期判定；到期后不得再计量/放行配额（行内 status 仍=1，
+%%% 惰性方案不写库，读时比对 current_period_end）。
+%%%===================================================================
+
+expired_sub() ->
+    #{
+        <<"id">> => ?SUB_ID,
+        <<"status">> => 1,
+        <<"plan_id">> => 7,
+        <<"current_period_start">> => ?PER_START,
+        <<"current_period_end">> => 1
+    }.
+
+usage_gate_test_() ->
+    {foreach, fun usage_gate_setup/0, fun usage_gate_cleanup/1, [
+        fun g04_report_usage_expired_rejected/0,
+        fun g04_check_quota_expired_rejected/0
+    ]}.
+
+usage_gate_cleanup(_) ->
+    lists:foreach(
+        fun(M) -> catch meck:unload(M) end,
+        [billing_usage_ds, billing_plan_ds, billing_subscription_ds, elib_log]
+    ),
+    ok.
+
+usage_gate_setup() ->
+    Modules = [elib_log, billing_subscription_ds, billing_plan_ds, billing_usage_ds],
+    lists:foreach(fun(M) -> meck:new(M, [passthrough, non_strict]) end, Modules),
+    meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
+    meck:expect(billing_subscription_ds, find_by_id, fun(?SUB_ID) -> expired_sub() end),
+    meck:expect(billing_plan_ds, find_by_id, fun(7) ->
+        #{<<"quota_config">> => #{<<"message">> => 10}}
+    end),
+    meck:expect(billing_usage_ds, get_used, fun(_, _, _) -> 0 end),
+    meck:expect(billing_usage_ds, incr, fun(?SUB_ID, <<"message">>, _, 1) -> {ok, 1} end),
+    ok.
+
+%% 到期订阅 report_usage → 具名过期拒绝，不触达 incr（meter 停计量）
+g04_report_usage_expired_rejected() ->
+    ?assertEqual(
+        {error, <<"订阅已到期，不可用量上报"/utf8>>},
+        billing_logic:report_usage(?SUB_ID, <<"message">>, 1, <<"2026-12">>)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_usage_ds, incr, 4)).
+
+%% 到期订阅 check_quota → 拒绝（读视图同口径）
+g04_check_quota_expired_rejected() ->
+    ?assertEqual(
+        {error, <<"订阅已到期"/utf8>>},
+        billing_logic:check_quota(?SUB_ID, <<"message">>, <<"2026-12">>)
+    ).
