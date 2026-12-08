@@ -776,7 +776,7 @@ src/logic/moment_logic.erl	dont_repeat_yourself	5
 src/logic/moment_logic.erl	no_block_expressions	2
 src/logic/moment_logic.erl	no_deep_nesting	2
 src/logic/msg_c2c_logic.erl	consistent_variable_naming	1
-src/logic/msg_c2c_logic.erl	dont_repeat_yourself	4
+src/logic/msg_c2c_logic.erl	dont_repeat_yourself	3
 src/logic/msg_c2c_logic.erl	max_function_arity	1
 src/logic/msg_c2c_logic.erl	no_boolean_in_comparison	1
 src/logic/msg_c2c_logic.erl	no_deep_nesting	17

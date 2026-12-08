@@ -400,16 +400,10 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
                         <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
                     },
                     _ = elib_async:async(fun() ->
-                        case
-                            msg_journal_c2c_delivery:after_append(
-                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
-                            )
-                        of
-                            {error, Reason} ->
-                                logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
-                            _ ->
-                                ok
-                        end
+                        Result = msg_journal_c2c_delivery:after_append(
+                            {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                        ),
+                        log_journal_delivery_result(Result)
                     end);
                 duplicate ->
                     %% A duplicate only restores the original SERVER_ACK. It
@@ -421,6 +415,12 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
             logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
             journal_c2c_unavailable(MsgId, To)
     end.
+
+-spec log_journal_delivery_result(term()) -> ok.
+log_journal_delivery_result({error, Reason}) ->
+    logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
+log_journal_delivery_result(_) ->
+    ok.
 
 journal_c2c_unavailable(MsgId, To) ->
     {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, To)}.

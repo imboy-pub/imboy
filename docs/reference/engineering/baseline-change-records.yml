@@ -19,6 +19,17 @@ records:
     before_blob_shas:
       .qa/elvis-baseline.tsv: 5e5e83bd3c6277a164296e3584c9ad540aa6b0ff
     after_blob_shas:
-      .qa/elvis-baseline.tsv: b0ae7c00a1f8070958653e37b26d23418b3073da
-    generated_by: "mainline Elvis Quality Gate 48002695717 / job 147261423309"
-    summary: "Remove six verified zero-finding entries and reduce verified counts; retain unresolved historical findings, including imboy_policy no_god_modules and message_ds dont_repeat_yourself."
+      .qa/elvis-baseline.tsv: bda0bb5cb14392629fb4b00a9cda69b856d9f3be
+    generated_by: >-
+      Historical Elvis scan of f76dfc1cfe0c36732990465fd12d0c043f408107
+      (run 48002695717, job 147261423309, NEW=0, FIXED=36).
+    summary: >-
+      Remove five zero-count rows and lower six other allowances by a total of nine.
+      The eleven changes reduce the total allowance by 30.
+      The PR base scan (run 48042523392, job 147395228773) reported 33 new findings.
+      The scan of merge candidate fed79bf57 (run 48045469749, job 147406594093)
+      reported the same 33 and one additional msg_c2c_logic no_deep_nesting finding
+      against the proposed allowance of 17 (18 observed).
+      The imboy_policy no_god_modules allowance stays at one. The msg_c2c_logic
+      dont_repeat_yourself allowance falls from four to three, matching the
+      historical scan, the PR base and the scan of fed79bf57.
