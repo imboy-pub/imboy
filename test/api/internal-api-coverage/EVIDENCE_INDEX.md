@@ -41,6 +41,19 @@
 - **执行入口事实核查**：A1-d 报告的 `make eunit-local` 目标在本分支 Makefile **不存在**（仅注释提及）——已验证入口 = `IMBOYENV=test INTBE02_INTTEST_PG_USER=… INTBE02_INTTEST_PG_PASSWORD=… make eunit t=<module>`（`intbe02_http_support.erl:347` 硬断言 `IMBOYENV=:= "test"` 实证；EPGZ02 前缀套件无此断言，T-06 无 IMBOYENV 亦通过）
 - P04..P12 优先级据此重排：system 腿六条 + HTTP 参数负例缺口为第一批
 
+## EVD-003 — T-06b intbe02 基架全链验证（2026-12-08T21:1xZ）
+
+- 命令：`IMBOYENV=test INTBE02_INTTEST_PG_USER=… INTBE02_INTTEST_PG_PASSWORD=… make eunit t=enterprise_internal_wiring_http_tests`
+- 日志：`/tmp/intapi-cov-a1/t06b_wiring.log`
+- 结果：**All 9 tests passed，MAKE_EXIT=0**（含 IMBOYENV=test 硬断言路径、marker PG、真 listener、covered_ids 登记）
+- 结论：新测试统一载体 = intbe02 基架；执行入口实证有效。
+
+## EVD-004 — T-01/T-02 参数盘点（A1-a/A1-b，2026-12-08T21:2xZ）
+
+- 产出：`/tmp/intapi-cov-a1/params-a.md`（45KB，16 op 全参数级明细+file:line）；`/tmp/intapi-cov-a1/params-b.md`（327 行，18 op）
+- 参数规模速览：INT-09=18 body 字段（含禁字段族）、INT-10=1+17、INT-07=6 字段三态操作、GI-31=4 body 字段但断言 9 行文本格式、INT-20=roles 数组≤200 嵌套两字段
+- 重大发现移交 CONTRACT_DRIFT.md（CD-004..）与 IMPLEMENTATION_DEFECT 候选（INT-16 双条，待 HTTP 复现）
+
 ## 后续收据
 
-（T-05 / T-06 / T-07.. 各自追加于此）
+（T-05 / T-07.. 各自追加于此）
