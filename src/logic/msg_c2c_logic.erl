@@ -265,6 +265,31 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
             journal_c2c_unavailable(MsgId, To)
     end.
 
+%% @private Only a newly accepted Journal append is billed and scheduled for online delivery.
+%% A duplicate restores the original ACK but never repeats either side effect.
+journal_c2c_after_commit(new, Partition, JournalSeq, Event, Mapping) ->
+    _ = billing_meter:meter(<<"messages_sent">>, 1),
+    DeliveryMapping = #{
+        <<"partition_key">> => Partition,
+        <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
+        <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
+        <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
+    },
+    _ = elib_async:async(fun() ->
+        journal_c2c_after_append(Partition, JournalSeq, Event, DeliveryMapping)
+    end),
+    ok;
+journal_c2c_after_commit(duplicate, _Partition, _JournalSeq, _Event, _Mapping) ->
+    ok.
+
+journal_c2c_after_append(Partition, JournalSeq, Event, DeliveryMapping) ->
+    case msg_journal_c2c_delivery:after_append(
+        {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+    ) of
+        {error, Reason} -> logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
+        _ -> ok
+    end.
+
 journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),
     PayloadJson = message_policy:encode_payload(Payload),
@@ -339,32 +364,7 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
                 ))#{
                     <<"conv_seq">> => ConvSeq
                 }},
-            case Kind of
-                new ->
-                    _ = billing_meter:meter(<<"messages_sent">>, 1),
-                    DeliveryMapping = #{
-                        <<"partition_key">> => Partition,
-                        <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
-                        <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
-                        <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
-                    },
-                    _ = elib_async:async(fun() ->
-                        case
-                            msg_journal_c2c_delivery:after_append(
-                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
-                            )
-                        of
-                            {error, Reason} ->
-                                logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
-                            _ ->
-                                ok
-                        end
-                    end);
-                duplicate ->
-                    %% A duplicate only restores the original SERVER_ACK. It
-                    %% never allocates a new sequence or repeats billing.
-                    ok
-            end,
+            journal_c2c_after_commit(Kind, Partition, JournalSeq, Event, Mapping),
             ok;
         {error, Reason} ->
             logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
