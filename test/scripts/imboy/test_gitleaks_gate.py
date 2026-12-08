@@ -160,6 +160,19 @@ class GitleaksGateTest(unittest.TestCase):
         self.commit()
         self.assertEqual(self.run_step(HISTORY).returncode, 1)
 
+    def test_new_secret_at_historical_receipt_path_is_not_exempt(self):
+        relative = "docs/engineering/receipts/rtc-dual-session-probe-receipt.json"
+        self.secret_file(relative, 65)
+        self.commit()
+        self.assertEqual(self.run_step(HISTORY).returncode, 1)
+        findings = self.history_findings()
+        self.assertTrue(any(
+            finding["File"] == relative
+            and finding["StartLine"] == 65
+            and finding["RuleID"] == "generic-api-key"
+            for finding in findings
+        ))
+
     def test_new_secret_at_historical_vector_path_is_not_exempt(self):
         entries = [line for line in (ROOT / ".gitleaksignore").read_text().splitlines()
                    if line and not line.startswith("#")]
