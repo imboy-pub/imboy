@@ -13,8 +13,9 @@ import sys
 
 import yaml
 
-VALID_LEVELS = {"ci_blocking", "local_advisory", "review_required", "planned"}
+VALID_LEVELS = {"ci_blocking", "local_advisory", "review_required", "planned", "retired"}
 VALID_STATUSES = {"active", "planned", "retired"}
+VALID_PRIORITIES = {"P0", "P1", "P2"}
 
 
 def load_yaml(path: Path):
@@ -63,9 +64,9 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
     except (OSError, yaml.YAMLError) as exc:
         return [f"registry cannot be loaded: {exc}"]
 
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
-        return ["registry schema_version must be 1"]
-    for key in ("authority", "governance", "exceptions"):
+    if not isinstance(data, dict) or data.get("schema_version") != 2:
+        return ["registry schema_version must be 2"]
+    for key in ("authority", "governance", "exceptions", "baseline_change_records"):
         ref = data.get(key)
         path = resolve_repo_path(ref, roots)
         if path is None or not path.is_file():
@@ -74,6 +75,7 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
         return ["registry rules must be a list"]
 
     ids: set[str] = set()
+    canonical_definitions: set[tuple[str, str]] = set()
     for index, rule in enumerate(data["rules"], start=1):
         label = f"rules[{index}]"
         if not isinstance(rule, dict):
@@ -95,7 +97,24 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
         if not isinstance(rule.get("owner"), str) or not rule["owner"].strip():
             errors.append(f"{label} {rule_id}: owner is required")
 
+        priority = rule.get("priority")
+        if priority not in VALID_PRIORITIES:
+            errors.append(f"{label} {rule_id}: priority must be one of {sorted(VALID_PRIORITIES)}")
+        scope = rule.get("scope")
+        if not isinstance(scope, list) or not scope or any(not isinstance(item, str) or not item.strip() for item in scope):
+            errors.append(f"{label} {rule_id}: scope must be a non-empty list of non-empty strings")
+        rationale = rule.get("rationale")
+        if not isinstance(rationale, str) or len(rationale.strip()) < 12:
+            errors.append(f"{label} {rule_id}: rationale must explain the rule value (at least 12 characters)")
+
         source = rule.get("source")
+        if not isinstance(source, str) or not source.strip():
+            errors.append(f"{label} {rule_id}: exactly one authoritative source is required")
+        else:
+            definition = (source.strip(), re.sub(r"\s+", " ", str(rule.get("title", "")).strip().lower()))
+            if definition in canonical_definitions:
+                errors.append(f"{label} {rule_id}: duplicate authoritative definition {definition!r}")
+            canonical_definitions.add(definition)
         source_path = resolve_repo_path(source, roots)
         if source_path is None or not source_path.is_file():
             errors.append(f"{label} {rule_id}: source does not exist: {source!r}")
@@ -111,6 +130,10 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
             errors.append(f"{label} {rule_id}: planned rule must use planned enforcement level")
         if status == "active" and level == "planned":
             errors.append(f"{label} {rule_id}: active rule cannot use planned enforcement level")
+        if status == "retired" and level != "retired":
+            errors.append(f"{label} {rule_id}: retired rule must use retired enforcement level")
+        if status != "retired" and level == "retired":
+            errors.append(f"{label} {rule_id}: non-retired rule cannot use retired enforcement level")
 
         workflow = enforcement.get("workflow")
         if workflow:
@@ -194,18 +217,25 @@ def validate_exceptions(ledger: Path, known_rule_ids: set[str], today: date | No
         if not line.startswith("|") or line.startswith("|---"):
             continue
         cells = [cell.strip() for cell in line.strip("|").split("|")]
-        if not cells or cells[0] == "PR":
+        if not cells or cells[0] in {"PR", "PR / Issue"}:
             continue
-        if len(cells) < 8 or cells[0] == "—":
+        if cells[0] == "—":
+            if any(cell != "—" for cell in cells):
+                errors.append(f"ledger line {line_no}: empty ledger row must use the all-placeholder form")
             continue
-        pr, raw_date, rule_id, scope, rationale, reviewers, condition, status = cells[:8]
+        if len(cells) != 10:
+            errors.append(f"ledger line {line_no}: exception row must contain exactly 10 columns")
+            continue
+        pr, raw_date, rule_id, scope, rationale, compensating, owner, reviewers, condition, status = cells
         if status.lower() not in {"active", "closed", "retired"}:
             errors.append(f"ledger line {line_no}: invalid exception status {status!r}")
         if rule_id.startswith("IMBOY-") and rule_id not in known_rule_ids:
             errors.append(f"ledger line {line_no}: unknown rule id {rule_id!r}")
         if status.lower() == "active":
-            if not all((pr, raw_date, rule_id, scope, rationale, reviewers, condition)):
+            if not all((pr, raw_date, rule_id, scope, rationale, compensating, owner, reviewers, condition)):
                 errors.append(f"ledger line {line_no}: active exception has incomplete fields")
+            if scope.strip().lower() in {"*", "**", "/", "all", "all files", "entire repository", "src/", "test/"}:
+                errors.append(f"ledger line {line_no}: active exception scope is too broad")
             try:
                 recorded = date.fromisoformat(raw_date)
                 if recorded > today:
@@ -253,8 +283,8 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             if not line.startswith("|") or line.startswith("|---"):
                 continue
             cells = [cell.strip() for cell in line.strip("|").split("|")]
-            if len(cells) >= 8 and cells[0] not in {"PR", "—"}:
-                state = cells[7].lower()
+            if len(cells) >= 10 and cells[0] not in {"PR", "PR / Issue", "—"}:
+                state = cells[9].lower()
                 exception_counts[state if state in exception_counts else "invalid"] += 1
 
     revisions = {}
@@ -267,7 +297,7 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             revisions[name] = None
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "repositories": revisions,
         "validation": {"status": "pass" if not errors else "fail", "issue_count": len(errors), "issues": errors},

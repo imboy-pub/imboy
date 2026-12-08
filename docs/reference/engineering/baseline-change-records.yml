@@ -1,0 +1,6 @@
+schema_version: 1
+# Every record must be linked from the PR body and approved with the
+# ratchet-baseline-approved label. Never add a record merely to bypass a gate.
+# before_sha and after_sha must equal the exact PR base and head commit SHAs.
+# files lists every changed baseline path covered by this record.
+records: []

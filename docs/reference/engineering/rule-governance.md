@@ -122,3 +122,42 @@ Review these items quarterly or during major engineering-governance closeouts:
 - whether exceptions are overdue for review;
 - whether rules are duplicated, contradictory, or retired;
 - whether scripts can silently skip, treat missing paths as zero violations, or report PASS after incomplete analysis.
+
+## 8. Engineering Rules V2 / V2 规则元数据与强制护栏
+
+规则提案模板位于 `docs/reference/engineering/rule-proposal-template.md`。Ratchet 变更证据的唯一台账位于 `docs/reference/engineering/baseline-change-records.yml`。
+
+Rule Registry schema v2 要求每条规则必须有唯一 Rule ID、单一 `source` 权威来源、Owner、P0/P1/P2 优先级、非空适用范围、价值/风险说明、状态和 Enforcement Level。相同权威来源下不得重复定义相同标题。Registry validator 对缺失元数据和重复权威定义失败关闭。
+
+每条规则的 `source` 是该规则唯一的规范性定义来源；Rule Registry 只登记元数据与执行映射，不复制完整规则正文。其他仓库只能引用该来源，并记录本仓实现位置。
+
+### NEW-06 — 强制质量门不可静默绕过
+
+`governance-controls` Job 检查 Rule Registry 声明的本仓 `ci_blocking` workflow/job：
+- required job/step 不允许 `continue-on-error: true`；
+- 不允许无条件 `if: false`；
+- 声明的强制命令必须出现在映射 Job；
+- 强制命令不能通过 `|| true` 或 `|| exit 0` 掩盖失败。
+
+该静态检查不是对所有动态 shell 语义的形式化证明；高风险 workflow 仍需负向测试和人工审查。合法的条件跳过必须可见、可解释，并由独立策略测试覆盖。
+
+### NEW-07 — 测试保证不可静默降低
+
+删除测试文件、修改覆盖率配置或覆盖率报告配置时，PR 必须同时满足：
+- maintainer 添加 `test-assurance-approved` 标签；
+- PR body 填写非空 `Test assurance rationale:`，说明删除/调整理由、替代测试或覆盖影响。
+
+本护栏不引入新的全仓覆盖率百分比，也不把普通测试重构误判为覆盖率降低。它保证高风险变更必须显式评审；实际覆盖率阈值和 changed-code coverage 仍需先完成稳定性盘点，再独立立项。
+
+### NEW-08 — Ratchet 基线更新需要审批与证据
+
+修改受管基线时，PR 必须同时满足：
+- maintainer 添加 `ratchet-baseline-approved` 标签；
+- PR body 填写 `Baseline change record: <ID>`；
+- `baseline-change-records.yml` 有唯一记录，列出受影响文件、原因、关联 Issue、Owner、Reviewer、前后 SHA、固定生成命令和变更摘要。
+
+基线记录只提供可审计审批，不会自动放宽基线阈值。具体基线仍由各自检查器解释，不得混为一个通用快照。
+
+### 本阶段范围
+
+当前 Backend PR 先提供权威 schema、Backend workflow bypass audit、Backend test deletion/coverage-config approval 和 Backend baseline approval。Flutter/Admin 的本仓测试/基线适配由独立后续任务完成；在适配完成前，不得宣称 NEW-06/07/08 已在三个仓库全部强制生效。
