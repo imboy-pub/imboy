@@ -121,3 +121,10 @@
 - 提交: 本卡独立 commit（test(enterprise/asset,webhook) 主题）
 - 环境真值: enterprise_attachment_retention 受 trg_efapi_attachment_retention_guard 保护（UPDATE 缩短/DELETE 均 23514；测试种过期=DISABLE→UPDATE→ENABLE 还原）
 - 下一步唯一动作: P06——INT-24..32 参数矩阵（params-c.md 顺次，先读盘点再复用骨架）
+
+## 2026-12-09T05:4xZ — CP-18
+
+- DONE: T-09/P06a（INT-24/25 = EVD-021 11 例 r2 全绿；foreign-ws 404 deny-precedence 钉死）
+- IN_PROGRESS: T-09 余 INT-26..32（params-b.md :211 起顺次：INT-26/27 groups 列表+成员、INT-28/29 projects、INT-30/31 channels、INT-32 webhook test-delivery）
+- 提交: 本卡独立 commit（test(enterprise/workspace) 主题）
+- 下一步唯一动作: P06b——INT-26+INT-27 参数矩阵（GET /groups 列表 + GET /groups/{id}/members）

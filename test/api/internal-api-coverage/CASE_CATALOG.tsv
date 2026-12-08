@@ -288,3 +288,14 @@ INT-23-PARAM-006	INT	GET	/api/internal/v1/webhook/deliveries	PARAM	enterprise_go
 INT-23-PARAM-007	INT	GET	/api/internal/v1/webhook/deliveries	PARAM	enterprise_governance_deliveries_param_http_tests.erl	EXECUTED_PASS	EVD-020
 INT-23-PARAM-008	INT	GET	/api/internal/v1/webhook/deliveries	PARAM	enterprise_governance_deliveries_param_http_tests.erl	EXECUTED_PASS	EVD-020
 INT-23-PARAM-009	INT	GET	/api/internal/v1/webhook/deliveries	PARAM	enterprise_governance_deliveries_param_http_tests.erl	EXECUTED_PASS	EVD-020
+INT-24-PARAM-001	INT	GET	/api/internal/v1/workspaces	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-24-PARAM-002	INT	GET	/api/internal/v1/workspaces	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-24-PARAM-003	INT	GET	/api/internal/v1/workspaces	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-24-PARAM-004	INT	GET	/api/internal/v1/workspaces	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-24-PARAM-005	INT	GET	/api/internal/v1/workspaces	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-24-PARAM-006	INT	GET	/api/internal/v1/workspaces	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-25-PARAM-001	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-25-PARAM-002	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-25-PARAM-003	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-25-PARAM-004	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-25-PARAM-005	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021

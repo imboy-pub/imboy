@@ -210,3 +210,13 @@
 - INT-22 真值沉淀：**set_retention extend-only**（valid=400d；30d 缩短→400 retention_not_extended=PARAM-015 单独钉；**migration 00000140 触发器 trg_efapi_attachment_retention_guard DB 层同样强制只可延长且拦 DELETE——种过期须 DISABLE TRIGGER 包 UPDATE 后 ENABLE 还原**，trg 拦截本身=extend-only 语义 DB 层加固，非缺陷）；purge 前置=hold none+retention 到期（DB 种过期后 200 purged+purged_at+purge_state 终态）；re-purge→400 终态；unknown key no-oracle 404；审计 file.governance.op(detail.op) 三例 DB 断言
 - INT-23 真值：默认 page_size=20+summary.status_counts/page_size 0、51、非整数/垃圾 cursor→400/**page、size 任一→400 cursor_required_v1（versioned 迁移码）**/status=dead→200/未知 status→200 静默不过滤（**CD-036 CANDIDATE 新账**：openapi enum 未声明该行为）
 - RUN 累计 **287 例真 HTTP 绿**（261+26）；CASE_CATALOG 290 行零占位；CD 表+CD-036；**T-08=INT-15..23 全收口（15+21+21+26=83 例，EVD-017..020）**
+
+## EVD-021 — T-09/P06a INT-24 workspaces 列表 + INT-25 详情 11 例全绿（2026-12-09T05:4xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_workspace_read_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p06a_r1.log`（净稿首跑 `All 11 tests passed.` MAKE_EXIT=0，foreign-ws 容忍双真值）→ 钉死后 `p06a_r2.log`（`All 11 tests passed.` MAKE_EXIT=0）
+- 新文件：`test/api/enterprise_workspace_read_param_http_tests.erl`（INT-24×6 + INT-25×5=11；基架 ws_a1/ws_a2/ws_b1 现成夹具零新种）
+- INT-24：默认 limit=50+四键+item 五键+行集含 ws_a1/page_size 0、101→400/**page_size+limit 同传→400（别名组合禁，不比较值）**/垃圾 cursor→400/limit 单传→200 回显（v1 别名）
+- INT-25：ws_a1/ws_a2 详情五键/未知 995300999→404/非数字段→400/**foreign ws_b1→404 no-oracle 钉死**（locate SQL `WHERE id AND organization_id AND status='active'` deny-precedence，边界 403 分支本 op 不可达——r1 实证+代码链）
+- 复核项（非缺陷）：params-b 冻结表注释「行集被 Grant 覆盖 W 收窄」与实际 SQL 仅 org 过滤有出入（既有盘点已列检查项，本卡行为实证=org 级过滤）
+- RUN 累计 **298 例真 HTTP 绿**（287+11）；CASE_CATALOG 301 行零占位
