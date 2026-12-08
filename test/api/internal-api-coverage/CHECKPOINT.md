@@ -163,3 +163,10 @@
 - IN_PROGRESS: T-10 余 INT-37..42（INT-37/38/39 workspaces 写族、INT-40/41/42 channels 写族）
 - 提交: 本卡独立 commit（test(enterprise/cs) 主题）
 - 下一步唯一动作: P07c——INT-37+INT-38+INT-39 workspaces 写族参数矩阵（POST/PATCH/DELETE 全生命周期）
+
+## 2026-12-09T06:4xZ — CP-24
+
+- DONE: T-10/P07c（INT-37/38/39 = EVD-027 23 例 r9 全绿；owner-admin 门+默认空间 handover 双真值钉死）
+- IN_PROGRESS: T-10 余 INT-40..42（channels 写族 POST/PATCH/DELETE，params-c.md :140 起）
+- 提交: 本卡独立 commit（test(enterprise/workspace) 主题）
+- 下一步唯一动作: P07d——INT-40+INT-41+INT-42 channels 写族参数矩阵

@@ -270,3 +270,14 @@
 - INT-35：valid 默认（enabled=true/max=1）+DB+审计/缺双键 400/未知 ws、identity 404/max 0 400/**额度满 409 seat_limit_exceeded**/缺幂等键 400/重放存证/异 body 409
 - INT-36：CAS v1→2（max=5+version=2+DB+审计）/双缺 body 400/缺 expected_version、workspace_id 400/**版本不符 409 version_conflict**/max 0 400/未知 404/重放存证
 - RUN 累计 **376 例真 HTTP 绿**（357+19）；CASE_CATALOG 379 行零占位
+
+## EVD-027 — T-10/P07c INT-37/38/39 workspaces 写族 23 例全绿（2026-12-09T05:2xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_workspace_write_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p07c_r1..r9.log`（r1 403 全链崩→**owner 须 org owner/admin 真值**；r3 改名断链→LIKE 前缀派生；r4 重放 digest 漂移→自包含对；r6 归档例独立 ws；r9 **`All 23 tests passed.` MAKE_EXIT=0**）
+- 新文件：`test/api/enterprise_workspace_write_param_http_tests.erl`（INT-37×9 + INT-38×7 + INT-39×7=23）
+- 真值沉淀：**owner_user_id 须 org owner/admin（普通成员=403 organization_boundary_violation，harness 全员 member 需 setup 升 admin）**；**org 默认空间=独立表 organization_default_workspace（harness 直种 ws 无此行）**——setup 种行后钉死：归档默认空间无 replacement=409 resource_conflict（handover_required）、带 replacement=ws_a2=200+default 行交接 DB 断言；幂等重放字节须例内冻结（跨例 version bump→digest 漂移 409）
+- INT-37：valid 九键 view+审计 workspace.create/缺 name、owner 400/空白名、201 字符 400/未知键 400/**普通成员 owner 403**/缺幂等键 400/重放存证/异 body 409
+- INT-38：CAS version+1+审计 workspace.update/仅 expected_version 400/缺 version 400/版本不符 409/primaryColor 非 #hex6 400/未知 ws 404/重放存证
+- INT-39：归档自建 ws 200 archived+审计 workspace.archive/缺 version 400/重放存证/新 key 重归档 404/**默认空间 409 handover+200 replacement 交接双例**
+- RUN 累计 **399 例真 HTTP 绿**（376+23）；CASE_CATALOG 402 行零占位
