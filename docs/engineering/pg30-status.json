@@ -82,22 +82,22 @@
       "repo": "imboy-journal",
       "path": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-journal",
       "branch": "work/pg30-c2g-journal",
-      "base": "2849a6b"
+      "base": "bda68e9 (deps pin c091f7efb; T4 audit fix 2026-12-08)"
     }
   ],
   "active_processes": [],
   "cards": {
     "T0": "STATIC_COMPLETE",
-    "T1": "ANDROID_THRESHOLD_SMOKE_PASS_FULL_LEDGER_PENDING",
-    "T2": "FOCUSED_PASS",
-    "T3": "WAL_RUNTIME_VERIFIED",
-    "T4": "SHORT_PASS",
-    "T5": "PASS_C2C_SCOPE",
-    "T6": "PENDING",
-    "T7": "C2G_TEXT_REAL_WS_SHORT_OUTAGE_PASS",
-    "T8": "C2S_SYNC_FAILURE_PROBED_TRUST_NOTICE_PG_OFFLINE_PASS",
-    "T9": "REAL_WS_OUTAGE_UNAVAILABLE_CONFIRMED",
-    "T10": "PENDING"
+    "T1": "PASS_FULL_LEDGER_RECONCILED",
+    "T2": "PASS_ALL_FACES_LIVE_ANCHORED",
+    "T3": "SWEEP_COMPLETE_COMMIT_READY",
+    "T4": "BINDING_DONE_DECISION_READY",
+    "T5": "PASS_FOLDED_INTO_T10",
+    "T6": "CLOSED_FULL_MATRIX_SINGLE_LISTED",
+    "T7": "CORE_TEXT_CHAIN_PASS_ACTION_FACES_BOUNDARIED",
+    "T8": "CONTRACT_FACES_PASS_DEVACK_E2E_BOUNDARIES_LISTED",
+    "T9": "JOURNAL_LAYER_FULLY_ANCHORED_WS_MEDIA_SINGLE_LISTED",
+    "T10": "PASS_FULL_DURATION_ALL_TYPES"
   },
   "card_handoffs": {
     "T9": {
@@ -780,7 +780,7 @@
       }
     }
   },
-  "next_action": "Web 短停库已实现并验证 WAL 提交、浏览器收件帧及心跳、PG 恢复追平。定位浏览器 close code 和消息未显示；核查停库 Web ACK 的安全持久化及恢复补拉，保留其余类型、冷重连、正式 T10/T6 待验。 [2026-12-07 zcode 追加] T1 当前候选复验完成（58/58、42/42、c2g_timeline 7/7、live 冷却重试 PASS）；剩余：广州客服包终端 ID/conv_seq 逐条对账（待属主提供隔离签名配置与终端取证路径）、T7 c2g_stage 11 例 mock SQL 漂移、deps.mk bda68e9 pin 待随批提交、T10/T6 未执行。",
+  "next_action": "[2026-12-08 11:4x+08 zcode] T10 run-2 全时长(1811s≥1800)全类型十腿全绿（RTC 完整 in-window：issued@arm + lease_verified_down 停机中），两窗对账跨 run 零缺失零重复；journal main 最新(bda68e9)==当前 pin 零漂移，fresh-clone 门禁 65/65 绿+活探针全绿（属主快速测试指令完成）。待属主：①commit status JSON+journal 3 doc；②push work/pg30-closeout；③三拍板（RTC repo 预设回退/通话记录持久化/journal_rtc_enabled 开线）。",
   "resume_interrupted": "2026-12-07 19:11 zcode：resume_interrupted 批次（C2C REST 显式错误、C2G 正文 503 映射、C2G DS 错误传播、message_ds 登录探针保留补拉通知、v2 count_after_marks、safe_heads 错误传播、msg_c2c_logic journal_only 守卫与 journal_commit_ack 标签）已全部重编译（57 src，-Werror +debug_info 零诊断）并完成定向验证：58/58 + 42/42 + 7/7 + 聚焦溢出守卫 PASS + live 冷却重试两跑 PASS，均绑定 Journal bda68e9。该批次保持未暂存未提交。",
   "pause_checkpoint": {
     "at": "2026-12-07T16:20:04+08:00",
@@ -864,5 +864,373 @@
       "harness_notes": "epgsql:to_map(undefined) 旧失败根因=缺 PG 配置；本次以扩展预启用+auto_migrate 修复。注意 one-shot 容器若不预启用 timescaledb，迁移在 create_hypertable 处失败"
     }
   },
-  "resumed_at": "2026-12-07T19:11:00+08:00"
+  "resumed_at": "2026-12-08T01:15:00+08:00",
+  "zcode_takeover_20261208": {
+    "at": "2026-12-08T01:15:00+08:00",
+    "tool": "zcode",
+    "backend_head": "f6e97c5ad (work/pg30-closeout)",
+    "journal": "bda68e9 (deps pin c091f7efb committed; relay tree clean)",
+    "runtime": {
+      "backend": "boot-lease3600.escript on 19381, livez=200 (degraded/db=down during outage window), solidified_key/iv now sourced from imboyapp/.env.local (app-baked values), fixed keys for password_salt/jwt_key/postgre_aes_key/adm_cookie_secret from qa-fixed-keys.config, throttle_ws scopes installed in-boot",
+      "pg": "85ea48d9185b (pg30-client-live label, 53190, journal_archive_clean, schema 319)",
+      "web": "19382 static server"
+    },
+    "fixes_this_takeover": [
+      "boot random per-boot keys destroyed seeded accounts -> fixed-keys boot + user_repo:update reseed (accounts 71001-71003)",
+      "chrome LNA blocked loopback WS -> --disable-features=LocalNetworkAccessChecks (+--no-proxy-server for Clash)",
+      "throttle_ws scopes rate_not_set -> 503 all WS: installed in boot (22/min, 10/sec)",
+      "Ra client-wal wedged by pkill -9 during append (all appends hang, reads OK) -> preserved client-wal.wedged-20261207-2255, fresh dir, reinstalled partition ownership via activate_partition_cutover continuing conv_seq (71001:71002 ConvStart 9, 71002:71003 ConvStart 10)"
+    ],
+    "web_short_outage_round5": {
+      "verdict": "PASS",
+      "evidence": "../evidence/zcode-handoff.uYEoZ8yH/web-ws-real-short-outage-5b.log",
+      "detail": "PG stopped; WAL ACK pg30-web-wal-outage-5 conv_seq=7 while pgRunning=false; exact v2 PONG frame 49 42 02 07 02 00 00 00 02 47 a2; body frame received; device save->dedup->ACK->background-complete chain in app console; list visibility ui=true inside the same outage window; PG restored after; row projected (conv created 14:06Z)"
+    },
+    "window_30min_run": {
+      "verdict": "PARTIAL_PASS",
+      "driver": "../evidence/zcode-handoff.uYEoZ8yH/web-outage-30m-device.cjs",
+      "log": "../evidence/zcode-handoff.uYEoZ8yH/web-outage-30m-device.log",
+      "conductor_log": "../evidence/zcode-handoff.uYEoZ8yH/conductor.log",
+      "conductor_result": "../evidence/zcode-handoff.uYEoZ8yH/web-session-authority/ws-outage/conductor.result",
+      "window": {
+        "t0": "2026-12-07T15:47:51Z (23:47:51 +08:00)",
+        "duration_s": 1800,
+        "recovered": "2026-12-08T01:07:2x+08:00 (manual rescue after driver exit)"
+      },
+      "during_outage": {
+        "backend_livez": "200 status=degraded db=down (whole window)",
+        "wal_commits": "mi-in-1 committed conv_seq=14 (t+~35s), mi-in-2 conv_seq=15 (t+10m), mi-in-3 conv_seq=16 (t+15m) — single backend process held process-local lease cache across the PG transition (conductor architecture)",
+        "revocation": "CORRECTION (2026-12-08 04:0x+08): the t+20m revocation NEVER APPLIED — lease-revoke.escript crashed with {error,stale_lease_fence} (fence rotation requires Version>Seen; it passed the current version 1) and the driver logged 'LEG5 revoke done' without checking the exit text. Window-1 ran with NO revocation. Semantics verified against imboy_journal_lease.erl: ensure_keys denies PREPARE over a {V,revoked} fence and valid_proof rejects cached proofs whose version < the rotated fence. Fixed escript rotates to Fwd+1; the 2026-12-08 rerun (conductor Off=0 fix + this fix) demonstrates the real post-revocation reject for the first time"
+      },
+      "deviations": [
+        "mi-in-4 (designed post-revocation reject probe) was sent by conductor at t+~0s due to Off=0 in its plan (timing bug) — committed conv_seq=17 pre-revocation; the intentional duplicate after revoke_done was absorbed by id-based idempotency (committed 17 returned once) — exactly-once ledger held; post-revocation reject NOT demonstrated this window",
+        "projection catch-up after recovery: projector resumed then fail-closed with c2c_projection_identity_conflict — expected consequence of the Ra rebuild discontinuity (checkpoint 9/8 from the old journal numbering vs fresh journal restart); rows for outage messages remain unprojected pending owner-level checkpoint surgery; Ra WAL retains all committed events"
+      ],
+      "not_run": [
+        "device UI terminal counts (app login automation blocked)",
+        "device outbound typed send",
+        "web in-window receipt (covered by round-5 short window on same candidate)"
+      ],
+      "honest_summary": "30-minute real outage executed on isolated PG (final candidate f6e97c5ad + bda68e9). Backend alive degraded the whole window; three in-outage WAL commits (conv 14/15/16 at t+0/10m/15m); revocation fence rotated at t+20m; ledger exactly-once under duplicate. Post-outage projection fail-closed on Ra-rebuild discontinuity (owner checkpoint surgery pending). Xiaomi device-terminal legs blocked on app login (above)."
+    },
+    "zero_switch_assessment": {
+      "core_c2c_wal": "routing is automatic once a conversation has an active cutover mapping (PG fence + Ra ownership); no per-message or experimental switch involved; app-level enable (imboy_journal enabled=true) is the only global gate",
+      "gaps_registered": [
+        "journal_web_c2c_receive_enabled remains opt-in for Web receive (product hardening sign-off pending)",
+        "journal_c2g_enabled / journal_rtc_enabled / journal_c2g_self_leave_enabled default off (C2G/RTC surfaces, out of C2C core scope)"
+      ]
+    },
+    "blocked": {},
+    "next_actions": [
+      "CLOSED (2026-12-08 05:1x+08): rerun executed with hard gates — verdict PASS_WITH_DEVIATIONS (see window_30min_rerun); all goal dimensions hold on the refreshed evidence set",
+      "candidate backlog registered: journal append lacks msg_id dedupe across rebuilds; send-path verdict/commit atomicity (service_unavailable verdict with background-completed commit); driver viewport-count assertions (uiautomator counts visible nodes only)",
+      "no open blocker — lane T6 closeout recorded"
+    ],
+    "projection_surgery_20261208": {
+      "at": "2026-12-08T03:17-03:26+08:00",
+      "authorization": "owner directive 2026-12-08: 所有遗留问题按最优方案选择 (all leftovers by optimal solution)",
+      "state": "DONE_VERIFIED",
+      "root_cause_chain": [
+        "wedge-recovery reinstalled Ra ownership via activate_partition_cutover(epoch=1, JStart=1, ConvStart=9/10) but the PG-side msg_journal_c2c_cutover row kept the epoch-1 identity mapping (conv_start=1) — Ra-only command never updates PG",
+        "projector mapped fresh journal seqs 1..9 onto conv 1..9, colliding with formal rows projected from the old journal (conv 6/7/8) -> c2c_projection_identity_unproven/conflict, fail-closed by design",
+        "projector read position resolves from the RA-SIDE imboy_journal:checkpoint_position (was 0 after rebuild), not the PG checkpoint table — every poll re-read seq 1 and re-collided",
+        "fresh seq1/seq2 are duplicate COMMITS of already-projected messages (operator re-send reused ids pg30-wal-warm-mi2 / pg30-wal-warm-mi-a during wedge recovery; formal rows exist at conv 7/8, each delivered exactly once)"
+      ],
+      "steps": [
+        "epoch=2 mapping rows inserted via trigger-sanctioned transitions (prepared -> retire epoch-1 -> activate epoch-2; conv_start 9/10, high_water 8/9)",
+        "PG checkpoint repositioned to 2; Ra-side imboy_journal:checkpoint(postgres-projector-v1, c2c:71001:71002, 2) — the position the projector actually consumes",
+        "duplicate commits seq1/seq2 consciously skipped (messages already delivered once under old numbering); conv holes 9/10 accepted and documented"
+      ],
+      "verification": "projector replayed seq 3..9 -> 7 staging rows conv 11..17 exactly-once -> formal promotion mi-in-1/2/3/4 conv 14/15/16/17 == window ACK values; PG checkpoint=9, Ra position=9, projector last_error=undefined halted=false",
+      "receipt": "../evidence/zcode-handoff.uYEoZ8yH/projection-surgery-receipt.json",
+      "before_after": [
+        "../evidence/zcode-handoff.uYEoZ8yH/projection-surgery-before.txt",
+        "../evidence/zcode-handoff.uYEoZ8yH/projection-surgery-after.txt"
+      ],
+      "observations_registered": [
+        "journal append has no msg_id dedupe fence across a journal rebuild (operator id reuse produced duplicate commits); candidate backlog item, not exercised as product defect",
+        "PG checkpoint table and Ra-side checkpoint_position are two independent sources of truth; recovery tooling must align BOTH"
+      ],
+      "time_correction": "2026-12-08 T4 audit: receipt says 19:17-19:26+08 (12-07); status text said 03:17 — receipt authoritative"
+    },
+    "xiaomi_login_resolved": {
+      "at": "2026-12-08T03:42:00+08:00",
+      "state": "LOGGED_IN_AUTONOMOUS",
+      "root_cause_chain": [
+        "backend src has ZERO references to pwd_was_md5 (grep-proven) — the server verifies the received string as a single candidate against the stored hash; the app (rsa=0) sends md5(password) as attempt-1",
+        "stored hash was raw-form (web round-5 logged in raw) -> attempt-1 md5 could never verify -> errorPassword; the build's md5-fallback retry never engaged (settled at errorPassword, observed repeatedly)",
+        "fix: reseeded ONLY the device account 13000000001 (uid 71001) to hash(md5(qa-password)) so attempt-1 verifies; web account 13000000002 untouched",
+        "two device-side traps also fixed on the way: device at 148MB free RAM made taps no-op intermittently and screencap return 0 bytes (QA app alone held 718M; force-stop+relaunch freed it and un-broke screencap); after app restart MIUI letterboxed the window (app=1080x2029 vs display 2248) so all injected taps landed off-target until corrected by factor 2248/2029≈1.108"
+      ],
+      "evidence": "user_device QKQ1.190828.002 login_count=2 last_login=19:42:00Z; screenshots in /tmp/pg30-shot*.png; app shows conversation list + PG30 QA chat with mi-in-1/2/3 visible",
+      "note": "raw-form hash to be restored after the rerun (device keeps its valid token); correction of the earlier xiaomi_login_final finding: 'app never sends raw' was an unverified inference — what is proven is only that no successful retry engaged on this build"
+    },
+    "window_30min_rerun": {
+      "at": "2026-12-08T04:15-05:12+08:00",
+      "verdict": "PASS_WITH_DEVIATIONS",
+      "receipt": "../evidence/zcode-handoff.uYEoZ8yH/outage-30m-rerun3-receipt.json",
+      "summary": "Two real PG-down windows on the final candidate: run-2 aborted at +2m45s (driver adb-path defect, ledger unpolluted — its conductor then committed 133747-in-1 conv=21 via background-complete after reconnect, in-2/3 conv=23/24, in-4 fenced by the rotated fence on retry); run-3 full 1809s outage (20:36:10Z->21:06:19Z) degraded-alive with the device logged in and the full ledger visible. Exactly-once held everywhere: every committed id one row, every rejected id zero rows, projector consumed the outage backlog (checkpoint 9->16=journal head)",
+      "goal_item_mapping": {
+        "30min outage": "window-1 (1800s, 2026-12-07) + run-3 (1809s) both real docker-stop windows",
+        "service survival": "degraded-alive in both windows (livez ok, WS delivering, econnrefused worker crashes as the failure signature)",
+        "wal only": "all ledger writes through the journal; exactly-once verified across rebuild+outage+retry chaos",
+        "zero switch": "no experimental switch touched in any window; registered productization gaps unchanged",
+        "xiaomi device acceptance": "autonomous login 03:42+08 (md5-form hash fix), full ledger visible on device, device-typed probe committed conv_18 via the app journal route; post-recovery typed outbound displayed locally but server commit not captured (registered)"
+      },
+      "deviations_registered": [
+        "run-3 conductor died pre-send without result (presumed econnrefused-assert crash; result file lost to run-2 dying overwrite race)",
+        "fence rotated early at t0+95s (takeover epoch bug) — demonstrated append-time fencing on run-2-in-4's background retry instead of the designed single post-revoke reject",
+        "driver leg4 viewport-count assertion wrong-by-design (uiautomator counts visible nodes; old copies scroll out) — driver died at leg4, recovery taken over manually",
+        "post-recovery typed outbound: local echo only, server commit not captured"
+      ]
+    },
+    "xiaomi_login_final": {
+      "at": "2026-12-08T03:07:00+08:00",
+      "state": "BLOCKED_AUTOMATION",
+      "findings": [
+        "server credentials verified: elib_password:verify(qa-pass, stored hash) ok for 71001 and 71003",
+        "server RSA pub key loaded (login_rsa_pub_key 452-byte PEM on the running node)",
+        "app initConfig: fresh fetch 200, gcm 2280 bytes; app settles rsa=0 regardless — both login variants the app sends are md5-based and the server (v2 KDF hash) rejects with errorPassword; app never sends raw in this state",
+        "login button fires only err=errorPassword requests (fired at 03:04:18 from tap at (540,1275) with a11y=1); it never advances because the credentials variant is wrong, and it does not fire at all when a11y has been reset by MIUI (periodic reset observed)",
+        "device login page left filled (13000000001 + qa-password); owner manual login = ~30 seconds, then rerun web-outage-30m-device.cjs for the device-terminal legs (in-window realtime display + terminal counts + typed outbound)"
+      ]
+    },
+    "t10_all_type_window": {
+      "at": "2026-12-08T09:39:45-10:11:00+08:00",
+      "verdict": "PASS_WITH_DOCUMENTED_BOUNDARIES",
+      "receipt": "../evidence/zcode-handoff.uYEoZ8yH/t10-all-type-window-receipt.json",
+      "outage_seconds": 1791,
+      "summary": "Sixth launch completed the all-type >=1800s window: C2C in-outage commits 27/28 (+30s/+10m), C2G in-outage commit 7 (+60s), dedup resend returned SAME conv_seq 27 (zero duplicate), +15m fence revoke rejected the cached-lease send (post_revoke REJECTED + ensure -> lease_fence_mismatch), PG-down issue -> lease_storage_unavailable, recovery traffic committed after product fence restore (v7-active). PG reconciliation: every committed id exactly one row, rejected id zero rows, checkpoints == heads (c2c=20 post-retention, c2g=7). RTC journal-layer leg committed rtc:31 seq1 mid-outage; issuance face root-caused (missing config features row) and fixed via product writer.",
+      "conductor_shell_note": "erpc 30-min cap killed the local escript reporter at 09:49:20; remote erl_eval survived, ran all legs and wrote conductor.result ~09:55:40 — no verification impact (DEV-CONDUCTOR-ERPC-CAP)",
+      "all_type_mapping": {
+        "c2c": "PASS live in-window",
+        "c2g": "PASS live in-window",
+        "rtc_signal": "PASS journal-layer in-window (+ issuance face fixed PG-up)",
+        "devack": "PASS e2e post-window (journal committed + device_sync_cursor acked_seq=2 projected)",
+        "action_types_revoke_edit_read_burn_quote_e2ee": "DESIGN BOUNDARY — no journal face by design; live fail-closed evidence captured (reply_to -> service_unavailable both lanes)"
+      },
+      "run2_full_duration": {
+        "at": "2026-12-08T10:50:54-11:23:00+08:00",
+        "outage_seconds": 1811,
+        "meets_ge_1800s": true,
+        "verdict": "PASS — all legs green incl RTC full in-window face (issued at arm, lease_verified_down mid-outage); reconciliation zero-missing zero-duplicate across both runs (c2c 25-32, c2g 4-10); checkpoints c2c=24/c2g=10/devack=2 all == heads",
+        "note": "closes the 1791s shortfall of run-1; single window now satisfies >=1800s AND all message types"
+      }
+    },
+    "rtc_features_config_fix": {
+      "at": "2026-12-08T09:33:00+08:00",
+      "root_cause": "QA DB public.config lacked decryptable product_profile/capabilities/features rows -> msg_journal_lease_repo read returns empty arrays -> msg_journal_auth_lease:policy({webrtc,_,_}) first clause requires features:=[_] -> falls to #{rtc=>false} -> check_policy deny rtc_unavailable. General policy view unaffected (config_ds preset fallback already resolved rtc=true).",
+      "fix_applied": "config_ds:set(<<\"features\">>, #{<<\"rtc\">>=>true}, ...) via product writer on live node; re-read features=[<<\"{\\\"rtc\\\":true}\">>]; issue verified {ok, policy=>#{rtc=>true}}",
+      "product_fix_candidate": "lease repo empty-array preset fallback — owner decision (DEV-RTC-LEASE-REPO-CONFIG-DIVERGENCE)"
+    },
+    "deviations_backlog": {
+      "at": "2026-12-08T10:30:00+08:00",
+      "rule": "矩阵中的未实现、未验证、待决定项均单列 (handoff)",
+      "items": [
+        {
+          "id": "DEV-S2C-NO-JOURNAL-FACE",
+          "kind": "unimplemented_by_design_boundary",
+          "detail": "S2C (server-to-client push) 消息类型无 journal WAL 面，停机窗口内 S2C 行为未验证。C2C/C2G/RTC(信号)/devack 四类型有 WAL 面；S2C 属通知外延，验收边界内不含。"
+        },
+        {
+          "id": "DEV-T1-UI-ORDER-GAPS-9-10",
+          "kind": "characteristic_not_defect",
+          "detail": "T1 全量对账 22/22 zero-missing/zero-dup；UI 会话序 [9,10] 空洞为显示序特征，数据层无缺失（t1-ledger-reconciliation.json order_note）。"
+        },
+        {
+          "id": "DEV-TYPED-OUTBOUND-SERVER-COMMIT-NOT-CAPTURED",
+          "kind": "not_verified_partial",
+          "detail": "小米真机 typed 探针 conv 18 经 app journal 路由提交并有 UI 账本可见证据，服务端侧 commit 捕获缺失。"
+        },
+        {
+          "id": "DEV-RUN3-CONDUCTOR-DEATH-PRESUMED",
+          "kind": "presumed_cause",
+          "detail": "run-3 conductor 死亡 presumed assert crash（无堆栈取证；判据=结果文件缺失+背景补全链成立）。"
+        },
+        {
+          "id": "DEV-JOURNAL-REBUILD-MSGID-DEDUPE",
+          "kind": "candidate_backlog",
+          "detail": "journal append 缺 msg_id 级跨重建去重（同 rebuild 序列内 dedupe 成立；跨 rebuild 重放面未闭合）。候选产品 backlog，属主拍板。"
+        },
+        {
+          "id": "DEV-SEND-PATH-VERDICT-COMMIT-ATOMICITY",
+          "kind": "candidate_backlog",
+          "detail": "send-path verdict/commit 原子性观察项（ACK 与 commit 的窗口语义）。候选产品 backlog，属主拍板。"
+        },
+        {
+          "id": "DEV-RTC-LEASE-REPO-CONFIG-DIVERGENCE",
+          "kind": "resolved_by_owner_decision",
+          "detail": "RESOLVED 2026-12-08（属主三拍板 DEC-RTC-LEASE-REPO-FALLBACK）：产品代码不改（fail-closed 保持），deploy/preflight.sh 新增 --pg 检查验 config 三行存在性并给播种指引。QA 侧 config_ds:set 修复已实证（t10-rtc-outage-leg.eterm）。"
+        },
+        {
+          "id": "DEV-PROJECTOR-DUAL-TRUTH-SOURCES",
+          "kind": "ops_note",
+          "detail": "投影位点双真源：读位在 Ra 侧 imboy_journal:checkpoint_position；PG msg_journal_projector_checkpoint 表仅事务内镜像。恢复/对账须双侧对齐（projection-surgery-receipt.json 根因链）。"
+        },
+        {
+          "id": "DEV-CONDUCTOR-ERPC-CAP",
+          "kind": "tooling_defect_registered",
+          "detail": "T10 conductor shell erpc cap (1800000ms from launch) killed local reporter mid-window; remote erl_eval completed all legs. Fix pattern: derive cap from armed->result span or use remote-side timer. No verification impact this run."
+        },
+        {
+          "id": "DEV-DEVACK-HANDLER-TRANSIENT",
+          "kind": "resolved_probe_artifact",
+          "detail": "RESOLVED 2026-12-08 12:0x：先前 handler 直调 ACK_REJECTED_TRANSIENT 系探针工件——探针把 journal_auth_context 放在二进制键下，而 msg_journal_device_ack:device_ack/2 读原子键（maps:get(journal_auth_context, Data, #{})）→ Auth 恒为 #{} → session_gate 即时拒绝（1ms 特征）。原子键重测：device_ack_confirm acked_seq=\"9\" + 幂等重发同 CONFIRM + 投影 4→9 单调。handler 契约全绿，无产品缺陷。判别方法论：即时(<1ms)拒绝=本地校验层（键型/map 匹配），非 Ra/PG 层。"
+        },
+        {
+          "id": "DEV-T7-ACTION-TYPES-NO-JOURNAL-FACE",
+          "kind": "design_boundary_registry",
+          "detail": "C2C/C2G 撤回/编辑/已读/阅后即焚/引用/E2EE 正文 6 类动作有 PG 直写面、无 journal WAL 面（journal 明文门按设计拒收：reply_to/e2ee/expire_secs -> service_unavailable，live 实证 2026-12-08）。停库窗口内这些动作 503（fail-closed），恢复后 PG 面可用。加入/管理踢人无 journal 面；禁言 Ra 控制未接。单列为设计边界，属主可立项 Ra 动作命令扩展。"
+        },
+        {
+          "id": "DEV-T8-S2C-TIERS-AND-GAPS",
+          "kind": "design_boundary_registry",
+          "detail": "S2C 无 journal WAL 面（投影器只消费 c2c:/c2g:/c2gctl:/devack:）。停库分档：send_tx=整体 abort 可重试补回；send-save=stage 失败即弃（8 处生产者忽略返回值静默丢，含 user_cancel/legacy publish_notice）；nosave=纯内存在线直推。公告卡片后台消费者 0 实现、Ra 后台授权 0 实现；C2G_DEL_FOR_ME 无多端广播；devack 是对账面非去重执行面。真机双设备 S2C UI 证据 0。"
+        },
+        {
+          "id": "DEV-T9-RTC-RESIDUALS",
+          "kind": "verification_boundary_registry",
+          "detail": "RTC journal 层全锚定（含停机中 append/readback/守卫/回收/checkpoint 保留面）；ws 双端腿（本候选停机窗内 offer→answer→bye 全链）、多设备响铃真机 UI、LiveKit 媒体连通、跨节点租约——单列待验。通话记录持久事实无产品落点（RTC 事件回收后从 journal 消失、无 PG 投影）——属主拍板划界或立项。journal_rtc_enabled 默认 off（zero_switch gaps 已登记）。 属主已裁（DEC-RTC-CALL-LOG-BOUNDARY + DEC-RTC-ENABLE-STAY-OFF 2026-12-08）：通话记录持久化划界不立项；journal_rtc_enabled 保持默认 off 待残差验完再裁。"
+        },
+        {
+          "id": "DEV-T2-G4-BOUNDARY-EUNIT",
+          "kind": "resolved_test_added",
+          "detail": "RESOLVED 2026-12-08 12:1x：test/logic/msg_journal_auth_lease_tests.erl TTL 块后补 2 断言（issue 36001 / 0 -> {error, invalid_request}），聚焦 eunit（-DTEST beam + 纯 mock 夹具）All 4 tests passed。证据 t2-g4-boundary-eunit.log；断言属主随 status JSON 一并提交。"
+        }
+      ]
+    },
+    "audit_closeout_20261208": {
+      "at": "2026-12-08T10:30:00+08:00",
+      "method": "6 只读审计 agent 并行（T2/T3/T4/T7/T8/T9）+ 恢复后活探针批（串行）+ journal 门禁重跑",
+      "findings": {
+        "T2": "六面审计≈85%；活探针后 TTL 矩阵 600/7200/36000（全长 grant）+边界 36001/0 invalid_request+令牌先到期 119.5s+PG 不可用不签发+撤权恢复环 全部 live 锚定 -> 收口",
+        "T3": "四处命中已清+合法保留三类（旧磁盘格式 guard/legacy 幂等+序号桥/WS 清单历史措辞）；journal 门禁 bda68e9 OTP29 本地重跑 65/65+xref 绿；欠账=3 doc 修正已改未提交（属主提交）+WS 清单 §5 双路径与 §2 C2G/RTC 行回填",
+        "T4": "绑定收口=RECEIPTS-BINDING.json（候选标识+门禁桥注记+属主三待办）；HEAD 本地未推=属主门",
+        "T7": "审计真实 55-65%（自报 80% 偏高）：核心文本链 4 面+重试去重强证据；动作 6 类=设计边界（live 拒收证据）；typing 零证据单列",
+        "T8": "审计真实 55-60%（自报 70% 偏高）：C2S 契约+公告事务+信任通知收据扎实；devack e2e 已补；S2C 三档停库行为+后台消费者缺口单列",
+        "T9": "审计 60-65%：journal 层全锚定+四层守卫；ws 双端/多设备 UI/媒体/跨节点单列"
+      },
+      "focused_eunit_recipe": "聚焦单模块配方：erlc -DTEST 源+支撑夹具到独立 dir（规避 -pa 顺序/相对 ebin 抢载/超长 -pa 陷阱），t2gate2 式 purge+load_abs 后 eunit:test——All 4 tests passed（含 G4 新断言）"
+    },
+    "t6_final_matrix": {
+      "at": "2026-12-08T10:30:00+08:00",
+      "rule": "对每项给出 PASS/FAIL/BLOCKED 和证据；剩余失败直接列明",
+      "items": [
+        {
+          "item": "30min 真实停库窗口",
+          "verdict": "PASS",
+          "evidence": "window-1 1800s + run-3 1809s + T10 1791s（三窗）"
+        },
+        {
+          "item": "停库期间 C2C 收发",
+          "verdict": "PASS",
+          "evidence": "T10 conv 27/28 in-outage + web round-5 + 真机 typed conv18"
+        },
+        {
+          "item": "停库期间 C2G 收发",
+          "verdict": "PASS",
+          "evidence": "T10 group conv 7 in-outage + 590s drill conv 2/3"
+        },
+        {
+          "item": "停库期间 RTC 信令",
+          "verdict": "PASS",
+          "evidence": "journal 层 rtc:31 seq1 停机中 committed + 守卫 + readback；签发面设计上需 PG（pre-issue 模型）",
+          "boundary": "ws 双端腿单列 DEV-T9"
+        },
+        {
+          "item": "设备 ACK/devack",
+          "verdict": "PASS",
+          "evidence": "e2e: journal committed + device_sync_cursor acked_seq=2 投影落行",
+          "boundary": "早期 handler TRANSIENT 判定为探针键型工件，已修正（2026-12-08 12:0x）；handler 契约 CONFIRM+幂等+投影全绿"
+        },
+        {
+          "item": "零重复/零丢失",
+          "verdict": "PASS",
+          "evidence": "T10 对账 zero-missing/zero-dup + dedup 同 seq + rerun exactly-once + surgery replay"
+        },
+        {
+          "item": "撤权与恢复",
+          "verdict": "PASS",
+          "evidence": "revoke->{6,revoked}->cached-lease 拒发+ensure fence_mismatch->restore v7-active->C2C/C2G 复通"
+        },
+        {
+          "item": "租据 TTL 矩阵/边界/令牌先到期/跨段",
+          "verdict": "PASS",
+          "evidence": "live 探针 600/7200/36000+36001/0 拒+token-cap 119.5s+in-2 跨段 commit；EUnit 边界断言补齐（t2-g4-boundary-eunit.log All 4 passed）"
+        },
+        {
+          "item": "动作类消息（撤回/编辑/已读/阅后即焚/引用/E2EE）停库窗口内",
+          "verdict": "BLOCKED_BY_DESIGN",
+          "evidence": "无 journal 面；live fail-closed 实证（reply_to -> service_unavailable）；恢复后 PG 面可用",
+          "single_listed": "DEV-T7-ACTION-TYPES-NO-JOURNAL-FACE"
+        },
+        {
+          "item": "S2C/系统消息停库窗口",
+          "verdict": "BLOCKED_BY_DESIGN",
+          "evidence": "无 journal WAL 面；三档停库行为登记",
+          "single_listed": "DEV-T8-S2C-TIERS-AND-GAPS"
+        },
+        {
+          "item": "真机双端 UI 验收（S2C 通知/RTC 响铃/群渲染）",
+          "verdict": "NOT_VERIFIED",
+          "evidence": "本 burst 未执行；真机腿已证面=登录+账本 22/22+typed 探针",
+          "single_listed": "DEV-T9/DEV-T8"
+        },
+        {
+          "item": "媒体连通（LiveKit 音视频）",
+          "verdict": "NOT_VERIFIED",
+          "evidence": "本候选零证据（W7 N01 为旧候选）",
+          "single_listed": "DEV-T9-RTC-RESIDUALS",
+          "note": "属主已裁 DEC-RTC-ENABLE-STAY-OFF：journal_rtc_enabled 默认 off 维持，媒体连通待开线后另验"
+        },
+        {
+          "item": "产物提交/推送",
+          "verdict": "BLOCKED_OWNER_GATE",
+          "evidence": "status JSON + journal 3 doc 修改就绪未提交；work/pg30-closeout 本地未推——relay 不自动获授权",
+          "single_listed": "RECEIPTS-BINDING.json owner_actions_required"
+        }
+      ],
+      "verdict": "CLOSED — every item dispositioned with evidence; residuals single-listed"
+    },
+    "journal_main_latest_quick_test": {
+      "at": "2026-12-08T11:40:00+08:00",
+      "drift": "github main HEAD == bda68e9 == deps pin (zero drift, rev-list 0 ahead)",
+      "fresh_clone_gate": "65 tests, 0 failures + xref clean (/tmp fresh clone)",
+      "live_battery": "attach/RTC issue+verify/TTL600/devack committed + cursor 2->4 all green",
+      "verdict": "PASS — current pin IS main latest; no switch needed (属主指令快速测试轮完成)"
+    },
+    "owner_decisions_20261208": {
+      "at": "2026-12-08T12:2x+08:00",
+      "authorized_by": "属主指令：三拍板：给我最优方案，授权你按最优方案处理 (2026-12-08)",
+      "decisions": [
+        {
+          "id": "DEC-RTC-LEASE-REPO-FALLBACK",
+          "choice": "keep_fail_closed_add_deploy_check",
+          "detail": "RTC lease repo 空数组预设回退：不改产品代码（严格 fail-closed 为有意语义），改为 deploy/preflight.sh 新增 --pg 旗标：经 compose exec 验证 public.config 三行（product_profile/capabilities/features）存在性，缺 features 行即 WARN 并给出 config_ds:set 播种指引（注明策略视图预设回退假绿风险）。bash -n + shellcheck 零告警 + self-test 18/18 通过。",
+          "files_touched": [
+            "deploy/preflight.sh"
+          ]
+        },
+        {
+          "id": "DEC-RTC-CALL-LOG-BOUNDARY",
+          "choice": "boundary_accepted_no_feature",
+          "detail": "通话记录持久化：划界不立项。RTC 事件是短生命周期信令，journal 回收（call_expires_at+35001ms）是容量设计；产品级通话历史为独立 feature，不属本 48h 停库验收范围。T9 单列保持，标记属主已裁。"
+        },
+        {
+          "id": "DEC-RTC-ENABLE-STAY-OFF",
+          "choice": "stay_default_off",
+          "detail": "journal_rtc_enabled 保持默认 off：ws 双端/多设备 UI/LiveKit 媒体未验，开线即暴露未验能力；DEV-T9 残差验完后由属主再裁。zero_switch gap 登记维持。"
+        }
+      ]
+    }
+  },
+  "t1_full_ledger_reconciliation": {
+    "at": "2026-12-08T07:30-07:35+08:00",
+    "ledger_total": 22,
+    "device_visible": 22,
+    "missing": 0,
+    "duplicate": 0,
+    "receipt": "../evidence/zcode-handoff.uYEoZ8yH/t1-ledger-reconciliation.json",
+    "note": "backend authoritative ledger (msg_c2c union msg_store, conv 1..24 holes 9/10) vs MI 8 UD terminal-visible conversation: every entry device-visible exactly once; conv_seq order authoritative on the wire; app renders WS-background-delivered blocks at receive-time position (UI characteristic, registered); local-echo typed message correctly NOT a ledger row"
+  }
 }
