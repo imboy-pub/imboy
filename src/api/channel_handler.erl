@@ -126,7 +126,9 @@ create(Req0, State) ->
             %% GZAPP-02/G5 企业频道内部化：workspace scope 频道强制非公开——
             %% 公开组合 C1(0,0,0)→C2(1,0,1)、C3(0,1,3)→C4(1,1,3)，
             %% 私有组合原样；确保企业频道不出现在公开发现面
-            %% （discover/trending/featured/search 均只取 visibility=0）。
+            %% （discover/trending/featured 取 visibility=0；search 两条路径
+            %% 仅按 status=1 + 排除 workspace scope，未含 visibility 过滤——
+            %% visibility 收口由发现面 repo/discovery 层负责，现状缺失已登记 L3）。
             {Visibility2, JoinPolicy2} = internalize_visibility(Scope, Visibility, JoinPolicy),
             case validate_access_policy(Visibility2, AccessType, JoinPolicy2) of
                 true ->
@@ -750,10 +752,13 @@ stats(Req0, State) ->
             elib_response:error(Req0, <<"频道ID不能为空"/utf8>>);
         ChannelId ->
             ChannelIdInt = elib_cnv:safe_to_integer(ChannelId),
-            case channel_logic_subscription:is_subscribed(ChannelIdInt, Uid) of
-                false ->
-                    elib_response:error(Req0, <<"无权限查看该频道统计"/utf8>>, 403);
-                true ->
+            %% G-C10：闸口径与内容门对齐（ensure_channel_content_access，
+            %% 内部含管理员 role>0 放行，BUG#135 同口径）。is_subscribed 只看
+            %% 订阅行，到期后仍 true——付费频道过期订阅者曾借此绕过统计闸。
+            case channel_logic_common:ensure_channel_content_access(Uid, ChannelIdInt) of
+                {error, Reason} ->
+                    elib_response:error(Req0, Reason, 403);
+                ok ->
                     case channel_logic:get_channel_stats(Uid, ChannelId) of
                         {ok, Stats} ->
                             elib_response:success(Req0, Stats);

@@ -348,10 +348,14 @@ subscribers(Req0, State) ->
             elib_response:error(Req0, <<"频道ID不能为空"/utf8>>);
         ChannelId ->
             ChannelIdInt = elib_cnv:safe_to_integer(ChannelId),
-            case channel_logic_subscription:is_subscribed(ChannelIdInt, Uid) of
-                false ->
-                    elib_response:error(Req0, <<"只有订阅者才能查看订阅者列表"/utf8>>, 403);
-                true ->
+            %% G-C10：闸口径与内容门对齐（ensure_channel_content_access，
+            %% 内部含管理员 role>0 放行，BUG#135 同口径）。is_subscribed 只看
+            %% 订阅行，到期后仍 true——付费频道过期订阅者曾借此绕过
+            %% subscribers 列表闸。
+            case channel_logic_common:ensure_channel_content_access(Uid, ChannelIdInt) of
+                {error, Reason} ->
+                    elib_response:error(Req0, Reason, 403);
+                ok ->
                     Qs = cowboy_req:parse_qs(Req0),
                     CursorBin = proplists:get_value(<<"cursor">>, Qs, <<>>),
                     Limit = parse_qs_int(proplists:get_value(<<"limit">>, Qs), 50, 1, 200),
