@@ -566,7 +566,7 @@ count_unread_since_returns_count_test_() ->
             ]}
         ],
         fun() ->
-            Result = msg_c2c_ds:count_unread_since(ToId, undefined),
+            Result = msg_c2c_read_model_ds:count_unread_since(ToId, undefined),
             ?assertEqual(5, Result)
         end
     ).
@@ -584,7 +584,7 @@ count_unread_since_returns_zero_on_error_test_() ->
             ]}
         ],
         fun() ->
-            Result = msg_c2c_ds:count_unread_since(ToId, Since),
+            Result = msg_c2c_read_model_ds:count_unread_since(ToId, Since),
             ?assertEqual(0, Result)
         end
     ).
