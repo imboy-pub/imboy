@@ -544,7 +544,9 @@ search(Keyword, Limit, Column) ->
     Sql =
         <<"SELECT ", Column/binary, " FROM ", Tb/binary,
             %% GZAPP-02/G5：企业频道内部化——搜索面排除 workspace scope
-            " WHERE status = 1 AND scope <> 'workspace' ",
+            %% G-C02：私有频道（visibility=1）不进公开搜索结果，
+            %% 与 list_discover/2 同口径（迁移 00000072：0 public / 1 private）
+            " WHERE status = 1 AND visibility = 0 AND scope <> 'workspace' ",
             "AND (name LIKE $1 OR description LIKE $1 OR custom_id LIKE $1) "
             "ORDER BY subscriber_count DESC LIMIT $2">>,
     elib_pg:query(Sql, [Pattern, Limit]).

@@ -370,45 +370,41 @@ g5_excludes_workspace_scope_from_search_test_() ->
 -define(GC02_DISC_ID_PRIVATE, 910000000000004).
 
 gc02_discovery_search_excludes_private_channel_pg_test_() ->
-    {timeout, 120,
-        {setup, fun eunit_runner:eunit_setup_with_db/0, fun eunit_runner:eunit_cleanup_db/1, fun
-            ({error, _}) ->
-                [];
-            ({ok, Conn}) ->
-                gc02_disc_seed_channels(Conn),
-                try
-                    {ok, Result} = channel_discovery_logic:search(<<"zqyneedle">>, 1, 20),
-                    List = maps:get(<<"list">>, Result),
-                    Ids = [maps:get(<<"id">>, R) || R <- List, is_map(R)],
-                    ?assert(
-                        lists:member(?GC02_DISC_ID_PUBLIC, Ids),
-                        "公开频道（visibility=0）必须保留在发现搜索结果"
-                    ),
-                    ?assertNot(
-                        lists:member(?GC02_DISC_ID_PRIVATE, Ids),
-                        "私有频道（visibility=1）不得出现在发现搜索结果"
-                    )
-                after
-                    gc02_disc_cleanup_channels(Conn)
-                end
-        end}}.
+    ?TEST_WITH_DB_TIMEOUT(120, fun() ->
+        gc02_disc_seed_channels(),
+        try
+            {ok, Result} = channel_discovery_logic:search(<<"zqyneedle">>, 1, 20),
+            List = maps:get(<<"list">>, Result),
+            Ids = [maps:get(<<"id">>, R) || R <- List, is_map(R)],
+            ?assert(
+                lists:member(?GC02_DISC_ID_PUBLIC, Ids),
+                "公开频道（visibility=0）必须保留在发现搜索结果"
+            ),
+            ?assertNot(
+                lists:member(?GC02_DISC_ID_PRIVATE, Ids),
+                "私有频道（visibility=1）不得出现在发现搜索结果"
+            )
+        after
+            gc02_disc_cleanup_channels()
+        end
+    end).
 
-gc02_disc_seed_channels(Conn) ->
-    gc02_disc_cleanup_channels(Conn),
+gc02_disc_seed_channels() ->
+    gc02_disc_cleanup_channels(),
     {ok, _} =
-        epgsql:equery(
-            Conn,
-            "INSERT INTO public.channel (id, name, creator_uid, visibility, status) "
-            "VALUES ($1, $2, 910000000001, 0, 1), ($3, $4, 910000000001, 1, 1)",
+        elib_pg:execute(
+            <<
+                "INSERT INTO public.channel (id, name, creator_uid, visibility, status) "
+                "VALUES ($1, $2, 910000000001, 0, 1), ($3, $4, 910000000001, 1, 1)"
+            >>,
             [?GC02_DISC_ID_PUBLIC, <<"zqyneedle pub">>, ?GC02_DISC_ID_PRIVATE, <<"zqyneedle priv">>]
         ),
     ok.
 
-gc02_disc_cleanup_channels(Conn) ->
+gc02_disc_cleanup_channels() ->
     {ok, _} =
-        epgsql:equery(
-            Conn,
-            "DELETE FROM public.channel WHERE id IN ($1, $2)",
+        elib_pg:execute(
+            <<"DELETE FROM public.channel WHERE id IN ($1, $2)">>,
             [?GC02_DISC_ID_PUBLIC, ?GC02_DISC_ID_PRIVATE]
         ),
     ok.
