@@ -16,7 +16,7 @@ authoritative time):
   1. decode (`msg_journal_c2c_action_revoke_edit:decode_event/1`); a corrupt
      event is isolated (WARN + skip + advance) and never halts the consumer;
   2. window re-check FUSED into the effect (PG30-ACTIONS-24H wedge fix, round
-     2): commit_action_tx/9 anchors the PG-side window guard at the event's
+     2): project_action_tx/8 anchors the PG-side window guard at the event's
      frozen `judged_at` (server clock at acceptance, taken while BEAM was
      running — including across a PG outage) against the PG-authoritative
      target time (resolve_accepted_ms: trusted accepted_at > server_ts >
@@ -176,36 +176,6 @@ project_one(ConsumerId, Conn, Partition, JournalSeq, Event) ->
             ok
     end.
 
-apply_action(ConsumerId, Conn, Partition, JournalSeq, Action) ->
-    #{
-        <<"uid">> := Uid,
-        <<"peer">> := Peer,
-        <<"action">> := ActionKind,
-        <<"target_msg_id">> := Target,
-        <<"request_msg_id">> := RequestMsgId,
-        <<"judged_at">> := JudgedAt,
-        <<"content">> := Content
-    } = Action,
-    %% Fused single-lookup effect (wedge-fix round 2): NO separate target
-    %% lookup precedes commit_action_tx/9 — window (judged_at anchor vs the
-    %% PG-authoritative row time), ownership, ambiguity, expiry and
-    %% terminal-state are all judged inside that one call; its only not_found
-    %% exit carries the journal-drain verdict (in-flight retry vs permanent
-    %% refusal).
-    commit_action(
-        ConsumerId,
-        Conn,
-        Partition,
-        JournalSeq,
-        ActionKind,
-        Target,
-        Uid,
-        Peer,
-        RequestMsgId,
-        JudgedAt,
-        Content
-    ).
-
 %% ===================================================================
 %% Journal-drain verdict for a missing action target (wedge fix)
 %% ===================================================================
@@ -296,19 +266,22 @@ c2c_checkpoint_seq(Conn, ConsumerId, Partition) ->
             {error, invalid_projector_checkpoint}
     end.
 
-commit_action(
-    ConsumerId,
-    Conn,
-    Partition,
-    JournalSeq,
-    ActionKind,
-    Target,
-    Uid,
-    Peer,
-    RequestMsgId,
-    JudgedAt,
-    Content
-) ->
+apply_action(ConsumerId, Conn, Partition, JournalSeq, Action) ->
+    #{
+        <<"uid">> := Uid,
+        <<"peer">> := Peer,
+        <<"action">> := ActionKind,
+        <<"target_msg_id">> := Target,
+        <<"request_msg_id">> := RequestMsgId,
+        <<"judged_at">> := JudgedAt,
+        <<"content">> := Content
+    } = Action,
+    %% Fused single-lookup effect (wedge-fix round 2): NO separate target
+    %% lookup precedes project_action_tx/8 — window (judged_at anchor vs the
+    %% PG-authoritative row time), ownership, ambiguity, expiry and
+    %% terminal-state are all judged inside that one call; its only not_found
+    %% exit carries the journal-drain verdict (in-flight retry vs permanent
+    %% refusal).
     %% Same-transaction replay-safe execution (tx-participant form; never a
     %% nested with_tx). The client frame id is the receipt request_id (existing
     %% c2c_action_receipt wire shape), so a journal-path acceptance and a
@@ -316,7 +289,7 @@ commit_action(
     %% the deterministic journal event id stays the Journal-side identity.
     %%
     %% FUSED GUARD (wedge-fix round 2): the REAL window (120s/24h) anchored at
-    %% JudgedAt is enforced inside commit_action_tx against the
+    %% JudgedAt is enforced inside project_action_tx against the
     %% PG-authoritative row time (trusted accepted_at) — the anti-forgery
     %% backstop for the client-claimed target_created_at, without any separate
     %% lookup.
@@ -326,16 +299,15 @@ commit_action(
     %% refused action never wedges the partition). Infrastructure failures
     %% keep propagating so the projector retries the partition.
     try
-        c2c_action_receipt_repo:commit_action_tx(
+        c2c_action_receipt_repo:project_action_tx(
             Conn,
             RequestMsgId,
             Target,
             Uid,
             Peer,
             ActionKind,
-            window_ms(ActionKind),
-            Content,
-            JudgedAt
+            #{window_ms => window_ms(ActionKind), judged_at => JudgedAt},
+            Content
         )
     of
         {ok, new, _Payload} ->
@@ -421,7 +393,7 @@ skip_refused(Partition, JournalSeq, ActionKind, Target, Reason) ->
 %% Window basis + journal-drain verdict helpers
 %% ===================================================================
 
-%% The REAL window (120s/24h) passed into the fused commit_action_tx/9 guard.
+%% The REAL window (120s/24h) passed into the fused project_action_tx/8 guard.
 -spec window_ms(binary()) -> pos_integer().
 window_ms(ActionKind) ->
     msg_journal_c2c_action_revoke_edit:window_ms(ActionKind).

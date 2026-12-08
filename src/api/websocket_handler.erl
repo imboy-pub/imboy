@@ -951,10 +951,7 @@ websocket_info({journal_rtc_room_grants, Requester, Ref, Peer, Selector}, State)
     Requester ! {journal_rtc_room_grants, Ref, self(), Grants},
     {ok, State, hibernate};
 websocket_info({journal_rtc_prepare_offer, Id, Data}, State) ->
-    case webrtc_ws_logic:prepare_offer(Id, Data, State) of
-        {ok, Next} -> {ok, Next, hibernate};
-        {reply, Msg, Next} -> {reply, reply_frame(Msg, Next), Next, hibernate}
-    end;
+    rtc_offer_reply(webrtc_ws_logic:prepare_offer(Id, Data, State));
 websocket_info({journal_rtc_install, Peer, Id, Sender, Key, Ref}, State) ->
     case webrtc_ws_logic:install_call_lease(Peer, Id, State) of
         {ok, Next} ->
@@ -965,10 +962,7 @@ websocket_info({journal_rtc_install, Peer, Id, Sender, Key, Ref}, State) ->
             {ok, State, hibernate}
     end;
 websocket_info({journal_rtc_prepared, Key, Ref, Result}, State) ->
-    case webrtc_ws_logic:offer_prepared(Key, Ref, Result, State) of
-        {ok, Next} -> {ok, Next, hibernate};
-        {reply, Msg, Next} -> {reply, reply_frame(Msg, Next), Next, hibernate}
-    end;
+    rtc_offer_reply(webrtc_ws_logic:offer_prepared(Key, Ref, Result, State));
 websocket_info({journal_rtc_ack, Ack}, State) ->
     {reply, encode_delivery_frame(Ack, State), State, hibernate};
 websocket_info({journal_rtc_delivery, EventId, Data, SenderProof}, State) ->
@@ -980,6 +974,11 @@ websocket_info(_Info, #{journal_restricted := true} = State) ->
     {ok, State, hibernate};
 websocket_info(Info, State) ->
     dispatch_info(Info, State).
+
+rtc_offer_reply({ok, Next}) ->
+    {ok, Next, hibernate};
+rtc_offer_reply({reply, Msg, Next}) ->
+    {reply, reply_frame(Msg, Next), Next, hibernate}.
 
 rtc_delivery_reply({ok, Frame, Next}) ->
     {reply, encode_delivery_frame(Frame, Next), Next, hibernate};

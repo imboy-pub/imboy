@@ -79,9 +79,14 @@
 -export([parse_attachment_registry_json/1]).
 %% 单独导出便于 EUnit 直测整数 env 解析（R0 容量参数 IMBOY_MAX_WS_CONNECTIONS）。
 -export([parse_integer_env/2]).
--export([current/0]).
+-export([current/0, flag_enabled/1]).
 
 -include_lib("kernel/include/logger.hrl").
+
+%% Only the atom true enables a configured switch.
+-spec flag_enabled(atom()) -> boolean().
+flag_enabled(Key) ->
+    application:get_env(imboy, Key) =:= {ok, true}.
 
 %% @doc 返回当前运行环境（binary，已 normalize）。
 %% 优先 OS env `IMBOYENV`（部署期覆盖），其次 application env `imboy.env`

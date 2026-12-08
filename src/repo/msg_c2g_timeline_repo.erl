@@ -102,7 +102,6 @@ pending_count(BuildSql, Table, Uid, Filter, Params) ->
     Sql = BuildSql(Table, auth_columns(<<"count(*) AS count">>), Grouped, undefined),
     case authorized_page(Uid, Sql, Params) of
         {ok, Rows} -> lists:sum([maps:get(<<"count">>, Row) || Row <- Rows]);
-        {error, c2g_page_authority_unavailable} -> throw(c2g_page_authority_unavailable);
         {error, Reason} -> error({offline_count_failed, Reason})
     end.
 

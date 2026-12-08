@@ -48,7 +48,7 @@ project(Conn, Partition, Seq, #{
                     undefined ->
                         Stage;
                     ExpireSecs when is_integer(ExpireSecs), ExpireSecs > 0 ->
-                        Stage#{expire_at => msg_burn_logic:calc_expire_at(AcceptedRfc, ExpireSecs)};
+                        Stage#{expire_at => msg_burn_expiry:calc_expire_at(AcceptedRfc, ExpireSecs)};
                     _ ->
                         Stage
                 end,
