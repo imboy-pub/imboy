@@ -134,7 +134,7 @@ def is_baseline(path: str) -> bool:
     name = Path(p).name
     return (
         (p.startswith(".qa/") or p.startswith("scripts/quality/")) and "baseline" in name
-    ) or name in {
+    ) or p == "config/product-feature-manifests/overseas_baseline.json" or name in {
         "dialyzer.baseline", ".gradualizer-baseline.txt", "feature-prune-baseline.tsv",
     } or name.endswith(".baseline")
 
@@ -214,9 +214,15 @@ def removed_test_assertions(root: Path, base: str, head: str, changes: list[tupl
         check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     assertion = re.compile(
-        r"^-(?!-).*(?:\?assert[A-Z_]|\bassert\b|\btest_[A-Za-z0-9_]+\s*\(|"
-        r"\b(?:expect|expectLater|verify|it|test|skip|xit|xdescribe)\s*\(|"
-        r"@Skip|pytest\.mark\.skip)"
+        r"^-(?!-).*(?:"
+        r"\?assert[A-Za-z_0-9]*"                         # Erlang EUnit/Common Test macros
+        r"|\bassert[A-Za-z_0-9]*\s*(?:\(|\b|!)"          # assert / unittest / mock APIs
+        r"|\b(?:expect|expectLater|verify|verifyAll|should|require|fail)\s*\("
+        r"|\b(?:EXPECT|ASSERT)_[A-Z_]+\s*\("             # GoogleTest/C++ macros
+        r"|\b(?:t|tc)\.(?:Error|Errorf|Fatal|Fatalf)\s*\(" # Go testing APIs
+        r"|\b(?:it|test|skip|xit|xdescribe)\s*\("
+        r"|@Skip|pytest\.mark\.skip"
+        r")"
     )
     return any(assertion.search(line) for line in proc.stdout.splitlines())
 
