@@ -10,8 +10,8 @@
 > - 默认不得 commit、push、合并、部署、执行生产写入或接触真实用户数据；需要时另行授权。
 > - 不得通过删除/弱化测试、扩大 skip、关闭门禁或伪造证据制造 PASS。
 > - 报告实际执行的命令、退出码、结果、未执行项和证据位置；未执行不得声称通过。
-- A/B 档必须覆盖 Backend、Flutter、Admin 的业务链路、接口/数据契约、联调和验收；只修改确有必要的仓库，但评估所有实际消费者。
-- C 档必须明确选择前后端联调测试、仅前端测试或仅后端测试之一；不得以 Mock 或单仓测试冒充端到端验收。
+> - A/B 档必须覆盖 Backend、Flutter、Admin 的业务链路、接口/数据契约、联调和验收；只修改确有必要的仓库，但评估所有实际消费者。
+> - C 档必须明确选择前后端联调测试、仅前端测试或仅后端测试之一；不得以 Mock 或单仓测试冒充端到端验收。
 > - 跨仓任务按真实依赖建图：Backend 向 Flutter/Admin 提供 REST/WS；geo_regions 是独立地区数据 SDK，当前由 Flutter 消费，不是后端 API 服务。
 > - 三端 EntityId/TSID 只比较 Backend、Flutter、Admin；geo_regions 的 country/region ID 与 pathIds 是独立稳定标识，不得强行当作 TSID。
 > - 功能状态必须结合编译 profile、服务端 feature gate、权限与真实验收判断；Handler、页面、测试或配置存在不等于功能已对用户开放。
