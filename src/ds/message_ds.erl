@@ -299,19 +299,7 @@ send_next_loop(ToUid, MsgId, Msg, [Delay | Tail], DIDLi, IncludeDIDLi) ->
             ok;
         _ when Delay =:= 0 ->
             %% 【关键修复】过滤已 ACK 的设备，防止重复投递
-            Filtered2 = [
-                {Pid, Info}
-             || {Pid, Info} <- Filtered,
-                begin
-                    {_Dtype, DID} = Info,
-                    case ack_retry_cache:get({ack_received, ToUid, DID, MsgId}) of
-                        {ok, true} ->
-                            false;
-                        _ ->
-                            true
-                    end
-                end
-            ],
+            Filtered2 = filter_unacked_devices(Filtered, ToUid, MsgId),
             case Filtered2 of
                 [] ->
                     ok = ?DEBUG_LOG({immediate_publish_all_acked, MsgId}),
@@ -330,19 +318,7 @@ send_next_loop(ToUid, MsgId, Msg, [Delay | Tail], DIDLi, IncludeDIDLi) ->
         _ when is_integer(Delay), Delay > 0 ->
             ok = ?DEBUG_LOG({delayed_publish, MsgId, Delay, length(Filtered)}),
             %% 【关键修复】延迟投递前也要检查 ACK，防止重复投递
-            Filtered3 = [
-                {Pid, Info}
-             || {Pid, Info} <- Filtered,
-                begin
-                    {_Dtype, DID} = Info,
-                    case ack_retry_cache:get({ack_received, ToUid, DID, MsgId}) of
-                        {ok, true} ->
-                            false;
-                        _ ->
-                            true
-                    end
-                end
-            ],
+            Filtered3 = filter_unacked_devices(Filtered, ToUid, MsgId),
             [
                 begin
                     %% BE-14：重试跳续排同样过预算门——慢端不积压重试 timer、
@@ -353,6 +329,14 @@ send_next_loop(ToUid, MsgId, Msg, [Delay | Tail], DIDLi, IncludeDIDLi) ->
             ],
             ok
     end.
+
+%% @private Remove devices that already ACKed this message before immediate or delayed delivery.
+filter_unacked_devices(Devices, ToUid, MsgId) ->
+    [
+        {Pid, Info}
+     || {Pid, {_Dtype, DID} = Info} <- Devices,
+        ack_retry_cache:get({ack_received, ToUid, DID, MsgId}) =/= {ok, true}
+    ].
 
 %% BE-14：立即帧的预算化投递：allow 直投；defer 降级（合并轻通知）。
 budgeted_immediate(Pid, ToUid, Msg, Lane, FrameBytes) when node(Pid) =/= node() ->
