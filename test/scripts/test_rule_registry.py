@@ -139,8 +139,8 @@ class RuleRegistryTests(unittest.TestCase):
             root = Path(tmp)
             (root / "docs/reference/engineering").mkdir(parents=True)
             (root / "docs/reference/engineering/convention-exceptions.md").write_text(
-                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\\n"
-                "|---|---|---|---|---|---|---|---|---|---|\\n"
+                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
                 "| — | — | — | — | No active exception registered | — | — | — | — | — |"
             )
             data = {"rules": [{
@@ -177,8 +177,8 @@ class RuleRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             registry, _ = self._fixture(root)
-            text = registry.read_text().replace("    priority: P1\\n", "")
-            text = text.replace("    scope: src/ production modules\\n", "")
+            text = registry.read_text().replace("    priority: P1\n", "")
+            text = text.replace("    scope: src/ production modules\n", "")
             registry.write_text(text)
             roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
             errors = guard.validate_registry(registry, roots)
@@ -190,9 +190,9 @@ class RuleRegistryTests(unittest.TestCase):
             root = Path(tmp)
             registry, _ = self._fixture(root)
             text = registry.read_text()
-            text = text.replace("      workflow: .github/workflows/quality.yml\\n", "")
-            text = text.replace("      job: quality\\n", "")
-            text = text.replace("      command: bash src/check.sh\\n", "      command: make all\\n")
+            text = text.replace("      workflow: .github/workflows/quality.yml\n", "")
+            text = text.replace("      job: quality\n", "")
+            text = text.replace("      command: bash src/check.sh\n", "      command: make all\n")
             registry.write_text(text)
             roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
             errors = guard.validate_registry(registry, roots)
@@ -204,9 +204,9 @@ class RuleRegistryTests(unittest.TestCase):
             registry, _ = self._fixture(root)
             text = registry.read_text().replace(
                 "      command: bash src/check.sh",
-                "      evidence:\\n"
-                "        - repo: imboy\\n"
-                "          workflow: quality.yml\\n"
+                "      evidence:\n"
+                "        - repo: imboy\n"
+                "          workflow: quality.yml\n"
                 "          job: missing-job"
             )
             registry.write_text(text)
@@ -218,9 +218,9 @@ class RuleRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "exceptions.md"
             ledger.write_text(
-                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\\n"
-                "|---|---|---|---|---|---|---|---|---|---|\\n"
-                "| #1 | 2026-12-01 | DEMO-1 | src/** | reason | — | owner | — | 2026-12-30 | active |\\n"
+                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/** | reason | — | owner | — | 2026-12-30 | active |\n"
             )
             errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
             self.assertTrue(any("incomplete required fields" in e for e in errors), errors)
