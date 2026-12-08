@@ -8,7 +8,7 @@
 | T-00 | P00 | 恢复现场+API 全量清点（57 核实）+RUN 状态建立 | A0 | test/api/internal-api-coverage/* | — | DONE | EVD-000 |
 | T-01 | P01 | A1-a 参数盘点：INT-01..14+INT-44+GI-31 | A1-a(只读) | params-a.md(45KB,16 op) | T-00 | DONE | EVD-004 |
 | T-02 | P01 | A1-b 参数盘点：INT-15..32 | A1-b(只读) | params-b.md(327 行,18 op) | T-00 | DONE | EVD-004 |
-| T-03 | P01 | A1-c 参数盘点：INT-33..56 | A1-c(只读) | 草稿 c | T-00 | IN_PROGRESS | — |
+| T-03 | P01 | A1-c 参数盘点：INT-33..56 | A1-c(只读) | params-c.md(441 行,24 op) | T-00 | DONE | EVD-004 |
 | T-04 | P01 | A1-d 既有测试覆盖基线审计 | A1-d(只读) | COVERAGE_BASELINE 草稿 | T-00 | DONE | EVD-002 |
 | T-05 | P02 | 汇编 INVENTORY/ENDPOINT_MATRIX/PARAMETER_MATRIX/CONTRACT_DRIFT/CASE_CATALOG.tsv | A0 | internal-api-coverage/* | T-01..04 | PENDING | — |
 | T-06 | P03 | 测试基架复用核验：worktree 构建+intbe02 基架真跑+scratch PG 供给确认 | A0 | —（只运行+夹具修复 enterprise_internal_pg_tests.erl） | T-00 | DONE | EVD-001 |

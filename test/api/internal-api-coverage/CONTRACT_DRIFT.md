@@ -34,9 +34,27 @@
 | CD-015 | OPEN(信息) | INT-19 | PATCH 额外键静默丢弃（allowlist 外无 400） | params-b.md §INT-19 | UNKNOWN_FIELD 场景按真值断言 |
 | CD-016 | OPEN(信息) | INT-21/22 | INT-21 DELETE body 进 digest 但被忽略；INT-22 purge 后 usage 指标复用 file.confirmed 事件 | params-b.md | 登记 |
 
+## A1-c 段（INT-33..56，2026-12-08T21:4xZ）
+
+| ID | 状态 | API/范围 | 漂移内容 | 证据 | 处置建议 |
+|---|---|---|---|---|---|
+| CD-017 | OPEN | INT-51 | OpenAPI 缺 requestBody 与 X-Imboy-Organization 头声明（body 外部 org id 须与头逐字节相等） | bundle:21180-21205 vs binding_logic:12-43 / auth:189-203 | OpenAPI 修订呈属主 |
+| CD-018 | OPEN(行为面) | INT-52(+INT-12 同构) | `status` 枚举 HTTP 形态缺陷：`status_of/1` 仅匹配原子，JSON binary 值（含合法枚举）恒 400 | wh_logic:1840-1842,2050；openapi:21238-21242 | HTTP 复现后升格 IDEFC；测试先按真值断言 400 并标注 |
+| CD-019 | OPEN | INT-50/09/10 | OpenAPI sender_mode 枚举无 `system`，实现接受（ibs_ 域） | msg_logic:222 | 同 CD-010 |
+| CD-020 | OPEN | INT-50 | sender_user_id application 态：OpenAPI「忽略」vs 实现拒绝 | msg_logic:195-199 | 测试按实现（拒绝）断言 |
+| CD-021 | OPEN | INT-43/45..50 | manifest actor 单值，未标注双域（routes domain=application_and_integration） | manifest:456-520 vs routes | manifest 修订呈属主 |
+| CD-022 | OPEN | INT-43 | organization.owner_external_user_id 实现可选、OpenAPI 未列 | sync_logic:641-660 | OpenAPI 修订呈属主 |
+| CD-023 | OPEN | INT-34 | 分页参数「校验但忽略」未入契约 | params-c.md §INT-34 | OpenAPI 标注 |
+| CD-024 | OPEN | INT-56 | INV-5 禁字段档位：moduledoc 称 422、实装 400 | handler:6 vs handler:81 + err:70 | 文档对齐（呈属主） |
+| CD-025 | OPEN | INT-56 | conversation_id 校验弱于 OpenAPI int64 上界（binary_to_integer 无上界） | handler:163-174 | 测试按实现；合同修订呈属主 |
+| CD-026 | OPEN | INT-53 | page_size 缺省 20 未标 default；status 非法值静默按无过滤（同 CD-013 族） | params-c.md §INT-53 | OpenAPI default 标注 |
+| CD-027 | OPEN(信息) | INT-50 | link_card.url 必填无 2048 上限（OpenAPI 已自述=实现语义非缺陷） | params-c.md §INT-50 | 矩阵登记 |
+| CD-028 | OPEN(代码质量) | GI-31/repo | 生产路径遗留调试输出：`BE10DBG` io:format ×2（enterprise_sso_logic.erl verify_order 与 enterprise_sso_repo:decorate_secret） | logic:210 附近 / repo:46-50 | 呈属主清理（本 RUN 不动产品代码） |
+
 ## IMPLEMENTATION_DEFECT 候选（代码读证，待 HTTP 复现后定案）
 
 | ID | 状态 | API | 描述 | 证据 | 复现计划 |
 |---|---|---|---|---|---|
 | IDEFC-001 | CANDIDATE | INT-16 | ibs_ 域请求 → logic 硬取 `application_id`（ibs_ Ctx 无此键）→ badarg 500；与 routes 双域声明矛盾 | `enterprise_directory_repo:page_mappings_tx/5`（params-b.md §INT-16） | P05 阶段真 HTTP ibs_ 腿复现（预期 500/错误信封取证） |
 | IDEFC-002 | CANDIDATE | INT-16 | body workspace_id 过滤不生效：SQL 只按 org+app 过滤，workspace_id 仅进游标绑定，行集不收窄；且无 INT-17 同款边界校验 | 同上 | P05 阶段双 workspace 夹具复现（跨 W 行集不收窄取证） |
+| IDEFC-003 | CANDIDATE | INT-52/INT-12 | 合法枚举 status 的 JSON binary 值被 status_of/1 拒绝（仅原子匹配）→ 合法请求恒 400 | wh_logic:1840-1842,2050 | T-12b system 腿卡以合法枚举 PUT 复现（预期 400 + 取证响应体） |

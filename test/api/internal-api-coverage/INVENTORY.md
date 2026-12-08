@@ -45,7 +45,9 @@
 
 ## 6. 参数级清单
 
-由 A1-a/b/c 盘点填充 → [PARAMETER_MATRIX.md](./PARAMETER_MATRIX.md)；Case ID 台账 → [CASE_CATALOG.tsv](./CASE_CATALOG.tsv)。
+- 场景适用性层：[PARAMETER_MATRIX.md](./PARAMETER_MATRIX.md)（57 op × 场景集 × Case ID 段 × 执行状态账）
+- 逐参数明细：[params/params-a.md](params/params-a.md)（INT-01..14+44+GI-31）、[params/params-b.md](params/params-b.md)（INT-15..32）、[params/params-c.md](params/params-c.md)（INT-33..56）
+- Case ID 台账：[CASE_CATALOG.tsv](./CASE_CATALOG.tsv)（由 `scripts/checks/contracts/gen_intapi_case_catalog.py` 从真实测试模块生成，禁止手工虚登）
 
 ## 7. 既有覆盖基线（A1-d 摘要）
 
