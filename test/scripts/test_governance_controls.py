@@ -225,6 +225,24 @@ class GovernanceControlsTests(unittest.TestCase):
             {x["name"] for x in guard.normalize_pr_event(payload)["pull_request"]["labels"]},
         )
 
+    def test_gitcode_workflow_requires_exact_1200_2000_file_size_ratchet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash migrations.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: bash architecture.sh\n"
+                "  governance-controls:\n    steps:\n"
+                "      - run: python3 test_governance_controls.py\n"
+                "      - run: python3 check_governance_controls.py\n"
+                "      - run: echo $ATOMGIT_EVENT_PATH\n",
+                encoding="utf-8",
+            )
+            errors = guard.audit_gitcode_workflow(root)
+            self.assertTrue(any("file_size_ratchet.py" in item for item in errors), errors)
+
     def test_gitcode_workflow_requires_governance_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -247,7 +265,9 @@ class GovernanceControlsTests(unittest.TestCase):
             workflow.write_text(
                 "jobs:\n"
                 "  migrations:\n    steps:\n      - run: bash migration.sh\n"
-                "  architecture-gates:\n    steps:\n      - run: grep pattern file || true\n"
+                "  architecture-gates:\n    steps:\n"
+                "      - run: grep pattern file || true\n"
+                "      - run: python3 scripts/checks/file_size_ratchet.py --base-ref \"$BASE_SHA\" # production 1200 / tests 2000; ATOMGIT_EVENT_PATH\n"
                 "  governance-controls:\n    steps:\n"
                 "      - run: python3 -m unittest discover -s test/scripts -p test_governance_controls.py\n"
                 "      - run: python3 scripts/checks/docs/check_governance_controls.py\n"
