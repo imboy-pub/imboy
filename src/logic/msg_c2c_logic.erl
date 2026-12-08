@@ -1580,17 +1580,90 @@ c2c_read_ack(MsgId, CurrentUid, Data) ->
 c2c_input(MsgId, CurrentUid, Data) ->
     To = maps:get(<<"to">>, Data, <<>>),
     ToId = ec_cnv:to_integer(To),
-    IsFriend = ToId > 0 andalso friend_ds:is_friend(ToId, CurrentUid),
-    case IsFriend andalso user_logic:is_online(ToId) of
-        true ->
-            Msg = Data#{
-                <<"from">> => ec_cnv:to_binary(CurrentUid),
-                <<"server_ts">> => elib_dt:millisecond()
-            },
-            imboy_message_helper:encode_and_send(ToId, MsgId, Msg, <<"c2c">>),
-            ok;
-        false ->
+    case typing_coalesce_gate(CurrentUid, ToId, Data) of
+        pass ->
+            IsFriend = ToId > 0 andalso friend_ds:is_friend(ToId, CurrentUid),
+            case IsFriend andalso user_logic:is_online(ToId) of
+                true ->
+                    Msg = Data#{
+                        <<"from">> => ec_cnv:to_binary(CurrentUid),
+                        <<"server_ts">> => elib_dt:millisecond()
+                    },
+                    imboy_message_helper:encode_and_send(ToId, MsgId, Msg, <<"c2c">>),
+                    ok;
+                false ->
+                    ok
+            end;
+        drop ->
             ok
+    end.
+
+%% ===================================================================
+%% Typing relay coalesce contract (PG30-ACTIONS-24H residual #3)
+%% ===================================================================
+
+%% Parameterized coalescing for the pure in-memory typing relay. The relay is
+%% an enhancement signal: every gate failure degrades to the legacy direct
+%% pass-through (fail-open), never to an error.
+%%
+%% Config: {imboy, typing_relay_coalesce, #{
+%%     min_interval_ms => 1000,  %% per-(from,to) minimum forwarding interval;
+%%                               %% a second input inside the window is dropped.
+%%                               %% 0 = pass-through (legacy behavior).
+%%     event_ttl_ms => 5000      %% an input whose client-provided <<"ts">> is
+%%                               %% older than now - ttl is dropped (stale
+%%                               %% retry-storm protection). 0 = unchecked.
+%% }}
+typing_coalesce_gate(FromUid, ToId, Data) ->
+    #{min_interval_ms := MinIntervalMs, event_ttl_ms := EventTtlMs} =
+        application:get_env(
+            imboy,
+            typing_relay_coalesce,
+            #{min_interval_ms => 1000, event_ttl_ms => 5000}
+        ),
+    Now = elib_dt:millisecond(),
+    case stale_client_timestamp(maps:get(<<"ts">>, Data, undefined), Now, EventTtlMs) of
+        drop ->
+            drop;
+        pass ->
+            coalesce_window(FromUid, ToId, Now, MinIntervalMs)
+    end.
+
+stale_client_timestamp(_Ts, _Now, Ttl) when Ttl =< 0 ->
+    pass;
+stale_client_timestamp(Ts, Now, Ttl) when is_integer(Ts), Ts > 0 ->
+    case Now - Ts > Ttl of
+        true -> drop;
+        false -> pass
+    end;
+stale_client_timestamp(_, _, _) ->
+    pass.
+
+%% Node-local window table (set, public, per (FromUid,ToId) last forwarded ms).
+%% Multi-node deployments coalesce per node — acceptable for a signal this
+%% lossy; no external dependency, atomic on the ETS insert.
+coalesce_window(_FromUid, _ToId, _Now, MinIntervalMs) when MinIntervalMs =< 0 ->
+    pass;
+coalesce_window(FromUid, ToId, Now, MinIntervalMs) ->
+    Tab = ensure_coalesce_table(),
+    Key = {FromUid, ToId},
+    case ets:lookup(Tab, Key) of
+        [{Key, LastMs}] when Now - LastMs < MinIntervalMs ->
+            drop;
+        _ ->
+            true = ets:insert(Tab, {Key, Now}),
+            pass
+    end.
+
+ensure_coalesce_table() ->
+    case ets:whereis(typing_coalesce_window) of
+        undefined ->
+            ets:new(typing_coalesce_window, [
+                named_table, set, public, {read_concurrency, false}
+            ]),
+            typing_coalesce_window;
+        Tab ->
+            Tab
     end.
 
 %% ===================================================================

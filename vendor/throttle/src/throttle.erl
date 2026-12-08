@@ -55,10 +55,14 @@ validate_rates(_) ->
     {error, invalid_rates}.
 
 validate_rates([], _Seen) -> ok;
+%% Dedup key is {Scope, Period}: the same scope on DIFFERENT windows is the
+%% legitimate layered-limit form (e.g. refresh-token 11/minute + 5/second in
+%% sys.dev.config). Only the same scope on the SAME window is a duplicate.
 validate_rates([{Scope, Limit, Period} | Rest], Seen) ->
-    case {maps:is_key(Scope, Seen), valid_rate(Scope, Limit, Period)} of
+    Key = {Scope, Period},
+    case {maps:is_key(Key, Seen), valid_rate(Scope, Limit, Period)} of
         {true, _} -> {error, {duplicate_scope, Scope}};
-        {false, {ok, _}} -> validate_rates(Rest, Seen#{Scope => true});
+        {false, {ok, _}} -> validate_rates(Rest, Seen#{Key => true});
         {false, Error} -> Error
     end;
 validate_rates(_, _) ->
