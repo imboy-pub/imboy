@@ -217,7 +217,7 @@ c2g_v2_marks(_) ->
 
 %% v2 total：各群 seq 游标之后的待投递行数之和（群级授权谓词内）
 c2g_v2_count(Uid, Marks) ->
-    lists:sum([msg_c2g_ds:count_after_seq(Uid, Gid, Seq) || {Gid, Seq} <- Marks]).
+    msg_c2g_ds:count_after_marks(Uid, Marks).
 
 %% v2 读取：按 marks 稳定顺序逐群取 conv_seq > 游标的行，跨群顺序填满 Limit
 %% （总页额有界）；单群游标推进由 next_c2g_cursor_v2 按 B 边界钳制。
@@ -247,12 +247,11 @@ c2g_batch_safe_heads(Marks, Msgs) ->
         [] ->
             #{};
         _ ->
-            {ok, Heads} =
-                msg_archive_ds:safe_heads(
-                    <<"c2g">>,
-                    [{msg_archive_ds:conv_key_c2g(Gid), Gid, 0} || Gid <- Need]
-                ),
-            Heads
+            Items = [{msg_archive_ds:conv_key_c2g(Gid), Gid, 0} || Gid <- Need],
+            case msg_archive_ds:safe_heads(<<"c2g">>, Items) of
+                {ok, Heads} -> Heads;
+                {error, Reason} -> error({c2g_offline_page_failed, Reason})
+            end
     end.
 
 %% 单群本次返回行中的新 conv_seq（原 c2g_advance_mark 内联逻辑抽出）。

@@ -220,6 +220,9 @@ execute_authorized(Req, Env) ->
                 lists:member(Path, OpenLi)),
     InOptionLi = (not IsSeatConsoleRoute) andalso lists:member(Path, OptionLi),
     Switch = ec_cnv:to_binary(config_ds:env(api_auth_switch, <<"on">>)),
+    JournalRtc =
+        Path =:= <<"/api/v1/rtc/room/join">> andalso
+            application:get_env(imboy, journal_rtc_enabled, false) =:= true,
     %% ws/init/refreshtoken/passport 是 JWT-open 但仍需设备签名校验的端点
     %% （open() 命中会让 InOpenLi=true，若不在此显式拦截会被直接放行，
     %% 丢失签名防篡改校验）。2026-07-08 v0 裸 /api/* 路由已下架，
@@ -237,6 +240,8 @@ execute_authorized(Req, Env) ->
         ]),
     Res1 =
         case true of
+            _ when JournalRtc ->
+                auth_ds:verify_sign(Req, Env);
             _ when Path == <<"/api/v1/ws">>, Switch == <<"on">> ->
                 auth_ds:verify_sign(Req, Env);
             _ when Path == <<"/api/v1/init">>, Switch == <<"on">> ->

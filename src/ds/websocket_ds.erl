@@ -173,20 +173,32 @@ auth(_Auth, Req0, State0, _Opt) ->
 %% The ordinary native parser intentionally normalizes older tokens (including
 %% a missing sub). Only explicitly device-bound human access credentials enter
 %% the separately enabled lease path; do not promote those legacy defaults.
-lease_identity(Token, Uid, Did, Ep, Exp, State)
-    when is_binary(Did), byte_size(Did) > 0, is_integer(Ep), Ep > 0 ->
+lease_identity(Token, Uid, Did, Ep, Exp, State) when
+    is_binary(Did), byte_size(Did) > 0, is_integer(Ep), Ep > 0
+->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, T}} when is_binary(T), byte_size(T) > 0, byte_size(T) =< 128 ->
             Key = config_ds:env(jwt_key, <<>>),
             case imboy_jwt:verify(Token, Key) of
-                {ok, #{<<"sub">> := <<"tk">>, <<"uid">> := Uid, <<"did">> := Did,
-                       <<"ep">> := Ep, <<"exp">> := Exp}} when byte_size(Key) >= 32 ->
-                    State#{auth_did => Did, journal_session_id => binary:encode_hex(crypto:hash(sha256, Token))};
-                _ -> State
+                {ok, #{
+                    <<"sub">> := <<"tk">>,
+                    <<"uid">> := Uid,
+                    <<"did">> := Did,
+                    <<"ep">> := Ep,
+                    <<"exp">> := Exp
+                }} when byte_size(Key) >= 32 ->
+                    State#{
+                        auth_did => Did,
+                        journal_session_id => binary:encode_hex(crypto:hash(sha256, Token))
+                    };
+                _ ->
+                    State
             end;
-        _ -> State
+        _ ->
+            State
     end;
-lease_identity(_, _, _, _, _, State) -> State.
+lease_identity(_, _, _, _, _, State) ->
+    State.
 
 %% @doc 设备维度校验：token 的 did 权威 + 设备吊销检查
 %%
@@ -269,6 +281,28 @@ session_still_valid(State) ->
     heartbeat_status(State) =:= active.
 
 -spec heartbeat_status(term()) -> active | revoked | unavailable.
+heartbeat_status(#{
+    surface := web_human,
+    jwt_purpose := web_human,
+    web_auth := ws,
+    current_uid := Uid,
+    current_did := Did,
+    session_epoch := Epoch,
+    token_expire_at := Exp,
+    device_session_id := Row,
+    journal_session_lease := _
+}) when is_integer(Exp) ->
+    case Exp > erlang:system_time(second) of
+        false ->
+            revoked;
+        true ->
+            Deadline = erlang:monotonic_time(millisecond) + 1000,
+            case msg_journal_lease_repo:read_web_session(Uid, Did, Epoch, Row, Deadline) of
+                {ok, _} -> active;
+                {error, denied} -> revoked;
+                {error, unavailable} -> unavailable
+            end
+    end;
 heartbeat_status(#{surface := web_human} = State) ->
     case web_session_still_valid(State) of
         true -> active;

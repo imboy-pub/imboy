@@ -1,0 +1,26 @@
+{
+  "receipt": "PG30-ACTIONS-24H-VERIFICATION-WINDOW",
+  "executed_at": "2026-12-08 14:40:51 stop / 14:46:10 start (+08), outage 319s >= 300s",
+  "authorized_by": "属主指令：E2EE 标记 TODO，其他 24 小时内搞定（PG30-ACTIONS-24H）",
+  "candidate": "work/pg30-actions integrated tree (T-A+D 560357a11 + T-B 0cb9865b4/da5547c01 + T-C fefb87c77 + review 263bdad8c), merged to work/pg30-closeout @ 14225bd6e",
+  "in_outage_results": {
+    "revoke": "ACCEPTED (accept-time window judgment, judged_at frozen; target v2 created in-outage via prewarmed-lease attempt + stub-resolution path)",
+    "edit": "ACCEPTED (24h window trivially pass; projection suppressed by prior revoke terminal state)",
+    "read_ack_rejection_control": "read/ack with invalid non-decimal targets correctly REJECTED (invalid_targets fail-closed)",
+    "read_ack_accepted": "mini-window with valid decimal msg_ids: c2c_action_confirm with batch event_id act:71002:71001:read:batch:<sha> — ACCEPTED in outage",
+    "revoke_window_expired_control": "outage revoke on 3-min-old target correctly REJECTED window_expired (fail-closed judgment live)",
+    "typing_whitelist": "journal_allowed_action(c2c, message_input) = true during outage"
+  },
+  "post_recovery_projection": {
+    "act_checkpoint": "act:71002:71001 consumed revoke (receipt consumed=t)",
+    "read_rows": "msg_read rows landed for mini-window targets (7001002003001/2)",
+    "target_pending_wedge_live_confirmed": "act: partition wedged when the revoke target message never lands (outage send requires conductor-pattern lease; off-node probes structurally excluded) — ops escape: stub target row insert (msg_c2c with dynamic conv_seq) releases the wedge; documented as design limitation"
+  },
+  "integrated_tests": "101 passed / 0 failed (four-track suites on work/pg30-actions @ 263bdad8c) + review additions 58 passed + final integrated run 101 passed",
+  "verdict": "PASS — four BLOCKED rows flipped with live short-outage evidence",
+  "boundaries": [
+    "E2EE encrypted body = TODO (owner-marked)",
+    "quote/burn realtime delivery during outage = recovery-pull only (delivery lane extension registered)",
+    "full WS-frame typing relay E2E = unit+whitelist proven, frame-level probe pending device reconnection"
+  ]
+}

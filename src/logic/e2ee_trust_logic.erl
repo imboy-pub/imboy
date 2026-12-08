@@ -157,14 +157,17 @@ verify_sig_then_write(N, ActorEd25519B64) ->
     end.
 
 %% 原子写入：版本单调校验（防身份键回退）+ event_id 幂等 + 冲突归属核对，
-%% 全部在 trust_audit_repo:insert_event/1 的单事务内完成（advisory 锁串行化，
+%% 全部在 trust_audit_repo:insert_event/2 的单事务内完成（advisory 锁串行化，
 %% 闭合 TOCTOU 与 event_id 抢占——见 repo 层文档）。
 %% 业务语义错误（binary）直接透传给 handler；DB 层错误（其它）折成 internal_error。
 -spec write_and_broadcast(map()) -> ok | {error, binary()}.
 write_and_broadcast(N) ->
-    case trust_audit_ds:insert_event(N) of
+    StageNotice = fun(Conn) -> stage_trust_changed(Conn, N) end,
+    case trust_audit_ds:insert_event(N, StageNotice) of
         {ok, inserted} ->
-            broadcast_trust_changed(N),
+            ok;
+        {error, {after_commit_failed, {ok, inserted}, _}} ->
+            _ = ?ERROR_LOG(trust_notice_live_delivery_failed),
             ok;
         {ok, duplicate} ->
             %% 同 event_id 合法重放：幂等返回原语义结果，不重复审计、不重播（E2EE-014）
@@ -181,8 +184,8 @@ write_and_broadcast(N) ->
 %% 广播 e2ee_trust_changed（ADR 06 §8.3）
 %% ===================================================================
 
--spec broadcast_trust_changed(map()) -> ok.
-broadcast_trust_changed(N) ->
+-spec stage_trust_changed(pid(), map()) -> ok | {error, term()}.
+stage_trust_changed(Conn, N) ->
     ActorUid = maps:get(actor_uid, N),
     TargetUid = maps:get(target_uid, N),
     ToState = maps:get(to_state, N),
@@ -200,8 +203,11 @@ broadcast_trust_changed(N) ->
             <<"revoked">> -> [ActorUid, TargetUid];
             _ -> [ActorUid]
         end,
-    _ = msg_s2c_ds:send(ActorUid, ToUids, <<"e2ee_trust_changed">>, <<>>, null, Payload, save),
-    ok.
+    EventId = maps:get(event_id, N),
+    EffectKey = <<"e2ee_trust_changed:", EventId/binary>>,
+    msg_s2c_ds:send_tx(
+        Conn, ActorUid, lists:usort(ToUids), <<"e2ee_trust_changed">>, Payload, EffectKey
+    ).
 
 %% ===================================================================
 %% 冻结的 canonical 签名负载（ADR 16 §3.3.1：字段字典序，key=value\n，确定性字节流）

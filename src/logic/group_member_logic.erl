@@ -124,7 +124,7 @@ join_group(Conn, JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
 %% ===================================================================
 %% leave 群组成员
 %% ===================================================================
--spec leave(integer(), integer(), integer()) -> ok.
+-spec leave(integer(), integer(), integer()) -> ok | {error, binary()}.
 leave(Uid, Gid, CurrentUid) when CurrentUid =:= Uid ->
     %% 自己主动退群，无需权限校验
     leave_execute(Uid, Gid, CurrentUid);
@@ -134,17 +134,18 @@ leave(Uid, Gid, CurrentUid) ->
     %% 防止普通成员/低等级管理员越权踢除同级或更高等级成员）
     case validate_role_permission(CurrentUid, Gid, Uid) of
         ok -> leave_execute(Uid, Gid, CurrentUid);
+        {error, <<"service_unavailable">>} = Error -> Error;
         {error, _Reason} -> ok
     end.
 
 %% @doc 管理端踢出群成员：管理员不在群成员表，不能走 leave/3 的群内角色
 %% 校验（否则恒返回「你不是群成员」且被吞成假成功）。调用方（adm handler）
 %% 必须已通过 adm_acl 权限门禁。
--spec admin_kick(integer(), integer(), integer()) -> ok.
+-spec admin_kick(integer(), integer(), integer()) -> ok | {error, binary()}.
 admin_kick(Uid, Gid, AdminUid) ->
     leave_execute(Uid, Gid, AdminUid).
 
--spec leave_execute(integer(), integer(), integer()) -> ok.
+-spec leave_execute(integer(), integer(), integer()) -> ok | {error, binary()}.
 leave_execute(Uid, Gid, CurrentUid) ->
     % 使用事务执行离开操作
     case
@@ -171,6 +172,12 @@ leave_execute(Uid, Gid, CurrentUid) ->
             ?ERROR_LOG([group_leave_online_delivery_failed, Gid, Failures]),
             group_ds:leave(Uid, Gid),
             ok;
+        {rollback, journal_group_authority_fenced} ->
+            {error, <<"service_unavailable">>};
+        {error, _} ->
+            {error, <<"service_unavailable">>};
+        {rollback, {group_member_delete_failed, _}} ->
+            {error, <<"service_unavailable">>};
         _ ->
             ok
     end.
@@ -350,7 +357,7 @@ check_mute(Gid, UserId) ->
         {error, _} -> false
     end.
 
--spec send_precheck(integer(), integer()) -> member | muted | not_member.
+-spec send_precheck(integer(), integer()) -> member | muted | not_member | unavailable.
 send_precheck(Gid, UserId) ->
     case group_member_ds:get_member_info(Gid, UserId, <<"gm.id, gm.mute_until">>) of
         {ok, #{<<"id">> := _} = MemberInfo} ->
@@ -358,8 +365,10 @@ send_precheck(Gid, UserId) ->
                 true -> muted;
                 false -> member
             end;
+        {error, not_found} ->
+            not_member;
         _ ->
-            not_member
+            unavailable
     end.
 
 muted_now(MemberInfo) ->
@@ -531,8 +540,10 @@ validate_role_permission(CurrentUid, Gid, TargetUid) ->
                 true -> validate_target_role(Gid, TargetUid, CallerRole);
                 false -> {error, <<"你没有权限修改群成员角色"/utf8>>}
             end;
+        {error, not_found} ->
+            {error, <<"你不是群成员"/utf8>>};
         {error, _} ->
-            {error, <<"你不是群成员"/utf8>>}
+            {error, <<"service_unavailable">>}
     end.
 
 %% @doc 目标成员当前等级必须严格低于操作者，防止管理员罢免/降级群主、副群主或同级管理员
@@ -545,8 +556,10 @@ validate_target_role(Gid, TargetUid, CallerRole) ->
                 true -> ok;
                 false -> {error, <<"无权修改同级或更高权限成员的角色"/utf8>>}
             end;
+        {error, not_found} ->
+            {error, <<"目标用户不是群成员"/utf8>>};
         {error, _} ->
-            {error, <<"目标用户不是群成员"/utf8>>}
+            {error, <<"service_unavailable">>}
     end.
 
 %% @doc 发送角色变更通知

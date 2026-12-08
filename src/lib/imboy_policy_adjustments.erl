@@ -39,8 +39,8 @@ capability_adjustment(Key, SavedCapabilities, EffectiveCapabilities) ->
     end.
 
 -spec capability_adjustment_caused_by(binary(), map()) -> map().
-capability_adjustment_caused_by(Key, EffectiveCapabilities)
-    when Key =:= <<"message_search">>; Key =:= <<"audit_mode">>
+capability_adjustment_caused_by(Key, EffectiveCapabilities) when
+    Key =:= <<"message_search">>; Key =:= <<"audit_mode">>
 ->
     constraint_cause_map(
         [{<<"storage_mode">>, <<"secure_e2ee">>}, {<<"e2ee_mode">>, <<"required">>}],

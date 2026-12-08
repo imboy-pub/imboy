@@ -37,6 +37,7 @@
     message_body_visible/0,
     message_encryption_required/0,
     lease_encryption_modes/2,
+    lease_rtc_enabled/3,
     lease_allows_plaintext/1,
     e2ee_enabled/0,
     e2ee_disabled/0,
@@ -178,7 +179,9 @@ lease_encryption_modes(ProfileConfig, CapabilityConfig) when is_map(CapabilityCo
     {ok, Profile} = normalize_profile_input(ProfileConfig),
     Raw = normalize_capability_map(CapabilityConfig),
     ok = validate_lease_modes(Raw, stored),
-    maps:with([storage_mode, e2ee_mode], effective_capabilities_for_profile(Profile, CapabilityConfig)).
+    maps:with(
+        [storage_mode, e2ee_mode], effective_capabilities_for_profile(Profile, CapabilityConfig)
+    ).
 
 -spec lease_allows_plaintext(map()) -> boolean().
 lease_allows_plaintext(Base) ->
@@ -187,16 +190,22 @@ lease_allows_plaintext(Base) ->
     not encryption_required(maps:merge(Base, Runtime)).
 
 validate_lease_modes(Caps, Source) when is_map(Caps) ->
-    Modes = [{storage_mode, fun imboy_policy_normalize:normalize_storage_mode/2},
-             {e2ee_mode, fun imboy_policy_normalize:normalize_e2ee_mode/2}],
-    lists:foreach(fun({K, Normalize}) ->
-        case maps:find(K, Caps) of
-            error -> ok;
-            {ok, V} ->
-                Mode = Normalize(V, invalid),
-                true = Mode =/= invalid andalso (Source =:= stored orelse V =:= Mode)
-        end
-    end, Modes).
+    Modes = [
+        {storage_mode, fun imboy_policy_normalize:normalize_storage_mode/2},
+        {e2ee_mode, fun imboy_policy_normalize:normalize_e2ee_mode/2}
+    ],
+    lists:foreach(
+        fun({K, Normalize}) ->
+            case maps:find(K, Caps) of
+                error ->
+                    ok;
+                {ok, V} ->
+                    Mode = Normalize(V, invalid),
+                    true = Mode =/= invalid andalso (Source =:= stored orelse V =:= Mode)
+            end
+        end,
+        Modes
+    ).
 
 encryption_required(Capabilities) ->
     StorageMode = maps:get(storage_mode, Capabilities, archived),
@@ -349,6 +358,13 @@ effective_plugins(Features) ->
         end,
         imboy_plugin_registry:manifests()
     ).
+
+-spec lease_rtc_enabled(term(), term(), term()) -> boolean().
+lease_rtc_enabled(ProfileConfig, CapabilityConfig, FeatureConfig) ->
+    #{features := Features} = effective_from_configs(
+        ProfileConfig, CapabilityConfig, FeatureConfig
+    ),
+    maps:get(rtc, Features, false) =:= true.
 
 -spec effective_from_configs(term(), term(), term()) -> map().
 effective_from_configs(ProfileConfig, CapabilityConfig, FeatureConfig) ->

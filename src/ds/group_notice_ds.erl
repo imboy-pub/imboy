@@ -11,8 +11,8 @@
 %%%
 
 %% API
--export([insert/1]).
--export([update/2]).
+-export([insert/1, insert_published/3]).
+-export([update/2, publish/4, edit_published/5, pending_card/1, mark_card_delivered/1]).
 -export([find_by_id/1]).
 -export([list_by_group_id/3]).
 -export([count_by_group_id/1]).
@@ -27,6 +27,8 @@
 -include("log.hrl").
 -include_lib("kernel/include/logger.hrl").
 -include("common.hrl").
+-include("imboy_const.hrl").
+-include("error_code.hrl").
 
 %% ===================================================================
 %% API
@@ -37,6 +39,13 @@
 %% @return {ok, NoticeId} | {error, Reason}
 -spec insert(map()) -> {ok, integer()} | {error, term()}.
 insert(Data) ->
+    insert_with(Data, fun group_notice_repo:insert_tx/2).
+
+-spec insert_published(integer(), map(), map()) -> {ok, integer()} | {error, term()}.
+insert_published(Uid, Data, Payload) ->
+    insert_with(Data, fun(Conn, Notice) -> insert_published_tx(Conn, Uid, Notice, Payload) end).
+
+insert_with(Data, Insert) ->
     % 参数验证
     case validate_notice_data(Data) of
         {error, Reason} ->
@@ -52,9 +61,163 @@ insert(Data) ->
                     %% T7 归档写守卫（R3 #17 收口）：{group, Gid} 行锁与写入同事务
                     Gid = maps:get(group_id, Data),
                     workspace_guard:write_tx({group, Gid}, fun(Conn) ->
-                        group_notice_repo:insert_tx(Conn, Data)
+                        Insert(Conn, Data)
                     end)
             end
+    end.
+
+insert_published_tx(Conn, Uid, #{group_id := Gid} = Notice, Payload) ->
+    with_publication_members(Conn, Gid, Uid, fun(Members) ->
+        case group_notice_repo:insert_tx(Conn, Notice#{publication_notified => true}) of
+            {ok, Id} = Inserted ->
+                Key = <<"group_notice_published:", (integer_to_binary(Id))/binary>>,
+                ok = stage_card_tx(Conn, Id, Gid, Uid, Payload),
+                ok = stage_notice_tx(Conn, Id, Uid, Members, Payload, Key),
+                Inserted;
+            {error, _} = Error ->
+                Error
+        end
+    end).
+
+with_publication_members(Conn, Gid, Uid, Write) ->
+    case group_notice_repo:publication_members_tx(Conn, Gid, Uid) of
+        {ok, Members} ->
+            case
+                [
+                    Epoch
+                 || #{
+                        <<"user_id">> := Member,
+                        <<"role">> := Role,
+                        <<"journal_epoch">> := Epoch
+                    } <- Members,
+                    Member =:= Uid,
+                    Role =:= ?GROUP_ROLE_OWNER_INT orelse Role =:= ?GROUP_ROLE_ADMIN_INT
+                ]
+            of
+                [Epoch] ->
+                    case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch) of
+                        ok -> Write(Members);
+                        {error, _} = Error -> Error
+                    end;
+                _ ->
+                    {error, ?ERR_GROUP_PERMISSION_DENIED}
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+stage_notice_tx(Conn, Id, Uid, Members, Payload, Key) ->
+    Recipients = lists:usort([Member || #{<<"user_id">> := Member} <- Members]),
+    case
+        msg_s2c_ds:send_tx(
+            Conn,
+            Uid,
+            Recipients,
+            <<"group_notice_published">>,
+            Payload#{<<"notice_id">> => Id},
+            Key
+        )
+    of
+        ok -> ok;
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+    end.
+
+pending_card(Id) ->
+    group_notice_repo:pending_card(Id).
+
+mark_card_delivered(Id) ->
+    group_notice_repo:mark_card_delivered(Id).
+
+-spec publish(integer(), integer(), integer(), map()) ->
+    {ok, #{binary() => term()}} | {error, term()}.
+publish(Uid, Gid, Id, Payload) ->
+    publish_with(Uid, Gid, Id, Payload, #{}).
+
+-spec edit_published(integer(), integer(), integer(), map(), map()) ->
+    {ok, #{binary() => term()}} | {error, term()}.
+edit_published(Uid, Gid, Id, Data, Payload) ->
+    case
+        validate_length(maps:get(title, Data, <<>>), 200) andalso
+            validate_length(maps:get(body, Data, <<>>), 2000)
+    of
+        true -> publish_with(Uid, Gid, Id, Payload, Data);
+        false -> {error, {string_too_long, field}}
+    end.
+
+publish_with(Uid, Gid, Id, Payload, Changes) ->
+    workspace_guard:write_tx({group_notice, Id}, fun(Conn) ->
+        with_publication_members(Conn, Gid, Uid, fun(Members) ->
+            publish_locked(Conn, Uid, Gid, Id, Payload, Members, Changes)
+        end)
+    end).
+
+publish_locked(Conn, Uid, Gid, Id, Payload, Members, Changes) ->
+    case group_notice_repo:lock_publication_tx(Conn, Id, Gid) of
+        {ok, [#{<<"status">> := 1, <<"publication_notified">> := true} = Notice]} ->
+            case map_size(Changes) of
+                0 -> {ok, notice_card_fields(Notice)};
+                _ -> write_publication(Conn, Id, Changes, notice_card_fields(Notice))
+            end;
+        {ok, [Notice]} ->
+            Data = Changes#{
+                status => 1,
+                publication_notified => true,
+                edit_user_id => Uid,
+                updated_at => elib_dt:now()
+            },
+            Published = maps:merge(
+                Notice,
+                maps:from_list([
+                    {atom_to_binary(Key), Value}
+                 || {Key, Value} <- maps:to_list(Changes)
+                ])
+            ),
+            Fields = notice_card_fields(Published),
+            case write_publication(Conn, Id, Data, Fields) of
+                {ok, _} = Result ->
+                    PublicationId = integer_to_binary(elib_tsid:generate(group_notice)),
+                    Key =
+                        <<"group_notice_published:", (integer_to_binary(Id))/binary, ":",
+                            PublicationId/binary>>,
+                    Expiry = elib_dt:rfc3339_to(maps:get(<<"expired_at">>, Published, 0)),
+                    Packet = (maps:merge(Payload, Fields))#{<<"expired_at">> => Expiry},
+                    ok = stage_card_tx(Conn, Id, Gid, Uid, Fields),
+                    ok = stage_notice_tx(Conn, Id, Uid, Members, Packet, Key),
+                    Result;
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, []} ->
+            {error, not_found};
+        {error, _} = Error ->
+            Error
+    end.
+
+stage_card_tx(Conn, Id, Gid, Uid, Fields) ->
+    Title = card_text(maps:get(<<"title">>, Fields, <<>>)),
+    Body = card_text(maps:get(<<"body">>, Fields, <<>>)),
+    case {Title, Body} of
+        {<<>>, <<>>} ->
+            ok;
+        _ ->
+            case group_notice_repo:stage_card_tx(Conn, Id, Gid, Uid, Title, Body) of
+                {ok, _} -> ok;
+                {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+            end
+    end.
+
+card_text(Text) when is_binary(Text) -> Text;
+card_text(Text) when is_list(Text) -> unicode:characters_to_binary(Text);
+card_text(_) -> <<>>.
+
+notice_card_fields(Notice) ->
+    maps:with([<<"title">>, <<"body">>], Notice).
+
+write_publication(Conn, Id, Data, Fields) ->
+    case group_notice_repo:update_tx(Conn, Id, Data) of
+        {ok, 1} -> {ok, Fields};
+        {ok, 0} -> {error, not_found};
+        {error, _} = Error -> Error
     end.
 
 %% @doc 更新群公告

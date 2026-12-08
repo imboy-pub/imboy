@@ -7,6 +7,7 @@
 
 -include("log.hrl").
 -include("common.hrl").
+-include_lib("epgsql/include/epgsql.hrl").
 
 -export([active_generation_id/2]).
 -export([active_generation_id_tx/3]).
@@ -79,6 +80,7 @@ add_member(Gid, Uid) ->
 list_member(Gid, []) ->
     GMTb = group_member_repo:tablename(),
     UserTb = user_repo:tablename(),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     % P1-7b: gm.* 改为显式列（group_member 全列，无敏感字段）
     Column =
         <<
@@ -88,12 +90,13 @@ list_member(Gid, []) ->
         >>,
     Sql =
         <<"SELECT ", Column/binary, " FROM ", GMTb/binary, " gm LEFT JOIN ", UserTb/binary,
-            " u ON u.id = gm.user_id WHERE gm.group_id = $1 AND gm.status = 1",
+            " u ON u.id = gm.user_id WHERE gm.group_id = $1 AND gm.status = 1 AND ", Active/binary,
             " ORDER BY id DESC LIMIT $2">>,
     elib_pg:query(Sql, [Gid, 50000]);
 list_member(Gid, MemberUids) when length(MemberUids) > 0 ->
     GMTb = group_member_repo:tablename(),
     UserTb = user_repo:tablename(),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     % P1-7b: gm.* 改为显式列（group_member 全列，无敏感字段）
     Column =
         <<
@@ -115,7 +118,7 @@ list_member(Gid, MemberUids) when length(MemberUids) > 0 ->
     ),
     Sql =
         <<"SELECT ", Column/binary, " FROM ", GMTb/binary, " gm LEFT JOIN ", UserTb/binary,
-            " u ON u.id = gm.user_id WHERE gm.group_id = $1 AND gm.status = 1",
+            " u ON u.id = gm.user_id WHERE gm.group_id = $1 AND gm.status = 1 AND ", Active/binary,
             " AND gm.user_id IN (", Placeholders/binary, ")">>,
     elib_pg:query(Sql, [Gid | MemberUids]);
 list_member(_Gid, _) ->
@@ -183,7 +186,8 @@ ensure_join_authorization(Conn, Gid, #{invite_issuer := Issuer}) ->
     require_join_authorization(group_member_repo:lock_inviter_tx(Conn, Gid, Issuer));
 ensure_join_authorization(Conn, Gid, #{public_self_join := true}) ->
     require_join_authorization(group_member_repo:lock_public_join_policy_tx(Conn, Gid));
-ensure_join_authorization(_Conn, _Gid, _Options) -> ok.
+ensure_join_authorization(_Conn, _Gid, _Options) ->
+    ok.
 
 require_join_authorization({ok, [_ | _]}) -> ok;
 require_join_authorization(_) -> throw({abort_tx, invalid_group_invitation}).
@@ -344,6 +348,16 @@ leave(Conn, Uid, Gid, CurrentUid) ->
         {error, _} = Error -> Error
     end.
 
+delete_member_for_leave(Conn, Sql, Id) ->
+    case elib_pg:execute(Conn, Sql, [Id]) of
+        {ok, _} ->
+            ok;
+        {error, #error{code = <<"55000">>, message = <<"Journal group authority is fenced">>}} ->
+            elib_pg:abort({rollback, journal_group_authority_fenced});
+        {error, Reason} ->
+            elib_pg:abort({rollback, {group_member_delete_failed, Reason}})
+    end.
+
 leave_found_member(Conn, Uid, Gid, CurrentUid, GM) ->
     case maps:size(GM) of
         0 ->
@@ -356,7 +370,7 @@ leave_found_member(Conn, Uid, Gid, CurrentUid, GM) ->
 
             % 删除成员
             Sql = <<"DELETE FROM ", GMTb/binary, " WHERE id = $1">>,
-            {ok, _} = elib_pg:execute(Conn, Sql, [Id]),
+            ok = delete_member_for_leave(Conn, Sql, Id),
 
             %% E2EE-2026-012 §7.4（Task 8/LT-03）：主动退群/管理员移除都关闭
             %% 当前 open 世代（end_seq=锁内计数器当前值）；与 staging 接受同锁序。
@@ -502,10 +516,9 @@ update_mute(Conn, Gid, UserId, MuteUntil) ->
 %% @return {ok, MemberInfo} | {error, Reason}
 -spec get_member_info(integer(), integer(), binary() | list()) -> {ok, map()} | {error, any()}.
 get_member_info(Gid, UserId, Column) ->
-    MemberInfo = group_member_repo:find(Gid, UserId, Column),
-    case maps:size(MemberInfo) of
-        0 -> {error, not_found};
-        _ -> {ok, MemberInfo}
+    case group_member_repo:find_result(Gid, UserId, Column) of
+        {ok, MemberInfo} when map_size(MemberInfo) =:= 0 -> {error, not_found};
+        Result -> Result
     end.
 
 %% @doc 更新群成员角色
@@ -590,7 +603,10 @@ update_remark(Gid, Uid, Remark) ->
 page_with_user_info(Gid, Page, Size) ->
     UTb = user_repo:tablename(),
     MTb = group_member_repo:tablename(),
-    Tb = <<UTb/binary, " u LEFT JOIN ", MTb/binary, " m ON u.id = m.user_id">>,
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Tb =
+        <<UTb/binary, " u LEFT JOIN (SELECT gm.* FROM ", MTb/binary, " gm WHERE ", Active/binary,
+            ") m ON u.id = m.user_id">>,
     Fields =
         <<
             "u.nickname, u.avatar, u.account, u.sign, m.id, m.user_id, m.group_id, "

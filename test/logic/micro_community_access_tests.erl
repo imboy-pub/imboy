@@ -41,11 +41,16 @@ delivery_formats_test_() ->
         {
             atom_to_list(Name),
             ?MC_WITH_MECKS(
-                [{micro_community_access_repo, [{delivery_allowed_strict, 2, fun(20, 7) -> {ok, true} end}]}],
+                [
+                    {micro_community_access_repo, [
+                        {delivery_allowed_strict, 2, fun(20, 7) -> {ok, true} end}
+                    ]}
+                ],
                 fun() ->
                     ?assert(micro_community_access_ds:delivery_allowed(7, Msg)),
                     ?assertEqual(
-                        1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])
+                        1,
+                        meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])
                     )
                 end
             )
@@ -108,7 +113,9 @@ ordinary_messages_do_not_gain_a_new_acl_test_() ->
                     #{<<"type">> => <<"S2C">>, <<"payload">> => #{<<"notice">> => <<"hello">>}}
                 )
             ),
-            ?assertEqual(0, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, '_'))
+            ?assertEqual(
+                0, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, '_')
+            )
         end
     ).
 
@@ -349,14 +356,21 @@ ordinary() -> #{<<"type">> => <<"C2C">>, <<"to">> => 8, <<"payload">> => <<"hell
 
 binary_key_proplist_uses_group_authorization_test_() ->
     ?MC_WITH_MECKS(
-        [{micro_community_access_repo, [{delivery_allowed_strict, 2, fun(20, 7) -> {ok, false} end}]}], fun() ->
+        [
+            {micro_community_access_repo, [
+                {delivery_allowed_strict, 2, fun(20, 7) -> {ok, false} end}
+            ]}
+        ],
+        fun() ->
             ?assertNot(
                 micro_community_access_ds:delivery_allowed(
                     7,
                     [{<<"type">>, <<"C2G">>}, {<<"to">>, 20}]
                 )
             ),
-            ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])),
+            ?assertEqual(
+                1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])
+            ),
             ?assertNot(
                 micro_community_access_ds:delivery_allowed(
                     7,
@@ -428,8 +442,12 @@ direct_s2c_payload_shapes_cannot_bypass_authorization_test_() ->
                     Envelope#{<<"payload">> => [{<<"notify_type">>, <<"ordinary">>}]}
                 )
             ),
-            ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])),
-            ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [21, 7]))
+            ?assertEqual(
+                1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])
+            ),
+            ?assertEqual(
+                1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [21, 7])
+            )
         end
     ).
 

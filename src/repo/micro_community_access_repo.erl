@@ -126,19 +126,7 @@ checked(Conn, Sql, Params) ->
 %% Delivery needs current membership in addition to channel entitlement. Unbound
 %% traffic retains its group rules, with live parent eligibility for workspace resources.
 delivery_allowed(Gid, Uid) ->
-    Predicate = predicate_sql(<<"$1">>, <<"$2">>),
-    Parent = organization_resource_access_repo:group_predicate_sql(<<"$1">>, <<"$2">>),
-    Sql = <<
-        "SELECT (",
-        Parent/binary,
-        " AND (NOT EXISTS(SELECT 1 FROM public.channel WHERE discussion_group_id=$1) "
-        "OR ((",
-        Predicate/binary,
-        ") AND EXISTS(SELECT 1 FROM public.group_member gm "
-        "JOIN public.\"group\" g ON g.id=gm.group_id WHERE gm.group_id=$1 "
-        "AND gm.user_id=$2 AND gm.status=1 AND g.status=1)))) AS allowed"
-    >>,
-    case elib_pg:one(Sql, [Gid, Uid]) of
+    case elib_pg:one(delivery_sql(), [Gid, Uid]) of
         {ok, #{<<"allowed">> := true}} -> true;
         _ -> false
     end.
@@ -149,23 +137,28 @@ delivery_allowed(Gid, Uid) ->
 %% 投递（SYNC-01 同类教训，见 msg_s2c_ds read_msg_split）。
 -spec delivery_allowed_strict(integer(), integer()) -> {ok, boolean()} | {error, term()}.
 delivery_allowed_strict(Gid, Uid) ->
+    case elib_pg:one(delivery_sql(), [Gid, Uid]) of
+        {ok, #{<<"allowed">> := Allowed}} when is_boolean(Allowed) -> {ok, Allowed};
+        {ok, Other} -> {error, {unexpected_delivery_predicate_row, Other}};
+        {error, Reason} -> {error, Reason}
+    end.
+
+delivery_sql() ->
     Predicate = predicate_sql(<<"$1">>, <<"$2">>),
     Parent = organization_resource_access_repo:group_predicate_sql(<<"$1">>, <<"$2">>),
-    Sql = <<
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"$1">>, <<"$2">>),
+    <<
         "SELECT (",
         Parent/binary,
+        " AND ",
+        Active/binary,
         " AND (NOT EXISTS(SELECT 1 FROM public.channel WHERE discussion_group_id=$1) "
         "OR ((",
         Predicate/binary,
         ") AND EXISTS(SELECT 1 FROM public.group_member gm "
         "JOIN public.\"group\" g ON g.id=gm.group_id WHERE gm.group_id=$1 "
         "AND gm.user_id=$2 AND gm.status=1 AND g.status=1)))) AS allowed"
-    >>,
-    case elib_pg:one(Sql, [Gid, Uid]) of
-        {ok, #{<<"allowed">> := Allowed}} when is_boolean(Allowed) -> {ok, Allowed};
-        {ok, Other} -> {error, {unexpected_delivery_predicate_row, Other}};
-        {error, Reason} -> {error, Reason}
-    end.
+    >>.
 
 deactivate_tx(Conn, Gid, Uid) ->
     _ = checked(
@@ -193,7 +186,10 @@ query_sql() ->
 
 filter_uids(Gid, Uids) ->
     Predicate = predicate_sql(<<"$1">>, <<"mu.uid">>),
-    Sql = <<"SELECT mu.uid FROM unnest($2::bigint[]) AS mu(uid) WHERE ", Predicate/binary>>,
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"$1">>, <<"mu.uid">>),
+    Sql =
+        <<"SELECT mu.uid FROM unnest($2::bigint[]) AS mu(uid) WHERE ", Predicate/binary, " AND ",
+            Active/binary>>,
     case elib_pg:query(Sql, [Gid, Uids]) of
         {ok, Rows} -> {ok, [Uid || #{<<"uid">> := Uid} <- Rows]};
         {error, _} = Error -> Error

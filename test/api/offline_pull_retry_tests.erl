@@ -88,9 +88,8 @@ restricted_session_schedules_nudge_after_recovery_test() ->
     pure_mock_fixture:run(fun() ->
         pure_mock_fixture:with_mocks(
             [
-                {websocket_ds, [{heartbeat_status, 1, active}]},
                 {msg_journal_ws_session, [
-                    {heartbeat, 2, fun(active, State) ->
+                    {renew_heartbeat, 1, fun(State) ->
                         {active, maps:remove(journal_restricted, State)}
                     end}
                 ]}

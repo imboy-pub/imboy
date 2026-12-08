@@ -152,6 +152,16 @@ trusted_state_only_and_no_auth_subprotocol_echo_test() ->
         ?assertEqual(
             <<"imboy.v2">>, maps:get(<<"sec-websocket-protocol">>, maps:get(resp_headers, Upgraded))
         ),
+        ?assertEqual(<<"trusted-device">>, maps:get(auth_did, WS)),
+        ExpectedSid = binary:encode_hex(
+            crypto:hash(
+                sha256,
+                term_to_binary(
+                    {web_wal_receive_v1, 456, <<"synthetic-web">>}
+                )
+            )
+        ),
+        ?assertEqual(ExpectedSid, maps:get(journal_session_id, WS)),
         ?assertEqual(123, maps:get(current_uid, WS)),
         ?assertEqual(<<"trusted-device">>, maps:get(did, WS)),
         ?assertEqual(<<"web">>, maps:get(dtype, WS)),
@@ -460,3 +470,69 @@ outbound_infos() ->
         stop,
         unknown_info
     ].
+
+web_outage_only_authorizes_heartbeat_and_wal_receive_test() ->
+    with_outbound_mocks(fun() ->
+        Modules = [msg_journal_lease_repo, msg_journal_auth_lease, imboy_journal],
+        [meck:new(M, [non_strict, no_link]) || M <- Modules],
+        Keys = [journal_lease_tenant, journal_web_c2c_receive_enabled],
+        Previous = [{K, application:get_env(imboy, K)} || K <- Keys],
+        try
+            Tenant = <<"synthetic-tenant">>,
+            Did = <<"trusted-device">>,
+            S = (active_state())#{
+                auth_did => Did,
+                journal_session_id => binary:copy(<<"1">>, 64),
+                journal_session_lease => test_lease
+            },
+            R = S#{journal_restricted => true},
+            Frame = jsone:encode(#{<<"id">> => <<"wal-receipt">>, <<"type">> => <<"C2C">>}),
+            Offer = {journal_c2c_delivery, Tenant, 123, Did, Frame},
+            application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
+            application:set_env(imboy, journal_web_c2c_receive_enabled, true),
+            meck:expect(msg_journal_lease_repo, read_web_session, 5, {error, unavailable}),
+            Proof = #{expires_at_ms => erlang:system_time(millisecond) + 10000},
+            meck:expect(msg_journal_auth_lease, verify, fun(test_lease, _, web_c2c_receive) ->
+                {ok, Proof}
+            end),
+            meck:expect(imboy_journal, check_session_lease, fun(P, _) when P =:= Proof ->
+                {ok, ok, leader}
+            end),
+            {reply, {binary, Pong}, R, hibernate} = websocket_handler:websocket_handle(
+                {binary, imboy_frame:heartbeat_ping(7)}, S
+            ),
+            ?assertEqual(imboy_frame:heartbeat_pong(7), Pong),
+            {reply, {binary, Encoded}, R, hibernate} = websocket_handler:websocket_info(Offer, R),
+            ?assertMatch(
+                {ok, #imboy_frame{type = ?FRAME_TYPE_MSG_C2C, payload = Frame}, <<>>},
+                imboy_frame:decode(Encoded)
+            ),
+            ?assertEqual(
+                {ok, R, hibernate},
+                websocket_handler:websocket_info(
+                    setelement(4, Offer, <<"foreign-device">>), R
+                )
+            ),
+            ?assertEqual({ok, R, hibernate}, websocket_handler:websocket_info({reply, Frame}, R)),
+            {reply, {binary, Reject}, R, hibernate} = websocket_handler:websocket_handle(
+                {binary, imboy_frame:ack(123)}, R
+            ),
+            ?assertEqual(imboy_frame:error_frame(service_unavailable), Reject),
+            meck:expect(
+                imboy_journal, check_session_lease, 2, {ok, {error, lease_fence_mismatch}, leader}
+            ),
+            ?assertMatch({reply, {close, 1013, _}, R}, websocket_handler:websocket_info(Offer, R)),
+            meck:expect(msg_journal_lease_repo, read_web_session, 5, {error, denied}),
+            ?assertMatch({reply, {close, 4001, _}, R}, websocket_handler:websocket_info(Offer, R)),
+            ?assertEqual(1, meck:num_calls(imboy_codec, wrap_v2_frame, '_'))
+        after
+            [meck:unload(M) || M <- Modules],
+            lists:foreach(
+                fun
+                    ({K, {ok, V}}) -> application:set_env(imboy, K, V);
+                    ({K, undefined}) -> application:unset_env(imboy, K)
+                end,
+                Previous
+            )
+        end
+    end).

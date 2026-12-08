@@ -170,18 +170,35 @@ context_access_tx(_Conn, <<"c2c">>, Uid, Uid, MinSeq) ->
     {c2c, MinSeq};
 context_access_tx(Conn, <<"c2g">>, Uid, Gid, MinSeq) ->
     Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"$2">>),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gmg.group_id">>, <<"gmg.user_id">>),
+    EpochSql = msg_journal_c2g_cutover_repo:epoch_sql(<<"gmg.group_id">>),
     Sql = <<
-        "SELECT gmg.generation_no, gmg.start_seq FROM public.group_member_generation gmg "
+        "SELECT gmg.generation_no, gmg.start_seq, ",
+        EpochSql/binary,
+        " AS journal_epoch ",
+        "FROM public.group_member_generation gmg "
         "JOIN public.group_member gm ON gm.group_id=gmg.group_id "
         "AND gm.user_id=gmg.user_id AND gm.status=1 "
         "JOIN public.\"group\" grp ON grp.id=gmg.group_id AND grp.status=1 "
         "WHERE gmg.group_id=$1 AND gmg.user_id=$2 AND gmg.end_seq IS NULL AND ",
         Entitlement/binary,
+        " AND ",
+        Active/binary,
         " FOR SHARE OF gmg, gm, grp"
     >>,
     case archive_query(Conn, Sql, [Gid, Uid]) of
-        [#{<<"generation_no">> := Generation, <<"start_seq">> := StartSeq}] ->
-            {Generation, erlang:max(MinSeq, StartSeq)};
+        [
+            #{
+                <<"generation_no">> := Generation,
+                <<"start_seq">> := StartSeq,
+                <<"journal_epoch">> := Epoch
+            }
+        ] ->
+            case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch) of
+                ok -> {Generation, erlang:max(MinSeq, StartSeq)};
+                {error, denied} -> throw({rollback, permission_denied});
+                {error, Reason} -> throw({rollback, Reason})
+            end;
         _ ->
             throw({rollback, permission_denied})
     end.

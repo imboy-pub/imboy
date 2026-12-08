@@ -733,6 +733,7 @@ stage_c2g(
             %% 与 workspace 归档 UPDATE 锁同一行；先拿锁者决定消息是否被接受。
             ok = forward_attachment_repo:writable_group_tx(Conn, ToId),
             ok = micro_community_access_repo:lock_group_tx(Conn, ToId),
+            ok = msg_journal_c2g_cutover_repo:ensure_pg_owner_tx(Conn, ToId),
             Seq = allocate_c2g_seq(Conn, ConvKey),
             MemberUids =
                 case OriginalMsgId of

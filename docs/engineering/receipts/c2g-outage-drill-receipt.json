@@ -1,0 +1,39 @@
+{
+  "receipt": "pg30-c2g-outage-drill",
+  "executed_at": "2026-12-08T04:16-04:31+08:00",
+  "authorized_by": "owner directive 2026-12-08: 要 (execute the full-type verification card)",
+  "verdict": "PASS",
+  "scope": "C2G journal outage survival: group 90001 (PG30 C2G Drill, members 71001 owner + 71002), partition c2g:90001, journal_c2g_enabled flipped true at runtime",
+  "setup": [
+    "group fixture seeded (group + group_member rows, TSIDs from elib_tsid)",
+    "cutover prepared via the product prepare_tx SQL (member_baseline snapshot 71001+71002, pg_high_water_seq 0)",
+    "msg_journal_c2g_cutover_repo:activate(90001,1,8000) -> Ra group baseline {partition c2g:90001, tenant drill, jstart 1, epoch 1, conv_start 1, high_water 0}",
+    "session lease attached via the product msg_journal_ws_session:attach (app surface -> ordinary_session lease)"
+  ],
+  "window": {
+    "t0": "2026-12-07T23:18:49Z",
+    "duration_s": 590,
+    "recovered": "23:28:39Z"
+  },
+  "results": {
+    "probe_pg_up 库上探针": {"id": "pg30-c2g-probe", "verdict": "committed", "group_conv_seq": 1},
+    "in_outage_1 停机中": {"id": "pg30-c2g-in-1", "verdict": "committed", "group_conv_seq": 2, "at": "+30s"},
+    "in_outage_2 停机中": {"id": "pg30-c2g-in-2", "verdict": "committed", "group_conv_seq": 3, "at": "+5m"}
+  },
+  "projection": {
+    "rows": "msg_c2g_recipient_snapshot: pg30-c2g-probe conv1 / pg30-c2g-in-1 conv2 / pg30-c2g-in-2 conv3, each exactly once, recipient_uids [71001,71002] captured per event",
+    "checkpoint": "c2g:90001 = 3 (journal head) — C2G projector lane consumed the full outage backlog post-recovery"
+  },
+  "chain_validated": "attach (ws session lease, app surface) -> group_text_proof (ordinary_session lease verified for ordinary_group_text) -> route (partition_cutover mapping) -> append_group_text (Ra group machine, membership from baseline) -> journal_commit_ack with group conv seq -> journal_c2g_delivery fan-out (imboy_syn) -> PG materialization with recipient snapshot + group conversation sequence",
+  "notes": [
+    "device did not render the group messages (group unknown to the app's local list — seeded fixture, not synced) — delivery fan-out is backend-side evidenced (imboy_syn push path executed; device rendering for unlisted groups is app-UI behavior, out of ledger scope)",
+    "in-outage C2G commits are Ra-only appends: no PG dependency in the hot path once the session lease and group baseline exist",
+    "conv 21..24 note: the ledger rows conv 21/23/24 (run-2 conductor flush) and conv 22 (run-3 warmup) interleave with this drill's group rows in different partitions — c2c and c2g have independent partitions and sequences by design"
+  ],
+  "evidence_files": [
+    "c2g-outage-window.log",
+    "c2g-conductor.log",
+    "web-session-authority/ws-outage-c2g/conductor.expr.eterm",
+    "c2g-window-device.png"
+  ]
+}

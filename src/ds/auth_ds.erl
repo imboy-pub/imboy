@@ -61,7 +61,7 @@ verify_sign(Req, Env) ->
 
     PlainText = iolist_to_binary([Did, "|", Vsn, "|", ClientOS, "|", Pkg]),
     SignKeyVsn = cowboy_req:header(<<"sk">>, Req, Vsn),
-    Key = app_version_ds:sign_key(ClientOS, SignKeyVsn, Pkg),
+    Key = request_sign_key(ClientOS, SignKeyVsn, Pkg, maps:get(handler_opts, Env, #{})),
 
     case do_verify_sign(Sign, PlainText, Key, Method) of
         true ->
@@ -70,6 +70,27 @@ verify_sign(Req, Env) ->
             Req1 = elib_response:error(Req, <<"签名验证失败，请更新客户端"/utf8>>, ?ERR_SIGNATURE_INVALID),
             {stop, Req1}
     end.
+
+request_sign_key(OS, Version, Package, #{jwt_purpose := rtc_native}) ->
+    case application:get_env(imboy, journal_rtc_enabled, false) of
+        true ->
+            %% The existing signature contract remains unchanged. Use explicitly
+            %% configured RTC app keys so this endpoint can verify without PG.
+            Keys = application:get_env(imboy, journal_rtc_http_signing_keys, #{}),
+            case is_map(Keys) of
+                true ->
+                    case maps:get({Package, OS, Version}, Keys, undefined) of
+                        Key when is_binary(Key), byte_size(Key) >= 32 -> Key;
+                        _ -> undefined
+                    end;
+                false ->
+                    undefined
+            end;
+        _ ->
+            app_version_ds:sign_key(OS, Version, Package)
+    end;
+request_sign_key(OS, Version, Package, _) ->
+    app_version_ds:sign_key(OS, Version, Package).
 
 %% @doc 执行签名验证的底层实现
 -spec do_verify_sign(binary() | undefined, binary(), binary() | undefined, binary() | undefined) ->
@@ -307,20 +328,24 @@ do_authorization(Authorization, Req, Env) ->
             human -> verify_token(Authorization);
             seat -> verify_seat_token(Authorization);
             web_human -> verify_web_token(Authorization);
+            rtc_native -> verify_rtc_http_token(Authorization);
             _ -> {error, ?ERR_TOKEN_INVALID, <<"TOKEN PURPOSE NOT ALLOWED">>}
         end,
     case Verification of
+        {rtc_identity, #{current_uid := Uid} = Identity} ->
+            {ok, Req, Env#{
+                handler_opts := RouteOpts#{current_uid => Uid, rtc_journal_identity => Identity}
+            }};
         {ok, UserId, Did, Ep, ExpiresAt, DeviceRowId} ->
             HandlerOpts = maps:get(handler_opts, Env),
-            Env2 = Env#{
-                handler_opts := HandlerOpts#{
-                    current_uid => UserId,
-                    current_did => Did,
-                    session_epoch => Ep,
-                    token_expire_at => ExpiresAt,
-                    device_session_id => DeviceRowId
-                }
+            Verified = HandlerOpts#{
+                current_uid => UserId,
+                current_did => Did,
+                session_epoch => Ep,
+                token_expire_at => ExpiresAt,
+                device_session_id => DeviceRowId
             },
+            Env2 = Env#{handler_opts := web_journal_identity(Authorization, Verified)},
             {ok, Req, Env2};
         {ok, UserId, Did} ->
             #{handler_opts := HandlerOpts} = Env,
@@ -355,6 +380,67 @@ do_authorization(Authorization, Req, Env) ->
                         elib_response:error(Req, Msg, Code)
                 end,
             {stop, Req1}
+    end.
+
+%% Only the verified access credential on the WebSocket route supplies this
+%% binding. Neither HTTP request parameters nor client frame data set it.
+web_journal_identity(
+    Authorization,
+    #{
+        surface := web_human,
+        jwt_purpose := web_human,
+        web_auth := ws,
+        current_did := Did,
+        device_session_id := Row
+    } = State
+) ->
+    Raw = parse_authorization_header(Authorization),
+    Sid = binary:encode_hex(crypto:hash(sha256, term_to_binary({web_wal_receive_v1, Row, Raw}))),
+    State#{auth_did => Did, journal_session_id => Sid};
+web_journal_identity(_, State) ->
+    State.
+
+%% This identity can only enter the RTC handler. Journal room issuance also
+%% requires matching live WS grants and an ordered revocation check.
+verify_rtc_http_token(Authorization) ->
+    case application:get_env(imboy, journal_rtc_enabled, false) of
+        true -> rtc_http_identity(parse_authorization_header(Authorization));
+        _ -> verify_token(Authorization)
+    end.
+
+rtc_http_identity(Token) ->
+    Key = config_ds:env(jwt_key, <<>>),
+    case imboy_jwt:verify(Token, Key) of
+        {ok,
+            #{
+                <<"uid">> := Uid,
+                <<"did">> := Did,
+                <<"ep">> := Epoch,
+                <<"sub">> := <<"tk">>,
+                <<"exp">> := Exp
+            } = Claims} when
+            not is_map_key(<<"dsid">>, Claims),
+            is_integer(Uid),
+            Uid > 0,
+            is_binary(Did),
+            byte_size(Did) > 0,
+            is_integer(Epoch),
+            Epoch > 0,
+            is_integer(Exp),
+            byte_size(Key) >= 32
+        ->
+            {rtc_identity, #{
+                current_uid => Uid,
+                auth_did => Did,
+                journal_session_id => binary:encode_hex(crypto:hash(sha256, Token)),
+                token_type => <<"tk">>,
+                session_epoch => Epoch,
+                token_expire_at => Exp
+            }};
+        {error, expired} ->
+            {error, ?ERR_TOKEN_EXPIRED_REFRESHABLE, <<"请刷新登录令牌"/utf8>>};
+        _ ->
+            {error, ?ERR_TOKEN_MALFORMED, <<"无效的设备登录令牌"/utf8>>}
     end.
 
 % auth_ds:current_uid(State)

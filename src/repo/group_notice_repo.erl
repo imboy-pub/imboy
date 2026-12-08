@@ -7,10 +7,12 @@
 
 -export([tablename/0]).
 -export([insert/1]).
--export([insert_tx/2]).
+-export([insert_tx/2, publication_members_tx/3]).
 -export([update/2]).
 -export([update_tx/3]).
--export([find_by_id/1]).
+-export([
+    find_by_id/1, lock_publication_tx/3, stage_card_tx/6, pending_card/1, mark_card_delivered/1
+]).
 -export([list_by_group_id/3]).
 -export([count_by_group_id/1]).
 -export([soft_delete/1]).
@@ -80,6 +82,61 @@ insert_run(Exec, Data) ->
         _ ->
             {error, invalid_param}
     end.
+
+-spec stage_card_tx(pid(), integer(), integer(), integer(), binary(), binary()) ->
+    {ok, integer()} | {error, term()}.
+stage_card_tx(Conn, Id, Gid, Uid, Title, Body) ->
+    elib_pg:execute_count(
+        Conn,
+        <<"INSERT INTO public.group_notice_card_outbox(notice_id,group_id,publisher_id,title,body) ",
+            "VALUES ($1,$2,$3,$4,$5) ON CONFLICT (notice_id) DO NOTHING">>,
+        [Id, Gid, Uid, Title, Body]
+    ).
+
+-spec pending_card(integer()) -> {ok, [map()]} | {error, term()}.
+pending_card(Id) ->
+    elib_pg:query(
+        <<"SELECT o.group_id,o.publisher_id,o.title,o.body,",
+            "floor(extract(epoch FROM o.created_at) * 1000)::bigint AS created_ms ",
+            "FROM public.group_notice_card_outbox o JOIN public.group_notice n ON n.id=o.notice_id ",
+            "AND n.group_id=o.group_id WHERE o.notice_id=$1 AND o.delivered_at IS NULL ",
+            "AND n.status=1 AND n.deleted_at IS NULL AND (n.expired_at IS NULL OR n.expired_at > clock_timestamp())">>,
+        [Id]
+    ).
+
+-spec mark_card_delivered(integer()) -> {ok, integer()} | {error, term()}.
+mark_card_delivered(Id) ->
+    elib_pg:execute_count(
+        <<"UPDATE public.group_notice_card_outbox SET delivered_at=clock_timestamp() ",
+            "WHERE notice_id=$1 AND delivered_at IS NULL">>,
+        [Id]
+    ).
+
+-spec lock_publication_tx(pid(), integer(), integer()) -> {ok, [map()]} | {error, term()}.
+lock_publication_tx(Conn, Id, Gid) ->
+    elib_pg:query(
+        Conn,
+        <<"SELECT status,title,body,expired_at,publication_notified FROM public.group_notice ",
+            "WHERE id=$1 AND group_id=$2 AND deleted_at IS NULL FOR UPDATE">>,
+        [Id, Gid]
+    ).
+
+-spec publication_members_tx(pid(), integer(), integer()) -> {ok, [map()]} | {error, term()}.
+publication_members_tx(Conn, Gid, Publisher) ->
+    Allowed = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Epoch = msg_journal_c2g_cutover_repo:epoch_sql(<<"gm.group_id">>),
+    elib_pg:query(
+        Conn,
+        <<"WITH publisher AS MATERIALIZED (SELECT role FROM public.group_member ",
+            "WHERE group_id=$1 AND user_id=$2 AND status=1 FOR SHARE) ",
+            "SELECT gm.user_id, CASE WHEN gm.user_id=$2 THEN publisher.role ELSE gm.role END AS role, ",
+            Epoch/binary, " AS journal_epoch ",
+            "FROM public.group_member gm JOIN public.\"group\" g ON g.id=gm.group_id ",
+            "CROSS JOIN publisher WHERE gm.group_id=$1 AND gm.status=1 AND g.status=1 AND ",
+            Active/binary, " AND ", Allowed/binary>>,
+        [Gid, Publisher]
+    ).
 
 %% @doc 更新群公告
 %% @param NoticeId 公告ID

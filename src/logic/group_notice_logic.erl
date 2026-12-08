@@ -12,7 +12,7 @@
 -export([unpin/2]).
 -export([delete/2]).
 -export([mark_as_read/2]).
--export([publish_notice/3]).
+-export([publish_notice/3, publish/3]).
 -export([insert/2]).
 -export([update/3]).
 -export([page/4]).
@@ -164,6 +164,73 @@ mark_as_read(CurrentUid, NoticeId) ->
             {error, Reason}
     end.
 
+-spec publish(integer(), integer(), integer()) -> ok | {error, term()}.
+publish(Uid, Gid, Id) ->
+    Payload = publication_payload(Uid, Gid),
+    case normalize_write_result(group_notice_ds:publish(Uid, Gid, Id, Payload)) of
+        {ok, _} ->
+            publish_committed_card(Id);
+        {error, {after_commit_failed, {ok, _}, _}} ->
+            logger:warning("Group notice live notification failed after commit"),
+            publish_committed_card(Id);
+        {error, _} = Error ->
+            Error
+    end.
+
+publication_payload(Uid, Gid) ->
+    Publisher = user_ds:find_by_id(Uid, <<"nickname">>),
+    #{
+        <<"gid">> => Gid,
+        <<"publisher_id">> => Uid,
+        <<"publisher_nickname">> => maps:get(<<"nickname">>, Publisher, <<>>),
+        <<"published_at">> => elib_dt:millisecond()
+    }.
+
+publish_committed_card(Id) ->
+    case group_notice_ds:pending_card(Id) of
+        {ok, [
+            #{
+                <<"group_id">> := Gid,
+                <<"publisher_id">> := Publisher,
+                <<"title">> := Title,
+                <<"body">> := Body,
+                <<"created_ms">> := Created
+            }
+        ]} ->
+            case check_admin_permission(Publisher, Gid) of
+                ok ->
+                    send_pending_card(Id, Gid, Publisher, Title, Body, Created);
+                {error, _} ->
+                    logger:warning("Group notice card publisher authorization unavailable")
+            end;
+        {ok, []} ->
+            ok;
+        {error, _} ->
+            logger:warning("Group notice pending card read failed")
+    end.
+
+send_pending_card(Id, Gid, Publisher, Title, Body, Created) ->
+    ResourceId = integer_to_binary(Id),
+    Packet = #{
+        <<"id">> => ResourceId,
+        <<"group_id">> => integer_to_binary(Gid),
+        <<"title">> => Title,
+        <<"content">> => Body
+    },
+    case
+        group_collab_message_logic:publish(
+            Gid, Publisher, <<"groupNotice">>, ResourceId, Packet, Created
+        )
+    of
+        {ok, _} ->
+            case group_notice_ds:mark_card_delivered(Id) of
+                {ok, _} -> ok;
+                {error, _} -> logger:warning("Group notice card ACK marker update failed")
+            end;
+        {error, _} ->
+            logger:warning("Group notice card remains pending")
+    end.
+
 %% @doc 公告发布成功后的两路通知：
 %% 1) S2C `group_notice_published` 广播——对齐客户端
 %%    `lib/service/group_notice_s2c.dart` 的解析契约（公告页/角标刷新用）：
@@ -254,10 +321,31 @@ insert(CurrentUid, Data) ->
     case check_admin_permission(CurrentUid, Gid) of
         ok ->
             %% T7 归档写守卫（R3 #17 收口）：守卫已下沉 group_notice_ds 写事务
-            normalize_write_result(group_notice_ds:insert(Data));
+            normalize_write_result(insert_notice(CurrentUid, Gid, Data));
         {error, Reason} ->
             {error, Reason}
     end.
+
+insert_notice(Uid, Gid, #{status := 1} = Data) ->
+    Publisher = user_ds:find_by_id(Uid, <<"nickname">>),
+    Payload = #{
+        <<"gid">> => Gid,
+        <<"publisher_id">> => Uid,
+        <<"publisher_nickname">> => maps:get(<<"nickname">>, Publisher, <<>>),
+        <<"title">> => maps:get(title, Data, <<>>),
+        <<"body">> => maps:get(body, Data, <<>>),
+        <<"expired_at">> => elib_dt:rfc3339_to(maps:get(expired_at, Data, 0)),
+        <<"published_at">> => elib_dt:millisecond()
+    },
+    case group_notice_ds:insert_published(Uid, Data, Payload) of
+        {error, {after_commit_failed, {ok, _} = Inserted, _}} ->
+            logger:warning("Group notice live notification failed after commit"),
+            Inserted;
+        Result ->
+            Result
+    end;
+insert_notice(_Uid, _Gid, Data) ->
+    group_notice_ds:insert(Data).
 
 %% @doc 更新群公告字段（仅群主和管理员），委托 DS 层持久化
 %% @param CurrentUid 当前用户ID
@@ -272,13 +360,26 @@ update(CurrentUid, NoticeId, Data) ->
             case check_admin_permission(CurrentUid, Gid) of
                 ok ->
                     %% T7 归档写守卫（R3 #17 收口）：守卫在 DS 写事务内
-                    normalize_write_result(group_notice_ds:update(NoticeId, Data));
+                    normalize_write_result(update_notice(CurrentUid, Gid, NoticeId, Data));
                 {error, Reason} ->
                     {error, Reason}
             end;
         {error, _Reason} ->
             {error, not_found}
     end.
+
+update_notice(Uid, Gid, Id, #{status := 1} = Data) ->
+    case group_notice_ds:edit_published(Uid, Gid, Id, Data, publication_payload(Uid, Gid)) of
+        {ok, _} ->
+            {ok, Id};
+        {error, {after_commit_failed, {ok, _}, _}} ->
+            logger:warning("Group notice live notification failed after commit"),
+            {ok, Id};
+        {error, _} = Error ->
+            Error
+    end;
+update_notice(_Uid, _Gid, Id, Data) ->
+    group_notice_ds:update(Id, Data).
 
 %% @doc 分页查询群公告列表，同时校验当前用户是否为群成员
 %% @param CurrentUid 当前用户ID

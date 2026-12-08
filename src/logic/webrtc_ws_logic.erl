@@ -12,7 +12,17 @@
 %% @param MsgId 消息ID
 %% @param Msg 消息内容（JSON 格式）
 %% @returns ok | {reply, map()}
--export([event/4]).
+-export([
+    event/4,
+    journal_event/4,
+    journal_enabled/1,
+    has_call_lease/3,
+    prepare_offer/3,
+    offer_prepared/4,
+    install_call_lease/3
+]).
+
+-define(MAX_CALL_LEASES, 32).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("chat.hrl").
@@ -38,12 +48,8 @@ event(CurrentUid, ToUid, MsgId, Msg) when
     is_binary(MsgId),
     is_binary(Msg)
 ->
-    % 判断当前用户是否是 ToUid 用户的朋友
-    IsFriend = friend_ds:is_friend(ToUid, CurrentUid),
-    % 判断当前用户是否在 ToUid 的黑名单里面
-    InDenylist = user_denylist_logic:in_denylist(ToUid, CurrentUid),
-    case {IsFriend, InDenylist} of
-        {true, 0} ->
+    case friend_ds:check_directional_relationship_result(ToUid, CurrentUid) of
+        {true, false} ->
             case is_webrtc_offer(Msg) andalso imboy_syn:list_by_uid(ToUid) =:= [] of
                 true ->
                     %% 对端无任何在线设备：offer 若照常 send_next 会因无在线
@@ -65,13 +71,270 @@ event(CurrentUid, ToUid, MsgId, Msg) when
                         false -> ok
                     end
             end;
-        {_, InDenylist2} when InDenylist2 > 0 ->
+        {_, true} ->
             MsgMap = message_ds:assemble_s2c(MsgId, <<"in_denylist">>, ToUid),
             {reply, MsgMap};
-        {false, _InDenylist} ->
-            MsgMap = message_ds:assemble_s2c(MsgId, <<"not_a_friend">>, ToUid),
-            {reply, MsgMap}
+        {false, false} ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"not_a_friend">>, ToUid)};
+        unavailable ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, ToUid)}
     end.
+
+%% Existing prepared calls continue to use their signed lease when PG is unavailable.
+-spec journal_enabled(map()) -> boolean().
+journal_enabled(State) ->
+    application:get_env(imboy, journal_rtc_enabled, false) =:= true andalso
+        not maps:get(journal_restricted, State, false).
+
+-spec has_call_lease(binary(), map(), map()) -> boolean().
+has_call_lease(Id, Data, #{journal_rtc_leases := Leases}) ->
+    Peer = ec_cnv:to_integer(maps:get(<<"to">>, Data, 0)),
+    maps:is_key({Peer, Id}, Leases);
+has_call_lease(_, _, _) ->
+    false.
+
+-spec journal_event(binary(), binary(), map(), map()) ->
+    ok | {reply, map()} | {journal_rtc_state, map()}.
+journal_event(Id, Type, Data, State) ->
+    Peer = ec_cnv:to_integer(maps:get(<<"to">>, Data, 0)),
+    Key = {Peer, Id},
+    Pending = maps:get(journal_rtc_pending, State, #{}),
+    case maps:find(Key, Pending) of
+        {ok, #{timer := Timer}} when Type =:= <<"webrtc_bye">> ->
+            erlang:cancel_timer(Timer),
+            Leases = maps:get(journal_rtc_leases, State),
+            journal_ack(Id),
+            {journal_rtc_state, State#{
+                journal_rtc_pending := maps:remove(Key, Pending),
+                journal_rtc_leases := maps:remove(Key, Leases)
+            }};
+        {ok, #{data := Data}} when Type =:= <<"webrtc_offer">> ->
+            ok;
+        {ok, _} ->
+            unavailable(Id);
+        error ->
+            journal_event_ready(Key, Type, Data, State)
+    end.
+
+journal_event_ready({_Peer, Id} = Key, <<"webrtc_offer">>, Data, State) ->
+    case offer_submitted(Key, State) of
+        true ->
+            submit_prepared(Key, Data, State);
+        false ->
+            case journal_enabled(State) of
+                true ->
+                    self() ! {journal_rtc_prepare_offer, Id, Data},
+                    ok;
+                false ->
+                    unavailable(Id)
+            end
+    end;
+journal_event_ready(Key, _, Data, State) ->
+    submit_prepared(Key, Data, State).
+
+offer_submitted(Key, State) ->
+    maps:is_key(Key, maps:get(journal_rtc_offers, State, #{})) andalso
+        maps:is_key(Key, maps:get(journal_rtc_leases, State, #{})).
+
+submit_prepared({Peer, Id} = Key, Data, State) ->
+    case maps:find(Key, maps:get(journal_rtc_leases, State, #{})) of
+        {ok, Lease} ->
+            submit_signal(Id, Peer, Data, State, Lease, imboy_syn:list_by_uid(Peer));
+        error ->
+            unavailable(Id)
+    end.
+
+-type offer_result() :: {ok, map()} | {reply, map(), map()}.
+
+-spec prepare_offer(binary(), map(), map()) -> offer_result().
+prepare_offer(Id, Data, #{current_uid := Uid} = State) ->
+    Peer = ec_cnv:to_integer(maps:get(<<"to">>, Data, 0)),
+    Key = {Peer, Id},
+    Pending = maps:get(journal_rtc_pending, State, #{}),
+    case maps:is_key(Key, Pending) of
+        true ->
+            {ok, State};
+        false ->
+            case offer_submitted(Key, State) of
+                true -> with_state(submit_prepared(Key, Data, State), State);
+                false -> start_offer(Uid, Key, Data, State, Pending)
+            end
+    end.
+
+start_offer(Uid, {Peer, Id} = Key, Data, State, Pending) ->
+    Members = imboy_syn:list_by_uid(Peer),
+    case {Members, webrtc_signal:normalize(Uid, Peer, Data, erlang:system_time(millisecond))} of
+        {[], {ok, #{action := offer}}} ->
+            {reply, message_ds:assemble_s2c(Id, <<"peer_offline">>, Peer), State};
+        {_, {ok, #{action := offer}}} when map_size(Pending) < ?MAX_CALL_LEASES ->
+            case install_call_lease(Peer, Id, State) of
+                {ok, Next} ->
+                    Ref = make_ref(),
+                    Timer = erlang:send_after(
+                        journal_timeout(), self(), {journal_rtc_prepared, Key, Ref, timeout}
+                    ),
+                    Waiting = maps:from_list(Members),
+                    [
+                        Pid ! {journal_rtc_install, Uid, Id, self(), Key, Ref}
+                     || Pid <- maps:keys(Waiting)
+                    ],
+                    Entry = #{
+                        ref => Ref, timer => Timer, data => Data, waiting => Waiting, ready => []
+                    },
+                    {ok, Next#{journal_rtc_pending => Pending#{Key => Entry}}};
+                {error, _} ->
+                    with_state(unavailable(Id), State)
+            end;
+        _ ->
+            with_state(unavailable(Id), State)
+    end.
+
+%% Collect readiness without blocking either Cowboy process on the other.
+-spec offer_prepared({pos_integer(), binary()}, reference(), timeout | {pid(), boolean()}, map()) ->
+    offer_result().
+offer_prepared(Key, Ref, Result, State) ->
+    Pending = maps:get(journal_rtc_pending, State, #{}),
+    case maps:find(Key, Pending) of
+        {ok, #{ref := Ref} = Entry} ->
+            case track_preparation(Result, Entry) of
+                {wait, Updated} ->
+                    {ok, State#{journal_rtc_pending := Pending#{Key := Updated}}};
+                {finish, Ready} ->
+                    erlang:cancel_timer(maps:get(timer, Entry)),
+                    Next = State#{journal_rtc_pending := maps:remove(Key, Pending)},
+                    finish_offer(Key, maps:get(data, Entry), Ready, Next)
+            end;
+        _ ->
+            {ok, State}
+    end.
+
+track_preparation(timeout, #{ready := Ready}) ->
+    {finish, Ready};
+track_preparation({Pid, Installed}, #{waiting := Waiting, ready := Ready} = Entry) ->
+    case maps:take(Pid, Waiting) of
+        {Member, Left} ->
+            InstalledMembers =
+                case Installed of
+                    true -> [{Pid, Member} | Ready];
+                    false -> Ready
+                end,
+            case map_size(Left) of
+                0 -> {finish, InstalledMembers};
+                _ -> {wait, Entry#{waiting := Left, ready := InstalledMembers}}
+            end;
+        error ->
+            {wait, Entry}
+    end.
+
+finish_offer({_Peer, Id} = Key, _Data, [], #{journal_rtc_leases := Leases} = State) ->
+    with_state(unavailable(Id), State#{journal_rtc_leases := maps:remove(Key, Leases)});
+finish_offer({Peer, Id} = Key, Data, Ready, #{journal_rtc_leases := Leases} = State) ->
+    case maps:find(Key, Leases) of
+        {ok, Lease} ->
+            case submit_signal(Id, Peer, Data, State, Lease, Ready) of
+                ok ->
+                    Offers = maps:get(journal_rtc_offers, State, #{}),
+                    {ok, State#{journal_rtc_offers => Offers#{Key => true}}};
+                {reply, _} = Error ->
+                    with_state(Error, State)
+            end;
+        error ->
+            with_state(unavailable(Id), State)
+    end.
+
+with_state(ok, State) -> {ok, State};
+with_state({reply, Msg}, State) -> {reply, Msg, State}.
+
+-spec install_call_lease(pos_integer(), binary(), map()) -> {ok, map()} | {error, unavailable}.
+install_call_lease(Peer, Id, State) ->
+    Existing = maps:get(journal_rtc_leases, State, #{}),
+    Valid = maps:filter(
+        fun({Other, Call}, Lease) ->
+            case msg_journal_auth_lease:verify(Lease, State, {webrtc, Other, Call}) of
+                {ok, _} -> true;
+                _ -> false
+            end
+        end,
+        Existing
+    ),
+    Key = {Peer, Id},
+    Offers = maps:with(maps:keys(Valid), maps:get(journal_rtc_offers, State, #{})),
+    Next = State#{journal_rtc_leases => Valid, journal_rtc_offers => Offers},
+    case maps:is_key(Key, Valid) of
+        true ->
+            {ok, Next};
+        false ->
+            case journal_enabled(State) andalso map_size(Valid) < ?MAX_CALL_LEASES of
+                true ->
+                    TTL = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+                    case
+                        msg_journal_auth_lease:issue(
+                            State, {webrtc, Peer, Id}, TTL, journal_timeout()
+                        )
+                    of
+                        {ok, Lease} -> {ok, Next#{journal_rtc_leases := Valid#{Key => Lease}}};
+                        _ -> {error, unavailable}
+                    end;
+                false ->
+                    {error, unavailable}
+            end
+    end.
+
+submit_signal(Id, Peer, Data, State, Lease, Members) ->
+    Frame = maps:with([<<"id">>, <<"type">>, <<"ts">>, <<"created_at">>, <<"payload">>], Data),
+    case webrtc_journal_transition:submit(Lease, State, Peer, Frame, journal_timeout()) of
+        {ok, EventId, _, Proof} ->
+            offer_delivery(Members, EventId, Frame, Proof),
+            notify_journal_siblings(EventId, Frame, Proof),
+            journal_ack(Id);
+        {duplicate, EventId, Proof} ->
+            offer_delivery(Members, EventId, Frame, Proof),
+            notify_journal_siblings(EventId, Frame, Proof),
+            journal_ack(Id);
+        {error, _} ->
+            unavailable(Id)
+    end.
+
+%% The original payload is still on the retry frame. Each receiving connection
+%% deduplicates the committed event after checking its current call authorization.
+offer_delivery(Members, EventId, Frame, Proof) ->
+    lists:foreach(
+        fun({Pid, _}) -> Pid ! {journal_rtc_delivery, EventId, Frame, Proof} end, Members
+    ).
+
+notify_journal_siblings(
+    EventId, #{<<"type">> := Type} = Frame, #{actor := Callee, device := Winner} = Proof
+) ->
+    case cowboy_bstr:to_lower(Type) of
+        <<"webrtc_answer">> ->
+            lists:foreach(
+                fun
+                    ({Pid, {_DeviceType, Did}}) when Did =/= Winner ->
+                        Pid ! {journal_rtc_answered_elsewhere, EventId, Frame, Proof};
+                    (_) ->
+                        ok
+                end,
+                imboy_syn:list_by_uid(Callee)
+            );
+        _ ->
+            ok
+    end.
+
+journal_timeout() ->
+    application:get_env(imboy_journal, default_timeout, 5000).
+
+unavailable(Id) ->
+    {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, <<>>)}.
+
+journal_ack(Id) ->
+    Ack = #{
+        <<"id">> => Id,
+        <<"type">> => <<"WEBRTC_SERVER_ACK">>,
+        <<"in_reply_to">> => Id,
+        <<"server_ts">> => elib_dt:millisecond()
+    },
+    self() ! {journal_rtc_ack, jsone:encode(Ack, [native_utf8])},
+    ok.
 
 %% ===================================================================
 %% Internal Function Definitions

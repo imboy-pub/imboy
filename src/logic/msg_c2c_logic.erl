@@ -23,6 +23,8 @@
 -export([trusted_window_decision/2]).
 -ifdef(TEST).
 -export([trusted_window_decision/3, journal_cutover_route/2, journal_plain_text/3]).
+%% PG30-ACTIONS-24H T-D：quote/burn 白名单扩展 EUnit 直测入口
+-export([journal_text_context/4]).
 -endif.
 
 -include("chat.hrl").
@@ -61,6 +63,8 @@ c2c(MsgId, CurrentUid, Data) ->
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
     case journal_cutover_route(CurrentUid, ToId) of
+        legacy when is_map_key(journal_only, Data) ->
+            journal_c2c_unavailable(MsgId, To);
         legacy ->
             c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data);
         {journal, Mapping} ->
@@ -218,9 +222,10 @@ journal_timeout() ->
         _ -> 5000
     end.
 
-%% Journal-owned scope in this first cutover is deliberately narrow: ordinary
-%% plaintext text without expiry or reply metadata. Unsupported message classes
-%% fail closed; they must not fall through to the fenced PostgreSQL writer.
+%% Journal-owned scope in this first cutover: ordinary plaintext text plus the
+%% quote/burn metadata classes (reply_to / expire_secs). Unsupported message
+%% classes still fail closed; they must not fall through to the fenced
+%% PostgreSQL writer.
 journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
     case journal_text_context(MsgId, CurrentUid, ToId, Data) of
         {ok, Context, Event} ->
@@ -265,6 +270,16 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
             journal_c2c_unavailable(MsgId, To)
     end.
 
+%% PG30 quote/burn 白名单扩展：文本正文之外，允许两类会话富元数据进 journal
+%% payload——
+%%  * reply_to（引用回复，msg_type=text 带 reply_to 或 msg_type=quote）；
+%%  * expire_secs（阅后即焚时长，顶层键，期限由 prepare_c2c_data 在接受事务
+%%    内基于服务端 accepted_at 计算为绝对 expire_at，投影端原样落列，
+%%    时点不随投影漂移）。
+%% 引用同会话校验：journal 受理路径不查 PG（停库场景无 PG 可用，受理契约
+%% 本就是 WAL-only），reply_to_from_id/reply_snippet 置 null 透传
+%% reply_to_msg_id；引用摘要由客户端 payload 自带（quote_msg 等键），
+%% 同会话完整性由 PG 读取面 visible_reply_snippet_sql 的会话配对约束兜底。
 journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),
     PayloadJson = message_policy:encode_payload(Payload),
@@ -276,13 +291,20 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
         accepted_at_rfc := AcceptedAt,
         expire_at_rfc := ExpireAt
     } = Timestamps,
+    ValidReply = Reply =:= none orelse is_ok_reply_reference(Reply),
+    MessageClass = MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
     case
         journal_plain_text(compat_payload_map(Payload), ToId, SenderDid) andalso
-            MsgType =:= <<"text">> andalso Action =:= <<>> andalso E2EE =:= null andalso
-            ExpireAt =:= null andalso Reply =:= none andalso
+            MessageClass andalso Action =:= <<>> andalso E2EE =:= null andalso
+            ValidReply andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0
     of
         true ->
+            {ReplyToMsgId, ReplyToFromId, ReplySnippet} =
+                case Reply of
+                    {ok, Id} -> {Id, null, null};
+                    none -> {null, null, null}
+                end,
             Context = #{
                 msg_id => MsgId,
                 from_id => From,
@@ -295,10 +317,10 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
                 created_at => CreatedAt,
                 server_ts => ServerTs,
                 accepted_at => AcceptedAt,
-                expire_at => null,
-                reply_to_msg_id => null,
-                reply_to_from_id => null,
-                reply_snippet => null
+                expire_at => ExpireAt,
+                reply_to_msg_id => ReplyToMsgId,
+                reply_to_from_id => ReplyToFromId,
+                reply_snippet => ReplySnippet
             },
             case msg_journal_c2c_event:encode(Context) of
                 {ok, Event} -> {ok, Context, Event};
@@ -308,15 +330,28 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
             {error, unsupported_journal_c2c_message}
     end.
 
+is_ok_reply_reference({ok, Id}) -> is_binary(Id) andalso byte_size(Id) > 0;
+is_ok_reply_reference(_) -> false.
+
 -spec journal_plain_text(map(), integer(), term()) -> boolean().
 journal_plain_text(Payload, ToId, SenderDid) ->
-    Text =
-        case {maps:find(<<"text">>, Payload), maps:find(<<"content">>, Payload)} of
-            {{ok, Value}, error} -> Value;
-            {error, {ok, Value}} -> Value;
-            _ -> undefined
-        end,
-    Allowed = [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>],
+    Text = journal_payload_text(Payload),
+    Allowed = [
+        <<"text">>,
+        <<"content">>,
+        <<"peer_id">>,
+        <<"sender_did">>,
+        <<"sender_dtype">>,
+        %% quote/burn 白名单扩展：引用与阅后即焚元数据键（payload 回声形态，
+        %% 权威值在信封顶层 reply_to/expire_secs，由 journal_text_context 消费）。
+        <<"reply_to">>,
+        <<"expire_secs">>,
+        <<"burn">>,
+        <<"burn_after_ms">>,
+        <<"quote_msg">>,
+        <<"quote_msg_author_name">>,
+        <<"quote_text">>
+    ],
     Peer = maps:get(<<"peer_id">>, Payload, integer_to_binary(ToId)),
     PeerMatches = Peer =:= ToId orelse Peer =:= integer_to_binary(ToId),
     is_binary(Text) andalso byte_size(Text) > 0 andalso
@@ -324,40 +359,63 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
         is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
 
-journal_c2c_committed(new, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
-    case msg_journal_c2c_sequence:map(
-        JournalSeq, maps:get(journal_start_seq, Mapping), maps:get(conv_start_seq, Mapping)
-    ) of
+%% 正文键：普通 text 消息为 text/content 二选一；quote 消息为 quote_text
+%% （三键互斥，两键及以上并存视为不支持形态）。
+journal_payload_text(Payload) ->
+    case
+        {
+            maps:find(<<"text">>, Payload),
+            maps:find(<<"content">>, Payload),
+            maps:find(<<"quote_text">>, Payload)
+        }
+    of
+        {{ok, Value}, error, error} -> Value;
+        {error, {ok, Value}, error} -> Value;
+        {error, error, {ok, Value}} -> Value;
+        _ -> undefined
+    end.
+
+journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+    case
+        msg_journal_c2c_sequence:map(
+            JournalSeq,
+            maps:get(journal_start_seq, Mapping),
+            maps:get(conv_start_seq, Mapping)
+        )
+    of
         {ok, ConvSeq} ->
-            self() ! {reply, (message_policy:build_server_ack(MsgId, elib_dt:millisecond()))#{
-                <<"conv_seq">> => ConvSeq
-            }},
-            _ = billing_meter:meter(<<"messages_sent">>, 1),
-            DeliveryMapping = #{<<"partition_key">> => Partition,
-                <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
-                <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
-                <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)},
-            _ = elib_async:async(fun() ->
-                case msg_journal_c2c_delivery:after_append(
-                    {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
-                ) of
-                    {error, Reason} -> logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
-                    _ -> ok
-                end
-            end),
-            ok;
-        {error, Reason} ->
-            logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
-            journal_c2c_unavailable(MsgId, To)
-    end;
-journal_c2c_committed(duplicate, MsgId, To, _Partition, JournalSeq, _Event, Mapping) ->
-    case msg_journal_c2c_sequence:map(
-        JournalSeq, maps:get(journal_start_seq, Mapping), maps:get(conv_start_seq, Mapping)
-    ) of
-        {ok, ConvSeq} ->
-            self() ! {reply, (message_policy:build_server_ack(MsgId, elib_dt:millisecond()))#{
-                <<"conv_seq">> => ConvSeq
-            }},
+            self() !
+                {journal_commit_ack, (message_policy:build_server_ack(
+                    MsgId, elib_dt:millisecond()
+                ))#{
+                    <<"conv_seq">> => ConvSeq
+                }},
+            case Kind of
+                new ->
+                    _ = billing_meter:meter(<<"messages_sent">>, 1),
+                    DeliveryMapping = #{
+                        <<"partition_key">> => Partition,
+                        <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
+                        <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
+                        <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
+                    },
+                    _ = elib_async:async(fun() ->
+                        case
+                            msg_journal_c2c_delivery:after_append(
+                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                            )
+                        of
+                            {error, Reason} ->
+                                logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
+                            _ ->
+                                ok
+                        end
+                    end);
+                duplicate ->
+                    %% A duplicate only restores the original SERVER_ACK. It
+                    %% never allocates a new sequence or repeats billing.
+                    ok
+            end,
             ok;
         {error, Reason} ->
             logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
@@ -1192,7 +1250,9 @@ do_c2c_encrypted_edit(MsgId, CurrentUid, Data, OriginalMsgId) ->
                     of
                         ok ->
                             case
-                                persist_edit_action_accept(OriginalMsgId, MsgId, CurrentUid, ToId, Payload)
+                                persist_edit_action_accept(
+                                    OriginalMsgId, MsgId, CurrentUid, ToId, Payload
+                                )
                             of
                                 ok ->
                                     {reply, EditMsg};
@@ -1648,7 +1708,8 @@ persist_action_accept(OriginalMsgId, RequestId, RequestUid, PeerUid, Action, Con
     ).
 
 %% @private Share the edit acceptance hash and receipt across online/offline delivery paths.
--spec persist_edit_action_accept(binary(), binary(), integer(), integer(), term()) -> ok | {error, term()}.
+-spec persist_edit_action_accept(binary(), binary(), integer(), integer(), term()) ->
+    ok | {error, term()}.
 persist_edit_action_accept(OriginalMsgId, MsgId, CurrentUid, ToId, Payload) ->
     persist_action_accept(
         OriginalMsgId,

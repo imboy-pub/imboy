@@ -25,10 +25,9 @@ event_sends_webrtc_signal_when_users_are_friends_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, _Msg, _MsLi) -> ok end}
@@ -52,10 +51,9 @@ event_sends_webrtc_server_ack_to_self_on_success_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, _Msg, _MsLi) -> ok end}
@@ -83,13 +81,12 @@ event_returns_ok_when_friend_and_not_in_denylist_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
-                {'send_next', 4, fun(ToUid, MsgId, Msg, MsLi) ->
+                {'send_next', 4, fun(ToUid, MsgId, _Msg, MsLi) ->
                     % 验证消息投递参数
                     ?assertEqual(456, ToUid),
                     ?assertEqual(<<"msg_webrtc_123">>, MsgId),
@@ -117,10 +114,9 @@ event_returns_in_denylist_error_when_user_blocked_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 1 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, true}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -152,10 +148,9 @@ event_returns_in_denylist_for_multiple_denied_users_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 5 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, true}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -185,10 +180,9 @@ event_returns_not_a_friend_error_when_not_friends_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> false end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {false, false}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -220,10 +214,9 @@ event_prioritizes_denylist_over_friend_status_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 1 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, true}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -256,10 +249,9 @@ event_forwards_sdp_offer_to_friend_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -285,10 +277,9 @@ event_forwards_sdp_answer_to_friend_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -318,10 +309,9 @@ event_forwards_ice_candidate_to_friend_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -350,10 +340,9 @@ event_forwards_multiple_ice_candidates_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, _Msg, _MsLi) -> ok end}
@@ -383,10 +372,9 @@ event_handles_empty_message_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -411,10 +399,9 @@ event_handles_binary_message_with_utf8_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -440,10 +427,11 @@ event_handles_self_communication_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(ToUid, CurrentUid) when ToUid =:= CurrentUid -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(ToUid, CurrentUid) when
+                    ToUid =:= CurrentUid
+                ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(ToUid, _MsgId, _Msg, _MsLi) ->
@@ -469,10 +457,9 @@ event_handles_large_message_payload_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -505,10 +492,9 @@ event_returns_valid_json_for_in_denylist_error_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 1 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, true}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -542,10 +528,9 @@ event_returns_valid_json_for_not_a_friend_error_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> false end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {false, false}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -583,10 +568,9 @@ event_preserves_msg_id_in_forwarded_message_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, MsgId, _Msg, _MsLi) ->
@@ -615,10 +599,9 @@ event_handles_concurrent_requests_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, _Msg, _MsLi) -> ok end}
@@ -652,10 +635,9 @@ event_not_friend_and_in_denylist_returns_denylist_error_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> false end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 1 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {false, true}
+                end}
             ]},
             {message_ds, [
                 {'assemble_s2c', 3, fun(MsgId, Action, To) ->
@@ -688,10 +670,9 @@ event_handles_hangup_message_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -716,10 +697,9 @@ event_handles_reject_message_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, Msg, _MsLi) ->
@@ -750,10 +730,9 @@ event_replies_peer_offline_when_recipient_has_no_online_device_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, _Msg, _MsLi) ->
@@ -787,10 +766,9 @@ event_forwards_offer_when_recipient_online_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'is_friend', 2, fun(_ToUid, _CurrentUid) -> true end}
-            ]},
-            {user_denylist_logic, [
-                {'in_denylist', 2, fun(_ToUid, _CurrentUid) -> 0 end}
+                {'check_directional_relationship_result', 2, fun(_ToUid, _CurrentUid) ->
+                    {true, false}
+                end}
             ]},
             {message_ds, [
                 {'send_next', 4, fun(_ToUid, _MsgId, _Msg, _MsLi) -> ok end}

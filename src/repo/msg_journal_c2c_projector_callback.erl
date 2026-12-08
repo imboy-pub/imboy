@@ -11,6 +11,10 @@ M08 event-type routing: `c2c:` partitions keep the message staging projection
 `sync.device_ack.v1` events into public.device_sync_cursor with a monotonic
 CAS UPSERT. Decode failures on the devack lane are isolated (WARN + skip) and
 never halt the message projection lane sharing this consumer.
+PG30-ACTIONS-24H: `act:{uid}:{peer}` partitions (message.c2c.action.v1)
+dispatch to msg_journal_c2c_action_projection, which folds read/ack actions
+into the existing PG read models (idempotent DS replay) with the same
+WARN+skip isolation for undecodable events.
 """.
 -export([project_batch/3]).
 
@@ -23,9 +27,29 @@ project_batch(ConsumerId, Partition, Events) when
     is_list(Events),
     Events =/= []
 ->
-    case is_devack_partition(Partition) of
-        true -> project_devack_batch(ConsumerId, Partition, Events);
-        false -> project_c2c_batch(ConsumerId, Partition, Events)
+    case Partition of
+        <<"c2g:", _/binary>> ->
+            project_c2g_batch(
+                ConsumerId, Partition, Events, fun msg_journal_c2g_projection:project/4
+            );
+        <<"c2gctl:", _/binary>> ->
+            project_c2g_batch(
+                ConsumerId, Partition, Events, fun msg_journal_c2g_control_projection:project/4
+            );
+        %% PG30-ACTIONS-24H（freeze v1 §6 统一）：act:{uid}:{peer} 分区承载
+        %% read/ack（T-B）与 revoke/edit（T-C）两类动作事件——统一折叠入口
+        %% msg_journal_c2c_action_projection 内部按 decode 回落分派
+        %% （read/ack 直落读模型；revoke/edit 短事务走
+        %% msg_journal_c2c_action_revoke_edit_projection:apply_event_tx/4）。
+        <<"act:", _/binary>> ->
+            msg_journal_c2c_action_projection:project_batch(
+                ConsumerId, Partition, Events
+            );
+        _ ->
+            case is_devack_partition(Partition) of
+                true -> project_devack_batch(ConsumerId, Partition, Events);
+                false -> project_c2c_batch(ConsumerId, Partition, Events)
+            end
     end;
 project_batch(_ConsumerId, _Partition, []) ->
     ok;
@@ -45,6 +69,33 @@ project_c2c_batch(ConsumerId, Partition, Events) ->
             LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
             {LastProjected, _Mapping} = project_events(
                 Conn, Partition, Events, LastCommitted, undefined
+            ),
+            update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
+            ok
+        end)
+    ).
+
+project_c2g_batch(ConsumerId, Partition, Events, Project) ->
+    Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
+    tx_result(
+        elib_pg:with_tx(fun(Conn) ->
+            set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
+            ensure_checkpoint(Conn, ConsumerId, Partition),
+            Last = lock_checkpoint(Conn, ConsumerId, Partition),
+            LastProjected = lists:foldl(
+                fun(Event, Previous) ->
+                    Seq = validate_event_position(Event, Partition),
+                    case Seq of
+                        _ when Seq =< Previous -> Previous;
+                        _ when Seq =:= Previous + 1 ->
+                            ok = Project(Conn, Partition, Seq, Event),
+                            Seq;
+                        _ ->
+                            elib_pg:abort({rollback, {pg_projector_sequence_gap, Previous, Seq}})
+                    end
+                end,
+                Last,
+                Events
             ),
             update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
             ok

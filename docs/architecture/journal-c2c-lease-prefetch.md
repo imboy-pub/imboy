@@ -10,7 +10,7 @@ A native WebSocket connection must acquire a bounded authorization lease for a p
 2. The WebSocket handler injects an internal `journal_auth_context` derived only from the authenticated connection state. Client JSON cannot set this atom-keyed field.
 3. Backend reads one authoritative writable-PostgreSQL snapshot. It validates the active human user, device, session epoch, both directions of the friend relation, denylist and effective plaintext policy.
 4. Only after that PG snapshot succeeds does Backend call Journal `ensure_lease_versions/3`. Missing fences may be initialized from the validated snapshot; existing active/revoked versions are never overwritten.
-5. Backend signs a lease scoped to tenant, actor, peer, device, session, versions, issue time and expiry (maximum 30 minutes), verifies it, and caches it in the current Cowboy process.
+5. Backend signs a lease scoped to tenant, actor, peer, device, session, versions, issue time and expiry (configured by journal_lease_ttl_seconds, default 1800, maximum 36000 seconds, bounded by access-token expiry), verifies it, and caches it in the current Cowboy process.
 6. The preflight request receives an ordinary SERVER_ACK. The signed proof never crosses the client boundary.
 
 ## Outage behavior

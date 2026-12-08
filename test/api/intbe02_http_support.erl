@@ -200,6 +200,7 @@ setup_all(LimiterOwner) ->
     application:set_env(imboy, enterprise_internal_rate_limits, #{
         internal_read => 10000, internal_write => 10000, internal_sso => 10000
     }),
+    ok = enterprise_internal_rate:boot_install(),
     ok = enterprise_internal_rate:ensure_configured(),
     application:set_env(
         imboy, enterprise_internal_cursor_signing_key, <<"intbe02_cursor_key_0123456789abcdef">>

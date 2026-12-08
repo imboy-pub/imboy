@@ -1,0 +1,176 @@
+-module(journal_typing_passthrough_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+%%%===================================================================
+%%% PG30-ACTIONS-24H T-A：journal_restricted（停库）会话对 typing
+%%% （action=message_input）C2C 帧的放行与 fail-closed 边界。
+%%%
+%%% 放行语义：c2c_input 纯内存中继（imboy_syn 定向推送在线会话），
+%%% 双在线实时可达；离线/非好友静默丢弃（无 service_unavailable 回执）。
+%%% 其余 action 维持 fail-closed（service_unavailable）。
+%%%
+%%% 参照 websocket_delivery_parse_tests 风格：不启动 imboy app，
+%%% 分派链上的外部依赖逐一 meck（纯函数直跑）。
+%%%===================================================================
+
+%% 白名单谓词：仅 c2c/message_input 放行。
+journal_allowed_action_whitelist_test() ->
+    ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_input">>)),
+    ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_revoke">>)),
+    ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_read">>)),
+    ?assertNot(message_router_logic:journal_allowed_action(<<"c2g">>, <<"message_input">>)),
+    ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<>>)),
+    ?assertNot(message_router_logic:journal_allowed_action(<<"s2c">>, <<"message_input">>)),
+    ?assertNot(message_router_logic:journal_allowed_action(<<"C2C">>, <<"message_input">>)).
+
+%% journal_restricted 会话 + 心跳 active：typing 帧放行，经 c2c_input 内存中继。
+restricted_typing_frame_is_relayed_test() ->
+    with_frame_mocks(
+        fun() ->
+            State = restricted_state(5),
+            Result = websocket_handler:websocket_handle({text, typing_frame()}, State),
+            %% typing 是 fire-and-forget：放行后无回执帧
+            ?assertMatch({ok, _NewState, hibernate}, Result),
+            receive
+                {typing_sent, ToId, MsgId, Action, Type} ->
+                    ?assertEqual(7, ToId),
+                    ?assertEqual(<<"typ-j1">>, MsgId),
+                    ?assertEqual(<<"message_input">>, Action),
+                    ?assertEqual(<<"c2c">>, Type)
+            after 500 ->
+                ?assert(false, "typing frame was not relayed under journal restriction")
+            end
+        end,
+        #{heartbeat => {active, passthrough}, friend => true, online => true}
+    ).
+
+%% 对端离线：静默丢弃（ok、无回执、无转发）——与既有 c2c_input 语义一致。
+restricted_typing_frame_offline_peer_is_silently_dropped_test() ->
+    with_frame_mocks(
+        fun() ->
+            State = restricted_state(5),
+            Result = websocket_handler:websocket_handle({text, typing_frame()}, State),
+            ?assertMatch({ok, _NewState, hibernate}, Result),
+            receive
+                typing_unexpected -> ?assert(false, "offline peer must not be relayed")
+            after 100 -> ok
+            end
+        end,
+        #{heartbeat => {active, passthrough}, friend => true, online => false}
+    ).
+
+%% 非 whitelist action（如 message_revoke）在 journal_restricted 下仍 fail-closed，
+%% 且不得触发心跳/路由。
+restricted_non_whitelisted_action_stays_fail_closed_test() ->
+    with_frame_mocks(
+        fun() ->
+            State = restricted_state(5),
+            Frame =
+                <<
+                    "{\"id\":\"rev1\",\"type\":\"C2C\",\"from\":\"5\",\"to\":\"7\","
+                    "\"msg_type\":\"custom\",\"action\":\"message_revoke\","
+                    "\"payload\":{}}"
+                >>,
+            Result = websocket_handler:websocket_handle({text, Frame}, State),
+            ?assertMatch({reply, {text, Refusal}, _NewState, hibernate}, Result),
+            {reply, {text, RefusalBin}, _, hibernate} = Result,
+            ?assert(binary:match(RefusalBin, <<"service_unavailable">>) =/= nomatch),
+            receive
+                heartbeat_called -> ?assert(false, "non-whitelisted action must not heartbeat")
+            after 50 -> ok
+            end
+        end,
+        #{heartbeat => {active, notify}, friend => true, online => true}
+    ).
+
+%% 心跳不可用（session lease 失效）：即使 typing 在白名单内也 fail-closed。
+restricted_typing_frame_with_dead_heartbeat_stays_fail_closed_test() ->
+    with_frame_mocks(
+        fun() ->
+            State = restricted_state(5),
+            Result = websocket_handler:websocket_handle({text, typing_frame()}, State),
+            ?assertMatch({reply, {text, Refusal}, _NewState, hibernate}, Result),
+            {reply, {text, RefusalBin}, _, hibernate} = Result,
+            ?assert(binary:match(RefusalBin, <<"service_unavailable">>) =/= nomatch),
+            receive
+                typing_unexpected ->
+                    ?assert(false, "dead heartbeat must block typing relay")
+            after 100 -> ok
+            end
+        end,
+        #{heartbeat => unavailable, friend => true, online => true}
+    ).
+
+%% 非受限会话不受影响：普通会话 typing 依旧走注册表分派（回归对照）。
+unrestricted_typing_frame_still_routes_test() ->
+    with_frame_mocks(
+        fun() ->
+            State = maps:remove(journal_restricted, restricted_state(5)),
+            Result = websocket_handler:websocket_handle({text, typing_frame()}, State),
+            ?assertMatch({ok, _NewState, hibernate}, Result),
+            receive
+                {typing_sent, ToId, _MsgId, _Action, _Type} -> ?assertEqual(7, ToId)
+            after 500 -> ?assert(false, "unrestricted typing must still route")
+            end
+        end,
+        #{heartbeat => {active, passthrough}, friend => true, online => true}
+    ).
+
+%%%===================================================================
+%%% Helpers：纯 meck（不 boot imboy app；分派链其余环节均为纯函数）
+%%%===================================================================
+
+with_frame_mocks(Fun, Opts) ->
+    Mocks = [
+        msg_journal_ws_session,
+        imboy_rate_limit,
+        friend_ds,
+        user_logic,
+        imboy_message_helper
+    ],
+    lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link, passthrough]) end, Mocks),
+    try
+        HeartbeatSpec = maps:get(heartbeat, Opts),
+        ok = meck:expect(msg_journal_ws_session, heartbeat, fun(_Status, St) ->
+            case HeartbeatSpec of
+                unavailable ->
+                    unavailable;
+                {active, passthrough} ->
+                    {active, St};
+                {active, notify} ->
+                    self() ! heartbeat_called,
+                    {active, St}
+            end
+        end),
+        ok = meck:expect(imboy_rate_limit, check, fun(_Bucket, _Uid) -> {ok, 60, 1} end),
+        IsFriend = maps:get(friend, Opts),
+        ok = meck:expect(friend_ds, is_friend, fun(_From, _To) -> IsFriend end),
+        Online = maps:get(online, Opts),
+        ok = meck:expect(user_logic, is_online, fun(_Uid) -> Online end),
+        ok = meck:expect(imboy_message_helper, encode_and_send, fun(ToId, MsgId, Msg, Type) ->
+            self() ! {typing_sent, ToId, MsgId, maps:get(<<"action">>, Msg, <<>>), Type},
+            ok
+        end),
+        Fun()
+    after
+        lists:foreach(fun(M) -> meck:unload(M) end, Mocks)
+    end.
+
+restricted_state(Uid) ->
+    #{
+        current_uid => Uid,
+        did => <<"did-", (integer_to_binary(Uid))/binary>>,
+        dtype => <<"android">>,
+        journal_restricted => true,
+        protocol => json,
+        framing => none
+    }.
+
+%% 与客户端真实 wire 形态一致（message_actions.dart:sendInputStatus）：
+%% msg_type=custom + 顶层 action=message_input + payload.status。
+typing_frame() ->
+    <<
+        "{\"id\":\"typ-j1\",\"type\":\"C2C\",\"from\":\"5\",\"to\":\"7\","
+        "\"msg_type\":\"custom\",\"action\":\"message_input\",\"e2ee\":\"\","
+        "\"payload\":{\"status\":\"start\"}}"
+    >>.

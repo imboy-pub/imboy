@@ -498,7 +498,7 @@ pdict(Key) ->
     end.
 
 generation(Generation, StartSeq) ->
-    #{<<"generation_no">> => Generation, <<"start_seq">> => StartSeq}.
+    #{<<"generation_no">> => Generation, <<"start_seq">> => StartSeq, <<"journal_epoch">> => 0}.
 
 row(MsgId, Seq) ->
     #{

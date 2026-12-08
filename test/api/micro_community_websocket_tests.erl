@@ -43,7 +43,12 @@ denied_generic_timeout_has_no_timer_key_to_clear_test_() ->
 
 ordinary_proplist_reply_preserves_json_and_group_array_is_denied_test_() ->
     ?MC_WITH_MECKS(
-        [{micro_community_access_repo, [{delivery_allowed, 2, fun(20, 7) -> false end}]}], fun() ->
+        [
+            {micro_community_access_repo, [
+                {delivery_allowed_strict, 2, fun(20, 7) -> {ok, false} end}
+            ]}
+        ],
+        fun() ->
             Ordinary = [{<<"type">>, <<"C2C">>}, {<<"to">>, 8}],
             {reply, {text, Bin}, _, hibernate} =
                 websocket_handler:websocket_info({reply, Ordinary}, state()),
@@ -66,7 +71,9 @@ ordinary_proplist_reply_preserves_json_and_group_array_is_denied_test_() ->
 denied_fixture(Delete, Test) ->
     ?MC_WITH_MECKS(
         [
-            {micro_community_access_repo, [{delivery_allowed, 2, fun(20, 7) -> false end}]},
+            {micro_community_access_repo, [
+                {delivery_allowed_strict, 2, fun(20, 7) -> {ok, false} end}
+            ]},
             {ack_retry_cache, [{delete_if_value, 2, Delete}]},
             {websocket_logic, [
                 {send_next, 6, fun(_, _, _, _, _, _) -> erlang:error(unexpected_reschedule) end}

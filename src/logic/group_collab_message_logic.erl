@@ -1,8 +1,11 @@
 -module(group_collab_message_logic).
--export([publish/5]).
+-export([publish/5, publish/6]).
 
 %% 复用群消息持久化、去重、禁言及加密策略；HTTP 调用也必须收到持久化 ACK。
 publish(Gid, Creator, Type, ResourceId, Payload) ->
+    publish(Gid, Creator, Type, ResourceId, Payload, elib_dt:millisecond()).
+
+publish(Gid, Creator, Type, ResourceId, Payload, CreatedAt) ->
     MsgId = message_id(Type, ResourceId),
     Message = #{
         <<"id">> => MsgId,
@@ -10,11 +13,12 @@ publish(Gid, Creator, Type, ResourceId, Payload) ->
         <<"from">> => integer_to_binary(Creator),
         <<"to">> => integer_to_binary(Gid),
         <<"msg_type">> => Type,
-        <<"created_at">> => elib_dt:millisecond(),
+        <<"created_at">> => CreatedAt,
         <<"payload">> => Payload
     },
     try msg_c2g_logic:c2g(MsgId, Creator, Message) of
-        ok -> accepted(MsgId, Message)
+        ok -> accepted(MsgId, Message);
+        {reply, #{<<"id">> := MsgId}} -> {error, message_rejected}
     catch
         Class:_ ->
             logger:warning("Group collaboration message delivery failed: ~p", [Class]),
@@ -23,8 +27,12 @@ publish(Gid, Creator, Type, ResourceId, Payload) ->
 
 accepted(MsgId, Message) ->
     receive
-        {reply, #{<<"id">> := MsgId, <<"type">> := <<"C2G_SERVER_ACK">>}} -> {ok, Message};
-        {reply, #{<<"id">> := MsgId}} -> {error, message_rejected}
+        {Tag, #{<<"id">> := MsgId, <<"type">> := <<"C2G_SERVER_ACK">>}} when
+            Tag =:= reply; Tag =:= journal_commit_ack
+        ->
+            {ok, Message};
+        {reply, #{<<"id">> := MsgId}} ->
+            {error, message_rejected}
     after 0 -> {error, message_not_accepted}
     end.
 

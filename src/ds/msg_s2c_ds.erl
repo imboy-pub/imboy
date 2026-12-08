@@ -514,9 +514,11 @@ read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict, Advance
 %% @private Keep authorization, deterministic-deny marking, and uncertain errors
 %% as separate outcomes without nesting the per-row accumulator logic.
 classify_s2c_delivery(Uid, Msg, {KeepAcc, DropAcc, ErrAcc}) ->
-    case micro_community_access_ds:delivery_allowed_strict(
-        Uid, Msg#{<<"type">> => <<"S2C">>}
-    ) of
+    case
+        micro_community_access_ds:delivery_allowed_strict(
+            Uid, Msg#{<<"type">> => <<"S2C">>}
+        )
+    of
         {ok, true} ->
             {[Msg | KeepAcc], DropAcc, ErrAcc};
         {ok, false} ->

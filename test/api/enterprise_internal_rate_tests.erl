@@ -23,6 +23,7 @@ setup_rate() ->
     {ok, _} = application:ensure_all_started(throttle),
     PreviousPolicies = [{B, throttle:configuration(B)} || B <- ?BUCKETS],
     application:set_env(imboy, enterprise_internal_rate_limits, ?TEST_RATES),
+    ok = enterprise_internal_rate:boot_install(),
     ok = enterprise_internal_rate:ensure_configured(),
     {Running, PreviousLimits, PreviousPolicies}.
 

@@ -25,7 +25,8 @@ permission_errors_test_() ->
             fun(_) -> ?_test(forward_failure_is_denied()) end,
             fun(_) -> ?_test(c2c_relationship_failure_preserves_retry()) end,
             fun(_) -> ?_test(read_receipt_failure_is_denied()) end,
-            fun(_) -> ?_test(webrtc_failure_is_denied()) end
+            fun(_) -> ?_test(webrtc_failure_is_denied()) end,
+            fun(_) -> ?_test(webrtc_pool_shutdown_is_not_cached()) end
         ]
     ].
 setup() ->
@@ -102,7 +103,9 @@ c2c_relationship_failure_preserves_retry() ->
         MsgId = <<"fixture">>,
         Send = fun() -> msg_c2c_logic:c2c(MsgId, 1, #{<<"to">> => <<"2">>}) end,
         ?assertMatch(
-            {reply, #{<<"type">> := <<"S2C">>, <<"id">> := <<>>, <<"action">> := <<"service_unavailable">>}},
+            {reply, #{
+                <<"type">> := <<"S2C">>, <<"id">> := <<>>, <<"action">> := <<"service_unavailable">>
+            }},
             Send()
         ),
         ?assertEqual(undefined, depcache:get({check_relationship3, 2, 1}, imboy_cache)),
@@ -111,7 +114,9 @@ c2c_relationship_failure_preserves_retry() ->
             {ok, [#{<<"is_friend">> => true, <<"in_denylist">> => true}]}
         end),
         ?assertMatch(
-            {reply, #{<<"type">> := <<"S2C">>, <<"id">> := MsgId, <<"action">> := <<"in_denylist">>}},
+            {reply, #{
+                <<"type">> := <<"S2C">>, <<"id">> := MsgId, <<"action">> := <<"in_denylist">>
+            }},
             Send()
         )
     end).
@@ -126,7 +131,22 @@ read_receipt_failure_is_denied() ->
 webrtc_failure_is_denied() ->
     with_message_mocks(fun() ->
         ?assertMatch(
-            {reply, #{<<"action">> := <<"in_denylist">>}},
+            {reply, #{<<"action">> := <<"service_unavailable">>}},
             webrtc_ws_logic:event(1, 2, <<"fixture">>, <<"{}">>)
-        )
+        ),
+        ?assertEqual(undefined, depcache:get({check_directional_relationship, 2, 1}, imboy_cache))
     end).
+
+webrtc_pool_shutdown_is_not_cached() ->
+    meck:expect(elib_pg, query, fun(_, [2, 1]) ->
+        meck:exception(exit, {shutdown, {gen_server, call, [pgsql, {take_member, 0}, infinity]}})
+    end),
+    ?assertMatch(
+        {reply, #{<<"action">> := <<"service_unavailable">>}},
+        webrtc_ws_logic:event(1, 2, <<"fixture">>, <<"{}">>)
+    ),
+    ?assertEqual(undefined, depcache:get({check_directional_relationship, 2, 1}, imboy_cache)),
+    meck:expect(elib_pg, query, fun(_, [2, 1]) ->
+        {ok, [#{<<"is_friend">> => true, <<"in_denylist">> => false}]}
+    end),
+    ?assertEqual({true, false}, friend_ds:check_directional_relationship_result(2, 1)).

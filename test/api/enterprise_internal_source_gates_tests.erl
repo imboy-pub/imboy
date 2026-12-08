@@ -155,6 +155,7 @@ t_bucket_lifecycle() ->
         %% throttle 语义：remaining = Limit - Count（首消费后 Limit-1）；
         %% enterprise_internal_rate:check 投影为 {ok, Remaining}（二元组），
         %% throttle:peek 原样三元组
+        ok = enterprise_internal_rate:boot_install(),
         Key = {internal_read, <<"lifecycle:probe">>},
         {ok, 999} = enterprise_internal_rate:check(internal_read, Key),
         {ok, 999, _} = throttle:peek(internal_read, Key),

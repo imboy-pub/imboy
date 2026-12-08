@@ -27,7 +27,7 @@ in-flight invalidation.
 Semantics: best-effort. Callers never block and never fail — the PG
 revocation record and the local session teardown (kick / heartbeat
 close) proceed regardless. If the Journal is unavailable the rotation
-retries in the background until the lease TTL upper bound (30 minutes)
+retries in the background until the lease TTL upper bound (600 minutes)
 expires; past that every in-flight lease has expired anyway.
 
 Retry policy table (`set_lease_fence` error shapes, M04J §9):
@@ -46,7 +46,7 @@ Retry policy table (`set_lease_fence` error shapes, M04J §9):
 
 -define(MAX_CAS_ATTEMPTS, 16).
 %% = max lease TTL; past it in-flight leases expired anyway
--define(RETRY_DEADLINE_MS, 1800000).
+-define(RETRY_DEADLINE_MS, 36000000).
 -define(RETRY_BACKOFF_MS, 1000).
 -define(RETRY_BACKOFF_CAP_MS, 30000).
 

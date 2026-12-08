@@ -63,7 +63,13 @@ authorized_pending_query_test_() ->
                 {'query', 2, fun(Sql, Params) ->
                     assert_generation_acl(Sql),
                     ?assertEqual([42, 25], Params),
-                    {ok, [#{<<"msg_id">> => <<"new-generation">>}]}
+                    {ok, [
+                        #{
+                            <<"msg_id">> => <<"new-generation">>,
+                            <<"journal_group_id">> => 101,
+                            <<"journal_epoch">> => 0
+                        }
+                    ]}
                 end}
             ]}
         ],
@@ -114,7 +120,9 @@ authorized_pending_count_uses_same_acl_test_() ->
                     %% LIMIT 1（791b8817 discussion 谓词）不属分页，允许
                     ?assertEqual(nomatch, binary:match(Sql, <<"LIMIT $">>)),
                     ?assertEqual([42], Params),
-                    {ok, [#{<<"count">> => 3}]}
+                    {ok, [
+                        #{<<"count">> => 3, <<"journal_group_id">> => 101, <<"journal_epoch">> => 0}
+                    ]}
                 end}
             ]}
         ],
@@ -165,7 +173,13 @@ composite_cursor_page_and_count_keep_acl_test_() ->
                             {ok, []};
                         [42, At, Id] ->
                             ?assertEqual(nomatch, binary:match(Sql, <<"LIMIT $">>)),
-                            {ok, [#{<<"count">> => 3}]}
+                            {ok, [
+                                #{
+                                    <<"count">> => 3,
+                                    <<"journal_group_id">> => 101,
+                                    <<"journal_epoch">> => 0
+                                }
+                            ]}
                     end
                 end}
             ]}

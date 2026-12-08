@@ -31,6 +31,7 @@
     channel => {invalidate, false},
     channel_subs => {invalidate, true},
     check_relationship3 => {invalidate, true},
+    check_directional_relationship => {invalidate, true},
     config5 => {invalidate, true},
     conv_deleted => {invalidate, true},
     friend_rel_dep => {invalidate, false},

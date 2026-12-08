@@ -253,7 +253,9 @@ positive_delay_chain_delivers_each_current_v2_message_test_() ->
     ?WITH_MECKS(
         log_mocks() ++
             [
-                {micro_community_access_repo, [{delivery_allowed, 2, fun(9, 1) -> true end}]},
+                {micro_community_access_repo, [
+                    {delivery_allowed_strict, 2, fun(9, 1) -> {ok, true} end}
+                ]},
                 {ack_retry_cache, [
                     {'delete_if_value', 2, fun(_, _) -> true end},
                     {'get', 1, fun(_) -> undefined end}
@@ -284,7 +286,9 @@ positive_delay_chain_delivers_each_current_v2_message_test_() ->
                 end,
                 [[10000, 20000], [20000], []]
             ),
-            ?assertEqual(3, meck:num_calls(micro_community_access_repo, delivery_allowed, [9, 1]))
+            ?assertEqual(
+                3, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [9, 1])
+            )
         end
     ).
 
@@ -1248,7 +1252,9 @@ revoked_group_retry_is_denied_without_send_test_() ->
     ?WITH_MECKS(
         log_mocks() ++
             [
-                {micro_community_access_repo, [{delivery_allowed, 2, fun(9, 1) -> false end}]},
+                {micro_community_access_repo, [
+                    {delivery_allowed_strict, 2, fun(9, 1) -> {ok, false} end}
+                ]},
                 {ack_retry_cache, [
                     {delete_if_value, 2, fun({1, <<"did">>, <<"revoked">>}, revoked_ref) ->
                         true
@@ -1264,7 +1270,9 @@ revoked_group_retry_is_denied_without_send_test_() ->
             Msg = jsone:encode(#{<<"id">> => <<"revoked">>, <<"type">> => <<"C2G">>, <<"to">> => 9}),
             Info = {timeout, revoked_ref, {[100], {1, <<"did">>, <<"revoked">>}, Msg}},
             ?assertEqual({ok, State, hibernate}, websocket_handler:websocket_info(Info, State)),
-            ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed, [9, 1])),
+            ?assertEqual(
+                1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [9, 1])
+            ),
             ?assertEqual(1, meck:num_calls(ack_retry_cache, delete_if_value, 2)),
             ?assertEqual(0, meck:num_calls(message_ds, send_next, 6))
         end

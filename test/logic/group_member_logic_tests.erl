@@ -234,6 +234,29 @@ join_group_with_undefined_max_test_() ->
 %% leave/3 测试
 %% ===================================================================
 
+leave_reports_fence_and_precheck_outage_test_() ->
+    fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_pg, [{with_tx, 1, fun(_) -> {rollback, journal_group_authority_fenced} end}]},
+                {group_member_ds, [
+                    {get_member_info, 3, fun(_, _, _) -> {error, no_connection} end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(
+                    {error, <<"service_unavailable">>}, group_member_logic:leave(10, 1, 10)
+                ),
+                ?assertEqual(
+                    {error, <<"service_unavailable">>}, group_member_logic:admin_kick(10, 1, 11)
+                ),
+                ?assertEqual(
+                    {error, <<"service_unavailable">>}, group_member_logic:leave(10, 1, 11)
+                )
+            end
+        )
+    end.
+
 leave_success_test_() ->
     ?WITH_MECKS(
         [
