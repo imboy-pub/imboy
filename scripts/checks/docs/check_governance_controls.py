@@ -170,11 +170,16 @@ def audit_gitcode_workflow(root: Path) -> list[str]:
                 r"\|\|\s*(?:true|echo\s+0|exit\s+0)\b", command
             ):
                 errors.append(f"GitCode {name}: step {index} may mask failure")
+        commands = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
         if name == "governance-controls":
-            commands = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
-            for required_text in ("test_governance_controls.py", "check_governance_controls.py", "ATOMGIT_EVENT_PATH"):
-                if required_text not in commands and required_text not in file.read_text(encoding="utf-8"):
-                    errors.append(f"GitCode governance-controls missing {required_text}")
+            required_texts = ("test_governance_controls.py", "check_governance_controls.py", "ATOMGIT_EVENT_PATH")
+        elif name == "architecture-gates":
+            required_texts = ("file_size_ratchet.py", "1200", "2000", "ATOMGIT_EVENT_PATH")
+        else:
+            required_texts = ()
+        for required_text in required_texts:
+            if required_text not in commands and required_text not in file.read_text(encoding="utf-8"):
+                errors.append(f"GitCode {name} missing {required_text}")
     return errors
 
 
