@@ -112,7 +112,51 @@ run_suite(Conn) ->
         Good4 = action_event(Partition, 4, read_event(Uid, Peer, Did, [Target2])),
         ?assertEqual(ok, project_batch(Partition, [Corrupt, Good4])),
         ?assertEqual({ok, 1}, read_row_count(Conn, Target2, Uid)),
-        ?assertMatch({ok, [#{<<"last_partition_seq">> := 4}]}, checkpoint_row(Conn, Partition))
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 4}]}, checkpoint_row(Conn, Partition)),
+
+        %% --- PG30-ACTIONS-24H 整合: mixed read+revoke batch -----------------
+        %% 统一折叠的关键契约：read（T-B，DS 直落）与 revoke（T-C，decode
+        %% 回落短事务）在同一 act: 分区页内交错时——(a) 混批一次成功，共享
+        %% 检查点推进到页尾；(b) revoke 目标未落库时整批 {error, ...} 重试，
+        %% PG 检查点停住（不跳过任何一方的动作），read 的 DS 写已在重试前
+        %% 生效（at-least-once），目标落库后重放收敛、检查点推进到页尾。
+        NowMs = elib_dt:millisecond(),
+        TRevoke = <<"act-mixed-rev-", (integer_to_binary(Uid))/binary>>,
+        ok = insert_target(Conn, TRevoke, Uid, Peer, 1, NowMs - 60000),
+        TRead1 = integer_to_binary(elib_tsid:generate(msg_store)),
+        TRead2 = integer_to_binary(elib_tsid:generate(msg_store)),
+        MixedBatch = [
+            action_event(Partition, 5, read_event(Uid, Peer, Did, [TRead1])),
+            revoke_event(Partition, 6, TRevoke, <<"mixed-rev-1">>, NowMs - 60000, NowMs),
+            action_event(Partition, 7, read_event(Uid, Peer, Did, [TRead2]))
+        ],
+        ?assertEqual(ok, project_batch(Partition, MixedBatch)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, TRead1, Uid)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, TRead2, Uid)),
+        ?assertMatch({ok, [_]}, receipt_row(Conn, <<"mixed-rev-1">>)),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
+
+        %% --- 混批 + 目标未落库: 整批重试不丢动作，检查点停住 ---------------
+        TPending = <<"act-mixed-pend-", (integer_to_binary(Uid))/binary>>,
+        TRead3 = integer_to_binary(elib_tsid:generate(msg_store)),
+        PendingMixed = [
+            action_event(Partition, 8, read_event(Uid, Peer, Did, [TRead3])),
+            revoke_event(Partition, 9, TPending, <<"mixed-rev-2">>, NowMs - 60000, NowMs)
+        ],
+        ?assertMatch(
+            {error, {act_projection_failed, _, {act_target_pending, TPending}}},
+            project_batch(Partition, PendingMixed)
+        ),
+        %% 检查点停在上一成功页尾（9 未越、8 未记）——重试从 7 重放。
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
+        %% read 的 DS 写即时生效（at-least-once；重试侧幂等重放）。
+        ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
+        %% 目标落库后同一批重放收敛：revoke 走 duplicate receipt 幂等路径。
+        ok = insert_target(Conn, TPending, Uid, Peer, 2, NowMs - 60000),
+        ?assertEqual(ok, project_batch(Partition, PendingMixed)),
+        ?assertMatch({ok, [_]}, receipt_row(Conn, <<"mixed-rev-2">>)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition))
     after
         cleanup_rows(Conn, Uid, Peer, Did, Partition, [Target1, Target2, Target3])
     end.
@@ -163,6 +207,77 @@ ack_event(Uid, Peer, Did, MsgIds) ->
         <<"correlation">> => <<"proj-corr">>,
         <<"event_id">> => msg_journal_c2c_action:action_event_id(Uid, Peer, <<"ack">>, MsgIds)
     }.
+
+%% T-C revoke payload (message.c2c.action.v1, revoke semantics) — decode falls
+%% through the unified fold's read/ack decoder into the revoke/edit short tx.
+revoke_payload(Uid, Peer, Did, Target, RequestMsgId, ClaimedCreatedAt, JudgedAt) ->
+    #{
+        <<"env">> => <<"pro">>,
+        <<"uid">> => Uid,
+        <<"peer">> => Peer,
+        <<"did">> => Did,
+        <<"action">> => <<"revoke">>,
+        <<"target_msg_id">> => Target,
+        <<"request_msg_id">> => RequestMsgId,
+        <<"target_created_at">> => ClaimedCreatedAt,
+        <<"content">> => <<>>,
+        <<"judged_at">> => JudgedAt,
+        <<"protocol_version">> => 1,
+        <<"event_id">> => <<"act-mixed-", RequestMsgId/binary>>
+    }.
+
+revoke_event(Partition, Seq, Target, RequestMsgId, ClaimedCreatedAt, JudgedAt) ->
+    Uid = uid_from_partition(Partition),
+    Peer = peer_from_partition(Partition),
+    Payload = revoke_payload(
+        Uid, Peer, <<"act-projection-device">>, Target, RequestMsgId, ClaimedCreatedAt, JudgedAt
+    ),
+    #{
+        partition_key => Partition,
+        partition_seq => Seq,
+        event_type => <<"message.c2c.action.v1">>,
+        event_id => <<"act-mixed-", RequestMsgId/binary>>,
+        producer_id => <<"c2c_action_revoke_edit_service">>,
+        payload => jsone:encode(Payload, [native_utf8])
+    }.
+
+uid_from_partition(Partition) ->
+    [_, UidBin, _PeerBin] = binary:split(Partition, <<":">>, [global]),
+    binary_to_integer(UidBin).
+
+peer_from_partition(Partition) ->
+    [_, _UidBin, PeerBin] = binary:split(Partition, <<":">>, [global]),
+    binary_to_integer(PeerBin).
+
+%% One unprocessed staging row per revoke target — the authoritative lookup the
+%% projection re-checks the window against (same as the T-C projection suite).
+insert_target(Conn, MsgId, Uid, Peer, ConvSeq, CreatedAtMs) ->
+    {ok, _} =
+        elib_pg:execute(
+            Conn,
+            <<
+                "INSERT INTO public.msg_store_staging "
+                "(id,type,msg_id,msg_type,payload,from_id,to_id,conv_seq,created_at,server_ts) "
+                "VALUES ($1,'c2c',$2,'text','{}'::jsonb,$3,$4,$5,$6,$7)"
+            >>,
+            [
+                elib_tsid:generate(msg_store),
+                MsgId,
+                Uid,
+                Peer,
+                ConvSeq,
+                elib_dt:to_rfc3339(CreatedAtMs),
+                elib_dt:to_rfc3339(CreatedAtMs)
+            ]
+        ),
+    ok.
+
+receipt_row(Conn, RequestId) ->
+    elib_pg:query(
+        Conn,
+        <<"SELECT consumed_at FROM public.c2c_action_receipt WHERE request_id=$1">>,
+        [RequestId]
+    ).
 
 partition_key(Uid, Peer) ->
     <<"act:", (integer_to_binary(Uid))/binary, ":", (integer_to_binary(Peer))/binary>>.
@@ -220,7 +335,7 @@ checkpoint_row(Conn, Partition) ->
         [?CONSUMER, Partition]
     ).
 
-cleanup_rows(Conn, Uid, _Peer, _Did, Partition, MsgIds) ->
+cleanup_rows(Conn, Uid, Peer, _Did, Partition, MsgIds) ->
     {ok, _} = elib_pg:execute(
         Conn,
         <<"DELETE FROM public.msg_read WHERE to_uid=$1 AND msg_id = ANY($2::varchar[])">>,
@@ -235,6 +350,16 @@ cleanup_rows(Conn, Uid, _Peer, _Did, Partition, MsgIds) ->
         Conn,
         <<"DELETE FROM public.msg_delivery WHERE to_uid=$1 AND msg_id = ANY($2::varchar[])">>,
         [Uid, MsgIds]
+    ),
+    {ok, _} = elib_pg:execute(
+        Conn,
+        <<"DELETE FROM public.msg_store_staging WHERE type='c2c' AND from_id=$1 AND to_id=$2">>,
+        [Uid, Peer]
+    ),
+    {ok, _} = elib_pg:execute(
+        Conn,
+        <<"DELETE FROM public.c2c_action_receipt WHERE actor_uid=$1 AND peer_uid=$2">>,
+        [Uid, Peer]
     ),
     {ok, _} = elib_pg:execute(
         Conn,
