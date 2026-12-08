@@ -174,7 +174,9 @@ sys_http(State, Method, Path, Body, Extra) ->
     Port = maps:get(port, State),
     Sso = maps:get(sso, State),
     Full = full_credential(Sso),
-    Headers = Extra#{<<"x-imboy-organization">> => maps:get(ext_org, Sso)},
+    %% merge 语义：调用方可经 Extra 覆盖组织头（INT-51 字节相等负例需
+    %% body==header 成对换目标）
+    Headers = maps:merge(#{<<"x-imboy-organization">> => maps:get(ext_org, Sso)}, Extra),
     intbe02_http_support:http(Port, Method, Path, Body, Headers#{signed_credential => Full}).
 
 %% 铸造一份合法断言 + 请求 body。Opts（二进制键）覆盖：

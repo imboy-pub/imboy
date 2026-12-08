@@ -2,6 +2,11 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-08T22:0xZ — CP-3
+
+- DONE: **T-12b INT-51..55 套件 23/23 全绿**（EVD-006；IDEFC-003 升格 CONFIRMED；CD-029/030 新开）
+- system 腿进度：GI-31 ✓ INT-51 ✓ INT-52 ✓ INT-53 ✓ INT-54(参数/幂等门 ✓，正例回放=T-12b2 待 bot_delivery 列名核实) INT-55 ✓ INT-56=T-12c 待做
+- 下一步唯一动作: T-12b2+T-12c（INT-54 正例回放 + INT-56 CS 会话夹具）；或 P04 组 HTTP 参数负例缺口——任一独立可执行
 ## 2026-12-08T21:5xZ — CP-2
 
 - DONE: T-01..04（四路盘点全返回）；T-05 第一批（ENDPOINT_MATRIX/PARAMETER_MATRIX/INVENTORY/CONTRACT_DRIFT CD-001..028+IDEFC-001..004/CASE_CATALOG.tsv 23 行）；**T-12a GI-31 参数矩阵卡全绿**（21 例 EXECUTED_PASS，EVD-005）

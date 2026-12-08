@@ -71,6 +71,15 @@
   8. eunit 无 skip 语义（仓内先例 talk_record_attachment_lifecycle_tests:34）→ 生成器让位
 - **环境重大事件**：umbrella `_task_worktrees` 间歇 iCloud 驱逐（记忆已知坑本轮再实证：后台跑 cd ENOENT 空日志退出）→ **worktree 已迁 `/private/tmp/imboy-intapi-cov`**，迁移后修复 .d/test-compile-files 烙印旧绝对路径
 
+## EVD-006 — T-12b INT-51..55 system 腿套件全绿（2026-12-08T22:0xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_webhook_system_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/t12b_r8.log`（`All 23 tests passed.`，MAKE_EXIT=0）
+- 新文件：`test/api/enterprise_webhook_system_param_http_tests.erl`（23 例）；support 增强：`sys_http/5`（header merge 语义）+ mint iat_abs/exp_abs
+- 覆盖：INT-51 六例（valid+pending 行 DB 断言/字节相等负例/缺键/多余键/replay 无重复行/同 key 异 body 409）；INT-52 八例（valid v1+secret_once+配置行 DB 断言/缺 url/缺 events/空 events/未知事件/超长 url/**IDEFC-003 复现（合法枚举 400）**/同 key 重放不 bump version）；INT-53 四例（无配置 404/valid 信封无 summary/page_size=51/legacy 门缺位 CD-029）；INT-54 三例（坏 id 404/未知 id/缺幂等键）；INT-55 三例（无配置 400 CD-030/valid+幂等重放同投递 id）
+- 关键真值发现（全部已断言+入 CD）：with_public_dns 只替身精确主机 oa.customer.example.com；INT-51 body 与 X-Imboy-Organization 逐字节相等（换目标必须成对换头）；request_tx ON CONFLICT DO NOTHING（种子行占位则落 existing 分支）；INT-52 重放=首建存储响应原样回放（含 secret_once 快照）；INT-55 投递时 SSRF 重新钉扎（需 DNS 窗口）
+- 迭代 r1..r8 全留痕 /tmp/intapi-cov-a1/t12b_r*.log
+
 ## 后续收据
 
-（T-12b.. 各自追加于此）
+（T-12c.. 各自追加于此）

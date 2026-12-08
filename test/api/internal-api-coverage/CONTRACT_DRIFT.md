@@ -51,11 +51,14 @@
 | CD-027 | OPEN(信息) | INT-50 | link_card.url 必填无 2048 上限（OpenAPI 已自述=实现语义非缺陷） | params-c.md §INT-50 | 矩阵登记 |
 | CD-028 | OPEN(代码质量) | GI-31/repo | 生产路径遗留调试输出：`BE10DBG` io:format ×2（enterprise_sso_logic.erl verify_order 与 enterprise_sso_repo:decorate_secret） | logic:210 附近 / repo:46-50 | 呈属主清理（本 RUN 不动产品代码） |
 
+| CD-029 | OPEN(信息) | INT-53/54 | system 腿行为漂移：INT-53 未挂 App 族 page/size 拒收门（page=1 静默忽略返 200，App INT-23 有 cursor_required_v1）；INT-54 非数字 delivery_id 不做 400 形校验、走查无 404（无 oracle 一致） | T-12b 套件真值断言注释（enterprise_webhook_system_param_http_tests） | 合同是否收口 system 腿分页/形校验呈属主 |
+| CD-030 | OPEN | INT-55 | 无配置时 test-delivery 返 400 invalid_request，契约记录 404——错误码语义漂移 | t55_before_config 真值断言（CD-030 注释） | 呈属主拍板合同修订 |
+
 ## IMPLEMENTATION_DEFECT 候选（代码读证，待 HTTP 复现后定案）
 
 | ID | 状态 | API | 描述 | 证据 | 复现计划 |
 |---|---|---|---|---|---|
 | IDEFC-001 | CANDIDATE | INT-16 | ibs_ 域请求 → logic 硬取 `application_id`（ibs_ Ctx 无此键）→ badarg 500；与 routes 双域声明矛盾 | `enterprise_directory_repo:page_mappings_tx/5`（params-b.md §INT-16） | P05 阶段真 HTTP ibs_ 腿复现（预期 500/错误信封取证） |
 | IDEFC-002 | CANDIDATE | INT-16 | body workspace_id 过滤不生效：SQL 只按 org+app 过滤，workspace_id 仅进游标绑定，行集不收窄；且无 INT-17 同款边界校验 | 同上 | P05 阶段双 workspace 夹具复现（跨 W 行集不收窄取证） |
-| IDEFC-003 | CANDIDATE | INT-52/INT-12 | 合法枚举 status 的 JSON binary 值被 status_of/1 拒绝（仅原子匹配）→ 合法请求恒 400 | wh_logic:1840-1842,2050 | T-12b system 腿卡以合法枚举 PUT 复现（预期 400 + 取证响应体） |
+| IDEFC-003 | **CONFIRMED(HTTP 复现)** | INT-52 | 合法枚举 status="enabled" 的 JSON binary 值被 status_of/1 拒绝（仅原子匹配）→ 合法请求恒 400 invalid_request | t12b_r1..r8 T52STATUSDBG + INT-52-PARAM-007 真值断言（缺陷修复后该例应改断 200） | 呈属主修 status_of/1（binary 匹配）；INT-12 同构待复现 |
 | IDEFC-004 | **CONFIRMED(HTTP 复现)** | GI-31 | 缺失 `code_challenge` 的合法负例使 handler 在 5 元组检查处 `byte_size(undefined)` badarg → **500 crash**（`enterprise_sso_issue_handler.erl:35`；元组元素无条件求值，合同应为 400 assertion_format_invalid）。响应侧无错误信封，cowboy 直接 500 | t12a_gi31_r6.log CRASH REPORT（cowboy_stream_h:request_process / issue/3）+ PARAM-004 复现请求 | 呈属主修 handler（改串联 guard）；测试侧 PARAM-004 按合同 400 期望标 skip=BLOCKED，缺陷修复后解锁 |
