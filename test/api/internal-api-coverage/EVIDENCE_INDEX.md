@@ -181,3 +181,14 @@
 - INT-15：bind-then-revoke（bind_tx 临时 ext↔ALICE）→200 removed+revoked=true+软删行 status=removed+审计 identity.mapping.revoked/缺/非 binary/257B→400/未知→404 no-oracle/缺幂等键 400/重放存证/异 body 409
 - INT-16：valid 默认页（items+page_size=50+has_more+next_cursor 全断言）/page_size 0/101/字符串→400/ws_id 负数→400/垃圾 cursor→400（CURSOR-V2 不回显原因）/valid ws 过滤→200 页形
 - IDEFC-001/002（ibs_ 域 500+workspace 过滤失效）留 P10 ibs_ 卡复现——本卡 App 域先钉
+
+## EVD-018 — T-08/P05b INT-17 directory/users + INT-18/19 group read/patch 21 例全绿（2026-12-09T04:5xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_group_read_patch_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p05b_r1.log`（净稿首跑 `All 21 tests passed.` MAKE_EXIT=0，foreign-ws 例为 403/404 双真值容忍）→ 钉死后 `/tmp/intapi-cov-a1/p05b_r2.log`（`All 21 tests passed.` MAKE_EXIT=0）
+- 新文件：`test/api/enterprise_group_read_patch_param_http_tests.erl`（INT-17×7 + INT-18×5 + INT-19×9=21；setup 经真实 INT-04 建 patch-group 存 patch_group_id）
+- INT-17：默认页形 page_size=50+四键/items 四字段全断言/page_size 0、101/垃圾 cursor/ws_id 负数→400/own ws→200 页形/**foreign ws（Org_B）→403 organization_boundary_violation（r1 实证+代码链钉死：workspace_tx 跨 org→org_boundary→reply 403）**
+- INT-18：INT-04 群详情→200 七键+origin{application_id,workspace_id,status,mine=true}+owner H_A1 role=4 行/grp_human（无 origin 行）→**origin=null 真值**/未知 995300999→404/非数字段→400 middleware 白名单/归档群（临时 995303 挂 WS_A2 status=0，整型列字面量 SQL，try-after 删除恢复）→404
+- INT-19：valid title→200 updated+DB 行+审计 group.updated(detail.title_changed=true)/空 body→400 empty_update/title 201B、intro 2001B、title null→400/未知键 allowlist 静默丢→200（ws/members 未被改写断言）/缺幂等键→400/重放存证（digest 具体群路径）/异 body→409
+- 环境事件：r2 首试 setup 失败 **PG 53100 disk_full**（`/tmp/intapi-cov-a1/p05b_r2.log` 首段；Docker 卷近满）——清 63 个本车道历史 `inttest_intbe02%` disposable 库（2.5GB，`/tmp/intapi-cov-a1/drop_stale_inttest.sql`）后复跑绿；`inttest_imboy%` 前缀=他车道产物**未碰**
+- RUN 累计 **240 例真 HTTP 绿**（219+21）；CASE_CATALOG 242 行零占位

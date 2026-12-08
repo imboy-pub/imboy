@@ -98,3 +98,11 @@
 ## EVIDENCE 登记
 
 见 EVIDENCE_INDEX.md（每条含实际命令、退出码、SHA、日志路径）。
+
+## 2026-12-09T04:5xZ — CP-15
+
+- DONE: T-08/P05b 前半（INT-17/18/19 = EVD-018 21 例全绿 r2；CASE_CATALOG 21 行填齐零占位；foreign-ws 403 真值钉死）
+- IN_PROGRESS: T-08 余 INT-20..23（params-b.md 顺次：INT-20 member_roles/INT-21 归档/INT-22..23 directory sync 族）
+- 提交: 本卡独立 commit（见 git log，test(enterprise/group) 主题）
+- 环境事实: PG(4323/Docker 卷) 曾 disk_full(53100)——已清本车道 63 个 disposable 库；`inttest_imboy%` 他车道库未碰
+- 下一步唯一动作: P05b 余卡——INT-20..23 参数矩阵（params-b.md :100 起顺次，复用 group/directory 骨架）
