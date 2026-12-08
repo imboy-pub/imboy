@@ -1,5 +1,10 @@
 # Internal API v1 — 变更记录
 
+## Unreleased — Integration directory reconciliation authority
+
+- Align integration-system directory reads with the binding authorization contract: an enabled, non-revoked, unexpired binding to an active organization is sufficient; Owner confirmation remains an optional governance/claim path and is not a read prerequisite.
+- This does not grant Owner/admin privileges or alter organization ownership.
+
 当前 Internal v1 使用 HMAC-SHA256 签名认证，50 个操作、35 条路径。
 
 ## Unreleased — 补齐 INT-50 企业频道消息合同

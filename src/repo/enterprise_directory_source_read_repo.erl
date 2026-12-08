@@ -16,7 +16,7 @@ authority(#{source_kind := integration_system}) ->
         " WHERE s.id=$1 AND c.id=$2 AND s.status='active' AND c.status='active'"
         " AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())"
         " AND b.organization_id=o.organization_id AND b.external_organization_id=o.external_organization_id"
-        " AND b.enabled AND b.confirmed_owner_user_id IS NOT NULL AND b.revoked_at IS NULL"
+        " AND b.enabled AND b.revoked_at IS NULL"
         " AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()))"
     >>;
 authority(_) ->
