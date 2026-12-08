@@ -262,19 +262,29 @@ class GovernanceControlsTests(unittest.TestCase):
             root = Path(tmp)
             workflow = root / ".gitcode/workflows/quality.yml"
             workflow.parent.mkdir(parents=True)
-            workflow.write_text(
-                "jobs:\n"
-                "  migrations:\n    steps:\n      - run: bash migration.sh\n"
-                "  architecture-gates:\n    steps:\n"
-                "      - run: grep pattern file || true\n"
-                "      - run: python3 scripts/checks/file_size_ratchet.py --base-ref \"$BASE_SHA\" # production 1200 / tests 2000; ATOMGIT_EVENT_PATH\n"
-                "  governance-controls:\n    steps:\n"
-                "      - run: python3 -m unittest discover -s test/scripts -p test_governance_controls.py\n"
-                "      - run: python3 scripts/checks/docs/check_governance_controls.py\n"
-                "      - run: test -n \"$ATOMGIT_EVENT_PATH\"\n",
-                encoding="utf-8",
-            )
+            source = Path(__file__).resolve().parents[2] / ".gitcode/workflows/quality.yml"
+            spec = yaml.safe_load(source.read_text())
+            steps = spec["jobs"]["architecture-gates"]["steps"]
+            steps.append({"run": "grep pattern file || true"})
+            workflow.write_text(yaml.safe_dump(spec), encoding="utf-8")
             self.assertEqual([], guard.audit_gitcode_workflow(root))
+
+    def test_gitcode_workflow_requires_documented_events_and_checker_step_context(self):
+        path = Path(".gitcode/workflows/quality.yml")
+        source = Path(__file__).resolve().parents[2] / path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / path).parent.mkdir(parents=True)
+            spec = yaml.safe_load(source.read_text())
+            spec[True]["pull_request"]["types"] = ["opened", "reopened", "updated", "labeled", "unlabeled"]
+            for step in spec["jobs"]["architecture-gates"]["steps"]:
+                if "file_size_ratchet.py --base-ref" in step.get("run", ""):
+                    del step["env"]["ATOMGIT_EVENT_PATH"]
+            (root / path).write_text(yaml.safe_dump(spec), encoding="utf-8")
+            errors = guard.audit_gitcode_workflow(root)
+            for activity in ("open", "reopen", "update"):
+                self.assertIn(f"GitCode pull_request missing activity {activity}", errors)
+            self.assertTrue(any("checker step must map atomgit.event_path" in err for err in errors))
 
     def test_gitcode_governance_job_rejects_success_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:

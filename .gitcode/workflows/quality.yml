@@ -20,7 +20,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    types: [opened, updated, reopened, labeled, unlabeled]
+    types: [open, reopen, update, labeled, unlabeled]
     branches: [main, dev]
   workflow_dispatch:
 
@@ -39,7 +39,10 @@ jobs:
         run: python3 -m pip install --user PyYAML==6.0.2
 
       - name: 治理门禁正向/负向回归测试
-        run: python3 -m unittest discover -s test/scripts -p 'test_governance_controls.py' -v
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s test/scripts -p 'test_governance_controls.py' -v
+          python3 -m unittest discover -s test/scripts -p 'test_file_size_ratchet.py' -v
 
       - name: AtomGit/GitCode PR 审批与基线证据审计
         env:
@@ -70,6 +73,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: checkout
+        with:
+          fetch-depth: 0
 
       # 移植自 .github/workflows/quality.yml（GitHub 已验证配方，2026-06-03 P1-5）。
       # ⚠️ 基线 2026-09-29 按 gitcode 首跑实测重设：GitHub Actions 因 github 远端
@@ -118,7 +123,8 @@ jobs:
           set -euo pipefail
           case "$ATOMGIT_EVENT_NAME" in
             MR|mr|pull_request|merge_request) ;;
-            *) echo "SKIP: changed-file size ratchet runs on PR/MR before merge"; exit 0 ;;
+            push|workflow_dispatch) echo "SKIP: PR file-size check"; exit 0 ;;
+            *) echo "BLOCKED: unrecognized AtomGit event" >&2; exit 2 ;;
           esac
           refs_file=$(mktemp)
           trap 'rm -f "$refs_file"' EXIT
@@ -140,7 +146,7 @@ jobs:
           PY
           mapfile -t refs < "$refs_file"
           test "${#refs[@]}" -eq 2 || { echo "BLOCKED: PR refs are incomplete"; exit 2; }
-          python3 scripts/checks/file_size_ratchet.py --base-ref "${refs[0]}"
+          python3 scripts/checks/file_size_ratchet.py --base-ref "${refs[0]}" --pr-head "${refs[1]}"
       - name: 静默吞错（catch _:_ 必须为 0）
         run: |
           set -euo pipefail

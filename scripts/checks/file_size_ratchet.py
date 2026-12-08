@@ -37,11 +37,18 @@ def line_count(root: str, revision: str, path: str) -> int:
     return len(content.decode("utf-8", errors="surrogateescape").splitlines())
 
 
-def check(root: str, base_ref: str) -> list[str]:
+def check(root: str, base_ref: str, pr_head: str | None = None) -> list[str]:
     base = git(
         root, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"
     ).decode().strip()
     head = git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    if pr_head is not None:
+        if head == pr_head:
+            # A source checkout can be behind the target. Check the prospective
+            # merge tree, so changes on both sides count toward the ceiling.
+            head = git(root, "merge-tree", "--write-tree", base, pr_head).decode().strip()
+        elif git(root, "show", "-s", "--format=%P", head).decode().split() != [base, pr_head]:
+            raise RuntimeError("checkout is neither the event PR head nor its exact test merge")
     changes = git(
         root, "diff", "--name-status", "-z", "--find-renames",
         "--diff-filter=ACMRT", base, head, "--",
@@ -72,9 +79,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".")
     parser.add_argument("--base-ref", required=True)
+    parser.add_argument("--pr-head", help="immutable PR head from the event")
     args = parser.parse_args()
     try:
-        errors = check(args.root, args.base_ref)
+        errors = check(args.root, args.base_ref, args.pr_head)
     except (OSError, RuntimeError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2

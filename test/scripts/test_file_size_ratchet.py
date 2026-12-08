@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -56,8 +57,23 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
     def run_pr_step(self, base: str, head: str, event_sha: str) -> subprocess.CompletedProcess[str]:
         # Replay the actual quality.yml run block. The PR identity guard lives in
         # this shell step, so invoking the checker alone cannot test a wrong checkout.
+        return self.run_workflow_step(".github", {
+            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": event_sha,
+            "BASE_SHA": "HEAD^1", "PR_PARENTS": f"{base} {head}",
+        })
+
+    def run_atomgit_step(self, base: str, head: str, event: str = "MR") -> subprocess.CompletedProcess[str]:
+        payload = self.root / "event.json"
+        payload.write_text(json.dumps({
+            "object_attributes": {}, "git_target_branch_commit_no": base, "git_commit_no": head,
+        }))
+        return self.run_workflow_step(".gitcode", {
+            "ATOMGIT_EVENT_NAME": event, "ATOMGIT_EVENT_PATH": str(payload),
+        })
+
+    def run_workflow_step(self, provider: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         script_path = "scripts/checks/file_size_ratchet.py"
-        workflow = SCRIPT.parents[2] / ".github/workflows/quality.yml"
+        workflow = SCRIPT.parents[2] / provider / "workflows/quality.yml"
         lines = workflow.read_text().splitlines()
         [gate] = [i for i, line in enumerate(lines) if f"python3 {script_path} " in line]
         start = max(i for i in range(gate) if lines[i].strip() == "run: |")
@@ -73,8 +89,7 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
         shutil.copyfile(SCRIPT, dest)
         return subprocess.run(
             ["bash", "-ec", command], cwd=self.root, text=True, capture_output=True,
-            env={**os.environ, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": event_sha,
-                 "BASE_SHA": "HEAD^1", "PR_PARENTS": f"{base} {head}"},
+            env={**os.environ, **env},
         )
 
     def test_production_boundary_1200_1201(self) -> None:
@@ -152,6 +167,10 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
             for ref in (base, feature, "HEAD")
         ])
         merge = self.git("rev-parse", "HEAD").strip()
+        merge_result = self.run_atomgit_step(base, feature)
+        self.assertEqual(1, merge_result.returncode, merge_result.stderr)
+        self.assertIn("1400 -> 1450", merge_result.stderr)
+        self.assertEqual(2, self.run_atomgit_step(ancestor, feature).returncode)
         result = self.run_pr_step(base, feature, merge)
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn("1400 -> 1450", result.stderr)
@@ -160,6 +179,9 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
         self.git("switch", "feature")
         self.assertEqual(2, self.run_pr_step(base, feature, merge).returncode)
         self.assertEqual(2, self.run_pr_step(base, feature, feature).returncode)
+        source_result = self.run_atomgit_step(base, feature)
+        self.assertEqual(1, source_result.returncode, source_result.stderr)
+        self.assertIn("1400 -> 1450", source_result.stderr)
 
     def test_behind_feature_can_merge_with_shrinking_result(self) -> None:
         self.write_lines("src/legacy.erl", 1350)
@@ -176,6 +198,17 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
         result = self.run_pr_step(base, head, merge)
         self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_atomgit_events_and_unrelated_checkout(self) -> None:
+        base = self.commit("base")
+        self.write_lines("src/current.erl", 12)
+        head = self.commit("feature")
+        self.assertEqual(0, self.run_atomgit_step(base, head, "pull_request").returncode)
+        self.assertEqual(2, self.run_atomgit_step(base, head, "unknown").returncode)
+        for event in ("push", "workflow_dispatch"):
+            self.assertEqual(0, self.run_atomgit_step(base, head, event).returncode)
+        self.git("checkout", "--detach", base)
+        self.assertEqual(2, self.run_atomgit_step(base, head).returncode)
+
     def test_conflict_has_no_valid_merge_checkout(self) -> None:
         path = self.root / "src" / "conflict.erl"
         path.write_text("ancestor\n")
@@ -191,6 +224,9 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
             self.git("merge", "--no-ff", "--no-edit", "feature")
         self.assertIn("src/conflict.erl", self.git("diff", "--name-only", "--diff-filter=U"))
         self.assertEqual(2, self.run_pr_step(base, head, base).returncode)
+        self.git("merge", "--abort")
+        self.git("switch", "feature")
+        self.assertEqual(2, self.run_atomgit_step(base, head).returncode)
 
     def test_multi_commit_push_uses_previous_tip(self) -> None:
         before = self.commit("push starting point")

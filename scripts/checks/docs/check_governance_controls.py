@@ -148,6 +148,16 @@ def audit_gitcode_workflow(root: Path) -> list[str]:
         return ["BLOCKED: GitCode quality workflow has no jobs mapping"]
     required = {"migrations", "architecture-gates", "governance-controls"}
     errors: list[str] = []
+    triggers = workflow.get("on", workflow.get(True))  # PyYAML 1.1 reads unquoted on as True.
+    pr = triggers.get("pull_request") if isinstance(triggers, dict) else None
+    activities = pr.get("types") if isinstance(pr, dict) else None
+    for activity in ("open", "reopen", "update", "labeled", "unlabeled"):
+        if not isinstance(activities, list) or activity not in activities:
+            errors.append(f"GitCode pull_request missing activity {activity}")
+    gate_scripts = {
+        "architecture-gates": "scripts/checks/file_size_ratchet.py",
+        "governance-controls": "scripts/checks/docs/check_governance_controls.py",
+    }
     for name in sorted(required):
         job = jobs.get(name)
         if not isinstance(job, dict):
@@ -159,27 +169,43 @@ def audit_gitcode_workflow(root: Path) -> list[str]:
         if not isinstance(steps, list) or not steps:
             errors.append(f"GitCode {name}: mandatory steps missing")
             continue
+        gate = gate_scripts.get(name)
+        if gate and not any(isinstance(step, dict) and step.get("uses") == "checkout"
+                            and isinstance(step.get("with"), dict)
+                            and step["with"].get("fetch-depth") == 0 for step in steps):
+            errors.append(f"GitCode {name}: full history checkout required")
+        if "if" in job and str(job["if"]).strip().lower() in {"false", "${{ false }}"}:
+            errors.append(f"GitCode {name}: mandatory job is disabled")
+        gate_found = False
         for index, step in enumerate(steps):
             if not isinstance(step, dict):
                 errors.append(f"GitCode {name}: malformed step {index}")
                 continue
             if step.get("continue-on-error") is True:
                 errors.append(f"GitCode {name}: step {index} has continue-on-error bypass")
+            if "if" in step and str(step["if"]).strip().lower() in {"false", "${{ false }}"}:
+                errors.append(f"GitCode {name}: step {index} is disabled")
             command = step.get("run")
+            if gate and isinstance(command, str) and re.search(
+                rf"^\s*python3 {re.escape(gate)}(?:\s|$)", command, re.MULTILINE
+            ):
+                gate_found = True
+                env = step.get("env") if isinstance(step.get("env"), dict) else {}
+                for variable in ("event_path", "event_name"):
+                    if env.get(f"ATOMGIT_{variable.upper()}") != "${{ atomgit." + variable + " }}":
+                        errors.append(f"GitCode {name}: checker step must map atomgit.{variable}")
+                if name == "architecture-gates" and '--pr-head "${refs[1]}"' not in command:
+                    errors.append("GitCode architecture-gates: file-size check needs event PR head")
             if name == "governance-controls" and isinstance(command, str) and re.search(
                 r"\|\|\s*(?:true|echo\s+0|exit\s+0)\b", command
             ):
                 errors.append(f"GitCode {name}: step {index} may mask failure")
-        commands = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
+        if gate and not gate_found:
+            errors.append(f"GitCode {name} missing command: {gate}")
         if name == "governance-controls":
-            required_texts = ("test_governance_controls.py", "check_governance_controls.py", "ATOMGIT_EVENT_PATH")
-        elif name == "architecture-gates":
-            required_texts = ("file_size_ratchet.py", "1200", "2000", "ATOMGIT_EVENT_PATH")
-        else:
-            required_texts = ()
-        for required_text in required_texts:
-            if required_text not in commands and required_text not in file.read_text(encoding="utf-8"):
-                errors.append(f"GitCode {name} missing {required_text}")
+            for suite in ("test_governance_controls.py", "test_file_size_ratchet.py"):
+                if not any(isinstance(step, dict) and suite in str(step.get("run", "")) for step in steps):
+                    errors.append(f"GitCode governance-controls missing {suite}")
     return errors
 
 
@@ -400,6 +426,9 @@ def main() -> int:
             return 1
         print("Governance controls: skipped PR approval checks for non-PR event; workflow wiring audited.")
         return 0
+    if not pr_event:
+        print("BLOCKED: unrecognized PR event name.")
+        return 1
     if not event_file:
         print("BLOCKED: PR event payload path is required (GITHUB_EVENT_PATH/ATOMGIT_EVENT_PATH).")
         return 1
@@ -411,9 +440,10 @@ def main() -> int:
         base = os.getenv("BASE_SHA", "").strip()
         head = os.getenv("HEAD_SHA", "").strip()
         payload_base, payload_head = event_revisions(payload)
-        base = base or payload_base
-        head = head or payload_head
-        if not base or not head:
+        if (base and base != payload_base) or (head and head != payload_head):
+            raise RuntimeError("environment SHAs differ from the PR payload")
+        base, head = payload_base, payload_head
+        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
             raise RuntimeError("PR payload is missing immutable base/head commit SHAs")
         for revision in (base, head):
             subprocess.run(
