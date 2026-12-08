@@ -273,9 +273,8 @@ restore_entries(_, _, _) ->
     {error, invalid_transition_event}.
 
 record_connection(Action, Actor, #{rtc_connection_key := Device}, Cursor) when
-    (Action =:= <<"offer">> orelse Action =:= <<"answer">>),
-    is_binary(Device),
-    byte_size(Device) =:= 32
+    (Action =:= <<"offer">> orelse Action =:= <<"answer">>) andalso
+        is_binary(Device) andalso byte_size(Device) =:= 32
 ->
     Bindings = maps:get(rtc_connections, Cursor, #{}),
     Cursor#{rtc_connections => Bindings#{Actor => Device}};

@@ -128,7 +128,7 @@ insert_event(
 stage_inserted_notice(Conn, {ok, inserted} = Result, StageNotice) ->
     case StageNotice(Conn) of
         ok -> Result;
-        {error, Reason} -> throw({abort_tx, {trust_notice_stage_failed, Reason}})
+        {error, Reason} -> elib_pg:abort({abort_tx, {trust_notice_stage_failed, Reason}})
     end;
 stage_inserted_notice(_Conn, Result, _StageNotice) ->
     Result.

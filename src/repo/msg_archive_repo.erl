@@ -196,11 +196,11 @@ context_access_tx(Conn, <<"c2g">>, Uid, Gid, MinSeq) ->
         ] ->
             case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch) of
                 ok -> {Generation, erlang:max(MinSeq, StartSeq)};
-                {error, denied} -> throw({rollback, permission_denied});
-                {error, Reason} -> throw({rollback, Reason})
+                {error, denied} -> elib_pg:abort({rollback, permission_denied});
+                {error, Reason} -> elib_pg:abort({rollback, Reason})
             end;
         _ ->
-            throw({rollback, permission_denied})
+            elib_pg:abort({rollback, permission_denied})
     end.
 
 context_rows_tx(Conn, ConvKey, Target, Limit, MinSeq) ->

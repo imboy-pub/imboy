@@ -242,8 +242,6 @@ send_group_message(BotId, GroupId, Text) when
 send_group_message(_, _, _) ->
     {error, <<"消息内容不能为空"/utf8>>}.
 
-group_send_result(_MsgId, {reply, _}) ->
-    {error, <<"消息发送失败"/utf8>>};
 group_send_result(MsgId, ok) ->
     receive
         {reply, #{<<"id">> := MsgId, <<"type">> := <<"C2G_SERVER_ACK">>}} ->

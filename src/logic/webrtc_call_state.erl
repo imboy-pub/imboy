@@ -15,7 +15,7 @@
     phase := phase(),
     seen := map()
 }.
--export_type([call/0]).
+-export_type([call/0, digest/0]).
 
 %% The caller stores this against an authenticated tenant and call ID. A
 %% duplicate offer must be checked against that state instead of opening a call.

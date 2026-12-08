@@ -8,9 +8,9 @@ storage contract):
 
   - `<<"read">>`  → `msg_read_ds:save_read/5` (read cursor / unread driver) and
     `msg_c2c_ds:read_offline_msg/5` (multi-device read-sync notice row) —
-    exactly the offline branch of `msg_c2c_logic:c2c_read/3`;
+    matching the established C2C offline-read branch;
   - `<<"ack">>`   → `msg_operation_ds:ack_c2c_msg/3` (per-device delivery mark,
-    `msg_ack_logic:client_ack` c2c path).
+    the existing C2C client-ack path).
 
 Monotonic idempotency: every read-model write above is deduplicating by its
 own key (WHERE NOT EXISTS / write_msg_if_absent / per-device mark), so a
@@ -95,13 +95,6 @@ fold(ConsumerId, Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event)
                                 JournalSeq,
                                 sets:add_element(EventId, SeenIds)
                             );
-                        {skip, Reason} ->
-                            ok = logger:warning(
-                                "[msg_journal_c2c_action_projection] skip undecodable "
-                                "action event partition=~ts seq=~p reason=~p",
-                                [Partition, JournalSeq, Reason]
-                            ),
-                            fold(ConsumerId, Partition, Rest, JournalSeq, SeenIds);
                         {error, _} = Error ->
                             Error
                     end

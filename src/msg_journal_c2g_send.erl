@@ -13,7 +13,7 @@
 route(Id, Uid, To, Group, Data) ->
     Restricted = maps:get(journal_only, Data, false),
     Enabled =
-        application:get_env(imboy, journal_c2g_enabled, false) =:= true andalso
+        imboy_env:flag_enabled(journal_c2g_enabled) andalso
             msg_journal_writer:enabled(),
     case {Enabled, Restricted} of
         {false, false} ->
@@ -36,7 +36,7 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
     case {plain_text(Group, Data), msg_journal_ws_session:group_text_proof(Auth)} of
         {{ok, Text, Created, Extra}, {ok, #{actor := Uid, device := Device} = Proof}} ->
-            Body = merge_group_text_body(
+            Body = maps:merge(
                 #{
                     group_id => Group,
                     from_id => Uid,
@@ -61,13 +61,6 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
         _ ->
             unavailable(Id, To)
     end.
-
-%% PG30 quote/burn 白名单扩展：把校验后的 reply_to / expire_secs 附加进
-%% WAL body（可选键；无则与既有 body 逐位一致）。
-merge_group_text_body(Body, Extra) when is_map(Extra) ->
-    maps:merge(Body, Extra);
-merge_group_text_body(Body, _) ->
-    Body.
 
 %% PG30 quote/burn 白名单扩展：群文本受理在纯文本之上放行两个可选元数据键——
 %%  * 顶层 expire_secs（阅后即焚时长，须在 msg_burn_logic 白名单内）；
@@ -183,23 +176,20 @@ created_ms(Created) -> elib_dt:rfc3339_to(Created, millisecond).
 notify(duplicate, _, _, _, _) ->
     ok;
 notify(new, Group, Epoch, EventId, Timeout) ->
-    _ = elib_async:async(fun() ->
-        case imboy_journal:get_event(EventId, Timeout) of
-            {ok, {ok, #{recipient_uids := Recipients} = Event}, _} ->
-                lists:foreach(
-                    fun(Uid) ->
-                        lists:foreach(
-                            fun({Pid, _}) -> Pid ! {journal_c2g_delivery, Group, Epoch, Event} end,
-                            imboy_syn:list_by_uid(Uid)
-                        )
-                    end,
-                    Recipients
-                );
-            _ ->
-                ok
-        end
-    end),
+    _ = elib_async:async(fun() -> notify_group(Group, Epoch, EventId, Timeout) end),
     ok.
+
+notify_group(Group, Epoch, EventId, Timeout) ->
+    case imboy_journal:get_event(EventId, Timeout) of
+        {ok, {ok, #{recipient_uids := Recipients} = Event}, _} ->
+            Delivery = {journal_c2g_delivery, Group, Epoch, Event},
+            lists:foreach(fun(Uid) -> notify_user(Uid, Delivery) end, Recipients);
+        _ ->
+            ok
+    end.
+
+notify_user(Uid, Delivery) ->
+    lists:foreach(fun({Pid, _}) -> Pid ! Delivery end, imboy_syn:list_by_uid(Uid)).
 
 unavailable(Id, To) ->
     {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, To)}.
