@@ -20,7 +20,20 @@ E2EE（加密正文进 WAL 信封）= **TODO**（属主标记，密码学设计�
 3. **窗口判定在受理时点**（handler 内，服务器时钟——BEAM 停机期间运行中）：
    revoke: Now − target.created_at ≤ 120_000ms；edit: ≤ 86_400_000ms。
    判定失败 → 拒绝回执；判定通过 → WAL 提交回执 `{accepted, judged_at}`。
-   恢复后投影**信任受理时点判定**，用既有 PG 动作逻辑（replay-safe：确定性 id + replay_action）尽力执行，结果入投影日志。
+   恢复后投影用**融合守卫**（`commit_action_tx/9`，judged_at 锚）复核窗口——独立复核步已删，
+   单次行查询同时判窗口/所有权/歧义/expiry/终态。
+   **三层时间锚（wedge 修正 round-2 收口）**：① 受理回扫——目标诞生时戳验自 journal
+   `message.c2c.accepted` 事件服务器时戳（PG 行 `accepted_at` 的上游权威源头；窗口自定界
+   回扫，页粒度停止+10s 偏斜裕量+10 页帽）；扫描确证窗口界内无目标 → 入口即拒
+   `TARGET_NOT_FOUND`（伪造 claim 永不进 WAL）；journal 读败/页帽 → 降级 claim 判定
+   （事件标 `birth_source=client_claim`，融合守卫兜底）。② 融合复核——投影传真窗口 +
+   judged_at 锚 vs PG 行权威时戳（`resolve_accepted_ms`：trusted accepted_at），拒绝 =
+   `window_violation_authoritative` 无 PG 写入；守卫前置（只读判卫先于 accept_tx 插回执行），
+   投影 tx 内 catch 拒绝不留部分写入。③ 排空判据——迁移到效果路径 not_found 唯一出口：
+   `c2c:` 分区 journal 头 ≤ checkpoint → 拒绝跳过；头领先 → `act_target_pending` 重试；
+   判据不可得退化到重试、绝不退化到跳过。附带修复：E2EE 目标编辑
+   （`encrypted_target` throw 无 catch → 批重试 wedge 隐患 #2）补拦为尽力拒绝。
+   stub 插目标降级为测试库应急手法。
 4. **typing 不进 WAL**：`message_router_logic` journal 分支放行 `<<"input">>` ephemeral 中继
    （imboy_syn 转发对端在线会话，coalesce+TTL 丢弃，离线静默）。
 5. **quote/burn 白名单**：`msg_c2c_logic:journal_text_context` 与 `msg_journal_c2g_send:plain_text`

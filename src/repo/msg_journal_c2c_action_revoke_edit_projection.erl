@@ -15,15 +15,17 @@ Per event (freeze v1 §3 — trust the acceptance-time judgment, verify with
 authoritative time):
   1. decode (`msg_journal_c2c_action_revoke_edit:decode_event/1`); a corrupt
      event is isolated (WARN + skip + advance) and never halts the consumer;
-  2. authoritative re-check of the acceptance-time window: the event's frozen
-     `judged_at` (server clock at acceptance, taken while BEAM was running —
-     including across a PG outage) versus the **PG authoritative created_at**
-     of the target, with the same window/boundary semantics as acceptance. A
-     client that forged a fresh `target_created_at` to widen the window fails
-     here: `window_violation` is logged and the action is refused (no PG
-     write), the checkpoint still advances. Using `judged_at` (not the
-     current clock) keeps a legitimately accepted action from being
-     spuriously expired by recovery lag;
+  2. window re-check FUSED into the effect (PG30-ACTIONS-24H wedge fix, round
+     2): commit_action_tx/9 anchors the PG-side window guard at the event's
+     frozen `judged_at` (server clock at acceptance, taken while BEAM was
+     running — including across a PG outage) against the PG-authoritative
+     target time (resolve_accepted_ms: trusted accepted_at > server_ts >
+     created_at). A client that forged a fresh `target_created_at` claim to
+     widen the window fails here ({rollback, {expired, Anchor}} →
+     window_violation_authoritative refusal, no PG write, checkpoint still
+     advances). No separate target lookup precedes the effect — one row read
+     serves window, ownership, ambiguity, expiry and the terminal-state
+     guards together;
   3. replay-safe execution through the existing PG action logic:
      `c2c_action_receipt_repo:commit_action_tx/8` inside this same
      transaction (the tx-participant form — never a nested with_tx). The
@@ -41,25 +43,35 @@ authoritative time):
      yet (act: partitions carry no ordering guarantee against the `c2c:`
      message partition) aborts the batch with `act_target_pending` so the
      projector's per-partition retry re-reads it after the target lands.
+     The pending wait is bounded by journal state, not by hope
+     (PG30-ACTIONS-24H wedge fix): when the conversation's `c2c:` message
+     partition is drained (journal partition head <= projector checkpoint)
+     and the target is still absent, no committed message event can ever
+     materialize it — the action is refused (`target_not_found_drained`,
+     WARN + skip + advance). Without this bound a single missing target
+     wedged the whole act: partition at a held checkpoint forever
+     (live-proven during the 319s acceptance window). The verdict lives at
+     the SINGLE not_found exit — the effect path's own target lookup (the
+     only remaining lookup in this lane after the separate window re-check
+     was fused into the effect). Admission-side journal verification
+     (handler) means only targets proven to exist in the journal enter the
+     WAL, so a permanent miss here is limited to post-admission retention
+     purge — the drained refusal is the belt-and-suspenders exit. A drain
+     verdict that cannot be evaluated (journal unreachable, unexpected
+     rows) degrades to the retry, never to the refusal.
 """.
 
 -export([
     project_batch/3,
     apply_event_tx/4,
+    apply_event_tx/5,
     is_action_partition/1,
-    authoritative_window_decision/3,
-    window_ms/1,
-    created_at_to_ms/1
+    drain_decision/2,
+    window_ms/1
 ]).
 
 -define(ACTION_REVOKE, <<"revoke">>).
 -define(ACTION_EDIT, <<"edit">>).
-%% The projection's own window re-check (step 2) already judged the action
-%% against the frozen acceptance clock; commit_action_tx's PG-side guard uses
-%% the current clock, which would spuriously expire actions accepted before a
-%% PG outage once they are projected after recovery. 0 = unlimited (existing
-%% c2c_action_receipt_repo semantics).
--define(PROJECTION_COMMIT_WINDOW_MS, 0).
 
 %% ===================================================================
 %% Batch entry (msg_journal_projector callback contract)
@@ -82,7 +94,9 @@ project_batch(ConsumerId, Partition, Events) when
                     set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
                     ensure_checkpoint(Conn, ConsumerId, Partition),
                     LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
-                    LastProjected = project_events(Conn, Partition, Events, LastCommitted),
+                    LastProjected = project_events(
+                        Conn, ConsumerId, Partition, Events, LastCommitted
+                    ),
                     update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
                     ok
                 end)
@@ -102,22 +116,22 @@ is_action_partition(_) -> false.
 %% Contiguous fold (c2g/devack shape): each event must carry seq = previous+1;
 %% isolated skips still advance the fold cursor so a bad event cannot wedge
 %% the partition (skip + checkpoint beats permanent replay failure).
-project_events(_Conn, _Partition, [], LastSeq) ->
+project_events(_Conn, _ConsumerId, _Partition, [], LastSeq) ->
     LastSeq;
-project_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Event) ->
+project_events(Conn, ConsumerId, Partition, [Event | Rest], LastSeq) when is_map(Event) ->
     JournalSeq = validate_event_position(Event, Partition),
     case JournalSeq of
         _ when JournalSeq =< LastSeq ->
             %% Already-projected position (checkpoint replay): verify-free skip,
             %% every write below is idempotent by the receipt request_id.
-            project_events(Conn, Partition, Rest, LastSeq);
+            project_events(Conn, ConsumerId, Partition, Rest, LastSeq);
         _ when JournalSeq =:= LastSeq + 1 ->
-            project_one(Conn, Partition, JournalSeq, Event),
-            project_events(Conn, Partition, Rest, JournalSeq);
+            project_one(ConsumerId, Conn, Partition, JournalSeq, Event),
+            project_events(Conn, ConsumerId, Partition, Rest, JournalSeq);
         _ ->
             elib_pg:abort({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}})
     end;
-project_events(_Conn, _Partition, [_ | _], _LastSeq) ->
+project_events(_Conn, _ConsumerId, _Partition, [_ | _], _LastSeq) ->
     elib_pg:abort({rollback, invalid_journal_event}).
 
 validate_event_position(Event, Partition) ->
@@ -133,15 +147,24 @@ validate_event_position(Event, Partition) ->
 %% project ONE revoke/edit action event inside the CALLER'S transaction. Decode
 %% failures return ok (skip + advance, caller folds); business rejections abort
 %% the caller's tx via elib_pg:abort (per receipt request_id idempotency).
+%%
+%% arity/4 is the pre-wedge-fix compatibility shim: it resolves the projector
+%% consumer id from the app env (same default as msg_journal_projector) and
+%% delegates to arity/5, which the unified act: fold calls with its own
+%% consumer id.
 apply_event_tx(Conn, Partition, JournalSeq, Event) ->
+    Consumer = application:get_env(imboy, projector_consumer_id, <<"postgres-projector-v1">>),
+    apply_event_tx(Consumer, Conn, Partition, JournalSeq, Event).
+
+apply_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) when is_binary(ConsumerId) ->
     validate_event_position(Event, Partition),
-    project_one(Conn, Partition, JournalSeq, Event),
+    project_one(ConsumerId, Conn, Partition, JournalSeq, Event),
     ok.
 
-project_one(Conn, Partition, JournalSeq, Event) ->
+project_one(ConsumerId, Conn, Partition, JournalSeq, Event) ->
     case msg_journal_c2c_action_revoke_edit:decode_event(maps:get(payload, Event, undefined)) of
         {ok, Action} ->
-            apply_action(Conn, Partition, JournalSeq, Action);
+            apply_action(ConsumerId, Conn, Partition, JournalSeq, Action);
         {error, Reason} ->
             %% 分型隔离（devack 同构）：坏动作事件不回滚、不 halt——留痕后跳过，
             %% checkpoint 照常推进越过该位。
@@ -153,56 +176,119 @@ project_one(Conn, Partition, JournalSeq, Event) ->
             ok
     end.
 
-apply_action(Conn, Partition, JournalSeq, Action) ->
+apply_action(ConsumerId, Conn, Partition, JournalSeq, Action) ->
     #{
         <<"uid">> := Uid,
         <<"peer">> := Peer,
         <<"action">> := ActionKind,
         <<"target_msg_id">> := Target,
         <<"request_msg_id">> := RequestMsgId,
-        <<"target_created_at">> := Claimed,
         <<"judged_at">> := JudgedAt,
         <<"content">> := Content
     } = Action,
-    case authoritative_target(Conn, Target, Uid, Peer) of
-        {ok, CreatedAtMs} ->
-            apply_window_checked(
-                Conn,
-                Partition,
-                JournalSeq,
-                ActionKind,
-                Target,
-                Uid,
-                Peer,
-                RequestMsgId,
-                Claimed,
-                JudgedAt,
-                Content,
-                CreatedAtMs
-            );
-        {error, not_found} ->
-            %% Cross-partition ordering: the target message may still be in the
-            %% c2c: partition (act: carries no ordering guarantee). Abort so the
-            %% projector's per-partition retry re-reads this batch after the
-            %% target lands; every earlier application in this batch is
-            %% idempotent (receipt request_id reuse on the duplicate path).
-            elib_pg:abort({rollback, {act_target_pending, Target}});
-        {error, ambiguous_action_target} = Ambiguous ->
-            %% Data anomaly: the same msg_id exists in more than one source
-            %% table. Best-effort: refuse the action (commit_action_tx would
-            %% refuse it too), keep the partition moving.
-            ok = logger:warning(
-                "[msg_journal_c2c_action_revoke_edit_projection] action refused "
-                "partition=~ts seq=~p action=~ts target=~ts reason=~p",
-                [Partition, JournalSeq, ActionKind, Target, Ambiguous]
-            ),
-            ok;
-        {error, Reason} ->
-            %% Query-level failure: abort the tx so the partition retries.
-            elib_pg:abort({rollback, {act_target_lookup_failed, Reason}})
+    %% Fused single-lookup effect (wedge-fix round 2): NO separate target
+    %% lookup precedes commit_action_tx/9 — window (judged_at anchor vs the
+    %% PG-authoritative row time), ownership, ambiguity, expiry and
+    %% terminal-state are all judged inside that one call; its only not_found
+    %% exit carries the journal-drain verdict (in-flight retry vs permanent
+    %% refusal).
+    commit_action(
+        ConsumerId,
+        Conn,
+        Partition,
+        JournalSeq,
+        ActionKind,
+        Target,
+        Uid,
+        Peer,
+        RequestMsgId,
+        JudgedAt,
+        Content
+    ).
+
+%% ===================================================================
+%% Journal-drain verdict for a missing action target (wedge fix)
+%% ===================================================================
+
+%% Compare the journal partition head of the conversation's `c2c:` message
+%% partition (same builder the writer used when appending the message) with
+%% this consumer's PG checkpoint for the same partition: head <= checkpoint
+%% means every committed message event is already projected, so the absent
+%% target can never appear and waiting is a wedge, not a retry. Anything
+%% undecidable (journal unreachable, unexpected rows) degrades to `pending`:
+%% the verdict may only ever turn a retry into a refusal, never the reverse.
+-spec target_landing_verdict(pid(), binary(), integer(), integer()) -> drained | pending.
+target_landing_verdict(Conn, ConsumerId, Uid, Peer) when
+    is_integer(Uid), is_integer(Peer), Uid =/= Peer
+->
+    C2cPartition = msg_journal_writer:c2c_partition_key(Uid, Peer),
+    case
+        {journal_partition_head(C2cPartition), c2c_checkpoint_seq(Conn, ConsumerId, C2cPartition)}
+    of
+        {{ok, Head}, {ok, Ckpt}} -> drain_decision(Head, Ckpt);
+        _ -> pending
+    end;
+%% Degenerate conversation coordinates (non-integer or uid == peer): the
+%% canonical message partition is unbuildable, so no committed event can ever
+%% carry the target — refuse.
+target_landing_verdict(_Conn, _ConsumerId, _Uid, _Peer) ->
+    drained.
+
+%% Pure decision core (exported for tests).
+-spec drain_decision(non_neg_integer(), non_neg_integer()) -> drained | pending.
+drain_decision(Head, Ckpt) when
+    is_integer(Head), Head >= 0, is_integer(Ckpt), Ckpt >= 0
+->
+    case Head =< Ckpt of
+        true -> drained;
+        false -> pending
+    end;
+drain_decision(_, _) ->
+    pending.
+
+journal_partition_head(Partition) ->
+    try imboy_journal:list_partitions() of
+        {ok, Partitions} when is_list(Partitions) ->
+            journal_head_from(Partitions, Partition);
+        _ ->
+            {error, list_partitions_unavailable}
+    catch
+        _:_ ->
+            {error, list_partitions_unavailable}
     end.
 
-apply_window_checked(
+journal_head_from(Partitions, Partition) ->
+    case lists:keyfind(Partition, 1, Partitions) of
+        {Partition, HighSeq} when is_integer(HighSeq), HighSeq >= 0 ->
+            {ok, HighSeq};
+        {Partition, _Malformed} ->
+            {error, {unexpected_partition_entry, Partition}};
+        false ->
+            %% No journal entry for this partition: no message event was ever
+            %% appended (or the partition was reclaimed after projection) —
+            %% either way nothing is left in flight. Head 0 = drained against
+            %% any checkpoint.
+            {ok, 0}
+    end.
+
+%% Non-locking read (same MVCC posture as the unified act: fold baseline): a
+%% snapshot lagging a concurrent c2c: checkpoint advance reads LOWER, which
+%% degrades toward `pending` — the safe direction.
+c2c_checkpoint_seq(Conn, ConsumerId, Partition) ->
+    Sql =
+        <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
+            "WHERE consumer_id=$1 AND partition_key=$2">>,
+    case elib_pg:query(Conn, Sql, [ConsumerId, Partition]) of
+        {ok, [#{<<"last_partition_seq">> := Seq}]} when is_integer(Seq), Seq >= 0 ->
+            {ok, Seq};
+        {ok, []} ->
+            {ok, 0};
+        _ ->
+            {error, invalid_projector_checkpoint}
+    end.
+
+commit_action(
+    ConsumerId,
     Conn,
     Partition,
     JournalSeq,
@@ -211,62 +297,20 @@ apply_window_checked(
     Uid,
     Peer,
     RequestMsgId,
-    Claimed,
     JudgedAt,
-    Content,
-    CreatedAtMs
+    Content
 ) ->
-    case authoritative_window_decision(JudgedAt, CreatedAtMs, window_ms(ActionKind)) of
-        ok ->
-            commit_action(
-                Conn,
-                Partition,
-                JournalSeq,
-                ActionKind,
-                Target,
-                Uid,
-                Peer,
-                RequestMsgId,
-                Content
-            );
-        {violation, Detail} ->
-            %% 防伪造放宽：受理时点的 provisional 判定用的是客户端自报
-            %% target_created_at；投影用 PG 权威 created_at + 冻结 judged_at
-            %% 复核同一窗口。谎报新 created_at 抬宽窗口的动作在这里被拒绝，
-            %% 落库与否以权威复核为准（拒绝 = 不写 PG，checkpoint 照常推进）。
-            ok = logger:warning(
-                "[msg_journal_c2c_action_revoke_edit_projection] window_violation "
-                "partition=~ts seq=~p action=~ts target=~ts judged_at=~p "
-                "authoritative_created_at=~p claimed_created_at=~p window_ms=~p delta_ms=~p",
-                [
-                    Partition,
-                    JournalSeq,
-                    ActionKind,
-                    Target,
-                    JudgedAt,
-                    CreatedAtMs,
-                    Claimed,
-                    maps:get(window_ms, Detail),
-                    maps:get(delta_ms, Detail)
-                ]
-            ),
-            ok;
-        {error, no_authoritative_time} ->
-            ok = logger:warning(
-                "[msg_journal_c2c_action_revoke_edit_projection] window_unverifiable "
-                "partition=~ts seq=~p action=~ts target=~ts judged_at=~p "
-                "reason=no_authoritative_time_source",
-                [Partition, JournalSeq, ActionKind, Target, JudgedAt]
-            ),
-            ok
-    end.
-
-commit_action(Conn, Partition, JournalSeq, ActionKind, Target, Uid, Peer, RequestMsgId, Content) ->
     %% Same-transaction replay-safe execution (tx-participant form; never a
     %% nested with_tx). The client frame id is the receipt request_id (existing
     %% c2c_action_receipt wire shape), so a journal-path acceptance and a
     %% legacy-path commit of the same client request land on one receipt row;
     %% the deterministic journal event id stays the Journal-side identity.
+    %%
+    %% FUSED GUARD (wedge-fix round 2): the REAL window (120s/24h) anchored at
+    %% JudgedAt is enforced inside commit_action_tx against the
+    %% PG-authoritative row time (trusted accepted_at) — the anti-forgery
+    %% backstop for the client-claimed target_created_at, without any separate
+    %% lookup.
     %%
     %% c2c_action_receipt_repo signals business-level refusals with
     %% throw({rollback, Refusal}) — those are best-effort skips here (one
@@ -274,7 +318,15 @@ commit_action(Conn, Partition, JournalSeq, ActionKind, Target, Uid, Peer, Reques
     %% keep propagating so the projector retries the partition.
     try
         c2c_action_receipt_repo:commit_action_tx(
-            Conn, RequestMsgId, Target, Uid, Peer, ActionKind, ?PROJECTION_COMMIT_WINDOW_MS, Content
+            Conn,
+            RequestMsgId,
+            Target,
+            Uid,
+            Peer,
+            ActionKind,
+            window_ms(ActionKind),
+            Content,
+            JudgedAt
         )
     of
         {ok, new, _Payload} ->
@@ -297,14 +349,51 @@ commit_action(Conn, Partition, JournalSeq, ActionKind, Target, Uid, Peer, Reques
         throw:{rollback, ambiguous_action_target} ->
             skip_refused(Partition, JournalSeq, ActionKind, Target, ambiguous_action_target);
         throw:{rollback, not_found} ->
-            skip_refused(Partition, JournalSeq, ActionKind, Target, target_vanished);
+            %% THE single not_found exit of this lane. Two faces: (a) the
+            %% target message is still in flight in the `c2c:` message
+            %% partition — abort so the projector retries after it lands
+            %% (every earlier application is idempotent on the receipt
+            %% request_id); (b) permanent miss — nothing committed can ever
+            %% materialize the target, and blind retry wedges the partition
+            %% (live-proven during the 319s acceptance window). The
+            %% journal-drain verdict decides; an undecidable verdict
+            %% degrades to the retry, never the refusal.
+            case target_landing_verdict(Conn, ConsumerId, Uid, Peer) of
+                drained ->
+                    ok = logger:warning(
+                        "[msg_journal_c2c_action_revoke_edit_projection] action refused "
+                        "partition=~ts seq=~p action=~ts target=~ts uid=~p peer=~p "
+                        "reason=target_not_found_drained "
+                        "(c2c message partition drained; target can never land)",
+                        [Partition, JournalSeq, ActionKind, Target, Uid, Peer]
+                    ),
+                    ok;
+                pending ->
+                    elib_pg:abort({rollback, {act_target_pending, Target}})
+            end;
+        throw:{rollback, encrypted_target} ->
+            %% Latent wedge #2 (found during the fusion): editing an E2EE
+            %% target threw a business rollback that no catch clause owned →
+            %% generic act_commit_failed abort → infinite batch retry. Best-
+            %% effort refusal like every other business refusal (E2EE-in-WAL
+            %% stays an owner-marked TODO).
+            skip_refused(Partition, JournalSeq, ActionKind, Target, encrypted_edit_unsupported);
         throw:{rollback, replayed} ->
             %% Concurrent committer won the receipt CAS; retrying lands on the
             %% duplicate path, skipping keeps this fold moving.
             skip_refused(Partition, JournalSeq, ActionKind, Target, concurrent_replay);
-        throw:{rollback, {expired, _}} ->
-            %% Unreachable with the projection window disabled; kept defensive.
-            skip_refused(Partition, JournalSeq, ActionKind, Target, window_guard_fired);
+        throw:{rollback, {expired, _AnchorMs}} ->
+            %% FUSED anti-forgery guard: judged_at − PG-authoritative target
+            %% time > window — a forged fresh target_created_at claim (or a
+            %% genuinely stale retry) refused with no PG write; checkpoint
+            %% still advances.
+            ok = logger:warning(
+                "[msg_journal_c2c_action_revoke_edit_projection] window_violation "
+                "partition=~ts seq=~p action=~ts target=~ts judged_at=~p window_ms=~p "
+                "reason=window_violation_authoritative",
+                [Partition, JournalSeq, ActionKind, Target, JudgedAt, window_ms(ActionKind)]
+            ),
+            ok;
         throw:{rollback, no_time_source} ->
             skip_refused(Partition, JournalSeq, ActionKind, Target, no_time_source);
         throw:{rollback, Reason} ->
@@ -320,83 +409,13 @@ skip_refused(Partition, JournalSeq, ActionKind, Target, Reason) ->
     ok.
 
 %% ===================================================================
-%% Authoritative window re-check (freeze v1 §3)
+%% Window basis + journal-drain verdict helpers
 %% ===================================================================
 
-%% Pure decision core. The acceptance-time judgment is trusted as to *when*
-%% (judged_at is frozen in the event), but the window is re-validated against
-%% the PG authoritative created_at: boundary semantics mirror
-%% msg_c2c_logic:trusted_window_decision (> window expires, == stays inside).
--spec authoritative_window_decision(integer(), integer(), pos_integer()) ->
-    ok
-    | {violation, #{window_ms := pos_integer(), delta_ms := integer()}}
-    | {error, no_authoritative_time}.
-authoritative_window_decision(JudgedAtMs, CreatedAtMs, WindowMs) when
-    is_integer(JudgedAtMs),
-    JudgedAtMs > 0,
-    is_integer(CreatedAtMs),
-    CreatedAtMs > 0,
-    is_integer(WindowMs),
-    WindowMs > 0
-->
-    Delta = JudgedAtMs - CreatedAtMs,
-    case Delta > WindowMs of
-        true -> {violation, #{window_ms => WindowMs, delta_ms => Delta}};
-        false -> ok
-    end;
-authoritative_window_decision(_JudgedAtMs, _CreatedAtMs, _WindowMs) ->
-    {error, no_authoritative_time}.
-
+%% The REAL window (120s/24h) passed into the fused commit_action_tx/9 guard.
 -spec window_ms(binary()) -> pos_integer().
 window_ms(ActionKind) ->
     msg_journal_c2c_action_revoke_edit:window_ms(ActionKind).
-
-%% created_at arrives from epgsql (rfc3339_bin codecs) as an RFC3339 binary;
-%% integer forms are accepted leniently. Anything else has no authoritative
-%% time source (fail closed).
--spec created_at_to_ms(term()) -> {ok, integer()} | {error, no_authoritative_time}.
-created_at_to_ms(Ms) when is_integer(Ms), Ms > 0 ->
-    {ok, Ms};
-created_at_to_ms(Bin) when is_binary(Bin) ->
-    try
-        {ok, elib_dt:rfc3339_to(Bin, millisecond)}
-    catch
-        _:_ -> {error, no_authoritative_time}
-    end;
-created_at_to_ms(_) ->
-    {error, no_authoritative_time}.
-
-%% Authoritative target lookup: same source priority as
-%% c2c_action_receipt_repo:live_action_target (msg_store > msg_c2c >
-%% unprocessed staging), ownership-guarded (from_id/to_id), expiry-guarded,
-%% exactly-one-source guard. Returns the authoritative created_at as ms.
--spec authoritative_target(pid(), binary(), integer(), integer()) ->
-    {ok, integer()} | {error, not_found | ambiguous_action_target | term()}.
-authoritative_target(Conn, Target, Uid, Peer) ->
-    Key = msg_archive_repo:conv_key(<<"c2c">>, Uid, Peer),
-    Sql = <<
-        "SELECT created_at,source_count FROM ("
-        "SELECT *,count(*) OVER (PARTITION BY priority) AS source_count FROM ("
-        "SELECT created_at,expire_at,0 AS priority FROM public.msg_store "
-        "WHERE chat_type='c2c' AND conv_key=$4 AND msg_id=$1 AND from_id=$2 AND to_id=$3 "
-        "UNION ALL SELECT created_at,expire_at,1 FROM public.msg_c2c "
-        "WHERE msg_id=$1 AND from_id=$2 AND to_id=$3 "
-        "UNION ALL SELECT created_at,expire_at,2 FROM public.msg_store_staging "
-        "WHERE type='c2c' AND msg_id=$1 AND from_id=$2 AND to_id=$3 AND processed_at IS NULL"
-        ") candidates ORDER BY priority LIMIT 1"
-        ") target WHERE expire_at IS NULL OR expire_at > statement_timestamp()"
-    >>,
-    case query(Conn, Sql, [Target, Uid, Peer, Key]) of
-        [#{<<"source_count">> := 1, <<"created_at">> := CreatedAt}] ->
-            case created_at_to_ms(CreatedAt) of
-                {ok, Ms} -> {ok, Ms};
-                {error, _} = NoTime -> NoTime
-            end;
-        [_] ->
-            {error, ambiguous_action_target};
-        [] ->
-            {error, not_found}
-    end.
 
 %% ===================================================================
 %% PG transaction helpers (self-contained per-track copy of the

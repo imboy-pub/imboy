@@ -4,12 +4,15 @@
 PG30-ACTIONS-24H T-C handler suite (freeze v1, devack-isomorphic EUnit style).
 
 Runs without PG and without a booted Ra: `imboy_journal` is mocked at the exact
-wire the handler uses (append/2), so every assertion pins the frozen shapes —
-the acceptance-time window judgment three states (pass / expired /
-missing-target_created_at fail-closed), the deterministic event identity
-(`act:{uid}:{peer}:{action}:{target}`), the `{accepted, judged_at}` WAL
-receipt, the fail-closed transient branches, and the auth stamping rule (frame
-uid values never trusted).
+wire the handler uses (append/2 plus the birth-scan reads list_partitions/0 and
+read_partition_page/4), so every assertion pins the frozen shapes — the
+acceptance-time window judgment three states (pass / expired /
+missing-target_created_at fail-closed), the admission-time journal birth scan
+(verdict faces: verified-young / forged-claim-rejected-at-admission /
+verified-old / read-failure claim fallback / partition-absent), the
+deterministic event identity (`act:{uid}:{peer}:{action}:{target}`), the
+`{accepted, judged_at}` WAL receipt, the fail-closed transient branches, and
+the auth stamping rule (frame uid values never trusted).
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -38,9 +41,18 @@ reject_suite_test_() ->
 identity_suite_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun identity_cases/1}.
 
+scan_suite_test_() ->
+    {setup, fun setup/0, fun cleanup/1, fun scan_cases/1}.
+
 setup() ->
     application:set_env(imboy, env, test),
     meck:new(imboy_journal, [non_strict, no_link, passthrough]),
+    %% Default birth-scan posture: journal read unavailable → every legacy
+    %% face takes the provisional client-claim judgment (frozen v1 behavior).
+    %% The scan faces below re-expect list_partitions/read_partition_page.
+    meck:expect(imboy_journal, list_partitions, 0, fun() ->
+        {error, journal_down}
+    end),
     ok.
 
 cleanup(_) ->
@@ -380,6 +392,108 @@ reject_cases(_Setup) ->
 %% ===================================================================
 %% Deterministic identity (freeze v1 §1)
 %% ===================================================================
+
+%% ===================================================================
+%% Admission-time journal birth scan (wedge-fix round 2)
+%% ===================================================================
+
+scan_cases(_Setup) ->
+    C2cPartition = msg_journal_writer:c2c_partition_key(?UID, ?PEER),
+    Now = elib_dt:millisecond(),
+    MsgEvent = fun(Target, BirthMs, Seq) ->
+        #{
+            partition_key => C2cPartition,
+            partition_seq => Seq,
+            event_type => <<"message.c2c.accepted">>,
+            payload =>
+                jsone:encode(
+                    #{
+                        <<"msg_id">> => Target,
+                        <<"accepted_at">> => elib_dt:to_rfc3339(BirthMs),
+                        <<"server_ts">> => elib_dt:to_rfc3339(BirthMs),
+                        <<"created_at">> => elib_dt:to_rfc3339(BirthMs)
+                    }
+                )
+        }
+    end,
+    [
+        {"journal birth verified young: judged on the journal server timestamp", fun() ->
+            meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                {ok, [{C2cPartition, 3}]}
+            end),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
+                {ok, {ok, [MsgEvent(<<"m-target-1">>, Now - 60000, 3)]}, leader}
+            end),
+            ok = expect_committed_append(),
+            Reply = revoke_frame(<<"m-scan-1">>, target_created_at(Now, 1000), <<>>),
+            ?assertMatch(#{<<"status">> := <<"accepted">>}, Reply),
+            Payload = jsone:decode(maps:get(payload, captured_event()), [{object_format, map}]),
+            ?assertEqual(<<"journal">>, maps:get(<<"birth_source">>, Payload)),
+            ?assertEqual(Now - 60000, maps:get(<<"birth_ms">>, Payload))
+        end},
+        {
+            "forged fresh claim dies at admission: scan covers the window bound "
+            "without the target → target_not_found, nothing appended",
+            fun() ->
+                meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                    {ok, [{C2cPartition, 3}]}
+                end),
+                meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
+                    %% Only an old message (1h) inside the scanned range: page
+                    %% min birth < the 120s bound → definitive not-found.
+                    {ok, {ok, [MsgEvent(<<"m-old-1">>, Now - 3600000, 3)]}, leader}
+                end),
+                ok = expect_committed_append(),
+                Before = append_calls(),
+                Reply = revoke_frame(<<"m-scan-2">>, target_created_at(Now, 1000), <<>>),
+                ?assertMatch(
+                    #{<<"status">> := <<"rejected">>, <<"reason">> := <<"target_not_found">>},
+                    Reply
+                ),
+                ?assertEqual(Before, append_calls())
+            end
+        },
+        {"journal birth verified old: match beats the page bound → window_expired", fun() ->
+            meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                {ok, [{C2cPartition, 3}]}
+            end),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
+                {ok, {ok, [MsgEvent(<<"m-target-1">>, Now - 3600000, 3)]}, leader}
+            end),
+            Before = append_calls(),
+            Reply = revoke_frame(<<"m-scan-3">>, target_created_at(Now, 1000), <<>>),
+            ?assertMatch(
+                #{<<"status">> := <<"rejected">>, <<"reason">> := <<"window_expired">>},
+                Reply
+            ),
+            ?assertEqual(Before, append_calls())
+        end},
+        {"journal read failure degrades to the provisional claim judgment", fun() ->
+            meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                {ok, [{C2cPartition, 3}]}
+            end),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
+                {error, journal_read_failed}
+            end),
+            ok = expect_committed_append(),
+            Reply = revoke_frame(<<"m-scan-4">>, target_created_at(Now, 60000), <<>>),
+            ?assertMatch(#{<<"status">> := <<"accepted">>}, Reply),
+            Payload = jsone:decode(maps:get(payload, captured_event()), [{object_format, map}]),
+            ?assertEqual(<<"client_claim">>, maps:get(<<"birth_source">>, Payload))
+        end},
+        {"partition absent from the journal listing → definitive not-found", fun() ->
+            meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                {ok, [{<<"c2g:90001">>, 9}]}
+            end),
+            Before = append_calls(),
+            Reply = revoke_frame(<<"m-scan-5">>, target_created_at(Now, 1000), <<>>),
+            ?assertMatch(
+                #{<<"status">> := <<"rejected">>, <<"reason">> := <<"target_not_found">>},
+                Reply
+            ),
+            ?assertEqual(Before, append_calls())
+        end}
+    ].
 
 identity_cases(_Setup) ->
     [
