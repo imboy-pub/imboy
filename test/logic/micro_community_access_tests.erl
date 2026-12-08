@@ -53,6 +53,28 @@ delivery_formats_test_() ->
      || {Name, Msg} <- Formats
     ].
 
+delivery_binary_legacy_and_strict_share_authority_result_test_() ->
+    ?MC_WITH_MECKS(
+        [
+            {micro_community_access_repo, [
+                {delivery_allowed_strict, 2, fun(20, 7) -> {error, {pg_down, conn_refused}} end}
+            ]}
+        ],
+        fun() ->
+            Envelope = <<"{\"type\":\"C2G\",\"to\":\"20\"}">>,
+            ?assertEqual(
+                {error, {pg_down, conn_refused}},
+                micro_community_access_ds:delivery_allowed_strict(7, Envelope)
+            ),
+            %% Legacy API still folds the same strict authority error to false.
+            ?assertNot(micro_community_access_ds:delivery_allowed(7, Envelope)),
+            ?assertEqual(
+                2,
+                meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])
+            )
+        end
+    ).
+
 list_delivery_requires_every_group_message_test_() ->
     ?MC_WITH_MECKS(
         [
