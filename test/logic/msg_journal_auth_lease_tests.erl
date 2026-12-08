@@ -68,6 +68,16 @@ version_and_signature() ->
             end,
             [600, 3600, 7200, 36000]
         ),
+        %% Boundary guards (T2 G4, 2026-12-08): TTL above the 36000s grant cap
+        %% and non-positive TTL are invalid requests, never partial grants.
+        ?assertEqual(
+            {error, invalid_request},
+            msg_journal_auth_lease:issue(LongState, P, 36001, 5000)
+        ),
+        ?assertEqual(
+            {error, invalid_request},
+            msg_journal_auth_lease:issue(LongState, P, 0, 5000)
+        ),
         ?assertMatch(
             {error, _}, msg_journal_auth_lease:verify(L, State, {ordinary_c2c_text, 18})
         ),
