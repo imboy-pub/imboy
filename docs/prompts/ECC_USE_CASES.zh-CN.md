@@ -710,9 +710,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/msg_handler.erl、src/api/websocket_handler.erl、src/ds/message_ds.erl、msg_c2c_ds.erl、msg_c2g_ds.erl；test/ds/message_ds_tests.erl、message_ds_ack_retry_tests.erl、test/domain/message_policy_tests.erl。按当前 HEAD 继续追踪 Logic/Repo、ACK、离线同步和多端一致性，不把该列表视为完整清单。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-074 · 客户群聊、社群运营与群治理
@@ -757,9 +754,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/group_handler.erl、group_member_handler.erl、group_notice_handler.erl、group_schedule_handler.erl、group_task_handler.erl、group_vote_handler.erl；test/api/group_handler_tests.erl、group_member_handler_tests.erl、group_schedule_handler_tests.erl、group_task_handler_tests.erl、group_vote_handler_tests.erl。执行时按当前 HEAD 核对实际状态机和 feature gate。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-075 · 客户内容频道、知识订阅与付费内容
@@ -804,9 +798,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/channel_handler.erl、channel_handler_comment.erl、channel_handler_message.erl、channel_handler_order.erl、channel_webhook_handler.erl；test/api/channel_handler_tests.erl、channel_discovery_handler_tests.erl、channel_webhook_handler_tests.erl。另核对订阅/订单/支付的真实服务端授权，不以页面入口代替业务状态。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-076 · 客户动态、朋友圈与内容互动
@@ -851,9 +842,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/moment_handler.erl、micro_community_handler.erl、micro_community_content_handler.erl、micro_community_join_handler.erl；test/api/moment_handler_tests.erl、micro_community_websocket_tests.erl、test/ds/moment_atomic_binding_tests.erl、moment_delete_atomic_pg_tests.erl。区分朋友圈与微社区两个领域的绑定和可见性规则。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-077 · 客户企业组织、团队空间和成员管理
@@ -898,9 +886,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/organization_handler.erl、organization_member_handler.erl、enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_workspace_handler.erl、workspace_handler.erl；test/api/enterprise_mobile_bootstrap_http_tests.erl、enterprise_directory_member_access_http_checks.erl、enterprise_oa_workbench_http_tests.erl。核对组织、目录、工作空间与成员关系的真实权限边界。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-078 · 客户项目、任务、里程碑和活动流
@@ -945,9 +930,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/project_handler.erl、project_channel_handler.erl、project_member_handler.erl、project_milestone_handler.erl、project_task_handler.erl；test/api/project_member_handler_tests.erl、project_milestone_handler_tests.erl、test/ds/project_member_ds_tests.erl、project_milestone_ds_tests.erl。按实际代码区分 Project、Workspace、Organization，不自行发明层级。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-079 · 客户网站在线客服、排队和坐席工作台
@@ -992,9 +974,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/features/customer_service/、src/api/enterprise_cs_seat_handler.erl、src/logic/enterprise_cs_seat_logic.erl；test/features/customer_service/application/cs_application_tests.erl、cs_closure_tests.erl、cs_inbox_contract_tests.erl、test/api/customer_service_seat_http_checks.erl、customer_service_seat_sse_checks.erl。重点核验坐席授权域、会话关闭和 SSE 生命周期。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-080 · 客户联系人、企业会话、资产和离岗交接
@@ -1039,9 +1018,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_asset_handler.erl、enterprise_message_handler.erl、enterprise_group_handler.erl、enterprise_internal_routes.erl；test/api/enterprise_directory_member_access_http_checks.erl、enterprise_asset_presign_boundary_tests.erl、enterprise_message_authorization_http_checks.erl、enterprise_internal_authorization_http_checks.erl。跨组织数据访问必须以服务端权限检查为准。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-081 · 客户知识助手、群内助手和受控自动化
@@ -1086,9 +1062,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/ai_agent_handler.erl、agent_task_handler.erl、agent_card_handler.erl、agent_mandate_handler.erl、mcp_handler.erl、src/features/agent/；test/features/agent/agent_run_acceptance_tests.erl、agent_tool_authorizer_acceptance_tests.erl、agent_mcp_adapter_acceptance_tests.erl、agent_grant_api_contract_tests.erl。按当前领域定义区分 Agent、Bot 与普通用户，核验 grant/mandate/tool authorization 和恢复语义。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-082 · 客户第三方系统机器人和事件集成
@@ -1133,9 +1106,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/bot_handler.erl、channel_webhook_handler.erl、enterprise_webhook_handler.erl、src/logic/bot_webhook_delivery_logic.erl；test/api/bot_handler_tests.erl、channel_webhook_handler_tests.erl、enterprise_webhook_handler_tests.erl、test/ds/bot_ds_tests.erl。检查签名、重放、幂等、投递重试和 webhook secret 脱敏。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-083 · 客户私密聊天、群组加密与密钥恢复
@@ -1180,9 +1150,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/e2ee_handler.erl、e2ee_backup_handler.erl、e2ee_trust_handler.erl、olm_handler.erl；test/api/e2ee_handler_tests.erl、e2ee_handler_device_binding_tests.erl、test/e2ee_safety_contract_tests.erl、test/ds/e2ee_c2g_passthrough_contract_tests.erl。服务端只按既定协议处理密文/密钥材料，不得增加解密、明文日志或绕过设备信任的路径。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-084 · 客户文件共享、图片视频和安全下载
@@ -1227,9 +1194,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-085 · 客户一对一通话、群通话边界与直播互动
@@ -1274,9 +1238,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 先核对 Flutter docs/reference/feature-status.md 与后端当前编译 profile、运行时 feature gate：当前一期组合只开放已登录 App 用户的一对一 rtc；群通话必须同时选入并启用 rtc_group 与父功能 rtc，而当前组合未选入 rtc_group；访客和 Web 坐席音视频也不随一对一开放。不得把 LiveKit/RTC handler、群通话代码或测试存在等同于群通话已开放。分别核验编译选择、运行开关、好友/黑名单授权、房间类型、呼叫状态机、媒体转发和真实设备验收；未执行真实双端媒体验收不得标 PASS。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-086 · 账号注册、登录与联系人关系
@@ -1321,9 +1282,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 认证链路入口与测试锚点：src/api/passport_handler.erl、auth_oidc_handler.erl、qr_login_handler.erl、qr_login_sse_handler.erl、wechat_mini_auth_handler.erl、user_device_handler.erl；src/logic/passport_logic.erl、auth_oidc_logic.erl、qr_login_logic.erl、wechat_mini_auth_logic.erl、user_device_logic.erl、login_security_logic.erl；test/api/passport_handler_tests.erl、qr_login_handler_tests.erl、qr_login_sse_handler_tests.erl、wechat_mini_auth_handler_tests.erl、user_device_handler_tests.erl、test/ds/auth_session_ds_tests.erl。以上仅为当前代码入口，执行时重新核对 HEAD。不要把注册/登录误写成实名核验；区分密码登录、OIDC、扫码登录、微信小程序认证、设备会话和联系人关系的真实状态。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-087 · 客户充值、支付、账单和付费权益
@@ -1368,9 +1326,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/wallet_handler.erl、billing_handler.erl、payment_callback_handler.erl、src/ds/billing_plan_ds.erl、billing_subscription_ds.erl、payment_transaction_ds.erl、wallet_ds.erl；test/api/billing_route_tests.erl、test/api/payment_callback_ip_allowlist_tests.erl、docs/api-contracts/wallet_recharge_api_contract.md。支付回调、账单与钱包余额必须以事务、签名、幂等和对账证据为准。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-088 · 客户用户、群组、频道和内容发现
@@ -1415,9 +1370,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/fts_handler.erl、channel_discovery_handler.erl、group_discovery_handler.erl、src/logic/fts_logic.erl；test/api/fts_handler_tests.erl、channel_discovery_handler_tests.erl、group_discovery_handler_tests.erl、test/ds/fts_user_ds_tests.erl。核验权限过滤、索引更新、分页和数据库真实执行计划。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-089 · 客户白标入口、功能开关和版本升级
@@ -1462,9 +1414,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/app_feature_handler.erl、app_manifest_handler.erl、app_version_handler.erl、app_upgrade_log_handler.erl；test/api/app_feature_handler_tests.erl、app_manifest_handler_tests.erl、app_version_handler_tests.erl、app_upgrade_log_handler_tests.erl、test/ds/app_version_ds_tests.erl。区分编译 profile、服务端运行时开关、版本策略与客户端实际验收。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-110 · 新一代 AI 模型复审与改进旧 AI 生成代码
@@ -1509,9 +1458,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-112 · 用户关系扩展与位置服务
@@ -1556,9 +1502,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/user_collect_handler.erl、user_denylist_handler.erl、user_tag_handler.erl、friend_category_handler.erl、location_handler.erl；test/api/user_collect_handler_tests.erl、user_denylist_handler_tests.erl、user_tag_handler_tests.erl、friend_category_handler_tests.erl、location_handler_tests.erl。位置数据必须核验授权、保留和最小化原则。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-113 · 举报、内容审核与申诉
@@ -1603,9 +1546,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/report_handler.erl、appeal_handler.erl、src/adm/adm_report_handler.erl、adm_report_action_handler.erl、adm_moderation_handler.erl；test/api/report_handler_tests.erl、test/adm/adm_report_handler_tests.erl、test/ds/moderation_ds_tests.erl。检查举报/审核/申诉状态转换、操作者权限和不可抵赖审计。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-114 · 直播间、通话记录与录制治理
@@ -1650,9 +1590,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/talk_record_handler.erl、talk_record_routes.erl、talk_record_playback_handler.erl、talk_record_governance_handler.erl、talk_record_recovery_handler.erl、src/ds/talk_record_capture_ds.erl；test/common/talk_record_owned_eunit_fixture_tests.erl、test/features/customer_service/。区分客户端录制采集、处理、回放、分享、清理与恢复状态。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-115 · 插件、企业应用与单点登录
@@ -1697,9 +1634,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/api/enterprise_application_handler.erl、enterprise_oa_login_handler.erl、enterprise_oa_sso_handler.erl、enterprise_oa_sso_exchange_handler.erl、enterprise_webhook_handler.erl、mcp_handler.erl；test/api/enterprise_oa_login_http_tests.erl、enterprise_oa_sso_compat_http_tests.erl、test/enterprise_oa_sso_tests.erl、enterprise_app_credential_lifecycle_http_pg_tests.erl。核验密钥一次性展示、凭据轮换、SSO state/nonce 和回调来源。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 #### ECC-116 · 运营通知、反馈与可观测性
@@ -1744,9 +1678,6 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 当前代码/测试定位锚点：src/adm/adm_announcement_handler.erl、adm_feedback_handler.erl、adm_stats_handler.erl、src/api/feedback_handler.erl、metrics_handler.erl、src/ds/announcement_ds.erl、feedback_ds.erl；test/adm/adm_feedback_handler_tests.erl、adm_stats_handler_tests.erl、test/api/feedback_handler_tests.erl、metrics_handler_tests.erl。区分用户反馈、公告发布、聚合指标和操作审计，避免把指标接口当成完整可观测平台。
 
-针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
-
-逐项报告 PASS/FAIL/BLOCKED/NOT RUN、真实命令、退出码、测试数量和证据位置。发现缺陷先提供复现和最小修复建议；未经授权不修改业务代码。不得把未执行或环境缺失标记为 PASS。
 ```
 
 ## 维护说明
