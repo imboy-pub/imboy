@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-09T03:0xZ — CP-12
+
+- DONE: **P04h INT-12+13 App webhook 族 15/15 全绿**（EVD-015；CD-033/034 开+IDEFC-006 候选）；CASE_CATALOG 193 行零占位；T-07 累计 138 例（INT-01..13，仅余 INT-14）
+- IN_PROGRESS: T-07 余 INT-14（single_use_code 特殊语义——code 种子链需查 oa_sso code 表）
+- 下一步唯一动作: P04i——INT-14 收尾 T-07；随后 P05（INT-15..23）；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-09T02:1xZ — CP-11
 
 - DONE: **P04g INT-07+08 files 族 19/19 全绿**（EVD-014；**IDEFC-005 CONFIRMED×2：INT-07 status 未知 id→500**）；CASE_CATALOG 178 行零占位；T-07 累计 123 例（INT-01..11 全收，仅余 INT-12/13/14）

@@ -153,3 +153,13 @@
 - INT-07：valid register（稳定字段+put_url+UUID 透传）/缺 file_name/mime、size=0、短 uuid→400/未知 operation 落 register→200（枚举不拒真值）/status 无定位键→400/未知 id→**500（IDEFC-005 CONFIRMED×2）**/已知 id→200 只读视图/缺幂等键 400/**replay=稳定字段逐字一致+put_url 重签**（断稳定子集非全 body——:352-372 语义）
 - INT-08：**E2E presign→httpc PUT(s3_stub 拦截)→confirm→200+attachment 行**/缺 key/非 eoa 域→400/跨 org well-formed→404/own 域未登记→400 invalid_request（not_presigned=detail 原子不外显，:482 真值）/hash 63B→400/缺幂等键 400/重放快照行恰一
 - 复用：**S3 全 stub 可行**——garage_mode=stub meck 拦 httpc:request，测试进程直接 httpc PUT put_url 即入库；attachment 键列=**path**（非 object_key，r1 42703 实证）
+
+## EVD-015 — T-07/P04h INT-12 App configure + INT-13 App replay 15 例全绿（2026-12-09T02:4xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_webhook_app_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04h_r6.log`（`All 15 tests passed.`，MAKE_EXIT=0；r1=触发器 23514（eapp 行须 born pending+三元一致）/r2=编译/r3=5 红（窗口污染串联）/r4=1 红（rotated 键名）/r6 全绿）
+- 新文件：`test/api/enterprise_webhook_app_param_http_tests.erl`（INT-12×11 + INT-13×4）
+- INT-12：valid 首配（bot 行 user_id=principal+whsec_ secret）/缺 url/events/未知事件/空 host/status 坏枚举→400/空 events→**200 设计语义（CD-033）**/rotate→200 rotated 键+新 secret/缺幂等键 400/同 key 重放代际不 bump/**SSRF IP 字面量→500（IDEFC-006，套件末位）**
+- INT-13：valid replay（DNS 窗）→200+ewh_replay_of 行+event_type 沿用/未知 id→404/禁用配置→**400 guard 拒（CD-034，no-oracle 失效）**/同 key 存证重放零新行
+- 夹具真值：**trg_ewh_delivery_guard**——eapp 行 born 'pending' 强制+三元一致（org/app/bot_id↔principal）强制+跨 org 行物理插不进（bot 行须先经 INT-12 建立）；born pending 后 UPDATE 'success'（guard 为 INSERT-only）即满足 replay_finalize 终态门
+- 坑：**SSRF crash 污染 DNS 替身窗口**（r3：其后守卫类全 400）→ SSRF 例排套件最末；INT-12 响应键=rotated（:426）非 manifest secret_rotated

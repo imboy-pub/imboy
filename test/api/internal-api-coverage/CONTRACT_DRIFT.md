@@ -55,6 +55,8 @@
 | CD-030 | OPEN | INT-55 | 无配置时 test-delivery 返 400 invalid_request，契约记录 404——错误码语义漂移 | t55_before_config 真值断言（CD-030 注释） | 呈属主拍板合同修订 |
 | CD-031 | OPEN(信息) | INT-01 | handler `self_info/2` 的非 GET 405 分支（enterprise_application_handler:53-54）在本中间件链不可达：冻结表 method+path 全等 match 先行，POST /application 落 404 resource_not_found（no-oracle 策略）——405 死代码 | P04e INT-01-PARAM-003 真值断言（enterprise_identity_bind_param_http_tests） | 呈属主：合同按 404 收口或 handler 分支清理 |
 | CD-032 | OPEN | INT-04 | 缺 workspace_id 的参数负例返 **503 security_gate_closed**（handler 边界 enforce 先于 logic parse，undefined ws 走 fail-closed）——参数负例合同应为 400 invalid_request | P04f INT-04-PARAM-002 真值断言（enterprise_group_param_http_tests，r2 实证） | 呈属主拍板：边界前置与参数校验的顺序/错误码语义 |
+| CD-033 | OPEN(信息) | INT-12/52 | 空 events 语义不对称：App configure_tx 空列表=200（moduledoc「空列表=只停用订阅」设计语义，valid_events 空表空洞真）；INT-52 system 路径同输入=400（EVD-006 断言留证）——同一冻结 op 族双路径校验漂移 | P04h INT-12-PARAM-004 vs INT-52-PARAM-003 双真值断言 | 呈属主统一空 events 语义 |
+| CD-034 | OPEN(信息) | INT-13/54 | App 域 replay 对禁用配置=400 invalid_request（current_url 守卫拒，no-oracle 失效可区分禁用/不存在）；system 路径 :1101-1107 有 config-active 归一 404——replay 守卫行为不对称 | P04h INT-13-PARAM-003 真值断言（r4 健康 DNS 窗实证） | 呈属主统一 replay 拒绝语义 |
 
 ## IMPLEMENTATION_DEFECT 候选（代码读证，待 HTTP 复现后定案）
 
@@ -65,3 +67,4 @@
 | IDEFC-003 | **CONFIRMED(HTTP 复现)** | INT-52 | 合法枚举 status="enabled" 的 JSON binary 值被 status_of/1 拒绝（仅原子匹配）→ 合法请求恒 400 invalid_request | t12b_r1..r8 T52STATUSDBG + INT-52-PARAM-007 真值断言（缺陷修复后该例应改断 200） | 呈属主修 status_of/1（binary 匹配）；INT-12 同构待复现 |
 | IDEFC-004 | **CONFIRMED(HTTP 复现)** | GI-31 | 缺失 `code_challenge` 的合法负例使 handler 在 5 元组检查处 `byte_size(undefined)` badarg → **500 crash**（`enterprise_sso_issue_handler.erl:35`；元组元素无条件求值，合同应为 400 assertion_format_invalid）。响应侧无错误信封，cowboy 直接 500 | t12a_gi31_r6.log CRASH REPORT（cowboy_stream_h:request_process / issue/3）+ PARAM-004 复现请求 | 呈属主修 handler（改串联 guard）；测试侧 PARAM-004 按合同 400 期望标 skip=BLOCKED，缺陷修复后解锁 |
 | IDEFC-005 | **CONFIRMED(HTTP 复现×2)** | INT-07 | `operation=status` 未知 client_upload_id → **500 internal_error**；合同（盘点 :140-141）应为 404 resource_not_found。stable 码定位链在未知 id 上崩 | p04g_r1/r2 双跑 HTTP 复现（enterprise_asset_param_http_tests INT-07-PARAM-008 真值断言留证） | 呈属主修 logic status 分支（未知 id 归一 not_found→404）；测试侧已按真值 500 断言留证，修复后改断 404 |
+| IDEFC-006 | CANDIDATE(HTTP 复现×1) | INT-12 | SSRF IP 字面量 host（https://127.0.0.1/hook）→ **500 internal_error**；合同（盘点 :329-331）应为 400 invalid_request {ssrf_or_invalid_url}——bot_webhook_guard:validate_and_pin 对 IP 字面量 crash；且 crash 污染 DNS 替身窗口（其后守卫类调用全 400，r3 实证→测试侧将本例排至套件最末） | p04h_r3/r4-r6 HTTP 复现（enterprise_webhook_app_param_http_tests INT-12-PARAM-007 真值断言留证，套件末位） | 呈属主修 guard IP 字面量分支；修复后改断 400 并移回正常位次 |
