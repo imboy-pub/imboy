@@ -161,3 +161,15 @@ Rule Registry schema v2 要求每条规则必须有唯一 Rule ID、单一 `sour
 ### 本阶段范围
 
 当前 Backend PR 先提供权威 schema、Backend workflow bypass audit、Backend test deletion/coverage-config approval 和 Backend baseline approval。Flutter/Admin 的本仓测试/基线适配由独立后续任务完成；在适配完成前，不得宣称 NEW-06/07/08 已在三个仓库全部强制生效。
+
+
+### NEW-04 — 规则与检查器同步变更
+
+当本仓库 Rule Registry 中标记为 `ci_blocking` 的规则，其权威来源文件发生变更时，同一 PR 必须：
+- 更新对应治理检查器，或证明现有检查器语义无需变化并由对应正向/负向测试覆盖；
+- 更新正向/负向测试；
+- 在 PR body 的 `Rule IDs changed:` 字段列出受影响规则 ID。
+
+Backend Governance Controls 根据 Rule Registry 中的本仓权威来源路径自动检测上述变更。跨仓权威来源由所属仓库的本地门禁适配，不以 Backend 的路径检查替代。
+
+该机制检查文件变更耦合，不声称自动证明规则语义正确；仍需测试和人工审查。

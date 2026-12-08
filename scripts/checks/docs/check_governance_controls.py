@@ -234,6 +234,32 @@ def validate_change_approvals(
     errors: list[str] = []
     changed = {path for _, path in changes}
     registry_changed = "docs/reference/engineering/rule-registry.yml" in changed
+    source_candidate_changes = {
+        path for path in changed
+        if Path(path).suffix.lower() in {".md", ".rst", ".yml", ".yaml", ".toml"}
+    }
+    registry_data = {}
+    if source_candidate_changes and not registry_changed:
+        try:
+            registry_data = load_yaml(root / "docs/reference/engineering/rule-registry.yml")
+        except (OSError, yaml.YAMLError) as exc:
+            errors.append(f"BLOCKED: cannot load Rule Registry for source-change audit: {exc}")
+    registered_sources = {
+        str(rule.get("source")).strip()
+        for rule in (registry_data.get("rules", []) if isinstance(registry_data, dict) else [])
+        if isinstance(rule, dict)
+        and (rule.get("enforcement") or {}).get("level") == "ci_blocking"
+        and isinstance(rule.get("source"), str)
+        and not rule["source"].strip().startswith("../")
+    }
+    changed_authorities = changed & registered_sources
+    if changed_authorities:
+        if not ({"scripts/checks/docs/check_rule_registry.py", "scripts/checks/docs/check_governance_controls.py"} & changed):
+            errors.append("Automated normative source changes must update a governance checker in the same PR")
+        if not ({"test/scripts/test_rule_registry.py", "test/scripts/test_governance_controls.py"} & changed):
+            errors.append("Automated normative source changes must update positive/negative checker tests in the same PR")
+        if not re.search(r"Rule IDs changed:\s*\S", body):
+            errors.append("Automated normative source changes require 'Rule IDs changed:' in the PR body")
     if registry_changed:
         if not ({"scripts/checks/docs/check_rule_registry.py", "scripts/checks/docs/check_governance_controls.py"} & changed):
             errors.append("Rule Registry changes must update a checker in the same PR")
