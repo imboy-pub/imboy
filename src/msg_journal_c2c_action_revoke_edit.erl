@@ -575,20 +575,32 @@ read_birth_page(Partition, FromSeq, Limit) ->
     end.
 
 journal_partition_head(Partition) ->
+    %% LIVE WIRE SHAPE (live-node verified 2026-12-08): the raw ra return is a
+    %% 3-tuple {ok, {ClusterMeta, [{Partition, HighSeq}]}, Leader}; tolerate
+    %% every wrapper arity so the scan never degrades on shape alone.
     try imboy_journal:list_partitions() of
+        {ok, {_Meta, Partitions}, _Leader} when is_list(Partitions) ->
+            head_from_listing(Partitions, Partition);
+        {ok, {_, Partitions}} when is_list(Partitions) ->
+            head_from_listing(Partitions, Partition);
+        {ok, Partitions, _Leader} when is_list(Partitions) ->
+            head_from_listing(Partitions, Partition);
         {ok, Partitions} when is_list(Partitions) ->
-            case lists:keyfind(Partition, 1, Partitions) of
-                {Partition, HighSeq} when is_integer(HighSeq), HighSeq >= 0 ->
-                    {ok, HighSeq};
-                {Partition, _Malformed} ->
-                    error;
-                false ->
-                    {ok, 0}
-            end;
+            head_from_listing(Partitions, Partition);
         _ ->
             error
     catch
         _:_ -> error
+    end.
+
+head_from_listing(Partitions, Partition) ->
+    case lists:keyfind(Partition, 1, Partitions) of
+        {Partition, HighSeq} when is_integer(HighSeq), HighSeq >= 0 ->
+            {ok, HighSeq};
+        {Partition, _Malformed} ->
+            error;
+        false ->
+            {ok, 0}
     end.
 
 %% ===================================================================
