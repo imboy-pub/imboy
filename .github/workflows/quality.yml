@@ -112,6 +112,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
         run: python3 scripts/checks/docs/check_governance_controls.py --repo-root .
 
   # ----------------------------------------------------------------
