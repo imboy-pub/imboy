@@ -187,6 +187,9 @@ t10_denial_message_does_not_leak_existence() ->
 -define(INV_NO, <<"BILL1771481621000_ABCD1234">>).
 -define(PAY_NO, <<"GW-20260820-0001">>).
 -define(ALIPAY_EXTRA, #{<<"order_str">> => <<"alipay_sdk=dev&sign=TEST">>}).
+%% G-B01 renew 周期匹配口径用的当前周期边界（毫秒）
+-define(PER_START, 1771481621000).
+-define(PER_END, 1774073621000).
 
 pay_invoice_test_() ->
     {foreach, fun pay_setup/0, fun pay_cleanup/1, [
@@ -339,7 +342,7 @@ cancel_failure_privacy_test() ->
     end.
 
 renew_failure_privacy_test() ->
-    Modules = [elib_log, billing_subscription_ds, billing_plan_ds],
+    Modules = [elib_log, billing_subscription_ds, billing_plan_ds, billing_invoice_ds],
     lists:foreach(fun(M) -> meck:new(M, [passthrough, non_strict]) end, Modules),
     try
         meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
@@ -347,11 +350,16 @@ renew_failure_privacy_test() ->
             #{
                 <<"status">> => 1,
                 <<"plan_id">> => 7,
+                <<"current_period_start">> => ?PER_START,
                 <<"current_period_end">> => 4102444800000
             }
         end),
         meck:expect(billing_plan_ds, find_by_id, fun(7) ->
             #{<<"billing_period">> => <<"month">>}
+        end),
+        %% G-B01 前置门：当前周期账单已付才走到续费失败路径
+        meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+            [period_invoice(1, ?PER_START, 4102444800000)]
         end),
         meck:expect(billing_subscription_ds, renew, fun(?SUB_ID, Start, End) ->
             ?assertEqual(4102444800000, Start),
@@ -594,3 +602,116 @@ t20_instant_method_skips_gateway_enabled() ->
     {ok, Result} = billing_logic:pay_invoice(?INV_NO, <<"mock">>),
     ?assertEqual(1, maps:get(<<"status">>, Result)),
     ?assertEqual(1, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%%%===================================================================
+%%% G-B01：renew 前置门 —— 当前周期账单未付不得续费
+%%%
+%%% 现状缺陷：renew/1 只推进周期+置生效，全程无账单/支付校验。
+%%% 修复口径：按 subscription_id + 当前周期
+%%% （current_period_start/current_period_end 精确匹配 invoice 的
+%%% period_start/period_end）查 billing_invoice；无 invoice 行或
+%%% status=/=1（已付）一律拒绝。
+%%%===================================================================
+
+%% 仓储读回形态的账单行（period 字段为毫秒整型，period_field_ms 直读）
+period_invoice(Status, StartMs, EndMs) ->
+    #{
+        <<"invoice_no">> => <<"BILL1771481621000_PER0001">>,
+        <<"subscription_id">> => ?SUB_ID,
+        <<"amount">> => 39000,
+        <<"currency">> => <<"CNY">>,
+        <<"status">> => Status,
+        <<"period_start">> => StartMs,
+        <<"period_end">> => EndMs
+    }.
+
+active_sub_with_period() ->
+    #{
+        <<"id">> => ?SUB_ID,
+        <<"status">> => 1,
+        <<"plan_id">> => 7,
+        <<"current_period_start">> => ?PER_START,
+        <<"current_period_end">> => ?PER_END
+    }.
+
+renew_setup() ->
+    Modules = [elib_log, billing_subscription_ds, billing_plan_ds, billing_invoice_ds],
+    lists:foreach(fun(M) -> meck:new(M, [passthrough, non_strict]) end, Modules),
+    meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
+    meck:expect(billing_subscription_ds, find_by_id, fun(?SUB_ID) -> active_sub_with_period() end),
+    meck:expect(billing_plan_ds, find_by_id, fun(7) -> #{<<"billing_period">> => <<"month">>} end),
+    meck:expect(billing_subscription_ds, renew, fun(?SUB_ID, Start, End) ->
+        ?assert(End > Start),
+        {ok, 1}
+    end),
+    ok.
+
+renew_cleanup(_) ->
+    lists:foreach(
+        fun(M) -> catch meck:unload(M) end,
+        [billing_invoice_ds, billing_plan_ds, billing_subscription_ds, elib_log]
+    ),
+    ok.
+
+renew_gate_test_() ->
+    {foreach, fun renew_setup/0, fun renew_cleanup/1, [
+        fun r1_unpaid_invoice_renew_rejected/0,
+        fun r2_missing_invoice_renew_rejected/0,
+        fun r3_overdue_invoice_renew_rejected/0,
+        fun r4_paid_invoice_renew_advances/0,
+        fun r5_period_mismatch_not_accepted/0
+    ]}.
+
+%% 21) 当前周期账单未付（status=0）→ 拒绝续费，不得推进周期
+r1_unpaid_invoice_renew_rejected() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [period_invoice(0, ?PER_START, ?PER_END)]
+    end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 22) 当前周期无账单行 → 拒绝续费（fail-closed）
+r2_missing_invoice_renew_rejected() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) -> [] end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 23) 当前周期账单逾期未付（status=2）→ 拒绝续费
+r3_overdue_invoice_renew_rejected() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [period_invoice(2, ?PER_START, ?PER_END)]
+    end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 24) 当前周期账单已付 → 续费正常推进（回归：不误伤合法续费）
+r4_paid_invoice_renew_advances() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [period_invoice(1, ?PER_START, ?PER_END)]
+    end),
+    {ok, NewEndMs} = billing_logic:renew(?SUB_ID),
+    ?assert(is_integer(NewEndMs)),
+    ?assertEqual(1, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 25) 周期错配（账单属于其它周期）不得当作已付凭据 —— 匹配口径钉死
+r5_period_mismatch_not_accepted() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [
+            period_invoice(1, ?PER_START - 30 * 86400000, ?PER_START),
+            period_invoice(0, ?PER_START, ?PER_END)
+        ]
+    end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
