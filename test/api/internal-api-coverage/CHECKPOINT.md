@@ -170,3 +170,10 @@
 - IN_PROGRESS: T-10 余 INT-40..42（channels 写族 POST/PATCH/DELETE，params-c.md :140 起）
 - 提交: 本卡独立 commit（test(enterprise/workspace) 主题）
 - 下一步唯一动作: P07d——INT-40+INT-41+INT-42 channels 写族参数矩阵
+
+## 2026-12-09T06:5xZ — CP-25
+
+- DONE: **T-10 全收口**（INT-33..42=76 例 EXECUTED_PASS，EVD-025..028；尾卡 INT-40/41/42=EVD-028 21 例 r2 全绿）
+- IN_PROGRESS: T-11/P08 INT-43..50 补齐（params-c.md :176 起：INT-43 directory sync+INT-45..48 source 读族+INT-49 memberships PATCH+INT-50 messages）
+- 提交: 本卡独立 commit（test(enterprise/channel) 主题）
+- 下一步唯一动作: P08a——INT-45+INT-46+INT-47+INT-48 directory source 读族参数矩阵（params-c.md :218 起，ibs_ 域另有 P10 卡）

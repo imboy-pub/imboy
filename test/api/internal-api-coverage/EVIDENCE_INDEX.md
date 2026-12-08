@@ -281,3 +281,14 @@
 - INT-38：CAS version+1+审计 workspace.update/仅 expected_version 400/缺 version 400/版本不符 409/primaryColor 非 #hex6 400/未知 ws 404/重放存证
 - INT-39：归档自建 ws 200 archived+审计 workspace.archive/缺 version 400/重放存证/新 key 重归档 404/**默认空间 409 handover+200 replacement 交接双例**
 - RUN 累计 **399 例真 HTTP 绿**（376+23）；CASE_CATALOG 402 行零占位
+
+## EVD-028 — T-10/P07d INT-40/41/42 channels 写族 21 例全绿（2026-12-09T06:5xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_channel_write_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p07d_r1.log`（19/21：h_b1 无 fixture 子句（H_B1=995021 宏值直用）+未知 ws 实码 403）→ **`p07d_r2.log`（`All 21 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_channel_write_param_http_tests.erl`（INT-40×9 + INT-41×7 + INT-42×5=21）
+- 真值沉淀：**未知 ws 创建=403 org_boundary（边界先拒；409 resource_conflict 仅现存非 active ws 可达——与 INT-17/28 同链）**；H_B1=995021 无 fixture 子句
+- INT-40：valid 十四键 view+DB(scope/status)+审计 channel.create/缺 name、creator 400/name 201 字符 400/**H_B1 creator 403**/未知 ws 403/缺幂等键 400/重放存证/异 body 409
+- INT-41：CAS description+审计 channel.update/仅 version 400/缺 version 400/版本不符 409/avatar 321 字符 400/未知 404/重放存证（自包含对）
+- INT-42：归档 200 status=0+审计 channel.archive/缺 version 400/重放存证（自建第二频道）/新 key 重归档 404（自建第三频道）/未知 404
+- RUN 累计 **420 例真 HTTP 绿**（399+21）；CASE_CATALOG 423 行零占位；**T-10=INT-33..42 全收口（13+19+23+21=76 例，EVD-025..028）**
