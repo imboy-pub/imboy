@@ -6238,21 +6238,21 @@
         "action": "in_denylist",
         "sources": [
           "src/logic/msg_c2c_logic.erl:153",
-          "src/logic/msg_c2c_logic.erl:1388",
+          "src/logic/msg_c2c_logic.erl:1392",
           "src/logic/webrtc_ws_logic.erl:69"
         ]
       },
       {
         "action": "internal_error",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:825",
-          "src/logic/msg_c2c_logic.erl:930",
-          "src/logic/msg_c2c_logic.erl:1114",
-          "src/logic/msg_c2c_logic.erl:1191",
-          "src/logic/msg_c2c_logic.erl:1233",
-          "src/logic/msg_c2c_logic.erl:1448",
-          "src/logic/msg_c2c_logic.erl:1498",
-          "src/logic/msg_c2c_logic.erl:1517",
+          "src/logic/msg_c2c_logic.erl:829",
+          "src/logic/msg_c2c_logic.erl:934",
+          "src/logic/msg_c2c_logic.erl:1118",
+          "src/logic/msg_c2c_logic.erl:1195",
+          "src/logic/msg_c2c_logic.erl:1237",
+          "src/logic/msg_c2c_logic.erl:1452",
+          "src/logic/msg_c2c_logic.erl:1502",
+          "src/logic/msg_c2c_logic.erl:1521",
           "src/logic/msg_c2g_logic.erl:828",
           "src/logic/msg_c2g_logic.erl:1014",
           "src/logic/msg_c2s_logic.erl:164",
@@ -6274,17 +6274,17 @@
       {
         "action": "invalid_operation",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:1375"
+          "src/logic/msg_c2c_logic.erl:1379"
         ]
       },
       {
         "action": "msg_not_found",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:551",
-          "src/logic/msg_c2c_logic.erl:559",
-          "src/logic/msg_c2c_logic.erl:822",
-          "src/logic/msg_c2c_logic.erl:928",
-          "src/logic/msg_c2c_logic.erl:1102",
+          "src/logic/msg_c2c_logic.erl:555",
+          "src/logic/msg_c2c_logic.erl:563",
+          "src/logic/msg_c2c_logic.erl:826",
+          "src/logic/msg_c2c_logic.erl:932",
+          "src/logic/msg_c2c_logic.erl:1106",
           "src/logic/msg_c2g_logic.erl:399",
           "src/logic/msg_c2g_logic.erl:826",
           "src/logic/msg_c2g_logic.erl:1011",
@@ -6295,7 +6295,7 @@
         "action": "not_a_friend",
         "sources": [
           "src/logic/msg_c2c_logic.erl:156",
-          "src/logic/msg_c2c_logic.erl:1391",
+          "src/logic/msg_c2c_logic.erl:1395",
           "src/logic/webrtc_ws_logic.erl:72"
         ]
       },
