@@ -46,7 +46,7 @@
 | CD-022 | OPEN | INT-43 | organization.owner_external_user_id 实现可选、OpenAPI 未列 | sync_logic:641-660 | OpenAPI 修订呈属主 |
 | CD-023 | OPEN | INT-34 | 分页参数「校验但忽略」未入契约 | params-c.md §INT-34 | OpenAPI 标注 |
 | CD-024 | OPEN | INT-56 | INV-5 禁字段档位：moduledoc 称 422、实装 400 | handler:6 vs handler:81 + err:70 | 文档对齐（呈属主） |
-| CD-025 | OPEN | INT-56 | conversation_id 校验弱于 OpenAPI int64 上界（binary_to_integer 无上界） | handler:163-174 | 测试按实现；合同修订呈属主 |
+| CD-025 | **CONFIRMED(HTTP 复现)** | INT-56 | 非数字 conversation_id 不做形校验，直落 O-07 查无 → 404 resource_not_found（同码无 oracle）；OpenAPI int64 上界未实现 | t12c_r9/r10 INT-56-PARAM-006 真值断言 | 测试按实现；形校验/合同修订呈属主 |
 | CD-026 | OPEN | INT-53 | page_size 缺省 20 未标 default；status 非法值静默按无过滤（同 CD-013 族） | params-c.md §INT-53 | OpenAPI default 标注 |
 | CD-027 | OPEN(信息) | INT-50 | link_card.url 必填无 2048 上限（OpenAPI 已自述=实现语义非缺陷） | params-c.md §INT-50 | 矩阵登记 |
 | CD-028 | OPEN(代码质量) | GI-31/repo | 生产路径遗留调试输出：`BE10DBG` io:format ×2（enterprise_sso_logic.erl verify_order 与 enterprise_sso_repo:decorate_secret） | logic:210 附近 / repo:46-50 | 呈属主清理（本 RUN 不动产品代码） |

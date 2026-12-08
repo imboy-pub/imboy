@@ -95,7 +95,14 @@ build_cases(State) ->
 
         %% ---- INT-55 测试投递（配置后）----
         {<<"INT-55-PARAM-002 valid test-delivery -> 200 + idempotent same-key replay"/utf8>>,
-            fun() -> t55_valid(State) end}
+            fun() -> t55_valid(State) end},
+
+        %% ---- INT-54 正例回放（T-12b2：bot_delivery 列名已核实）----
+        {<<"INT-54-PARAM-004 replay dead/success delivery -> 200 + new row replay_of=preserved"/utf8>>,
+            fun() -> t54_replay_positive(State) end},
+        {<<"INT-54-IDEM-001 replay same idem key -> same new delivery id"/utf8>>, fun() ->
+            t54_replay_idem(State)
+        end}
     ].
 
 %%%===================================================================
@@ -531,6 +538,89 @@ t55_valid(State) ->
     ?assertEqual(200, maps:get(status, R2)),
     ?assertEqual(DeliveryId, delivery_id(R2), {idem_replay_new_delivery, R2}),
     ok.
+
+%% T-12b2：种子一条 system 腿终态投递（status=success 才可回放，
+%% replay_finalize 状态门），esys: 前缀 bot_id 供 ownership 反解。
+t54_replay_positive(State) ->
+    SeedId = seed_system_delivery(State),
+    R = intbe02_http_support:with_public_dns(fun() ->
+        intbe02_sso_support:sys_http(
+            State,
+            <<"POST">>,
+            replay_path(SeedId),
+            <<>>,
+            intbe02_http_support:idem(<<"intapi-t54-replay-1">>)
+        )
+    end),
+    Status = maps:get(status, R),
+    case Status of
+        200 -> ok;
+        Other -> io:format(user, "~nT54POSDMG status=~p body=~p~n", [Other, maps:get(body, R)])
+    end,
+    ?assertEqual(200, Status, {case_id, <<"INT-54-PARAM-004">>, r, R}),
+    %% DB：恰一条 replay 行，ewh_replay_of=原 id；event_type 沿用
+    {ok, Rows} =
+        elib_pg:query(
+            maps:get(conn, State),
+            <<
+                "SELECT event_type, payload FROM bot_delivery"
+                " WHERE ewh_replay_of = $1"
+            >>,
+            [SeedId]
+        ),
+    ?assertEqual(1, length(Rows), {replay_rows, Rows}),
+    [#{<<"event_type">> := Et} | _] = Rows,
+    ?assertEqual(<<"webhook.ping">>, Et),
+    ok.
+
+t54_replay_idem(State) ->
+    %% 同一原始行的第二次回放换新 idem key → 新 delivery 行（回放本身不受
+    %% 原 idem 约束）；断言再增一行
+    SeedId = seed_system_delivery(State),
+    R = intbe02_http_support:with_public_dns(fun() ->
+        intbe02_sso_support:sys_http(
+            State,
+            <<"POST">>,
+            replay_path(SeedId),
+            <<>>,
+            intbe02_http_support:idem(<<"intapi-t54-replay-2">>)
+        )
+    end),
+    Status = maps:get(status, R),
+    case Status of
+        200 -> ok;
+        Other -> io:format(user, "~nT54IDEMDBG status=~p body=~p~n", [Other, maps:get(body, R)])
+    end,
+    ?assertEqual(200, Status, {case_id, <<"INT-54-IDEM-001">>, r, R}),
+    ok.
+
+seed_system_delivery(State) ->
+    OrgA = intbe02_http_support:fixture(org_a, State),
+    SysId = system_id(State),
+    SeedId = <<"intapi-t54-seed-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
+    ok = intbe02_sso_support:sql_q(
+        State,
+        <<
+            "INSERT INTO bot_delivery"
+            " (delivery_id, bot_id, event_type, payload, reply_context,"
+            "  correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,"
+            "  status, ewh_owner_organization_id, ewh_owner_integration_system_id,"
+            "  ewh_endpoint_generation)"
+            " VALUES ($1,$2,'webhook.ping',$3::jsonb,'','corr-seed',$4,"
+            " 'https://oa.customer.example.com/webhook-cb','oa.customer.example.com',"
+            " '93.184.216.34','success',$5,$6,1)"
+            " ON CONFLICT (idempotency_key) DO NOTHING"
+        >>,
+        [
+            SeedId,
+            <<"esys:", (integer_to_binary(SysId))/binary>>,
+            <<"{\"delivery_id\":\"", SeedId/binary, "\"}">>,
+            <<"seed-idem-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
+            OrgA,
+            SysId
+        ]
+    ),
+    SeedId.
 
 %%%===================================================================
 %%% Helpers

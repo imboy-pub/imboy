@@ -80,6 +80,15 @@
 - 关键真值发现（全部已断言+入 CD）：with_public_dns 只替身精确主机 oa.customer.example.com；INT-51 body 与 X-Imboy-Organization 逐字节相等（换目标必须成对换头）；request_tx ON CONFLICT DO NOTHING（种子行占位则落 existing 分支）；INT-52 重放=首建存储响应原样回放（含 secret_once 快照）；INT-55 投递时 SSRF 重新钉扎（需 DNS 窗口）
 - 迭代 r1..r8 全留痕 /tmp/intapi-cov-a1/t12b_r*.log
 
+## EVD-007 — T-12c INT-56 套件全绿（2026-12-08T22:2xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_notification_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/t12c_r10.log`（`All 7 tests passed.`，MAKE_EXIT=0）
+- 新文件：`test/api/enterprise_notification_param_http_tests.erl`（7 例）
+- 覆盖：未知会话 404（O-07）/ 无 session 409 cs_session_required / closed session 409（门谓词逐字）/ 开放 session 受理 200 / INV-5 禁字段 400（CD-024 实现真值）/ 非数字 conv id 404（CD-025 实证）/ O-08 关闸后重放仍 200 且响应体逐字节等于首次存证
+- CS 夹具链（全实证）：customer_service_seat（fk_csss_seat 前置）→ enterprise_contact（bigint id，fk_ec_contact）→ enterprise_conversation（BID 995701=intbe02 基架既有）→ customer_service_session（status ∈ queued/active/closed，'open' 触发 ck_csss_status check 违例）
+- 至此 **P09 system 腿家族全收口**：GI-31(21)+INT-51..55(25)+INT-56(7)=53 例真 HTTP 测试全绿
+
 ## 后续收据
 
-（T-12c.. 各自追加于此）
+（P04 组参数负例卡各自追加于此）

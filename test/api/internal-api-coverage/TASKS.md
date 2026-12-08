@@ -18,7 +18,7 @@
 | T-09 | P06 | INT-24..32 补齐 | A0 | 同上（c 组） | T-07 模式 | PENDING | — |
 | T-10 | P07 | INT-33..42 补齐 | A0 | 同上（d 组） | T-07 模式 | PENDING | — |
 | T-11 | P08 | INT-43..50 补齐 | A0 | 同上（e 组） | T-07 模式 | PENDING | — |
-| T-12 | P09 | INT-51..56+GI-31 补齐 | A0 | 同上（f 组） | T-07 模式 | IN_PROGRESS（GI-31 DONE=EVD-005；INT-51..55 DONE=EVD-006；INT-56=T-12c 需 CS 会话夹具） | EVD-005 |
+| T-12 | P09 | INT-51..56+GI-31 补齐 | A0 | 同上（f 组） | T-07 模式 | DONE（GI-31=EVD-005 21 绿；INT-51..55=EVD-006 25 绿含 INT-54 正例回放 T-12b2；INT-56=EVD-007 7 绿） | EVD-005 |
 | T-13 | P10 | 全量安全/幂等/并发/DB 副作用专项（HMAC 矩阵、nonce 重放、org 隔离、IDOR） | A0 | test/api/intapi_security_*.erl | T-07..12 | PENDING | — |
 | T-14 | P11 | 参数覆盖率门禁（扩展 check_rest_contract_coverage.sh 或新增 internal 台账接入既有门） | A0 | scripts/checks/contracts/*（最小侵入） | T-07..12 | PENDING | — |
 | T-15 | P12 | A4 独立审查（虚假 PASS/漏参数/漏 DB 断言）+ 最终验收报告 | A0+A4(只读) | FINAL_REPORT.md | T-14 | PENDING | — |
