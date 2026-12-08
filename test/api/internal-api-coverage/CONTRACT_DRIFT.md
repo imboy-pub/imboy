@@ -58,3 +58,4 @@
 | IDEFC-001 | CANDIDATE | INT-16 | ibs_ 域请求 → logic 硬取 `application_id`（ibs_ Ctx 无此键）→ badarg 500；与 routes 双域声明矛盾 | `enterprise_directory_repo:page_mappings_tx/5`（params-b.md §INT-16） | P05 阶段真 HTTP ibs_ 腿复现（预期 500/错误信封取证） |
 | IDEFC-002 | CANDIDATE | INT-16 | body workspace_id 过滤不生效：SQL 只按 org+app 过滤，workspace_id 仅进游标绑定，行集不收窄；且无 INT-17 同款边界校验 | 同上 | P05 阶段双 workspace 夹具复现（跨 W 行集不收窄取证） |
 | IDEFC-003 | CANDIDATE | INT-52/INT-12 | 合法枚举 status 的 JSON binary 值被 status_of/1 拒绝（仅原子匹配）→ 合法请求恒 400 | wh_logic:1840-1842,2050 | T-12b system 腿卡以合法枚举 PUT 复现（预期 400 + 取证响应体） |
+| IDEFC-004 | **CONFIRMED(HTTP 复现)** | GI-31 | 缺失 `code_challenge` 的合法负例使 handler 在 5 元组检查处 `byte_size(undefined)` badarg → **500 crash**（`enterprise_sso_issue_handler.erl:35`；元组元素无条件求值，合同应为 400 assertion_format_invalid）。响应侧无错误信封，cowboy 直接 500 | t12a_gi31_r6.log CRASH REPORT（cowboy_stream_h:request_process / issue/3）+ PARAM-004 复现请求 | 呈属主修 handler（改串联 guard）；测试侧 PARAM-004 按合同 400 期望标 skip=BLOCKED，缺陷修复后解锁 |

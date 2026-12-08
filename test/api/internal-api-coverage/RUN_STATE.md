@@ -4,7 +4,7 @@
 - **RUN_ID**: `intapi-cov-20261208T1250Z`
 - **创建时间**: 2026-12-08 12:50 UTC（首次执行，无先前 RUN 可恢复）
 - **仓库**: `/Users/leeyi/project/imboy.pub/imboy`（imboy 产品主仓）
-- **Worktree**: `/Users/leeyi/project/imboy.pub/_task_worktrees/imboy-intapi-cov`（`imboy-` 前缀，eunit priv_dir 纪律）
+- **Worktree**: `/private/tmp/imboy-intapi-cov`（2026-12-08T21:3xZ 自 umbrella `_task_worktrees/` 迁入——iCloud 间歇驱逐再实证；重启后 /tmp 可能被清：恢复配方=从主检出 `git -C imboy worktree add /private/tmp/imboy-intapi-cov feat/intapi-cov-20261208T1250Z` 重建，分支含全部已提交内容）
 - **分支**: `feat/intapi-cov-20261208T1250Z`
 - **基线 HEAD**: `cc76d61e4`（main @ 2026-12-08，PG30 收口态）
 - **主检出状态**: main @ cc76d61e4，含 RTC media 车道 2 个脏文件（docs/engineering/rtc-device-media-card.md + receipts/rtc-media-campaign-receipt.json）——**非本任务所有，不触碰**

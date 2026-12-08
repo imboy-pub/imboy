@@ -54,6 +54,23 @@
 - 参数规模速览：INT-09=18 body 字段（含禁字段族）、INT-10=1+17、INT-07=6 字段三态操作、GI-31=4 body 字段但断言 9 行文本格式、INT-20=roles 数组≤200 嵌套两字段
 - 重大发现移交 CONTRACT_DRIFT.md（CD-004..）与 IMPLEMENTATION_DEFECT 候选（INT-16 双条，待 HTTP 复现）
 
+## EVD-005 — T-12a GI-31 参数矩阵套件全绿（2026-12-08T21:5xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_USER=… INTBE02_INTTEST_PG_PASSWORD=… make eunit t=enterprise_sso_issue_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/t12a_final9.log`（`All 21 tests passed.`，MAKE_EXIT=0）
+- 新文件：`test/api/intbe02_sso_support.erl`（system 域种子+断言铸造 harness，复用 intbe02 基架）、`test/api/enterprise_sso_issue_param_http_tests.erl`（21 例参数矩阵）
+- 覆盖：正例(200+ticket/nonce/audit 三表 DB 断言)、四键 MISSING×4、NULL、WRONG_TYPE、challenge 42B/44B 边界、CCM 非法枚举×2、8 行 FORMAT、非法 jti charset（服务端 parse）、签名后篡改、过期、窗口>300s、aud 未注册、jti 重放（恰一票一 nonce）、ext_org≠绑定、ext_sub 未映射(422)、iss≠凭证前缀、OpenAPI legacy 字段忽略(CD-004 真值)
+- 攻坚收据链（红→绿迭代 r1..r9，全部留痕 /tmp/intapi-cov-a1/t12a_gi31_*.log / t12a_final*.log）：
+  1. default_jti 拼接跌破 16B 下限 → 12B 随机 hex
+  2. 基架响应无 json 键 → jsone:decode(body)
+  3. 手敲 challenge 常量 42B≠43B → binary:copy(43)（教训入宏注释）
+  4. **IDEFC-004 实锤**：missing code_challenge → handler badarg 500（crash report 留档 t12a_final7.log）
+  5. nonce 表存裸 jti 非 digest（repo INSERT 证据）
+  6. identity_not_mapped 真值=422（logic :332）
+  7. PARAM-021 NOT_APPLICABLE：uq_eei_source_org_ext 约束使 G-6 HTTP 层不可达
+  8. eunit 无 skip 语义（仓内先例 talk_record_attachment_lifecycle_tests:34）→ 生成器让位
+- **环境重大事件**：umbrella `_task_worktrees` 间歇 iCloud 驱逐（记忆已知坑本轮再实证：后台跑 cd ENOENT 空日志退出）→ **worktree 已迁 `/private/tmp/imboy-intapi-cov`**，迁移后修复 .d/test-compile-files 烙印旧绝对路径
+
 ## 后续收据
 
-（T-05 / T-07.. 各自追加于此）
+（T-12b.. 各自追加于此）

@@ -10,7 +10,7 @@
 | T-02 | P01 | A1-b 参数盘点：INT-15..32 | A1-b(只读) | params-b.md(327 行,18 op) | T-00 | DONE | EVD-004 |
 | T-03 | P01 | A1-c 参数盘点：INT-33..56 | A1-c(只读) | params-c.md(441 行,24 op) | T-00 | DONE | EVD-004 |
 | T-04 | P01 | A1-d 既有测试覆盖基线审计 | A1-d(只读) | COVERAGE_BASELINE 草稿 | T-00 | DONE | EVD-002 |
-| T-05 | P02 | 汇编 INVENTORY/ENDPOINT_MATRIX/PARAMETER_MATRIX/CONTRACT_DRIFT/CASE_CATALOG.tsv | A0 | internal-api-coverage/* | T-01..04 | PENDING | — |
+| T-05 | P02 | 汇编 INVENTORY/ENDPOINT_MATRIX/PARAMETER_MATRIX/CONTRACT_DRIFT/CASE_CATALOG.tsv | A0 | internal-api-coverage/* | T-01..04 | DONE(第一批；CASE_CATALOG 随各测试卡增量) | EVD-004/005 |
 | T-06 | P03 | 测试基架复用核验：worktree 构建+intbe02 基架真跑+scratch PG 供给确认 | A0 | —（只运行+夹具修复 enterprise_internal_pg_tests.erl） | T-00 | DONE | EVD-001 |
 | T-06b | P03 | intbe02 基架全链验证（IMBOYENV=test + wiring 套件真跑） | A0 | —（只运行） | T-06 | DONE | EVD-003 |
 | T-07 | P04 | INT-01..14 参数级测试补齐 | A0（串行写入） | test/api/intapi_case_*.erl（新文件） | T-05,T-06 | PENDING | — |
@@ -18,7 +18,7 @@
 | T-09 | P06 | INT-24..32 补齐 | A0 | 同上（c 组） | T-07 模式 | PENDING | — |
 | T-10 | P07 | INT-33..42 补齐 | A0 | 同上（d 组） | T-07 模式 | PENDING | — |
 | T-11 | P08 | INT-43..50 补齐 | A0 | 同上（e 组） | T-07 模式 | PENDING | — |
-| T-12 | P09 | INT-51..56+GI-31 补齐 | A0 | 同上（f 组） | T-07 模式 | PENDING | — |
+| T-12 | P09 | INT-51..56+GI-31 补齐 | A0 | 同上（f 组） | T-07 模式 | IN_PROGRESS（GI-31 DONE=EVD-005；INT-51..55=T-12b 待做；INT-56=T-12c 需 CS 会话夹具） | EVD-005 |
 | T-13 | P10 | 全量安全/幂等/并发/DB 副作用专项（HMAC 矩阵、nonce 重放、org 隔离、IDOR） | A0 | test/api/intapi_security_*.erl | T-07..12 | PENDING | — |
 | T-14 | P11 | 参数覆盖率门禁（扩展 check_rest_contract_coverage.sh 或新增 internal 台账接入既有门） | A0 | scripts/checks/contracts/*（最小侵入） | T-07..12 | PENDING | — |
 | T-15 | P12 | A4 独立审查（虚假 PASS/漏参数/漏 DB 断言）+ 最终验收报告 | A0+A4(只读) | FINAL_REPORT.md | T-14 | PENDING | — |

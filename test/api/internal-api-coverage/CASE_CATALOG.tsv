@@ -1,0 +1,24 @@
+# case_id	api_id	method	path	scenario	impl_file	status	receipt
+GI-31-PARAM-001	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-002	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-003	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-005	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-006	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-007	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-008	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-009	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-010	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-011	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-012	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-013	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-014	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-015	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-016	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-017	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-018	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-019	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-020	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-022	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-023	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
+GI-31-PARAM-004	GI-31	POST	/api/internal/v1/sso/login/tickets	MISSING	enterprise_sso_issue_param_http_tests.erl	BLOCKED_IDEFC-004	t12a_final7.log crash report
+GI-31-PARAM-021	GI-31	POST	/api/internal/v1/sso/login/tickets	DUPLICATE	enterprise_sso_issue_param_http_tests.erl	NOT_APPLICABLE_CON-NA-001	migrations/00000304 uq_eei_source_org_ext

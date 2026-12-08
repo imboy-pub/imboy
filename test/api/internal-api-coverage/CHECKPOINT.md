@@ -2,6 +2,13 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-08T21:5xZ — CP-2
+
+- DONE: T-01..04（四路盘点全返回）；T-05 第一批（ENDPOINT_MATRIX/PARAMETER_MATRIX/INVENTORY/CONTRACT_DRIFT CD-001..028+IDEFC-001..004/CASE_CATALOG.tsv 23 行）；**T-12a GI-31 参数矩阵卡全绿**（21 例 EXECUTED_PASS，EVD-005）
+- 缺陷实锤: IDEFC-004（GI-31 缺 code_challenge → 500 crash，HTTP 复现+crash report）；IDEFC-001/002/003 仍 CANDIDATE 待 HTTP 复现
+- 环境变更: **worktree 迁至 /private/tmp/imboy-intapi-cov**（iCloud 驱逐规避）
+- 下一步唯一动作: T-12b（INT-51..55 system 腿参数矩阵，intbe02_sso_support:sys_http/5 已就绪；INT-56 需 CS 会话夹具另立 T-12c）；写卡前先 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-08T13:0xZ — CP-1
 
 - DONE: T-00（P00 全套）；T-06（基架真跑：首轮 5 红/29 绿 → 根因=GAP-04 boot-only scope×夹具缺 boot_install → 夹具修复 → 复跑 **34/34 全绿 MAKE_EXIT=0**；收据 EVD-001）
