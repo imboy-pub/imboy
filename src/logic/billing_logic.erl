@@ -72,6 +72,13 @@
 %% 统一支付 biz_type：3 = SaaS 账单
 -define(BIZ_TYPE_BILLING, 3).
 
+%% G-B02：支付方式白名单（与 recharge/channel 同一 env 白名单机制）。
+%% 生产环境仅外部网关；非 prod（local/test/dev/CI）默认放行 mock。
+-define(BILLING_PAYMENT_METHODS, [<<"wallet">>, <<"alipay">>, <<"wechat">>, <<"stripe">>]).
+-define(BILLING_DEV_PAYMENT_METHODS, [<<"mock">> | ?BILLING_PAYMENT_METHODS]).
+%% 即时结算网关：支付成功=钱已划走，可同步 mark_paid（G-B03 保留现状路径）
+-define(BILLING_INSTANT_SETTLE_METHODS, [<<"wallet">>, <<"mock">>]).
+
 %% 一天毫秒数
 -define(MS_PER_DAY, 86400000).
 
@@ -413,6 +420,36 @@ generate_invoice(SubId) ->
 %% @returns {ok, #{payment_no, ...}} | {error, binary()}
 -spec pay_invoice(binary(), binary()) -> {ok, map()} | {error, binary()}.
 pay_invoice(InvoiceNo, Method) ->
+    %% G-B02：白名单 + enabled 前置，先于任何账单读改——生产环境传
+    %% method=mock 直接拒绝（封堵零元购），文案与 recharge/channel 对齐。
+    case is_payment_method_allowed(Method) of
+        false ->
+            {error, <<"不支持的支付方式"/utf8>>};
+        true ->
+            pay_invoice_allowed(InvoiceNo, Method)
+    end.
+
+%% @doc 支付方式白名单校验（镜像 recharge_logic/channel_logic_order 的 env 机制）。
+%% 即时结算网关（mock/wallet）不依赖外部网关总开关；外部网关须 enabled()。
+-spec is_payment_method_allowed(binary()) -> boolean().
+is_payment_method_allowed(Method) when is_binary(Method) ->
+    %% 统一使用启动环境解析器：未配置时 current/0 fail-safe 为 production，
+    %% 避免生产部署遗漏 imboy.env 时意外放行 mock 支付。
+    EnvBin = imboy_env:current(),
+    Allowed =
+        case EnvBin of
+            <<"pro">> -> ?BILLING_PAYMENT_METHODS;
+            <<"prod">> -> ?BILLING_PAYMENT_METHODS;
+            <<"production">> -> ?BILLING_PAYMENT_METHODS;
+            _ -> ?BILLING_DEV_PAYMENT_METHODS
+        end,
+    lists:member(Method, Allowed) andalso
+        (lists:member(Method, ?BILLING_INSTANT_SETTLE_METHODS) orelse payment_gateway:enabled());
+is_payment_method_allowed(_) ->
+    false.
+
+-spec pay_invoice_allowed(binary(), binary()) -> {ok, map()} | {error, binary()}.
+pay_invoice_allowed(InvoiceNo, Method) ->
     Inv = billing_invoice_ds:find_by_invoice_no(InvoiceNo),
     case map_size(Inv) =:= 0 of
         true ->
