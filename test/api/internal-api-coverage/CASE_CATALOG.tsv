@@ -132,3 +132,29 @@ INT-02-PARAM-011	INT	PUT	/api/internal/v1/identity-mappings	PARAM	enterprise_ide
 INT-02-PARAM-012	INT	PUT	/api/internal/v1/identity-mappings	PARAM	enterprise_identity_bind_param_http_tests.erl	EXECUTED_PASS	EVD-012
 INT-02-IDEM-001	INT	PUT	/api/internal/v1/identity-mappings	IDEM	enterprise_identity_bind_param_http_tests.erl	EXECUTED_PASS	EVD-012
 INT-02-IDEM-002	INT	PUT	/api/internal/v1/identity-mappings	IDEM	enterprise_identity_bind_param_http_tests.erl	EXECUTED_PASS	EVD-012
+INT-04-PARAM-001	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-002	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-003	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-004	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-005	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-006	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-007	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-008	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-009	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-010	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-011	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-PARAM-012	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-IDEM-001	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-04-IDEM-002	INT	?	?	04	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-PARAM-001	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-PARAM-002	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-PARAM-003	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-PARAM-004	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-PARAM-005	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-PARAM-006	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-IDEM-001	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-05-IDEM-002	INT	?	?	05	enterprise_group_param_http_tests.erl	IMPL	
+INT-06-PARAM-001	INT	?	?	06	enterprise_group_param_http_tests.erl	IMPL	
+INT-06-PARAM-002	INT	?	?	06	enterprise_group_param_http_tests.erl	IMPL	
+INT-06-PARAM-003	INT	?	?	06	enterprise_group_param_http_tests.erl	IMPL	
+INT-06-PARAM-004	INT	?	?	06	enterprise_group_param_http_tests.erl	IMPL	

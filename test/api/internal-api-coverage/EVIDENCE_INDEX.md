@@ -134,3 +134,13 @@
 - INT-01 覆盖：GET self 200 七字段+org/app 匹配（DB 实值断言）/无幂等键 200（not_required）/POST 同路径 404（CD-031 middleware no-oracle；handler 405 死代码）
 - INT-02 覆盖：valid→200+enterprise_external_identity 行（org/app/ext 定位 user_id=ALICE）/缺 ext/缺 uid/空 ext/257B/uid 字符串/uid float→400/非成员 403/H_A3 影子（account_type=3 翻转恢复）→422/换绑 PRIN_A→409 resource_conflict/ALICE 重绑新 ext→400 user_already_mapped/缺幂等键 400/重放存证+行恰一/异 body 409
 - **坑（高复用价值）**：①seed_mapping 已占 EXT_H1..3↔H_A1..3——绑 H_A1..3 必撞 user_already_mapped 400；合法绑定锚=未映射 org 成员 ALICE(995017)/PRIN_A(995014)；②State 无 org_a 键（fixture(org_a, State) 才是正确取法，maps:get(org_a, State)=badkey）；③目录 method 列=合同方法（PUT），探测方法（POST 404 例）由 Case 名承载
+
+## EVD-013 — T-07/P04f INT-04/05/06 群族合并卡 26 例全绿（2026-12-09T01:2xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_group_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04f_r6.log`（`All 26 tests passed.`，MAKE_EXIT=0；r1=setup bind invalid_member/r2=3 红（503 真值+grp_human owner 行缺）/r3-r5=审计连坐+目标错位迭代/r6 全绿）
+- 新文件：`test/api/enterprise_group_param_http_tests.erl`（INT-04×14 + INT-05×7 + INT-06×4 + IDEM×3…共 26）
+- INT-04：valid（group 行 id+ws 定位+audit group.created resource_id=group_id）/缺 ws=**503 security_gate_closed（CD-032）**/缺 title/members、members 空/非 list、title 201B、intro 2001B、owner∉members→400/未知键白名单丢→200/跨 Org ws 边界拒/缺幂等键 400/重放存证恰一群/异 body 409
+- INT-05：valid add→200 added=1+member 行/缺键/空数组→400/未映射→422/**已映射非 ws 成员（setup 补绑 ALICE↔新 ext）→400**/未知群 404/**同 key 换群路径 409**/重放存证行恰一
+- INT-06：移非 owner→200 removed≥1/移 owner→400 cannot_remove_group_owner/重复移→200 already_absent/空 body→400
+- **夹具重大发现**：harness grp_human 无 role=4 owner 成员行→count_active_owners_tx=0→任意 remove 撞 last_owner_not_removable 400（r2 实证）——INT-05/06 夹具必须经真实 INT-04 建群（owner 自动落角色行）；bind_tx 自带 classify（非 org 成员 invalid_member），"已映射非 ws 成员"锚只能用 ALICE 系 org 成员

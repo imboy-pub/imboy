@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-09T01:3xZ — CP-10
+
+- DONE: **P04f INT-04/05/06 群族合并卡 26/26 全绿**（EVD-013；CD-032 开：INT-04 缺 ws=503）；CASE_CATALOG 159 行零占位；T-07 累计 104 例（INT-01..06/09/10/11）
+- IN_PROGRESS: T-07 余 INT-07/08（files 族，需 S3 评估）/12（webhook App 族）/13/14；INT-15..32/33..42/43..50 全未动（P05..P08）
+- 下一步唯一动作: P04g——INT-07/08 presign/confirm 评估（S3 替身基架=intbe02 garage_mode stub 支持度先核）；或跳 P05 组（INT-15..23）复用既有模式；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-09T01:0xZ — CP-9
 
 - DONE: **P04e INT-01+INT-02 合并卡 17/17 全绿**（EVD-012；CD-031 开：INT-01 handler 405 死代码/middleware no-oracle 404）；CASE_CATALOG 133 行零占位；T-07 累计 78 例（INT-01/02/03/09/10/11）
