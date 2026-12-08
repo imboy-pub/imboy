@@ -193,6 +193,52 @@ class GovernanceControlsTests(unittest.TestCase):
                 finally:
                     tmp.cleanup()
 
+    def test_atomgit_merge_request_payload_normalizes_approval_context_and_shas(self):
+        payload = {
+            "event_type": "merge_request",
+            "git_commit_no": "b" * 40,
+            "git_target_branch_commit_no": "a" * 40,
+            "labels": [{"name": "test-assurance-approved"}],
+            "object_attributes": {
+                "iid": 42,
+                "description": "Test assurance rationale: reviewed replacement.",
+            },
+        }
+        self.assertEqual(("a" * 40, "b" * 40), guard.event_revisions(payload))
+        event = guard.normalize_pr_event(payload)
+        self.assertEqual(
+            [{"name": "test-assurance-approved"}],
+            event["pull_request"]["labels"],
+        )
+        self.assertIn("Test assurance rationale:", event["pull_request"]["body"])
+
+    def test_atomgit_context_pull_request_payload_is_supported(self):
+        payload = {"pull_request": {
+            "labels": [{"name": "ratchet-baseline-approved"}],
+            "body": "Baseline change record: BACKEND-BASELINE-001",
+            "base": {"sha": "a" * 40},
+            "head": {"sha": "b" * 40},
+        }}
+        self.assertEqual(("a" * 40, "b" * 40), guard.event_revisions(payload))
+        self.assertIn(
+            "ratchet-baseline-approved",
+            {x["name"] for x in guard.normalize_pr_event(payload)["pull_request"]["labels"]},
+        )
+
+    def test_gitcode_workflow_requires_governance_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash check.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: bash arch.sh\n",
+                encoding="utf-8",
+            )
+            errors = guard.audit_gitcode_workflow(root)
+            self.assertTrue(any("governance-controls" in item for item in errors), errors)
+
     def test_feature_manifest_overseas_baseline_requires_approval(self):
         path = "config/product-feature-manifests/overseas_baseline.json"
         self.assertTrue(guard.is_baseline(path))
