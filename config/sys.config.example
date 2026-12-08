@@ -744,6 +744,16 @@
 
     {throttle, [
         {rates, [
+            %% PG30-res（2026-12-08）scope 命名合同：throttle 库数据模型是
+            %% scope 单计数器（单窗）——同名 scope 双窗条目（旧
+            %% {refreshtoken, 11, per_minute} + {refreshtoken, 5, per_second}
+            %% 形态）是无效配置：第二条在 throttle:setup/3 的 ensure 处报
+            %% {configuration_mismatch, Scope} 拒启（基线 09c0cca25 起
+            %% validate_rates 放行 {Scope, Period} 异窗，但存储仍单窗），
+            %% 历史上第二窗从未生效。分层双窗走两个独立单窗 scope
+            %% （_minute/_second），与 imboy_rate_limit:check_all/2 的
+            %% refreshtoken/throttle_ws 展开严格同名——选配置收敛而非库
+            %% 扩展双窗：扩展=改存储结构（每 scope 多计数器），超残余范围。
             {refreshtoken_minute, 11, per_minute},
             {refreshtoken_second, 5, per_second},
             {throttle_ws_minute, 22, per_minute},
