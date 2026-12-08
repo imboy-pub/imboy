@@ -95,7 +95,6 @@ rules:
     enforcement:
       level: ci_blocking
       workflow: .github/workflows/quality.yml
-      command: python3 scripts/ci/check_file_size_gate.py
       thresholds:
         production_lines: 1200
         test_lines: 2000
