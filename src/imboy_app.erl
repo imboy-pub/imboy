@@ -587,11 +587,7 @@ ensure_listener_started({error, Reason}, StartMode) ->
 -spec init_throttle_rates() -> ok.
 init_throttle_rates() ->
     ok = validate_limiter_ip_migration(),
-    Rates =
-        case application:get_env(throttle, rates) of
-            {ok, R} when is_list(R) -> R;
-            _ -> []
-        end,
+    Rates = throttle_rates(),
     RateFor = fun(Key, Default) ->
         case lists:keyfind(Key, 1, Rates) of
             {Key, N, per_minute} when is_integer(N), N > 0 -> N;
@@ -644,11 +640,7 @@ init_throttle_rates() ->
 %% 导出供测试直调（throttle_middleware_tests）。
 -spec validate_limiter_ip_migration() -> ok.
 validate_limiter_ip_migration() ->
-    Rates =
-        case application:get_env(throttle, rates) of
-            {ok, R} when is_list(R) -> R;
-            _ -> []
-        end,
+    Rates = throttle_rates(),
     Stale = [
         S
      || S <- [passport_per_ip, api_per_ip], lists:keymember(S, 1, Rates)
@@ -665,6 +657,14 @@ validate_limiter_ip_migration() ->
                 [Stale]
             ),
             erlang:error({limiter_migration_incomplete, Stale})
+    end.
+
+%% @private Shared source of throttle rate overrides for startup and migration checks.
+-spec throttle_rates() -> list().
+throttle_rates() ->
+    case application:get_env(throttle, rates) of
+        {ok, Rates} when is_list(Rates) -> Rates;
+        _ -> []
     end.
 
 %% @doc BE-W01 A02：特性可选的企业密钥环 _FILE 装载守卫。
