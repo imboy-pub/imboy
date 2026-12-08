@@ -177,7 +177,13 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
             }
     }.
 
-%% @private 空过滤页没有游标/ACK 进度；只有非空页才允许报告 has_more。\nhas_more_after_filter([_ | _] = Messages, Count) ->\n    length(Messages) < Count;\nhas_more_after_filter([], _Count) ->\n    false.\n\n%% v2 next_cursor：每群推进到本次返回的最大 conv_seq，且不超过该群的
+%% @private 空过滤页没有游标/ACK 进度；只有非空页才允许报告 has_more。
+has_more_after_filter([_ | _] = Messages, Count) ->
+    length(Messages) < Count;
+has_more_after_filter([], _Count) ->
+    false.
+
+%% v2 next_cursor：每群推进到本次返回的最大 conv_seq，且不超过该群的
 %% 安全推进边界 B（R02）——跨群投递进度基于服务端权威 seq，不再依赖
 %% 客户端 created_at；无返回行的群保持原游标（不回退、不推断 gap）。
 next_c2g_cursor(Msgs, {marks, Marks}) when is_list(Msgs) ->
