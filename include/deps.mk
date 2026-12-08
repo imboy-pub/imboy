@@ -45,7 +45,7 @@ dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 
 # Pin the WAL-only revision that provides group and RTC authorization.
 # Use an immutable commit in releases.
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git bda68e9d3a5ffbdab60a8f80e23ccd2d03f99813
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 61420afc57b3a0dd72837578c0ecb0c0e47edb66
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
