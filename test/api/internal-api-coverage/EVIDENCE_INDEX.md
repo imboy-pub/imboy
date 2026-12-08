@@ -163,3 +163,12 @@
 - INT-13：valid replay（DNS 窗）→200+ewh_replay_of 行+event_type 沿用/未知 id→404/禁用配置→**400 guard 拒（CD-034，no-oracle 失效）**/同 key 存证重放零新行
 - 夹具真值：**trg_ewh_delivery_guard**——eapp 行 born 'pending' 强制+三元一致（org/app/bot_id↔principal）强制+跨 org 行物理插不进（bot 行须先经 INT-12 建立）；born pending 后 UPDATE 'success'（guard 为 INSERT-only）即满足 replay_finalize 终态门
 - 坑：**SSRF crash 污染 DNS 替身窗口**（r3：其后守卫类全 400）→ SSRF 例排套件最末；INT-12 响应键=rotated（:426）非 manifest secret_rotated
+
+## EVD-016 — T-07/P04i INT-14 exchange single_use 13 例全绿（2026-12-09T03:2xZ）——**T-07 全收口**
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_oa_sso_exchange_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04i_r2.log`（`All 13 tests passed.`，MAKE_EXIT=0；r1=1 红=org_a badkey 老坑复现（State 无该键）/r2 全绿）
+- 新文件：`test/api/enterprise_oa_sso_exchange_param_http_tests.erl`（13 例）
+- 覆盖：E2E seed（issue_tx/8 直种未来过期行）→ 200 **裸五字段 payload**（无信封；org/app/user/external/consumed_at 全断言）+consumed_at 落库+audit oa.sso.exchanged 同事务/重放已消费→404（NEG-03 拒绝非回放）+**零新审计行**/缺三键、坏前缀、code 7B、http:// redirect、#fragment、nonce 15B→400/未知 code、redirect 错配、过期→404（NEG-01 no-oracle）
+- single_use 语义实证：全套件零 Idempotency-Key 头照常走完（豁免 gate）；重放=404 拒绝而非存证回放——与 required 幂等族（replay 原样）形成两族对照
+- **T-07 终态：INT-01..14 全收口 151 例**（7+15+26+13+17+26+19+15+13=151）；RUN 累计 204 例真 HTTP 绿（system 腿 53+App 腿 151）

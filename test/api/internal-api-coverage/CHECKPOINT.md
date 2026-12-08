@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-09T03:3xZ — CP-13
+
+- DONE: **P04i INT-14 13/13 全绿（EVD-016）——T-07 全收口：INT-01..14=151 例**（EVD-008..016 九卡）；CASE_CATALOG 206 行零占位；RUN 累计 204 例真 HTTP 绿（P09 system 53 + T-07 App 151）
+- IN_PROGRESS: 无在途写入卡
+- 下一步唯一动作: **P05——INT-15..23 参数矩阵**（params-b.md 已备；identity 撤销/目录/群详情/ws+channel 读写/webhook 扩面；复用既有骨架+IDEFC-001/002 复现在此组）；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-09T03:0xZ — CP-12
 
 - DONE: **P04h INT-12+13 App webhook 族 15/15 全绿**（EVD-015；CD-033/034 开+IDEFC-006 候选）；CASE_CATALOG 193 行零占位；T-07 累计 138 例（INT-01..13，仅余 INT-14）
