@@ -13,7 +13,7 @@
 | T-05 | P02 | 汇编 INVENTORY/ENDPOINT_MATRIX/PARAMETER_MATRIX/CONTRACT_DRIFT/CASE_CATALOG.tsv | A0 | internal-api-coverage/* | T-01..04 | DONE(第一批；CASE_CATALOG 随各测试卡增量) | EVD-004/005 |
 | T-06 | P03 | 测试基架复用核验：worktree 构建+intbe02 基架真跑+scratch PG 供给确认 | A0 | —（只运行+夹具修复 enterprise_internal_pg_tests.erl） | T-00 | DONE | EVD-001 |
 | T-06b | P03 | intbe02 基架全链验证（IMBOYENV=test + wiring 套件真跑） | A0 | —（只运行） | T-06 | DONE | EVD-003 |
-| T-07 | P04 | INT-01..14 参数级测试补齐 | A0（串行写入） | test/api/intapi_case_*.erl（新文件） | T-05,T-06 | PENDING | — |
+| T-07 | P04 | INT-01..14 参数级测试补齐 | A0（串行写入） | test/api/intapi_case_*.erl（新文件） | T-05,T-06 | IN_PROGRESS（INT-03=P04a 7 绿 EVD-008；余 INT-01/02/04..14 未动） | EVD-008 |
 | T-08 | P05 | INT-15..23 补齐 | A0 | 同上（b 组文件） | T-07 模式 | PENDING | — |
 | T-09 | P06 | INT-24..32 补齐 | A0 | 同上（c 组） | T-07 模式 | PENDING | — |
 | T-10 | P07 | INT-33..42 补齐 | A0 | 同上（d 组） | T-07 模式 | PENDING | — |

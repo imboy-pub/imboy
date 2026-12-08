@@ -32,8 +32,10 @@
 
 ## 当前阶段
 
-- P00 恢复现场 + API 清点：**DONE**（本文件 + TASKS.md + CHECKPOINT.md 即产物）
-- P01 参数盘点：**IN_PROGRESS**（A1 只读 Agent 并行盘点中）
+- P00..P03：**DONE**（现场+盘点+矩阵+基架验证，EVD-001..004）
+- P09 system 腿（GI-31+INT-51..56）：**DONE**（53 例真 HTTP 全绿，EVD-005..007）
+- P04 App 域参数负例（T-07）：**IN_PROGRESS**（INT-03 子卡 7 绿 EVD-008；余 INT-01/02/04..14 未动）
+- P10/P11/P12：PENDING（详见 TASKS.md / CHECKPOINT.md CP-5）
 
 ## Agent 编排（Coordinator = A0 / 本会话）
 

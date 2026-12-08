@@ -91,4 +91,12 @@
 
 ## 后续收据
 
-（P04 组参数负例卡各自追加于此）
+## EVD-008 — T-07/P04a INT-03 resolve 参数矩阵 7 例全绿 + INT-54 回放两例补录收据（2026-12-08T23:0xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_identity_resolve_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04a_r2.log`（`All 7 tests passed.`，MAKE_EXIT=0；r1=syntax error 未跑通，已修）
+- 新文件：`test/api/enterprise_identity_resolve_param_http_tests.erl`（7 例，App 域 cred_a + EXT_H1↔H_A1 既有映射）
+- 覆盖：缺 external_user_ids 400 / 非 list 400 / 空数组 400 / 101 超批 400 / 元素整数 400 / 元素 >256B 400（全 invalid_request）/ valid 部分命中（EXT_H1 命中回映射、未映射 id 静默缺席；read-only 无副作用）
+- 补录：INT-54-IDEM-001 + INT-54-PARAM-004 两例（277d00f00 已提交但目录漏登）收据=`/tmp/intapi-cov-a1/t12b2_r1.log`（`All 25 tests passed.`，MAKE_EXIT=0）→ 目录 status EXECUTED_PASS EVD-008
+- 台账修复：CASE_CATALOG 生成器升级 v2 合并模式（重生成保留 operator status/receipt 列 + EXTRA_ROWS 保 BLOCKED/NA 行 + 去重）——v1 重生成实证会清列丢行，且坐实 HEAD 目录含 INT-56-PARAM-001..006 各重复两份（先前登记缺陷，本次去重）
+- 目录终态：62 行（53 唯一旧例 + INT-03×7 + INT-54×2 补录），零 IMPL 占位残留

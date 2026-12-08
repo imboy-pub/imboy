@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-08T23:0xZ — CP-5
+
+- DONE: **P04a INT-03 resolve 参数矩阵 7/7 全绿**（EVD-008；App 域参数负例首卡）；INT-54-IDEM-001/PARAM-004 两例补录收据（t12b2_r1.log All 25 passed，先前漏登目录）；CASE_CATALOG 生成器升 v2 合并模式+目录去重修复（HEAD 含 INT-56 六行重复=先前登记缺陷，已修，62 行零占位）
+- IN_PROGRESS: T-07（P04 组）仅完成 INT-03 子卡；其余 INT-01/02/04..14 未动
+- 下一步唯一动作: P04b——INT-22（org bindings query 参数负例）或 INT-07/09/11/12（App 域，注意 INT-07/12 需 S3/DNS 替身先评估基架支持）；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-08T22:3xZ — CP-4
 
 - DONE: **T-12 全收口**——GI-31 21 绿 + INT-51..55 25 绿（含 T-12b2 INT-54 正例回放）+ INT-56 7 绿 = **53 例 system 腿真 HTTP 测试全绿**（EVD-005/006/007）

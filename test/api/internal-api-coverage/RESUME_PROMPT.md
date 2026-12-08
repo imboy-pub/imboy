@@ -4,11 +4,9 @@
 
 ## 当前唯一动作（随 CHECKPOINT 演进更新）
 
-1. `cd /Users/leeyi/project/imboy.pub/_task_worktrees/imboy-intapi-cov && git status --short` 核对现场。
-2. 核对 `test/api/internal-api-coverage/TASKS.md` 中各卡状态。
-3. 继续「最早未 PASS 的可执行任务」：
-   - 若 T-01..04（A1 只读盘点）已有产出（/tmp/intapi-cov-a1/*.md 存在）→ 执行 T-05 汇编。
-   - 若 T-06 收据未落 → 重跑 `INTBE02_INTTEST_PG_USER=imboy_user INTBE02_INTTEST_PG_PASSWORD=abc54321 make eunit t=enterprise_internal_pg_tests` 并登记 EVIDENCE_INDEX.md。
+1. `cd /private/tmp/imboy-intapi-cov && git status --short` 核对现场（worktree 已因 iCloud 驱逐迁出 umbrella `_task_worktrees`，勿回旧路径）。
+2. 核对 `test/api/internal-api-coverage/TASKS.md` 与 `CHECKPOINT.md` 最新 CP。
+3. 继续「最早未 PASS 的可执行任务」＝**P04b：App 域参数负例下一子卡**（INT-22 或 INT-09/11；INT-07/12 需先评估 S3/DNS 替身基架支持）。执行入口：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_USER=imboy_user INTBE02_INTTEST_PG_PASSWORD=abc54321 make eunit t=<module>`。
 4. 每完成一卡：更新 TASKS.md/CHECKPOINT.md/EVIDENCE_INDEX.md，独立 commit（conventional+DCO，只含本任务文件）。
 
 ## 续跑纪律提醒
