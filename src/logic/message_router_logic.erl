@@ -14,6 +14,7 @@
 %% API 导出
 %% ===================================================================
 -export([route/5]).
+-export([journal_allowed_action/2]).
 
 %% ===================================================================
 %% API 函数
@@ -44,6 +45,17 @@ route(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
         true -> route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg);
         false -> {close, 1012, <<"service_restart">>}
     end.
+
+%% @doc Journal 限流态（PG 停库期间 journal_restricted 会话）允许透传的 action
+%% 白名单。typing（message_input → msg_c2c_logic:c2c_input）是纯内存中继：
+%% imboy_syn 定向推送对端在线会话、离线/非好友静默丢弃——无 WAL 写、无 PG
+%% 同步依赖，停库期间放行以保双在线会话的输入指示实时可达。其余 action
+%% 维持 fail-closed（websocket_handler 回 service_unavailable）。
+%% 白名单判定与 journal 分派点（websocket_handler:route_journal_or_standard/6）
+%% 分离，便于 EUnit 直测。
+-spec journal_allowed_action(binary(), binary()) -> boolean().
+journal_allowed_action(<<"c2c">>, <<"message_input">>) -> true;
+journal_allowed_action(_, _) -> false.
 
 route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
     %% v2.0: action 在顶层

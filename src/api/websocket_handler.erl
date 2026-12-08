@@ -858,19 +858,29 @@ route_validated(Id, Uid, Data, Type, Raw, State) ->
     end.
 
 route_journal_or_standard(Id, Uid, Data, Type, Raw, #{journal_restricted := true} = State) ->
-    case {cowboy_bstr:to_lower(Type), maps:get(<<"action">>, Data, <<>>)} of
-        {Direction, <<>>} when Direction =:= <<"c2c">>; Direction =:= <<"c2g">> ->
+    Direction = cowboy_bstr:to_lower(Type),
+    case journal_frame_allowed(Direction, maps:get(<<"action">>, Data, <<>>)) of
+        true ->
             case msg_journal_ws_session:heartbeat(unavailable, State) of
                 {active, _} ->
                     message_router_logic:route(Id, Uid, Data#{journal_only => true}, Type, Raw);
                 _ ->
                     {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, <<>>)}
             end;
-        _ ->
+        false ->
             {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, <<>>)}
     end;
 route_journal_or_standard(Id, Uid, Data, Type, Raw, _State) ->
     message_router_logic:route(Id, Uid, Data, Type, Raw).
+
+%% 停库（journal_restricted）会话可透传的帧：
+%% 1) 无 action 的 C2C/C2G 普通消息——Journal-owned WAL 路径；
+%% 2) journal_allowed_action/2 白名单内的纯内存 action（typing 中继）。
+%% 其余 action 一律 fail-closed（service_unavailable）。
+journal_frame_allowed(Direction, <<>>) when Direction =:= <<"c2c">>; Direction =:= <<"c2g">> ->
+    true;
+journal_frame_allowed(Direction, Action) ->
+    message_router_logic:journal_allowed_action(Direction, Action).
 
 journal_auth_context(State) ->
     maps:with(
