@@ -125,3 +125,12 @@
 - 新文件：`test/api/enterprise_message_group_param_http_tests.erl`（13 例；grp_human=995301 唯一成员 H_A1 既有夹具）
 - 覆盖：human 成员/application 双正例（msg_c2g from_id=H_A1/principal）+非成员 403 organization_boundary_violation 零新行+未知群 404+归档 ws 404（临时群挂 WS_A2 用后恢复）+recipient 键静默忽略 200+human 缺 sender/content 4001B/as_user_id 400+幂等重放零新行+**同 key 换群路径 409**（digest 含 group_path）
 - **真值三钉（r1/r2 实证）**：①ib_int_ 凭证 system 态=400 invalid_request（sender 解析先于群 scope 门；403 system_group_scope_denied 仅真 ibs_ 可达→P10）；②非数字 group_id=400 invalid_request（handler guard 生效，与 INT-56 CD-025 404 对照）；③归档夹具坑=`"group"` 表整型列须字符串拼接（42P18 indeterminate_datatype，elib_pg 参数无类型提示）
+
+## EVD-012 — T-07/P04e INT-01 self 读 + INT-02 bind 参数矩阵 17 例全绿（2026-12-09T00:4xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_identity_bind_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04e_r4.log`（`All 17 tests passed.`，MAKE_EXIT=0；r1..r3 迭代留痕）
+- 新文件：`test/api/enterprise_identity_bind_param_http_tests.erl`（INT-01×3 + INT-02×14）
+- INT-01 覆盖：GET self 200 七字段+org/app 匹配（DB 实值断言）/无幂等键 200（not_required）/POST 同路径 404（CD-031 middleware no-oracle；handler 405 死代码）
+- INT-02 覆盖：valid→200+enterprise_external_identity 行（org/app/ext 定位 user_id=ALICE）/缺 ext/缺 uid/空 ext/257B/uid 字符串/uid float→400/非成员 403/H_A3 影子（account_type=3 翻转恢复）→422/换绑 PRIN_A→409 resource_conflict/ALICE 重绑新 ext→400 user_already_mapped/缺幂等键 400/重放存证+行恰一/异 body 409
+- **坑（高复用价值）**：①seed_mapping 已占 EXT_H1..3↔H_A1..3——绑 H_A1..3 必撞 user_already_mapped 400；合法绑定锚=未映射 org 成员 ALICE(995017)/PRIN_A(995014)；②State 无 org_a 键（fixture(org_a, State) 才是正确取法，maps:get(org_a, State)=badkey）；③目录 method 列=合同方法（PUT），探测方法（POST 404 例）由 Case 名承载

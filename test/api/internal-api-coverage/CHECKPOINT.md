@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-09T01:0xZ — CP-9
+
+- DONE: **P04e INT-01+INT-02 合并卡 17/17 全绿**（EVD-012；CD-031 开：INT-01 handler 405 死代码/middleware no-oracle 404）；CASE_CATALOG 133 行零占位；T-07 累计 78 例（INT-01/02/03/09/10/11）
+- IN_PROGRESS: T-07 余 INT-04..08/12..14；INT-07/12 需 S3/DNS 替身评估
+- 下一步唯一动作: P04f——INT-04..08 小卡群（撤绑定目录/query 族）逐卡提交；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-09T00:2xZ — CP-8
 
 - DONE: **P04d INT-10 group messages 13/13 全绿**（EVD-011）；CASE_CATALOG 116 行零占位；T-07 累计 61 例（INT-03/09/10/11）

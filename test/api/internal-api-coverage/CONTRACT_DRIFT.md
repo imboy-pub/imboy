@@ -53,6 +53,7 @@
 
 | CD-029 | OPEN(信息) | INT-53/54 | system 腿行为漂移：INT-53 未挂 App 族 page/size 拒收门（page=1 静默忽略返 200，App INT-23 有 cursor_required_v1）；INT-54 非数字 delivery_id 不做 400 形校验、走查无 404（无 oracle 一致） | T-12b 套件真值断言注释（enterprise_webhook_system_param_http_tests） | 合同是否收口 system 腿分页/形校验呈属主 |
 | CD-030 | OPEN | INT-55 | 无配置时 test-delivery 返 400 invalid_request，契约记录 404——错误码语义漂移 | t55_before_config 真值断言（CD-030 注释） | 呈属主拍板合同修订 |
+| CD-031 | OPEN(信息) | INT-01 | handler `self_info/2` 的非 GET 405 分支（enterprise_application_handler:53-54）在本中间件链不可达：冻结表 method+path 全等 match 先行，POST /application 落 404 resource_not_found（no-oracle 策略）——405 死代码 | P04e INT-01-PARAM-003 真值断言（enterprise_identity_bind_param_http_tests） | 呈属主：合同按 404 收口或 handler 分支清理 |
 
 ## IMPLEMENTATION_DEFECT 候选（代码读证，待 HTTP 复现后定案）
 
