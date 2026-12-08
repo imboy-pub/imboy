@@ -324,47 +324,40 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
         is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
 
-journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
-    case
-        msg_journal_c2c_sequence:map(
-            JournalSeq,
-            maps:get(journal_start_seq, Mapping),
-            maps:get(conv_start_seq, Mapping)
-        )
-    of
+journal_c2c_committed(new, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+    case msg_journal_c2c_sequence:map(
+        JournalSeq, maps:get(journal_start_seq, Mapping), maps:get(conv_start_seq, Mapping)
+    ) of
         {ok, ConvSeq} ->
-            self() !
-                {reply, (message_policy:build_server_ack(
-                    MsgId, elib_dt:millisecond()
-                ))#{
-                    <<"conv_seq">> => ConvSeq
-                }},
-            case Kind of
-                new ->
-                    _ = billing_meter:meter(<<"messages_sent">>, 1),
-                    DeliveryMapping = #{
-                        <<"partition_key">> => Partition,
-                        <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
-                        <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
-                        <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
-                    },
-                    _ = elib_async:async(fun() ->
-                        case
-                            msg_journal_c2c_delivery:after_append(
-                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
-                            )
-                        of
-                            {error, Reason} ->
-                                logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
-                            _ ->
-                                ok
-                        end
-                    end);
-                duplicate ->
-                    %% A duplicate only restores the original SERVER_ACK. It
-                    %% never allocates a new sequence or repeats billing.
-                    ok
-            end,
+            self() ! {reply, (message_policy:build_server_ack(MsgId, elib_dt:millisecond()))#{
+                <<"conv_seq">> => ConvSeq
+            }},
+            _ = billing_meter:meter(<<"messages_sent">>, 1),
+            DeliveryMapping = #{<<"partition_key">> => Partition,
+                <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
+                <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
+                <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)},
+            _ = elib_async:async(fun() ->
+                case msg_journal_c2c_delivery:after_append(
+                    {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                ) of
+                    {error, Reason} -> logger:warning("Journal C2C online delivery failed: ~p", [Reason]);
+                    _ -> ok
+                end
+            end),
+            ok;
+        {error, Reason} ->
+            logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
+            journal_c2c_unavailable(MsgId, To)
+    end;
+journal_c2c_committed(duplicate, MsgId, To, _Partition, JournalSeq, _Event, Mapping) ->
+    case msg_journal_c2c_sequence:map(
+        JournalSeq, maps:get(journal_start_seq, Mapping), maps:get(conv_start_seq, Mapping)
+    ) of
+        {ok, ConvSeq} ->
+            self() ! {reply, (message_policy:build_server_ack(MsgId, elib_dt:millisecond()))#{
+                <<"conv_seq">> => ConvSeq
+            }},
             ok;
         {error, Reason} ->
             logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
