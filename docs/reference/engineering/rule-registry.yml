@@ -98,7 +98,7 @@ rules:
       thresholds:
         production_lines: 1200
         test_lines: 2000
-      note: Merged in PR #179; post-merge Admin Frontend CI, Quality Gate, E2E, and Security Scan all passed on main.
+      note: Merged in Admin PR #179; its checker lives in the Admin repository and is enforced by that repository's quality.yml. Admin Frontend CI, Quality Gate, E2E, and Security Scan passed on main.
     status: active
 
   - id: IMBOY-ADMIN-TS-001
