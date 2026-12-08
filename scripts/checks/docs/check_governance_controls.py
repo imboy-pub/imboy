@@ -419,7 +419,7 @@ def main() -> int:
         "pull_request", "pull_request_target", "merge_request",
         "merge_request_target", "mr", "pull request",
     }
-    if not pr_event and event_name in {"push", "push_hook", "workflow_dispatch", "schedule", "scheduler"}:
+    if not pr_event and event_name in {"push", "push_hook", "workflow_dispatch", "manual", "schedule", "scheduler"}:
         if errors:
             for error in errors:
                 print(f"FAIL: {error}")

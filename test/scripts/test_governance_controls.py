@@ -269,6 +269,26 @@ class GovernanceControlsTests(unittest.TestCase):
             workflow.write_text(yaml.safe_dump(spec), encoding="utf-8")
             self.assertEqual([], guard.audit_gitcode_workflow(root))
 
+    def test_atomgit_workflow_steps_classify_native_events_without_pr_payload(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.safe_load((root / ".gitcode/workflows/quality.yml").read_text())
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        for job in ("governance-controls", "architecture-gates"):
+            [step] = [step for step in workflow["jobs"][job]["steps"]
+                      if "ATOMGIT_EVENT_PATH" in step.get("env", {})]
+            for event, expected in (("Push", 0), ("Manual", 0), ("MR", 2), ("unknown", None)):
+                with self.subTest(job=job, event=event):
+                    run = subprocess.run(
+                        ["bash", "-c", step["run"]], cwd=root, text=True, capture_output=True,
+                        env={**env, "ATOMGIT_EVENT_NAME": event, "ATOMGIT_EVENT_PATH": ""},
+                    )
+                    if expected is None:
+                        self.assertNotEqual(0, run.returncode)
+                    else:
+                        self.assertEqual(expected, run.returncode, run.stdout + run.stderr)
+                    if run.returncode:
+                        self.assertIn("BLOCKED", run.stdout + run.stderr)
+
     def test_github_quality_gate_rechecks_approval_labels_and_pr_description(self):
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/quality.yml"
         spec = yaml.safe_load(workflow.read_text())

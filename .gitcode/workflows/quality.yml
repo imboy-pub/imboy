@@ -123,9 +123,10 @@ jobs:
           set -euo pipefail
           case "$ATOMGIT_EVENT_NAME" in
             MR|mr|pull_request|merge_request) ;;
-            push|workflow_dispatch) echo "SKIP: PR file-size check"; exit 0 ;;
+            Push|push|Manual|workflow_dispatch) echo "SKIP: PR file-size check"; exit 0 ;;
             *) echo "BLOCKED: unrecognized AtomGit event" >&2; exit 2 ;;
           esac
+          test -s "${ATOMGIT_EVENT_PATH:-}" || { echo "BLOCKED: AtomGit PR event payload missing" >&2; exit 2; }
           refs_file=$(mktemp)
           trap 'rm -f "$refs_file"' EXIT
           python3 - "$ATOMGIT_EVENT_PATH" > "$refs_file" <<'PY'
