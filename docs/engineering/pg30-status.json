@@ -1173,7 +1173,7 @@
         {
           "item": "真机双端 UI 验收（S2C 通知/RTC 响铃/群渲染）",
           "verdict": "NOT_VERIFIED",
-          "evidence": "本 burst 未执行；真机腿已证面=登录+账本 22/22+typed 探针",
+          "evidence": "本 burst 未执行；真机腿已证面=登录+账本 22/22+typed 探针；12-08 12:2x 追加补验受网络漂移限制（device_reconnect_drift_note），时点边界如实登记",
           "single_listed": "DEV-T9/DEV-T8"
         },
         {
@@ -1222,6 +1222,19 @@
           "detail": "journal_rtc_enabled 保持默认 off：ws 双端/多设备 UI/LiveKit 媒体未验，开线即暴露未验能力；DEV-T9 残差验完后由属主再裁。zero_switch gap 登记维持。"
         }
       ]
+    },
+    "device_reconnect_drift_note": {
+      "at": "2026-12-08T12:2x+08:00",
+      "kind": "ops_environment_boundary",
+      "finding": "追加的真机可见性补验发现设备 App 与后端失联：App 烘焙 API_BASE_URL=http://192.168.1.202:52392（今晨会话网络锚点），Mac 现 IP=192.168.0.8（同 /23 内 DHCP 漂移），52392 无监听，设备侧 curl=000。设备 WS/Sync 全断（imboy_syn 计数 71001/71002 均 0），UI 仅显示本地库——App 行为正确。",
+      "evidence": [
+        "rs_now.png/rs_latest2.png/rs_push.png（UI 停在旧锚点）",
+        "pg live push committed ok 但设备无感知+msg_s2c 零新行",
+        "user_device 行 71001=QKQ1.190828.002(android) 确证设备身份"
+      ],
+      "impact_on_acceptance": "无——真机验收面（登录+账本 22/22+typed conv18）系今晨网络完好时点实证；本轮仅暴露时点边界：跨设备同步（发方自有消息镜像）/离线补拉的真实双端验证需要设备连通为前提",
+      "restoration_recipe_for_owner": "任选：① sudo ifconfig en0 alias 192.168.1.202 + 端口转发 52392→19381（pfctl/socat）；② 重打 QA 包烘焙新 base_url；③ App 内若 QA flavor 有服务器切换开关则指向 adb reverse 可达地址（tcp:19381 已就绪）",
+      "t8_face_note": "此发现与 T8 审计'跨设备同步真实双端未验'一致并补了 live PG 证据（发方自有消息不镜像发方设备 pending 集：msg_s2c to_id=71002 恒空）"
     }
   },
   "t1_full_ledger_reconciliation": {
