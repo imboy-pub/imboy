@@ -117,3 +117,11 @@
 - 覆盖：application/human 双正例（msg_c2c from_id=principal 995014 / H_A1 + enterprise_message_origin sender_kind/application_id DB 断言）/缺 sender_mode/未知枚举/ib_int_ 误用 system 态 400/缺 recipient/未映射 422/缺 msg_type/未知枚举 video(DRIFT-09a 真值)/text 缺 content/空 content/4001B/human 缺 sender/application 带 sender(INV-5)/display 别名(BE08)/as_user_id(INV-5)→400/image 缺 object_key/link_card 缺 url/ftp scheme/action_params 非 map(card 语境)→400/width 负数与 description 2001B→200 静默不带(payload 断言)/缺幂等键 400/重放存证原样+零新行/异 body 409
 - **实现真值修正（对 params-a.md 盘点）**：action_params 非 map 校验**仅在 business_action_card 分支**（logic action_params/1 只被 card payload 调用）——text 语境非 map 静默忽略 200（PARAM-024 留证）；card 语境必拒（PARAM-020）
 - 复用：App A principal=PRIN_A(995014) 已种（:733 注释+DB 断言实证），application 态正例零额外种子
+
+## EVD-011 — T-07/P04d INT-10 group messages 参数矩阵 13 例全绿（2026-12-09T00:1xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_message_group_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04d_r3.log`（`All 13 tests passed.`，MAKE_EXIT=0；r1=2 红（group_info 表名猜错+system 态语境）/r2=1 红（42P18 参数类型）/r3 全绿）
+- 新文件：`test/api/enterprise_message_group_param_http_tests.erl`（13 例；grp_human=995301 唯一成员 H_A1 既有夹具）
+- 覆盖：human 成员/application 双正例（msg_c2g from_id=H_A1/principal）+非成员 403 organization_boundary_violation 零新行+未知群 404+归档 ws 404（临时群挂 WS_A2 用后恢复）+recipient 键静默忽略 200+human 缺 sender/content 4001B/as_user_id 400+幂等重放零新行+**同 key 换群路径 409**（digest 含 group_path）
+- **真值三钉（r1/r2 实证）**：①ib_int_ 凭证 system 态=400 invalid_request（sender 解析先于群 scope 门；403 system_group_scope_denied 仅真 ibs_ 可达→P10）；②非数字 group_id=400 invalid_request（handler guard 生效，与 INT-56 CD-025 404 对照）；③归档夹具坑=`"group"` 表整型列须字符串拼接（42P18 indeterminate_datatype，elib_pg 参数无类型提示）

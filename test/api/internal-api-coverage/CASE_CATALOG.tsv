@@ -102,3 +102,16 @@ INT-09-PARAM-023	INT	POST	/api/internal/v1/messages/direct	PARAM	enterprise_mess
 INT-09-PARAM-024	INT	POST	/api/internal/v1/messages/direct	PARAM	enterprise_message_direct_param_http_tests.erl	EXECUTED_PASS	EVD-010
 INT-09-IDEM-001	INT	POST	/api/internal/v1/messages/direct	IDEM	enterprise_message_direct_param_http_tests.erl	EXECUTED_PASS	EVD-010
 INT-09-IDEM-002	INT	POST	/api/internal/v1/messages/direct	IDEM	enterprise_message_direct_param_http_tests.erl	EXECUTED_PASS	EVD-010
+INT-10-PARAM-001	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-002	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-003	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-004	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-005	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-006	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-007	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-008	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-009	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-010	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-PARAM-011	INT	POST	/api/internal/v1/groups/{group_id}/messages	PARAM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-IDEM-001	INT	POST	/api/internal/v1/groups/{group_id}/messages	IDEM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
+INT-10-IDEM-002	INT	POST	/api/internal/v1/groups/{group_id}/messages	IDEM	enterprise_message_group_param_http_tests.erl	EXECUTED_PASS	EVD-011
