@@ -649,6 +649,9 @@ do_refund_finalize(ChannelId, Uid, OrderNo, Reason) ->
             _ = finalize_payment_tx_refund(OrderNo),
             %% Subscription deletion and discussion revocation committed with the order.
             channel_ds:flush_subscription_cache(ChannelId),
+            %% G-C01：退款反向同步 S2C（best-effort；仅 finalize 成功路径，
+            %% CAS 失败/重复退款不 emit）。
+            channel_logic_notify:notify_order_refunded(ChannelId, OrderNo, Uid),
             ok;
         {error, not_found_or_not_refunding} ->
             {error, <<"订单状态异常，退款无法完成"/utf8>>};

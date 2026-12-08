@@ -15,6 +15,7 @@
 -export([notify_invitation_created/2]).
 -export([notify_invitation_accepted/3]).
 -export([notify_order_paid/2]).
+-export([notify_order_refunded/3]).
 %% ENT-BE-01：频道治理 admin 角色变更 best-effort 系统通知
 -export([notify_admin_added/3]).
 -export([notify_admin_removed/2]).
@@ -120,6 +121,21 @@ notify_order_paid(ChannelId, Uid) ->
     send_safe([Uid], Action, Payload, no_save),
     Action2 = <<"channel_subscribed">>,
     send_safe([Uid], Action2, Payload, no_save).
+
+%% G-C01：退款反向同步 S2C（与 order_paid 成对的兄弟函数）。
+%% 镜像 order_paid 的订阅者投递模式：只投递给订单买家（退订后的原订阅者），
+%% no_save 只推在线；payload 合同：channel_id 整数 / order_no binary /
+%% refund_at 毫秒时间戳。由退款 finalize 成功路径触发；
+%% CAS 失败/重复退款路径不 emit（见 channel_logic_order:do_refund_finalize）。
+-spec notify_order_refunded(integer(), binary(), integer()) -> ok.
+notify_order_refunded(ChannelId, OrderNo, Uid) ->
+    Action = <<"channel_order_refunded">>,
+    Payload = #{
+        <<"channel_id">> => ChannelId,
+        <<"order_no">> => OrderNo,
+        <<"refund_at">> => elib_dt:millisecond()
+    },
+    send_safe([Uid], Action, Payload, no_save).
 
 %% ===================================================================
 %% ENT-BE-01：频道治理 admin 角色变更通知（best-effort，仅成功路径接线）
