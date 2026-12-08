@@ -180,10 +180,7 @@ apply_read_model(#{<<"action">> := <<"read">>} = Action) ->
     ReadAtRfc = elib_dt:to_rfc3339(maps:get(<<"read_at">>, Action)),
     Targets = maps:get(<<"msg_ids">>, Action),
     Cursors = [msg_read_ds:save_read(Target, Peer, Uid, Did, ReadAtRfc) || Target <- Targets],
-    Notices = [
-        msg_c2c_ds:read_offline_msg(Target, Peer, Uid, ReadAtRfc, <<"message_read">>)
-     || Target <- Targets
-    ],
+    Notices = [read_offline_notice(Target, Peer, Uid, ReadAtRfc) || Target <- Targets],
     outcomes(Cursors ++ Notices);
 apply_read_model(#{<<"action">> := <<"ack">>} = Action) ->
     Uid = maps:get(<<"uid">>, Action),
@@ -192,6 +189,27 @@ apply_read_model(#{<<"action">> := <<"ack">>} = Action) ->
     outcomes([msg_operation_ds:ack_c2c_msg(Target, Uid, Did) || Target <- Targets]);
 apply_read_model(_) ->
     {error, invalid_action_event_payload}.
+
+%% The offline read-sync notice row is a best-effort legacy artifact: deduped
+%% no-op whenever the original (msg_id,to_id) row already exists, and no
+%% server-side reader — the client consumes it via pull. Under an ACTIVE
+%% journal cutover the formal allocator refuses it BY DESIGN
+%% ({journal_owns_c2c_conversation, Epoch}: the journal is the seq authority
+%% and legacy allocation must fail closed). That refusal is therefore the
+%% sanctioned skip signal — the read CURSOR (save_read above, guard-free) is
+%% the durable read-state. Every other error still fails the batch.
+read_offline_notice(Target, Peer, Uid, ReadAtRfc) ->
+    case msg_c2c_ds:read_offline_msg(Target, Peer, Uid, ReadAtRfc, <<"message_read">>) of
+        {error, {journal_owns_c2c_conversation, _Epoch}} = GuardError ->
+            ok = logger:warning(
+                "[msg_journal_c2c_action_projection] read notice sanctioned-skip "
+                "(journal owns conversation; read cursor is the authority) target=~ts",
+                [Target]
+            ),
+            GuardError;
+        Other ->
+            Other
+    end.
 
 %% DS success shapes: ok (save_read / read_offline_msg), {ok, N} with
 %% N >= 0 (ack_c2c_msg marks; 0 = duplicate ack = idempotent no-op), and
@@ -204,6 +222,9 @@ outcomes(Results) ->
     end.
 
 is_failure({error, conflict_no_insert}) -> false;
+%% Ownership-guard refusal on the notice leg: sanctioned skip (see
+%% read_offline_notice/4) — the guard error IS the journal-owns signal.
+is_failure({error, {journal_owns_c2c_conversation, _}}) -> false;
 is_failure({error, _}) -> true;
 is_failure(_) -> false.
 
