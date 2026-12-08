@@ -93,7 +93,7 @@
     "T3": "SWEEP_COMPLETE_COMMIT_READY",
     "T4": "BINDING_DONE_DECISION_READY",
     "T5": "PASS_FOLDED_INTO_T10",
-    "T6": "CLOSED_FULL_MATRIX_SINGLE_LISTED",
+    "T6": "CLOSED_FULL_MATRIX_SINGLE_LISTED_ACTIONS_LANDED",
     "T7": "CORE_TEXT_CHAIN_PASS_ACTION_FACES_BOUNDARIED",
     "T8": "CONTRACT_FACES_PASS_DEVACK_E2E_BOUNDARIES_LISTED",
     "T9": "JOURNAL_LAYER_FULLY_ANCHORED_WS_MEDIA_SINGLE_LISTED",
@@ -1263,9 +1263,15 @@
       "branches_base": "e859e114（含 main 集成）"
     },
     "progress": {
-      "phase": "design/reading（三 agent 契约阅读期：devack 模板/投影/PG 动作逻辑）",
-      "code_output": "尚未出代码（正常前置期）",
-      "integration": "三轨回报后主控整合 work/pg30-actions + 短停库探针（PG down ≥300s 全轨实证）"
+      "phase": "COMPLETE — four tracks integrated + verification window executed",
+      "integration": "work/pg30-actions: T-C eaa91026e + T-B 91fa3ed77/732e6c21c + A+D 58b6e4e74 + review 263bdad8c; merged to work/pg30-closeout @ 14225bd6e (hooks green)",
+      "verification_window": "319s outage @ 14:40:51-14:46:10+08: revoke/edit in-outage ACCEPTED (window judgment live), window_expired fail-closed control ✓, read/ack in-outage ACCEPTED (mini-window, valid decimal targets), msg_read projection ✓, typing whitelist ✓, act: wedge live-confirmed with stub-release ops escape",
+      "integrated_tests": "101 passed / 0 failed + review 58 passed",
+      "review_findings": [
+        "throttle duplicate_scope fixture fix (app-boot blocker, resolved)",
+        "mixed-batch fold orderings pinned (2 integration tests)",
+        "msg_s2c sender-mirror absent = cross-device sync boundary confirmed live"
+      ]
     },
     "e2ee": "TODO（属主标记）— 密码学信封设计另立项",
     "verification_gate": "短停库探针 + WS 清单 BLOCKED 行改 PASS + pg30-actions-window-receipt.json"
