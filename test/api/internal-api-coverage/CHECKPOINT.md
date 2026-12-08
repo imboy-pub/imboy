@@ -184,3 +184,10 @@
 - IN_PROGRESS: T-11 余 INT-43+INT-49+INT-50（INT-43 directory sync 重 op、INT-49 memberships PATCH、INT-50 messages）
 - 提交: 本卡独立 commit（test(enterprise/directory) 主题）
 - 下一步唯一动作: P08b——INT-49+INT-50 参数矩阵（memberships PATCH+messages 发送；INT-43 sync 重 op 随后）
+
+## 2026-12-09T07:1xZ — CP-27
+
+- DONE: T-11/P08b（INT-49/50 = EVD-030 19 例 r4 全绿；channel 消息三表真名沉淀）
+- IN_PROGRESS: T-11 唯一余项 INT-43 directory sync（重 op；需 source 正例种子链——managed/订阅者/ext-org 正例均可由 sync 种出，随后可回填 INT-46/47/49 读族正例）
+- 提交: 本卡独立 commit（test(enterprise/directory,message) 主题）
+- 下一步唯一动作: P08c——INT-43 directory sync 参数矩阵（params-c.md :176；bootstrap/App 两域面）

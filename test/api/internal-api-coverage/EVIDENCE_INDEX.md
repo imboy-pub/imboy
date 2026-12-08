@@ -303,3 +303,13 @@
 - INT-46/47：缺 external_organization_id 400/status、source_status、projection_status 枚举非法 400/合法枚举+未知 ext-org→404
 - INT-48：双必填键缺一 400/未知目标 404/未知键 400
 - RUN 累计 **440 例真 HTTP 绿**（420+20）；CASE_CATALOG 443 行零占位
+
+## EVD-030 — T-11/P08b INT-49 memberships PATCH + INT-50 频道消息 19 例全绿（2026-12-09T07:1xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_membership_message_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p08b_r1.log`（17/19）→ r2（18/19）→ r3（18/19）→ **`p08b_r4.log`（`All 19 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_membership_message_param_http_tests.erl`（INT-49×6 + INT-50×13=19）
+- 真值沉淀：频道消息落表=**enterprise_channel_message**（非 msg_channel——那是 direct/group 表）；origin 账本列=**conversation_kind**（非 kind）；human 态 sender_user_id 须 ?EXT_H1 实值（<<"intbe02-ext-h1">>，字面 "ext_h1"=未映射 422）；managed 六重谓词正例与 human 订阅者正例留 P08c sync 卡
+- INT-49：四键缺一 400/status bogus 400/未知目标 404
+- INT-50：application text→200 六键+DB 三表断言+审计/app 态带 sender_user_id 400/黑名单 400/缺 msg_type、bogus 400/text 缺 content、4001B 400/未知频道 404/human 未映射 422/**human 已映射非订阅者 403**/缺幂等键 400/重放存证/异 body 409
+- RUN 累计 **459 例真 HTTP 绿**（440+19）；CASE_CATALOG 462 行零占位；INT-01..50 全部有参数级套件（仅 INT-43 sync 重 op 未动）
