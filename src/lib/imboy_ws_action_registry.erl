@@ -58,6 +58,14 @@
     %% M08 / C-04 方案A：设备 ACK 事件通道（sync.device_ack.v1 → Journal
     %% devack:{uid}:{did} 分区；处理链见 msg_journal_device_ack 模块文档）。
     {<<"c2c">>, <<"device_ack">>, msg_journal_device_ack, device_ack},
+    %% PG30-ACTIONS-24H T-C（freeze v1）：C2C 撤回/编辑动作经 Journal WAL 通道。
+    %% 受理时点窗口判定（服务器时钟 judged_at；revoke ≤120s / edit ≤24h，
+    %% 缺 target_created_at fail-closed 拒绝）→ 确定性 id
+    %% act:{uid}:{peer}:{action}:{target_msg_id} → 回执 {accepted, judged_at}；
+    %% 恢复后投影（msg_journal_c2c_action_revoke_edit_projection）用 PG 权威
+    %% created_at 复核同一窗口并走既有 replay-safe 动作逻辑落库。
+    {<<"c2c">>, <<"journal_message_revoke">>, msg_journal_c2c_action_revoke_edit, revoke},
+    {<<"c2c">>, <<"journal_message_edit">>, msg_journal_c2c_action_revoke_edit, edit},
     {<<"c2g">>, <<"message_revoke">>, msg_c2g_logic, c2g_revoke},
     {<<"c2g">>, <<"message_revoke_ack">>, msg_c2g_logic, c2g_revoke_ack},
     {<<"c2g">>, <<"message_edit">>, msg_c2g_logic, c2g_edit},

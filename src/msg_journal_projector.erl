@@ -402,6 +402,12 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
             true;
         <<"devack:", _/binary>> ->
             true;
+        %% PG30-ACTIONS-24H（freeze v1 §6）：动作事件域——`act:{uid}:{peer}`
+        %% 分区承载 read/ack/revoke/edit 动作事件（message.c2c.action.v1）。
+        %% 各轨道分支同位追加同一子句，主控合并取并集；事件按 action 分派到
+        %% 各轨投影回调（见 msg_journal_c2c_projector_callback 的 act: 路由）。
+        <<"act:", _/binary>> ->
+            true;
         _ ->
             ok = logger:warning(
                 "[msg_journal_projector] skip non-c2c partition ~ts (outside c2c domain)",

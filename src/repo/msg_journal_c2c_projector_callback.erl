@@ -32,6 +32,14 @@ project_batch(ConsumerId, Partition, Events) when
             project_c2g_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_control_projection:project/4
             );
+        %% PG30-ACTIONS-24H（freeze v1 §6）：动作事件域。T-C 轨道追加本子句，
+        %% revoke/edit（受理时点窗口判定 + 恢复后权威复核）路由到
+        %% msg_journal_c2c_action_revoke_edit_projection；read/ack（T-B）合并时
+        %% 由主控在此取并集（按 action 分派或合并调度）。
+        <<"act:", _/binary>> ->
+            msg_journal_c2c_action_revoke_edit_projection:project_batch(
+                ConsumerId, Partition, Events
+            );
         _ ->
             case is_devack_partition(Partition) of
                 true -> project_devack_batch(ConsumerId, Partition, Events);
