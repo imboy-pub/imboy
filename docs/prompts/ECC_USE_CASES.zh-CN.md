@@ -668,7 +668,6 @@ $agent-eval $benchmark-optimization-loop
 > 本组面向客户业务场景复刻。每个场景提供三条独立提示词：A 新增功能；B 优化现有功能（重点适用于新模型复审旧 AI 代码）；C 测试现有功能。将提示词中的“客户”替换为具体客户、行业、角色和目标流程。
 
 
-
 #### ECC-073 · 客户私聊与多设备消息
 
 **预计执行时间（单选一种模式）：A 新增功能 120 分钟 · B 优化现有功能 90 分钟 · C 测试现有功能 60 分钟**
@@ -683,17 +682,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户私聊与多设备消息（个人即时通讯）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/msg_handler.erl、src/api/websocket_handler.erl、src/ds/message_ds.erl、msg_c2c_ds.erl、msg_c2g_ds.erl；test/ds/message_ds_tests.erl、message_ds_ack_retry_tests.erl、test/domain/message_policy_tests.erl。按当前 HEAD 继续追踪 Logic/Repo、ACK、离线同步和多端一致性，不把该列表视为完整清单。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -704,19 +694,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户私聊与多设备消息（个人即时通讯）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/msg_handler.erl、src/api/websocket_handler.erl、src/ds/message_ds.erl、msg_c2c_ds.erl、msg_c2g_ds.erl；test/ds/message_ds_tests.erl、message_ds_ack_retry_tests.erl、test/domain/message_policy_tests.erl。按当前 HEAD 继续追踪 Logic/Repo、ACK、离线同步和多端一致性，不把该列表视为完整清单。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -727,13 +708,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户私聊与多设备消息（个人即时通讯）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/msg_handler.erl、src/api/websocket_handler.erl、src/ds/message_ds.erl、msg_c2c_ds.erl、msg_c2g_ds.erl；test/ds/message_ds_tests.erl、message_ds_ack_retry_tests.erl、test/domain/message_policy_tests.erl。按当前 HEAD 继续追踪 Logic/Repo、ACK、离线同步和多端一致性，不把该列表视为完整清单。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -754,17 +729,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户群聊、社群运营与群治理（群组与社群协作）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/group_handler.erl、group_member_handler.erl、group_notice_handler.erl、group_schedule_handler.erl、group_task_handler.erl、group_vote_handler.erl；test/api/group_handler_tests.erl、group_member_handler_tests.erl、group_schedule_handler_tests.erl、group_task_handler_tests.erl、group_vote_handler_tests.erl。执行时按当前 HEAD 核对实际状态机和 feature gate。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -775,19 +741,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户群聊、社群运营与群治理（群组与社群协作）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/group_handler.erl、group_member_handler.erl、group_notice_handler.erl、group_schedule_handler.erl、group_task_handler.erl、group_vote_handler.erl；test/api/group_handler_tests.erl、group_member_handler_tests.erl、group_schedule_handler_tests.erl、group_task_handler_tests.erl、group_vote_handler_tests.erl。执行时按当前 HEAD 核对实际状态机和 feature gate。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -798,13 +755,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户群聊、社群运营与群治理（群组与社群协作）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/group_handler.erl、group_member_handler.erl、group_notice_handler.erl、group_schedule_handler.erl、group_task_handler.erl、group_vote_handler.erl；test/api/group_handler_tests.erl、group_member_handler_tests.erl、group_schedule_handler_tests.erl、group_task_handler_tests.erl、group_vote_handler_tests.erl。执行时按当前 HEAD 核对实际状态机和 feature gate。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -825,17 +776,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户内容频道、知识订阅与付费内容（频道与订阅内容）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/channel_handler.erl、channel_handler_comment.erl、channel_handler_message.erl、channel_handler_order.erl、channel_webhook_handler.erl；test/api/channel_handler_tests.erl、channel_discovery_handler_tests.erl、channel_webhook_handler_tests.erl。另核对订阅/订单/支付的真实服务端授权，不以页面入口代替业务状态。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -846,19 +788,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户内容频道、知识订阅与付费内容（频道与订阅内容）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/channel_handler.erl、channel_handler_comment.erl、channel_handler_message.erl、channel_handler_order.erl、channel_webhook_handler.erl；test/api/channel_handler_tests.erl、channel_discovery_handler_tests.erl、channel_webhook_handler_tests.erl。另核对订阅/订单/支付的真实服务端授权，不以页面入口代替业务状态。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -869,13 +802,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户内容频道、知识订阅与付费内容（频道与订阅内容）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/channel_handler.erl、channel_handler_comment.erl、channel_handler_message.erl、channel_handler_order.erl、channel_webhook_handler.erl；test/api/channel_handler_tests.erl、channel_discovery_handler_tests.erl、channel_webhook_handler_tests.erl。另核对订阅/订单/支付的真实服务端授权，不以页面入口代替业务状态。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -896,17 +823,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户动态、朋友圈与内容互动（朋友圈与轻社交）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/moment_handler.erl、micro_community_handler.erl、micro_community_content_handler.erl、micro_community_join_handler.erl；test/api/moment_handler_tests.erl、micro_community_websocket_tests.erl、test/ds/moment_atomic_binding_tests.erl、moment_delete_atomic_pg_tests.erl。区分朋友圈与微社区两个领域的绑定和可见性规则。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -917,19 +835,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户动态、朋友圈与内容互动（朋友圈与轻社交）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/moment_handler.erl、micro_community_handler.erl、micro_community_content_handler.erl、micro_community_join_handler.erl；test/api/moment_handler_tests.erl、micro_community_websocket_tests.erl、test/ds/moment_atomic_binding_tests.erl、moment_delete_atomic_pg_tests.erl。区分朋友圈与微社区两个领域的绑定和可见性规则。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -940,13 +849,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户动态、朋友圈与内容互动（朋友圈与轻社交）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/moment_handler.erl、micro_community_handler.erl、micro_community_content_handler.erl、micro_community_join_handler.erl；test/api/moment_handler_tests.erl、micro_community_websocket_tests.erl、test/ds/moment_atomic_binding_tests.erl、moment_delete_atomic_pg_tests.erl。区分朋友圈与微社区两个领域的绑定和可见性规则。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -967,17 +870,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户企业组织、团队空间和成员管理（组织与工作区）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/organization_handler.erl、organization_member_handler.erl、enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_workspace_handler.erl、workspace_handler.erl；test/api/enterprise_mobile_bootstrap_http_tests.erl、enterprise_directory_member_access_http_checks.erl、enterprise_oa_workbench_http_tests.erl。核对组织、目录、工作空间与成员关系的真实权限边界。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -988,19 +882,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户企业组织、团队空间和成员管理（组织与工作区）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/organization_handler.erl、organization_member_handler.erl、enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_workspace_handler.erl、workspace_handler.erl；test/api/enterprise_mobile_bootstrap_http_tests.erl、enterprise_directory_member_access_http_checks.erl、enterprise_oa_workbench_http_tests.erl。核对组织、目录、工作空间与成员关系的真实权限边界。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1011,13 +896,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户企业组织、团队空间和成员管理（组织与工作区）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/organization_handler.erl、organization_member_handler.erl、enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_workspace_handler.erl、workspace_handler.erl；test/api/enterprise_mobile_bootstrap_http_tests.erl、enterprise_directory_member_access_http_checks.erl、enterprise_oa_workbench_http_tests.erl。核对组织、目录、工作空间与成员关系的真实权限边界。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1038,17 +917,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户项目、任务、里程碑和活动流（项目协作）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/project_handler.erl、project_channel_handler.erl、project_member_handler.erl、project_milestone_handler.erl、project_task_handler.erl；test/api/project_member_handler_tests.erl、project_milestone_handler_tests.erl、test/ds/project_member_ds_tests.erl、project_milestone_ds_tests.erl。按实际代码区分 Project、Workspace、Organization，不自行发明层级。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1059,19 +929,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户项目、任务、里程碑和活动流（项目协作）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/project_handler.erl、project_channel_handler.erl、project_member_handler.erl、project_milestone_handler.erl、project_task_handler.erl；test/api/project_member_handler_tests.erl、project_milestone_handler_tests.erl、test/ds/project_member_ds_tests.erl、project_milestone_ds_tests.erl。按实际代码区分 Project、Workspace、Organization，不自行发明层级。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1082,13 +943,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户项目、任务、里程碑和活动流（项目协作）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/project_handler.erl、project_channel_handler.erl、project_member_handler.erl、project_milestone_handler.erl、project_task_handler.erl；test/api/project_member_handler_tests.erl、project_milestone_handler_tests.erl、test/ds/project_member_ds_tests.erl、project_milestone_ds_tests.erl。按实际代码区分 Project、Workspace、Organization，不自行发明层级。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1109,17 +964,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户网站在线客服、排队和坐席工作台（客服中心与访客挂件）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/features/customer_service/、src/api/enterprise_cs_seat_handler.erl、src/logic/enterprise_cs_seat_logic.erl；test/features/customer_service/application/cs_application_tests.erl、cs_closure_tests.erl、cs_inbox_contract_tests.erl、test/api/customer_service_seat_http_checks.erl、customer_service_seat_sse_checks.erl。重点核验坐席授权域、会话关闭和 SSE 生命周期。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1130,19 +976,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户网站在线客服、排队和坐席工作台（客服中心与访客挂件）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/features/customer_service/、src/api/enterprise_cs_seat_handler.erl、src/logic/enterprise_cs_seat_logic.erl；test/features/customer_service/application/cs_application_tests.erl、cs_closure_tests.erl、cs_inbox_contract_tests.erl、test/api/customer_service_seat_http_checks.erl、customer_service_seat_sse_checks.erl。重点核验坐席授权域、会话关闭和 SSE 生命周期。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1153,13 +990,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户网站在线客服、排队和坐席工作台（客服中心与访客挂件）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/features/customer_service/、src/api/enterprise_cs_seat_handler.erl、src/logic/enterprise_cs_seat_logic.erl；test/features/customer_service/application/cs_application_tests.erl、cs_closure_tests.erl、cs_inbox_contract_tests.erl、test/api/customer_service_seat_http_checks.erl、customer_service_seat_sse_checks.erl。重点核验坐席授权域、会话关闭和 SSE 生命周期。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1180,17 +1011,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户联系人、企业会话、资产和离岗交接（企业客户经营 CRM）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_asset_handler.erl、enterprise_message_handler.erl、enterprise_group_handler.erl、enterprise_internal_routes.erl；test/api/enterprise_directory_member_access_http_checks.erl、enterprise_asset_presign_boundary_tests.erl、enterprise_message_authorization_http_checks.erl、enterprise_internal_authorization_http_checks.erl。跨组织数据访问必须以服务端权限检查为准。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1201,19 +1023,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户联系人、企业会话、资产和离岗交接（企业客户经营 CRM）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_asset_handler.erl、enterprise_message_handler.erl、enterprise_group_handler.erl、enterprise_internal_routes.erl；test/api/enterprise_directory_member_access_http_checks.erl、enterprise_asset_presign_boundary_tests.erl、enterprise_message_authorization_http_checks.erl、enterprise_internal_authorization_http_checks.erl。跨组织数据访问必须以服务端权限检查为准。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1224,13 +1037,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户联系人、企业会话、资产和离岗交接（企业客户经营 CRM）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/enterprise_directory_handler.erl、enterprise_directory_member_handler.erl、enterprise_asset_handler.erl、enterprise_message_handler.erl、enterprise_group_handler.erl、enterprise_internal_routes.erl；test/api/enterprise_directory_member_access_http_checks.erl、enterprise_asset_presign_boundary_tests.erl、enterprise_message_authorization_http_checks.erl、enterprise_internal_authorization_http_checks.erl。跨组织数据访问必须以服务端权限检查为准。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1251,17 +1058,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户知识助手、群内助手和受控自动化（AI 助手与 Agent）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/ai_agent_handler.erl、agent_task_handler.erl、agent_card_handler.erl、agent_mandate_handler.erl、mcp_handler.erl、src/features/agent/；test/features/agent/agent_run_acceptance_tests.erl、agent_tool_authorizer_acceptance_tests.erl、agent_mcp_adapter_acceptance_tests.erl、agent_grant_api_contract_tests.erl。按当前领域定义区分 Agent、Bot 与普通用户，核验 grant/mandate/tool authorization 和恢复语义。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1272,19 +1070,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户知识助手、群内助手和受控自动化（AI 助手与 Agent）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/ai_agent_handler.erl、agent_task_handler.erl、agent_card_handler.erl、agent_mandate_handler.erl、mcp_handler.erl、src/features/agent/；test/features/agent/agent_run_acceptance_tests.erl、agent_tool_authorizer_acceptance_tests.erl、agent_mcp_adapter_acceptance_tests.erl、agent_grant_api_contract_tests.erl。按当前领域定义区分 Agent、Bot 与普通用户，核验 grant/mandate/tool authorization 和恢复语义。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1295,13 +1084,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户知识助手、群内助手和受控自动化（AI 助手与 Agent）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/ai_agent_handler.erl、agent_task_handler.erl、agent_card_handler.erl、agent_mandate_handler.erl、mcp_handler.erl、src/features/agent/；test/features/agent/agent_run_acceptance_tests.erl、agent_tool_authorizer_acceptance_tests.erl、agent_mcp_adapter_acceptance_tests.erl、agent_grant_api_contract_tests.erl。按当前领域定义区分 Agent、Bot 与普通用户，核验 grant/mandate/tool authorization 和恢复语义。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1322,17 +1105,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户第三方系统机器人和事件集成（开发者 Bot 与 Webhook）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/bot_handler.erl、channel_webhook_handler.erl、enterprise_webhook_handler.erl、src/logic/bot_webhook_delivery_logic.erl；test/api/bot_handler_tests.erl、channel_webhook_handler_tests.erl、enterprise_webhook_handler_tests.erl、test/ds/bot_ds_tests.erl。检查签名、重放、幂等、投递重试和 webhook secret 脱敏。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1343,19 +1117,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户第三方系统机器人和事件集成（开发者 Bot 与 Webhook）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/bot_handler.erl、channel_webhook_handler.erl、enterprise_webhook_handler.erl、src/logic/bot_webhook_delivery_logic.erl；test/api/bot_handler_tests.erl、channel_webhook_handler_tests.erl、enterprise_webhook_handler_tests.erl、test/ds/bot_ds_tests.erl。检查签名、重放、幂等、投递重试和 webhook secret 脱敏。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1366,13 +1131,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户第三方系统机器人和事件集成（开发者 Bot 与 Webhook）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/bot_handler.erl、channel_webhook_handler.erl、enterprise_webhook_handler.erl、src/logic/bot_webhook_delivery_logic.erl；test/api/bot_handler_tests.erl、channel_webhook_handler_tests.erl、enterprise_webhook_handler_tests.erl、test/ds/bot_ds_tests.erl。检查签名、重放、幂等、投递重试和 webhook secret 脱敏。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1393,17 +1152,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户私密聊天、群组加密与密钥恢复（端到端加密通信）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/e2ee_handler.erl、e2ee_backup_handler.erl、e2ee_trust_handler.erl、olm_handler.erl；test/api/e2ee_handler_tests.erl、e2ee_handler_device_binding_tests.erl、test/e2ee_safety_contract_tests.erl、test/ds/e2ee_c2g_passthrough_contract_tests.erl。服务端只按既定协议处理密文/密钥材料，不得增加解密、明文日志或绕过设备信任的路径。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1414,19 +1164,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户私密聊天、群组加密与密钥恢复（端到端加密通信）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/e2ee_handler.erl、e2ee_backup_handler.erl、e2ee_trust_handler.erl、olm_handler.erl；test/api/e2ee_handler_tests.erl、e2ee_handler_device_binding_tests.erl、test/e2ee_safety_contract_tests.erl、test/ds/e2ee_c2g_passthrough_contract_tests.erl。服务端只按既定协议处理密文/密钥材料，不得增加解密、明文日志或绕过设备信任的路径。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1437,13 +1178,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户私密聊天、群组加密与密钥恢复（端到端加密通信）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/e2ee_handler.erl、e2ee_backup_handler.erl、e2ee_trust_handler.erl、olm_handler.erl；test/api/e2ee_handler_tests.erl、e2ee_handler_device_binding_tests.erl、test/e2ee_safety_contract_tests.erl、test/ds/e2ee_c2g_passthrough_contract_tests.erl。服务端只按既定协议处理密文/密钥材料，不得增加解密、明文日志或绕过设备信任的路径。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1464,17 +1199,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户文件共享、图片视频和安全下载（附件与文件中心）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1485,19 +1211,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户文件共享、图片视频和安全下载（附件与文件中心）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1508,13 +1225,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户文件共享、图片视频和安全下载（附件与文件中心）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/attach_handler.erl、attach_direct_handler.erl、attachment_download_handler.erl、workspace_attachment_handler.erl；test/api/attach_direct_handler_tests.erl、attach_handler_upload_error_tests.erl、web_attachment_logic_tests.erl。核验对象授权、上传/下载边界、清理和生命周期。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1535,17 +1246,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户一对一通话、群通话边界与直播互动（音视频通话与直播）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 先核对 Flutter docs/reference/feature-status.md 与后端当前编译 profile、运行时 feature gate：当前一期组合只开放已登录 App 用户的一对一 rtc；群通话必须同时选入并启用 rtc_group 与父功能 rtc，而当前组合未选入 rtc_group；访客和 Web 坐席音视频也不随一对一开放。不得把 LiveKit/RTC handler、群通话代码或测试存在等同于群通话已开放。分别核验编译选择、运行开关、好友/黑名单授权、房间类型、呼叫状态机、媒体转发和真实设备验收；未执行真实双端媒体验收不得标 PASS。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1556,19 +1258,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户一对一通话、群通话边界与直播互动（音视频通话与直播）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 先核对 Flutter docs/reference/feature-status.md 与后端当前编译 profile、运行时 feature gate：当前一期组合只开放已登录 App 用户的一对一 rtc；群通话必须同时选入并启用 rtc_group 与父功能 rtc，而当前组合未选入 rtc_group；访客和 Web 坐席音视频也不随一对一开放。不得把 LiveKit/RTC handler、群通话代码或测试存在等同于群通话已开放。分别核验编译选择、运行开关、好友/黑名单授权、房间类型、呼叫状态机、媒体转发和真实设备验收；未执行真实双端媒体验收不得标 PASS。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1579,13 +1272,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户一对一通话、群通话边界与直播互动（音视频通话与直播）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 先核对 Flutter docs/reference/feature-status.md 与后端当前编译 profile、运行时 feature gate：当前一期组合只开放已登录 App 用户的一对一 rtc；群通话必须同时选入并启用 rtc_group 与父功能 rtc，而当前组合未选入 rtc_group；访客和 Web 坐席音视频也不随一对一开放。不得把 LiveKit/RTC handler、群通话代码或测试存在等同于群通话已开放。分别核验编译选择、运行开关、好友/黑名单授权、房间类型、呼叫状态机、媒体转发和真实设备验收；未执行真实双端媒体验收不得标 PASS。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1606,17 +1293,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户账号注册、登录与联系人关系（账号、好友与社交关系）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 认证链路入口与测试锚点：src/api/passport_handler.erl、auth_oidc_handler.erl、qr_login_handler.erl、qr_login_sse_handler.erl、wechat_mini_auth_handler.erl、user_device_handler.erl；src/logic/passport_logic.erl、auth_oidc_logic.erl、qr_login_logic.erl、wechat_mini_auth_logic.erl、user_device_logic.erl、login_security_logic.erl；test/api/passport_handler_tests.erl、qr_login_handler_tests.erl、qr_login_sse_handler_tests.erl、wechat_mini_auth_handler_tests.erl、user_device_handler_tests.erl、test/ds/auth_session_ds_tests.erl。以上仅为当前代码入口，执行时重新核对 HEAD。不要把注册/登录误写成实名核验；区分密码登录、OIDC、扫码登录、微信小程序认证、设备会话和联系人关系的真实状态。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1627,19 +1305,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户账号注册、登录与联系人关系（账号、好友与社交关系）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 认证链路入口与测试锚点：src/api/passport_handler.erl、auth_oidc_handler.erl、qr_login_handler.erl、qr_login_sse_handler.erl、wechat_mini_auth_handler.erl、user_device_handler.erl；src/logic/passport_logic.erl、auth_oidc_logic.erl、qr_login_logic.erl、wechat_mini_auth_logic.erl、user_device_logic.erl、login_security_logic.erl；test/api/passport_handler_tests.erl、qr_login_handler_tests.erl、qr_login_sse_handler_tests.erl、wechat_mini_auth_handler_tests.erl、user_device_handler_tests.erl、test/ds/auth_session_ds_tests.erl。以上仅为当前代码入口，执行时重新核对 HEAD。不要把注册/登录误写成实名核验；区分密码登录、OIDC、扫码登录、微信小程序认证、设备会话和联系人关系的真实状态。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1650,13 +1319,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户账号注册、登录与联系人关系（账号、好友与社交关系）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 认证链路入口与测试锚点：src/api/passport_handler.erl、auth_oidc_handler.erl、qr_login_handler.erl、qr_login_sse_handler.erl、wechat_mini_auth_handler.erl、user_device_handler.erl；src/logic/passport_logic.erl、auth_oidc_logic.erl、qr_login_logic.erl、wechat_mini_auth_logic.erl、user_device_logic.erl、login_security_logic.erl；test/api/passport_handler_tests.erl、qr_login_handler_tests.erl、qr_login_sse_handler_tests.erl、wechat_mini_auth_handler_tests.erl、user_device_handler_tests.erl、test/ds/auth_session_ds_tests.erl。以上仅为当前代码入口，执行时重新核对 HEAD。不要把注册/登录误写成实名核验；区分密码登录、OIDC、扫码登录、微信小程序认证、设备会话和联系人关系的真实状态。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1677,17 +1340,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户充值、支付、账单和付费权益（钱包、支付与订阅）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/wallet_handler.erl、billing_handler.erl、payment_callback_handler.erl、src/ds/billing_plan_ds.erl、billing_subscription_ds.erl、payment_transaction_ds.erl、wallet_ds.erl；test/api/billing_route_tests.erl、test/api/payment_callback_ip_allowlist_tests.erl、docs/api-contracts/wallet_recharge_api_contract.md。支付回调、账单与钱包余额必须以事务、签名、幂等和对账证据为准。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1698,19 +1352,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户充值、支付、账单和付费权益（钱包、支付与订阅）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/wallet_handler.erl、billing_handler.erl、payment_callback_handler.erl、src/ds/billing_plan_ds.erl、billing_subscription_ds.erl、payment_transaction_ds.erl、wallet_ds.erl；test/api/billing_route_tests.erl、test/api/payment_callback_ip_allowlist_tests.erl、docs/api-contracts/wallet_recharge_api_contract.md。支付回调、账单与钱包余额必须以事务、签名、幂等和对账证据为准。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1721,13 +1366,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户充值、支付、账单和付费权益（钱包、支付与订阅）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/wallet_handler.erl、billing_handler.erl、payment_callback_handler.erl、src/ds/billing_plan_ds.erl、billing_subscription_ds.erl、payment_transaction_ds.erl、wallet_ds.erl；test/api/billing_route_tests.erl、test/api/payment_callback_ip_allowlist_tests.erl、docs/api-contracts/wallet_recharge_api_contract.md。支付回调、账单与钱包余额必须以事务、签名、幂等和对账证据为准。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1748,17 +1387,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户用户、群组、频道和内容发现（搜索与发现）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/fts_handler.erl、channel_discovery_handler.erl、group_discovery_handler.erl、src/logic/fts_logic.erl；test/api/fts_handler_tests.erl、channel_discovery_handler_tests.erl、group_discovery_handler_tests.erl、test/ds/fts_user_ds_tests.erl。核验权限过滤、索引更新、分页和数据库真实执行计划。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1769,19 +1399,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户用户、群组、频道和内容发现（搜索与发现）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/fts_handler.erl、channel_discovery_handler.erl、group_discovery_handler.erl、src/logic/fts_logic.erl；test/api/fts_handler_tests.erl、channel_discovery_handler_tests.erl、group_discovery_handler_tests.erl、test/ds/fts_user_ds_tests.erl。核验权限过滤、索引更新、分页和数据库真实执行计划。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1792,13 +1413,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户用户、群组、频道和内容发现（搜索与发现）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/fts_handler.erl、channel_discovery_handler.erl、group_discovery_handler.erl、src/logic/fts_logic.erl；test/api/fts_handler_tests.erl、channel_discovery_handler_tests.erl、group_discovery_handler_tests.erl、test/ds/fts_user_ds_tests.erl。核验权限过滤、索引更新、分页和数据库真实执行计划。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1819,17 +1434,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：客户白标入口、功能开关和版本升级（应用配置与版本运营）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/app_feature_handler.erl、app_manifest_handler.erl、app_version_handler.erl、app_upgrade_log_handler.erl；test/api/app_feature_handler_tests.erl、app_manifest_handler_tests.erl、app_version_handler_tests.erl、app_upgrade_log_handler_tests.erl、test/ds/app_version_ds_tests.erl。区分编译 profile、服务端运行时开关、版本策略与客户端实际验收。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1840,19 +1446,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：客户白标入口、功能开关和版本升级（应用配置与版本运营）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/app_feature_handler.erl、app_manifest_handler.erl、app_version_handler.erl、app_upgrade_log_handler.erl；test/api/app_feature_handler_tests.erl、app_manifest_handler_tests.erl、app_version_handler_tests.erl、app_upgrade_log_handler_tests.erl、test/ds/app_version_ds_tests.erl。区分编译 profile、服务端运行时开关、版本策略与客户端实际验收。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1863,13 +1460,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：客户白标入口、功能开关和版本升级（应用配置与版本运营）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/app_feature_handler.erl、app_manifest_handler.erl、app_version_handler.erl、app_upgrade_log_handler.erl；test/api/app_feature_handler_tests.erl、app_manifest_handler_tests.erl、app_version_handler_tests.erl、app_upgrade_log_handler_tests.erl、test/ds/app_version_ds_tests.erl。区分编译 profile、服务端运行时开关、版本策略与客户端实际验收。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -1890,71 +1481,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 你正在接手 IMBoy 现有代码库。目标不是重写整个项目，而是为以下客户/产品需求增加一个明确的新能力：[填写需求、目标用户、成功标准]。
 
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构地图、相关 API/WS 契约、数据库迁移和测试合同。识别现有能力与真正缺口，禁止把已有功能重复实现。输出 capability contract：角色、流程、状态机、权限、数据归属、接口、兼容性、失败恢复、观测和验收标准。若需求不完整，列出阻塞问题并停在方案阶段。
-
-需求明确后按 orch-add-feature 流程执行：先提出最小任务计划并等待计划门禁批准；先写失败测试，再实现；遵循当前仓库架构与测试入口。不得引入不必要依赖，不修改无关模块，不 commit/push/合并/部署。
-```
-
-**B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
-
-```text
-$brownfield-retrospective $tdd-workflow $verification-loop
-执行前必须读取本文“B · 优化现有功能”公共模板，并与本案例专项内容组合；本代码块提供 Skills、场景输入和专项要求，不重复公共流程。
-
-你是新一代 AI 模型，负责独立复审 IMBoy 中可能由旧 AI 模型编写或修改的代码。目标功能/目录：[填写功能、模块、文件或用户旅程]。本次目标是让已有功能更正确、更稳定、更安全、更高效、更容易维护，而不是为了展示新模型能力而重写代码。
-
-按 slice-first 工作方式，将范围控制在约 15 个文件或 2000 行以内；先核对当前 HEAD、未提交改动和项目规则，保护其他会话的工作。把现有代码、注释、旧模型的自评和已有测试都视为待验证证据。独立重建真实行为，追踪调用链、数据流、权限边界、错误路径、并发/竞态、资源生命周期和跨端契约；建立改动前测试/性能基线。
-
-重点查找 AI 常见盲点：只改响应未改查询/持久化、只修主路径漏掉 sandbox/production 或其他分支、字段类型/可空性漂移、异常吞掉、重试不幂等、权限只在 UI 检查、测试与实现共享同一假设、mock 通过但真实路径失败、过度抽象和无证据的性能优化。
-
-每个发现必须提供文件/行号、可复现证据、影响等级、行为是否变化和最小修复方案。优先行为保持型优化；先补能证明问题的测试，再做最小改动。涉及公共 API、WS、数据库结构、E2EE、权限语义或产品行为变化时先停止并请求确认。遵循本仓测试/静态检查命令，不套用 ECC 默认 npm 命令。
-
-不要自动创建 docs/retro、重复计划或审计报告；先在会话中输出基线、差距登记和改进方案。完成批准范围内的修改后运行定向测试、完整相关门禁和 diff review，报告改动前后证据、未验证项和剩余风险。不 commit、不 push、不合并、不部署。
-```
-
-**C · 测试现有功能 / 独立验证旧 AI 实现 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
-
-```text
-$test-collaboration $ai-regression-testing $verification-loop
-执行前必须读取本文“C · 测试功能”公共模板，并与本案例专项内容组合；本代码块提供 Skills、场景输入和专项要求，不重复公共流程。
-
-对 IMBoy 的以下现有功能进行独立测试审计：[填写功能、模块、用户旅程或文件范围]。本任务默认不修改业务实现。
-
-先盘点现有单元、集成、契约、E2E、真机/平台测试和 CI 门禁，建立“需求/不变量 → 测试资产/TEST-ID → 命令 → 证据”矩阵。不要以测试文件存在、测试数量或 CI 绿灯替代行为验证。
-
-重点设计正常路径、权限拒绝、非法输入、边界值、空值、重复请求、并发、超时、断线恢复、旧数据升级/降级、跨账号隔离、跨端一致性和真实依赖失败场景。针对 AI 生成代码，特别检查：mock/sandbox 与真实路径不一致、数据库 SELECT/写入字段遗漏、序列化字段遗漏、仅覆盖 happy path、异常被吞、重试重复副作用、测试 fixture 过度迎合实现等问题。
-
-优先新增能区分正确与错误实现的测试；不要复制重复用例、降低阈值、扩大 skip 或修改断言使测试变绿。使用项目已有测试命令和执行合同。逐项报告 PASS/FAIL/BLOCKED/NOT RUN，提供真实命令、退出码、测试数量和证据位置。发现缺陷时给出最小复现和修复建议；未经授权不修改业务代码。不得将未执行或环境缺失标记为 PASS。
-```
-
-
-
-
-#### ECC-111 · 设备、推送与通知中心
-
-**预计执行时间（单选一种模式）：A 新增功能 120 分钟 · B 优化现有功能 90 分钟 · C 测试现有功能 60 分钟**
-
-**场景：** 多设备在线、推送送达和通知偏好
-
-**A · 新增功能 · `product-capability` + `orch-add-feature` + `tdd-workflow`**
-
-```text
-$product-capability $orch-add-feature $tdd-workflow
-执行前必须读取本文“A · 新增功能”公共模板，并与本案例专项内容组合；本代码块提供 Skills、场景输入和专项要求，不重复公共流程。
-
-业务场景：设备、推送与通知中心（多设备在线、推送送达和通知偏好）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
-
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -1965,19 +1493,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：设备、推送与通知中心（多设备在线、推送送达和通知偏好）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -1988,13 +1507,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：设备、推送与通知中心（多设备在线、推送送达和通知偏好）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -2015,17 +1528,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：用户关系扩展与位置服务（收藏、标签、黑名单、好友分类和附近的人）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/user_collect_handler.erl、user_denylist_handler.erl、user_tag_handler.erl、friend_category_handler.erl、location_handler.erl；test/api/user_collect_handler_tests.erl、user_denylist_handler_tests.erl、user_tag_handler_tests.erl、friend_category_handler_tests.erl、location_handler_tests.erl。位置数据必须核验授权、保留和最小化原则。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -2036,19 +1540,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：用户关系扩展与位置服务（收藏、标签、黑名单、好友分类和附近的人）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/user_collect_handler.erl、user_denylist_handler.erl、user_tag_handler.erl、friend_category_handler.erl、location_handler.erl；test/api/user_collect_handler_tests.erl、user_denylist_handler_tests.erl、user_tag_handler_tests.erl、friend_category_handler_tests.erl、location_handler_tests.erl。位置数据必须核验授权、保留和最小化原则。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -2059,13 +1554,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：用户关系扩展与位置服务（收藏、标签、黑名单、好友分类和附近的人）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/user_collect_handler.erl、user_denylist_handler.erl、user_tag_handler.erl、friend_category_handler.erl、location_handler.erl；test/api/user_collect_handler_tests.erl、user_denylist_handler_tests.erl、user_tag_handler_tests.erl、friend_category_handler_tests.erl、location_handler_tests.erl。位置数据必须核验授权、保留和最小化原则。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -2086,17 +1575,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：举报、内容审核与申诉（社区内容审核、用户举报和申诉工作流）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/report_handler.erl、appeal_handler.erl、src/adm/adm_report_handler.erl、adm_report_action_handler.erl、adm_moderation_handler.erl；test/api/report_handler_tests.erl、test/adm/adm_report_handler_tests.erl、test/ds/moderation_ds_tests.erl。检查举报/审核/申诉状态转换、操作者权限和不可抵赖审计。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -2107,19 +1587,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：举报、内容审核与申诉（社区内容审核、用户举报和申诉工作流）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/report_handler.erl、appeal_handler.erl、src/adm/adm_report_handler.erl、adm_report_action_handler.erl、adm_moderation_handler.erl；test/api/report_handler_tests.erl、test/adm/adm_report_handler_tests.erl、test/ds/moderation_ds_tests.erl。检查举报/审核/申诉状态转换、操作者权限和不可抵赖审计。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -2130,13 +1601,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：举报、内容审核与申诉（社区内容审核、用户举报和申诉工作流）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/report_handler.erl、appeal_handler.erl、src/adm/adm_report_handler.erl、adm_report_action_handler.erl、adm_moderation_handler.erl；test/api/report_handler_tests.erl、test/adm/adm_report_handler_tests.erl、test/ds/moderation_ds_tests.erl。检查举报/审核/申诉状态转换、操作者权限和不可抵赖审计。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -2157,17 +1622,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：直播间、通话记录与录制治理（直播、RTC 房间、通话记录和录制回放）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/talk_record_handler.erl、talk_record_routes.erl、talk_record_playback_handler.erl、talk_record_governance_handler.erl、talk_record_recovery_handler.erl、src/ds/talk_record_capture_ds.erl；test/common/talk_record_owned_eunit_fixture_tests.erl、test/features/customer_service/。区分客户端录制采集、处理、回放、分享、清理与恢复状态。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -2178,19 +1634,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：直播间、通话记录与录制治理（直播、RTC 房间、通话记录和录制回放）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/talk_record_handler.erl、talk_record_routes.erl、talk_record_playback_handler.erl、talk_record_governance_handler.erl、talk_record_recovery_handler.erl、src/ds/talk_record_capture_ds.erl；test/common/talk_record_owned_eunit_fixture_tests.erl、test/features/customer_service/。区分客户端录制采集、处理、回放、分享、清理与恢复状态。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -2201,13 +1648,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：直播间、通话记录与录制治理（直播、RTC 房间、通话记录和录制回放）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/talk_record_handler.erl、talk_record_routes.erl、talk_record_playback_handler.erl、talk_record_governance_handler.erl、talk_record_recovery_handler.erl、src/ds/talk_record_capture_ds.erl；test/common/talk_record_owned_eunit_fixture_tests.erl、test/features/customer_service/。区分客户端录制采集、处理、回放、分享、清理与恢复状态。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -2228,17 +1669,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：插件、企业应用与单点登录（客户插件扩展、OA 集成和 OIDC/SSO）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/enterprise_application_handler.erl、enterprise_oa_login_handler.erl、enterprise_oa_sso_handler.erl、enterprise_oa_sso_exchange_handler.erl、enterprise_webhook_handler.erl、mcp_handler.erl；test/api/enterprise_oa_login_http_tests.erl、enterprise_oa_sso_compat_http_tests.erl、test/enterprise_oa_sso_tests.erl、enterprise_app_credential_lifecycle_http_pg_tests.erl。核验密钥一次性展示、凭据轮换、SSO state/nonce 和回调来源。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -2249,19 +1681,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：插件、企业应用与单点登录（客户插件扩展、OA 集成和 OIDC/SSO）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/enterprise_application_handler.erl、enterprise_oa_login_handler.erl、enterprise_oa_sso_handler.erl、enterprise_oa_sso_exchange_handler.erl、enterprise_webhook_handler.erl、mcp_handler.erl；test/api/enterprise_oa_login_http_tests.erl、enterprise_oa_sso_compat_http_tests.erl、test/enterprise_oa_sso_tests.erl、enterprise_app_credential_lifecycle_http_pg_tests.erl。核验密钥一次性展示、凭据轮换、SSO state/nonce 和回调来源。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -2272,13 +1695,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：插件、企业应用与单点登录（客户插件扩展、OA 集成和 OIDC/SSO）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/api/enterprise_application_handler.erl、enterprise_oa_login_handler.erl、enterprise_oa_sso_handler.erl、enterprise_oa_sso_exchange_handler.erl、enterprise_webhook_handler.erl、mcp_handler.erl；test/api/enterprise_oa_login_http_tests.erl、enterprise_oa_sso_compat_http_tests.erl、test/enterprise_oa_sso_tests.erl、enterprise_app_credential_lifecycle_http_pg_tests.erl。核验密钥一次性展示、凭据轮换、SSO state/nonce 和回调来源。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
@@ -2299,17 +1716,8 @@ $product-capability $orch-add-feature $tdd-workflow
 
 业务场景：运营通知、反馈与可观测性（公告、用户反馈、平台统计和运营审计）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：为该场景新增功能。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/adm/adm_announcement_handler.erl、adm_feedback_handler.erl、adm_stats_handler.erl、src/api/feedback_handler.erl、metrics_handler.erl、src/ds/announcement_ds.erl、feedback_ds.erl；test/adm/adm_feedback_handler_tests.erl、adm_stats_handler_tests.erl、test/api/feedback_handler_tests.erl、metrics_handler_tests.erl。区分用户反馈、公告发布、聚合指标和操作审计，避免把指标接口当成完整可观测平台。
 
-读取该场景对应的领域概念、路由/接口、数据模型、Flutter/Admin 消费入口和现有测试，先做能力盘点：哪些可直接复用、哪些可通过配置组合、哪些确实缺失。不得重复造轮子或把未开放能力当作已交付。
-
-为真正缺失的能力形成 capability contract：角色与权限、用户旅程、状态机、输入输出、数据归属、API/WS、迁移兼容、失败恢复、观测和验收标准。客户输入不完整时列出阻塞问题并停在方案阶段；需求明确时按 orch-add-feature 的计划门禁执行，先写失败测试再实现最小差异。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-运行相关定向测试和契约/架构门禁。只修改批准范围，不 commit、不 push、不合并、不部署。
 ```
 
 **B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
@@ -2320,19 +1728,10 @@ $brownfield-retrospective $tdd-workflow $verification-loop
 
 业务场景：运营通知、反馈与可观测性（公告、用户反馈、平台统计和运营审计）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：优化现有功能，重点用于新一代 AI 模型复审和改进旧 AI 模型生成的代码。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/adm/adm_announcement_handler.erl、adm_feedback_handler.erl、adm_stats_handler.erl、src/api/feedback_handler.erl、metrics_handler.erl、src/ds/announcement_ds.erl、feedback_ds.erl；test/adm/adm_feedback_handler_tests.erl、adm_stats_handler_tests.erl、test/api/feedback_handler_tests.erl、metrics_handler_tests.erl。区分用户反馈、公告发布、聚合指标和操作审计，避免把指标接口当成完整可观测平台。
-
-按 brownfield-retrospective 的 slice-first 方法，把范围限制在约 15 个文件或 2000 行以内。不要信任旧模型自评、注释或现有测试完整性；独立重建真实行为、调用链、数据流、权限边界、失败路径、并发/竞态、资源生命周期和跨端契约，建立改动前测试/性能/错误行为基线。
 
 重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
 
-每项发现提供文件/行号、证据、影响、风险和最小修复方案。优先行为保持型优化；先新增/修正测试证明问题，再做最小改动。涉及公共 API/WS、数据库结构、E2EE、权限语义或用户可见行为变化时先请求确认。Erlang/OTP、Cowboy、PostgreSQL、Handler → Logic → DS → Repo、API/WS 契约、数据库迁移和跨端兼容。
-
-先在会话中输出基线和差距清单；不要自动创建 docs/retro 或重复报告。对范围内明确且行为保持的改进可以实施；完成后运行相关测试、静态检查和 diff review，报告改动前后证据与未验证项。不 commit、不 push、不合并、不部署。
 ```
 
 **C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
@@ -2343,13 +1742,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 业务场景：运营通知、反馈与可观测性（公告、用户反馈、平台统计和运营审计）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
 
-任务：测试现有功能，独立验证旧 AI 模型生成的实现。
-
-先核对当前仓库 HEAD、工作区状态、AGENTS.md/CLAUDE.md、架构/产品文档、API/WS/数据契约、真实代码和测试。以代码与可执行证据为准，标记 CURRENT、TARGET、LOCKED、UNKNOWN、NOT_VERIFIED；不能把文档/API 存在等同于功能已经端到端交付。
-
 当前代码/测试定位锚点：src/adm/adm_announcement_handler.erl、adm_feedback_handler.erl、adm_stats_handler.erl、src/api/feedback_handler.erl、metrics_handler.erl、src/ds/announcement_ds.erl、feedback_ds.erl；test/adm/adm_feedback_handler_tests.erl、adm_stats_handler_tests.erl、test/api/feedback_handler_tests.erl、metrics_handler_tests.erl。区分用户反馈、公告发布、聚合指标和操作审计，避免把指标接口当成完整可观测平台。
-
-先不要修改业务实现。盘点该场景已有单元、集成、契约、E2E、平台/设备测试和 CI 门禁，建立“需求/不变量 → 测试资产或 TEST-ID → 命令 → 证据”矩阵。覆盖正常路径、权限拒绝、非法输入、边界值、重复请求、并发、超时、故障恢复、旧数据兼容和跨端行为。
 
 针对 AI 生成代码特别检查 mock/sandbox 与真实路径不一致、数据库查询/写入字段遗漏、序列化遗漏、仅测 happy path、异常吞掉、重试重复副作用和测试 fixture 迎合实现。只新增有区分力的测试，不复制重复用例、不降低阈值、不扩大 skip。EUnit、Common Test、API/WS contract gates、架构边界脚本和仓库权威测试入口。
 
