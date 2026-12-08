@@ -53,7 +53,7 @@ rules:
     owner: cross-platform
     source: docs/CONVENTIONS.md
     enforcement:
-      level: review_required
+      level: ci_blocking
       thresholds:
         production_lines: 1200
         test_lines: 2000
@@ -61,7 +61,7 @@ rules:
         - imboy: quality.yml
         - imboyapp: quality.yml
         - imboyadmin: quality.yml
-      note: Backend gate is implemented in this PR. Flutter PR #131 and Admin PR #179 contain their changed-file gates and remain pending merge/CI. Promote this cross-repository enforcement to ci_blocking after both sibling PRs merge and main-branch checks pass. GitCode Backend retains a secondary historical count gate.
+      note: All three GitHub repositories now enforce the changed-file ratchet on PR base/head revisions. Backend main Quality Gate and Admin main Quality Gate/Security Scan passed after merge; Flutter main CI is running its post-merge build and platform test matrix. GitCode Backend retains a secondary historical count gate.
     status: active
 
   - id: IMBOY-APP-FILE-001
@@ -69,13 +69,13 @@ rules:
     owner: app
     source: ../imboyapp/scripts/quality/README.md
     enforcement:
-      level: review_required
+      level: ci_blocking
       evidence:
         - imboyapp: quality.yml
       thresholds:
         production_dart_lines: 1200
         test_dart_lines: 2000
-      status_note: PR #131 replaces the legacy baseline enforcement with a base/head changed-file ratchet; promote after merge and successful main CI.
+      status_note: Merged in PR #131; post-merge main CI is validating iOS build, route smoke, and platform test matrix.
     status: active
 
   - id: IMBOY-APP-ANALYZER-001
@@ -93,12 +93,13 @@ rules:
     owner: admin
     source: docs/CONVENTIONS.md
     enforcement:
-      level: planned
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
       thresholds:
         production_lines: 1200
         test_lines: 2000
-      note: Proposed in imboy-admin-frontend PR #179; activate after its changed-file CI gate is merged and verified.
-    status: planned
+      note: Merged in Admin PR #179; its checker lives in the Admin repository and is enforced by that repository's quality.yml. Admin Frontend CI, Quality Gate, E2E, and Security Scan passed on main.
+    status: active
 
   - id: IMBOY-ADMIN-TS-001
     title: TypeScript unused-variable diagnostics use typescript-eslint
