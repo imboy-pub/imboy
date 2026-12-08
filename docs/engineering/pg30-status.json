@@ -1245,5 +1245,29 @@
     "duplicate": 0,
     "receipt": "../evidence/zcode-handoff.uYEoZ8yH/t1-ledger-reconciliation.json",
     "note": "backend authoritative ledger (msg_c2c union msg_store, conv 1..24 holes 9/10) vs MI 8 UD terminal-visible conversation: every entry device-visible exactly once; conv_seq order authoritative on the wire; app renders WS-background-delivered blocks at receive-time position (UI characteristic, registered); local-echo typed message correctly NOT a ledger row"
+  },
+  "pg30_actions_plan": {
+    "plan_id": "PG30-ACTIONS-24H",
+    "opened_at": "2026-12-08T13:00+08:00",
+    "deadline": "2026-12-09T13:00+08:00",
+    "authorized_by": "属主指令：E2EE 的标记问题TODO，其他的我期望新开一个任务计划24小时内搞定（重复确认三次）",
+    "scope": "WS 清单剩余 BLOCKED 行除 E2EE（属主标记 TODO，密码学设计另立项）外全部到 PASS：A 输入状态（ephemeral 中继放行）/ B 已读+操作确认（devack 模板动作通道）/ C 撤回+编辑（受理时点窗口判定+投影权威复核）/ D 引用+阅后即焚（白名单+时点保真透传）",
+    "artifacts": {
+      "plan_doc": "wt-actions docs/engineering/pg30-actions-handoff.md（work/pg30-actions 分支，commit 于 13:0x）",
+      "worktrees": [
+        "wt-actions (work/pg30-actions 整合)",
+        "wt-readack (work/act-readack T-B)",
+        "wt-revoke-edit (work/act-revoke-edit T-C)",
+        "wt-typing-quote (work/act-typing-quote T-A+D)"
+      ],
+      "branches_base": "e859e114（含 main 集成）"
+    },
+    "progress": {
+      "phase": "design/reading（三 agent 契约阅读期：devack 模板/投影/PG 动作逻辑）",
+      "code_output": "尚未出代码（正常前置期）",
+      "integration": "三轨回报后主控整合 work/pg30-actions + 短停库探针（PG down ≥300s 全轨实证）"
+    },
+    "e2ee": "TODO（属主标记）— 密码学信封设计另立项",
+    "verification_gate": "短停库探针 + WS 清单 BLOCKED 行改 PASS + pg30-actions-window-receipt.json"
   }
 }
