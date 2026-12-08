@@ -1265,12 +1265,14 @@
     "progress": {
       "phase": "COMPLETE — four tracks integrated + verification window executed",
       "integration": "work/pg30-actions: T-C eaa91026e + T-B 91fa3ed77/732e6c21c + A+D 58b6e4e74 + review 263bdad8c; merged to work/pg30-closeout @ 14225bd6e (hooks green)",
-      "verification_window": "319s outage @ 14:40:51-14:46:10+08: revoke/edit in-outage ACCEPTED (window judgment live), window_expired fail-closed control ✓, read/ack in-outage ACCEPTED (mini-window, valid decimal targets), msg_read projection ✓, typing whitelist ✓, act: wedge live-confirmed with stub-release ops escape",
+      "verification_window": "319s outage @ 14:40:51-14:46:10+08: revoke/edit in-outage ACCEPTED (window judgment live), window_expired fail-closed control ✓, read/ack in-outage ACCEPTED (mini-window, valid decimal targets), msg_read projection ✓, typing whitelist ✓, act: wedge live-confirmed with stub-release ops escape → wedge RESOLVED round-2 (owner-authorized optimal: admission journal birth scan + fused commit_action_tx/9 judged_at-anchor guard + drain verdict at the single not_found exit): c2c: partition head<=projector checkpoint proves the target can never land → WARN target_not_found_drained skip+advance (same unverifiable-claim semantic as forged-window refusal); head>checkpoint keeps act_target_pending retry; undecidable verdict (journal unreachable) degrades to retry, never refusal — stub insert demoted to test-lane emergency escape",
       "integrated_tests": "101 passed / 0 failed + review 58 passed",
       "review_findings": [
         "throttle duplicate_scope fixture fix (app-boot blocker, resolved)",
         "mixed-batch fold orderings pinned (2 integration tests)",
-        "msg_s2c sender-mirror absent = cross-device sync boundary confirmed live"
+        "msg_s2c sender-mirror absent = cross-device sync boundary confirmed live",
+        "act: wedge design limitation RESOLVED (journal-drain refusal in msg_journal_c2c_action_revoke_edit_projection): permanently absent revoke/edit target no longer wedges the act: partition at a held checkpoint; focused eunit act-family 20/20 green (drain_decision matrix + drained-refuse + head-ahead-pending legs; leg 7 doubles as degraded-verdict regression)",
+        "wedge round-2 three-layer anchors landed: (1) admission verifies target birth from the journal message.c2c.accepted server timestamp (window-bounded backward scan; forged claims rejected at admission as TARGET_NOT_FOUND, never entering the WAL); (2) fused guard commit_action_tx/9 (judged_at anchor vs PG trusted accepted_at, guard-before-write so refusal commits no partial receipt — also fixes the pre-existing dangling-receipt path); (3) drain verdict relocated to the single not_found exit + latent wedge #2 fixed (encrypted_target edit had no catch clause). Focused eunit: admission 34/34 (5 scan faces), projection 7/7, act family 20/20, live receipt suite 21 pass + 2 pre-existing feed-legs red (baseline-verified identical without this change)"
       ]
     },
     "e2ee": "TODO（属主标记）— 密码学信封设计另立项",
