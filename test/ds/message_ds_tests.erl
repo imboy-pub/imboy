@@ -289,6 +289,34 @@ c2g_msg_id_at_database_limit_passes_test_() ->
         ?assertMatch({ok, _}, message_ds:validate_message(Msg))
     end).
 
+c2c_msg_id_over_database_limit_is_rejected_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Msg = #{
+            <<"id">> => binary:copy(<<"a">>, 41),
+            <<"type">> => <<"C2C">>,
+            <<"from">> => <<"1">>,
+            <<"to">> => <<"2">>,
+            <<"msg_type">> => <<"text">>,
+            <<"e2ee">> => null,
+            <<"payload">> => #{}
+        },
+        ?assertEqual({error, <<"invalid_msgid">>}, message_ds:validate_message(Msg))
+    end).
+
+c2c_msg_id_at_database_limit_passes_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Msg = #{
+            <<"id">> => binary:copy(<<"a">>, 40),
+            <<"type">> => <<"C2C">>,
+            <<"from">> => <<"1">>,
+            <<"to">> => <<"2">>,
+            <<"msg_type">> => <<"text">>,
+            <<"e2ee">> => null,
+            <<"payload">> => #{}
+        },
+        ?assertMatch({ok, _}, message_ds:validate_message(Msg))
+    end).
+
 peer_id_integer_and_decimal_string_acceptance_test_() ->
     ?TEST_SIMPLE(fun() ->
         lists:foreach(
