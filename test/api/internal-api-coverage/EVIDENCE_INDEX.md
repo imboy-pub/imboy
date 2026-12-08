@@ -108,3 +108,12 @@
 - 新文件：`test/api/enterprise_friend_request_param_http_tests.erl`（15 例，App 域 cred_a + EXT_H1..3↔H_A1..3 既有映射，零新种子）
 - 覆盖：valid（200 pending+user_friend status=0 行+审计 friend_request.created resource_id=null detail ext 对 DB 断言）/缺 sender/缺 target/null sender/自发 request/greeting 501B/greeting int/sender 257B→400 invalid_request/sender 未映射与 target 未映射→422 identity_not_mapped（指侧 detail 不上信封）/同方向重申→400 already_requested 且零新行/未知键白名单静默→200/缺幂等键→400（INT-54 同款）/同 key 同 body 重放→存证原样（digest 按原始字节，含白名单外键）+零新行/同 key 异 body→409 idempotency_conflict（INT-51 同款）
 - 坑（复用价值）：IDEM 重放例不能自建首调（会撞 already_requested 门）——须重放先前例的 key+字节同 body；cover_op 在 sso_support，基架原语=intbe02_http_support:cover(OpId, State)
+
+## EVD-010 — T-07/P04c INT-09 messages/direct 参数矩阵 26 例全绿（2026-12-08T23:5xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_message_direct_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04c_r2.log`（`All 26 tests passed.`，MAKE_EXIT=0；r1=1 红=PARAM-020 语境错，r2 全绿）
+- 新文件：`test/api/enterprise_message_direct_param_http_tests.erl`（26 例；confirmed 附件夹具镜像 enterprise_message_authorization_http_checks:confirmed/3）
+- 覆盖：application/human 双正例（msg_c2c from_id=principal 995014 / H_A1 + enterprise_message_origin sender_kind/application_id DB 断言）/缺 sender_mode/未知枚举/ib_int_ 误用 system 态 400/缺 recipient/未映射 422/缺 msg_type/未知枚举 video(DRIFT-09a 真值)/text 缺 content/空 content/4001B/human 缺 sender/application 带 sender(INV-5)/display 别名(BE08)/as_user_id(INV-5)→400/image 缺 object_key/link_card 缺 url/ftp scheme/action_params 非 map(card 语境)→400/width 负数与 description 2001B→200 静默不带(payload 断言)/缺幂等键 400/重放存证原样+零新行/异 body 409
+- **实现真值修正（对 params-a.md 盘点）**：action_params 非 map 校验**仅在 business_action_card 分支**（logic action_params/1 只被 card payload 调用）——text 语境非 map 静默忽略 200（PARAM-024 留证）；card 语境必拒（PARAM-020）
+- 复用：App A principal=PRIN_A(995014) 已种（:733 注释+DB 断言实证），application 态正例零额外种子
