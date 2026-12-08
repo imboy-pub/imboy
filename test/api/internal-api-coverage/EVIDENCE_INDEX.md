@@ -333,3 +333,10 @@
 - 其他真值：INT-17 ibs_ 凭证=404 fail-closed（域不可达不泄露）；ibs_ 群消息 system 态=400 invalid_request；ibs_ INT-45=200 绑定 org 正常面
 - SSRF 面（IDEFC-006）维持 P04h 末位留证，本卡未重复触发（防 DNS 窗污染）
 - RUN 累计 **480 例真 HTTP 绿**（474+6）
+
+## EVD-033 — P11 覆盖率门禁 GREEN（2026-12-09T07:4xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && python3 -I scripts/checks/check_intapi_param_coverage.py .`
+- 退出码：0（首次 FAIL 两修：状态列复合值前缀语义+让位白名单 GI-31-PARAM-004/021/INT-52-PARAM-007）
+- 输出：`OK: 476 rows, 57/57 ops covered, 469 EXECUTED_PASS*, 7 exempt (BLOCKED/NA/REPRO), zero placeholders`
+- 新文件：`scripts/checks/check_intapi_param_coverage.py`（零占位门+57 op 覆盖门+状态前缀门，fail-fast exit 1）

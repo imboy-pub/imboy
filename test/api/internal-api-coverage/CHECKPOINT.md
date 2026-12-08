@@ -205,3 +205,10 @@
 - IN_PROGRESS: P11 覆盖率门禁（CASE_CATALOG 零占位门+op 覆盖门接入 checks 脚本）→ P12 终审
 - 提交: 本卡独立 commit（test(enterprise/security) 主题）
 - 下一步唯一动作: P11——覆盖率门禁脚本（参数级覆盖 op 数=57/57+CASE_CATALOG 零占位断言，接 scripts/checks）
+
+## 2026-12-09T07:4xZ — CP-30
+
+- DONE: P11 覆盖率门禁 GREEN（EVD-033；check_intapi_param_coverage.py 57/57 op+零占位+状态前缀门）
+- IN_PROGRESS: P12 终审（FINAL_REPORT.md 16 项统计+验收标准对账）→ RUN 收官
+- 提交: 本卡独立 commit（feat(checks) 主题）
+- 下一步唯一动作: P12——FINAL_REPORT.md 终审报告（16 项统计口径全对账）并呈属主
