@@ -835,8 +835,8 @@ websocket_info({ack_cancel, _, _, _, _} = Info, #{journal_restricted := true} = 
 %% No grant, a foreign/expired lease or a failed quorum check drops the offer
 %% fail-closed; this holds in both normal and journal_restricted states, so the
 %% catch-alls below keep rejecting legacy queued deliveries.
-websocket_info({journal_c2c_delivery, Tenant, Uid, Did, Frame}, State) ->
-    case msg_journal_c2c_delivery:authorized_recipient(Tenant, Uid, Did, State) of
+websocket_info({journal_c2c_delivery, Tenant, Uid, DID, Frame}, State) ->
+    case msg_journal_c2c_delivery:authorized_recipient(Tenant, Uid, DID, State) of
         true -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
         false -> {ok, State, hibernate}
     end;
