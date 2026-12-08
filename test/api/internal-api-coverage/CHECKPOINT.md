@@ -212,3 +212,9 @@
 - IN_PROGRESS: P12 终审（FINAL_REPORT.md 16 项统计+验收标准对账）→ RUN 收官
 - 提交: 本卡独立 commit（feat(checks) 主题）
 - 下一步唯一动作: P12——FINAL_REPORT.md 终审报告（16 项统计口径全对账）并呈属主
+
+## 2026-12-09T07:5xZ — CP-31（终审）
+
+- DONE: P12 终审（FINAL_REPORT.md 16 项统计对账；RUN_STATE 终态行；RUN **CLOSED_CANDIDATE**）
+- 全程对账: T-00..T-12 全 DONE；57/57 op；480 例真 HTTP 绿；37 commits（worktree 干净）；未 push/PR（待属主）
+- 下一步唯一动作: 呈属主——FINAL_REPORT.md + 6 条 IMPLEMENTATION_DEFECT + CD-031..037 裁决；push/PR 待令
