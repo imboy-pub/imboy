@@ -49,6 +49,10 @@ setup_conn() ->
     end,
     {ok, _} = application:ensure_all_started(throttle),
     application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG),
+    %% GAP-04 收紧后 throttle scope 只能在 boot 期创建（ensure_existing 只认
+    %% 已存在 scope），eunit 不走完整 imboy app boot——夹具自装三桶，
+    %% 与 intbe02_http_support 同款序列（set_env -> boot_install）。
+    ok = enterprise_internal_rate:boot_install(),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"EPGZ02_INTTEST">>,
         connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
