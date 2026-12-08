@@ -1,6 +1,10 @@
-schema_version: 1
-# Every record must be linked from the PR body and approved with the
-# ratchet-baseline-approved label. Never add a record merely to bypass a gate.
-# before_sha and after_sha must equal the exact PR base and head commit SHAs.
-# files lists every changed baseline path covered by this record.
+schema_version: 2
+# Records are linked from the PR body and approved with the
+# ratchet-baseline-approved label.
+# before_commit_sha is the exact PR base commit.
+# before_blob_shas / after_blob_shas map every exact baseline path to the
+# Git blob SHA at base/head respectively; use ABSENT only when that path
+# does not exist at the corresponding revision. This avoids an impossible
+# self-reference between a PR head commit and a record stored in that commit.
+# Never add a record merely to bypass a gate.
 records: []
