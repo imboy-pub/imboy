@@ -1,0 +1,110 @@
+{
+  "receipt": "RTC_DUAL_SESSION_WS_PROBE_20261208",
+  "lane": "PG30 residual / agent-4 (rtc-probe): dual WS session signaling-level probe + device media formalization card",
+  "executed_at": "2026-12-08 18:01-18:09 (+08)",
+  "authorized_by": "属主指令: 2 DEV-T9 残差：RTC ws 双端 + 真机媒体卡正式化 (2026-12-08)",
+  "verdict": "ALL_PASS",
+  "candidate": {
+    "backend_head": "09c0cca25 (work/pg30-res/rtc-probe, baseline unchanged; docs-only commit on top)",
+    "journal_dep_pin": "61420afc57b3a0dd72837578c0ecb0c0e47edb66 (include/deps.mk exact match)",
+    "version": "1.0.0-alpha.86",
+    "schema_migrations_max_version": 319
+  },
+  "environment": {
+    "pg_container": "pg30-res-rtc (image imboy/pg18:3.7.0-1, host port 18002->5432, db rtc_probe_v1)",
+    "backend_node": "imboy@127.0.0.1, IMBOYENV=local release (_rel/imboy), HTTP 21981, healthz ok db=up",
+    "journal": "single mode, WAL dir <worktree>/data/imboy_journal_pg30_res_rtc, enabled=true",
+    "journal_env_keys": {
+      "imboy.journal_rtc_enabled": true,
+      "imboy.journal_lease_tenant": "{dedicated, <<\"pg30-res-rtc\">>}",
+      "imboy.journal_web_c2c_receive_enabled": false,
+      "imboy.projector_callback": "msg_journal_c2c_projector_callback",
+      "imboy_journal.required_consumers": "[\"postgres-projector-v1\"]"
+    },
+    "policy_fixture": "public.config features row (pgcrypto aes-cbc, postgre_aes_key) = {\"rtc\":true,\"core\":{\"enabled\":true}} — required by msg_journal_lease_repo read_rtc policy({webrtc,..}) -> check_policy #{rtc=>true}",
+    "fixtures": {
+      "user_a": 128001596119582720,
+      "user_b": 128001596167817216,
+      "did_a": "did-pg30rtc-a1",
+      "did_b": "did-pg30rtc-b1",
+      "device_rows": "user_device(device_type='android',status=1) both; mutual user_friend status=1 both directions; user_auth_epoch absent -> epoch 1 (token ep=1)",
+      "tokens": "device-bound tk JWT via token_ds:encrypt_token(Uid, Did) on-node (did+ep claims; lease_identity requires journal_lease_tenant dedicated to bind auth_did+journal_session_id)",
+      "created_via": "HTTP /api/v1/passport/signup (master code 123456, local env) then SQL fixtures for device/friend"
+    },
+    "ws_sessions": "2x real WebSocket to ws://127.0.0.1:21981/api/v1/ws, Sec-WebSocket-Protocol: imboy-json (protocol json / framing none), headers authorization/did/cos/vsn; probe conductor = python3 websockets venv (scratch /tmp, not committed)"
+  },
+  "protocol_contract_used": {
+    "action_dispatch": "websocket_handler:route_validated/5 -> webrtc_* prefix + (has_call_lease orelse journal_enabled) -> webrtc_ws_logic:journal_event/4 (src/api/websocket_handler.erl:843-858)",
+    "offer_prepare": "webrtc_ws_logic:prepare_offer/3 + install_call_lease (msg_journal_auth_lease:issue {webrtc,Peer,CallId}) + {journal_rtc_install} fan-out to callee sockets; finish_offer -> submit_signal -> webrtc_journal_transition:submit (src/logic/webrtc_ws_logic.erl)",
+    "frame_shape_client_to_server": "{\"id\":\"<callId>\",\"type\":\"webrtc_offer|webrtc_answer|webrtc_candidate|webrtc_bye\",\"from\":\"<uid>\",\"to\":\"<uid>\",\"ts\":<now_ms in [now-30s, now+5s]>,\"payload\":{...}} (validate_peer_fields + webrtc_signal:normalize)",
+    "frame_shape_server_to_client": "same envelope, type uppercased WEBRTC_* via webrtc_signal:build; sender gets WEBRTC_SERVER_ACK {id,in_reply_to,server_ts} (webrtc_ws_logic:journal_ack)",
+    "call_state_machine": "webrtc_call_state: ringing(offer)->candidate->answer(active)->candidate/track_state->bye(ended); duplicate digest = duplicate; replay window 35s",
+    "outage_survival": "cached signed leases: journal_rtc_leases per socket + msg_journal_auth_lease:verify (Ra proof, no PG) -> submit_prepared during journal_restricted; new lease issue requires PG (fail-closed)"
+  },
+  "journal_ledger": {
+    "partition": "rtc:42",
+    "tenant": "pg30-res-rtc",
+    "participants": { "caller": 128001596119582720, "callee": 128001596167817216 },
+    "events_gapless_seq_1_to_9": [
+      { "seq": 1, "action": "offer",     "actor": "A(caller)", "call": "call1", "phase": "pg_up",  "transition_at_ms": 1796725715287, "event_id": "rtc:6B52A9791AD9F1D6B01E54D1D56557017F389A6BFC5C1B0D39DEC4ED8925E07E" },
+      { "seq": 2, "action": "answer",    "actor": "B(callee)", "call": "call1", "phase": "pg_up",  "transition_at_ms": 1796725715316, "event_id": "rtc:E5D4F7DD45770337AB5FB4775F1553001400E1D84A2AF33AEE4FE28480C5F5C5" },
+      { "seq": 3, "action": "candidate", "actor": "A(caller)", "call": "call1", "phase": "pg_up",  "transition_at_ms": 1796725715368, "event_id": "rtc:5E33917433F429052E9B9FECF3250A2F13BBDF81C05BABF232642273DB5F08CE" },
+      { "seq": 4, "action": "bye",       "actor": "B(callee)", "call": "call1", "phase": "pg_up",  "transition_at_ms": 1796725715419, "event_id": "rtc:2A6808D3A4EC9FC95DDE920A4FA4723D2787B9032671AC8B15159B94837BCBEE" },
+      { "seq": 5, "action": "offer",     "actor": "A(caller)", "call": "call2", "phase": "pg_up_arm", "transition_at_ms": 1796725715484, "event_id": "rtc:729D12EAF8B65CD6F6BBC6BFC46BAEA3802F7D8C24DF1F1C273DC698EB2F3777" },
+      { "seq": 6, "action": "answer",    "actor": "B(callee)", "call": "call2", "phase": "pg_up_arm", "transition_at_ms": 1796725715521, "event_id": "rtc:2993994D205D5038E54CFB1841C8BA1ABE9C6D50942F4C823654F5D8725E174E" },
+      { "seq": 7, "action": "candidate", "actor": "B(callee)", "call": "call2", "phase": "pg_down", "transition_at_ms": 1796725730854, "event_id": "rtc:EC3753F6B0A40512E9E9AC94D662AA12688216966788E182B42A8B72363DA521" },
+      { "seq": 8, "action": "candidate", "actor": "A(caller)", "call": "call2", "phase": "pg_down", "transition_at_ms": 1796725730905, "event_id": "rtc:373FADB81A42B2F2EDF16B8F2E5501548947B22A634462AB04FB7F8DAC7AD9A3" },
+      { "seq": 9, "action": "bye",       "actor": "B(callee)", "call": "call2", "phase": "pg_recovered", "transition_at_ms": 1796725748185, "event_id": "rtc:10C374033495BA3A389CA41E5D1559D6BFD00B2229E7425748D3D745E6A87D60" }
+    ],
+    "call_ids": {
+      "call1": "pg30rtc-call1-1796725800",
+      "call2": "pg30rtc-call2-1796725800",
+      "call3_rejected": "pg30rtc-call3-1796725800"
+    },
+    "read_rtc_call_snapshots_after_recovery": {
+      "call1": { "call_key": "4AC0D53E2BE17EEAD1B9BF579F8AB6C245DD6915D543881DDCEC0B731179C494", "head_seq": 9, "entries": "seq 1..4 offer/answer/candidate/bye" },
+      "call2": { "call_key": "21F07F5386B5FC5AFFD87F26911A9AFD0BF5BD6FBC09CD8E51C356CB329CEBF0", "head_seq": 9, "entries": "seq 5..9 offer/answer/candidate/candidate/bye" }
+    },
+    "overview_post_recovery": "imboy_journal:overview() => pending_count=9, pending_payload_bytes=2593, partitions=1, retained_events=9 (rtc partition is retention-managed, no pg_projector consumer by design — payload digests only, no SDP persisted)",
+    "outage_window": {
+      "docker_stop_at_ms": 1796725715570,
+      "docker_start_at_ms": 1796725735987,
+      "outage_seconds": 20,
+      "settled_wait_s": 15
+    }
+  },
+  "wire_verdicts": {
+    "call1_full_lifecycle_pg_up": {
+      "offer_A_to_B": { "verdict": "PASS", "journal_seq": 1, "recv_on_B": { "type": "WEBRTC_OFFER", "at_ms": 1796725715315 }, "sender_ack_on_A": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725715288 }, "rtt_ms": 51 },
+      "answer_B_to_A": { "verdict": "PASS", "journal_seq": 2, "recv_on_A": { "type": "WEBRTC_ANSWER", "at_ms": 1796725715367 }, "sender_ack_on_B": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725715319 }, "rtt_ms": 52 },
+      "candidate_A_to_B": { "verdict": "PASS", "journal_seq": 3, "recv_on_B": { "type": "WEBRTC_CANDIDATE", "at_ms": 1796725715418 }, "sender_ack_on_A": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725715368 } },
+      "bye_B_to_A": { "verdict": "PASS", "journal_seq": 4, "recv_on_A": { "type": "WEBRTC_BYE", "at_ms": 1796725715469 }, "sender_ack_on_B": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725715419 } }
+    },
+    "call2_arm_pg_up": {
+      "offer_A_to_B": { "verdict": "PASS", "journal_seq": 5, "recv_on_B": { "type": "WEBRTC_OFFER", "at_ms": 1796725715520 } },
+      "answer_B_to_A": { "verdict": "PASS", "journal_seq": 6, "recv_on_A": { "type": "WEBRTC_ANSWER", "at_ms": 1796725715570 } }
+    },
+    "pg_down_leg": {
+      "candidate_B_to_A_outage": { "verdict": "PASS", "journal_seq": 7, "phase": "PG stopped (lease verify = Ra proof only, no PG)", "recv_on_A": { "type": "WEBRTC_CANDIDATE", "at_ms": 1796725730856, "window": "in outage" }, "sender_ack_on_B": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725730855, "window": "in outage" } },
+      "candidate_A_to_B_outage": { "verdict": "PASS", "journal_seq": 8, "recv_on_B": { "type": "WEBRTC_CANDIDATE", "at_ms": 1796725730906, "window": "in outage" }, "sender_ack_on_A": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725730905, "window": "in outage" } },
+      "new_call_offer3_outage": {
+        "verdict": "PASS (negative face: fail-closed)",
+        "expect": "S2C service_unavailable",
+        "observed": { "type": "S2C", "action": "service_unavailable", "id": "pg30rtc-call3-1796725800", "at_ms": 1796725735956 },
+        "meaning": "lease issue (new call arming) requires writable PG; armed-call signaling continues on cached signed leases; zero journal rows for call3 (partition has exactly 9 events)"
+      }
+    },
+    "pg_recovered_leg": {
+      "bye_B_to_A_post_recovery": { "verdict": "PASS", "journal_seq": 9, "recv_on_A": { "type": "WEBRTC_BYE", "at_ms": 1796725748187 }, "sender_ack_on_B": { "type": "WEBRTC_SERVER_ACK", "server_ts": 1796725748186 }, "readback": "read_rtc_call(call2) head_seq=9 with entries 5..9; partition page 1..9 gapless" }
+    }
+  },
+  "evidence_files": {
+    "raw_probe_log": "/tmp/pg30rtc_probe_log.json (scratch; per-frame wall timestamps + full parsed frames for both sessions)",
+    "journal_readback": "on-node rpc: imboy_journal:read_partition_page(rtc:42,1,256) / read_rtc_call(tenant,{actor,peer,call_key}); results embedded above"
+  },
+  "covered_vs_t9_residual": {
+    "covered_here": "ws 双端信令级闭环：real /api/v1/ws path, two authenticated sessions, offer/answer/candidate/bye round trips with per-frame journal seq, PG-down armed-call continuation, new-call fail-closed, recovery readback",
+    "still_open_for_owner": "真机 LiveKit 媒体面（SFU+TURN、双端真实媒体 PASS）→ docs/engineering/rtc-device-media-card.md（正式卡，裁线判据在此卡）"
+  },
+  "cleanup": "pg30-res-rtc container removed + node killed after receipt (see commit message); receipt written before teardown"
+}
