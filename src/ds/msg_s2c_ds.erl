@@ -511,6 +511,28 @@ read_msg_for_device_rows(Where, Vals, Column, Limit, ToUid, DID, Strict, Advance
 %% （无法定位 msg_id 的被拒行只丢弃——无处标记；资格判定 {error, _} 的行
 %% 同样只丢弃——不标记，见 read_msg_for_device_rows/7 注释）
 -spec read_msg_split(binary(), list(), binary(), integer(), boolean()) -> {[map()], [binary()]}.
+%% @private Keep authorization, deterministic-deny marking, and uncertain errors
+%% as separate outcomes without nesting the per-row accumulator logic.
+classify_s2c_delivery(Uid, Msg, {KeepAcc, DropAcc, ErrAcc}) ->
+    case micro_community_access_ds:delivery_allowed_strict(
+        Uid, Msg#{<<"type">> => <<"S2C">>}
+    ) of
+        {ok, true} ->
+            {[Msg | KeepAcc], DropAcc, ErrAcc};
+        {ok, false} ->
+            classify_undeliverable_s2c(Msg, KeepAcc, DropAcc, ErrAcc);
+        {error, Reason} ->
+            {KeepAcc, DropAcc, [Reason | ErrAcc]}
+    end.
+
+classify_undeliverable_s2c(Msg, KeepAcc, DropAcc, ErrAcc) ->
+    case maps:get(<<"id">>, Msg, <<>>) of
+        <<>> ->
+            {KeepAcc, DropAcc, ErrAcc};
+        MsgId ->
+            {KeepAcc, [MsgId | DropAcc], ErrAcc}
+    end.
+
 read_msg_split(Where, Vals, Column, Limit, Strict) ->
     Res = msg_s2c_repo:read_msg(Where, Vals, Column, Limit),
     % ?DEBUG_LOG([Res]),
@@ -520,25 +542,7 @@ read_msg_split(Where, Vals, Column, Limit, Strict) ->
             Messages = [process_s2c_row(Row) || Row <- Rows],
             {Keep, Drop, CheckErrors} =
                 lists:foldl(
-                    fun(Msg, {KeepAcc, DropAcc, ErrAcc}) ->
-                        case
-                            micro_community_access_ds:delivery_allowed_strict(
-                                Uid, Msg#{<<"type">> => <<"S2C">>}
-                            )
-                        of
-                            {ok, true} ->
-                                {[Msg | KeepAcc], DropAcc, ErrAcc};
-                            {ok, false} ->
-                                case maps:get(<<"id">>, Msg, <<>>) of
-                                    <<>> ->
-                                        {KeepAcc, DropAcc, ErrAcc};
-                                    MsgId ->
-                                        {KeepAcc, [MsgId | DropAcc], ErrAcc}
-                                end;
-                            {error, Reason} ->
-                                {KeepAcc, DropAcc, [Reason | ErrAcc]}
-                        end
-                    end,
+                    fun(Msg, Acc) -> classify_s2c_delivery(Uid, Msg, Acc) end,
                     {[], [], []},
                     Messages
                 ),
