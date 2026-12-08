@@ -266,7 +266,7 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
     end.
 %% @private Only a newly accepted Journal append is billed and scheduled for online delivery.
 %% A duplicate restores the original ACK but never repeats either side effect.
-journal_c2c_after_commit(new, _MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+journal_c2c_after_commit(new, _MsgId, _To, Partition, JournalSeq, Event, Mapping) ->
     _ = billing_meter:meter(<<"messages_sent">>, 1),
     DeliveryMapping = #{
         <<"partition_key">> => Partition,
