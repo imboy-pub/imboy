@@ -17,6 +17,12 @@ Bearer 头，缺少该头时才读取 query `token`。`Sec-WebSocket-Protocol` �
 [OpenAPI](https://github.com/imboy-pub/imboy/blob/main/api/paths/api/v1/ws/connect.yaml)。
 The endpoint requires a valid access JWT and a supported encoding subprotocol.
 
+## 消息可靠性验收合同
+
+四类消息方向的独立接受点、ACK 语义、持久化边界、重试、恢复和当前验收状态见
+[四方向消息可靠性合同](./engineering/message-reliability-contract.md)。
+该合同复用 `docs/engineering/pg30-t0-inventory.md`，不把历史停库收据自动继承为当前候选 PASS。
+
 ## 1. V2 二进制帧格式
 
 ```
