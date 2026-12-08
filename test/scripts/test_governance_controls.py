@@ -108,6 +108,24 @@ class GovernanceControlsTests(unittest.TestCase):
             self.assertEqual([], guard.validate_change_approvals(root, changes, event, base='a' * 40, head='b' * 40))
 
 
+    def make_test_git_fixture(self, before: str, after: str):
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+        test_file = root / "test" / "example_test.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(before, encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "base"], check=True)
+        base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        test_file.write_text(after, encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "remove assertion"], check=True)
+        head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        return tmp, root, base, head
+
     def test_removing_test_assertion_requires_assurance_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -125,6 +143,45 @@ class GovernanceControlsTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "commit", "-qm", "remove assertion"], check=True)
             head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
             self.assertTrue(guard.removed_test_assertions(root, base, head, [("M", "test/example_test.py")]))
+
+    def test_unittest_and_mock_assertion_api_removals_are_detected(self):
+        variants = [
+            "    self.assertEqual(expected, actual)\n",
+            "    self.assertRaises(ValueError, run)\n",
+            "    mock.assert_called_once_with(payload)\n",
+            "    mock.assert_not_called()\n",
+            "    assertRaisesRegex(ValueError, 'bad', run)\n",
+            "    Assertions.assertEquals(expected, actual)\n",
+            "    expect(actual).toBe(expected)\n",
+            "    ?assertMatch({ok, _}, result)\n",
+            "    t.Errorf('unexpected result: %v', got)\n",
+            "    EXPECT_EQ(expected, actual);\n",
+        ]
+        for assertion in variants:
+            with self.subTest(assertion=assertion):
+                tmp, root, base, head = self.make_test_git_fixture(
+                    "def test_delivery():\n" + assertion,
+                    "def test_delivery():\n    pass\n",
+                )
+                try:
+                    self.assertTrue(
+                        guard.removed_test_assertions(
+                            root, base, head, [("M", "test/example_test.py")]
+                        ),
+                        assertion,
+                    )
+                finally:
+                    tmp.cleanup()
+
+    def test_feature_manifest_overseas_baseline_requires_approval(self):
+        path = "config/product-feature-manifests/overseas_baseline.json"
+        self.assertTrue(guard.is_baseline(path))
+        errors = guard.validate_change_approvals(
+            Path("."),
+            [("M", path)],
+            {"pull_request": {}},
+        )
+        self.assertTrue(any("ratchet-baseline-approved" in error for error in errors), errors)
 
     def test_coverage_config_change_requires_review_label(self):
         with tempfile.TemporaryDirectory() as tmp:
