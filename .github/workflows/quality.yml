@@ -90,6 +90,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+
+  # ----------------------------------------------------------------
+  # 1d) GOV-V2 mandatory-gate, test-assurance and baseline approval controls
+  # ----------------------------------------------------------------
+  governance-controls:
+    name: Governance controls (NEW-06/07/08)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install pinned governance parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Test governance control failure semantics
+        run: python3 -m unittest discover -s test/scripts -p 'test_governance_controls.py' -v
+      - name: Audit required gate bypasses and PR change approvals
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: python3 scripts/checks/docs/check_governance_controls.py --repo-root .
+
   # ----------------------------------------------------------------
   # 1) Erlang lint — elvis 5.0.3 风格检查（不跑 dialyze/xref，那是业务 CI）
   # ----------------------------------------------------------------

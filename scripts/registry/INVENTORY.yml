@@ -8,7 +8,7 @@
 #         disposition(keep|move|merge|archive|delete) / purpose / evidence / notes.
 # Guard: scripts/check_scripts_registry.py validates coverage, root allowlist,
 #        archive isolation and active documentation/flow references.
-# Stats: total=473 optional=44 core=122 archived=48 acceptance=259 | disposition keep=425 archive=48
+# Stats: total=474 optional=44 core=123 archived=48 acceptance=259 | disposition keep=426 archive=48
 
 - path: bench
   category: optional
@@ -321,6 +321,12 @@
   disposition: keep
   purpose: "PG 全量备份（pg_dump -Fc，env 可配，--full/--schema-only）"
   evidence: "deploy/cron/imboy-ops.cron; backup-restore.md; release gate"
+
+- path: scripts/checks/docs/check_governance_controls.py
+  category: core
+  disposition: keep
+  purpose: "GOV-V2: audit mandatory workflow bypasses, test assurance approvals and ratchet baseline evidence"
+  evidence: "quality.yml governance-controls job; test/scripts/test_governance_controls.py"
 
 - path: scripts/checks/docs/check_rule_registry.py
   category: core
