@@ -230,3 +230,12 @@
 - INT-27：默认页含 owner user_id role=4 行/limit=1 别名→200/page_size 101/垃圾 cursor→400/**游标 filter 绑定 group_id：同群复用 200、跨群（G_A cursor 打 G_B）→400**（filter 绑定拒实证）/未知群 404/非数字段 400
 - 复用配方：**bit syntax 段内不可本地函数调用/不可 fun 变量调用**（remote 形或先绑变量）；游标拼 query 须 percent-encode
 - RUN 累计 **312 例真 HTTP 绿**（298+14）；CASE_CATALOG 315 行零占位
+
+## EVD-023 — T-09/P06c INT-28 projects 列表 + INT-29 详情 14 例全绿（2026-12-09T06:0xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_project_read_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p06c_r1.log`（净稿首跑 14/14，foreign-ws 容忍）→ 钉死后 `p06c_r2.log`（`All 14 tests passed.` MAKE_EXIT=0）
+- 新文件：`test/api/enterprise_project_read_param_http_tests.erl`（INT-28×11 + INT-29×3=14；夹具 prj_a1=995401 ws_a1 'active' 基架现成）
+- INT-28：workspace_id 必填（缺/非整数→400）/status 枚举（active 含 prj_a1、**done 行集不含 active prj**=filter 实证、bogus→400）/foreign ws_b1→**403 organization_boundary_violation 钉死**（与 INT-17 同链：W 取自 query 无 locate 前置）/page_size 0、101/别名同传/垃圾 cursor→400
+- INT-29：prj_a1 七键详情（workspace_id=ws_a1、status='active' 全断言）/未知 404/非数字段 400
+- RUN 累计 **326 例真 HTTP 绿**（312+14）；CASE_CATALOG 329 行零占位

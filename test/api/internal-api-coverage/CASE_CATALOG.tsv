@@ -313,3 +313,17 @@ INT-27-PARAM-005	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterp
 INT-27-PARAM-006	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
 INT-27-PARAM-007	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
 INT-27-PARAM-008	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-28-PARAM-001	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-002	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-003	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-004	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-005	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-006	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-007	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-008	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-009	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-010	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-28-PARAM-011	INT	GET	/api/internal/v1/projects	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-29-PARAM-001	INT	GET	/api/internal/v1/projects/{project_id}	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-29-PARAM-002	INT	GET	/api/internal/v1/projects/{project_id}	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023
+INT-29-PARAM-003	INT	GET	/api/internal/v1/projects/{project_id}	PARAM	enterprise_project_read_param_http_tests.erl	EXECUTED_PASS	EVD-023

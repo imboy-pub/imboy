@@ -15,7 +15,7 @@
 | T-06b | P03 | intbe02 基架全链验证（IMBOYENV=test + wiring 套件真跑） | A0 | —（只运行） | T-06 | DONE | EVD-003 |
 | T-07 | P04 | INT-01..14 参数级测试补齐 | A0（串行写入） | test/api/enterprise_*_param_http_tests.erl（9 新文件） | T-05,T-06 | DONE（INT-01..14=151 例全 EXECUTED_PASS；EVD-008..016 九卡；IDEFC-005 CONFIRMED 顺带产出） | EVD-008..016 |
 | T-08 | P05 | INT-15..23 补齐 | A0 | 同上（b 组文件） | T-07 模式 | DONE（INT-15/16=EVD-017 15 绿；INT-17/18/19=EVD-018 21 绿；INT-20/21=EVD-019 21 绿；INT-22/23=EVD-020 26 绿；合计 83 例） | EVD-017 |
-| T-09 | P06 | INT-24..32 补齐 | A0 | 同上（c 组） | T-07 模式 | IN_PROGRESS（INT-24/25=EVD-021 11 绿；INT-26/27=EVD-022 14 绿；余 INT-28..32） | EVD-021 |
+| T-09 | P06 | INT-24..32 补齐 | A0 | 同上（c 组） | T-07 模式 | IN_PROGRESS（INT-24/25=EVD-021 11 绿；INT-26/27=EVD-022 14 绿；INT-28/29=EVD-023 14 绿；余 INT-30..32） | EVD-021 |
 | T-10 | P07 | INT-33..42 补齐 | A0 | 同上（d 组） | T-07 模式 | PENDING | — |
 | T-11 | P08 | INT-43..50 补齐 | A0 | 同上（e 组） | T-07 模式 | PENDING | — |
 | T-12 | P09 | INT-51..56+GI-31 补齐 | A0 | 同上（f 组） | T-07 模式 | DONE（GI-31=EVD-005 21 绿；INT-51..55=EVD-006 25 绿含 INT-54 正例回放 T-12b2；INT-56=EVD-007 7 绿） | EVD-005 |

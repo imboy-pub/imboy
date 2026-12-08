@@ -135,3 +135,10 @@
 - IN_PROGRESS: T-09 余 INT-28..32（params-b.md :245 起：INT-28/29 projects、INT-30/31 channels、INT-32 webhook test-delivery）
 - 提交: 本卡独立 commit（test(enterprise/group) 主题）
 - 下一步唯一动作: P06c——INT-28+INT-29 projects 参数矩阵（workspace_id 必填/status 枚举/游标 filter 双绑定）
+
+## 2026-12-09T06:0xZ — CP-20
+
+- DONE: T-09/P06c（INT-28/29 = EVD-023 14 例 r2 全绿；status filter 实证+foreign-ws 403 钉死）
+- IN_PROGRESS: T-09 余 INT-30..32（params-b.md :259 起：INT-30/31 channels、INT-32 webhook test-delivery；夹具 chn_a1/chn_a2 现成）
+- 提交: 本卡独立 commit（test(enterprise/project) 主题）
+- 下一步唯一动作: P06d——INT-30+INT-31 channels 参数矩阵（scope 语义+详情）
