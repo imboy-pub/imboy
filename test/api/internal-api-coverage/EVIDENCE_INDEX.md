@@ -313,3 +313,12 @@
 - INT-49：四键缺一 400/status bogus 400/未知目标 404
 - INT-50：application text→200 六键+DB 三表断言+审计/app 态带 sender_user_id 400/黑名单 400/缺 msg_type、bogus 400/text 缺 content、4001B 400/未知频道 404/human 未映射 422/**human 已映射非订阅者 403**/缺幂等键 400/重放存证/异 body 409
 - RUN 累计 **459 例真 HTTP 绿**（440+19）；CASE_CATALOG 462 行零占位；INT-01..50 全部有参数级套件（仅 INT-43 sync 重 op 未动）
+
+## EVD-031 — T-11/P08c INT-43 directory sync 15 例全绿（2026-12-09T07:2xZ）——**INT-01..50 参数级套件全收口**
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_directory_sync_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p08c_r1.log`（8/15：裸 `payload(1)#{}` 语法错修后 App 域 sync 403）→ r1b 种 source 行 → **`p08c_r2.log`（`All 15 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_directory_sync_param_http_tests.erl`（15 例）
+- 真值沉淀：**App 域 sync 需预配 enabled `enterprise_directory_organization_source` 行**（无行=403 organization_boundary_violation fail-closed，bootstrap 需 ADM 预配）；同版异 digest=409 version_conflict、低版 stale=409；replay 持 `idempotent-replayed` 头
+- INT-43：valid minimal→200 synced+source 行+审计/缺 organization、departments、persons 400/organization 多键 400/version 0 400/removed 联动两向 400/重复 person 400/ghost parent 拒/缺幂等键 400/重放存证+头/异 body 409/版本冲突 409×2
+- RUN 累计 **474 例真 HTTP 绿**（459+15）；CASE_CATALOG 477 行零占位；**57 op 全部有 EXECUTED_PASS 参数级套件**

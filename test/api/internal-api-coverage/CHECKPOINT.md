@@ -191,3 +191,10 @@
 - IN_PROGRESS: T-11 唯一余项 INT-43 directory sync（重 op；需 source 正例种子链——managed/订阅者/ext-org 正例均可由 sync 种出，随后可回填 INT-46/47/49 读族正例）
 - 提交: 本卡独立 commit（test(enterprise/directory,message) 主题）
 - 下一步唯一动作: P08c——INT-43 directory sync 参数矩阵（params-c.md :176；bootstrap/App 两域面）
+
+## 2026-12-09T07:2xZ — CP-28
+
+- DONE: **T-11 全收口**（INT-43/45..50=EVD-029..031；INT-43=EVD-031 15 例 r2 全绿）——**T-05..T-11 全部 DONE：57 op×参数级真实 HTTP 套件 474 例 EXECUTED_PASS**
+- IN_PROGRESS: P10 安全专项（ibs_ 卡复现 IDEFC-001/002+群 scope 403+SSRF 面复核）→ P11 覆盖率门禁 → P12 终审
+- 提交: 本卡独立 commit（test(enterprise/directory) 主题）
+- 下一步唯一动作: P10——ibs_ 域参数卡（intbe02_sso_support:sys_http 驱动 INT-16/17 复现 IDEFC-001 500/IDEFC-002 过滤失效；INT-10 群 scope 403；SSRF 面复核）
