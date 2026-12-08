@@ -239,3 +239,14 @@
 - INT-28：workspace_id 必填（缺/非整数→400）/status 枚举（active 含 prj_a1、**done 行集不含 active prj**=filter 实证、bogus→400）/foreign ws_b1→**403 organization_boundary_violation 钉死**（与 INT-17 同链：W 取自 query 无 locate 前置）/page_size 0、101/别名同传/垃圾 cursor→400
 - INT-29：prj_a1 七键详情（workspace_id=ws_a1、status='active' 全断言）/未知 404/非数字段 400
 - RUN 累计 **326 例真 HTTP 绿**（312+14）；CASE_CATALOG 329 行零占位
+
+## EVD-024 — T-09/P06d INT-30/31 channels + INT-32 test-delivery 18 例全绿（2026-12-09T06:1xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_channel_webhook_read_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p06d_r1.log`（15/18：INT-32 三例 ping 撞 **SSRF guard 400——ping 必须包 with_public_dns 窗**）→ `p06d_r2.log`（18/18）→ foreign-ws 钉死后 `p06d_r3.log`（`All 18 tests passed.` MAKE_EXIT=0）
+- 新文件：`test/api/enterprise_channel_webhook_read_param_http_tests.erl`（INT-30×8 + INT-31×4 + INT-32×6=18）
+- INT-30：workspace_id 必填（缺/非整数 400）/ws_a1 行集含 chn_a1+item 六键/foreign ws_b1→**403 钉死**（INT-28 同链）/page_size 0、101/别名同传/垃圾 cursor→400
+- INT-31：chn_a1/chn_a2 七键详情/未知 404/非数字段 400
+- INT-32：**未配置→400 endpoint_not_configured**（PRIN_A 过 principal 门后 current_url 空）/PUT /webhook 配置（DNS 窗）→200 enabled/**valid ping→200 四键 enqueued=true+DB bot_delivery(webhook.ping)+审计 webhook.test_delivered**/缺幂等键 400/重放存证/**同 key 异 body→存证回放原样（digest 恒 #{} 的 body-ignored 语义实证——与 INT-21 族对照）**
+- 复用真值：**ping 类 SSRF-guard op 的 HTTP 调用必须包 with_public_dns**（窗外 guard 拒 400；SSRF 负例仍留 P10）
+- RUN 累计 **344 例真 HTTP 绿**（326+18）；CASE_CATALOG 347 行零占位；**T-09=INT-24..32 全收口（11+14+14+18=57 例，EVD-021..024）**

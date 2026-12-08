@@ -142,3 +142,10 @@
 - IN_PROGRESS: T-09 余 INT-30..32（params-b.md :259 起：INT-30/31 channels、INT-32 webhook test-delivery；夹具 chn_a1/chn_a2 现成）
 - 提交: 本卡独立 commit（test(enterprise/project) 主题）
 - 下一步唯一动作: P06d——INT-30+INT-31 channels 参数矩阵（scope 语义+详情）
+
+## 2026-12-09T06:1xZ — CP-21
+
+- DONE: **T-09 全收口**（INT-24..32=57 例 EXECUTED_PASS，EVD-021..024；尾卡 INT-30/31/32=EVD-024 18 例 r3 全绿）
+- IN_PROGRESS: T-10/P07 INT-33..42 补齐（params-c.md 顺次：INT-33..37 customer-service seats 族+workspaces 写族、INT-40..42 channels 写族）
+- 提交: 本卡独立 commit（test(enterprise/channel,webhook) 主题）
+- 下一步唯一动作: P07a——INT-33+INT-34 customer-service seats 读族参数矩阵（params-c.md :16 起）
