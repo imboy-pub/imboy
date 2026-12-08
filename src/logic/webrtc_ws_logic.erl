@@ -21,6 +21,7 @@
     offer_prepared/4,
     install_call_lease/3
 ]).
+-export_type([offer_result/0]).
 
 -export_type([offer_result/0]).
 
@@ -147,7 +148,6 @@ submit_prepared({Peer, Id} = Key, Data, State) ->
     end.
 
 -type offer_result() :: {ok, map()} | {reply, map(), map()}.
--export_type([offer_result/0]).
 
 -spec prepare_offer(binary(), map(), map()) -> offer_result().
 prepare_offer(Id, Data, #{current_uid := Uid} = State) ->
