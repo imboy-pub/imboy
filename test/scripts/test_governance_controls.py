@@ -239,6 +239,37 @@ class GovernanceControlsTests(unittest.TestCase):
             errors = guard.audit_gitcode_workflow(root)
             self.assertTrue(any("governance-controls" in item for item in errors), errors)
 
+    def test_gitcode_workflow_allows_grep_no_match_fallback_outside_governance_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash migration.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: grep pattern file || true\n"
+                "  governance-controls:\n    steps:\n"
+                "      - run: python3 scripts/checks/docs/check_governance_controls.py\n",
+                encoding="utf-8",
+            )
+            self.assertEqual([], guard.audit_gitcode_workflow(root))
+
+    def test_gitcode_governance_job_rejects_success_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash migration.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: bash arch.sh\n"
+                "  governance-controls:\n    steps:\n"
+                "      - run: python3 scripts/checks/docs/check_governance_controls.py || true\n",
+                encoding="utf-8",
+            )
+            errors = guard.audit_gitcode_workflow(root)
+            self.assertTrue(any("may mask failure" in item for item in errors), errors)
+
     def test_feature_manifest_overseas_baseline_requires_approval(self):
         path = "config/product-feature-manifests/overseas_baseline.json"
         self.assertTrue(guard.is_baseline(path))
