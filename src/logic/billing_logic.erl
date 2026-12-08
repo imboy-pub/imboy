@@ -284,28 +284,36 @@ renew(SubId) ->
                 true ->
                     {error, <<"订阅已取消，不可续费"/utf8>>};
                 false ->
-                    %% G-B01：先校验当前周期账单已付，再推进周期——
-                    %% 无 invoice 行或未付一律拒绝（否则等于完全免费续费）。
-                    case current_period_invoice_paid(Sub) of
-                        false ->
-                            {error, <<"当前周期账单未支付，不可续费"/utf8>>};
-                        true ->
-                            PlanId = maps:get(<<"plan_id">>, Sub),
-                            Plan = billing_plan_ds:find_by_id(PlanId),
-                            Period = maps:get(<<"billing_period">>, Plan, <<"month">>),
-                            %% 从当前周期末顺延一个周期；若已过期则从当下顺延
-                            BaseMs = renew_base_ms(Sub),
-                            NewStartMs = BaseMs,
-                            NewEndMs = BaseMs + period_ms(Period),
-                            case billing_subscription_ds:renew(SubId, NewStartMs, NewEndMs) of
-                                {ok, _} ->
-                                    {ok, NewEndMs};
-                                {error, _Reason} ->
-                                    ?ERROR_LOG([billing_renew_error]),
-                                    {error, <<"续费失败，请稍后重试"/utf8>>}
-                            end
-                    end
+                    renew_allowed(Sub, SubId)
             end
+    end.
+
+%% @doc G-B01：续费前置当前周期账单已付——无 invoice 行或未付一律拒绝
+%% （否则等于完全免费续费）。
+-spec renew_allowed(map(), integer()) -> {ok, integer()} | {error, binary()}.
+renew_allowed(Sub, SubId) ->
+    case current_period_invoice_paid(Sub) of
+        false ->
+            {error, <<"当前周期账单未支付，不可续费"/utf8>>};
+        true ->
+            advance_period(Sub, SubId)
+    end.
+
+%% @doc 从当前周期末顺延一个周期（已过期则从当下顺延）并置生效。
+-spec advance_period(map(), integer()) -> {ok, integer()} | {error, binary()}.
+advance_period(Sub, SubId) ->
+    PlanId = maps:get(<<"plan_id">>, Sub),
+    Plan = billing_plan_ds:find_by_id(PlanId),
+    Period = maps:get(<<"billing_period">>, Plan, <<"month">>),
+    BaseMs = renew_base_ms(Sub),
+    NewStartMs = BaseMs,
+    NewEndMs = BaseMs + period_ms(Period),
+    case billing_subscription_ds:renew(SubId, NewStartMs, NewEndMs) of
+        {ok, _} ->
+            {ok, NewEndMs};
+        {error, _Reason} ->
+            ?ERROR_LOG([billing_renew_error]),
+            {error, <<"续费失败，请稍后重试"/utf8>>}
     end.
 
 %% @doc 当前周期账单是否已付（G-B01 续费前置门）。
@@ -643,23 +651,34 @@ check_quota_with_delta(SubId, Metric, Period, Delta) ->
         true ->
             {error, <<"订阅不存在"/utf8>>};
         false ->
-            case sub_expired(Sub) of
-                true ->
-                    %% G-B04 读时惰性过期：到期订阅停计量（行内 status 不写改）
-                    {error, <<"订阅已到期，不可用量上报"/utf8>>};
-                false ->
-                    Limit = quota_limit(Sub, Metric),
-                    case Limit < 0 of
-                        true ->
-                            %% 不限量
-                            ok;
-                        false ->
-                            Used = billing_usage_ds:get_used(SubId, Metric, Period),
-                            case Used + Delta > Limit of
-                                true -> {error, quota_exceeded};
-                                false -> ok
-                            end
-                    end
+            quota_delta_gate(Sub, SubId, Metric, Period, Delta)
+    end.
+
+%% @doc G-B04 读时惰性过期：到期订阅停计量（行内 status 不写改）。
+-spec quota_delta_gate(map(), integer(), binary(), binary(), non_neg_integer()) ->
+    ok | {error, quota_exceeded | binary()}.
+quota_delta_gate(Sub, SubId, Metric, Period, Delta) ->
+    case sub_expired(Sub) of
+        true ->
+            {error, <<"订阅已到期，不可用量上报"/utf8>>};
+        false ->
+            quota_delta_compare(Sub, SubId, Metric, Period, Delta)
+    end.
+
+%% @doc 限额比较：limit < 0 = 不限量；used + Delta 超限拒绝。
+-spec quota_delta_compare(map(), integer(), binary(), binary(), non_neg_integer()) ->
+    ok | {error, quota_exceeded | binary()}.
+quota_delta_compare(Sub, SubId, Metric, Period, Delta) ->
+    Limit = quota_limit(Sub, Metric),
+    case Limit < 0 of
+        true ->
+            %% 不限量
+            ok;
+        false ->
+            Used = billing_usage_ds:get_used(SubId, Metric, Period),
+            case Used + Delta > Limit of
+                true -> {error, quota_exceeded};
+                false -> ok
             end
     end.
 
