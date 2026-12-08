@@ -196,7 +196,10 @@ pay_invoice_test_() ->
         fun t14_gateway_failure_log_privacy/0,
         fun t15_mark_paid_failure_log_privacy/0,
         fun t16_unknown_invoice_status_rejected/0,
-        fun t17_overdue_invoice_can_pay/0
+        fun t17_overdue_invoice_can_pay/0,
+        fun t18_prod_env_mock_zero_purchase_rejected/0,
+        fun t19_external_method_requires_gateway_enabled/0,
+        fun t20_instant_method_skips_gateway_enabled/0
     ]}.
 
 pay_setup() ->
@@ -204,6 +207,11 @@ pay_setup() ->
     meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
     meck:new(billing_invoice_ds, [passthrough, non_strict]),
     meck:new(payment_gateway, [passthrough, non_strict]),
+    %% 套件 env 自洽合同：白名单/总开关依赖的 env 显式固定，不依赖宿主机
+    %% IMBOYENV 与 boot 配置的偶然值（local 下 mock 放行 = 既有即时支付回归面）。
+    meck:new(imboy_env, [no_link, passthrough]),
+    meck:expect(imboy_env, current, fun() -> <<"local">> end),
+    meck:expect(payment_gateway, enabled, fun() -> true end),
     meck:expect(billing_invoice_ds, find_by_invoice_no, fun(?INV_NO) ->
         #{<<"invoice_no">> => ?INV_NO, <<"amount">> => 39000, <<"status">> => 0}
     end),
@@ -216,6 +224,7 @@ pay_cleanup(_) ->
     catch
         _:_ -> ok
     end,
+    catch meck:unload(imboy_env),
     catch meck:unload(payment_gateway),
     catch meck:unload(billing_invoice_ds),
     ok.
@@ -527,3 +536,46 @@ t17_overdue_invoice_can_pay() ->
     meck:expect(payment_gateway, pay, fun(_, _, _) -> {ok, ?PAY_NO} end),
     ?assertMatch({ok, _}, billing_logic:pay_invoice(?INV_NO, <<"mock">>)),
     ?assertEqual(1, meck:num_calls(payment_gateway, pay, 3)).
+
+%%%===================================================================
+%%% G-B02 支付方式白名单 —— 生产环境 mock 零元购封堵
+%%%
+%%% 现状缺陷：do_pay_invoice 直接 payment_gateway:pay，无白名单无
+%%% enabled 前置，mock 网关恒成功 → 生产环境传 method=mock 即零元购。
+%%% 修复镜像 recharge_logic/channel_logic_order 的 env 白名单机制。
+%%%===================================================================
+
+%% 18) 生产环境 method=mock 必须拒绝且不触达网关/不标记已付（零元购封堵）
+t18_prod_env_mock_zero_purchase_rejected() ->
+    meck:expect(imboy_env, current, fun() -> <<"prod">> end),
+    meck:expect(payment_gateway, pay, fun(_, _, _) -> {ok, ?PAY_NO} end),
+    ?assertEqual(
+        {error, <<"不支持的支付方式"/utf8>>},
+        billing_logic:pay_invoice(?INV_NO, <<"mock">>)
+    ),
+    ?assertEqual(0, meck:num_calls(payment_gateway, pay, 3)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%% 19) 外部网关（非即时结算）须 payment_gateway:enabled() 前置：
+%%     总开关关闭时 alipay 拒绝且不触达网关（对齐 channel_logic_order 门禁）
+t19_external_method_requires_gateway_enabled() ->
+    meck:expect(payment_gateway, enabled, fun() -> false end),
+    meck:expect(payment_gateway, pay, fun(_, _, _) -> {ok, ?PAY_NO} end),
+    ?assertEqual(
+        {error, <<"不支持的支付方式"/utf8>>},
+        billing_logic:pay_invoice(?INV_NO, <<"alipay">>)
+    ),
+    ?assertEqual(0, meck:num_calls(payment_gateway, pay, 3)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%% 20) 即时结算网关（mock/wallet）不需要总开关：非 prod 保持默认可用
+%%     （既有 local/test 对 mock 即时支付的依赖不得被破坏）
+t20_instant_method_skips_gateway_enabled() ->
+    meck:expect(payment_gateway, enabled, fun() -> false end),
+    meck:expect(payment_gateway, pay, fun(<<"mock">>, ?INV_NO, _Opts) ->
+        {ok, <<"MOCK_", ?INV_NO/binary>>}
+    end),
+    meck:expect(billing_invoice_ds, mark_paid, fun(_Inv, _PayNo) -> ok end),
+    {ok, Result} = billing_logic:pay_invoice(?INV_NO, <<"mock">>),
+    ?assertEqual(1, maps:get(<<"status">>, Result)),
+    ?assertEqual(1, meck:num_calls(billing_invoice_ds, mark_paid, 2)).

@@ -47,3 +47,30 @@ yuan_to_fen_invalid_test() ->
     ?assertEqual(0, payment_wallet_gateway:yuan_to_fen(undefined)),
     ?assertEqual(0, payment_wallet_gateway:yuan_to_fen(<<"abc">>)),
     ?assertEqual(0, payment_wallet_gateway:yuan_to_fen(#{})).
+
+%%%===================================================================
+%%% G-B02 网关入口 uid 防御 —— 缺 uid 直接拒绝，不触达钱包扣款
+%%%
+%%% billing 链路 PayOpts 不带 uid（金额单位=分）。一旦白名单误放行
+%%% wallet：缺 uid 必须在网关入口拒绝，既不能扣错人的账，也同时挡住
+%%% 「分当元×100」的 100 倍错账。
+%%%===================================================================
+
+%% opts 缺 uid → 具名拒绝，且不得触达 wallet_ds（无 meck 即无触达）
+pay_missing_uid_rejected_test() ->
+    ?assertEqual(
+        {error, <<"缺少用户标识"/utf8>>},
+        payment_wallet_gateway:pay(<<"BILL1771481621000_TEST">>, 39000, #{})
+    ).
+
+%% uid 非正整数（0/负数/二进制串）→ 同样拒绝
+pay_invalid_uid_rejected_test() ->
+    lists:foreach(
+        fun(BadUid) ->
+            ?assertEqual(
+                {error, <<"缺少用户标识"/utf8>>},
+                payment_wallet_gateway:pay(<<"BILL1771481621000_TEST">>, 39000, #{uid => BadUid})
+            )
+        end,
+        [0, -1, <<"1001">>, undefined]
+    ).
