@@ -6,7 +6,9 @@ event back from the WAL before routing. A route attempt is neither a device
 receipt nor a durable consumer checkpoint.
 """.
 
--export([after_append/3, authorized_recipient/4]).
+%% route_committed/3 是白盒入口：WAL 读回后的 decode 三形态门 + 信封授权
+%% 复核只有本入口可直达（EUnit 形态脸直调；生产链路仍只走 after_append）。
+-export([after_append/3, authorized_recipient/4, notify/4, route_committed/3]).
 
 %% Event is the canonical event submitted by the trusted producer. Mapping is
 %% the active mapping used for this acceptance, never a value from the client.
@@ -72,54 +74,142 @@ route_committed(
     ConvSeq
 ) ->
     case msg_journal_c2c_event:decode(Payload) of
-        {ok,
-            #{
-                <<"from_id">> := From,
-                <<"to_id">> := To,
-                <<"msg_id">> := Id,
-                <<"sender_did">> := Did,
-                <<"msg_type">> := <<"text">>,
-                <<"action">> := <<>>,
-                <<"e2ee">> := null,
-                <<"expire_at">> := null,
-                <<"reply_to_msg_id">> := null,
-                <<"reply_to_from_id">> := null,
-                <<"reply_snippet">> := null
-            } = Row} when
-            byte_size(Did) > 0
-        ->
-            ExpectedEventId = iolist_to_binary([
-                <<"c2c:">>,
-                integer_to_binary(From),
-                <<":">>,
-                integer_to_binary(byte_size(Did)),
-                <<":">>,
-                Did,
-                <<":">>,
-                integer_to_binary(byte_size(Id)),
-                <<":">>,
-                Id
-            ]),
-            case
-                Partition =:= msg_journal_writer:c2c_partition_key(From, To) andalso
-                    Producer =:= integer_to_binary(From) andalso
-                    Idem =:= msg_journal_writer:c2c_idempotency_key(From, Did, Id) andalso
-                    EventId =:= ExpectedEventId
-            of
-                true -> notify(Tenant, To, Row, ConvSeq);
-                false -> {error, committed_delivery_mismatch}
-            end;
+        {ok, Row} ->
+            Envelope = #{
+                partition_key => Partition,
+                producer_id => Producer,
+                event_id => EventId,
+                idempotency_key => Idem
+            },
+            route_shape(Tenant, Envelope, ConvSeq, Row);
         _ ->
             {error, unsupported_committed_delivery}
     end;
 route_committed(_, _, _) ->
     {error, unsupported_committed_delivery}.
 
+%% PG30 残余收口（quote/burn 停库期 realtime 投递面）：decode 匹配拆三形态。
+%% A+D 轨已把 quote/reply 与阅后即焚放行进受理白名单与 WAL body
+%% （reply_to/expire_secs additive），实时投递面此前只认纯 text 形态，
+%% quote/burn 一律 unsupported——停库期连在线实时投递都没有。三形态共用
+%% 同一信封授权复核与 notify 出口；e2ee 密文与任何 action 元数据保持排除
+%% （E2EE=属主 TODO，勿放宽）。
+
+%% 形态一：plain text（现状契约，逐键不变）。
+route_shape(
+    Tenant,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := <<"text">>,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"expire_at">> := null,
+        <<"reply_to_msg_id">> := null,
+        <<"reply_to_from_id">> := null,
+        <<"reply_snippet">> := null
+    } = Row
+) when
+    byte_size(Did) > 0
+->
+    verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
+%% 形态二：reply/quote（reply_to_msg_id 非空且三键结构合法；expire_at 不钉
+%% 死——受理面允许 quote+burn 组合，OR 语义交由 notify 的 eligible_body 判）。
+%% msg_type=quote 是受理面 MessageClass 的另一半，正文走 quote_text。
+route_shape(
+    Tenant,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := MsgType,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"reply_to_msg_id">> := ReplyId,
+        <<"reply_to_from_id">> := ReplyFrom,
+        <<"reply_snippet">> := ReplySnippet
+    } = Row
+) when
+    byte_size(Did) > 0,
+    MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
+    is_binary(ReplyId),
+    byte_size(ReplyId) > 0,
+    ReplyFrom =:= null orelse is_integer(ReplyFrom) andalso ReplyFrom > 0,
+    ReplySnippet =:= null orelse is_binary(ReplySnippet)
+->
+    verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
+%% 形态三：burn（expire_at 非 null 且为合法时戳——严格晚于受理时间，即
+%% 受理面 accepted_at + 正 TTL 的镜像不变量；纯 burn 形态 reply 三键为 null，
+%% reply+burn 组合已由形态二接住）。
+route_shape(
+    Tenant,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := MsgType,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"expire_at">> := ExpireAt,
+        <<"reply_to_msg_id">> := null,
+        <<"reply_to_from_id">> := null,
+        <<"reply_snippet">> := null
+    } = Row
+) when
+    byte_size(Did) > 0,
+    MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
+    is_binary(ExpireAt),
+    byte_size(ExpireAt) > 0
+->
+    case burn_expire_valid(ExpireAt, maps:get(<<"accepted_at">>, Row, null)) of
+        true ->
+            verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
+        false ->
+            {error, unsupported_committed_delivery}
+    end;
+route_shape(_, _, _, _) ->
+    {error, unsupported_committed_delivery}.
+
+verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did) ->
+    ExpectedEventId = iolist_to_binary([
+        <<"c2c:">>,
+        integer_to_binary(From),
+        <<":">>,
+        integer_to_binary(byte_size(Did)),
+        <<":">>,
+        Did,
+        <<":">>,
+        integer_to_binary(byte_size(Id)),
+        <<":">>,
+        Id
+    ]),
+    case
+        maps:get(partition_key, Envelope) =:= msg_journal_writer:c2c_partition_key(From, To) andalso
+            maps:get(producer_id, Envelope) =:= integer_to_binary(From) andalso
+            maps:get(idempotency_key, Envelope) =:=
+                msg_journal_writer:c2c_idempotency_key(From, Did, Id) andalso
+            maps:get(event_id, Envelope) =:= ExpectedEventId
+    of
+        true -> notify(Tenant, To, Row, ConvSeq);
+        false -> {error, committed_delivery_mismatch}
+    end.
+
+%% Online notification exit. Also called directly by the stop-gap backlog
+%% compensator (msg_journal_backlog_delivery) for journal-projected staging
+%% rows; the envelope contract is identical there.
 notify(Tenant, To, Row, ConvSeq) ->
     Body = jsone:decode(maps:get(<<"payload_json">>, Row), [{object_format, map}]),
-    %% Only ordinary plaintext is eligible. The producer already validated the
-    %% normalized envelope; never reinterpret action/quote/encrypted metadata.
-    case ordinary_text(Body, To, maps:get(<<"sender_did">>, Row)) of
+    case eligible_body(Body, To, maps:get(<<"sender_did">>, Row), Row) of
         true ->
             %% GAP-4（M08 冻结稿 §2）：投递时观测 committed_seq（分区高水位经
             %% cutover 映射的 conv 域值，≤1s TTL 缓存；观测失败时以本事件自身的
@@ -156,6 +246,21 @@ notify(Tenant, To, Row, ConvSeq) ->
             {error, unsupported_committed_delivery}
     end.
 
+%% PG30 残余收口：原 ordinary_text 拆为 eligible_body——原文本判定 OR reply
+%% 判定 OR burn 判定。加密与 action 元数据在这里先钉死排除：route_committed
+%% 的解码层已排除，停库积压补投直调 notify 时没有解码层，此处兜同一道门；
+%% 绝不 reinterpret 加密或 action 元数据（保持原注释精神）。
+eligible_body(Body, To, Did, Row) when is_map(Body) ->
+    MetadataOrdinary =
+        maps:get(<<"e2ee">>, Row, null) =:= null andalso
+            maps:get(<<"action">>, Row, <<>>) =:= <<>>,
+    MetadataOrdinary andalso
+        (ordinary_text(Body, To, Did) orelse
+            reply_eligible(Body, To, Did, Row) orelse
+            burn_eligible(Body, To, Did, Row));
+eligible_body(_, _, _, _) ->
+    false.
+
 %% Flutter carries the recipient in peer_id and websocket_handler stamps
 %% sender_did/sender_dtype. A nested action, burn, quote or AI directive is
 %% outside this narrowly admitted payload even if its outer msg_type is text.
@@ -175,6 +280,84 @@ ordinary_text(Body, To, Did) when is_map(Body) ->
         maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
         is_binary(maps:get(<<"sender_dtype">>, Body, <<>>));
 ordinary_text(_, _, _) ->
+    false.
+
+%% reply/quote 形态：信封 reply 三键结构完整（msg_id 非空 binary；
+%% from_id null 或正整数；snippet null 或 binary——受理面透传 null）+ 正文
+%% 仍按受理面白名单是一条可读文本。
+reply_eligible(Body, To, Did, Row) ->
+    reply_keys_complete(Row) andalso extended_text(Body, To, Did).
+
+reply_keys_complete(#{
+    <<"reply_to_msg_id">> := ReplyId,
+    <<"reply_to_from_id">> := ReplyFrom,
+    <<"reply_snippet">> := Snippet
+}) ->
+    is_binary(ReplyId) andalso byte_size(ReplyId) > 0 andalso
+        (ReplyFrom =:= null orelse is_integer(ReplyFrom) andalso ReplyFrom > 0) andalso
+        (Snippet =:= null orelse is_binary(Snippet));
+reply_keys_complete(_) ->
+    false.
+
+%% burn 形态：expire_at 非 null 合法时戳（严格晚于受理时间）+ 正文仍按受理面
+%% 白名单可读（不给加密/富媒体正文借 burn 通道带出）。
+burn_eligible(Body, To, Did, Row) ->
+    extended_text(Body, To, Did) andalso
+        burn_expire_valid(
+            maps:get(<<"expire_at">>, Row, null), maps:get(<<"accepted_at">>, Row, null)
+        ).
+
+%% burn 时戳合法性：expire_at 可解析为 RFC3339 且严格晚于受理时间（受理面
+%% accepted_at + valid_expire_secs>0 的镜像不变量；零/负 TTL 视为非法）。
+burn_expire_valid(ExpireAt, AcceptedAt) ->
+    case
+        {
+            elib_dt:rfc3339_to(ExpireAt, millisecond),
+            elib_dt:rfc3339_to(AcceptedAt, millisecond)
+        }
+    of
+        {ExpireMs, AcceptedMs} when is_integer(ExpireMs), is_integer(AcceptedMs) ->
+            ExpireMs > AcceptedMs;
+        _ ->
+            false
+    end.
+
+%% quote/burn 形态正文：受理面 journal_plain_text 白名单的镜像——文本三键
+%% 互斥（text/content/quote_text），白名单 = 基础键 ∪ quote/burn 回声键。
+%% 白名单外键或非文本正文（图片、文件、AI 指令……）一律不投。
+extended_text(Body, To, Did) when is_map(Body) ->
+    Text =
+        case
+            {
+                maps:find(<<"text">>, Body),
+                maps:find(<<"content">>, Body),
+                maps:find(<<"quote_text">>, Body)
+            }
+        of
+            {{ok, Value}, error, error} -> Value;
+            {error, {ok, Value}, error} -> Value;
+            {error, error, {ok, Value}} -> Value;
+            _ -> undefined
+        end,
+    Allowed =
+        [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>] ++
+            [
+                <<"reply_to">>,
+                <<"expire_secs">>,
+                <<"burn">>,
+                <<"burn_after_ms">>,
+                <<"quote_msg">>,
+                <<"quote_msg_author_name">>,
+                <<"quote_text">>
+            ],
+    ToBinary = integer_to_binary(To),
+    Peer = maps:get(<<"peer_id">>, Body, ToBinary),
+    is_binary(Text) andalso byte_size(Text) > 0 andalso
+        map_size(maps:without(Allowed, Body)) =:= 0 andalso
+        (Peer =:= ToBinary orelse Peer =:= To) andalso
+        maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
+        is_binary(maps:get(<<"sender_dtype">>, Body, <<>>));
+extended_text(_, _, _) ->
     false.
 
 %% This runs INSIDE the selected native Cowboy connection. The registered DID

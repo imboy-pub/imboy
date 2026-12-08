@@ -182,7 +182,8 @@ wal_drill(Dir) ->
         [
             {<<"edit">>, #{action => <<"message_edit">>}},
             {<<"e2ee">>, #{e2ee => #{}}},
-            {<<"quote">>, #{reply_to_msg_id => <<"older">>}},
+            %% PG30 残余收口后 burn 仍须严格晚于 accepted_at（受理面
+            %% accepted_at + 正 TTL 的镜像不变量）；零 TTL 时戳保持拒绝。
             {<<"burn">>, #{expire_at => Stamp}},
             {<<"nested">>, #{
                 payload_json => jsone:encode(#{<<"text">> => <<"x">>, <<"action">> => <<"edit">>})
@@ -196,6 +197,50 @@ wal_drill(Dir) ->
                 payload_json => jsone:encode(#{<<"text">> => <<"x">>, <<"peer_id">> => <<"7">>})
             }}
         ]
+    ),
+    %% PG30 残余收口（quote/burn realtime 投递面）：reply/quote 与 burn
+    %% 形态放行进 notify——在线实时投递不再对停库期提交的富元数据缺席。
+    DeliveryFaces = [
+        {<<"quote">>, #{reply_to_msg_id => <<"older">>}},
+        {<<"quote-body">>, #{
+            reply_to_msg_id => <<"older">>,
+            payload_json =>
+                jsone:encode(#{<<"content">> => <<"hello">>, <<"quote_msg">> => <<"orig">>})
+        }},
+        {<<"quote-type">>, #{
+            msg_type => <<"quote">>,
+            reply_to_msg_id => <<"older">>,
+            payload_json => jsone:encode(#{<<"quote_text">> => <<"q">>})
+        }},
+        {<<"burn-fresh">>, #{expire_at => <<"2026-12-05T01:00:00.123Z">>}}
+    ],
+    lists:foreach(
+        fun({Suffix, Changes}) ->
+            {ok, Other} = msg_journal_c2c_event:encode(
+                maps:merge(Context#{msg_id => Suffix}, Changes)
+            ),
+            {ok, new, Partition, _} = R = msg_journal_writer:append(Other),
+            no_offer(),
+            ?assertEqual(
+                {ok, {online_routes, 1}},
+                msg_journal_c2c_delivery:after_append(R, Other, Mapping)
+            ),
+            %% Tenant/To/Did 为外层已绑定值：receive 模式按值复核路由目标。
+            RelaxedFrame =
+                receive
+                    {journal_c2c_delivery, Tenant, To, Did, RelaxedBin} -> RelaxedBin
+                after 1000 -> error(no_relaxed_route)
+                end,
+            ?assertMatch(
+                #{
+                    <<"type">> := <<"C2C">>,
+                    <<"id">> := Suffix,
+                    <<"conv_seq">> := _Seq
+                },
+                jsone:decode(RelaxedFrame)
+            )
+        end,
+        DeliveryFaces
     ),
     no_offer(),
     _ = imboy_journal:checkpoint(<<"inbox-test">>, Partition, 8),

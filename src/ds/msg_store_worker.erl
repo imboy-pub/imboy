@@ -592,43 +592,59 @@ do_write(c2c, Row) ->
     %% R05-A：自毁绝对期限同样从 staging 行搬运（接受事务内落库）；
     %% 旧行/无自毁缺失为 null（不自毁）。
     ExpireAt = maps:get(<<"expire_at">>, Row, null),
-    Result = case maps:get(<<"reply_to_msg_id">>, Row, null) of
-        ReplyId when is_binary(ReplyId), ReplyId =/= <<>> ->
-            msg_c2c_reply_ds:write_msg_with_reply(
-                CreatedAt,
-                MsgId,
-                PayloadBin,
-                FromId,
-                ToId,
-                ServerTs,
-                MsgType,
-                E2EE,
-                ReplyId,
-                maps:get(<<"reply_to_from_id">>, Row, null),
-                maps:get(<<"reply_snippet">>, Row, null),
-                AcceptedAt,
-                ExpireAt,
-                SenderDid
-            );
-        _ ->
-            msg_c2c_ds:write_msg(
-                CreatedAt,
-                MsgId,
-                PayloadBin,
-                FromId,
-                ToId,
-                ServerTs,
-                MsgType,
-                E2EE,
-                SenderDid,
-                AcceptedAt,
-                ExpireAt
-            )
-    end,
+    Result =
+        case maps:get(<<"reply_to_msg_id">>, Row, null) of
+            ReplyId when is_binary(ReplyId), ReplyId =/= <<>> ->
+                msg_c2c_reply_ds:write_msg_with_reply(
+                    CreatedAt,
+                    MsgId,
+                    PayloadBin,
+                    FromId,
+                    ToId,
+                    ServerTs,
+                    MsgType,
+                    E2EE,
+                    ReplyId,
+                    maps:get(<<"reply_to_from_id">>, Row, null),
+                    maps:get(<<"reply_snippet">>, Row, null),
+                    AcceptedAt,
+                    ExpireAt,
+                    SenderDid
+                );
+            _ ->
+                msg_c2c_ds:write_msg(
+                    CreatedAt,
+                    MsgId,
+                    PayloadBin,
+                    FromId,
+                    ToId,
+                    ServerTs,
+                    MsgType,
+                    E2EE,
+                    SenderDid,
+                    AcceptedAt,
+                    ExpireAt
+                )
+        end,
     case Result of
         {error, {journal_owns_c2c_conversation, Epoch}} ->
-            personal_message_order_repo:materialize_journal_staging(Row, Epoch);
-        _ -> Result
+            %% journal 拥有会话期：正式行由 materialize 直写落库，同样构成
+            %% 「写正式表 ok」，停库积压补投钩子一并生效（PG30 残余）。
+            case personal_message_order_repo:materialize_journal_staging(Row, Epoch) of
+                ok ->
+                    _ = msg_journal_backlog_delivery:maybe_deliver(Row),
+                    ok;
+                Other ->
+                    Other
+            end;
+        ok ->
+            %% 排水终点补投钩子（PG30 残余）：正常路径 append→排水秒级完成
+            %% 且 after_append 已实时投递，窗内即跳过；超窗=停库积压特征。
+            %% 尽力而为，结果只在钩子内记日志，绝不影响已成功的写。
+            _ = msg_journal_backlog_delivery:maybe_deliver(Row),
+            ok;
+        _ ->
+            Result
     end;
 do_write(c2g, #{<<"c2g_materialized">> := true}) ->
     %% The same acceptance transaction wrote the formal rows. Replaying here
