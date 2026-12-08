@@ -14,7 +14,7 @@
 | T-06 | P03 | 测试基架复用核验：worktree 构建+intbe02 基架真跑+scratch PG 供给确认 | A0 | —（只运行+夹具修复 enterprise_internal_pg_tests.erl） | T-00 | DONE | EVD-001 |
 | T-06b | P03 | intbe02 基架全链验证（IMBOYENV=test + wiring 套件真跑） | A0 | —（只运行） | T-06 | DONE | EVD-003 |
 | T-07 | P04 | INT-01..14 参数级测试补齐 | A0（串行写入） | test/api/enterprise_*_param_http_tests.erl（9 新文件） | T-05,T-06 | DONE（INT-01..14=151 例全 EXECUTED_PASS；EVD-008..016 九卡；IDEFC-005 CONFIRMED 顺带产出） | EVD-008..016 |
-| T-08 | P05 | INT-15..23 补齐 | A0 | 同上（b 组文件） | T-07 模式 | IN_PROGRESS（INT-15/16=EVD-017 15 绿；INT-17/18/19=EVD-018 21 绿；INT-20/21=EVD-019 21 绿；余 INT-22/23） | EVD-017 |
+| T-08 | P05 | INT-15..23 补齐 | A0 | 同上（b 组文件） | T-07 模式 | DONE（INT-15/16=EVD-017 15 绿；INT-17/18/19=EVD-018 21 绿；INT-20/21=EVD-019 21 绿；INT-22/23=EVD-020 26 绿；合计 83 例） | EVD-017 |
 | T-09 | P06 | INT-24..32 补齐 | A0 | 同上（c 组） | T-07 模式 | PENDING | — |
 | T-10 | P07 | INT-33..42 补齐 | A0 | 同上（d 组） | T-07 模式 | PENDING | — |
 | T-11 | P08 | INT-43..50 补齐 | A0 | 同上（e 组） | T-07 模式 | PENDING | — |

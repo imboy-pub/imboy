@@ -113,3 +113,11 @@
 - IN_PROGRESS: T-08 余 INT-22/23（params-b.md :100 起两节：INT-22 files/governance 需复用 P04g S3 stub 确认流；INT-23 webhook/deliveries 自家方言分页）
 - 提交: 本卡独立 commit（test(enterprise/group) 主题）
 - 下一步唯一动作: P05b 尾卡——INT-22+INT-23 参数矩阵（先读 enterprise_asset_param_http_tests.erl S3 stub 配方再写 governance 正例）
+
+## 2026-12-09T05:2xZ — CP-17
+
+- DONE: **T-08 全收口**（INT-15..23=83 例 EXECUTED_PASS，EVD-017..020；尾卡 INT-22/23=EVD-020 26 例 r4 全绿；CD-035/036 两新账；CASE_CATALOG 290 行零占位）
+- IN_PROGRESS: T-09/P06 INT-24..32 补齐（params-c.md 顺次；复用既有骨架与真值）
+- 提交: 本卡独立 commit（test(enterprise/asset,webhook) 主题）
+- 环境真值: enterprise_attachment_retention 受 trg_efapi_attachment_retention_guard 保护（UPDATE 缩短/DELETE 均 23514；测试种过期=DISABLE→UPDATE→ENABLE 还原）
+- 下一步唯一动作: P06——INT-24..32 参数矩阵（params-c.md 顺次，先读盘点再复用骨架）

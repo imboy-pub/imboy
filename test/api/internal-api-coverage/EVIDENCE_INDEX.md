@@ -201,3 +201,12 @@
 - INT-20：valid 单人 role=2→200 updated=1+DB group_member.role=2+审计 group.member_roles.set/缺 roles、空数组、非 list、entry 缺 ext、role=4 群主枚举、改群主→400/未映射→422 identity_not_mapped/EXT_H3 非本群成员→400（not_member 真值=invalid_request，r1 钉死）/未知群→404/重复同角色→unchanged 业务幂等/缺幂等键→400/重放存证/异 body→409
 - INT-21：归档本 App 群→200 archived=true+DB status=0+归属行 archived+审计 group.archived/**同 key 重放=存证回放原样 already=false；新 key 再归档=404（boundary active 过滤先于 logic，already=true 分支 HTTP 不可达→CD-035 新账）**/归档后 GET 详情 404 fail-closed 交叉实证/grp_human→400 not_group_owner_application/未知→404/缺幂等键→400/同 key 异 body→409（DELETE body 进 digest）
 - RUN 累计 **261 例真 HTTP 绿**（240+21）；CASE_CATALOG 264 行零占位；CD 表+CD-035
+
+## EVD-020 — T-08/P05b 尾卡 INT-22 governance + INT-23 deliveries 26 例全绿（2026-12-09T05:2xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_governance_deliveries_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p05b3_r1.log`（21/26：uuid bit-syntax 语法错修后 5 败同根因=**默认留存 365 天**，set_retention 30d=缩短被拒/purge 前置=retention 到期且失败请求不入幂等库连锁 400）→ `p05b3_r2.log`（24/26：UPDATE 种过期撞 **23514**）→ `p05b3_r3.log`（24/26：DELETE 同撞 23514）→ **`p05b3_r4.log`（`All 26 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_governance_deliveries_param_http_tests.erl`（INT-22×17 + INT-23×9=26；每正例 presign→httpc PUT(stub)→confirm 造独立文件；IDEM 三例共用 setup gov 文件）
+- INT-22 真值沉淀：**set_retention extend-only**（valid=400d；30d 缩短→400 retention_not_extended=PARAM-015 单独钉；**migration 00000140 触发器 trg_efapi_attachment_retention_guard DB 层同样强制只可延长且拦 DELETE——种过期须 DISABLE TRIGGER 包 UPDATE 后 ENABLE 还原**，trg 拦截本身=extend-only 语义 DB 层加固，非缺陷）；purge 前置=hold none+retention 到期（DB 种过期后 200 purged+purged_at+purge_state 终态）；re-purge→400 终态；unknown key no-oracle 404；审计 file.governance.op(detail.op) 三例 DB 断言
+- INT-23 真值：默认 page_size=20+summary.status_counts/page_size 0、51、非整数/垃圾 cursor→400/**page、size 任一→400 cursor_required_v1（versioned 迁移码）**/status=dead→200/未知 status→200 静默不过滤（**CD-036 CANDIDATE 新账**：openapi enum 未声明该行为）
+- RUN 累计 **287 例真 HTTP 绿**（261+26）；CASE_CATALOG 290 行零占位；CD 表+CD-036；**T-08=INT-15..23 全收口（15+21+21+26=83 例，EVD-017..020）**

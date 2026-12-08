@@ -58,6 +58,7 @@
 | CD-033 | OPEN(信息) | INT-12/52 | 空 events 语义不对称：App configure_tx 空列表=200（moduledoc「空列表=只停用订阅」设计语义，valid_events 空表空洞真）；INT-52 system 路径同输入=400（EVD-006 断言留证）——同一冻结 op 族双路径校验漂移 | P04h INT-12-PARAM-004 vs INT-52-PARAM-003 双真值断言 | 呈属主统一空 events 语义 |
 | CD-034 | OPEN(信息) | INT-13/54 | App 域 replay 对禁用配置=400 invalid_request（current_url 守卫拒，no-oracle 失效可区分禁用/不存在）；system 路径 :1101-1107 有 config-active 归一 404——replay 守卫行为不对称 | P04h INT-13-PARAM-003 真值断言（r4 健康 DNS 窗实证） | 呈属主统一 replay 拒绝语义 |
 | CD-035 | **CONFIRMED(HTTP 复现)** | INT-21 | logic `already=true` 分支（模块注释「重复归档 → {ok, archived:true, already:true}」）**HTTP 不可达**：boundary 层群→ws 定位用 active 过滤，已归档群 fresh 调用（新幂等键）先回 404 resource_not_found，到不了 logic 已归档分支；同 key 重放则走幂等存证回放（原样返回首次响应 already=false）。行为本身 fail-closed 安全，但 internal-doc 与可观测行为不一致 | p05b2_r1..r3 HTTP 实证（enterprise_group_roles_archive_param_http_tests INT-21-PARAM-002 双语义断言留证：同 key 存证回放 200/新 key 404） | 呈属主裁决：改 doc（幂等语义=重放存证+fresh 404）或调 boundary 使 already=true 可达；测试侧已按真值双断言钉死 |
+| CD-036 | CANDIDATE(HTTP 复现) | INT-23 | status 查询参数未知值**静默折 undefined 不过滤**（status_filter :1789-1793）→ 200 照常分页；openapi status 声明 enum pending/retry/success/dead 且未声明 400 行为——参数校验宽松于合同（对比 INT-16/17 同名 page_size 严格 400） | p05b3_r4 HTTP 实证（enterprise_governance_deliveries_param_http_tests INT-23-PARAM-009 真值断言 status=definitely-not-a-status→200） | 呈属主裁决：logic 加枚举校验（400）或 openapi 标注 x-unknown-policy=silent-ignore；测试侧已按真值钉 200 |
 
 ## IMPLEMENTATION_DEFECT 候选（代码读证，待 HTTP 复现后定案）
 
