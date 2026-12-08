@@ -32,6 +32,12 @@ run_suite(Conn) ->
     Target1 = integer_to_binary(elib_tsid:generate(msg_store)),
     Target2 = integer_to_binary(elib_tsid:generate(msg_store)),
     Target3 = integer_to_binary(elib_tsid:generate(msg_store)),
+    %% Mixed-batch section targets (bound before try so cleanup sees them).
+    TRevoke = <<"act-mixed-rev-", (integer_to_binary(Uid))/binary>>,
+    TPending = <<"act-mixed-pend-", (integer_to_binary(Uid))/binary>>,
+    TRead1 = integer_to_binary(elib_tsid:generate(msg_store)),
+    TRead2 = integer_to_binary(elib_tsid:generate(msg_store)),
+    TRead3 = integer_to_binary(elib_tsid:generate(msg_store)),
     try
         %% --- read action folds into the existing read models (seq 1) -------
         ReadBatch = [
@@ -121,27 +127,30 @@ run_suite(Conn) ->
         %% PG 检查点停住（不跳过任何一方的动作），read 的 DS 写已在重试前
         %% 生效（at-least-once），目标落库后重放收敛、检查点推进到页尾。
         NowMs = elib_dt:millisecond(),
-        TRevoke = <<"act-mixed-rev-", (integer_to_binary(Uid))/binary>>,
-        ok = insert_target(Conn, TRevoke, Uid, Peer, 1, NowMs - 60000),
-        TRead1 = integer_to_binary(elib_tsid:generate(msg_store)),
-        TRead2 = integer_to_binary(elib_tsid:generate(msg_store)),
+        %% Receipt request ids are globally unique (c2c_action_receipt dedup
+        %% key) — scope them per run with the fresh uid.
+        Req1 = <<"mixed-rev-1-", (integer_to_binary(Uid))/binary>>,
+        Req2 = <<"mixed-rev-2-", (integer_to_binary(Uid))/binary>>,
+        %% Staging conv_seq must sit above the conversation head: the read
+        %% notice rows allocate head+1 (personal_message_order_repo formal_tx),
+        %% so a static seq would collide with a later allocation.
+        Head0 = conversation_head(Conn, Uid, Peer),
+        ok = insert_target(Conn, TRevoke, Uid, Peer, Head0 + 1, NowMs - 60000),
         MixedBatch = [
             action_event(Partition, 5, read_event(Uid, Peer, Did, [TRead1])),
-            revoke_event(Partition, 6, TRevoke, <<"mixed-rev-1">>, NowMs - 60000, NowMs),
+            revoke_event(Partition, 6, TRevoke, Req1, NowMs - 60000, NowMs),
             action_event(Partition, 7, read_event(Uid, Peer, Did, [TRead2]))
         ],
         ?assertEqual(ok, project_batch(Partition, MixedBatch)),
         ?assertEqual({ok, 1}, read_row_count(Conn, TRead1, Uid)),
         ?assertEqual({ok, 1}, read_row_count(Conn, TRead2, Uid)),
-        ?assertMatch({ok, [_]}, receipt_row(Conn, <<"mixed-rev-1">>)),
+        ?assertMatch({ok, [_]}, receipt_row(Conn, Req1)),
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
 
         %% --- 混批 + 目标未落库: 整批重试不丢动作，检查点停住 ---------------
-        TPending = <<"act-mixed-pend-", (integer_to_binary(Uid))/binary>>,
-        TRead3 = integer_to_binary(elib_tsid:generate(msg_store)),
         PendingMixed = [
             action_event(Partition, 8, read_event(Uid, Peer, Did, [TRead3])),
-            revoke_event(Partition, 9, TPending, <<"mixed-rev-2">>, NowMs - 60000, NowMs)
+            revoke_event(Partition, 9, TPending, Req2, NowMs - 60000, NowMs)
         ],
         ?assertMatch(
             {error, {act_projection_failed, _, {act_target_pending, TPending}}},
@@ -152,13 +161,16 @@ run_suite(Conn) ->
         %% read 的 DS 写即时生效（at-least-once；重试侧幂等重放）。
         ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
         %% 目标落库后同一批重放收敛：revoke 走 duplicate receipt 幂等路径。
-        ok = insert_target(Conn, TPending, Uid, Peer, 2, NowMs - 60000),
+        Head1 = conversation_head(Conn, Uid, Peer),
+        ok = insert_target(Conn, TPending, Uid, Peer, Head1 + 1, NowMs - 60000),
         ?assertEqual(ok, project_batch(Partition, PendingMixed)),
-        ?assertMatch({ok, [_]}, receipt_row(Conn, <<"mixed-rev-2">>)),
+        ?assertMatch({ok, [_]}, receipt_row(Conn, Req2)),
         ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition))
     after
-        cleanup_rows(Conn, Uid, Peer, Did, Partition, [Target1, Target2, Target3])
+        cleanup_rows(Conn, Uid, Peer, Did, Partition, [
+            Target1, Target2, Target3, TRead1, TRead2, TRead3
+        ])
     end.
 
 project_batch(Partition, Events) ->
@@ -278,6 +290,32 @@ receipt_row(Conn, RequestId) ->
         <<"SELECT consumed_at FROM public.c2c_action_receipt WHERE request_id=$1">>,
         [RequestId]
     ).
+
+%% Same greatest-of head the c2c order guard / formal allocator read, so the
+%% staging targets inserted here never collide with a later allocation.
+conversation_head(Conn, Uid, Peer) ->
+    Key = msg_archive_repo:conv_key(<<"c2c">>, Uid, Peer),
+    {ok, [#{<<"head">> := Head}]} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT greatest("
+                " COALESCE((SELECT seq FROM public.msg_store_seq "
+                "   WHERE conv_key=$3::text),0),"
+                " COALESCE((SELECT max(conv_seq) FROM public.msg_store "
+                "   WHERE chat_type='c2c' AND conv_key=$3::text),0),"
+                " COALESCE((SELECT max(conv_seq) FROM public.msg_store_staging "
+                "   WHERE type='c2c' "
+                "   AND least(from_id,to_id)=least($1::bigint,$2::bigint) "
+                "   AND greatest(from_id,to_id)=greatest($1::bigint,$2::bigint)),0),"
+                " COALESCE((SELECT max(conv_seq) FROM public.msg_c2c "
+                "   WHERE least(from_id,to_id)=least($1::bigint,$2::bigint) "
+                "   AND greatest(from_id,to_id)=greatest($1::bigint,$2::bigint)),0)"
+                ") AS head"
+            >>,
+            [Uid, Peer, Key]
+        ),
+    Head.
 
 partition_key(Uid, Peer) ->
     <<"act:", (integer_to_binary(Uid))/binary, ":", (integer_to_binary(Peer))/binary>>.
