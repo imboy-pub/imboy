@@ -162,6 +162,53 @@ notify_order_paid_still_returns_ok_when_send_returns_unexpected_test_() ->
         end
     ).
 
+%% G-C01：退款反向同步 S2C 合同——action <<"channel_order_refunded">>，
+%% payload #{<<"channel_id">> => integer, <<"order_no">> => binary,
+%% <<"refund_at">> => 毫秒整数}；镜像 order_paid 投递模式（买家 [Uid]，no_save）。
+notify_order_refunded_sends_expected_payload_test_() ->
+    Before = elib_dt:millisecond(),
+    ?WITH_MECKS(
+        [
+            {msg_s2c_ds, [
+                {'send', 7, fun(
+                    0, [2002], <<"channel_order_refunded">>, <<>>, null, Payload, no_save
+                ) ->
+                    ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
+                    ?assertEqual(<<"ORD_REF_S2C">>, maps:get(<<"order_no">>, Payload)),
+                    RefundAt = maps:get(<<"refund_at">>, Payload),
+                    ?assert(is_integer(RefundAt)),
+                    ?assert(RefundAt >= Before),
+                    ok
+                end}
+            ]}
+        ],
+        fun() ->
+            Result = channel_logic_notify:notify_order_refunded(
+                11, <<"ORD_REF_S2C">>, 2002
+            ),
+            ?assertEqual(ok, Result),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+        end
+    ).
+
+notify_order_refunded_still_returns_ok_when_send_failed_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_s2c_ds, [
+                {'send', 7, fun(
+                    0, [2002], <<"channel_order_refunded">>, <<>>, null, _Payload, no_save
+                ) ->
+                    {error, notify_failed}
+                end}
+            ]}
+        ],
+        fun() ->
+            Result = channel_logic_notify:notify_order_refunded(11, <<"ORD_REF_S2C">>, 2002),
+            ?assertEqual(ok, Result),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+        end
+    ).
+
 notify_channel_deleted_still_returns_ok_when_send_failed_test_() ->
     ?WITH_MECKS(
         [

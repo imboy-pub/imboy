@@ -22,6 +22,10 @@ setup() ->
     meck:new(channel_order_ds, [no_link, passthrough]),
     meck:new(payment_transaction_ds, [no_link, passthrough]),
     meck:new(channel_ds, [no_link, passthrough]),
+    %% G-C01：non_strict——notify_order_refunded/3 尚未实现（RED 阶段）也能
+    %% 预设期望，使 RED 失败落在「finalize 成功但无 S2C」这一目标缺陷断言上。
+    meck:new(channel_logic_notify, [no_link, non_strict]),
+    meck:expect(channel_logic_notify, notify_order_refunded, fun(_, _, _) -> ok end),
     %% 默认：mark_refunding 成功（CAS 抢占成功）
     meck:expect(channel_order_ds, mark_refunding, fun(_OrderNo) -> {ok, 1} end),
     meck:expect(channel_order_ds, finalize_refund, fun(_, _, _) -> ok end),
@@ -51,6 +55,7 @@ cleanup(_) ->
     catch meck:unload(channel_order_ds),
     catch meck:unload(payment_transaction_ds),
     catch meck:unload(channel_ds),
+    catch meck:unload(channel_logic_notify),
     ok.
 
 refund_test_() ->
@@ -61,7 +66,10 @@ refund_test_() ->
         fun refund_notifies_payment_transaction/0,
         fun refund_already_refunded_returns_error/0,
         fun refund_already_refunding_returns_error/0,
-        fun admin_refund_uses_same_primitive/0
+        fun admin_refund_uses_same_primitive/0,
+        fun refund_finalize_emits_order_refunded_s2c/0,
+        fun refund_cas_failure_does_not_emit_s2c/0,
+        fun duplicate_refund_does_not_emit_s2c/0
     ]}.
 
 %% B-09 核心：并发退款，CAS 抢占只让一个通过
@@ -167,3 +175,52 @@ admin_refund_uses_same_primitive() ->
     %% 管理员退款也走了 mark_refunding → finalize_refund 链路
     ?assert(meck:called(channel_order_ds, mark_refunding, [?ORDER_NO])),
     ?assert(meck:called(channel_order_ds, finalize_refund, [?ORDER_NO, ?UID, <<"管理员退款"/utf8>>])).
+
+%%%===================================================================
+%%% G-C01：退款反向同步 S2C——finalize 成功后必须经 channel_logic_notify
+%%% 发 <<"channel_order_refunded">>（投递给订单买家/订阅者）。
+%%% CAS 失败（finalize not_found_or_not_refunding）/ 重复退款路径不 emit。
+%%%===================================================================
+
+expect_refunded_s2c_capture() ->
+    Pid = self(),
+    meck:expect(channel_logic_notify, notify_order_refunded, fun(ChannelId, OrderNo, Uid) ->
+        Pid ! {refunded_s2c, ChannelId, OrderNo, Uid},
+        ok
+    end).
+
+%% 退款 finalize 成功 → 发 channel_order_refunded S2C（买家收）
+refund_finalize_emits_order_refunded_s2c() ->
+    expect_refunded_s2c_capture(),
+    Result = channel_logic_order:refund_order(?UID, ?ORDER_NO),
+    ?assertEqual(ok, Result),
+    RefundAt =
+        receive
+            {refunded_s2c, ChannelId, OrderNo, Uid} ->
+                ?assertEqual(?CID, ChannelId),
+                ?assertEqual(?ORDER_NO, OrderNo),
+                ?assertEqual(?UID, Uid),
+                emitted
+        after 3000 ->
+            erlang:error(refunded_s2c_not_emitted)
+        end,
+    ?assertEqual(emitted, RefundAt).
+
+%% CAS 失败（finalize not_found_or_not_refunding）→ 不 emit
+refund_cas_failure_does_not_emit_s2c() ->
+    expect_refunded_s2c_capture(),
+    meck:expect(channel_order_ds, finalize_refund, fun(_, _, _) ->
+        {error, not_found_or_not_refunding}
+    end),
+    ?assertMatch(
+        {error, <<"订单状态异常，退款无法完成"/utf8>>},
+        channel_logic_order:refund_order(?UID, ?ORDER_NO)
+    ),
+    ?assertEqual(0, meck:num_calls(channel_logic_notify, notify_order_refunded, '_')).
+
+%% 重复退款（CAS 抢占失败 {ok, 0}）→ 不 emit
+duplicate_refund_does_not_emit_s2c() ->
+    expect_refunded_s2c_capture(),
+    meck:expect(channel_order_ds, mark_refunding, fun(_OrderNo) -> {ok, 0} end),
+    ?assertMatch({error, _}, channel_logic_order:refund_order(?UID, ?ORDER_NO)),
+    ?assertEqual(0, meck:num_calls(channel_logic_notify, notify_order_refunded, '_')).
