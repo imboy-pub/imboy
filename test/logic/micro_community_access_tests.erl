@@ -406,7 +406,7 @@ direct_s2c_payload_shapes_cannot_bypass_authorization_test_() ->
                     Envelope#{<<"payload">> => [{<<"notify_type">>, <<"ordinary">>}]}
                 )
             ),
-            ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed, [20, 7])),
+            ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [20, 7])),
             ?assertEqual(1, meck:num_calls(micro_community_access_repo, delivery_allowed_strict, [21, 7]))
         end
     ).
