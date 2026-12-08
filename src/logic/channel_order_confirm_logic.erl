@@ -54,11 +54,7 @@ confirm(Uid, OrderNo) ->
         {error, not_found} ->
             {error, <<"订单不存在"/utf8>>};
         {error, LookupReason} ->
-            {error, error_binary(LookupReason)};
-        {ok, _InvalidOrder} ->
-            {error, <<"订单不存在"/utf8>>};
-        _UnexpectedOrder ->
-            {error, <<"订单数据异常"/utf8>>}
+            {error, error_binary(LookupReason)}
     end.
 
 %% ===================================================================
@@ -161,8 +157,7 @@ recheck_after_race(Order) ->
 reload_transferred(OrderNo) ->
     case channel_order_ds:find_by_order_no(OrderNo) of
         {ok, Order} when is_map(Order) -> {ok, order_transfer(Order)};
-        {error, Reason} -> {error, error_binary(Reason)};
-        _Unexpected -> {error, <<"订单数据异常"/utf8>>}
+        {error, Reason} -> {error, error_binary(Reason)}
     end.
 
 %% payment_callback_logic:ensure_subscribed 同语义薄壳（源为私有函数，不改 L1）
@@ -193,8 +188,7 @@ callback_grace_minutes() ->
 -spec safe_int(binary()) -> integer().
 safe_int(B) ->
     try binary_to_integer(B) of
-        I when is_integer(I) -> I;
-        _ -> 0
+        I when is_integer(I) -> I
     catch
         _:_ -> 0
     end.
@@ -226,9 +220,7 @@ maybe_mark_expired(Order) ->
             case elib_dt:millisecond() >= Ms of
                 true -> Order#{<<"status">> => ?STATUS_EXPIRED};
                 false -> Order
-            end;
-        _ ->
-            Order
+            end
     end.
 
 %% PG timestamptz 经 epgsql 回来是 {{Y,M,D},{H,Mi,S}}（UTC）；注册了
