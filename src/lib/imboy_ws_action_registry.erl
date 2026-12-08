@@ -58,6 +58,14 @@
     %% M08 / C-04 方案A：设备 ACK 事件通道（sync.device_ack.v1 → Journal
     %% devack:{uid}:{did} 分区；处理链见 msg_journal_device_ack 模块文档）。
     {<<"c2c">>, <<"device_ack">>, msg_journal_device_ack, device_ack},
+    %% PG30-ACTIONS-24H（freeze v1，T-B）：C2C 已读/操作确认动作通道
+    %% （message.c2c.action.v1 → Journal act:{uid}:{peer} 分区，停库期间经
+    %% WAL 受理回执，恢复后由 msg_journal_c2c_action_projection 投影落 PG
+    %% 读模型；处理链见 msg_journal_c2c_action 模块文档）。route 名与既有
+    %% 实时路径（message_read / CLIENT_ACK）并存不互斥：payload.action
+    %% （read/ack）是语义权威，路由名仅是入口坐标。
+    {<<"c2c">>, <<"read_action">>, msg_journal_c2c_action, c2c_action},
+    {<<"c2c">>, <<"ack_action">>, msg_journal_c2c_action, c2c_action},
     {<<"c2g">>, <<"message_revoke">>, msg_c2g_logic, c2g_revoke},
     {<<"c2g">>, <<"message_revoke_ack">>, msg_c2g_logic, c2g_revoke_ack},
     {<<"c2g">>, <<"message_edit">>, msg_c2g_logic, c2g_edit},

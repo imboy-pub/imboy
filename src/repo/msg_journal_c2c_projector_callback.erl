@@ -11,6 +11,10 @@ M08 event-type routing: `c2c:` partitions keep the message staging projection
 `sync.device_ack.v1` events into public.device_sync_cursor with a monotonic
 CAS UPSERT. Decode failures on the devack lane are isolated (WARN + skip) and
 never halt the message projection lane sharing this consumer.
+PG30-ACTIONS-24H: `act:{uid}:{peer}` partitions (message.c2c.action.v1)
+dispatch to msg_journal_c2c_action_projection, which folds read/ack actions
+into the existing PG read models (idempotent DS replay) with the same
+WARN+skip isolation for undecodable events.
 """.
 -export([project_batch/3]).
 
@@ -32,6 +36,10 @@ project_batch(ConsumerId, Partition, Events) when
             project_c2g_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_control_projection:project/4
             );
+        <<"act:", _/binary>> ->
+            %% PG30-ACTIONS-24H（freeze v1）：C2C 已读/操作确认动作分区——
+            %% 独立回调折叠进既有 PG 读模型（复用 DS 函数，幂等重放）。
+            msg_journal_c2c_action_projection:project_batch(ConsumerId, Partition, Events);
         _ ->
             case is_devack_partition(Partition) of
                 true -> project_devack_batch(ConsumerId, Partition, Events);
