@@ -113,7 +113,10 @@ list_by_uid(Uid) ->
 list_by_channel(ChannelId) ->
     Tb = tablename(),
     %% Cache retained subscription facts; delivery checks current parent access.
-    Sql = <<"SELECT user_id FROM ", Tb/binary, " WHERE channel_id = $1 AND status = 1">>,
+    %% G-C11：付费频道且订单过期者不进订阅者列表（订单过期行保留在表上）。
+    Sql =
+        <<"SELECT user_id FROM ", Tb/binary, " cs WHERE cs.channel_id = $1 AND cs.status = 1",
+            (paid_expired_filter())/binary>>,
     elib_pg:query(Sql, [ChannelId]).
 
 %% @doc 分页查询频道的订阅者列表
@@ -136,7 +139,8 @@ list_by_channel(ChannelId, Cursor, Limit) when Cursor >= 0 ->
         " cs LEFT JOIN ",
         UTb/binary,
         " u ON u.id = cs.user_id "
-        "WHERE cs.channel_id = $1 AND cs.status = 1 "
+        "WHERE cs.channel_id = $1 AND cs.status = 1 ",
+        (paid_expired_filter())/binary,
         "ORDER BY cs.is_pinned DESC, cs.subscribed_at DESC, cs.id DESC "
         "LIMIT $2 OFFSET $3"
     >>,
@@ -303,7 +307,8 @@ count_unread(Uid) ->
     Access = organization_resource_access_repo:channel_predicate_sql(<<"cs.channel_id">>, <<"$1">>),
     Sql =
         <<"SELECT COALESCE(SUM(unread_count), 0) as total FROM ", Tb/binary,
-            " cs WHERE cs.user_id = $1 AND cs.status = 1 AND ", Access/binary>>,
+            " cs WHERE cs.user_id = $1 AND cs.status = 1 AND ", Access/binary,
+            (paid_expired_filter())/binary>>,
     case elib_pg:one(Sql, [Uid]) of
         {ok, #{<<"total">> := Total}} -> Total;
         _ -> 0
@@ -317,7 +322,7 @@ get_unread_count(ChannelId, Uid) ->
     Sql =
         <<"SELECT unread_count FROM ", Tb/binary,
             " cs WHERE cs.channel_id = $1 AND cs.user_id = $2 AND cs.status = 1 AND ",
-            Access/binary, " LIMIT 1">>,
+            Access/binary, (paid_expired_filter())/binary, " LIMIT 1">>,
     case elib_pg:one(Sql, [ChannelId, Uid]) of
         {ok, #{<<"unread_count">> := Count}} when is_integer(Count), Count >= 0 ->
             Count;
@@ -332,8 +337,8 @@ count_unread_channels(Uid) ->
     Access = organization_resource_access_repo:channel_predicate_sql(<<"cs.channel_id">>, <<"$1">>),
     Sql =
         <<"SELECT COUNT(*) as count FROM ", Tb/binary,
-            " cs WHERE cs.user_id = $1 AND cs.status = 1 AND unread_count > 0 AND ",
-            Access/binary>>,
+            " cs WHERE cs.user_id = $1 AND cs.status = 1 AND unread_count > 0 AND ", Access/binary,
+            (paid_expired_filter())/binary>>,
     case elib_pg:one(Sql, [Uid]) of
         {ok, #{<<"count">> := Count}} -> Count;
         _ -> 0
@@ -347,7 +352,7 @@ list_unread_by_uid(Uid) ->
     Sql =
         <<"SELECT channel_id, unread_count FROM ", Tb/binary,
             " cs WHERE cs.user_id = $1 AND cs.status = 1 AND unread_count > 0 AND ", Access/binary,
-            " ", "ORDER BY unread_count DESC, channel_id ASC">>,
+            (paid_expired_filter())/binary, " ORDER BY unread_count DESC, channel_id ASC">>,
     elib_pg:query(Sql, [Uid]).
 
 %% @doc 获取频道内所有订阅者的未读计数（包含 0）
@@ -360,7 +365,7 @@ list_unread_counts_by_channel(ChannelId) ->
     Sql =
         <<"SELECT user_id, unread_count FROM ", Tb/binary,
             " cs WHERE cs.channel_id = $1 AND cs.status = 1 AND ", Access/binary,
-            " ORDER BY cs.user_id ASC">>,
+            (paid_expired_filter())/binary, " ORDER BY cs.user_id ASC">>,
     elib_pg:query(Sql, [ChannelId]).
 
 %% @doc 检查用户是否订阅了频道
@@ -396,3 +401,22 @@ subscription_status(ChannelId, Uid) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% G-C11（2026-12-08 复审）：付费频道订单过期过滤片段（引用别名 cs）。
+%% 「有效订单」口径 = channel_order_repo:get_active_subscription/2 /
+%% has_purchased/2 的权威 SQL：channel_order.status = 1（paid）且
+%% (subscription_end_at IS NULL OR subscription_end_at > NOW())。
+%% 语义：付费频道（access_type=1）且无有效订单的订阅行，从「订阅者列表 /
+%% 未读统计」读面剔除；免费频道（access_type=0）与持有效订单者保留；
+%% 订阅行本身不删除（投递簿记），is_subscribed/2 的行存在性口径不变。
+%% 双重 NOT EXISTS 实现「频道不是（付费且无有效订单）」，免费频道短路放行。
+-spec paid_expired_filter() -> binary().
+paid_expired_filter() ->
+    <<
+        " AND NOT EXISTS (SELECT 1 FROM channel c WHERE c.id = cs.channel_id "
+        "AND c.access_type = 1 AND NOT EXISTS ("
+        "SELECT 1 FROM channel_order o WHERE o.channel_id = cs.channel_id "
+        "AND o.user_id = cs.user_id AND o.status = 1 "
+        "AND (o.subscription_end_at IS NULL OR o.subscription_end_at > NOW())"
+        ")) "
+    >>.
