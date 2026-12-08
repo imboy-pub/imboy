@@ -545,6 +545,10 @@ get_routes() ->
                 {"/api/v1/channel/order/cancel", channel_handler_order, #{action => cancel_order}},
                 % 退款必须置于 :order_no 通配之前，否则 "refund" 会被当作 order_no
                 {"/api/v1/channel/order/refund", channel_handler_order, #{action => refund_order}},
+                % 主动查单确认同理：必须置于 :order_no 通配之前
+                {"/api/v1/channel/order/confirm", channel_handler_order_confirm, #{
+                    action => confirm_order
+                }},
                 {"/api/v1/channel/orders/my", channel_handler_order, #{action => my_orders}},
                 {"/api/v1/channel/order/:order_no", channel_handler_order, #{action => get_order}},
                 {"/api/v1/channels/sync", channel_handler_admin, #{action => sync}},

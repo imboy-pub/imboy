@@ -81,12 +81,13 @@ stub_find(Order) ->
     meck:expect(channel_order_ds, find_by_order_no, fun(_OrderNo) -> {ok, Order} end).
 
 stub_find_sequence(First, Second) ->
-    meck:expect(channel_order_ds, find_by_order_no, meck:sequence([First, Second])).
+    %% 本仓 meck 为 sequence/4 形态：按调用次序依次返回 Sequence 值
+    meck:sequence(channel_order_ds, find_by_order_no, 1, [First, Second]).
 
 %% ── ① 网关返回支付成功 → pay/3（带回调同款宽限）+ 订阅 + 返回转换后订单 ──
 
 leg1_gateway_success_pays_and_subscribes() ->
-    stub_find_sequence(order(0, <<"alipay">>), order(1, <<"alipay">>)),
+    stub_find_sequence({ok, order(0, <<"alipay">>)}, {ok, order(1, <<"alipay">>)}),
     meck:expect(payment_gateway, query_order, fun(_Method, _OrderNo) ->
         {ok, #{trade_state => success, trade_no => <<"TR_1">>}}
     end),
@@ -100,10 +101,11 @@ leg1_gateway_success_pays_and_subscribes() ->
 
     %% pay/3 带回调同款宽限（默认 10080 分钟），payment_no 用网关 trade_no
     ?assertEqual(1, meck:num_calls(channel_order_ds, pay, '_')),
-    [{_OrderNo, PaymentData, Grace}] = [
+    [PayArgs] = [
         A
      || {_P, {channel_order_ds, pay, A}, _R} <- meck:history(channel_order_ds)
     ],
+    [_OrderNo, PaymentData, Grace] = PayArgs,
     ?assertEqual(?DEFAULT_GRACE_MINUTES, Grace),
     ?assertEqual(<<"TR_1">>, maps:get(payment_no, PaymentData)),
     ?assertEqual(<<"alipay">>, maps:get(payment_method, PaymentData)),
@@ -217,7 +219,7 @@ invalid_owner_is_treated_as_missing() ->
 %% ── 订阅失败：镜像 payment_callback_logic ensure_subscribed（错误日志+报错）──
 
 subscribe_failure_mirrors_ensure_subscribed() ->
-    stub_find_sequence(order(0, <<"alipay">>), order(1, <<"alipay">>)),
+    stub_find_sequence({ok, order(0, <<"alipay">>)}, {ok, order(1, <<"alipay">>)}),
     meck:expect(payment_gateway, query_order, fun(_M, _O) ->
         {ok, #{trade_state => success, trade_no => <<"TR_1">>}}
     end),
@@ -231,7 +233,7 @@ subscribe_failure_mirrors_ensure_subscribed() ->
 %% ── pay 竞态：not_found_or_expired 时复查，回调侧已入账 → 补订阅 + 返回 paid ──
 
 pay_race_order_already_paid_compensates() ->
-    stub_find_sequence(order(0, <<"alipay">>), order(1, <<"alipay">>)),
+    stub_find_sequence({ok, order(0, <<"alipay">>)}, {ok, order(1, <<"alipay">>)}),
     meck:expect(payment_gateway, query_order, fun(_M, _O) ->
         {ok, #{trade_state => success, trade_no => <<"TR_1">>}}
     end),
@@ -247,8 +249,8 @@ pay_race_order_already_paid_compensates() ->
 
 pay_race_still_pending_returns_honest_state() ->
     stub_find_sequence(
-        order(0, <<"alipay">>),
-        order(0, <<"alipay">>, past_expires_at())
+        {ok, order(0, <<"alipay">>)},
+        {ok, order(0, <<"alipay">>, past_expires_at())}
     ),
     meck:expect(payment_gateway, query_order, fun(_M, _O) ->
         {ok, #{trade_state => success, trade_no => <<"TR_1">>}}
