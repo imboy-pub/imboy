@@ -106,3 +106,10 @@
 - 提交: 本卡独立 commit（见 git log，test(enterprise/group) 主题）
 - 环境事实: PG(4323/Docker 卷) 曾 disk_full(53100)——已清本车道 63 个 disposable 库；`inttest_imboy%` 他车道库未碰
 - 下一步唯一动作: P05b 余卡——INT-20..23 参数矩阵（params-b.md :100 起顺次，复用 group/directory 骨架）
+
+## 2026-12-09T05:0xZ — CP-16
+
+- DONE: T-08/P05b 中段（INT-20/21 = EVD-019 21 例全绿 r3；CD-035 新账；CASE_CATALOG 264 行零占位）
+- IN_PROGRESS: T-08 余 INT-22/23（params-b.md :100 起两节：INT-22 files/governance 需复用 P04g S3 stub 确认流；INT-23 webhook/deliveries 自家方言分页）
+- 提交: 本卡独立 commit（test(enterprise/group) 主题）
+- 下一步唯一动作: P05b 尾卡——INT-22+INT-23 参数矩阵（先读 enterprise_asset_param_http_tests.erl S3 stub 配方再写 governance 正例）

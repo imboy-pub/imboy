@@ -192,3 +192,12 @@
 - INT-19：valid title→200 updated+DB 行+审计 group.updated(detail.title_changed=true)/空 body→400 empty_update/title 201B、intro 2001B、title null→400/未知键 allowlist 静默丢→200（ws/members 未被改写断言）/缺幂等键→400/重放存证（digest 具体群路径）/异 body→409
 - 环境事件：r2 首试 setup 失败 **PG 53100 disk_full**（`/tmp/intapi-cov-a1/p05b_r2.log` 首段；Docker 卷近满）——清 63 个本车道历史 `inttest_intbe02%` disposable 库（2.5GB，`/tmp/intapi-cov-a1/drop_stale_inttest.sql`）后复跑绿；`inttest_imboy%` 前缀=他车道产物**未碰**
 - RUN 累计 **240 例真 HTTP 绿**（219+21）；CASE_CATALOG 242 行零占位
+
+## EVD-019 — T-08/P05b INT-20 member_roles + INT-21 archive 21 例全绿（2026-12-09T05:0xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_group_roles_archive_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p05b2_r1.log`（20/21，INT-21-PARAM-002 真值修正）→ `p05b2_r2.log`（20/21，新 key 再归档实码 404 取证）→ **`p05b2_r3.log`（`All 21 tests passed.` MAKE_EXIT=0，双语义钉死版）**
+- 新文件：`test/api/enterprise_group_roles_archive_param_http_tests.erl`（INT-20×14 + INT-21×7=21；setup 经真实 INT-04 建 roles-group（H1+H2）与 archive-group（H1）双夹具）
+- INT-20：valid 单人 role=2→200 updated=1+DB group_member.role=2+审计 group.member_roles.set/缺 roles、空数组、非 list、entry 缺 ext、role=4 群主枚举、改群主→400/未映射→422 identity_not_mapped/EXT_H3 非本群成员→400（not_member 真值=invalid_request，r1 钉死）/未知群→404/重复同角色→unchanged 业务幂等/缺幂等键→400/重放存证/异 body→409
+- INT-21：归档本 App 群→200 archived=true+DB status=0+归属行 archived+审计 group.archived/**同 key 重放=存证回放原样 already=false；新 key 再归档=404（boundary active 过滤先于 logic，already=true 分支 HTTP 不可达→CD-035 新账）**/归档后 GET 详情 404 fail-closed 交叉实证/grp_human→400 not_group_owner_application/未知→404/缺幂等键→400/同 key 异 body→409（DELETE body 进 digest）
+- RUN 累计 **261 例真 HTTP 绿**（240+21）；CASE_CATALOG 264 行零占位；CD 表+CD-035
