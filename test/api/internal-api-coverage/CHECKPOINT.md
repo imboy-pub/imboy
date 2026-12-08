@@ -156,3 +156,10 @@
 - IN_PROGRESS: T-10 余 INT-35..42（INT-35/36 seats 写族、INT-37/38/39 workspaces 写/读改、INT-40/41/42 channels 写族）
 - 提交: 本卡独立 commit（test(enterprise/cs) 主题）
 - 下一步唯一动作: P07b——INT-35+INT-36 customer-service seats 写族参数矩阵（create 幂等快照+额度 409+PATCH 部分）
+
+## 2026-12-09T06:3xZ — CP-23
+
+- DONE: T-10/P07b（INT-35/36 = EVD-026 19 例 r3 全绿；customer_service_event 审计表+额度门先于 duplicate 两真值）
+- IN_PROGRESS: T-10 余 INT-37..42（INT-37/38/39 workspaces 写族、INT-40/41/42 channels 写族）
+- 提交: 本卡独立 commit（test(enterprise/cs) 主题）
+- 下一步唯一动作: P07c——INT-37+INT-38+INT-39 workspaces 写族参数矩阵（POST/PATCH/DELETE 全生命周期）

@@ -260,3 +260,13 @@
 - INT-33：默认 limit=50+item 五键+行集含 995701/limit 别名 200/page_size 0、101/别名同传/垃圾 cursor→400/**未知 query 键即 400**（本族方言）/**读也计数 seat.read usage bump DB 断言**
 - INT-34：seed 详情（enabled=true/max_concurrent=3 全断言）/未知 404/**org 域外 995702→404 no-oracle**/非数字段 400/**query validated-then-ignored（page_size=101 详情也 400）**
 - RUN 累计 **357 例真 HTTP 绿**（344+13）；CASE_CATALOG 360 行零占位
+
+## EVD-026 — T-10/P07b INT-35 seats 创建 + INT-36 CAS 更新 19 例全绿（2026-12-09T06:3xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_cs_seat_write_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p07b_r1.log`（16/19：审计表+duplicate 真值两修正）→ `p07b_r2.log`（17/19：审计表字符串锚未中）→ **`p07b_r3.log`（`All 19 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_cs_seat_write_param_http_tests.erl`（INT-35×11 + INT-36×8=19；setup 另种 995703 第二 CS 身份+customer_service_seat_limit=1 额度线）
+- 真值沉淀：**CS 族审计落 `customer_service_event` 表**（business_identity_id 定位，非 enterprise_audit_event）；**额度门先于 duplicate 检测**（enabled 重复创建=409 seat_limit_exceeded，23505 不可达）；无 seat_limit 行=unlimited
+- INT-35：valid 默认（enabled=true/max=1）+DB+审计/缺双键 400/未知 ws、identity 404/max 0 400/**额度满 409 seat_limit_exceeded**/缺幂等键 400/重放存证/异 body 409
+- INT-36：CAS v1→2（max=5+version=2+DB+审计）/双缺 body 400/缺 expected_version、workspace_id 400/**版本不符 409 version_conflict**/max 0 400/未知 404/重放存证
+- RUN 累计 **376 例真 HTTP 绿**（357+19）；CASE_CATALOG 379 行零占位
