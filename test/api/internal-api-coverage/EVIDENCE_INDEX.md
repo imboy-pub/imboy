@@ -172,3 +172,12 @@
 - 覆盖：E2E seed（issue_tx/8 直种未来过期行）→ 200 **裸五字段 payload**（无信封；org/app/user/external/consumed_at 全断言）+consumed_at 落库+audit oa.sso.exchanged 同事务/重放已消费→404（NEG-03 拒绝非回放）+**零新审计行**/缺三键、坏前缀、code 7B、http:// redirect、#fragment、nonce 15B→400/未知 code、redirect 错配、过期→404（NEG-01 no-oracle）
 - single_use 语义实证：全套件零 Idempotency-Key 头照常走完（豁免 gate）；重放=404 拒绝而非存证回放——与 required 幂等族（replay 原样）形成两族对照
 - **T-07 终态：INT-01..14 全收口 151 例**（7+15+26+13+17+26+19+15+13=151）；RUN 累计 204 例真 HTTP 绿（system 腿 53+App 腿 151）
+
+## EVD-017 — T-08/P05a INT-15 revoke + INT-16 directory 分页 15 例全绿（2026-12-09T03:5xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_identity_revoke_directory_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p05a_r1.log`（`All 15 tests passed.`，MAKE_EXIT=0——**净稿首跑全绿**）
+- 新文件：`test/api/enterprise_identity_revoke_directory_param_http_tests.erl`（INT-15×8 + INT-16×7）
+- INT-15：bind-then-revoke（bind_tx 临时 ext↔ALICE）→200 removed+revoked=true+软删行 status=removed+审计 identity.mapping.revoked/缺/非 binary/257B→400/未知→404 no-oracle/缺幂等键 400/重放存证/异 body 409
+- INT-16：valid 默认页（items+page_size=50+has_more+next_cursor 全断言）/page_size 0/101/字符串→400/ws_id 负数→400/垃圾 cursor→400（CURSOR-V2 不回显原因）/valid ws 过滤→200 页形
+- IDEFC-001/002（ibs_ 域 500+workspace 过滤失效）留 P10 ibs_ 卡复现——本卡 App 域先钉

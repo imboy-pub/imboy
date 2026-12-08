@@ -2,6 +2,12 @@
 
 > 每轮结束由 A0 更新。格式：时间戳 + 已完成卡 + 当前在途 + 下一步唯一动作。
 
+## 2026-12-09T04:0xZ — CP-14
+
+- DONE: **P05a INT-15+16 15/15 全绿**（EVD-017，净稿首跑）；CASE_CATALOG 221 行零占位；T-08 起步
+- IN_PROGRESS: T-08 余 INT-17..23
+- 下一步唯一动作: P05b——INT-17..19 或按 params-b 顺次推进；写卡前 `git -C /private/tmp/imboy-intapi-cov status` 核现场
+
 ## 2026-12-09T03:3xZ — CP-13
 
 - DONE: **P04i INT-14 13/13 全绿（EVD-016）——T-07 全收口：INT-01..14=151 例**（EVD-008..016 九卡）；CASE_CATALOG 206 行零占位；RUN 累计 204 例真 HTTP 绿（P09 system 53 + T-07 App 151）
