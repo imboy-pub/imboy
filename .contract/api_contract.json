@@ -6238,21 +6238,21 @@
         "action": "in_denylist",
         "sources": [
           "src/logic/msg_c2c_logic.erl:153",
-          "src/logic/msg_c2c_logic.erl:1392",
+          "src/logic/msg_c2c_logic.erl:1387",
           "src/logic/webrtc_ws_logic.erl:69"
         ]
       },
       {
         "action": "internal_error",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:829",
-          "src/logic/msg_c2c_logic.erl:934",
-          "src/logic/msg_c2c_logic.erl:1118",
-          "src/logic/msg_c2c_logic.erl:1195",
-          "src/logic/msg_c2c_logic.erl:1237",
-          "src/logic/msg_c2c_logic.erl:1452",
-          "src/logic/msg_c2c_logic.erl:1502",
-          "src/logic/msg_c2c_logic.erl:1521",
+          "src/logic/msg_c2c_logic.erl:824",
+          "src/logic/msg_c2c_logic.erl:929",
+          "src/logic/msg_c2c_logic.erl:1113",
+          "src/logic/msg_c2c_logic.erl:1190",
+          "src/logic/msg_c2c_logic.erl:1232",
+          "src/logic/msg_c2c_logic.erl:1447",
+          "src/logic/msg_c2c_logic.erl:1497",
+          "src/logic/msg_c2c_logic.erl:1516",
           "src/logic/msg_c2g_logic.erl:828",
           "src/logic/msg_c2g_logic.erl:1014",
           "src/logic/msg_c2s_logic.erl:164",
@@ -6274,17 +6274,17 @@
       {
         "action": "invalid_operation",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:1379"
+          "src/logic/msg_c2c_logic.erl:1374"
         ]
       },
       {
         "action": "msg_not_found",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:555",
-          "src/logic/msg_c2c_logic.erl:563",
-          "src/logic/msg_c2c_logic.erl:826",
-          "src/logic/msg_c2c_logic.erl:932",
-          "src/logic/msg_c2c_logic.erl:1106",
+          "src/logic/msg_c2c_logic.erl:550",
+          "src/logic/msg_c2c_logic.erl:558",
+          "src/logic/msg_c2c_logic.erl:821",
+          "src/logic/msg_c2c_logic.erl:927",
+          "src/logic/msg_c2c_logic.erl:1101",
           "src/logic/msg_c2g_logic.erl:399",
           "src/logic/msg_c2g_logic.erl:826",
           "src/logic/msg_c2g_logic.erl:1011",
