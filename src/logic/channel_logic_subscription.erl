@@ -35,7 +35,7 @@ subscribe(Uid, ChannelIdBin) ->
         0 ->
             {error, <<"频道不存在"/utf8>>};
         _ ->
-            case channel_ds:find_by_id(ChannelId, <<"id,access_type,join_policy">>) of
+            case channel_ds:find_by_id(ChannelId, <<"id,access_type,join_policy,status">>) of
                 {error, _} ->
                     {error, <<"频道不存在"/utf8>>};
                 Channel when is_map(Channel), map_size(Channel) =:= 0 ->
@@ -43,10 +43,18 @@ subscribe(Uid, ChannelIdBin) ->
                     % not-found 语义对齐（spec：未知频道折叠为 code 1 频道不存在）。
                     {error, <<"频道不存在"/utf8>>};
                 Channel when is_map(Channel) ->
-                    %% T7 归档写守卫（R3 #11）：订阅写前置检查
-                    case channel_logic_common:guard_channel_writable(ChannelId) of
-                        {error, Reason0} -> {error, Reason0};
-                        ok -> subscribe_by_join_policy(Uid, ChannelId, Channel)
+                    %% G-C13（subscribe 腿）：channel.status≠1（禁用/删除）拒绝
+                    %% 订阅——与 ensure_channel_content_access / create_order 的
+                    %% status 口径一致（workspace 归档另由 980 守卫把守）。
+                    case maps:get(<<"status">>, Channel, 1) of
+                        1 ->
+                            %% T7 归档写守卫（R3 #11）：订阅写前置检查
+                            case channel_logic_common:guard_channel_writable(ChannelId) of
+                                {error, Reason0} -> {error, Reason0};
+                                ok -> subscribe_by_join_policy(Uid, ChannelId, Channel)
+                            end;
+                        _ ->
+                            {error, <<"频道已禁用或删除"/utf8>>}
                     end;
                 _Unexpected ->
                     {error, <<"频道不存在"/utf8>>}
@@ -61,22 +69,47 @@ subscribe_by_join_policy(Uid, ChannelId, Channel) ->
     JoinPolicy = maps:get(<<"join_policy">>, Channel, 0),
     case JoinPolicy of
         1 ->
-            subscribe_private_channel(Uid, ChannelId);
+            %% G-C12：付费频道（access_type=1）不得借邀请通道直连落免费订阅行
+            case paid_channel_direct_guard(Channel) of
+                ok -> subscribe_private_channel(Uid, ChannelId);
+                {error, _GuardReason} = GuardError -> GuardError
+            end;
         2 ->
             {error, {?ERR_CHANNEL_JOIN_POLICY_UNAVAILABLE, <<"该加入策略暂未开放"/utf8>>}};
         3 ->
+            %% jp=3 走 subscribe_paid_channel：has_purchased 是唯一权益门，
+            %% access_type=1 属正常付费组合，不做 G-C12 复查。
             subscribe_paid_channel(Uid, ChannelId);
         _ ->
-            case channel_ds:subscribe(ChannelId, Uid) of
+            %% G-C12：付费频道（access_type=1）不得从免费 join_policy 直连
+            %% 落免费订阅行——DB CHECK（迁移 00000072
+            %% chk_channel_no_free_purchase）只拦「免费+购买」方向，
+            %% 「付费+免费」组合无 DB 防线；内容读取另有 has_purchased 门
+            %% （权益不泄漏），但放行会污染订阅行口径（订阅列表/通知面）。
+            case paid_channel_direct_guard(Channel) of
                 ok ->
-                    channel_logic_notify:notify_channel_subscribed(ChannelId, Uid),
-                    ok;
-                {error, {Code, _} = Coded} when is_integer(Code) ->
-                    %% 归档守卫（980）等稳定错误码保留 tuple 供 handler envelope 映射
-                    {error, Coded};
-                {error, Reason} ->
-                    {error, elib_cnv:safe_to_binary(Reason)}
+                    case channel_ds:subscribe(ChannelId, Uid) of
+                        ok ->
+                            channel_logic_notify:notify_channel_subscribed(ChannelId, Uid),
+                            ok;
+                        {error, {Code, _} = Coded} when is_integer(Code) ->
+                            %% 归档守卫（980）等稳定错误码保留 tuple 供 handler envelope 映射
+                            {error, Coded};
+                        {error, Reason} ->
+                            {error, elib_cnv:safe_to_binary(Reason)}
+                    end;
+                {error, _GuardReason} = GuardError ->
+                    GuardError
             end
+    end.
+
+-spec paid_channel_direct_guard(map()) -> ok | {error, {integer(), binary()}}.
+paid_channel_direct_guard(Channel) ->
+    case maps:get(<<"access_type">>, Channel, 0) of
+        1 ->
+            {error, {?ERR_CHANNEL_PURCHASE_REQUIRED, <<"付费频道需要先购买"/utf8>>}};
+        _ ->
+            ok
     end.
 
 -spec subscribe_private_channel(integer(), integer()) ->
