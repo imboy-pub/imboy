@@ -63,6 +63,8 @@
 %% 订阅状态
 -define(SUB_TRIAL, 0).
 -define(SUB_ACTIVE, 1).
+%% [DEAD-CODE][G-B04] 保留不删：SUB_EXPIRED(2) 当前无写入点（到期永不失效，
+%% 读时惰性判定见 sub_expired/1 与 billing_subscription_repo:find_active_by_tenant）。
 -define(SUB_EXPIRED, 2).
 -define(SUB_CANCELLED, 3).
 
@@ -203,6 +205,7 @@ subscribe(TenantId, PlanId, Opts) ->
                 <<"current_period_start">> => {raw, <<"NOW()">>},
                 <<"current_period_end">> =>
                     {raw, ts_ms_to_sql(EndMs)},
+                %% [DEAD-CODE][G-B04] auto_renew 仅写不读（无自动扣款消费方），保留字段
                 <<"auto_renew">> => maps:get(auto_renew, Opts, true)
             },
             case billing_subscription_ds:create(Data) of
@@ -334,6 +337,7 @@ cancel(SubId) ->
     case
         billing_subscription_ds:update(
             SubId,
+            %% [DEAD-CODE][G-B04] auto_renew 仅写不读（无自动扣款消费方），保留字段
             #{<<"status">> => ?SUB_CANCELLED, <<"auto_renew">> => false}
         )
     of
@@ -400,23 +404,29 @@ check_quota(SubId, Metric, Period0) ->
         true ->
             {error, <<"订阅不存在"/utf8>>};
         false ->
-            Period = resolve_period(Period0),
-            Limit = quota_limit(Sub, Metric),
-            Used = billing_usage_ds:get_used(SubId, Metric, Period),
-            Unlimited = Limit < 0,
-            Remaining =
-                case Unlimited of
-                    true -> -1;
-                    false -> max(0, Limit - Used)
-                end,
-            {ok, #{
-                <<"metric">> => Metric,
-                <<"limit">> => Limit,
-                <<"used">> => Used,
-                <<"remaining">> => Remaining,
-                <<"unlimited">> => Unlimited,
-                <<"exceeded">> => (not Unlimited) andalso Used >= Limit
-            }}
+            case sub_expired(Sub) of
+                true ->
+                    %% G-B04 读时惰性过期：到期订阅配额读视图同口径拒绝
+                    {error, <<"订阅已到期"/utf8>>};
+                false ->
+                    Period = resolve_period(Period0),
+                    Limit = quota_limit(Sub, Metric),
+                    Used = billing_usage_ds:get_used(SubId, Metric, Period),
+                    Unlimited = Limit < 0,
+                    Remaining =
+                        case Unlimited of
+                            true -> -1;
+                            false -> max(0, Limit - Used)
+                        end,
+                    {ok, #{
+                        <<"metric">> => Metric,
+                        <<"limit">> => Limit,
+                        <<"used">> => Used,
+                        <<"remaining">> => Remaining,
+                        <<"unlimited">> => Unlimited,
+                        <<"exceeded">> => (not Unlimited) andalso Used >= Limit
+                    }}
+            end
     end.
 
 %%===================================================================
@@ -633,19 +643,34 @@ check_quota_with_delta(SubId, Metric, Period, Delta) ->
         true ->
             {error, <<"订阅不存在"/utf8>>};
         false ->
-            Limit = quota_limit(Sub, Metric),
-            case Limit < 0 of
+            case sub_expired(Sub) of
                 true ->
-                    %% 不限量
-                    ok;
+                    %% G-B04 读时惰性过期：到期订阅停计量（行内 status 不写改）
+                    {error, <<"订阅已到期，不可用量上报"/utf8>>};
                 false ->
-                    Used = billing_usage_ds:get_used(SubId, Metric, Period),
-                    case Used + Delta > Limit of
-                        true -> {error, quota_exceeded};
-                        false -> ok
+                    Limit = quota_limit(Sub, Metric),
+                    case Limit < 0 of
+                        true ->
+                            %% 不限量
+                            ok;
+                        false ->
+                            Used = billing_usage_ds:get_used(SubId, Metric, Period),
+                            case Used + Delta > Limit of
+                                true -> {error, quota_exceeded};
+                                false -> ok
+                            end
                     end
             end
     end.
+
+%% @doc 订阅是否已到期（G-B04 读时惰性过期）：current_period_end < now 即到期。
+%% current_period_end 缺失（0/NULL）= 历史行无周期口径，不判过期（不扩大误杀面）。
+%% 惰性方案：不加定时任务、不写 status、不删代码。
+-spec sub_expired(map()) -> boolean().
+sub_expired(Sub) ->
+    EndMs = period_field_ms(Sub, <<"current_period_end">>),
+    NowMs = erlang:system_time(millisecond),
+    EndMs > 0 andalso EndMs < NowMs.
 
 %% @doc 从订阅取套餐配额上限：读套餐 quota_config[Metric]，无则 -1（不限）
 -spec quota_limit(map(), binary()) -> integer().
