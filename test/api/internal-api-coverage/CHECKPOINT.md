@@ -128,3 +128,10 @@
 - IN_PROGRESS: T-09 余 INT-26..32（params-b.md :211 起顺次：INT-26/27 groups 列表+成员、INT-28/29 projects、INT-30/31 channels、INT-32 webhook test-delivery）
 - 提交: 本卡独立 commit（test(enterprise/workspace) 主题）
 - 下一步唯一动作: P06b——INT-26+INT-27 参数矩阵（GET /groups 列表 + GET /groups/{id}/members）
+
+## 2026-12-09T05:5xZ — CP-19
+
+- DONE: T-09/P06b（INT-26/27 = EVD-022 14 例净稿全绿；归属可见性+跨群游标拒两关键语义实证）
+- IN_PROGRESS: T-09 余 INT-28..32（params-b.md :245 起：INT-28/29 projects、INT-30/31 channels、INT-32 webhook test-delivery）
+- 提交: 本卡独立 commit（test(enterprise/group) 主题）
+- 下一步唯一动作: P06c——INT-28+INT-29 projects 参数矩阵（workspace_id 必填/status 枚举/游标 filter 双绑定）

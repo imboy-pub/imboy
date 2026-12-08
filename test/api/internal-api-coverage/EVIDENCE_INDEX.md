@@ -220,3 +220,13 @@
 - INT-25：ws_a1/ws_a2 详情五键/未知 995300999→404/非数字段→400/**foreign ws_b1→404 no-oracle 钉死**（locate SQL `WHERE id AND organization_id AND status='active'` deny-precedence，边界 403 分支本 op 不可达——r1 实证+代码链）
 - 复核项（非缺陷）：params-b 冻结表注释「行集被 Grant 覆盖 W 收窄」与实际 SQL 仅 org 过滤有出入（既有盘点已列检查项，本卡行为实证=org 级过滤）
 - RUN 累计 **298 例真 HTTP 绿**（287+11）；CASE_CATALOG 301 行零占位
+
+## EVD-022 — T-09/P06b INT-26 groups 列表 + INT-27 群成员页 14 例全绿（2026-12-09T05:5xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_group_list_members_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p06b_r1.log`（首试 bit-syntax 段内本地调用语法错→绑变量修后 **`All 14 tests passed.` MAKE_EXIT=0 净稿全绿**）
+- 新文件：`test/api/enterprise_group_list_members_param_http_tests.erl`（INT-26×6 + INT-27×8=14；setup 经真实 INT-04 建 G_A(H1+H2)/G_B(H1) 双夹具）
+- INT-26：默认 limit=50+envelope 四键+item 五键/**行集定义实证：INT-04 建群在列、harness grp_human（无 origin 行）不在列**（BE06 N-5 归属可见性）/page_size 0、101/别名同传/垃圾 cursor→400
+- INT-27：默认页含 owner user_id role=4 行/limit=1 别名→200/page_size 101/垃圾 cursor→400/**游标 filter 绑定 group_id：同群复用 200、跨群（G_A cursor 打 G_B）→400**（filter 绑定拒实证）/未知群 404/非数字段 400
+- 复用配方：**bit syntax 段内不可本地函数调用/不可 fun 变量调用**（remote 形或先绑变量）；游标拼 query 须 percent-encode
+- RUN 累计 **312 例真 HTTP 绿**（298+14）；CASE_CATALOG 315 行零占位

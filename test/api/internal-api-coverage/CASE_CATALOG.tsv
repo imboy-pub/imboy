@@ -299,3 +299,17 @@ INT-25-PARAM-002	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterp
 INT-25-PARAM-003	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
 INT-25-PARAM-004	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
 INT-25-PARAM-005	INT	GET	/api/internal/v1/workspaces/{workspace_id}	PARAM	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	EVD-021
+INT-26-PARAM-001	INT	GET	/api/internal/v1/groups	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-26-PARAM-002	INT	GET	/api/internal/v1/groups	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-26-PARAM-003	INT	GET	/api/internal/v1/groups	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-26-PARAM-004	INT	GET	/api/internal/v1/groups	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-26-PARAM-005	INT	GET	/api/internal/v1/groups	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-26-PARAM-006	INT	GET	/api/internal/v1/groups	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-001	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-002	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-003	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-004	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-005	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-006	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-007	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
+INT-27-PARAM-008	INT	GET	/api/internal/v1/groups/{group_id}/members	PARAM	enterprise_group_list_members_param_http_tests.erl	EXECUTED_PASS	EVD-022
