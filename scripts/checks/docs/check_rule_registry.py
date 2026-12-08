@@ -13,8 +13,9 @@ import sys
 
 import yaml
 
-VALID_LEVELS = {"ci_blocking", "local_advisory", "review_required", "planned"}
+VALID_LEVELS = {"ci_blocking", "local_advisory", "review_required", "planned", "retired"}
 VALID_STATUSES = {"active", "planned", "retired"}
+VALID_PRIORITIES = {"P0", "P1", "P2"}
 
 
 def load_yaml(path: Path):
@@ -63,8 +64,8 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
     except (OSError, yaml.YAMLError) as exc:
         return [f"registry cannot be loaded: {exc}"]
 
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
-        return ["registry schema_version must be 1"]
+    if not isinstance(data, dict) or data.get("schema_version") != 2:
+        return ["registry schema_version must be 2"]
     for key in ("authority", "governance", "exceptions"):
         ref = data.get(key)
         path = resolve_repo_path(ref, roots)
@@ -94,6 +95,17 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
             errors.append(f"{label} {rule_id}: title is required")
         if not isinstance(rule.get("owner"), str) or not rule["owner"].strip():
             errors.append(f"{label} {rule_id}: owner is required")
+        priority = rule.get("priority")
+        if priority not in VALID_PRIORITIES:
+            errors.append(f"{label} {rule_id}: invalid or missing priority {priority!r}")
+        scope = rule.get("scope")
+        if not isinstance(scope, str) or not scope.strip():
+            errors.append(f"{label} {rule_id}: scope must be a non-empty string")
+        rationale = rule.get("rationale")
+        if not isinstance(rationale, str) or len(rationale.strip()) < 20:
+            errors.append(f"{label} {rule_id}: rationale must explain value/problem in at least 20 characters")
+        if isinstance(rule.get("source"), list):
+            errors.append(f"{label} {rule_id}: source must identify one authoritative file, not a list")
 
         source = rule.get("source")
         source_path = resolve_repo_path(source, roots)
@@ -109,8 +121,10 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
             errors.append(f"{label} {rule_id}: invalid enforcement level {level!r}")
         if status == "planned" and level != "planned":
             errors.append(f"{label} {rule_id}: planned rule must use planned enforcement level")
-        if status == "active" and level == "planned":
-            errors.append(f"{label} {rule_id}: active rule cannot use planned enforcement level")
+        if status == "active" and level in {"planned", "retired"}:
+            errors.append(f"{label} {rule_id}: active rule cannot use {level} enforcement level")
+        if status == "retired" and level != "retired":
+            errors.append(f"{label} {rule_id}: retired rule must use retired enforcement level")
 
         workflow = enforcement.get("workflow")
         if workflow:
@@ -130,29 +144,44 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
                             errors.append(f"{label} {rule_id}: job {job!r} missing from {workflow}")
 
         evidence = enforcement.get("evidence", [])
-        if evidence:
-            if not isinstance(evidence, list):
-                errors.append(f"{label} {rule_id}: evidence must be a list")
-            else:
-                for item in evidence:
-                    if not isinstance(item, dict) or len(item) != 1:
-                        errors.append(f"{label} {rule_id}: invalid evidence entry {item!r}")
-                        continue
-                    repo_name, workflow_name = next(iter(item.items()))
-                    repo_key = {"imboy": "imboy", "imboyapp": "imboyapp",
-                                "imboyadmin": "imboyadmin"}.get(repo_name)
-                    if repo_key is None:
-                        errors.append(f"{label} {rule_id}: unknown evidence repository {repo_name!r}")
-                        continue
-                    workflow_root = (roots[repo_key] / ".github" / "workflows").resolve()
-                    evidence_path = (workflow_root / workflow_name).resolve()
-                    if not evidence_path.is_relative_to(workflow_root) or not evidence_path.is_file():
-                        errors.append(
-                            f"{label} {rule_id}: evidence workflow missing or outside workflow directory: "
-                            f"{repo_name}/{workflow_name}"
-                        )
+        if not isinstance(evidence, list):
+            errors.append(f"{label} {rule_id}: evidence must be a list")
+        else:
+            for item in evidence:
+                if not isinstance(item, dict) or set(item) != {"repo", "workflow", "job"}:
+                    errors.append(
+                        f"{label} {rule_id}: evidence entries must contain exactly repo/workflow/job: {item!r}"
+                    )
+                    continue
+                repo_key = {"imboy": "imboy", "imboyapp": "imboyapp",
+                            "imboyadmin": "imboyadmin"}.get(item.get("repo"))
+                if repo_key is None:
+                    errors.append(f"{label} {rule_id}: unknown evidence repository {item.get('repo')!r}")
+                    continue
+                workflow_name = item.get("workflow")
+                workflow_root = (roots[repo_key] / ".github" / "workflows").resolve()
+                evidence_path = (workflow_root / str(workflow_name)).resolve()
+                if not evidence_path.is_relative_to(workflow_root) or not evidence_path.is_file():
+                    errors.append(
+                        f"{label} {rule_id}: evidence workflow missing or outside workflow directory: "
+                        f"{item.get('repo')}/{workflow_name}"
+                    )
+                    continue
+                try:
+                    evidence_data = load_yaml(evidence_path)
+                except (OSError, yaml.YAMLError) as exc:
+                    errors.append(f"{label} {rule_id}: evidence workflow YAML invalid: {exc}")
+                    continue
+                jobs = evidence_data.get("jobs", {}) if isinstance(evidence_data, dict) else {}
+                if not isinstance(item.get("job"), str) or item["job"] not in jobs:
+                    errors.append(
+                        f"{label} {rule_id}: evidence job {item.get('job')!r} missing from "
+                        f"{item.get('repo')}/{workflow_name}"
+                    )
 
         command = enforcement.get("command")
+        command_path = None
+        command_error = None
         if command:
             command_path, command_error = parse_command(command)
             if command_error:
@@ -176,13 +205,27 @@ def validate_registry(registry_path: Path, roots: dict[str, Path], today: date |
                     if path is None or not path.is_file():
                         errors.append(f"{label} {rule_id}: command entrypoint missing: {command_path}")
 
-        if level == "ci_blocking" and not any((workflow, evidence, command)):
-            errors.append(f"{label} {rule_id}: ci_blocking rule needs a workflow, evidence, or command mapping")
+        has_local_workflow = bool(workflow and enforcement.get("job"))
+        has_verified_evidence = bool(evidence) and isinstance(evidence, list) and all(
+            isinstance(item, dict) and set(item) == {"repo", "workflow", "job"} for item in evidence
+        )
+        if level == "ci_blocking" and not (has_local_workflow or has_verified_evidence or command_path):
+            errors.append(
+                f"{label} {rule_id}: ci_blocking requires a verified workflow+job, "
+                "cross-repository workflow+job evidence, or a supported command entrypoint"
+            )
+        if level == "ci_blocking" and command and command_path is None and command_error is None:
+            errors.append(f"{label} {rule_id}: unsupported enforcement command syntax")
 
     return errors
 
 
 def validate_exceptions(ledger: Path, known_rule_ids: set[str], today: date | None = None) -> list[str]:
+    """Validate the strict 10-column exception ledger.
+
+    Columns: PR, Date, Rule ID, Exact scope, Rationale, Compensating control,
+    Owner, Approver, Review by (YYYY-MM-DD), Status.
+    """
     today = today or date.today()
     try:
         lines = ledger.read_text(encoding="utf-8").splitlines()
@@ -190,44 +233,57 @@ def validate_exceptions(ledger: Path, known_rule_ids: set[str], today: date | No
         return [f"exception ledger cannot be read: {exc}"]
 
     errors: list[str] = []
+    header_seen = False
     for line_no, line in enumerate(lines, start=1):
         if not line.startswith("|") or line.startswith("|---"):
             continue
         cells = [cell.strip() for cell in line.strip("|").split("|")]
-        if not cells or cells[0] == "PR":
+        if cells and cells[0] == "PR":
+            header_seen = True
+            if len(cells) != 10:
+                errors.append(f"ledger line {line_no}: exception header must contain 10 columns")
             continue
-        if len(cells) < 8 or cells[0] == "—":
+        if not cells or cells[0] == "—":
             continue
-        pr, raw_date, rule_id, scope, rationale, reviewers, condition, status = cells[:8]
-        if status.lower() not in {"active", "closed", "retired"}:
+        if len(cells) != 10:
+            errors.append(f"ledger line {line_no}: exception row must contain 10 columns")
+            continue
+
+        pr, raw_date, rule_id, scope, rationale, compensating, owner, approver, review_by, status = cells
+        status = status.lower()
+        if status not in {"active", "closed", "retired"}:
             errors.append(f"ledger line {line_no}: invalid exception status {status!r}")
+            continue
         if rule_id.startswith("IMBOY-") and rule_id not in known_rule_ids:
             errors.append(f"ledger line {line_no}: unknown rule id {rule_id!r}")
-        if status.lower() == "active":
-            if not all((pr, raw_date, rule_id, scope, rationale, reviewers, condition)):
-                errors.append(f"ledger line {line_no}: active exception has incomplete fields")
-            try:
-                recorded = date.fromisoformat(raw_date)
-                if recorded > today:
-                    errors.append(f"ledger line {line_no}: exception date is in the future")
-            except ValueError:
-                errors.append(f"ledger line {line_no}: date must use YYYY-MM-DD")
-            match = re.search(r"(?:review by|复审日期)[:： ]*(\d{4}-\d{2}-\d{2})", condition, re.I)
-            if match:
-                try:
-                    if date.fromisoformat(match.group(1)) < today:
-                        errors.append(f"ledger line {line_no}: exception review date has expired")
-                except ValueError:
-                    errors.append(f"ledger line {line_no}: review date must use a valid YYYY-MM-DD date")
-            elif "until" not in condition.lower() and "直至" not in condition:
-                errors.append(f"ledger line {line_no}: active exception needs a review date or explicit condition")
-    return errors
+        try:
+            recorded = date.fromisoformat(raw_date)
+            if recorded > today:
+                errors.append(f"ledger line {line_no}: exception date is in the future")
+        except ValueError:
+            errors.append(f"ledger line {line_no}: date must use YYYY-MM-DD")
 
+        if status == "active":
+            required = (pr, rule_id, scope, rationale, compensating, owner, approver, review_by)
+            if not all(value and value != "—" for value in required):
+                errors.append(f"ledger line {line_no}: active exception has incomplete required fields")
+            if any(token in scope for token in ("*", "**", "entire repository", "全仓", "整个仓库")):
+                errors.append(f"ledger line {line_no}: active exception scope is too broad")
+            try:
+                review_date = date.fromisoformat(review_by)
+                if review_date <= today:
+                    errors.append(f"ledger line {line_no}: exception review date has expired")
+            except ValueError:
+                errors.append(f"ledger line {line_no}: review/expiry must be YYYY-MM-DD")
+    if not header_seen:
+        errors.append("exception ledger is missing its 10-column header")
+    return errors
 
 def build_health_report(roots: dict[str, Path], registry_data: dict, errors: list[str]) -> dict:
     rules = registry_data.get("rules", [])
     levels: dict[str, int] = {}
     statuses: dict[str, int] = {}
+    priorities: dict[str, int] = {}
     workflow_mappings = 0
     command_mappings = 0
     source_mappings = 0
@@ -236,6 +292,8 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             continue
         status = str(rule.get("status", "unknown"))
         statuses[status] = statuses.get(status, 0) + 1
+        priority = str(rule.get("priority", "unknown"))
+        priorities[priority] = priorities.get(priority, 0) + 1
         enforcement = rule.get("enforcement") or {}
         level = str(enforcement.get("level", "unknown")) if isinstance(enforcement, dict) else "unknown"
         levels[level] = levels.get(level, 0) + 1
@@ -253,8 +311,8 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             if not line.startswith("|") or line.startswith("|---"):
                 continue
             cells = [cell.strip() for cell in line.strip("|").split("|")]
-            if len(cells) >= 8 and cells[0] not in {"PR", "—"}:
-                state = cells[7].lower()
+            if len(cells) == 10 and cells[0] not in {"PR", "—"}:
+                state = cells[9].lower()
                 exception_counts[state if state in exception_counts else "invalid"] += 1
 
     revisions = {}
@@ -267,13 +325,14 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             revisions[name] = None
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "repositories": revisions,
         "validation": {"status": "pass" if not errors else "fail", "issue_count": len(errors), "issues": errors},
         "rules": {
             "total": len(rules),
             "by_status": statuses,
+            "by_priority": priorities,
             "by_enforcement_level": levels,
             "source_mappings": source_mappings,
             "workflow_mappings": workflow_mappings,

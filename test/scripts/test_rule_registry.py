@@ -24,7 +24,7 @@ class RuleRegistryTests(unittest.TestCase):
         )
         registry = root / "registry.yml"
         registry.write_text(
-            "schema_version: 1\n"
+            "schema_version: 2\n"
             "authority: docs/rule.md\n"
             "governance: docs/governance.md\n"
             "exceptions: docs/exceptions.md\n"
@@ -32,6 +32,9 @@ class RuleRegistryTests(unittest.TestCase):
             "  - id: DEMO-RULE-001\n"
             "    title: Demo\n"
             "    owner: backend\n"
+            "    priority: P1\n"
+            "    scope: src/ production modules\n"
+            "    rationale: A representative rule rationale with sufficient detail.\n"
             "    source: docs/rule.md\n"
             "    status: active\n"
             "    enforcement:\n"
@@ -43,9 +46,9 @@ class RuleRegistryTests(unittest.TestCase):
         ledger = root / "exceptions.md"
         ledger.write_text(
             "# Exceptions\n"
-            "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\n"
-            "|---|---|---|---|---|---|---|---|\n"
-            "| — | — | — | — | none | — | — | — |\n"
+            "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\n"
+            "|---|---|---|---|---|---|---|---|---|---|\n"
+            "| — | — | — | — | No active exception registered | — | — | — | — | — |"
         )
         return registry, ledger
 
@@ -97,7 +100,9 @@ class RuleRegistryTests(unittest.TestCase):
                 "      command: bash src/check.sh",
                 "      command: bash src/check.sh\n"
                 "      evidence:\n"
-                "        - imboy: ../../../../outside.yml",
+                "        - repo: imboy\n"
+                "          workflow: ../../../../outside.yml\n"
+                "          job: quality",
             )
             registry.write_text(text)
             roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
@@ -110,9 +115,9 @@ class RuleRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "exceptions.md"
             ledger.write_text(
-                "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | reviewer | review by 2026-12-02 | active |\n"
+                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | temporary guard | owner | approver | 2026-12-02 | active |\n"
             )
             errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
             self.assertTrue(any("review date has expired" in e for e in errors), errors)
@@ -134,16 +139,16 @@ class RuleRegistryTests(unittest.TestCase):
             root = Path(tmp)
             (root / "docs/reference/engineering").mkdir(parents=True)
             (root / "docs/reference/engineering/convention-exceptions.md").write_text(
-                "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\\n"
-                "|---|---|---|---|---|---|---|---|\\n"
-                "| — | — | — | — | none | — | — | — |\\n"
+                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\\n"
+                "|---|---|---|---|---|---|---|---|---|---|\\n"
+                "| — | — | — | — | No active exception registered | — | — | — | — | — |"
             )
             data = {"rules": [{
-                "id": "DEMO-001", "status": "active", "source": "docs/rule.md",
+                "id": "DEMO-001", "status": "active", "priority": "P0", "source": "docs/rule.md",
                 "enforcement": {
                     "level": "ci_blocking",
                     "workflow": ".github/workflows/quality.yml",
-                    "evidence": [{"imboy": "quality.yml"}],
+                    "evidence": [{"repo": "imboy", "workflow": "quality.yml", "job": "quality"}],
                     "command": "bash scripts/check.sh",
                 },
             }]}
@@ -152,6 +157,7 @@ class RuleRegistryTests(unittest.TestCase):
             )
             self.assertEqual("pass", report["validation"]["status"])
             self.assertEqual(1, report["rules"]["total"])
+            self.assertEqual({"P0": 1}, report["rules"]["by_priority"])
             self.assertEqual(1, report["rules"]["source_mappings"])
             self.assertEqual(2, report["rules"]["workflow_mappings"])
             self.assertEqual(1, report["rules"]["command_mappings"])
@@ -161,11 +167,64 @@ class RuleRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "exceptions.md"
             ledger.write_text(
-                "| PR | Date | Rule ID / Section | Exact scope | Rationale | Reviewer(s) | Review condition | Status |\n"
-                "|---|---|---|---|---|---|---|---|\n"
-                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | reviewer | review by 2026-12-02 | closed |\n"
+                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\n"
+                "|---|---|---|---|---|---|---|---|---|---|\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/a | reason | temporary guard | owner | approver | 2026-12-02 | closed |\n"
             )
             self.assertEqual([], guard.validate_exceptions(ledger, set(), date(2026, 12, 7)))
+
+    def test_rule_requires_priority_scope_and_rationale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry, _ = self._fixture(root)
+            text = registry.read_text().replace("    priority: P1\\n", "")
+            text = text.replace("    scope: src/ production modules\\n", "")
+            registry.write_text(text)
+            roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
+            errors = guard.validate_registry(registry, roots)
+            self.assertTrue(any("priority" in e for e in errors), errors)
+            self.assertTrue(any("scope" in e for e in errors), errors)
+
+    def test_ci_blocking_rejects_unmapped_or_unparseable_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry, _ = self._fixture(root)
+            text = registry.read_text()
+            text = text.replace("      workflow: .github/workflows/quality.yml\\n", "")
+            text = text.replace("      job: quality\\n", "")
+            text = text.replace("      command: bash src/check.sh\\n", "      command: make all\\n")
+            registry.write_text(text)
+            roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
+            errors = guard.validate_registry(registry, roots)
+            self.assertTrue(any("unsupported enforcement command" in e or "ci_blocking requires" in e for e in errors), errors)
+
+    def test_cross_repository_evidence_requires_real_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry, _ = self._fixture(root)
+            text = registry.read_text().replace(
+                "      command: bash src/check.sh",
+                "      evidence:\\n"
+                "        - repo: imboy\\n"
+                "          workflow: quality.yml\\n"
+                "          job: missing-job"
+            )
+            registry.write_text(text)
+            roots = {"imboy": root, "imboyapp": root, "imboyadmin": root}
+            errors = guard.validate_registry(registry, roots)
+            self.assertTrue(any("evidence job" in e for e in errors), errors)
+
+    def test_active_exception_requires_compensating_control_approver_and_exact_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "exceptions.md"
+            ledger.write_text(
+                "| PR | Date | Rule ID | Exact scope | Rationale | Compensating control | Owner | Approver | Review by (YYYY-MM-DD) | Status |\\n"
+                "|---|---|---|---|---|---|---|---|---|---|\\n"
+                "| #1 | 2026-12-01 | DEMO-1 | src/** | reason | — | owner | — | 2026-12-30 | active |\\n"
+            )
+            errors = guard.validate_exceptions(ledger, set(), date(2026, 12, 7))
+            self.assertTrue(any("incomplete required fields" in e for e in errors), errors)
+            self.assertTrue(any("scope is too broad" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-schema_version: 1
+schema_version: 2
 registry_owner: imboy-pub/imboy
 authority: docs/CONVENTIONS.md
 governance: docs/reference/engineering/rule-governance.md
@@ -9,18 +9,21 @@ exceptions: docs/reference/engineering/convention-exceptions.md
 rules:
   - id: IMBOY-CROSS-ID-001
     title: Cross-platform business identifiers use TSID
+    priority: P0
+    scope: "All three repositories; business identifiers crossing API, WebSocket, persistence or navigation boundaries"
+    rationale: "A single identifier contract prevents precision loss, accidental type conversion and incompatible entity references across Backend, Flutter and Admin."
     owner: cross-platform
     source: docs/CONVENTIONS.md
     enforcement:
-      level: ci_blocking
-      evidence:
-        - imboy: contract-gate.yml
-        - imboyadmin: quality.yml
-        - imboyapp: contract.yml
+      level: review_required
+      note: TSID safeguards exist in individual repositories, but a single end-to-end producer/consumer contract gate is not yet demonstrated. Do not describe cross-repository semantic coverage as CI-blocking.
     status: active
 
   - id: IMBOY-CROSS-TIME-001
     title: Timestamp fields follow the registered per-field contract
+    priority: P0
+    scope: "Cross-repository timestamp fields and their producer/consumer parsing boundaries"
+    rationale: "Field-specific units and null semantics prevent seconds/milliseconds confusion, fabricated timestamps and cross-client ordering errors."
     owner: cross-platform
     source: docs/reference/time-field-contract.md
     enforcement:
@@ -30,6 +33,9 @@ rules:
 
   - id: IMBOY-BE-LAYER-001
     title: Backend Handler to Logic to DS to Repo dependency direction
+    priority: P1
+    scope: "Backend production Erlang modules under src/"
+    rationale: "Layer direction keeps HTTP/WebSocket handlers independent from persistence and prevents infrastructure dependencies leaking into domain logic."
     owner: backend
     source: AGENTS.md
     enforcement:
@@ -40,6 +46,9 @@ rules:
 
   - id: IMBOY-BE-FILE-001
     title: Erlang production module size is an architecture review trigger
+    priority: P1
+    scope: "Handwritten Backend production Erlang business modules"
+    rationale: "An 800-line review trigger helps identify modules whose responsibility, state or dependency complexity may be growing; it is not a CI size ceiling."
     owner: backend
     source: docs/CONVENTIONS.md
     enforcement:
@@ -50,6 +59,9 @@ rules:
 
   - id: IMBOY-CROSS-FILE-001
     title: Cross-platform source files use 1200 production / 2000 test line ceilings
+    priority: P1
+    scope: "Handwritten production and test source files in Backend, Flutter and Admin"
+    rationale: "The shared 1200/2000 changed-file ratchet prevents new oversized files and further growth of existing debt without forcing a one-time repository-wide refactor."
     owner: cross-platform
     source: docs/CONVENTIONS.md
     enforcement:
@@ -58,20 +70,31 @@ rules:
         production_lines: 1200
         test_lines: 2000
       evidence:
-        - imboy: quality.yml
-        - imboyapp: quality.yml
-        - imboyadmin: quality.yml
+        - repo: imboy
+          workflow: quality.yml
+          job: architecture-gates
+        - repo: imboyapp
+          workflow: quality.yml
+          job: flutter-analyze
+        - repo: imboyadmin
+          workflow: quality.yml
+          job: file-size-ratchet
       note: All three GitHub repositories now enforce the changed-file ratchet on PR base/head revisions. Backend main Quality Gate and Admin main Quality Gate/Security Scan passed after merge; Flutter main CI is running its post-merge build and platform test matrix. GitCode Backend retains a secondary historical count gate.
     status: active
 
   - id: IMBOY-APP-FILE-001
     title: Dart file-size ratchet uses source-type thresholds
+    priority: P1
+    scope: "Handwritten Dart source under lib/, test/ and integration_test/"
+    rationale: "Separate production/test ceilings reflect different file roles while preserving shrink-only treatment of historical over-limit files."
     owner: app
     source: ../imboyapp/scripts/quality/README.md
     enforcement:
       level: ci_blocking
       evidence:
-        - imboyapp: quality.yml
+        - repo: imboyapp
+          workflow: quality.yml
+          job: flutter-analyze
       thresholds:
         production_dart_lines: 1200
         test_dart_lines: 2000
@@ -80,21 +103,30 @@ rules:
 
   - id: IMBOY-APP-ANALYZER-001
     title: Dart analyzer findings are guarded by a fingerprint ratchet
+    priority: P1
+    scope: "Dart analyzer findings in the Flutter repository"
+    rationale: "Fingerprint-based analyzer ratcheting prevents new static-analysis debt without requiring unrelated legacy cleanup in every change."
     owner: app
     source: ../imboyapp/scripts/quality/README.md
     enforcement:
       level: ci_blocking
       evidence:
-        - imboyapp: quality.yml
+        - repo: imboyapp
+          workflow: quality.yml
+          job: flutter-analyze
     status: active
 
   - id: IMBOY-ADMIN-FILE-001
     title: Admin frontend file-size ratchet uses shared 1200 / 2000 thresholds
+    priority: P1
+    scope: "Handwritten TS/TSX/JS/JSX source under Admin source and test scopes"
+    rationale: "Changed-file limits prevent new oversized frontend modules and test files while allowing historical files to shrink incrementally."
     owner: admin
     source: docs/CONVENTIONS.md
     enforcement:
       level: ci_blocking
-      workflow: .github/workflows/quality.yml
+      workflow: ../imboyadmin/.github/workflows/quality.yml
+      job: file-size-ratchet
       thresholds:
         production_lines: 1200
         test_lines: 2000
@@ -103,6 +135,9 @@ rules:
 
   - id: IMBOY-ADMIN-TS-001
     title: TypeScript unused-variable diagnostics use typescript-eslint
+    priority: P1
+    scope: "TypeScript source lint configuration and ESLint Quality Gate"
+    rationale: "One authoritative TypeScript unused-variable rule avoids duplicate diagnostics and inconsistent suppression behavior."
     owner: admin
     source: ../imboyadmin/eslint.config.js
     enforcement:
@@ -112,16 +147,22 @@ rules:
 
   - id: IMBOY-ADMIN-MODULE-001
     title: Admin modules expose public import surfaces
+    priority: P0
+    scope: "All Admin TypeScript/TSX module imports, re-exports and dynamic imports"
+    rationale: "Public module surfaces reduce hidden cross-domain coupling while preserving legitimate same-module internal imports."
     owner: admin
     source: ../imboyadmin/eslint.config.js
     enforcement:
       level: ci_blocking
-      command: bun run lint
+      command: bun run check
       note: Current restriction patterns cover declared module families; full auto-discovery is a follow-up.
     status: active
 
   - id: IMBOY-GOV-REGISTRY-001
     title: Engineering rules and exceptions are validated against repository sources
+    priority: P0
+    scope: "Backend Rule Registry, governance documents, exceptions and their CI validation"
+    rationale: "Machine validation keeps rule identity, ownership, source, enforcement and exception metadata auditable as the rule set evolves."
     owner: backend
     source: docs/reference/engineering/rule-governance.md
     enforcement:
