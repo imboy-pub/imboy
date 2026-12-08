@@ -100,3 +100,11 @@
 - 补录：INT-54-IDEM-001 + INT-54-PARAM-004 两例（277d00f00 已提交但目录漏登）收据=`/tmp/intapi-cov-a1/t12b2_r1.log`（`All 25 tests passed.`，MAKE_EXIT=0）→ 目录 status EXECUTED_PASS EVD-008
 - 台账修复：CASE_CATALOG 生成器升级 v2 合并模式（重生成保留 operator status/receipt 列 + EXTRA_ROWS 保 BLOCKED/NA 行 + 去重）——v1 重生成实证会清列丢行，且坐实 HEAD 目录含 INT-56-PARAM-001..006 各重复两份（先前登记缺陷，本次去重）
 - 目录终态：62 行（53 唯一旧例 + INT-03×7 + INT-54×2 补录），零 IMPL 占位残留
+
+## EVD-009 — T-07/P04b INT-11 friend-requests 参数矩阵 15 例全绿（2026-12-08T23:2xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_friend_request_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p04b_r4.log`（`All 15 tests passed.`，MAKE_EXIT=0；r1=syntax error 缺 end/r2=cover_op undef/r3=IDEM-001 撞 already_requested，迭代全留痕）
+- 新文件：`test/api/enterprise_friend_request_param_http_tests.erl`（15 例，App 域 cred_a + EXT_H1..3↔H_A1..3 既有映射，零新种子）
+- 覆盖：valid（200 pending+user_friend status=0 行+审计 friend_request.created resource_id=null detail ext 对 DB 断言）/缺 sender/缺 target/null sender/自发 request/greeting 501B/greeting int/sender 257B→400 invalid_request/sender 未映射与 target 未映射→422 identity_not_mapped（指侧 detail 不上信封）/同方向重申→400 already_requested 且零新行/未知键白名单静默→200/缺幂等键→400（INT-54 同款）/同 key 同 body 重放→存证原样（digest 按原始字节，含白名单外键）+零新行/同 key 异 body→409 idempotency_conflict（INT-51 同款）
+- 坑（复用价值）：IDEM 重放例不能自建首调（会撞 already_requested 门）——须重放先前例的 key+字节同 body；cover_op 在 sso_support，基架原语=intbe02_http_support:cover(OpId, State)
