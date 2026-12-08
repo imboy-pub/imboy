@@ -114,5 +114,5 @@
 1. **imboyapp 主检出误提交**：外部 group 车道切分支期间，L4 首个 test 提交落其分支顶 `20d0349e6`（内容已 cherry-pick 为 70810e4bf，零丢失）。判据=G 车道收尾后执行：`git reset --hard dec49f3bd`（仅当该分支顶=20d0349e6 且无后续提交）。
 2. **payment_reconcile 不覆盖 biz_type=3（BILL）对账**（L1 登记）：本轮授权面仅 C06/C07 观测扫描；BILL 对账扩展另立卡。
 3. **adm_stats 存量假收入数据**：B03 后增量统计已真实；历史假 mark_paid 行的数据订正待属主拍板。
-4. **一次性测试资源清理**（待属主点头）：docker 库 imboy_retro_l1/l2/l3/l6 @imboy_pg18:4323、未跟踪 config/sys.retro-l{1,2,3,6}.config、imboyapp L4 工作树 `_task_worktrees/imboyapp-l4-payment-retro`。
+4. **一次性测试资源清理（已执行 2026-12-09，属主令）**：docker 库 imboy_retro_l1/l2/l3/l6 已 DROP（~131MB）、未跟踪 config/sys.retro-l{1,2,3,6}.config 已删、/tmp/retro-*.log 证据日志已清（关键结论誊入工作区 L\*-STATE.md 与本登记册，日志路径自此失效）、imboyapp L4 工作树已移除（408MB；删除前核验分支 `fix/payment-retro-20261208` tip=8e14c2bb0 在主仓 .git 可达，分支引用保留，重建=`git worktree add <path> fix/payment-retro-20261208`）。
 5. **三仓分支未 push**：imboy `fix/payment-channel-retro-20261208`（37 提交）/ imboyapp `fix/payment-retro-20261208`（12 提交）/ imboyadmin `fix/channel-order-retro-20261208`（2 提交），推送与 PR 由属主执行。
