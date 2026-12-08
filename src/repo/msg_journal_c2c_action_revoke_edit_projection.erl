@@ -45,6 +45,7 @@ authoritative time):
 
 -export([
     project_batch/3,
+    apply_event_tx/4,
     is_action_partition/1,
     authoritative_window_decision/3,
     window_ms/1,
@@ -127,6 +128,15 @@ validate_event_position(Event, Partition) ->
         true -> ok
     end,
     JournalSeq.
+
+%% Unified act: lane entry (PG30-ACTIONS-24H integration): validate position and
+%% project ONE revoke/edit action event inside the CALLER'S transaction. Decode
+%% failures return ok (skip + advance, caller folds); business rejections abort
+%% the caller's tx via elib_pg:abort (per receipt request_id idempotency).
+apply_event_tx(Conn, Partition, JournalSeq, Event) ->
+    validate_event_position(Event, Partition),
+    project_one(Conn, Partition, JournalSeq, Event),
+    ok.
 
 project_one(Conn, Partition, JournalSeq, Event) ->
     case msg_journal_c2c_action_revoke_edit:decode_event(maps:get(payload, Event, undefined)) of

@@ -387,6 +387,9 @@ journal_partitions(_State) ->
 %% 永久停机 projector（实证：m09-smoke-partition → invalid_c2c_event_payload）。
 %% devack 分区由回调按 event_type 分型路由，decode 失败 WARN+skip，
 %% 不得 halt 消息投影（分型隔离，见 msg_journal_c2c_projector_callback）。
+%% PG30-ACTIONS-24H（freeze v1）：`act:` 前缀（C2C 已读/操作确认动作事件，
+%% message.c2c.action.v1）同样纳入消费域，由 msg_journal_c2c_action_projection
+%% 分型投影——decode 失败 WARN+skip，不 halt 消息投影。
 c2c_domain_partitions(Partitions) ->
     lists:filter(fun keep_c2c_partition/1, Partitions).
 
