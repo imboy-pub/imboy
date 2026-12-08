@@ -7,4 +7,18 @@ schema_version: 2
 # does not exist at the corresponding revision. This avoids an impossible
 # self-reference between a PR head commit and a record stored in that commit.
 # Never add a record merely to bypass a gate.
-records: []
+records:
+  - id: IMBOY-170-20261208
+    files:
+      - .qa/elvis-baseline.tsv
+    reason: "Reconcile verified per-file Elvis reductions after issue #170 remediation"
+    linked_issue: "https://github.com/imboy-pub/imboy/issues/170"
+    owner: "imboy-pub maintainers"
+    reviewer: "Independent maintainer review pending; approval label applied after explicit repository-owner authorization on 2026-12-08"
+    before_commit_sha: cc76d61e49d334ec458af5d3231df7fc1896fb77
+    before_blob_shas:
+      .qa/elvis-baseline.tsv: 5e5e83bd3c6277a164296e3584c9ad540aa6b0ff
+    after_blob_shas:
+      .qa/elvis-baseline.tsv: b0ae7c00a1f8070958653e37b26d23418b3073da
+    generated_by: "mainline Elvis Quality Gate 48002695717 / job 147261423309"
+    summary: "Remove six verified zero-finding entries and reduce verified counts; retain unresolved historical findings, including imboy_policy no_god_modules and message_ds dont_repeat_yourself."

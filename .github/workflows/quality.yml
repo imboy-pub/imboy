@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Install pinned registry parser
         run: python3 -m pip install PyYAML==6.0.2
       - name: Validate rule IDs, source files, workflows, jobs, commands and exceptions
@@ -485,13 +485,26 @@ jobs:
       - name: Check changed Erlang file sizes (production 1200 / tests 2000)
         env:
           BASE_SHA: ${{ github.event_name != 'push' && 'HEAD^1' || github.event.before }}
-          PR_PARENTS: ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo 'BLOCKED: checkout differs from event SHA' >&2; exit 2; }
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            [[ "$(git show -s --format=%P HEAD)" == "$PR_PARENTS" ]] || {
-              echo 'BLOCKED: expected a test merge with the event base and PR head as parents' >&2; exit 2
+            read -r -a actual_parents <<< "$(git show -s --format=%P HEAD)"
+            [[ "${#actual_parents[@]}" -eq 2 ]] || {
+              echo "BLOCKED: expected a two-parent PR test merge commit" >&2
+              exit 2
+            }
+            actual_base="${actual_parents[0]}"
+            actual_head="${actual_parents[1]}"
+            [[ "$actual_head" == "$PR_HEAD_SHA" ]] || {
+              echo "BLOCKED: PR merge second parent does not match event head SHA" >&2
+              exit 2
+            }
+            git merge-base --is-ancestor "$PR_BASE_SHA" "$actual_base" || {
+              echo "BLOCKED: PR base SHA is not an ancestor of the merge base parent" >&2
+              exit 2
             }
           fi
           python3 scripts/checks/file_size_ratchet.py --base-ref "$BASE_SHA"
