@@ -345,3 +345,16 @@ INT-32-PARAM-003	INT	POST	/api/internal/v1/webhook/test-delivery	PARAM	enterpris
 INT-32-PARAM-004	INT	POST	/api/internal/v1/webhook/test-delivery	PARAM	enterprise_channel_webhook_read_param_http_tests.erl	EXECUTED_PASS	EVD-024
 INT-32-IDEM-001	INT	POST	/api/internal/v1/webhook/test-delivery	IDEM	enterprise_channel_webhook_read_param_http_tests.erl	EXECUTED_PASS	EVD-024
 INT-32-IDEM-002	INT	POST	/api/internal/v1/webhook/test-delivery	IDEM	enterprise_channel_webhook_read_param_http_tests.erl	EXECUTED_PASS	EVD-024
+INT-33-PARAM-001	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-002	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-003	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-004	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-005	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-006	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-007	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-33-PARAM-008	INT	GET	/api/internal/v1/customer-service/seats	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-34-PARAM-001	INT	GET	/api/internal/v1/customer-service/seats/{business_identity_id}	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-34-PARAM-002	INT	GET	/api/internal/v1/customer-service/seats/{business_identity_id}	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-34-PARAM-003	INT	GET	/api/internal/v1/customer-service/seats/{business_identity_id}	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-34-PARAM-004	INT	GET	/api/internal/v1/customer-service/seats/{business_identity_id}	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025
+INT-34-PARAM-005	INT	GET	/api/internal/v1/customer-service/seats/{business_identity_id}	PARAM	enterprise_cs_seat_read_param_http_tests.erl	EXECUTED_PASS	EVD-025

@@ -149,3 +149,10 @@
 - IN_PROGRESS: T-10/P07 INT-33..42 补齐（params-c.md 顺次：INT-33..37 customer-service seats 族+workspaces 写族、INT-40..42 channels 写族）
 - 提交: 本卡独立 commit（test(enterprise/channel,webhook) 主题）
 - 下一步唯一动作: P07a——INT-33+INT-34 customer-service seats 读族参数矩阵（params-c.md :16 起）
+
+## 2026-12-09T06:2xZ — CP-22
+
+- DONE: T-10/P07a（INT-33/34 = EVD-025 13 例净稿全绿；usage 列名=counter 真值沉淀）
+- IN_PROGRESS: T-10 余 INT-35..42（INT-35/36 seats 写族、INT-37/38/39 workspaces 写/读改、INT-40/41/42 channels 写族）
+- 提交: 本卡独立 commit（test(enterprise/cs) 主题）
+- 下一步唯一动作: P07b——INT-35+INT-36 customer-service seats 写族参数矩阵（create 幂等快照+额度 409+PATCH 部分）

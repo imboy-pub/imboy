@@ -250,3 +250,13 @@
 - INT-32：**未配置→400 endpoint_not_configured**（PRIN_A 过 principal 门后 current_url 空）/PUT /webhook 配置（DNS 窗）→200 enabled/**valid ping→200 四键 enqueued=true+DB bot_delivery(webhook.ping)+审计 webhook.test_delivered**/缺幂等键 400/重放存证/**同 key 异 body→存证回放原样（digest 恒 #{} 的 body-ignored 语义实证——与 INT-21 族对照）**
 - 复用真值：**ping 类 SSRF-guard op 的 HTTP 调用必须包 with_public_dns**（窗外 guard 拒 400；SSRF 负例仍留 P10）
 - RUN 累计 **344 例真 HTTP 绿**（326+18）；CASE_CATALOG 347 行零占位；**T-09=INT-24..32 全收口（11+14+14+18=57 例，EVD-021..024）**
+
+## EVD-025 — T-10/P07a INT-33 seats 列表 + INT-34 详情 13 例全绿（2026-12-09T06:2xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_cs_seat_read_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p07a_r1.log`（usage 列名两修：`amount`→**`counter`**（repo bump_tx 实证）后 **`All 13 tests passed.` MAKE_EXIT=0 净稿全绿**）
+- 新文件：`test/api/enterprise_cs_seat_read_param_http_tests.erl`（INT-33×8 + INT-34×5=13；setup SQL 种 enabled 坐席（max_concurrent=3，identity=995701））
+- 环境真值：CS feature=编译期宏 include/generated/imboy_product_features.hrl true+beam 在编（cs_seat 路由/逻辑双门全通）；夹具 995701(Org_A)/995702(Org_B) 基架已种
+- INT-33：默认 limit=50+item 五键+行集含 995701/limit 别名 200/page_size 0、101/别名同传/垃圾 cursor→400/**未知 query 键即 400**（本族方言）/**读也计数 seat.read usage bump DB 断言**
+- INT-34：seed 详情（enabled=true/max_concurrent=3 全断言）/未知 404/**org 域外 995702→404 no-oracle**/非数字段 400/**query validated-then-ignored（page_size=101 详情也 400）**
+- RUN 累计 **357 例真 HTTP 绿**（344+13）；CASE_CATALOG 360 行零占位
