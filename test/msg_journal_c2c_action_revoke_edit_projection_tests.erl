@@ -173,7 +173,7 @@ run_suite(Conn) ->
         C2cPartition = msg_journal_writer:c2c_partition_key(Uid, Peer),
         ok = meck:new(imboy_journal, [no_link, passthrough]),
         meck:expect(imboy_journal, list_partitions, fun() ->
-            {ok, [{C2cPartition, 0}]}
+            {ok, {{1875, 3}, [{C2cPartition, 0}]}, leader}
         end),
         MissingBatch = [
             event(Partition, 9, T7, <<"miss-req-1">>, <<"revoke">>, <<>>, Now - 1000, Now + 4)
@@ -185,7 +185,7 @@ run_suite(Conn) ->
         %% --- 9. Head ahead of checkpoint: the target may still land, so the
         %%        batch aborts retryable and the checkpoint holds -------------
         meck:expect(imboy_journal, list_partitions, fun() ->
-            {ok, [{C2cPartition, 42}]}
+            {ok, {{1875, 3}, [{C2cPartition, 42}]}, leader}
         end),
         StillPending = [
             event(Partition, 10, T7, <<"miss-req-2">>, <<"revoke">>, <<>>, Now - 1000, Now + 4)

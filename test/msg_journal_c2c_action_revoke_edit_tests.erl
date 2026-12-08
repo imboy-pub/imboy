@@ -419,7 +419,7 @@ scan_cases(_Setup) ->
     [
         {"journal birth verified young: judged on the journal server timestamp", fun() ->
             meck:expect(imboy_journal, list_partitions, 0, fun() ->
-                {ok, [{C2cPartition, 3}]}
+                {ok, {{1875, 3}, [{C2cPartition, 3}]}, leader}
             end),
             meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
                 {ok, {ok, [MsgEvent(<<"m-target-1">>, Now - 60000, 3)]}, leader}
@@ -436,7 +436,7 @@ scan_cases(_Setup) ->
             "without the target → target_not_found, nothing appended",
             fun() ->
                 meck:expect(imboy_journal, list_partitions, 0, fun() ->
-                    {ok, [{C2cPartition, 3}]}
+                    {ok, {{1875, 3}, [{C2cPartition, 3}]}, leader}
                 end),
                 meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
                     %% Only an old message (1h) inside the scanned range: page
@@ -455,7 +455,7 @@ scan_cases(_Setup) ->
         },
         {"journal birth verified old: match beats the page bound → window_expired", fun() ->
             meck:expect(imboy_journal, list_partitions, 0, fun() ->
-                {ok, [{C2cPartition, 3}]}
+                {ok, {{1875, 3}, [{C2cPartition, 3}]}, leader}
             end),
             meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
                 {ok, {ok, [MsgEvent(<<"m-target-1">>, Now - 3600000, 3)]}, leader}
@@ -470,7 +470,7 @@ scan_cases(_Setup) ->
         end},
         {"journal read failure degrades to the provisional claim judgment", fun() ->
             meck:expect(imboy_journal, list_partitions, 0, fun() ->
-                {ok, [{C2cPartition, 3}]}
+                {ok, {{1875, 3}, [{C2cPartition, 3}]}, leader}
             end),
             meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
                 {error, journal_read_failed}
@@ -483,7 +483,7 @@ scan_cases(_Setup) ->
         end},
         {"partition absent from the journal listing → definitive not-found", fun() ->
             meck:expect(imboy_journal, list_partitions, 0, fun() ->
-                {ok, [{<<"c2g:90001">>, 9}]}
+                {ok, {{1875, 3}, [{<<"c2g:90001">>, 9}]}, leader}
             end),
             Before = append_calls(),
             Reply = revoke_frame(<<"m-scan-5">>, target_created_at(Now, 1000), <<>>),
