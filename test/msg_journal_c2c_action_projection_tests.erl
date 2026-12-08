@@ -9,6 +9,13 @@ per-device delivery, replayed/rebuilt batches are idempotent no-ops, the
 checkpoint only moves forward, and an undecodable action event is WARN+skipped
 without halting the lane (分型隔离). Everything goes through the real consumer
 entry msg_journal_c2c_projector_callback:project_batch/3.
+
+The mixed fold suite interleaves three action events (read/ack/read) in ONE
+batch against real msg_c2c rows: fixture message copies are inserted through
+personal_message_order_repo:execute_formal/5 — the SAME conversation advisory
+lock + head+1 allocator the projection's notice writes use — so fixture and
+fold allocations serialize on one order chain and can never race the
+c2c_order_conflict guard (the stale-head +1 fixture pattern is forbidden).
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -19,6 +26,12 @@ projection_suite_test_() ->
     {setup, fun eunit_runner:eunit_setup_with_db/0,
         fun({ok, Conn}) -> eunit_runner:eunit_cleanup_db(Conn) end, fun({ok, Conn}) ->
             {timeout, 120, fun() -> run_suite(Conn) end}
+        end}.
+
+mixed_fold_suite_test_() ->
+    {setup, fun eunit_runner:eunit_setup_with_db/0,
+        fun({ok, Conn}) -> eunit_runner:eunit_cleanup_db(Conn) end, fun({ok, Conn}) ->
+            {timeout, 120, fun() -> run_mixed_suite(Conn) end}
         end}.
 
 run_suite(Conn) ->
@@ -405,3 +418,142 @@ cleanup_rows(Conn, Uid, Peer, _Did, Partition, MsgIds) ->
         [Partition]
     ),
     ok.
+
+%% ===================================================================
+%% Mixed fold suite: three interleaved events, one unified fold
+%% ===================================================================
+
+run_mixed_suite(Conn) ->
+    Uid = elib_tsid:generate(user),
+    Peer = elib_tsid:generate(user),
+    Did = <<"act-mixed-device">>,
+    Partition = iolist_to_binary([
+        <<"act:">>, integer_to_binary(Uid), <<":">>, integer_to_binary(Peer)
+    ]),
+    %% 离线副本 A/B（已投递到 Uid 的离线队列，真实 msg_c2c 行）；在线目标 C
+    %% （无副本行——通知行可落）；送达目标 D（在线投递，永远无主行——
+    %% 重放稳定：mark_acked_batch 标记后无主行消费链）。
+    A = integer_to_binary(elib_tsid:generate(msg_store)),
+    B = integer_to_binary(elib_tsid:generate(msg_store)),
+    C = integer_to_binary(elib_tsid:generate(msg_store)),
+    D = integer_to_binary(elib_tsid:generate(msg_store)),
+    try
+        %% --- 夹具：副本行经正式取号链分配（与通知行同源，无 stale-head）----
+        ok = insert_offline_copy(A, Peer, Uid),
+        ok = insert_offline_copy(B, Peer, Uid),
+
+        %% --- 三事件交错统一折叠：read / read / ack 一个批次 ----------------
+        Batch = [
+            action_event(Partition, 1, read_event(Uid, Peer, Did, [A, B])),
+            action_event(Partition, 2, read_event(Uid, Peer, Did, [C])),
+            action_event(Partition, 3, ack_event(Uid, Peer, Did, [D]))
+        ],
+        ?assertEqual(ok, project_batch(Partition, Batch)),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 3}]}, checkpoint_row(Conn, Partition)),
+
+        %% 已读游标：A/B/C 各自恰好一行
+        ?assertEqual({ok, 1}, read_row_count(Conn, A, Uid)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, B, Uid)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, C, Uid)),
+
+        %% msg_c2c 身份面：副本行未被通知行重复插入（(msg_id,to_id) 占位 →
+        %% 通知 no-op）；C 无副本 → 通知行（custom）落一条。
+        ?assertEqual({ok, 1}, c2c_row_count(Conn, A, Uid)),
+        ?assertEqual({ok, <<"text">>}, c2c_msg_type(Conn, A, Uid)),
+        ?assertEqual({ok, 1}, c2c_row_count(Conn, B, Uid)),
+        ?assertEqual({ok, <<"text">>}, c2c_msg_type(Conn, B, Uid)),
+        ?assertEqual({ok, 1}, c2c_row_count(Conn, C, Uid)),
+        ?assertEqual({ok, <<"custom">>}, c2c_msg_type(Conn, C, Uid)),
+
+        %% 取号链完整性：副本与通知行共用一条严格递增的 conv_seq 链，且两个
+        %% 副本（折叠前分配）先于通知行（折叠期分配）。
+        {ok, Chain} = c2c_order_chain(Conn, [A, B, C], Uid),
+        ?assertEqual(3, length(Chain)),
+        ?assertEqual(3, length(lists:usort([Seq || {_, Seq} <- Chain]))),
+        Sorted = lists:keysort(2, Chain),
+        ?assertMatch([{_, _}, {_, _}, {<<"custom">>, _}], Sorted),
+
+        %% 送达面：D（无主行）标记为该设备；A（主行=副本占位）按既有
+        %% mark_acked_batch 语义跳过（不标）。
+        ?assertMatch({ok, [#{<<"to_did">> := Did}]}, delivery_rows(Conn, D, Uid)),
+        ?assertEqual({ok, 0}, delivery_row_count(Conn, A, Uid)),
+
+        %% --- 整批重放：三面（游标/身份/送达）全部幂等 no-op ---------------
+        ?assertEqual(ok, project_batch(Partition, Batch)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, A, Uid)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, B, Uid)),
+        ?assertEqual({ok, 1}, read_row_count(Conn, C, Uid)),
+        ?assertEqual({ok, 1}, c2c_row_count(Conn, A, Uid)),
+        ?assertEqual({ok, 1}, c2c_row_count(Conn, B, Uid)),
+        ?assertEqual({ok, 1}, c2c_row_count(Conn, C, Uid)),
+        ?assertEqual({ok, 1}, delivery_row_count(Conn, D, Uid)),
+        ?assertMatch({ok, [#{<<"last_partition_seq">> := 3}]}, checkpoint_row(Conn, Partition))
+    after
+        cleanup_rows(Conn, Uid, Peer, Did, Partition, [A, B, C, D])
+    end.
+
+%% 夹具插入离线副本行：走 personal_message_order_repo:execute_formal/5
+%% （会话 advisory lock + head+1 正式取号，序号以尾参 $8 追加）——与投影端
+%% 通知行（msg_c2c_repo:write_msg_if_absent → 同一 execute_formal）同源，
+%% 夹具与折叠期的取号在库内全串行，杜绝 c2c_order_conflict 竞争。
+insert_offline_copy(MsgId, From, To) ->
+    Sql =
+        <<"INSERT INTO public.msg_c2c ",
+            "(id,payload,from_id,to_id,created_at,server_ts,msg_id,msg_type,e2ee,conv_seq) ",
+            "SELECT $1,$2,$3,$4,$5::text::timestamptz,$6::text::timestamptz,",
+            "$7::varchar(40),'text',null,$8">>,
+    NowRfc = elib_dt:to_rfc3339(erlang:system_time(millisecond)),
+    Params = [
+        elib_tsid:generate(msg_c2c),
+        <<"{\"text\":\"act-mixed-fixture\"}">>,
+        From,
+        To,
+        NowRfc,
+        NowRfc,
+        MsgId
+    ],
+    case personal_message_order_repo:execute_formal(From, To, MsgId, Sql, Params) of
+        {ok, 1} -> ok;
+        {ok, 0} -> {error, conflict_no_insert};
+        {error, Reason} -> {error, Reason}
+    end.
+
+c2c_row_count(Conn, MsgId, Uid) ->
+    case c2c_rows(Conn, MsgId, Uid) of
+        {ok, Rows} -> {ok, length(Rows)};
+        Other -> Other
+    end.
+
+c2c_msg_type(Conn, MsgId, Uid) ->
+    case c2c_rows(Conn, MsgId, Uid) of
+        {ok, [#{<<"msg_type">> := MsgType}]} -> {ok, MsgType};
+        {ok, []} -> {ok, absent};
+        Other -> Other
+    end.
+
+c2c_order_chain(Conn, MsgIds, Uid) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT msg_type,conv_seq FROM public.msg_c2c "
+                "WHERE to_id=$1 AND msg_id = ANY($2::varchar[]) ORDER BY conv_seq"
+            >>,
+            [Uid, MsgIds]
+        )
+    of
+        {ok, Rows} ->
+            {ok, [
+                {MsgType, Seq}
+             || #{<<"msg_type">> := MsgType, <<"conv_seq">> := Seq} <- Rows
+            ]};
+        Other ->
+            Other
+    end.
+
+c2c_rows(Conn, MsgId, Uid) ->
+    elib_pg:query(
+        Conn,
+        <<"SELECT msg_type,conv_seq FROM public.msg_c2c WHERE msg_id=$1 AND to_id=$2">>,
+        [MsgId, Uid]
+    ).
