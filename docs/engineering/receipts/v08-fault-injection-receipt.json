@@ -1,0 +1,84 @@
+{
+  "card": "V-08-fault-injection",
+  "lane": "PG30-residual-closure agent-3 (V-08 real fault injection drill)",
+  "date": "2026-12-08",
+  "verdict": "PASS",
+  "code_sha": {
+    "git_baseline": "09c0cca25 (branch work/pg30-res/v08-drill; drill ran at baseline, no source changes)",
+    "journal_dep_pin": "61420afc57b3a0dd72837578c0ecb0c0e47edb66 (deps.mk pin, fetched fresh in worktree)"
+  },
+  "topology": {
+    "pg": "docker container pg30-res-v08 (image imboy/pg18:3.7.0-1), host port 18001->5432, db journal_drill_v08, role imboy_user, POSTGRES_PASSWORD=random 48-hex generated per-run",
+    "nodes": [
+      {"node": "v08j1@127.0.0.1", "http": 21811, "role": "seed (bootstrap authorized)", "data_dir": "/tmp/pg30-res-v08/jdata/j1"},
+      {"node": "v08j2@127.0.0.1", "http": 21812, "data_dir": "/tmp/pg30-res-v08/jdata/j2"},
+      {"node": "v08j3@127.0.0.1", "http": 21813, "data_dir": "/tmp/pg30-res-v08/jdata/j3"}
+    ],
+    "form": "M09/M10 form: fresh release (IMBOYENV=local make rel from worktree), release copied 3x with per-node vm.args node name + per-node journal data_dir; journal embedded {enabled,true},{mode,cluster},{cluster_members,[v08j1,v08j2,v08j3]},{cluster_seed_node,v08j1}; shared drill PG db; boot order j2/j3 then seed j1; raft cookie imboy_local_dev_only; heart disabled for controlled kill/restart",
+    "cluster_formation": "PASS - imboy_journal:health() on all 3 nodes: members [j1,j2,j3], leader j1; list_partitions identical on all 3; first append committed seq=1 via j1 (receipt file drill/cluster_formed.log)",
+    "projector": "one msg_journal_projector per node, consumer postgres-projector-v1, checkpoint stored in Ra state (shared), PG projection guards idempotent (M09 T12)"
+  },
+  "window": {
+    "final_run_start_utc": "2026-12-08T10:26:55Z",
+    "final_run_end_utc": "2026-12-08T10:27:39Z",
+    "partition": "v08-drill-p1 (single drill partition, seqs monotonic across all runs)",
+    "fault_injection_method": "kill -9 the BEAM pid of the target member (real process death, run_erl not restarting); restart via same bin/imboy start boot path"
+  },
+  "legs": [
+    {
+      "leg": "A",
+      "name": "kill non-leader member -> append via survivor committed",
+      "verdict": "PASS",
+      "detail": "leader L0=j2 (elected in earlier runs after original seed j1 gave up leadership through earlier leg iterations); victim=j3 (non-leader); kill -9 at 10:26:57Z, death confirmed by rpc no-answer; appends via survivor j1 committed a1 seq=13 (id v08-A-a1-29872-31725), a2 seq=14 (id v08-A-a2-18910-31772); leader remained j2 (2/3 quorum)",
+      "evidence": "drill/legA.log raw append results incl. leader tuple; drill/legs.log timeline"
+    },
+    {
+      "leg": "B",
+      "name": "restart killed member -> catch up on downtime events (readback reconciliation)",
+      "verdict": "PASS",
+      "detail": "j3 restarted via bin/imboy start (same boot path) at 10:26:58Z, healthz up 10:27:01Z; after Ra restart + settle, read_partition manifest from j3 == manifest from j1 (diff empty, seq 1..14 identical event_id->seq pairs) and contains both downtime events a1(seq=13) a2(seq=14); list_partitions high seq on j3 = 14",
+      "evidence": "drill/legB_manifest_victim.txt vs drill/legB_manifest_survivor.txt (identical); drill/legs.log line 10:27:11Z"
+    },
+    {
+      "leg": "C",
+      "name": "kill the leader -> remaining members elect new leader -> append continues committed",
+      "verdict": "PASS",
+      "detail": "leader j2 killed with kill -9 at 10:27:12Z (pre-kill seq=14); survivors j1+j3 elected new leader j3 within ~1s (leader identified via imboy_journal:health() trailing Leader tuple); post-switch appends committed c1 seq=15 (id v08-C-c1-3136-32697 via new leader j3), c2 seq=16 (id v08-C-c2-25851-32746 via j1)",
+      "evidence": "drill/legC.log raw append results with Leader tuples j3; drill/legs.log timeline"
+    },
+    {
+      "leg": "D",
+      "name": "minority isolation (single member offline) -> majority 2/3 continues -> member returns and catches up",
+      "verdict": "PASS",
+      "detail": "all 3 members restored (j2 rebooted after leg C, leader j3 confirmed with 3 members); minority j1 isolated via kill -9 at 10:27:26Z; majority (leader j3 + member j2) appended committed d1 seq=17 (id v08-D-d1-17713-33797 via j3), d2 seq=18 (id v08-D-d2-22682-33844 via j2); j1 rebooted at 10:27:27Z, returned and its read_partition manifest == majority manifest (diff empty, contains d1/d2), part_seq=18",
+      "evidence": "drill/legD_manifest_returned.txt vs drill/legD_manifest_majority.txt (identical); drill/legs.log timeline"
+    }
+  ],
+  "post_drill_convergence": "PASS - at 10:28:14Z all 3 nodes report identical list_partitions {v08-drill-p1,18} and leader j3 (drill/legs.log)",
+  "seq_ledger": "seq 1 baseline (cluster formation) + run-history appends 2..12 (earlier aborted tooling runs, all committed) + final run 13..18; journal seq strictly continuous 1..18, zero gaps, zero duplicates (readback manifests)",
+  "findings": [
+    {
+      "id": "F-V08-01",
+      "severity": "P3-tool",
+      "issue": "healthz returns HTTP 503 with runtime=degraded while the journal projector is mid-recovery on a freshly rebooted node; readiness consumers must treat 503-degraded as 'listener up, still converging' rather than down (consistent with M10 healthz degraded/db:down observation)",
+      "action": "no product change; drill tooling wait_healthz accepts any HTTP answer"
+    },
+    {
+      "id": "F-V08-02",
+      "severity": "P3-tool",
+      "issue": "OTP 29 erl_parse:parse_exprs/1 requires a trailing {dot,L} token (behavior change vs OTP<=28); one-off ctl nodes using erl_scan/erl_eval must append it",
+      "action": "recorded in drill tooling rpc_node.sh"
+    }
+  ],
+  "evidence_files": [
+    "/tmp/pg30-res-v08/drill/cluster_formed.log (cluster formation: health/partitions on 3 nodes + first append)",
+    "/tmp/pg30-res-v08/drill/legs.log (full timeline incl. earlier aborted tooling runs, honest history)",
+    "/tmp/pg30-res-v08/drill/legs_stdout.log (final run timeline + verdict ledger)",
+    "/tmp/pg30-res-v08/drill/verdicts.log (final verdict lines)",
+    "/tmp/pg30-res-v08/drill/legA.log, legB.log (+legB_manifest_victim.txt, legB_manifest_survivor.txt), legC.log, legD.log (+legD_manifest_returned.txt, legD_manifest_majority.txt)",
+    "/tmp/pg30-res-v08/node{1,2,3}/log/erlang.log.* (raw node logs; run_erl rotation)",
+    "PG: journal_drill_v08 imboy schema migrated on boot by erlang_migrate; 3 projectors converging without duplicates across all runs"
+  ],
+  "cleanup": "docker rm -f pg30-res-v08 + kill 3 BEAM nodes after receipt commit (this receipt references /tmp evidence that will be removed with cleanup; results are embedded above)",
+  "tooling_iterations_note": "leg runner aborted twice on drill-tooling bugs before the final PASS run (node_alive trusted exit code instead of result; readback manifest grep pattern mismatch; leg D majority selection initially excluded the leader). No product behavior changed across attempts; each aborted run itself exercised real kill/restart/catch-up paths (see drill/legs.log honest history)."
+}
