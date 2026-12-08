@@ -198,3 +198,10 @@
 - IN_PROGRESS: P10 安全专项（ibs_ 卡复现 IDEFC-001/002+群 scope 403+SSRF 面复核）→ P11 覆盖率门禁 → P12 终审
 - 提交: 本卡独立 commit（test(enterprise/directory) 主题）
 - 下一步唯一动作: P10——ibs_ 域参数卡（intbe02_sso_support:sys_http 驱动 INT-16/17 复现 IDEFC-001 500/IDEFC-002 过滤失效；INT-10 群 scope 403；SSRF 面复核）
+
+## 2026-12-09T07:3xZ — CP-29
+
+- DONE: P10 安全专项（EVD-032 6 例 r3 全绿；IDEFC-001 升 CONFIRMED×2；CD-037 新账；SSRF 面维持 P04h 留证）
+- IN_PROGRESS: P11 覆盖率门禁（CASE_CATALOG 零占位门+op 覆盖门接入 checks 脚本）→ P12 终审
+- 提交: 本卡独立 commit（test(enterprise/security) 主题）
+- 下一步唯一动作: P11——覆盖率门禁脚本（参数级覆盖 op 数=57/57+CASE_CATALOG 零占位断言，接 scripts/checks）

@@ -322,3 +322,14 @@
 - 真值沉淀：**App 域 sync 需预配 enabled `enterprise_directory_organization_source` 行**（无行=403 organization_boundary_violation fail-closed，bootstrap 需 ADM 预配）；同版异 digest=409 version_conflict、低版 stale=409；replay 持 `idempotent-replayed` 头
 - INT-43：valid minimal→200 synced+source 行+审计/缺 organization、departments、persons 400/organization 多键 400/version 0 400/removed 联动两向 400/重复 person 400/ghost parent 拒/缺幂等键 400/重放存证+头/异 body 409/版本冲突 409×2
 - RUN 累计 **474 例真 HTTP 绿**（459+15）；CASE_CATALOG 477 行零占位；**57 op 全部有 EXECUTED_PASS 参数级套件**
+
+## EVD-032 — P10 安全专项 ibs_ 域卡 6 例全绿（2026-12-09T07:3xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_ibs_security_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p10_r1.log`（sso State 错）→ r2（3/6 三真值）→ **`p10_r3.log`（`All 6 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_ibs_security_param_http_tests.erl`（6 例；sys_http 经 intbe02_sso_support:setup_all）
+- **IDEFC-001 升 CONFIRMED(HTTP 复现×2)**：ibs_ 凭证 INT-16 空 body/合法 body 均 500 internal_error（page_mappings_tx 硬取 application_id badarg）
+- **CD-037 新账 CONFIRMED**：App 域 INT-16 携 Org_B workspace_id → 200 受理（行集 org 全量含既有映射，ws 未过滤未拒）——与 INT-17 同场景 403 不对称
+- 其他真值：INT-17 ibs_ 凭证=404 fail-closed（域不可达不泄露）；ibs_ 群消息 system 态=400 invalid_request；ibs_ INT-45=200 绑定 org 正常面
+- SSRF 面（IDEFC-006）维持 P04h 末位留证，本卡未重复触发（防 DNS 窗污染）
+- RUN 累计 **480 例真 HTTP 绿**（474+6）
