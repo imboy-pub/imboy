@@ -980,9 +980,9 @@ rtc_delivery_reply({skip, Next}) ->
 
 %% web_activity_state has just checked Ra and reverified the local deadline.
 web_restricted_info(
-    {journal_c2c_delivery, Tenant, Uid, Did, Frame},
-    #{current_uid := Uid, current_did := Did} = State
-) when is_integer(Uid), Uid > 0, is_binary(Did), Did =/= <<>>, is_binary(Frame) ->
+    {journal_c2c_delivery, Tenant, Uid, DID, Frame},
+    #{current_uid := Uid, current_did := DID} = State
+) when is_integer(Uid), Uid > 0, is_binary(DID), DID =/= <<>>, is_binary(Frame) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), Tenant =/= <<>> ->
             {reply, encode_delivery_frame(Frame, State), State, hibernate};
