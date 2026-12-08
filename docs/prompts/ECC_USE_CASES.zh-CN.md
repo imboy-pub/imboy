@@ -1460,6 +1460,48 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 ```
 
+#### ECC-111 · 设备、推送与通知中心
+
+**预计执行时间（单选一种模式）：A 新增功能 120 分钟 · B 优化现有功能 90 分钟 · C 测试现有功能 60 分钟**
+
+**场景：** 多设备在线、推送送达和通知偏好
+
+**A · 新增功能 · `product-capability` + `orch-add-feature` + `tdd-workflow`**
+
+```text
+$product-capability $orch-add-feature $tdd-workflow
+执行前必须读取本文“A · 新增功能”公共模板，并与本案例专项内容组合；本代码块提供 Skills、场景输入和专项要求，不重复公共流程。
+
+业务场景：设备、推送与通知中心（多设备在线、推送送达和通知偏好）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
+
+当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
+```
+
+**B · 优化现有功能 / 新模型复审旧 AI 代码 · `brownfield-retrospective` + `tdd-workflow` + `verification-loop`**
+
+```text
+$brownfield-retrospective $tdd-workflow $verification-loop
+执行前必须读取本文“B · 优化现有功能”公共模板，并与本案例专项内容组合；本代码块提供 Skills、场景输入和专项要求，不重复公共流程。
+
+业务场景：设备、推送与通知中心（多设备在线、推送送达和通知偏好）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
+
+当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
+
+重点检查：逻辑正确性、边界条件、异常处理、幂等与重试、安全、性能热点、重复/过度抽象、可维护性和跨端一致性；特别排查只改响应未改查询/持久化、只修主路径漏掉其他分支、字段/可空性漂移、异常吞掉、UI-only 权限、mock 通过但真实路径失败、测试与实现共享错误假设等 AI 常见盲点。
+```
+
+**C · 测试现有功能 · `test-collaboration` + `ai-regression-testing` + `verification-loop`**
+
+```text
+$test-collaboration $ai-regression-testing $verification-loop
+执行前必须读取本文“C · 测试功能”公共模板，并与本案例专项内容组合；本代码块提供 Skills、场景输入和专项要求，不重复公共流程。
+
+业务场景：设备、推送与通知中心（多设备在线、推送送达和通知偏好）。客户信息：[填写客户行业、用户角色、业务目标、关键流程、特殊业务规则、数据规模和验收指标]。本次范围：[填写具体端、模块、功能切片]。
+
+当前代码/测试定位锚点：src/api/user_device_handler.erl、src/logic/user_device_logic.erl、push_notification_logic.erl、src/ds/user_device_ds.erl、push_notification_ds.erl；test/api/user_device_handler_tests.erl、test/ds/user_device_ds_tests.erl、push_notification_ds_tests.erl。检查设备撤销、推送 token 生命周期、DND 和多设备竞争。
+```
+
+
 #### ECC-112 · 用户关系扩展与位置服务
 
 **预计执行时间（单选一种模式）：A 新增功能 120 分钟 · B 优化现有功能 90 分钟 · C 测试现有功能 60 分钟**
