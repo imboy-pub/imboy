@@ -1108,7 +1108,7 @@
         "T4": "绑定收口=RECEIPTS-BINDING.json（候选标识+门禁桥注记+属主三待办）；HEAD 本地未推=属主门",
         "T7": "审计真实 55-65%（自报 80% 偏高）：核心文本链 4 面+重试去重强证据；动作 6 类=设计边界（live 拒收证据）；typing 零证据单列",
         "T8": "审计真实 55-60%（自报 70% 偏高）：C2S 契约+公告事务+信任通知收据扎实；devack e2e 已补；S2C 三档停库行为+后台消费者缺口单列",
-        "T9": "审计 60-65%：journal 层全锚定+四层守卫；ws 双端/多设备 UI/媒体/跨节点单列"
+        "T9": "审计 60-65%：journal 层全锚定+四层守卫；12-08 12:3x 追加守卫面 live 双锚（获胜会话绑定 rtc_sender_mismatch 精确拒 + duplicate 原序幂等，见 t10-all-type-window-receipt.json t9_guard_faces_live）；ws 双端/多设备 UI/媒体/跨节点单列"
       },
       "focused_eunit_recipe": "聚焦单模块配方：erlc -DTEST 源+支撑夹具到独立 dir（规避 -pa 顺序/相对 ebin 抢载/超长 -pa 陷阱），t2gate2 式 purge+load_abs 后 eunit:test——All 4 tests passed（含 G4 新断言）"
     },
@@ -1134,7 +1134,7 @@
         {
           "item": "停库期间 RTC 信令",
           "verdict": "PASS",
-          "evidence": "journal 层 rtc:31 seq1 停机中 committed + 守卫 + readback；签发面设计上需 PG（pre-issue 模型）",
+          "evidence": "journal 层 rtc:31 seq1 停机中 committed + 守卫 + readback；签发面设计上需 PG（pre-issue 模型）；守卫面 live 双锚追加（winner-binding mismatch + duplicate 幂等）",
           "boundary": "ws 双端腿单列 DEV-T9"
         },
         {
