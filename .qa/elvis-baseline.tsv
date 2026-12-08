@@ -1,6 +1,6 @@
 # Elvis per-file/per-rule finding-count baseline v1
-# Revalidated against merged #173 mainline: CI run 47751627697 / Quality job 146405545814, commit d8f73db44e9e2da59be21d123897b847f5f4cdca.
-# 2026-12-07; 606 files, 1,114 file/rule pairs, 3,365 findings.
+# Revalidated after #170 remediation: main commit f0e1e744; Elvis run 47991897977 / job 147225909610.
+# 2026-12-08; only file/rule counts with zero or reduced findings are tightened; unresolved message_ds DRY remains unchanged.
 # Migration audit vs 2026-12-05 baseline: +19 findings across 12 file/rule pairs; 1 finding fixed.
 # Those 19 were already present on the PR base and are tracked separately in issue #170.
 # Format: repository-relative-path<TAB>elvis-rule<TAB>allowed-finding-count
@@ -157,7 +157,6 @@ src/api/user_tag_relation_handler.erl	no_boolean_in_comparison	1
 src/api/user_tag_relation_handler.erl	prefer_robot_butt	3
 src/api/wallet_handler.erl	dont_repeat_yourself	1
 src/api/websocket_delivery_guard.erl	consistent_variable_naming	1
-src/api/websocket_handler.erl	consistent_variable_naming	1
 src/api/websocket_handler.erl	dont_repeat_yourself	2
 src/api/websocket_handler.erl	prefer_robot_butt	1
 src/api/workspace_handler.erl	dont_repeat_yourself	5
@@ -219,21 +218,19 @@ src/ds/message_ds.erl	no_block_expressions	3
 src/ds/message_ds.erl	no_boolean_in_comparison	1
 src/ds/message_ds.erl	no_deep_nesting	1
 src/ds/message_ds.erl	no_used_ignored_variables	2
-src/ds/micro_community_access_ds.erl	dont_repeat_yourself	3
+src/ds/micro_community_access_ds.erl	dont_repeat_yourself	1
 src/ds/micro_community_binding_ds.erl	no_throw	1
 src/ds/moment_ds.erl	dont_repeat_yourself	2
 src/ds/moment_ds.erl	no_deep_nesting	39
 src/ds/moment_ds.erl	no_throw	18
 src/ds/msg_c2c_ds.erl	max_function_arity	5
 src/ds/msg_c2c_ds.erl	max_line_length	1
-src/ds/msg_c2c_ds.erl	no_god_modules	1
 src/ds/msg_c2c_reply_ds.erl	max_function_arity	4
 src/ds/msg_c2g_ds.erl	dont_repeat_yourself	1
 src/ds/msg_c2g_ds.erl	max_function_arity	3
 src/ds/msg_operation_ds.erl	dont_repeat_yourself	1
 src/ds/msg_s2c_ds.erl	dont_repeat_yourself	2
 src/ds/msg_s2c_ds.erl	max_function_arity	2
-src/ds/msg_s2c_ds.erl	no_deep_nesting	1
 src/ds/msg_store_ds.erl	dont_repeat_yourself	2
 src/ds/msg_store_ds.erl	max_function_arity	9
 src/ds/msg_store_ds.erl	no_boolean_in_comparison	1
@@ -460,7 +457,7 @@ src/features/enterprise_business/infrastructure/eb_pg_store.erl	no_god_modules	1
 src/features/enterprise_business/interfaces/eb_enterprise_actions.erl	dont_repeat_yourself	8
 src/features/enterprise_business/interfaces/eb_enterprise_http.erl	no_deep_nesting	1
 src/features/enterprise_business/interfaces/eb_enterprise_http.erl	no_invalid_dynamic_calls	1
-src/imboy_app.erl	dont_repeat_yourself	2
+src/imboy_app.erl	dont_repeat_yourself	1
 src/lib/agent_trigger_policy.erl	no_boolean_in_comparison	1
 src/lib/alipay_openapi.erl	atom_naming_convention	3
 src/lib/attachment_content_receipt.erl	no_block_expressions	1
@@ -578,7 +575,6 @@ src/lib/imboy_plugin_toml.erl	export_used_types	2
 src/lib/imboy_policy_normalize.erl	no_deep_nesting	1
 src/lib/imboy_policy.erl	dont_repeat_yourself	1
 src/lib/imboy_policy.erl	no_boolean_in_comparison	5
-src/lib/imboy_policy.erl	no_god_modules	1
 src/lib/imboy_sms.erl	dont_repeat_yourself	1
 src/lib/imboy_syn.erl	dont_repeat_yourself	1
 src/lib/imboy_syn.erl	export_used_types	1
@@ -769,7 +765,7 @@ src/logic/mcp_governance_logic.erl	simplify_anonymous_functions	1
 src/logic/message_router_logic.erl	no_invalid_dynamic_calls	2
 src/logic/messaging_logic.erl	dont_repeat_yourself	1
 src/logic/messaging_logic.erl	no_deep_nesting	1
-src/logic/messaging_logic.erl	prefer_robot_butt	3
+src/logic/messaging_logic.erl	prefer_robot_butt	1
 src/logic/moderation_action_logic.erl	dont_repeat_yourself	1
 src/logic/moderation_action_logic.erl	no_deep_nesting	2
 src/logic/moderation_action_logic.erl	no_invalid_dynamic_calls	1
@@ -782,7 +778,7 @@ src/logic/msg_c2c_logic.erl	consistent_variable_naming	1
 src/logic/msg_c2c_logic.erl	dont_repeat_yourself	4
 src/logic/msg_c2c_logic.erl	max_function_arity	1
 src/logic/msg_c2c_logic.erl	no_boolean_in_comparison	1
-src/logic/msg_c2c_logic.erl	no_deep_nesting	18
+src/logic/msg_c2c_logic.erl	no_deep_nesting	17
 src/logic/msg_c2g_logic.erl	consistent_variable_naming	1
 src/logic/msg_c2g_logic.erl	dont_repeat_yourself	6
 src/logic/msg_c2g_logic.erl	max_function_arity	1
@@ -1068,8 +1064,6 @@ src/repo/olm_identity_repo.erl	no_throw	2
 src/repo/organization_member_repo.erl	dont_repeat_yourself	1
 src/repo/organization_repo.erl	dont_repeat_yourself	2
 src/repo/payment_transaction_repo.erl	dont_repeat_yourself	2
-src/repo/personal_message_order_repo.erl	max_line_length	1
-src/repo/personal_message_order_repo.erl	no_throw	17
 src/repo/project_channel_agg_repo.erl	dont_repeat_yourself	1
 src/repo/project_milestone_repo.erl	dont_repeat_yourself	1
 src/repo/project_repo.erl	dont_repeat_yourself	2
