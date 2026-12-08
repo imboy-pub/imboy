@@ -414,9 +414,11 @@ generate_invoice(SubId) ->
             end
     end.
 
-%% @doc 账单支付：调网关支付，成功后标记账单已付（幂等）
+%% @doc 账单支付：调网关支付。即时网关（mock 在非 prod / wallet）成功即
+%% 标记账单已付（幂等）；第三方网关（alipay/wechat/stripe）只创建支付意图
+%% （status=0 待支付），入账由 payment_callback_logic 回调分支完成（G-B03）。
 %% @param InvoiceNo 账单号
-%% @param Method 支付方式（alipay/wechat/stripe/mock...）
+%% @param Method 支付方式（alipay/wechat/stripe/mock/wallet）
 %% @returns {ok, #{payment_no, ...}} | {error, binary()}
 -spec pay_invoice(binary(), binary()) -> {ok, map()} | {error, binary()}.
 pay_invoice(InvoiceNo, Method) ->
@@ -510,21 +512,23 @@ do_generate_invoice(SubId, Sub, Plan) ->
             {error, <<"账单生成失败，请稍后重试"/utf8>>}
     end.
 
-%% @doc 账单支付实现
+%% @doc 账单支付实现（G-B03 方案 A：按网关结算模式分派）
 -spec do_pay_invoice(map(), binary(), binary()) -> {ok, map()} | {error, binary()}.
 do_pay_invoice(Inv, InvoiceNo, Method) ->
     Amount = maps:get(<<"amount">>, Inv, 0),
     PayOpts = #{amount => Amount, biz_type => ?BIZ_TYPE_BILLING},
     case normalize_pay_result(payment_gateway:pay(Method, InvoiceNo, PayOpts)) of
         {ok, PaymentNo, Extra} ->
-            case billing_invoice_ds:mark_paid(InvoiceNo, PaymentNo) of
-                ok ->
-                    %% 统一信封契约（对齐 wallet recharge_pay）：
-                    %% payment_method / payment_no / pay_params / order_no / amount / status。
-                    %% pay_params 透传网关支付参数（alipay #{<<"order_str">>}，
-                    %% wechat #{<<"prepay_id">>|<<"code_url">>}，wallet/mock #{}），
-                    %% 客户端凭 order_str 拉起支付宝；order_no 即账单号。
-                    %% 保留 invoice_no 字段兼容旧客户端按账单号取值。
+            case lists:member(Method, ?BILLING_INSTANT_SETTLE_METHODS) of
+                true ->
+                    %% 即时网关（mock 在非 prod / wallet）：支付返回=钱已划走，
+                    %% 同步 mark_paid（现状路径）。
+                    settle_instant(InvoiceNo, Method, PaymentNo, Extra, Amount);
+                false ->
+                    %% 第三方网关（alipay/wechat/stripe）：仅创建支付意图——用户
+                    %% 尚未付款，不得 mark_paid（封堵先斩后奏）；入账由
+                    %% payment_callback_logic biz_type=3 分支在回调后幂等完成
+                    %% （与 channel/recharge 第三方链路同构）。
                     {ok, #{
                         <<"invoice_no">> => InvoiceNo,
                         <<"order_no">> => InvoiceNo,
@@ -532,28 +536,51 @@ do_pay_invoice(Inv, InvoiceNo, Method) ->
                         <<"payment_method">> => Method,
                         <<"pay_params">> => Extra,
                         <<"amount">> => Amount,
-                        <<"status">> => 1
-                    }};
-                {error, not_found_or_paid} ->
-                    %% 已被其它路径标记已付，幂等返回成功
-                    {ok, #{
-                        <<"invoice_no">> => InvoiceNo,
-                        <<"order_no">> => InvoiceNo,
-                        <<"payment_no">> => PaymentNo,
-                        <<"payment_method">> => Method,
-                        <<"pay_params">> => Extra,
-                        <<"status">> => 1,
-                        <<"already_paid">> => true
-                    }};
-                {error, _Reason} ->
-                    ?ERROR_LOG([billing_mark_paid_error]),
-                    {error, <<"支付状态更新失败，请稍后重试"/utf8>>}
+                        <<"status">> => 0
+                    }}
             end;
         {error, Msg} when is_binary(Msg) ->
             {error, Msg};
         {error, _Reason} ->
             ?ERROR_LOG([billing_gateway_payment_error]),
             {error, <<"支付失败，请稍后重试"/utf8>>}
+    end.
+
+%% @doc 即时结算路径：条件更新 mark_paid + 统一信封（status=1）。
+-spec settle_instant(binary(), binary(), binary(), map(), integer()) ->
+    {ok, map()} | {error, binary()}.
+settle_instant(InvoiceNo, Method, PaymentNo, Extra, Amount) ->
+    case billing_invoice_ds:mark_paid(InvoiceNo, PaymentNo) of
+        ok ->
+            %% 统一信封契约（对齐 wallet recharge_pay）：
+            %% payment_method / payment_no / pay_params / order_no / amount / status。
+            %% pay_params 透传网关支付参数（alipay #{<<"order_str">>}，
+            %% wechat #{<<"prepay_id">>|<<"code_url">>}，wallet/mock #{}），
+            %% 客户端凭 order_str 拉起支付宝；order_no 即账单号。
+            %% 保留 invoice_no 字段兼容旧客户端按账单号取值。
+            {ok, #{
+                <<"invoice_no">> => InvoiceNo,
+                <<"order_no">> => InvoiceNo,
+                <<"payment_no">> => PaymentNo,
+                <<"payment_method">> => Method,
+                <<"pay_params">> => Extra,
+                <<"amount">> => Amount,
+                <<"status">> => 1
+            }};
+        {error, not_found_or_paid} ->
+            %% 已被其它路径标记已付，幂等返回成功
+            {ok, #{
+                <<"invoice_no">> => InvoiceNo,
+                <<"order_no">> => InvoiceNo,
+                <<"payment_no">> => PaymentNo,
+                <<"payment_method">> => Method,
+                <<"pay_params">> => Extra,
+                <<"status">> => 1,
+                <<"already_paid">> => true
+            }};
+        {error, _Reason} ->
+            ?ERROR_LOG([billing_mark_paid_error]),
+            {error, <<"支付状态更新失败，请稍后重试"/utf8>>}
     end.
 
 %% @doc 网关支付结果归一化：{ok, PaymentNo} 与 {ok, PaymentNo, Extra} 两种
