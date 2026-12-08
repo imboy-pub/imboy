@@ -51,7 +51,7 @@
 %% （A02：出站再编回 string）。`list` = TSID string 数组（CS-BE-01B：坐席发送面
 %% `asset_ids` 的传输形态，widget 面 `widget_visitor_message` 同款；HTTP 层逐元素
 %% 投影成 pos integer，任一元素非法即整体拒绝）。
--type ptype() :: tsid | int | binary | list.
+-type ptype() :: tsid | int | binary | message_body | list.
 -type param() :: {atom(), ptype(), required | optional}.
 -type kase() :: #{
     method := binary(),

@@ -70,6 +70,7 @@ payload_sender_device_mismatch_is_rejected_test() ->
 
 with_mocked_owner(Result, Fun) ->
     meck:new(msg_journal_writer, [non_strict]),
+    meck:expect(msg_journal_writer, enabled, 0, true),
     meck:expect(msg_journal_writer, c2c_partition_key, fun(101, 202) -> <<"c2c:101:202">> end),
     meck:new(imboy_journal, [non_strict]),
     meck:expect(imboy_journal, partition_cutover, fun(<<"c2c:101:202">>, _Timeout) -> Result end),

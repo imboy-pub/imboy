@@ -322,8 +322,8 @@ maybe_schedule_recovered_pull(_, State) ->
     State.
 
 schedule_offline_pull_retry(State) ->
-    case maps:find(offline_pull_retry_timer, State) of
-        {ok, OldTimer} -> _ = erlang:cancel_timer(OldTimer);
+    _ = case maps:find(offline_pull_retry_timer, State) of
+        {ok, OldTimer} -> erlang:cancel_timer(OldTimer);
         error -> ok
     end,
     Timer = erlang:start_timer(?OFFLINE_PULL_RETRY_MS, self(), offline_pull_retry),
