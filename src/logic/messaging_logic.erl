@@ -145,7 +145,7 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
         <<"c2c">> =>
             #{
                 <<"has_more">> =>
-                    length(ProcessedC2CMsgs) < CountC2CMsg andalso length(ProcessedC2CMsgs) > 0,
+                    has_more_after_filter(ProcessedC2CMsgs, CountC2CMsg),
                 <<"next_last_msg_at">> =>
                     calculate_next_last_msg_at(ProcessedC2CMsgs, C2CLastMsgAtInt),
                 %% GAP-4（M08 冻结稿 §2）：响应级 committed_seq 观测（PG msg_store
@@ -169,13 +169,19 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
                 %% ACK 进度，报 true 只会让客户端按「无游标进度」失败；阻塞行已被
                 %% 标记清除，余下可投递行留待下一周期拉取。
                 <<"has_more">> =>
-                    length(ProcessedS2CMsgs) < CountS2CMsg andalso length(ProcessedS2CMsgs) > 0,
+                    has_more_after_filter(ProcessedS2CMsgs, CountS2CMsg),
                 <<"next_last_msg_at">> =>
                     calculate_next_last_msg_at(ProcessedS2CMsgs, S2CLastMsgAtInt),
                 <<"total">> => CountS2CMsg,
                 <<"list">> => ProcessedS2CMsgs
             }
     }.
+
+%% @private 空过滤页没有游标/ACK 进度；只有非空页才允许报告 has_more。
+has_more_after_filter([_ | _] = Messages, Count) ->
+    length(Messages) < Count;
+has_more_after_filter([], _Count) ->
+    false.
 
 %% v2 next_cursor：每群推进到本次返回的最大 conv_seq，且不超过该群的
 %% 安全推进边界 B（R02）——跨群投递进度基于服务端权威 seq，不再依赖
