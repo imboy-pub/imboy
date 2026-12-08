@@ -134,19 +134,6 @@ channel_delivery_allowed_strict(Uid, Payload) ->
             end
     end.
 
-channel_delivery_allowed(Uid, Payload) ->
-    case maps:get(<<"channel_id">>, Payload, undefined) of
-        undefined ->
-            true;
-        ChannelId ->
-            try
-                organization_resource_access_repo:channel_allowed(
-                    ec_cnv:to_integer(ChannelId), ec_cnv:to_integer(Uid)
-                )
-            catch
-                _:_ -> false
-            end
-    end.
 
 %% Binary-key objects only; duplicate keys cannot override a group id/type.
 normalize_delivery_object(Map) when is_map(Map) ->
