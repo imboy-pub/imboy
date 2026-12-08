@@ -292,3 +292,14 @@
 - INT-41：CAS description+审计 channel.update/仅 version 400/缺 version 400/版本不符 409/avatar 321 字符 400/未知 404/重放存证（自包含对）
 - INT-42：归档 200 status=0+审计 channel.archive/缺 version 400/重放存证（自建第二频道）/新 key 重归档 404（自建第三频道）/未知 404
 - RUN 累计 **420 例真 HTTP 绿**（399+21）；CASE_CATALOG 423 行零占位；**T-10=INT-33..42 全收口（13+19+23+21=76 例，EVD-025..028）**
+
+## EVD-029 — T-11/P08a INT-45..48 directory source 读族 20 例全绿（2026-12-09T07:0xZ）
+
+- 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_directory_source_read_param_http_tests`
+- 日志：`/tmp/intapi-cov-a1/p08a_r1.log`（16/20：ext-org 资源定位语义实证）→ `p08a_r2.log`（18/20）→ **`p08a_r3.log`（`All 20 tests passed.` MAKE_EXIT=0）**
+- 新文件：`test/api/enterprise_directory_source_read_param_http_tests.erl`（INT-45×6 + INT-46×5 + INT-47×5 + INT-48×4=20）
+- 真值沉淀：**external_organization_id=资源定位**（source 表无行 → 404 resource_not_found 而非空页——INT-46/47/48 一致；source 正例行留给 P08b INT-43 sync 卡 API 种后读后验）；App 域 org=0 全量语义=INT-45 无行仍 200 空页
+- INT-45：valid 空页形+**Cache-Control: no-store 头断言**/page_size 字符串形态 "0"、"abc"→400/未知键 400/**重复同名 query 键 400**/垃圾 cursor 400
+- INT-46/47：缺 external_organization_id 400/status、source_status、projection_status 枚举非法 400/合法枚举+未知 ext-org→404
+- INT-48：双必填键缺一 400/未知目标 404/未知键 400
+- RUN 累计 **440 例真 HTTP 绿**（420+20）；CASE_CATALOG 443 行零占位

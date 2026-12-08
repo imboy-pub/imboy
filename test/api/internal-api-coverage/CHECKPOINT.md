@@ -177,3 +177,10 @@
 - IN_PROGRESS: T-11/P08 INT-43..50 补齐（params-c.md :176 起：INT-43 directory sync+INT-45..48 source 读族+INT-49 memberships PATCH+INT-50 messages）
 - 提交: 本卡独立 commit（test(enterprise/channel) 主题）
 - 下一步唯一动作: P08a——INT-45+INT-46+INT-47+INT-48 directory source 读族参数矩阵（params-c.md :218 起，ibs_ 域另有 P10 卡）
+
+## 2026-12-09T07:0xZ — CP-26
+
+- DONE: T-11/P08a（INT-45..48 = EVD-029 20 例 r3 全绿；ext-org 资源定位 404 真值）
+- IN_PROGRESS: T-11 余 INT-43+INT-49+INT-50（INT-43 directory sync 重 op、INT-49 memberships PATCH、INT-50 messages）
+- 提交: 本卡独立 commit（test(enterprise/directory) 主题）
+- 下一步唯一动作: P08b——INT-49+INT-50 参数矩阵（memberships PATCH+messages 发送；INT-43 sync 重 op 随后）
