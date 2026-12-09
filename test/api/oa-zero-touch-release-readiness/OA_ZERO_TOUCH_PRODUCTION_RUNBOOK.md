@@ -47,7 +47,14 @@
    - 记录 admin 基线数；
    - 备份 + 演练恢复；
    - 维护窗口内执行，冻结 OA 写入。
-4. 后置校验（同 P01 §8.3）：版本 320,false；`role='admin' AND role_source_kind IS NULL` = 0；新表存在。
+4. 后置校验（同 P01 §8.3 / §12 检查表）：版本 **321,false**；`schema_migrations_history`
+   同时含 320 与 321 且无乱序；`role='admin' AND role_source_kind IS NULL` = 0；
+   320/321 关键表、索引、约束齐备；`enterprise_user_notice` 的 GRANT 正确；
+   320 admin 回填完成（`role_source_kind='local'` 行数 = 迁移前 admin 基线）。
+
+> 【状态更正 2026-12-09 收口】本节后置校验曾写「版本 320,false」，系 P10 追加
+> 迁移 321 之前的历史文本；最终验收以 **321,false** 为准（迁移链 320→321）。
+> 若生产规模超阈值暂停决策时，321 不受 320 阈值约束（仅锁新表，见迁移方案 §11）。
 
 > 若生产 `organization_member` > 5M 行或 > 2GB，暂停并按 P01 §10 由属主选择「改写 320 为 NOT VALID+分批回填」或「更长窗口」。
 
@@ -278,7 +285,9 @@ Content-Type: application/json
 - **B 态（无 IMBoy 账号）**：创建 Human 账号（随机不可登录初始密码、source=`directory_provision`），claim 外部身份，投影成员/部门/角色；员工用手机号短信登录即可。
 - **C 态（已有账号，未绑定）**：只写 pending-link 配对（零授权效力）；员工**本人**用该手机号完成一次短信验证码登录后，服务端自动 claim + 投影（独立短事务，失败不阻塞登录）。
 - **不在 provision 中修改任何已有账号的手机号**。
-- **不要依赖 `link_required.user_id`**（SEC-10 待决）；用 `external_user_id` 关联；若后续改为不透明 ticket，OA 侧应已按此实现。
+- ~~**不要依赖 `link_required.user_id`**（SEC-10 待决）~~【状态更正 2026-12-09：SEC-10
+  已拍板**保留** `user_id`（RR-D07 RR-DEC-01）；OA 侧仍建议以 `external_user_id`
+  为业务关联主键，`user_id` 仅作展示/排错用途】。
 - 已绑定账号提交不同 mobile → `mobile_mismatch`；员工必须走 APP 内 Human 手机号变更流程。
 
 ---
@@ -374,7 +383,7 @@ SELECT role, role_source_kind, role_source_id, status
 | 绑定停用 | ADM `enable=false` | 撤该来源全部 grant（`binding_disabled`）；新操作拒绝 |
 | 绑定撤销 | ADM `DELETE /bindings/...` | 撤 grant（`binding_revoked`）；不可用 |
 | 系统停用/归档 | ADM `POST /systems/:id/status` | 遍历所有绑定组织撤 grant（`system_disabled`） |
-| 授权过期 | 当前**不自动撤权**（P02 方案 A）；新操作拒绝 | 推荐按 P02 方案 B 实施后自动撤权 |
+| 授权过期 | **不自动撤权**（P02 已拍板方案 A，RR-D07 RR-DEC-04）；新操作拒绝 | 按期执行定期复核 SOP（`ADMIN_GRANT_EXPIRY_POLICY.md`）；如未来改自动撤权需重开属主决策 |
 | 恢复 | OA 推进版本重新同步；开关回拨不自动重授 | 需下一次有效同步/本地改角色 |
 
 - 撤销后**不要**依赖「把 enabled 改回 true」恢复权限；必须让 OA 重新提交 role=admin（新 `source_version`/grant）。
@@ -423,7 +432,8 @@ SELECT * FROM enterprise_directory_pending_link WHERE source_id=$1 AND external_
 
 ### 20.2 代码回滚
 
-- 回滚到旧代码前必须确认 schema 仍为 320：旧代码可忽略新列/表；但新代码写入的 grant/pending-link 数据会滞留。
+- 回滚到旧代码前必须确认 schema 仍为 **321**（【状态更正 2026-12-09：原文本写
+  320，迁移链现为 320→321】）：旧代码可忽略新列/表（含 321 通知表）；但新代码写入的 grant/pending-link/notice 数据会滞留。
 - **不要**在旧代码运行时执行 down（新表数据/归属会丢，且旧代码不知道这些表）。
 - 回滚后重新启用 OA 时，需重新验证/同步。
 
