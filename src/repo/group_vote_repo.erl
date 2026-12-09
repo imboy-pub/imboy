@@ -27,6 +27,7 @@
 -export([find_record_by_vote_and_user/2]).
 -export([update_record/2]).
 -export([update_record_tx/3]).
+-export([lock_open_vote_tx/2, lock_open_record_vote_tx/2]).
 -export([delete_record/1]).
 -export([delete_record_tx/2]).
 
@@ -233,6 +234,31 @@ update_vote_status_tx(Conn, VoteId, Status) when
     elib_pg:update(Conn, Tb, Data, Where, [VoteId]);
 update_vote_status_tx(_Conn, _VoteId, _Status) ->
     {error, invalid_param}.
+
+%% Lock the parent vote row in the same transaction as a vote-record mutation.
+%% Close, cast, edit and cancel therefore serialize on one authoritative row.
+-spec lock_open_vote_tx(any(), binary()) -> ok | {error, term()}.
+lock_open_vote_tx(Conn, VoteId) ->
+    Tb = tablename(),
+    Sql = <<"SELECT vote_id FROM ", Tb/binary,
+        " WHERE vote_id = $1 AND status = 1 AND (end_at IS NULL OR end_at > NOW()) FOR UPDATE">>,
+    lock_open_vote_query(Conn, Sql, [VoteId]).
+
+-spec lock_open_record_vote_tx(any(), integer()) -> ok | {error, term()}.
+lock_open_record_vote_tx(Conn, RecordId) ->
+    VoteTb = tablename(),
+    RecordTb = tablename_record(),
+    Sql = <<"SELECT v.vote_id FROM ", RecordTb/binary, " r JOIN ", VoteTb/binary,
+        " v ON v.vote_id = r.vote_id WHERE r.id = $1 AND v.status = 1 ",
+        "AND (v.end_at IS NULL OR v.end_at > NOW()) FOR UPDATE OF v">>,
+    lock_open_vote_query(Conn, Sql, [RecordId]).
+
+lock_open_vote_query(Conn, Sql, Params) ->
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [_ | _]} -> ok;
+        {ok, []} -> {error, vote_is_closed_or_expired};
+        {error, Reason} -> {error, Reason}
+    end.
 
 %% @doc 更新投票信息
 %% @param VoteId 投票ID (字符串)
