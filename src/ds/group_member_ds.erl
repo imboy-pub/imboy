@@ -149,6 +149,9 @@ join_group(Conn, JoinMode, Uid, Gid, OptData) ->
         true -> ok;
         false -> throw({abort_tx, discussion_access_denied})
     end,
+    %% Capacity is enforced under the authoritative group row lock. All concurrent
+    %% joiners serialize here; count active membership rows, not the cached counter.
+    ok = ensure_join_capacity_tx(Conn, Gid, Uid),
 
     JoinMode2 = elib_str:trunc(JoinMode, 100),
     case group_member_repo:upsert_active(Conn, Gid, Uid, Role, JoinMode2) of
@@ -178,6 +181,40 @@ join_group(Conn, JoinMode, Uid, Gid, OptData) ->
             end;
         {error, Reason} ->
             throw({abort_tx, {group_member_upsert_failed, Reason}})
+    end.
+
+%% Serialize joins on the group row, then count active members in the same transaction.
+-spec ensure_join_capacity_tx(pid(), integer(), integer()) -> ok.
+ensure_join_capacity_tx(Conn, Gid, Uid) ->
+    GroupTb = group_repo:tablename(),
+    MemberTb = group_member_repo:tablename(),
+    case elib_pg:query(
+        Conn,
+        <<"SELECT member_max FROM ", GroupTb/binary,
+            " WHERE id = $1 AND status = 1 FOR UPDATE">>,
+        [Gid]
+    ) of
+        {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max >= 0 ->
+            Sql = <<"SELECT COUNT(*) AS active_count, ",
+                "COUNT(*) FILTER (WHERE user_id = $2) AS self_count ",
+                "FROM ", MemberTb/binary, " WHERE group_id = $1 AND status = 1">>,
+            case elib_pg:query(Conn, Sql, [Gid, Uid]) of
+                {ok, [#{<<"active_count">> := Count, <<"self_count">> := SelfCount}]} ->
+                    case SelfCount > 0 orelse Count < Max of
+                        true -> ok;
+                        false -> throw({abort_tx, group_capacity_reached})
+                    end;
+                {error, Reason} ->
+                    throw({abort_tx, {group_capacity_check_failed, Reason}});
+                _ ->
+                    throw({abort_tx, group_capacity_check_failed})
+            end;
+        {ok, []} ->
+            throw({abort_tx, group_not_found});
+        {error, Reason} ->
+            throw({abort_tx, {group_capacity_lock_failed, Reason}});
+        _ ->
+            throw({abort_tx, group_capacity_lock_failed})
     end.
 
 %% API/QR callers carry server-resolved authorization, never raw client fields.
