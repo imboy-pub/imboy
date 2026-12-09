@@ -428,20 +428,23 @@ validate_mute_permission(CurrentUid, Gid, TargetUid) ->
         {ok, MemberInfo} ->
             CallerRole = maps:get(<<"role">>, MemberInfo, 0),
             case ?IS_ADMIN_ROLE(CallerRole) of
-                false -> {error, <<"你没有权限禁言群成员"/utf8>>};
-                true ->
-                    case group_member_ds:get_member_info(Gid, TargetUid, <<"role">>) of
-                        {ok, TargetInfo} ->
-                            TargetRole = maps:get(<<"role">>, TargetInfo, 0),
-                            case role_rank(TargetRole) < role_rank(CallerRole) of
-                                true -> ok;
-                                false -> {error, <<"无权禁言同级或更高权限成员"/utf8>>}
-                            end;
-                        {error, not_found} -> {error, <<"目标用户不是群成员"/utf8>>};
-                        {error, _} -> {error, <<"service_unavailable">>}
-                    end
+                true -> validate_mute_target(Gid, TargetUid, CallerRole);
+                false -> {error, <<"你没有权限禁言群成员"/utf8>>}
             end;
         {error, not_found} -> {error, <<"你不是群成员"/utf8>>};
+        {error, _} -> {error, <<"service_unavailable">>}
+    end.
+
+-spec validate_mute_target(integer(), integer(), integer()) -> ok | {error, binary()}.
+validate_mute_target(Gid, TargetUid, CallerRole) ->
+    case group_member_ds:get_member_info(Gid, TargetUid, <<"role">>) of
+        {ok, TargetInfo} ->
+            TargetRole = maps:get(<<"role">>, TargetInfo, 0),
+            case role_rank(TargetRole) < role_rank(CallerRole) of
+                true -> ok;
+                false -> {error, <<"无权禁言同级或更高权限成员"/utf8>>}
+            end;
+        {error, not_found} -> {error, <<"目标用户不是群成员"/utf8>>};
         {error, _} -> {error, <<"service_unavailable">>}
     end.
 
