@@ -659,3 +659,31 @@ close_vote_race_returns_already_closed_test_() ->
             )
         end
     ).
+
+
+%% Expired votes cannot be edited even if the caller read status=1 before expiry.
+update_vote_rejects_expired_vote_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_record_by_vote_and_user', 2, fun(_, _) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_) ->
+                    {ok, #{<<"group_id">> => 101, <<"status">> => 1,
+                        <<"vote_type">> => 1, <<"end_at">> => <<"2020-01-01T00:00:00Z">>}}
+                end}
+            ]},
+            {group_ds, [{'is_member', 2, fun(_, _) -> true end}]},
+            {elib_dt, [
+                {'rfc3339_to', 1, fun(_) -> 1000 end},
+                {'now', 0, fun() -> <<"2026-12-09T00:00:00Z">> end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, vote_is_expired},
+                group_vote_logic:update_vote(<<"vote123">>, 789, [<<"opt1">>])
+            )
+        end
+    ).
