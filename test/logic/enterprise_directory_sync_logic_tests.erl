@@ -125,7 +125,7 @@ claim_projects_pending_membership_and_departments_test() ->
             meck:expect(
                 enterprise_directory_source_repo,
                 project_member_tx,
-                fun(conn, 10, 42, <<"active">>, false, _) -> {ok, true} end
+                fun(conn, _Scope, 10, 42, <<"active">>, false, _, _Role) -> {ok, true} end
             ),
             meck:expect(
                 enterprise_directory_source_repo,
@@ -274,7 +274,7 @@ assert_org_departure() ->
     meck:expect(
         enterprise_directory_source_repo,
         project_member_tx,
-        fun(conn, 10, 42, <<"removed">>, true, #{<<"status">> := <<"active">>}) ->
+        fun(conn, _Scope, 10, 42, <<"removed">>, true, #{<<"status">> := <<"active">>}, _Role) ->
             {ok, remove}
         end
     ),
@@ -317,11 +317,16 @@ restore_preserves_local_role_test() ->
             {error, local_membership_conflict},
             enterprise_directory_source_repo:project_member_tx(
                 conn,
+                {application, 1},
                 10,
                 42,
                 <<"active">>,
                 true,
-                #{<<"status">> => <<"removed">>, <<"offboarding_member_updated_at">> => <<"stamp">>}
+                #{
+                    <<"status">> => <<"removed">>,
+                    <<"offboarding_member_updated_at">> => <<"stamp">>
+                },
+                <<"member">>
             )
         ),
         ?assertEqual(0, meck:num_calls(elib_pg, execute, '_'))
@@ -348,6 +353,7 @@ restore_passes_previous_source_status_test() ->
             project_member_tx,
             fun(
                 conn,
+                _Scope,
                 10,
                 42,
                 <<"active">>,
@@ -355,7 +361,8 @@ restore_passes_previous_source_status_test() ->
                 #{
                     <<"status">> := <<"removed">>,
                     <<"offboarding_member_updated_at">> := <<"stamp">>
-                }
+                },
+                _Role
             ) ->
                 {ok, true}
             end
@@ -622,7 +629,7 @@ unlinked_person_and_later_binding_test() ->
         meck:expect(
             enterprise_directory_source_repo,
             project_member_tx,
-            fun(conn, 10, 42, <<"active">>, false, _) -> {ok, true} end
+            fun(conn, _Scope, 10, 42, <<"active">>, false, _, _Role) -> {ok, true} end
         ),
         meck:expect(
             enterprise_directory_source_repo,
@@ -672,7 +679,7 @@ retirement_is_explicit_and_other_orgs_block_it_test() ->
         meck:expect(
             enterprise_directory_source_repo,
             project_member_tx,
-            fun(conn, 10, 42, <<"removed">>, true, #{<<"status">> := <<"active">>}) ->
+            fun(conn, _Scope, 10, 42, <<"removed">>, true, #{<<"status">> := <<"active">>}, _Role) ->
                 {ok, true}
             end
         ),
@@ -781,6 +788,26 @@ with_sync_mocks(Fun) ->
                 organization_repo,
                 find_for_update_tx,
                 fun(conn, 10) -> {ok, #{<<"id">> => 10, <<"status">> => <<"active">>}} end
+            ),
+            %% P06：claim 投影链由行重建 payload Spec（含/不含 role 按存储
+            %% digest 实测选择）；单测里 digest 被 mock 成 <<"digest">>，
+            %% 按行内容重建即可（与真实实现键集一致）。
+            meck:expect(
+                enterprise_directory_source_repo,
+                membership_spec,
+                fun(Source) ->
+                    Depts =
+                        case maps:get(<<"department_external_ids">>, Source, <<"[]">>) of
+                            Bin when is_binary(Bin) -> jsone:decode(Bin);
+                            List when is_list(List) -> List
+                        end,
+                    {ok, #{
+                        <<"version">> => maps:get(<<"source_version">>, Source, 1),
+                        <<"status">> => maps:get(<<"status">>, Source, <<"active">>),
+                        <<"department_external_ids">> => Depts,
+                        <<"role">> => maps:get(<<"role">>, Source, <<"member">>)
+                    }}
+                end
             ),
             Fun()
         end

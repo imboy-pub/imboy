@@ -110,40 +110,71 @@ a01_migration_roundtrip(Conn) ->
             Conn, <<"enterprise_directory_organization_source">>, owner_external_user_id
         )
     ),
-    %% down：全 claimed（无 pending 行）可回滚；往返恢复
-    ok = erlang_migrate:down(mig_config(Conn), 1),
-    ?assertNot(column_present(Conn, <<"organization">>, owner_claim_status)),
-    ?assertNot(owner_nullable(Conn)),
-    ok = erlang_migrate:up(mig_config(Conn), 1),
+    %% 00000306 的 down/up 往返：head 已远高于 306，必须先把 307..head 回滚
+    %% 到 306（Steps=Head-306），才能真实演练 306 自身的 down 守卫；try/after
+    %% 保证任何断言失败都把共享 marker 库恢复到 head（禁止把半回滚 schema
+    %% 泄漏给后续用例——P06/00000320 曾因本例提前中断导致 f4 见不到新列）。
+    Steps = head_steps_to_306(Config),
+    try
+        ok = erlang_migrate:down(Config, Steps),
+        ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
+        ok = erlang_migrate:down(Config, 1),
+        ?assertNot(column_present(Conn, <<"organization">>, owner_claim_status)),
+        ?assertNot(owner_nullable(Conn))
+    after
+        ok = ensure_migration_head(Config)
+    end,
     ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
     ?assert(owner_nullable(Conn)),
     ok.
 
 %% down 守卫：存在 pending_claim 行 → fail-closed；清理后可回滚并前滚。
 a02_down_guard_pending_claim(Conn) ->
-    ok = sql(
-        Conn,
-        <<
-            "INSERT INTO \"user\"(id,password,account,reg_ip,reg_cosv)"
-            " VALUES(901001,'synthetic','be17-down-guard','127.0.0.1','synthetic')"
-        >>
-    ),
-    ok = sql(
-        Conn,
-        <<
-            "INSERT INTO organization(id,name,owner_id,owner_claim_status,status)"
-            " VALUES(901002,'be17-pending',NULL,'pending_claim','active')"
-        >>
-    ),
-    {error, _} = erlang_migrate:down(mig_config(Conn), 1),
-    ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
-    ok = erlang_migrate:force(mig_config(Conn), 306),
-    ok = sql(Conn, <<"DELETE FROM organization WHERE id=901002">>),
-    ok = erlang_migrate:down(mig_config(Conn), 1),
-    ?assertNot(column_present(Conn, <<"organization">>, owner_claim_status)),
-    ok = erlang_migrate:up(mig_config(Conn), 1),
+    Config = mig_config(Conn),
+    Steps = head_steps_to_306(Config),
+    try
+        %% 到 306 后插入 pending 行，down(1) 必须被守卫拒绝
+        ok = erlang_migrate:down(Config, Steps),
+        ok = sql(
+            Conn,
+            <<
+                "INSERT INTO \"user\"(id,password,account,reg_ip,reg_cosv)"
+                " VALUES(901001,'synthetic','be17-down-guard','127.0.0.1','synthetic')"
+            >>
+        ),
+        ok = sql(
+            Conn,
+            <<
+                "INSERT INTO organization(id,name,owner_id,owner_claim_status,status)"
+                " VALUES(901002,'be17-pending',NULL,'pending_claim','active')"
+            >>
+        ),
+        {error, _} = erlang_migrate:down(Config, 1),
+        ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
+        %% down 守卫拒绝会把迁移表标 dirty（原例同样处理）：显式 force 回 306。
+        ok = erlang_migrate:force(Config, 306),
+        ok = sql(Conn, <<"DELETE FROM organization WHERE id=901002">>),
+        ok = erlang_migrate:down(Config, 1),
+        ?assertNot(column_present(Conn, <<"organization">>, owner_claim_status))
+    after
+        ok = ensure_migration_head(Config)
+    end,
     ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
     ok.
+
+%% head 与 306 之间的迁移步数（down Steps 次后停在 306）。
+head_steps_to_306(Config) ->
+    {ok, Head, _} = erlang_migrate:version(Config),
+    Head - 306.
+
+%% 恢复共享 marker 库到当前迁移 head（幂等；已在 head 则 no-op）。
+ensure_migration_head(Config) ->
+    {ok, Current, _} = erlang_migrate:version(Config),
+    Head = inttest_marker_db:migration_head(),
+    case Current < Head of
+        true -> ok = erlang_migrate:up(Config, Head - Current);
+        false -> ok
+    end.
 
 %%%===================================================================
 %%% F-1 不变式分域

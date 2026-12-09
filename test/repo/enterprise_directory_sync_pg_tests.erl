@@ -142,6 +142,10 @@ empty_down_up(Conn) ->
         source_tables()
     ),
     ok = scope_migrations(Conn, down),
+    %% P06/00000320 晚于 177/208/303..306：177 down 会整表重建
+    %% enterprise_directory_membership_source，必须先撤销 320 的列/表，
+    %% 待重组完成后再前滚 320，往返后的目录与列序才与 Before 一致。
+    migration_320_tx(Conn, down),
     %% Recreate the historical prerequisite only while checking migration 177.
     {ok, _} = elib_pg:query(
         Conn,
@@ -161,6 +165,7 @@ empty_down_up(Conn) ->
         Conn, <<"ALTER TABLE enterprise_application DROP COLUMN allowed_scopes">>, []
     ),
     ok = scope_migrations(Conn, up),
+    migration_320_tx(Conn, up),
     schema(Conn),
     ?assertEqual(
         lists:sort([expected_recreated_column(C) || C <- jsone:decode(Before)]),
@@ -185,6 +190,21 @@ expected_recreated_column(
     C#{
         <<"ordinal_position">> := Position + 1,
         <<"dtd_identifier">> := integer_to_binary(binary_to_integer(Dtd) + 1)
+    };
+%% P06/00000320 adds the two attribution columns to organization_member; the
+%% roundtrip drops them before 177 and re-adds them at the end, and PostgreSQL
+%% keeps dropped attnums occupied, so the re-added pair advances by two.
+expected_recreated_column(
+    #{
+        <<"table_name">> := <<"organization_member">>,
+        <<"column_name">> := Column,
+        <<"ordinal_position">> := Position,
+        <<"dtd_identifier">> := Dtd
+    } = C
+) when Column =:= <<"role_source_kind">>; Column =:= <<"role_source_id">> ->
+    C#{
+        <<"ordinal_position">> := Position + 2,
+        <<"dtd_identifier">> := integer_to_binary(binary_to_integer(Dtd) + 2)
     };
 expected_recreated_column(
     #{
@@ -280,6 +300,25 @@ migration_tx(Conn, Direction) ->
         lists:foreach(
             fun(Result) -> ?assertNotMatch({error, _}, Result) end,
             sql_results(epgsql:squery(Conn, migration_sql(Direction)))
+        ),
+        {ok, _, _} = epgsql:squery(Conn, "COMMIT")
+    catch
+        Class:Reason:Stack ->
+            _ = epgsql:squery(Conn, "ROLLBACK"),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+%% P06 迁移 00000320 的独立前滚/回滚（schema 往返快照用；真实文件执行）。
+migration_320_tx(Conn, Direction) ->
+    Path =
+        "priv/migrations/00000320_organization_member_role_source." ++
+            atom_to_list(Direction) ++ ".sql",
+    {ok, Sql} = file:read_file(Path),
+    {ok, _, _} = epgsql:squery(Conn, "BEGIN"),
+    try
+        lists:foreach(
+            fun(Result) -> ?assertNotMatch({error, _}, Result) end,
+            sql_results(epgsql:squery(Conn, Sql))
         ),
         {ok, _, _} = epgsql:squery(Conn, "COMMIT")
     catch

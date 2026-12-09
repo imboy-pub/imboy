@@ -164,13 +164,13 @@ source_cannot_claim_local_member_test() ->
             ?assertEqual(
                 {ok, false},
                 enterprise_directory_source_repo:project_member_tx(
-                    conn, 10, 42, <<"active">>, false, #{}
+                    conn, 1, 10, 42, <<"active">>, false, #{}, <<"member">>
                 )
             ),
             ?assertEqual(
                 {error, local_membership_conflict},
                 enterprise_directory_source_repo:project_member_tx(
-                    conn, 10, 42, <<"removed">>, false, #{}
+                    conn, 1, 10, 42, <<"removed">>, false, #{}, <<"member">>
                 )
             ),
             ?assertEqual(0, meck:num_calls(elib_pg, execute, '_'))
@@ -197,6 +197,7 @@ restore_changes_only_status_test() ->
                 {ok, true},
                 enterprise_directory_source_repo:project_member_tx(
                     conn,
+                    1,
                     10,
                     42,
                     <<"active">>,
@@ -204,7 +205,8 @@ restore_changes_only_status_test() ->
                     #{
                         <<"status">> => <<"removed">>,
                         <<"offboarding_member_updated_at">> => <<"stamp">>
-                    }
+                    },
+                    <<"member">>
                 )
             )
         after
@@ -224,7 +226,14 @@ local_suspension_and_removal_are_not_restored_test() ->
                     ?assertEqual(
                         {error, local_membership_conflict},
                         enterprise_directory_source_repo:project_member_tx(
-                            conn, 10, 42, <<"active">>, Managed, #{<<"status">> => PreviousStatus}
+                            conn,
+                            1,
+                            10,
+                            42,
+                            <<"active">>,
+                            Managed,
+                            #{<<"status">> => PreviousStatus},
+                            <<"member">>
                         )
                     )
                 end,
@@ -245,7 +254,14 @@ local_suspension_and_removal_are_not_restored_test() ->
             ?assertEqual(
                 {error, local_membership_conflict},
                 enterprise_directory_source_repo:project_member_tx(
-                    conn, 10, 42, <<"removed">>, true, #{<<"status">> => <<"active">>}
+                    conn,
+                    1,
+                    10,
+                    42,
+                    <<"removed">>,
+                    true,
+                    #{<<"status">> => <<"active">>},
+                    <<"member">>
                 )
             )
         after
@@ -268,6 +284,7 @@ offboarding_evidence_must_match_member_revision_test() ->
                 {error, local_membership_conflict},
                 enterprise_directory_source_repo:project_member_tx(
                     conn,
+                    1,
                     10,
                     42,
                     <<"active">>,
@@ -275,7 +292,8 @@ offboarding_evidence_must_match_member_revision_test() ->
                     #{
                         <<"status">> => <<"removed">>,
                         <<"offboarding_member_updated_at">> => <<"old-stamp">>
-                    }
+                    },
+                    <<"member">>
                 )
             )
         after
@@ -341,9 +359,20 @@ source_department_admin_is_preserved_test() ->
 
 with_pg(Fun) ->
     meck:new(elib_pg, [non_strict, no_link]),
+    %% P06 起 project_member_tx/8 同时收敛角色授予/撤销/重导出；本文件的
+    %% 断言聚焦成员状态机与 SQL，role 侧效以 no-op 替身隔离。
+    meck:new(organization_member_role_repo, [non_strict, no_link]),
     try
+        meck:expect(organization_member_role_repo, grant_tx, fun(_, _, _, _, _, _) ->
+            {ok, noop}
+        end),
+        meck:expect(organization_member_role_repo, revoke_tx, fun(_, _, _, _, _, _) ->
+            {ok, noop}
+        end),
+        meck:expect(organization_member_role_repo, rederive_tx, fun(_, _, _) -> {ok, noop} end),
         Fun()
     after
+        meck:unload(organization_member_role_repo),
         meck:unload(elib_pg)
     end.
 
