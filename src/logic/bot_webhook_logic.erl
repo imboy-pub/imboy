@@ -361,7 +361,7 @@ consume_verified_reply_context(Token, BotId, Ctx) ->
 %% E2EE fail-closed：Data.e2ee 非 null → 跳过。
 %% MemberUids 为群权威 active membership（group_ds:member_uids_strict/1），
 %% 只有命中成员表的被 mention Bot 才允许外呼。
--spec dispatch_group_mention(integer(), integer(), binary(), map(), [integer()]) -> ok.
+-spec dispatch_group_mention(integer(), integer(), map(), term(), [integer()]) -> ok.
 dispatch_group_mention(FromUid, ToGID, Data, Payload, MemberUids) ->
     try
         case is_bot_sender(FromUid) of

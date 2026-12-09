@@ -364,7 +364,7 @@ lease_rtc_enabled(ProfileConfig, CapabilityConfig, FeatureConfig) ->
     #{features := Features} = effective_from_configs(
         ProfileConfig, CapabilityConfig, FeatureConfig
     ),
-    maps:get(rtc, Features, false) =:= true.
+    maps:find(rtc, Features) =:= {ok, true}.
 
 -spec effective_from_configs(term(), term(), term()) -> map().
 effective_from_configs(ProfileConfig, CapabilityConfig, FeatureConfig) ->

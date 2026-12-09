@@ -67,10 +67,8 @@ join_journal_call(
     Purpose = {webrtc, Peer, CallId},
     PeerPurpose = {webrtc, Uid, CallId},
     try
-        {ok, #{tenant := Tenant, expires_at_ms := SenderExpiry} = Sender} =
-            msg_journal_auth_lease:verify(Lease, State, Purpose),
-        {ok, #{tenant := Tenant, expires_at_ms := PeerExpiry} = Recipient} =
-            msg_journal_auth_lease:verify(PeerLease, PeerState, PeerPurpose),
+        {Tenant, SenderExpiry, Sender} = verified_room_lease(Lease, State, Purpose),
+        {Tenant, PeerExpiry, Recipient} = verified_room_lease(PeerLease, PeerState, PeerPurpose),
         #{call_key := CallKey} =
             Cursor = webrtc_journal_transition:cursor(Tenant, Uid, Peer, CallId),
         LeaseExpiry = min(SenderExpiry, PeerExpiry),
@@ -91,6 +89,11 @@ join_journal_call(
     end;
 join_journal_call(_, _, _, _) ->
     {error, service_unavailable}.
+
+verified_room_lease(Lease, State, Purpose) ->
+    {ok, #{tenant := Tenant, expires_at_ms := Expiry} = Proof} =
+        msg_journal_auth_lease:verify(Lease, State, Purpose),
+    {Tenant, Expiry, Proof}.
 
 %% Flutter starts the room request as soon as it sends ANSWER. Re-read this
 %% call while the offer is ringing, using the request's original deadline.
