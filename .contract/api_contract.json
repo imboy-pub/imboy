@@ -6281,7 +6281,7 @@
         "sources": [
           "src/logic/msg_c2c_logic.erl:157",
           "src/logic/msg_c2c_logic.erl:1427",
-          "src/logic/webrtc_ws_logic.erl:77"
+          "src/logic/webrtc_ws_logic.erl:75"
         ]
       },
       {
@@ -6350,7 +6350,7 @@
         "sources": [
           "src/logic/msg_c2c_logic.erl:160",
           "src/logic/msg_c2c_logic.erl:1430",
-          "src/logic/webrtc_ws_logic.erl:80"
+          "src/logic/webrtc_ws_logic.erl:78"
         ]
       },
       {
@@ -6363,8 +6363,8 @@
       {
         "action": "peer_offline",
         "sources": [
-          "src/logic/webrtc_ws_logic.erl:60",
-          "src/logic/webrtc_ws_logic.erl:170"
+          "src/logic/webrtc_ws_logic.erl:58",
+          "src/logic/webrtc_ws_logic.erl:168"
         ]
       },
       {
@@ -6410,8 +6410,8 @@
           "src/logic/msg_c2g_logic.erl:118",
           "src/logic/msg_c2g_logic.erl:1117",
           "src/logic/msg_c2g_logic.erl:1119",
-          "src/logic/webrtc_ws_logic.erl:82",
-          "src/logic/webrtc_ws_logic.erl:327",
+          "src/logic/webrtc_ws_logic.erl:80",
+          "src/logic/webrtc_ws_logic.erl:325",
           "src/msg_journal_c2g_send.erl:195"
         ]
       },
