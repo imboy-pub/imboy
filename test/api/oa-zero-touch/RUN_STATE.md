@@ -23,8 +23,11 @@
 
 - P00 现场核对：**DONE**（P00 只读核对报告，见 EVIDENCE_INDEX EVD-001..003）
 - E1 LEDGER V2.1 落盘：**DONE**（本文件与 DECISIONS/ARCHITECTURE/TASKS/CHECKPOINT/EVIDENCE_INDEX）
-- E2 独立审查门：**IN_PROGRESS**
-- P01..P11：PENDING（见 TASKS.md）
+- E2 独立审查门：**DONE / PASS（R3）**
+- P01 现状复核 + f3b：**DONE**（fe183092c）
+- P03/P04 INT-57 + 投影：**DONE**（d6db69498；参数例 15/15 绿；P03 钉子补全 510ce067d）
+- P05 真实短信登录 E2E：**DONE**（52486dead；6/6 绿）
+- P06..P11：PENDING（下一阶段 P06 = 00000320 + role 来源模型 + pending-link 消费）
 
 ## 恢复判据
 
