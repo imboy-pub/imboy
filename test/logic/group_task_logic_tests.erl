@@ -524,3 +524,26 @@ pending_review_success_test_() ->
 %% 测试使用 meck 模拟数据库操作
 %% 实际使用时请确保数据库连接正常
 %%===================================================================
+
+
+%% Security regression: a task creator cannot assign work to a non-member.
+assign_rejects_non_member_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_task_ds, [
+                {'find_by_id', 1, fun(1001) ->
+                    {ok, #{<<"id">> => 1001, <<"group_id">> => 123,
+                        <<"task_id">> => <<"task123">>, <<"creator_id">> => 456}}
+                end}
+            ]},
+            {group_ds, [
+                {'is_member', 2, fun
+                    (456, 123) -> true;
+                    (789, 123) -> false
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch({error, _, _}, group_task_logic:assign(1001, [789], 456))
+        end
+    ).
