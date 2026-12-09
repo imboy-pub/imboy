@@ -205,9 +205,16 @@ assign(TaskId, UserIds, CurrentUid) when
                     CreatorId = maps:get(<<"creator_id">>, Task, 0),
                     case CreatorId of
                         CurrentUid ->
-                            TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
-                            % 批量插入作业分配（T7：逐条检查结果，归档 980 fail-fast）
-                            assign_users(TaskIdStr, UserIds);
+                            GroupId = maps:get(<<"group_id">>, Task, 0),
+                            case validate_assignees(GroupId, UserIds) of
+                                ok ->
+                                    TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
+                                    % 批量插入作业分配（T7：逐条检查结果，归档 980 fail-fast）
+                                    assign_users(TaskIdStr, UserIds);
+                                {error, _} ->
+                                    {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
+                                        ?ERR_TASK_PERMISSION_DENIED}
+                            end;
                         _ ->
                             {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
                                 ?ERR_TASK_PERMISSION_DENIED}
@@ -218,6 +225,18 @@ assign(TaskId, UserIds, CurrentUid) when
     end;
 assign(_TaskId, _UserIds, _CurrentUid) ->
     {error, imboy_error:error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST}.
+
+-spec validate_assignees(integer(), [integer()]) -> ok | {error, term()}.
+validate_assignees(GroupId, UserIds) when is_integer(GroupId), GroupId > 0 ->
+    case lists:all(
+        fun(Uid) -> is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId) end,
+        UserIds
+    ) of
+        true -> ok;
+        false -> {error, assignee_not_group_member}
+    end;
+validate_assignees(_GroupId, _UserIds) ->
+    {error, invalid_group_id}.
 
 %% @doc 提交作业
 %% @param TaskId 作业唯一标识
