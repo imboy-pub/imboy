@@ -65,6 +65,8 @@ create_schedule_success_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
+    meck:unload(group_ds),
+    meck:unload(group_ds),
     meck:unload(group_schedule_repo).
 
 create_schedule_without_participants_test() ->
@@ -384,8 +386,12 @@ confirm_participation_accept_test() ->
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
-        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>, status => 1}
+        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>,
+            <<"group_id">> => 123, <<"status">> => 1}
     end),
+    _ = catch meck:unload(group_ds),
+    meck:new(group_ds, [passthrough, no_link]),
+    meck:expect(group_ds, is_member, fun(789, 123) -> true end),
     meck:expect(group_schedule_repo, update_participant_status_tx, fun(
         _Conn, _ScheduleId, _UserId, _Status
     ) ->
@@ -410,8 +416,12 @@ confirm_participation_decline_test() ->
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
-        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>, status => 1}
+        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>,
+            <<"group_id">> => 123, <<"status">> => 1}
     end),
+    _ = catch meck:unload(group_ds),
+    meck:new(group_ds, [passthrough, no_link]),
+    meck:expect(group_ds, is_member, fun(789, 123) -> true end),
     meck:expect(group_schedule_repo, update_participant_status_tx, fun(
         _Conn, _ScheduleId, _UserId, _Status
     ) ->
