@@ -542,10 +542,15 @@ validate_gid(_) -> {error, "group id 格式有误"}.
     cowboy_req:req().
 process_group_edit(Req0, Uid, Gid, Gid2, Data) ->
     case group_logic:edit(Uid, Gid2, Data) of
-        ok -> ok;
-        {error, EditReason} -> ?ERROR_LOG({group_edit_failed, Gid2, EditReason})
-    end,
-    elib_response:success(Req0, #{<<"gid">> => Gid}, "success.").
+        ok ->
+            elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
+        {error, EditReason} ->
+            ?ERROR_LOG({group_edit_failed, Gid2, EditReason}),
+            case EditReason of
+                Msg when is_binary(Msg) -> elib_response:error(Req0, Msg, 403);
+                _ -> elib_response:error(Req0, <<"群资料更新失败，请稍后重试"/utf8>>, 500)
+            end
+    end.
 
 %% @doc 解散群组
 %% 解散指定的群组（仅群主可操作）

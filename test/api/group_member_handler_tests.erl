@@ -248,3 +248,35 @@ page_web_nonmember_cannot_read_metadata_test_() ->
 read_group_member_handler_source() ->
     {ok, Bin} = file:read_file("src/api/group_member_handler.erl"),
     Bin.
+
+
+%% API must accept vice-owner role=5 while ownership transfer remains a separate action.
+role_accepts_vice_owner_value_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_param, [
+                {'post', 1, fun(_Req) ->
+                    #{<<"gid">> => <<"101">>, <<"user_id">> => <<"202">>, <<"role">> => <<"5">>}
+                end}
+            ]},
+            {throttle, [
+                {'check', 2, fun(three_second_once, {group_member_role, 12345}) ->
+                    {ok, 99, 1000}
+                end}
+            ]},
+            {group_member_logic, [
+                {'update_role', 4, fun(12345, 101, 202, 5) -> ok end}
+            ]},
+            {elib_response, [
+                {'success', 3, fun(_Req, Payload, _Msg) ->
+                    #{response_status => 200, payload => Payload}
+                end}
+            ]}
+        ],
+        fun() ->
+            {ok, Req, _State} = group_member_handler:init(#{}, #{
+                action => role, current_uid => 12345
+            }),
+            ?assertEqual(200, maps:get(response_status, Req))
+        end
+    ).

@@ -815,3 +815,95 @@ vice_owner_cannot_dissolve_test_() ->
             ?assertMatch({error, _}, Result)
         end
     ).
+
+
+%% 群主不得直接自退，必须先转让或解散，防止群主外键悬空。
+owner_self_leave_requires_transfer_or_dissolve_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_member_ds, [
+                {'get_member_info', 3, fun(_Gid, _Uid, _Column) ->
+                    {ok, #{<<"role">> => 4}}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, <<"owner_must_transfer_or_disband">>},
+                group_member_logic:leave(100, 1, 100)
+            )
+        end
+    ).
+
+%% 副群主的权限低于群主：不得降级或踢出群主。
+vice_owner_cannot_demote_owner_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_member_ds, [
+                {'get_member_info', 3, fun(_Gid, Uid, _Column) ->
+                    case Uid of
+                        100 -> {ok, #{<<"role">> => 5}};
+                        101 -> {ok, #{<<"role">> => 4}}
+                    end
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch({error, _}, group_member_logic:update_role(100, 1, 101, 1))
+        end
+    ).
+
+%% 群主可以降级副群主；权限判断按业务等级而不是角色整数值。
+owner_can_demote_vice_owner_test_() ->
+    ?WITH_MECKS(
+        [
+            {workspace_guard, [
+                {'ensure_writable_tx', 2, fun(_Conn, _Target) -> ok end}
+            ]},
+            {group_member_ds, [
+                {'get_member_info', 3, fun(_Gid, Uid, _Column) ->
+                    case Uid of
+                        100 -> {ok, #{<<"role">> => 4}};
+                        101 -> {ok, #{<<"role">> => 5}}
+                    end
+                end},
+                {'update_role', 5, fun(_Conn, _Gid, _Uid, _Role, _Now) -> ok end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun(Fun) -> Fun(self()) end}
+            ]},
+            {group_ds, [
+                {'member_uids', 1, fun(_Gid) -> [100, 101] end}
+            ]},
+            {user_ds, [
+                {'find_by_id', 2, fun(_Uid, _Col) -> #{<<"nickname">> => <<"Test">>} end}
+            ]},
+            {msg_s2c_ds, [
+                {'send', 7, fun(_From, _To, _Action, _MsgId, _Code, _Payload, _Save) -> ok end}
+            ]},
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2026-01-01T00:00:00Z">> end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_member_logic:update_role(100, 1, 101, 3))
+        end
+    ).
+
+%% 管理员不得禁言副群主/群主，目标成员必须经过同一权限序校验。
+admin_cannot_mute_owner_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_member_ds, [
+                {'get_member_info', 3, fun(_Gid, Uid, _Column) ->
+                    case Uid of
+                        100 -> {ok, #{<<"role">> => 3}};
+                        101 -> {ok, #{<<"role">> => 4}}
+                    end
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch({error, _}, group_member_logic:mute(100, 1, 101, 600))
+        end
+    ).

@@ -492,3 +492,25 @@ transfer_failure_does_not_publish_test_() ->
             ?assertEqual(0, meck:num_calls(imboy_domain_event, publish, 1))
         end
     ).
+
+
+%% 不存在的群不能通过 group/edit 任意创建；必须持有该 gid 对应的随机码归属。
+group_edit_create_rejects_missing_or_foreign_random_code_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_ds, [
+                {'exists', 1, fun(_Gid) -> false end}
+            ]},
+            {group_random_code_ds, [
+                {'find_by_gid', 2, fun(_Gid, _Columns) ->
+                    #{<<"user_id">> => 999, <<"created_at">> => <<"2026-01-01T00:00:00Z">>}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, <<"group_creation_not_authorized">>},
+                group_logic:edit(100, 12345, #{<<"title">> => <<"forged">>})
+            )
+        end
+    ).

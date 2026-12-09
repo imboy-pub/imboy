@@ -282,8 +282,12 @@ leave(Req0, State) ->
             case leave_members(MemberUids, Gid2, CurrentUid, Req0, State) of
                 ok ->
                     elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
+                {error, <<"owner_must_transfer_or_disband">>} ->
+                    elib_response:error(Req0, <<"owner_must_transfer_or_disband">>, 409);
                 {error, <<"service_unavailable">>} ->
-                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503)
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
+                {error, Reason} ->
+                    elib_response:error(Req0, fmt_reason(Reason))
             end
     end.
 
@@ -495,8 +499,8 @@ role(Req0, State) ->
             elib_response:error(Req0, <<"群组ID格式有误"/utf8>>);
         _ when UserId2 == 0 ->
             elib_response:error(Req0, <<"用户ID格式有误"/utf8>>);
-        _ when Role < 1 orelse Role > 3 ->
-            elib_response:error(Req0, <<"角色值必须在1-3之间"/utf8>>);
+        _ when not (Role =:= 1 orelse Role =:= 2 orelse Role =:= 3 orelse Role =:= 5) ->
+            elib_response:error(Req0, <<"角色值必须为1、2、3或5；群主角色只能通过转让变更"/utf8>>);
         _ ->
             case group_member_logic:update_role(CurrentUid, Gid2, UserId2, Role) of
                 ok ->
