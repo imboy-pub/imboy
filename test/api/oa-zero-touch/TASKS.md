@@ -1,0 +1,23 @@
+# TASKS — OA Zero-Touch V2
+
+| # | 任务 | 验收标准 | 状态 |
+|---|---|---|---|
+| P00 | 现场核对（origin/main/基线/G1/编号/计数/迁移/既有机制/手机号登录链证据） | 全部只读实证落 EVIDENCE_INDEX | DONE |
+| E1 | LEDGER V2.1 落盘（本目录五件 + P11 FINAL_REPORT） | 六件套齐、三设计+三补充冻结全文入 DECISIONS/ARCHITECTURE | DONE |
+| E2 | 独立审查门：手机号登录闭环 / 角色来源模型 / Owner 边界 / 批量事务 + 三补充细节 | 独立 Agent 书面 PASS；意见→修订 DECISIONS 后复审 | IN_PROGRESS |
+| P01 | 现状复核：G2/G3 原语 scope 贯穿、oa link 全链、INT-58 必要性评估、INT-43 响应评估、**disabled-binding 拒绝测试补齐** | 评估结论入 DECISIONS；disabled 拒绝 PG/HTTP 用例绿 | PENDING |
+| P03 | INT-57 路由+handler+provision logic：六态 A-F、+86 归一、双形查重、整批单事务、user_repo:create_tx/account_ds/随机密码 | 聚焦参数测试绿（六态逐例）；合同面 P08 前 README 灰区记录 | PENDING |
+| P04 | 成员/部门自动投影（复用 pending_projections/save_projection 链） | organization_member/organization_department_member/两个 *_source 表断言齐、projection_status=projected | PENDING |
+| P05 | 真实登录闭环 E2E：HTTP 发码（短信通道 stub）→ HTTP +86 短信登录 → 同一 user_id 出 token | 全链真实 do_login_by_code/find_user_by_type，不 Mock 核心 | PENDING |
+| P06 | Migration 00000320 + INT-43 membership role 字段（**仅 ibs_ 可授 admin；App 域 role=admin→400**）+ role_source_kind/role_source_id 双列结构化模型 + role-aware 投影 + 存量 admin 回填 local | 迁移 up/down 对称；授予/撤销/转移/本地优先/存量回填/复活禁令全用例绿 | PENDING |
+| P07 | 批量幂等终版 + 真实 PG 并发（同 key 并发/同人并发）、批内失败整批回滚零残留、原 key 重试一致性 | 三类并发/恢复用例绿且不变量成立 | PENDING |
+| P08 | INT-57 全合同面（routes/boundary/router/manifest/openapi+叶子/bundle/Postman/README/endpoints/CHANGELOG/release 常量/wiring 钉子/audit policy 30→31/contract-export）+ CD-021 manifest actor 双域对齐 + 缺陷台账 triage + 覆盖率门禁补强（EXPECTED 58+参数↔台账↔测试实存校验） | release manifest 脚本 14 项绿、flatten --check 绿、contract-check 绿、门禁对 INT-57 自动发现缺口 | PENDING |
+| P09 | 参数测试全清单（~28 例）+ 端到端 16 步（简报 §11 A-M 映射，七表+审计+幂等断言） | 全绿且日志留档 | PENDING |
+| P10 | 覆盖率门禁接 CI（quality.yml 核查/接入） | 门禁在 CI 配置中真实可执行（或核查结论=已接） | PENDING |
+| P11 | 独立安全审查（接管/owner/权限覆盖/批量恢复/信息泄露）+ 全量回归 + FINAL_REPORT（A-M 逐项+七层验收口径）+ 验本地 main 未动→合入本地 main（不 push）+ 清场 | 安全审查 PASS、全量绿、main 合入、现场清零 | PENDING |
+
+## 依赖与门
+
+- E2 PASS → 才可 P03；P06 迁移仅在 E2 PASS 后创建（简报 HARD 要求）。
+- P03/P04 先按 member 投影；P06 后 provision 自动读同步权威角色（契约 `persons:[{external_user_id,mobile}]` 自 P03 冻结不变）。
+- P08 合同面依赖 P03-P07 实现稳定；P09 参数测试与 P03-P07 同步演进、P08 后终态校准。
