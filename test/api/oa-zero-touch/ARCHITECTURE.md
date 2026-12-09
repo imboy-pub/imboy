@@ -15,30 +15,35 @@
 | Web | 仅账号/邮箱密码链（web_login_page 无 sendCode/PhoneInputWidget；web_human 别名表无 getcode/signup） |
 | 短信通道 | yjsms 发送时剥 +86（imboy_sms:17-20,46）、jsms 原样——**验证码行 key=+86 原串** |
 
-结论矩阵：`+86138xxxxxxxx` 端到端走通（现行 APP 全部注册/一键/短信用户 mobile 均为 +86 形）；裸号无现行客户端提交路径（仅历史/外部写入遗留）。
+结论矩阵：`+86138xxxxxxxx` 端到端走通（现行 APP 全部注册/一键/短信用户 mobile 均为 +86 形；**默认** +86——区号可选属客户端自由度）；裸号存在活跃写入面 `organization_owner_activation_logic`（管理端手机号转移 Owner，:150/:486-490/:514-523 以裸号建号）→ 双形态并存持续增长。
 
-**Provision 设计**：输入接受 `^1[0-9]{10}$` 或 `+861[0-9]{10}` → 统一存 `+86`+11 位；查重顺序 +86 规范形 → 裸号形；双形命中不同账号 → `mobile_ambiguous`；登录闭环测试走真实 HTTP（发码 stub 仅短信通道）→ `POST /passport/login` → 同 user_id 出 token。服务端登录链/Flutter/Web 零修改（证据结论）。
+**Provision 设计**：输入接受 `^1[0-9]{10}$` 或 `+861[0-9]{10}` → 统一存 `+86`+11 位；查重顺序 +86 规范形 → 裸号形；双形命中不同账号 → `mobile_ambiguous`；**全部同号/异号判定用归一形比较（裸 X ≡ +86X）**；登录闭环测试走真实 HTTP（发码 stub 仅短信通道）→ `POST /passport/login` → 同 user_id 出 token。服务端登录链/Flutter/Web 零修改（证据结论）。边界：裸号存量账号在 APP 短信链查无（既有平台形态分裂面，见 D-17）。
 
 ## §2 INT-57 provision（P03/P04）
 
-- 契约：`POST /api/internal/v1/directory/persons/provision`，domain=integration_system，internal_write，idempotency=required，`{"persons":[{external_user_id, mobile}]}`（≤100，精确键）。
-- 六态（D-03）：`linked`(A/B/同人同号幂等)/`not_synced`/`invalid`/`link_required`(C)/`conflict`(D mobile_ambiguous、E identity_conflict、F account_unavailable、同人异号 mobile_mismatch)。
-- 逐人处理序：格式归一 → source person 校验（active/未 retired，查无=not_synced）→ 已 claim？→ 同人异号 mobile_mismatch / 同人同号幂等；未 claim → 双形查 user：无=B 建号；单命中=C link_required；双命中异账号=D；命中账号不可用=F；claim → 投影 → 审计。
-- 整批单事务（D-07）：一个 DB 事务内完成全部校验+写+审计；begin_tx 首登记、complete_tx 同事务回填响应快照；校验类结果=合法 200 items；崩溃=全回滚零残留，原 key 重试=全量重执行（幂等原语保证“不重复建号/绑定/成员/审计”因重执行发生在空集上）。
-- 建号：`user_repo:create_tx(#{account=>account_ds:allocate(), nickname=>display_name(源 person), mobile=>+86 形, password=>elib_password:generate(random_token()), source=><<"directory_provision">>, reg_ip=><<>>, reg_cosv=><<"directory_provision">>})`；23505 竞态→重查转 link_required 分支（并发同人由 org 行锁序内串行化，见 §4）。
+- 契约：`POST /api/internal/v1/directory/persons/provision`，domain=integration_system，internal_write，idempotency=required，`{“persons”:[{external_user_id, mobile}]}`（≤100，精确键）。
+- 结局判定序与状态全集见 DECISIONS D-03（11 步判定链：invalid/not_synced/person_unavailable/A 幂等/mobile_mismatch/identity_taken_in_source/identity_conflict/account_unavailable/link_required/B/mobile_ambiguous）。
+- **事务序（E2-R2 条件7，与 INT-43 同序）**：`serialize_tx → lock_source_tx(org FOR NO KEY UPDATE) → begin_tx → 逐人判定+写 → complete_tx`——begin 不得先于 org 锁。
+- 逐人处理：格式归一 → person 校验（查无=not_synced；removed/retired=person_unavailable）→ 已 claim 分支（归一同号幂等/异号 mobile_mismatch）→ 双形查 user（无=B；单命中未关联=C+pending-link；单命中已同源他 id claim=identity_taken_in_source；谓词不符=account_unavailable；多命中=mobile_ambiguous；他源占用=identity_conflict）→ claim → 投影 → 审计。
+- 整批单事务（D-07）：校验类结果=合法 200 items；崩溃=全回滚零残留，原 key 重试=空集全量重执行。
+- 建号：`user_repo:create_tx(#{account=>account_ds:allocate(), nickname=>display_name(源 person), mobile=>+86 形, password=>elib_password:generate(random_token()), source=><<”directory_provision”>>, reg_ip=><<>>, reg_cosv=><<”directory_provision”>>})`；23505 竞态→重查转 C 分支。
 
-## §3 role 同源与角色来源模型（P06，E2 门控）
+## §2b pending-link 桥（P06，D-17）
 
-- INT-43 membership spec 增可选 `role`（member|admin；缺省 member；owner→400；**application 域提交 admin→400 显式拒绝**）；持久化 `enterprise_directory_membership_source.role`。
-- 结构化归属（D-05）：`organization_member.role_source_kind/role_source_id` + `organization_member_role_grant` 事实账本；规则见 DECISIONS D-05（授予/撤销/转移 (granted_at,source_kind,source_id) 升序/本地优先/恢复不复活本地撤销/Owner 永不动）。
-- `project_member_tx` 扩 role-aware：upsert member 行 + 调统一角色投影 helper（org 行锁+CAS）；**本地角色写点清单**（P06 实施时 grep organization_member 的 role UPDATE 逐点枚举）统一挂 `role_source_kind='local'`。
+- 表 `enterprise_directory_pending_link`（D-16）；Provision C 态写配对（仅备料）；消费点=员工短信登录成功收尾的旁路调用 `enterprise_directory_link_logic:consume_for_user/1`（独立短事务，try/catch，失败仅日志不触登录）；消费=复核（person 可 claim、uq 空闲、未过期）→ `claim_tx`+投影+审计 → 标 consumed；过期/冲突→consumed+status 终态。
+
+## §3 role 同源与角色来源模型（P06，E2 复审门控）
+
+- INT-43 membership spec 增可选 `role`（member|admin；缺省 member；owner→400；**application 域提交 admin→400**——校验落点=`sync_tx` 内 validate 后的 Ctx-aware 预检（validate/1 只吃 Body），**不得仅依赖 DB CHECK**）；持久化 `enterprise_directory_membership_source.role`。
+- 结构化归属（D-05）+ **13 写点穷尽清单及处置**见 DECISIONS D-05 表（#9 demote_owner_member_tx、#12 owner_activation 无条件降级、#13 owner 同步触发器均逐一钉处置）；防复活不变量=本地降级显式置 `local`；规则细节见 D-05。
 - 存量回填：现有 admin → local（迁移 up 内 UPDATE）。
 
 ## §4 幂等与并发（P07）
 
-- 请求级：`Idempotency-Key` required（auth 链 idempotency_gate）；同 key 异 body→409 idempotency_conflict；同 key 同 body 完成后→字节级 replay+`Idempotent-Replayed` 头。
-- 批内：整批单事务（D-07）；并发同 key → begin_tx pending/提交边界排队语义（现有实现）；并发同人异 key → org 行锁（lock_source_tx ibs_ 子句→organization FOR NO KEY UPDATE）串行化，后到者看到前者结果走 A/C 态。
-- 崩溃恢复测试：批内注入第 N 人失败→整批回滚→断言 user/source_person/organization_member/department_member/grant/audit/幂等行全零残留→原 key 重试→全量成功且终态与单次直跑逐字节一致。
+- 请求级：`Idempotency-Key` required（auth 链 idempotency_gate）；同 key 异 body→409 idempotency_conflict；同 key 同 body 完成后→字节级 replay+`Idempotent-Replayed` 头；并发同 key → advisory xact 锁即排队（enterprise_internal_idempotency_repo:304-323 + FOR UPDATE :224"提交边界排队"），`{ok,pending}` 仅异常态。
+- 批内：整批单事务（D-07）；事务序=serialize→org 锁→begin→逐人→complete（与 INT-43 同序，E2-R2 条件7）；并发同人异 key → org 行锁串行化。
+- 崩溃恢复测试：批内注入第 N 人失败→整批回滚→断言 user/source_person/membership_source/organization_member/department_member/department_source/grant/pending_link/audit/幂等行全零残留→原 key 重试→全量成功且终态与单次直跑逐字节一致。
+- **批事务时长实测**（E2-R2 条件7②）：P07 留 ≤100 人批的事务墙钟实测记录（容量口径：预算≠实测，AGENTS.md 纪律）。
 
 ## §5 部门投影（P04）
 
@@ -54,4 +59,4 @@ routes +1（INT-57）；boundary spec+candidate_ids；imboy_router +1 dispatch�
 
 ## §8 测试矩阵（P09）
 
-参数测试（`enterprise_directory_provision_param_http_tests`，~28 例）与端到端（`enterprise_oa_zero_touch_e2e_http_tests`，16 步）清单照任务书 §11；DB 断言七表：user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant + 审计 + 幂等行。
+参数测试（`enterprise_directory_provision_param_http_tests`，~28 例+E2-R2 新增态：person_unavailable/identity_taken_in_source/mobile_mismatch/pending-link 消费经真实短信登录）与端到端（`enterprise_oa_zero_touch_e2e_http_tests`，16 步）清单照任务书 §11；DB 断言八表：user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant / enterprise_directory_pending_link + 审计 + 幂等行。
