@@ -266,12 +266,18 @@ CT_OPTS += -erl_args $(CT_ERL_ARGS)
 
 # REST 测试使用隔离数据库与随机 HTTP 端口；凭据来自 REST_*/IMBOY_* 环境。
 REST_PG_PORT ?= 4323
-.PHONY: rest-api-test rest-contract-check
+.PHONY: rest-api-test rest-contract-check s2c-inventory-check
 rest-api-test:
 	@REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
 
 rest-contract-check:
 	@bash scripts/checks/contracts/check_rest_contract_coverage.sh
+
+# Issue #223: an S2C action that exists in code but not in the contract matrix
+# fails the build, and a new module that forwards a variable action must be
+# declared as a dynamic emitter instead of becoming a silent blind spot.
+s2c-inventory-check:
+	@python3 scripts/checks/contracts/check_s2c_action_inventory.py
 
 FEATURE_SMOKE_BASE_URL ?=
 FEATURE_SMOKE_PUBLIC_PATH ?= /v1/app/features
