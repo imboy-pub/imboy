@@ -39,16 +39,34 @@ checkpoint for the same partition:
   * undecidable (Journal unreachable, unexpected rows) degrades to `pending` —
     the verdict may only ever turn a retry into a skip, never the reverse.
 
-`edit` / `revoke` still write the ledger only. Their PG read-model parity (the
-action row plus the client-visible `message_revoke_ack` / edit marker, and the
-original row's payload rewritten) is a product decision this module must not
-invent silently, so it stays an explicit TODO instead of a silent no-op.
+  3. **revoke** — the same two writes the legacy lane performs in
+     `msg_store_repo:persist_c2g_revoke_fact/7`: the `c2g_revoke_fact` control
+     row (PK `group_id+original_msg_id`, UNIQUE `action_msg_id`, so replay is a
+     no-op) and the body tombstone. The tombstone is applied to every table that
+     may hold the body — `msg_c2g` (the hypertable the WAL message lane writes)
+     and `msg_store` (the archived row the legacy lane tombstones) — because
+     after cutover the body lives in `msg_c2g`, which the legacy statement never
+     touched.
+
+`edit` still writes the ledger only, and this is NOT an oversight: the client's
+archive replay requires the edit row to carry `action = message_edit_ack` and,
+per `msg_c2g_ds:project_offline_edit_payload/3`, a `conv_seq` that EQUALS the
+edit fact's `accepted_seq`. That row lives in `msg_store` / `msg_store_staging`,
+whose conversation sequence is the `msg_store_seq` counter, while this lane's
+messages take `pg_high_water_seq + <c2g:{gid}> partition seq` — two allocators
+over one space. Writing a `c2gact:` number into that column would collide with
+the next message; allocating from `msg_store_seq` would collide whenever a
+message follows. Assigning an action its conversation sequence is a Journal
+change (a decision about the machine's sequence model, not a projection detail),
+so the ledger row stays the audit trail and the business effect stays pending
+rather than half-applied.
 """.
 
--export([project/4, drain_decision/2]).
+-export([project/4, drain_decision/2, action_accepted_seq/1]).
 
 -define(DEFAULT_CONSUMER_ID, <<"postgres-projector-v1">>).
 -define(KIND_READ, <<"read">>).
+-define(KIND_REVOKE, <<"revoke">>).
 
 -spec project(pid(), binary(), pos_integer(), map()) -> ok.
 project(Conn, Partition, Seq, #{
@@ -110,10 +128,130 @@ apply_business(Conn, Partition, Seq, #{kind := ?KIND_READ} = Action) ->
         {error, Reason} ->
             elib_pg:abort({rollback, {c2g_read_projection_failed, Reason}})
     end;
+apply_business(Conn, Partition, Seq, #{kind := ?KIND_REVOKE} = Action) ->
+    revoke(Conn, Partition, Seq, Action);
 apply_business(_Conn, _Partition, _Seq, _Action) ->
-    %% edit / revoke: ledger only (see the moduledoc TODO). Never aborts — an
-    %% unwired business layer must not wedge the action lane.
+    %% edit: ledger only, see the moduledoc. Never aborts — a business layer
+    %% that cannot be applied faithfully must not wedge the action lane.
     ok.
+
+%% ===================================================================
+%% Revoke projection (facts + tombstone, legacy parity)
+%% ===================================================================
+
+%% The machine only admits a revoke whose target carries trusted WAL metadata
+%% (`group_action_target/6` answers `group_action_target_unavailable`
+%% otherwise), so the target is always a message this lane projected and always
+%% has a recipient snapshot — the snapshot is the single row that yields both
+%% the authorship check and the conversation position.
+revoke(Conn, Partition, Seq, #{
+    group := Group,
+    actor := Actor,
+    request_id := ActionMsgId,
+    target_msg_id := Target
+}) ->
+    case target_snapshot(Conn, Group, Actor, Target) of
+        {ok, TargetSeq} ->
+            ok = insert_revoke_fact(
+                Conn, Group, Target, ActionMsgId, Actor, action_accepted_seq(TargetSeq)
+            ),
+            ok = tombstone(Conn, Group, Target);
+        {error, not_found} ->
+            case target_landing_verdict(Conn, Group) of
+                drained ->
+                    ok = logger:warning(
+                        "[msg_journal_c2g_action_projection] revoke not projected "
+                        "partition=~ts seq=~p group=~p actor=~p target=~ts "
+                        "reason=target_not_found_drained",
+                        [Partition, Seq, Group, Actor, Target]
+                    ),
+                    ok;
+                pending ->
+                    elib_pg:abort({rollback, {c2g_action_target_pending, Target}})
+            end;
+        {error, author_mismatch} ->
+            %% The machine proves actor == producer before it appends, so this is
+            %% a model violation rather than a race. Keep the lane moving (the
+            %% ledger row stays as the audit trail) but never write the fact.
+            ok = logger:warning(
+                "[msg_journal_c2g_action_projection] revoke refused "
+                "partition=~ts seq=~p group=~p actor=~p target=~ts "
+                "reason=actor_denied",
+                [Partition, Seq, Group, Actor, Target]
+            ),
+            ok;
+        {error, Reason} ->
+            elib_pg:abort({rollback, {c2g_revoke_projection_failed, Reason}})
+    end.
+
+target_snapshot(Conn, Group, Actor, Target) ->
+    Sql =
+        <<"SELECT conv_seq, from_id, to_gid FROM public.msg_c2g_recipient_snapshot ",
+            "WHERE msg_id=$1 LIMIT 1">>,
+    case query(Conn, Sql, [Target]) of
+        [#{<<"conv_seq">> := Seq} = Row] when is_integer(Seq), Seq > 0 ->
+            case
+                {maps:get(<<"to_gid">>, Row, undefined), maps:get(<<"from_id">>, Row, undefined)}
+            of
+                {Group, Actor} -> {ok, Seq};
+                _ -> {error, author_mismatch}
+            end;
+        [] ->
+            {error, not_found};
+        _ ->
+            {error, invalid_target_snapshot}
+    end.
+
+%% The fact's `accepted_seq` is a lower bound witness of "accepted after the
+%% target": both read-model predicates compare `original.conv_seq <
+%% accepted_seq`, and the machine refuses any action whose target has not been
+%% committed yet, so target + 1 is the minimal faithful value. (Unlike an edit,
+%% nothing requires a revoke fact's `accepted_seq` to equal a row's `conv_seq`.)
+-spec action_accepted_seq(pos_integer()) -> pos_integer().
+action_accepted_seq(TargetSeq) when is_integer(TargetSeq), TargetSeq >= 1 ->
+    TargetSeq + 1.
+
+insert_revoke_fact(Conn, Group, Original, ActionMsgId, Actor, AcceptedSeq) ->
+    Sql =
+        <<"INSERT INTO public.c2g_revoke_fact ",
+            "(group_id,original_msg_id,action_msg_id,actor_uid,accepted_seq) ",
+            "VALUES ($1,$2,$3,$4,$5) ON CONFLICT (group_id,original_msg_id) DO NOTHING">>,
+    case elib_pg:execute(Conn, Sql, [Group, Original, ActionMsgId, Actor, AcceptedSeq]) of
+        {ok, _} -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, {revoke_fact_failed, Reason}})
+    end.
+
+%% Legacy tombstones only `msg_store`; after cutover the body lives in the
+%% `msg_c2g` hypertable that the WAL message lane writes, so both are rewritten
+%% (idempotent: same payload, and `server_ts` only moves forward on display).
+tombstone(Conn, Group, Target) ->
+    Payload =
+        jsone:encode(
+            #{
+                <<"action">> => <<"message_revoke_ack">>,
+                <<"original_msg_id">> => Target,
+                <<"content">> => <<>>
+            },
+            [native_utf8]
+        ),
+    ok = exec_tombstone(
+        Conn,
+        <<"UPDATE public.msg_c2g SET payload=$1::jsonb,server_ts=clock_timestamp() ",
+            "WHERE to_id=$2 AND msg_id=$3">>,
+        [Payload, Group, Target]
+    ),
+    ok = exec_tombstone(
+        Conn,
+        <<"UPDATE public.msg_store SET payload=$1::jsonb,server_ts=clock_timestamp() ",
+            "WHERE chat_type='c2g' AND group_id=$2 AND msg_id=$3">>,
+        [Payload, Group, Target]
+    ).
+
+exec_tombstone(Conn, Sql, Params) ->
+    case elib_pg:execute(Conn, Sql, Params) of
+        {ok, _} -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, {revoke_tombstone_failed, Reason}})
+    end.
 
 %% ===================================================================
 %% Journal-drain verdict (same shape as the C2C act: lane wedge fix)
