@@ -5,6 +5,7 @@
 ]).
 -export([mark_workspace_group_read/4]).
 -export([mark_group_read/3]).
+-export([mark_group_read_tx/4]).
 %%%
 % group_repo 是 group repository 缩写
 % 群组数据仓库层，提供群组数据的基础数据库操作
@@ -407,20 +408,29 @@ workspace_group_columns() ->
 %%     不允许伪造：只能推进到自己 timeline 行（to_uid=$1 AND to_gid=$2）真实存在的 seq。
 %% 单调性由 ON CONFLICT ... GREATEST 保证（I2）：重复/逆序已读事件不回退游标。
 mark_group_read(Uid, GroupId, MsgIds) ->
-    Sql =
-        <<"WITH eligible AS (", " SELECT gen.id, gen.start_seq FROM \"group\" g",
-            " JOIN group_member gm ON gm.group_id = g.id AND gm.user_id = $1",
-            " JOIN group_member_generation gen ON gen.group_id = g.id AND gen.user_id = $1",
-            " WHERE g.id = $2 AND g.status = 1 AND gm.status = 1 AND gen.end_seq IS NULL",
-            " ), observed AS (", " SELECT e.id, max(tl.conv_seq) AS seq FROM eligible e",
-            " JOIN msg_c2g_timeline tl ON tl.to_uid = $1 AND tl.to_gid = $2",
-            " AND tl.msg_id = ANY($3::text[]) AND tl.conv_seq >= e.start_seq",
-            " AND tl.conv_seq IS NOT NULL", " GROUP BY e.id HAVING max(tl.conv_seq) IS NOT NULL)",
-            " INSERT INTO workspace_group_read_cursor (generation_id, read_seq)",
-            " SELECT id, seq FROM observed ON CONFLICT (generation_id) DO UPDATE",
-            " SET read_seq = GREATEST(workspace_group_read_cursor.read_seq, EXCLUDED.read_seq),",
-            " updated_at = NOW() RETURNING read_seq">>,
-    elib_pg:query(Sql, [Uid, GroupId, MsgIds]).
+    elib_pg:query(mark_group_read_sql(), [Uid, GroupId, MsgIds]).
+
+%% @doc 事务参与者形态：供 WAL 投影在调用方事务内推进已读游标
+%% （c2gact: read 动作的业务投影）。语义与 mark_group_read/3 完全一致——
+%% 同一 SQL、同一 GREATEST 单调保证，只是复用调用方的 Conn。
+-spec mark_group_read_tx(pid(), integer(), integer(), list(binary())) ->
+    {ok, list(map())} | {error, term()}.
+mark_group_read_tx(Conn, Uid, GroupId, MsgIds) ->
+    elib_pg:query(Conn, mark_group_read_sql(), [Uid, GroupId, MsgIds]).
+
+mark_group_read_sql() ->
+    <<"WITH eligible AS (", " SELECT gen.id, gen.start_seq FROM \"group\" g",
+        " JOIN group_member gm ON gm.group_id = g.id AND gm.user_id = $1",
+        " JOIN group_member_generation gen ON gen.group_id = g.id AND gen.user_id = $1",
+        " WHERE g.id = $2 AND g.status = 1 AND gm.status = 1 AND gen.end_seq IS NULL",
+        " ), observed AS (", " SELECT e.id, max(tl.conv_seq) AS seq FROM eligible e",
+        " JOIN msg_c2g_timeline tl ON tl.to_uid = $1 AND tl.to_gid = $2",
+        " AND tl.msg_id = ANY($3::text[]) AND tl.conv_seq >= e.start_seq",
+        " AND tl.conv_seq IS NOT NULL", " GROUP BY e.id HAVING max(tl.conv_seq) IS NOT NULL)",
+        " INSERT INTO workspace_group_read_cursor (generation_id, read_seq)",
+        " SELECT id, seq FROM observed ON CONFLICT (generation_id) DO UPDATE",
+        " SET read_seq = GREATEST(workspace_group_read_cursor.read_seq, EXCLUDED.read_seq),",
+        " updated_at = NOW() RETURNING read_seq">>.
 
 guard_discussion_shape_tx(Conn, Gid, Data) ->
     Restricted = [
