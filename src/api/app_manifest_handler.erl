@@ -76,7 +76,8 @@ build_manifest() ->
 message_contracts() ->
     Suppliers = [
         fun msg_journal_id_contract:supply/0,
-        fun msg_journal_device_cursor_contract:supply/0
+        fun msg_journal_device_cursor_contract:supply/0,
+        fun msg_journal_c2g_action_contract:supply/0
     ],
     Merged =
         lists:foldl(
