@@ -8,6 +8,7 @@
 -export([add/1]).
 -export([add/2]).
 -export([upsert_active/5]).
+-export([ensure_capacity_tx/3]).
 -export([find/3, find_result/3]).
 -export([find_tx/4, member_uids_tx/2]).
 -export([lock_inviter_tx/3, lock_public_join_policy_tx/2]).
@@ -88,6 +89,32 @@ upsert_active(Conn, Gid, Uid, Role, JoinMode) ->
         {ok, []} -> {ok, false};
         {ok, [_ | _]} -> {ok, true};
         {error, Reason} -> {error, Reason}
+    end.
+
+%% Serialize membership activations on the authoritative group row and enforce DB member_max.
+-spec ensure_capacity_tx(any(), integer(), integer()) -> ok | {error, term()}.
+ensure_capacity_tx(Conn, Gid, Uid) ->
+    GroupTb = group_repo:tablename(),
+    MemberTb = tablename(),
+    GroupSql = <<"SELECT member_max FROM ", GroupTb/binary,
+        " WHERE id = $1 AND status = 1 FOR UPDATE">>,
+    case elib_pg:query(Conn, GroupSql, [Gid]) of
+        {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max > 0 ->
+            Sql = <<"SELECT COUNT(*) AS active_count, ",
+                "COUNT(*) FILTER (WHERE user_id = $2) AS self_count ",
+                "FROM ", MemberTb/binary, " WHERE group_id = $1 AND status = 1">>,
+            case elib_pg:query(Conn, Sql, [Gid, Uid]) of
+                {ok, [#{<<"active_count">> := Count, <<"self_count">> := SelfCount}]} ->
+                    case SelfCount > 0 orelse Count < Max of
+                        true -> ok;
+                        false -> {error, group_capacity_reached}
+                    end;
+                {error, Reason} -> {error, {group_capacity_check_failed, Reason}};
+                _ -> {error, group_capacity_check_failed}
+            end;
+        {ok, []} -> {error, group_not_found};
+        {error, Reason} -> {error, {group_capacity_lock_failed, Reason}};
+        _ -> {error, group_capacity_lock_failed}
     end.
 
 %% @doc 查找群组成员
