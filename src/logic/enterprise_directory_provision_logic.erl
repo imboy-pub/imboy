@@ -340,8 +340,6 @@ exec(Conn, Sql) ->
     end.
 
 is_unique_violation(#error{code = <<"23505">>}) -> true;
-is_unique_violation({pgsql_error, #{code := <<"23505">>}}) -> true;
-is_unique_violation({error, Inner}) -> is_unique_violation(Inner);
 is_unique_violation(_) -> false.
 
 %% claim → pending 投影收敛。claim_tx 的 identity_conflict 是 D-03 步骤 11
@@ -452,7 +450,7 @@ normalize_to_canon(_) ->
     invalid.
 
 %% 规范形=+86+11 位大陆号。裸 1[0-9]{10} 与 +86 前缀两形之外一律 invalid。
-canon_form(M) when is_binary(M) ->
+canon_form(M) ->
     case is_cn_mobile(M) of
         true ->
             <<"+86", M/binary>>;
@@ -466,9 +464,7 @@ canon_form(M) when is_binary(M) ->
                 _ ->
                     invalid
             end
-    end;
-canon_form(_) ->
-    invalid.
+    end.
 
 is_cn_mobile(B) when is_binary(B), byte_size(B) =:= 11 ->
     [H | T] = binary_to_list(B),
@@ -519,16 +515,13 @@ person_keys(P) ->
 
 %% external_user_id：1..256 字节、合法 UTF-8、无 NUL（PG text 不接受 NUL；
 %% 否则驱动错误会以 500 + 异常日志参数形式冒泡，且结局集应逐人可判）。
-valid_external_id(Id) when is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 256 ->
-    binary:match(Id, <<0>>) =:= nomatch andalso
-        case unicode:characters_to_binary(Id, utf8, utf8) of
-            Id -> true;
-            _ -> false
-        end;
-valid_external_id(_) ->
-    false.
+valid_external_id(Id) ->
+    is_binary(Id) andalso byte_size(Id) > 0 andalso byte_size(Id) =< 256 andalso
+        binary:match(Id, <<0>>) =:= nomatch andalso
+        unicode:characters_to_binary(Id, utf8, utf8) =:= Id.
 
 must(ok) -> ok;
 must({ok, Value}) -> Value;
 must({error, Reason}) -> fail(Reason).
+-spec fail(term()) -> no_return().
 fail(Reason) -> elib_pg:abort({abort_tx, Reason}).
