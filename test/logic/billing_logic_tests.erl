@@ -187,16 +187,23 @@ t10_denial_message_does_not_leak_existence() ->
 -define(INV_NO, <<"BILL1771481621000_ABCD1234">>).
 -define(PAY_NO, <<"GW-20260820-0001">>).
 -define(ALIPAY_EXTRA, #{<<"order_str">> => <<"alipay_sdk=dev&sign=TEST">>}).
+%% G-B01 renew 周期匹配口径用的当前周期边界（毫秒）
+-define(PER_START, 1771481621000).
+-define(PER_END, 1774073621000).
 
 pay_invoice_test_() ->
     {foreach, fun pay_setup/0, fun pay_cleanup/1, [
         fun t11_pay_gateway_extra_passthrough/0,
         fun t12_pay_gateway_no_extra_compat/0,
         fun t13_pay_envelope_aligned_with_recharge/0,
+        fun t13b_wallet_instant_keeps_mark_paid/0,
         fun t14_gateway_failure_log_privacy/0,
         fun t15_mark_paid_failure_log_privacy/0,
         fun t16_unknown_invoice_status_rejected/0,
-        fun t17_overdue_invoice_can_pay/0
+        fun t17_overdue_invoice_can_pay/0,
+        fun t18_prod_env_mock_zero_purchase_rejected/0,
+        fun t19_external_method_requires_gateway_enabled/0,
+        fun t20_instant_method_skips_gateway_enabled/0
     ]}.
 
 pay_setup() ->
@@ -204,6 +211,11 @@ pay_setup() ->
     meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
     meck:new(billing_invoice_ds, [passthrough, non_strict]),
     meck:new(payment_gateway, [passthrough, non_strict]),
+    %% 套件 env 自洽合同：白名单/总开关依赖的 env 显式固定，不依赖宿主机
+    %% IMBOYENV 与 boot 配置的偶然值（local 下 mock 放行 = 既有即时支付回归面）。
+    meck:new(imboy_env, [no_link, passthrough]),
+    meck:expect(imboy_env, current, fun() -> <<"local">> end),
+    meck:expect(payment_gateway, enabled, fun() -> true end),
     meck:expect(billing_invoice_ds, find_by_invoice_no, fun(?INV_NO) ->
         #{<<"invoice_no">> => ?INV_NO, <<"amount">> => 39000, <<"status">> => 0}
     end),
@@ -216,6 +228,7 @@ pay_cleanup(_) ->
     catch
         _:_ -> ok
     end,
+    catch meck:unload(imboy_env),
     catch meck:unload(payment_gateway),
     catch meck:unload(billing_invoice_ds),
     ok.
@@ -237,8 +250,10 @@ t12_pay_gateway_no_extra_compat() ->
     ?assertEqual(#{}, maps:get(<<"pay_params">>, Result, missing)),
     ?assertEqual(?PAY_NO, maps:get(<<"payment_no">>, Result)).
 
-%% 13) 成功响应信封与 wallet recharge_pay 同构：
-%%     payment_method/payment_no/pay_params/order_no(=invoice_no)/amount/status
+%% 13) 第三方网关（alipay）信封与 recharge 同构：payment_method/payment_no/
+%%     pay_params/order_no(=invoice_no)/amount 透传；G-B03 方案 A——第三方网关
+%%     只创建支付意图：status=0（待支付）且不得 mark_paid（先斩后奏封堵），
+%%     入账由 payment_callback_logic biz_type=3 回调分支幂等完成。
 t13_pay_envelope_aligned_with_recharge() ->
     meck:expect(payment_gateway, pay, fun(<<"alipay">>, ?INV_NO, _Opts) ->
         {ok, ?PAY_NO, ?ALIPAY_EXTRA}
@@ -249,9 +264,21 @@ t13_pay_envelope_aligned_with_recharge() ->
     ?assertEqual(?ALIPAY_EXTRA, maps:get(<<"pay_params">>, Result)),
     ?assertEqual(?INV_NO, maps:get(<<"order_no">>, Result)),
     ?assertEqual(39000, maps:get(<<"amount">>, Result)),
-    ?assertEqual(1, maps:get(<<"status">>, Result)),
+    %% 用户尚未付款：不得置 1、不得标记已付
+    ?assertEqual(0, maps:get(<<"status">>, Result)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)),
     %% 保留 invoice_no 字段，兼容旧客户端按账单号取值
     ?assertEqual(?INV_NO, maps:get(<<"invoice_no">>, Result)).
+
+%% 13b) 即时结算网关（wallet）保持同步 mark_paid + status=1（G-B03 现状路径）
+t13b_wallet_instant_keeps_mark_paid() ->
+    meck:expect(payment_gateway, pay, fun(<<"wallet">>, ?INV_NO, _Opts) ->
+        {ok, ?PAY_NO}
+    end),
+    {ok, Result} = billing_logic:pay_invoice(?INV_NO, <<"wallet">>),
+    ?assertEqual(1, maps:get(<<"status">>, Result)),
+    ?assertEqual(?PAY_NO, maps:get(<<"payment_no">>, Result)),
+    ?assertEqual(1, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
 
 t14_gateway_failure_log_privacy() ->
     meck:expect(payment_gateway, pay, fun(_, _, _) ->
@@ -315,19 +342,25 @@ cancel_failure_privacy_test() ->
     end.
 
 renew_failure_privacy_test() ->
-    Modules = [elib_log, billing_subscription_ds, billing_plan_ds],
+    Modules = [elib_log, billing_subscription_ds, billing_plan_ds, billing_invoice_ds],
     lists:foreach(fun(M) -> meck:new(M, [passthrough, non_strict]) end, Modules),
     try
         meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
         meck:expect(billing_subscription_ds, find_by_id, fun(?SUB_ID) ->
             #{
+                <<"id">> => ?SUB_ID,
                 <<"status">> => 1,
                 <<"plan_id">> => 7,
+                <<"current_period_start">> => ?PER_START,
                 <<"current_period_end">> => 4102444800000
             }
         end),
         meck:expect(billing_plan_ds, find_by_id, fun(7) ->
             #{<<"billing_period">> => <<"month">>}
+        end),
+        %% G-B01 前置门：当前周期账单已付才走到续费失败路径
+        meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+            [period_invoice(1, ?PER_START, 4102444800000)]
         end),
         meck:expect(billing_subscription_ds, renew, fun(?SUB_ID, Start, End) ->
             ?assertEqual(4102444800000, Start),
@@ -527,3 +560,216 @@ t17_overdue_invoice_can_pay() ->
     meck:expect(payment_gateway, pay, fun(_, _, _) -> {ok, ?PAY_NO} end),
     ?assertMatch({ok, _}, billing_logic:pay_invoice(?INV_NO, <<"mock">>)),
     ?assertEqual(1, meck:num_calls(payment_gateway, pay, 3)).
+
+%%%===================================================================
+%%% G-B02 支付方式白名单 —— 生产环境 mock 零元购封堵
+%%%
+%%% 现状缺陷：do_pay_invoice 直接 payment_gateway:pay，无白名单无
+%%% enabled 前置，mock 网关恒成功 → 生产环境传 method=mock 即零元购。
+%%% 修复镜像 recharge_logic/channel_logic_order 的 env 白名单机制。
+%%%===================================================================
+
+%% 18) 生产环境 method=mock 必须拒绝且不触达网关/不标记已付（零元购封堵）
+t18_prod_env_mock_zero_purchase_rejected() ->
+    meck:expect(imboy_env, current, fun() -> <<"prod">> end),
+    meck:expect(payment_gateway, pay, fun(_, _, _) -> {ok, ?PAY_NO} end),
+    ?assertEqual(
+        {error, <<"不支持的支付方式"/utf8>>},
+        billing_logic:pay_invoice(?INV_NO, <<"mock">>)
+    ),
+    ?assertEqual(0, meck:num_calls(payment_gateway, pay, 3)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%% 19) 外部网关（非即时结算）须 payment_gateway:enabled() 前置：
+%%     总开关关闭时 alipay 拒绝且不触达网关（对齐 channel_logic_order 门禁）
+t19_external_method_requires_gateway_enabled() ->
+    meck:expect(payment_gateway, enabled, fun() -> false end),
+    meck:expect(payment_gateway, pay, fun(_, _, _) -> {ok, ?PAY_NO} end),
+    ?assertEqual(
+        {error, <<"不支持的支付方式"/utf8>>},
+        billing_logic:pay_invoice(?INV_NO, <<"alipay">>)
+    ),
+    ?assertEqual(0, meck:num_calls(payment_gateway, pay, 3)),
+    ?assertEqual(0, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%% 20) 即时结算网关（mock/wallet）不需要总开关：非 prod 保持默认可用
+%%     （既有 local/test 对 mock 即时支付的依赖不得被破坏）
+t20_instant_method_skips_gateway_enabled() ->
+    meck:expect(payment_gateway, enabled, fun() -> false end),
+    meck:expect(payment_gateway, pay, fun(<<"mock">>, ?INV_NO, _Opts) ->
+        {ok, <<"MOCK_", ?INV_NO/binary>>}
+    end),
+    meck:expect(billing_invoice_ds, mark_paid, fun(_Inv, _PayNo) -> ok end),
+    {ok, Result} = billing_logic:pay_invoice(?INV_NO, <<"mock">>),
+    ?assertEqual(1, maps:get(<<"status">>, Result)),
+    ?assertEqual(1, meck:num_calls(billing_invoice_ds, mark_paid, 2)).
+
+%%%===================================================================
+%%% G-B01：renew 前置门 —— 当前周期账单未付不得续费
+%%%
+%%% 现状缺陷：renew/1 只推进周期+置生效，全程无账单/支付校验。
+%%% 修复口径：按 subscription_id + 当前周期
+%%% （current_period_start/current_period_end 精确匹配 invoice 的
+%%% period_start/period_end）查 billing_invoice；无 invoice 行或
+%%% status=/=1（已付）一律拒绝。
+%%%===================================================================
+
+%% 仓储读回形态的账单行（period 字段为毫秒整型，period_field_ms 直读）
+period_invoice(Status, StartMs, EndMs) ->
+    #{
+        <<"invoice_no">> => <<"BILL1771481621000_PER0001">>,
+        <<"subscription_id">> => ?SUB_ID,
+        <<"amount">> => 39000,
+        <<"currency">> => <<"CNY">>,
+        <<"status">> => Status,
+        <<"period_start">> => StartMs,
+        <<"period_end">> => EndMs
+    }.
+
+active_sub_with_period() ->
+    #{
+        <<"id">> => ?SUB_ID,
+        <<"status">> => 1,
+        <<"plan_id">> => 7,
+        <<"current_period_start">> => ?PER_START,
+        <<"current_period_end">> => ?PER_END
+    }.
+
+renew_setup() ->
+    Modules = [elib_log, billing_subscription_ds, billing_plan_ds, billing_invoice_ds],
+    lists:foreach(fun(M) -> meck:new(M, [passthrough, non_strict]) end, Modules),
+    meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
+    meck:expect(billing_subscription_ds, find_by_id, fun(?SUB_ID) -> active_sub_with_period() end),
+    meck:expect(billing_plan_ds, find_by_id, fun(7) -> #{<<"billing_period">> => <<"month">>} end),
+    meck:expect(billing_subscription_ds, renew, fun(?SUB_ID, Start, End) ->
+        ?assert(End > Start),
+        {ok, 1}
+    end),
+    ok.
+
+renew_cleanup(_) ->
+    lists:foreach(
+        fun(M) -> catch meck:unload(M) end,
+        [billing_invoice_ds, billing_plan_ds, billing_subscription_ds, elib_log]
+    ),
+    ok.
+
+renew_gate_test_() ->
+    {foreach, fun renew_setup/0, fun renew_cleanup/1, [
+        fun r1_unpaid_invoice_renew_rejected/0,
+        fun r2_missing_invoice_renew_rejected/0,
+        fun r3_overdue_invoice_renew_rejected/0,
+        fun r4_paid_invoice_renew_advances/0,
+        fun r5_period_mismatch_not_accepted/0
+    ]}.
+
+%% 21) 当前周期账单未付（status=0）→ 拒绝续费，不得推进周期
+r1_unpaid_invoice_renew_rejected() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [period_invoice(0, ?PER_START, ?PER_END)]
+    end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 22) 当前周期无账单行 → 拒绝续费（fail-closed）
+r2_missing_invoice_renew_rejected() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) -> [] end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 23) 当前周期账单逾期未付（status=2）→ 拒绝续费
+r3_overdue_invoice_renew_rejected() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [period_invoice(2, ?PER_START, ?PER_END)]
+    end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 24) 当前周期账单已付 → 续费正常推进（回归：不误伤合法续费）
+r4_paid_invoice_renew_advances() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [period_invoice(1, ?PER_START, ?PER_END)]
+    end),
+    {ok, NewEndMs} = billing_logic:renew(?SUB_ID),
+    ?assert(is_integer(NewEndMs)),
+    ?assertEqual(1, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%% 25) 周期错配（账单属于其它周期）不得当作已付凭据 —— 匹配口径钉死
+r5_period_mismatch_not_accepted() ->
+    meck:expect(billing_invoice_ds, list_by_subscription, fun(?SUB_ID) ->
+        [
+            period_invoice(1, ?PER_START - 30 * 86400000, ?PER_START),
+            period_invoice(0, ?PER_START, ?PER_END)
+        ]
+    end),
+    ?assertEqual(
+        {error, <<"当前周期账单未支付，不可续费"/utf8>>},
+        billing_logic:renew(?SUB_ID)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_subscription_ds, renew, 3)).
+
+%%%===================================================================
+%%% G-B04：读时过期比对 —— 配额/计量门
+%%%
+%%% report_usage/check_quota 经 find_by_id 直读订阅，绕过 find_active 的
+%%% 惰性过期判定；到期后不得再计量/放行配额（行内 status 仍=1，
+%%% 惰性方案不写库，读时比对 current_period_end）。
+%%%===================================================================
+
+expired_sub() ->
+    #{
+        <<"id">> => ?SUB_ID,
+        <<"status">> => 1,
+        <<"plan_id">> => 7,
+        <<"current_period_start">> => ?PER_START,
+        <<"current_period_end">> => 1
+    }.
+
+usage_gate_test_() ->
+    {foreach, fun usage_gate_setup/0, fun usage_gate_cleanup/1, [
+        fun g04_report_usage_expired_rejected/0,
+        fun g04_check_quota_expired_rejected/0
+    ]}.
+
+usage_gate_cleanup(_) ->
+    lists:foreach(
+        fun(M) -> catch meck:unload(M) end,
+        [billing_usage_ds, billing_plan_ds, billing_subscription_ds, elib_log]
+    ),
+    ok.
+
+usage_gate_setup() ->
+    Modules = [elib_log, billing_subscription_ds, billing_plan_ds, billing_usage_ds],
+    lists:foreach(fun(M) -> meck:new(M, [passthrough, non_strict]) end, Modules),
+    meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
+    meck:expect(billing_subscription_ds, find_by_id, fun(?SUB_ID) -> expired_sub() end),
+    meck:expect(billing_plan_ds, find_by_id, fun(7) ->
+        #{<<"quota_config">> => #{<<"message">> => 10}}
+    end),
+    meck:expect(billing_usage_ds, get_used, fun(_, _, _) -> 0 end),
+    meck:expect(billing_usage_ds, incr, fun(?SUB_ID, <<"message">>, _, 1) -> {ok, 1} end),
+    ok.
+
+%% 到期订阅 report_usage → 具名过期拒绝，不触达 incr（meter 停计量）
+g04_report_usage_expired_rejected() ->
+    ?assertEqual(
+        {error, <<"订阅已到期，不可用量上报"/utf8>>},
+        billing_logic:report_usage(?SUB_ID, <<"message">>, 1, <<"2026-12">>)
+    ),
+    ?assertEqual(0, meck:num_calls(billing_usage_ds, incr, 4)).
+
+%% 到期订阅 check_quota → 拒绝（读视图同口径）
+g04_check_quota_expired_rejected() ->
+    ?assertEqual(
+        {error, <<"订阅已到期"/utf8>>},
+        billing_logic:check_quota(?SUB_ID, <<"message">>, <<"2026-12">>)
+    ).

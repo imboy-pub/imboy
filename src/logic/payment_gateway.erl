@@ -116,12 +116,25 @@ method_module(_) ->
     {error, <<"不支持的支付方式"/utf8>>}.
 
 %% @doc 网关注册表：内置默认 ⊕ sys.config 覆盖
+%%
+%% G-B02：mock 不再内置无条件旁路——参与同一 env 白名单机制：生产环境
+%% 默认摘除 mock（双保险的第二层，第一层在各 logic 的支付方式白名单），
+%% 消除直连网关派发层的零元购通道；非 prod（local/test/dev/CI）保持
+%% 默认可用（既有即时支付链路依赖）。payment_gateways env 仍可显式
+%% 覆盖注册表（含在生产显式登记 mock，运维自担）。
 -spec registry() -> #{binary() => module()}.
 registry() ->
-    Default = #{
+    Default0 = #{
         <<"mock">> => payment_mock_gateway,
         <<"wallet">> => payment_wallet_gateway
     },
+    Default =
+        case imboy_env:current() of
+            <<"pro">> -> maps:remove(<<"mock">>, Default0);
+            <<"prod">> -> maps:remove(<<"mock">>, Default0);
+            <<"production">> -> maps:remove(<<"mock">>, Default0);
+            _ -> Default0
+        end,
     case application:get_env(imboy, payment_gateways, #{}) of
         Custom when is_map(Custom) -> maps:merge(Default, Custom);
         _ -> Default

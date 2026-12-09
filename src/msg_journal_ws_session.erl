@@ -135,7 +135,7 @@ surface_enabled(#{
 }) when
     is_binary(Did), Did =/= <<>>, is_integer(Row), Row > 0, is_binary(Sid), byte_size(Sid) =:= 64
 ->
-    application:get_env(imboy, journal_web_c2c_receive_enabled, false) =:= true;
+    imboy_env:flag_enabled(journal_web_c2c_receive_enabled);
 surface_enabled(#{surface := web_human}) ->
     false;
 surface_enabled(_) ->

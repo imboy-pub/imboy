@@ -188,6 +188,100 @@ invitation_query_failure_is_not_prewrite_rejection_test_() ->
         end
     ).
 
+%%%===================================================================
+%%% G-C12：付费组合漂移——付费频道（access_type=1）可被免费 join_policy
+%%% 直连订阅，落免费订阅行（DB CHECK 00000072:74-76 只拦「免费+购买」，
+%%% 「付费+免费/邀请」组合无 DB 防线，须在 subscribe 入口复查 access_type）。
+%%% 付费权益唯一来源是购买（join_policy=3 分支已有 has_purchased 把关）；
+%%% jp=0/1 直连入口对 access_type=1 必须拒绝并返回购买前置错误（991）。
+%%%===================================================================
+
+paid_channel_free_join_policy_rejected_test_() ->
+    [
+        ?WITH_MECKS(
+            [
+                {channel_ds, [
+                    {find_by_id, 2, fun(_, _) ->
+                        #{<<"id">> => 42, <<"access_type">> => 1, <<"join_policy">> => Policy}
+                    end},
+                    {subscribe, 2, fun(_, _) -> error(unexpected_free_subscribe) end}
+                ]},
+                {channel_logic_common, [{guard_channel_writable, 1, fun(_) -> ok end}]},
+                {channel_invitation_ds, [
+                    {is_invited, 2, fun(_, _) -> true end},
+                    {find_pending_by_channel_and_invitee, 2, fun(_, _) ->
+                        {ok, #{<<"id">> => 7}}
+                    end},
+                    {accept, 2, fun(_, _) -> ok end}
+                ]},
+                {channel_order_ds, [{has_purchased, 2, fun(_, _) -> false end}]}
+            ],
+            fun() ->
+                ?assertEqual(
+                    {error, {991, <<"付费频道需要先购买"/utf8>>}},
+                    channel_logic_subscription:subscribe(1001, <<"42">>)
+                ),
+                ?assertEqual(0, meck:num_calls(channel_ds, subscribe, '_')),
+                %% 权益门在邀请流程之前：付费频道不得借邀请通道白拿订阅行
+                ?assertEqual(0, meck:num_calls(channel_invitation_ds, accept, '_'))
+            end
+        )
+     || Policy <- [0, 1]
+    ].
+
+%% G-C12 对照：免费频道 join_policy=0 直连订阅行为不变。
+free_channel_direct_subscribe_unaffected_test_() ->
+    ?WITH_MECKS(
+        [
+            {channel_ds, [
+                {find_by_id, 2, fun(_, _) ->
+                    #{<<"id">> => 11, <<"access_type">> => 0, <<"join_policy">> => 0}
+                end},
+                {subscribe, 2, fun(11, 1001) -> ok end}
+            ]},
+            {channel_logic_common, [{guard_channel_writable, 1, fun(_) -> ok end}]},
+            {channel_logic_notify, [{notify_channel_subscribed, 2, fun(_, _) -> ok end}]}
+        ],
+        fun() ->
+            ?assertEqual(ok, channel_logic_subscription:subscribe(1001, <<"11">>)),
+            ?assertEqual(1, meck:num_calls(channel_ds, subscribe, '_'))
+        end
+    ).
+
+%%%===================================================================
+%%% G-C13（subscribe 腿，主腿归 L3）：channel.status≠1（禁用/删除）的频道
+%%% 必须在 subscribe 入口拒绝——与 ensure_channel_content_access /
+%%% create_order 的 status 口径一致。workspace 归档守卫（980）之外的状态位。
+%%%===================================================================
+
+disabled_channel_subscribe_rejected_test_() ->
+    [
+        ?WITH_MECKS(
+            [
+                {channel_ds, [
+                    {find_by_id, 2, fun(_, _) ->
+                        #{
+                            <<"id">> => 11,
+                            <<"access_type">> => 0,
+                            <<"join_policy">> => 0,
+                            <<"status">> => Status
+                        }
+                    end},
+                    {subscribe, 2, fun(_, _) -> error(unexpected_subscribe_disabled) end}
+                ]},
+                {channel_logic_common, [{guard_channel_writable, 1, fun(_) -> ok end}]}
+            ],
+            fun() ->
+                ?assertEqual(
+                    {error, <<"频道已禁用或删除"/utf8>>},
+                    channel_logic_subscription:subscribe(1001, <<"11">>)
+                ),
+                ?assertEqual(0, meck:num_calls(channel_ds, subscribe, '_'))
+            end
+        )
+     || Status <- [0, 2]
+    ].
+
 accepted_invitation_then_subscription_failure_is_not_prewrite_rejection_test_() ->
     ?WITH_MECKS(
         [

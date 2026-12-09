@@ -37,6 +37,17 @@ parent_id_pg_test_() ->
                         ],
                         fun() ->
                             {ok, [], []} = epgsql:squery(Conn, "BEGIN"),
+                            %% G-C13：create 走 channel.status 门（经连接池读真实
+                            %% channel 行）——合成 status=1 的频道 42，测试后清理。
+                            {ok, _} =
+                                elib_pg:execute(
+                                    <<
+                                        "INSERT INTO public.channel (id, name, creator_uid, status) "
+                                        "VALUES (42, 'gc13 pg fixture channel', 1001, 1) "
+                                        "ON CONFLICT (id) DO UPDATE SET status = 1"
+                                    >>,
+                                    []
+                                ),
                             try
                                 lists:foreach(
                                     fun({Input, Expected}) ->
@@ -55,6 +66,10 @@ parent_id_pg_test_() ->
                                     ]
                                 )
                             after
+                                {ok, _} =
+                                    elib_pg:execute(
+                                        <<"DELETE FROM public.channel WHERE id = 42">>, []
+                                    ),
                                 epgsql:squery(Conn, "ROLLBACK")
                             end
                         end

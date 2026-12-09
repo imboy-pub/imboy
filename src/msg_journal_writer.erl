@@ -93,7 +93,7 @@ append_group_text(
         text := Text,
         created_at := Created
     } = Request,
-    #{cutover_epoch := Epoch, journal_start_seq := JournalStart, conv_start_seq := ConvStart},
+    #{cutover_epoch := _, journal_start_seq := _, conv_start_seq := _} = Mapping,
     #{actor := Actor, device := Device} = Proof,
     Timeout
 ) when
@@ -121,21 +121,8 @@ append_group_text(
             (ReplyTo =:= undefined orelse is_map(ReplyTo)),
     case ValidMeta of
         true ->
-            append_group_text_with_meta(
-                Group,
-                Actor,
-                Device,
-                Id,
-                Text,
-                Created,
-                ExpireSecs,
-                ReplyTo,
-                Epoch,
-                JournalStart,
-                ConvStart,
-                Proof,
-                Timeout
-            );
+            Body = group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo),
+            append_group_text_with_meta(Group, Actor, Id, Body, Mapping, Proof, Timeout);
         false ->
             {error, invalid_group_text}
     end;
@@ -145,15 +132,9 @@ append_group_text(_, _, _, _) ->
 append_group_text_with_meta(
     Group,
     Actor,
-    Device,
     Id,
-    Text,
-    Created,
-    ExpireSecs,
-    ReplyTo,
-    Epoch,
-    JournalStart,
-    ConvStart,
+    Body,
+    #{cutover_epoch := Epoch, journal_start_seq := JournalStart, conv_start_seq := ConvStart},
     Proof,
     Timeout
 ) ->
@@ -161,9 +142,6 @@ append_group_text_with_meta(
     %% The PostgreSQL recipient snapshot uses a single C2G message-ID namespace.
     %% Keep it global in the WAL while binding retries to the full event body.
     EventId = <<"c2g:", (binary:encode_hex(crypto:hash(sha256, Id)))/binary>>,
-    Body = jsone:encode(
-        group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo)
-    ),
     Event = #{
         event_id => EventId,
         idempotency_key => EventId,
@@ -172,7 +150,7 @@ append_group_text_with_meta(
         producer_id => integer_to_binary(Actor),
         schema_version => 1,
         accepted_at_ms => erlang:system_time(millisecond),
-        payload => Body
+        payload => jsone:encode(Body)
     },
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     case imboy_journal:group_send_context(Group, Epoch, Proof, Timeout) of

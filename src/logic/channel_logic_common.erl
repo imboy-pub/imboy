@@ -13,8 +13,10 @@
 -export([channel_edit_window_seconds/0]).
 -export([log_channel_action/6]).
 -export([guard_channel_writable/1]).
+-export([guard_channel_status_writable/1]).
 
 -include("log.hrl").
+-include("error_code.hrl").
 
 -spec channel_transfer(map()) -> map().
 channel_transfer(Channel) when is_map(Channel) ->
@@ -213,4 +215,22 @@ guard_channel_writable(ChannelId) ->
             ok;
         {error, {Code, Msg}} when is_integer(Code) ->
             {error, {Code, Msg}}
+    end.
+
+%% @doc G-C13（2026-12-08 四链路复审）归档频道内容写守卫：channel.status 门。
+%% 与 do_publish_message 既有 status 门同口径——仅 status=1 放行，
+%% 归档(0)/删除(-1) 频道一律拒绝内容写。personal 频道不在
+%% workspace_guard 射程内（resolver 直通），必须由本守卫收口；
+%% workspace-scope 频道的工作区归档门仍由各 DS 写事务的
+%% workspace_guard:write_tx 承接（980 透传臂已存在），此处不重复前置。
+%% 错误形状与 guard_channel_writable 一致（{error, {980, Msg}} 元组，
+%% handler 既有 is_integer(Code) 臂透传 envelope code）。status 读失败
+%% fail-closed 拒绝（与 workspace_guard SEC-03 同原则）。
+-spec guard_channel_status_writable(integer()) -> ok | {error, {integer(), binary()}}.
+guard_channel_status_writable(ChannelId) ->
+    case channel_ds:find_by_id(ChannelId, <<"status">>) of
+        #{<<"status">> := 1} ->
+            ok;
+        _ ->
+            {error, {?ERR_WORKSPACE_ARCHIVED, <<"频道已归档或删除，写操作被拒绝"/utf8>>}}
     end.

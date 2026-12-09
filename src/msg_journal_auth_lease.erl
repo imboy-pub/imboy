@@ -23,7 +23,7 @@ check (or append) before acting. Issuance never registers or revives a fence.
     | {webrtc, pos_integer(), binary()}.
 -type purpose() :: issue_purpose() | ordinary_group_text.
 -opaque lease() :: {map(), binary()}.
--export_type([lease/0, purpose/0]).
+-export_type([lease/0, purpose/0, issue_purpose/0]).
 
 init() ->
     %% A VM restart invalidates local deadlines in Erlang monotonic time.

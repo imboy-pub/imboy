@@ -19,6 +19,7 @@ adm_index_handler_test_() ->
         welcome_handler_method_not_allowed_case(),
         rbac_handler_supports_multi_role_payload_case(),
         role_acl_contains_group_enhancement_permissions_case(),
+        role_acl_contains_channels_pin_permission_case(),
         role_acl_moderator_baseline_case(),
         role_acl_security_admin_baseline_case(),
         role_acl_support_baseline_case(),
@@ -191,6 +192,20 @@ role_acl_contains_group_enhancement_permissions_case() ->
             end,
             Required
         )
+    end).
+
+%% @doc G-C03（2026-12-08 复审）：channels:pin 权限必须授予 admin 角色权威表。
+%% adm_channel_handler:pin_message_action 要求 <<"channels:pin">>，role_acl
+%% 权威源零授予导致置顶端点恒 403（死权限）。super_admin(1)/ops_admin(2) 补授。
+role_acl_contains_channels_pin_permission_case() ->
+    ?TEST_SIMPLE(fun() ->
+        {_RoleName1, Perms1, _MenuPaths1} = adm_index_handler:role_acl(1),
+        {_RoleName2, Perms2, _MenuPaths2} = adm_index_handler:role_acl(2),
+        ?assert(lists:member(<<"channels:pin">>, Perms1)),
+        ?assert(lists:member(<<"channels:pin">>, Perms2)),
+        %% 最小补授：其他内容写权限不在本次范围（对照既有矩阵不扩权）
+        {_RoleName3, Perms3, _MenuPaths3} = adm_index_handler:role_acl(3),
+        ?assertNot(lists:member(<<"channels:pin">>, Perms3))
     end).
 
 %% @doc 无效 action 保持现有行为：抛出 case_clause

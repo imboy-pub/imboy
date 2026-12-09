@@ -26,6 +26,8 @@
 
 -define(STATUS_TRIAL, 0).
 -define(STATUS_ACTIVE, 1).
+%% [DEAD-CODE][G-B04] 保留不删：status=2（过期）当前无写入点（到期永不失效，
+%% 读时惰性判定见 find_active_by_tenant 的 current_period_end >= NOW()）。
 -define(STATUS_EXPIRED, 2).
 -define(STATUS_CANCELLED, 3).
 
@@ -82,12 +84,17 @@ find_by_id(Id) ->
     end.
 
 %% @doc 查询租户当前生效/试用的订阅（最多一条）
+%% G-B04 读时惰性过期：current_period_end 已过即不再返回（不加定时任务、
+%% 不写 status、不删代码）。NULL（历史行无周期口径）按不可判定处理保持
+%% 返回，不扩大误杀面。
 -spec find_active_by_tenant(integer()) -> map().
 find_active_by_tenant(TenantId) ->
     Tb = tablename(),
     Sql =
         <<"SELECT ", ?COLUMNS/binary, " FROM ", Tb/binary,
-            " WHERE tenant_id = $1 AND status IN ($2, $3) ", " ORDER BY id DESC LIMIT 1">>,
+            " WHERE tenant_id = $1 AND status IN ($2, $3)",
+            " AND (current_period_end IS NULL OR current_period_end >= NOW())",
+            " ORDER BY id DESC LIMIT 1">>,
     case elib_pg:query(Sql, [TenantId, ?STATUS_TRIAL, ?STATUS_ACTIVE]) of
         {ok, [Row | _]} -> Row;
         _ -> #{}

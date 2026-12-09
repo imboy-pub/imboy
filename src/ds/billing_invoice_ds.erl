@@ -35,6 +35,8 @@ mark_paid(InvoiceNo, PaymentNo) ->
     billing_invoice_repo:mark_paid(InvoiceNo, PaymentNo).
 
 %% @doc 标记逾期
+%% [DEAD-CODE][G-B04] 保留不删：当前无调用点（无逾期扫描任务在跑），
+%% 供将来的账单逾期 worker 使用。
 -spec mark_overdue(binary()) -> ok | {error, term()}.
 mark_overdue(InvoiceNo) -> billing_invoice_repo:mark_overdue(InvoiceNo).
 

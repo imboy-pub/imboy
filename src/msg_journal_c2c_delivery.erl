@@ -137,12 +137,10 @@ route_shape(
         <<"reply_snippet">> := ReplySnippet
     } = Row
 ) when
-    byte_size(Did) > 0,
-    MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
-    is_binary(ReplyId),
-    byte_size(ReplyId) > 0,
-    ReplyFrom =:= null orelse is_integer(ReplyFrom) andalso ReplyFrom > 0,
-    ReplySnippet =:= null orelse is_binary(ReplySnippet)
+    byte_size(Did) > 0 andalso (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+        is_binary(ReplyId) andalso byte_size(ReplyId) > 0 andalso
+        (ReplyFrom =:= null orelse (is_integer(ReplyFrom) andalso ReplyFrom > 0)) andalso
+        (ReplySnippet =:= null orelse is_binary(ReplySnippet))
 ->
     verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
 %% 形态三：burn（expire_at 非 null 且为合法时戳——严格晚于受理时间，即
@@ -166,10 +164,8 @@ route_shape(
         <<"reply_snippet">> := null
     } = Row
 ) when
-    byte_size(Did) > 0,
-    MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
-    is_binary(ExpireAt),
-    byte_size(ExpireAt) > 0
+    byte_size(Did) > 0 andalso (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+        is_binary(ExpireAt) andalso byte_size(ExpireAt) > 0
 ->
     case burn_expire_valid(ExpireAt, maps:get(<<"accepted_at">>, Row, null)) of
         true ->
@@ -264,23 +260,8 @@ eligible_body(_, _, _, _) ->
 %% Flutter carries the recipient in peer_id and websocket_handler stamps
 %% sender_did/sender_dtype. A nested action, burn, quote or AI directive is
 %% outside this narrowly admitted payload even if its outer msg_type is text.
-ordinary_text(Body, To, Did) when is_map(Body) ->
-    Text =
-        case {maps:find(<<"text">>, Body), maps:find(<<"content">>, Body)} of
-            {{ok, Value}, error} -> Value;
-            {error, {ok, Value}} -> Value;
-            _ -> undefined
-        end,
-    Allowed = [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>],
-    ToBinary = integer_to_binary(To),
-    Peer = maps:get(<<"peer_id">>, Body, ToBinary),
-    is_binary(Text) andalso byte_size(Text) > 0 andalso
-        map_size(maps:without(Allowed, Body)) =:= 0 andalso
-        (Peer =:= ToBinary orelse Peer =:= To) andalso
-        maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
-        is_binary(maps:get(<<"sender_dtype">>, Body, <<>>));
-ordinary_text(_, _, _) ->
-    false.
+ordinary_text(Body, To, Did) ->
+    eligible_text(Body, To, Did, [<<"text">>, <<"content">>], []).
 
 %% reply/quote 形态：信封 reply 三键结构完整（msg_id 非空 binary；
 %% from_id null 或正整数；snippet null 或 binary——受理面透传 null）+ 正文
@@ -325,40 +306,31 @@ burn_expire_valid(ExpireAt, AcceptedAt) ->
 %% quote/burn 形态正文：受理面 journal_plain_text 白名单的镜像——文本三键
 %% 互斥（text/content/quote_text），白名单 = 基础键 ∪ quote/burn 回声键。
 %% 白名单外键或非文本正文（图片、文件、AI 指令……）一律不投。
-extended_text(Body, To, Did) when is_map(Body) ->
-    Text =
-        case
-            {
-                maps:find(<<"text">>, Body),
-                maps:find(<<"content">>, Body),
-                maps:find(<<"quote_text">>, Body)
-            }
-        of
-            {{ok, Value}, error, error} -> Value;
-            {error, {ok, Value}, error} -> Value;
-            {error, error, {ok, Value}} -> Value;
-            _ -> undefined
-        end,
-    Allowed =
-        [<<"text">>, <<"content">>, <<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>] ++
-            [
-                <<"reply_to">>,
-                <<"expire_secs">>,
-                <<"burn">>,
-                <<"burn_after_ms">>,
-                <<"quote_msg">>,
-                <<"quote_msg_author_name">>,
-                <<"quote_text">>
-            ],
+extended_text(Body, To, Did) ->
+    TextKeys = [<<"text">>, <<"content">>, <<"quote_text">>],
+    Metadata = [
+        <<"reply_to">>,
+        <<"expire_secs">>,
+        <<"burn">>,
+        <<"burn_after_ms">>,
+        <<"quote_msg">>,
+        <<"quote_msg_author_name">>
+    ],
+    eligible_text(Body, To, Did, TextKeys, Metadata).
+
+eligible_text(Body, To, Did, TextKeys, Metadata) ->
+    Allowed = [<<"peer_id">>, <<"sender_did">>, <<"sender_dtype">> | TextKeys] ++ Metadata,
     ToBinary = integer_to_binary(To),
     Peer = maps:get(<<"peer_id">>, Body, ToBinary),
-    is_binary(Text) andalso byte_size(Text) > 0 andalso
-        map_size(maps:without(Allowed, Body)) =:= 0 andalso
-        (Peer =:= ToBinary orelse Peer =:= To) andalso
-        maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
-        is_binary(maps:get(<<"sender_dtype">>, Body, <<>>));
-extended_text(_, _, _) ->
-    false.
+    case maps:values(maps:with(TextKeys, Body)) of
+        [Text] when is_binary(Text), byte_size(Text) > 0 ->
+            map_size(maps:without(Allowed, Body)) =:= 0 andalso
+                (Peer =:= ToBinary orelse Peer =:= To) andalso
+                maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
+                is_binary(maps:get(<<"sender_dtype">>, Body, <<>>));
+        _ ->
+            false
+    end.
 
 %% This runs INSIDE the selected native Cowboy connection. The registered DID
 %% is a routing hint; match it against the authenticated socket and the signed

@@ -51,7 +51,7 @@ frame(
         {ok, #{call_id := CallId, action := Action, digest := Digest, frame := Frame}} =
             webrtc_signal:normalize(Sender, Recipient, Data, erlang:system_time(millisecond)),
         Lease = maps:get({Sender, CallId}, Leases),
-        Purpose = {webrtc, Sender, CallId},
+        SocketLease = {Lease, State, {webrtc, Sender, CallId}},
         {ok,
             #{
                 tenant := Tenant,
@@ -59,7 +59,7 @@ frame(
                 subject := Sender,
                 expires_at_ms := ReceiveExpiry
             } = Proof} =
-            msg_journal_auth_lease:verify(Lease, State, Purpose),
+            verify_socket_lease(SocketLease),
         #{call_key := CallKey} = webrtc_journal_transition:cursor(
             Tenant, Sender, Recipient, CallId
         ),
@@ -69,9 +69,7 @@ frame(
         Budget = {Deadline, SendExpiry, ReceiveExpiry},
         {ok, CallExpiry} = check_delivery(Identity, Expected, SenderProof, Proof, Budget),
         _ = remaining(Deadline, SendExpiry, min(ReceiveExpiry, CallExpiry)),
-        {ok, _} = msg_journal_auth_lease:verify(Lease, State, Purpose),
-        {ok, _} = webrtc_signal:normalize(Sender, Recipient, Data, erlang:system_time(millisecond)),
-        {ok, jsone:encode(Frame)}
+        encode_verified_frame(SocketLease, SenderProof, Data, Frame)
     catch
         _:_ -> {error, unavailable}
     end;
@@ -97,10 +95,10 @@ sibling_frame(
             call_id := CallId, action := answer, digest := Digest, frame := #{<<"ts">> := Timestamp}
         }} =
             webrtc_signal:normalize(Callee, Caller, Data, erlang:system_time(millisecond)),
-        Purpose = {webrtc, Caller, CallId},
         Lease = maps:get({Caller, CallId}, Leases),
+        SocketLease = {Lease, State, {webrtc, Caller, CallId}},
         {ok, #{tenant := Tenant, expires_at_ms := SiblingExpiry} = SiblingProof} =
-            msg_journal_auth_lease:verify(Lease, State, Purpose),
+            verify_socket_lease(SocketLease),
         #{call_key := CallKey} = webrtc_journal_transition:cursor(Tenant, Callee, Caller, CallId),
         Deadline = erlang:monotonic_time(millisecond) + timeout(),
         Identity = {Tenant, Callee, Caller, CallKey},
@@ -113,33 +111,43 @@ sibling_frame(
             {Deadline, WinnerExpiry, SiblingExpiry}
         ),
         _ = remaining(Deadline, WinnerExpiry, min(SiblingExpiry, CallExpiry)),
-        {ok, _} = msg_journal_auth_lease:verify(Lease, State, Purpose),
-        {ok, _} = webrtc_signal:normalize(Callee, Caller, Data, erlang:system_time(millisecond)),
-        {ok,
-            jsone:encode(#{
-                <<"type">> => <<"WEBRTC_BYE">>,
-                <<"id">> => CallId,
-                <<"from">> => integer_to_binary(Caller),
-                <<"to">> => integer_to_binary(Callee),
-                <<"ts">> => Timestamp,
-                <<"payload">> => #{<<"reason">> => <<"answered_elsewhere">>}
-            })}
+        Frame = #{
+            <<"type">> => <<"WEBRTC_BYE">>,
+            <<"id">> => CallId,
+            <<"from">> => integer_to_binary(Caller),
+            <<"to">> => integer_to_binary(Callee),
+            <<"ts">> => Timestamp,
+            <<"payload">> => #{<<"reason">> => <<"answered_elsewhere">>}
+        },
+        encode_verified_frame(SocketLease, WinnerProof, Data, Frame)
     catch
         _:_ -> {error, unavailable}
     end;
 sibling_frame(_, _, _, _) ->
     {error, unavailable}.
 
+verify_socket_lease({Lease, State, Purpose}) ->
+    msg_journal_auth_lease:verify(Lease, State, Purpose).
+
+encode_verified_frame(SocketLease, #{actor := Sender, subject := Recipient}, Data, Frame) ->
+    {ok, _} = verify_socket_lease(SocketLease),
+    {ok, _} = webrtc_signal:normalize(Sender, Recipient, Data, erlang:system_time(millisecond)),
+    {ok, jsone:encode(Frame)}.
+
+read_call({Tenant, Actor, Peer, CallKey}, {Deadline, SendExpiry, ReceiveExpiry}) ->
+    {ok, {ok, Head, Entries}, _} = imboy_journal:read_rtc_call(
+        Tenant, {Actor, Peer, CallKey}, remaining(Deadline, SendExpiry, ReceiveExpiry)
+    ),
+    {Head, Entries}.
+
 check_sibling(
-    {Tenant, Actor, Peer, CallKey} = Identity,
+    Identity,
     Expected,
     Winner,
     Sibling,
     {Deadline, WinnerExpiry, SiblingExpiry} = Budget
 ) ->
-    {ok, {ok, Head, Entries}, _} = imboy_journal:read_rtc_call(
-        Tenant, {Actor, Peer, CallKey}, remaining(Deadline, WinnerExpiry, SiblingExpiry)
-    ),
+    {Head, Entries} = read_call(Identity, Budget),
     {#{rtc_connection_key := WinningKey}, _, CallExpiry} = indexed_event(
         Identity, Expected, Entries
     ),
@@ -160,15 +168,13 @@ check_sibling(
 %% A single call snapshot supplies the event and later transitions. Ra
 %% verifies the observed shard head together with both leases before delivery.
 check_delivery(
-    {Tenant, Actor, Peer, CallKey} = Identity,
+    {_, Actor, _, _} = Identity,
     Expected,
     Sender,
     Recipient,
     {Deadline, SendExpiry, ReceiveExpiry} = Budget
 ) ->
-    {ok, {ok, Head, Entries}, _} = imboy_journal:read_rtc_call(
-        Tenant, {Actor, Peer, CallKey}, remaining(Deadline, SendExpiry, ReceiveExpiry)
-    ),
+    {Head, Entries} = read_call(Identity, Budget),
     true = authorized_sender(Actor, Sender, Entries),
     CallExpiry = check_event(Identity, Expected, Entries),
     case

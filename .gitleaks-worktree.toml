@@ -1,0 +1,16 @@
+# The directory scan has no commit fingerprints. Keep its two reviewed RTC
+# lookup digests out of the history scanner's configuration.
+[extend]
+path = ".gitleaks.toml"
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Two RTC journal lookup digests in the original probe receipt"
+condition = "AND"
+paths = ['''^docs/engineering/receipts/rtc-dual-session-probe-receipt\.json$''']
+regexTarget = "match"
+regexes = [
+    '''^call_key": "(4AC0D53E2BE17EEAD1B9BF579F8AB6C245DD6915D543881DDCEC0B731179C494|21F07F5386B5FC5AFFD87F26911A9AFD0BF5BD6FBC09CD8E51C356CB329CEBF0)"$''',
+]

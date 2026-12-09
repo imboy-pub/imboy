@@ -427,3 +427,168 @@ clear_unread_with_uid_does_not_affect_other_users_test_() ->
             ?assertMatch({ok, _}, channel_subscription_repo:clear_unread(11, 1001))
         end
     ).
+
+%% ===================================================================
+%% G-C11（2026-12-08 四链路复审）：订阅到期三口径分裂（订阅者列表/未读侧）
+%% 口径权威源 = channel_order_repo:get_active_subscription/2 的订单有效性
+%% SQL（status=1 AND (subscription_end_at IS NULL OR > NOW())）。
+%% 订阅者列表与未读统计查询须过滤「付费频道(access_type=1)且无有效订单」
+%% 的订阅行；订阅行本身保留（投递簿记）；is_subscribed/2 语义不变。
+%% 一次性库真实 PG 合成行验证。
+%% ===================================================================
+
+-define(GC11_CH_PAID, 920000000001).
+-define(GC11_CH_FREE, 920000000002).
+-define(GC11_U_EXPIRED, 1001).
+-define(GC11_U_VALID, 1002).
+
+gc11_seed() ->
+    gc11_cleanup(),
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "INSERT INTO public.\"user\" (id, nickname, password, account, reg_ip, reg_cosv) "
+                "VALUES ($1, 'gc11u1', 'x', 'gc11u1@test', '127.0.0.1', ''), "
+                "($2, 'gc11u2', 'x', 'gc11u2@test', '127.0.0.1', '') "
+                "ON CONFLICT (id) DO NOTHING"
+            >>,
+            [?GC11_U_EXPIRED, ?GC11_U_VALID]
+        ),
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "INSERT INTO public.channel (id, name, creator_uid, access_type, status) "
+                "VALUES ($1, 'gc11 paid', 900001, 1, 1), ($2, 'gc11 free', 900001, 0, 1)"
+            >>,
+            [?GC11_CH_PAID, ?GC11_CH_FREE]
+        ),
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "INSERT INTO public.channel_subscription (id, channel_id, user_id, subscribed_at,"
+                " status, unread_count) VALUES "
+                "(920000000101, $1, $2, now(), 1, 7), "
+                "(920000000102, $3, $2, now(), 1, 9), "
+                "(920000000103, $1, $4, now(), 1, 5)"
+            >>,
+            [?GC11_CH_PAID, ?GC11_U_EXPIRED, ?GC11_CH_FREE, ?GC11_U_VALID]
+        ),
+    %% 过期付费订单（end_at 已过）+ 有效付费订单（end_at 在未来）
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "INSERT INTO public.channel_order (id, channel_id, user_id, order_no, amount,"
+                " status, expires_at, subscription_start_at, subscription_end_at) VALUES "
+                "(920000000111, $1, $2, 'GC11-EXPIRED', 9.90, 1,"
+                " now() + interval '30 days', now() - interval '60 days', now() - interval '1 day'), "
+                "(920000000112, $1, $3, 'GC11-VALID', 9.90, 1,"
+                " now() + interval '30 days', now(), now() + interval '30 days')"
+            >>,
+            [?GC11_CH_PAID, ?GC11_U_EXPIRED, ?GC11_U_VALID]
+        ),
+    ok.
+
+gc11_cleanup() ->
+    {ok, _} =
+        elib_pg:execute(
+            <<"DELETE FROM public.channel_order WHERE id IN (920000000111, 920000000112)">>,
+            []
+        ),
+    {ok, _} =
+        elib_pg:execute(
+            <<
+                "DELETE FROM public.channel_subscription WHERE id IN"
+                " (920000000101, 920000000102, 920000000103)"
+            >>,
+            []
+        ),
+    {ok, _} =
+        elib_pg:execute(
+            <<"DELETE FROM public.channel WHERE id IN ($1, $2)">>,
+            [?GC11_CH_PAID, ?GC11_CH_FREE]
+        ),
+    {ok, _} =
+        elib_pg:execute(
+            <<"DELETE FROM public.\"user\" WHERE id IN ($1, $2)">>,
+            [?GC11_U_EXPIRED, ?GC11_U_VALID]
+        ),
+    ok.
+
+gc11_subscriber_list_filters_expired_paid_order_pg_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(120, fun() ->
+        gc11_seed(),
+        try
+            {ok, Subs} = channel_subscription_repo:list_by_channel(?GC11_CH_PAID),
+            Uids = [maps:get(<<"user_id">>, S) || S <- Subs, is_map(S)],
+            ?assertNot(
+                lists:member(?GC11_U_EXPIRED, Uids),
+                "过期付费订单订阅者不得出现在订阅者列表"
+            ),
+            ?assert(
+                lists:member(?GC11_U_VALID, Uids),
+                "有效订单订阅者必须保留"
+            ),
+            %% 免费频道订阅者保留（回归）
+            {ok, FreeSubs} = channel_subscription_repo:list_by_channel(?GC11_CH_FREE),
+            FreeUids = [maps:get(<<"user_id">>, S) || S <- FreeSubs, is_map(S)],
+            ?assert(lists:member(?GC11_U_EXPIRED, FreeUids), "免费频道订阅者必须保留"),
+            %% 分页订阅者列表同口径
+            {ok, Page} = channel_subscription_repo:list_by_channel(?GC11_CH_PAID, 0, 10),
+            PageUids = [maps:get(<<"user_id">>, S) || S <- Page, is_map(S)],
+            ?assertNot(lists:member(?GC11_U_EXPIRED, PageUids)),
+            ?assert(lists:member(?GC11_U_VALID, PageUids))
+        after
+            gc11_cleanup()
+        end
+    end).
+
+gc11_unread_stats_filter_expired_paid_order_pg_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(120, fun() ->
+        gc11_seed(),
+        try
+            {ok, ByChannel} = channel_subscription_repo:list_unread_counts_by_channel(
+                ?GC11_CH_PAID
+            ),
+            ChUids = [maps:get(<<"user_id">>, S) || S <- ByChannel, is_map(S)],
+            ?assertNot(lists:member(?GC11_U_EXPIRED, ChUids), "过期付费订单订阅者不进未读统计"),
+            ?assert(lists:member(?GC11_U_VALID, ChUids)),
+            {ok, ByUid} = channel_subscription_repo:list_unread_by_uid(?GC11_U_EXPIRED),
+            UidChIds = [maps:get(<<"channel_id">>, S) || S <- ByUid, is_map(S)],
+            ?assertNot(lists:member(?GC11_CH_PAID, UidChIds), "过期付费频道不进未读明细"),
+            ?assert(lists:member(?GC11_CH_FREE, UidChIds), "免费频道未读明细保留"),
+            ?assertEqual(
+                9,
+                channel_subscription_repo:count_unread(?GC11_U_EXPIRED),
+                "未读总数只剩免费频道"
+            ),
+            ?assertEqual(
+                1, channel_subscription_repo:count_unread_channels(?GC11_U_EXPIRED)
+            ),
+            ?assertEqual(
+                0, channel_subscription_repo:get_unread_count(?GC11_CH_PAID, ?GC11_U_EXPIRED)
+            ),
+            ?assertEqual(
+                9, channel_subscription_repo:get_unread_count(?GC11_CH_FREE, ?GC11_U_EXPIRED)
+            ),
+            %% 有效订单订阅者未读保留
+            ?assertEqual(
+                5, channel_subscription_repo:get_unread_count(?GC11_CH_PAID, ?GC11_U_VALID)
+            )
+        after
+            gc11_cleanup()
+        end
+    end).
+
+gc11_is_subscribed_semantics_unchanged_pg_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(120, fun() ->
+        gc11_seed(),
+        try
+            %% is_subscribed/2 语义不改：过期付费订单订阅行仍存在（投递簿记）
+            ?assert(
+                channel_subscription_repo:is_subscribed(?GC11_CH_PAID, ?GC11_U_EXPIRED),
+                "is_subscribed 语义保持行存在性口径（G-C11 明确不改）"
+            )
+        after
+            gc11_cleanup()
+        end
+    end).

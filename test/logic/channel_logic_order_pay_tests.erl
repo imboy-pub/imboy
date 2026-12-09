@@ -319,6 +319,61 @@ wallet_monthly_order_gets_30d_expiry_from_jsonb_binary() ->
     ?assertEqual(Start + 30 * 24 * 60 * 60 * 1000, maps:get(subscription_end_at, PaymentData)).
 
 %%%===================================================================
+%%% G-C05：pay_order 对已支付(PAID)订单必须做幂等订阅补偿 + order_paid 通知。
+%%% 对照回调路径 payment_callback_logic:credit_channel_order（status=1 时
+%%% ensure_subscribed 幂等补偿）；顶层 pay_order 的 PAID 早退分支此前
+%%% 只返回信封，既不补订阅也不发通知——客户端重试 pay 时权益可能缺失。
+%%% 断言：subscribe 与 notify_order_paid 均发生；信封内容不变；重复调用幂等。
+%%%===================================================================
+
+paid_order_compensation_test_() ->
+    {foreach, fun setup/0, fun cleanup/1, [
+        fun paid_order_compensates_subscription_and_notify/0,
+        fun paid_order_compensation_is_idempotent_on_repeat/0
+    ]}.
+
+stub_paid_order() ->
+    meck:expect(channel_order_ds, find_by_order_no, fun(OrderNo) ->
+        {ok, #{
+            <<"order_no">> => OrderNo,
+            <<"channel_id">> => ?CID,
+            <<"user_id">> => ?UID,
+            <<"amount">> => 9.90,
+            <<"status">> => 1,
+            <<"payment_method">> => <<"wallet">>,
+            <<"payment_no">> => <<"WPY_ORD_GC05">>
+        }}
+    end).
+
+paid_order_compensates_subscription_and_notify() ->
+    stub_paid_order(),
+    Result = channel_logic_order:pay_order(?UID, <<"ORD_GC05">>),
+    %% 信封不变（对齐既有 paid_envelope 契约）
+    ?assertEqual(
+        {ok, #{
+            <<"payment_method">> => <<"wallet">>,
+            <<"payment_no">> => <<"WPY_ORD_GC05">>,
+            <<"pay_params">> => #{},
+            <<"status">> => 1
+        }},
+        Result
+    ),
+    %% 幂等订阅补偿 + order_paid 通知均发生（对齐回调路径语义）
+    ?assert(meck:called(channel_ds, subscribe, [?CID, ?UID])),
+    ?assert(meck:called(channel_logic_notify, notify_order_paid, [?CID, ?UID])),
+    %% 不走 settle 路径：不得重复入账
+    ?assertNot(meck:called(channel_order_ds, pay, '_')),
+    ?assertNot(meck:called(payment_gateway, pay, '_')).
+
+paid_order_compensation_is_idempotent_on_repeat() ->
+    stub_paid_order(),
+    {ok, Envelope1} = channel_logic_order:pay_order(?UID, <<"ORD_GC05R">>),
+    {ok, Envelope2} = channel_logic_order:pay_order(?UID, <<"ORD_GC05R">>),
+    ?assertEqual(Envelope1, Envelope2),
+    ?assertEqual(2, meck:num_calls(channel_ds, subscribe, '_')),
+    ?assertEqual(2, meck:num_calls(channel_logic_notify, notify_order_paid, '_')).
+
+%%%===================================================================
 %%% B-03：超时未支付订单在**查询时**显示为已过期(4)。
 %%% 不写库 —— 迟到的回调仍要能按 B-08 补单。
 %%%===================================================================

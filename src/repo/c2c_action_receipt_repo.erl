@@ -5,7 +5,7 @@
     accept_tx/7,
     commit_action/7,
     commit_action_tx/8,
-    commit_action_tx/9,
+    project_action_tx/8,
     replay_action/6,
     consume/6,
     lock_original_tx/2,
@@ -117,60 +117,62 @@ commit_action_tx(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Conte
 commit_action_tx(_Conn, _RequestId, _Original, _Actor, _Peer, _Action, _WindowMs, _Content) ->
     {error, invalid_action}.
 
-%% Journal-projection arity/9: AnchorMs freezes the window judgment at the
+%% Journal projection: AnchorMs freezes the window judgment at the
 %% acceptance-time server clock (judged_at) so a legitimately accepted action
 %% is not spuriously expired by recovery lag, while the guard still reads the
 %% PG-authoritative target time — a forged fresh target_created_at claim
 %% cannot widen the window. The payload stamps (revoked_at/edited_at) stay on
 %% the current clock regardless of the anchor.
--spec commit_action_tx(
+-spec project_action_tx(
     pid(),
     binary(),
     binary(),
     integer(),
     integer(),
     binary(),
-    integer(),
-    binary() | {binary(), binary()},
-    integer()
+    #{window_ms := integer(), judged_at := pos_integer()},
+    binary() | {binary(), binary()}
 ) ->
     {ok, new | duplicate, map()} | {error, term()}.
-commit_action_tx(
+project_action_tx(
     Conn,
     RequestId,
     Original,
     Actor,
     Peer,
     <<"edit">> = Action,
-    WindowMs,
-    {Content, MsgType},
-    AnchorMs
+    #{window_ms := WindowMs, judged_at := AnchorMs},
+    {Content, MsgType}
 ) when
-    is_binary(Content),
-    is_binary(MsgType),
-    MsgType =/= <<>>,
-    is_integer(AnchorMs),
-    AnchorMs > 0
+    is_binary(Content) andalso is_binary(MsgType) andalso MsgType =/= <<>> andalso
+        is_integer(AnchorMs) andalso AnchorMs > 0
 ->
     commit_action_locked(
         Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType, AnchorMs
     );
-commit_action_tx(Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, AnchorMs) when
-    (Action =:= <<"edit">> orelse Action =:= <<"revoke">>),
-    is_binary(Content),
-    is_integer(AnchorMs),
-    AnchorMs > 0
+project_action_tx(
+    Conn,
+    RequestId,
+    Original,
+    Actor,
+    Peer,
+    Action,
+    #{window_ms := WindowMs, judged_at := AnchorMs},
+    Content
+) when
+    (Action =:= <<"edit">> orelse Action =:= <<"revoke">>) andalso
+        is_binary(Content) andalso is_integer(AnchorMs) andalso AnchorMs > 0
 ->
     commit_action_locked(
         Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, <<"text">>, AnchorMs
     );
-commit_action_tx(
-    _Conn, _RequestId, _Original, _Actor, _Peer, _Action, _WindowMs, _Content, _Anchor
+project_action_tx(
+    _Conn, _RequestId, _Original, _Actor, _Peer, _Action, _Timing, _Content
 ) ->
     {error, invalid_action}.
 
 %% AnchorMs freezes the WINDOW judgment only; payload stamps below stay on the
-%% current clock (see arity/9 commit_action_tx).
+%% current clock (see project_action_tx/8).
 commit_action_locked(
     Conn, RequestId, Original, Actor, Peer, Action, WindowMs, Content, MsgType, AnchorMs
 ) ->

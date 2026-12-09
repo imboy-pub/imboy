@@ -10,7 +10,7 @@ revoke/edit action channel —
   - re-projection / deterministic rebuild is replay-safe (duplicate receipt
     path, zero new effects);
   - a forged widened window (fresh `target_created_at` claim over an old PG
-    target time) is refused by the FUSED guard (commit_action_tx/9, judged_at
+    target time) is refused by the FUSED guard (project_action_tx/8, judged_at
     anchor): no receipt row, checkpoint still advances (refuse the action,
     never wedge the partition);
   - a revoke terminal state beats a later edit (best-effort refusal);
@@ -44,7 +44,7 @@ pure_suite_test_() ->
         ?_assertEqual(drained, drain_decision(3, 5)),
         ?_assertEqual(drained, drain_decision(5, 5)),
         ?_assertEqual(pending, drain_decision(6, 5)),
-        %% The REAL windows passed into the fused commit_action_tx/9 guard
+        %% The REAL windows passed into the fused project_action_tx/8 guard
         %% mirror the acceptance-time freeze v1 §3 windows.
         ?_assertEqual(120000, window_ms(<<"revoke">>)),
         ?_assertEqual(86400000, window_ms(<<"edit">>))

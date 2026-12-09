@@ -386,8 +386,24 @@ jobs:
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/gitleaks-history-report.json"
+          # A path/rule/line entry also exempts future commits at that line.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, sys
+          manifest = Path(".gitleaksignore")
+          fingerprint = re.compile(r"[0-9a-f]{40}:.+:[^:]+:[1-9][0-9]*")
+          for number, entry in enumerate(manifest.read_text().splitlines(), 1):
+              if entry and not entry.startswith("#") and not fingerprint.fullmatch(entry):
+                  sys.exit(f"{manifest}:{number}: expected a commit-bound history fingerprint")
+          PY
           if gitleaks detect --config .gitleaks.toml --redact --no-banner --report-format json --report-path "$report"; then
-            exit 0
+            # The pinned scanner writes [] for a successful, clean scan.
+            python3 - "$report" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              if json.load(stream) != []:
+                  sys.exit("Expected an empty findings array for a clean history scan")
+          PY
           else
             rc=$?
             if [ -s "$report" ]; then
@@ -412,7 +428,7 @@ jobs:
         run: |
           set -euo pipefail
           # 泄露或执行错误均阻断 / Findings and scanner errors must both fail.
-          gitleaks detect --no-git --config .gitleaks.toml --redact --no-banner
+          gitleaks detect --no-git --config .gitleaks-worktree.toml --redact --no-banner
 
   # ----------------------------------------------------------------
   # 5) Architecture gates — 层边界 + 文件大小 + 静默吞错检查

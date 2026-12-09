@@ -277,13 +277,14 @@ channel_search_page(Keyword, Size, Offset, CategoryId) ->
             {error, unexpected_token_response}
     end.
 
-%% @doc 构建搜索 WHERE 子句（G5：排除 workspace scope 频道——企业频道不进公开搜索）
+%% @doc 构建搜索 WHERE 子句（G5：排除 workspace scope 频道——企业频道不进公开搜索；
+%% G-C02：私有频道（visibility=1）不进公开搜索结果，与 discover/featured 同口径）
 -spec build_search_where(integer() | undefined) -> binary().
 build_search_where(undefined) ->
-    <<"c.status = 1 ", ?EXCLUDE_WORKSPACE_SCOPE/binary,
+    <<"c.status = 1 AND c.visibility = 0 ", ?EXCLUDE_WORKSPACE_SCOPE/binary,
         "AND fts.token @@ to_tsquery('jiebacfg', $1)">>;
 build_search_where(_CategoryId) ->
-    <<"c.status = 1 ", ?EXCLUDE_WORKSPACE_SCOPE/binary,
+    <<"c.status = 1 AND c.visibility = 0 ", ?EXCLUDE_WORKSPACE_SCOPE/binary,
         "AND c.category_id = $2 AND fts.token @@ to_tsquery('jiebacfg', $1)">>.
 
 %% @doc 构建发现页 SQL（G5：排除 workspace scope 频道）

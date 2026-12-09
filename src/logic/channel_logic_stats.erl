@@ -135,8 +135,10 @@ add_reaction(Uid, ChannelIdBin, MessageIdBin, ReactionType) ->
         _ ->
             case channel_logic_common:ensure_channel_content_access(Uid, ChannelId) of
                 ok ->
-                    %% T7 归档写守卫（R3 #10 收口）：守卫已下沉 channel_ds
-                    %% 反应写事务（FOR UPDATE 同事务），此处不再前置检查。
+                    %% T7 归档写守卫（R3 #10 收口）：reaction 写已由上游
+                    %% ensure_channel_content_access 的 status≠1 门拒绝归档/删除
+                    %% 频道（2026-12-08 G-C13 收尾行为核验；channel_repo 反应写
+                    %% 事务本身无 status 守卫，勿据此旧注释误判 DS 层有防线）。
                     do_add_reaction(ChannelId, MessageId, Uid, ReactionType);
                 {error, Reason} ->
                     {error, elib_cnv:safe_to_binary(Reason)}
@@ -175,7 +177,8 @@ remove_reaction(Uid, ChannelIdBin, MessageIdBin, ReactionType) ->
         _ ->
             case channel_logic_common:ensure_channel_content_access(Uid, ChannelId) of
                 ok ->
-                    %% T7 归档写守卫（R3 #10 收口）：守卫已下沉 channel_ds 反应写事务
+                    %% T7 归档写守卫（R3 #10 收口）：归档/删除拒绝见上游内容门
+                    %% （ensure_channel_content_access status≠1，同 add_reaction）。
                     do_remove_reaction(ChannelId, MessageId, Uid, ReactionType);
                 {error, Reason} ->
                     {error, elib_cnv:safe_to_binary(Reason)}

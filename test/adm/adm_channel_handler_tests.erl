@@ -1615,3 +1615,84 @@ channel_feature_disabled_precedes_read_acl_test_() ->
             ?assertEqual(#{feature_disabled => channel_invitation}, RespReq)
         end
     ).
+
+%%%===================================================================
+%%% G-A02（2026-12-08 复审）：orders 端点细粒度 ACL
+%%% 订单属财务数据：channels:read 门面之外追加 finance:read 要求；
+%%% 拒绝形状镜像 refund_order_action 的 adm_acl 门（ensure_permission/3）。
+%%% refund_order 端点不动（已有 channel_order_refund 细粒度门）。
+%%%===================================================================
+
+init_orders_requires_finance_read_test_() ->
+    ?WITH_MECKS(
+        [
+            {imboy_feature, [
+                {'ensure_enabled', 2, fun(_Req, _Feature) -> ok end}
+            ]},
+            {adm_acl, [
+                %% 门面级 channels:read 通过（403 形态入口守卫）
+                {'ensure_permission', 4, fun(_State, <<"channels:read">>, _Req, 403) -> ok end},
+                %% 细粒度门：记录被查权限并拒绝，断言 orders 追加了 finance:read
+                {'ensure_permission', 3, fun(_State, Permission, _Req) ->
+                    erlang:put(ga02_seen_permission, Permission),
+                    {error, #{denied_permission => Permission}}
+                end}
+            ]},
+            {cowboy_req, [
+                {'method', 1, fun(_Req) -> <<"GET">> end},
+                {'binding', 2, fun(channel_id, _Req) -> <<"11">> end}
+            ]},
+            {elib_param, [
+                {'page', 1, fun(_Req) -> erlang:error(unexpected_query_layer_call) end}
+            ]},
+            {elib_response, [
+                {'error', 3, fun(Req, _Msg, _Code) -> Req#{response_status => 403} end}
+            ]}
+        ],
+        fun() ->
+            erlang:erase(ga02_seen_permission),
+            {ok, RespReq, _State} =
+                adm_channel_handler:init(#{}, #{action => orders, adm_user_id => 88}),
+            %% deny 后不进入查询层：RespReq 即 adm_acl 门返回的拒绝信封
+            %% （elib_param:page 哨兵未触达——否则 unexpected_query_layer_call）
+            ?assertEqual(#{denied_permission => <<"finance:read">>}, RespReq),
+            ?assertEqual(<<"finance:read">>, erlang:get(ga02_seen_permission)),
+            erlang:erase(ga02_seen_permission)
+        end
+    ).
+
+init_orders_finance_read_granted_passes_gate_test_() ->
+    ?WITH_MECKS(
+        channel_admin_feature_enabled_mocks() ++
+            [
+                {cowboy_req, [
+                    {'method', 1, fun(_Req) -> <<"GET">> end},
+                    {'binding', 2, fun(channel_id, _Req) -> <<"11">> end}
+                ]},
+                {elib_param, [
+                    {'page', 1, fun(_Req) -> {1, 20} end}
+                ]},
+                {channel_order_repo, [
+                    {'tablename', 0, fun() -> <<"channel_order">> end}
+                ]},
+                {elib_pg, [
+                    {'page_with_total', 6, fun(_Tb, _Col, _Where, _OrderBy, _Page, _Size) ->
+                        {ok, #{list => [], page => 1, size => 20, total => 0, total_pages => 0}}
+                    end}
+                ]},
+                {user_repo, [
+                    {'list_by_ids', 2, fun(_Ids, _Column) -> {ok, []} end}
+                ]},
+                {elib_response, [
+                    {'success', 2, fun(Req, Payload) ->
+                        Req#{response_status => 200, payload => Payload}
+                    end}
+                ]}
+            ],
+        fun() ->
+            {ok, RespReq, _State} =
+                adm_channel_handler:init(#{}, #{action => orders, adm_user_id => 88}),
+            ?assertEqual(200, maps:get(response_status, RespReq)),
+            ?assertEqual(0, maps:get(total, maps:get(payload, RespReq)))
+        end
+    ).

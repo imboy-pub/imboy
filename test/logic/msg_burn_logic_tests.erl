@@ -93,6 +93,8 @@ calc_expire_at_3600s_test() ->
 calc_expire_at_real_parse_test() ->
     Accepted = <<"2026-01-01T00:00:00Z">>,
     Result = msg_burn_logic:calc_expire_at(Accepted, 60),
+    SharedResult = msg_burn_expiry:calc_expire_at(Accepted, 60),
+    ?assertEqual(Result, SharedResult),
     ?assertEqual(1767225660000, elib_dt:rfc3339_to(Result, millisecond)),
     %% 输出为 UTC Z 形式
     ?assert(binary:match(Result, <<"Z">>) =/= nomatch).

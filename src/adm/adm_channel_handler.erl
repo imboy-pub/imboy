@@ -85,7 +85,7 @@ dispatch(admins, Method, Req0, _State) -> admins(Method, Req0);
 dispatch(update_admin_role, Method, Req0, State) -> update_admin_role_action(Method, Req0, State);
 dispatch(remove_admin, Method, Req0, State) -> remove_admin_action(Method, Req0, State);
 dispatch(invitations, Method, Req0, _State) -> invitations(Method, Req0);
-dispatch(orders, Method, Req0, _State) -> orders(Method, Req0);
+dispatch(orders, Method, Req0, State) -> orders(Method, Req0, State);
 dispatch(stats, Method, Req0, _State) -> stats(Method, Req0);
 dispatch(pin_message, Method, Req0, State) -> pin_message_action(Method, Req0, State);
 dispatch(delete_message, Method, Req0, State) -> delete_message_action(Method, Req0, State);
@@ -490,9 +490,22 @@ invitations(<<"GET">>, Req0) ->
 invitations(_, Req0) ->
     Req0.
 
-%% @doc 获取频道订单列表（分页）
--spec orders(binary(), cowboy_req:req()) -> cowboy_req:req().
-orders(<<"GET">>, Req0) ->
+%% @doc 获取频道订单列表（分页）。G-A02（2026-12-08 复审）：订单属财务数据，
+%%      在门面级 channels:read（dispatch_with_read_acl）之外追加 finance:read
+%%      细粒度权限；拒绝形状镜像 refund_order_action 的 adm_acl 门（默认信封）。
+%%      refund_order 端点不动（已有 channel_order_refund 细粒度门）。
+-spec orders(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
+orders(<<"GET">>, Req0, State) ->
+    case adm_acl:ensure_permission(State, <<"finance:read">>, Req0) of
+        {error, RespReq} ->
+            RespReq;
+        ok ->
+            orders_payload(Req0)
+    end;
+orders(_, Req0, _State) ->
+    Req0.
+
+orders_payload(Req0) ->
     case parse_channel_id(Req0) of
         {error, Msg} ->
             elib_response:error(Req0, Msg, ?ERR_BAD_REQUEST);
@@ -511,9 +524,7 @@ orders(<<"GET">>, Req0) ->
                     ?DEBUG_LOG("频道订单列表查询失败: ~p", [Reason]),
                     elib_response:error(Req0, <<"查询失败"/utf8>>, ?ERR_INTERNAL_SERVER_ERROR)
             end
-    end;
-orders(_, Req0) ->
-    Req0.
+    end.
 
 %% @doc 获取频道统计看板数据（订阅、消息、阅读、互动）
 -spec stats(binary(), cowboy_req:req()) -> cowboy_req:req().

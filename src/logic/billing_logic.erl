@@ -63,14 +63,24 @@
 %% 订阅状态
 -define(SUB_TRIAL, 0).
 -define(SUB_ACTIVE, 1).
+%% [DEAD-CODE][G-B04] 保留不删：SUB_EXPIRED(2) 当前无写入点（到期永不失效，
+%% 读时惰性判定见 sub_expired/1 与 billing_subscription_repo:find_active_by_tenant）。
 -define(SUB_EXPIRED, 2).
 -define(SUB_CANCELLED, 3).
 
 %% 账单状态
 -define(INV_UNPAID, 0).
+-define(INV_PAID, 1).
 
 %% 统一支付 biz_type：3 = SaaS 账单
 -define(BIZ_TYPE_BILLING, 3).
+
+%% G-B02：支付方式白名单（与 recharge/channel 同一 env 白名单机制）。
+%% 生产环境仅外部网关；非 prod（local/test/dev/CI）默认放行 mock。
+-define(BILLING_PAYMENT_METHODS, [<<"wallet">>, <<"alipay">>, <<"wechat">>, <<"stripe">>]).
+-define(BILLING_DEV_PAYMENT_METHODS, [<<"mock">> | ?BILLING_PAYMENT_METHODS]).
+%% 即时结算网关：支付成功=钱已划走，可同步 mark_paid（G-B03 保留现状路径）
+-define(BILLING_INSTANT_SETTLE_METHODS, [<<"wallet">>, <<"mock">>]).
 
 %% 一天毫秒数
 -define(MS_PER_DAY, 86400000).
@@ -195,6 +205,7 @@ subscribe(TenantId, PlanId, Opts) ->
                 <<"current_period_start">> => {raw, <<"NOW()">>},
                 <<"current_period_end">> =>
                     {raw, ts_ms_to_sql(EndMs)},
+                %% [DEAD-CODE][G-B04] auto_renew 仅写不读（无自动扣款消费方），保留字段
                 <<"auto_renew">> => maps:get(auto_renew, Opts, true)
             },
             case billing_subscription_ds:create(Data) of
@@ -273,21 +284,59 @@ renew(SubId) ->
                 true ->
                     {error, <<"订阅已取消，不可续费"/utf8>>};
                 false ->
-                    PlanId = maps:get(<<"plan_id">>, Sub),
-                    Plan = billing_plan_ds:find_by_id(PlanId),
-                    Period = maps:get(<<"billing_period">>, Plan, <<"month">>),
-                    %% 从当前周期末顺延一个周期；若已过期则从当下顺延
-                    BaseMs = renew_base_ms(Sub),
-                    NewStartMs = BaseMs,
-                    NewEndMs = BaseMs + period_ms(Period),
-                    case billing_subscription_ds:renew(SubId, NewStartMs, NewEndMs) of
-                        {ok, _} ->
-                            {ok, NewEndMs};
-                        {error, _Reason} ->
-                            ?ERROR_LOG([billing_renew_error]),
-                            {error, <<"续费失败，请稍后重试"/utf8>>}
-                    end
+                    renew_allowed(Sub, SubId)
             end
+    end.
+
+%% @doc G-B01：续费前置当前周期账单已付——无 invoice 行或未付一律拒绝
+%% （否则等于完全免费续费）。
+-spec renew_allowed(map(), integer()) -> {ok, integer()} | {error, binary()}.
+renew_allowed(Sub, SubId) ->
+    case current_period_invoice_paid(Sub) of
+        false ->
+            {error, <<"当前周期账单未支付，不可续费"/utf8>>};
+        true ->
+            advance_period(Sub, SubId)
+    end.
+
+%% @doc 从当前周期末顺延一个周期（已过期则从当下顺延）并置生效。
+-spec advance_period(map(), integer()) -> {ok, integer()} | {error, binary()}.
+advance_period(Sub, SubId) ->
+    PlanId = maps:get(<<"plan_id">>, Sub),
+    Plan = billing_plan_ds:find_by_id(PlanId),
+    Period = maps:get(<<"billing_period">>, Plan, <<"month">>),
+    BaseMs = renew_base_ms(Sub),
+    NewStartMs = BaseMs,
+    NewEndMs = BaseMs + period_ms(Period),
+    case billing_subscription_ds:renew(SubId, NewStartMs, NewEndMs) of
+        {ok, _} ->
+            {ok, NewEndMs};
+        {error, _Reason} ->
+            ?ERROR_LOG([billing_renew_error]),
+            {error, <<"续费失败，请稍后重试"/utf8>>}
+    end.
+
+%% @doc 当前周期账单是否已付（G-B01 续费前置门）。
+%%
+%% 匹配口径：subscription_id 相同 **且** invoice 的 period_start/period_end 与
+%% 订阅 current_period_start/current_period_end 精确相等（毫秒）——周期错配的
+%% 已付账单不得当作本周期已付凭据。无匹配行 / 非 status=1（已付）→ false。
+%% current_period 字段缺失（=0）时无账单可匹配 → fail-closed 拒绝。
+-spec current_period_invoice_paid(map()) -> boolean().
+current_period_invoice_paid(Sub) ->
+    SubId = maps:get(<<"id">>, Sub, 0),
+    StartMs = period_field_ms(Sub, <<"current_period_start">>),
+    EndMs = period_field_ms(Sub, <<"current_period_end">>),
+    Invoices = billing_invoice_ds:list_by_subscription(SubId),
+    Matching = [
+        Inv
+     || Inv <- Invoices,
+        period_field_ms(Inv, <<"period_start">>) =:= StartMs,
+        period_field_ms(Inv, <<"period_end">>) =:= EndMs
+    ],
+    case Matching of
+        [Inv | _] -> maps:get(<<"status">>, Inv, 0) =:= ?INV_PAID;
+        [] -> false
     end.
 
 %% @doc 取消订阅（置取消状态，关闭自动续费）
@@ -296,6 +345,7 @@ cancel(SubId) ->
     case
         billing_subscription_ds:update(
             SubId,
+            %% [DEAD-CODE][G-B04] auto_renew 仅写不读（无自动扣款消费方），保留字段
             #{<<"status">> => ?SUB_CANCELLED, <<"auto_renew">> => false}
         )
     of
@@ -362,23 +412,29 @@ check_quota(SubId, Metric, Period0) ->
         true ->
             {error, <<"订阅不存在"/utf8>>};
         false ->
-            Period = resolve_period(Period0),
-            Limit = quota_limit(Sub, Metric),
-            Used = billing_usage_ds:get_used(SubId, Metric, Period),
-            Unlimited = Limit < 0,
-            Remaining =
-                case Unlimited of
-                    true -> -1;
-                    false -> max(0, Limit - Used)
-                end,
-            {ok, #{
-                <<"metric">> => Metric,
-                <<"limit">> => Limit,
-                <<"used">> => Used,
-                <<"remaining">> => Remaining,
-                <<"unlimited">> => Unlimited,
-                <<"exceeded">> => (not Unlimited) andalso Used >= Limit
-            }}
+            case sub_expired(Sub) of
+                true ->
+                    %% G-B04 读时惰性过期：到期订阅配额读视图同口径拒绝
+                    {error, <<"订阅已到期"/utf8>>};
+                false ->
+                    Period = resolve_period(Period0),
+                    Limit = quota_limit(Sub, Metric),
+                    Used = billing_usage_ds:get_used(SubId, Metric, Period),
+                    Unlimited = Limit < 0,
+                    Remaining =
+                        case Unlimited of
+                            true -> -1;
+                            false -> max(0, Limit - Used)
+                        end,
+                    {ok, #{
+                        <<"metric">> => Metric,
+                        <<"limit">> => Limit,
+                        <<"used">> => Used,
+                        <<"remaining">> => Remaining,
+                        <<"unlimited">> => Unlimited,
+                        <<"exceeded">> => (not Unlimited) andalso Used >= Limit
+                    }}
+            end
     end.
 
 %%===================================================================
@@ -407,12 +463,44 @@ generate_invoice(SubId) ->
             end
     end.
 
-%% @doc 账单支付：调网关支付，成功后标记账单已付（幂等）
+%% @doc 账单支付：调网关支付。即时网关（mock 在非 prod / wallet）成功即
+%% 标记账单已付（幂等）；第三方网关（alipay/wechat/stripe）只创建支付意图
+%% （status=0 待支付），入账由 payment_callback_logic 回调分支完成（G-B03）。
 %% @param InvoiceNo 账单号
-%% @param Method 支付方式（alipay/wechat/stripe/mock...）
+%% @param Method 支付方式（alipay/wechat/stripe/mock/wallet）
 %% @returns {ok, #{payment_no, ...}} | {error, binary()}
 -spec pay_invoice(binary(), binary()) -> {ok, map()} | {error, binary()}.
 pay_invoice(InvoiceNo, Method) ->
+    %% G-B02：白名单 + enabled 前置，先于任何账单读改——生产环境传
+    %% method=mock 直接拒绝（封堵零元购），文案与 recharge/channel 对齐。
+    case is_payment_method_allowed(Method) of
+        false ->
+            {error, <<"不支持的支付方式"/utf8>>};
+        true ->
+            pay_invoice_allowed(InvoiceNo, Method)
+    end.
+
+%% @doc 支付方式白名单校验（镜像 recharge_logic/channel_logic_order 的 env 机制）。
+%% 即时结算网关（mock/wallet）不依赖外部网关总开关；外部网关须 enabled()。
+-spec is_payment_method_allowed(binary()) -> boolean().
+is_payment_method_allowed(Method) when is_binary(Method) ->
+    %% 统一使用启动环境解析器：未配置时 current/0 fail-safe 为 production，
+    %% 避免生产部署遗漏 imboy.env 时意外放行 mock 支付。
+    EnvBin = imboy_env:current(),
+    Allowed =
+        case EnvBin of
+            <<"pro">> -> ?BILLING_PAYMENT_METHODS;
+            <<"prod">> -> ?BILLING_PAYMENT_METHODS;
+            <<"production">> -> ?BILLING_PAYMENT_METHODS;
+            _ -> ?BILLING_DEV_PAYMENT_METHODS
+        end,
+    lists:member(Method, Allowed) andalso
+        (lists:member(Method, ?BILLING_INSTANT_SETTLE_METHODS) orelse payment_gateway:enabled());
+is_payment_method_allowed(_) ->
+    false.
+
+-spec pay_invoice_allowed(binary(), binary()) -> {ok, map()} | {error, binary()}.
+pay_invoice_allowed(InvoiceNo, Method) ->
     Inv = billing_invoice_ds:find_by_invoice_no(InvoiceNo),
     case map_size(Inv) =:= 0 of
         true ->
@@ -473,21 +561,23 @@ do_generate_invoice(SubId, Sub, Plan) ->
             {error, <<"账单生成失败，请稍后重试"/utf8>>}
     end.
 
-%% @doc 账单支付实现
+%% @doc 账单支付实现（G-B03 方案 A：按网关结算模式分派）
 -spec do_pay_invoice(map(), binary(), binary()) -> {ok, map()} | {error, binary()}.
 do_pay_invoice(Inv, InvoiceNo, Method) ->
     Amount = maps:get(<<"amount">>, Inv, 0),
     PayOpts = #{amount => Amount, biz_type => ?BIZ_TYPE_BILLING},
     case normalize_pay_result(payment_gateway:pay(Method, InvoiceNo, PayOpts)) of
         {ok, PaymentNo, Extra} ->
-            case billing_invoice_ds:mark_paid(InvoiceNo, PaymentNo) of
-                ok ->
-                    %% 统一信封契约（对齐 wallet recharge_pay）：
-                    %% payment_method / payment_no / pay_params / order_no / amount / status。
-                    %% pay_params 透传网关支付参数（alipay #{<<"order_str">>}，
-                    %% wechat #{<<"prepay_id">>|<<"code_url">>}，wallet/mock #{}），
-                    %% 客户端凭 order_str 拉起支付宝；order_no 即账单号。
-                    %% 保留 invoice_no 字段兼容旧客户端按账单号取值。
+            case lists:member(Method, ?BILLING_INSTANT_SETTLE_METHODS) of
+                true ->
+                    %% 即时网关（mock 在非 prod / wallet）：支付返回=钱已划走，
+                    %% 同步 mark_paid（现状路径）。
+                    settle_instant(InvoiceNo, Method, PaymentNo, Extra, Amount);
+                false ->
+                    %% 第三方网关（alipay/wechat/stripe）：仅创建支付意图——用户
+                    %% 尚未付款，不得 mark_paid（封堵先斩后奏）；入账由
+                    %% payment_callback_logic biz_type=3 分支在回调后幂等完成
+                    %% （与 channel/recharge 第三方链路同构）。
                     {ok, #{
                         <<"invoice_no">> => InvoiceNo,
                         <<"order_no">> => InvoiceNo,
@@ -495,28 +585,51 @@ do_pay_invoice(Inv, InvoiceNo, Method) ->
                         <<"payment_method">> => Method,
                         <<"pay_params">> => Extra,
                         <<"amount">> => Amount,
-                        <<"status">> => 1
-                    }};
-                {error, not_found_or_paid} ->
-                    %% 已被其它路径标记已付，幂等返回成功
-                    {ok, #{
-                        <<"invoice_no">> => InvoiceNo,
-                        <<"order_no">> => InvoiceNo,
-                        <<"payment_no">> => PaymentNo,
-                        <<"payment_method">> => Method,
-                        <<"pay_params">> => Extra,
-                        <<"status">> => 1,
-                        <<"already_paid">> => true
-                    }};
-                {error, _Reason} ->
-                    ?ERROR_LOG([billing_mark_paid_error]),
-                    {error, <<"支付状态更新失败，请稍后重试"/utf8>>}
+                        <<"status">> => 0
+                    }}
             end;
         {error, Msg} when is_binary(Msg) ->
             {error, Msg};
         {error, _Reason} ->
             ?ERROR_LOG([billing_gateway_payment_error]),
             {error, <<"支付失败，请稍后重试"/utf8>>}
+    end.
+
+%% @doc 即时结算路径：条件更新 mark_paid + 统一信封（status=1）。
+-spec settle_instant(binary(), binary(), binary(), map(), integer()) ->
+    {ok, map()} | {error, binary()}.
+settle_instant(InvoiceNo, Method, PaymentNo, Extra, Amount) ->
+    case billing_invoice_ds:mark_paid(InvoiceNo, PaymentNo) of
+        ok ->
+            %% 统一信封契约（对齐 wallet recharge_pay）：
+            %% payment_method / payment_no / pay_params / order_no / amount / status。
+            %% pay_params 透传网关支付参数（alipay #{<<"order_str">>}，
+            %% wechat #{<<"prepay_id">>|<<"code_url">>}，wallet/mock #{}），
+            %% 客户端凭 order_str 拉起支付宝；order_no 即账单号。
+            %% 保留 invoice_no 字段兼容旧客户端按账单号取值。
+            {ok, #{
+                <<"invoice_no">> => InvoiceNo,
+                <<"order_no">> => InvoiceNo,
+                <<"payment_no">> => PaymentNo,
+                <<"payment_method">> => Method,
+                <<"pay_params">> => Extra,
+                <<"amount">> => Amount,
+                <<"status">> => 1
+            }};
+        {error, not_found_or_paid} ->
+            %% 已被其它路径标记已付，幂等返回成功
+            {ok, #{
+                <<"invoice_no">> => InvoiceNo,
+                <<"order_no">> => InvoiceNo,
+                <<"payment_no">> => PaymentNo,
+                <<"payment_method">> => Method,
+                <<"pay_params">> => Extra,
+                <<"status">> => 1,
+                <<"already_paid">> => true
+            }};
+        {error, _Reason} ->
+            ?ERROR_LOG([billing_mark_paid_error]),
+            {error, <<"支付状态更新失败，请稍后重试"/utf8>>}
     end.
 
 %% @doc 网关支付结果归一化：{ok, PaymentNo} 与 {ok, PaymentNo, Extra} 两种
@@ -538,19 +651,45 @@ check_quota_with_delta(SubId, Metric, Period, Delta) ->
         true ->
             {error, <<"订阅不存在"/utf8>>};
         false ->
-            Limit = quota_limit(Sub, Metric),
-            case Limit < 0 of
-                true ->
-                    %% 不限量
-                    ok;
-                false ->
-                    Used = billing_usage_ds:get_used(SubId, Metric, Period),
-                    case Used + Delta > Limit of
-                        true -> {error, quota_exceeded};
-                        false -> ok
-                    end
+            quota_delta_gate(Sub, SubId, Metric, Period, Delta)
+    end.
+
+%% @doc G-B04 读时惰性过期：到期订阅停计量（行内 status 不写改）。
+-spec quota_delta_gate(map(), integer(), binary(), binary(), non_neg_integer()) ->
+    ok | {error, quota_exceeded | binary()}.
+quota_delta_gate(Sub, SubId, Metric, Period, Delta) ->
+    case sub_expired(Sub) of
+        true ->
+            {error, <<"订阅已到期，不可用量上报"/utf8>>};
+        false ->
+            quota_delta_compare(Sub, SubId, Metric, Period, Delta)
+    end.
+
+%% @doc 限额比较：limit < 0 = 不限量；used + Delta 超限拒绝。
+-spec quota_delta_compare(map(), integer(), binary(), binary(), non_neg_integer()) ->
+    ok | {error, quota_exceeded | binary()}.
+quota_delta_compare(Sub, SubId, Metric, Period, Delta) ->
+    Limit = quota_limit(Sub, Metric),
+    case Limit < 0 of
+        true ->
+            %% 不限量
+            ok;
+        false ->
+            Used = billing_usage_ds:get_used(SubId, Metric, Period),
+            case Used + Delta > Limit of
+                true -> {error, quota_exceeded};
+                false -> ok
             end
     end.
+
+%% @doc 订阅是否已到期（G-B04 读时惰性过期）：current_period_end < now 即到期。
+%% current_period_end 缺失（0/NULL）= 历史行无周期口径，不判过期（不扩大误杀面）。
+%% 惰性方案：不加定时任务、不写 status、不删代码。
+-spec sub_expired(map()) -> boolean().
+sub_expired(Sub) ->
+    EndMs = period_field_ms(Sub, <<"current_period_end">>),
+    NowMs = erlang:system_time(millisecond),
+    EndMs > 0 andalso EndMs < NowMs.
 
 %% @doc 从订阅取套餐配额上限：读套餐 quota_config[Metric]，无则 -1（不限）
 -spec quota_limit(map(), binary()) -> integer().

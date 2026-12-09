@@ -1250,25 +1250,36 @@ pin_message(Uid, MessageIdBin, IsPinned) ->
                                 true ->
                                     {error, <<"只有管理员可以置顶消息"/utf8>>};
                                 false ->
-                                    Now = elib_dt:now(),
+                                    %% G-C13 主腿：channel.status 门（publish 同口径）
                                     case
-                                        channel_message_ds:update(MessageId, #{
-                                            is_pinned => IsPinned,
-                                            updated_at => Now
-                                        })
+                                        channel_logic_common:guard_channel_status_writable(
+                                            ChannelId
+                                        )
                                     of
-                                        {ok, _} ->
-                                            case channel_message_ds:find_by_id(MessageId) of
+                                        ok ->
+                                            Now = elib_dt:now(),
+                                            case
+                                                channel_message_ds:update(MessageId, #{
+                                                    is_pinned => IsPinned,
+                                                    updated_at => Now
+                                                })
+                                            of
+                                                {ok, _} ->
+                                                    case channel_message_ds:find_by_id(MessageId) of
+                                                        {error, Reason} ->
+                                                            {error,
+                                                                elib_cnv:safe_to_binary(Reason)};
+                                                        Message2 when is_map(Message2) ->
+                                                            {ok, message_transfer(Message2)}
+                                                    end;
+                                                %% T7 收口：归档守卫（980）等稳定错误码透传
+                                                {error, {Code, Msg}} when is_integer(Code) ->
+                                                    {error, {Code, Msg}};
                                                 {error, Reason} ->
-                                                    {error, elib_cnv:safe_to_binary(Reason)};
-                                                Message2 when is_map(Message2) ->
-                                                    {ok, message_transfer(Message2)}
+                                                    {error, elib_cnv:safe_to_binary(Reason)}
                                             end;
-                                        %% T7 收口：归档守卫（980）等稳定错误码透传
-                                        {error, {Code, Msg}} when is_integer(Code) ->
-                                            {error, {Code, Msg}};
-                                        {error, Reason} ->
-                                            {error, elib_cnv:safe_to_binary(Reason)}
+                                        {error, _} = StatusErr ->
+                                            StatusErr
                                     end
                             end;
                         false ->
@@ -1306,17 +1317,27 @@ delete_message(Uid, MessageIdBin) ->
                                 false ->
                                     {error, <<"无权限删除此消息"/utf8>>};
                                 true ->
-                                    case channel_message_ds:delete(MessageId) of
-                                        {ok, _} ->
-                                            channel_logic_notify:notify_message_deleted(
-                                                ChannelId, MessageId
-                                            ),
-                                            ok;
-                                        %% T7 收口：归档守卫（980）等稳定错误码透传
-                                        {error, {Code, Msg}} when is_integer(Code) ->
-                                            {error, {Code, Msg}};
-                                        {error, Reason} ->
-                                            {error, elib_cnv:safe_to_binary(Reason)}
+                                    %% G-C13 主腿：channel.status 门（publish 同口径）
+                                    case
+                                        channel_logic_common:guard_channel_status_writable(
+                                            ChannelId
+                                        )
+                                    of
+                                        ok ->
+                                            case channel_message_ds:delete(MessageId) of
+                                                {ok, _} ->
+                                                    channel_logic_notify:notify_message_deleted(
+                                                        ChannelId, MessageId
+                                                    ),
+                                                    ok;
+                                                %% T7 收口：归档守卫（980）等稳定错误码透传
+                                                {error, {Code, Msg}} when is_integer(Code) ->
+                                                    {error, {Code, Msg}};
+                                                {error, Reason} ->
+                                                    {error, elib_cnv:safe_to_binary(Reason)}
+                                            end;
+                                        {error, _} = StatusErr ->
+                                            StatusErr
                                     end
                             end
                     end;
@@ -1362,46 +1383,18 @@ revoke_message(Uid, ChannelIdBin, MessageIdBin) ->
                                             false ->
                                                 {error, <<"无权限撤回此消息"/utf8>>};
                                             true ->
-                                                Revoked = maps:get(<<"revoked">>, Message, false),
-                                                case Revoked =:= true of
-                                                    true ->
-                                                        ok;
-                                                    false ->
-                                                        case is_within_revoke_window(Message) of
-                                                            false ->
-                                                                {error, <<"撤回时间已超出限制"/utf8>>};
-                                                            true ->
-                                                                RevokedAt = elib_dt:now(),
-                                                                case
-                                                                    channel_message_ds:revoke(
-                                                                        MessageId, Uid, RevokedAt
-                                                                    )
-                                                                of
-                                                                    {ok, _} ->
-                                                                        channel_logic_notify:notify_message_revoked(
-                                                                            ChannelId,
-                                                                            MessageId,
-                                                                            Uid,
-                                                                            RevokedAt
-                                                                        ),
-                                                                        ok;
-                                                                    %% T7 收口：归档守卫（980）等稳定错误码透传
-                                                                    {error, {Code, Msg}} when
-                                                                        is_integer(Code)
-                                                                    ->
-                                                                        {error, {Code, Msg}};
-                                                                    {error, Reason} ->
-                                                                        {error,
-                                                                            elib_cnv:safe_to_binary(
-                                                                                Reason
-                                                                            )};
-                                                                    UnexpectedRevoke ->
-                                                                        {error,
-                                                                            elib_cnv:safe_to_binary(
-                                                                                UnexpectedRevoke
-                                                                            )}
-                                                                end
-                                                        end
+                                                %% G-C13 主腿：channel.status 门（publish 同口径）
+                                                case
+                                                    channel_logic_common:guard_channel_status_writable(
+                                                        ChannelId
+                                                    )
+                                                of
+                                                    ok ->
+                                                        revoke_message_after_status_gate(
+                                                            Uid, ChannelId, MessageId, Message
+                                                        );
+                                                    {error, _} = StatusErr ->
+                                                        StatusErr
                                                 end
                                         end
                                 end
@@ -1414,6 +1407,35 @@ revoke_message(Uid, ChannelIdBin, MessageIdBin) ->
         Uid, ChannelId, MessageId, <<"revoke_message">>, Result, StartMs
     ),
     Result.
+
+%% G-C13 主腿：revoke_message 状态门后的既有撤回语义（原内联块平移）。
+revoke_message_after_status_gate(Uid, ChannelId, MessageId, Message) ->
+    Revoked = maps:get(<<"revoked">>, Message, false),
+    case Revoked =:= true of
+        true ->
+            ok;
+        false ->
+            case is_within_revoke_window(Message) of
+                false ->
+                    {error, <<"撤回时间已超出限制"/utf8>>};
+                true ->
+                    RevokedAt = elib_dt:now(),
+                    case channel_message_ds:revoke(MessageId, Uid, RevokedAt) of
+                        {ok, _} ->
+                            channel_logic_notify:notify_message_revoked(
+                                ChannelId, MessageId, Uid, RevokedAt
+                            ),
+                            ok;
+                        %% T7 收口：归档守卫（980）等稳定错误码透传
+                        {error, {Code, Msg}} when is_integer(Code) ->
+                            {error, {Code, Msg}};
+                        {error, Reason} ->
+                            {error, elib_cnv:safe_to_binary(Reason)};
+                        UnexpectedRevoke ->
+                            {error, elib_cnv:safe_to_binary(UnexpectedRevoke)}
+                    end
+            end
+    end.
 
 %% @doc 编辑频道消息（仅作者本人，受编辑时间窗约束，已撤回消息不可编辑）
 -spec edit_message(integer(), binary(), binary(), binary()) ->
@@ -1463,11 +1485,17 @@ do_edit_message(Uid, ChannelId, MessageId, NewContent, Message) ->
         _ when Revoked =:= true ->
             {error, <<"消息已撤回，无法编辑"/utf8>>};
         _ ->
-            case is_within_edit_window(Message) of
-                false ->
-                    {error, <<"编辑时间已超出限制"/utf8>>};
-                true ->
-                    inspect_edit(Uid, ChannelId, MessageId, NewContent, Message)
+            %% G-C13 主腿：channel.status 门（publish 同口径，审核门之前）
+            case channel_logic_common:guard_channel_status_writable(ChannelId) of
+                ok ->
+                    case is_within_edit_window(Message) of
+                        false ->
+                            {error, <<"编辑时间已超出限制"/utf8>>};
+                        true ->
+                            inspect_edit(Uid, ChannelId, MessageId, NewContent, Message)
+                    end;
+                {error, _} = StatusErr ->
+                    StatusErr
             end
     end.
 

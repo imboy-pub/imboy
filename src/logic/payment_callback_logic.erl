@@ -15,6 +15,7 @@
 %%%   3) 入账（按 biz_type）：
 %%%        - 1 充值：更新 recharge_order 为已支付 + wallet_ds:atomic_balance_change 加余额。
 %%%        - 2 频道订单：channel_order_ds:pay + channel_ds:subscribe。
+%%%        - 3 SaaS 账单（G-B03）：billing_invoice_ds:mark_paid 条件更新（幂等）。
 %%%   4) 写/更新 payment_transaction status=1（成功），落 gateway_payment_no/notify_data/paid_at。
 %%%
 %%% 双保险幂等：
@@ -24,7 +25,7 @@
 %%%
 %%% 回调 map（由 handler 透传，已解析）约定字段（不同网关由 handler 归一化）：
 %%%   #{<<"gateway_payment_no">> => binary(),  %% 第三方支付单号（必填）
-%%%     <<"biz_type">>           => 1|2,        %% 业务类型（必填）
+%%%     <<"biz_type">>           => 1|2|3,      %% 业务类型（必填；1 充值/2 频道/3 SaaS 账单）
 %%%     <<"biz_order_no">>       => binary(),   %% 业务订单号 recharge_order/channel_order（必填）
 %%%     <<"user_id">>            => integer(),  %% 用户 ID（充值入账必填）
 %%%     <<"amount">>             => integer(),  %% 金额（分，充值入账必填）
@@ -44,9 +45,10 @@
 
 -include("log.hrl").
 
-%% biz_type
+%% biz_type（3 = SaaS 账单，同 billing_logic:?BIZ_TYPE_BILLING，G-B03）
 -define(BIZ_RECHARGE, 1).
 -define(BIZ_CHANNEL_ORDER, 2).
+-define(BIZ_CREDIT_BILLING, 3).
 %% payment_transaction.status
 -define(TX_SUCCESS, 1).
 
@@ -157,7 +159,9 @@ finish_extract(GwPayNo, BizOrderNo, Gateway, Notify) ->
     case {GwPayNo, BizType, BizOrderNo} of
         {<<>>, _, _} ->
             {error, <<"缺少支付单号"/utf8>>};
-        {_, BT, _} when BT =/= ?BIZ_RECHARGE, BT =/= ?BIZ_CHANNEL_ORDER ->
+        {_, BT, _} when
+            BT =/= ?BIZ_RECHARGE, BT =/= ?BIZ_CHANNEL_ORDER, BT =/= ?BIZ_CREDIT_BILLING
+        ->
             {error, <<"不支持的业务类型"/utf8>>};
         {_, _, <<>>} ->
             {error, <<"缺少业务订单号"/utf8>>};
@@ -225,6 +229,27 @@ enrich_from_order(#{biz_type := ?BIZ_CHANNEL_ORDER, biz_order_no := OrderNo} = F
         _ ->
             {error, <<"频道订单不存在"/utf8>>}
     end;
+enrich_from_order(#{biz_type := ?BIZ_CREDIT_BILLING, biz_order_no := InvoiceNo} = Fields) ->
+    %% G-B03：SaaS 账单——金额以账单为准（分），归属从订阅 owner_uid 反查
+    case billing_invoice_ds:find_by_invoice_no(InvoiceNo) of
+        Inv when is_map(Inv), map_size(Inv) > 0 ->
+            SubId = to_int(maps:get(<<"subscription_id">>, Inv, 0)),
+            OwnerUid =
+                case SubId > 0 of
+                    true ->
+                        Sub = billing_subscription_ds:find_by_id(SubId),
+                        to_int(maps:get(<<"owner_uid">>, Sub, 0));
+                    false ->
+                        0
+                end,
+            {ok, Fields#{
+                user_id => OwnerUid,
+                amount => to_int(maps:get(<<"amount">>, Inv, 0)),
+                currency => to_bin(maps:get(<<"currency">>, Inv, <<"CNY">>))
+            }};
+        _ ->
+            {error, <<"账单不存在"/utf8>>}
+    end;
 enrich_from_order(Fields) ->
     {ok, Fields}.
 
@@ -291,6 +316,8 @@ credit(#{biz_type := ?BIZ_RECHARGE} = Fields) ->
     credit_recharge(Fields);
 credit(#{biz_type := ?BIZ_CHANNEL_ORDER} = Fields) ->
     credit_channel_order(Fields);
+credit(#{biz_type := ?BIZ_CREDIT_BILLING} = Fields) ->
+    credit_billing(Fields);
 credit(_) ->
     {error, <<"不支持的业务类型"/utf8>>}.
 
@@ -367,6 +394,30 @@ credit_channel_order(Fields) ->
             end;
         _ ->
             {error, <<"频道订单不存在"/utf8>>}
+    end.
+
+%% @doc SaaS 账单入账（G-B03 方案 A）：按 biz_order_no=invoice_no 查账单 →
+%% billing_invoice_repo:mark_paid 条件更新（仅待支付/逾期 → 已付）→ ok。
+%% 幂等：重复回调 / 已付账单返回 not_found_or_paid → 幂等成功（配合
+%% payment_transaction 双保险幂等）；账单查不到=拒绝（fail-closed）。
+-spec credit_billing(map()) -> ok | {error, binary()}.
+credit_billing(Fields) ->
+    InvoiceNo = maps:get(biz_order_no, Fields),
+    case billing_invoice_ds:find_by_invoice_no(InvoiceNo) of
+        Inv when is_map(Inv), map_size(Inv) > 0 ->
+            GwPayNo = maps:get(gateway_payment_no, Fields),
+            case billing_invoice_ds:mark_paid(InvoiceNo, GwPayNo) of
+                ok ->
+                    ok;
+                {error, not_found_or_paid} ->
+                    %% 已付（并发回调/重复回调/同步即时路径已标）：幂等成功
+                    ok;
+                {error, Reason} ->
+                    ?ERROR_LOG([payment_callback, billing_mark_paid_failed, InvoiceNo, Reason]),
+                    {error, <<"账单入账失败"/utf8>>}
+            end;
+        _ ->
+            {error, <<"账单不存在"/utf8>>}
     end.
 
 %% @doc 回调补单的过期宽限（分钟）。默认 7 天：网关重推可以持续很久，而
@@ -459,9 +510,11 @@ pick(Notify, [K | Rest]) ->
         V -> V
     end.
 
-%% @doc biz_type 由订单号前缀推导：RCH=充值 / CH=频道；回调显式 biz_type 作兜底
+%% @doc biz_type 由订单号前缀推导：RCH=充值 / CH=频道 / BILL=SaaS 账单（G-B03）；
+%% 回调显式 biz_type 作兜底
 -spec biz_type_of(binary(), integer()) -> integer().
 biz_type_of(<<"RCH", _/binary>>, _) -> ?BIZ_RECHARGE;
+biz_type_of(<<"BILL", _/binary>>, _) -> ?BIZ_CREDIT_BILLING;
 biz_type_of(<<"CH", _/binary>>, _) -> ?BIZ_CHANNEL_ORDER;
 biz_type_of(_, Explicit) -> Explicit.
 

@@ -226,6 +226,9 @@ role_acl(1) ->
         <<"channels:create">>,
         <<"channels:update">>,
         <<"channels:delete">>,
+        %% G-C03（2026-12-08 复审）：pin_message_action 端点要求本权限，
+        %% 此前权威表零授予导致置顶恒 403（死权限），super_admin/ops_admin 补授
+        <<"channels:pin">>,
         <<"channel_order_refund">>,
         %% Workspace/Project 运营管理（双体验 v2.5.2 WP7/T11b）
         <<"workspaces:read">>,
@@ -368,6 +371,8 @@ role_acl(2) ->
         <<"channels:create">>,
         <<"channels:update">>,
         <<"channels:delete">>,
+        %% G-C03（2026-12-08 复审）：同 super_admin，置顶端点死权限补授
+        <<"channels:pin">>,
         <<"channel_order_refund">>,
         %% Workspace/Project 运营管理（双体验 v2.5.2 WP7/T11b）
         <<"workspaces:read">>,

@@ -21,18 +21,30 @@
 -export([check/2, check/3]).
 %% ecron 入口（B-06）
 -export([run_hourly/0, run_hourly/1]).
+%% 第二遍扫描（G-C06 / G-C07，只观测不改状态）
+-export([scan_stale_pending/2, scan_stale_refunding/0]).
 
 -include("log.hrl").
 
 -define(TX_SUCCESS, 1).
+-define(TX_PENDING, 0).
 -define(BIZ_RECHARGE, 1).
 -define(BIZ_CHANNEL_ORDER, 2).
+
+%% channel_order.status=5（退款中，channel_order_repo 的 STATUS_REFUNDING）
+-define(ORDER_REFUNDING, 5).
 
 %% 回看窗口（小时）。每小时跑一次却回看更久是**故意重叠**：
 %% 补单原语幂等，重复核对无副作用，而窗口不重叠会让恰好跨边界的漏单永远漏掉。
 %% 下限 2 小时，防止配成 0/1 退化成无重叠。
 -define(MIN_LOOKBACK_HOURS, 2).
 -define(DEFAULT_LOOKBACK_HOURS, 25).
+
+%% 超龄阈值（分钟）。本模块此前无超龄常量，镜像 channel_order_repo:44 的
+%% ?ORDER_EXPIRE_MINUTES=30 语义：订单 30 分钟未付即过期，流水/退款态滞留
+%% 超过同一窗口即视为需要人工关注的卡单。
+-define(DEFAULT_STALE_PENDING_MINUTES, 30).
+-define(DEFAULT_STALE_REFUNDING_MINUTES, 30).
 
 %% @doc 核对成功流水的业务一致性
 -spec check(binary(), binary()) -> {ok, map()} | {error, term()}.
@@ -100,6 +112,117 @@ do_run(FromTs, ToTs) ->
             ?ERROR_LOG([payment_reconcile, check_failed, Reason]),
             _ = elib_metric:increment(payment_reconcile_error_total, 1),
             ok
+    end,
+    %% G-C06/G-C07 第二遍扫描：卡 0 超龄流水 / refunding 卡死订单的观测，
+    %% 失败不掀掉本轮主对账结论。
+    observe_stale(FromTs, ToTs).
+
+%% ===================================================================
+%% 第二遍扫描（G-C06 / G-C07）：只观测、只计数、只推告警指标，
+%% 绝不修改任何流水/订单状态（人工收尾工具另立卡）。
+%% ===================================================================
+
+%% @doc 卡 0 超龄流水扫描：窗口内 status=0 且 created_at 早于超龄阈值的
+%% payment_transaction 行计数。支付意图已创建但从未完成且已超出订单过期
+%% 窗口（30 分钟口径）——回调再也不会来，属于「支付卡 0 无告警」盲区。
+-spec scan_stale_pending(binary(), binary()) -> {ok, non_neg_integer()} | {error, term()}.
+scan_stale_pending(FromTs, ToTs) ->
+    Minutes = stale_minutes(
+        payment_reconcile_stale_pending_minutes,
+        ?DEFAULT_STALE_PENDING_MINUTES
+    ),
+    Sql =
+        <<"SELECT trade_no, biz_type, biz_order_no FROM payment_transaction ",
+            "WHERE status = 0 AND created_at >= $1 AND created_at < $2 ",
+            "AND created_at < NOW() - make_interval(mins => $3::int)">>,
+    case elib_pg:query(Sql, [FromTs, ToTs, Minutes]) of
+        {ok, Rows} ->
+            N = length(Rows),
+            report_stale(
+                payment_reconcile_stale_pending_total,
+                N,
+                fun(R) -> maps:get(<<"trade_no">>, R, <<>>) end,
+                Rows,
+                [payment_reconcile, stale_pending_rows]
+            ),
+            {ok, N};
+        {error, Reason} ->
+            ?ERROR_LOG([payment_reconcile, stale_pending_scan_failed, Reason]),
+            {error, Reason}
+    end.
+
+%% @doc refunding 卡死订单扫描：channel_order status=5 且 updated_at 超龄的
+%% 行计数。B-09 的 CAS 占位（paid→refunding）依赖网关回调收尾，回调丢失时
+%% 订单永远停在退款中——当前无任何观测出口（G-C07）。
+-spec scan_stale_refunding() -> {ok, non_neg_integer()} | {error, term()}.
+scan_stale_refunding() ->
+    Minutes = stale_minutes(
+        payment_reconcile_stale_refunding_minutes,
+        ?DEFAULT_STALE_REFUNDING_MINUTES
+    ),
+    Sql =
+        <<"SELECT order_no, user_id, channel_id FROM channel_order ",
+            "WHERE status = 5 AND updated_at < NOW() - make_interval(mins => $1::int)">>,
+    case elib_pg:query(Sql, [Minutes]) of
+        {ok, Rows} ->
+            N = length(Rows),
+            report_stale(
+                payment_reconcile_stale_refunding_total,
+                N,
+                fun(R) -> maps:get(<<"order_no">>, R, <<>>) end,
+                Rows,
+                [payment_reconcile, stale_refunding_rows]
+            ),
+            {ok, N};
+        {error, Reason} ->
+            ?ERROR_LOG([payment_reconcile, stale_refunding_scan_failed, Reason]),
+            {error, Reason}
+    end.
+
+-spec observe_stale(binary(), binary()) -> ok.
+observe_stale(FromTs, ToTs) ->
+    ok = safe_scan(
+        fun() -> scan_stale_pending(FromTs, ToTs) end,
+        stale_pending_scan_crash
+    ),
+    ok = safe_scan(fun scan_stale_refunding/0, stale_refunding_scan_crash).
+
+-spec safe_scan(fun(() -> {ok, non_neg_integer()} | {error, term()}), atom()) -> ok.
+safe_scan(Fun, CrashTag) ->
+    try Fun() of
+        {ok, _} -> ok;
+        {error, _} -> ok
+    catch
+        Class:Reason:St ->
+            ?ERROR_LOG([payment_reconcile, CrashTag, Class, Reason, St]),
+            _ = elib_metric:increment(payment_reconcile_error_total, 1),
+            ok
+    end.
+
+%% @doc 告警出口：>0 时记日志（行键截断防刷屏）+ 推指标；0 条不产序列
+%% （与 do_run 心跳注释同一口径：increment 拒绝 Delta=<0）。
+-spec report_stale(
+    atom(),
+    non_neg_integer(),
+    fun((map()) -> binary()),
+    [map()],
+    [term()]
+) -> ok.
+report_stale(_Metric, 0, _KeyFun, _Rows, _LogTag) ->
+    ok;
+report_stale(Metric, N, KeyFun, Rows, LogTag) ->
+    Keys = [KeyFun(R) || R <- lists:sublist(Rows, 20)],
+    ?ERROR_LOG(LogTag ++ [N, Keys]),
+    _ = elib_metric:increment(Metric, N),
+    ok.
+
+%% @doc 超龄阈值归一：下限 0（0 = 退化为原严格口径），非法配置回默认。
+-spec stale_minutes(atom(), non_neg_integer()) -> non_neg_integer().
+stale_minutes(Key, Default) ->
+    case config_ds:env(Key, Default) of
+        N when is_integer(N), N >= 0 -> N;
+        N when is_binary(N) -> max(0, to_int(N));
+        _ -> Default
     end.
 
 %% @doc 逐条补单。补单本身幂等（复用回调侧的 credit/1），失败只计数不中断后续条目。

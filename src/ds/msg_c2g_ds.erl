@@ -197,8 +197,6 @@ read_msg_after(ToUid, Limit, Cursor) ->
 
 load_offline_page({ok, Rows}) ->
     load_timeline_messages(Rows);
-load_offline_page({error, c2g_page_authority_unavailable}) ->
-    throw(c2g_page_authority_unavailable);
 load_offline_page({error, Reason}) ->
     error({c2g_offline_page_failed, Reason}).
 

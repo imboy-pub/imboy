@@ -188,6 +188,17 @@ pay_order(Uid, OrderNo) ->
                                             Status = maps:get(<<"status">>, Order, 0),
                                             case Status of
                                                 ?STATUS_PAID ->
+                                                    %% G-C05：已支付订单的幂等补偿——
+                                                    %% 对齐回调路径语义
+                                                    %% （payment_callback_logic:credit_channel_order
+                                                    %% status=1 时 ensure_subscribed 补偿）：
+                                                    %% 重试 pay 的客户端可能缺订阅行，
+                                                    %% subscribe 幂等（已订阅=成功），
+                                                    %% 补偿失败不阻断信封返回（best-effort）。
+                                                    _ = channel_ds:subscribe(ChannelId, Uid),
+                                                    channel_logic_notify:notify_order_paid(
+                                                        ChannelId, Uid
+                                                    ),
                                                     {ok, paid_envelope(Order, Method)};
                                                 ?STATUS_PENDING ->
                                                     pay_with_gateway(
@@ -638,6 +649,9 @@ do_refund_finalize(ChannelId, Uid, OrderNo, Reason) ->
             _ = finalize_payment_tx_refund(OrderNo),
             %% Subscription deletion and discussion revocation committed with the order.
             channel_ds:flush_subscription_cache(ChannelId),
+            %% G-C01：退款反向同步 S2C（best-effort；仅 finalize 成功路径，
+            %% CAS 失败/重复退款不 emit）。
+            channel_logic_notify:notify_order_refunded(ChannelId, OrderNo, Uid),
             ok;
         {error, not_found_or_not_refunding} ->
             {error, <<"订单状态异常，退款无法完成"/utf8>>};

@@ -22,6 +22,8 @@
     install_call_lease/3
 ]).
 
+-export_type([offer_result/0]).
+
 -define(MAX_CALL_LEASES, 32).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -83,7 +85,7 @@ event(CurrentUid, ToUid, MsgId, Msg) when
 %% Existing prepared calls continue to use their signed lease when PG is unavailable.
 -spec journal_enabled(map()) -> boolean().
 journal_enabled(State) ->
-    application:get_env(imboy, journal_rtc_enabled, false) =:= true andalso
+    imboy_env:flag_enabled(journal_rtc_enabled) andalso
         not maps:get(journal_restricted, State, false).
 
 -spec has_call_lease(binary(), map(), map()) -> boolean().
@@ -101,7 +103,7 @@ journal_event(Id, Type, Data, State) ->
     Pending = maps:get(journal_rtc_pending, State, #{}),
     case maps:find(Key, Pending) of
         {ok, #{timer := Timer}} when Type =:= <<"webrtc_bye">> ->
-            erlang:cancel_timer(Timer),
+            _ = erlang:cancel_timer(Timer),
             Leases = maps:get(journal_rtc_leases, State),
             journal_ack(Id),
             {journal_rtc_state, State#{
@@ -174,10 +176,8 @@ start_offer(Uid, {Peer, Id} = Key, Data, State, Pending) ->
                         journal_timeout(), self(), {journal_rtc_prepared, Key, Ref, timeout}
                     ),
                     Waiting = maps:from_list(Members),
-                    [
-                        Pid ! {journal_rtc_install, Uid, Id, self(), Key, Ref}
-                     || Pid <- maps:keys(Waiting)
-                    ],
+                    Install = {journal_rtc_install, Uid, Id, self(), Key, Ref},
+                    lists:foreach(fun(Pid) -> Pid ! Install end, maps:keys(Waiting)),
                     Entry = #{
                         ref => Ref, timer => Timer, data => Data, waiting => Waiting, ready => []
                     },
@@ -200,7 +200,7 @@ offer_prepared(Key, Ref, Result, State) ->
                 {wait, Updated} ->
                     {ok, State#{journal_rtc_pending := Pending#{Key := Updated}}};
                 {finish, Ready} ->
-                    erlang:cancel_timer(maps:get(timer, Entry)),
+                    _ = erlang:cancel_timer(maps:get(timer, Entry)),
                     Next = State#{journal_rtc_pending := maps:remove(Key, Pending)},
                     finish_offer(Key, maps:get(data, Entry), Ready, Next)
             end;
