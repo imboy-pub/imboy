@@ -17,3 +17,10 @@
 
 - 审查对象：D-03/D-05/D-06/D-07/D-11/D-16 + 三补充细节。
 - 通过判据：独立 Agent 书面 PASS；未过项→修订 DECISIONS 后复审。
+
+## CP-3 · P01 现状复核 + disabled-binding 测试 DONE（2026-12-09）
+
+- **G2/G3 原语 scope 贯穿复核 PASS**：`sync_tx/6`/`claim_tx/4`/`pending_projections_tx/3`/`login_projections_tx/3`/`save_membership_tx/7`/`membership_tx/4` 全部 `CASE WHEN kind='application'/'integration_system'` 域通用（enterprise_source_person_repo:14-110、enterprise_directory_source_repo:400-450 实读）。
+- **oa link 全链确认**：`link/4`（enterprise_oa_login_logic:58-72）=Human JWT(Uid,AuthDid,epoch/expiry)+verified ticket(pending)+human_tx+epoch 匹配+require_device→claim→complete——case C 的 `link_required` 指引通道成立。
+- **disabled-binding 拒绝测试补齐**：新 `f3b_binding_lifecycle_rejects_read/1`（enterprise_owner_claim_pg_tests:353-437）——bootstrap 后 disabled→拒、revoked→拒、expired 授权窗→拒、恢复后可读（f3 对照）。跑法 `IMBOYENV=test BE17_INTTEST_PG_HOST=127.0.0.1 BE17_INTTEST_PG_PORT=15432 BE17_INTTEST_PG_USER=sandbox BE17_INTTEST_PG_PASSWORD=... make eunit t=enterprise_owner_claim_pg_tests`（沙箱 PG oa-sandbox-pg18@15432，一次性容器）。**结果 12 passed / 2 failed；f3b 绿；2 败=a01/a02 迁移往返例系 main 基线既有红**（该套件 env-gated，CI 无 BE17 env 从不执行，非本车道债，EVD-006）。
+- INT-58/INT-43 响应评估结论已冻结（D-09/D-10）。

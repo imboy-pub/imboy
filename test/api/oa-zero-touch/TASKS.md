@@ -5,7 +5,7 @@
 | P00 | 现场核对（origin/main/基线/G1/编号/计数/迁移/既有机制/手机号登录链证据） | 全部只读实证落 EVIDENCE_INDEX | DONE |
 | E1 | LEDGER V2.1 落盘（本目录五件 + P11 FINAL_REPORT） | 六件套齐、三设计+三补充冻结全文入 DECISIONS/ARCHITECTURE | DONE |
 | E2 | 独立审查门：手机号登录闭环 / 角色来源模型 / Owner 边界 / 批量事务 + 三补充细节 | 独立 Agent 书面 PASS；意见→修订 DECISIONS 后复审 | IN_PROGRESS |
-| P01 | 现状复核：G2/G3 原语 scope 贯穿、oa link 全链、INT-58 必要性评估、INT-43 响应评估、**disabled-binding 拒绝测试补齐** | 评估结论入 DECISIONS；disabled 拒绝 PG/HTTP 用例绿 | PENDING |
+| P01 | 现状复核：G2/G3 原语 scope 贯穿、oa link 全链、INT-58 必要性评估、INT-43 响应评估、**disabled-binding 拒绝测试补齐** | 评估结论入 DECISIONS；disabled 拒绝 PG/HTTP 用例绿 | **DONE**（CP-3/EVD-005；f3b 绿） |
 | P03 | INT-57 路由+handler+provision logic：六态 A-F、+86 归一、双形查重、整批单事务、user_repo:create_tx/account_ds/随机密码 | 聚焦参数测试绿（六态逐例）；合同面 P08 前 README 灰区记录 | PENDING |
 | P04 | 成员/部门自动投影（复用 pending_projections/save_projection 链） | organization_member/organization_department_member/两个 *_source 表断言齐、projection_status=projected | PENDING |
 | P05 | 真实登录闭环 E2E：HTTP 发码（短信通道 stub）→ HTTP +86 短信登录 → 同一 user_id 出 token | 全链真实 do_login_by_code/find_user_by_type，不 Mock 核心 | PENDING |
