@@ -7,8 +7,8 @@
     pg_owned | ok | {error, binary()}.
 route(Group, Actor, Authorization, State) ->
     case
-        application:get_env(imboy, journal_c2g_self_leave_enabled, false) =:= true andalso
-            application:get_env(imboy, journal_c2g_enabled, false) =:= true andalso
+        imboy_env:flag_enabled(journal_c2g_self_leave_enabled) andalso
+            imboy_env:flag_enabled(journal_c2g_enabled) andalso
             msg_journal_writer:enabled()
     of
         false -> pg_owned;

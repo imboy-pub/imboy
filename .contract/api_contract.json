@@ -6281,7 +6281,7 @@
         "sources": [
           "src/logic/msg_c2c_logic.erl:157",
           "src/logic/msg_c2c_logic.erl:1427",
-          "src/logic/webrtc_ws_logic.erl:75"
+          "src/logic/webrtc_ws_logic.erl:77"
         ]
       },
       {
@@ -6322,13 +6322,13 @@
       {
         "action": "journal_action_accepted",
         "sources": [
-          "src/msg_journal_c2c_action_revoke_edit.erl:394"
+          "src/msg_journal_c2c_action_revoke_edit.erl:384"
         ]
       },
       {
         "action": "journal_action_rejected",
         "sources": [
-          "src/msg_journal_c2c_action_revoke_edit.erl:407"
+          "src/msg_journal_c2c_action_revoke_edit.erl:397"
         ]
       },
       {
@@ -6350,7 +6350,7 @@
         "sources": [
           "src/logic/msg_c2c_logic.erl:160",
           "src/logic/msg_c2c_logic.erl:1430",
-          "src/logic/webrtc_ws_logic.erl:78"
+          "src/logic/webrtc_ws_logic.erl:80"
         ]
       },
       {
@@ -6363,8 +6363,8 @@
       {
         "action": "peer_offline",
         "sources": [
-          "src/logic/webrtc_ws_logic.erl:58",
-          "src/logic/webrtc_ws_logic.erl:168"
+          "src/logic/webrtc_ws_logic.erl:60",
+          "src/logic/webrtc_ws_logic.erl:170"
         ]
       },
       {
@@ -6389,7 +6389,7 @@
       {
         "action": "pull_offline_msg",
         "sources": [
-          "src/api/websocket_handler.erl:1048",
+          "src/api/websocket_handler.erl:1047",
           "src/ds/message_ds.erl:800"
         ]
       },
@@ -6410,9 +6410,9 @@
           "src/logic/msg_c2g_logic.erl:118",
           "src/logic/msg_c2g_logic.erl:1117",
           "src/logic/msg_c2g_logic.erl:1119",
-          "src/logic/webrtc_ws_logic.erl:80",
+          "src/logic/webrtc_ws_logic.erl:82",
           "src/logic/webrtc_ws_logic.erl:327",
-          "src/msg_journal_c2g_send.erl:205"
+          "src/msg_journal_c2g_send.erl:195"
         ]
       },
       {

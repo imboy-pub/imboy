@@ -1660,8 +1660,7 @@ ensure_coalesce_table() ->
         undefined ->
             ets:new(typing_coalesce_window, [
                 named_table, set, public, {read_concurrency, false}
-            ]),
-            typing_coalesce_window;
+            ]);
         Tab ->
             Tab
     end.

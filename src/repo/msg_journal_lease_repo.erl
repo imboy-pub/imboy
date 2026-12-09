@@ -86,7 +86,7 @@ query(Conn, [Uid, Did, Ep, Peer, IncludeRtc]) ->
     %% The policy subquery uses the same pgcrypto envelope as config_ds, with
     %% its key passed as a bound parameter. A missing setting uses the trusted
     %% instance preset; a failed read/decrypt is never interpreted as missing.
-    GroupEnabled = application:get_env(imboy, journal_c2g_enabled, false) =:= true,
+    GroupEnabled = imboy_env:flag_enabled(journal_c2g_enabled),
     PolicyReady =
         case GroupEnabled of
             true ->

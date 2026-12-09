@@ -222,7 +222,7 @@ execute_authorized(Req, Env) ->
     Switch = ec_cnv:to_binary(config_ds:env(api_auth_switch, <<"on">>)),
     JournalRtc =
         Path =:= <<"/api/v1/rtc/room/join">> andalso
-            application:get_env(imboy, journal_rtc_enabled, false) =:= true,
+            imboy_env:flag_enabled(journal_rtc_enabled),
     %% ws/init/refreshtoken/passport 是 JWT-open 但仍需设备签名校验的端点
     %% （open() 命中会让 InOpenLi=true，若不在此显式拦截会被直接放行，
     %% 丢失签名防篡改校验）。2026-07-08 v0 裸 /api/* 路由已下架，

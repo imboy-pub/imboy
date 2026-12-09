@@ -14,7 +14,7 @@ PG's `accepted_at` is projected FROM. A passing judgment is committed to the
 Journal as `message.c2c.action.v1` and acknowledged with `{accepted,
 judged_at}`. After recovery the projector (in
 `msg_journal_c2c_action_revoke_edit_projection`) re-verifies the window with
-the FUSED guard — `commit_action_tx/9` anchors the PG-side window at the
+the FUSED guard — `project_action_tx/8` anchors the PG-side window at the
 frozen `judged_at` against the PG-authoritative target time — so a forged
 widened window is refused at the effect with no separate lookup, and the
 action replays through the existing replay-safe PG action logic.
@@ -106,10 +106,10 @@ action(Action, MsgId, CurrentUid, Data) when is_binary(Action), is_binary(MsgId)
     case session_gate(Auth, CurrentUid) of
         {ok, Uid, Did} ->
             handle_frame(Action, MsgId, Uid, Did, To, Data);
-        GateError ->
+        {error, _Reason} ->
             {reply,
                 reject_reply(
-                    MsgId, To, Action, <<>>, auth_reject_reason(GateError), elib_dt:millisecond()
+                    MsgId, To, Action, <<>>, auth_context_invalid, elib_dt:millisecond()
                 )}
     end;
 action(Action, MsgId, _CurrentUid, _Data) ->
@@ -133,21 +133,17 @@ session_gate(#{}, _) ->
 session_gate(_, _) ->
     {error, auth_context_mismatch}.
 
-auth_reject_reason(missing_auth_context) -> auth_context_invalid;
-auth_reject_reason(auth_context_mismatch) -> auth_context_invalid;
-auth_reject_reason(_) -> auth_context_invalid.
-
 handle_frame(Action, MsgId, Uid, Did, To, Data) when
     is_map(Data), is_binary(MsgId), byte_size(MsgId) > 0, byte_size(MsgId) =< 50
 ->
     Payload = maps:get(<<"payload">>, Data, #{}),
     case parse_frame(Action, Uid, To, Payload) of
-        {ok, #{peer := PeerId, target := Target, claimed_created_at := Claimed} = Frame0} ->
+        {ok, Frame0} ->
             %% The frame id doubles as the PG action receipt request_id (legacy
             %% c2c_action_receipt wire shape); bounded by the varchar(50)
             %% receipt column.
             Frame = Frame0#{request_msg_id => MsgId},
-            judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Claimed, Frame);
+            judge_and_append(Action, Uid, Did, To, Frame);
         {error, Reason} ->
             {reply, reject_reply(MsgId, To, Action, <<>>, frame_reject_reason(Reason), now_ms())}
     end;
@@ -155,7 +151,6 @@ handle_frame(Action, MsgId, _Uid, _Did, To, _Data) ->
     {reply, reject_reply(MsgId, To, Action, <<>>, invalid_frame, now_ms())}.
 
 frame_reject_reason(missing_target_created_at) -> missing_target_created_at;
-frame_reject_reason(invalid_frame_payload) -> invalid_frame;
 frame_reject_reason(_) -> invalid_frame.
 
 %% Frame validation. uid/did come from the connection context (never the
@@ -269,13 +264,13 @@ window_decision(_Action, _NowMs, _CreatedAtMs) ->
 window_ms(?ACTION_REVOKE) -> ?REVOKE_WINDOW_MS;
 window_ms(?ACTION_EDIT) -> ?EDIT_WINDOW_MS.
 
-judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Claimed, Frame) ->
+judge_and_append(Action, Uid, Did, To, Frame) ->
+    #{request_msg_id := MsgId, peer := PeerId, target := Target, claimed_created_at := Claimed} =
+        Frame,
     Now = now_ms(),
     case journal_birth_verify(Action, Now, Uid, PeerId, Target) of
         {verified, BirthMs} ->
-            judge_and_append(
-                Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, journal, BirthMs
-            );
+            admit_at_birth(Action, Uid, Did, To, Frame, Now, journal, BirthMs);
         definitive_not_found ->
             %% The authoritative scan covered the whole window bound without
             %% finding the target: forged fresh claim, ancient or nonexistent
@@ -287,17 +282,14 @@ judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Claimed, Frame) ->
             %% on the client claim (frozen v1 behavior); the event is marked
             %% and the fused PG guard at projection is the anti-forgery
             %% backstop.
-            judge_and_append(
-                Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, client_claim, Claimed
-            )
+            admit_at_birth(Action, Uid, Did, To, Frame, Now, client_claim, Claimed)
     end.
 
-judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, BirthSource, BirthMs) ->
+admit_at_birth(Action, Uid, Did, To, Frame, Now, BirthSource, BirthMs) ->
+    #{request_msg_id := MsgId, target := Target} = Frame,
     case window_decision(Action, Now, BirthMs) of
         ok ->
-            append_to_journal(
-                Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, BirthSource, BirthMs
-            );
+            append_to_journal(Action, Uid, Did, To, Frame, Now, BirthSource, BirthMs);
         {expired, _ExpiredAt} ->
             {reply, reject_reply(MsgId, To, Action, Target, window_expired, Now)};
         {error, invalid_created_at} ->
@@ -309,9 +301,8 @@ judge_and_append(Action, MsgId, Uid, Did, To, PeerId, Target, Now, Frame, BirthS
 %% Steps: durable append to the Journal (Ra quorum). Machine idempotency —
 %% deterministic event id — answers a duplicate with the same-shape accepted
 %% receipt (freeze v1 §1/§3).
-append_to_journal(
-    Action, MsgId, Uid, Did, To, PeerId, Target, JudgedAt, Frame, BirthSource, BirthMs
-) ->
+append_to_journal(Action, Uid, Did, To, Frame, JudgedAt, BirthSource, BirthMs) ->
+    #{request_msg_id := MsgId, peer := PeerId, target := Target} = Frame,
     EventId = event_id(Uid, PeerId, Action, Target),
     Partition = partition_key(Uid, PeerId),
     JournalEvent = #{
@@ -477,20 +468,12 @@ scan_pages(Partition, High, Target, BoundMs, PagesLeft) ->
                     %% cannot judge authoritatively — degrade, don't guess.
                     unverifiable;
                 {none, Min} ->
-                    case page_covered_bound(Min, BoundMs) of
+                    case FromSeq =:= 1 orelse page_covered_bound(Min, BoundMs) of
                         true ->
-                            %% The whole page is older than the window bound;
-                            %% everything further back is older still.
+                            %% Reached the start of the partition or passed the window.
                             definitive_not_found;
-                        _ ->
-                            case FromSeq of
-                                1 ->
-                                    definitive_not_found;
-                                _ ->
-                                    scan_pages(
-                                        Partition, FromSeq - 1, Target, BoundMs, PagesLeft - 1
-                                    )
-                            end
+                        false ->
+                            scan_pages(Partition, FromSeq - 1, Target, BoundMs, PagesLeft - 1)
                     end
             end;
         error ->

@@ -202,7 +202,7 @@ validate_targets(Uid, Peer, Action, Payload) ->
 %% Targets are decimal-string msg ids on the wire (64-bit-safe JSON); integer
 %% forms are accepted leniently and normalized to binaries so the event payload
 %% and the projector see one canonical shape.
-normalize_targets(List) when is_list(List), length(List) > 0, length(List) =< ?MAX_TARGETS ->
+normalize_targets([_ | _] = List) when length(List) =< ?MAX_TARGETS ->
     normalize_targets(List, []);
 normalize_targets(List) when is_list(List) ->
     {error, {batch_size_exceeded, length(List)}};
@@ -339,11 +339,7 @@ reject_reply(MsgId, PartitionKey, Reason, InternalReason, Frame) ->
     }.
 
 internal_reason(Reason) when is_atom(Reason) -> atom_to_binary(Reason, utf8);
-internal_reason(Reason) when is_tuple(Reason) ->
-    iolist_to_binary(io_lib:format("~0p", [Reason]));
-internal_reason(Reason) when is_binary(Reason) -> Reason;
-internal_reason(Reason) ->
-    iolist_to_binary(io_lib:format("~0p", [Reason])).
+internal_reason(Reason) -> iolist_to_binary(io_lib:format("~0p", [Reason])).
 
 %% ===================================================================
 %% Journal event identity (freeze v1 §1)
