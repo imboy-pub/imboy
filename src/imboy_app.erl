@@ -629,12 +629,6 @@ init_throttle_rates() ->
     %% fresh 节点首请求即 rate_not_configured（503）且无自愈。配置在的桶
     %% 逐个注册；配置缺失的桶保持缺省不可用（请求路径照旧 fail-closed）。
     ok = enterprise_internal_rate:boot_install(),
-    %% 企业安全监控爆发表（INT-02 映射 / INT-57 探测，SEC-10/SEC-13）启动期
-    %% 建表：named ETS 归属本 boot 进程（长期存活）。此前由首个请求进程
-    %% 就地建表，cowboy 请求进程退出即删表——计数无法跨请求累积，爆发告警
-    %% 实际永不触发（Final-Closeout PARAM-023 实证后修复）。请求路径的
-    %% ensure 兜底保留（热升级/异常删表场景）。
-    ok = enterprise_security_monitor:boot_install(),
     ok.
 
 %% @doc limiter-v1 L3 装配校验（C.8 唯一装配）：{throttle, rates} 不得再含

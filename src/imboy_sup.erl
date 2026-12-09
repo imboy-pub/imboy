@@ -345,6 +345,12 @@ init([]) ->
     %% 即 sup init 崩 → app 拒启（fail-closed）。监听器早于本 sup 启动，
     %% 就绪窗口由 /readyz（elib_tsid:readiness/0）挡住。
     ok = elib_tsid:init(tsid_init_config()),
+    %% 企业安全监控爆发表（INT-02 映射 / INT-57 探测，SEC-10/SEC-13）：
+    %% named ETS 必须归属长命进程才能跨请求累积计数。此前由首个请求进程
+    %% 就地建表，cowboy 请求进程退出即删表——爆发告警实际永不触发
+    %% （Final-Closeout PARAM-023 实证）；sup init 归属 supervisor 进程。
+    %% 请求路径 ensure 兜底保留（热升级/异常删表场景）。
+    ok = enterprise_security_monitor:boot_install(),
     Specs =
         [
             IMBoyCache,
