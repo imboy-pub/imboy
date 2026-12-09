@@ -600,9 +600,9 @@ apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) ->
 
 %% SEC-13：存量账号的 OA admin 提权走通知/审计；可选 C 时改为本地确认。
 grant_source_admin(Conn, OrgId, UserId, Kind, SourceId) ->
-    case enterprise_user_notice_logic:admin_requires_local_approval(Conn, UserId) of
+    case enterprise_user_notice_repo:admin_requires_local_approval(Conn, UserId) of
         true ->
-            enterprise_user_notice_logic:admin_approval_required_tx(
+            enterprise_user_notice_repo:admin_approval_required_tx(
                 Conn, OrgId, UserId, Kind, SourceId
             );
         false ->
@@ -612,7 +612,7 @@ grant_source_admin(Conn, OrgId, UserId, Kind, SourceId) ->
                 )
             of
                 {ok, granted} ->
-                    enterprise_user_notice_logic:existing_admin_granted_tx(
+                    enterprise_user_notice_repo:existing_admin_granted_tx(
                         Conn, OrgId, UserId, Kind, SourceId
                     );
                 {ok, noop} ->
