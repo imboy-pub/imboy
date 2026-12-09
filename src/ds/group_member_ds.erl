@@ -134,7 +134,7 @@ list_member(_Gid, _) ->
 %%   upsert/统计 DB 失败同走事务回滚——全部既有调用方对 {error,_} 的处理
 %%   本就是转 abort，前移到此处消除调用方对不可达 error 分支的匹配）
 -spec join_group(pid(), binary(), integer(), integer(), map()) ->
-    {ok, integer()}.
+    {ok, integer()} | {error, term()}.
 join_group(Conn, JoinMode, Uid, Gid, OptData) ->
     ok = ensure_join_authorization(Conn, Gid, OptData),
     Role = maps:get(role, OptData, 1),
