@@ -82,6 +82,12 @@
     %% （与 c2c/message_read 对称）。送达（CLIENT_ACK）与已读（本 action）自此
     %% 分离：已读游标驱动未读，client_ack 仅作 per-uid 投递确认（I1/I5）。
     {<<"c2g">>, <<"message_read">>, msg_c2g_logic, c2g_read},
+    %% PG30 closeout：C2G 已读/编辑/撤回经有序 WAL 受理（c2gact:{gid} 分区）。
+    %% 与 C2C 的 journal_* 入口对称：窗口按 WAL 记录的权威受理时刻判定
+    %% （read 0 / revoke 120s / edit 24h），目标元数据不可信或已回收时显式拒绝。
+    {<<"c2g">>, <<"journal_message_read">>, msg_journal_c2g_action, read_action},
+    {<<"c2g">>, <<"journal_message_revoke">>, msg_journal_c2g_action, revoke_action},
+    {<<"c2g">>, <<"journal_message_edit">>, msg_journal_c2g_action, edit_action},
     {<<"c2g">>, <<"device_ack">>, msg_journal_c2g_device_ack, device_ack},
     %% E2EE 密钥分发帧（2026-09-12 补注册）：客户端把 room key（Megolm 会话密钥，
     %% 逐设备 Olm 包裹后）作为 payload 经 C2G/C2C 通道分发，帧带顶层
