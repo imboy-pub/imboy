@@ -263,33 +263,48 @@ update_vote(VoteId, UserId, OptionIds) ->
 
 %% @doc 验证并更新投票
 validate_and_update_vote(Vote, Record, VoteId, UserId, OptionIds) ->
-    Status = maps:get(<<"status">>, Vote),
-    VoteType = maps:get(<<"vote_type">>, Vote),
-
-    case Status of
-        1 ->
-            % 验证选项
+    case vote_write_state(Vote) of
+        ok ->
+            VoteType = maps:get(<<"vote_type">>, Vote),
             case group_vote_ds:list_options_by_vote_id(VoteId) of
                 {ok, Options} ->
                     ValidOptionIds = [maps:get(<<"option_id">>, O) || O <- Options],
                     case lists:all(fun(O) -> lists:member(O, ValidOptionIds) end, OptionIds) of
-                        false ->
-                            {error, invalid_option};
+                        false -> {error, invalid_option};
                         true ->
                             case VoteType of
                                 1 when length(OptionIds) =/= 1 ->
                                     {error, single_choice_requires_one_option};
                                 2 when length(OptionIds) < 2 ->
                                     {error, multiple_choice_requires_at_least_two_options};
-                                _ ->
-                                    do_update_vote(Record, VoteId, UserId, OptionIds)
+                                _ -> do_update_vote(Record, VoteId, UserId, OptionIds)
                             end
                     end;
-                {error, _Reason} ->
-                    {error, options_not_found}
+                {error, _Reason} -> {error, options_not_found}
             end;
-        _ ->
-            {error, vote_is_closed}
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+-spec vote_write_state(map()) -> ok | {error, atom()}.
+vote_write_state(Vote) ->
+    case maps:get(<<"status">>, Vote, 0) of
+        1 ->
+            case maps:get(<<"end_at">>, Vote, null) of
+                null -> ok;
+                EndAt ->
+                    try
+                        case elib_dt:rfc3339_to(EndAt) > elib_dt:rfc3339_to(elib_dt:now()) of
+                            true -> ok;
+                            false -> {error, vote_is_expired}
+                        end
+                    catch
+                        _:_ -> {error, invalid_vote_end_at}
+                    end
+            end;
+        2 -> {error, vote_is_closed};
+        3 -> {error, vote_is_cancelled};
+        _ -> {error, invalid_vote_status}
     end.
 
 %% @doc 执行更新投票
@@ -298,8 +313,12 @@ do_update_vote(Record, VoteId, _UserId, OptionIds) ->
     OptionIdsJson = jsone:encode(OptionIds),
     Data = #{option_ids => OptionIdsJson},
     case normalize_write_result(group_vote_ds:update_record(RecordId, Data)) of
-        {ok, _Count} ->
+        {ok, 1} ->
             {ok, #{<<"vote_id">> => VoteId}};
+        {ok, 0} ->
+            {error, vote_is_closed_or_expired};
+        {ok, _Count} ->
+            {error, vote_state_conflict};
         {error, Reason} ->
             {error, Reason}
     end.
@@ -314,12 +333,22 @@ cancel_vote(VoteId, UserId) ->
         {error, not_found} ->
             {error, not_voted_yet};
         {ok, Record} ->
-            RecordId = maps:get(<<"id">>, Record),
-            case normalize_write_result(group_vote_ds:delete_record(RecordId)) of
-                {ok, _Count} ->
-                    ok;
-                {error, Reason} ->
-                    {error, Reason}
+            case group_vote_ds:find_by_vote_id(VoteId) of
+                {error, not_found} ->
+                    {error, vote_not_found};
+                {ok, Vote} ->
+                    case vote_write_state(Vote) of
+                        {error, Reason} ->
+                            {error, Reason};
+                        ok ->
+                            RecordId = maps:get(<<"id">>, Record),
+                            case normalize_write_result(group_vote_ds:delete_record(RecordId)) of
+                                {ok, 1} -> ok;
+                                {ok, 0} -> {error, vote_is_closed_or_expired};
+                                {ok, _Count} -> {error, vote_state_conflict};
+                                {error, Reason} -> {error, Reason}
+                            end
+                    end
             end
     end.
 
