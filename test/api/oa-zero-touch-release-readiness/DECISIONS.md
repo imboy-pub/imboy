@@ -51,7 +51,7 @@
 | RR-DEC-05 P01 | **A 维护窗口直接跑 320**；仍需生产规模采集 + 备份恢复演练 |
 | RR-DEC-06 X-01 | **后端回退查裸号**（已实现，见 RR-D09） |
 | RR-DEC-07 X-02 | **允许 Web 消费**（后端已放开；Web 当前无手机验证码入口，实际不可达） |
-| RR-DEC-08 CI push | **已执行（2026-12-09，属主授权 push）**：分支 tip `0ce4ff56c` 已推三远端；Backend CI `48268112115` 13/13 绿；未开 PR、未合并/推送 main |
+| RR-DEC-08 CI push | **已执行（2026-12-09，属主授权 push）**：后端分支 tip `0ce4ff56c`/`e07a88fd5` 已推 **github**（CI 权威远端；gitee/gitcode 未推）；Backend CI `48268112115` 13/13 绿；Flutter `eb8e0701c` run `48263336080` 29 success / 0 failure；未开 PR、未合并/推送 main |
 
 ## RR-D08 · SEC-13 A+通知+特权补偿实施设计（已实现：`5af9f0768`、`322d3fdaf`、`0ce4ff56c`；Flutter `eb8e0701c`）
 

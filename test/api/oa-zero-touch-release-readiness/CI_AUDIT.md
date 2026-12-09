@@ -215,4 +215,4 @@ NEW enterprise_source_person_repo.erl|Unknown type enterprise_source_scope:scope
 - 审计基线的 3 个失败（Architecture/elvis/dialyzer）在 tip 远程复跑中全部消失。
 - **不计 PASS**：DCO check 在分支 dispatch 下 `skipped`（非 PR 事件）、OpenAPI breaking check 无 PR base 时 `skipped`；两者不作为通过证据，提交均带 sign-off。
 - 未删除断言、未放宽基线、未修改治理规则；全部变绿均来自代码修复（提交清单见 §4 与 EVIDENCE_INDEX EVD-RR-006/024）。
-- Flutter 侧复验另见 `imboyapp` run `48263336080`（@ `eb8e0701c`）：quality/contract/security 与 Linux/Web 腿已绿，macOS/iOS 腿收口中（不阻塞后端 B 结论）。
+- Flutter 侧复验：`imboyapp` run `48263336080` @ `eb8e0701c` **completed success**：29 success / 2 skipped（DCO、Governance assurance 条件跳过）/ 0 failure，含 Build APK、Build iOS、Linux×6、Web×4、macOS×6 与全部 quality/contract gates。

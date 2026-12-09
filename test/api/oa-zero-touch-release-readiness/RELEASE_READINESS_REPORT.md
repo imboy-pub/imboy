@@ -14,7 +14,7 @@
 
 ### A. 研发交付是否完成？
 
-**YES（代码与本地验收完成；分支已 push，后端远程 CI 全绿）。**
+**YES（代码与本地验收完成；两仓分支已 push，后端与 Flutter 远程 CI 全绿）。**
 
 - OA Zero-Touch 代码、迁移 320、INT-57、覆盖率门禁均在 main（`9eb06e670` 为祖先）。
 - V2.1 既有 175 项专项测试证据保留；本 RUN 复跑 96 个聚焦用例全部 PASS。
@@ -23,14 +23,14 @@
 
 ### B. GitHub CI 是否全部通过？
 
-**YES（后端）/ PENDING（Flutter）。**
+**YES（后端 + Flutter）。**
 
 - 审计基线 `ebd4b61fb` 的 34 个 check：29 success、**3 failure**、2 skipped。
 - 失败：Architecture gates（尺寸）、Erlang lint（elvis NEW=16）、Dialyzer baseline（NEW=4），均归因于本次 OA 交付。
 - 修复后 push 分支 tip `0ce4ff56c` 并 `workflow_dispatch` 复跑：**Backend CI `48268112115` 13/13 全绿**；imboy Quality Gate `48268122148`、Security Scan `48268131650`、API Contract Gate `48268139776`、SBOM `48268148788` 全部 success。
 - 3 个原失败在远程复跑中全部消失；未删除断言或放宽门禁。
 - 不计 PASS：DCO check（分支 dispatch 下 skipped）、OpenAPI breaking check（无 PR base 时 skipped）；提交均带 sign-off。
-- Flutter：`imboyapp` run `48263336080` @ `eb8e0701c` 的 quality/contract/security 与 Linux/Web 腿已绿，macOS/iOS 腿收口中；收口后 B 的 Flutter 半边方可置 YES。
+- Flutter：`imboyapp` run `48263336080` @ `eb8e0701c` **completed success**：29 success / 2 skipped（DCO、Governance assurance 条件跳过）/ 0 failure，含 Build APK、Build iOS、Linux×6、Web×4、macOS×6 与全部 quality/contract gates；B 两侧均闭合为 YES。
 
 ### C. 数据库 Migration 是否具备生产执行条件？
 
@@ -74,7 +74,7 @@
 **NO。**
 
 阻断项（全部关闭才可投产）：
-1. ~~远程 CI 全绿~~（已闭合：后端 `48268112115` 13/13；Flutter 收口中）；
+1. ~~远程 CI 全绿~~（已闭合：后端 `48268112115` 13/13；Flutter `48263336080` 29 success / 0 failure）；
 2. 迁移生产规模验证 + 窗口/改写决策 + 备份恢复演练；
 3. 广州 OA 联调 PASS + 真实数据验证 + 真实短信验证；
 4. SEC-10/10b/13、P02 过期策略的属主决策已给出；SEC-10b 通知、存量 admin 补偿/可选 C、INT-02 监控日志已实现（P10），仅剩部署侧监控告警规则配置；
@@ -89,7 +89,7 @@
 |---|---|---|
 | 1. 代码实现 | **DONE** | OA 代码/迁移 320/INT-57 在 main；本 RUN 修复 2 笔本地提交 |
 | 2. 本地自动化测试 | **PASS** | 本 RUN 96 个聚焦用例；既有 175 项全集证据保留 |
-| 3. GitHub CI | **PASS（后端）/ PENDING（Flutter）** | `0ce4ff56c`：Backend CI 13/13 + Quality/Security/Contract/SBOM 全绿；Flutter `48263336080` macOS/iOS 收口中 |
+| 3. GitHub CI | **PASS** | `0ce4ff56c`：Backend CI 13/13 + Quality/Security/Contract/SBOM 全绿；`eb8e0701c`：Flutter CI 29 success / 2 条件 skipped / 0 failure（含 Build iOS 与 macOS 全腿） |
 | 4. Migration 生产规模验证 | **NOT VERIFIED** | 仅空表 + 合成 1M 行代理；生产行数未知 |
 | 5. 跨端联调 | **NOT TESTED** | P07 仅静态审查；未真机/未 Web 会话 |
 | 6. 客户 OA UAT | **NOT TESTED** | P06 24 项全部 NOT_TESTED；未接真实 OA |
@@ -144,7 +144,7 @@
 
 ## 8. 残余阻断与风险（按投产影响排序）
 
-1. ~~远程 CI 3 红~~（已闭合：后端 13/13 绿；Flutter 收口中）。
+1. ~~远程 CI 3 红~~（已闭合：后端 13/13；Flutter 29/29 有效 job 绿）。
 2. 迁移生产规模/窗口/备份未闭环（C=CONDITIONAL）。
 3. OA 硬前提未确认 + 客户 UAT 未执行（F=CONDITIONAL，G=NO）。
 4. SEC-10/10b/13 + 过期策略未获属主决策（D=NOT YET）。
@@ -166,7 +166,7 @@
 
 ## 10. 结论一句话
 
-**研发交付已完成且本地验证通过，后端远程 CI 已全绿；但 Flutter macOS/iOS 腿在收口、迁移生产条件未闭环、客户 UAT/真实短信未执行——因此当前不能生产投产，也不应把本报告解读为“可无风险上线”。**
+**研发交付已完成且本地验证通过，后端与 Flutter 远程 CI 均已全绿；但迁移生产条件未闭环、客户 UAT/真实短信未执行——因此当前不能生产投产，也不应把本报告解读为“可无风险上线”。**
 
 ---
 
@@ -199,7 +199,7 @@
 ## 附录 C · Post-P08 变更（2026-12-09）
 
 - 提交：`1549feefd`（X-01 裸号回退）、`7c2f181ba`（X-02 Web 消费）、`3e002f4f0`（决策台账/P10 范围）、`423df532c`（锚点）、`5af9f0768`（P10 通知/存量 admin 补偿/可选 C/监控）、`4d0978947`（本节点 ETS 爆发计数）。
-- Flutter：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209`，`e0b8ad0bc`（登录后通知弹窗；“查看企业”跳 `/organization/picker`）。
+- Flutter：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209`，`e0b8ad0bc`（登录后通知弹窗；“查看企业”跳 `/organization/picker`）、`eb8e0701c`（file-size ratchet 修复）。
 - 外部变动：本地 `main` 被 pg30 任务连续推进到 `bdc1b5258`（`4e1dd8fcd` → `bdc1b5258`，均仅 `docs/engineering/pg30-status.json`）；本分支仍基于 `ebd4b61fb`，未合入、无冲突。
 - 属主决策记录：`DECISIONS.md` RR-D07（8 项）与 RR-D08（SEC-13 A+通知+特权补偿实施设计）。
 - X-01：`user_ds:lookup_mobile_compat/2` + `passport_logic` 接入；E2E 16 步历史裸号 + APP `+86` 登录消费 **7/7 PASS**。
@@ -207,4 +207,6 @@
 - P10：迁移 321 + 登录投递 + pending-link 关联通知 + 存量 admin 通知/审计/可选 C（默认关闭）+ INT-02 映射监控；E2E 7/7（含通知）、ROLE 11/11（含存量 admin/可选 C）、param 22/22、identity bind 17/17、sync 15/15、idempotency 5/5、passport 10/10。
 - APP：登录后通知弹窗；`flutter analyze` 零问题；真机运行时未验证。
 - 回归：elvis 0 NEW；dialyzer 188 KNOWN / 0 NEW / 1 GONE；迁移门禁 PASS（630 文件/315 组）。
-- 仍待：部署侧监控告警规则配置、真机/真实短信验证、Flutter CI 收口、main 合入/推送授权、生产迁移条件（320+321）、OA UAT。
+- 远程 CI：分支已推 **github**；后端 `0ce4ff56c` Backend CI `48268112115` 13/13 + Quality/Security/Contract/SBOM 全绿；Flutter `eb8e0701c` CI `48263336080` 29 success / 2 条件 skipped / 0 failure。
+- 文档回写：`e07a88fd5` 及本轮提交（Flutter 全绿证据），均已 push github 分支。
+- 仍待：部署侧监控告警规则配置、真机/真实短信验证、main 合入/推送授权、生产迁移条件（320+321）、OA UAT。

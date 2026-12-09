@@ -2,7 +2,7 @@
 
 - RUN ID：`IMBOY-OA-ZERO-TOUCH-RELEASE-READINESS`
 - 目标：把已完成的 OA Zero-Touch V2 研发成果推进到「可交付客户试运行 / 可完成投产评审」状态（审计、文档、演练准备；不重做功能）
-- 状态：**COMPLETE（P00-P08 审计与方案交付；未投产）+ 属主决策后续执行完成；分支已 push，后端远程 CI 全绿，Flutter CI 收口中**
+- 状态：**COMPLETE（P00-P08 审计与方案交付；未投产）+ 属主决策后续执行完成；分支已 push，后端与 Flutter 远程 CI 全绿**
 - 开始：2026-12-09（UTC+8）
 - 仓库：`/Users/leeyi/project/imboy.pub/imboy`
 - 审计基线：`ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`（github/gitee/gitcode 三方一致）
@@ -28,14 +28,14 @@
 
 ## 当前阻塞/限制
 
-- 远程 CI 复验：imboy 后端已全绿（`48268112115`，13/13）；Flutter `48263336080` 的 macOS/iOS 腿仍在收口（quality/contract/security 与 Linux/Web 已绿）。
+- 远程 CI 复验：imboy 后端已全绿（`48268112115`，13/13）；Flutter `48263336080` 已全绿（29 success / 2 skipped / 0 failure）。
 - main 合入与推送：未执行（任务书禁止自动合并远程 main；推送 main 需属主另行授权）。
 - 生产规模 Migration 数据量未知：P01 只做合成规模实测，不虚构生产耗时。
 - 客户 OA 侧字段/幂等能力未确认：P05 全部标为「OA 侧待确认」。
 
 ## 最终结论（P08）
 
-- A 研发交付：YES（本地）；B GitHub CI：**YES（后端 13/13 绿，run `48268112115`；Flutter run `48263336080` 收口中）**；C 迁移生产条件：**CONDITIONAL**；D 安全残余：**ACCEPTED WITH CONDITIONS**；E 属主决策：**YES（8 项）**；F 广州 UAT：**CONDITIONAL**；G 生产投产：**NO**。
+- A 研发交付：YES（本地）；B GitHub CI：**YES（后端 13/13；Flutter 29 success / 2 条件 skipped，run `48263336080`）**；C 迁移生产条件：**CONDITIONAL**；D 安全残余：**ACCEPTED WITH CONDITIONS**；E 属主决策：**YES（8 项）**；F 广州 UAT：**CONDITIONAL**；G 生产投产：**NO**。
 
 ## Post-P08 · 属主决策与 X-01/X-02（2026-12-09）
 
@@ -46,4 +46,4 @@
   - 参数 22/22、Web 登录 36/36、passport 10/10；
   - elvis 0 NEW、dialyzer GREEN（188/0/1）。
 - P10 已实现（`5af9f0768` + Flutter `e0b8ad0bc`）：迁移 321 notice、登录投递、pending-link 关联通知、存量 admin 通知/审计/可选 C（默认关闭）、INT-02 映射监控日志；APP 登录后弹窗（`flutter analyze` 零问题，真机未验证）。
-- 待完成：部署侧监控告警规则、真机/真实短信验证、Flutter CI 收口、main 合入/推送授权、生产迁移（320+321）、OA UAT。
+- 待完成：部署侧监控告警规则、真机/真实短信验证、main 合入/推送授权、生产迁移（320+321）、OA UAT。

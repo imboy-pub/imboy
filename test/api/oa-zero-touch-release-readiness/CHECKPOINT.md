@@ -64,12 +64,13 @@
 ## CP-RR-05 · push + 远程 CI 复验（Post-P08，属主授权后）
 
 - 属主授权：`授权 push`（仅分支；未授权 PR/合并远程 main）
-- 分支推送：`audit/oa-zero-touch-release-readiness` tip `0ce4ff56c`（github/gitee/gitcode）
+- 分支推送：`audit/oa-zero-touch-release-readiness` tip `0ce4ff56c` → `e07a88fd5`（**github**，CI 权威远端；gitee/gitcode 未推）
 - 远程复验（`workflow_dispatch`，因 push 工作流只在 main/dev 触发）：
   - Backend CI `48268112115`：**13/13 success**（Compile 27.3/28/29、Debian EUnit、Dialyzer 0 NEW、E2EE、Quick Reply、Moment、Xref、部署配置、P5 manifest）
   - imboy Quality Gate `48268122148`、Security Scan `48268131650`、API Contract Gate `48268139776`、SBOM `48268148788`：全部 success
   - 审计基线 3 红（Architecture/elvis/dialyzer）在 tip 全部消失；未改基线/门禁/断言
   - DCO 与 OpenAPI breaking 在分支 dispatch 下 skipped，不计 PASS
-- Flutter：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209` tip `eb8e0701c` 已 push；run `48263336080` quality/contract/security 与 Linux/Web 腿绿，macOS/iOS 腿收口中
-- 结论 B 更新：**后端 YES（13/13）；Flutter PENDING（收口中）**
+- Flutter：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209` tip `eb8e0701c` 已 push；run `48263336080` **completed success**（29 success / 2 skipped / 0 failure，含 Build iOS 与 macOS 全腿）
+- 结论 B 更新：**YES（后端 13/13；Flutter 29/29 有效 job 绿）**
+- 文档回写提交：`e07a88fd5`（后端证据）+ 本轮（Flutter 全绿证据），已 push github 分支
 - 未执行：main 合并、PR、远程 main 推送（仍需属主单独授权）
