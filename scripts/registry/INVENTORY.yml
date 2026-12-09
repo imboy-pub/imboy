@@ -346,6 +346,12 @@
   purpose: "CI-blocking per-file Erlang 1200 production / 2000 test line ratchet against the PR base SHA"
   evidence: "quality.yml architecture-gates job; test/scripts/test_file_size_ratchet.py"
 
+- path: scripts/checks/check_intapi_param_coverage.py
+  category: core
+  disposition: keep
+  purpose: "INTAPI 参数级覆盖率门禁（P11）：CASE_CATALOG 零占位、57/57 op 覆盖对齐、状态门前缀语义"
+  evidence: "test/api/internal-api-coverage/CASE_CATALOG.tsv; RUN intapi-cov-20261208T1250Z"
+
 - path: scripts/check_scripts_registry.py
   category: core
   disposition: keep
@@ -405,6 +411,12 @@
   disposition: keep
   purpose: "API contract 导出+双端校验门"
   evidence: "Makefile:366/369; contract-gate.yml; CONTRIBUTING"
+
+- path: scripts/checks/contracts/gen_intapi_case_catalog.py
+  category: acceptance
+  disposition: keep
+  purpose: "从真实参数矩阵 eunit 测试模块生成 CASE_CATALOG.tsv（regen-safe v2 合并语义）"
+  evidence: "test/api/internal-api-coverage/CASE_CATALOG.tsv"
 
 - path: scripts/checks/contracts/contract_route_sources.py
   category: core

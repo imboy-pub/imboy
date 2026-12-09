@@ -343,6 +343,12 @@
       "sha256": "b67d8b5c0c84b39925a2a38dd06091f178438a275e96fb215cc84f22e5f10830",
       "source_contract": "docs/plans/2026-10-13-limiter-v1-local-evidence-and-plan.md",
       "purpose": "Limiter acceptance and failure attribution evidence; no PASS inheritance"
+    },
+    {
+      "path": "docs/retro/payments-channel/amount-unit-migration-plan.md",
+      "sha256": "3f874dc9e871b9c76b0c54d71b7675b83da77449a105f93c0cceab0d86d20384",
+      "source_contract": "docs/retro/payments-channel/gap-register.md",
+      "purpose": "Payments amount-unit unification design draft (G-C09); implementation separately chartered"
     }
   ]
 }
