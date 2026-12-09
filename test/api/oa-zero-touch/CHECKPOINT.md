@@ -79,3 +79,11 @@
   - `python3 scripts/checks/check_intapi_param_coverage.py`（零占位/58 op/manifest↔OpenAPI↔catalog 三方相等/Case ID 唯一/impl 实存）。
 - **触发面**：workflow 在 push/PR 到 main/dev 全量运行（无 path 过滤），新增端点漏登记或漏测试会直接红。
 - **本地等效验证**：`yaml.safe_load` 解析通过；`actionlint .github/workflows/quality.yml` rc=0；按 CI 原命令顺序实跑 → `RC MANIFEST ASSERT PASS (14/14)` + `OK: 497 rows, 58/58 ops covered, 490 EXECUTED_PASS*, 7 exempt`；`check_scripts_registry.py` OK（脚本已在 INVENTORY.yml，无新增未登记脚本）。
+
+## CP-10 · P11 DONE — 安全审查闭环 + 全量回归 + 合入本地 main + 清场（2026-12-09）
+
+- **独立安全审查两轮**（EVD-018）：R1 **FAIL**（1 High SEC-01 来源停用不撤 grant，违反 D-05；3 Medium SEC-02 owner 降级归属、SEC-03 配对跨键合并 500、SEC-04 撤销后可消费；5 Low/5 Info）→ 修复 `cd58f9bbf`（SEC-01..07：`revoke_source_tx/5` 批量撤权挂绑定 disable/revoke 与系统 disabled/archived；owner 降级写 local/升 owner 清空归属；pending-link 双键预锁 + identity_conflict 逐人结局 + SAVEPOINT 23505；消费存活复核；SMS-only 钩子；锁定行复核；UTF-8/NUL 校验）→ 同代理复核增量 **PASS**（High 关闭，无 Critical/High 遗留）→ 追加 `d862cf0c4`（SEC-08 admin 恢复不再 500、消费 expiry/member-status、SEC-14 文档对齐）。残余风险见 FINAL_REPORT §8。
+- **最终全量回归**（EVD-019）：19 套件串行 **19/19 rc=0、175 tests passed**（含 param 22 / E2E 7 / idempotency 5 / role 10 / binding 6 / wiring 9 / owner-claim 14 / sync+read+identity 50 / 其余既有面）；门禁 6/6：release 14/14、coverage 499 rows/58 ops、flatten/gen_aggregate `--check`、contract-check、CI 等效 `test_api_*.py`（34 OK/2 skipped）。
+- **合并门**：合入前复核本地 main = 基线 `25b311c90`（唯一差异为他任务未跟踪 receipts/rtc-media-campaign-receipt.json，未触碰）；`git merge --ff-only feat/oa-zero-touch-v2-20261209` → **main=f443236c4**（FF，21 提交，63 文件 +6876/−157）。未 push、未创建 PR、未合并远程 main。
+- **清场**：worktree `/private/tmp/imboy-oa-zero-touch` 已移除；分支 `feat/oa-zero-touch-v2-20261209` 已删（was f443236c4）；沙箱内 **70 个 `inttest_%` 一次性测试库全部 DROP（余 0）**；/tmp 本 RUN 产物（`p09_*`/`p11_*`/`oa-p01-*` 日志、回归脚本与目录）全部清理；他任务 worktree `pg30-closeout` 原样保留。
+- **终态**：PLAN `IMBOY-OA-ZERO-TOUCH-V2` 全阶段 DONE；FINAL_REPORT（A-M 逐项 + 七层口径 + 两轮审查 + 回归/合并/清场）在 `test/api/oa-zero-touch/FINAL_REPORT.md`（已随 main）。

@@ -31,8 +31,9 @@
 - P07 批量幂等并发/整批回滚/原 key 重试/≤100 批时长：**DONE**（93c183165/7971fc20c；EVD-013；100 人批 614ms）
 - P08 INT-57 全合同面 + CD-021 + 门禁补强：**DONE**（3d4c380b9；EVD-014；release 14/14、coverage 492 rows/58 ops）
 - P09 参数全集 + E2E 16 步旅程：**DONE**（EVD-015；参数 20/20、E2E 7/7、coverage 497 rows/58 ops）
-- P10 覆盖率门禁接 CI：**DONE**（EVD-016；quality.yml 新步：release 14/14 + coverage 497 rows/58 ops）
-- P11 安全审查 + 全量回归 + FINAL_REPORT + 合本地 main（不 push）+ 清场：NEXT
+- P10 覆盖率门禁接 CI：**DONE**（EVD-016）
+- P11 安全审查 + 全量回归 + FINAL_REPORT + 合本地 main（不 push）+ 清场：**DONE**（EVD-018/019；CP-10）
+- **RUN 终态**：main=origin/main=基线 25b311c90 → FF 合入后 **main=f443236c4**（未 push）；worktree/分支/测试库//tmp 已清；FINAL_REPORT 随 main。
 
 ## 恢复判据
 

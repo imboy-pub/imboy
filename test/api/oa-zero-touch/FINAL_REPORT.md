@@ -117,7 +117,10 @@
 
 ## §7 合并与清场
 
-（合并与清场执行记录，见 CP-10。）
+- **合并门前复核**：本地 `main = 25b311c90`（与本 RUN 基线逐字节一致）；工作区仅有一个他任务未跟踪文件 `docs/engineering/receipts/rtc-media-campaign-receipt.json`（未触碰）；分支工作区 clean。
+- **合入方式**：`git merge --ff-only feat/oa-zero-touch-v2-20261209` → `25b311c90..f443236c4`（快进，21 提交，63 文件 +6876/−157）；**main = f443236c4**。未 push、未创建 PR、未合并任何远程 main。
+- **清场**：worktree `/private/tmp/imboy-oa-zero-touch` 已移除；分支 `feat/oa-zero-touch-v2-20261209` 已删除（was f443236c4）；沙箱 PG 内 `inttest_%` 一次性测试库 70 个全部 DROP（余 0）；本 RUN `/tmp` 产物（P01/P09/P11 日志、回归脚本与目录）清理完毕；他任务 worktree `pg30-closeout` 与其他分支原样保留。
+- **复核**：合并后 main 仅新增本 RUN 提交；他任务未跟踪 receipt 文件仍在且未被修改。
 
 ## §8 残余风险与后续建议
 
