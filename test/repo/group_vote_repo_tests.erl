@@ -467,3 +467,55 @@ delete_vote_option_by_option_id_test_() ->
             ?assertEqual({ok, 1}, Result)
         end
     ).
+
+
+%% Vote writes serialize against close/expiry on the parent vote row.
+lock_open_vote_tx_uses_for_update_and_expiry_predicate_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [
+            {'query', 3, fun(_Conn, Sql, [<<"vote123">>]) ->
+                ?assertNotEqual(nomatch, binary:match(Sql, <<"FOR UPDATE">>)),
+                ?assertNotEqual(nomatch, binary:match(Sql, <<"end_at > NOW()">>)),
+                {ok, [#{<<"vote_id">> => <<"vote123">>}]}
+            end}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_vote_repo:lock_open_vote_tx(fake_conn, <<"vote123">>))
+        end
+    ).
+
+lock_open_vote_tx_rejects_closed_or_expired_vote_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [
+            {'query', 3, fun(_Conn, _Sql, [_VoteId]) -> {ok, []} end}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, vote_is_closed_or_expired},
+                group_vote_repo:lock_open_vote_tx(fake_conn, <<"vote123">>)
+            )
+        end
+    ).
+
+lock_open_record_vote_tx_locks_parent_vote_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_pg_sql, [
+                {'public_tablename', 1, fun(<<"group_vote">>) -> <<"public.group_vote">>;
+                    (<<"group_vote_record">>) -> <<"public.group_vote_record">>
+                end}
+            ]},
+            {elib_pg, [
+                {'query', 3, fun(_Conn, Sql, [3001]) ->
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"FOR UPDATE OF v">>)),
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"r.id = $1">>)),
+                    {ok, [#{<<"vote_id">> => <<"vote123">>}]}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_vote_repo:lock_open_record_vote_tx(fake_conn, 3001))
+        end
+    ).
