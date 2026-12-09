@@ -404,32 +404,33 @@ confirm_participation(ScheduleId, UserId, Accept) ->
         Schedule when is_map(Schedule) ->
             GroupId = maps:get(<<"group_id">>, Schedule, maps:get(group_id, Schedule, 0)),
             ScheduleStatus = maps:get(<<"status">>, Schedule, maps:get(status, Schedule, 0)),
-            case ScheduleStatus of
-                4 ->
-                    {error, schedule_cancelled};
-                _ when GroupId =< 0 ->
-                    {error, invalid_schedule};
-                _ ->
-                    case group_ds:is_member(UserId, GroupId) of
-                        false ->
-                            {error, not_group_member};
-                        true ->
-                            Status = case Accept of true -> 1; false -> 2 end,
-                            case
-                                normalize_write_result(
-                                    group_schedule_ds:update_participant_status(
-                                        ScheduleId, UserId, Status
-                                    )
-                                )
-                            of
-                                {ok, 1} -> ok;
-                                {ok, 0} -> {error, participant_not_found};
-                                {error, Reason2} -> {error, Reason2}
-                            end
-                    end
-            end;
+            confirm_schedule_member(
+                ScheduleId, UserId, Accept, GroupId, ScheduleStatus
+            );
         _ ->
             {error, invalid_schedule}
+    end.
+
+confirm_schedule_member(_ScheduleId, _UserId, _Accept, _GroupId, 4) ->
+    {error, schedule_cancelled};
+confirm_schedule_member(_ScheduleId, _UserId, _Accept, GroupId, _Status) when GroupId =< 0 ->
+    {error, invalid_schedule};
+confirm_schedule_member(ScheduleId, UserId, Accept, GroupId, _Status) ->
+    case group_ds:is_member(UserId, GroupId) of
+        false -> {error, not_group_member};
+        true -> update_schedule_participation(ScheduleId, UserId, Accept)
+    end.
+
+update_schedule_participation(ScheduleId, UserId, Accept) ->
+    Status = case Accept of true -> 1; false -> 2 end,
+    case
+        normalize_write_result(
+            group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
+        )
+    of
+        {ok, 1} -> ok;
+        {ok, 0} -> {error, participant_not_found};
+        {error, Reason} -> {error, Reason}
     end.
 
 -spec validate_schedule_participants(integer(), [integer()]) -> ok | {error, term()}.
