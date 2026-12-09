@@ -73,6 +73,9 @@ build_cases(State) ->
             fun() -> t_cross_source(State) end},
         {<<"ROLE-09 owner transfer attribution: promote clears, demote writes local">>, fun() ->
             t_owner_attribution(State)
+        end},
+        {<<"ROLE-10 multi-source admin removal/restore does not 500">>, fun() ->
+            t_multi_source_restore(State)
         end}
     ].
 
@@ -385,6 +388,61 @@ t_owner_attribution(#{conn := C, s4 := #{sys := Sys, cred := Cred, org := Org}} 
     }} = ?RR:effective_tx(C, OrgId, Uid),
     ok.
 
+%% ROLE-10（SEC-08 / D-05 恢复任职）：S2 移除时另一来源的活跃 grant 把行
+%% 保留为 admin/removed；S2 恢复 active 时不得 500（local_membership_conflict），
+%% 应恢复行并由 apply_source_role + rederive 收敛。
+t_multi_source_restore(#{conn := C, s2 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
+    Ext = <<"role-restore-p">>,
+    ok = sync_ok(S, Cred, Org, <<"role-r-a">>, 1, [
+        #{ext => Ext, name => <<"Restore P">>, role => <<"admin">>, mver => 1}
+    ]),
+    P = provision(S, Cred, Org, <<"role-r-p">>, [
+        #{ext => Ext, mobile => <<"13900010004">>}
+    ]),
+    ?assertEqual(200, maps:get(status, P), {prov, P}),
+    OrgId = org_id(C, Sys, Org),
+    Uid = person_uid(C, Sys, Ext),
+    AppId = maps:get(app_a, S),
+    ok = tx(C, fun(Conn) ->
+        {ok, _} = ?RR:grant_tx(Conn, OrgId, Uid, <<"application">>, AppId, null),
+        ok
+    end),
+    %% 模拟本地治理移除（admin 行的目录移除受「仅主 Owner 可管理 Admin」
+    %% 门保护，来源不能直接移除；本地移除后的恢复才是 SEC-08 的状态机）。
+    ok = tx(C, fun(Conn) ->
+        {ok, _} = elib_pg:query(
+            Conn,
+            <<
+                "UPDATE organization_member SET status='removed', updated_at=clock_timestamp()"
+                " WHERE organization_id=$1 AND user_id=$2 AND role='admin'"
+            >>,
+            [OrgId, Uid]
+        ),
+        {ok, _} = elib_pg:query(
+            Conn,
+            <<
+                "UPDATE enterprise_directory_membership_source s"
+                " SET managed=true, status='removed', offboarding_member_updated_at=m.updated_at"
+                " FROM organization_member m"
+                " WHERE s.source_kind='integration_system' AND s.source_id=$1"
+                " AND s.organization_id=$2 AND s.external_user_id=$3"
+                " AND m.organization_id=$2 AND m.user_id=$4"
+            >>,
+            [Sys, OrgId, Ext, Uid]
+        ),
+        ok
+    end),
+    {ok, #{<<"role">> := <<"admin">>, <<"status">> := <<"removed">>}} =
+        ?RR:effective_tx(C, OrgId, Uid),
+    %% 本源恢复 active+admin：此前 500（local_membership_conflict）
+    R = sync(S, Cred, Org, <<"role-r-c">>, 1, [
+        #{ext => Ext, name => <<"Restore P">>, role => <<"admin">>, mver => 3}
+    ]),
+    ?assertEqual(200, maps:get(status, R), {sync, R}),
+    {ok, #{<<"role">> := <<"admin">>, <<"status">> := <<"active">>}} =
+        ?RR:effective_tx(C, OrgId, Uid),
+    ok.
+
 %%%===================================================================
 %%% Helpers — systems / sync / provision
 %%%===================================================================
@@ -411,12 +469,12 @@ sync_body(Org, Version, Persons) ->
             #{
                 <<"external_user_id">> => maps:get(ext, P),
                 <<"display_name">> => maps:get(name, P),
-                <<"source_status">> => <<"active">>,
+                <<"source_status">> => maps:get(status, P, <<"active">>),
                 <<"source_version">> => maps:get(mver, P),
                 <<"membership">> =>
                     #{
                         <<"version">> => maps:get(mver, P),
-                        <<"status">> => <<"active">>,
+                        <<"status">> => maps:get(status, P, <<"active">>),
                         <<"department_external_ids">> => [],
                         <<"role">> => maps:get(role, P)
                     }

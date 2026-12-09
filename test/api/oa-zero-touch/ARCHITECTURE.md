@@ -31,7 +31,7 @@
 ## §2b pending-link 桥（P06 启用，D-17）
 
 - 表 `enterprise_directory_pending_link`（D-16）；**排期（E2-R2-C3）**：P03 的 C 态仅落 `link_required` 状态与指引文案；pending-link 写入与 consume_for_user 消费随 **P06（00000320 建）启用**。
-- Provision C 态写/刷新配对（活跃行 `ON CONFLICT DO UPDATE`，仅备料）；消费点=员工短信登录成功收尾的旁路调用 `enterprise_directory_link_logic:consume_for_user/1`（独立短事务，try/catch，失败仅日志不触登录；**复数语义=消费该 user 全部活跃行**；并发经 pending 行 FOR UPDATE/CAS 门串行）；消费=复核（person 可 claim、uq 空闲、未过期）→ `claim_tx`+投影+审计 → 标 consumed；过期/冲突→consumed+status 终态。jverify 一键登录不挂消费点（D-17.8）。
+- Provision C 态写/刷新配对（活跃行双键锁 + 原地更新/SEC-03 后两行合并按 `identity_conflict` 逐人结局，仅备料）；消费点=员工**本人短信验证码登录成功**收尾的旁路调用 `enterprise_directory_pending_link_logic:consume_for_user/1`（独立短事务，try/catch，失败仅日志不触登录；**复数语义=消费该 user 全部活跃行**；并发经 pending 行 FOR UPDATE/CAS 门串行）；消费=复核（来源存活=系统 active 且至少一个组织 source enabled、锁定行仍指向本人、person 可 claim、uq 空闲、未过期）→ `claim_tx`+投影+审计 → 标 consumed；过期/不可 claim/冲突的行保留 `consumed_at NULL`（由 `expires_at` 排除，不产生授权效力）。jverify 一键登录/email 验证码登录不挂消费点（D-17.8/SEC-05）。
 
 ## §3 role 同源与角色来源模型（P06，E2 复审门控）
 

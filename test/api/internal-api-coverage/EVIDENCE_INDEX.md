@@ -360,3 +360,9 @@
 
 - `quality.yml` contract-lint job 新增 “Verify internal API coverage and release manifest” 步：`check_enterprise_release_manifest.py` + `check_intapi_param_coverage.py`，push/PR 到 main/dev 全量触发（无 path 过滤）。
 - 本地等效实跑：release `14/14 PASS`；coverage `OK: 497 rows, 58/58 ops covered, 490 EXECUTED_PASS*, 7 exempt`；`actionlint` rc=0；`check_scripts_registry.py` OK。
+
+## EVD-037 — P11 安全修复增补用例（2026-12-09）
+
+- `enterprise_directory_provision_param_http_tests` 22/22：新增 PARAM-021（跨键重指合并两个活跃配对 → `conflict/identity_conflict`，整批 200、配对原样）与 PARAM-022（来源停用后登录不产生 claim，恢复后消费成功），另加 NUL `external_user_id` 信封 400 用例。
+- `enterprise_oa_role_source_pg_tests` 10/10：新增 ROLE-08（跨源 C 态：S1 已 claim、S2 provision → link_required → 本人登录按源 claim）、ROLE-09（owner 升降级归属：升 owner 清空、降级写 local、OA member 不撤）、ROLE-10（多源 admin 本地移除后来源恢复不 500）。
+- `enterprise_integration_binding_http_pg_tests` 6/6：新增绑定 disable 与系统 disable 均撤本源 grant。

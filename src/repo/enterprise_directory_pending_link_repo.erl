@@ -133,7 +133,10 @@ live_for_person_tx(Conn, <<"integration_system">>, SourceId, ExternalId) ->
             "      ON os.source_kind=ms.source_kind AND os.source_id=ms.source_id"
             "     AND os.organization_id=ms.organization_id"
             "    WHERE ms.source_kind='integration_system' AND ms.source_id=$1"
-            "      AND ms.external_user_id=$2 AND os.enabled=true)"
+            "      AND ms.external_user_id=$2 AND ms.status='active'"
+            "      AND os.enabled"
+            "      AND (os.authorization_expires_at IS NULL"
+            "           OR os.authorization_expires_at>clock_timestamp()))"
             ") AS v"
         >>,
     case elib_pg:query(Conn, Sql, [SourceId, ExternalId]) of

@@ -83,7 +83,7 @@ build_cases(State) ->
         {<<"INT-57-PARAM-013 application credential -> 404 (domain gate)">>, fun() ->
             t_app_domain_404(State)
         end},
-        {<<"INT-57-PARAM-014 unknown external org header -> 404">>, fun() ->
+        {<<"INT-57-PARAM-014 unknown external org header -> 403">>, fun() ->
             t_unknown_org_404(State)
         end},
         {<<"INT-57-PARAM-015 audit row written">>, fun() -> t_audit(State) end},

@@ -611,7 +611,10 @@ project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) -
             Conn,
             OrgId,
             UserId,
-            <<"role,status,(extract(epoch FROM updated_at)*1000000)::bigint AS member_version">>
+            <<
+                "role,status,role_source_kind,"
+                "(extract(epoch FROM updated_at)*1000000)::bigint AS member_version"
+            >>
         )
     of
         {ok, #{
@@ -648,6 +651,35 @@ project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) -
                         "UPDATE organization_member SET status='active',"
                         " updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
                         " AND role='member' AND status='removed' AND updated_at=$3::timestamptz"
+                    >>,
+                    [OrgId, UserId, RemovedAt]
+                )
+            of
+                {ok, 1} -> {ok, true};
+                {error, Reason} -> {error, Reason};
+                _ -> {error, local_membership_conflict}
+            end;
+        {ok, #{
+            <<"role">> := <<"admin">>,
+            <<"status">> := <<"removed">>,
+            <<"role_source_kind">> := SourceKind
+        }} when
+            Status =:= <<"active">>,
+            Managed =:= true,
+            PreviousSourceStatus =:= <<"removed">>,
+            RemovedAt =/= null,
+            SourceKind =/= <<"local">>
+        ->
+            %% D-05 恢复任职：被其他来源移除的 admin 行（归属仍为来源形/
+            %% NULL）可由原来源恢复；local 归属保持 local_membership_conflict。
+            %% 恢复后由 apply_source_role + rederive 继续收敛。
+            case
+                elib_pg:execute(
+                    Conn,
+                    <<
+                        "UPDATE organization_member SET status='active',"
+                        " updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
+                        " AND role='admin' AND status='removed' AND updated_at=$3::timestamptz"
                     >>,
                     [OrgId, UserId, RemovedAt]
                 )
