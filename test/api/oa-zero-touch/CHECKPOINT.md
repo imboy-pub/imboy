@@ -39,3 +39,34 @@
 - **角色模型（D-05/D-11/D-04）**：`organization_member_role_repo`（grant/revoke/rederive，全部 CAS + owner 行不动 + 归属匹配才写 + 转移排序键）；13 写点处置——update_role_tx/activate_tx/demote_owner_member_tx/owner_activation upsert_member_tx 显式 local；project_member_tx 改 /8 role-aware（OA 建 member 行保持 (NULL,NULL)，admin 走 grant，member/removed 走撤本源，active 后 rederive）；INT-43 `membership.role` 可选（member|admin），application 域 admin→sync_tx Ctx-aware 400 invalid_request（owner 两域 400）；`membership_spec/1` 按存储 digest 重建载荷 Spec，兼容 P06 前不含 role 的行。
 - **C 态桥（D-17）**：INT-57 `link_required` 写/刷新配对（原地 refresh）；`passport_logic:code_login_success` 原生短信码登录收尾旁路 `consume_for_user/1`（独立短事务、FOR UPDATE+CAS、复数消费逐行隔离、claim+role-aware 投影+审计，失败只告警；jverify 不挂）。
 - **验收**：`enterprise_oa_role_source_pg_tests` 7/7（EVD-010）；迁移对称 EVD-011；全回归矩阵无红（EVD-012，**含 owner-claim a01/a02 两个历史基线红修复**）。
+
+## CP-7 · P08 DONE（2026-12-09，commit 3d4c380b9）
+
+- **合同面五源对齐**：新叶子 `api/paths/internal/v1/directory/provision.yaml`（HMAC-only security、Idempotency-Key/X-Imboy-Organization、persons 1..100 精确键、items status/code 全枚举、400/401/403/404/409/429/500/503）；`api/openapi-internal.yaml` 42→43 path / 57→58 op；manifest +INT-57；bundle 重生成（43/58、零 $ref）；`make contract-export`（958 endpoints）；Postman ibs_ 文件夹 +INT-57；README/endpoints/POSTMAN 指南计数。
+- **CD-021 收口**：manifest 六条 actor 改 `application | integration system (ibs_ HMAC)`；INT-50 system 腿标注；缺陷台账 CD-001/CD-021 CLOSED。
+- **门禁补强（防同类抵消缺陷）**：`check_intapi_param_coverage.py` 由“只数条数”升级为 manifest↔OpenAPI↔CASE_CATALOG 三方操作集两两相等 + Case ID 唯一 + impl_file 在 test/ 实存；借此发现并修复 INT-54 `{id}`→`{delivery_id}` 占位路径与 INT-44 整行缺失（旧计数门两块互相抵消）。
+- **结果**：release manifest **14/14 PASS**；coverage `OK: 492 rows, 58/58 ops covered, 485 EXECUTED_PASS*, 7 exempt`；`flatten_internal.py --check` up to date；`test/scripts/test_api_internal.py` **7/7**；`make contract-check` PASS（EVD-014）。
+
+## CP-8 · P09 DONE（2026-12-09）
+
+- **参数全集 20/20**（EVD-015）：既有 15 例 + 016 双形同号（裸号与 +86 两账号并存→`mobile_ambiguous`）、017 禁用账号（lookup 道 + 已绑定 lifecycle 道双通道→`account_unavailable`）、018 同源他人已 claim（→`identity_taken_in_source`，不建第二账号/不 claim）、019 四态混合批（新建/未同步/非法/待登录，单事务逐人结局）、020 C 态重复 provision（原地续期同一活跃行：id 不变、expires_at 递增、活跃行恒 1）。
+- **E2E 7/7**（EVD-015）：新增 E2E-07 16 步无人值守旅程，单链走完零触起点→自举→可读→域隔离→开通→重放→同号幂等→异号拒绝→C 态备料→Owner 边界→本人短信登录→配对消费→八表一致→混合批→审计/幂等台账→终态不变量；断言覆盖**八表**（user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant / enterprise_directory_pending_link）+ `directory.persons_provisioned` / `directory.pending_link_consumed` 两类审计 + 5 条 provision 幂等行。
+- **16 步 ↔ 验收项 A-M 映射（本 RUN 口径；步骤号为 E2E-07 旅程断言顺序）**：
+
+| 验收项 | 含义 | 旅程步骤 / 收据 |
+|---|---|---|
+| A | 凭证域隔离：仅 ibs_ 可开通 | 步骤 1（系统/密钥 active、零 binding）+ 4（App 凭证→404） |
+| B | 组织自举与无 owner 可读 | 2（pending_claim/owner NULL）+ 3（INT-45/47 读回） |
+| C | 批量开通建号/claim/投影 | 5（2 人 linked/created） |
+| D | 幂等重放（同 key 同 body） | 6（字节回放+header+审计零新增） |
+| E | 同号幂等（A 态） | 7（claimed_existing 同 user_id） |
+| F | 异号拒绝且不改账号 | 8（mobile_mismatch+mobile 未变） |
+| G | 存量账号不接管（C 态备料） | 9（link_required+1 活跃配对） |
+| H | Owner 边界 | 10（pending_claim/owner_id NULL/confirmed NULL） |
+| I | 员工本人短信登录闭环 | 11（真实 getcode→login→同 user_id） |
+| J | 配对消费与投影 | 12（claim+projected+audit+CAS 收尾） |
+| K | 八表投影一致 | 13（user/claim/投影/成员各 3；部门/角色 0；配对已消费） |
+| L | 混合批逐人隔离 | 14（新建/未同步/非法 1+2，单批 200） |
+| M | 审计/幂等台账与终态不变量 | 15（5 provision 审计+1 消费审计+5 幂等行）+ 16（无重复号/无 owner 成员/边界不变） |
+
+- 门禁复跑：`check_intapi_param_coverage.py` → `OK: 497 rows, 58/58 ops covered, 490 EXECUTED_PASS*, 7 exempt`。

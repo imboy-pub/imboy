@@ -60,4 +60,4 @@ routes +1（INT-57）；boundary spec+candidate_ids；imboy_router +1 dispatch�
 
 ## §8 测试矩阵（P09）
 
-参数测试（`enterprise_directory_provision_param_http_tests`，~28 例+E2-R2 新增态：person_unavailable/identity_taken_in_source/mobile_mismatch/pending-link 消费经真实短信登录）与端到端（`enterprise_oa_zero_touch_e2e_http_tests`，16 步）清单照任务书 §11；DB 断言八表：user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant / enterprise_directory_pending_link + 审计 + 幂等行。
+参数测试（`enterprise_directory_provision_param_http_tests`，P09 终态 20 例，含 E2E-R2 新增态：person_unavailable/identity_taken_in_source/mobile_mismatch/pending-link 消费经真实短信登录）与端到端（`enterprise_oa_zero_touch_e2e_http_tests`，E2E-07 = 16 步旅程，步骤与 A-M 验收项映射见 CHECKPOINT CP-8）；DB 断言八表：user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant / enterprise_directory_pending_link + 审计 + 幂等行。

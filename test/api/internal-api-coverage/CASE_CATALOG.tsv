@@ -491,3 +491,8 @@ INT-57-PARAM-013	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(
 INT-57-PARAM-014	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(unknown external org header -> 404)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
 INT-57-PARAM-015	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(audit row written)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
 INT-44-PARAM-001	INT-44	POST	/api/internal/v1/oa/login/tickets	PARAM	enterprise_oa_login_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-016	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(mobile ambiguous (bare vs +86 users) -> conflict)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-035
+INT-57-PARAM-017	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(disabled account -> account_unavailable)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-035
+INT-57-PARAM-018	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(user claimed by sibling person -> identity_taken_in_source)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-035
+INT-57-PARAM-019	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(mixed batch -> per-person outcomes in one commit)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-035
+INT-57-PARAM-020	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(C-state re-provision refreshes one pending row)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-035

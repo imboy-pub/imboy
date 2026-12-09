@@ -348,3 +348,10 @@
 - CASE_CATALOG 追加 15 行（INT-57-PARAM-001..015）。
 - 台账归位：INT-54 两行占位路径 `{id}` 归一为 `{delivery_id}`；补登 INT-44 `POST /oa/login/tickets`（`enterprise_oa_login_http_tests` 2/2 绿）——旧门禁只比对计数，两个 op 的替换曾互相抵消。
 - 门禁升级（`scripts/checks/check_intapi_param_coverage.py`）：EXPECTED_OPS 57→58；新增 manifest↔OpenAPI↔CASE_CATALOG 三方操作集相等、Case ID 唯一、impl_file 在工作区 test/ 实存；复跑输出 `OK: 491 rows, 58/58 ops covered ...`。
+
+## EVD-035 — INT-57 参数全集 020 + E2E 16 步旅程（P09，2026-12-09）
+
+- `enterprise_directory_provision_param_http_tests` **20/20 绿**：新增 5 例——PARAM-016 双形同号（裸号与 +86 两账号并存）→ `conflict/mobile_ambiguous`；PARAM-017 禁用账号（lookup 道与已绑定 lifecycle 道双通道）→ `conflict/account_unavailable`；PARAM-018 同源他人已 claim 同号 → `conflict/identity_taken_in_source`（不建第二账号、不 claim）；PARAM-019 四态混合批（新建/未同步/非法/待登录）单事务 200 且逐人结局独立；PARAM-020 C 态重复 provision 原地续期同一活跃行（行 id 不变、expires_at 递增、活跃行恒 1，禁 DELETE+INSERT）。
+- `enterprise_oa_zero_touch_e2e_http_tests` **7/7 绿**：新增 E2E-07 16 步无人值守旅程（零触起点→INT-43 自举→INT-45/47 可读→App 域 404→INT-57 开通→幂等重放→同号幂等→异号拒绝→C 态备料→Owner 边界→本人短信登录→配对消费→八表一致→混合批→审计/幂等台账→终态不变量），断言覆盖 user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant / enterprise_directory_pending_link 八表 + `directory.persons_provisioned`/`directory.pending_link_consumed` 审计 + 5 条 provision 幂等行。
+- 日志：`/tmp/p09_eunit2.log`（20/20）、`/tmp/p09_e2e2.log`（7/7）。
+- CASE_CATALOG 追加 INT-57-PARAM-016..020（receipt=EVD-035）；PARAMETER_MATRIX INT-57 行更新为 001..020/8 表/App 域 404。

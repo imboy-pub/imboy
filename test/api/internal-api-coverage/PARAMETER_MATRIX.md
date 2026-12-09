@@ -75,7 +75,7 @@ CURSOR-TTL / ALIAS / LEGACY（分页方言）、TIME窗 / AUD / jti REPLAY / G-6
 | INT-54 | POST | `/integration/webhook/deliveries/{delivery_id}/replay` | 1/0/0 | VALID,MISSING,INVALID_ENUM(status★IDEFC-003),IDEMPOTENT,DB | — | params-c |
 | INT-55 | POST | `/integration/webhook/test-delivery` | 0/0/0 | VALID,MISSING,INVALID_ENUM(status★IDEFC-003),IDEMPOTENT,DB | — | params-c |
 | INT-56 | POST | `/conversations/{conversation_id}/notifications` | 1/0/open+13禁键 | VALID,INV-5(13禁键黑名单→400),PATH(WRONG_TYPE/上界),STATUS门(closed→拒绝),IDEMPOTENT,DB | — | params-c |
-| INT-57 | POST | `/directory/persons/provision` | 0/0/1(批 1..100) | VALID,INVALID_ENUM(status),MISSING,FORMAT(mobile 裸/+86),DUPLICATE,ABOVE_MAX(>100),IDEMPOTENT(同key同body重放/异body→409/并发),DB-SIDE-EFFECT(4表),SEC(App 域→400) | PARAM-001..015 | params-c（P06 addendum） |
+| INT-57 | POST | `/directory/persons/provision` | 0/0/1(批 1..100) | VALID,INVALID_ENUM(status),MISSING,FORMAT(mobile 裸/+86),DUPLICATE,ABOVE_MAX(>100),IDEMPOTENT(同key同body重放/异body→409/并发),DB-SIDE-EFFECT(8表),SEC(App 域→404),AMBIGUOUS(双形同号),LIFECYCLE(禁用账号),IDENTITY(同源他 claim),MIXED(逐人结局),PENDING(重复刷新单行) | PARAM-001..020 | params-c（P06 addendum） |
 
 ## 执行状态账（只认真实收据；EXECUTED_PASS 必须附 EVIDENCE_INDEX 编号）
 
@@ -83,4 +83,4 @@ CURSOR-TTL / ALIAS / LEGACY（分页方言）、TIME窗 / AUD / jti REPLAY / G-6
 |---|---|---|---|
 | GI-31 PARAM-001..023 | GI-31 | EXECUTING（T-12a 卡） | EVD-005 待落 |
 | 其余 55 op 参数负例补齐 | INT-01..56（除 INT-57） | NOT_IMPLEMENTED（基线 IMPLEMENTED 面=A1-d 审计；参数级新负例待 T-07..12 卡） | — |
-| INT-57 批量人员开通（P06 追加） | INT-57 | EXECUTED_PASS（15/15，真实 HTTP+PG） | EVD-034 |
+| INT-57 批量人员开通（P06/P09 追加） | INT-57 | EXECUTED_PASS（20/20，真实 HTTP+PG） | EVD-034/EVD-035 |
