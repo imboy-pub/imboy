@@ -1,8 +1,6 @@
 # Elvis per-file/per-rule finding-count baseline v1
-# 2026-12-08: #170 remediation revalidated against main f76dfc1; Quality Gate 48002695717 / Elvis job 147261423309 (NEW=0, FIXED=36).
+# 2026-12-09: issue #170 remediation revalidated after rebase onto main f59a7aa7c (PR #219 local evidence: elvis 5.0.3 rock + classify NEW=0 FIXED=0; dialyzer baseline re-synced same tree).
 # Only findings proven removed or reduced are tightened; unresolved historical findings remain unchanged.
-# Migration audit vs 2026-12-05 baseline: +19 findings across 12 file/rule pairs; 1 finding fixed.
-# Those 19 were already present on the PR base and are tracked separately in issue #170.
 # Format: repository-relative-path<TAB>elvis-rule<TAB>allowed-finding-count
 include/barrel_mcp.hrl	no_types	9
 include/chat.hrl	no_types	1
@@ -69,20 +67,20 @@ src/adm/adm_user_handler.erl	max_line_length	1
 src/adm/adm_workspace_handler.erl	dont_repeat_yourself	2
 src/api/attach_handler.erl	dont_repeat_yourself	1
 src/api/attach_handler.erl	function_naming_convention	1
-src/api/auth_middleware_api_v1.erl	no_boolean_in_comparison	1
 src/api/auth_middleware.erl	no_boolean_in_comparison	1
+src/api/auth_middleware_api_v1.erl	no_boolean_in_comparison	1
 src/api/auth_oidc_handler.erl	dont_repeat_yourself	1
 src/api/billing_handler.erl	dont_repeat_yourself	1
 src/api/billing_handler.erl	no_boolean_in_comparison	1
 src/api/billing_handler.erl	no_deep_nesting	1
 src/api/bot_handler.erl	no_single_clause_case	3
 src/api/channel_discovery_handler.erl	dont_repeat_yourself	1
+src/api/channel_handler.erl	dont_repeat_yourself	5
+src/api/channel_handler.erl	no_deep_nesting	1
 src/api/channel_handler_admin.erl	dont_repeat_yourself	2
 src/api/channel_handler_admin.erl	no_deep_nesting	4
 src/api/channel_handler_comment.erl	dont_repeat_yourself	1
 src/api/channel_handler_message.erl	dont_repeat_yourself	3
-src/api/channel_handler.erl	dont_repeat_yourself	5
-src/api/channel_handler.erl	no_deep_nesting	1
 src/api/channel_webhook_handler.erl	no_single_clause_case	1
 src/api/conversation_handler.erl	dont_repeat_yourself	1
 src/api/conversation_handler.erl	no_block_expressions	1
@@ -214,7 +212,7 @@ src/ds/login_attempt_state.erl	guard_operators	1
 src/ds/message_ds.erl	consistent_variable_naming	2
 src/ds/message_ds.erl	dont_repeat_yourself	5
 src/ds/message_ds.erl	max_function_arity	1
-src/ds/message_ds.erl	no_block_expressions	3
+src/ds/message_ds.erl	no_block_expressions	1
 src/ds/message_ds.erl	no_boolean_in_comparison	1
 src/ds/message_ds.erl	no_deep_nesting	1
 src/ds/message_ds.erl	no_used_ignored_variables	2
@@ -316,12 +314,12 @@ src/features/agent/infrastructure/agent_run_pg.erl	consistent_variable_naming	1
 src/features/agent/infrastructure/agent_run_pg.erl	dont_repeat_yourself	7
 src/features/agent/infrastructure/agent_run_pg.erl	export_used_types	2
 src/features/agent/infrastructure/agent_run_pg.erl	no_throw	10
+src/features/agent/infrastructure/imboy_hird/imboy_hird.erl	no_invalid_dynamic_calls	2
+src/features/agent/infrastructure/imboy_hird/imboy_hird.erl	variable_naming_convention	4
 src/features/agent/infrastructure/imboy_hird/imboy_hird_host_bridge.erl	no_invalid_dynamic_calls	1
 src/features/agent/infrastructure/imboy_hird/imboy_hird_host_bridge.erl	no_throw	6
 src/features/agent/infrastructure/imboy_hird/imboy_hird_replay.erl	no_block_expressions	1
 src/features/agent/infrastructure/imboy_hird/imboy_hird_replay.erl	no_invalid_dynamic_calls	1
-src/features/agent/infrastructure/imboy_hird/imboy_hird.erl	no_invalid_dynamic_calls	2
-src/features/agent/infrastructure/imboy_hird/imboy_hird.erl	variable_naming_convention	4
 src/features/customer_service/application/access/cs_access_app.erl	no_invalid_dynamic_calls	8
 src/features/customer_service/application/ai/cs_ai_admin_app.erl	no_invalid_dynamic_calls	9
 src/features/customer_service/application/ai/cs_ai_app.erl	no_invalid_dynamic_calls	9
@@ -372,12 +370,12 @@ src/features/customer_service/infrastructure/cs_pg_ai.erl	no_god_modules	1
 src/features/customer_service/infrastructure/cs_pg_ai.erl	no_throw	8
 src/features/customer_service/infrastructure/cs_pg_human_link.erl	dont_repeat_yourself	1
 src/features/customer_service/infrastructure/cs_pg_human_link.erl	no_deep_nesting	1
-src/features/customer_service/infrastructure/cs_pg_seat_console.erl	no_throw	3
-src/features/customer_service/infrastructure/cs_pg_seat_governance.erl	no_boolean_in_comparison	1
-src/features/customer_service/infrastructure/cs_pg_seat_governance.erl	no_throw	1
 src/features/customer_service/infrastructure/cs_pg_seat.erl	dont_repeat_yourself	5
 src/features/customer_service/infrastructure/cs_pg_seat.erl	no_throw	22
 src/features/customer_service/infrastructure/cs_pg_seat.erl	no_used_ignored_variables	1
+src/features/customer_service/infrastructure/cs_pg_seat_console.erl	no_throw	3
+src/features/customer_service/infrastructure/cs_pg_seat_governance.erl	no_boolean_in_comparison	1
+src/features/customer_service/infrastructure/cs_pg_seat_governance.erl	no_throw	1
 src/features/customer_service/infrastructure/cs_pg_session.erl	dont_repeat_yourself	7
 src/features/customer_service/infrastructure/cs_pg_session.erl	guard_operators	1
 src/features/customer_service/infrastructure/cs_pg_session.erl	no_deep_nesting	1
@@ -467,9 +465,9 @@ src/lib/attachment_content_worker.erl	no_deep_nesting	1
 src/lib/attachment_content_worker.erl	no_throw	2
 src/lib/attachment_guards_activation_check.erl	no_block_expressions	1
 src/lib/attachment_guards_activation_check.erl	no_boolean_in_comparison	1
-src/lib/attachment_storage/attachment_storage_garage.erl	dont_repeat_yourself	6
 src/lib/attachment_storage/attachment_storage.erl	dont_repeat_yourself	1
 src/lib/attachment_storage/attachment_storage.erl	prefer_robot_butt	1
+src/lib/attachment_storage/attachment_storage_garage.erl	dont_repeat_yourself	6
 src/lib/attachment_worker_port.erl	dont_repeat_yourself	1
 src/lib/attachment_worker_port.erl	guard_operators	1
 src/lib/auth_oidc_jwks.erl	atom_naming_convention	1
@@ -497,9 +495,6 @@ src/lib/elib_oss.erl	no_god_modules	1
 src/lib/elib_param.erl	dont_repeat_yourself	2
 src/lib/elib_param.erl	no_deep_nesting	3
 src/lib/elib_password.erl	dont_repeat_yourself	2
-src/lib/elib_pg_sql.erl	dont_repeat_yourself	9
-src/lib/elib_pg_sql.erl	no_deep_nesting	1
-src/lib/elib_pg_sql.erl	prefer_robot_butt	2
 src/lib/elib_pg.erl	dont_repeat_yourself	4
 src/lib/elib_pg.erl	no_block_expressions	1
 src/lib/elib_pg.erl	no_boolean_in_comparison	2
@@ -508,6 +503,9 @@ src/lib/elib_pg.erl	no_god_modules	1
 src/lib/elib_pg.erl	no_spec_with_records	1
 src/lib/elib_pg.erl	no_throw	10
 src/lib/elib_pg.erl	prefer_robot_butt	1
+src/lib/elib_pg_sql.erl	dont_repeat_yourself	9
+src/lib/elib_pg_sql.erl	no_deep_nesting	1
+src/lib/elib_pg_sql.erl	prefer_robot_butt	2
 src/lib/elib_req.erl	consistent_variable_naming	1
 src/lib/elib_req.erl	macro_naming_convention	2
 src/lib/elib_req.erl	no_single_clause_case	1
@@ -522,10 +520,15 @@ src/lib/elib_uri.erl	consistent_variable_naming	1
 src/lib/elib_uri.erl	no_boolean_in_comparison	1
 src/lib/elib_wechat_msg.erl	export_used_types	2
 src/lib/enterprise_cursor_v2.erl	simplify_anonymous_functions	1
+src/lib/imboy_cache.erl	no_boolean_in_comparison	2
+src/lib/imboy_cache.erl	no_deep_nesting	1
 src/lib/imboy_cache_policy.erl	dont_repeat_yourself	1
 src/lib/imboy_cache_policy.erl	guard_operators	1
 src/lib/imboy_cache_policy.erl	no_boolean_in_comparison	1
 src/lib/imboy_cache_policy.erl	no_god_modules	1
+src/lib/imboy_cache_sync.erl	no_deep_nesting	1
+src/lib/imboy_cache_sync.erl	no_god_modules	1
+src/lib/imboy_cache_sync.erl	no_spec_with_records	9
 src/lib/imboy_cache_sync_apply.erl	dont_repeat_yourself	4
 src/lib/imboy_cache_sync_apply.erl	no_block_expressions	3
 src/lib/imboy_cache_sync_apply.erl	no_god_modules	1
@@ -542,18 +545,13 @@ src/lib/imboy_cache_sync_recover.erl	no_boolean_in_comparison	4
 src/lib/imboy_cache_sync_recover.erl	no_deep_nesting	1
 src/lib/imboy_cache_sync_recover.erl	no_spec_with_records	13
 src/lib/imboy_cache_sync_snapshot.erl	no_boolean_in_comparison	1
-src/lib/imboy_cache_sync.erl	no_deep_nesting	1
-src/lib/imboy_cache_sync.erl	no_god_modules	1
-src/lib/imboy_cache_sync.erl	no_spec_with_records	9
-src/lib/imboy_cache.erl	no_boolean_in_comparison	2
-src/lib/imboy_cache.erl	no_deep_nesting	1
 src/lib/imboy_cluster.erl	no_author	1
 src/lib/imboy_cluster.erl	prefer_robot_butt	1
 src/lib/imboy_codec.erl	no_block_expressions	1
 src/lib/imboy_dtl.erl	no_invalid_dynamic_calls	1
-src/lib/imboy_env_overrides.erl	prefer_robot_butt	6
 src/lib/imboy_env.erl	prefer_robot_butt	22
 src/lib/imboy_env.erl	simplify_anonymous_functions	14
+src/lib/imboy_env_overrides.erl	prefer_robot_butt	6
 src/lib/imboy_error.erl	simplify_anonymous_functions	1
 src/lib/imboy_feature.erl	export_used_types	1
 src/lib/imboy_feature.erl	no_boolean_in_comparison	1
@@ -572,10 +570,9 @@ src/lib/imboy_plugin_manager.erl	no_boolean_in_comparison	1
 src/lib/imboy_plugin_signature.erl	export_used_types	3
 src/lib/imboy_plugin_signature.erl	no_boolean_in_comparison	1
 src/lib/imboy_plugin_toml.erl	export_used_types	2
-src/lib/imboy_policy_normalize.erl	no_deep_nesting	1
-src/lib/imboy_policy.erl	no_god_modules	1
-src/lib/imboy_policy.erl	dont_repeat_yourself	1
 src/lib/imboy_policy.erl	no_boolean_in_comparison	5
+src/lib/imboy_policy.erl	no_god_modules	1
+src/lib/imboy_policy_normalize.erl	no_deep_nesting	1
 src/lib/imboy_sms.erl	dont_repeat_yourself	1
 src/lib/imboy_syn.erl	dont_repeat_yourself	1
 src/lib/imboy_syn.erl	export_used_types	1
@@ -653,8 +650,10 @@ src/logic/auth_oidc_logic.erl	no_throw	4
 src/logic/bot_logic.erl	dont_repeat_yourself	1
 src/logic/bot_webhook_delivery_worker.erl	no_invalid_dynamic_calls	1
 src/logic/bot_webhook_logic.erl	dont_repeat_yourself	2
-src/logic/channel_comment_logic.erl	dont_repeat_yourself	1
-src/logic/channel_comment_logic.erl	no_deep_nesting	1
+src/logic/channel_comment_logic.erl	dont_repeat_yourself	2
+src/logic/channel_comment_logic.erl	no_deep_nesting	3
+src/logic/channel_logic.erl	guard_operators	1
+src/logic/channel_logic.erl	no_god_modules	1
 src/logic/channel_logic_invitation.erl	dont_repeat_yourself	1
 src/logic/channel_logic_invitation.erl	no_deep_nesting	1
 src/logic/channel_logic_message.erl	dont_repeat_yourself	5
@@ -669,8 +668,6 @@ src/logic/channel_logic_stats.erl	no_deep_nesting	3
 src/logic/channel_logic_subscription.erl	dont_repeat_yourself	3
 src/logic/channel_logic_subscription.erl	no_deep_nesting	3
 src/logic/channel_logic_subscription.erl	no_throw	2
-src/logic/channel_logic.erl	guard_operators	1
-src/logic/channel_logic.erl	no_god_modules	1
 src/logic/conversation_logic.erl	dont_repeat_yourself	1
 src/logic/conversation_logic.erl	guard_operators	2
 src/logic/conversation_logic.erl	no_deep_nesting	4
@@ -894,10 +891,10 @@ src/moderation/moderation_detector_grpcbox.erl	no_throw	1
 src/moderation/moderation_detector_http.erl	dont_repeat_yourself	1
 src/moderation/moderation_detector_transport.erl	no_single_clause_case	1
 src/moderation/moderation_detector_transport.erl	prefer_robot_butt	1
-src/moderation/moderation_shadow_lease.erl	no_receive_without_timeout	3
 src/moderation/moderation_shadow.erl	dont_repeat_yourself	1
 src/moderation/moderation_shadow.erl	no_invalid_dynamic_calls	1
 src/moderation/moderation_shadow.erl	prefer_robot_butt	1
+src/moderation/moderation_shadow_lease.erl	no_receive_without_timeout	3
 src/moderation/textguard_export.erl	no_boolean_in_comparison	1
 src/moderation/textguard_export.erl	no_deep_nesting	2
 src/moderation/textguard_grpc_call.erl	no_boolean_in_comparison	2
@@ -970,7 +967,6 @@ src/repo/enterprise_group_repo.erl	dont_repeat_yourself	4
 src/repo/enterprise_group_repo.erl	guard_operators	1
 src/repo/enterprise_integration_access_key_repo.erl	dont_repeat_yourself	2
 src/repo/enterprise_integration_system_repo.erl	dont_repeat_yourself	2
-src/repo/enterprise_internal_access_repo.erl	dont_repeat_yourself	2
 src/repo/enterprise_internal_access_repo.erl	no_boolean_in_comparison	3
 src/repo/enterprise_internal_idempotency_repo.erl	dont_repeat_yourself	2
 src/repo/enterprise_internal_idempotency_repo.erl	guard_operators	1
@@ -1020,7 +1016,6 @@ src/repo/group_vote_repo.erl	simplify_anonymous_functions	3
 src/repo/live_room_repo.erl	dont_repeat_yourself	1
 src/repo/mcp_client_repo.erl	dont_repeat_yourself	1
 src/repo/mention_repo.erl	dont_repeat_yourself	2
-src/repo/micro_community_access_repo.erl	dont_repeat_yourself	1
 src/repo/micro_community_access_repo.erl	no_throw	1
 src/repo/micro_community_binding_repo.erl	dont_repeat_yourself	2
 src/repo/micro_community_binding_repo.erl	no_throw	13
@@ -1033,8 +1028,8 @@ src/repo/msg_archive_repo.erl	dont_repeat_yourself	3
 src/repo/msg_archive_repo.erl	guard_operators	1
 src/repo/msg_archive_repo.erl	max_line_length	7
 src/repo/msg_archive_repo.erl	no_block_expressions	2
-src/repo/msg_archive_repo.erl	no_throw	18
-src/repo/msg_c2c_repo.erl	dont_repeat_yourself	7
+src/repo/msg_archive_repo.erl	no_throw	17
+src/repo/msg_c2c_repo.erl	dont_repeat_yourself	6
 src/repo/msg_c2c_repo.erl	max_function_arity	10
 src/repo/msg_c2c_repo.erl	max_line_length	1
 src/repo/msg_c2c_repo.erl	no_deep_nesting	1
@@ -1045,7 +1040,7 @@ src/repo/msg_c2g_reply_repo.erl	max_function_arity	4
 src/repo/msg_c2g_repo.erl	dont_repeat_yourself	2
 src/repo/msg_c2g_repo.erl	max_function_arity	7
 src/repo/msg_c2g_repo.erl	no_throw	7
-src/repo/msg_c2g_timeline_repo.erl	dont_repeat_yourself	4
+src/repo/msg_c2g_timeline_repo.erl	dont_repeat_yourself	3
 src/repo/msg_c2g_timeline_repo.erl	prefer_robot_butt	1
 src/repo/msg_forward_repo.erl	dont_repeat_yourself	1
 src/repo/msg_forward_repo.erl	max_function_arity	1

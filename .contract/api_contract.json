@@ -6322,13 +6322,13 @@
       {
         "action": "journal_action_accepted",
         "sources": [
-          "src/msg_journal_c2c_action_revoke_edit.erl:384"
+          "src/msg_journal_c2c_action_revoke_edit.erl:385"
         ]
       },
       {
         "action": "journal_action_rejected",
         "sources": [
-          "src/msg_journal_c2c_action_revoke_edit.erl:397"
+          "src/msg_journal_c2c_action_revoke_edit.erl:398"
         ]
       },
       {
