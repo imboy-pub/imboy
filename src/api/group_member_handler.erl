@@ -219,6 +219,8 @@ join_with_capacity(Req0, Gid, Gid2, MemberUids, JoinMode2, JoinAuthorization) ->
                                         <<"workspace_membership_required：群成员必须先是该工作区的 active 工作区成员"/utf8>>,
                                         409
                                     );
+                                {error, group_capacity_reached} ->
+                                    elib_response:error(Req0, <<"群成员已满"/utf8>>, 409);
                                 {error, 980} ->
                                     %% V3-F3：归档工作区新入群拒绝（T7 写守卫同语义）
                                     elib_response:error(
