@@ -15,7 +15,7 @@
 -export([do_verify_sign/4]).
 -export([verify_token/1, verify_seat_token/1]).
 -export([verify_web_token/1, verify_web_refresh_token/1, web_session_valid/4]).
--export([parse_authorization_header/1]).
+-export([parse_authorization_header/1, native_journal_identity/1]).
 -export([remove_last_forward_slash/1]).
 -export([strip_version_prefix/2]).
 -export([condition/5]).
@@ -72,22 +72,14 @@ verify_sign(Req, Env) ->
     end.
 
 request_sign_key(OS, Version, Package, #{jwt_purpose := rtc_native}) ->
-    case application:get_env(imboy, journal_rtc_enabled, false) of
-        true ->
-            %% The existing signature contract remains unchanged. Use explicitly
-            %% configured RTC app keys so this endpoint can verify without PG.
-            Keys = application:get_env(imboy, journal_rtc_http_signing_keys, #{}),
-            case is_map(Keys) of
-                true ->
-                    case maps:get({Package, OS, Version}, Keys, undefined) of
-                        Key when is_binary(Key), byte_size(Key) >= 32 -> Key;
-                        _ -> undefined
-                    end;
-                false ->
-                    undefined
+    case application:get_env(imboy, journal_rtc_http_signing_keys, #{}) of
+        Keys when is_map(Keys) ->
+            case maps:get({Package, OS, Version}, Keys, undefined) of
+                Key when is_binary(Key), byte_size(Key) >= 32 -> Key;
+                _ -> undefined
             end;
         _ ->
-            app_version_ds:sign_key(OS, Version, Package)
+            undefined
     end;
 request_sign_key(OS, Version, Package, _) ->
     app_version_ds:sign_key(OS, Version, Package).
@@ -222,17 +214,21 @@ web_session_valid(_, _, _, _) ->
     false.
 
 verify_bound_token(Id, Did, Ep) ->
-    case user_device_ds:is_active_native(Id, Did) of
-        true ->
-            case auth_session_ds:revoked(Id, Ep) of
-                true ->
-                    {error, ?ERR_TOKEN_INVALID, <<"会话已吊销，请重新登录"/utf8>>};
-                false ->
-                    {ok, Id, Did}
+    case user_device_ds:native_status(Id, Did) of
+        active ->
+            case auth_session_ds:epoch_status(Id, Ep) of
+                revoked -> {error, ?ERR_TOKEN_INVALID, <<"会话已吊销，请重新登录"/utf8>>};
+                active -> {ok, Id, Did};
+                unavailable -> authority_unavailable()
             end;
-        false ->
-            {error, ?ERR_TOKEN_INVALID, <<"设备已被移除，请重新登录"/utf8>>}
+        revoked ->
+            {error, ?ERR_TOKEN_INVALID, <<"设备已被移除，请重新登录"/utf8>>};
+        unavailable ->
+            authority_unavailable()
     end.
+
+authority_unavailable() ->
+    {error, ?ERR_SERVICE_UNAVAILABLE, <<"service_unavailable">>}.
 
 %% @doc 解析 Authorization 头
 %% 支持 Bearer 开头的 token，自动截断前缀
@@ -361,6 +357,8 @@ do_authorization(Authorization, Req, Env) ->
         {error, Code, Msg} ->
             Req1 =
                 case {maps:get(jwt_purpose, RouteOpts, human), Code} of
+                    {_, ?ERR_SERVICE_UNAVAILABLE} ->
+                        elib_response:error_with_status(Req, 503, Msg, Code);
                     {web_human, _} ->
                         elib_response:error_with_status(Req, 401, Msg, Code);
                     %% MFS3-F01/F02：token 过期(705)/无效(706)与 401 同属
@@ -403,12 +401,15 @@ web_journal_identity(_, State) ->
 %% This identity can only enter the RTC handler. Journal room issuance also
 %% requires matching live WS grants and an ordered revocation check.
 verify_rtc_http_token(Authorization) ->
-    case application:get_env(imboy, journal_rtc_enabled, false) of
-        true -> rtc_http_identity(parse_authorization_header(Authorization));
-        _ -> verify_token(Authorization)
+    case native_journal_identity(Authorization) of
+        {ok, Identity} -> {rtc_identity, Identity};
+        Error -> Error
     end.
 
-rtc_http_identity(Token) ->
+-spec native_journal_identity(binary() | undefined) ->
+    {ok, map()} | {error, integer(), binary()}.
+native_journal_identity(Authorization) ->
+    Token = parse_authorization_header(Authorization),
     Key = config_ds:env(jwt_key, <<>>),
     case imboy_jwt:verify(Token, Key) of
         {ok,
@@ -429,7 +430,7 @@ rtc_http_identity(Token) ->
             is_integer(Exp),
             byte_size(Key) >= 32
         ->
-            {rtc_identity, #{
+            {ok, #{
                 current_uid => Uid,
                 auth_did => Did,
                 journal_session_id => binary:encode_hex(crypto:hash(sha256, Token)),

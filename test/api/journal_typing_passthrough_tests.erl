@@ -13,9 +13,11 @@
 %%% 分派链上的外部依赖逐一 meck（纯函数直跑）。
 %%%===================================================================
 
-%% 白名单谓词：仅 c2c/message_input 放行。
+%% C2C typing and the WAL-backed device ACK are admitted.
 journal_allowed_action_whitelist_test() ->
     ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_input">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"device_ack">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2g">>, <<"device_ack">>)),
     ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_revoke">>)),
     ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_read">>)),
     ?assertNot(message_router_logic:journal_allowed_action(<<"c2g">>, <<"message_input">>)),
@@ -24,6 +26,19 @@ journal_allowed_action_whitelist_test() ->
     ?assertNot(message_router_logic:journal_allowed_action(<<"C2C">>, <<"message_input">>)).
 
 %% journal_restricted 会话 + 心跳 active：typing 帧放行，经 c2c_input 内存中继。
+restricted_pg_delivery_ack_returns_correlated_retryable_error_test() ->
+    State = restricted_state(5),
+    Frame = {text, <<"CLIENT_ACK,C2G,group-receipt,did-5">>},
+    {reply, {text, Reply}, _, hibernate} = websocket_handler:websocket_handle(Frame, State),
+    ?assertMatch(
+        #{
+            <<"type">> := <<"CLIENT_ACK_ERROR">>,
+            <<"in_reply_to">> := <<"group-receipt">>,
+            <<"reason">> := <<"ack_persistence_failed">>
+        },
+        jsone:decode(Reply)
+    ).
+
 restricted_typing_frame_is_relayed_test() ->
     with_frame_mocks(
         fun() ->

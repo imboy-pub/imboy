@@ -44,7 +44,7 @@ http_revoked_device_token_rejected_test_() ->
                 end}
             ]},
             {user_device_ds, [
-                {'is_active_native', 2, fun(?UID, ?DID) -> false end}
+                {'native_status', 2, fun(?UID, ?DID) -> revoked end}
             ]}
         ],
         fun() ->
@@ -64,10 +64,10 @@ http_active_device_token_accepted_test_() ->
                 end}
             ]},
             {user_device_ds, [
-                {'is_active_native', 2, fun(?UID, ?DID) -> true end}
+                {'native_status', 2, fun(?UID, ?DID) -> active end}
             ]},
             {auth_session_ds, [
-                {'revoked', 2, fun(_Uid, _Ep) -> false end}
+                {'epoch_status', 2, fun(_Uid, _Ep) -> active end}
             ]}
         ],
         fun() ->
@@ -218,9 +218,9 @@ ws_access_token_accepted_test_() ->
                 {'decrypt_token', 1, fun(<<"tk">>) -> {ok, ?UID, ?EXP, <<"tk">>, ?DID, 1} end}
             ]},
             {auth_session_ds, [
-                {'revoked', 2, fun(_Uid, _Ep) -> false end}
+                {'epoch_status', 2, fun(_Uid, _Ep) -> active end}
             ]},
-            {user_device_ds, [{'is_active_native', 2, fun(?UID, ?DID) -> true end}]}
+            {user_device_ds, [{'native_status', 2, fun(?UID, ?DID) -> active end}]}
         ],
         fun() ->
             {cowboy_websocket, req, State, _Opt} = ws_auth(<<"tk">>),
@@ -237,7 +237,7 @@ ws_revoked_device_rejected_test_() ->
             {token_ds, [
                 {'decrypt_token', 1, fun(<<"tk">>) -> {ok, ?UID, ?EXP, <<"tk">>, ?DID, 1} end}
             ]},
-            {user_device_ds, [{'is_active_native', 2, fun(?UID, ?DID) -> false end}]},
+            {user_device_ds, [{'native_status', 2, fun(?UID, ?DID) -> revoked end}]},
             ws_cowboy_mock()
         ],
         fun() ->

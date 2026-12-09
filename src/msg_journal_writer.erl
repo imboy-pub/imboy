@@ -15,8 +15,7 @@ result that may be used as the durable SERVER_ACK boundary.
     append_context_with_lease/4,
     append_group_text/4,
     c2c_partition_key/2,
-    c2c_idempotency_key/3,
-    enabled/0
+    c2c_idempotency_key/3
 ]).
 -export_type([event/0]).
 
@@ -141,7 +140,7 @@ append_group_text_with_meta(
     Partition = msg_archive_repo:conv_key(<<"c2g">>, Actor, Group),
     %% The PostgreSQL recipient snapshot uses a single C2G message-ID namespace.
     %% Keep it global in the WAL while binding retries to the full event body.
-    EventId = <<"c2g:", (binary:encode_hex(crypto:hash(sha256, Id)))/binary>>,
+    EventId = msg_journal_c2g_device_ack:message_event_id(Id),
     Event = #{
         event_id => EventId,
         idempotency_key => EventId,
@@ -347,13 +346,6 @@ c2c_partition_key(FromUid, ToUid) when
     FromUid =/= ToUid
 ->
     msg_archive_ds:conv_key_c2c(FromUid, ToUid).
-
-%% #145 全链唯一使能开关（与 imboy_app:journal_enabled/0 同源判定）：关闭时
-%% cutover 路由直落 legacy，不得触碰 journal 任何入口——cluster gen_server
-%% 未启动即 noproc。开启但集群未就绪仍走 fail-closed（unavailable）。
--spec enabled() -> boolean().
-enabled() ->
-    application:get_env(imboy_journal, enabled, false).
 
 %% Stable producer-scoped retry identity. Sender device is included so two
 %% authenticated devices cannot accidentally share a client message namespace.

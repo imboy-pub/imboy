@@ -1281,5 +1281,1000 @@
     },
     "e2ee": "TODO（属主标记）— 密码学信封设计另立项",
     "verification_gate": "短停库探针 + WS 清单 BLOCKED 行改 PASS + pg30-actions-window-receipt.json"
+  },
+  "production_closeout_20261209": {
+    "stage": "WORKTREES_RESTORED_AND_FOCUSED_REGRESSION",
+    "f_m10_01": "BLOCKED_PENDING_END_TO_END_RECONCILIATION",
+    "candidate": {
+      "backend": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+      "journal": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+      "journal_pin": "61420afc57b3a0dd72837578c0ecb0c0e47edb66",
+      "flutter": "eec52b48659f5982f205b21be02d1d87d281a1de"
+    },
+    "wip": "Backend stash 8b91fdf19 (nine tracked files) retained without application; lease/routing safeguards and TTL tests overlap current main. No Journal stash found.",
+    "verification": [
+      {
+        "command": "git ls-remote <remote> refs/heads/main",
+        "exit": 0
+      },
+      {
+        "command": "OTP28 erlc -DTEST; eunit:test([offline_pull_retry_tests,msg_store_worker_scheduling_tests], [verbose])",
+        "exit": 0,
+        "passed": 14,
+        "skipped": 0,
+        "evidence": "../f-m10-01-focused.BxwADj/eunit-test.log",
+        "scope": "Focused EUnit with newly compiled affected modules and existing dependency beams. First manual build lacked TEST export; retained in eunit.log."
+      }
+    ],
+    "next": "Isolated PG and real clients. Above-threshold C2C burst with slow and disconnected receiver devices. Join COMMITTED, DELIVERED, CLIENT_ACK, final visible IDs and PROJECTED by recipient, device, message ID and conversation sequence. Require zero missing or duplicate visible IDs and no cross-device ACK suppression. Preserve M10 PASS_WITH_FINDINGS."
+  },
+  "f_m10_01_candidate_device_audit_20261209": {
+    "result": "BLOCKED_SLOW_DEVICE_AUTOMATIC_REPLAY_EMPTY_BEFORE_PROJECTION",
+    "candidate": {
+      "backend": "25b311c90",
+      "journal_pin": "61420af",
+      "journal_main": "6d80d2319",
+      "flutter": "eec52b486"
+    },
+    "scope": "Isolated PG18 and Xiaomi MI 8 UD; no PostgreSQL outage in this stage. Runtime-only rate headroom for synthetic burst; per-socket direct budget set to 16 for slow leg. Flutter archive with scratch integration probes.",
+    "reconnect": {
+      "committed_server_ack": 5001,
+      "projected": 5001,
+      "device_ack": 5001,
+      "native_visible": 5001,
+      "conv_seq": [
+        10,
+        5010
+      ],
+      "missing": 0,
+      "duplicate_visible": 0,
+      "seq_mismatches": 0,
+      "ws_frames": 1051,
+      "ws_unique": 1051,
+      "offline_insertions": 2052,
+      "offline_unique": 2052,
+      "transport_unattributed": 1898
+    },
+    "slow_socket": {
+      "command": "bash run-slow.sh; flutter test f_m10_native_slow_probe_test.dart; export-slow-ledger.sh; reconcile.py",
+      "harness_exit": 0,
+      "automatic_delivery_verdict": "FAIL",
+      "committed": 96,
+      "direct": 16,
+      "deferred": 80,
+      "notify_sent": 1,
+      "notify_coalesced": 79,
+      "first_pull_http_status": 200,
+      "first_pull_rows": 0,
+      "projected_before_manual_nudge": 96,
+      "device_ack_before_manual_nudge": 16,
+      "diagnostic_manual_nudge_after_projection": {
+        "committed_server_ack": 96,
+        "projected": 96,
+        "device_ack": 96,
+        "native_visible": 96,
+        "conv_seq": [
+          5011,
+          5106
+        ],
+        "missing": 0,
+        "duplicate_visible": 0,
+        "seq_mismatches": 0,
+        "ws_frames": 16,
+        "ws_unique": 16,
+        "offline_insertions": 80,
+        "offline_unique": 80,
+        "transport_unattributed": 0
+      }
+    },
+    "queue_clip": {
+      "command": "msg_c2c_repo:delete_overflow_msg/2 on isolated PG inventory",
+      "exit": 0,
+      "before": 5010,
+      "limit": 11,
+      "after": 5010,
+      "scope": "Executed with 5010 WAL-owned queued rows; no loss."
+    },
+    "commands": [
+      {
+        "command": "OTP28 IMBOYENV=local gmake compile",
+        "exit": 0,
+        "log": "backend-gmake.log"
+      },
+      {
+        "command": "flutter test f_m10_native_probe_test.dart; resume-disconnect.sh; export-ledger.sh; reconcile.py",
+        "exit": 0,
+        "log": "android-native.log"
+      },
+      {
+        "command": "read-wal.escript 5010",
+        "exit": 0,
+        "log": "read-wal-tail.log",
+        "limitation": "WAL payload prefix already reclaimed through checkpoint 5010. COMMITTED is measured at the WAL-only test cutover SERVER_ACK exit, not a second payload readback."
+      }
+    ],
+    "evidence": "../f-m10-01-native.QGk5E6",
+    "ledger_sha256": {
+      "fm10-20261209-reconciliation.tsv": "088e17f8ec12275fdff9d7beec1c17e8d7c668f747e132c562c843f1184ae741",
+      "fm10-slow-reconciliation.tsv": "f7526f13dada674008f63f75f8336539cc85a892df90edfddd2109836e53a568",
+      "slow-ack-before-diagnostic-nudge.tsv": "f29ce0936720cc0e667f985bb4606ebbfee56c4818f08695d9a9a24bdf5b8418"
+    },
+    "next": "Repair notification/retry ordering so a budget-deferred message becomes pullable after materialization even after an early empty pull, with per-device bounded coalescing and no new messages. Repeat unchanged slow-device oracle without diagnostic nudge. Preserve historical M10 verdict."
+  },
+  "f_m10_01_slow_device_fix_20261209": {
+    "result": "PASS_SLOW_DEVICE_AUTOMATIC_REPLAY_LOCAL_CANDIDATE",
+    "candidate": {
+      "backend": "25b311c90 plus local diff (source hashes in fixed-source-sha256.txt)",
+      "journal_pin": "61420af",
+      "flutter": "eec52b486"
+    },
+    "implementation": "After journal C2C materialization commits, schedule existing per-device offline retry for backpressured connections; one projected notification slot per socket until the retry timer is consumed; release on socket teardown.",
+    "environment": "Isolated PG18, Xiaomi MI 8 UD, sender burst 96. Held the exact socket and materializer until the first offline page was observed at zero projected rows, then released materializer without client notification.",
+    "acceptance": {
+      "committed_server_ack": 96,
+      "projected": 96,
+      "device_ack": 96,
+      "native_visible": 96,
+      "conv_seq": [
+        5107,
+        5202
+      ],
+      "missing": 0,
+      "duplicate_visible": 0,
+      "seq_mismatches": 0,
+      "ws_frames": 16,
+      "ws_unique": 16,
+      "offline_insertions": 37,
+      "offline_unique": 37,
+      "transport_unattributed": 43,
+      "deferred_matched": 80,
+      "offline_ack_batch": 80,
+      "compared_by": [
+        "device",
+        "msg_id",
+        "conv_seq"
+      ],
+      "first_pull_rows": 0,
+      "projected_at_first_pull": 0,
+      "new_messages_after_burst": 0,
+      "manual_nudges": 0
+    },
+    "validation": [
+      {
+        "command": "OTP28 IMBOYENV=local gmake compile",
+        "exit": 0,
+        "log": "backend-projection-fix-gmake.log"
+      },
+      {
+        "command": "eunit:test([offline_pull_retry_tests,msg_store_worker_scheduling_tests],[verbose])",
+        "exit": 0,
+        "pass": 15,
+        "skip": 0,
+        "log": "after-fix-focused.log"
+      },
+      {
+        "command": "bash run-fixed.sh; flutter test f_m10_native_fixed_probe_test.dart; export-fixed-ledger.sh; reconcile.py",
+        "exit": 0,
+        "logs": [
+          "fixed-driver.log",
+          "android-fixed-retry.log",
+          "backend-fixed-runtime.log"
+        ]
+      }
+    ],
+    "evidence": "../f-m10-01-native.QGk5E6",
+    "ledger_sha256": "32f2a255c9b9736ce85fb1bbf06ff305d223ef10b16fae24c682de316817aa77",
+    "next": "Review local fix and downstream multi-node/final candidate impact before the unified PG30 qualification. Keep historical M10 PASS_WITH_FINDINGS and the pre-fix slow-device FAIL."
+  },
+  "f_m10_01_cross_node_and_web_flag_20261209": {
+    "slow_device_cross_node": "PASS_LOCAL_CANDIDATE",
+    "candidate": {
+      "backend": "25b311c90 + previously recorded slow-device fix",
+      "journal_pin": "61420af",
+      "flutter": "eec52b486"
+    },
+    "topology": {
+      "projection_and_materialization": "fm10proj@127.0.0.1",
+      "xiaomi_websocket": "fm10ws@127.0.0.1",
+      "third_voter": "fm10raft@127.0.0.1",
+      "database": "rtc_cross_fm10 isolated cloned PG18"
+    },
+    "acceptance": {
+      "committed_server_ack": 96,
+      "projected": 96,
+      "device_ack": 96,
+      "native_visible": 96,
+      "conv_seq": [
+        5203,
+        5298
+      ],
+      "missing": 0,
+      "duplicate_visible": 0,
+      "seq_mismatches": 0,
+      "ws_frames": 16,
+      "ws_unique": 16,
+      "offline_insertions": 80,
+      "offline_unique": 80,
+      "transport_unattributed": 0
+    },
+    "first_pull": {
+      "http_success": true,
+      "rows": 0,
+      "projected_rows": 0,
+      "deferred": 80
+    },
+    "after_projection": {
+      "new_messages": 0,
+      "manual_nudges": 0,
+      "device_offline_ack_batch": 80,
+      "projector_checkpoint": 96
+    },
+    "validation": [
+      {
+        "command": "run-cross.sh + Flutter Xiaomi integration runner + export-cross-ledger.sh + reconcile.py",
+        "exit": 0,
+        "logs": [
+          "cross-driver-retry.log",
+          "android-cross.log",
+          "node-2.log"
+        ],
+        "first_attempt": "Previously minted fixture sender token returned 401 before any burst; refreshed and retried the same device run."
+      },
+      {
+        "command": "OTP28 IMBOYENV=local gmake compile; eunit:test([msg_journal_ws_session_tests,web_human_ws_tests],[verbose])",
+        "exit": 0,
+        "passed": 17,
+        "logs": [
+          "web-c2c-no-flag-compile.log",
+          "web-c2c-no-flag-eunit.log"
+        ]
+      }
+    ],
+    "web_c2c_flag": "Removed journal_web_c2c_receive_enabled in local source after the cluster replay. Dedicated tenant, WebSocket purpose, device and session identity, lease, and authorization checks remain required. Focused EUnit only; final candidate client and outage gates remain.",
+    "evidence": "../f-m10-01-cross.nPVzeK",
+    "ledger_sha256": "83f18cccae255e3041fb1e30d1ed2b36c1cd38ee825298d315bf5c8c8cc5b4b8",
+    "next": "Remove remaining Journal/C2G/RTC application feature gates in ownership order. Verify safe handling of unowned conversations, established/revoked leases and RTC native signing before unified 1800s candidate qualification."
+  },
+  "zero_business_switches_core_routes_20261209": {
+    "result": "PASS_FOCUSED_LOCAL_VERIFICATION",
+    "production_gate": "BLOCKED_PENDING_SAME_CANDIDATE_UNIFIED_1800S",
+    "candidate": {
+      "backend": "25b311c90 + local changes",
+      "journal_main": "6d80d2319",
+      "journal_pin": "61420af",
+      "flutter": "eec52b486"
+    },
+    "removed": [
+      "journal_c2g_enabled",
+      "journal_c2g_self_leave_enabled",
+      "imboy_journal.enabled",
+      "journal_rtc_enabled"
+    ],
+    "routes": [
+      "C2G send and native self-leave require prepared WAL ownership and authorized proof; unowned, unsupported and unavailable are rejected without PG legacy send/self-leave.",
+      "C2C reliable sends no longer use PG fallback for unowned partitions.",
+      "Backend always starts Journal and supervises the projector; mode/data_dir/topology remain required.",
+      "RTC signaling requires a session-bound Journal path; room join requires the dedicated signature key and signed native identity, and unsupported room kinds reject without the old room path."
+    ],
+    "validation": [
+      {
+        "command": "OTP28 IMBOYENV=local gmake compile",
+        "exit": 0,
+        "log": "zero-switch-final-compile.log"
+      },
+      {
+        "command": "OTP28 eunit:test(C2G routing, Journal lease, C2C cutover, release lifecycle, RTC signaling and transitions)",
+        "exit": 0,
+        "passed": 33,
+        "log": "zero-switch-final-eunit-test-hooks.log"
+      },
+      {
+        "command": "OTP28 eunit:test(rtc_room_handler_tests)",
+        "exit": 0,
+        "passed": 2,
+        "log": "rtc-room-signature.log"
+      },
+      {
+        "command": "Fresh loopback OTP VM: imboy_app:start_journal(), imboy_journal:health(), read wal-v1 format marker with no enabled setting",
+        "exit": 0,
+        "log": "mandatory-journal-boot.log"
+      }
+    ],
+    "source_sha256": {
+      "config/sys.config.example": "89a8340d1f0c2a835ebcdcb01eeef3a0f83a05806a23329e28f1a8c29f321493",
+      "src/api/auth_middleware_api_v1.erl":
+        "dd5b61d36ecc3e6f680708a838a0c73e23937157dd7c31f488e1dbe201370624",
+      "src/api/group_member_handler.erl": "1770200233478115507e1b6a0520b23cd4ec5a42f688e321c1274cc198bd421e",
+      "src/api/rtc_room_handler.erl": "aba13a62999edef8284bdedf3ccfa83fe50cc6fe8faeb6b71adba69210d2120f",
+      "src/api/websocket_handler.erl": "b009b2b74ae8a6067953346d24c87d705a13aa0875003d571c1117cfc904fd03",
+      "src/ds/auth_ds.erl":
+        "df25a557c1d6e2a40bf0fe20d4635c451c69a9bb4c6edd00ba6fb53d9e0e200a",
+      "src/ds/msg_store_worker.erl": "3df424278cfef206e285131c46b17a965f2b5898bcf392b938ee27494b015d94",
+      "src/imboy_app.erl": "c7ee4cd7d3a67224a7284a0db7c4d88530701744610afce63880a1832db10c44",
+      "src/imboy_sup.erl": "bbb15a3080ee0acac44d3e623c54a303526414920f04aeecace3450505598b7c",
+      "src/lib/imboy_syn.erl": "0fa4717f3264a9699f924201dbe53560adb5d320b646e475e95a4e2fd03badf7",
+      "src/logic/message_router_logic.erl": "c9b3a81c7b5b3351a29ec085f6e2f3928e17b076ad80124916e88e8022e9fae6",
+      "src/logic/msg_c2c_logic.erl": "b9b45bda7779d5048391217ee48237f3b88fde0f2429fa2c70d15f779b458937",
+      "src/logic/msg_c2g_logic.erl": "960280e18d57cec75273a2940f39685395a7c57aed82aea24d3c696d64cec165",
+      "src/logic/webrtc_ws_logic.erl": "5578ec955d8e94c7fa3bdb58807a290b64315d9f24c2657a0521b4ebf4833812",
+      "src/msg_journal_c2g_leave.erl": "218436c126612e7867977feda90240e1de94407d4ec0f04b9f69ed28b0b369a3",
+      "src/msg_journal_c2g_send.erl": "a1bf6de7d81fea4eebcdd6b5bcd2bc40e090f65129e8b0691338f4cff20b99ef",
+      "src/msg_journal_writer.erl": "15cda4c446e2c2157ed6cbde4327762e35928bc91be3cb97dfaaff31378a074c",
+      "src/msg_journal_ws_session.erl": "5b576ccac0bb35ed4aeb00648379dc7025bbdb6ceb6b82721f6487bee14bad85",
+      "src/repo/msg_journal_c2g_cutover_repo.erl": "db9a4360679fb81723672bf16dd35fb9536c391b56b47911055389d14de17919",
+      "src/repo/msg_journal_lease_repo.erl": "1bebea1f9390052c9863319d33ff9b12bd86ddefe615ab919754ea18322c1ed9"
+    },
+    "evidence": "../zero-business-switches.vrEzKL",
+    "remaining": "Validate onboarding/cutover inventory for preexisting and new conversations before rollout, remaining reliable action/ACK routes and same-candidate 1800s exercise. RTC configured signing keys and physical audibility are release gates. Historical M10 and prior candidate receipts unchanged."
+  },
+  "wal_cutover_and_device_ack_20261209": {
+    "result": "BLOCKED_AUTOMATIC_CUTOVER_AND_REMAINING_ACTIONS",
+    "candidate": {
+      "backend": "25b311c90 + current PG30 WIP",
+      "journal_pin": "61420af",
+      "flutter": "eec52b486"
+    },
+    "c2c": [
+      {
+        "mode": "existing",
+        "msg_id": "walown-20261209-existing",
+        "receiver": 128006373247289344,
+        "device": "rtc-s5-b1",
+        "committed": true,
+        "delivered": true,
+        "client_ack": true,
+        "conv_seq": 5203
+      },
+      {
+        "mode": "unowned",
+        "msg_id": "walown-20261209-unowned",
+        "receiver": 128135051933386752,
+        "device": "wal-new-peer",
+        "reject": "service_unavailable"
+      },
+      {
+        "mode": "activated",
+        "msg_id": "walown-20261209-activated",
+        "receiver": 128135051933386752,
+        "device": "wal-new-peer",
+        "committed": true,
+        "delivered": true,
+        "client_ack": true,
+        "conv_seq": 1
+      }
+    ],
+    "cutover": "Existing mapping accepted at conv_seq 5203. New fixture pair initially rejected, zero msg_store/staging rows; explicit PG prepare/activate + Ra activate bootstrapped seq 1. C2C and C2G cutover primitives exist, but source audit found no automatic creation/backfill coordinator. C2G runtime cutover still pending on this candidate.",
+    "device_ack": "Admitted existing WAL device_ack through the journal-restricted WebSocket allowlist after existing lease check. Same frame retried with PG down: two device_ack_confirm frames. Devack partition PG checkpoint 1 and per-device cursor acked_seq=1 on recovered, freshly migrated isolated destination. Driver returned 1 because original container had auto-remove; replacement PG uses persistent volume. Original fixture PG projection rows cannot be rechecked, and this does not count as same-PG recovery or the unified outage run.",
+    "remaining_actions": "Legacy C2G edit/revoke/read and standard CLIENT_ACK persistence still have PG paths; C2C canonical WAL actions beyond device_ack are not admitted through the outage WebSocket allowlist; #223 durable S2C remains open. C2S sync is a read path; do not count ephemeral streams or no-op acknowledgements as durable.",
+    "validation": [
+      {
+        "command": "OTP28 IMBOYENV=local gmake compile",
+        "exit": 0,
+        "log": "device-ack-compile.log"
+      },
+      {
+        "command": "probe.py existing/unowned/activated and SELECT msg_store/msg_store_staging",
+        "exit": 0,
+        "logs": [
+          "existing.json",
+          "unowned.json",
+          "activated.json",
+          "no-fallback.tsv"
+        ]
+      },
+      {
+        "command": "ack-outage.py against owned PG18; replacement migration and recovered cursor SELECT",
+        "exit": 1,
+        "logs": [
+          "ack-outage.log",
+          "recovery-migration.log",
+          "ack-recovered-ledger.tsv"
+        ]
+      },
+      {
+        "command": "OTP28 EUnit journal_typing_passthrough_tests + msg_journal_device_ack_tests, with typing coalescing disabled in fixture VM",
+        "exit": 0,
+        "passed": 19,
+        "log": "eunit-final.log"
+      }
+    ],
+    "evidence": "../wal-ownership.z8NfLv",
+    "next": "Wire retry-safe normal-lifecycle WAL cutover for C2C and privileged batch/onboarding cutover for C2G; verify owner and source fences before shipping. Integrate remaining action/ACK handlers and retest all on the frozen candidate before the 1800s run."
+  },
+  "c2c_automatic_cutover_and_c2g_receipts_20261209": {
+    "result": "PASS_C2C_CUTOVER_AND_C2G_FOCUSED",
+    "production_gate": "BLOCKED_REMAINING_RELIABLE_ACTIONS_AND_ACK",
+    "candidate": {
+      "backend": "25b311c90 + local PG30 changes",
+      "journal_pin": "61420af",
+      "flutter": "eec52b486"
+    },
+    "c2c": "Authorized first text/quote can activate a new partition after positive Ra unowned and existing peer lease. No activation is attempted on a restricted connection or ambiguous lookup. Existing SQL fence is reused; retired epochs deny activation. Operator backfill/2 uses a bounded keyset page, visits archived, queued and staged origins, and reports last successful cursor on error.",
+    "c2c_evidence": "Committed PG fence at historical high-water 7 while Ra still unowned. Batch resumed twice with same origin 8. Real WS first send to cold new pair auto-activated at seq 1. Both received matching direct message and CLIENT_ACK_CONFIRM, plus matched PG msg_store rows and projector checkpoints. No old business PG writer on the new route.",
+    "c2g_evidence": "Persistent-volume PG18 used existing privileged prepare_tx and Ra activation. Group 992100 accepted and delivered sequences 1 through 4. Early ACK false success reproduced (original seq 1 timeline false), then fixed. Corrected seq 4 rejects ACK while projector paused; after projection repeat ACK returns confirm and receiver timeline true. Short genuine PG stop/resume: seq 3 normal ACK returns correlated CLIENT_ACK_ERROR; retry after resume confirms and timeline true. Read Action during stop returns service_unavailable; C2G CLIENT_ACK remains per-user in projection, not durable per-device in WAL.",
+    "tests": [
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "compile-final-candidate.log"
+      },
+      {
+        "command": "EUnit C2C activation/cutover + restricted WS gate",
+        "exit": 0,
+        "passed": 26,
+        "log": "eunit-final-all.log"
+      },
+      {
+        "command": "EUnit group ACK and routing",
+        "exit": 0,
+        "passed": 6,
+        "log": "eunit-group-ack.log"
+      },
+      {
+        "command": "C2G and C2C isolated real WS probes; replacement persistent PG short stop/retry; pause materializer and retry ACK",
+        "exit": 0,
+        "logs": [
+          "batch.log",
+          "existing.json",
+          "activated.json",
+          "group.json",
+          "ledger.tsv",
+          "c2g-down-retry.log",
+          "c2g-final-ledger.tsv",
+          "c2g-early-ack.log",
+          "c2g-early-ack-ledger.tsv"
+        ]
+      }
+    ],
+    "evidence": "../c2c-cutover.KsWxvm",
+    "code_fingerprints": {
+      "src/logic/msg_journal_c2c_cutover.erl": "4e36453d03c986c1800c3d0f9a99ebefd132c8f7db5bee64a492d748564d19e5",
+      "src/repo/msg_journal_c2c_cutover_repo.erl": "8b1cc59f965350072215d52c8657f0ebaf1da6c2d6e7a15a82d8b410b6555565",
+      "src/logic/msg_c2c_logic.erl": "0e9c690a8a5968f4ea882396079001a6393db2d63f30ea47b37733decd82ead7",
+      "src/api/websocket_handler.erl": "d83d8ac32ced7386818e0a5d4791204931b397df24bee4900940757937a88a73",
+      "src/repo/msg_c2g_timeline_repo.erl": "8b11748a71a26fc2a842c578fb27e2cf87dd9be445def2c26989270c3a1ba390"
+    },
+    "remaining": "C2G read/edit/revoke still lack verified WAL acceptance; normal delivery ACKs are not converted into durable per-device WAL receipts by the retry fix. Close remaining C2C action routing and issue #223 durable S2C, then freeze same candidate. No production backfill or 1800-second window in this stage."
+  },
+  "c2g_per_device_wal_ack_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Both worktrees have uncommitted changes. Isolated boot explicitly loaded Journal v18 from worktree. Backend dependency pin unchanged.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed": 6,
+        "log": "journal-group-eunit.log"
+      },
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "backend-compile-wire-final.log"
+      },
+      {
+        "command": "python probe.py <owned persistent PostgreSQL container ID>",
+        "exit": 0,
+        "log": "probe.log",
+        "observed_stopped_seconds": 1.058
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1: C2G timeline, per-device rows, both projector checkpoints",
+        "exit": 0,
+        "log": "ledger.tsv"
+      }
+    ],
+    "verified": "Message co-20261209-group-ack-v18 committed and delivered with conv_seq=1 to co-b and co-b-second. Both receipt IDs returned while PG was stopped. Same-device retry returned the same receipt. Named-volume PG recovered with two exact device rows and checkpoints c2g:992200=1 and c2gack:992200=2. Legacy timeline client_ack remained false.",
+    "remaining": "C2G read/edit/revoke, ordinary client ACK integration and offline receipt metadata, post-rejoin generation evidence, remaining C2C Action and #223 reliable S2C are pending. No candidate freeze or uniform 1800-second run."
+  },
+  "c2g_native_ack_and_generation_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Uncommitted Backend and Journal v19, isolated boot overrides Backend unchanged pin.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 and OTP29 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed_each": 6,
+        "logs": [
+          "journal-generation-otp28.log",
+          "journal-generation-otp29.log"
+        ]
+      },
+      {
+        "command": "OTP28 gmake compile; erlc v2_frame_e2e_tests.erl",
+        "exit": 0,
+        "log": "backend-client-ack-compile.log"
+      },
+      {
+        "command": "python native-probe.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "native-probe.log",
+        "observed_pg_stopped_seconds": 1.049
+      },
+      {
+        "command": "python generation-probe.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "generation-probe.log"
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1 device receipt, timeline, checkpoint reconciliation",
+        "exit": 0,
+        "log": "generation-ledger.tsv"
+      }
+    ],
+    "result": "Existing CLIENT_ACK,C2G uses WAL and no PG receipt fallback. Sequence 2: two delivery confirmations and retry against stopped PG, two projected device rows. Revocation and rejoin both deny sequence 2 ACK; the rejoined member receives and confirms sequence 3. Checkpoints message=3 and receipts=5 including prior sequence 1 evidence; legacy timeline client_ack count remains zero.",
+    "remaining": "Current probe exercises the existing wire on real sockets, not the Xiaomi application. V2 fixture compiled only. C2G offline pull still PG-backed and cannot consume device receipts; pre-WAL history ACK is explicitly rejected by new WS route. C2G read/edit/revoke, remaining C2C Action and #223 reliable S2C remain pending. Candidate freeze and 1800-second run pending."
+  },
+  "c2g_offline_wal_replay_stage": {
+    "status": "BLOCKED",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28/29 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed_each": 6,
+        "logs": [
+          "journal-replay-otp28.log",
+          "journal-replay-otp29.log"
+        ]
+      },
+      {
+        "command": "RPC checkpoint_position and read_partition_page on persistent-PG isolated candidate",
+        "exit": 0,
+        "log": "replay-retention.log",
+        "result": "checkpoint 3; read from 1 returns sequence_reclaimed,3"
+      },
+      {
+        "command": "adb devices -l",
+        "exit": 0,
+        "result": "Xiaomi USB online; offline replay not exercised"
+      }
+    ],
+    "implementation": "Journal v20 adds an ordered replay eligibility check using the same lease, generation and committed delivery validation. Exact device receipt remains recognizable after its WAL body is reclaimed while target event data is available.",
+    "remaining": "Projection-based reclaim removes C2G message bodies before guaranteed device replay. Need replay retention and integration with authenticated offline paging, REST offline ACK, and existing client. C2G read/edit/revoke pending. No 1800-second rehearsal."
+  },
+  "c2g_wal_body_retention_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 and OTP29 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed_each": 6,
+        "logs": [
+          "retention-otp28.log",
+          "retention-otp29.log"
+        ]
+      },
+      {
+        "command": "python retention-probe.py <owned persistent PostgreSQL container>",
+        "exit": 0,
+        "log": "retention-probe.log",
+        "observed_pg_stopped_seconds": 1.182
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1 receipt and message checkpoint reconciliation",
+        "exit": 0,
+        "log": "retention-ledger.tsv"
+      }
+    ],
+    "verified": "Journal v21 protects newly admitted C2G bodies for one hour after ordered Ra admission. Projector checkpoint reached 4 before PG stopped; WAL still returned seq 4 with PG stopped. Two devices confirmed; retry did not add a row. Message and receipt checkpoints 4 and 7, old timeline client_ack=0 for seq 4.",
+    "remaining": "Existing reclaimed bodies cannot be recovered from WAL. Expired C2G bodies are reclaimed on a later checkpoint; idle expiry sweep and capacity qualification pending. Existing app offline endpoint and batch ACK still PG-backed; Xiaomi replay, generation end-to-end, read/edit/revoke and final outage gate remain pending. Journal v21 is loaded only in the isolated runtime, dependency pin unchanged."
+  },
+  "c2g_rest_batch_ack_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "backend-rest-ack-compile.log"
+      },
+      {
+        "command": "python rest-batch-probe.py <owned persistent PostgreSQL container>",
+        "exit": 0,
+        "log": "rest-batch-probe.log"
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1 receipt projection and legacy timeline reconciliation",
+        "exit": 0,
+        "log": "rest-batch-ledger.tsv"
+      }
+    ],
+    "verified": "Native REST C2G offline_ack uses a signed device identity and scoped Journal session lease. Real HTTP against isolated PG online: cross-device DID rejected; seq 5 and 6 batch and retry succeeded. Each ID projected one row for co-b only, old timeline client_ack unchanged. Checkpoints 6/9.",
+    "remaining": "Existing HTTP authorization still depends on PG and offline GET still uses PG data. Catch-up needs authenticated PG-down lease reuse and per-device Journal paging before Xiaomi acceptance. Idle expiry/capacity, C2G read/edit/revoke, 1800-second drill pending. Journal runtime loaded v21 WIP explicitly; pin unchanged."
+  },
+  "c2g_http_offline_lease_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "http-lease-compile.log"
+      },
+      {
+        "command": "python http-lease-probe.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "http-lease-probe.log"
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1 receipt projection reconciliation",
+        "exit": 0,
+        "log": "http-lease-ledger.tsv"
+      }
+    ],
+    "verified": "Dedicated native offline GET and ACK HTTP middleware reverify JWT and node-local device lease, with fresh Ra checks. After WS disconnect and PG stop, batch ACK seq 8/9 and retry succeeded. Ra session revocation during outage denied the same credential. PG recovery yielded one co-b receipt per ID and checkpoints 9/11; no legacy timeline client_ack writes.",
+    "remaining": "GET data path still PG-backed; WAL discovery and stable paging with device receipt filtering pending. Node-local lease requires prior issuance on same Backend node. Live expiry, cross-node reconnect, Xiaomi app, idle reclaim/capacity, C2G read/edit/revoke and 1800-second drill pending. Journal v21 loaded locally, pin unchanged."
+  },
+  "c2g_wal_offline_get_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "offline-get-compile.log"
+      },
+      {
+        "command": "OTP28 and OTP29 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed_each": 6,
+        "logs": [
+          "offline-discovery-otp28.log",
+          "offline-discovery-otp29.log"
+        ]
+      },
+      {
+        "command": "python offline-get-probe-v2.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "offline-get-probe-v2.log"
+      },
+      {
+        "command": "python offline-get-generation.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "offline-get-generation.log"
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1 receipt and projection reconciliation",
+        "exit": 0,
+        "log": "offline-get-ledger.tsv"
+      }
+    ],
+    "verified": "Native dedicated C2G offline GET discovers group ranges in Ra and reads retained WAL pages, checks the current member generation and exact device receipt. Isolated HTTP after projection and PG stop: disconnected device recovered seq 12/13 on distinct limit=1 pages, same batch ACK retried and both suppressed. During separate short stop, seq 14 disappeared upon revocation and remained hidden after rejoin; seq 15 visible then suppressed after ACK. PG projection shows one co-b-second receipt per seq 12/13/15, none for 14, old timeline ACK writes 0, checkpoints 15/16.",
+    "remaining": "Xiaomi USB visible; app journey not verified. Tests cover same-node leases and native dedicated route on Journal v22 local WIP; Backend pin unchanged. C2C/S2C remain existing paths and are explicitly marked unavailable if PG sections cannot load. Cross-node, expiry, idle reclaim and capacity, C2G read/edit/revoke pending. No 1800-second rehearsal."
+  },
+  "c2g_xiaomi_reconnect_preflight_stage": {
+    "status": "BLOCKED",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "adb devices -l; adb shell pm list packages",
+        "exit": 0,
+        "result": "MI 8 UD 45861a USB online, customer and QA packages installed. QA inbox has previous isolated UID 71001, which is absent in current isolated database. No account migration or target change performed."
+      },
+      {
+        "command": "python device-reconnect-preflight.py <owned persistent PostgreSQL container>",
+        "exit": 0,
+        "log": "device-reconnect-preflight.log",
+        "result": "HTTP offline 200 but WS reconnect 401 device_revoked after prior WS disconnect with PG down. PG restored."
+      }
+    ],
+    "blocker": "Native WS reconnect still checks PG via websocket_ds:auth_device before lease attach. Flutter treats 401 as reauthentication; automatic offline pull is triggered on WS recovery. No Xiaomi business session was connected to this candidate; no SQLite or UI acceptance rows.",
+    "remaining": "Use audited same-device signed lease and current Ra fences for PG-down WS reconnection without treating PG unavailability as device revocation. Bind synthetic device login to the isolated candidate, then exercise real-device replay. Cross-node, expiry, idle reclaim/capacity, read/edit/revoke and 1800-second gate pending."
+  },
+  "c2g_native_ws_reconnect_fix_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "ws-reconnect-compile.log"
+      },
+      {
+        "command": "python device-reconnect-fixed.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "device-reconnect-fixed.log"
+      },
+      {
+        "command": "python device-reconnect-expiry.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "device-reconnect-expiry.log"
+      }
+    ],
+    "verified": "WS distinguishes PG unavailable from authoritative revocation. Same-node reconnect reuses an existing signed native device lease and rechecks Ra before and after upgrade. Isolated PG down: 101 plus pong, Ra revocation denied with 503, 3s lease expiry denied with 503, invalid JWT signature rejected with 401. Temporary TTL restored and PG healthy.",
+    "remaining": "Xiaomi USB online but QA package still bound to a previous isolate account absent in this candidate. No app login or end-to-end SQLite ledger this round. Earlier C2G WAL pages, batch ACK and generation receipts reused. Cross-node lease reuse and device acceptance pending. No 1800-second rehearsal."
+  },
+  "c2g_xiaomi_qa_candidate_stage": {
+    "status": "BLOCKED",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "flutter test integration_test/rtc/pg30_c2g_native_probe_test.dart -d 45861a --flavor gzCustomer (isolated QA defines)",
+        "log": "android-c2g-qa.log",
+        "result": "QA app built/installed, synthetic login and initial WS connected, then post-reconnect background request returned 401 and reset the session. Test terminated after blocked stage."
+      },
+      {
+        "command": "python android-c2g-qa-driver.py <owned persistent PG container>",
+        "exit": 1,
+        "log": "android-c2g-qa-driver.log",
+        "result": "App row wait timed out; driver restored PG and USB reverse."
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1 compare timeline and device receipts",
+        "exit": 0,
+        "log": "android-c2g-qa-ledger.tsv"
+      }
+    ],
+    "verified": "MI 8 UD actual Flutter env connected to 22001. App logged in and recovered an earlier fixture via C2G offline GET and ACK before outage. Target seq 16 and 17 committed and projected before PG stop. App successfully reconnected WS during outage, then GET /api/v1/conversation/mine returned 401 and triggered logout. Zero target device receipts projected and zero legacy ACK writes.",
+    "blocker": "Regular native HTTP verify_bound_token collapses PG unavailable into token-invalid 401. Flutter clears the active session on that status. Independent external SQLite CLI could not read the encrypted SQLCipher DB; next run must use in-process SQLite export and record target rows as they arrive. No device deduplication or rejoin acceptance. PG healthy after cleanup; older app packages untouched."
+  },
+  "c2g_xiaomi_qa_reconciliation_stage": {
+    "status": "PASS_LOCAL_SCOPE",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile; git diff --check",
+        "exit": 0,
+        "log": "http-status-compile-final.log"
+      },
+      {
+        "command": "python http-auth-status-probe.py <owned persistent PostgreSQL container>",
+        "exit": 0,
+        "log": "http-auth-status-probe.log"
+      },
+      {
+        "command": "OTP28 EUnit web_human_routes_tests",
+        "exit": 0,
+        "passed": 12,
+        "log": "http-route-eunit.log"
+      },
+      {
+        "command": "flutter test integration_test/rtc/pg30_c2g_native_probe_test.dart -d 45861a --flavor gzCustomer",
+        "exit": 0,
+        "log": "android-c2g-qa-v2.log"
+      },
+      {
+        "command": "python android-c2g-qa-driver-v3.py <owned persistent PostgreSQL container>",
+        "exit": 0,
+        "log": "android-c2g-qa-driver-v3.log"
+      },
+      {
+        "command": "psql receipt/timeline reconciliation and Ra read_partition_page/checkpoint_position",
+        "exit": 0,
+        "logs": [
+          "android-c2g-qa-v3-ledger.tsv",
+          "android-c2g-qa-v3-wal.tsv"
+        ]
+      }
+    ],
+    "observed": "PG-down conversation/mine returned 503; expired and corrupted JWTs and the inactive device remained 401. Real Xiaomi QA auto-pulled after WS recovery without manually sending an offline notice (Backend emits its existing pull_offline_msg after a fresh Ra check). Device QKQ1.190828.002 committed/app SQLCipher/receipt projection aligned for d/e/f seq 20/21/23, one each. Retried d with same ID kept seq 20. seq 22 committed/projected but absent in app and device receipt after controlled Ra revoke/rejoin. Message and receipt checkpoints 23/22, legacy timeline client_ack false.",
+    "limitations": "Mock suites auth_ds_tests/device_revocation_tests combined ad-hoc invocation did not complete because fixture modules were missing from its code path; route-only suite and live status tests passed. Hot load of websocket_handler succeeded; websocket_ds reload of later rejection-state metadata-only edit reported not_purged, so the isolated runtime still used its prior reconnect beam. No frozen release candidate; cross-node, idle reclaim/capacity, read/edit/revoke, uniform 1800-second run pending."
+  },
+  "c2g_complete_candidate_gate_stage": {
+    "status": "BLOCKED",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Rebuilt Backend and Journal WIP; fresh isolated Backend boot, Journal loaded from v22 worktree, no hot-load split. Pin unchanged.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile; rebar3 compile; fresh isolated runtime boot",
+        "exit": 0,
+        "logs": [
+          "complete-candidate-backend-compile.log",
+          "complete-candidate-journal-compile.log",
+          "boot-complete-candidate.log"
+        ]
+      },
+      {
+        "command": "OTP28 auth_ds_tests/device_revocation_tests/web_human_routes_tests using isolated clone rtc_c2g_auth_eunit",
+        "exit": 0,
+        "passed": 68,
+        "log": "complete-auth-eunit.log"
+      },
+      {
+        "command": "HTTP status and WS expiry probes on owned persistent PG",
+        "exit": 0,
+        "logs": [
+          "complete-http-status-probe.log",
+          "complete-expiry-probe.log"
+        ]
+      },
+      {
+        "command": "Two live BEAM nodes: issue/reconnect from Backend A, verify grant on peer B",
+        "exit": 0,
+        "observed": "A accepted, B foreign_lease. Peer proof probe only, no shared-cluster two-node WS acceptance.",
+        "log": "complete-cross-node-lease.log"
+      },
+      {
+        "command": "Read-only Ra state query, evaluate tick after C2G deadline",
+        "exit": 0,
+        "observed": "seq 23 projected and retained; no idle group reclaim effect",
+        "log": "complete-idle-capacity-proof.log"
+      },
+      {
+        "command": "OTP28 and OTP29 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed_each": 6,
+        "logs": [
+          "complete-replay-capacity-otp28.log",
+          "complete-replay-capacity-otp29.log"
+        ]
+      }
+    ],
+    "blockers": "Cross-node grants are VM-bound; a different VM cannot authorize with a same-node grant. Expired idle C2G partitions lack an autonomous reclaim trigger. Hard cap behavior is fail-closed; peak capacity with retained replay window remains unverified.",
+    "remaining": "Reuse Xiaomi PASS_LOCAL_SCOPE device ledger. Cross-node WS acceptance, autonomous idle sweep and capacity workload qualification must pass before opening C2G read/edit/revoke. No 1800-second drill."
+  },
+  "c2g_cross_peer_reconnect_and_idle_retention_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Backend WIP plus Journal v23 WIP, isolated boot loaded Journal worktree explicitly; pin unchanged.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile; rebar3 compile; OTP28/29 targeted Journal EUnit",
+        "exit": 0,
+        "passed_each": 6,
+        "logs": [
+          "peer-lease-compile.log",
+          "idle-sweep-compile.log",
+          "idle-sweep-otp28.log",
+          "idle-sweep-otp29.log"
+        ]
+      },
+      {
+        "command": "Check shared Ra membership and run shared-raft-lease-probe.py against owned PG",
+        "exit": 0,
+        "logs": [
+          "peer-members.log",
+          "shared-raft-lease-probe.log"
+        ]
+      },
+      {
+        "command": "Upgrade idle persistent Journal from v22 to v23, compare Ra snapshots and read retained page",
+        "exit": 0,
+        "logs": [
+          "idle-live-before.log",
+          "idle-live-after.log"
+        ]
+      },
+      {
+        "command": "Compile/run c2g_retention_capacity_probe on OTP28",
+        "exit": 0,
+        "log": "retention-capacity-7900.log"
+      }
+    ],
+    "verified": "Shared 3-member Ra: issue on A, stop persistent-volume PG, same device upgrades on B and receives pong, C commits revoke and B refuses credential. Issuer validates signed grant and original monotonic expiry; destination checks Ra on use. Real idle group replay: reclaimed watermark 6 to 15 without new messages or projector checkpoints; retained seq 16 to 23 still readable and within original hour. State-machine only fixture accepted 7900 1KiB events, retained all after early checkpoint, rejected extra event at configured fixture cap, reclaimed after original deadline.",
+    "limitations": "Issuer must remain reachable over configured distribution. Shared PG-backed lab had unrelated degraded readiness, tested WS and Ra succeeded. State-machine capacity fixture is not peak end-to-end load on shared Ra/disks. Preserve previous Xiaomi receipt. Production-like capacity validation remains, then C2G read/edit/revoke. No uniform 1800-second drill."
+  },
+  "c2g_shared_raft_xiaomi_peak_stage": {
+    "status": "PASS_LOCAL_SCOPE",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Existing three-member isolated Ra with Backend WIP and local Journal v23. Xiaomi QA fixture built from prior archive; no Flutter product changes.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "flutter test integration_test/rtc/pg30_c2g_peak_native_probe_test.dart -d 45861a --flavor gzCustomer",
+        "exit": 0,
+        "log": "android-c2g-peak.log"
+      },
+      {
+        "command": "python c2g-peak-driver.py <owned persistent PG container>",
+        "exit": 0,
+        "log": "c2g-peak-driver.log"
+      },
+      {
+        "command": "psql device receipt/projector ledger + python reconcile-c2g-peak.py",
+        "exit": 0,
+        "logs": [
+          "peak-reconciliation.json",
+          "peak-per-message-ledger.tsv",
+          "peak-projection-checkpoints.tsv"
+        ]
+      },
+      {
+        "command": "docker events die/start for owned persistent PG container",
+        "exit": 0,
+        "observed_stopped_seconds": 200.891,
+        "log": "peak-pg-lifecycle.log"
+      }
+    ],
+    "result": "7900 1KiB text messages submitted via WebSocket in 23.061s (342.58 accepted/s); exact same-ID retry returned seq 1. All projected before PG stop; independent WAL reads 1/3950/7900 passed during stop. Xiaomi QKQ1.190828.002 automatically replayed exactly 7900 unique rows and ACKed them during stop. After recovery, 7900 WAL device receipts projected, both checkpoints 7900, no legacy client_ack writes. Isolated sender limiter temporary 20000/min restored to 60/min.",
+    "next_stage": "C2G read/edit/revoke implementation and per-event verification remain open. Existing PG paths still exist; no no-fallback claim for Actions. Edit contract default 24h exceeds current 60-minute body replay window, so admission needs independently retained trusted author/timestamp evidence plus ordered membership checks. No 1800-second drill."
+  },
+  "c2g_action_raft_authority_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Journal v24 local WIP built and loaded on three isolated peers; Backend business routes and pin unchanged.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 rebar3 compile; OTP28/29 rebar3 eunit --module=imboy_journal_group_auth_tests",
+        "exit": 0,
+        "passed_each": 7,
+        "logs": [
+          "c2g-action-journal-compile.log",
+          "c2g-action-authority-otp28.log",
+          "c2g-action-authority-otp29.log"
+        ]
+      },
+      {
+        "command": "escript c2g-action-shared-raft.escript prepare/offline on owned persistent-PG shared Ra",
+        "exit": 0,
+        "logs": [
+          "c2g-action-shared-prepare.log",
+          "c2g-action-shared-offline.log"
+        ]
+      },
+      {
+        "command": "psql isolated group source timeline and projector checkpoints",
+        "exit": 0,
+        "log": "c2g-action-shared-ledger.tsv"
+      }
+    ],
+    "verified": "Protected C2G action command atomically requires session proof, current membership, target generation and recipient (read) or author (mutation). Compact original author, partition position and trusted Ra acceptance time survive body reclamation. EUnit covered allowed edit after 60-minute sweep, expiry after 24h, 120s revoke limit, non-author rejection, revoke dominance, idempotent retry and rejoin denial. During a short real PG stop, shared Ra committed and read back read/edit/revoke at action seq 1/2/3 and all retries returned exact duplicate IDs. Non-author edit rejected. PG original message projection reached 3.",
+    "remaining": "Backend product entrypoints still use existing PG action handlers. Need WAL routing, mutation-aware delivery/offline replay, action device ACK, and PG action projection with source ordering and matched reconciliation. Historical originals already reclaimed before v24 do not gain trusted metadata from this change. No action end-to-end or no-fallback claim. Prior 7900-device evidence reused. No 1800-second rehearsal."
+  },
+  "c2g_backend_action_projection_stage": {
+    "status": "PARTIAL",
+    "backend_head": "25b311c90e2420b5ef9e7df70c670207b9b420fa",
+    "journal_head": "6d80d231900f4e3be03116e5c012a8e5e35db87f",
+    "candidate": "Backend worktree projector code and migration 321 loaded only on isolated shared Ra peers; local Journal v24; dependency pin unchanged.",
+    "evidence": "../c2g-wal-actions.BhbveT",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile; git diff --check",
+        "exit": 0,
+        "log": "c2g-action-backend-compile.log"
+      },
+      {
+        "command": "imboy_migrate:migrate on isolated clone + hot load projection modules on three peers",
+        "exit": 0,
+        "log": "action-projection-load.log"
+      },
+      {
+        "command": "psql c2g_action_journal plus action/projector checkpoint; compare WAL IDs",
+        "exit": 0,
+        "rows": 3,
+        "log": "action-projected-ledger.tsv"
+      }
+    ],
+    "verified": "Three previously committed/retried live PG-down actions were materialized exactly once as immutable action envelopes. Action checkpoint=3, original messages checkpoint=3, and all action IDs and partition positions match WAL.",
+    "remaining": "This is audit projection only. Existing product message_read/edit/revoke paths still use old PG. Need generation-bound action payload with original client message ID and replayable delivery cursor, stateful read/edit/revoke projection, device ACK and WIP route switch. c2gact bodies currently reclaim after checkpoint; durable outage replay needs its own retention before enabling product action submissions. Client delivery, ACK and no legacy fallback not established. No uniform 1800-second drill."
+  },
+  "c2g_migration_number_handoff": {
+    "main_320": "organization_member_role_source",
+    "receipt": 321,
+    "action_journal": 322,
+    "isolated_ddl_check": {"exit": 0, "scope": "Transactional up/down in a separate empty database on owned isolated PG", "log": "../c2g-wal-actions.BhbveT/migration-321-322-check.log"},
+    "evidence_binding": "Earlier isolated receipts retain the migration numbers used during the runs. Do not apply renumbered migrations on top of that evidence database; verify the upgrade from the target main migration history."
   }
 }

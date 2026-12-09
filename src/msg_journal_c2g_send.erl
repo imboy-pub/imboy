@@ -8,28 +8,15 @@
 -export([plain_text/2]).
 -endif.
 
--spec route(binary(), pos_integer(), binary(), integer(), map()) ->
-    pg_owned | ok | {reply, map()}.
+-spec route(binary(), pos_integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 route(Id, Uid, To, Group, Data) ->
-    Restricted = maps:get(journal_only, Data, false),
-    Enabled =
-        imboy_env:flag_enabled(journal_c2g_enabled) andalso
-            msg_journal_writer:enabled(),
-    case {Enabled, Restricted} of
-        {false, false} ->
-            pg_owned;
-        {false, true} ->
-            unavailable(Id, To);
-        {true, _} ->
-            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-            Partition = msg_archive_repo:conv_key(<<"c2g">>, Uid, Group),
-            case imboy_journal:partition_cutover(Partition, Timeout) of
-                {ok, {ok, unowned}, _} when not Restricted -> pg_owned;
-                {ok, {ok, #{cutover_epoch := Epoch} = Mapping}, _} ->
-                    append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout);
-                _ ->
-                    unavailable(Id, To)
-            end
+    Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+    Partition = msg_archive_repo:conv_key(<<"c2g">>, Uid, Group),
+    case imboy_journal:partition_cutover(Partition, Timeout) of
+        {ok, {ok, #{cutover_epoch := Epoch} = Mapping}, _} ->
+            append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout);
+        _ ->
+            unavailable(Id, To)
     end.
 
 append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->

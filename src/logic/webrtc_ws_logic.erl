@@ -16,7 +16,6 @@
     event/4,
     journal_event/4,
     journal_enabled/1,
-    has_call_lease/3,
     prepare_offer/3,
     offer_prepared/4,
     install_call_lease/3
@@ -83,15 +82,7 @@ event(CurrentUid, ToUid, MsgId, Msg) when
 %% Existing prepared calls continue to use their signed lease when PG is unavailable.
 -spec journal_enabled(map()) -> boolean().
 journal_enabled(State) ->
-    imboy_env:flag_enabled(journal_rtc_enabled) andalso
-        not maps:get(journal_restricted, State, false).
-
--spec has_call_lease(binary(), map(), map()) -> boolean().
-has_call_lease(Id, Data, #{journal_rtc_leases := Leases}) ->
-    Peer = ec_cnv:to_integer(maps:get(<<"to">>, Data, 0)),
-    maps:is_key({Peer, Id}, Leases);
-has_call_lease(_, _, _) ->
-    false.
+    not maps:get(journal_restricted, State, false).
 
 -spec journal_event(binary(), binary(), map(), map()) ->
     ok | {reply, map()} | {journal_rtc_state, map()}.

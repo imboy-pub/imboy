@@ -220,9 +220,7 @@ execute_authorized(Req, Env) ->
                 lists:member(Path, OpenLi)),
     InOptionLi = (not IsSeatConsoleRoute) andalso lists:member(Path, OptionLi),
     Switch = ec_cnv:to_binary(config_ds:env(api_auth_switch, <<"on">>)),
-    JournalRtc =
-        Path =:= <<"/api/v1/rtc/room/join">> andalso
-            imboy_env:flag_enabled(journal_rtc_enabled),
+    JournalRtc = Path =:= <<"/api/v1/rtc/room/join">>,
     %% ws/init/refreshtoken/passport 是 JWT-open 但仍需设备签名校验的端点
     %% （open() 命中会让 InOpenLi=true，若不在此显式拦截会被直接放行，
     %% 丢失签名防篡改校验）。2026-07-08 v0 裸 /api/* 路由已下架，
@@ -274,12 +272,13 @@ execute_authorized(Req, Env) ->
                     %% method+auth_context 分流（GET /sessions/queue 的坐席主体）。
                     %% 主体混淆仍由 cs_auth 按 route metadata/case_auth 裁决：JWT 在场
                     %% 不采信为 visit/shop_key，反之亦然。
-                    auth_ds:condition(
-                        InOptionLi orelse IsCsCredentialPath,
-                        InOpenLi andalso not IsCsCredentialPath,
-                        Authorization,
+                    authorize_request(
+                        Path,
                         Req,
-                        Env
+                        Env,
+                        Authorization,
+                        InOptionLi orelse IsCsCredentialPath,
+                        InOpenLi andalso not IsCsCredentialPath
                     );
                 {stop, ReqGated} ->
                     {stop, ReqGated}
@@ -287,6 +286,46 @@ execute_authorized(Req, Env) ->
         Res2 ->
             Res2
     end.
+
+authorize_request(Path, Req, #{handler_opts := Opts} = Env, Authorization, Optional, Open) ->
+    case journal_offline_route(Path, cowboy_req:method(Req), Opts) of
+        true ->
+            case auth_ds:native_journal_identity(Authorization) of
+                {ok, #{auth_did := Did} = Identity} ->
+                    case msg_journal_ws_session:authorize_http(Identity) of
+                        {ok, Auth} ->
+                            {ok, Req, Env#{
+                                handler_opts := Opts#{
+                                    current_uid => maps:get(current_uid, Auth),
+                                    current_did => Did,
+                                    journal_http_auth => Auth
+                                }
+                            }};
+                        {error, unavailable} ->
+                            {stop,
+                                elib_response:error_with_status(
+                                    Req, 503, <<"service_unavailable">>, 503
+                                )}
+                    end;
+                {error, Code, Msg} ->
+                    {stop, elib_response:error_with_status(Req, 401, Msg, Code)}
+            end;
+        false ->
+            auth_ds:condition(Optional, Open, Authorization, Req, Env)
+    end;
+authorize_request(_Path, Req, Env, Authorization, Optional, Open) ->
+    auth_ds:condition(Optional, Open, Authorization, Req, Env).
+
+journal_offline_route(Path, Method, Opts) ->
+    Route = {Path, Method, maps:get(action, Opts, undefined)},
+    NativeOffline =
+        Route =:= {<<"/api/v1/msg/offline">>, <<"GET">>, offline} orelse
+            Route =:= {<<"/api/v1/msg/offline_ack">>, <<"POST">>, offline_ack},
+    NativeOffline andalso maps:get(jwt_purpose, Opts, human) =:= human andalso
+        case application:get_env(imboy, journal_lease_tenant) of
+            {ok, {dedicated, Tenant}} when is_binary(Tenant), Tenant =/= <<>> -> true;
+            _ -> false
+        end.
 
 is_single_segment_route(Path, Prefix) ->
     PrefixSize = byte_size(Prefix),

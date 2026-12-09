@@ -70,11 +70,5 @@ join_room(_Req, #{rtc_journal_identity := Identity}, _BodyDid, <<"c2c">>, Peer) 
         {error, unavailable} -> {error, service_unavailable};
         Result -> Result
     end;
-join_room(Req, #{rtc_journal_identity := #{current_uid := Uid}}, _BodyDid, Kind, TargetId) ->
-    %% The RTC-specific local identity never authorizes a PostgreSQL room.
-    case auth_ds:verify_token(cowboy_req:header(<<"authorization">>, Req)) of
-        {ok, Uid, AuthDid} -> rtc_room_logic:join(Uid, AuthDid, Kind, TargetId);
-        {error, _, _} = Error -> Error
-    end;
-join_room(_Req, #{current_uid := Uid}, Did, Kind, TargetId) ->
-    rtc_room_logic:join(Uid, Did, Kind, TargetId).
+join_room(_Req, _State, _Did, _Kind, _TargetId) ->
+    {error, service_unavailable}.

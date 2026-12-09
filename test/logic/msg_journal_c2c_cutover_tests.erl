@@ -1,9 +1,9 @@
 -module(msg_journal_c2c_cutover_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-explicit_unowned_uses_legacy_route_test() ->
+explicit_unowned_requires_cutover_test() ->
     with_mocked_owner({ok, {ok, unowned}, node_a}, fun() ->
-        ?assertEqual(legacy, msg_c2c_logic:journal_cutover_route(101, 202))
+        ?assertEqual(unowned, msg_c2c_logic:journal_cutover_route(101, 202))
     end).
 
 active_cutover_uses_journal_route_test() ->
@@ -204,7 +204,6 @@ payload_sender_device_mismatch_is_rejected_test() ->
 
 with_mocked_owner(Result, Fun) ->
     meck:new(msg_journal_writer, [non_strict]),
-    meck:expect(msg_journal_writer, enabled, 0, true),
     meck:expect(msg_journal_writer, c2c_partition_key, fun(101, 202) -> <<"c2c:101:202">> end),
     meck:new(imboy_journal, [non_strict]),
     meck:expect(imboy_journal, partition_cutover, fun(<<"c2c:101:202">>, _Timeout) -> Result end),

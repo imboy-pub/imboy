@@ -24,6 +24,9 @@
     defer_delivery/3,
     defer_delivery/2,
     clear_backlog_notice/1,
+    notify_projected_c2c/1,
+    notify_projected_c2c/3,
+    clear_projected_pull/1,
     drop_delivery_budget/1,
     delivery_budget_counters/0,
     reset_delivery_budget_state/0
@@ -459,6 +462,51 @@ clear_backlog_notice(Pid) when is_pid(Pid) ->
             ok
     end.
 
+%% A budget notice can be consumed before its messages reach the offline
+%% read model. Only connections that have seen backpressure need a second
+%% notice. Keep one outstanding trigger per connection while projection drains.
+-spec notify_projected_c2c(integer()) -> ok.
+notify_projected_c2c(Uid) ->
+    lists:foreach(
+        fun
+            ({Pid, {_, Did}}) when is_binary(Did), Did =/= <<>> ->
+                notify_projected_c2c(Pid, Uid, Did);
+            (_) ->
+                ok
+        end,
+        list_by_uid(Uid)
+    ).
+
+-spec notify_projected_c2c(pid(), integer(), binary()) -> ok.
+notify_projected_c2c(Pid, Uid, Did) when node(Pid) =:= node() ->
+    case ets:whereis(?DELIVERY_BUDGET_TAB) of
+        undefined ->
+            ok;
+        Table ->
+            case
+                ets:member(Table, {deferred_total, Pid}) andalso
+                    ets:insert_new(Table, {{projected_pull, Pid}, true})
+            of
+                true ->
+                    Pid ! {schedule_offline_pull_retry, Uid, Did},
+                    ok;
+                false ->
+                    ok
+            end
+    end;
+notify_projected_c2c(Pid, Uid, Did) ->
+    erpc:cast(node(Pid), ?MODULE, notify_projected_c2c, [Pid, Uid, Did]).
+
+-spec clear_projected_pull(pid()) -> ok.
+clear_projected_pull(Pid) ->
+    case ets:whereis(?DELIVERY_BUDGET_TAB) of
+        undefined ->
+            ok;
+        Table ->
+            _ = ets:delete(Table, {projected_pull, Pid}),
+            ok
+    end.
+
 %% @doc 连接终止清理：pid 键行（通知槽/EWMA/滞留计数）全部删除；
 %% 聚合计数行保留（接受事实仍可解释，不随连接消失）。
 -spec drop_delivery_budget(pid()) -> ok.
@@ -470,7 +518,7 @@ drop_delivery_budget(Pid) when is_pid(Pid) ->
             _ = ets:delete(?DELIVERY_BUDGET_TAB, Pid),
             _ = ets:delete(?DELIVERY_BUDGET_TAB, {ewma, Pid}),
             _ = ets:delete(?DELIVERY_BUDGET_TAB, {deferred_total, Pid}),
-            ok
+            clear_projected_pull(Pid)
     end.
 
 %% @doc 预算聚合计数（调用数 oracle 观测面；缺省 0）。

@@ -403,6 +403,10 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
             true;
         <<"c2gctl:", _/binary>> ->
             true;
+        <<"c2gact:", _/binary>> ->
+            true;
+        <<"c2gack:", _/binary>> ->
+            true;
         <<"devack:", _/binary>> ->
             true;
         %% PG30-ACTIONS-24H（freeze v1 §6）：动作事件域——`act:{uid}:{peer}`

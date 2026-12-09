@@ -213,41 +213,43 @@ lease_identity(_, _, _, _, _, State) ->
 auth_device(Uid, <<>>, Req, State, Opt) ->
     auth_after(Uid, Req, State, Opt);
 auth_device(Uid, Did, Req, State, Opt) when is_binary(Did) ->
-    case user_device_ds:is_active_native(Uid, Did) of
-        true ->
-            %% Task 10 / LT-04：会话 epoch 共享校验（与 auth_ds:verify_token
-            %% 同一谓词；unknown fail-closed）。
-            Ep = maps:get(session_epoch, State, undefined),
-            case auth_session_ds:revoked(Uid, Ep) of
-                true ->
-                    ok = ?WARN_LOG([ws_session_revoked, Uid, Did]),
-                    Req2 = cowboy_req:reply(
-                        401,
-                        #{
-                            <<"content-type">> => <<"application/json">>,
-                            <<"x-token-error">> => <<"session_revoked">>
-                        },
-                        <<"{\"code\":401,\"msg\":\"session_revoked\"}">>,
-                        Req
-                    ),
-                    {ok, Req2, State#{error => 401, msg => <<"session_revoked">>}};
-                false ->
-                    %% token 权威 did + ep 注入 State：既有 WS 心跳重校验据此进行
-                    auth_after(Uid, Req, State#{did => Did, session_epoch => Ep}, Opt)
-            end;
-        false ->
-            ok = ?WARN_LOG([ws_device_revoked, Uid, Did]),
-            Req2 = cowboy_req:reply(
-                401,
-                #{
-                    <<"content-type">> => <<"application/json">>,
-                    <<"x-token-error">> => <<"device_revoked">>
-                },
-                <<"{\"code\":401,\"msg\":\"device_revoked\"}">>,
-                Req
-            ),
-            {ok, Req2, State#{error => 401, msg => <<"device_revoked">>}}
+    Bound = State#{current_uid => Uid, did => Did},
+    case native_handshake_status(Uid, Did, maps:get(session_epoch, State, undefined)) of
+        active ->
+            auth_after(Uid, Req, Bound, Opt);
+        {revoked, Reason} ->
+            device_auth_revoked(Uid, Did, Reason, Req, State);
+        unavailable ->
+            case msg_journal_ws_session:reconnect(Bound) of
+                {ok, Restricted} ->
+                    auth_after(Uid, Req, Restricted, Opt);
+                {error, unavailable} ->
+                    {ok, cowboy_req:reply(503, Req), State#{error => 503}}
+            end
     end.
+
+native_handshake_status(Uid, Did, Epoch) ->
+    case user_device_ds:native_status(Uid, Did) of
+        active ->
+            case auth_session_ds:epoch_status(Uid, Epoch) of
+                revoked -> {revoked, <<"session_revoked">>};
+                Status -> Status
+            end;
+        revoked ->
+            {revoked, <<"device_revoked">>};
+        unavailable ->
+            unavailable
+    end.
+
+device_auth_revoked(Uid, Did, Reason, Req, State) ->
+    ok = ?WARN_LOG([ws_device_or_session_revoked, Uid, Did, Reason]),
+    Req1 = cowboy_req:reply(
+        401,
+        #{<<"content-type">> => <<"application/json">>, <<"x-token-error">> => Reason},
+        jsone:encode(#{<<"code">> => 401, <<"msg">> => Reason}),
+        Req
+    ),
+    {ok, Req1, State#{error => 401, msg => Reason}}.
 
 %% @doc WebSocket认证后的处理
 %%

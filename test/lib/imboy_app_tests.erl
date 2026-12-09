@@ -68,27 +68,19 @@ journal_setup() ->
     end,
     setup().
 
-%% #145 后合同：storage_engine 双引擎选择词已随 Journal main 的 WAL-only 化
-%% 彻底删除，Backend 不再校验该键（imboy_app:validate_journal_runtime_config/0
-%% 注释明示"配置里写它也无效果"）。本用例锁住惰性键合同：显式钉 legacy 值 +
-%% enabled=false（唯一使能开关缺省关，fail-closed），启动门直接短路返回 ok——
-%% 既证明 storage_engine 不再产生任何配置语义，也锁住缺省关门控。
 journal_storage_engine_key_is_inert() ->
     application:set_env(imboy_journal, storage_engine, legacy),
-    application:set_env(imboy_journal, enabled, false),
-    ?assertEqual(ok, imboy_app:maybe_start_journal()).
+    application:set_env(imboy_journal, mode, single),
+    application:set_env(imboy_journal, data_dir, "/private/tmp/imboy-journal-validation"),
+    ?assertEqual(ok, imboy_app:validate_journal_runtime_config()).
 
 journal_rejects_relative_data_dir() ->
-    %% enabled=true 才会进入 validate_journal_runtime_config（#145 门控）；
-    %% data_dir 校验先于 ensure_all_started，本用例在 fail-fast 处终止，
-    %% 不会真启 Ra/集群。storage_engine=wal 一并保留：证明合法值同样无效果。
-    application:set_env(imboy_journal, enabled, true),
-    application:set_env(imboy_journal, storage_engine, wal),
+    application:set_env(imboy_journal, enabled, false),
     application:set_env(imboy_journal, mode, single),
     application:set_env(imboy_journal, data_dir, "data/imboy_journal"),
     ?assertError(
         {invalid_config, journal_data_dir_must_be_absolute, "data/imboy_journal"},
-        imboy_app:maybe_start_journal()
+        imboy_app:start_journal()
     ).
 
 listener_bind_test_() ->

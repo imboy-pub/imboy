@@ -86,14 +86,8 @@ query(Conn, [Uid, Did, Ep, Peer, IncludeRtc]) ->
     %% The policy subquery uses the same pgcrypto envelope as config_ds, with
     %% its key passed as a bound parameter. A missing setting uses the trusted
     %% instance preset; a failed read/decrypt is never interpreted as missing.
-    GroupEnabled = imboy_env:flag_enabled(journal_c2g_enabled),
     PolicyReady =
-        case GroupEnabled of
-            true ->
-                <<"coalesce((SELECT frozen FROM public.msg_journal_c2g_policy_fence WHERE singleton),false)">>;
-            false ->
-                <<"false">>
-        end,
+        <<"coalesce((SELECT frozen FROM public.msg_journal_c2g_policy_fence WHERE singleton),false)">>,
     Sql = <<
         "WITH policy AS (SELECT key, decode(encode(decrypt(decode(replace(value,"
         "'aes_cbc_',''),'base64'),$5::bytea,'aes-cbc/pad:pkcs'),'escape'),'base64') val"
