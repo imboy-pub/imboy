@@ -1281,5 +1281,54 @@
     },
     "e2ee": "TODO（属主标记）— 密码学信封设计另立项",
     "verification_gate": "短停库探针 + WS 清单 BLOCKED 行改 PASS + pg30-actions-window-receipt.json"
+  },
+  "c2g_wal_action_lane": {
+    "plan_id": "IMBOY_PG30_CLOSEOUT_20261207 / relay 2026-12-09",
+    "state": "IN_PROGRESS",
+    "worktrees": {
+      "backend": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-relay2",
+      "backend_branch": "work/pg30-relay2",
+      "backend_baseline": "883c0b722",
+      "backend_head": "813f296e2",
+      "journal": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-journal",
+      "journal_branch": "work/pg30-c2g-journal",
+      "journal_baseline": "27fc4b5",
+      "journal_head": "6a1106b",
+      "shared_deps": "/Users/leeyi/.codex/worktrees/pg30-closeout/deps-shared（imboy_journal 快进到 6a1106b，imboy-relay2/deps 为符号链接）"
+    },
+    "commits": [
+      "29975e0b9 feat(pg30): admit C2G read, edit and revoke actions over the WAL",
+      "038174961 feat(pg30): deliver committed C2G actions to the acting generation",
+      "6a1106b feat(wal): replay committed C2G actions to a reconnecting device (Journal, MACHINE_VERSION 25 -> 26)",
+      "813f296e2 feat(pg30): replay committed C2G actions to a reconnecting device (Backend offline page + device receipt)"
+    ],
+    "verified": {
+      "migrations_320_321_322": {
+        "base": "clone of rtc_media at schema_migrations max version 319 on isolated container imboy-pg30-wal-ownership-db (127.0.0.1:54282)",
+        "up": "00000320 / 00000321 / 00000322 依次 exit=0（CREATE TABLE / ALTER TABLE / REVOKE / GRANT）",
+        "down": "00000322 / 00000321 / 00000320 逆序 exit=0（DROP TABLE / ALTER TABLE）",
+        "roundtrip": "回滚后 pg_dump --schema-only 与 base 克隆逐行相同（去掉 pg_dump 18 随机 restrict 令牌后 diff=0），含 ACL 比对 diff=0；四张新增表确认不存在",
+        "evidence": "c2g-wal-actions.BhbveT/relay2-migration-from-main.log, base.schema.sql, roundtrip.schema.sql, base.acl.norm.sql, rt.acl.norm.sql"
+      },
+      "journal": "OTP 28 与 OTP 29 各 70/70 eunit 通过（含新增 c2g_action_replay_is_generation_scoped_test 与 c2g_action_replay_survives_projection_checkpoint_test）",
+      "backend": "C2G 四模块 26/26 通过：msg_journal_c2g_action_tests 13、msg_journal_c2g_action_delivery_tests 4、msg_journal_c2g_offline_tests 5、msg_journal_c2g_device_ack_tests 4",
+      "pre_commit": "gitleaks / compile-dialyze / erlfmt / conventional 全绿"
+    },
+    "design_notes": [
+      "动作事件必须带 group_replay_until_ms：否则 c2gact: 分区落到 group_reclaim_limit/4 的兜底分支（直接返回投影 checkpoint），投影一确认正文即被回收，离线动作页永远为空。",
+      "动作分区纳入与 c2g: 相同的保留窗口与定时回收；此前只有 checkpoint 触发回收，静默群会长期滞留正文。",
+      "动作回放范围与授权不能复用消息车道：c2gact: 位置与 c2g: 位置是两套计数器，拿动作序号比消息分区的代际下界会拒绝新动作或放过过期动作。",
+      "设备回执对动作事件开放：receipt 键为 (读者, 设备, 目标事件 id)，与消息回执同车道不冲突；非 c2g:/c2gact: 目标 fail-closed 成 service_unavailable。",
+      "离线页单一游标服务两条车道：消息优先，剩余预算给动作；令牌带车道前缀（wal: / walact:），避免两种序号被当成同一个位置续读。",
+      "动作帧沿用 legacy wire 形状（message_read_sync / message_revoke / message_edit），action_seq 与 conv_seq 严格分开。"
+    ],
+    "open": {
+      "pg_business_projection": "动作的 PG 业务读模型投影未完成：read 游标应落 group_ds:mark_read（依赖 msg_c2g_timeline 行，而该行本身由同一消费者投影，存在跨分区顺序问题，需要显式排序或补偿设计，不能best-effort 静默跳过）；revoke/edit 应生成业务消息行（legacy 走 stage_and_deliver_group_action）。当前仅落 c2g_action_journal 审计表。",
+      "legacy_pg_path": "C2G read/edit/revoke 的旧 PG 写入路径（msg_c2g_logic:c2g_read / handle_group_action）与剩余业务开关尚未关闭。",
+      "s2c_223": "尚未对照 #223 核完剩余可靠 S2C / C2C Action / C2S ACK；Journal work/pg30-candidate 的 9d2e1b6 独有 S2C 仍未整合（imboy_journal.erl、imboy_journal_wal_machine.erl 两处冲突）。",
+      "candidate_binding": "Backend / Journal / Flutter 尚未绑定同一候选；Dialyzer 缺 .imboy.plt；集成门禁未跑。",
+      "outage_acceptance": "前置门禁未全绿，尚未启动单轮 >=1800 秒统一停库验收。"
+    },
+    "not_done_by_policy": "未推送远端、未写 Issue #238、未开 PR、未合并 main、未部署生产、未操作生产 PG。"
   }
 }
