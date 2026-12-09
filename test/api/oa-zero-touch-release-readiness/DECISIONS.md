@@ -82,7 +82,7 @@
 ## RR-D10 · P10 已实施（SEC-10b / SEC-13 补偿）
 
 - 迁移 321：`enterprise_user_notice`（per-user 通知，未读索引）。
-- 后端：pending-link 消费写 `enterprise_linked`；登录成功由 `passport_handler` 投递 `enterprise_notices`（独立短事务、失败不阻塞登录）；存量账号（`user.source != 'directory_provision'`）被 OA 授 admin 时写本人/Owner 通知 + 审计 + `enterprise_security_alert`；可选 C（`enterprise_existing_account_admin_requires_approval` 默认 false）改为本地确认；INT-02 映射爆发/映射后提权监控日志。
+- 后端：pending-link 消费写 `enterprise_linked`；登录成功由 `passport_handler` 投递 `enterprise_notices`（独立短事务、失败不阻塞登录）；存量账号（`user.source != 'directory_provision'`）被 OA 授 admin 时写本人/Owner 通知 + 审计 + `enterprise_security_alert`；可选 C（`enterprise_existing_account_admin_requires_approval` 默认 false）改为本地确认；INT-02 映射爆发/映射后提权监控日志（爆发计数为本节点 ETS，5 分钟窗口，阈值 `enterprise_int02_burst_threshold` 默认 50）。
 - APP：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209`（`e0b8ad0bc`）登录后弹窗，服务端 title/body，“查看企业”跳 `/organization/picker`；`flutter analyze` 零问题；**真机运行时未验证**。
 - 验证：E2E 7/7（含通知投递）、ROLE 11/11（含存量 admin 通知/可选 C）、param 22/22、identity bind 17/17、sync 15/15、idempotency 5/5、passport 10/10；elvis 0 NEW；dialyzer 188/0/1；迁移门禁 PASS（630 文件/315 组）。
 - 仍待：monitoring 告警规则需部署侧配置；真机/真实短信验证；push 授权与 CI 复跑。

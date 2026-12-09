@@ -448,6 +448,36 @@ SELECT * FROM enterprise_directory_pending_link WHERE source_id=$1 AND external_
 
 ---
 
+## 21. 监控与告知（P10）
+
+### 21.1 结构化告警事件
+
+应用只产生日志事件，不内置告警后端；部署侧（Loki/Prometheus）按事件名配置规则：
+
+| 事件 | 触发 | 建议级别 |
+|---|---|---|
+| `int02_mapping_burst` | 同一 OA/来源 5 分钟窗口映射量 ≥ 阈值（默认 50，`enterprise_int02_burst_threshold`，本节点 ETS 计数） | Warning |
+| `existing_account_admin_granted` | 存量账号被 OA 授予 admin | Warning |
+| `mapping_then_escalation` | 上述提权发生在最近 10 分钟映射之后 | Critical |
+| `admin_approval_required` | 可选 C 拦截存量账号 admin | Info/Warning |
+
+Loki 示例（按实际 label 调整）：
+
+```logql
+{app="imboy"} |= "enterprise_security_alert" |= "mapping_then_escalation"
+{app="imboy"} |= "enterprise_security_alert" |= "int02_mapping_burst"
+```
+
+### 21.2 合同/员工告知建议
+
+在客户合同与员工告知中写明：
+
+> 企业通过 OA/企业身份源同步组织、部门、员工身份与管理员角色；员工可在 IMBoy APP 查看已关联企业，并可在企业设置中退出企业。企业管理员权限变更会通知本人与企业 Owner。
+
+**不要**写入真实密钥、手机号或客户 PII；示例使用合成数据。
+
+---
+
 ## 附录 · 合成示例清单
 
 - 系统 id `900001`、key id `700001`、org id `900001`、外部组织 `gz-oa-demo`、员工 `emp-0001/0002`、手机号 `13800000001/0002` 均为**合成占位**，与任何真实客户无关。
