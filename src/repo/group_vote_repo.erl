@@ -243,11 +243,7 @@ lock_open_vote_tx(Conn, VoteId) ->
     Tb = tablename(),
     Sql = <<"SELECT vote_id FROM ", Tb/binary,
         " WHERE vote_id = $1 AND status = 1 AND (end_at IS NULL OR end_at > NOW()) FOR UPDATE">>,
-    case elib_pg:query(Conn, Sql, [VoteId]) of
-        {ok, [_ | _]} -> ok;
-        {ok, []} -> {error, vote_is_closed_or_expired};
-        {error, Reason} -> {error, Reason}
-    end.
+    lock_open_vote_query(Conn, Sql, [VoteId]).
 
 -spec lock_open_record_vote_tx(any(), integer()) -> ok | {error, term()}.
 lock_open_record_vote_tx(Conn, RecordId) ->
@@ -256,7 +252,10 @@ lock_open_record_vote_tx(Conn, RecordId) ->
     Sql = <<"SELECT v.vote_id FROM ", RecordTb/binary, " r JOIN ", VoteTb/binary,
         " v ON v.vote_id = r.vote_id WHERE r.id = $1 AND v.status = 1 ",
         "AND (v.end_at IS NULL OR v.end_at > NOW()) FOR UPDATE OF v">>,
-    case elib_pg:query(Conn, Sql, [RecordId]) of
+    lock_open_vote_query(Conn, Sql, [RecordId]).
+
+lock_open_vote_query(Conn, Sql, Params) ->
+    case elib_pg:query(Conn, Sql, Params) of
         {ok, [_ | _]} -> ok;
         {ok, []} -> {error, vote_is_closed_or_expired};
         {error, Reason} -> {error, Reason}
