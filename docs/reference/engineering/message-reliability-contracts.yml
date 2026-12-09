@@ -120,17 +120,18 @@ contracts:
         - "c2s_to_external/5 is an internal helper and is not proof of a currently reachable public C2S route."
         - "Third-party side-effect replay and crash-after-provider-success behavior need an isolated provider fixture."
   MSG-S2C:
+    action_matrix: docs/reference/engineering/s2c-actions.tsv
     direction: "server -> client"
     inventory_complete: false
     unclassified:
-      - "dynamic group_*, channel_*, moment_* and plugin-generated actions not yet exhaustively enumerated"
-      - "per-action persistence policy for all system, account, security and channel notifications"
+      - "external plugin emitters outside tracked production sources require a separate inventory"
+      - "synchronous StageError values form an open wire-value family; its caller and response semantics are classified"
     identity: "Durable server-origin events require a stable event id and per-recipient/device delivery identity. Ephemeral events must declare no durable replay guarantee and have an explicit expiry/drop policy."
-    acceptance_point: "Durable S2C event is accepted only after its authoritative business transaction and message staging/persistence commit. Ephemeral events have no durable acceptance ACK."
+    acceptance_point: "Three registered delete actions acknowledge a guarded Ra commit and return its event ID, partition and sequence. Their existing PG projector stages notifications and advances its SQL checkpoint in one transaction. Other durable producers retain the acceptance boundaries documented in the action matrix. Ephemeral events have no durable acceptance ACK."
     acknowledgement: "CLIENT_ACK/CLIENT_ACK_CONFIRM is per-device delivery receipt, not proof that the user applied the business state. Business-state synchronization remains owned by the domain cursor/API."
     ordering: "Ordering scope is per source aggregate or conversation as defined by that domain; no global order is implied across group/channel/moment/account actions."
     retry: "Server delivery intervals are [0, 1500, 1500, 3000, 5000, 7000] ms for S2C. Offline pull is a separate recovery path; ephemeral actions do not enter durable retry."
-    persistence: "T0 groups durable deletion/system/account/security/channel notifications separately from ephemeral agent_task working/submitted/progress and llm_stream stream_delta. Final agent replies are durable message content. Each action's save policy still requires source transaction verification."
+    persistence: "The reviewed source matrix records each producer and its storage policy, including dual-mode emitters. Guarded deletes use the existing Journal WAL and PG read models. Transient agent progress and streaming deltas retain the direction and drop policy of their producer."
     authorization: "Recipient and device targeting must be checked against current account/tenant/security scope. Revocation/security events cannot rely solely on best-effort online push."
     unknown_outcome: "Duplicate delivery is expected and deduplicated by stable event id and device receipt. A sender-side retry must not duplicate the originating business mutation."
     recovery: "Durable events replay from per-device offline storage after reconnect. Ephemeral events may be dropped on disconnect and must not be represented as durable chat history."
@@ -147,18 +148,20 @@ contracts:
       - {action: "agent_task_observer working/submitted/progress", class: ephemeral, source: "pg30-t0-inventory.md backend agent events"}
       - {action: "llm_stream stream_delta", class: ephemeral, source: "pg30-t0-inventory.md streaming events"}
       - {action: "ai_agent_reply/ai_agent_group_reply", class: durable, source: "pg30-t0-inventory.md final agent replies"}
-      - {action: "moment_logic_notify dynamic actions", class: unknown, source: "pg30-t0-inventory.md; action names incomplete"}
+      - {action: "moment_like", class: ephemeral, source: "s2c-actions.tsv; other moment actions are itemized there"}
       - {action: "pull_offline_msg", class: control, source: "ws-protocol-contract.md"}
     tests:
       - {id: S2C-SEND-STAGE, test: "test/logic/msg_s2c_logic_tests.erl", selector: "send_system_message_success_test_", evidence: mocked_eunit}
-      - {id: S2C-OFFLINE-PULL, test: "test/logic/msg_s2c_logic_tests.erl", selector: "s2c_with_pull_offline_msg_action_test_", evidence: mocked_eunit}
+      - {id: S2C-OFFLINE-PULL, test: "test/api/msg_s2c_offline_storage_tests.erl", selector: "denied_first_page_advances_after_device_marker_test_", evidence: mocked_eunit}
       - {id: S2C-DELETE-AUTH, test: "test/logic/msg_s2c_logic_tests.erl", selector: "c2g_del_everyone_rejects_non_owner_test_", evidence: mocked_eunit}
       - {id: S2C-UNKNOWN-ACTION, test: "test/logic/msg_s2c_logic_tests.erl", selector: "s2c_unknown_action_returns_unknown_action_test_", evidence: mocked_eunit}
+      - {id: S2C-WAL-ADMISSION, test: "test/logic/msg_journal_s2c_admission_tests.erl", selector: "restricted_lease_quorum_and_duplicate_test", evidence: mocked_eunit}
+      - {id: S2C-ATOMIC-PROJECTION, test: "test/ds/msg_s2c_delete_pg_checks.erl", selector: "run(Port)", evidence: real_postgresql}
       - {id: S2C-DEVICE-ACK, test: "test/repo/msg_delivery_ack_pg_tests.erl", selector: "s2c_save_lifecycle(_)", evidence: real_postgresql}
       - {id: S2C-ACK-CT, test: "test/msg_ack_logic_SUITE.erl", selector: "s2c_ack_deletes_offline_msg", evidence: common_test}
     runtime:
       status: BLOCKED
       blocked_reasons:
         - "No current-candidate outage and reconnect replay evidence for the complete durable S2C action inventory."
-        - "T0 explicitly leaves dynamic action families and per-action save policies incomplete."
+        - "The checked production matrix does not prove runtime visibility for every durable producer or external plugin."
         - "Security/account notification revocation and recipient/device targeting require independent evidence."

@@ -198,91 +198,12 @@ send_with_empty_body_test_() ->
 %% ===================================================================
 
 s2c_sends_to_user_test_() ->
-    ?WITH_MECKS(
-        [
-            {elib_log, [
-                {'internal_log', 4, fun(_Level, _Msg, _Mod, _Line) -> ok end}
-            ]},
-            {msg_operation_ds, [
-                {'delete_c2c_msg', 2, fun(_OldMsgId, _Uid) -> ok end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 10, fun(
-                    _T,
-                    _MsgId,
-                    _MsgType,
-                    _Action,
-                    _E2EE,
-                    _Payload,
-                    _From,
-                    _To,
-                    _CreatedAt,
-                    _ServerTs
-                ) ->
-                    {ok, new}
-                end},
-                {'enqueue', 3, fun(_T, _MsgId, _Data) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(
-                    _Type, _From, _To, _Payload, _MsgId, _MsgType, _Action, _E2EE
-                ) ->
-                    #{<<"type">> => <<"S2C">>, <<"id">> => <<"msg_s2c_1">>}
-                end},
-                {'send_next', 4, fun(_Uid, _MsgId, _Msg, _MsLi) -> ok end}
-            ]},
-            {elib_retry_config, [
-                {'intervals', 1, fun(_Type) -> [0, 1000, 2000] end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2024-01-01T00:00:00Z">> end},
-                {'to_rfc3339', 1, fun(_Ts) -> <<"2024-01-01T00:00:00Z">> end}
-            ]}
-        ],
-        fun() ->
-            Action = <<"C2C_DEL_EVERYONE">>,
-            MsgId = <<"msg_123">>,
-            CurrentUid = 1,
-            Data = #{
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_msg_1">>},
-                <<"to">> => <<"2">>
-            },
-
-            Result = msg_s2c_logic:s2c(Action, MsgId, CurrentUid, Data),
-            ?assertMatch({reply, _}, Result)
-        end
-    ).
+    delete_reply_case(<<"C2C_DEL_EVERYONE">>, 1, 2, <<"old_msg_1">>,
+                      ok, <<"C2C_DEL_EVERYONE">>).
 
 s2c_with_pull_offline_msg_action_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(1, 1) -> true end}
-            ]},
-            {msg_operation_ds, [
-                {'delete_c2g_timeline', 2, fun(_Uid, _MsgId) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(
-                    _Type, _From, _To, _Payload, _MsgId, _MsgType, _Action, _E2EE
-                ) ->
-                    #{<<"type">> => <<"S2C">>, <<"id">> => <<"msg_pull">>}
-                end}
-            ]}
-        ],
-        fun() ->
-            Action = <<"C2G_DEL_FOR_ME">>,
-            MsgId = <<"msg_456">>,
-            CurrentUid = 1,
-            Data = #{
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_msg_2">>},
-                <<"to">> => <<"1">>
-            },
-
-            Result = msg_s2c_logic:s2c(Action, MsgId, CurrentUid, Data),
-            ?assertMatch({reply, _}, Result)
-        end
-    ).
+    delete_reply_case(<<"C2G_DEL_FOR_ME">>, 1, 1, <<"old_msg_2">>,
+                      ok, <<"C2G_DEL_FOR_ME">>).
 
 %% ===================================================================
 %% 边界条件测试
@@ -341,155 +262,24 @@ send_direct_without_save_test_() ->
 %% ===================================================================
 
 c2g_del_for_me_rejects_non_member_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(456, 101) -> false end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(_MsgId, Action, _To) ->
-                    #{<<"action">> => Action}
-                end}
-            ]}
-        ],
-        fun() ->
-            Data = #{
-                <<"to">> => 101,
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_1">>}
-            },
-            Result = msg_s2c_logic:s2c(<<"C2G_DEL_FOR_ME">>, <<"msg_1">>, 456, Data),
-            ?assertMatch({reply, #{<<"action">> := <<"permission_denied">>}}, Result)
-        end
-    ).
+    delete_reply_case(<<"C2G_DEL_FOR_ME">>, 456, 101, <<"old_1">>,
+                      {error, group_delivery_denied}, <<"permission_denied">>).
 
 c2g_del_for_me_allows_member_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(456, 101) -> true end}
-            ]},
-            {msg_operation_ds, [
-                {'delete_c2g_timeline', 2, fun(456, <<"old_1">>) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(
-                    _Type, _From, _To, _Payload, _MsgId, _MsgType, _Action, _E2EE
-                ) ->
-                    #{<<"action">> => <<"C2G_DEL_FOR_ME">>}
-                end}
-            ]}
-        ],
-        fun() ->
-            Data = #{
-                <<"to">> => 101,
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_1">>}
-            },
-            Result = msg_s2c_logic:s2c(<<"C2G_DEL_FOR_ME">>, <<"msg_1">>, 456, Data),
-            ?assertMatch({reply, #{<<"action">> := <<"C2G_DEL_FOR_ME">>}}, Result)
-        end
-    ).
+    delete_reply_case(<<"C2G_DEL_FOR_ME">>, 456, 101, <<"old_1">>,
+                      ok, <<"C2G_DEL_FOR_ME">>).
 
 c2g_del_everyone_rejects_non_member_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(456, 101) -> false end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(_MsgId, Action, _To) ->
-                    #{<<"action">> => Action}
-                end}
-            ]}
-        ],
-        fun() ->
-            Data = #{
-                <<"to">> => 101,
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_2">>}
-            },
-            Result = msg_s2c_logic:s2c(<<"C2G_DEL_EVERYONE">>, <<"msg_2">>, 456, Data),
-            ?assertMatch({reply, #{<<"action">> := <<"permission_denied">>}}, Result)
-        end
-    ).
+    delete_reply_case(<<"C2G_DEL_EVERYONE">>, 456, 101, <<"old_2">>,
+                      {error, group_delivery_denied}, <<"permission_denied">>).
 
 c2g_del_everyone_rejects_non_owner_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(456, 101) -> true end}
-            ]},
-            {msg_c2g_ds, [
-                {'find_msg_by_id', 1, fun(<<"old_3">>) ->
-                    {ok, #{<<"from_id">> => 999}}
-                end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(_MsgId, Action, _To) ->
-                    #{<<"action">> => Action}
-                end}
-            ]}
-        ],
-        fun() ->
-            Data = #{
-                <<"to">> => 101,
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_3">>}
-            },
-            %% 456 是群成员，但消息真正的发送者是 999，不允许 456 代为删除
-            Result = msg_s2c_logic:s2c(<<"C2G_DEL_EVERYONE">>, <<"msg_3">>, 456, Data),
-            ?assertMatch({reply, #{<<"action">> := <<"permission_denied">>}}, Result)
-        end
-    ).
+    delete_reply_case(<<"C2G_DEL_EVERYONE">>, 456, 101, <<"old_3">>,
+                      {error, delete_unauthorized}, <<"permission_denied">>).
 
 c2g_del_everyone_allows_owner_and_uses_group_delete_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(456, 101) -> true end},
-                {'member_uids', 1, fun(101) -> [456, 789] end}
-            ]},
-            {msg_c2g_ds, [
-                {'find_msg_by_id', 1, fun(<<"old_4">>) ->
-                    {ok, #{<<"from_id">> => 456}}
-                end}
-            ]},
-            {msg_operation_ds, [
-                {'delete_c2g_msg', 3, fun(<<"C2G_DEL_EVERYONE">>, 456, <<"old_4">>) -> ok end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-01-01T00:00:00Z">> end},
-                {'to_rfc3339', 1, fun(_Ts) -> <<"2026-01-01T00:00:00Z">> end}
-            ]},
-            {elib_id, [
-                {'gen', 1, fun(_Prefix) -> <<"s2c_id">> end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(
-                    _Type, _From, _To, _Payload, _MsgId, _MsgType, _Action, _E2EE
-                ) ->
-                    #{<<"action">> => <<"C2G_DEL_EVERYONE">>}
-                end},
-                {'send_next', 4, fun(_Uid, _MsgId, _Msg, _MsLi) -> ok end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 10, fun(_A, _B, _C, _D, _E, _F, _G, _H, _I, _J) -> {ok, new} end},
-                {'enqueue', 3, fun(_A, _B, _C) -> ok end}
-            ]}
-        ],
-        fun() ->
-            Data = #{
-                <<"to">> => 101,
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_4">>}
-            },
-            %% 456 既是群成员，也是原消息发送者，允许删除且应调用群消息删除函数
-            Result = msg_s2c_logic:s2c(<<"C2G_DEL_EVERYONE">>, <<"msg_4">>, 456, Data),
-            ?assertMatch({reply, #{<<"action">> := <<"C2G_DEL_EVERYONE">>}}, Result),
-            ?assert(
-                meck:called(msg_operation_ds, delete_c2g_msg, [
-                    <<"C2G_DEL_EVERYONE">>, 456, <<"old_4">>
-                ])
-            ),
-            ?assertNot(meck:called(msg_operation_ds, delete_c2c_msg, '_'))
-        end
-    ).
+    delete_reply_case(<<"C2G_DEL_EVERYONE">>, 456, 101, <<"old_4">>,
+                      ok, <<"C2G_DEL_EVERYONE">>).
 
 %% 兜底回归：未注册的 S2C action 必须返回 unknown_action，
 %% 而不是 function_clause 崩溃被外层 catch 误报为 invalid_json
@@ -510,39 +300,36 @@ s2c_unknown_action_returns_unknown_action_test_() ->
         end
     ).
 
-%% Q06（AC13-R4）：DS 层已补属主校验，s2c 层对 DS 的 {error,_} 返回
-%% （属主竞态窗口/库故障）必须受控回复 permission_denied，
-%% 不得 badmatch 崩溃断开 WS 连接。
+%% Q06（AC13-R4）：保留历史用例名。授权竞态现在由 Ra lease fence 拒绝，
+%% 必须受控回复 permission_denied，不得 badmatch 崩溃断开 WS 连接。
 c2g_del_everyone_ds_rejection_returns_permission_denied_test_() ->
+    delete_reply_case(<<"C2G_DEL_EVERYONE">>, 456, 101, <<"old_5">>,
+                      {error, lease_fence_mismatch}, <<"permission_denied">>).
+
+
+delete_reply_case(Action, Actor, Scope, Target, Outcome, Expected) ->
+    Auth = #{current_uid => Actor},
+    Proof = #{actor => Actor},
+    Type = case Action of <<"C2C_DEL_EVERYONE">> -> <<"c2c">>; _ -> <<"c2g">> end,
+    Source = msg_archive_repo:conv_key(Type, Actor, Scope),
+    Partition = <<"s2cdel:", Source/binary>>,
+    Result = case Outcome of
+        ok -> {ok, committed, <<"delete-id">>, Partition, 1};
+        {error, _} = Error -> Error
+    end,
     ?WITH_MECKS(
-        [
-            {group_ds, [
-                {'is_member', 2, fun(456, 101) -> true end}
-            ]},
-            {msg_c2g_ds, [
-                {'find_msg_by_id', 1, fun(<<"old_5">>) ->
-                    {ok, #{<<"from_id">> => 456}}
-                end}
-            ]},
-            {msg_operation_ds, [
-                {'delete_c2g_msg', 3, fun(<<"C2G_DEL_EVERYONE">>, 456, <<"old_5">>) ->
-                    {error, not_owner}
-                end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(_MsgId, Action, _To) ->
-                    #{<<"action">> => Action}
-                end}
-            ]}
-        ],
+        [{msg_journal_c2c_lease_cache, [{get, 3, fun(_,_,_) -> {ok, lease, Proof} end}]},
+         {msg_journal_ws_session, [{group_text_proof, 1, fun(_) -> {ok, Proof} end}]},
+         {imboy_journal, [
+            {partition_cutover, 2, fun(_,_) -> {ok,{ok,#{cutover_epoch => 3}},node()} end},
+            {append_s2c_delete, 6, fun(A,S,T,3,P,_) ->
+                ?assertEqual({Action,Scope,Target,Proof},{A,S,T,P}), {ok,Result,node()}
+            end}]}],
         fun() ->
-            Data = #{
-                <<"to">> => 101,
-                <<"payload">> => #{<<"old_msg_id">> => <<"old_5">>}
-            },
-            %% 前置校验通过（成员+属主），但 DS 层第二道防线在竞态窗口
-            %% （消息已被并发删除等）拒绝——handler 不得崩溃
-            Result = msg_s2c_logic:s2c(<<"C2G_DEL_EVERYONE">>, <<"msg_5">>, 456, Data),
-            ?assertMatch({reply, #{<<"action">> := <<"permission_denied">>}}, Result)
-        end
-    ).
+            {reply, Reply} = msg_s2c_logic:s2c(Action, <<"req">>, Actor,
+                #{journal_auth_context => Auth, <<"to">> => integer_to_binary(Scope),
+                  <<"payload">> => #{<<"old_msg_id">> => Target}}),
+            ?assertEqual(Expected, maps:get(<<"action">>,Reply)),
+            ?assertEqual(<<"req">>, maps:get(<<"id">>,Reply)),
+            ?assertEqual(1, meck:num_calls(imboy_journal,append_s2c_delete,6))
+        end).

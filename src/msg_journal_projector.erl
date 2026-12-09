@@ -17,6 +17,7 @@ so callback writes must be idempotent by event_id.
     start_link/0,
     status/0,
     run_partition_once/1,
+    require_source_checkpoint/3,
     call_timeout_ms/0,
     timeout_ms/0,
     normalize_page_result/1,
@@ -221,6 +222,14 @@ call_timeout_ms() ->
 timeout_ms() ->
     env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS).
 
+require_source_checkpoint(Consumer, Partition, Seq) ->
+    case query_reply(imboy_journal:checkpoint_position(Consumer, Partition)) of
+        {ok, Last} when is_integer(Last), Last >= Seq -> ok;
+        {ok, Last} when is_integer(Last), Last >= 0 ->
+            elib_pg:abort({rollback, s2c_source_checkpoint_pending});
+        Other -> elib_pg:abort({rollback, {s2c_source_checkpoint_unavailable, Other}})
+    end.
+
 project_partition(Partition, State) ->
     project_partition(Partition, unknown, State).
 
@@ -402,6 +411,8 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
         <<"c2g:", _/binary>> ->
             true;
         <<"c2gctl:", _/binary>> ->
+            true;
+        <<"s2cdel:", _/binary>> ->
             true;
         <<"devack:", _/binary>> ->
             true;
