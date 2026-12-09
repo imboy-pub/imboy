@@ -3,9 +3,9 @@
 | ID | 任务 | 交付物 | 状态 | 证据/备注 |
 |---|---|---|---|---|
 | P00 | 恢复现场、核对 main、GitHub Actions 全量核验、CI 回归修复 | `CI_AUDIT.md` | DONE（本地） | EVD-RR-001..007；3 红全部定性为本交付并修复 |
-| P01 | Migration 00000320 生产部署评估 | `MIGRATION_000320_DEPLOYMENT_PLAN.md` | IN_PROGRESS | up→down→up 实测 + 锁/回填/索引成本 |
-| P02 | OA 管理员授权过期与撤权策略 | `ADMIN_GRANT_EXPIRY_POLICY.md` | PENDING | 方案 A/B 对比 + 推荐，不改生产行为 |
-| P03 | 安全残余风险专项审计 | `SECURITY_RESIDUAL_RISKS.md` | PENDING | SEC-10/11/12/13 + 其他 |
+| P01 | Migration 00000320 生产部署评估 | `MIGRATION_000320_DEPLOYMENT_PLAN.md` | DONE | EVD-RR-008..010；空表 up/down/up + 55P03/dirty/force 恢复 + 合成规模 |
+| P02 | OA 管理员授权过期与撤权策略 | `ADMIN_GRANT_EXPIRY_POLICY.md` | DONE | EVD-RR-011；A/B 对比，推荐 B（定时幂等+懒触发），未改生产行为 |
+| P03 | 安全残余风险专项审计 | `SECURITY_RESIDUAL_RISKS.md` | DONE | EVD-RR-012；SEC-10/10b/11/12/13 + R1..R8 |
 | P04 | 生产部署与升级 Runbook | `OA_ZERO_TOUCH_PRODUCTION_RUNBOOK.md` | PENDING | 20 项清单，合成数据 |
 | P05 | 广州 OA 客户联调准备 | `GUANGZHOU_OA_UAT_CHECKLIST.md` | PENDING | IMBoy 已验证/OA 待确认/双方联调/真实数据四态 |
 | P06 | 客户 UAT 测试矩阵 | `OA_ZERO_TOUCH_UAT_MATRIX.md` | PENDING | 24 项，前置/步骤/预期/DB/审计/责任方 |

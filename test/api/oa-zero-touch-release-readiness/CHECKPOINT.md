@@ -21,6 +21,21 @@
   - 9 套件 96 tests PASS
 - 遗留：远程 CI 复验需 push（当前纪律禁止）；已记入 `CI_AUDIT.md` §6
 
+## CP-RR-01 · P01 完成
+
+- runner：erlang_migrate 0.3.4；单文件单事务；advisory lock 15s；fail 留 dirty
+- 空表：up 43ms / down 30ms / re-up 22ms；列/表/索引/约束断言全过
+- 锁冲突：5022ms → 55P03；schema 回滚、ledger `320,true`；`force(319)+up` 25ms 恢复
+- 合成 1M 行 + 4 索引：CHECK 52.7/40.9ms、回填 549ms、COMMIT 4.2ms（持锁 ≈0.65s）
+- 生产规模：**未验证**（未连接生产库；不虚构耗时）
+- 迁移期间 ACCESS EXCLUSIVE 锁 `organization_member` + `enterprise_directory_membership_source` 至 COMMIT
+
+## CP-RR-02 · P02/P03 完成
+
+- P02：8 类状态矩阵完成；缺口 = binding/source 过期不撤权；推荐方案 B（定时幂等 `revoke_source_tx` + 懒触发），需属主拍板；未改生产行为
+- P03：SEC-10（user_id + 全局手机号 oracle）、SEC-10b（登录静默入企）、SEC-11（迁移锁窗）、SEC-12（多组织寻址，Low）、SEC-13（INT-02 既有例外）+ SEC-R1..R8
+- 重大待决：SEC-10/10b、SEC-13、SEC-R1、SEC-11 的 A/B
+
 ## 下一检查点
 
-CP-RR-01：P01 Migration 00000320 评估完成（含一次性 PG 的 up→down→up 与锁/回填实测证据）。
+CP-RR-03：P04 Runbook + P05/P06/P07 完成；随后 P08 七项结论。

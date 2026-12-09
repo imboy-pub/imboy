@@ -11,6 +11,11 @@
 | EVD-RR-005 | CI 失败 | dialyzer `NEW=4`（provision_logic ×3、source_person_repo ×1） | job `148111868152` 日志 | P00 §3.3 |
 | EVD-RR-006 | 修复 | `56de2ec1e` + `cba129057`（DCO sign-off） | `git log --format='%H %s'` | P00 §4 |
 | EVD-RR-007 | 本地门禁 | ratchet PASS / elvis 0 NEW / dialyzer GREEN / 4 合同门 / 96 tests | 命令与结果见 CI_AUDIT §5 | P00 §5 |
+| EVD-RR-008 | 迁移语义 | erlang_migrate 0.3.4 单文件单事务、advisory lock 15s、dirty 语义 | `src/erlang_migrate_pg.erl` / `erlang_migrate.erl` 只读审读 | P01 §2 |
+| EVD-RR-009 | 迁移演练 | 空表 up 43ms/down 30ms/re-up 22ms；锁冲突 5022ms→55P03；dirty `320,true`；force(319)+up 25ms | 一次性 marker 库 + 临时 eunit 演练（已删除），输出见 P01 §4.1-4.2 | P01 §4 |
+| EVD-RR-010 | 合成规模 | 100k/1M 行 + 4 索引：CHECK 5.0/4.7ms、53/41ms；回填 53/549ms；持锁 ≈66ms/0.65s | scratch 表 `\timing`（临时库已 DROP） | P01 §4.3 |
+| EVD-RR-011 | 撤权策略 | 8 类状态矩阵 + A/B 对比 + 方案 B 设计 | 代码只读：`enterprise_internal_access_repo`、`enterprise_integration_binding_logic`、`organization_member_role_repo` | P02 |
+| EVD-RR-012 | 安全残余 | SEC-10/10b/11/12/13 + R1..R8 逐项定级与处置 | 代码只读 + 既有测试（PARAM/ROLE/E2E/identity bind） | P03 |
 
 ## 复跑命令（P00）
 

@@ -16,9 +16,9 @@
 | 阶段 | 内容 | 状态 | 交付物 |
 |---|---|---|---|
 | P00 | 现场恢复 + 远程 CI 收口 | **DONE**（3 个失败已定性并本地修复；远程复验待 push 窗口） | `CI_AUDIT.md` |
-| P01 | Migration 00000320 生产部署评估 | **IN_PROGRESS** | `MIGRATION_000320_DEPLOYMENT_PLAN.md` |
-| P02 | OA 管理员授权过期/撤权策略 | PENDING | `ADMIN_GRANT_EXPIRY_POLICY.md` |
-| P03 | 安全残余风险专项审计 | PENDING | `SECURITY_RESIDUAL_RISKS.md` |
+| P01 | Migration 00000320 生产部署评估 | **DONE** | `MIGRATION_000320_DEPLOYMENT_PLAN.md` |
+| P02 | OA 管理员授权过期/撤权策略 | **DONE**（分析+推荐 B，未改生产行为） | `ADMIN_GRANT_EXPIRY_POLICY.md` |
+| P03 | 安全残余风险专项审计 | **DONE** | `SECURITY_RESIDUAL_RISKS.md` |
 | P04 | 生产部署与升级 Runbook | PENDING | `OA_ZERO_TOUCH_PRODUCTION_RUNBOOK.md` |
 | P05 | 广州 OA 客户联调准备 | PENDING | `GUANGZHOU_OA_UAT_CHECKLIST.md` |
 | P06 | 客户 UAT 测试矩阵 | PENDING | `OA_ZERO_TOUCH_UAT_MATRIX.md` |
@@ -33,4 +33,4 @@
 
 ## 下一步
 
-P01：读取 Migration runner 语义（erlang_migrate 0.3.4 / 单文件单事务 / advisory lock），在一次性 PG 上执行 up→down→up 与合成规模锁/耗时实测。
+P04：生产部署与升级 Runbook（20 项清单，合成数据）；随后 P05/P06/P07，最后 P08 七项结论。
