@@ -79,7 +79,9 @@ read_admits_the_cursor_target_test_() ->
             )
         ),
         ?assertEqual(<<"accepted">>, maps:get(<<"status">>, Reply)),
-        ?assertEqual(<<"read">>, maps:get(<<"action">>, Reply)),
+        %% The receipt name stays dispatchable; the verdict rides beside it.
+        ?assertEqual(<<"journal_action_accepted">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(<<"read">>, maps:get(<<"action_kind">>, Reply)),
         %% The cursor advances to the last id of the batch.
         ?assertEqual(<<"m-2">>, maps:get(<<"target_msg_id">>, Reply)),
         ?assertEqual(<<"c2gact:7">>, maps:get(<<"partition_key">>, Reply)),
@@ -106,7 +108,8 @@ edit_carries_content_and_the_24h_window_test_() ->
             )
         ),
         ?assertEqual(<<"accepted">>, maps:get(<<"status">>, Reply)),
-        ?assertEqual(<<"edit">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(<<"journal_action_accepted">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(<<"edit">>, maps:get(<<"action_kind">>, Reply)),
         Request = captured_request(),
         ?assertEqual(edit, maps:get(kind, Request)),
         ?assertEqual(86400000, maps:get(window_ms, Request)),
@@ -141,6 +144,8 @@ missing_auth_context_is_transient_test_() ->
             )
         ),
         ?assertEqual(<<"rejected">>, maps:get(<<"status">>, Reply)),
+        ?assertEqual(<<"journal_action_rejected">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(<<"read">>, maps:get(<<"action_kind">>, Reply)),
         ?assertEqual(<<"C2G_ACTION_REJECTED_TRANSIENT">>, maps:get(<<"code">>, Reply)),
         ?assertEqual(true, maps:get(<<"retryable">>, Reply))
     end}.
