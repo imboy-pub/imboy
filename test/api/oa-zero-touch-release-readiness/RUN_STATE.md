@@ -8,7 +8,7 @@
 - 审计基线：`ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`（github/gitee/gitcode 三方一致）
 - 独立 Worktree：`/private/tmp/imboy-oa-release-readiness`
 - 独立分支：`audit/oa-zero-touch-release-readiness`
-- 本地修复提交：`56de2ec1e`（尺寸/elvis）、`cba129057`（dialyzer）
+- 本地修复提交：`56de2ec1e`（尺寸/elvis）、`cba129057`（dialyzer）；Post-P08：`1549feefd`（X-01）、`7c2f181ba`（X-02）、`3e002f4f0`（决策台账）
 - 纪律：不 push、不开 PR、不合并远程 main、不部署生产、不改生产库、不接真实客户 OA、不发真实短信；单写者；每阶段 DCO commit。
 
 ## 阶段状态
