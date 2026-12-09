@@ -436,6 +436,7 @@ resolve_department(Conn, Scope, OrgId, ExternalId) ->
 %%% Internal — 手机号归一（D-06）
 %%%===================================================================
 
+-spec normalize_mobile(term()) -> invalid | {binary(), binary()}.
 normalize_mobile(Mobile) when is_binary(Mobile) ->
     case canon_form(Mobile) of
         invalid -> invalid;
@@ -444,12 +445,15 @@ normalize_mobile(Mobile) when is_binary(Mobile) ->
 normalize_mobile(_) ->
     invalid.
 
+-spec normalize_to_canon(term()) -> binary() | invalid.
 normalize_to_canon(Mobile) when is_binary(Mobile) ->
     canon_form(Mobile);
 normalize_to_canon(_) ->
     invalid.
 
 %% 规范形=+86+11 位大陆号。裸 1[0-9]{10} 与 +86 前缀两形之外一律 invalid。
+%% 调用面（normalize_to_canon/1）已保证入参是 binary，故不设不可达的兜底分支。
+-spec canon_form(binary()) -> binary() | invalid.
 canon_form(M) ->
     case is_cn_mobile(M) of
         true ->
@@ -466,6 +470,7 @@ canon_form(M) ->
             end
     end.
 
+-spec is_cn_mobile(term()) -> boolean().
 is_cn_mobile(B) when is_binary(B), byte_size(B) =:= 11 ->
     [H | T] = binary_to_list(B),
     H >= $1 andalso H =< $9 andalso lists:all(fun(C) -> C >= $0 andalso C =< $9 end, T);
