@@ -459,8 +459,12 @@ close_vote(VoteId, CurrentUid) ->
                                     group_vote_ds:update_vote_status(VoteId, 2)
                                 )
                             of
-                                {ok, _Count} ->
+                                {ok, 1} ->
                                     ok;
+                                {ok, 0} ->
+                                    {error, vote_already_closed};
+                                {ok, _Count} ->
+                                    {error, vote_state_conflict};
                                 {error, Reason} ->
                                     {error, Reason}
                             end;
