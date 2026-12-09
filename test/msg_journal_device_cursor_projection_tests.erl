@@ -215,7 +215,10 @@ assert_migration_316_shape(Conn) ->
     {ok, [#{<<"v">> := Latest}]} = elib_pg:query(
         Conn, <<"SELECT max(version)::text AS v FROM public.schema_migrations">>, []
     ),
-    ?assertEqual(316, binary_to_integer(Latest)).
+    %% 316 is the floor this suite depends on (device_sync_cursor shape + ACL
+    %% above); later migrations extend the same DB, so pin the floor, not the
+    %% global max.
+    ?assert(binary_to_integer(Latest) >= 316).
 
 cleanup_rows(Conn, Uid, Did, DevackPartition, C2cPartition) ->
     {ok, _} = elib_pg:execute(
