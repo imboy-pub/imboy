@@ -6,7 +6,7 @@
 - 开始：2026-12-09（UTC+8）
 - 仓库：`/Users/leeyi/project/imboy.pub/imboy`
 - 审计基线：`ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`（github/gitee/gitcode 三方一致）
-- 外部变动（非本 RUN）：本地 `main` 在本 RUN 期间被他任务推进到 `4e1dd8fcd`（仅 `docs/engineering/pg30-status.json`）；本分支仍基于 `ebd4b61fb`，未合入、未冲突。
+- 外部变动（非本 RUN）：本地 `main` 在本 RUN 期间被他任务连续推进（`4e1dd8fcd` → `bdc1b5258`，均为 `docs/engineering/pg30-status.json`）；本分支仍基于 `ebd4b61fb`，未合入、未冲突。
 - 独立 Worktree：`/private/tmp/imboy-oa-release-readiness`
 - 独立分支：`audit/oa-zero-touch-release-readiness`
 - 本地修复提交：`56de2ec1e`（尺寸/elvis）、`cba129057`（dialyzer）；Post-P08：`1549feefd`（X-01）、`7c2f181ba`（X-02）、`3e002f4f0`（决策台账）
