@@ -24,6 +24,7 @@
 -include("common.hrl").
 -include("error_code.hrl").
 -include("imboy_const.hrl").
+-include("group_role.hrl").
 
 %% ===================================================================
 %% API
@@ -445,12 +446,9 @@ check_admin_permission(CurrentUid, Gid) ->
     case group_member_ds:get_member_info(Gid, CurrentUid, <<"role">>) of
         {ok, MemberInfo} ->
             Role = maps:get(<<"role">>, MemberInfo, null),
-            case Role of
-                % 群主
-                ?GROUP_ROLE_OWNER_INT -> ok;
-                % 管理员
-                ?GROUP_ROLE_ADMIN_INT -> ok;
-                _ -> {error, ?ERR_GROUP_PERMISSION_DENIED}
+            case ?IS_ADMIN_ROLE(Role) of
+                true -> ok;
+                false -> {error, ?ERR_GROUP_PERMISSION_DENIED}
             end;
         {error, _} ->
             {error, ?ERR_NOT_GROUP_MEMBER}
