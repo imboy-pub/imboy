@@ -340,3 +340,11 @@
 - 退出码：0（首次 FAIL 两修：状态列复合值前缀语义+让位白名单 GI-31-PARAM-004/021/INT-52-PARAM-007）
 - 输出：`OK: 476 rows, 57/57 ops covered, 469 EXECUTED_PASS*, 7 exempt (BLOCKED/NA/REPRO), zero placeholders`
 - 新文件：`scripts/checks/check_intapi_param_coverage.py`（零占位门+57 op 覆盖门+状态前缀门，fail-fast exit 1）
+
+## EVD-034 — INT-57 参数级台账扩展 + 门禁三方对账（2026-12-09）
+
+- 新端点 INT-57 `POST /api/internal/v1/directory/persons/provision`（OA 零触接入，P06 实现、P07 并发/幂等验收）。
+- `enterprise_directory_provision_param_http_tests` 真实 HTTP+PG 15 例全绿（B 建号/A 幂等/replay/not_synced/invalid/person_unavailable/mobile_mismatch/link_required/+86 归一/缺 key 400/信封 400/>100 400/App 域 404/未知 org 404/审计行）。
+- CASE_CATALOG 追加 15 行（INT-57-PARAM-001..015）。
+- 台账归位：INT-54 两行占位路径 `{id}` 归一为 `{delivery_id}`；补登 INT-44 `POST /oa/login/tickets`（`enterprise_oa_login_http_tests` 2/2 绿）——旧门禁只比对计数，两个 op 的替换曾互相抵消。
+- 门禁升级（`scripts/checks/check_intapi_param_coverage.py`）：EXPECTED_OPS 57→58；新增 manifest↔OpenAPI↔CASE_CATALOG 三方操作集相等、Case ID 唯一、impl_file 在工作区 test/ 实存；复跑输出 `OK: 491 rows, 58/58 ops covered ...`。

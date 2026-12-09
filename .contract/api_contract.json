@@ -2117,6 +2117,12 @@
         "static": false
       },
       {
+        "action": "provision",
+        "handler": "enterprise_directory_handler",
+        "path": "/api/internal/v1/directory/persons/provision",
+        "static": false
+      },
+      {
         "action": "sync",
         "handler": "enterprise_directory_handler",
         "path": "/api/internal/v1/directory/sync",

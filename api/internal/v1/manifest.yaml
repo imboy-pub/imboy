@@ -134,7 +134,7 @@ routes:
     method: POST
     path: /api/internal/v1/messages/direct
     resource: enterprise hosted direct message/file; NON-E2EE
-    actor: application (audit actor even in human sender_mode)
+    actor: application | integration system (ibs_ HMAC, system sender); audit actor is the application
     idempotency: required
     rate: internal_write
     sender_mode: application|human
@@ -457,7 +457,7 @@ routes:
     method: POST
     path: /api/internal/v1/directory/sync
     resource: directory
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -467,7 +467,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/organizations
     resource: source organizations reconciliation
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -476,7 +476,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/departments
     resource: source departments reconciliation
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -485,7 +485,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/persons
     resource: source persons reconciliation
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -493,7 +493,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/memberships
     resource: source managed organization member
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -502,7 +502,7 @@ routes:
     method: PATCH
     path: /api/internal/v1/directory/memberships
     resource: source managed organization member
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -511,7 +511,7 @@ routes:
     method: POST
     path: /api/internal/v1/channels/{channel_id}/messages
     resource: enterprise hosted Workspace channel message; NON-E2EE
-    actor: application (audit actor even in human sender_mode)
+    actor: application | integration system (ibs_ HMAC, system sender); audit actor is the application
     idempotency: required
     rate: internal_write
     sender_mode: application|human
@@ -578,6 +578,17 @@ routes:
     sender_mode: none
     sender_constraints: zero identity fields (sender from BE03 Ctx); display family fields rejected INV-5
     resource_constraints: ADR-07 gate predicate status<>'closed' verbatim (first read-only SELECT, zero side effects on rejection)
+
+  - id: INT-57
+    method: POST
+    path: /api/internal/v1/directory/persons/provision
+    resource: OA zero-touch batch person provisioning (match-or-create iPhone account + claim + projection)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate); body persons 1..100 exact-key objects
+    resource_constraints: org binding resolved by header; person must be previously synced by INT-43; whole-batch single TX; no owner writes (owner stays pending_claim)
 
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,

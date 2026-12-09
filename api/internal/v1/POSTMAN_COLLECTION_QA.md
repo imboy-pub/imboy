@@ -8,7 +8,7 @@
 | 项目 | 当前值 | 说明 |
 |---|---:|---|
 | Collection 请求项 | 60 | Postman Collection v2.1 |
-| Internal 路径请求 | 57 | 56 个编号 INT 操作 + 1 个 provisional GI-31 |
+| Internal 路径请求 | 58 | 57 个编号 INT 操作 + 1 个 provisional GI-31 |
 | Human 伴随请求 | 3 | `/api/v1/oa/login/*`；使用 Human 侧认证，不使用 Internal HMAC |
 | 缺失 URL | 0（静态检查） | 所有 60 个请求项均有 URL；此前缺失的 16 项已补齐 |
 | Internal HMAC 预请求脚本 | 57/57（静态检查） | 所有 Internal 请求均配置预请求脚本 |

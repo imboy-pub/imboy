@@ -428,7 +428,7 @@ INT-14 与 INT-44 是两个方向不同的协议，不能互换。客户端的 `
 
 ## 5. Postman 集合状态与验收边界
 
-当前集合已补齐请求 URL，并为 57 个 Internal 路径请求配置双凭证域 HMAC 预请求脚本；脚本按凭证前缀区分 `ib_int_` 与 `ibs_`，系统凭证强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`。集合含 56 个编号 INT 操作、1 个 provisional GI-31 和 3 个 Human 侧伴随请求。
+当前集合已补齐请求 URL，并为 58 个 Internal 路径请求配置双凭证域 HMAC 预请求脚本；脚本按凭证前缀区分 `ib_int_` 与 `ibs_`，系统凭证强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`。集合含 57 个编号 INT 操作、1 个 provisional GI-31 和 3 个 Human 侧伴随请求。
 
 这代表集合结构和脚本已完成静态修复，不代表已使用真实广州系统凭证对所有端点完成 HTTP 实测。当前真实请求、权限负例和环境联调证据由内部 [Postman QA 记录](./POSTMAN_COLLECTION_QA.md) 跟踪；对外联调前，应先用 INT-01 或对应系统自服务端点验证实际环境的凭证、来源绑定和网络配置。GI-31 仍为 provisional，不应与已冻结的 INT-44 入站票据流程混用。
 

@@ -59,8 +59,8 @@ INT-03-PARAM-004	INT	POST	/api/internal/v1/identity-mappings/resolve	PARAM	enter
 INT-03-PARAM-005	INT	POST	/api/internal/v1/identity-mappings/resolve	PARAM	enterprise_identity_resolve_param_http_tests.erl	EXECUTED_PASS	EVD-008
 INT-03-PARAM-006	INT	POST	/api/internal/v1/identity-mappings/resolve	PARAM	enterprise_identity_resolve_param_http_tests.erl	EXECUTED_PASS	EVD-008
 INT-03-PARAM-007	INT	POST	/api/internal/v1/identity-mappings/resolve	PARAM	enterprise_identity_resolve_param_http_tests.erl	EXECUTED_PASS	EVD-008
-INT-54-PARAM-004	INT	POST	/api/internal/v1/integration/webhook/deliveries/{id}/replay	PARAM	enterprise_webhook_system_param_http_tests.erl	EXECUTED_PASS	EVD-008
-INT-54-IDEM-001	INT	POST	/api/internal/v1/integration/webhook/deliveries/{id}/replay	IDEM	enterprise_webhook_system_param_http_tests.erl	EXECUTED_PASS	EVD-008
+INT-54-PARAM-004	INT	POST	/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay	PARAM	enterprise_webhook_system_param_http_tests.erl	EXECUTED_PASS	EVD-008
+INT-54-IDEM-001	INT	POST	/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay	IDEM	enterprise_webhook_system_param_http_tests.erl	EXECUTED_PASS	EVD-008
 INT-11-PARAM-001	INT	POST	/api/internal/v1/friend-requests	PARAM	enterprise_friend_request_param_http_tests.erl	EXECUTED_PASS	EVD-009
 INT-11-PARAM-002	INT	POST	/api/internal/v1/friend-requests	PARAM	enterprise_friend_request_param_http_tests.erl	EXECUTED_PASS	EVD-009
 INT-11-PARAM-003	INT	POST	/api/internal/v1/friend-requests	PARAM	enterprise_friend_request_param_http_tests.erl	EXECUTED_PASS	EVD-009
@@ -475,3 +475,19 @@ INT-43-IDEM-001	INT	POST	/api/internal/v1/directory/sync	IDEM	enterprise_directo
 INT-43-IDEM-002	INT	POST	/api/internal/v1/directory/sync	IDEM	enterprise_directory_sync_param_http_tests.erl	EXECUTED_PASS	EVD-031
 INT-43-PARAM-012	INT	POST	/api/internal/v1/directory/sync	PARAM	enterprise_directory_sync_param_http_tests.erl	EXECUTED_PASS	EVD-031
 INT-43-PARAM-013	INT	POST	/api/internal/v1/directory/sync	PARAM	enterprise_directory_sync_param_http_tests.erl	EXECUTED_PASS	EVD-031
+INT-57-PARAM-001	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(B-create: new mobile -> user+claim+projection)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-002	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(A-idempotent: same person same mobile -> linked)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-003	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(same key same body -> replay + header)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-004	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(unknown ext id -> not_synced)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-005	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(invalid mobile format -> per-person invalid)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-006	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(removed person -> person_unavailable)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-007	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(linked person different mobile -> mobile_mismatch)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-008	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(existing unlinked user -> link_required)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-009	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(+86 input normalizes to canonical storage)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-010	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(missing idempotency key -> 400)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-011	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(envelope violations -> 400)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-012	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(batch >100 -> 400)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-013	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(application credential -> 404 (domain gate))	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-014	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(unknown external org header -> 404)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-015	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(audit row written)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-44-PARAM-001	INT-44	POST	/api/internal/v1/oa/login/tickets	PARAM	enterprise_oa_login_http_tests.erl	EXECUTED_PASS	EVD-034

@@ -1,0 +1,248 @@
+post:
+  tags:
+  - internal
+  summary: 批量人员开通（OA 免人工接入 / INT-57）
+  description: |
+    仅 integration system（ibs_ HMAC）域可用。按 external_user_id 查找已同步的
+    来源人员，为其手机号匹配或创建 IMBoy 账号并建立来源绑定（claim）与组织/部门
+    投影。手机号接受裸号 `1XXXXXXXXXX` 或 `+861XXXXXXXXXX`，统一归一存储为
+    `+86` 规范形；已绑定账号提交不同手机号不会修改账号，也不换绑。
+    逐人结局（items.status）：`linked`（新建或命中同号历史账号）、`link_required`
+    （命中他源/未绑定账号，员工本人短信登录后自动完成关联）、`not_synced`、
+    `invalid`、`conflict`（附 code：mobile_mismatch / mobile_ambiguous /
+    account_unavailable / identity_taken_in_source / identity_conflict /
+    person_unavailable）。整批单事务原子：任一步骤崩溃则全部回滚，同
+    Idempotency-Key 重试按空集全量重执行；≤100 人/批。不写 Owner、不确认
+    Owner 认领（owner 恒 pending_claim）。
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  operationId: internalDirectoryPersonsProvision
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_write
+  x-imboy-idempotency: required
+  parameters:
+  - name: Idempotency-Key
+    in: header
+    required: true
+    description: 幂等键；同键同正文重放首次响应，同键异正文 409 idempotency_conflict。
+    schema: &id001
+      type: string
+      minLength: 1
+      maxLength: 128
+  - name: X-Imboy-Organization
+    in: header
+    required: true
+    description: 绑定的外部组织标识（签名头；参与签名）。
+    schema:
+      type: string
+      minLength: 1
+      maxLength: 256
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          additionalProperties: false
+          required:
+          - persons
+          properties:
+            persons:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                - external_user_id
+                - mobile
+                properties:
+                  external_user_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                    description: INT-43 已同步的来源人员外部 ID。
+                  mobile:
+                    type: string
+                    minLength: 11
+                    maxLength: 14
+                    description: 裸 1[0-9]{10} 或 +861[0-9]{10}；归一存 +86 规范形（真实 APP 短信链形态）。
+  responses:
+    '200':
+      description: 逐人结局（合法 conflict/link_required 不是错误）；整批已提交。
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+            - items
+            - linked
+            - conflicts
+            properties:
+              items:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required:
+                  - external_user_id
+                  - status
+                  properties:
+                    external_user_id: *id001
+                    status:
+                      type: string
+                      enum:
+                      - linked
+                      - link_required
+                      - not_synced
+                      - invalid
+                      - conflict
+                    code:
+                      type: string
+                      enum:
+                      - invalid_mobile
+                      - mobile_mismatch
+                      - mobile_ambiguous
+                      - account_unavailable
+                      - identity_taken_in_source
+                      - identity_conflict
+                      - person_unavailable
+                    user_id:
+                      type:
+                      - integer
+                      - 'null'
+                      format: int64
+                      minimum: 1
+                      maximum: 9223372036854775807
+                    outcome:
+                      type: string
+                      enum:
+                      - created
+                      - claimed_existing
+              linked:
+                type: integer
+                minimum: 0
+                maximum: 100
+              conflicts:
+                type: integer
+                minimum: 0
+                maximum: 100
+    '400':
+      description: invalid_request（信封/键/批界非法；App 域提交 role=admin 亦在此拒绝）
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - invalid_request
+    '401':
+      description: invalid_credential / credential_expired
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - invalid_credential
+                    - credential_expired
+    '403':
+      description: application_disabled / integration_system_disabled / organization_boundary_violation
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - application_disabled
+                    - integration_system_disabled
+                    - organization_boundary_violation
+    '404':
+      description: resource_not_found
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - resource_not_found
+    '409':
+      description: idempotency_conflict / resource_conflict
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - idempotency_conflict
+                    - resource_conflict
+    '429':
+      description: rate_limited
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - rate_limited
+      headers:
+        Retry-After:
+          description: 重试等待秒数。
+          schema:
+            type: integer
+            minimum: 1
+    '500':
+      description: internal_error
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - internal_error
+    '503':
+      description: security_gate_closed
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/internal/ErrorEnvelope.yaml
+            properties:
+              error:
+                properties:
+                  code:
+                    enum:
+                    - security_gate_closed

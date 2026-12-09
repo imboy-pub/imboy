@@ -1,4 +1,4 @@
-# PARAMETER_MATRIX — 57 正式内部 API 场景适用性层（RUN intapi-cov-20261208T1250Z）
+# PARAMETER_MATRIX — 58 正式内部 API 场景适用性层（RUN intapi-cov-20261208T1250Z）
 
 > 两层结构：本文=每 op 场景适用性 + Case ID 段 + 执行状态；逐参数明细（类型/必填/枚举/长度界/null 语义/file:line 证据）= [params/params-a.md](params/params-a.md)（INT-01..14+44+GI-31）、[params-b.md](params/params-b.md)（INT-15..32）、[params-c.md](params/params-c.md)（INT-33..56）。
 
@@ -75,10 +75,12 @@ CURSOR-TTL / ALIAS / LEGACY（分页方言）、TIME窗 / AUD / jti REPLAY / G-6
 | INT-54 | POST | `/integration/webhook/deliveries/{delivery_id}/replay` | 1/0/0 | VALID,MISSING,INVALID_ENUM(status★IDEFC-003),IDEMPOTENT,DB | — | params-c |
 | INT-55 | POST | `/integration/webhook/test-delivery` | 0/0/0 | VALID,MISSING,INVALID_ENUM(status★IDEFC-003),IDEMPOTENT,DB | — | params-c |
 | INT-56 | POST | `/conversations/{conversation_id}/notifications` | 1/0/open+13禁键 | VALID,INV-5(13禁键黑名单→400),PATH(WRONG_TYPE/上界),STATUS门(closed→拒绝),IDEMPOTENT,DB | — | params-c |
+| INT-57 | POST | `/directory/persons/provision` | 0/0/1(批 1..100) | VALID,INVALID_ENUM(status),MISSING,FORMAT(mobile 裸/+86),DUPLICATE,ABOVE_MAX(>100),IDEMPOTENT(同key同body重放/异body→409/并发),DB-SIDE-EFFECT(4表),SEC(App 域→400) | PARAM-001..015 | params-c（P06 addendum） |
 
 ## 执行状态账（只认真实收据；EXECUTED_PASS 必须附 EVIDENCE_INDEX 编号）
 
 | 段 | 覆盖 op | 状态 | 收据 |
 |---|---|---|---|
 | GI-31 PARAM-001..023 | GI-31 | EXECUTING（T-12a 卡） | EVD-005 待落 |
-| 其余 56 op 参数负例补齐 | INT-01..56 | NOT_IMPLEMENTED（基线 IMPLEMENTED 面=A1-d 审计；参数级新负例待 T-07..12 卡） | — |
+| 其余 55 op 参数负例补齐 | INT-01..56（除 INT-57） | NOT_IMPLEMENTED（基线 IMPLEMENTED 面=A1-d 审计；参数级新负例待 T-07..12 卡） | — |
+| INT-57 批量人员开通（P06 追加） | INT-57 | EXECUTED_PASS（15/15，真实 HTTP+PG） | EVD-034 |

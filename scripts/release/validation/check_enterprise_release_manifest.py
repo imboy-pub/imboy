@@ -49,9 +49,10 @@ PREFIX = "/api/internal/v1/"
 # 重锚（BE15, 2026-12-04）：BE01-BE14 追加 INT-15..INT-56（BE02 绑定/BE08
 # system 发送/BE10-b SSO/BE11 webhook 自服务 INT-52..55/BE14 INT-56）
 # （路由 50->56、cowboy 35->42），重算口径=本脚本自身统计逻辑；
+# 重锚（P06, 2026-12-09）：INT-57 批量人员开通（路由 56->57、cowboy 42->43）。
 # manifest 总条目=常量+1（HUMAN-SSO-01 不计入）。
-MANIFEST_ROUTE_COUNT = 57
-ROUTER_PATH_COUNT = 42
+MANIFEST_ROUTE_COUNT = 58
+ROUTER_PATH_COUNT = 43
 # 代码类扫描根（§8「含 alias / handler / migration / OpenAPI 全谱」）
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}

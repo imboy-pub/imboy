@@ -1,6 +1,6 @@
-# Internal API v1 — 端点参考（56 个编号 INT 操作）
+# Internal API v1 — 端点参考（57 个编号 INT 操作）
 
-> 本文列出 56 个编号 INT 操作，与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致。OpenAPI 当前另含 1 个 provisional GI-31 操作，因此为 42 paths / 57 operations；GI-31 不计入本页正式 INT 操作数。
+> 本文列出 57 个编号 INT 操作，与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致。OpenAPI 当前另含 1 个 provisional GI-31 操作，因此为 43 paths / 58 operations；GI-31 不计入本页正式 INT 操作数。
 >
 > 字段级机器契约见 `../../openapi-internal.yaml`（编辑真源，
 > `../../paths/internal/v1/`）与 `../../openapi-internal.bundle.yaml`（bundle 单文件）。
@@ -15,7 +15,7 @@
 
 | 资源 | 当前操作 | 范围 |
 |---|---|---|
-| 来源目录 | INT-43、45..49 | 可信来源显式增量、核对、成员离职检查及停用/恢复；无任意组织治理 |
+| 来源目录 | INT-43、45..49、57 | 可信来源显式增量、核对、成员离职检查及停用/恢复、批量人员开通；无任意组织治理 |
 | Workspace | INT-24/25、37..39 | 分页、详情、创建、修改、软归档 |
 | 客服坐席 | INT-33..36 | 分页、详情、开通和配置调整；停用使用 PATCH enabled=false |
 | 企业频道 | INT-30/31、40..42、50 | 仅 Workspace 频道；分页、详情、创建、修改、软归档及消息发送 |
@@ -255,11 +255,13 @@ English summary: Three channel write operations are implemented with HMAC authen
 | INT-45 | GET /directory/organizations | internal_read | — |
 | INT-46 | GET /directory/departments | internal_read | — |
 | INT-47 | GET /directory/persons | internal_read | — |
+| INT-57 | POST /directory/persons/provision | internal_write | 必需 |
 
 INT-46/47 必传 external_organization_id；分页 page_size=1..100（默认 50）、cursor。
 INT-46 可按 external_department_id/status 过滤；INT-47 可按 external_user_id、source_status、
 membership_status、projection_status 精确过滤。未知或重复参数拒绝，游标绑定完整过滤条件。
 读取只返回有效授权覆盖的已建立组织，不显示未引导配置，亦不要求目录写权限。
+INT-57 仅 system（ibs_）域可用：按已同步 person 的 external_user_id 匹配手机号，命中同号历史账号则绑定、无账号则建号（随机不可登录初始密码），并自动投影企业/部门成员。手机号接受裸 `1XXXXXXXXXX` 或 `+861XXXXXXXXXX`，统一归一存 `+86` 规范形；已绑定账号再提交不同手机号不会修改账号或换绑。逐人结局：`linked`（新建/命中）、`link_required`（他源或未绑定账号，员工本人短信验证码登录后自动完成关联）、`not_synced`、`invalid`、`conflict`（mobile_mismatch/mobile_ambiguous/account_unavailable/identity_taken_in_source/person_unavailable/identity_conflict）。整批 ≤100 人单事务原子；崩溃零残留，同 Idempotency-Key 重试按空集全量重执行。不写 `organization.owner_id`、不写 `confirmed_owner_user_id`——Owner 恒 pending_claim。
 字段、状态与双方向 OA 流程以 README 和 ../../paths/internal/v1/directory/ 的 schema 为准。
 
 English: INT-43/44 are implemented source-sync and login-ticket operations. INT-45..47 add read-only

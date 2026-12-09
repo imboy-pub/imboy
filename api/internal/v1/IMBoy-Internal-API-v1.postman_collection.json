@@ -5719,6 +5719,114 @@
               }
             }
           ]
+        },
+        {
+          "name": "INT-57 批量人员开通（OA 零触接入）",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/directory/persons/provision",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "directory",
+                "persons",
+                "provision"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"persons\": [\n    {\n      \"external_user_id\": \"synthetic-person\",\n      \"mobile\": \"13800000000\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "OA 免人工接入：按已同步 person 的手机号匹配或建号（仅 ibs_ 域）。整批单事务；同 Idempotency-Key 重放首次响应；C 态返回 link_required，员工本人短信登录后自动关联。"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// HMAC-SHA256 for both credential domains. Never place the full credential in a shared collection.",
+                  "const credential = pm.variables.get('credential');",
+                  "if (!credential || !/^(?:ib_int_|ibs_)[0-9]+\\\\..+$/.test(credential)) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set a valid issued ib_int_ or ibs_ credential in your private environment.');",
+                  "}",
+                  "const dot = credential.indexOf('.');",
+                  "const prefix = credential.slice(0, dot), secret = credential.slice(dot + 1);",
+                  "const isSystemCredential = prefix.startsWith('ibs_');",
+                  "const organization = isSystemCredential",
+                  "    ? (pm.variables.get('directory_external_organization_id') || '')",
+                  "    : (pm.variables.get('target_organization_id') || '');",
+                  "if (isSystemCredential && !organization) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set directory_external_organization_id for ibs_ system credentials.');",
+                  "}",
+                  "pm.request.headers.remove('Authorization');",
+                  "pm.request.url.update(pm.variables.replaceIn(pm.request.url.toString()));",
+                  "const target = pm.request.url.getPathWithQuery();",
+                  "const q = target.indexOf('?');",
+                  "const path = q < 0 ? target : target.slice(0, q);",
+                  "const query = q < 0 ? '' : target.slice(q + 1);",
+                  "pm.request.headers.remove('X-Imboy-Organization');",
+                  "if (organization) pm.request.headers.upsert({key: 'X-Imboy-Organization', value: String(organization)});",
+                  "const contentType = pm.variables.replaceIn(pm.request.headers.get('Content-Type') || 'application/json');",
+                  "pm.request.headers.upsert({key: 'Content-Type', value: contentType});",
+                  "const idem = pm.variables.replaceIn(pm.request.headers.get('Idempotency-Key') || '');",
+                  "if (idem) pm.request.headers.upsert({key: 'Idempotency-Key', value: idem});",
+                  "const body = pm.request.body && pm.request.body.mode === 'raw'",
+                  "    ? pm.variables.replaceIn(pm.request.body.raw || '') : '';",
+                  "if (pm.request.body && pm.request.body.mode === 'raw') pm.request.body.raw = body;",
+                  "const timestamp = String(Math.floor(Date.now() / 1000));",
+                  "const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');",
+                  "const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));",
+                  "const utf8 = value => new TextEncoder().encode(value);",
+                  "const bodyHash = hex(await crypto.subtle.digest('SHA-256', utf8(body)));",
+                  "const canonical = ['IMBOY-INTERNAL-V1', 'sha256', prefix, String(organization),",
+                  "    pm.request.method, path, query, contentType, idem, bodyHash, timestamp, nonce].join('\\\\n');",
+                  "const key = await crypto.subtle.importKey('raw', utf8(secret),",
+                  "    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);",
+                  "const signature = hex(await crypto.subtle.sign('HMAC', key, utf8(canonical)));",
+                  "for (const [key, value] of Object.entries({'X-Imboy-Credential': prefix,",
+                  "    'X-Imboy-Timestamp': timestamp, 'X-Imboy-Nonce': nonce,",
+                  "    'X-Imboy-Signature': 'sha256=' + signature})) pm.request.headers.upsert({key, value});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"provision batch committed\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.items.length).to.be.above(0);",
+                  "    pm.expect(body.linked + body.conflicts).to.eql(body.items.length);",
+                  "});"
+                ]
+              }
+            }
+          ]
         }
       ]
     }

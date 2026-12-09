@@ -2,7 +2,7 @@
 
 > **版本**：v1.0（冻结）｜ **受众**：企业 OA / 第三方集成系统开发者
 > **Base Path**：`/api/internal/v1`
-> **机器契约**：`api/openapi-internal.yaml`（编辑真源，42 paths / 57 operations：56 个编号 INT 操作 + 1 个 provisional GI-31，
+> **机器契约**：`api/openapi-internal.yaml`（编辑真源，43 paths / 58 operations：57 个编号 INT 操作 + 1 个 provisional GI-31，
 > 字段级 schema 逐端点实证自 handler）；`api/openapi-internal.bundle.yaml`
 > （bundle 单文件，可直接导入 Postman / Apifox / openapi-generator）。
 > 本目录是面向集成方的交付文档。路由与合同由静态机械断言
@@ -345,7 +345,7 @@ application and device binding, short expiration and one-time consumption. Never
 
 ## 10. 端点参考与 Postman 集合
 
-- 人类阅读：[endpoints.md](./endpoints.md)（56 个编号 INT 操作，按域分组；provisional GI-31 单独标识，不计入正式 INT 操作数）。
+- 人类阅读：[endpoints.md](./endpoints.md)（57 个编号 INT 操作，按域分组；provisional GI-31 单独标识，不计入正式 INT 操作数）。
 - **机器契约**：`../../openapi-internal.yaml`（编辑真源）与
   `../../openapi-internal.bundle.yaml`（bundle 单文件）——字段级请求/响应
   schema 逐端点从 handler 实证（`src/api/enterprise_*_handler.erl`），
@@ -354,7 +354,7 @@ application and device binding, short expiration and one-time consumption. Never
   标注。工具导入用 bundle 单文件。
 - **动手联调**：[IMBoy-Internal-API-v1.postman_collection.json](./IMBoy-Internal-API-v1.postman_collection.json)
   —— 导入 Postman / Apifox 的请求示例集合；目录结构、变量配置、推荐联调顺序和当前集合使用限制见 [Postman 集合使用指南](./POSTMAN_COLLECTION_GUIDE.md)。
-  —— Postman / Apifox 直接导入（Collection v2.1），含 56 个编号 INT 操作、1 个 provisional GI-31 请求和 3 个 Human 侧伴随请求；请求按功能分文件夹，示例请求体及 base_url / credential 等变量已配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
+  —— Postman / Apifox 直接导入（Collection v2.1），含 57 个编号 INT 操作、1 个 provisional GI-31 请求和 3 个 Human 侧伴随请求；请求按功能分文件夹，示例请求体及 base_url / credential 等变量已配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
   集合收录全部 Internal 冻结路由及上述 Human 伴随请求，不包含尚未实现的接口。
   注意：示例体为合成数据（ID / 域名 / object_key 均为占位值，替换后使用）；
   首页请求省略 cursor，翻页时填上一次真实响应的 next_cursor。

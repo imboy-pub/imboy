@@ -1,4 +1,4 @@
-# ENDPOINT_MATRIX — 57 正式内部 API（代码事实导出 @ cc76d61e4 + b029ec423）
+# ENDPOINT_MATRIX — 58 正式内部 API（代码事实导出 @ cc76d61e4 + b029ec423）
 
 > 真源：`enterprise_internal_routes:routes/0`（beam 直读）× `imboy_router.erl` 接线块 × `api/internal/v1/manifest.yaml` resource 描述。
 > domain 缺省 application；org_policy 缺省 binding； cowboy path 形如 `:name` 对应冻结表 `{name}` 占位段。
@@ -23,6 +23,7 @@
 | INT-45 | GET | `/api/internal/v1/directory/organizations` | `/api/internal/v1/directory/organizations` | enterprise_directory_handler | organizations | application_and_integration | binding | not_required | internal_read | none |  |
 | INT-47 | GET | `/api/internal/v1/directory/persons` | `/api/internal/v1/directory/persons` | enterprise_directory_handler | persons | application_and_integration | binding | not_required | internal_read | none |  |
 | INT-43 | POST | `/api/internal/v1/directory/sync` | `/api/internal/v1/directory/sync` | enterprise_directory_handler | sync | application_and_integration | bootstrap | required | internal_write | none |  |
+| INT-57 | POST | `/api/internal/v1/directory/persons/provision` | `/api/internal/v1/directory/persons/provision` | enterprise_directory_handler | provision | integration_system | binding | required | internal_write | none | OA zero-touch batch person provisioning (match-or-create iPhone account + claim + projection) |
 | INT-17 | POST | `/api/internal/v1/directory/users` | `/api/internal/v1/directory/users` | enterprise_directory_handler | users | application | binding | not_required | internal_read | none |  |
 | INT-08 | POST | `/api/internal/v1/files/confirm` | `/api/internal/v1/files/confirm` | enterprise_asset_handler | confirm | application | binding | required | internal_write | none |  |
 | INT-22 | POST | `/api/internal/v1/files/governance` | `/api/internal/v1/files/governance` | enterprise_asset_handler | governance | application | binding | required | internal_write | none |  |
@@ -466,7 +467,7 @@
     method: POST
     path: /api/internal/v1/directory/sync
     resource: directory
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -476,7 +477,7 @@
     method: GET
     path: /api/internal/v1/directory/organizations
     resource: source organizations reconciliation
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -485,7 +486,7 @@
     method: GET
     path: /api/internal/v1/directory/departments
     resource: source departments reconciliation
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -494,7 +495,7 @@
     method: GET
     path: /api/internal/v1/directory/persons
     resource: source persons reconciliation
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -502,7 +503,7 @@
     method: GET
     path: /api/internal/v1/directory/memberships
     resource: source managed organization member
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -511,7 +512,7 @@
     method: PATCH
     path: /api/internal/v1/directory/memberships
     resource: source managed organization member
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -587,6 +588,17 @@
     sender_mode: none
     sender_constraints: zero identity fields (sender from BE03 Ctx); display family fields rejected INV-5
     resource_constraints: ADR-07 gate predicate status<>'closed' verbatim (first read-only SELECT, zero side effects on rejection)
+
+  - id: INT-57
+    method: POST
+    path: /api/internal/v1/directory/persons/provision
+    resource: OA zero-touch batch person provisioning (match-or-create iPhone account + claim + projection)
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate); body persons 1..100 exact-key objects
+    resource_constraints: org binding resolved by header; person must be previously synced by INT-43; whole-batch single TX; no owner writes (owner stays pending_claim)
 
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,
