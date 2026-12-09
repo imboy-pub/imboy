@@ -182,7 +182,9 @@ attach(UserId, Data) ->
             _ -> Data
         end
     catch
-        _:_ -> Data
+        _Class:Reason ->
+            ?WARN_LOG({enterprise_notice_attach_failed, UserId, Reason}),
+            Data
     end.
 
 existing_account(Conn, UserId) ->

@@ -42,7 +42,9 @@ burst(Kind, SourceId, OrgId, UserId) ->
                 ok
         end
     catch
-        _:_ -> ok
+        _Class:Reason ->
+            ?WARN_LOG({enterprise_security_monitor_failed, int02_mapped, Reason}),
+            ok
     end.
 
 ensure_burst_table() ->
@@ -89,7 +91,9 @@ existing_admin_granted(Conn, OrgId, UserId, Kind, SourceId) ->
             }}
         )
     catch
-        _:_ -> ok
+        _Class:Reason ->
+            ?WARN_LOG({enterprise_security_monitor_failed, existing_admin_granted, Reason}),
+            ok
     end.
 
 %% @doc 可选 C：存量账号 admin 授权被本地策略拦下，记录告警事件。
