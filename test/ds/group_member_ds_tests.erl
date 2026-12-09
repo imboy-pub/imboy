@@ -162,6 +162,11 @@ join_group_success_test_() ->
                     %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                     (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                         {ok, []};
+                    %% Capacity check: row lock then authoritative active membership count.
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 100}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 99, <<"self_count">> => 0}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
@@ -234,6 +239,11 @@ join_group_already_member_returns_zero_test_() ->
                     %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                     (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                         {ok, []};
+                    %% Capacity check: row lock then authoritative active membership count.
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 100}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 99, <<"self_count">> => 0}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
@@ -256,6 +266,9 @@ join_group_already_member_returns_zero_test_() ->
                     (_Conn, <<"SELECT workspace_id FROM \"group\"", _/binary>>, _) ->
                         {ok, []}
                 end}
+            ]},
+            {group_repo, [
+                {'tablename', 0, fun() -> <<"group">> end}
             ]}
         ],
         fun() ->
@@ -294,6 +307,11 @@ leave_success_test_() ->
                     %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                     (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                         {ok, []};
+                    %% Capacity check: existing active member is idempotent even at capacity.
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 100}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 100, <<"self_count">> => 1}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
