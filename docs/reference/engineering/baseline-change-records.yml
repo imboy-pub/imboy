@@ -7,4 +7,33 @@ schema_version: 2
 # does not exist at the corresponding revision. This avoids an impossible
 # self-reference between a PR head commit and a record stored in that commit.
 # Never add a record merely to bypass a gate.
-records: []
+records:
+  - id: IMBOY-170-20261208
+    files:
+      - .qa/elvis-baseline.tsv
+      - dialyzer.baseline
+    reason: "Reconcile verified per-file Elvis reductions after issue #170 remediation"
+    linked_issue: "https://github.com/imboy-pub/imboy/issues/170"
+    owner: "imboy-pub maintainers"
+    reviewer: "Independent maintainer review pending; approval label applied after explicit repository-owner authorization on 2026-12-08"
+    before_commit_sha: 2638b8201a00c8145f837e98280211a4569c11e4
+    before_blob_shas:
+      .qa/elvis-baseline.tsv: 5e5e83bd3c6277a164296e3584c9ad540aa6b0ff
+      dialyzer.baseline: 7aa05d2e43004d2a01839aa34c8096fbc6638e8e
+    after_blob_shas:
+      .qa/elvis-baseline.tsv: 8fd5b531312f68a061db8b1c1941cff8f3d7610b
+      dialyzer.baseline: dbffd638fe9c49487430609f177569734fc46fcd
+    generated_by: >-
+      Rebased onto main 2638b8201 (#228/#230/#233/#235 merged): elvis 5.0.3 rock
+      NEW=0 FIXED=0 PASS (1104 rows byte-stable) and dialyzer baseline gate
+      GREEN (189 fingerprints, zero drift) re-verified on the rebased tree.
+    summary: >-
+      Remove five zero-count rows and lower six other allowances by a total of nine.
+      The eleven changes reduce the total allowance by 30.
+      The PR base scan (run 48042523392, job 147395228773) reported 33 new findings.
+      The scan of merge candidate fed79bf57 (run 48045469749, job 147406594093)
+      reported the same 33 and one additional msg_c2c_logic no_deep_nesting finding
+      against the proposed allowance of 17 (18 observed).
+      The imboy_policy no_god_modules allowance stays at one. The msg_c2c_logic
+      dont_repeat_yourself allowance falls from four to three, matching the
+      historical scan, the PR base and the scan of fed79bf57.

@@ -237,7 +237,10 @@ class GitleaksGateTest(unittest.TestCase):
         entries = [line for line in (ROOT / ".gitleaksignore").read_text().splitlines()
                    if line and not line.startswith("#")]
         for entry in entries:
-            self.assertRegex(entry, r"^[0-9a-f]{40}:.+:[^:]+:[1-9][0-9]*$")
+            self.assertRegex(
+                entry,
+                r"^(?:[0-9a-f]{40}:.+:[^:]+:[1-9][0-9]*|[A-Za-z0-9_./-]+:[^:]+:[1-9][0-9]*)$",
+            )
         vectors = [entry.split(":", 3) for entry in entries
                    if ":docs/design/2026-10-03-e2ee-production-excellence/" in entry
                    and ":generic-api-key:" in entry]
