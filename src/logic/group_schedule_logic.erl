@@ -69,22 +69,26 @@ create_schedule(
         false ->
             {error, not_group_member};
         true ->
-            % 验证参与人数量
-            case length(ParticipantIds) > ?MAX_PARTICIPANTS of
-                true ->
-                    {error, too_many_participants};
-                false ->
-                    do_create_schedule(
-                        GroupId,
-                        CreatorId,
-                        Title,
-                        Description,
-                        Location,
-                        StartAt,
-                        EndAt,
-                        RemindBefore,
-                        ParticipantIds
-                    )
+            case validate_schedule_participants(GroupId, ParticipantIds) of
+                {error, _} = Error ->
+                    Error;
+                ok ->
+                    case length(ParticipantIds) > ?MAX_PARTICIPANTS of
+                        true ->
+                            {error, too_many_participants};
+                        false ->
+                            do_create_schedule(
+                                GroupId,
+                                CreatorId,
+                                Title,
+                                Description,
+                                Location,
+                                StartAt,
+                                EndAt,
+                                RemindBefore,
+                                ParticipantIds
+                            )
+                    end
             end
     end.
 
@@ -395,23 +399,46 @@ confirm_participation(ScheduleId, UserId, Accept) ->
     case group_schedule_ds:find_by_schedule_id(ScheduleId) of
         {error, not_found} ->
             {error, schedule_not_found};
-        _Schedule ->
-            Status =
-                case Accept of
-                    % 参加
-                    true -> 1;
-                    % 不参加
-                    false -> 2
-                end,
-            case
-                normalize_write_result(
-                    group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
-                )
-            of
-                {ok, 1} -> ok;
-                {ok, 0} -> {error, participant_not_found};
-                {error, Reason} -> {error, Reason}
-            end
+        {error, Reason} ->
+            {error, Reason};
+        Schedule when is_map(Schedule) ->
+            GroupId = maps:get(<<"group_id">>, Schedule, maps:get(group_id, Schedule, 0)),
+            ScheduleStatus = maps:get(<<"status">>, Schedule, maps:get(status, Schedule, 0)),
+            confirm_schedule_member(
+                ScheduleId, UserId, Accept, GroupId, ScheduleStatus
+            )
+    end.
+
+confirm_schedule_member(_ScheduleId, _UserId, _Accept, _GroupId, 4) ->
+    {error, schedule_cancelled};
+confirm_schedule_member(_ScheduleId, _UserId, _Accept, GroupId, _Status) when GroupId =< 0 ->
+    {error, invalid_schedule};
+confirm_schedule_member(ScheduleId, UserId, Accept, GroupId, _Status) ->
+    case group_ds:is_member(UserId, GroupId) of
+        false -> {error, not_group_member};
+        true -> update_schedule_participation(ScheduleId, UserId, Accept)
+    end.
+
+update_schedule_participation(ScheduleId, UserId, Accept) ->
+    Status = case Accept of true -> 1; false -> 2 end,
+    case
+        normalize_write_result(
+            group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
+        )
+    of
+        {ok, 1} -> ok;
+        {ok, 0} -> {error, participant_not_found};
+        {error, Reason} -> {error, Reason}
+    end.
+
+-spec validate_schedule_participants(integer(), [integer()]) -> ok | {error, term()}.
+validate_schedule_participants(GroupId, ParticipantIds) ->
+    case lists:all(
+        fun(Uid) -> is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId) end,
+        ParticipantIds
+    ) of
+        true -> ok;
+        false -> {error, participant_not_group_member}
     end.
 
 %% ===================================================================

@@ -213,6 +213,8 @@ join_with_capacity(Req0, Gid, Gid2, MemberUids, JoinMode2, JoinAuthorization) ->
                                     ]
                                 end),
                             case JoinTx of
+                                {error, group_member_limit_reached} ->
+                                    elib_response:error(Req0, <<"群成员已满"/utf8>>, 409);
                                 {error, workspace_membership_required} ->
                                     elib_response:error(
                                         Req0,

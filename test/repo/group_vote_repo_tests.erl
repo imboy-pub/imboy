@@ -361,6 +361,26 @@ update_vote_status_success_test_() ->
         end
     ).
 
+update_vote_status_tx_close_is_compare_and_set_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_pg_sql, [
+                {'public_tablename', 1, fun(<<"group_vote">>) -> <<"public.group_vote">> end}
+            ]},
+            {elib_pg, [
+                {'update', 5, fun(_Conn, _Table, _Data, Where, Params) ->
+                    ?assertEqual(<<"vote_id = $1 AND status = 1">>, Where),
+                    ?assertEqual([<<"vote123">>], Params),
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({ok, 1},
+                group_vote_repo:update_vote_status_tx(fake_conn, <<"vote123">>, 2))
+        end
+    ).
+
 %% ===================================================================
 %% count_votes_by_option_id/1 测试 - 统计选项得票数
 %% ===================================================================

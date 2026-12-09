@@ -224,7 +224,11 @@ update_vote_status_tx(Conn, VoteId, Status) when
     is_binary(VoteId), byte_size(VoteId) > 0, is_integer(Status), Status > 0
 ->
     Tb = tablename(),
-    Where = <<"vote_id = $1">>,
+    Where =
+        case Status of
+            2 -> <<"vote_id = $1 AND status = 1">>;
+            _ -> <<"vote_id = $1">>
+        end,
     Data = #{status => Status, updated_at => elib_dt:now()},
     elib_pg:update(Conn, Tb, Data, Where, [VoteId]);
 update_vote_status_tx(_Conn, _VoteId, _Status) ->

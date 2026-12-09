@@ -353,6 +353,34 @@ update_vote_success_test_() ->
         end
     ).
 
+update_vote_expired_returns_error_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"vote_id">> => <<"vote123">>, <<"vote_type">> => 1,
+                        <<"status">> => 1, <<"group_id">> => 101,
+                        <<"end_at">> => <<"2025-01-01T00:00:00Z">>}}
+                end}
+            ]},
+            {group_ds, [{'is_member', 2, fun(789, 101) -> true end}]},
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2026-01-01T00:00:00Z">> end},
+                {'rfc3339_to', 1, fun
+                    (<<"2025-01-01T00:00:00Z">>) -> 1000;
+                    (<<"2026-01-01T00:00:00Z">>) -> 2000
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({error, vote_is_expired},
+                group_vote_logic:update_vote(<<"vote123">>, 789, [<<"opt2">>]))
+        end
+    ).
+
 update_vote_not_voted_test_() ->
     ?WITH_MECK(
         group_vote_repo,
@@ -378,6 +406,9 @@ cancel_vote_success_test_() ->
                 {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
                     {ok, #{<<"id">> => 3001}}
                 end},
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"status">> => 1, <<"end_at">> => null}}
+                end},
                 {'delete_record_tx', 2, fun(_Conn, _RecordId) ->
                     {ok, 1}
                 end}
@@ -389,6 +420,27 @@ cancel_vote_success_test_() ->
         fun() ->
             Result = group_vote_logic:cancel_vote(<<"vote123">>, 789),
             ?assertEqual(ok, Result)
+        end
+    ).
+
+cancel_vote_closed_returns_error_without_deleting_record_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"status">> => 2}}
+                end},
+                {'delete_record_tx', 2, fun(_Conn, _RecordId) ->
+                    error(closed_vote_record_must_not_be_deleted)
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({error, vote_is_closed},
+                group_vote_logic:cancel_vote(<<"vote123">>, 789))
         end
     ).
 
@@ -546,6 +598,25 @@ close_vote_success_test_() ->
         fun() ->
             Result = group_vote_logic:close_vote(<<"vote123">>, 456),
             ?assertEqual(ok, Result)
+        end
+    ).
+
+close_vote_concurrent_close_returns_already_closed_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"vote_id">> => <<"vote123">>, <<"status">> => 1,
+                        <<"creator_id">> => 456, <<"group_id">> => 101}}
+                end},
+                {'update_vote_status_tx', 3, fun(_Conn, _VoteId, _Status) -> {ok, 0} end}
+            ]},
+            {workspace_resolver, [{'resolve_workspace', 1, fun(_) -> personal end}]},
+            {elib_pg, [{'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end}]}
+        ],
+        fun() ->
+            ?assertEqual({error, vote_already_closed},
+                group_vote_logic:close_vote(<<"vote123">>, 456))
         end
     ).
 

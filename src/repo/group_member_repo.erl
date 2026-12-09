@@ -10,7 +10,7 @@
 -export([upsert_active/5]).
 -export([find/3, find_result/3]).
 -export([find_tx/4, member_uids_tx/2]).
--export([lock_inviter_tx/3, lock_public_join_policy_tx/2]).
+-export([lock_inviter_tx/3, lock_public_join_policy_tx/2, ensure_join_capacity_tx/3]).
 -export([list_same_group/2]).
 % -export ([list_same_group/2]).
 -export([list_by_gid/2, list_by_gid/3]).
@@ -143,6 +143,34 @@ lock_public_join_policy_tx(Conn, Gid) ->
             " WHERE id = $1 AND status = 1 AND type = 1 AND join_limit = 1 FOR UPDATE">>,
         [Gid]
     ).
+
+%% Capacity is checked in the transaction after the caller has locked the group row.
+-spec ensure_join_capacity_tx(pid(), integer(), integer()) -> ok | {error, term()}.
+ensure_join_capacity_tx(Conn, Gid, Uid) ->
+    GroupTb = group_repo:tablename(),
+    MemberTb = tablename(),
+    case elib_pg:query(
+        Conn,
+        <<"SELECT member_max FROM ", GroupTb/binary, " WHERE id = $1 AND status = 1">>,
+        [Gid]
+    ) of
+        {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max >= 0 ->
+            Sql = <<"SELECT COUNT(*) AS member_count, "
+                "COUNT(*) FILTER (WHERE user_id = $2) AS target_count FROM ",
+                MemberTb/binary, " WHERE group_id = $1 AND status > -1">>,
+            case elib_pg:query(Conn, Sql, [Gid, Uid]) of
+                {ok, [#{<<"member_count">> := Count, <<"target_count">> := TargetCount}]} ->
+                    case TargetCount > 0 orelse Count < Max of
+                        true -> ok;
+                        false -> {error, group_member_limit_reached}
+                    end;
+                {error, Reason} -> {error, Reason};
+                _ -> {error, invalid_capacity_result}
+            end;
+        {ok, []} -> {error, group_not_found};
+        {error, Reason} -> {error, Reason};
+        _ -> {error, invalid_group_capacity}
+    end.
 
 find_sql(Column) ->
     Tb = tablename(),

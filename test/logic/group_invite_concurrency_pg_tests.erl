@@ -11,7 +11,8 @@
 -define(OWNER, 99013001).
 -define(INVITER, 99013002).
 -define(JOINER, 99013003).
--define(GROUPS, [99013011, 99013012, 99013013]).
+-define(JOINER2, 99013004).
+-define(GROUPS, [99013011, 99013012, 99013013, 99013014]).
 -define(CONNECTION, {?MODULE, connection}).
 -define(BARRIER, {?MODULE, barrier}).
 
@@ -70,6 +71,7 @@ check(Observer, A, B) ->
             race(Observer, A, B, 99013011, invite),
             race(Observer, A, B, 99013012, public),
             race(Observer, A, B, 99013013, enterprise_remove),
+            capacity_race(Observer, A, B, 99013014),
             ok
         after
             unload_hooks(),
@@ -200,6 +202,35 @@ wait_group_lock(C, APid, BPid, Attempts) ->
             wait_group_lock(C, APid, BPid, Attempts - 1)
     end.
 
+%% Two independent transactions race for the final group slot. The group-row
+%% lock serializes them; the second transaction must see the first commit's
+%% authoritative membership count and fail closed.
+capacity_race(Observer, A, B, Gid) ->
+    Parent = self(),
+    Ref = make_ref(),
+    JoinA = worker(A, Parent, Ref, fun(C) ->
+        Parent ! {Ref, ready, self()},
+        receive {Ref, go} -> ok after 10000 -> error(capacity_start_timeout) end,
+        group_member_ds:join_group(C, <<"qrcode">>, ?JOINER, Gid, #{invite_issuer => ?INVITER})
+    end),
+    JoinB = worker(B, Parent, Ref, fun(C) ->
+        Parent ! {Ref, ready, self()},
+        receive {Ref, go} -> ok after 10000 -> error(capacity_start_timeout) end,
+        group_member_ds:join_group(C, <<"qrcode">>, ?JOINER2, Gid, #{invite_issuer => ?INVITER})
+    end),
+    receive {Ref, ready, _} -> ok after 10000 -> error(capacity_worker_a_not_ready) end,
+    receive {Ref, ready, _} -> ok after 10000 -> error(capacity_worker_b_not_ready) end,
+    element(1, JoinA) ! {Ref, go},
+    element(1, JoinB) ! {Ref, go},
+    Results = [result(JoinA, Ref), result(JoinB, Ref)],
+    [stop_worker(JoinA), stop_worker(JoinB)],
+    ?assertEqual(1, length([ok || {ok, _} <- Results])),
+    ?assertEqual(1, length([full || {error, group_member_limit_reached} <- Results])),
+    ?assertEqual([#{<<"member_count">> => 3}],
+        rows(Observer, <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid])),
+    ?assertEqual(3, length(rows(Observer,
+        <<"SELECT user_id FROM public.group_member WHERE group_id=$1 AND status=1">>, [Gid]))).
+
 assert_results(C, Gid, Mode, LeaveResult, JoinResult) ->
     case Mode of
         enterprise_remove -> ?assertEqual({ok, true}, LeaveResult);
@@ -227,8 +258,9 @@ seed(C) ->
         rows(C, <<"INSERT INTO public.\"user\"(id,account,password,reg_ip,reg_cosv) VALUES "
             "($1,'invite-lock-owner','synthetic','127.0.0.1','synthetic'),"
             "($2,'invite-lock-inviter','synthetic','127.0.0.1','synthetic'),"
-            "($3,'invite-lock-joiner','synthetic','127.0.0.1','synthetic')">>,
-            [?OWNER, ?INVITER, ?JOINER]),
+            "($3,'invite-lock-joiner','synthetic','127.0.0.1','synthetic'),"
+            "($4,'invite-lock-joiner2','synthetic','127.0.0.1','synthetic')">>,
+            [?OWNER, ?INVITER, ?JOINER, ?JOINER2]),
         lists:foreach(fun(Gid) ->
             {Type, Limit} = case Gid of 99013012 -> {1, 1}; _ -> {2, 3} end,
             rows(C, <<"INSERT INTO public.\"group\"(id,owner_uid,creator_uid,title,type,join_limit,member_count) "
@@ -241,6 +273,7 @@ seed(C) ->
                 "VALUES($1,$2,1),($1,$3,1)">>, [Gid, ?OWNER, ?INVITER]),
             rows(C, <<"INSERT INTO public.msg_store_seq(conv_key,seq) VALUES('c2g:'||$1::bigint::text,10)">>, [Gid])
         end, ?GROUPS),
+        rows(C, <<"UPDATE public.\"group\" SET member_max=3 WHERE id=$1">>, [99013014]),
         rows(C, <<"COMMIT">>, []),
         ok
     catch Class:Reason:Stack ->
@@ -254,7 +287,7 @@ cleanup_rows(C) ->
     rows(C, <<"DELETE FROM public.msg_store_seq WHERE conv_key=ANY($1::varchar[])">>,
         [[<<"c2g:", (integer_to_binary(Gid))/binary>> || Gid <- ?GROUPS]]),
     rows(C, <<"DELETE FROM public.\"group\" WHERE id=ANY($1::bigint[])">>, [?GROUPS]),
-    rows(C, <<"DELETE FROM public.\"user\" WHERE id=ANY($1::bigint[])">>, [[?OWNER, ?INVITER, ?JOINER]]),
+    rows(C, <<"DELETE FROM public.\"user\" WHERE id=ANY($1::bigint[])">>, [[?OWNER, ?INVITER, ?JOINER, ?JOINER2]]),
     ok.
 
 rows(C, Sql, Params) ->

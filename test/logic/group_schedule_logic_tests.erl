@@ -1,5 +1,6 @@
 -module(group_schedule_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include("eunit_setup.hrl").
 -include("log.hrl").
 
 %%%===================================================================
@@ -65,7 +66,8 @@ create_schedule_success_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 create_schedule_without_participants_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -118,7 +120,8 @@ create_schedule_without_participants_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 create_schedule_with_invalid_time_range_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -164,7 +167,8 @@ create_schedule_with_invalid_time_range_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% ===================================================================
 %% update_schedule/6 测试 - 修改日程
@@ -213,7 +217,8 @@ update_schedule_success_test() ->
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 update_schedule_unauthorized_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -248,7 +253,8 @@ update_schedule_unauthorized_test() ->
     ?assertEqual({error, unauthorized}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 update_schedule_not_found_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -277,7 +283,8 @@ update_schedule_not_found_test() ->
     ?assertEqual({error, not_found}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% ===================================================================
 %% cancel_schedule/2 测试 - 取消日程
@@ -315,7 +322,8 @@ cancel_schedule_success_test() ->
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 cancel_schedule_already_cancelled_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -341,7 +349,8 @@ cancel_schedule_already_cancelled_test() ->
     ?assertEqual({error, already_cancelled}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 cancel_schedule_unauthorized_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -367,7 +376,8 @@ cancel_schedule_unauthorized_test() ->
     ?assertEqual({error, unauthorized}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% ===================================================================
 %% confirm_participation/3 测试 - 确认参与
@@ -384,8 +394,12 @@ confirm_participation_accept_test() ->
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
-        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>, status => 1}
+        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>,
+          <<"group_id">> => 101, <<"status">> => 1}
     end),
+    _ = catch meck:unload(group_ds),
+    meck:new(group_ds, [passthrough, no_link]),
+    meck:expect(group_ds, is_member, fun(789, 101) -> true end),
     meck:expect(group_schedule_repo, update_participant_status_tx, fun(
         _Conn, _ScheduleId, _UserId, _Status
     ) ->
@@ -397,7 +411,8 @@ confirm_participation_accept_test() ->
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 confirm_participation_decline_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -410,8 +425,12 @@ confirm_participation_decline_test() ->
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
-        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>, status => 1}
+        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>,
+          <<"group_id">> => 101, <<"status">> => 1}
     end),
+    _ = catch meck:unload(group_ds),
+    meck:new(group_ds, [passthrough, no_link]),
+    meck:expect(group_ds, is_member, fun(789, 101) -> true end),
     meck:expect(group_schedule_repo, update_participant_status_tx, fun(
         _Conn, _ScheduleId, _UserId, _Status
     ) ->
@@ -423,7 +442,8 @@ confirm_participation_decline_test() ->
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 confirm_participation_schedule_not_found_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -444,7 +464,8 @@ confirm_participation_schedule_not_found_test() ->
     ?assertEqual({error, schedule_not_found}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% ===================================================================
 %% get_schedule_detail/1 测试 - 获取日程详情
@@ -475,7 +496,8 @@ get_schedule_detail_success_test() ->
     ?assertMatch({ok, #{schedule := _, participants := _}}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 get_schedule_detail_not_found_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -496,7 +518,8 @@ get_schedule_detail_not_found_test() ->
     ?assertEqual({error, schedule_not_found}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% 回归（IDOR）：get_schedule_detail/2 用户侧入口，非该群成员 → 拒绝
 %% （管理端 get_schedule_detail/1 保持不做该校验，由 adm_acl 权限门控收口）
@@ -567,7 +590,8 @@ list_group_schedules_success_test() ->
     ?assertMatch({ok, #{list := [_, _], total := 10}}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 list_group_schedules_with_time_filter_success_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -601,7 +625,8 @@ list_group_schedules_with_time_filter_success_test() ->
     ?assertMatch({ok, #{list := [_], total := 1}}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% 回归（IDOR）：list_group_schedules/6 用户侧入口，非该群成员 → 拒绝
 %% （管理端 list_group_schedules/5 保持不做该校验，由 adm_acl 权限门控收口）
@@ -643,7 +668,8 @@ list_my_schedules_success_test() ->
     ?assertMatch({ok, [_, _]}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 list_my_schedules_with_time_filter_success_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -672,7 +698,8 @@ list_my_schedules_with_time_filter_success_test() ->
     ?assertMatch({ok, [_]}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% ===================================================================
 %% process_reminders/0 测试 - 处理提醒
@@ -723,7 +750,8 @@ process_reminders_success_test() ->
     meck:unload(msg_s2c_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 process_reminders_failed_delivery_stays_pending_test() ->
     meck:new(group_schedule_ds, [passthrough, no_link]),
@@ -760,7 +788,8 @@ process_reminders_empty_test() ->
     ?assertEqual({ok, 0}, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% ===================================================================
 %% 边界条件测试
@@ -807,7 +836,8 @@ create_schedule_with_empty_title_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 create_schedule_with_too_many_participants_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -848,7 +878,8 @@ create_schedule_with_too_many_participants_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 create_schedule_not_group_member_test() ->
     _ = catch meck:unload(group_ds),
@@ -945,7 +976,8 @@ r18_update_reschedules_pending_reminds_test() ->
     _ = catch meck:unload(elib_dt),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% R18-2：取消日程后作废全部待发提醒（不发送）
 r18_cancel_stops_pending_reminds_test() ->
@@ -973,7 +1005,8 @@ r18_cancel_stops_pending_reminds_test() ->
     ?assert(meck:called(group_schedule_repo, cancel_pending_reminds_tx, ['_', <<"sched_123">>])),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% R18-3：worker 读到旧记录后日程被取消 → 发送前状态复查跳过，不误发
 r18_cancelled_schedule_skips_send_test() ->
@@ -1019,7 +1052,8 @@ r18_cancelled_schedule_skips_send_test() ->
     meck:unload(msg_s2c_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% R18-4：claim CAS 幂等——并发 worker 认领失败（0）不重发
 r18_claim_cas_prevents_duplicate_test() ->
@@ -1064,7 +1098,8 @@ r18_claim_cas_prevents_duplicate_test() ->
     meck:unload(msg_s2c_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% R18-5（规则验证）：认领成功 + 日程活跃 → 正常发送一次
 r18_active_schedule_sends_once_test() ->
@@ -1109,8 +1144,62 @@ r18_active_schedule_sends_once_test() ->
     meck:unload(msg_s2c_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_schedule_repo).
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
 
 %% 测试辅助：进程字典存取（捕获 insert_remind 参数）
 store(Key, Val) -> put(Key, Val).
 fetch(Key) -> get(Key).
+
+
+schedule_confirm_rejects_cancelled_schedule_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_schedule_ds, [
+                {'find_by_schedule_id', 1, fun(_ScheduleId) ->
+                    #{<<"group_id">> => 101, <<"status">> => 4}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({error, schedule_cancelled},
+                group_schedule_logic:confirm_participation(<<"sched_cancelled">>, 789, true))
+        end
+    ).
+
+schedule_confirm_rejects_non_member_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_schedule_ds, [
+                {'find_by_schedule_id', 1, fun(_ScheduleId) ->
+                    #{<<"group_id">> => 101, <<"status">> => 1}
+                end}
+            ]},
+            {group_ds, [{'is_member', 2, fun(789, 101) -> false end}]}
+        ],
+        fun() ->
+            ?assertEqual({error, not_group_member},
+                group_schedule_logic:confirm_participation(<<"sched_123">>, 789, true))
+        end
+    ).
+
+schedule_create_rejects_non_member_invitee_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_ds, [
+                {'is_member', 2, fun
+                    (456, 101) -> true;
+                    (789, 101) -> false
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, participant_not_group_member},
+                group_schedule_logic:create_schedule(
+                    101, 456, <<"Planning">>, <<>>, <<>>, <<"2026-12-10T10:00:00Z">>,
+                    <<"2026-12-10T11:00:00Z">>, 15, [789]
+                )
+            )
+        end
+    ).

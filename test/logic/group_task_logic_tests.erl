@@ -161,11 +161,13 @@ assign_success_test_() ->
         [
             %% T7 归档写守卫收口适配：personal 直通 + with_tx 直跑
             {workspace_resolver, [{'resolve_workspace', 1, fun(_) -> personal end}]},
+            {group_ds, [{'is_member', 2, fun(_Uid, 123) -> true end}]},
             {elib_pg, [{'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end}]},
             {group_task_repo, [
                 {'find_by_id', 1, fun(_Id) ->
                     {ok, #{
-                        <<"id">> => 1001, <<"task_id">> => <<"task123">>, <<"creator_id">> => 456
+                        <<"id">> => 1001, <<"group_id">> => 123,
+                        <<"task_id">> => <<"task123">>, <<"creator_id">> => 456
                     }}
                 end}
             ]},
@@ -181,6 +183,24 @@ assign_success_test_() ->
         fun() ->
             Result = group_task_logic:assign(1001, [789, 790], 456),
             ?assertEqual(ok, Result)
+        end
+    ).
+
+%% 安全回归：任务创建者也不能把任务分配给群外账号。
+assign_rejects_non_member_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_task_repo, [
+                {'find_by_id', 1, fun(_Id) ->
+                    {ok, #{<<"id">> => 1001, <<"group_id">> => 123,
+                        <<"task_id">> => <<"task123">>, <<"creator_id">> => 456}}
+                end}
+            ]},
+            {group_ds, [{'is_member', 2, fun(789, 123) -> false end}]}
+        ],
+        fun() ->
+            ?assertMatch({error, _, _},
+                group_task_logic:assign(1001, [789], 456))
         end
     ).
 
