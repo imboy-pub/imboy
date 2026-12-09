@@ -99,6 +99,7 @@ ensure_capacity_tx(Conn, Gid, Uid) ->
     GroupSql = <<"SELECT member_max FROM ", GroupTb/binary,
         " WHERE id = $1 AND status = 1 FOR UPDATE">>,
     case elib_pg:query(Conn, GroupSql, [Gid]) of
+        %% member_max=0 is a valid zero-capacity group and therefore rejects new members.
         {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max >= 0 ->
             Sql = <<"SELECT COUNT(*) AS active_count, ",
                 "COUNT(*) FILTER (WHERE user_id = $2) AS self_count ",
