@@ -227,7 +227,7 @@ capacity_race(Observer, A, B, Gid) ->
     ?assertEqual(1, length([ok || {ok, _} <- Results])),
     ?assertEqual(1, length([full || {error, group_member_limit_reached} <- Results])),
     ?assertEqual([#{<<"member_count">> => 3}],
-        rows(Observer, <<"SELECT member_count FROM public.\\\"group\\\" WHERE id=$1">>, [Gid])),
+        rows(Observer, <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid])),
     ?assertEqual(3, length(rows(Observer,
         <<"SELECT user_id FROM public.group_member WHERE group_id=$1 AND status=1">>, [Gid]))).
 
@@ -258,8 +258,9 @@ seed(C) ->
         rows(C, <<"INSERT INTO public.\"user\"(id,account,password,reg_ip,reg_cosv) VALUES "
             "($1,'invite-lock-owner','synthetic','127.0.0.1','synthetic'),"
             "($2,'invite-lock-inviter','synthetic','127.0.0.1','synthetic'),"
-            "($3,'invite-lock-joiner','synthetic','127.0.0.1','synthetic')">>,
-            [?OWNER, ?INVITER, ?JOINER]),
+            "($3,'invite-lock-joiner','synthetic','127.0.0.1','synthetic'),"
+            "($4,'invite-lock-joiner2','synthetic','127.0.0.1','synthetic')">>,
+            [?OWNER, ?INVITER, ?JOINER, ?JOINER2]),
         lists:foreach(fun(Gid) ->
             {Type, Limit} = case Gid of 99013012 -> {1, 1}; _ -> {2, 3} end,
             rows(C, <<"INSERT INTO public.\"group\"(id,owner_uid,creator_uid,title,type,join_limit,member_count) "
@@ -272,7 +273,7 @@ seed(C) ->
                 "VALUES($1,$2,1),($1,$3,1)">>, [Gid, ?OWNER, ?INVITER]),
             rows(C, <<"INSERT INTO public.msg_store_seq(conv_key,seq) VALUES('c2g:'||$1::bigint::text,10)">>, [Gid])
         end, ?GROUPS),
-        rows(C, <<"UPDATE public.\\\"group\\\" SET member_max=3 WHERE id=$1">>, [99013014]),
+        rows(C, <<"UPDATE public.\"group\" SET member_max=3 WHERE id=$1">>, [99013014]),
         rows(C, <<"COMMIT">>, []),
         ok
     catch Class:Reason:Stack ->
