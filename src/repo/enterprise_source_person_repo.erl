@@ -1,6 +1,6 @@
 -module(enterprise_source_person_repo).
 -moduledoc "Source-scoped personnel and verified account association; callers own authentication/transaction audit.".
--export([find_tx/3, sync_tx/6, claim_tx/4]).
+-export([find_tx/3, sync_tx/6, claim_tx/4, user_claimed_tx/3]).
 -include_lib("epgsql/include/epgsql.hrl").
 
 -define(IS_SCOPE(S),
@@ -113,3 +113,26 @@ row({ok, []}, Empty) -> {error, Empty};
 row({error, #error{code = <<"23505">>}}, _) -> {error, user_already_mapped};
 row({error, #error{code = <<"23514">>}}, _) -> {error, invalid_person};
 row({error, Reason}, _) -> {error, Reason}.
+
+%% 同源该 user 是否已被 claim（uq_eesp_source_user 预检；D-03 步骤 8
+%% identity_taken_in_source）。只读，调用方持有事务连接。
+-spec user_claimed_tx(any(), enterprise_source_scope:scope(), integer()) ->
+    {ok, boolean()} | {error, term()}.
+user_claimed_tx(Conn, Source, UserId) when ?IS_SCOPE(Source), is_integer(UserId) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Source),
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT 1 FROM enterprise_source_person"
+                " WHERE source_kind=$1 AND source_id=$2 AND user_id=$3 LIMIT 1"
+            >>,
+            [Kind, SourceId, UserId]
+        )
+    of
+        {ok, [_ | _]} -> {ok, true};
+        {ok, []} -> {ok, false};
+        {error, Reason} -> {error, Reason}
+    end;
+user_claimed_tx(_, _, _) ->
+    {error, invalid_request}.

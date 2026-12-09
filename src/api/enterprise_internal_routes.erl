@@ -617,6 +617,20 @@ routes() ->
             sender_mode => none,
             domain => integration_system,
             org_policy => binding
+        },
+
+        %% ---- BE21（OA 免人工接入）：INT-57 目录人员批量开通（ibs_ 域写面；
+        %% RUN IMBOY-OA-ZERO-TOUCH-V2。仅 integration_system：App 域不提供
+        %% 任意建号面；org 由认证链 org_policy=binding 解析）
+        #{
+            id => <<"INT-57">>,
+            domain => integration_system,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/directory/persons/provision">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            org_policy => binding
         }
     ].
 

@@ -188,6 +188,9 @@ spec(<<"INT-55">>) ->
     {ok, #{kind => none}};
 spec(<<"INT-56">>) ->
     {ok, #{kind => none}};
+%% BE21（OA 免人工接入）：INT-57 批量人员开通，无 boundary 资源段。
+spec(<<"INT-57">>) ->
+    {ok, #{kind => none}};
 spec(_RouteId) ->
     error.
 

@@ -11,7 +11,7 @@
 -export([count/0]).
 -export([save/1, update/2, delete/1]).
 -export([create/1, find_by_uid/1]).
--export([create_tx/2, update_tx/3]).
+-export([create_tx/2, update_tx/3, lookup_tx/4]).
 -export([page/2, page/4]).
 
 -export([
@@ -221,6 +221,28 @@ lookup(Field, Value, Column) when
         Class:Reason ->
             ?ERROR_LOG([identity_lookup_failed, Class, Reason]),
             {error, {identity_lookup_failed, Class, Reason}}
+    end.
+
+%% 事务内身份查找：与 lookup/3 同语义，但绑定调用方事务连接——批处理/组合
+%% 写路径（INT-57 provision）必须在同一快照与连接上判定，禁止绕事务走默认池
+%% （默认池连接看不到本事务未提交写入，批内同人同号会误判）。
+-spec lookup_tx(any(), id | account | email | mobile, term(), binary()) ->
+    {ok, map()} | {error, not_found | term()}.
+lookup_tx(Conn, Field, Value, Column) when
+    Field =:= id; Field =:= account; Field =:= email; Field =:= mobile
+->
+    Tb = tablename(),
+    Sql =
+        <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE ",
+            (atom_to_binary(Field, utf8))/binary, " = $1 LIMIT 1">>,
+    case elib_pg:query(Conn, Sql, [Value]) of
+        {ok, [Row]} ->
+            {ok, Row};
+        {ok, []} ->
+            {error, not_found};
+        {error, Reason} ->
+            ?ERROR_LOG([identity_lookup_failed, tx, Reason]),
+            {error, {identity_lookup_failed, Reason}}
     end.
 
 %% @doc 根据用户ID列表批量查询用户信息

@@ -49,27 +49,27 @@ route_table() ->
     Paths = [P || {P, _H, _O} <- Routes],
 
     %% ①② 冻结表逐条登记 + 零 open 面
-    %% 当前 50 条 operation 全部接线（INT-50 企业频道消息，W4/V3-23 入表，
-    %% escript 直证 routes=50/nonget=33/required=29）；注册形态另由
+    %% BE21（OA 免人工接入）INT-57 入表：GI-31 + INT-01..57 共 58 条，
+    %% 唯一 path 42→43（directory/persons/provision）。注册形态另由
     %% manifest_v21_entries 断言。
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(57, length(Manifest)),
-    %% 多方法共享 cowboy path，57 条 operation 对应 42 条唯一 path。
+    ?assertEqual(58, length(Manifest)),
+    %% 多方法共享 cowboy path，58 条 operation 对应 43 条唯一 path。
     Wired = Manifest,
-    ?assertEqual(57, length(Wired)),
+    ?assertEqual(58, length(Wired)),
     %% 冻结表用 {name} 占位符语法，cowboy 路由用 :name —— 归一后逐条比对。
     WiredPaths = lists:usort([
         cowboy_path(binary_to_list(maps:get(path, R)))
      || R <- Wired
     ]),
-    ?assertEqual(42, length(WiredPaths)),
+    ?assertEqual(43, length(WiredPaths)),
     lists:foreach(
         fun(P) ->
             ?assert(lists:member(P, Paths))
         end,
         WiredPaths
     ),
-    ?assertEqual(42, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
+    ?assertEqual(43, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
 
     %% ③ internal 前缀不在匿名白名单；零 open 面
     Open = imboy_router:open(),
@@ -101,10 +101,11 @@ manifest_v21_entries() ->
     ?assertEqual(57, length(Manifest)),
     Ids = lists:sort([maps:get(id, R) || R <- Manifest]),
     %% BE10 GI-31（SSO 登录票）+ INT-51..56（BE11 webhook system 腿族）
-    %% 合入后：manifest = GI-31 + INT-01..INT-56 共 57 条。
+    %% + BE21 INT-57（OA 免人工接入）合入后：manifest = GI-31 + INT-01..57
+    %% 共 58 条。
     ?assertEqual(
         [<<"GI-31">>] ++
-            [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 56)],
+            [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 57)],
         Ids
     ),
     lists:foreach(
@@ -1363,7 +1364,7 @@ assert_coverage() ->
     Expected =
         lists:sort([maps:get(id, R) || R <- enterprise_internal_routes:routes()]),
     Actual = intbe02_http_support:covered_ids(),
-    ?assertEqual(57, length(Expected)),
+    ?assertEqual(58, length(Expected)),
     ?assertEqual(Expected, Actual, {coverage_gap, Expected -- Actual, Actual -- Expected}),
     write_coverage(Actual).
 

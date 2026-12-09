@@ -20,6 +20,7 @@ init(Req0, State0) ->
             mappings -> mappings(Method, Req0, State);
             users -> users(Method, Req0, State);
             sync -> sync(Method, Req0, State);
+            provision -> provision(Method, Req0, State);
             organizations -> source_page(organizations, Method, Req0, State);
             departments -> source_page(departments, Method, Req0, State);
             persons -> source_page(persons, Method, Req0, State);
@@ -91,6 +92,45 @@ sync(<<"POST">>, Req0, State) ->
     end;
 sync(_, Req0, _) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
+
+%% INT-57（BE21，OA 免人工接入）：批量人员开通。与 sync 同构的幂等事务
+%% 契约（replay 字节回放 + Idempotent-Replayed 头）。
+provision(<<"POST">>, Req0, State) ->
+    Ctx = maps:get(enterprise_internal, State, #{}),
+    Key = cowboy_req:header(<<"idempotency-key">>, Req0, <<>>),
+    case
+        enterprise_directory_provision_logic:provision(
+            Ctx, Key, enterprise_internal_request:params(Req0)
+        )
+    of
+        {ok, Kind, #{response_code := Code, response_body := Body}} ->
+            Headers = #{<<"content-type">> => <<"application/json">>},
+            ReplyHeaders =
+                case Kind of
+                    replay -> maps:from_list([enterprise_internal_idempotency:replay_header()]);
+                    applied -> #{}
+                end,
+            cowboy_req:reply(Code, maps:merge(Headers, ReplyHeaders), Body, Req0);
+        {error, Reason} ->
+            enterprise_internal_error:reply(Req0, provision_error(Reason));
+        Other ->
+            ?ERROR_LOG([provision_unexpected_result, Other]),
+            enterprise_internal_error:reply(Req0, <<"internal_error">>)
+    end;
+provision(_, Req0, _) ->
+    cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
+
+provision_error(invalid_request) -> <<"invalid_request">>;
+provision_error(invalid_idempotency_key) -> <<"invalid_request">>;
+provision_error(idempotency_pending) -> <<"idempotency_conflict">>;
+provision_error(digest_conflict) -> <<"idempotency_conflict">>;
+provision_error(organization_boundary_violation) -> <<"organization_boundary_violation">>;
+provision_error(organization_not_active) -> <<"organization_boundary_violation">>;
+provision_error(source_not_enabled) -> <<"organization_boundary_violation">>;
+provision_error(invalid_source_context) -> <<"invalid_credential">>;
+provision_error(security_gate_closed) -> <<"security_gate_closed">>;
+provision_error(not_found) -> <<"resource_not_found">>;
+provision_error(_) -> <<"internal_error">>.
 
 sync_error(invalid_request) -> <<"invalid_request">>;
 sync_error(invalid_idempotency_key) -> <<"invalid_request">>;

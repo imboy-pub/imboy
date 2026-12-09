@@ -2909,6 +2909,9 @@ enterprise_internal_routes() ->
             action => departments
         }},
         {"/api/internal/v1/directory/persons", enterprise_directory_handler, #{action => persons}},
+        {"/api/internal/v1/directory/persons/provision", enterprise_directory_handler, #{
+            action => provision
+        }},
         {"/api/internal/v1/directory/users", enterprise_directory_handler, #{
             action => users
         }},

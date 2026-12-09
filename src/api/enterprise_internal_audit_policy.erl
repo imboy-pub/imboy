@@ -62,6 +62,15 @@ policies() ->
             reason => <<"Directory synchronization changes organization projections">>
         },
         #{
+            id => <<"INT-57">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/directory/persons/provision">>,
+            verdict => required_audit,
+            audit_action => <<"directory.persons_provisioned">>,
+            audit_resource_type => <<"directory_provision">>,
+            reason => <<"Zero-touch provisioning creates users and grants membership">>
+        },
+        #{
             id => <<"INT-44">>,
             method => <<"POST">>,
             path => <<"/api/internal/v1/oa/login/tickets">>,
