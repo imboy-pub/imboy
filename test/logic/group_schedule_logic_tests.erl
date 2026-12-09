@@ -1,5 +1,6 @@
 -module(group_schedule_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include("eunit_setup.hrl").
 -include("log.hrl").
 
 %%%===================================================================
