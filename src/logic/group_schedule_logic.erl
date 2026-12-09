@@ -69,23 +69,26 @@ create_schedule(
         false ->
             {error, not_group_member};
         true ->
-            % 验证参与人数量
-            case length(ParticipantIds) > ?MAX_PARTICIPANTS of
-                true ->
-                    {error, too_many_participants};
-                false ->
-                    do_create_schedule(
-                        GroupId,
-                        CreatorId,
-                        Title,
-                        Description,
-                        Location,
-                        StartAt,
-                        EndAt,
-                        RemindBefore,
-                        ParticipantIds
-                    )
+            case first_non_member(GroupId, ParticipantIds) of
+                none ->
+                    case length(ParticipantIds) > ?MAX_PARTICIPANTS of
+                        true -> {error, too_many_participants};
+                        false ->
+                            do_create_schedule(GroupId, CreatorId, Title, Description,
+                                Location, StartAt, EndAt, RemindBefore, ParticipantIds)
+                    end;
+                Uid ->
+                    {error, {participant_not_group_member, Uid}}
             end
+    end.
+
+%% All scheduled participants must be active members of the target group.
+first_non_member(_GroupId, []) ->
+    none;
+first_non_member(GroupId, [Uid | Rest]) ->
+    case group_ds:is_member(Uid, GroupId) of
+        true -> first_non_member(GroupId, Rest);
+        false -> Uid
     end.
 
 %% @doc 内部创建日程实现
