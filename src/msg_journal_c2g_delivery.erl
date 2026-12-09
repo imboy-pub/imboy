@@ -1,7 +1,7 @@
 -module(msg_journal_c2g_delivery).
 -moduledoc "Authorize and frame the exact committed group message on the receiving socket.".
 
--export([frame/4, action_frame/5, envelope/5]).
+-export([frame/4, action_frame/5, action_envelope/2, envelope/5]).
 
 -spec frame(pos_integer(), pos_integer(), map(), map()) ->
     {ok, binary()} | {error, unavailable}.
