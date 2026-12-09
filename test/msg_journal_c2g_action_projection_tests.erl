@@ -22,3 +22,16 @@ drain_decision_undecidable_test() ->
     ?assertEqual(pending, msg_journal_c2g_action_projection:drain_decision(0, -1)),
     ?assertEqual(pending, msg_journal_c2g_action_projection:drain_decision(undefined, 0)),
     ?assertEqual(pending, msg_journal_c2g_action_projection:drain_decision(3, <<"3">>)).
+
+%% Both read-model predicates compare `original.conv_seq < accepted_seq`, and
+%% the machine refuses an action before its target is committed, so the fact's
+%% witness must be strictly greater than the target's conversation position.
+revoke_accepted_seq_is_strictly_after_target_test() ->
+    lists:foreach(
+        fun(Seq) ->
+            Accepted = msg_journal_c2g_action_projection:action_accepted_seq(Seq),
+            ?assert(Accepted > Seq),
+            ?assert(Accepted > 0)
+        end,
+        [1, 2, 7, 4096]
+    ).
