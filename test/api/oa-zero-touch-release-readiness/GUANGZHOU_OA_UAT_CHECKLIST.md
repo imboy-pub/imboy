@@ -31,7 +31,7 @@
 | IM-01 | 首次组织自举（INT-43 无绑定 bootstrap） | E2E-07 16 步旅程 ①-④；`enterprise_oa_zero_touch_e2e_http_tests` |
 | IM-02 | 组织/部门/人员同步 + 版本推进 | E2E-07；`enterprise_directory_sync_param_http_tests` 15 |
 | IM-03 | INT-45/46/47 目录读取（无 Owner 确认可读） | E2E-07 ③；`enterprise_directory_source_read_param_http_tests` 20 |
-| IM-04 | INT-57 批量开通 + 逐人结局 | `enterprise_directory_provision_param_http_tests` 22 |
+| IM-04 | INT-57 批量开通 + 逐人结局（含探测监控回归） | `enterprise_directory_provision_param_http_tests` **24**（Final-Closeout 追加 PARAM-023/024：link_required/mobile_ambiguous 计数与爆发告警，真实 HTTP+PG） |
 | IM-05 | 幂等 replay + 并发同号收敛 | `enterprise_oa_provision_idempotency_pg_tests` 5 |
 | IM-06 | OA admin 授权账本/多来源/本地防复活/Owner 豁免 | `enterprise_oa_role_source_pg_tests` 10 |
 | IM-07 | Binding disable/revoke + system disable 撤权 | `enterprise_integration_binding_http_pg_tests` 6；ROLE 套件 |
@@ -88,7 +88,7 @@
 | ID | 项 | 要求 | 状态 |
 |---|---|---|---|
 | OA-24 | binding 授权 | 明确由 IMBoy 企业 Owner/平台管理员确认 binding；OA 不自行确认 | **[OA 侧待确认]** |
-| OA-25 | 授权期限 | 是否使用 `authorization_expires_at`；到期后的权限预期（见 P02 A/B） | **[OA 侧待确认]** |
+| OA-25 | 授权期限 | 是否使用 `authorization_expires_at`；到期后的权限预期（**P02 已拍板方案 A：到期不自动撤权、新操作拒绝**；客户若要求到期即撤需重开决策） | **[OA 侧待确认]** |
 | OA-26 | 撤权流程 | 停用/撤销时希望的行为（停新操作 vs 撤 admin） | **[OA 侧待确认]** |
 | OA-27 | Owner 认领 | 明确 Owner 由 IMBoy 侧认领，OA 不自动认领 | **[OA 侧待确认]** |
 
@@ -171,10 +171,32 @@
 3. 手机号只作匹配线索，**不是主键**；换号必须走 Human 流程。
 4. 批量 100 人/批是当前合同上限；超出需分批 + 幂等 key。
 5. 角色只支持 member/admin；owner 由 IMBoy 侧认领。
-6. 过期撤权当前为方案 A（P02），客户若要求到期即撤权，需先实施 B。
-7. `link_required.user_id` 可能按 SEC-10 决策移除/替换；OA 不应依赖数字 id。
-8. 生产迁移窗口与锁影响见 P01；OA 同步需在迁移完成后开始。
-9. 员工告知：企业通过 OA 同步身份/角色；员工可在 APP 查看关联企业并退出；管理员变更通知本人/Owner（见 P04 §21）。
+6. 过期撤权已拍板方案 A（RR-D07 RR-DEC-04）：到期不自动撤权、新操作拒绝 + 定期复核 SOP；客户若要求到期即撤权，需重开属主决策后实施 B。
+7. ~~`link_required.user_id` 可能按 SEC-10 决策移除/替换~~【状态更正 2026-12-09：SEC-10 已拍板**保留** user_id（RR-DEC-01），配套每来源限流 + INT-57 探测爆发告警（见 `INT57_ABUSE_PROTECTION_AUDIT.md`）+ 合同/隐私告知】；OA 侧仍建议以 `external_user_id` 为业务关联主键，不依赖数字 id。
+8. 生产迁移窗口与锁影响见 P01 §12 最终部署检查表（320→321）；OA 同步需在迁移完成后开始。
+9. 员工告知：企业通过 OA 同步身份/角色；员工可在 APP 查看关联企业并退出；管理员变更通知本人/Owner（见 Runbook §21）；C 态关联成功与存量 admin 授予会写登录通知，APP 登录后弹窗展示（P10，真机待验证）。
+
+---
+
+## 9. 最终联调启动清单（Final-Closeout 2026-12-09）
+
+> 按序执行；每一项完成才进下一项。★ 项为进入联调的硬门。
+
+| # | 动作 | 责任方 | 完成判据 |
+|---|---|---|---|
+| K1★ | OA 书面确认 §2 硬前提：OA-02/03/06/07/**08**/**13**/19/20 | OA | 书面回复 + 合成样例 |
+| K2★ | IMBoy staging 部署：含迁移 **320→321**（按 P01 §12 检查表 W1-W4/F1-F3） | IMBoy | `schema_migrations`=321,false + 冒烟全过 |
+| K3 | 建测试 Integration System + `ibs_` key 一次性交付（Vault/密封通道） | IMBoy→OA | OA 确认收到并可签名 |
+| K4 | 合成数据集就绪：1 组织 + 2 部门 + 5 员工（含 admin/已有账号/离职/复职/换号形态） | 双方 | 与 §5 对齐 |
+| K5 | 测试短信通道确认（测试 provider 优先；真实短信另行授权） | 双方 | 可发可收 |
+| K6 | 双端日志/审计可查且不含 PII（对照 §2.3 OA-23 与 `OA_ZERO_TOUCH_MONITORING.md` 隐私边界） | 双方 | 抽查通过 |
+| K7★ | JT-01..JT-18 联调执行（含 P10 增量观察点：JT-06/JT-07 登录响应应带 `enterprise_notices`；APP 弹窗需真机） | 双方 | 18/18 PASS 或书面豁免 |
+| K8 | 联调记录签署（时间/版本/参与人/结果） | 双方 | 按现有退出标准 |
+
+P10 增量观察点（不新增 JT 编号，附在既有步骤上）：
+- JT-06/JT-07 登录响应字段 `enterprise_notices`（additive；C 态消费/存量 admin 授予后非空）；
+- APP 端登录后企业关联弹窗（Flutter main `e0b8ad0bc`）——**真机运行时未验证，联调时补验**；
+- 若启用监控告警测试腿：触发一次 INT-57 探测爆发，验证组 20 规则 fire（`OA_ZERO_TOUCH_MONITORING.md` M3）。
 
 ---
 

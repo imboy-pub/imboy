@@ -87,3 +87,17 @@
 - APP：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209`（`e0b8ad0bc`）登录后弹窗，服务端 title/body，“查看企业”跳 `/organization/picker`；`flutter analyze` 零问题；**真机运行时未验证**。
 - 验证：E2E 7/7（含通知投递）、ROLE 11/11（含存量 admin 通知/可选 C）、param 22/22、identity bind 17/17、sync 15/15、idempotency 5/5、passport 10/10；elvis 0 NEW；dialyzer 188/0/1；迁移门禁 PASS（630 文件/315 组）。
 - 仍待：monitoring 告警规则需部署侧配置；真机/真实短信验证；push 授权与 CI 复跑。
+- 【状态更正 2026-12-09】上列「仍待」中 push 授权与 CI 复跑已完成并随 main 合入
+  （main=`9ad0c96a8` 三方一致，CI 全绿）；monitoring 告警规则已产出配置与模板
+  （`OA_ZERO_TOUCH_MONITORING.md`），实际部署生产仍未执行；真机/真实短信仍未验证。
+
+## RR-D11 · Final Closeout 收口决策（2026-12-09，RUN `IMBOY-OA-ZERO-TOUCH-FINAL-CLOSEOUT`）
+
+| ID | 决策 | 理由 |
+|---|---|---|
+| RR-D11-01 | INT-57 监控补强采用「既有 ETS 爆发表 + elib_metric 计数器 + 结构化日志」形态（`provision_outcomes/5`），不新增任何监控基础设施 | 复用 int02 同款模式；部署侧 Loki/Prometheus 均可消费；零合同变化 |
+| RR-D11-02 | 不修改 INT-57 限流数值与策略（`internal_write` 桶保持现状） | 任务书禁止在误报/误封/分布式一致性评估完成前改限流；现状为 fail-closed 每 (system,org) 每分钟桶，多节点语义已在审计文档如实记录，留运维评估 |
+| RR-D11-03 | `link_required`/`mobile_ambiguous` 单独统计落在两处：审计 detail 结局分解（持久追溯）+ 5 分钟 ETS 爆发计数（实时告警） | 满足 SEC-10 属主决策「每来源配额、异常告警」中监控半边 |
+| RR-D11-04 | 阈值默认 50/5 分钟/每 (source,org)，env `enterprise_int57_probe_threshold` 可调；与 int02 同族默认值 | 首选防漏报方向；误报调参交给运维（阈值型监控不拦截业务） |
+| RR-D11-05 | admin main 的 2 个 CI 红门（TS2339）不在本 RUN 修复 | 任务边界「不为完成审计而修改无关客户端代码」；channels 车道引入，移交属主裁决 |
+| RR-D11-06 | 文档更正采用「附录/追加层」，不改写历史审计记录正文 | 任务书要求 |

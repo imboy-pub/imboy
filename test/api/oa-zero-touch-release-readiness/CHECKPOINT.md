@@ -74,3 +74,26 @@
 - 结论 B 更新：**YES（后端 13/13；Flutter 29/29 有效 job 绿）**
 - 文档回写提交：`e07a88fd5`（后端证据）+ 本轮（Flutter 全绿证据），已 push github 分支
 - 未执行：main 合并、PR、远程 main 推送（仍需属主单独授权）
+
+## CP-RR-06 · Final Closeout（RUN `IMBOY-OA-ZERO-TOUCH-FINAL-CLOSEOUT`，2026-12-09）
+
+- main 合入核验：OA 全部锚点提交（10 个，见 RELEASE_READINESS_REPORT 附录 D.1）
+  经 `git merge-base --is-ancestor` 验证均为 main 祖先；后端 main=`9ad0c96a8`
+  （= github/gitee/gitcode 三方一致）；Flutter main=`eb8e0701c`（= github/main）；
+  `audit/oa-zero-touch-release-readiness` 分支已清理。
+- main CI（2026-12-09T11:00Z 实查）：后端 7 workflow 全绿；Flutter 4 workflow 全绿；
+  admin main=`3378601f1` 有 2 workflow 红（`ChannelOrdersPanel.tsx:219` TS2339，
+  channels 车道引入，非 OA 范畴，已如实记入 FINAL_CLOSEOUT_REPORT）。
+- P00 文档一致性：RELEASE_READINESS_REPORT 附录 D 状态更正层 + 本检查点 +
+  RUN_STATE/TASKS/DECISIONS 收口记录。
+- P01：Runbook/迁移方案 321 校准（后置校验 321,false、执行序列含 321、
+  §12 最终部署检查表）。
+- P02：INT-57 探测保护审计（`INT57_ABUSE_PROTECTION_AUDIT.md`）+ 最小补强：
+  `enterprise_security_monitor:provision_outcomes/5`（ETS 爆发 + metric 计数器）、
+  provision 审计 detail 结局分解；真实 HTTP+PG 回归 PARAM-023/024；
+  限流策略未改动（多节点语义已在审计文档如实记录）。
+- P03：6 个 Prometheus 计数器接线 + `deploy/prometheus/rules/imboy-alerts.yml`
+  新增企业安全规则组 + `OA_ZERO_TOUCH_MONITORING.md`（模板；未部署生产）。
+- P04/P05/P06：UAT 联调启动清单、跨仓核对、`FINAL_CLOSEOUT_REPORT.md`。
+- 纪律：单写者 worktree（`.worktrees/imboy-oa-final-closeout`，分支
+  `docs/oa-zero-touch-final-closeout`）；未 push/未 PR/未合并 main/未触碰生产。

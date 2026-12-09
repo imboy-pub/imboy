@@ -108,3 +108,19 @@
 - 签署：双方技术负责人 + 安全负责人；附本矩阵勾选表。
 
 > 当前全部 24 项均为 **NOT_TESTED（客户 UAT）**；本地自动化通过仅证明研发交付，不构成客户验收。
+
+---
+
+## 4. Final-Closeout 状态校准（2026-12-09）
+
+- 状态五态对齐：**IMBoy 已验证** = 本表「local: PASS」；**OA 待确认** =
+  `GUANGZHOU_OA_UAT_CHECKLIST.md` §2（OA-01..27）；**双方联调待验证** =
+  该清单 JT-01..18；**真实数据待验证** = 该清单 §4 RD-01..08 + 本表真实短信腿；
+  **已通过客户 UAT** = 目前为零（不存在任何客户执行证据，禁止提前标记）。
+- 本地证据更新（Final-Closeout RUN）：
+  - `enterprise_directory_provision_param_http_tests` 22 → **24**（追加
+    PARAM-023 link_required 探测爆发监控、PARAM-024 mobile_ambiguous 计数，
+    真实 HTTP+PG，All 24 tests passed）；
+  - 用例 #9 关联链增量观察点：登录响应 `enterprise_notices`（P10 additive 字段，
+    E2E 套件已覆盖通知投递 7/7）；APP 登录后弹窗真机未验证（UAT 时补验）；
+  - 24 项矩阵本体不变，无新增/删减项。
