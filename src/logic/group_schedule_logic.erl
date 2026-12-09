@@ -395,23 +395,22 @@ confirm_participation(ScheduleId, UserId, Accept) ->
     case group_schedule_ds:find_by_schedule_id(ScheduleId) of
         {error, not_found} ->
             {error, schedule_not_found};
-        _Schedule ->
-            Status =
-                case Accept of
-                    % 参加
-                    true -> 1;
-                    % 不参加
-                    false -> 2
-                end,
-            case
-                normalize_write_result(
-                    group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
-                )
-            of
-                {ok, 1} -> ok;
-                {ok, 0} -> {error, participant_not_found};
-                {error, Reason} -> {error, Reason}
-            end
+        #{<<"status">> := 4} ->
+            {error, schedule_cancelled};
+        #{<<"group_id">> := GroupId} ->
+            case group_ds:is_member(UserId, GroupId) of
+                false -> {error, not_group_member};
+                true ->
+                    Status = case Accept of true -> 1; false -> 2 end,
+                    case normalize_write_result(
+                        group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
+                    ) of
+                        {ok, 1} -> ok;
+                        {ok, 0} -> {error, participant_not_found};
+                        {error, Reason} -> {error, Reason}
+                    end
+            end;
+        _ -> {error, schedule_not_found}
     end.
 
 %% ===================================================================
