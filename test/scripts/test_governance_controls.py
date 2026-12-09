@@ -193,6 +193,149 @@ class GovernanceControlsTests(unittest.TestCase):
                 finally:
                     tmp.cleanup()
 
+    def test_atomgit_merge_request_payload_normalizes_approval_context_and_shas(self):
+        payload = {
+            "event_type": "merge_request",
+            "git_commit_no": "b" * 40,
+            "git_target_branch_commit_no": "a" * 40,
+            "labels": [{"name": "test-assurance-approved"}],
+            "object_attributes": {
+                "iid": 42,
+                "description": "Test assurance rationale: reviewed replacement.",
+            },
+        }
+        self.assertEqual(("a" * 40, "b" * 40), guard.event_revisions(payload))
+        event = guard.normalize_pr_event(payload)
+        self.assertEqual(
+            [{"name": "test-assurance-approved"}],
+            event["pull_request"]["labels"],
+        )
+        self.assertIn("Test assurance rationale:", event["pull_request"]["body"])
+
+    def test_atomgit_context_pull_request_payload_is_supported(self):
+        payload = {"pull_request": {
+            "labels": [{"name": "ratchet-baseline-approved"}],
+            "body": "Baseline change record: BACKEND-BASELINE-001",
+            "base": {"sha": "a" * 40},
+            "head": {"sha": "b" * 40},
+        }}
+        self.assertEqual(("a" * 40, "b" * 40), guard.event_revisions(payload))
+        self.assertIn(
+            "ratchet-baseline-approved",
+            {x["name"] for x in guard.normalize_pr_event(payload)["pull_request"]["labels"]},
+        )
+
+    def test_gitcode_workflow_requires_exact_1200_2000_file_size_ratchet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash migrations.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: bash architecture.sh\n"
+                "  governance-controls:\n    steps:\n"
+                "      - run: python3 test_governance_controls.py\n"
+                "      - run: python3 check_governance_controls.py\n"
+                "      - run: echo $ATOMGIT_EVENT_PATH\n",
+                encoding="utf-8",
+            )
+            errors = guard.audit_gitcode_workflow(root)
+            self.assertTrue(any("file_size_ratchet.py" in item for item in errors), errors)
+
+    def test_gitcode_workflow_requires_governance_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash check.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: bash arch.sh\n",
+                encoding="utf-8",
+            )
+            errors = guard.audit_gitcode_workflow(root)
+            self.assertTrue(any("governance-controls" in item for item in errors), errors)
+
+    def test_gitcode_workflow_allows_grep_no_match_fallback_outside_governance_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            source = Path(__file__).resolve().parents[2] / ".gitcode/workflows/quality.yml"
+            spec = yaml.safe_load(source.read_text())
+            steps = spec["jobs"]["architecture-gates"]["steps"]
+            steps.append({"run": "grep pattern file || true"})
+            workflow.write_text(yaml.safe_dump(spec), encoding="utf-8")
+            self.assertEqual([], guard.audit_gitcode_workflow(root))
+
+    def test_atomgit_workflow_steps_classify_native_events_without_pr_payload(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.safe_load((root / ".gitcode/workflows/quality.yml").read_text())
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        for job in ("governance-controls", "architecture-gates"):
+            [step] = [step for step in workflow["jobs"][job]["steps"]
+                      if "ATOMGIT_EVENT_PATH" in step.get("env", {})]
+            for event, expected in (("Push", 0), ("Manual", 0), ("MR", 2), ("unknown", None)):
+                with self.subTest(job=job, event=event):
+                    run = subprocess.run(
+                        ["bash", "-c", step["run"]], cwd=root, text=True, capture_output=True,
+                        env={**env, "ATOMGIT_EVENT_NAME": event, "ATOMGIT_EVENT_PATH": ""},
+                    )
+                    if expected is None:
+                        self.assertNotEqual(0, run.returncode)
+                    else:
+                        self.assertEqual(expected, run.returncode, run.stdout + run.stderr)
+                    if run.returncode:
+                        self.assertIn("BLOCKED", run.stdout + run.stderr)
+
+    def test_github_quality_gate_rechecks_approval_labels_and_pr_description(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/quality.yml"
+        spec = yaml.safe_load(workflow.read_text())
+        triggers = spec.get("on", spec.get(True))
+        pr = triggers["pull_request"]
+        expected = {"opened", "synchronize", "reopened", "labeled", "unlabeled", "edited"}
+        self.assertTrue(expected.issubset(pr.get("types", [])), pr)
+        governance = spec["jobs"]["governance-controls"]
+        self.assertNotIn("if", governance)
+        [audit] = [step for step in governance["steps"] if "check_governance_controls.py" in step.get("run", "")]
+        self.assertNotIn("if", audit)
+
+    def test_gitcode_workflow_requires_documented_events_and_checker_step_context(self):
+        path = Path(".gitcode/workflows/quality.yml")
+        source = Path(__file__).resolve().parents[2] / path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / path).parent.mkdir(parents=True)
+            spec = yaml.safe_load(source.read_text())
+            spec[True]["pull_request"]["types"] = ["opened", "reopened", "updated", "labeled", "unlabeled"]
+            for step in spec["jobs"]["architecture-gates"]["steps"]:
+                if "file_size_ratchet.py --base-ref" in step.get("run", ""):
+                    del step["env"]["ATOMGIT_EVENT_PATH"]
+            (root / path).write_text(yaml.safe_dump(spec), encoding="utf-8")
+            errors = guard.audit_gitcode_workflow(root)
+            for activity in ("open", "reopen", "update"):
+                self.assertIn(f"GitCode pull_request missing activity {activity}", errors)
+            self.assertTrue(any("checker step must map atomgit.event_path" in err for err in errors))
+
+    def test_gitcode_governance_job_rejects_success_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".gitcode/workflows/quality.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  migrations:\n    steps:\n      - run: bash migration.sh\n"
+                "  architecture-gates:\n    steps:\n      - run: bash arch.sh\n"
+                "  governance-controls:\n    steps:\n"
+                "      - run: python3 -m unittest discover -s test/scripts -p test_governance_controls.py\n"
+                "      - run: python3 scripts/checks/docs/check_governance_controls.py || true\n"
+                "      - run: test -n \"$ATOMGIT_EVENT_PATH\"\n",
+                encoding="utf-8",
+            )
+            errors = guard.audit_gitcode_workflow(root)
+            self.assertTrue(any("may mask failure" in item for item in errors), errors)
+
     def test_feature_manifest_overseas_baseline_requires_approval(self):
         path = "config/product-feature-manifests/overseas_baseline.json"
         self.assertTrue(guard.is_baseline(path))

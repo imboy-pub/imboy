@@ -20,10 +20,41 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+    types: [open, reopen, update, labeled, unlabeled]
     branches: [main, dev]
   workflow_dispatch:
 
 jobs:
+  governance-controls:
+    name: GOV-V2 test assurance and baseline approvals
+    runs-on: [ubuntu-latest, x64, slim]
+    timeout-minutes: 10
+    steps:
+      - name: 检出完整提交历史
+        uses: checkout
+        with:
+          fetch-depth: 0
+
+      - name: 安装固定版本 PyYAML
+        run: python3 -m pip install --user PyYAML==6.0.2
+
+      - name: 治理门禁正向/负向回归测试
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s test/scripts -p 'test_governance_controls.py' -v
+          python3 -m unittest discover -s test/scripts -p 'test_file_size_ratchet.py' -v
+
+      - name: AtomGit/GitCode PR 审批与基线证据审计
+        env:
+          ATOMGIT_EVENT_NAME: ${{ atomgit.event_name }}
+          ATOMGIT_EVENT_PATH: ${{ atomgit.event_path }}
+        run: |
+          set -euo pipefail
+          test -n "$ATOMGIT_EVENT_NAME" || { echo "BLOCKED: ATOMGIT_EVENT_NAME missing"; exit 2; }
+          if [[ "$ATOMGIT_EVENT_NAME" == "pull_request" || "$ATOMGIT_EVENT_NAME" == "MR" || "$ATOMGIT_EVENT_NAME" == "merge_request" ]]; then
+            test -s "$ATOMGIT_EVENT_PATH" || { echo "BLOCKED: AtomGit PR event payload missing"; exit 2; }
+          fi
+          python3 scripts/checks/docs/check_governance_controls.py --repo-root .
   migrations:
     name: Migration files gate (ADR-0002)
     runs-on: [ubuntu-latest, x64, slim]
@@ -42,6 +73,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: checkout
+        with:
+          fetch-depth: 0
 
       # 移植自 .github/workflows/quality.yml（GitHub 已验证配方，2026-06-03 P1-5）。
       # ⚠️ 基线 2026-09-29 按 gitcode 首跑实测重设：GitHub Actions 因 github 远端
@@ -82,33 +115,39 @@ jobs:
             exit 1
           fi
 
-      - name: 文件大小（生产 .erl ≤ 1200 行 / 测试 .erl ≤ 2000 行，历史超限计数 ratchet）
+      - name: 文件大小 Ratchet（生产 1200 / 测试 2000，逐文件增量）
+        env:
+          ATOMGIT_EVENT_NAME: ${{ atomgit.event_name }}
+          ATOMGIT_EVENT_PATH: ${{ atomgit.event_path }}
         run: |
           set -euo pipefail
-          # Conservative historical count ratchet retained; the threshold is now 1200 lines.
-          # The count baseline is intentionally not resampled in this policy change.
-          oversized=$(find src -name "*.erl" ! -name "imboy_pb.erl" -exec wc -l {} + \
-            | awk '$1 > 1200 && !/total/ {print}' || true)
-          if [ -n "$oversized" ]; then
-            count=$(echo "$oversized" | wc -l | tr -d ' ')
-            echo "::warning::$count production files exceed 1200 lines (historical count baseline 41)"
-            echo "$oversized"
-            if [ "$count" -gt 41 ]; then
-              echo "::error::Oversized production file count exceeds historical baseline 41 (found $count)"
-              exit 1
-            fi
-          fi
-
-          # Test sources use the shared 2000-line ceiling. Existing oversized test
-          # files are reported for follow-up; this first pass does not fabricate a
-          # per-file historical baseline from an unverified runner snapshot.
-          oversized_tests=$(find test -name "*.erl" -exec wc -l {} + 2>/dev/null \
-            | awk '$1 > 2000 && !/total/ {print}' || true)
-          if [ -n "$oversized_tests" ]; then
-            echo "::warning::Test files exceed the 2000-line review threshold:"
-            echo "$oversized_tests"
-          fi
-
+          case "$ATOMGIT_EVENT_NAME" in
+            MR|mr|pull_request|merge_request) ;;
+            Push|push|Manual|workflow_dispatch) echo "SKIP: PR file-size check"; exit 0 ;;
+            *) echo "BLOCKED: unrecognized AtomGit event" >&2; exit 2 ;;
+          esac
+          test -s "${ATOMGIT_EVENT_PATH:-}" || { echo "BLOCKED: AtomGit PR event payload missing" >&2; exit 2; }
+          refs_file=$(mktemp)
+          trap 'rm -f "$refs_file"' EXIT
+          python3 - "$ATOMGIT_EVENT_PATH" > "$refs_file" <<'PY'
+          import json, re, sys
+          payload = json.load(open(sys.argv[1], encoding="utf-8"))
+          pr = payload.get("pull_request")
+          if isinstance(pr, dict):
+              base = (pr.get("base") or {}).get("sha", "")
+              head = (pr.get("head") or {}).get("sha", "")
+          else:
+              attrs = payload.get("object_attributes") or {}
+              base = payload.get("git_target_branch_commit_no") or (attrs.get("target_branch_commit") or {}).get("id", "")
+              head = payload.get("git_commit_no") or (attrs.get("last_commit") or {}).get("id", "")
+          if not re.fullmatch(r"[0-9a-f]{40}", base) or not re.fullmatch(r"[0-9a-f]{40}", head):
+              raise SystemExit("BLOCKED: AtomGit PR event lacks immutable base/head SHAs")
+          print(base)
+          print(head)
+          PY
+          mapfile -t refs < "$refs_file"
+          test "${#refs[@]}" -eq 2 || { echo "BLOCKED: PR refs are incomplete"; exit 2; }
+          python3 scripts/checks/file_size_ratchet.py --base-ref "${refs[0]}" --pr-head "${refs[1]}"
       - name: 静默吞错（catch _:_ 必须为 0）
         run: |
           set -euo pipefail
