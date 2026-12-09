@@ -263,33 +263,51 @@ update_vote(VoteId, UserId, OptionIds) ->
 
 %% @doc 验证并更新投票
 validate_and_update_vote(Vote, Record, VoteId, UserId, OptionIds) ->
-    Status = maps:get(<<"status">>, Vote),
-    VoteType = maps:get(<<"vote_type">>, Vote),
-
-    case Status of
-        1 ->
-            % 验证选项
-            case group_vote_ds:list_options_by_vote_id(VoteId) of
-                {ok, Options} ->
-                    ValidOptionIds = [maps:get(<<"option_id">>, O) || O <- Options],
-                    case lists:all(fun(O) -> lists:member(O, ValidOptionIds) end, OptionIds) of
-                        false ->
-                            {error, invalid_option};
-                        true ->
-                            case VoteType of
-                                1 when length(OptionIds) =/= 1 ->
-                                    {error, single_choice_requires_one_option};
-                                2 when length(OptionIds) < 2 ->
-                                    {error, multiple_choice_requires_at_least_two_options};
-                                _ ->
-                                    do_update_vote(Record, VoteId, UserId, OptionIds)
-                            end
-                    end;
-                {error, _Reason} ->
-                    {error, options_not_found}
-            end;
+    case {maps:get(<<"status">>, Vote), vote_expiry_status(Vote)} of
+        {1, ok} ->
+            validate_update_options(Vote, Record, VoteId, UserId, OptionIds);
+        {1, {error, Reason}} ->
+            {error, Reason};
+        {2, _} ->
+            {error, vote_is_closed};
+        {3, _} ->
+            {error, vote_is_cancelled};
         _ ->
-            {error, vote_is_closed}
+            {error, invalid_vote_status}
+    end.
+
+validate_update_options(Vote, Record, VoteId, UserId, OptionIds) ->
+    VoteType = maps:get(<<"vote_type">>, Vote),
+    case group_vote_ds:list_options_by_vote_id(VoteId) of
+        {ok, Options} ->
+            ValidOptionIds = [maps:get(<<"option_id">>, O) || O <- Options],
+            case lists:all(fun(O) -> lists:member(O, ValidOptionIds) end, OptionIds) of
+                false ->
+                    {error, invalid_option};
+                true ->
+                    case VoteType of
+                        1 when length(OptionIds) =/= 1 ->
+                            {error, single_choice_requires_one_option};
+                        2 when length(OptionIds) < 2 ->
+                            {error, multiple_choice_requires_at_least_two_options};
+                        _ ->
+                            do_update_vote(Record, VoteId, UserId, OptionIds)
+                    end
+            end;
+        {error, _Reason} ->
+            {error, options_not_found}
+    end.
+
+vote_expiry_status(Vote) ->
+    case maps:get(<<"end_at">>, Vote, null) of
+        null ->
+            ok;
+        EndAt ->
+            Now = elib_dt:now(),
+            case elib_dt:rfc3339_to(EndAt) > elib_dt:rfc3339_to(Now) of
+                true -> ok;
+                false -> {error, vote_is_expired}
+            end
     end.
 
 %% @doc 执行更新投票
@@ -314,13 +332,27 @@ cancel_vote(VoteId, UserId) ->
         {error, not_found} ->
             {error, not_voted_yet};
         {ok, Record} ->
-            RecordId = maps:get(<<"id">>, Record),
-            case normalize_write_result(group_vote_ds:delete_record(RecordId)) of
-                {ok, _Count} ->
-                    ok;
-                {error, Reason} ->
-                    {error, Reason}
+            cancel_vote_if_open(VoteId, Record)
+    end.
+
+cancel_vote_if_open(VoteId, Record) ->
+    case group_vote_ds:find_by_vote_id(VoteId) of
+        {error, not_found} ->
+            {error, vote_not_found};
+        {ok, Vote} ->
+            case maps:get(<<"status">>, Vote, 0) of
+                1 -> delete_open_vote_record(Record);
+                2 -> {error, vote_is_closed};
+                3 -> {error, vote_is_cancelled};
+                _ -> {error, invalid_vote_status}
             end
+    end.
+
+delete_open_vote_record(Record) ->
+    RecordId = maps:get(<<"id">>, Record),
+    case normalize_write_result(group_vote_ds:delete_record(RecordId)) of
+        {ok, _Count} -> ok;
+        {error, Reason} -> {error, Reason}
     end.
 
 %% @doc 获取投票详情
