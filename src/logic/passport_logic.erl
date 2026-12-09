@@ -1236,7 +1236,7 @@ trim_norm(_) ->
 %% @private 验证码路径的用户查询（先于锁定门，仅只读；供 identity_of 用）。
 -spec find_user_by_type(binary(), binary()) -> {ok, map()} | {error, term()}.
 find_user_by_type(<<"mobile">>, Account) ->
-    user_ds:lookup(mobile, Account, ?LOGIN_COLUMN);
+    user_ds:lookup_mobile_compat(Account, ?LOGIN_COLUMN);
 find_user_by_type(<<"email">>, Account) ->
     user_ds:lookup(email, Account, ?LOGIN_COLUMN);
 find_user_by_type(<<"account">>, Account) ->

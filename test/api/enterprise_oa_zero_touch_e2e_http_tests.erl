@@ -439,7 +439,9 @@ journey_steps_9_12(State, J) ->
     LegacyCanon = canon(maps:get(legacy_mob, J)),
     LegacyUid = maps:get(legacy_uid, J),
     %% ⑨ (G) 既有未关联账号 → link_required + 配对备料（零授权效力）。
-    seed_legacy_user(State, LegacyUid, LegacyCanon),
+    %% X-01：历史账号存裸 11 位；APP 登录发 +86，必须由
+    %% user_ds:lookup_mobile_compat/2 回退命中后才能消费配对。
+    seed_legacy_user(State, LegacyUid, maps:get(legacy_mob, J)),
     R9 =
         sys_post_org(
             State,
@@ -533,8 +535,15 @@ journey_steps_13_16(State, J) ->
             canon(maps:get(user_mob, J))
         ])
     ),
+    %% X-01：历史裸号保持原样，OA/登录链不得把它改写成 +86 形态。
     ?assertEqual(
         1,
+        one_col(State, <<"SELECT count(*)::int AS v FROM \"user\" WHERE mobile=$1">>, [
+            maps:get(legacy_mob, J)
+        ])
+    ),
+    ?assertEqual(
+        0,
         one_col(State, <<"SELECT count(*)::int AS v FROM \"user\" WHERE mobile=$1">>, [
             canon(maps:get(legacy_mob, J))
         ])
