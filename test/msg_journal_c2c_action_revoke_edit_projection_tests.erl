@@ -151,6 +151,15 @@ run_suite(Conn) ->
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
 
         %% --- 7. Target pending: retryable abort, checkpoint holds ---------
+        %% The drain verdict must be undecidable here so a not_found target
+        %% degrades to the retry. Pin it explicitly: the eunit environment
+        %% boots a live single-mode journal whose empty c2c partition would
+        %% answer drained (head 0 <= checkpoint 0) and turn this leg into a
+        %% refusal on a fast read.
+        ok = meck:new(imboy_journal, [no_link, passthrough]),
+        meck:expect(imboy_journal, list_partitions, fun() ->
+            {error, journal_unavailable}
+        end),
         T6 = <<"act-p-t6-", (integer_to_binary(Uid))/binary>>,
         PendingBatch = [
             event(Partition, 8, T6, <<"pend-req-1">>, <<"revoke">>, <<>>, Now - 1000, Now + 4)
@@ -159,11 +168,13 @@ run_suite(Conn) ->
             {error, {act_target_pending, T6}}, project_batch(Partition, PendingBatch)
         ),
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
-        %% The retry resolves once the target lands (cross-partition ordering).
+        %% The retry resolves once the target lands (cross-partition ordering);
+        %% the landed row short-circuits the journal verdict entirely.
         ok = insert_target(Conn, T6, Uid, Peer, 6, Now - 1000),
         ?assertEqual(ok, project_batch(Partition, PendingBatch)),
         {ok, [_]} = receipt_row(Conn, <<"pend-req-1">>),
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 8}]}, checkpoint_row(Conn, Partition)),
+        ok = meck:unload(imboy_journal),
 
         %% --- 8. Drained message partition: a permanently absent target is
         %%        refused (skip + advance), never a wedge. Leg 7 above doubles
