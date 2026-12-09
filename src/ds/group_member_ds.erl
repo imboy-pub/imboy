@@ -504,8 +504,9 @@ update_mute(Conn, Gid, UserId, MuteUntil) ->
         end,
     Data = #{mute_until => FixedMuteUntil, updated_at => Now},
 
-    case elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2">>, [Gid, UserId]) of
-        {ok, _} -> ok;
+    case elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2 AND status = 1">>, [Gid, UserId]) of
+        {ok, 1} -> ok;
+        {ok, _} -> {error, target_not_group_member};
         {error, Reason} -> {error, Reason}
     end.
 
@@ -548,8 +549,9 @@ update_role(Conn, Gid, UserId, Role) ->
 update_role(Conn, Gid, UserId, Role, UpdatedAt) ->
     GMTb = group_member_repo:tablename(),
     Data = #{role => Role, updated_at => UpdatedAt},
-    case elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2">>, [Gid, UserId]) of
-        {ok, _} -> ok;
+    case elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2 AND status = 1">>, [Gid, UserId]) of
+        {ok, 1} -> ok;
+        {ok, _} -> {error, target_not_group_member};
         {error, Reason} -> {error, Reason}
     end.
 
