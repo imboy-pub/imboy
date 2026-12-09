@@ -62,8 +62,9 @@ file-size ratchet vs main PASS ✅ / 真实 HTTP+PG 24/24 ✅ / promtool check+t
 | **告警实际部署** | **NOT_DEPLOYED** | `OA_ZERO_TOUCH_MONITORING.md` M1-M4 检查单 |
 
 审计附带产出：发现并修复 **P1 缺陷**——爆发表原由请求进程建表、随进程退出删除，
-INT-02 爆发告警在生产实际永不触发；现由 boot 装配建表（`imboy_app` +
-`enterprise_security_monitor:boot_install/0`），请求路径兜底保留。
+INT-02 爆发告警在生产实际永不触发；现由 boot 装配建表（`imboy_sup:init/1` 调
+`enterprise_security_monitor:boot_install/0`，表归属 supervisor 长命进程；
+原拟落 `imboy_app` 因该文件 1323>1200 违反 ratchet 而改落 sup），请求路径兜底保留。
 回归：PARAM-023/024 真实 HTTP+PG 用例，套件 **24/24 PASS**。
 
 **独立安全审查**（属主要求的独立 Agent，只读，对象=提交 `6c51924ba`）：

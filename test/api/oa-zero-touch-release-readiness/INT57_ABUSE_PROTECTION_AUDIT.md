@@ -20,8 +20,8 @@
    `provision_outcomes/5` 补齐（ETS 爆发计数 + Prometheus 计数器 + 审计分解）。
 3. **审计中发现一个 P1 级监控缺陷并已修复**：爆发表 `enterprise_security_monitor_burst`
    原由首个请求进程就地建表，cowboy 请求进程退出即删表 → **计数无法跨请求累积**，
-   INT-02 爆发告警实际永不触发（PARAM-023 badarg 实证）。修复 = `imboy_app`
-   boot 期建表（归属长命进程）+ 请求路径兜底保留。
+   INT-02 爆发告警实际永不触发（PARAM-023 badarg 实证）。修复 = boot 期建表（`imboy_sup:init/1`，归属
+   supervisor 长命进程）+ 请求路径兜底保留。
 4. **限流数值不调整**（RR-D11-02）：误报/误封/分布式一致性评估未完成前不动策略；
    多节点语义如实记录（见 §2.6），调参移交运维。
 5. 结论：**满足属主决策的「每来源配额 + 异常告警」要求**；告警部署为
@@ -151,7 +151,7 @@ severity、runbook 与恢复条件（increase 窗口无新事件自动 RESOLVED�
 | 改动 | 文件 | 形态 |
 |---|---|---|
 | INT-57 结局监控 | `src/logic/enterprise_security_monitor.erl` | 新增 `provision_outcomes/5`（int02 同款 ETS 爆发 + metric + 日志）、`boot_install/0` |
-| **P1 修复：爆发表归属** | `src/logic/enterprise_security_monitor.erl` + `src/imboy_app.erl` | boot 期建表（长命进程所有）；请求路径 ensure 兜底保留 |
+| **P1 修复：爆发表归属** | `src/logic/enterprise_security_monitor.erl` + `src/imboy_sup.erl` | boot 期建表（supervisor 长命进程所有）；请求路径 ensure 兜底保留（`imboy_app` 超 1200 行 ratchet 上限，故落 sup） |
 | 批次接线 | `src/logic/enterprise_directory_provision_logic.erl` | `apply_provision/6` 计算结局计数 → 调监控；审计 detail 追加两键 |
 | 既有 4 事件计数器 | `enterprise_security_monitor.erl` | 每个告警事件同步递增 `enterprise_alert_<event>_total`（此前只有日志，Prometheus 无法告警） |
 | 部署规则 | `deploy/prometheus/rules/imboy-alerts.yml` | 新组 `imboy.enterprise_security`（7 条）；`imboy-alerts-test.yml` 补 promtool 用例 |
@@ -167,7 +167,7 @@ severity、runbook 与恢复条件（increase 窗口无新事件自动 RESOLVED�
 - 影响：int02_mapping_burst（P10 交付）的计数器在单请求内不可能越过
   默认阈值 50（int02_mapped 每次映射调一次，单请求内重复映射场景几乎不存在）
   → **该告警在生产实际永不触发**。
-- 修复：`imboy_app` 装配序列追加 `enterprise_security_monitor:boot_install()`
+- 修复：`imboy_sup:init/1`（紧随既有 `elib_tsid:init`）追加 `enterprise_security_monitor:boot_install()`
   （表归属 boot 长命进程）；请求路径 ensure 保留（热升级兜底）。
 - 该发现同时使既有 INT-02 监控从「形式存在」变为「实际可用」。
 
