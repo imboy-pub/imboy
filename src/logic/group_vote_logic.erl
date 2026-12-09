@@ -316,8 +316,12 @@ do_update_vote(Record, VoteId, _UserId, OptionIds) ->
     OptionIdsJson = jsone:encode(OptionIds),
     Data = #{option_ids => OptionIdsJson},
     case normalize_write_result(group_vote_ds:update_record(RecordId, Data)) of
-        {ok, _Count} ->
+        {ok, 1} ->
             {ok, #{<<"vote_id">> => VoteId}};
+        {ok, 0} ->
+            {error, vote_is_closed_or_expired};
+        {ok, _Count} ->
+            {error, vote_state_conflict};
         {error, Reason} ->
             {error, Reason}
     end.
@@ -341,7 +345,11 @@ cancel_vote_if_open(VoteId, Record) ->
             {error, vote_not_found};
         {ok, Vote} ->
             case maps:get(<<"status">>, Vote, 0) of
-                1 -> delete_open_vote_record(Record);
+                1 ->
+                    case vote_expiry_status(Vote) of
+                        ok -> delete_open_vote_record(Record);
+                        {error, Reason} -> {error, Reason}
+                    end;
                 2 -> {error, vote_is_closed};
                 3 -> {error, vote_is_cancelled};
                 _ -> {error, invalid_vote_status}
@@ -351,7 +359,9 @@ cancel_vote_if_open(VoteId, Record) ->
 delete_open_vote_record(Record) ->
     RecordId = maps:get(<<"id">>, Record),
     case normalize_write_result(group_vote_ds:delete_record(RecordId)) of
-        {ok, _Count} -> ok;
+        {ok, 1} -> ok;
+        {ok, 0} -> {error, vote_is_closed_or_expired};
+        {ok, _Count} -> {error, vote_state_conflict};
         {error, Reason} -> {error, Reason}
     end.
 
