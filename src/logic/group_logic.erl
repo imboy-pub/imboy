@@ -596,15 +596,12 @@ edit(Uid, Gid, Data) ->
             end;
         false ->
             M3 = group_random_code_ds:find_by_gid(Gid, <<"user_id, created_at">>),
-            Data4 = Data#{
-                owner_uid => maps:get(<<"user_id">>, M3, Uid),
-                creator_uid => maps:get(<<"user_id">>, M3, Uid),
-                created_at => maps:get(<<"created_at">>, M3, Now),
-                id => Gid
-            },
-            case group_ds:insert(Data4) of
-                {ok, _} -> ok;
-                {error, _} = Err -> Err
+            case maps:get(<<"user_id">>, M3, undefined) of
+                Uid ->
+                    Data4 = Data#{owner_uid => Uid, creator_uid => Uid,
+                        created_at => maps:get(<<"created_at">>, M3, Now), id => Gid},
+                    case group_ds:insert(Data4) of {ok, _} -> ok; {error, _} = Err -> Err end;
+                _ -> {error, <<"group_creation_not_authorized">>}
             end
     end.
 
