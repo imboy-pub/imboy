@@ -57,9 +57,11 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
     def run_pr_step(self, base: str, head: str, event_sha: str) -> subprocess.CompletedProcess[str]:
         # Replay the actual quality.yml run block. The PR identity guard lives in
         # this shell step, so invoking the checker alone cannot test a wrong checkout.
+        # quality.yml derives parents from the merge commit itself and only
+        # cross-checks the event payload SHAs (set -u: both must be provided).
         return self.run_workflow_step(".github", {
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": event_sha,
-            "BASE_SHA": "HEAD^1", "PR_PARENTS": f"{base} {head}",
+            "BASE_SHA": "HEAD^1", "PR_BASE_SHA": base, "PR_HEAD_SHA": head,
         })
 
     def run_atomgit_step(self, base: str, head: str, event: str = "MR") -> subprocess.CompletedProcess[str]:
