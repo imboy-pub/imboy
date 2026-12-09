@@ -52,7 +52,18 @@ route(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
 journal_allowed_action(<<"c2c">>, <<"message_input">>) -> true;
 journal_allowed_action(<<"c2c">>, <<"device_ack">>) -> true;
 journal_allowed_action(<<"c2g">>, <<"device_ack">>) -> true;
+%% Terminal deletes are ordered by the Journal, so a journal-restricted socket
+%% may issue them while PostgreSQL is stopped.
+journal_allowed_action(<<"s2c">>, <<"C2C_DEL_EVERYONE">>) -> true;
+journal_allowed_action(<<"s2c">>, <<"C2G_DEL_FOR_ME">>) -> true;
+journal_allowed_action(<<"s2c">>, <<"C2G_DEL_EVERYONE">>) -> true;
 journal_allowed_action(_, _) -> false.
+
+%% Which S2C actions have a Journal entry. The rest keep their existing handler.
+journal_s2c_delete(<<"C2C_DEL_EVERYONE">>) -> true;
+journal_s2c_delete(<<"C2G_DEL_FOR_ME">>) -> true;
+journal_s2c_delete(<<"C2G_DEL_EVERYONE">>) -> true;
+journal_s2c_delete(_) -> false.
 
 route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
     %% v2.0: action 在顶层
@@ -96,10 +107,15 @@ route_normal_message(MsgId, CurrentUid, Data, Type, _OriginalMsg) ->
         <<"s2c">> ->
             %% 服务端到客户端消息（通常客户端不应主动发送）
             %% 但某些场景下客户端可能触发 S2C 操作（如删除消息）
-            % Payload = maps:get(<<"payload">>, Data),
-            % MsgType = maps:get(<<"msg_type">>, Payload, <<>>),
             Action = maps:get(<<"action">>, Data, <<>>),
-            msg_s2c_logic:s2c(Action, MsgId, CurrentUid, Data);
+            case journal_s2c_delete(Action) of
+                true ->
+                    %% 删除意图在 Journal 落定，PostgreSQL 只负责随后投影；
+                    %% 停机期间入口、投递与拒绝判定都不依赖数据库。
+                    msg_journal_s2c_delete:handle(Action, MsgId, CurrentUid, Data);
+                false ->
+                    msg_s2c_logic:s2c(Action, MsgId, CurrentUid, Data)
+            end;
         <<"webrtc_", _Event/binary>> ->
             %% Only the session-bound WebSocket handler can authorize RTC.
             {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, <<>>)};

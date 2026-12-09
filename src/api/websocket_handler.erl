@@ -946,6 +946,11 @@ websocket_info({journal_c2g_action, Group, Epoch, Seq, Event}, State) ->
         {ok, Frame} -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
         {error, _} -> {ok, State, hibernate}
     end;
+websocket_info({journal_s2c_delete, Uid, Body}, State) ->
+    case msg_journal_s2c_delete:frame(Uid, Body, State) of
+        {ok, Frame} -> {reply, encode_delivery_frame(Frame, State), State, hibernate};
+        {error, _} -> {ok, State, hibernate}
+    end;
 websocket_info({journal_rtc_room_grants, Requester, Ref, Peer, Selector}, State) when
     is_pid(Requester), node(Requester) =:= node(), is_reference(Ref)
 ->

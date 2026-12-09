@@ -409,6 +409,11 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
             true;
         <<"devack:", _/binary>> ->
             true;
+        %% PG30-S2C-DELETE：`s2cdel:{source}` 承载受控删除意图
+        %% （message.s2c.delete.v1）。投影器把已提交的删除落到业务行，
+        %% 未提交的意图对它不可见。
+        <<"s2cdel:", _/binary>> ->
+            true;
         %% PG30-ACTIONS-24H（freeze v1 §6）：动作事件域——`act:{uid}:{peer}`
         %% 分区承载 read/ack/revoke/edit 动作事件（message.c2c.action.v1）。
         %% 各轨道分支同位追加同一子句，主控合并取并集；事件按 action 分派到
