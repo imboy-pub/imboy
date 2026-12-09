@@ -98,7 +98,7 @@ manifest_v21_entries_test_() ->
 
 manifest_v21_entries() ->
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(57, length(Manifest)),
+    ?assertEqual(58, length(Manifest)),
     Ids = lists:sort([maps:get(id, R) || R <- Manifest]),
     %% BE10 GI-31（SSO 登录票）+ INT-51..56（BE11 webhook system 腿族）
     %% + BE21 INT-57（OA 免人工接入）合入后：manifest = GI-31 + INT-01..57
@@ -350,6 +350,10 @@ run_conformance(S) ->
     %% BE11 INT-51（integration binding）转 required_audit 后必须演练，
     %% 否则本链的 assert_complete 恒缺 INT-51（audit 套件有腿、本链漏）。
     ok = enterprise_internal_audit_http_checks:binding(S),
+    %% BE21 INT-57（OA 免人工接入）转 required_audit 后必须同时演练：审计
+    %% 拒绝→整批回滚、放行→恰 1 行审计、replay 零写（缺腿则 assert_complete
+    %% 恒缺 INT-57）。
+    ok = enterprise_internal_audit_http_checks:directory_provision(S),
     %% BE10/BE11 六条新面（GI-31 + INT-52..56）：覆盖登记走真实 HTTP 腿
     %% （无凭据 → 401 invalid_credential，证明 dispatch+中间件链贯通、
     %% 非裸 404）；正例业务腿随审计演练腿一并补齐（见

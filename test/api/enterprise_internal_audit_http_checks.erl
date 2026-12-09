@@ -1,7 +1,15 @@
 %% Audit insertion failures must roll back the same real HTTP transaction.
 -module(enterprise_internal_audit_http_checks).
 -export([
-    reset/0, assert_complete/0, http/6, request/5, directory_sync/1, oa_login/1, seats/1, binding/1
+    reset/0,
+    assert_complete/0,
+    http/6,
+    request/5,
+    directory_sync/1,
+    directory_provision/1,
+    oa_login/1,
+    seats/1,
+    binding/1
 ]).
 -include_lib("eunit/include/eunit.hrl").
 
@@ -125,6 +133,72 @@ binding(#{conn := C, port := Port}) ->
     ),
     intbe02_http_support:cover(<<"INT-51">>, ok).
 
+%% INT-57（OA 免人工接入）审计演练腿：fresh ibs_ 系统 + 密钥自举一个外部
+%% 组织（INT-43 此前已 seen，直通不重复审计），随后以同一系统批量开通 1 人
+%% ——经 audited/8 完成「审计写入被拒 → 整批回滚 500 → 放行 → 恰 +1 行审计
+%% → 原 key replay 零写且字节回放」。租户域（App 域）请求在 INT-57 上被
+%% 设计拒绝（凭证域隔离），故必须自建 integration_system 腿。
+directory_provision(#{conn := C, port := Port}) ->
+    Name = <<"audit-provision-system">>,
+    {ok, #{<<"id">> := Sys}} = enterprise_integration_ops:create_system_tx(C, Name, Name, null),
+    ok = enterprise_integration_ops:set_system_status_cas_tx(C, Sys, 1, <<"active">>),
+    Secret = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
+    {ok, #{credential := Credential, key_id := KeyId}} = enterprise_integration_ops:issue_key_tx(
+        C, Sys, Secret, undefined, null
+    ),
+    Org = <<"audit-provision-org">>,
+    H = #{
+        signed_credential => Credential,
+        <<"x-imboy-organization">> => Org,
+        <<"idempotency-key">> => <<"audit-provision-bootstrap">>
+    },
+    Bootstrap = intbe02_http_support:http(
+        Port,
+        <<"POST">>,
+        <<"/api/internal/v1/directory/sync">>,
+        #{
+            <<"organization">> => #{
+                <<"external_id">> => Org,
+                <<"name">> => <<"Audited provision org">>,
+                <<"version">> => 1
+            },
+            <<"departments">> => [],
+            <<"persons">> => [
+                #{
+                    <<"external_user_id">> => <<"audit-prov-person">>,
+                    <<"display_name">> => <<"Audited Person">>,
+                    <<"source_status">> => <<"active">>,
+                    <<"source_version">> => 1,
+                    <<"membership">> => #{
+                        <<"version">> => 1,
+                        <<"status">> => <<"active">>,
+                        <<"department_external_ids">> => []
+                    }
+                }
+            ]
+        },
+        H
+    ),
+    ?assertEqual(200, maps:get(status, Bootstrap), {bootstrap, KeyId, Bootstrap}),
+    Reply = http(
+        C,
+        Port,
+        <<"POST">>,
+        <<"/api/internal/v1/directory/persons/provision">>,
+        #{
+            <<"persons">> => [
+                #{
+                    <<"external_user_id">> => <<"audit-prov-person">>,
+                    <<"mobile">> => <<"13900001111">>
+                }
+            ]
+        },
+        H#{<<"idempotency-key">> => <<"audit-provision">>}
+    ),
+    ?assertEqual(200, maps:get(status, Reply), {provision, Reply}),
+    #{<<"linked">> := 1} = jsone:decode(maps:get(body, Reply)),
+    intbe02_http_support:cover(<<"INT-57">>, ok).
+
 assert_error(Reply, Code) ->
     ?assertEqual(enterprise_internal_error:http_status(Code), maps:get(status, Reply)),
     #{<<"error">> := #{<<"code">> := Actual}} = jsone:decode(maps:get(body, Reply)),
@@ -239,6 +313,10 @@ audit_count(C, Id) ->
                 <<"action=$1 AND resource_type='directory_sync'">>;
             <<"INT-51">> ->
                 <<"action=$1 AND organization_id IS NULL AND resource_type='enterprise_integration_org_binding'">>;
+            %% INT-57 自举出的是新组织（非 995101）；action 全局唯一，按
+            %% action+resource_type 计数（本 marker 库仅本腿写该 action）。
+            <<"INT-57">> ->
+                <<"action=$1 AND resource_type='directory_provision'">>;
             _ ->
                 <<"organization_id=995101 AND action=$1">>
         end,
