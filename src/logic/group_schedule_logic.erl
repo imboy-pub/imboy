@@ -406,9 +406,7 @@ confirm_participation(ScheduleId, UserId, Accept) ->
             ScheduleStatus = maps:get(<<"status">>, Schedule, maps:get(status, Schedule, 0)),
             confirm_schedule_member(
                 ScheduleId, UserId, Accept, GroupId, ScheduleStatus
-            );
-        _ ->
-            {error, invalid_schedule}
+            )
     end.
 
 confirm_schedule_member(_ScheduleId, _UserId, _Accept, _GroupId, 4) ->
