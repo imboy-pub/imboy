@@ -63,7 +63,11 @@ version_and_signature() ->
                 {ok, Slice} = msg_journal_auth_lease:verify(LongLease, LongState, P),
                 Start = maps:get(issued_at_ms, Grant),
                 ?assertEqual(Start + Ttl * 1000, maps:get(expires_at_ms, Grant)),
-                ?assertEqual(Start + min(1800, Ttl) * 1000, maps:get(expires_at_ms, Slice)),
+                %% The verified slice keeps the issued window end-to-end: the
+                %% machine revalidates signature/fences/time per command, and
+                %% clipping it to a wall-clock bucket (the old contract) killed
+                %% sender liveness at the bucket boundary during PG outages.
+                ?assertEqual(Start + Ttl * 1000, maps:get(expires_at_ms, Slice)),
                 ?assertEqual(V, maps:get(versions, Slice))
             end,
             [600, 3600, 7200, 36000]

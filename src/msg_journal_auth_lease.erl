@@ -323,11 +323,16 @@ check_time(
         expired
     ).
 
-%% A PG-authorized grant has one immutable deadline. Each Ra command uses
-%% the current bounded interval with the exact versions signed at issuance.
-ra_proof(#{issued_at_ms := I, expires_at_ms := E} = Proof, Wall) ->
-    Start = I + ((Wall - I) div ?RA_PROOF_MS) * ?RA_PROOF_MS,
-    Proof#{issued_at_ms => Start, expires_at_ms => min(E, Start + ?RA_PROOF_MS)}.
+%% A PG-authorized grant has one immutable deadline. The machine revalidates
+%% the signature, the fences and the time window on every command, so the
+%% signed window stays exactly what the deployment's journal_lease_ttl_seconds
+%% declared at issuance. Re-bucketing the window to a wall-clock interval (the
+%% pre-relay behaviour) silently clipped the configured TTL to the current
+%% 30-minute wall-clock bucket and dead-ended every sender at the bucket
+%% boundary during a PostgreSQL outage, when re-issuing needs the very PG
+%% that is down.
+ra_proof(#{issued_at_ms := _I, expires_at_ms := _E} = Proof, _Wall) ->
+    Proof.
 
 active(#{aud := Aud} = Proof, Timeout) ->
     Result =

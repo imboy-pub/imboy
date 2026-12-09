@@ -52,6 +52,13 @@ route(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
 journal_allowed_action(<<"c2c">>, <<"message_input">>) -> true;
 journal_allowed_action(<<"c2c">>, <<"device_ack">>) -> true;
 journal_allowed_action(<<"c2g">>, <<"device_ack">>) -> true;
+%% The C2G read/revoke/edit actions are admitted through the ordered WAL
+%% (msg_journal_c2g_action: Ra-only admission, fail-closed on Ra
+%% unavailability), so a journal-restricted socket may issue them while
+%% PostgreSQL is stopped — that is the entire point of the lane.
+journal_allowed_action(<<"c2g">>, <<"journal_message_read">>) -> true;
+journal_allowed_action(<<"c2g">>, <<"journal_message_revoke">>) -> true;
+journal_allowed_action(<<"c2g">>, <<"journal_message_edit">>) -> true;
 %% Terminal deletes are ordered by the Journal, so a journal-restricted socket
 %% may issue them while PostgreSQL is stopped.
 journal_allowed_action(<<"s2c">>, <<"C2C_DEL_EVERYONE">>) -> true;
