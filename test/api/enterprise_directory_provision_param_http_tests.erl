@@ -86,7 +86,22 @@ build_cases(State) ->
         {<<"INT-57-PARAM-014 unknown external org header -> 404">>, fun() ->
             t_unknown_org_404(State)
         end},
-        {<<"INT-57-PARAM-015 audit row written">>, fun() -> t_audit(State) end}
+        {<<"INT-57-PARAM-015 audit row written">>, fun() -> t_audit(State) end},
+        {<<"INT-57-PARAM-016 mobile ambiguous (bare vs +86 users) -> conflict">>, fun() ->
+            t_mobile_ambiguous(State)
+        end},
+        {<<"INT-57-PARAM-017 disabled account -> account_unavailable">>, fun() ->
+            t_account_unavailable(State)
+        end},
+        {<<"INT-57-PARAM-018 user claimed by sibling person -> identity_taken_in_source">>, fun() ->
+                t_identity_taken(State)
+            end},
+        {<<"INT-57-PARAM-019 mixed batch -> per-person outcomes in one commit">>, fun() ->
+            t_mixed_batch(State)
+        end},
+        {<<"INT-57-PARAM-020 C-state re-provision refreshes one pending row">>, fun() ->
+            t_pending_refresh(State)
+        end}
     ].
 
 %%%===================================================================
@@ -386,6 +401,189 @@ t_audit(State) ->
     ?assert(maps:is_key(<<"id">>, Audit)),
     ok.
 
+t_mobile_ambiguous(State) ->
+    %% 裸号与 +86 规范形两账号并存（uk_mobile 按字面唯一，两形不冲突；
+    %% D-06 双形查重命中 ≠ 1 → 不可安全判定归属）。
+    seed_legacy_user(State, 977302, <<"13800000056">>, 1),
+    seed_legacy_user(State, 977303, <<"+8613800000056">>, 1),
+    Ext = <<"p3-ambig">>,
+    seed_person(State, Ext, <<"active">>),
+    R = post(State, persons([{Ext, <<"13800000056">>}]), <<"p3-k17">>),
+    ?assertEqual(200, maps:get(status, R), {r, R}),
+    Item = hd(maps:get(<<"items">>, json(R))),
+    ?assertEqual(<<"conflict">>, maps:get(<<"status">>, Item), {item, Item}),
+    ?assertEqual(<<"mobile_ambiguous">>, maps:get(<<"code">>, Item)),
+    ok.
+
+t_account_unavailable(State) ->
+    %% 通道 1：既有未绑定账号被禁用（lookup 道，distinct_users_by_mobile）。
+    seed_legacy_user(State, 977304, <<"+8613800000057">>, 0),
+    Ext1 = <<"p3-disabled">>,
+    seed_person(State, Ext1, <<"active">>),
+    R1 = post(State, persons([{Ext1, <<"13800000057">>}]), <<"p3-k18">>),
+    ?assertEqual(200, maps:get(status, R1), {r1, R1}),
+    Item1 = hd(maps:get(<<"items">>, json(R1))),
+    ?assertEqual(<<"conflict">>, maps:get(<<"status">>, Item1), {item1, Item1}),
+    ?assertEqual(<<"account_unavailable">>, maps:get(<<"code">>, Item1)),
+    %% 通道 2：已绑定账号生命周期失效（decide_claimed 道；与 claim guard 同谓词）。
+    Ext2 = <<"p3-disabled-2">>,
+    Mobile2 = <<"13800000058">>,
+    seed_person(State, Ext2, <<"active">>),
+    R2 = post(State, persons([{Ext2, Mobile2}]), <<"p3-k19">>),
+    ?assertEqual(200, maps:get(status, R2), {r2, R2}),
+    Uid = linked_uid(R2),
+    Conn = conn(State),
+    {ok, _} =
+        elib_pg:query(Conn, <<"UPDATE \"user\" SET status=0 WHERE id=$1">>, [Uid]),
+    R3 = post(State, persons([{Ext2, Mobile2}]), <<"p3-k20">>),
+    ?assertEqual(200, maps:get(status, R3), {r3, R3}),
+    Item3 = hd(maps:get(<<"items">>, json(R3))),
+    ?assertEqual(<<"conflict">>, maps:get(<<"status">>, Item3), {item3, Item3}),
+    ?assertEqual(<<"account_unavailable">>, maps:get(<<"code">>, Item3)),
+    ok.
+
+t_identity_taken(State) ->
+    %% P1 正常建号并 claim；同源 P2 未 claim 但同手机号 → 撞已 claim 身份，
+    %% 不接管、不建第二账号（D-03 identity_taken_in_source）。
+    Ext1 = <<"p3-sib-1">>,
+    Ext2 = <<"p3-sib-2">>,
+    Mobile = <<"13800000059">>,
+    Canon = <<"+86", Mobile/binary>>,
+    seed_person(State, Ext1, <<"active">>),
+    R1 = post(State, persons([{Ext1, Mobile}]), <<"p3-k21">>),
+    ?assertEqual(200, maps:get(status, R1), {r1, R1}),
+    Item1 = hd(maps:get(<<"items">>, json(R1))),
+    ?assertEqual(<<"linked">>, maps:get(<<"status">>, Item1), {item1, Item1}),
+    seed_person(State, Ext2, <<"active">>),
+    R2 = post(State, persons([{Ext2, Mobile}]), <<"p3-k22">>),
+    ?assertEqual(200, maps:get(status, R2), {r2, R2}),
+    Item = hd(maps:get(<<"items">>, json(R2))),
+    ?assertEqual(<<"conflict">>, maps:get(<<"status">>, Item), {item, Item}),
+    ?assertEqual(<<"identity_taken_in_source">>, maps:get(<<"code">>, Item)),
+    Conn = conn(State),
+    %% 未建第二账号；P2 仍未 claim。
+    {ok, [Cnt]} =
+        elib_pg:query(
+            Conn,
+            <<"SELECT count(*)::int AS c FROM \"user\" WHERE mobile=$1">>,
+            [Canon]
+        ),
+    ?assertEqual(1, maps:get(<<"c">>, Cnt)),
+    {ok, [P2]} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT user_id FROM enterprise_source_person"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_user_id=$2"
+            >>,
+            [?SYS_ID, Ext2]
+        ),
+    ?assertEqual(null, maps:get(<<"user_id">>, P2)),
+    ok.
+
+t_mixed_batch(State) ->
+    %% 一批四态（新建 / 未同步 / 格式非法 / C 态待本人登录）：整批单事务、
+    %% 逐人结局独立，linked+conflicts=总数，四表断言。
+    NewExt = <<"p3-mix-new">>,
+    GhostExt = <<"p3-mix-ghost">>,
+    BadExt = <<"p3-mix-bad">>,
+    LegacyExt = <<"p3-mix-legacy">>,
+    NewMobile = <<"13800000061">>,
+    NewCanon = <<"+86", NewMobile/binary>>,
+    LegacyUid = 977306,
+    LegacyCanon = <<"+8613800000062">>,
+    seed_legacy_user(State, LegacyUid, LegacyCanon, 1),
+    seed_person(State, NewExt, <<"active">>),
+    seed_person(State, BadExt, <<"active">>),
+    seed_person(State, LegacyExt, <<"active">>),
+    Body =
+        persons([
+            {NewExt, NewMobile},
+            {GhostExt, <<"13800000064">>},
+            {BadExt, <<"bad-mobile">>},
+            {LegacyExt, <<"13800000062">>}
+        ]),
+    R = post(State, Body, <<"p3-k23">>),
+    ?assertEqual(200, maps:get(status, R), {r, R}),
+    Json = json(R),
+    ?assertEqual(1, maps:get(<<"linked">>, Json)),
+    ?assertEqual(3, maps:get(<<"conflicts">>, Json)),
+    Items = maps:get(<<"items">>, Json),
+    ?assertEqual(4, length(Items)),
+    ByExt = maps:from_list([{maps:get(<<"external_user_id">>, I), I} || I <- Items]),
+    ?assertEqual(<<"linked">>, maps:get(<<"status">>, maps:get(NewExt, ByExt))),
+    ?assertEqual(<<"not_synced">>, maps:get(<<"status">>, maps:get(GhostExt, ByExt))),
+    ?assertEqual(<<"invalid">>, maps:get(<<"status">>, maps:get(BadExt, ByExt))),
+    ?assertEqual(<<"link_required">>, maps:get(<<"status">>, maps:get(LegacyExt, ByExt))),
+    Conn = conn(State),
+    %% 新建账号恰 1 个；C 态账号未改动且配对行备料。
+    {ok, [NewCnt]} =
+        elib_pg:query(
+            Conn,
+            <<"SELECT count(*)::int AS c FROM \"user\" WHERE mobile=$1">>,
+            [NewCanon]
+        ),
+    ?assertEqual(1, maps:get(<<"c">>, NewCnt)),
+    {ok, [Legacy]} =
+        elib_pg:query(
+            Conn,
+            <<"SELECT mobile, status FROM \"user\" WHERE id=$1">>,
+            [LegacyUid]
+        ),
+    ?assertEqual(LegacyCanon, maps:get(<<"mobile">>, Legacy)),
+    ?assertEqual(1, maps:get(<<"status">>, Legacy)),
+    {ok, [Link]} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT user_id, consumed_at FROM enterprise_directory_pending_link"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_user_id=$2 AND consumed_at IS NULL"
+            >>,
+            [?SYS_ID, LegacyExt]
+        ),
+    ?assertEqual(LegacyUid, maps:get(<<"user_id">>, Link)),
+    ?assertEqual(null, maps:get(<<"consumed_at">>, Link)),
+    ok.
+
+t_pending_refresh(State) ->
+    %% C 态重复 provision：原地续期同一活跃行（禁 DELETE+INSERT 造窗口）。
+    Uid = 977307,
+    Ext = <<"p3-pend-1">>,
+    Mobile = <<"13800000063">>,
+    Canon = <<"+86", Mobile/binary>>,
+    seed_legacy_user(State, Uid, Canon, 1),
+    seed_person(State, Ext, <<"active">>),
+    R1 = post(State, persons([{Ext, Mobile}]), <<"p3-k24">>),
+    ?assertEqual(200, maps:get(status, R1), {r1, R1}),
+    Item1 = hd(maps:get(<<"items">>, json(R1))),
+    ?assertEqual(<<"link_required">>, maps:get(<<"status">>, Item1), {item1, Item1}),
+    ?assertEqual(Uid, maps:get(<<"user_id">>, Item1)),
+    Conn = conn(State),
+    {RowId, E1, C1} = pending_row(Conn, Ext),
+    ?assertEqual(Canon, C1),
+    timer:sleep(100),
+    R2 = post(State, persons([{Ext, Mobile}]), <<"p3-k25">>),
+    ?assertEqual(200, maps:get(status, R2), {r2, R2}),
+    Item2 = hd(maps:get(<<"items">>, json(R2))),
+    ?assertEqual(<<"link_required">>, maps:get(<<"status">>, Item2), {item2, Item2}),
+    {RowId2, E2, _C2} = pending_row(Conn, Ext),
+    ?assertEqual(RowId, RowId2),
+    ?assert(E2 > E1, {not_refreshed, E1, E2}),
+    {ok, [Cnt]} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT count(*)::int AS c FROM enterprise_directory_pending_link"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_user_id=$2 AND consumed_at IS NULL"
+            >>,
+            [?SYS_ID, Ext]
+        ),
+    ?assertEqual(1, maps:get(<<"c">>, Cnt)),
+    ok.
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
@@ -463,6 +661,36 @@ repeat_digest() ->
             <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>, 0, 64
         )
     >>.
+
+%% 既有历史账号（无绑定）：account_type=0、status 可控。
+seed_legacy_user(State, Id, Mobile, Status) ->
+    {ok, _} =
+        elib_pg:query(
+            conn(State),
+            <<
+                "INSERT INTO \"user\" (id, password, account, mobile, account_type, status,"
+                " reg_ip, reg_cosv)"
+                " VALUES ($1, 'x', $2, $3, 0, $4, '', 'fixture')"
+                " ON CONFLICT (id) DO NOTHING"
+            >>,
+            [Id, <<"fixture-", (integer_to_binary(Id))/binary>>, Mobile, Status]
+        ),
+    ok.
+
+%% 该 person 的活跃配对行（id, expires_at epoch, mobile_canonical）。
+pending_row(Conn, Ext) ->
+    {ok, [Row]} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT id, extract(epoch FROM expires_at)::float8 AS e, mobile_canonical"
+                " FROM enterprise_directory_pending_link"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_user_id=$2 AND consumed_at IS NULL"
+            >>,
+            [?SYS_ID, Ext]
+        ),
+    {maps:get(<<"id">>, Row), maps:get(<<"e">>, Row), maps:get(<<"mobile_canonical">>, Row)}.
 
 json(R) ->
     jsone:decode(maps:get(body, R)).
