@@ -66,6 +66,12 @@ INT-02 爆发告警在生产实际永不触发；现由 boot 装配建表（`imb
 `enterprise_security_monitor:boot_install/0`），请求路径兜底保留。
 回归：PARAM-023/024 真实 HTTP+PG 用例，套件 **24/24 PASS**。
 
+**独立安全审查**（属主要求的独立 Agent，只读，对象=提交 `6c51924ba`）：
+**APPROVE_WITH_NOTES，零 P0/P1**——异常安全/隐私（无手机号/验证码/Secret）/
+键不可操纵（全部服务端认证产物）/阈值健壮性/测试真实性七项全 PASS；
+两条非阻塞 WARN：①爆发表无清扫（留属主立项，见审计 §3.3）②int57 路径
+ensure 兜底缺失——**已采纳并以跟进提交修复**（见审计 §3.4）。
+
 ### 6. Migration 320/321 是否具备生产执行条件？——**CONDITIONAL（未闭环）**
 
 - 已具备：Runbook/迁移方案完成 321 校准（后置校验 `321,false`、执行序列 320→321、
@@ -127,7 +133,7 @@ APP 登录弹窗真机运行时未验证；真实短信通道未发送。两项�
 
 ---
 
-## 三、本 RUN 交付清单（分支 `docs/oa-zero-touch-final-closeout`，4 笔 DCO 提交）
+## 三、本 RUN 交付清单（分支 `docs/oa-zero-touch-final-closeout`，6 笔 DCO 提交）
 
 | 提交 | 阶段 | 内容 |
 |---|---|---|
@@ -135,12 +141,15 @@ APP 登录弹窗真机运行时未验证；真实短信通道未发送。两项�
 | `cbe6b6813` | P03 | Prometheus 组 20（7 条规则）+ promtool 用例（2 文件） |
 | `2cec3b346` | P01 | 迁移 321 链校准 + §12 最终部署检查表 + Runbook 判定修正（2 文件） |
 | `7eb6690ac` | P00/P04 | 文档一致性收口 + INT57 审计 + MONITORING + UAT 启动清单（9 文件） |
+| `cb12f7dc6` | P06 | FINAL_CLOSEOUT_REPORT |
+| （跟进） | P02 | 安全审查 WARN-2 采纳：int57 路径补 `ensure_burst_table()` 兜底 + 审查结论回写两文档 |
 
 待属主动作：
-1. 审阅本报告与 4 笔提交；授权 push / PR（本 RUN 未自动执行）；
+1. 审阅本报告与 6 笔提交；授权 push / PR（本 RUN 未自动执行）；
 2. Admin TS2339 一行修复裁决（channels 车道，非 OA）；
 3. 告警安装（M1-M4）与生产迁移前置（规模采集/备份演练）排期；
-4. 向广州 OA 发起 K1 硬前提书面确认。
+4. 向广州 OA 发起 K1 硬前提书面确认；
+5. （后续项，非阻塞）爆发表 Bucket 过期 sweeper 立项评估（审计 §3.3 WARN-1）。
 
 ---
 

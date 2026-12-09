@@ -198,7 +198,22 @@ make eunit t=enterprise_directory_provision_param_http_tests
 - 阈值默认 50/5min/(source,org) 为防漏报取向，误报调参（下调阈值观察期、
   上调豁免计划内批量入职）由运维在部署时定；
 - `note_alert` 计数器在 `elib_metric` gen_server 未运行的环境中静默跳过
-  （try/catch），监控不阻断业务（PARAM-023 在裸 eunit 环境实证该兜底）。
+  （try/catch），监控不阻断业务（PARAM-023 在裸 eunit 环境实证该兜底）；
+- **爆发表无清扫路径**（独立安全审查 WARN-1，非阻塞）：boot 建表激活长命表后，
+  键随时间累积（最坏 ≈3×活跃 (source,org) 对/5min 窗口，现实间歇开通远低于此）；
+  建议后续加 Bucket 过期 sweeper（丢弃 `Bucket < current-2` 及对应 alerted 标记）。
+  按「不为监控新增基础设施」边界本 RUN 不实现，留属主/运维立项。
+
+### 3.4 独立安全审查结论（2026-12-09）
+
+- 审查对象：提交 `6c51924ba`（监控代码 + P1 修复 + 回归），独立 security-reviewer
+  Agent 只读审查，逐项 a-g 全 PASS。
+- **Verdict：APPROVE_WITH_NOTES，无新增 P0/P1**。
+- 采纳并已修复（跟进提交）：WARN-2——`provision_outcomes/5` 原直用
+  `ets:update_counter` 缺 `ensure_burst_table()` 兜底（与 int02 `burst/4` 不一致，
+  运行期表被删后 int57 计数将静默停摆）；已补一行兜底并对齐。
+- 记录不采纳为本次范围：WARN-1 表清扫（见 §3.3）；测试桶边界重算
+  （~0.01% 跨 5 分钟边界的响亮失败 flake，审查判定可接受）。
 
 ---
 
