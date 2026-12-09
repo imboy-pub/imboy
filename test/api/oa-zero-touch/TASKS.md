@@ -13,7 +13,7 @@
 | P07 | 批量幂等终版 + 真实 PG 并发（同 key 并发/同人并发）、批内失败整批回滚零残留、原 key 重试一致性 | 三类并发/恢复用例绿且不变量成立 | **DONE**（93c183165/7971fc20c；EVD-013）：同 key 并发→一次执行+一次 replay；同号不同 key 经第二连接制造确定性 23505 阻塞→SAVEPOINT 收敛 A/C 不建第二账号；审计拒绝/批中 DB 错误→500+零残留+原 key 全量重试；**100 人批 614ms** |
 | P08 | INT-57 全合同面（routes/boundary/router/manifest/openapi+叶子/bundle/Postman/README/endpoints/CHANGELOG/release 常量/wiring 钉子/audit policy 30→31/contract-export）+ CD-021 manifest actor 双域对齐 + 缺陷台账 triage + 覆盖率门禁补强（EXPECTED 58+参数↔台账↔测试实存校验） | release manifest 脚本 14 项绿、flatten --check 绿、contract-check 绿、门禁对 INT-57 自动发现缺口 | **DONE**（3d4c380b9；EVD-014）：14/14 PASS、coverage 492 rows/58 ops、flatten --check、contract-check 全绿；CD-001/CD-021 CLOSED；INT-54 `{id}` 归一+INT-44 补登 |
 | P09 | 参数测试全清单（~28+ 例）+ 端到端 16 步（简报 §11 A-M 映射，**八表**+审计+幂等断言） | 全绿且日志留档 | **DONE**（EVD-015）：参数 20/20（016..020 新五态）+ E2E 7/7（E2E-07 16 步旅程，A-M 映射见 CP-8）；八表+两类审计+5 幂等行断言；coverage 497 rows/58 ops 复跑绿 |
-| P10 | 覆盖率门禁接 CI（quality.yml 核查/接入） | 门禁在 CI 配置中真实可执行（或核查结论=已接） | PENDING |
+| P10 | 覆盖率门禁接 CI（quality.yml 核查/接入） | 门禁在 CI 配置中真实可执行（或核查结论=已接） | **DONE**（EVD-016）：quality.yml contract-lint job 新增 “Verify internal API coverage and release manifest” 步（每 PR/push main/dev 触发）：release manifest 14/14 + coverage 497 rows/58 ops；本地 YAML 解析/actionlint/两脚本实跑全绿 |
 | P11 | 独立安全审查（接管/owner/权限覆盖/批量恢复/信息泄露）+ 全量回归 + FINAL_REPORT（A-M 逐项+七层验收口径）+ 验本地 main 未动→合入本地 main（不 push）+ 清场 | 安全审查 PASS、全量绿、main 合入、现场清零 | PENDING |
 
 ## 依赖与门

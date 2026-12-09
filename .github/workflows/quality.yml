@@ -234,6 +234,17 @@ jobs:
           python3 api/flatten_internal.py --check
           python3 -m unittest discover -s test/scripts -p 'test_api_*.py'
 
+      # P10（OA Zero-Touch V2）：internal API 参数级覆盖率门禁 + 发布候选
+      # manifest 机械断言。前者要求 CASE_CATALOG 零占位、58 op 全覆盖、
+      # manifest↔OpenAPI↔catalog 三方操作集相等且 impl_file 在 test/ 实存
+      # （新增端点漏登记/漏测试直接红）；后者对路由/边界/合同/接线四方计数
+      # 与 /api/open/v1 零暴露硬边界做 fail-closed 断言。
+      - name: Verify internal API coverage and release manifest
+        run: |
+          set -euo pipefail
+          python3 scripts/release/validation/check_enterprise_release_manifest.py
+          python3 scripts/checks/check_intapi_param_coverage.py
+
       - name: Lint audience OpenAPI roots
         run: >-
           redocly lint api/openapi-api.yaml api/openapi-adm.yaml

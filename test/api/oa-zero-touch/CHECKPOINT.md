@@ -70,3 +70,12 @@
 | M | 审计/幂等台账与终态不变量 | 15（5 provision 审计+1 消费审计+5 幂等行）+ 16（无重复号/无 owner 成员/边界不变） |
 
 - 门禁复跑：`check_intapi_param_coverage.py` → `OK: 497 rows, 58/58 ops covered, 490 EXECUTED_PASS*, 7 exempt`。
+
+## CP-9 · P10 DONE（2026-12-09）
+
+- **核查结论**：`quality.yml` 此前只跑 `gen_aggregate.py --check` / `flatten_internal.py --check` / `test_api_*.py`；`check_intapi_param_coverage.py` 与 `check_enterprise_release_manifest.py` **均未接入 CI**（`contract-gate.yml` 的 `rest-contract-check` 覆盖的是另一套 `test/rest/contracts.tsv` 面，不能替代）。
+- **接入**：`quality.yml` 的 `contract-lint` job（该 job 已装 PyYAML 6.0.2，且本就承担契约产物校验）新增步骤 **Verify internal API coverage and release manifest**：
+  - `python3 scripts/release/validation/check_enterprise_release_manifest.py`（14 项四方计数+/api/open/v1 零暴露硬边界）；
+  - `python3 scripts/checks/check_intapi_param_coverage.py`（零占位/58 op/manifest↔OpenAPI↔catalog 三方相等/Case ID 唯一/impl 实存）。
+- **触发面**：workflow 在 push/PR 到 main/dev 全量运行（无 path 过滤），新增端点漏登记或漏测试会直接红。
+- **本地等效验证**：`yaml.safe_load` 解析通过；`actionlint .github/workflows/quality.yml` rc=0；按 CI 原命令顺序实跑 → `RC MANIFEST ASSERT PASS (14/14)` + `OK: 497 rows, 58/58 ops covered, 490 EXECUTED_PASS*, 7 exempt`；`check_scripts_registry.py` OK（脚本已在 INVENTORY.yml，无新增未登记脚本）。

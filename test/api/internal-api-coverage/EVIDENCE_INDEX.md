@@ -355,3 +355,8 @@
 - `enterprise_oa_zero_touch_e2e_http_tests` **7/7 绿**：新增 E2E-07 16 步无人值守旅程（零触起点→INT-43 自举→INT-45/47 可读→App 域 404→INT-57 开通→幂等重放→同号幂等→异号拒绝→C 态备料→Owner 边界→本人短信登录→配对消费→八表一致→混合批→审计/幂等台账→终态不变量），断言覆盖 user / enterprise_source_person / enterprise_directory_membership_source / organization_member / organization_department_member / enterprise_directory_department_member_source / organization_member_role_grant / enterprise_directory_pending_link 八表 + `directory.persons_provisioned`/`directory.pending_link_consumed` 审计 + 5 条 provision 幂等行。
 - 日志：`/tmp/p09_eunit2.log`（20/20）、`/tmp/p09_e2e2.log`（7/7）。
 - CASE_CATALOG 追加 INT-57-PARAM-016..020（receipt=EVD-035）；PARAMETER_MATRIX INT-57 行更新为 001..020/8 表/App 域 404。
+
+## EVD-036 — 覆盖率门禁接入 CI（P10，2026-12-09）
+
+- `quality.yml` contract-lint job 新增 “Verify internal API coverage and release manifest” 步：`check_enterprise_release_manifest.py` + `check_intapi_param_coverage.py`，push/PR 到 main/dev 全量触发（无 path 过滤）。
+- 本地等效实跑：release `14/14 PASS`；coverage `OK: 497 rows, 58/58 ops covered, 490 EXECUTED_PASS*, 7 exempt`；`actionlint` rc=0；`check_scripts_registry.py` OK。
