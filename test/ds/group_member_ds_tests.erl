@@ -571,8 +571,8 @@ join_group_rejects_capacity_overflow_test_() ->
                         {ok, [#{<<"allowed">> => true}]};
                     (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) -> {ok, []};
                     (_Conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) -> {ok, []};
-                    (_Conn, <<"SELECT id FROM public.\\"group\\"", _/binary>>, _) -> {ok, []};
-                    (_Conn, <<"SELECT workspace_id FROM \\"group\\"", _/binary>>, _) -> {ok, []}
+                    (_Conn, <<"SELECT id FROM public.\"group\"", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT workspace_id FROM \"group\"", _/binary>>, _) -> {ok, []}
                 end}
             ]}
         ],
