@@ -281,11 +281,15 @@ notify_user(Uid, Delivery) ->
 %% Envelopes
 %% ===================================================================
 
+%% `action` is the receipt name the client dispatches on; the business verdict
+%% kind rides in `action_kind`. Overwriting `action` with the kind (read/edit/
+%% revoke) made every receipt land in the client's default branch, which is
+%% indistinguishable from an unknown forward-compatible event.
 accepted(MsgId, Kind, Group, TargetMsgId, Partition, EventId, Seq) ->
     Base = message_ds:assemble_s2c(MsgId, <<"journal_action_accepted">>, Group),
     Base#{
         <<"partition_key">> => Partition,
-        <<"action">> => atom_to_binary(Kind, utf8),
+        <<"action_kind">> => atom_to_binary(Kind, utf8),
         <<"target_msg_id">> => TargetMsgId,
         <<"status">> => <<"accepted">>,
         <<"journal_event_id">> => EventId,
@@ -300,7 +304,7 @@ reject(MsgId, Kind, Reason, Class) ->
             invalid -> <<"C2G_ACTION_REJECTED_INVALID">>
         end,
     Base#{
-        <<"action">> => atom_to_binary(Kind, utf8),
+        <<"action_kind">> => atom_to_binary(Kind, utf8),
         <<"status">> => <<"rejected">>,
         <<"reason">> => rejection_reason(Reason),
         <<"code">> => Code,

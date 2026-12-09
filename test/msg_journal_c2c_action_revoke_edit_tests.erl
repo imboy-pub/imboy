@@ -146,7 +146,8 @@ wire_cases(_Setup) ->
             #{
                 <<"status">> := <<"accepted">>,
                 <<"judged_at">> := JudgedAt,
-                <<"action">> := <<"revoke">>,
+                <<"action">> := <<"journal_action_accepted">>,
+                <<"action_kind">> := <<"revoke">>,
                 <<"target_msg_id">> := <<"m-target-1">>,
                 <<"correlation">> := <<"act:93001:93002:revoke:m-target-1">>
             } = Reply,
@@ -183,7 +184,12 @@ wire_cases(_Setup) ->
                 <<"m-edit-1">>, target_created_at(Judged0, 3600000), <<"edited text">>
             ),
             ?assertMatch(
-                #{<<"status">> := <<"accepted">>, <<"action">> := <<"edit">>}, Reply
+                #{
+                    <<"status">> := <<"accepted">>,
+                    <<"action">> := <<"journal_action_accepted">>,
+                    <<"action_kind">> := <<"edit">>
+                },
+                Reply
             ),
             Payload = jsone:decode(maps:get(payload, captured_event()), [{object_format, map}]),
             ?assertEqual(<<"edited text">>, maps:get(<<"content">>, Payload)),
@@ -290,7 +296,8 @@ reject_cases(_Setup) ->
                 #{
                     <<"status">> := <<"rejected">>,
                     <<"reason">> := <<"window_expired">>,
-                    <<"action">> := <<"revoke">>
+                    <<"action">> := <<"journal_action_rejected">>,
+                    <<"action_kind">> := <<"revoke">>
                 },
                 Reply
             ),
