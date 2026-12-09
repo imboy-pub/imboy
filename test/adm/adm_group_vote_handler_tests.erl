@@ -27,4 +27,3 @@ init_vote_close_race_returns_conflict_without_audit_test_() ->
             ?assertEqual(0, meck:num_calls(user_log_repo, add, 1))
         end
     ).
-
