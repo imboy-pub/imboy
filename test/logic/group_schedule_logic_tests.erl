@@ -65,8 +65,6 @@ create_schedule_success_test() ->
     meck:unload(group_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
-    meck:unload(group_ds),
-    meck:unload(group_ds),
     meck:unload(group_schedule_repo).
 
 create_schedule_without_participants_test() ->
