@@ -69,17 +69,23 @@ create_schedule(
         false ->
             {error, not_group_member};
         true ->
-            case first_non_member(GroupId, ParticipantIds) of
-                none ->
-                    case length(ParticipantIds) > ?MAX_PARTICIPANTS of
-                        true -> {error, too_many_participants};
-                        false ->
-                            do_create_schedule(GroupId, CreatorId, Title, Description,
-                                Location, StartAt, EndAt, RemindBefore, ParticipantIds)
-                    end;
-                Uid ->
-                    {error, {participant_not_group_member, Uid}}
+            case validate_schedule_participants(GroupId, ParticipantIds) of
+                ok ->
+                    do_create_schedule(GroupId, CreatorId, Title, Description,
+                        Location, StartAt, EndAt, RemindBefore, ParticipantIds);
+                {error, _} = Error ->
+                    Error
             end
+    end.
+
+%% Bound the request before performing one membership lookup per participant.
+-spec validate_schedule_participants(integer(), [integer()]) -> ok | {error, term()}.
+validate_schedule_participants(_GroupId, ParticipantIds) when length(ParticipantIds) > ?MAX_PARTICIPANTS ->
+    {error, too_many_participants};
+validate_schedule_participants(GroupId, ParticipantIds) ->
+    case first_non_member(GroupId, ParticipantIds) of
+        none -> ok;
+        Uid -> {error, {participant_not_group_member, Uid}}
     end.
 
 %% All scheduled participants must be active members of the target group.
