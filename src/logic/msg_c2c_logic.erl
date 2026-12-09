@@ -187,11 +187,12 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                         {error, outcome_unknown} ->
                             journal_c2c_unavailable(MsgId, To);
                         {error, lease_fence_mismatch} = Mismatch ->
-                            %% M04-C：围栏在受理点被轮换/撤权（本进程缓存的
-                            %% proof 版本已过期）。只清本地 per-peer 缓存，
-                            %% 下一次发送在 PG 健康时重签新版本 proof；绝不
-                            %% 回退 legacy writer（fail-closed 不变）。
-                            msg_journal_c2c_lease_cache:clear(),
+                            %% M04-C：围栏在受理点被轮换/撤权（缓存的
+                            %% proof 版本已过期）。清除该会话两级 per-peer
+                            %% 缓存，下一次发送在 PG 健康时重签新版本
+                            %% proof；绝不回退 legacy writer（fail-closed
+                            %% 不变）。
+                            msg_journal_c2c_lease_cache:clear(Auth, ToId),
                             logger:warning("Journal C2C append fence mismatch: ~p", [Mismatch]),
                             journal_c2c_unavailable(MsgId, To);
                         {error, Reason} ->
