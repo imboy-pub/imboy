@@ -549,6 +549,25 @@ close_vote_success_test_() ->
         end
     ).
 
+close_vote_concurrent_close_returns_already_closed_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"vote_id">> => <<"vote123">>, <<"status">> => 1,
+                        <<"creator_id">> => 456, <<"group_id">> => 101}}
+                end},
+                {'update_vote_status_tx', 3, fun(_Conn, _VoteId, _Status) -> {ok, 0} end}
+            ]},
+            {workspace_resolver, [{'resolve_workspace', 1, fun(_) -> personal end}]},
+            {elib_pg, [{'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end}]}
+        ],
+        fun() ->
+            ?assertEqual({error, vote_already_closed},
+                group_vote_logic:close_vote(<<"vote123">>, 456))
+        end
+    ).
+
 close_vote_already_closed_test_() ->
     ?WITH_MECK(
         group_vote_repo,
