@@ -704,3 +704,30 @@ get_my_vote_not_voted_test_() ->
             ?assertEqual({error, not_voted_yet}, Result)
         end
     ).
+
+
+cancel_vote_expired_returns_error_without_deleting_record_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_record_by_vote_and_user', 2, fun(_, _) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_) ->
+                    {ok, #{<<"status">> => 1, <<"end_at">> => <<"2025-01-01T00:00:00Z">>}}
+                end},
+                {'delete_record_tx', 2, fun(_, _) -> error(expired_vote_must_not_be_deleted) end}
+            ]},
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2026-01-01T00:00:00Z">> end},
+                {'rfc3339_to', 1, fun
+                    (<<"2025-01-01T00:00:00Z">>) -> 1000;
+                    (<<"2026-01-01T00:00:00Z">>) -> 2000
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({error, vote_is_expired},
+                group_vote_logic:cancel_vote(<<"vote123">>, 789))
+        end
+    ).
