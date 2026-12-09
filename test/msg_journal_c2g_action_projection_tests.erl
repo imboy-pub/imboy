@@ -35,3 +35,19 @@ revoke_accepted_seq_is_strictly_after_target_test() ->
         end,
         [1, 2, 7, 4096]
     ).
+
+%% Machine version 28 gives the action its own conversation position, and the
+%% fact must then carry THAT position: it is the exact acceptance order, and the
+%% client's archive replay only applies an edit whose fact sequence equals the
+%% action row's `conv_seq`.
+edit_accepted_seq_uses_the_action_position_test() ->
+    ?assertEqual(9, msg_journal_c2g_action_projection:action_accepted_seq(9, 4)),
+    ?assertEqual(4711, msg_journal_c2g_action_projection:action_accepted_seq(4711, 4711)),
+    ?assertEqual(9, msg_journal_c2g_action_projection:action_accepted_seq(9, 999)).
+
+%% A pre-v28 action has no position of its own, so the witness falls back to the
+%% strictly-greater bound rather than pretending to be the row's sequence.
+edit_accepted_seq_falls_back_without_a_position_test() ->
+    ?assertEqual(5, msg_journal_c2g_action_projection:action_accepted_seq(undefined, 4)),
+    ?assertEqual(5, msg_journal_c2g_action_projection:action_accepted_seq(0, 4)),
+    ?assertEqual(5, msg_journal_c2g_action_projection:action_accepted_seq(not_an_integer, 4)).

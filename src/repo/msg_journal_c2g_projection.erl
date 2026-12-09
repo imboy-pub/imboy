@@ -4,14 +4,19 @@
 -export([project/4]).
 
 -spec project(pid(), binary(), pos_integer(), map()) -> ok.
-project(Conn, Partition, Seq, #{
-    event_type := <<"message.c2g.accepted">>,
-    schema_version := Version,
-    payload := Payload,
-    accepted_at_ms := Accepted,
-    recipient_uids := Recipients,
-    producer_id := Producer
-}) when is_integer(Accepted), Accepted > 0, is_list(Recipients) ->
+project(
+    Conn,
+    Partition,
+    Seq,
+    #{
+        event_type := <<"message.c2g.accepted">>,
+        schema_version := Version,
+        payload := Payload,
+        accepted_at_ms := Accepted,
+        recipient_uids := Recipients,
+        producer_id := Producer
+    } = Event
+) when is_integer(Accepted), Accepted > 0, is_list(Recipients) ->
     case msg_journal_c2g_event:decode(Version, Payload) of
         {ok,
             #{
@@ -23,8 +28,8 @@ project(Conn, Partition, Seq, #{
                 msg_type := Type,
                 payload := Data
             } = Body} ->
-            validate_identity(Partition, Producer, Group, Sender, Recipients),
             %% PG30 quote/burn 白名单扩展（投影透传）：
+            validate_identity(Partition, Producer, Group, Sender, Recipients),
             %%  * expire_at = 事件**原始接受时刻** + expire_secs（时点保真——
             %%    R05-A 基准 accepted_at，非投影执行时点；重复投影/重放结果
             %%    确定）；引用 accepted_at_ms 信封字段即原始接受时刻。
@@ -38,7 +43,7 @@ project(Conn, Partition, Seq, #{
                 to_id_list => Recipients,
                 created_at => elib_dt:to_rfc3339(Created, millisecond, "Z"),
                 accepted_at => AcceptedRfc,
-                conv_seq => conversation_seq(Conn, Group, Seq),
+                conv_seq => conversation_seq(Conn, Group, Seq, Event),
                 msg_type => Type,
                 e2ee => null,
                 sender_did => Did
@@ -86,7 +91,17 @@ validate_identity(Partition, Producer, Group, Sender, Recipients) ->
         false -> elib_pg:abort({rollback, invalid_c2g_journal_identity})
     end.
 
-conversation_seq(Conn, Group, Seq) ->
+%% Machine version 28 allocates ONE conversation sequence per group for both the
+%% message lane and the action lane (`conv_seq` in the event metadata), so a
+%% projected action can own a position between two messages. When the event
+%% carries it, that value is authoritative — recomputing `high_water + seq` here
+%% would hand the message a position the action already owns. Older events keep
+%% the deterministic derivation, which is exactly what they were projected with.
+conversation_seq(_Conn, _Group, _Seq, #{conv_seq := ConvSeq}) when
+    is_integer(ConvSeq), ConvSeq > 0
+->
+    ConvSeq;
+conversation_seq(Conn, Group, Seq, _Event) ->
     Sql = <<"SELECT pg_high_water_seq FROM public.msg_journal_c2g_cutover WHERE group_id=$1">>,
     case elib_pg:query(Conn, Sql, [Group]) of
         {ok, [#{<<"pg_high_water_seq">> := Offset}]} -> Offset + Seq;
