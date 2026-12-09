@@ -1114,3 +1114,30 @@ r18_active_schedule_sends_once_test() ->
 %% 测试辅助：进程字典存取（捕获 insert_remind 参数）
 store(Key, Val) -> put(Key, Val).
 fetch(Key) -> get(Key).
+
+
+%% Security regression: reject non-group participants before creating reminders.
+create_schedule_rejects_non_member_participant_test() ->
+    _ = catch meck:unload(group_ds),
+    meck:new(group_ds, [passthrough, no_link]),
+    meck:expect(group_ds, is_member, fun
+        (456, 123) -> true;
+        (789, 123) -> false
+    end),
+    Result = group_schedule_logic:create_schedule(
+        123, 456, <<"团队会议"/utf8>>, <<>>, <<>>,
+        <<"2026-12-10T10:00:00Z">>, <<"2026-12-10T11:00:00Z">>, 15, [789]
+    ),
+    ?assertEqual({error, {participant_not_group_member, 789}}, Result),
+    meck:unload(group_ds).
+
+%% A cancelled schedule must not accept participation changes.
+confirm_participation_rejects_cancelled_schedule_test() ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    meck:expect(group_schedule_ds, find_by_schedule_id, fun(<<"cancelled">>) ->
+        #{<<"status">> => 4, <<"group_id">> => 123}
+    end),
+    Result = group_schedule_logic:confirm_participation(<<"cancelled">>, 456, true),
+    ?assertEqual({error, schedule_cancelled}, Result),
+    meck:unload(group_schedule_ds).
