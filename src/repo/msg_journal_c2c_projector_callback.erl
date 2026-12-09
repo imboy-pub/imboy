@@ -53,6 +53,15 @@ project_batch(ConsumerId, Partition, Events) when
             msg_journal_c2c_action_projection:project_batch(
                 ConsumerId, Partition, Events
             );
+        %% PG30-S2C-DELETE：受控删除意图在投影事务内删掉业务行，与 checkpoint
+        %% 同批提交——批次确认前被删的行必须已经不存在。
+        <<"s2cdel:", _/binary>> ->
+            project_c2g_batch(
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_s2c_delete_projection:project/4
+            );
         _ ->
             case is_devack_partition(Partition) of
                 true -> project_devack_batch(ConsumerId, Partition, Events);
