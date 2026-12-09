@@ -50,3 +50,12 @@
 - 分支 `audit/oa-zero-touch-release-readiness`；本地提交：2 代码修复 + P00..P08 文档
 - 远程 main 仍 `ebd4b61fb`；本地 main 未动
 - 待属主 8 项决策（见 RELEASE_READINESS_REPORT §3）
+
+## CP-RR-04 · 属主决策 + X-01/X-02（Post-P08）
+
+- 属主决策：SEC-10 保留 user_id；SEC-10b 保持+通知；SEC-13 A+通知+特权补偿；P02 A；P01 A；X-01 回退裸号；X-02 允许 Web；push 待授权（DECISIONS RR-D07）
+- X-01：`user_ds:lookup_mobile_compat/2` + passport 接入；E2E 历史裸号 + APP `+86` 登录消费 7/7
+- X-02：`consume_on_login` 放开 web；ROLE 套件新增 Web 消费断言 10/10
+- 回归：param 22/22、web 36/36、passport 10/10；elvis 0 NEW；dialyzer 188/0/1
+- 待实现：SEC-10b notice/APP 弹窗、存量 admin 补偿/可选 C、监控规则
+- 待授权：push + 远程 CI 复跑

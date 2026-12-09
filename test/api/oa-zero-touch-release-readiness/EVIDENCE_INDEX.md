@@ -21,6 +21,9 @@
 | EVD-RR-015 | UAT 矩阵 | 24 项，前置/步骤/预期/DB/审计/责任方 | 全部 NOT_TESTED；本地证据映射 | P06 |
 | EVD-RR-016 | 跨仓 | Flutter/Web/Admin 静态审查；X-01/X-02/X-03 | `login_page.dart`、`passport_logic`、`OwnerClaimPanel` | P07 |
 | EVD-RR-017 | 最终评审 | A-G 七项结论 + 七层口径 + 8 项决策 | 汇总 P00-P07 | P08 |
+| EVD-RR-018 | X-01 | 历史裸号 + APP `+86` 登录回退并消费配对 | E2E 16 步 7/7（`enterprise_oa_zero_touch_e2e_http_tests`） | Post-P08 |
+| EVD-RR-019 | X-02 | Web 形态 `consume_on_login` 消费 pending-link | ROLE-07b（`enterprise_oa_role_source_pg_tests` 10/10） | Post-P08 |
+| EVD-RR-020 | 属主决策 | 8 项决策 + SEC-13 A+通知+补偿设计 | `DECISIONS.md` RR-D07..D09 | Post-P08 |
 
 ## 复跑命令（P00）
 

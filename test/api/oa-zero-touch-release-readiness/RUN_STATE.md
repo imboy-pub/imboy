@@ -2,7 +2,7 @@
 
 - RUN ID：`IMBOY-OA-ZERO-TOUCH-RELEASE-READINESS`
 - 目标：把已完成的 OA Zero-Touch V2 研发成果推进到「可交付客户试运行 / 可完成投产评审」状态（审计、文档、演练准备；不重做功能）
-- 状态：**COMPLETE（审计与方案交付；未投产）**
+- 状态：**COMPLETE（P00-P08 审计与方案交付；未投产）+ 属主决策后续执行中**
 - 开始：2026-12-09（UTC+8）
 - 仓库：`/Users/leeyi/project/imboy.pub/imboy`
 - 审计基线：`ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`（github/gitee/gitcode 三方一致）
@@ -34,4 +34,14 @@
 ## 最终结论（P08）
 
 - A 研发交付：YES（本地）；B GitHub CI：**NO**（基线 3 红，修复未 push）；C 迁移生产条件：**CONDITIONAL**；D 安全残余：**NOT YET UNCONDITIONALLY**；E 属主决策：**YES（8 项）**；F 广州 UAT：**CONDITIONAL**；G 生产投产：**NO**。
-- 下一步：属主审阅 + 8 项决策；授权 push 后复跑 CI；生产规模采集/备份演练；OA 硬前提确认与 UAT；跨仓 X-01/X-02 决策。
+
+## Post-P08 · 属主决策与 X-01/X-02（2026-12-09）
+
+- 属主决策已记录（DECISIONS RR-D07）：SEC-10 保留 user_id；SEC-10b 保持+通知；SEC-13 A+通知+特权补偿；P02 A；P01 A；X-01 回退裸号；X-02 允许 Web；CI push 待授权。
+- X-01/X-02 已实现并通过真实 PG 测试：
+  - E2E 16 步（历史账号裸号 + APP `+86` 登录消费）7/7；
+  - 角色套件（Web 形态消费）10/10；
+  - 参数 22/22、Web 登录 36/36、passport 10/10；
+  - elvis 0 NEW、dialyzer GREEN（188/0/1）。
+- 待实现：SEC-10b 通知（notice 存储 + 登录投递 + APP 弹窗）、存量账号 admin 补偿/可选 C、监控告警规则。
+- 待授权：push 修复/决策提交并复跑远程 CI；生产规模采集/备份演练；OA UAT。

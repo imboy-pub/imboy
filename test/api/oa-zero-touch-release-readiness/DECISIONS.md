@@ -38,3 +38,43 @@
 - 决策：本 RUN 只交付审计/方案/演练准备，**不** push、不合并远程 main、不部署生产、不执行生产迁移、不接真实客户 OA、不发真实短信。
 - P08 结论：A=YES（本地研发）、B=NO（远程 CI 3 红未复跑）、C=CONDITIONAL、D=NOT YET、E=YES（8 项决策）、F=CONDITIONAL、G=**NO**。
 - 影响：任何「可上线」解读均超出本 RUN 证据；后续须按 P08 §9 顺序关闭阻断项。
+
+## RR-D07 · 属主决策记录（2026-12-09）
+
+| ID | 决策 |
+|---|---|
+| RR-DEC-01 SEC-10 | **继续返回 IMBoy `user_id`**（保留现合同）；残余探测风险由限流/监控承担 |
+| RR-DEC-02 SEC-10b | **保持静默消费 + 登录后通知**（通知文字/查看/退出企业待实现） |
+| RR-DEC-03 SEC-13 | **A + 通知 + 特权补偿**（映射保持自动；存量账号 admin 加通知/审计/可选本地确认） |
+| RR-DEC-04 P02 | **A 保持现状**（到期不自动撤 admin）；需配套定期复核 SOP |
+| RR-DEC-05 P01 | **A 维护窗口直接跑 320**；仍需生产规模采集 + 备份恢复演练 |
+| RR-DEC-06 X-01 | **后端回退查裸号**（已实现，见 RR-D09） |
+| RR-DEC-07 X-02 | **允许 Web 消费**（后端已放开；Web 当前无手机验证码入口，实际不可达） |
+| RR-DEC-08 CI push | **授权后执行**（当前仍未 push） |
+
+## RR-D08 · SEC-13 A+通知+特权补偿实施设计（待实现）
+
+- **映射层**：INT-02 保持 A（已实现行为不变）；不新增本人确认。
+- **通知层（SEC-10b）**：
+  - 新增 notice 存储（建议 321：`enterprise_user_notice(id,user_id,organization_id,kind,title,body,created_at,seen_at)` + `(user_id) WHERE seen_at IS NULL` 索引）；
+  - 触发：pending-link 消费成功、存量账号被 OA 授予 admin；
+  - 投递：登录成功后由 `passport_handler:login_success_response` 读取未读 notice（独立短事务、失败不阻塞登录），登录响应加 `enterprise_notices`（additive）；
+  - APP：登录后弹提示“你已通过 X 企业关联”，提供“查看企业/退出企业”；
+  - Web：当前无手机验证码入口，暂不实现 UI。
+- **特权补偿**：
+  - 判定“存量账号”：`user.source <> 'directory_provision'`；
+  - OA 给存量账号授 admin 时：写审计 `directory.existing_account_admin_granted`，给本人/组织 Owner 各写一条 notice，并打 `enterprise_security_alert` 日志；
+  - 可选策略 C：配置 `enterprise_existing_account_admin_requires_approval`（默认 false）；开启时跳过自动 admin、写 Owner notice/审计，等本地授权；
+  - 默认不全量开启 C（保留“OA 管理员自动 admin”冻结卖点）。
+- **监控**：结构化日志 `enterprise_security_alert`：
+  - 同一 OA 短时间大量 INT-02 映射；
+  - 存量账号 admin 提权；
+  - 映射后 10 分钟内立即提权；
+  由部署侧 Loki/Prometheus 规则告警（本仓只产生事件）。
+- **合同/告知**：客户合同与员工告知写明“企业通过 OA 同步身份与角色；员工可在 APP 查看关联企业”。
+
+## RR-D09 · X-01/X-02 已实施（2026-12-09）
+
+- X-01：`user_ds:lookup_mobile_compat/2`；`find_user_by_type(mobile)` 在精确未命中时回退 `+86`/裸号另一形态。E2E 16 步把历史账号改为裸号存储，APP `+86` 登录成功并消费配对（7/7 PASS）。
+- X-02：`consume_on_login` 移除 `{web_login,_}` 跳过；角色套件新增 Web 形态消费断言（10/10 PASS）。
+- 限制：Web 当前 `web_login_page` 无手机验证码入口（ARCHITECTURE 已记），X-02 为一致性/未来兼容，实际 Web 用户仍需 APP 完成 C 态关联。

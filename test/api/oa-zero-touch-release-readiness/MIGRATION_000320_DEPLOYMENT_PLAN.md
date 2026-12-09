@@ -266,7 +266,7 @@ SELECT count(*) FROM enterprise_directory_pending_link;        -- 迁移刚完�
    - **A（推荐，需 owner 决策）**：在首次生产部署前把 320 改写为两阶段形态——`ADD COLUMN` + `ADD CONSTRAINT ... NOT VALID`（短锁），分批回填，最后 `VALIDATE CONSTRAINT`（SHARE UPDATE EXCLUSIVE）。因为 320 尚未在任何生产环境应用，此时修改迁移不构成“已发布迁移不可变”问题；需要重新过迁移评审与演练。
    - **B**：接受更长停机窗口，直接跑 320；窗口按生产实测规模放大。
 3. **无论哪条路径**：迁移与代码发布必须同窗口；混合窗口会留下 `(NULL,NULL)` 的 sticky admin，切流后需按 §6 审计清理。
-4. 本 RUN **不执行**以上任何生产变更；等待属主对 A/B 与窗口的决策。
+4. 属主决策（2026-12-09）：**选 A——维护窗口直接执行 320**。仍须完成生产规模只读采集、备份恢复演练、无长事务确认；本 RUN **不执行**生产迁移。
 
 ---
 

@@ -132,3 +132,9 @@
 | Owner pending_claim | Admin 已有；APP 无（ADM-only，符合当前设计） |
 
 > 本文件未修改任何客户端代码；X-01/X-02/X-03 若需修复，必须另立跨仓任务并补真机/真实短信验收，不能用静态审查代替。
+
+## 10. Post-P08 更新（2026-12-09）
+
+- **X-01 已实现**：`user_ds:lookup_mobile_compat/2` + `passport_logic:find_user_by_type/2`；E2E 16 步把历史账号改为裸号存储，APP `+86` 登录成功并消费配对（7/7 PASS）。
+- **X-02 已实现（后端）**：`consume_on_login` 不再跳过 `{web_login,_}`；ROLE 套件新增 Web 形态消费断言（10/10 PASS）。**注意**：当前 `web_login_page` 无手机验证码入口（ARCHITECTURE 已记），X-02 为一致性/未来兼容，Web 用户实际仍需 APP 完成 C 态关联。
+- **X-03（登录后通知）**：属主已决定“保持现状 + 登录后通知”；notice 存储/登录投递/APP 弹窗列入 P10，尚未实现。

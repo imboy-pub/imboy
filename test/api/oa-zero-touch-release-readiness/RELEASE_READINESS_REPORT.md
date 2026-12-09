@@ -42,14 +42,14 @@
 
 ### D. 安全残余风险是否可接受？
 
-**NOT YET UNCONDITIONALLY（部分需属主书面接受/修复）。**
+**ACCEPTED WITH CONDITIONS（属主已拍板；通知/补偿实现与监控为条件）。**
 
-必须由属主决策/处理的：
-- **SEC-10**：`link_required` 返回 `user_id` + 全局手机号存在性 oracle（Medium-High）；
-- **SEC-10b**：C 态「登录即静默关联/入企」语义（Medium-High，产品口径）；
-- **SEC-13**：既有 INT-02 活跃成员跨来源 claim 例外（Medium，既有行为）；
-- **SEC-R1 / P02**：授权过期不自动撤权（Medium，A/B 决策）；
-- **SEC-11**：迁移锁窗口（与 C 同源）。
+属主决策（2026-12-09）：
+- **SEC-10**：保留 `user_id`；需每来源配额/异常告警 + 合同/隐私告知。
+- **SEC-10b**：保持静默消费 + 登录后通知；notice/APP 弹窗列入 P10。
+- **SEC-13**：A + 通知 + 特权补偿；映射保持自动，存量账号 admin 加通知/审计/可选本地确认（默认关闭 C），见 DECISIONS RR-D08。
+- **SEC-R1 / P02**：选 A（到期不自动撤 admin）；需定期复核 SOP。
+- **SEC-11**：迁移选 A（维护窗口直接跑 320），仍需生产规模/备份演练。
 
 可接受/低风险（需监控或后续任务）：
 - SEC-12 多组织寻址（Low，按架构接受）；
@@ -57,7 +57,7 @@
 
 ### E. 是否需要属主决策？
 
-**YES。** 至少 8 项，见 §3。
+**YES（已给出 7 项；SEC-13 已选 A+补偿；CI push 仍待明确授权）。** 见 §3 与 DECISIONS RR-D07。
 
 ### F. 是否可以进入广州客户 UAT？
 
@@ -75,8 +75,8 @@
 1. 远程 CI 全绿（当前基线 3 红，修复未 push/未复跑）；
 2. 迁移生产规模验证 + 窗口/改写决策 + 备份恢复演练；
 3. 广州 OA 联调 PASS + 真实数据验证 + 真实短信验证；
-4. SEC-10/10b/13、P02 过期策略的属主书面决策与必要修复；
-5. 跨仓 X-01（裸号历史账号登录）与 X-02（Web 不消费 pending-link）的决策/修复；
+4. SEC-10/10b/13、P02 过期策略的属主决策已给出；SEC-10b 通知、存量 admin 补偿/可选 C、监控规则（P10）尚未实现；
+5. 跨仓 X-01 已实现、X-02 已放开（Web 当前无手机验证码入口，实际不可达）；仍需真机/真实短信验收；
 6. 生产部署批准与回滚演练（本 RUN 未获批准）。
 
 ---
@@ -193,3 +193,11 @@
 | `b73e71a10` | P04 Runbook + P05 联调清单 + P06 UAT 矩阵 + P07 跨仓 + P08 最终评审 |
 
 > 全部未 push、未开 PR、未合并远程 main。
+
+## 附录 C · Post-P08 变更（2026-12-09）
+
+- 属主决策记录：`DECISIONS.md` RR-D07（8 项）与 RR-D08（SEC-13 A+通知+特权补偿实施设计）。
+- X-01：`user_ds:lookup_mobile_compat/2` + `passport_logic` 接入；E2E 16 步历史裸号 + APP `+86` 登录消费 **7/7 PASS**。
+- X-02：`consume_on_login` 放开 `{web_login,_}`；ROLE 套件 Web 形态消费 **10/10 PASS**。
+- 回归：param 22/22、web 登录 36/36、passport 10/10；elvis 0 NEW；dialyzer 188 KNOWN / 0 NEW / 1 GONE。
+- 仍待：P10（notice 321 + 登录投递 + APP 弹窗 + 存量 admin 补偿/可选 C + 监控规则）、push 授权与远程 CI 复跑、生产迁移条件、OA UAT。
