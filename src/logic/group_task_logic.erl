@@ -205,9 +205,16 @@ assign(TaskId, UserIds, CurrentUid) when
                     CreatorId = maps:get(<<"creator_id">>, Task, 0),
                     case CreatorId of
                         CurrentUid ->
-                            TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
-                            % 批量插入作业分配（T7：逐条检查结果，归档 980 fail-fast）
-                            assign_users(TaskIdStr, UserIds);
+                            GroupId = maps:get(<<"group_id">>, Task, 0),
+                            case first_non_member(GroupId, UserIds) of
+                                none ->
+                                    TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
+                                    % 批量插入作业分配（T7：逐条检查结果，归档 980 fail-fast）
+                                    assign_users(TaskIdStr, UserIds);
+                                _Uid ->
+                                    {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
+                                        ?ERR_TASK_PERMISSION_DENIED}
+                            end;
                         _ ->
                             {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
                                 ?ERR_TASK_PERMISSION_DENIED}
