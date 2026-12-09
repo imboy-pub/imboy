@@ -577,8 +577,8 @@ join_group_rejects_capacity_overflow_test_() ->
             ]}
         ],
         fun() ->
-            ?assertThrow(
-                {abort_tx, group_capacity_reached},
+            ?assertEqual(
+                {error, group_capacity_reached},
                 group_member_ds:join_group(self(), <<"invite">>, 100, 1, #{role => 1})
             ),
             ?assertEqual(0, meck:num_calls(group_member_repo, upsert_active, 5))
