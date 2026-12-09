@@ -536,3 +536,51 @@ join_guard_failure(Kind) ->
             end
         end
     ).
+
+
+%% Concurrent joiners serialize on the group row; a new member cannot exceed member_max.
+join_group_rejects_capacity_overflow_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_member_repo, [
+                {'tablename', 0, fun() -> <<"group_member">> end},
+                {'upsert_active', 5, fun(_, _, _, _, _) -> error(upsert_must_not_run) end}
+            ]},
+            {group_repo, [
+                {'tablename', 0, fun() -> <<"group">> end}
+            ]},
+            {elib_str, [
+                {'trunc', 2, fun(Value, 100) -> Value end}
+            ]},
+            {elib_pg, [
+                {'query', 3, fun
+                    (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) -> {ok, []};
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 10}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 10, <<"self_count">> => 0}]};
+                    (_Conn, Sql, [1, 100]) ->
+                        Predicate = micro_community_access_repo:predicate_sql(
+                            <<"request.gid">>, <<"request.uid">>
+                        ),
+                        ?assertEqual(
+                            <<"SELECT (", Predicate/binary,
+                                ") AS allowed FROM (SELECT $1::bigint AS gid, $2::bigint AS uid) request">>,
+                            Sql
+                        ),
+                        {ok, [#{<<"allowed">> => true}]};
+                    (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT id FROM public.\\"group\\"", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT workspace_id FROM \\"group\\"", _/binary>>, _) -> {ok, []}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertThrow(
+                {abort_tx, group_capacity_reached},
+                group_member_ds:join_group(self(), <<"invite">>, 100, 1, #{role => 1})
+            ),
+            ?assertEqual(0, meck:num_calls(group_member_repo, upsert_active, 5))
+        end
+    ).
