@@ -50,8 +50,8 @@ EUnit。真实 PostgreSQL 18.7 执行了3项设备收据 EUnit，以及 staging�
 第二个群成员失败、提交前杀进程、重放、5个历史入口和群/成员撤销的 SQL 验证。
 群删除单独提交后仍保留单聊原件。新主线 rebase 和操作者收件义务修改后，受影响
 的故障、PG、设备和联合验收均已复验。生产动作扫描为86行、166调用点、
-0未分类；探针判断回归19项通过。230行账本中23行是当前分层验证 PASS，
-207行仍为 NOT_RUN；它们不是230个已执行测试。具体命令与边界在专项 README 中记录。
+0未分类；探针判断回归19项通过。230行账本中26行是当前分层验证 PASS，
+204行仍为 NOT_RUN；它们不是230个已执行测试。具体命令与边界在专项 README 中记录。
 Journal 配套全量69项 EUnit和xref通过；小容量、回收、真实snapshot、VM重启均复验。
 当前 Backend→真实单成员Ra→PG联合验收也已通过，确认3条删除、6条通知、
 重复投影不多推及两端checkpoint一致。未入群和已撤权原作者分别提交两种群删除
@@ -61,6 +61,12 @@ Journal 配套全量69项 EUnit和xref通过；小容量、回收、真实snapsh
 契约、迁移、清单和新增主线quality检查通过。Elvis当前门禁 **FAIL**：隔离的原始
 `ebd4b61` main和候选均有相同的16个新增违规，全部属于7个OA文件；这些文件在
 候选中与main逐字节一致。S2C新增违规为0，没有修改checker或baseline。
+后续全量类型门在 `89273efe` 报告5条新增告警：4条对应未修改的OA代码，
+1条来自租约缓存把真实签名租约 `{map(), binary()}` 错写成 `map()`。
+已更正prepare/get/cached的3处spec；同一PLT定向对照使该S2C告警从1降至0，
+两次因相同18个外部未知函数均EXIT2，不能称全量类型门已通过。
+2项缓存与原8项入口、真实Ra/PG联合验收再次通过，新提交的全量CI继续单独核对。
+OA相关模块与main逐字节一致；原main完整Dialyzer重跑仍为NOT_RUN。
 
 早先“见证没有上界”的判断遗漏了既有去重预算，现更正。新增见证只发生在通过
 `max_dedup_entries` 检查的原件受理中，原件去重墓碑保留，因此见证数不超过
@@ -70,9 +76,10 @@ Backend全量入口 `IMBOYENV=local make eunit` 已尝试，因缺少当前工�
 quality STATE 在 full_reserve 阶段退出，实际全量测试为 **NOT_RUN**。
 旧 `msg_s2c_logic_tests` 的15个函数均保留并通过编译，但完整应用 runner 缺少
 `imboy.app`，该套件执行为 **NOT_RUN / ENV_MISSING**。
-Flutter本地缺少SDK。上一候选 `7e927a9` 的Analyzer/格式/迁移及Linux SQLite
-CI已通过，目标测试实际22/22、包含原10个新增用例；本轮新增的5个操作者通知
-用例尚待新候选CI，不能沿用旧结果宣称通过。完整release、
+Flutter本地缺少SDK；当前候选 `2f918f305495d19971d147a995b2481c437475fa`
+的Analyzer和Linux SQLite CI已通过。目标测试实际27/27、0失败、0跳过，包含
+本轮新增的5个操作者通知用例；产物16259397141的源码tree与目标文件哈希均匹配。
+三种删除的宿主SQLite先删后收账本已更新PASS，真机与部署范围保持独立。完整release、
 三节点新删除故障切换、真实1800秒停库、真机UI仍为 **NOT_RUN**。五个缺失的持久动作处理器
 `channel_admin_added/removed/role_updated`、`moment_at`、`schedule_remind`
 仍是业务可见性缺口，帧保留pending。86行分类不表示全部持久动作已获得WAL-only保证。
@@ -125,8 +132,8 @@ receipt tests and the staging/second-group-member/crash/replay/history/revocatio
 runner; a committed group deletion preserves the unrelated direct original.
 Affected fault, PG, device and cross suites were rerun after rebasing and adding
 the actor audience. The action scanner found 86 rows, 166 sites and no unclassified
-site; 19 protocol-oracle tests passed. The 230-row ledger contains 23 layered PASS
-observations and 207 NOT_RUN entries, not 230 executed tests.
+site; 19 protocol-oracle tests passed. The 230-row ledger contains 26 layered PASS
+observations and 204 NOT_RUN entries, not 230 executed tests.
 Journal passed 69 EUnit tests and xref, including the strengthened
 real-snapshot/VM-restart case. The current Backend → single-member Ra → PG runner
 also passed: three tombstones, six notices and matching PG/Ra checkpoints after
@@ -139,6 +146,15 @@ Contract, migration, inventory and the new main quality checks passed. The curre
 Elvis gate **FAILS** with 16 identical new findings on both the isolated original
 `ebd4b61` main and this candidate, all in seven unchanged OA files. S2C adds no
 lint findings; the checker and baselines are unchanged.
+The later full type gate on `89273efe` reported five new findings: four in
+unchanged OA code and one caused by declaring the signed lease tuple as a map.
+The prepare/get/cached specs now use the exported opaque lease type. With one
+PLT and the same three modules, the S2C warning goes from one to zero; both runs
+still exit 2 for the same 18 unknown external functions. This is not a full type
+gate PASS. Two cache tests, the original eight entrypoint tests and the real
+Ra/PG runner pass again; new-head full CI is checked independently.
+The OA modules are byte-identical to main; a full original-main Dialyzer rerun
+remains NOT_RUN.
 
 The earlier unbounded-witness concern omitted the existing retained dedup budget.
 Witness creation occurs only after successful capacity admission and is bounded
@@ -149,10 +165,12 @@ The full Backend entrypoint was attempted but stopped at full_reserve because
 the fresh worktree lacks trusted quality STATE. Full tests did not execute.
 All 15 legacy S2C test functions remain and compile, but their full application
 runner lacks `imboy.app`; execution is **NOT_RUN / ENV_MISSING**.
-Local Flutter lacks its SDK. Previous revision `7e927a9` passed static gates and
-the Linux SQLite target suite (22/22, including the original ten new cases).
-Five additional actor-notice cases await the new candidate's CI; previous results
-are not evidence for those additions. Full release, new-delete three-node failure acceptance,
+Local Flutter lacks its SDK. Current revision `2f918f305495d19971d147a995b2481c437475fa`
+passed Analyzer and the Linux SQLite target suite: 27/27, zero failed or skipped,
+including the five new actor-notice cases. Artifact 16259397141 matches the
+candidate tree and target-file hash. The three host-SQLite deletion-before-original
+ledger observations are now PASS; physical devices and deployment remain separate.
+Full release, new-delete three-node failure acceptance,
 the real 1800-second outage and phone UI are **NOT_RUN**. The five missing durable business consumers remain pending and are
 still visibility gaps. Classification of all 86 rows does not certify WAL-only
 acceptance for every durable action.
