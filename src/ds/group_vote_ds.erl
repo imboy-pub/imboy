@@ -108,7 +108,10 @@ insert_record(Data) ->
     case maps:get(vote_id, Data, undefined) of
         VoteId when is_binary(VoteId), VoteId =/= <<>> ->
             workspace_guard:write_tx({group_vote, VoteId}, fun(Conn) ->
-                group_vote_repo:insert_record_tx(Conn, Data)
+                case group_vote_repo:lock_open_vote_tx(Conn, VoteId) of
+                    ok -> group_vote_repo:insert_record_tx(Conn, Data);
+                    {error, Reason} -> {error, Reason}
+                end
             end);
         _ ->
             group_vote_repo:insert_record(Data)
@@ -117,13 +120,19 @@ insert_record(Data) ->
 update_record(RecordId, Data) ->
     %% T7 归档写守卫：{group_vote_record, RecordId}（记录 → 投票 → 群）
     workspace_guard:write_tx({group_vote_record, RecordId}, fun(Conn) ->
-        group_vote_repo:update_record_tx(Conn, RecordId, Data)
+        case group_vote_repo:lock_open_record_vote_tx(Conn, RecordId) of
+            ok -> group_vote_repo:update_record_tx(Conn, RecordId, Data);
+            {error, Reason} -> {error, Reason}
+        end
     end).
 
 delete_record(RecordId) ->
     %% T7 归档写守卫：{group_vote_record, RecordId}
     workspace_guard:write_tx({group_vote_record, RecordId}, fun(Conn) ->
-        group_vote_repo:delete_record_tx(Conn, RecordId)
+        case group_vote_repo:lock_open_record_vote_tx(Conn, RecordId) of
+            ok -> group_vote_repo:delete_record_tx(Conn, RecordId);
+            {error, Reason} -> {error, Reason}
+        end
     end).
 
 find_record_by_vote_and_user(VoteId, UserId) ->
