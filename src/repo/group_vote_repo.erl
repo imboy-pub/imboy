@@ -225,6 +225,8 @@ update_vote_status_tx(Conn, VoteId, Status) when
     is_binary(VoteId), byte_size(VoteId) > 0, is_integer(Status), Status > 0
 ->
     Tb = tablename(),
+    %% Close is a compare-and-set: concurrent user/admin close attempts may only
+    %% transition status 1 -> 2 once. A stale reader receives affected_rows=0.
     Where =
         case Status of
             2 -> <<"vote_id = $1 AND status = 1">>;
@@ -235,27 +237,40 @@ update_vote_status_tx(Conn, VoteId, Status) when
 update_vote_status_tx(_Conn, _VoteId, _Status) ->
     {error, invalid_param}.
 
-%% Lock the parent vote row in the same transaction as a vote-record mutation.
-%% Close, cast, edit and cancel therefore serialize on one authoritative row.
+%% Serialize vote writes with close, then check expiry after any lock wait.
 -spec lock_open_vote_tx(any(), binary()) -> ok | {error, term()}.
 lock_open_vote_tx(Conn, VoteId) ->
     Tb = tablename(),
     Sql = <<"SELECT vote_id FROM ", Tb/binary,
-        " WHERE vote_id = $1 AND status = 1 AND (end_at IS NULL OR end_at > NOW()) FOR UPDATE">>,
-    lock_open_vote_query(Conn, Sql, [VoteId]).
+        " WHERE vote_id = $1 FOR UPDATE">>,
+    lock_and_check_vote_tx(Conn, Sql, VoteId).
 
 -spec lock_open_record_vote_tx(any(), integer()) -> ok | {error, term()}.
 lock_open_record_vote_tx(Conn, RecordId) ->
     VoteTb = tablename(),
     RecordTb = tablename_record(),
     Sql = <<"SELECT v.vote_id FROM ", RecordTb/binary, " r JOIN ", VoteTb/binary,
-        " v ON v.vote_id = r.vote_id WHERE r.id = $1 AND v.status = 1 ",
-        "AND (v.end_at IS NULL OR v.end_at > NOW()) FOR UPDATE OF v">>,
-    lock_open_vote_query(Conn, Sql, [RecordId]).
+        " v ON v.vote_id = r.vote_id WHERE r.id = $1 FOR UPDATE OF v">>,
+    lock_and_check_vote_tx(Conn, Sql, RecordId).
 
-lock_open_vote_query(Conn, Sql, Params) ->
-    case elib_pg:query(Conn, Sql, Params) of
-        {ok, [_ | _]} -> ok;
+lock_and_check_vote_tx(Conn, Sql, Ref) ->
+    case elib_pg:query(Conn, Sql, [Ref]) of
+        {ok, [#{<<"vote_id">> := VoteId}]} -> check_open_vote_tx(Conn, VoteId);
+        {ok, []} -> {error, vote_is_closed_or_expired};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% NOW() is fixed at transaction start. Even clock_timestamp() in the locking
+%% statement's WHERE can be evaluated before waiting, so use a second statement
+%% while holding the parent lock. This is the write's admission point.
+-spec check_open_vote_tx(any(), binary()) -> ok | {error, term()}.
+check_open_vote_tx(Conn, VoteId) ->
+    Tb = tablename(),
+    Sql = <<"SELECT vote_id FROM ", Tb/binary,
+        " WHERE vote_id = $1 AND status = 1 ",
+        "AND (end_at IS NULL OR end_at > clock_timestamp())">>,
+    case elib_pg:query(Conn, Sql, [VoteId]) of
+        {ok, [_]} -> ok;
         {ok, []} -> {error, vote_is_closed_or_expired};
         {error, Reason} -> {error, Reason}
     end.

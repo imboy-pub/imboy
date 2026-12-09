@@ -9,10 +9,10 @@ mocks() -> [
     {group_member_ds, [{is_member, 2, fun(101, 7) -> true; (_, _) -> false end}]},
     {group_member_logic, [
         {get_group_capacity, 1, fun(101) ->
-            #{<<"member_max">> => 100, <<"member_count">> => 2}
+            #{<<"member_max">> => 100, <<"member_count">> => 100}
         end},
         {join_group, 4, fun(<<"scan_qr_code">>, 8, 101, Options) ->
-            ?assertEqual(7, maps:get(invite_issuer, Options)),
+            ?assertEqual(#{invite_issuer => 7}, Options),
             ok
         end}
     ]}
@@ -99,4 +99,15 @@ public_self_join_requires_explicit_server_policy_test_() ->
         lists:foreach(fun(Gid) ->
             ?assertNot(group_invite_logic:allows_public_join(Gid))
         end, [2, 3, 4, 5])
+    end).
+
+redeem_capacity_conflict_has_409_code_test_() ->
+    ?WITH_MECKS(mocks(), fun() ->
+        {ok, #{<<"token">> := Token}} = group_invite_logic:issue(7, 101),
+        meck:expect(group_member_logic, join_group, fun(_, _, _, Options) ->
+            ?assertEqual(#{invite_issuer => 7}, Options),
+            {error, group_capacity_reached}
+        end),
+        ?assertEqual({error, {409, <<"群成员已满"/utf8>>}},
+            group_invite_logic:redeem(8, 101, Token))
     end).

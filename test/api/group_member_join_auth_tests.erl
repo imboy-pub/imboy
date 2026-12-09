@@ -141,3 +141,64 @@ membership_and_policy_checked_on_self_join_test_() ->
         ?assert(meck:called(group_member_logic, find_by_gid_and_uid, ['_', '_', '_'])),
         ?assert(meck:called(group_member_logic, allows_public_join, [?GID]))
     end).
+
+%% Keep the HTTP wrapper contract; 409 is the application's response code.
+batch_mocks(MemberUids) ->
+    mocks(MemberUids, is_member()) ++ [
+        {workspace_guard, [{ensure_writable_tx, 2, fun(fake_conn, {group, ?GID}) -> ok end}]},
+        {elib_pg, [{with_tx, 1, fun(Fun) ->
+            try Fun(fake_conn) catch throw:{abort_tx, Reason} -> {error, Reason} end
+        end}]}
+    ].
+
+mixed_existing_and_new_members_are_all_processed_test_() ->
+    ?WITH_MECKS(batch_mocks([999, 1000, 1000]), fun() ->
+        %% A stale full counter must not decide the result before the DS runs.
+        meck:expect(group_member_logic, get_group_capacity, fun(?GID) ->
+            #{<<"member_max">> => 100, <<"member_count">> => 100}
+        end),
+        meck:expect(group_member_logic, join_group, fun
+            (fake_conn, _, 999, ?GID, #{invite_issuer := ?UID}) -> {ok, 0};
+            (fake_conn, _, 1000, ?GID, #{invite_issuer := ?UID}) -> {ok, 100}
+        end),
+        Members = [#{<<"user_id">> => 999}, #{<<"user_id">> => 1000}],
+        meck:expect(group_member_logic, list_member, fun(?GID, [999, 1000]) ->
+            ?assertEqual(2, meck:num_calls(group_member_logic, join_group, 5)),
+            {ok, Members}
+        end),
+        meck:expect(elib_response, success, fun(Req, Payload, _) -> Req#{payload => Payload} end),
+        {ok, Req, _} = group_member_handler:init(#{}, #{action => join}),
+        ?assertEqual(Members, maps:get(<<"member_list">>, maps:get(payload, Req))),
+        ?assertEqual(1, meck:num_calls(elib_pg, with_tx, 1)),
+        ?assertEqual(1, meck:num_calls(workspace_guard, ensure_writable_tx, 2))
+    end).
+
+batch_capacity_failure_aborts_before_success_response_test_() ->
+    ?WITH_MECKS(batch_mocks([999, 1000, 1001]), fun() ->
+        meck:expect(group_member_logic, get_group_capacity, fun(?GID) ->
+            #{<<"member_max">> => 100, <<"member_count">> => 1}
+        end),
+        meck:expect(group_member_logic, join_group, fun
+            (fake_conn, _, 999, ?GID, _) -> {ok, 100};
+            (fake_conn, _, 1000, ?GID, _) -> {error, group_capacity_reached};
+            (fake_conn, _, 1001, ?GID, _) -> error(must_abort_remaining_members)
+        end),
+        meck:expect(elib_response, error, fun(Req, Msg, Code) -> Req#{err => Msg, code => Code} end),
+        {ok, Req, _} = group_member_handler:init(#{}, #{action => join}),
+        ?assertEqual(409, maps:get(code, Req)),
+        ?assertEqual(2, meck:num_calls(group_member_logic, join_group, 5)),
+        ?assertEqual(0, meck:num_calls(group_member_logic, list_member, 2)),
+        ?assertEqual(0, meck:num_calls(elib_response, success, 3))
+    end).
+
+batch_rollback_is_not_reported_as_success_test_() ->
+    ?WITH_MECKS(batch_mocks([999]), fun() ->
+        meck:expect(group_member_logic, get_group_capacity, fun(?GID) ->
+            #{<<"member_max">> => 100, <<"member_count">> => 1}
+        end),
+        meck:expect(elib_pg, with_tx, fun(_) -> {rollback, synthetic_db_error} end),
+        {ok, Req, _} = group_member_handler:init(#{}, #{action => join}),
+        ?assertEqual(<<"入群失败，请稍后重试"/utf8>>, maps:get(err, Req)),
+        ?assertEqual(0, meck:num_calls(group_member_logic, list_member, 2)),
+        ?assertEqual(0, meck:num_calls(elib_response, success, 3))
+    end).

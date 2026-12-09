@@ -122,41 +122,32 @@ join_group_preserves_transaction_errors_test_() ->
      || Reason <- [invalid_group_invitation, {group_member_upsert_failed, synthetic_db_error}]
     ].
 
-join_group_with_max_members_limit_returns_error_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_member_ds, [
-                {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 123456} end}
-            ]}
-        ],
-        fun() ->
-            JoinMode = <<"invite">>,
-            Uid = 100,
-            Gid = 1,
-            OptData = #{max_members => 100, current_count => 100},
-
-            Result = group_member_logic:join_group(JoinMode, Uid, Gid, OptData),
-            ?assertEqual({error, <<"群成员已满"/utf8>>}, Result)
-        end
-    ).
-
-join_group_with_zero_max_members_returns_error_test_() ->
-    ?WITH_MECKS(
-        [
-            {group_member_ds, [
-                {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 123456} end}
-            ]}
-        ],
-        fun() ->
-            JoinMode = <<"invite">>,
-            Uid = 100,
-            Gid = 1,
-            OptData = #{max_members => 0, current_count => 0},
-
-            Result = group_member_logic:join_group(JoinMode, Uid, Gid, OptData),
-            ?assertEqual({error, <<"群不存在或群ID有误"/utf8>>}, Result)
-        end
-    ).
+join_group_uses_transactional_capacity_test_() ->
+    [
+        ?WITH_MECKS(
+            [
+                {workspace_guard, [{ensure_writable_tx, 2, fun(_, {group, 1}) -> ok end}]},
+                {elib_pg, [{with_tx, 1, fun(Fun) -> Fun(self()) end}]},
+                {group_member_ds, [{join_group, 5, fun(_, <<"invite">>, 100, 1, Options) ->
+                    ?assertEqual(OptData, Options),
+                    WriteResult
+                end}]},
+                {imboy_domain_event, [{publish, 1, fun([{member_added, 1, 100}]) -> ok end}]}
+            ],
+            fun() ->
+                ?assertEqual(Expected,
+                    group_member_logic:join_group(<<"invite">>, 100, 1, OptData)),
+                ?assertEqual(1, meck:num_calls(group_member_ds, join_group, 5)),
+                ?assertEqual(PublishCount, meck:num_calls(imboy_domain_event, publish, 1))
+            end
+        )
+     || {OptData, WriteResult, Expected, PublishCount} <- [
+         {#{max_members => 100, current_count => 100}, {ok, 0}, ok, 0},
+         {#{max_members => 0, current_count => 0}, {ok, 3}, ok, 1},
+         {#{max_members => 100, current_count => 1},
+             {error, group_capacity_reached}, {error, group_capacity_reached}, 0}
+     ]
+    ].
 
 join_group_within_limit_test_() ->
     ?WITH_MECKS(
@@ -235,27 +226,29 @@ join_group_with_undefined_max_test_() ->
 %% ===================================================================
 
 leave_reports_fence_and_precheck_outage_test_() ->
-    fun() ->
-        pure_mock_fixture:with_mocks(
-            [
-                {elib_pg, [{with_tx, 1, fun(_) -> {rollback, journal_group_authority_fenced} end}]},
-                {group_member_ds, [
-                    {get_member_info, 3, fun(_, _, _) -> {error, no_connection} end}
-                ]}
-            ],
-            fun() ->
-                ?assertEqual(
-                    {error, <<"service_unavailable">>}, group_member_logic:leave(10, 1, 10)
-                ),
-                ?assertEqual(
-                    {error, <<"service_unavailable">>}, group_member_logic:admin_kick(10, 1, 11)
-                ),
-                ?assertEqual(
-                    {error, <<"service_unavailable">>}, group_member_logic:leave(10, 1, 11)
-                )
-            end
-        )
-    end.
+    {timeout, 30, fun() ->
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {elib_pg, [{with_tx, 1, fun(_) -> {rollback, journal_group_authority_fenced} end}]},
+                    {group_member_ds, [
+                        {get_member_info, 3, fun(_, _, _) -> {error, no_connection} end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {error, <<"service_unavailable">>}, group_member_logic:leave(10, 1, 10)
+                    ),
+                    ?assertEqual(
+                        {error, <<"service_unavailable">>}, group_member_logic:admin_kick(10, 1, 11)
+                    ),
+                    ?assertEqual(
+                        {error, <<"service_unavailable">>}, group_member_logic:leave(10, 1, 11)
+                    )
+                end
+            )
+        end)
+    end}.
 
 leave_success_test_() ->
     ?WITH_MECKS(
@@ -268,7 +261,7 @@ leave_success_test_() ->
                 {'leave', 4, fun(_Conn, _Uid, _Gid, _CurrentUid) ->
                     {ok, 123456, #{<<"id">> => 77}}
                 end},
-                {'get_member_info', 3, fun(1, 999, <<"role">>) -> {ok, #{<<"role">> => 2}} end}
+                {'get_member_info', 3, fun(1, 100, <<"role">>) -> {ok, #{<<"role">> => 1}} end}
             ]},
             {group_ds, [
                 {'leave', 2, fun(_Uid, _Gid) -> ok end},
@@ -291,7 +284,7 @@ leave_success_test_() ->
         end
     ).
 
-leave_with_different_current_uid_test_() ->
+guest_cannot_remove_another_member_test_() ->
     ?WITH_MECKS(
         [
             {group_member_ds, [
@@ -317,7 +310,34 @@ leave_with_different_current_uid_test_() ->
             CurrentUid = 999,
 
             Result = group_member_logic:leave(Uid, Gid, CurrentUid),
-            ?assertEqual(ok, Result)
+            ?assertEqual({error, <<"你没有权限修改群成员角色"/utf8>>}, Result),
+            ?assertEqual(0, meck:num_calls(elib_pg, with_tx, 1)),
+            ?assertEqual(0, meck:num_calls(group_member_ds, leave, 4)),
+            ?assertEqual(0, meck:num_calls(group_event_handler, stage_tx, 3))
+        end
+    ).
+
+admin_can_remove_lower_rank_member_test_() ->
+    ?WITH_MECKS(
+        [
+            {workspace_guard, [{ensure_writable_tx, 2, fun(_, {group, 1}) -> ok end}]},
+            {group_member_ds, [
+                {get_member_info, 3, fun
+                    (1, 999, <<"role">>) -> {ok, #{<<"role">> => 3}};
+                    (1, 100, <<"role">>) -> {ok, #{<<"role">> => 1}}
+                end},
+                {leave, 4, fun(_, 100, 1, 999) -> {ok, 1, #{<<"id">> => 77}} end}
+            ]},
+            {elib_pg, [{with_tx, 1, fun(Fun) -> Fun(self()) end}]},
+            {group_ds, [{leave, 2, fun(100, 1) -> ok end}]},
+            {group_event_handler, [
+                {stage_tx, 3, fun(_, {member_removed, 1, 100}, 77) -> ok end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_member_logic:leave(100, 1, 999)),
+            ?assertEqual(1, meck:num_calls(group_member_ds, leave, 4)),
+            ?assertEqual(1, meck:num_calls(group_event_handler, stage_tx, 3))
         end
     ).
 
@@ -399,18 +419,6 @@ alias_returns_error_on_failure_test_() ->
             ?assertMatch({error, _}, Result)
         end
     ).
-
-%% ===================================================================
-%% validate_group_limit/2 测试 (内部函数)
-%% ===================================================================
-
-validate_limit_with_undefined_max_test_() ->
-    ?TEST_SIMPLE(fun() ->
-        Max = undefined,
-        Count = 100,
-        % 需要直接调用内部函数进行测试，这里仅测试逻辑
-        ?assert(true)
-    end).
 
 %% ===================================================================
 %% 边界条件测试

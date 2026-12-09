@@ -123,7 +123,15 @@ insert_participant(Data) ->
 update_participant_status(ScheduleId, UserId, Status) ->
     %% T7 归档写守卫：{group_schedule, ScheduleId}（参加/不参加为内容写，980）
     workspace_guard:write_tx({group_schedule, ScheduleId}, fun(Conn) ->
-        group_schedule_repo:update_participant_status_tx(Conn, ScheduleId, UserId, Status)
+        %% Serialize participation changes with cancellation of the parent schedule.
+        case locked_schedule(Conn, ScheduleId) of
+            #{<<"status">> := 4} ->
+                {error, schedule_cancelled};
+            #{<<"status">> := _} ->
+                group_schedule_repo:update_participant_status_tx(Conn, ScheduleId, UserId, Status);
+            undefined ->
+                {error, schedule_not_found}
+        end
     end).
 
 list_participants(ScheduleId) -> group_schedule_repo:list_participants(ScheduleId).

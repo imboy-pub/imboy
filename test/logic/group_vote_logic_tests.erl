@@ -731,3 +731,73 @@ cancel_vote_expired_returns_error_without_deleting_record_test_() ->
                 group_vote_logic:cancel_vote(<<"vote123">>, 789))
         end
     ).
+
+%% Concurrent close attempts are serialized by a status=1 compare-and-set in SQL.
+close_vote_race_returns_already_closed_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"vote_id">> => <<"vote123">>, <<"status">> => 1,
+                        <<"creator_id">> => 456, <<"group_id">> => 101}}
+                end},
+                {'update_vote_status_tx', 3, fun(_Conn, <<"vote123">>, 2) -> {ok, 0} end}
+            ]},
+            {workspace_resolver, [{'resolve_workspace', 1, fun(_) -> personal end}]},
+            {elib_pg, [{'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end}]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, vote_already_closed},
+                group_vote_logic:close_vote(<<"vote123">>, 456)
+            )
+        end
+    ).
+
+
+%% Use the real timestamp parser: malformed input returns null, not an exception.
+update_vote_rejects_expired_vote_test_() ->
+    rejected_deadline_test(update, <<"2020-01-01T00:00:00Z">>, vote_is_expired).
+
+vote_writes_reject_deadline_boundary_test_() ->
+    [
+        {atom_to_list(Action) ++ " " ++ Label, rejected_deadline_test(Action, EndAt, Reason)}
+     || Action <- [cast, update, cancel],
+        {Label, EndAt, Reason} <- [
+            {"expired", <<"2020-01-01T00:00:00Z">>, vote_is_expired},
+            {"at deadline", <<"2026-12-09T00:00:00Z">>, vote_is_expired},
+            {"invalid deadline", <<"not-a-timestamp">>, invalid_vote_end_at}
+        ],
+        not (Action =:= update andalso Label =:= "expired")
+    ].
+
+rejected_deadline_test(Action, EndAt, Reason) ->
+    ?WITH_MECKS(
+        [
+            {group_vote_ds, [
+                {'find_record_by_vote_and_user', 2, fun(_, _) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_) ->
+                    {ok, #{<<"group_id">> => 101, <<"status">> => 1,
+                        <<"vote_type">> => 1, <<"end_at">> => EndAt}}
+                end},
+                {'insert_record', 1, fun(_) -> error(unexpected_vote_write) end},
+                {'update_record', 2, fun(_, _) -> error(unexpected_vote_write) end},
+                {'delete_record', 1, fun(_) -> error(unexpected_vote_write) end}
+            ]},
+            {group_ds, [{'is_member', 2, fun(_, _) -> true end}]},
+            {elib_dt, [{'now', 0, fun() -> <<"2026-12-09T00:00:00Z">> end}]}
+        ],
+        fun() ->
+            Result = case Action of
+                cast -> group_vote_logic:cast_vote(<<"vote123">>, 789, [<<"opt1">>]);
+                update -> group_vote_logic:update_vote(<<"vote123">>, 789, [<<"opt1">>]);
+                cancel -> group_vote_logic:cancel_vote(<<"vote123">>, 789)
+            end,
+            ?assertEqual({error, Reason}, Result),
+            ?assertEqual(0, meck:num_calls(group_vote_ds, insert_record, 1)),
+            ?assertEqual(0, meck:num_calls(group_vote_ds, update_record, 2)),
+            ?assertEqual(0, meck:num_calls(group_vote_ds, delete_record, 1))
+        end
+    ).

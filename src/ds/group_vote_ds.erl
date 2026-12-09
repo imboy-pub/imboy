@@ -103,8 +103,7 @@ count_votes_grouped_by_vote_id(VoteId) ->
 %% ===================================================================
 
 insert_record(Data) ->
-    %% T7 归档写守卫：{group_vote, VoteId}（Data 自带 vote_id）；
-    %% vote_id 缺失/非法时走 repo 自动提交版保留必填字段校验错误契约。
+    %% Serialize vote submission with close and expiry on the vote row.
     case maps:get(vote_id, Data, undefined) of
         VoteId when is_binary(VoteId), VoteId =/= <<>> ->
             workspace_guard:write_tx({group_vote, VoteId}, fun(Conn) ->
@@ -118,7 +117,7 @@ insert_record(Data) ->
     end.
 
 update_record(RecordId, Data) ->
-    %% T7 归档写守卫：{group_vote_record, RecordId}（记录 → 投票 → 群）
+    %% Lock the parent vote in the same transaction; close cannot race a late edit.
     workspace_guard:write_tx({group_vote_record, RecordId}, fun(Conn) ->
         case group_vote_repo:lock_open_record_vote_tx(Conn, RecordId) of
             ok -> group_vote_repo:update_record_tx(Conn, RecordId, Data);
@@ -127,7 +126,7 @@ update_record(RecordId, Data) ->
     end).
 
 delete_record(RecordId) ->
-    %% T7 归档写守卫：{group_vote_record, RecordId}
+    %% Lock the parent vote in the same transaction; close cannot race a late cancel.
     workspace_guard:write_tx({group_vote_record, RecordId}, fun(Conn) ->
         case group_vote_repo:lock_open_record_vote_tx(Conn, RecordId) of
             ok -> group_vote_repo:delete_record_tx(Conn, RecordId);

@@ -42,16 +42,17 @@ redeem(Uid, Gid, Token) when
     case verify(Gid, Token) of
         {ok, Issuer} ->
             case group_member_logic:get_group_capacity(Gid) of
-                #{<<"member_max">> := Max, <<"member_count">> := Count} ->
+                #{<<"member_max">> := _, <<"member_count">> := _} ->
                     %% Membership is checked again under a row lock in the same
                     %% transaction as the join. Removed inviters revoke their QR.
                     case group_member_logic:join_group(
                         <<"scan_qr_code">>, Uid, Gid,
-                        #{max_members => Max, current_count => Count,
-                            invite_issuer => Issuer}
+                        #{invite_issuer => Issuer}
                     ) of
                         ok -> ok;
                         {error, invalid_group_invitation} -> denied();
+                        {error, group_capacity_reached} ->
+                            {error, {409, <<"群成员已满"/utf8>>}};
                         {error, _} = Error -> Error
                     end;
                 _ -> {error, {404, <<"群组不存在"/utf8>>}}

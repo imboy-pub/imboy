@@ -70,25 +70,11 @@ create_schedule(
             {error, not_group_member};
         true ->
             case validate_schedule_participants(GroupId, ParticipantIds) of
-                {error, _} = Error ->
-                    Error;
                 ok ->
-                    case length(ParticipantIds) > ?MAX_PARTICIPANTS of
-                        true ->
-                            {error, too_many_participants};
-                        false ->
-                            do_create_schedule(
-                                GroupId,
-                                CreatorId,
-                                Title,
-                                Description,
-                                Location,
-                                StartAt,
-                                EndAt,
-                                RemindBefore,
-                                ParticipantIds
-                            )
-                    end
+                    do_create_schedule(GroupId, CreatorId, Title, Description,
+                        Location, StartAt, EndAt, RemindBefore, ParticipantIds);
+                {error, _} = Error ->
+                    Error
             end
     end.
 
@@ -432,6 +418,9 @@ update_schedule_participation(ScheduleId, UserId, Accept) ->
     end.
 
 -spec validate_schedule_participants(integer(), [integer()]) -> ok | {error, term()}.
+%% Bound the request before one membership lookup per participant.
+validate_schedule_participants(_GroupId, ParticipantIds) when length(ParticipantIds) > ?MAX_PARTICIPANTS ->
+    {error, too_many_participants};
 validate_schedule_participants(GroupId, ParticipantIds) ->
     case lists:all(
         fun(Uid) -> is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId) end,
