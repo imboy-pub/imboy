@@ -5,7 +5,7 @@
 - **基线**: `main = origin/main = 25b311c90`（E1 fetch 实证 FRESHNESS=ok）
 - **分支 / Worktree**: `feat/oa-zero-touch-v2-20261209` / `/private/tmp/imboy-oa-zero-touch`
 - **交付日期**: 2026-12-09
-- **最终 HEAD**:（合并时记录，见 §7）
+- **最终代码 HEAD**: `9eb06e670`（本地 main；合并结果 `f443236c4` + CP-10 `2c9a03ac6` 经外部 `git pull github main --rebase` 重放到 origin/main `4f591dc85` 后，全部提交 SHA 已重写；本文件引用均为重放后 SHA。其后仅有一笔台账 SHA 重锚 docs 提交，EVD-020）
 - **纪律**：全程不 push、不创建 PR、不合并远程 main；合入前重验本地 main 未被其他任务推进。
 
 ## §1 目标与终态
@@ -66,7 +66,7 @@
 
 ## §5 独立安全审查（两轮）
 
-**第一轮（独立只读子代理，基线..79fe5f93f）**：**FAIL** —— 1 High + 3 Medium + 5 Low + 5 Info。
+**第一轮（独立只读子代理，基线..34ccf645f）**：**FAIL** —— 1 High + 3 Medium + 5 Low + 5 Info。
 
 - **SEC-01（High，D-05）**：绑定 disable/revoke 与系统停用只翻转目录投影，不撤销该来源已授出的 admin（撤销 containment 不 containment）。
 - **SEC-02（Medium，D-05 #9）**：owner 降级路径未写 `local` 归属，OA 同步可误撤本地指定的前 owner。
@@ -74,7 +74,7 @@
 - **SEC-04（Medium）**：消费不复核来源存活，禁用/撤销后仍可经登录产生 claim。
 - SEC-05..07（Low）：消费钩子挂在 email/account 登录、锁定行未复核 user、external_user_id 未校验（NUL → 500 + 栈参数日志）；SEC-08..14（Low/Info）见 §8。
 
-**修复**（`cd58f9bbf` + `d862cf0c4`）：
+**修复**（`4421fd0ae` + `743d6bdd8`）：
 
 - SEC-01：新增 `organization_member_role_repo:revoke_source_tx/5`（同事务批量撤 grant + 逐成员转移/降级，owner/local 不动）；绑定 disable/revoke、系统 disabled/archived 均触发；绑定测试覆盖两种触发（6/6）。
 - SEC-02：owner 降级显式写 `local`；升 owner 清空归属（store + claim repo）。
@@ -83,7 +83,7 @@
 - SEC-05：消费钩子收窄为 `type=mobile` 且 `{ok,_}` 成功收尾；SEC-06：锁定行 `user_id` 必须等于登录用户；SEC-07：`external_user_id` 校验 UTF-8/NUL → 信封 400。
 - SEC-08（第二轮新增/未触及）：多源 admin 被本地移除后的来源恢复不再 500（ROLE-10）。
 
-**第二轮（同一审查代理复核增量，HEAD=cd58f9bbf）**：**PASS** —— SEC-01 VERIFIED-FIXED（High 关闭）、SEC-02/03/05/06/07 VERIFIED-FIXED、SEC-04 PARTIAL（已进一步补 expiry/member-status 复核）；无 Critical/High 遗留。剩余风险按 §8 记录，不阻塞合入。
+**第二轮（同一审查代理复核增量，HEAD=4421fd0ae）**：**PASS** —— SEC-01 VERIFIED-FIXED（High 关闭）、SEC-02/03/05/06/07 VERIFIED-FIXED、SEC-04 PARTIAL（已进一步补 expiry/member-status 复核）；无 Critical/High 遗留。剩余风险按 §8 记录，不阻塞合入。
 
 ## §6 测试与最终回归
 
@@ -118,9 +118,11 @@
 ## §7 合并与清场
 
 - **合并门前复核**：本地 `main = 25b311c90`（与本 RUN 基线逐字节一致）；工作区仅有一个他任务未跟踪文件 `docs/engineering/receipts/rtc-media-campaign-receipt.json`（未触碰）；分支工作区 clean。
-- **合入方式**：`git merge --ff-only feat/oa-zero-touch-v2-20261209` → `25b311c90..f443236c4`（快进，21 提交，63 文件 +6876/−157）；**main = f443236c4**。未 push、未创建 PR、未合并任何远程 main。
-- **清场**：worktree `/private/tmp/imboy-oa-zero-touch` 已移除；分支 `feat/oa-zero-touch-v2-20261209` 已删除（was f443236c4）；沙箱 PG 内 `inttest_%` 一次性测试库 70 个全部 DROP（余 0）；本 RUN `/tmp` 产物（P01/P09/P11 日志、回归脚本与目录）清理完毕；他任务 worktree `pg30-closeout` 与其他分支原样保留。
-- **复核**：合并后 main 仅新增本 RUN 提交；他任务未跟踪 receipt 文件仍在且未被修改。
+- **合入方式**：`git merge --ff-only feat/oa-zero-touch-v2-20261209` → `25b311c90..f443236c4`（快进，21 提交，63 文件 +6876/−157）；**main = f443236c4**。随后本 RUN 在 main 上提交 CP-10 台账（`2c9a03ac6`）。
+- **外部重放（非本 RUN 动作）**：另一会话对本地 main 执行 `git pull github main --rebase`，把本 RUN 全部 23 笔提交重放到 `origin/main = 4f591dc85`（#240/#241，仅群协作授权面）之上；本地 main 变为 **`9eb06e670`**，提交 SHA 全部重写。代码内容不变；本报告与台账中的 SHA 已按重放后锚定（§5/§6 同）。重放后重新编译并复跑关键套件+门禁（EVD-020）。
+- **未 push、未创建 PR、未合并任何远程 main**（上述 `pull --rebase` 由外部会话执行，不是本 RUN 的 push/merge 动作；本 RUN 交付始终在本地完成）。
+- **清场**：worktree `/private/tmp/imboy-oa-zero-touch` 已移除；分支 `feat/oa-zero-touch-v2-20261209` 已删除（删除时 tip=f443236c4，重放后对应 `9eb06e670`）；沙箱 PG 内 `inttest_%` 一次性测试库 70 个全部 DROP（余 0）；本 RUN `/tmp` 产物（P01/P09/P11 日志、回归脚本与目录）清理完毕；他任务 worktree `pg30-closeout` 与其他分支原样保留。
+- **复核**：重放后 main 仅新增本 RUN 提交（叠在 #240/#241 之上）；他任务未跟踪 receipt 文件仍在且未被修改。
 
 ## §8 残余风险与后续建议
 

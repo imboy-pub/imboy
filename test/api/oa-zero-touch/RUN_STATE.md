@@ -24,16 +24,16 @@
 - P00 现场核对：**DONE**（P00 只读核对报告，见 EVIDENCE_INDEX EVD-001..003）
 - E1 LEDGER V2.1 落盘：**DONE**（本文件与 DECISIONS/ARCHITECTURE/TASKS/CHECKPOINT/EVIDENCE_INDEX）
 - E2 独立审查门：**DONE / PASS（R3）**
-- P01 现状复核 + f3b：**DONE**（fe183092c）
-- P03/P04 INT-57 + 投影：**DONE**（d6db69498；参数例 15/15 绿；P03 钉子补全 510ce067d）
-- P05 真实短信登录 E2E：**DONE**（52486dead；6/6 绿）
-- P06 角色来源模型 + C 态桥 + 00000320：**DONE**（352950ad3/859423a9b；7/7 + 迁移对称 + 回归无红）
-- P07 批量幂等并发/整批回滚/原 key 重试/≤100 批时长：**DONE**（93c183165/7971fc20c；EVD-013；100 人批 614ms）
-- P08 INT-57 全合同面 + CD-021 + 门禁补强：**DONE**（3d4c380b9；EVD-014；release 14/14、coverage 492 rows/58 ops）
+- P01 现状复核 + f3b：**DONE**（952a47407）
+- P03/P04 INT-57 + 投影：**DONE**（10950683b；参数例 15/15 绿；P03 钉子补全 00a66c13a）
+- P05 真实短信登录 E2E：**DONE**（0bdcb4bfc；6/6 绿）
+- P06 角色来源模型 + C 态桥 + 00000320：**DONE**（51f52bda2/db123225f；7/7 + 迁移对称 + 回归无红）
+- P07 批量幂等并发/整批回滚/原 key 重试/≤100 批时长：**DONE**（1bf7318bb/a5ee079a0；EVD-013；100 人批 614ms）
+- P08 INT-57 全合同面 + CD-021 + 门禁补强：**DONE**（ca43c89ac；EVD-014；release 14/14、coverage 492 rows/58 ops）
 - P09 参数全集 + E2E 16 步旅程：**DONE**（EVD-015；参数 20/20、E2E 7/7、coverage 497 rows/58 ops）
 - P10 覆盖率门禁接 CI：**DONE**（EVD-016）
 - P11 安全审查 + 全量回归 + FINAL_REPORT + 合本地 main（不 push）+ 清场：**DONE**（EVD-018/019；CP-10）
-- **RUN 终态**：main=origin/main=基线 25b311c90 → FF 合入后 **main=f443236c4**（未 push）；worktree/分支/测试库//tmp 已清；FINAL_REPORT 随 main。
+- **RUN 终态**：基线 main=25b311c90 → FF 合入 f443236c4 → 外部 `pull --rebase` 重放到 origin/main 4f591dc85 后 **main=9eb06e670**（SHA 重写、代码内容不变；EVD-020）；未 push；worktree/分支/测试库//tmp 已清；FINAL_REPORT 随 main。
 
 ## 恢复判据
 
