@@ -13,10 +13,11 @@
     department_tx/4,
     save_department_tx/6,
     membership_tx/4,
+    membership_spec/1,
     save_membership_tx/7,
     save_offboarding_tx/5,
     authorize_member_tx/4,
-    project_member_tx/6,
+    project_member_tx/8,
     department_members_tx/5,
     retire_person_tx/3,
     confirmed_owner_tx/2,
@@ -405,7 +406,36 @@ membership_tx(Conn, Source, OrgId, ExternalId) ->
         not_found
     ).
 
-%% Login must distinguish an unavailable configured source from missing write scope.
+%% @doc 由 membership_source 行重建 payload Spec（投影回写用）。
+%%
+%% P06 给 membership source 增了 role 列；但 00000320 之前写入的行其
+%% payload_digest 计算时不含 role 键（旧 OA 不传 role）。投影/认领路径只有
+%% 行数据、没有原始请求体，若无条件补 role 会算出不同 digest 并触发 00000177
+%% 版本守卫/回写篡改来源 digest。因此按 digest 实测选择含/不含 role 的形态：
+%% 与存储 digest 匹配的那一形就是当初的来源载荷形。
+-spec membership_spec(map()) -> {ok, map()} | {error, source_version_conflict}.
+membership_spec(Source) ->
+    Base = #{
+        <<"version">> => maps:get(<<"source_version">>, Source),
+        <<"status">> => maps:get(<<"status">>, Source),
+        <<"department_external_ids">> =>
+            case maps:get(<<"department_external_ids">>, Source, <<"[]">>) of
+                Json when is_binary(Json) -> jsone:decode(Json);
+                List when is_list(List) -> List
+            end
+    },
+    WithRole = Base#{<<"role">> => maps:get(<<"role">>, Source, <<"member">>)},
+    Stored = maps:get(<<"payload_digest">>, Source, undefined),
+    case digest(WithRole) =:= Stored of
+        true ->
+            {ok, WithRole};
+        false ->
+            case digest(Base) of
+                Stored -> {ok, Base};
+                _ -> {error, source_version_conflict}
+            end
+    end.
+
 login_projections_tx(Conn, Source, ExternalId) ->
     {Kind, SourceId} = enterprise_source_scope:parts(Source),
     elib_pg:query(
@@ -443,8 +473,8 @@ save_membership_tx(Conn, Source, OrgId, ExternalId, Managed, UserId, Spec) ->
             <<
                 "INSERT INTO enterprise_directory_membership_source"
                 " (application_id,integration_system_id,organization_id,external_user_id,managed,source_version,payload_digest,status,"
-                "projected_user_id,department_external_ids)"
-                " VALUES (CASE WHEN $10::text='application' THEN $1::bigint ELSE NULL END,CASE WHEN $10='integration_system' THEN $1::bigint ELSE NULL END,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT (source_kind,source_id,organization_id,"
+                "projected_user_id,department_external_ids,role)"
+                " VALUES (CASE WHEN $10::text='application' THEN $1::bigint ELSE NULL END,CASE WHEN $10='integration_system' THEN $1::bigint ELSE NULL END,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$11) ON CONFLICT (source_kind,source_id,organization_id,"
                 "external_user_id)"
                 " DO UPDATE SET managed=EXCLUDED.managed,source_version=EXCLUDED.source_version,"
                 " suspension_member_version=CASE WHEN EXCLUDED.status='removed' THEN NULL"
@@ -453,7 +483,8 @@ save_membership_tx(Conn, Source, OrgId, ExternalId, Managed, UserId, Spec) ->
                 " THEN enterprise_directory_membership_source.offboarding_member_updated_at ELSE NULL END,"
                 " payload_digest=EXCLUDED.payload_digest,status=EXCLUDED.status,"
                 "projected_user_id=EXCLUDED.projected_user_id,"
-                " department_external_ids=EXCLUDED.department_external_ids"
+                " department_external_ids=EXCLUDED.department_external_ids,"
+                " role=EXCLUDED.role"
             >>,
             [
                 SourceId,
@@ -465,7 +496,8 @@ save_membership_tx(Conn, Source, OrgId, ExternalId, Managed, UserId, Spec) ->
                 maps:get(<<"status">>, Spec),
                 UserId,
                 jsone:encode(maps:get(<<"department_external_ids">>, Spec)),
-                Kind
+                Kind,
+                maps:get(<<"role">>, Spec, <<"member">>)
             ]
         )
     ).
@@ -522,7 +554,56 @@ save_offboarding_tx(Conn, Source, OrgId, ExternalId, RemovedAt) ->
         )
     ).
 
-project_member_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) ->
+%% D-05 写点 #4（role-aware 投影）+ 写点 #5（恢复后 grant 重导出）。
+%% 成员行状态机与既有语义一致；角色收敛统一走 apply_source_role/6：
+%%   * 来源 role=admin 且成员 active → grant 本源（member+NULL/来源形才升）；
+%%   * 其余（member/removed）→ 撤本源 grant（member 行不动 role）；
+%% 最后对 active 行 rederive：恢复任职时由其他来源的活跃 grant 重导出。
+project_member_tx(Conn, Scope, OrgId, UserId, Status, Managed, PreviousSource, Role) ->
+    case project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) of
+        {ok, _} = Ok ->
+            case apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) of
+                ok ->
+                    case Status of
+                        <<"active">> ->
+                            case organization_member_role_repo:rederive_tx(Conn, OrgId, UserId) of
+                                {ok, _} -> Ok;
+                                {error, Reason} -> {error, Reason}
+                            end;
+                        _ ->
+                            Ok
+                    end;
+                {error, _} = Error ->
+                    Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Scope),
+    case {Status, Role} of
+        {<<"active">>, <<"admin">>} ->
+            case
+                organization_member_role_repo:grant_tx(
+                    Conn, OrgId, UserId, Kind, SourceId, null
+                )
+            of
+                {ok, _} -> ok;
+                {error, Reason} -> {error, Reason}
+            end;
+        _ ->
+            case
+                organization_member_role_repo:revoke_tx(
+                    Conn, OrgId, UserId, Kind, SourceId, <<"directory_sync">>
+                )
+            of
+                {ok, _} -> ok;
+                {error, Reason} -> {error, Reason}
+            end
+    end.
+
+project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) ->
     PreviousSourceStatus = maps:get(<<"status">>, PreviousSource, undefined),
     RemovedAt = maps:get(<<"offboarding_member_updated_at">>, PreviousSource, null),
     case
@@ -545,13 +626,11 @@ project_member_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) ->
         {ok, #{<<"status">> := <<"suspended">>}} ->
             {error, local_membership_conflict};
         {error, not_found} when Status =:= <<"active">> ->
-            case
-                organization_member_repo:upsert_active_tx(Conn, OrgId, UserId, <<"member">>, null)
-            of
-                {ok, changed, _} -> {ok, true};
-                {ok, unchanged, _} -> {ok, false};
-                {ok, role_conflict, _} -> {error, local_membership_conflict};
-                Error -> Error
+            %% 目录投影建行：归属必须保持 (NULL,NULL)（见 insert_projected_active_tx
+            %% 注释——local 归属会永久阻断后续 OA admin 授予）。
+            case organization_member_repo:insert_projected_active_tx(Conn, OrgId, UserId) of
+                ok -> {ok, true};
+                {error, Reason} -> {error, Reason}
             end;
         {error, not_found} ->
             {ok, Managed};

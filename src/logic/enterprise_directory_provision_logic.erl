@@ -26,7 +26,7 @@
 %%% make eunit t=enterprise_directory_provision_param_http_tests`。
 -module(enterprise_directory_provision_logic).
 
--export([provision/3, validate/1]).
+-export([provision/3, validate/1, project_pending/4]).
 
 %%%===================================================================
 %%% API
@@ -197,10 +197,22 @@ decide_unclaimed(Conn, Scope, ExtId, Canon, Bare, Person) ->
         none ->
             create_and_claim(Conn, Scope, ExtId, Canon, Person);
         {one, UserId} ->
-            %% C 态：不接管（冻结 2）。pending-link 写入与消费随 P06 启用
-            %% （00000320 建 enterprise_directory_pending_link；E2-R2-C3），
-            %% 本阶段仅落 link_required 结局与指引语义。
+            %% C 态：不接管（冻结 2）。写/刷新 pending-link 配对行供员工本人
+            %% 短信登录消费（D-17；配对本身零授权效力）。刷新语义=ON CONFLICT
+            %% DO UPDATE / 原地 UPDATE（续期+改 mobile），禁 DELETE+INSERT。
+            ok = write_pending_link(Conn, Scope, ExtId, UserId, Canon),
             item_link_required(ExtId, UserId)
+    end.
+
+write_pending_link(Conn, Scope, ExtId, UserId, Canon) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Scope),
+    case
+        enterprise_directory_pending_link_repo:upsert_tx(
+            Conn, Kind, SourceId, ExtId, UserId, Canon
+        )
+    of
+        ok -> ok;
+        {error, Reason} -> fail(Reason)
     end.
 
 %% 双形查重：+86 规范形优先、裸号形兜底；同账号双形命中只计一次。
@@ -308,15 +320,20 @@ project_source(Conn, Scope, ExtId, Person, Source) ->
         end,
     %% 外部部门 id → 内部部门 id（与 sync parent/3 同款解析）。
     DeptIds = [resolve_department(Conn, Scope, OrgId, ExtDept) || ExtDept <- DeptExtIds],
-    Spec = #{
-        <<"version">> => maps:get(<<"source_version">>, Source),
-        <<"status">> => <<"active">>,
-        <<"department_external_ids">> => DeptExtIds
-    },
+    %% 回写用 payload Spec 由行重建（含/不含 role 的形态按存储 digest 选择，
+    %% P06 前写入的行 digest 不含 role 键——见 membership_spec/1）。
+    Spec = must(enterprise_directory_source_repo:membership_spec(Source)),
     _ =
         must(
             enterprise_directory_source_repo:project_member_tx(
-                Conn, OrgId, UserId, <<"active">>, Managed, Source
+                Conn,
+                Scope,
+                OrgId,
+                UserId,
+                <<"active">>,
+                Managed,
+                Source,
+                maps:get(<<"role">>, Source, <<"member">>)
             )
         ),
     _ =

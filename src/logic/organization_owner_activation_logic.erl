@@ -530,11 +530,19 @@ create_pending_user_tx(Conn, Mobile, PeerIP) ->
     end.
 
 upsert_member_tx(Conn, OrgId, TargetUid) ->
+    %% D-05 写点 #12：本函数的 ON CONFLICT 会无条件把成员降为 member——这是
+    %% 本地治理决定，必须同时挂 local 归属；否则 OA-granted admin 被无归属
+    %% 降级后，下一拍目录同步会按"member+NULL 可授予"再次升回 admin（绕过
+    %% 本地优先/防复活）。
     Sql =
-        <<"INSERT INTO organization_member (organization_id, user_id, role, status, joined_at)",
-            " VALUES ($1, $2, 'member', 'active', now())",
+        <<
+            "INSERT INTO organization_member"
+            " (organization_id, user_id, role, status, joined_at, role_source_kind, role_source_id)",
+            " VALUES ($1, $2, 'member', 'active', now(), 'local', NULL)",
             " ON CONFLICT (organization_id, user_id)"
-            " DO UPDATE SET role = 'member', status = 'active', updated_at = now()">>,
+            " DO UPDATE SET role = 'member', status = 'active',"
+            " role_source_kind = 'local', role_source_id = NULL, updated_at = now()"
+        >>,
     case elib_pg:execute(Conn, Sql, [OrgId, TargetUid]) of
         {ok, _} -> ok;
         {error, Reason} -> {error, Reason}

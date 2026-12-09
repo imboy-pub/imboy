@@ -14,6 +14,7 @@
     page_by_organization/4,
     member_workspaces/2,
     upsert_active_tx/5,
+    insert_projected_active_tx/3,
     update_role_tx/4,
     remove_tx/3
 ]).
@@ -175,11 +176,17 @@ upsert_active_tx(Conn, OrgId, Uid, Role, InvitedBy) ->
             {error, Reason}
     end.
 
+%% @doc 本地角色变更（管理端角色调整接口）。D-05 写点 #1：本地决定一律挂
+%% `role_source_kind='local', role_source_id=NULL`（防复活不变量——若只写
+%% role 而留 NULL 归属，下一拍目录同步可把本地撤销的 admin 重新授回）。
 -spec update_role_tx(any(), integer(), integer(), binary()) -> ok | {error, term()}.
 update_role_tx(Conn, OrgId, Uid, Role) ->
     Sql =
-        <<"UPDATE ", (tablename())/binary, " SET role = $1, updated_at = CURRENT_TIMESTAMP",
-            " WHERE organization_id = $2 AND user_id = $3 AND status = 'active'">>,
+        <<"UPDATE ", (tablename())/binary,
+            " SET role = $1, role_source_kind = 'local', role_source_id = NULL,"
+            " updated_at = CURRENT_TIMESTAMP",
+            " WHERE organization_id = $2 AND user_id = $3 AND status = 'active'"
+            " AND role <> 'owner'">>,
     execute_one(Conn, Sql, [Role, OrgId, Uid]).
 
 -spec remove_tx(any(), integer(), integer()) -> ok | {error, term()}.
@@ -205,17 +212,42 @@ find_active_with(Query, OrgId, Uid, Columns) ->
 -spec activate_tx(any(), integer(), integer(), binary(), integer() | null) ->
     {ok, changed, map()} | {error, term()}.
 activate_tx(Conn, OrgId, Uid, Role, InvitedBy) ->
+    %% D-05 写点 #2（邀请/恢复）：本地治理写入挂 local 归属；owner 行豁免
+    %% （(NULL,NULL) —— 00000113 触发器与 owner 写点同口径）。
     Sql =
         <<"INSERT INTO ", (tablename())/binary,
-            " (organization_id,user_id,role,invited_by,joined_at,status,created_at,updated_at)",
-            " VALUES ($1,$2,$3,$4,CURRENT_TIMESTAMP,'active',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            " (organization_id,user_id,role,invited_by,joined_at,status,role_source_kind,"
+            " role_source_id,created_at,updated_at)",
+            " VALUES ($1,$2,$3,$4,CURRENT_TIMESTAMP,'active',"
+            " CASE WHEN $3::text = 'owner' THEN NULL ELSE 'local' END,NULL,"
+            " CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
             " ON CONFLICT (organization_id,user_id) DO UPDATE SET",
             " role = EXCLUDED.role, invited_by = EXCLUDED.invited_by,",
-            " joined_at = EXCLUDED.joined_at, status = 'active', updated_at = EXCLUDED.updated_at">>,
+            " joined_at = EXCLUDED.joined_at, status = 'active', updated_at = EXCLUDED.updated_at,",
+            " role_source_kind = CASE WHEN EXCLUDED.role = 'owner' THEN NULL ELSE 'local' END,",
+            " role_source_id = NULL">>,
     case elib_pg:execute(Conn, Sql, [OrgId, Uid, Role, InvitedBy]) of
         {ok, 1} -> {ok, changed, #{}};
         {error, Reason} -> {error, Reason};
         Other -> {error, {unexpected_write_result, Other}}
+    end.
+
+%% @doc 目录投影的首次建行/恢复行（D-05 写点 #4 的成员行半边）。
+%% 归属必须保持 (NULL,NULL)：OA 建出的 member 行不属于本地治理，后续
+%% role=admin 的授予必须能把它升为 admin（local 归属会永久阻断，见
+%% 防复活不变量）；既有行的 role/归属一律不动，角色变化由 grant/revoke 收敛。
+-spec insert_projected_active_tx(any(), integer(), integer()) -> ok | {error, term()}.
+insert_projected_active_tx(Conn, OrgId, Uid) ->
+    Sql =
+        <<"INSERT INTO ", (tablename())/binary,
+            " (organization_id,user_id,role,joined_at,status,created_at,updated_at)",
+            " VALUES ($1,$2,'member',CURRENT_TIMESTAMP,'active',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            " ON CONFLICT (organization_id,user_id) DO UPDATE SET",
+            " status = 'active', updated_at = CURRENT_TIMESTAMP", " WHERE ", (tablename())/binary,
+            ".role <> 'owner'">>,
+    case elib_pg:execute(Conn, Sql, [OrgId, Uid]) of
+        {ok, _} -> ok;
+        {error, Reason} -> {error, Reason}
     end.
 
 -spec one_tx(any(), binary(), list()) -> {ok, map()} | {error, not_found | term()}.

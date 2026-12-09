@@ -84,12 +84,15 @@ reactivate_as_owner_tx(Conn, OrgId, UserId) ->
 %% projection LAST, letting fn_organization_owner_member_sync upsert no-op).
 -spec demote_owner_member_tx(any(), integer(), integer()) -> ok | {error, term()}.
 demote_owner_member_tx(Conn, OrgId, UserId) ->
+    %% D-05 写点 #9：Owner 转移降级产物是本地治理 admin，必须挂 local 归属——
+    %% 否则产出永久 NULL 归属 admin 行，任何来源的撤销规则都永远够不着它。
     case
         elib_pg:execute(
             Conn,
             <<
-                "UPDATE organization_member SET role='admin',"
-                "updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
+                "UPDATE organization_member SET role='admin', role_source_kind='local',"
+                " role_source_id=NULL, updated_at=CURRENT_TIMESTAMP"
+                " WHERE organization_id=$1 AND user_id=$2"
                 " AND role='owner' AND status='active'"
             >>,
             [OrgId, UserId]

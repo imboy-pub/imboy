@@ -589,6 +589,15 @@ code_login_success(User, DType, Did) ->
             Data = login_resp(User, Did, #{}),
             UidHashed = maps:get(<<"uid">>, Data),
             Uid = ec_cnv:to_integer(UidHashed),
+            %% OA Zero-Touch D-17（C 态域桥）：本人短信验证码登录成功收尾的
+            %% 一次旁路消费——独立短事务、try/catch 全包、失败只告警，绝不
+            %% 阻塞/回滚登录，绝不进登录事务；jverify 一键登录不挂（N1）。
+            _ =
+                try
+                    enterprise_directory_pending_link_logic:consume_for_user(Uid)
+                catch
+                    _:_ -> ok
+                end,
             % GAP-01: 异步写验证码登录成功审计日志（type=100）
             _ = elib_async:async(fun() ->
                 {ok, LogBody} = jsone_encode:encode(

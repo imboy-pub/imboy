@@ -54,16 +54,9 @@ project_claim(Conn, Ctx, ExternalId, Person, Source) ->
     TxCtx = Ctx#{organization_id => OrgId},
     _ = must(enterprise_directory_source_repo:authorize_tx(Conn, TxCtx)),
     _ = organization(Conn, Source, #{}),
-    Departments = maps:get(<<"department_external_ids">>, Source),
-    Spec = #{
-        <<"version">> => maps:get(<<"source_version">>, Source),
-        <<"status">> => <<"active">>,
-        <<"department_external_ids">> =>
-            case Departments of
-                Json when is_binary(Json) -> jsone:decode(Json);
-                List -> List
-            end
-    },
+    %% 由行重建 payload Spec（含/不含 role 的形态按存储 digest 实测选择；
+    %% P06 前写入的行 digest 不含 role 键，见 membership_spec/1）。
+    Spec = must(enterprise_directory_source_repo:membership_spec(Source)),
     must(
         case version(Source, Spec) of
             replay -> ok;
@@ -95,6 +88,9 @@ sync(Ctx, Key, Body) ->
 sync_tx(Conn, Ctx0, Key, Body) ->
     ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx0, Key),
     must(validate(Body)),
+    %% D-04：域感知预检必须在 admit/锁之前、且以显式 400 拒绝（不能只靠 DB
+    %% CHECK —— 23514 会变成 500/静默失败）。
+    precheck_role(Ctx0, Body),
     case enterprise_internal_idempotency:valid_key(Key) of
         true -> ok;
         false -> fail(invalid_idempotency_key)
@@ -534,7 +530,14 @@ project_membership(Conn, Ctx, #{<<"user_id">> := UserId}, Source, Spec) ->
     case
         must(
             enterprise_directory_source_repo:project_member_tx(
-                Conn, OrgId, UserId, Status, Managed, Source
+                Conn,
+                Scope,
+                OrgId,
+                UserId,
+                Status,
+                Managed,
+                Source,
+                maps:get(<<"role">>, Spec, <<"member">>)
             )
         )
     of
@@ -625,7 +628,16 @@ valid_person(Person) ->
     positive(maps:get(<<"source_version">>, Person)),
     status(maps:get(<<"source_status">>, Person)),
     Membership = maps:get(<<"membership">>, Person),
-    keys(Membership, [<<"version">>, <<"status">>, <<"department_external_ids">>]),
+    %% P06/D-11：membership.role 可选（member|admin，缺省 member）；
+    %% 键集合精确校验——带 role 与不带 role 都是合法形态（digest 随形态）。
+    BaseKeys = [<<"version">>, <<"status">>, <<"department_external_ids">>],
+    case maps:is_key(<<"role">>, Membership) of
+        true ->
+            keys(Membership, [<<"role">> | BaseKeys]),
+            role(maps:get(<<"role">>, Membership));
+        false ->
+            keys(Membership, BaseKeys)
+    end,
     positive(maps:get(<<"version">>, Membership)),
     status(maps:get(<<"status">>, Membership)),
     Depts = maps:get(<<"department_external_ids">>, Membership),
@@ -665,6 +677,28 @@ text(Value, Max) ->
     true = is_list(unicode:characters_to_list(Value)).
 positive(Value) -> true = is_integer(Value) andalso Value > 0 andalso Value =< 9223372036854775807.
 status(Value) -> true = Value =:= <<"active">> orelse Value =:= <<"removed">>.
+role(Value) -> true = Value =:= <<"member">> orelse Value =:= <<"admin">>.
+
+%% D-04 凭证域权限隔离：application 域一律不得授 admin；显式 400
+%% invalid_request（fail → abort_tx → handler sync_error(invalid_request)）。
+%% integration_system（ibs_）域可授 admin（D-11），owner 语义两域均已在
+%% validate/1 被 role/1 拒绝（只认 member|admin）。
+precheck_role(#{source_kind := application}, Body) ->
+    case
+        lists:any(
+            fun(Person) ->
+                maps:get(
+                    <<"role">>, maps:get(<<"membership">>, Person), <<"member">>
+                ) =:= <<"admin">>
+            end,
+            maps:get(<<"persons">>, Body)
+        )
+    of
+        true -> fail(invalid_request);
+        false -> ok
+    end;
+precheck_role(_, _) ->
+    ok.
 bounded(List) -> true = is_list(List) andalso length(List) =< 100.
 unique(List) -> true = length(List) =:= length(lists:usort(List)).
 digest(Spec) ->
