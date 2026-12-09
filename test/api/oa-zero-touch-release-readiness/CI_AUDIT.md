@@ -192,6 +192,7 @@ NEW enterprise_source_person_repo.erl|Unknown type enterprise_source_scope:scope
 1. **GitHub CI 在审计基线不等于全绿**：`ebd4b61fb` 的 3 个失败已定性为本交付回归；修复树 `cba129057` 只在本地验证，未 push，因此远程复跑尚无证据。
 2. DCO check 与 OpenAPI breaking check 在 push 事件为 `skipped`，本报告不将其计为 PASS；两笔修复提交均带 sign-off。
 3. 本机 OTP 为 29；CI Dialyzer 使用 OTP 28。修复前的 4 条 NEW 指纹与 CI 日志逐字一致，修复后本地 0 NEW；仍建议在允许 push 后以 CI 复跑作为最终证据。
-4. 未通过删除断言、放宽门禁或修改基线完成变绿；Elvis 与 Dialyzer 基线均未改动。
+4. 本机 Elvis 为 5.0.4（CI pin 5.0.3）；按 `.qa/elvis-baseline.tsv` 的文件/规则计数比较，7 个 OA 文件全部回到基线内（0 NEW）；远端 5.0.3 复跑仍是最终证据。
+5. 未通过删除断言、放宽门禁或修改基线完成变绿；Elvis 与 Dialyzer 基线均未改动。
 
 **P00 结论：现场完整、交付内容在 main、CI 三个失败均属本交付且已修复并通过本地等价门禁；远程 CI 复验待 push 窗口。**
