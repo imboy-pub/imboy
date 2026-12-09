@@ -116,7 +116,7 @@ join_group(JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
 %% 调用 DS 层执行数据操作
 %% ===================================================================
 -spec join_group(epgsql:connection(), binary(), integer(), integer(), map()) ->
-    {ok, integer()} | {error, binary()}.
+    {ok, integer()} | {error, term()}.
 join_group(Conn, JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
     % 使用 DS 层接口
     group_member_ds:join_group(Conn, JoinMode, Uid, Gid, OptData).
