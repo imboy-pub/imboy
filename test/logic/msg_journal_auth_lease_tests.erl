@@ -95,45 +95,36 @@ version_and_signature() ->
             {error, plaintext_policy_unavailable},
             msg_journal_auth_lease:verify(L, State, ordinary_group_text)
         ),
-        PreviousGroup = application:get_env(imboy, journal_c2g_enabled),
-        try
-            application:set_env(imboy, journal_c2g_enabled, true),
-            meck:expect(msg_journal_lease_repo, read, fun(_, _, _, _, _) ->
-                {ok, #{
-                    now_ms => erlang:system_time(millisecond),
-                    group_policy_frozen => true,
-                    profile => [],
-                    capabilities => [
-                        <<"{\"storage_mode\":\"archived\",\"e2ee_mode\":\"required\"}">>
-                    ]
-                }}
-            end),
-            {ok, EncryptedSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
-            ?assertMatch({ok, _}, msg_journal_auth_lease:verify(EncryptedSession, State, P)),
-            ?assertEqual(
-                {error, plaintext_forbidden},
-                msg_journal_auth_lease:verify(EncryptedSession, State, ordinary_group_text)
-            ),
-            meck:expect(msg_journal_lease_repo, read, fun(_, _, _, _, _) ->
-                {ok, #{
-                    now_ms => erlang:system_time(millisecond),
-                    group_policy_frozen => true,
-                    profile => [],
-                    capabilities => [
-                        <<"{\"storage_mode\":\"archived\",\"e2ee_mode\":\"disabled\"}">>
-                    ]
-                }}
-            end),
-            {ok, PlainSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
-            ?assertMatch(
-                {ok, _}, msg_journal_auth_lease:verify(PlainSession, State, ordinary_group_text)
-            )
-        after
-            case PreviousGroup of
-                undefined -> application:unset_env(imboy, journal_c2g_enabled);
-                {ok, Value} -> application:set_env(imboy, journal_c2g_enabled, Value)
-            end
-        end,
+        meck:expect(msg_journal_lease_repo, read, fun(_, _, _, _, _) ->
+            {ok, #{
+                now_ms => erlang:system_time(millisecond),
+                group_policy_frozen => true,
+                profile => [],
+                capabilities => [
+                    <<"{\"storage_mode\":\"archived\",\"e2ee_mode\":\"required\"}">>
+                ]
+            }}
+        end),
+        {ok, EncryptedSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(EncryptedSession, State, P)),
+        ?assertEqual(
+            {error, plaintext_forbidden},
+            msg_journal_auth_lease:verify(EncryptedSession, State, ordinary_group_text)
+        ),
+        meck:expect(msg_journal_lease_repo, read, fun(_, _, _, _, _) ->
+            {ok, #{
+                now_ms => erlang:system_time(millisecond),
+                group_policy_frozen => true,
+                profile => [],
+                capabilities => [
+                    <<"{\"storage_mode\":\"archived\",\"e2ee_mode\":\"disabled\"}">>
+                ]
+            }}
+        end),
+        {ok, PlainSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
+        ?assertMatch(
+            {ok, _}, msg_journal_auth_lease:verify(PlainSession, State, ordinary_group_text)
+        ),
         meck:expect(msg_journal_lease_repo, read, 5, {error, unavailable}),
         ?assertEqual(
             {error, lease_storage_unavailable}, msg_journal_auth_lease:issue(State, P, 30, 5000)

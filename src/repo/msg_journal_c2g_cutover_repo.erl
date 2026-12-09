@@ -51,8 +51,8 @@ activate(Gid, Epoch, Timeout) when
     is_integer(Timeout),
     Timeout > 0
 ->
-    case {imboy_app:journal_enabled(), application:get_env(imboy, journal_lease_tenant)} of
-        {true, {ok, {dedicated, Tenant}}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
             activate_committed_fence(Gid, Epoch, Tenant, Timeout);
         _ ->
             {error, journal_group_cutover_unavailable}

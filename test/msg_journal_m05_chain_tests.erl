@@ -174,9 +174,8 @@ chain_drill(Dir) ->
     ?assertEqual(SeqBefore, seq_head(Partition)),
     no_offer(),
 
-    %% --- 9. unowned partition routes to the legacy lane (offline refill);
-    %%        journal route stays isolated ---
-    ?assertEqual(legacy, msg_c2c_logic:journal_cutover_route(3001, 3002)),
+    %% --- 9. unowned partitions are rejected before any write ---
+    ?assertEqual(unowned, msg_c2c_logic:journal_cutover_route(3001, 3002)),
 
     %% --- 10. negative: zero PG staging / no double-write / no legacy side
     %%         effects on the Journal owner path ---

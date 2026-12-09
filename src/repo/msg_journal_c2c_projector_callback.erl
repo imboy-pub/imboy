@@ -32,6 +32,14 @@ project_batch(ConsumerId, Partition, Events) when
             project_c2g_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_projection:project/4
             );
+        <<"c2gack:", _/binary>> ->
+            project_c2g_batch(
+                ConsumerId, Partition, Events, fun msg_journal_c2g_device_receipt:project/4
+            );
+        <<"c2gact:", _/binary>> ->
+            project_c2g_batch(
+                ConsumerId, Partition, Events, fun msg_journal_c2g_action_projection:project/4
+            );
         <<"c2gctl:", _/binary>> ->
             project_c2g_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_control_projection:project/4

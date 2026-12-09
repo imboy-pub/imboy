@@ -632,6 +632,7 @@ do_write(c2c, Row) ->
             %% 「写正式表 ok」，停库积压补投钩子一并生效（PG30 残余）。
             case personal_message_order_repo:materialize_journal_staging(Row, Epoch) of
                 ok ->
+                    _ = imboy_syn:notify_projected_c2c(ToId),
                     _ = msg_journal_backlog_delivery:maybe_deliver(Row),
                     ok;
                 Other ->

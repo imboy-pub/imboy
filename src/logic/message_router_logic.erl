@@ -46,15 +46,12 @@ route(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
         false -> {close, 1012, <<"service_restart">>}
     end.
 
-%% @doc Journal 限流态（PG 停库期间 journal_restricted 会话）允许透传的 action
-%% 白名单。typing（message_input → msg_c2c_logic:c2c_input）是纯内存中继：
-%% imboy_syn 定向推送对端在线会话、离线/非好友静默丢弃——无 WAL 写、无 PG
-%% 同步依赖，停库期间放行以保双在线会话的输入指示实时可达。其余 action
-%% 维持 fail-closed（websocket_handler 回 service_unavailable）。
-%% 白名单判定与 journal 分派点（websocket_handler:route_journal_or_standard/6）
-%% 分离，便于 EUnit 直测。
+%% Only actions with a PG-independent handler may enter through a
+%% journal-restricted connection. The WebSocket verifies its live lease first.
 -spec journal_allowed_action(binary(), binary()) -> boolean().
 journal_allowed_action(<<"c2c">>, <<"message_input">>) -> true;
+journal_allowed_action(<<"c2c">>, <<"device_ack">>) -> true;
+journal_allowed_action(<<"c2g">>, <<"device_ack">>) -> true;
 journal_allowed_action(_, _) -> false.
 
 route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
@@ -85,7 +82,7 @@ route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
 %%
 %% @private
 -spec route_normal_message(binary(), integer(), map(), binary(), binary()) -> ok | {reply, map()}.
-route_normal_message(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
+route_normal_message(MsgId, CurrentUid, Data, Type, _OriginalMsg) ->
     case cowboy_bstr:to_lower(Type) of
         <<"c2c">> ->
             %% 单聊消息
@@ -104,18 +101,8 @@ route_normal_message(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
             Action = maps:get(<<"action">>, Data, <<>>),
             msg_s2c_logic:s2c(Action, MsgId, CurrentUid, Data);
         <<"webrtc_", _Event/binary>> ->
-            %% Q02（AC02/AC03）：RTC 是二期域。一期交付（phase1_delivery）
-            %% 下 rtc feature 关闭时信令入口必须拒绝——不能只靠 App 不发，
-            %% 旧客户端/直连 WS 的 webrtc_* 帧同样被拦。
-            case imboy_feature:enabled(rtc) of
-                true ->
-                    To = maps:get(<<"to">>, Data),
-                    ToUid = ec_cnv:to_integer(To),
-                    webrtc_ws_logic:event(CurrentUid, ToUid, MsgId, OriginalMsg);
-                false ->
-                    _ = ?WARN_LOG({webrtc_disabled, MsgId, CurrentUid}),
-                    {reply, message_ds:assemble_s2c(MsgId, <<"feature_disabled">>, <<>>)}
-            end;
+            %% Only the session-bound WebSocket handler can authorize RTC.
+            {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, <<>>)};
         _ ->
             %% 未知消息类型
             _ = ?WARN_LOG({unknown_message_type, Type, MsgId, CurrentUid}),

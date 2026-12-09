@@ -51,7 +51,6 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
             _ -> <<>>
         end,
     C2CLastMsgAt = ms_to_since_ts(C2CLastMsgAtInt),
-    C2GLastMsgAt = ms_to_since_ts(C2GLastMsgAtInt),
     S2CLastMsgAt = ms_to_since_ts(S2CLastMsgAtInt),
 
     %% R01（IMBOY-TIMEZONE-REPAIR-V1）：带 DID 的 C2C 拉取改为「按设备未 ACK
@@ -63,19 +62,6 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
         case DID of
             <<>> -> C2CLastMsgAt;
             _ -> undefined
-        end,
-    %% R01：v2 cursor 的 per-group 投递进度 marks 只解析一次（两处消费：
-    %% count 与 read；绑定名字不同避免 unsafe variable）
-    C2gV2 = c2g_v2_marks(Cursor),
-    CountC2GMsg =
-        case C2gV2 of
-            {ok, MarksCount} ->
-                c2g_v2_count(CurrentUid, MarksCount);
-            error ->
-                case Cursor of
-                    undefined -> get_c2g_msg_count(CurrentUid, C2GLastMsgAt);
-                    _ -> msg_c2g_ds:count_pending_after(CurrentUid, Cursor)
-                end
         end,
     %% R01-S2C（对齐 C2C R01 语义）：带 DID 的 S2C 拉取同样改「按设备未 ACK
     %% 集合」语义——DID 分支丢弃 created_at >= 客户端时间游标（ds 层
@@ -93,16 +79,6 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
     %% C2C 计数放在读取+过滤之后（同 R01-S2C 先读后数）：带 DID 的过滤会把本设备
     %% 不可投递行按 (uid, did) 标记已确认，count 与 list 落在同一 pending 集上。
     CountC2CMsg = msg_c2c_ds:count_offline_pending(CurrentUid, C2cSince, DID),
-    C2GMsgs =
-        case C2gV2 of
-            {ok, MarksRead} ->
-                c2g_v2_read(CurrentUid, MarksRead, Limit);
-            error ->
-                case Cursor of
-                    undefined -> msg_c2g_ds:read_msg(CurrentUid, Limit, C2GLastMsgAt);
-                    _ -> msg_c2g_ds:read_msg_after(CurrentUid, Limit, Cursor)
-                end
-        end,
     S2CMsgs = msg_s2c_ds:read_offline_page(CurrentUid, DID, Limit, S2cSince),
     %% S2C 计数放在读取之后：带 DID 的读取会把本设备已无权接收的行（如退群后的
     %% 群通知）按 (uid, did) 标记已确认（msg_s2c_ds:read_msg_for_device/4），先读
@@ -129,7 +105,6 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
         true ->
             ok = ?INFO_LOG([c2c_empty_page_blocked_pending, CurrentUid, DID, CountC2CMsg])
     end,
-    ProcessedC2GMsgs = [process_message(Msg) || Msg <- C2GMsgs],
     ProcessedS2CMsgs = [process_message(Msg) || Msg <- S2CMsgs],
     %% 空页但有 pending：has_more 守卫会把本轮「完成」静默化（旧版是响亮的
     %% no-cursor-progress 失败）——无 DID 的旧路径行永不标记、阻塞会持续，须留
@@ -154,15 +129,7 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
                 <<"total">> => CountC2CMsg,
                 <<"list">> => ProcessedC2CMsgs
             },
-        <<"c2g">> =>
-            #{
-                <<"has_more">> => length(ProcessedC2GMsgs) < CountC2GMsg,
-                <<"next_last_msg_at">> =>
-                    calculate_next_last_msg_at(ProcessedC2GMsgs, C2GLastMsgAtInt),
-                <<"next_cursor">> => next_c2g_cursor(C2GMsgs, Cursor),
-                <<"total">> => CountC2GMsg,
-                <<"list">> => ProcessedC2GMsgs
-            },
+        <<"c2g">> => offline_group_section(CurrentUid, Limit, C2GLastMsgAtInt, Cursor),
         <<"s2c">> =>
             #{
                 %% 空页不报 has_more：整页都是无权接收的行时本页不可能产生任何游标/
@@ -175,6 +142,42 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
                 <<"total">> => CountS2CMsg,
                 <<"list">> => ProcessedS2CMsgs
             }
+    }.
+
+offline_group_section(_Uid, _Limit, _LastAt, {journal, Page}) ->
+    Page;
+offline_group_section(CurrentUid, Limit, C2GLastMsgAtInt, Cursor) ->
+    C2GLastMsgAt = ms_to_since_ts(C2GLastMsgAtInt),
+    %% R01：v2 cursor 的 per-group 投递进度 marks 只解析一次（两处消费：
+    %% count 与 read；绑定名字不同避免 unsafe variable）
+    C2gV2 = c2g_v2_marks(Cursor),
+    CountC2GMsg =
+        case C2gV2 of
+            {ok, MarksCount} ->
+                c2g_v2_count(CurrentUid, MarksCount);
+            error ->
+                case Cursor of
+                    undefined -> get_c2g_msg_count(CurrentUid, C2GLastMsgAt);
+                    _ -> msg_c2g_ds:count_pending_after(CurrentUid, Cursor)
+                end
+        end,
+    C2GMsgs =
+        case C2gV2 of
+            {ok, MarksRead} ->
+                c2g_v2_read(CurrentUid, MarksRead, Limit);
+            error ->
+                case Cursor of
+                    undefined -> msg_c2g_ds:read_msg(CurrentUid, Limit, C2GLastMsgAt);
+                    _ -> msg_c2g_ds:read_msg_after(CurrentUid, Limit, Cursor)
+                end
+        end,
+    Processed = [process_message(Msg) || Msg <- C2GMsgs],
+    #{
+        <<"has_more">> => length(Processed) < CountC2GMsg,
+        <<"next_last_msg_at">> => calculate_next_last_msg_at(Processed, C2GLastMsgAtInt),
+        <<"next_cursor">> => next_c2g_cursor(C2GMsgs, Cursor),
+        <<"total">> => CountC2GMsg,
+        <<"list">> => Processed
     }.
 
 %% @private 空过滤页没有游标/ACK 进度；只有非空页才允许报告 has_more。
@@ -979,19 +982,8 @@ process_offline_ack(Uid, <<"c2c">>, MsgIds, DID) when is_binary(DID), DID =/= <<
     offline_ack_result(msg_operation_ds:ack_c2c_batch(MsgIds, Uid, DID), MsgIds);
 process_offline_ack(Uid, <<"s2c">>, MsgIds, DID) when is_binary(DID), DID =/= <<>> ->
     offline_ack_result(msg_operation_ds:ack_s2c_batch(MsgIds, Uid, DID), MsgIds);
-process_offline_ack(Uid, <<"c2g">>, MsgIds, _DID) ->
-    %% Q04/F05（I3）：c2g 离线确认改为置 per-uid 送达标记（client_ack=true），
-    %% 不再删除 timeline 行——行删除会使同 uid 其他离线设备永久取回不到。
-    %% 置标记后走容量治理采样（retention 30 天之外的兜底清理）。
-    %% DID 不参与：client_ack 是 per-uid 语义（现状合同），已读清零只由
-    %% c2g/message_read 的已读游标驱动（I1：送达确认永不清未读）。
-    case msg_operation_ds:ack_c2g_timeline_batch(MsgIds, Uid) of
-        {error, Reason} ->
-            {error, Reason};
-        {ok, _Count} = Ok ->
-            _ = msg_c2g_ds:check_and_delete_overflow(Uid),
-            Ok
-    end;
+process_offline_ack(_Uid, <<"c2g">>, _MsgIds, _DID) ->
+    {error, <<"journal_device_authority_required">>};
 process_offline_ack(Uid, Type, MsgIds, _DID) ->
     case Type of
         <<"c2c">> ->

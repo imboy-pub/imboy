@@ -214,7 +214,12 @@ register_online_socket(State) ->
     DType = maps:get(dtype, State, <<>>),
     user_logic:online(CurrentUid, DType, self(), DID),
     maybe_send_upgrade_notice(maps:get(vsn, State, undefined), DType, DID),
-    {ok, State, hibernate}.
+    Next =
+        case State of
+            #{journal_restricted := true} -> schedule_offline_pull_retry(State);
+            _ -> State
+        end,
+    {ok, Next, hibernate}.
 
 %% @doc 处理WebSocket消息
 %% 处理客户端发送的WebSocket消息
@@ -243,8 +248,8 @@ websocket_handle({text, <<"ping">>} = Frame, #{journal_restricted := true} = Sta
     dispatch_frame(Frame, State);
 websocket_handle({text, <<"PING">>}, #{journal_restricted := true} = State) ->
     heartbeat_reply({text, <<"PONG">>}, State);
-websocket_handle({text, Msg}, #{journal_restricted := true, protocol := json} = State) ->
-    handle_throttled_text(Msg, State);
+websocket_handle({text, _} = Frame, #{journal_restricted := true, protocol := json} = State) ->
+    dispatch_frame(Frame, State);
 websocket_handle({binary, Msg}, #{journal_restricted := true, framing := v2} = State) ->
     handle_v2_binary(Msg, State);
 websocket_handle(Frame, #{journal_restricted := true} = State) when
@@ -843,16 +848,8 @@ handle_json_message(Msg, State) ->
 route_validated(Id, Uid, Data, Type, Raw, State) ->
     case cowboy_bstr:to_lower(Type) of
         <<"webrtc_", _/binary>> = RtcType ->
-            case
-                webrtc_ws_logic:has_call_lease(Id, Data, State) orelse
-                    webrtc_ws_logic:journal_enabled(State)
-            of
-                true ->
-                    %% Use the original timestamp so an exact retransmit keeps its identity.
-                    webrtc_ws_logic:journal_event(Id, RtcType, jsone:decode(Raw), State);
-                false ->
-                    route_journal_or_standard(Id, Uid, Data, Type, Raw, State)
-            end;
+            %% Use the original timestamp so an exact retransmit keeps its identity.
+            webrtc_ws_logic:journal_event(Id, RtcType, jsone:decode(Raw), State);
         _ ->
             route_journal_or_standard(Id, Uid, Data, Type, Raw, State)
     end.
@@ -875,7 +872,7 @@ route_journal_or_standard(Id, Uid, Data, Type, Raw, _State) ->
 
 %% 停库（journal_restricted）会话可透传的帧：
 %% 1) 无 action 的 C2C/C2G 普通消息——Journal-owned WAL 路径；
-%% 2) journal_allowed_action/2 白名单内的纯内存 action（typing 中继）。
+%% 2) journal_allowed_action/2 白名单内的无 PG 依赖动作。
 %% 其余 action 一律 fail-closed（service_unavailable）。
 journal_frame_allowed(Direction, <<>>) when Direction =:= <<"c2c">>; Direction =:= <<"c2g">> ->
     true;
@@ -1038,17 +1035,24 @@ offline_pull_retry_info(
         offline_pull_retry_timer := Timer, current_uid := Uid
     } = State
 ) ->
+    ok = imboy_syn:clear_projected_pull(self()),
     NextState = maps:remove(offline_pull_retry_timer, State),
-    case maps:get(journal_restricted, State, false) of
-        true ->
-            {ok, NextState, hibernate};
-        false ->
-            Id = elib_id:gen("pull_offline"),
-            Notice = message_ds:assemble_s2c(Id, <<"pull_offline_msg">>, Uid),
-            {reply, reply_frame(Notice, State), NextState, hibernate}
+    case State of
+        #{journal_restricted := true} ->
+            case msg_journal_ws_session:heartbeat(unavailable, NextState) of
+                {active, Authorized} -> offline_pull_notice(Uid, Authorized);
+                _ -> {ok, NextState, hibernate}
+            end;
+        _ ->
+            offline_pull_notice(Uid, NextState)
     end;
 offline_pull_retry_info(_, State) ->
     {ok, State, hibernate}.
+
+offline_pull_notice(Uid, State) ->
+    Id = elib_id:gen("pull_offline"),
+    Notice = message_ds:assemble_s2c(Id, <<"pull_offline_msg">>, Uid),
+    {reply, reply_frame(Notice, State), State, hibernate}.
 
 websocket_info_binary({reply, Msg}, State, Decoded) ->
     {reply, encode_delivery_frame(Msg, State, Decoded), State, hibernate};
@@ -1511,12 +1515,7 @@ to_id_binary(_) -> <<>>.
 
 %% Persistence must succeed before stopping delivery retries or confirming ACK.
 complete_client_ack(Type, MsgId, CurrentUid, DID, State) ->
-    Result =
-        try
-            process_ack_type(Type, MsgId, CurrentUid, DID)
-        catch
-            _:_ -> {error, <<"ack_persistence_failed">>}
-        end,
+    Result = persist_client_ack(cowboy_bstr:to_lower(Type), MsgId, CurrentUid, DID, State),
     {ReplyType, Extra} =
         case Result of
             ok ->
@@ -1536,16 +1535,22 @@ complete_client_ack(Type, MsgId, CurrentUid, DID, State) ->
 
 %% @doc 处理 ACK 消息类型。入口先做大小写归一（T02：wire 规范为大写，
 %% 宽容 "c2c"/"S2c" 等变体；分派与清理路径统一按小写比较）。
--spec process_ack_type(binary(), binary(), integer(), binary()) -> ok | {error, binary()}.
-process_ack_type(Type0, MsgId, CurrentUid, DID) ->
-    process_ack_type_norm(cowboy_bstr:to_lower(Type0), MsgId, CurrentUid, DID).
+persist_client_ack(<<"c2g">>, MsgId, Uid, _DID, State) ->
+    msg_journal_c2g_device_ack:client_ack(MsgId, Uid, journal_auth_context(State));
+persist_client_ack(Type, _MsgId, _Uid, _DID, #{journal_restricted := true}) when
+    Type =:= <<"c2c">>; Type =:= <<"s2c">>
+->
+    {error, <<"ack_persistence_failed">>};
+persist_client_ack(Type, MsgId, Uid, DID, _State) ->
+    try
+        process_ack_type_norm(Type, MsgId, Uid, DID)
+    catch
+        _:_ -> {error, <<"ack_persistence_failed">>}
+    end.
 
 process_ack_type_norm(<<"c2c">>, MsgId, CurrentUid, DID) ->
     ok = ?DEBUG_LOG({client_ack_processing_c2c, MsgId}),
     msg_c2c_logic:c2c_client_ack(MsgId, CurrentUid, DID);
-process_ack_type_norm(<<"c2g">>, MsgId, CurrentUid, DID) ->
-    ok = ?DEBUG_LOG({client_ack_processing_c2g, MsgId}),
-    msg_c2g_logic:c2g_client_ack(MsgId, CurrentUid, DID);
 process_ack_type_norm(<<"s2c">>, MsgId, CurrentUid, DID) ->
     ok = ?DEBUG_LOG({client_ack_processing_s2c, MsgId}),
     msg_s2c_logic:s2c_client_ack(MsgId, CurrentUid, DID);

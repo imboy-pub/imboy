@@ -475,7 +475,7 @@ web_outage_only_authorizes_heartbeat_and_wal_receive_test() ->
     with_outbound_mocks(fun() ->
         Modules = [msg_journal_lease_repo, msg_journal_auth_lease, imboy_journal],
         [meck:new(M, [non_strict, no_link]) || M <- Modules],
-        Keys = [journal_lease_tenant, journal_web_c2c_receive_enabled],
+        Keys = [journal_lease_tenant],
         Previous = [{K, application:get_env(imboy, K)} || K <- Keys],
         try
             Tenant = <<"synthetic-tenant">>,
@@ -489,7 +489,6 @@ web_outage_only_authorizes_heartbeat_and_wal_receive_test() ->
             Frame = jsone:encode(#{<<"id">> => <<"wal-receipt">>, <<"type">> => <<"C2C">>}),
             Offer = {journal_c2c_delivery, Tenant, 123, Did, Frame},
             application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
-            application:set_env(imboy, journal_web_c2c_receive_enabled, true),
             meck:expect(msg_journal_lease_repo, read_web_session, 5, {error, unavailable}),
             Proof = #{expires_at_ms => erlang:system_time(millisecond) + 10000},
             meck:expect(msg_journal_auth_lease, verify, fun(test_lease, _, web_c2c_receive) ->
