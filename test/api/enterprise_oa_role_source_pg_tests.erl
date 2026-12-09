@@ -42,7 +42,8 @@ setup() ->
         s2 => mk_system(C, <<"role-org-2">>),
         s3 => mk_system(C, <<"role-org-3">>),
         s4 => mk_system(C, <<"role-org-4">>),
-        s5 => mk_system(C, <<"role-org-5">>)
+        s5 => mk_system(C, <<"role-org-5">>),
+        s6 => mk_system(C, <<"role-org-6">>)
     }.
 
 teardown(State) ->
@@ -76,6 +77,9 @@ build_cases(State) ->
         end},
         {<<"ROLE-10 multi-source admin removal/restore does not 500">>, fun() ->
             t_multi_source_restore(State)
+        end},
+        {<<"ROLE-11 existing account OA admin -> notice/audit; optional C blocks">>, fun() ->
+            t_existing_admin_notice(State)
         end}
     ].
 
@@ -358,6 +362,119 @@ t_pending_link(#{conn := C, s5 := #{sys := Sys, cred := Cred, org := Org}} = S) 
         <<"role">> := <<"admin">>,
         <<"role_source_kind">> := <<"integration_system">>
     }} = ?RR:effective_tx(C, OrgId, WebUid),
+    ok.
+
+%% ROLE-11（SEC-13 A+补偿 / 可选 C）：存量账号（非 directory_provision）
+%% 被 OA 授予 admin 时写通知 + 审计；开启 C 后改为本地确认、不自动授权。
+t_existing_admin_notice(
+    #{conn := C, s6 := #{sys := Sys, cred := Cred, org := Org}} = S
+) ->
+    Ext = <<"role-existing-p">>,
+    ok = sync_ok(S, Cred, Org, <<"role-e-a">>, 1, [
+        #{ext => Ext, name => <<"Existing P">>, role => <<"member">>, mver => 1}
+    ]),
+    OrgId = org_id(C, Sys, Org),
+    Uid = 995903,
+    ok = tx(C, fun(Conn) ->
+        ok = intbe02_http_support:sql_exec(
+            Conn,
+            <<
+                "INSERT INTO \"user\" (id,password,account,account_type,status,mobile,nickname,"
+                " source,reg_ip,reg_cosv)"
+                " VALUES ($1,'x','role-existing-1',0,1,$2,'Existing One','app','127.0.0.1','x')"
+            >>,
+            [Uid, <<"+8613900010021">>]
+        ),
+        ok = intbe02_http_support:sql_exec(
+            Conn,
+            <<
+                "INSERT INTO organization_member"
+                " (organization_id,user_id,role,status) VALUES ($1,$2,'member','active')"
+            >>,
+            [OrgId, Uid]
+        )
+    end),
+    ok = tx(C, fun(Conn) ->
+        {ok, _} = enterprise_source_person_repo:claim_tx(
+            Conn, {<<"integration_system">>, Sys}, Ext, Uid
+        ),
+        ok
+    end),
+    ok = sync_ok(S, Cred, Org, <<"role-e-b">>, 2, [
+        #{ext => Ext, name => <<"Existing P">>, role => <<"admin">>, mver => 2}
+    ]),
+    {ok, #{
+        <<"role">> := <<"admin">>,
+        <<"role_source_kind">> := <<"integration_system">>
+    }} = ?RR:effective_tx(C, OrgId, Uid),
+    {ok, [#{<<"kind">> := <<"existing_account_admin_granted">>}]} =
+        elib_pg:query(
+            C,
+            <<
+                "SELECT kind FROM enterprise_user_notice"
+                " WHERE user_id=$1 AND seen_at IS NULL ORDER BY id DESC LIMIT 1"
+            >>,
+            [Uid]
+        ),
+    {ok, [#{<<"n">> := 1}]} =
+        elib_pg:query(
+            C,
+            <<
+                "SELECT count(*)::int AS n FROM enterprise_audit_event"
+                " WHERE action='directory.existing_account_admin_granted' AND organization_id=$1"
+            >>,
+            [OrgId]
+        ),
+    %% 可选 C：另一个存量账号 role=admin → 不自动授权，留 owner/审计。
+    Ext2 = <<"role-existing-p2">>,
+    Uid2 = 995904,
+    ok = sync_ok(S, Cred, Org, <<"role-e-c">>, 3, [
+        #{ext => Ext2, name => <<"Existing P2">>, role => <<"member">>, mver => 1}
+    ]),
+    ok = tx(C, fun(Conn2) ->
+        ok = intbe02_http_support:sql_exec(
+            Conn2,
+            <<
+                "INSERT INTO \"user\" (id,password,account,account_type,status,mobile,nickname,"
+                " source,reg_ip,reg_cosv)"
+                " VALUES ($1,'x','role-existing-2',0,1,$2,'Existing Two','app','127.0.0.1','x')"
+            >>,
+            [Uid2, <<"+8613900010022">>]
+        ),
+        ok = intbe02_http_support:sql_exec(
+            Conn2,
+            <<
+                "INSERT INTO organization_member"
+                " (organization_id,user_id,role,status) VALUES ($1,$2,'member','active')"
+            >>,
+            [OrgId, Uid2]
+        )
+    end),
+    ok = tx(C, fun(Conn3) ->
+        {ok, _} = enterprise_source_person_repo:claim_tx(
+            Conn3, {<<"integration_system">>, Sys}, Ext2, Uid2
+        ),
+        ok
+    end),
+    application:set_env(imboy, enterprise_existing_account_admin_requires_approval, true),
+    try
+        ok = sync_ok(S, Cred, Org, <<"role-e-d">>, 4, [
+            #{ext => Ext2, name => <<"Existing P2">>, role => <<"admin">>, mver => 2}
+        ]),
+        {ok, #{<<"role">> := <<"member">>}} = ?RR:effective_tx(C, OrgId, Uid2),
+        {ok, [#{<<"n">> := 1}]} =
+            elib_pg:query(
+                C,
+                <<
+                    "SELECT count(*)::int AS n FROM enterprise_audit_event"
+                    " WHERE action='directory.existing_account_admin_approval_required'"
+                    " AND organization_id=$1"
+                >>,
+                [OrgId]
+            )
+    after
+        application:unset_env(imboy, enterprise_existing_account_admin_requires_approval)
+    end,
     ok.
 
 %% ROLE-08（E2-R3 定义场景）：user 已被 S1 claim，S2 的 person 未 claim；

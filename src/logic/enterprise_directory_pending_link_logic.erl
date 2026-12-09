@@ -175,7 +175,31 @@ consume_person(Conn, Id, UserId, Scope, Kind, SourceId, ExternalId, Person) ->
 project_and_consume(Conn, Id, UserId, Scope, Kind, SourceId, ExternalId) ->
     ok = enterprise_directory_provision_logic:project_pending(Conn, Scope, ExternalId, UserId),
     ok = audit_consumed(Conn, Kind, SourceId, ExternalId, UserId),
+    ok = notify_linked(Conn, UserId, Kind, SourceId, ExternalId),
     enterprise_directory_pending_link_repo:mark_consumed_tx(Conn, Id).
+
+%% SEC-10b：消费成功后给本人写“已通过 X 企业关联”通知；失败使本行回滚，
+%% 登录本身不受影响（consume 是隔离旁路，下一轮重试）。
+notify_linked(Conn, UserId, Kind, SourceId, ExternalId) ->
+    case
+        enterprise_directory_pending_link_repo:membership_orgs_tx(
+            Conn, Kind, SourceId, ExternalId
+        )
+    of
+        {ok, OrgIds} ->
+            lists:foreach(
+                fun(OrgId) ->
+                    case enterprise_user_notice_logic:notify_linked_tx(Conn, UserId, OrgId) of
+                        ok -> ok;
+                        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                    end
+                end,
+                OrgIds
+            ),
+            ok;
+        {error, Reason} ->
+            elib_pg:abort({abort_tx, Reason})
+    end.
 
 audit_consumed(Conn, Kind, SourceId, ExternalId, UserId) ->
     case

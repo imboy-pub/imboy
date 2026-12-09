@@ -586,14 +586,7 @@ apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) ->
     {Kind, SourceId} = enterprise_source_scope:parts(Scope),
     case {Status, Role} of
         {<<"active">>, <<"admin">>} ->
-            case
-                organization_member_role_repo:grant_tx(
-                    Conn, OrgId, UserId, Kind, SourceId, null
-                )
-            of
-                {ok, _} -> ok;
-                {error, Reason} -> {error, Reason}
-            end;
+            grant_source_admin(Conn, OrgId, UserId, Kind, SourceId);
         _ ->
             case
                 organization_member_role_repo:revoke_tx(
@@ -602,6 +595,30 @@ apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) ->
             of
                 {ok, _} -> ok;
                 {error, Reason} -> {error, Reason}
+            end
+    end.
+
+%% SEC-13：存量账号的 OA admin 提权走通知/审计；可选 C 时改为本地确认。
+grant_source_admin(Conn, OrgId, UserId, Kind, SourceId) ->
+    case enterprise_user_notice_logic:admin_requires_local_approval(Conn, UserId) of
+        true ->
+            enterprise_user_notice_logic:admin_approval_required_tx(
+                Conn, OrgId, UserId, Kind, SourceId
+            );
+        false ->
+            case
+                organization_member_role_repo:grant_tx(
+                    Conn, OrgId, UserId, Kind, SourceId, null
+                )
+            of
+                {ok, granted} ->
+                    enterprise_user_notice_logic:existing_admin_granted_tx(
+                        Conn, OrgId, UserId, Kind, SourceId
+                    );
+                {ok, noop} ->
+                    ok;
+                {error, Reason} ->
+                    {error, Reason}
             end
     end.
 

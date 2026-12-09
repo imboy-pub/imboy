@@ -474,6 +474,18 @@ journey_steps_9_12(State, J) ->
     %% ⑪ (I) 员工本人 APP 短信登录（+86 真值）→ 同 user_id 出 token。
     Payload = sms_login(State, LegacyCanon),
     ?assertEqual(LegacyUid, maps:get(<<"user_id">>, Payload), {payload, Payload}),
+    %% SEC-10b：本次登录消费配对后，登录响应应带“已通过 X 企业关联”通知。
+    Notices = maps:get(<<"enterprise_notices">>, Payload, []),
+    ?assert(
+        lists:any(
+            fun
+                (#{<<"kind">> := <<"enterprise_linked">>}) -> true;
+                (_) -> false
+            end,
+            Notices
+        ),
+        {enterprise_notices, Notices}
+    ),
     %% ⑫ (J) 登录收尾消费配对：claim + 投影 + 审计 + CAS 收尾。
     ?assertEqual(
         LegacyUid,
