@@ -165,9 +165,13 @@ assign_success_test_() ->
             {group_task_repo, [
                 {'find_by_id', 1, fun(_Id) ->
                     {ok, #{
-                        <<"id">> => 1001, <<"task_id">> => <<"task123">>, <<"creator_id">> => 456
+                        <<"id">> => 1001, <<"group_id">> => 123,
+                        <<"task_id">> => <<"task123">>, <<"creator_id">> => 456
                     }}
                 end}
+            ]},
+            {group_ds, [
+                {'is_member', 2, fun(_Uid, 123) -> true end}
             ]},
             {group_task_assignment_repo, [
                 {'find_by_task_and_user', 2, fun(_TaskId, _UserId) ->
