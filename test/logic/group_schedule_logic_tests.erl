@@ -403,6 +403,7 @@ confirm_participation_accept_test() ->
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
+    meck:unload(group_ds),
     meck:unload(group_schedule_repo).
 
 confirm_participation_decline_test() ->
@@ -433,6 +434,7 @@ confirm_participation_decline_test() ->
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),
+    meck:unload(group_ds),
     meck:unload(group_schedule_repo).
 
 confirm_participation_schedule_not_found_test() ->
