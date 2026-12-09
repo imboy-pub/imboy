@@ -380,3 +380,45 @@ list_same_group_same_user_test_() ->
         Result = group_member_repo:list_same_group(Uid1, Uid2),
         ?assert(is_list(Result))
     end).
+
+
+join_capacity_rejects_new_member_at_limit_test_() ->
+    ?WITH_MECKS(
+        [
+            {config_ds, [{'env', 1, fun(sql_driver) -> pgsql end}]},
+            {group_repo, [{'tablename', 0, fun() -> <<"public.group">> end}]},
+            {elib_pg, [
+                {'query', 3, fun(_Conn, Sql, Params) ->
+                    case {binary:match(Sql, <<"SELECT member_max">>), Params} of
+                        {{0, _}, [101]} -> {ok, [#{<<"member_max">> => 2}]};
+                        {nomatch, [101, 303]} ->
+                            {ok, [#{<<"member_count">> => 2, <<"target_count">> => 0}]}
+                    end
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({error, group_member_limit_reached},
+                group_member_repo:ensure_join_capacity_tx(fake_conn, 101, 303))
+        end
+    ).
+
+join_capacity_allows_existing_member_at_limit_test_() ->
+    ?WITH_MECKS(
+        [
+            {config_ds, [{'env', 1, fun(sql_driver) -> pgsql end}]},
+            {group_repo, [{'tablename', 0, fun() -> <<"public.group">> end}]},
+            {elib_pg, [
+                {'query', 3, fun(_Conn, Sql, Params) ->
+                    case {binary:match(Sql, <<"SELECT member_max">>), Params} of
+                        {{0, _}, [101]} -> {ok, [#{<<"member_max">> => 2}]};
+                        {nomatch, [101, 303]} ->
+                            {ok, [#{<<"member_count">> => 2, <<"target_count">> => 1}]}
+                    end
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_member_repo:ensure_join_capacity_tx(fake_conn, 101, 303))
+        end
+    ).
