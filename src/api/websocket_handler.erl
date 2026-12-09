@@ -875,7 +875,7 @@ route_journal_or_standard(Id, Uid, Data, Type, Raw, _State) ->
 
 %% 停库（journal_restricted）会话可透传的帧：
 %% 1) 无 action 的 C2C/C2G 普通消息——Journal-owned WAL 路径；
-%% 2) journal_allowed_action/2 白名单内的纯内存 action（typing 中继）。
+%% 2) journal_allowed_action/2 白名单内的 typing 或有 Ra 受理命令的 S2C 删除动作。
 %% 其余 action 一律 fail-closed（service_unavailable）。
 journal_frame_allowed(Direction, <<>>) when Direction =:= <<"c2c">>; Direction =:= <<"c2g">> ->
     true;

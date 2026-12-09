@@ -41,7 +41,7 @@ with_window(SafeHead, AfterSeq, EndSeq, Limit, Rows, Check) ->
                 nomatch ->
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"conv_seq <= $3">>)),
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"accepted_at">>)),
-                    ?assertEqual([<<"c2c:100:200">>, AfterSeq, EndSeq, Limit + 1], Params),
+                    ?assertEqual([<<"c2c:100:200">>, AfterSeq, EndSeq, Limit + 1, 0], Params),
                     {ok, Rows};
                 _ ->
                     {ok, [#{<<"formal_max">> => SafeHead, <<"staging_min">> => 0}]}

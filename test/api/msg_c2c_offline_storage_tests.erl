@@ -38,7 +38,7 @@ check_offline_response(Did, Body, Count, Status, Total) ->
                     headers => #{}
                 },
                 ?assertEqual([], msg_c2c_ds:read_msg_for_device(71002, Did, 2, undefined)),
-                _ = msg_handler:offline(Req, #{current_uid => 71002}),
+                _ = msg_handler:offline(Req, #{current_uid => 71002, current_did => Did}),
                 receive
                     {{_, 1}, {response, Status, _, Json}} ->
                         assert_response(Status, Total, jsone:decode(Json))

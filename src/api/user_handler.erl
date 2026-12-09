@@ -292,10 +292,15 @@ change_state(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
     ChatState = maps:get(<<"state">>, PostVals, <<"hide">>),
-    user_logic:change_chat_state(CurrentUid, ChatState),
-    % 切换在线状态 异步通知好友
-    user_server:cast_notice_friend(CurrentUid, ChatState),
-    elib_response:success(Req0, #{}, "success.").
+    %% Presence is sent as an S2C action name. Validate before saving or publishing.
+    case lists:member(ChatState, [<<"online">>, <<"hide">>, <<"busy">>, <<"away">>]) of
+        true ->
+            user_logic:change_chat_state(CurrentUid, ChatState),
+            user_server:cast_notice_friend(CurrentUid, ChatState),
+            elib_response:success(Req0, #{}, "success.");
+        false ->
+            elib_response:error_with_status(Req0, 400, <<"invalid_chat_state">>, ?ERR_BAD_REQUEST)
+    end.
 
 %% @doc 用户设置
 %% 批量修改用户设置

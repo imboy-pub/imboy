@@ -146,7 +146,7 @@ history_context(ConvKey, Target, Limit, ChatType, Uid, PeerA, MinSeq) ->
                 Access = context_access_tx(Conn, ChatType, Uid, PeerA, MinSeq),
                 {_Generation, Floor} = Access,
                 Rows0 = context_rows_tx(
-                    Conn, ConvKey, Target, erlang:max(1, erlang:min(Limit, 100)), Floor
+                    Conn, ConvKey, Target, erlang:max(1, erlang:min(Limit, 100)), Floor, Uid
                 ),
                 Rows = msg_history_projection_repo:project_history_rows(
                     Conn, Rows0, group_edit_floor(ChatType, Floor)
@@ -203,12 +203,13 @@ context_access_tx(Conn, <<"c2g">>, Uid, Gid, MinSeq) ->
             elib_pg:abort({rollback, permission_denied})
     end.
 
-context_rows_tx(Conn, ConvKey, Target, Limit, MinSeq) ->
+context_rows_tx(Conn, ConvKey, Target, Limit, MinSeq, Uid) ->
     Columns = <<
         "msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, "
         "e2ee, sender_did, payload, created_at, server_ts, accepted_at"
     >>,
-    Scope = <<"conv_key=$1 AND conv_seq >= $3 ">>,
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"msg_store">>, <<"$6">>),
+    Scope = <<"conv_key=$1 AND conv_seq >= $3 AND ", Visible/binary, " ">>,
     Unexpired = <<"(expire_at IS NULL OR expire_at > statement_timestamp())">>,
     Sql = <<
         "WITH target AS MATERIALIZED (SELECT ",
@@ -237,7 +238,7 @@ context_rows_tx(Conn, ConvKey, Target, Limit, MinSeq) ->
         " ORDER BY conv_seq ASC"
     >>,
     Before = (Limit - 1) div 2,
-    archive_query(Conn, Sql, [ConvKey, Target, MinSeq, Before, Limit - 1 - Before]).
+    archive_query(Conn, Sql, [ConvKey, Target, MinSeq, Before, Limit - 1 - Before, Uid]).
 
 %% ==================== API Functions ====================
 
@@ -598,11 +599,12 @@ get_history(ConvKey, AfterSeq, Limit, Order) ->
             desc -> {<<" < ">>, <<"DESC">>};
             _ -> {<<" > ">>, <<"ASC">>}
         end,
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"msg_store">>, <<"0">>),
     Sql =
         <<"SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, ",
             "e2ee, sender_did, payload, created_at, server_ts, accepted_at ", "FROM ",
             ?TABLE/binary, " WHERE conv_key = $1 AND conv_seq", Cmp/binary, "$2 ",
-            "AND (expire_at IS NULL OR expire_at > NOW()) ", "ORDER BY conv_seq ", OrderBin/binary,
+            "AND (expire_at IS NULL OR expire_at > NOW()) AND ", Visible/binary, " ORDER BY conv_seq ", OrderBin/binary,
             " LIMIT $3">>,
     msg_history_projection_repo:project_history_result(
         elib_pg:query(Sql, [ConvKey, AfterSeq, Limit])
@@ -706,7 +708,7 @@ batch_query_cursor({Key, AfterSeq, {group_reader, Uid, Gid}}, Access, Heads) ->
             %% The sync reply advances to its last row. Bound the SQL page
             %% before LIMIT so that cursor cannot pass an unarchived slot.
             case Head > Start of
-                true -> {true, {Key, Start, Head}};
+                true -> {true, {Key, Start, Head, Uid}};
                 false -> false
             end;
         denied ->
@@ -714,19 +716,20 @@ batch_query_cursor({Key, AfterSeq, {group_reader, Uid, Gid}}, Access, Heads) ->
     end;
 batch_query_cursor({Key, AfterSeq}, _Access, _Heads) ->
     %% An ordinary cursor has no safe-head restriction on its bigint sequence.
-    {true, {Key, AfterSeq, 9223372036854775807}}.
+    {true, {Key, AfterSeq, 9223372036854775807, 0}}.
 
 history_batch_rows(_Conn, [], _Limit) ->
     [];
 history_batch_rows(Conn, Cursors, Limit) ->
     LimitInt = erlang:min(erlang:max(Limit, 1), 100),
     {ValuesSql, Params} = build_cursor_values(Cursors),
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"m">>, <<"c.reader_uid">>),
     Sql = <<
         "SELECT c.conv_key AS conv_key, h.msg_id, h.chat_type, h.conv_seq, h.msg_type, ",
         "h.from_id, h.to_id, h.group_id, h.e2ee, h.sender_did, h.payload, h.created_at, h.server_ts, h.accepted_at ",
         "FROM (VALUES ",
         ValuesSql/binary,
-        ") AS c(conv_key, after_seq, through_seq) ",
+        ") AS c(conv_key, after_seq, through_seq, reader_uid) ",
         "CROSS JOIN LATERAL ("
         "SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, "
         "e2ee, sender_did, payload, created_at, server_ts, accepted_at "
@@ -735,7 +738,7 @@ history_batch_rows(Conn, Cursors, Limit) ->
         " m "
         "WHERE m.conv_key = c.conv_key AND m.conv_seq > c.after_seq "
         "AND m.conv_seq <= c.through_seq "
-        "AND (m.expire_at IS NULL OR m.expire_at > NOW()) "
+         "AND (m.expire_at IS NULL OR m.expire_at > NOW()) AND ", Visible/binary, " "
         "ORDER BY m.conv_seq ASC LIMIT ",
         (integer_to_binary(LimitInt))/binary,
         ") h "
@@ -746,21 +749,22 @@ history_batch_rows(Conn, Cursors, Limit) ->
 %% ==================== Internal Functions ====================
 
 %% @private 每个 SQL 游标包含独占下界和包含式上界。
--spec build_cursor_values([{binary(), integer(), integer()}]) -> {binary(), list()}.
+-spec build_cursor_values([{binary(), integer(), integer(), integer()}]) -> {binary(), list()}.
 build_cursor_values(Cursors) ->
     Indexed = lists:zip(lists:seq(1, length(Cursors)), Cursors),
     Parts = [
         begin
-            P1 = integer_to_binary(3 * I - 2),
-            P2 = integer_to_binary(3 * I - 1),
-            P3 = integer_to_binary(3 * I),
-            <<"($", P1/binary, "::text,$", P2/binary, "::bigint,$", P3/binary, "::bigint)">>
+            P1 = integer_to_binary(4 * I - 3),
+            P2 = integer_to_binary(4 * I - 2),
+            P3 = integer_to_binary(4 * I - 1),
+            P4 = integer_to_binary(4 * I),
+            <<"($", P1/binary, "::text,$", P2/binary, "::bigint,$", P3/binary, "::bigint,$", P4/binary, "::bigint)">>
         end
      || {I, _} <- Indexed
     ],
     Params = lists:append([
-        [Key, AfterSeq, ThroughSeq]
-     || {_, {Key, AfterSeq, ThroughSeq}} <- Indexed
+        [Key, AfterSeq, ThroughSeq, Uid]
+     || {_, {Key, AfterSeq, ThroughSeq, Uid}} <- Indexed
     ]),
     {elib_cnv:implode(<<",">>, Parts), Params}.
 
@@ -940,12 +944,16 @@ head_scope(_ConvKey, _ChatType, _A, _B) ->
 safe_history(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB) ->
     with_history_projection(ChatType, PeerA, PeerB, fun(Conn, Floor) ->
         {ok, SafeHead} = safe_head_tx(Conn, ConvKey, ChatType, PeerA, PeerB),
-        Rows = history_rows_tx(Conn, ConvKey, AfterSeq, Limit, Floor),
+        Rows = history_rows_tx(Conn, ConvKey, AfterSeq, Limit, Floor, reader_uid(PeerB)),
         TerminalGaps = terminal_gap_tx(Conn, ConvKey, ChatType, PeerA, PeerB, AfterSeq, SafeHead),
         {ok, Rows, SafeHead, TerminalGaps}
     end).
 
-history_rows_tx(Conn, ConvKey, AfterSeq, Limit, Floor) ->
+reader_uid({group_reader, Uid, _MinSeq}) -> Uid;
+reader_uid(_) -> 0.
+
+history_rows_tx(Conn, ConvKey, AfterSeq, Limit, Floor, Uid) ->
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"msg_store">>, <<"$4">>),
     Sql =
         <<
             "SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, "
@@ -955,12 +963,9 @@ history_rows_tx(Conn, ConvKey, AfterSeq, Limit, Floor) ->
             %% 归档表不做物理删除，靠读侧过滤兜底；与 msg_c2c/msg_c2g 60s 扫描
             %% 锚同一 PG NOW()。过期行不进 gaps（保留清理语义，seq 空洞合法）。
             "AND (expire_at IS NULL OR expire_at > NOW()) "
-            "ORDER BY conv_seq ASC LIMIT $3"
+            "AND ", Visible/binary, " ORDER BY conv_seq ASC LIMIT $3"
         >>,
-    case elib_pg:query(Conn, Sql, [ConvKey, AfterSeq, Limit]) of
-        {ok, Rows} -> msg_history_projection_repo:project_history_rows(Conn, Rows, Floor);
-        {error, Reason} -> throw({rollback, Reason})
-    end.
+    project_history_query(Conn, Sql, [ConvKey, AfterSeq, Limit, Uid], Floor).
 
 %% 终态失败空洞：staging 已终态（processed_at NOT NULL）、seq 在窗口内、
 %% 且该 seq 未被正式表占用（正式表占用的不算空洞）。
@@ -1031,7 +1036,7 @@ backfill(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB) when
     with_history_projection(ChatType, PeerA, PeerB, fun(Conn, Floor) ->
         {ok, SafeHead} = safe_head_tx(Conn, ConvKey, ChatType, PeerA, PeerB),
         EndSeq = erlang:min(SafeHead, AfterSeq + ?BACKFILL_RANGE_LIMIT),
-        Rows0 = backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit + 1, Floor),
+        Rows0 = backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit + 1, Floor, reader_uid(PeerB)),
         Rows = lists:sublist(Rows0, Limit),
         NextSeq =
             case length(Rows0) > Limit of
@@ -1043,7 +1048,8 @@ backfill(ConvKey, AfterSeq, Limit, ChatType, PeerA, PeerB) when
 backfill(_ConvKey, _AfterSeq, _Limit, _ChatType, _A, _B) ->
     {error, badarg}.
 
-backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit, Floor) ->
+backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit, Floor, Uid) ->
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"msg_store">>, <<"$5">>),
     Sql = <<
         "SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, "
         "e2ee, sender_did, payload, created_at, server_ts, accepted_at "
@@ -1051,9 +1057,12 @@ backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit, Floor) ->
         %% D01：同 history_rows_tx——已到期自毁行不返回正文。NextSeq 语义不受
         %% 影响（仍由 SafeHead/EndSeq 钳制，全过滤空批时推进到 EndSeq，不空转）。
         "AND (expire_at IS NULL OR expire_at > NOW()) "
-        "ORDER BY conv_seq ASC LIMIT $4"
+        "AND ", Visible/binary, " ORDER BY conv_seq ASC LIMIT $4"
     >>,
-    case elib_pg:query(Conn, Sql, [ConvKey, AfterSeq, EndSeq, Limit]) of
+    project_history_query(Conn, Sql, [ConvKey, AfterSeq, EndSeq, Limit, Uid], Floor).
+
+project_history_query(Conn, Sql, Params, Floor) ->
+    case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> msg_history_projection_repo:project_history_rows(Conn, Rows, Floor);
         {error, Reason} -> throw({rollback, Reason})
     end.

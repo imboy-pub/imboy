@@ -28,6 +28,9 @@ project_batch(ConsumerId, Partition, Events) when
     Events =/= []
 ->
     case Partition of
+        <<"s2cdel:", _/binary>> ->
+            Apply = fun(C, P, S, E) -> msg_s2c_delete_projection:project(C, ConsumerId, P, S, E) end,
+            project_c2g_batch(ConsumerId, Partition, Events, Apply);
         <<"c2g:", _/binary>> ->
             project_c2g_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_projection:project/4
