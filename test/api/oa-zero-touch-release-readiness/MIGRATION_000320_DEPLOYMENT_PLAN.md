@@ -28,7 +28,7 @@
 | 项 | 值 |
 |---|---|
 | 文件 | `00000320_organization_member_role_source.up.sql`（5388 bytes）/ `.down.sql`（824 bytes） |
-| 版本号 | 320；当前仓库**最高版本**（无 321） |
+| 版本号 | 320（P10 追加 321 通知表，见 §11；部署时 320→321） |
 | 前序 | 319 `group_notice_card_outbox` |
 | 命名/配对门禁 | Migration files gate (ADR-0002) 在基线 CI **success** |
 | 依赖 | 00000113（`organization_member` 表与 3 触发器）、角色来源账本/待关联表为本迁移新建 |
@@ -267,6 +267,17 @@ SELECT count(*) FROM enterprise_directory_pending_link;        -- 迁移刚完�
    - **B**：接受更长停机窗口，直接跑 320；窗口按生产实测规模放大。
 3. **无论哪条路径**：迁移与代码发布必须同窗口；混合窗口会留下 `(NULL,NULL)` 的 sticky admin，切流后需按 §6 审计清理。
 4. 属主决策（2026-12-09）：**选 A——维护窗口直接执行 320**。仍须完成生产规模只读采集、备份恢复演练、无长事务确认；本 RUN **不执行**生产迁移。
+
+---
+
+## 11. 伴随迁移 00000321（P10 通知表）
+
+- 文件：`00000321_enterprise_user_notice.{up,down}.sql`。
+- 内容：新建 `enterprise_user_notice`（per-user 通知，FK `user.id ON DELETE CASCADE`；`kind/title/body/detail/created_at/seen_at`）+ 未读部分索引 + user 索引 + `GRANT`。
+- 锁影响：**只锁新表**；`CREATE TABLE` 的 FK 会对 `user` 取短暂的 `SHARE ROW EXCLUSIVE`（持有到本文件 COMMIT，秒级），不扫描 `user` 行；不触碰 `organization_member`。
+- 顺序：320 → 321（各自单文件事务；若 321 失败，320 已提交、321 ledger dirty，按 §7.2 恢复）。
+- down：`DROP TABLE`，**通知历史丢失**；与 320 down 同窗口处理。
+- 生产规模：无需按 320 的窗口评估；只要 `user` 表无长事务即可。仍建议与 320 同一维护窗口执行。
 
 ---
 

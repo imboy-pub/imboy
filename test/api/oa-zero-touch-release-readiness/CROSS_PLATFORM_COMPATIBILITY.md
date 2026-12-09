@@ -137,4 +137,4 @@
 
 - **X-01 已实现**：`user_ds:lookup_mobile_compat/2` + `passport_logic:find_user_by_type/2`；E2E 16 步把历史账号改为裸号存储，APP `+86` 登录成功并消费配对（7/7 PASS）。
 - **X-02 已实现（后端）**：`consume_on_login` 不再跳过 `{web_login,_}`；ROLE 套件新增 Web 形态消费断言（10/10 PASS）。**注意**：当前 `web_login_page` 无手机验证码入口（ARCHITECTURE 已记），X-02 为一致性/未来兼容，Web 用户实际仍需 APP 完成 C 态关联。
-- **X-03（登录后通知）**：属主已决定“保持现状 + 登录后通知”；notice 存储/登录投递/APP 弹窗列入 P10，尚未实现。
+- **X-03（登录后通知）已实现**：后端迁移 321 + 登录投递 `enterprise_notices`（`5af9f0768`）；APP 登录后弹窗（`imboyapp` 分支 `feat/oa-enterprise-notice-20261209`，`e0b8ad0bc`，“查看企业”跳 `/organization/picker`）。`flutter analyze` 零问题；**真机运行时未验证**。

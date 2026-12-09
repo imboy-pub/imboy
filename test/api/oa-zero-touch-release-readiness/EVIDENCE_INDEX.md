@@ -24,6 +24,9 @@
 | EVD-RR-018 | X-01 | 历史裸号 + APP `+86` 登录回退并消费配对 | E2E 16 步 7/7（`enterprise_oa_zero_touch_e2e_http_tests`） | Post-P08 |
 | EVD-RR-019 | X-02 | Web 形态 `consume_on_login` 消费 pending-link | ROLE-07b（`enterprise_oa_role_source_pg_tests` 10/10） | Post-P08 |
 | EVD-RR-020 | 属主决策 | 8 项决策 + SEC-13 A+通知+补偿设计 | `DECISIONS.md` RR-D07..D09 | Post-P08 |
+| EVD-RR-021 | P10 通知 | 迁移 321 + 登录投递 `enterprise_notices` + 关联通知 | E2E 7/7（含 `enterprise_linked` 断言） | P10 |
+| EVD-RR-022 | 存量 admin 补偿 | 存量账号 admin 通知/审计 + 可选 C 拦截 | ROLE-11（ROLE 11/11） | P10 |
+| EVD-RR-023 | APP 通知 | 登录后弹窗 + 查看企业路由 | `imboyapp` `feat/oa-enterprise-notice-20261209` `e0b8ad0bc`；`flutter analyze` 零问题 | P10 |
 
 ## 复跑命令（P00）
 

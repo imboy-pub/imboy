@@ -44,5 +44,5 @@
   - 角色套件（Web 形态消费）10/10；
   - 参数 22/22、Web 登录 36/36、passport 10/10；
   - elvis 0 NEW、dialyzer GREEN（188/0/1）。
-- 待实现：SEC-10b 通知（notice 存储 + 登录投递 + APP 弹窗）、存量账号 admin 补偿/可选 C、监控告警规则。
-- 待授权：push 修复/决策提交并复跑远程 CI；生产规模采集/备份演练；OA UAT。
+- P10 已实现（`5af9f0768` + Flutter `e0b8ad0bc`）：迁移 321 notice、登录投递、pending-link 关联通知、存量 admin 通知/审计/可选 C（默认关闭）、INT-02 映射监控日志；APP 登录后弹窗（`flutter analyze` 零问题，真机未验证）。
+- 待完成：部署侧监控告警规则、真机/真实短信验证、push 授权与远程 CI 复跑、生产迁移（320+321）、OA UAT。

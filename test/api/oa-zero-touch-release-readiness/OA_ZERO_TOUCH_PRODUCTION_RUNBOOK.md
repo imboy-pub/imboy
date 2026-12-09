@@ -40,7 +40,7 @@
 ## 3. Migration 执行顺序
 
 1. **必须先迁移、后启动新代码**（P01 §6：新代码在 319 会缺列/缺表）。
-2. 迁移链：按 `schema_migrations` 顺序应用到 **320**；320 是当前最高版本。
+2. 迁移链：按 `schema_migrations` 顺序应用到 **321**（320→321；321 为 P10 通知表，见 `MIGRATION_000320_DEPLOYMENT_PLAN.md` §11）。
 3. 执行窗口与前置检查严格按 `MIGRATION_000320_DEPLOYMENT_PLAN.md` §8：
    - `schema_migrations` 319,false；history 一致；
    - 无长事务/无并发迁移；
@@ -328,8 +328,9 @@ SELECT role, role_source_kind, role_source_id, status
    - C 态配对 → 登录成功后自动 claim + 投影（失败不影响登录）；
    - B 态新账号 → 首次登录成功。
 4. 登录后加载企业上下文：应看到对应组织/部门/角色。
-5. 管理员账号应看到 admin 能力。
-6. 排错：收不到码→短信通道/号码规范；登录后无企业→检查 claim/投影/绑定状态。
+5. **登录后企业通知**：若本次登录消费了 pending-link 或账号收到存量 admin 授予，登录响应带 `enterprise_notices`，APP 弹窗展示；用户可“查看企业”进入组织选择器（退出企业在组织详情中操作）。
+6. 管理员账号应看到 admin 能力。
+7. 排错：收不到码→短信通道/号码规范；登录后无企业→检查 claim/投影/绑定状态；无通知→查 `enterprise_user_notice` 未读行与登录响应。
 
 ---
 

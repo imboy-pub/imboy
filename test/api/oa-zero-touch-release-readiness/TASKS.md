@@ -12,7 +12,7 @@
 | P07 | 跨仓兼容性检查 | `CROSS_PLATFORM_COMPATIBILITY.md` | DONE | EVD-RR-016；X-01/X-02/X-03 发现 |
 | P08 | 最终投产评审 | `RELEASE_READINESS_REPORT.md` | DONE | A-G 七项独立结论；G=NO |
 | P09 | 属主决策落账 + X-01/X-02 | DECISIONS RR-D07..D09；`user_ds`/passport/pending-link | DONE | E2E 7/7、ROLE 10/10、param 22/22、web 36/36；elvis/dialyzer 绿 |
-| P10 | SEC-10b 通知 + 存量 admin 补偿 + 可选 C + 监控 | 待实现（notice 321 + 登录投递 + APP 弹窗 + 配置门） | PENDING | 设计见 DECISIONS RR-D08 |
+| P10 | SEC-10b 通知 + 存量 admin 补偿 + 可选 C + 监控 | notice 321 + 登录投递 + APP 弹窗 + 配置门 | DONE（后端+APP；真机未验证） | `5af9f0768`；Flutter `e0b8ad0bc`；E2E 7/7、ROLE 11/11 |
 
 ## P00 子任务
 

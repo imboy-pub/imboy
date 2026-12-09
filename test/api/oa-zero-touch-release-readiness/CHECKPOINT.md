@@ -57,5 +57,6 @@
 - X-01：`user_ds:lookup_mobile_compat/2` + passport 接入；E2E 历史裸号 + APP `+86` 登录消费 7/7
 - X-02：`consume_on_login` 放开 web；ROLE 套件新增 Web 消费断言 10/10
 - 回归：param 22/22、web 36/36、passport 10/10；elvis 0 NEW；dialyzer 188/0/1
-- 待实现：SEC-10b notice/APP 弹窗、存量 admin 补偿/可选 C、监控规则
-- 待授权：push + 远程 CI 复跑
+- P10 已实现：`5af9f0768`（迁移 321 notice + 登录投递 + 关联/admin 通知 + 可选 C + 监控日志）；Flutter `e0b8ad0bc`（登录后弹窗，analyze 零问题，真机未验证）
+- 回归：E2E 7/7、ROLE 11/11、param 22/22、identity bind 17/17、sync 15/15、idempotency 5/5、passport 10/10；elvis 0 NEW；dialyzer 188/0/1；迁移门禁 PASS
+- 待完成：部署侧监控告警规则、真机/真实短信、push 授权 + 远程 CI、生产迁移 320+321、OA UAT

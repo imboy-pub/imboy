@@ -105,7 +105,9 @@ C 态配对（D-17）在员工**本人短信验证码登录成功后**被静默�
 - 至少：在 APP 登录后增加一次性通知（非阻塞）与「退出企业」入口；
 - 监控：对同一 `ibs_` 系统短时间大量 `link_required`/消费告警。
 
-**属主决策（2026-12-09）：保持现状（静默消费）+ 登录后通知。** 通知实现（notice 存储、登录投递、APP 弹窗/查看/退出企业）列入 P10；后端映射/消费语义不变。
+**属主决策（2026-12-09）：保持现状（静默消费）+ 登录后通知。**
+- 已实现（P10）：迁移 321 `enterprise_user_notice`；pending-link 消费写 `enterprise_linked`；登录成功投递 `enterprise_notices`；APP 登录后弹窗（`imboyapp` 分支 `feat/oa-enterprise-notice-20261209`，`e0b8ad0bc`）。
+- 后端映射/消费语义不变；Flutter 运行时未真机验证。
 
 ---
 
@@ -151,7 +153,8 @@ INT-02（`enterprise_identity_logic:bind_mapping_tx/4`）允许 `ibs_` 把 `exte
 - 集成系统可在**未取得成员本人确认**的情况下建立外部身份映射；若系统恶意/被攻陷，可把现有成员纳入其身份体系并授予 admin。
 - 控制：绑定需组织 Owner 确认、系统 active、key active、org active；写路径有审计（identity mapping 事件）；映射不提供登录能力。
 - 结论：**既有例外，按合同/架构接受**；需在客户 UAT 中验证「非成员不可绑定」与审计可见。
-- **属主决策（2026-12-09）：A + 通知 + 特权补偿。** 映射保持自动（不做逐人确认）；对“存量账号被 OA 授予 admin”增加本人/Owner 通知、审计与监控；可选策略 C（存量账号 admin 需本地确认）默认关闭，高安全客户按配置开启。实施设计见 `DECISIONS.md` RR-D08。
+- **属主决策（2026-12-09）：A + 通知 + 特权补偿。** 映射保持自动（不做逐人确认）；对“存量账号被 OA 授予 admin”增加本人/Owner 通知、审计与监控；可选策略 C（存量账号 admin 需本地确认）默认关闭，高安全客户按配置开启。
+- 已实现（P10，`5af9f0768`）：存量账号判定 `user.source != 'directory_provision'`；admin 提权写本人/Owner 通知 + `directory.existing_account_admin_granted` 审计 + `enterprise_security_alert`；可选 C 由 `enterprise_existing_account_admin_requires_approval` 控制（默认 false）；INT-02 映射爆发/映射后提权监控日志。详见 `DECISIONS.md` RR-D08/RR-D10。
 
 ### 复现证据
 
