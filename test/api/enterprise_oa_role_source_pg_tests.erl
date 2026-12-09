@@ -320,6 +320,44 @@ t_pending_link(#{conn := C, s5 := #{sys := Sys, cred := Cred, org := Org}} = S) 
             >>,
             [OrgId]
         ),
+    %% ROLE-07b（X-02）：Web 手机验证码登录同样消费 pending-link。
+    WebMobile = <<"13900010009">>,
+    WebCanon = <<"+86", WebMobile/binary>>,
+    WebUid = 995902,
+    ok = tx(C, fun(Conn) ->
+        ok = intbe02_http_support:sql_exec(
+            Conn,
+            <<
+                "INSERT INTO \"user\" (id,password,account,account_type,status,mobile,nickname,"
+                " reg_ip,reg_cosv)"
+                " VALUES ($1,'x','role-hist-2',0,1,$2,'Hist Two','127.0.0.1','x')"
+            >>,
+            [WebUid, WebCanon]
+        )
+    end),
+    ok = sync_ok(S, Cred, Org, <<"role-web-sync">>, 2, [
+        #{ext => <<"role-web-p">>, name => <<"Web P">>, role => <<"admin">>, mver => 1}
+    ]),
+    WebProv = provision(S, Cred, Org, <<"role-web-prov">>, [
+        #{ext => <<"role-web-p">>, mobile => WebMobile}
+    ]),
+    #{<<"items">> := [#{<<"status">> := <<"link_required">>}]} = json(WebProv),
+    WebPid = pending_id(C, Sys, <<"role-web-p">>),
+    {ok, _} =
+        enterprise_directory_pending_link_logic:consume_on_login(
+            <<"mobile">>, {web_login, #{}}, {ok, #{<<"uid">> => WebUid}}
+        ),
+    ?assertEqual(WebUid, person_uid(C, Sys, <<"role-web-p">>)),
+    {ok, [#{<<"consume_status">> := <<"consumed">>}]} =
+        elib_pg:query(
+            C,
+            <<"SELECT consume_status FROM enterprise_directory_pending_link WHERE id=$1">>,
+            [WebPid]
+        ),
+    {ok, #{
+        <<"role">> := <<"admin">>,
+        <<"role_source_kind">> := <<"integration_system">>
+    }} = ?RR:effective_tx(C, OrgId, WebUid),
     ok.
 
 %% ROLE-08（E2-R3 定义场景）：user 已被 S1 claim，S2 的 person 未 claim；

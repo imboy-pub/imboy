@@ -52,11 +52,9 @@ consume_for_user(UserId) when is_integer(UserId), UserId > 0 ->
 consume_for_user(_) ->
     ok.
 
-%% @doc 登录成功收尾的 D-17 消费钩子（N1）：仅 mobile 验证码、非 web 登录
-%% 的 {ok, _} 结果消费；逐字节原样返回 Result，绝不改变登录结果或抛出。
+%% @doc 登录成功收尾的 D-17 消费钩子：mobile 验证码登录（APP/Web）的
+%% {ok, _} 结果消费；逐字节原样返回 Result，绝不改变登录结果或抛出。
 -spec consume_on_login(binary(), term(), term()) -> term().
-consume_on_login(<<"mobile">>, {web_login, _}, Result) ->
-    Result;
 consume_on_login(<<"mobile">>, _DType, {ok, Data}) ->
     try
         _ = consume_for_user(ec_cnv:to_integer(maps:get(<<"uid">>, Data))),
