@@ -10,20 +10,21 @@ OA 管理员自动获得 IMBoy 企业 admin；普通员工 member。OA 不允许
 
 仅当手机号确认不存在历史 IMBoy 账号时建号：Human account_type（默认 0）、`account_ds:allocate()` 分配 account、`elib_password` 随机不可登录初始密码、有效手机号（+86 规范形，见 D-06）、`user_repo:create_tx` 现有约束内创建、绑定 stable external_user_id（`enterprise_source_person_repo:claim_tx`）、自动投影企业+部门成员、审计、返回 user_id 与状态。原子边界=整批单事务（D-07）；禁止绕过 user_repo 约束；禁止把 external_user_id 当手机号或 user_id。
 
-## D-03 已有账号安全关联结局集（§2.3 + 补充冻结 2 + E2-R2 修订）
+## D-03 已有账号安全关联结局集（§2.3 + 补充冻结 2 + E2-R3 修订）
 
 判定序（逐人，整批事务内）：
 1. **`invalid`**：mobile 格式非法/键非法。
 2. **`not_synced`**：source person 行**不存在**（须先 INT-43 同步）。
-3. **`conflict person_unavailable`**（E2-R2 反例3 钉死）：person 存在但 `status<>'active'` 或 `binding_retired=true`（claim guard 触发器禁止其被 claim，必须干净拒绝）。
+3. **`conflict person_unavailable`**：person 存在但 `status<>'active'` 或 `binding_retired=true`（claim guard 触发器禁止其被 claim，必须干净拒绝）。
 4. **`linked`（A）**：已 claim 同一 user 且 mobile **双形归一比较同号** → 幂等（不写 mobile）。
-5. **`conflict mobile_mismatch`**（冻结 2）：已 claim 同一 user 但提交 mobile 与现绑 mobile **双形归一比较异号** → 不改账号 mobile、不换绑，指引本人验证变更流程。**比较基准=归一形**（裸 X 与 +86X 视为同号，E2-R2 条件6）。
-6. **`conflict identity_taken_in_source`**（E2-R2 反例2 新增）：mobile 命中账号已被**同源**其他 external_user_id claim（`uq_eesp_source_user`（00000304:55）使二 claim 数据库不可能）→ OA 须修目录（合并身份），不得静默。
-7. **`conflict identity_conflict`（E）**：命中账号被其他来源/身份占用（claim_tx 现有唯一性）。
-8. **`conflict account_unavailable`（F，E2-R2 反例4 钉死谓词）**：命中账号 `account_type<>0 OR status<>1`（与 claim guard 触发器/00000176 同谓词；登录链允许 status=2，claim 不允许——从严）。
-9. **`link_required`（C）+ pending-link 桥（D-17）**：单命中未关联 → 不接管；写 pending-link 配对行（OA 断言，仅备料），员工本人短信登录时自动消费→claim+投影；详见 D-17。
+5. **`conflict mobile_mismatch`**（冻结 2）：已 claim 同一 user 但提交 mobile 与现绑 mobile **双形归一比较异号** → 不改账号 mobile、不换绑，指引本人验证变更流程。**比较基准=归一形**（裸 X 与 +86X 视为同号；统一归到 +86 形再比较）。
+—— 以下为未 claim 分支（双形查 user）：
+6. **`conflict mobile_ambiguous`（D）**：双形命中**不同**账号（不随机选）。
+7. **`conflict account_unavailable`（F，谓词钉死）**：命中账号 `account_type<>0 OR status<>1`（与 claim guard 触发器/00000176 同谓词；登录链允许 status=2、claim 不允许——从严）。
+8. **`conflict identity_taken_in_source`**：命中账号已被**同源**其他 external_user_id claim（`uq_eesp_source_user`（00000304:55）使二 claim 数据库不可能）→ OA 须修目录（合并身份），不得静默。
+9. **`link_required`（C）+ pending-link 桥（D-17）**：**其余一切单命中**——含跨源已 claim 的账号（claim 唯一性**按源隔离**：uq_eesp_source_user 按源空闲，跨源 claim 在消费时经 claim_tx 天然合法；多源并存是本仓既定架构前提，sync_binding_projection_tx 多源绑定投影为证）→ 不接管；写/刷新 pending-link 配对行（OA 断言，仅备料），员工本人短信登录时自动消费→claim+投影；详见 D-17。
 10. **`linked`（B）**：双形查无 → 自动建号（D-02）。
-11. **`conflict mobile_ambiguous`（D）**：双形命中**不同**账号。
+11. **`conflict identity_conflict`（E，降级为兜底）**：**非独立判定分支**——仅作 claim_tx/pending-link 消费中意外唯一性失败的兜底捕获（保留状态名与既有语义）。任何合法输入不得在判定序中直达本态（E2-R3 修订：原"他源占用=identity_conflict"系错分类死锁——跨源并存合法）。
 
 ## D-04 凭证域权限隔离（补充冻结 1 + E2-R2 条件5 钉校验落点）
 
@@ -56,7 +57,7 @@ INT-43 双域中：**仅 integration_system（ibs_）可授 admin**；applicatio
 
 证据链（两仓只读追查，file:line 存 ARCHITECTURE.md §1）：APP 短信登录/发码/注册恒提交 `+86` 前缀整串（PhoneInputWidget 输入层拼装；Web 只有账号密码链）；服务端 passport_handler→logic→`user_ds:lookup(mobile,…)` 全链**零归一化逐字节匹配**；发码/消费同串绑定；jverify 服务端强拼 +86 建号。
 
-**决策**：Provision 接受裸 `^1[0-9]{10}$` 或 `+861[0-9]{10}` 输入，统一归一存储 `+86`+11 位 → 新建账号在真实 APP 短信登录入口端到端可登录；服务端登录链、Flutter、Web **零修改**（证据结论：对齐写入格式，非预设冻结）。历史双形态查重：先 +86 规范形后裸号形；双形命中不同账号 → D（mobile_ambiguous）。不修改历史用户 mobile。E2E 用真实 HTTP 发码→+86 登录→同 user_id 出 token（短信通道 stub，不 Mock 查找/认证核心）。
+**决策**：Provision 接受裸 `^1[0-9]{10}$` 或 `+861[0-9]{10}` 输入，统一归一存储 `+86`+11 位 → 新建账号在真实 APP 短信登录入口端到端可登录。**修改面口径（E2-R2-C2 收窄）**：+86 闭环（B 态建号/幂等）对服务端登录链、Flutter、Web **零修改**（证据结论：对齐写入格式）；**D-17 消费钩子为加性、失败隔离的显式修改**（登录成功收尾一次旁路调用，不进登录事务），单列口径、不与"零修改"混用。历史双形态查重：先 +86 规范形后裸号形；双形命中不同账号 → D（mobile_ambiguous）。不修改历史用户 mobile。E2E 用真实 HTTP 发码→+86 登录→同 user_id 出 token（短信通道 stub，不 Mock 查找/认证核心）。
 
 **E2-R2 修订（条件1/8）**：①措辞修正——APP **默认**提交 +86（PhoneInputWidget 默认 CN 区号，用户可选他区号），非"恒提交"；②**裸号存在活跃写入面**：`organization_owner_activation_logic.erl:150,486-490,514-523`（管理端手机号转移 Owner）今天即以裸号建号——双形态并存持续增长，非"仅历史遗留"；③明示边界：C 态若命中**裸号存量账号**，该账号在 APP 短信链（恒 +86）查无 → pending-link 无法经短信登录消费（平台既有形态分裂面，非本设计引入；此类员工当前本就无法走 APP 短信链）。双形归一比较规则（裸 X ≡ +86X）同时适用于 D-03 全部同号/异号判定。
 
@@ -113,8 +114,13 @@ INT-43、INT-45..49 manifest actor 与路由双域不一致 → 以路由为准�
 3. **登录事务完整性**：消费为登录成功后的独立短事务旁路（try/catch 包裹，失败仅日志、绝不阻塞/回滚登录、绝不进登录事务）。
 4. **安全面**：OA 恶意配对（把 V 的手机号配给 E）的最坏后果=V 登录后被并入 OA 组织+身份映射——与 B 态"可为任意手机号建号入组织"同权限类，未新增特权类；员工短信登录动作提供本人占有证明。`expires_at`（默认 30 天）防陈旧配对；重复 provision 刷新配对。
 5. 既有 `/oa/login/link` 不动（App 域协议原样保留）；本桥只服务纯 ibs_ 场景。
+6. **消费并发**（E2-R2-C1）：消费事务内对 pending 行 `SELECT ... FOR UPDATE`（或 `UPDATE ... WHERE consumed_at IS NULL` 按返回行数作 CAS 门）；复核+claim+投影+审计+标 consumed 同事务。
+7. **消费复数语义**（E2-R2-N2）：`consume_for_user/1` 消费该 user 名下**全部**活跃配对行（逐行独立子流程，单行失败不阻断其余行）。
+8. **挂点取舍**（E2-R2-N1）：消费只挂**短信验证码登录**成功收尾；jverify 一键登录同为号码占有证明但**不挂**（配对行保持活跃等下次短信登录消费；如需扩展另立卡留痕）。
+9. **刷新机制**：重复 provision 对活跃行 `ON CONFLICT DO UPDATE`（续期 expires_at/改 mobile_canonical），禁 DELETE+INSERT（活跃唯一约束下不造窗口）。
 
 ## 修订记录
 
 - E1（2026-12-09）：初版 V2.1 冻结（含属主三补充细节）。
-- R2（2026-12-09，E2 首轮 FAIL→修订）：D-03 结局集重构（+person_unavailable/identity_taken_in_source、谓词钉死、双形比较基准）；D-04 校验落点钉死；D-05 十三写点枚举+防复活不变量；D-06 措辞与裸号活跃写入面修正；D-16 CHECK 补 (NULL,NULL) + pending-link 表；新增 D-17 C 态域桥。待 E2 复审。
+- R2（2026-12-09，E2 首轮 FAIL→修订）：D-03 结局集重构（+person_unavailable/identity_taken_in_source、谓词钉死、双形比较基准）；D-04 校验落点钉死；D-05 十三写点枚举+防复活不变量；D-06 措辞与裸号活跃写入面修正；D-16 CHECK 补 (NULL,NULL) + pending-link 表；新增 D-17 C 态域桥。
+- R3（2026-12-09，E2 二轮：D-17 桥结构 PASS；唯一阻塞 R2-1）：D-03 步骤 7"他源占用=identity_conflict"错分类删除——跨源单命中流 C+pending-link（claim 按源隔离合法）；E 降级为兜底捕获；D-17 补 C1 消费并发原语/N2 复数消费/N1 jverify 不挂点/刷新 DO UPDATE；D-06 修改面口径收窄（B 态零修改/D-17 钩子单列）；TASKS C3 排期钉（pending-link 随 P06 启用）。**审查门声明："R2-1 修订落盘后，本审查门可给 PASS"→ E2 PASS 达成**，条件项由 P03/P06 验收核对。

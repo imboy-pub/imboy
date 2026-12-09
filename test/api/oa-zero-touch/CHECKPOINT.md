@@ -13,10 +13,12 @@
 - worktree `/private/tmp/imboy-oa-zero-touch` @ `feat/oa-zero-touch-v2-20261209`（基线 25b311c90，零脏）。
 - 六件套：RUN_STATE/TASKS/CHECKPOINT/EVIDENCE_INDEX/DECISIONS(D-01..D-16)+ARCHITECTURE 落盘；FINAL_REPORT 留 P11。
 
-## CP-2 · E2 独立审查门（占位）
+## CP-2 · E2 独立审查门 DONE（2026-12-09，三轮）
 
-- 审查对象：D-03/D-05/D-06/D-07/D-11/D-16 + 三补充细节。
-- 通过判据：独立 Agent 书面 PASS；未过项→修订 DECISIONS 后复审。
+- **R1**：1 FAIL（六态完备性：C 态对纯 ibs_ 客户死锁——`/oa/login/link` 仅 claim App 域 person；同源双 ID 撞 uq_eesp_source_user）+ 5 PASS-WITH-CONDITIONS + Owner 边界 PASS。
+- **R2**：修订落盘（D-17 pending-link 桥等 8 项）→ 复审：**D-17 桥结构 PASS**；唯一阻塞 R2-1（D-03 步骤 7"他源占用=identity_conflict"错分类死锁）+ 条件 C1-C3/注记 N1-N3。
+- **R3**：R2-1 落盘（跨源单命中流 C；E 降级兜底）+ C1-C3/N1-N3 全落 → **审查门声明"R2-1 修订落盘后，本审查门可给 PASS"→ E2 PASS 达成**。条件项（消费并发原语/复数消费/jverify 不挂点/刷新 DO UPDATE/排期/措辞）由 P03/P06 验收核对。
+- Owner 边界全轮 PASS（无新口子；唯一 confirmed_owner 写点=管理端）。
 
 ## CP-3 · P01 现状复核 + disabled-binding 测试 DONE（2026-12-09）
 

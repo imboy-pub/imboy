@@ -12,12 +12,13 @@
 | P06 | Migration 00000320（含 `enterprise_directory_pending_link` 桥表）+ INT-43 membership role 字段（**仅 ibs_ 可授 admin；App 域 role=admin→sync_tx Ctx-aware 预检 400**）+ role_source_kind/role_source_id 双列模型 + **13 写点逐一挂归属**（D-05 表）+ role-aware 投影 + 存量 admin 回填 local + **pending-link 消费（登录收尾旁路 consume_for_user/1）** | 迁移 up/down 对称；授予/撤销/转移/本地优先/存量回填/复活禁令/C 态桥消费全用例绿 | PENDING |
 | P07 | 批量幂等终版 + 真实 PG 并发（同 key 并发/同人并发）、批内失败整批回滚零残留、原 key 重试一致性 | 三类并发/恢复用例绿且不变量成立 | PENDING |
 | P08 | INT-57 全合同面（routes/boundary/router/manifest/openapi+叶子/bundle/Postman/README/endpoints/CHANGELOG/release 常量/wiring 钉子/audit policy 30→31/contract-export）+ CD-021 manifest actor 双域对齐 + 缺陷台账 triage + 覆盖率门禁补强（EXPECTED 58+参数↔台账↔测试实存校验） | release manifest 脚本 14 项绿、flatten --check 绿、contract-check 绿、门禁对 INT-57 自动发现缺口 | PENDING |
-| P09 | 参数测试全清单（~28 例）+ 端到端 16 步（简报 §11 A-M 映射，七表+审计+幂等断言） | 全绿且日志留档 | PENDING |
+| P09 | 参数测试全清单（~28+ 例）+ 端到端 16 步（简报 §11 A-M 映射，**八表**+审计+幂等断言） | 全绿且日志留档 | PENDING |
 | P10 | 覆盖率门禁接 CI（quality.yml 核查/接入） | 门禁在 CI 配置中真实可执行（或核查结论=已接） | PENDING |
 | P11 | 独立安全审查（接管/owner/权限覆盖/批量恢复/信息泄露）+ 全量回归 + FINAL_REPORT（A-M 逐项+七层验收口径）+ 验本地 main 未动→合入本地 main（不 push）+ 清场 | 安全审查 PASS、全量绿、main 合入、现场清零 | PENDING |
 
 ## 依赖与门
 
-- E2 PASS → 才可 P03；P06 迁移仅在 E2 PASS 后创建（简报 HARD 要求）。
+- E2 **PASS 达成（R3）**：审查门声明"R2-1 修订落盘后可给 PASS"——R3 已落盘（D-03 判定链修正/D-17 补钉/口径收窄）；C1-C3、N1-N3 由 P03/P06 验收核对。P03 解锁；00000320 可建（内容=D-16，含 pending_link 表）。
 - P03/P04 先按 member 投影；P06 后 provision 自动读同步权威角色（契约 `persons:[{external_user_id,mobile}]` 自 P03 冻结不变）。
-- P08 合同面依赖 P03-P07 实现稳定；P09 参数测试与 P03-P07 同步演进、P08 后终态校准。
+- **C3（E2-R2）**：P03 的 C 态仅落 `link_required` 状态+指引文案；pending-link 写入与 consume_for_user 消费随 P06（00000320）启用。
+- P08 合同面依赖 P03-P07 实现稳定；P09 参数测试与 P03-P07 同步演进、P08 后终态校准（结局集=11 步判定链、DB 断言=八表）。

@@ -17,20 +17,21 @@
 
 结论矩阵：`+86138xxxxxxxx` 端到端走通（现行 APP 全部注册/一键/短信用户 mobile 均为 +86 形；**默认** +86——区号可选属客户端自由度）；裸号存在活跃写入面 `organization_owner_activation_logic`（管理端手机号转移 Owner，:150/:486-490/:514-523 以裸号建号）→ 双形态并存持续增长。
 
-**Provision 设计**：输入接受 `^1[0-9]{10}$` 或 `+861[0-9]{10}` → 统一存 `+86`+11 位；查重顺序 +86 规范形 → 裸号形；双形命中不同账号 → `mobile_ambiguous`；**全部同号/异号判定用归一形比较（裸 X ≡ +86X）**；登录闭环测试走真实 HTTP（发码 stub 仅短信通道）→ `POST /passport/login` → 同 user_id 出 token。服务端登录链/Flutter/Web 零修改（证据结论）。边界：裸号存量账号在 APP 短信链查无（既有平台形态分裂面，见 D-17）。
+**Provision 设计**：输入接受 `^1[0-9]{10}$` 或 `+861[0-9]{10}` → 统一存 `+86`+11 位；查重顺序 +86 规范形 → 裸号形；双形命中不同账号 → `mobile_ambiguous`；**全部同号/异号判定用归一形比较（统一归到 +86 形再比较）**；登录闭环测试走真实 HTTP（发码 stub 仅短信通道）→ `POST /passport/login` → 同 user_id 出 token。修改面口径（E2-R2-C2）：+86 闭环（B 态/幂等）对服务端登录链、Flutter、Web **零修改**；D-17 消费钩子=加性、失败隔离的显式修改（单列口径）。边界：裸号存量账号在 APP 短信链查无（既有平台形态分裂面，见 D-17）。
 
 ## §2 INT-57 provision（P03/P04）
 
 - 契约：`POST /api/internal/v1/directory/persons/provision`，domain=integration_system，internal_write，idempotency=required，`{“persons”:[{external_user_id, mobile}]}`（≤100，精确键）。
 - 结局判定序与状态全集见 DECISIONS D-03（11 步判定链：invalid/not_synced/person_unavailable/A 幂等/mobile_mismatch/identity_taken_in_source/identity_conflict/account_unavailable/link_required/B/mobile_ambiguous）。
 - **事务序（E2-R2 条件7，与 INT-43 同序）**：`serialize_tx → lock_source_tx(org FOR NO KEY UPDATE) → begin_tx → 逐人判定+写 → complete_tx`——begin 不得先于 org 锁。
-- 逐人处理：格式归一 → person 校验（查无=not_synced；removed/retired=person_unavailable）→ 已 claim 分支（归一同号幂等/异号 mobile_mismatch）→ 双形查 user（无=B；单命中未关联=C+pending-link；单命中已同源他 id claim=identity_taken_in_source；谓词不符=account_unavailable；多命中=mobile_ambiguous；他源占用=identity_conflict）→ claim → 投影 → 审计。
+- 逐人处理：格式归一 → person 校验（查无=not_synced；removed/retired=person_unavailable）→ 已 claim 分支（归一同号幂等/异号 mobile_mismatch）→ 未 claim 双形查 user（多命中异账号=mobile_ambiguous；谓词不符=account_unavailable；同源他 id 已 claim=identity_taken_in_source；**其余一切单命中（含跨源已 claim）=C+pending-link**——claim 按源隔离合法；查无=B）→ claim → 投影 → 审计；`identity_conflict` 仅作 claim/消费意外失败兜底（非判定分支，E2-R3）。
 - 整批单事务（D-07）：校验类结果=合法 200 items；崩溃=全回滚零残留，原 key 重试=空集全量重执行。
 - 建号：`user_repo:create_tx(#{account=>account_ds:allocate(), nickname=>display_name(源 person), mobile=>+86 形, password=>elib_password:generate(random_token()), source=><<”directory_provision”>>, reg_ip=><<>>, reg_cosv=><<”directory_provision”>>})`；23505 竞态→重查转 C 分支。
 
-## §2b pending-link 桥（P06，D-17）
+## §2b pending-link 桥（P06 启用，D-17）
 
-- 表 `enterprise_directory_pending_link`（D-16）；Provision C 态写配对（仅备料）；消费点=员工短信登录成功收尾的旁路调用 `enterprise_directory_link_logic:consume_for_user/1`（独立短事务，try/catch，失败仅日志不触登录）；消费=复核（person 可 claim、uq 空闲、未过期）→ `claim_tx`+投影+审计 → 标 consumed；过期/冲突→consumed+status 终态。
+- 表 `enterprise_directory_pending_link`（D-16）；**排期（E2-R2-C3）**：P03 的 C 态仅落 `link_required` 状态与指引文案；pending-link 写入与 consume_for_user 消费随 **P06（00000320 建）启用**。
+- Provision C 态写/刷新配对（活跃行 `ON CONFLICT DO UPDATE`，仅备料）；消费点=员工短信登录成功收尾的旁路调用 `enterprise_directory_link_logic:consume_for_user/1`（独立短事务，try/catch，失败仅日志不触登录；**复数语义=消费该 user 全部活跃行**；并发经 pending 行 FOR UPDATE/CAS 门串行）；消费=复核（person 可 claim、uq 空闲、未过期）→ `claim_tx`+投影+审计 → 标 consumed；过期/冲突→consumed+status 终态。jverify 一键登录不挂消费点（D-17.8）。
 
 ## §3 role 同源与角色来源模型（P06，E2 复审门控）
 
