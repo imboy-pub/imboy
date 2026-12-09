@@ -75,10 +75,14 @@ remaining(Deadline) ->
 accept(ExpectedGroup, TargetId, Auth, Deadline) ->
     try
         {ok, Proof} = msg_journal_ws_session:proof(Auth),
-        {ok, {ok, #{partition_key := <<"c2g:", Gid/binary>> = Partition} = Target}, _} =
+        {ok, {ok, #{partition_key := PartitionKey} = Target}, _} =
             imboy_journal:get_event(TargetId, remaining(Deadline)),
-        Group = binary_to_integer(Gid),
+        %% A device confirms a message and an action through the same receipt, so
+        %% both group partitions are acceptable targets. Anything else is not a
+        %% confirmable fact.
+        Group = target_group(PartitionKey),
         true = Group > 0 andalso (ExpectedGroup =:= undefined orelse ExpectedGroup =:= Group),
+        Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
         {ok, {ok, #{cutover_epoch := Epoch}}, _} = imboy_journal:partition_cutover(
             Partition, remaining(Deadline)
         ),
@@ -90,6 +94,10 @@ accept(ExpectedGroup, TargetId, Auth, Deadline) ->
     catch
         _:_ -> {error, unavailable}
     end.
+
+target_group(<<"c2g:", Gid/binary>>) -> binary_to_integer(Gid);
+target_group(<<"c2gact:", Gid/binary>>) -> binary_to_integer(Gid);
+target_group(_) -> error(not_a_group_fact).
 
 unavailable(Id, Uid) ->
     {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, Uid)}.
