@@ -184,18 +184,21 @@ probe_event(mobile_ambiguous) -> int57_mobile_ambiguous_burst.
 maybe_count(_Name, 0) ->
     ok;
 maybe_count(Name, Count) when is_integer(Count), Count > 0 ->
-    elib_metric:increment(Name, Count).
+    %% increment/2 的 {error, invalid_delta} 分支在此不可达（guard 已保证 >0）；
+    %% `_ =` 满足 unmatched_returns 门禁（与仓内 group_ds 同款）。
+    _ = elib_metric:increment(Name, Count),
+    ok.
 
 %% @doc 每个告警事件同步递增一个无标签 Prometheus 计数器（/metrics 暴露）；
 %% 部署侧规则按 `increase(<counter>[10m]) > 0` 告警（零基数风险）。
 -spec note_alert(atom()) -> ok.
 note_alert(Event) ->
     try
-        elib_metric:increment(alert_metric(Event), 1)
+        _ = elib_metric:increment(alert_metric(Event), 1),
+        ok
     catch
         _Class:_Reason -> ok
-    end,
-    ok.
+    end.
 
 alert_metric(int02_mapping_burst) ->
     enterprise_alert_int02_mapping_burst_total;
