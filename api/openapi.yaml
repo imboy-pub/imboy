@@ -1939,6 +1939,8 @@ paths:
     $ref: './paths/internal/v1/directory/memberships.yaml'
   /api/internal/v1/directory/persons:
     $ref: './paths/internal/v1/directory/persons.yaml'
+  /api/internal/v1/directory/persons/provision:
+    $ref: './paths/internal/v1/directory/provision.yaml'
   /api/internal/v1/directory/sync:
     $ref: './paths/internal/v1/directory/sync.yaml'
   /api/internal/v1/directory/users:
