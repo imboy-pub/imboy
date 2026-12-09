@@ -51,6 +51,7 @@ cases(_State) ->
         {timeout, 120, fun() -> with_conn(fun f1_claim_owner_pair_check/1) end},
         {timeout, 120, fun() -> with_conn(fun f1_claimed_domain_verbatim/1) end},
         {timeout, 120, fun() -> with_conn(fun f3_bootstrap_single_tx/1) end},
+        {timeout, 120, fun() -> with_conn(fun f3_bootstrap_read_without_owner_confirmation/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_conflicts_fail_explicit/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_same_name_new_org/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_evidence_fail_closed/1) end},
@@ -287,6 +288,65 @@ f5_same_name_new_org(Conn) ->
             )
     end),
     ok.
+
+
+%% Directory reconciliation must work immediately after Strategy-A bootstrap.
+%% Owner confirmation is a separate governance path, not a prerequisite for
+%% a live integration binding to read its own directory source.
+f3_bootstrap_read_without_owner_confirmation(Conn) ->
+    PreviousAesKey = application:get_env(imboy, postgre_aes_key),
+    PreviousCursorKey = application:get_env(imboy, enterprise_internal_cursor_signing_key),
+    try
+        in_tx(Conn, fun(C) ->
+            ok = seed_system(C, 902051, <<"be17-read-without-owner">>),
+            application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
+            application:set_env(
+                imboy,
+                enterprise_internal_cursor_signing_key,
+                <<"be17-directory-read-signing-key-0123456789">>
+            ),
+            {ok, Credential} = enterprise_integration_access_key_repo:create_tx(
+                C,
+                902051,
+                <<"ibs_902051">>,
+                <<"synthetic-integration-signing-secret">>,
+                undefined,
+                null
+            ),
+            {ok, Org} = bootstrap(C, 902051, <<"ext-read-org">>, <<"Read Without Owner">>, null),
+            OrgId = maps:get(<<"id">>, Org),
+            ?assertEqual(<<"pending_claim">>, maps:get(<<"owner_claim_status">>, Org)),
+            ?assertEqual(null, maps:get(<<"owner_id">>, Org)),
+            Ctx = #{
+                source_kind => integration_system,
+                source_id => 902051,
+                credential_id => maps:get(<<"id">>, Credential),
+                organization_id => OrgId
+            },
+            {ok, Page} = enterprise_directory_source_read_logic:page_tx(
+                C, Ctx, organizations, #{}
+            ),
+            ?assertMatch(
+                [#{<<"external_organization_id">> := <<"ext-read-org">>}],
+                maps:get(<<"items">>, Page)
+            ),
+            {ok, _, [{null}]} = epgsql:equery(
+                C,
+                "SELECT confirmed_owner_user_id FROM enterprise_integration_org_binding"
+                " WHERE system_id=902051 AND external_organization_id='ext-read-org'",
+                []
+            )
+        end)
+    after
+        restore_application_env(postgre_aes_key, PreviousAesKey),
+        restore_application_env(enterprise_internal_cursor_signing_key, PreviousCursorKey)
+    end,
+    ok.
+
+restore_application_env(Key, {ok, Value}) ->
+    application:set_env(imboy, Key, Value);
+restore_application_env(Key, undefined) ->
+    application:unset_env(imboy, Key).
 
 %%%===================================================================
 %%% F-4 认领 / 变更 / 转移
