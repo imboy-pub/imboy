@@ -202,6 +202,9 @@ assign(TaskId, UserIds, CurrentUid) when
         [_ | _] ->
             assign_task_members(TaskId, UserIds, CurrentUid)
     end;
+assign(_TaskId, _UserIds, _CurrentUid) ->
+    {error, imboy_error:error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST}.
+
 assign_task_members(TaskId, UserIds, CurrentUid) ->
     case group_task_ds:find_by_id(TaskId) of
         {ok, Task} -> authorize_task_assignees(Task, UserIds, CurrentUid);
@@ -226,9 +229,6 @@ authorize_task_assignees(Task, UserIds, CurrentUid) ->
 
 task_assignment_denied() ->
     {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED), ?ERR_TASK_PERMISSION_DENIED}.
-
-assign(_TaskId, _UserIds, _CurrentUid) ->
-    {error, imboy_error:error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST}.
 
 %% @doc 提交作业
 %% @param TaskId 作业唯一标识
