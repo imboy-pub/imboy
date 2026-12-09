@@ -297,7 +297,7 @@ accepted(MsgId, Kind, Group, TargetMsgId, Partition, EventId, Seq) ->
     }.
 
 reject(MsgId, Kind, Reason, Class) ->
-    Base = message_ds:assemble_s2c(MsgId, <<"journal_action_rejected">>, 0),
+    Base = message_ds:assemble_s2c(MsgId, <<"journal_action_rejected">>, <<>>),
     Code =
         case Class of
             transient -> <<"C2G_ACTION_REJECTED_TRANSIENT">>;

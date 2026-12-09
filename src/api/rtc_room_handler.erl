@@ -47,14 +47,6 @@ join(<<"POST">>, Req0, State) ->
             case join_room(Req0, State, Did, Kind, TargetId) of
                 {ok, Grant} ->
                     elib_response:success(Req0, Grant, "success.");
-                {error, feature_disabled} ->
-                    elib_response:error(
-                        Req0,
-                        imboy_error:error_msg(?ERR_FEATURE_DISABLED),
-                        ?ERR_FEATURE_DISABLED
-                    );
-                {error, Code, AuthMsg} ->
-                    elib_response:error_with_status(Req0, 401, AuthMsg, Code);
                 {error, service_unavailable} ->
                     elib_response:error(Req0, <<"服务暂不可用，请稍后再试"/utf8>>, ?ERR_SERVICE_UNAVAILABLE);
                 {error, Msg} ->

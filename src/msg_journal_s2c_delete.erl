@@ -293,7 +293,7 @@ accepted(MsgId, Action, Scope, Target, EventId, Partition, Seq) ->
     }.
 
 reject(MsgId, Action, Reason, Class) ->
-    Base = message_ds:assemble_s2c(MsgId, Action, 0),
+    Base = message_ds:assemble_s2c(MsgId, Action, <<>>),
     Base#{
         <<"status">> => <<"rejected">>,
         <<"reason">> => rejection_action(Reason),
