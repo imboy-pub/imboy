@@ -243,7 +243,7 @@ join_group_already_member_returns_zero_test_() ->
                     (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
                         {ok, [#{<<"member_max">> => 100}]};
                     (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
-                        {ok, [#{<<"active_count">> => 99, <<"self_count">> => 0}]};
+                        {ok, [#{<<"active_count">> => 100, <<"self_count">> => 1}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
