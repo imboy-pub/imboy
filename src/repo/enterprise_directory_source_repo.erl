@@ -542,6 +542,7 @@ save_offboarding_tx(Conn, Source, OrgId, ExternalId, actual_removed) ->
     );
 save_offboarding_tx(Conn, Source, OrgId, ExternalId, RemovedAt) ->
     {Kind, SourceId} = enterprise_source_scope:parts(Source),
+    Params = [SourceId, OrgId, ExternalId, RemovedAt, Kind],
     write(
         elib_pg:execute(
             Conn,
@@ -550,7 +551,7 @@ save_offboarding_tx(Conn, Source, OrgId, ExternalId, RemovedAt) ->
                 " SET offboarding_member_updated_at=$4::timestamptz"
                 " WHERE source_id=$1 AND source_kind=$5 AND organization_id=$2 AND external_user_id=$3"
             >>,
-            [SourceId, OrgId, ExternalId, RemovedAt, Kind]
+            Params
         )
     ).
 
@@ -562,23 +563,24 @@ save_offboarding_tx(Conn, Source, OrgId, ExternalId, RemovedAt) ->
 project_member_tx(Conn, Scope, OrgId, UserId, Status, Managed, PreviousSource, Role) ->
     case project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) of
         {ok, _} = Ok ->
-            case apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) of
-                ok ->
-                    case Status of
-                        <<"active">> ->
-                            case organization_member_role_repo:rederive_tx(Conn, OrgId, UserId) of
-                                {ok, _} -> Ok;
-                                {error, Reason} -> {error, Reason}
-                            end;
-                        _ ->
-                            Ok
-                    end;
-                {error, _} = Error ->
-                    Error
-            end;
+            project_member_role_tx(Conn, Scope, OrgId, UserId, Status, Role, Ok);
         {error, _} = Error ->
             Error
     end.
+
+project_member_role_tx(Conn, Scope, OrgId, UserId, Status, Role, Ok) ->
+    case apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) of
+        ok -> maybe_rederive_member(Conn, OrgId, UserId, Status, Ok);
+        {error, _} = Error -> Error
+    end.
+
+maybe_rederive_member(Conn, OrgId, UserId, <<"active">>, Ok) ->
+    case organization_member_role_repo:rederive_tx(Conn, OrgId, UserId) of
+        {ok, _} -> Ok;
+        {error, Reason} -> {error, Reason}
+    end;
+maybe_rederive_member(_Conn, _OrgId, _UserId, _Status, Ok) ->
+    Ok.
 
 apply_source_role(Conn, Scope, OrgId, UserId, Status, Role) ->
     {Kind, SourceId} = enterprise_source_scope:parts(Scope),
@@ -640,32 +642,18 @@ project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) -
         {ok, #{<<"status">> := <<"active">>}} when Status =:= <<"active">> -> {ok, Managed};
         {ok, #{<<"role">> := <<"member">>, <<"status">> := <<"removed">>}} when
             Status =:= <<"active">>,
-            Managed =:= true,
+            Managed,
             PreviousSourceStatus =:= <<"removed">>,
             RemovedAt =/= null
         ->
-            case
-                elib_pg:execute(
-                    Conn,
-                    <<
-                        "UPDATE organization_member SET status='active',"
-                        " updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
-                        " AND role='member' AND status='removed' AND updated_at=$3::timestamptz"
-                    >>,
-                    [OrgId, UserId, RemovedAt]
-                )
-            of
-                {ok, 1} -> {ok, true};
-                {error, Reason} -> {error, Reason};
-                _ -> {error, local_membership_conflict}
-            end;
+            restore_removed_member(Conn, OrgId, UserId, <<"member">>, RemovedAt);
         {ok, #{
             <<"role">> := <<"admin">>,
             <<"status">> := <<"removed">>,
             <<"role_source_kind">> := SourceKind
         }} when
             Status =:= <<"active">>,
-            Managed =:= true,
+            Managed,
             PreviousSourceStatus =:= <<"removed">>,
             RemovedAt =/= null,
             SourceKind =/= <<"local">>
@@ -673,27 +661,30 @@ project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) -
             %% D-05 恢复任职：被其他来源移除的 admin 行（归属仍为来源形/
             %% NULL）可由原来源恢复；local 归属保持 local_membership_conflict。
             %% 恢复后由 apply_source_role + rederive 继续收敛。
-            case
-                elib_pg:execute(
-                    Conn,
-                    <<
-                        "UPDATE organization_member SET status='active',"
-                        " updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
-                        " AND role='admin' AND status='removed' AND updated_at=$3::timestamptz"
-                    >>,
-                    [OrgId, UserId, RemovedAt]
-                )
-            of
-                {ok, 1} -> {ok, true};
-                {error, Reason} -> {error, Reason};
-                _ -> {error, local_membership_conflict}
-            end;
+            restore_removed_member(Conn, OrgId, UserId, <<"admin">>, RemovedAt);
         {ok, #{<<"status">> := <<"removed">>}} when Status =:= <<"removed">> -> {ok, Managed};
         {ok, _} when Status =:= <<"removed">>, Managed -> {ok, remove};
         {ok, _} ->
             {error, local_membership_conflict};
         Error ->
             Error
+    end.
+
+restore_removed_member(Conn, OrgId, UserId, Role, RemovedAt) ->
+    case
+        elib_pg:execute(
+            Conn,
+            <<
+                "UPDATE organization_member SET status='active',"
+                " updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
+                " AND role=$4 AND status='removed' AND updated_at=$3::timestamptz"
+            >>,
+            [OrgId, UserId, RemovedAt, Role]
+        )
+    of
+        {ok, 1} -> {ok, true};
+        {error, Reason} -> {error, Reason};
+        _ -> {error, local_membership_conflict}
     end.
 
 department_members_tx(Conn, Source, OrgId, UserId, DeptIds) ->

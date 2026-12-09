@@ -17,7 +17,7 @@
 %%%  * 只挂短信验证码登录（N1）；jverify 一键登录不挂。
 -module(enterprise_directory_pending_link_logic).
 
--export([consume_for_user/1]).
+-export([consume_for_user/1, consume_on_login/3]).
 
 -include("log.hrl").
 
@@ -51,6 +51,21 @@ consume_for_user(UserId) when is_integer(UserId), UserId > 0 ->
     end;
 consume_for_user(_) ->
     ok.
+
+%% @doc 登录成功收尾的 D-17 消费钩子（N1）：仅 mobile 验证码、非 web 登录
+%% 的 {ok, _} 结果消费；逐字节原样返回 Result，绝不改变登录结果或抛出。
+-spec consume_on_login(binary(), term(), term()) -> term().
+consume_on_login(<<"mobile">>, {web_login, _}, Result) ->
+    Result;
+consume_on_login(<<"mobile">>, _DType, {ok, Data}) ->
+    try
+        _ = consume_for_user(ec_cnv:to_integer(maps:get(<<"uid">>, Data))),
+        {ok, Data}
+    catch
+        _:_ -> {ok, Data}
+    end;
+consume_on_login(_Type, _DType, Result) ->
+    Result.
 
 %%%===================================================================
 %%% Internal
@@ -137,7 +152,7 @@ consume_person(Conn, Id, UserId, Scope, Kind, SourceId, ExternalId, Person) ->
         null ->
             Claimable =
                 maps:get(<<"status">>, Person) =:= <<"active">> andalso
-                    maps:get(<<"binding_retired">>, Person, false) =/= true,
+                    not maps:get(<<"binding_retired">>, Person, false),
             case Claimable of
                 true ->
                     case enterprise_source_person_repo:claim_tx(Conn, Scope, ExternalId, UserId) of
@@ -188,12 +203,12 @@ audit_consumed(Conn, Kind, SourceId, ExternalId, UserId) ->
                         })
                     of
                         {ok, _} -> ok;
-                        {error, Reason} -> throw({abort_tx, Reason})
+                        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
                     end
                 end,
                 OrgIds
             ),
             ok;
         {error, Reason} ->
-            throw({abort_tx, Reason})
+            elib_pg:abort({abort_tx, Reason})
     end.

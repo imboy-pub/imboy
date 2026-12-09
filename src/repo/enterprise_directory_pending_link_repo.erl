@@ -140,7 +140,7 @@ live_for_person_tx(Conn, <<"integration_system">>, SourceId, ExternalId) ->
             ") AS v"
         >>,
     case elib_pg:query(Conn, Sql, [SourceId, ExternalId]) of
-        {ok, [Row]} -> {ok, maps:get(<<"v">>, Row) =:= true};
+        {ok, [Row]} -> {ok, maps:get(<<"v">>, Row)};
         {error, Reason} -> {error, Reason}
     end;
 live_for_person_tx(_Conn, _Kind, _SourceId, _ExternalId) ->
