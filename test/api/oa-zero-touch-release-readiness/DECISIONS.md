@@ -32,3 +32,9 @@
 
 - 决策：所有文档集中在 `test/api/oa-zero-touch-release-readiness/`；示例只使用合成数据；不含 Access Key/HMAC Secret/验证码/真实手机号/客户 PII。
 - 影响：P04/P05/P06 的示例字段与编号均为合成占位。
+
+## RR-D06 · RUN 终态：交付审计，不批准投产
+
+- 决策：本 RUN 只交付审计/方案/演练准备，**不** push、不合并远程 main、不部署生产、不执行生产迁移、不接真实客户 OA、不发真实短信。
+- P08 结论：A=YES（本地研发）、B=NO（远程 CI 3 红未复跑）、C=CONDITIONAL、D=NOT YET、E=YES（8 项决策）、F=CONDITIONAL、G=**NO**。
+- 影响：任何「可上线」解读均超出本 RUN 证据；后续须按 P08 §9 顺序关闭阻断项。

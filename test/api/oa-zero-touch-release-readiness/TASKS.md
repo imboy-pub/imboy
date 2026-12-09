@@ -6,11 +6,11 @@
 | P01 | Migration 00000320 生产部署评估 | `MIGRATION_000320_DEPLOYMENT_PLAN.md` | DONE | EVD-RR-008..010；空表 up/down/up + 55P03/dirty/force 恢复 + 合成规模 |
 | P02 | OA 管理员授权过期与撤权策略 | `ADMIN_GRANT_EXPIRY_POLICY.md` | DONE | EVD-RR-011；A/B 对比，推荐 B（定时幂等+懒触发），未改生产行为 |
 | P03 | 安全残余风险专项审计 | `SECURITY_RESIDUAL_RISKS.md` | DONE | EVD-RR-012；SEC-10/10b/11/12/13 + R1..R8 |
-| P04 | 生产部署与升级 Runbook | `OA_ZERO_TOUCH_PRODUCTION_RUNBOOK.md` | PENDING | 20 项清单，合成数据 |
-| P05 | 广州 OA 客户联调准备 | `GUANGZHOU_OA_UAT_CHECKLIST.md` | PENDING | IMBoy 已验证/OA 待确认/双方联调/真实数据四态 |
-| P06 | 客户 UAT 测试矩阵 | `OA_ZERO_TOUCH_UAT_MATRIX.md` | PENDING | 24 项，前置/步骤/预期/DB/审计/责任方 |
-| P07 | 跨仓兼容性检查 | `CROSS_PLATFORM_COMPATIBILITY.md` | PENDING | Flutter/Web/Admin 只读审查 |
-| P08 | 最终投产评审 | `RELEASE_READINESS_REPORT.md` | PENDING | A-G 七项独立结论 |
+| P04 | 生产部署与升级 Runbook | `OA_ZERO_TOUCH_PRODUCTION_RUNBOOK.md` | DONE | EVD-RR-013；20 项清单，合成数据 |
+| P05 | 广州 OA 客户联调准备 | `GUANGZHOU_OA_UAT_CHECKLIST.md` | DONE | EVD-RR-014；四态清单，OA 硬前提待确认 |
+| P06 | 客户 UAT 测试矩阵 | `OA_ZERO_TOUCH_UAT_MATRIX.md` | DONE | EVD-RR-015；24 项全部 NOT_TESTED |
+| P07 | 跨仓兼容性检查 | `CROSS_PLATFORM_COMPATIBILITY.md` | DONE | EVD-RR-016；X-01/X-02/X-03 发现 |
+| P08 | 最终投产评审 | `RELEASE_READINESS_REPORT.md` | DONE | A-G 七项独立结论；G=NO |
 
 ## P00 子任务
 

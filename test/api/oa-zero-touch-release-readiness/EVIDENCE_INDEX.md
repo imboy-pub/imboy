@@ -16,6 +16,11 @@
 | EVD-RR-010 | 合成规模 | 100k/1M 行 + 4 索引：CHECK 5.0/4.7ms、53/41ms；回填 53/549ms；持锁 ≈66ms/0.65s | scratch 表 `\timing`（临时库已 DROP） | P01 §4.3 |
 | EVD-RR-011 | 撤权策略 | 8 类状态矩阵 + A/B 对比 + 方案 B 设计 | 代码只读：`enterprise_internal_access_repo`、`enterprise_integration_binding_logic`、`organization_member_role_repo` | P02 |
 | EVD-RR-012 | 安全残余 | SEC-10/10b/11/12/13 + R1..R8 逐项定级与处置 | 代码只读 + 既有测试（PARAM/ROLE/E2E/identity bind） | P03 |
+| EVD-RR-013 | Runbook | 20 项生产部署/升级操作手册（合成数据） | `enterprise_internal_signature.erl`、binding 生命周期、E2E 自举 | P04 |
+| EVD-RR-014 | 联调清单 | 27 OA 问卷 + 18 联调 + 8 真实数据，四态 | 代码/合同 + OA 待确认 | P05 |
+| EVD-RR-015 | UAT 矩阵 | 24 项，前置/步骤/预期/DB/审计/责任方 | 全部 NOT_TESTED；本地证据映射 | P06 |
+| EVD-RR-016 | 跨仓 | Flutter/Web/Admin 静态审查；X-01/X-02/X-03 | `login_page.dart`、`passport_logic`、`OwnerClaimPanel` | P07 |
+| EVD-RR-017 | 最终评审 | A-G 七项结论 + 七层口径 + 8 项决策 | 汇总 P00-P07 | P08 |
 
 ## 复跑命令（P00）
 

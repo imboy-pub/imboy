@@ -2,7 +2,7 @@
 
 - RUN ID：`IMBOY-OA-ZERO-TOUCH-RELEASE-READINESS`
 - 目标：把已完成的 OA Zero-Touch V2 研发成果推进到「可交付客户试运行 / 可完成投产评审」状态（审计、文档、演练准备；不重做功能）
-- 状态：**IN_PROGRESS**
+- 状态：**COMPLETE（审计与方案交付；未投产）**
 - 开始：2026-12-09（UTC+8）
 - 仓库：`/Users/leeyi/project/imboy.pub/imboy`
 - 审计基线：`ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`（github/gitee/gitcode 三方一致）
@@ -19,11 +19,11 @@
 | P01 | Migration 00000320 生产部署评估 | **DONE** | `MIGRATION_000320_DEPLOYMENT_PLAN.md` |
 | P02 | OA 管理员授权过期/撤权策略 | **DONE**（分析+推荐 B，未改生产行为） | `ADMIN_GRANT_EXPIRY_POLICY.md` |
 | P03 | 安全残余风险专项审计 | **DONE** | `SECURITY_RESIDUAL_RISKS.md` |
-| P04 | 生产部署与升级 Runbook | PENDING | `OA_ZERO_TOUCH_PRODUCTION_RUNBOOK.md` |
-| P05 | 广州 OA 客户联调准备 | PENDING | `GUANGZHOU_OA_UAT_CHECKLIST.md` |
-| P06 | 客户 UAT 测试矩阵 | PENDING | `OA_ZERO_TOUCH_UAT_MATRIX.md` |
-| P07 | 跨仓兼容性检查 | PENDING | `CROSS_PLATFORM_COMPATIBILITY.md` |
-| P08 | 最终投产评审 | PENDING | `RELEASE_READINESS_REPORT.md` |
+| P04 | 生产部署与升级 Runbook | **DONE** | `OA_ZERO_TOUCH_PRODUCTION_RUNBOOK.md` |
+| P05 | 广州 OA 客户联调准备 | **DONE** | `GUANGZHOU_OA_UAT_CHECKLIST.md` |
+| P06 | 客户 UAT 测试矩阵 | **DONE** | `OA_ZERO_TOUCH_UAT_MATRIX.md` |
+| P07 | 跨仓兼容性检查 | **DONE** | `CROSS_PLATFORM_COMPATIBILITY.md` |
+| P08 | 最终投产评审 | **DONE** | `RELEASE_READINESS_REPORT.md` |
 
 ## 当前阻塞/限制
 
@@ -31,6 +31,7 @@
 - 生产规模 Migration 数据量未知：P01 只做合成规模实测，不虚构生产耗时。
 - 客户 OA 侧字段/幂等能力未确认：P05 全部标为「OA 侧待确认」。
 
-## 下一步
+## 最终结论（P08）
 
-P04：生产部署与升级 Runbook（20 项清单，合成数据）；随后 P05/P06/P07，最后 P08 七项结论。
+- A 研发交付：YES（本地）；B GitHub CI：**NO**（基线 3 红，修复未 push）；C 迁移生产条件：**CONDITIONAL**；D 安全残余：**NOT YET UNCONDITIONALLY**；E 属主决策：**YES（8 项）**；F 广州 UAT：**CONDITIONAL**；G 生产投产：**NO**。
+- 下一步：属主审阅 + 8 项决策；授权 push 后复跑 CI；生产规模采集/备份演练；OA 硬前提确认与 UAT；跨仓 X-01/X-02 决策。

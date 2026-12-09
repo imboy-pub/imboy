@@ -36,6 +36,17 @@
 - P03：SEC-10（user_id + 全局手机号 oracle）、SEC-10b（登录静默入企）、SEC-11（迁移锁窗）、SEC-12（多组织寻址，Low）、SEC-13（INT-02 既有例外）+ SEC-R1..R8
 - 重大待决：SEC-10/10b、SEC-13、SEC-R1、SEC-11 的 A/B
 
-## 下一检查点
+## CP-RR-03 · P04-P08 完成（RUN 收口）
 
-CP-RR-03：P04 Runbook + P05/P06/P07 完成；随后 P08 七项结论。
+- P04：Runbook 20 项（自举路径 A/B、HMAC canonical、INT-43/45-47/57、撤回滚）
+- P05：27 项 OA 问卷 + 18 项联调 + 8 项真实数据，四态标注；硬前提未确认
+- P06：24 项 UAT，全部 NOT_TESTED；附本地等价证据映射
+- P07：静态审查；新发现 X-01 裸号历史账号、X-02 Web 不消费、X-03 无通知
+- P08：A=YES(本地)、B=NO、C=CONDITIONAL、D=NOT YET、E=YES、F=CONDITIONAL、G=NO
+- 本 RUN 结束：审计/方案交付完成，不投产、不 push、不合并远程 main
+
+## 最终状态
+
+- 分支 `audit/oa-zero-touch-release-readiness`；本地提交：2 代码修复 + P00..P08 文档
+- 远程 main 仍 `ebd4b61fb`；本地 main 未动
+- 待属主 8 项决策（见 RELEASE_READINESS_REPORT §3）
