@@ -83,7 +83,11 @@
   `audit/oa-zero-touch-release-readiness` 分支已清理。
 - main CI（2026-12-09T11:00Z 实查）：后端 7 workflow 全绿；Flutter 4 workflow 全绿；
   admin main=`3378601f1` 有 2 workflow 红（`ChannelOrdersPanel.tsx:219` TS2339，
-  channels 车道引入，非 OA 范畴，已如实记入 FINAL_CLOSEOUT_REPORT）。
+  channels 车道引入，非 OA 范畴）。
+- 【状态更正 2026-12-10】该 TS2339 已按属主裁决一行修复（`e.currentTarget.value`），
+  PR #198 全绿（16/16，CLEAN+MERGEABLE）；本 RUN 分支 PR #248 亦全绿
+  （36 pass / 0 fail / 1 skipped，含首轮红的 Dialyzer 门已修绿）。push/PR
+  已按属主授权执行；**合并未执行**。
 - P00 文档一致性：RELEASE_READINESS_REPORT 附录 D 状态更正层 + 本检查点 +
   RUN_STATE/TASKS/DECISIONS 收口记录。
 - P01：Runbook/迁移方案 321 校准（后置校验 321,false、执行序列含 321、

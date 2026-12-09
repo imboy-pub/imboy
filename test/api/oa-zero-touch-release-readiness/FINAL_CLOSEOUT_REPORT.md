@@ -43,11 +43,14 @@ file-size ratchet 修复；`flutter analyze` 零问题（P10 记录）。真机�
 |---|---|---|
 | 后端 imboy | `9ad0c96a8` | **PASS**：7/7 workflow 全绿（2026-12-09T11:00Z 实查：Backend CI、API Contract Gate、Quality Gate、Security Scan、SBOM、Docs Site、Mirror） |
 | Flutter | `eb8e0701c` | **PASS**：4/4 workflow 全绿（同时刻实查） |
-| Admin | `3378601f1` | **NOT PASS（非 OA 范畴）**：`Admin Frontend CI` 与 `admin Quality Gate` 红，唯一根因 = `src/pages/channels/ChannelOrdersPanel.tsx:219` **TS2339**（`Property 'value' does not exist on type 'EventTarget'`，channels 车道 0468b7e28 引入，过 PR 门后进 main）；夜航 `admin nightly hybrid e2e` 红 = 既有种子/SMS 类已知基线。**建议一行修复**：`(e.target as HTMLSelectElement).value`（219 行 select 读取处）；按本 RUN 边界「不修改无关客户端代码」未代修，移交属主裁决。Admin 无 OA Zero-Touch 交付面，该红门不阻断 OA 链路。 |
+| Admin | `3378601f1` | **已修复（PR #198，16/16 绿，待合并）**：main 上 `Admin Frontend CI` / `admin Quality Gate` 红，唯一根因 = `src/pages/channels/ChannelOrdersPanel.tsx:219` **TS2339**（`Property 'value' does not exist on type 'EventTarget'`，channels 车道 0468b7e28 引入）。属主裁决后一行修复为 `e.currentTarget.value`（无 cast、运行时等价）→ PR #198：ESLint+Typecheck+Knip、lint-and-build、DCO 全 PASS，`CLEAN + MERGEABLE`。夜航 `admin nightly hybrid e2e` 红 = 既有种子/SMS 类已知基线。 |
 
-本 RUN 分支 4 笔提交的 CI：**未运行**（不 push 即无远程 CI——属主授权 push 后由
-GitHub Actions 复跑；本地等价门已全绿：compile ✅ / erlfmt ✅ / elvis NEW=0 ✅ /
-file-size ratchet vs main PASS ✅ / 真实 HTTP+PG 24/24 ✅ / promtool check+test ✅）。
+本 RUN 分支 CI（属主授权 push/PR 后实测）：**PASS** —— PR #248（github，
+head `2c4b35bc8`）**36 pass / 0 fail / 1 skipped**（`Triage & auto-merge dependabot PR`
+按设计跳过），含 Dialyzer baseline gate（首轮红→按 `unmatched_returns` 修绿）、
+DCO、elvis、Architecture gates、Compile×3（OTP 27/28/29）、Debian EUnit、
+API Contract、Migration gate 等；本地等价门同绿：erlfmt ✅ / ratchet PASS ✅ /
+真实 HTTP+PG 24/24 ✅ / promtool check+test ✅。
 
 ### 5. INT-57 手机号探测保护是否满足属主决策？——**PASS（代码/监控面）；部署面 CONDITIONAL**
 
@@ -116,7 +119,7 @@ APP 登录弹窗真机运行时未验证；真实短信通道未发送。两项�
 | 1 | OA Zero-Touch 研发（后端+APP+迁移 320/321） | **DONE**（main） | — |
 | 2 | 后端 main CI | **PASS** | — |
 | 3 | Flutter main CI | **PASS** | — |
-| 4 | Admin main CI（channels TS2339，非 OA） | NOT PASS | 非 OA 范畴；移交属主（不阻断 OA 投产判定） |
+| 4 | Admin channels TS2339（非 OA） | **PASS（PR #198 全绿）** | 一行修复 `e.currentTarget.value`；`CLEAN + MERGEABLE`，待属主合并 |
 | 5 | INT-57 探测保护（限流+监控+回归） | **PASS** | — |
 | 6 | 部署侧告警安装 | **CONDITIONAL** | 投产前须完成 M1-M4 → 计入 BLOCKED_RELEASE |
 | 7 | 生产迁移条件（320+321） | **CONDITIONAL** | **BLOCKED_RELEASE**：规模采集 + 备份演练未做 |
@@ -125,7 +128,7 @@ APP 登录弹窗真机运行时未验证；真实短信通道未发送。两项�
 | 10 | 客户 UAT（24 项矩阵）+ 真实数据 | **NOT_TESTED** | **BLOCKED_RELEASE**：未执行 |
 | 11 | 真机运行时 + 真实短信 | **NOT_TESTED** | **BLOCKED_RELEASE**：未执行 |
 | 12 | 生产部署批准 + 回滚演练 | **NOT APPROVED** | **BLOCKED_RELEASE** |
-| 13 | 本 RUN 分支 CI | NOT RUN | 非 blocking：push 授权后自动补验（本地等价门全绿） |
+| 13 | 本 RUN 分支 CI（PR #248） | **PASS** | 36 pass / 0 fail / 1 skipped（dependabot triage 按设计跳过） |
 
 **一句话**：研发与本地证据链完整收官，安全审计发现的两处缺口（INT-57 专项监控缺失、
 爆发表归属 P1 缺陷）已修复并有真实 HTTP+PG 证据；投产仍被「迁移生产条件、
@@ -134,7 +137,7 @@ APP 登录弹窗真机运行时未验证；真实短信通道未发送。两项�
 
 ---
 
-## 三、本 RUN 交付清单（分支 `docs/oa-zero-touch-final-closeout`，6 笔 DCO 提交）
+## 三、本 RUN 交付清单（分支 `docs/oa-zero-touch-final-closeout`，12 笔 DCO 提交，PR #248）
 
 | 提交 | 阶段 | 内容 |
 |---|---|---|
@@ -143,14 +146,21 @@ APP 登录弹窗真机运行时未验证；真实短信通道未发送。两项�
 | `2cec3b346` | P01 | 迁移 321 链校准 + §12 最终部署检查表 + Runbook 判定修正（2 文件） |
 | `7eb6690ac` | P00/P04 | 文档一致性收口 + INT57 审计 + MONITORING + UAT 启动清单（9 文件） |
 | `cb12f7dc6` | P06 | FINAL_CLOSEOUT_REPORT |
-| （跟进） | P02 | 安全审查 WARN-2 采纳：int57 路径补 `ensure_burst_table()` 兜底 + 审查结论回写两文档 |
+| `33e10b8d1` | P02 | 安全审查 WARN-2 采纳：int57 路径补 `ensure_burst_table()` 兜底 |
+| `229be948e` | P02 | 审查结论回写两文档 |
+| `8650b1d8a` | P02 | 建表归属从 `imboy_app` 改落 `imboy_sup:init/1`（`imboy_app` 超 1200 行 ratchet 上限，只许缩小） |
+| `1445b2553` | P02 | 文档建表锚点同步 |
+| `2c4b35bc8` | P02 | Dialyzer `unmatched_returns` 修复（PR #248 首轮唯一红门） |
+| （本笔） | P06 | PR/CI 终态回写 |
+
+**PR**：imboy **#248**（36 pass / 0 fail / 1 skipped，CLEAN+MERGEABLE）；
+admin **#198**（16 pass / 0 fail，CLEAN+MERGEABLE）。
 
 待属主动作：
-1. 审阅本报告与 6 笔提交；授权 push / PR（本 RUN 未自动执行）；
-2. Admin TS2339 一行修复裁决（channels 车道，非 OA）；
-3. 告警安装（M1-M4）与生产迁移前置（规模采集/备份演练）排期；
-4. 向广州 OA 发起 K1 硬前提书面确认；
-5. （后续项，非阻塞）爆发表 Bucket 过期 sweeper 立项评估（审计 §3.3 WARN-1）。
+1. 审阅并**合并** PR #248 与 PR #198（push/PR 已按授权执行；合并未执行）；
+2. 告警安装（M1-M4）与生产迁移前置（规模采集/备份演练）排期；
+3. 向广州 OA 发起 K1 硬前提书面确认；
+4. （后续项，非阻塞）爆发表 Bucket 过期 sweeper 立项评估（审计 §3.3 WARN-1）。
 
 ---
 

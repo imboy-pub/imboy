@@ -58,7 +58,7 @@
 | Flutter main | `eb8e0701c`（= github/main）；`e0b8ad0bc`（登录通知弹窗）+ `eb8e0701c`（ratchet 修复）均在 main |
 | 后端 GitHub CI | main 7 workflow 全绿（2026-12-09T11:00Z 实查，含 Backend CI/API Contract/Quality/Security/SBOM/Docs/Mirror） |
 | Flutter GitHub CI | main 4 workflow 全绿（同时刻实查） |
-| Admin GitHub CI | main=`3378601f1` 2 workflow 红（`ChannelOrdersPanel.tsx:219` TS2339，channels 车道引入、非 OA 范畴；夜航 e2e 红=既有种子/SMS 类）；已记入 FINAL_CLOSEOUT_REPORT |
+| Admin GitHub CI | main=`3378601f1` 2 workflow 红（`ChannelOrdersPanel.tsx:219` TS2339，channels 车道引入、非 OA）；【2026-12-10 更新】已一行修复并经 **PR #198 全绿（16/16）**，待合并 |
 | 历史分支 | `audit/oa-zero-touch-release-readiness`（tip `0ce4ff56c`）内容已随 main 合入，分支与 worktree 已清理 |
 | 本 closeout RUN | worktree=`.worktrees/imboy-oa-final-closeout`，分支=`docs/oa-zero-touch-final-closeout`；未 push/未 PR（待属主授权） |
 
