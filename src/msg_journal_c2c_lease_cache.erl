@@ -7,7 +7,7 @@ never renewed during a PostgreSQL outage.
 """.
 -export([prepare/3, get/3, cached/2, clear/0]).
 
--spec prepare(map(), pos_integer(), pos_integer()) -> {ok, map(), map()} | {error, term()}.
+-spec prepare(map(), pos_integer(), pos_integer()) -> {ok, msg_journal_auth_lease:lease(), map()} | {error, term()}.
 prepare(State, Peer, Timeout) when is_map(State), is_integer(Peer), Peer > 0,
                                    is_integer(Timeout), Timeout > 0 ->
     Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
@@ -24,7 +24,7 @@ prepare(State, Peer, Timeout) when is_map(State), is_integer(Peer), Peer > 0,
 prepare(_, _, _) ->
     {error, invalid_request}.
 
--spec get(map(), pos_integer(), pos_integer()) -> {ok, map(), map()} | {error, term()}.
+-spec get(map(), pos_integer(), pos_integer()) -> {ok, msg_journal_auth_lease:lease(), map()} | {error, term()}.
 get(State, Peer, Timeout) when is_map(State), is_integer(Peer), Peer > 0,
                                is_integer(Timeout), Timeout > 0 ->
     case cached(State, Peer) of
@@ -36,7 +36,7 @@ get(_, _, _) ->
     {error, invalid_request}.
 
 %% An outage-restricted connection can only reuse a previously issued peer lease.
--spec cached(map(), pos_integer()) -> {ok, map(), map()} | {error, term()}.
+-spec cached(map(), pos_integer()) -> {ok, msg_journal_auth_lease:lease(), map()} | {error, term()}.
 cached(State, Peer) ->
     case get(cache_key(Peer)) of
         undefined -> {error, missing};
