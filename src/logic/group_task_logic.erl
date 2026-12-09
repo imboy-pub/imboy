@@ -690,6 +690,14 @@ task_uid_by_id(Id) ->
 archived_error() ->
     {error, imboy_error:error_msg(?ERR_WORKSPACE_ARCHIVED), ?ERR_WORKSPACE_ARCHIVED}.
 
+%% 所有被分配者必须是任务所属群的 active 成员。
+first_non_member(_GroupId, []) -> none;
+first_non_member(GroupId, [Uid | Rest]) ->
+    case group_ds:is_member(Uid, GroupId) of
+        true -> first_non_member(GroupId, Rest);
+        false -> Uid
+    end.
+
 %% @doc 批量分配：逐条检查写入结果，归档 980 fail-fast（不再静默丢弃错误）
 -spec assign_users(binary(), [integer()]) -> ok | {error, binary(), integer()}.
 assign_users(_TaskIdStr, []) ->
