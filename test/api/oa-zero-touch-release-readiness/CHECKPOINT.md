@@ -48,7 +48,7 @@
 ## 最终状态
 
 - 分支 `audit/oa-zero-touch-release-readiness`；本地提交：2 代码修复 + P00..P08 文档
-- 远程 main 仍 `ebd4b61fb`；本地 main 未动
+- 远程 main 仍 `ebd4b61fb`；本地 main 被他任务推进到 `4e1dd8fcd`（仅 pg30 docs，非本 RUN 动作）
 - 待属主 8 项决策（见 RELEASE_READINESS_REPORT §3）
 
 ## CP-RR-04 · 属主决策 + X-01/X-02（Post-P08）

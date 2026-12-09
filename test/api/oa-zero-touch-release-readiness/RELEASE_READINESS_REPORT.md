@@ -196,7 +196,8 @@
 
 ## 附录 C · Post-P08 变更（2026-12-09）
 
-- 提交：`1549feefd`（X-01 裸号回退）、`7c2f181ba`（X-02 Web 消费）、`3e002f4f0`（决策台账/P10 范围）。
+- 提交：`1549feefd`（X-01 裸号回退）、`7c2f181ba`（X-02 Web 消费）、`3e002f4f0`（决策台账/P10 范围）、`423df532c`（锚点）。
+- 外部变动：本地 `main` 被 pg30 任务推进到 `4e1dd8fcd`（仅 `docs/engineering/pg30-status.json`）；本分支仍基于 `ebd4b61fb`，未合入、无冲突。
 - 属主决策记录：`DECISIONS.md` RR-D07（8 项）与 RR-D08（SEC-13 A+通知+特权补偿实施设计）。
 - X-01：`user_ds:lookup_mobile_compat/2` + `passport_logic` 接入；E2E 16 步历史裸号 + APP `+86` 登录消费 **7/7 PASS**。
 - X-02：`consume_on_login` 放开 `{web_login,_}`；ROLE 套件 Web 形态消费 **10/10 PASS**。
