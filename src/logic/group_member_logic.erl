@@ -126,16 +126,22 @@ join_group(Conn, JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
 %% ===================================================================
 -spec leave(integer(), integer(), integer()) -> ok | {error, binary()}.
 leave(Uid, Gid, CurrentUid) when CurrentUid =:= Uid ->
-    %% 自己主动退群，无需权限校验
-    leave_execute(Uid, Gid, CurrentUid);
+    %% 群主必须先转让群主权或解散群，避免产生 owner_uid 指向非成员的幽灵群。
+    case group_member_ds:get_member_info(Gid, Uid, <<"role">>) of
+        {ok, #{<<"role">> := ?ROLE_OWNER}} ->
+            {error, <<"owner_must_transfer_or_disband">>};
+        {error, not_found} ->
+            leave_execute(Uid, Gid, CurrentUid);
+        {error, _} ->
+            {error, <<"service_unavailable">>};
+        {ok, _} ->
+            leave_execute(Uid, Gid, CurrentUid)
+    end;
 leave(Uid, Gid, CurrentUid) ->
-    %% 踢除他人：必须是管理员及以上，且目标当前等级严格低于操作者
-    %% （复用 validate_role_permission，与 update_role 同一套群角色权限矩阵，
-    %% 防止普通成员/低等级管理员越权踢除同级或更高等级成员）
+    %% 踢除他人：必须是管理员及以上，且目标当前等级严格低于操作者。
     case validate_role_permission(CurrentUid, Gid, Uid) of
         ok -> leave_execute(Uid, Gid, CurrentUid);
-        {error, <<"service_unavailable">>} = Error -> Error;
-        {error, _Reason} -> ok
+        {error, _Reason} = Error -> Error
     end.
 
 %% @doc 管理端踢出群成员：管理员不在群成员表，不能走 leave/3 的群内角色
@@ -235,7 +241,13 @@ alias(Uid, Gid, Alias, Description) ->
 %% @end
 -spec update_role(integer(), integer(), integer(), integer()) -> ok | {error, binary()}.
 update_role(CurrentUid, Gid, UserId, Role) ->
-    % 验证操作权限（含目标成员等级不得高于/等于操作者，防止管理员罢免群主/副群主）
+    case validate_assignable_role(CurrentUid, Gid, Role) of
+        {error, Reason} -> {error, Reason};
+        ok -> update_role_authorized(CurrentUid, Gid, UserId, Role)
+    end.
+
+update_role_authorized(CurrentUid, Gid, UserId, Role) ->
+    % 验证操作权限（目标等级必须低于操作者，且不能通过此 API 授予群主权）
     case validate_role_permission(CurrentUid, Gid, UserId) of
         {error, Reason} ->
             {error, Reason};
@@ -277,7 +289,7 @@ update_role(CurrentUid, Gid, UserId, Role) ->
 -spec mute(integer(), integer(), integer(), integer()) -> ok | {error, binary()}.
 mute(CurrentUid, Gid, UserId, Duration) ->
     % 验证操作权限
-    case validate_mute_permission(CurrentUid, Gid) of
+    case validate_mute_permission(CurrentUid, Gid, UserId) of
         {error, Reason} ->
             {error, Reason};
         ok ->
@@ -320,7 +332,7 @@ mute(CurrentUid, Gid, UserId, Duration) ->
 %% @end
 -spec unmute(integer(), integer(), integer()) -> ok | {error, binary()}.
 unmute(CurrentUid, Gid, UserId) ->
-    case validate_mute_permission(CurrentUid, Gid) of
+    case validate_mute_permission(CurrentUid, Gid, UserId) of
         {error, Reason} ->
             {error, Reason};
         ok ->
@@ -410,18 +422,55 @@ parse_int_or_null(ValueBin) ->
     end.
 
 %% @doc 验证禁言权限
--spec validate_mute_permission(integer(), integer()) -> ok | {error, binary()}.
-validate_mute_permission(CurrentUid, Gid) ->
-    % 检查当前用户是否是群管理员或群主
+-spec validate_mute_permission(integer(), integer(), integer()) -> ok | {error, binary()}.
+validate_mute_permission(CurrentUid, Gid, TargetUid) ->
     case group_member_ds:get_member_info(Gid, CurrentUid, <<"role">>) of
         {ok, MemberInfo} ->
-            Role = maps:get(<<"role">>, MemberInfo, 0),
-            case Role >= ?ROLE_ADMIN andalso Role =< ?ROLE_VICE_OWNER of
-                true -> ok;
-                false -> {error, <<"你没有权限禁言群成员"/utf8>>}
+            CallerRole = maps:get(<<"role">>, MemberInfo, 0),
+            case ?IS_ADMIN_ROLE(CallerRole) of
+                false -> {error, <<"你没有权限禁言群成员"/utf8>>};
+                true ->
+                    case group_member_ds:get_member_info(Gid, TargetUid, <<"role">>) of
+                        {ok, TargetInfo} ->
+                            TargetRole = maps:get(<<"role">>, TargetInfo, 0),
+                            case role_rank(TargetRole) < role_rank(CallerRole) of
+                                true -> ok;
+                                false -> {error, <<"无权禁言同级或更高权限成员"/utf8>>}
+                            end;
+                        {error, not_found} -> {error, <<"目标用户不是群成员"/utf8>>};
+                        {error, _} -> {error, <<"service_unavailable">>}
+                    end
             end;
-        {error, _} ->
-            {error, <<"你不是群成员"/utf8>>}
+        {error, not_found} -> {error, <<"你不是群成员"/utf8>>};
+        {error, _} -> {error, <<"service_unavailable">>}
+    end.
+
+%% 角色权威序：member < guest < admin < vice-owner < owner。
+%% 数值 5（副群主）并不高于数值 4（群主）。
+-spec role_rank(integer()) -> integer().
+role_rank(?ROLE_MEMBER) -> 1;
+role_rank(?ROLE_GUEST) -> 2;
+role_rank(?ROLE_ADMIN) -> 3;
+role_rank(?ROLE_VICE_OWNER) -> 4;
+role_rank(?ROLE_OWNER) -> 5;
+role_rank(_) -> 0.
+
+-spec validate_assignable_role(integer(), integer(), integer()) -> ok | {error, binary()}.
+validate_assignable_role(CurrentUid, Gid, Role) ->
+    case lists:member(Role, [?ROLE_MEMBER, ?ROLE_GUEST, ?ROLE_ADMIN, ?ROLE_VICE_OWNER]) of
+        false ->
+            {error, <<"角色值不合法，群主角色只能通过群主转让变更"/utf8>>};
+        true ->
+            case group_member_ds:get_member_info(Gid, CurrentUid, <<"role">>) of
+                {ok, CallerInfo} ->
+                    CallerRole = maps:get(<<"role">>, CallerInfo, 0),
+                    case role_rank(Role) < role_rank(CallerRole) of
+                        true -> ok;
+                        false -> {error, <<"不能授予与自己同级或更高的角色"/utf8>>}
+                    end;
+                {error, _} ->
+                    {error, <<"service_unavailable">>}
+            end
     end.
 
 %% @doc 发送禁言 / 解禁通知。
@@ -552,7 +601,7 @@ validate_target_role(Gid, TargetUid, CallerRole) ->
     case group_member_ds:get_member_info(Gid, TargetUid, <<"role">>) of
         {ok, TargetInfo} ->
             TargetRole = maps:get(<<"role">>, TargetInfo, 0),
-            case TargetRole < CallerRole of
+            case role_rank(TargetRole) < role_rank(CallerRole) of
                 true -> ok;
                 false -> {error, <<"无权修改同级或更高权限成员的角色"/utf8>>}
             end;
