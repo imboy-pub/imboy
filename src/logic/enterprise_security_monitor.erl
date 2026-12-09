@@ -139,6 +139,9 @@ admin_approval_required(OrgId, UserId, Kind, SourceId) ->
     ok.
 provision_outcomes(Kind, SourceId, OrgId, LinkRequired, MobileAmbiguous) ->
     try
+        %% 与 int02 burst/4 同款兜底：运行期表被删（热升级/异常）时原地重建，
+        %% 正常路径 boot_install 已建表，此处 whereis 命中零开销。
+        ensure_burst_table(),
         maybe_count(enterprise_int57_link_required_total, LinkRequired),
         maybe_count(enterprise_int57_mobile_ambiguous_total, MobileAmbiguous),
         Bucket = erlang:system_time(second) div 300,
