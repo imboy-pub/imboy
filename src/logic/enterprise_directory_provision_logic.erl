@@ -26,6 +26,8 @@
 %%% make eunit t=enterprise_directory_provision_param_http_tests`。
 -module(enterprise_directory_provision_logic).
 
+-include_lib("epgsql/include/epgsql.hrl").
+
 -export([provision/3, validate/1, project_pending/4]).
 
 %%%===================================================================
@@ -195,7 +197,7 @@ decide_unclaimed(Conn, Scope, ExtId, Canon, Bare, Person) ->
         taken_in_source ->
             item_code(ExtId, <<"conflict">>, <<"identity_taken_in_source">>);
         none ->
-            create_and_claim(Conn, Scope, ExtId, Canon, Person);
+            create_and_claim(Conn, Scope, ExtId, Canon, Bare, Person);
         {one, UserId} ->
             %% C 态：不接管（冻结 2）。写/刷新 pending-link 配对行供员工本人
             %% 短信登录消费（D-17；配对本身零授权效力）。刷新语义=ON CONFLICT
@@ -261,21 +263,75 @@ user_claimed_in_source(Conn, Scope, UserId) ->
 
 %% B 态：建号（D-02）→ claim → 投影。account_ds:allocate 借独立连接
 %% （OA register 同款前置分配；create_tx 在事务内复检约束）。
-create_and_claim(Conn, Scope, ExtId, Canon, Person) ->
+%%
+%% P07 并发：不同 Idempotency-Key 的两批可并发开通同一手机号；user.uk_mobile
+%% （00000001:2512）会让后提交者拿 23505。建号包在 SAVEPOINT 内——唯一冲突
+%% 只回滚这条 INSERT（整批原子性不受影响），随后按并发赢家收敛：人已被同人
+%% claim→A 幂等；仍未 claim→C 桥（写配对）；其余按 D-03 结局集。绝不 500、
+%% 绝不建第二个账号。
+create_and_claim(Conn, Scope, ExtId, Canon, Bare, Person) ->
     Account = account_ds:allocate(),
-    Uid =
-        must(
-            user_repo:create_tx(Conn, #{
-                account => Account,
-                nickname => maps:get(<<"display_name">>, Person, <<>>),
-                mobile => Canon,
-                password => elib_password:generate(random_token()),
-                source => <<"directory_provision">>,
-                reg_ip => <<>>,
-                reg_cosv => <<"directory_provision">>
-            })
-        ),
-    claim_and_project(Conn, Scope, ExtId, Uid, <<"created">>).
+    ok = exec(Conn, <<"SAVEPOINT provision_create_user">>),
+    case
+        user_repo:create_tx(Conn, #{
+            account => Account,
+            nickname => maps:get(<<"display_name">>, Person, <<>>),
+            mobile => Canon,
+            password => elib_password:generate(random_token()),
+            source => <<"directory_provision">>,
+            reg_ip => <<>>,
+            reg_cosv => <<"directory_provision">>
+        })
+    of
+        {ok, Uid} ->
+            ok = exec(Conn, <<"RELEASE SAVEPOINT provision_create_user">>),
+            claim_and_project(Conn, Scope, ExtId, Uid, <<"created">>);
+        {error, Reason} ->
+            ok = exec(Conn, <<"ROLLBACK TO SAVEPOINT provision_create_user">>),
+            case is_unique_violation(Reason) of
+                true -> recover_create_race(Conn, Scope, ExtId, Canon, Bare);
+                false -> fail(Reason)
+            end
+    end.
+
+%% 同号并发竞态的收敛（无第二次建号尝试；仍无命中则整批失败）。
+recover_create_race(Conn, Scope, ExtId, Canon, Bare) ->
+    case distinct_users_by_mobile(Conn, Scope, Canon, Bare) of
+        {one, Uid} ->
+            case enterprise_source_person_repo:find_tx(Conn, Scope, ExtId) of
+                {ok, #{<<"user_id">> := Uid}} ->
+                    ok = project_pending(Conn, Scope, ExtId, Uid),
+                    item_linked(ExtId, Uid, <<"claimed_existing">>);
+                {ok, #{<<"user_id">> := null}} ->
+                    ok = write_pending_link(Conn, Scope, ExtId, Uid, Canon),
+                    item_link_required(ExtId, Uid);
+                {ok, _} ->
+                    item_code(ExtId, <<"conflict">>, <<"identity_conflict">>);
+                {error, not_found} ->
+                    item(ExtId, <<"not_synced">>);
+                {error, Reason} ->
+                    fail(Reason)
+            end;
+        ambiguous ->
+            item_code(ExtId, <<"conflict">>, <<"mobile_ambiguous">>);
+        unavailable ->
+            item_code(ExtId, <<"conflict">>, <<"account_unavailable">>);
+        taken_in_source ->
+            item_code(ExtId, <<"conflict">>, <<"identity_taken_in_source">>);
+        none ->
+            fail(unique_race_unresolved)
+    end.
+
+exec(Conn, Sql) ->
+    case elib_pg:execute(Conn, Sql, []) of
+        {ok, _} -> ok;
+        {error, Reason} -> fail(Reason)
+    end.
+
+is_unique_violation(#error{code = <<"23505">>}) -> true;
+is_unique_violation({pgsql_error, #{code := <<"23505">>}}) -> true;
+is_unique_violation({error, Inner}) -> is_unique_violation(Inner);
+is_unique_violation(_) -> false.
 
 %% claim → pending 投影收敛。claim_tx 的 identity_conflict 是 D-03 步骤 11
 %% 兜底捕获（并发/账本竞态），不是判定分支。
