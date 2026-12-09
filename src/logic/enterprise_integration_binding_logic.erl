@@ -142,6 +142,9 @@ change_valid(C, SystemId, ExternalId, Action, Input, AdmId) ->
                         )
                     )
             end,
+            %% D-05：「来源停用=撤本源 grant」。绑定 disable/revoke 后该来源
+            %% 授予的 admin 必须立即失效（撤销 containment 动作要真正 containment）。
+            ok = maybe_revoke_source_roles(C, SystemId, Action, Input, After),
             audit(
                 C,
                 maps:get(<<"organization_id">>, After),
@@ -239,6 +242,26 @@ state(#{<<"revoked_at">> := Revoked}) when Revoked =/= null -> <<"revoked">>;
 state(#{<<"confirmed_at">> := null}) -> <<"pending">>;
 state(#{<<"enabled">> := false}) -> <<"disabled">>;
 state(_) -> <<"confirmed">>.
+
+%% 绑定 disable/revoke 时撤销该来源在本组织的全部活跃 grant（D-05）。
+maybe_revoke_source_roles(C, SystemId, revoke, _Input, After) ->
+    revoke_source_roles(C, SystemId, maps:get(<<"organization_id">>, After), <<"binding_revoked">>);
+maybe_revoke_source_roles(C, SystemId, enable, #{enabled := false}, After) ->
+    revoke_source_roles(
+        C, SystemId, maps:get(<<"organization_id">>, After), <<"binding_disabled">>
+    );
+maybe_revoke_source_roles(_C, _SystemId, _Action, _Input, _After) ->
+    ok.
+
+revoke_source_roles(_C, _SystemId, null, _Reason) ->
+    ok;
+revoke_source_roles(C, SystemId, OrgId, Reason) ->
+    _ = must(
+        organization_member_role_repo:revoke_source_tx(
+            C, OrgId, <<"integration_system">>, SystemId, Reason
+        )
+    ),
+    ok.
 
 audit_state(Row) ->
     (maps:with([<<"enabled">>, <<"authorization_expires_at">>], Row))#{

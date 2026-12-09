@@ -140,6 +140,10 @@ provision_person(Conn, Scope, P) ->
             case enterprise_source_person_repo:find_tx(Conn, Scope, ExtId) of
                 {error, not_found} ->
                     item(ExtId, <<"not_synced">>);
+                {error, Reason} ->
+                    %% 兜底：repo/驱动错误不得以 case-clause 崩溃形式冒泡
+                    %% （否则 500 且异常日志可能携带参数）。
+                    fail(Reason);
                 {ok, Person} ->
                     decide(Conn, Scope, ExtId, Canon, Bare, Person)
             end
@@ -200,10 +204,16 @@ decide_unclaimed(Conn, Scope, ExtId, Canon, Bare, Person) ->
             create_and_claim(Conn, Scope, ExtId, Canon, Bare, Person);
         {one, UserId} ->
             %% C 态：不接管（冻结 2）。写/刷新 pending-link 配对行供员工本人
-            %% 短信登录消费（D-17；配对本身零授权效力）。刷新语义=ON CONFLICT
-            %% DO UPDATE / 原地 UPDATE（续期+改 mobile），禁 DELETE+INSERT。
-            ok = write_pending_link(Conn, Scope, ExtId, UserId, Canon),
-            item_link_required(ExtId, UserId)
+            %% 短信登录消费（D-17；配对本身零授权效力）。刷新语义=原地更新
+            %% （续期+改 mobile/跨键重指），禁 DELETE+INSERT。
+            case write_pending_link(Conn, Scope, ExtId, UserId, Canon) of
+                ok ->
+                    item_link_required(ExtId, UserId);
+                {error, identity_conflict} ->
+                    %% 两个活跃配对会被合并（跨键歧义）：逐人冲突，绝不
+                    %% 静默改绑或让整批 500。
+                    item_code(ExtId, <<"conflict">>, <<"identity_conflict">>)
+            end
     end.
 
 write_pending_link(Conn, Scope, ExtId, UserId, Canon) ->
@@ -214,6 +224,7 @@ write_pending_link(Conn, Scope, ExtId, UserId, Canon) ->
         )
     of
         ok -> ok;
+        {error, identity_conflict} = Error -> Error;
         {error, Reason} -> fail(Reason)
     end.
 
@@ -303,8 +314,12 @@ recover_create_race(Conn, Scope, ExtId, Canon, Bare) ->
                     ok = project_pending(Conn, Scope, ExtId, Uid),
                     item_linked(ExtId, Uid, <<"claimed_existing">>);
                 {ok, #{<<"user_id">> := null}} ->
-                    ok = write_pending_link(Conn, Scope, ExtId, Uid, Canon),
-                    item_link_required(ExtId, Uid);
+                    case write_pending_link(Conn, Scope, ExtId, Uid, Canon) of
+                        ok ->
+                            item_link_required(ExtId, Uid);
+                        {error, identity_conflict} ->
+                            item_code(ExtId, <<"conflict">>, <<"identity_conflict">>)
+                    end;
                 {ok, _} ->
                     item_code(ExtId, <<"conflict">>, <<"identity_conflict">>);
                 {error, not_found} ->
@@ -502,9 +517,20 @@ keys(Map, Keys) ->
 person_keys(P) ->
     keys(P, [<<"external_user_id">>, <<"mobile">>]),
     ExtId = maps:get(<<"external_user_id">>, P),
-    true = is_binary(ExtId) andalso byte_size(ExtId) > 0 andalso byte_size(ExtId) =< 256,
+    true = valid_external_id(ExtId),
     true = is_binary(maps:get(<<"mobile">>, P)),
     ok.
+
+%% external_user_id：1..256 字节、合法 UTF-8、无 NUL（PG text 不接受 NUL；
+%% 否则驱动错误会以 500 + 异常日志参数形式冒泡，且结局集应逐人可判）。
+valid_external_id(Id) when is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 256 ->
+    binary:match(Id, <<0>>) =:= nomatch andalso
+        case unicode:characters_to_binary(Id, utf8, utf8) of
+            Id -> true;
+            _ -> false
+        end;
+valid_external_id(_) ->
+    false.
 
 must(ok) -> ok;
 must({ok, Value}) -> Value;

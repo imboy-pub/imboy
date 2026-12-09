@@ -12,7 +12,8 @@
     reserve_replay_tx/4,
     finish_replay_tx/4,
     lock_live_credential_tx/3,
-    create_auto_tx/4
+    create_auto_tx/4,
+    bound_org_ids_tx/2
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -67,6 +68,27 @@ lock_tx(C, SystemId, ExternalId) ->
             " WHERE system_id=$1 AND external_organization_id=$2 FOR UPDATE">>,
         [SystemId, ExternalId]
     ).
+
+%% @doc 该系统名下已确认绑定的组织 id 列表（系统停用时撤本源 grant 的遍历面）。
+-spec bound_org_ids_tx(any(), integer()) -> {ok, [integer()]} | {error, term()}.
+bound_org_ids_tx(C, SystemId) ->
+    case
+        elib_pg:query(
+            C,
+            <<
+                "SELECT DISTINCT organization_id FROM ",
+                ?TABLE,
+                " WHERE system_id=$1 AND organization_id IS NOT NULL"
+                " ORDER BY organization_id"
+            >>,
+            [SystemId]
+        )
+    of
+        {ok, Rows} ->
+            {ok, [maps:get(<<"organization_id">>, Row) || Row <- Rows]};
+        {error, _} = Error ->
+            Error
+    end.
 
 request_tx(C, SystemId, ExternalId) ->
     Sql =

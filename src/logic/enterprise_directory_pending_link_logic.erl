@@ -89,20 +89,44 @@ consume_row(
 consume_tx(Conn, Id, UserId, Kind, SourceId, ExternalId) ->
     Scope = {Kind, SourceId},
     case enterprise_directory_pending_link_repo:lock_active_tx(Conn, Id) of
-        {ok, _Locked} ->
-            case enterprise_source_person_repo:find_tx(Conn, Scope, ExternalId) of
-                {ok, Person} ->
-                    consume_person(Conn, Id, UserId, Scope, Kind, SourceId, ExternalId, Person);
-                {error, not_found} ->
-                    %% person 已不存在：配对留着等过期，不动。
-                    ok;
-                {error, Reason} ->
-                    {error, Reason}
+        {ok, Locked} ->
+            %% SEC：锁定行必须仍指向本次登录用户（列表→锁之间可能被
+            %% provision 重指），且来源必须仍然存活（绑定 disable/revoke、
+            %% 系统停用后不再产生新 claim）。
+            case
+                maps:get(<<"user_id">>, Locked) =:= UserId andalso
+                    live(Conn, Kind, SourceId, ExternalId)
+            of
+                true ->
+                    case enterprise_source_person_repo:find_tx(Conn, Scope, ExternalId) of
+                        {ok, Person} ->
+                            consume_person(
+                                Conn, Id, UserId, Scope, Kind, SourceId, ExternalId, Person
+                            );
+                        {error, not_found} ->
+                            %% person 已不存在：配对留着等过期，不动。
+                            ok;
+                        {error, Reason} ->
+                            {error, Reason}
+                    end;
+                false ->
+                    %% 行已重指 / 来源已停用：留活跃行等过期或恢复。
+                    ok
             end;
         {error, not_found} ->
             ok;
         {error, Reason} ->
             {error, Reason}
+    end.
+
+live(Conn, Kind, SourceId, ExternalId) ->
+    case
+        enterprise_directory_pending_link_repo:live_for_person_tx(
+            Conn, Kind, SourceId, ExternalId
+        )
+    of
+        {ok, Bool} -> Bool;
+        {error, _Reason} -> false
     end.
 
 consume_person(Conn, Id, UserId, Scope, Kind, SourceId, ExternalId, Person) ->

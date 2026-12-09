@@ -27,6 +27,7 @@
 -module(organization_member_role_repo).
 
 -export([grant_tx/6, revoke_tx/6, rederive_tx/3, effective_tx/3, active_grants_tx/3]).
+-export([revoke_source_tx/5]).
 
 -define(KINDS, [<<"application">>, <<"integration_system">>]).
 
@@ -118,6 +119,22 @@ active_grants_tx(Conn, OrgId, UserId) ->
         [OrgId, UserId]
     ).
 
+%% @doc 来源停用/撤销：撤该来源在本组织的**全部**活跃 grant，并逐成员按
+%% 其余活跃 grant 转移/降级（owner 行与 local 归属不动）。D-05「来源停用=
+%% 撤本源 grant」的批量入口（绑定 disable/revoke、系统停用）。
+%% 返回 {ok, AffectedMemberCount}。
+-spec revoke_source_tx(any(), integer(), binary(), integer(), binary()) ->
+    {ok, non_neg_integer()} | {error, term()}.
+revoke_source_tx(Conn, OrgId, SourceKind, SourceId, Reason) ->
+    with_source(SourceKind, SourceId, fun(Kind, Sid) ->
+        case revoke_all_grants(Conn, OrgId, Kind, Sid, Reason) of
+            {ok, UserIds} ->
+                rederive_revoked(Conn, OrgId, Kind, Sid, UserIds);
+            {error, _} = Error ->
+                Error
+        end
+    end).
+
 %%%===================================================================
 %%% Internal — 账本
 %%%===================================================================
@@ -161,6 +178,42 @@ revoke_grant(Conn, OrgId, UserId, Kind, Sid, Reason) ->
             " AND revoked_at IS NULL"
         >>,
         [OrgId, UserId, Kind, Sid, Reason]
+    ).
+
+revoke_all_grants(Conn, OrgId, Kind, Sid, Reason) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "UPDATE organization_member_role_grant"
+                " SET revoked_at=clock_timestamp(), revoked_reason=$4"
+                " WHERE organization_id=$1 AND source_kind=$2 AND source_id=$3"
+                " AND revoked_at IS NULL"
+                " RETURNING user_id"
+            >>,
+            [OrgId, Kind, Sid, Reason]
+        )
+    of
+        {ok, Rows} ->
+            {ok, lists:usort([maps:get(<<"user_id">>, Row) || Row <- Rows])};
+        {error, Reason2} ->
+            {error, Reason2}
+    end.
+
+%% 逐成员转移/降级；owner 行与本地归属由 demote_or_transfer 的 CAS 保护。
+rederive_revoked(Conn, OrgId, Kind, Sid, UserIds) ->
+    lists:foldl(
+        fun
+            (_Uid, {error, _} = Error) ->
+                Error;
+            (Uid, {ok, Count}) ->
+                case demote_or_transfer(Conn, OrgId, Uid, Kind, Sid) of
+                    {ok, _} -> {ok, Count + 1};
+                    {error, _} = Error -> Error
+                end
+        end,
+        {ok, 0},
+        UserIds
     ).
 
 %%%===================================================================

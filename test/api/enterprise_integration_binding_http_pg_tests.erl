@@ -14,6 +14,7 @@ binding_http_test_() ->
                 ?_test(directory_migration_backfill(State)),
                 ?_test(replay_ttl(State)),
                 ?_test(lifecycle(State)),
+                ?_test(disable_revokes_source_grants(State)),
                 ?_test(source_topology(State)),
                 ?_test(directory_sources(State))
             ]
@@ -162,6 +163,111 @@ lifecycle(#{conn := C} = S) ->
     ),
     assert_audit(C, Sys),
     assert_rollback_guard(C, <<"Rollback would erase terminal integration binding state">>).
+
+%% P11 SEC-01（D-05「来源停用=撤本源 grant」）：绑定 disable 与系统停用
+%% 都必须立即撤销该来源授予的 admin；owner 行不受影响。
+disable_revokes_source_grants(#{conn := C} = S) ->
+    Admin = admin_headers(C),
+    Org = intbe02_http_support:fixture(org_a, S),
+    Owner = owner(C, Org),
+    Uid = intbe02_http_support:fixture(h_a1, S),
+    %% ① 绑定 disable → 撤 grant + 降 member/NULL
+    {Sys1, _Key1, Cred1} = system(C, <<"be02-sec01-bind">>),
+    Ext1 = <<"sec01-bind-ext">>,
+    ?assertEqual(200, maps:get(status, begin_binding(S, Cred1, Ext1, Ext1, <<"sec01-bind-1">>))),
+    ?assertEqual(
+        0,
+        admin_code(
+            S,
+            <<"POST">>,
+            <<(binding_path(Sys1, Ext1))/binary, "/confirm">>,
+            #{
+                <<"organization_id">> => integer_to_binary(Org),
+                <<"owner_user_id">> => integer_to_binary(Owner),
+                <<"expected_version">> => 1
+            },
+            Admin
+        )
+    ),
+    seed_source_admin(C, Org, Uid, Sys1),
+    assert_admin_attributed(C, Org, Uid, Sys1),
+    ?assertEqual(
+        0,
+        admin_code(
+            S,
+            <<"POST">>,
+            <<(binding_path(Sys1, Ext1))/binary, "/enable">>,
+            #{<<"enabled">> => false, <<"expected_version">> => 2},
+            Admin
+        )
+    ),
+    assert_source_admin_revoked(C, Org, Uid),
+    %% ② 系统 disabled → 撤 grant（同一事务）
+    {Sys2, _Key2, Cred2} = system(C, <<"be02-sec01-sys">>),
+    Ext2 = <<"sec01-sys-ext">>,
+    ?assertEqual(200, maps:get(status, begin_binding(S, Cred2, Ext2, Ext2, <<"sec01-sys-1">>))),
+    ?assertEqual(
+        0,
+        admin_code(
+            S,
+            <<"POST">>,
+            <<(binding_path(Sys2, Ext2))/binary, "/confirm">>,
+            #{
+                <<"organization_id">> => integer_to_binary(Org),
+                <<"owner_user_id">> => integer_to_binary(Owner),
+                <<"expected_version">> => 1
+            },
+            Admin
+        )
+    ),
+    seed_source_admin(C, Org, Uid, Sys2),
+    assert_admin_attributed(C, Org, Uid, Sys2),
+    ok = enterprise_integration_admin_logic:set_system_status(
+        Sys2,
+        2,
+        <<"disabled">>,
+        #{account => <<"binding-http-admin">>, adm_user_id => ?ADM_ID}
+    ),
+    assert_source_admin_revoked(C, Org, Uid),
+    ok.
+
+seed_source_admin(C, OrgId, Uid, Sys) ->
+    {ok, _} = elib_pg:query(
+        C,
+        <<
+            "UPDATE organization_member SET role='admin',"
+            " role_source_kind='integration_system', role_source_id=$3,"
+            " status='active', updated_at=CURRENT_TIMESTAMP"
+            " WHERE organization_id=$1 AND user_id=$2"
+        >>,
+        [OrgId, Uid, Sys]
+    ),
+    {ok, _} = elib_pg:query(
+        C,
+        <<
+            "INSERT INTO organization_member_role_grant"
+            " (organization_id,user_id,role,source_kind,source_id)"
+            " VALUES ($1,$2,'admin','integration_system',$3)"
+            " ON CONFLICT (organization_id,user_id,source_kind,source_id)"
+            " WHERE revoked_at IS NULL DO UPDATE SET role='admin'"
+        >>,
+        [OrgId, Uid, Sys]
+    ),
+    ok.
+
+assert_admin_attributed(C, OrgId, Uid, Sys) ->
+    {ok, #{
+        <<"role">> := <<"admin">>,
+        <<"role_source_kind">> := <<"integration_system">>,
+        <<"role_source_id">> := Sys
+    }} = organization_member_role_repo:effective_tx(C, OrgId, Uid),
+    ok.
+
+assert_source_admin_revoked(C, OrgId, Uid) ->
+    {ok, #{<<"role">> := <<"member">>, <<"role_source_kind">> := null}} =
+        organization_member_role_repo:effective_tx(C, OrgId, Uid),
+    {ok, []} = organization_member_role_repo:active_grants_tx(C, OrgId, Uid),
+    ok.
 
 source_topology(#{conn := C} = S) ->
     {A, KeyA, CredentialA} = system(C, <<"be02-topology-a">>),

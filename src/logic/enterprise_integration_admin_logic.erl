@@ -177,8 +177,29 @@ set_system_status(SystemId, Version, Status, Actor) ->
                 )
             ),
         After = must(enterprise_integration_system_repo:find_tx(C, SystemId)),
+        %% D-05：「来源停用=撤本源 grant」。系统被停用/归档时，该系统此前
+        %% 授出的 admin 在所有已绑定组织立即失效（同一事务）。
+        ok = revoke_source_roles_if_inactive(C, SystemId, Status),
         {<<"integration_system_status_changed">>, system_diff(Before), system_diff(After), ok}
     end).
+
+revoke_source_roles_if_inactive(C, SystemId, Status) when
+    Status =:= <<"disabled">>; Status =:= <<"archived">>
+->
+    OrgIds = must(enterprise_integration_org_binding_repo:bound_org_ids_tx(C, SystemId)),
+    lists:foreach(
+        fun(OrgId) ->
+            _ = must(
+                organization_member_role_repo:revoke_source_tx(
+                    C, OrgId, <<"integration_system">>, SystemId, <<"system_disabled">>
+                )
+            )
+        end,
+        OrgIds
+    ),
+    ok;
+revoke_source_roles_if_inactive(_C, _SystemId, _Status) ->
+    ok.
 
 %% BE08 GI-15：display_name 受控配置修改（POST，CAS expected_version 必填；
 %% 「仅 adm 可改、调用方请求面零配置字段」——display_name 无任何 internal

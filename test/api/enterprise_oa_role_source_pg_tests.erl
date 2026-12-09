@@ -68,6 +68,11 @@ build_cases(State) ->
         end},
         {<<"ROLE-07 C-state pending-link consumed by real SMS login">>, fun() ->
             t_pending_link(State)
+        end},
+        {<<"ROLE-08 cross-source C-state: user claimed in S1, S2 login claims per source">>,
+            fun() -> t_cross_source(State) end},
+        {<<"ROLE-09 owner transfer attribution: promote clears, demote writes local">>, fun() ->
+            t_owner_attribution(State)
         end}
     ].
 
@@ -314,6 +319,72 @@ t_pending_link(#{conn := C, s5 := #{sys := Sys, cred := Cred, org := Org}} = S) 
         ),
     ok.
 
+%% ROLE-08（E2-R3 定义场景）：user 已被 S1 claim，S2 的 person 未 claim；
+%% S2 provision 走 C 态，本人短信登录后按源独立 claim（uq_eesp_source_user
+%% 是每源唯一，跨源 claim 合法）。
+t_cross_source(
+    #{conn := C, s1 := #{sys := Sys1}, s4 := #{sys := Sys4, cred := Cred4, org := Org4}} = S
+) ->
+    Uid = person_uid(C, Sys1, <<"role-p1">>),
+    ?assert(is_integer(Uid)),
+    Mobile = <<"13900010001">>,
+    Canon = <<"+86", Mobile/binary>>,
+    ok = sync_ok(S, Cred4, Org4, <<"role-x-a">>, 1, [
+        #{ext => <<"role-x-p">>, name => <<"Cross P">>, role => <<"member">>, mver => 1}
+    ]),
+    P = provision(S, Cred4, Org4, <<"role-x-p">>, [
+        #{ext => <<"role-x-p">>, mobile => Mobile}
+    ]),
+    ?assertEqual(200, maps:get(status, P), {prov, P}),
+    #{<<"items">> := [#{<<"status">> := <<"link_required">>, <<"user_id">> := Uid}]} = json(P),
+    ?assertEqual(null, person_uid(C, Sys4, <<"role-x-p">>)),
+    ?assertEqual(200, send_code(S, Canon)),
+    Code = code_of(C, Canon),
+    Login = login(S, Canon, Code),
+    ?assertEqual(200, maps:get(status, Login), {login, Login}),
+    ?assertEqual(0, maps:get(<<"code">>, json(Login))),
+    %% S2 源 claim 成功，且 S1 的 claim 不受影响（每源独立）。
+    ?assertEqual(Uid, person_uid(C, Sys4, <<"role-x-p">>)),
+    ?assertEqual(Uid, person_uid(C, Sys1, <<"role-p1">>)),
+    ?assertEqual(1, pending_consumed(C, Sys4, <<"role-x-p">>)),
+    ok.
+
+%% ROLE-09（D-05 #9 / SEC-02）：owner 升降级的来源归属——升 owner 清空、
+%% 降级写 local；此后 OA 同步 role=member 不得撤销本地 admin。
+t_owner_attribution(#{conn := C, s4 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
+    ok = sync_ok(S, Cred, Org, <<"role-own-a">>, 1, [
+        #{ext => <<"role-own-p">>, name => <<"Owner Attr P">>, role => <<"member">>, mver => 1}
+    ]),
+    P = provision(S, Cred, Org, <<"role-own-p">>, [
+        #{ext => <<"role-own-p">>, mobile => <<"13900040001">>}
+    ]),
+    ?assertEqual(200, maps:get(status, P), {prov, P}),
+    OrgId = org_id(C, Sys, Org),
+    Uid = person_uid(C, Sys, <<"role-own-p">>),
+    ok = tx(C, fun(Conn) ->
+        {ok, granted} =
+            ?RR:grant_tx(Conn, OrgId, Uid, <<"integration_system">>, Sys, null),
+        ok = organization_owner_store:promote_target_tx(Conn, OrgId, Uid),
+        {ok, #{
+            <<"role">> := <<"owner">>,
+            <<"role_source_kind">> := null,
+            <<"role_source_id">> := null
+        }} = ?RR:effective_tx(Conn, OrgId, Uid),
+        ok = organization_owner_store:demote_previous_owner_tx(Conn, OrgId, Uid),
+        {ok, #{<<"role">> := <<"admin">>, <<"role_source_kind">> := <<"local">>}} =
+            ?RR:effective_tx(Conn, OrgId, Uid),
+        ok
+    end),
+    ok = sync_ok(S, Cred, Org, <<"role-own-b">>, 2, [
+        #{ext => <<"role-own-p">>, name => <<"Owner Attr P">>, role => <<"member">>, mver => 2}
+    ]),
+    {ok, #{
+        <<"role">> := <<"admin">>,
+        <<"role_source_kind">> := <<"local">>,
+        <<"role_source_id">> := null
+    }} = ?RR:effective_tx(C, OrgId, Uid),
+    ok.
+
 %%%===================================================================
 %%% Helpers — systems / sync / provision
 %%%===================================================================
@@ -468,6 +539,19 @@ org_id(C, Sys, Ext) ->
             [Sys, Ext]
         ),
     OrgId.
+
+pending_consumed(C, Sys, Ext) ->
+    #{<<"n">> := N} =
+        intbe02_http_support:one(
+            C,
+            <<
+                "SELECT count(*) AS n FROM enterprise_directory_pending_link"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_user_id=$2 AND consumed_at IS NOT NULL"
+            >>,
+            [Sys, Ext]
+        ),
+    N.
 
 person_uid(C, Sys, Ext) ->
     case

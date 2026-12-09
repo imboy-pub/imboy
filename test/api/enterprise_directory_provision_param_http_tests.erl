@@ -101,6 +101,12 @@ build_cases(State) ->
         end},
         {<<"INT-57-PARAM-020 C-state re-provision refreshes one pending row">>, fun() ->
             t_pending_refresh(State)
+        end},
+        {<<"INT-57-PARAM-021 cross-key repoint merges two pairings -> identity_conflict">>, fun() ->
+                t_pending_conflict(State)
+            end},
+        {<<"INT-57-PARAM-022 disabled source blocks consume, re-enable recovers">>, fun() ->
+            t_pending_revoked(State)
         end}
     ].
 
@@ -334,6 +340,12 @@ t_envelope_400(State) ->
             ],
             <<"extra">> => 1
             %% 信封多余键
+        },
+        %% external_user_id 含 NUL：PG text 不接受，必须信封 400 而非 500
+        #{
+            <<"persons">> => [
+                #{<<"external_user_id">> => <<"x", 0>>, <<"mobile">> => <<"13800000011">>}
+            ]
         }
     ],
     lists:foreach(
@@ -583,6 +595,129 @@ t_pending_refresh(State) ->
         ),
     ?assertEqual(1, maps:get(<<"c">>, Cnt)),
     ok.
+
+%% PARAM-021（SEC-03）：把 E1 重指到 U2 的手机号会合并两个活跃配对
+%% （E1↔U1 与 E2↔U2）——逐人 identity_conflict，整批 200、配对原样；
+%% 绝不 500、绝不静默改绑。
+t_pending_conflict(State) ->
+    U1 = 995931,
+    U2 = 995932,
+    M1 = <<"13800000071">>,
+    M2 = <<"13800000072">>,
+    E1 = <<"p3-dual-1">>,
+    E2 = <<"p3-dual-2">>,
+    seed_legacy_user(State, U1, <<"+86", M1/binary>>, 1),
+    seed_legacy_user(State, U2, <<"+86", M2/binary>>, 1),
+    seed_person(State, E1, <<"active">>),
+    seed_person(State, E2, <<"active">>),
+    R1 = post(State, persons([{E1, M1}]), <<"p3-k26">>),
+    ?assertEqual(
+        <<"link_required">>,
+        maps:get(<<"status">>, hd(maps:get(<<"items">>, json(R1)))),
+        {r1, R1}
+    ),
+    R2 = post(State, persons([{E2, M2}]), <<"p3-k27">>),
+    ?assertEqual(
+        <<"link_required">>,
+        maps:get(<<"status">>, hd(maps:get(<<"items">>, json(R2)))),
+        {r2, R2}
+    ),
+    R3 = post(State, persons([{E1, M2}]), <<"p3-k28">>),
+    ?assertEqual(200, maps:get(status, R3), {r3, R3}),
+    Item = hd(maps:get(<<"items">>, json(R3))),
+    ?assertEqual(<<"conflict">>, maps:get(<<"status">>, Item), {item, Item}),
+    ?assertEqual(<<"identity_conflict">>, maps:get(<<"code">>, Item), {item, Item}),
+    Conn = conn(State),
+    {ok, Rows} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT external_user_id, user_id FROM enterprise_directory_pending_link"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND consumed_at IS NULL AND external_user_id IN ($2,$3)"
+                " ORDER BY external_user_id"
+            >>,
+            [?SYS_ID, E1, E2]
+        ),
+    ?assertEqual(
+        [
+            #{<<"external_user_id">> => E1, <<"user_id">> => U1},
+            #{<<"external_user_id">> => E2, <<"user_id">> => U2}
+        ],
+        Rows
+    ),
+    ok.
+
+%% PARAM-022（SEC-04）：来源停用（org source enabled=false）后登录收尾
+%% 不得产生新 claim；恢复后下一次消费才落 claim（配对留活跃等恢复/过期）。
+t_pending_revoked(State) ->
+    Uid = 995933,
+    Ext = <<"p3-pend-rev">>,
+    Mobile = <<"13800000073">>,
+    Canon = <<"+86", Mobile/binary>>,
+    seed_legacy_user(State, Uid, Canon, 1),
+    seed_person(State, Ext, <<"active">>),
+    R = post(State, persons([{Ext, Mobile}]), <<"p3-k29">>),
+    ?assertEqual(
+        <<"link_required">>,
+        maps:get(<<"status">>, hd(maps:get(<<"items">>, json(R)))),
+        {r, R}
+    ),
+    Conn = conn(State),
+    Org = prov_org(State),
+    ok = set_org_source_enabled(Conn, Org, false),
+    try
+        ok = enterprise_directory_pending_link_logic:consume_for_user(Uid),
+        ?assertEqual(null, person_uid(Conn, Ext)),
+        ?assertEqual(1, pending_active(Conn, Ext))
+    after
+        ok = set_org_source_enabled(Conn, Org, true)
+    end,
+    ok = enterprise_directory_pending_link_logic:consume_for_user(Uid),
+    ?assertEqual(Uid, person_uid(Conn, Ext)),
+    ?assertEqual(1, pending_consumed(Conn, Ext)),
+    ok.
+
+set_org_source_enabled(Conn, Org, Enabled) ->
+    {ok, _} =
+        elib_pg:query(
+            Conn,
+            <<
+                "UPDATE enterprise_directory_organization_source SET enabled=$3"
+                " WHERE integration_system_id=$1 AND organization_id=$2"
+            >>,
+            [?SYS_ID, Org, Enabled]
+        ),
+    ok.
+
+person_uid(Conn, Ext) ->
+    {ok, [Row]} =
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT user_id FROM enterprise_source_person"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_user_id=$2"
+            >>,
+            [?SYS_ID, Ext]
+        ),
+    maps:get(<<"user_id">>, Row).
+
+pending_active(Conn, Ext) ->
+    pending_count(Conn, Ext, <<"consumed_at IS NULL">>).
+
+pending_consumed(Conn, Ext) ->
+    pending_count(Conn, Ext, <<"consumed_at IS NOT NULL">>).
+
+pending_count(Conn, Ext, Predicate) ->
+    Sql =
+        <<
+            "SELECT count(*)::int AS c FROM enterprise_directory_pending_link"
+            " WHERE source_kind='integration_system' AND source_id=$1"
+            " AND external_user_id=$2 AND "
+        >>,
+    {ok, [Row]} = elib_pg:query(Conn, <<Sql/binary, Predicate/binary>>, [?SYS_ID, Ext]),
+    maps:get(<<"c">>, Row).
 
 %%%===================================================================
 %%% Helpers

@@ -57,6 +57,7 @@ promote_member_tx(Conn, OrgId, UserId) ->
             Conn,
             <<
                 "UPDATE organization_member SET role='owner',"
+                "role_source_kind=NULL, role_source_id=NULL,"
                 "updated_at=CURRENT_TIMESTAMP WHERE organization_id=$1 AND user_id=$2"
                 " AND status='active' AND role IN ('admin','member')"
             >>,

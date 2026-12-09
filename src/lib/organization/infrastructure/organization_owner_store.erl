@@ -32,21 +32,26 @@ lock_member_with_account_tx(Conn, OrgId, Uid) ->
     one_tx(Conn, Sql, [OrgId, Uid]).
 
 %% 降级旧 owner：owner -> admin（deferred guard 在提交时以 owner_id 最终值裁决）。
+%% 归属显式写 'local'（D-05 #9 防复活不变量：owner 转移是本地治理决定，
+%% 不能被 OA 同步按旧来源归属再次撤销）。
 -spec demote_previous_owner_tx(any(), integer(), integer()) -> ok | {error, term()}.
 demote_previous_owner_tx(Conn, OrgId, Uid) ->
     Sql =
-        <<"UPDATE ", (member_table())/binary, " SET role = 'admin', updated_at = CURRENT_TIMESTAMP",
-            " WHERE organization_id = $1 AND user_id = $2",
+        <<"UPDATE ", (member_table())/binary,
+            " SET role = 'admin', role_source_kind = 'local', role_source_id = NULL,"
+            " updated_at = CURRENT_TIMESTAMP", " WHERE organization_id = $1 AND user_id = $2",
             " AND role = 'owner' AND status = 'active'">>,
     execute_one(Conn, Sql, [OrgId, Uid]).
 
 %% 升级新 owner：role -> owner（status 保持 active）。
+%% owner 行归属恒 (NULL,NULL)（D-05 结构模型），显式清空来源投影。
 %% 唯一索引 uq_organization_member_single_active_owner 保证此刻旧 owner 已降级。
 -spec promote_target_tx(any(), integer(), integer()) -> ok | {error, term()}.
 promote_target_tx(Conn, OrgId, Uid) ->
     Sql =
-        <<"UPDATE ", (member_table())/binary, " SET role = 'owner', updated_at = CURRENT_TIMESTAMP",
-            " WHERE organization_id = $1 AND user_id = $2",
+        <<"UPDATE ", (member_table())/binary,
+            " SET role = 'owner', role_source_kind = NULL, role_source_id = NULL,"
+            " updated_at = CURRENT_TIMESTAMP", " WHERE organization_id = $1 AND user_id = $2",
             " AND status = 'active' AND role IN ('admin','member')">>,
     execute_one(Conn, Sql, [OrgId, Uid]).
 
