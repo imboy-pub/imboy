@@ -505,7 +505,7 @@ login_success_response(Req, Data, PostVals, State) ->
         end,
     case Registration of
         ok ->
-            Data1 = enterprise_user_notice_logic:attach(Uid, Data),
+            Data1 = user_logic:attach_enterprise_notices(Uid, Data),
             case maps:get(jwt_purpose, State, human) of
                 web_human ->
                     case maps:get(<<"setting">>, Data1, undefined) of
