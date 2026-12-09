@@ -1289,18 +1289,21 @@
       "backend": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-relay2",
       "backend_branch": "work/pg30-relay2",
       "backend_baseline": "883c0b722",
-      "backend_head": "813f296e2",
+      "backend_head": "8822dff90",
       "journal": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboy-journal",
       "journal_branch": "work/pg30-c2g-journal",
       "journal_baseline": "27fc4b5",
-      "journal_head": "6a1106b",
-      "shared_deps": "/Users/leeyi/.codex/worktrees/pg30-closeout/deps-shared（imboy_journal 快进到 6a1106b，imboy-relay2/deps 为符号链接）"
+      "journal_head": "6e425e9",
+      "shared_deps": "/Users/leeyi/.codex/worktrees/pg30-closeout/deps-shared（imboy_journal 快进到 6e425e9，MACHINE_VERSION 27）"
     },
     "commits": [
       "29975e0b9 feat(pg30): admit C2G read, edit and revoke actions over the WAL",
       "038174961 feat(pg30): deliver committed C2G actions to the acting generation",
       "6a1106b feat(wal): replay committed C2G actions to a reconnecting device (Journal, MACHINE_VERSION 25 -> 26)",
-      "813f296e2 feat(pg30): replay committed C2G actions to a reconnecting device (Backend offline page + device receipt)"
+      "813f296e2 feat(pg30): replay committed C2G actions to a reconnecting device (Backend offline page + device receipt)",
+      "6e425e9 feat(s2c): accept guarded delete events with stable WAL receipts (Journal, MACHINE_VERSION 26 -> 27)",
+      "d8da7ef08 feat(pg30): order terminal S2C deletes through the WAL (entry + fan-out + PG projection)",
+      "8822dff90 test(s2c): classify every emitted action and gate the inventory"
     ],
     "verified": {
       "migrations_320_321_322": {
@@ -1312,7 +1315,9 @@
       },
       "journal": "OTP 28 与 OTP 29 各 70/70 eunit 通过（含新增 c2g_action_replay_is_generation_scoped_test 与 c2g_action_replay_survives_projection_checkpoint_test）",
       "backend": "C2G 四模块 26/26 通过：msg_journal_c2g_action_tests 13、msg_journal_c2g_action_delivery_tests 4、msg_journal_c2g_offline_tests 5、msg_journal_c2g_device_ack_tests 4",
-      "pre_commit": "gitleaks / compile-dialyze / erlfmt / conventional 全绿"
+      "pre_commit": "gitleaks / compile-dialyze / erlfmt / conventional 全绿",
+      "s2c_delete": "Journal 74/74（OTP 28 与 29，含 S2C delete 4 例）；Backend 新增 18 例 + C2G 既有 26 例全绿",
+      "s2c_inventory": "make s2c-inventory-check：85 条 action 全部有 class，64 个 produced literal 全覆盖；负例注入未分类 action 后 exit=1，撤销后 exit=0"
     },
     "design_notes": [
       "动作事件必须带 group_replay_until_ms：否则 c2gact: 分区落到 group_reclaim_limit/4 的兜底分支（直接返回投影 checkpoint），投影一确认正文即被回收，离线动作页永远为空。",
@@ -1323,9 +1328,9 @@
       "动作帧沿用 legacy wire 形状（message_read_sync / message_revoke / message_edit），action_seq 与 conv_seq 严格分开。"
     ],
     "open": {
-      "pg_business_projection": "动作的 PG 业务读模型投影未完成：read 游标应落 group_ds:mark_read（依赖 msg_c2g_timeline 行，而该行本身由同一消费者投影，存在跨分区顺序问题，需要显式排序或补偿设计，不能best-effort 静默跳过）；revoke/edit 应生成业务消息行（legacy 走 stage_and_deliver_group_action）。当前仅落 c2g_action_journal 审计表。",
+      "pg_business_projection": "C2G 动作（read/revoke/edit）的 PG 业务投影仍未做：read 游标要落 msg_read/group 游标，revoke/edit 要更新 msg_c2g，而 c2gact: 与 c2g: 是两套序号，目标消息可能尚未投影。S2C 删除的投影已完成（msg_journal_s2c_delete_projection，投影事务内删行）。",
       "legacy_pg_path": "C2G read/edit/revoke 的旧 PG 写入路径（msg_c2g_logic:c2g_read / handle_group_action）与剩余业务开关尚未关闭。",
-      "s2c_223": "尚未对照 #223 核完剩余可靠 S2C / C2C Action / C2S ACK；Journal work/pg30-candidate 的 9d2e1b6 独有 S2C 仍未整合（imboy_journal.erl、imboy_journal_wal_machine.erl 两处冲突）。",
+      "s2c_223": "9d2e1b6 已整合到 work/pg30-c2g-journal（6e425e9），S2C 删除入口与投影已 WAL 化；#223 的机器可读矩阵与门禁已建（8822dff90）。仍开放：运行时插件注册/HTTP/定时入口产生的 action 无字面量可扫；每个 durable 类缺少停库实证。",
       "candidate_binding": "Backend / Journal / Flutter 尚未绑定同一候选；Dialyzer 缺 .imboy.plt；集成门禁未跑。",
       "outage_acceptance": "前置门禁未全绿，尚未启动单轮 >=1800 秒统一停库验收。"
     },
