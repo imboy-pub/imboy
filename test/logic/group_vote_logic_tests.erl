@@ -150,6 +150,7 @@ cast_vote_single_choice_test_() ->
                 {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
                     {error, not_found}
                 end},
+                {'lock_open_vote_tx', 2, fun(_Conn, <<"vote123">>) -> ok end},
                 {'list_options_by_vote_id', 1, fun(_VoteId) ->
                     {ok, [
                         #{<<"option_id">> => <<"opt1">>},
@@ -187,6 +188,7 @@ cast_vote_multiple_choice_test_() ->
                 {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
                     {error, not_found}
                 end},
+                {'lock_open_vote_tx', 2, fun(_Conn, <<"vote123">>) -> ok end},
                 {'list_options_by_vote_id', 1, fun(_VoteId) ->
                     {ok, [
                         #{<<"option_id">> => <<"opt1">>},
@@ -340,6 +342,7 @@ update_vote_success_test_() ->
                         #{<<"option_id">> => <<"opt2">>}
                     ]}
                 end},
+                {'lock_open_record_vote_tx', 2, fun(_Conn, 3001) -> ok end},
                 {'update_record_tx', 3, fun(_Conn, _RecordId, _Data) ->
                     {ok, 1}
                 end}
@@ -409,6 +412,7 @@ cancel_vote_success_test_() ->
                 {'find_by_vote_id', 1, fun(_VoteId) ->
                     {ok, #{<<"status">> => 1, <<"end_at">> => null}}
                 end},
+                {'lock_open_record_vote_tx', 2, fun(_Conn, 3001) -> ok end},
                 {'delete_record_tx', 2, fun(_Conn, _RecordId) ->
                     {ok, 1}
                 end}
