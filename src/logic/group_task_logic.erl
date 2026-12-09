@@ -193,38 +193,36 @@ assignment_failure() ->
 %% @return ok | {error, Reason}
 -spec assign(integer(), [integer()], integer()) ->
     ok | {error, binary(), integer()}.
-assign(TaskId, UserIds, CurrentUid) when
-    is_integer(TaskId), TaskId > 0, is_list(UserIds), is_integer(CurrentUid), CurrentUid > 0
+assign(TaskId, [], _CurrentUid) when is_integer(TaskId), TaskId > 0 ->
+    {error, <<"成员列表不能为空"/utf8>>, ?ERR_BAD_REQUEST};
+assign(TaskId, [_ | _] = UserIds, CurrentUid) when
+    is_integer(TaskId), TaskId > 0, is_integer(CurrentUid), CurrentUid > 0
 ->
-    case length(UserIds) of
-        0 ->
-            {error, <<"成员列表不能为空"/utf8>>, ?ERR_BAD_REQUEST};
-        _ ->
-            case group_task_ds:find_by_id(TaskId) of
-                {ok, Task} ->
-                    CreatorId = maps:get(<<"creator_id">>, Task, 0),
-                    case CreatorId of
-                        CurrentUid ->
-                            GroupId = maps:get(<<"group_id">>, Task, 0),
-                            case validate_assignees(GroupId, UserIds) of
-                                ok ->
-                                    TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
-                                    % 批量插入作业分配（T7：逐条检查结果，归档 980 fail-fast）
-                                    assign_users(TaskIdStr, UserIds);
-                                {error, _} ->
-                                    {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
-                                        ?ERR_TASK_PERMISSION_DENIED}
-                            end;
-                        _ ->
-                            {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
-                                ?ERR_TASK_PERMISSION_DENIED}
-                    end;
-                {error, not_found} ->
-                    {error, imboy_error:error_msg(?ERR_TASK_NOT_FOUND), ?ERR_TASK_NOT_FOUND}
-            end
-    end;
+    assign_loaded_task(group_task_ds:find_by_id(TaskId), UserIds, CurrentUid);
+
 assign(_TaskId, _UserIds, _CurrentUid) ->
     {error, imboy_error:error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST}.
+
+assign_loaded_task({ok, Task}, UserIds, CurrentUid) ->
+    CreatorId = maps:get(<<"creator_id">>, Task, 0),
+    GroupId = maps:get(<<"group_id">>, Task, 0),
+    case CreatorId =:= CurrentUid of
+        false ->
+            {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED), ?ERR_TASK_PERMISSION_DENIED};
+        true ->
+            assign_validated_task(Task, GroupId, UserIds)
+    end;
+assign_loaded_task({error, not_found}, _UserIds, _CurrentUid) ->
+    {error, imboy_error:error_msg(?ERR_TASK_NOT_FOUND), ?ERR_TASK_NOT_FOUND}.
+
+assign_validated_task(Task, GroupId, UserIds) ->
+    case validate_assignees(GroupId, UserIds) of
+        ok ->
+            TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
+            assign_users(TaskIdStr, UserIds);
+        {error, _} ->
+            {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED), ?ERR_TASK_PERMISSION_DENIED}
+    end.
 
 -spec validate_assignees(integer(), [integer()]) -> ok | {error, term()}.
 validate_assignees(GroupId, UserIds) when is_integer(GroupId), GroupId > 0 ->
