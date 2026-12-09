@@ -196,33 +196,37 @@ assignment_failure() ->
 assign(TaskId, UserIds, CurrentUid) when
     is_integer(TaskId), TaskId > 0, is_list(UserIds), is_integer(CurrentUid), CurrentUid > 0
 ->
-    case length(UserIds) of
-        0 ->
+    case UserIds of
+        [] ->
             {error, <<"成员列表不能为空"/utf8>>, ?ERR_BAD_REQUEST};
-        _ ->
-            case group_task_ds:find_by_id(TaskId) of
-                {ok, Task} ->
-                    CreatorId = maps:get(<<"creator_id">>, Task, 0),
-                    case CreatorId of
-                        CurrentUid ->
-                            GroupId = maps:get(<<"group_id">>, Task, 0),
-                            case first_non_member(GroupId, UserIds) of
-                                none ->
-                                    TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
-                                    % 批量插入作业分配（T7：逐条检查结果，归档 980 fail-fast）
-                                    assign_users(TaskIdStr, UserIds);
-                                _Uid ->
-                                    {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
-                                        ?ERR_TASK_PERMISSION_DENIED}
-                            end;
-                        _ ->
-                            {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
-                                ?ERR_TASK_PERMISSION_DENIED}
-                    end;
-                {error, not_found} ->
-                    {error, imboy_error:error_msg(?ERR_TASK_NOT_FOUND), ?ERR_TASK_NOT_FOUND}
-            end
+        [_ | _] ->
+            assign_task_members(TaskId, UserIds, CurrentUid)
     end;
+assign_task_members(TaskId, UserIds, CurrentUid) ->
+    case group_task_ds:find_by_id(TaskId) of
+        {ok, Task} -> authorize_task_assignees(Task, UserIds, CurrentUid);
+        {error, not_found} ->
+            {error, imboy_error:error_msg(?ERR_TASK_NOT_FOUND), ?ERR_TASK_NOT_FOUND}
+    end.
+
+authorize_task_assignees(Task, UserIds, CurrentUid) ->
+    CreatorId = maps:get(<<"creator_id">>, Task, 0),
+    case CreatorId =:= CurrentUid of
+        false -> task_assignment_denied();
+        true ->
+            GroupId = maps:get(<<"group_id">>, Task, 0),
+            case first_non_member(GroupId, UserIds) of
+                none ->
+                    TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
+                    assign_users(TaskIdStr, UserIds);
+                _Uid ->
+                    task_assignment_denied()
+            end
+    end.
+
+task_assignment_denied() ->
+    {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED), ?ERR_TASK_PERMISSION_DENIED}.
+
 assign(_TaskId, _UserIds, _CurrentUid) ->
     {error, imboy_error:error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST}.
 
