@@ -28,6 +28,7 @@
 -include_lib("kernel/include/logger.hrl").
 -include("common.hrl").
 -include("imboy_const.hrl").
+-include("group_role.hrl").
 -include("error_code.hrl").
 
 %% ===================================================================
@@ -91,7 +92,7 @@ with_publication_members(Conn, Gid, Uid, Write) ->
                         <<"journal_epoch">> := Epoch
                     } <- Members,
                     Member =:= Uid,
-                    Role =:= ?GROUP_ROLE_OWNER_INT orelse Role =:= ?GROUP_ROLE_ADMIN_INT
+                    ?IS_ADMIN_ROLE(Role)
                 ]
             of
                 [Epoch] ->
