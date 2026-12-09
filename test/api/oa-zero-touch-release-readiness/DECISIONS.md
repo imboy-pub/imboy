@@ -36,7 +36,8 @@
 ## RR-D06 · RUN 终态：交付审计，不批准投产
 
 - 决策：本 RUN 只交付审计/方案/演练准备，**不** push、不合并远程 main、不部署生产、不执行生产迁移、不接真实客户 OA、不发真实短信。
-- P08 结论：A=YES（本地研发）、B=NO（远程 CI 3 红未复跑）、C=CONDITIONAL、D=NOT YET、E=YES（8 项决策）、F=CONDITIONAL、G=**NO**。
+- P08 结论（2026-12-09 审计当时）：A=YES（本地研发）、B=NO（远程 CI 3 红未复跑）、C=CONDITIONAL、D=NOT YET、E=YES（8 项决策）、F=CONDITIONAL、G=**NO**。
+  - 后续更新（RR-D07/CP-RR-05）：B 已更新为**后端 YES（run `48268112115` 13/13）；Flutter PENDING（run `48263336080` 收口中）**；D 在属主拍板后为 ACCEPTED WITH CONDITIONS。
 - 影响：任何「可上线」解读均超出本 RUN 证据；后续须按 P08 §9 顺序关闭阻断项。
 
 ## RR-D07 · 属主决策记录（2026-12-09）
@@ -50,9 +51,9 @@
 | RR-DEC-05 P01 | **A 维护窗口直接跑 320**；仍需生产规模采集 + 备份恢复演练 |
 | RR-DEC-06 X-01 | **后端回退查裸号**（已实现，见 RR-D09） |
 | RR-DEC-07 X-02 | **允许 Web 消费**（后端已放开；Web 当前无手机验证码入口，实际不可达） |
-| RR-DEC-08 CI push | **授权后执行**（当前仍未 push） |
+| RR-DEC-08 CI push | **已执行（2026-12-09，属主授权 push）**：分支 tip `0ce4ff56c` 已推三远端；Backend CI `48268112115` 13/13 绿；未开 PR、未合并/推送 main |
 
-## RR-D08 · SEC-13 A+通知+特权补偿实施设计（待实现）
+## RR-D08 · SEC-13 A+通知+特权补偿实施设计（已实现：`5af9f0768`、`322d3fdaf`、`0ce4ff56c`；Flutter `eb8e0701c`）
 
 - **映射层**：INT-02 保持 A（已实现行为不变）；不新增本人确认。
 - **通知层（SEC-10b）**：

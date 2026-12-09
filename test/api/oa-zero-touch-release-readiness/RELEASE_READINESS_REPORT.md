@@ -5,7 +5,7 @@
 - 后端版本：`1.0.0-alpha.86`
 - 评审时间：2026-12-09（UTC+8）
 - 评审范围：P00 CI、P01 迁移、P02 过期撤权、P03 安全残余、P04 Runbook、P05 联调、P06 UAT、P07 跨仓
-- 纪律：未 push、未开 PR、未合并远程 main、未部署生产、未接真实客户 OA、未发真实短信。
+- 纪律：审计阶段未 push；属主 `授权 push` 后仅推送分支（tip `0ce4ff56c`），未开 PR、未合并/推送远程 main、未部署生产、未接真实客户 OA、未发真实短信。
 - **本报告不把「本地测试通过」写成「客户 UAT 通过」，也不把「文档完成」写成「可无风险投产」。**
 
 ---
@@ -14,21 +14,23 @@
 
 ### A. 研发交付是否完成？
 
-**YES（代码与本地验收完成）**，但 CI 修复提交仅在本地面审分支。
+**YES（代码与本地验收完成；分支已 push，后端远程 CI 全绿）。**
 
 - OA Zero-Touch 代码、迁移 320、INT-57、覆盖率门禁均在 main（`9eb06e670` 为祖先）。
 - V2.1 既有 175 项专项测试证据保留；本 RUN 复跑 96 个聚焦用例全部 PASS。
 - 本 RUN 发现并修复 3 个属于本次交付的 CI 回归（文件尺寸、elvis、dialyzer），提交 `56de2ec1e`/`cba129057`，本地等价门禁全绿。
-- 未 push/未合并；代码内容以本地分支 `audit/oa-zero-touch-release-readiness` 为准。
+- 已 push 分支 `audit/oa-zero-touch-release-readiness`（tip `0ce4ff56c`，属主授权）；未开 PR、未合并远程 main。
 
 ### B. GitHub CI 是否全部通过？
 
-**NO。**
+**YES（后端）/ PENDING（Flutter）。**
 
 - 审计基线 `ebd4b61fb` 的 34 个 check：29 success、**3 failure**、2 skipped。
 - 失败：Architecture gates（尺寸）、Erlang lint（elvis NEW=16）、Dialyzer baseline（NEW=4），均归因于本次 OA 交付。
-- 修复树在本地通过等价门禁（ratchet PASS、elvis 0 NEW、dialyzer 188/0/1），但**未 push，远程复跑无证据**。
-- 因此结论 B 必须为 **NO**；在看到远程 CI 全绿之前，不得写成「CI 全部通过」。
+- 修复后 push 分支 tip `0ce4ff56c` 并 `workflow_dispatch` 复跑：**Backend CI `48268112115` 13/13 全绿**；imboy Quality Gate `48268122148`、Security Scan `48268131650`、API Contract Gate `48268139776`、SBOM `48268148788` 全部 success。
+- 3 个原失败在远程复跑中全部消失；未删除断言或放宽门禁。
+- 不计 PASS：DCO check（分支 dispatch 下 skipped）、OpenAPI breaking check（无 PR base 时 skipped）；提交均带 sign-off。
+- Flutter：`imboyapp` run `48263336080` @ `eb8e0701c` 的 quality/contract/security 与 Linux/Web 腿已绿，macOS/iOS 腿收口中；收口后 B 的 Flutter 半边方可置 YES。
 
 ### C. 数据库 Migration 是否具备生产执行条件？
 
@@ -57,7 +59,7 @@
 
 ### E. 是否需要属主决策？
 
-**YES（已给出 7 项；SEC-13 已选 A+补偿；CI push 仍待明确授权）。** 见 §3 与 DECISIONS RR-D07。
+**YES（8 项已全部拍板；SEC-13 已选 A+补偿；push 已授权并完成）。** 见 §3 与 DECISIONS RR-D07。
 
 ### F. 是否可以进入广州客户 UAT？
 
@@ -72,10 +74,10 @@
 **NO。**
 
 阻断项（全部关闭才可投产）：
-1. 远程 CI 全绿（当前基线 3 红，修复未 push/未复跑）；
+1. ~~远程 CI 全绿~~（已闭合：后端 `48268112115` 13/13；Flutter 收口中）；
 2. 迁移生产规模验证 + 窗口/改写决策 + 备份恢复演练；
 3. 广州 OA 联调 PASS + 真实数据验证 + 真实短信验证；
-4. SEC-10/10b/13、P02 过期策略的属主决策已给出；SEC-10b 通知、存量 admin 补偿/可选 C、监控规则（P10）尚未实现；
+4. SEC-10/10b/13、P02 过期策略的属主决策已给出；SEC-10b 通知、存量 admin 补偿/可选 C、INT-02 监控日志已实现（P10），仅剩部署侧监控告警规则配置；
 5. 跨仓 X-01 已实现、X-02 已放开（Web 当前无手机验证码入口，实际不可达）；仍需真机/真实短信验收；
 6. 生产部署批准与回滚演练（本 RUN 未获批准）。
 
@@ -87,7 +89,7 @@
 |---|---|---|
 | 1. 代码实现 | **DONE** | OA 代码/迁移 320/INT-57 在 main；本 RUN 修复 2 笔本地提交 |
 | 2. 本地自动化测试 | **PASS** | 本 RUN 96 个聚焦用例；既有 175 项全集证据保留 |
-| 3. GitHub CI | **NOT PASS** | `ebd4b61fb` 29 success / 3 failure / 2 skipped；修复树未 push |
+| 3. GitHub CI | **PASS（后端）/ PENDING（Flutter）** | `0ce4ff56c`：Backend CI 13/13 + Quality/Security/Contract/SBOM 全绿；Flutter `48263336080` macOS/iOS 收口中 |
 | 4. Migration 生产规模验证 | **NOT VERIFIED** | 仅空表 + 合成 1M 行代理；生产行数未知 |
 | 5. 跨端联调 | **NOT TESTED** | P07 仅静态审查；未真机/未 Web 会话 |
 | 6. 客户 OA UAT | **NOT TESTED** | P06 24 项全部 NOT_TESTED；未接真实 OA |
@@ -117,7 +119,7 @@
 - 失败归属：全部本交付回归；修复 `56de2ec1e`（9 文件，尺寸/elvis）+ `cba129057`（2 文件，dialyzer）。
 - 本地等价门禁：file-size ratchet PASS（router 2953、passport 1515）；elvis 0 NEW；dialyzer GREEN（188 KNOWN/0 NEW/1 GONE）；release manifest 14/14；coverage 499/58/492；flatten/aggregate up-to-date。
 - 本 RUN 复跑：param 22、E2E 7、idempotency 5、role 10、binding 6、passport 10、sync 15、source read 20、directory admin 1 = **96 PASS**。
-- 限制：本机 OTP 29 vs CI OTP 28；4 条 dialyzer NEW 指纹修复前与 CI 日志逐字一致。
+- 远程复验（push 后）：`0ce4ff56c` → Backend CI `48268112115` 13/13 success；Quality `48268122148`、Security `48268131650`、Contract `48268139776`、SBOM `48268148788` 全 success；原 3 红全部消失。
 
 ## 5. 迁移证据（P01）
 
@@ -142,7 +144,7 @@
 
 ## 8. 残余阻断与风险（按投产影响排序）
 
-1. 远程 CI 3 红未复跑（B=NO）。
+1. ~~远程 CI 3 红~~（已闭合：后端 13/13 绿；Flutter 收口中）。
 2. 迁移生产规模/窗口/备份未闭环（C=CONDITIONAL）。
 3. OA 硬前提未确认 + 客户 UAT 未执行（F=CONDITIONAL，G=NO）。
 4. SEC-10/10b/13 + 过期策略未获属主决策（D=NOT YET）。
@@ -154,7 +156,7 @@
 ## 9. 下一步（建议顺序）
 
 1. **属主审阅本报告 + 8 项决策**（§3）。
-2. 若授权：push `audit/oa-zero-touch-release-readiness` 修复提交并复跑 CI，闭合结论 B。
+2. ~~push 修复提交并复跑 CI，闭合结论 B~~（已完成：后端 13/13 绿）。
 3. 生产只读采集 `organization_member` 规模；按 P01 §10 决定迁移路径；做备份恢复演练。
 4. OA 书面确认 P05 硬前提；部署 staging；执行 P06 JT-01..JT-18。
 5. 关闭 SEC-10/10b/13、X-01/X-02 或书面接受；实施 P02 B（如需）。
@@ -164,7 +166,7 @@
 
 ## 10. 结论一句话
 
-**研发交付已完成且本地验证通过；但 GitHub CI 未全绿、迁移生产条件未闭环、客户 UAT/真实短信未执行、多项安全与产品决策待属主拍板——因此当前不能生产投产，也不应把本报告解读为“可无风险上线”。**
+**研发交付已完成且本地验证通过，后端远程 CI 已全绿；但 Flutter macOS/iOS 腿在收口、迁移生产条件未闭环、客户 UAT/真实短信未执行——因此当前不能生产投产，也不应把本报告解读为“可无风险上线”。**
 
 ---
 
@@ -192,7 +194,7 @@
 | `c96d32d5c` | P01 迁移方案 + P02 过期策略 + P03 安全残余 |
 | `b73e71a10` | P04 Runbook + P05 联调清单 + P06 UAT 矩阵 + P07 跨仓 + P08 最终评审 |
 
-> 全部未 push、未开 PR、未合并远程 main。
+> 审计阶段全部未 push、未开 PR、未合并远程 main；属主授权后分支已 push 并完成远程 CI 复验（附录 C / §1.B）。
 
 ## 附录 C · Post-P08 变更（2026-12-09）
 
@@ -205,4 +207,4 @@
 - P10：迁移 321 + 登录投递 + pending-link 关联通知 + 存量 admin 通知/审计/可选 C（默认关闭）+ INT-02 映射监控；E2E 7/7（含通知）、ROLE 11/11（含存量 admin/可选 C）、param 22/22、identity bind 17/17、sync 15/15、idempotency 5/5、passport 10/10。
 - APP：登录后通知弹窗；`flutter analyze` 零问题；真机运行时未验证。
 - 回归：elvis 0 NEW；dialyzer 188 KNOWN / 0 NEW / 1 GONE；迁移门禁 PASS（630 文件/315 组）。
-- 仍待：部署侧监控告警规则配置、真机/真实短信验证、push 授权与远程 CI 复跑、生产迁移条件（320+321）、OA UAT。
+- 仍待：部署侧监控告警规则配置、真机/真实短信验证、Flutter CI 收口、main 合入/推送授权、生产迁移条件（320+321）、OA UAT。

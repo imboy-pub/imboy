@@ -60,3 +60,16 @@
 - P10 已实现：`5af9f0768`（迁移 321 notice + 登录投递 + 关联/admin 通知 + 可选 C + 监控日志）；Flutter `e0b8ad0bc`（登录后弹窗，analyze 零问题，真机未验证）
 - 回归：E2E 7/7、ROLE 11/11、param 22/22、identity bind 17/17、sync 15/15、idempotency 5/5、passport 10/10；elvis 0 NEW；dialyzer 188/0/1；迁移门禁 PASS
 - 待完成：部署侧监控告警规则、真机/真实短信、push 授权 + 远程 CI、生产迁移 320+321、OA UAT
+
+## CP-RR-05 · push + 远程 CI 复验（Post-P08，属主授权后）
+
+- 属主授权：`授权 push`（仅分支；未授权 PR/合并远程 main）
+- 分支推送：`audit/oa-zero-touch-release-readiness` tip `0ce4ff56c`（github/gitee/gitcode）
+- 远程复验（`workflow_dispatch`，因 push 工作流只在 main/dev 触发）：
+  - Backend CI `48268112115`：**13/13 success**（Compile 27.3/28/29、Debian EUnit、Dialyzer 0 NEW、E2EE、Quick Reply、Moment、Xref、部署配置、P5 manifest）
+  - imboy Quality Gate `48268122148`、Security Scan `48268131650`、API Contract Gate `48268139776`、SBOM `48268148788`：全部 success
+  - 审计基线 3 红（Architecture/elvis/dialyzer）在 tip 全部消失；未改基线/门禁/断言
+  - DCO 与 OpenAPI breaking 在分支 dispatch 下 skipped，不计 PASS
+- Flutter：`imboyapp` 分支 `feat/oa-enterprise-notice-20261209` tip `eb8e0701c` 已 push；run `48263336080` quality/contract/security 与 Linux/Web 腿绿，macOS/iOS 腿收口中
+- 结论 B 更新：**后端 YES（13/13）；Flutter PENDING（收口中）**
+- 未执行：main 合并、PR、远程 main 推送（仍需属主单独授权）

@@ -4,8 +4,8 @@
 - 审计时间（UTC+8）：2026-12-09
 - 仓库：`/Users/leeyi/project/imboy.pub/imboy`
 - 审计基线：`ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`
-- 审计方式：只读核对 + 本地等价门禁复跑；**未 push、未开 PR、未合并远程 main**
-- 结论摘要：审计基线在 GitHub 上 **3 个 check 失败**（Architecture / Elvis / Dialyzer），全部归因于本次 OA Zero-Touch 交付；已在独立分支修复（本地提交 `56de2ec1e`、`cba129057`），本地等价门禁全绿。远程 CI 复验需要 push，按纪律未执行。
+- 审计方式：只读核对 + 本地等价门禁复跑；属主授权 push 后已用 `workflow_dispatch` 复跑远程 CI（§7）；未开 PR、未合并远程 main
+- 结论摘要：审计基线在 GitHub 上 **3 个 check 失败**（Architecture / Elvis / Dialyzer），全部归因于本次 OA Zero-Touch 交付；已在独立分支修复（本地提交 `56de2ec1e`、`cba129057`），本地等价门禁全绿。**push 后远程复验已通过**：分支 tip `0ce4ff56c` 的 Backend CI 13/13 绿，Quality/Security/API Contract/SBOM 全绿（§7），结论 B 更新为 YES（后端）。
 
 ---
 
@@ -195,4 +195,24 @@ NEW enterprise_source_person_repo.erl|Unknown type enterprise_source_scope:scope
 4. 本机 Elvis 为 5.0.4（CI pin 5.0.3）；按 `.qa/elvis-baseline.tsv` 的文件/规则计数比较，7 个 OA 文件全部回到基线内（0 NEW）；远端 5.0.3 复跑仍是最终证据。
 5. 未通过删除断言、放宽门禁或修改基线完成变绿；Elvis 与 Dialyzer 基线均未改动。
 
-**P00 结论：现场完整、交付内容在 main、CI 三个失败均属本交付且已修复并通过本地等价门禁；远程 CI 复验待 push 窗口。**
+**P00 结论：现场完整、交付内容在 main、CI 三个失败均属本交付且已修复；push 后远程复验通过（§7），结论 B 闭合为 YES（后端）。**
+
+---
+
+## 7. Post-push 远程 CI 复验（2026-12-09，属主授权 push 后）
+
+> 本仓 push 工作流仅在 `main`/`dev` 触发，分支复验使用 `workflow_dispatch` 手动触发。以下 run 均针对分支 tip `0ce4ff56c`（含 `ebd4b61fb` 之后的全部修复与 P10 增量）。
+
+| Workflow | Run ID | 结果 | 关键内容 |
+|---|---|---|---|
+| Backend CI | `48268112115` | **success** | 13/13 jobs：P5 manifest、Debian 13 compile+core EUnit、Deployment Config、Compile Gate 27.3/28/29、Cleanup DB Bootstrap、Dialyzer 0 NEW、E2EE（security-gate+eunit）、Quick Reply PG、Moment EUnit、Xref 0 allowed |
+| imboy Quality Gate | `48268122148` | **success** | Architecture/文件尺寸/silent-catch/elvis/Repository hygiene/Governance |
+| Security Scan | `48268131650` | **success** | |
+| API Contract Gate | `48268139776` | **success** | 合同/覆盖率/OpenAPI |
+| SBOM Diff Report | `48268148788` | **success** | |
+
+- 复验链：`ebd4b61fb`（3 红）→ `7f2557dda`（Quality/Security/Contract/SBOM 首次全绿）→ `0ce4ff56c`（E2EE boundary 修复后 Backend CI 13/13 全绿）。
+- 审计基线的 3 个失败（Architecture/elvis/dialyzer）在 tip 远程复跑中全部消失。
+- **不计 PASS**：DCO check 在分支 dispatch 下 `skipped`（非 PR 事件）、OpenAPI breaking check 无 PR base 时 `skipped`；两者不作为通过证据，提交均带 sign-off。
+- 未删除断言、未放宽基线、未修改治理规则；全部变绿均来自代码修复（提交清单见 §4 与 EVIDENCE_INDEX EVD-RR-006/024）。
+- Flutter 侧复验另见 `imboyapp` run `48263336080`（@ `eb8e0701c`）：quality/contract/security 与 Linux/Web 腿已绿，macOS/iOS 腿收口中（不阻塞后端 B 结论）。

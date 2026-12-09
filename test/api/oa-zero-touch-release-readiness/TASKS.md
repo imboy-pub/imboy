@@ -2,7 +2,7 @@
 
 | ID | 任务 | 交付物 | 状态 | 证据/备注 |
 |---|---|---|---|---|
-| P00 | 恢复现场、核对 main、GitHub Actions 全量核验、CI 回归修复 | `CI_AUDIT.md` | DONE（本地） | EVD-RR-001..007；3 红全部定性为本交付并修复 |
+| P00 | 恢复现场、核对 main、GitHub Actions 全量核验、CI 回归修复 | `CI_AUDIT.md` | DONE（远程复验通过） | EVD-RR-001..007/024；3 红全部定性为本交付并修复；`48268112115` 13/13 绿 |
 | P01 | Migration 00000320 生产部署评估 | `MIGRATION_000320_DEPLOYMENT_PLAN.md` | DONE | EVD-RR-008..010；空表 up/down/up + 55P03/dirty/force 恢复 + 合成规模 |
 | P02 | OA 管理员授权过期与撤权策略 | `ADMIN_GRANT_EXPIRY_POLICY.md` | DONE | EVD-RR-011；A/B 对比，推荐 B（定时幂等+懒触发），未改生产行为 |
 | P03 | 安全残余风险专项审计 | `SECURITY_RESIDUAL_RISKS.md` | DONE | EVD-RR-012；SEC-10/10b/11/12/13 + R1..R8 |
@@ -24,4 +24,4 @@
 | P00-4 | 3 个失败根因与归属 | DONE | 均属本交付回归 |
 | P00-5 | 修复（不放宽门禁） | DONE | `56de2ec1e`、`cba129057` |
 | P00-6 | 本地等价门禁 + 聚焦回归 | DONE | 尺寸/elvis/dialyzer/合同门 + 96 tests |
-| P00-7 | 远程 CI 复验 | BLOCKED（纪律：不 push） | 待 push 窗口 |
+| P00-7 | 远程 CI 复验 | **DONE** | push 后 `workflow_dispatch`：Backend CI `48268112115` 13/13；Quality/Security/Contract/SBOM 全绿 |
