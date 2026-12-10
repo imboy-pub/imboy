@@ -102,6 +102,15 @@ apply_provision(Conn, Ctx, Key, Scope, OrgId, Body) ->
     Persons = maps:get(<<"persons">>, Body),
     Items = lists:map(fun(P) -> provision_person(Conn, Scope, P) end, Persons),
     Linked = length([I || I <- Items, maps:get(<<"status">>, I, none) =:= <<"linked">>]),
+    LinkRequired =
+        length([I || I <- Items, maps:get(<<"status">>, I, none) =:= <<"link_required">>]),
+    MobileAmbiguous =
+        length([I || I <- Items, maps:get(<<"code">>, I, none) =:= <<"mobile_ambiguous">>]),
+    %% SEC-10 手机号探测防护：结局计数走监控（ETS/metric，失败不阻塞批次）。
+    {Kind, SourceId} = enterprise_source_scope:parts(Scope),
+    enterprise_security_monitor:provision_outcomes(
+        Kind, SourceId, OrgId, LinkRequired, MobileAmbiguous
+    ),
     Response =
         jsone:encode(#{
             <<"items">> => Items,
@@ -118,7 +127,9 @@ apply_provision(Conn, Ctx, Key, Scope, OrgId, Body) ->
                 detail =>
                     (enterprise_internal_auth:audit_detail(Ctx))#{
                         <<"linked">> => Linked,
-                        <<"total">> => length(Items)
+                        <<"total">> => length(Items),
+                        <<"link_required">> => LinkRequired,
+                        <<"mobile_ambiguous">> => MobileAmbiguous
                     }
             })
         ),

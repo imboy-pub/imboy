@@ -219,23 +219,43 @@ SELECT * FROM pg_locks WHERE locktype='advisory';
 2. 记录 §7.1 基线。
 3. 备份 + 验证。
 4. 执行迁移（仅允许单实例；`imboy_migrate:migrate/1` 或发布脚本的迁移步骤）：
-   - 预期：日志 `applying up 320` → `applied up 320` → `all migrations applied`；耗时以实测为准。
-5. 立即执行 §8.3 后置校验。
+   - 迁移链按序 **320 → 321**（一次 `migrate/1` 连续应用；321 见 §11）。
+   - 预期：日志 `applying up 320` → `applied up 320` → `applying up 321` →
+     `applied up 321` → `all migrations applied`；耗时以实测为准。
+5. 立即执行 §8.3 后置校验（320 与 321 各自断言）。
 6. 启动新代码（若采用停旧启新）。
-7. 冒烟：手机号验证码登录、企业上下文、OA 目录读、INT-57 单条 `link_required`（合成数据）。
+7. 冒烟：手机号验证码登录、企业上下文、OA 目录读、INT-57 单条 `link_required`（合成数据）、登录响应 `enterprise_notices`（321 面）。
 8. 解冻 OA 写入；观察 30 分钟。
 
 ### 8.3 后置一致性校验
 
 ```sql
-SELECT version, dirty FROM schema_migrations;                  -- 320,false
+SELECT version, dirty FROM schema_migrations;                  -- 最终必须 321,false（320→321 全应用）
+-- history：同时含 320 与 321、无乱序、行数与已应用迁移数一致
+SELECT version FROM schema_migrations_history WHERE version IN (320,321) ORDER BY version;
 SELECT count(*) FROM organization_member WHERE role='admin' AND role_source_kind IS NULL; -- 迁移刚完成时应为 0
 SELECT count(*) FROM organization_member WHERE role='admin' AND role_source_kind='local'; -- 应等于迁移前 A
 SELECT count(*) FROM organization_member_role_grant;           -- 迁移刚完成时应为 0
 SELECT count(*) FROM enterprise_directory_pending_link;        -- 迁移刚完成时应为 0
 -- 结构（与 §4.1 同一组断言）
 ```
-应用侧：`/api/internal/v1/directory/sync` 只读探测、企业上下文读取、短信登录成功。
+
+321 专属断言：
+
+```sql
+-- 表/索引/约束存在
+SELECT to_regclass('public.enterprise_user_notice');                       -- 非 NULL
+SELECT indexname FROM pg_indexes
+ WHERE tablename='enterprise_user_notice' AND indexname IN ('i_eun_unseen','i_eun_user');  -- 2 行
+-- 授权正确（v5_app_runtime 可 SELECT/INSERT/UPDATE）
+SELECT grantee, privilege_type FROM information_schema.role_table_grants
+ WHERE table_name='enterprise_user_notice' AND grantee='v5_app_runtime';   -- 3 行
+-- kind 约束
+SELECT conname FROM pg_constraint WHERE conrelid='public.enterprise_user_notice'::regclass
+   AND conname='ck_eun_kind';                                              -- 1 行
+```
+
+应用侧：`/api/internal/v1/directory/sync` 只读探测、企业上下文读取、短信登录成功、登录响应含 `enterprise_notices` 字段（321 面，空列表亦视为功能在线）。
 
 ### 8.4 中止条件
 
@@ -290,3 +310,55 @@ SELECT count(*) FROM enterprise_directory_pending_link;        -- 迁移刚完�
 5. 合成规模：独立 scratch 表 + `generate_series`，同一事务内执行加列/CHECK/回填，`\timing` 记录。
 
 > 复现脚本为临时 eunit 模块，运行后已删除；本文件保留其输出与步骤，避免把一次性夹具留在产品测试面。
+
+---
+
+## 12 · 最终部署检查表（Final-Closeout 2026-12-09 校准）
+
+> 本检查表为生产执行 320→321 的唯一验收口径；逐项勾选留档于部署工单。
+> 决策锚：RR-D07 RR-DEC-05（方案 A：维护窗口直接执行）；冻结决策不因本表改变。
+
+### 12.1 窗口前（T-1 天）
+
+| # | 检查项 | 通过标准 | 方法 |
+|---|---|---|---|
+| P1 | 生产规模只读采集 | `organization_member` 行数/大小记录在案；>5M 行或 >2GB → 停，回报属主（§10） | §8.1 #3 SQL |
+| P2 | 备份 + 恢复演练 | PITR/逻辑备份在演练库恢复成功；`schema_migrations` 与行数对得上 | §7.1 |
+| P3 | 前置版本 | `schema_migrations` = 319,false；history 与上一致、无乱序 | §8.1 #1 |
+| P4 | C2C 触发器后置校验依赖 | 3 个 `trg_00_c2c_order_guard` 在位（否则 migrate 收尾报错） | §8.1 #2 |
+| P5 | 长事务/并发迁移 | 两个查询均空 | §8.1 #4/#5 |
+| P6 | admin 基线 | 记录 admin 总数 A 与 `(admin AND role_source_kind IS NULL)` 数 | §7.1 |
+
+### 12.2 窗口中（冻结 OA 写入后）
+
+| # | 检查项 | 通过标准 |
+|---|---|---|
+| W1 | 迁移命令单实例执行 | 日序 `applying up 320 → applied up 320 → applying up 321 → applied up 321 → all migrations applied` |
+| W2 | 55P03/statement_timeout | 出现即中止：**不清锁、不重试**，按 §7.2 决策树处理（320 与 321 分别判定：320 失败 schema 应仍 319；321 失败 320 已提交、ledger dirty=321，先验表存在再 `force(320)` 重跑） |
+| W3 | 320 专属断言 | §8.3 主块：NULL-admin=0、local=admin 基线 A、grant/pending_link=0、§4.1 结构断言全过 |
+| W4 | 321 专属断言 | §8.3 321 块：表/两索引/`ck_eun_kind`/v5_app_runtime 三项授权全过 |
+
+### 12.3 窗口后（解冻前）
+
+| # | 检查项 | 通过标准 |
+|---|---|---|
+| F1 | 版本口径 | `schema_migrations` = **321,false**（历史文本「320,false」已由 Final-Closeout 校正废止） |
+| F2 | history | 含 320+321、无乱序 |
+| F3 | 应用冒烟 | 短信登录成功；企业上下文可读；OA 目录只读探测；INT-57 合成单条 `link_required`；登录响应 `enterprise_notices` 在线（空列表可） |
+| F4 | 解冻 + 观察 | 解冻 OA 写入，观察 30 分钟；`int02_mapping_burst` 等企业安全计数器在 `/metrics` 可见 |
+
+### 12.4 失败恢复速查（320 与 321 分别覆盖）
+
+| 失败点 | schema 实态 | ledger 实态 | 恢复动作 |
+|---|---|---|---|
+| 320 任一语句失败/超时 | 仍 319（事务回滚） | 320 dirty | 根因修复 → 验 schema 未变 → `force(319)` → `up` |
+| 320 COMMIT 后 ledger 更新失败 | 可能 320 | 320 dirty | 先验列/表：存在 → `force(320)`；不存在 → `force(319)` → `up` |
+| 321 失败/超时 | **320 已提交**（各自单文件事务） | 321 dirty | 验 `enterprise_user_notice` 不存在 → `force(320)` → `up`（320 无需重跑） |
+| 321 COMMIT 后 ledger 失败 | 可能 321 | 321 dirty | 表存在 → `force(321)`；不存在 → `force(320)` → `up` |
+| 启动即 dirty | 未知 | dirty | **HARD_STOP**：人工验 schema 后按上表处理，禁止直接 up |
+| down 320/321 | — | — | 会丢 grant/pending-link/notice 数据；仅停机+接受丢失时执行，优先 PITR |
+
+### 12.5 本次（Final-Closeout）未做、仍属生产前置的项
+
+- 生产只读规模采集（§12.1 P1）与备份恢复演练（P2）未执行——**生产迁移 BLOCKED_RELEASE**。
+- 本 RUN 未连接生产库、未执行生产迁移；上表全部为文档/沙箱级校准。

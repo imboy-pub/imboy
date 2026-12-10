@@ -8,6 +8,12 @@
 - 纪律：审计阶段未 push；属主 `授权 push` 后仅推送分支（tip `0ce4ff56c`），未开 PR、未合并/推送远程 main、未部署生产、未接真实客户 OA、未发真实短信。
 - **本报告不把「本地测试通过」写成「客户 UAT 通过」，也不把「文档完成」写成「可无风险投产」。**
 
+> **Post-closeout 更新（2026-12-09，RUN `IMBOY-OA-ZERO-TOUCH-FINAL-CLOSEOUT`）**：
+> 本报告正文中「待决 / 未完成」的历史表述已被后续事件取代——属主 8 项决策已全部
+> 拍板、X-01/X-02/P10 已实现并合入 main（main=`9ad0c96a8`，三远端一致）、后端与
+> Flutter main CI 全绿。逐项更正见 **附录 D · Final Closeout 状态更正**；正文历史
+> 审计记录按原样保留，不做改写。最新总账以 `FINAL_CLOSEOUT_REPORT.md` 为准。
+
 ---
 
 ## 1. 七个结论（分别给出，不合并为模糊 READY）
@@ -210,3 +216,40 @@
 - 远程 CI：分支已推 **github**；后端 `0ce4ff56c` Backend CI `48268112115` 13/13 + Quality/Security/Contract/SBOM 全绿；Flutter `eb8e0701c` CI `48263336080` 29 success / 2 条件 skipped / 0 failure。
 - 文档回写：`e07a88fd5` 及本轮提交（Flutter 全绿证据），均已 push github 分支。
 - 仍待：部署侧监控告警规则配置、真机/真实短信验证、main 合入/推送授权、生产迁移条件（320+321）、OA UAT。
+
+## 附录 D · Final Closeout 状态更正（2026-12-09，RUN `IMBOY-OA-ZERO-TOUCH-FINAL-CLOSEOUT`）
+
+> 本附录是权威更正层；正文与附录 A-C 为历史审计记录，按原样保留。
+
+### D.1 正文矛盾点逐项更正
+
+| 正文位置 | 历史表述 | 更正后状态 |
+|---|---|---|
+| §1.A / 附录 C | 分支已 push、main 未合并 | **DONE**：全部 OA 成果已合入 main（10 个锚点提交 `9eb06e670`/`0ce4ff56c`/`e07a88fd5`/`40e1adbfa`/`5af9f0768`/`4d0978947`/`1549feefd`/`7c2f181ba`/`3e002f4f0`/`423df532c` 经 `git merge-base --is-ancestor` 逐一验证均为 main 祖先；`audit/oa-zero-touch-release-readiness` 分支已清理） |
+| §1.B 结论 B | 分支级 workflow 复跑绿 | **PASS（main 级）**：后端 main=`9ad0c96a8` 7 workflow 全绿（Backend CI、API Contract Gate、Quality Gate、Security Scan、SBOM、Docs Site、Mirror，2026-12-09T11:00Z）；Flutter main=`eb8e0701c` 4 workflow 全绿 |
+| §3 决策表 | 8 项待属主决策 | **DECIDED**：8 项已全部拍板（RR-D07，2026-12-09）——SEC-10=保留 user_id、SEC-10b=保持+通知、SEC-13=A+通知+特权补偿、P02=A、P01=A、X-01=回退裸号、X-02=允许 Web、push=已授权完成；表中「建议」列为拍板前历史记录 |
+| §7 P07 | X-01/X-02/X-03 未完成 | **DONE**：X-01 裸号回退已实现（RR-D09）、X-02 Web 消费已放开（RR-D09）、X-03 通知已由 P10 实现（迁移 321 + 登录投递 + APP 弹窗，RR-D10）；真机运行时验证仍 **NOT_TESTED** |
+| §8 残余阻断 #4 | 属主决策未给出 | 已闭合：决策全部给出（D=ACCEPTED WITH CONDITIONS 成立） |
+| §8 残余阻断 #5 | X-01/X-02 未决策 | 已闭合：均已实现并验证落 main；跨端真机运行时仍 NOT_TESTED |
+| §9 下一步 #1 | 属主审阅 8 项决策 | 已完成 |
+| §10 结论一句话 | main 未合入语境 | 结论本体仍成立：迁移生产条件未闭环、客户 UAT/真实短信未执行 → **当前仍不能生产投产** |
+
+### D.2 投产阻断项最新口径（取代 §8）
+
+| # | 阻断项 | 当前状态 |
+|---|---|---|
+| 1 | GitHub CI | **PASS**（后端 main 7/7 绿 + Flutter main 4/4 绿）；⚠️ admin main 有 2 个 workflow 红（`ChannelOrdersPanel.tsx:219` TS2339，channels 车道引入，非 OA 范畴）——见 FINAL_CLOSEOUT_REPORT §P05 |
+| 2 | 迁移生产规模/窗口/备份演练 | **BLOCKED_RELEASE**（未执行生产只读采集与演练） |
+| 3 | OA 硬前提 + 客户 UAT + 真实短信 | **NOT_TESTED** |
+| 4 | SEC-10b 通知/存量 admin 补偿/INT-02 监控 | 实现已合 main；INT-57 专项监控已补（本 RUN）；**部署侧告警规则见 `OA_ZERO_TOUCH_MONITORING.md`（配置模板，未部署）** |
+| 5 | 真机/真实短信验收 | **NOT_TESTED** |
+| 6 | 生产部署批准与回滚演练 | **NOT APPROVED** |
+
+### D.3 本 RUN（Final Closeout）交付物
+
+- `INT57_ABUSE_PROTECTION_AUDIT.md`（P02 安全审计 + 最小补强证据）
+- `OA_ZERO_TOUCH_MONITORING.md`（P03 部署侧告警规则 + 配置模板）
+- `MIGRATION_000320_DEPLOYMENT_PLAN.md` §12（P01 320+321 最终部署检查表）与 Runbook 校准
+- `GUANGZHOU_OA_UAT_CHECKLIST.md` 联调启动清单（P04）
+- `FINAL_CLOSEOUT_REPORT.md`（P06 总收口）
+- 代码：`enterprise_security_monitor` INT-57 探测监控 + provision 审计分解 + 真实 HTTP+PG 回归（PARAM-023/024）

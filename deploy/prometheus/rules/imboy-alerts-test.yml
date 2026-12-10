@@ -146,3 +146,62 @@ tests:
               summary: "缓存同步恢复期限耗尽 / Cache sync recovery deadline exhausted"
               description: "节点 n10 的缓存同步恢复超过 Dmax，已计入 deadline_timeout 并进入 DEGRADED；跨节点 replicate 写入 fail-closed。 Cache sync recovery exceeded Dmax and entered DEGRADED.\n"
               runbook: "1. 查看 IMBoy · Cache Sync「恢复超时」面板及同节点降级状态 2. 检查 authority 节点可达性、快照回合与缓存同步日志 3. 恢复 authority 后按运维手册重启该节点 sync 进程并确认回到 READY\n"
+
+  # 20) 企业安全组（OA Zero-Touch / Final-Closeout）：平坦计数器 → 7 条全不触发
+  - interval: 1m
+    input_series:
+      - series: 'enterprise_alert_int02_mapping_burst_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+      - series: 'enterprise_alert_existing_account_admin_granted_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+      - series: 'enterprise_alert_mapping_then_escalation_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+      - series: 'enterprise_alert_admin_approval_required_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+      - series: 'enterprise_alert_int57_link_required_burst_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+      - series: 'enterprise_alert_int57_mobile_ambiguous_burst_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+      - series: 'enterprise_int57_link_required_total{job="imboy_backend",instance="n1"}'
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ImBoyEntInt02MappingBurst
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ImBoyEntExistingAdminGranted
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ImBoyEntMappingThenEscalation
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ImBoyEntAdminApprovalRequired
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ImBoyEntInt57LinkRequiredBurst
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ImBoyEntInt57MobileAmbiguousBurst
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ImBoyEntInt57SustainedLinkRequired
+        exp_alerts: []
+
+  # 21) 触发路径（表达式级断言，注解 $value 逐字匹配不可维护 → 不做 alert 断言）
+  - interval: 1m
+    input_series:
+      - series: 'enterprise_alert_int57_link_required_burst_total{job="imboy_backend",instance="n1"}'
+        values: "0 0 1"
+      - series: 'enterprise_int57_link_required_total{job="imboy_backend",instance="n1"}'
+        values: "0+50x12"
+    promql_expr_test:
+      - expr: increase(enterprise_alert_int57_link_required_burst_total{job="imboy_backend"}[10m])
+        eval_time: 3m
+        exp_samples:
+          - labels: '{job="imboy_backend",instance="n1"}'
+            value: 1.5
+      - expr: increase(enterprise_int57_link_required_total{job="imboy_backend"}[30m])
+        eval_time: 12m
+        exp_samples:
+          - labels: '{job="imboy_backend",instance="n1"}'
+            value: 600

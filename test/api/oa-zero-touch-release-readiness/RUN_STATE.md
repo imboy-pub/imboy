@@ -47,3 +47,20 @@
   - elvis 0 NEW、dialyzer GREEN（188/0/1）。
 - P10 已实现（`5af9f0768` + Flutter `e0b8ad0bc`）：迁移 321 notice、登录投递、pending-link 关联通知、存量 admin 通知/审计/可选 C（默认关闭）、INT-02 映射监控日志；APP 登录后弹窗（`flutter analyze` 零问题，真机未验证）。
 - 待完成：部署侧监控告警规则、真机/真实短信验证、main 合入/推送授权、生产迁移（320+321）、OA UAT。
+
+## Post-closeout · 最终状态（2026-12-09，RUN `IMBOY-OA-ZERO-TOUCH-FINAL-CLOSEOUT`）
+
+> 上文「待完成」清单中 **main 合入/推送授权** 一项已闭合；其余仍开放。
+
+| 项 | 最终状态 |
+|---|---|
+| 后端 main | `9ad0c96a8`（github/gitee/gitcode 三方一致）；OA 全部锚点提交（10 个）经祖先关系逐一验证在 main 内；原审计分支已清理 |
+| Flutter main | `eb8e0701c`（= github/main）；`e0b8ad0bc`（登录通知弹窗）+ `eb8e0701c`（ratchet 修复）均在 main |
+| 后端 GitHub CI | main 7 workflow 全绿（2026-12-09T11:00Z 实查，含 Backend CI/API Contract/Quality/Security/SBOM/Docs/Mirror） |
+| Flutter GitHub CI | main 4 workflow 全绿（同时刻实查） |
+| Admin GitHub CI | main=`3378601f1` 2 workflow 红（`ChannelOrdersPanel.tsx:219` TS2339，channels 车道引入、非 OA）；【2026-12-10 更新】已一行修复并经 **PR #198 全绿（16/16）**，待合并 |
+| 历史分支 | `audit/oa-zero-touch-release-readiness`（tip `0ce4ff56c`）内容已随 main 合入，分支与 worktree 已清理 |
+| 本 closeout RUN | worktree=`.worktrees/imboy-oa-final-closeout`，分支=`docs/oa-zero-touch-final-closeout`；未 push/未 PR（待属主授权） |
+
+仍开放（转客户 UAT 与生产部署阶段）：生产迁移条件（320+321）、OA 联调与客户 UAT、
+真机/真实短信验证、部署侧告警实际安装（模板见 `OA_ZERO_TOUCH_MONITORING.md`）。
