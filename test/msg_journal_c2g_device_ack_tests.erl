@@ -43,9 +43,15 @@ frame(TargetId) ->
     }.
 
 expect_ok(PartitionKey) ->
-    meck:expect(msg_journal_ws_session, proof, 1, fun(_) ->
-        {ok, #{expires_at_ms => erlang:system_time(millisecond) + 30000}}
-    end),
+    meck:expect(
+        msg_journal_ws_session,
+        proof,
+        1,
+        meck:seq([
+            {ok, #{issued_at_ms => 10, expires_at_ms => 20, versions => #{device => 1}}},
+            {ok, #{issued_at_ms => 11, expires_at_ms => 21, versions => #{device => 1}}}
+        ])
+    ),
     meck:expect(imboy_journal, get_event, 2, fun(_Id, _T) ->
         {ok, {ok, #{partition_key => PartitionKey, partition_seq => 1}}, ?LEADER}
     end),

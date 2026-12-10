@@ -243,12 +243,79 @@ wal_drill(Dir) ->
         DeliveryFaces
     ),
     no_offer(),
-    _ = imboy_journal:checkpoint(<<"inbox-test">>, Partition, 8),
+    {ok, {ok, checkpointed, 8}, _} = imboy_journal:checkpoint(<<"inbox-test">>, Partition, 8),
     ?assertEqual(
-        {error, {committed_delivery_unavailable, not_found}},
+        {ok, {online_routes, 1}},
         msg_journal_c2c_delivery:after_append(Fresh, Event, Mapping)
     ),
-    no_offer().
+    receive
+        {journal_c2c_delivery, Tenant, To, Did, Frame} -> ok
+    after 1000 -> error(no_retained_route)
+    end,
+    retained_offline_drill(Context, Tenant).
+
+retained_offline_drill(Context, Tenant) ->
+    From = 1011,
+    To = 1012,
+    Partition = <<"c2c:1011:1012">>,
+    {ok, {ok, _}, _} = imboy_journal:activate_partition_cutover(
+        Partition, Tenant, 1, 1, 80, 79, 5000
+    ),
+    Sender = proof(c2c_send, #{
+        tenant => Tenant,
+        actor => From,
+        subject => To,
+        device => <<"sender">>,
+        session => <<"offline-1">>
+    }),
+    A = proof(session, #{
+        tenant => Tenant, actor => To, device => <<"offline-a">>, session => <<"offline-a">>
+    }),
+    B = proof(session, #{
+        tenant => Tenant, actor => To, device => <<"offline-b">>, session => <<"offline-b">>
+    }),
+    C = Context#{from_id := From, to_id := To},
+    {ok, new, Partition, 1} = msg_journal_writer:append_context_with_lease(
+        C#{msg_id := <<"first">>}, 1, Sender, 5000
+    ),
+    {ok, new, Partition, 2} = msg_journal_writer:append_context_with_lease(
+        C#{msg_id := <<"second">>}, 1, Sender, 5000
+    ),
+    {ok, {ok, checkpointed, 2}, _} = imboy_journal:checkpoint(<<"inbox-test">>, Partition, 2),
+    ok = meck:new(msg_journal_ws_session, [passthrough, no_link]),
+    try
+        ok = meck:expect(msg_journal_ws_session, proof, fun(P) -> {ok, P} end),
+        {ok, #{
+            <<"list">> := [#{<<"id">> := <<"first">>, <<"conv_seq">> := 80}],
+            <<"has_more">> := true,
+            <<"next_cursor">> := Next
+        }} =
+            msg_journal_c2c_offline:page(A, <<"wal:start">>, 1),
+        {ok, {ok, committed, _, _, _}, _} = imboy_journal:append_c2c_message_ack(
+            <<"first">>, A, 5000
+        ),
+        {ok, {ok, duplicate, _, _, _}, _} = imboy_journal:append_c2c_message_ack(
+            <<"first">>, A, 5000
+        ),
+        {ok, #{
+            <<"list">> := [#{<<"id">> := <<"second">>, <<"conv_seq">> := 81}],
+            <<"has_more">> := false
+        }} = msg_journal_c2c_offline:page(A, Next, 10),
+        {ok, #{<<"list">> := [#{<<"id">> := <<"second">>}]}} =
+            msg_journal_c2c_offline:page(A, undefined, 10),
+        {ok, #{<<"list">> := [#{<<"id">> := <<"first">>}, #{<<"id">> := <<"second">>}]}} =
+            msg_journal_c2c_offline:page(B, <<"wal:start">>, 10),
+        ok
+    after
+        meck:unload(msg_journal_ws_session)
+    end.
+
+proof(Audience, Identity) ->
+    {ok, {ok, Versions}, _} = imboy_journal:ensure_lease_versions(Audience, Identity, 5000),
+    Now = erlang:system_time(millisecond),
+    Identity#{
+        aud => Audience, versions => Versions, issued_at_ms => Now, expires_at_ms => Now + 60000
+    }.
 
 no_offer() ->
     receive

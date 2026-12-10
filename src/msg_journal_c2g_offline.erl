@@ -12,7 +12,7 @@ the two partitions are different counters.
 
 -define(SCAN_LIMIT, 64).
 -define(RESET_CURSOR, <<"wal:0:0">>).
--define(ACTION_RESET_CURSOR, <<"walact:0:0">>).
+-define(ACTION_START_CURSOR, <<"walact:start">>).
 
 -spec page(map(), binary(), pos_integer()) ->
     {ok, map()} | {error, invalid_cursor | unavailable}.
@@ -47,7 +47,7 @@ finish_page(Auth, Rows, ?RESET_CURSOR, Limit, Deadline) ->
     case Limit - length(Rows) of
         Budget when Budget =< 0 ->
             {ok, ok, _} = check_lease(Auth, Deadline),
-            {ok, body(Rows, ?ACTION_RESET_CURSOR)};
+            {ok, body(Rows, ?ACTION_START_CURSOR)};
         Budget ->
             {ActionRows, Next} = action_rows(Auth, {0, 0}, Budget, Deadline),
             {ok, ok, _} = check_lease(Auth, Deadline),
@@ -61,7 +61,7 @@ body(Rows, Next) ->
     #{
         <<"list">> => Rows,
         <<"total">> => length(Rows),
-        <<"has_more">> => Next =/= ?RESET_CURSOR andalso Next =/= ?ACTION_RESET_CURSOR,
+        <<"has_more">> => Next =/= ?RESET_CURSOR,
         <<"next_cursor">> => Next
     }.
 
@@ -82,6 +82,11 @@ check_lease(Auth, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
     imboy_journal:check_session_lease(Proof, remaining(Deadline)).
 
+%% Old clients may have persisted the previous terminal action cursor.
+cursor(<<"walact:0:0">>) ->
+    {ok, {messages, {0, 0}}};
+cursor(?ACTION_START_CURSOR) ->
+    {ok, {actions, {0, 0}}};
 cursor(<<"walact:", Rest/binary>>) when byte_size(Rest) =< 41 ->
     tag(actions, Rest);
 cursor(<<"wal:", Rest/binary>>) when byte_size(Rest) =< 41 ->
@@ -174,7 +179,7 @@ remaining(Deadline) ->
 %% gates every event through the action replay authority instead of the message
 %% delivery one.
 scan_actions([], _Limit, _Budget, _Auth, _Deadline, Rows) ->
-    {lists:reverse(Rows), ?ACTION_RESET_CURSOR};
+    {lists:reverse(Rows), ?RESET_CURSOR};
 scan_actions([{Group, _, First, _} | _], Limit, Budget, _Auth, _Deadline, Rows) when
     Limit =:= 0; Budget =:= 0
 ->

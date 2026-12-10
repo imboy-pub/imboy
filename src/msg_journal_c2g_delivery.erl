@@ -26,7 +26,8 @@ frame(
         {ok, {ok, ConvSeq}, _Leader} = imboy_journal:check_group_delivery(
             Group, Epoch, Event, Proof, Timeout
         ),
-        {ok, Proof} = msg_journal_ws_session:proof(State),
+        {ok, CurrentProof} = msg_journal_ws_session:proof(State),
+        true = msg_journal_ws_session:same_authority(Proof, CurrentProof),
         {ok, Body} = msg_journal_c2g_event:decode(Version, Payload),
         {ok, imboy_message_helper:encode_json(envelope(Group, ConvSeq, Accepted, EventId, Body))}
     catch

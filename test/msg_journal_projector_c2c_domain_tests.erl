@@ -12,13 +12,19 @@ c2c_domain_partitions_filter_test() ->
         {<<"m09-smoke-partition">>, 1},
         {<<"probe-only">>, unknown},
         <<"c2c:300:400">>,
+        {<<"c2cack:7">>, 2},
         %% M08 扩域：设备 ACK 分区纳入本消费者投影域（回调分型路由，
         %% decode 失败 WARN+skip 不 halt 消息投影）。
         {<<"devack:100:device-a">>, 3}
     ],
     Kept = msg_journal_projector:c2c_domain_partitions(Partitions),
     ?assertEqual(
-        [{<<"c2c:100:200">>, 7}, <<"c2c:300:400">>, {<<"devack:100:device-a">>, 3}],
+        [
+            {<<"c2c:100:200">>, 7},
+            <<"c2c:300:400">>,
+            {<<"c2cack:7">>, 2},
+            {<<"devack:100:device-a">>, 3}
+        ],
         Kept
     ).
 

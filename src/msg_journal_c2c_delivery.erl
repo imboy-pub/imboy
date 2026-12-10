@@ -8,7 +8,7 @@ receipt nor a durable consumer checkpoint.
 
 %% route_committed/3 是白盒入口：WAL 读回后的 decode 三形态门 + 信封授权
 %% 复核只有本入口可直达（EUnit 形态脸直调；生产链路仍只走 after_append）。
--export([after_append/3, authorized_recipient/4, notify/4, route_committed/3]).
+-export([after_append/3, authorized_recipient/4, notify/4, route_committed/3, replay_envelope/3]).
 
 %% Event is the canonical event submitted by the trusted producer. Mapping is
 %% the active mapping used for this acceptance, never a value from the client.
@@ -61,8 +61,16 @@ read_and_route(Tenant, EventId, Event, Seq, ConvSeq) ->
             {error, committed_delivery_unavailable}
     end.
 
-route_committed(
-    Tenant,
+route_committed(Tenant, Event, ConvSeq) ->
+    deliver_committed({online, Tenant}, Event, ConvSeq).
+
+-spec replay_envelope(pos_integer(), map(), pos_integer()) ->
+    {ok, map()} | expired | {error, atom()}.
+replay_envelope(Uid, Event, ConvSeq) ->
+    deliver_committed({offline, Uid}, Event, ConvSeq).
+
+deliver_committed(
+    Destination,
     #{
         schema_version := 1,
         payload := Payload,
@@ -81,11 +89,11 @@ route_committed(
                 event_id => EventId,
                 idempotency_key => Idem
             },
-            route_shape(Tenant, Envelope, ConvSeq, Row);
+            route_shape(Destination, Envelope, ConvSeq, Row);
         _ ->
             {error, unsupported_committed_delivery}
     end;
-route_committed(_, _, _) ->
+deliver_committed(_, _, _) ->
     {error, unsupported_committed_delivery}.
 
 %% PG30 残余收口（quote/burn 停库期 realtime 投递面）：decode 匹配拆三形态。
@@ -97,7 +105,7 @@ route_committed(_, _, _) ->
 
 %% 形态一：plain text（现状契约，逐键不变）。
 route_shape(
-    Tenant,
+    Destination,
     Envelope,
     ConvSeq,
     #{
@@ -116,12 +124,12 @@ route_shape(
 ) when
     byte_size(Did) > 0
 ->
-    verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
+    verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
 %% 形态二：reply/quote（reply_to_msg_id 非空且三键结构合法；expire_at 不钉
 %% 死——受理面允许 quote+burn 组合，OR 语义交由 notify 的 eligible_body 判）。
 %% msg_type=quote 是受理面 MessageClass 的另一半，正文走 quote_text。
 route_shape(
-    Tenant,
+    Destination,
     Envelope,
     ConvSeq,
     #{
@@ -142,12 +150,12 @@ route_shape(
         (ReplyFrom =:= null orelse (is_integer(ReplyFrom) andalso ReplyFrom > 0)) andalso
         (ReplySnippet =:= null orelse is_binary(ReplySnippet))
 ->
-    verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
+    verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
 %% 形态三：burn（expire_at 非 null 且为合法时戳——严格晚于受理时间，即
 %% 受理面 accepted_at + 正 TTL 的镜像不变量；纯 burn 形态 reply 三键为 null，
 %% reply+burn 组合已由形态二接住）。
 route_shape(
-    Tenant,
+    Destination,
     Envelope,
     ConvSeq,
     #{
@@ -169,14 +177,14 @@ route_shape(
 ->
     case burn_expire_valid(ExpireAt, maps:get(<<"accepted_at">>, Row, null)) of
         true ->
-            verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did);
+            verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
         false ->
             {error, unsupported_committed_delivery}
     end;
 route_shape(_, _, _, _) ->
     {error, unsupported_committed_delivery}.
 
-verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did) ->
+verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did) ->
     ExpectedEventId = iolist_to_binary([
         <<"c2c:">>,
         integer_to_binary(From),
@@ -196,45 +204,61 @@ verified_notify(Tenant, Envelope, ConvSeq, Row, From, To, Id, Did) ->
                 msg_journal_writer:c2c_idempotency_key(From, Did, Id) andalso
             maps:get(event_id, Envelope) =:= ExpectedEventId
     of
-        true -> notify(Tenant, To, Row, ConvSeq);
+        true -> deliver(Destination, To, Row, ConvSeq);
         false -> {error, committed_delivery_mismatch}
     end.
+
+deliver({online, Tenant}, To, Row, Seq) ->
+    notify(Tenant, To, Row, Seq);
+deliver({offline, To}, To, Row, Seq) ->
+    case maps:get(<<"expire_at">>, Row, null) of
+        null ->
+            build_envelope(To, Row, Seq, Seq);
+        Expiry ->
+            case elib_dt:rfc3339_to(Expiry, millisecond) > erlang:system_time(millisecond) of
+                true -> build_envelope(To, Row, Seq, Seq);
+                false -> expired
+            end
+    end;
+deliver(_, _, _, _) ->
+    {error, committed_delivery_mismatch}.
 
 %% Online notification exit. Also called directly by the stop-gap backlog
 %% compensator (msg_journal_backlog_delivery) for journal-projected staging
 %% rows; the envelope contract is identical there.
 notify(Tenant, To, Row, ConvSeq) ->
+    Partition = msg_journal_writer:c2c_partition_key(maps:get(<<"from_id">>, Row), To),
+    Committed = committed_observed(Partition, ConvSeq),
+    case build_envelope(To, Row, ConvSeq, Committed) of
+        {ok, Envelope} ->
+            Frame = imboy_message_helper:encode_json(Envelope),
+            Members = imboy_syn:list_by_uid(To),
+            lists:foreach(
+                fun({Pid, {_Dtype, Did}}) ->
+                    message_ds:offer_journal_c2c(Pid, Tenant, To, Did, Frame)
+                end,
+                Members
+            ),
+            {ok, {online_routes, length(Members)}};
+        Error ->
+            Error
+    end.
+
+build_envelope(To, Row, ConvSeq, Committed) ->
     Body = jsone:decode(maps:get(<<"payload_json">>, Row), [{object_format, map}]),
     case eligible_body(Body, To, maps:get(<<"sender_did">>, Row), Row) of
         true ->
-            %% GAP-4（M08 冻结稿 §2）：投递时观测 committed_seq（分区高水位经
-            %% cutover 映射的 conv 域值，≤1s TTL 缓存；观测失败时以本事件自身的
-            %% conv_seq 为下界——它刚刚持久提交，高水位至少等于它）。
-            Partition = msg_journal_writer:c2c_partition_key(
-                maps:get(<<"from_id">>, Row), To
-            ),
-            Committed = committed_observed(Partition, ConvSeq),
-            Msg = message_ds:offline_envelope(<<"C2C">>, Row#{
-                <<"id">> => maps:get(<<"msg_id">>, Row),
-                <<"payload">> => Body,
-                <<"conv_seq">> => ConvSeq,
-                <<"committed_seq">> => Committed
-            }),
             Created = elib_dt:rfc3339_to(maps:get(<<"created_at">>, Row), millisecond),
             Server = elib_dt:rfc3339_to(maps:get(<<"server_ts">>, Row), millisecond),
             case is_integer(Created) andalso is_integer(Server) of
                 true ->
-                    Frame = imboy_message_helper:encode_json(Msg#{
-                        <<"created_at">> => Created, <<"server_ts">> => Server
+                    Msg = message_ds:offline_envelope(<<"C2C">>, Row#{
+                        <<"id">> => maps:get(<<"msg_id">>, Row),
+                        <<"payload">> => Body,
+                        <<"conv_seq">> => ConvSeq,
+                        <<"committed_seq">> => Committed
                     }),
-                    Members = imboy_syn:list_by_uid(To),
-                    lists:foreach(
-                        fun({Pid, {_Dtype, Did}}) ->
-                            message_ds:offer_journal_c2c(Pid, Tenant, To, Did, Frame)
-                        end,
-                        Members
-                    ),
-                    {ok, {online_routes, length(Members)}};
+                    {ok, Msg#{<<"created_at">> => Created, <<"server_ts">> => Server}};
                 false ->
                     {error, invalid_delivery_timestamp}
             end;
@@ -359,7 +383,8 @@ authorized_recipient(
         true = Remaining > 0,
         {ok, ok, _Leader} = imboy_journal:check_session_lease(Proof, min(Remaining, timeout())),
         %% Re-check both the signed wall-clock and recipient VM monotonic deadlines.
-        {ok, Proof} = msg_journal_auth_lease:verify(Lease, State, ordinary_session),
+        {ok, CurrentProof} = msg_journal_auth_lease:verify(Lease, State, ordinary_session),
+        true = msg_journal_ws_session:same_authority(Proof, CurrentProof),
         true
     catch
         Class:Reason ->

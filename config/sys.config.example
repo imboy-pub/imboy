@@ -772,6 +772,8 @@
             {cs_widget_per_ip, 300, per_minute},
             % 每用户每分钟消息发送上限
             {msg_per_user, 60, per_minute},
+            % WAL 设备回执使用独立预算，避免被消息发送或回放流量挤占。
+            {device_ack_per_user, 600, per_minute},
             % 密钥上报：每用户每小时最多 200 次
             {e2ee_report_key, 200, per_hour},
             % 加密密钥备份：每用户每小时最多 200 次（put/delete 共享）

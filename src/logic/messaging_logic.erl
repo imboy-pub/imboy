@@ -4,6 +4,7 @@
 -export([
     offline/6,
     offline/7,
+    offline_s2c_section/4,
     offline_ack/4,
     read_stats/2,
     history/5,
@@ -51,8 +52,6 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
             _ -> <<>>
         end,
     C2CLastMsgAt = ms_to_since_ts(C2CLastMsgAtInt),
-    S2CLastMsgAt = ms_to_since_ts(S2CLastMsgAtInt),
-
     %% R01（IMBOY-TIMEZONE-REPAIR-V1）：带 DID 的 C2C 拉取改为「按设备未 ACK
     %% 集合」语义——消除 created_at >= 客户端游标的过滤条件。服务端在客户端
     %% 保存游标之后新接受的晚到旧 created_at 消息（客户端时钟偏移/重试）不再
@@ -63,29 +62,10 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
             <<>> -> C2CLastMsgAt;
             _ -> undefined
         end,
-    %% R01-S2C（对齐 C2C R01 语义）：带 DID 的 S2C 拉取同样改「按设备未 ACK
-    %% 集合」语义——DID 分支丢弃 created_at >= 客户端时间游标（ds 层
-    %% read_msg_for_device/4 与 count_since/3 的 Ts=undefined 分支），
-    %% 消除客户端时钟偏移/晚到旧 created_at 消息被永久跳过的风险；
-    %% ACK 收缩未确认集合保证重复拉取有界。DID 缺省的旧客户端保持
-    %% 时间游标语义不变（协议兼容）。
-    S2cSince =
-        case DID of
-            <<>> -> S2CLastMsgAt;
-            _ -> undefined
-        end,
-
     C2CMsgs = read_c2c_offline_page(CurrentUid, DID, Limit, C2cSince, 3),
     %% C2C 计数放在读取+过滤之后（同 R01-S2C 先读后数）：带 DID 的过滤会把本设备
     %% 不可投递行按 (uid, did) 标记已确认，count 与 list 落在同一 pending 集上。
     CountC2CMsg = msg_c2c_ds:count_offline_pending(CurrentUid, C2cSince, DID),
-    S2CMsgs = msg_s2c_ds:read_offline_page(CurrentUid, DID, Limit, S2cSince),
-    %% S2C 计数放在读取之后：带 DID 的读取会把本设备已无权接收的行（如退群后的
-    %% 群通知）按 (uid, did) 标记已确认（msg_s2c_ds:read_msg_for_device/4），先读
-    %% 后数让 count 与 list 落在同一 pending 集上——否则这些行「数得到、读不出」，
-    %% has_more 会被永久钉成 true（客户端按「无游标进度」失败处理）。
-    CountS2CMsg = msg_s2c_ds:count_offline_pending(CurrentUid, S2cSince, DID),
-
     ProcessedC2CMsgs = [
         process_message(
             redact_c2c_quote(Msg, {
@@ -105,17 +85,6 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
         true ->
             ok = ?INFO_LOG([c2c_empty_page_blocked_pending, CurrentUid, DID, CountC2CMsg])
     end,
-    ProcessedS2CMsgs = [process_message(Msg) || Msg <- S2CMsgs],
-    %% 空页但有 pending：has_more 守卫会把本轮「完成」静默化（旧版是响亮的
-    %% no-cursor-progress 失败）——无 DID 的旧路径行永不标记、阻塞会持续，须留
-    %% 观测面（带 DID 的阻塞行已被读取时标记，通常自愈，此日志同帧可对照）。
-    case ProcessedS2CMsgs =:= [] andalso CountS2CMsg > 0 of
-        false ->
-            ok;
-        true ->
-            ok = ?INFO_LOG([s2c_empty_page_blocked_pending, CurrentUid, DID, CountS2CMsg])
-    end,
-
     #{
         <<"c2c">> =>
             #{
@@ -130,18 +99,40 @@ offline(CurrentUid, Limit, C2CLastMsgAtInt, C2GLastMsgAtInt, S2CLastMsgAtInt, Re
                 <<"list">> => ProcessedC2CMsgs
             },
         <<"c2g">> => offline_group_section(CurrentUid, Limit, C2GLastMsgAtInt, Cursor),
-        <<"s2c">> =>
-            #{
-                %% 空页不报 has_more：整页都是无权接收的行时本页不可能产生任何游标/
-                %% ACK 进度，报 true 只会让客户端按「无游标进度」失败；阻塞行已被
-                %% 标记清除，余下可投递行留待下一周期拉取。
-                <<"has_more">> =>
-                    has_more_after_filter(ProcessedS2CMsgs, CountS2CMsg),
-                <<"next_last_msg_at">> =>
-                    calculate_next_last_msg_at(ProcessedS2CMsgs, S2CLastMsgAtInt),
-                <<"total">> => CountS2CMsg,
-                <<"list">> => ProcessedS2CMsgs
-            }
+        <<"s2c">> => offline_s2c_section(CurrentUid, DID, Limit, S2CLastMsgAtInt)
+    }.
+
+-spec offline_s2c_section(pos_integer(), binary(), pos_integer(), non_neg_integer()) -> map().
+offline_s2c_section(CurrentUid, DID, Limit, S2CLastMsgAtInt) ->
+    %% For a bound device use its pending ACK set, independent of client clock.
+    S2cSince =
+        case DID of
+            <<>> -> ms_to_since_ts(S2CLastMsgAtInt);
+            _ -> undefined
+        end,
+    S2CMsgs = msg_s2c_ds:read_offline_page(CurrentUid, DID, Limit, S2cSince),
+    %% S2C 计数放在读取之后：带 DID 的读取会把本设备已无权接收的行（如退群后的
+    %% 群通知）按 (uid, did) 标记已确认（msg_s2c_ds:read_msg_for_device/4），先读
+    %% 后数让 count 与 list 落在同一 pending 集上——否则这些行「数得到、读不出」，
+    %% has_more 会被永久钉成 true（客户端按「无游标进度」失败处理）。
+    CountS2CMsg = msg_s2c_ds:count_offline_pending(CurrentUid, S2cSince, DID),
+
+    ProcessedS2CMsgs = [process_message(Msg) || Msg <- S2CMsgs],
+    %% 空页但有 pending：has_more 守卫会把本轮「完成」静默化（旧版是响亮的
+    %% no-cursor-progress 失败）——无 DID 的旧路径行永不标记、阻塞会持续，须留
+    %% 观测面（带 DID 的阻塞行已被读取时标记，通常自愈，此日志同帧可对照）。
+    case ProcessedS2CMsgs =:= [] andalso CountS2CMsg > 0 of
+        false ->
+            ok;
+        true ->
+            ok = ?INFO_LOG([s2c_empty_page_blocked_pending, CurrentUid, DID, CountS2CMsg])
+    end,
+
+    #{
+        <<"has_more">> => has_more_after_filter(ProcessedS2CMsgs, CountS2CMsg),
+        <<"next_last_msg_at">> => calculate_next_last_msg_at(ProcessedS2CMsgs, S2CLastMsgAtInt),
+        <<"total">> => CountS2CMsg,
+        <<"list">> => ProcessedS2CMsgs
     }.
 
 offline_group_section(_Uid, _Limit, _LastAt, {journal, Page}) ->

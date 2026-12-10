@@ -1458,3 +1458,51 @@ business_message_missing_scope_returns_unavailable_test_() ->
             ?assertEqual(0, meck:num_calls(message_router_logic, route, 5))
         end
     ).
+
+structured_device_ack_uses_its_own_bounded_scope_test() ->
+    pure_mock_fixture:with_mocks(
+        log_mocks() ++
+            [
+                {auth_ds, [{current_uid, 1, fun(_) -> 123 end}]},
+                {throttle, [
+                    {check, 2, fun
+                        (device_ack_per_user, 123) -> {limit_exceeded, 600, 60000};
+                        (msg_per_user, 123) -> {limit_exceeded, 60, 60000}
+                    end}
+                ]}
+            ],
+        fun() ->
+            State = #{current_uid => 123, protocol => json},
+            Id = <<"device-receipt-request">>,
+            Payload = #{<<"journal_event_id">> => <<"wal-target">>},
+            Msg = jsone:encode(#{
+                <<"type">> => <<"C2G">>,
+                <<"action">> => <<"device_ack">>,
+                <<"id">> => Id,
+                <<"payload">> => Payload
+            }),
+            {reply, {text, Resp}, _, hibernate} =
+                websocket_handler:websocket_handle({text, Msg}, State),
+            ?assertMatch(#{<<"id">> := Id, <<"action">> := <<"rate_limited">>}, jsone:decode(Resp)),
+            V2Frame = imboy_codec:wrap_v2_frame(?FRAME_TYPE_MSG_C2G, 0, Msg),
+            {reply, {binary, V2Reply}, _, hibernate} = websocket_handler:websocket_handle(
+                {binary, V2Frame}, State#{framing => v2, protocol => protobuf}
+            ),
+            {ok, DecodedFrame} = imboy_codec:unwrap_v2_frame(V2Reply),
+            ?assertMatch(
+                #{<<"id">> := Id, <<"action">> := <<"rate_limited">>},
+                jsone:decode(imboy_frame:payload(DecodedFrame))
+            ),
+            ?assertEqual(2, meck:num_calls(throttle, check, [device_ack_per_user, 123])),
+            ?assertEqual(0, meck:num_calls(throttle, check, [msg_per_user, 123])),
+            Invalid = jsone:encode(#{
+                <<"type">> => <<"S2C">>,
+                <<"action">> => <<"device_ack">>,
+                <<"id">> => Id,
+                <<"payload">> => Payload
+            }),
+            {reply, {text, _}, _, hibernate} =
+                websocket_handler:websocket_handle({text, Invalid}, State),
+            ?assertEqual(1, meck:num_calls(throttle, check, [msg_per_user, 123]))
+        end
+    ).

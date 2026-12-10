@@ -40,6 +40,7 @@ chain_drill(Dir) ->
     ok = imboy_syn:init(),
     Tenant = <<"m05">>,
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
+    ok = application:set_env(imboy, journal_lease_ttl_seconds, 3600),
     ok = application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
 
     %% Periphery mocks: the chain under test is route→lease→append→ack→

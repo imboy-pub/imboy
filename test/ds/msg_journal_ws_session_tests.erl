@@ -94,6 +94,12 @@ lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
         ?assertEqual(1, meck:num_calls(imboy_journal, check_session_lease, [Proof, '_'])),
         NextWindow = Proof#{expires_at_ms => maps:get(expires_at_ms, Proof) + 5000},
         meck:expect(msg_journal_auth_lease, verify, 3, meck:seq([{ok, Proof}, {ok, NextWindow}])),
+        ?assertEqual(
+            {active, State#{journal_restricted => true}},
+            msg_journal_ws_session:heartbeat(unavailable, State)
+        ),
+        ChangedFence = NextWindow#{versions => #{device => 2}},
+        meck:expect(msg_journal_auth_lease, verify, 3, meck:seq([{ok, Proof}, {ok, ChangedFence}])),
         ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State))
     after
         meck:unload(imboy_journal),

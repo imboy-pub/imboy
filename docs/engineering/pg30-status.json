@@ -2276,5 +2276,732 @@
     "action_journal": 322,
     "isolated_ddl_check": {"exit": 0, "scope": "Transactional up/down in a separate empty database on owned isolated PG", "log": "../c2g-wal-actions.BhbveT/migration-321-322-check.log"},
     "evidence_binding": "Earlier isolated receipts retain the migration numbers used during the runs. Do not apply renumbered migrations on top of that evidence database; verify the upgrade from the target main migration history."
+  },
+  "pg30_lease_wall_followup": {
+    "status": "PARTIAL_LOCAL_VERIFIED",
+    "backend_base": "2c59f5700",
+    "journal": "bc5941e",
+    "implementation": "Backend derives a bounded Ra proof after verifying the original PG-issued grant. Signed absolute and monotonic expiry, JWT binding and Ra fence checks still apply. Journal v28 machine and replay contract unchanged.",
+    "checks": [
+      {
+        "command": "OTP28 gmake compile",
+        "exit": 0,
+        "log": "../lease-wall.VJTmIi/compile-otp28.log"
+      },
+      {
+        "command": "OTP28/29 erlc -Werror -DTEST; EUnit auth lease, WS session, C2C lease cache, revoke and real Ra M05 chain",
+        "exit": 0,
+        "passed_each": 18,
+        "logs": [
+          "../lease-wall.VJTmIi/otp28-long-chain.log",
+          "../lease-wall.VJTmIi/otp29-long-chain.log"
+        ]
+      }
+    ],
+    "round4_secondary_audit": {
+      "evidence": "../outage-1800.Qz4Vb",
+      "outage_seconds": 1868.721,
+      "last_outage_ok": "2026-12-09T22:42:00+08:00",
+      "first_outage_failure": "2026-12-09T22:42:20+08:00",
+      "outage_bad_rows": 22,
+      "recovery_bad_rows": 21,
+      "delivery_missing_from_b_capture": {
+        "server_ack_ok": 27,
+        "no_server_ack": 18
+      },
+      "same_id_retry": {
+        "ok": 16,
+        "seq_mismatch_without_ack": 1
+      },
+      "remaining": "The 27 acknowledged IDs absent from the B capture precede the lease wall. Verify B listener health and reconcile independently to device visibility and receipts before deciding whether this was capture loss or product delivery loss. The successful later probe does not establish pool refill causality or an exact recovery latency."
+    },
+    "blocked_gates": [
+      "Isolated live short stop: confirm lease continuity, real revocation and expiry, and validate the B capture and delivery oracle.",
+      "Freeze candidate and verify a 60-minute grant already used for 20 minutes during a real >=1800s isolated PostgreSQL outage; include recovery delivery and projection.",
+      "Durable S2C matrix, C2G action business switch, full CI, and migration chain: current main 9ad0c96a8 owns migration 321."
+    ]
+  },
+  "pg30_lease_wall_short_stop": {
+    "status": "PARTIAL_SHORT_STOP_VERIFIED",
+    "backend_base": "2c59f5700",
+    "journal": "bc5941e",
+    "fix": "Delivery and C2G receipt consumers compare the verified authority and fence versions across repeated checks, allowing the derived Ra proof time bounds to advance.",
+    "validation": {
+      "otp28_eunit": {
+        "exit": 0,
+        "passed": 22
+      },
+      "otp29_eunit": {
+        "exit": 0,
+        "passed": 22
+      },
+      "short_stop_driver_exit": 0,
+      "evidence": "../lease-wall-short.9x2dfg"
+    },
+    "first_short_stop": {
+      "run": "070427",
+      "seconds": 66.182,
+      "sender_failures": 2,
+      "notes": "Used candidate before repeated-proof comparison fix."
+    },
+    "second_short_stop": {
+      "run": "070727",
+      "seconds": 41.148,
+      "pg_recovered_select_1": true,
+      "sender_failures": 0,
+      "a_reconnects": 2,
+      "b_reconnects": 1,
+      "message_and_group_action_server_ack": 36,
+      "b_frames_seen": 36,
+      "pg_projection_seq_matches": 36,
+      "b_device_ack_confirms": 32,
+      "same_id_sender_retry_same_seq": 1,
+      "c2c_ids_replayed_on_b_socket": 3,
+      "group_receipts_missing": 4,
+      "notes": "Four B-side rate-limit warnings at 07:08:01+08:00 line up with the unconfirmed group ACK burst. B is an authenticated WebSocket probe; App visibility and client retry were not measured."
+    },
+    "remaining": [
+      "Verify receipt retry after throttling and reconcile to actual Xiaomi visibility. Resolve Round-4's 27 missing captured IDs independently.",
+      "Run live short-stop revocation and expiry, then the real 60-minute lease aged 20 minutes plus 1800-second outage on the frozen candidate."
+    ],
+    "source_sha256": {
+      "src/msg_journal_auth_lease.erl": "fb312e160f0ae2f2d780e1c36d15f5e394b908030ea97fc88c71449e4175f036",
+      "src/msg_journal_c2c_delivery.erl": "081ac5cf74afa4ba14cb31f1d042b43773d795102a4e263a125293d01522010e",
+      "src/msg_journal_c2g_delivery.erl": "6e46941f0d1006387d8fcac3e3beebc7f31c134a08cc8c5c37c5c3c74b83a275",
+      "src/msg_journal_c2g_device_ack.erl": "8e6ec15ec68fdb07676d5bb733bab08530498fa09f48a6313058b4fd6e5e016d",
+      "src/msg_journal_ws_session.erl": "bc77085e67430d3bfd50225317129cca2fdffc690544309ac399d2549b723fcf"
+    }
+  },
+  "pg30_ack_budget_and_lease_negative": {
+    "status": "PARTIAL_LIVE_VERIFIED",
+    "backend_base": "2c59f5700",
+    "journal": "bc5941e",
+    "implementation": "Bounded device_ack_per_user scope for C2C/C2G structured JSON receipts on text and v2; rate-limit response preserves the request ID. Plain CLIENT_ACK remains unchanged.",
+    "evidence": "../lease-wall-short.9x2dfg",
+    "verification": {
+      "otp28_build": {
+        "exit": 0,
+        "log": "ack-rate-compile.log"
+      },
+      "otp28_focused": {
+        "exit": 0,
+        "passed": 5,
+        "log": "ack-rate-focused-otp28.log"
+      },
+      "otp29_focused": {
+        "exit": 0,
+        "passed": 5,
+        "log": "ack-rate-focused-otp29.log"
+      }
+    },
+    "short_run": {
+      "id": "071157",
+      "actual_outage_seconds": 41.028,
+      "driver_exit": 0,
+      "a_reconnects": 2,
+      "b_reconnects": 1,
+      "sender_ok": 36,
+      "b_seen": 36,
+      "b_ack": 36,
+      "pg_seq_matches": 36,
+      "pg_group_receipts": 30,
+      "same_id_retry_same_seq": 1,
+      "c2c_replayed_after_pg_recovery": 3,
+      "b_pg_cursor": 230,
+      "reconciliation": "reconcile-071157.json",
+      "driver": "short-ack-rate.out"
+    },
+    "live_negative": {
+      "exit": 0,
+      "log": "lease-negative-live.log",
+      "while_pg_down": true,
+      "pre_expiry_active": true,
+      "ra_fence_rejects_still_signed_grant": true,
+      "original_short_grant_expires": true,
+      "surface": "live Backend lease and Ra entry points, not Xiaomi UX"
+    },
+    "remaining": [
+      "Verify on Xiaomi App that C2C repeats remain one visible message and ACK retries settle; structured C2G action receipt is currently a probe result.",
+      "Resolve the original Round-4 B capture gap using independent device evidence. Freeze a candidate and run the original 20-minute aged, 60-minute lease through the >=1800s outage.",
+      "Full CI and durable S2C matrix remain open."
+    ]
+  },
+  "pg30_xiaomi_c2g_cursor_followup": {
+    "status": "PASS_C2G_NATIVE_SHORT_SCOPE",
+    "backend_base": "2c59f5700",
+    "journal": "bc5941e",
+    "runtime_source_sha256": "eca255da46436f3a970f78909b0ce3a2cc6fec753cc2d5eadf2cc9e7fba90c6c",
+    "client": "MI 8 UD (45861a), isolated rtcmediaqa test build from the existing QA archive, not the frozen Flutter relay candidate",
+    "evidence": "../lease-wall-xiaomi.hJHuTn",
+    "pre_fix": {
+      "actual_outage_seconds": 55.582,
+      "sequence_24_visible": true,
+      "sequences_25_26_committed": true,
+      "same_id_retry_same_sequence": true,
+      "automatic_pull_empty": true,
+      "log": "driver.log"
+    },
+    "fix": "Separate the action start cursor from the terminal reset and treat the old stored walact:0:0 sentinel as a message scan restart.",
+    "post_fix": {
+      "actual_outage_seconds": 69.651,
+      "new_business_messages": 0,
+      "sqlcipher_unique_rows": 3,
+      "device_receipts": 3,
+      "pg_projection_seq_matches": 3,
+      "legacy_c2g_ack_writes": 0,
+      "offline_batch_ack_http_status": 200,
+      "pg_recovered_select_1": true,
+      "evidence": "xiaomi-reconciliation.json"
+    },
+    "checks": {
+      "flutter_exit": 0,
+      "otp28": {
+        "exit": 0,
+        "passed": 7
+      },
+      "otp29": {
+        "exit": 0,
+        "passed": 7
+      }
+    },
+    "round4_capture_audit": {
+      "acknowledged_ids_unseen_in_b_capture": 27,
+      "pg_projection_seq_matches": 27,
+      "other_b_frames_in_gap": 0,
+      "b_device_cursor_present": false,
+      "evidence": "round4-capture-gap.json",
+      "conclusion": "Evidence establishes commit and projection. Original device visibility was not recorded and remains unresolved."
+    },
+    "remaining": [
+      "Bind exact Flutter relay candidate. Confirm native C2C replay uniqueness and structured C2G action ACK coverage.",
+      "Freeze candidate for the original 60-minute lease aged 20 minutes plus >=1800-second isolated PostgreSQL outage. Full CI and reliable S2C matrix remain open."
+    ]
+  },
+  "pg30_c2c_native_candidate_receipt": {
+    "status": "BLOCKED_C2C_OUTAGE_OFFLINE_AND_CLIENT_ACK",
+    "backend_base": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+    "journal": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+    "flutter_base": "a3fda08fc4e8049cbdd19393da83973807e9227d",
+    "flutter_wip_preserved": "Four existing generated provider modifications included in local build; no product source edits this stage.",
+    "device": "Xiaomi MI 8 UD USB 45861a, isolated gzCustomer integration probe",
+    "fixture": "/Users/leeyi/.codex/worktrees/pg30-closeout/imboyapp-client/integration_test/rtc/pg30_c2c_replay_native_test.dart",
+    "fixture_sha256": "9a9e2a56685b6bc99713f6c1d6e40c27eadd1452bfd74748973cb64c550030e4",
+    "offline_attempt": {
+      "evidence": "../lease-wall-xiaomi-c2c.cZtTc9",
+      "actual_outage_seconds": 48.764,
+      "during_outage_committed": [
+        9,
+        10
+      ],
+      "same_id_retry": true,
+      "app_auto_pull_rows": 0,
+      "pg_recovered": true,
+      "invalid_for_post_recovery_projection": "Used unmatched WAL and PG snapshots. Existing PG checkpoint 1 conflicts with restored WAL contents; projector correctly reported pg_checkpoint_ahead_of_projection. This fixture was discarded from product projection conclusions."
+    },
+    "matched_attempt": {
+      "evidence": "../lease-wall-xiaomi-c2c-matched.6GCT7m",
+      "actual_outage_seconds": 70.746,
+      "flutter_probe_exit": 0,
+      "driver_exit": 0,
+      "wal_and_pg_initial_checkpoints": 1,
+      "app_unique_rows": 3,
+      "during_outage_live_rows": [
+        10,
+        11
+      ],
+      "same_id_retry": true,
+      "pg_projection_rows": 3,
+      "durable_device_ack_rows": 1,
+      "missing_device_ack_sequences": [
+        10,
+        11
+      ],
+      "pg_restored": true,
+      "scope": "Receiver socket was still open at send time. Observes live visibility and uniqueness, not disconnect-then-replay. The real client retried ACKs; one returned ack_persistence_failed and was removed from retries. Reconciliation completed after the test app exited."
+    },
+    "confirmed_paths": {
+      "c2c_offline": "PG unavailable response declares C2C and S2C unavailable; no C2C WAL offline read. C2C bodies have no retained replay window after projection comparable to the C2G lanes.",
+      "c2c_ack": "Native generic CLIENT_ACK and offline batch C2C ACK still use legacy persistence, or reject under journal_restricted. The existing probe-level device_ack path does not establish that the product sends it for all receipts.",
+      "c2g_action": "Current Flutter online Action confirmation uses the wire request ID, while Backend generic C2G ACK hashes it as a message ID. The structured receipt target is journal_event_id. Offline plaintext actions also need explicit mutation application before durable receipts; read sync subject rules must preserve account scope."
+    },
+    "gates_remaining": [
+      "C2C WAL offline replay and authenticated per-device WAL acknowledgements, then isolated native disconnected-before-commit acceptance.",
+      "Native C2G action state application, ACK and replay on the frozen candidate, reliable S2C matrix and full CI.",
+      "Do not sign off 20+30 until product delivery and device ACK gates close."
+    ]
+  },
+  "pg30_c2c_replay_retention_v29": {
+    "status": "PASS_JOURNAL_LOCAL_SCOPE",
+    "journal_base": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+    "backend_base": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+    "journal_machine_version": 29,
+    "wal_machine_sha256": "edffaf635ddbb7c7d2ba65229db48e6dfe4a063355a80cf3ec65ad7afb389fba",
+    "behavior": "New C2C accepted events are retained until all required consumers checkpoint and the 60-minute Ra timestamp deadline expires. Replicated idle reclamation and bounded admission remain in force. Previously reclaimed bodies are not restored.",
+    "verified": "Real Ra retained-body read after checkpoint and restart. Deterministic expiry boundary, all-consumer checkpoint gate, bounded admission, deduplication after reclaim, and S2C deletion witness after actual modeled reclaim.",
+    "checks": {
+      "28": {
+        "otp_bin": "/opt/homebrew/opt/erlang@28/bin",
+        "eunit": {
+          "command": "rebar3 eunit",
+          "exit_code": 0,
+          "passed": 78,
+          "log": "../c2c-wal-retention.JnHS2R/final-otp28.log"
+        },
+        "xref": {
+          "command": "rebar3 xref",
+          "exit_code": 0,
+          "log": "../c2c-wal-retention.JnHS2R/xref-final-otp28.log"
+        }
+      },
+      "29": {
+        "otp_bin": "/opt/homebrew/opt/erlang@29/bin",
+        "eunit": {
+          "command": "rebar3 eunit",
+          "exit_code": 0,
+          "passed": 78,
+          "log": "../c2c-wal-retention.JnHS2R/final-otp29.log"
+        },
+        "xref": {
+          "command": "rebar3 xref",
+          "exit_code": 0,
+          "log": "../c2c-wal-retention.JnHS2R/xref-final-otp29.log"
+        }
+      }
+    },
+    "gates_remaining": [
+      "Bind Backend to the tested Journal candidate, verify mixed-version upgrade and expiry throughput under peak concurrency.",
+      "Connect authenticated C2C WAL offline pagination and durable per-device ACK, then run Xiaomi disconnect-before-commit acceptance with row-by-row reconciliation.",
+      "The real PostgreSQL 20+30 acceptance and final candidate freeze remain open."
+    ]
+  },
+  "pg30_c2c_recipient_replay_index_v29": {
+    "status": "PASS_JOURNAL_LOCAL_SCOPE",
+    "journal_base": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+    "backend_base": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+    "worktree_sha256": {
+      "src/imboy_journal.erl": "64e34d6ac5957c89e72c26b74692a4acaaa8367c402ce71ca71f374da0e17f1c",
+      "src/imboy_journal_wal_machine.erl": "7b275afe7c6518212430fdec61860c65de1ced83404f4f105641ad49985cd6fb",
+      "test/imboy_journal_s2c_delete_tests.erl": "de5ca8c6450b6e8f0ffd7d59d93a8fd34f8dbc38c0bffa5b795cd23095d7ad23"
+    },
+    "behavior": "On guarded v29 admission, index the retained C2C event reference by trusted tenant, recipient and Ra index. Check the current session grant before returning up to 64 references. Reclaim each reference with its payload; restore retained references from the Ra snapshot. Bodies reclaimed before v29 cannot be replayed.",
+    "verified": "Real Ra discovery after checkpoint, sender and unrelated user exclusion, and discovery after snapshot plus VM restart. Modeled two-page advance, expiry cleanup, session expiry and revoked device rejection.",
+    "checks": {
+      "28": {
+        "eunit": {
+          "command": "rebar3 eunit",
+          "exit_code": 0,
+          "passed": 78,
+          "log": "../c2c-replay-index.C5wUmz/final-otp28.log"
+        },
+        "xref": {
+          "command": "rebar3 xref",
+          "exit_code": 0,
+          "log": "../c2c-replay-index.C5wUmz/xref-otp28.log"
+        }
+      },
+      "29": {
+        "eunit": {
+          "command": "rebar3 eunit",
+          "exit_code": 0,
+          "passed": 78,
+          "log": "../c2c-replay-index.C5wUmz/final-otp29.log"
+        },
+        "xref": {
+          "command": "rebar3 xref",
+          "exit_code": 0,
+          "log": "../c2c-replay-index.C5wUmz/xref-otp29.log"
+        }
+      }
+    },
+    "gates_remaining": [
+      "Bind Backend to Journal v29. Reuse recipient envelope validation and the active conversation sequence mapping. Add an exact per-device durable receipt path for existing WS and HTTP ACKs and filter acknowledged messages before serving a page.",
+      "Preserve the legacy c2c_last_msg_at timestamp contract. The existing App uses it as a monotonic timestamp cursor; mapping a Ra index into that field can skip pending messages. Check compatibility before enabling the endpoint.",
+      "Run isolated Xiaomi disconnect-before-send and local row-by-row WAL/ACK/projection reconciliation, then freeze candidates and run 20+30. Verify mixed-version upgrade and peak workload before production sign-off."
+    ]
+  },
+  "pg30_c2c_exact_device_receipts_v29": {
+    "status": "PASS_JOURNAL_LOCAL_SCOPE",
+    "journal_base": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+    "backend_base": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+    "worktree_sha256": {
+      "src/imboy_journal.erl": "18da08e7d0bfdbe402fd9bce7b28e1906eb9d57900b176ea020cae7e86effe4c",
+      "src/imboy_journal_wal_machine.erl": "91bee85320c06e990af04f7eac73ddebf989d9af8ee9296985475da8f5ac5717",
+      "src/imboy_journal_c2c_receipt.erl": "a5a7de985bea71fbf85a715cb6e662e440c9d258ef1bd8501e7591dba2e57f21",
+      "test/imboy_journal_wal_api_tests.erl": "3bd4ab693b138cea36cb589f30013936c08f278c3dc968c48ba6e85acf7c0a5a"
+    },
+    "behavior": "The ordered Ra command checks the current session and the exact source event's recipient identity before appending the receipt. Identity is scoped by tenant, recipient, device and original WAL event. Replay references report the requesting device's confirmation state using a guarded tombstone. Deduplication survives receipt body reclamation.",
+    "verified": "Real Ra append and readback, generic append denial, duplicate after checkpoint reclamation and restart, sibling device still pending, sender and cross-tenant denial, unknown target denial, and expired or revoked session denial.",
+    "checks": {
+      "28": {
+        "eunit": {
+          "command": "rebar3 eunit",
+          "exit_code": 0,
+          "passed": 78,
+          "log": "../c2c-wal-receipt.oqSoak/final-otp28.log"
+        },
+        "xref": {
+          "command": "rebar3 xref",
+          "exit_code": 0,
+          "log": "../c2c-wal-receipt.oqSoak/xref-otp28.log"
+        }
+      },
+      "29": {
+        "eunit": {
+          "command": "rebar3 eunit",
+          "exit_code": 0,
+          "passed": 78,
+          "log": "../c2c-wal-receipt.oqSoak/final-otp29.log"
+        },
+        "xref": {
+          "command": "rebar3 xref",
+          "exit_code": 0,
+          "log": "../c2c-wal-receipt.oqSoak/xref-otp29.log"
+        }
+      }
+    },
+    "gates_remaining": [
+      "Add the Backend projector consumer for c2cack partitions and persist exact receipts with idempotent transactional checkpoints before enabling writes.",
+      "Bind WS and HTTP acknowledgements to exact WAL source IDs. The current wire carries message ID only and a C2C WAL ID also includes sender and sender device. Reject ambiguous legacy references or use the exact source ID returned by the server.",
+      "Tie C2C offline pagination and response compatibility to durable receipt state, then verify Xiaomi disconnect and reconciliation against the frozen candidate.",
+      "No new isolated PostgreSQL run, device run or 20+30 window was performed."
+    ]
+  },
+  "pg30_c2c_exact_receipt_projection": {
+    "status": "PASS_ISOLATED_SHORT_SCOPE",
+    "backend_base": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+    "journal_base": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+    "reviewed_github_main": "9ad0c96a8dfe93e433a68741d414c575556288b9",
+    "worktree_sha256": {
+      "src/msg_journal_projector.erl": "8c7676ce7e3458051d9a7d3109683a84ebe1f67970c59adb5f0b7674deacbb01",
+      "src/repo/msg_journal_c2c_projector_callback.erl": "ce94416bb4b88b079a87355adc5acab5151580ae04d0000df05e6d2d30bd55d0",
+      "src/repo/msg_journal_c2c_device_receipt.erl": "d3b69eaf6806579f9c0541a9e9725494cff5e21daa3738c28fcd80f269044353",
+      "priv/migrations/00000324_c2c_device_receipt.up.sql": "0b3fe7241ae07da1be4b0bc9413149061282f99122b383029cda86f7c504ce68",
+      "priv/migrations/00000324_c2c_device_receipt.down.sql": "ab184f89db60f16ae6442dbc61440c3379732c57849bfe2ee21665cd452a8cdc"
+    },
+    "migration": "324 applied, reverted and reapplied to the owned PostgreSQL fixture. Existing branch 321 still conflicts with main; 323 left available for integration renumbering.",
+    "verified": "With owned PG stopped, real Ra committed two exact receipts for one target and distinct devices, with an identical retry returning sequence 1. After PostgreSQL restarted, one malformed batch rolled back both rows and PG checkpoint. Normal projection produced two exact rows and advanced PG and Ra checkpoints to 2. Replaying the batch left two rows. Probe used the runtime SQL role and pre-checkpointed the source message to isolate receipt projection.",
+    "checks": [
+      {
+        "command": "erlc -Werror for three affected Backend modules and the discovery test",
+        "exit_code": 0
+      },
+      {
+        "command": "eunit:test([msg_journal_projector_c2c_domain_tests,msg_journal_projector_tests],[verbose])",
+        "exit_code": 0,
+        "passed": 34,
+        "log": "../c2c-receipt-projector.9FjPuG/projector-eunit-final.log"
+      },
+      {
+        "command": "psql -v ON_ERROR_STOP=1: migration 324 up/down/up",
+        "exit_code": 0,
+        "log": "../c2c-receipt-projector.9FjPuG/migrations.log"
+      },
+      {
+        "command": "erl -noshell: pg30_c2c_projection_probe:run()",
+        "exit_code": 0,
+        "source": "../c2c-receipt-projector.9FjPuG/pg30_c2c_projection_probe.erl",
+        "log": "../c2c-receipt-projector.9FjPuG/probe.log"
+      }
+    ],
+    "gates_remaining": [
+      "Bind Backend runtime dependency to a reviewable Journal v29 candidate instead of the local compiled path used by the isolated probe.",
+      "Wire exact source IDs into WS and HTTP acknowledgements and offline delivery; legacy message IDs must be resolved unambiguously before converting them into exact receipts.",
+      "Validate final App behavior on Xiaomi, reconcile all paths, and freeze the candidate for 20+30."
+    ]
+  },
+  "pg30_c2c_existing_wire_ack": {
+    "status": "PASS_JOURNAL_AND_BACKEND_FOCUSED",
+    "backend_base": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+    "journal_base": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+    "worktree_sha256": {
+      "src/api/websocket_handler.erl": "1a2b4bee52ec8dcf1828900b710d1a1e82d41a97e962b633144fae9480872f8d",
+      "src/api/msg_handler.erl": "a999183a18838617a7802b2d8bd0bb1890393cfa114a0ac92de864f62d76fcc0",
+      "src/msg_journal_c2c_device_ack.erl": "67fd4eec25cae23c6ec91916cf248f119520f233796f7bbc7a717589f1a494c2",
+      "test/api/client_ack_persistence_tests.erl": "fd2186642aaf3dd9797a546a633f8319223544927ece0632cafe25b75f018f37",
+      "../imboy-journal/src/imboy_journal.erl": "56f4003685fbd5a7f54f8ebe1a06c5bda85693e5f6e53f2e9b03b546d2449dcc",
+      "../imboy-journal/src/imboy_journal_wal_machine.erl": "da6943a07cd29cc91a1de5cfcfe33010e162c7b442c1cbb6e7f10e3261ee3f55",
+      "../imboy-journal/src/imboy_journal_c2c_receipt.erl": "a1117ee5669539c97d8f1a39dc3e3d7324d250b66b228710a23d839f37f004c6",
+      "../imboy-journal/test/imboy_journal_wal_api_tests.erl": "9c61a5fd19eeb340265788d85a8cb4aebb49d1c0870e1bcfbf38579756d3dcee"
+    },
+    "behavior": "New canonical v29 C2C messages bind the client-visible ID to the original WAL event scoped by tenant and recipient. Collision permanently marks the legacy alias ambiguous in existing dedup capacity. The receipt command rechecks the alias after resolution. Existing lease-bound WS ACK and offline HTTP batch ACK now use this path and do not fall back to PG if resolution or WAL acceptance fails. HTTP remains retryable; WS returns service_unavailable on transient failure so the client keeps its pending retry.",
+    "verified": "Real Ra wire-ID receipt, same-ID retry and restart, two same-wire-ID sources, ordered rejection of an ACK using a stale pre-collision binding. Backend targeted text, v2, protobuf, and HTTP batch route tests assert device binding, no PG fallback, no early timer cancellation, and correlation.",
+    "checks": [
+      {
+        "command": "OTP 28 rebar3 eunit",
+        "exit_code": 0,
+        "passed": 78,
+        "log": "../c2c-wire-ack.UdVkbh/journal-otp28.log"
+      },
+      {
+        "command": "OTP 28 rebar3 xref",
+        "exit_code": 0,
+        "log": "../c2c-wire-ack.UdVkbh/xref-otp28.log"
+      },
+      {
+        "command": "OTP 29 rebar3 eunit",
+        "exit_code": 0,
+        "passed": 78,
+        "log": "../c2c-wire-ack.UdVkbh/journal-otp29.log"
+      },
+      {
+        "command": "OTP 29 rebar3 xref",
+        "exit_code": 0,
+        "log": "../c2c-wire-ack.UdVkbh/xref-otp29.log"
+      },
+      {
+        "command": "OTP 28 erlc -Werror on affected Backend modules and targeted test module",
+        "exit_code": 0,
+        "log": "../c2c-wire-ack.UdVkbh/backend-compile.log"
+      },
+      {
+        "command": "OTP 28 EUnit: journal_ack_binds_wire_delivery_to_device_test_ and journal_http_ack_bound_batch_test_",
+        "exit_code": 0,
+        "passed": 10,
+        "log": "../c2c-wire-ack.UdVkbh/backend-focused-final.log"
+      }
+    ],
+    "unverified": "The legacy Backend suite bootstrap lacked an isolated PostgreSQL configuration; its boot failure does not qualify as a suite result. No true-device test or outage rerun for this step.",
+    "gates_remaining": [
+      "Connect C2C WAL offline GET with a backward-compatible timestamp/page contract and per-device ACK filtering. Resolve compatibility for prior v29 or PG-only message IDs absent from the new alias index without falsely confirming them.",
+      "Bind Backend dependency to a reviewable Journal candidate, reconcile Xiaomi disconnect plus retry and projection, and prove peak batch ACK behavior before the final 20+30 run."
+    ]
+  },
+  "pg30_c2c_offline_get_wal": {
+    "status": "PASS_FOCUSED_WAL_AND_FLUTTER",
+    "candidate_base": {
+      "backend": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+      "journal": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+      "flutter": "a3fda08fc4e8049cbdd19393da83973807e9227d"
+    },
+    "worktree_sha256": {
+      "src/api/msg_handler.erl": "8678339de0ca4bee84af4046b1902afe48166370d52f4bef1366dfd03c9c6d21",
+      "src/logic/messaging_logic.erl": "e9fd8bb8624fa37d9079cb22ca72254f08067e1bbc17a4e537aa887170158d10",
+      "src/msg_journal_c2c_offline.erl": "c2c6b02efafa83b33e0b839056f90ef9cc4fa3c5f802e67dca58f3b0ad58d68d",
+      "src/msg_journal_c2c_delivery.erl": "2eae215f81b816c37e9da4897adb474a2858079ae0612ab40cfe1067e8736685",
+      "test/msg_journal_c2c_offline_tests.erl": "0b01da5a959747a38627587eb30a7222dd23cca959de45831136a51c03d1dda9",
+      "test/msg_journal_c2c_delivery_tests.erl": "428dc17b65e0957dd18ccc146d6814037e9d9d939d7920a7fa8e627a3bafe9ea",
+      "../imboyapp-client/lib/service/message_offline.dart": "4760db457d07c6a4c63cb5505b62c9b4c6ad57573ec844a944e93cf64bee37e3",
+      "../imboyapp-client/test/unit_test/service/message_offline_pagination_test.dart": "fc57ea5ab1481e1acb67963975fc37f09d2a8fec4947cd204ea551b887f39330"
+    },
+    "behavior": "Authenticated native C2C offline GET uses only WAL and ignores the legacy timestamp for C2C selection. Filter per-device exact ACKs before loading bodies. Check recipient, tenant, cutover mapping and current lease. Preserve legacy request parsing; legacy callers drain nonempty pages through the existing batch ACK. If a bounded legacy scan finds only filtered entries and more remain, return 503 instead of presenting a complete drain. Flutter passes an independent ephemeral C2C WAL cursor across one drain, scoped by session, endpoint and device; a later drain retries from head. S2C retains its existing PG route and is explicitly reported unavailable when the PG path fails.",
+    "verified": "Real Ra source after projector checkpoint, existing raw-ID ACK retry, ordered replay, same timestamp, device A suppresses its receipt while device B sees both. HTTP route mock verifies C2C stays in WAL when PG health is down. Flutter pagination verified 22 empty advancing pages followed by one message older than the saved timestamp, one ACK and one local row.",
+    "checks": [
+      {
+        "command": "OTP 28 erlc +debug_info -Werror on affected Backend paths and focused suites",
+        "exit_code": 0,
+        "log": "../c2c-offline-get.IekF7k/backend-compile-final.log"
+      },
+      {
+        "command": "OTP 28 EUnit: C2C offline, real-Ra C2C delivery, C2G offline",
+        "exit_code": 0,
+        "passed": 11,
+        "log": "../c2c-offline-get.IekF7k/backend-eunit-verified.log"
+      },
+      {
+        "command": "flutter test --no-pub: message_offline_pagination, message_offline_cursor, message_offline_failure",
+        "exit_code": 0,
+        "passed": 25,
+        "log": "../c2c-offline-get.IekF7k/flutter.log"
+      },
+      {
+        "command": "dart analyze on affected service and pagination test",
+        "exit_code": 0,
+        "log": "../c2c-offline-get.IekF7k/flutter-analyze-final.log"
+      },
+      {
+        "command": "flutter test --no-pub: WAL scan resumes across empty pages and ignores old clock",
+        "exit_code": 0,
+        "passed": 1,
+        "log": "../c2c-offline-get.IekF7k/flutter-focused-final.log"
+      }
+    ],
+    "gates_remaining": [
+      "Xiaomi USB is currently available. Bind the assembled Backend/Journal/Flutter candidate and rerun isolated projected-before-outage true-device disconnect/ACK/retry reconciliation. Prior projection and outage receipts stand within their original scope.",
+      "Validate throughput under peak ACK backlog, compatibility for historical PG-only IDs, and remaining durable message families. The formal 20+30 window stays open."
+    ]
+  },
+  "pg30_c2c_xiaomi_wal_get_short_outage": {
+    "status": "PASS_XIAOMI_SHORT_OUTAGE_C2C_SCOPE",
+    "heads": {
+      "backend": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+      "journal": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+      "flutter": "a3fda08fc4e8049cbdd19393da83973807e9227d"
+    },
+    "loaded_candidate": {
+      "../c2c-xiaomi-wal-get.0e7EWo/overlay/msg_handler.beam": "5e6361125329cb75290f436d94b64ad8f386142625c5ec0e526b28b46d08bfb7",
+      "../c2c-xiaomi-wal-get.0e7EWo/overlay/msg_journal_c2c_offline.beam": "6604694fc037b032eb810f6ccb09ffca64f60595912cde70caae2be5edd47d2a",
+      "../c2c-xiaomi-wal-get.0e7EWo/overlay/msg_journal_c2c_device_ack.beam": "391db62f8bc05cd8e4af8c8d49a8c3a3bdb6ca480c967aab3ec5cd091db4ba20",
+      "../c2c-xiaomi-wal-get.0e7EWo/overlay/websocket_handler.beam": "7db3db37688913e041c4369e71ab149a2e76458d725c0cd7abb618f4a31e590f",
+      "../c2c-xiaomi-wal-get.0e7EWo/overlay/msg_journal_projector.beam": "aefc07d1cc553166b9f771141a07780e0c4551020fe09ddf53b8b74fc440cc54",
+      "../c2c-xiaomi-wal-get.0e7EWo/overlay/msg_journal_c2c_device_receipt.beam": "a771e36c0220f2429b39fa47f296b891c222049faa7cd68c7a66643c95ce9d3f",
+      "../imboy-journal/_build/default/lib/imboy_journal/ebin/imboy_journal.beam": "313c48b582b50c53bc5880fb7159776de321b1117601bc43477fbd9983143c63",
+      "../imboy-journal/_build/default/lib/imboy_journal/ebin/imboy_journal_wal_machine.beam": "4b12bae41a33517eecf585e051e3abc1a444dd6a3470150fa74bc99e723d1130",
+      "../imboy-journal/_build/default/lib/imboy_journal/ebin/imboy_journal_c2c_receipt.beam": "bbf88161496d92dfa872f2ec7b1030fe8592d98c285e6a44f09015db5fe1c258"
+    },
+    "apk_sha256": "c90e3198dade1e55d47cd0d7429fe9bdfe5e37607a684568d3ce507004f3a376",
+    "fixture": "Xiaomi MI 8 UD over USB, gzCustomer QA integration test. Isolated persistent PG container, fresh database cloned from the matched fixture with its copied WAL and receipt migration 324. Pre-outage source was confirmed projected before disconnect. Runtime used a Backend overlay compiled from current WIP and local Journal v29.",
+    "same_id_retry": "Same conversation sequence 13 and exactly one app row, one projected row and one device receipt for the retried ID.",
+    "while_pg_off": {
+      "rows_while_pg_off": {
+        "qa-wal-get-c2c-down1": 13,
+        "qa-wal-get-c2c-down2": 14
+      },
+      "receipts_while_pg_off": [
+        "qa-wal-get-c2c-down1",
+        "qa-wal-get-c2c-down2"
+      ],
+      "app_offline_get_seen": true,
+      "pg_running": "false"
+    },
+    "recovery": {
+      "confirmed_pg_down_seconds": 50.335,
+      "restored": true
+    },
+    "reconciled": {
+      "committed": {
+        "qa-wal-get-c2c-pre": 12,
+        "qa-wal-get-c2c-down1": 13,
+        "qa-wal-get-c2c-down2": 14
+      },
+      "app": {
+        "qa-wal-get-c2c-pre": 12,
+        "qa-wal-get-c2c-down1": 13,
+        "qa-wal-get-c2c-down2": 14
+      },
+      "projected": [
+        [
+          "qa-wal-get-c2c-pre",
+          12
+        ],
+        [
+          "qa-wal-get-c2c-down1",
+          13
+        ],
+        [
+          "qa-wal-get-c2c-down2",
+          14
+        ]
+      ],
+      "receipt_ids": [
+        "qa-wal-get-c2c-down1",
+        "qa-wal-get-c2c-down2",
+        "qa-wal-get-c2c-pre"
+      ],
+      "distinct_devices": 1,
+      "unique": true
+    },
+    "checks": [
+      {
+        "command": "flutter test --no-pub integration_test/rtc/pg30_c2c_replay_native_test.dart -d 45861a --flavor gzCustomer with isolated defines",
+        "exit_code": 0,
+        "passed": 1,
+        "log": "../c2c-xiaomi-wal-get.0e7EWo/flutter.log"
+      },
+      {
+        "command": "python3 run-c2c.py",
+        "exit_code": 0,
+        "log": "../c2c-xiaomi-wal-get.0e7EWo/driver.log"
+      },
+      {
+        "command": "python3 reconcile.py",
+        "exit_code": 0,
+        "log": "../c2c-xiaomi-wal-get.0e7EWo/reconciliation.json"
+      },
+      {
+        "command": "PostgreSQL SELECT 1 after restore",
+        "exit_code": 0,
+        "result": 1
+      }
+    ],
+    "observed_limit": "The pull_offline_msg transport hint triggered the recovery and its own generic S2C ACK received CLIENT_ACK_ERROR while PostgreSQL was unavailable. This is separate from the verified C2C receipts. No claim for durable S2C, peak mixed traffic, older lease, or final 1800 seconds.",
+    "gates_remaining": [
+      "Run candidate-bound peak and mixed reliable actions with all required device and projection receipts, then freeze a repeatable Backend/Journal/Flutter candidate.",
+      "Run formal 20+30 minute acceptance with full promised coverage, including S2C evidence and unreconciled message/action types."
+    ]
+  },
+  "pg30_c2c_xiaomi_7900_peak": {
+    "status": "PASS_XIAOMI_C2C_PEAK_SHORT_OUTAGE",
+    "candidate_heads": {
+      "backend": "2c59f570059bbb8ffdb8290bfda5ecccfbe67dfa",
+      "journal": "bc5941ebe796c2dd6c805c9c7c7327f03eef1e92",
+      "flutter": "a3fda08fc4e8049cbdd19393da83973807e9227d"
+    },
+    "candidate_binding": {
+      "backend_overlay": "byte-for-byte equal to previous Xiaomi short-outage overlay",
+      "journal_wal_machine_sha256": "4b12bae41a33517eecf585e051e3abc1a444dd6a3470150fa74bc99e723d1130",
+      "flutter_test_sha256": "d2f5dca96e912db095ad22929a63216d7d86121555a366dfc1d7b74d055024da",
+      "flutter_apk_sha256": "f84680bb6db3148eac19c29165775d40bdf8f0abe2410977d1c2fb47cb524d70"
+    },
+    "fixture": "Isolated persistent PG clone with matching Ra WAL; one Ra member, one Xiaomi MI 8 UD, one C2C conversation, 7900 1KiB texts. Device disconnected before submission, PG formal projection caught up before database stop, no new message or artificial client pull trigger during replay.",
+    "initial_limit_probe": "The first attempt's 61st send hit the isolated sender's default auto-mute while PG was still running. Its 60 accepted messages were excluded with a distinct marker. The second attempt temporarily set sender transport and auto-mute thresholds to 20000 only on the fixture and verified restoration.",
+    "submitted": {
+      "committed": 7900,
+      "seconds": 4.872,
+      "accepted_per_second": 1621.666,
+      "retry_sequence": 75,
+      "first_seq": 75,
+      "last_seq": 7974
+    },
+    "while_pg_off": {
+      "device_visible_while_down": 7900,
+      "receipts_while_down": 7900,
+      "same_sequences": true,
+      "no_new_messages": true
+    },
+    "recovery": {
+      "pg_restored": true,
+      "confirmed_pg_down_seconds": 209.843
+    },
+    "reconciliation": {
+      "expected": 7900,
+      "app": 7900,
+      "projected": 7900,
+      "receipts": 7900,
+      "missing": {
+        "app": 0,
+        "projected": 0,
+        "receipt": 0
+      },
+      "duplicates": {
+        "app": 0,
+        "projected": 0,
+        "receipt": 0
+      },
+      "distinct_devices": 1,
+      "unique": true
+    },
+    "checks": [
+      {
+        "command": "python3 run-peak.py",
+        "exit_code": 0,
+        "log": "../c2c-xiaomi-peak.LinVbp/driver.log"
+      },
+      {
+        "command": "flutter test --no-pub integration_test/rtc/pg30_c2c_replay_native_test.dart -d 45861a --flavor gzCustomer with isolated defines",
+        "exit_code": 0,
+        "passed": 1,
+        "log": "../c2c-xiaomi-peak.LinVbp/flutter.log"
+      },
+      {
+        "command": "dart analyze integration_test/rtc/pg30_c2c_replay_native_test.dart",
+        "exit_code": 0,
+        "log": "../c2c-xiaomi-peak.LinVbp/flutter-analyze.log"
+      },
+      {
+        "command": "python3 reconcile-peak.py",
+        "exit_code": 0,
+        "log": "../c2c-xiaomi-peak.LinVbp/reconciliation.json",
+        "ledger": "../c2c-xiaomi-peak.LinVbp/per-message-ledger.tsv"
+      },
+      {
+        "command": "Ra head and checkpoint vs PG checkpoint SQL",
+        "exit_code": 0,
+        "log": "../c2c-xiaomi-peak.LinVbp/checkpoints.tsv"
+      }
+    ],
+    "gates_remaining": [
+      "This run establishes the C2C single-conversation peak short outage only. Reuse earlier C2G shared-Ra evidence within its binding and close unverified durable S2C/Action and mixed-load gates.",
+      "Freeze a reviewable three-repository candidate and complete the formal 20+30 minute all-type outage."
+    ]
   }
 }

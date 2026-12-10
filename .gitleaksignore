@@ -1821,3 +1821,6 @@ f3b6f88375a2d35e2a587b27b84bd0caf0d40927:docs/engineering/receipts/rtc-dual-sess
 # The first worktree configuration contained the same two reviewed lookup digests.
 c851c657a0c5cbc495eeaf732025f331f5461ac1:.gitleaks-worktree.toml:generic-api-key:15
 c851c657a0c5cbc495eeaf732025f331f5461ac1:.gitleaks-worktree.toml:generic-api-key:16
+docs/engineering/pg30-status.json:generic-api-key:2368
+docs/engineering/pg30-status.json:generic-api-key:2630
+docs/engineering/pg30-status.json:generic-api-key:2724
