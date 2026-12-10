@@ -318,13 +318,15 @@ dispatch_frame({ping, Payload}, State) ->
     ok = ?DEBUG_LOG({websocket_ping, byte_size(Payload)}),
     {ok, State, hibernate};
 %% 应用层心跳消息（文本格式，用于业务层面的心跳检测）
-%% 支持大小写，但不建议混用，建议统一使用小写
+%% 大小写语义一致（2026-12-10 属主裁决）：两者都必须续租会话租约并重校验
+%% 设备+epoch 现势——大写曾是"只回 PONG 不续租"的纯存活路径，第三方客户端
+%% 用大写会在租约到期后静默失去 c2g/动作能力（停库验收聚焦复现实锤）。
 %% Task 10 / LT-04：心跳点重校验会话（设备+epoch 现势），
 %% 改密/禁用/全端登出后于下一心跳关闭（冻结时限 = 心跳间隔 + epoch 缓存 60s 上界）
 dispatch_frame({text, <<"ping">>}, State) ->
     heartbeat_reply({text, <<"pong">>}, State);
 dispatch_frame({text, <<"PING">>}, State) ->
-    {reply, {text, <<"PONG">>}, State, hibernate};
+    heartbeat_reply({text, <<"PONG">>}, State);
 % 客户端确认消息
 % CLIENT_ACK,type,msgid,did
 dispatch_frame({text, <<"CLIENT_ACK,", Tail/binary>>}, State) ->
