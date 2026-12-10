@@ -215,6 +215,15 @@ jobs:
           IMBOYENV=local make test-build
           IMBOYENV=local make terminology-check
 
+      - name: Check S2C production action inventory
+        if: matrix.otp == '29'
+        env:
+          ERL_LIBS: ${{ github.workspace }}/deps
+        run: |
+          python3 -m unittest discover -s test/scripts -p test_s2c_pg30.py -v
+          python3 -m unittest discover -s test/scripts -p test_s2c_action_inventory.py -v
+          python3 scripts/checks/reliability/check_inventory.py . docs/reference/engineering/s2c-actions.tsv
+
       - name: Check fixture environment restoration (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
 

@@ -43,9 +43,9 @@ dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
 # Do not mix multiple Ra versions in one BEAM release.
 dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 
-# Pin the WAL-only revision that provides group and RTC authorization.
+# Pin the WAL-only revision with group/RTC leases and guarded S2C deletes.
 # Use an immutable commit in releases.
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 61420afc57b3a0dd72837578c0ecb0c0e47edb66
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git cc7c510d35eea3dfb10242375b7ba96fdecd516d
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main

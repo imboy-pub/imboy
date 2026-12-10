@@ -328,8 +328,11 @@ refreshtoken(Req0, State) ->
             % elib_log:warning("Auth ~p exceeded api limit~n", [Refreshtoken]),
             % P2-8f: 429 响应必须返回完整 envelope（code/msg/sv_ts/payload），
             % 避免客户端拿不到业务错误信息
-            LimitedReq = cowboy_req:set_resp_header(<<"retry-after">>,
-                integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)), Req0),
+            LimitedReq = cowboy_req:set_resp_header(
+                <<"retry-after">>,
+                integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfter)),
+                Req0
+            ),
             elib_response:error_with_status(
                 LimitedReq,
                 429,
@@ -502,12 +505,13 @@ login_success_response(Req, Data, PostVals, State) ->
         end,
     case Registration of
         ok ->
+            Data1 = user_logic:attach_enterprise_notices(Uid, Data),
             case maps:get(jwt_purpose, State, human) of
                 web_human ->
-                    case maps:get(<<"setting">>, Data, undefined) of
+                    case maps:get(<<"setting">>, Data1, undefined) of
                         Setting when is_map(Setting) ->
                             gen_server:cast(user_server, {login_success, Uid, PostVals}),
-                            elib_response:success(Req, Data, "success.");
+                            elib_response:success(Req, Data1, "success.");
                         _ ->
                             elib_response:error_with_status(
                                 Req, 503, <<"Profile unavailable">>, 503
@@ -516,7 +520,7 @@ login_success_response(Req, Data, PostVals, State) ->
                 _ ->
                     gen_server:cast(user_server, {login_success, Uid, PostVals}),
                     Setting = passport_logic:find_user_setting(Uid),
-                    elib_response:success(Req, Data#{<<"setting">> => Setting}, "success.")
+                    elib_response:success(Req, Data1#{<<"setting">> => Setting}, "success.")
             end;
         {error, _} ->
             elib_response:error_with_status(Req, 503, <<"设备登记失败，请重试"/utf8>>, 503)

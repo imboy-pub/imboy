@@ -168,3 +168,11 @@ python3 test/acceptance/delivery/c2c_pg_outage.py --ws "$TEST_WS_URL" --offline 
 3. PG 重新接受连接后，第二台设备重连并按上述协议补拉停机窗口内的**全部**已确认消息。每一页按原发送顺序、原 ID、原序号逐条比对并 ACK，最后再查待收件为空。成功后输出 `offline_probe_pass`。停库期间主动重连补拉需要另外演练。`--recovery-wait` 默认 120 秒，分别限制 PG 恢复等待时间及每次补拉总时长。短测至少 7 秒且实际要有三条断库消息。
 
 30 分钟的在线加离线验收应同时具有 `online_probe_pass`、`offline_probe_pass`、至少 1800 秒的 PG 不响应记录，以及同一轮 PG 的停机和恢复日志。仅有健康正控、夹具测试或较短窗口可用于调试。完整演练还需独立核对 Journal 多数派提交与重启后的记录、授权租约和恢复后的连续 checkpoint，并保留候选 SHA 和拓扑。探针协议回归可运行 `python3 -m unittest discover -s test/scripts -p test_c2c_pg_outage.py`。
+
+## S2C 删除与设备验收 / S2C reliability
+
+#223 的原子删除、群部分失败、崩溃和逐设备 ACK 专项入口见
+[test/acceptance/delivery/s2c/README.md](acceptance/delivery/s2c/README.md)。
+真实 1800 秒停库命令见 [S2C PG30](../docs/guides/operations/s2c-pg30.md)，
+逐动作/设备账本见 [s2c-device-ledger.tsv](../docs/reference/engineering/s2c-device-ledger.tsv)。
+协议判断回归由 OTP 29 的 Backend CI 执行；真实停库与 Flutter 设备应用单独验收。

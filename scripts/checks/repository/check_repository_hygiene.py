@@ -43,6 +43,11 @@ def forbidden_reason(path):
         return "historical execution run"
     if ".claude" in parts and "plans" in parts:
         return "AI execution plan"
+    # Owner-authorized release-readiness deliverable: the task book mandates this
+    # exact path and filename. It is an audit/deployment plan, not a reusable AI
+    # execution prompt; keep the exception path-scoped so the general rule stands.
+    if path == "test/api/oa-zero-touch-release-readiness/MIGRATION_000320_DEPLOYMENT_PLAN.md":
+        return None
     name = parts[-1] if parts else ""
     if name.endswith('.md') and not any(part in {'macos', 'ios', 'plugin'} for part in parts):
         if re.search(r'(^|[-_])(plan|prompt)([-_]|$)', PurePosixPath(path).stem.lower()):

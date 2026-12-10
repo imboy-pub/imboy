@@ -2855,9 +2855,7 @@ enterprise_internal_routes() ->
             action => group
         }},
         %% INT-11 代 Human 发起好友申请（只发起，无自动接受/确认）
-        {"/api/internal/v1/friend-requests", enterprise_friend_request_handler, #{
-            action => create
-        }},
+        {"/api/internal/v1/friend-requests", enterprise_friend_request_handler, #{action => create}},
         %% INT-12/13 Webhook 配置与仅本 Application 的 replay
         {"/api/internal/v1/webhook", enterprise_webhook_handler, #{action => configure}},
         {"/api/internal/v1/webhook/deliveries/:delivery_id/replay", enterprise_webhook_handler, #{
@@ -2912,9 +2910,7 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/directory/persons/provision", enterprise_directory_handler, #{
             action => provision
         }},
-        {"/api/internal/v1/directory/users", enterprise_directory_handler, #{
-            action => users
-        }},
+        {"/api/internal/v1/directory/users", enterprise_directory_handler, #{action => users}},
         %% INT-18/19/21 群详情(GET) / 更新(PATCH) / 归档(DELETE)：同一 path，
         %% 方法分派在 handler 内（与 INT-05/06 同款口径）
         {"/api/internal/v1/groups/:group_id", enterprise_group_handler, #{action => group}},

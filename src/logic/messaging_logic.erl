@@ -981,8 +981,7 @@ process_offline_ack(Uid, Type, MsgIds, _DID) ->
             Count = msg_c2c_ds:delete_by_msg_ids_and_to_id(MsgIds, Uid),
             {ok, Count};
         <<"s2c">> ->
-            Count = msg_s2c_ds:delete_by_msg_ids_and_to_id(MsgIds, Uid),
-            {ok, Count};
+            {error, <<"invalid_did">>};
         _ ->
             {error, <<"unsupported_message_type">>}
     end.

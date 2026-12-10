@@ -264,7 +264,7 @@ web_offline_and_ack_bind_trusted_device_test() ->
             ?assertMatch(
                 #{payload := <<"native-device">>},
                 msg_handler:offline(#{qs => [{<<"did">>, <<"native-device">>}]}, #{
-                    current_uid => 123
+                    current_uid => 123, current_did => <<"native-device">>
                 })
             ),
             ?assertEqual(3, meck:num_calls(messaging_logic, offline_ack, '_')),

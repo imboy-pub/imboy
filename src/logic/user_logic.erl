@@ -35,10 +35,16 @@
 -export([find_web_user_setting/1]).
 -export([find_by_keyword/1]).
 -export([export/2]).
+-export([attach_enterprise_notices/2]).
 
 %% ===================================================================
 %% API
 %% ===================================================================
+
+%% @doc SEC-10b：登录成功后由 handler 经允许的 user_logic 面投递企业通知。
+-spec attach_enterprise_notices(integer(), map()) -> map().
+attach_enterprise_notices(Uid, Data) ->
+    enterprise_user_notice_logic:attach(Uid, Data).
 
 -spec find_web_user_setting(pos_integer()) -> {ok, map()} | {error, unavailable}.
 find_web_user_setting(Uid) ->

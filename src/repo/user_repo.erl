@@ -211,10 +211,7 @@ find_by_id(Uid, Column) ->
 lookup(Field, Value, Column) when
     Field =:= id; Field =:= account; Field =:= email; Field =:= mobile
 ->
-    Tb = tablename(),
-    Sql =
-        <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE ",
-            (atom_to_binary(Field, utf8))/binary, " = $1 LIMIT 1">>,
+    Sql = select_sql(Field, Column),
     try
         elib_pg:one(Sql, [Value])
     catch
@@ -231,10 +228,7 @@ lookup(Field, Value, Column) when
 lookup_tx(Conn, Field, Value, Column) when
     Field =:= id; Field =:= account; Field =:= email; Field =:= mobile
 ->
-    Tb = tablename(),
-    Sql =
-        <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE ",
-            (atom_to_binary(Field, utf8))/binary, " = $1 LIMIT 1">>,
+    Sql = select_sql(Field, Column),
     case elib_pg:query(Conn, Sql, [Value]) of
         {ok, [Row]} ->
             {ok, Row};
@@ -244,6 +238,11 @@ lookup_tx(Conn, Field, Value, Column) when
             ?ERROR_LOG([identity_lookup_failed, tx, Reason]),
             {error, {identity_lookup_failed, Reason}}
     end.
+
+select_sql(Field, Column) ->
+    Tb = tablename(),
+    <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE ",
+        (atom_to_binary(Field, utf8))/binary, " = $1 LIMIT 1">>.
 
 %% @doc 根据用户ID列表批量查询用户信息
 %% @param Uids 用户ID列表，元素类型为integer或binary，不能为空列表
