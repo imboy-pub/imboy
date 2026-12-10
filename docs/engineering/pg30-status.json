@@ -3213,5 +3213,19 @@
   "conclusion": "run3 recover-phase c2g/action failures are a DRIVER artifact (driver sends uppercase PING). The renewal path works for real clients within the same second; recover-phase c2c green already showed demand-side re-issue.",
   "latent_trap_p2": "uppercase PING returns PONG but silently skips session revalidation/renewal while the code comment claims casing-agnostic support; a third-party client using uppercase would silently lose c2g/action after lease expiry. Candidate hardening: route uppercase through heartbeat_reply (like the restricted branch at websocket_handler:249) or document it as liveness-only; trade-off = monitoring probes would then hit PostgreSQL.",
   "drill_config_restored": "journal_lease_ttl_seconds back to 1800 (sys.config.bak-ttl1800), node rebooted, dbg traces cleared"
+},
+  "pg30_lease_wall_posture_20261210": {
+  "decision": "PENDING_OWNER_CONFIRMATION — recommended default recorded in docs: scoped promise + machine v29 queued",
+  "recommended_default": "可靠窗口 = 最后一次成功续租 + 1800s（真实客户端 ~25s 心跳 → ≤~29.5min 停库全覆盖）；验收口径改为“租约新鲜下 ≥1800s 全绿”；机器 v29（Ra 侧续期/重铸）作为下一版本工作项立项，不阻塞本版",
+  "evidence": {
+    "run3": "261210135629: 90/90 outage cycles green with the phase0-minted lease; wall only bites non-heartbeating drivers after expiry",
+    "focused_repro": "TTL=60 drill: expiry -> lowercase ping renews -> c2g green same second; uppercase PING now renews too after 3768f08ab",
+    "lease_cap": "machine ?MAX_LEASE_MS=1800000 (v2 replay contract) means per-issue windows cannot exceed 1800s; extending requires a machine-level renewal command (v29)"
+  },
+  "alternatives_not_chosen": [
+    "machine v29 now: rolling-upgrade sensitive + security review (renewal without PG device/epoch recheck, mitigated by Ra per-use fences)",
+    "backend local self-extension: smallest change but skips the PG device/epoch fence on renewal; needs a security review first"
+  ],
+  "code_change_in_lane": "none for the wall; uppercase PING renewal (3768f08ab) closes the silent-trap variant"
 }
 }
