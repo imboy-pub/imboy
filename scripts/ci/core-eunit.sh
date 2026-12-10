@@ -15,6 +15,7 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     elib_s3_sign_tests,
     imboy_env_policy_tests,
     {generator, fun imboy_cluster_tests:cluster_config_env_precedence_test_/0},
+    {generator, fun imboy_cluster_tests:distribution_fragmented_payload_rpc_roundtrip_test_/0},
     imboy_capacity_config_tests,
     imboy_app_registry_validate_tests,
     e2ee_presign_mime_binding_tests,

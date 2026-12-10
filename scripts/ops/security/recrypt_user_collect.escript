@@ -15,8 +15,8 @@
 %%% 幂等：重复执行只会跳过形态 3。可与迁移 00000053 任意先后顺序执行。
 %%%
 %%% 用法:
-%%%   escript scripts/recrypt_user_collect.escript --dry-run [选项]
-%%%   escript scripts/recrypt_user_collect.escript --apply   [选项]
+%%%   escript scripts/ops/security/recrypt_user_collect.escript --dry-run [选项]
+%%%   escript scripts/ops/security/recrypt_user_collect.escript --apply   [选项]
 %%%
 %%% 选项（未给出时读环境变量，再退回本地开发默认值）:
 %%%   --host H      PGHOST      默认 127.0.0.1
@@ -49,7 +49,7 @@ main(Args) ->
 
 usage() ->
     io:format(standard_error,
-        "用法: escript scripts/recrypt_user_collect.escript --dry-run|--apply [--key <32字节>] ...~n"
+        "用法: escript scripts/ops/security/recrypt_user_collect.escript --dry-run|--apply [--key <32字节>] ...~n"
         "     详见脚本头部注释。~n", []).
 
 %%%===================================================================

@@ -486,7 +486,7 @@ COMMENT ON TABLE customer_service_ai_consume_seen IS
 -- ---------------------------------------------------------------------
 -- 9. 成本预算（新增）—— 调用前**预占**，完成后按实际结算
 --    ⚠ 全仓现状：无任何生产 token/cost 计量（estimated_cost 等只存在于
---      scripts/mock_llm_server.py）；agent_rate_limiter 是 ETS 单节点固定窗口、
+--      scripts/dev/mock/mock_llm_server.py）；agent_rate_limiter 是 ETS 单节点固定窗口、
 --      无租户维度、无日级硬顶；billing_meter 明确禁止拦截热路径。
 --      ⇒ 「预算准入」必须新建，不能宣称复用。
 --    预留额度用**条件 UPDATE 返回 0 行**判定失败，而不是 CHECK 约束：

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ============================================================================
-# EB-10：scripts/enterprise_business_feature_matrix.sh 的**静态安全自检**
+# EB-10：test/acceptance/enterprise_business/enterprise_business_feature_matrix.sh 的**静态安全自检**
 #
 # 为什么要有它：三档矩阵只用 disposable worktree 隔离 —— 一旦隔离失效，它的
 # 断言会退化成「重复测试调用方当前状态」，而不再证明任何东西，且可能静默改写
 # 共享主树。本自检把这次真实踩到的四个失效模式做成机械判据（纯静态、秒级）：
 #
-#   S1 生成器必须用**副本自己的** scripts/generate_product_features.py 调用
+#   S1 生成器必须用**副本自己的** scripts/checks/features/generate_product_features.py 调用
 #      （它用 Path(__file__).resolve().parents[1] 当 repo 根；用调用方路径会把
 #       11 个产物写回调用方，副本根本没被生成）
 #   S2 必须用 `git worktree add` 造副本并注册到清理 trap（不切换共享 manifest）
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT="$ROOT/scripts/enterprise_business_feature_matrix.sh"
+SCRIPT="$ROOT/test/acceptance/enterprise_business/enterprise_business_feature_matrix.sh"
 FAILED=0
 
 ok()   { printf '  [ok]   %s\n' "$*"; }
@@ -32,8 +32,8 @@ fail() { printf '  [FAIL] %s\n' "$*" >&2; FAILED=$((FAILED + 1)); }
 bash -n "$SCRIPT" && ok "S0 bash -n 语法通过" || fail "S0 语法错误"
 
 # S1：副本自己的生成器
-if rg -q 'python3 "\$wt/scripts/generate_product_features\.py"' "$SCRIPT"; then
-  ok "S1 用副本自己的 scripts/generate_product_features.py 调用生成器"
+if rg -q 'python3 "\$wt/scripts/checks/features/generate_product_features\.py"' "$SCRIPT"; then
+  ok "S1 用副本自己的 scripts/checks/features/generate_product_features.py 调用生成器"
 else
   fail "S1 未用副本自己的生成器路径（产物会写回调用方，隔离失效）"
 fi

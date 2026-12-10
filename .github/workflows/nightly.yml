@@ -48,7 +48,7 @@ concurrency:
 jobs:
   # ----------------------------------------------------------------
   # Compile — nightly 基座（Gate Matrix nightly 列 Compile ✅）
-  # OTP 29/28 均为阻塞编译门（PR 侧 27.3 兼容观察不在此重复消耗 runner）。
+  # OTP 29/28 均为阻塞编译门（OTP 27 已停止支持，2026-12-11 起，无观察门）。
   # ----------------------------------------------------------------
   compile:
     name: Compile Gate (OTP ${{ matrix.otp }})

@@ -41,9 +41,9 @@ _find_repo_root() {
 #   tracked tree hash 复原"的直接证据）。
 #
 # 用法：
-#   bash scripts/enterprise_business_feature_matrix.sh                          # 三档全跑
-#   bash scripts/enterprise_business_feature_matrix.sh enterprise-only           # 只跑一档（调试）
-#   EB_FEATURE_MATRIX_EVIDENCE_DIR=<dir> bash scripts/enterprise_business_feature_matrix.sh
+#   bash test/acceptance/enterprise_business/enterprise_business_feature_matrix.sh                          # 三档全跑
+#   bash test/acceptance/enterprise_business/enterprise_business_feature_matrix.sh enterprise-only           # 只跑一档（调试）
+#   EB_FEATURE_MATRIX_EVIDENCE_DIR=<dir> bash test/acceptance/enterprise_business/enterprise_business_feature_matrix.sh
 #
 # 退出码：0 = 三档全部断言通过；1 = 有断言红（逐条 FAIL 行点名被测能力）。
 #
@@ -57,7 +57,7 @@ set -euo pipefail
 ROOT="$(_find_repo_root)" || { echo "error: cannot locate repository root" >&2; exit 2; }
 PRESET_FILTER="${1:-all}"
 # 调用方脚本路径仅用于“这个仓确实有生成器”的自检；实际生成一律用副本内的脚本。
-PY_GENERATOR="$ROOT/scripts/generate_product_features.py"
+PY_GENERATOR="$ROOT/scripts/checks/features/generate_product_features.py"
 MANIFEST="$ROOT/config/product-feature-manifest.json"
 
 PRESET_NAMES="neither enterprise-only enterprise-customer-service"
@@ -247,7 +247,7 @@ for name, extra in presets.items():
 PY
 }
 
-# 生成器必须用**副本自己的** scripts/generate_product_features.py 调用：
+# 生成器必须用**副本自己的** scripts/checks/features/generate_product_features.py 调用：
 # 它内部用 `Path(__file__).resolve().parents[1]` 当 repo 根，把 11 个产物写到
 # 「脚本所在仓 + 其父目录的 imboyapp/imboyadmin」。若用调用方的脚本路径，
 # 产物会被写回**调用方**（共享主树），副本根本没被生成 —— 矩阵退化成
@@ -256,11 +256,11 @@ generate() {   # $1 = 副本, $2 = preset 名
   # bash 3.2：`local a=1 b=$a` 里后一项看不见前一项（set -u 下 "a: unbound variable"）
   local wt="$1" name="$2"
   local manifest="$TMPBASE/manifests/$name.json"
-  ( cd "$wt" && python3 "$wt/scripts/generate_product_features.py" --manifest "$manifest" ) || return 1
+  ( cd "$wt" && python3 "$wt/scripts/checks/features/generate_product_features.py" --manifest "$manifest" ) || return 1
   # 生成后立刻用 --check 复验「副本自己的 11 个产物 == 本 preset」。这条同时
   # 钉住「产物真的写进了副本」（含副本父目录的 imboyapp/imboyadmin）而不是写回
   # 调用方 —— 后者会让矩阵静默退化成「重复测试调用方当前状态」。
-  if ! ( cd "$wt" && python3 "$wt/scripts/generate_product_features.py" \
+  if ! ( cd "$wt" && python3 "$wt/scripts/checks/features/generate_product_features.py" \
       --check --manifest "$manifest" ) >/dev/null 2>&1; then
     fail "生成产物与 preset 不一致：副本 $wt 的 include/generated 或 workspace 产物未按 preset 刷新"
     return 1
@@ -270,7 +270,7 @@ generate() {   # $1 = 副本, $2 = preset 名
 
 generate_check() {   # $1 = 副本, $2 = manifest 路径
   local wt="$1" manifest="$2"
-  ( cd "$wt" && python3 "$wt/scripts/generate_product_features.py" --check --manifest "$manifest" )
+  ( cd "$wt" && python3 "$wt/scripts/checks/features/generate_product_features.py" --check --manifest "$manifest" )
 }
 
 refresh_mtimes() {
@@ -716,7 +716,7 @@ source["selected_features"] = [
 target.write_text(json.dumps(source, indent=2) + "\n")
 PY
   set +e
-  ( cd "$WT_CS" && python3 "$WT_CS/scripts/generate_product_features.py" \
+  ( cd "$WT_CS" && python3 "$WT_CS/scripts/checks/features/generate_product_features.py" \
       --manifest "$TMPBASE/manifests/customer-service-only.json" ) \
     > "$TMPBASE/a03-negative.log" 2>&1
   A03_STATUS=$?

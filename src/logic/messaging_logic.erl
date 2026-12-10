@@ -529,10 +529,13 @@ history_deliver_msgs(Rows, DID, CurrentUid) ->
         Id
      || #{<<"chat_type">> := <<"c2c">>, <<"msg_id">> := Id} <- RowsDeliver
     ]),
-    [
+    %% F：读时为 groupSchedule 卡片补 schedule_status/end_time/schedule_updated_at
+    %% （可选字段注入，fail-open，不改历史快照——见
+    %% group_schedule_logic:enrich_history_messages/1）。
+    group_schedule_logic:enrich_history_messages([
         encode_history_msg(CurrentUid, redact_history_quote(Row, Snippets))
      || Row <- RowsDeliver
-    ].
+    ]).
 
 redact_history_quote(
     #{
@@ -981,8 +984,7 @@ process_offline_ack(Uid, Type, MsgIds, _DID) ->
             Count = msg_c2c_ds:delete_by_msg_ids_and_to_id(MsgIds, Uid),
             {ok, Count};
         <<"s2c">> ->
-            Count = msg_s2c_ds:delete_by_msg_ids_and_to_id(MsgIds, Uid),
-            {ok, Count};
+            {error, <<"invalid_did">>};
         _ ->
             {error, <<"unsupported_message_type">>}
     end.

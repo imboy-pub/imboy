@@ -219,13 +219,9 @@ do_create_template(Conn, OwnerUid, OrgId, Name, RequestId) ->
         {ok, 1} -> ok;
         {error, Reason} -> throw({abort_tx, {group_create_failed, Reason}})
     end,
-    case
-        group_member_ds:join_group(
-            Conn, <<"workspace_template">>, OwnerUid, Gid, #{role => 4}
-        )
-    of
-        {ok, _} -> ok
-        %% 旧 {error,_} 分支已删：join_group/5 失败统一 throw({abort_tx,…})。
+    case group_member_ds:join_group(Conn, <<"workspace_template">>, OwnerUid, Gid, #{role => 4}) of
+        {ok, _} -> ok;
+        {error, JoinError} -> elib_pg:abort({abort_tx, JoinError})
     end,
     %% 4. 默认 Channel（Announcements，scope=workspace；创建者成为
     %%    Channel Admin（role 3，镜像 channel_ds:create_channel/3 的创建者写法）

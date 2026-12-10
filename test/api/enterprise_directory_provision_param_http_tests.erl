@@ -107,6 +107,12 @@ build_cases(State) ->
             end},
         {<<"INT-57-PARAM-022 disabled source blocks consume, re-enable recovers">>, fun() ->
             t_pending_revoked(State)
+        end},
+        {<<"INT-57-PARAM-023 link_required burst monitor trips + metrics">>, fun() ->
+            t_link_required_burst_monitor(State)
+        end},
+        {<<"INT-57-PARAM-024 mobile_ambiguous outcome counted">>, fun() ->
+            t_mobile_ambiguous_monitor(State)
         end}
     ].
 
@@ -689,6 +695,86 @@ set_org_source_enabled(Conn, Org, Enabled) ->
             [?SYS_ID, Org, Enabled]
         ),
     ok.
+
+%% SEC-10 探测防护（Final-Closeout）：link_required 触发爆发监控。
+%% 阈值 env 调到 1 使单次结局必然越限；断言三件事——HTTP 结局不变（监控
+%% 不阻塞业务）、ETS alerted 标记落位、三个 metric 计数器出现增量。
+t_link_required_burst_monitor(State) ->
+    ensure_metric_server(),
+    %% 爆发表归属长命进程（boot 语义）：裸 eunit 无 imboy_app，由本套件进程
+    %% 建表代偿；否则请求进程建表即随请求退出删表（跨请求计数无法累积）。
+    ok = enterprise_security_monitor:boot_install(),
+    Uid = 977311,
+    Ext = <<"p3-burst-1">>,
+    Mobile = <<"13800000091">>,
+    seed_legacy_user(State, Uid, <<"+86", Mobile/binary>>, 1),
+    seed_person(State, Ext, <<"active">>),
+    Old = application:get_env(imboy, enterprise_int57_probe_threshold),
+    ok = application:set_env(imboy, enterprise_int57_probe_threshold, 1),
+    Before = counter_snapshot(),
+    try
+        R = post(State, persons([{Ext, Mobile}]), <<"p3-k31">>),
+        ?assertEqual(200, maps:get(status, R), {r, R}),
+        ?assertEqual(
+            <<"link_required">>,
+            maps:get(<<"status">>, hd(maps:get(<<"items">>, json(R)))),
+            {r, R}
+        ),
+        Bucket = erlang:system_time(second) div 300,
+        AlertKey = {alerted, int57, link_required, ?SYS_ID, prov_org(State), Bucket},
+        ?assertMatch([{AlertKey, true}], ets:lookup(enterprise_security_monitor_burst, AlertKey)),
+        After = counter_snapshot(),
+        ?assert(counter_delta(After, Before, enterprise_int57_link_required_total) >= 1),
+        ?assert(
+            counter_delta(After, Before, enterprise_alert_int57_link_required_burst_total) >= 1
+        ),
+        ok
+    after
+        restore_env(enterprise_int57_probe_threshold, Old)
+    end.
+
+%% mobile_ambiguous 结局同样进计数与监控（PARAM-016 的种子形态）。
+t_mobile_ambiguous_monitor(State) ->
+    ensure_metric_server(),
+    ok = enterprise_security_monitor:boot_install(),
+    seed_legacy_user(State, 977312, <<"13800000092">>, 1),
+    seed_legacy_user(State, 977313, <<"+8613800000092">>, 1),
+    Ext = <<"p3-ambig-2">>,
+    seed_person(State, Ext, <<"active">>),
+    Before = counter_snapshot(),
+    R = post(State, persons([{Ext, <<"13800000092">>}]), <<"p3-k32">>),
+    ?assertEqual(200, maps:get(status, R), {r, R}),
+    Item = hd(maps:get(<<"items">>, json(R))),
+    ?assertEqual(<<"mobile_ambiguous">>, maps:get(<<"code">>, Item), {item, Item}),
+    After = counter_snapshot(),
+    ?assert(counter_delta(After, Before, enterprise_int57_mobile_ambiguous_total) >= 1),
+    Bucket = erlang:system_time(second) div 300,
+    Key = {int57, mobile_ambiguous, ?SYS_ID, prov_org(State), Bucket},
+    {_, Count} = hd(ets:lookup(enterprise_security_monitor_burst, Key)),
+    ?assert(Count >= 1),
+    ok.
+
+%% 裸 make eunit 不启动 imboy_sup：elib_metric gen_server 缺席（noproc）。
+%% 监控代码自身 try/catch 兜底不受影响；断言 metric 前需就地拉起。
+ensure_metric_server() ->
+    case whereis(elib_metric) of
+        undefined ->
+            {ok, _} = elib_metric:start_link(),
+            ok;
+        _ ->
+            ok
+    end.
+
+counter_snapshot() ->
+    maps:get(counters, elib_metric:get_all_metrics()).
+
+counter_delta(After, Before, Name) ->
+    maps:get(Name, After, 0) - maps:get(Name, Before, 0).
+
+restore_env(Key, undefined) ->
+    application:unset_env(imboy, Key);
+restore_env(Key, {ok, V}) ->
+    ok = application:set_env(imboy, Key, V).
 
 person_uid(Conn, Ext) ->
     {ok, [Row]} =

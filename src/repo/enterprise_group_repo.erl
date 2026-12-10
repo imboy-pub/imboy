@@ -104,13 +104,18 @@ activate_member_tx(Conn, Gid, Uid, Role, JoinMode) when
     is_integer(Gid), Gid > 0, is_integer(Uid), Uid > 0, is_integer(Role)
 ->
     ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
-    case group_member_repo:upsert_active(Conn, Gid, Uid, Role, JoinMode) of
-        {ok, false} ->
-            {ok, false};
-        {ok, true} ->
-            ok = open_history_generation_tx(Conn, Gid, Uid),
-            {ok, _} = refresh_member_count_tx(Conn, Gid),
-            {ok, true};
+    case group_member_repo:ensure_capacity_tx(Conn, Gid, Uid) of
+        ok ->
+            case group_member_repo:upsert_active(Conn, Gid, Uid, Role, JoinMode) of
+                {ok, false} ->
+                    {ok, false};
+                {ok, true} ->
+                    ok = open_history_generation_tx(Conn, Gid, Uid),
+                    {ok, _} = refresh_member_count_tx(Conn, Gid),
+                    {ok, true};
+                {error, Reason} ->
+                    {error, Reason}
+            end;
         {error, Reason} ->
             {error, Reason}
     end.

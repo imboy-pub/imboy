@@ -20,6 +20,8 @@
 #  17. L4 SNI listen 漂移巡检 / L4 SNI listen-drift patrol (Task 2)
 #  18. TSID 就绪闸 / TSID readiness gate (Audit A3/C-2)
 #  19. 缓存同步（V2 协议）异常 / Cache sync (V2 protocol) anomalies (AC-028)
+#  20. 企业安全事件（OA Zero-Touch：INT-02 映射爆发 / 存量 admin 提权 /
+#      INT-57 手机号探测爆发）/ Enterprise security events (OA Zero-Touch)
 #
 # 查看规则评估结果 / Inspect rule evaluation:
 #   使用 Prometheus 的 Alerts 页面 / Use the Prometheus Alerts page.
@@ -1398,3 +1400,162 @@ groups:
             1. 查看 IMBoy · Cache Sync「恢复超时」面板及同节点降级状态
             2. 检查 authority 节点可达性、快照回合与缓存同步日志
             3. 恢复 authority 后按运维手册重启该节点 sync 进程并确认回到 READY
+
+  # ============================================================
+  # 20. 企业安全事件 / Enterprise Security Events (OA Zero-Touch)
+  # ============================================================
+  # 事件源：`enterprise_security_monitor`（SEC-10/SEC-13 + Final-Closeout
+  # INT-57 探测防护）在 /metrics 暴露的无标签计数器。应用只产生事件，
+  # 阈值/窗口/级别在此层定义（RR-D08 监控半边）。
+  # 恢复语义：increase() 窗口内无新事件 → 表达式归 0，Prometheus 自动
+  # RESOLVED（无需人工 clear）；持续复发说明源头未收敛。
+  - name: imboy.enterprise_security
+    interval: 30s
+    rules:
+
+      # INT-02 身份映射爆发（同一 OA 来源 5 分钟窗口映射量 ≥ 应用侧阈值，
+      # 默认 50，env enterprise_int02_burst_threshold）→ WARNING
+      - alert: ImBoyEntInt02MappingBurst
+        expr: increase(enterprise_alert_int02_mapping_burst_total{job="imboy_backend"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "INT-02 身份映射爆发 / Identity mapping burst"
+          description: >
+            节点 {{ $labels.instance }} 近 10 分钟出现 {{ $value }} 次
+            「同一 OA 来源映射量超阈值」事件。可能是正常大批量入职同步，
+            也可能是越权来源在批量探测身份映射。
+            Mapping burst events fired {{ $value }} times in 10 minutes.
+          runbook: >
+            1. 用 integration_system id 对照日志事件 enterprise_security_alert
+               int02_mapping_burst 的 source_id/organization_id
+            2. 与客户确认是否有计划内批量入职同步
+            3. 无计划内同步 → 按运维手册停用该 integration system（fail-closed）
+            恢复条件 / Recovery: 10 分钟窗口无新事件自动 RESOLVED。
+
+      # 存量账号被 OA 授予 admin（SEC-13 特权补偿面）→ WARNING
+      - alert: ImBoyEntExistingAdminGranted
+        expr: increase(enterprise_alert_existing_account_admin_granted_total{job="imboy_backend"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "存量账号被授予企业 admin / Existing account granted admin"
+          description: >
+            近 10 分钟 {{ $value }} 次「OA 向 IMBoy 存量账号（非
+            directory_provision 来源）授予 admin」。已写本人/Owner 通知与
+            审计；需人工核对该授予是否符合预期。
+            Existing-account admin grants fired {{ $value }} times.
+          runbook: >
+            1. 按 existing_account_admin_granted 日志定位 org/user/source
+            2. 核对该用户在 OA 侧是否真实管理员
+            3. 非预期 → OA 侧回退角色（member）+ 审计导出
+            恢复条件 / Recovery: 10 分钟窗口无新事件自动 RESOLVED。
+
+      # 映射后 10 分钟内立即提权（探测→提权链路信号）→ CRITICAL
+      - alert: ImBoyEntMappingThenEscalation
+        expr: increase(enterprise_alert_mapping_then_escalation_total{job="imboy_backend"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "映射后立即提权（疑似横向渗透链）/ Mapping then escalation"
+          description: >
+            近 10 分钟 {{ $value }} 次「存量账号在身份映射后 10 分钟内被授予
+            admin」。这是「先探测身份、再提权」的横向渗透链路信号，
+            需立即人工介入。
+            Mapping-then-escalation fired {{ $value }} times.
+          runbook: >
+            1. 立即按日志定位 org/user/source，核对 OA 侧管理员真实性
+            2. 无法确认真实性 → 停用该 integration system（遍历撤 grant）
+            3. 保留审计事件导出，按安全事件流程处置
+            恢复条件 / Recovery: 10 分钟窗口无新事件自动 RESOLVED；处置期间
+            不以 RESOLVED 为准，以人工关闭为准。
+
+      # 可选策略 C 拦截（enterprise_existing_account_admin_requires_approval）
+      # → INFO
+      - alert: ImBoyEntAdminApprovalRequired
+        expr: increase(enterprise_alert_admin_approval_required_total{job="imboy_backend"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: info
+          team: backend
+        annotations:
+          summary: "存量账号 admin 被本地确认策略拦截 / Admin approval required"
+          description: >
+            近 10 分钟 {{ $value }} 次存量账号 admin 授予被可选策略 C
+            （本地确认，默认关闭）拦截，等待本地授权。
+            Admin approvals pending fired {{ $value }} times.
+          runbook: >
+            1. 按 admin_approval_required 日志定位待确认账号
+            2. 本地管理员在 ADM 完成确认或拒绝
+            恢复条件 / Recovery: 10 分钟窗口无新事件自动 RESOLVED。
+
+      # INT-57 手机号探测爆发（link_required 5 分钟窗口计数超阈值，默认 50，
+      # env enterprise_int57_probe_threshold；SEC-10 存在性 oracle 防护）
+      # → WARNING
+      - alert: ImBoyEntInt57LinkRequiredBurst
+        expr: increase(enterprise_alert_int57_link_required_burst_total{job="imboy_backend"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "INT-57 link_required 探测爆发 / Provision probe burst"
+          description: >
+            节点 {{ $labels.instance }} 近 10 分钟出现 {{ $value }} 次
+            「同一 (integration system, org) 的 link_required 结局 5 分钟窗口
+            计数超阈值」。link_required 携带 user_id（SEC-10 已拍板保留），
+            爆发可能是 C 态批量入职，也可能是借开通接口批量探测「哪些手机号
+            已注册」。
+            Provision probe bursts fired {{ $value }} times.
+          runbook: >
+            1. 对照 provision 审计事件 directory.persons_provisioned 的
+               link_required/total 分解，确认是否计划内批量入职
+            2. 非计划内 → 停用该 integration system 或吊销该 key
+            3. 评估是否下调 enterprise_int57_probe_threshold
+            恢复条件 / Recovery: 10 分钟窗口无新事件自动 RESOLVED。
+
+      # INT-57 同号多账号结局爆发（mobile_ambiguous）→ WARNING
+      - alert: ImBoyEntInt57MobileAmbiguousBurst
+        expr: increase(enterprise_alert_int57_mobile_ambiguous_burst_total{job="imboy_backend"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "INT-57 mobile_ambiguous 爆发 / Ambiguous-mobile burst"
+          description: >
+            近 10 分钟 {{ $value }} 次「同一 (integration system, org) 的
+            mobile_ambiguous 结局 5 分钟窗口计数超阈值」。同号多账号本应
+            罕见（历史双形遗留），爆发说明数据源异常或有人在绘制账号拓扑。
+            Ambiguous-mobile bursts fired {{ $value }} times.
+          runbook: >
+            1. 按 audit detail mobile_ambiguous 计数定位来源批次
+            2. 数据源异常 → 通知客户清理同号多账号
+            3. 持续爆发 → 停用来源 + 人工核对
+            恢复条件 / Recovery: 10 分钟窗口无新事件自动 RESOLVED。
+
+      # INT-57 持续探测量（绝对量兜底：burst 计数器每次越限才 +1，本规则
+      # 直接盯累计量，抓「低于爆发阈值但持续高频」的慢探测）→ WARNING
+      - alert: ImBoyEntInt57SustainedLinkRequired
+        expr: increase(enterprise_int57_link_required_total{job="imboy_backend"}[30m]) > 500
+        for: 0m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "INT-57 link_required 30 分钟累计超 500 / Sustained probe volume"
+          description: >
+            节点 {{ $labels.instance }} 近 30 分钟 link_required 结局累计
+            {{ $value }} 个。阈值 500 ≈ 5 个满批（100 人/批）纯 C 态批次；
+            超过常见入职批量形态，慢速探测也可被此规则捕获。
+            Sustained link_required volume in 30m: {{ $value }}.
+          runbook: >
+            1. 与客户核对当期入职计划规模
+            2. 计划外 → 停用来源；计划内且常态超限 → 由属主调高阈值
+            恢复条件 / Recovery: 30 分钟窗口累计回落至 ≤500 自动 RESOLVED。

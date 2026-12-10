@@ -48,6 +48,11 @@ payload_safe_path "$out"
 [[ $(git -C "$repo" rev-parse --verify "$sha^{commit}") == "$sha" ]] || payload_die '本地仓找不到指定 commit'
 otp=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null)
 [[ $otp == 29 ]] || payload_die "需要 OTP 29；实际 $otp"
+otp_root=$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null)
+[[ -f $otp_root/releases/29/OTP_VERSION ]] || payload_die 'OTP安装缺少精确版本文件'
+otp_version=$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")
+erts_version=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(version)]), halt().' 2>/dev/null)
+[[ $otp_version == 29.2 && $erts_version == 17.1.3 ]] || payload_die "需要 OTP 29.2 / ERTS 17.1.3；实际 OTP $otp_version / ERTS $erts_version"
 
 mkdir -p -- "$out/work/imboy" "$out/no-interpreters"
 trap 'rc=$?; if ((rc)); then printf "构建失败（退出码 %s），已保留 %s；未修改源仓。\n" "$rc" "$out" >&2; fi' EXIT
@@ -117,6 +122,8 @@ OS_ID=$PAYLOAD_OS_ID
 OS_VERSION_ID=$PAYLOAD_OS_VERSION_ID
 ARCH=$PAYLOAD_ARCH
 OTP_RELEASE=$otp
+OTP_VERSION=$otp_version
+ERTS_VERSION=$erts_version
 PRODUCT_PROFILE=phase1_delivery
 BUILD_TEST_STATUS=NOT_RUN
 EOF

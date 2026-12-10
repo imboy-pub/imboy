@@ -40,6 +40,8 @@
 %% ==================== T5 scope 感知（双体验 v2.5.2 WP3/T5）====================
 %% 新增函数，不改上方任何既有函数签名；personal 路径行为零变化。
 -export([add/5]).
+%% F2-C：legacy 建群带初始群名（同事务写 title），空标题与 add/5 逐位等价。
+-export([add/6]).
 -export([edit_checked/3]).
 -export([
     list_workspace_groups/2, list_workspace_groups/3,
@@ -171,44 +173,10 @@ face2face_save(Code, Gid, Uid) ->
 %% @param Type 群组类型（1 公开 2 私有）
 %% @param MemberUids 初始成员ID列表（整数）
 %% @return {ok, Gid} | {error, Reason}
--spec add(non_neg_integer(), integer(), integer(), [binary()]) ->
+-spec add(non_neg_integer(), integer(), integer(), [binary() | integer()]) ->
     {ok, integer()} | {error, binary()}.
-add(Count, _, _, _) when Count > 100 ->
-    {error, <<"每人最多创建100个群"/utf8>>};
-add(_, Uid, Type, MemberUids) ->
-    MemberUids2 =
-        case MemberUids of
-            List when is_list(List) -> List;
-            _ -> []
-        end,
-    Now = elib_dt:now(),
-    MemberUids3 = [ec_cnv:to_integer(Id) || Id <- MemberUids2, is_binary(Id)],
-    % 【防御性编程】确保创建者不会被重复添加
-    MemberUids4 = lists:usort([U || U <- MemberUids3, U =/= Uid]),
-    % P0 终局决策（真源 priv/migrations/00000079_user_id_sum_removal.up.sql）：
-    % 同一成员集允许创建多个群（微信/Telegram 同款），不做创建幂等去重；
-    % user_id_sum 签名链已随迁移 00000079 整体退役。
-    % invite_[uid]_[nickname]
-    UserTitle = user_ds:title(Uid),
-    JoinMode = <<"invite_", (ec_cnv:to_binary(Uid))/binary, "_", UserTitle/binary>>,
-    elib_pg:with_tx(fun(Conn) ->
-        Gid = group_ds:create_group(Conn, 0, Uid, Now, Type, 1),
-        %% 【原子性修复】批量添加成员并检查结果
-        lists:foreach(
-            fun(Uid2) -> join_initial_member(Conn, JoinMode, Uid2, Gid) end,
-            MemberUids4
-        ),
-        {ok, Gid}
-    end).
-
-join_initial_member(Conn, JoinMode, Uid, Gid) ->
-    %% join_group/5 的失败路径已统一 throw({abort_tx, Reason})（资格类失败与
-    %% upsert/统计 DB 失败同在 group_member_ds 内转 abort）——历史上此处
-    %% 曾因 6f61ae095 删防御分支导致 error 路径 badmatch（096327610），
-    %% 现失败语义由 join_group 内部 throw 完整保留，此处不再匹配不可达的
-    %% {error,_} 返回。
-    {ok, _} = group_member_logic:join_group(Conn, JoinMode, Uid, Gid, #{}),
-    ok.
+add(Count, Uid, Type, MemberUids) ->
+    group_create_logic:add(Count, Uid, Type, MemberUids).
 
 %% @doc 解散群组
 %% 解散指定群组，通知所有成员并清理相关数据
@@ -598,10 +566,18 @@ edit(Uid, Gid, Data) ->
             M3 = group_random_code_ds:find_by_gid(Gid, <<"user_id, created_at">>),
             case maps:get(<<"user_id">>, M3, undefined) of
                 Uid ->
-                    Data4 = Data#{owner_uid => Uid, creator_uid => Uid,
-                        created_at => maps:get(<<"created_at">>, M3, Now), id => Gid},
-                    case group_ds:insert(Data4) of {ok, _} -> ok; {error, _} = Err -> Err end;
-                _ -> {error, <<"group_creation_not_authorized">>}
+                    Data4 = Data#{
+                        owner_uid => Uid,
+                        creator_uid => Uid,
+                        created_at => maps:get(<<"created_at">>, M3, Now),
+                        id => Gid
+                    },
+                    case group_ds:insert(Data4) of
+                        {ok, _} -> ok;
+                        {error, _} = Err -> Err
+                    end;
+                _ ->
+                    {error, <<"group_creation_not_authorized">>}
             end
     end.
 
@@ -856,74 +832,21 @@ update_remark(Gid, Uid, Remark) ->
 %% DB 触发器 trg_group_member_ws_subset 是第二道兜底）。
 %% scope/workspace_id 创建后不可变（§1.4.2 规则 9，edit_checked 拒绝改）。
 -spec add(
-    non_neg_integer(), integer(), integer(), [binary()], {binary(), integer()}
+    non_neg_integer(), integer(), integer(), [binary() | integer()], {binary(), integer()}
 ) ->
     {ok, integer()} | {error, binary()} | {error, {integer(), binary()}}.
-add(_Count, _Uid, _Type, _MemberUids, {Scope, _WorkspaceId}) when
-    Scope =/= <<"personal">>, Scope =/= <<"workspace">>
-->
-    {error, {400, <<"scope 仅支持 personal|workspace"/utf8>>}};
-add(_Count, _Uid, _Type, _MemberUids, {<<"workspace">>, WorkspaceId}) when
-    is_integer(WorkspaceId) =:= false orelse WorkspaceId =< 0
-->
-    {error, {400, <<"scope=workspace 时 workspace_id 必须"/utf8>>}};
-add(Count, Uid, Type, MemberUids, {<<"workspace">>, WorkspaceId}) ->
-    case workspace_logic:ensure_can_create_resource(WorkspaceId, Uid) of
-        {error, {Code, Msg}} ->
-            {error, {Code, Msg}};
-        ok when Count > 100 ->
-            {error, <<"每人最多创建100个群"/utf8>>};
-        ok ->
-            MemberUids2 =
-                case MemberUids of
-                    List when is_list(List) -> List;
-                    _ -> []
-                end,
-            MemberUids3 = [ec_cnv:to_integer(Id) || Id <- MemberUids2, is_binary(Id)],
-            %% 【防御性编程】确保创建者不会被重复添加
-            MemberUids4 = lists:usort([U || U <- MemberUids3, U =/= Uid]),
-            workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId)
-    end;
-add(Count, Uid, Type, MemberUids, {<<"personal">>, _WorkspaceId}) ->
-    add(Count, Uid, Type, MemberUids).
+add(Count, Uid, Type, MemberUids, ScopeCtx) ->
+    group_create_logic:add(Count, Uid, Type, MemberUids, ScopeCtx).
 
--spec workspace_add_tx(integer(), integer(), [integer()], integer()) ->
-    {ok, integer()} | {error, binary() | pos_integer() | {pos_integer(), binary()}}.
-workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId) ->
-    Now = elib_dt:now(),
-    case
-        elib_pg:with_tx(fun(Conn) ->
-            %% T7 归档写守卫（P0 收口）：workspace 域建群 = 对 workspace 的写入，
-            %% archived 时整事务拒绝（{workspace, WsId} 行锁与建群同事务；
-            %% 镜像 project_ds:create 模板）。
-            ok = workspace_guard:abort_on_error(
-                workspace_guard:ensure_writable_tx(Conn, {workspace, WorkspaceId})
-            ),
-            Gid = elib_tsid:generate(group_info),
-            Gid2 = group_ds:create_scoped_group(
-                Conn, Gid, Uid, Now, Type, <<"workspace">>, WorkspaceId
-            ),
-            %% 初始成员入群：非 active workspace_member 的成员在 DS 层
-            %% throw({abort_tx, workspace_membership_required}) 整体回滚
-            lists:foreach(
-                fun(Uid2) ->
-                    join_initial_member(Conn, <<"workspace_group_create">>, Uid2, Gid2)
-                end,
-                MemberUids4
-            ),
-            {ok, Gid2}
-        end)
-    of
-        {ok, Gid2} ->
-            {ok, Gid2};
-        {error, {?ERR_WORKSPACE_ARCHIVED, _Msg}} ->
-            {error, ?ERR_WORKSPACE_ARCHIVED};
-        {error, workspace_membership_required} ->
-            {error, {409, <<"workspace_membership_required：初始成员必须先是该工作区的 active 工作区成员"/utf8>>}};
-        {error, Reason} ->
-            ?ERROR_LOG([workspace_group_create_failed, Uid, WorkspaceId, Reason]),
-            {error, <<"群创建失败，请稍后重试"/utf8>>}
-    end.
+%% @doc legacy 建群 + 初始群名（F2-C）。title 在创建事务内写入，校验口径与
+%% receipt 路径一致：trim 后 <=200 字符，>200 返回同码同文案；空串保持 DDL
+%% 默认 ''（不产生额外 UPDATE）。
+-spec add(
+    non_neg_integer(), integer(), integer(), [binary() | integer()], {binary(), integer()}, binary()
+) ->
+    {ok, integer()} | {error, binary()} | {error, {integer(), binary()}}.
+add(Count, Uid, Type, MemberUids, ScopeCtx, Title) ->
+    group_create_logic:add(Count, Uid, Type, MemberUids, ScopeCtx, Title).
 
 %% ===================================================================
 %% W04.b（channel-group-ux v2.2 §6.4 C1）：带受理回执的群创建与重放
@@ -949,7 +872,7 @@ workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId) ->
     non_neg_integer(),
     integer(),
     integer(),
-    [binary()],
+    [binary() | integer()],
     {binary(), integer()},
     binary(),
     binary(),
@@ -998,27 +921,17 @@ add_with_receipt(Count, Uid, Type, MemberUids, {Scope, WorkspaceId}, RequestId, 
     end.
 
 %% 规范化（§6.4 规范形式）：标题 Unicode 原值仅 trim（不大小写/NFKC）、
-%% 长度 <=200 字符；成员沿用既有 add/4 的二进制十进制转换，随后去重、
+%% 长度 <=200 字符；成员沿用既有 add/4 的归一化（字符串/整数均接受），随后去重、
 %% 移除创建者、升序数字排序——摘要与实际创建共用同一份规范化结果。
--spec normalize_receipt_payload(integer(), [binary()], binary()) ->
+-spec normalize_receipt_payload(integer(), [binary() | integer()], binary()) ->
     {ok, #{title := binary(), members := [integer()]}} | {error, {400, binary()}}.
 normalize_receipt_payload(Uid, MemberUids, Title) ->
-    MemberUids2 =
-        case MemberUids of
-            List when is_list(List) -> List;
-            _ -> []
-        end,
-    Members = lists:usort([
-        U
-     || U <- [ec_cnv:to_integer(Id) || Id <- MemberUids2, is_binary(Id)],
-        U =/= Uid
-    ]),
-    Title2 = string:trim(Title),
-    case string:length(Title2) =< 200 of
-        false ->
-            {error, {400, <<"群名称长度不能超过200个字符"/utf8>>}};
-        true ->
-            {ok, #{title => Title2, members => Members}}
+    Members = lists:usort([U || U <- group_member_uids:normalize(MemberUids), U =/= Uid]),
+    case group_create_logic:normalize_initial_title(Title) of
+        {ok, Title2} ->
+            {ok, #{title => Title2, members => Members}};
+        {error, _} = Error ->
+            Error
     end.
 
 %% 首次受理前置校验（与 add/5 同序：scope 合法性 → workspace 资格 → 数量）。
@@ -1082,7 +995,9 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
                     Members = maps:get(members, Norm),
                     JoinMode = receipt_join_mode(Scope, Uid, UserTitle),
                     lists:foreach(
-                        fun(Uid2) -> join_initial_member(Conn, JoinMode, Uid2, Gid) end,
+                        fun(Uid2) ->
+                            group_create_logic:join_initial_member(Conn, JoinMode, Uid2, Gid)
+                        end,
                         Members
                     ),
                     {ok, _Row} = accept_receipt_or_abort(
@@ -1132,7 +1047,7 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
     integer().
 create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"personal">>, _WorkspaceId, Now) ->
     Gid = group_ds:create_group(Conn, 0, Uid, Now, Type, 1),
-    ok = set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
+    ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
     Gid;
 create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"workspace">>, WorkspaceId, Now) ->
     ok = workspace_guard:abort_on_error(
@@ -1140,20 +1055,8 @@ create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"workspace">>, WorkspaceId, 
     ),
     Gid0 = elib_tsid:generate(group_info),
     Gid = group_ds:create_scoped_group(Conn, Gid0, Uid, Now, Type, <<"workspace">>, WorkspaceId),
-    ok = set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
+    ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
     Gid.
-
-%% 初始群名：空标题保持既有默认 ''（与旧路径零差异），不产生额外 UPDATE。
--spec set_initial_title_tx(pid(), integer(), binary()) -> ok.
-set_initial_title_tx(_Conn, _Gid, <<>>) ->
-    ok;
-set_initial_title_tx(Conn, Gid, Title) ->
-    case group_repo:update_by_id_tx(Conn, Gid, #{<<"title">> => Title}) of
-        {ok, 1} ->
-            ok;
-        Other ->
-            throw({abort_tx, {initial_title_failed, Other}})
-    end.
 
 %% 受理通知（J23.c）：初始成员收 group_member_join（载荷与既有
 %% notify_member_join 形状一致）；MsgId 由 (op,request_id,effect_kind,

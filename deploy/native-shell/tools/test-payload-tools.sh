@@ -145,6 +145,8 @@ OS_ID=$PAYLOAD_OS_ID
 OS_VERSION_ID=$PAYLOAD_OS_VERSION_ID
 ARCH=$PAYLOAD_ARCH
 OTP_RELEASE=29
+OTP_VERSION=29.2
+ERTS_VERSION=17.1.3
 PRODUCT_PROFILE=phase1_delivery
 BUILD_TEST_STATUS=NOT_RUN
 EOF
@@ -156,7 +158,7 @@ done
 cat > "$pg/bin/pg_config" <<EOF
 #!/usr/bin/env bash
 case \$1 in
- --version) printf 'PostgreSQL 18.6\\n';;
+ --version) printf 'PostgreSQL 18.7\\n';;
  --configure) printf "'%s'\\n" '--prefix=/opt/imboy/runtime/postgresql';;
  --sharedir) printf '%s\\n' '$pg/share';;
  --pkglibdir) printf '%s\\n' '$pg/lib';;

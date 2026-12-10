@@ -865,3 +865,97 @@ history_param_validation_test_() ->
             messaging_logic:history(1, <<"c2c">>, <<>>, 0, 10)
         )
     end).
+
+%% ===================================================================
+%% F：历史读时 groupSchedule 实时状态注入（history_deliver_msgs 唯一注入点）
+%% ===================================================================
+
+history_enriches_group_schedule_status_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_archive_ds, [
+                {'conv_key_c2g', 1, fun(Gid) -> <<"c2g:", (integer_to_binary(Gid))/binary>> end},
+                {'safe_history', 6, fun(_ConvKey, _AfterSeq, _Limit, _Type, _A, _B) ->
+                    {ok,
+                        [
+                            #{
+                                <<"conv_seq">> => 3,
+                                <<"from_id">> => 1,
+                                <<"group_id">> => 9,
+                                <<"msg_type">> => <<"groupSchedule">>,
+                                <<"payload">> =>
+                                    <<"{\"id\":\"1001\",\"title\":\"T-H\",\"start_time\":\"2026-02-20T10:00:00Z\"}">>
+                            }
+                        ],
+                        3, []}
+                end}
+            ]},
+            {group_ds, [
+                {'is_member', 2, fun(1, 9) -> true end},
+                {'authorize_group_history', 2, fun(_Uid, _Gid) ->
+                    {ok, #{generation_no => 1, start_seq => 1}}
+                end}
+            ]},
+            {group_schedule_ds, [
+                {'status_by_ids', 1, fun([1001]) ->
+                    {ok, [
+                        #{
+                            <<"id">> => 1001,
+                            <<"status">> => 4,
+                            <<"end_at">> => <<"2026-02-20T11:00:00Z">>,
+                            <<"updated_at">> => <<"2026-12-11T12:00:00Z">>
+                        }
+                    ]}
+                end}
+            ]}
+        ],
+        fun() ->
+            {ok, Res} = messaging_logic:history(1, <<"c2g">>, <<"9">>, 2, 10),
+            [Msg] = maps:get(<<"messages">>, Res),
+            Payload = maps:get(<<"payload">>, Msg),
+            ?assertEqual(4, maps:get(<<"schedule_status">>, Payload)),
+            ?assertEqual(<<"2026-02-20T11:00:00Z">>, maps:get(<<"end_time">>, Payload)),
+            ?assertEqual(<<"2026-12-11T12:00:00Z">>, maps:get(<<"schedule_updated_at">>, Payload)),
+            %% 快照键保留
+            ?assertEqual(<<"T-H">>, maps:get(<<"title">>, Payload)),
+            ?assertEqual(<<"2026-02-20T10:00:00Z">>, maps:get(<<"start_time">>, Payload))
+        end
+    ).
+
+history_schedule_enrichment_failure_is_fail_open_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_archive_ds, [
+                {'conv_key_c2g', 1, fun(Gid) -> <<"c2g:", (integer_to_binary(Gid))/binary>> end},
+                {'safe_history', 6, fun(_ConvKey, _AfterSeq, _Limit, _Type, _A, _B) ->
+                    {ok,
+                        [
+                            #{
+                                <<"conv_seq">> => 3,
+                                <<"from_id">> => 1,
+                                <<"group_id">> => 9,
+                                <<"msg_type">> => <<"groupSchedule">>,
+                                <<"payload">> => <<"{\"id\":\"1001\",\"title\":\"T-H\"}">>
+                            }
+                        ],
+                        3, []}
+                end}
+            ]},
+            {group_ds, [
+                {'is_member', 2, fun(1, 9) -> true end},
+                {'authorize_group_history', 2, fun(_Uid, _Gid) ->
+                    {ok, #{generation_no => 1, start_seq => 1}}
+                end}
+            ]},
+            {group_schedule_ds, [
+                {'status_by_ids', 1, fun(_Ids) -> error(enrichment_boom) end}
+            ]}
+        ],
+        fun() ->
+            {ok, Res} = messaging_logic:history(1, <<"c2g">>, <<"9">>, 2, 10),
+            [Msg] = maps:get(<<"messages">>, Res),
+            Payload = maps:get(<<"payload">>, Msg),
+            ?assertEqual(false, maps:is_key(<<"schedule_status">>, Payload)),
+            ?assertEqual(<<"T-H">>, maps:get(<<"title">>, Payload))
+        end
+    ).

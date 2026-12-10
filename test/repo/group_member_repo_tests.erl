@@ -390,15 +390,19 @@ join_capacity_rejects_new_member_at_limit_test_() ->
             {elib_pg, [
                 {'query', 3, fun(_Conn, Sql, Params) ->
                     case {binary:match(Sql, <<"SELECT member_max">>), Params} of
-                        {{0, _}, [101]} -> {ok, [#{<<"member_max">> => 2}]};
+                        {{0, _}, [101]} ->
+                            ?assertNotEqual(nomatch, binary:match(Sql, <<"FOR UPDATE">>)),
+                            {ok, [#{<<"member_max">> => 2}]};
                         {nomatch, [101, 303]} ->
-                            {ok, [#{<<"member_count">> => 2, <<"target_count">> => 0}]}
+                            ?assertNotEqual(nomatch,
+                                binary:match(Sql, <<"WHERE group_id = $1 AND status = 1">>)),
+                            {ok, [#{<<"active_count">> => 2, <<"self_count">> => 0}]}
                     end
                 end}
             ]}
         ],
         fun() ->
-            ?assertEqual({error, group_member_limit_reached},
+            ?assertEqual({error, group_capacity_reached},
                 group_member_repo:ensure_join_capacity_tx(fake_conn, 101, 303))
         end
     ).
@@ -411,9 +415,13 @@ join_capacity_allows_existing_member_at_limit_test_() ->
             {elib_pg, [
                 {'query', 3, fun(_Conn, Sql, Params) ->
                     case {binary:match(Sql, <<"SELECT member_max">>), Params} of
-                        {{0, _}, [101]} -> {ok, [#{<<"member_max">> => 2}]};
+                        {{0, _}, [101]} ->
+                            ?assertNotEqual(nomatch, binary:match(Sql, <<"FOR UPDATE">>)),
+                            {ok, [#{<<"member_max">> => 2}]};
                         {nomatch, [101, 303]} ->
-                            {ok, [#{<<"member_count">> => 2, <<"target_count">> => 1}]}
+                            ?assertNotEqual(nomatch,
+                                binary:match(Sql, <<"WHERE group_id = $1 AND status = 1">>)),
+                            {ok, [#{<<"active_count">> => 2, <<"self_count">> => 1}]}
                     end
                 end}
             ]}

@@ -13,7 +13,7 @@
 -export([find_by_mobile/2]).
 -export([find_by_email/2]).
 -export([find_by_account/2]).
--export([lookup/3]).
+-export([lookup/3, lookup_mobile_compat/2]).
 -export([list_by_ids/2]).
 -export([count/0]).
 -export([insert/2]).
@@ -129,6 +129,35 @@ find_by_account(Account, Column) ->
 -spec lookup(id | account | email | mobile, term(), binary()) -> {ok, map()} | {error, term()}.
 lookup(Field, Value, Column) ->
     user_repo:lookup(Field, Value, Column).
+
+%% X-01：APP 恒发 +86，历史账号可能存裸 11 位；精确查不到时回退另一形态。
+%% 仅做一次精确回退，不改变 user 行、不做模糊匹配。
+-spec lookup_mobile_compat(binary(), binary()) -> {ok, map()} | {error, term()}.
+lookup_mobile_compat(Account, Column) ->
+    case lookup(mobile, Account, Column) of
+        {ok, #{<<"id">> := _}} = Ok ->
+            Ok;
+        {ok, Empty} when map_size(Empty) =:= 0 ->
+            case alternate_mobile(Account) of
+                undefined -> {ok, Empty};
+                Alt -> lookup(mobile, Alt, Column)
+            end;
+        Other ->
+            Other
+    end.
+
+alternate_mobile(<<"+86", Rest/binary>>) when byte_size(Rest) =:= 11 ->
+    case elib_type:is_mobile(Rest) of
+        true -> Rest;
+        false -> undefined
+    end;
+alternate_mobile(Account) when is_binary(Account), byte_size(Account) =:= 11 ->
+    case elib_type:is_mobile(Account) of
+        true -> <<"+86", Account/binary>>;
+        false -> undefined
+    end;
+alternate_mobile(_) ->
+    undefined.
 
 %% @doc 批量查找用户
 -spec list_by_ids([integer()], binary()) -> {ok, list(map())} | {error, any()}.

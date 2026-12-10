@@ -5323,6 +5323,18 @@
         "static": false
       },
       {
+        "action": "enterprise_notices",
+        "handler": "user_handler",
+        "path": "/api/v1/user/enterprise_notices",
+        "static": false
+      },
+      {
+        "action": "confirm_enterprise_notices",
+        "handler": "user_handler",
+        "path": "/api/v1/user/enterprise_notices/confirm",
+        "static": false
+      },
+      {
         "action": "export_data",
         "handler": "user_handler",
         "path": "/api/v1/user/export_data",
@@ -6101,7 +6113,7 @@
     "source": "include/error_code.hrl"
   },
   "format_version": 3,
-  "generator": "scripts/contract_gate.py",
+  "generator": "scripts/checks/contracts/contract_gate.py",
   "notes": {
     "entity_id_tsid": "canonical: JSON integer (TSID 64-bit)；admin 网络层 safeParseBigIntJson 转 string；TS 类型一律 EntityId",
     "method": "cowboy 路由无 method 维度（handler 内分派），method 契约不在第一版范围",
@@ -6279,7 +6291,7 @@
       {
         "action": "feature_disabled",
         "sources": [
-          "src/logic/message_router_logic.erl:117"
+          "src/logic/message_router_logic.erl:115"
         ]
       },
       {
@@ -6303,14 +6315,13 @@
           "src/logic/msg_c2c_logic.erl:1556",
           "src/logic/msg_c2g_logic.erl:833",
           "src/logic/msg_c2g_logic.erl:1019",
-          "src/logic/msg_c2s_logic.erl:164",
-          "src/logic/msg_s2c_logic.erl:62"
+          "src/logic/msg_c2s_logic.erl:164"
         ]
       },
       {
         "action": "invalid_message_type",
         "sources": [
-          "src/logic/message_router_logic.erl:148"
+          "src/logic/message_router_logic.erl:146"
         ]
       },
       {
@@ -6347,8 +6358,7 @@
           "src/logic/msg_c2c_logic.erl:1153",
           "src/logic/msg_c2g_logic.erl:404",
           "src/logic/msg_c2g_logic.erl:831",
-          "src/logic/msg_c2g_logic.erl:1016",
-          "src/logic/msg_s2c_logic.erl:145"
+          "src/logic/msg_c2g_logic.erl:1016"
         ]
       },
       {
@@ -6386,10 +6396,7 @@
           "src/logic/msg_c2g_logic.erl:1011",
           "src/logic/msg_c2g_logic.erl:1023",
           "src/logic/msg_c2g_logic.erl:1104",
-          "src/logic/msg_s2c_logic.erl:88",
-          "src/logic/msg_s2c_logic.erl:108",
-          "src/logic/msg_s2c_logic.erl:140",
-          "src/logic/msg_s2c_logic.erl:143"
+          "src/msg_journal_s2c_delete.erl:107"
         ]
       },
       {
@@ -6418,14 +6425,15 @@
           "src/logic/msg_c2g_logic.erl:1119",
           "src/logic/webrtc_ws_logic.erl:80",
           "src/logic/webrtc_ws_logic.erl:325",
-          "src/msg_journal_c2g_send.erl:195"
+          "src/msg_journal_c2g_send.erl:195",
+          "src/msg_journal_s2c_delete.erl:105"
         ]
       },
       {
         "action": "unknown_action",
         "sources": [
-          "src/logic/message_router_logic.erl:182",
-          "src/logic/msg_s2c_logic.erl:185"
+          "src/logic/message_router_logic.erl:180",
+          "src/logic/msg_s2c_logic.erl:61"
         ]
       }
     ],

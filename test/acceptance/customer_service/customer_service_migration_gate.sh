@@ -26,7 +26,7 @@ _find_repo_root() {
 #   * schema_migrations_history —— strict 模式逐版本流水（每版本一行）。
 #
 # 判定项（任一不过即非零退出，全部通过 exit 0）：
-#   S  静态门：复用 scripts/check_migrations.sh（MIG_DIR 环境变量指向同一目录）
+#   S  静态门：复用 scripts/checks/operations/check_migrations.sh（MIG_DIR 环境变量指向同一目录）
 #      做迁移目录静态检查——版本号唯一、up/down 成对、命名/非空/自报版本自洽
 #      （不复制其解析逻辑；静态违规 = oracle 不合格，exit 4）；
 #   O  oracle 非空：--migrations-dir 存在、含 *.up.sql、且能识别出
@@ -47,7 +47,7 @@ _find_repo_root() {
 #
 # 用法（PG 连接参数走 libpq 惯例，与 run_pg_behavior_harnesses.sh 一致）：
 #   PGHOST=127.0.0.1 PGPORT=4323 PGUSER=imboy_user PGPASSWORD=*** \
-#     PGDATABASE=imboy_test_v1 scripts/customer_service_migration_gate.sh
+#     PGDATABASE=imboy_test_v1 test/acceptance/customer_service/customer_service_migration_gate.sh
 # 可选：--migrations-dir DIR（默认 priv/migrations）。
 #
 # 注意：本脚本兼容 macOS 自带 bash 3.2（不使用关联数组 / ${var,,} 等）。
@@ -87,11 +87,11 @@ ok()   { echo "  ✅ $*"; }
 
 FAILED=0
 
-# ---- S) 静态门：复用 scripts/check_migrations.sh（不复制解析逻辑）-----------
+# ---- S) 静态门：复用 scripts/checks/operations/check_migrations.sh（不复制解析逻辑）-----------
 # 通过 MIG_DIR 环境变量把同一目录传给静态门，覆盖其默认 priv/migrations；
 # 负例自测（重复版本号 / 缺 down / 不配对 / 版本乱序）用临时 fixture 目录。
-echo "── S) 静态门（scripts/check_migrations.sh @ ${MIG_DIR}）──"
-if ! MIG_DIR="$MIG_DIR" bash "$REPO_ROOT/scripts/check_migrations.sh"; then
+echo "── S) 静态门（scripts/checks/operations/check_migrations.sh @ ${MIG_DIR}）──"
+if ! MIG_DIR="$MIG_DIR" bash "$REPO_ROOT/scripts/checks/operations/check_migrations.sh"; then
   echo "❌ 客服迁移门 oracle 不合格：静态检查未通过（重复版本号/缺 up/down/不配对/乱序等，见上方输出）" >&2
   exit 4
 fi
@@ -103,7 +103,7 @@ if [ ! -d "$MIG_DIR" ]; then
 fi
 
 # 全量版本集合（任意域）与客服域版本集合，均取自 *.up.sql 文件名前缀
-# NNNNNNNN_<name>.up.sql；解析思路沿用 scripts/check_migrations.sh 的
+# NNNNNNNN_<name>.up.sql；解析思路沿用 scripts/checks/operations/check_migrations.sh 的
 # 文件名拆分（版本号 = 第一个下划线前的 8 位数字）。
 all_versions="$(find "$MIG_DIR" -maxdepth 1 -type f -name '*.up.sql' 2>/dev/null \
   | awk -F/ '{ n = $NF; sub(/_.*/, "", n); if (n ~ /^[0-9]+$/) print n }' \

@@ -107,5 +107,5 @@ cat <<'DONE'
 
 下一步 / Next:
   1. 助手广场验证:  curl 'http://127.0.0.1:9800/api/v1/agent/list?page=1&size=20'（需 JWT）
-  2. 配置新手引导:  bash scripts/onboarding_setup.sh
+  2. 配置新手引导:  bash scripts/dev/onboarding/onboarding_setup.sh
 DONE

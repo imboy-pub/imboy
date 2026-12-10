@@ -58,17 +58,17 @@ if ! pg_restore -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$DRILL_DB" --no-owner
 fi
 
 info "2) 迁移基线与回滚一步"
-V0=$(PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/drill_migrate.escript" version | tail -1)
+V0=$(PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/ops/migration/drill_migrate.escript" version | tail -1)
 info "基线版本: $V0"
 T1=$(date +%s)
-PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/drill_migrate.escript" down
+PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/ops/migration/drill_migrate.escript" down
 T2=$(date +%s)
-info "down 完成（$((T2 - T1))s），版本: $(PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/drill_migrate.escript" version | tail -1)"
+info "down 完成（$((T2 - T1))s），版本: $(PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/ops/migration/drill_migrate.escript" version | tail -1)"
 
 info "3) 重新应用 up"
-PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/drill_migrate.escript" up
+PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/ops/migration/drill_migrate.escript" up
 T3=$(date +%s)
-info "up 完成（$((T3 - T2))s），版本: $(PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/drill_migrate.escript" version | tail -1)"
+info "up 完成（$((T3 - T2))s），版本: $(PGDATABASE="$DRILL_DB" "$REPO_DIR/scripts/ops/migration/drill_migrate.escript" version | tail -1)"
 
 info "4) 行数对账（对 snapshot manifest）"
 DIFFS=0

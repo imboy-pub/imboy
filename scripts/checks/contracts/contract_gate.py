@@ -22,8 +22,8 @@
                     退出码：0=无漂移 / 1=漂移或违规（打印明细）
 
 用法：
-  python3 scripts/contract_gate.py export
-  python3 scripts/contract_gate.py check [--admin <dir>] [--flutter <dir>]
+  python3 scripts/checks/contracts/contract_gate.py export
+  python3 scripts/checks/contracts/contract_gate.py check [--admin <dir>] [--flutter <dir>]
   缺省自动探测同级目录 ../imboyadmin、../imboyapp（存在则启用）。
 
 自动提取 vs 人工维护：
@@ -373,7 +373,7 @@ def build_contract() -> dict:
     router_src = router.read_text(encoding="utf-8")
     return {
         "format_version": FORMAT_VERSION,
-        "generator": "scripts/contract_gate.py",
+        "generator": "scripts/checks/contracts/contract_gate.py",
         "sources": {
             "router": "src/imboy_router.erl",
             "registered_route_delegates": ["src/api/talk_record_routes.erl"]

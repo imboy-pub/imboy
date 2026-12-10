@@ -1,0 +1,31 @@
+post:
+  tags: [user]
+  operationId: confirmEnterpriseNotices
+  summary: 确认当前账号的企业通知 / Confirm enterprise notices
+  description: 仅在用户明确确认后调用。重复确认保留首次时间。 Call after explicit user confirmation. Replays preserve the original timestamp.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [ids]
+          properties:
+            ids:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+  responses:
+    '200':
+      description: 幂等确认完成 / Idempotent confirmation complete
+      content:
+        application/json:
+          schema:
+            $ref: '../../../../components/schemas/Envelope.yaml'
+    '400':
+      description: 通知编号格式不正确 / Invalid notice IDs
+    '401':
+      description: 缺少有效认证 / Authentication required
+    '503':
+      description: 暂时不可用 / Temporarily unavailable

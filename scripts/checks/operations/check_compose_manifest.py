@@ -17,8 +17,8 @@ configs), and compares them against the controlled fixture
 Only Python stdlib is used. Render-only; no containers, no image pulls.
 
 Usage:
-    python3 scripts/check_compose_manifest.py               # gate check
-    python3 scripts/check_compose_manifest.py --regenerate  # refresh fixture
+    python3 scripts/checks/operations/check_compose_manifest.py               # gate check
+    python3 scripts/checks/operations/check_compose_manifest.py --regenerate  # refresh fixture
 Exit codes: 0 = consistent; 1 = drift/error; 77 = docker compose unusable.
 """
 import argparse
@@ -125,9 +125,9 @@ def build_fixture():
     return {
         "fixture_version": 2,
         "notes": [
-            "Controlled manifest for scripts/check_compose_manifest.py (P2-05).",
+            "Controlled manifest for scripts/checks/operations/check_compose_manifest.py (P2-05).",
             "Regenerate deliberately after intentional compose changes: "
-            "python3 scripts/check_compose_manifest.py --regenerate",
+            "python3 scripts/checks/operations/check_compose_manifest.py --regenerate",
             "services_doc_inventory is the docs-lane (A2) hook: when non-empty, "
             "it must equal the union of all rendered service names.",
         ],
@@ -198,7 +198,7 @@ def main():
         print("== FAIL: compose manifest drift ==")
         for problem in problems:
             print(f"  - {problem}")
-        print("  Intentional change? Regenerate: python3 scripts/check_compose_manifest.py --regenerate")
+        print("  Intentional change? Regenerate: python3 scripts/checks/operations/check_compose_manifest.py --regenerate")
         return 1
     print(f"== PASS: compose manifest matches fixture ({len(COMBOS)} combos, "
           f"{sum(len(c['services']) for c in live.values())} service entries) ==")

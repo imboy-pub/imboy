@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT="$ROOT/scripts/agent_hub_golden_flow.sh"
-EVIDENCE_WRITER="$ROOT/scripts/write_agent_hub_e2e_evidence.py"
+SCRIPT="$ROOT/test/acceptance/agent_hub/agent_hub_golden_flow.sh"
+EVIDENCE_WRITER="$ROOT/test/acceptance/agent_hub/write_agent_hub_e2e_evidence.py"
 CHANNEL_CLIENT="$ROOT/scripts/agent_hub_channel_webhook_smoke.py"
 BOT_FIXTURE="$ROOT/scripts/agent_hub_bot_webhook_fixture.py"
 WS_CLIENT="$ROOT/scripts/smoke/ws_c2g_send.py"
@@ -20,7 +20,7 @@ EOF
 chmod +x "$STUB_BIN/psql"
 
 # shellcheck disable=SC2016 # Match literal variables in the target script.
-grep -Fq 'PGDATABASE="$DB" IMBOY_DIR="$ROOT" "$ROOT/scripts/drill_migrate.escript" up' "$SCRIPT" || {
+grep -Fq 'PGDATABASE="$DB" IMBOY_DIR="$ROOT" "$ROOT/scripts/ops/migration/drill_migrate.escript" up' "$SCRIPT" || {
   echo "strict migration driver does not target the scratch DB" >&2
   exit 1
 }

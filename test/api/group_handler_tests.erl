@@ -96,9 +96,27 @@ page_manager_uses_joined_query_test_() ->
             ?assertEqual(true, maps:get(<<"converted">>, Item)),
             receive
                 {page_query, Tb, Columns, Where, Order, Page, Size} ->
-                    ?assertEqual(
-                        <<"public.group g LEFT JOIN public.group_member m ON g.id = m.group_id">>,
-                        Tb
+                    ?assertMatch(
+                        {_, _},
+                        binary:match(
+                            Tb,
+                            <<"public.\\\"group\\\" g LEFT JOIN public.group_member m ON g.id = m.group_id AND">>
+                        )
+                    ),
+                    %% The active-member JOIN must fence revoked rows by the
+                    %% current Journal cutover epoch; do not pin the whole SQL
+                    %% fragment to incidental formatting.
+                    ?assertMatch(
+                        {_, _},
+                        binary:match(Tb, <<"NOT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_revocation rv">>)
+                    ),
+                    ?assertMatch(
+                        {_, _},
+                        binary:match(Tb, <<"gc.cutover_epoch=rv.cutover_epoch">>)
+                    ),
+                    ?assertMatch(
+                        {_, _},
+                        binary:match(Tb, <<"rv.user_id=m.user_id">>)
                     ),
                     ?assertEqual(<<"g.*">>, Columns),
                     %% W07.a：稳定 created_at,id tie-break 排序契约。

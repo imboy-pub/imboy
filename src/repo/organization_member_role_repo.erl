@@ -91,7 +91,7 @@ rederive_tx(Conn, OrgId, UserId) ->
 -spec effective_tx(any(), integer(), integer()) ->
     {ok, map()} | {error, not_found | term()}.
 effective_tx(Conn, OrgId, UserId) ->
-    case
+    member_row_result(
         elib_pg:query(
             Conn,
             <<
@@ -100,11 +100,7 @@ effective_tx(Conn, OrgId, UserId) ->
             >>,
             [OrgId, UserId]
         )
-    of
-        {ok, [Row | _]} -> {ok, Row};
-        {ok, []} -> {error, not_found};
-        {error, Reason} -> {error, Reason}
-    end.
+    ).
 
 %% @doc 活跃 grant 列表（测试/诊断入口；按转移排序键升序）。
 -spec active_grants_tx(any(), integer(), integer()) -> {ok, [map()]} | {error, term()}.
@@ -169,6 +165,7 @@ upsert_grant(Conn, OrgId, UserId, Kind, Sid, GrantedBy) ->
     end.
 
 revoke_grant(Conn, OrgId, UserId, Kind, Sid, Reason) ->
+    Params = [OrgId, UserId, Kind, Sid] ++ [Reason],
     elib_pg:execute(
         Conn,
         <<
@@ -177,7 +174,7 @@ revoke_grant(Conn, OrgId, UserId, Kind, Sid, Reason) ->
             " WHERE organization_id=$1 AND user_id=$2 AND source_kind=$3 AND source_id=$4"
             " AND revoked_at IS NULL"
         >>,
-        [OrgId, UserId, Kind, Sid, Reason]
+        Params
     ).
 
 revoke_all_grants(Conn, OrgId, Kind, Sid, Reason) ->
@@ -316,7 +313,7 @@ demote(Conn, OrgId, UserId, Kind, Sid) ->
 %%%===================================================================
 
 lock_member(Conn, OrgId, UserId) ->
-    case
+    member_row_result(
         elib_pg:query(
             Conn,
             <<
@@ -325,11 +322,11 @@ lock_member(Conn, OrgId, UserId) ->
             >>,
             [OrgId, UserId]
         )
-    of
-        {ok, [Row | _]} -> {ok, Row};
-        {ok, []} -> {error, not_found};
-        {error, Reason} -> {error, Reason}
-    end.
+    ).
+
+member_row_result({ok, [Row | _]}) -> {ok, Row};
+member_row_result({ok, []}) -> {error, not_found};
+member_row_result({error, Reason}) -> {error, Reason}.
 
 next_grant(Conn, OrgId, UserId) ->
     case

@@ -35,7 +35,7 @@ git rev-parse HEAD
 flutter --version
 flutter pub get
 python3 imboyapp/scripts/check_sdk_compatibility.py
-python3 ../imboy/scripts/generate_product_features.py --check --require-profile full-selected
+python3 ../imboy/scripts/checks/features/generate_product_features.py --check --require-profile full-selected
 
 BUILD_NAME='1.0.0-alpha.21'       # 发布负责人确认
 BUILD_NUMBER='<未使用且递增的正整数>'

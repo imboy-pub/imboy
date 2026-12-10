@@ -46,8 +46,7 @@ validate(Body) ->
     try
         keys(Body, [<<"persons">>]),
         Persons = maps:get(<<"persons">>, Body),
-        true = is_list(Persons),
-        true = length(Persons) >= 1,
+        [_ | _] = Persons,
         true = length(Persons) =< 100,
         lists:foreach(fun person_keys/1, Persons),
         ok
@@ -103,6 +102,15 @@ apply_provision(Conn, Ctx, Key, Scope, OrgId, Body) ->
     Persons = maps:get(<<"persons">>, Body),
     Items = lists:map(fun(P) -> provision_person(Conn, Scope, P) end, Persons),
     Linked = length([I || I <- Items, maps:get(<<"status">>, I, none) =:= <<"linked">>]),
+    LinkRequired =
+        length([I || I <- Items, maps:get(<<"status">>, I, none) =:= <<"link_required">>]),
+    MobileAmbiguous =
+        length([I || I <- Items, maps:get(<<"code">>, I, none) =:= <<"mobile_ambiguous">>]),
+    %% SEC-10 手机号探测防护：结局计数走监控（ETS/metric，失败不阻塞批次）。
+    {Kind, SourceId} = enterprise_source_scope:parts(Scope),
+    enterprise_security_monitor:provision_outcomes(
+        Kind, SourceId, OrgId, LinkRequired, MobileAmbiguous
+    ),
     Response =
         jsone:encode(#{
             <<"items">> => Items,
@@ -119,7 +127,9 @@ apply_provision(Conn, Ctx, Key, Scope, OrgId, Body) ->
                 detail =>
                     (enterprise_internal_auth:audit_detail(Ctx))#{
                         <<"linked">> => Linked,
-                        <<"total">> => length(Items)
+                        <<"total">> => length(Items),
+                        <<"link_required">> => LinkRequired,
+                        <<"mobile_ambiguous">> => MobileAmbiguous
                     }
             })
         ),
@@ -152,7 +162,7 @@ provision_person(Conn, Scope, P) ->
 decide(Conn, Scope, ExtId, Canon, Bare, Person) ->
     #{<<"user_id">> := UserId0, <<"status">> := Status, <<"binding_retired">> := Retired} =
         Person,
-    case (Status =/= <<"active">>) orelse (Retired =:= true) of
+    case (Status =/= <<"active">>) orelse Retired of
         true ->
             item_code(ExtId, <<"conflict">>, <<"person_unavailable">>);
         false ->
@@ -206,14 +216,7 @@ decide_unclaimed(Conn, Scope, ExtId, Canon, Bare, Person) ->
             %% C 态：不接管（冻结 2）。写/刷新 pending-link 配对行供员工本人
             %% 短信登录消费（D-17；配对本身零授权效力）。刷新语义=原地更新
             %% （续期+改 mobile/跨键重指），禁 DELETE+INSERT。
-            case write_pending_link(Conn, Scope, ExtId, UserId, Canon) of
-                ok ->
-                    item_link_required(ExtId, UserId);
-                {error, identity_conflict} ->
-                    %% 两个活跃配对会被合并（跨键歧义）：逐人冲突，绝不
-                    %% 静默改绑或让整批 500。
-                    item_code(ExtId, <<"conflict">>, <<"identity_conflict">>)
-            end
+            write_link_item(Conn, Scope, ExtId, UserId, Canon)
     end.
 
 write_pending_link(Conn, Scope, ExtId, UserId, Canon) ->
@@ -226,6 +229,13 @@ write_pending_link(Conn, Scope, ExtId, UserId, Canon) ->
         ok -> ok;
         {error, identity_conflict} = Error -> Error;
         {error, Reason} -> fail(Reason)
+    end.
+
+%% C 态配对写入的统一收尾：跨键歧义=逐人冲突，绝不静默改绑或让整批 500。
+write_link_item(Conn, Scope, ExtId, UserId, Canon) ->
+    case write_pending_link(Conn, Scope, ExtId, UserId, Canon) of
+        ok -> item_link_required(ExtId, UserId);
+        {error, identity_conflict} -> item_code(ExtId, <<"conflict">>, <<"identity_conflict">>)
     end.
 
 %% 双形查重：+86 规范形优先、裸号形兜底；同账号双形命中只计一次。
@@ -241,17 +251,9 @@ distinct_users_by_mobile(Conn, Scope, Canon, Bare) ->
         [UserId] ->
             case user_repo:lookup_tx(Conn, id, UserId, <<"id,account_type,status">>) of
                 {ok, User} ->
-                    case
-                        (maps:get(<<"account_type">>, User, 0) =:= 0) andalso
-                            (maps:get(<<"status">>, User, 1) =:= 1)
-                    of
-                        false ->
-                            unavailable;
-                        true ->
-                            case user_claimed_in_source(Conn, Scope, UserId) of
-                                true -> taken_in_source;
-                                false -> {one, UserId}
-                            end
+                    case user_available(User) of
+                        false -> unavailable;
+                        true -> claimed_in_source(Conn, Scope, UserId)
                     end;
                 _ ->
                     unavailable
@@ -264,6 +266,16 @@ lookup_user_id(Conn, Field, Value, Cols) ->
     case user_repo:lookup_tx(Conn, Field, Value, Cols) of
         {ok, User} -> {ok, maps:get(<<"id">>, User)};
         _ -> skip
+    end.
+
+user_available(User) ->
+    (maps:get(<<"account_type">>, User, 0) =:= 0) andalso
+        (maps:get(<<"status">>, User, 1) =:= 1).
+
+claimed_in_source(Conn, Scope, UserId) ->
+    case user_claimed_in_source(Conn, Scope, UserId) of
+        true -> taken_in_source;
+        false -> {one, UserId}
     end.
 
 user_claimed_in_source(Conn, Scope, UserId) ->
@@ -314,12 +326,7 @@ recover_create_race(Conn, Scope, ExtId, Canon, Bare) ->
                     ok = project_pending(Conn, Scope, ExtId, Uid),
                     item_linked(ExtId, Uid, <<"claimed_existing">>);
                 {ok, #{<<"user_id">> := null}} ->
-                    case write_pending_link(Conn, Scope, ExtId, Uid, Canon) of
-                        ok ->
-                            item_link_required(ExtId, Uid);
-                        {error, identity_conflict} ->
-                            item_code(ExtId, <<"conflict">>, <<"identity_conflict">>)
-                    end;
+                    write_link_item(Conn, Scope, ExtId, Uid, Canon);
                 {ok, _} ->
                     item_code(ExtId, <<"conflict">>, <<"identity_conflict">>);
                 {error, not_found} ->
@@ -344,8 +351,6 @@ exec(Conn, Sql) ->
     end.
 
 is_unique_violation(#error{code = <<"23505">>}) -> true;
-is_unique_violation({pgsql_error, #{code := <<"23505">>}}) -> true;
-is_unique_violation({error, Inner}) -> is_unique_violation(Inner);
 is_unique_violation(_) -> false.
 
 %% claim → pending 投影收敛。claim_tx 的 identity_conflict 是 D-03 步骤 11
@@ -442,6 +447,7 @@ resolve_department(Conn, Scope, OrgId, ExternalId) ->
 %%% Internal — 手机号归一（D-06）
 %%%===================================================================
 
+-spec normalize_mobile(term()) -> invalid | {binary(), binary()}.
 normalize_mobile(Mobile) when is_binary(Mobile) ->
     case canon_form(Mobile) of
         invalid -> invalid;
@@ -450,13 +456,16 @@ normalize_mobile(Mobile) when is_binary(Mobile) ->
 normalize_mobile(_) ->
     invalid.
 
+-spec normalize_to_canon(term()) -> binary() | invalid.
 normalize_to_canon(Mobile) when is_binary(Mobile) ->
     canon_form(Mobile);
 normalize_to_canon(_) ->
     invalid.
 
 %% 规范形=+86+11 位大陆号。裸 1[0-9]{10} 与 +86 前缀两形之外一律 invalid。
-canon_form(M) when is_binary(M) ->
+%% 调用面（normalize_to_canon/1）已保证入参是 binary，故不设不可达的兜底分支。
+-spec canon_form(binary()) -> binary() | invalid.
+canon_form(M) ->
     case is_cn_mobile(M) of
         true ->
             <<"+86", M/binary>>;
@@ -470,10 +479,9 @@ canon_form(M) when is_binary(M) ->
                 _ ->
                     invalid
             end
-    end;
-canon_form(_) ->
-    invalid.
+    end.
 
+-spec is_cn_mobile(term()) -> boolean().
 is_cn_mobile(B) when is_binary(B), byte_size(B) =:= 11 ->
     [H | T] = binary_to_list(B),
     H >= $1 andalso H =< $9 andalso lists:all(fun(C) -> C >= $0 andalso C =< $9 end, T);
@@ -523,16 +531,13 @@ person_keys(P) ->
 
 %% external_user_id：1..256 字节、合法 UTF-8、无 NUL（PG text 不接受 NUL；
 %% 否则驱动错误会以 500 + 异常日志参数形式冒泡，且结局集应逐人可判）。
-valid_external_id(Id) when is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 256 ->
-    binary:match(Id, <<0>>) =:= nomatch andalso
-        case unicode:characters_to_binary(Id, utf8, utf8) of
-            Id -> true;
-            _ -> false
-        end;
-valid_external_id(_) ->
-    false.
+valid_external_id(Id) ->
+    is_binary(Id) andalso byte_size(Id) > 0 andalso byte_size(Id) =< 256 andalso
+        binary:match(Id, <<0>>) =:= nomatch andalso
+        unicode:characters_to_binary(Id, utf8, utf8) =:= Id.
 
 must(ok) -> ok;
 must({ok, Value}) -> Value;
 must({error, Reason}) -> fail(Reason).
-fail(Reason) -> throw({abort_tx, Reason}).
+-spec fail(term()) -> no_return().
+fail(Reason) -> elib_pg:abort({abort_tx, Reason}).

@@ -194,6 +194,12 @@ add(<<"POST">>, Req0, State) ->
                     elib_response:error(
                         Req0, error_msg(?ERR_WORKSPACE_ARCHIVED), ?ERR_WORKSPACE_ARCHIVED
                     );
+                {error, ?ERR_GROUP_PERMISSION_DENIED} ->
+                    %% 权限拒绝码原样上抛（与 pin/unpin/delete 形态一致），
+                    %% 不得落入 500 兜底。
+                    elib_response:error(
+                        Req0, <<"你没有权限发布公告"/utf8>>, ?ERR_GROUP_PERMISSION_DENIED
+                    );
                 {error, _} ->
                     elib_response:error(
                         Req0, error_msg(?ERR_OPERATION_FAILED), ?ERR_OPERATION_FAILED
@@ -254,6 +260,12 @@ edit(<<"POST">>, Req0, State) ->
                     elib_response:error(
                         Req0, error_msg(?ERR_WORKSPACE_ARCHIVED), ?ERR_WORKSPACE_ARCHIVED
                     );
+                {error, ?ERR_GROUP_PERMISSION_DENIED} ->
+                    %% 权限拒绝码原样上抛（与 pin/unpin/delete 形态一致），
+                    %% 不得落入 500 兜底。
+                    elib_response:error(
+                        Req0, <<"你没有权限修改公告"/utf8>>, ?ERR_GROUP_PERMISSION_DENIED
+                    );
                 {error, _} ->
                     elib_response:error(
                         Req0, error_msg(?ERR_OPERATION_FAILED), ?ERR_OPERATION_FAILED
@@ -295,6 +307,12 @@ publish(<<"POST">>, Req0, State) ->
                     %% T7 归档写守卫稳定错误码（R3 #17）
                     elib_response:error(
                         Req0, error_msg(?ERR_WORKSPACE_ARCHIVED), ?ERR_WORKSPACE_ARCHIVED
+                    );
+                {error, ?ERR_GROUP_PERMISSION_DENIED} ->
+                    %% 权限拒绝码原样上抛（与 pin/unpin/delete 形态一致），
+                    %% 不得落入 500 兜底。
+                    elib_response:error(
+                        Req0, <<"你没有权限发布公告"/utf8>>, ?ERR_GROUP_PERMISSION_DENIED
                     );
                 {error, _} ->
                     elib_response:error(

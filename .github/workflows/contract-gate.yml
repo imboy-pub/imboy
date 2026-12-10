@@ -16,6 +16,19 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+    inputs:
+      backend_candidate:
+        description: Full Backend commit SHA for the audit (defaults to workflow commit)
+        type: string
+        required: false
+      flutter_candidate:
+        description: Full Flutter commit SHA (optional for static checks)
+        type: string
+        required: false
+      flutter_run_id:
+        description: Flutter main-push run ID for the optional exact-pair audit
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,6 +42,8 @@ jobs:
     steps:
       - name: Checkout imboy (contract source of truth)
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
 
       - name: Checkout imboyadmin (PUBLIC, enum/EntityId mirror)
         uses: actions/checkout@v7
@@ -36,11 +51,37 @@ jobs:
           repository: imboy-pub/imboy-admin-frontend
           path: imboyadmin
 
+      - name: Select an exact Flutter commit
+        id: flutter
+        env:
+          FLUTTER_CANDIDATE: ${{ inputs.flutter_candidate }}
+        run: |
+          set -euo pipefail
+          sha="$FLUTTER_CANDIDATE"
+          if [[ -z "$sha" ]]; then
+            sha=$(git ls-remote --exit-code https://github.com/imboy-pub/imboy-flutter.git refs/heads/main | cut -f1)
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout imboyapp (PUBLIC, flutter enum mirror)
         uses: actions/checkout@v7
         with:
           repository: imboy-pub/imboy-flutter
+          ref: ${{ steps.flutter.outputs.sha }}
           path: imboyapp
+
+      - name: Verify static check inputs
+        env:
+          FLUTTER_SHA: ${{ steps.flutter.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C imboyapp rev-parse HEAD)" = "$FLUTTER_SHA"
+          printf 'Static contract sources: Backend %s, Flutter %s.\n' "$GITHUB_SHA" "$FLUTTER_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test Flutter evidence verifier
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_verify_flutter_contract_evidence.py -v
 
       - name: Contract check (self diff + dual-end enum diff + EntityId rules)
         run: |
@@ -84,3 +125,48 @@ jobs:
       # the extension-compatible image is built there from docker/pg18_Dockerfile
       # (vanilla postgres images lack the project extensions, hence no PR-path
       # job). No allow-failure/skip wrapper is permitted (plan RTF-05-3).
+
+  flutter-candidate-evidence:
+    name: Audit exact Backend/Flutter contract evidence (opt-in)
+    if: github.event_name == 'workflow_dispatch' && inputs.flutter_run_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify Flutter Proto and error-code job receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_CANDIDATE: ${{ inputs.backend_candidate }}
+          FLUTTER_SHA: ${{ inputs.flutter_candidate }}
+          RUN_ID: ${{ inputs.flutter_run_id }}
+        run: |
+          set -euo pipefail
+          backend_sha="${BACKEND_CANDIDATE:-$GITHUB_SHA}"
+          [[ "$backend_sha" =~ ^[0-9a-f]{40}$ && "$FLUTTER_SHA" =~ ^[0-9a-f]{40}$ && "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          repo=repos/imboy-pub/imboy-flutter
+          run="$repo/actions/runs/$RUN_ID"
+          evidence=$(mktemp -d)
+          gh api "$run" > "$evidence/api-run.json"
+          jq -e --arg app "$FLUTTER_SHA" '.run_attempt == 1 and .status == "completed" and .event == "push" and .head_branch == "main" and .head_sha == $app' "$evidence/api-run.json" >/dev/null
+          gh api --paginate --slurp "$run/attempts/1/jobs?per_page=100" > "$evidence/api-jobs.json"
+          gh api --paginate --slurp "$run/artifacts?per_page=100" > "$evidence/api-artifacts.json"
+          for name in error-code-source-checkout proto-source-checkout; do
+            id=$(jq -er --arg name "$name" '[.[].artifacts[] | select(.name == $name)] | if length == 1 and .[0].expired == false then .[0].id else error("missing, expired or ambiguous artifact") end' "$evidence/api-artifacts.json")
+            [[ "$id" =~ ^[1-9][0-9]*$ ]]
+            gh api "$repo/actions/artifacts/$id/zip" > "$evidence/$name.zip"
+          done
+          gh api "$run" > "$evidence/api-run.json"
+          flutter_tree=$(gh api "$repo/commits/$FLUTTER_SHA" --jq .commit.tree.sha)
+          backend_tree=$(gh api "repos/imboy-pub/imboy/commits/$backend_sha" --jq .commit.tree.sha)
+          python3 scripts/checks/contracts/verify_flutter_contract_evidence.py \
+            --evidence "$evidence" --run-id "$RUN_ID" \
+            --backend-sha "$backend_sha" --backend-tree "$backend_tree" \
+            --app-sha "$FLUTTER_SHA" --app-tree "$flutter_tree" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

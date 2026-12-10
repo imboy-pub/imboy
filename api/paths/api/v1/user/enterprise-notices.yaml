@@ -1,0 +1,33 @@
+get:
+  tags: [user]
+  operationId: listEnterpriseNotices
+  summary: 查询当前账号待确认的企业通知 / List unconfirmed enterprise notices
+  description: 按编号返回最早的 20 条，读取不写入已读状态。 Returns up to 20 oldest notices without confirming them.
+  responses:
+    '200':
+      description: 待确认通知 / Unconfirmed notices
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '../../../../components/schemas/Envelope.yaml'
+              - type: object
+                properties:
+                  payload:
+                    type: object
+                    required: [list]
+                    properties:
+                      list:
+                        type: array
+                        maxItems: 20
+                        items:
+                          type: object
+                          required: [id, title, body]
+                          properties:
+                            id: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+                            title: { type: string }
+                            body: { type: string }
+    '401':
+      description: 缺少有效认证 / Authentication required
+    '503':
+      description: 暂时不可用 / Temporarily unavailable

@@ -186,10 +186,11 @@ restore_changes_only_status_test() ->
             meck:expect(organization_member_repo, find_for_update_tx, fun(conn, 10, 42, _) ->
                 {ok, #{<<"role">> => <<"member">>, <<"status">> => <<"removed">>}}
             end),
-            meck:expect(elib_pg, execute, fun(conn, Sql, [10, 42, <<"stamp">>]) ->
+            meck:expect(elib_pg, execute, fun(conn, Sql, [10, 42, <<"stamp">>, <<"member">>]) ->
                 ?assertEqual(nomatch, binary:match(Sql, <<"SET role">>)),
                 ?assertEqual(nomatch, binary:match(Sql, <<"suspended">>)),
                 ?assertNotEqual(nomatch, binary:match(Sql, <<"updated_at=$3::timestamptz">>)),
+                ?assertNotEqual(nomatch, binary:match(Sql, <<"role=$4">>)),
                 ?assertNotEqual(nomatch, binary:match(Sql, <<"status='removed'">>)),
                 {ok, 1}
             end),
@@ -276,7 +277,7 @@ offboarding_evidence_must_match_member_revision_test() ->
             meck:expect(organization_member_repo, find_for_update_tx, fun(conn, 10, 42, _) ->
                 {ok, #{<<"role">> => <<"member">>, <<"status">> => <<"removed">>}}
             end),
-            meck:expect(elib_pg, execute, fun(conn, Sql, [10, 42, <<"old-stamp">>]) ->
+            meck:expect(elib_pg, execute, fun(conn, Sql, [10, 42, <<"old-stamp">>, <<"member">>]) ->
                 ?assertNotEqual(nomatch, binary:match(Sql, <<"updated_at=$3::timestamptz">>)),
                 {ok, 0}
             end),

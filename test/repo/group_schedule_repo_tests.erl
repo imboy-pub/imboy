@@ -251,8 +251,30 @@ update_status_success_test() ->
     meck:expect(elib_pg, update, fun(_Table, _Data, _Where, _Params) ->
         {ok, 1}
     end),
-    Result = group_schedule_repo:update_status(1001, 2),
-    ?assertEqual({ok, 1}, Result),
+    %% O5 白名单收口：业务可写值仅 1（有效）/4（已取消）
+    ?assertEqual({ok, 1}, group_schedule_repo:update_status(1001, 4)),
+    ?assertEqual({ok, 1}, group_schedule_repo:update_status(1001, 1)),
+    meck:unload(elib_pg).
+
+%% O5 白名单（P1-5）：2/3 全链无写入点，写入面收紧后显式拒绝
+update_status_rejects_non_whitelisted_status_test() ->
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    ?assertEqual({error, invalid_status}, group_schedule_repo:update_status(1001, 2)),
+    ?assertEqual({error, invalid_status}, group_schedule_repo:update_status(1001, 3)),
+    ?assertEqual({error, invalid_status}, group_schedule_repo:update_status(1001, 0)),
+    ?assertEqual({error, invalid_status}, group_schedule_repo:update_status(1001, 5)),
+    ?assertEqual(0, meck:num_calls(elib_pg, update, 4)),
+    meck:unload(elib_pg).
+
+update_status_tx_rejects_non_whitelisted_status_test() ->
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, update, fun(_Conn, _Table, _Data, _Where, _Params) -> {ok, 1} end),
+    ?assertEqual({error, invalid_status}, group_schedule_repo:update_status_tx(fake_conn, 77, 2)),
+    ?assertEqual({error, invalid_status}, group_schedule_repo:update_status_tx(fake_conn, 77, 3)),
+    ?assertEqual({ok, 1}, group_schedule_repo:update_status_tx(fake_conn, 77, 4)),
+    ?assertEqual(1, meck:num_calls(elib_pg, update, 5)),
     meck:unload(elib_pg).
 
 count_by_group_id_with_time_filter_test() ->
@@ -410,5 +432,53 @@ insert_with_invalid_time_range_test() ->
     },
     Result = group_schedule_repo:insert(Data),
     ?assertMatch({error, {invalid_time_range, _, _}}, Result),
+    meck:unload(elib_pg),
+    meck:unload(elib_pg_sql).
+
+%% ===================================================================
+%% find_status_by_ids/1 测试（F：一次 IN 查询防 N+1）
+%% ===================================================================
+
+find_status_by_ids_builds_in_query_test() ->
+    _ = catch meck:unload(elib_pg_sql),
+    meck:new(elib_pg_sql, [passthrough, no_link]),
+    meck:expect(elib_pg_sql, public_tablename, fun(_Table) -> <<"public.group_schedule">> end),
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, query, fun(Sql, Params) ->
+        put(find_status_sql, Sql),
+        put(find_status_params, Params),
+        {ok, []}
+    end),
+    ?assertEqual({ok, []}, group_schedule_repo:find_status_by_ids([1001, 1002])),
+    ?assertEqual(
+        <<"SELECT id, status, end_at, updated_at FROM public.group_schedule WHERE id IN ($1,$2)">>,
+        erase(find_status_sql)
+    ),
+    ?assertEqual([1001, 1002], erase(find_status_params)),
+    meck:unload(elib_pg),
+    meck:unload(elib_pg_sql).
+
+find_status_by_ids_empty_list_skips_query_test() ->
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, query, fun(_Sql, _Params) -> {ok, []} end),
+    ?assertEqual({ok, []}, group_schedule_repo:find_status_by_ids([])),
+    ?assertEqual(0, meck:num_calls(elib_pg, query, 2)),
+    meck:unload(elib_pg).
+
+find_status_by_ids_over_cap_clamps_to_200_test() ->
+    _ = catch meck:unload(elib_pg_sql),
+    meck:new(elib_pg_sql, [passthrough, no_link]),
+    meck:expect(elib_pg_sql, public_tablename, fun(_Table) -> <<"public.group_schedule">> end),
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, query, fun(_Sql, Params) ->
+        put(find_status_params_len, length(Params)),
+        {ok, []}
+    end),
+    Ids = lists:seq(1, 230),
+    ?assertEqual({ok, []}, group_schedule_repo:find_status_by_ids(Ids)),
+    ?assertEqual(200, erase(find_status_params_len)),
     meck:unload(elib_pg),
     meck:unload(elib_pg_sql).

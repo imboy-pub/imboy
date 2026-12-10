@@ -377,10 +377,8 @@ do_create_group(Conn, GMap, Uid, _Now) ->
     %% 创建者与其他入群路径复用同一事务入口，确保成员行、统计和首个
     %% history generation 原子建立；禁止再旁路手写 group_member INSERT。
     case group_member_ds:join_group(Conn, <<"group_create">>, Uid, Gid2, #{role => 4}) of
-        {ok, _} ->
-            ok
-        %% 旧 {error,_} 分支已删：join_group/5 失败统一 throw({abort_tx,…})
-        %% 整体回滚（与 face2face_save_tx 同款，语义保留）。
+        {ok, _} -> ok;
+        {error, JoinError} -> elib_pg:abort({abort_tx, JoinError})
     end,
     Gid2.
 
@@ -439,10 +437,9 @@ face2face(Uid, Code, Lng, Lat) ->
                 ok = workspace_guard:abort_on_error(
                     workspace_guard:ensure_writable_tx(Conn, {group, Gid})
                 ),
-                %% join_group 内部错误路径以 throw({abort_tx, _}) 表达，
-                %% success typing 证明返回值域为 {ok, integer()}（87e9ed15 同判定）。
                 case group_member_ds:join_group(Conn, <<"face2face_join">>, Uid, Gid, #{}) of
-                    {ok, _} -> {ok, Gid}
+                    {ok, _} -> {ok, Gid};
+                    {error, JoinError} -> elib_pg:abort({abort_tx, JoinError})
                 end;
             {error, Reason} ->
                 throw({abort_tx, Reason})

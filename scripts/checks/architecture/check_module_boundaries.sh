@@ -52,7 +52,7 @@ allowed_modules_for_handler() {
       echo "config_ds passport_logic token_ds user_device_logic user_logic"
       ;;
     user_handler.erl)
-      echo "auth_ds config_ds friend_logic user_logic"
+      echo "auth_ds config_ds enterprise_user_notice_logic friend_logic user_logic"
       ;;
     user_collect_handler.erl)
       echo "auth_ds user_collect_logic"

@@ -492,13 +492,14 @@ install_asset_registry() ->
         %% 一致才过 registration_location 校验（namespace 仍每轮唯一随机，
         %% digest 只含 driver/root_id/endpoint/canonical-namespace，不触网；
         %% put 链经 stub 内存，content 链只做 registry resolve 与签名）。
+        Garage = elib_oss:garage_config(),
         Record = #{
             driver => <<"garage">>,
             namespace => Namespace,
             endpoint => elib_oss:endpoint(),
             container => elib_oss:get_bucket(<<"private">>),
-            access_key => <<"synthetic-ak-probe">>,
-            secret_key => <<"synthetic-sk-probe">>
+            access_key => maps:get(access_key, Garage),
+            secret_key => maps:get(secret_key, Garage)
         },
         ok = application:set_env(imboy, attachment_storage_registry, Registry#{
             roots => Roots#{Namespace => Record},

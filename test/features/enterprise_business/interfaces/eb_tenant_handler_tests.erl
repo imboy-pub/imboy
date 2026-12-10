@@ -1086,14 +1086,23 @@ upload_canonical(Scope, Actor, Payload, Hash) ->
     AssetId = maps:get(asset_id, Presign),
     Ref = maps:get(upload_ref, Presign),
     {Org, Ws} = eb_asset_it_lib:tenant(Scope),
-    {ok, _Put} = eb_asset_app:put_object(Org, #{
-        workspace_id => Ws,
-        actor_user_id => Actor,
-        conversation_id => Conv,
-        upload_ref => Ref,
-        payload => Payload,
-        key_ref => eb_asset_it_lib:key_ref(Scope)
-    }),
+    %% A05 confirm/HEAD and subsequent content reads use the real Garage
+    %% object. Keep the rest of this broad handler suite on its explicit stub.
+    PreviousStore = application:get_env(imboy, eb_asset_object_store),
+    ok = application:set_env(imboy, eb_asset_object_store, garage),
+    PutResult = try
+        eb_asset_app:put_object(Org, #{
+            workspace_id => Ws,
+            actor_user_id => Actor,
+            conversation_id => Conv,
+            upload_ref => Ref,
+            payload => Payload,
+            key_ref => eb_asset_it_lib:key_ref(Scope)
+        })
+    after
+        eb_pg_test_fixture:restore_asset_store(PreviousStore)
+    end,
+    {ok, _Put} = PutResult,
     {ok, Confirmed} = eb_asset_it_lib:facade_confirm(Scope, Actor, Ref, Conv),
     ?assertEqual(active, maps:get(status, Confirmed, undefined)),
     AssetId.

@@ -187,6 +187,10 @@ get_routes() ->
                 {"/api/v1/user/qrcode", user_handler, #{action => qrcode}},
                 {"/api/v1/user/update", user_handler, #{action => update}},
                 {"/api/v1/user/show", user_handler, #{action => show}},
+                {"/api/v1/user/enterprise_notices", user_handler, #{action => enterprise_notices}},
+                {"/api/v1/user/enterprise_notices/confirm", user_handler, #{
+                    action => confirm_enterprise_notices
+                }},
                 {"/api/v1/user/change_state", user_handler, #{action => change_state}},
                 {"/api/v1/user/setting", user_handler, #{action => setting}},
                 {"/api/v1/user/change_password", user_handler, #{action => change_password}},
@@ -1541,20 +1545,15 @@ web_human_routes(Sources) ->
         {"friend/list", [<<"GET">>], access},
         {"friend/add", [<<"POST">>], access},
         {"friend/confirm", [<<"POST">>], access},
-        %% 候选B（owner-batch4 #8）：「新注册的人」页 web 别名——缺此路由时
-        %% /api/v1/web/fts/recently_user 404，web 面恒渲染空态（wire 行数
-        %% oracle total=1，双重阻断定位见 candidateB-recently-registered 证据）。
+        %% 「新注册的人」页依赖此 Web Human 别名（owner-batch4 #8）。
         {"fts/recently_user", [<<"GET">>], access},
         {"user/show", [<<"GET">>], access},
+        {"user/enterprise_notices", [<<"GET">>], access},
+        {"user/enterprise_notices/confirm", [<<"POST">>], access},
         {"user/setting", [<<"POST">>], access},
         {"group/page", [<<"GET">>], access},
         {"group/detail", [<<"GET">>], access},
-        %% JNY-06（web 建群修复窗）：群创建/加入族 web 别名——缺此路由时
-        %% /api/v1/web/group/add、/api/v1/web/group/face2face(_save)、
-        %% /api/v1/web/group_member/join 404，web 面建群四路径全败
-        %% （UI 建群无请求、面对面 Web Human request rejected 双侧、
-        %% group add 404、native /api/v1/group/add 902 签名门）。
-        %% 双重阻断定位见 syn03-jny06-web-20261116 R3b 证据。
+        %% Web Human 建群、面对面建群及加入群组的入口（JNY-06）。
         {"group/add", [<<"POST">>], access},
         {"group/face2face", [<<"GET">>], access},
         {"group/face2face_save", [<<"POST">>], access},
@@ -1969,7 +1968,7 @@ customer_service_wire(Routes) ->
 %% docs/architecture/feature-slice-rules.md；与 moment_api_routes/0 同款。
 %% 注意：路由条目本身（path/handler/action/auth_context/required_*）与 EB-09
 %% 逐字一致，仅位置与缩进变化（契约核对仍读 imboy_router:get_routes/0）。
-%% 契约侧：`scripts/contract_gate.py:extract_routes/1` 用 SCOPE_MARKERS 做文本
+%% 契约侧：`scripts/checks/contracts/contract_gate.py:extract_routes/1` 用 SCOPE_MARKERS 做文本
 %% 窗口切片，窗口不含本段 —— 故同批加了 2 条**精确 enterprise 行**把本段并入
 %% tenant/platform 两面，否则 `.contract/api_contract.json` 会丢掉这 26 条路由。
 %% ===================================================================
@@ -2330,7 +2329,7 @@ enterprise_owner_claim_routes() ->
 %% 不是运行时开关），与 imboy_feature:route_feature/3 + compiled_routes/2 的运行时
 %% 过滤构成双保险。运行时 feature 归属见 src/lib/imboy_feature.erl 的
 %% route_feature(api, cs_tenant_handler, _) / route_feature(admin, cs_platform_handler, _)。
-%% 契约侧：`scripts/contract_gate.py` 同批加了 2 条**精确 customer_service 行**把本段
+%% 契约侧：`scripts/checks/contracts/contract_gate.py` 同批加了 2 条**精确 customer_service 行**把本段
 %% 并入 api_v1/adm 两面（否则 `.contract/api_contract.json` 会丢这 21 条路由）。
 %% ===================================================================
 -ifdef(IMBOY_FEATURE_CUSTOMER_SERVICE).
@@ -2855,9 +2854,7 @@ enterprise_internal_routes() ->
             action => group
         }},
         %% INT-11 代 Human 发起好友申请（只发起，无自动接受/确认）
-        {"/api/internal/v1/friend-requests", enterprise_friend_request_handler, #{
-            action => create
-        }},
+        {"/api/internal/v1/friend-requests", enterprise_friend_request_handler, #{action => create}},
         %% INT-12/13 Webhook 配置与仅本 Application 的 replay
         {"/api/internal/v1/webhook", enterprise_webhook_handler, #{action => configure}},
         {"/api/internal/v1/webhook/deliveries/:delivery_id/replay", enterprise_webhook_handler, #{
@@ -2912,9 +2909,7 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/directory/persons/provision", enterprise_directory_handler, #{
             action => provision
         }},
-        {"/api/internal/v1/directory/users", enterprise_directory_handler, #{
-            action => users
-        }},
+        {"/api/internal/v1/directory/users", enterprise_directory_handler, #{action => users}},
         %% INT-18/19/21 群详情(GET) / 更新(PATCH) / 归档(DELETE)：同一 path，
         %% 方法分派在 handler 内（与 INT-05/06 同款口径）
         {"/api/internal/v1/groups/:group_id", enterprise_group_handler, #{action => group}},

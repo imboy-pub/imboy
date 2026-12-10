@@ -38,7 +38,7 @@ EOF
 setup_render() {
     setup_site; generate_secrets "$CONF_DIR"
     mkdir -p "$T/release/releases"
-    printf '%s' '17.1.2 1.0.0-alpha.83' > "$T/release/releases/start_erl.data"
+    printf '%s' '17.1.3 1.0.0-alpha.83' > "$T/release/releases/start_erl.data"
     mkdir -p "$T/release/releases/1.0.0-alpha.83"
     imboy_native_base_config > "$T/release/releases/1.0.0-alpha.83/sys.config"
 }

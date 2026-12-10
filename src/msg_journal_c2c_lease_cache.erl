@@ -15,7 +15,7 @@ stored entry can never outlive its signature, binding or window. Expiry
 still triggers a fresh authoritative issue attempt; stale cache is never
 renewed during a PostgreSQL outage.
 """.
--export([prepare/3, get/3, clear/0, clear/2]).
+-export([prepare/3, get/3, cached/2, clear/0, clear/2]).
 
 -spec prepare(map(), pos_integer(), pos_integer()) -> {ok, map(), map()} | {error, term()}.
 prepare(State, Peer, Timeout) when
@@ -55,6 +55,22 @@ get(State, Peer, Timeout) when
     end;
 get(_, _, _) ->
     {error, invalid_request}.
+
+%% An outage-restricted connection can only reuse a previously issued peer lease.
+-spec cached(map(), pos_integer()) -> {ok, msg_journal_auth_lease:lease(), map()} | {error, term()}.
+cached(State, Peer) ->
+    case get(cache_key(Peer)) of
+        undefined ->
+            {error, missing};
+        Lease ->
+            case msg_journal_auth_lease:verify(Lease, State, {ordinary_c2c_text, Peer}) of
+                {ok, Proof} ->
+                    {ok, Lease, Proof};
+                {error, _} = Error ->
+                    erase(cache_key(Peer)),
+                    Error
+            end
+    end.
 
 -spec clear() -> ok.
 clear() ->

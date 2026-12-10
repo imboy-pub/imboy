@@ -48,6 +48,7 @@ jobs:
           python-version: '3.x'
       - run: python3 scripts/check_scripts_registry.py
       - run: python3 -m unittest discover -s test/scripts/imboy -p test_scripts_registry.py -v
+      - run: python3 -m unittest discover -s test/scripts/imboy -p test_deploy_script_paths.py -v
 
   # ----------------------------------------------------------------
   # 1c) Engineering Rule Registry — source, enforcement mapping, IDs and exceptions

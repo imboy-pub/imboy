@@ -22,7 +22,7 @@ root_fixture() {
     --mount "type=bind,source=$work,target=/fixtures" "$image" -eu -c "$1"
 }
 root_fixture '
-  mkdir -p /fixtures/private/keys /fixtures/log
+  mkdir -p /fixtures/private/keys /fixtures/log /fixtures/journal
   chmod 700 /fixtures/private /fixtures/private/keys /fixtures/log
   printf "synthetic-private-fixture\n" > /fixtures/private/keys/login_rsa_priv.pem
   printf "synthetic-optional-pem\n" > /fixtures/private/optional.pem
@@ -32,10 +32,11 @@ root_fixture '
     /fixtures/private/golden-vm.args /fixtures/log/existing.log
   chown 20002:20002 /fixtures/private/optional.pem
 '
-jq -n --arg image "$image" --arg private "$work/private" --arg log "$work/log" '
+jq -n --arg image "$image" --arg private "$work/private" --arg log "$work/log" --arg journal "$work/journal" '
   {services: {imboy_backend: {image: $image, volumes: [
     {type:"bind",source:$private,target:"/opt/imboy/priv_runtime",read_only:true},
-    {type:"bind",source:$log,target:"/opt/imboy/log"}
+    {type:"bind",source:$log,target:"/opt/imboy/log"},
+    {type:"bind",source:$journal,target:"/var/lib/imboy/journal"}
   ]}}}
 ' > "$work/compose.json"
 prepare() { bash "$ROOT/deploy/prepare-backend-runtime.sh" -f "$work/compose.json"; }
@@ -44,7 +45,8 @@ mounts=(--cap-drop ALL --security-opt no-new-privileges:true
         --tmpfs /home/imboy:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
         --tmpfs /opt/imboy/var:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0750
         --mount "type=bind,source=$work/private,target=/opt/imboy/priv_runtime,readonly"
-        --mount "type=bind,source=$work/log,target=/opt/imboy/log")
+        --mount "type=bind,source=$work/log,target=/opt/imboy/log"
+        --mount "type=bind,source=$work/journal,target=/var/lib/imboy/journal")
 
 # Existing root:600 files are initially inaccessible to the actual image user.
 if docker run --rm --network none "${mounts[@]}" --entrypoint /bin/sh "$image" \

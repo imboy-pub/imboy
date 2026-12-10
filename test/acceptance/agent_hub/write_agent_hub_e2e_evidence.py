@@ -63,7 +63,7 @@ def build_evidence(args):
 
     artifacts = [
         artifact("artifact-run-summary", summary_path),
-        artifact("artifact-harness", repo_root / "scripts/agent_hub_golden_flow.sh"),
+        artifact("artifact-harness", repo_root / "test/acceptance/agent_hub/agent_hub_golden_flow.sh"),
     ]
     trace_path = evidence_dir / "runtime-correlation-trace.json"
     trace_result_path = evidence_dir / "trace-verifier.json"
@@ -196,7 +196,7 @@ def build_evidence(args):
             {"id": "cmd-01", "command": "make app", "exit_code": 0},
             {
                 "id": "cmd-02",
-                "command": "scripts/drill_migrate.escript up against marker scratch DB",
+                "command": "scripts/ops/migration/drill_migrate.escript up against marker scratch DB",
                 "exit_code": 0,
             },
             {
@@ -348,10 +348,10 @@ def build_evidence(args):
             "imboy:priv/migrations/00000107_agent_hub_runtime_audit.up.sql",
             "imboy:scripts/agent_hub_delivery_replay_smoke.py",
             "imboy:scripts/agent_hub_ext01_mcp_client_smoke.py",
-            "imboy:scripts/agent_hub_golden_flow.sh",
+            "imboy:test/acceptance/agent_hub/agent_hub_golden_flow.sh",
             "imboy:scripts/agent_hub_http_status_fixture.py",
             "imboy:scripts/export_agent_hub_correlation_trace.sql",
-            "imboy:scripts/write_agent_hub_e2e_evidence.py",
+            "imboy:test/acceptance/agent_hub/write_agent_hub_e2e_evidence.py",
             "imboy:src/lib/bot_webhook_delivery_sender.erl",
             "imboy:src/logic/bot_webhook_delivery_worker.erl",
             "imboy:src/logic/agent_task_logic.erl",

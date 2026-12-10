@@ -162,102 +162,63 @@ is_group_member(Gid, Uid) ->
     Gid /= 0 andalso
         maps:size(group_member_logic:find_by_gid_and_uid(Gid, Uid, <<"id">>)) > 0.
 
-%% @private 通过成员身份门之后的容量校验与入群
+%% @private Capacity is decided by the DS inside the shared batch transaction.
 join_with_capacity(Req0, Gid, Gid2, MemberUids, JoinMode2, JoinAuthorization) ->
     case group_member_logic:get_group_capacity(Gid2) of
-        {error, _Reason} ->
-            elib_response:error(Req0, <<"群组不存在"/utf8>>);
-        G ->
-            Max = maps:get(<<"member_max">>, G, 0),
-            Count = maps:get(<<"member_count">>, G, 0),
-            Len = length(MemberUids),
-            Diff = Max - Count,
-            case true of
-                _ when Diff == 0 ->
-                    elib_response:error(Req0, <<"群成员已满。"/utf8>>);
-                _ when Len > Diff ->
-                    elib_response:error(
-                        Req0,
-                        elib_cnv:implode(
-                            <<>>,
-                            [
-                                <<"还可以加入"/utf8>>,
-                                ec_cnv:to_binary(Diff),
-                                <<"名群成员"/utf8>>
-                            ]
-                        )
-                    );
-                _ ->
-                    MemberUids2 = [elib_cnv:safe_to_integer(Id) || Id <- MemberUids],
-                    MemberListRes = group_member_logic:list_member(Gid2, MemberUids2),
-                    % ?DEBUG_LOG([MemberListRes]),
-                    case MemberListRes of
-                        {ok, []} ->
-                            %% T5（双体验 v2.5.2）：workspace 群的入群在 DS 层做
-                            %% active workspace_member 同事务校验，失败经
-                            %% abort_tx 回滚并返回 {error, workspace_membership_required}。
-                            %% 此前直接丢弃 with_tx 结果（DB 错误也回 200 假成功），
-                            %% 现统一透传为 409 稳定错误码；personal 群不触发该校验，
-                            %% 成功路径行为零变化。
-                            JoinTx =
-                                elib_pg:with_tx(fun(Conn) ->
-                                    [
-                                        group_member_logic:join_group(
-                                            Conn,
-                                            JoinMode2,
-                                            Uid2,
-                                            Gid2,
-                                            JoinAuthorization
-                                        )
-                                     || Uid2 <- MemberUids2
-                                    ]
-                                end),
-                            case JoinTx of
-                                {error, group_member_limit_reached} ->
-                                    elib_response:error(Req0, <<"群成员已满"/utf8>>, 409);
-                                {error, workspace_membership_required} ->
-                                    elib_response:error(
-                                        Req0,
-                                        <<"workspace_membership_required：群成员必须先是该工作区的 active 工作区成员"/utf8>>,
-                                        409
-                                    );
-                                {error, 980} ->
-                                    %% V3-F3：归档工作区新入群拒绝（T7 写守卫同语义）
-                                    elib_response:error(
-                                        Req0,
-                                        <<"工作区已归档，禁止加入其群组"/utf8>>,
-                                        980
-                                    );
-                                {error, Reason} ->
-                                    ?ERROR_LOG([group_member_join_tx_failed, Gid2, Reason]),
-                                    elib_response:error(Req0, <<"入群失败，请稍后重试"/utf8>>);
-                                _ ->
-                                    {ok, MemberListRes2} =
-                                        group_member_logic:list_member(Gid2, MemberUids2),
-                                    elib_response:success(
-                                        Req0,
-                                        #{
-                                            <<"gid">> => Gid,
-                                            <<"member_list">> =>
-                                                group_member_transfer:member_list(MemberListRes2)
-                                        },
-                                        "success."
-                                    )
-                            end;
-                        {ok, MemberList} ->
-                            % 已经是成员，直接使用查询结果
-                            elib_response:success(
-                                Req0,
-                                #{
-                                    <<"gid">> => Gid,
-                                    <<"member_list">> =>
-                                        group_member_transfer:member_list(MemberList)
-                                },
-                                "success."
-                            )
-                    end
-            end
+        Group when is_map(Group), map_size(Group) > 0 ->
+            MemberUids2 = lists:usort([elib_cnv:safe_to_integer(Id) || Id <- MemberUids]),
+            case lists:all(fun(Uid) -> Uid > 0 end, MemberUids2) of
+                true ->
+                    JoinTx = elib_pg:with_tx(fun(Conn) ->
+                        ok = workspace_guard:abort_on_error(
+                            workspace_guard:ensure_writable_tx(Conn, {group, Gid2})
+                        ),
+                        join_members_tx(Conn, Gid2, MemberUids2, JoinMode2, JoinAuthorization)
+                    end),
+                    join_response(Req0, Gid, Gid2, MemberUids2, JoinTx);
+                false ->
+                    elib_response:error(Req0, <<"member_uids 包含无效用户ID"/utf8>>)
+            end;
+        _ ->
+            elib_response:error(Req0, <<"群组不存在"/utf8>>)
     end.
+
+%% Existing members do not consume capacity or skip later targets. A failed
+%% target aborts the whole batch, including any earlier new membership rows.
+join_members_tx(Conn, Gid, Uids, Mode, Authorization) ->
+    lists:foreach(fun(Uid) ->
+        case group_member_logic:join_group(Conn, Mode, Uid, Gid, Authorization) of
+            {ok, Count} when is_integer(Count), Count >= 0 -> ok;
+            {error, Reason} -> elib_pg:abort({abort_tx, Reason});
+            Other -> elib_pg:abort({abort_tx, {invalid_join_result, Other}})
+        end
+    end, Uids).
+
+join_response(Req, Gid, Gid2, Uids, ok) ->
+    case group_member_logic:list_member(Gid2, Uids) of
+        {ok, Members} when is_list(Members) ->
+            elib_response:success(Req, #{
+                <<"gid">> => Gid,
+                <<"member_list">> => group_member_transfer:member_list(Members)
+            }, "success.");
+        Error ->
+            join_failure_response(Req, Gid2, Error)
+    end;
+join_response(Req, _Gid, _Gid2, _Uids, {error, workspace_membership_required}) ->
+    elib_response:error(Req,
+        <<"workspace_membership_required：群成员必须先是该工作区的 active 工作区成员"/utf8>>, 409);
+join_response(Req, _Gid, _Gid2, _Uids, {error, group_capacity_reached}) ->
+    elib_response:error(Req, <<"群成员已满"/utf8>>, 409);
+join_response(Req, _Gid, _Gid2, _Uids, {error, 980}) ->
+    elib_response:error(Req, <<"工作区已归档，禁止加入其群组"/utf8>>, 980);
+join_response(Req, _Gid, _Gid2, _Uids, {error, {980, Msg}}) ->
+    elib_response:error(Req, Msg, 980);
+join_response(Req, _Gid, Gid2, _Uids, Error) ->
+    join_failure_response(Req, Gid2, Error).
+
+join_failure_response(Req, Gid, Error) ->
+    ?ERROR_LOG([group_member_join_tx_failed, Gid, Error]),
+    elib_response:error(Req, <<"入群失败，请稍后重试"/utf8>>).
 
 %% @doc 离开群组
 %% 将指定用户从群组中移除

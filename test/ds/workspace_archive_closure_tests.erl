@@ -17,8 +17,8 @@
 %%%   （原无守卫）、浏览计数 insert_message_view（派生：skip 不落库）；
 %%%   群：公告见 workspace_archive_tests（R3 #17）、群资料 update_by_id（edit/
 %%%   set_e2ee_mode 共用，原无守卫）、解散 dissolve_group（原无守卫）、
-%%%   入群 join_group / 角色变更 update_role（原无守卫）、退群 leave（freeze：静默
-%%%   ok 不落库）、工作区建群 workspace_add_tx（原无守卫）；
+%%%   入群 join_group / 角色变更 update_role（原无守卫）、退群 leave（归档拒绝，
+%%%   service_unavailable 且不落库）、工作区建群 workspace_add_tx（原无守卫）；
 %%%   附件：转正落库 verify_and_save（group/channel scope，原无守卫）。
 %%%
 %%% P0 后续批（群子功能域 7 域，均原无守卫 → DS 层同事务守卫）：
@@ -470,9 +470,12 @@ group_closure_test_() ->
                 )
             end)
         end},
-        {"group member leave freezes silently when archived", fun() ->
+        {"group member leave reports service unavailable without writes when archived", fun() ->
             MustNot = [
                 {group_member_ds, [
+                    {'get_member_info', 3, fun(?GID, ?UID, <<"role">>) ->
+                        {ok, #{<<"role">> => 1}}
+                    end},
                     {'leave', 4, fun(_, _, _, _) -> {error, must_not_leave} end}
                 ]},
                 {group_ds, [
@@ -483,7 +486,13 @@ group_closure_test_() ->
                 ]}
             ],
             run_with_mocks(archived_mocks() ++ MustNot, fun() ->
-                ?assertEqual(ok, group_member_logic:leave(?UID, ?GID, ?UID))
+                ?assertEqual(
+                    {error, <<"service_unavailable">>},
+                    group_member_logic:leave(?UID, ?GID, ?UID)
+                ),
+                ?assertEqual(0, meck:num_calls(group_member_ds, leave, 4)),
+                ?assertEqual(0, meck:num_calls(group_ds, leave, 2)),
+                ?assertEqual(0, meck:num_calls(imboy_domain_event, publish, 1))
             end)
         end},
         {"group member role change rejected 980 in tx", fun() ->
@@ -885,7 +894,8 @@ subdomain_closure_test_() ->
                 ]},
                 {group_task_repo, [
                     {'find_by_id', 1, fun(_) ->
-                        {ok, #{<<"creator_id">> => ?UID, <<"task_id">> => ?TASK_ID}}
+                        {ok, #{<<"creator_id">> => ?UID, <<"task_id">> => ?TASK_ID,
+                            <<"group_id">> => ?GID}}
                     end},
                     {'insert_tx', 2, fun(_, _) -> {error, must_not_write} end},
                     {'update_tx', 3, fun(_, _, _) -> {error, must_not_write} end}

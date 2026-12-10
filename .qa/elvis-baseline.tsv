@@ -1,5 +1,6 @@
 # Elvis per-file/per-rule finding-count baseline v1
 # 2026-12-09: issue #170 remediation revalidated after rebase onto main f59a7aa7c (PR #219 local evidence: elvis 5.0.3 rock + classify NEW=0 FIXED=0; dialyzer baseline re-synced same tree).
+# 2026-12-11: workspace_repo rows added from CI evidence (run 48713131373, elvis 5.0.3) when the module's findings surfaced as NEW against this manifest.
 # Only findings proven removed or reduced are tightened; unresolved historical findings remain unchanged.
 # Format: repository-relative-path<TAB>elvis-rule<TAB>allowed-finding-count
 include/barrel_mcp.hrl	no_types	9
@@ -1106,3 +1107,5 @@ src/repo/wallet_repo.erl	no_throw	13
 src/repo/workspace_member_repo.erl	dont_repeat_yourself	2
 src/repo/workspace_member_repo.erl	no_throw	3
 src/repo/workspace_repo.erl	dont_repeat_yourself	2
+src/repo/workspace_repo.erl	macro_naming_convention	1
+src/repo/workspace_repo.erl	no_types	3

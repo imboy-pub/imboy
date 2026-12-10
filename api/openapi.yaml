@@ -147,6 +147,10 @@ paths:
     $ref: './paths/api/v1/user/update.yaml'
   /api/v1/user/show:
     $ref: './paths/api/v1/user/show.yaml'
+  /api/v1/user/enterprise_notices:
+    $ref: './paths/api/v1/user/enterprise-notices.yaml'
+  /api/v1/user/enterprise_notices/confirm:
+    $ref: './paths/api/v1/user/enterprise-notice-confirm.yaml'
   /api/v1/user/qrcode:
     $ref: './paths/api/v1/user/qrcode.yaml'
   /api/v1/user/change_state:

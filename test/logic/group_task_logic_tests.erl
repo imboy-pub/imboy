@@ -1,6 +1,7 @@
 -module(group_task_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
+-include("error_code.hrl").
 
 %%%===================================================================
 %%% @doc
@@ -196,7 +197,10 @@ assign_rejects_non_member_test_() ->
                         <<"task_id">> => <<"task123">>, <<"creator_id">> => 456}}
                 end}
             ]},
-            {group_ds, [{'is_member', 2, fun(789, 123) -> false end}]}
+            {group_ds, [{'is_member', 2, fun
+                (456, 123) -> true;
+                (789, 123) -> false
+            end}]}
         ],
         fun() ->
             ?assertMatch({error, _, _},
@@ -544,3 +548,41 @@ pending_review_success_test_() ->
 %% 测试使用 meck 模拟数据库操作
 %% 实际使用时请确保数据库连接正常
 %%===================================================================
+
+
+%% Security regression: a task creator cannot assign work to a non-member.
+assign_validates_all_members_before_writes_test_() ->
+    [
+        {"non-member target", rejected_assignment([456], [789])},
+        {"validate every target before writing", rejected_assignment([456, 789], [789, 790])},
+        {"creator has left the group", rejected_assignment([789], [789])}
+    ].
+
+rejected_assignment(MemberIds, UserIds) ->
+    ?WITH_MECKS(
+        [
+            {group_task_ds, [
+                {'find_by_id', 1, fun(1001) ->
+                    {ok, #{<<"id">> => 1001, <<"group_id">> => 123,
+                        <<"task_id">> => <<"task123">>, <<"creator_id">> => 456}}
+                end},
+                {'assignment_find_by_task_and_user', 2, fun(_, _) ->
+                    error(unexpected_assignment_lookup)
+                end},
+                {'assignment_insert', 1, fun(_) -> error(unexpected_assignment_write) end}
+            ]},
+            {group_ds, [
+                {'is_member', 2, fun(Uid, 123) ->
+                    lists:member(Uid, MemberIds)
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch(
+                {error, _, ?ERR_TASK_PERMISSION_DENIED},
+                group_task_logic:assign(1001, UserIds, 456)
+            ),
+            ?assertEqual(0, meck:num_calls(group_task_ds, assignment_find_by_task_and_user, '_')),
+            ?assertEqual(0, meck:num_calls(group_task_ds, assignment_insert, '_'))
+        end
+    ).

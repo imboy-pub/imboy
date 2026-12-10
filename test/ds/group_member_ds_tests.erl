@@ -109,10 +109,14 @@ list_member_filtered_uses_offset_placeholders_test_() ->
             {elib_pg, [
                 {'query', 2, fun(Sql, [1, 100, 200]) ->
                     SqlBin = iolist_to_binary(Sql),
+                    Active = msg_journal_c2g_cutover_repo:active_member_sql(
+                        <<"gm.group_id">>, <<"gm.user_id">>
+                    ),
                     case
                         binary:match(
                             SqlBin,
-                            <<"gm.group_id = $1 AND gm.status = 1 AND gm.user_id IN ($2,$3)">>
+                            <<"gm.group_id = $1 AND gm.status = 1 AND ", Active/binary,
+                                " AND gm.user_id IN ($2,$3)">>
                         )
                     of
                         nomatch -> erlang:error({unexpected_sql, SqlBin});
@@ -162,6 +166,11 @@ join_group_success_test_() ->
                     %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                     (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                         {ok, []};
+                    %% Capacity check: row lock then authoritative active membership count.
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 100}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 99, <<"self_count">> => 0}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
@@ -234,6 +243,11 @@ join_group_already_member_returns_zero_test_() ->
                     %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                     (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                         {ok, []};
+                    %% Capacity check: row lock then authoritative active membership count.
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 100}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 100, <<"self_count">> => 1}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
@@ -256,6 +270,9 @@ join_group_already_member_returns_zero_test_() ->
                     (_Conn, <<"SELECT workspace_id FROM \"group\"", _/binary>>, _) ->
                         {ok, []}
                 end}
+            ]},
+            {group_repo, [
+                {'tablename', 0, fun() -> <<"group">> end}
             ]}
         ],
         fun() ->
@@ -294,6 +311,11 @@ leave_success_test_() ->
                     %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
                     (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
                         {ok, []};
+                    %% Capacity check: existing active member is idempotent even at capacity.
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => 100}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => 100, <<"self_count">> => 1}]};
                     %% join 成员校验（allowed 谓词）→ 放行
                     (_Conn, Sql, [1, 100]) ->
                         Predicate = micro_community_access_repo:predicate_sql(
@@ -413,16 +435,20 @@ get_member_info_not_found_test_() ->
         end
     ).
 
-get_member_info_preserves_storage_error_test() ->
-    pure_mock_fixture:with_mocks(
-        [{elib_pg, [{one, 2, fun(_Sql, [1, 100]) -> {error, connection_unavailable} end}]}],
-        fun() ->
-            ?assertEqual(
-                {error, connection_unavailable},
-                group_member_ds:get_member_info(1, 100, <<"gm.id, gm.mute_until">>)
+get_member_info_preserves_storage_error_test_() ->
+    {timeout, 30, fun() ->
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [{elib_pg, [{one, 2, fun(_Sql, [1, 100]) -> {error, connection_unavailable} end}]}],
+                fun() ->
+                    ?assertEqual(
+                        {error, connection_unavailable},
+                        group_member_ds:get_member_info(1, 100, <<"gm.id, gm.mute_until">>)
+                    )
+                end
             )
-        end
-    ).
+        end)
+    end}.
 
 check_admin_true_test_() ->
     ?WITH_MECK(
@@ -516,5 +542,59 @@ join_guard_failure(Kind) ->
                 lock -> ?assertEqual(undefined, erase(t_access_lock));
                 denied -> ?assertEqual(group_locked, erase(t_access_lock))
             end
+        end
+    ).
+
+
+%% Concurrent joiners serialize on the group row; a new member cannot exceed member_max.
+join_group_rejects_capacity_overflow_test_() ->
+    capacity_rejection_test(10, 10).
+
+join_group_rejects_zero_capacity_test_() ->
+    capacity_rejection_test(0, 0).
+
+capacity_rejection_test(Max, Count) ->
+    ?WITH_MECKS(
+        [
+            {group_member_repo, [
+                {'tablename', 0, fun() -> <<"group_member">> end},
+                {'upsert_active', 5, fun(_, _, _, _, _) -> error(upsert_must_not_run) end}
+            ]},
+            {group_repo, [
+                {'tablename', 0, fun() -> <<"group">> end}
+            ]},
+            {elib_str, [
+                {'trunc', 2, fun(Value, 100) -> Value end}
+            ]},
+            {elib_pg, [
+                {'query', 3, fun
+                    (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) -> {ok, []};
+                    (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
+                        {ok, [#{<<"member_max">> => Max}]};
+                    (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
+                        {ok, [#{<<"active_count">> => Count, <<"self_count">> => 0}]};
+                    (_Conn, Sql, [1, 100]) ->
+                        Predicate = micro_community_access_repo:predicate_sql(
+                            <<"request.gid">>, <<"request.uid">>
+                        ),
+                        ?assertEqual(
+                            <<"SELECT (", Predicate/binary,
+                                ") AS allowed FROM (SELECT $1::bigint AS gid, $2::bigint AS uid) request">>,
+                            Sql
+                        ),
+                        {ok, [#{<<"allowed">> => true}]};
+                    (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT id FROM public.\"group\"", _/binary>>, _) -> {ok, []};
+                    (_Conn, <<"SELECT workspace_id FROM \"group\"", _/binary>>, _) -> {ok, []}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, group_capacity_reached},
+                group_member_ds:join_group(self(), <<"invite">>, 100, 1, #{role => 1})
+            ),
+            ?assertEqual(0, meck:num_calls(group_member_repo, upsert_active, 5))
         end
     ).

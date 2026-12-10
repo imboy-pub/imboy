@@ -7,10 +7,10 @@
 #       （exit 1）。存量指纹减少不红（提示可人工收紧基线）。
 #
 # 用法：
-#   bash scripts/check_dialyzer_baseline.sh <dialyzer输出log>
+#   bash scripts/checks/general/check_dialyzer_baseline.sh <dialyzer输出log>
 #       解析给定 log（make dialyze 的完整输出，含 PLT 段也能正确跳过），
 #       对照 dialyzer.baseline，新增 > 0 则 exit 1。
-#   bash scripts/check_dialyzer_baseline.sh --update <log>
+#   bash scripts/checks/general/check_dialyzer_baseline.sh --update <log>
 #       以给定 log 重新生成基线（人工 review 后使用，收紧/初次盘点）。
 #
 # 指纹规则：
@@ -178,7 +178,7 @@ main() {
         {
             echo "# Dialyzer 递减基线（CI-00 ratchet）"
             echo "# 每行一条指纹：<源文件basename>|<归一化告警正文>（无行号列号，代码挪行不误伤）"
-            echo "# 生成：bash scripts/check_dialyzer_baseline.sh --update <dialyze输出log>"
+            echo "# 生成：bash scripts/checks/general/check_dialyzer_baseline.sh --update <dialyze输出log>"
             echo "# 门槛：新增（基线外）任一指纹即红；指纹减少后可人工收紧本文件。"
             cat "$current"
         } > "$BASELINE_FILE"

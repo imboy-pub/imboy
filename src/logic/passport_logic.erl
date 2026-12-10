@@ -482,9 +482,9 @@ do_code_login_lookup(Type, Account, Code, DType, Did, User) ->
         {error, _Unavailable} ->
             {error, service_unavailable};
         {ok, Ref} ->
-            try do_code_auth(Ref, Identity, Type, Account, Code, User, DType, Did) of
+            try do_code_auth(Ref, Identity, Account, Code, User, DType, Did) of
                 Result ->
-                    Result
+                    enterprise_directory_pending_link_logic:consume_on_login(Type, DType, Result)
             catch
                 %% 认证主体任何未预期异常：终态必达（no_count 兜底），
                 %% 否则 DOWN 会把账户域打成 degraded（保守但过重）。
@@ -499,17 +499,16 @@ do_code_login_lookup(Type, Account, Code, DType, Did, User) ->
 -spec do_code_auth(
     Ref :: term(),
     Identity :: login_attempt_state:identity(),
-    Type :: binary(),
     Account :: binary(),
     Code :: binary(),
     User :: map(),
     DType :: binary() | {web_login, map()},
     Did :: binary()
 ) -> {ok, map()} | {{error, conflict}, map()} | {error, binary() | service_unavailable}.
-do_code_auth(Ref, Identity, Type, Account, Code, User, DType, Did) ->
+do_code_auth(Ref, Identity, Account, Code, User, DType, Did) ->
     case login_security_logic:check_login_allowed(Identity) of
         {ok, true} ->
-            do_code_consume(Ref, Identity, Type, Account, Code, User, DType, Did);
+            do_code_consume(Ref, Identity, Account, Code, User, DType, Did);
         {error, locked, LockInfo} ->
             %% 锁定拒绝：不触碰验证码存储（consume 是观测点，AC-02）
             finish_login_error(Ref, no_count, lock_error_msg(LockInfo));
@@ -522,17 +521,16 @@ do_code_auth(Ref, Identity, Type, Account, Code, User, DType, Did) ->
 -spec do_code_consume(
     Ref :: term(),
     Identity :: login_attempt_state:identity(),
-    Type :: binary(),
     Account :: binary(),
     Code :: binary(),
     User :: map(),
     DType :: binary() | {web_login, map()},
     Did :: binary()
 ) -> {ok, map()} | {{error, conflict}, map()} | {error, binary() | service_unavailable}.
-do_code_consume(Ref, Identity, Type, Account, Code, User, DType, Did) ->
+do_code_consume(Ref, Identity, Account, Code, User, DType, Did) ->
     case consume_code(Account, Code) of
         {ok, _} ->
-            do_code_finish(Ref, Type, Identity, User, DType, Did);
+            do_code_finish(Ref, Identity, User, DType, Did);
         {error, Msg} ->
             finish_login_error(Ref, failure, Msg)
     end.
@@ -541,22 +539,21 @@ do_code_consume(Ref, Identity, Type, Account, Code, User, DType, Did) ->
 %% consume 成功但用户查无/禁用 → no_count（C.2：非凭据失败）。
 -spec do_code_finish(
     Ref :: term(),
-    Type :: binary(),
     Identity :: login_attempt_state:identity(),
     User :: map(),
     DType :: binary() | {web_login, map()},
     Did :: binary()
 ) -> {ok, map()} | {{error, conflict}, map()} | {error, binary() | service_unavailable}.
-do_code_finish(Ref, Type, _Identity, User, DType, Did) ->
+do_code_finish(Ref, _Identity, User, DType, Did) ->
     %% BE08（R1-b-C 四约束①）：影子服务账号验证码登录链同判拒绝。
     case maps:get(<<"account_type">>, User, 0) of
         3 ->
             finish_login_error(Ref, no_count, <<"账号不存在"/utf8>>);
         _ ->
-            do_code_finish_status(Ref, Type, User, DType, Did)
+            do_code_finish_status(Ref, User, DType, Did)
     end.
 
-do_code_finish_status(Ref, Type, User, DType, Did) ->
+do_code_finish_status(Ref, User, DType, Did) ->
     Status = maps:get(<<"status">>, User, -2),
     case Status of
         -2 ->
@@ -569,7 +566,7 @@ do_code_finish_status(Ref, Type, User, DType, Did) ->
             %% 成功点：reset 确认成功才签发（AC-17）；此前 reset 早于
             %% status 检查，禁用账户也会被清掉失败历史（F3b）。
             case login_attempt_ds:end_attempt(Ref, reset) of
-                ok -> code_login_success(Type, User, DType, Did);
+                ok -> code_login_success(User, DType, Did);
                 {error, _} -> {error, service_unavailable}
             end;
         _ ->
@@ -577,11 +574,11 @@ do_code_finish_status(Ref, Type, User, DType, Did) ->
     end.
 
 %% @doc 验证码登录成功链：签发 + 审计 + 设备冲突检查。
--spec code_login_success(binary(), map(), binary() | {web_login, map()}, binary()) ->
+-spec code_login_success(map(), binary() | {web_login, map()}, binary()) ->
     {ok, map()} | {{error, conflict}, map()}.
-code_login_success(_Type, User, {web_login, Values}, Did) ->
+code_login_success(User, {web_login, Values}, Did) ->
     web_login_success(User, Did, Values);
-code_login_success(Type, User, DType, Did) ->
+code_login_success(User, DType, Did) ->
     Account = maps:get(
         <<"account">>, User, maps:get(<<"mobile">>, User, maps:get(<<"email">>, User, <<>>))
     ),
@@ -592,13 +589,6 @@ code_login_success(Type, User, DType, Did) ->
             Data = login_resp(User, Did, #{}),
             UidHashed = maps:get(<<"uid">>, Data),
             Uid = ec_cnv:to_integer(UidHashed),
-            Result = login_conflict_result(Uid, DType, Data),
-            %% OA Zero-Touch D-17（C 态域桥）：仅**本人短信验证码登录成功**
-            %% 收尾消费——email/account 验证码证明账号控制而非手机号占有；
-            %% 失败/冲突分支不消费。消费为独立短事务、try/catch 全包、失败
-            %% 只告警，绝不阻塞/回滚登录，绝不进登录事务；jverify 一键登录
-            %% 不挂（N1）。
-            _ = maybe_consume_pending_link(Type, Result, Uid),
             % GAP-01: 异步写验证码登录成功审计日志（type=100）
             _ = elib_async:async(fun() ->
                 {ok, LogBody} = jsone_encode:encode(
@@ -611,18 +601,8 @@ code_login_success(Type, User, DType, Did) ->
                 ),
                 _ = user_log_ds:add_internal(undefined, 100, Uid, LogBody, elib_dt:now())
             end),
-            Result
+            login_conflict_result(Uid, DType, Data)
     end.
-
-%% D-17 #8：消费点只挂短信（type=mobile）验证码登录的成功收尾。
-maybe_consume_pending_link(<<"mobile">>, {ok, _}, Uid) ->
-    try
-        enterprise_directory_pending_link_logic:consume_for_user(Uid)
-    catch
-        _:_ -> ok
-    end;
-maybe_consume_pending_link(_Type, _Result, _Uid) ->
-    ok.
 
 %% @doc 登录验证（带设备冲突检查）
 %% Limiter V1 L3 编排（C.2 事件表 / AC-17 成功点）：
@@ -1256,7 +1236,7 @@ trim_norm(_) ->
 %% @private 验证码路径的用户查询（先于锁定门，仅只读；供 identity_of 用）。
 -spec find_user_by_type(binary(), binary()) -> {ok, map()} | {error, term()}.
 find_user_by_type(<<"mobile">>, Account) ->
-    user_ds:lookup(mobile, Account, ?LOGIN_COLUMN);
+    user_ds:lookup_mobile_compat(Account, ?LOGIN_COLUMN);
 find_user_by_type(<<"email">>, Account) ->
     user_ds:lookup(email, Account, ?LOGIN_COLUMN);
 find_user_by_type(<<"account">>, Account) ->

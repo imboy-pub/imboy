@@ -14,7 +14,7 @@
 
 ## 优点
 
-- **ratchet 框架已成型**:Dialyzer 已是递减基线硬门，新增告警失败；Ubuntu OTP 28/29 编译门阻塞，OTP 27.3 保留原有 experimental 观察语义。
+- **ratchet 框架已成型**:Dialyzer 已是递减基线硬门，新增告警失败；Ubuntu OTP 29.2/28 编译门阻塞；OTP 27 已于 2026-12-11 停止支持（支持面=28/29 及后续新版本），experimental 观察门随之移除。
 - 关键回归有针对性硬门(Moment/Channel regression gate 三仓一致)。
 - 安全门到位:零加密检查(E2EE 不变量)、gitleaks、重复模块检查、SBOM diff、DCO。
 - 本地钩子 + CI 双层,格式/规范在提交即拦。
@@ -28,11 +28,10 @@ Existing Linux jobs use `ubuntu-24.04`; their names, dependencies and gate condi
 
 | 环境 / Environment | 执行内容 / Scope | 阻塞 / Blocking |
 | --- | --- | --- |
-| Ubuntu 24.04，OTP 28/29 | 既有编译、核心 EUnit、Moment、PG、E2EE、xref、Dialyzer 及其他适用门禁 | 是，保留既有条件 |
-| Ubuntu 24.04，OTP 27.3 | 原有 Compile Gate 向后兼容观察项 | 原有 experimental |
-| Ubuntu host + Debian 13/trixie 容器，OTP 29.1.2 | `IMBOYENV=local make test-build` + `bash scripts/ci/core-eunit.sh` | 是，失败即 job/workflow 失败 |
+| Ubuntu 24.04，OTP 29.2/28 | 既有编译、核心 EUnit、Moment、PG、E2EE、xref、Dialyzer 及其他适用门禁 | 是，保留既有条件 |
+| Ubuntu host + Debian 13/trixie 容器，OTP 29.2 | `IMBOYENV=local make test-build` + `bash scripts/ci/core-eunit.sh` | 是，失败即 job/workflow 失败 |
 
-Debian 使用官方 `erlang:29.1.2-slim` 加完整 SHA-256 digest；[上游 Dockerfile](https://github.com/erlang/docker-erlang-otp/blob/dcff99bf8e6d498f040e504f2c233aa040e3c673/29/slim/Dockerfile)从 `debian:trixie` 构建 OTP，[镜像元数据](https://github.com/docker-library/repo-info/blob/master/repos/erlang/remote/29.1.2-slim.md)记录发布 digest。运行时断言 `/etc/os-release` 为 Debian 13/trixie、OTP 文件版本为 29.1.2，并实际加载 SSL/crypto 和计算 SHA-256，以检查动态库可用性。没有借用 Ubuntu 的 OTP 安装包。
+Debian 使用官方 `erlang:29.2.0.0-slim@sha256:de31fab1ce58d55ab242276b97be0f116589e8ad3bb394556e436990670e6cb6` 加完整 SHA-256 digest；[上游 Dockerfile](https://github.com/erlang/docker-erlang-otp/blob/1705a6a384b10c1c26aa2c41fe58a103bba64e70/29/slim/Dockerfile)从 `debian:trixie` 构建 OTP，[镜像元数据](https://github.com/docker-library/repo-info/blob/master/repos/erlang/remote/29.2.0.0-slim.md)记录发布 digest。运行时断言 `/etc/os-release` 为 Debian 13/trixie、OTP 文件版本为 29.2，并实际加载 SSL/crypto 和计算 SHA-256，以检查动态库可用性。没有借用 Ubuntu 的 OTP 安装包。
 
 Debian runs a digest-pinned official Erlang image, verifies the distribution and OTP version, and loads SSL/crypto before building. The compiler, dependencies and EUnit process execute inside Debian user space.
 
@@ -42,7 +41,7 @@ The additional job bootstraps its own build tools, then reuses the same five non
 
 ### 固定与升级策略 / Version and cache policy
 
-- Ubuntu 保留当前 OTP `28`/`29`/`27.3` 选择范围，以继续发现维护版本变化；`setup-beam` 解析出的精确版本写入缓存 key。Debian 固定 OTP 29.1.2 和镜像 digest，升级时在同一 PR 同步 image、版本断言和 cache key。
+- Ubuntu 阻塞编译门固定 OTP `29.2`（精确版）与 `28`；OTP 27 已停止支持（2026-12-11 宣布），不再保留观察范围。`setup-beam` 解析出的精确版本写入缓存 key。Debian 固定 OTP 29.2 和镜像 digest，升级时在同一 PR 同步 image、版本断言和 cache key。
 - Ubuntu/ Debian 的构建缓存分别包含发行版、架构、OTP 版本和构建文件 hash；Debian 另含镜像 digest 前缀。`deps`、`.erlang.mk`、PLT 和原生二进制不得跨发行版恢复；不使用跨环境 `restore-keys`。
 - `erlang.mk` 中固定的 rebar3 兼容工具继续控制 Make 构建；Debian image 自带的全局 rebar3 不替换该路径。APT 包保持 Debian 13 的安全更新流并记录实际版本，没有承诺逐字节可复现。若要冻结所有系统包，还需单独维护镜像和 APT snapshot 更新流程。
 

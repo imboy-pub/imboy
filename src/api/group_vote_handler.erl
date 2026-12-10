@@ -218,7 +218,7 @@ cast(Req0, State) ->
                         ?ERR_WORKSPACE_ARCHIVED
                     );
                 {error, Reason} ->
-                    elib_response:error(Req0, fmt_reason(Reason))
+                    write_error(Req0, Reason)
             end
     end.
 
@@ -262,7 +262,7 @@ update(Req0, State) ->
                         ?ERR_WORKSPACE_ARCHIVED
                     );
                 {error, Reason} ->
-                    elib_response:error(Req0, fmt_reason(Reason))
+                    write_error(Req0, Reason)
             end
     end.
 
@@ -295,7 +295,7 @@ cancel(Req0, State) ->
                         ?ERR_WORKSPACE_ARCHIVED
                     );
                 {error, Reason} ->
-                    elib_response:error(Req0, fmt_reason(Reason))
+                    write_error(Req0, Reason)
             end
     end.
 
@@ -322,7 +322,7 @@ close(Req0, State) ->
                 {error, vote_not_found} ->
                     elib_response:error(Req0, "投票不存在");
                 {error, vote_already_closed} ->
-                    elib_response:error(Req0, "投票已结束");
+                    elib_response:error(Req0, "投票已结束", 409);
                 {error, permission_denied} ->
                     elib_response:error(Req0, "无权限结束该投票");
                 {error, ?ERR_WORKSPACE_ARCHIVED} ->
@@ -332,7 +332,7 @@ close(Req0, State) ->
                         ?ERR_WORKSPACE_ARCHIVED
                     );
                 {error, Reason} ->
-                    elib_response:error(Req0, fmt_reason(Reason))
+                    write_error(Req0, Reason)
             end
     end.
 
@@ -367,6 +367,17 @@ my_vote(Req0, State) ->
 %% EUnit tests.
 %% ===================================================================
 
+%% Keep the HTTP 200 envelope contract while distinguishing state conflicts.
+write_error(Req, Reason) when
+    Reason =:= vote_is_closed_or_expired; Reason =:= vote_state_conflict;
+    Reason =:= vote_is_closed; Reason =:= vote_is_cancelled; Reason =:= vote_is_expired
+->
+    elib_response:error(Req, fmt_reason(Reason), 409);
+write_error(Req, invalid_vote_end_at) ->
+    elib_response:error(Req, fmt_reason(invalid_vote_end_at), 400);
+write_error(Req, Reason) ->
+    elib_response:error(Req, fmt_reason(Reason)).
+
 %% @doc 错误原因安全转文案：已知 atom 映射中文，binary 直接透传，
 %% 其余复杂 term（如 epgsql 错误元组）兜底为通用中文，
 %% 避免 atom_to_binary 英文码和 ~0p term dump 直达用户。
@@ -379,6 +390,9 @@ atom_to_msg(vote_not_found) -> <<"投票不存在"/utf8>>;
 atom_to_msg(vote_is_closed) -> <<"投票已关闭"/utf8>>;
 atom_to_msg(vote_is_cancelled) -> <<"投票已取消"/utf8>>;
 atom_to_msg(vote_is_expired) -> <<"投票已过期"/utf8>>;
+atom_to_msg(vote_is_closed_or_expired) -> <<"投票已结束或过期，请刷新后重试"/utf8>>;
+atom_to_msg(vote_state_conflict) -> <<"投票状态已变化，请刷新后重试"/utf8>>;
+atom_to_msg(invalid_vote_end_at) -> <<"投票截止时间无效"/utf8>>;
 atom_to_msg(vote_already_closed) -> <<"投票已关闭"/utf8>>;
 atom_to_msg(already_voted) -> <<"您已投过票"/utf8>>;
 atom_to_msg(not_voted_yet) -> <<"您尚未投票"/utf8>>;

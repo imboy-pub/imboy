@@ -303,6 +303,9 @@ do_bind(Conn, Ctx, ExternalUserId, UserId) ->
                     of
                         ok ->
                             emit_mapping_changed(Conn, Ctx, maps:get(<<"id">>, Row, null)),
+                            enterprise_security_monitor:int02_mapped(
+                                Conn, source_dims(Ctx), OrgId, UserId
+                            ),
                             {ok, mapping_view(Row)};
                         {error, Reason} ->
                             {error, {<<"internal_error">>, {audit, Reason}}}

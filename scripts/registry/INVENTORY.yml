@@ -334,6 +334,18 @@
   purpose: "Validate independent C2C/C2G/C2S/S2C message reliability contracts and fail-closed runtime evidence claims"
   evidence: "quality.yml message-reliability-contracts job; test/scripts/test_message_reliability_contracts.py"
 
+- path: scripts/checks/reliability/check_inventory.py
+  category: core
+  disposition: keep
+  purpose: "Validate classified production S2C actions against the reviewed action matrix"
+  evidence: "backend-ci.yml compile; test/scripts/test_s2c_action_inventory.py"
+
+- path: scripts/checks/reliability/scan_s2c.escript
+  category: core
+  disposition: keep
+  purpose: "Trace production Erlang emitters and action-forwarding call sites for S2C inventory"
+  evidence: "scripts/checks/reliability/check_inventory.py"
+
 - path: scripts/checks/docs/check_rule_registry.py
   category: core
   disposition: keep
@@ -423,6 +435,12 @@
   disposition: keep
   purpose: "contract gate 路由源提取 helper"
   evidence: "check_rest_contract_coverage.sh; 自身测试"
+
+- path: scripts/checks/contracts/verify_flutter_contract_evidence.py
+  category: core
+  disposition: keep
+  purpose: "核验 Flutter Proto 与错误码收据是否绑定到精确候选"
+  evidence: ".github/workflows/contract-gate.yml"
 
 - path: scripts/checks/features/check_feature_architecture.sh
   category: core
@@ -604,11 +622,22 @@
   purpose: "native eunit 运行编排"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
 
+- path: test/scripts/native_eunit_env_test.py
+  category: core
+  disposition: keep
+  purpose: "验证 native EUnit 私有配置路径同时用于启动和测试 setup"
+  evidence: "python3 test/scripts/native_eunit_env_test.py; scripts/ci/native-eunit-run.sh"
+
 - path: scripts/ci/native-eunit-uid-proof.py
   category: core
   disposition: keep
   purpose: "uid 证明"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
+- path: scripts/ci/native-eunit-uid-preflight.py
+  category: acceptance
+  disposition: keep
+  purpose: "Native Linux UID isolation proof using a root-owned mode-0700 directory and an unprivileged nobody writer"
+  evidence: "scripts/ci/native-eunit-run.sh; Native OTP 29.2 Acceptance"
 
 - path: scripts/ci/native-eunit-validate.py
   category: core
@@ -2809,8 +2838,14 @@
 - path: test/scripts/imboy/test_scripts_registry.py
   category: core
   disposition: keep
-  purpose: "护栏自测（INVENTORY 解析/正则/豁免表/归档隔离）"
+  purpose: "护栏自测（INVENTORY 解析/正则/豁免表/归档隔离/活动脚本引用）"
   evidence: "quality.yml scripts-registry job discover -p test_scripts_registry.py"
+
+- path: test/scripts/imboy/test_deploy_script_paths.py
+  category: core
+  disposition: keep
+  purpose: "蓝绿发布校验器路径迁移回归"
+  evidence: "quality.yml scripts-registry job discover -p test_deploy_script_paths.py"
 
 - path: test/scripts/imboy/test_talk_record_cleanup_retry_contract.py
   category: acceptance
@@ -2845,6 +2880,12 @@
   purpose: "目标模块/迁移/脚本的 unittest（无 CI 入口，建议接线 quality.yml）"
   evidence: "zero-ref；目标在仓"
   notes: "unwired-unittest"
+
+- path: test/scripts/imboy/test_verify_flutter_contract_evidence.py
+  category: core
+  disposition: keep
+  purpose: "Flutter 合同收据候选绑定与拒绝语义回归"
+  evidence: ".github/workflows/contract-gate.yml"
 
 - path: test/scripts/imboy/verify_community_images_test.sh
   category: acceptance
@@ -2974,3 +3015,63 @@
   disposition: keep
   purpose: "Journal release boot lifecycle smoke test with isolated WAL data directory"
   evidence: "MVP 0.3 release lifecycle; test/README.md"
+
+- path: test/acceptance/delivery/s2c/README.md
+  category: acceptance
+  disposition: keep
+  purpose: "S2C acceptance ownership and execution boundaries"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/s2c_pg30.py
+  category: acceptance
+  disposition: keep
+  purpose: "Real 1800-second PG outage with per-action per-device receipts"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/s2c_observed_apply_test.dart
+  category: acceptance
+  disposition: keep
+  purpose: "Apply observed S2C frames to candidate Flutter SQLite before ACK"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/run-pg.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Private PostgreSQL deletion projection fault runner"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/cross/run.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Private Ra and PG Backend admission/projection runner"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/cross/fixture.sql
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic schema for the guarded Ra and PG integration suite"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/cross/s2c_backend_ra_checks.erl
+  category: acceptance
+  disposition: keep
+  purpose: "Guarded Backend delete receipts and original WAL-page recovery"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/device/run.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Private PostgreSQL device ACK runner"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/device/s2c_device_pg_tests.erl
+  category: acceptance
+  disposition: keep
+  purpose: "Per-DID lost ACK and repeated ACK integration assertions"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/scripts/test_s2c_pg30.py
+  category: acceptance
+  disposition: keep
+  purpose: "S2C PG30 protocol oracle regression fixtures"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"

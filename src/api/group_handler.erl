@@ -294,12 +294,18 @@ add(Req0, State) ->
                 end,
             Scope = maps:get(<<"scope">>, PostVals, <<"personal">>),
             WorkspaceId = elib_cnv:safe_to_integer(maps:get(<<"workspace_id">>, PostVals, 0)),
+            %% F2-C：legacy 与 receipt 共用同一 title 源。legacy 无受理回执，
+            %% title 交给 group_logic:add/6 在同一建群事务内写入（与 receipt
+            %% 路径同序同校验口径）。
+            Title = elib_cnv:safe_to_binary(maps:get(<<"title">>, PostVals, <<>>)),
             %% W04.b（channel-group-ux v2.2 §6.4 C1）：携带非空 request_id 的
             %% 请求走受理合同（占位/重放/recover_only）；缺失或空串走旧路径，
             %% 行为零变化（回归红线）。绝不剥离客户端已携带的键。
             case receipt_request_id(PostVals) of
                 <<>> ->
-                    case group_logic:add(Count, Uid, Type, MemberUids2, {Scope, WorkspaceId}) of
+                    case
+                        group_logic:add(Count, Uid, Type, MemberUids2, {Scope, WorkspaceId}, Title)
+                    of
                         {ok, Gid} ->
                             case group_logic:find_by_id(Gid, <<"*">>) of
                                 {error, Reason} ->
@@ -338,7 +344,6 @@ add(Req0, State) ->
                             elib_response:error(Req0, <<"群创建失败，请稍后重试"/utf8>>)
                     end;
                 RequestId ->
-                    Title = elib_cnv:safe_to_binary(maps:get(<<"title">>, PostVals, <<>>)),
                     RecoverOnly = recover_only_flag(PostVals),
                     respond_group_add_receipt(
                         Req0,

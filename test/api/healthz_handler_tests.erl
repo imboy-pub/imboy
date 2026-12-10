@@ -243,10 +243,56 @@ external_peer_gets_hidden_version() ->
             {ok, _, _} = healthz_handler:init(fake_req, #{}),
             Body = iolist_to_binary(get(last_body)),
             ?assertNotEqual(nomatch, binary:match(Body, <<"hidden">>)),
-            ?assertEqual(nomatch, binary:match(Body, <<"1.0">>))
+            ?assertEqual(nomatch, binary:match(Body, <<"1.0">>)),
+            %% 运行时指纹三字段与 version 同政策：公网一律 hidden。
+            ?assertNotEqual(nomatch, binary:match(Body, <<"\"otp\":\"hidden\"">>)),
+            ?assertNotEqual(nomatch, binary:match(Body, <<"\"erts\":\"hidden\"">>)),
+            ?assertNotEqual(nomatch, binary:match(Body, <<"\"os\":\"hidden\"">>))
         after
             catch meck:unload(cowboy_req)
         end
+    end).
+
+%% 内网 peer（127.0.0.1，部署探活路径）必须拿到真实运行时指纹：
+%% otp/erts/os 三字段均不得是 hidden（版本可见性的另一半合同）。
+runtime_fingerprint_test_() ->
+    {foreach, fun setup/0, fun cleanup/1, [
+        fun internal_peer_gets_runtime_fingerprint/0,
+        fun nodes_carry_uptime_and_boot_time/0
+    ]}.
+
+internal_peer_gets_runtime_fingerprint() ->
+    with_conn(fun() ->
+        meck:expect(epgsql, equery, fun(_C, _, _) -> {ok, [], []} end),
+        meck:new(cowboy_req, [no_link, non_strict]),
+        try
+            meck:expect(cowboy_req, peer, fun(_Req) -> {{127, 0, 0, 1}, 51000} end),
+            meck:expect(cowboy_req, reply, fun(_C, _H, Body, Req) ->
+                put(last_body, Body),
+                Req
+            end),
+            {ok, _, _} = healthz_handler:init(fake_req, #{}),
+            Body = iolist_to_binary(get(last_body)),
+            ?assertNotEqual(nomatch, binary:match(Body, <<"\"otp\":\"">>)),
+            ?assertEqual(nomatch, binary:match(Body, <<"\"otp\":\"hidden\"">>)),
+            ?assertEqual(nomatch, binary:match(Body, <<"\"erts\":\"hidden\"">>)),
+            ?assertEqual(nomatch, binary:match(Body, <<"\"os\":\"hidden\"">>))
+        after
+            catch meck:unload(cowboy_req)
+        end
+    end).
+
+%% nodes 对象数组：本节点必须带非 null 的 uptime_seconds 与
+%% RFC3339 UTC 启动时刻（"20" 年份前缀即足以钉住格式；null 只允许
+%% 出现在远端节点 rpc 失联的降级分支，本节点不受此分支影响）。
+nodes_carry_uptime_and_boot_time() ->
+    with_conn(fun() ->
+        meck:expect(epgsql, equery, fun(_C, _, _) -> {ok, [], []} end),
+        ?assertEqual(200, healthz_handler_probe_via_cache()),
+        Body = iolist_to_binary(get(last_body)),
+        ?assertNotEqual(nomatch, binary:match(Body, <<"\"uptime_seconds\":">>)),
+        ?assertEqual(nomatch, binary:match(Body, <<"\"uptime_seconds\":null">>)),
+        ?assertNotEqual(nomatch, binary:match(Body, <<"\"started_at_utc\":\"20">>))
     end).
 
 %% 节点列表公网可见（owner 2026-09-18）：dist 端口只绑 127.0.0.1，节点名

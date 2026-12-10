@@ -74,17 +74,10 @@ source_query(Req) ->
     end.
 
 sync(<<"POST">>, Req0, State) ->
-    Ctx = maps:get(enterprise_internal, State, #{}),
-    Key = cowboy_req:header(<<"idempotency-key">>, Req0, <<>>),
+    {Ctx, Key} = request_scope(Req0, State),
     case enterprise_directory_sync_logic:sync(Ctx, Key, enterprise_internal_request:params(Req0)) of
         {ok, Kind, #{response_code := Code, response_body := Body}} ->
-            Headers = #{<<"content-type">> => <<"application/json">>},
-            ReplyHeaders =
-                case Kind of
-                    replay -> maps:from_list([enterprise_internal_idempotency:replay_header()]);
-                    applied -> #{}
-                end,
-            cowboy_req:reply(Code, maps:merge(Headers, ReplyHeaders), Body, Req0);
+            reply_idempotent(Req0, Kind, Code, Body);
         {error, Reason} ->
             enterprise_internal_error:reply(Req0, sync_error(Reason));
         _ ->
@@ -96,21 +89,14 @@ sync(_, Req0, _) ->
 %% INT-57（BE21，OA 免人工接入）：批量人员开通。与 sync 同构的幂等事务
 %% 契约（replay 字节回放 + Idempotent-Replayed 头）。
 provision(<<"POST">>, Req0, State) ->
-    Ctx = maps:get(enterprise_internal, State, #{}),
-    Key = cowboy_req:header(<<"idempotency-key">>, Req0, <<>>),
+    {Ctx, Key} = request_scope(Req0, State),
     case
         enterprise_directory_provision_logic:provision(
             Ctx, Key, enterprise_internal_request:params(Req0)
         )
     of
         {ok, Kind, #{response_code := Code, response_body := Body}} ->
-            Headers = #{<<"content-type">> => <<"application/json">>},
-            ReplyHeaders =
-                case Kind of
-                    replay -> maps:from_list([enterprise_internal_idempotency:replay_header()]);
-                    applied -> #{}
-                end,
-            cowboy_req:reply(Code, maps:merge(Headers, ReplyHeaders), Body, Req0);
+            reply_idempotent(Req0, Kind, Code, Body);
         {error, Reason} ->
             enterprise_internal_error:reply(Req0, provision_error(Reason));
         Other ->
@@ -119,6 +105,23 @@ provision(<<"POST">>, Req0, State) ->
     end;
 provision(_, Req0, _) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
+
+%% 认证链产物（Ctx）与幂等键：sync/provision 共用的请求上下文。
+request_scope(Req0, State) ->
+    {
+        maps:get(enterprise_internal, State, #{}),
+        cowboy_req:header(<<"idempotency-key">>, Req0, <<>>)
+    }.
+
+%% 幂等结果回放：applied/replay 共用的响应头与回包。
+reply_idempotent(Req0, Kind, Code, Body) ->
+    Headers = #{<<"content-type">> => <<"application/json">>},
+    ReplyHeaders =
+        case Kind of
+            replay -> maps:from_list([enterprise_internal_idempotency:replay_header()]);
+            applied -> #{}
+        end,
+    cowboy_req:reply(Code, maps:merge(Headers, ReplyHeaders), Body, Req0).
 
 provision_error(invalid_request) -> <<"invalid_request">>;
 provision_error(invalid_idempotency_key) -> <<"invalid_request">>;

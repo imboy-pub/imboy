@@ -172,6 +172,8 @@ create_schedule_response(Req0, Response) ->
             elib_response:error(Req0, <<"参与人数量超过限制"/utf8>>, ?ERR_BAD_REQUEST);
         {error, not_group_member} ->
             elib_response:error(Req0, <<"你不是该群成员"/utf8>>, ?ERR_FORBIDDEN);
+        {error, participant_not_group_member} ->
+            elib_response:error(Req0, <<"参与人必须是该群成员"/utf8>>, ?ERR_FORBIDDEN);
         {error, {missing_field, Field}} ->
             Msg = <<"缺少必填字段: "/utf8, (ec_cnv:to_binary(Field))/binary>>,
             elib_response:error(Req0, Msg, ?ERR_BAD_REQUEST);
@@ -252,9 +254,11 @@ cancel(Req0, State) ->
         undefined ->
             elib_response:error(Req0, error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST);
         _ ->
-            case group_schedule_logic:cancel_schedule(ScheduleId, Uid) of
-                ok ->
-                    elib_response:success(Req0, #{schedule_id => ScheduleId}, <<"日程已取消"/utf8>>);
+            case group_schedule_logic:cancel_schedule_with_tip(ScheduleId, Uid) of
+                {ok, Result} ->
+                    %% G：加性回传 id（十进制字符串）与尽力而为的 chat_message
+                    %% （text + payload.system_tip=true，无 tip 时缺省）
+                    elib_response:success(Req0, Result, <<"日程已取消"/utf8>>);
                 {error, not_found} ->
                     elib_response:error(Req0, error_msg(?ERR_NOT_FOUND), ?ERR_NOT_FOUND);
                 {error, unauthorized} ->
@@ -376,6 +380,10 @@ confirm(Req0, State) ->
                     elib_response:error(Req0, error_msg(?ERR_NOT_FOUND), ?ERR_NOT_FOUND);
                 {error, participant_not_found} ->
                     elib_response:error(Req0, <<"您不在参与人列表中"/utf8>>, ?ERR_FORBIDDEN);
+                {error, not_group_member} ->
+                    elib_response:error(Req0, <<"你不是该群成员"/utf8>>, ?ERR_FORBIDDEN);
+                {error, schedule_cancelled} ->
+                    elib_response:error(Req0, <<"日程已取消"/utf8>>, ?ERR_CONFLICT);
                 {error, ?ERR_WORKSPACE_ARCHIVED} ->
                     elib_response:error(
                         Req0,

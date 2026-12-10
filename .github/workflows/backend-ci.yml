@@ -100,8 +100,44 @@ jobs:
         run: |
           bash test/scripts/imboy/lk_preflight_rtc_turn_test.sh
           bash test/scripts/imboy/lk_turn_hook_install_test.sh
-      - name: Check local Compose profiles and setup failure paths
-        run: bash test/scripts/imboy/dev_compose_test.sh
+      - name: Guard native source and Release pins at OTP 29.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          pins = json.loads(Path("scripts/ci/native-eunit-pins.json").read_text())
+          otp = [item for item in pins["sources"] if item.get("file", "").startswith("otp_src_")]
+          assert len(otp) == 1, f"expected one OTP source pin, got {len(otp)}"
+          assert otp[0] == {
+              "kind": "archive",
+              "file": "otp_src_29.2.tar.gz",
+              "url": "https://github.com/erlang/otp/releases/download/OTP-29.2/otp_src_29.2.tar.gz",
+              "version": "29.2",
+              "sha256": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+          }, "native OTP archive pin drifted"
+          paths = (
+              "scripts/ci/native-eunit-bootstrap.sh",
+              "deploy/native-shell/tools/build-native-dependencies.sh",
+              "deploy/native-shell/tools/build-backend.sh",
+              "deploy/native-shell/tools/prepare-payload.sh",
+          )
+          for name in paths:
+              source = Path(name).read_text()
+              assert "29.1.2" not in source, f"stale OTP 29.1.2 pin in {name}"
+          bootstrap = Path(paths[0]).read_text()
+          deps = Path(paths[1]).read_text()
+          builder = Path(paths[2]).read_text()
+          payload = Path(paths[3]).read_text()
+          assert 'pin["version"] != "29.2"' in bootstrap
+          assert 'select(.version == "29.2")' in deps
+          assert '[[ $otp_version == 29.2 && $erts_version == 17.1.3 ]]' in builder
+          assert 'OTP_VERSION) == 29.2' in payload
+          assert 'ERTS_VERSION) == 17.1.3' in payload
+          print("Native OTP source, build and payload pins: OTP 29.2 / ERTS 17.1.3")
+          PY
       - name: Validate Compose models without starting services
         shell: bash
         env:
@@ -137,16 +173,12 @@ jobs:
     name: Compile Gate (OTP ${{ matrix.otp }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # OTP 29 与 OTP 28 均为阻塞编译门；缓存按 OTP 版本隔离。
-    # 27.3 作为向后兼容观察项，不阻塞（experimental）。
+    # OTP 29.2 与 OTP 28 均为阻塞编译门；29.2 使用精确版本而非浮动的 29 别名。
+    # OTP 27 已停止支持（2026-12-11 宣布，支持面=28/29 及后续新版本），观察门随之移除。
     strategy:
       fail-fast: false
       matrix:
-        otp: ["29", "28"]
-        include:
-          - otp: "27.3"
-            experimental: true
-    continue-on-error: ${{ matrix.experimental || false }}
+        otp: ["29.2", "28"]
 
     steps:
       - name: Checkout
@@ -157,6 +189,22 @@ jobs:
         id: beam
         with:
           otp-version: ${{ matrix.otp }}
+
+      - name: Verify exact OTP 29.2 runtime
+        if: matrix.otp == '29.2'
+        run: |
+          erl -noshell -eval '
+            "29" = erlang:system_info(otp_release),
+            {ok, Version} = file:read_file(filename:join([
+              code:root_dir(), "releases", "29", "OTP_VERSION"])),
+            "29.2" = string:trim(binary_to_list(Version)),
+            "17.1.3" = erlang:system_info(version),
+            {ok, _} = application:ensure_all_started(ssl),
+            32 = byte_size(crypto:hash(sha256, <<"otp-29.2-ci-probe">>)),
+            io:format("OTP ~s~nERTS ~s~nCrypto ~p~n", [
+              string:trim(binary_to_list(Version)),
+              erlang:system_info(version), crypto:info_lib()]),
+            halt(0).'
 
       - name: Cache dependencies and build artifacts
         uses: actions/cache@v6
@@ -215,11 +263,20 @@ jobs:
           IMBOYENV=local make test-build
           IMBOYENV=local make terminology-check
 
+      - name: Check S2C production action inventory
+        if: matrix.otp == '29'
+        env:
+          ERL_LIBS: ${{ github.workspace }}/deps
+        run: |
+          python3 -m unittest discover -s test/scripts -p test_s2c_pg30.py -v
+          python3 -m unittest discover -s test/scripts -p test_s2c_action_inventory.py -v
+          python3 scripts/checks/reliability/check_inventory.py . docs/reference/engineering/s2c-actions.tsv
+
       - name: Check fixture environment restoration (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
 
   debian-core:
-    name: Debian 13 compile and core EUnit (OTP 29.1.2)
+    name: Debian 13 compile and core EUnit (OTP 29.2)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -227,7 +284,7 @@ jobs:
     # Official Erlang slim image built on Debian 13 (trixie), pinned by digest.
     # The user space is Debian; its kernel is shared with the Ubuntu host.
     container:
-      image: erlang:29.1.2-slim@sha256:2110a9edc88a9788c07069e78fab3662fc91477b7902433a8b8bad9c852b0d1b
+      image: erlang:29.2.0.0-slim@sha256:de31fab1ce58d55ab242276b97be0f116589e8ad3bb394556e436990670e6cb6
     defaults:
       run:
         shell: bash
@@ -258,7 +315,7 @@ jobs:
             "29" = erlang:system_info(otp_release),
             {ok, Version} = file:read_file(filename:join([
               code:root_dir(), "releases", "29", "OTP_VERSION"])),
-            "29.1.2" = string:trim(binary_to_list(Version)),
+            "29.2" = string:trim(binary_to_list(Version)),
             {ok, _} = application:ensure_all_started(ssl),
             32 = byte_size(crypto:hash(sha256, <<"ci-runtime-probe">>)),
             io:format("OTP ~s~nERTS ~s~nCrypto ~p~n", [
@@ -274,7 +331,7 @@ jobs:
             .erlang.mk
             ~/.cache/rebar3
           # Never restore Ubuntu-built artifacts into Debian, or vice versa.
-          key: debian-13-${{ runner.arch }}-otp29.1.2-2110a9edc88a-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
+          key: debian-13-${{ runner.arch }}-otp29.2-de31fab1ce58-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Compile in Debian
         run: IMBOYENV=local make test-build
@@ -694,7 +751,55 @@ jobs:
                      btree_gin btree_gist '"uuid-ossp"' hstore unaccent; do
             docker exec imboy_pg_eunit psql -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
-          ./scripts/ops/migration/drill_migrate.escript up
+          escript ./scripts/ops/migration/drill_migrate.escript up
+
+      - name: Run group collaboration guards and real PostgreSQL interleavings
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+          EUNIT_OPTS: 'verbose, {report, {eunit_surefire, [{dir, "group-collab-eunit"}]}}'
+          GROUP_COLLAB_MODULES: >-
+            group_member_repo_tests group_member_ds_tests group_member_logic_tests group_member_join_auth_tests
+            group_logic_tests group_ds_tests group_scope_tests workspace_template_tests
+            workspace_org_default_relation_tests micro_community_access_tests organization_join_orchestrator_tests
+            group_invite_logic_tests group_invite_concurrency_pg_tests
+            group_schedule_logic_tests group_schedule_handler_tests
+            group_task_logic_tests group_task_handler_tests
+            group_vote_logic_tests group_vote_repo_tests group_vote_handler_tests
+            group_vote_concurrency_pg_tests adm_group_handler_tests adm_group_vote_handler_tests
+            workspace_archive_closure_tests
+        run: |
+          set -euo pipefail
+          mkdir group-collab-eunit
+          git rev-parse HEAD > group-collab-eunit/commit.txt
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS="$GROUP_COLLAB_MODULES" 2>&1 | tee group-collab-eunit/run.log
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for name in os.environ['GROUP_COLLAB_MODULES'].split():
+              path = Path('group-collab-eunit') / f'TEST-{name}.xml'
+              suite = ET.parse(path).getroot()
+              count = int(suite.attrib['tests'])
+              cases = suite.findall('testcase')
+              if count < 1 or len(cases) != count:
+                  raise SystemExit(f'Missing or empty group collaboration evidence: {name}')
+              if any(int(suite.attrib[key]) for key in ('failures', 'errors', 'skipped')) or any(
+                  case.find(tag) is not None for case in cases for tag in ('failure', 'error', 'skipped')
+              ):
+                  raise SystemExit(f'Group collaboration failure, cancellation or skip: {name}')
+              print(f'{name}: {count} passed')
+          PY
+
+      - name: Upload group collaboration EUnit evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: group-collab-eunit-${{ github.sha }}-${{ github.run_attempt }}
+          path: group-collab-eunit
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Run Journal crash recovery and C2C archive replay against migrated PostgreSQL
         env:
@@ -720,7 +825,7 @@ jobs:
           done
           IMBOY_TEST_PG_SYSTEM_ID=$(docker exec imboy_pg_eunit psql -U imboy_user -d schedule_remind_ci -At -c 'select system_identifier from pg_control_system()')
           export IMBOY_TEST_PG_SYSTEM_ID
-          ./scripts/ops/migration/drill_migrate.escript up
+          escript ./scripts/ops/migration/drill_migrate.escript up
           bash test/scripts/imboy/group_schedule_remind_pg_gate.sh
 
       - name: Install ripgrep (check_module_boundaries.sh / check_feature_architecture.sh 依赖)

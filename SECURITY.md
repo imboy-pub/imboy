@@ -15,6 +15,8 @@
 
 首个标准 SKU 版本计划为 `1.0.0-rc.1`（尚未发布）。当前源码处于 Alpha 公测线，版本号以 `VERSION` 文件为准。早期 pre-SKU 版本仅在紧急情况下修复。
 
+**运行时支持 / Supported Runtimes**：Erlang/OTP **28、29 及后续新版本**。OTP 27 及更早版本自 **2026-12-11** 起不再受支持，不再接收兼容性修复与安全回归验证；请升级到 OTP 28+（见 `docs/guides/operations/erlang-otp29-installation.md`）。
+
 ---
 
 ## 漏洞上报 / Reporting a Vulnerability

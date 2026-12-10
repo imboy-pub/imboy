@@ -4,12 +4,21 @@ set -euo pipefail
 umask 077
 [[ ${NATIVE_EPHEMERAL_KEYS_APPROVED:-false} == true ]] || { echo 'Disposable Garage fixture-key approval required; no service or key created'; exit 2; }
 [[ ${GITHUB_ACTIONS:-} == true ]] || { echo 'Requires approved GitHub runner'; exit 2; }
+python3 test/scripts/native_eunit_env_test.py
 : "${NATIVE_CI_ROOT:?}" "${NATIVE_CI_ARTIFACTS:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" "${RUNNER_TEMP:?}"
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]] || exit 2
 EXPECTED_ROOT="${RUNNER_TEMP%/}/imboy-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 [[ "$NATIVE_CI_ROOT" == "$EXPECTED_ROOT" && -d "$NATIVE_CI_ROOT" && ! -L "$NATIVE_CI_ROOT" ]] || { echo 'Unowned native root path'; exit 2; }
 REPO=$(pwd)
 source "$NATIVE_CI_ROOT/activate.sh"
+OTP_ROOT="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
+OTP_VERSION="$(tr -d '\r\n' < "$OTP_ROOT/releases/29/OTP_VERSION")"
+ERTS_VERSION="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
+[[ "$OTP_VERSION" == "29.2" && "$ERTS_VERSION" == "17.1.3" ]] || {
+  echo "Native acceptance requires OTP 29.2 / ERTS 17.1.3; got OTP $OTP_VERSION / ERTS $ERTS_VERSION" >&2
+  exit 2
+}
+printf 'OTP_VERSION=%s\nERTS_VERSION=%s\n' "$OTP_VERSION" "$ERTS_VERSION" > "$NATIVE_CI_ARTIFACTS/runtime-version.txt"
 PRIVATE="$NATIVE_CI_ROOT/private"
 mkdir -m 700 "$PRIVATE" "$PRIVATE/beams" "$PRIVATE/uid-xml"
 printf '%s:%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$PRIVATE/.native-ci-owner"
@@ -89,7 +98,13 @@ for _ in $(seq 1 100); do
 done
 [[ "$ready" == 1 ]] || { echo 'Garage readiness failed'; exit 1; }
 export W202_GARAGE_BUCKET=synthetic-enterprise-assets W202_GARAGE_ENDPOINT=http://127.0.0.1:3900 W202_GARAGE_REGION=garage
+export IMBOY_GARAGE_ENDPOINT="$W202_GARAGE_ENDPOINT"
+export IMBOY_GARAGE_BUCKET="$W202_GARAGE_BUCKET"
+export IMBOY_GARAGE_PUBLIC_BUCKET=synthetic-enterprise-public
+export IMBOY_GARAGE_PUBLIC_BASE_URL="$W202_GARAGE_ENDPOINT"
+export IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE=true
 garage bucket create "$W202_GARAGE_BUCKET" > "$PRIVATE/garage-bucket.log" 2>&1
+garage bucket create "$IMBOY_GARAGE_PUBLIC_BUCKET" > "$PRIVATE/garage-public-bucket.log" 2>&1
 garage key create native-ci-rw > "$PRIVATE/garage-key.log" 2>&1
 python3 - "$PRIVATE" <<'PY'
 import pathlib,re,shlex,sys
@@ -100,7 +115,9 @@ assert a and s, 'Cannot parse private Garage key output'
 PY
 source "$PRIVATE/garage-key.env"
 garage bucket allow "$W202_GARAGE_BUCKET" --read --write --key native-ci-rw > "$PRIVATE/garage-allow.log" 2>&1
+garage bucket allow "$IMBOY_GARAGE_PUBLIC_BUCKET" --read --write --key native-ci-rw > "$PRIVATE/garage-public-allow.log" 2>&1
 export IMBOY_TEST_ENDPOINT="$W202_GARAGE_ENDPOINT" IMBOY_TEST_ACCESS="$W202_GARAGE_ACCESS_KEY" IMBOY_TEST_SECRET="$W202_GARAGE_SECRET_KEY"
+export IMBOY_GARAGE_ACCESS_KEY="$W202_GARAGE_ACCESS_KEY" IMBOY_GARAGE_SECRET_KEY="$W202_GARAGE_SECRET_KEY"
 
 prepare_database() {
   # Ordinary app fixtures are not V5-admitted slot databases. Keep the V5
@@ -111,7 +128,7 @@ prepare_database() {
   for ext in pgcrypto pg_jieba timescaledb vector postgis pg_trgm btree_gin btree_gist citext unaccent intarray pg_stat_statements; do
     psql -X -v ON_ERROR_STOP=1 -q -c "CREATE EXTENSION $ext"
   done
-  scripts/drill_migrate.escript up > "$PRIVATE/migrate-$1.log" 2>&1
+  escript scripts/ops/migration/drill_migrate.escript up > "$PRIVATE/migrate-$1.log" 2>&1
   export W403_CONFIG_PATH="$PRIVATE/sys-$1.config" W403_RESOURCE_MANIFEST="$PRIVATE/manifest-$1.json"
   python3 - "$REPO" <<'PY'
 import json,os,pathlib,subprocess,sys
@@ -129,6 +146,8 @@ pathlib.Path(os.environ['W403_RESOURCE_MANIFEST']).write_text(json.dumps({
     'database':db,'pg_system_identifier':identity,'owner_marker':marker})+'\n')
 PY
   export ATTACHMENT_REVIEW_CONFIG="$W403_CONFIG_PATH" ATTACHMENT_REVIEW_MANIFEST="$W403_RESOURCE_MANIFEST"
+  # Keep per-test config reload on the same private file as BEAM -config.
+  export IMBOY_TEST_CONFIG="$W403_CONFIG_PATH"
   export EUNIT_CONFIG="${W403_CONFIG_PATH%.config}" EUNIT_USE_RELAY=0 EUNIT_RELAY_TARGET=55432 EUNIT_OPTS=verbose
   export ERL_LIBS="$REPO/deps" IMBOY_HIRD_BIN="$REPO/deps/hird_runtime/target/release/hird"
   export HIRDPOC_PG_HOST=127.0.0.1 HIRDPOC_PG_PORT=55432 HIRDPOC_PG_USER=imboy_ci HIRDPOC_PG_DB="$PGDATABASE" HIRDPOC_PG_PASSWORD=''
@@ -143,7 +162,7 @@ import importlib.util,json,os,pathlib,secrets,sys
 repo=pathlib.Path(sys.argv[1]); out=pathlib.Path(os.environ['TG19_EVIDENCE']); out.mkdir(mode=0o700)
 for name in ('TEXTGUARD_CHECK_SECRET_FILE','TEXTGUARD_PUBLISH_SECRET_FILE'):
  path=pathlib.Path(os.environ[name]); path.write_text(secrets.token_urlsafe(48)); path.chmod(0o600)
-spec=importlib.util.spec_from_file_location('textguard_schema',repo/'scripts/verify_textguard_business.py')
+spec=importlib.util.spec_from_file_location('textguard_schema',repo/'test/acceptance/textguard/verify_textguard_business.py')
 module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
 module.schema_subset(repo,out,lambda path,value:path.write_text(json.dumps(value)+'\n'))
 PY
@@ -158,33 +177,20 @@ PY
 
 root_command() {
   # Explicit list avoids inheriting runner access tokens or arbitrary test filters.
-  local -a allowed=(PATH LD_LIBRARY_PATH PG_CONFIG ERL_FLAGS ERL_LIBS PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE EUNIT_CONFIG EUNIT_USE_RELAY EUNIT_RELAY_TARGET EUNIT_OPTS W403_CONFIG_PATH W403_RESOURCE_MANIFEST ATTACHMENT_REVIEW_CONFIG ATTACHMENT_REVIEW_MANIFEST W202_GARAGE_ENDPOINT W202_GARAGE_BUCKET W202_GARAGE_REGION W202_GARAGE_ACCESS_KEY W202_GARAGE_SECRET_KEY IMBOY_TEST_ENDPOINT IMBOY_TEST_ACCESS IMBOY_TEST_SECRET IMBOY_HIRD_BIN HIRDPOC_PG_HOST HIRDPOC_PG_PORT HIRDPOC_PG_USER HIRDPOC_PG_DB HIRDPOC_PG_PASSWORD DIRECTORY_SYNC_INTTEST_PG_HOST DIRECTORY_SYNC_INTTEST_PG_PORT DIRECTORY_SYNC_INTTEST_PG_USER DIRECTORY_SYNC_INTTEST_PG_PASSWORD OA_CLOUD_MARKER_PORT NATIVE_UID_XML TEXTGUARD_TEST_BINARY TG16_PG_HOST TG16_PG_PORT TG16_PG_USER TG16_PG_DB TG16_PG_PASSWORD TG19_EVIDENCE TEXTGUARD_T2S_TABLE_ID TEXTGUARD_CHECK_SECRET_FILE TEXTGUARD_PUBLISH_SECRET_FILE TG20_SCHEMA_FILE TG20_MIGRATION_UP TG20_MIGRATION_DOWN)
+  local -a allowed=(PATH LD_LIBRARY_PATH PG_CONFIG ERL_FLAGS ERL_LIBS PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE EUNIT_CONFIG IMBOY_TEST_CONFIG EUNIT_USE_RELAY EUNIT_RELAY_TARGET EUNIT_OPTS W403_CONFIG_PATH W403_RESOURCE_MANIFEST ATTACHMENT_REVIEW_CONFIG ATTACHMENT_REVIEW_MANIFEST W202_GARAGE_ENDPOINT W202_GARAGE_BUCKET W202_GARAGE_REGION W202_GARAGE_ACCESS_KEY W202_GARAGE_SECRET_KEY IMBOY_GARAGE_ENDPOINT IMBOY_GARAGE_BUCKET IMBOY_GARAGE_PUBLIC_BUCKET IMBOY_GARAGE_PUBLIC_BASE_URL IMBOY_GARAGE_ACCESS_KEY IMBOY_GARAGE_SECRET_KEY IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE IMBOY_TEST_ENDPOINT IMBOY_TEST_ACCESS IMBOY_TEST_SECRET IMBOY_HIRD_BIN HIRDPOC_PG_HOST HIRDPOC_PG_PORT HIRDPOC_PG_USER HIRDPOC_PG_DB HIRDPOC_PG_PASSWORD DIRECTORY_SYNC_INTTEST_PG_HOST DIRECTORY_SYNC_INTTEST_PG_PORT DIRECTORY_SYNC_INTTEST_PG_USER DIRECTORY_SYNC_INTTEST_PG_PASSWORD OA_CLOUD_MARKER_PORT NATIVE_UID_XML TEXTGUARD_TEST_BINARY TG16_PG_HOST TG16_PG_PORT TG16_PG_USER TG16_PG_DB TG16_PG_PASSWORD TG19_EVIDENCE TEXTGUARD_T2S_TABLE_ID TEXTGUARD_CHECK_SECRET_FILE TEXTGUARD_PUBLISH_SECRET_FILE TG20_SCHEMA_FILE TG20_MIGRATION_UP TG20_MIGRATION_DOWN)
   ROOT_ENV=(sudo -n env -i "HOME=$HOME" USER=root LOGNAME=root "SUDO_UID=$(id -u)" "SUDO_GID=$(id -g)" LC_ALL=C.UTF-8 TMPDIR=/tmp)
   local name
   for name in "${allowed[@]}"; do [[ ! -v "$name" ]] || ROOT_ENV+=("$name=${!name}"); done
 }
 
-prepare_database uid
-export NATIVE_UID_XML="$PRIVATE/uid-xml"
-erlc -o "$PRIVATE/beams" scripts/ci/native_eunit_uid_preflight.erl
-[[ ! -e imboy && ! -L imboy ]] || { echo 'Unexpected pre-existing OTP layout path'; exit 1; }
-ln -s . imboy
-root_command
-uid_rc=0
-python3 scripts/ci/native-eunit-capture.py "$PRIVATE/uid.raw.log" "$NATIVE_CI_ARTIFACTS/uid.log" \
-  "${ROOT_ENV[@]}" erl -noshell -boot no_dot_erlang -config "$EUNIT_CONFIG" \
-  -pa "$PRIVATE/beams" ebin test imboy/ebin -s native_eunit_uid_preflight run || uid_rc=$?
-rm imboy
-python3 scripts/ci/native-eunit-validate.py "$PRIVATE/uid.raw.log" "$NATIVE_CI_ARTIFACTS/uid-summary.json"
-[[ "$uid_rc" == 0 ]] || exit "$uid_rc"
-# Successful EUnit output is captured by its official XML reporter. Retain only
-# exact permission-denial proof rows, never response headers or credentials.
-sudo -n python3 scripts/ci/native-eunit-uid-proof.py \
-  "$PRIVATE/uid-xml" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
+# UID isolation is an OS permission contract, not a W403 provider business test.
+# Prove it directly with a real root-owned 0700 directory and a forked nobody UID.
+sudo -n python3 scripts/ci/native-eunit-uid-preflight.py \
+  "$PRIVATE" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
 sudo -n chown "$(id -u):$(id -g)" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
 
-# A separate freshly migrated database prevents preflight residue from changing
-# full-suite order or results. No module/test filter is passed to this command.
+# The full suite gets its own freshly migrated database. No module/test filter
+# is passed to this command.
 prepare_database full
 root_command
 printf 'FULL_COMMAND=IMBOYENV=local make eunit\n' | tee "$NATIVE_CI_ARTIFACTS/full-command.txt"
