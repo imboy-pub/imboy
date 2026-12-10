@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepare only the backend's two bind mounts; never start the application as root.
-# 仅准备后端两个 bind 目录；保留宿主所有权/密钥内容，不以 root 启动应用。
+# Prepare the backend's private, log and Journal WAL bind mounts; never start the application as root.
+# 准备私有配置、日志和 Journal WAL 三个 bind 目录；保留宿主所有权/密钥内容，不以 root 启动应用。
 set -euo pipefail
 set +x
 fail() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
@@ -50,7 +50,9 @@ private_dir="$(source_for /opt/imboy/priv_runtime)" \
   || fail 'Expected a backend private bind mount; review custom mounts before upgrading.'
 log_dir="$(source_for /opt/imboy/log)" \
   || fail 'Expected a backend log bind mount; review custom mounts before upgrading.'
-[[ "$private_dir" != "$log_dir" && ! -L "$private_dir" && ! -L "$log_dir" ]] \
+journal_dir="$(source_for /var/lib/imboy/journal)" \
+  || fail 'Expected a dedicated Journal WAL bind mount; refusing ephemeral Journal storage.'
+[[ "$private_dir" != "$log_dir" && "$private_dir" != "$journal_dir" && "$log_dir" != "$journal_dir" && ! -L "$private_dir" && ! -L "$log_dir" && ! -L "$journal_dir" ]] \
   || fail 'Runtime bind roots must be distinct real directories.'
 # Check every existing directory component without GNU-specific realpath flags.
 canonical_bind_root() {
@@ -68,15 +70,20 @@ canonical_bind_root() {
     fi
   done
 }
-canonical_bind_root "$private_dir" && canonical_bind_root "$log_dir" \
+canonical_bind_root "$private_dir" && canonical_bind_root "$log_dir" && canonical_bind_root "$journal_dir" \
   || fail 'Runtime bind roots must be canonical paths without symlink parents.'
 case "$private_dir/" in "$log_dir/"*) fail 'Runtime bind directories must not overlap.' ;; esac
 case "$log_dir/" in "$private_dir/"*) fail 'Runtime bind directories must not overlap.' ;; esac
+case "$journal_dir/" in "$private_dir/"*|"$log_dir/"*) fail 'Runtime bind directories must not overlap.' ;; esac
+case "$private_dir/" in "$journal_dir/"*) fail 'Runtime bind directories must not overlap.' ;; esac
+case "$log_dir/" in "$journal_dir/"*) fail 'Runtime bind directories must not overlap.' ;; esac
 jq -e '.volumes[] | select(.target == "/opt/imboy/priv_runtime") | .read_only == true' \
   <<< "$metadata" >/dev/null || fail 'The backend private mount must remain read-only.'
 jq -e '.volumes[] | select(.target == "/opt/imboy/log") | .read_only != true' \
   <<< "$metadata" >/dev/null || fail 'The backend log mount must be writable.'
-mkdir -p -- "$private_dir" "$log_dir"
+jq -e '.volumes[] | select(.target == "/var/lib/imboy/journal") | .read_only != true' \
+  <<< "$metadata" >/dev/null || fail 'The Journal WAL mount must be writable.'
+mkdir -p -- "$private_dir" "$log_dir" "$journal_dir"
 
 # ACLs preserve the host owner's access, including installer chmod 600/re-runs.
 # The temporary root process has no network and can write only these two binds.
@@ -85,8 +92,9 @@ docker run --rm --network none --read-only --user 0:0 \
   --cap-drop ALL --cap-add FOWNER --cap-add DAC_OVERRIDE \
   --mount "type=bind,source=$private_dir,target=/runtime-secrets" \
   --mount "type=bind,source=$log_dir,target=/runtime-log" \
+  --mount "type=bind,source=$journal_dir,target=/runtime-journal" \
   --entrypoint /bin/sh "$image" -eu -c '
-    for directory in /runtime-secrets /runtime-log; do
+    for directory in /runtime-secrets /runtime-log /runtime-journal; do
       if [ -n "$(find -P "$directory" -xdev -type l -print -quit)" ]; then
         printf "%s\n" "Runtime permission preparation refuses symlinks; review their targets." >&2
         exit 1
@@ -96,5 +104,7 @@ docker run --rm --network none --read-only --user 0:0 \
     find -P /runtime-secrets -xdev -type f -exec setfacl -m u:10001:r {} +
     find -P /runtime-log -xdev -type d -exec setfacl -m u:10001:rwx,d:u:10001:rwx {} +
     find -P /runtime-log -xdev -type f -exec setfacl -m u:10001:rw {} +
+    find -P /runtime-journal -xdev -type d -exec setfacl -m u:10001:rwx,d:u:10001:rwx {} +
+    find -P /runtime-journal -xdev -type f -exec setfacl -m u:10001:rw {} +
   ' || fail 'Cannot prepare backend mount permissions; service startup is blocked.'
-printf '[PASS] Backend bind permissions prepared for UID/GID 10001:10001.\n'
+printf '[PASS] Backend private/log/Journal bind permissions prepared for UID/GID 10001:10001.\n'
