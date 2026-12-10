@@ -16,7 +16,7 @@ if [[ -n "${PG_BIN:-}" ]]; then
     "$PG_BIN/initdb" -D "$tmp/pg" -U test --auth=trust --no-locale -E UTF8 >"$tmp/init.log"
     "$PG_BIN/pg_ctl" -D "$tmp/pg" -o "-p $S223_PG_PORT -k '' -h 127.0.0.1" -l "$tmp/postgres.log" -w start
     export S223_SCHEMA="$suite/fixture.sql"
-    export S223_MIGRATION="$(cd "$BACKEND_DIR" && pwd)/priv/migrations/00000321_s2c_delete_tombstone.up.sql"
+    export S223_MIGRATION="$(cd "$BACKEND_DIR" && pwd)/priv/migrations/00000322_s2c_delete_tombstone.up.sql"
     "$PG_BIN/postgres" --version
 else
     unset S223_PG_PORT
