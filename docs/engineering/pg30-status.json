@@ -3081,5 +3081,49 @@
       "local test DB imboy_v1 schema history re-stamped to renumbered 321-325; tombstone table rebuilt",
       "dialyze post-merge ratchet pending (task in flight)"
     ]
+  },
+  "pg30_soak_1800s_run_261210": {
+    "status": "PARTIAL_PASS__WRITE_LANE_1687S_THEN_C2C_LEASE_EXPIRY__PROJECTION_REBUILD_UNSETTLED",
+    "run": {
+      "env": "outage-1800.Qz4Vb (WS 21981, node imboy_pg30soak, PG docker aa8882e06c61 = imboy-pg30-wal-ownership-db rtc_media)",
+      "RUN_TAG": "261210115119",
+      "outage": "1802.243s (11:51:21-12:21:23 +08:00), 88 cycles, driver exit 0",
+      "ledger": "outage-1800.Qz4Vb/ledger.tsv (archived ledger-261210115119.tsv); report reconcile-261210115119.report.tsv (reconcile_soak_v2.py)"
+    },
+    "write_lane_verdict": {
+      "accepted": "phase0+outage 前 84/88 轮全部受理：c2c 84、c2g 88、device_ack 90(88+2+3 recover 后=91 total)、c2g read 88、s2c_delete 84(+3 recover REPLY 带 journal_event_id)",
+      "seq": "c2c 单调至 91、c2g 至 92、零 SEQ_GAP、mid 零重复、outage>=1800s OK",
+      "rejected_14": [
+        "4x c2c outage cycle85-88 (12:19:28=T+1687s 起) service_unavailable",
+        "4x s2c_delete cycle85-88 回执无 journal_event_id（同窗口）",
+        "3x c2g recover T+3~11s service_unavailable（PG 刚拉起）",
+        "3x c2g_read recover REJECTED C2G_ACTION_REJECTED_TRANSIENT reason=expired（引用了被拒的 c2g）"
+      ]
+    },
+    "root_causes": {
+      "c2c_lease_ttl_1800s": {
+        "evidence": "msg_journal_c2c_lease_cache.erl:28 journal_lease_ttl_seconds 默认 1800；lease 于 PG 健康时预发（本 run 11:49:28 WS 连接后），停库期无法续期；失败点 12:19:28 ≈ 11:49:28+1800s",
+        "reproduction": "221209 run 同样在 cycle 85 停摆 —— 两轮独立复现",
+        "impact": "c2c 与 s2c_delete 车道在停库 ~28 分钟后开始拒绝，1800s 目标无余量",
+        "remediation_candidates": "1) WAL append 成功即滑动续期（append 本身是权威授权）；2) TTL 提到目标停机+margin；3) 驱动补恢复后同 ID 重试用例（验收口径缺口：rejected 帧恢复后重试应成功，本轮 driver 未做）"
+      },
+      "session_fence_expired": "recover 阶段 3x 'Journal recipient authorization failed: {badmatch,{error,expired}}' —— 与 lease 是两个独立 TTL，需分开评估"
+    },
+    "projection_side": {
+      "good": "恢复后 devack 折叠：device_sync_cursor.acked_seq 一度重建至 91==final c2c_seq；c2cack 分区折叠 B 侧 88 条 CLIENT_ACK",
+      "bad": [
+        "c2c 分区（写 msg_store）始终无 checkpoint 行、本 run 89 条 c2c 一条未落 msg_store —— 毒丸嫌疑：疑似其折叠失败反复触发全局 checkpoint truncate+refold（观测到 >=3 轮 rebuild：197-era 冻结 -> 91/88 -> 全部重折 ~35）",
+        "soak 库缺 msg_s2c_delete_tombstone 表（迁移世代不齐：soak 节点 322 是别的迁移；tombstone 投影无从落表）",
+        "PG 容器 12:31:19 被外部 SIGTERM 干净关闭（ExitCode 0，非 soak driver，操作者未知）—— 12:33 人工重启"
+      ]
+    },
+    "node_logs": "imboy-relay2/log/{debug,error,crash}.log（至 12:41+）；boot.sh 后台任务缓冲已随进程回收丢失",
+    "next_steps_for_zcode": [
+      "1) 排查 c2c 分区 fold 无 checkpoint + msg_store 落点（fold 报错点/触发 rebuild 的重试风暴）",
+      "2) 对齐 soak 库迁移世代（补 tombstone 表）后重验 s2c_delete_tombstone 恰好一行投影",
+      "3) lease TTL 修复方案落地 + 验收（含恢复后同 ID 重试用例、session fence TTL 独立评估）",
+      "4) c2g recover 3s 内 service_unavailable 是否可接受（池重连预算）",
+      "5) 查明 12:31:19 谁停了 PG 容器"
+    ]
   }
 }
