@@ -3179,5 +3179,31 @@
     "3) lease wall decision: machine v29 Ra-served renewal vs scoped promise (unchanged)",
     "4) status/Issue write-back after the fix run"
   ]
+},
+  "pg30_soak_run3_genuine_20261210": {
+  "status": "GENUINE_1800S_WINDOW_GREEN_WRITE_LANES__PROJECTION_AND_TOMBSTONES_VERIFIED__RECOVER_C2G_INCONCLUSIVE",
+  "window": {
+    "run_tag": "261210135629",
+    "pg_log": "05:56:31.386Z shutdown -> 06:26:35.501Z ready = 1804.1s real outage; exactly one stop/start pair, no external restart (ownership lock SOAK_LOCK-261210-genuine.txt)",
+    "driver": "PG_STOPPED 13:56:31 -> PG_STARTED 14:26:34 outage_duration_s=1802.756 cycles=90; SOAK_DONE 14:26:45",
+    "ledger": "374 OK + 93 WAL-accepted REPLY + 3 NO_ACK + 3 REJECTED; failures=6 all in recover phase",
+    "outage_phase": "90/90 cycles fully accepted (c2c/c2g/c2g_read/device_ack/s2c_delete); c2c seq 1..92 during outage with no lease-wall hit (lease minted at phase0 13:56:29, wall 14:26:29, last cycle started ~14:26:13)"
+  },
+  "projection": {
+    "s2c_delete_tombstone": "93/93 exactly one row per accepted delete (reconcile targets=93 wrong={}) - proves fix e54e36667 at scale",
+    "c2c": "95/95 msg_store (staging drained)",
+    "c2g": "92/92 msg_c2g (independent verify; reconcile's msg_store_all_sent is c2g-blind by design)",
+    "c2cack_device_receipt": "92/92",
+    "devack_cursor": "95 == final c2c_seq",
+    "c2gact": "92/92, group read cursor 92/92",
+    "msg_s2c": "188 staged delete notices (new via the fix)"
+  },
+  "recover_phase": {
+    "c2c": "3/3 green (per-peer lease re-issued on demand with PG up)",
+    "c2g_action": "3x NO_ACK + 3x REJECTED reason=expired within ~6s after PG start",
+    "driver_heartbeat": "RECOVER_HEARTBEAT_OK logged, but the evidence is INCONCLUSIVE: the server replies text 'pong' to protocol-level pings too and the python websockets client pings every 20s by default, so the probe may have matched a buffered pong from an earlier restricted-mode protocol ping; no renewal may have happened",
+    "next": "focused repro with ping_interval=None + heartbeat after a psql readiness check, then a long-lease case; do not conclude a product gap from this run"
+  },
+  "reconcile_verdict": "HAS_FAILURES with exactly two causes: (1) the 6 recover-phase legs above, (2) reconcile_soak_v2.py msg_store_all_sent is c2g-blind (reported, script unchanged)"
 }
 }
