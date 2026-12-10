@@ -6,7 +6,7 @@ Backend、Journal v18 和 Flutter 候选。真实 1800 秒停库和真机可见�
 
 ## 环境 / Environment
 
-使用专用、可中断的 PostgreSQL 18 测试容器，应用 migration 321 后启动配套
+使用专用、可中断的 PostgreSQL 18 测试容器，应用 migration 322 后启动配套
 Backend。Journal cutover 已完成的 Alice/Bob 会话与 Alice、Bob、Carol 三人群
 应能发送普通文本。使用这次候选启动后新受理的原消息，旧原件没有 v18 见证。
 三人不能共享 UID。Bob 有两个 active DID，Alice 有两个 active DID，Carol

@@ -113,7 +113,7 @@ FOR_ME remains restricted to the actor's devices.
 Group delivery rechecks uninterrupted membership and current PG group/member,
 channel and organization eligibility. An unavailable authorization query preserves
 pending delivery. REST ACK and shared offline reads bind DID to the authenticated
-session. One device's ACK cannot acknowledge its sibling device. Migration 321
+session. One device's ACK cannot acknowledge its sibling device. Migration 322
 must precede the new history SQL. Legacy sources without v18 proof are explicitly
 refused; historical deletion availability needs a trusted migration plan.
 
@@ -122,7 +122,7 @@ Flutter #148 reuses local SQLite tombstones for deletion-before-original deliver
 and confirms only after successful application. The Backend candidate is rebased on
 `ebd4b61fbfd3a823ab93603ad8093e4325ed8dec`, preserving #240/#241, #228 and the
 new INT-57/OA implementation and CI gates. Main now owns migration 320, so this
-candidate uses migration 321. #242/#243 are closed; #244's group-vote concurrency
+candidate uses migration 322. #242/#243 are closed; #244's group-vote concurrency
 work and #221/#222/#224 message-content work remain separate. The OA changes
 contain no duplicate implementation of this S2C deletion chain.
 
