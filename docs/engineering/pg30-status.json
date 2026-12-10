@@ -1582,13 +1582,11 @@
     ],
     "source_sha256": {
       "config/sys.config.example": "89a8340d1f0c2a835ebcdcb01eeef3a0f83a05806a23329e28f1a8c29f321493",
-      "src/api/auth_middleware_api_v1.erl":
-        "dd5b61d36ecc3e6f680708a838a0c73e23937157dd7c31f488e1dbe201370624",
+      "src/api/auth_middleware_api_v1.erl": "dd5b61d36ecc3e6f680708a838a0c73e23937157dd7c31f488e1dbe201370624",
       "src/api/group_member_handler.erl": "1770200233478115507e1b6a0520b23cd4ec5a42f688e321c1274cc198bd421e",
       "src/api/rtc_room_handler.erl": "aba13a62999edef8284bdedf3ccfa83fe50cc6fe8faeb6b71adba69210d2120f",
       "src/api/websocket_handler.erl": "b009b2b74ae8a6067953346d24c87d705a13aa0875003d571c1117cfc904fd03",
-      "src/ds/auth_ds.erl":
-        "df25a557c1d6e2a40bf0fe20d4635c451c69a9bb4c6edd00ba6fb53d9e0e200a",
+      "src/ds/auth_ds.erl": "df25a557c1d6e2a40bf0fe20d4635c451c69a9bb4c6edd00ba6fb53d9e0e200a",
       "src/ds/msg_store_worker.erl": "3df424278cfef206e285131c46b17a965f2b5898bcf392b938ee27494b015d94",
       "src/imboy_app.erl": "c7ee4cd7d3a67224a7284a0db7c4d88530701744610afce63880a1832db10c44",
       "src/imboy_sup.erl": "bbb15a3080ee0acac44d3e623c54a303526414920f04aeecace3450505598b7c",
@@ -2274,7 +2272,11 @@
     "main_320": "organization_member_role_source",
     "receipt": 321,
     "action_journal": 322,
-    "isolated_ddl_check": {"exit": 0, "scope": "Transactional up/down in a separate empty database on owned isolated PG", "log": "../c2g-wal-actions.BhbveT/migration-321-322-check.log"},
+    "isolated_ddl_check": {
+      "exit": 0,
+      "scope": "Transactional up/down in a separate empty database on owned isolated PG",
+      "log": "../c2g-wal-actions.BhbveT/migration-321-322-check.log"
+    },
     "evidence_binding": "Earlier isolated receipts retain the migration numbers used during the runs. Do not apply renumbered migrations on top of that evidence database; verify the upgrade from the target main migration history."
   },
   "pg30_lease_wall_followup": {
@@ -3002,6 +3004,41 @@
     "gates_remaining": [
       "This run establishes the C2C single-conversation peak short outage only. Reuse earlier C2G shared-Ra evidence within its binding and close unverified durable S2C/Action and mixed-load gates.",
       "Freeze a reviewable three-repository candidate and complete the formal 20+30 minute all-type outage."
+    ]
+  },
+  "pg30_pr245_ingestion": {
+    "status": "MERGED_INTO_CANDIDATE",
+    "merged_at": "2026-12-10T11:40+08:00",
+    "candidate_heads": {
+      "backend": "4614a63c2",
+      "journal": "42894a4",
+      "flutter": "a3fda08fc (work/pg30-c2g-client, unchanged)"
+    },
+    "journal_merge": {
+      "commit": "42894a4",
+      "content": "bcef84b5 (PR #15 journal lineage, actor obligations for everyone deletes) merged into v29 line; conflict policy: version guards stay v27/v29, obligations semantics adopted from PR, machine version stays 29",
+      "tests": "78/78 rebar3 eunit OTP28 + rebar3 xref clean"
+    },
+    "backend_merge": {
+      "commit": "4614a63c2",
+      "pr_head": "1265d3ed1 (fix/s2c-223-wal-delete-reliability, CI green incl. elvis/dialyzer-ratchet/xref/OTP27-29)",
+      "conflict_ledger": [
+        "msg_handler: HEAD journal_http_auth chain + PR pull_device/bound_device refactor",
+        "message_router_logic: HEAD whitelist superset",
+        "lease_cache: HEAD get/3 + PR cached/2 (outage delete lane)",
+        "msg_journal_projector: partition prefix union",
+        "msg_s2c_logic: restored HEAD (router intercepts deletes into handle/4; PR route/4 generation superseded)",
+        "msg_journal_s2c_delete: HEAD v27 superset over PR v18",
+        "contracts yml: HEAD 85-entry matrix + unclassified union",
+        "migrations renumbered: c2g_device_receipt 321->323, c2g_action_journal 322->325 (collide with main enterprise_user_notice/PR s2c_delete_tombstone)"
+      ],
+      "tests": "s2c_delete 18/18, s2c_delete_fault 17/17, lease_cache 3/3, websocket 47/48 (1 pre-existing WIP ordering leak), c2c_offline 3/3, offline_storage 8/8, client_ack 20/20, m05 chain pass, c2g_action 13/13, c2g_action_contract 4/4, manifest 8/8"
+    },
+    "notes": [
+      "imboyapp main was moved by a parallel session; client candidate branch work/pg30-c2g-client (a3fda08fc) intact in imboyapp-client worktree",
+      "relay2 WIP (c2c device receipt + offline replay, c1e265261) carried as committed WIP; 1 known test-ordering failure pre-dates merge",
+      "local test DB imboy_v1 schema history re-stamped to renumbered 321-325; tombstone table rebuilt",
+      "dialyze post-merge ratchet pending (task in flight)"
     ]
   }
 }
