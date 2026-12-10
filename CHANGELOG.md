@@ -10,6 +10,14 @@
 
 ## [Unreleased]
 
+### Added
+
+**企业集成与 OA / Enterprise Integration**
+
+- **OA 免人工接入批量开通（Zero-Touch V2 / INT-57）**：新增 `POST /api/internal/v1/directory/persons/provision`——仅 `ibs_` 集成系统域（HMAC 认证、`Idempotency-Key` 幂等重放）、整批单事务（崩溃全回滚零残留）；逐人确定性判定链覆盖已关联幂等（A）、手机号冲突/歧义、C 态待本人验证关联、B 策略自动建号（随机不可登录初始密码、`source=directory_provision`）；手机号统一 +86 归一，不修改任何既有账号 `mobile`；同手机号并发开通收敛为明确冲突结果，不再 500、不产生重复账号。
+- **组织成员角色来源模型（P06）**：新增迁移 00000320 `organization_member_role_source`，目录同步的成员角色带来源归属——`ibs_` 集成源可授 `admin`（缺省 `member`），application 源授 `admin` 显式拒绝（400），任何 OA 输入不可写入 `owner`（不触碰 `organization.owner_id` 与 Owner Claim 流程）。
+- **企业用户通知**：新增迁移 00000321、`GET /api/v1/user/enterprise_notices` 与 `POST /api/v1/user/enterprise_notices/confirm`——登录通知下发、用户确认后回执、存量管理员补偿与 P10 监控规则。
+
 ---
 
 ## [1.0.0-alpha.86] - 2026-12-06
