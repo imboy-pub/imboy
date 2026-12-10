@@ -126,34 +126,42 @@ offline(Req0, State) ->
 journal_offline(Req, #{current_uid := Uid} = State, Auth, Did) ->
     {ok, RequestedLimit} = elib_param:int(limit, Req, 1000),
     Limit = max(1, min(RequestedLimit, 1000)),
-    Token = proplists:get_value(<<"c2g_cursor">>, cowboy_req:parse_qs(Req), <<>>),
-    case msg_journal_c2g_offline:page(Auth, Token, Limit) of
-        {ok, Page} ->
-            elib_response:success(Req, journal_offline_response(Req, Uid, Did, Limit, Page));
+    Query = cowboy_req:parse_qs(Req),
+    C2cCursor = proplists:get_value(<<"c2c_cursor">>, Query),
+    C2gCursor = proplists:get_value(<<"c2g_cursor">>, Query, <<>>),
+    case journal_message_pages(Auth, C2cCursor, C2gCursor, Limit) of
+        {ok, Pages} ->
+            elib_response:success(Req, journal_offline_response(Req, Uid, Did, Limit, Pages));
         {error, invalid_cursor} ->
             elib_response:error(Req, <<"invalid_offline_cursor">>, ?ERR_BAD_REQUEST);
         {error, unavailable} ->
             offline_unavailable(Req, Uid, Did, State)
     end.
 
-journal_offline_response(Req, Uid, Did, Limit, Page) ->
+journal_message_pages(Auth, C2cCursor, C2gCursor, Limit) ->
+    case msg_journal_c2c_offline:page(Auth, C2cCursor, Limit) of
+        {ok, C2c} ->
+            case msg_journal_c2g_offline:page(Auth, C2gCursor, Limit) of
+                {ok, C2g} -> {ok, #{<<"c2c">> => C2c, <<"c2g">> => C2g}};
+                Error -> Error
+            end;
+        Error ->
+            Error
+    end.
+
+journal_offline_response(Req, Uid, Did, Limit, Pages) ->
     case healthz_handler:probe_db(#{take_conn_timeout_ms => 100, query_timeout_ms => 100}) of
-        true -> journal_offline_with_pg_sections(Req, Uid, Did, Limit, Page);
-        false -> journal_only_response(Page)
+        true ->
+            {ok, LastAt} = elib_param:int(s2c_last_msg_at, Req, 0),
+            try messaging_logic:offline_s2c_section(Uid, Did, Limit, LastAt) of
+                Page -> Pages#{<<"s2c">> => Page}
+            catch
+                error:{offline_read_failed, _} -> Pages#{<<"unavailable_types">> => [<<"s2c">>]};
+                error:{offline_count_failed, _} -> Pages#{<<"unavailable_types">> => [<<"s2c">>]}
+            end;
+        false ->
+            Pages#{<<"unavailable_types">> => [<<"s2c">>]}
     end.
-
-journal_offline_with_pg_sections(Req, Uid, Did, Limit, Page) ->
-    {ok, C2C} = elib_param:int(c2c_last_msg_at, Req, 0),
-    {ok, S2C} = elib_param:int(s2c_last_msg_at, Req, 0),
-    try
-        messaging_logic:offline(Uid, Limit, C2C, 0, S2C, Did, {journal, Page})
-    catch
-        error:{offline_read_failed, _} -> journal_only_response(Page);
-        error:{offline_count_failed, _} -> journal_only_response(Page)
-    end.
-
-journal_only_response(Page) ->
-    #{<<"c2g">> => Page, <<"unavailable_types">> => [<<"c2c">>, <<"s2c">>]}.
 
 offline_for_device(Req0, State, TrustedDid) ->
     case maps:get(current_uid, State, undefined) of
@@ -237,26 +245,34 @@ offline_ack(Req0, State) ->
             )
     end.
 
+offline_ack_for_device(
+    Req0,
+    #{current_did := Bound, journal_http_auth := Auth},
+    Uid,
+    <<"c2c">>,
+    MsgIds,
+    Did
+) when
+    is_binary(Bound),
+    Bound =/= <<>>,
+    (Did =:= Bound orelse Did =:= <<>>),
+    is_map(Auth),
+    map_get(current_uid, Auth) =:= Uid,
+    map_get(auth_did, Auth) =:= Bound
+->
+    wal_offline_ack(Req0, <<"c2c">>, MsgIds, msg_journal_c2c_device_ack:batch_ack(MsgIds, Auth));
+offline_ack_for_device(Req0, #{journal_http_auth := _}, _Uid, <<"c2c">>, _MsgIds, _Did) ->
+    elib_response:error_with_status(
+        Req0, 400, <<"Invalid message device">>, ?ERR_BAD_REQUEST
+    );
 offline_ack_for_device(Req0, #{current_did := Bound} = State, Uid, <<"c2g">>, MsgIds, Did) when
     is_binary(Bound), Bound =/= <<>>, (Did =:= Bound orelse Did =:= <<>>)
 ->
     case maps:get(journal_http_auth, State, undefined) of
         #{current_uid := Uid, auth_did := Bound} = Identity ->
-            case msg_journal_c2g_device_ack:batch_ack(MsgIds, Identity) of
-                {ok, Count} ->
-                    elib_response:success(Req0, #{
-                        <<"msg">> => <<"offline_messages_acknowledged">>,
-                        <<"type">> => <<"c2g">>,
-                        <<"processed_count">> => Count,
-                        <<"msg_ids_count">> => length(MsgIds)
-                    });
-                {error, invalid_batch} ->
-                    elib_response:error_with_status(
-                        Req0, 400, <<"invalid_ack_batch">>, ?ERR_BAD_REQUEST
-                    );
-                {error, unavailable} ->
-                    cowboy_req:reply(503, Req0)
-            end;
+            wal_offline_ack(
+                Req0, <<"c2g">>, MsgIds, msg_journal_c2g_device_ack:batch_ack(MsgIds, Identity)
+            );
         _ ->
             cowboy_req:reply(503, Req0)
     end;
@@ -278,6 +294,18 @@ offline_ack_for_device(Req0, _State, CurrentUid, Type, MsgIds, Did) ->
         {error, Reason} ->
             elib_response:error(Req0, Reason)
     end.
+
+wal_offline_ack(Req, Type, MsgIds, {ok, Count}) ->
+    elib_response:success(Req, #{
+        <<"msg">> => <<"offline_messages_acknowledged">>,
+        <<"type">> => Type,
+        <<"processed_count">> => Count,
+        <<"msg_ids_count">> => length(MsgIds)
+    });
+wal_offline_ack(Req, _Type, _MsgIds, {error, invalid_batch}) ->
+    elib_response:error_with_status(Req, 400, <<"invalid_ack_batch">>, ?ERR_BAD_REQUEST);
+wal_offline_ack(Req, _Type, _MsgIds, {error, unavailable}) ->
+    cowboy_req:reply(503, Req).
 
 %% Web 不可省略设备退化为按 UID ACK，也不可自报其它设备。
 message_device(ClientDid, #{jwt_purpose := web_human, current_did := Did}) when

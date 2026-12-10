@@ -13,6 +13,52 @@ clock_bounds_test() ->
     %% Even a wall clock rolled back to the very first valid millisecond cannot extend it.
     ?assertError({deny, expired}, msg_journal_auth_lease:check_time(Claims, 1000, -100)).
 
+long_grant_ra_window_test() ->
+    Start = 1000000,
+    End = Start + 3600000,
+    Grant = #{
+        aud => session,
+        tenant => <<"T">>,
+        actor => 17,
+        device => <<"D">>,
+        session => <<"S">>,
+        versions => #{actor => 1, device => 1, session => 1},
+        issued_at_ms => Start,
+        expires_at_ms => End
+    },
+    Device = {device, <<"T">>, 17, <<"D">>},
+    Fences = #{
+        {user, <<"T">>, 17} => {1, active},
+        Device => {1, active},
+        {session, <<"T">>, 17, <<"S">>} => {1, active}
+    },
+    Active = #{lease_fences => Fences},
+    Revoked = #{lease_fences => Fences#{Device => {2, revoked}}},
+    Claims = #{proof => Grant, access_expires_at => End div 1000, until_mono => 3600000},
+    lists:foreach(
+        fun(Age) ->
+            Now = Start + Age,
+            ?assertEqual(ok, msg_journal_auth_lease:check_time(Claims, Now, Age)),
+            Proof = msg_journal_auth_lease:ra_proof(Grant, Now),
+            #{issued_at_ms := I, expires_at_ms := E} = Proof,
+            ?assert(I >= Start andalso I =< Now),
+            ?assert(E > Now andalso E =< End andalso E - I =< 1800000),
+            ?assertEqual(
+                ok, imboy_journal_lease:check(session, Proof, #{system_time => Now}, Active)
+            ),
+            ?assertEqual(
+                {error, lease_fence_mismatch},
+                imboy_journal_lease:check(session, Proof, #{system_time => Now}, Revoked)
+            ),
+            ?assertEqual(
+                {error, lease_expired},
+                imboy_journal_lease:check(session, Proof, #{system_time => End}, Active)
+            )
+        end,
+        [0, 1200000, 1799999, 1800000, 3000000, 3599999]
+    ),
+    ?assertError({deny, expired}, msg_journal_auth_lease:check_time(Claims, End, 3599999)).
+
 version_and_signature_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun version_and_signature/0) end}.
 
@@ -27,8 +73,12 @@ version_and_signature() ->
         ]},
         {imboy_journal, [
             {check_session_lease, 2, fun
-                (#{versions := VV}, _) when VV =:= V -> {ok, ok, leader};
-                (_, _) -> {ok, {error, lease_fence_mismatch}, leader}
+                (#{versions := VV, issued_at_ms := I, expires_at_ms := E}, _) when
+                    VV =:= V, E - I =< 1800000
+                ->
+                    {ok, ok, leader};
+                (_, _) ->
+                    {ok, {error, lease_fence_mismatch}, leader}
             end},
             {ensure_lease_versions, 3, fun(session, #{actor := 17}, _) ->
                 {ok, {ok, V}, leader}
@@ -63,11 +113,7 @@ version_and_signature() ->
                 {ok, Slice} = msg_journal_auth_lease:verify(LongLease, LongState, P),
                 Start = maps:get(issued_at_ms, Grant),
                 ?assertEqual(Start + Ttl * 1000, maps:get(expires_at_ms, Grant)),
-                %% The verified slice keeps the issued window end-to-end: the
-                %% machine revalidates signature/fences/time per command, and
-                %% clipping it to a wall-clock bucket (the old contract) killed
-                %% sender liveness at the bucket boundary during PG outages.
-                ?assertEqual(Start + Ttl * 1000, maps:get(expires_at_ms, Slice)),
+                ?assertEqual(Start + min(Ttl, 1800) * 1000, maps:get(expires_at_ms, Slice)),
                 ?assertEqual(V, maps:get(versions, Slice))
             end,
             [600, 3600, 7200, 36000]

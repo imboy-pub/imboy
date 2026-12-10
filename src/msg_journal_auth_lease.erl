@@ -8,7 +8,7 @@ check (or append) before acting. Issuance never registers or revives a fence.
 -on_load(init/0).
 
 -ifdef(TEST).
--export([check_time/3]).
+-export([check_time/3, ra_proof/2]).
 -endif.
 
 -define(MAX_INT, 16#7fffffffffffffff).
@@ -323,16 +323,17 @@ check_time(
         expired
     ).
 
-%% A PG-authorized grant has one immutable deadline. The machine revalidates
-%% the signature, the fences and the time window on every command, so the
-%% signed window stays exactly what the deployment's journal_lease_ttl_seconds
-%% declared at issuance. Re-bucketing the window to a wall-clock interval (the
-%% pre-relay behaviour) silently clipped the configured TTL to the current
-%% 30-minute wall-clock bucket and dead-ended every sender at the bucket
-%% boundary during a PostgreSQL outage, when re-issuing needs the very PG
-%% that is down.
-ra_proof(#{issued_at_ms := _I, expires_at_ms := _E} = Proof, _Wall) ->
-    Proof.
+%% Derive a bounded Ra proof from the already authenticated PG grant.
+%% The original grant retains its absolute and monotonic deadlines. The
+%% overlap tolerates clock skew without moving issuance before the grant.
+ra_proof(#{issued_at_ms := Issued, expires_at_ms := Expires} = Proof, Wall) ->
+    case Expires - Issued =< ?RA_PROOF_MS of
+        true ->
+            Proof;
+        false ->
+            Start = max(Issued, Wall - ?MAX_SKEW_MS),
+            Proof#{issued_at_ms => Start, expires_at_ms => min(Expires, Start + ?RA_PROOF_MS)}
+    end.
 
 active(#{aud := Aud} = Proof, Timeout) ->
     Result =

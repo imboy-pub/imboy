@@ -407,6 +407,8 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
             true;
         <<"c2gack:", _/binary>> ->
             true;
+        <<"c2cack:", _/binary>> ->
+            true;
         <<"devack:", _/binary>> ->
             true;
         %% PG30-S2C-DELETE：`s2cdel:{source}` 承载受控删除意图

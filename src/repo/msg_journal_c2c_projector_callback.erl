@@ -11,6 +11,8 @@ M08 event-type routing: `c2c:` partitions keep the message staging projection
 `sync.device_ack.v1` events into public.device_sync_cursor with a monotonic
 CAS UPSERT. Decode failures on the devack lane are isolated (WARN + skip) and
 never halt the message projection lane sharing this consumer.
+The `c2cack:` lane projects exact per-device receipts in the checkpoint
+transaction. A malformed receipt aborts the batch.
 PG30-ACTIONS-24H: `act:{uid}:{peer}` partitions (message.c2c.action.v1)
 dispatch to msg_journal_c2c_action_projection, which folds read/ack actions
 into the existing PG read models (idempotent DS replay) with the same
@@ -29,19 +31,23 @@ project_batch(ConsumerId, Partition, Events) when
 ->
     case Partition of
         <<"c2g:", _/binary>> ->
-            project_c2g_batch(
+            project_ordered_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_projection:project/4
             );
+        <<"c2cack:", _/binary>> ->
+            project_ordered_batch(
+                ConsumerId, Partition, Events, fun msg_journal_c2c_device_receipt:project/4
+            );
         <<"c2gack:", _/binary>> ->
-            project_c2g_batch(
+            project_ordered_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_device_receipt:project/4
             );
         <<"c2gact:", _/binary>> ->
-            project_c2g_batch(
+            project_ordered_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_action_projection:project/4
             );
         <<"c2gctl:", _/binary>> ->
-            project_c2g_batch(
+            project_ordered_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_control_projection:project/4
             );
         %% PG30-ACTIONS-24H（freeze v1 §6 统一）：act:{uid}:{peer} 分区承载
@@ -56,7 +62,7 @@ project_batch(ConsumerId, Partition, Events) when
         %% PG30-S2C-DELETE：受控删除意图在投影事务内删掉业务行，与 checkpoint
         %% 同批提交——批次确认前被删的行必须已经不存在。
         <<"s2cdel:", _/binary>> ->
-            project_c2g_batch(
+            project_ordered_batch(
                 ConsumerId,
                 Partition,
                 Events,
@@ -92,7 +98,7 @@ project_c2c_batch(ConsumerId, Partition, Events) ->
         end)
     ).
 
-project_c2g_batch(ConsumerId, Partition, Events, Project) ->
+project_ordered_batch(ConsumerId, Partition, Events, Project) ->
     Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(
         elib_pg:with_tx(fun(Conn) ->

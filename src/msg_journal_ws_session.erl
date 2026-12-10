@@ -14,6 +14,7 @@ Journal notifications. A heartbeat does not grant permission to send a message.
     reconnect/1,
     issuer_proof/2,
     proof/1,
+    same_authority/2,
     group_text_proof/1
 ]).
 
@@ -237,7 +238,8 @@ check_offline(State) ->
         case imboy_journal:check_session_lease(Proof, Timeout) of
             {ok, ok, _Leader} ->
                 %% Include the quorum wait in the local absolute/monotonic expiry.
-                {ok, Proof} = proof(State),
+                {ok, CurrentProof} = proof(State),
+                true = same_authority(Proof, CurrentProof),
                 {active, State#{journal_restricted => true}};
             _ ->
                 unavailable
@@ -247,6 +249,12 @@ check_offline(State) ->
             logger:warning("Journal session lease check failed: ~p:~p", [Class, Reason]),
             unavailable
     end.
+
+%% Reverification can slide the Ra time window while retaining the same fences.
+-spec same_authority(map(), map()) -> boolean().
+same_authority(First, Current) ->
+    TimeFields = [issued_at_ms, expires_at_ms],
+    maps:without(TimeFields, First) =:= maps:without(TimeFields, Current).
 
 enabled(State) ->
     surface_enabled(State) andalso

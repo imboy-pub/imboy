@@ -110,7 +110,7 @@ a_group_without_messages_still_replays_its_actions_test() ->
     ?assertEqual(<<"group-action:x">>, maps:get(<<"journal_event_id">>, Row)),
     %% The lane is part of the token: a `c2gact:` position must never be replayed
     %% as a `c2g:` position.
-    ?assertEqual(<<"walact:0:0">>, maps:get(<<"next_cursor">>, Page)),
+    ?assertEqual(<<"wal:0:0">>, maps:get(<<"next_cursor">>, Page)),
     ?assertEqual(false, maps:get(<<"has_more">>, Page)),
     cleanup(ok).
 
@@ -124,7 +124,7 @@ an_acknowledged_action_is_not_resent_test() ->
     expect_action_gate(acknowledged),
     {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"wal:0:0">>, 10),
     ?assertEqual([], maps:get(<<"list">>, Page)),
-    ?assertEqual(<<"walact:0:0">>, maps:get(<<"next_cursor">>, Page)),
+    ?assertEqual(<<"wal:0:0">>, maps:get(<<"next_cursor">>, Page)),
     cleanup(ok).
 
 an_action_page_resumes_at_its_own_position_test() ->
@@ -143,20 +143,74 @@ an_action_page_resumes_at_its_own_position_test() ->
     ?assertEqual(true, maps:get(<<"has_more">>, Page)),
     cleanup(ok).
 
-an_exhausted_budget_still_points_at_the_action_lane_test() ->
+a_saved_terminal_action_cursor_restarts_message_discovery_test() ->
     setup(),
-    expect_proof(),
-    expect_lease(),
-    expect_no_messages(),
-    expect_action_ranges([]),
-    expect_events([]),
-    {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"wal:0:0">>, 10),
-    %% Nothing to send anywhere, but the next poll must still be able to look at
-    %% the action log rather than silently declaring the replay complete.
-    ?assertEqual([], maps:get(<<"list">>, Page)),
-    ?assertEqual(<<"walact:0:0">>, maps:get(<<"next_cursor">>, Page)),
-    ?assertEqual(false, maps:get(<<"has_more">>, Page)),
-    cleanup(ok).
+    try
+        expect_proof(),
+        expect_lease(),
+        expect_no_messages(),
+        expect_action_ranges([]),
+        {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"walact:0:0">>, 10),
+        ?assertEqual(1, meck:num_calls(imboy_journal, group_replay_ranges, 2)),
+        ?assertEqual(<<"wal:0:0">>, maps:get(<<"next_cursor">>, Page)),
+        ?assertEqual(false, maps:get(<<"has_more">>, Page))
+    after
+        cleanup(ok)
+    end.
+
+a_full_message_page_continues_into_actions_test() ->
+    setup(),
+    try
+        expect_proof(),
+        expect_lease(),
+        meck:expect(imboy_journal, group_replay_ranges, 2, fun(_, _) ->
+            {ok, {ok, [{?GROUP, ?EPOCH, 1, 1}]}, ?LEADER}
+        end),
+        expect_events([
+            #{
+                schema_version => 1,
+                accepted_at_ms => 1000,
+                event_id => <<"c2g:m">>,
+                payload => jsone:encode(#{
+                    <<"group_id">> => ?GROUP,
+                    <<"from_id">> => ?UID,
+                    <<"msg_id">> => <<"m">>,
+                    <<"created_at">> => 1000,
+                    <<"sender_did">> => <<"sender">>,
+                    <<"text">> => <<"hi">>
+                })
+            }
+        ]),
+        meck:expect(imboy_journal, check_group_replay, 5, fun(_, _, _, _, _) ->
+            {ok, {ok, pending, 1}, ?LEADER}
+        end),
+        {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"wal:0:0">>, 1),
+        ?assertMatch(
+            #{
+                <<"total">> := 1,
+                <<"next_cursor">> := <<"walact:start">>,
+                <<"has_more">> := true
+            },
+            Page
+        )
+    after
+        cleanup(ok)
+    end.
+
+an_action_start_cursor_resumes_without_rescanning_messages_test() ->
+    setup(),
+    try
+        expect_proof(),
+        expect_lease(),
+        expect_no_messages(),
+        expect_action_ranges([]),
+        {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"walact:start">>, 10),
+        ?assertEqual(0, meck:num_calls(imboy_journal, group_replay_ranges, 2)),
+        ?assertEqual(1, meck:num_calls(imboy_journal, group_action_replay_ranges, 2)),
+        ?assertEqual(<<"wal:0:0">>, maps:get(<<"next_cursor">>, Page))
+    after
+        cleanup(ok)
+    end.
 
 an_invalid_cursor_is_rejected_test() ->
     setup(),
