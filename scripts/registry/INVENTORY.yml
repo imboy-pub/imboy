@@ -424,6 +424,12 @@
   purpose: "contract gate 路由源提取 helper"
   evidence: "check_rest_contract_coverage.sh; 自身测试"
 
+- path: scripts/checks/contracts/verify_flutter_contract_evidence.py
+  category: core
+  disposition: keep
+  purpose: "核验 Flutter Proto 与错误码收据是否绑定到精确候选"
+  evidence: ".github/workflows/contract-gate.yml"
+
 - path: scripts/checks/features/check_feature_architecture.sh
   category: core
   disposition: keep
@@ -2845,6 +2851,12 @@
   purpose: "目标模块/迁移/脚本的 unittest（无 CI 入口，建议接线 quality.yml）"
   evidence: "zero-ref；目标在仓"
   notes: "unwired-unittest"
+
+- path: test/scripts/imboy/test_verify_flutter_contract_evidence.py
+  category: core
+  disposition: keep
+  purpose: "Flutter 合同收据候选绑定与拒绝语义回归"
+  evidence: ".github/workflows/contract-gate.yml"
 
 - path: test/scripts/imboy/verify_community_images_test.sh
   category: acceptance
