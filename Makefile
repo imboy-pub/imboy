@@ -266,7 +266,7 @@ CT_OPTS += -erl_args $(CT_ERL_ARGS)
 
 # REST 测试使用隔离数据库与随机 HTTP 端口；凭据来自 REST_*/IMBOY_* 环境。
 REST_PG_PORT ?= 4323
-.PHONY: rest-api-test rest-contract-check s2c-inventory-check
+.PHONY: rest-api-test rest-contract-check s2c-inventory-check wal-switch-check
 rest-api-test:
 	@REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
 
@@ -278,6 +278,12 @@ rest-contract-check:
 # declared as a dynamic emitter instead of becoming a silent blind spot.
 s2c-inventory-check:
 	@python3 scripts/checks/contracts/check_s2c_action_inventory.py
+
+# PG30 owner rule (2026-12-10): no switch like imboy.c2g_action_wal=true may
+# return; write paths are chosen by cutover records + the pre-start backfill and
+# startup health gate, never by a runtime flag.
+wal-switch-check:
+	@python3 scripts/checks/reliability/check_wal_only_switches.py .
 
 FEATURE_SMOKE_BASE_URL ?=
 FEATURE_SMOKE_PUBLIC_PATH ?= /v1/app/features

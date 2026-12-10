@@ -224,6 +224,12 @@ jobs:
           python3 -m unittest discover -s test/scripts -p test_s2c_action_inventory.py -v
           python3 scripts/checks/reliability/check_inventory.py . docs/reference/engineering/s2c-actions.tsv
 
+      - name: Check PG30 WAL-only lane has no runtime switch
+        if: matrix.otp == '29'
+        run: |
+          python3 -m unittest discover -s test/scripts -p test_wal_only_switches.py -v
+          python3 scripts/checks/reliability/check_wal_only_switches.py .
+
       - name: Check fixture environment restoration (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
 
