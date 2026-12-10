@@ -6,13 +6,13 @@
 %% skip semantics. check/3 also runs the identical assertions against three
 %% connections to an explicitly prepared inttest_ database (target-SQL evidence).
 %% SQL, transaction boundaries, membership writes and generation rows are real.
-%% Only connection routing, the post-commit cache notification and a barrier
-%% after the real generation-close statement are intercepted.
+%% Only connection routing, the post-commit cache invalidation and barriers
+%% after real membership changes are intercepted.
 -define(OWNER, 99013001).
 -define(INVITER, 99013002).
 -define(JOINER, 99013003).
--define(JOINER2, 99013004).
--define(GROUPS, [99013011, 99013012, 99013013, 99013014]).
+-define(SECOND_JOINER, 99013004).
+-define(GROUPS, [99013011, 99013012, 99013013, 99013014, 99013015, 99013016, 99013018]).
 -define(CONNECTION, {?MODULE, connection}).
 -define(BARRIER, {?MODULE, barrier}).
 
@@ -71,7 +71,10 @@ check(Observer, A, B) ->
             race(Observer, A, B, 99013011, invite),
             race(Observer, A, B, 99013012, public),
             race(Observer, A, B, 99013013, enterprise_remove),
-            capacity_race(Observer, A, B, 99013014),
+            capacity_race(Observer, A, B, 99013014, member_ds),
+            capacity_api_batch(Observer, A, 99013015),
+            capacity_race(Observer, A, B, 99013016, enterprise_repo),
+            capacity_race(Observer, A, B, 99013018),
             ok
         after
             unload_hooks(),
@@ -121,10 +124,24 @@ install_hooks() ->
             _ -> ok
         end,
         Result
-    end).
+    end),
+    install_request_hooks().
+
+install_request_hooks() ->
+    meck:new(elib_param, [passthrough, no_link]),
+    meck:expect(elib_param, post, fun(#{test_values := Values}) -> Values end),
+    meck:new(imboy_rate_limit, [passthrough, no_link]),
+    meck:expect(imboy_rate_limit, check, fun(three_second_once, {group_member, ?OWNER}) ->
+        {ok, 99, 1000}
+    end),
+    meck:new(elib_response, [passthrough, no_link]),
+    meck:expect(elib_response, success, fun(Req, Payload, _) -> Req#{code => 0, payload => Payload} end),
+    meck:expect(elib_response, error, fun(Req, Msg) -> Req#{code => 1, error => Msg} end),
+    meck:expect(elib_response, error, fun(Req, Msg, Code) -> Req#{code => Code, error => Msg} end).
 
 unload_hooks() ->
-    [meck:unload(M) || M <- [elib_pg, group_ds, pooler], lists:member(M, meck:mocked())],
+    [meck:unload(M) || M <- [elib_response, imboy_rate_limit, elib_param, elib_pg, group_ds, pooler],
+        lists:member(M, meck:mocked())],
     ok.
 
 race(Observer, A, B, Gid, Mode) ->
@@ -164,6 +181,135 @@ race(Observer, A, B, Gid, Mode) ->
     after
         element(1, Leaving) ! {Ref, release},
         stop_worker(Leaving)
+    end.
+
+%% Two different users contend for the final slot. The second must actually
+%% wait for the first transaction's group lock, then count its committed row.
+capacity_race(Observer, A, B, Gid, FirstPath) ->
+    rows(Observer, <<"UPDATE public.\"group\" SET member_max=3 WHERE id=$1">>, [Gid]),
+    Parent = self(),
+    Ref = make_ref(),
+    [#{<<"pid">> := APid}] = rows(A, <<"SELECT pg_backend_pid() AS pid">>, []),
+    [#{<<"pid">> := BPid}] = rows(B, <<"SELECT pg_backend_pid() AS pid">>, []),
+    Options = #{invite_issuer => ?OWNER},
+    First = worker(A, Parent, Ref, fun(C) ->
+        Joined = case FirstPath of
+            member_ds -> group_member_ds:join_group(C, <<"invite">>, ?JOINER, Gid, Options);
+            enterprise_repo ->
+                enterprise_group_repo:activate_member_tx(C, Gid, ?JOINER, 1, <<"enterprise_oa">>)
+        end,
+        ?assertEqual(first_capacity_result(FirstPath), Joined),
+        Parent ! {Ref, joined_before_commit},
+        receive {Ref, release} -> ok after 10000 -> error(capacity_barrier_timeout) end,
+        Joined
+    end),
+    try
+        receive {Ref, joined_before_commit} -> ok after 10000 -> error(capacity_barrier_missing) end,
+        Second = worker(B, Parent, Ref, fun(C) ->
+            group_member_ds:join_group(C, <<"invite">>, ?SECOND_JOINER, Gid, Options)
+        end),
+        try
+            wait_group_lock(Observer, APid, BPid, 250),
+            element(1, First) ! {Ref, release},
+            ?assertEqual(first_capacity_result(FirstPath), result(First, Ref)),
+            ?assertEqual({error, group_capacity_reached}, result(Second, Ref))
+        after
+            element(1, First) ! {Ref, release},
+            stop_worker(Second)
+        end
+    after
+        element(1, First) ! {Ref, release},
+        stop_worker(First)
+    end,
+    ?assertEqual([#{<<"member_count">> => 3}],
+        rows(Observer, <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid])),
+    ?assertEqual([#{<<"count">> => 3}], rows(Observer,
+        <<"SELECT count(*) FROM public.group_member WHERE group_id=$1 AND status=1">>, [Gid])),
+    ?assertEqual([], rows(Observer,
+        <<"SELECT id FROM public.group_member WHERE group_id=$1 AND user_id=$2">>,
+        [Gid, ?SECOND_JOINER])),
+    ?assertEqual([], rows(Observer,
+        <<"SELECT id FROM public.group_member_generation WHERE group_id=$1 AND user_id=$2">>,
+        [Gid, ?SECOND_JOINER])),
+
+    %% A stale cached counter cannot open a slot in a full group.
+    rows(Observer, <<"UPDATE public.\"group\" SET member_count=0 WHERE id=$1">>, [Gid]),
+    ?assertEqual({error, group_capacity_reached},
+        join_result(A, Gid, ?SECOND_JOINER, Options)),
+    ?assertEqual({error, group_capacity_reached},
+        activation_result(A, Gid, ?SECOND_JOINER, 1)),
+    rows(Observer, <<"UPDATE public.\"group\" SET member_count=3 WHERE id=$1">>, [Gid]),
+
+    %% An already-active member remains idempotent at capacity: no new row,
+    %% role change, generation, or duplicate after-commit cache invalidation.
+    MemberSql = <<"SELECT id,role,join_mode,status,created_at,updated_at FROM public.group_member "
+        "WHERE group_id=$1 AND user_id=$2">>,
+    Before = rows(Observer, MemberSql, [Gid, ?JOINER]),
+    CacheInvalidations = meck:num_calls(group_ds, join, [?JOINER, Gid]),
+    ?assertEqual({ok, 0}, join_result(A, Gid, ?JOINER, Options#{role => 3})),
+    ?assertEqual({ok, false}, activation_result(A, Gid, ?JOINER, 3)),
+    ?assertEqual(Before, rows(Observer, MemberSql, [Gid, ?JOINER])),
+    ?assertEqual(CacheInvalidations, meck:num_calls(group_ds, join, [?JOINER, Gid])),
+    ?assertEqual([#{<<"generation_no">> => 1, <<"start_seq">> => 11, <<"end_seq">> => null}],
+        rows(Observer, <<"SELECT generation_no,start_seq,end_seq FROM public.group_member_generation "
+            "WHERE group_id=$1 AND user_id=$2">>, [Gid, ?JOINER])).
+
+first_capacity_result(member_ds) -> {ok, 3};
+first_capacity_result(enterprise_repo) -> {ok, true}.
+
+join_result(C, Gid, Uid, Options) ->
+    Ref = make_ref(),
+    Worker = worker(C, self(), Ref, fun(Conn) ->
+        group_member_ds:join_group(Conn, <<"invite">>, Uid, Gid, Options)
+    end),
+    try result(Worker, Ref) after stop_worker(Worker) end.
+
+activation_result(C, Gid, Uid, Role) ->
+    Ref = make_ref(),
+    Worker = worker(C, self(), Ref, fun(Conn) ->
+        enterprise_group_repo:activate_member_tx(Conn, Gid, Uid, Role, <<"enterprise_oa">>)
+    end),
+    try result(Worker, Ref) after stop_worker(Worker) end.
+
+%% Exercise the actual HTTP handler orchestration with real SQL/transactions.
+%% A mixed batch exceeding capacity must roll back the earlier successful insert.
+capacity_api_batch(Observer, Conn, Gid) ->
+    rows(Observer, <<"UPDATE public.\"group\" SET member_max=3 WHERE id=$1">>, [Gid]),
+    CacheInvalidations = meck:num_calls(group_ds, join, 2),
+    Failed = request_join(Conn, Gid, [?INVITER, ?JOINER, ?SECOND_JOINER]),
+    ?assertEqual(409, maps:get(code, Failed)),
+    ?assertEqual([#{<<"member_count">> => 2}],
+        rows(Observer, <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid])),
+    ?assertEqual([], rows(Observer,
+        <<"SELECT id FROM public.group_member WHERE group_id=$1 AND user_id=ANY($2::bigint[])">>,
+        [Gid, [?JOINER, ?SECOND_JOINER]])),
+    ?assertEqual([], rows(Observer,
+        <<"SELECT id FROM public.group_member_generation WHERE group_id=$1 AND user_id=ANY($2::bigint[])">>,
+        [Gid, [?JOINER, ?SECOND_JOINER]])),
+    ?assertEqual(CacheInvalidations, meck:num_calls(group_ds, join, 2)),
+    Joined = request_join(Conn, Gid, [?INVITER, ?JOINER, ?JOINER]),
+    ?assertEqual(0, maps:get(code, Joined)),
+    Cards = maps:get(<<"member_list">>, maps:get(payload, Joined)),
+    ?assertEqual([?INVITER, ?JOINER], lists:sort([maps:get(<<"user_id">>, M) || M <- Cards])),
+    ?assertEqual([#{<<"member_count">> => 3}],
+        rows(Observer, <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid])),
+    ?assertEqual(CacheInvalidations + 1, meck:num_calls(group_ds, join, 2)),
+    ?assertEqual(0, maps:get(code, request_join(Conn, Gid, [?JOINER]))),
+    ?assertEqual(CacheInvalidations + 1, meck:num_calls(group_ds, join, 2)),
+    ?assertEqual(409, maps:get(code, request_join(Conn, Gid, [?SECOND_JOINER]))).
+
+request_join(Conn, Gid, Uids) ->
+    Previous = put(?CONNECTION, Conn),
+    try
+        Req = #{test_values => #{<<"gid">> => Gid, <<"member_uids">> => Uids,
+            <<"join_mode">> => <<"invite">>}},
+        {ok, Result, _} = group_member_handler:init(Req, #{action => join, current_uid => ?OWNER}),
+        Result
+    after
+        case Previous of
+            undefined -> erase(?CONNECTION);
+            _ -> put(?CONNECTION, Previous)
+        end
     end.
 
 worker(C, Parent, Ref, Work) ->
@@ -206,6 +352,7 @@ wait_group_lock(C, APid, BPid, Attempts) ->
 %% lock serializes them; the second transaction must see the first commit's
 %% authoritative membership count and fail closed.
 capacity_race(Observer, A, B, Gid) ->
+    rows(Observer, <<"UPDATE public.\"group\" SET member_max=3 WHERE id=$1">>, [Gid]),
     Parent = self(),
     Ref = make_ref(),
     JoinA = worker(A, Parent, Ref, fun(C) ->
@@ -216,7 +363,7 @@ capacity_race(Observer, A, B, Gid) ->
     JoinB = worker(B, Parent, Ref, fun(C) ->
         Parent ! {Ref, ready, self()},
         receive {Ref, go} -> ok after 10000 -> error(capacity_start_timeout) end,
-        group_member_ds:join_group(C, <<"qrcode">>, ?JOINER2, Gid, #{invite_issuer => ?INVITER})
+        group_member_ds:join_group(C, <<"qrcode">>, ?SECOND_JOINER, Gid, #{invite_issuer => ?INVITER})
     end),
     receive {Ref, ready, _} -> ok after 10000 -> error(capacity_worker_a_not_ready) end,
     receive {Ref, ready, _} -> ok after 10000 -> error(capacity_worker_b_not_ready) end,
@@ -225,7 +372,7 @@ capacity_race(Observer, A, B, Gid) ->
     Results = [result(JoinA, Ref), result(JoinB, Ref)],
     [stop_worker(JoinA), stop_worker(JoinB)],
     ?assertEqual(1, length([ok || {ok, _} <- Results])),
-    ?assertEqual(1, length([full || {error, group_member_limit_reached} <- Results])),
+    ?assertEqual(1, length([full || {error, group_capacity_reached} <- Results])),
     ?assertEqual([#{<<"member_count">> => 3}],
         rows(Observer, <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid])),
     ?assertEqual(3, length(rows(Observer,
@@ -259,8 +406,8 @@ seed(C) ->
             "($1,'invite-lock-owner','synthetic','127.0.0.1','synthetic'),"
             "($2,'invite-lock-inviter','synthetic','127.0.0.1','synthetic'),"
             "($3,'invite-lock-joiner','synthetic','127.0.0.1','synthetic'),"
-            "($4,'invite-lock-joiner2','synthetic','127.0.0.1','synthetic')">>,
-            [?OWNER, ?INVITER, ?JOINER, ?JOINER2]),
+            "($4,'invite-lock-second-joiner','synthetic','127.0.0.1','synthetic')">>,
+            [?OWNER, ?INVITER, ?JOINER, ?SECOND_JOINER]),
         lists:foreach(fun(Gid) ->
             {Type, Limit} = case Gid of 99013012 -> {1, 1}; _ -> {2, 3} end,
             rows(C, <<"INSERT INTO public.\"group\"(id,owner_uid,creator_uid,title,type,join_limit,member_count) "
@@ -287,7 +434,8 @@ cleanup_rows(C) ->
     rows(C, <<"DELETE FROM public.msg_store_seq WHERE conv_key=ANY($1::varchar[])">>,
         [[<<"c2g:", (integer_to_binary(Gid))/binary>> || Gid <- ?GROUPS]]),
     rows(C, <<"DELETE FROM public.\"group\" WHERE id=ANY($1::bigint[])">>, [?GROUPS]),
-    rows(C, <<"DELETE FROM public.\"user\" WHERE id=ANY($1::bigint[])">>, [[?OWNER, ?INVITER, ?JOINER, ?JOINER2]]),
+    rows(C, <<"DELETE FROM public.\"user\" WHERE id=ANY($1::bigint[])">>,
+        [[?OWNER, ?INVITER, ?JOINER, ?SECOND_JOINER]]),
     ok.
 
 rows(C, Sql, Params) ->

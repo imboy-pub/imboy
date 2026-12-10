@@ -202,13 +202,10 @@ add(_, Uid, Type, MemberUids) ->
     end).
 
 join_initial_member(Conn, JoinMode, Uid, Gid) ->
-    %% join_group/5 的失败路径已统一 throw({abort_tx, Reason})（资格类失败与
-    %% upsert/统计 DB 失败同在 group_member_ds 内转 abort）——历史上此处
-    %% 曾因 6f61ae095 删防御分支导致 error 路径 badmatch（096327610），
-    %% 现失败语义由 join_group 内部 throw 完整保留，此处不再匹配不可达的
-    %% {error,_} 返回。
-    {ok, _} = group_member_logic:join_group(Conn, JoinMode, Uid, Gid, #{}),
-    ok.
+    case group_member_logic:join_group(Conn, JoinMode, Uid, Gid, #{}) of
+        {ok, _} -> ok;
+        {error, JoinError} -> elib_pg:abort({abort_tx, JoinError})
+    end.
 
 %% @doc 解散群组
 %% 解散指定群组，通知所有成员并清理相关数据

@@ -196,7 +196,7 @@ assignment_failure() ->
 assign(TaskId, [], _CurrentUid) when is_integer(TaskId), TaskId > 0 ->
     {error, <<"成员列表不能为空"/utf8>>, ?ERR_BAD_REQUEST};
 assign(TaskId, [_ | _] = UserIds, CurrentUid) when
-    is_integer(TaskId), TaskId > 0, is_integer(CurrentUid), CurrentUid > 0
+    is_integer(TaskId), TaskId > 0, is_list(UserIds), is_integer(CurrentUid), CurrentUid > 0
 ->
     assign_loaded_task(group_task_ds:find_by_id(TaskId), UserIds, CurrentUid);
 
@@ -216,7 +216,9 @@ assign_loaded_task({error, not_found}, _UserIds, _CurrentUid) ->
     {error, imboy_error:error_msg(?ERR_TASK_NOT_FOUND), ?ERR_TASK_NOT_FOUND}.
 
 assign_validated_task(Task, GroupId, UserIds) ->
-    case validate_assignees(GroupId, UserIds) of
+    %% Validate the creator and every target before the first assignment write.
+    CreatorId = maps:get(<<"creator_id">>, Task),
+    case validate_assignees(GroupId, [CreatorId | UserIds]) of
         ok ->
             TaskIdStr = maps:get(<<"task_id">>, Task, <<>>),
             assign_users(TaskIdStr, UserIds);

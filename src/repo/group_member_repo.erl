@@ -8,6 +8,7 @@
 -export([add/1]).
 -export([add/2]).
 -export([upsert_active/5]).
+-export([ensure_capacity_tx/3]).
 -export([find/3, find_result/3]).
 -export([find_tx/4, member_uids_tx/2]).
 -export([lock_inviter_tx/3, lock_public_join_policy_tx/2, ensure_join_capacity_tx/3]).
@@ -90,6 +91,33 @@ upsert_active(Conn, Gid, Uid, Role, JoinMode) ->
         {error, Reason} -> {error, Reason}
     end.
 
+%% Serialize membership activations on the authoritative group row and enforce DB member_max.
+-spec ensure_capacity_tx(any(), integer(), integer()) -> ok | {error, term()}.
+ensure_capacity_tx(Conn, Gid, Uid) ->
+    GroupTb = group_repo:tablename(),
+    MemberTb = tablename(),
+    GroupSql = <<"SELECT member_max FROM ", GroupTb/binary,
+        " WHERE id = $1 AND status = 1 FOR UPDATE">>,
+    case elib_pg:query(Conn, GroupSql, [Gid]) of
+        %% Defensive zero handling; the production CHECK requires member_max > 0.
+        {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max >= 0 ->
+            Sql = <<"SELECT COUNT(*) AS active_count, ",
+                "COUNT(*) FILTER (WHERE user_id = $2) AS self_count ",
+                "FROM ", MemberTb/binary, " WHERE group_id = $1 AND status = 1">>,
+            case elib_pg:query(Conn, Sql, [Gid, Uid]) of
+                {ok, [#{<<"active_count">> := Count, <<"self_count">> := SelfCount}]} ->
+                    case SelfCount > 0 orelse Count < Max of
+                        true -> ok;
+                        false -> {error, group_capacity_reached}
+                    end;
+                {error, Reason} -> {error, {group_capacity_check_failed, Reason}};
+                _ -> {error, group_capacity_check_failed}
+            end;
+        {ok, []} -> {error, group_not_found};
+        {error, Reason} -> {error, {group_capacity_lock_failed, Reason}};
+        _ -> {error, group_capacity_lock_failed}
+    end.
+
 %% @doc 查找群组成员
 %% @param Gid 群组ID
 %% @param Uid 用户ID
@@ -144,33 +172,10 @@ lock_public_join_policy_tx(Conn, Gid) ->
         [Gid]
     ).
 
-%% Capacity is checked in the transaction after the caller has locked the group row.
+%% Keep the existing entry point on the same active-membership capacity contract.
 -spec ensure_join_capacity_tx(pid(), integer(), integer()) -> ok | {error, term()}.
 ensure_join_capacity_tx(Conn, Gid, Uid) ->
-    GroupTb = group_repo:tablename(),
-    MemberTb = tablename(),
-    case elib_pg:query(
-        Conn,
-        <<"SELECT member_max FROM ", GroupTb/binary, " WHERE id = $1 AND status = 1">>,
-        [Gid]
-    ) of
-        {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max >= 0 ->
-            Sql = <<"SELECT COUNT(*) AS member_count, "
-                "COUNT(*) FILTER (WHERE user_id = $2) AS target_count FROM ",
-                MemberTb/binary, " WHERE group_id = $1 AND status > -1">>,
-            case elib_pg:query(Conn, Sql, [Gid, Uid]) of
-                {ok, [#{<<"member_count">> := Count, <<"target_count">> := TargetCount}]} ->
-                    case TargetCount > 0 orelse Count < Max of
-                        true -> ok;
-                        false -> {error, group_member_limit_reached}
-                    end;
-                {error, Reason} -> {error, Reason};
-                _ -> {error, invalid_capacity_result}
-            end;
-        {ok, []} -> {error, group_not_found};
-        {error, Reason} -> {error, Reason};
-        _ -> {error, invalid_group_capacity}
-    end.
+    ensure_capacity_tx(Conn, Gid, Uid).
 
 find_sql(Column) ->
     Tb = tablename(),

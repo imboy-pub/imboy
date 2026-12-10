@@ -150,6 +150,7 @@ cast_vote_single_choice_test_() ->
                 {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
                     {error, not_found}
                 end},
+                {'lock_open_vote_tx', 2, fun(_Conn, <<"vote123">>) -> ok end},
                 {'list_options_by_vote_id', 1, fun(_VoteId) ->
                     {ok, [
                         #{<<"option_id">> => <<"opt1">>},
@@ -187,6 +188,7 @@ cast_vote_multiple_choice_test_() ->
                 {'find_record_by_vote_and_user', 2, fun(_VoteId, _UserId) ->
                     {error, not_found}
                 end},
+                {'lock_open_vote_tx', 2, fun(_Conn, <<"vote123">>) -> ok end},
                 {'list_options_by_vote_id', 1, fun(_VoteId) ->
                     {ok, [
                         #{<<"option_id">> => <<"opt1">>},
@@ -340,6 +342,7 @@ update_vote_success_test_() ->
                         #{<<"option_id">> => <<"opt2">>}
                     ]}
                 end},
+                {'lock_open_record_vote_tx', 2, fun(_Conn, 3001) -> ok end},
                 {'update_record_tx', 3, fun(_Conn, _RecordId, _Data) ->
                     {ok, 1}
                 end}
@@ -409,6 +412,7 @@ cancel_vote_success_test_() ->
                 {'find_by_vote_id', 1, fun(_VoteId) ->
                     {ok, #{<<"status">> => 1, <<"end_at">> => null}}
                 end},
+                {'lock_open_record_vote_tx', 2, fun(_Conn, 3001) -> ok end},
                 {'delete_record_tx', 2, fun(_Conn, _RecordId) ->
                     {ok, 1}
                 end}
@@ -698,5 +702,102 @@ get_my_vote_not_voted_test_() ->
         fun() ->
             Result = group_vote_logic:get_my_vote(<<"vote123">>, 789),
             ?assertEqual({error, not_voted_yet}, Result)
+        end
+    ).
+
+
+cancel_vote_expired_returns_error_without_deleting_record_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_record_by_vote_and_user', 2, fun(_, _) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_) ->
+                    {ok, #{<<"status">> => 1, <<"end_at">> => <<"2025-01-01T00:00:00Z">>}}
+                end},
+                {'delete_record_tx', 2, fun(_, _) -> error(expired_vote_must_not_be_deleted) end}
+            ]},
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2026-01-01T00:00:00Z">> end},
+                {'rfc3339_to', 1, fun
+                    (<<"2025-01-01T00:00:00Z">>) -> 1000;
+                    (<<"2026-01-01T00:00:00Z">>) -> 2000
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual({error, vote_is_expired},
+                group_vote_logic:cancel_vote(<<"vote123">>, 789))
+        end
+    ).
+
+%% Concurrent close attempts are serialized by a status=1 compare-and-set in SQL.
+close_vote_race_returns_already_closed_test_() ->
+    ?WITH_MECKS(
+        [
+            {group_vote_repo, [
+                {'find_by_vote_id', 1, fun(_VoteId) ->
+                    {ok, #{<<"vote_id">> => <<"vote123">>, <<"status">> => 1,
+                        <<"creator_id">> => 456, <<"group_id">> => 101}}
+                end},
+                {'update_vote_status_tx', 3, fun(_Conn, <<"vote123">>, 2) -> {ok, 0} end}
+            ]},
+            {workspace_resolver, [{'resolve_workspace', 1, fun(_) -> personal end}]},
+            {elib_pg, [{'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end}]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, vote_already_closed},
+                group_vote_logic:close_vote(<<"vote123">>, 456)
+            )
+        end
+    ).
+
+
+%% Use the real timestamp parser: malformed input returns null, not an exception.
+update_vote_rejects_expired_vote_test_() ->
+    rejected_deadline_test(update, <<"2020-01-01T00:00:00Z">>, vote_is_expired).
+
+vote_writes_reject_deadline_boundary_test_() ->
+    [
+        {atom_to_list(Action) ++ " " ++ Label, rejected_deadline_test(Action, EndAt, Reason)}
+     || Action <- [cast, update, cancel],
+        {Label, EndAt, Reason} <- [
+            {"expired", <<"2020-01-01T00:00:00Z">>, vote_is_expired},
+            {"at deadline", <<"2026-12-09T00:00:00Z">>, vote_is_expired},
+            {"invalid deadline", <<"not-a-timestamp">>, invalid_vote_end_at}
+        ],
+        not (Action =:= update andalso Label =:= "expired")
+    ].
+
+rejected_deadline_test(Action, EndAt, Reason) ->
+    ?WITH_MECKS(
+        [
+            {group_vote_ds, [
+                {'find_record_by_vote_and_user', 2, fun(_, _) ->
+                    {ok, #{<<"id">> => 3001}}
+                end},
+                {'find_by_vote_id', 1, fun(_) ->
+                    {ok, #{<<"group_id">> => 101, <<"status">> => 1,
+                        <<"vote_type">> => 1, <<"end_at">> => EndAt}}
+                end},
+                {'insert_record', 1, fun(_) -> error(unexpected_vote_write) end},
+                {'update_record', 2, fun(_, _) -> error(unexpected_vote_write) end},
+                {'delete_record', 1, fun(_) -> error(unexpected_vote_write) end}
+            ]},
+            {group_ds, [{'is_member', 2, fun(_, _) -> true end}]},
+            {elib_dt, [{'now', 0, fun() -> <<"2026-12-09T00:00:00Z">> end}]}
+        ],
+        fun() ->
+            Result = case Action of
+                cast -> group_vote_logic:cast_vote(<<"vote123">>, 789, [<<"opt1">>]);
+                update -> group_vote_logic:update_vote(<<"vote123">>, 789, [<<"opt1">>]);
+                cancel -> group_vote_logic:cancel_vote(<<"vote123">>, 789)
+            end,
+            ?assertEqual({error, Reason}, Result),
+            ?assertEqual(0, meck:num_calls(group_vote_ds, insert_record, 1)),
+            ?assertEqual(0, meck:num_calls(group_vote_ds, update_record, 2)),
+            ?assertEqual(0, meck:num_calls(group_vote_ds, delete_record, 1))
         end
     ).

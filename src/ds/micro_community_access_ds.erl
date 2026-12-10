@@ -23,7 +23,8 @@ join(Uid, Cid) ->
                             role => 1
                         })
                     of
-                        {ok, _} -> {ok, #{discussion_group_id => Gid}}
+                        {ok, _} -> {ok, #{discussion_group_id => Gid}};
+                        {error, JoinError} -> elib_pg:abort({abort_tx, JoinError})
                     end;
                 _ ->
                     throw({abort_tx, discussion_access_denied})

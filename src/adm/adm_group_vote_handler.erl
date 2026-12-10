@@ -140,7 +140,7 @@ vote_close(<<"POST">>, Req0, State) ->
                                     elib_response:error(Req0, "投票已结束");
                                 1 ->
                                     case group_vote_ds:update_vote_status(VoteId, 2) of
-                                        {ok, _Count} ->
+                                        {ok, 1} ->
                                             GroupId = resolve_vote_group_id(VoteId),
                                             _ = audit_group_governance(
                                                 maps:get(adm_user_id, State, 0),
@@ -150,6 +150,8 @@ vote_close(<<"POST">>, Req0, State) ->
                                                 #{<<"scope">> => <<"vote">>}
                                             ),
                                             elib_response:success(Req0, #{}, "操作成功");
+                                        {ok, 0} ->
+                                            elib_response:error(Req0, "投票状态已变化，请刷新后重试", 409);
                                         {error, {Code, Msg}} when is_integer(Code) ->
                                             %% Workspace 归档写守卫（980）等稳定错误码透传 envelope
                                             elib_response:error(Req0, Msg, Code);

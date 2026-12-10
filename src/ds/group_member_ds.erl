@@ -130,14 +130,12 @@ list_member(_Gid, _) ->
 %% @param Uid 用户ID
 %% @param Gid 群组ID
 %% @param OptData 选项数据
-%% @return {ok, UidSum}；失败统一 throw({abort_tx, Reason})（资格类失败与
-%%   upsert/统计 DB 失败同走事务回滚——全部既有调用方对 {error,_} 的处理
-%%   本就是转 abort，前移到此处消除调用方对不可达 error 分支的匹配）
+%% @return {ok, UidSum}；容量检查失败返回 {error, Reason}，批量调用方须中止
+%%   整批事务。资格校验与 upsert/统计 DB 失败 throw({abort_tx, Reason}) 回滚。
 -spec join_group(pid(), binary(), integer(), integer(), map()) ->
-    {ok, integer()}.
+    {ok, integer()} | {error, term()}.
 join_group(Conn, JoinMode, Uid, Gid, OptData) ->
     ok = ensure_join_authorization(Conn, Gid, OptData),
-    ok = workspace_guard:abort_on_error(ensure_join_capacity(Conn, Gid, Uid, OptData)),
     Role = maps:get(role, OptData, 1),
     % T5（双体验 v2.5.2）：Group Member ⊆ Workspace Member 应用层同事务校验。
     % scope=workspace 的群，加入者必须是同 workspace 的 active workspace_member，
@@ -150,7 +148,14 @@ join_group(Conn, JoinMode, Uid, Gid, OptData) ->
         true -> ok;
         false -> throw({abort_tx, discussion_access_denied})
     end,
+    %% Capacity is enforced under the authoritative group row lock. All concurrent
+    %% joiners serialize here; count active membership rows, not the cached counter.
+    case group_member_repo:ensure_capacity_tx(Conn, Gid, Uid) of
+        ok -> join_group_after_capacity(Conn, JoinMode, Uid, Gid, Role);
+        {error, _} = Error -> Error
+    end.
 
+join_group_after_capacity(Conn, JoinMode, Uid, Gid, Role) ->
     JoinMode2 = elib_str:trunc(JoinMode, 100),
     case group_member_repo:upsert_active(Conn, Gid, Uid, Role, JoinMode2) of
         {ok, false} ->
@@ -192,13 +197,6 @@ ensure_join_authorization(_Conn, _Gid, _Options) ->
 
 require_join_authorization({ok, [_ | _]}) -> ok;
 require_join_authorization(_) -> throw({abort_tx, invalid_group_invitation}).
-
-ensure_join_capacity(Conn, Gid, Uid, Options) ->
-    case maps:is_key(invite_issuer, Options) orelse
-        maps:get(public_self_join, Options, false) of
-        true -> group_member_repo:ensure_join_capacity_tx(Conn, Gid, Uid);
-        false -> ok
-    end.
 
 %% ===================================================================
 %% E2EE-2026-012 群历史世代开关（Task 8 / LT-03）

@@ -696,6 +696,54 @@ jobs:
           done
           ./scripts/ops/migration/drill_migrate.escript up
 
+      - name: Run group collaboration guards and real PostgreSQL interleavings
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+          EUNIT_OPTS: 'verbose, {report, {eunit_surefire, [{dir, "group-collab-eunit"}]}}'
+          GROUP_COLLAB_MODULES: >-
+            group_member_repo_tests group_member_ds_tests group_member_logic_tests group_member_join_auth_tests
+            group_logic_tests group_ds_tests group_scope_tests workspace_template_tests
+            workspace_org_default_relation_tests micro_community_access_tests organization_join_orchestrator_tests
+            group_invite_logic_tests group_invite_concurrency_pg_tests
+            group_schedule_logic_tests group_schedule_handler_tests
+            group_task_logic_tests group_task_handler_tests
+            group_vote_logic_tests group_vote_repo_tests group_vote_handler_tests
+            group_vote_concurrency_pg_tests adm_group_handler_tests adm_group_vote_handler_tests
+            workspace_archive_closure_tests
+        run: |
+          set -euo pipefail
+          mkdir group-collab-eunit
+          git rev-parse HEAD > group-collab-eunit/commit.txt
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS="$GROUP_COLLAB_MODULES" 2>&1 | tee group-collab-eunit/run.log
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for name in os.environ['GROUP_COLLAB_MODULES'].split():
+              path = Path('group-collab-eunit') / f'TEST-{name}.xml'
+              suite = ET.parse(path).getroot()
+              count = int(suite.attrib['tests'])
+              cases = suite.findall('testcase')
+              if count < 1 or len(cases) != count:
+                  raise SystemExit(f'Missing or empty group collaboration evidence: {name}')
+              if any(int(suite.attrib[key]) for key in ('failures', 'errors', 'skipped')) or any(
+                  case.find(tag) is not None for case in cases for tag in ('failure', 'error', 'skipped')
+              ):
+                  raise SystemExit(f'Group collaboration failure, cancellation or skip: {name}')
+              print(f'{name}: {count} passed')
+          PY
+
+      - name: Upload group collaboration EUnit evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: group-collab-eunit-${{ github.sha }}-${{ github.run_attempt }}
+          path: group-collab-eunit
+          retention-days: 14
+          if-no-files-found: warn
+
       - name: Run Journal crash recovery and C2C archive replay against migrated PostgreSQL
         env:
           IMBOY_AUTO_MIGRATE: "false"

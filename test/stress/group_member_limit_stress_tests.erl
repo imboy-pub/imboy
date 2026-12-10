@@ -217,58 +217,24 @@ test_member_limit_boundary() ->
     Context = get_context(),
     Owner = maps:get(owner, Context),
     Members = maps:get(members, Context),
-
-    io:format("~n========================================~n"),
-    io:format("群成员上限边界测试~n"),
-    io:format("========================================~n"),
-    io:format("群成员上限: ~p~n", [?MAX_GROUP_MEMBERS]),
-
-    % 1. 创建群组
+    %% Include the owner in the configured limit and retain at least one excess
+    %% candidate, so the fixture reaches the actual boundary on every run.
+    Limit = min(?MAX_GROUP_MEMBERS, length(Members)),
     {ok, Group} = create_test_group(Owner, <<"边界测试群"/utf8>>),
-
-    % 2. 批量添加成员
-    % DS 层 add_member 不做容量判定（member_max 的容量校验在 group_member_logic
-    % 的邀请/入群路径）；本用例钉住 DS 层契约：不误拒、计数精确。
-    TotalMembers = ?MAX_GROUP_MEMBERS + 100,
-    ActualMembers = min(TotalMembers, length(Members)),
-
-    AddResults = lists:map(
-        fun(N) ->
-            MemberId = lists:nth(N, Members),
-            try
-                case group_member_ds:add_member(Group, MemberId) of
-                    ok -> success;
-                    _ -> failure
-                end
-            catch
-                _:_ -> error
-            end
-        end,
-        lists:seq(1, ActualMembers)
+    {ok, _} = elib_pg:execute(
+        <<"UPDATE public.\"group\" SET member_max=$1 WHERE id=$2">>, [Limit, Group]
     ),
-
-    SuccessCount = length(lists:filter(fun(R) -> R =:= success end, AddResults)),
-
-    % 3. 验证最终成员数量
-    {ok, FinalMemberList} = group_member_ds:list_members(Group),
-    FinalCount = length(FinalMemberList),
-
-    io:format("~n----------------------------------------~n"),
-    io:format("边界测试结果:~n"),
-    io:format("  尝试添加: ~p~n", [ActualMembers]),
-    io:format("  成功添加: ~p~n", [SuccessCount]),
-    io:format("  实际成员: ~p~n", [FinalCount]),
-    io:format("  成员计数验证: ~ts~n", [
-        case FinalCount =:= ActualMembers + 1 of
-            true -> <<"通过"/utf8>>;
-            false -> <<"失败（计数不符）"/utf8>>
-        end
-    ]),
-    io:format("========================================~n~n"),
-
-    ?assertEqual(ActualMembers, SuccessCount, "DS 层 add_member 出现误拒"),
-    ?assertEqual(ActualMembers + 1, FinalCount, "成员计数与添加数不符（+1 为群主）"),
-
+    Candidates = lists:sublist(Members, Limit + 1),
+    Results = [group_member_ds:add_member(Group, Uid) || Uid <- Candidates],
+    ?assertEqual(Limit - 1, length([ok || ok <- Results])),
+    ?assertEqual(length(Candidates) - Limit + 1,
+        length([full || {error, group_capacity_reached} <- Results])),
+    {ok, FinalMembers} = group_member_ds:list_members(Group),
+    ?assertEqual(Limit, length(FinalMembers)),
+    %% A repeat of an active relation still succeeds when no slot remains.
+    ?assertEqual(ok, group_member_ds:add_member(Group, hd(Candidates))),
+    {ok, AfterRejoin} = group_member_ds:list_members(Group),
+    ?assertEqual(Limit, length(AfterRejoin)),
     ok.
 
 %% ===================================================================
@@ -306,5 +272,8 @@ create_test_group(OwnerId, Name) ->
         <<"created_at">> => elib_dt:millisecond()
     },
     {ok, _} = group_repo:create(Group),
+    {ok, _} = elib_pg:execute(
+        <<"UPDATE public.\"group\" SET member_max=$1 WHERE id=$2">>, [?MAX_GROUP_MEMBERS, Gid]
+    ),
     ok = group_member_ds:add_member(Gid, OwnerId),
     {ok, Gid}.

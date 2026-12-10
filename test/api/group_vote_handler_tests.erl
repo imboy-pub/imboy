@@ -138,6 +138,51 @@ close_vote_not_found_maps_error_message_test_() ->
         end
     ).
 
+vote_write_guard_errors_have_stable_codes_test_() ->
+    [
+        {atom_to_list(Action) ++ " " ++ atom_to_list(Reason), vote_guard_error_test(Action, Reason, Code, Msg)}
+     || Action <- [cast, update, cancel],
+        {Reason, Code, Msg} <- [
+            {vote_is_closed_or_expired, 409, <<"投票已结束或过期，请刷新后重试"/utf8>>},
+            {vote_state_conflict, 409, <<"投票状态已变化，请刷新后重试"/utf8>>},
+            {invalid_vote_end_at, 400, <<"投票截止时间无效"/utf8>>}
+        ]
+    ].
+
+vote_edit_and_cancel_expiry_have_conflict_code_test_() ->
+    [
+        vote_guard_error_test(Action, vote_is_expired, 409, <<"投票已过期"/utf8>>)
+     || Action <- [update, cancel]
+    ].
+
+close_vote_write_conflict_has_stable_code_test_() ->
+    [
+        vote_guard_error_test(close, vote_state_conflict, 409, <<"投票状态已变化，请刷新后重试"/utf8>>),
+        vote_guard_error_test(close, vote_already_closed, 409, <<"投票已结束"/utf8>>)
+    ].
+
+vote_guard_error_test(Action, Reason, Code, Msg) ->
+    ?WITH_MECKS(
+        [
+            {elib_param, [{'post', 1, fun(_) ->
+                #{<<"vote_id">> => <<"vote_1">>, <<"option_ids">> => [<<"opt_1">>]}
+            end}]},
+            {group_vote_logic, [
+                {'cast_vote', 3, fun(_, _, _) -> {error, Reason} end},
+                {'update_vote', 3, fun(_, _, _) -> {error, Reason} end},
+                {'cancel_vote', 2, fun(_, _) -> {error, Reason} end},
+                {'close_vote', 2, fun(_, _) -> {error, Reason} end}
+            ]},
+            {elib_response, [{'error', 3, fun(_Req, Message, ErrorCode) ->
+                {req_error, ErrorCode, msg_to_binary(Message)}
+            end}]}
+        ],
+        fun() ->
+            ?assertEqual({req_error, Code, Msg},
+                group_vote_handler:handle_action(Action, req_mock(), #{current_uid => 101}))
+        end
+    ).
+
 req_mock() ->
     #{mock_req => true}.
 

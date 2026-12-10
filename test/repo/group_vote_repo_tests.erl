@@ -467,3 +467,77 @@ delete_vote_option_by_option_id_test_() ->
             ?assertEqual({ok, 1}, Result)
         end
     ).
+
+
+%% Vote writes serialize on the parent before checking the current database time.
+lock_open_vote_tx_uses_for_update_and_expiry_predicate_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [
+            {'query', 3, fun(fake_conn, _Sql, [<<"vote123">>]) ->
+                {ok, [#{<<"vote_id">> => <<"vote123">>}]}
+            end}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_vote_repo:lock_open_vote_tx(fake_conn, <<"vote123">>)),
+            assert_vote_lock_before_expiry_check(<<"vote123">>, <<"FOR UPDATE">>)
+        end
+    ).
+
+lock_open_vote_tx_rejects_closed_or_expired_vote_test_() ->
+    ?WITH_MECK(
+        elib_pg,
+        [
+            {'query', 3, fun(fake_conn, Sql, [<<"vote123">>]) ->
+                case binary:match(Sql, <<"FOR UPDATE">>) of
+                    nomatch -> {ok, []};
+                    _ -> {ok, [#{<<"vote_id">> => <<"vote123">>}]}
+                end
+            end}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, vote_is_closed_or_expired},
+                group_vote_repo:lock_open_vote_tx(fake_conn, <<"vote123">>)
+            ),
+            assert_vote_lock_before_expiry_check(<<"vote123">>, <<"FOR UPDATE">>)
+        end
+    ).
+
+lock_open_record_vote_tx_locks_parent_vote_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_pg_sql, [
+                {'public_tablename', 1, fun(<<"group_vote">>) -> <<"public.group_vote">>;
+                    (<<"group_vote_record">>) -> <<"public.group_vote_record">>
+                end}
+            ]},
+            {elib_pg, [
+                {'query', 3, fun(fake_conn, _Sql, _Params) ->
+                    {ok, [#{<<"vote_id">> => <<"vote123">>}]}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, group_vote_repo:lock_open_record_vote_tx(fake_conn, 3001)),
+            assert_vote_lock_before_expiry_check(3001, <<"FOR UPDATE OF v">>),
+            [{LockSql, _} | _] = vote_guard_queries(),
+            ?assertNotEqual(nomatch, binary:match(LockSql, <<"r.id = $1">>))
+        end
+    ).
+
+assert_vote_lock_before_expiry_check(Ref, LockClause) ->
+    Queries = vote_guard_queries(),
+    ?assertMatch([{_, [Ref]}, {_, [<<"vote123">>]}], Queries),
+    [{LockSql, [Ref]}, {StateSql, [<<"vote123">>]}] = Queries,
+    ?assertNotEqual(nomatch, binary:match(LockSql, LockClause)),
+    ?assertEqual(nomatch, binary:match(LockSql, <<"end_at">>)),
+    ?assertNotEqual(nomatch, binary:match(StateSql, <<"status = 1">>)),
+    ?assertNotEqual(nomatch, binary:match(StateSql, <<"end_at > clock_timestamp()">>)),
+    ?assertEqual(nomatch, binary:match(StateSql, <<"NOW()">>)).
+
+vote_guard_queries() ->
+    Caller = self(),
+    [{Sql, Params}
+     || {Pid, {elib_pg, query, [fake_conn, Sql, Params]}, _} <- meck:history(elib_pg),
+        Pid =:= Caller].

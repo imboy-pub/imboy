@@ -76,38 +76,25 @@ list_member(Gid, MemberUids) ->
 %% ===================================================================
 -spec join_group(binary(), integer(), integer(), map()) -> ok | {error, term()}.
 join_group(JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
-    % 验证群组限制
-    Max = maps:get(max_members, OptData, undefined),
-    Count = maps:get(current_count, OptData, undefined),
-    case validate_group_limit(Max, Count) of
+    %% Cached capacity hints cannot reject an idempotent rejoin or reserve slots.
+    %% The DS checks current active rows while holding the group lock.
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            ok = workspace_guard:abort_on_error(
+                workspace_guard:ensure_writable_tx(Conn, {group, Gid})
+            ),
+            join_group(Conn, JoinMode, Uid, Gid, OptData)
+        end)
+    of
+        {ok, 0} ->
+            ok;
+        {ok, _UidSum} ->
+            imboy_domain_event:publish([{member_added, Gid, Uid}]),
+            ok;
         {error, Reason} ->
             {error, Reason};
-        ok ->
-            % 使用事务执行加入操作
-            case
-                elib_pg:with_tx(
-                    fun(Conn) ->
-                        %% T7 归档写守卫（P0 收口）：入群与守卫同事务
-                        %% （{group, Gid} 行锁；personal 群直通）。
-                        %% 注意：workspace_add_tx 等已在外层事务守卫的调用方
-                        %% 使用 join_group/5（Conn 版），不经过本入口。
-                        ok = workspace_guard:abort_on_error(
-                            workspace_guard:ensure_writable_tx(Conn, {group, Gid})
-                        ),
-                        join_group(Conn, JoinMode, Uid, Gid, OptData)
-                    end
-                )
-            of
-                {ok, 0} ->
-                    ok;
-                {ok, _UidSum} ->
-                    %% T2.3: 成员变更产出领域事件，由 group_event_handler 投递通知
-                    %% （替代原 group_member_join_notice 直调，逻辑已迁 handler）
-                    imboy_domain_event:publish([{member_added, Gid, Uid}]),
-                    ok;
-                {error, Reason} ->
-                    {error, Reason}
-            end
+        {rollback, Reason} ->
+            {error, Reason}
     end.
 
 %% ===================================================================
@@ -116,7 +103,7 @@ join_group(JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
 %% 调用 DS 层执行数据操作
 %% ===================================================================
 -spec join_group(epgsql:connection(), binary(), integer(), integer(), map()) ->
-    {ok, integer()} | {error, binary()}.
+    {ok, integer()} | {error, term()}.
 join_group(Conn, JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
     % 使用 DS 层接口
     group_member_ds:join_group(Conn, JoinMode, Uid, Gid, OptData).
@@ -544,7 +531,7 @@ build_invite_join_mode(Uid) ->
     UserTitle = user_ds:title(Uid),
     <<"invite_", (ec_cnv:to_binary(Uid))/binary, "_", UserTitle/binary>>.
 
-%% @doc 查询群组的 member_max 和 member_count 以验证容量限制
+%% @doc 查询群组容量信息；写入容量以 DS 锁内计数为准。
 -spec get_group_capacity(integer()) -> map() | {error, any()}.
 get_group_capacity(Gid) ->
     group_ds:find_by_id(Gid, <<"member_max,member_count">>).
@@ -562,13 +549,6 @@ page_with_user_info(Gid, Page, Size) ->
 %% ===================================================================
 %% Internal
 %% ===================================================================
-
-%% 验证群组成员限制
--spec validate_group_limit(undefined | integer(), undefined | integer()) -> ok | {error, binary()}.
-validate_group_limit(undefined, _Count) -> ok;
-validate_group_limit(0, _Count) -> {error, <<"群不存在或群ID有误"/utf8>>};
-validate_group_limit(Max, Count) when is_integer(Max), Max =< Count -> {error, <<"群成员已满"/utf8>>};
-validate_group_limit(_, _) -> ok.
 
 %% ===================================================================
 %% EUnit 测试示例

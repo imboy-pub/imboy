@@ -236,18 +236,21 @@ add_same_set_creates_new_group_test_() ->
     ).
 
 add_member_failure_aborts_transaction_test_() ->
+    [member_failure_test(Failure) || Failure <- [throw_failure, returned_capacity_error]].
+
+member_failure_test(Failure) ->
     ?WITH_MECKS(
         [
             {elib_dt, [{'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}]},
             {group_ds, [{'create_group', 6, fun(_, _, _, _, _, _) -> 999 end}]},
             {user_ds, [{'title', 1, fun(_) -> <<"user123">> end}]},
-            %% join_group/5 的真实失败通道是事务内 throw({abort_tx,_})
-            %% （资格/守卫/成员资格校验同型），与 PG 套例
-            %% group_creation_recovery_pg_tests 的 workspace_membership_required
-            %% 回滚路径一致；成功契约恒 {ok, _}。
+            %% Existing aborts and returned capacity errors both abort creation.
             {group_member_logic, [
                 {'join_group', 5, fun(_, _, _, _, _) ->
-                    throw({abort_tx, simulated_member_failure})
+                    case Failure of
+                        throw_failure -> throw({abort_tx, simulated_member_failure});
+                        returned_capacity_error -> {error, group_capacity_reached}
+                    end
                 end}
             ]},
             {elib_pg, [
@@ -261,7 +264,12 @@ add_member_failure_aborts_transaction_test_() ->
             ]}
         ],
         fun() ->
-            ?assertMatch({error, _}, group_logic:add(0, 123, 1, [<<"1">>]))
+            Expected = case Failure of
+                throw_failure -> simulated_member_failure;
+                returned_capacity_error -> group_capacity_reached
+            end,
+            ?assertEqual({error, Expected}, group_logic:add(0, 123, 1, [<<"1">>, <<"2">>])),
+            ?assertEqual(1, meck:num_calls(group_member_logic, join_group, 5))
         end
     ).
 
