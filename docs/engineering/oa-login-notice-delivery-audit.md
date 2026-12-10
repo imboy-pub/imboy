@@ -8,7 +8,7 @@
 
 登录时 `src/api/passport_handler.erl:508` 调用 `user_logic:attach_enterprise_notices/2`。`enterprise_user_notice_logic:attach/2` 启动短事务，主线的 `enterprise_user_notice_repo:take_unseen_tx/3` 在返回查询结果前调用 `mark_seen/2` 写入 `seen_at`。事务在登录响应发送前提交。Flutter 的 `lib/page/passport/enterprise_notice_payload.dart:7` 随后把响应写入内存 `_pending`，`lib/page/passport/login_page.dart:374` 取出并清空队列，再调度弹窗。
 
-一次性 PostgreSQL 复现运行主线仓储模块，插入合成通知后连续调用两次 `take_unseen_tx/3`。第一次取数已提交 `seen_at`，第二次返回空列表。整个过程发生在客户端参与之前。`baseline-pg.log` 最后一行记录复现结论，前序保留首次连接配置错误。
+一次性 PostgreSQL 复现运行主线仓储模块，插入合成通知后连续调用两次 `take_unseen_tx/3`。第一次取数已提交 `seen_at`，第二次返回空列表。整个过程发生在客户端参与之前。成功复现的日志记录为 `REPRODUCED: actual main repository committed seen before any HTTP response/UI, second fetch empty`。
 
 ## 调用链与修复
 
@@ -35,10 +35,9 @@
 
 ## 验证与兼容性
 
-本地执行记录保存在任务目录 `.task-state/oa-notice.YyWqBH/`。
-
-- `backend-delivery-final.log` 记录 23 项定向 EUnit，含双连接 PostgreSQL、路由与 Native/Web 回环 Cowboy。双连接使用无 `DELETE` 权限的 `v5_app_runtime`，独立夹具连接负责清理。Cowboy 用例使用认证和 Logic 替身。`backend-pg-ack-final.log` 记录 34 项通用 ACK 回归。
-- `backend-delivery-gates.log` 记录编译、格式、REST、安全、模块边界、纵切架构及迁移检查。`user_handler` 到 OA 专用 Logic 的依赖加入单模块边界清单。
-- `flutter-final-focused-v2.log` 记录 120 项定向测试，`flutter-final-chrome-v2.log` 记录 2 项 Chrome SQLite 测试，`flutter-final-analyze.log` 记录全仓静态分析。`flutter-pr-macos-v2/summary.json` 记录 macOS PR 范围 1,457 个执行实例、16,330 项通过、零失败、零跳过。原始收据绑定提交前的候选，`flutter-commit.log` 记录提交树对应关系。
+- Backend 实现候选通过 23 项定向 EUnit，含双连接 PostgreSQL、路由与 Native/Web 回环 Cowboy。双连接使用无 `DELETE` 权限的 `v5_app_runtime`，独立夹具连接负责清理。Cowboy 用例使用认证和 Logic 替身。通用 ACK 回归通过 34 项。两组 EUnit 的退出码均为 `0`。
+- Backend 通过编译、格式、REST、安全、模块边界、纵切架构及迁移检查。`user_handler` 到 OA 专用 Logic 的依赖加入单模块边界清单。复审重新导出 API 契约并通过契约检查。Backend 无 PostgreSQL 迁移。
+- Flutter `124c60454` 对应实现通过 120 项定向测试、2 项 Chrome SQLite 测试和全仓静态分析。macOS PR 范围统计为 1,457 个执行实例，16,330 项通过，零失败，零跳过。v42 的 schema 夹具保留，v43 新增 OA 收件箱。
+- 托管 CI 记录见 Backend PR #251 和 Flutter PR #149。工作树的临时原始日志随本次任务清理，以上记录保留复现输出和验证摘要。
 
 发布时应先升级全部服务端实例，再切换 Flutter。旧服务端仍会在登录响应前消费通知。旧客户端连接已升级的 Backend 时，可能在多次登录中重复弹出未确认通知。历史 `seen_at` 缺少客户端阅读凭据，无法准确批量恢复。候选已移除登录取数即已读的写入路径。真实 OA SSO、真机及外部推送待验收，发布环境的端到端结论以实际部署和真机证据为准。

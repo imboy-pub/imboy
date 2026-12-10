@@ -5323,6 +5323,18 @@
         "static": false
       },
       {
+        "action": "enterprise_notices",
+        "handler": "user_handler",
+        "path": "/api/v1/user/enterprise_notices",
+        "static": false
+      },
+      {
+        "action": "confirm_enterprise_notices",
+        "handler": "user_handler",
+        "path": "/api/v1/user/enterprise_notices/confirm",
+        "static": false
+      },
+      {
         "action": "export_data",
         "handler": "user_handler",
         "path": "/api/v1/user/export_data",
