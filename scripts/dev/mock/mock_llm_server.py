@@ -5,7 +5,7 @@
 限流 → dispatch → LLM → 回投落库 → WS 推送）。配套 sys.local.config 里的
 `mock` provider（base_url=http://127.0.0.1:9911/v1）。
 
-用法: python3 scripts/mock_llm_server.py   # 监听 127.0.0.1:9911
+用法: python3 scripts/dev/mock/mock_llm_server.py   # 监听 127.0.0.1:9911
 不入仓自动化；仅本地联调（scripts 目录内的开发辅助，同 smoke 系列定位）。
 """
 import json

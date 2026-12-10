@@ -1371,8 +1371,10 @@ ssh_exec "
     echo '缺少 config/sys.pro.config：拒绝生成销售版 release' >&2
     exit 1
   }
+  SALES_VALIDATOR="$PROJECT_DIR/scripts/release/validate_sales_release_config.escript"
+  [[ -f "$SALES_VALIDATOR" ]] || fail "销售版配置校验脚本不存在: $SALES_VALIDATOR"
   IMBOY_SALES_RELEASE=$SALES_RELEASE \
-    escript scripts/validate_sales_release_config.escript config/sys.pro.config
+    escript "$SALES_VALIDATOR" config/sys.pro.config
   # relx 只认 config 里的 release 版本行（RELX_REL_VSN 实测不生效，版本双源），
   # 构建前把版本行强制对齐到 .env.deploy 指定的 VSN，避免产物名与解包名漂移。
   # git reset --hard 每次会还原此改动，幂等重写无害。

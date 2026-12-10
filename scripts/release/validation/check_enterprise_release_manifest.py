@@ -17,7 +17,7 @@ migration / OpenAPI 全谱）。
 `:name` 占位符归一后比对）；本脚本是 FULL-07 自己的 RC 门禁，不改 A0 的脚本。
 
 用法：
-  python3 scripts/check_enterprise_release_manifest.py \
+  python3 scripts/release/validation/check_enterprise_release_manifest.py \
       [--repo .] [--manifest <control/internal-api-manifest.yaml>]
 """
 

@@ -34,14 +34,14 @@ _find_repo_root() {
 #                   tracked tree hash 复原（同一副本，不删 ebin）
 #
 # 为什么必须一次性工作树（**不得切换共享 manifest**）：与
-# scripts/enterprise_business_feature_matrix.sh 同理——生成器产物是共享树里的
+# test/acceptance/enterprise_business/enterprise_business_feature_matrix.sh 同理——生成器产物是共享树里的
 # tracked 文件；生成/编译/打包全部发生在副本里，调用方 tracked tree hash 在
 # 开头/结尾各算一次，不等即 FAIL。
 #
 # 用法：
-#   bash scripts/customer_service_feature_matrix.sh                       # 两档全跑
-#   bash scripts/customer_service_feature_matrix.sh customer-service      # 只跑一档
-#   CS_FEATURE_MATRIX_EVIDENCE_DIR=<dir> bash scripts/customer_service_feature_matrix.sh
+#   bash test/acceptance/customer_service/customer_service_feature_matrix.sh                       # 两档全跑
+#   bash test/acceptance/customer_service/customer_service_feature_matrix.sh customer-service      # 只跑一档
+#   CS_FEATURE_MATRIX_EVIDENCE_DIR=<dir> bash test/acceptance/customer_service/customer_service_feature_matrix.sh
 #
 # 退出码：0 = 全部断言通过；1 = 有断言红（逐条 FAIL 行点名被测能力）。
 #
@@ -52,7 +52,7 @@ set -u
 
 ROOT="$(_find_repo_root)" || { echo "error: cannot locate repository root" >&2; exit 2; }
 PRESET_FILTER="${1:-all}"
-PY_GENERATOR="$ROOT/scripts/generate_product_features.py"
+PY_GENERATOR="$ROOT/scripts/checks/features/generate_product_features.py"
 MANIFEST="$ROOT/config/product-feature-manifest.json"
 
 PRESET_NAMES="neither customer-service"
@@ -231,8 +231,8 @@ PY
 generate() {   # $1 = 副本, $2 = preset 名
   local wt="$1" name="$2"
   local manifest="$TMPBASE/manifests/$name.json"
-  ( cd "$wt" && python3 "$wt/scripts/generate_product_features.py" --manifest "$manifest" ) || return 1
-  if ! ( cd "$wt" && python3 "$wt/scripts/generate_product_features.py" \
+  ( cd "$wt" && python3 "$wt/scripts/checks/features/generate_product_features.py" --manifest "$manifest" ) || return 1
+  if ! ( cd "$wt" && python3 "$wt/scripts/checks/features/generate_product_features.py" \
       --check --manifest "$manifest" ) >/dev/null 2>&1; then
     fail "生成产物与 preset 不一致：副本 $wt 的 include/generated 未按 preset 刷新"
     return 1
@@ -578,7 +578,7 @@ source["selected_features"] = [
 target.write_text(json.dumps(source, indent=2) + "\n")
 PY
   set +e
-  ( cd "$WT_CS" && python3 "$WT_CS/scripts/generate_product_features.py" \
+  ( cd "$WT_CS" && python3 "$WT_CS/scripts/checks/features/generate_product_features.py" \
       --manifest "$TMPBASE/manifests/cs-only.json" ) \
     > "$TMPBASE/a03-negative.log" 2>&1
   GEN_RC=$?

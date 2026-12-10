@@ -37,12 +37,15 @@ MANAGED_PREFIXES = (
     "test/acceptance/",
 )
 SCRIPT_SUFFIXES = (".sh", ".py", ".erl", ".escript", ".sql", ".mjs", ".dart", ".bash")
-REF_RX = re.compile(
-    r"(?<![A-Za-z0-9_.-]/)"
-    r"(?:scripts/[A-Za-z0-9_./-]+\.(?:sh|py|erl|escript|sql|mjs|dart|bash|yml|yaml|json)|"
-    r"test/(?:scripts|smoke|bench|acceptance|fixtures)/[A-Za-z0-9_./-]+\.(?:sh|py|erl|escript|sql|mjs|dart|bash|yml|yaml|json)|"
-    r"scripts/imboy_ctl)"
+# Only validate explicit executable command arguments. Arbitrary mentions,
+# fixture strings and glob patterns are not proof of a runnable repository path.
+COMMAND_REF_RX = re.compile(
+    r"""(?<![A-Za-z0-9_.-])(?:bash|sh|escript|python(?:3(?:\.\d+)?)?|node|dart)\s+"""
+    r"""(?:(?:"|')?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/|\./)?)"""
+    r"""((?:scripts|test/(?:scripts|smoke|bench|acceptance|fixtures))/[A-Za-z0-9_./-]+)"""
+    r"""(?=$|[\s"'\x60;,)])"""
 )
+
 HISTORY_RX = re.compile(
     r"^docs/design/|^docs/plans/|^docs/qa/|^scripts/archive/README\.md$"
     r"|^docs/architecture/.*/evidence/|^docs/architecture/cache-v2\.2\.1/(?:closeout-v1|w0)/"
@@ -96,6 +99,54 @@ def parse_inventory() -> dict[str, dict[str, str]]:
             key, _, value = line.strip().partition(": ")
             entries[path][key] = value.strip().strip('"')
     return entries
+
+
+def script_source_files() -> set[str]:
+    """Active first-party scripts whose literal repository paths must resolve."""
+    source_paths: set[str] = set()
+    for prefix in ("scripts/", "test/scripts/", "test/smoke/", "test/bench/", "test/acceptance/"):
+        source_paths.update(tracked(prefix))
+    return {
+        path for path in source_paths
+        if not path.startswith("scripts/archive/")
+        and path != INVENTORY_REL
+        and path != "scripts/check_scripts_registry.py"
+        and not (ROOT / path).is_symlink()
+        and (Path(path).suffix in SCRIPT_SUFFIXES or path.endswith("imboy_ctl"))
+    }
+
+
+def broken_script_references(path: str, content: str, root: Path = ROOT) -> list[str]:
+    """Return unresolved paths used as explicit executable command arguments.
+
+    Test sources are inventoried, but not parsed as production command sources:
+    they intentionally contain missing fixture paths and command strings.
+    """
+    broken: list[str] = []
+    if path.endswith((".sh", ".bash")):
+        content = "\n".join(
+            line for line in content.splitlines()
+            if not line.lstrip().startswith("#")
+            and not re.match(r"^\s*(?:echo|printf)\s", line)
+        )
+    elif path.endswith(".escript"):
+        content = "\n".join(
+            line for line in content.splitlines()
+            if not line.lstrip().startswith("%")
+            and "用法:" not in line
+        )
+    for match in COMMAND_REF_RX.finditer(content):
+        ref = match.group(1).rstrip(".,;:）)]、）/")
+        if (path, ref) in EXPECTED_REL:
+            continue
+        candidate = root / ref
+        if candidate.exists():
+            continue
+        if any((root / (ref + suffix)).exists()
+               for suffix in (".sh", ".py", ".erl", ".escript")):
+            continue
+        broken.append(ref)
+    return sorted(set(broken))
 
 
 def main() -> int:
@@ -177,6 +228,9 @@ def main() -> int:
     scan_files.update(glob_tracked("scripts/*.md"))
     scan_files.update(glob_tracked("test/*.md"))
     scan_files.update(flow_files)
+    # Scan active source scripts as well as docs/flows. This catches a moved
+    # validator/helper whose caller still contains the pre-move path.
+    scan_files.update(path for path in script_source_files() if not path.startswith('test/'))
     for path in sorted(scan_files):
         if HISTORY_RX.search(path):
             continue
@@ -185,12 +239,8 @@ def main() -> int:
             content = item.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for match in REF_RX.findall(content):
-            ref = match.rstrip(".,;:）)]、）/")
-            if (path, ref) in EXPECTED_REL:
-                continue
-            if not (ROOT / ref).exists():
-                errors.append(f"失效脚本引用：{path} → {ref}")
+        for ref in broken_script_references(path, content):
+            errors.append(f"失效脚本引用：{path} → {ref}")
 
     if errors:
         for error in errors:

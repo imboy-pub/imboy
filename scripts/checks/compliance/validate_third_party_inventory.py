@@ -14,8 +14,8 @@
                    unknown DPA/region blocks operated overseas release。可选 dpa_expires_at 使用 YYYY-MM-DD，到期日当天仍有效。
 
 用法：
-  python3 scripts/validate_third_party_inventory.py                 # 常规校验
-  python3 scripts/validate_third_party_inventory.py --overseas-gate # 海外发布门
+  python3 scripts/checks/compliance/validate_third_party_inventory.py                 # 常规校验
+  python3 scripts/checks/compliance/validate_third_party_inventory.py --overseas-gate # 海外发布门
 测试直调 validate(...，全部显式传参，不依赖全局常量）。
 """
 

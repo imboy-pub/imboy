@@ -9,7 +9,7 @@
 %%
 %% 用法:
 %%   PGHOST=... PGPORT=... PGUSER=... PGPASSWORD=... PGDATABASE=imboy_drill \
-%%     scripts/drill_migrate.escript version|up|down
+%%     scripts/ops/migration/drill_migrate.escript version|up|down
 %%   down = 回滚一步（如 00000081 → 80）；up = 应用全部未应用迁移。
 %% 依赖 imboy 仓 deps/{epgsql,erlang_migrate}/ebin（erlang.mk 原位编译，先 make compile）。
 %% ============================================================

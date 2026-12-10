@@ -34,7 +34,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT"
-GATE="$REPO_ROOT/scripts/customer_service_migration_gate.sh"
+GATE="$REPO_ROOT/test/acceptance/customer_service/customer_service_migration_gate.sh"
 
 : "${PGHOST:=127.0.0.1}"
 : "${PGPORT:=4323}"

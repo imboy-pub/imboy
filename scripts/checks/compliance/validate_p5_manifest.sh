@@ -19,8 +19,8 @@ _find_repo_root() {
 # marketplace repo's validate_index.py; this script covers in-repo manifests.
 #
 # 用法 / Usage:
-#   bash scripts/validate_p5_manifest.sh                 # 校验全部插件
-#   bash scripts/validate_p5_manifest.sh channel moment  # 仅校验指定插件
+#   bash scripts/checks/compliance/validate_p5_manifest.sh                 # 校验全部插件
+#   bash scripts/checks/compliance/validate_p5_manifest.sh channel moment  # 仅校验指定插件
 set -euo pipefail
 
 ROOT_DIR="$(_find_repo_root)" || { echo "error: cannot locate repository root" >&2; exit 2; }
