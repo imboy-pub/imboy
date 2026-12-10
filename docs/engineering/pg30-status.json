@@ -3205,5 +3205,13 @@
     "next": "focused repro with ping_interval=None + heartbeat after a psql readiness check, then a long-lease case; do not conclude a product gap from this run"
   },
   "reconcile_verdict": "HAS_FAILURES with exactly two causes: (1) the 6 recover-phase legs above, (2) reconcile_soak_v2.py msg_store_all_sent is c2g-blind (reported, script unchanged)"
+},
+  "pg30_recover_c2g_repro_20261210": {
+  "method": "drill-local TTL 1800->60 (restored after), client ping_interval=None, no PG stop: c2g green -> idle 65s (lease expired) -> c2g rejected -> heartbeat -> c2g",
+  "uppercase_PING": "dispatch_frame({text,<<\"PING\">>}) at websocket_handler:326 replies text PONG WITHOUT renewal; probe with uppercase PING got PONG but c2g stayed service_unavailable (verify trace {error,expired}; lease issued_at unchanged across calls)",
+  "lowercase_ping": "real-client path (imboyapp websocket.dart sends lowercase ping; v2 binary heartbeat) -> renewal + c2g immediately green (conv 99,100)",
+  "conclusion": "run3 recover-phase c2g/action failures are a DRIVER artifact (driver sends uppercase PING). The renewal path works for real clients within the same second; recover-phase c2c green already showed demand-side re-issue.",
+  "latent_trap_p2": "uppercase PING returns PONG but silently skips session revalidation/renewal while the code comment claims casing-agnostic support; a third-party client using uppercase would silently lose c2g/action after lease expiry. Candidate hardening: route uppercase through heartbeat_reply (like the restricted branch at websocket_handler:249) or document it as liveness-only; trade-off = monitoring probes would then hit PostgreSQL.",
+  "drill_config_restored": "journal_lease_ttl_seconds back to 1800 (sys.config.bak-ttl1800), node rebooted, dbg traces cleared"
 }
 }
