@@ -374,6 +374,16 @@ class LocalComposeTests(unittest.TestCase):
         backend = services["imboy_backend"]
         self.assertEqual(backend["environment"]["IMBOY_CLUSTER_NODES"], "[]")
         self.assertTrue(any(v["type"] == "volume" and v["target"] == "/opt/imboy/priv_runtime" for v in backend["volumes"]))
+        journal = next(v for v in backend["volumes"] if v["target"] == "/var/lib/imboy/journal")
+        self.assertEqual(journal["type"], "volume")
+        self.assertTrue(model["volumes"][journal["source"]]["name"].endswith("_journal_data"))
+        prod_backend = services["prod_imboy_backend"]
+        prod_journal = next(v for v in prod_backend["volumes"] if v["target"] == "/var/lib/imboy/journal")
+        self.assertEqual((prod_journal["type"], prod_journal["source"]), ("bind", "/data/docker/journal"))
+        test_backend = services["test_backend"]
+        test_journal = next(v for v in test_backend["volumes"] if v["target"] == "/var/lib/imboy/journal")
+        self.assertEqual(test_journal["type"], "volume")
+        self.assertTrue(model["volumes"][test_journal["source"]]["name"].endswith("_test_journal_data"))
         self.assertEqual(backend["environment"]["IMBOY_LOGIN_RSA_PRIV_KEY_FILE"], "")
 
     def test_pro_only_needs_no_local_service_keys(self):
