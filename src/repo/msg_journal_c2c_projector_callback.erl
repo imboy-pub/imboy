@@ -59,14 +59,21 @@ project_batch(ConsumerId, Partition, Events) when
             msg_journal_c2c_action_projection:project_batch(
                 ConsumerId, Partition, Events
             );
-        %% PG30-S2C-DELETE：受控删除意图在投影事务内删掉业务行，与 checkpoint
-        %% 同批提交——批次确认前被删的行必须已经不存在。
+        %% PG30-S2C-DELETE：受控删除意图在投影事务内删掉业务行并写入历史
+        %% 读模型墓碑（msg_s2c_delete_tombstone），与 checkpoint 同批提交——
+        %% 批次确认前被删的行必须已经不存在，且历史读取不再看到它。
+        %% 必须走 msg_s2c_delete_projection：它先校验 Ra 受控删除回执与事件
+        %% 指纹，再用 source_ready_tx 解析源会话序号、apply_tx 写墓碑并做
+        %% 正式删除；只删 legacy msg_c2c 的旧路径会让 journal 落点(msg_store)
+        %% 的正文继续可见（2026-12-10 停库验收 P0）。
         <<"s2cdel:", _/binary>> ->
             project_ordered_batch(
                 ConsumerId,
                 Partition,
                 Events,
-                fun msg_journal_s2c_delete_projection:project/4
+                fun(Conn, P, Seq, Event) ->
+                    msg_s2c_delete_projection:project(Conn, ConsumerId, P, Seq, Event)
+                end
             );
         _ ->
             case is_devack_partition(Partition) of
