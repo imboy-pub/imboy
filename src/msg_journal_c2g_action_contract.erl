@@ -12,31 +12,24 @@ the ordered Journal WAL (`journal_message_read` / `journal_message_revoke` /
 path, and that the receipt arrives as `journal_action_accepted` / `_rejected`
 with the business kind in `action_kind`.
 
-Unlike the static contracts this one is switchable at the deployment level
-(`imboy.c2g_action_wal`, default `false`). The lane needs every group to have a
-WAL cutover record: a group without one answers a transient rejection
-(`group_unavailable`) that the client retry queue would repeat forever, and its
-read cursor would never advance. Flip the flag only after the cutover backfill
-is complete.
-
-A withheld key is the dormant state the client is built for: the legacy action
-names stay authoritative and no new wire shape is ever produced.
+The contract is always supplied: PG30 carries no business switch for it
+(owner rule 2026-12-10 — no `imboy.c2g_action_wal`-style gate). The lane needs
+every active group to have a WAL cutover record; a group without one answers a
+transient rejection (`group_unavailable`) that the client retry queue would
+repeat forever, and its read cursor would never advance. That prerequisite is
+enforced operationally instead of at runtime: the pre-start
+`imboy c2g-backfill` command must complete, and the startup health gate must
+confirm `active groups - cutover groups = []`, before a release serves traffic.
+Rollback is a binary rollback; there is no env value that withholds the key.
 """.
 
--export([supply/0, enabled/0, contract/0]).
+-export([supply/0, contract/0]).
 
 -define(CONTRACT_VERSION, 1).
 
--spec supply() -> {ok, Contract :: map()} | {error, Reason :: term()}.
+-spec supply() -> {ok, Contract :: map()}.
 supply() ->
-    case enabled() of
-        true -> {ok, contract()};
-        false -> {error, disabled}
-    end.
-
--spec enabled() -> boolean().
-enabled() ->
-    application:get_env(imboy, c2g_action_wal, false) =:= true.
+    {ok, contract()}.
 
 -spec contract() -> map().
 contract() ->
