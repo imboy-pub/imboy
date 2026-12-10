@@ -50,6 +50,8 @@ handle_action(setting, Req, State) -> setting(Req, State);
 handle_action(update, Req, State) -> update(Req, State);
 handle_action(show, Req, State) -> show(Req, State);
 handle_action(web_me, Req, State) -> web_me(Req, State);
+handle_action(enterprise_notices, Req, State) -> enterprise_notices(list, Req, State);
+handle_action(confirm_enterprise_notices, Req, State) -> enterprise_notices(confirm, Req, State);
 handle_action(web_region_selection, Req, State) -> web_region_selection(Req, State);
 handle_action(qrcode, Req, State) -> qrcode(Req, State);
 handle_action(change_password, Req, State) -> change_password(Req, State);
@@ -60,6 +62,41 @@ handle_action(deletion_status, Req, State) -> deletion_status(Req, State);
 handle_action(search, Req, State) -> search(Req, State);
 handle_action(export_data, Req, State) -> export_data(Req, State);
 handle_action(false, Req, _State) -> Req.
+
+enterprise_notices(Action, Req0, State) ->
+    Uid = auth_ds:current_uid(State),
+    Req = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req0),
+    case {Uid, Action, cowboy_req:method(Req)} of
+        {Owner, _, _} when not is_integer(Owner); Owner =< 0 ->
+            cowboy_req:reply(401, #{}, <<>>, Req);
+        {Owner, list, <<"GET">>} ->
+            case enterprise_user_notice_logic:list_unseen(Owner) of
+                {ok, Rows} ->
+                    List = [
+                        #{
+                            <<"id">> => integer_to_binary(Id),
+                            <<"title">> => Title,
+                            <<"body">> => Body
+                        }
+                     || #{<<"id">> := Id, <<"title">> := Title, <<"body">> := Body} <- Rows
+                    ],
+                    elib_response:success(Req, #{<<"list">> => List});
+                {error, _} ->
+                    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)
+            end;
+        {Owner, confirm, <<"POST">>} ->
+            Ids = maps:get(<<"ids">>, elib_param:post(Req), undefined),
+            case enterprise_user_notice_logic:confirm_seen(Owner, Ids) of
+                ok ->
+                    elib_response:success(Req);
+                {error, invalid_request} ->
+                    elib_response:error_with_status(Req, 400, <<"invalid_request">>, 400);
+                {error, _} ->
+                    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)
+            end;
+        _ ->
+            cowboy_req:reply(405, #{}, <<>>, Req)
+    end.
 
 %% @doc 搜索用户
 %% 根据关键词搜索用户（支持邮箱、手机号、账号）

@@ -5,7 +5,8 @@
 
 -export([
     insert_tx/7,
-    take_unseen_tx/3,
+    list_unseen_tx/3,
+    confirm_seen_tx/3,
     notify_linked_tx/3,
     existing_admin_granted_tx/5,
     admin_approval_required_tx/5,
@@ -25,19 +26,16 @@ insert_tx(Conn, UserId, OrgId, Kind, Title, Body, Detail) ->
         {error, Reason} -> {error, Reason}
     end.
 
-%% @doc 取未读通知并置 seen（登录后独立短事务；调用方失败忽略）。
--spec take_unseen_tx(any(), integer(), pos_integer()) -> {ok, [map()]} | {error, term()}.
-take_unseen_tx(Conn, UserId, Limit) ->
+-spec list_unseen_tx(any(), integer(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+list_unseen_tx(Conn, UserId, Limit) ->
     Sql = <<
         "SELECT id, organization_id, kind, title, body"
         " FROM enterprise_user_notice"
         " WHERE user_id=$1 AND seen_at IS NULL"
-        " ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED"
+        " ORDER BY id LIMIT $2"
     >>,
     case elib_pg:query(Conn, Sql, [UserId, Limit]) of
         {ok, Rows} ->
-            Ids = [maps:get(<<"id">>, Row) || Row <- Rows],
-            ok = mark_seen(Conn, Ids),
             {ok, [view(Row) || Row <- Rows]};
         {error, Reason} ->
             {error, Reason}
@@ -197,20 +195,13 @@ admin_requires_local_approval(Conn, UserId) ->
         _ -> false
     end.
 
-mark_seen(_Conn, []) ->
-    ok;
-mark_seen(Conn, Ids) ->
-    lists:foreach(
-        fun(Id) ->
-            {ok, _} = elib_pg:execute(
-                Conn,
-                <<"UPDATE enterprise_user_notice SET seen_at=clock_timestamp() WHERE id=$1 AND seen_at IS NULL">>,
-                [Id]
-            )
-        end,
-        Ids
-    ),
-    ok.
+-spec confirm_seen_tx(any(), integer(), [pos_integer()]) -> ok | {error, term()}.
+confirm_seen_tx(Conn, UserId, Ids) ->
+    Sql = <<
+        "UPDATE enterprise_user_notice SET seen_at=clock_timestamp()"
+        " WHERE user_id=$1 AND id=ANY($2::bigint[]) AND seen_at IS NULL"
+    >>,
+    elib_pg:execute_ok(Conn, Sql, [UserId, Ids]).
 
 view(Row) ->
     #{

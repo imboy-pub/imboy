@@ -22,6 +22,7 @@
 
 -define(LISTENER, enterprise_oa_workbench_http_test_listener).
 -define(TEST_UID, 995017).
+-define(TEST_ORIGIN, <<"https://oa-notice.example.test">>).
 
 %% 与 imboy_app.erl 的同序中间件链（auth_middleware 必须在 cowboy_router 之后）
 -define(MIDDLEWARES, [
@@ -59,6 +60,12 @@ leak_sweep_test_() ->
             end,
         _ =
             try
+                meck:unload(enterprise_user_notice_logic)
+            catch
+                _:_ -> ok
+            end,
+        _ =
+            try
                 cowboy:stop_listener(?LISTENER)
             catch
                 _:_ -> ok
@@ -72,11 +79,14 @@ http_entries_test_() ->
 http_entries() ->
     {ok, _} = application:ensure_all_started(cowboy),
     {ok, _} = application:ensure_all_started(ranch),
+    PreviousOrigins = application:get_env(imboy, cors_allowed_origins),
+    application:set_env(imboy, cors_allowed_origins, [?TEST_ORIGIN]),
     %% passthrough：auth_ds 是真实模块，未 mock 的函数（如
     %% remove_last_forward_slash/1）走原实现——non_strict 会把它们变 undef，
     %% 中间件链直接崩（首跑实证）。
     meck:new(auth_ds, [passthrough, no_link]),
     meck:new(enterprise_oa_sso_logic, [non_strict, no_link]),
+    meck:new(enterprise_user_notice_logic, [passthrough, no_link]),
     %% throttle ETS 表由 throttle app 启动时创建；bare VM 未起 app，check
     %% 会在 ets:lookup 崩（首跑实证）。mock 成功形态，保持中间件链其余真实。
     meck:new(throttle, [passthrough, no_link]),
@@ -98,7 +108,7 @@ http_entries() ->
     Dispatch = cowboy_router:compile(imboy_router:get_routes()),
     {ok, _Pid} = cowboy:start_clear(
         ?LISTENER,
-        [{port, 0}],
+        [{ip, {127, 0, 0, 1}}, {port, 0}],
         #{env => #{dispatch => Dispatch}, middlewares => ?MIDDLEWARES}
     ),
     try
@@ -115,6 +125,7 @@ http_entries() ->
             []
         ),
         assert_success_envelope(LegacyParam),
+        assert_notice_routes(Port),
         %% handler 确实以测试 uid 调用了 logic（认证链注入贯通）
         ?assertEqual(2, meck:num_calls(enterprise_oa_sso_logic, entries, 1)),
         ?assert(meck:validate(auth_ds)),
@@ -123,8 +134,67 @@ http_entries() ->
         ok = cowboy:stop_listener(?LISTENER),
         meck:unload(auth_ds),
         meck:unload(enterprise_oa_sso_logic),
-        meck:unload(throttle)
+        meck:unload(enterprise_user_notice_logic),
+        meck:unload(throttle),
+        case PreviousOrigins of
+            undefined -> application:unset_env(imboy, cors_allowed_origins);
+            {ok, Origins} -> application:set_env(imboy, cors_allowed_origins, Origins)
+        end
     end.
+
+assert_notice_routes(Port) ->
+    NoticeId = 9007199254740993,
+    IdText = integer_to_binary(NoticeId),
+    meck:expect(enterprise_user_notice_logic, list_unseen, fun(?TEST_UID) ->
+        {ok, [#{<<"id">> => NoticeId, <<"title">> => <<"OA">>, <<"body">> => <<"Pending">>}]}
+    end),
+    meck:expect(enterprise_user_notice_logic, confirm_seen, fun(?TEST_UID, Ids) ->
+        case Ids of
+            [IdText] -> ok;
+            _ -> {error, invalid_request}
+        end
+    end),
+    lists:foreach(
+        fun(Path) ->
+            Response = request(Port, <<"GET">>, Path, []),
+            ?assertMatch(<<"HTTP/1.1 200", _/binary>>, Response),
+            ?assertNotEqual(nomatch, binary:match(Response, <<"cache-control: no-store">>)),
+            [_, Body] = string:split(Response, <<"\r\n\r\n">>),
+            ?assertMatch(
+                #{<<"code">> := 0, <<"payload">> := #{<<"list">> := [#{<<"id">> := IdText}]}},
+                jsone:decode(Body)
+            ),
+            ConfirmPath = <<Path/binary, "/confirm">>,
+            JsonHeaders = [
+                {<<"Content-Type">>, <<"application/json">>},
+                {<<"Origin">>, ?TEST_ORIGIN}
+            ],
+            ?assertMatch(
+                <<"HTTP/1.1 200", _/binary>>,
+                request(
+                    Port,
+                    <<"POST">>,
+                    ConfirmPath,
+                    JsonHeaders,
+                    jsone:encode(#{<<"ids">> => [IdText]})
+                )
+            ),
+            ?assertMatch(
+                <<"HTTP/1.1 400", _/binary>>,
+                request(
+                    Port,
+                    <<"POST">>,
+                    ConfirmPath,
+                    JsonHeaders,
+                    jsone:encode(#{<<"ids">> => [NoticeId]})
+                )
+            )
+        end,
+        [<<"/api/v1/user/enterprise_notices">>, <<"/api/v1/web/user/enterprise_notices">>]
+    ),
+    ?assertEqual(
+        2, meck:num_calls(enterprise_user_notice_logic, confirm_seen, [?TEST_UID, [IdText]])
+    ).
 
 synthetic_entry() ->
     #{
@@ -160,10 +230,13 @@ assert_success_envelope(Response) ->
 %%%===================================================================
 
 request(Port, Method, Path, Headers) ->
+    request(Port, Method, Path, Headers, <<>>).
+
+request(Port, Method, Path, Headers, Body) ->
     {ok, Socket} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}], 5000),
     HdrLines = [
         [K, <<": ">>, V, <<"\r\n">>]
-     || {K, V} <- Headers
+     || {K, V} <- [{<<"Content-Length">>, integer_to_binary(byte_size(Body))} | Headers]
     ],
     ok = gen_tcp:send(Socket, [
         Method,
@@ -173,7 +246,8 @@ request(Port, Method, Path, Headers) ->
         request_host(),
         <<"\r\nConnection: close\r\n">>,
         HdrLines,
-        <<"\r\n">>
+        <<"\r\n">>,
+        Body
     ]),
     receive_all(Socket, []).
 

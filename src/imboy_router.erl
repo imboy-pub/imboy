@@ -187,6 +187,10 @@ get_routes() ->
                 {"/api/v1/user/qrcode", user_handler, #{action => qrcode}},
                 {"/api/v1/user/update", user_handler, #{action => update}},
                 {"/api/v1/user/show", user_handler, #{action => show}},
+                {"/api/v1/user/enterprise_notices", user_handler, #{action => enterprise_notices}},
+                {"/api/v1/user/enterprise_notices/confirm", user_handler, #{
+                    action => confirm_enterprise_notices
+                }},
                 {"/api/v1/user/change_state", user_handler, #{action => change_state}},
                 {"/api/v1/user/setting", user_handler, #{action => setting}},
                 {"/api/v1/user/change_password", user_handler, #{action => change_password}},
@@ -1546,6 +1550,8 @@ web_human_routes(Sources) ->
         %% oracle total=1，双重阻断定位见 candidateB-recently-registered 证据）。
         {"fts/recently_user", [<<"GET">>], access},
         {"user/show", [<<"GET">>], access},
+        {"user/enterprise_notices", [<<"GET">>], access},
+        {"user/enterprise_notices/confirm", [<<"POST">>], access},
         {"user/setting", [<<"POST">>], access},
         {"group/page", [<<"GET">>], access},
         {"group/detail", [<<"GET">>], access},
