@@ -266,10 +266,20 @@ active_web_delegates_and_native_dispatch_stays_unchanged_test() ->
             error(unexpected_native_web_gate)
         end),
         Native = maps:without([surface, jwt_purpose, web_auth], S#{token_expire_at => 1}),
-        ?assertEqual(
-            {reply, {text, <<"PONG">>}, Native, hibernate},
-            websocket_handler:websocket_handle({text, <<"PING">>}, Native)
-        ),
+        %% 2026-12-10 属主裁决：大写 PING 与 lowercase 同语义，必须走续租。
+        %% 续租成功时回 PONG 且状态原样返回（此块只钉 native 分派结果）。
+        ok = meck:new(msg_journal_ws_session, [passthrough, no_link]),
+        try
+            ok = meck:expect(msg_journal_ws_session, renew_heartbeat, fun(_) ->
+                {active, Native}
+            end),
+            ?assertEqual(
+                {reply, {text, <<"PONG">>}, Native, hibernate},
+                websocket_handler:websocket_handle({text, <<"PING">>}, Native)
+            )
+        after
+            meck:unload(msg_journal_ws_session)
+        end,
         ?assertEqual({ok, Native, hibernate}, websocket_handler:websocket_handle(ping, Native))
     end).
 
