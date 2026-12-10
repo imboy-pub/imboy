@@ -35,6 +35,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Inspect official OTP 29.2 multi-platform image manifests
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect erlang:29.2.0.0 | tee "$RUNNER_TEMP/otp-29.2-builder-manifest.txt"
+          docker buildx imagetools inspect erlang:29.2.0.0-slim | tee "$RUNNER_TEMP/otp-29.2-slim-manifest.txt"
+          {
+            echo "### Official Erlang OTP 29.2 image manifests"
+            echo '#### Builder'
+            cat "$RUNNER_TEMP/otp-29.2-builder-manifest.txt"
+            echo '#### Slim'
+            cat "$RUNNER_TEMP/otp-29.2-slim-manifest.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the non-root development image with a writable source mount
         run: |
           set -euo pipefail

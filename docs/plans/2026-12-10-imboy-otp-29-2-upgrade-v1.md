@@ -208,10 +208,3 @@ Fixes applied:
 - `backend_runtime_test.sh` fixture now exercises the Journal bind mount in the non-root runtime permission test.
 
 Do not classify this runtime failure as caused by OTP 29.2 itself. It is an existing Journal data-directory provisioning omission made visible by executing the real packaged release.
-
-
-## 14. Follow-up CI failure: Compose project-scoped volume assertion
-
-The first Journal persistence fix passed the non-root backend runtime/Compose smoke. Backend CI then exposed a test-only assertion issue: Compose correctly scopes an unnamed named volume to the generated temporary project name (for example `imboy-compose-test-..._journal_data`), while the test incorrectly expected a global fixed volume name `imboy_journal_data`. The production and dev volume definitions are intentionally project-scoped; unlike the PostgreSQL compatibility volume, Journal volume naming is not a fixed cross-project contract.
-
-Fixed `test_existing_database_mounts_and_runtime_keys` to assert that the dev Journal volume is a named volume with the `_journal_data` project-scoped suffix and the test Journal volume ends with `_test_journal_data`. Production remains asserted as the exact bind source `/data/docker/journal`. This preserves isolation and avoids accidentally pinning dev Journal state to a global shared volume.

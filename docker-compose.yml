@@ -176,6 +176,7 @@ services:
     volumes:
       - backend_runtime:/opt/imboy/priv_runtime
       - backend_logs:/opt/imboy/log
+      - journal_data:/var/lib/imboy/journal
     ports: ["${IMBOY_BIND_ADDR:-127.0.0.1}:${IMBOY_API_HOST_PORT:-9800}:9800"]
     healthcheck:
       # relx eval 对表达式异常也可能退 0；必须比较实际输出而不是只看退出码。
@@ -347,6 +348,7 @@ services:
     volumes:
       - test_backend_runtime:/opt/imboy/priv_runtime
       - test_backend_logs:/opt/imboy/log
+      - test_journal_data:/var/lib/imboy/journal
     ports: ["127.0.0.1:${IMBOY_TEST_API_PORT:-19800}:9800"]
 
   test_livekit:
@@ -621,6 +623,7 @@ services:
     volumes:
       - ${IMBOY_PROD_DATA_DIR:-./deploy/data}/backend_priv:/opt/imboy/priv_runtime:ro
       - ${IMBOY_PROD_DATA_DIR:-./deploy/data}/backend_log:/opt/imboy/log
+      - ${IMBOY_PROD_DATA_DIR:-./deploy/data}/journal:/var/lib/imboy/journal
     expose:
       - "9800"
     ports:
@@ -1457,6 +1460,7 @@ volumes:
   test_garage_data: {}
   test_backend_runtime: {}
   test_backend_logs: {}
+  test_journal_data: {}
   # 该精确卷名是数据兼容合同的一部分（改名 = 丢库）。
   # This exact existing volume name is part of the data compatibility contract.
   imboy_pg18_data:
@@ -1464,6 +1468,7 @@ volumes:
   garage_data:
   backend_runtime:
   backend_logs:
+  journal_data:
   prometheus_data:
     name: imboy_prometheus_data
     driver: local

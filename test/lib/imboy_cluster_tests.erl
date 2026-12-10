@@ -1,4 +1,5 @@
 -module(imboy_cluster_tests).
+-export([distribution_payload_echo/1]).
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 
@@ -189,3 +190,71 @@ run_with_mocks(MockConfigs, TestFun) ->
             MockConfigs
         )
     end.
+
+%% OTP-20557 regression guard: a large RPC payload forces Erlang Distribution
+%% to fragment the message. peer:call/5 uses peer's alternative control channel,
+%% so the payload must use erpc over the actual Erlang Distribution connection.
+distribution_fragmented_payload_rpc_roundtrip_test_() ->
+    {timeout, 45, fun() ->
+        Suffix = integer_to_list(erlang:unique_integer([positive])),
+        OriginName = list_to_atom("imboy_otp_origin_" ++ Suffix),
+        PeerName = list_to_atom("imboy_otp_peer_" ++ Suffix),
+        Cookie = list_to_atom("imboy_otp_cookie_" ++ Suffix),
+        ok = ensure_epmd_started(),
+        {ok, _NetKernel} = net_kernel:start([OriginName, shortnames]),
+        try
+            true = erlang:set_cookie(node(), Cookie),
+            Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
+            Opts = #{
+                name => PeerName,
+                connection => standard_io,
+                args => ["+S", "2", "-setcookie", atom_to_list(Cookie), "-pa" | lists:reverse(Paths)]
+            },
+            {ok, Peer, PeerNode} = peer:start_link(Opts),
+            try
+                true = net_kernel:connect_node(PeerNode),
+                {ok, _} = application:ensure_all_started(crypto),
+                Payload = binary:copy(<<16#A5>>, 2 * 1024 * 1024),
+                Returned = erpc:call(
+                    PeerNode, ?MODULE, distribution_payload_echo, [Payload], 30000
+                ),
+                %% Assert the complete 2 MiB binary returns over Distribution.
+                %% A length/hash-only response would not prove the reverse payload path.
+                ?assertEqual(Payload, Returned),
+                ?assertEqual(
+                    crypto:hash(sha256, Payload),
+                    crypto:hash(sha256, Returned)
+                )
+            after
+                peer:stop(Peer)
+            end
+        after
+            net_kernel:stop()
+        end
+    end}.
+
+
+ensure_epmd_started() ->
+    Epmd =
+        case os:find_executable("epmd") of
+            false ->
+                filename:join([
+                    code:root_dir(),
+                    "erts-" ++ erlang:system_info(version),
+                    "bin",
+                    "epmd"
+                ]);
+            Path ->
+                Path
+        end,
+    case filelib:is_regular(Epmd) of
+        true ->
+            _ = os:cmd(Epmd ++ " -daemon"),
+            timer:sleep(100),
+            ok;
+        false ->
+            {error, {epmd_not_found, Epmd}}
+    end.
+
+distribution_payload_echo(Payload) when is_binary(Payload) ->
+    Payload.
