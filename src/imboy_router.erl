@@ -187,6 +187,10 @@ get_routes() ->
                 {"/api/v1/user/qrcode", user_handler, #{action => qrcode}},
                 {"/api/v1/user/update", user_handler, #{action => update}},
                 {"/api/v1/user/show", user_handler, #{action => show}},
+                {"/api/v1/user/enterprise_notices", user_handler, #{action => enterprise_notices}},
+                {"/api/v1/user/enterprise_notices/confirm", user_handler, #{
+                    action => confirm_enterprise_notices
+                }},
                 {"/api/v1/user/change_state", user_handler, #{action => change_state}},
                 {"/api/v1/user/setting", user_handler, #{action => setting}},
                 {"/api/v1/user/change_password", user_handler, #{action => change_password}},
@@ -1541,20 +1545,15 @@ web_human_routes(Sources) ->
         {"friend/list", [<<"GET">>], access},
         {"friend/add", [<<"POST">>], access},
         {"friend/confirm", [<<"POST">>], access},
-        %% 候选B（owner-batch4 #8）：「新注册的人」页 web 别名——缺此路由时
-        %% /api/v1/web/fts/recently_user 404，web 面恒渲染空态（wire 行数
-        %% oracle total=1，双重阻断定位见 candidateB-recently-registered 证据）。
+        %% 「新注册的人」页依赖此 Web Human 别名（owner-batch4 #8）。
         {"fts/recently_user", [<<"GET">>], access},
         {"user/show", [<<"GET">>], access},
+        {"user/enterprise_notices", [<<"GET">>], access},
+        {"user/enterprise_notices/confirm", [<<"POST">>], access},
         {"user/setting", [<<"POST">>], access},
         {"group/page", [<<"GET">>], access},
         {"group/detail", [<<"GET">>], access},
-        %% JNY-06（web 建群修复窗）：群创建/加入族 web 别名——缺此路由时
-        %% /api/v1/web/group/add、/api/v1/web/group/face2face(_save)、
-        %% /api/v1/web/group_member/join 404，web 面建群四路径全败
-        %% （UI 建群无请求、面对面 Web Human request rejected 双侧、
-        %% group add 404、native /api/v1/group/add 902 签名门）。
-        %% 双重阻断定位见 syn03-jny06-web-20261116 R3b 证据。
+        %% Web Human 建群、面对面建群及加入群组的入口（JNY-06）。
         {"group/add", [<<"POST">>], access},
         {"group/face2face", [<<"GET">>], access},
         {"group/face2face_save", [<<"POST">>], access},
