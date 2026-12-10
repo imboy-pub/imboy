@@ -3161,7 +3161,10 @@
     "symptom": "C2C_DEL_EVERYONE accepted over WAL writes no msg_s2c_delete_tombstone row and the projector's s2cdel branch deletes only legacy msg_c2c, not the journal landing rows",
     "evidence": "tombstone count 0 after 93 accepted deletes with PG continuously up (deterministic, not outage-related); the only tombstone writer msg_s2c_delete_repo:apply_tx is called only by src/msg_s2c_delete_projection.erl which has ZERO callers (orphaned in the PR#245 merge; pre-merge HEAD also had no tombstone writer)",
     "impact": "history reads filter via history_visible_sql(tombstone) -> deleted messages stay visible for journal-owned conversations",
-    "next": "rewire the s2cdel projection to write the tombstone (reuse msg_s2c_delete_repo:source_ready_tx/apply_tx semantics or equivalent) + tests (accepted delete -> exactly one tombstone, hidden from history), then re-run a genuine >=1800s window"
+    "fixed_in": "e54e36667 fix(s2c): project WAL deletes through the tombstone lane — s2cdel dispatch now goes to msg_s2c_delete_projection:project/5 (Ra receipt verify + source seq resolve + tombstone insert + formal delete + notice staging); the legacy-only module is no longer dispatched",
+    "fix_gates": "msg_journal_c2c_projector_callback_tests (new dispatch guard) + msg_s2c_delete_fault_tests + msg_journal_s2c_delete_tests = All 36 tests passed, EXIT=0",
+    "live_probe": "drill node with fixed code, PG up: C2C conv_seq=96, C2C_DEL_EVERYONE accepted s2cdel:2EA1FF1F..., tombstone exactly 1 row (conv_seq 96, hidden_for_uid 0), journal landing row 1, history-visibility filter 0 visible",
+    "next": "CLOSED by e54e36667; remaining: genuine >=1800s re-run to re-verify the full matrix with the fix in place"
   },
   "reconcile_script_note": "reconcile_soak_v2.py pg_msg_store_all_sent assumes c2c+c2g both land in msg_store; c2g lands in msg_c2g by design, so that check cannot pass for c2g (reported, script unchanged per instruction; c2g verified independently 92/92)",
   "incident_external_restart": "an external session/operator restarted the drill PG container at 12:37:43 +08 during run2 (the main-coordinator section recorded '12:33 人工重启'); window integrity lost. Future runs need an ownership/lock gate on the drill container",
@@ -3171,7 +3174,7 @@
   ],
   "pr245_closed": "2026-12-10 12:33 +08 closed as content-absorbed into work/pg30-relay2 (merge 4614a63c2) with an ingestion comment",
   "next_actions": [
-    "1) fix the tombstone projection defect (P0) + tests",
+    "1) DONE: tombstone projection fixed (e54e36667) with live probe green",
     "2) genuine >=1800s re-run with fixture reset AND a drill-container ownership lock; c2c lease wall will still bound the tail unless the lease issue is resolved",
     "3) lease wall decision: machine v29 Ra-served renewal vs scoped promise (unchanged)",
     "4) status/Issue write-back after the fix run"
