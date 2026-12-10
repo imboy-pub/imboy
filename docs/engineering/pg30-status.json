@@ -3125,5 +3125,56 @@
       "4) c2g recover 3s 内 service_unavailable 是否可接受（池重连预算）",
       "5) 查明 12:31:19 谁停了 PG 容器"
     ]
-  }
+  },
+  "pg30_soak_final_20261210": {
+  "status": "TWO_RUNS__RUN1_GENUINE_1804S_WINDOW_WRITE_LANE_VALID_PROJECTION_VOID__RUN2_WINDOW_INVALIDATED_BY_EXTERNAL_RESTART_BUT_PROJECTION_VERIFIED__ONE_REAL_DEFECT",
+  "pg_timeline_log": {
+    "source": "docker logs imboy-pg30-wal-ownership-db (fast shutdown / ready lines, UTC)",
+    "run1": "03:51:21 shutdown -> 04:21:26 ready = 1804.6s genuine outage",
+    "run2": "04:31:19 shutdown -> 04:37:44 ready = 384.6s real outage, then PG stayed up; the driver's 13:01:21 +08 docker start was a no-op"
+  },
+  "run1_261210115119": {
+    "window": "genuine 1802.2s (11:51:21-12:21:23 +08), 88 cycles, driver exit 0",
+    "write_lane": "c2c 84/88 then lease wall at 12:19:28 (= cached per-peer lease minted 11:49:28 + 1800s TTL; the pre-run aborted attempt minted it); c2g full window (phase0 mint 11:51:19 -> 12:21:19, 4s margin); 4x tail s2c_delete rejected with the c2c lane; ZERO phantom commits (WAL readback: latest c2c events are outage-81..84, the 4 rejected mids are absent)",
+    "projection": "VOID: fresh WAL + stale PG projector checkpoints (197/594/723); the PG-side fold skipped every event while Journal-side checkpoints advanced to head; Journal checkpoints are monotonic (machine rejects ThroughSeq < Current) and required_consumers is fixed at cluster creation, so this WAL can never be replayed into PG",
+    "verdict": "write-lane evidence valid, projection dimension void"
+  },
+  "run2_261210123117": {
+    "window": "INVALID: wall clock 1802.035s but PG was externally restarted at 12:37:44 (+08), 385s into the stop; the remaining outage-phase cycles ran with PG up. outage_ge_1800s in the reconcile report is wall-clock only",
+    "fixture_repairs": [
+      "migrations 321-325 applied to rtc_media (current=325, history backfilled; tombstone + c2c_device_receipt + enterprise_user_notice created)",
+      "projector checkpoints / device_sync_cursor / c2g_action_journal / c2c_device_receipt / tombstone / soak msg_store truncated",
+      "fresh WAL (wal.bak-261210b kept) + seed_wal cutover (journal_start=1, conv_start=1, epoch=1)",
+      "c2c order trigger required clearing stale state: msg_store_seq=197, msg_c2c rows (max 197), msg_store_staging c2c rows (181, max 197), leftover probe row conv_seq=196"
+    ],
+    "projection_with_pg_up": {
+      "c2c": "95/95 in msg_store (staging 95 drained by the archive worker)",
+      "c2g": "92/92 in msg_c2g + 92 recipient snapshots (NOT msg_store)",
+      "c2cack_device_receipt": "92/92",
+      "devack_cursor": "soak-a acked_seq 95 == final c2c_seq",
+      "c2gact": "92/92 action journal, group read cursor 92/92",
+      "s2c_delete_tombstone": "0/93 = REAL DEFECT"
+    },
+    "recover_phase": "c2c 3/3 OK; c2g NO_ACK 3 + action REJECTED(expired) 3 = session lease minted at phase0 12:31:17 expired 13:01:17; the driver never sends PING (real clients heartbeat; renew_heartbeat needs PG)"
+  },
+  "defect_tombstone_p0": {
+    "symptom": "C2C_DEL_EVERYONE accepted over WAL writes no msg_s2c_delete_tombstone row and the projector's s2cdel branch deletes only legacy msg_c2c, not the journal landing rows",
+    "evidence": "tombstone count 0 after 93 accepted deletes with PG continuously up (deterministic, not outage-related); the only tombstone writer msg_s2c_delete_repo:apply_tx is called only by src/msg_s2c_delete_projection.erl which has ZERO callers (orphaned in the PR#245 merge; pre-merge HEAD also had no tombstone writer)",
+    "impact": "history reads filter via history_visible_sql(tombstone) -> deleted messages stay visible for journal-owned conversations",
+    "next": "rewire the s2cdel projection to write the tombstone (reuse msg_s2c_delete_repo:source_ready_tx/apply_tx semantics or equivalent) + tests (accepted delete -> exactly one tombstone, hidden from history), then re-run a genuine >=1800s window"
+  },
+  "reconcile_script_note": "reconcile_soak_v2.py pg_msg_store_all_sent assumes c2c+c2g both land in msg_store; c2g lands in msg_c2g by design, so that check cannot pass for c2g (reported, script unchanged per instruction; c2g verified independently 92/92)",
+  "incident_external_restart": "an external session/operator restarted the drill PG container at 12:37:43 +08 during run2 (the main-coordinator section recorded '12:33 人工重启'); window integrity lost. Future runs need an ownership/lock gate on the drill container",
+  "commits": [
+    "3f1492d2a refactor(pg30): always supply the c2g action contract (drop the switch)",
+    "9efb4d540 ci(pg30): block runtime switches from returning to the WAL-only lane"
+  ],
+  "pr245_closed": "2026-12-10 12:33 +08 closed as content-absorbed into work/pg30-relay2 (merge 4614a63c2) with an ingestion comment",
+  "next_actions": [
+    "1) fix the tombstone projection defect (P0) + tests",
+    "2) genuine >=1800s re-run with fixture reset AND a drill-container ownership lock; c2c lease wall will still bound the tail unless the lease issue is resolved",
+    "3) lease wall decision: machine v29 Ra-served renewal vs scoped promise (unchanged)",
+    "4) status/Issue write-back after the fix run"
+  ]
+}
 }
