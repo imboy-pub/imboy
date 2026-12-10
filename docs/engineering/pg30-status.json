@@ -778,6 +778,47 @@
           "limits": "当前依赖 PG 投影；Ra 已撤销而 PG 尚未追平的窗口、已签发下载链接及真实附件下载尚未验收。"
         }
       }
+    },
+    "PR245_ZCODE_HANDOFF_20261210": {
+      "created_at": "2026-12-10T11:55+08:00",
+      "candidate_heads": {
+        "backend": "work/pg30-relay2 @ d6d8056e9 (merge 4614a63c2 + ledger commit)",
+        "journal": "work/pg30-c2g-journal @ 42894a4 (merge: bcef84b5 actor obligations into v29 line; deps pin in relay2 matches)",
+        "flutter": "work/pg30-c2g-client @ a3fda08fc (checked out in imboyapp-client worktree; imboyapp main was moved by parallel session)"
+      },
+      "completed_this_round": [
+        "PR #245 (1265d3ed1, CI green) merged into relay2: 7 text conflicts + s2c_delete add/add resolved; ledger in merge commit 4614a63c2 body",
+        "Journal bcef84b5 merged into v29 line 42894a4 (78/78 eunit + xref); actor obligations semantics adopted, version guards stay v27/v29",
+        "Migrations renumbered: c2g_device_receipt 321->323, c2g_action_journal 322->325 (collided with main enterprise_user_notice/PR s2c_delete_tombstone)",
+        "relay2 WIP committed as c1e265261 (c2c device receipt + offline replay; 1 known pre-existing test-ordering failure: websocket_handler structured_device_ack badmatch at pure_mock_fixture:19)",
+        "dialyze post-merge: 244 warnings, net -10 vs 254 same-PLT baseline, zero modules increased (snapshot t4-baseline.Qm7Td/dialyze-post-pr245-merge.log)",
+        "local test DB imboy_v1 schema history re-stamped to 321-325; msg_s2c_delete_tombstone rebuilt; test DB imboy_test_v1 untouched",
+        "soak environment rebuilt: fresh Journal WAL (old one backed up to outage-1800.Qz4Vb/wal.bak-20261210), cutover re-activated via seed_wal.escript, phase0 green",
+        "driver upgraded: msg_type text (journal lane requires text/quote), per-run RUN_TAG in message ids (idempotency_conflict otherwise), S2C delete frame added (phase0 excluded)"
+      ],
+      "in_flight": {
+        "task": "unified >=1800s outage soak on merged candidate",
+        "task_id": "QTkCFn (WorkBuddy background shell)",
+        "started": "11:51:21 PG_STOPPED, ends ~12:22; S2C delete frames already producing journal_event_id replies (driver ledger classifies them as REPLY — accepted shape carries status field, check json for status==accepted)",
+        "outputs": "outage-1800.Qz4Vb/ledger.tsv + soak.log (fresh, tagged 261210115119)",
+        "next_step": "when run exits: reconcile with scripts/reconcile.py (see 221209 run: ledger-221209.tsv, reconcile-221209.report.tsv); judge c2c/c2g seq monotonic, delete events projected once per msg_id, device_ack zero gaps; B-side delivery completeness (last round's known gap) is an explicit PASS criterion this time"
+      },
+      "environment_traps": [
+        "soak node boot: outage-1800.Qz4Vb/boot.sh, node imboy_pg30soak@127.0.0.1, cookie pg30soakcookie, WS port 21981, PG = docker aa8882e06c61 (rtc_media @54282)",
+        "stale Journal WAL gives lease expired badmatch -> service_unavailable on every frame; fix: stop node, rm -rf wal, mkdir wal, reboot, rerun seed_wal.escript (cutover + tokens)",
+        "tokens expire ~2h (seed_wal.escript re-signs); re-sign before any new WS session after long idle",
+        "message ids must be unique per run or Journal rejects idempotency_conflict (RUN_TAG handles it)",
+        "erlang.mk dep ebin: deps/imboy_journal/ebin is a symlink to _build/default/lib/imboy_journal/ebin (rebar3 product); if missing, tests fail with {no such file, imboy_journal.app}",
+        "pre-commit hooks: erlfmt required on ALL staged .erl; gitleaks flags 40-hex SHAs in pg30-status.json -> append fingerprint to .gitleaksignore; commit subject must be conventional (chore(merge)/docs/feat/fix); merge commits NOT exempt",
+        "python for driver: /usr/bin/python3 (3.9 + websockets 15) — asyncio.wait_for not asyncio.timeout",
+        "imboy_v1 = eunit/migrate test DB (port 4323, user imboy_user, pw abc54321); strict migration out_of_order surfaces as {migration_failed,{out_of_order,[...]}} at app boot"
+      ],
+      "remaining_work": [
+        "1. finish + reconcile the 1800s soak (in flight); write PASS/FAIL verdict into status file",
+        "2. Issue #238 write-back: PR #245 ingestion, dialyze ratchet 254->244, soak verdicts; needs human confirmation before posting (per plan rules)",
+        "3. decision: c2g_action_wal=true timing (after cutover backfill), client rollout before legacy PG path shutdown (task 2)",
+        "4. push/remotes untouched: journal history was rewritten earlier, needs --force-with-lease on human confirmation"
+      ]
     }
   },
   "next_action": "[2026-12-08 11:4x+08 zcode] T10 run-2 全时长(1811s≥1800)全类型十腿全绿（RTC 完整 in-window：issued@arm + lease_verified_down 停机中），两窗对账跨 run 零缺失零重复；journal main 最新(bda68e9)==当前 pin 零漂移，fresh-clone 门禁 65/65 绿+活探针全绿（属主快速测试指令完成）。待属主：①commit status JSON+journal 3 doc；②push work/pg30-closeout；③三拍板（RTC repo 预设回退/通话记录持久化/journal_rtc_enabled 开线）。",
