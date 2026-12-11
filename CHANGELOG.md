@@ -22,7 +22,7 @@
 
 **运行时支持口径 / Runtime Support**
 
-- **Erlang/OTP 27 停止支持（2026-12-11 宣布）**：支持面收敛为 **OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP 29.2（精确版）+ OTP 28 兼容门，原 OTP 27.3 experimental 观察门移除；生产宿主机已同步升级至 OTP 29.2（在跑节点为自包含 release 不受宿主机切换影响，下一次部署起 release 打包 ERTS 17.x）。仍运行在 OTP 27 的存量环境请升级至 28+（安装与切换见 `docs/guides/operations/erlang-otp29-installation.md`）。
+- **Erlang/OTP 27 停止支持（2026-12-11 宣布）**：支持面收敛为 **OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP 29.2（精确版）+ OTP 28 兼容门，原 OTP 27.3 experimental 观察门移除；全部 67 个依赖已在 29.2/28 双门下从零重编并通过编译、核心 EUnit、Dialyzer（OTP 28 递减基线）与真实 release Compose 冒烟，高风险上游口径已核（ra v3.3.0 官方支持 27/28/29，逐库盘点见 `docs/plans/2026-12-10-imboy-otp-29-2-upgrade-v1.md` §15）；生产宿主机已同步升级至 OTP 29.2（在跑节点为自包含 release 不受宿主机切换影响，下一次部署起 release 打包 ERTS 17.x）。仍运行在 OTP 27 的存量环境请升级至 28+（安装与切换见 `docs/guides/operations/erlang-otp29-installation.md`）。
 
 ---
 

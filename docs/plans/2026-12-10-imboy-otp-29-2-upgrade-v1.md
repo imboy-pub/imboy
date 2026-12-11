@@ -235,3 +235,35 @@ Do not classify this runtime failure as caused by OTP 29.2 itself. It is an exis
 - 回滚 = 按 `/root/otp-symlink-backup-20261211.txt` 重指链接回 `/usr/local/lib/erlang`，秒级，无需动任何运行进程。
 - 同日属主宣布 **OTP 27 停止支持**（支持面=28/29 及后续新版本）：CI 27.3 experimental 观察门移除，CHANGELOG/SECURITY/ci-notes 口径同步更新。
 - 操作细则与坑已沉淀到 `docs/guides/operations/erlang-otp29-installation.md` §2.3/§2.5。
+
+
+## 15. 依赖库 OTP 28/29 兼容性盘点（2026-12-11，OTP 27 停止支持配套）
+
+`include/deps.mk` 共 67 个依赖 pin。**支持面收敛到 28/29+ 的依据分三层**：
+
+1. **imboy CI 直接实证（最强证据）**：PR #249 引入精确 29.2 钉版时缓存键同版本重建=全量依赖从零重编；此后每个 PR 的阻塞门都在 **OTP 29.2 与 OTP 28** 下完成全部依赖+应用的编译，并跑核心 EUnit、Moment、PG、E2EE、Xref；Debian 13 `erlang:29.2.0.0-slim@sha256:de31fab1…` 容器跑 core EUnit；Dialyzer 递减基线在 OTP 28 下保持 0 NEW；`backend-runtime` 用 `erlang:29.2.0.0@sha256:e5e4ee4c…` builder 构建真实 release 做 Compose 冒烟（deps 运行时验证）。
+2. **上游官方口径（抽查高风险库）**：ra v3.3.0（Journal 共识引擎）上游 README 官方支持 OTP 27/28/29；erlydtl 上游 release 已声明适配 OTP 28（29 无官方声明，由本仓 29.2 阻塞门实证）；opentelemetry-erlang 跟进最新 OTP 且无 max pin；jose 1.11.12 在 deps.mk 有仓内 OTP29 实证注释（22 处 catch 弃用警告不阻断构建）。
+3. **自研依赖同源验证**：imboy-journal（钉 commit 61420afc）、erlang_pay v0.3.2、erlang_migrate v0.3.4、hird_runtime、uid、aho_corasick 等随本仓同门编译+回归。
+
+**重点库结论（OTP 敏感代表）**：
+
+| 库 | pin | 上游口径 | imboy 实证 | 结论 |
+|---|---|---|---|---|
+| ra | v3.3.0 | 官方支持 27/28/29 | 29.2 编译+EUnit+release 冒烟 | ✅ 支持面内 |
+| cowboy/ranch/cowlib/gun | 2.19.0/2.3.0/2.20.0/2.6.0 | ninenines 活跃维护 | 双门编译 + WS/HTTP 全链路 EUnit | ✅ |
+| epgsql/pooler | 4.8.0/1.7.0 | 活跃维护 | 双门编译 + PG 门 | ✅ |
+| jose | 1.11.12 | 仓内 OTP29 实证注释 | JWT 全链 EUnit（HS256） | ✅ |
+| jsone | 1.9.0 | 纯 Erlang | 编解码字节级等价契约测试 | ✅ |
+| lager/goldrush/hut | 3.9.2/0.2.0/1.4.0 | **上游维护模式，无 28/29 官方声明**（parse_transform 敏感；RabbitMQ 已迁内建 logger） | 29.2+28 双门编译 + EUnit + 生产 release 日志路径 | ⚠️ 实证可用，上游停更风险登记 |
+| erlydtl | 0.15.0 | 上游已适配 OTP 28 | 29.2 编译 + 模板门 | ✅ 实证可用 |
+| gen_smtp | 1.3.0 | 维护中 | 双门编译 + SMTP 路径 | ✅ |
+| opentelemetry 系 + grpcbox | — | SDK 跟进新 OTP | 双门编译 + OTel 路径 | ✅ |
+| recon/redbug/observer_cli/system_monitor/fs | 2.5.6/2.0.10/2.0.0/2.2.6/6.1 | 调试工具，活跃 | 双门编译 | ✅ |
+| hackney/idna/tls_certificate_check/ssl_verify_fun/chatterbox 等 | 1.20.1/6.1.1/—/—/— | 活跃或低频稳定 | 双门编译 + 出站 HTTPS verify_peer EUnit（webhook 等） | ✅ |
+
+**残余风险与决策项**：
+
+1. **生产服务器 deps beams 混编口径**：服务器 `_build`/`deps` 为 OTP 28 时代产物（`make compile` 探针因 stamp 未失效只重编应用层）。下次部署 `make rel` 若不清理，release = ERTS 29.2（bundled）+ OTP 28 编译器的 deps beams——BEAM 跨 minor 加载是 OTP 官方兼容承诺，运行无虞；若要"纯 29.2 产物"口径，部署前在服务器 `make distclean` 全量重编（2C 约 20–40 分钟）。**待属主拍板**。
+2. lager 系上游停更：中期可评估迁 OTP 内建 `logger`（RabbitMQ 先例）；非本宣布阻塞项。
+3. `dep_khepri = main`、`dep_aho_corasick = master` 等浮动 pin 属版本治理债，与 OTP 口径无关，另行立卡。
+4. CI/CD 配置 OTP 残留清查（2026-12-11 全仓 sweep）：`.github/`、`docker/`、`deploy/`、`scripts/` 无 OTP 27 引用；`backend_dev_Dockerfile` 29.1.3 已补齐至 29.2.0.0（与 builder 同 digest）；native-shell 交付链 `build-backend.sh:50` 本就硬性要求 OTP 29；唯一 "27" 命中为 rebar3-3.27.3 版本号（无关）。
