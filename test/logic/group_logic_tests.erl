@@ -264,10 +264,11 @@ member_failure_test(Failure) ->
             ]}
         ],
         fun() ->
-            Expected = case Failure of
-                throw_failure -> simulated_member_failure;
-                returned_capacity_error -> group_capacity_reached
-            end,
+            Expected =
+                case Failure of
+                    throw_failure -> simulated_member_failure;
+                    returned_capacity_error -> group_capacity_reached
+                end,
             ?assertEqual({error, Expected}, group_logic:add(0, 123, 1, [<<"1">>, <<"2">>])),
             ?assertEqual(1, meck:num_calls(group_member_logic, join_group, 5))
         end
@@ -324,6 +325,45 @@ add_with_invalid_member_list_test_() ->
 
             Result = group_logic:add(Count, Uid, Type, MemberUids),
             ?assertMatch({ok, _Gid}, Result)
+        end
+    ).
+
+%% F1-C 回归：TSID 以 JSON 整数形态传输时，初始成员不得被静默丢弃。
+%% 修复前 is_binary(Id) 过滤会把整数 uid 全部剔除，建群返回成功但
+%% member_count=1；此处断言整数成员实际进入入群事务。
+add_keeps_integer_member_uids_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
+            ]},
+            {group_ds, [
+                {'create_group', 6, fun(_Conn, _Gid, _Uid, _Now, _Type, _Status) -> 999 end}
+            ]},
+            {user_ds, [
+                {'title', 1, fun(_Uid) -> <<"user123">> end}
+            ]},
+            {group_member_logic, [
+                {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 1} end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun(Fun) -> Fun(self()) end}
+            ]}
+        ],
+        fun() ->
+            CreatorUid = 123,
+            AdminUid = 128504468512966656,
+            MemberUid = 128504468718487552,
+
+            Result = group_logic:add(5, CreatorUid, 1, [AdminUid, MemberUid]),
+            ?assertEqual({ok, 999}, Result),
+
+            JoinedUids = [
+                Uid
+             || {_Pid, {group_member_logic, join_group, [_, _, Uid, _, _]}, _Result} <-
+                    meck:history(group_member_logic)
+            ],
+            ?assertEqual(lists:sort([AdminUid, MemberUid]), lists:sort(JoinedUids))
         end
     ).
 
@@ -500,7 +540,6 @@ transfer_failure_does_not_publish_test_() ->
             ?assertEqual(0, meck:num_calls(imboy_domain_event, publish, 1))
         end
     ).
-
 
 %% 不存在的群不能通过 group/edit 任意创建；必须持有该 gid 对应的随机码归属。
 group_edit_create_rejects_missing_or_foreign_random_code_test_() ->
