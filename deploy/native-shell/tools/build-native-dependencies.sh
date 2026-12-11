@@ -182,8 +182,8 @@ for source in "$work/sources/postgis-3.6.4/COPYING" "$work/sources/timescaledb-2
   component=$(basename "$(dirname "$source")")
   cp "$source" "$pg_prefix/delivery-build/licenses/$component-$(basename "$source")"
 done
-printf 'SOURCE_SHA=%s\nOS_ID=%s\nOS_VERSION_ID=%s\nARCH=%s\nPG_VERSION=%s\nBUILD_TEST_STATUS=NOT_RUN\n' \
-  "$sha" "$PAYLOAD_OS_ID" "$PAYLOAD_OS_VERSION_ID" "$PAYLOAD_ARCH" "$pg_version" > "$pg_prefix/delivery-build/build.env"
+printf 'SOURCE_SHA=%s\nOS_ID=%s\nOS_VERSION_ID=%s\nARCH=%s\nOTP_VERSION=%s\nERTS_VERSION=%s\nPG_VERSION=%s\nBUILD_TEST_STATUS=NOT_RUN\n' \
+  "$sha" "$PAYLOAD_OS_ID" "$PAYLOAD_OS_VERSION_ID" "$PAYLOAD_ARCH" "$otp_version" "$erts_version" "$pg_version" > "$pg_prefix/delivery-build/build.env"
 payload_check_dynamic_libraries "$pg_prefix"
 printf '依赖构建完成。OTP: %s；PG prefix: %s；Garage: %s/garage\n' "$otp_prefix" "$pg_prefix" "$work"
 printf '接下来把OTP的bin加入PATH，执行 build-backend.sh，再执行 prepare-payload.sh。未运行真实安装验收。\n'
