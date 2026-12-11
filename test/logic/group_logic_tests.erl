@@ -368,6 +368,143 @@ add_keeps_integer_member_uids_test_() ->
     ).
 
 %% ===================================================================
+%% add/6：legacy 建群同事务写 title（F2-C）
+%% ===================================================================
+
+%% personal 分支：title trim 后交给 group_repo:update_by_id_tx/3（同事务），
+%% 空 title 不产生 UPDATE（与 receipt 路径 set_initial_title_tx/3 同语义）。
+add_with_title_updates_group_in_create_tx_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
+            ]},
+            {group_ds, [
+                {'create_group', 6, fun(_Conn, _Gid, _Uid, _Now, _Type, _Status) -> 999 end}
+            ]},
+            {user_ds, [
+                {'title', 1, fun(_Uid) -> <<"user123">> end}
+            ]},
+            {group_member_logic, [
+                {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 1} end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun(Fun) -> Fun(self()) end}
+            ]},
+            {group_repo, [
+                {'update_by_id_tx', 3, fun(_Conn, _Gid, Data) ->
+                    put(f2c_personal_title_update, Data),
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            Title = <<" F2C 同事务群名 "/utf8>>,
+            Result = group_logic:add(5, 123, 1, [<<"1">>, <<"2">>], {<<"personal">>, 0}, Title),
+            ?assertEqual({ok, 999}, Result),
+            ?assertEqual(
+                #{<<"title">> => <<"F2C 同事务群名"/utf8>>},
+                get(f2c_personal_title_update)
+            )
+        end
+    ).
+
+add_with_empty_title_skips_title_update_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_dt, [
+                {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
+            ]},
+            {group_ds, [
+                {'create_group', 6, fun(_Conn, _Gid, _Uid, _Now, _Type, _Status) -> 999 end}
+            ]},
+            {user_ds, [
+                {'title', 1, fun(_Uid) -> <<"user123">> end}
+            ]},
+            {group_member_logic, [
+                {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 1} end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun(Fun) -> Fun(self()) end}
+            ]},
+            {group_repo, [
+                {'update_by_id_tx', 3, fun(_Conn, _Gid, _Data) -> {ok, 1} end}
+            ]}
+        ],
+        fun() ->
+            Result = group_logic:add(5, 123, 1, [], {<<"personal">>, 0}, <<>>),
+            ?assertEqual({ok, 999}, Result),
+            ?assertEqual(0, meck:num_calls(group_repo, update_by_id_tx, 3))
+        end
+    ).
+
+%% workspace 分支：title 在 create_scoped_group 之后、成员入群之前同事务写入。
+add_workspace_with_title_updates_group_in_create_tx_test_() ->
+    ?WITH_MECKS(
+        [
+            {workspace_logic, [
+                {'ensure_can_create_resource', 2, fun(_WsId, _Uid) -> ok end}
+            ]},
+            {workspace_guard, [
+                {'ensure_writable_tx', 2, fun(_Conn, _Target) -> ok end},
+                {'abort_on_error', 1, fun(ok) -> ok end}
+            ]},
+            {group_ds, [
+                {'create_scoped_group', 7, fun(_Conn, Gid, _Uid, _Now, _Type, _Scope, _WsId) ->
+                    Gid
+                end}
+            ]},
+            {group_member_logic, [
+                {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 1} end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun(Fun) -> Fun(self()) end}
+            ]},
+            {elib_tsid, [
+                {'generate', 1, fun(group_info) -> 4242 end}
+            ]},
+            {group_repo, [
+                {'update_by_id_tx', 3, fun(_Conn, _Gid, Data) ->
+                    put(f2c_workspace_title_update, Data),
+                    {ok, 1}
+                end}
+            ]}
+        ],
+        fun() ->
+            Result = group_logic:add(0, 123, 1, [], {<<"workspace">>, 42}, <<"W 群"/utf8>>),
+            ?assertEqual({ok, 4242}, Result),
+            ?assertEqual(#{<<"title">> => <<"W 群"/utf8>>}, get(f2c_workspace_title_update))
+        end
+    ).
+
+%% >200 字符：legacy add/6 与 receipt add_with_receipt/8 返回同码同文案，
+%% 且在建群前拒绝（无 DS 调用）。
+add_oversized_title_returns_same_error_as_receipt_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Title = binary:copy(<<"群"/utf8>>, 201),
+        Expected = {error, {400, <<"群名称长度不能超过200个字符"/utf8>>}},
+        Legacy = group_logic:add(0, 123, 1, [], {<<"personal">>, 0}, Title),
+        Receipt =
+            group_logic:add_with_receipt(
+                0, 123, 1, [], {<<"personal">>, 0}, <<"f2c-oversized">>, Title, false
+            ),
+        ?assertEqual(Expected, Legacy),
+        ?assertEqual(Legacy, Receipt)
+    end).
+
+%% 真库回归：legacy 带 title 建群后 group.title 等于所传（trim 后）。
+add_with_title_persists_title_to_db_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        Owner = elib_tsid:generate(user),
+        Title = <<"ECC-F2C-DB-同事务群名"/utf8>>,
+        {ok, Gid} = group_logic:add(0, Owner, 2, [], {<<"personal">>, 0}, Title),
+        {ok, [#{<<"title">> := Stored}]} = elib_pg:query(
+            <<"SELECT title FROM public.\"group\" WHERE id = $1">>, [Gid]
+        ),
+        ?assertEqual(Title, Stored)
+    end).
+
+%% ===================================================================
 %% dissolve/4 测试
 %% ===================================================================
 
