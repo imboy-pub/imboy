@@ -125,6 +125,7 @@ def broken_script_references(path: str, content: str, root: Path = ROOT) -> list
     broken: list[str] = []
     if path.endswith((".sh", ".bash")):
         content = "\n".join(
+            line for line in content.splitlines()
             if not line.lstrip().startswith("#")
             and not line.lstrip().startswith(("echo ", "echo\\t", "printf ", "printf\\t"))
         )
