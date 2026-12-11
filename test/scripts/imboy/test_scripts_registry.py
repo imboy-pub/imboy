@@ -92,7 +92,7 @@ class TestActiveScriptReferenceScan(unittest.TestCase):
                 'fixture = "scripts/not_a_real_fixture.py"\n'
                 '# bash scripts/comment_only_missing.sh\n'
                 'echo "usage: bash scripts/echo_only_missing.sh"\n'
-                'printf "usage: escript scripts/printf_only_missing.escript"\\n'
+                'printf "usage: escript scripts/printf_only_missing.escript"\n'
                 'bash scripts/check_*.sh\n'
                 'echo "test/fixtures/message.json"\n'
             )
