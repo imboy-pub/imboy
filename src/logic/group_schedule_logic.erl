@@ -740,11 +740,10 @@ schedule_pk(P) when is_map(P) ->
     case schedule_locate(P) of
         {_, {ok, Pk}} -> {ok, Pk};
         _ -> error
-    end;
-schedule_pk(_) ->
-    error.
+    end.
 
 %% 返回 {业务payload所在层, PK解析结果}：裸行=（自身, pk）；信封行=（内嵌层, pk）
+%% （调用方均以 is_map 前置过滤；非 map 输入 dialyzer 已证不可达，不设兜底子句）
 schedule_locate(P) when is_map(P) ->
     case pk_of(P) of
         {ok, _} = Ok ->
@@ -756,9 +755,7 @@ schedule_locate(P) when is_map(P) ->
                 _ ->
                     {undefined, error}
             end
-    end;
-schedule_locate(_) ->
-    {undefined, error}.
+    end.
 
 pk_of(#{<<"id">> := Id}) when is_binary(Id) ->
     try

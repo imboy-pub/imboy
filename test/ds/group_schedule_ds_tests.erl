@@ -36,10 +36,18 @@ setup_repo_lock(Row, LockFun) ->
     end),
     ok.
 
-%% 同事务身份查询：txid/updated_at（一条 SELECT 两值同源）
-expect_txid_query(Txid, UpdatedAt) ->
+%% 同事务身份查询：staging 身份（group_id/creator_id）+txid/updated_at
+%% （一条 SELECT 四值同源；锁查询列清单不得扩，remind pg gate 回归不变式）
+expect_identity_query(Txid, UpdatedAt) ->
     meck:expect(elib_pg, query, fun(_Conn, _Sql, _Params) ->
-        {ok, [#{<<"txid">> => Txid, <<"updated_at">> => UpdatedAt}]}
+        {ok, [
+            #{
+                <<"group_id">> => 66,
+                <<"creator_id">> => 456,
+                <<"txid">> => Txid,
+                <<"updated_at">> => UpdatedAt
+            }
+        ]}
     end),
     ok.
 
@@ -73,7 +81,8 @@ unload_bprime() ->
     _ = catch meck:unload(workspace_resolver),
     ok.
 
-%% 锁行（schedule_id 形态，cancel_with_reminders/update_with_reminders 用）
+%% 锁行（schedule_id 形态，cancel_with_reminders/update_with_reminders 用；
+%% 不含 group_id/creator_id——staging 身份走跟随 SELECT，锁列清单钉死）
 locked_row() ->
     #{
         <<"id">> => 9900001,
@@ -81,9 +90,7 @@ locked_row() ->
         <<"status">> => 1,
         <<"title">> => <<"T-B1">>,
         <<"start_at">> => <<"2026-02-20T10:00:00Z">>,
-        <<"remind_before">> => 15,
-        <<"group_id">> => 66,
-        <<"creator_id">> => 456
+        <<"remind_before">> => 15
     }.
 
 %% 锁行（PK 形态，update_status/2 用）
@@ -91,9 +98,7 @@ locked_row_by_id() ->
     #{
         <<"id">> => 9900001,
         <<"schedule_id">> => <<"sched_b1">>,
-        <<"status">> => 1,
-        <<"group_id">> => 66,
-        <<"creator_id">> => 456
+        <<"status">> => 1
     }.
 
 %% ------------------------------------------------------------------
@@ -102,7 +107,7 @@ locked_row_by_id() ->
 cancel_stages_schedule_invalidate_test() ->
     setup_tx_guard(),
     setup_repo_lock(locked_row(), lock_schedule_tx),
-    expect_txid_query(424242, <<"2026-12-11T12:00:00Z">>),
+    expect_identity_query(424242, <<"2026-12-11T12:00:00Z">>),
     expect_members_and_capture([456, 789, 1011]),
     ?assertEqual({ok, 1}, group_schedule_ds:cancel_with_reminders(<<"sched_b1">>, 9900001)),
     #{
@@ -132,7 +137,7 @@ cancel_stages_schedule_invalidate_test() ->
 update_stages_schedule_invalidate_test() ->
     setup_tx_guard(),
     setup_repo_lock(locked_row(), lock_schedule_tx),
-    expect_txid_query(424243, <<"2026-12-11T12:00:01Z">>),
+    expect_identity_query(424243, <<"2026-12-11T12:00:01Z">>),
     expect_members_and_capture([456, 789]),
     ?assertEqual(
         {ok, 1},
@@ -153,7 +158,7 @@ update_stages_schedule_invalidate_test() ->
 admin_cancel_stages_schedule_invalidate_test() ->
     setup_tx_guard(),
     setup_repo_lock(locked_row_by_id(), lock_schedule_by_id_tx),
-    expect_txid_query(424244, <<"2026-12-11T12:00:02Z">>),
+    expect_identity_query(424244, <<"2026-12-11T12:00:02Z">>),
     expect_members_and_capture([456]),
     ?assertEqual({ok, 1}, group_schedule_ds:update_status(9900001, 4)),
     #{action := Action, payload := Payload} = erase(bprime_capture),
@@ -167,7 +172,7 @@ admin_cancel_stages_schedule_invalidate_test() ->
 admin_restore_stages_schedule_invalidate_test() ->
     setup_tx_guard(),
     setup_repo_lock(locked_row_by_id(), lock_schedule_by_id_tx),
-    expect_txid_query(424245, <<"2026-12-11T12:00:03Z">>),
+    expect_identity_query(424245, <<"2026-12-11T12:00:03Z">>),
     expect_members_and_capture([456]),
     ?assertEqual({ok, 1}, group_schedule_ds:update_status(9900001, 1)),
     #{action := Action, payload := Payload} = erase(bprime_capture),
@@ -176,7 +181,7 @@ admin_restore_stages_schedule_invalidate_test() ->
     unload_bprime().
 
 %% ------------------------------------------------------------------
-%% 锁行缺 group_id（既有单测 mock 形态）→ 零副作用跳过 staging
+%% 身份查询缺 group_id/creator_id（既有单测 mock 形态）→ 零副作用跳过 staging
 %% ------------------------------------------------------------------
 missing_group_id_skips_invalidate_test() ->
     setup_tx_guard(),
@@ -189,6 +194,10 @@ missing_group_id_skips_invalidate_test() ->
     meck:expect(group_schedule_repo, update_status_tx, fun(_Conn, _Id, _Status) -> {ok, 1} end),
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _ScheduleId) ->
         {ok, 1}
+    end),
+    %% 身份查询只回 txid/updated_at（旧形态 mock）→ 缺身份键即跳过
+    meck:expect(elib_pg, query, fun(_Conn, _Sql, _Params) ->
+        {ok, [#{<<"txid">> => 424248, <<"updated_at">> => <<"2026-12-11T12:00:07Z">>}]}
     end),
     _ = catch meck:unload(group_member_ds),
     meck:new(group_member_ds, [passthrough, no_link]),
@@ -205,7 +214,7 @@ missing_group_id_skips_invalidate_test() ->
 staging_failure_aborts_whole_tx_test() ->
     setup_tx_guard(),
     setup_repo_lock(locked_row(), lock_schedule_tx),
-    expect_txid_query(424246, <<"2026-12-11T12:00:04Z">>),
+    expect_identity_query(424246, <<"2026-12-11T12:00:04Z">>),
     _ = catch meck:unload(group_member_ds),
     meck:new(group_member_ds, [passthrough, no_link]),
     meck:expect(group_member_ds, member_uids_tx, fun(_Conn, _Gid) -> {ok, [456, 789]} end),
@@ -227,7 +236,7 @@ staging_failure_aborts_whole_tx_test() ->
 staging_unique_violation_normalized_ok_test() ->
     setup_tx_guard(),
     setup_repo_lock(locked_row(), lock_schedule_tx),
-    expect_txid_query(424247, <<"2026-12-11T12:00:05Z">>),
+    expect_identity_query(424247, <<"2026-12-11T12:00:05Z">>),
     _ = catch meck:unload(group_member_ds),
     meck:new(group_member_ds, [passthrough, no_link]),
     meck:expect(group_member_ds, member_uids_tx, fun(_Conn, _Gid) -> {ok, [456]} end),
@@ -250,7 +259,14 @@ effectkey_txid_differs_across_operations_test() ->
     meck:expect(elib_pg, query, fun(_Conn, _Sql, _Params) ->
         N = get(txid_seq) + 1,
         put(txid_seq, N),
-        {ok, [#{<<"txid">> => N, <<"updated_at">> => <<"2026-12-11T12:00:06Z">>}]}
+        {ok, [
+            #{
+                <<"group_id">> => 66,
+                <<"creator_id">> => 456,
+                <<"txid">> => N,
+                <<"updated_at">> => <<"2026-12-11T12:00:06Z">>
+            }
+        ]}
     end),
     _ = catch meck:unload(group_member_ds),
     meck:new(group_member_ds, [passthrough, no_link]),

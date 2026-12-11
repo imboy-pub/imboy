@@ -261,6 +261,8 @@ update_schedule_success_test() ->
     meck:new(elib_pg, [passthrough, no_link]),
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
+    %% B′：staging 身份查询 mock（行缺身份键 → 零副作用跳过，用例焦点不变）
+    meck:expect(elib_pg, query, fun(_C, _S, _P) -> {ok, []} end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
         #{
             <<"id">> => 1001,
@@ -377,6 +379,8 @@ cancel_schedule_success_test() ->
     meck:new(elib_pg, [passthrough, no_link]),
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
+    %% B′：staging 身份查询 mock（行缺身份键 → 零副作用跳过，用例焦点不变）
+    meck:expect(elib_pg, query, fun(_C, _S, _P) -> {ok, []} end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
         #{
             <<"id">> => 1001,
@@ -1013,6 +1017,8 @@ r18_update_reschedules_pending_reminds_test() ->
     meck:new(elib_pg, [passthrough, no_link]),
     meck:expect(workspace_resolver, resolve_workspace, fun(_T) -> personal end),
     meck:expect(elib_pg, with_tx, fun(F) -> F(fake_conn) end),
+    %% B′：staging 身份查询 mock（行缺身份键 → 零副作用跳过，用例焦点不变）
+    meck:expect(elib_pg, query, fun(_C, _S, _P) -> {ok, []} end),
     Now = 1000000000000,
     _ = catch meck:unload(elib_dt),
     meck:new(elib_dt, [passthrough, no_link]),
@@ -1082,6 +1088,8 @@ r18_cancel_stops_pending_reminds_test() ->
     meck:new(elib_pg, [passthrough, no_link]),
     meck:expect(workspace_resolver, resolve_workspace, fun(_T) -> personal end),
     meck:expect(elib_pg, with_tx, fun(F) -> F(fake_conn) end),
+    %% B′：staging 身份查询 mock（行缺身份键 → 零副作用跳过，用例焦点不变）
+    meck:expect(elib_pg, query, fun(_C, _S, _P) -> {ok, []} end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_Id) ->
         #{<<"id">> => 1001, <<"creator_id">> => 55, <<"status">> => 1}
     end),
