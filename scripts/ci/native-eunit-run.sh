@@ -176,6 +176,7 @@ root_command() {
 # Prove it directly with a real root-owned 0700 directory and a forked nobody UID.
 sudo -n python3 scripts/ci/native-eunit-uid-preflight.py \
   "$PRIVATE" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
+sudo -n chown "$(id -u):$(id -g)" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
 
 # The full suite gets its own freshly migrated database. No module/test filter
 # is passed to this command.
