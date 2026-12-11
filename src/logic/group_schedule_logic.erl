@@ -14,6 +14,7 @@
 -export([create_schedule/9]).
 -export([update_schedule/7]).
 -export([cancel_schedule/2]).
+-export([cancel_schedule_with_tip/2]).
 -export([get_schedule_detail/1]).
 -export([get_schedule_detail/2]).
 -export([list_group_schedules/3]).
@@ -289,6 +290,106 @@ cancel_schedule(ScheduleId, CreatorId) ->
                                     {error, Reason}
                             end
                     end
+            end
+    end.
+
+%% @doc 取消群组日程并尽力发布系统提示（G 方案 A）。
+%% 取消语义与错误契约同 cancel_schedule/2（含 980 归档门归一），成功后追加
+%% chat_message：复用 text + payload.system_tip=true（不新增 msg_type）。
+%% 提示失败 fail-open：取消不受影响、响应缺省 chat_message；journal 熔断群
+%% 结构性发不出为已知限制（与 E2EE 限制并列披露于 ws-protocol-contract.md）。
+-spec cancel_schedule_with_tip(binary(), integer()) -> {ok, map()} | {error, term()}.
+cancel_schedule_with_tip(ScheduleId, CreatorId) ->
+    case group_schedule_ds:find_by_schedule_id(ScheduleId) of
+        {error, not_found} ->
+            {error, not_found};
+        M when map_size(M) =:= 0 ->
+            {error, not_found};
+        #{<<"creator_id">> := ScheduleCreatorId, <<"status">> := Status} = Schedule ->
+            %% 验证权限（与 cancel_schedule/2 同款）
+            case ScheduleCreatorId =:= CreatorId of
+                false ->
+                    {error, unauthorized};
+                true ->
+                    case Status of
+                        4 ->
+                            {error, already_cancelled};
+                        _ ->
+                            do_cancel_schedule_with_tip(ScheduleId, Schedule)
+                    end
+            end
+    end.
+
+do_cancel_schedule_with_tip(ScheduleId, Schedule) ->
+    case
+        normalize_write_result(
+            group_schedule_ds:cancel_with_reminders(ScheduleId, maps:get(<<"id">>, Schedule))
+        )
+    of
+        {ok, 1} ->
+            %% id 必须是十进制字符串：TSID 超出 JS 安全整数（既有 create 响应
+            %% 的裸 integer id 属历史形态，新字段不复刻）
+            Base = #{
+                schedule_id => ScheduleId,
+                id => integer_to_binary(maps:get(<<"id">>, Schedule))
+            },
+            TipResult =
+                try publish_cancel_tip(Schedule) of
+                    Tip -> {tip_ok, Tip}
+                catch
+                    %% G fail-open：提示链路任何异常不得打断已提交的取消
+                    Class:Reason -> {tip_crash, {Class, Reason}}
+                end,
+            case TipResult of
+                {tip_ok, undefined} ->
+                    {ok, Base};
+                {tip_ok, Message} when is_map(Message) ->
+                    {ok, Base#{chat_message => Message}};
+                {tip_crash, CrashReason} ->
+                    ?WARN_LOG(
+                        {schedule_cancel_tip_crashed, maps:get(<<"group_id">>, Schedule, 0),
+                            ScheduleId, CrashReason}
+                    ),
+                    {ok, Base}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% 系统提示：复用 group_collab_message_logic（持久化/去重/禁言/推送策略全沿用）。
+%% msg id 必须每次取消唯一：restore→cancel 再取消不能撞 staging UNIQUE。
+publish_cancel_tip(Schedule) ->
+    Gid = maps:get(<<"group_id">>, Schedule, 0),
+    case is_integer(Gid) andalso Gid > 0 of
+        false ->
+            undefined;
+        true ->
+            CreatorId = maps:get(<<"creator_id">>, Schedule, 0),
+            ScheduleId = maps:get(<<"schedule_id">>, Schedule),
+            Title = maps:get(<<"title">>, Schedule, <<>>),
+            Nickname =
+                case user_ds:find_by_id(CreatorId, <<"nickname">>) of
+                    #{<<"nickname">> := N} when N =/= <<>> -> N;
+                    _ -> <<"群成员"/utf8>>
+                end,
+            Text = <<Nickname/binary, " 取消了日程「"/utf8, Title/binary, "」"/utf8>>,
+            Payload = #{
+                <<"text">> => Text,
+                <<"system_tip">> => true,
+                <<"schedule_id">> => ScheduleId
+            },
+            ResourceId =
+                <<ScheduleId/binary, ":cancel:",
+                    (integer_to_binary(elib_dt:millisecond()))/binary>>,
+            case
+                group_collab_message_logic:publish(Gid, CreatorId, <<"text">>, ResourceId, Payload)
+            of
+                {ok, Message} ->
+                    Message;
+                {error, Reason} ->
+                    %% G 方案 A（尽力而为）：提示失败不影响取消，仅告警留证
+                    ?WARN_LOG({schedule_cancel_tip_failed, Gid, ScheduleId, Reason}),
+                    undefined
             end
     end.
 

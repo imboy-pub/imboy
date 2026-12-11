@@ -1475,3 +1475,116 @@ enrich_history_envelope_archived_row_test() ->
     ?assertEqual(<<"2026-12-11T15:10:22.752040Z">>, maps:get(<<"schedule_updated_at">>, Inner)),
     ?assertEqual(<<"T-ENV">>, maps:get(<<"title">>, Inner)),
     meck:unload(group_schedule_ds).
+%% ===================================================================
+%% G：cancel_schedule_with_tip / publish_cancel_tip 测试
+%% ===================================================================
+
+tip_schedule_row() ->
+    #{
+        <<"id">> => 1001,
+        <<"schedule_id">> => <<"sched_g1">>,
+        <<"group_id">> => 66,
+        <<"creator_id">> => 123,
+        <<"status">> => 1,
+        <<"title">> => <<"团队会议"/utf8>>
+    }.
+
+mock_tip_env(Row, PublishResult) ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    meck:expect(group_schedule_ds, find_by_schedule_id, fun(_ScheduleId) -> Row end),
+    meck:expect(group_schedule_ds, cancel_with_reminders, fun(_ScheduleId, _Id) -> {ok, 1} end),
+    _ = catch meck:unload(user_ds),
+    meck:new(user_ds, [passthrough, no_link]),
+    meck:expect(user_ds, find_by_id, fun(_Uid, _Column) ->
+        #{<<"nickname">> => <<"张三"/utf8>>}
+    end),
+    _ = catch meck:unload(group_collab_message_logic),
+    meck:new(group_collab_message_logic, [passthrough, no_link]),
+    meck:expect(group_collab_message_logic, publish, fun(Gid, Creator, Type, ResourceId, Payload) ->
+        put(tip_capture, #{
+            gid => Gid,
+            creator => Creator,
+            type => Type,
+            resource_id => ResourceId,
+            payload => Payload
+        }),
+        PublishResult
+    end),
+    _ = catch meck:unload(elib_dt),
+    meck:new(elib_dt, [passthrough, no_link]),
+    meck:expect(elib_dt, millisecond, fun() -> 1640995200000 end),
+    ok.
+
+unload_tip_env() ->
+    _ = catch meck:unload(group_schedule_ds),
+    _ = catch meck:unload(user_ds),
+    _ = catch meck:unload(group_collab_message_logic),
+    _ = catch meck:unload(elib_dt),
+    ok.
+
+cancel_schedule_with_tip_publishes_system_tip_test() ->
+    mock_tip_env(tip_schedule_row(), {ok, #{<<"id">> => <<"gc_1">>}}),
+    Result = group_schedule_logic:cancel_schedule_with_tip(<<"sched_g1">>, 123),
+    ?assertMatch(
+        {ok, #{schedule_id := <<"sched_g1">>, id := <<"1001">>, chat_message := _}},
+        Result
+    ),
+    #{gid := Gid, creator := Creator, type := Type, payload := Payload} = erase(tip_capture),
+    ?assertEqual(66, Gid),
+    ?assertEqual(123, Creator),
+    %% 不新增 msg_type：复用 text
+    ?assertEqual(<<"text">>, Type),
+    ?assertEqual(true, maps:get(<<"system_tip">>, Payload)),
+    ?assertEqual(<<"sched_g1">>, maps:get(<<"schedule_id">>, Payload)),
+    Text = maps:get(<<"text">>, Payload),
+    ?assertNotEqual(nomatch, binary:match(Text, <<"张三"/utf8>>)),
+    ?assertNotEqual(nomatch, binary:match(Text, <<"团队会议"/utf8>>)),
+    unload_tip_env().
+
+cancel_schedule_with_tip_publish_failure_still_cancels_test() ->
+    mock_tip_env(tip_schedule_row(), {error, journal_unavailable}),
+    Result = group_schedule_logic:cancel_schedule_with_tip(<<"sched_g1">>, 123),
+    %% 取消成功、chat_message 缺省（fail-open）
+    ?assertMatch({ok, #{schedule_id := <<"sched_g1">>, id := <<"1001">>}}, Result),
+    {ok, Base} = Result,
+    ?assertEqual(false, maps:is_key(chat_message, Base)),
+    unload_tip_env().
+
+cancel_schedule_with_tip_crash_fails_open_test() ->
+    mock_tip_env(tip_schedule_row(), {ok, #{<<"id">> => <<"gc_1">>}}),
+    %% nickname 查询崩溃 → 提示链路 fail-open，取消不回滚
+    meck:expect(user_ds, find_by_id, fun(_Uid, _Column) -> error(nickname_boom) end),
+    Result = group_schedule_logic:cancel_schedule_with_tip(<<"sched_g1">>, 123),
+    ?assertMatch({ok, #{schedule_id := <<"sched_g1">>, id := <<"1001">>}}, Result),
+    unload_tip_env().
+
+cancel_schedule_with_tip_already_cancelled_test() ->
+    Row = tip_schedule_row(),
+    mock_tip_env(Row#{<<"status">> => 4}, {ok, #{<<"id">> => <<"gc_1">>}}),
+    ?assertEqual(
+        {error, already_cancelled},
+        group_schedule_logic:cancel_schedule_with_tip(<<"sched_g1">>, 123)
+    ),
+    ?assertEqual(0, meck:num_calls(group_schedule_ds, cancel_with_reminders, 2)),
+    unload_tip_env().
+
+cancel_schedule_with_tip_unauthorized_test() ->
+    mock_tip_env(tip_schedule_row(), {ok, #{<<"id">> => <<"gc_1">>}}),
+    ?assertEqual(
+        {error, unauthorized},
+        group_schedule_logic:cancel_schedule_with_tip(<<"sched_g1">>, 999)
+    ),
+    ?assertEqual(0, meck:num_calls(group_schedule_ds, cancel_with_reminders, 2)),
+    unload_tip_env().
+
+cancel_schedule_with_tip_not_found_test() ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    meck:expect(group_schedule_ds, find_by_schedule_id, fun(_ScheduleId) -> #{} end),
+    ?assertEqual(
+        {error, not_found},
+        group_schedule_logic:cancel_schedule_with_tip(<<"sched_g1">>, 123)
+    ),
+    _ = catch meck:unload(group_schedule_ds),
+    ok.

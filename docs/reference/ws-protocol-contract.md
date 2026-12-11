@@ -183,6 +183,17 @@ claimed message type and ID; archive uniqueness is unchanged, and `conv_seq` def
 与真空成功（`{"results": []}`，无 `error` 键）严格可区分；客户端**不得**把带 `error` 的
 响应当作「无增量」推进游标。纯加性：此前该故障被伪装成 `{"results": []}`。
 
+### 2026-12-11 补登：`schedule_invalidate` 下行 action（发射点 `src/ds/group_schedule_ds.erl`）
+
+| action | 触发 | payload | 消费方 |
+|--------|------|---------|--------|
+| `schedule_invalidate` | 群日程取消/改期成功后的同事务薄失效事件（用户路径 cancel/update + 管理端 `update_status/2` 两分支；save 落 msg_s2c，离线可补拉） | `schedule_id`（`sched_…` 字符串）/ `group_id`（**十进制字符串**，Web 端 V8 JSON number 会丢 64-bit 精度）/ `action`（`cancel` \| `update`）/ `updated_at`（写后行值，RFC3339，客户端乱序防御比对用） | 客户端**不读权威状态**，按 `schedule_id` 重取 `GET /group_schedule/detail` 并回写本地日程卡 payload；瞬态失败不 ACK（服务端 §5.1 18s×6 重发后转离线补拉逐帧重投），终态（401 族/403 已退群/404 已删除/400）ACK 丢弃。App 端注册为 durable 明列（同 `schedule_remind`），未升级旧端按未知 action 走既有重投/补拉语义，向前兼容安全 |
+
+**已知限制（与 E2EE 限制并列披露）**：journal 熔断群内 `schedule_invalidate` 与取消系统
+提示（G）结构性发不出（`msg_journal_c2g_send` 要求单键 payload + auth proof，多键 payload
+必 `unavailable`）——熔断群成员卡片经 `GET /msg/history` 读时注入（`schedule_status`/
+`end_time`/`schedule_updated_at`）与进聊天页/卡片渲染自愈收敛，无实时事件与系统提示行。
+
 ### REST 离线接口的设备维度（2026-07-02，2026-12-05 补注）
 
 > **载荷组合注记（R01-S2C/R01-C2C-MARK 之后）**：带 `did` 的拉取为按设备未 ACK

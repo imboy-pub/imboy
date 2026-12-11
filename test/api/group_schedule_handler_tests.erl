@@ -252,8 +252,10 @@ init_cancel_numeric_schedule_id_compatible_test_() ->
                     end}
                 ]},
                 {group_schedule_logic, [
-                    {'cancel_schedule', 2, fun(<<"sched_88">>, 300) ->
-                        ok
+                    %% G：handler 成功分支改调 cancel_schedule_with_tip/2，
+                    %% 回传加性 map（id 十进制字符串 + 可选 chat_message）
+                    {'cancel_schedule_with_tip', 2, fun(<<"sched_88">>, 300) ->
+                        {ok, #{schedule_id => <<"sched_88">>, id => <<"88">>}}
                     end}
                 ]},
                 {elib_response, [
@@ -563,19 +565,23 @@ rejected_start_case(Start) ->
 
 init_confirm_guard_errors_keep_business_codes_test_() ->
     [
-        {"cancelled schedule is a conflict", confirm_guard_error(schedule_cancelled, ?ERR_CONFLICT)},
+        {"cancelled schedule is a conflict",
+            confirm_guard_error(schedule_cancelled, ?ERR_CONFLICT)},
         {"former member is forbidden", confirm_guard_error(not_group_member, ?ERR_FORBIDDEN)}
     ].
 
 confirm_guard_error(Reason, ExpectedCode) ->
     ?WITH_MECKS(
-        feature_gate_bypass_mocks() ++ [
-            {elib_param, [{post, 1, fun(_) -> #{<<"schedule_id">> => <<"sched_123">>} end}]},
-            {group_schedule_logic, [{confirm_participation, 3, fun(<<"sched_123">>, 300, true) ->
-                {error, Reason}
-            end}]},
-            {elib_response, [{error, 3, fun(_, _, Code) -> {guard_error, Code} end}]}
-        ],
+        feature_gate_bypass_mocks() ++
+            [
+                {elib_param, [{post, 1, fun(_) -> #{<<"schedule_id">> => <<"sched_123">>} end}]},
+                {group_schedule_logic, [
+                    {confirm_participation, 3, fun(<<"sched_123">>, 300, true) ->
+                        {error, Reason}
+                    end}
+                ]},
+                {elib_response, [{error, 3, fun(_, _, Code) -> {guard_error, Code} end}]}
+            ],
         fun() ->
             {ok, Req, _} = group_schedule_handler:init(req_mock(), #{
                 action => confirm, current_uid => 300
@@ -586,17 +592,25 @@ confirm_guard_error(Reason, ExpectedCode) ->
 
 init_create_non_member_participant_returns_forbidden_test_() ->
     ?WITH_MECKS(
-        feature_gate_bypass_mocks() ++ [
-            {elib_param, [{post, 1, fun(_) ->
-                #{<<"group_id">> => <<"9">>, <<"title">> => <<"Meeting">>,
-                    <<"start_at">> => <<"2026-02-22T10:00:00Z">>,
-                    <<"end_at">> => <<"2026-02-22T11:00:00Z">>}
-            end}]},
-            {group_schedule_logic, [{create_schedule, 9, fun(_, _, _, _, _, _, _, _, _) ->
-                {error, participant_not_group_member}
-            end}]},
-            {elib_response, [{error, 3, fun(_, _, Code) -> {guard_error, Code} end}]}
-        ],
+        feature_gate_bypass_mocks() ++
+            [
+                {elib_param, [
+                    {post, 1, fun(_) ->
+                        #{
+                            <<"group_id">> => <<"9">>,
+                            <<"title">> => <<"Meeting">>,
+                            <<"start_at">> => <<"2026-02-22T10:00:00Z">>,
+                            <<"end_at">> => <<"2026-02-22T11:00:00Z">>
+                        }
+                    end}
+                ]},
+                {group_schedule_logic, [
+                    {create_schedule, 9, fun(_, _, _, _, _, _, _, _, _) ->
+                        {error, participant_not_group_member}
+                    end}
+                ]},
+                {elib_response, [{error, 3, fun(_, _, Code) -> {guard_error, Code} end}]}
+            ],
         fun() ->
             {ok, Req, _} = group_schedule_handler:init(req_mock(), #{
                 action => create, current_uid => 300
