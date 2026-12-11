@@ -18,7 +18,8 @@ class DeploymentScriptPathTest(unittest.TestCase):
             'SALES_VALIDATOR="$PROJECT_DIR/scripts/release/validate_sales_release_config.escript"',
             source,
         )
-        self.assertIn('escript "$SALES_VALIDATOR" config/sys.pro.config', source)
+        # 引用带 \$ 转义：ssh_exec 串由本地 shell 先展开（set -u 下远端侧变量必须转义）
+        self.assertIn('escript "\\$SALES_VALIDATOR" config/sys.pro.config', source)
         self.assertNotIn("escript scripts/validate_sales_release_config.escript", source)
 
 
