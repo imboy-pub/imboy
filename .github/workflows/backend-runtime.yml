@@ -18,6 +18,10 @@ on:
       - deploy/prepare-backend-runtime.sh
       - deploy/install.sh
       - test/scripts/imboy/backend_runtime_test.sh
+      - scripts/ci/native-eunit-pins.json
+      - scripts/ci/native-eunit-bootstrap.sh
+      - scripts/ci/native-eunit-run.sh
+      - deploy/native-shell/tools/**
   workflow_dispatch:
 
 permissions:
