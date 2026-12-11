@@ -2,7 +2,7 @@
 # Non-authoritative phase wall times; retain the original command exit code.
 set -u
 if [ "$#" -lt 2 ]; then
-  echo "usage: sh scripts/quality_timed.sh PHASE COMMAND [ARGS...]" >&2
+  echo "usage: sh scripts/ci/quality_timed.sh PHASE COMMAND [ARGS...]" >&2
   exit 64
 fi
 phase=$1

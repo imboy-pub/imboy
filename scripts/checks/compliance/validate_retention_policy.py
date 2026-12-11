@@ -10,7 +10,7 @@
    旧版本使用的 Loki 配置、Prometheus 启动参数、backup_pg.sh 的实际配置一致。
 
 用法:
-    python3 scripts/validate_retention_policy.py [--root PATH]
+    python3 scripts/checks/compliance/validate_retention_policy.py [--root PATH]
 退出码 0=PASS，1=FAIL。
 """
 import argparse

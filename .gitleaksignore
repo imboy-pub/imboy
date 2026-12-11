@@ -1821,3 +1821,14 @@ f3b6f88375a2d35e2a587b27b84bd0caf0d40927:docs/engineering/receipts/rtc-dual-sess
 # The first worktree configuration contained the same two reviewed lookup digests.
 c851c657a0c5cbc495eeaf732025f331f5461ac1:.gitleaks-worktree.toml:generic-api-key:15
 c851c657a0c5cbc495eeaf732025f331f5461ac1:.gitleaks-worktree.toml:generic-api-key:16
+
+# PG30 relay2 验证收据 sha256 摘要 / PG30 relay2 verification-receipt SHA-256 digests.
+# Reviewed false positive: source_sha256 map keys are source file paths (api/auth
+# substrings trip generic-api-key); values are SHA-256 hex digests, not credentials.
+# Evidence branch work/pg30-relay2 is SHA-frozen pending adjudication, so findings
+# are exempted by exact commit-bound fingerprint.
+d6d8056e94e07b7d3aa7b70722bc495d85711e0d:docs/engineering/pg30-status.json:generic-api-key:1585
+d6d8056e94e07b7d3aa7b70722bc495d85711e0d:docs/engineering/pg30-status.json:generic-api-key:1589
+c1e2652614d40cab0613a24ef6e832e033c1eb07:docs/engineering/pg30-status.json:generic-api-key:2368
+c1e2652614d40cab0613a24ef6e832e033c1eb07:docs/engineering/pg30-status.json:generic-api-key:2630
+c1e2652614d40cab0613a24ef6e832e033c1eb07:docs/engineering/pg30-status.json:generic-api-key:2724

@@ -1968,7 +1968,7 @@ customer_service_wire(Routes) ->
 %% docs/architecture/feature-slice-rules.md；与 moment_api_routes/0 同款。
 %% 注意：路由条目本身（path/handler/action/auth_context/required_*）与 EB-09
 %% 逐字一致，仅位置与缩进变化（契约核对仍读 imboy_router:get_routes/0）。
-%% 契约侧：`scripts/contract_gate.py:extract_routes/1` 用 SCOPE_MARKERS 做文本
+%% 契约侧：`scripts/checks/contracts/contract_gate.py:extract_routes/1` 用 SCOPE_MARKERS 做文本
 %% 窗口切片，窗口不含本段 —— 故同批加了 2 条**精确 enterprise 行**把本段并入
 %% tenant/platform 两面，否则 `.contract/api_contract.json` 会丢掉这 26 条路由。
 %% ===================================================================
@@ -2329,7 +2329,7 @@ enterprise_owner_claim_routes() ->
 %% 不是运行时开关），与 imboy_feature:route_feature/3 + compiled_routes/2 的运行时
 %% 过滤构成双保险。运行时 feature 归属见 src/lib/imboy_feature.erl 的
 %% route_feature(api, cs_tenant_handler, _) / route_feature(admin, cs_platform_handler, _)。
-%% 契约侧：`scripts/contract_gate.py` 同批加了 2 条**精确 customer_service 行**把本段
+%% 契约侧：`scripts/checks/contracts/contract_gate.py` 同批加了 2 条**精确 customer_service 行**把本段
 %% 并入 api_v1/adm 两面（否则 `.contract/api_contract.json` 会丢这 21 条路由）。
 %% ===================================================================
 -ifdef(IMBOY_FEATURE_CUSTOMER_SERVICE).

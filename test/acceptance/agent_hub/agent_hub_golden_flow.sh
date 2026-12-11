@@ -76,10 +76,10 @@ FINAL_INTEGRATED_PATHS=(
   docs/runbooks/agent-hub-local-golden-flow.md
   scripts/agent_hub_delivery_replay_smoke.py
   scripts/agent_hub_ext01_mcp_client_smoke.py
-  scripts/agent_hub_golden_flow.sh
+  test/acceptance/agent_hub/agent_hub_golden_flow.sh
   scripts/agent_hub_http_status_fixture.py
   scripts/export_agent_hub_correlation_trace.sql
-  scripts/write_agent_hub_e2e_evidence.py
+  test/acceptance/agent_hub/write_agent_hub_e2e_evidence.py
   src/lib/bot_webhook_delivery_sender.erl
   src/logic/bot_webhook_delivery_worker.erl
   src/logic/agent_task_logic.erl
@@ -373,7 +373,7 @@ write_manifest() {
 write_evidence() {
   local status="$1"
   local failed_code="${2:-0}"
-  python3 "$ROOT/scripts/write_agent_hub_e2e_evidence.py" \
+  python3 "$ROOT/test/acceptance/agent_hub/write_agent_hub_e2e_evidence.py" \
     --evidence-dir "$EVIDENCE_DIR" --repo-root "$ROOT" --status "$status" \
     --imboy-sha "$BASE_IMBOY" --imboyapp-sha "$BASE_IMBOYAPP" \
     --imboyadmin-sha "$BASE_IMBOYADMIN" --suites-passed "$SUITES_PASSED" \
@@ -428,7 +428,7 @@ CURRENT_STEP="make app"
 make -C "$ROOT" app > "$EVIDENCE_DIR/make-app.log" 2>&1
 CURRENT_STEP="apply migrations to marker scratch database"
 PGHOST="$PGHOST" PGPORT="$PGPORT" PGUSER="$PGUSER" \
-  PGDATABASE="$DB" IMBOY_DIR="$ROOT" "$ROOT/scripts/drill_migrate.escript" up \
+  PGDATABASE="$DB" IMBOY_DIR="$ROOT" "$ROOT/scripts/ops/migration/drill_migrate.escript" up \
   > "$EVIDENCE_DIR/migration-up.log" 2>&1
 echo "[golden] migrations up OK"
 

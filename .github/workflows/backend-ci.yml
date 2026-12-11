@@ -710,7 +710,7 @@ jobs:
                      btree_gin btree_gist '"uuid-ossp"' hstore unaccent; do
             docker exec imboy_pg_eunit psql -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS $ext;"
           done
-          ./scripts/ops/migration/drill_migrate.escript up
+          escript ./scripts/ops/migration/drill_migrate.escript up
 
       - name: Run group collaboration guards and real PostgreSQL interleavings
         env:
@@ -784,7 +784,7 @@ jobs:
           done
           IMBOY_TEST_PG_SYSTEM_ID=$(docker exec imboy_pg_eunit psql -U imboy_user -d schedule_remind_ci -At -c 'select system_identifier from pg_control_system()')
           export IMBOY_TEST_PG_SYSTEM_ID
-          ./scripts/ops/migration/drill_migrate.escript up
+          escript ./scripts/ops/migration/drill_migrate.escript up
           bash test/scripts/imboy/group_schedule_remind_pg_gate.sh
 
       - name: Install ripgrep (check_module_boundaries.sh / check_feature_architecture.sh 依赖)

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/validate_retention_policy.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/checks/compliance/validate_retention_policy.py"
 SPEC = importlib.util.spec_from_file_location("validate_retention_policy", SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

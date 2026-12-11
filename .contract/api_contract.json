@@ -6113,7 +6113,7 @@
     "source": "include/error_code.hrl"
   },
   "format_version": 3,
-  "generator": "scripts/contract_gate.py",
+  "generator": "scripts/checks/contracts/contract_gate.py",
   "notes": {
     "entity_id_tsid": "canonical: JSON integer (TSID 64-bit)；admin 网络层 safeParseBigIntJson 转 string；TS 类型一律 EntityId",
     "method": "cowboy 路由无 method 维度（handler 内分派），method 契约不在第一版范围",

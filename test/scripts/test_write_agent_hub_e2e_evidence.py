@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-WRITER_PATH = ROOT / "scripts/write_agent_hub_e2e_evidence.py"
+WRITER_PATH = ROOT / "test/acceptance/agent_hub/write_agent_hub_e2e_evidence.py"
 VERIFIER_PATH = ROOT / "scripts/verify_agent_hub_task_evidence.py"
 
 
@@ -29,7 +29,7 @@ class EvidenceWriterTest(unittest.TestCase):
         self.repo = self.base / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "docs/runbooks").mkdir(parents=True)
-        (self.repo / "scripts/agent_hub_golden_flow.sh").write_text(
+        (self.repo / "test/acceptance/agent_hub/agent_hub_golden_flow.sh").write_text(
             "#!/bin/sh\n", encoding="utf-8")
         (self.repo / "docs/runbooks/agent-hub-local-golden-flow.md").write_text(
             "runbook\n", encoding="utf-8")

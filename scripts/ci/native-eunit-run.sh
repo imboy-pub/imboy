@@ -111,7 +111,7 @@ prepare_database() {
   for ext in pgcrypto pg_jieba timescaledb vector postgis pg_trgm btree_gin btree_gist citext unaccent intarray pg_stat_statements; do
     psql -X -v ON_ERROR_STOP=1 -q -c "CREATE EXTENSION $ext"
   done
-  scripts/drill_migrate.escript up > "$PRIVATE/migrate-$1.log" 2>&1
+  scripts/ops/migration/drill_migrate.escript up > "$PRIVATE/migrate-$1.log" 2>&1
   export W403_CONFIG_PATH="$PRIVATE/sys-$1.config" W403_RESOURCE_MANIFEST="$PRIVATE/manifest-$1.json"
   python3 - "$REPO" <<'PY'
 import json,os,pathlib,subprocess,sys
