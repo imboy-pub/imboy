@@ -151,7 +151,7 @@ import importlib.util,json,os,pathlib,secrets,sys
 repo=pathlib.Path(sys.argv[1]); out=pathlib.Path(os.environ['TG19_EVIDENCE']); out.mkdir(mode=0o700)
 for name in ('TEXTGUARD_CHECK_SECRET_FILE','TEXTGUARD_PUBLISH_SECRET_FILE'):
  path=pathlib.Path(os.environ[name]); path.write_text(secrets.token_urlsafe(48)); path.chmod(0o600)
-spec=importlib.util.spec_from_file_location('textguard_schema',repo/'scripts/verify_textguard_business.py')
+spec=importlib.util.spec_from_file_location('textguard_schema',repo/'test/acceptance/textguard/verify_textguard_business.py')
 module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
 module.schema_subset(repo,out,lambda path,value:path.write_text(json.dumps(value)+'\n'))
 PY
