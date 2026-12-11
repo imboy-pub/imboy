@@ -13,10 +13,13 @@ def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: native-eunit-uid-preflight.py PRIVATE_DIR OUTPUT_JSON")
 
-    private = Path(sys.argv[1]).resolve(strict=True)
+    private_arg = Path(sys.argv[1])
+    if private_arg.is_symlink():
+        raise SystemExit("private directory must not be a symlink")
+    private = private_arg.resolve(strict=True)
     output = Path(sys.argv[2]).resolve()
-    if not private.is_dir() or private.is_symlink():
-        raise SystemExit("private directory must be an owned real directory")
+    if not private.is_dir():
+        raise SystemExit("private directory must be a real directory")
     runner_uid = int(os.environ.get("SUDO_UID", "-1"))
     if runner_uid <= 0 or os.stat(private).st_uid != runner_uid:
         raise SystemExit("private directory must belong to the invoking runner user")
