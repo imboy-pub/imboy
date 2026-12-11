@@ -38,7 +38,6 @@ jobs:
           set -euo pipefail
           [[ "${NATIVE_EPHEMERAL_KEYS_APPROVED}" == "true" ]] || { echo "Explicit disposable-fixture approval is required" >&2; exit 2; }
           [[ "$(uname -m)" == "x86_64" ]]
-          [[ "$RUNNER_TEMP" == "${RUNNER_TEMP%/}" ]]
           test ! -e "$NATIVE_CI_ROOT"
           mkdir -p "$NATIVE_CI_ARTIFACTS"
 
@@ -51,7 +50,7 @@ jobs:
         run: bash scripts/ci/native-eunit-run.sh
 
       - name: Upload sanitized native acceptance evidence
-        if: always()
+        if: always() && inputs.approve_ephemeral_fixtures == true
         uses: actions/upload-artifact@v7
         with:
           name: native-otp-29.2-${{ github.sha }}-${{ github.run_attempt }}
