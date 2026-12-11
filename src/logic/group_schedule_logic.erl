@@ -14,6 +14,7 @@
 -export([create_schedule/9]).
 -export([update_schedule/7]).
 -export([cancel_schedule/2]).
+-export([cancel_schedule_with_tip/2]).
 -export([get_schedule_detail/1]).
 -export([get_schedule_detail/2]).
 -export([list_group_schedules/3]).
@@ -30,6 +31,10 @@
 
 %% 查询辅助
 -export([get_schedule_id_by_pk/1]).
+
+%% F：消息历史读时为 groupSchedule 卡片注入实时状态（messaging_logic 消费）
+-export([status_map/1]).
+-export([enrich_history_messages/1]).
 
 %% 数据转换
 
@@ -71,8 +76,17 @@ create_schedule(
         true ->
             case validate_schedule_participants(GroupId, ParticipantIds) of
                 ok ->
-                    do_create_schedule(GroupId, CreatorId, Title, Description,
-                        Location, StartAt, EndAt, RemindBefore, ParticipantIds);
+                    do_create_schedule(
+                        GroupId,
+                        CreatorId,
+                        Title,
+                        Description,
+                        Location,
+                        StartAt,
+                        EndAt,
+                        RemindBefore,
+                        ParticipantIds
+                    );
                 {error, _} = Error ->
                     Error
             end
@@ -150,7 +164,10 @@ publish_created_schedule(Data, ScheduleDbId) ->
         <<"group_id">> => integer_to_binary(GroupId),
         <<"title">> => Title,
         <<"content">> => Title,
-        <<"start_time">> => maps:get(start_at, Data)
+        <<"start_time">> => maps:get(start_at, Data),
+        %% H：与 start_time 并列携带结束时间（RFC3339，handler 已归一），
+        %% 老客户端可据此渲染「已结束」，历史消息由 F 读时补全兜底。
+        <<"end_time">> => maps:get(end_at, Data)
     },
     case
         group_collab_message_logic:publish(
@@ -273,6 +290,106 @@ cancel_schedule(ScheduleId, CreatorId) ->
                                     {error, Reason}
                             end
                     end
+            end
+    end.
+
+%% @doc 取消群组日程并尽力发布系统提示（G 方案 A）。
+%% 取消语义与错误契约同 cancel_schedule/2（含 980 归档门归一），成功后追加
+%% chat_message：复用 text + payload.system_tip=true（不新增 msg_type）。
+%% 提示失败 fail-open：取消不受影响、响应缺省 chat_message；journal 熔断群
+%% 结构性发不出为已知限制（与 E2EE 限制并列披露于 ws-protocol-contract.md）。
+-spec cancel_schedule_with_tip(binary(), integer()) -> {ok, map()} | {error, term()}.
+cancel_schedule_with_tip(ScheduleId, CreatorId) ->
+    case group_schedule_ds:find_by_schedule_id(ScheduleId) of
+        {error, not_found} ->
+            {error, not_found};
+        M when map_size(M) =:= 0 ->
+            {error, not_found};
+        #{<<"creator_id">> := ScheduleCreatorId, <<"status">> := Status} = Schedule ->
+            %% 验证权限（与 cancel_schedule/2 同款）
+            case ScheduleCreatorId =:= CreatorId of
+                false ->
+                    {error, unauthorized};
+                true ->
+                    case Status of
+                        4 ->
+                            {error, already_cancelled};
+                        _ ->
+                            do_cancel_schedule_with_tip(ScheduleId, Schedule)
+                    end
+            end
+    end.
+
+do_cancel_schedule_with_tip(ScheduleId, Schedule) ->
+    case
+        normalize_write_result(
+            group_schedule_ds:cancel_with_reminders(ScheduleId, maps:get(<<"id">>, Schedule))
+        )
+    of
+        {ok, 1} ->
+            %% id 必须是十进制字符串：TSID 超出 JS 安全整数（既有 create 响应
+            %% 的裸 integer id 属历史形态，新字段不复刻）
+            Base = #{
+                schedule_id => ScheduleId,
+                id => integer_to_binary(maps:get(<<"id">>, Schedule))
+            },
+            TipResult =
+                try publish_cancel_tip(Schedule) of
+                    Tip -> {tip_ok, Tip}
+                catch
+                    %% G fail-open：提示链路任何异常不得打断已提交的取消
+                    Class:Reason -> {tip_crash, {Class, Reason}}
+                end,
+            case TipResult of
+                {tip_ok, undefined} ->
+                    {ok, Base};
+                {tip_ok, Message} when is_map(Message) ->
+                    {ok, Base#{chat_message => Message}};
+                {tip_crash, CrashReason} ->
+                    ?WARN_LOG(
+                        {schedule_cancel_tip_crashed, maps:get(<<"group_id">>, Schedule, 0),
+                            ScheduleId, CrashReason}
+                    ),
+                    {ok, Base}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% 系统提示：复用 group_collab_message_logic（持久化/去重/禁言/推送策略全沿用）。
+%% msg id 必须每次取消唯一：restore→cancel 再取消不能撞 staging UNIQUE。
+publish_cancel_tip(Schedule) ->
+    Gid = maps:get(<<"group_id">>, Schedule, 0),
+    case is_integer(Gid) andalso Gid > 0 of
+        false ->
+            undefined;
+        true ->
+            CreatorId = maps:get(<<"creator_id">>, Schedule, 0),
+            ScheduleId = maps:get(<<"schedule_id">>, Schedule),
+            Title = maps:get(<<"title">>, Schedule, <<>>),
+            Nickname =
+                case user_ds:find_by_id(CreatorId, <<"nickname">>) of
+                    #{<<"nickname">> := N} when N =/= <<>> -> N;
+                    _ -> <<"群成员"/utf8>>
+                end,
+            Text = <<Nickname/binary, " 取消了日程「"/utf8, Title/binary, "」"/utf8>>,
+            Payload = #{
+                <<"text">> => Text,
+                <<"system_tip">> => true,
+                <<"schedule_id">> => ScheduleId
+            },
+            ResourceId =
+                <<ScheduleId/binary, ":cancel:",
+                    (integer_to_binary(elib_dt:millisecond()))/binary>>,
+            case
+                group_collab_message_logic:publish(Gid, CreatorId, <<"text">>, ResourceId, Payload)
+            of
+                {ok, Message} ->
+                    Message;
+                {error, Reason} ->
+                    %% G 方案 A（尽力而为）：提示失败不影响取消，仅告警留证
+                    ?WARN_LOG({schedule_cancel_tip_failed, Gid, ScheduleId, Reason}),
+                    undefined
             end
     end.
 
@@ -406,7 +523,11 @@ confirm_schedule_member(ScheduleId, UserId, Accept, GroupId, _Status) ->
     end.
 
 update_schedule_participation(ScheduleId, UserId, Accept) ->
-    Status = case Accept of true -> 1; false -> 2 end,
+    Status =
+        case Accept of
+            true -> 1;
+            false -> 2
+        end,
     case
         normalize_write_result(
             group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
@@ -419,13 +540,19 @@ update_schedule_participation(ScheduleId, UserId, Accept) ->
 
 -spec validate_schedule_participants(integer(), [integer()]) -> ok | {error, term()}.
 %% Bound the request before one membership lookup per participant.
-validate_schedule_participants(_GroupId, ParticipantIds) when length(ParticipantIds) > ?MAX_PARTICIPANTS ->
+validate_schedule_participants(_GroupId, ParticipantIds) when
+    length(ParticipantIds) > ?MAX_PARTICIPANTS
+->
     {error, too_many_participants};
 validate_schedule_participants(GroupId, ParticipantIds) ->
-    case lists:all(
-        fun(Uid) -> is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId) end,
-        ParticipantIds
-    ) of
+    case
+        lists:all(
+            fun(Uid) ->
+                is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId)
+            end,
+            ParticipantIds
+        )
+    of
         true -> ok;
         false -> {error, participant_not_group_member}
     end.
@@ -553,6 +680,124 @@ generate_schedule_id() ->
 %% @doc 转换日程数据
 schedule_transfer(Schedule) ->
     maps:remove(<<"updated_at">>, Schedule).
+
+%% ===================================================================
+%% F：消息历史读时 groupSchedule 实时状态注入
+%% ===================================================================
+
+%% @doc 批量取日程实时状态：#{PK => #{schedule_status, end_time,
+%% schedule_updated_at}}。DS 失败归一空表（fail-open：可选字段不得
+%% 打断历史读取，历史快照语义仍由消息 payload 保留）。
+-spec status_map([integer()]) -> #{integer() => map()}.
+status_map([]) ->
+    #{};
+status_map(Ids) ->
+    case group_schedule_ds:status_by_ids(lists:usort(Ids)) of
+        {ok, Rows} ->
+            maps:from_list([
+                {maps:get(<<"id">>, R), #{
+                    <<"schedule_status">> => maps:get(<<"status">>, R, 1),
+                    <<"end_time">> => schedule_time_out(maps:get(<<"end_at">>, R, null)),
+                    <<"schedule_updated_at">> =>
+                        schedule_time_out(maps:get(<<"updated_at">>, R, null))
+                }}
+             || R <- Rows
+            ]);
+        {error, _} ->
+            #{}
+    end.
+
+%% @doc 消息历史读时补全：对 msg_type=groupSchedule 的已编码消息按 payload.id
+%% 合并实时 schedule_status/end_time/schedule_updated_at（读时值覆盖快照）。
+%% 任何异常一律原样返回（fail-open）；硬约束：字段名必须是 schedule_status
+%% ——payload 展开会覆盖 App metadata 的消息状态，禁用 status。
+-spec enrich_history_messages([map()]) -> [map()].
+enrich_history_messages(Messages) ->
+    Ids = [
+        Pk
+     || #{<<"msg_type">> := <<"groupSchedule">>, <<"payload">> := P} <- Messages,
+        is_map(P),
+        {ok, Pk} <- [schedule_pk(P)]
+    ],
+    case Ids of
+        [] ->
+            Messages;
+        _ ->
+            try status_map(Ids) of
+                Map when map_size(Map) =:= 0 -> Messages;
+                Map -> [merge_schedule_status(M, Map) || M <- Messages]
+            catch
+                _:_ -> Messages
+            end
+    end.
+
+%% 历史行 payload 形态有二（2026-12-11 动态冒烟实证）：
+%%   1) msg_c2g 直读行：裸业务 payload（payload.id = 日程 PK 十进制字符串）；
+%%   2) msg_store 归档行：chat_message 信封（外层 id = gc_ 消息 id、type=C2G，
+%%      业务 payload 内嵌二级 payload）——App archiveRowToOfflineShape 会解
+%%      信封取内嵌层，故 PK 定位与注入都必须落在业务 payload 所在层。
+schedule_pk(P) when is_map(P) ->
+    case schedule_locate(P) of
+        {_, {ok, Pk}} -> {ok, Pk};
+        _ -> error
+    end.
+
+%% 返回 {业务payload所在层, PK解析结果}：裸行=（自身, pk）；信封行=（内嵌层, pk）
+%% （调用方均以 is_map 前置过滤；非 map 输入 dialyzer 已证不可达，不设兜底子句）
+schedule_locate(P) when is_map(P) ->
+    case pk_of(P) of
+        {ok, _} = Ok ->
+            {P, Ok};
+        error ->
+            case maps:get(<<"payload">>, P, undefined) of
+                Inner when is_map(Inner) ->
+                    {Inner, pk_of(Inner)};
+                _ ->
+                    {undefined, error}
+            end
+    end.
+
+pk_of(#{<<"id">> := Id}) when is_binary(Id) ->
+    try
+        {ok, binary_to_integer(Id)}
+    catch
+        _:_ -> error
+    end;
+pk_of(_) ->
+    error.
+
+merge_schedule_status(#{<<"msg_type">> := <<"groupSchedule">>, <<"payload">> := P} = M, Map) when
+    is_map(P)
+->
+    case schedule_locate(P) of
+        {Target, {ok, Pk}} when is_map(Target) ->
+            case maps:get(Pk, Map, undefined) of
+                undefined ->
+                    M;
+                Extra when Target =:= P ->
+                    M#{<<"payload">> := maps:merge(P, Extra)};
+                Extra ->
+                    %% 信封行：注入内嵌业务 payload 层（与 App 解信封后一致）
+                    M#{<<"payload">> := P#{<<"payload">> := maps:merge(Target, Extra)}}
+            end;
+        _ ->
+            M
+    end;
+merge_schedule_status(M, _) ->
+    M.
+
+%% epgsql_codec_rfc3339_bin 在全部 config 下把 timestamptz 解码为 RFC3339
+%% binary；null 透传；其余形态（元组等，测试/裸驱动）防御转换。
+schedule_time_out(null) ->
+    null;
+schedule_time_out(V) when is_binary(V) ->
+    V;
+schedule_time_out(V) ->
+    try
+        elib_dt:to_rfc3339(elib_dt:rfc3339_to(V))
+    catch
+        _:_ -> null
+    end.
 
 %% @doc 转换参与人数据
 participant_transfer(Participant) ->

@@ -254,9 +254,11 @@ cancel(Req0, State) ->
         undefined ->
             elib_response:error(Req0, error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST);
         _ ->
-            case group_schedule_logic:cancel_schedule(ScheduleId, Uid) of
-                ok ->
-                    elib_response:success(Req0, #{schedule_id => ScheduleId}, <<"日程已取消"/utf8>>);
+            case group_schedule_logic:cancel_schedule_with_tip(ScheduleId, Uid) of
+                {ok, Result} ->
+                    %% G：加性回传 id（十进制字符串）与尽力而为的 chat_message
+                    %% （text + payload.system_tip=true，无 tip 时缺省）
+                    elib_response:success(Req0, Result, <<"日程已取消"/utf8>>);
                 {error, not_found} ->
                     elib_response:error(Req0, error_msg(?ERR_NOT_FOUND), ?ERR_NOT_FOUND);
                 {error, unauthorized} ->

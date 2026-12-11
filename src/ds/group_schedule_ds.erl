@@ -51,6 +51,9 @@
 
 -export([dispatch_remind/3, update_with_reminders/4, cancel_with_reminders/2]).
 
+%% F：日程实时状态批量查询 pass-through（消息历史读时注入用）
+-export([status_by_ids/1]).
+
 %% @doc 按内部 PK 查日程
 find_by_id(Id) -> group_schedule_repo:find_by_id(Id).
 
@@ -85,14 +88,28 @@ update_schedule(Id, Data) ->
 update_status(Id, 4) ->
     workspace_guard:write_tx({group_schedule, Id}, fun(Conn) ->
         case tx_value(group_schedule_repo:lock_schedule_by_id_tx(Conn, Id)) of
-            [#{<<"schedule_id">> := ScheduleId}] -> cancel_schedule_tx(Conn, Id, ScheduleId);
-            [] -> {ok, 0}
+            [#{<<"schedule_id">> := ScheduleId}] ->
+                cancel_schedule_tx(Conn, Id, ScheduleId);
+            [] ->
+                {ok, 0}
         end
     end);
 update_status(Id, Status) ->
     %% T7 归档写守卫：{group_schedule, PK}；用户 cancel 与 adm 治理共用本入口。
+    %% B′：先锁行，状态写入成功后同事务发薄失效事件。
     workspace_guard:write_tx({group_schedule, Id}, fun(Conn) ->
-        group_schedule_repo:update_status_tx(Conn, Id, Status)
+        case tx_value(group_schedule_repo:lock_schedule_by_id_tx(Conn, Id)) of
+            [#{<<"id">> := Id, <<"schedule_id">> := ScheduleId}] ->
+                case tx_value(group_schedule_repo:update_status_tx(Conn, Id, Status)) of
+                    1 ->
+                        ok = stage_schedule_invalidate_tx(Conn, ScheduleId, <<"update">>),
+                        {ok, 1};
+                    0 ->
+                        {ok, 0}
+                end;
+            [] ->
+                {ok, 0}
+        end
     end).
 
 list_by_group_id(GroupId, StartAt, EndAt, Page, Size) ->
@@ -103,6 +120,9 @@ count_by_group_id(GroupId, StartAt, EndAt) ->
 
 list_by_user_id(UserId, StartAt, EndAt, Page, Size) ->
     group_schedule_repo:list_by_user_id(UserId, StartAt, EndAt, Page, Size).
+
+%% @doc F：按内部 PK 批量取日程实时状态（id/status/end_at/updated_at）
+status_by_ids(Ids) -> group_schedule_repo:find_status_by_ids(Ids).
 
 %% ===================================================================
 %% participants
@@ -220,6 +240,7 @@ update_with_reminders(ScheduleId, Id, Data, StartAt) ->
                     maps:get(<<"remind_before">>, Schedule, undefined),
                     Rows
                 ),
+                ok = stage_schedule_invalidate_tx(Conn, ScheduleId, <<"update">>),
                 {ok, 1};
             #{<<"status">> := 4} ->
                 {error, already_cancelled};
@@ -240,14 +261,83 @@ cancel_with_reminders(ScheduleId, Id) ->
         end
     end).
 
+%% B′：取消/改期与失效事件同事务（fail-fast）。staging 失败=整体回滚，
+%% 不变量「取消成功 ⇒ 全员必有失效事件」；23505（同键重放）幂等归一 ok。
 cancel_schedule_tx(Conn, Id, ScheduleId) ->
     case tx_value(group_schedule_repo:update_status_tx(Conn, Id, 4)) of
         1 ->
             _ = tx_value(group_schedule_repo:cancel_pending_reminds_tx(Conn, ScheduleId)),
+            ok = stage_schedule_invalidate_tx(Conn, ScheduleId, <<"cancel">>),
             {ok, 1};
         0 ->
             {ok, 0}
     end.
+
+%% B′ 核心：schedule_invalidate 薄失效事件（不携权威状态，客户端走 detail
+%% 重取）。EffectKey=`schedule_invalidate:{schedule_id}:{action}:{txid}`，
+%% txid=同事务 Conn 上 SELECT txid_current()（全局单调，跨操作绝不碰撞）；
+%% payload 含 updated_at（UPDATE 后行值，同事务可见），供 App 乱序防御比对。
+%% 收件人=事务快照内全部活跃成员（含操作者本人，多端同步需要）。
+%% staging 身份（group_id/creator_id）与 txid/updated_at 合并为锁行后的同
+%% 事务跟随 SELECT——锁查询列清单不得扩（remind pg gate 以 pg_stat_activity
+%% 等待面 LIKE 钉死其形状，属既有回归不变式）。
+%% 身份缺失（单测 mock 形态）→ 零副作用跳过，保持既有用例契约。
+stage_schedule_invalidate_tx(Conn, ScheduleId, Action) ->
+    case identity_and_txid_tx(Conn, ScheduleId) of
+        {ok, [
+            #{
+                <<"group_id">> := Gid,
+                <<"creator_id">> := Actor,
+                <<"txid">> := Txid,
+                <<"updated_at">> := UpdatedAt
+            }
+        ]} when
+            Gid > 0
+        ->
+            do_stage_schedule_invalidate_tx(
+                Conn, ScheduleId, Action, Gid, Actor, Txid, UpdatedAt
+            );
+        {ok, _} ->
+            ok;
+        {error, Reason} ->
+            elib_pg:abort({abort_tx, {schedule_invalidate_identity_failed, Reason}})
+    end.
+
+do_stage_schedule_invalidate_tx(Conn, ScheduleId, Action, Gid, Actor, Txid, UpdatedAt) ->
+    %% tx_value 在 {error,_} 时 abort 整个事务（fail-fast）
+    Uids = tx_value(group_member_ds:member_uids_tx(Conn, Gid)),
+    Payload = #{
+        <<"schedule_id">> => ScheduleId,
+        %% 硬约束：group_id 十进制字符串（Web 端 JSON number 会丢精度）
+        <<"group_id">> => integer_to_binary(Gid),
+        <<"action">> => Action,
+        <<"updated_at">> => UpdatedAt
+    },
+    EffectKey =
+        <<"schedule_invalidate:", ScheduleId/binary, ":", Action/binary, ":",
+            (integer_to_binary(Txid))/binary>>,
+    case msg_s2c_ds:send_tx(Conn, Actor, Uids, <<"schedule_invalidate">>, Payload, EffectKey) of
+        ok ->
+            ok;
+        {error, Err} ->
+            case elib_pg_error:sqlstate(Err) of
+                <<"23505">> ->
+                    %% 同键重放=已生效（正常流不可能，防御面幂等）
+                    ok;
+                _ ->
+                    elib_pg:abort({abort_tx, {schedule_invalidate_stage_failed, Err}})
+            end
+    end.
+
+%% 同事务取 staging 身份（group_id/creator_id）、操作身份（txid）与写后行值
+%% updated_at——一条 SELECT 同源；行已被调用方锁住，免 FOR UPDATE。
+identity_and_txid_tx(Conn, ScheduleId) ->
+    elib_pg:query(
+        Conn,
+        <<"SELECT group_id, creator_id, txid_current() AS txid, updated_at FROM ",
+            (group_schedule_repo:tablename())/binary, " WHERE schedule_id = $1">>,
+        [ScheduleId]
+    ).
 
 locked_schedule(Conn, ScheduleId) ->
     case tx_value(group_schedule_repo:lock_schedule_tx(Conn, ScheduleId)) of

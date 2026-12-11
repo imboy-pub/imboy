@@ -54,6 +54,7 @@
     lock_schedule_tx/2, lock_schedule_by_id_tx/2, claim_remind_tx/4, cancel_pending_reminds_tx/2
 ]).
 -export([list_participants_tx/2]).
+-export([find_status_by_ids/1]).
 
 %% ===================================================================
 %% API functions - 日程表
@@ -257,8 +258,11 @@ list_by_user_id_with_column(_, _, _, _, _, _) ->
     {ok, []}.
 
 %% @doc 更新日程状态
+%% O5 白名单收口：业务只用 1（有效）与 4（已取消），2/3 无任何写入点且
+%% App/Admin 语义均不识别——写入面收紧为 [1,4]，未知值显式拒绝。
+%% （guard 用 ; or 组：elvis guard_operators 纪律，guard 内禁 orelse/andalso）
 -spec update_status(integer(), integer()) -> {ok, non_neg_integer()} | {error, term()}.
-update_status(Id, Status) when is_integer(Status), Status >= 1, Status =< 4 ->
+update_status(Id, Status) when Status =:= 1; Status =:= 4 ->
     Tb = tablename(),
     Data = #{status => Status, updated_at => elib_dt:now()},
     elib_pg:update(Tb, Data, <<"id = $1">>, [Id]);
@@ -266,8 +270,9 @@ update_status(_, _) ->
     {error, invalid_status}.
 
 %% @doc 事务内更新日程状态（归档写守卫同事务；用户 cancel 与 adm 治理共用）
+%% O5 白名单同款收紧，见 update_status/2。
 -spec update_status_tx(any(), integer(), integer()) -> {ok, non_neg_integer()} | {error, term()}.
-update_status_tx(Conn, Id, Status) when is_integer(Status), Status >= 1, Status =< 4 ->
+update_status_tx(Conn, Id, Status) when Status =:= 1; Status =:= 4 ->
     Tb = tablename(),
     Data = #{status => Status, updated_at => elib_dt:now()},
     elib_pg:update(Conn, Tb, Data, <<"id = $1">>, [Id]);
@@ -494,6 +499,32 @@ claim_remind(Id) when Id > 0 ->
 claim_remind(_) ->
     {error, invalid_id}.
 
+%% F：读时批量取日程实时状态（消息历史注入 schedule_status/end_time/
+%% schedule_updated_at 用）。一次 IN 查询防 N+1；单页 <=100，上限 200，
+%% 超出按 sublist 截断（fail-open 语义由上层 logic 兜底）。
+-spec find_status_by_ids([integer()]) -> {ok, [map()]} | {error, term()}.
+find_status_by_ids([]) ->
+    {ok, []};
+find_status_by_ids(Ids) when is_list(Ids), length(Ids) =< 200 ->
+    Tb = tablename(),
+    Placeholders = iolist_to_binary(
+        lists:join(
+            <<",">>,
+            [<<"$", (integer_to_binary(I))/binary>> || I <- lists:seq(1, length(Ids))]
+        )
+    ),
+    Sql =
+        <<"SELECT id, status, end_at, updated_at FROM ", Tb/binary, " WHERE id IN (",
+            Placeholders/binary, ")">>,
+    elib_pg:query(Sql, Ids);
+find_status_by_ids(Ids) when is_list(Ids) ->
+    find_status_by_ids(lists:sublist(Ids, 200));
+find_status_by_ids(_) ->
+    {error, invalid_id}.
+
+%% B′：锁查询形状保持不变（group_schedule_remind_pg_tests 的 pg_stat_activity
+%% 等待面 LIKE 钉死本列清单，属既有回归不变式）；staging 身份改由
+%% stage_schedule_invalidate_tx 的同事务跟随 SELECT 获取。
 lock_schedule_tx(Conn, ScheduleId) ->
     Tb = tablename(),
     elib_pg:query(
