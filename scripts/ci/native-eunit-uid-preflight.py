@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import pwd
-import shutil
 import stat
 import sys
 
@@ -18,8 +17,9 @@ def main():
     output = Path(sys.argv[2]).resolve()
     if not private.is_dir() or private.is_symlink():
         raise SystemExit("private directory must be an owned real directory")
-    if os.stat(private).st_uid != 0:
-        raise SystemExit("private directory must be root-owned")
+    runner_uid = int(os.environ.get("SUDO_UID", "-1"))
+    if runner_uid <= 0 or os.stat(private).st_uid != runner_uid:
+        raise SystemExit("private directory must belong to the invoking runner user")
 
     writer = pwd.getpwnam("nobody")
     if writer.pw_uid <= 0 or writer.pw_uid == os.geteuid():
@@ -48,13 +48,13 @@ def main():
             os.close(fd)
             os._exit(10)  # Unexpected write success.
         except PermissionError as exc:
-            os._exit(0 if exc.errno == 13 else 11)
+            os._exit(13 if exc.errno == 13 else 11)
         except BaseException:
             os._exit(12)
 
     _, status = os.waitpid(pid, 0)
     writer_exit = os.waitstatus_to_exitcode(status)
-    if writer_exit != 0 or target.exists():
+    if writer_exit != 13 or target.exists():
         raise SystemExit("unprivileged write was not denied with EACCES")
 
     after = os.stat(probe, follow_symlinks=False)
