@@ -129,6 +129,19 @@ regexes = [
     '''^fcdd95b45375de6b1e1be05fd21f1263aa71a2424dd570140fb14b10eb580577$''',
 ]
 
+# pg30 冻结候选源文件指纹：文件名含 auth 等关键词触发 generic-api-key 误报。
+# 同上先例：仅限此路径 + 精确已审查值同时匹配（condition=AND）。
+[[rules.allowlists]]
+description = "pg30-status.json 冻结候选源码 SHA256 指纹 / frozen candidate source fingerprints"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^docs/engineering/pg30-status\.json$''']
+regexes = [
+    '''^077ad147334bc90ceccb1d1222d16e6b09d25017ae01147313bb16089ff4820e$''',
+    '''^6c5d0e7933301e5769d586d902332f743fc03d50eedc44e17d9ee55bc2bf0492$''',
+    '''^69dae999f4e3b6071595ecfdd3dddb2289c7f13cb1a92a5546b265a4852aed70$''',
+]
+
 # ---------------------------------------------------------------------------
 # 项目特定规则（在内置规则之上叠加）
 # ---------------------------------------------------------------------------
