@@ -19,11 +19,10 @@ concurrency:
 jobs:
   native-eunit:
     name: OTP 29.2 source build and unfiltered native EUnit
-    if: inputs.approve_ephemeral_fixtures == true
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      NATIVE_EPHEMERAL_KEYS_APPROVED: "true"
+      NATIVE_EPHEMERAL_KEYS_APPROVED: ${{ inputs.approve_ephemeral_fixtures }}
       NATIVE_CI_ROOT: ${{ runner.temp }}/imboy-native-${{ github.run_id }}-${{ github.run_attempt }}
       NATIVE_CI_ARTIFACTS: ${{ runner.temp }}/imboy-native-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
       JOBS: "2"
@@ -37,7 +36,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "${NATIVE_EPHEMERAL_KEYS_APPROVED}" == "true" ]]
+          [[ "${NATIVE_EPHEMERAL_KEYS_APPROVED}" == "true" ]] || { echo "Explicit disposable-fixture approval is required" >&2; exit 2; }
           [[ "$(uname -m)" == "x86_64" ]]
           [[ "$RUNNER_TEMP" == "${RUNNER_TEMP%/}" ]]
           test ! -e "$NATIVE_CI_ROOT"
