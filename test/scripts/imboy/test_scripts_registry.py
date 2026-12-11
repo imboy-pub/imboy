@@ -128,6 +128,20 @@ class TestCommandReferenceMatching(unittest.TestCase):
             ["scripts/release/check.py"],
         )
 
+    def test_echo_and_printf_usage_lines_do_not_match(self):
+        content = (
+            'echo "usage: bash scripts/echo_only_missing.sh"\\n'
+            'printf "usage: escript scripts/printf_only_missing.escript"\\n'
+            'bash scripts/real_missing.sh\\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                ["scripts/real_missing.sh"],
+                guard.broken_script_references(
+                    "scripts/lib/deploy.sh", content, Path(directory)
+                ),
+            )
+
     def test_documentation_fixture_and_glob_mentions_do_not_match(self):
         for text in (
             "既有 Bench：`scripts/cache_*_bench.erl` ×5、`scripts/check_*.sh`",
