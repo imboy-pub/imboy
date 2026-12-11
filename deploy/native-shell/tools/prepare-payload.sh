@@ -84,6 +84,8 @@ for key in OS_ID OS_VERSION_ID ARCH; do
   [[ $(payload_value "$receipt" "$key") == "$expected" ]] || payload_die "release 构建平台不同: $key"
 done
 [[ $(payload_value "$receipt" OTP_RELEASE) == 29 ]] || payload_die 'release 不为 OTP29'
+[[ $(payload_value "$receipt" OTP_VERSION) == 29.2 ]] || payload_die 'release 必须由 OTP 29.2 构建'
+[[ $(payload_value "$receipt" ERTS_VERSION) == 17.1.3 ]] || payload_die 'release 必须包含 ERTS 17.1.3'
 [[ $(payload_value "$receipt" PRODUCT_PROFILE) == phase1_delivery ]] || payload_die 'release 产品档不同'
 version=$(git -C "$repo" show "$sha:VERSION" | tr -d '\r\n')
 [[ $(payload_value "$receipt" BACKEND_VERSION) == "$version" ]] || payload_die 'release版本与源码不同'
@@ -187,6 +189,8 @@ OS_ID=$PAYLOAD_OS_ID
 OS_VERSION_ID=$PAYLOAD_OS_VERSION_ID
 ARCH=$PAYLOAD_ARCH
 OTP_RELEASE=29
+OTP_VERSION=29.2
+ERTS_VERSION=17.1.3
 PG_MAJOR=18
 PG_VERSION=$pg_version
 GARAGE_VERSION=$garage_version
