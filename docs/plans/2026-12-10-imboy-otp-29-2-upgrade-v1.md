@@ -1,6 +1,6 @@
 # IMBoy Erlang/OTP 29.2 升级方案与执行记录
 
-> 状态：执行中（精确 OTP 29.2 编译门已提交；Release/Docker 与可靠性验收待完成；生产升级不在本计划授权范围内）
+> 状态：PR #249 已合并（CI 基线钉 OTP 29.2）；生产服务器宿主机 OTP 已按属主 2026-12-11 授权升级到 29.2（见 §14）；生产 release 切换在下次蓝绿部署时自然发生（构建即打包 ERTS 17.x），仍走既有就绪门+自动回滚
 > 建立日期：2026-12-10
 > 基线仓库：`imboy-pub/imboy`
 > 基线分支：`main`
@@ -208,3 +208,29 @@ Fixes applied:
 - `backend_runtime_test.sh` fixture now exercises the Journal bind mount in the non-root runtime permission test.
 
 Do not classify this runtime failure as caused by OTP 29.2 itself. It is an existing Journal data-directory provisioning omission made visible by executing the real packaged release.
+
+
+## 14. 生产服务器宿主机 OTP 升级执行记录（2026-12-11，属主授权）
+
+本节记录的是**宿主机构建工具链**升级（`IMBoyProd01` = 106.53.76.53，Debian 12），不等于生产 release 已切换；§1 的边界（不发布生产镜像、不执行生产滚动升级）仍然有效，release 升级在属主下次蓝绿部署时自然完成。
+
+**升级前基线（当日实测）**：
+
+- 宿主机生效 `erl` = `/usr/local/bin/erl` → `/usr/local/lib/erlang`（prefix 安装，OTP 28 / ERTS 16.2；该树内堆积 13.2.2.9 / 14.2.5.3 / 15.2.6 / 16.2 四代 erts，多年原地升级痕迹）。
+- `/etc/profile.d/erlang.sh` 为坏行 `export PATH=/usr/local/erlang-/bin:$PATH`（2026-09-08 `OTP_VSN` 未赋值写入，PATH 指向不存在目录；ssh 非登录 shell 本就不读它，静默无害但误导）。
+- 遗留 `/usr/local/erlang-29.0.6`：2026-09-08 安装后因文档自检命令 `application:ensure_all_ok/1`（不存在的 API，`undef` 崩溃）从未通过验证、且 profile.d 坏行未切换生效，闲置 3 个月；2026-12-11 用正确 API `ensure_all_started/1` 复测 **crypto/ssl 实际可用**（此前"crypto 破损"系误判）。原样保留待属主处置。
+- 旧 epmd 由 `/usr/local/erlang`（OTP 25 系，ERTS 13.2.2.10）拉起，运行 868 天，在跑节点 distribution 注册其上——**有意保留不动**。
+- 探测时在跑生产节点为 `prod_7ea1f72c2`（alpha.86，端口 9800，自包含 release 自带 ERTS 16.2）；升级窗口内属主的蓝绿部署完成切流：新节点 `prod_6c23c2c12` 在 GREEN 9801 起服务、nginx upstream 切至 9801、旧 9800 节点按 `DEPLOY_STOP_OLD=true` 停止。该部署仍以宿主机旧 OTP 28 构建（切换发生在其构建之后），与本升级零干扰；宿主机切换后生产链路 443→9801 实测 200。
+
+**执行内容**：
+
+1. 官方源码包 `otp_src_29.2.tar.gz`（GitHub release），本地下载后 SHA256 与官方 `SHA256.txt` 双端核对一致（`b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1`），scp 上服务器（CN 直连 GitHub 仅 ~40KB/s，scp 通道快 ~30 倍）。
+2. 源码编译 `--prefix=/usr/local/erlang-29.2 --without-wx --without-javac --without-odbc --without-jinterface --without-megaco`，`nice -n 19 make -j2`（2C/3.8G 生产机，让位在跑服务），configure 时 OpenSSL 取系统 3.0.17。
+3. §2.4 双验证通过后（OTP 版本 + crypto/ssl 自检），备份 `/usr/local/bin` 符号链接状态到 `/root/otp-symlink-backup-20261211.txt`，重指 erl/erlc/escript/epmd/dialyzer/typer/run_erl/to_erl/ct_run 九个链接到 `/usr/local/erlang-29.2/bin`，修复 `/etc/profile.d/erlang.sh`。
+4. 验证：新 ssh 会话 `erl` = OTP 29.2；crypto/ssl 自检通过；生产节点 9800 全程无扰动（进程/端口/日志无变化）；服务器树 `make compile` 探针通过（下次部署的 `_build` 缓存即 29.2 产物）。
+
+**边界与后续**：
+
+- 在跑 release（打包 ERTS 16.2）继续服务；下次 `make rel` 在服务器上构建时即产出 ERTS 17.x 自包含 release——这正是"不允许用旧 OTP 构建 Release 冒充 29.2 产物"（§5 P2）在宿主机侧的前提条件。
+- 回滚 = 按 `/root/otp-symlink-backup-20261211.txt` 重指链接回 `/usr/local/lib/erlang`，秒级，无需动任何运行进程。
+- 操作细则与坑已沉淀到 `docs/guides/operations/erlang-otp29-installation.md` §2.3/§2.5。
