@@ -1,5 +1,5 @@
 {
-  "provenance": "Audited source-manifest.json, installed-manifest.json, garage/garage-manifest.json and rust/manifest.json from the 2026-10-17/18 native rebuild. Archive hashes pin HTTPS-fetched bytes. The PostgreSQL archive was updated to 18.7 and matched the PostgreSQL Global Development Group publisher checksum. Ubuntu prerequisite libraries are supplied by signed Ubuntu apt repositories, not claimed source-built or byte-identical to Debian13.",
+  "provenance": "Audited source-manifest.json, installed-manifest.json, garage/garage-manifest.json and rust/manifest.json from the 2026-10-17/18 native rebuild. Archive hashes pin HTTPS-fetched bytes. The PostgreSQL archive was updated to 18.7 and matched the PostgreSQL Global Development Group publisher checksum. Ubuntu prerequisite libraries are supplied by signed Ubuntu apt repositories, not claimed source-built or byte-identical to Debian13. OTP source pin upgraded to the official OTP-29.2 release asset; SHA-256 verified against the Erlang/OTP GitHub release (2026-12-09).",
   "sources": [
     {
       "kind": "archive",
@@ -10,10 +10,10 @@
     },
     {
       "kind": "archive",
-      "file": "otp_src_29.1.2.tar.gz",
-      "url": "https://github.com/erlang/otp/releases/download/OTP-29.1.2/otp_src_29.1.2.tar.gz",
-      "version": "29.1.2",
-      "sha256": "c79966661e35fe4aff8ec003db63682e3b33b10b672220d51bf93c0a9244b049"
+      "file": "otp_src_29.2.tar.gz",
+      "url": "https://github.com/erlang/otp/releases/download/OTP-29.2/otp_src_29.2.tar.gz",
+      "version": "29.2",
+      "sha256": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1"
     },
     {
       "kind": "archive",
