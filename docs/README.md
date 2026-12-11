@@ -8,15 +8,15 @@
 |---|---|
 | 理解项目全貌（三端怎么组成） | [核心业务概念](./concepts/) · [三端 API 对齐](https://github.com/imboy-pub/imboy/blob/main/docs/api-contracts/three-platform-alignment.md) · [跨仓架构概览（中文）](./architecture/cross-repository-overview.zh-CN.md) / [Cross-Repository Overview (English)](./architecture/cross-repository-overview.en.md) |
 | 查一个术语的准确含义 | [术语表](./glossary.md) |
-| 本地跑通后端（零基础，一条命令） | [零基础本地上手](./guides/operations/deployment/local-quickstart.md) → [本地开发指南](./guides/operations/deployment/local-devel.md) |
+| 本地跑通后端（零基础，一条命令） | [零基础本地上手](./guides/operations/deployment/local-quickstart.md) → [本地开发指南](./guides/operations/deployment/local-development.md) |
 | 生产部署 | [部署 README](https://github.com/imboy-pub/imboy/blob/main/deploy/README.md) → [Day-1 部署](./guides/operations/deployment/day1-quickstart.md) |
-| 通话（LiveKit RTC/TURN）部署运维（一期 App 好友一对一 `rtc` 默认允许、可显式关闭；群通话仍锁定，部署与真实双端验收另行核对） | [LiveKit 单服务部署](./guides/operations/deployment/livekit-single-server.md) |
+| 通话（LiveKit RTC/TURN）部署运维（一期 App 好友一对一 `rtc` 默认允许、可显式关闭；群通话仍锁定，部署与真实双端验收另行核对） | [LiveKit 单服务部署](./guides/operations/deployment/livekit-single-service-runbook.md) |
 | 备份、恢复、升级 | [备份恢复](./guides/operations/deployment/backup-restore.md) · [升级手册](./guides/operations/upgrade-runbook.md) |
 | 对接 REST / WebSocket | [API 格式](./reference/api-format.md) → [REST API 目录](./reference/rest-api-v1-catalog.md) → [WebSocket 协议](./reference/ws-protocol-contract.md) |
 | 理解后端架构 | [架构总览](./architecture/overview.md) → [模块地图](./architecture/module-map.md) → [分层速查](./architecture/module-layer-cheatsheet.md) · [跨仓架构概览](./architecture/cross-repository-overview.zh-CN.md) |
 | 使用 ECC 工程提示词 | [四仓 ECC Prompt Library](https://github.com/imboy-pub/imboy/blob/main/docs/prompts/README.md) · [后端案例](https://github.com/imboy-pub/imboy/blob/main/docs/prompts/p1-backend.md) |
-| 对接附件上传/下载 | [direct-v1 直传协议](./architecture/attachment-direct-transfer-v1-protocol.md)（协议族，与旧 V5 并存）· [附件生命周期 V5 合同](./architecture/attachment-lifecycle-v5-contract.md) |
-| 审核 E2EE / 合规（E2EE 为二期域，一期 `phase1_delivery` 默认关闭） | [E2EE 概念](./concepts/e2ee.md) → [E2EE 协议](./reference/e2ee-protocol-specification.md) · [E2EE 政策矩阵](./reference/e2ee-policy-matrix.md) |
+| 对接附件上传/下载 | [direct-v1 直传协议](./architecture/attachment-direct-transfer-v1-protocol.md)（协议族，与旧 V5 并存）· 附件生命周期 V5 合同（架构包 `docs/architecture/attachment-lifecycle-v5/`，单页待补） |
+| 审核 E2EE / 合规（E2EE 为二期域，一期 `phase1_delivery` 默认关闭） | [E2EE 概念](./concepts/e2ee.md) → [E2EE 协议](./reference/e2ee-protocol-specification.md) · [E2EE 政策矩阵](./compliance/e2ee-policy.md) |
 | 当前正在做什么 | [路线图](https://github.com/imboy-pub/imboy/blob/main/ROADMAP.md) · [CHANGELOG](https://github.com/imboy-pub/imboy/blob/main/CHANGELOG.md) |
 | 查看历史结论 | [已归档](https://github.com/imboy-pub/imboy/blob/main/docs/archive/README.md) |
 
@@ -27,10 +27,10 @@
 | 概念 | 核心业务实体是什么、边界在哪？ | [concepts](./concepts/) |
 | 教程 | 我怎样从零做出一个可运行结果？ | [tutorials](./tutorials/) |
 | 操作指南 | 我怎样完成部署、备份、测试或发布？ | [guides](./guides/) |
-| 参考 | 参数、接口、协议和错误码是什么？ | [reference](./reference/) · [术语表](./glossary.md) · [micro-community 合同](./reference/contracts/micro-community-api-contract.md) |
+| 参考 | 参数、接口、协议和错误码是什么？ | [reference](./reference/) · [术语表](./glossary.md) · [micro-community 合同](./reference/contracts/micro-community-api-contract-v1.md) |
 | 契约 | 某个域的 API 契约与三端对齐？ | [api-contracts](https://github.com/imboy-pub/imboy/tree/main/docs/api-contracts) |
 | 解释 | 为什么采用这种架构或安全设计？ | [explanation](./explanation/) · [architecture](./architecture/overview.md) |
-| 业务与合规 | 产品边界、商业、安全披露是什么？ | [business](./business/service-offering.md) · [商业策略分析（2026-06 时点）](./business/ai-era-monetization-strategy.md) |
+| 业务与合规 | 产品边界、商业、安全披露是什么？ | [business](./business/service-offering.md) · [商业策略分析（2026-06 时点）](./business/ai-era-monetization-strategy-2026-06.md) |
 | 私有化交付材料 | 交付包怎么打、现场运行手册怎么写、供应链口径是什么？ | [交付包](https://github.com/imboy-pub/imboy/blob/main/docs/deliver/deliver-pack.md) · [交付清单](https://github.com/imboy-pub/imboy/blob/main/docs/deliver/deliver-checklist.md) |
 | 决策与过程 | 方案、审计和阶段性结论是什么？ | [adr](https://github.com/imboy-pub/imboy/blob/main/docs/adr/README.md) · [archive](https://github.com/imboy-pub/imboy/blob/main/docs/archive/README.md) |
 
