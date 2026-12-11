@@ -29,7 +29,7 @@ REQUIRED_ENV_VARS=(IMBOY_ATTACHMENT_REGISTRY)
 check_prod_config() {
   local host="$1" port="$2"
   local remote_escript="/tmp/imboy-config-key-guard.escript.$$"
-  local erl="/usr/local/lib/erlang/bin/escript"
+  local erl="escript"
   local conf="/www/wwwroot/imboy-api/config/sys.pro.config"
   local key_list="["
   local first=1 k
@@ -41,7 +41,7 @@ check_prod_config() {
   key_list+="]"
 
   cat > "$remote_escript" <<REMOTE
-#!/usr/local/lib/erlang/bin/escript
+#!/usr/bin/env escript
 main([]) ->
     Conf = "$conf",
     {ok, Terms} = file:consult(Conf),
