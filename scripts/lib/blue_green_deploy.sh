@@ -1371,10 +1371,16 @@ ssh_exec "
     echo '缺少 config/sys.pro.config：拒绝生成销售版 release' >&2
     exit 1
   }
+  # 赋值随串下发到远端执行；下方引用必须转义，否则本地 set -u 展开直接炸
+  # （ssh_exec 是双引号串，本地无此变量）。远端没有 fail 函数，沿用上面的
+  # { echo >&2; exit 1; } 错误惯例。
   SALES_VALIDATOR="$PROJECT_DIR/scripts/release/validate_sales_release_config.escript"
-  [[ -f "$SALES_VALIDATOR" ]] || fail "销售版配置校验脚本不存在: $SALES_VALIDATOR"
+  test -f "\$SALES_VALIDATOR" || {
+    echo "销售版配置校验脚本不存在: \$SALES_VALIDATOR" >&2
+    exit 1
+  }
   IMBOY_SALES_RELEASE=$SALES_RELEASE \
-    escript "$SALES_VALIDATOR" config/sys.pro.config
+    escript "\$SALES_VALIDATOR" config/sys.pro.config
   # relx 只认 config 里的 release 版本行（RELX_REL_VSN 实测不生效，版本双源），
   # 构建前把版本行强制对齐到 .env.deploy 指定的 VSN，避免产物名与解包名漂移。
   # git reset --hard 每次会还原此改动，幂等重写无害。
