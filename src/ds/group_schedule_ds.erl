@@ -51,6 +51,9 @@
 
 -export([dispatch_remind/3, update_with_reminders/4, cancel_with_reminders/2]).
 
+%% F：日程实时状态批量查询 pass-through（消息历史读时注入用）
+-export([status_by_ids/1]).
+
 %% @doc 按内部 PK 查日程
 find_by_id(Id) -> group_schedule_repo:find_by_id(Id).
 
@@ -103,6 +106,9 @@ count_by_group_id(GroupId, StartAt, EndAt) ->
 
 list_by_user_id(UserId, StartAt, EndAt, Page, Size) ->
     group_schedule_repo:list_by_user_id(UserId, StartAt, EndAt, Page, Size).
+
+%% @doc F：按内部 PK 批量取日程实时状态（id/status/end_at/updated_at）
+status_by_ids(Ids) -> group_schedule_repo:find_status_by_ids(Ids).
 
 %% ===================================================================
 %% participants

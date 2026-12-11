@@ -412,3 +412,51 @@ insert_with_invalid_time_range_test() ->
     ?assertMatch({error, {invalid_time_range, _, _}}, Result),
     meck:unload(elib_pg),
     meck:unload(elib_pg_sql).
+
+%% ===================================================================
+%% find_status_by_ids/1 测试（F：一次 IN 查询防 N+1）
+%% ===================================================================
+
+find_status_by_ids_builds_in_query_test() ->
+    _ = catch meck:unload(elib_pg_sql),
+    meck:new(elib_pg_sql, [passthrough, no_link]),
+    meck:expect(elib_pg_sql, public_tablename, fun(_Table) -> <<"public.group_schedule">> end),
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, query, fun(Sql, Params) ->
+        put(find_status_sql, Sql),
+        put(find_status_params, Params),
+        {ok, []}
+    end),
+    ?assertEqual({ok, []}, group_schedule_repo:find_status_by_ids([1001, 1002])),
+    ?assertEqual(
+        <<"SELECT id, status, end_at, updated_at FROM public.group_schedule WHERE id IN ($1,$2)">>,
+        erase(find_status_sql)
+    ),
+    ?assertEqual([1001, 1002], erase(find_status_params)),
+    meck:unload(elib_pg),
+    meck:unload(elib_pg_sql).
+
+find_status_by_ids_empty_list_skips_query_test() ->
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, query, fun(_Sql, _Params) -> {ok, []} end),
+    ?assertEqual({ok, []}, group_schedule_repo:find_status_by_ids([])),
+    ?assertEqual(0, meck:num_calls(elib_pg, query, 2)),
+    meck:unload(elib_pg).
+
+find_status_by_ids_over_cap_clamps_to_200_test() ->
+    _ = catch meck:unload(elib_pg_sql),
+    meck:new(elib_pg_sql, [passthrough, no_link]),
+    meck:expect(elib_pg_sql, public_tablename, fun(_Table) -> <<"public.group_schedule">> end),
+    _ = catch meck:unload(elib_pg),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(elib_pg, query, fun(_Sql, Params) ->
+        put(find_status_params_len, length(Params)),
+        {ok, []}
+    end),
+    Ids = lists:seq(1, 230),
+    ?assertEqual({ok, []}, group_schedule_repo:find_status_by_ids(Ids)),
+    ?assertEqual(200, erase(find_status_params_len)),
+    meck:unload(elib_pg),
+    meck:unload(elib_pg_sql).

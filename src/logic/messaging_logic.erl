@@ -535,10 +535,13 @@ history_deliver_msgs(Rows, DID, CurrentUid) ->
         Id
      || #{<<"chat_type">> := <<"c2c">>, <<"msg_id">> := Id} <- RowsDeliver
     ]),
-    [
+    %% F：读时为 groupSchedule 卡片补 schedule_status/end_time/schedule_updated_at
+    %% （可选字段注入，fail-open，不改历史快照——见
+    %% group_schedule_logic:enrich_history_messages/1）。
+    group_schedule_logic:enrich_history_messages([
         encode_history_msg(CurrentUid, redact_history_quote(Row, Snippets))
      || Row <- RowsDeliver
-    ].
+    ]).
 
 redact_history_quote(
     #{

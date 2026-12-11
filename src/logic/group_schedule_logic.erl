@@ -31,6 +31,10 @@
 %% 查询辅助
 -export([get_schedule_id_by_pk/1]).
 
+%% F：消息历史读时为 groupSchedule 卡片注入实时状态（messaging_logic 消费）
+-export([status_map/1]).
+-export([enrich_history_messages/1]).
+
 %% 数据转换
 
 -define(MAX_PARTICIPANTS, 100).
@@ -575,6 +579,127 @@ generate_schedule_id() ->
 %% @doc 转换日程数据
 schedule_transfer(Schedule) ->
     maps:remove(<<"updated_at">>, Schedule).
+
+%% ===================================================================
+%% F：消息历史读时 groupSchedule 实时状态注入
+%% ===================================================================
+
+%% @doc 批量取日程实时状态：#{PK => #{schedule_status, end_time,
+%% schedule_updated_at}}。DS 失败归一空表（fail-open：可选字段不得
+%% 打断历史读取，历史快照语义仍由消息 payload 保留）。
+-spec status_map([integer()]) -> #{integer() => map()}.
+status_map([]) ->
+    #{};
+status_map(Ids) ->
+    case group_schedule_ds:status_by_ids(lists:usort(Ids)) of
+        {ok, Rows} ->
+            maps:from_list([
+                {maps:get(<<"id">>, R), #{
+                    <<"schedule_status">> => maps:get(<<"status">>, R, 1),
+                    <<"end_time">> => schedule_time_out(maps:get(<<"end_at">>, R, null)),
+                    <<"schedule_updated_at">> =>
+                        schedule_time_out(maps:get(<<"updated_at">>, R, null))
+                }}
+             || R <- Rows
+            ]);
+        {error, _} ->
+            #{}
+    end.
+
+%% @doc 消息历史读时补全：对 msg_type=groupSchedule 的已编码消息按 payload.id
+%% 合并实时 schedule_status/end_time/schedule_updated_at（读时值覆盖快照）。
+%% 任何异常一律原样返回（fail-open）；硬约束：字段名必须是 schedule_status
+%% ——payload 展开会覆盖 App metadata 的消息状态，禁用 status。
+-spec enrich_history_messages([map()]) -> [map()].
+enrich_history_messages(Messages) ->
+    Ids = [
+        Pk
+     || #{<<"msg_type">> := <<"groupSchedule">>, <<"payload">> := P} <- Messages,
+        is_map(P),
+        {ok, Pk} <- [schedule_pk(P)]
+    ],
+    case Ids of
+        [] ->
+            Messages;
+        _ ->
+            try status_map(Ids) of
+                Map when map_size(Map) =:= 0 -> Messages;
+                Map -> [merge_schedule_status(M, Map) || M <- Messages]
+            catch
+                _:_ -> Messages
+            end
+    end.
+
+%% 历史行 payload 形态有二（2026-12-11 动态冒烟实证）：
+%%   1) msg_c2g 直读行：裸业务 payload（payload.id = 日程 PK 十进制字符串）；
+%%   2) msg_store 归档行：chat_message 信封（外层 id = gc_ 消息 id、type=C2G，
+%%      业务 payload 内嵌二级 payload）——App archiveRowToOfflineShape 会解
+%%      信封取内嵌层，故 PK 定位与注入都必须落在业务 payload 所在层。
+schedule_pk(P) when is_map(P) ->
+    case schedule_locate(P) of
+        {_, {ok, Pk}} -> {ok, Pk};
+        _ -> error
+    end;
+schedule_pk(_) ->
+    error.
+
+%% 返回 {业务payload所在层, PK解析结果}：裸行=（自身, pk）；信封行=（内嵌层, pk）
+schedule_locate(P) when is_map(P) ->
+    case pk_of(P) of
+        {ok, _} = Ok ->
+            {P, Ok};
+        error ->
+            case maps:get(<<"payload">>, P, undefined) of
+                Inner when is_map(Inner) ->
+                    {Inner, pk_of(Inner)};
+                _ ->
+                    {undefined, error}
+            end
+    end;
+schedule_locate(_) ->
+    {undefined, error}.
+
+pk_of(#{<<"id">> := Id}) when is_binary(Id) ->
+    try
+        {ok, binary_to_integer(Id)}
+    catch
+        _:_ -> error
+    end;
+pk_of(_) ->
+    error.
+
+merge_schedule_status(#{<<"msg_type">> := <<"groupSchedule">>, <<"payload">> := P} = M, Map) when
+    is_map(P)
+->
+    case schedule_locate(P) of
+        {Target, {ok, Pk}} when is_map(Target) ->
+            case maps:get(Pk, Map, undefined) of
+                undefined ->
+                    M;
+                Extra when Target =:= P ->
+                    M#{<<"payload">> := maps:merge(P, Extra)};
+                Extra ->
+                    %% 信封行：注入内嵌业务 payload 层（与 App 解信封后一致）
+                    M#{<<"payload">> := P#{<<"payload">> := maps:merge(Target, Extra)}}
+            end;
+        _ ->
+            M
+    end;
+merge_schedule_status(M, _) ->
+    M.
+
+%% epgsql_codec_rfc3339_bin 在全部 config 下把 timestamptz 解码为 RFC3339
+%% binary；null 透传；其余形态（元组等，测试/裸驱动）防御转换。
+schedule_time_out(null) ->
+    null;
+schedule_time_out(V) when is_binary(V) ->
+    V;
+schedule_time_out(V) ->
+    try
+        elib_dt:to_rfc3339(elib_dt:rfc3339_to(V))
+    catch
+        _:_ -> null
+    end.
 
 %% @doc 转换参与人数据
 participant_transfer(Participant) ->

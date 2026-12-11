@@ -54,6 +54,7 @@
     lock_schedule_tx/2, lock_schedule_by_id_tx/2, claim_remind_tx/4, cancel_pending_reminds_tx/2
 ]).
 -export([list_participants_tx/2]).
+-export([find_status_by_ids/1]).
 
 %% ===================================================================
 %% API functions - 日程表
@@ -492,6 +493,29 @@ claim_remind(Id) when Id > 0 ->
         <<"UPDATE ", Tb/binary, " SET is_sent = true", " WHERE id = $1 AND is_sent = false">>,
     elib_pg:execute_count(Sql, [Id]);
 claim_remind(_) ->
+    {error, invalid_id}.
+
+%% F：读时批量取日程实时状态（消息历史注入 schedule_status/end_time/
+%% schedule_updated_at 用）。一次 IN 查询防 N+1；单页 <=100，上限 200，
+%% 超出按 sublist 截断（fail-open 语义由上层 logic 兜底）。
+-spec find_status_by_ids([integer()]) -> {ok, [map()]} | {error, term()}.
+find_status_by_ids([]) ->
+    {ok, []};
+find_status_by_ids(Ids) when is_list(Ids), length(Ids) =< 200 ->
+    Tb = tablename(),
+    Placeholders = iolist_to_binary(
+        lists:join(
+            <<",">>,
+            [<<"$", (integer_to_binary(I))/binary>> || I <- lists:seq(1, length(Ids))]
+        )
+    ),
+    Sql =
+        <<"SELECT id, status, end_at, updated_at FROM ", Tb/binary, " WHERE id IN (",
+            Placeholders/binary, ")">>,
+    elib_pg:query(Sql, Ids);
+find_status_by_ids(Ids) when is_list(Ids) ->
+    find_status_by_ids(lists:sublist(Ids, 200));
+find_status_by_ids(_) ->
     {error, invalid_id}.
 
 lock_schedule_tx(Conn, ScheduleId) ->

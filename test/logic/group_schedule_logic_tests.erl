@@ -1345,3 +1345,133 @@ schedule_create_rejects_non_member_invitee_test_() ->
             )
         end
     ).
+
+%% ===================================================================
+%% F：status_map / enrich_history_messages 测试
+%% ===================================================================
+
+mock_status_by_ids(Rows) ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    meck:expect(group_schedule_ds, status_by_ids, fun(_Ids) -> {ok, Rows} end).
+
+status_map_builds_live_fields_test() ->
+    mock_status_by_ids([
+        #{
+            <<"id">> => 1001,
+            <<"status">> => 4,
+            <<"end_at">> => <<"2026-02-20T11:00:00Z">>,
+            <<"updated_at">> => <<"2026-12-11T12:00:00Z">>
+        }
+    ]),
+    Map = group_schedule_logic:status_map([1001]),
+    #{1001 := Fields} = Map,
+    ?assertEqual(4, maps:get(<<"schedule_status">>, Fields)),
+    ?assertEqual(<<"2026-02-20T11:00:00Z">>, maps:get(<<"end_time">>, Fields)),
+    ?assertEqual(<<"2026-12-11T12:00:00Z">>, maps:get(<<"schedule_updated_at">>, Fields)),
+    meck:unload(group_schedule_ds).
+
+status_map_empty_ids_skips_ds_test() ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    ?assertEqual(#{}, group_schedule_logic:status_map([])),
+    ?assertEqual(0, meck:num_calls(group_schedule_ds, status_by_ids, 1)),
+    meck:unload(group_schedule_ds).
+
+status_map_ds_error_fails_open_test() ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    meck:expect(group_schedule_ds, status_by_ids, fun(_Ids) -> {error, pg_down} end),
+    ?assertEqual(#{}, group_schedule_logic:status_map([1001])),
+    meck:unload(group_schedule_ds).
+
+schedule_card_message() ->
+    #{
+        <<"msg_type">> => <<"groupSchedule">>,
+        <<"payload">> => #{
+            <<"id">> => <<"1001">>,
+            <<"group_id">> => <<"9">>,
+            <<"title">> => <<"T-H">>,
+            <<"start_time">> => <<"2026-02-20T10:00:00Z">>
+        }
+    }.
+
+enrich_history_merges_live_fields_test() ->
+    mock_status_by_ids([
+        #{
+            <<"id">> => 1001,
+            <<"status">> => 4,
+            <<"end_at">> => <<"2026-02-20T11:00:00Z">>,
+            <<"updated_at">> => <<"2026-12-11T12:00:00Z">>
+        }
+    ]),
+    TextMsg = #{<<"msg_type">> => <<"text">>, <<"payload">> => #{<<"text">> => <<"hi">>}},
+    BadPkMsg = #{<<"msg_type">> => <<"groupSchedule">>, <<"payload">> => #{<<"id">> => <<"abc">>}},
+    [Card, Text, BadPk] = group_schedule_logic:enrich_history_messages([
+        schedule_card_message(), TextMsg, BadPkMsg
+    ]),
+    Payload = maps:get(<<"payload">>, Card),
+    %% 读时值覆盖快照、快照键保留
+    ?assertEqual(4, maps:get(<<"schedule_status">>, Payload)),
+    ?assertEqual(<<"2026-02-20T11:00:00Z">>, maps:get(<<"end_time">>, Payload)),
+    ?assertEqual(<<"2026-12-11T12:00:00Z">>, maps:get(<<"schedule_updated_at">>, Payload)),
+    ?assertEqual(<<"T-H">>, maps:get(<<"title">>, Payload)),
+    %% 非日程消息原样
+    ?assertEqual(#{<<"text">> => <<"hi">>}, maps:get(<<"payload">>, Text)),
+    %% 非法主键卡片不注入
+    ?assertEqual(#{<<"id">> => <<"abc">>}, maps:get(<<"payload">>, BadPk)),
+    meck:unload(group_schedule_ds).
+
+enrich_history_no_schedule_cards_skips_ds_test() ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    Msgs = [#{<<"msg_type">> => <<"text">>, <<"payload">> => #{<<"text">> => <<"hi">>}}],
+    ?assertEqual(Msgs, group_schedule_logic:enrich_history_messages(Msgs)),
+    ?assertEqual(0, meck:num_calls(group_schedule_ds, status_by_ids, 1)),
+    meck:unload(group_schedule_ds).
+
+enrich_history_failure_fails_open_test() ->
+    _ = catch meck:unload(group_schedule_ds),
+    meck:new(group_schedule_ds, [passthrough, no_link]),
+    meck:expect(group_schedule_ds, status_by_ids, fun(_Ids) -> error(enrichment_boom) end),
+    Msgs = [schedule_card_message()],
+    ?assertEqual(Msgs, group_schedule_logic:enrich_history_messages(Msgs)),
+    meck:unload(group_schedule_ds).
+
+%% 归档信封行形状（msg_store）：外层 id=gc_ 消息 id，业务 payload 内嵌二级
+%% （App archiveRowToOfflineShape 解信封取内嵌层）→ 注入必须落内嵌层。
+enrich_history_envelope_archived_row_test() ->
+    mock_status_by_ids([
+        #{
+            <<"id">> => 1001,
+            <<"status">> => 4,
+            <<"end_at">> => <<"2026-02-20T11:00:00Z">>,
+            <<"updated_at">> => <<"2026-12-11T15:10:22.752040Z">>
+        }
+    ]),
+    EnvMsg = #{
+        <<"msg_type">> => <<"groupSchedule">>,
+        <<"msg_id">> => <<"gc_x1">>,
+        <<"payload">> => #{
+            <<"id">> => <<"gc_x1">>,
+            <<"type">> => <<"C2G">>,
+            <<"ver">> => 2,
+            <<"from">> => <<"123">>,
+            <<"to">> => <<"456">>,
+            <<"payload">> => #{
+                <<"id">> => <<"1001">>,
+                <<"title">> => <<"T-ENV">>,
+                <<"start_time">> => <<"2026-02-20T10:00:00Z">>
+            }
+        }
+    },
+    [Card] = group_schedule_logic:enrich_history_messages([EnvMsg]),
+    Envelope = maps:get(<<"payload">>, Card),
+    %% 外层信封不带注入字段
+    ?assertEqual(false, maps:is_key(<<"schedule_status">>, Envelope)),
+    Inner = maps:get(<<"payload">>, Envelope),
+    ?assertEqual(4, maps:get(<<"schedule_status">>, Inner)),
+    ?assertEqual(<<"2026-02-20T11:00:00Z">>, maps:get(<<"end_time">>, Inner)),
+    ?assertEqual(<<"2026-12-11T15:10:22.752040Z">>, maps:get(<<"schedule_updated_at">>, Inner)),
+    ?assertEqual(<<"T-ENV">>, maps:get(<<"title">>, Inner)),
+    meck:unload(group_schedule_ds).
