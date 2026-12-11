@@ -127,13 +127,78 @@ create_schedule_without_participants_test() ->
     meck:unload(group_schedule_repo),
     _ = catch meck:unload(group_ds).
 
+%% H：建日程消息 payload 并列携带 end_time（与 start_time 同 RFC3339 形态）
+create_schedule_publishes_end_time_test() ->
+    mock_schedule_message(),
+    _ = catch meck:unload(group_schedule_repo),
+    meck:new(group_schedule_repo, [passthrough, no_link]),
+    _ = catch meck:unload(workspace_resolver),
+    _ = catch meck:unload(elib_pg),
+    meck:new(workspace_resolver, [passthrough, no_link]),
+    meck:new(elib_pg, [passthrough, no_link]),
+    meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
+    meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
+    meck:expect(group_schedule_repo, insert_tx, fun(_Conn, _Data) ->
+        {ok, 1001, #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_h1">>}}
+    end),
+    meck:expect(group_schedule_repo, insert_participant_tx, fun(_Conn, _Data) ->
+        {ok, 2001, #{<<"id">> => 2001}}
+    end),
+    meck:expect(group_schedule_repo, insert_remind_tx, fun(_Conn, _Data) ->
+        {ok, 3001, #{<<"id">> => 3001}}
+    end),
+    _ = catch meck:unload(elib_dt),
+    meck:new(elib_dt, [passthrough, no_link]),
+    meck:expect(elib_dt, now, fun() -> 1640995200000 end),
+    meck:expect(elib_dt, timestamp, fun() -> 1640995200000 end),
+    _ = catch meck:unload(group_ds),
+    meck:new(group_ds, [passthrough, no_link]),
+    meck:expect(group_ds, is_member, fun(_Uid, _Gid) -> true end),
+    meck:expect(group_ds, e2ee_mode, fun(_Gid) -> {ok, 0} end),
+
+    Result = group_schedule_logic:create_schedule(
+        123,
+        456,
+        <<"团队会议"/utf8>>,
+        <<"讨论项目进展"/utf8>>,
+        <<"会议室A"/utf8>>,
+        <<"2026-02-20T10:00:00Z">>,
+        <<"2026-02-20T11:00:00Z">>,
+        15,
+        [789]
+    ),
+
+    ?assertMatch({ok, #{chat_message := #{}}}, Result),
+    Payload = erase(schedule_publish_payload),
+    %% end_time 取日程表实际 end_at 值
+    ?assertEqual(<<"2026-02-20T11:00:00Z">>, maps:get(<<"end_time">>, Payload)),
+    %% start_time 保持不变
+    ?assertEqual(<<"2026-02-20T10:00:00Z">>, maps:get(<<"start_time">>, Payload)),
+    %% 键集恰为 6 个（id/group_id/title/content/start_time/end_time）
+    ?assertEqual(
+        [<<"content">>, <<"end_time">>, <<"group_id">>, <<"id">>, <<"start_time">>, <<"title">>],
+        lists:sort(maps:keys(Payload))
+    ),
+    meck:unload(group_collab_message_logic),
+    meck:unload(elib_dt),
+    meck:unload(group_ds),
+    _ = catch meck:unload(workspace_resolver),
+    _ = catch meck:unload(elib_pg),
+    meck:unload(group_schedule_repo),
+    _ = catch meck:unload(group_ds).
+
 mock_schedule_message() ->
     _ = catch meck:unload(group_collab_message_logic),
     meck:new(group_collab_message_logic, [passthrough, no_link]),
-    meck:expect(group_collab_message_logic, publish,
-        fun(123, 456, <<"groupSchedule">>, ScheduleId, _Payload) ->
+    meck:expect(
+        group_collab_message_logic,
+        publish,
+        fun(123, 456, <<"groupSchedule">>, ScheduleId, Payload) ->
+            %% H 验证：捕获建日程消息 payload 供断言（同进程 process dictionary）
+            put(schedule_publish_payload, Payload),
             {ok, #{<<"id">> => ScheduleId}}
-        end).
+        end
+    ).
 
 create_schedule_with_invalid_time_range_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -406,8 +471,12 @@ confirm_participation_accept_test() ->
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
-        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>,
-            <<"group_id">> => 123, <<"status">> => 1}
+        #{
+            <<"id">> => 1001,
+            <<"schedule_id">> => <<"sched_123">>,
+            <<"group_id">> => 123,
+            <<"status">> => 1
+        }
     end),
     meck:expect(group_schedule_repo, lock_schedule_tx, fun(fake_conn, <<"sched_123">>) ->
         {ok, [#{<<"id">> => 1001, <<"status">> => 1}]}
@@ -440,8 +509,12 @@ confirm_participation_decline_test() ->
     meck:expect(workspace_resolver, resolve_workspace, fun(_Target) -> personal end),
     meck:expect(elib_pg, with_tx, fun(TxFun) -> TxFun(fake_conn) end),
     meck:expect(group_schedule_repo, find_by_schedule_id, fun(_ScheduleId) ->
-        #{<<"id">> => 1001, <<"schedule_id">> => <<"sched_123">>,
-            <<"group_id">> => 123, <<"status">> => 1}
+        #{
+            <<"id">> => 1001,
+            <<"schedule_id">> => <<"sched_123">>,
+            <<"group_id">> => 123,
+            <<"status">> => 1
+        }
     end),
     meck:expect(group_schedule_repo, lock_schedule_tx, fun(fake_conn, <<"sched_123">>) ->
         {ok, [#{<<"id">> => 1001, <<"status">> => 1}]}
@@ -1171,14 +1244,14 @@ r18_active_schedule_sends_once_test() ->
 store(Key, Val) -> put(Key, Val).
 fetch(Key) -> get(Key).
 
-
 confirm_participation_rechecks_schedule_under_lock_test_() ->
     [
         {"cancelled while waiting for the transaction",
             locked_participation_rejection(
                 {ok, [#{<<"id">> => 1001, <<"status">> => 4}]}, schedule_cancelled
             )},
-        {"removed before the transaction", locked_participation_rejection({ok, []}, schedule_not_found)}
+        {"removed before the transaction",
+            locked_participation_rejection({ok, []}, schedule_not_found)}
     ].
 
 locked_participation_rejection(LockedResult, ExpectedError) ->
@@ -1216,8 +1289,10 @@ schedule_confirm_rejects_cancelled_schedule_test_() ->
             ]}
         ],
         fun() ->
-            ?assertEqual({error, schedule_cancelled},
-                group_schedule_logic:confirm_participation(<<"sched_cancelled">>, 789, true))
+            ?assertEqual(
+                {error, schedule_cancelled},
+                group_schedule_logic:confirm_participation(<<"sched_cancelled">>, 789, true)
+            )
         end
     ).
 
@@ -1235,8 +1310,10 @@ schedule_confirm_rejects_non_member_test_() ->
             {group_ds, [{'is_member', 2, fun(789, 101) -> false end}]}
         ],
         fun() ->
-            ?assertEqual({error, not_group_member},
-                group_schedule_logic:confirm_participation(<<"sched_123">>, 789, true)),
+            ?assertEqual(
+                {error, not_group_member},
+                group_schedule_logic:confirm_participation(<<"sched_123">>, 789, true)
+            ),
             ?assertEqual(0, meck:num_calls(group_schedule_ds, update_participant_status, '_'))
         end
     ).
@@ -1255,8 +1332,15 @@ schedule_create_rejects_non_member_invitee_test_() ->
             ?assertEqual(
                 {error, participant_not_group_member},
                 group_schedule_logic:create_schedule(
-                    101, 456, <<"Planning">>, <<>>, <<>>, <<"2026-12-10T10:00:00Z">>,
-                    <<"2026-12-10T11:00:00Z">>, 15, [789]
+                    101,
+                    456,
+                    <<"Planning">>,
+                    <<>>,
+                    <<>>,
+                    <<"2026-12-10T10:00:00Z">>,
+                    <<"2026-12-10T11:00:00Z">>,
+                    15,
+                    [789]
                 )
             )
         end

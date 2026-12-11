@@ -71,8 +71,17 @@ create_schedule(
         true ->
             case validate_schedule_participants(GroupId, ParticipantIds) of
                 ok ->
-                    do_create_schedule(GroupId, CreatorId, Title, Description,
-                        Location, StartAt, EndAt, RemindBefore, ParticipantIds);
+                    do_create_schedule(
+                        GroupId,
+                        CreatorId,
+                        Title,
+                        Description,
+                        Location,
+                        StartAt,
+                        EndAt,
+                        RemindBefore,
+                        ParticipantIds
+                    );
                 {error, _} = Error ->
                     Error
             end
@@ -150,7 +159,10 @@ publish_created_schedule(Data, ScheduleDbId) ->
         <<"group_id">> => integer_to_binary(GroupId),
         <<"title">> => Title,
         <<"content">> => Title,
-        <<"start_time">> => maps:get(start_at, Data)
+        <<"start_time">> => maps:get(start_at, Data),
+        %% H：与 start_time 并列携带结束时间（RFC3339，handler 已归一），
+        %% 老客户端可据此渲染「已结束」，历史消息由 F 读时补全兜底。
+        <<"end_time">> => maps:get(end_at, Data)
     },
     case
         group_collab_message_logic:publish(
@@ -406,7 +418,11 @@ confirm_schedule_member(ScheduleId, UserId, Accept, GroupId, _Status) ->
     end.
 
 update_schedule_participation(ScheduleId, UserId, Accept) ->
-    Status = case Accept of true -> 1; false -> 2 end,
+    Status =
+        case Accept of
+            true -> 1;
+            false -> 2
+        end,
     case
         normalize_write_result(
             group_schedule_ds:update_participant_status(ScheduleId, UserId, Status)
@@ -419,13 +435,19 @@ update_schedule_participation(ScheduleId, UserId, Accept) ->
 
 -spec validate_schedule_participants(integer(), [integer()]) -> ok | {error, term()}.
 %% Bound the request before one membership lookup per participant.
-validate_schedule_participants(_GroupId, ParticipantIds) when length(ParticipantIds) > ?MAX_PARTICIPANTS ->
+validate_schedule_participants(_GroupId, ParticipantIds) when
+    length(ParticipantIds) > ?MAX_PARTICIPANTS
+->
     {error, too_many_participants};
 validate_schedule_participants(GroupId, ParticipantIds) ->
-    case lists:all(
-        fun(Uid) -> is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId) end,
-        ParticipantIds
-    ) of
+    case
+        lists:all(
+            fun(Uid) ->
+                is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId)
+            end,
+            ParticipantIds
+        )
+    of
         true -> ok;
         false -> {error, participant_not_group_member}
     end.
