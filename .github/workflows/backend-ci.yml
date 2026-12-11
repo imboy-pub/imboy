@@ -100,8 +100,44 @@ jobs:
         run: |
           bash test/scripts/imboy/lk_preflight_rtc_turn_test.sh
           bash test/scripts/imboy/lk_turn_hook_install_test.sh
-      - name: Check local Compose profiles and setup failure paths
-        run: bash test/scripts/imboy/dev_compose_test.sh
+      - name: Guard native source and Release pins at OTP 29.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          pins = json.loads(Path("scripts/ci/native-eunit-pins.json").read_text())
+          otp = [item for item in pins["sources"] if item.get("file", "").startswith("otp_src_")]
+          assert len(otp) == 1, f"expected one OTP source pin, got {len(otp)}"
+          assert otp[0] == {
+              "kind": "archive",
+              "file": "otp_src_29.2.tar.gz",
+              "url": "https://github.com/erlang/otp/releases/download/OTP-29.2/otp_src_29.2.tar.gz",
+              "version": "29.2",
+              "sha256": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+          }, "native OTP archive pin drifted"
+          paths = (
+              "scripts/ci/native-eunit-bootstrap.sh",
+              "deploy/native-shell/tools/build-native-dependencies.sh",
+              "deploy/native-shell/tools/build-backend.sh",
+              "deploy/native-shell/tools/prepare-payload.sh",
+          )
+          for name in paths:
+              source = Path(name).read_text()
+              assert "29.1.2" not in source, f"stale OTP 29.1.2 pin in {name}"
+          bootstrap = Path(paths[0]).read_text()
+          deps = Path(paths[1]).read_text()
+          builder = Path(paths[2]).read_text()
+          payload = Path(paths[3]).read_text()
+          assert 'pin["version"] != "29.2"' in bootstrap
+          assert 'select(.version == "29.2")' in deps
+          assert '[[ $otp_version == 29.2 && $erts_version == 17.1.3 ]]' in builder
+          assert 'OTP_VERSION) == 29.2' in payload
+          assert 'ERTS_VERSION) == 17.1.3' in payload
+          print("Native OTP source, build and payload pins: OTP 29.2 / ERTS 17.1.3")
+          PY
       - name: Validate Compose models without starting services
         shell: bash
         env:

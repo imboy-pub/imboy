@@ -32,6 +32,16 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             bash curl jq openssl ca-certificates tar coreutils util-linux \
             passwd iproute2 file imagemagick fonts-dejavu-core git
+      - name: Diagnose frozen material package checksums
+        working-directory: deploy/native-shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check CHECKSUMS.sha256 || true
+          echo "Expected package members:"
+          find . -type f ! -path './CHECKSUMS.sha256' ! -path './site.env' | sort
+          echo "Recorded package members:"
+          cut -c 67- CHECKSUMS.sha256 | sort
       - name: Verify the frozen material package
         working-directory: deploy/native-shell
         shell: bash

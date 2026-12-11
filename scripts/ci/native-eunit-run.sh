@@ -10,6 +10,14 @@ EXPECTED_ROOT="${RUNNER_TEMP%/}/imboy-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEM
 [[ "$NATIVE_CI_ROOT" == "$EXPECTED_ROOT" && -d "$NATIVE_CI_ROOT" && ! -L "$NATIVE_CI_ROOT" ]] || { echo 'Unowned native root path'; exit 2; }
 REPO=$(pwd)
 source "$NATIVE_CI_ROOT/activate.sh"
+OTP_ROOT="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
+OTP_VERSION="$(tr -d '\r\n' < "$OTP_ROOT/releases/29/OTP_VERSION")"
+ERTS_VERSION="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
+[[ "$OTP_VERSION" == "29.2" && "$ERTS_VERSION" == "17.1.3" ]] || {
+  echo "Native acceptance requires OTP 29.2 / ERTS 17.1.3; got OTP $OTP_VERSION / ERTS $ERTS_VERSION" >&2
+  exit 2
+}
+printf 'OTP_VERSION=%s\nERTS_VERSION=%s\n' "$OTP_VERSION" "$ERTS_VERSION" > "$NATIVE_CI_ARTIFACTS/runtime-version.txt"
 PRIVATE="$NATIVE_CI_ROOT/private"
 mkdir -m 700 "$PRIVATE" "$PRIVATE/beams" "$PRIVATE/uid-xml"
 printf '%s:%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$PRIVATE/.native-ci-owner"

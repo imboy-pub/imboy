@@ -118,16 +118,28 @@ pg_version=$(jq -er '
 pg_source="postgresql-$pg_version"
 
 # Versions deliberately match the pinned native CI; never silently use latest.
-fetch_archive otp_src_29.1.2.tar.gz otp_src_29.1.2
+otp_source_file=$(jq -er '
+  [.sources[] | select((.file // "") | startswith("otp_src_"))]
+  | if length == 1 then .[0] else error("expected one OTP source pin") end
+  | select(.version == "29.2")
+  | select(.file == "otp_src_29.2.tar.gz")
+  | .file
+' "$work/pins.json") || payload_die '原生构建必须固定 OTP 29.2 源码包'
+otp_source_dir="${otp_source_file%.tar.gz}"
+fetch_archive "$otp_source_file" "$otp_source_dir"
 fetch_archive "$pg_source.tar.bz2" "$pg_source"
 fetch_archive postgis-3.6.4.tar.gz postgis-3.6.4
 fetch_git pgvector-0.8.7
 fetch_git timescaledb-2.23.1
 fetch_git pg_jieba
-run_build otp-configure "$work/sources/otp_src_29.1.2" ./configure --prefix="$otp_prefix" --without-javac --without-wx --without-odbc --with-ssl=/usr
-run_build otp-build "$work/sources/otp_src_29.1.2" make -j "$jobs"
-run_build otp-install "$work/sources/otp_src_29.1.2" make install
+run_build otp-configure "$work/sources/$otp_source_dir" ./configure --prefix="$otp_prefix" --without-javac --without-wx --without-odbc --with-ssl=/usr
+run_build otp-build "$work/sources/$otp_source_dir" make -j "$jobs"
+run_build otp-install "$work/sources/$otp_source_dir" make install
 export PATH="$otp_prefix/bin:$PATH"
+otp_root="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
+otp_version="$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")"
+erts_version="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
+[[ "$otp_version" == "29.2" && "$erts_version" == "17.1.3" ]] || payload_die "OTP源码构建版本不匹配: OTP $otp_version / ERTS $erts_version"
 run_build pg-configure "$work/sources/$pg_source" ./configure --prefix="$pg_prefix" --with-openssl --with-libxml --with-icu --with-uuid=e2fs --without-llvm
 run_build pg-build "$work/sources/$pg_source" make -j "$jobs"
 run_build pg-install "$work/sources/$pg_source" make install
@@ -170,8 +182,8 @@ for source in "$work/sources/postgis-3.6.4/COPYING" "$work/sources/timescaledb-2
   component=$(basename "$(dirname "$source")")
   cp "$source" "$pg_prefix/delivery-build/licenses/$component-$(basename "$source")"
 done
-printf 'SOURCE_SHA=%s\nOS_ID=%s\nOS_VERSION_ID=%s\nARCH=%s\nPG_VERSION=%s\nBUILD_TEST_STATUS=NOT_RUN\n' \
-  "$sha" "$PAYLOAD_OS_ID" "$PAYLOAD_OS_VERSION_ID" "$PAYLOAD_ARCH" "$pg_version" > "$pg_prefix/delivery-build/build.env"
+printf 'SOURCE_SHA=%s\nOS_ID=%s\nOS_VERSION_ID=%s\nARCH=%s\nOTP_VERSION=%s\nERTS_VERSION=%s\nPG_VERSION=%s\nBUILD_TEST_STATUS=NOT_RUN\n' \
+  "$sha" "$PAYLOAD_OS_ID" "$PAYLOAD_OS_VERSION_ID" "$PAYLOAD_ARCH" "$otp_version" "$erts_version" "$pg_version" > "$pg_prefix/delivery-build/build.env"
 payload_check_dynamic_libraries "$pg_prefix"
 printf '依赖构建完成。OTP: %s；PG prefix: %s；Garage: %s/garage\n' "$otp_prefix" "$pg_prefix" "$work"
 printf '接下来把OTP的bin加入PATH，执行 build-backend.sh，再执行 prepare-payload.sh。未运行真实安装验收。\n'
