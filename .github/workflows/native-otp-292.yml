@@ -1,0 +1,61 @@
+name: Native OTP 29.2 Acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_ephemeral_fixtures:
+        description: "Approve disposable PostgreSQL/Garage fixtures and synthetic test credentials for this isolated runner"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-otp-292-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native-eunit:
+    name: OTP 29.2 source build and unfiltered native EUnit
+    if: inputs.approve_ephemeral_fixtures == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      NATIVE_EPHEMERAL_KEYS_APPROVED: "true"
+      NATIVE_CI_ROOT: ${{ runner.temp }}/imboy-native-${{ github.run_id }}-${{ github.run_attempt }}
+      NATIVE_CI_ARTIFACTS: ${{ runner.temp }}/imboy-native-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+      JOBS: "2"
+    steps:
+      - name: Checkout exact source under test
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Assert isolated fixture approval and runner ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${NATIVE_EPHEMERAL_KEYS_APPROVED}" == "true" ]]
+          [[ "$(uname -m)" == "x86_64" ]]
+          [[ "$RUNNER_TEMP" == "${RUNNER_TEMP%/}" ]]
+          test ! -e "$NATIVE_CI_ROOT"
+          mkdir -p "$NATIVE_CI_ARTIFACTS"
+
+      - name: Build pinned OTP 29.2, PostgreSQL and native dependencies
+        shell: bash
+        run: bash scripts/ci/native-eunit-bootstrap.sh
+
+      - name: Run native UID preflight and unfiltered full EUnit
+        shell: bash
+        run: bash scripts/ci/native-eunit-run.sh
+
+      - name: Upload sanitized native acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-otp-29.2-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/imboy-native-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
