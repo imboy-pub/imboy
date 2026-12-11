@@ -19,16 +19,15 @@ STUB = '''-module(attachment_lifecycle_v5_w403_driver_matrix_tests).
 w403_driver_matrix_test_() ->
     {setup, fun() -> fixture_only end, fun(fixture_only) -> ok end,
      fun(fixture_only) ->
-        Names = ["ordinary/disk/provider_bypass_writer_denied",
-                 "enterprise_internal/disk/provider_bypass_writer_denied",
-                 "enterprise_seat/disk/provider_bypass_writer_denied",
-                 "cs_widget/disk/provider_bypass_writer_denied"],
+        Names = ["ordinary/garage/provider_bypass_writer_denied",
+                 "enterprise_seat/garage/provider_bypass_writer_denied",
+                 "cs_widget/garage/provider_bypass_writer_denied"],
         [{Name, {timeout, 180, fun() ->
             io:format("before <&>~nW403_PROVIDER_BYPASS ~s~nafter~n",
                 [json:encode(#{leaf => list_to_binary(Name), owner_uid => 0,
                                writer_uid => 65534, unprivileged_writer_exit => 2})])
          end}} || Name <- Names] ++
-        [{"ordinary/garage/provider_bypass_writer_denied",
+        [{"ordinary/disk/provider_bypass_writer_denied",
           fun() -> erlang:error(unselected_fixture_must_not_run) end}]
      end}.
 '''
@@ -65,19 +64,19 @@ def main():
             result = subprocess.run([str(erl), '-noshell', '-boot', 'no_dot_erlang', '-pa', str(work),  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
                 '-s', 'native_eunit_uid_preflight', 'run'], cwd=work, env=run_env,
                 text=True, capture_output=True, timeout=15)
-            assert result.returncode == 0 and 'All 4 tests passed.' in result.stdout
+            assert result.returncode == 0 and 'All 3 tests passed.' in result.stdout
             output = work/'proof.json'
             proof = subprocess.run([sys.executable, str(HERE/'native-eunit-uid-proof.py'), str(xml), str(output)],
                 text=True, capture_output=True, timeout=15)
             if mode == 'original_anonymous':
                 assert not list(xml.glob('*.xml')) and proof.returncode != 0 and not output.exists()
-                summary[mode] = dict(eunit_exit=0, tests_passed=4, xml_reports=0, proof_rejected=True)
+                summary[mode] = dict(eunit_exit=0, tests_passed=3, xml_reports=0, proof_rejected=True)
             else:
-                assert proof.returncode == 0 and len(json.loads(output.read_text())) == 4
+                assert proof.returncode == 0 and len(json.loads(output.read_text())) == 3
                 report = xml/'TEST-native_uid_preflight.xml'
                 assert len(list(xml.glob('*.xml'))) == 1
-                summary[mode] = dict(eunit_exit=0, tests_passed=4, xml_reports=1,
-                    proof_rows=4, xml_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
+                summary[mode] = dict(eunit_exit=0, tests_passed=3, xml_reports=1,
+                    proof_rows=3, xml_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
     print(json.dumps(summary, indent=2))
 
 

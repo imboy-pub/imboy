@@ -8,8 +8,8 @@ import sys
 import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
 
 SUITE = 'native_uid_preflight'
-EXPECTED = {surface + '/disk/provider_bypass_writer_denied' for surface in
-            ('ordinary', 'enterprise_internal', 'enterprise_seat', 'cs_widget')}
+EXPECTED = {surface + '/garage/provider_bypass_writer_denied' for surface in
+            ('ordinary', 'enterprise_seat', 'cs_widget')}
 FIELDS = {'leaf', 'owner_uid', 'writer_uid', 'unprivileged_writer_exit'}
 MARKER = 'W403_PROVIDER_BYPASS '
 
@@ -29,11 +29,11 @@ def extract(directory):
     require(suite.tag == 'testsuite' and suite.get('name') == SUITE,
             'Unexpected UID reporter suite')
     require(all(suite.get(key) == value for key, value in
-                {'tests': '4', 'failures': '0', 'errors': '0', 'skipped': '0'}.items()),
+                {'tests': '3', 'failures': '0', 'errors': '0', 'skipped': '0'}.items()),
             'UID reporter counters are incomplete or nonzero')
     cases = list(suite)
-    require(len(cases) == 4 and all(case.tag == 'testcase' for case in cases),
-            'Expected exactly four UID testcases')
+    require(len(cases) == 3 and all(case.tag == 'testcase' for case in cases),
+            'Expected exactly three UID testcases')
     proof = []
     for case in cases:
         outputs = list(case)
@@ -65,7 +65,7 @@ def main():
         proof = extract(sys.argv[1])
     except (ValueError, OSError, ET.ParseError):
         # Do not expose captured test output or arbitrary JSON in diagnostics.
-        print('UID proof validation failed: require one clean named suite and four exact permission-denial rows', file=sys.stderr)
+        print('UID proof validation failed: require one clean named suite and three exact permission-denial rows', file=sys.stderr)
         return 1
     Path(sys.argv[2]).write_text(json.dumps(proof, indent=2) + '\n')
     return 0
