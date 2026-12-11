@@ -37,7 +37,17 @@ export PATH="$PREFIX/otp/bin:$PREFIX/pg/bin:$PREFIX/rust/bin:$PREFIX/bin:$PATH:/
 export LD_LIBRARY_PATH="$PREFIX/pg/lib:${LD_LIBRARY_PATH:-}"
 export PG_CONFIG="$PREFIX/pg/bin/pg_config"
 export ERL_FLAGS='+S 4:4 +A 4'
-cd "$NATIVE_CI_ROOT/sources/otp_src_29.1.2"
+otp_source_dir=$(python3 - <<'PYTHON'
+import json
+from pathlib import Path
+pins = json.loads(Path("scripts/ci/native-eunit-pins.json").read_text())
+[pin] = [entry for entry in pins["sources"] if entry.get("file", "").startswith("otp_src_")]
+if pin["version"] != "29.2" or pin["file"] != "otp_src_29.2.tar.gz":
+    raise SystemExit("Native CI requires the exact OTP 29.2 source pin")
+print(pin["file"][:-7])
+PYTHON
+)
+cd "$NATIVE_CI_ROOT/sources/$otp_source_dir"
 ./configure --prefix="$PREFIX/otp" --without-javac --without-wx --without-odbc --with-ssl=/usr
 make -j"$JOBS"
 make install
@@ -109,6 +119,14 @@ RUSTC="$PREFIX/rust/bin/rustc" "$PREFIX/rust/bin/cargo" build --locked --release
   printf 'export ERL_FLAGS=%q\n' "$ERL_FLAGS"
 } > "$NATIVE_CI_ROOT/activate.sh"
 {
+  otp_root="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
+  otp_version="$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")"
+  erts_version="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
+  [[ "$otp_version" == "29.2" && "$erts_version" == "17.1.3" ]] || {
+    echo "Expected OTP 29.2 / ERTS 17.1.3; got OTP $otp_version / ERTS $erts_version" >&2
+    exit 2
+  }
+  printf 'OTP_VERSION=%s\nERTS_VERSION=%s\n' "$otp_version" "$erts_version"
   erl -noshell -eval 'io:format("~s~n",[erlang:system_info(system_version)]), {ok,_}=application:ensure_all_started(ssl), halt().'
   rebar3 version
   pg_config --version
