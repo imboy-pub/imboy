@@ -12,6 +12,10 @@
 
 ### Added
 
+**运维可观测 / Operations**
+
+- **健康端点运行时详情（/healthz、/readyz）**：`nodes` 数组升级为对象——每节点带 `name`、`uptime_seconds`（VM 运行时长秒数）与 `started_at_utc`（VM 启动时刻，RFC3339 UTC，由"当前时刻 − 已运行时长"反推；远端节点经 rpc 采集，失联降级为 null 不影响探针 200/503 判据）；新增 `otp` / `erts` / `os` 运行时指纹字段。可见性遵循 C-51 既有政策：**仅内网（部署探活走的 127.0.0.1）可见真实值，公网一律 `hidden`**——向匿名者精确报运行时版本等于替攻击者做 CVE 匹配（owner 2026-12-11 确认按此收敛，不公开）。
+
 **企业集成与 OA / Enterprise Integration**
 
 - **OA 免人工接入批量开通（Zero-Touch V2 / INT-57）**：新增 `POST /api/internal/v1/directory/persons/provision`——仅 `ibs_` 集成系统域（HMAC 认证、`Idempotency-Key` 幂等重放）、整批单事务（崩溃全回滚零残留）；逐人确定性判定链覆盖已关联幂等（A）、手机号冲突/歧义、C 态待本人验证关联、B 策略自动建号（随机不可登录初始密码、`source=directory_provision`）；手机号统一 +86 归一，不修改任何既有账号 `mobile`；同手机号并发开通收敛为明确冲突结果，不再 500、不产生重复账号。

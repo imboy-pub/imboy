@@ -70,24 +70,29 @@ init(Req0, #{mode := live} = State) ->
     {ok, Req, State};
 %% @doc /readyz 与 /healthz（兼容别名）：PG + TSID guard 聚合
 init(Req0, State) ->
-    %% ⚠️ 版本号**只对内网可见**。nginx 对 /metrics 返 403，但**没有拦 /healthz**，
-    %% 所以本端点是公网可达且匿名的；向匿名者精确报版本号等于替攻击者做 CVE 匹配。
-    %% 外部 LB 需要的只是 200/503，不需要版本。
-    %% C-51 的部署探活走 ssh 到 127.0.0.1，属内网，照样拿得到版本。
+    %% ⚠️ 版本与运行时指纹（OTP/ERTS/OS 精确版本）**只对内网可见**。nginx 对
+    %% /metrics 返 403，但**没有拦 /healthz**，所以本端点是公网可达且匿名的；
+    %% 向匿名者精确报版本号等于替攻击者做 CVE 匹配（OTP 27 EOL 时 owner 重申
+    %% 同一结论，2026-12-11）。外部 LB 需要的只是 200/503，不需要版本。
+    %% C-51 的部署探活走 ssh 到 127.0.0.1，属内网，照样拿得到全部字段。
     %% 节点列表则按运维可见性决策**公网可见**（owner 2026-09-18）：Erlang dist
-    %% 端口只绑 127.0.0.1，节点名不构成可达路径，泄露面仅限侦察信息。
-    Vsn =
+    %% 端口只绑 127.0.0.1，节点名不构成可达路径，泄露面仅限侦察信息；
+    %% uptime/启动时间属同级侦察信息，随节点列表同政策公开。
+    {Vsn, Otp, Erts, Os} =
         case is_internal(Req0) of
-            true -> app_vsn();
-            false -> <<"hidden">>
+            true ->
+                {app_vsn(), otp_release_bin(), erts_version_bin(), os_pretty_name()};
+            false ->
+                {<<"hidden">>, <<"hidden">>, <<"hidden">>, <<"hidden">>}
         end,
     Nodes = nodes_json(lists:usort([node() | nodes()])),
     Tsid = tsid_readiness(),
-    {Code, Body} = probe_body(probe_db(), Tsid, Vsn, Nodes, imboy_app:readiness()),
+    {Code, Body} = probe_body(probe_db(), Tsid, Vsn, Nodes, imboy_app:readiness(), Otp, Erts, Os),
     Req = cowboy_req:reply(
         Code,
         #{
             <<"content-type">> => <<"application/json; charset=utf-8">>,
+            %% 探针结果绝不能被任何中间层缓存，否则挂了还一直返 200
             <<"cache-control">> => <<"no-store">>
         },
         Body,
@@ -95,7 +100,7 @@ init(Req0, State) ->
     ),
     {ok, Req, State}.
 
-probe_body(Db, Tsid, Vsn, Nodes, Runtime) ->
+probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os) ->
     {Code, _} = probe(ready, #{db => Db, tsid => Tsid, runtime => Runtime}),
     StatusBin =
         case Code of
@@ -112,7 +117,8 @@ probe_body(Db, Tsid, Vsn, Nodes, Runtime) ->
     {Code,
         <<"{\"status\":\"", StatusBin/binary, "\",\"db\":\"", DbBin/binary, "\",\"tsid\":\"",
             TsidBin/binary, "\",\"runtime\":\"", RuntimeBin/binary, "\",\"nodes\":", Nodes/binary,
-            ",\"version\":\"", Vsn/binary, "\"}">>}.
+            ",\"version\":\"", Vsn/binary, "\",\"otp\":\"", Otp/binary, "\",\"erts\":\"",
+            Erts/binary, "\",\"os\":\"", Os/binary, "\"}">>}.
 
 %% @doc TSID readiness：V10 无 guard 进程，runtime 已发布（sup init 内
 %% 完成）即 ready；未初始化即 not_initialized（不可发号，503）。
@@ -247,15 +253,46 @@ run_probe_query_bounded(Conn, QueryMs) ->
         {error, probe_deadline_exceeded}
     end.
 
-%% @doc 在线 Erlang 节点列表（本节点 + 已建立 dist 连接的节点）编码为 JSON 数组。
-%% 单机蓝绿部署时即当前服务节点；未来横向扩展后各节点互连，此处即为全量成员。
+%% @doc 在线 Erlang 节点列表（本节点 + 已建立 dist 连接的节点）编码为 JSON
+%% **对象数组**：每节点带 `name`、`uptime_seconds`（VM 运行时长秒数）与
+%% `started_at_utc`（VM 启动时刻，RFC3339 UTC）。单机蓝绿部署时即当前服务
+%% 节点；未来横向扩展后各节点互连，此处即为全量成员。
 -spec nodes_json([node()]) -> binary().
 nodes_json(Nodes) ->
-    iolist_to_binary([
-        $[,
-        lists:join($,, [<<$", (atom_to_binary(N, utf8))/binary, $">> || N <- Nodes]),
-        $]
-    ]).
+    iolist_to_binary([$[, lists:join($,, [node_json(N) || N <- Nodes]), $]]).
+
+node_json(N) ->
+    NameBin = atom_to_binary(N, utf8),
+    case node_uptime_ms(N) of
+        badrpc ->
+            <<"{\"name\":\"", NameBin/binary,
+                "\",\"uptime_seconds\":null,\"started_at_utc\":null}">>;
+        Ms ->
+            Sec = Ms div 1000,
+            <<"{\"name\":\"", NameBin/binary, "\",\"uptime_seconds\":",
+                (integer_to_binary(Sec))/binary, ",\"started_at_utc\":\"",
+                (started_at_utc_bin(Sec))/binary, "\"}">>
+    end.
+
+%% 本节点直读 erlang:statistics(wall_clock)（VM 启动起算的累计毫秒）；
+%% 远端节点经 rpc 采集（单机蓝绿无远端，未来集群逐点采集）。任意 rpc
+%% 故障（节点下线/超时/badrpc）收敛为 badrpc → 上层报 null：探针端点
+%% 契约是绝不 500，节点级失联只降级该节点字段。
+-define(NODE_UPTIME_RPC_TIMEOUT_MS, 3000).
+
+-spec node_uptime_ms(node()) -> non_neg_integer() | badrpc.
+node_uptime_ms(Node) when Node =:= node() ->
+    element(1, erlang:statistics(wall_clock));
+node_uptime_ms(Node) ->
+    case rpc:call(Node, erlang, statistics, [wall_clock], ?NODE_UPTIME_RPC_TIMEOUT_MS) of
+        {Total, _SinceLast} when is_integer(Total) -> Total;
+        _ -> badrpc
+    end.
+
+%% 由"当前时刻 - 已运行时长"反推启动时刻，输出 RFC3339 UTC（Z 后缀）。
+started_at_utc_bin(UptimeSec) ->
+    BootSec = erlang:system_time(second) - UptimeSec,
+    list_to_binary(calendar:system_time_to_rfc3339(BootSec, [{unit, second}, {offset, "Z"}])).
 
 %% @doc 请求是否来自内网。复用 metrics_handler 里已有的判定，不另写一份 ——
 %% 两份网段判定迟早会漂（B-26 那类"同一知识抄多份"的坑）。
@@ -280,3 +317,61 @@ app_vsn() ->
         {ok, V} when is_binary(V) -> V;
         _ -> <<"unknown">>
     end.
+
+%% ── 运行时指纹字段（otp/erts/os，内网可见性同 version 字段）──────────────
+
+%% OTP 大版本（"29"）；精确补丁版本随 ERTS 版本一起足以定位运行时。
+-spec otp_release_bin() -> binary().
+otp_release_bin() ->
+    list_to_binary(erlang:system_info(otp_release)).
+
+-spec erts_version_bin() -> binary().
+erts_version_bin() ->
+    list_to_binary(erlang:system_info(version)).
+
+%% 操作系统发行版（PRETTY_NAME，如 "Debian GNU/Linux 12 (bookworm)"）。
+%% 纯 Erlang 读 /etc/os-release，不开 os:cmd 子进程（探活高频路径不 fork）；
+%% 非 Linux（macOS 开发/容器精简镜像缺文件）回退 erlang:system_info(os_type)。
+-spec os_pretty_name() -> binary().
+os_pretty_name() ->
+    case file:read_file("/etc/os-release") of
+        {ok, Bin} ->
+            case pretty_name_from(Bin) of
+                undefined -> os_type_bin();
+                Name -> Name
+            end;
+        _ ->
+            os_type_bin()
+    end.
+
+%% /etc/os-release 里找 PRETTY_NAME= 行，剥掉成对包裹引号；找不到报 undefined。
+%% binary:split 命中返回 [前段, 后段]，未命中返回单元素 [原文] ——
+%% 只有两元素形态才继续解析，单元素直接 undefined。
+pretty_name_from(Bin) ->
+    case binary:split(Bin, <<"PRETTY_NAME=">>) of
+        [_, After] ->
+            [Line | _] = binary:split(After, <<"\n">>),
+            unquote(Line);
+        _ ->
+            undefined
+    end.
+
+%% 剥 PRETTY_NAME 值两端的成对包裹引号；binary:split 无 reverse 选项，
+%% 尾引号用 binary:at 手工剥。
+unquote(<<$", Body/binary>>) ->
+    strip_trailing_quote(Body);
+unquote(Bin) ->
+    Bin.
+
+strip_trailing_quote(Bin) ->
+    Size = byte_size(Bin),
+    case Size > 0 andalso binary:at(Bin, Size - 1) of
+        $" -> binary:part(Bin, 0, Size - 1);
+        _ -> Bin
+    end.
+
+os_type_bin() ->
+    {Family, Name} = erlang:system_info(os_type),
+    F = atom_to_binary(Family, utf8),
+    N = atom_to_binary(Name, utf8),
+    <<F/binary, "/", N/binary>>.
