@@ -127,7 +127,7 @@ def broken_script_references(path: str, content: str, root: Path = ROOT) -> list
         content = "\n".join(
             line for line in content.splitlines()
             if not line.lstrip().startswith("#")
-            and not line.lstrip().startswith(("echo ", "echo\\t", "printf ", "printf\\t"))
+            and (not line.lstrip() or line.lstrip().split(None, 1)[0] not in ("echo", "printf"))
         )
     elif path.endswith(".escript"):
         content = "\n".join(
