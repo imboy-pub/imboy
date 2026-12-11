@@ -1854,7 +1854,22 @@ init_schedule_restore_success_writes_audit_test_() ->
                 ]},
                 %% T7 归档写守卫收口适配：personal 直通 + with_tx 直跑
                 {workspace_resolver, [{'resolve_workspace', 1, fun(_) -> personal end}]},
-                {elib_pg, [{'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end}]},
+                {elib_pg, [
+                    {'with_tx', 1, fun(TxFun) -> TxFun(fake_conn) end},
+                    %% B′：update_status/2 非 4 分支先锁行
+                    %% （SELECT id, schedule_id, status, group_id, creator_id ...）；
+                    %% 行不带 group_id → stage_schedule_invalidate_tx 零副作用，
+                    %% 本用例保持 restore 焦点、不触发 B′ 投递面。
+                    {'query', 3, fun(_Conn, _Sql, _Params) ->
+                        {ok, [
+                            #{
+                                <<"id">> => 77,
+                                <<"schedule_id">> => <<"sched_abc">>,
+                                <<"status">> => 4
+                            }
+                        ]}
+                    end}
+                ]},
                 {elib_response, [
                     {'success', 3, fun(Req, Payload, Msg) ->
                         Req#{response_status => 200, payload => Payload, msg => Msg}

@@ -258,8 +258,10 @@ list_by_user_id_with_column(_, _, _, _, _, _) ->
     {ok, []}.
 
 %% @doc 更新日程状态
+%% O5 白名单收口：业务只用 1（有效）与 4（已取消），2/3 无任何写入点且
+%% App/Admin 语义均不识别——写入面收紧为 [1,4]，未知值显式拒绝。
 -spec update_status(integer(), integer()) -> {ok, non_neg_integer()} | {error, term()}.
-update_status(Id, Status) when is_integer(Status), Status >= 1, Status =< 4 ->
+update_status(Id, Status) when is_integer(Status), Status =:= 1 orelse Status =:= 4 ->
     Tb = tablename(),
     Data = #{status => Status, updated_at => elib_dt:now()},
     elib_pg:update(Tb, Data, <<"id = $1">>, [Id]);
@@ -267,8 +269,9 @@ update_status(_, _) ->
     {error, invalid_status}.
 
 %% @doc 事务内更新日程状态（归档写守卫同事务；用户 cancel 与 adm 治理共用）
+%% O5 白名单同款收紧，见 update_status/2。
 -spec update_status_tx(any(), integer(), integer()) -> {ok, non_neg_integer()} | {error, term()}.
-update_status_tx(Conn, Id, Status) when is_integer(Status), Status >= 1, Status =< 4 ->
+update_status_tx(Conn, Id, Status) when is_integer(Status), Status =:= 1 orelse Status =:= 4 ->
     Tb = tablename(),
     Data = #{status => Status, updated_at => elib_dt:now()},
     elib_pg:update(Conn, Tb, Data, <<"id = $1">>, [Id]);
@@ -518,12 +521,14 @@ find_status_by_ids(Ids) when is_list(Ids) ->
 find_status_by_ids(_) ->
     {error, invalid_id}.
 
+%% B′：锁行扩列 group_id/creator_id——同事务 staging schedule_invalidate
+%% 需要收件群与操作者身份，避免二次查询。
 lock_schedule_tx(Conn, ScheduleId) ->
     Tb = tablename(),
     elib_pg:query(
         Conn,
-        <<"SELECT id, status, title, start_at, remind_before FROM ", Tb/binary,
-            " WHERE schedule_id = $1 FOR UPDATE">>,
+        <<"SELECT id, status, title, start_at, remind_before, group_id, creator_id FROM ",
+            Tb/binary, " WHERE schedule_id = $1 FOR UPDATE">>,
         [ScheduleId]
     ).
 
@@ -531,7 +536,8 @@ lock_schedule_by_id_tx(Conn, Id) ->
     Tb = tablename(),
     elib_pg:query(
         Conn,
-        <<"SELECT id, schedule_id, status FROM ", Tb/binary, " WHERE id = $1 FOR UPDATE">>,
+        <<"SELECT id, schedule_id, status, group_id, creator_id FROM ", Tb/binary,
+            " WHERE id = $1 FOR UPDATE">>,
         [Id]
     ).
 
