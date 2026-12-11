@@ -122,7 +122,7 @@ probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os) ->
 
 %% @doc TSID readiness：V10 无 guard 进程，runtime 已发布（sup init 内
 %% 完成）即 ready；未初始化即 not_initialized（不可发号，503）。
--spec tsid_readiness() -> ready | not_initialized.
+-spec tsid_readiness() -> ready | clock_unsafe | not_initialized.
 tsid_readiness() ->
     elib_tsid:readiness().
 
@@ -132,7 +132,7 @@ tsid_readiness() ->
 %% ready 视，仅供纯函数测试复刻旧调用形态。
 -spec probe(live | ready, #{
     db := boolean(),
-    tsid := ready | not_initialized,
+    tsid := ready | clock_unsafe | not_initialized,
     runtime => ready | starting | draining | degraded
 }) ->
     {200 | 503, live | ready}.
@@ -290,9 +290,41 @@ node_uptime_ms(Node) ->
     end.
 
 %% 由"当前时刻 - 已运行时长"反推启动时刻，输出 RFC3339 UTC（Z 后缀）。
+%% 手工拼装而非 calendar:system_time_to_rfc3339/2：后者在 Gradualizer 的
+%% stdlib spec 解析下必然告警（pre-push 快检零新增告警口径），且探活路径
+%% 全 binary 运算也无 io_lib 开销。
 started_at_utc_bin(UptimeSec) ->
     BootSec = erlang:system_time(second) - UptimeSec,
-    list_to_binary(calendar:system_time_to_rfc3339(BootSec, [{unit, second}, {offset, "Z"}])).
+    {{Y, Mo, D}, {H, Mi, S}} = calendar:system_time_to_universal_time(BootSec, second),
+    <<
+        (pad4(Y))/binary,
+        "-",
+        (pad2(Mo))/binary,
+        "-",
+        (pad2(D))/binary,
+        "T",
+        (pad2(H))/binary,
+        ":",
+        (pad2(Mi))/binary,
+        ":",
+        (pad2(S))/binary,
+        "Z"
+    >>.
+
+pad2(V) when is_integer(V), V >= 0 ->
+    case V < 10 of
+        true -> <<$0, (integer_to_binary(V))/binary>>;
+        false -> integer_to_binary(V)
+    end.
+
+pad4(V) when is_integer(V), V >= 0 ->
+    B = integer_to_binary(V),
+    case byte_size(B) of
+        4 -> B;
+        3 -> <<$0, B/binary>>;
+        2 -> <<"00", B/binary>>;
+        _ -> <<"000", B/binary>>
+    end.
 
 %% @doc 请求是否来自内网。复用 metrics_handler 里已有的判定，不另写一份 ——
 %% 两份网段判定迟早会漂（B-26 那类"同一知识抄多份"的坑）。
@@ -321,13 +353,23 @@ app_vsn() ->
 %% ── 运行时指纹字段（otp/erts/os，内网可见性同 version 字段）──────────────
 
 %% OTP 大版本（"29"）；精确补丁版本随 ERTS 版本一起足以定位运行时。
+%% system_info 返回 string()=[char()]；list_to_binary 的 iodata 口径会被
+%% Gradualizer 判 char ⊄ byte，unicode:characters_to_binary/1 又返回
+%% binary|error|incomplete union —— is_binary 收窄即两头干净（system_info
+%% 的版本串是 ASCII，error 分支纯为类型完备）。
 -spec otp_release_bin() -> binary().
 otp_release_bin() ->
-    list_to_binary(erlang:system_info(otp_release)).
+    case unicode:characters_to_binary(erlang:system_info(otp_release)) of
+        B when is_binary(B) -> B;
+        _ -> <<"unknown">>
+    end.
 
 -spec erts_version_bin() -> binary().
 erts_version_bin() ->
-    list_to_binary(erlang:system_info(version)).
+    case unicode:characters_to_binary(erlang:system_info(version)) of
+        B when is_binary(B) -> B;
+        _ -> <<"unknown">>
+    end.
 
 %% 操作系统发行版（PRETTY_NAME，如 "Debian GNU/Linux 12 (bookworm)"）。
 %% 纯 Erlang 读 /etc/os-release，不开 os:cmd 子进程（探活高频路径不 fork）；
@@ -364,14 +406,18 @@ unquote(Bin) ->
     Bin.
 
 strip_trailing_quote(Bin) ->
-    Size = byte_size(Bin),
-    case Size > 0 andalso binary:at(Bin, Size - 1) of
-        $" -> binary:part(Bin, 0, Size - 1);
-        _ -> Bin
+    case byte_size(Bin) of
+        0 ->
+            Bin;
+        Size when Size >= 1 ->
+            case binary:at(Bin, Size - 1) of
+                $" -> binary:part(Bin, 0, Size - 1);
+                _ -> Bin
+            end
     end.
 
 os_type_bin() ->
-    {Family, Name} = erlang:system_info(os_type),
+    {Family, Name} = os:type(),
     F = atom_to_binary(Family, utf8),
     N = atom_to_binary(Name, utf8),
     <<F/binary, "/", N/binary>>.
