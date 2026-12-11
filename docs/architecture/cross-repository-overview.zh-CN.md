@@ -1,6 +1,6 @@
 # IMBoy 跨仓架构概览
 
-> 状态：跨仓架构草稿，供审查；不是部署验收报告  
+> 状态：CURRENT（跨仓结构概览；详细实现状态以各专项文档为准）  
 > 范围：核心产品仓、独立基础设施仓及已知运行时边界  
 > 后端内部架构：[架构总览](./overview.md)  
 > Journal 集成状态：[IMBoy Journal 集成合同](./imboy-journal-integration-contract.md)
