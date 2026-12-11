@@ -171,18 +171,13 @@ face2face_save(Code, Gid, Uid) ->
 %% @param Type 群组类型（1 公开 2 私有）
 %% @param MemberUids 初始成员ID列表（整数）
 %% @return {ok, Gid} | {error, Reason}
--spec add(non_neg_integer(), integer(), integer(), [binary()]) ->
+-spec add(non_neg_integer(), integer(), integer(), [binary() | integer()]) ->
     {ok, integer()} | {error, binary()}.
 add(Count, _, _, _) when Count > 100 ->
     {error, <<"每人最多创建100个群"/utf8>>};
 add(_, Uid, Type, MemberUids) ->
-    MemberUids2 =
-        case MemberUids of
-            List when is_list(List) -> List;
-            _ -> []
-        end,
     Now = elib_dt:now(),
-    MemberUids3 = [ec_cnv:to_integer(Id) || Id <- MemberUids2, is_binary(Id)],
+    MemberUids3 = group_member_uids:normalize(MemberUids),
     % 【防御性编程】确保创建者不会被重复添加
     MemberUids4 = lists:usort([U || U <- MemberUids3, U =/= Uid]),
     % P0 终局决策（真源 priv/migrations/00000079_user_id_sum_removal.up.sql）：
@@ -595,10 +590,18 @@ edit(Uid, Gid, Data) ->
             M3 = group_random_code_ds:find_by_gid(Gid, <<"user_id, created_at">>),
             case maps:get(<<"user_id">>, M3, undefined) of
                 Uid ->
-                    Data4 = Data#{owner_uid => Uid, creator_uid => Uid,
-                        created_at => maps:get(<<"created_at">>, M3, Now), id => Gid},
-                    case group_ds:insert(Data4) of {ok, _} -> ok; {error, _} = Err -> Err end;
-                _ -> {error, <<"group_creation_not_authorized">>}
+                    Data4 = Data#{
+                        owner_uid => Uid,
+                        creator_uid => Uid,
+                        created_at => maps:get(<<"created_at">>, M3, Now),
+                        id => Gid
+                    },
+                    case group_ds:insert(Data4) of
+                        {ok, _} -> ok;
+                        {error, _} = Err -> Err
+                    end;
+                _ ->
+                    {error, <<"group_creation_not_authorized">>}
             end
     end.
 
@@ -853,7 +856,7 @@ update_remark(Gid, Uid, Remark) ->
 %% DB 触发器 trg_group_member_ws_subset 是第二道兜底）。
 %% scope/workspace_id 创建后不可变（§1.4.2 规则 9，edit_checked 拒绝改）。
 -spec add(
-    non_neg_integer(), integer(), integer(), [binary()], {binary(), integer()}
+    non_neg_integer(), integer(), integer(), [binary() | integer()], {binary(), integer()}
 ) ->
     {ok, integer()} | {error, binary()} | {error, {integer(), binary()}}.
 add(_Count, _Uid, _Type, _MemberUids, {Scope, _WorkspaceId}) when
@@ -871,12 +874,7 @@ add(Count, Uid, Type, MemberUids, {<<"workspace">>, WorkspaceId}) ->
         ok when Count > 100 ->
             {error, <<"每人最多创建100个群"/utf8>>};
         ok ->
-            MemberUids2 =
-                case MemberUids of
-                    List when is_list(List) -> List;
-                    _ -> []
-                end,
-            MemberUids3 = [ec_cnv:to_integer(Id) || Id <- MemberUids2, is_binary(Id)],
+            MemberUids3 = group_member_uids:normalize(MemberUids),
             %% 【防御性编程】确保创建者不会被重复添加
             MemberUids4 = lists:usort([U || U <- MemberUids3, U =/= Uid]),
             workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId)
@@ -946,7 +944,7 @@ workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId) ->
     non_neg_integer(),
     integer(),
     integer(),
-    [binary()],
+    [binary() | integer()],
     {binary(), integer()},
     binary(),
     binary(),
@@ -995,21 +993,12 @@ add_with_receipt(Count, Uid, Type, MemberUids, {Scope, WorkspaceId}, RequestId, 
     end.
 
 %% 规范化（§6.4 规范形式）：标题 Unicode 原值仅 trim（不大小写/NFKC）、
-%% 长度 <=200 字符；成员沿用既有 add/4 的二进制十进制转换，随后去重、
+%% 长度 <=200 字符；成员沿用既有 add/4 的归一化（字符串/整数均接受），随后去重、
 %% 移除创建者、升序数字排序——摘要与实际创建共用同一份规范化结果。
--spec normalize_receipt_payload(integer(), [binary()], binary()) ->
+-spec normalize_receipt_payload(integer(), [binary() | integer()], binary()) ->
     {ok, #{title := binary(), members := [integer()]}} | {error, {400, binary()}}.
 normalize_receipt_payload(Uid, MemberUids, Title) ->
-    MemberUids2 =
-        case MemberUids of
-            List when is_list(List) -> List;
-            _ -> []
-        end,
-    Members = lists:usort([
-        U
-     || U <- [ec_cnv:to_integer(Id) || Id <- MemberUids2, is_binary(Id)],
-        U =/= Uid
-    ]),
+    Members = lists:usort([U || U <- group_member_uids:normalize(MemberUids), U =/= Uid]),
     Title2 = string:trim(Title),
     case string:length(Title2) =< 200 of
         false ->
