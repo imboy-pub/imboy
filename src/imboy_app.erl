@@ -107,10 +107,8 @@ start(_Type, _Args) ->
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
 
-%% @private Journal 是 normal Backend OTP 生命周期的一部分，但必须显式 opt-in：
-%% {imboy_journal, [{enabled, true}, ...]} 缺失/为 false 时（#145，默认关）
-%% Journal BEAM 仍随 release 打包（load），可动态 ensure_all_started，
-%% 但启动链/Ra system/WAL 目录/Projector 全部不启动（PG-only 升级友好）。
+%% @private Journal 须显式 opt-in（#145 默认关）：{imboy_journal, [{enabled, true}]}
+%% 缺失/false 时 BEAM 仅随 release 打包（load），启动链/Ra/WAL/Projector 全不启动。
 -spec maybe_start_journal() -> ok.
 maybe_start_journal() ->
     case journal_enabled() of
@@ -306,10 +304,11 @@ readiness() ->
     end.
 
 journal_ready() ->
-    %% #145 opt-in：关闭（缺省）不参与就绪门（同 limiter_ready 原则），开启才要求 ra leader。
-    journal_enabled() =/= true orelse
+    %% #145 opt-in：关闭（缺省）不参与就绪门（limiter 同源原则），开启才要求 ra leader。
+    J = journal_enabled(),
+    not is_boolean(J) orelse not J orelse
         case imboy_journal:health() of
-            {ok, Members, Leader} when is_list(Members), Leader =/= undefined -> true;
+            {ok, M, L} when is_list(M), L =/= undefined -> true;
             _ -> false
         end.
 
