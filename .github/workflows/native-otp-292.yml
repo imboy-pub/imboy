@@ -23,14 +23,24 @@ jobs:
     timeout-minutes: 360
     env:
       NATIVE_EPHEMERAL_KEYS_APPROVED: ${{ inputs.approve_ephemeral_fixtures }}
-      NATIVE_CI_ROOT: ${{ runner.temp }}/imboy-native-${{ github.run_id }}-${{ github.run_attempt }}
-      NATIVE_CI_ARTIFACTS: ${{ runner.temp }}/imboy-native-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
       JOBS: "2"
     steps:
       - name: Checkout exact source under test
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Prepare runner-local paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
+          NATIVE_CI_ROOT="${RUNNER_TEMP}/imboy-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          NATIVE_CI_ARTIFACTS="${RUNNER_TEMP}/imboy-native-artifacts-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            printf 'NATIVE_CI_ROOT=%s\n' "$NATIVE_CI_ROOT"
+            printf 'NATIVE_CI_ARTIFACTS=%s\n' "$NATIVE_CI_ARTIFACTS"
+          } >> "$GITHUB_ENV"
 
       - name: Assert isolated fixture approval and runner ownership
         shell: bash
@@ -54,6 +64,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: native-otp-29.2-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/imboy-native-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.NATIVE_CI_ARTIFACTS }}
           if-no-files-found: error
           retention-days: 14
