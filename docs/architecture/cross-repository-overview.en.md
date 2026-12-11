@@ -1,6 +1,6 @@
 # IMBoy Cross-Repository Architecture Overview
 
-> Status: Cross-repository architecture draft for review; not a deployment acceptance report  
+> Status: CURRENT (repository architecture overview; refer to domain contracts for implementation details)  
 > Scope: Core product repositories, independent infrastructure repositories, and documented runtime boundaries  
 > Backend architecture: [Architecture overview](./overview.md)  
 > Journal integration: [IMBoy Journal integration contract](./imboy-journal-integration-contract.md)
