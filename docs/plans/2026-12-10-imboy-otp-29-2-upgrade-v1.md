@@ -233,4 +233,5 @@ Do not classify this runtime failure as caused by OTP 29.2 itself. It is an exis
 
 - 在跑 release（打包 ERTS 16.2）继续服务；下次 `make rel` 在服务器上构建时即产出 ERTS 17.x 自包含 release——这正是"不允许用旧 OTP 构建 Release 冒充 29.2 产物"（§5 P2）在宿主机侧的前提条件。
 - 回滚 = 按 `/root/otp-symlink-backup-20261211.txt` 重指链接回 `/usr/local/lib/erlang`，秒级，无需动任何运行进程。
+- 同日属主宣布 **OTP 27 停止支持**（支持面=28/29 及后续新版本）：CI 27.3 experimental 观察门移除，CHANGELOG/SECURITY/ci-notes 口径同步更新。
 - 操作细则与坑已沉淀到 `docs/guides/operations/erlang-otp29-installation.md` §2.3/§2.5。

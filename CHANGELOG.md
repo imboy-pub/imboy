@@ -18,6 +18,12 @@
 - **组织成员角色来源模型（P06）**：新增迁移 00000320 `organization_member_role_source`，目录同步的成员角色带来源归属——`ibs_` 集成源可授 `admin`（缺省 `member`），application 源授 `admin` 显式拒绝（400），任何 OA 输入不可写入 `owner`（不触碰 `organization.owner_id` 与 Owner Claim 流程）。
 - **企业用户通知**：新增迁移 00000321、`GET /api/v1/user/enterprise_notices` 与 `POST /api/v1/user/enterprise_notices/confirm`——登录通知下发、用户确认后回执、存量管理员补偿与 P10 监控规则。
 
+### Changed
+
+**运行时支持口径 / Runtime Support**
+
+- **Erlang/OTP 27 停止支持（2026-12-11 宣布）**：支持面收敛为 **OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP 29.2（精确版）+ OTP 28 兼容门，原 OTP 27.3 experimental 观察门移除；生产宿主机已同步升级至 OTP 29.2（在跑节点为自包含 release 不受宿主机切换影响，下一次部署起 release 打包 ERTS 17.x）。仍运行在 OTP 27 的存量环境请升级至 28+（安装与切换见 `docs/guides/operations/erlang-otp29-installation.md`）。
+
 ---
 
 ## [1.0.0-alpha.86] - 2026-12-06
