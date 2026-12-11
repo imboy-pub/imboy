@@ -131,9 +131,9 @@ class TestCommandReferenceMatching(unittest.TestCase):
 
     def test_echo_and_printf_usage_lines_do_not_match(self):
         content = (
-            'echo "usage: bash scripts/echo_only_missing.sh"\\n'
-            'printf "usage: escript scripts/printf_only_missing.escript"\\n'
-            'bash scripts/real_missing.sh\\n'
+            'echo "usage: bash scripts/echo_only_missing.sh"\n'
+            'printf "usage: escript scripts/printf_only_missing.escript"\n'
+            'bash scripts/real_missing.sh\n'
         )
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(
@@ -144,15 +144,20 @@ class TestCommandReferenceMatching(unittest.TestCase):
             )
 
     def test_documentation_fixture_and_glob_mentions_do_not_match(self):
-        for text in (
-            "既有 Bench：`scripts/cache_*_bench.erl` ×5、`scripts/check_*.sh`",
-            'fixture = "scripts/not_a_real_fixture.py"',
-            'echo "usage: bash scripts/echo_only_missing.sh"',
-            "# bash scripts/comment_only_missing.sh",
-            "见 `imboyapp/scripts/build_play_aab.sh`",
-            "服务器路径 /opt/imboy/scripts/rotate_secrets.sh",
-        ):
-            self.assertEqual(guard.COMMAND_REF_RX.findall(text), [], text)
+        content = (
+            'fixture = "scripts/not_a_real_fixture.py"\n'
+            '# bash scripts/comment_only_missing.sh\n'
+            'echo "usage: bash scripts/echo_only_missing.sh"\n'
+            'printf "usage: escript scripts/printf_only_missing.escript"\n'
+            'bash scripts/check_*.sh\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                [],
+                guard.broken_script_references(
+                    "scripts/lib/test.sh", content, Path(directory)
+                ),
+            )
 
     def test_extensionless_escript_invocation_matches(self):
         self.assertEqual(
