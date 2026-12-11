@@ -1371,16 +1371,16 @@ ssh_exec "
     echo '缺少 config/sys.pro.config：拒绝生成销售版 release' >&2
     exit 1
   }
-  # 赋值随串下发到远端执行；下方引用必须转义，否则本地 set -u 展开直接炸
-  # （ssh_exec 是双引号串，本地无此变量）。远端没有 fail 函数，沿用上面的
-  # { echo >&2; exit 1; } 错误惯例。
-  SALES_VALIDATOR="$PROJECT_DIR/scripts/release/validate_sales_release_config.escript"
-  test -f "\$SALES_VALIDATOR" || {
-    echo "销售版配置校验脚本不存在: \$SALES_VALIDATOR" >&2
+  # ssh_exec 的串是本地双引号串：内嵌双引号会提前闭合/重开引号把 payload 拆成
+  # 参数（ssh_exec 只传 $1，远端就会收到截断的半截脚本）。因此本块一律用单引号
+  # 包住路径、本地先展开变量，远端拿到的文本不含任何活 $ 与双引号；不存在
+  # SALES_VALIDATOR 变量。远端没有 fail 函数，沿用上面的 { echo >&2; exit 1; }。
+  test -f '$PROJECT_DIR/scripts/release/validate_sales_release_config.escript' || {
+    echo '销售版配置校验脚本不存在（scripts/release/）' >&2
     exit 1
   }
   IMBOY_SALES_RELEASE=$SALES_RELEASE \
-    escript "\$SALES_VALIDATOR" config/sys.pro.config
+    escript '$PROJECT_DIR/scripts/release/validate_sales_release_config.escript' config/sys.pro.config
   # relx 只认 config 里的 release 版本行（RELX_REL_VSN 实测不生效，版本双源），
   # 构建前把版本行强制对齐到 .env.deploy 指定的 VSN，避免产物名与解包名漂移。
   # git reset --hard 每次会还原此改动，幂等重写无害。
@@ -1396,10 +1396,13 @@ ssh_exec "
     make rel RELX_TAR=0 RELX_OUTPUT_DIR='$BUILD_OUTPUT_DIR'
   # 用服务器实际 sys.pro.config（含生产凭证）覆盖编译产物里的占位符 sys.config
   # Overlay generated sys.config with server's authoritative pro config (real credentials)
-  REL_SYS_CONFIG='$BUILD_OUTPUT_DIR/imboy/releases/$VSN/sys.config'
-  if [ -f '$PROJECT_DIR/config/sys.pro.config' ] && [ -f \"\$REL_SYS_CONFIG\" ]; then
-    cp '$PROJECT_DIR/config/sys.pro.config' \"\$REL_SYS_CONFIG\"
-    sed -i \"s/{http_port,[ ]*[0-9]\\+}/{http_port, $APP_PORT}/\" \"\$REL_SYS_CONFIG\"
+  # 同上：路径一律单引号内本地展开，远端文本零双引号零活 $（REL_SYS_CONFIG
+  # 变量形式会在远端变成带引号字面量文件名，test 恒 false 静默跳过 overlay）。
+  if [ -f '$PROJECT_DIR/config/sys.pro.config' ] \
+     && [ -f '$BUILD_OUTPUT_DIR/imboy/releases/$VSN/sys.config' ]; then
+    cp '$PROJECT_DIR/config/sys.pro.config' '$BUILD_OUTPUT_DIR/imboy/releases/$VSN/sys.config'
+    sed -i 's/{http_port,[ ]*[0-9]\\+}/{http_port, $APP_PORT}/' \
+      '$BUILD_OUTPUT_DIR/imboy/releases/$VSN/sys.config'
   fi
 "
 ok "release 编译完成 / Release built"
