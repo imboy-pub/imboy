@@ -36,7 +36,7 @@ imboy 服务端不使用 GUI/Java/ODBC，编译时显式排除这些组件，可
 
 ```bash
 # 以 29.x 实际最新补丁版本为准，可到 https://www.erlang.org/downloads 核对
-OTP_VSN=29.0.6
+OTP_VSN=29.2
 
 cd /usr/local/src
 sudo curl -fLO "https://github.com/erlang/otp/releases/download/OTP-${OTP_VSN}/otp_src_${OTP_VSN}.tar.gz"
@@ -93,9 +93,9 @@ erl -noshell -eval 'io:format("~s~n",[erlang:system_info(otp_release)]), halt().
 ```bash
 curl -fLO https://raw.githubusercontent.com/kerl/kerl/master/kerl && chmod +x kerl && sudo mv kerl /usr/local/bin/
 kerl update releases
-kerl build 29.0 29.0
-kerl install 29.0 ~/.kerl/installs/29.0
-source ~/.kerl/installs/29.0/activate
+kerl build 29.2 29.2
+kerl install 29.2 ~/.kerl/installs/29.2
+source ~/.kerl/installs/29.2/activate
 ```
 
 只装到用户目录，不污染系统；`kerl deactivate` 退出。适合本机同时维护 OTP 28（对齐 CI）与 OTP 29 的场景。

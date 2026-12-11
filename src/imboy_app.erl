@@ -306,11 +306,20 @@ readiness() ->
     end.
 
 journal_ready() ->
-    case imboy_journal:health() of
-        {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
+    %% Journal 是 #145 显式 opt-in：enabled=false（缺省）时不参与就绪判定，
+    %% 否则任何不带 stanza 的 prod 配置都过不了部署就绪门（与 limiter_ready
+    %% 同一原则：可选子系统未激活不得 fail-closed 整个 readiness）。
+    %% 显式开启后即纳入本门：健康要求 ra 集群有 leader。
+    case journal_enabled() of
+        false ->
             true;
-        _ ->
-            false
+        true ->
+            case imboy_journal:health() of
+                {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
+                    true;
+                _ ->
+                    false
+            end
     end.
 
 limiter_ready() ->
