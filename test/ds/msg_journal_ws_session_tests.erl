@@ -26,11 +26,9 @@ web_human_session_does_not_use_journal_test() ->
         restore_tenant(PreviousTenant)
     end.
 
-web_session_attach_issues_only_opted_in_receive_lease_test() ->
+web_session_attach_issues_receive_lease_for_bound_websocket_test() ->
     Tenant = application:get_env(imboy, journal_lease_tenant),
-    OptIn = application:get_env(imboy, journal_web_c2c_receive_enabled),
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"test-tenant">>}),
-    application:unset_env(imboy, journal_web_c2c_receive_enabled),
     meck:new(msg_journal_auth_lease, [non_strict]),
     try
         State = #{
@@ -46,8 +44,6 @@ web_session_attach_issues_only_opted_in_receive_lease_test() ->
         meck:expect(msg_journal_auth_lease, issue, fun(S, web_c2c_receive, _, _) when S =:= State ->
             {ok, test_lease}
         end),
-        ?assertEqual({ok, State}, msg_journal_ws_session:attach(State)),
-        application:set_env(imboy, journal_web_c2c_receive_enabled, true),
         ?assertEqual(
             {ok, State#{journal_session_lease => test_lease}},
             msg_journal_ws_session:attach(State)
@@ -58,11 +54,7 @@ web_session_attach_issues_only_opted_in_receive_lease_test() ->
         ?assertEqual(1, meck:num_calls(msg_journal_auth_lease, issue, '_'))
     after
         meck:unload(msg_journal_auth_lease),
-        restore_tenant(Tenant),
-        case OptIn of
-            {ok, Old} -> application:set_env(imboy, journal_web_c2c_receive_enabled, Old);
-            undefined -> application:unset_env(imboy, journal_web_c2c_receive_enabled)
-        end
+        restore_tenant(Tenant)
     end.
 
 native_session_lease_rejects_unsigned_fallback_test() ->
@@ -102,6 +94,12 @@ lease_expiring_during_quorum_check_does_not_keep_socket_test() ->
         ?assertEqual(1, meck:num_calls(imboy_journal, check_session_lease, [Proof, '_'])),
         NextWindow = Proof#{expires_at_ms => maps:get(expires_at_ms, Proof) + 5000},
         meck:expect(msg_journal_auth_lease, verify, 3, meck:seq([{ok, Proof}, {ok, NextWindow}])),
+        ?assertEqual(
+            {active, State#{journal_restricted => true}},
+            msg_journal_ws_session:heartbeat(unavailable, State)
+        ),
+        ChangedFence = NextWindow#{versions => #{device => 2}},
+        meck:expect(msg_journal_auth_lease, verify, 3, meck:seq([{ok, Proof}, {ok, ChangedFence}])),
         ?assertEqual(unavailable, msg_journal_ws_session:heartbeat(unavailable, State))
     after
         meck:unload(imboy_journal),

@@ -37,7 +37,7 @@
 %% 抑制 Dialyzer 警告 - 内部辅助函数
 -dialyzer(
     {nowarn_function, [
-        c2c/3, c2c/4, c2c_send/5, prepare_c2c_data/2, stage_and_send_c2c/11
+        c2c/3, c2c/4, c2c_send/5, prepare_c2c_data/2
     ]}
 ).
 
@@ -63,33 +63,49 @@ c2c(MsgId, CurrentUid, Data) ->
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
     case journal_cutover_route(CurrentUid, ToId) of
-        legacy when is_map_key(journal_only, Data) ->
-            journal_c2c_unavailable(MsgId, To);
-        legacy ->
-            c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data);
         {journal, Mapping} ->
             journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
+        unowned ->
+            send_with_new_cutover(MsgId, CurrentUid, To, ToId, Data);
         unavailable ->
-            {reply, message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>)}
+            journal_c2c_unavailable(MsgId, To)
     end.
 
-%% A failed/unknown Ra owner lookup must never fall back to PostgreSQL. Only an
-%% explicit quorum result of unowned selects the legacy writer.
+send_with_new_cutover(MsgId, _Uid, To, _Peer, #{journal_only := true}) ->
+    journal_c2c_unavailable(MsgId, To);
+send_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
+    Auth = maps:get(journal_auth_context, Data, #{}),
+    Timeout = journal_timeout(),
+    case
+        {
+            maps:get(<<"msg_type">>, Data, <<>>),
+            maps:get(<<"action">>, Data, <<>>),
+            maps:get(<<"e2ee">>, Data, null),
+            Auth
+        }
+    of
+        {Type, <<>>, null, #{current_uid := Uid}} when Type =:= <<"text">>; Type =:= <<"quote">> ->
+            case msg_journal_c2c_lease_cache:get(Auth, Peer, Timeout) of
+                {ok, _, _} ->
+                    case msg_journal_c2c_cutover:ensure(Uid, Peer, Timeout) of
+                        {ok, Mapping} ->
+                            journal_owned_c2c_send(MsgId, Uid, To, Peer, Data, Mapping);
+                        {error, _} ->
+                            journal_c2c_unavailable(MsgId, To)
+                    end;
+                {error, _} ->
+                    journal_c2c_unavailable(MsgId, To)
+            end;
+        _ ->
+            journal_c2c_unavailable(MsgId, To)
+    end.
+
+%% Only an explicitly activated Journal cutover can accept reliable writes.
 journal_cutover_route(CurrentUid, ToId) ->
-    %% #145 使能门：Journal 关闭（默认）时 PG legacy 是唯一权威路径，不得
-    %% 触碰 journal 任何入口（cluster gen_server 未启动 → noproc/不可达 →
-    %% 曾把全量 c2c 发送打成 service_unavailable）。开启但集群未就绪仍
-    %% fail-closed（WAL-only 无 PG 回退合同不变）。
-    case msg_journal_writer:enabled() of
-        false -> legacy;
-        true -> journal_cutover_route_enabled(CurrentUid, ToId)
-    end.
-
-journal_cutover_route_enabled(CurrentUid, ToId) ->
     Partition = msg_journal_writer:c2c_partition_key(CurrentUid, ToId),
     case imboy_journal:partition_cutover(Partition, journal_timeout()) of
         {ok, {ok, unowned}, _Leader} ->
-            legacy;
+            unowned;
         {ok, {ok, Mapping}, _Leader} when is_map(Mapping) ->
             {journal, Mapping};
         {ok, {error, _Reason}, _Leader} ->
@@ -102,85 +118,6 @@ journal_cutover_route_enabled(CurrentUid, ToId) ->
             unavailable
     end.
 
-c2c_send_legacy(MsgId, CurrentUid, To, ToId, Data) ->
-    case c2c_send_decision(ToId, CurrentUid) of
-        unavailable ->
-            %% Connection-local notice: Flutter preserves the pending send when the id is empty.
-            {reply, message_ds:assemble_s2c(<<>>, <<"service_unavailable">>, <<>>)};
-        allow ->
-            {From, PayloadJson, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(
-                CurrentUid, Data
-            ),
-            Result = stage_and_send_c2c(
-                MsgId,
-                To,
-                ToId,
-                From,
-                PayloadJson,
-                MsgType,
-                Action,
-                E2EE,
-                Timestamps,
-                CurrentUid,
-                Data
-            ),
-            %% 【门后旁路】stage_and_send_c2c 返回 {reply, _} 表示该条被拒
-            %% （部署级明文门 policy_violation / 引用消息不存在），此时绝不能再触发
-            %% 下面两个副作用：agent 旁路会以**明文** C2C 回投用户，等于绕过刚刚生效
-            %% 的明文拒收门；billing 也会给一条从未发出的消息计量。
-            %% 与 C2G 侧「agent 触发只在 {ok,new} 分支内旁路」同一范式。
-            case Result of
-                {ok, new} ->
-                    %% T1.4：若 To 是 AI agent 账号，旁路异步触发 LLM 回复（agent→human）。
-                    %% fire-and-forget，不改变原 C2C 返回值/投递；E2EE 消息在内部被跳过。
-                    %% ponytail: maybe_dispatch 对每条非 E2EE 文本 C2C 多做一次 ai_agent
-                    %%   主键查，量级可控；真成热点再给 ai_agent_ds:is_agent 加 depcache 缓存。
-                    _ = ai_agent_reply:maybe_dispatch(CurrentUid, ToId, Data),
-                    %% T1.5：若 To 是 Bot（account_type=3），旁路异步推送到 Bot 的 webhook URL。
-                    %% fire-and-forget，不阻塞主路径；推送失败仅记日志，不重投。
-                    _ = maybe_webhook_push(CurrentUid, ToId, MsgId, Data),
-                    %% billing 软计量埋点（金钱相邻）：fire-and-forget 累加 messages_sent，
-                    %% 绝不阻塞主返回；无订阅/失败均 no-op（详见 billing_meter）。
-                    _ = billing_meter:meter(<<"messages_sent">>, 1),
-                    ok;
-                {ok, duplicate} ->
-                    %% duplicate 只补 SERVER_ACK；不得重复触发 agent 或 billing 副作用。
-                    ok;
-                _ ->
-                    ok
-            end,
-            case Result of
-                {ok, _} -> ok;
-                _ -> Result
-            end;
-        {reject, in_denylist} ->
-            Msg = message_ds:assemble_s2c(MsgId, <<"in_denylist">>, To),
-            {reply, Msg};
-        {reject, not_a_friend} ->
-            Msg = message_ds:assemble_s2c(MsgId, <<"not_a_friend">>, To),
-            % elib_log:info(Msg),
-            {reply, Msg}
-    end.
-
-c2c_send_decision(ToId, CurrentUid) ->
-    case friend_ds:check_relationship_result(ToId, CurrentUid) of
-        unavailable ->
-            unavailable;
-        {IsFriend, InDenylist} ->
-            elib_log:info([<<"msg_c2c">>, CurrentUid, ToId, IsFriend, InDenylist]),
-            %% The agent exception only applies after authoritative denylist clearance.
-            case message_policy:send_decision(IsFriend, InDenylist) of
-                {reject, not_a_friend} = Rejection ->
-                    case ai_agent_ds:is_agent(ToId) of
-                        {true, _Agent} -> allow;
-                        false -> Rejection
-                    end;
-                Decision ->
-                    Decision
-            end
-    end.
-
-%% @doc 兼容旧入口：保留 To/Payload 形态并复用当前 c2c/3
 -spec c2c(binary(), integer(), binary(), map() | binary()) -> ok | {reply, map()}.
 c2c(MsgId, CurrentUid, To, Payload) ->
     PayloadMap = compat_payload_map(Payload),
@@ -250,11 +187,12 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                         {error, outcome_unknown} ->
                             journal_c2c_unavailable(MsgId, To);
                         {error, lease_fence_mismatch} = Mismatch ->
-                            %% M04-C：围栏在受理点被轮换/撤权（本进程缓存的
-                            %% proof 版本已过期）。只清本地 per-peer 缓存，
-                            %% 下一次发送在 PG 健康时重签新版本 proof；绝不
-                            %% 回退 legacy writer（fail-closed 不变）。
-                            msg_journal_c2c_lease_cache:clear(),
+                            %% M04-C：围栏在受理点被轮换/撤权（缓存的
+                            %% proof 版本已过期）。清除该会话两级 per-peer
+                            %% 缓存，下一次发送在 PG 健康时重签新版本
+                            %% proof；绝不回退 legacy writer（fail-closed
+                            %% 不变）。
+                            msg_journal_c2c_lease_cache:clear(Auth, ToId),
                             logger:warning("Journal C2C append fence mismatch: ~p", [Mismatch]),
                             journal_c2c_unavailable(MsgId, To);
                         {error, Reason} ->
@@ -520,175 +458,6 @@ prepare_c2c_data(CurrentUid, Data) ->
 
 %% @doc 备份并发送单聊消息
 %% @private
--spec stage_and_send_c2c(
-    binary(),
-    binary(),
-    integer(),
-    integer(),
-    binary() | map(),
-    binary(),
-    binary(),
-    map(),
-    map(),
-    integer(),
-    map()
-) ->
-    {ok, new | duplicate} | {reply, map()}.
-stage_and_send_c2c(
-    MsgId, To, ToId, From, Payload, MsgType, Action, E2EE, Timestamps, CurrentUid, Data
-) ->
-    #{
-        now_ts := NowTs,
-        now_ms := NowMS,
-        created_at_rfc := CreatedAtRfc,
-        accepted_at_rfc := AcceptedAtRfc,
-        expire_at_rfc := ExpireAtRfc
-    } =
-        Timestamps,
-
-    % 【修复】将 Payload map 编码成 JSON binary
-    % T1.2：构建决策退化为外壳调用 message_policy:encode_payload/1
-    PayloadJson = message_policy:encode_payload(Payload),
-
-    %% A2-a：服务端验证过的发送者设备标识（websocket_handler 已用
-    %% websocket_logic:stamp_sender_device/2 盖进 Data 顶层，客户端不可伪造）。
-    %% 实时投递靠下面的 with_sender_device/2 现场带上；**离线路径没有现场**，
-    %% 必须在 staging 落库时存下来，否则重连拉取的 v3 消息永久判
-    %% context_mismatch_sender_did 不可读。缺失时为 <<>>，落库列保持 NULL。
-    SenderDid = maps:get(<<"sender_did">>, Data, <<>>),
-
-    %% 部署级 E2EE fail-closed 门（与 msg_c2g_logic:do_send_c2g 同一入口范式）：
-    %% e2ee_mode=required/compliance 或 storage_mode=*_e2ee 的部署拒收明文内容消息。
-    %% 明文判定在 imboy_policy:encrypted_message_body/3——顶层 e2ee 为非空 map 且
-    %% payload 非空即视为已加密（不看 msg_type），拒收时返回 S2C policy_violation。
-    %% 这是最后一道兜底：客户端手动重试（MessageRetry._retryMessage）直接从本地 DB
-    %% 原样重发报文、不过客户端策略门，明文重发只有服务端能拦。
-    %% 非内容动作（撤回/已读/各类 ack）由 content_bearing_action/1 判 false 直接放行；
-    %% 部署未要求加密时 message_encryption_required/0 为 false，整门短路，明文照常放行。
-    %% 透明 AI 豁免：对端是启用中的 agent 时按产品设计放行明文（见下方
-    %% validate_agent_peer_c2c_write/5）。新增任何直写 msg_store_ds:stage
-    %% 的 C2C 路径必须同步补门（含 agent 豁免语义），否则又是一个绕过口。
-    case validate_agent_peer_c2c_write(ToId, MsgType, Action, E2EE, PayloadJson) of
-        ok ->
-            StageArgs = [
-                <<"c2c">>,
-                MsgId,
-                MsgType,
-                Action,
-                E2EE,
-                PayloadJson,
-                CurrentUid,
-                ToId,
-                CreatedAtRfc,
-                NowTs,
-                SenderDid,
-                AcceptedAtRfc,
-                ExpireAtRfc
-            ],
-            ReplyReference = reply_reference(Data, MsgType, Payload),
-            StageResult =
-                case ReplyReference of
-                    none ->
-                        apply(msg_store_ds, stage_with_sequence, StageArgs);
-                    {ok, Id} ->
-                        case
-                            apply(
-                                msg_store_ds,
-                                stage_with_sequence,
-                                StageArgs ++ [{Id, fun reply_snippet/1}]
-                            )
-                        of
-                            {error, reply_source_not_found} ->
-                                {reply, message_ds:assemble_s2c(MsgId, <<"msg_not_found">>, To)};
-                            {error, ReplyError} ->
-                                _ = ?ERROR_LOG([c2c_reply_stage_failed, MsgId, ReplyError]),
-                                {error, reply_stage_failed};
-                            Stage ->
-                                Stage
-                        end;
-                    invalid ->
-                        {reply, message_ds:assemble_s2c(MsgId, <<"msg_not_found">>, To)}
-                end,
-
-            elib_log:info(["stage_and_send_c2c", StageResult]),
-            case StageResult of
-                {reply, ErrMsg} ->
-                    % 被引用消息不存在等业务错误，直接返回错误响应
-                    {reply, ErrMsg};
-                {ok, duplicate, ConvSeq} ->
-                    % 客户端重发（未收到 SERVER_ACK）：只补发 ACK，
-                    % 跳过整条投递管道，避免接收端重复推送
-                    self() !
-                        {reply, (message_policy:build_server_ack(MsgId, NowMS))#{
-                            <<"conv_seq">> => ConvSeq
-                        }},
-                    {ok, duplicate};
-                {ok, new, ConvSeq} ->
-                    % 立即响应和投递
-                    % T1.2：ACK 构建退化为外壳调用 message_policy:build_server_ack/2
-                    self() !
-                        {reply, (message_policy:build_server_ack(MsgId, NowMS))#{
-                            <<"conv_seq">> => ConvSeq
-                        }},
-
-                    msg_store_ds:enqueue(<<"c2c">>, MsgId, #{}),
-
-                    % 投递侧（不纳入重放边界：QoS 有自己的 ACK 重试链，
-                    % 与持久化同闭包整体重放会把已成功的实时投递再推一次）
-                    elib_async:async(
-                        fun() ->
-                            Snapshot = c2c_delivery_snapshot(
-                                MsgId, CurrentUid, ToId, MsgType, ReplyReference
-                            ),
-                            DeliveryPayload = delivery_reply_payload(Payload, Snapshot),
-                            ReplySource = msg_c2c_reply_ds:public_reply_source(MsgType, Snapshot),
-                            Msg0 = message_ds:assemble_msg(
-                                <<"C2C">>, From, To, DeliveryPayload, MsgId, MsgType, Action, E2EE
-                            ),
-                            % 带上服务端验证过的发送者设备标识（信封顶层）。
-                            % 接收侧 PFv3 context binding 第 6 项拿它与受认证的
-                            % protected_header.sender_did 硬比对；不带 = 每条
-                            % C2C v3 消息都判 context_mismatch_sender_did。
-                            Msg = (maps:merge(
-                                message_ds:with_sender_device(Msg0, Data), ReplySource
-                            ))#{
-                                <<"conv_seq">> => ConvSeq,
-                                <<"created_at">> => maps:get(<<"created_at">>, Data)
-                            },
-                            imboy_message_helper:encode_and_send(ToId, MsgId, Msg, <<"c2c">>),
-                            msg_c2c_delivery_ds:send_other_devices(
-                                CurrentUid,
-                                SenderDid,
-                                MsgId,
-                                Msg,
-                                maps:get(sender_sync_plain_eligible, Data, false)
-                            ),
-                            % 离线推送（异步，不阻塞消息投递）
-                            push_notification_logic:maybe_push_for_c2c(
-                                CurrentUid, ToId, MsgType, DeliveryPayload
-                            )
-                        end
-                    ),
-                    {ok, new};
-                {error, StageError} ->
-                    %% Q06（AC11 故障注入修复）：staging 同步写入失败 ⇒ durable 承诺
-                    %% 未达成，必须受控拒绝——不发 SERVER_ACK、不进持久化/投递
-                    %% 管道（client 走重发链路，staging 幂等保证不产生重复业务行）。
-                    %% 修复前本 case 无 {error,_} 分支，stage 失败直接 case_clause
-                    %% 崩掉调用进程（WS handler）；对齐 msg_c2g_logic 的
-                    %% case StageResult {error,_} 分支范式。c2c_send 对 {reply,_}
-                    %% 已有"门后旁路"处理（不触发 agent/billing 副作用）。
-                    {reply,
-                        message_ds:assemble_s2c(
-                            MsgId, elib_cnv:safe_to_binary(StageError), To
-                        )}
-                % end case StageResult
-            end;
-        {error, Reason} ->
-            policy_violation_reply(MsgId, Reason)
-    end.
-
-%% 客户端确认C2C投递消息
 -spec c2c_client_ack(binary(), integer(), binary()) -> ok | {error, binary()}.
 c2c_client_ack(MsgId, CurrentUid, DID) ->
     msg_ack_logic:client_ack(<<"c2c">>, MsgId, CurrentUid, DID).

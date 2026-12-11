@@ -120,45 +120,149 @@ contracts:
         - "c2s_to_external/5 is an internal helper and is not proof of a currently reachable public C2S route."
         - "Third-party side-effect replay and crash-after-provider-success behavior need an isolated provider fixture."
   MSG-S2C:
+    action_matrix: docs/reference/engineering/s2c-actions.tsv
     direction: "server -> client"
     inventory_complete: false
     unclassified:
-      - "dynamic group_*, channel_*, moment_* and plugin-generated actions not yet exhaustively enumerated"
-      - "per-action persistence policy for all system, account, security and channel notifications"
+      - "runtime plugin registrations and HTTP/timer entry points that emit S2C actions without a literal under src/; the gate sees literals and declared forwarders only"
+      - "per-action PostgreSQL outage proof: every action now has a class and a policy, but no durable class has stopped-database evidence yet"
+      - "external plugin emitters outside tracked production sources require a separate inventory"
+      - "synchronous StageError values form an open wire-value family; its caller and response semantics are classified"
     identity: "Durable server-origin events require a stable event id and per-recipient/device delivery identity. Ephemeral events must declare no durable replay guarantee and have an explicit expiry/drop policy."
-    acceptance_point: "Durable S2C event is accepted only after its authoritative business transaction and message staging/persistence commit. Ephemeral events have no durable acceptance ACK."
+    acceptance_point: "Three registered delete actions acknowledge a guarded Ra commit and return its event ID, partition and sequence. Their existing PG projector stages notifications and advances its SQL checkpoint in one transaction. Other durable producers retain the acceptance boundaries documented in the action matrix. Ephemeral events have no durable acceptance ACK."
     acknowledgement: "CLIENT_ACK/CLIENT_ACK_CONFIRM is per-device delivery receipt, not proof that the user applied the business state. Business-state synchronization remains owned by the domain cursor/API."
     ordering: "Ordering scope is per source aggregate or conversation as defined by that domain; no global order is implied across group/channel/moment/account actions."
     retry: "Server delivery intervals are [0, 1500, 1500, 3000, 5000, 7000] ms for S2C. Offline pull is a separate recovery path; ephemeral actions do not enter durable retry."
-    persistence: "T0 groups durable deletion/system/account/security/channel notifications separately from ephemeral agent_task working/submitted/progress and llm_stream stream_delta. Final agent replies are durable message content. Each action's save policy still requires source transaction verification."
+    persistence: "The reviewed source matrix records each producer and its storage policy, including dual-mode emitters. Guarded deletes use the existing Journal WAL and PG read models. Transient agent progress and streaming deltas retain the direction and drop policy of their producer."
     authorization: "Recipient and device targeting must be checked against current account/tenant/security scope. Revocation/security events cannot rely solely on best-effort online push."
     unknown_outcome: "Duplicate delivery is expected and deduplicated by stable event id and device receipt. A sender-side retry must not duplicate the originating business mutation."
     recovery: "Durable events replay from per-device offline storage after reconnect. Ephemeral events may be dropped on disconnect and must not be represented as durable chat history."
     telemetry: "Record action family, event id, recipient/device, save policy, retry outcome and expiry; never include secrets or private message content."
+    matrix_version: "2026-12-09"
+    policies:
+      durable: {persistence: "msg_s2c offline store", ordering: "per conversation or source aggregate", ack: "per-device CLIENT_ACK", retry: "s2c intervals until ACK", replay: "offline pull after reconnect", authz: "recipient scope checked at commit"}
+      security_control: {persistence: "msg_s2c offline store", ordering: "per account", ack: "per-device CLIENT_ACK", retry: "s2c intervals until ACK", replay: "offline pull, never push-only", authz: "current account/tenant scope, revocation cannot rely on push alone"}
+      ephemeral: {persistence: "none", ordering: "none", ack: "none", retry: "none", replay: "none", authz: "recipient scope at emit time"}
+      request_reply: {persistence: "none", ordering: "per request id", ack: "not applicable", retry: "client retries the request", replay: "none", authz: "same authorization as the request"}
+      control: {persistence: "none", ordering: "per connection", ack: "not applicable", retry: "none", replay: "none", authz: "connection scope"}
     actions:
-      - {action: "C2C_DEL_EVERYONE", class: durable, source: "src/logic/msg_s2c_logic.erl"}
-      - {action: "C2G_DEL_FOR_ME", class: durable, source: "src/logic/msg_s2c_logic.erl"}
-      - {action: "C2G_DEL_EVERYONE", class: durable, source: "src/logic/msg_s2c_logic.erl"}
-      - {action: "e2ee_key_changed_ack", class: security_control, source: "src/logic/msg_s2c_logic.erl; current implementation logs and responds"}
-      - {action: "group_member_*", class: durable, source: "pg30-t0-inventory.md group system notifications"}
-      - {action: "logged_another_device/user_cancel/e2ee_device_key_changed/e2ee_trust_changed", class: security_control, source: "pg30-t0-inventory.md account and key notifications"}
-      - {action: "message_reaction/message_pinned/conversation_pin_*", class: durable, source: "pg30-t0-inventory.md message and conversation notifications"}
-      - {action: "channel_*", class: durable, source: "pg30-t0-inventory.md channel notifications"}
-      - {action: "agent_task_observer working/submitted/progress", class: ephemeral, source: "pg30-t0-inventory.md backend agent events"}
-      - {action: "llm_stream stream_delta", class: ephemeral, source: "pg30-t0-inventory.md streaming events"}
-      - {action: "ai_agent_reply/ai_agent_group_reply", class: durable, source: "pg30-t0-inventory.md final agent replies"}
-      - {action: "moment_logic_notify dynamic actions", class: unknown, source: "pg30-t0-inventory.md; action names incomplete"}
-      - {action: "pull_offline_msg", class: control, source: "ws-protocol-contract.md"}
+      - {action: "C2C_DEL_EVERYONE", class: durable, source: "src/msg_journal_s2c_delete.erl"}
+      - {action: "C2G_DEL_FOR_ME", class: durable, source: "src/msg_journal_s2c_delete.erl"}
+      - {action: "C2G_DEL_EVERYONE", class: durable, source: "src/msg_journal_s2c_delete.erl"}
+      - {action: "message_read_sync", class: durable, source: "src/logic/msg_c2c_logic.erl; src/logic/msg_c2g_logic.erl"}
+      - {action: "message_reaction", class: durable, source: "src/logic/msg_s2c_ds.erl"}
+      - {action: "message_pinned", class: durable, source: "src/logic/msg_pinned_logic.erl"}
+      - {action: "group_member_join", class: durable, source: "src/logic/group_event_handler.erl; src/logic/group_logic.erl"}
+      - {action: "group_member_leave", class: durable, source: "src/logic/group_event_handler.erl"}
+      - {action: "group_transfer", class: durable, source: "src/logic/group_event_handler.erl"}
+      - {action: "group_member_alias", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "group_member_mute", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "group_member_role", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "group_e2ee_mode", class: durable, source: "src/logic/group_logic.erl"}
+      - {action: "group_notice_published", class: durable, source: "src/ds/group_notice_ds.erl"}
+      - {action: "conversation_deleted", class: durable, source: "src/logic/conversation_logic.erl"}
+      - {action: "conversation_restored", class: durable, source: "src/logic/conversation_logic.erl"}
+      - {action: "conversation_pinned", class: durable, source: "src/logic/conversation_pin_logic.erl"}
+      - {action: "conversation_unpinned", class: durable, source: "src/logic/conversation_pin_logic.erl"}
+      - {action: "moment_new", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "moment_deleted", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "moment_like", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "moment_comment", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "moment_at", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "channel_updated", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_deleted", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_subscribed", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_unsubscribed", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_unread_count", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_message", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_message_deleted", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_message_revoked", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_message_edited", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_invitation_created", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_order_paid", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_admin_added", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_admin_removed", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_admin_role_updated", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "ai_agent_reply", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "ai_agent_group_reply", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "schedule_remind", class: durable, source: "src/ds/msg_s2c_ds.erl"}
+      - {action: "logged_another_device", class: security_control, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "user_cancel", class: security_control, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "e2ee_device_key_changed", class: security_control, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "e2ee_trust_changed", class: security_control, source: "src/logic/e2ee_trust_logic.erl"}
+      - {action: "e2ee_key_changed_ack", class: security_control, source: "src/logic/msg_s2c_logic.erl"}
+      - {action: "agent_task_observer_working", class: ephemeral, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "agent_task_observer_submitted", class: ephemeral, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "agent_task_observer_progress", class: ephemeral, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "llm_stream_delta", class: ephemeral, source: "docs/engineering/pg30-t0-inventory.md"}
+      - {action: "pull_offline_msg", class: control, source: "src/ds/message_ds.erl"}
+      - {action: "c2c_action_confirm", class: request_reply, source: "src/msg_journal_c2c_action.erl"}
+      - {action: "c2c_action_rejected", class: request_reply, source: "src/msg_journal_c2c_action.erl"}
+      - {action: "device_ack_confirm", class: request_reply, source: "src/msg_journal_device_ack.erl"}
+      - {action: "device_ack_rejected", class: request_reply, source: "src/msg_journal_device_ack.erl"}
+      - {action: "group_device_ack_confirm", class: request_reply, source: "src/msg_journal_c2g_device_ack.erl"}
+      - {action: "journal_action_accepted", class: request_reply, source: "src/msg_journal_c2g_action.erl; src/msg_journal_c2c_action_revoke_edit.erl"}
+      - {action: "journal_action_rejected", class: request_reply, source: "src/msg_journal_c2g_action.erl; src/msg_journal_c2c_action_revoke_edit.erl"}
+      - {action: "journal_s2c_delete_accepted", class: request_reply, source: "src/msg_journal_s2c_delete.erl"}
+      - {action: "journal_s2c_delete_rejected", class: request_reply, source: "src/msg_journal_s2c_delete.erl"}
+      - {action: "c2s_unsupported", class: request_reply, source: "src/logic/msg_c2s_logic.erl"}
+      - {action: "in_denylist", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/webrtc_ws_logic.erl"}
+      - {action: "internal_error", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/msg_c2g_logic.erl"}
+      - {action: "invalid_message_type", class: request_reply, source: "src/logic/message_router_logic.erl"}
+      - {action: "invalid_msgid", class: request_reply, source: "src/logic/msg_c2g_logic.erl"}
+      - {action: "invalid_operation", class: request_reply, source: "src/logic/msg_c2c_logic.erl"}
+      - {action: "msg_not_found", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/msg_c2g_logic.erl"}
+      - {action: "not_a_friend", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/webrtc_ws_logic.erl"}
+      - {action: "not_group_member", class: request_reply, source: "src/logic/msg_c2g_logic.erl"}
+      - {action: "peer_offline", class: request_reply, source: "src/logic/webrtc_ws_logic.erl"}
+      - {action: "permission_denied", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/msg_c2g_logic.erl"}
+      - {action: "rate_limited", class: request_reply, source: "src/logic/msg_c2c_logic.erl"}
+      - {action: "service_unavailable", class: request_reply, source: "src/api/websocket_handler.erl; src/logic/message_router_logic.erl"}
+      - {action: "unknown_action", class: request_reply, source: "src/logic/message_router_logic.erl; src/logic/msg_s2c_logic.erl"}
+      - {action: "apply_friend", class: durable, source: "src/logic/friend_logic.erl; src/logic/enterprise_friend_request_logic.erl"}
+      - {action: "apply_friend_confirm", class: durable, source: "src/logic/friend_logic.erl"}
+      - {action: "channel_invitation_accepted", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_order_refunded", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "group_dissolve", class: durable, source: "src/ds/group_ds.erl"}
+      - {action: "group_edit", class: durable, source: "src/logic/group_logic.erl"}
+      - {action: "manifest_updated", class: durable, source: "src/lib/imboy_plugin_lifecycle.erl"}
+      - {action: "message_revoke_ack", class: request_reply, source: "src/repo/c2c_action_receipt_repo.erl; src/repo/msg_history_projection_repo.erl"}
+      - {action: "moderation_warning", class: security_control, source: "src/logic/moderation_action_logic.erl"}
+      - {action: "online", class: ephemeral, source: "src/logic/user_server.erl"}
+      - {action: "offline", class: ephemeral, source: "src/logic/user_server.erl"}
+      - {action: "hide", class: ephemeral, source: "src/logic/user_server.erl"}
+    dynamic_emitters:
+      - "src/ds/message_ds.erl: forwards a caller action into the staged envelope"
+      - "src/ds/msg_s2c_ds.erl: the transport primitive itself; every literal reaches it from a caller"
+      - "src/logic/channel_logic_notify.erl: action is a function argument; every literal reachable from its callers must appear above"
+      - "src/logic/conversation_logic.erl: notify_conversation_change/4 forwards its caller's action"
+      - "src/logic/conversation_pin_logic.erl: notify_conversation_change/4 forwards its caller's action"
+      - "src/logic/e2ee_logic.erl: key rotation notification forwards a caller action"
+      - "src/logic/enterprise_friend_request_logic.erl: friend request notification forwards a caller action"
+      - "src/logic/friend_logic.erl: friend request notification forwards a caller action"
+      - "src/logic/group_event_handler.erl: group lifecycle notification forwards a caller action"
+      - "src/logic/group_logic.erl: group lifecycle notification forwards a caller action"
+      - "src/logic/group_member_logic.erl: member change notification forwards a caller action"
+      - "src/logic/group_notice_logic.erl: notice notification forwards a caller action"
+      - "src/logic/moderation_action_logic.erl: moderation notice forwards a caller action"
+      - "src/logic/moment_logic_notify.erl: safe_send/4 forwards its caller's action"
+      - "src/logic/msg_reaction_logic.erl: reaction notification binds the action locally"
+      - "src/logic/msg_s2c_logic.erl: request-reply entry; also forwards the caller's action"
+      - "src/logic/user_server.erl: presence notification forwards its caller's action"
+      - "src/ds/group_ds.erl: send/7 action comes from the group member notification callers"
+      - "src/msg_journal_s2c_delete.erl: delete receipt reuses the client's own action"
     tests:
       - {id: S2C-SEND-STAGE, test: "test/logic/msg_s2c_logic_tests.erl", selector: "send_system_message_success_test_", evidence: mocked_eunit}
-      - {id: S2C-OFFLINE-PULL, test: "test/logic/msg_s2c_logic_tests.erl", selector: "s2c_with_pull_offline_msg_action_test_", evidence: mocked_eunit}
+      - {id: S2C-OFFLINE-PULL, test: "test/api/msg_s2c_offline_storage_tests.erl", selector: "denied_first_page_advances_after_device_marker_test_", evidence: mocked_eunit}
       - {id: S2C-DELETE-AUTH, test: "test/logic/msg_s2c_logic_tests.erl", selector: "c2g_del_everyone_rejects_non_owner_test_", evidence: mocked_eunit}
       - {id: S2C-UNKNOWN-ACTION, test: "test/logic/msg_s2c_logic_tests.erl", selector: "s2c_unknown_action_returns_unknown_action_test_", evidence: mocked_eunit}
+      - {id: S2C-WAL-ADMISSION, test: "test/logic/msg_journal_s2c_admission_tests.erl", selector: "restricted_lease_quorum_and_duplicate_test", evidence: mocked_eunit}
+      - {id: S2C-ATOMIC-PROJECTION, test: "test/ds/msg_s2c_delete_pg_checks.erl", selector: "run(Port)", evidence: real_postgresql}
       - {id: S2C-DEVICE-ACK, test: "test/repo/msg_delivery_ack_pg_tests.erl", selector: "s2c_save_lifecycle(_)", evidence: real_postgresql}
       - {id: S2C-ACK-CT, test: "test/msg_ack_logic_SUITE.erl", selector: "s2c_ack_deletes_offline_msg", evidence: common_test}
     runtime:
       status: BLOCKED
       blocked_reasons:
         - "No current-candidate outage and reconnect replay evidence for the complete durable S2C action inventory."
-        - "T0 explicitly leaves dynamic action families and per-action save policies incomplete."
+        - "The checked production matrix does not prove runtime visibility for every durable producer or external plugin."
         - "Security/account notification revocation and recipient/device targeting require independent evidence."

@@ -22,7 +22,6 @@
         {journal_lease_ttl_seconds, 1800},
         %% 实验性单聊 RTC Journal 路径。启用时入房请求必须通过客户端 HMAC。
         %% 由部署注入签名密钥，键为 {Pkg, ClientOS, SignKeyVersion}，值为至少 32 字节 binary。
-        {journal_rtc_enabled, false},
         {journal_rtc_http_signing_keys, #{}},
         {projector_callback, msg_journal_c2c_projector_callback},
         {projector_poll_interval_ms, 1000},
@@ -773,6 +772,8 @@
             {cs_widget_per_ip, 300, per_minute},
             % 每用户每分钟消息发送上限
             {msg_per_user, 60, per_minute},
+            % WAL 设备回执使用独立预算，避免被消息发送或回放流量挤占。
+            {device_ack_per_user, 600, per_minute},
             % 密钥上报：每用户每小时最多 200 次
             {e2ee_report_key, 200, per_hour},
             % 加密密钥备份：每用户每小时最多 200 次（put/delete 共享）
@@ -917,12 +918,7 @@
         ]}
     ]},
     %% IMBoy Journal is a normal OTP application; use persistent storage and valid topology.
-    %% {enabled, true} 是 Journal 全链（启动链/Ra/WAL 目录/Projector）的唯一使能
-    %% 开关（#145，缺省 false=默认关；BEAM 仍随 release 打包可动态启动）。
-    %% WAL-only 唯一架构：无 storage_engine 选择键（Legacy 双引擎词已清理）。
-    %% 单节点：
     {imboy_journal, [
-        {enabled, true},
         {mode, single},
         %% 必须是绝对路径，且位于独立持久化磁盘/卷；不要放容器临时层。
         {data_dir, "/var/lib/imboy/journal"},

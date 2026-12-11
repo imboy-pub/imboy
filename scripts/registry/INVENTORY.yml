@@ -334,6 +334,24 @@
   purpose: "Validate independent C2C/C2G/C2S/S2C message reliability contracts and fail-closed runtime evidence claims"
   evidence: "quality.yml message-reliability-contracts job; test/scripts/test_message_reliability_contracts.py"
 
+- path: scripts/checks/reliability/check_inventory.py
+  category: core
+  disposition: keep
+  purpose: "Validate classified production S2C actions against the reviewed action matrix"
+  evidence: "backend-ci.yml compile; test/scripts/test_s2c_action_inventory.py"
+
+- path: scripts/checks/reliability/check_wal_only_switches.py
+  category: core
+  disposition: keep
+  purpose: "Fail when the PG30 WAL-only lane reintroduces a runtime switch (*_wal / journal*enabled / imboy_journal enabled)"
+  evidence: "backend-ci.yml pg30 switch step; Makefile:wal-switch-check; test/scripts/test_wal_only_switches.py"
+
+- path: scripts/checks/reliability/scan_s2c.escript
+  category: core
+  disposition: keep
+  purpose: "Trace production Erlang emitters and action-forwarding call sites for S2C inventory"
+  evidence: "scripts/checks/reliability/check_inventory.py"
+
 - path: scripts/checks/docs/check_rule_registry.py
   category: core
   disposition: keep
@@ -2986,3 +3004,63 @@
   disposition: keep
   purpose: "Journal release boot lifecycle smoke test with isolated WAL data directory"
   evidence: "MVP 0.3 release lifecycle; test/README.md"
+
+- path: test/acceptance/delivery/s2c/README.md
+  category: acceptance
+  disposition: keep
+  purpose: "S2C acceptance ownership and execution boundaries"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/s2c_pg30.py
+  category: acceptance
+  disposition: keep
+  purpose: "Real 1800-second PG outage with per-action per-device receipts"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/s2c_observed_apply_test.dart
+  category: acceptance
+  disposition: keep
+  purpose: "Apply observed S2C frames to candidate Flutter SQLite before ACK"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/run-pg.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Private PostgreSQL deletion projection fault runner"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/cross/run.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Private Ra and PG Backend admission/projection runner"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/cross/fixture.sql
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic schema for the guarded Ra and PG integration suite"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/cross/s2c_backend_ra_checks.erl
+  category: acceptance
+  disposition: keep
+  purpose: "Guarded Backend delete receipts and original WAL-page recovery"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/device/run.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Private PostgreSQL device ACK runner"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/acceptance/delivery/s2c/device/s2c_device_pg_tests.erl
+  category: acceptance
+  disposition: keep
+  purpose: "Per-DID lost ACK and repeated ACK integration assertions"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: test/scripts/test_s2c_pg30.py
+  category: acceptance
+  disposition: keep
+  purpose: "S2C PG30 protocol oracle regression fixtures"
+  evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"

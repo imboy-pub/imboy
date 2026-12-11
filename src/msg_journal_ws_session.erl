@@ -6,9 +6,24 @@ connection alive while the ordinary authentication check is unavailable.
 The handler restricts this state to heartbeats and separately authorized
 Journal notifications. A heartbeat does not grant permission to send a message.
 """.
--export([attach/1, heartbeat/2, renew_heartbeat/1, proof/1, group_text_proof/1]).
+-export([
+    attach/1,
+    heartbeat/2,
+    renew_heartbeat/1,
+    authorize_http/1,
+    reconnect/1,
+    issuer_proof/2,
+    proof/1,
+    same_authority/2,
+    group_text_proof/1
+]).
 
 -spec attach(map()) -> {ok, map()} | {error, unavailable}.
+attach(#{journal_restricted := true} = State) ->
+    case check_offline(State) of
+        {active, Verified} -> {ok, Verified};
+        unavailable -> {error, unavailable}
+    end;
 attach(State) ->
     case attach_session(State) of
         {ok, _} = Result -> Result;
@@ -20,6 +35,7 @@ attach_session(State) ->
         true ->
             case issue(State) of
                 {ok, Lease} ->
+                    remember_http_lease(State, Lease),
                     {ok, maps:remove(journal_restricted, State#{journal_session_lease => Lease})};
                 {error, _} = Error ->
                     Error
@@ -59,6 +75,7 @@ renew_heartbeat(#{journal_session_lease := _} = State) ->
             Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
             case msg_journal_auth_lease:issue_heartbeat(State, Ttl, timeout()) of
                 {ok, Lease} ->
+                    remember_http_lease(State, Lease),
                     {active,
                         maps:remove(journal_restricted, State#{journal_session_lease => Lease})};
                 {error, denied} ->
@@ -74,6 +91,114 @@ renew_heartbeat(#{journal_session_lease := _} = State) ->
 renew_heartbeat(State) ->
     heartbeat(websocket_ds:heartbeat_status(State), State).
 
+%% The JWT identity is re-parsed by HTTP middleware. Cached grants stay on
+%% their issuing node, and are checked against the live Ra fences on each use.
+-spec authorize_http(map()) -> {ok, map()} | {error, unavailable}.
+authorize_http(#{journal_session_id := Sid} = Identity) ->
+    case imboy_cache:get(http_lease_key(Sid)) of
+        {ok, Lease} ->
+            Cached = Identity#{journal_session_lease => Lease},
+            case proof(Cached) of
+                {ok, _} -> confirm_http_lease(Cached);
+                _ -> issue_http_lease(Identity)
+            end;
+        undefined ->
+            issue_http_lease(Identity)
+    end;
+authorize_http(_) ->
+    {error, unavailable}.
+
+%% Only the issuing node interprets the grant's signed monotonic deadline.
+%% The destination still checks Ra before it admits a restricted session.
+-spec reconnect(map()) -> {ok, map()} | {error, unavailable}.
+reconnect(#{journal_session_id := Sid} = Identity) ->
+    case imboy_cache:get(http_lease_key(Sid)) of
+        {ok, Lease} -> admit_reconnect(Identity#{journal_session_lease => Lease});
+        undefined -> reconnect_peer(Identity)
+    end;
+reconnect(_) ->
+    {error, unavailable}.
+
+admit_reconnect(State) ->
+    case check_offline(State) of
+        {active, Verified} -> {ok, Verified};
+        unavailable -> {error, unavailable}
+    end.
+
+reconnect_peer(Identity) ->
+    Claim = peer_identity(Identity),
+    Peers = lease_peers(),
+    Results = erpc:multicall(Peers, ?MODULE, issuer_proof, [Claim, ordinary_session], 750),
+    case [Peer || {Peer, {ok, {ok, _}}} <- lists:zip(Peers, Results)] of
+        [Issuer | _] ->
+            admit_reconnect(Identity#{journal_session_lease => {lease_issuer, Issuer}});
+        [] ->
+            {error, unavailable}
+    end.
+
+%% This endpoint is internal to already-connected, configured Backend peers.
+%% It accepts no grant from the caller and never redirects to another issuer.
+-spec issuer_proof(map(), ordinary_session | ordinary_group_text) -> {ok, map()} | {error, atom()}.
+issuer_proof(#{journal_session_id := Sid} = Identity, Purpose) when
+    Purpose =:= ordinary_session; Purpose =:= ordinary_group_text
+->
+    case imboy_cache:get(http_lease_key(Sid)) of
+        {ok, Lease} -> msg_journal_auth_lease:verify(Lease, Identity, Purpose);
+        undefined -> {error, unavailable}
+    end;
+issuer_proof(_, _) ->
+    {error, unavailable}.
+
+lease_peers() ->
+    [
+        Peer
+     || Peer <- lists:usort(imboy_cluster:get_cluster_nodes_from_config()),
+        Peer =/= node(),
+        lists:member(Peer, nodes())
+    ].
+
+peer_identity(State) ->
+    maps:with(
+        [current_uid, auth_did, token_type, session_epoch, journal_session_id, token_expire_at],
+        State
+    ).
+
+issue_http_lease(Identity) ->
+    case attach_session(Identity) of
+        {ok, State} ->
+            confirm_http_lease(State);
+        {error, lease_storage_unavailable} ->
+            case reconnect(Identity) of
+                {ok, State} -> {ok, maps:remove(journal_restricted, State)};
+                Error -> Error
+            end;
+        {error, _} ->
+            {error, unavailable}
+    end.
+
+confirm_http_lease(#{journal_session_lease := _} = State) ->
+    case check_offline(State) of
+        {active, Verified} -> {ok, maps:remove(journal_restricted, Verified)};
+        unavailable -> {error, unavailable}
+    end;
+confirm_http_lease(_) ->
+    {error, unavailable}.
+
+remember_http_lease(#{surface := web_human}, _Lease) ->
+    ok;
+remember_http_lease(#{journal_session_id := Sid}, Lease) ->
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+    try imboy_cache:set(http_lease_key(Sid), Lease, Ttl) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end;
+remember_http_lease(_, _) ->
+    ok.
+
+http_lease_key(Sid) ->
+    {local_cache, {journal_native_http_session, Sid}}.
+
 %% Only the handler's authenticated State may be supplied here. The caller
 %% must pass the proof to the ordered Ra operation that authorizes its action.
 -spec proof(map()) -> {ok, map()} | {error, atom()}.
@@ -84,6 +209,19 @@ proof(State) ->
 group_text_proof(State) ->
     verify_proof(State, ordinary_group_text).
 
+verify_proof(#{journal_session_lease := {lease_issuer, Issuer}} = State, Purpose) when
+    Purpose =:= ordinary_session; Purpose =:= ordinary_group_text
+->
+    case enabled(State) andalso lists:member(Issuer, lease_peers()) of
+        true ->
+            try
+                erpc:call(Issuer, ?MODULE, issuer_proof, [peer_identity(State), Purpose], 750)
+            catch
+                _:_ -> {error, unavailable}
+            end;
+        false ->
+            {error, unavailable}
+    end;
 verify_proof(#{journal_session_lease := Lease} = State, Purpose) ->
     case enabled(State) of
         true -> msg_journal_auth_lease:verify(Lease, State, Purpose);
@@ -100,7 +238,8 @@ check_offline(State) ->
         case imboy_journal:check_session_lease(Proof, Timeout) of
             {ok, ok, _Leader} ->
                 %% Include the quorum wait in the local absolute/monotonic expiry.
-                {ok, Proof} = proof(State),
+                {ok, CurrentProof} = proof(State),
+                true = same_authority(Proof, CurrentProof),
                 {active, State#{journal_restricted => true}};
             _ ->
                 unavailable
@@ -110,6 +249,12 @@ check_offline(State) ->
             logger:warning("Journal session lease check failed: ~p:~p", [Class, Reason]),
             unavailable
     end.
+
+%% Reverification can slide the Ra time window while retaining the same fences.
+-spec same_authority(map(), map()) -> boolean().
+same_authority(First, Current) ->
+    TimeFields = [issued_at_ms, expires_at_ms],
+    maps:without(TimeFields, First) =:= maps:without(TimeFields, Current).
 
 enabled(State) ->
     surface_enabled(State) andalso
@@ -135,7 +280,7 @@ surface_enabled(#{
 }) when
     is_binary(Did), Did =/= <<>>, is_integer(Row), Row > 0, is_binary(Sid), byte_size(Sid) =:= 64
 ->
-    imboy_env:flag_enabled(journal_web_c2c_receive_enabled);
+    true;
 surface_enabled(#{surface := web_human}) ->
     false;
 surface_enabled(_) ->

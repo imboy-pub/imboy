@@ -3,7 +3,7 @@
 
 -export([start/2]).
 -export([prep_stop/1, stop/1, accepting_requests/0, readiness/0]).
--export([maybe_migrate/0, maybe_start_journal/0, journal_enabled/0]).
+-export([maybe_migrate/0, start_journal/0]).
 
 %% 导出供守护测试直调（e2ee_throttle_scope_config_tests：RT-P3-02 兜底注册）
 -export([init_throttle_rates/0]).
@@ -65,7 +65,7 @@ start(_Type, _Args) ->
     ok = ensure_alipay_keys(),
     ok = maybe_migrate(),
     %% Journal is a normal OTP application; startup validates its persistent topology and data directory.
-    ok = maybe_start_journal(),
+    ok = start_journal(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
     %% 内部异常自吞，不阻断主启动链
     ok = imboy_telemetry:init(),
@@ -107,31 +107,18 @@ start(_Type, _Args) ->
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
 
-%% @private Journal 是 normal Backend OTP 生命周期的一部分，但必须显式 opt-in：
-%% {imboy_journal, [{enabled, true}, ...]} 缺失/为 false 时（#145，默认关）
-%% Journal BEAM 仍随 release 打包（load），可动态 ensure_all_started，
-%% 但启动链/Ra system/WAL 目录/Projector 全部不启动（PG-only 升级友好）。
--spec maybe_start_journal() -> ok.
-maybe_start_journal() ->
-    case journal_enabled() of
-        true ->
-            case application:load(imboy_journal) of
-                ok -> ok;
-                {error, {already_loaded, imboy_journal}} -> ok;
-                {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-            end,
-            ok = validate_journal_runtime_config(),
-            case application:ensure_all_started(imboy_journal) of
-                {ok, _Started} -> ok;
-                {error, Reason} -> erlang:error({journal_start_failed, Reason})
-            end;
-        false ->
-            ok
+-spec start_journal() -> ok.
+start_journal() ->
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok;
+        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
+    end,
+    ok = validate_journal_runtime_config(),
+    case application:ensure_all_started(imboy_journal) of
+        {ok, _Started} -> ok;
+        {error, Reason} -> erlang:error({journal_start_failed, Reason})
     end.
-
-%% Journal 全链唯一使能开关（#145）：imboy_sup 的 Projector child spec 与本函数同源判定。
-journal_enabled() ->
-    application:get_env(imboy_journal, enabled, false).
 
 validate_journal_runtime_config() ->
     %% WAL-only 唯一架构（#145 清理 Legacy 残留）：storage_engine 双引擎选择词
@@ -624,6 +611,7 @@ init_throttle_rates() ->
     %% 的代码级默认后，scope 不可能未注册，配置仅用于覆写速率。
     %% 改动须同步 e2ee_throttle_scope_config_tests。
     ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 60), per_minute),
+    ok = throttle:setup(device_ack_per_user, RateFor(device_ack_per_user, 600), per_minute),
     %% BE11 三桶（internal_read/write/sso）启动期装配：#119 把 internal 限流
     %% 改成「请求只检查现有 scope、缺桶不在请求中重建」，但 boot 半边漏落 —
     %% fresh 节点首请求即 rate_not_configured（503）且无自愈。配置在的桶

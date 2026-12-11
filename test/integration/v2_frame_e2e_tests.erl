@@ -377,9 +377,11 @@ v2_frame_c2g_ack_routes_to_group_ack_pipeline() ->
                 {elib_dt, [
                     {'millisecond', 0, fun() -> 1700000000222 end}
                 ]},
-                {msg_c2g_logic, [
-                    {'c2g_client_ack', 3, fun(
-                        <<"1311768467294899695">>, 123, <<"did_frame_ack_c2g">>
+                {msg_journal_c2g_device_ack, [
+                    {'client_ack', 3, fun(
+                        <<"1311768467294899695">>,
+                        123,
+                        #{current_uid := 123, auth_did := <<"did_frame_ack_c2g">>}
                     ) ->
                         ok
                     end}
@@ -388,6 +390,8 @@ v2_frame_c2g_ack_routes_to_group_ack_pipeline() ->
         fun() ->
             State = #{
                 did => <<"did_frame_ack_c2g">>,
+                auth_did => <<"did_frame_ack_c2g">>,
+                journal_restricted => true,
                 current_uid => 123,
                 protocol => protobuf,
                 framing => v2
@@ -396,6 +400,6 @@ v2_frame_c2g_ack_routes_to_group_ack_pipeline() ->
             AckFrame = imboy_frame:ack(MsgIdInt, c2g),
             Reply = websocket_handler:websocket_handle({binary, AckFrame}, State),
             ?assertMatch({reply, _, _, hibernate}, Reply),
-            ?assertEqual(1, meck:num_calls(msg_c2g_logic, c2g_client_ack, 3))
+            ?assertEqual(1, meck:num_calls(msg_journal_c2g_device_ack, client_ack, 3))
         end
     ).

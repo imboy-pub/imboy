@@ -273,7 +273,23 @@ client_ack(ToUid, MsgId) ->
     Sql =
         <<"UPDATE ", Tb/binary,
             " SET client_ack = true WHERE to_uid = $1 AND msg_id = $2 AND client_ack = false">>,
-    elib_pg:execute(Sql, [ToUid, MsgId]).
+    case elib_pg:execute(Sql, [ToUid, MsgId]) of
+        {ok, 0} ->
+            %% A live delivery can arrive before the timeline transaction.
+            %% Only an existing ACK is evidence of a duplicate.
+            case
+                elib_pg:one(
+                    <<"SELECT client_ack FROM ", Tb/binary, " WHERE to_uid=$1 AND msg_id=$2">>,
+                    [ToUid, MsgId]
+                )
+            of
+                {ok, #{<<"client_ack">> := true}} -> {ok, 0};
+                {ok, _} -> {error, <<"ack_persistence_failed">>};
+                {error, _} = Error -> Error
+            end;
+        Result ->
+            Result
+    end.
 
 %% Q04/F05（I3）：offline_ack 的 c2g 批量送达确认——置 per-uid 送达标记而非删行。
 %% 此前离线拉取确认直接删除 per-uid 行，任一设备确认后其他设备再也无法通过

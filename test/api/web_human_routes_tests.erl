@@ -126,8 +126,8 @@ native_signature_and_web_token_boundaries_test() ->
         meck:expect(token_ds, decrypt_token, fun(<<"synthetic-native">>) ->
             {ok, 123, 9999999999, <<"tk">>, <<"native-device">>, 2}
         end),
-        meck:expect(user_device_ds, is_active_native, fun(123, <<"native-device">>) -> true end),
-        meck:expect(auth_session_ds, revoked, fun(123, 2) -> false end),
+        meck:expect(user_device_ds, native_status, fun(123, <<"native-device">>) -> active end),
+        meck:expect(auth_session_ds, epoch_status, fun(123, 2) -> active end),
         H = #{
             <<"authorization">> => <<"Bearer synthetic-native">>,
             <<"cos">> => <<"web">>,
@@ -264,7 +264,7 @@ web_offline_and_ack_bind_trusted_device_test() ->
             ?assertMatch(
                 #{payload := <<"native-device">>},
                 msg_handler:offline(#{qs => [{<<"did">>, <<"native-device">>}]}, #{
-                    current_uid => 123
+                    current_uid => 123, current_did => <<"native-device">>
                 })
             ),
             ?assertEqual(3, meck:num_calls(messaging_logic, offline_ack, '_')),

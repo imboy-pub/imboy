@@ -93,6 +93,47 @@ delivery_allowed_strict(
         error ->
             {ok, false}
     end;
+delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>, <<"action">> := Action} = Msg) when
+    Action =:= <<"C2G_DEL_EVERYONE">>; Action =:= <<"C2G_DEL_FOR_ME">>
+->
+    case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
+        {ok, #{
+            <<"gid">> := G,
+            <<"s2c_source_index">> := I,
+            <<"s2c_epoch">> := E,
+            <<"s2c_tenant">> := Tenant
+        }} ->
+            To = maps:get(<<"to">>, Msg, maps:get(<<"to_id">>, Msg, undefined)),
+            From = maps:get(<<"from">>, Msg, maps:get(<<"from_id">>, Msg, undefined)),
+            Reader = elib_cnv:safe_to_integer(Uid),
+            case
+                Reader > 0 andalso elib_cnv:safe_to_integer(To) =:= Reader andalso
+                    (Action =/= <<"C2G_DEL_FOR_ME">> orelse
+                        elib_cnv:safe_to_integer(From) =:= Reader)
+            of
+                true -> delete_recipient_status(Reader, Tenant, G, E, I);
+                false -> {ok, false}
+            end;
+        {ok, Legacy} ->
+            %% Historical rows (and immediate actor replies) have no WAL coordinate.
+            Reader = elib_cnv:safe_to_integer(Uid),
+            From = elib_cnv:safe_to_integer(maps:get(<<"from">>, Msg, 0)),
+            ActorReply = Reader > 0 andalso From =:= Reader,
+            %% Only the actor reply addressed its group in the outer "to".
+            %% In a peer notice that field is a user ID and may collide with a group.
+            ReplyGroup =
+                case ActorReply of
+                    true -> maps:get(<<"to">>, Msg, 0);
+                    false -> 0
+                end,
+            Gid = maps:get(<<"gid">>, Legacy, maps:get(<<"to">>, Legacy, ReplyGroup)),
+            case Action =/= <<"C2G_DEL_FOR_ME">> orelse ActorReply of
+                true -> group_notice_delivery_allowed(Gid, Reader);
+                false -> {ok, false}
+            end;
+        error ->
+            {ok, false}
+    end;
 delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
     case normalize_delivery_object(maps:get(<<"payload">>, Msg, undefined)) of
         {ok, Payload} ->
@@ -107,6 +148,25 @@ delivery_allowed_strict(Uid, #{<<"type">> := <<"S2C">>} = Msg) ->
     end;
 delivery_allowed_strict(_Uid, Msg) when is_map(Msg) ->
     {ok, true}.
+
+delete_recipient_status(Uid, Tenant, Group, Epoch, Index) ->
+    Gid = elib_cnv:safe_to_integer(Group),
+    try
+        imboy_journal:s2c_group_recipient_status(
+            Gid,
+            Tenant,
+            elib_cnv:safe_to_integer(Epoch),
+            elib_cnv:safe_to_integer(Index),
+            Uid,
+            msg_journal_projector:timeout_ms()
+        )
+    of
+        {ok, {ok, true}, _} -> msg_s2c_delete_repo:recipient_allowed(Gid, Uid);
+        {ok, {ok, false}, _} -> {ok, false};
+        Other -> {error, {delete_recipient_authority, Other}}
+    catch
+        Class:Reason -> {error, {delete_recipient_authority, Class, Reason}}
+    end.
 
 %% @private Decode once for both the legacy boolean and strict tri-state APIs.
 decode_delivery_binary(Data) ->

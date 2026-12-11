@@ -257,19 +257,17 @@ leave(Req0, State) ->
 leave_members([Uid] = MemberUids, Gid, CurrentUid, Req, State) ->
     case elib_cnv:safe_to_integer(Uid) =:= CurrentUid of
         true ->
-            case
-                msg_journal_c2g_leave:route(
-                    Gid, CurrentUid, cowboy_req:header(<<"authorization">>, Req), State
-                )
-            of
-                pg_owned -> leave_members_pg(MemberUids, Gid, CurrentUid);
-                Result -> Result
-            end;
+            msg_journal_c2g_leave:route(
+                Gid, CurrentUid, cowboy_req:header(<<"authorization">>, Req), State
+            );
         false ->
             leave_members_pg(MemberUids, Gid, CurrentUid)
     end;
 leave_members(MemberUids, Gid, CurrentUid, _Req, _State) ->
-    leave_members_pg(MemberUids, Gid, CurrentUid).
+    case lists:any(fun(Uid) -> elib_cnv:safe_to_integer(Uid) =:= CurrentUid end, MemberUids) of
+        true -> {error, <<"service_unavailable">>};
+        false -> leave_members_pg(MemberUids, Gid, CurrentUid)
+    end.
 
 leave_members_pg([], _Gid, _CurrentUid) ->
     ok;

@@ -16,7 +16,7 @@
 -export([send/7]).
 -export([stage_schedule_remind_tx/3]).
 %% W04.b（channel-group-ux v2.2 §6.4）：受理事务内持久入队 + 提交后投递。
--export([send_tx/6]).
+-export([send_tx/6, send_tx/7]).
 %% T04：事务内通知的幂等效果身份派生。调用方（stage_tx 链）与持久化
 %% 验收（真实 PG helper 重放核对）需要跨模块复算同一 MsgId；不导出时
 %% 外部调用在运行时即 undef。
@@ -124,15 +124,18 @@ stage_schedule_remind_tx(Conn, ToUid, Payload) ->
 %% 对意外重复入队兜底中止，网络重投仍沿用相同 MsgId。
 -spec send_tx(pid(), integer(), [integer()], binary(), map(), binary()) ->
     ok | {error, term()}.
-send_tx(_Conn, _FromId, [], _Action, _Payload, _EffectKey) ->
-    ok;
 send_tx(Conn, FromId, Recipients, Action, Payload, EffectKey) ->
+    send_tx(Conn, FromId, Recipients, Action, Payload, EffectKey, [0, 1_000_000, 1_000_000]).
+
+send_tx(_Conn, _FromId, [], _Action, _Payload, _EffectKey, _Intervals) ->
+    ok;
+send_tx(Conn, FromId, Recipients, Action, Payload, EffectKey, Intervals) ->
     case stage_recipients(Conn, FromId, Recipients, Action, Payload, EffectKey, []) of
         {ok, [{_, FirstMsgId, _} | _] = Messages} ->
             %% One action owns the complete fanout; large groups must not exhaust the 2048-action cap.
             elib_pg:after_commit(Conn, {create_receipt_notify, FirstMsgId}, fun() ->
                 ok = msg_store_ds:enqueue(<<"s2c">>, FirstMsgId, #{}),
-                deliver_recipients(Messages)
+                deliver_recipients(Messages, Intervals)
             end);
         {error, _} = Error ->
             Error
@@ -162,12 +165,12 @@ stage_recipients(Conn, FromId, [ToUid | Tail], Action, Payload, EffectKey, Acc) 
             Error
     end.
 
-deliver_recipients(Messages) ->
+deliver_recipients(Messages, Intervals) ->
     Failures = lists:foldl(
         fun({ToUid, MsgId, Encoded}, Acc) ->
             Result =
                 try
-                    message_ds:send_next(ToUid, MsgId, Encoded, [0, 1_000_000, 1_000_000])
+                    message_ds:send_next(ToUid, MsgId, Encoded, Intervals)
                 catch
                     Class:Reason -> {error, {Class, Reason}}
                 end,

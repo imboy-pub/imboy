@@ -1,21 +1,11 @@
 -module(msg_journal_c2g_leave).
--moduledoc "Opt-in native self-leave for fenced ordinary groups.".
+-moduledoc "Native self-leave for fenced ordinary groups.".
 
 -export([route/4]).
 
 -spec route(pos_integer(), pos_integer(), binary() | undefined, map()) ->
-    pg_owned | ok | {error, binary()}.
-route(Group, Actor, Authorization, State) ->
-    case
-        imboy_env:flag_enabled(journal_c2g_self_leave_enabled) andalso
-            imboy_env:flag_enabled(journal_c2g_enabled) andalso
-            msg_journal_writer:enabled()
-    of
-        false -> pg_owned;
-        true -> route_enabled(Group, Actor, Authorization, State)
-    end.
-
-route_enabled(Group, Actor, Authorization, #{current_did := Did} = State) ->
+    ok | {error, binary()}.
+route(Group, Actor, Authorization, #{current_did := Did} = State) ->
     case maps:get(jwt_purpose, State, human) of
         human ->
             Sql =
@@ -23,7 +13,6 @@ route_enabled(Group, Actor, Authorization, #{current_did := Did} = State) ->
                     "FROM public.msg_journal_c2g_cutover gc JOIN public.\"group\" g ON g.id=gc.group_id ",
                     "WHERE gc.group_id=$1">>,
             case elib_pg:one(Sql, [Group]) of
-                {ok, Row} when map_size(Row) =:= 0 -> pg_owned;
                 {ok, #{
                     <<"cutover_epoch">> := Epoch,
                     <<"owner_uid">> := Owner,
@@ -37,9 +26,9 @@ route_enabled(Group, Actor, Authorization, #{current_did := Did} = State) ->
                     unavailable()
             end;
         _ ->
-            pg_owned
+            unavailable()
     end;
-route_enabled(_, _, _, _) ->
+route(_, _, _, _) ->
     unavailable().
 
 leave(Group, Actor, Epoch, Did, Authorization) ->

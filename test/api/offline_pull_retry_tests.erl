@@ -102,3 +102,55 @@ restricted_session_schedules_nudge_after_recovery_test() ->
             end
         )
     end).
+
+projected_pull_targets_backpressured_connection_once_per_timer_test() ->
+    pure_mock_fixture:run(fun() ->
+        Father = self(),
+        Pid = spawn(fun() ->
+            Relay = fun Receive() ->
+                receive
+                    stop ->
+                        ok;
+                    Msg ->
+                        Father ! Msg,
+                        Receive()
+                end
+            end,
+            Relay()
+        end),
+        Uid = 71002,
+        Did = <<"slow-device">>,
+        Trigger = {schedule_offline_pull_retry, Uid, Did},
+        try
+            ok = imboy_syn:notify_projected_c2c(Pid, Uid, Did),
+            receive
+                Trigger -> error(unnecessary_projected_pull)
+            after 10 -> ok
+            end,
+            ok = imboy_syn:defer_delivery(Pid, Uid),
+            ok = imboy_syn:notify_projected_c2c(Pid, Uid, Did),
+            ok = imboy_syn:notify_projected_c2c(Pid, Uid, Did),
+            receive
+                Trigger -> ok
+            after 1000 -> error(missing_projected_pull)
+            end,
+            receive
+                Trigger -> error(duplicate_projected_pull)
+            after 10 -> ok
+            end,
+            ok = imboy_syn:clear_projected_pull(Pid),
+            ok = imboy_syn:notify_projected_c2c(Pid, Uid, Did),
+            receive
+                Trigger -> ok
+            after 1000 -> error(missing_late_projected_pull)
+            end,
+            ok = imboy_syn:drop_delivery_budget(Pid),
+            ok = imboy_syn:notify_projected_c2c(Pid, Uid, Did),
+            receive
+                Trigger -> error(trigger_after_disconnect)
+            after 10 -> ok
+            end
+        after
+            Pid ! stop
+        end
+    end).

@@ -405,26 +405,19 @@ init([]) ->
     Restart = #{strategy => one_for_one, intensity => 50, period => 60},
     {ok, {Restart, Specs}}.
 
-%% Journal Projector 与 Journal 同源门控（#145）：{imboy_journal, enabled} 缺省
-%% false 时不出现在监督树（默认关）。PG outages are handled by the worker's
-%% bounded backoff; the consumer never blocks Journal append.
+%% PG outages are handled by the worker's bounded backoff.
 -spec journal_projector_specs() -> [map()].
 journal_projector_specs() ->
-    case imboy_app:journal_enabled() of
-        true ->
-            [
-                #{
-                    id => msg_journal_projector,
-                    start => {msg_journal_projector, start_link, []},
-                    restart => permanent,
-                    shutdown => 10000,
-                    type => worker,
-                    modules => [msg_journal_projector]
-                }
-            ];
-        false ->
-            []
-    end.
+    [
+        #{
+            id => msg_journal_projector,
+            start => {msg_journal_projector, start_link, []},
+            restart => permanent,
+            shutdown => 10000,
+            type => worker,
+            modules => [msg_journal_projector]
+        }
+    ].
 
 %% @private feature 门控的 child spec 过滤：域 feature 关闭时不启动。
 %% imboy_feature:enabled/1 读 policy 有效特性（profile 白名单 + 运行时

@@ -381,11 +381,15 @@ event_payload(Uid, Did, PeerId, Action, Target, JudgedAt, Frame, BirthSource, Bi
 %% Reply envelopes ({accepted, judged_at} receipt; never FRAME_TYPE 0x03)
 %% ===================================================================
 
+%% `action` is the receipt name the client dispatches on; the business verdict
+%% kind (revoke/edit) rides in `action_kind`, matching the C2G action lane and
+%% the read lane's `c2c_action_confirm`. Overwriting `action` with the kind
+%% dropped the receipt into the client's unknown-event branch.
 accept_reply(MsgId, To, Action, Target, Partition, EventId, JudgedAt) ->
     Base = message_ds:assemble_s2c(MsgId, <<"journal_action_accepted">>, To),
     Base#{
         <<"partition_key">> => Partition,
-        <<"action">> => Action,
+        <<"action_kind">> => Action,
         <<"target_msg_id">> => Target,
         <<"status">> => <<"accepted">>,
         %% The acceptance-time server clock is the frozen judgment the
@@ -401,7 +405,7 @@ reject_reply(MsgId, To, Action, Target, Reason, NowMs) when is_atom(Reason) ->
         %% the uid is not always known on early reject paths); accepted
         %% receipts always carry the exact partition.
         <<"partition_key">> => reject_partition(To),
-        <<"action">> => Action,
+        <<"action_kind">> => Action,
         <<"target_msg_id">> => Target,
         <<"status">> => <<"rejected">>,
         <<"reason">> => atom_to_binary(Reason, utf8),

@@ -8,7 +8,7 @@ check (or append) before acting. Issuance never registers or revives a fence.
 -on_load(init/0).
 
 -ifdef(TEST).
--export([check_time/3]).
+-export([check_time/3, ra_proof/2]).
 -endif.
 
 -define(MAX_INT, 16#7fffffffffffffff).
@@ -323,11 +323,17 @@ check_time(
         expired
     ).
 
-%% A PG-authorized grant has one immutable deadline. Each Ra command uses
-%% the current bounded interval with the exact versions signed at issuance.
-ra_proof(#{issued_at_ms := I, expires_at_ms := E} = Proof, Wall) ->
-    Start = I + ((Wall - I) div ?RA_PROOF_MS) * ?RA_PROOF_MS,
-    Proof#{issued_at_ms => Start, expires_at_ms => min(E, Start + ?RA_PROOF_MS)}.
+%% Derive a bounded Ra proof from the already authenticated PG grant.
+%% The original grant retains its absolute and monotonic deadlines. The
+%% overlap tolerates clock skew without moving issuance before the grant.
+ra_proof(#{issued_at_ms := Issued, expires_at_ms := Expires} = Proof, Wall) ->
+    case Expires - Issued =< ?RA_PROOF_MS of
+        true ->
+            Proof;
+        false ->
+            Start = max(Issued, Wall - ?MAX_SKEW_MS),
+            Proof#{issued_at_ms => Start, expires_at_ms => min(Expires, Start + ?RA_PROOF_MS)}
+    end.
 
 active(#{aud := Aud} = Proof, Timeout) ->
     Result =

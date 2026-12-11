@@ -513,12 +513,16 @@ live_probe_deferred() ->
 
 device_ack_never_touches_projector_checkpoint_test() ->
     Root = beam_path_root(),
-    CheckpointWriters = [
+    CheckpointWriters = lists:sort([
         <<"src/msg_journal_projector.erl">>,
-        <<"src/repo/msg_journal_c2c_projector_callback.erl">>
-    ],
-    %% projector checkpoint 的两个写点（journal checkpoint 调用 / PG checkpoint 表）
-    %% 只允许存在于 projector 消费循环与 PG 回调
+        <<"src/repo/msg_journal_c2c_action_projection.erl">>,
+        <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,
+        <<"src/repo/msg_journal_c2c_projector_callback.erl">>,
+        <<"src/repo/msg_journal_c2g_action_projection.erl">>
+    ]),
+    %% projector checkpoint 的写点（journal checkpoint 调用 / PG checkpoint 表）
+    %% 只允许存在于 projector 消费循环、PG 回调与各业务投影（恢复后落 PG 读
+    %% 模型时各自推进自己的分区 checkpoint，PG30 C2C/C2G action 车道）。
     ?assertEqual(
         {ok, CheckpointWriters},
         checkpoint_writers_under(
