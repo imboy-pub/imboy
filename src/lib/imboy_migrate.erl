@@ -98,6 +98,7 @@ migrate(Conn, Path) ->
     ?LOG_INFO("[imboy_migrate] running migrations from ~s", [Path]),
     %% strict: 顺序编号下检测乱序迁移（后合并的低编号文件会报
     %% {out_of_order, Versions} 而非被静默跳过），需 erlang_migrate >= 0.3.0
+    ok = verify_oa_migration_lineage(Conn),
     Config = #{conn => Conn, dir => Path, strict => true, strict_bootstrap => fail},
     case erlang_migrate:up(Config) of
         ok ->
@@ -110,6 +111,19 @@ migrate(Conn, Path) ->
         {error, Reason} ->
             ?LOG_ERROR("[imboy_migrate] migration failed: ~w", [Reason]),
             erlang:error({migration_failed, Reason})
+    end.
+
+%% The historical PG30 candidate assigned 321 to c2g_device_receipt.
+%% The numeric ledger cannot distinguish that schema from the OA baseline.
+verify_oa_migration_lineage(Conn) ->
+    Sql = <<
+        "SELECT to_regclass('public.c2g_device_receipt') IS NOT NULL "
+        "AND to_regclass('public.enterprise_user_notice') IS NULL"
+    >>,
+    case epgsql:squery(Conn, Sql) of
+        {ok, _, [{<<"f">>}]} -> ok;
+        {ok, _, [{<<"t">>}]} -> erlang:error({migration_lineage_conflict, 321});
+        {error, Reason} -> erlang:error({migration_lineage_check_failed, Reason})
     end.
 
 %% A restored ledger is not proof that its protective triggers were restored.
