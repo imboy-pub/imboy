@@ -40,6 +40,7 @@ check_response(Cursor, Timeline, Contents) ->
                     {list_by_uid_after_seq, 4, Timeline}
                 ]},
                 {msg_c2g_repo, [{list_by_ids, 2, Contents}]},
+                {msg_c2c_repo, [{max_committed_seq, 1, 0}]},
                 {msg_archive_ds, [
                     {conv_key_c2g, 1, <<"c2g:11">>},
                     {safe_heads, 2, {error, unavailable}}
