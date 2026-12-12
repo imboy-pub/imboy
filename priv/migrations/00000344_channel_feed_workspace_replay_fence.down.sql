@@ -1,0 +1,4 @@
+DROP TRIGGER trg_channel_feed_workspace_member_fence ON public.workspace_member;
+DROP FUNCTION public.fn_channel_feed_workspace_member_fence();
+DROP TRIGGER trg_channel_feed_workspace_binding_fence ON public.workspace;
+DROP FUNCTION public.fn_channel_feed_workspace_binding_fence();

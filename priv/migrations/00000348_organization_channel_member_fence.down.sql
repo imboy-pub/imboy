@@ -1,0 +1,2 @@
+DROP TRIGGER trg_organization_channel_member_fence ON public.organization_member;
+DROP FUNCTION public.fn_organization_channel_member_fence();

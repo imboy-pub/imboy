@@ -1,0 +1,2 @@
+DROP TRIGGER trg_workspace_member_journal_revision_fence ON public.workspace_member;
+DROP FUNCTION public.fn_workspace_member_journal_revision_fence();

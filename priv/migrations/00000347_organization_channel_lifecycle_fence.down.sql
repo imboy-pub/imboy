@@ -1,0 +1,2 @@
+DROP TRIGGER trg_organization_channel_lifecycle_fence ON public.organization;
+DROP FUNCTION public.fn_organization_channel_lifecycle_fence();
