@@ -20,7 +20,7 @@
 ]).
 
 -ifdef(TEST).
--export([boot_retry_remaining/3, project_root_dir/1, test_config_path/0]).
+-export([boot_retry_remaining/3, project_root_dir/1, test_config_path/0, load_test_config/0]).
 -endif.
 
 %%%===================================================================
