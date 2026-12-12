@@ -161,7 +161,7 @@ override_from_env() ->
     ok = override_smtp(),
 
     %% 限流上限覆盖：本地/CI 自动化测试需要放宽限流，
-    %% 避免每次调整都要重编 release（默认 120/min 会让连续巡检 429）
+    %% 避免每次调整都要重编 release
     ok = override_throttle_rate("IMBOY_THROTTLE_API_PER_USER", api_per_user),
     %% limiter-v1 C.5：两 HTTP IP scope 已从 {throttle, rates} 迁至
     %% {imboy, limiter_ip_rates}（owner login_attempt_ds）——环境变量名与
@@ -409,7 +409,7 @@ override_throttle_rate(EnvVar, RateKey) ->
             case string:to_integer(Value) of
                 {Limit, _} when is_integer(Limit), Limit > 0 ->
                     Rates0 = application:get_env(throttle, rates, []),
-                    Rates1 = lists:keyreplace(
+                    Rates1 = lists:keystore(
                         RateKey, 1, Rates0, {RateKey, Limit, per_minute}
                     ),
                     application:set_env(throttle, rates, Rates1),
