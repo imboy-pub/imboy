@@ -16,6 +16,9 @@
 
 [
     {imboy, [
+        %% 消息业务层每分钟告警和自动禁言阈值，独立于 WS msg_per_user。
+        {msg_rate_warn_threshold, 480},
+        {msg_rate_mute_threshold, 600},
         %% Set only on a dedicated instance exclusively bound to one tenant.
         %% The same tenant binding scopes native-session leases and Journal C2C delivery.
         %% PG-authorized seconds (1..36000), capped by access-token expiry.

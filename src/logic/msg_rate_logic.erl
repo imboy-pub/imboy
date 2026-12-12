@@ -6,8 +6,8 @@
 %%%
 %%% 功能：
 %%% - per-user 每分钟消息数监控
-%%% - 超过 30 条/分钟触发警告
-%%% - 超过 60 条/分钟自动禁言 5 分钟
+%%% - 超过 480 条/分钟触发警告
+%%% - 超过 600 条/分钟自动禁言 5 分钟
 %%% - 提供 check_and_record/1, is_muted/1, unmute/1 API
 %%%
 %%% 使用示例：
@@ -31,10 +31,10 @@
 
 %% 阈值默认值（可通过 sys.config 覆盖）
 
-% 每分钟超过 30 条触发警告
--define(DEFAULT_WARN_THRESHOLD, 30).
-% 每分钟超过 60 条自动禁言
--define(DEFAULT_MUTE_THRESHOLD, 60).
+% 每分钟超过 480 条触发警告
+-define(DEFAULT_WARN_THRESHOLD, 480).
+% 每分钟超过 600 条自动禁言
+-define(DEFAULT_MUTE_THRESHOLD, 600).
 % 禁言持续 5 分钟 (毫秒)
 -define(DEFAULT_MUTE_DURATION_MS, 300000).
 % 统计窗口 1 分钟 (毫秒)
