@@ -114,6 +114,7 @@ assert a and s, 'Cannot parse private Garage key output'
 PY
 source "$PRIVATE/garage-key.env"
 garage bucket allow "$W202_GARAGE_BUCKET" --read --write --key native-ci-rw > "$PRIVATE/garage-allow.log" 2>&1
+garage bucket allow "$IMBOY_GARAGE_PUBLIC_BUCKET" --read --write --key native-ci-rw > "$PRIVATE/garage-public-allow.log" 2>&1
 export IMBOY_TEST_ENDPOINT="$W202_GARAGE_ENDPOINT" IMBOY_TEST_ACCESS="$W202_GARAGE_ACCESS_KEY" IMBOY_TEST_SECRET="$W202_GARAGE_SECRET_KEY"
 export IMBOY_GARAGE_ACCESS_KEY="$W202_GARAGE_ACCESS_KEY" IMBOY_GARAGE_SECRET_KEY="$W202_GARAGE_SECRET_KEY"
 
