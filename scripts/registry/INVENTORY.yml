@@ -615,6 +615,11 @@
   disposition: keep
   purpose: "uid 证明"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
+- path: scripts/ci/native-eunit-uid-preflight.py
+  category: acceptance
+  disposition: keep
+  purpose: "Native Linux UID isolation proof using a root-owned mode-0700 directory and an unprivileged nobody writer"
+  evidence: "scripts/ci/native-eunit-run.sh; Native OTP 29.2 Acceptance"
 
 - path: scripts/ci/native-eunit-validate.py
   category: core

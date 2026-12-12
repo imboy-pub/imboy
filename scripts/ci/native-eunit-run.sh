@@ -172,27 +172,14 @@ root_command() {
   for name in "${allowed[@]}"; do [[ ! -v "$name" ]] || ROOT_ENV+=("$name=${!name}"); done
 }
 
-prepare_database uid
-export NATIVE_UID_XML="$PRIVATE/uid-xml"
-erlc -o "$PRIVATE/beams" scripts/ci/native_eunit_uid_preflight.erl
-[[ ! -e imboy && ! -L imboy ]] || { echo 'Unexpected pre-existing OTP layout path'; exit 1; }
-ln -s . imboy
-root_command
-uid_rc=0
-python3 scripts/ci/native-eunit-capture.py "$PRIVATE/uid.raw.log" "$NATIVE_CI_ARTIFACTS/uid.log" \
-  "${ROOT_ENV[@]}" erl -noshell -boot no_dot_erlang -config "$EUNIT_CONFIG" \
-  -pa "$PRIVATE/beams" ebin test imboy/ebin -s native_eunit_uid_preflight run || uid_rc=$?
-rm imboy
-python3 scripts/ci/native-eunit-validate.py "$PRIVATE/uid.raw.log" "$NATIVE_CI_ARTIFACTS/uid-summary.json"
-[[ "$uid_rc" == 0 ]] || exit "$uid_rc"
-# Successful EUnit output is captured by its official XML reporter. Retain only
-# exact permission-denial proof rows, never response headers or credentials.
-sudo -n python3 scripts/ci/native-eunit-uid-proof.py \
-  "$PRIVATE/uid-xml" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
+# UID isolation is an OS permission contract, not a W403 provider business test.
+# Prove it directly with a real root-owned 0700 directory and a forked nobody UID.
+sudo -n python3 scripts/ci/native-eunit-uid-preflight.py \
+  "$PRIVATE" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
 sudo -n chown "$(id -u):$(id -g)" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
 
-# A separate freshly migrated database prevents preflight residue from changing
-# full-suite order or results. No module/test filter is passed to this command.
+# The full suite gets its own freshly migrated database. No module/test filter
+# is passed to this command.
 prepare_database full
 root_command
 printf 'FULL_COMMAND=IMBOYENV=local make eunit\n' | tee "$NATIVE_CI_ARTIFACTS/full-command.txt"
