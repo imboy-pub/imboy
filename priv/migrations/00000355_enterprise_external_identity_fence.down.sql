@@ -1,0 +1,3 @@
+DROP TRIGGER trg_enterprise_external_identity_truncate_fence ON public.enterprise_external_identity;
+DROP TRIGGER trg_enterprise_external_identity_fence ON public.enterprise_external_identity;
+DROP FUNCTION public.fn_enterprise_external_identity_fence();
