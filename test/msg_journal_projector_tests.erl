@@ -2,18 +2,24 @@
 -include_lib("eunit/include/eunit.hrl").
 
 missing_callback_fails_closed_test() ->
-    ok = application:set_env(imboy, projector_callback, undefined),
-    assert_invalid_configuration().
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_callback, undefined),
+        assert_invalid_configuration()
+    end).
 
 non_exporting_callback_fails_closed_test() ->
-    ok = application:set_env(imboy, projector_callback, lists),
-    assert_invalid_configuration().
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_callback, lists),
+        assert_invalid_configuration()
+    end).
 
 invalid_batch_size_fails_closed_test() ->
-    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
-    ok = application:set_env(imboy, projector_batch_size, 0),
-    assert_invalid_configuration(),
-    application:unset_env(imboy, projector_batch_size).
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+        ok = application:set_env(imboy, projector_batch_size, 0),
+        assert_invalid_configuration(),
+        application:unset_env(imboy, projector_batch_size)
+    end).
 
 %% A rejecting OTP start_link can signal its linked caller as well as
 %% returning the startup error. Keep the EUnit process outside that link.
@@ -515,10 +521,13 @@ device_ack_never_touches_projector_checkpoint_test() ->
     Root = beam_path_root(),
     CheckpointWriters = [
         <<"src/msg_journal_projector.erl">>,
+        <<"src/repo/msg_journal_c2c_action_projection.erl">>,
+        <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,
         <<"src/repo/msg_journal_c2c_projector_callback.erl">>
     ],
-    %% projector checkpoint 的两个写点（journal checkpoint 调用 / PG checkpoint 表）
-    %% 只允许存在于 projector 消费循环与 PG 回调
+    %% Projector checkpoint writers include the main consumer, the regular PG callback,
+    %% and the two action projection repositories that persist the same checkpoint table.
+    %% Device ACK must remain disjoint from every one of these writer modules.
     ?assertEqual(
         {ok, CheckpointWriters},
         checkpoint_writers_under(
