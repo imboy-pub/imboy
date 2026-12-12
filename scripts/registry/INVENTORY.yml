@@ -610,6 +610,12 @@
   purpose: "native eunit 运行编排"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
 
+- path: test/scripts/native_eunit_env_test.py
+  category: core
+  disposition: keep
+  purpose: "验证 native EUnit 私有配置路径同时用于启动和测试 setup"
+  evidence: "python3 test/scripts/native_eunit_env_test.py; scripts/ci/native-eunit-run.sh"
+
 - path: scripts/ci/native-eunit-uid-proof.py
   category: core
   disposition: keep
