@@ -2,18 +2,24 @@
 -include_lib("eunit/include/eunit.hrl").
 
 missing_callback_fails_closed_test() ->
-    ok = application:set_env(imboy, projector_callback, undefined),
-    assert_invalid_configuration().
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_callback, undefined),
+        assert_invalid_configuration()
+    end).
 
 non_exporting_callback_fails_closed_test() ->
-    ok = application:set_env(imboy, projector_callback, lists),
-    assert_invalid_configuration().
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_callback, lists),
+        assert_invalid_configuration()
+    end).
 
 invalid_batch_size_fails_closed_test() ->
-    ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
-    ok = application:set_env(imboy, projector_batch_size, 0),
-    assert_invalid_configuration(),
-    application:unset_env(imboy, projector_batch_size).
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_callback, msg_journal_projector_test_callback),
+        ok = application:set_env(imboy, projector_batch_size, 0),
+        assert_invalid_configuration(),
+        application:unset_env(imboy, projector_batch_size)
+    end).
 
 %% A rejecting OTP start_link can signal its linked caller as well as
 %% returning the startup error. Keep the EUnit process outside that link.
