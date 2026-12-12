@@ -175,7 +175,17 @@ pg_failure_fail_closed_real_dead_connection_test_() ->
         setup_confirmed_session(ST),
         setup_scanned_session(ScannedST),
         {ok, Conn} = open_pg_conn(),
-        epgsql:close(Conn),
+        %% Close can leave the client process briefly alive while its socket
+        %% shutdown is asynchronous. Kill and observe the actual epgsql owner
+        %% so the bounded checkout receives a deterministically dead member.
+        ConnMon = erlang:monitor(process, Conn),
+        exit(Conn, kill),
+        receive
+            {'DOWN', ConnMon, process, Conn, killed} -> ok
+        after 1000 ->
+            erlang:demonitor(ConnMon, [flush]),
+            error(dead_pg_connection_not_terminated)
+        end,
         try
             meck:new(pooler, [no_link, passthrough]),
             %% elib_pg_deadline:checkout/3 now borrows through take_member/2
