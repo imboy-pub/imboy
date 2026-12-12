@@ -33,15 +33,17 @@ configured_rates() ->
     end,
     %% Existing code-level defaults; configured values keep precedence.
     Defaults = [
-        {api_per_user, 3000, per_minute},
-        {api_per_user_burst, 300, per_second},
+        {throttle_ws_second, 30, per_second},
+        {throttle_ws_minute, 120, per_minute},
+        {api_per_user, 45000, per_minute},
+        {api_per_user_burst, 4500, per_second},
         {cs_widget_per_ip, 30, per_minute},
-        {webrtc_per_user, 240, per_minute},
+        {webrtc_per_user, 960, per_minute},
         %% P17（2026-12-06）：WS 业务消息桶兜底（RT-P3-02 同款）——漏配即
         %% rate_not_set，v2 路径静默放行/legacy 路径 503 全拒；与
         %% sys.config.example 同值，配置仅用于覆写。
-        {msg_per_user, 60, per_minute},
-        {device_ack_per_user, 600, per_minute},
+        {msg_per_user, 600, per_minute},
+        {device_ack_per_user, 2400, per_minute},
         {olm_claim, 30, per_minute},
         {olm_claim_target, 60, per_minute}
     ],

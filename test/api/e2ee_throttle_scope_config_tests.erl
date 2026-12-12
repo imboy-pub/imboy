@@ -137,13 +137,13 @@ throttled_request_counts_when_scope_registered_test() ->
 %% 此前 msg_per_user 只存在于 sys.config：演练/裁剪配置漏掉该键即
 %% rate_not_set——v2 业务帧路径静默放行（限流失效）、legacy text/protobuf
 %% 路径回 service_unavailable 全拒。现由 init_throttle_rates 代码级兜底
-%% （与 sys.config.example 同值 60/min），配置仅用于覆写。
+%% （与 sys.config.example 同值 600/min），配置仅用于覆写。
 
 msg_per_user_present_in_shipped_config_test() ->
     Rates = shipped_rates(),
     ?assert(
-        lists:member({msg_per_user, 60, per_minute}, Rates),
-        "发布配置必须声明 msg_per_user（60/min），避免 WS 业务限流依赖缺省配置"
+        lists:member({msg_per_user, 600, per_minute}, Rates),
+        "发布配置必须声明 msg_per_user（600/min），避免 WS 业务限流依赖缺省配置"
     ).
 
 imboy_app_boot_registers_msg_per_user_test() ->
@@ -155,4 +155,38 @@ imboy_app_boot_registers_msg_per_user_test() ->
         throttle:check(msg_per_user, self()),
         "msg_per_user 必须由 init_throttle_rates 兜底注册；出现 rate_not_set "
         "说明代码级默认被移除，WS 业务限流门重新暴露于配置漂移"
+    ).
+
+business_rate_defaults_test() ->
+    Rates = shipped_rates(),
+    Expected = [
+        {msg_per_user, 600, per_minute},
+        {device_ack_per_user, 2400, per_minute},
+        {webrtc_per_user, 960, per_minute},
+        {api_per_user, 45000, per_minute},
+        {api_per_user_burst, 4500, per_second},
+        {throttle_ws_minute, 120, per_minute},
+        {throttle_ws_second, 30, per_second}
+    ],
+    ?assertEqual([], Expected -- Rates),
+    ok = ensure_throttle(),
+    ok = imboy_app:init_throttle_rates(),
+    Overrides = application:get_env(throttle, rates, []),
+    Effective = imboy_rate_limit:configured_rates(),
+    lists:foreach(
+        fun({Scope, Default, Period}) ->
+            Limit =
+                case lists:keyfind(Scope, 1, Overrides) of
+                    false -> Default;
+                    {Scope, N, Period} -> N
+                end,
+            Interval =
+                case Period of
+                    per_minute -> 60000;
+                    per_second -> 1000
+                end,
+            ?assertEqual({Scope, Limit, Period}, lists:keyfind(Scope, 1, Effective)),
+            ?assertMatch({ok, Limit, Interval, _}, throttle:configuration(Scope))
+        end,
+        Expected
     ).
