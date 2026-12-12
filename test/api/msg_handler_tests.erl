@@ -202,6 +202,7 @@ offline_with_custom_parameters_test_() ->
                 end}
             ]},
             {msg_c2c_ds, [
+                {'count_offline_pending', 3, fun(12345, <<"ts-c2c">>, _DID) -> 2 end},
                 {'read_offline_page', 4, fun(12345, _DID, 500, <<"ts-c2c">>) ->
                     [
                         #{
@@ -235,6 +236,7 @@ offline_with_custom_parameters_test_() ->
                 end}
             ]},
             {msg_s2c_ds, [
+                {'count_offline_pending', 3, fun(12345, <<"ts-s2c">>, _DID) -> 1 end},
                 {'read_offline_page', 4, fun(12345, _DID, 500, <<"ts-s2c">>) ->
                     [
                         #{
