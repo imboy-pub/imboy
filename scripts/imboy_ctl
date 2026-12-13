@@ -801,7 +801,7 @@ repair_c2g_history_batch(Node, Args, Gid, tombstones) ->
         Other -> {error, Other}
     end;
 repair_c2g_history_batch(Node, Args, Gid, archive) ->
-    case do_rpc(Node, Args, msg_archive_repo, repair_c2g_archive_batch, [Gid, 100]) of
+    case do_rpc(Node, Args, msg_archive_c2g_repo, repair_c2g_archive_batch, [Gid, 100]) of
         {ok, _} = Result -> Result;
         Other -> {error, Other}
     end.
