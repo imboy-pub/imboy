@@ -46,6 +46,10 @@
 %%%  escript scripts/imboy_ctl db ping       # 测试数据库连接
 %%%  escript scripts/imboy_ctl db migrate [--dir <绝对路径>]  # 执行迁移（默认 release 内 priv/migrations）
 %%%  escript scripts/imboy_ctl db pool       # 连接池状态
+%%%  escript scripts/imboy_ctl db pg30-pretraffic-check  # 核对 PG30 表结构、权限和群接管
+%%%  escript scripts/imboy_ctl db c2g-cutover-check  # 核对 PG 围栏和 Ra 所有权
+%%%  escript scripts/imboy_ctl db c2g-backfill       # 接管活跃普通群（会写入 PG 和 Ra）
+%%%  escript scripts/imboy_ctl db c2g-repair-history GROUP_ID # 停止对外历史流量后，先纠正删除记录再补归档
 %%%
 %%%  诊断 diagnose
 %%%
@@ -190,7 +194,14 @@ cli_spec() ->
                         ]
                     },
                     "ping" => #{help => "测试数据库连接"},
-                    "pool" => #{help => "连接池状态"}
+                    "pool" => #{help => "连接池状态"},
+                    "pg30-pretraffic-check" => #{help => "核对 PG30 表结构、权限和群接管"},
+                    "c2g-cutover-check" => #{help => "核对活跃普通群的 PG 围栏和 Ra 所有权"},
+                    "c2g-backfill" => #{help => "接管活跃普通群（会写入 PG 和 Ra）"},
+                    "c2g-repair-history" => #{
+                        help => "修复指定群保留的 WAL 历史投影（会写入 PostgreSQL）",
+                        arguments => [#{name => group_id, type => integer, help => "群 ID"}]
+                    }
                 }
             },
             "diagnose" => #{
@@ -279,6 +290,10 @@ dispatch(["node", "pools"], Args) -> handle_node_pools(Args);
 dispatch(["db", "migrate"], Args) -> handle_db_migrate(Args);
 dispatch(["db", "ping"], Args) -> handle_db_ping(Args);
 dispatch(["db", "pool"], Args) -> handle_db_pool(Args);
+dispatch(["db", "pg30-pretraffic-check"], Args) -> handle_pg30_pretraffic(Args);
+dispatch(["db", "c2g-cutover-check"], Args) -> handle_c2g_cutover(Args, check);
+dispatch(["db", "c2g-backfill"], Args) -> handle_c2g_cutover(Args, backfill);
+dispatch(["db", "c2g-repair-history"], Args) -> handle_c2g_history_repair(Args);
 dispatch(["diagnose", "config"], Args) -> handle_diagnose_config(Args);
 dispatch(["diagnose", "boundaries"], Args) -> handle_diagnose_boundaries(Args);
 dispatch(["smoke", "c2c"], Args) -> handle_smoke_c2c(Args);
@@ -665,6 +680,212 @@ handle_db_ping(Args) ->
 
 handle_db_pool(Args) ->
     handle_node_pools(Args).
+
+%% Operator preflight only. A PostgreSQL outage after rollout must not cause
+%% the ordinary service health probe to re-run this migration coverage check.
+handle_pg30_pretraffic(Args) ->
+    {ok, Node} = connect_node(Args),
+    case do_rpc(Node, Args, imboy_journal, group_control_ready, [5000]) of
+        {ok, {ok, Version}, _Leader} when is_integer(Version), Version >= 40 ->
+            io:format("PG30_JOURNAL=OK effective_machine_version=~B~n", [Version]),
+            check_pg30_schema(Node, Args);
+        _ ->
+            io:format(standard_error, "PG30_JOURNAL=ERROR group_control_contract_unavailable~n", []),
+            halt(1)
+    end.
+
+check_pg30_schema(Node, Args) ->
+    Sql = <<"WITH required(relation, needs_insert, needs_update) AS (VALUES ",
+        "('public.msg_journal_c2c_cutover',false,false),",
+        "('public.msg_journal_projector_checkpoint',true,true),",
+        "('public.msg_journal_c2g_cutover',false,false),",
+        "('public.msg_journal_c2g_member_revocation',true,false),",
+        "('public.msg_journal_c2g_policy_fence',false,false),",
+        "('public.msg_s2c_delete_tombstone',true,false),",
+        "('public.c2g_device_receipt',true,false),",
+        "('public.c2c_device_receipt',true,false),",
+        "('public.c2g_action_journal',true,false),",
+        "('public.msg_journal_c2g_dissolution',true,false),",
+        "('public.msg_journal_c2g_member_rejoin',true,false),",
+        "('public.msg_journal_c2g_member_rejoin_intent',true,false),",
+        "('public.msg_c2g_timeline',false,false),",
+        "('public.msg_c2g',false,false),",
+        "('public.group_member_generation',false,false),",
+        "('public.group_member',false,false),",
+        "('public.workspace_group_read_cursor',true,true),",
+        "('public.enterprise_message_origin',false,false),",
+        "('public.enterprise_application',false,false),",
+        "('public.enterprise_integration_system',false,false),",
+        "('public.enterprise_webhook_config',false,false),",
+        "('public.bot',false,false),",
+        "('public.bot_delivery',true,false)) ",
+        "SELECT relation FROM required WHERE to_regclass(relation) IS NULL ",
+        "OR NOT has_table_privilege(to_regclass(relation), 'SELECT') ",
+        "OR (needs_insert AND NOT has_table_privilege(to_regclass(relation), 'INSERT')) ",
+        "OR (needs_update AND NOT has_table_privilege(to_regclass(relation), 'UPDATE')) ",
+        "UNION ALL SELECT 'public.msg_journal_c2g_member_rejoin_intent.journal_position' ",
+        "WHERE NOT COALESCE((SELECT has_column_privilege(a.attrelid,a.attnum,'UPDATE') ",
+        "FROM pg_attribute a WHERE a.attrelid=to_regclass('public.msg_journal_c2g_member_rejoin_intent') ",
+        "AND a.attname='journal_position' AND a.attnum > 0 AND NOT a.attisdropped), false) ",
+        "UNION ALL SELECT 'public.fn_msg_journal_c2g_current_member(bigint,bigint)' ",
+        "WHERE NOT COALESCE(has_function_privilege(",
+        "to_regprocedure('public.fn_msg_journal_c2g_current_member(bigint,bigint)'),'EXECUTE'), false) ",
+        "UNION ALL SELECT 'public.fn_msg_journal_c2g_project_member_alias' ",
+        "WHERE NOT COALESCE(has_function_privilege(",
+        "to_regprocedure('public.fn_msg_journal_c2g_project_member_alias(bigint,bigint,bigint,bigint,text,text)'),'EXECUTE'), false) ",
+        "UNION ALL SELECT 'public.channel_admin_notice_revision_seq' ",
+        "WHERE NOT COALESCE(has_sequence_privilege(",
+        "to_regclass('public.channel_admin_notice_revision_seq'),'USAGE'), false) ",
+        "UNION ALL SELECT 'public.group_edit_revision_seq' ",
+        "WHERE NOT COALESCE(has_sequence_privilege(",
+        "to_regclass('public.group_edit_revision_seq'),'USAGE'), false) ",
+        "UNION ALL SELECT 'public.group.group_edit_revision' ",
+        "WHERE NOT EXISTS (SELECT 1 FROM pg_attribute a ",
+        "WHERE a.attrelid=to_regclass('public.\"group\"') AND a.attname='group_edit_revision' ",
+        "AND a.attnum > 0 AND NOT a.attisdropped ",
+        "AND has_column_privilege(a.attrelid,a.attnum,'SELECT')) ",
+        "UNION ALL SELECT expected.trigger_name FROM (VALUES ",
+        "('public.\"group\"','trg_msg_journal_c2g_group_fence'), ",
+        "('public.channel','trg_msg_journal_c2g_channel_binding_fence')) AS expected(rel,trigger_name) ",
+        "WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t ",
+        "WHERE t.tgrelid=to_regclass(expected.rel) AND t.tgname=expected.trigger_name ",
+        "AND t.tgenabled IN ('O','A') ",
+        "AND t.tgfoid=to_regprocedure('public.fn_msg_journal_c2g_control_fence()')) ",
+        "UNION ALL SELECT 'public.group_schedule_remind.' || required_column ",
+        "FROM unnest(ARRAY['journal_reserved_at','journal_registered_at']) required_column ",
+        "WHERE NOT EXISTS (SELECT 1 FROM pg_attribute a ",
+        "WHERE a.attrelid=to_regclass('public.group_schedule_remind') AND a.attname=required_column ",
+        "AND a.attnum > 0 AND NOT a.attisdropped ",
+        "AND has_column_privilege(a.attrelid,a.attnum,'SELECT') ",
+        "AND has_column_privilege(a.attrelid,a.attnum,CASE required_column ",
+        "WHEN 'journal_reserved_at' THEN 'INSERT' ELSE 'UPDATE' END)) ",
+        "ORDER BY relation">>,
+    case do_rpc(Node, Args, elib_pg, query, [Sql, []]) of
+        {ok, []} ->
+            io:format("PG30_SCHEMA=OK~n", []),
+            handle_c2g_cutover(Node, Args, check);
+        {ok, Missing} ->
+            Relations = [Name || #{<<"relation">> := Name} <- Missing],
+            io:format(standard_error, "PG30_SCHEMA=ERROR missing_or_unreadable=~p~n", [Relations]),
+            halt(1);
+        _ ->
+            io:format(standard_error, "PG30_SCHEMA=ERROR pg_unavailable~n", []),
+            halt(1)
+    end.
+
+handle_c2g_history_repair(#{group_id := Gid} = Args) when is_integer(Gid), Gid > 0 ->
+    {ok, Node} = connect_node(Args),
+    Deleted = repair_c2g_history_batches(Node, Args, Gid, tombstones, 0),
+    Archived = repair_c2g_history_batches(Node, Args, Gid, archive, 0),
+    io:format("C2G_HISTORY_REPAIR=OK group=~B tombstones=~B archived=~B~n", [Gid, Deleted, Archived]),
+    halt(0);
+handle_c2g_history_repair(_) ->
+    io:format(standard_error, "C2G_HISTORY_REPAIR=ERROR invalid_group_id~n", []),
+    halt(1).
+
+repair_c2g_history_batches(Node, Args, Gid, Phase, Total) ->
+    case repair_c2g_history_batch(Node, Args, Gid, Phase) of
+        {ok, 0} -> Total;
+        {ok, Count} when is_integer(Count), Count > 0 ->
+            repair_c2g_history_batches(Node, Args, Gid, Phase, Total + Count);
+        {error, Reason} ->
+            io:format(standard_error,
+                "C2G_HISTORY_REPAIR=ERROR group=~B phase=~p completed=~B reason=~p~n",
+                [Gid, Phase, Total, Reason]),
+            halt(1)
+    end.
+
+repair_c2g_history_batch(Node, Args, Gid, tombstones) ->
+    case do_rpc(Node, Args, msg_s2c_delete_repo, repair_c2g_tombstone_batch, [Gid, 100]) of
+        {ok, Fixed, _Removed} -> {ok, Fixed};
+        Other -> {error, Other}
+    end;
+repair_c2g_history_batch(Node, Args, Gid, archive) ->
+    case do_rpc(Node, Args, msg_archive_repo, repair_c2g_archive_batch, [Gid, 100]) of
+        {ok, _} = Result -> Result;
+        Other -> {error, Other}
+    end.
+
+handle_c2g_cutover(Args, Mode) ->
+    {ok, Node} = connect_node(Args),
+    handle_c2g_cutover(Node, Args, Mode).
+
+handle_c2g_cutover(Node, Args, Mode) ->
+    case do_rpc(Node, Args, application, get_env, [imboy, journal_lease_tenant]) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            check_c2g_cutover_page(Node, Args, Tenant, Mode, 0, 0);
+        _ ->
+            io:format(standard_error, "C2G_CUTOVER=ERROR tenant_unavailable~n", []),
+            halt(1)
+    end.
+
+check_c2g_cutover_page(Node, Args, Tenant, Mode, Cursor, Count) ->
+    Sql = <<"SELECT g.id AS group_id, j.cutover_epoch, j.pg_high_water_seq, ",
+        "COALESCE(g.scope='personal' AND g.workspace_id IS NULL,false) AS personal_scope ",
+        "FROM public.\"group\" g LEFT JOIN public.msg_journal_c2g_cutover j ON j.group_id=g.id ",
+        "WHERE g.id>$1 AND g.status=1 AND g.e2ee_mode=0 ",
+        "AND NOT EXISTS (SELECT 1 FROM public.channel c WHERE c.discussion_group_id=g.id) ",
+        "ORDER BY g.id LIMIT 100">>,
+    case do_rpc(Node, Args, elib_pg, query, [Sql, [Cursor]]) of
+        {ok, []} ->
+            io:format("C2G_CUTOVER=OK groups=~B~n", [Count]),
+            halt(0);
+        {ok, Rows} ->
+            lists:foreach(fun(Row) -> handle_c2g_cutover_group(Node, Args, Tenant, Mode, Row) end, Rows),
+            #{<<"group_id">> := Next} = lists:last(Rows),
+            check_c2g_cutover_page(Node, Args, Tenant, Mode, Next, Count + length(Rows));
+        _ ->
+            io:format(standard_error, "C2G_CUTOVER=ERROR pg_unavailable cursor=~B~n", [Cursor]),
+            halt(1)
+    end.
+
+handle_c2g_cutover_group(Node, Args, Tenant, check, Row) ->
+    check_c2g_cutover_group(Node, Args, Tenant, Row);
+handle_c2g_cutover_group(Node, Args, Tenant, backfill, #{<<"group_id">> := Gid} = Row) ->
+    Fence = case Row of
+        #{<<"cutover_epoch">> := Epoch} when is_integer(Epoch) ->
+            Row;
+        _ ->
+            case do_rpc(Node, Args, msg_journal_c2g_cutover_repo, prepare, [Gid]) of
+                {ok, Prepared} -> maps:merge(Row, Prepared);
+                _ -> c2g_backfill_failed(Gid, prepare_failed)
+            end
+    end,
+    #{<<"cutover_epoch">> := FenceEpoch} = Fence,
+    case do_rpc(Node, Args, msg_journal_c2g_cutover_repo, activate, [Gid, FenceEpoch, 5000]) of
+        {ok, _} -> check_c2g_cutover_group(Node, Args, Tenant, Fence);
+        _ -> c2g_backfill_failed(Gid, activation_unverified)
+    end.
+
+c2g_backfill_failed(Gid, Reason) ->
+    io:format(standard_error, "C2G_CUTOVER=ERROR ~p group=~B~n", [Reason, Gid]),
+    halt(1).
+
+check_c2g_cutover_group(Node, Args, Tenant, #{<<"group_id">> := Gid,
+        <<"cutover_epoch">> := Epoch, <<"pg_high_water_seq">> := HighWater,
+        <<"personal_scope">> := PersonalScope})
+  when is_integer(Epoch), is_integer(HighWater) ->
+    Partition = <<"c2g:", (integer_to_binary(Gid))/binary>>,
+    case do_rpc(Node, Args, imboy_journal, partition_cutover, [Partition, 5000]) of
+        {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch, legacy_high_water_seq := HighWater}}, _} ->
+            check_personal_group_scope(Node, Args, Tenant, Gid, Epoch, PersonalScope);
+        _ ->
+            io:format(standard_error, "C2G_CUTOVER=ERROR ra_ownership_unverified group=~B~n", [Gid]),
+            halt(1)
+    end;
+check_c2g_cutover_group(_Node, _Args, _Tenant, #{<<"group_id">> := Gid}) ->
+    io:format(standard_error, "C2G_CUTOVER=ERROR pg_fence_missing group=~B~n", [Gid]),
+    halt(1).
+
+
+check_personal_group_scope(_Node, _Args, _Tenant, _Gid, _Epoch, false) ->
+    ok;
+check_personal_group_scope(Node, Args, Tenant, Gid, Epoch, true) ->
+    case do_rpc(Node, Args, imboy_journal, personal_group_scope_ready, [Tenant, Gid, Epoch, 5000]) of
+        {ok, {ok, true}, _} -> ok;
+        _ -> c2g_backfill_failed(Gid, personal_scope_unverified)
+    end.
+
 
 %% ---------------------------------------------------------------------------
 %% Diagnose handlers

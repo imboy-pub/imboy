@@ -1009,6 +1009,11 @@ start_candidate() {
   ssh_exec "cd '$RELEASE_DIR' && $PROD_ENV_LOAD && IMBOYENV=pro IMBOY_AUTO_MIGRATE='$START_AUTO_MIGRATE' HTTP_PORT='$port' IMBOY_HTTP_PORT='$port' IMBOY_E2EE_MODE='$E2EE_MODE' IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE' $identity_env ./bin/imboy daemon"
 }
 
+check_candidate_pg30_pretraffic() {
+  ssh_exec "cd '$RELEASE_DIR' && IMBOY_CTL_NODE='${NODE_NAME}@${NODE_HOST}' IMBOY_CTL_COOKIE='${COOKIE}' escript bin/imboy_ctl db pg30-pretraffic-check" \
+    || fail "PG30 Ra 版本、表结构、权限或 C2G 接管覆盖检查失败，拒绝切流。"
+}
+
 switch_nginx() {
   local from_port=$1 to_port=$2
   ssh_exec "
@@ -1050,6 +1055,26 @@ switch_nginx() {
   "
 }
 
+release_health_contract() {
+  local port=$1 header=$2 response status version
+  # HTTP 503 may still carry the running code's projection contract.
+  response=$(ssh_capture "curl --silent --show-error --max-time 4 -i http://127.0.0.1:$port/healthz") || return 1
+  status=$(printf '%s\n' "$response" | awk 'NR == 1 && $1 ~ /^HTTP\// {print $2}')
+  [[ "$status" == 200 || "$status" == 503 ]] || return 1
+  version=$(printf '%s\n' "$response" | awk -v header="$header:" '
+    /^\r?$/ {exit}
+    tolower($1) == header {
+      if (NF != 2) print "invalid"; else {gsub(/\r/, "", $2); print $2}
+    }
+  ')
+  if [[ -z "$version" ]]; then
+    [[ "$status" == 200 && "$response" == *'"status":"ok"'* ]] || return 1
+    version=0
+  fi
+  [[ "$version" =~ ^[0-9]{1,4}$ ]] || return 1
+  printf '%s\n' "$version"
+}
+
 if [ "$ROLLBACK" -eq 1 ]; then
   log "回滚模式 / Rollback mode"
   if ! CUR="$(probe_nginx_color)"; then
@@ -1062,10 +1087,25 @@ if [ "$ROLLBACK" -eq 1 ]; then
   esac
 
   # 切之前必须确认目标色真的能服务 —— 切到一个死节点上比不回滚更糟。
-  # 这里不校验版本：回滚的目标本来就是**旧**版本。
+  # 允许回切旧应用版本，群控制事件兼容性由下方独立核对。
   ssh_exec "curl -fsS --max-time 3 \"http://127.0.0.1:$RB_PORT/healthz\" | grep -q '\"status\":\"ok\"'" \
     || fail "目标色 $RB_COLOR (port=$RB_PORT) 不健康或未运行，拒绝回滚 / rollback target not healthy。
-  若当初部署时设了 IMBOY_DEPLOY_STOP_OLD=true，旧节点已被停止，需先手工启动它。"
+  目标槽未运行时，先核验其安装包支持当前 Journal 与 S2C 归档契约，再按维护流程处理。"
+
+  CURRENT_GROUP_CONTROL=$(release_health_contract "$CUR_PORT" x-imboy-journal-group-control) \
+    || fail "无法确认当前槽的 Journal 群控制契约，拒绝回滚"
+  TARGET_GROUP_CONTROL=$(release_health_contract "$RB_PORT" x-imboy-journal-group-control) \
+    || fail "无法确认目标槽的 Journal 群控制契约，拒绝回滚"
+  # Ra can negotiate v39 before Nginx switches. The active Backend marker
+  # alone cannot identify the effective Ra version during that interval.
+  if (( 10#$TARGET_GROUP_CONTROL < 40 || 10#$TARGET_GROUP_CONTROL < 10#$CURRENT_GROUP_CONTROL )); then
+    fail "目标槽无法处理当前 Journal 群控制事件，拒绝回滚"
+  fi
+  TARGET_S2C_ARCHIVE=$(release_health_contract "$RB_PORT" x-imboy-s2c-archive-contract) \
+    || fail "无法确认回滚槽的 S2C 归档契约，拒绝回滚"
+  if (( 10#$TARGET_S2C_ARCHIVE != 1 )); then
+    fail "回滚槽无法安全消费 WAL S2C 待归档记录，拒绝回滚"
+  fi
 
   ssh_exec "
     : imboy-nginx-rollback
@@ -1176,6 +1216,13 @@ if [ "$CURRENT_COLOR" != none ]; then
       || fail "无法读取活动实例 TSID 身份，拒绝启动并行 writer"
   fi
 fi
+if [ "$CURRENT_COLOR" != none ] && [ "$OFFLINE_UPGRADE" -eq 0 ]; then
+  ACTIVE_S2C_ARCHIVE=$(release_health_contract "$OLD_PORT" x-imboy-s2c-archive-contract) \
+    || fail "无法确认活动槽的 S2C 归档契约，拒绝启动并行 worker"
+  if (( 10#$ACTIVE_S2C_ARCHIVE != 1 )); then
+    fail "活动槽无法安全消费 WAL S2C 待归档记录，请使用 api --offline 维护升级"
+  fi
+fi
 if [ "$UPGRADE_PENDING" -eq 1 ] && [ "$OLD_NODE_STOPPED" -eq 0 ] && [ "$ACTIVE_DIR" != "$RELEASE_DIR" ]; then
   fail "维护期间原节点重新启动，请暂停自动拉起并停止该节点"
 fi
@@ -1246,6 +1293,7 @@ if ssh_exec "[ -d '$RELEASE_DIR' ]"; then
         wait_for_health "$OLD_PORT" "$VSN" \
           && [ "$(find_running_release_for_port "$OLD_PORT")" = "$RELEASE_DIR" ] \
           || fail "已切流候选健康或进程归属核验失败"
+        check_candidate_pg30_pretraffic
         switch_nginx "$UPGRADE_FROM_PORT" "$OLD_PORT" || fail "续跑时 Nginx 切流失败"
         TRAFFIC_SWITCHED=1
         ssh_exec "rm -- '$UPGRADE_MARKER'" || fail "维护升级状态未能清除"
@@ -1421,6 +1469,7 @@ ssh_exec "
   test -f '$BUILD_OUTPUT_DIR/imboy/releases/$VSN/sys.config'
   mkdir -p '$RELEASE_DIR'
   cp -a '$BUILD_OUTPUT_DIR/imboy/.' '$RELEASE_DIR/'
+  install -m 0755 '$PROJECT_DIR/scripts/imboy_ctl' '$RELEASE_DIR/bin/imboy_ctl'
   REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
   # 解包后覆盖 http_port（tarball 内含旧值，必须在这里改）
   sed -i \"s/{http_port,[ ]*[0-9]\\+}/{http_port, $APP_PORT}/\" \"\$REL_VSN_DIR/sys.config\"
@@ -1536,6 +1585,8 @@ fi
 # 6️⃣ 切换 Nginx upstream / Switch Nginx upstream
 # 首次部署必须预置蓝/绿 upstream。无法证明切流完成时 fail-closed，禁止成功后再要求手工补配置。
 # =============================================================================
+check_candidate_pg30_pretraffic
+
 phase "切流与旧节点停止"
 if [ -n "$OLD_PORT" ]; then
   log "切换 Nginx: $OLD_PORT → $APP_PORT..."

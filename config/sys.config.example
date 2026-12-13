@@ -26,6 +26,9 @@
         %% 实验性单聊 RTC Journal 路径。启用时入房请求必须通过客户端 HMAC。
         %% 由部署注入签名密钥，键为 {Pkg, ClientOS, SignKeyVersion}，值为至少 32 字节 binary。
         {journal_rtc_http_signing_keys, #{}},
+        %% Provision native signing keys on every node that must accept HTTP/WS without PostgreSQL.
+        %% {Package, ClientOS, KeyVersion} => binary key (minimum 32 bytes); rotate with a new version.
+        {journal_native_http_signing_keys, #{}},
         {projector_callback, msg_journal_c2c_projector_callback},
         {projector_poll_interval_ms, 1000},
         {projector_max_poll_interval_ms, 30000},
@@ -424,6 +427,10 @@
         {drain_timeout_ms, 5000},
         {readyz_take_conn_timeout_ms, 2000},
         {readyz_query_timeout_ms, 2000},
+        %% Use a separate PostgreSQL login for Journal group role projection.
+        %% Grant the login membership in imboy_journal_role_projector only.
+        %% Keep that membership off the app login.
+        %% {journal_role_pg_conf, #{username => "imboy_role_projection", password => "<secret>"}},
         {pg_conf, #{
             name => pgsql,
             max_count => 80,
@@ -909,6 +916,8 @@
             {ops_weekly_report, "0 9 * * 1", {ops_report_logic, run_weekly_report, []}},
             %% R18：日程提醒派发（每分钟扫 pending；claim CAS 幂等，多 worker 安全）
             {group_schedule_remind, "* * * * *", {group_schedule_logic, process_reminders, []}},
+            {journal_reminder_recovery, "* * * * *", {msg_journal_s2c_notice, recover_reminder_holds, []}},
+            {journal_reminder_register, "* * * * *", {msg_journal_s2c_notice, register_scheduled_reminders, []}},
             %% G3/Q09：推送过期 token 定期清理。把超过 N 天未更新的不活跃
             %% token 行翻转为 status=0（不物理删除），补齐 cleanup_inactive_tokens
             %% 的生产挂载点（此前仅 provider 404/410/1003 被动下线）。

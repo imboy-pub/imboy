@@ -1014,14 +1014,14 @@ imboy_native_base_config() {
         {rates, [
             {refreshtoken_minute, 11, per_minute},
             {refreshtoken_second, 5, per_second},
-            {throttle_ws_minute, 22, per_minute},
-            {throttle_ws_second, 10, per_second},
+            {throttle_ws_minute, 60, per_minute},
+            {throttle_ws_second, 20, per_second},
             % 3 秒 1次
             {three_second_once, 1, 3000},
             {per_hour_once, 1, per_hour},
             {per_minute_once, 1, per_minute},
             % 每用户每分钟 API 调用上限（活跃 IM 客户端列表/历史/离线分页
-            % 一轮就是十几个请求，原 120 偏紧致业务页频繁 429，2026-10 放宽至 3000）
+            % 一轮就是十几个请求，与启动缺省保持一致）
             {api_per_user, 30000, per_minute},
             % 每用户每秒 API 突发上限：与分钟桶串联，挡住固定分钟窗口
             % 边界处的请求突刺（中间件 throttle_middleware 双桶检查）
@@ -1029,8 +1029,10 @@ imboy_native_base_config() {
             % Widget 接入面：每 IP 每分钟请求上限（bootstrap/消息/SSE 共享；
             % 访客无 UID 恒按 IP；代码级缺省同值，CSB-03）
             {cs_widget_per_ip, 300, per_minute},
+            {webrtc_per_user, 480, per_minute},
             % 每用户每分钟消息发送上限
-            {msg_per_user, 60, per_minute},
+            {msg_per_user, 240, per_minute},
+            {device_ack_per_user, 1200, per_minute},
             % 密钥上报：每用户每小时最多 200 次
             {e2ee_report_key, 200, per_hour},
             % 加密密钥备份：每用户每小时最多 200 次（put/delete 共享）

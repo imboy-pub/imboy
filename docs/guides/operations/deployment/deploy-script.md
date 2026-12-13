@@ -26,12 +26,7 @@
 ### 回滚（紧急回滚 = nginx 切回旧色节点）
 
 ```bash
-# 方式 1：脚本回滚（推荐，切 nginx 指向旧节点）
 bash scripts/imboy-deploy.sh rollback
-
-# 方式 2：手动回滚（脚本不可用时）
-ssh -p $SERVER_PORT $SERVER_USER@$SERVER_HOST \
-  "sed -i 's/9801/9800/' /path/to/nginx.conf && nginx -s reload"
 ```
 
 前提：旧节点仍在运行（`DEPLOY_STOP_OLD=false`，或手动重启旧版本目录，见
@@ -224,15 +219,32 @@ CS_SMOKE_SHOP_ORIGIN=https://shop.example.com # smoke 用的宿主页 origin（�
 新版本出现问题时：
 
 ```bash
-# 方式 1：脚本回滚（切 nginx 指向旧节点）
 bash scripts/imboy-deploy.sh rollback
-
-# 方式 2：手动回滚
-ssh -p $SERVER_PORT $SERVER_USER@$SERVER_HOST \
-  "sed -i 's/9801/9800/' /path/to/nginx.conf && nginx -s reload"
 ```
 
 > 回滚要求旧节点仍在运行，即 `DEPLOY_STOP_OLD=false` 或手动停的旧节点未被清理。
+
+脚本先检查目标槽健康，再核对 Journal 群控制和 S2C 归档契约。目标槽的群控制
+契约至少为 40，且须覆盖当前槽的版本。S2C 归档契约 1 覆盖本候选已接管的
+WAL 通知 action 和有效载荷格式。将来新增旧 worker 无法识别的 WAL 通知时，
+必须同时更新归档契约和升级门禁。
+
+活动槽缺少该归档契约时，应安排 `api --offline` 维护升级，先停止旧 worker。
+若兼容性检查失败，发布脚本拒绝并行启动或回切。
+
+应用切流保留数据库结构。若需要单独回退迁移 329，先停止群重入写入及其投影，
+再在目标库使用只读会话核对：
+
+```sql
+SELECT version, dirty FROM public.schema_migrations;
+SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has_rejoin_intent,
+       EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin) AS has_rejoin_projection;
+```
+
+任何一列重入检查为 true、查询失败或迁移状态为 dirty 时，停止 schema 回退，
+保留当前结构并采用兼容版本修复。两个重入检查均为 false 只是迁移 329 的前置条件，
+还需核对目标版本与有效 Ra 机器契约。迁移器在执行 down SQL 前会标记 dirty，
+因此不要用试跑 down 代替预检。
 
 ---
 
@@ -313,16 +325,9 @@ curl -fsSL https://bun.sh/install | bash
 ✗ 旧节点 (port=9800) 未在运行，无法回滚
 ```
 
-旧节点已被停止，需要手动启动旧版本目录下的节点：
-
-```bash
-# 找到旧版本目录
-ls /usr/local/imboy-*
-# 启动旧节点
-/usr/local/imboy-OLD_VERSION/bin/imboy daemon
-# 然后再执行脚本回滚
-bash scripts/imboy-deploy.sh rollback
-```
+先核验目标安装包能消费当前 Journal 事件及共享待归档队列中的 WAL 通知，
+再按维护流程启动已确认兼容的版本。旧节点启动时就会领取共享队列中的记录，
+兼容性核验必须早于启动。
 
 ---
 

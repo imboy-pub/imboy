@@ -129,6 +129,7 @@ Authorization: Bearer <api_token>
 
 {
   "to_uid": "200",
+  "msg_id": "0198d4e2-69c3-7dd7-83d0-d543b948ab66",
   "msg_type": "text",
   "payload": { "text": "你好，这是 Bot 的回复" }
 }
@@ -139,14 +140,16 @@ Authorization: Bearer <api_token>
 ```json
 {
   "errcode": 0,
-  "data": { "msg_id": "m1234567890" }
+  "data": { "msg_id": "0198d4e2-69c3-7dd7-83d0-d543b948ab66", "conv_seq": 27 }
 }
 ```
 
 **防护规则**：
 
 - **限流**：`agent_rate_limiter` 以 bot_id 为 scope 限流，超限返回错误
-- **会话前置校验**：仅允许回复与 Bot 有过消息往来的用户（`msg_c2c` 双向任一即算，Telegram started-chat 范式）。用户未先发起对话时返回「用户未与 Bot 建立会话，不可主动发送」——防止 Bot 骚扰任意用户
+- **会话授权**：只允许发送给与 Bot 有既往单聊记录且当前有权通信的用户，任一方向的正式历史消息均可证明有往来。
+- **单聊重试**：需要自动重试时，首次请求传入调用方生成的 UUIDv7 `msg_id`。重试时复用该 ID、收件人、消息类型和正文。相同请求返回相同的会话序号，复用 ID 发送不同内容返回 HTTP 409。省略 `msg_id` 时由服务端生成。
+- **提交确认**：成功响应表示消息已提交到 WAL。HTTP 503 可重试。停库期间发送要求首次授权及会话接管均已完成。
 
 ### 管理端点（用户 JWT 认证）
 
