@@ -724,7 +724,8 @@ origin_channel(C, _State) ->
             exec(C, [
                 <<
                     "INSERT INTO enterprise_message_origin (id, conversation_kind,"
-                    " organization_id, application_id, sender_kind, msg_row_id, msg_id)"
+                    " organization_id, application_id, sender_kind, msg_row_id, msg_id,"
+                    " origin_kind)"
                     " VALUES (993900001, 'bogus', "
                 >>,
                 integer_to_binary(?ORG_A),
@@ -732,7 +733,7 @@ origin_channel(C, _State) ->
                 integer_to_binary(maps:get(application_id, Ctx)),
                 <<", 'application', ">>,
                 integer_to_binary(RowId),
-                <<", 'bogus-msg')">>
+                <<", 'bogus-msg', 'enterprise_application')">>
             ]),
             no_constraint_violation
         catch

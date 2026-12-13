@@ -22,7 +22,13 @@
 -define(F05_GID, 9876541).
 -define(F05_UID, 98765001).
 -define(F05_SENDER, 98765002).
--define(F05_CREATED_AT, <<"2026-10-07T02:00:00Z">>).
+
+%% msg_c2g_timeline 是带 30 天保留策略的 hypertable：落库时间早于保留期的行会被
+%% TimescaleDB 保留任务删掉，而应用启动会唤醒调度器、到期任务在首个连接后约 2 秒
+%% 运行（2026-12-13 实测：固定日期夹具在 i2 用例中途被清，mark_read 返回 {ok, []}）。
+%% 夹具时间取「昨天」，始终落在保留期内。
+f05_created_at() ->
+    elib_dt:to_rfc3339(erlang:system_time(millisecond) - 86400000, millisecond).
 
 %% ===================================================================
 %% fixture
@@ -51,17 +57,19 @@ setup_fixture() ->
     ok.
 
 %% 插入一条群消息（正文 + 收件人 timeline 行；发送者默认他人）
+%% 两行共用同一个 created_at：未读/已读查询按 m.created_at = tl.created_at 关联。
 -spec insert_msg(binary(), integer(), integer()) -> ok.
 insert_msg(MsgId, FromId, Seq) ->
+    CreatedAt = f05_created_at(),
     {ok, _} = elib_pg:execute(
         <<"INSERT INTO msg_c2g (id, from_id, to_id, msg_id, msg_type, payload, created_at) ",
             "VALUES ($1, $2, $3, $4, 'text', '{\"content\":\"f05\"}', $5)">>,
-        [98010000 + Seq, FromId, ?F05_GID, MsgId, ?F05_CREATED_AT]
+        [98010000 + Seq, FromId, ?F05_GID, MsgId, CreatedAt]
     ),
     {ok, _} = elib_pg:execute(
         <<"INSERT INTO msg_c2g_timeline (msg_id, to_uid, to_gid, created_at, conv_seq) ",
             "VALUES ($1, $2, $3, $4, $5)">>,
-        [MsgId, ?F05_UID, ?F05_GID, ?F05_CREATED_AT, Seq]
+        [MsgId, ?F05_UID, ?F05_GID, CreatedAt, Seq]
     ),
     ok.
 
@@ -382,17 +390,17 @@ i3_offline_retrieval_after_peer_device_ack_test_() ->
             ?assert(lists:member(<<"f05m1">>, GotIds)),
             ?assert(lists:member(<<"f05m2">>, GotIds)),
 
-            %% 设备 A 走 REST offline_ack（批量离线确认）——不得删行
-            {ok, Payload} = messaging_logic:offline_ack(
+            %% 设备 A 走 REST offline_ack（批量离线确认）：C2G 设备送达回执必须带
+            %% Journal 设备权限（WS device_ack 通道），REST 入口一律拒绝——这条路径
+            %% 因此既不删行也不置送达标记，f05m2 保持未确认。
+            {error, <<"journal_device_authority_required">>} = messaging_logic:offline_ack(
                 ?F05_UID, <<"c2g">>, [<<"f05m1">>, <<"f05m2">>], <<"f05_did_a">>
             ),
-            ?assertEqual(1, maps:get(<<"processed_count">>, Payload)),
-            {ok, Replay} = messaging_logic:offline_ack(
+            {error, <<"journal_device_authority_required">>} = messaging_logic:offline_ack(
                 ?F05_UID, <<"c2g">>, [<<"f05m1">>, <<"f05m2">>], <<"f05_did_b">>
             ),
-            ?assertEqual(0, maps:get(<<"processed_count">>, Replay)),
             ?assertEqual(true, timeline_client_ack(<<"f05m1">>)),
-            ?assertEqual(true, timeline_client_ack(<<"f05m2">>)),
+            ?assertEqual(false, timeline_client_ack(<<"f05m2">>)),
 
             %% 设备 B 之后离线补拉仍完整取回
             {ok, Rows2} = msg_c2g_timeline_repo:list_by_uid(?F05_UID, <<"tl.msg_id">>, 10),

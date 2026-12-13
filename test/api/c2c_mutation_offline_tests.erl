@@ -54,9 +54,18 @@ mutation_page_and_device_ack_test() ->
         ReadEvent = Event#{payload => ReadBody},
         ok = meck:expect(imboy_journal, get_event, fun(_, _) -> {ok, {ok, ReadEvent}, leader} end),
         ok = meck:expect(imboy_journal, verify_c2c_mutation, fun(_, _) -> {ok, ok, leader} end),
+        %% The peer's replay hydrates the read sources from the WAL; none are
+        %% retained here, so the page carries the cursor only.
+        ok = meck:expect(imboy_journal, c2c_read_source_positions, fun(E, _) when E =:= ReadEvent ->
+            {ok, {ok, Partition, []}, leader}
+        end),
+        ok = meck:expect(imboy_journal, partition_cutover, fun(P, _) when P =:= Partition ->
+            {ok, {ok, #{journal_start_seq => 1, conv_start_seq => 1}}, leader}
+        end),
         {ok, #{<<"list">> := [#{<<"payload">> := ReadPayload}]}} =
             msg_journal_s2c_delete_offline:c2c_mutations(Auth, <<"wal:20">>, 1),
         ?assertMatch(#{<<"kind">> := <<"read">>, <<"msg_ids">> := [<<"target">>]}, ReadPayload),
+        ?assertEqual([], maps:get(<<"source_messages">>, ReadPayload)),
         ?assertEqual(
             nomatch, binary:match(iolist_to_binary(json:encode(ReadPayload)), <<"private-device">>)
         ),

@@ -80,16 +80,9 @@ publish_message_with_admin_role_succeeds_test_() ->
         {channel_subscription_ds, [
             {'list_unread_counts_by_channel', 1, fun(11) -> {ok, []} end}
         ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [2001, 2002], <<"channel_message">>, <<>>, null, BroadcastPayload, save
-            ) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, BroadcastPayload)),
-                ?assertEqual(<<"CHANNEL">>, maps:get(<<"type">>, BroadcastPayload)),
-                ?assertEqual(99, maps:get(<<"id">>, BroadcastPayload)),
-                ok
-            end}
-        ]}
+        %% channel_message 通知随消息写入在 DS 事务内暂存
+        %% （test/ds/channel_message_ds_tests），逻辑层不得再直接发送。
+        {msg_s2c_ds, direct_send_guard()}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
@@ -103,9 +96,11 @@ publish_message_with_admin_role_succeeds_test_() ->
 
             ?assertMatch({ok, _}, Result),
             {ok, Message} = Result,
+            ?assertEqual(1, meck:num_calls(channel_ds, publish_message, 5)),
             ?assertEqual(99, maps:get(<<"id">>, Message)),
             ?assertEqual(1001, maps:get(<<"author_id">>, Message)),
-            ?assertEqual(<<"hello"/utf8>>, maps:get(<<"content">>, Message))
+            ?assertEqual(<<"hello"/utf8>>, maps:get(<<"content">>, Message)),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
@@ -153,65 +148,6 @@ publish_message_creator_fallback_succeeds_test_() ->
             {ok, #{<<"id">> := 100}},
             channel_logic:publish_message(1001, ChannelIdBin, <<"first">>, <<"text">>, #{})
         )
-    end}.
-
-publish_message_with_admin_role_still_returns_ok_when_broadcast_crashes_test_() ->
-    ChannelIdBin = integer_to_binary(11),
-    MockConfigs = [
-        {moderation_business, [
-            {'inspect_channel', 4, fun(_, _, _, _) -> {queued, []} end},
-            %% do_publish_after_images 以真实 verdict 调 bind_version——直通。
-            {'bind_version', 2, fun(V, _) -> V end}
-        ]},
-        {channel_admin_ds, [
-            {'get_role', 2, fun(11, 1001) -> 2 end}
-        ]},
-        {channel_ds, [
-            {'find_by_id', 2, fun(_, _) -> #{<<"status">> => 1} end},
-            {'publish_message', 5, fun(11, 1001, <<"hello"/utf8>>, <<"text">>, #{}) ->
-                {ok, 109}
-            end},
-            {'subscriber_uids', 1, fun(11) -> [2001, 2002] end}
-        ]},
-        {channel_message_ds, [
-            {'find_by_id', 1, fun(109) ->
-                #{
-                    <<"id">> => 109,
-                    <<"channel_id">> => 11,
-                    <<"author_id">> => 1001,
-                    <<"content">> => <<"hello"/utf8>>,
-                    <<"msg_type">> => <<"text">>,
-                    <<"payload">> => <<"{}">>
-                }
-            end}
-        ]},
-        {channel_subscription_ds, [
-            {'list_unread_counts_by_channel', 1, fun(11) -> {ok, []} end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [2001, 2002], <<"channel_message">>, <<>>, null, BroadcastPayload, save
-            ) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, BroadcastPayload)),
-                erlang:error(mock_notify_crash)
-            end}
-        ]}
-    ],
-    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
-        ?_test(begin
-            Result = channel_logic:publish_message(
-                1001,
-                ChannelIdBin,
-                <<"hello"/utf8>>,
-                <<"text">>,
-                #{}
-            ),
-
-            ?assertMatch({ok, _}, Result),
-            {ok, Message} = Result,
-            ?assertEqual(109, maps:get(<<"id">>, Message)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
-        end)
     end}.
 
 publish_message_with_non_admin_role_fails_test_() ->
@@ -462,17 +398,17 @@ get_channel_by_custom_id_checks_subscription_when_admin_role_unexpected_test_() 
             {'get_role', 2, fun(11, 2002) -> {error, db_down} end}
         ]},
         {channel_subscription_ds, [
-            {'subscription_status', 2, fun(11, 2002) -> {ok, false} end}
+            {'subscription_status', 2, fun(_, _) ->
+                erlang:error(should_not_read_subscription_when_role_unavailable)
+            end}
         ]}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
             Result = channel_logic:get_channel_by_custom_id(<<"tech_daily">>, 2002),
-            ?assertMatch({ok, _}, Result),
-            {ok, Channel} = Result,
-            ?assertEqual(0, maps:get(user_role, Channel)),
-            ?assertEqual(false, maps:get(is_subscribed, Channel)),
-            ?assertEqual(1, meck:num_calls(channel_subscription_ds, subscription_status, 2))
+            %% 角色读取异常时 fail-closed：不把未知角色当访客继续拼订阅状态。
+            ?assertEqual({error, {503, <<"channel_role_unavailable">>}}, Result),
+            ?assertEqual(0, meck:num_calls(channel_subscription_ds, subscription_status, 2))
         end)
     end}.
 
@@ -689,53 +625,28 @@ update_channel_returns_error_when_reload_payload_not_map_test_() ->
         end)
     end}.
 
-delete_channel_success_still_returns_ok_when_notify_crashes_test_() ->
+delete_channel_succeeds_without_a_direct_notice_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
         {channel_admin_ds, [
             {'get_role', 2, fun(11, 1001) -> 3 end}
         ]},
         {channel_ds, [
-            {'subscriber_uids', 1, fun(11) -> [1001, 2002] end},
-            {'delete', 1, fun(11) -> {ok, 1} end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(0, [1001, 2002], <<"channel_deleted">>, <<>>, null, _Payload, save) ->
-                erlang:error(mock_notify_crash)
+            {'delete', 1, fun(11) -> {ok, 1} end},
+            %% channel_deleted 通知随删除事务在 DS 层暂存
+            %% （test/ds/channel_deleted_wal_tests），逻辑层不再查订阅者名单。
+            {'subscriber_uids', 1, fun(_) ->
+                erlang:error(should_not_lookup_subscribers_in_logic)
             end}
-        ]}
+        ]},
+        {msg_s2c_ds, direct_send_guard()}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
-            Result = channel_logic:delete_channel(1001, ChannelIdBin),
-            ?assertEqual(ok, Result),
+            ?assertEqual(ok, channel_logic:delete_channel(1001, ChannelIdBin)),
             ?assertEqual(1, meck:num_calls(channel_ds, delete, 1)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
-        end)
-    end}.
-
-delete_channel_success_still_returns_ok_when_notify_fails_test_() ->
-    ChannelIdBin = integer_to_binary(11),
-    MockConfigs = [
-        {channel_admin_ds, [
-            {'get_role', 2, fun(11, 1001) -> 3 end}
-        ]},
-        {channel_ds, [
-            {'subscriber_uids', 1, fun(11) -> [1001, 2002] end},
-            {'delete', 1, fun(11) -> {ok, 1} end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(0, [1001, 2002], <<"channel_deleted">>, <<>>, null, _Payload, save) ->
-                {error, notify_failed}
-            end}
-        ]}
-    ],
-    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
-        ?_test(begin
-            Result = channel_logic:delete_channel(1001, ChannelIdBin),
-            ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_ds, delete, 1)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(0, meck:num_calls(channel_ds, subscriber_uids, 1)),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
@@ -3224,63 +3135,30 @@ update_admin_role_creator_success_test_() ->
             {'get_role', 2, fun(11, 1001) -> 3 end},
             {'update_role', 3, fun(11, 2002, 2) -> {ok, 1} end}
         ]},
-        %% ENT-BE-01：成功路径新增治理通知，隔离真实 send（断言见专项用例）
-        {msg_s2c_ds, [
-            {'send', 7, fun(0, [2002], <<"channel_admin_role_updated">>, <<>>, null, _P, save) ->
-                ok
-            end}
-        ]}
+        %% ENT-BE-01 治理通知随角色写入在 DS 事务内暂存
+        %% （test/ds/channel_admin_notice_tests），逻辑层不再直接发送。
+        {msg_s2c_ds, direct_send_guard()}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
             Result = channel_logic:update_admin_role(1001, ChannelIdBin, 2002, 2),
 
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_admin_ds, update_role, 3))
+            ?assertEqual(1, meck:num_calls(channel_admin_ds, update_role, 3)),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
-%% ENT-BE-01 before-failing：admin 角色治理成功路径必须通知目标用户
-update_admin_role_creator_success_notifies_target_test_() ->
-    ChannelIdBin = integer_to_binary(11),
-    MockConfigs = [
-        {channel_admin_ds, [
-            {'get_role', 2, fun(11, 1001) -> 3 end},
-            {'update_role', 3, fun(11, 2002, 2) -> {ok, 1} end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [2002], <<"channel_admin_role_updated">>, <<>>, null, Payload, save
-            ) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ?assertEqual(2, maps:get(<<"role">>, Payload)),
-                ok
-            end}
-        ]}
-    ],
-    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
-        ?_test(begin
-            Result = channel_logic:update_admin_role(1001, ChannelIdBin, 2002, 2),
-
-            ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
-        end)
-    end}.
-
-add_admin_creator_success_notifies_new_admin_test_() ->
+add_admin_creator_success_does_not_send_the_notice_directly_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
         {channel_admin_ds, [
             {'get_role', 2, fun(11, 1001) -> 3 end},
             {'add', 1, fun(#{channel_id := 11, user_id := 2002, role := 2}) -> {ok, 1} end}
         ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(0, [2002], <<"channel_admin_added">>, <<>>, null, Payload, save) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ?assertEqual(2, maps:get(<<"role">>, Payload)),
-                ok
-            end}
-        ]}
+        %% channel_admin_added 随管理员写入在 DS 事务内暂存
+        %% （test/ds/channel_admin_notice_tests）。
+        {msg_s2c_ds, direct_send_guard()}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
@@ -3288,23 +3166,20 @@ add_admin_creator_success_notifies_new_admin_test_() ->
 
             ?assertEqual(ok, Result),
             ?assertEqual(1, meck:num_calls(channel_admin_ds, add, 1)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
-remove_admin_creator_success_notifies_removed_admin_test_() ->
+remove_admin_creator_success_does_not_send_the_notice_directly_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
         {channel_admin_ds, [
             {'get_role', 2, fun(11, 1001) -> 3 end},
             {'delete', 2, fun(11, 2002) -> {ok, 1} end}
         ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(0, [2002], <<"channel_admin_removed">>, <<>>, null, Payload, save) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ok
-            end}
-        ]}
+        %% channel_admin_removed 随管理员删除在 DS 事务内暂存
+        %% （test/ds/channel_admin_notice_tests）。
+        {msg_s2c_ds, direct_send_guard()}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
@@ -3312,44 +3187,32 @@ remove_admin_creator_success_notifies_removed_admin_test_() ->
 
             ?assertEqual(ok, Result),
             ?assertEqual(1, meck:num_calls(channel_admin_ds, delete, 2)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
+
+%% remove_subscriber 的数据事务（加锁→删订阅→撤讨论权益→计数）在
+%% test/ds/channel_ds_tests 断言；channel_ds:unsubscribe 与这里同走
+%% remove_subscription/3。本层只验证逻辑对 DS 结果的处理。
 
 remove_subscriber_admin_success_updates_counter_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
-        {elib_pg, [
-            {'with_tx', 1, fun commit_cache_tx/1},
-            {'after_commit', 3, fun record_cache_commit/3}
-        ]},
         {channel_admin_ds, [
             {'get_role', 2, fun
                 (11, 1001) -> 2;
                 (11, 2002) -> 1
-            end}
-        ]},
-        {channel_subscription_ds, [
-            {'delete', 3, fun(fake_conn, 11, 2002) ->
-                ?assertEqual(1, meck:num_calls(channel_ds, lock_discussion_tx, 2)),
-                {ok, 1}
+            end},
+            {get_role_tx, 3, fun
+                (fake_conn, 11, 1001) -> 2;
+                (fake_conn, 11, 2002) -> 1
             end}
         ]},
         {channel_ds, [
-            {lock_discussion_tx, 2, fun(fake_conn, 11) -> 11 end},
-            {revoke_discussion_tx, 3, fun(fake_conn, 11, 2002) ->
-                ?assertEqual(1, meck:num_calls(channel_subscription_ds, delete, 3)),
-                ok
-            end},
-            {'increment_subscribers', 3, fun(fake_conn, 11, -1) -> {ok, 1} end}
-        ]},
-        {imboy_cache, [
-            {'invalidate', 1, fun(Key) ->
-                case Key of
-                    {channel_subs, 11} -> ok;
-                    {channel, 11} -> ok;
-                    _ -> erlang:error({unexpected_cache_key, Key})
-                end
+            {'remove_subscription', 3, fun(11, 2002, Validate) ->
+                %% 逻辑层传入的事务内复核：角色未变时放行
+                ok = Validate(fake_conn),
+                changed
             end}
         ]},
         %% ENT-BE-01 before-failing：踢出成功（changed）必须通知被踢用户
@@ -3366,10 +3229,7 @@ remove_subscriber_admin_success_updates_counter_test_() ->
             Result = channel_logic:remove_subscriber(1001, ChannelIdBin, 2002),
 
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_subscription_ds, delete, 3)),
-            ?assertEqual(1, meck:num_calls(channel_ds, revoke_discussion_tx, 3)),
-            ?assertEqual(1, meck:num_calls(channel_ds, increment_subscribers, 3)),
-            ?assertEqual(2, meck:num_calls(imboy_cache, invalidate, 1)),
+            ?assertEqual(1, meck:num_calls(channel_ds, remove_subscription, 3)),
             ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
@@ -3377,41 +3237,20 @@ remove_subscriber_admin_success_updates_counter_test_() ->
 remove_subscriber_is_idempotent_when_target_already_inactive_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
-        {elib_pg, [
-            {'with_tx', 1, fun commit_cache_tx/1},
-            {'after_commit', 3, fun record_cache_commit/3}
-        ]},
         {channel_admin_ds, [
             {'get_role', 2, fun
                 (11, 1001) -> 2;
                 (11, 2002) -> 1
-            end}
-        ]},
-        {channel_subscription_ds, [
-            {'delete', 3, fun(fake_conn, 11, 2002) ->
-                ?assertEqual(1, meck:num_calls(channel_ds, lock_discussion_tx, 2)),
-                {ok, 0}
+            end},
+            {get_role_tx, 3, fun
+                (fake_conn, 11, 1001) -> 2;
+                (fake_conn, 11, 2002) -> 1
             end}
         ]},
         {channel_ds, [
-            {lock_discussion_tx, 2, fun(fake_conn, 11) -> locked end},
-            {revoke_discussion_tx, 3, fun(fake_conn, 11, 2002) ->
-                ?assertEqual(1, meck:num_calls(channel_subscription_ds, delete, 3)),
-                ok
-            end},
-            {'increment_subscribers', 3, fun(_, _, _) ->
-                erlang:error(should_not_increment_subscribers)
-            end},
-            {'lock_discussion_tx', 2, fun(_Conn, _Cid) -> 11 end},
-            {'revoke_discussion_tx', 3, fun(_Conn, _Cid, _Uid) -> ok end}
-        ]},
-        {imboy_cache, [
-            {'invalidate', 1, fun(Key) ->
-                case Key of
-                    {channel_subs, 11} -> ok;
-                    {channel, 11} -> ok;
-                    _ -> erlang:error({unexpected_cache_key, Key})
-                end
+            {'remove_subscription', 3, fun(11, 2002, Validate) ->
+                ok = Validate(fake_conn),
+                noop
             end}
         ]},
         %% ENT-BE-01：noop（目标本就不在订阅中）不是成功移除，不得发通知
@@ -3426,10 +3265,7 @@ remove_subscriber_is_idempotent_when_target_already_inactive_test_() ->
             Result = channel_logic:remove_subscriber(1001, ChannelIdBin, 2002),
 
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_subscription_ds, delete, 3)),
-            ?assertEqual(1, meck:num_calls(channel_ds, revoke_discussion_tx, 3)),
-            ?assertEqual(0, meck:num_calls(channel_ds, increment_subscribers, 3)),
-            ?assertEqual(2, meck:num_calls(imboy_cache, invalidate, 1)),
+            ?assertEqual(1, meck:num_calls(channel_ds, remove_subscription, 3)),
             ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
@@ -3437,41 +3273,19 @@ remove_subscriber_is_idempotent_when_target_already_inactive_test_() ->
 remove_subscriber_tx_error_returns_failure_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
-        {elib_pg, [
-            {'with_tx', 1, fun(Fun) ->
-                try
-                    Fun(fake_conn)
-                catch
-                    throw:{abort_tx, Reason} -> {error, Reason}
-                end
-            end}
-        ]},
         {channel_admin_ds, [
             {'get_role', 2, fun
                 (11, 1001) -> 2;
                 (11, 2002) -> 1
             end}
         ]},
-        {channel_subscription_ds, [
-            {'delete', 3, fun(fake_conn, 11, 2002) ->
-                ?assertEqual(1, meck:num_calls(channel_ds, lock_discussion_tx, 2)),
-                {error, db_error}
-            end}
-        ]},
         {channel_ds, [
-            {lock_discussion_tx, 2, fun(fake_conn, 11) -> locked end},
-            {revoke_discussion_tx, 3, fun(fake_conn, 11, 2002) ->
-                ?assertEqual(1, meck:num_calls(channel_subscription_ds, delete, 3)),
-                ok
-            end},
-            {'increment_subscribers', 3, fun(_, _, _) ->
-                erlang:error(should_not_increment_subscribers)
-            end},
-            {'lock_discussion_tx', 2, fun(_Conn, _Cid) -> 11 end},
-            {'revoke_discussion_tx', 3, fun(_Conn, _Cid, _Uid) -> ok end}
+            {'remove_subscription', 3, fun(11, 2002, _Validate) -> {error, db_error} end}
         ]},
-        {imboy_cache, [
-            {'flush', 1, fun(_Key) -> ok end}
+        {msg_s2c_ds, [
+            {'send', 7, fun(_, _, _, _, _, _, _) ->
+                erlang:error(should_not_notify_when_remove_subscriber_fails)
+            end}
         ]}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
@@ -3479,10 +3293,8 @@ remove_subscriber_tx_error_returns_failure_test_() ->
             Result = channel_logic:remove_subscriber(1001, ChannelIdBin, 2002),
 
             ?assertEqual({error, <<"移除订阅者失败"/utf8>>}, Result),
-            ?assertEqual(1, meck:num_calls(channel_ds, lock_discussion_tx, 2)),
-            ?assertEqual(0, meck:num_calls(channel_ds, revoke_discussion_tx, 3)),
-            ?assertEqual(0, meck:num_calls(channel_ds, increment_subscribers, 3)),
-            ?assertEqual(0, meck:num_calls(imboy_cache, flush, 1))
+            ?assertEqual(1, meck:num_calls(channel_ds, remove_subscription, 3)),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
@@ -4667,8 +4479,7 @@ revoke_message_author_success_within_window_test_() ->
             {'find_by_id', 2, fun
                 (11, <<"status">>) -> #{<<"status">> => 1};
                 (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
-            end},
-            {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
+            end}
         ]},
         {application, [
             {'get_env', 2, fun(App, Key) ->
@@ -4683,82 +4494,19 @@ revoke_message_author_success_within_window_test_() ->
             {'millisecond', 0, fun() -> 1708596060000 end},
             {'now', 0, fun() -> <<"2026-02-22T10:01:00Z">> end}
         ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [1001, 2002], <<"channel_message_revoked">>, <<>>, null, Payload, save
-            ) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ?assertEqual(991, maps:get(<<"message_id">>, Payload)),
-                ?assertEqual(1001, maps:get(<<"revoked_by">>, Payload)),
-                ?assertEqual(<<"2026-02-22T10:01:00Z">>, maps:get(<<"revoked_at">>, Payload)),
-                ok
-            end}
-        ]}
+        %% channel_message_revoked 通知随撤回写入在 DS 事务内暂存
+        %% （test/ds/channel_message_ds_tests），逻辑层不再取订阅者名单、不再直接发送。
+        {msg_s2c_ds, direct_send_guard()}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
             Result = channel_logic:revoke_message(1001, ChannelIdBin, MessageIdBin),
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_message_ds, revoke, 3)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
-        end)
-    end}.
-
-revoke_message_author_success_still_returns_ok_when_notify_crashes_test_() ->
-    ChannelIdBin = <<"11">>,
-    MessageIdBin = <<"991">>,
-    MockConfigs = [
-        {channel_message_ds, [
-            {'find_by_id', 1, fun(991) ->
-                #{
-                    <<"id">> => 991,
-                    <<"channel_id">> => 11,
-                    <<"author_id">> => 1001,
-                    <<"created_at">> => <<"2026-02-22T10:00:00Z">>,
-                    <<"revoked">> => false
-                }
-            end},
-            {'revoke', 3, fun(991, 1001, <<"2026-02-22T10:01:00Z">>) ->
-                {ok, 1}
-            end}
-        ]},
-        {channel_admin_ds, [
-            {'get_role', 2, fun(11, 1001) -> 0 end}
-        ]},
-        {channel_ds, [
-            {'find_by_id', 2, fun
-                (11, <<"status">>) -> #{<<"status">> => 1};
-                (11, <<"*">>) -> #{<<"id">> => 11, <<"creator_uid">> => 3003}
-            end},
-            {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
-        ]},
-        {application, [
-            {'get_env', 2, fun(App, Key) ->
-                case {App, Key} of
-                    {imboy, channel_revoke_window_seconds} -> {ok, 120};
-                    _ -> undefined
-                end
-            end}
-        ]},
-        {elib_dt, [
-            {'rfc3339_to', 2, fun(<<"2026-02-22T10:00:00Z">>, millisecond) -> 1708596000000 end},
-            {'millisecond', 0, fun() -> 1708596060000 end},
-            {'now', 0, fun() -> <<"2026-02-22T10:01:00Z">> end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [1001, 2002], <<"channel_message_revoked">>, <<>>, null, _Payload, save
-            ) ->
-                erlang:error(mock_notify_crash)
-            end}
-        ]}
-    ],
-    {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
-        ?_test(begin
-            Result = channel_logic:revoke_message(1001, ChannelIdBin, MessageIdBin),
-            ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_message_ds, revoke, 3)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assert(
+                meck:called(channel_message_ds, revoke, [991, 1001, <<"2026-02-22T10:01:00Z">>])
+            ),
+            ?assertEqual(0, meck:num_calls(channel_ds, subscriber_uids, 1)),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
@@ -5872,6 +5620,15 @@ edit_message_returns_error_when_content_empty_test_() ->
 %% Internal helpers
 %% ===================================================================
 
+%% 频道通知（channel_message/channel_deleted/管理员变更/撤回）随各自的写事务在
+%% DS 层暂存，逻辑层不再直接调用 msg_s2c_ds:send/7；一被调用就让用例失败。
+direct_send_guard() ->
+    [
+        {'send', 7, fun(_, _, Action, _, _, _, _) ->
+            erlang:error({logic_must_not_send_notice_directly, Action})
+        end}
+    ].
+
 setup_mocks(MockConfigs) ->
     %% 缺省 stub 归档写守卫：本文件用例只测订阅/邀请/已读等语义，不测守卫本身
     %% （守卫测试在 test/lib/workspace_*）。历史上这些用例靠真实 elib_pg 调用异常
@@ -5974,17 +5731,8 @@ reject_invitation_preserves_archived_980_tuple_test_() ->
         end)
     end}.
 
-remove_subscriber_lock_failure_preserves_subscription_test_() ->
+remove_subscriber_ds_lock_failure_returns_failure_without_notify_test_() ->
     Mocks = [
-        {elib_pg, [
-            {with_tx, 1, fun(F) ->
-                try
-                    F(fake_conn)
-                catch
-                    throw:{abort_tx, R} -> {error, R}
-                end
-            end}
-        ]},
         {channel_admin_ds, [
             {get_role, 2, fun
                 (11, 1001) -> 2;
@@ -5992,14 +5740,8 @@ remove_subscriber_lock_failure_preserves_subscription_test_() ->
             end}
         ]},
         {channel_ds, [
-            {lock_discussion_tx, 2, fun(fake_conn, 11) -> throw({abort_tx, lock_failed}) end},
-            {revoke_discussion_tx, 3, fun(_, _, _) -> erlang:error(unexpected_revoke) end},
-            {increment_subscribers, 3, fun(_, _, _) -> erlang:error(unexpected_increment) end}
+            {'remove_subscription', 3, fun(11, 2002, _Validate) -> {error, lock_failed} end}
         ]},
-        {channel_subscription_ds, [
-            {delete, 3, fun(_, _, _) -> erlang:error(unexpected_delete) end}
-        ]},
-        {imboy_cache, [{flush, 1, fun(_) -> erlang:error(unexpected_flush) end}]},
         {msg_s2c_ds, [{send, 7, fun(_, _, _, _, _, _, _) -> erlang:error(unexpected_notify) end}]}
     ],
     {setup, fun() -> setup_mocks(Mocks) end, fun(_) -> cleanup_mocks(Mocks) end, fun(_) ->
@@ -6007,26 +5749,37 @@ remove_subscriber_lock_failure_preserves_subscription_test_() ->
             ?assertEqual(
                 {error, <<"移除订阅者失败"/utf8>>}, channel_logic:remove_subscriber(1001, 11, 2002)
             ),
-            ?assertEqual(0, meck:num_calls(channel_subscription_ds, delete, 3)),
-            ?assertEqual(0, meck:num_calls(channel_ds, revoke_discussion_tx, 3)),
+            ?assertEqual(1, meck:num_calls(channel_ds, remove_subscription, 3)),
             ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
         end)
     end}.
 
-%% 仅模拟业务提交后回调接线；实际 COMMIT/ROLLBACK 由专项队列测试证明。
-commit_cache_tx(Fun) ->
-    put(channel_test_commit_actions, []),
-    try
-        Result = Fun(fake_conn),
-        Actions = erase(channel_test_commit_actions),
-        [Action() || Action <- lists:reverse(Actions)],
-        Result
-    after
-        erase(channel_test_commit_actions)
-    end.
-record_cache_commit(_Conn, _Id, Action) ->
-    put(channel_test_commit_actions, [Action | get(channel_test_commit_actions)]),
-    ok.
+%% 讨论群撤权尚在同步：DS 返回 channel_journal_departure_pending，对客户端是
+%% 可重试的 503，而不是笼统的“移除订阅者失败”。
+remove_subscriber_departure_pending_returns_retryable_503_test_() ->
+    Mocks = [
+        {channel_admin_ds, [
+            {get_role, 2, fun
+                (11, 1001) -> 2;
+                (11, 2002) -> 1
+            end}
+        ]},
+        {channel_ds, [
+            {'remove_subscription', 3, fun(11, 2002, _Validate) ->
+                {error, channel_journal_departure_pending}
+            end}
+        ]},
+        {msg_s2c_ds, [{send, 7, fun(_, _, _, _, _, _, _) -> erlang:error(unexpected_notify) end}]}
+    ],
+    {setup, fun() -> setup_mocks(Mocks) end, fun(_) -> cleanup_mocks(Mocks) end, fun(_) ->
+        ?_test(begin
+            ?assertEqual(
+                {error, {503, <<"频道讨论群撤权正在同步，请稍后重试"/utf8>>}},
+                channel_logic:remove_subscriber(1001, 11, 2002)
+            ),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
+        end)
+    end}.
 
 %% ===================================================================
 %% G-C13（2026-12-08 四链路复审）主腿：归档频道内容写路径一致性
