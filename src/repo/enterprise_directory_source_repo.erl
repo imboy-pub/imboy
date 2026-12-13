@@ -688,6 +688,7 @@ project_member_status_tx(Conn, OrgId, UserId, Status, Managed, PreviousSource) -
     end.
 
 restore_removed_member(Conn, OrgId, UserId, Role, RemovedAt) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, UserId),
     case
         elib_pg:execute(
             Conn,

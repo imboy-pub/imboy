@@ -416,16 +416,61 @@ t19_no_idem(State) ->
     ok.
 
 t19_idem_replay(State) ->
-    %% 重放 PARAM-001 的 key+字节同 body（digest 用具体群路径）→ 存证原样回放
     Gid = patch_group_id(State),
-    Body = #{<<"title">> => ?T19_NEW_TITLE},
-    R1 = patch(State, Gid, Body, ?T19_KEY),
+    Body = #{<<"title">> => <<"intapi-p05b-replay-title">>},
+    Key = <<"intapi-p05b-replay-key">>,
+    Conn = maps:get(conn, State),
+    #{
+        <<"revision">> := BeforeRevision,
+        <<"audits">> := BeforeAudits,
+        <<"total_notices">> := BeforeNotices
+    } = edit_effects(Conn, Gid),
+    ok = meck:new(msg_store_ds, [passthrough]),
+    R1 =
+        try
+            ok = meck:expect(msg_store_ds, enqueue, fun
+                (<<"s2c">>, _, _) -> {error, fixture_worker_unavailable};
+                (Type, Id, Extra) -> meck:passthrough([Type, Id, Extra])
+            end),
+            Response = patch(State, Gid, Body, Key),
+            ?assert(meck:called(msg_store_ds, enqueue, [<<"s2c">>, '_', '_'])),
+            Response
+        after
+            meck:unload(msg_store_ds)
+        end,
     ?assertEqual(200, maps:get(status, R1), {first_call, R1}),
     Body1 = maps:get(body, R1),
-    R2 = patch(State, Gid, Body, ?T19_KEY),
+    Effects =
+        #{
+            <<"revision">> := Revision,
+            <<"notices">> := 1,
+            <<"audits">> := Audits,
+            <<"total_notices">> := TotalNotices
+        } =
+        edit_effects(Conn, Gid),
+    ?assert(binary_to_integer(Revision) > binary_to_integer(BeforeRevision)),
+    ?assertEqual(BeforeAudits + 1, Audits),
+    ?assertEqual(BeforeNotices + 1, TotalNotices),
+    R2 = patch(State, Gid, Body, Key),
     ?assertEqual(200, maps:get(status, R2), {replay_status, R2}),
     ?assertEqual(Body1, maps:get(body, R2), {replay_body_differs, R1, R2}),
+    ?assertEqual(Effects, edit_effects(Conn, Gid)),
     ok.
+
+edit_effects(Conn, Gid) ->
+    {ok, [Result]} = elib_pg:query(
+        Conn,
+        <<"SELECT g.group_edit_revision::text AS revision, ",
+            "(SELECT count(*) FROM msg_store_staging s WHERE s.action='group_edit' ",
+            "AND s.payload->>'group_edit_revision'=g.group_edit_revision::text ",
+            "AND s.payload->>'gid'=g.id::text) AS notices, ",
+            "(SELECT count(*) FROM msg_store_staging s WHERE s.action='group_edit' ",
+            "AND s.payload->>'gid'=g.id::text) AS total_notices, ",
+            "(SELECT count(*) FROM enterprise_audit_event a WHERE a.action='group.updated' ",
+            "AND a.resource_id=g.id) AS audits ", "FROM public.\"group\" g WHERE g.id=$1">>,
+        [Gid]
+    ),
+    Result.
 
 t19_idem_conflict(State) ->
     %% 同 key 异 body（digest 冲突）→ 409

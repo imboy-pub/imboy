@@ -71,10 +71,10 @@ pending_status_tx(Conn, FromUid, ToUid) when
 
 %% @doc 事务内插入 pending 申请行（status=0，单向 from→to）。
 %% 已存在 (from,to) 行（任意 status）则 DO NOTHING（幂等，uk_fromuid_touid），
-%% 返回 {ok, existing}；新插入返回 {ok, inserted}。
+%% 返回 {ok, existing}；新插入返回 {ok, {inserted, Id}}。
 %% setting 列与现有流程同构：存申请 payload 的 from/msg 等安全子集。
 -spec insert_pending_tx(any(), integer(), integer(), map(), binary()) ->
-    {ok, inserted | existing} | {error, term()}.
+    {ok, {inserted, pos_integer()} | existing} | {error, term()}.
 insert_pending_tx(Conn, FromUid, ToUid, Setting, NowTs) when
     is_integer(FromUid), is_integer(ToUid), is_map(Setting), is_binary(NowTs)
 ->
@@ -87,8 +87,8 @@ insert_pending_tx(Conn, FromUid, ToUid, Setting, NowTs) when
             " VALUES ($1, $2, $3, 0, 0, $4, $5)",
             " ON CONFLICT (from_user_id, to_user_id) DO NOTHING", " RETURNING id">>,
     case elib_pg:query(Conn, Sql, [Id, FromUid, ToUid, SettingJson, NowTs]) of
-        {ok, [_ | _]} ->
-            {ok, inserted};
+        {ok, [#{<<"id">> := Id}]} ->
+            {ok, {inserted, Id}};
         {ok, []} ->
             {ok, existing};
         {error, Reason} ->

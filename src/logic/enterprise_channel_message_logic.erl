@@ -26,7 +26,7 @@
 % push_notification_logic 无频道形态，V3-23 不扩推送面（偏差已登记）。
 %%%
 
--export([channel_tx/4]).
+-export([channel_tx/4, prepare_channel_tx/4]).
 
 %%%===================================================================
 %%% INT-50 channel
@@ -40,17 +40,53 @@
 %% origin_kind, origin_application_id, accepted_at}}；
 %% 失败 {error, {Code, Detail}}。
 -spec channel_tx(any(), map(), integer(), map()) -> {ok, map()} | {error, {binary(), term()}}.
-channel_tx(Conn, Ctx, ChannelId, Input) when is_map(Input), is_integer(ChannelId), ChannelId > 0 ->
+channel_tx(Conn, Ctx, ChannelId, Input) ->
+    case prepare_channel_tx(Conn, Ctx, ChannelId, Input) of
+        {ok, #{
+            sender_kind := Kind,
+            sender_uid := Sender,
+            msg_type := Type,
+            payload := Payload,
+            origin_extra := Extra
+        }} ->
+            MsgId = next_msg_id(),
+            Org = maps:get(organization_id, Ctx),
+            case
+                enterprise_channel_message_repo:insert_tx(
+                    Conn, ChannelId, Org, Sender, MsgId, Type, Payload
+                )
+            of
+                {ok, RowId} ->
+                    enterprise_message_logic:finish_accept(
+                        Conn, Ctx, Kind, Sender, <<"msg_channel">>, RowId, MsgId, Extra
+                    );
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end;
+        Error ->
+            Error
+    end.
+
+-spec prepare_channel_tx(any(), map(), integer(), map()) ->
+    {ok, map()} | {error, {binary(), term()}}.
+prepare_channel_tx(Conn, Ctx, ChannelId, Input) when
+    is_map(Input), is_integer(ChannelId), ChannelId > 0
+->
     OrgId = maps:get(organization_id, Ctx),
     case enterprise_message_logic:resolve_sender(Conn, Ctx, Input) of
         {ok, SenderKind, SenderUid, Extra} ->
             case channel_repo:internal_find_tx(Conn, OrgId, ChannelId) of
-                {ok, _Channel} ->
+                {ok, #{<<"workspace_id">> := Workspace}} ->
                     case sender_channel_authorized(Conn, SenderKind, SenderUid, ChannelId) of
                         ok ->
-                            channel_payload_and_insert(
-                                Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extra
-                            );
+                            case
+                                prepare_channel_payload(
+                                    Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extra
+                                )
+                            of
+                                {ok, Prepared} -> {ok, Prepared#{workspace_id => Workspace}};
+                                Error -> Error
+                            end;
                         {error, _} = E ->
                             E
                     end;
@@ -62,33 +98,22 @@ channel_tx(Conn, Ctx, ChannelId, Input) when is_map(Input), is_integer(ChannelId
         {error, _} = E ->
             E
     end;
-channel_tx(_Conn, _Ctx, _ChannelId, _Input) ->
+prepare_channel_tx(_Conn, _Ctx, _ChannelId, _Input) ->
     {error, {<<"invalid_request">>, input_not_map}}.
 
-channel_payload_and_insert(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extra) ->
+prepare_channel_payload(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extra) ->
     case enterprise_message_logic:build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) of
         {ok, MsgType, Payload} ->
-            MsgId = next_msg_id(),
-            case
-                enterprise_channel_message_repo:insert_tx(
-                    Conn,
-                    ChannelId,
-                    maps:get(organization_id, Ctx),
-                    SenderUid,
-                    MsgId,
-                    MsgType,
-                    Payload
-                )
-            of
-                {ok, RowId} ->
-                    enterprise_message_logic:finish_accept(
-                        Conn, Ctx, SenderKind, SenderUid, <<"msg_channel">>, RowId, MsgId, Extra
-                    );
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        {error, _} = E ->
-            E
+            {ok, #{
+                sender_kind => SenderKind,
+                sender_uid => SenderUid,
+                channel_id => ChannelId,
+                msg_type => MsgType,
+                payload => Payload,
+                origin_extra => Extra
+            }};
+        Error ->
+            Error
     end.
 
 %%%===================================================================

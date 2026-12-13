@@ -172,6 +172,7 @@ contracts() ->
             {insert_contact_identity, 3},
             {insert_policy, 3},
             {latest_policy, 3},
+            {latest_policy_in, 4},
             {insert_hold, 3},
             {release_hold, 4},
             {list_active_holds, 2},

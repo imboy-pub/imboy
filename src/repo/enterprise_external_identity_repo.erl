@@ -20,6 +20,8 @@
     find_by_external_tx/4,
     resolve_tx/4,
     resolve_system_tx/4,
+    active_human_snapshot_tx/5,
+    prepare_user_deletion_tx/2,
     bind_system_tx/5,
     list_system_tx/3,
     unbind_tx/4,
@@ -57,6 +59,9 @@ next_id() ->
 bind_tx(Conn, OrgId, AppId, ExternalUserId, UserId) when
     is_integer(OrgId), is_integer(AppId), is_binary(ExternalUserId), is_integer(UserId)
 ->
+    ok = msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, OrgId, application, AppId
+    ),
     Tb = tablename(),
     Id = next_id(),
     Now = elib_dt:now(),
@@ -130,6 +135,67 @@ resolve_system_tx(Conn, OrgId, SystemId, ExternalUserIds) when is_list(ExternalU
             " AND external_user_id IN (", Placeholders/binary, ")">>,
     elib_pg:query(Conn, Sql, Params).
 
+%% Account deletion removes mappings via the database's user DELETE trigger.
+-spec prepare_user_deletion_tx(epgsql:connection(), pos_integer()) -> ok.
+prepare_user_deletion_tx(Conn, User) ->
+    Sql = <<
+        "SELECT DISTINCT organization_id,source_kind,source_id"
+        " FROM public.enterprise_external_identity WHERE user_id=$1 AND status='active'"
+        " ORDER BY organization_id,source_kind,source_id"
+    >>,
+    case elib_pg:query(Conn, Sql, [User]) of
+        {ok, Rows} -> lists:foreach(fun(Row) -> prepare_deletion_scope(Conn, Row) end, Rows);
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+    end.
+
+prepare_deletion_scope(Conn, #{
+    <<"organization_id">> := Org,
+    <<"source_kind">> := <<"application">>,
+    <<"source_id">> := Source
+}) ->
+    msg_journal_enterprise_identity_revision:prepare_change_tx(Conn, Org, application, Source);
+prepare_deletion_scope(Conn, #{
+    <<"organization_id">> := Org,
+    <<"source_kind">> := <<"integration_system">>,
+    <<"source_id">> := Source
+}) ->
+    msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, Org, integration_system, Source
+    ).
+
+%% Read all recipient/delegated-sender facts in one PostgreSQL snapshot.
+%% Scope includes the signed credential domain, even when numeric source IDs overlap.
+-spec active_human_snapshot_tx(
+    any(), pos_integer(), application | integration_system, pos_integer(), binary()
+) ->
+    {ok, pos_integer() | inactive} | {error, term()}.
+active_human_snapshot_tx(Conn, Org, Domain, Source, External) when
+    (Domain =:= application orelse Domain =:= integration_system),
+    is_integer(Org),
+    Org > 0,
+    is_integer(Source),
+    Source > 0,
+    is_binary(External),
+    byte_size(External) > 0
+->
+    Sql = <<
+        "SELECT i.user_id FROM public.enterprise_external_identity i"
+        " JOIN public.organization_member om ON om.organization_id = i.organization_id"
+        " AND om.user_id = i.user_id"
+        " JOIN public.\"user\" u ON u.id = i.user_id"
+        " WHERE i.organization_id = $1 AND i.source_kind = $2 AND i.source_id = $3"
+        " AND i.external_user_id = $4 AND i.status = 'active' AND om.status = 'active'"
+        " AND u.account_type = 0 AND u.status = 1"
+    >>,
+    case elib_pg:query(Conn, Sql, [Org, atom_to_binary(Domain, utf8), Source, External]) of
+        {ok, [#{<<"user_id">> := Uid}]} when is_integer(Uid), Uid > 0 -> {ok, Uid};
+        {ok, []} -> {ok, inactive};
+        {ok, _} -> {error, invalid_identity_snapshot};
+        {error, _} = Error -> Error
+    end;
+active_human_snapshot_tx(_, _, _, _, _) ->
+    {error, invalid_identity_scope}.
+
 %% BE05（FP-05-4 对照表 INT-02 行）：ibs_ 域同构 bind——写 integration_system_id
 %% FK（ck_eei_source_fk 恰一非空兜底），拒绝码与守卫与 App 同构（恢复原 user
 %% 允许 / 换绑 identity_already_mapped / user 已绑他 ext 23505→
@@ -143,6 +209,9 @@ resolve_system_tx(Conn, OrgId, SystemId, ExternalUserIds) when is_list(ExternalU
 bind_system_tx(Conn, OrgId, SystemId, ExternalUserId, UserId) when
     is_integer(OrgId), is_integer(SystemId), is_binary(ExternalUserId), is_integer(UserId)
 ->
+    ok = msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, OrgId, integration_system, SystemId
+    ),
     Tb = tablename(),
     Id = next_id(),
     Now = elib_dt:now(),
@@ -186,6 +255,9 @@ list_system_tx(_Conn, _OrgId, _SystemId) ->
 -spec unbind_system_tx(any(), integer(), integer(), binary()) ->
     ok | {error, not_found | not_active | term()}.
 unbind_system_tx(Conn, OrgId, SystemId, ExternalUserId) when is_binary(ExternalUserId) ->
+    ok = msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, OrgId, integration_system, SystemId
+    ),
     Now = elib_dt:now(),
     Sql =
         <<"UPDATE ", (tablename())/binary, " SET status = 'removed', updated_at = $1",
@@ -212,6 +284,9 @@ unbind_system_tx(Conn, OrgId, SystemId, ExternalUserId) when is_binary(ExternalU
 -spec unbind_user_system_tx(any(), integer(), integer(), integer()) ->
     {ok, non_neg_integer()} | {error, term()}.
 unbind_user_system_tx(Conn, OrgId, SystemId, UserId) when is_integer(UserId) ->
+    ok = msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, OrgId, integration_system, SystemId
+    ),
     Now = elib_dt:now(),
     Sql =
         <<"UPDATE ", (tablename())/binary, " SET status = 'removed', updated_at = $1",
@@ -238,6 +313,9 @@ list_tx(_Conn, _OrgId, _AppId) ->
 -spec unbind_tx(any(), integer(), integer(), binary()) ->
     ok | {error, not_found | not_active | term()}.
 unbind_tx(Conn, OrgId, AppId, ExternalUserId) when is_binary(ExternalUserId) ->
+    ok = msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, OrgId, application, AppId
+    ),
     Now = elib_dt:now(),
     Sql =
         <<"UPDATE ", (tablename())/binary, " SET status = 'removed', updated_at = $1",
@@ -261,6 +339,9 @@ unbind_tx(Conn, OrgId, AppId, ExternalUserId) when is_binary(ExternalUserId) ->
 -spec unbind_user_tx(any(), integer(), integer(), integer()) ->
     {ok, non_neg_integer()} | {error, term()}.
 unbind_user_tx(Conn, OrgId, AppId, UserId) when is_integer(UserId) ->
+    ok = msg_journal_enterprise_identity_revision:prepare_change_tx(
+        Conn, OrgId, application, AppId
+    ),
     Now = elib_dt:now(),
     Sql =
         <<"UPDATE ", (tablename())/binary, " SET status = 'removed', updated_at = $1",

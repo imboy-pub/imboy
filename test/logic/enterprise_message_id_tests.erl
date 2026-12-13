@@ -42,6 +42,12 @@ oa_direct_and_group_preserve_business_id_test_() ->
                     {ok, #{<<"status">> => <<"active">>}}
                 end}
             ]},
+            {channel_repo, [
+                {'internal_find_tx', 3, fun(_, 1, 50) -> {ok, #{<<"workspace_id">> => 40}} end}
+            ]},
+            {enterprise_channel_message_repo, [
+                {'insert_tx', 7, fun(_, 50, 1, 10, _, <<"text">>, _) -> {ok, 73} end}
+            ]},
             {enterprise_message_origin_repo, [
                 {'insert_tx', 8, fun(_, _, _, _, _, _, _, _) -> {ok, #{}} end}
             ]},
@@ -60,8 +66,21 @@ oa_direct_and_group_preserve_business_id_test_() ->
                 content => <<"hello">>,
                 recipient_user_id => <<"recipient">>
             },
+            ?assertMatch(
+                {ok, #{
+                    group_id := 30, workspace_id := 40, sender_uid := 10, msg_type := <<"text">>
+                }},
+                enterprise_message_logic:prepare_group_tx(test_conn, Ctx, 30, Input)
+            ),
+            ?assertMatch(
+                {ok, #{channel_id := 50, sender_uid := 10, msg_type := <<"text">>}},
+                enterprise_channel_message_logic:prepare_channel_tx(test_conn, Ctx, 50, Input)
+            ),
+            ?assertEqual(0, meck:num_calls(enterprise_message_repo, insert_group_tx, '_')),
+            ?assertEqual(0, meck:num_calls(enterprise_channel_message_repo, insert_tx, '_')),
             {ok, Direct} = enterprise_message_logic:direct_tx(test_conn, Ctx, Input),
             {ok, Group} = enterprise_message_logic:group_tx(test_conn, Ctx, 30, Input),
+            {ok, Channel} = enterprise_channel_message_logic:channel_tx(test_conn, Ctx, 50, Input),
             DirectId = maps:get(<<"msg_id">>, Direct),
             GroupId = maps:get(<<"msg_id">>, Group),
             ?assertNotEqual(DirectId, GroupId),
@@ -85,7 +104,7 @@ oa_direct_and_group_preserve_business_id_test_() ->
                         )
                     )
                 end,
-                [{Direct, direct, 71}, {Group, group, 72}]
+                [{Direct, direct, 71}, {Group, group, 72}, {Channel, channel, 73}]
             ),
             ?assert(
                 meck:called(
@@ -106,7 +125,7 @@ oa_direct_and_group_preserve_business_id_test_() ->
              || {_, {_, insert_audit_tx, [_, _, _, Detail]}, _} <-
                     meck:history(enterprise_message_repo)
             ],
-            ?assertEqual([DirectId, GroupId], AuditIds)
+            ?assertEqual([DirectId, GroupId, maps:get(<<"msg_id">>, Channel)], AuditIds)
         end
     ).
 
@@ -236,4 +255,115 @@ card_urls_reject_non_binary_input_test() ->
             )
         end,
         [<<"link_card">>, <<"business_action_card">>]
+    ).
+
+wal_read_stages_stable_outbox_id_without_transport_test_() ->
+    ?PURE_MOCKS(
+        [
+            {enterprise_message_origin_repo, [
+                {find_direct_read_origin_tx, 4, fun
+                    (test_conn, <<"owned">>, 11, 12) ->
+                        {ok, #{
+                            <<"organization_id">> => 1,
+                            <<"application_id">> => 2,
+                            <<"msg_row_id">> => 3
+                        }};
+                    (test_conn, <<"human">>, 11, 12) ->
+                        {error, not_found};
+                    (test_conn, <<"pending">>, 11, 12) ->
+                        {error, read_target_not_projected};
+                    (test_conn, <<"late">>, 11, 12) ->
+                        case get(origin_has_landed) of
+                            true ->
+                                {ok, #{
+                                    <<"organization_id">> => 1,
+                                    <<"application_id">> => 2,
+                                    <<"msg_row_id">> => 3
+                                }};
+                            _ ->
+                                {error, read_target_not_projected}
+                        end;
+                    (test_conn, <<"unavailable">>, 11, 12) ->
+                        {error, connection_lost}
+                end}
+            ]},
+            {enterprise_application_repo, [
+                {find_tx, 3, fun(test_conn, 1, 2) ->
+                    {ok, #{<<"principal_user_id">> => 4}}
+                end}
+            ]},
+            {enterprise_webhook_repo, [
+                {find_bot_config_tx, 2, fun(test_conn, 4) ->
+                    {ok, #{
+                        <<"status">> => 1,
+                        <<"events">> => <<"[\"message.enterprise.read\"]">>,
+                        <<"webhook_url">> => <<"https://example.invalid/webhook">>
+                    }}
+                end},
+                {delivery_bot_id, 1, fun(4) -> <<"enterprise-test">> end},
+                {insert_delivery_tx, 2, fun(test_conn, Delivery) ->
+                    self() ! {read_delivery, maps:get(idempotency_key, Delivery)},
+                    {ok, inserted}
+                end}
+            ]},
+            {bot_webhook_guard, [
+                {validate_and_pin, 1, fun(_) ->
+                    {ok, #{host => <<"example.invalid">>, ip => {192, 0, 2, 1}}}
+                end}
+            ]},
+            {elib_metric, [{increment, 3, fun(_, _, _) -> ok end}]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, read_target_not_projected},
+                enterprise_webhook_logic:stage_read_tx(
+                    test_conn, <<"wal-1">>, [<<"pending">>], 11, 12
+                )
+            ),
+            ?assertEqual(
+                ok,
+                enterprise_webhook_logic:stage_read_tx(
+                    test_conn, <<"wal-1">>, [<<"pending">>], 11, 12, fun(<<"pending">>) ->
+                        drained
+                    end
+                )
+            ),
+            ok = enterprise_webhook_logic:stage_read_tx(
+                test_conn, <<"wal-1">>, [<<"human">>, <<"owned">>], 11, 12
+            ),
+            ok = enterprise_webhook_logic:stage_read_tx(
+                test_conn, <<"wal-1">>, [<<"owned">>], 11, 12
+            ),
+            First =
+                receive
+                    {read_delivery, A} -> A
+                after 500 -> error(first_delivery_missing)
+                end,
+            Second =
+                receive
+                    {read_delivery, B} -> B
+                after 500 -> error(second_delivery_missing)
+                end,
+            ?assertEqual(First, Second),
+            ?assertEqual(2, meck:num_calls(enterprise_webhook_repo, insert_delivery_tx, 2)),
+            ok = enterprise_webhook_logic:stage_read_tx(
+                test_conn,
+                <<"wal-1">>,
+                [<<"late">>],
+                11,
+                12,
+                fun(<<"late">>) ->
+                    put(origin_has_landed, true),
+                    drained
+                end
+            ),
+            erase(origin_has_landed),
+            ?assertEqual(3, meck:num_calls(enterprise_webhook_repo, insert_delivery_tx, 2)),
+            ?assertEqual(
+                {error, connection_lost},
+                enterprise_webhook_logic:stage_read_tx(
+                    test_conn, <<"wal-1">>, [<<"unavailable">>], 11, 12
+                )
+            )
+        end
     ).

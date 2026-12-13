@@ -1,6 +1,6 @@
 -module(enterprise_directory_member_logic).
 -moduledoc "OA offboarding preflight and provenance-bound suspension of source-managed ordinary members.".
--export([read_tx/3, write_tx/7, validate/2, transition/3]).
+-export([read_tx/3, write/6, write_tx/7, validate/2, transition/3]).
 
 read_tx(C, Ctx, Query) ->
     must(validate(read, Query)),
@@ -19,7 +19,62 @@ recheck_read_scope(C, #{source_kind := integration_system} = Ctx, Query) ->
 recheck_read_scope(_, _, _) ->
     ok.
 
+write(Ctx, update, Key, Digest, Id, Body) ->
+    case elib_pg:with_tx(fun(C) -> preflight_write(C, Ctx, Key, Digest, Body) end) of
+        {directory_member_write, Org, User} ->
+            Validate = fun(C) ->
+                {Bound, Row} = write_target(C, Ctx, Key, Body),
+                case {maps:get(organization_id, Bound), maps:get(<<"user_id">>, Row)} of
+                    {Org, User} -> ok;
+                    _ -> fail(resource_conflict)
+                end
+            end,
+            Result = workspace_journal_lifecycle:change_organization_member(
+                Org,
+                User,
+                {enterprise_source_scope:from_context(Ctx), Key, Digest},
+                {source_first, Validate},
+                fun(C) -> write_tx(C, Ctx, update, Key, Digest, Id, Body) end
+            ),
+            case Result of
+                {error, workspace_journal_lifecycle_pending} ->
+                    {rollback, {internal_error_code, <<"security_gate_closed">>}};
+                Other ->
+                    Other
+            end;
+        Other ->
+            Other
+    end.
+
+preflight_write(C, Ctx, Key, Digest, Body) ->
+    {Bound, Row} = write_target(C, Ctx, Key, Body),
+    %% Use the same idempotency classifier without retaining a provisional row.
+    %% Replay and conflicting digests are resolved before any Ra hold.
+    _ = must(elib_pg:query(C, <<"SAVEPOINT directory_member_preflight">>, [])),
+    Existing = begin_write(C, Bound, Key, Digest),
+    _ = must(elib_pg:query(C, <<"ROLLBACK TO SAVEPOINT directory_member_preflight">>, [])),
+    _ = must(elib_pg:query(C, <<"RELEASE SAVEPOINT directory_member_preflight">>, [])),
+    case Existing of
+        inserted ->
+            must(
+                transition(
+                    Row, maps:get(<<"status">>, Body), maps:get(<<"expected_member_version">>, Body)
+                )
+            ),
+            {directory_member_write, maps:get(organization_id, Bound),
+                maps:get(<<"user_id">>, Row)};
+        {replay, Response} ->
+            Response
+    end.
+
 write_tx(C, Ctx, update, Key, Digest, _Id, Body) ->
+    {Bound, Row} = write_target(C, Ctx, Key, Body),
+    case begin_write(C, Bound, Key, Digest) of
+        {replay, Response} -> Response;
+        inserted -> change(C, Bound, Row, Key, Body)
+    end.
+
+write_target(C, Ctx, Key, Body) ->
     ok = enterprise_internal_idempotency:serialize_tx(C, Ctx, Key),
     must(validate(write, Body)),
     {Bound, Row} = target(C, Ctx, Body, write),
@@ -27,12 +82,15 @@ write_tx(C, Ctx, update, Key, Digest, _Id, Body) ->
         true -> ok;
         false -> fail(resource_conflict)
     end,
+    {Bound, Row}.
+
+begin_write(C, Bound, Key, Digest) ->
     Type = <<"directory_member_status">>,
     case enterprise_internal_idempotency:begin_tx(C, Bound, Type, Key, Digest) of
         {ok, replay, #{response_code := Status, response_body := Bytes}} ->
-            {ok, Status, Bytes, [enterprise_internal_idempotency:replay_header()]};
+            {replay, {ok, Status, Bytes, [enterprise_internal_idempotency:replay_header()]}};
         {ok, inserted} ->
-            change(C, Bound, Row, Key, Body);
+            inserted;
         {ok, pending} ->
             fail(idempotency_conflict);
         {error, digest_conflict} ->

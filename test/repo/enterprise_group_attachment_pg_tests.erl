@@ -38,11 +38,17 @@ schema(C) ->
         "CREATE TABLE workspace(id bigint PRIMARY KEY,organization_id bigint,status text);"
         "CREATE TABLE workspace_member(workspace_id bigint,user_id bigint,status text);"
         "CREATE TABLE \"group\"(id bigint PRIMARY KEY,status int,scope text,workspace_id bigint);"
-        "CREATE TABLE channel(id bigint PRIMARY KEY,status int,scope text,workspace_id bigint);"
+        "CREATE TABLE channel(id bigint PRIMARY KEY,status int,scope text,workspace_id bigint,discussion_group_id bigint);"
         "CREATE TABLE group_member(group_id bigint,user_id bigint,status int);"
-        "CREATE TABLE msg_journal_c2g_cutover(group_id bigint,cutover_epoch bigint);"
+        "CREATE TABLE msg_journal_c2g_cutover(group_id bigint,cutover_epoch bigint,pg_high_water_seq bigint);"
         "CREATE TABLE msg_journal_c2g_member_revocation(group_id bigint,cutover_epoch bigint,user_id bigint);"
         "CREATE TABLE group_member_generation(group_id bigint,user_id bigint,start_seq bigint,end_seq bigint);"
+        "CREATE TABLE msg_journal_c2g_member_rejoin("
+        "group_id bigint,cutover_epoch bigint,user_id bigint,member_version bigint,journal_position bigint);"
+        "CREATE FUNCTION public.fn_msg_journal_c2g_current_member(bigint,bigint) "
+        "RETURNS boolean LANGUAGE sql AS $$SELECT true$$;"
+        "CREATE TABLE group_album(album_id bigint,group_id bigint,status int);"
+        "CREATE TABLE group_album_photo(album_id bigint,group_id bigint,photo_url text,status int);"
         "CREATE TABLE group_file(id bigint,group_id bigint,status int);"
         "CREATE TABLE attachment(path text,scope text,scope_ref text,status int,"
         "anchor_conv_seq bigint,group_file_id bigint);"
@@ -52,7 +58,7 @@ schema(C) ->
         "INSERT INTO workspace_member VALUES(100,1,'active'),(200,1,'active'),(300,1,'active');"
         "INSERT INTO \"group\" VALUES(11,1,'workspace',100),(22,1,'workspace',200),"
         "(33,1,'personal',NULL),(44,1,'workspace',300);"
-        "INSERT INTO channel VALUES(11,1,'workspace',100),(22,1,'workspace',200),"
+        "INSERT INTO channel(id,status,scope,workspace_id) VALUES(11,1,'workspace',100),(22,1,'workspace',200),"
         "(33,1,'personal',NULL),(44,1,'workspace',300),(55,0,'personal',NULL);"
         "INSERT INTO group_member SELECT id,1,1 FROM \"group\";"
         "INSERT INTO group_member_generation SELECT id,1,5,NULL FROM \"group\";"
@@ -111,7 +117,7 @@ verify(C) ->
     {ok, _, [{5}]} = epgsql:equery(C, <<"SELECT count(*) FROM attachment WHERE status=1">>, []).
 
 allowed(C, Key) ->
-    {ok, _, [{Result}]} = epgsql:equery(
+    {ok, _, [{Result, _, _, _}]} = epgsql:equery(
         C,
         attachment_repo:group_access_sql(<<"public.attachment">>),
         [Key, 1]

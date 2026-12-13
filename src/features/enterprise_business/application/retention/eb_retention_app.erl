@@ -41,6 +41,7 @@
 -export([
     open_retention_policy/2,
     latest_retention_policy/2,
+    latest_policy_in/4,
     create_hold/2,
     release_hold/2,
     fetch_hold/2,
@@ -179,6 +180,12 @@ policy_audit(OrgId, WorkspaceId, DataClass, Version, Days, Stored, Params) ->
 %%
 %% Params：`workspace_id` / `data_class` 必填；`store` 可选覆盖。
 %% 无策略 ⇒ `{error, not_found}`（**没有**默认保留期，不替用户决定，见 plan §9）。
+-spec latest_policy_in(term(), integer(), integer(), binary()) -> {ok, map()} | {error, term()}.
+latest_policy_in(Conn, Org, Workspace, DataClass) ->
+    with_store(#{}, fun(Store) ->
+        Store:latest_policy_in(Conn, Org, Workspace, DataClass)
+    end).
+
 -spec latest_retention_policy(integer(), map()) -> {ok, map()} | {error, term()}.
 latest_retention_policy(OrgId, Params) when is_map(Params) ->
     case tenant(OrgId, Params) of

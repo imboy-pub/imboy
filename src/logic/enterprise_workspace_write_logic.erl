@@ -1,6 +1,11 @@
 -module(enterprise_workspace_write_logic).
 -moduledoc "企业 Application 写入编排 —— 资源、审计与幂等同事务提交。".
--export([write_tx/7]).
+-export([write/6, write_tx/7]).
+
+write(Ctx, archive, Key, Digest, WsId, Body) ->
+    cs_pg_journal_workspace:with_change_tx(fun(Conn) ->
+        write_tx(Conn, Ctx, archive, Key, Digest, WsId, Body)
+    end).
 
 write_tx(Conn, Ctx, Op, Key, Digest, WsId, Body) ->
     ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx, Key),

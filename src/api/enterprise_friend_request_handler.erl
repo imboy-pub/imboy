@@ -82,7 +82,7 @@ create_tx(Req0, Ctx, IdemKey, Digest, Params) ->
                             ok = enterprise_internal_idempotency:must_complete_tx(
                                 Conn, Ctx, <<"friend_request">>, IdemKey, null, 200, Body
                             ),
-                            {tx_ok, Result, Body};
+                            {tx_ok, Body};
                         {error, {Code, _Detail}} ->
                             throw({rollback, {business_error, Code}})
                     end;
@@ -91,10 +91,7 @@ create_tx(Req0, Ctx, IdemKey, Digest, Params) ->
             end
         end),
     case TxResult of
-        {tx_ok, Result, Body} ->
-            %% COMMIT 后通知（独立池化路径；失败只记日志，不影响申请结果；
-            %% replay 分支不走这里——同一申请不因客户端重放而二次通知，§11）
-            notify_after_commit(Ctx, Result, Params),
+        {tx_ok, Body} ->
             reply_json_body(Req0, 200, Body);
         {rollback, {business_error, Code}} ->
             enterprise_internal_error:reply(Req0, Code);
@@ -110,53 +107,6 @@ create_tx(Req0, Ctx, IdemKey, Digest, Params) ->
         {error, Reason} ->
             ?ERROR_LOG("enterprise_friend_request_handler idempotency error: ~p~n", [Reason]),
             enterprise_internal_error:reply(Req0, <<"internal_error">>)
-    end.
-
-%% @doc 提交后通知：外部 id 已在 logic 内校验为双侧 active 映射，这里独立
-%% 事务回读 uid（logic 结果只带 external id，不带 uid）。任一步失败只记日志。
--spec notify_after_commit(map(), map(), map()) -> ok.
-notify_after_commit(Ctx, Result, Params) ->
-    OrgId = maps:get(organization_id, Ctx, undefined),
-    AppId = maps:get(application_id, Ctx, undefined),
-    SenderExt = maps:get(<<"sender_user_id">>, Result, undefined),
-    TargetExt = maps:get(<<"target_user_id">>, Result, undefined),
-    Greeting = maps:get(<<"greeting">>, Params, <<>>),
-    case {is_integer(OrgId), is_integer(AppId), SenderExt, TargetExt} of
-        {true, true, S, T} when is_binary(S), is_binary(T) ->
-            Uids = elib_pg:with_tx(fun(Conn) ->
-                enterprise_friend_request_logic:resolve_identities_tx(Conn, OrgId, AppId, [S, T])
-            end),
-            case Uids of
-                {ok, Rows} when is_list(Rows) ->
-                    case {uid_of(S, Rows), uid_of(T, Rows)} of
-                        {SU, TU} when is_integer(SU), is_integer(TU) ->
-                            _ = enterprise_friend_request_logic:notify_request(#{
-                                sender_uid => SU, target_uid => TU, greeting => Greeting
-                            }),
-                            ok;
-                        _ ->
-                            ok
-                    end;
-                _ ->
-                    ok
-            end;
-        _ ->
-            ok
-    end.
-
-uid_of(ExternalUserId, Rows) ->
-    case
-        lists:search(
-            fun(R) -> maps:get(<<"external_user_id">>, R, undefined) =:= ExternalUserId end, Rows
-        )
-    of
-        {value, Row} ->
-            case maps:get(<<"user_id">>, Row, undefined) of
-                U when is_integer(U) -> U;
-                _ -> undefined
-            end;
-        false ->
-            undefined
     end.
 
 ok_code(Code) when is_integer(Code), Code >= 200, Code < 300 -> Code;

@@ -52,21 +52,69 @@
     " visibility, version, created_at"
 ).
 
+-define(ACK_DELIVERY_INSERT,
+    "INSERT INTO enterprise_message_delivery"
+    " (id, organization_id, workspace_id, message_id, recipient_ref, device_id, status,"
+    "  acked_at, version)"
+    " SELECT $3, $1, $2 AS workspace_id, $4, $5, $6, 'delivered',"
+).
+-define(ACK_DELIVERY_CONFLICT,
+    " ON CONFLICT (organization_id, message_id, recipient_ref, device_id) DO UPDATE"
+    "    SET status = 'delivered', updated_at = now(),"
+).
+-define(ACK_DELIVERY_RETURNING,
+    " RETURNING id, organization_id, workspace_id, message_id, recipient_ref, device_id,"
+    "           status, acked_at, version"
+).
+-define(ACK_PROJECTED_SCOPE(Message, Conversation, Contact),
+    "  WHERE (m.organization_id,m.workspace_id,m.id,m.conversation_id) = ($1,$2,"
+    Message
+    ","
+    Conversation
+    ")"
+    "  AND ("
+    Contact
+    "::bigint IS NULL OR EXISTS (SELECT 1 FROM enterprise_conversation c"
+    "      WHERE (c.organization_id,c.workspace_id,c.id,c.contact_id) = ($1,$2,"
+    Conversation
+    ","
+    Contact
+    ")))"
+).
+
 sql(ack_delivery) ->
     <<
-        "INSERT INTO enterprise_message_delivery"
-        " (id, organization_id, workspace_id, message_id, recipient_ref, device_id, status,"
-        "  acked_at, version)"
-        " SELECT $3, $1, $2 AS workspace_id, $4, $5, $6, 'delivered',"
+        ?ACK_DELIVERY_INSERT
         "        to_timestamp($7::bigint/1000), 1"
         "   FROM enterprise_message m"
         "  WHERE m.organization_id = $1 AND m.workspace_id = $2 AND m.id = $4"
-        " ON CONFLICT (organization_id, message_id, recipient_ref, device_id) DO UPDATE"
-        "    SET status = 'delivered', updated_at = now(),"
+        ?ACK_DELIVERY_CONFLICT
         "        acked_at = to_timestamp($7::bigint/1000),"
         "        version = enterprise_message_delivery.version + 1"
-        " RETURNING id, organization_id, workspace_id, message_id, recipient_ref, device_id,"
-        "           status, acked_at, version"
+        ?ACK_DELIVERY_RETURNING
+    >>;
+sql(project_ack_delivery) ->
+    <<
+        ?ACK_DELIVERY_INSERT
+        "        to_timestamp($7::double precision/1000), 1"
+        "   FROM enterprise_message m"
+        ?ACK_PROJECTED_SCOPE("$4", "$8", "$9")
+        ?ACK_DELIVERY_CONFLICT
+        "        acked_at = EXCLUDED.acked_at,"
+        "        version = enterprise_message_delivery.version + 1"
+        "  WHERE enterprise_message_delivery.status <> 'delivered'"
+        "     OR enterprise_message_delivery.acked_at IS NULL"
+        "     OR enterprise_message_delivery.acked_at > EXCLUDED.acked_at"
+        ?ACK_DELIVERY_RETURNING
+    >>;
+sql(verify_projected_ack) ->
+    <<
+        "SELECT d.id FROM enterprise_message m"
+        "  JOIN enterprise_message_delivery d"
+        "    ON (d.organization_id,d.workspace_id,d.message_id) = (m.organization_id,m.workspace_id,m.id)"
+        ?ACK_PROJECTED_SCOPE("$3", "$7", "$8")
+        " AND d.recipient_ref = $4 AND d.device_id = $5"
+        " AND d.status = 'delivered' AND d.acked_at <= to_timestamp($6::double precision/1000)"
     >>;
 sql(advance_assignment) ->
     <<
@@ -87,9 +135,10 @@ sql(append_message) ->
         " (id, organization_id, workspace_id, conversation_id, sender_type, sender_contact_id,"
         "  sender_business_identity_id, actor_user_id, client_msg_id, body_cipher, key_version,"
         "  aad_hash, content_hash, policy_id, policy_version, retention_days, retain_until,"
-        "  visibility, version)"
+        "  visibility, version, created_at)"
         " SELECT $3, $1, $2 AS workspace_id, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,"
-        "        $15, $16, to_timestamp($17::bigint/1000), 'visible', 1"
+        "        $15, $16, to_timestamp($17::bigint/1000), 'visible', 1,"
+        "        coalesce(to_timestamp($18::bigint), CURRENT_TIMESTAMP)"
         "   FROM enterprise_conversation c"
         "  WHERE c.organization_id = $1 AND c.workspace_id = $2 AND c.id = $4"
         " ON CONFLICT (organization_id, conversation_id, client_msg_id) DO NOTHING"
@@ -425,6 +474,8 @@ statements() ->
         %% CS-BE-01：POST 回显的资产白名单投影（canonical 事务内）。
         sql(fetch_assets_by_message),
         sql(ack_delivery),
+        sql(project_ack_delivery),
+        sql(verify_projected_ack),
         sql(advance_assignment),
         sql(list_assignments),
         sql(insert_contact),

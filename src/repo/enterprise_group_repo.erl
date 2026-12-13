@@ -302,17 +302,21 @@ find_group_in_org_any_tx(Conn, OrgId, GroupId) when
 %% @doc 事务内更新群标题/简介（成员数等统计列不在此路径）。
 %% 只影响 status=1 的群行；0 行更新归一 {error, not_found}（调用方已先行边界判定，
 %% 此处是「群在判定与更新之间被归档」的终局兜底）。
--spec update_group_meta_tx(any(), pos_integer(), binary(), binary()) ->
-    ok | {error, not_found | term()}.
+-spec update_group_meta_tx(any(), pos_integer(), binary() | null, binary() | null) ->
+    {ok, map()} | {error, not_found | term()}.
 update_group_meta_tx(Conn, Gid, Title, Introduction) when
-    is_integer(Gid), Gid > 0, is_binary(Title), is_binary(Introduction)
+    is_integer(Gid),
+    Gid > 0,
+    (is_binary(Title) orelse Title =:= null),
+    (is_binary(Introduction) orelse Introduction =:= null)
 ->
     Sql =
-        <<"UPDATE \"group\" SET title = $2, introduction = $3, updated_at = $4 ",
-            "WHERE id = $1 AND status = 1">>,
-    case elib_pg:execute(Conn, Sql, [Gid, Title, Introduction, elib_dt:now()]) of
-        {ok, 1} -> ok;
-        {ok, 0} -> {error, not_found};
+        <<"UPDATE \"group\" SET title = COALESCE($2, title), ",
+            "introduction = COALESCE($3, introduction), updated_at = $4 ",
+            "WHERE id = $1 AND status = 1 RETURNING title, introduction">>,
+    case elib_pg:query(Conn, Sql, [Gid, Title, Introduction, elib_dt:now()]) of
+        {ok, [Row]} -> {ok, Row};
+        {ok, []} -> {error, not_found};
         {error, Reason} -> {error, Reason}
     end.
 

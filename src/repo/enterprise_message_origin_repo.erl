@@ -23,7 +23,12 @@
     insert_system_tx/8,
     insert_human_system_tx/8,
     count_for_msg_tx/3,
-    find_by_msg_id_tx/2
+    find_by_msg_id_tx/2,
+    project_c2c_tx/3,
+    project_c2g_tx/5,
+    project_channel_tx/6,
+    find_direct_read_origin_tx/4,
+    find_group_read_target_tx/5
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -233,22 +238,232 @@ insert_human_system_tx(_Conn, _Kind, _OrgId, _SystemId, _SenderKind, _Uid, _RowI
 
 %% @doc 按业务消息 ID 反查 origin 行（V3-24 delivered/read 事件归属解析：
 %% 企业托管行有 origin（application_id 恒非空），Human/E2EE 行无行 → skip）。
+%% The WAL projection checkpoint and this ledger share one PG transaction.
+-spec project_c2c_tx(epgsql:connection(), map(), insert | verify) -> ok | {error, term()}.
+project_c2c_tx(
+    Conn,
+    #{
+        <<"msg_id">> := MsgId,
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"enterprise_attribution">> := #{
+            <<"organization_id">> := Org,
+            <<"source_kind">> := Domain,
+            <<"source_id">> := Source,
+            <<"sender_kind">> := Kind,
+            <<"row_id">> := RowId
+        }
+    },
+    Mode
+) ->
+    User =
+        case Kind of
+            <<"human">> -> From;
+            _ -> null
+        end,
+    Expected = (origin_snapshot(Org, Domain, Source, Kind, RowId, User))#{
+        <<"journal_from_id">> => From, <<"journal_to_id">> => To
+    },
+    project_origin(Conn, MsgId, Expected, Mode);
+project_c2c_tx(_, _, _) ->
+    ok.
+
+-spec project_c2g_tx(epgsql:connection(), binary(), pos_integer(), pos_integer(), map()) ->
+    ok | {error, term()}.
+project_c2g_tx(Conn, MsgId, From, Group, #{
+    <<"organization_id">> := Org,
+    <<"source_kind">> := Domain,
+    <<"source_id">> := Source,
+    <<"sender_kind">> := <<"human">>,
+    <<"row_id">> := RowId
+}) ->
+    Expected = (origin_snapshot(Org, Domain, Source, <<"human">>, RowId, From))#{
+        <<"conversation_kind">> := <<"group">>,
+        <<"journal_from_id">> => From,
+        <<"journal_to_id">> => Group
+    },
+    project_origin(Conn, MsgId, Expected, insert);
+project_c2g_tx(_, _, _, _, _) ->
+    {error, invalid_origin}.
+
+-spec project_channel_tx(
+    epgsql:connection(), binary(), pos_integer(), pos_integer(), pos_integer(), map()
+) ->
+    ok | {error, term()}.
+project_channel_tx(Conn, MsgId, RowId, From, Channel, #{
+    <<"organization_id">> := Org,
+    <<"source_kind">> := Domain,
+    <<"source_id">> := Source,
+    <<"sender_kind">> := <<"human">>
+}) ->
+    Expected = (origin_snapshot(Org, Domain, Source, <<"human">>, RowId, From))#{
+        <<"conversation_kind">> := <<"channel">>,
+        <<"journal_from_id">> => From,
+        <<"journal_to_id">> => Channel
+    },
+    project_origin(Conn, MsgId, Expected, insert);
+project_channel_tx(_, _, _, _, _, _) ->
+    {error, invalid_origin}.
+
+project_origin(Conn, MsgId, Expected, Mode) ->
+    case find_projected_origin(Conn, MsgId, Expected) of
+        {ok, Stored} ->
+            case maps:with(maps:keys(Expected), Stored) of
+                Expected -> ok;
+                _ -> {error, enterprise_origin_conflict}
+            end;
+        {error, not_found} when Mode =:= insert ->
+            case insert_projected_origin(Conn, MsgId, Expected) of
+                {ok, _} -> ok;
+                Error -> Error
+            end;
+        Error ->
+            Error
+    end.
+
+find_projected_origin(Conn, MsgId, #{<<"conversation_kind">> := Kind, <<"msg_row_id">> := RowId}) when
+    Kind =:= <<"group">>; Kind =:= <<"channel">>
+->
+    Sql =
+        <<"SELECT ", ?COLUMNS/binary, ", journal_projected, journal_from_id, journal_to_id FROM ",
+            (tablename())/binary,
+            " WHERE conversation_kind=$3 AND (msg_row_id=$1 OR msg_id=$2) LIMIT 2">>,
+    case elib_pg:query(Conn, Sql, [RowId, MsgId, Kind]) of
+        {ok, [#{<<"msg_id">> := MsgId} = Row]} -> {ok, Row};
+        {ok, []} -> {error, not_found};
+        {ok, _} -> {error, enterprise_origin_conflict};
+        {error, _} = Error -> Error
+    end;
+find_projected_origin(Conn, MsgId, _) ->
+    find_origin_tx(Conn, MsgId, <<", journal_projected, journal_from_id, journal_to_id">>).
+
+origin_snapshot(Org, Domain, Source, Kind, RowId, User) ->
+    SourceFields =
+        case Domain of
+            <<"application">> ->
+                #{
+                    <<"origin_kind">> => <<"enterprise_application">>,
+                    <<"application_id">> => Source,
+                    <<"integration_system_id">> => null
+                };
+            <<"integration_system">> ->
+                #{
+                    <<"origin_kind">> => Domain,
+                    <<"application_id">> => null,
+                    <<"integration_system_id">> => Source
+                }
+        end,
+    SourceFields#{
+        <<"organization_id">> => Org,
+        <<"conversation_kind">> => <<"direct">>,
+        <<"sender_kind">> => Kind,
+        <<"msg_row_id">> => RowId,
+        <<"sender_user_id">> => User,
+        <<"journal_projected">> => true
+    }.
+
+insert_projected_origin(Conn, MsgId, #{
+    <<"organization_id">> := Org,
+    <<"sender_kind">> := Kind,
+    <<"sender_user_id">> := User,
+    <<"msg_row_id">> := RowId,
+    <<"origin_kind">> := Origin,
+    <<"application_id">> := App,
+    <<"integration_system_id">> := System,
+    <<"journal_from_id">> := From,
+    <<"journal_to_id">> := To,
+    <<"conversation_kind">> := Conversation
+}) ->
+    Sql =
+        <<"INSERT INTO ", (tablename())/binary,
+            " (id,conversation_kind,organization_id,application_id,sender_kind,sender_user_id,"
+            "non_e2ee,msg_row_id,msg_id,created_at,origin_kind,integration_system_id,"
+            "journal_projected,journal_from_id,journal_to_id)"
+            " VALUES ($1,$12,$2,$3,$4,$5,true,$6,$7,NOW(),$8,$9,true,$10,$11) RETURNING id">>,
+    case
+        elib_pg:query(Conn, Sql, [
+            next_id(), Org, App, Kind, User, RowId, MsgId, Origin, System, From, To, Conversation
+        ])
+    of
+        {ok, [Row]} -> {ok, Row};
+        {ok, _} -> {error, insert_empty_result};
+        {error, _} = Error -> Error
+    end.
+
 -spec find_by_msg_id_tx(any(), binary()) -> {ok, map()} | {error, term()}.
 find_by_msg_id_tx(Conn, MsgId) when is_binary(MsgId) ->
-    %% BE11：SELECT 补 origin_kind / integration_system_id（BE08 307 落列但
-    %% 本查询未带上——webhook delivered/read 链 origin_ctx B.3 system 分支
-    %% 依赖这两列，缺列恒 skip（focused 套件 t08 实证）；App 行两值不变。
-    Sql =
-        <<
-            "SELECT id, conversation_kind, organization_id, application_id, sender_kind,"
-            " sender_user_id, msg_row_id, msg_id, origin_kind, integration_system_id FROM ",
-            (tablename())/binary,
-            " WHERE msg_id = $1 LIMIT 1"
-        >>,
+    find_origin_tx(Conn, MsgId, <<>>);
+find_by_msg_id_tx(_Conn, _MsgId) ->
+    {error, not_found}.
+
+find_origin_tx(Conn, MsgId, ProjectionColumn) ->
+    Sql = <<
+        "SELECT id, conversation_kind, organization_id, application_id, sender_kind,"
+        " sender_user_id, msg_row_id, msg_id, origin_kind, integration_system_id",
+        ProjectionColumn/binary,
+        " FROM ",
+        (tablename())/binary,
+        " WHERE msg_id = $1 LIMIT 1"
+    >>,
     case elib_pg:query(Conn, Sql, [MsgId]) of
         {ok, [Row | _]} -> {ok, Row};
         {ok, []} -> {error, not_found};
         {error, Reason} -> {error, Reason}
-    end;
-find_by_msg_id_tx(_Conn, _MsgId) ->
-    {error, not_found}.
+    end.
+
+%% A wire message ID is scoped to a conversation. Only the origin's exact
+%% business row can authorize a direct read webhook.
+-spec find_direct_read_origin_tx(pid(), binary(), integer(), integer()) ->
+    {ok, map()} | {error, term()}.
+find_direct_read_origin_tx(Conn, MsgId, Sender, Reader) ->
+    %% Classify existence and origin in the same snapshot. The read Action and
+    %% its message are projected on independently checkpointed partitions.
+    Sql = <<
+        "WITH target AS ("
+        "SELECT id FROM public.msg_c2c WHERE msg_id=$1 AND from_id=$2 AND to_id=$3 "
+        "UNION SELECT id FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1 AND from_id=$2 AND to_id=$3"
+        "), origin AS ("
+        "SELECT o.conversation_kind,o.organization_id,o.application_id,o.msg_row_id,"
+        "o.origin_kind,o.integration_system_id FROM ",
+        (tablename())/binary,
+        " o "
+        "WHERE o.conversation_kind='direct' AND o.msg_id=$1 "
+        "AND ((NOT o.journal_projected AND EXISTS (SELECT 1 FROM target t WHERE t.id=o.msg_row_id))"
+        "OR (o.journal_projected AND o.journal_from_id=$2 AND o.journal_to_id=$3)) LIMIT 2"
+        ") SELECT origin.*, origin.msg_row_id IS NOT NULL OR EXISTS (SELECT 1 FROM target) OR EXISTS ("
+        "SELECT 1 FROM public.msg_store WHERE chat_type='c2c' AND msg_id=$1 AND from_id=$2 AND to_id=$3"
+        ") AS target_projected FROM (SELECT 1) AS probe LEFT JOIN origin ON true"
+    >>,
+    case elib_pg:query(Conn, Sql, [MsgId, Sender, Reader]) of
+        {ok, [#{<<"target_projected">> := false}]} ->
+            {error, read_target_not_projected};
+        {ok, [#{<<"target_projected">> := true, <<"msg_row_id">> := null}]} ->
+            {error, not_found};
+        {ok, [#{<<"target_projected">> := true} = Row]} ->
+            {ok, maps:remove(<<"target_projected">>, Row)};
+        {ok, _} ->
+            {error, ambiguous_read_origin};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% Match the exact delivered business row before resolving its optional origin.
+-spec find_group_read_target_tx(pid(), binary(), integer(), integer(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+find_group_read_target_tx(Conn, MsgId, Group, Reader, ActionSeq) ->
+    Sql = <<
+        "SELECT o.conversation_kind,o.organization_id,o.application_id,o.msg_row_id,"
+        " o.origin_kind,o.integration_system_id FROM public.msg_c2g_timeline t "
+        "JOIN public.msg_c2g m ON m.msg_id=t.msg_id AND m.created_at=t.created_at AND m.to_id=t.to_gid "
+        "LEFT JOIN ",
+        (tablename())/binary,
+        " o ON o.conversation_kind='group' "
+        "AND o.msg_id=m.msg_id AND o.msg_row_id=m.id "
+        "WHERE t.msg_id=$1 AND t.to_gid=$2 AND t.to_uid=$3 AND t.conv_seq<$4 LIMIT 2"
+    >>,
+    case elib_pg:query(Conn, Sql, [MsgId, Group, Reader, ActionSeq]) of
+        {ok, [Row]} -> {ok, Row};
+        {ok, []} -> {error, group_read_target_not_projected};
+        {ok, _} -> {error, ambiguous_read_origin};
+        {error, _} = Error -> Error
+    end.

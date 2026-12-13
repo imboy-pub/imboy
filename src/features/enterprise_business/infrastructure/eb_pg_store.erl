@@ -56,7 +56,9 @@
     fetch_message/3,
     list_messages/3,
     ack_delivery/3,
+    project_delivery_ack_in/4,
     append_message_in/4,
+    append_projected_message_in/5,
     fetch_conversation_in/4,
     latest_policy_in/4,
     %% BE-PATCH-01：消息-附件事务绑定（attachment-state-machine append_message）。
@@ -274,18 +276,37 @@ append_message_in(Conn, OrgId, WorkspaceId, Message) when is_map(Message) ->
 append_message_in(_Conn, _OrgId, _WorkspaceId, _Message) ->
     {error, invalid_message}.
 
+%% Projection uses the original acceptance time, not the time PG recovered.
+-spec append_projected_message_in(term(), pos_integer(), pos_integer(), map(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+append_projected_message_in(Conn, OrgId, WorkspaceId, Message, AcceptedAt) when
+    is_integer(OrgId),
+    OrgId > 0,
+    is_integer(WorkspaceId),
+    WorkspaceId > 0,
+    is_map(Message),
+    is_integer(AcceptedAt),
+    AcceptedAt > 0
+->
+    append_message_conn(Conn, OrgId, WorkspaceId, Message, AcceptedAt);
+append_projected_message_in(_, _, _, _, _) ->
+    {error, invalid_projected_message}.
+
 append_message_here(OrgId, WorkspaceId, Message) ->
     append_message_conn(pool, OrgId, WorkspaceId, Message).
 
 append_message_conn(Conn, OrgId, WorkspaceId, Message) ->
+    append_message_conn(Conn, OrgId, WorkspaceId, Message, null).
+
+append_message_conn(Conn, OrgId, WorkspaceId, Message, CreatedAt) ->
     case eb_pg_store_sql:ms_strict(maps:get(retain_until, Message, undefined)) of
         {ok, RetainUntilMs} ->
-            append_message_validated(Conn, OrgId, WorkspaceId, Message, RetainUntilMs);
+            append_message_validated(Conn, OrgId, WorkspaceId, Message, RetainUntilMs, CreatedAt);
         {error, _} = Err ->
             Err
     end.
 
-append_message_validated(Conn, OrgId, WorkspaceId, Message, RetainUntilMs) ->
+append_message_validated(Conn, OrgId, WorkspaceId, Message, RetainUntilMs, CreatedAt) ->
     Id = maps:get(id, Message, undefined),
     ConversationId = maps:get(conversation_id, Message, undefined),
     ClientMsgId = maps:get(client_msg_id, Message, undefined),
@@ -308,7 +329,8 @@ append_message_validated(Conn, OrgId, WorkspaceId, Message, RetainUntilMs) ->
         eb_pg_store_sql:nullify(maps:get(policy_id, Message, undefined)),
         eb_pg_store_sql:nullify(maps:get(policy_version, Message, undefined)),
         maps:get(retention_days, Message, undefined),
-        RetainUntilMs
+        RetainUntilMs,
+        CreatedAt
     ],
     case run_execute(Conn, eb_pg_store_sql:sql(append_message), Params) of
         {ok, _Id} ->
@@ -535,6 +557,89 @@ ack_delivery(OrgId, WorkspaceId, Ack) when is_map(Ack) ->
 ack_delivery(_OrgId, _WorkspaceId, _Ack) ->
     {error, invalid_ack}.
 
+%% The caller must verify the committed WAL ACK and its recipient/device binding.
+%% Only the delivery table changes; a repeated ACK keeps the first accepted timestamp.
+-spec project_delivery_ack_in(term(), pos_integer(), pos_integer(), map()) -> ok.
+project_delivery_ack_in(Conn, Org, Workspace, #{
+    id := Id,
+    conversation_id := Conversation,
+    message_id := Message,
+    recipient := {Kind, Recipient},
+    device_id := Device,
+    accepted_at_ms := At
+}) when
+    is_integer(Org),
+    Org > 0,
+    is_integer(Workspace),
+    Workspace > 0,
+    is_integer(Id),
+    Id > 0,
+    is_integer(Conversation),
+    Conversation > 0,
+    is_integer(Message),
+    Message > 0,
+    is_integer(Recipient),
+    Recipient > 0,
+    (Kind =:= contact orelse Kind =:= identity),
+    is_binary(Device),
+    byte_size(Device) > 0,
+    byte_size(Device) =< 256,
+    is_integer(At),
+    At > 0
+->
+    Reference = <<(atom_to_binary(Kind))/binary, $:, (integer_to_binary(Recipient))/binary>>,
+    Contact =
+        case Kind of
+            contact -> Recipient;
+            identity -> null
+        end,
+    ok = mark_projected_ack_scope(
+        Conn, Org, Workspace, Conversation, Message, Reference, Device, At
+    ),
+    Params = [Org, Workspace, Id, Message, Reference, Device, At, Conversation, Contact],
+    Result =
+        case run_execute(Conn, eb_pg_store_sql:sql(project_ack_delivery), Params) of
+            {ok, _} -> ok;
+            {error, no_row} -> verify_projected_ack(Conn, Params);
+            {error, Reason} -> abort_projected_ack(Reason)
+        end,
+    ok = set_projected_ack_scope(Conn, <<>>),
+    Result;
+project_delivery_ack_in(_, _, _, _) ->
+    abort_projected_ack(invalid_ack).
+
+mark_projected_ack_scope(Conn, Org, Workspace, Conversation, Message, Reference, Device, At) ->
+    RecipientHash = ack_scope_hex(Reference),
+    DeviceHash = ack_scope_hex(Device),
+    Prefix = [integer_to_binary(X) || X <- [Org, Workspace, Conversation, Message]],
+    Marker = iolist_to_binary(
+        lists:join($:, Prefix ++ [RecipientHash, DeviceHash, integer_to_binary(At)])
+    ),
+    set_projected_ack_scope(Conn, Marker).
+
+set_projected_ack_scope(Conn, Marker) ->
+    Sql = <<"SELECT set_config('imboy.cs_journal_verified_ack_projection',$1,true) AS scope">>,
+    case elib_pg:query(Conn, Sql, [Marker]) of
+        {ok, [#{<<"scope">> := Marker}]} -> ok;
+        {ok, _} -> abort_projected_ack(ack_projection_scope_unavailable);
+        {error, Reason} -> abort_projected_ack(eb_pg_store_sql:normalize_error(Reason))
+    end.
+
+ack_scope_hex(Bytes) ->
+    binary:encode_hex(crypto:hash(sha256, Bytes), lowercase).
+
+verify_projected_ack(Conn, [Org, Workspace, _Id | Target]) ->
+    case
+        elib_pg:query(Conn, eb_pg_store_sql:sql(verify_projected_ack), [Org, Workspace | Target])
+    of
+        {ok, [#{<<"id">> := Id}]} when is_integer(Id), Id > 0 -> ok;
+        {ok, []} -> abort_projected_ack(ack_message_not_in_scope);
+        {error, Reason} -> abort_projected_ack(eb_pg_store_sql:normalize_error(Reason))
+    end.
+
+abort_projected_ack(Reason) ->
+    elib_pg:abort({rollback, {enterprise_delivery_ack_projection_failed, Reason}}).
+
 %% ===================================================================
 %% eb_store_port：assignment CAS
 %% ===================================================================
@@ -552,18 +657,35 @@ advance_assignment(OrgId, WorkspaceId, IdentityId, Expected, Next) ->
                     eb_pg_store_sql:status_bin(Expected),
                     eb_pg_store_sql:status_bin(Next)
                 ],
-                case elib_pg:execute(eb_pg_store_sql:sql(advance_assignment), Params) of
-                    {ok, 1} -> ok;
-                    {ok, 0} -> {error, conflict};
-                    {ok, 0, _Rows} -> {error, conflict};
-                    {ok, _Other} -> {error, conflict};
-                    {error, Reason} -> {error, eb_pg_store_sql:normalize_error(Reason)}
+                case elib_pg:with_tx(fun(Conn) -> advance_assignment_tx(Conn, Params) end) of
+                    {rollback, Reason} -> {error, eb_pg_store_sql:normalize_error(Reason)};
+                    Result -> Result
                 end;
             {error, _} = Err ->
                 %% domain 判定的非法迁移：不触库、不落行（铁律 7 的语义来自 domain）
                 Err
         end
     end).
+
+advance_assignment_tx(Conn, [Org, Workspace, Identity, _, _] = Params) ->
+    Scope = <<"SELECT 1 FROM workspace WHERE organization_id=$1 AND id=$2">>,
+    case elib_pg:query(Conn, Scope, [Org, Workspace]) of
+        {ok, [_]} ->
+            case customer_service_facade:prepare_journal_seat_authority_tx(Conn, Org, Identity) of
+                ok ->
+                    case elib_pg:execute(Conn, eb_pg_store_sql:sql(advance_assignment), Params) of
+                        {ok, 1} -> ok;
+                        {error, Reason} -> {error, eb_pg_store_sql:normalize_error(Reason)};
+                        _ -> {error, conflict}
+                    end;
+                {error, Reason} ->
+                    {error, eb_pg_store_sql:normalize_error(Reason)}
+            end;
+        {ok, []} ->
+            {error, conflict};
+        {error, Reason} ->
+            {error, eb_pg_store_sql:normalize_error(Reason)}
+    end.
 
 -spec list_assignments(integer(), integer()) -> {ok, [map()]} | {error, term()}.
 list_assignments(OrgId, WorkspaceId) ->
@@ -810,17 +932,45 @@ insert_policy(OrgId, WorkspaceId, Policy) when is_map(Policy) ->
             eb_pg_store_sql:nullify(maps:get(trigger_event, Policy, undefined)),
             eb_pg_store_sql:nullify(maps:get(created_by_user_id, Policy, undefined))
         ],
-        insert_then_fetch(
-            eb_pg_store_sql:sql(insert_policy),
-            Params,
-            fun() ->
-                conflict_or(eb_pg_store_sql:sql(scope_ok), [OrgId, WorkspaceId], WorkspaceId)
-            end,
-            fun() -> latest_policy_by_id(OrgId, WorkspaceId, Id) end
-        )
+        case Params of
+            [_, _, _, <<"enterprise_message">>, Version, Days, _, _] ->
+                insert_message_policy(OrgId, WorkspaceId, Id, Version, Days, Params);
+            _ ->
+                insert_then_fetch(
+                    eb_pg_store_sql:sql(insert_policy),
+                    Params,
+                    fun() ->
+                        conflict_or(
+                            eb_pg_store_sql:sql(scope_ok), [OrgId, WorkspaceId], WorkspaceId
+                        )
+                    end,
+                    fun() -> latest_policy_by_id(OrgId, WorkspaceId, Id) end
+                )
+        end
     end);
 insert_policy(_OrgId, _WorkspaceId, _Policy) ->
     {error, invalid_policy}.
+
+insert_message_policy(OrgId, WorkspaceId, Id, Version, Days, Params) ->
+    Insert = fun(Conn) ->
+        case elib_pg:query(Conn, eb_pg_store_sql:sql(insert_policy), Params) of
+            {ok, [#{<<"id">> := Id}]} -> ok;
+            {ok, []} -> {error, no_row};
+            {error, Reason} -> {error, eb_pg_store_sql:normalize_error(Reason)}
+        end
+    end,
+    case
+        customer_service_facade:with_journal_policy_insert(
+            OrgId, WorkspaceId, Id, Version, Days, Insert
+        )
+    of
+        ok ->
+            latest_policy_by_id(OrgId, WorkspaceId, Id);
+        {error, no_row} ->
+            conflict_or(eb_pg_store_sql:sql(scope_ok), [OrgId, WorkspaceId], WorkspaceId);
+        {error, _} = Error ->
+            Error
+    end.
 
 latest_policy_by_id(OrgId, WorkspaceId, Id) ->
     fetch_one(

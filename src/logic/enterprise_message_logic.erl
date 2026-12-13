@@ -2,7 +2,7 @@
 
 -moduledoc "企业 OA 代发消息业务逻辑（EPGZ-04 INT-09/10）—— 企业托管非 E2EE：direct / Workspace 企业群。".
 
--export([direct_tx/3, group_tx/4]).
+-export([direct_tx/3, prepare_direct_tx/3, group_tx/4, prepare_group_tx/4]).
 -export([push_after_commit/2]).
 -export([with_principal_tx/2, fetch_row_id_tx/3]).
 %% V3-23 企业频道通道（INT-50）复用判定链：sender 解析 / payload 构造 /
@@ -10,7 +10,12 @@
 %% BE08：build_payload/6 与 finish_accept/8 为 source-aware 形态（Extra 携带
 %% system 态 integration_system_id/display_name 快照）；/5、/7 为 App/human
 %% 兼容薄壳（Extra=undefined，行为逐字不变）。
--export([resolve_sender/3, build_payload/5, build_payload/6, finish_accept/7, finish_accept/8]).
+-export([
+    resolve_sender/3,
+    direct_resource_scope/1,
+    build_payload/5, build_payload/6,
+    finish_accept/7, finish_accept/8
+]).
 
 -include("log.hrl").
 
@@ -34,7 +39,35 @@
 %% 返回 {ok, #{msg_id, sender_kind, sender_user_id, origin_kind,
 %% origin_application_id, accepted_at}}；失败 {error, {Code, Detail}}。
 -spec direct_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
-direct_tx(Conn, Ctx, Input) when is_map(Input) ->
+direct_tx(Conn, Ctx, Input) ->
+    case prepare_direct_tx(Conn, Ctx, Input) of
+        {ok, #{
+            sender_kind := SenderKind,
+            sender_uid := SenderUid,
+            recipient_uid := RecipientUid,
+            msg_type := MsgType,
+            payload := Payload,
+            origin_extra := Extra
+        }} ->
+            MsgId = next_msg_id(),
+            case
+                enterprise_message_repo:insert_direct_tx(
+                    Conn, MsgId, SenderUid, RecipientUid, MsgType, Payload
+                )
+            of
+                {ok, RowId} ->
+                    finish_accept(
+                        Conn, Ctx, SenderKind, SenderUid, <<"msg_c2c">>, RowId, MsgId, Extra
+                    )
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+%% Resolve the same PG-authoritative sender, payload and recipient for both
+%% the existing transaction and pre-admission before a WAL send.
+-spec prepare_direct_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
+prepare_direct_tx(Conn, Ctx, Input) when is_map(Input) ->
     case resolve_sender(Conn, Ctx, Input) of
         {ok, SenderKind, SenderUid, Extra} ->
             case build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) of
@@ -45,34 +78,24 @@ direct_tx(Conn, Ctx, Input) when is_map(Input) ->
                         )
                     of
                         {ok, RecipientUid} ->
-                            MsgId = next_msg_id(),
-                            case
-                                enterprise_message_repo:insert_direct_tx(
-                                    Conn, MsgId, SenderUid, RecipientUid, MsgType, Payload
-                                )
-                            of
-                                {ok, RowId} ->
-                                    finish_accept(
-                                        Conn,
-                                        Ctx,
-                                        SenderKind,
-                                        SenderUid,
-                                        <<"msg_c2c">>,
-                                        RowId,
-                                        MsgId,
-                                        Extra
-                                    )
-                            end;
-                        {error, {Code, Detail}} ->
-                            {error, {Code, Detail}}
+                            {ok, #{
+                                sender_kind => SenderKind,
+                                sender_uid => SenderUid,
+                                recipient_uid => RecipientUid,
+                                msg_type => MsgType,
+                                payload => Payload,
+                                origin_extra => Extra
+                            }};
+                        {error, _} = Error ->
+                            Error
                     end;
-                {error, _} = E ->
-                    E
+                {error, _} = Error ->
+                    Error
             end;
-        {error, _} = E ->
-            E
+        {error, _} = Error ->
+            Error
     end;
-direct_tx(_Conn, _Ctx, _Input) ->
+prepare_direct_tx(_Conn, _Ctx, _Input) ->
     {error, {<<"invalid_request">>, input_not_map}}.
 
 %%%===================================================================
@@ -85,7 +108,32 @@ direct_tx(_Conn, _Ctx, _Input) ->
 %% 必须是群 active 成员（application 模式经 principal，无群成员要求——
 %% manifest sender_constraints 的 application 分支）。
 -spec group_tx(any(), map(), integer(), map()) -> {ok, map()} | {error, {binary(), term()}}.
-group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(GroupId), GroupId > 0 ->
+group_tx(Conn, Ctx, GroupId, Input) ->
+    case prepare_group_tx(Conn, Ctx, GroupId, Input) of
+        {ok, #{
+            sender_kind := Kind,
+            sender_uid := Sender,
+            msg_type := Type,
+            payload := Payload,
+            origin_extra := Extra
+        }} ->
+            MsgId = next_msg_id(),
+            case
+                enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, GroupId, Type, Payload)
+            of
+                {ok, RowId} ->
+                    finish_accept(Conn, Ctx, Kind, Sender, <<"msg_c2g">>, RowId, MsgId, Extra);
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end;
+        Error ->
+            Error
+    end.
+
+%% Resolve enterprise policy and payload before the caller selects the write path.
+-spec prepare_group_tx(any(), map(), integer(), map()) ->
+    {ok, map()} | {error, {binary(), term()}}.
+prepare_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(GroupId), GroupId > 0 ->
     OrgId = maps:get(organization_id, Ctx),
     case resolve_sender(Conn, Ctx, Input) of
         {ok, SenderKind, SenderUid, Extra} ->
@@ -101,8 +149,15 @@ group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(GroupId), Gro
                                 sender_group_authorized(Conn, SenderKind, SenderUid, WsId, GroupId)
                             of
                                 ok ->
-                                    group_payload_and_insert(
-                                        Conn, Ctx, Input, SenderKind, SenderUid, GroupId, Extra
+                                    prepare_group_payload(
+                                        Conn,
+                                        Ctx,
+                                        Input,
+                                        SenderKind,
+                                        SenderUid,
+                                        GroupId,
+                                        WsId,
+                                        Extra
                                     );
                                 {error, _} = E ->
                                     E
@@ -118,27 +173,23 @@ group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(GroupId), Gro
         {error, _} = E ->
             E
     end;
-group_tx(_Conn, _Ctx, _GroupId, _Input) ->
+prepare_group_tx(_Conn, _Ctx, _GroupId, _Input) ->
     {error, {<<"invalid_request">>, input_not_map}}.
 
-group_payload_and_insert(Conn, Ctx, Input, SenderKind, SenderUid, GroupId, Extra) ->
+prepare_group_payload(Conn, Ctx, Input, SenderKind, SenderUid, GroupId, WsId, Extra) ->
     case build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) of
         {ok, MsgType, Payload} ->
-            MsgId = next_msg_id(),
-            case
-                enterprise_message_repo:insert_group_tx(
-                    Conn, MsgId, SenderUid, GroupId, MsgType, Payload
-                )
-            of
-                {ok, RowId} ->
-                    finish_accept(
-                        Conn, Ctx, SenderKind, SenderUid, <<"msg_c2g">>, RowId, MsgId, Extra
-                    );
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        {error, _} = E ->
-            E
+            {ok, #{
+                sender_kind => SenderKind,
+                sender_uid => SenderUid,
+                group_id => GroupId,
+                workspace_id => WsId,
+                msg_type => MsgType,
+                payload => Payload,
+                origin_extra => Extra
+            }};
+        Error ->
+            Error
     end.
 
 %%%===================================================================
@@ -185,6 +236,42 @@ display_alias_present(Input) ->
         maps:is_key(system_name, Input) orelse
         maps:is_key(display_name, Input) orelse
         maps:is_key(system_display_name, Input).
+
+%% The resource grant excludes message content and the idempotency key.
+%% Keep the same sender-field restrictions for online and cached dispatch.
+-spec direct_resource_scope(map()) -> {ok, tuple()} | {error, invalid_request}.
+direct_resource_scope(
+    #{sender_mode := Mode, recipient_user_id := Recipient, msg_type := Type} = Input
+) when
+    is_binary(Recipient), byte_size(Recipient) > 0
+->
+    case {forbidden_alias(Input), maps:find(sender_user_id, Input), payload_scope(Type, Input)} of
+        {false, {ok, Sender}, {ok, Scope}} when
+            Mode =:= <<"human">>,
+            is_binary(Sender),
+            byte_size(Sender) > 0
+        ->
+            {ok, {Mode, Sender, Recipient, Scope}};
+        {false, error, {ok, Scope}} when Mode =:= <<"application">>; Mode =:= <<"system">> ->
+            {ok, {Mode, undefined, Recipient, Scope}};
+        _ ->
+            {error, invalid_request}
+    end;
+direct_resource_scope(_) ->
+    {error, invalid_request}.
+
+payload_scope(Type, _) when
+    Type =:= <<"text">>; Type =:= <<"link_card">>; Type =:= <<"business_action_card">>
+->
+    {ok, inline};
+payload_scope(Type, #{object_key := ObjectKey}) when
+    (Type =:= <<"image">> orelse Type =:= <<"file">>),
+    is_binary(ObjectKey),
+    byte_size(ObjectKey) > 0
+->
+    {ok, {asset, ObjectKey}};
+payload_scope(_, _) ->
+    {error, invalid_request}.
 
 resolve_sender_mode(Conn, Ctx, Input) ->
     case maps:get(sender_mode, Input, undefined) of

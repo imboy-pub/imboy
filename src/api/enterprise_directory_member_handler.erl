@@ -12,7 +12,7 @@ init(Req, #{enterprise_internal := Ctx} = State) ->
                     Ctx,
                     update,
                     0,
-                    enterprise_directory_member_logic
+                    {coordinated, enterprise_directory_member_logic}
                 );
             _ ->
                 enterprise_internal_error:reply(Req, <<"resource_not_found">>)

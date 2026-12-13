@@ -76,6 +76,7 @@ blockers_tx(C, Org, User) ->
     end.
 
 status_tx(C, Org, User, From, To, Version) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(C, Org, User),
     case
         elib_pg:query(
             C,

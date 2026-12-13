@@ -241,15 +241,14 @@ update_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input) ->
             case locate_group(Conn, OrgId, GroupId) of
                 {ok, Group} ->
                     Gid = maps:get(<<"id">>, Group),
-                    %% 未给出的字段保持原值（部分更新；不把缺省写成空串）。
-                    NewTitle = default(Title, maps:get(<<"title">>, Group, <<>>)),
-                    NewIntro = default(Intro, maps:get(<<"introduction">>, Group, <<>>)),
+                    ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
                     case
                         enterprise_group_repo:update_group_meta_tx(
-                            Conn, Gid, NewTitle, NewIntro
+                            Conn, Gid, default(Title, null), default(Intro, null)
                         )
                     of
-                        ok ->
+                        {ok, Updated} ->
+                            ok = group_ds:stage_external_edit_notice_tx(Conn, Gid),
                             %% INT-BE-03 冻结政策 INT-19=REQUIRED_AUDIT。
                             case
                                 audit_mutation(
@@ -261,10 +260,8 @@ update_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input) ->
                                 )
                             of
                                 ok ->
-                                    {ok, #{
+                                    {ok, Updated#{
                                         <<"group_id">> => Gid,
-                                        <<"title">> => NewTitle,
-                                        <<"introduction">> => NewIntro,
                                         <<"updated">> => true
                                     }};
                                 {error, Reason} ->

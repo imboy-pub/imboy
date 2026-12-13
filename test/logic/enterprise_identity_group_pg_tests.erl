@@ -25,7 +25,7 @@
 %%   ⑧ INT-11 好友申请（只发起）：pending 态创建/重复 already_requested/
 %%      self 拒/sender、target 未映射拒/跨 app target 拒/already_friends 拒/
 %%      blocked 拒/无 auto-accept（反向好友行不存在、status 仍 0）/
-%%      notify_request 消息契约（apply_friend）
+%%      事务内通知契约（apply_friend）
 -module(enterprise_identity_group_pg_tests).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -103,9 +103,12 @@ with_tx(C, TestFun) ->
     ?_test(begin
         ok = exec(C, <<"BEGIN">>),
         try
+            %% Capture actions as with_tx does; rollback cases never dispatch.
+            put(elib_pg_commit_actions, {C, #{}}),
             TestFun(C),
             ok
         after
+            erase(elib_pg_commit_actions),
             exec(C, <<"ROLLBACK">>)
         end
     end).
@@ -389,8 +392,10 @@ enterprise_identity_group_pg_suite() ->
                     with_tx(C, fun(C1) -> fr_invalid_params(C1, CtxA) end)},
                 {"friend_request_no_auto_accept_side_effect",
                     with_tx(C, fun(C1) -> fr_no_auto_accept(C1, CtxA) end)},
-                %% notify_request 消息契约（meck，池化路径隔离）
-                {"friend_request_notify_contract", fr_notify_contract_test()}
+                {"friend_confirmation_stages_once",
+                    with_tx(C, fun(C1) -> fr_confirm_atomic(C1, CtxA) end)},
+                {"friend_confirmation_stage_failure_rolls_back",
+                    with_tx(C, fun(C1) -> fr_confirm_stage_failure(C1, CtxA) end)}
             ]
         end}}.
 
@@ -568,9 +573,7 @@ exported_surface_test() ->
             [
                 {create_request_tx, 3},
                 {module_info, 0},
-                {module_info, 1},
-                {notify_request, 1},
-                {resolve_identities_tx, 4}
+                {module_info, 1}
             ],
             FRAll
         ),
@@ -1011,6 +1014,80 @@ fr_creates_pending(C, CtxA) ->
     ?assertEqual(0, maps:get(<<"status">>, Row)),
     %% 现有人工审批流消费同一真源：pending_status = pending（可 accept/reject）
     ?assertEqual(pending, enterprise_friend_request_repo:pending_status_tx(C, ?H_A1, ?H_A2)),
+    Notice = one(
+        C,
+        <<
+            "SELECT payload::text AS body FROM msg_store_staging WHERE action='apply_friend' "
+            "AND from_id=$1 AND to_id=$2"
+        >>,
+        [?H_A1, ?H_A2]
+    ),
+    Payload =
+        case json:decode(maps:get(<<"body">>, Notice)) of
+            Wrapped when is_binary(Wrapped) -> json:decode(Wrapped);
+            Object -> Object
+        end,
+    ?assertEqual(?H_A2, maps:get(<<"friend_notice_recipient">>, Payload)),
+    ?assertEqual(<<"hi from oa"/utf8>>, maps:get(<<"msg">>, Payload)),
+    ok.
+
+fr_confirm_atomic(C, CtxA) ->
+    ok = fr_creates_pending(C, CtxA),
+    Fields = #{remark => <<>>, setting => #{}, tag => <<>>},
+    ?assertEqual(
+        {error, no_pending_request},
+        friend_ds:confirm_friend_notice_tx(C, ?H_A1, ?H_A3, Fields, Fields, #{})
+    ),
+    ok = friend_ds:confirm_friend_notice_tx(C, ?H_A1, ?H_A2, Fields, Fields, #{}),
+    ?assertEqual(
+        {error, no_pending_request},
+        friend_ds:confirm_friend_notice_tx(C, ?H_A1, ?H_A2, Fields, Fields, #{})
+    ),
+    #{<<"relationships">> := 2, <<"notices">> := 1} = one(
+        C,
+        <<
+            "SELECT "
+            "(SELECT count(*) FROM user_friend WHERE status=1 AND "
+            "((from_user_id=$1 AND to_user_id=$2) OR (from_user_id=$2 AND to_user_id=$1))) AS relationships,"
+            "(SELECT count(*) FROM msg_store_staging WHERE action='apply_friend_confirm' "
+            "AND from_id=$2 AND to_id=$1) AS notices"
+        >>,
+        [?H_A1, ?H_A2]
+    ),
+    ok.
+
+fr_confirm_stage_failure(C, CtxA) ->
+    ok = fr_creates_pending(C, CtxA),
+    #{<<"id">> := Id} = one(
+        C,
+        <<"SELECT id FROM user_friend WHERE from_user_id=$1 AND to_user_id=$2">>,
+        [?H_A1, ?H_A2]
+    ),
+    Effect = <<"friend-confirm:", (integer_to_binary(Id))/binary>>,
+    MsgId = msg_s2c_ds:deterministic_msg_id(Effect, ?H_A1),
+    {ok, _} = msg_store_repo:stage_s2c_tx(
+        C,
+        MsgId,
+        <<"apply_friend_confirm">>,
+        #{},
+        ?H_A2,
+        ?H_A1,
+        elib_dt:now()
+    ),
+    ok = exec(C, <<"SAVEPOINT before_confirmation">>),
+    Fields = #{remark => <<>>, setting => #{}, tag => <<>>},
+    ?assertMatch(
+        {error, _}, friend_ds:confirm_friend_notice_tx(C, ?H_A1, ?H_A2, Fields, Fields, #{})
+    ),
+    ok = exec(C, <<"ROLLBACK TO SAVEPOINT before_confirmation">>),
+    #{<<"status">> := 0, <<"reverse_rows">> := 0} = one(
+        C,
+        <<
+            "SELECT status,(SELECT count(*) FROM user_friend WHERE from_user_id=$2 AND to_user_id=$1) AS reverse_rows "
+            "FROM user_friend WHERE from_user_id=$1 AND to_user_id=$2"
+        >>,
+        [?H_A1, ?H_A2]
+    ),
     ok.
 
 fr_repeat_rejected(C, CtxA) ->
@@ -1133,60 +1210,6 @@ fr_no_auto_accept(C, CtxA) ->
         ])
     ),
     ok.
-
-%%%===================================================================
-%%% notify_request 消息契约（meck 隔离池化路径）
-%%%===================================================================
-
-fr_notify_contract_test() ->
-    {setup,
-        fun() ->
-            lists:foreach(
-                fun({Mod, Expects}) ->
-                    {ok, _} = meck_helper:setup_mock(Mod, Expects)
-                end,
-                notify_mocks()
-            )
-        end,
-        fun(_) ->
-            lists:foreach(
-                fun({Mod, _}) -> meck_helper:cleanup_mock(Mod) end,
-                notify_mocks()
-            )
-        end,
-        fun(_) ->
-            ?_test(begin
-                ok = enterprise_friend_request_logic:notify_request(#{
-                    sender_uid => ?H_A1,
-                    target_uid => ?H_A2,
-                    greeting => <<"hi"/utf8>>
-                }),
-                ?assertEqual(1, meck:num_calls(msg_s2c_ds, write_msg, 8)),
-                ?assertEqual(1, meck:num_calls(message_ds, send_next, 4)),
-                [{_, {msg_s2c_ds, write_msg, [_, _, Payload, _From, _To, _, Action, _]}, ok} | _] =
-                    meck:history(msg_s2c_ds),
-                ?assertEqual(<<"apply_friend">>, Action),
-                ?assertEqual(<<"oa">>, maps:get(<<"source">>, maps:get(<<"from">>, Payload))),
-                ?assertEqual(<<"hi"/utf8>>, maps:get(<<"msg">>, Payload)),
-                ok
-            end)
-        end}.
-
-notify_mocks() ->
-    [
-        {msg_s2c_ds, [
-            {'write_msg', 8, fun(_CreatedAt, _MsgId, _Payload, _From, _To, _NowTs, _A, _E) ->
-                ok
-            end}
-        ]},
-        {message_ds, [
-            {'assemble_msg', 8, fun(_T, _F, _To, P, _M, _B, _A, _E) -> P end},
-            {'send_next', 4, fun(_To, _MsgId, _Msg, _MsLi) -> ok end}
-        ]},
-        {elib_retry_config, [
-            {'intervals', 1, fun(<<"s2c">>) -> [2000] end}
-        ]}
-    ].
 
 %%%===================================================================
 %%% Helpers

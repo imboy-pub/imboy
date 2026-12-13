@@ -50,7 +50,9 @@ direct(<<"POST">>, Req0, State) ->
                     enforce_dynamic(Conn, Ctx, <<"INT-09">>, undefined, Params)
                 end,
                 fun(Ctx, Conn) ->
-                    enterprise_message_logic:direct_tx(Conn, Ctx, params_to_input(Params))
+                    enterprise_message_logic:direct_tx(
+                        Conn, Ctx, enterprise_internal_request:message_input(Params)
+                    )
                 end
             );
         {error, non_canonical} ->
@@ -86,7 +88,9 @@ group(<<"POST">>, Req0, State) ->
                     end
                 end,
                 fun(Ctx, Conn) ->
-                    enterprise_message_logic:group_tx(Conn, Ctx, GroupId, params_to_input(Params0))
+                    enterprise_message_logic:group_tx(
+                        Conn, Ctx, GroupId, enterprise_internal_request:message_input(Params0)
+                    )
                 end
             );
         {error, non_canonical} ->
@@ -129,7 +133,7 @@ channel(<<"POST">>, Req0, State) ->
                 end,
                 fun(Ctx, Conn) ->
                     enterprise_channel_message_logic:channel_tx(
-                        Conn, Ctx, ChannelId, params_to_input(Params0)
+                        Conn, Ctx, ChannelId, enterprise_internal_request:message_input(Params0)
                     )
                 end
             );
@@ -275,12 +279,3 @@ idempotency_key(Req0) ->
         K when is_binary(K), K =/= <<>> -> K;
         _ -> undefined
     end.
-
-params_to_input(Params) when is_map(Params) ->
-    maps:fold(
-        fun(K, V, Acc) ->
-            Acc#{binary_to_atom(K, utf8) => V}
-        end,
-        #{},
-        Params
-    ).

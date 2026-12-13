@@ -18,7 +18,13 @@
 %%% 本模块不读系统时间，也不读全局配置（密钥经 `key_ref` 传入）。
 -module(eb_pg_canonical_tx).
 
--export([accept_message/3, audit_detail_keys/0]).
+-export([
+    accept_message/3,
+    admission_policy_in/4,
+    prepare_accepted_message/5,
+    project_accepted_in/5,
+    audit_detail_keys/0
+]).
 -include("generated/imboy_product_features.hrl").
 
 -define(DEFAULT_AUDIT_ACTION, <<"message.accept">>).
@@ -89,18 +95,9 @@ accept_in_conversation(Conn, OrgId, WorkspaceId, Conversation, Params0) ->
         {error, _} = Err ->
             Err;
         {ok, Params} ->
-            case consent_gate(Conversation, Params) of
-                ok ->
-                    case latest_policy(Conn, OrgId, WorkspaceId) of
-                        {ok, Policy} ->
-                            accept_with_policy(Conn, OrgId, WorkspaceId, Policy, Params);
-                        {error, not_found} ->
-                            {error, missing_retention_policy};
-                        {error, _} = Err ->
-                            Err
-                    end;
-                {error, _} = Err ->
-                    Err
+            case admission_policy_in(Conn, OrgId, WorkspaceId, Conversation, Params) of
+                {ok, Policy} -> accept_with_policy(Conn, OrgId, WorkspaceId, Policy, Params);
+                {error, _} = Err -> Err
             end
     end.
 
@@ -167,6 +164,30 @@ consent_gate(Conversation, Params) ->
             eb_consent:gate(Consent, any)
     end.
 
+%% The caller loads and fences the tenant-scoped conversation in Conn.
+%% Public callers always require the same positive consent as ordinary sends.
+-spec admission_policy_in(pid(), integer(), integer(), map()) -> {ok, map()} | {error, term()}.
+admission_policy_in(
+    Conn,
+    OrgId,
+    WorkspaceId,
+    #{organization_id := OrgId, workspace_id := WorkspaceId} = Conversation
+) ->
+    admission_policy_in(Conn, OrgId, WorkspaceId, Conversation, #{});
+admission_policy_in(_, _, _, _) ->
+    {error, invalid_conversation_scope}.
+
+admission_policy_in(Conn, OrgId, WorkspaceId, Conversation, Params) ->
+    case consent_gate(Conversation, Params) of
+        ok ->
+            case latest_policy(Conn, OrgId, WorkspaceId) of
+                {error, not_found} -> {error, missing_retention_policy};
+                Result -> Result
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
 %% 策略版本由 store 在同一事务内读取（SQL 全部集中在 eb_pg_store，避免两处真源）。
 latest_policy(Conn, OrgId, WorkspaceId) ->
     case eb_pg_store:latest_policy_in(Conn, OrgId, WorkspaceId, ?DATA_CLASS) of
@@ -181,18 +202,38 @@ latest_policy(Conn, OrgId, WorkspaceId) ->
     end.
 
 accept_with_policy(Conn, OrgId, WorkspaceId, Policy, Params) ->
-    Clock = eb_system_clock:now(),
+    case prepare_accepted_message(OrgId, WorkspaceId, Policy, Params, eb_system_clock:now()) of
+        {ok, #{message := Message, accepted_at := AcceptedAt, sealed := Sealed}} ->
+            persist(Conn, OrgId, WorkspaceId, Message, Params, AcceptedAt, Sealed);
+        {error, _} = Error ->
+            Error
+    end.
+
+%% Prepare immutable canonical message material after admission has resolved
+%% the tenant, sender, consent and policy. Does not perform admission or write.
+-spec prepare_accepted_message(integer(), integer(), map(), map(), integer()) ->
+    {ok, #{message := map(), sealed := map(), accepted_at := integer()}} | {error, term()}.
+prepare_accepted_message(OrgId, WorkspaceId, Policy, Params, Clock) ->
     AcceptedAt = maps:get(accepted_at, Params, Clock),
     case eb_retention:policy_snapshot(Policy, AcceptedAt, Clock) of
         {ok, Snapshot} ->
-            build_and_seal(Conn, OrgId, WorkspaceId, Policy, Snapshot, Params, AcceptedAt);
-        {error, _} = Err ->
-            Err
+            case build_and_seal(OrgId, WorkspaceId, Policy, Snapshot, Params) of
+                {ok, Message, Sealed} ->
+                    {ok, #{message => Message, sealed => Sealed, accepted_at => AcceptedAt}};
+                {error, _} = Error ->
+                    Error
+            end;
+        {error, _} = Error ->
+            Error
     end.
 
-build_and_seal(Conn, OrgId, WorkspaceId, Policy, Snapshot, Params, AcceptedAt) ->
+build_and_seal(OrgId, WorkspaceId, Policy, Snapshot, Params) ->
     ConversationId = maps:get(conversation_id, Params),
-    MessageId = maps:get(message_id, Params, eb_tsid:new_id(enterprise_message)),
+    MessageId =
+        case maps:find(message_id, Params) of
+            {ok, Id} -> Id;
+            error -> eb_tsid:new_id(enterprise_message)
+        end,
     Body = maps:get(body, Params, undefined),
     Candidate = sender_candidate(Params),
     case eb_message:validate_sender(Candidate) of
@@ -213,9 +254,7 @@ build_and_seal(Conn, OrgId, WorkspaceId, Policy, Snapshot, Params, AcceptedAt) -
                             retention_days => maps:get(retention_days, Snapshot),
                             retain_until => maps:get(retain_until, Snapshot)
                         },
-                    persist(
-                        Conn, OrgId, WorkspaceId, Message, Snapshot, Params, AcceptedAt, Sealed
-                    );
+                    {ok, Message, Sealed};
                 {error, _} = Err ->
                     Err
             end;
@@ -223,7 +262,154 @@ build_and_seal(Conn, OrgId, WorkspaceId, Policy, Snapshot, Params, AcceptedAt) -
             Err
     end.
 
-persist(Conn, OrgId, WorkspaceId, Message, _Snapshot, Params, AcceptedAt, Sealed) ->
+%% Persist material from a verified WAL event in the caller's checkpoint transaction.
+%% Admission is already settled; this does not read current consent or policy or reseal.
+-spec project_accepted_in(term(), pos_integer(), pos_integer(), map(), map()) -> ok.
+project_accepted_in(
+    Conn,
+    Org,
+    Workspace,
+    #{message := Message, accepted_at := AcceptedAt},
+    #{audit_id := AuditId, asset_ids := AssetIds} = Effects
+) when
+    is_integer(Org),
+    Org > 0,
+    is_integer(Workspace),
+    Workspace > 0,
+    is_integer(AcceptedAt),
+    AcceptedAt > 0,
+    is_integer(AuditId),
+    AuditId > 0,
+    is_list(AssetIds)
+->
+    case valid_projection(Org, Workspace, Message, AcceptedAt, AssetIds) of
+        true ->
+            ensure_projected(project_message(Conn, Org, Workspace, Message, AcceptedAt, Effects));
+        false ->
+            ensure_projected({error, invalid_canonical_projection})
+    end;
+project_accepted_in(_, _, _, _, _) ->
+    ensure_projected({error, invalid_canonical_projection}).
+
+valid_projection(
+    Org,
+    Workspace,
+    #{
+        id := Id,
+        conversation_id := Conversation,
+        client_msg_id := ClientId,
+        body_cipher := Cipher,
+        key_version := KeyVersion,
+        aad_hash := AadHash,
+        content_hash := ContentHash,
+        policy_id := PolicyId,
+        policy_version := Version,
+        retention_days := Days,
+        retain_until := RetainUntil
+    } = Message,
+    AcceptedAt,
+    AssetIds
+) when
+    is_integer(Id),
+    Id > 0,
+    is_integer(Conversation),
+    Conversation > 0,
+    is_binary(ClientId),
+    byte_size(ClientId) > 0,
+    is_binary(Cipher),
+    byte_size(Cipher) > 0,
+    is_integer(KeyVersion),
+    KeyVersion > 0,
+    is_binary(AadHash),
+    is_binary(ContentHash),
+    is_integer(PolicyId),
+    PolicyId > 0,
+    is_integer(Version),
+    Version > 0,
+    is_integer(Days),
+    Days > 0
+->
+    Aad = #{
+        organization_id => Org,
+        workspace_id => Workspace,
+        conversation_id => Conversation,
+        message_id => Id
+    },
+    RetainUntil =:= AcceptedAt + Days * 86400 andalso
+        eb_message:validate_sender(Message) =:= ok andalso
+        ContentHash =:= sha256_hex(Cipher) andalso
+        eb_managed_crypto:aad_hash(Aad) =:= {ok, AadHash} andalso
+        length(lists:usort(AssetIds)) =:= length(AssetIds) andalso
+        lists:all(fun(Asset) -> is_integer(Asset) andalso Asset > 0 end, AssetIds);
+valid_projection(_, _, _, _, _) ->
+    false.
+
+project_message(Conn, Org, Workspace, Message, AcceptedAt, #{audit_id := AuditId} = Effects) ->
+    case eb_pg_store:append_projected_message_in(Conn, Org, Workspace, Message, AcceptedAt) of
+        {ok, Stored} ->
+            Event = accept_audit_event(AuditId, Workspace, Message, Effects, AcceptedAt, Message),
+            case maps:get(replayed, Stored, false) of
+                false ->
+                    project_message_effects(Conn, Org, Workspace, Stored, Event, Effects);
+                true ->
+                    verify_projected_message(
+                        Conn, Org, Workspace, Message, AcceptedAt, Stored, Event, Effects
+                    )
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+project_message_effects(Conn, Org, Workspace, Stored, #{id := AuditId} = Event, Effects) ->
+    case bind_assets(Conn, Org, Workspace, Stored, Effects) of
+        ok ->
+            case eb_pg_audit:append_in(Conn, Org, Event) of
+                {ok, AuditId} -> ok;
+                {error, _} = Error -> Error;
+                _ -> {error, audit_projection_conflict}
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+verify_projected_message(Conn, Org, Workspace, Message, AcceptedAt, Stored, Event, Effects) ->
+    Keys = [
+        id,
+        conversation_id,
+        client_msg_id,
+        sender_type,
+        sender_contact_id,
+        sender_business_identity_id,
+        actor_user_id,
+        body_cipher,
+        key_version,
+        aad_hash,
+        content_hash,
+        policy_id,
+        policy_version,
+        retention_days,
+        retain_until
+    ],
+    Expected = maps:with(Keys, Message),
+    case
+        maps:with(Keys, Stored) =:= Expected andalso
+            maps:get(created_at, Stored, undefined) =:= AcceptedAt
+    of
+        true ->
+            case asset_replay_gate(Conn, Org, Workspace, Stored, Effects) of
+                ok -> eb_pg_audit:verify_in(Conn, Org, Event);
+                {error, _} = Error -> Error
+            end;
+        false ->
+            {error, canonical_projection_conflict}
+    end.
+
+ensure_projected(ok) ->
+    ok;
+ensure_projected({error, Reason}) ->
+    elib_pg:abort({rollback, {enterprise_canonical_projection_failed, Reason}}).
+
+persist(Conn, OrgId, WorkspaceId, Message, Params, AcceptedAt, Sealed) ->
     case eb_pg_store:append_message_in(Conn, OrgId, WorkspaceId, Message) of
         {ok, Stored} ->
             accept_after_insert(
@@ -301,17 +487,9 @@ append_accept_audit(Conn, OrgId, WorkspaceId, Stored, Params, AcceptedAt, Sealed
     end.
 
 do_append_accept_audit(Conn, OrgId, WorkspaceId, Stored, Params, AcceptedAt, Sealed) ->
-    Action = maps:get(audit_action, Params, ?DEFAULT_AUDIT_ACTION),
-    Event = #{
-        id => eb_tsid:new_id(enterprise_audit),
-        resource_type => <<"enterprise_message">>,
-        resource_id => maps:get(id, Stored),
-        action => Action,
-        business_identity_id => maps:get(sender_business_identity_id, Stored, undefined),
-        actor_user_id => maps:get(actor_user_id, Stored, undefined),
-        actor_role => maps:get(actor_role, Params, undefined),
-        detail => audit_detail(OrgId, WorkspaceId, Stored, AcceptedAt, Sealed)
-    },
+    Event = accept_audit_event(
+        eb_tsid:new_id(enterprise_audit), WorkspaceId, Stored, Params, AcceptedAt, Sealed
+    ),
     case eb_pg_audit:append_in(Conn, OrgId, Event) of
         {ok, AuditId} ->
             %% run_persist_hook 以 throw 裁决回滚，成功只返回 ok。
@@ -322,6 +500,18 @@ do_append_accept_audit(Conn, OrgId, WorkspaceId, Stored, Params, AcceptedAt, Sea
         {error, _} = Err ->
             Err
     end.
+
+accept_audit_event(AuditId, WorkspaceId, Message, Params, AcceptedAt, SealFacts) ->
+    #{
+        id => AuditId,
+        resource_type => <<"enterprise_message">>,
+        resource_id => maps:get(id, Message),
+        action => maps:get(audit_action, Params, ?DEFAULT_AUDIT_ACTION),
+        business_identity_id => maps:get(sender_business_identity_id, Message, undefined),
+        actor_user_id => maps:get(actor_user_id, Message, undefined),
+        actor_role => maps:get(actor_role, Params, undefined),
+        detail => audit_detail(WorkspaceId, Message, AcceptedAt, SealFacts)
+    }.
 
 %% REVIEW-3 F-2：事务内旁路写钩子（如客服 message.appended 事件行并轨写）。
 %% 在消息+附件绑定+接受审计写毕、事务仍开放时执行；写失败 ⇒ `throw(
@@ -417,7 +607,7 @@ audit_detail_keys() ->
         <<"key_version">>
     ].
 
-audit_detail(_OrgId, WorkspaceId, Stored, AcceptedAt, Sealed) ->
+audit_detail(WorkspaceId, Stored, AcceptedAt, SealFacts) ->
     #{
         <<"workspace_id">> => WorkspaceId,
         <<"conversation_id">> => maps:get(conversation_id, Stored),
@@ -428,9 +618,9 @@ audit_detail(_OrgId, WorkspaceId, Stored, AcceptedAt, Sealed) ->
         <<"retention_days">> => maps:get(retention_days, Stored),
         <<"retain_until">> => maps:get(retain_until, Stored),
         <<"accepted_at">> => AcceptedAt,
-        <<"aad_hash">> => maps:get(aad_hash, Sealed),
+        <<"aad_hash">> => maps:get(aad_hash, SealFacts),
         <<"content_hash">> => maps:get(content_hash, Stored),
-        <<"key_version">> => maps:get(key_version, Sealed)
+        <<"key_version">> => maps:get(key_version, SealFacts)
     }.
 
 %% ===================================================================

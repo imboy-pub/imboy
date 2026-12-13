@@ -205,11 +205,12 @@ normalize_body(Map) ->
 
 %% 动作表里出现的全部参数键 + 服务端派生键的 binary→atom 白名单（惰性构建）。
 known_keys() ->
-    case persistent_term:get({?MODULE, known_keys}, undefined) of
+    CacheKey = {?MODULE, known_keys, 2},
+    case persistent_term:get(CacheKey, undefined) of
         undefined ->
             Keys = param_keys() ++ [workspace_id, organization_id, workspace_organization_id],
             Known = maps:from_list([{atom_to_binary(K, utf8), K} || K <- lists:usort(Keys)]),
-            persistent_term:put({?MODULE, known_keys}, Known),
+            persistent_term:put(CacheKey, Known),
             Known;
         Known ->
             Known
@@ -767,6 +768,8 @@ classify({sender_identity_unauthorized, _, _}) ->
     ?ERR_FORBIDDEN;
 classify({sender_contact_mismatch, _, _}) ->
     ?ERR_FORBIDDEN;
+classify(cs_journal_unavailable) ->
+    ?ERR_SERVICE_UNAVAILABLE;
 %% --- 500：**服务端**自身不可用 / 配置缺失 / 完整性失败（绝不伪装成 4xx，
 %%      否则调用方会以为「只是参数问题」而重试或改参数）---
 classify(Reason) ->

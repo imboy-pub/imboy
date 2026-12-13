@@ -216,6 +216,9 @@
     {ok, policy()} | {error, conflict | term()}.
 
 %% @doc 当前生效的保留策略版本（按 data_class）。
+-callback latest_policy_in(term(), integer(), integer(), binary()) -> {ok, map()} | {error, term()}.
+-optional_callbacks([latest_policy_in/4]).
+
 -callback latest_policy(OrgId :: integer(), WorkspaceId :: integer(), DataClass :: binary()) ->
     {ok, policy()} | {error, not_found | term()}.
 

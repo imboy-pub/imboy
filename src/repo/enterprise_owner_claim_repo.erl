@@ -52,6 +52,7 @@ insert_owner_member_tx(Conn, OrgId, UserId) ->
 
 -spec promote_member_tx(any(), integer(), integer()) -> ok | {error, term()}.
 promote_member_tx(Conn, OrgId, UserId) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, UserId),
     case
         elib_pg:execute(
             Conn,
@@ -71,6 +72,7 @@ promote_member_tx(Conn, OrgId, UserId) ->
 
 -spec reactivate_as_owner_tx(any(), integer(), integer()) -> ok | {error, term()}.
 reactivate_as_owner_tx(Conn, OrgId, UserId) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, UserId),
     case organization_member_repo:upsert_active_tx(Conn, OrgId, UserId, <<"owner">>, null) of
         {ok, changed, _} -> ok;
         {ok, unchanged, _} -> ok;
@@ -85,6 +87,7 @@ reactivate_as_owner_tx(Conn, OrgId, UserId) ->
 %% projection LAST, letting fn_organization_owner_member_sync upsert no-op).
 -spec demote_owner_member_tx(any(), integer(), integer()) -> ok | {error, term()}.
 demote_owner_member_tx(Conn, OrgId, UserId) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, UserId),
     %% D-05 写点 #9：Owner 转移降级产物是本地治理 admin，必须挂 local 归属——
     %% 否则产出永久 NULL 归属 admin 行，任何来源的撤销规则都永远够不着它。
     case

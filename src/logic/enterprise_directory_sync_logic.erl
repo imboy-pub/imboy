@@ -214,6 +214,15 @@ organization(Conn, #{<<"organization_id">> := OrgId}, _) ->
         _ -> fail(organization_not_active)
     end.
 
+prepare_application_mapping(_, _, #{<<"organization_id">> := Org}, Org) ->
+    ok;
+prepare_application_mapping(Conn, #{source_kind := application, source_id := App}, _, _) ->
+    must(enterprise_application_directory_revision:prepare_tx(Conn, App));
+prepare_application_mapping(Conn, #{application_id := App}, _, _) when is_integer(App), App > 0 ->
+    must(enterprise_application_directory_revision:prepare_tx(Conn, App));
+prepare_application_mapping(_, _, _, _) ->
+    ok.
+
 apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
     Scope = enterprise_source_scope:from_context(Ctx),
     OrgId = maps:get(organization_id, Ctx),
@@ -222,6 +231,7 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
         replay ->
             ok;
         advance ->
+            ok = prepare_application_mapping(Conn, Ctx, Source, OrgId),
             ok = update_org_name(Conn, Ctx, OrgId, Spec),
             must(
                 enterprise_directory_source_repo:save_organization_tx(

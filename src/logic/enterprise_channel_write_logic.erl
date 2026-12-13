@@ -122,6 +122,10 @@ change_tx(Conn, Ctx, Op, Id, Ws, Body) ->
     Result =
         case Op of
             update ->
+                case maps:is_key(<<"name">>, Body) of
+                    true -> ok = msg_journal_channel_cutover:prepare_publication_info_tx(Conn, Id);
+                    false -> ok
+                end,
                 channel_repo:update_tx(
                     Conn,
                     Id,
@@ -130,6 +134,7 @@ change_tx(Conn, Ctx, Op, Id, Ws, Body) ->
                     }
                 );
             archive ->
+                ok = msg_journal_channel_cutover:prepare_status_change_tx(Conn, Id),
                 channel_repo:archive_tx(Conn, Id, elib_dt:now())
         end,
     case Result of

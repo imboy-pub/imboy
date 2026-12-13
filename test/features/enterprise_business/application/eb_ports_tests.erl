@@ -131,6 +131,7 @@ ports_have_explicit_frozen_contracts_test() ->
             {insert_offboarding_item, 3},
             {insert_policy, 3},
             {latest_policy, 3},
+            {latest_policy_in, 4},
             {list_active_holds, 2},
             {list_assignments, 2},
             {list_contacts, 2},

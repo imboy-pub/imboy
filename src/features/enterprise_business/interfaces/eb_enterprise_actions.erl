@@ -257,6 +257,9 @@ table(tenant) ->
                     {<<"GET">>, list_messages,
                         [
                             {after_id, tsid, optional},
+                            {after_seq, int, optional},
+                            {through_seq, int, optional},
+                            {history_mode, binary, optional},
                             {before_id, tsid, optional},
                             {order, binary, optional},
                             {limit, int, optional}
@@ -296,7 +299,13 @@ table(tenant) ->
                 tenant,
                 [
                     {<<"POST">>, ack_delivery,
-                        [{recipient_ref, binary, required}, {device_id, binary, optional}], [
+                        [
+                            {recipient_ref, binary, required},
+                            {device_id, binary, optional},
+                            {target_event_id, binary, optional},
+                            {target_partition_seq, int, optional}
+                        ],
+                        [
                             {id, conversation_id}, {message_id, message_id}
                         ]}
                 ],

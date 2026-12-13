@@ -21,7 +21,7 @@
 
 -include_lib("epgsql/include/epgsql.hrl").
 
--export([append/2, append_in/3, sql_statements/0]).
+-export([append/2, append_in/3, verify_in/3, sql_statements/0]).
 
 %% 所有语句都带 organization_id（审计表是 Org 级事实，无 workspace 列）。
 -define(SQL_INSERT_AUDIT, <<
@@ -54,10 +54,31 @@ append_in(Conn, OrgId, Event) when is_integer(OrgId), is_map(Event) ->
 append_in(_Conn, OrgId, _Event) ->
     {error, {invalid_organization_id, OrgId}}.
 
+%% A matching canonical row alone does not prove the effects of a previous projection.
+-define(SQL_VERIFY_AUDIT, <<
+    "SELECT id FROM enterprise_audit_event"
+    " WHERE id = $1 AND organization_id = $2 AND resource_type = $3 AND resource_id = $4"
+    " AND action = $5 AND business_identity_id IS NOT DISTINCT FROM $6::bigint"
+    " AND actor_user_id IS NOT DISTINCT FROM $7::bigint"
+    " AND actor_role IS NOT DISTINCT FROM $8::text AND detail = $9::jsonb"
+>>).
+
+-spec verify_in(term(), pos_integer(), map()) -> ok | {error, term()}.
+verify_in(Conn, OrgId, #{id := Id} = Event) when
+    is_integer(OrgId), OrgId > 0, is_integer(Id), Id > 0
+->
+    case elib_pg:query(Conn, ?SQL_VERIFY_AUDIT, audit_params(OrgId, Event)) of
+        {ok, [#{<<"id">> := Id}]} -> ok;
+        {ok, []} -> {error, audit_projection_conflict};
+        {error, Reason} -> {error, normalize_error(Reason)}
+    end;
+verify_in(_, _, _) ->
+    {error, invalid_audit_projection}.
+
 %% @doc 冻结的语句列表（供静态租户/形态断言）。
 -spec sql_statements() -> [binary()].
 sql_statements() ->
-    [?SQL_INSERT_AUDIT].
+    [?SQL_INSERT_AUDIT, ?SQL_VERIFY_AUDIT].
 
 %% ===================================================================
 %% 参数 / 结果
@@ -65,7 +86,10 @@ sql_statements() ->
 
 audit_params(OrgId, Event) ->
     [
-        maps:get(id, Event, eb_tsid:new_id(audit)),
+        case maps:find(id, Event) of
+            {ok, Id} -> Id;
+            error -> eb_tsid:new_id(audit)
+        end,
         OrgId,
         maps:get(resource_type, Event, <<"enterprise">>),
         nullify(maps:get(resource_id, Event, undefined)),

@@ -182,6 +182,7 @@ validate(_) ->
     throw({abort_tx, invalid_source_configuration}).
 
 configure(Conn, AdminId, AppId, ExternalId, #{expected_version := 0} = Spec, []) ->
+    ok = must(enterprise_application_directory_revision:prepare_tx(Conn, AppId)),
     Row = one(
         elib_pg:query(
             Conn,
@@ -215,6 +216,7 @@ configure(Conn, AdminId, AppId, ExternalId, Spec, [Previous]) ->
         _ ->
             throw({abort_tx, configuration_conflict})
     end,
+    ok = must(enterprise_application_directory_revision:prepare_tx(Conn, AppId)),
     Row = one(
         elib_pg:query(
             Conn,

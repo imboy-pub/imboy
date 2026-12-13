@@ -41,7 +41,7 @@ init(Req0, State0) ->
                     maps:get(enterprise_internal, State),
                     archive,
                     binding_tsid(State, workspace_id),
-                    enterprise_workspace_write_logic
+                    {coordinated, enterprise_workspace_write_logic}
                 );
             {workspaces, _} ->
                 workspaces(Method, Req0, State);

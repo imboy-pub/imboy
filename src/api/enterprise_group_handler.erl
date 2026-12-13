@@ -362,6 +362,9 @@ with_idempotency(Req0, Ctx, ResourceType, IdemKey, Digest, LogicFun) ->
     case TxResult of
         {tx_ok, Body} ->
             reply_json_body(Req0, 200, Body);
+        {error, {after_commit_failed, {tx_ok, Body}, _Failures}} ->
+            ?WARN_LOG({enterprise_group_notice_kick_deferred, ResourceType}),
+            reply_json_body(Req0, 200, Body);
         {rollback, {business_error, Code}} ->
             enterprise_internal_error:reply(Req0, Code);
         {rollback, Reason} ->

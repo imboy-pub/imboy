@@ -142,12 +142,29 @@ create_system(Name, DisplayName, ActorAdmUserId) ->
     ok | {error, invalid_status | not_found | version_conflict | term()}.
 set_system_status_cas_tx(Conn, SystemId, ExpectedVersion, Status) ->
     case validate_lifecycle(Status) of
+        ok when is_integer(SystemId), is_integer(ExpectedVersion) ->
+            update_system_status(Conn, SystemId, ExpectedVersion, Status);
         ok ->
-            enterprise_integration_system_repo:update_status_cas_tx(
-                Conn, SystemId, ExpectedVersion, Status
-            );
+            {error, invalid_request};
         {error, _} = Err ->
             Err
+    end.
+
+update_system_status(Conn, SystemId, ExpectedVersion, Status) ->
+    case enterprise_integration_system_repo:lock_tx(Conn, SystemId) of
+        {ok, #{<<"configuration_version">> := ExpectedVersion}} ->
+            case enterprise_source_revision:prepare_tx(Conn, integration_system, SystemId) of
+                ok ->
+                    enterprise_integration_system_repo:update_status_cas_tx(
+                        Conn, SystemId, ExpectedVersion, Status
+                    );
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, _System} ->
+            {error, version_conflict};
+        {error, _} = Error ->
+            Error
     end.
 
 %% BE08 GI-15：事务内 display_name CAS 修改（返回新 configuration_version）。
@@ -254,7 +271,7 @@ rotate_key_tx(Conn, SystemId, OldKeyId, ExpiresAt, ActorAdmUserId) ->
         {ok, OldPrefix} ->
             case issue_key_tx(Conn, SystemId, ExpiresAt, ActorAdmUserId) of
                 {ok, Issued} ->
-                    case enterprise_integration_access_key_repo:revoke_tx(Conn, OldKeyId) of
+                    case revoke_locked_key(Conn, OldKeyId) of
                         ok ->
                             {ok, Issued#{rotated_from_prefix => OldPrefix}};
                         {error, Reason} ->
@@ -279,12 +296,18 @@ rotate_key(SystemId, OldKeyId, ActorAdmUserId) ->
 revoke_key_tx(Conn, SystemId, KeyId) when is_integer(SystemId), is_integer(KeyId) ->
     case rotation_system(Conn, SystemId, KeyId) of
         {ok, _OldPrefix} ->
-            enterprise_integration_access_key_repo:revoke_tx(Conn, KeyId);
+            revoke_locked_key(Conn, KeyId);
         {error, _} = Err ->
             Err
     end;
 revoke_key_tx(_Conn, _SystemId, _KeyId) ->
     {error, invalid_request}.
+
+revoke_locked_key(Conn, KeyId) ->
+    case enterprise_credential_revision:prepare_revoke_tx(Conn, integration_system, KeyId) of
+        ok -> enterprise_integration_access_key_repo:revoke_tx(Conn, KeyId);
+        {error, _} = Error -> Error
+    end.
 
 %% @doc 池化撤销密钥。
 -spec revoke_key(integer(), integer()) -> ok | {error, term()}.

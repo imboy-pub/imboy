@@ -15,7 +15,7 @@
 %     同事务收尾（msg_channel resource type）。
 %%%
 
--export([insert_tx/7, find_tx/2, count_for_channel_tx/2]).
+-export([insert_tx/7, project_tx/9, find_tx/2, count_for_channel_tx/2]).
 
 %%%===================================================================
 %%% API
@@ -42,6 +42,42 @@ insert_tx(Conn, ChannelId, OrgId, FromId, MsgId, MsgType, Payload) ->
     of
         {ok, _} -> {ok, RowId};
         {error, Reason} -> {error, Reason}
+    end.
+
+-spec project_tx(
+    pid(),
+    pos_integer(),
+    pos_integer(),
+    pos_integer(),
+    pos_integer(),
+    binary(),
+    binary(),
+    map(),
+    binary()
+) ->
+    ok | {error, term()}.
+project_tx(Conn, Row, Channel, Org, Actor, Id, Type, Payload, At) ->
+    Sql = <<
+        "INSERT INTO enterprise_channel_message (id,channel_id,organization_id,from_id,msg_id,msg_type,payload,"
+        "e2ee,server_ts,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,NULL,$8,$8) ON CONFLICT DO NOTHING RETURNING id"
+    >>,
+    Params = [Row, Channel, Org, Actor, Id, Type, jsone:encode(Payload), At],
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [#{<<"id">> := Row}]} -> ok;
+        {ok, []} -> verify_projected(Conn, Params);
+        {error, _} = Error -> Error;
+        _ -> {error, enterprise_channel_projection_conflict}
+    end.
+
+verify_projected(Conn, Params) ->
+    Sql = <<
+        "SELECT id FROM enterprise_channel_message WHERE id=$1 AND channel_id=$2 AND organization_id=$3 "
+        "AND from_id=$4 AND msg_id=$5 AND msg_type=$6 AND payload=$7::jsonb AND server_ts=$8 AND created_at=$8"
+    >>,
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [_]} -> ok;
+        {ok, []} -> {error, enterprise_channel_projection_conflict};
+        {error, _} = Error -> Error
     end.
 
 %% @doc 按业务消息 ID 读回行（幂等登记 fetch_row_id_tx / 断言用）。

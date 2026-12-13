@@ -21,11 +21,7 @@
 % external_user_id，与 INT-04/05/06 成员语义一致，详见 checkpoint handoff）：
 %%%
 
--export([
-    create_request_tx/3,
-    notify_request/1,
-    resolve_identities_tx/4
-]).
+-export([create_request_tx/3]).
 
 -define(MAX_EXTERNAL_ID_LEN, 256).
 -define(MAX_GREETING_LEN, 500).
@@ -95,38 +91,6 @@ audit_mutation(Conn, Ctx, SenderExt, TargetExt) ->
         {ok, _AuditId} -> ok;
         {error, Reason} -> {error, Reason}
     end.
-
-%% @doc 提交后通知（best-effort，池化路径，由 handler 在事务提交之后调用；
-%% 失败不影响申请结果）。复用现有申请消息形态 apply_friend（S2C），
-%% source 标记 oa，目标端在现有客户端流程里看到并人工处理。
-%% 参数：#{sender_uid => integer(), target_uid => integer(), greeting => binary()}
--spec notify_request(map()) -> ok.
-notify_request(#{sender_uid := SenderUid, target_uid := TargetUid} = Info) ->
-    Greeting = maps:get(greeting, Info, <<>>),
-    FromBin = ec_cnv:to_binary(SenderUid),
-    ToBin = ec_cnv:to_binary(TargetUid),
-    NowTs = elib_dt:now(),
-    MsgId = <<"af_", FromBin/binary, "_", ToBin/binary>>,
-    Action = <<"apply_friend">>,
-    Payload = #{
-        <<"msg">> => Greeting,
-        <<"from">> => #{<<"source">> => <<"oa">>}
-    },
-    _ = msg_s2c_ds:write_msg(
-        NowTs, MsgId, Payload, SenderUid, TargetUid, NowTs, Action, <<>>
-    ),
-    Msg = message_ds:assemble_msg(<<"S2C">>, FromBin, ToBin, Payload, MsgId, <<>>, Action, null),
-    MsLi = elib_retry_config:intervals(<<"s2c">>),
-    message_ds:send_next(TargetUid, MsgId, jsone:encode(Msg, [native_utf8]), MsLi),
-    ok.
-
-%% @doc 提交后通知回读 uid（handler notify_after_commit 专用下沉）：批量
-%% 解析 OA 侧 external_user_id → uid 行；Conn 由调用方事务传入（§7 I9），
-%% 不自建连接不开新事务。
--spec resolve_identities_tx(any(), integer(), integer(), [binary()]) ->
-    {ok, [map()]} | {error, term()}.
-resolve_identities_tx(Conn, OrgId, AppId, ExternalIds) ->
-    enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, ExternalIds).
 
 %% ===================================================================
 %% Internal Functions
@@ -216,17 +180,19 @@ gate_and_insert(Conn, SenderUid, TargetUid, SenderExt, TargetExt, Greeting) ->
                 <<"from">> => #{<<"source">> => <<"oa">>}
             },
             case
-                enterprise_friend_request_repo:insert_pending_tx(
+                friend_ds:insert_pending_notice_tx(
                     Conn, SenderUid, TargetUid, Setting, elib_dt:now()
                 )
             of
-                {ok, _} ->
+                ok ->
                     {ok, #{
                         <<"request_status">> => <<"pending">>,
                         <<"sender_user_id">> => SenderExt,
                         <<"target_user_id">> => TargetExt
                     }};
+                {error, already_requested} ->
+                    {error, {<<"invalid_request">>, already_requested}};
                 {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
+                    {error, {<<"internal_error">>, {notice, Reason}}}
             end
     end.

@@ -68,6 +68,7 @@
     %% retention 读 / hold 读（EB-06 重开新增：§4.1 fetch_hold 精确错误语义、
     %% §5.1 策略现值；POLICY-LATEST 此前只是 application 层私有函数）
     latest_retention_policy/2,
+    latest_policy_in/2,
     fetch_hold/2,
     %% message 只读历史（EB-06 重开新增：§5.1 GET messages 的 after_id 键集分页、
     %% 单条 canonical 只读读取；两者经契约公开且**零写入**）
@@ -557,6 +558,15 @@ fetch_hold(OrgId, _Params) ->
 
 %% @doc 当前生效的保留策略（EB-06 重开新增，`POLICY-LATEST`）。无策略 ⇒ `not_found`
 %%（没有默认保留期）。
+%% Trusted caller keeps the canonical read on its existing transaction.
+-spec latest_policy_in(integer(), map()) -> {ok, map()} | {error, term()}.
+latest_policy_in(Org, #{connection := Conn, workspace_id := Workspace, data_class := DataClass}) when
+    is_integer(Org), is_integer(Workspace), is_binary(DataClass)
+->
+    eb_retention_app:latest_policy_in(Conn, Org, Workspace, DataClass);
+latest_policy_in(_, _) ->
+    {error, {invalid_argument, latest_policy_in}}.
+
 -spec latest_retention_policy(integer(), map()) -> term().
 latest_retention_policy(OrgId, #{data_class := DataClass} = Params) when
     is_integer(OrgId), is_binary(DataClass), is_map(Params)
