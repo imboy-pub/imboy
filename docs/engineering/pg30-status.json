@@ -804,7 +804,7 @@
     "next_step": "when run exits: reconcile with scripts/reconcile.py (see 221209 run: ledger-221209.tsv, reconcile-221209.report.tsv); judge c2c/c2g seq monotonic, delete events projected once per msg_id, device_ack zero gaps; B-side delivery completeness (last round's known gap) is an explicit PASS criterion this time"
    },
    "environment_traps": [
-    "soak node boot: outage-1800.Qz4Vb/boot.sh, node imboy_pg30soak@127.0.0.1, cookie pg30soakcookie, WS port 21981, PG = docker aa8882e06c61 (rtc_media @54282)",
+    "soak node boot: outage-1800.Qz4Vb/boot.sh, node imboy_pg30soak@127.0.0.1, cookie <redacted>, WS port 21981, PG = docker aa8882e06c61 (rtc_media @54282)",
     "stale Journal WAL gives lease expired badmatch -> service_unavailable on every frame; fix: stop node, rm -rf wal, mkdir wal, reboot, rerun seed_wal.escript (cutover + tokens)",
     "tokens expire ~2h (seed_wal.escript re-signs); re-sign before any new WS session after long idle",
     "message ids must be unique per run or Journal rejects idempotency_conflict (RUN_TAG handles it)",
@@ -74122,10 +74122,188 @@
   ]
  },
  "pg30_xiaomi_read_rejection_card_20261213": {
-  "status": "PROPOSED_AWAITING_OWNER",
-  "result": "小米 read-rejection 循环根因本地立卡（gate-3 授权「你看着办」）：fc57 outage 相 read action 可重试拒绝→客户端重试循环→连锁 msg_rate_limited，R3b 小米 devack 分区 seq=NONE；v47 r4 同位 FAIL 跨候选存在非 fc57 回归。缓解=限流放宽 5e50e1b12（不关卡）；根因假设=读回执与正文共桶+可重试拒绝语义正反馈；建议排查=读/ACK 分桶与 Retry-After、客户端 read 重试退避/批量合并、下窗复测 devack 产出。",
+  "status": "ROOT_CAUSED_FIXED_SERVER_SIDE",
+  "result": "根因（已实证，限流假设不成立）：服务端 msg_journal_c2c_mutation_ingress:submit/7 把路由判定的一切非 {journal,_} 结果（含显式仲裁结果 unowned）回成 journal_action_rejected reason=journal_unavailable retryable=true；unowned 表示该会话对没有 Journal 代次，入口受理的 read/revoke/edit 不可能在那里得到验证，重试不可能成功。PG 健康时同样如此：QA 节点实测 uid 998804 对未切换对端 998805/995002 回 journal_unavailable retryable=true。客户端 _flushChatPending 对可重试拒绝的待发项固定 5 秒一轮全量重发、无退避无上限，速率=N/5s；fc58 logcat（PG 恢复 12 分钟后）12:18:04/09/14/19/24/29 每轮 ≥20 条、6 轮 120 条，全部 kind=read、对端 998805。fc57 的 392 次 msg_rate_limited 只是收紧夹具下被放大的症状：fc58 与联合窗服务端日志均为 0 次。",
+  "fix": "d718a7518 fix(ws)：submit/7 的 unowned 分支改回终局拒绝 reason=c2c_mutation_unowned retryable=false；unavailable（owner 未知/超时）仍为可重试 journal_unavailable。与入口自身合同一致（权威类违规回 INVALID，只有 Journal 不可达是 TRANSIENT）。回执形状与动作登记不变，客户端无需改动（既有逻辑对不可重试的 read 拒绝直接出队）。",
+  "tests": "单测 msg_journal_c2c_mutation_ingress_tests：edit/read/revoke 三类 unowned 终局拒绝、unavailable 仍可重试、两者都不触发租约查询与 WAL 追加（通过）。QA 节点热载修复后的模块（导出表与原模块逐项一致）：未切换对端回 c2c_mutation_unowned retryable=false，已切换对端仍回 lease_unavailable retryable=true。小米真机（最终客户端 2f2c70e02 构建）：打开未切换 C2C 会话发出 3 条 message_read，各收到 1 次终局拒绝，其后停留 35 秒零重发、零「可重试拒绝」日志。",
+  "evidence": [
+   "/tmp/pg30-final.stage/xiaomi-logcat-gate3fix-c2c.txt",
+   "/tmp/pg30-final.stage/xiaomi-logcat-gate3fix-group.txt",
+   "/tmp/pg30-final.stage/gate3-probe3.py",
+   "/tmp/pg30-final.stage/gate3-probe4.py",
+   "/tmp/pg30-final.stage/gate3-hotload.py",
+   "/tmp/pg30-fc57.stage/logcat-xiaomi-fc58-drive.txt"
+  ],
+  "window_evidence": "改动只在 unowned 分支；已切换路由与 unavailable 分支行为不变，两窗对账结论不受影响。",
+  "corrections": "R3b 小米 devack NONE 与本循环无关：小米原生 CLIENT_ACK 落 c2c/c2g_device_receipt（c2cack/c2gack 分区），devack: 分区只由驱动端 device_ack 写入；联合窗后 c2g_device_receipt（998804，QKQ1.190828.002）最大 target_partition_seq=1092=c2gact:999952 对账值。属对账口径问题，窗 #1 条目中的「read-rejection 连锁」归因作废。",
+  "residuals": [
+   "未切换会话的已读语义属产品决策：这类会话的 read/revoke/edit 现在是显式终局拒绝，对端收不到已读回执；可选回落 PG 读模型或 read 触发惰性切换，需属主裁定后另立卡，不在冻结候选内实施",
+   "客户端待发已读对真瞬态失败仍是固定 5 秒全量重发，建议指数退避封顶；本修复后遇终局拒绝即出队，N 不再累积",
+   "群已读 HTTP 路径停库期间每个待发项占用一次 ~6s 连接池等待，建议服务端快速失败或客户端 HTTP 层退避",
+   "Journal recipient_status/6 对外来租户/被取代代次的行应回终局拒绝而非原始错误（联合窗 2 条测试数据行 s2c-82a04a0b…/s2c-762e25aa… 永久 uncertain，成因是测试库转储跨 Journal 租户复用）",
+   "停库期间停在聊天页时离线补拉约 2 次/秒（has_more=true, fetched=0），有界、离页即停，记录为观察项"
+  ],
   "card": "docs/engineering/pg30-xiaomi-read-rejection-loop-card.md",
-  "commit": "8a0469fed",
-  "related": "pg30_fc57_frozen_window_20261213"
+  "related": [
+   "pg30_joint_window_20261213",
+   "pg30_fc57_frozen_window_20261213",
+   "pg30_rate_limit_loosening_20261213"
+  ]
+ },
+ "pg30_final_candidate_window_20261213": {
+  "status": "PASS_WINDOW_WITH_LISTED_CAVEATS",
+  "result": "后端最终候选 PR 头（work/pg30-relay2 b0ce7e51c，strict OTP28 全源 beams /tmp/pg30-final-strict，无 overlay）+ journal v58 3ce87164 的 1800s 停机窗完成：真实停库 1817.1s（docker stop 18:53:16 → start 19:23:33，单对停启）；预老化 1247.4s；outage 相 82 轮八腿（c2c/c2g/read/edit/revoke/revmsg/s2c_del/device_ack）+ 反向 C2C + C2S 停库负例（storage_unavailable retryable）+ RTC 冷呼 fail-closed + B 断线 withheld 重放；recover 相 2 轮 + 恢复后同 ID 重放幂等。b 端 47 唯一帧零重复；R8 序号零断裂；R2 七分区 Ra↔PG 全对齐（c2cack:24 131、c2cack:54 405、c2g 548、c2gact 822、c2gack 1092、devack:995003 274、s2cack:54 261）；B 端断线段 38 条缺帧经 REST 离线补拉（c2c_cursor=wal:start 翻页，2 页 118 条）全部读回；墓碑 218 行覆盖 90 条已受理删除；staging 空。客户端腿未绑定：小米端仍是 2026-12-11 16:14 构建的 QA 包（pub.imboy.app.pg30v43qa，自带车道旧编号迁移 v43/v44），不含车道 24 笔客户端提交；本窗只证明后端+journal，三腿同候选联合窗须用最终 Flutter 头 2f2c70e02 重建 QA 包后另跑。",
+  "tests": "ledger 坏行 7 条全部归因：outage 相 5 条 c2c_reverse 超时（停库最初 2.5 分钟，18:56:06 起自愈，提交侧序号连续）；recover 相 2 条同类瞬态（PG 连接池回填窗口）。pre 相 11 条为 240s 空闲杀手 Close(1000) 豁免区。R3 msg_store 缺行 82=v58 C2C 读路径走 WAL checkpoint 源，由 R6b REST 补拉证明可读。R3b 小米 devack 分区 seq=NONE=小米 read action 可重试拒绝循环连锁（read-rejection 门禁未闭，fc57 窗同位）。对账脚本本轮修正两处：v58 分片分区按 PG/Ra 交集对齐；REST 补拉首页必须带 wal:start（无游标为 legacy 模式，只给首页且无续传游标）。",
+  "evidence": [
+   "/tmp/pg30-final.stage/ledger-final183227.tsv",
+   "/tmp/pg30-final.stage/b-frames-final183227.tsv",
+   "/tmp/pg30-final.stage/soak-run-final183227.out",
+   "/tmp/pg30-final.stage/soak-final183227.log",
+   "/tmp/pg30-final.stage/reconcile-1800-final183227.report.tsv",
+   "/tmp/pg30-final.stage/offline-pull-1-final183227.p0.json",
+   "/tmp/pg30-final.stage/offline-pull-1-final183227.p1.json",
+   "/tmp/pg30-final.stage/SOAK_LOCK-final183227.txt",
+   "/tmp/pg30-final.stage/runtime/boot-final.log",
+   "/tmp/pg30-final-strict/candidate.sha"
+  ],
+  "candidate": {
+   "backend": "b0ce7e51ceabafda282bffae4f0a2761c32594c4",
+   "journal": "3ce87164f5bfff3e79ee23a20070c29e0bc7c579",
+   "strict_compile": "OTP28+29 各 1287 模块 -Werror exit=0",
+   "client_on_device": "pub.imboy.app.pg30v43qa lastUpdateTime 2026-12-11 16:14:37（非最终客户端）",
+   "run_tag": "final183227",
+   "window": "2026-12-13 18:32:28 → 19:24:39 本地时间"
+  },
+  "corrections": "（联合窗后更正）本条 tests 字段中「R3b 小米 devack seq=NONE = read action 可重试拒绝循环连锁」的归因作废：小米客户端回执落 c2c/c2g_device_receipt，devack: 分区只由驱动端 device_ack 写入，属对账口径问题；详见 pg30_joint_window_20261213 与 pg30_xiaomi_read_rejection_card_20261213。"
+ },
+ "pg30_joint_window_20261213": {
+  "status": "PASS_WINDOW_WITH_LISTED_CAVEATS",
+  "result": "三腿终局联合窗 finaljoint200635：后端 b0ce7e51c + journal v58（树 ce4e6515，即 Journal main 44816b9e）+ 最终 Flutter 头 2f2c70e02 构建的 QA 包（APK sha256 565b5a0591bf…987ac，小米 Mi 8 真机在线）。真实停库 1816.7s（docker stop 20:27:23 → start 20:57:40，单对停启）；预老化 1247.3s（20:06:35 起）；outage 相 82 轮八腿（c2c/c2g/read/edit/revoke/revmsg/s2c_del/device_ack）+ 反向 C2C + C2S 停库负例 + RTC 冷呼 fail-closed + B 断线 withheld 重放；recover 相 2 轮 + 恢复后同 ID 重放幂等（replay_rows=1）；总时长 3131.7s。b_dup=0；R8 序号零断裂；R2 七分区 Ra↔PG 全对齐（c2cack:24 174、c2cack:54 537、c2g:999952 728、c2gack:999952 1456、c2gact:999952 1092、devack:995003:pg30-v47-fresh-a 363、s2cack:54 347）；R4 PASS（devack 363，final c2c_seq 521）；R5 PASS（已受理删除 90 / 墓碑 218）；R6 unique 47/0；R6b B 端断线段 38 条缺帧经 REST 离线补拉 38/38 全部读回（157 条，3 页）；R7 PASS；R8 PASS。小米真机全窗在线，停库期间逐轮原生 CLIENT_ACK 确认（C2C/C2G/S2C）。",
+  "tests": "R1 坏行 7 条全部归因：outage 相 5 条 c2c_reverse 超时（20:27:35–20:29:52，停库最初 2.5 分钟，与窗 #1 同签名）+ recover 相 2 条（20:57:54/20:58:26 连接池回填）；pre 相 11 条为 240s 空闲杀手豁免区。R3 msg_store 缺行 82 = v58 C2C 读路径走 WAL checkpoint 源（R6b 已证可读回）。R3b 小米 devack NONE = 对账口径问题（小米回执落 c2c/c2g_device_receipt：c2g_device_receipt 最大 target_partition_seq=1092=c2gact 对账值），非产品缺陷。R6_b_no_missing 38 = B 端断线 withheld 段，由 R6b 覆盖。",
+  "xiaomi_observed": "停库期停在群 999952 聊天页：POST /api/v1/groups/999952/read 每次挂 ~6.0s 连接池超时后 503，5 条待发项每轮串行重发（周期≈35s，3.5 分钟 27 次）；离线补拉约 2 次/秒（has_more=true, fetched=0）；服务端 msg_rate_limited=0；journal_action_rejected=0（本窗小米只走群已读）。PG 恢复后打开会话页，遗留待发项全部 200 出队。",
+  "evidence": [
+   "/tmp/pg30-final.stage/ledger-finaljoint200635.tsv",
+   "/tmp/pg30-final.stage/b-frames-finaljoint200635.tsv",
+   "/tmp/pg30-final.stage/soak-run-finaljoint200635.out",
+   "/tmp/pg30-final.stage/soak-finaljoint200635.log",
+   "/tmp/pg30-final.stage/reconcile-1800-finaljoint200635.report.tsv",
+   "/tmp/pg30-final.stage/reconcile-run-joint.out",
+   "/tmp/pg30-final.stage/offline-pull-1-finaljoint200635.p0.json",
+   "/tmp/pg30-final.stage/offline-pull-1-finaljoint200635.p1.json",
+   "/tmp/pg30-final.stage/offline-pull-1-finaljoint200635.p2.json",
+   "/tmp/pg30-final.stage/xiaomi-logcat-joint.outage.txt",
+   "/tmp/pg30-final.stage/xiaomi-logcat-joint.read.txt",
+   "/tmp/pg30-final.stage/xiaomi-logcat-joint.read2.txt",
+   "/tmp/pg30-final.stage/xiaomi-logcat-joint.read3.txt",
+   "/tmp/pg30-final.stage/SOAK_LOCK-finaljoint200635.txt",
+   "/tmp/pg30-final.stage/runtime/boot-final.log"
+  ],
+  "candidate": {
+   "backend": "b0ce7e51ceabafda282bffae4f0a2761c32594c4",
+   "journal_tree": "ce4e65153c84（3ce87164 与 Journal main 44816b9e9b0f1886c710bb12e015f108813d6893 同树）",
+   "flutter": "2f2c70e02",
+   "apk_sha256": "565b5a0591bf32b407b105d7d6e6df7fc70bd985b9dba67714caa0db949487ac",
+   "client_on_device": "pub.imboy.app.pg30v43qa（pid 14670，设备 QKQ1.190828.002）",
+   "run_tag": "finaljoint200635",
+   "window": "2026-12-13 20:06:35 → 20:58:46 本地时间"
+  },
+  "after_window_commits": "窗口之后进入候选的运行代码改动只有 d718a7518（C2C 动作入口 unowned 分支改终局拒绝，见 pg30_xiaomi_read_rejection_card_20261213）；其余为测试、依赖钉版与文档。",
+  "related": [
+   "pg30_final_candidate_window_20261213",
+   "pg30_xiaomi_read_rejection_card_20261213"
+  ]
+ },
+ "pg30_journal_v58_publication_20261213": {
+  "status": "PASS_PUBLISHED_ON_JOURNAL_MAIN",
+  "result": "journal v58（原分支 work/pg30-c2g-journal 头 3ce87164）已快进到 Journal main 44816b9e，两者树一致（ce4e65153c84）；Journal CI run 49104370931 success。后端 include/deps.mk 钉到 44816b9e（78b06d2cb），T3 的公共依赖绑定阻塞解除。",
+  "tests": "OTP28/OTP29 各 140 测试 0 失败（Journal 门禁，v58 轮）。",
+  "journal_main": "44816b9e9b0f1886c710bb12e015f108813d6893",
+  "journal_tree": "ce4e65153c84",
+  "backend_pin_commit": "78b06d2cb",
+  "supersedes": "pg30_current_candidate_journal_release_binding 的 BLOCKED_PUBLIC_DEPENDENCY_BINDING"
+ },
+ "pg30_widget_gate2_20261213": {
+  "status": "FIXED_LOCAL_AND_BROWSER_VERIFIED",
+  "result": "门禁②（Widget 自动恢复 ACK）缺陷：托管 Widget 的 widget message 帧处理在权威刷新失败后仍把历史游标推进到帧的消息 id，一次 503 或单页截断即把该帧及之前的未读永久挤出读窗口；首个历史读瞬态失败直接进错误页。修复（imboyadmin PR #199，提交 b6ec754）：游标只随读回的行推进；history_mode=discover 路由协商（wal↔after_seq，canonical↔after_id）；WAL 分页续传 + 409 回收窗口 recover 补读 + fail-closed 页校验；重连后重新协商并从已确认游标补读、重新触发已读观察；WAL 路由 4s 轮询（该路由后端 SSE 不派发 message 帧）；首个历史读瞬态失败不再进错误页；WidgetApiError 携带机读 code/payload。",
+  "tests": "单测 125 通过 0 失败（controller/contract/widgetApi 三套件，新增 16 个 controller 用例）；变异检验：放回旧行为仅回归用例失败；全仓 bun test --isolate 3267 通过/5 跳过/0 失败；lint/typecheck/knip/模块边界/行数棘轮/widget 资产配对/build 通过；真实浏览器 E2E tests/e2e/widget-cs-pg30-recovery.spec.ts 2 条通过，连跑 3 轮稳定（真实 dist-widget 产物 + 有状态后端替身）。",
+  "not_verified": "真实后端 + 物理停库的 Widget 联合证据未产出：E2E 的 /api/v1/cs/widget/* 为按冻结合同形状应答的替身。后端侧后续项：Widget SSE 轮询对 WAL 路由会话的 after_seq 支持（现由客户端轮询补偿）。",
+  "pr": "imboy-pub/imboy-admin-frontend#199（Draft，分支 work/pg30-widget-ack）",
+  "commit": "b6ec7545054670ebf6fa53ac531de9d76e732d59"
+ },
+ "pg30_t6_closure_20261213": {
+  "at": "2026-12-13T22:00:00",
+  "executor": "ZCode A0 (IMBOY_PG30_CLOSEOUT_20261207 closeout session)",
+  "verdict": "PLAN_CARDS_CLOSED_WITH_LISTED_REMAINING_ITEMS",
+  "cards": {
+   "T0": "PASS_INHERIT",
+   "T1": "PASS_FINAL_WINDOWS",
+   "T2": "PASS_FINAL_WINDOWS",
+   "T3": "PASS_RELEASE_BOUND：WAL-only 清理在候选内；Journal v58 已发布 main 44816b9e，后端钉版 78b06d2cb",
+   "T4": "PASS_CURRENT",
+   "T5": "PASS_FOLDED_INTO_T10",
+   "T7": "PASS_CURRENT",
+   "T8": "PASS_CURRENT_WITH_LISTED_REMAINING_ITEMS",
+   "T9": "PASS_DUAL_NATIVE_RELAY_MEDIA_AND_PHYSICAL_SHORT_STOPS",
+   "T10": "PASS_THREE_FINAL_WINDOWS"
+  },
+  "final_windows": [
+   "v47 r4 1812.9s",
+   "final183227 1817.1s（后端 b0ce7e51c + journal v58）",
+   "finaljoint200635 1816.7s（三腿，含最终 Flutter 头 2f2c70e02 真机）"
+  ],
+  "resolutions": {
+   "wal_admission_five_actions": "已实现，非缺口：channel_admin 三个动作与 moment_at 走 msg_journal_s2c_notice（迁移 326），schedule_remind 走 msg_journal_s2c_reminder；测试 channel_admin_notice_tests / channel_admin_revision_tests / moment_atomic_binding_tests / msg_journal_s2c_notice_projection_tests；短停证据 pg30_t8_role_chF12_20261212、pg30_t8_schedule_schE12_20261212。不属 1800s 窗的八腿。",
+   "e2ee_room_key_relay": "按属主决定延后另立卡（E2EE-in-WAL，不建外部 issue）；本车道不实施。",
+   "lease_wall": "按属主确认的承诺收口：停库时长不超过租约剩余有效期；数据库侧续期另立项。各窗均满足停库前已老化 ≥1200s 且令牌剩余覆盖全程。",
+   "evidence_archive": "12-07/12-08 时代的 evidence 收据文件不再另归档：以本状态文件内对应条目（含其 sha256）为归档记录，关闭。",
+   "t9_rtc_media": "已解决：双端原生 relay 媒体 PASS（pg30_t9_dual_native_cold_history_pass_20261213）与物理短停负例矩阵（pg30_native20x9_rtc_*）。",
+   "r3b_devack": "对账口径问题，非产品缺陷（见 pg30_joint_window_20261213）。",
+   "read_rejection": "根因修复 d718a7518（见 pg30_xiaomi_read_rejection_card_20261213）。",
+   "widget_gate2": "修复在 imboyadmin PR #199（见 pg30_widget_gate2_20261213）。"
+  },
+  "remaining_items": [
+   "E2EE-in-WAL（room-key relay）另立卡，待属主排期",
+   "未切换会话的已读语义（PG 读模型回落 / 惰性切换）待属主裁定，见 read-rejection 卡余项",
+   "Widget 真实后端 + 物理停库联合证据未产出；Widget SSE 对 WAL 路由会话的 after_seq 支持未做",
+   "对账脚本口径需按 v58 分类学更新（R1 瞬态豁免、R3 归档门、R3b devack 检查点按客户端类型、R5 不等式）",
+   "Journal recipient_status/6 对外来租户/被取代代次应回终局拒绝（Journal 仓改动）",
+   "客户端待发已读退避与群已读 HTTP 路径停库退避（见 read-rejection 卡余项）",
+   "夜间全量 eunit 的本车道测试漂移（channel_logic_tests 13 例等）：归因见 pg30_review_round_20261213",
+   "Bot/Agent/Application 专属 22 条不属本车道范围，原样待属主"
+  ],
+  "not_done_by_design": "未部署、未操作生产 PG；合并与清理按属主 2026-12-13 指令执行，结果见后续条目。"
+ },
+ "pg30_review_round_20261213": {
+  "status": "TWO_ROUNDS_DONE_FIXES_COMMITTED",
+  "instruction": "属主：review 2 次，有问题修复问题，没有问题提交你的修改；计划任务全部完成才合并 main。",
+  "round_1": [
+   "Widget 历史游标缺陷（帧 id 推进游标、首读失败进错误页）→ 已修（imboyadmin b6ec754）",
+   "自查另修：重新协商后仍是路由不匹配被吞成成功、SSE 触发同步的未处理 Promise、成功后未清重试定时器",
+   "变异检验确认回归用例能抓住旧行为"
+  ],
+  "round_2": [
+   "read-rejection：限流假设证伪（联合窗 0 次限流），真因=unowned 被报成可重试 + 客户端固定 5s 全量重发；已修 d718a7518，QA 热载 + 小米真机验证",
+   "R3b 归因更正：对账口径问题，非 read-rejection 连锁",
+   "Flutter PR #153 macOS sqlite-ffi 一路失败：channel role 用例的 503 路径挂起的 S2C 恢复定时器泄漏到后续用例，CI 慢机上落在 HttpClient 注销空档；仅测试文件修复 b3e0f496b（lib/ 与过窗头 2f2c70e02 逐字节一致）",
+   "台账与对账数字逐项回核原始日志（更正先前「每请求 2Hz、无退避」的描述：实为每 5 秒一轮、每轮重发全部待发项）"
+  ],
+  "nightly_full_sweep": {
+   "fixed": [
+    "msg_handler_tests（22 通过）、messaging_logic_tests（28 通过）、msg_c2g_offline_storage_tests（5 通过）：补 msg_c2c_read_model_ds 序号查询桩（05bcf3538）",
+    "cs_transfer_capacity_pg_tests（9 通过）"
+   ],
+   "not_applicable": [
+    "msg_journal_c2c_cutover_logic_tests / group_schedule_remind_pg_tests / message_result_pg_tests：空 eunit 选择（模块名不在选择集），非失败"
+   ],
+   "lane_test_drift": "channel_logic_tests 13 例（9 例断言逻辑层 msg_s2c_ds:send 通知，车道已把频道通知/退订移到 WAL 暂存与 channel_journal_departure_logic，主干用例未跟进；4 例 remove_subscriber 在新退订 seam 上 undef）；c2g_delivery_read_separation_tests 1 例（offline_ack 新要求 journal_device_authority_required）；enterprise_channel_message_v323_pg_tests 1 例（夹具缺新增 NOT NULL 列 origin_kind）；c2c_mutation_offline_tests 1 例（车道自带用例 {error,unavailable}）",
+   "environment": "enterprise_msg_asset_webhook_pg_tests：缺 EPGZ04_INTTEST_DB 环境变量即 yield，未归因到车道",
+   "status": "IN_PROGRESS_AT_TIME_OF_ENTRY"
+  },
+  "related": [
+   "pg30_xiaomi_read_rejection_card_20261213",
+   "pg30_widget_gate2_20261213",
+   "pg30_joint_window_20261213",
+   "pg30_t6_closure_20261213"
+  ]
  }
 }

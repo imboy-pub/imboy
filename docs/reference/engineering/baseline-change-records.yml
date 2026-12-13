@@ -44,7 +44,7 @@ records:
     reason: "Admit the PG30 lane findings and tighten what its splits and fixes removed"
     linked_issue: "https://github.com/imboy-pub/imboy/pull/255"
     owner: "imboy-pub maintainers"
-    reviewer: "Independent maintainer review pending; approval label applied only after explicit repository-owner authorization"
+    reviewer: "Independent maintainer review pending; approval label applied after explicit repository-owner authorization on 2026-12-13 (owner instruction to the lane agent: review twice, fix what the review finds, merge the plan's commits once every plan card is closed)"
     before_commit_sha: 16eaef8ef2135e1a6c0e44414ed26aafdb50aa8e
     before_blob_shas:
       .qa/elvis-baseline.tsv: 7ad503c38d9c7a2902b7c88e5d5271aeab268442
