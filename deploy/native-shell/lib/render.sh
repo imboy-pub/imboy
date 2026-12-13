@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Native IMBoy runtime configuration renderer; automation is Bash + awk only.
-# Source contract: imboy-pub/imboy@cb95fa72f9bc617d0f30ddd6b98da51f39cfd2af.
+# Source contract: imboy-pub/imboy@44c5df68e07a292fa0b9750b4e4b90b0a8a465e9.
 # The complete upstream example is embedded below so its throttle/cron settings
 # survive rendering. Runtime configuration is separate from immutable releases.
 # Never source an operator-supplied .env. The caller supplies validated variables.
@@ -360,7 +360,7 @@ imboy_native_base_config() {
         {limiter_allow_empty_start, true},
         {limiter_ip_rates, #{
             passport_per_ip => {10, 60000},
-            api_per_ip => {60, 60000},
+            api_per_ip => {120, 60000},
             oidc_request => {100, 3600000}
         }},
         %, {cacertfile, "/ssl/dev.imboy.pub_chain.csr"}
@@ -548,8 +548,8 @@ imboy_native_base_config() {
         %% timeout_ms = 单次检测总预算（连接+请求，plan §5 默认 150ms），
         %% 失败立即上抛、零自动重试；熔断/重试由调用方装配（T19）。
         {moderation_detector, [
-            {transport, legacy}
-            , {timeout_ms, 150}
+            {transport, legacy},
+            {timeout_ms, 150}
             %% , {http_base_url, <<"http://127.0.0.1:7463">>}
             %% , {grpc_host, <<"127.0.0.1">>}
             %% , {grpc_port, 7464}
@@ -711,6 +711,10 @@ imboy_native_base_config() {
         {drain_timeout_ms, 5000},
         {readyz_take_conn_timeout_ms, 2000},
         {readyz_query_timeout_ms, 2000},
+        %% Use a separate PostgreSQL login for Journal group role projection.
+        %% Grant the login membership in imboy_journal_role_projector only.
+        %% Keep that membership off the app login.
+        %% {journal_role_pg_conf, #{username => "imboy_role_projection", password => "<secret>"}},
         {pg_conf, #{
             name => pgsql,
             max_count => 80,
@@ -823,7 +827,7 @@ imboy_native_base_config() {
         {jwt_key, <<>>},
 
         %% 管理后台 Cookie 签名密钥（独立于 jwt_key；缺失时 dev 派生，交付 profile fail-closed）
-%% 可选：管理后台 cookie 会话 TTL（秒），默认 28800=8h —— adm_session_ttl_sec
+        %% 可选：管理后台 cookie 会话 TTL（秒），默认 28800=8h —— adm_session_ttl_sec
         %% 生产环境通过 IMBOY_ADM_COOKIE_SECRET 环境变量设置
         {adm_cookie_secret, ""},
 
@@ -1033,27 +1037,40 @@ imboy_native_base_config() {
 
     {throttle, [
         {rates, [
+            %% PG30-res（2026-12-08）scope 命名合同：throttle 库数据模型是
+            %% scope 单计数器（单窗）——同名 scope 双窗条目（旧
+            %% {refreshtoken, 11, per_minute} + {refreshtoken, 5, per_second}
+            %% 形态）是无效配置：第二条在 throttle:setup/3 的 ensure 处报
+            %% {configuration_mismatch, Scope} 拒启（基线 09c0cca25 起
+            %% validate_rates 放行 {Scope, Period} 异窗，但存储仍单窗），
+            %% 历史上第二窗从未生效。分层双窗走两个独立单窗 scope
+            %% （_minute/_second），与 imboy_rate_limit:check_all/2 的
+            %% refreshtoken/throttle_ws 展开严格同名——选配置收敛而非库
+            %% 扩展双窗：扩展=改存储结构（每 scope 多计数器），超残余范围。
             {refreshtoken_minute, 11, per_minute},
             {refreshtoken_second, 5, per_second},
-            {throttle_ws_minute, 60, per_minute},
-            {throttle_ws_second, 20, per_second},
+            %% 2026-12-13 PG30（属主指令）API/WS/msg 限流整体放宽（代码缺省
+            %% imboy_app/imboy_rate_limit 与本表同步改值）。
+            {throttle_ws_minute, 300, per_minute},
+            {throttle_ws_second, 60, per_second},
             % 3 秒 1次
             {three_second_once, 1, 3000},
             {per_hour_once, 1, per_hour},
             {per_minute_once, 1, per_minute},
             % 每用户每分钟 API 调用上限（活跃 IM 客户端列表/历史/离线分页
             % 一轮就是十几个请求，与启动缺省保持一致）
-            {api_per_user, 30000, per_minute},
+            {api_per_user, 90000, per_minute},
             % 每用户每秒 API 突发上限：与分钟桶串联，挡住固定分钟窗口
             % 边界处的请求突刺（中间件 throttle_middleware 双桶检查）
-            {api_per_user_burst, 3000, per_second},
+            {api_per_user_burst, 9000, per_second},
             % Widget 接入面：每 IP 每分钟请求上限（bootstrap/消息/SSE 共享；
             % 访客无 UID 恒按 IP；代码级缺省同值，CSB-03）
             {cs_widget_per_ip, 300, per_minute},
-            {webrtc_per_user, 480, per_minute},
+            {webrtc_per_user, 1920, per_minute},
             % 每用户每分钟消息发送上限
-            {msg_per_user, 240, per_minute},
-            {device_ack_per_user, 1200, per_minute},
+            {msg_per_user, 1200, per_minute},
+            % WAL 设备回执使用独立预算，避免被消息发送或回放流量挤占。
+            {device_ack_per_user, 4800, per_minute},
             % 密钥上报：每用户每小时最多 200 次
             {e2ee_report_key, 200, per_hour},
             % 加密密钥备份：每用户每小时最多 200 次（put/delete 共享）
@@ -1064,12 +1081,12 @@ imboy_native_base_config() {
             {e2ee_decrypt_shard, 200, per_hour},
             % 设备间密钥转移：每用户每小时最多 200 次（create/accept/confirm/cancel 共享）
             {e2ee_transfer, 200, per_hour},
-            % OTK claim：每用户每分钟最多 30 次（claim_key + batch_claim 共享）
-            {olm_claim, 30, per_minute},
+            % OTK claim：每用户每分钟最多 60 次（claim_key + batch_claim 共享）
+            {olm_claim, 60, per_minute},
             %% E2EE-062 续：目标级抗耗尽。键是**被领取方**，防「换账号 / 换 request_id」
-            %% 抽干同一目标的 OTK 池。60/min 远高于真实新会话速率，又把 100 条池的抽空
+            %% 抽干同一目标的 OTK 池。120/min 远高于真实新会话速率，又把 100 条池的抽空
             %% 时间抬到分钟级，给客户端低水位补传留窗口。耗尽本身不拒服务（fallback 兜底）。
-            {olm_claim_target, 60, per_minute}
+            {olm_claim_target, 120, per_minute}
         ]}
     ]},
     %% sync 仅在 IMBOYENV=local 时进 DEPS（见 Makefile）：它会扫描源码自动
@@ -1184,8 +1201,7 @@ imboy_native_base_config() {
             %% 运营者 uid / 发送方 agent uid 经 config 表 ops_report.* 键配置。
             {ops_weekly_report, "0 9 * * 1", {ops_report_logic, run_weekly_report, []}},
             %% R18：日程提醒派发（每分钟扫 pending；claim CAS 幂等，多 worker 安全）
-            {group_schedule_remind, "* * * * *",
-                {group_schedule_logic, process_reminders, []}},
+            {group_schedule_remind, "* * * * *", {group_schedule_logic, process_reminders, []}},
             {journal_reminder_recovery, "* * * * *", {msg_journal_s2c_notice, recover_reminder_holds, []}},
             {journal_reminder_register, "* * * * *", {msg_journal_s2c_notice, register_scheduled_reminders, []}},
             %% G3/Q09：推送过期 token 定期清理。把超过 N 天未更新的不活跃
