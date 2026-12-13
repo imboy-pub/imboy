@@ -175,7 +175,27 @@ pg_failure_fail_closed_real_dead_connection_test_() ->
         setup_confirmed_session(ST),
         setup_scanned_session(ScannedST),
         {ok, Conn} = open_pg_conn(),
-        epgsql:close(Conn),
+        %% Close can leave the client process briefly alive while its socket
+        %% shutdown is asynchronous. Kill and observe the actual epgsql owner
+        %% so the bounded checkout receives a deterministically dead member.
+        %% The epgsql socket is start_link'ed to this test process, so the kill
+        %% must be trapped here; an untrapped kill signal would tear this test
+        %% process down together with the connection (eunit ::killed).
+        process_flag(trap_exit, true),
+        ConnMon = erlang:monitor(process, Conn),
+        exit(Conn, kill),
+        receive
+            {'DOWN', ConnMon, process, Conn, _Info} -> ok
+        after 1000 ->
+            erlang:demonitor(ConnMon, [flush]),
+            process_flag(trap_exit, false),
+            error(dead_pg_connection_not_terminated)
+        end,
+        receive
+            {'EXIT', Conn, _Reason} -> ok
+        after 0 -> ok
+        end,
+        process_flag(trap_exit, false),
         try
             meck:new(pooler, [no_link, passthrough]),
             %% elib_pg_deadline:checkout/3 now borrows through take_member/2
@@ -205,10 +225,15 @@ pg_failure_fail_closed_real_dead_connection_test_() ->
                 qr_login_session_repo:find_by_session_token(ScannedST)
             ),
             {ok, _} = qr_login_session_repo:transition_confirm(ScannedST, ?UID, ?TOKEN),
-            lists:foreach(fun(S) ->
-                ?assertMatch({ok, #{login_token := ?TOKEN}}, qr_login_session_repo:claim_login_token(S)),
-                assert_consumed(S)
-            end, [ST, ScannedST])
+            lists:foreach(
+                fun(S) ->
+                    ?assertMatch(
+                        {ok, #{login_token := ?TOKEN}}, qr_login_session_repo:claim_login_token(S)
+                    ),
+                    assert_consumed(S)
+                end,
+                [ST, ScannedST]
+            )
         after
             catch meck:unload(pooler),
             catch meck:unload(cowboy_req),
@@ -229,8 +254,12 @@ poll_claim_sql_failure_after_lookup_test_() ->
             install_transport_observer(),
             meck:new(elib_pg, [no_link, passthrough]),
             meck:expect(elib_pg, query, fun(Sql, Params) ->
-                case binary:match(iolist_to_binary(Sql),
-                    <<"UPDATE public.qr_login_session SET login_token = NULL">>) of
+                case
+                    binary:match(
+                        iolist_to_binary(Sql),
+                        <<"UPDATE public.qr_login_session SET login_token = NULL">>
+                    )
+                of
                     {0, _} ->
                         atomics:add(ClaimFailures, 1, 1),
                         {error, synthetic_claim_query_failure};
@@ -266,11 +295,15 @@ committed_claim_reply_loss_never_reissues_test_() ->
             meck:expect(elib_pg, query, fun(Sql, Params) ->
                 Result = meck:passthrough([Sql, Params]),
                 case {Sql, Params, Result} of
-                    {<<"UPDATE public.qr_login_session SET login_token = NULL,", _/binary>>,
-                        [ST], {ok, [_]}} ->
+                    {
+                        <<"UPDATE public.qr_login_session SET login_token = NULL,", _/binary>>,
+                        [ST],
+                        {ok, [_]}
+                    } ->
                         atomics:add(LostReplies, 1, 1),
                         {error, synthetic_lost_claim_reply};
-                    _ -> Result
+                    _ ->
+                        Result
                 end
             end),
             ?assertEqual({loser, ?ERR_SERVICE_UNAVAILABLE}, poll_once(ST)),
@@ -315,8 +348,11 @@ setup_scanned_session(ST) ->
 
 assert_consumed(ST) ->
     {ok, [#{<<"cleared">> := true, <<"consumed">> := true}]} = elib_pg:query(
-        <<"SELECT login_token IS NULL AS cleared, consumed_at IS NOT NULL AS consumed "
-          "FROM public.qr_login_session WHERE session_token = $1">>, [ST]
+        <<
+            "SELECT login_token IS NULL AS cleared, consumed_at IS NOT NULL AS consumed "
+            "FROM public.qr_login_session WHERE session_token = $1"
+        >>,
+        [ST]
     ),
     ?assertEqual({error, not_claimable}, qr_login_session_repo:claim_login_token(ST)).
 
@@ -417,16 +453,24 @@ sse_worker(ST) ->
         [<<"data: ", Json/binary>>] ->
             Body = jsone:decode(binary:part(Json, 0, byte_size(Json) - 2)),
             case Body of
-                #{<<"status">> := <<"confirmed">>, <<"token">> := ?TOKEN,
-                    <<"uid">> := Uid, <<"uid_str">> := UidStr} ->
+                #{
+                    <<"status">> := <<"confirmed">>,
+                    <<"token">> := ?TOKEN,
+                    <<"uid">> := Uid,
+                    <<"uid_str">> := UidStr
+                } ->
                     ?assertEqual(?UID, Uid),
                     ?assertEqual(integer_to_binary(?UID), UidStr),
                     {winner, ?TOKEN, Uid};
-                _ -> {unexpected, {payload, Body}}
+                _ ->
+                    {unexpected, {payload, Body}}
             end;
-        [<<": claimed_elsewhere\n\n">>] -> {loser, claimed_elsewhere};
-        [<<": service_unavailable\n\n">>] -> {loser, service_unavailable};
-        _ -> {unexpected, {chunks, Chunks}}
+        [<<": claimed_elsewhere\n\n">>] ->
+            {loser, claimed_elsewhere};
+        [<<": service_unavailable\n\n">>] ->
+            {loser, service_unavailable};
+        _ ->
+            {unexpected, {chunks, Chunks}}
     end.
 
 sse_once(ST) ->
