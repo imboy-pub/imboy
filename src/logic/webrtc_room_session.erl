@@ -21,8 +21,8 @@ join(#{current_uid := Uid, auth_did := Did, journal_session_id := Session}, Peer
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     Ref = make_ref(),
     try
-        Own = local_sockets(Uid, Did),
-        Remote = local_sockets(Peer, any),
+        Own = member_sockets(Uid, Did),
+        Remote = member_sockets(Peer, any),
         request(Own, Peer, {Did, Session}, Ref),
         request(Remote, Uid, any, Ref),
         LookupDeadline = min(Deadline, erlang:monotonic_time(millisecond) + ?SOCKET_LOOKUP_MS),
@@ -38,12 +38,11 @@ join(#{current_uid := Uid, auth_did := Did, journal_session_id := Session}, Peer
 join(_, _, _) ->
     {error, unavailable}.
 
-local_sockets(Uid, Selector) ->
+member_sockets(Uid, Selector) ->
     Pids = lists:usort([
         Pid
      || {Pid, {_, Did}} <- imboy_syn:list_by_uid(Uid),
-        node(Pid) =:= node(),
-        is_process_alive(Pid),
+        (node(Pid) =/= node() orelse is_process_alive(Pid)),
         (Selector =:= any orelse Selector =:= Did)
     ]),
     true = Pids =/= [] andalso length(Pids) =< ?MAX_SOCKETS,
@@ -52,7 +51,9 @@ local_sockets(Uid, Selector) ->
 request(Pids, Peer, Selector, Ref) ->
     lists:foreach(
         fun(Pid) ->
-            Pid ! {journal_rtc_room_grants, self(), Ref, Peer, Selector}
+            _ = erlang:send(
+                Pid, {journal_rtc_room_grants, self(), Ref, Peer, Selector}, [nosuspend, noconnect]
+            )
         end,
         Pids
     ).
@@ -62,7 +63,11 @@ collect(_Ref, Waiting, _Deadline, Replies) when map_size(Waiting) =:= 0 ->
 collect(Ref, Waiting, Deadline, Replies) ->
     receive
         {journal_rtc_room_grants, Ref, Pid, Grants} when is_map_key(Pid, Waiting) ->
-            collect(Ref, maps:remove(Pid, Waiting), Deadline, Replies#{Pid => Grants})
+            Scoped = [
+                {CallId, {Context#{rtc_lease_node => node(Pid)}, Lease}, Proof}
+             || {CallId, {Context, Lease}, Proof} <- Grants
+            ],
+            collect(Ref, maps:remove(Pid, Waiting), Deadline, Replies#{Pid => Scoped})
     after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
         Replies
     end.

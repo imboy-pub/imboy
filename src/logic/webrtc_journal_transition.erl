@@ -1,7 +1,9 @@
 -module(webrtc_journal_transition).
 -moduledoc "Commit call transitions without persisting media signaling payloads.".
 
--export([cursor/4, read_page/3, commit/6, replay/2, submit/5, restore_call/2]).
+-export([
+    cursor/4, read_page/3, commit/6, replay/2, submit/5, restore_call/2, confirm_recovered_offer/5
+]).
 
 -spec cursor(binary(), pos_integer(), pos_integer(), binary()) -> map().
 cursor(Tenant, Actor, Peer, CallId) ->
@@ -32,7 +34,7 @@ submit(Lease, #{current_uid := Actor} = Socket, Peer, Data, Timeout) when
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     case webrtc_signal:normalize(Actor, Peer, Data, erlang:system_time(millisecond)) of
         {ok, #{call_id := CallId} = Signal} ->
-            case msg_journal_auth_lease:verify(Lease, Socket, {webrtc, Peer, CallId}) of
+            case msg_journal_c2c_lease_cache:verify_rtc(Lease, Socket, {webrtc, Peer, CallId}) of
                 {ok, #{tenant := Tenant}} ->
                     Context = {Lease, Socket, Peer, Data, Signal},
                     submit_at_head(Context, cursor(Tenant, Actor, Peer, CallId), Deadline);
@@ -44,6 +46,43 @@ submit(Lease, #{current_uid := Actor} = Socket, Peer, Data, Timeout) when
     end;
 submit(_, _, _, _, _) ->
     {error, invalid_transition}.
+
+%% A resumed socket may acknowledge an existing offer. This path cannot
+%% create an offer or redeliver it to a peer that has already moved on.
+-spec confirm_recovered_offer(term(), map(), pos_integer(), map(), pos_integer()) ->
+    ok | {error, unavailable}.
+confirm_recovered_offer(Lease, #{current_uid := Actor} = Socket, Peer, Data, Timeout) ->
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    Now = erlang:system_time(millisecond),
+    try
+        {ok, #{call_id := CallId, action := offer, digest := Digest}} =
+            webrtc_signal:normalize(Actor, Peer, Data, Now),
+        Purpose = {webrtc, Peer, CallId},
+        {ok, #{tenant := Tenant}} = msg_journal_c2c_lease_cache:verify_rtc(Lease, Socket, Purpose),
+        Cursor = cursor(Tenant, Actor, Peer, CallId),
+        {ok, Budget} = remaining(Deadline),
+        {ok, #{
+            call := #{phase := Phase} = Call,
+            sequence := Head,
+            call_key := CallKey,
+            rtc_connections := Bindings
+        }} = restore_call(Cursor, Budget),
+        true = Phase =/= ended,
+        true = maps:is_key(Actor, Bindings),
+        duplicate = webrtc_call_state:signal(Call, Actor, offer, Digest, Now),
+        {duplicate, _, _} = confirm_duplicate(
+            event_id(CallKey, Actor, offer, Digest),
+            Lease,
+            Socket,
+            Purpose,
+            Bindings,
+            Head,
+            Deadline
+        ),
+        ok
+    catch
+        _:_ -> {error, unavailable}
+    end.
 
 submit_at_head(Context, Cursor, Deadline) ->
     case remaining(Deadline) of
@@ -67,7 +106,11 @@ submit_at_cursor(
         {ok, Timeout} ->
             case commit(Lease, Socket, Peer, Data, Cursor, Timeout) of
                 {ok, Seq, _} ->
-                    case msg_journal_auth_lease:verify(Lease, Socket, {webrtc, Peer, CallId}) of
+                    case
+                        msg_journal_c2c_lease_cache:verify_rtc(
+                            Lease, Socket, {webrtc, Peer, CallId}
+                        )
+                    of
                         {ok, Proof} -> {ok, event_id(CallKey, Actor, Action, Digest), Seq, Proof};
                         _ -> {error, outcome_unknown}
                     end;
@@ -94,7 +137,7 @@ submit_at_cursor(
     end.
 
 confirm_duplicate(EventId, Lease, Socket, Purpose, Bindings, Head, Deadline) ->
-    case {msg_journal_auth_lease:verify(Lease, Socket, Purpose), remaining(Deadline)} of
+    case {msg_journal_c2c_lease_cache:verify_rtc(Lease, Socket, Purpose), remaining(Deadline)} of
         {{ok, #{actor := Actor} = Proof}, {ok, Timeout}} ->
             Key = imboy_journal:rtc_connection_key(Proof),
             case maps:get(Actor, Bindings, Key) =:= Key of
@@ -139,7 +182,7 @@ commit(
     Now = erlang:system_time(millisecond),
     case webrtc_signal:normalize(Actor, Peer, Data, Now) of
         {ok, #{call_id := CallId} = Signal} ->
-            case msg_journal_auth_lease:verify(Lease, Socket, {webrtc, Peer, CallId}) of
+            case msg_journal_c2c_lease_cache:verify_rtc(Lease, Socket, {webrtc, Peer, CallId}) of
                 {ok,
                     #{
                         tenant := Tenant,

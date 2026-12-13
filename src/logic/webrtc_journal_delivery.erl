@@ -45,12 +45,12 @@ frame(
     Data,
     #{tenant := Tenant, actor := Sender, subject := Recipient, expires_at_ms := SendExpiry} =
         SenderProof,
-    #{current_uid := Recipient, journal_rtc_leases := Leases} = State
+    #{current_uid := Recipient} = State
 ) ->
     try
         {ok, #{call_id := CallId, action := Action, digest := Digest, frame := Frame}} =
             webrtc_signal:normalize(Sender, Recipient, Data, erlang:system_time(millisecond)),
-        Lease = maps:get({Sender, CallId}, Leases),
+        Lease = receive_lease(Sender, CallId, State),
         SocketLease = {Lease, State, {webrtc, Sender, CallId}},
         {ok,
             #{
@@ -86,7 +86,7 @@ sibling_frame(
         device := Winner,
         expires_at_ms := WinnerExpiry
     } = WinnerProof,
-    #{current_uid := Callee, auth_did := Device, journal_rtc_leases := Leases} = State
+    #{current_uid := Callee, auth_did := Device} = State
 ) when
     Winner =/= Device
 ->
@@ -95,7 +95,7 @@ sibling_frame(
             call_id := CallId, action := answer, digest := Digest, frame := #{<<"ts">> := Timestamp}
         }} =
             webrtc_signal:normalize(Callee, Caller, Data, erlang:system_time(millisecond)),
-        Lease = maps:get({Caller, CallId}, Leases),
+        Lease = receive_lease(Caller, CallId, State),
         SocketLease = {Lease, State, {webrtc, Caller, CallId}},
         {ok, #{tenant := Tenant, expires_at_ms := SiblingExpiry} = SiblingProof} =
             verify_socket_lease(SocketLease),
@@ -126,8 +126,17 @@ sibling_frame(
 sibling_frame(_, _, _, _) ->
     {error, unavailable}.
 
+receive_lease(Peer, Call, State) ->
+    case maps:find({Peer, Call}, maps:get(journal_rtc_leases, State, #{})) of
+        {ok, Lease} ->
+            Lease;
+        error ->
+            {ok, Lease} = msg_journal_c2c_lease_cache:recover_rtc(State, Peer, Call),
+            Lease
+    end.
+
 verify_socket_lease({Lease, State, Purpose}) ->
-    msg_journal_auth_lease:verify(Lease, State, Purpose).
+    msg_journal_c2c_lease_cache:verify_rtc(Lease, State, Purpose).
 
 encode_verified_frame(SocketLease, #{actor := Sender, subject := Recipient}, Data, Frame) ->
     {ok, _} = verify_socket_lease(SocketLease),

@@ -8,8 +8,7 @@
 % 媒体面完全由 LiveKit 承载，本模块不接触任何媒体数据。
 %%%
 
--export([join/4, join_journal_call/4]).
--export([room_name/2]).
+-export([join_journal_call/4]).
 
 %% LiveKit 接入 token 有效期（秒）：房间入场券语义，短时有效
 -define(TOKEN_TTL_SECONDS, 600).
@@ -18,39 +17,6 @@
 %% ===================================================================
 %% API
 %% ===================================================================
-
-%% @doc 加入 RTC 房间：校验资格并签发 LiveKit token
-%% Join an RTC room: verify membership and issue a LiveKit access token
-%% Kind: <<"group">> | <<"c2c">>
-%% @returns {ok, #{ws_url, token, room_name}} | {error, binary() | feature_disabled | service_unavailable}
--spec join(integer(), binary(), binary(), integer()) ->
-    {ok, map()} | {error, binary() | feature_disabled | service_unavailable}.
-join(Uid, Did, <<"group">> = Kind, Gid) ->
-    %% 群通话须单独编入并启用 rtc_group，同时受 RTC 总开关约束。
-    %% 在成员查询与 token 签发前拒绝，避免仅隐藏客户端入口。
-    case imboy_feature:enabled(rtc) andalso imboy_feature:enabled(rtc_group) of
-        true ->
-            case group_member_ds:is_member(Gid, Uid) of
-                true ->
-                    build_grant(Uid, Did, room_name(Kind, Gid), interactive_perms());
-                false ->
-                    {error, <<"不是群成员，无权加入群通话"/utf8>>}
-            end;
-        false ->
-            {error, feature_disabled}
-    end;
-join(Uid, Did, <<"c2c">> = Kind, PeerUid) ->
-    case imboy_feature:enabled(rtc) of
-        true ->
-            case authorize_pair(Uid, PeerUid) of
-                ok -> build_grant(Uid, Did, room_name(Kind, {Uid, PeerUid}), interactive_perms());
-                {error, _} = Error -> Error
-            end;
-        false ->
-            {error, feature_disabled}
-    end;
-join(_Uid, _Did, _Kind, _TargetId) ->
-    {error, <<"不支持的房间类型"/utf8>>}.
 
 %% The session states and signed leases must come from authenticated server connections.
 -spec join_journal_call(binary(), {map(), term()}, {map(), term()}, pos_integer()) ->
@@ -67,8 +33,10 @@ join_journal_call(
     Purpose = {webrtc, Peer, CallId},
     PeerPurpose = {webrtc, Uid, CallId},
     try
-        {Tenant, SenderExpiry, Sender} = verified_room_lease(Lease, State, Purpose),
-        {Tenant, PeerExpiry, Recipient} = verified_room_lease(PeerLease, PeerState, PeerPurpose),
+        {Tenant, SenderExpiry, Sender} = verified_room_lease(Lease, State, Purpose, Deadline),
+        {Tenant, PeerExpiry, Recipient} = verified_room_lease(
+            PeerLease, PeerState, PeerPurpose, Deadline
+        ),
         #{call_key := CallKey} =
             Cursor = webrtc_journal_transition:cursor(Tenant, Uid, Peer, CallId),
         LeaseExpiry = min(SenderExpiry, PeerExpiry),
@@ -78,8 +46,8 @@ join_journal_call(
                 LeaseExpiry - erlang:system_time(millisecond)
         ),
         {ok, CallExpiry} = admit_call(Cursor, Sender, Recipient, AdmitDeadline),
-        {ok, _} = msg_journal_auth_lease:verify(Lease, State, Purpose),
-        {ok, _} = msg_journal_auth_lease:verify(PeerLease, PeerState, PeerPurpose),
+        {ok, _} = verify_room_lease(Lease, State, Purpose, AdmitDeadline),
+        {ok, _} = verify_room_lease(PeerLease, PeerState, PeerPurpose, AdmitDeadline),
         _ = remaining(AdmitDeadline),
         Expiry = min(LeaseExpiry, CallExpiry) div 1000,
         Room = <<"rtc_call_", CallKey/binary>>,
@@ -90,10 +58,20 @@ join_journal_call(
 join_journal_call(_, _, _, _) ->
     {error, service_unavailable}.
 
-verified_room_lease(Lease, State, Purpose) ->
+verified_room_lease(Lease, State, Purpose, Deadline) ->
     {ok, #{tenant := Tenant, expires_at_ms := Expiry} = Proof} =
-        msg_journal_auth_lease:verify(Lease, State, Purpose),
+        verify_room_lease(Lease, State, Purpose, Deadline),
     {Tenant, Expiry, Proof}.
+
+%% The lookup sets rtc_lease_node from the responding socket PID. It is never
+%% taken from the HTTP request or lease claims. Verify on the BEAM whose
+%% signature and monotonic clock issued the lease.
+verify_room_lease(Lease, #{rtc_lease_node := Node} = State, Purpose, Deadline) when
+    Node =/= node()
+->
+    erpc:call(Node, msg_journal_auth_lease, verify, [Lease, State, Purpose], remaining(Deadline));
+verify_room_lease(Lease, State, Purpose, _Deadline) ->
+    msg_journal_auth_lease:verify(Lease, State, Purpose).
 
 %% Flutter starts the room request as soon as it sends ANSWER. Re-read this
 %% call while the offer is ringing, using the request's original deadline.
@@ -138,22 +116,6 @@ remaining(Deadline) ->
     true = Ms > 0,
     Ms.
 
-authorize_pair(Uid, Peer) ->
-    case friend_ds:check_rtc_pair(Uid, Peer) of
-        allowed -> ok;
-        unavailable -> {error, service_unavailable};
-        denied -> {error, <<"无权加入该通话"/utf8>>}
-    end.
-
-%% @doc 房间命名：c2c 用双方 uid 排序保证两端得到同一房间名
-%% Room naming: c2c sorts both uids so both sides derive the same room
--spec room_name(binary(), integer() | {integer(), integer()}) -> binary().
-room_name(<<"group">>, Gid) ->
-    <<"rtc_group_", (integer_to_binary(Gid))/binary>>;
-room_name(<<"c2c">>, {Uid1, Uid2}) ->
-    [Lo, Hi] = lists:sort([Uid1, Uid2]),
-    <<"rtc_c2c_", (integer_to_binary(Lo))/binary, "_", (integer_to_binary(Hi))/binary>>.
-
 %% ===================================================================
 %% Internal
 %% ===================================================================
@@ -168,12 +130,6 @@ interactive_perms() ->
 %% @doc 组装返回体：签发 LiveKit JWT（HS256，claims 结构见 LiveKit 认证文档）
 %% LiveKit 配置缺失/不完整时返回受控业务错误（handler 层转 4xx 响应），
 %% 不让 badmatch 崩成 500。
--spec build_grant(integer(), binary(), binary(), map()) ->
-    {ok, map()} | {error, binary() | service_unavailable}.
-build_grant(Uid, Did, RoomName, Perms) ->
-    Now = erlang:system_time(second),
-    build_grant(Uid, Did, RoomName, Perms, display_name(Uid), Now + ?TOKEN_TTL_SECONDS).
-
 build_grant(Uid, Did, RoomName, Perms, Name, ExpiresAt) ->
     Now = erlang:system_time(second),
     Expiry = min(ExpiresAt, Now + ?TOKEN_TTL_SECONDS),
@@ -232,17 +188,4 @@ livekit_config() ->
             {ok, WsUrl, ApiKey, ApiSecret};
         _ ->
             {error, <<"livekit_not_configured">>}
-    end.
-
-%% @doc 参与者展示名：优先用户昵称，异常/缺失时回退 uid 字符串
--spec display_name(integer()) -> binary().
-display_name(Uid) ->
-    try user_ds:find_by_id(Uid, <<"nickname">>) of
-        #{<<"nickname">> := Nickname} when is_binary(Nickname), Nickname =/= <<>> ->
-            Nickname;
-        _ ->
-            integer_to_binary(Uid)
-    catch
-        _:_ ->
-            integer_to_binary(Uid)
     end.

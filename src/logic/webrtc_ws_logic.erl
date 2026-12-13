@@ -107,7 +107,7 @@ journal_event(Id, Type, Data, State) ->
             journal_event_ready(Key, Type, Data, State)
     end.
 
-journal_event_ready({_Peer, Id} = Key, <<"webrtc_offer">>, Data, State) ->
+journal_event_ready({Peer, Id} = Key, <<"webrtc_offer">>, Data, State) ->
     case offer_submitted(Key, State) of
         true ->
             submit_prepared(Key, Data, State);
@@ -117,11 +117,26 @@ journal_event_ready({_Peer, Id} = Key, <<"webrtc_offer">>, Data, State) ->
                     self() ! {journal_rtc_prepare_offer, Id, Data},
                     ok;
                 false ->
-                    unavailable(Id)
+                    confirm_recovered_offer(Id, Peer, Data, State)
             end
     end;
 journal_event_ready(Key, _, Data, State) ->
     submit_prepared(Key, Data, State).
+
+confirm_recovered_offer(Id, Peer, Data, State) ->
+    case msg_journal_c2c_lease_cache:recover_rtc(State, Peer, Id) of
+        {ok, Lease} ->
+            case
+                webrtc_journal_transition:confirm_recovered_offer(
+                    Lease, State, Peer, Data, journal_timeout()
+                )
+            of
+                ok -> journal_ack(Id);
+                {error, _} -> unavailable(Id)
+            end;
+        {error, _} ->
+            unavailable(Id)
+    end.
 
 offer_submitted(Key, State) ->
     maps:is_key(Key, maps:get(journal_rtc_offers, State, #{})) andalso
@@ -132,7 +147,12 @@ submit_prepared({Peer, Id} = Key, Data, State) ->
         {ok, Lease} ->
             submit_signal(Id, Peer, Data, State, Lease, imboy_syn:list_by_uid(Peer));
         error ->
-            unavailable(Id)
+            case msg_journal_c2c_lease_cache:recover_rtc(State, Peer, Id) of
+                {ok, Lease} ->
+                    submit_signal(Id, Peer, Data, State, Lease, imboy_syn:list_by_uid(Peer));
+                {error, _} ->
+                    unavailable(Id)
+            end
     end.
 
 -type offer_result() :: {ok, map()} | {reply, map(), map()}.
@@ -261,8 +281,13 @@ install_call_lease(Peer, Id, State) ->
                             State, {webrtc, Peer, Id}, TTL, journal_timeout()
                         )
                     of
-                        {ok, Lease} -> {ok, Next#{journal_rtc_leases := Valid#{Key => Lease}}};
-                        _ -> {error, unavailable}
+                        {ok, Lease} ->
+                            ok = msg_journal_c2c_lease_cache:remember_rtc(
+                                State, Peer, Id, Lease, TTL
+                            ),
+                            {ok, Next#{journal_rtc_leases := Valid#{Key => Lease}}};
+                        _ ->
+                            {error, unavailable}
                     end;
                 false ->
                     {error, unavailable}
