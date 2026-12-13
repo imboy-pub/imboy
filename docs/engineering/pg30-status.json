@@ -74269,7 +74269,7 @@
    "Journal recipient_status/6 对外来租户/被取代代次应回终局拒绝（Journal 仓改动）",
    "客户端待发已读退避与群已读 HTTP 路径停库退避（见 read-rejection 卡余项）",
    "夜间全量 eunit 的本车道测试漂移已全部归因并修复（391d1393d，见 pg30_review_round_20261213）；主干既有的「timeline 夹具日期超出 30 天保留期」同类隐患（粗筛 12 个测试文件，清单见同条）待属主排期审计",
-   "Bot/Agent/Application 专属 22 条不属本车道范围，原样待属主"
+   "Bot/Agent/Application 专属条目已由 pg30_bot_app_closeout_20261214 接手：代码级重核完成，账号状态同步吊销已修；最终候选物理停库窗待该条 remaining 的第 2–3 块"
   ],
   "not_done_by_design": "未部署、未操作生产 PG；合并与清理按属主 2026-12-13 指令执行，结果见后续条目。"
  },
@@ -74314,6 +74314,71 @@
    "pg30_widget_gate2_20261213",
    "pg30_joint_window_20261213",
    "pg30_t6_closure_20261213"
+  ]
+ },
+ "pg30_bot_app_closeout_20261214": {
+  "status": "RETRIAGE_DONE_ACCOUNT_REVOCATION_FIXED__PHYSICAL_WINDOW_PENDING",
+  "scope": [
+   "范围沿用 12-12 裁定：只处理企业/平台 Application 与 Bot 通道的未闭项；Bot/Agent 应用设计与交付不纳入。",
+   "旧分支 work/bot-application-wip（8cc0b94e5）已删除。删除前做了全分支复核：相对分叉点 9ad0c96a8d 共 61 笔提交、610 个文件，其中 508 个与 main 逐字节相同，31 个的改动是 main 的子集；其余 71 个里 55 个的旧版本原样存在于 main 历史，16 个是其他车道 squash 之前的旧版本（群容量、群日程、契约行号、gitleaks 指纹），main 上是更完整的终版。合并模拟对 .contract/api_contract.json、include/deps.mk、本台账等 40 多个文件直接冲突。三个远端无该分支，无关联 PR。",
+   "属主 2026-12-14 规则：4 小时内能完成则直接完成，超过则拆解。全程估 8–10 小时，拆成三块：重核与修复、重建验证环境、真机停库窗。本条记录第 1 块。"
+  ],
+  "retriage": [
+   "① Bot HTTP 发送走 Ra 授权：代码已闭。热路径读 Journal Ra 里的过期授权（msg_journal_bot_lease:authorize/3），冷路径 issue/2 需要 PG。差最终候选停库窗。",
+   "② 企业内部路由与写路径：代码已闭。/api/internal/v1/messages/direct、/groups/:id/messages、/channels/:id/messages 已编译进 imboy_router；写路径由 enterprise_internal_signature_repo:authority_tx/1（public.fn_enterprise_nonce_authority()）在 PG 权威与 Ra 权威之间选择，Ra 权威下经 with_direct_wal_authority_tx/4 进入 WAL 追加。生产启用取决于 nonce WAL 切换，属运维操作，不在本车道范围。",
+   "③ v49 发布 pin：已被 Journal v58 pin（44816b9e）取代，见 pg30_t6_closure_20261213 的 T3。",
+   "④ 三节点混合升级：已由 pg30_journal_v48_v51_mixed_upgrade_20261213 与 pg30_journal_v51_enterprise_mixed_gate_20261213 覆盖。",
+   "⑤ 可用性修订（租户级单键，粗粒度属设计）：代码已闭。组织生命周期写入在 Ra 权威下调用 prepare_org_availability_tx/1；隐式全局 Application 的热校验经 verified_target_tx/3 读当前修订并随授权下发，Ra 在提交与重放时复核，旧授权因修订不符被拒，下一次热校验（需要 PG）拿到新修订。mapping_expiry/3 只统计 active 组织，非活跃组织的未过期映射不再造成保守拒绝。刷新的在线端到端验证并入第 2–3 块。",
+   "⑥ 账号状态同步吊销：原未闭，本块修复，见 fix。企业路径此前已有账号修订、迁移 356 的 SQL 围栏和 user_repo:update_tx/3 的仓储级 prepare；缺的是设备租约与 Bot 授权——封禁入口 adm_user_handler:set_user_status/4 只写 status，不轮换 Journal 围栏，已签发的租约和授权在有效期内（最长 30 分钟）仍然可用。",
+   "⑦ 最终候选真机停库窗：未做，属第 2–3 块。"
+  ],
+  "fix": "a13e828cf fix(account)：新增 msg_journal_lease_revoke:rotate_user_after_commit/2，在打开的事务上登记提交后的用户围栏轮换（事务回滚不轮换，事务外调用 fail-closed）。三条失去活跃状态的路径接入：user_repo:update_tx/3 把 status 写成 0 或 -1 且 UPDATE 成功时（覆盖管理端封禁/解封经 user_repo:update/2 的路径与 user_ds:update_status*）、user_ds:approve_logout_apply/1 审批通过（2→-1）、user_ds:delete_all_related_data/2 硬删。依据：c2c_send 授权的 subject 绑定 {user, Tenant, 账号}（imboy_journal_lease:keys/2），轮换该围栏同时让该账号自己的会话证明和所有以它为接收方的授权失效，Ra 准入与复制校验回 lease_fence_mismatch。轮换沿用 M04-C 的提交后 best-effort 交接，不阻塞也不改变封禁结果。不轮换的情形：解封（0→1）、撤销注销申请（2→1）、申请注销（1→2，宽限期内账号仍可用）、仅改 account_type。",
+  "tests": [
+   "针对性用例：msg_journal_lease_revoke_wiring_tests 15/15（新增 5 条：封禁、解封/申请注销/仅改账号类型不轮换、回滚或失败不轮换、注销审批通过、硬删）；msg_journal_lease_revoke_tests 3/3（新增提交后绑定测试；真实单节点 Ra 演练新增被禁账号腿：轮换 {user, 租户, 账号} 后，以该账号为接收方的 c2c 授权在复制校验和追加都回 lease_fence_mismatch，其他账号的授权不受影响）；user_ds_tests 7/7（两个级联夹具补 after_commit 钩子）。",
+   "隔离 PG18 容器（imboy/pg18:3.7.0-1，迁移随应用启动自动执行）上逐模块跑 68 个 bot、企业应用与相邻测试模块，每个模块独占一个 VM。首轮 IMBOYENV=local：55 个通过。user_ds_tests 的 2 个失败是本修复的连带（既有夹具在事务外用 passthrough mock 调硬删函数，撞上新登记的提交后钩子），已修。其余 12 个失败模块改 IMBOYENV=test 重跑，并在纯净 main（44c5df68e）的基线 worktree 上用同一配置、同一环境变量对照：",
+   "  - enterprise_internal_audit_policy_pg_tests：local=rc=2 One or more tests were cancelled.；test=rc=0 2 tests passed.；纯净 main(44c5df68e) test=rc=0 2 tests passed.",
+   "  - enterprise_internal_auth_domain_dispatch_tests：local=rc=2 Failed: 1.  Skipped: 0.  Passed: 17.；test=rc=2 Failed: 1.  Skipped: 0.  Passed: 17.；纯净 main(44c5df68e) test=rc=2 Failed: 1.  Skipped: 0.  Passed: 17.",
+   "  - enterprise_internal_rate_http_tests：local=rc=2 One or more tests were cancelled.；test=rc=0；纯净 main(44c5df68e) test=rc=0",
+   "  - enterprise_internal_signature_http_tests：local=rc=2 Failed: 1.  Skipped: 0.  Passed: 0.；test=rc=0；纯净 main(44c5df68e) test=rc=0",
+   "  - enterprise_internal_wiring_http_tests：local=rc=2 One or more tests were cancelled.；test=rc=0 All 9 tests passed.；纯净 main(44c5df68e) test=rc=0 All 9 tests passed.",
+   "  - enterprise_message_authorization_http_checks：local=rc=2 Failed: 1.  Skipped: 0.  Passed: 0.；test=rc=0；纯净 main(44c5df68e) test=rc=0",
+   "  - enterprise_message_direct_param_http_tests：local=rc=2 One or more tests were cancelled.；test=rc=0 All 26 tests passed.；纯净 main(44c5df68e) test=rc=0 All 26 tests passed.",
+   "  - enterprise_message_group_param_http_tests：local=rc=2 One or more tests were cancelled.；test=rc=0 All 13 tests passed.；纯净 main(44c5df68e) test=rc=0 All 13 tests passed.",
+   "  - enterprise_webhook_app_param_http_tests：local=rc=2 One or more tests were cancelled.；test=rc=0 All 15 tests passed.；纯净 main(44c5df68e) test=rc=0 All 15 tests passed.",
+   "  - enterprise_webhook_migration_pg_tests：local=rc=2 Failed: 2.  Skipped: 0.  Passed: 7.；test=rc=2 Failed: 2.  Skipped: 0.  Passed: 7.；纯净 main(44c5df68e) test=rc=2 Failed: 2.  Skipped: 0.  Passed: 7.",
+   "  - enterprise_webhook_system_param_http_tests：local=rc=2 One or more tests were cancelled.；test=rc=0 All 25 tests passed.；纯净 main(44c5df68e) test=rc=0 All 25 tests passed.",
+   "  - msg_journal_m07_ws_session_drill_tests：local=rc=2 Failed: 1.  Skipped: 0.  Passed: 0.；test=rc=2 Failed: 1.  Skipped: 0.  Passed: 0.；纯净 main(44c5df68e) test=rc=2 Failed: 1.  Skipped: 0.  Passed: 0.",
+   "  - user_ds_tests：首跑 IMBOYENV=local 时 2 个失败（本修复的夹具连带）；夹具修正后 local 重跑=rc=0 All 7 tests passed.。",
+   "\"对照结论：这 12 个模块在本分支与纯净 main（44c5df68e）上的结果逐一相同。9 个通过；3 个失败在两边一致，不是本车道引入，也不经过本修复改动的代码：enterprise_internal_auth_domain_dispatch_tests（route_domain_gate 用例的限流桶读不到配置，回 security_gate_closed）、enterprise_webhook_migration_pg_tests（两个迁移 schema 断言：约束 ck_ewh_delivery_owner_pair 不存在，先命中的是 ck_bwd_owner_org_anchor）、msg_journal_m07_ws_session_drill_tests（小写 ping 之后 journal_restricted 丢失）。它们在 CI 环境下是否同样失败，以本 PR 的 CI 和 main 的夜间全量为准。\",",
+   "\"首轮用 IMBOYENV=local。HTTP 类夹具（intbe02_http_support:snapshot_default_pool/1）断言环境名必须是 test，所以这 11 个改用 IMBOYENV=test 重跑；基线对照也用 test。\",",
+   "\"本机门禁未跑 dialyzer（基线 worktree 无现成 PLT），由 PR 的 CI 覆盖。\","
+  ],
+  "local_gates": [
+   "erlfmt --check：6 个改动文件干净（user_ds.erl 按格式化器展开了两处同级的 case 子句）。",
+   "make security-gate：服务端零密码学、模块边界、纵切架构守护全过。",
+   "API 契约：.contract/api_contract.json 没有指向这三个产品文件的行号锚点。",
+   "elvis：user_repo.erl 与 user_ds.erl 的发现与 main 逐条相同，只有行号平移，没有新增。"
+  ],
+  "remaining": [
+   "第 2 块（待属主确认）：重建最小验证环境——PG18 加迁移、QA 节点、Bot 与企业签名凭据夹具（含 nonce 切换）、小米 QA 包、驱动脚本，并做一次短停冒烟。上条车道的环境已清理，要从头搭。",
+   "第 3 块（待属主确认）：最终候选真机停库窗，20 分钟预老化加 30 分钟真停库加对账，覆盖 Bot HTTP 发送、企业 Application 直发/群/频道、接收端投递与设备 ACK；收据入台账；CI 绿。合并待属主授权。",
+   "企业内部写路径的生产启用取决于 nonce WAL 切换，属运维操作，不在本车道范围。"
+  ],
+  "at": "\"2026-12-14T04:19:23+08:00\"",
+  "sources": {
+   "work/bot-app-closeout": {
+    "base": "44c5df68e",
+    "fix": "a13e828cf"
+   }
+  },
+  "related": [
+   "pg30_t6_closure_20261213",
+   "pg30_bot_http_physical_short_v49_20261212",
+   "pg30_journal_v49_full_and_bot_real_ra_20261212",
+   "pg30_product_scope_and_enterprise_entrypoint_audit_20261212",
+   "pg30_enterprise_application_implicit_org_revision_20261212",
+   "pg30_enterprise_account_revision_20261212",
+   "pg30_enterprise_account_sql_fence_20261212"
   ]
  }
 }
