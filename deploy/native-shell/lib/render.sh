@@ -10,7 +10,7 @@
 # and creates DATA_DIR/backend/log/sasl and DATA_DIR/backend/mnesia afterwards.
 
 # Changing the upstream config requires a reviewed renderer update and new UAT.
-IMBOY_NATIVE_CONFIG_SHA256=1e3c02ac1981765ca68755aae0ee4a12404a024ec444f7838e96834ce8620105
+IMBOY_NATIVE_CONFIG_SHA256=72c9dcc96ad22e483df26105c27a0a2563aa1eb9086be4df2c26ca652983ffcc
 
 render_backend_config() (
     set -euo pipefail
@@ -1176,6 +1176,20 @@ imboy_native_base_config() {
             % 6个星号分别表示 秒，分钟、小时、日、月、周几
             % {global_crontab_job, "*/1 * * * * *", {demo_cron_logic, inspect, ["Runs on 0, 15, 30, 45 seconds"]}}
         ]}
+    ]},
+    %% IMBoy Journal is a normal OTP application; use persistent storage and valid topology.
+    {imboy_journal, [
+        {mode, single},
+        %% 必须是绝对路径，且位于独立持久化磁盘/卷；不要放容器临时层。
+        {data_dir, "/var/lib/imboy/journal"},
+        {required_consumers, [<<"postgres-projector-v1">>]},
+        {max_pending_payload_bytes, 1073741824},
+        {snapshot_interval, 1000}
+        %% 三节点部署时改为：
+        %% {mode, cluster},
+        %% {cluster_members, ['imboy1@10.0.0.1', 'imboy2@10.0.0.2', 'imboy3@10.0.0.3']},
+        %% {cluster_seed_node, 'imboy1@10.0.0.1'},
+        %% {cluster_bootstrap_timeout, 60000}
     ]}
     %% OPS-03：删除此前重复的 {kernel,[{logger_level,all}]} 段——它会覆盖上方
     %% logger_level=info 放开 debug 日志，且重复 kernel 键加载行为不确定。
