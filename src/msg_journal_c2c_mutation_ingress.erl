@@ -105,6 +105,12 @@ submit(Kind, Id, Uid, To, Peer, Request, Auth) ->
                 _ ->
                     reject(Kind, Id, To, lease_unavailable, true)
             end;
+        %% `unowned` is an explicit quorum answer: the pair has no WAL generation,
+        %% so nothing this ingress admits can be verified there and a retry cannot
+        %% succeed. Answer final; the client drops the request instead of resending
+        %% it every flush. Only an unknown owner (`unavailable`) is transient.
+        unowned ->
+            reject(Kind, Id, To, c2c_mutation_unowned, false);
         _ ->
             reject(Kind, Id, To, journal_unavailable, true)
     end.
