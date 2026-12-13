@@ -33,11 +33,11 @@
 -export([page_by_member/3]).
 -export([update_profile/3]).
 -export([update_branding/3]).
--export([archive_tx/4]).
+-export([archive_tx/4, prepare_archive_tx/2]).
 -export([read_branding/1]).
 -export([overview/2]).
--export([ws_transfer_tx/3, remove_member_tx/3, member_removed/1]).
--export([remove_organization_memberships_tx/3]).
+-export([ws_transfer_tx/3, remove_member_tx/3, ensure_removal_dependencies_tx/3, member_removed/1]).
+-export([remove_organization_memberships_tx/3, ensure_organization_removal_dependencies_tx/3]).
 -export([branding_public_view/1]).
 -export([resource_counts/1]).
 %% Admin 运营管理查询（双体验 v2.5.2 WP7/T11b；仅供 workspace_logic admin 函数调用）
@@ -69,7 +69,7 @@
     {ok, map(), created | existing} | {error, term()}.
 create_template(OwnerUid, OrgId, Name, RequestId) ->
     case
-        elib_pg:with_tx(fun(Conn) ->
+        cs_pg_journal_workspace:with_change_tx(fun(Conn) ->
             create_template_tx(Conn, OwnerUid, OrgId, Name, RequestId)
         end)
     of
@@ -333,10 +333,16 @@ update_profile(WsId, Name, Logo) ->
         {error, Reason} -> {error, Reason}
     end.
 
+-spec prepare_archive_tx(term(), integer()) -> ok.
+prepare_archive_tx(Conn, WsId) ->
+    ok = msg_journal_channel_cutover:prepare_workspace_status_tx(Conn, WsId),
+    ok = cs_pg_journal_workspace:prepare_change_tx(Conn, WsId, <<"archived">>).
+
 %% Trusted transaction core; callers authorize the operation and audit the actor.
 %% A non-human actor is NULL in the human FK, never an application/admin ID.
 -spec archive_tx(any(), integer(), integer() | null, integer() | undefined) -> {ok, map()}.
 archive_tx(Conn, WsId, ActorUid, ReplacementWsId) ->
+    ok = prepare_archive_tx(Conn, WsId),
     Now = elib_dt:now(),
     case workspace_repo:archive_tx(Conn, WsId, ActorUid, Now) of
         {ok, OrgDbId} ->
@@ -349,6 +355,7 @@ archive_tx(Conn, WsId, ActorUid, ReplacementWsId) ->
             ok = organization_default_workspace_app:replace_on_archive_tx(
                 Conn, OrgId, WsId, ReplacementWsId
             ),
+            ok = group_schedule_ds:hold_workspace_reminders_tx(Conn, WsId),
             {ok, #{
                 workspace_id => WsId,
                 status => <<"archived">>,
@@ -639,16 +646,30 @@ clamp(Value, Min, Max) ->
 -spec remove_member_tx(any(), integer(), integer()) -> map().
 remove_member_tx(Conn, WsId, TargetUid) ->
     ensure_removal_dependencies_tx(Conn, WsId, TargetUid),
+    ok = msg_journal_workspace_member_revision:prepare_change_tx(Conn, WsId, TargetUid),
     %% 无冲突：先禁用下属 workspace 群成员（同事务，满足移除保护触发器）
     {ok, Affected} = workspace_member_repo:list_active_workspace_groups_of_user(
         Conn, WsId, TargetUid
     ),
     disable_groups_tx(Conn, TargetUid, Affected),
+    RoleRevisions = prepare_departure_channel_roles(Conn, WsId, TargetUid),
+    ok = channel_subscription_ds:prepare_workspace_departure_tx(Conn, WsId, TargetUid),
     Channels =
         case workspace_member_repo:remove_channels_tx(Conn, WsId, TargetUid) of
             {ok, Rows} -> Rows;
             {error, ChannelReason} -> throw({abort_tx, ChannelReason})
         end,
+    lists:foreach(
+        fun(#{<<"channel_id">> := Cid}) ->
+            case maps:find(Cid, RoleRevisions) of
+                {ok, Revision} ->
+                    ok = channel_admin_ds:stage_removal_tx(Conn, Cid, TargetUid, Revision);
+                error ->
+                    throw({abort_tx, unprepared_channel_role_removal})
+            end
+        end,
+        [Row || #{<<"admin_removed">> := true} = Row <- Channels]
+    ),
     %% 再 removed 父关系（触发器在 COMMIT 校验无残留 active 下级）
     case workspace_member_repo:remove_tx(Conn, WsId, TargetUid) of
         ok -> ok;
@@ -662,6 +683,17 @@ remove_member_tx(Conn, WsId, TargetUid) ->
         affected_groups => AffectedOut,
         affected_channels => [#{channel_id => C} || #{<<"channel_id">> := C} <- Channels]
     }.
+
+prepare_departure_channel_roles(Conn, WsId, Uid) ->
+    case workspace_member_repo:lock_departure_channel_roles_tx(Conn, WsId, Uid) of
+        {ok, Rows} ->
+            maps:from_list([
+                {Cid, channel_admin_revision:prepare_tx(Conn, Cid, Uid)}
+             || #{<<"channel_id">> := Cid} <- Rows
+            ]);
+        {error, Reason} ->
+            throw({abort_tx, Reason})
+    end.
 
 %% 只能在事务提交成功后调用；回滚不改变实时成员与投递缓存。
 -spec member_removed(map()) -> ok.
@@ -716,6 +748,18 @@ ensure_removal_dependencies_tx(Conn, WsId, TargetUid) ->
 
 -spec remove_organization_memberships_tx(any(), integer(), integer()) -> [map()].
 remove_organization_memberships_tx(Conn, OrgId, Uid) ->
+    [
+        remove_member_tx(Conn, WsId, Uid)
+     || WsId <- organization_removal_workspaces_tx(Conn, OrgId, Uid)
+    ].
+
+ensure_organization_removal_dependencies_tx(Conn, OrgId, Uid) ->
+    lists:foreach(
+        fun(WsId) -> ensure_removal_dependencies_tx(Conn, WsId, Uid) end,
+        organization_removal_workspaces_tx(Conn, OrgId, Uid)
+    ).
+
+organization_removal_workspaces_tx(Conn, OrgId, Uid) ->
     Rows =
         case workspace_member_repo:lock_organization_memberships_tx(Conn, OrgId, Uid) of
             {ok, Workspaces} -> Workspaces;
@@ -723,7 +767,7 @@ remove_organization_memberships_tx(Conn, OrgId, Uid) ->
         end,
     case lists:any(fun(#{<<"owner_id">> := Owner}) -> Owner =:= Uid end, Rows) of
         true -> throw({abort_tx, {409, <<"请先移交工作区负责人，再退出企业或移除成员"/utf8>>}});
-        false -> [remove_member_tx(Conn, WsId, Uid) || #{<<"workspace_id">> := WsId} <- Rows]
+        false -> [WsId || #{<<"workspace_id">> := WsId} <- Rows]
     end.
 
 groups(WorkspaceId, Limit) -> groups(WorkspaceId, Limit, <<>>).

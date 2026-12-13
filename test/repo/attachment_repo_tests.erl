@@ -307,7 +307,8 @@ authorize_group_access_uses_anchor_generation_statement_test_() ->
             {elib_pg, [
                 {'one', 2, fun(Sql, [<<"u1/g66/a.png">>, 7]) ->
                     ?assertNotEqual(
-                        nomatch, binary:match(Sql, <<"gmg.start_seq <= a.anchor_conv_seq">>)
+                        nomatch,
+                        binary:match(Sql, <<"history_window.start_seq <= a.anchor_conv_seq">>)
                     ),
                     ?assertNotEqual(
                         nomatch, binary:match(Sql, <<"a.anchor_conv_seq IS NOT NULL">>)
@@ -315,7 +316,12 @@ authorize_group_access_uses_anchor_generation_statement_test_() ->
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"gmg.end_seq IS NULL">>)),
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"gm.status = 1">>)),
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"grp.status = 1">>)),
-                    {ok, #{<<"allowed">> => true}}
+                    {ok, #{
+                        <<"allowed">> => true,
+                        <<"group_id">> => 66,
+                        <<"journal_epoch">> => 0,
+                        <<"journal_member_version">> => 1
+                    }}
                 end}
             ]}
         ],
@@ -336,7 +342,12 @@ authorize_group_file_uses_explicit_active_resource_link_test_() ->
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"gf.id = a.group_file_id">>)),
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"gf.group_id = gmg.group_id">>)),
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"gf.status = 1">>)),
-                    {ok, #{<<"allowed">> => true}}
+                    {ok, #{
+                        <<"allowed">> => true,
+                        <<"group_id">> => 66,
+                        <<"journal_epoch">> => 0,
+                        <<"journal_member_version">> => 1
+                    }}
                 end}
             ]}
         ],

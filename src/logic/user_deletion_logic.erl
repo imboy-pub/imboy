@@ -300,7 +300,7 @@ balance_gate(Uid) ->
 %% 附件在同事务发 metadata 域删除意图（fn 锁后复核资格），字节由 Worker 删；
 %% 资格不满足（intent_conflict）= 保守保留（行在=隔离记录），不阻塞注销。
 execute_deletion(Uid, JobId, Job, RetentionDays) ->
-    elib_pg:with_tx(fun(Conn) ->
+    cs_pg_journal_workspace:with_change_tx(fun(Conn) ->
         Snapshot =
             case user_deletion_job_repo:lock_execution_tx(Conn, Uid, JobId, Job, RetentionDays) of
                 {ok, Request} -> Request;

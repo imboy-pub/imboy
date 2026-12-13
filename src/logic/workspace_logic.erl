@@ -245,8 +245,10 @@ invite_checked(Uid, WsId, TargetUid, Role) ->
 
 invite_member_tx(Uid, WsId, TargetUid, Role) ->
     case
-        elib_pg:with_tx(fun(Conn) ->
-            workspace_member_repo:upsert_active_tx(Conn, WsId, TargetUid, Role, Uid)
+        workspace_journal_lifecycle:change(WsId, {members, {invite, Uid, TargetUid, Role}}, fun(
+            Conn
+        ) ->
+            msg_journal_workspace_member_revision:upsert_active_tx(Conn, WsId, TargetUid, Role, Uid)
         end)
     of
         {ok, changed, _} ->
@@ -268,6 +270,10 @@ invite_member_tx(Uid, WsId, TargetUid, Role) ->
                 )};
         {ok, role_conflict, _} ->
             {error, {409, <<"该用户已是工作区成员，角色不同；请先改角色或移除后重新邀请"/utf8>>}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, workspace_authority_retry()};
+        {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
+            {error, {Code, Msg}};
         {error, Reason} ->
             _ = ?ERROR_LOG([workspace_invite_failed, WsId, TargetUid, Reason]),
             {error, {500, <<"邀请失败，请稍后重试"/utf8>>}}
@@ -405,9 +411,11 @@ join_eligible_member(Uid, WsId, CreatedBy, WS) ->
     {ok, joined | unchanged, map()} | {error, {integer(), binary()}}.
 join_as_member(Uid, WsId, CreatedBy, WS) ->
     Upsert = fun(Conn) ->
-        workspace_member_repo:upsert_active_tx(Conn, WsId, Uid, <<"member">>, CreatedBy)
+        msg_journal_workspace_member_revision:upsert_active_tx(
+            Conn, WsId, Uid, <<"member">>, CreatedBy
+        )
     end,
-    case workspace_guard:write_tx({workspace, WsId}, Upsert) of
+    case workspace_journal_lifecycle:change(WsId, {members, {join, Uid, CreatedBy}}, Upsert) of
         {ok, changed, _} ->
             _ = ?INFO_LOG([workspace_joined_by_code, WsId, Uid]),
             {ok, joined, WS};
@@ -415,6 +423,8 @@ join_as_member(Uid, WsId, CreatedBy, WS) ->
             {ok, unchanged, WS};
         {ok, role_conflict, _} ->
             {error, {409, <<"该用户已是工作区成员，角色不同"/utf8>>}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, workspace_authority_retry()};
         {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
             {error, {Code, Msg}};
         {error, Reason} ->
@@ -453,7 +463,9 @@ remove_member(Uid, WsId, TargetUid) ->
     end.
 
 remove_member_checked(WsId, TargetUid) ->
-    case elib_pg:with_tx(fun(Conn) -> workspace_ds:remove_member_tx(Conn, WsId, TargetUid) end) of
+    case workspace_journal_departure_logic:remove_member(WsId, TargetUid) of
+        {already_removed, Result} ->
+            {ok, Result};
         Result when is_map(Result) ->
             ok = workspace_ds:member_removed(Result),
             AffectedGroups = maps:get(affected_groups, Result, []),
@@ -468,6 +480,8 @@ remove_member_checked(WsId, TargetUid) ->
             {error, {409, membership_conflict_msg(Conflicts)}};
         {error, member_not_active} ->
             {error, {409, <<"该用户不是工作区成员或已被移除"/utf8>>}};
+        {error, workspace_journal_departure_pending} ->
+            {error, {503, <<"成员撤权处理中，请稍后重试"/utf8>>}};
         {error, Reason} ->
             _ = ?ERROR_LOG([workspace_remove_failed, WsId, TargetUid, Reason]),
             {error, {500, <<"移除失败，请稍后重试"/utf8>>}}
@@ -495,7 +509,7 @@ change_role(Uid, WsId, TargetUid, Role) ->
 
 change_role_checked(Uid, WsId, TargetUid, Role, OrgId) ->
     case
-        elib_pg:with_tx(fun(Conn) ->
+        workspace_journal_lifecycle:change(WsId, {members, {role, Uid, TargetUid, Role}}, fun(Conn) ->
             change_role_tx(Conn, Uid, WsId, TargetUid, Role, OrgId)
         end)
     of
@@ -506,6 +520,8 @@ change_role_checked(Uid, WsId, TargetUid, Role, OrgId) ->
             {error, {Code, Msg}};
         {error, member_not_active} ->
             {error, {409, <<"该用户不是工作区成员"/utf8>>}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, workspace_authority_retry()};
         {error, Reason} ->
             _ = ?ERROR_LOG([workspace_role_failed, WsId, TargetUid, Reason]),
             {error, {500, <<"更新失败，请稍后重试"/utf8>>}}
@@ -578,15 +594,17 @@ transfer_owner_checked(Uid, WsId, TargetUid) ->
                     {error, {409, <<"目标用户已是 Owner"/utf8>>}};
                 _ ->
                     case
-                        elib_pg:with_tx(fun(Conn) ->
-                            ok = workspace_member_repo:update_role_tx(
-                                Conn, WsId, TargetUid, <<"owner">>
-                            ),
-                            ok = workspace_member_repo:update_role_tx(
-                                Conn, WsId, Uid, <<"member">>
-                            ),
-                            workspace_ds:ws_transfer_tx(Conn, WsId, TargetUid)
-                        end)
+                        workspace_journal_lifecycle:change(
+                            WsId, {members, {transfer, Uid, TargetUid}}, fun(Conn) ->
+                                ok = workspace_member_repo:update_role_tx(
+                                    Conn, WsId, TargetUid, <<"owner">>
+                                ),
+                                ok = workspace_member_repo:update_role_tx(
+                                    Conn, WsId, Uid, <<"member">>
+                                ),
+                                workspace_ds:ws_transfer_tx(Conn, WsId, TargetUid)
+                            end
+                        )
                     of
                         ok ->
                             _ = ?INFO_LOG([workspace_owner_transferred, WsId, Uid, TargetUid]),
@@ -595,6 +613,8 @@ transfer_owner_checked(Uid, WsId, TargetUid) ->
                                 owner_id => TargetUid,
                                 previous_owner_id => Uid
                             }};
+                        {error, workspace_journal_lifecycle_pending} ->
+                            {error, workspace_authority_retry()};
                         {error, Reason} ->
                             _ = ?ERROR_LOG([workspace_transfer_failed, WsId, TargetUid, Reason]),
                             {error, {500, <<"转移失败，请稍后重试"/utf8>>}}
@@ -603,6 +623,9 @@ transfer_owner_checked(Uid, WsId, TargetUid) ->
         _ ->
             {error, {409, <<"目标用户不是该工作区的 active 成员"/utf8>>}}
     end.
+
+workspace_authority_retry() ->
+    {503, <<"工作区授权同步中，请稍后重试"/utf8>>}.
 
 %% @doc 工作区成员列表（active 成员可读；分页）
 -spec member_list(integer(), integer(), integer(), integer()) ->
@@ -661,7 +684,9 @@ archive(Uid, WsId, Opts) when is_map(Opts) ->
             {error, Reason};
         {ok, _WS} ->
             case
-                elib_pg:with_tx(
+                workspace_journal_lifecycle:change(
+                    WsId,
+                    archive,
                     fun(Conn) ->
                         workspace_ds:archive_tx(
                             Conn, WsId, Uid, normalize_replacement(ReplacementWsId)
@@ -687,6 +712,8 @@ archive(Uid, WsId, Opts) when is_map(Opts) ->
                         }};
                 {error, {default_workspace_handover_invalid, InvalidReason}} ->
                     {error, {409, handover_invalid_msg(InvalidReason)}};
+                {error, workspace_journal_lifecycle_pending} ->
+                    {error, {503, <<"工作区授权同步中，请稍后重试"/utf8>>}};
                 {error, Reason2} ->
                     _ = ?ERROR_LOG([workspace_archive_failed, WsId, Uid, Reason2]),
                     {error, {500, <<"归档失败，请稍后重试"/utf8>>}}
@@ -715,12 +742,18 @@ restore(Uid, WsId) ->
         {error, Reason} ->
             {error, Reason};
         {ok, _WS} ->
-            case elib_pg:with_tx(fun(Conn) -> restore_tx(Conn, WsId) end) of
+            case
+                workspace_journal_lifecycle:change(WsId, restore, fun(Conn) ->
+                    restore_tx(Conn, WsId)
+                end)
+            of
                 {ok, Result} when is_map(Result) ->
                     _ = ?INFO_LOG([workspace_restored, WsId, Uid]),
                     {ok, Result};
                 {error, not_archived} ->
                     {error, {409, <<"工作区不处于归档状态"/utf8>>}};
+                {error, workspace_journal_lifecycle_pending} ->
+                    {error, {503, <<"工作区授权同步中，请稍后重试"/utf8>>}};
                 {error, Reason2} ->
                     _ = ?ERROR_LOG([workspace_restore_failed, WsId, Uid, Reason2]),
                     {error, {500, <<"恢复失败，请稍后重试"/utf8>>}}
@@ -728,6 +761,8 @@ restore(Uid, WsId) ->
     end.
 
 restore_tx(Conn, WsId) ->
+    ok = msg_journal_channel_cutover:prepare_workspace_status_tx(Conn, WsId),
+    ok = cs_pg_journal_workspace:prepare_change_tx(Conn, WsId, <<"active">>),
     Now = elib_dt:now(),
     Sql =
         <<"UPDATE workspace SET status = 'active', archived_at = NULL,",
@@ -994,7 +1029,9 @@ admin_archive(AdmUserId, WsId, Opts) when is_map(Opts) ->
     case workspace_ds:find_by_id(WsId, <<"id">>) of
         #{<<"id">> := _} ->
             case
-                elib_pg:with_tx(
+                workspace_journal_lifecycle:change(
+                    WsId,
+                    archive,
                     fun(Conn) ->
                         workspace_ds:archive_tx(
                             Conn, WsId, null, normalize_replacement(ReplacementWsId)
@@ -1019,6 +1056,8 @@ admin_archive(AdmUserId, WsId, Opts) when is_map(Opts) ->
                         }};
                 {error, {default_workspace_handover_invalid, InvalidReason}} ->
                     {error, {409, handover_invalid_msg(InvalidReason)}};
+                {error, workspace_journal_lifecycle_pending} ->
+                    {error, {503, <<"工作区授权同步中，请稍后重试"/utf8>>}};
                 {error, Reason} ->
                     _ = ?ERROR_LOG([workspace_admin_archive_failed, WsId, AdmUserId, Reason]),
                     {error, {500, <<"归档失败，请稍后重试"/utf8>>}}
@@ -1032,32 +1071,24 @@ admin_archive(AdmUserId, WsId, Opts) when is_map(Opts) ->
 admin_restore(AdmUserId, WsId) ->
     case workspace_ds:find_by_id(WsId, <<"id">>) of
         #{<<"id">> := _} ->
-            case elib_pg:with_tx(fun(Conn) -> admin_restore_tx(Conn, WsId) end) of
+            case
+                workspace_journal_lifecycle:change(WsId, restore, fun(Conn) ->
+                    restore_tx(Conn, WsId)
+                end)
+            of
                 {ok, Result} when is_map(Result) ->
                     _ = ?INFO_LOG([workspace_admin_restored, WsId, AdmUserId]),
                     {ok, Result};
                 {error, not_archived} ->
                     {error, {409, <<"工作区不处于归档状态"/utf8>>}};
+                {error, workspace_journal_lifecycle_pending} ->
+                    {error, {503, <<"工作区授权同步中，请稍后重试"/utf8>>}};
                 {error, Reason} ->
                     _ = ?ERROR_LOG([workspace_admin_restore_failed, WsId, AdmUserId, Reason]),
                     {error, {500, <<"恢复失败，请稍后重试"/utf8>>}}
             end;
         _ ->
             {error, {404, <<"工作区不存在"/utf8>>}}
-    end.
-
-admin_restore_tx(Conn, WsId) ->
-    Now = elib_dt:now(),
-    Sql =
-        <<"UPDATE workspace SET status = 'active', archived_at = NULL,",
-            " archived_by = NULL, updated_at = $1", " WHERE id = $2 AND status = 'archived'">>,
-    case elib_pg:execute(Conn, Sql, [Now, WsId]) of
-        {ok, 1} ->
-            {ok, #{workspace_id => WsId, status => <<"active">>}};
-        {ok, 0} ->
-            throw({abort_tx, not_archived});
-        {error, Reason} ->
-            throw({abort_tx, Reason})
     end.
 
 %% Admin 状态筛选归一：仅认 active/archived，其余 all

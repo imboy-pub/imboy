@@ -198,6 +198,7 @@ FEATURE_BACKEND_MODULES = {
         "cs_identity_assertion",
         "customer_service_facade",
     ),
+    # moment_post_repo remains available to account erasure and WAL replay.
     "moment": (
         "adm_moment_handler",
         "moment_comment_repo",
@@ -207,7 +208,6 @@ FEATURE_BACKEND_MODULES = {
         "moment_logic",
         "moment_logic_notify",
         "moment_post_acl_repo",
-        "moment_post_repo",
         "moment_report_repo",
         "moment_timeline_repo",
     ),

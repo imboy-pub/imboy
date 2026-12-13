@@ -7,14 +7,13 @@
 -include("log.hrl").
 
 -export([write_msg/6]).
--export([write_msg/8]).
 -export([write_msg/9, write_msg/10]).
 -export([read_msg/2]).
 -export([read_msg/3]).
 -export([read_msg_for_device/4, read_offline_page/4]).
 -export([delete_msg/1]).
 -export([send/7]).
--export([stage_schedule_remind_tx/3]).
+-export([stage_schedule_remind_tx/4]).
 %% W04.b（channel-group-ux v2.2 §6.4）：受理事务内持久入队 + 提交后投递。
 -export([send_tx/6, send_tx/7]).
 %% T04：事务内通知的幂等效果身份派生。调用方（stage_tx 链）与持久化
@@ -93,20 +92,16 @@ send(FromId, [ToUid | Tail], Action, MsgType, E2EE, Payload, Save) ->
     end.
 
 %% Called inside the reminder transaction; no externally visible delivery before commit.
--spec stage_schedule_remind_tx(epgsql:connection() | pid(), pos_integer(), map()) ->
+-spec stage_schedule_remind_tx(epgsql:connection() | pid(), pos_integer(), pos_integer(), map()) ->
     ok | {error, term()}.
-stage_schedule_remind_tx(Conn, ToUid, Payload) ->
-    MsgId = elib_id:gen("s2c"),
+stage_schedule_remind_tx(Conn, RemindId, ToUid, Payload) ->
+    Effect = <<"schedule-remind:", (integer_to_binary(RemindId))/binary>>,
+    MsgId = deterministic_msg_id(Effect, ToUid),
     CreatedAt = elib_dt:now(),
     case msg_store_repo:stage_schedule_remind_tx(Conn, MsgId, ToUid, Payload, CreatedAt) of
         {ok, _} ->
-            Msg = message_ds:assemble_msg(
-                <<"S2C">>, 0, ToUid, Payload, MsgId, <<>>, <<"schedule_remind">>, null
-            ),
-            Encoded = jsone:encode(Msg, [native_utf8]),
             elib_pg:after_commit(Conn, {schedule_remind, MsgId}, fun() ->
-                ok = msg_store_ds:enqueue(<<"s2c">>, MsgId, #{}),
-                message_ds:send_next(ToUid, MsgId, Encoded, [0, 1_000_000, 1_000_000])
+                msg_store_ds:enqueue(<<"s2c">>, MsgId, #{})
             end);
         {error, _} = Error ->
             Error
@@ -122,7 +117,7 @@ stage_schedule_remind_tx(Conn, ToUid, Payload) ->
 %% MsgId 由调用方的 EffectKey 与收件人固定派生；创建回执、成员删除身份
 %% 或转让审计身份负责各自的效果身份与重放闸门。staging UNIQUE(type,msg_id)
 %% 对意外重复入队兜底中止，网络重投仍沿用相同 MsgId。
--spec send_tx(pid(), integer(), [integer()], binary(), map(), binary()) ->
+-spec send_tx(pid(), integer(), [integer() | {integer(), map()}], binary(), map(), binary()) ->
     ok | {error, term()}.
 send_tx(Conn, FromId, Recipients, Action, Payload, EffectKey) ->
     send_tx(Conn, FromId, Recipients, Action, Payload, EffectKey, [0, 1_000_000, 1_000_000]).
@@ -135,21 +130,36 @@ send_tx(Conn, FromId, Recipients, Action, Payload, EffectKey, Intervals) ->
             %% One action owns the complete fanout; large groups must not exhaust the 2048-action cap.
             elib_pg:after_commit(Conn, {create_receipt_notify, FirstMsgId}, fun() ->
                 ok = msg_store_ds:enqueue(<<"s2c">>, FirstMsgId, #{}),
-                deliver_recipients(Messages, Intervals)
+                case wal_delivers(EffectKey, Action) of
+                    true -> ok;
+                    false -> deliver_recipients(Messages, Intervals)
+                end
             end);
         {error, _} = Error ->
             Error
     end.
 
+%% WAL deletes already fan out at commit. Keep the durable projection for
+%% history and late devices, but never send a second frame under its PG id.
+wal_delivers(<<"s2cdel:", _:64/binary>>, _) -> true;
+wal_delivers(_, Action) -> msg_journal_s2c_notice:uses_wal(Action).
+
 stage_recipients(_Conn, _FromId, [], _Action, _Payload, _EffectKey, Acc) ->
     {ok, lists:reverse(Acc)};
-stage_recipients(Conn, FromId, [ToUid | Tail], Action, Payload, EffectKey, Acc) ->
+stage_recipients(Conn, FromId, [Recipient | Tail], Action, Payload, EffectKey, Acc) ->
+    {ToUid, RecipientPayload} =
+        case Recipient of
+            {Uid, RecipientFields} -> {Uid, maps:merge(Payload, RecipientFields)};
+            Uid -> {Uid, Payload}
+        end,
     MsgId = deterministic_msg_id(EffectKey, ToUid),
     CreatedAt = elib_dt:now(),
-    case msg_store_repo:stage_s2c_tx(Conn, MsgId, Action, Payload, FromId, ToUid, CreatedAt) of
+    case
+        msg_store_repo:stage_s2c_tx(Conn, MsgId, Action, RecipientPayload, FromId, ToUid, CreatedAt)
+    of
         {ok, _} ->
             Msg = message_ds:assemble_msg(
-                <<"S2C">>, FromId, ToUid, Payload, MsgId, <<>>, Action, null
+                <<"S2C">>, FromId, ToUid, RecipientPayload, MsgId, <<>>, Action, null
             ),
             Encoded = jsone:encode(Msg, [native_utf8]),
             stage_recipients(
@@ -229,31 +239,6 @@ write_msg(CreatedAt, Id, Payload, From, To, ServerTS) ->
 
     reserve_message_capacity(To),
     msg_s2c_repo:write_msg(CreatedAt, Id, Payload, From, To, ServerTS, Action, MsgType, null).
-
-%% @doc 存储服务端到客户端的消息（8 参数版本，E2EE 默认为 null）
-%%
-%% @param CreatedAt 消息创建时间戳
-%% @param Id 消息ID
-%% @param Payload 消息内容
-%% @param From 发送方用户ID
-%% @param To 接收方用户ID
-%% @param ServerTS 服务器时间戳
-%% @param Action S2C消息指令
-%% @param MsgType 消息类型
-%% @returns any() 数据库操作结果
--spec write_msg(
-    binary(),
-    binary(),
-    binary() | map() | list(),
-    integer(),
-    integer(),
-    binary(),
-    binary(),
-    binary()
-) ->
-    any().
-write_msg(CreatedAt, Id, Payload, From, To, ServerTS, Action, MsgType) ->
-    write_msg(CreatedAt, Id, Payload, From, To, ServerTS, Action, MsgType, null).
 
 %% @doc 存储服务端到客户端的消息（v2.0 格式，支持 action 和 msg_type）
 %%
@@ -418,8 +403,12 @@ read_msg_for_device(ToUid, DID, Limit, Ts, Strict) ->
 pending_query(ToUid, Since, DID) ->
     {Base, Args} =
         case Since of
-            undefined -> {<<"WHERE to_id = $1">>, [ToUid]};
-            _ -> {<<"WHERE to_id = $1 AND created_at >= $2">>, [ToUid, Since]}
+            undefined ->
+                {<<"WHERE to_id = $1 AND msg_id NOT LIKE 's2cw-%'">>, [ToUid]};
+            _ ->
+                {<<"WHERE to_id = $1 AND created_at >= $2 AND msg_id NOT LIKE 's2cw-%'">>, [
+                    ToUid, Since
+                ]}
         end,
     case is_binary(DID) andalso DID =/= <<>> of
         true ->

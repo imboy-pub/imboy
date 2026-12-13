@@ -80,7 +80,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
         }
         for selected in ([], ["channel", "channel_order", "e2ee", "moment", "location"]):
             with tempfile.TemporaryDirectory() as directory:
-                app = Path(directory)
+                app = Path(directory).resolve()
                 route = app / "lib/config/router/generated_product_feature_routes.dart"
                 route.parent.mkdir(parents=True)
                 # A stale generated import must never select the dependency mode.
@@ -210,6 +210,7 @@ class ProductFeatureManifestTest(unittest.TestCase):
         for module in MODULE.FEATURE_BACKEND_MODULES["moment"]:
             self.assertIn(module, base_mk)
         self.assertIn("moment_ds moment_handler", base_mk)
+        self.assertNotIn("moment_post_repo", base_mk.splitlines()[-1].split(":=")[1].split())
 
         moment_catalog = {
             "features": [*self.catalog["features"], "moment"],

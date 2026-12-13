@@ -9,6 +9,31 @@ HERE = Path(__file__).resolve().parents[2] / "scripts/checks/reliability"
 
 
 class InventoryTests(unittest.TestCase):
+    def test_new_wal_notice_action_requires_inventory_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            (src / "msg_journal_s2c_notice.erl").write_text(
+                '-module(msg_journal_s2c_notice).\n'
+                'owns_action(<<"known">>) -> true;\n'
+                'owns_action(<<"new_notice">>) -> true;\n'
+                'owns_action(_) -> false.\n'
+            )
+            matrix = root / "matrix.tsv"
+            base = "action\tclass\tsource\nknown\tdurable\tsrc/demo.erl\n"
+            for category, expected in [(None, 1), ("ephemeral", 1), ("durable", 0)]:
+                with self.subTest(category=category):
+                    row = f"new_notice\t{category}\tsrc/demo.erl\n" if category else ""
+                    matrix.write_text(base + row)
+                    result = subprocess.run(
+                        [sys.executable, str(HERE / "check_inventory.py"), str(root), str(matrix)],
+                        text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    if expected:
+                        self.assertIn("DURABLE:new_notice", result.stdout)
+
     def test_literal_forwarder_dynamic_and_raw_map(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

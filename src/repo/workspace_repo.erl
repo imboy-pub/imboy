@@ -52,6 +52,16 @@ add(Conn, Data) ->
     Tb = tablename(),
     Id = elib_tsid:generate(workspace),
     Data2 = Data#{<<"id">> => Id},
+    Org = maps:get(<<"organization_id">>, Data, null),
+    Target = maps:get(<<"status">>, Data, <<"active">>),
+    ok = cs_pg_journal_widget_default:prepare_tx(
+        Conn,
+        Org,
+        Id,
+        <<"absent">>,
+        Target,
+        fun(O) -> cs_pg_journal_workspace:track_widget_default(Conn, O) end
+    ),
     {Sql, Params} = elib_pg_sql:insert(Tb, Data2),
     case elib_pg:query(Conn, Sql, Params) of
         {ok, _Count} -> {ok, Id};

@@ -65,7 +65,17 @@ inbound(msg_s2c_logic, s2c, [A|_], Guards, Site) ->
         undefined -> [{fact,Site,element(2,A),V} || V <- guarded_actions(Key, Guards)];
         V -> [{fact,Site,element(2,A),V}]
     end;
+inbound(msg_journal_s2c_notice, owns_action, [Action], _, Site) ->
+    action_fact(Action, Site);
+inbound(message_router_logic, journal_s2c_delete, [Action], _, Site) ->
+    action_fact(Action, Site);
 inbound(_,_,_,_,_) -> [].
+
+action_fact(Action, Site) ->
+    case literal(Action) of
+        undefined -> [];
+        Value -> [{fact,Site,element(2,Action),<<"DURABLE:",Value/binary>>}]
+    end.
 
 %% Every alternative must bind the same formal to a literal wire action.
 guarded_actions({var,_,Name}, Guards) when Guards =/= [] ->
@@ -111,9 +121,18 @@ follow(Pending, Seen, Calls, Rows) ->
                           not lists:keymember(MFA,2,Calls)],
             Missing ++ Rows;
         _ ->
-            Add = [resolve(lists:nth(I,Args),N,C) || {Sig,I} <- New,
+            Add = [resolve_call(Sig, I, Args, N, C) || {Sig,I} <- New,
                     {call,Dest,Args,N,C} <- Calls, Dest =:= Sig],
             follow([], Seen ++ New, Calls, Add ++ Rows)
+    end.
+
+resolve_call(Sig, I, Args, N, C) ->
+    case resolve(lists:nth(I,Args),N,C) of
+        {fact,Site,Line,<<"UNRESOLVED:",Expr/binary>>}
+          when I =:= 1, (Sig =:= {msg_s2c_logic,s2c,4}
+                          orelse Sig =:= {msg_journal_s2c_delete,handle,4}) ->
+            {fact,Site,Line,<<"INBOUND:",Expr/binary>>};
+        Row -> Row
     end.
 
 resolve({var,_,V} = Var, N, {_, MFA, Formals, Binds, Site} = C) ->

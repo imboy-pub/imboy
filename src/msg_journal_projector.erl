@@ -13,11 +13,14 @@ This ordering makes crashes/retries safe: a committed PG batch may be replayed,
 so callback writes must be idempotent by event_id.
 """.
 
+-define(RECIPIENT_WAKE_INTERVAL_MS, 5000).
+
 -export([
     start_link/0,
     status/0,
     run_partition_once/1,
     require_source_checkpoint/3,
+    partition_caught_up/1,
     call_timeout_ms/0,
     timeout_ms/0,
     normalize_page_result/1,
@@ -83,6 +86,15 @@ init_projector(ConsumerId) ->
         halted_reason => undefined
     },
     self() ! poll,
+    Projector = self(),
+    _ = spawn(fun() -> recipient_wakeup_loop(erlang:monitor(process, Projector)) end),
+    _ = spawn(fun() ->
+        channel_removal_relay_loop(
+            erlang:monitor(process, Projector),
+            maps:get(consumer_id, State),
+            #{partition => undefined, positions => #{}}
+        )
+    end),
     {ok, State}.
 
 handle_call(status, _From, State) ->
@@ -135,6 +147,37 @@ handle_info(poll, State) ->
     end;
 handle_info(_Info, State) ->
     {noreply, State}.
+
+%% The hint worker follows the projector lifetime and never waits on its PG
+%% transactions. Each iteration completes before scheduling the next one.
+recipient_wakeup_loop(Monitor) ->
+    receive
+        {'DOWN', Monitor, process, _, _} -> ok
+    after ?RECIPIENT_WAKE_INTERVAL_MS ->
+        try msg_journal_s2c_notice:wake_due_recipients() of
+            ok -> ok;
+            {error, Reason} -> logger:debug("journal wakeup deferred reason=~p", [Reason])
+        catch
+            Class:Failure ->
+                logger:warning("journal wakeup failed class=~p reason=~p", [Class, Failure])
+        end,
+        recipient_wakeup_loop(Monitor)
+    end.
+
+channel_removal_relay_loop(Monitor, Consumer, State) ->
+    receive
+        {'DOWN', Monitor, process, _, _} -> ok
+    after ?RECIPIENT_WAKE_INTERVAL_MS ->
+        Next =
+            try
+                msg_journal_channel_removal_relay:poll(Consumer, State)
+            catch
+                Class:_Reason ->
+                    logger:warning("Channel removal replay deferred class=~p", [Class]),
+                    State
+            end,
+        channel_removal_relay_loop(Monitor, Consumer, Next)
+    end.
 
 poll_partitions(State) ->
     case journal_partitions(State) of
@@ -221,6 +264,18 @@ call_timeout_ms() ->
 
 timeout_ms() ->
     env(projector_timeout_ms, ?DEFAULT_TIMEOUT_MS).
+
+%% Fence a subsequent PG read against an already committed WAL receipt.
+-spec partition_caught_up(binary()) -> boolean().
+partition_caught_up(Partition) ->
+    Consumer = env(projector_consumer_id, <<"postgres-projector-v1">>),
+    try
+        {ok, Head} = query_reply(imboy_journal:partition_head(Partition, timeout_ms())),
+        {ok, Through} = query_reply(imboy_journal:checkpoint_position(Consumer, Partition)),
+        is_integer(Head) andalso Head >= 0 andalso is_integer(Through) andalso Through >= Head
+    catch
+        _:_ -> false
+    end.
 
 require_source_checkpoint(Consumer, Partition, Seq) ->
     case query_reply(imboy_journal:checkpoint_position(Consumer, Partition)) of
@@ -417,7 +472,15 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
             true;
         <<"c2gack:", _/binary>> ->
             true;
+        <<"csack:", _/binary>> ->
+            true;
         <<"c2cack:", _/binary>> ->
+            true;
+        <<"s2cack:", _/binary>> ->
+            true;
+        <<"s2cnotice:", _/binary>> ->
+            true;
+        <<"fenced:", _/binary>> ->
             true;
         <<"devack:", _/binary>> ->
             true;
@@ -430,6 +493,8 @@ keep_c2c_partition(Partition) when is_binary(Partition) ->
         %% 分区承载 read/ack/revoke/edit 动作事件（message.c2c.action.v1）。
         %% 各轨道分支同位追加同一子句，主控合并取并集；事件按 action 分派到
         %% 各轨投影回调（见 msg_journal_c2c_projector_callback 的 act: 路由）。
+        <<"c2cmut:", _/binary>> ->
+            true;
         <<"act:", _/binary>> ->
             true;
         _ ->

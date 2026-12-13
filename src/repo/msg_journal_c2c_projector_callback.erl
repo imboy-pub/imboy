@@ -38,6 +38,22 @@ project_batch(ConsumerId, Partition, Events) when
             project_ordered_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2c_device_receipt:project/4
             );
+        <<"fenced:", _/binary>> ->
+            project_ordered_batch(
+                ConsumerId, Partition, Events, fun project_fenced_event/4
+            );
+        <<"s2cnotice:", _/binary>> ->
+            project_ordered_batch(
+                ConsumerId, Partition, Events, fun msg_journal_s2c_notice_projection:project/4
+            );
+        <<"s2cack:", _/binary>> ->
+            project_ordered_batch(
+                ConsumerId, Partition, Events, fun msg_journal_s2c_device_receipt:project/4, reapply
+            );
+        <<"csack:", _/binary>> ->
+            project_ordered_batch(
+                ConsumerId, Partition, Events, fun msg_journal_cs_device_ack_projection:project/4
+            );
         <<"c2gack:", _/binary>> ->
             project_ordered_batch(
                 ConsumerId, Partition, Events, fun msg_journal_c2g_device_receipt:project/4
@@ -47,14 +63,23 @@ project_batch(ConsumerId, Partition, Events) when
                 ConsumerId, Partition, Events, fun msg_journal_c2g_action_projection:project/4
             );
         <<"c2gctl:", _/binary>> ->
-            project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_c2g_control_projection:project/4
-            );
+            project_group_control_runs(ConsumerId, Partition, Events);
         %% PG30-ACTIONS-24H（freeze v1 §6 统一）：act:{uid}:{peer} 分区承载
         %% read/ack（T-B）与 revoke/edit（T-C）两类动作事件——统一折叠入口
         %% msg_journal_c2c_action_projection 内部按 decode 回落分派
         %% （read/ack 直落读模型；revoke/edit 短事务走
         %% msg_journal_c2c_action_revoke_edit_projection:apply_event_tx/4）。
+        <<"c2cmut:", _/binary>> ->
+            project_ordered_batch(
+                ConsumerId,
+                Partition,
+                Events,
+                fun(Conn, P, Seq, Event) ->
+                    msg_journal_c2c_action_revoke_edit_projection:apply_guarded_event_tx(
+                        ConsumerId, Conn, P, Seq, Event
+                    )
+                end
+            );
         <<"act:", _/binary>> ->
             msg_journal_c2c_action_projection:project_batch(
                 ConsumerId, Partition, Events
@@ -86,6 +111,12 @@ project_batch(_ConsumerId, _Partition, []) ->
 project_batch(_, _, _) ->
     {error, invalid_projector_batch}.
 
+project_fenced_event(Conn, Partition, Seq, Event) ->
+    case msg_journal_cs_accepted_event:is_payload(maps:get(payload, Event, undefined)) of
+        true -> msg_journal_cs_projection:project(Conn, Partition, Seq, Event);
+        false -> msg_journal_channel_projection:project(Conn, Partition, Seq, Event)
+    end.
+
 %% M08 / C-04 方案A §5 分型路由：`message.c2c.accepted` → 既有消息投影路径；
 %% `sync.device_ack.v1` → device_sync_cursor CAS UPSERT（同一 PG 事务）。
 %% 分型隔离硬要求：devack 事件 decode 失败 → WARN+skip 计数，绝不 halt
@@ -105,10 +136,45 @@ project_c2c_batch(ConsumerId, Partition, Events) ->
         end)
     ).
 
+%% A mixed page keeps one ordered checkpoint. The role connection owns only
+%% its run and checkpoint transaction; other controls keep their existing ACL.
+project_group_control_runs(_, _, []) ->
+    ok;
+project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
+    Role = is_group_role_event(First),
+    {Run, Rest} = lists:splitwith(fun(Event) -> is_group_role_event(Event) =:= Role end, Events),
+    Tx =
+        case Role of
+            true -> fun elib_pg:with_journal_role_projection_tx/1;
+            false -> fun elib_pg:with_tx/1
+        end,
+    case
+        project_ordered_batch(
+            Consumer,
+            Partition,
+            Run,
+            fun msg_journal_c2g_control_projection:project/4,
+            skip,
+            Tx
+        )
+    of
+        ok -> project_group_control_runs(Consumer, Partition, Rest);
+        {error, _} = Error -> Error
+    end.
+
+is_group_role_event(#{event_type := <<"group.member.role.changed">>}) -> true;
+is_group_role_event(_) -> false.
+
 project_ordered_batch(ConsumerId, Partition, Events, Project) ->
+    project_ordered_batch(ConsumerId, Partition, Events, Project, skip).
+
+project_ordered_batch(ConsumerId, Partition, Events, Project, Replay) ->
+    project_ordered_batch(ConsumerId, Partition, Events, Project, Replay, fun elib_pg:with_tx/1).
+
+project_ordered_batch(ConsumerId, Partition, Events, Project, Replay, Tx) ->
     Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(
-        elib_pg:with_tx(fun(Conn) ->
+        Tx(fun(Conn) ->
             set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
             ensure_checkpoint(Conn, ConsumerId, Partition),
             Last = lock_checkpoint(Conn, ConsumerId, Partition),
@@ -116,6 +182,11 @@ project_ordered_batch(ConsumerId, Partition, Events, Project) ->
                 fun(Event, Previous) ->
                     Seq = validate_event_position(Event, Partition),
                     case Seq of
+                        _ when Seq =< Previous, Replay =:= reapply ->
+                            %% A position alone cannot prove this exact receipt exists.
+                            %% This callback verifies Ra provenance and UPSERTs idempotently.
+                            ok = Project(Conn, Partition, Seq, Event),
+                            Previous;
                         _ when Seq =< Previous -> Previous;
                         _ when Seq =:= Previous + 1 ->
                             ok = Project(Conn, Partition, Seq, Event),
@@ -263,6 +334,7 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
     JournalSeq = validate_event_position(Event, Partition),
     case msg_journal_c2c_event:decode(maps:get(payload, Event, undefined)) of
         {ok, Payload} ->
+            ok = verify_enterprise_admission(Event, Payload),
             case
                 msg_archive_repo:conv_key(
                     <<"c2c">>,
@@ -305,6 +377,13 @@ project_events(Conn, Partition, [Event | Rest], LastSeq, Mapping0) when is_map(E
 project_events(_Conn, _Partition, [_ | _], _LastSeq, _Mapping) ->
     elib_pg:abort({rollback, invalid_journal_event}).
 
+verify_enterprise_admission(#{enterprise_admitted := true}, _) ->
+    ok;
+verify_enterprise_admission(_, #{<<"enterprise_attribution">> := _}) ->
+    elib_pg:abort({rollback, untrusted_enterprise_attribution});
+verify_enterprise_admission(_, _) ->
+    ok.
+
 load_active_mapping(Conn, Partition) ->
     Sql =
         <<"SELECT journal_start_seq,conv_start_seq,cutover_epoch ",
@@ -340,31 +419,44 @@ project_one(Conn, Payload, ConvSeq) ->
     MsgId = maps:get(<<"msg_id">>, Payload),
     case find_existing(Conn, MsgId) of
         [] ->
-            insert_staging(Conn, Payload, ConvSeq);
+            ok = insert_staging(Conn, Payload, ConvSeq),
+            project_enterprise_origin(Conn, Payload, insert);
         Rows ->
             %% An existing formal/archive row cannot prove the submitted action.
             %% Before this sequence has a PG checkpoint, require staging evidence.
             case lists:any(fun(Row) -> maps:get(<<"is_staging">>, Row) end, Rows) of
-                true -> verify_identity_rows(Rows, Payload, ConvSeq);
-                false -> elib_pg:abort({rollback, {c2c_projection_identity_unproven, MsgId}})
+                true ->
+                    ok = verify_identity_rows(Rows, Payload, ConvSeq),
+                    project_enterprise_origin(Conn, Payload, verify);
+                false ->
+                    elib_pg:abort({rollback, {c2c_projection_identity_unproven, MsgId}})
             end
     end.
 
 verify_existing_projection(Conn, Payload, ConvSeq) ->
     MsgId = maps:get(<<"msg_id">>, Payload),
     case find_existing(Conn, MsgId) of
-        [] -> elib_pg:abort({rollback, {pg_checkpoint_ahead_of_projection, MsgId, ConvSeq}});
-        Rows -> verify_identity_rows(Rows, Payload, ConvSeq)
+        [] ->
+            elib_pg:abort({rollback, {pg_checkpoint_ahead_of_projection, MsgId, ConvSeq}});
+        Rows ->
+            ok = verify_identity_rows(Rows, Payload, ConvSeq),
+            project_enterprise_origin(Conn, Payload, verify)
+    end.
+
+project_enterprise_origin(Conn, Payload, Mode) ->
+    case enterprise_message_origin_repo:project_c2c_tx(Conn, Payload, Mode) of
+        ok -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, {enterprise_origin_projection_failed, Reason}})
     end.
 
 find_existing(Conn, MsgId) ->
     Sql =
-        <<"SELECT true AS is_staging,from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
+        <<"SELECT true AS is_staging,id,from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_store_staging ",
             "WHERE type='c2c' AND msg_id=$1 ",
-            "UNION ALL SELECT false,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
+            "UNION ALL SELECT false,id,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_c2c WHERE msg_id=$1 ",
-            "UNION ALL SELECT false,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
+            "UNION ALL SELECT false,id,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
             "e2ee::text AS e2ee,sender_did FROM public.msg_store ",
             "WHERE chat_type='c2c' AND msg_id=$1">>,
     query(Conn, Sql, [MsgId]).
@@ -384,7 +476,8 @@ verify_identity_rows(Rows, Payload, ConvSeq) ->
     ExpectedDid = maps:get(<<"sender_did">>, Payload, <<>>),
     Matches = lists:all(
         fun(Row) ->
-            maps:get(<<"from_id">>, Row) =:= ExpectedFrom andalso
+            staging_row_id_matches(Row, Payload) andalso
+                maps:get(<<"from_id">>, Row) =:= ExpectedFrom andalso
                 maps:get(<<"to_id">>, Row) =:= ExpectedTo andalso
                 maps:get(<<"conv_seq">>, Row) =:= ConvSeq andalso
                 maps:get(<<"msg_type">>, Row) =:= ExpectedType andalso
@@ -417,12 +510,23 @@ json_term(Value) when is_binary(Value) ->
 json_term(Value) ->
     Value.
 
+staging_row_id_matches(
+    #{<<"is_staging">> := true} = Row,
+    #{<<"enterprise_attribution">> := #{<<"row_id">> := RowId}}
+) ->
+    maps:get(<<"id">>, Row, undefined) =:= RowId;
+staging_row_id_matches(_, _) ->
+    true.
+
+staging_row_id(#{<<"enterprise_attribution">> := #{<<"row_id">> := RowId}}) -> RowId;
+staging_row_id(_) -> elib_tsid:generate(msg_store).
+
 insert_staging(Conn, Payload, ConvSeq) ->
     From = maps:get(<<"from_id">>, Payload),
     To = maps:get(<<"to_id">>, Payload),
     MsgId = maps:get(<<"msg_id">>, Payload),
     Row0 = #{
-        id => elib_tsid:generate(msg_store),
+        id => staging_row_id(Payload),
         type => <<"c2c">>,
         msg_id => MsgId,
         msg_type => maps:get(<<"msg_type">>, Payload),

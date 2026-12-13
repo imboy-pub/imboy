@@ -15,6 +15,7 @@
 
 %% Released clients cap the failure cooldown at 30 seconds.
 -define(OFFLINE_PULL_RETRY_MS, 35000).
+-define(WAL_OFFLINE_PULL_BATCH_MS, 150).
 
 %% @doc WebSocket握手
 %% 初始化WebSocket连接，验证设备限流和认证
@@ -173,6 +174,8 @@ capacity_reject_reply(Req0) ->
     {ok, map(), hibernate}
     | {reply, [{text, binary()} | close], map(), hibernate}
     | {reply, {close, integer(), binary()}, map()}.
+websocket_init(#{surface := web_human, journal_restricted := true} = State) ->
+    initialize_socket(State);
 websocket_init(#{surface := web_human} = State) ->
     case websocket_ds:session_still_valid(State) of
         true -> initialize_socket(State);
@@ -213,11 +216,13 @@ register_online_socket(State) ->
     DID = maps:get(did, State, <<>>),
     DType = maps:get(dtype, State, <<>>),
     user_logic:online(CurrentUid, DType, self(), DID),
-    maybe_send_upgrade_notice(maps:get(vsn, State, undefined), DType, DID),
     Next =
         case State of
-            #{journal_restricted := true} -> schedule_offline_pull_retry(State);
-            _ -> State
+            #{journal_restricted := true} ->
+                schedule_offline_pull_retry(State);
+            _ ->
+                maybe_send_upgrade_notice(maps:get(vsn, State, undefined), DType, DID, self()),
+                State
         end,
     {ok, Next, hibernate}.
 
@@ -287,11 +292,28 @@ web_session_close(revoked, State) ->
 web_session_close(unavailable, State) ->
     {reply, {close, 1013, <<"session_check_unavailable">>}, State}.
 
-%% Web cannot send or ACK while relying on a receive-only outage lease.
+%% Web outage leases permit heartbeat and acknowledgements of received C2C messages.
 web_restricted_frame({binary, Msg}, State) ->
     case imboy_codec:unwrap_v2_frame(Msg) of
         {ok, #imboy_frame{type = ?FRAME_TYPE_HEARTBEAT_PING, payload = <<Seq:16/big-unsigned>>}} ->
             {reply, {binary, imboy_frame:heartbeat_pong(Seq)}, State, hibernate};
+        {ok, #imboy_frame{type = ?FRAME_TYPE_ACK, flags = Flags, payload = <<Id:64/big-unsigned>>}} when
+            Id > 0
+        ->
+            case ack_dir_to_binary(imboy_frame:ack_direction(Flags)) of
+                <<"C2C">> ->
+                    complete_client_ack(
+                        <<"c2c">>,
+                        integer_to_binary(Id),
+                        maps:get(current_uid, State),
+                        maps:get(auth_did, State),
+                        State
+                    );
+                _ ->
+                    restricted_reply(State)
+            end;
+        {ok, #imboy_frame{type = ?FRAME_TYPE_MSG_C2S, payload = Payload}} ->
+            web_restricted_c2c_ack(Payload, State);
         _ ->
             restricted_reply(State)
     end;
@@ -303,8 +325,26 @@ web_restricted_frame(Frame, State) when Frame =:= ping; Frame =:= pong ->
     {ok, State, hibernate};
 web_restricted_frame({Kind, _}, State) when Kind =:= ping; Kind =:= pong ->
     {ok, State, hibernate};
+web_restricted_frame({text, Payload}, State) ->
+    web_restricted_c2c_ack(Payload, State);
 web_restricted_frame(_, State) ->
     restricted_reply(State).
+
+web_restricted_c2c_ack(Payload, State) ->
+    case split_ci_client_ack(Payload) of
+        {ok, Tail} ->
+            case binary:split(Tail, <<",">>, [global]) of
+                [Type, _, _] ->
+                    case cowboy_bstr:to_lower(Type) of
+                        <<"c2c">> -> handle_client_ack(Tail, State);
+                        _ -> restricted_reply(State)
+                    end;
+                _ ->
+                    restricted_reply(State)
+            end;
+        error ->
+            restricted_reply(State)
+    end.
 
 %% WebSocket 协议层 Ping 帧（RFC 6455 标准）
 %% Cowboy 会自动回复 Pong，这里仅用于监控/日志
@@ -369,8 +409,16 @@ maybe_schedule_recovered_pull(
     #{journal_restricted := true}, #{current_uid := Uid, did := DID} = State
 ) when is_integer(Uid), is_binary(DID), DID =/= <<>> ->
     case maps:get(journal_restricted, State, false) of
-        false -> schedule_offline_pull_retry(State);
-        true -> State
+        false ->
+            Socket = self(),
+            _ = elib_async:async(fun() ->
+                maybe_send_upgrade_notice(
+                    maps:get(vsn, State, undefined), maps:get(dtype, State, <<>>), DID, Socket
+                )
+            end),
+            schedule_offline_pull_retry(State);
+        true ->
+            State
     end;
 maybe_schedule_recovered_pull(_, State) ->
     State.
@@ -862,7 +910,12 @@ route_validated(Id, Uid, Data, Type, Raw, State) ->
 
 route_journal_or_standard(Id, Uid, Data, Type, Raw, #{journal_restricted := true} = State) ->
     Direction = cowboy_bstr:to_lower(Type),
-    case journal_frame_allowed(Direction, maps:get(<<"action">>, Data, <<>>)) of
+    Action = maps:get(<<"action">>, Data, <<>>),
+    %% Read-only sync must distinguish a storage outage from an empty page.
+    Sync =
+        Direction =:= <<"c2s">> andalso Action =:= <<>> andalso
+            maps:get(<<"to">>, Data, <<>>) =:= <<"sync">>,
+    case Sync orelse journal_frame_allowed(Direction, Action) of
         true ->
             case msg_journal_ws_session:heartbeat(unavailable, State) of
                 {active, _} ->
@@ -894,8 +947,13 @@ journal_auth_context(State) ->
             session_epoch,
             journal_session_id,
             journal_session_lease,
+            journal_restricted,
             token_expire_at,
-            surface
+            surface,
+            jwt_purpose,
+            web_auth,
+            current_did,
+            device_session_id
         ],
         State
     ).
@@ -917,6 +975,10 @@ websocket_info(Info, #{surface := web_human} = State) ->
         Failure ->
             web_session_close(Failure, State)
     end;
+websocket_info({notify_wal_offline_pull, _, _} = Info, State) ->
+    offline_pull_retry_info(Info, State);
+websocket_info({timeout, _, wal_offline_pull} = Info, State) ->
+    offline_pull_retry_info(Info, State);
 websocket_info({schedule_offline_pull_retry, Uid, DID}, State) ->
     offline_pull_retry_info({schedule_offline_pull_retry, Uid, DID}, State);
 websocket_info({timeout, _, offline_pull_retry} = Info, State) ->
@@ -958,10 +1020,12 @@ websocket_info({journal_s2c_delete, Uid, Body}, State) ->
         {error, _} -> {ok, State, hibernate}
     end;
 websocket_info({journal_rtc_room_grants, Requester, Ref, Peer, Selector}, State) when
-    is_pid(Requester), node(Requester) =:= node(), is_reference(Ref)
+    is_pid(Requester), is_reference(Ref)
 ->
     Grants = webrtc_room_session:socket_grants(Peer, Selector, State),
-    Requester ! {journal_rtc_room_grants, Ref, self(), Grants},
+    _ = erlang:send(
+        Requester, {journal_rtc_room_grants, Ref, self(), Grants}, [nosuspend, noconnect]
+    ),
     {ok, State, hibernate};
 websocket_info({journal_rtc_prepare_offer, Id, Data}, State) ->
     rtc_offer_reply(webrtc_ws_logic:prepare_offer(Id, Data, State));
@@ -1011,6 +1075,14 @@ web_restricted_info(
         _ ->
             {ok, State, hibernate}
     end;
+web_restricted_info({notify_wal_offline_pull, _, _} = Info, State) ->
+    offline_pull_retry_info(Info, State);
+web_restricted_info({timeout, _, wal_offline_pull} = Info, State) ->
+    offline_pull_retry_info(Info, State);
+web_restricted_info({schedule_offline_pull_retry, _, _} = Info, State) ->
+    offline_pull_retry_info(Info, State);
+web_restricted_info({timeout, _, offline_pull_retry} = Info, State) ->
+    offline_pull_retry_info(Info, State);
 web_restricted_info({close, _, _} = Info, State) ->
     websocket_info_authorized(Info, State);
 web_restricted_info({kick_device, _} = Info, State) ->
@@ -1032,6 +1104,10 @@ dispatch_info(
         _ ->
             {ok, State, hibernate}
     end;
+dispatch_info({notify_wal_offline_pull, _, _} = Info, State) ->
+    offline_pull_retry_info(Info, State);
+dispatch_info({timeout, _, wal_offline_pull} = Info, State) ->
+    offline_pull_retry_info(Info, State);
 dispatch_info({schedule_offline_pull_retry, _, _} = Info, State) ->
     offline_pull_retry_info(Info, State);
 dispatch_info({timeout, _, offline_pull_retry} = Info, State) ->
@@ -1041,6 +1117,21 @@ dispatch_info(Info, State) ->
         Info, State, fun websocket_info_authorized/2, fun websocket_info_binary/3
     ).
 
+offline_pull_retry_info(
+    {notify_wal_offline_pull, Uid, Did}, #{current_uid := Uid, did := Did} = State
+) when is_binary(Did), Did =/= <<>> ->
+    case maps:is_key(wal_offline_pull_timer, State) of
+        true ->
+            {ok, State, hibernate};
+        false ->
+            Timer = erlang:start_timer(?WAL_OFFLINE_PULL_BATCH_MS, self(), wal_offline_pull),
+            {ok, State#{wal_offline_pull_timer => Timer}, hibernate}
+    end;
+offline_pull_retry_info(
+    {timeout, Timer, wal_offline_pull},
+    #{wal_offline_pull_timer := Timer, current_uid := Uid} = State
+) ->
+    authorized_offline_pull_notice(Uid, maps:remove(wal_offline_pull_timer, State), true);
 offline_pull_retry_info(
     {schedule_offline_pull_retry, Uid, DID}, #{current_uid := Uid, did := DID} = State
 ) when is_binary(DID), DID =/= <<>> ->
@@ -1052,22 +1143,29 @@ offline_pull_retry_info(
     } = State
 ) ->
     ok = imboy_syn:clear_projected_pull(self()),
-    NextState = maps:remove(offline_pull_retry_timer, State),
-    case State of
-        #{journal_restricted := true} ->
-            case msg_journal_ws_session:heartbeat(unavailable, NextState) of
-                {active, Authorized} -> offline_pull_notice(Uid, Authorized);
-                _ -> {ok, NextState, hibernate}
-            end;
-        _ ->
-            offline_pull_notice(Uid, NextState)
-    end;
+    authorized_offline_pull_notice(Uid, maps:remove(offline_pull_retry_timer, State), false);
 offline_pull_retry_info(_, State) ->
     {ok, State, hibernate}.
 
-offline_pull_notice(Uid, State) ->
+authorized_offline_pull_notice(Uid, State, WalCommitted) ->
+    case State of
+        #{journal_restricted := true} ->
+            case msg_journal_ws_session:heartbeat(unavailable, State) of
+                {active, Authorized} -> offline_pull_notice(Uid, Authorized, WalCommitted);
+                _ -> {ok, State, hibernate}
+            end;
+        _ ->
+            offline_pull_notice(Uid, State, WalCommitted)
+    end.
+
+offline_pull_notice(Uid, State, WalCommitted) ->
     Id = elib_id:gen("pull_offline"),
-    Notice = message_ds:assemble_s2c(Id, <<"pull_offline_msg">>, Uid),
+    Base = message_ds:assemble_s2c(Id, <<"pull_offline_msg">>, Uid),
+    Notice =
+        case WalCommitted of
+            true -> Base#{<<"payload">> => #{<<"wal_committed">> => true}};
+            false -> Base
+        end,
     {reply, reply_frame(Notice, State), State, hibernate}.
 
 websocket_info_binary({reply, Msg}, State, Decoded) ->
@@ -1239,12 +1337,12 @@ validate_ack_params(Type, MsgId, DID, State) ->
 
 %% @doc WebSocket 版本保护：版本过低时发送 S2C 升级提醒
 %% 不断开连接，只发消息提醒，用户体验更好
--spec maybe_send_upgrade_notice(binary() | undefined, binary(), binary()) -> ok.
-maybe_send_upgrade_notice(undefined, _DType, _DID) ->
+-spec maybe_send_upgrade_notice(binary() | undefined, binary(), binary(), pid()) -> ok.
+maybe_send_upgrade_notice(undefined, _DType, _DID, _Socket) ->
     ok;
-maybe_send_upgrade_notice(<<>>, _DType, _DID) ->
+maybe_send_upgrade_notice(<<>>, _DType, _DID, _Socket) ->
     ok;
-maybe_send_upgrade_notice(AppVsn, DType, DID) ->
+maybe_send_upgrade_notice(AppVsn, DType, DID, Socket) ->
     try
         Result = app_version_logic:check(AppVsn, DType, DID),
         UpgradeType = maps:get(<<"upgrade_type">>, Result, <<"none">>),
@@ -1265,7 +1363,7 @@ maybe_send_upgrade_notice(AppVsn, DType, DID) ->
                     },
                     <<"server_ts">> => elib_dt:millisecond()
                 },
-                self() ! {reply, Msg},
+                Socket ! {reply, Msg},
                 ok;
             _ ->
                 ok
@@ -1562,10 +1660,26 @@ persist_client_ack(
     #{auth_did := DID, journal_session_lease := _} = State
 ) ->
     msg_journal_c2c_device_ack:client_ack(MsgId, Uid, journal_auth_context(State));
+persist_client_ack(<<"c2c">>, _MsgId, _Uid, _DID, #{surface := web_human}) ->
+    {error, unavailable};
 persist_client_ack(<<"c2c">>, _MsgId, _Uid, _DID, #{journal_session_lease := _}) ->
     {error, <<"ack_persistence_failed">>};
 persist_client_ack(<<"c2g">>, MsgId, Uid, _DID, State) ->
     msg_journal_c2g_device_ack:client_ack(MsgId, Uid, journal_auth_context(State));
+persist_client_ack(<<"s2c">>, <<"s2cdel:", _/binary>> = Id, Uid, DID, #{auth_did := DID} = State) ->
+    msg_journal_s2c_device_ack:client_ack(Id, Uid, journal_auth_context(State));
+persist_client_ack(<<"s2c">>, <<"s2cdel:", _/binary>>, _Uid, _DID, _State) ->
+    {error, unavailable};
+persist_client_ack(
+    <<"s2c">>, <<"s2cnotice:", _/binary>> = Id, Uid, DID, #{auth_did := DID} = State
+) ->
+    msg_journal_s2c_device_ack:client_ack(Id, Uid, journal_auth_context(State));
+persist_client_ack(<<"s2c">>, <<"s2cnotice:", _/binary>>, _Uid, _DID, _State) ->
+    {error, unavailable};
+persist_client_ack(<<"s2c">>, <<"c2cmut:", _/binary>> = Id, Uid, DID, #{auth_did := DID} = State) ->
+    msg_journal_s2c_device_ack:client_ack(Id, Uid, journal_auth_context(State));
+persist_client_ack(<<"s2c">>, <<"c2cmut:", _/binary>>, _Uid, _DID, _State) ->
+    {error, unavailable};
 persist_client_ack(Type, _MsgId, _Uid, _DID, #{journal_restricted := true}) when
     Type =:= <<"c2c">>; Type =:= <<"s2c">>
 ->

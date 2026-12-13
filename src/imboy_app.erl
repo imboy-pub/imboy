@@ -221,6 +221,7 @@ start_runtime(Dispatch, StartMode) ->
                 ok = maybe_activate_limiter(),
                 ok = await_group_subscription(erlang:monotonic_time(millisecond) + 5000),
                 _ = enterprise_oa_bootstrap:maybe_seed(),
+                _ = warm_cs_policy_values(),
                 ok = start_listener(Dispatch, StartMode),
                 ok = application:set_env(imboy, lifecycle, ready),
                 {ok, Sup}
@@ -514,6 +515,12 @@ start_tls(ProtoOpts, Port) ->
         ProtoOpts
     ).
 
+warm_cs_policy_values() ->
+    case imboy_feature:compiled(customer_service) of
+        true -> config_ds:warm_policy_values();
+        false -> ok
+    end.
+
 -spec start_clear(map(), integer()) -> {ok, pid()} | {error, any()}.
 start_clear(ProtoOpts, Port) ->
     cowboy:start_clear(
@@ -575,43 +582,47 @@ ensure_listener_started({error, Reason}, StartMode) ->
 init_throttle_rates() ->
     ok = validate_limiter_ip_migration(),
     Rates = throttle_rates(),
-    RateFor = fun(Key, Default) ->
+    RateFor = fun(Key, Default, Period) ->
         case lists:keyfind(Key, 1, Rates) of
-            {Key, N, per_minute} when is_integer(N), N > 0 -> N;
+            {Key, N, Period} when is_integer(N), N > 0 -> N;
             _ -> Default
         end
     end,
     %% 每用户每分钟 API 调用上限（与 sys.config 保持一致）
-    ok = throttle:setup(api_per_user, RateFor(api_per_user, 3000), per_minute),
+    ok = throttle:setup(api_per_user, RateFor(api_per_user, 45000, per_minute), per_minute),
     %% 每用户每秒 API 突发上限（与 sys.config 保持一致）：与分钟桶串联，
     %% 挡住固定分钟窗口边界处的请求突刺（throttle 分钟桶是整点清零的固定窗口）
-    BurstN =
-        case lists:keyfind(api_per_user_burst, 1, Rates) of
-            {api_per_user_burst, N, per_second} when is_integer(N), N > 0 -> N;
-            _ -> 300
-        end,
+    BurstN = RateFor(api_per_user_burst, 4500, per_second),
     ok = throttle:setup(api_per_user_burst, BurstN, per_second),
+    ok = throttle:setup(
+        throttle_ws_second, RateFor(throttle_ws_second, 30, per_second), per_second
+    ),
+    ok = throttle:setup(
+        throttle_ws_minute, RateFor(throttle_ws_minute, 120, per_minute), per_minute
+    ),
     %% CSB-03：widget 接入面每 IP 每分钟限流（bootstrap/消息/SSE 共享；访客无
     %% UID 恒按 IP）。代码级缺省与 sys.config.example 同值，配置仅用于覆写。
-    ok = throttle:setup(cs_widget_per_ip, RateFor(cs_widget_per_ip, 30), per_minute),
+    ok = throttle:setup(cs_widget_per_ip, RateFor(cs_widget_per_ip, 30, per_minute), per_minute),
     %% webrtc_* 信令独立高限额桶：ICE trickle 一次通话可发 8~20 条 candidate，
-    %% 与普通消息共用 60/min 会随机丢弃 candidate 致公网通话间歇性失败
-    ok = throttle:setup(webrtc_per_user, RateFor(webrtc_per_user, 240), per_minute),
+    %% 与普通消息共用额度可能丢弃 candidate 致公网通话间歇性失败
+    ok = throttle:setup(webrtc_per_user, RateFor(webrtc_per_user, 960, per_minute), per_minute),
     %% RT-P3-02（2026-08-27）：OTK claim 双层限流 scope 启动期兜底注册。
     %% 此前它们只存在于 sys.config——漏配即 rate_not_set 静默放行（scoped ERROR
     %% 日志是唯一信号），配置漂移会让 E2EE-062 抗耗尽门无声消失。给与
     %% sys.config.example 相同数值的代码级默认后，两个 scope 不可能未注册，
     %% 配置仅用于覆写速率。改动须同步 e2ee_throttle_scope_config_tests。
-    ok = throttle:setup(olm_claim, RateFor(olm_claim, 30), per_minute),
-    ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 60), per_minute),
+    ok = throttle:setup(olm_claim, RateFor(olm_claim, 30, per_minute), per_minute),
+    ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 60, per_minute), per_minute),
     %% P17（2026-12-06）：WS 业务消息限流 scope 启动期兜底注册（RT-P3-02 同款）。
     %% 此前只存在于 sys.config——演练/裁剪配置漏掉该键即 rate_not_set：
     %% v2 业务帧路径静默放行（限流失效），legacy text/protobuf 路径回
-    %% service_unavailable 全拒。给与 sys.config.example 相同数值（60/min）
+    %% service_unavailable 全拒。给与 sys.config.example 相同数值（600/min）
     %% 的代码级默认后，scope 不可能未注册，配置仅用于覆写速率。
     %% 改动须同步 e2ee_throttle_scope_config_tests。
-    ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 60), per_minute),
-    ok = throttle:setup(device_ack_per_user, RateFor(device_ack_per_user, 600), per_minute),
+    ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 600, per_minute), per_minute),
+    ok = throttle:setup(
+        device_ack_per_user, RateFor(device_ack_per_user, 2400, per_minute), per_minute
+    ),
     %% BE11 三桶（internal_read/write/sso）启动期装配：#119 把 internal 限流
     %% 改成「请求只检查现有 scope、缺桶不在请求中重建」，但 boot 半边漏落 —
     %% fresh 节点首请求即 rate_not_configured（503）且无自愈。配置在的桶

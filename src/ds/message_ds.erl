@@ -742,7 +742,9 @@ check_and_notify_offline_msgs(Uid, DID) ->
         handle_offline_msgs(Uid, DID, <<"C2C">>, C2CMsgs, C2CCount, Threshold),
         C2GAuthorityPending orelse C2GNeedsPull orelse
             handle_offline_msgs(Uid, DID, <<"C2G">>, C2GMsgs, C2GCount, Threshold),
-        handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, S2CCount, Threshold)
+        %% HTTP rechecks the device receipt checkpoint before returning PG deletes.
+        (DID =/= <<>> andalso lists:any(fun msg_journal_s2c_device_ack:projected_delete/1, S2CMsgs)) orelse
+            handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, S2CCount, Threshold)
     },
 
     % 如果任意类型需要发送pull通知，则只发送一次

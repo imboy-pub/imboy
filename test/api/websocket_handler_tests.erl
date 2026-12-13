@@ -128,6 +128,50 @@ websocket_init_error_state_test_() ->
         end
     ).
 
+restricted_upgrade_notice_runs_after_recovery_test() ->
+    Modules = [ws_admission, user_logic, msg_journal_ws_session, app_version_logic, elib_async],
+    ok = meck:new(Modules, [passthrough, no_link]),
+    try
+        ok = meck:expect(ws_admission, admit, fun() -> {ok, 1} end),
+        ok = meck:expect(user_logic, online, fun(_, _, _, _) -> ok end),
+        ok = meck:expect(msg_journal_ws_session, attach, fun(State) -> {ok, State} end),
+        ok = meck:expect(msg_journal_ws_session, renew_heartbeat, fun(State) ->
+            {active, maps:remove(journal_restricted, State)}
+        end),
+        ok = meck:expect(app_version_logic, check, fun(_, _, _) ->
+            #{<<"upgrade_type">> => <<"force">>, <<"vsn">> => <<"2.0.0">>}
+        end),
+        ok = meck:expect(elib_async, async, fun(Fun) ->
+            _ = spawn(Fun),
+            ok
+        end),
+        State = #{
+            current_uid => 123,
+            dtype => <<"android">>,
+            did => <<"isolated-device">>,
+            vsn => <<"1.0.0">>,
+            journal_restricted => true
+        },
+        {ok, Restricted, hibernate} = websocket_handler:websocket_init(State),
+        ?assertNot(meck:called(app_version_logic, check, '_')),
+        {reply, {text, <<"PONG">>}, Recovered, hibernate} =
+            websocket_handler:websocket_handle({text, <<"PING">>}, Restricted),
+        ?assertNot(maps:is_key(journal_restricted, Recovered)),
+        receive
+            {reply, #{
+                <<"action">> := <<"app_upgrade">>,
+                <<"payload">> := #{<<"upgrade_type">> := <<"force">>, <<"vsn">> := <<"2.0.0">>}
+            }} ->
+                ok
+        after 100 -> ?assert(false)
+        end,
+        ?assertEqual(1, meck:num_calls(app_version_logic, check, '_')),
+        _ = erlang:cancel_timer(maps:get(offline_pull_retry_timer, Recovered)),
+        ok
+    after
+        meck:unload(Modules)
+    end.
+
 websocket_handle_ping_text_test_() ->
     ?TEST_SIMPLE(fun() ->
         {reply, {text, <<"pong">>}, #{}, hibernate} = websocket_handler:websocket_handle(

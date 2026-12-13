@@ -139,13 +139,23 @@ offline_probe_retains_pull_notice_when_group_authority_pending_test_() ->
         ]
     ].
 
+offline_projected_delete_requests_pull_test() ->
+    Row = #{
+        <<"id">> => <<"s2c-", (binary:copy(<<"a">>, 32))/binary>>,
+        <<"action">> => <<"C2C_DEL_EVERYONE">>
+    },
+    check_pull_notification(fun(_, _, _) -> [] end, [Row]).
+
 failed_group_probe_keeps_other_message_types(Failure) ->
+    check_pull_notification(Failure, []).
+
+check_pull_notification(Failure, Notices) ->
     pure_mock_fixture:run(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {msg_c2c_ds, [{read_msg_for_device, 4, fun(_, _, _, _) -> [] end}]},
                 {msg_c2g_ds, [{read_msg, 3, Failure}]},
-                {msg_s2c_ds, [{read_msg_for_device, 4, fun(_, _, _, _) -> [] end}]},
+                {msg_s2c_ds, [{read_msg_for_device, 4, fun(_, _, _, _) -> Notices end}]},
                 {elib_id, [{gen, 1, fun("pull_offline") -> <<"pull-offline-1">> end}]},
                 {elib_retry_config, [{intervals, 1, fun(<<"pull">>) -> [] end}]}
             ],

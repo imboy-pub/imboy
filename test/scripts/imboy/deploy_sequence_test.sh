@@ -2,7 +2,7 @@
 # 蓝绿部署控制流测试：用本地 ssh 桩记录事件，不连接任何服务器。
 set -uo pipefail
 
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")/../../.." || exit 1
 
 DEPLOY="scripts/lib/blue_green_deploy.sh"
 TEST_VSN="$(tr -d '[:space:]' < VERSION)"
@@ -15,6 +15,8 @@ mkdir -p "$MOCK_BIN"
 mkdir -p "$TMP_ROOT/remote-project"
 export MOCK_PROJECT_DIR="$TMP_ROOT/remote-project"
 mkdir -p "$MOCK_PROJECT_DIR/_rel/imboy/log"
+mkdir -p "$MOCK_PROJECT_DIR/scripts"
+cp scripts/imboy_ctl "$MOCK_PROJECT_DIR/scripts/imboy_ctl"
 echo foreign >"$MOCK_PROJECT_DIR/_rel/imboy/log/historical.log"
 printf '0123456789abcdef0123456789abcdef' >"$TEST_PLUGIN_KEY"
 
@@ -276,6 +278,19 @@ case "$cmd" in
     case "$cmd" in
       *"IMBOY_TSID_DC_BITS='2'"*"IMBOY_TSID_NODE_ID='255'"*) printf '%s\n' TSID_WIDE_NODE_CONFIGURED >>"$MOCK_LOG" ;;
     esac
+    exit 0
+    ;;
+  *"db pg30-pretraffic-check"*)
+    echo PG30_PREFLIGHT >>"$MOCK_LOG"
+    [ "${MOCK_FAIL_AT:-}" != "pg30_pretraffic" ]
+    exit
+    ;;
+  *"curl --silent --show-error --max-time 4 -i"*"/healthz"*)
+    printf 'HTTP/1.1 200 OK\r\nx-imboy-journal-group-control: 40\r\n'
+    if [ "${MOCK_FAIL_AT:-}" != "old_s2c_archive" ]; then
+      printf 'x-imboy-s2c-archive-contract: 1\r\n'
+    fi
+    printf '\r\n{"status":"ok"}\n'
     exit 0
     ;;
   *"curl -fsS"*"/healthz"*)
@@ -933,6 +948,24 @@ else
   assert_absent "旧端口仍开放时不迁移" MIGRATE
 fi
 
+if run_deploy old_s2c_archive blue; then
+  bad "旧归档 worker 未声明 S2C 契约，蓝绿应拒绝并行启动" ""
+else
+  assert_absent "旧归档契约拒绝启动候选" DAEMON
+  grep -q '活动槽无法安全消费 WAL S2C' "$TMP_ROOT/output.log" \
+    && ok "候选启动确由归档契约拒绝" \
+    || bad "候选启动没有触达归档契约" "$(cat "$TMP_ROOT/output.log")"
+fi
+
+if run_deploy pg30_pretraffic blue; then
+  bad "PG30 切流前检查失败时应退出非零" ""
+else
+  assert_absent "PG30 切流前检查失败时不修改 Nginx" SWITCH
+  grep -qx PG30_PREFLIGHT "$MOCK_LOG" \
+    && ok "已触达 PG30 切流前检查" \
+    || bad "未触达 PG30 切流前检查" "$(cat "$MOCK_LOG")"
+fi
+
 if run_deploy ss_error blue; then
   bad "旧端口状态查询失败时应退出非零" ""
 else
@@ -1010,6 +1043,15 @@ if run_rollback "" green && grep -q -x ROLLBACK "$MOCK_LOG"; then
   ok "两色同时存活时按 Nginx 当前 green 精确回滚到 blue"
 else
   bad "green → blue 回滚路径失败" "$(tr '\n' ',' <"$MOCK_LOG")"
+fi
+
+if run_rollback old_s2c_archive green; then
+  bad "旧归档 worker 未声明 S2C 契约，回滚应失败" ""
+else
+  assert_absent "旧归档契约拒绝 Nginx 回切" ROLLBACK
+  grep -q '回滚槽无法安全消费 WAL S2C' "$TMP_ROOT/output.log" \
+    && ok "回切确由归档契约拒绝" \
+    || bad "回切没有触达归档契约" "$(cat "$TMP_ROOT/output.log")"
 fi
 
 if run_rollback rollback_unknown green; then

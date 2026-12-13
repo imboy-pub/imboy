@@ -75,6 +75,7 @@ init([]) ->
     %% 可见性由 pooler_sup 自身的监督与日志承担。
     _ = application:ensure_all_started(pooler),
     _ = pooler:new_pool(PgConf),
+    ok = start_journal_role_projection_pool(PgConf),
 
     % https://blog.csdn.net/Dylan_2018/article/details/110150142
     % child_spec() = #{id => child_id(),             % mandatory
@@ -416,6 +417,14 @@ journal_projector_specs() ->
             shutdown => 10000,
             type => worker,
             modules => [msg_journal_projector]
+        },
+        #{
+            id => group_parent_authority_recovery,
+            start => {group_parent_authority_recovery, start_link, []},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker,
+            modules => [group_parent_authority_recovery]
         }
     ].
 
@@ -453,6 +462,42 @@ eb_retention_purge_children() ->
 eb_retention_purge_children() ->
     [].
 -endif.
+
+start_journal_role_projection_pool(#{start_mfa := {imboy_pg_connection, connect, [AppConn]}}) ->
+    case application:get_env(imboy, journal_role_pg_conf) of
+        undefined ->
+            ok;
+        {ok, #{username := User, password := Password}} when
+            is_list(User), User =/= [], is_list(Password), Password =/= []
+        ->
+            case User =/= maps:get(username, AppConn, undefined) of
+                true ->
+                    Conn = AppConn#{username => User, password => Password},
+                    Config = #{
+                        name => pgsql_journal_role,
+                        max_count => 4,
+                        init_count => 1,
+                        start_mfa => {imboy_pg_connection, connect_role_projector, [Conn]}
+                    },
+                    %% pooler:new_pool/1 delegates to this supervisor but its spec
+                    %% only declares already_started among start_child/2 failures.
+                    PoolSpec = pooler:pool_child_spec(Config),
+                    case supervisor:start_child(pooler_sup, PoolSpec) of
+                        {ok, _} -> ok;
+                        {error, {already_started, _}} -> ok;
+                        _ -> erlang:error(journal_role_projection_pool_start_failed)
+                    end;
+                false ->
+                    erlang:error(journal_role_projection_requires_distinct_login)
+            end;
+        _ ->
+            erlang:error(invalid_journal_role_projection_credentials)
+    end;
+start_journal_role_projection_pool(_) ->
+    case application:get_env(imboy, journal_role_pg_conf) of
+        undefined -> ok;
+        _ -> erlang:error(unsupported_journal_role_projection_connection)
+    end.
 
 configure_pg_pool(#{start_mfa := {epgsql, connect, Args}} = PgConf) ->
     PgConf#{start_mfa := {imboy_pg_connection, connect, Args}};

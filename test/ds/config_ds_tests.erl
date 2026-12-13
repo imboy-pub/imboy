@@ -276,17 +276,17 @@ env_returns_correct_type_test_() ->
         application:set_env(imboy, int_val, 42),
         application:set_env(imboy, bool_val, true),
         application:set_env(imboy, list_val, [1, 2, 3]),
-        
+
         StringResult = config_ds:env(string_val),
         IntResult = config_ds:env(int_val),
         BoolResult = config_ds:env(bool_val),
         ListResult = config_ds:env(list_val),
-        
+
         ?assert(is_binary(StringResult)),
         ?assert(is_integer(IntResult)),
         ?assert(is_boolean(BoolResult)),
         ?assert(is_list(ListResult)),
-        
+
         % 清理
         application:unset_env(imboy, string_val),
         application:unset_env(imboy, int_val),
@@ -310,4 +310,61 @@ get_nested_value_deep_test_() ->
         % 测试深层嵌套值获取逻辑
         ConfigList = [{outer, [{middle, [{inner, value}]}]}],
         ?assert(is_list(ConfigList))
+    end).
+
+owned_cs_policy_cold_refresh_is_shared_and_nonblocking_test() ->
+    pure_mock_fixture:run(fun() ->
+        Parent = self(),
+        State = atomics:new(1, []),
+        Key = {config5, journal_cs_policy_snapshot_v1},
+        Values = #{<<"features">> => #{<<"customer_service">> => false}},
+        pure_mock_fixture:with_mocks(
+            [
+                {imboy_cache, [
+                    {get, 1, fun(K) when K =:= Key ->
+                        case atomics:get(State, 1) of
+                            0 -> undefined;
+                            1 -> {ok, {ok, Values}}
+                        end
+                    end},
+                    {memo, 3, fun(_, K, _) when K =:= Key ->
+                        Parent ! {refresh_started, self()},
+                        receive
+                            permit_policy_refresh ->
+                                atomics:put(State, 1, 1),
+                                {ok, Values}
+                        after 2000 ->
+                            error(refresh_test_timeout)
+                        end
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assert(imboy_cache_policy:is_fenced(Key)),
+                ?assertEqual(
+                    {error, policy_snapshot_unavailable}, config_ds:cached_policy_values()
+                ),
+                Worker =
+                    receive
+                        {refresh_started, Pid} -> Pid
+                    after 1000 -> error(refresh_not_started)
+                    end,
+                Monitor = monitor(process, Worker),
+                lists:foreach(
+                    fun(_) ->
+                        ?assertEqual(
+                            {error, policy_snapshot_unavailable}, config_ds:cached_policy_values()
+                        )
+                    end,
+                    lists:seq(1, 20)
+                ),
+                Worker ! permit_policy_refresh,
+                receive
+                    {'DOWN', Monitor, process, Worker, normal} -> ok
+                after 1000 -> error(refresh_not_finished)
+                end,
+                ?assertEqual(1, meck:num_calls(imboy_cache, memo, 3)),
+                ?assertEqual({ok, Values}, config_ds:cached_policy_values())
+            end
+        )
     end).

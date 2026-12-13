@@ -75,6 +75,11 @@ select_first_match([P | Rest], Subprotocols) ->
 %% @returns any() 认证结果
 -spec auth(binary() | undefined, cowboy_req:req(), map(), map()) ->
     {ok, cowboy_req:req(), map()} | {cowboy_websocket, cowboy_req:req(), map(), map()}.
+auth(_, Req, #{surface := web_human, journal_restricted := true} = State, Opt) ->
+    case msg_journal_ws_session:attach(State) of
+        {ok, Verified} -> auth_after(maps:get(current_uid, Verified), Req, Verified, Opt);
+        {error, unavailable} -> {ok, cowboy_req:reply(503, Req), State}
+    end;
 auth(_, Req, #{surface := web_human} = State, Opt) ->
     case session_still_valid(State) of
         true ->
@@ -214,7 +219,7 @@ auth_device(Uid, <<>>, Req, State, Opt) ->
     auth_after(Uid, Req, State, Opt);
 auth_device(Uid, Did, Req, State, Opt) when is_binary(Did) ->
     Bound = State#{current_uid => Uid, did => Did},
-    case native_handshake_status(Uid, Did, maps:get(session_epoch, State, undefined)) of
+    case native_handshake_status(Uid, Did, State) of
         active ->
             auth_after(Uid, Req, Bound, Opt);
         {revoked, Reason} ->
@@ -228,7 +233,12 @@ auth_device(Uid, Did, Req, State, Opt) when is_binary(Did) ->
             end
     end.
 
-native_handshake_status(Uid, Did, Epoch) ->
+native_handshake_status(Uid, Did, #{journal_session_id := _, session_epoch := Epoch}) ->
+    %% Leave time for the Ra proof before the client's WebSocket upgrade deadline.
+    Deadline = erlang:monotonic_time(millisecond) + 1000,
+    msg_journal_lease_repo:native_handshake_status(Uid, Did, Epoch, Deadline);
+native_handshake_status(Uid, Did, State) ->
+    Epoch = maps:get(session_epoch, State, undefined),
     case user_device_ds:native_status(Uid, Did) of
         active ->
             case auth_session_ds:epoch_status(Uid, Epoch) of

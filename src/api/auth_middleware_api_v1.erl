@@ -221,6 +221,13 @@ execute_authorized(Req, Env) ->
     InOptionLi = (not IsSeatConsoleRoute) andalso lists:member(Path, OptionLi),
     Switch = ec_cnv:to_binary(config_ds:env(api_auth_switch, <<"on">>)),
     JournalRtc = Path =:= <<"/api/v1/rtc/room/join">>,
+    JournalAlias =
+        Path =:= <<"/api/v1/group_member/alias">> andalso
+            lists:member(cowboy_req:method(Req), [<<"GET">>, <<"PUT">>]),
+    JournalMute = journal_group_mute_route(Path, cowboy_req:method(Req)),
+    GroupLeave =
+        Path =:= <<"/api/v1/group_member/leave">> andalso
+            lists:member(cowboy_req:method(Req), [<<"GET">>, <<"POST">>]),
     %% ws/init/refreshtoken/passport 是 JWT-open 但仍需设备签名校验的端点
     %% （open() 命中会让 InOpenLi=true，若不在此显式拦截会被直接放行，
     %% 丢失签名防篡改校验）。2026-07-08 v0 裸 /api/* 路由已下架，
@@ -238,7 +245,7 @@ execute_authorized(Req, Env) ->
         ]),
     Res1 =
         case true of
-            _ when JournalRtc ->
+            _ when JournalRtc orelse JournalAlias orelse JournalMute orelse GroupLeave ->
                 auth_ds:verify_sign(Req, Env);
             _ when Path == <<"/api/v1/ws">>, Switch == <<"on">> ->
                 auth_ds:verify_sign(Req, Env);
@@ -287,45 +294,479 @@ execute_authorized(Req, Env) ->
             Res2
     end.
 
-authorize_request(Path, Req, #{handler_opts := Opts} = Env, Authorization, Optional, Open) ->
-    case journal_offline_route(Path, cowboy_req:method(Req), Opts) of
-        true ->
-            case auth_ds:native_journal_identity(Authorization) of
-                {ok, #{auth_did := Did} = Identity} ->
-                    case msg_journal_ws_session:authorize_http(Identity) of
-                        {ok, Auth} ->
-                            {ok, Req, Env#{
-                                handler_opts := Opts#{
-                                    current_uid => maps:get(current_uid, Auth),
-                                    current_did => Did,
-                                    journal_http_auth => Auth
-                                }
-                            }};
-                        {error, unavailable} ->
-                            {stop,
-                                elib_response:error_with_status(
-                                    Req, 503, <<"service_unavailable">>, 503
-                                )}
-                    end;
-                {error, Code, Msg} ->
-                    {stop, elib_response:error_with_status(Req, 401, Msg, Code)}
-            end;
-        false ->
+authorize_request(
+    <<"/api/v1/group_member/leave">> = Path,
+    #{method := <<"GET">>} = Req,
+    #{handler_opts := #{action := leave} = Opts} = Env,
+    Authorization,
+    _,
+    _
+) ->
+    case native_journal_tenant(Opts) of
+        true -> authorize_device_request(Path, Req, Env, Opts, Authorization);
+        false -> {stop, elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)}
+    end;
+authorize_request(
+    <<"/api/v1/group_member/leave">> = Path,
+    #{method := <<"POST">>} = Req,
+    #{handler_opts := #{action := leave} = Opts} = Env,
+    Authorization,
+    Optional,
+    Open
+) ->
+    %% The same endpoint removes other members. Never grant a device lease to a kick.
+    case self_leave_identity(Req, Opts, Authorization) of
+        {ok, #{auth_did := Did} = Identity} ->
+            authorize_journal_http(Path, Req, Env, Opts, Did, Identity);
+        ordinary ->
             auth_ds:condition(Optional, Open, Authorization, Req, Env)
     end;
+authorize_request(
+    <<"/api/v1/enterprise/organizations/", Rest/binary>> = Path,
+    #{method := <<"GET">>} = Req,
+    #{
+        handler_opts := #{
+            action := conversation_messages,
+            auth_context := enterprise_member
+        } = Opts
+    } = Env,
+    Authorization,
+    Optional,
+    Open
+) ->
+    Params = cowboy_req:parse_qs(Req),
+    ExplicitWal =
+        lists:keymember(<<"after_seq">>, 1, Params) orelse
+            lists:keymember(<<"through_seq">>, 1, Params),
+    Discover =
+        lists:keyfind(<<"history_mode">>, 1, Params) =:= {<<"history_mode">>, <<"discover">>},
+    ExplicitMode = lists:keymember(<<"history_mode">>, 1, Params),
+    case
+        {
+            maps:get(jwt_purpose, Opts, human),
+            binary:split(Rest, <<"/">>, [global]),
+            ExplicitWal orelse ExplicitMode
+        }
+    of
+        {human, [Org, <<"conversations">>, Conv, <<"messages">>], true} when
+            Org =/= <<>>, Conv =/= <<>>
+        ->
+            case
+                Discover andalso
+                    (ExplicitWal orelse lists:keymember(<<"after_id">>, 1, Params) orelse
+                        lists:keymember(<<"before_id">>, 1, Params))
+            of
+                true -> bad_enterprise_history_mode(Req);
+                false -> prepare_enterprise_replay(Path, Req, Env, Opts, Authorization, Discover)
+            end;
+        _ ->
+            authorize_general(Path, Req, Env, Opts, Authorization, Optional, Open)
+    end;
+authorize_request(
+    <<"/api/v1/enterprise/organizations/", Rest/binary>> = Path,
+    #{method := <<"POST">>} = Req,
+    #{
+        handler_opts := #{
+            action := conversation_messages,
+            auth_context := enterprise_member
+        } = Opts
+    } = Env,
+    Authorization,
+    Optional,
+    Open
+) ->
+    case {maps:get(jwt_purpose, Opts, human), binary:split(Rest, <<"/">>, [global])} of
+        {human, [Org, <<"conversations">>, Conv, <<"messages">>]} when
+            Org =/= <<>>, Conv =/= <<>>
+        ->
+            prepare_enterprise_send(Path, Req, Env, Opts, Authorization);
+        _ ->
+            authorize_general(Path, Req, Env, Opts, Authorization, Optional, Open)
+    end;
+authorize_request(
+    <<"/api/v1/enterprise/organizations/", Rest/binary>> = Path,
+    #{method := <<"POST">>} = Req,
+    #{
+        handler_opts := #{
+            action := ack_delivery,
+            auth_context := enterprise_member
+        } = Opts
+    } = Env,
+    Authorization,
+    Optional,
+    Open
+) ->
+    case {maps:get(jwt_purpose, Opts, human), binary:split(Rest, <<"/">>, [global])} of
+        {human, [Org, <<"conversations">>, Conv, <<"messages">>, Message, <<"ack">>]} when
+            Org =/= <<>>, Conv =/= <<>>, Message =/= <<>>
+        ->
+            prepare_enterprise_ack(Path, Req, Env, Opts, Authorization);
+        _ ->
+            authorize_general(Path, Req, Env, Opts, Authorization, Optional, Open)
+    end;
+authorize_request(Path, Req, #{handler_opts := Opts} = Env, Authorization, Optional, Open) ->
+    authorize_general(Path, Req, Env, Opts, Authorization, Optional, Open);
 authorize_request(_Path, Req, Env, Authorization, Optional, Open) ->
     auth_ds:condition(Optional, Open, Authorization, Req, Env).
 
-journal_offline_route(Path, Method, Opts) ->
+authorize_general(Path, Req, Env, Opts, Authorization, Optional, Open) ->
+    case journal_device_route(Path, cowboy_req:method(Req), Opts) of
+        true ->
+            authorize_device_request(Path, Req, Env, Opts, Authorization);
+        false ->
+            case channel_mutation_wal_route(Path, Req, Opts) of
+                wal -> authorize_device_request(Path, Req, Env, Opts, Authorization);
+                ordinary -> auth_ds:condition(Optional, Open, Authorization, Req, Env);
+                {error, Reason} -> channel_mutation_auth_error(Req, Authorization, Reason)
+            end
+    end.
+
+-ifdef(IMBOY_FEATURE_ENTERPRISE_BUSINESS).
+bad_enterprise_history_mode(Req) ->
+    {stop, eb_enterprise_http:reply_error(Req, {invalid_argument, history_mode})}.
+
+prepare_enterprise_send(Path, Req, Env, Opts, Authorization) ->
+    case auth_ds:native_journal_identity(Authorization) of
+        {ok, Identity} ->
+            route_enterprise_send(Path, Req, Env, Opts, Authorization, {native, Identity});
+        {error, _, _} ->
+            %% Keep valid legacy credentials on the existing authentication
+            %% path, and only dispatch after explicitly proving PG ownership.
+            case auth_ds:condition(false, false, Authorization, Req, Env) of
+                {ok, Req1, #{handler_opts := AuthOpts} = Env1} ->
+                    route_enterprise_send(Path, Req1, Env1, AuthOpts, Authorization, legacy);
+                {stop, _} = Stop ->
+                    Stop
+            end
+    end.
+
+prepare_enterprise_replay(Path, Req, Env, Opts, Authorization, Discover) ->
+    {ok, Entry} = eb_enterprise_actions:tenant(conversation_messages),
+    {ok, Case} = eb_enterprise_actions:case_for(Entry, <<"GET">>),
+    case
+        {
+            auth_ds:native_journal_identity(Authorization),
+            msg_journal_cs_http_route:scope(Req, #{}, Case)
+        }
+    of
+        {{ok, #{auth_did := Did} = Identity}, {ok, Scope}} ->
+            authorize_enterprise_replay(
+                Path, Req, Env, Opts, Authorization, Scope, Did, Identity, Discover
+            );
+        {{error, Code, Message}, _} ->
+            {stop, elib_response:error_with_status(Req, 401, Message, Code)};
+        {_, {error, Reason}} ->
+            {stop, eb_enterprise_http:reply_error(Req, Reason)}
+    end.
+
+authorize_enterprise_replay(Path, Req, Env, Opts, _, Scope, Did, Identity, false) ->
+    authorize_journal_http(Path, Req, Env, Opts#{cs_owned_replay => Scope}, Did, Identity);
+authorize_enterprise_replay(Path, Req, Env, Opts, Authorization, Scope, Did, Identity, true) ->
+    case msg_journal_cs_http_route:discover_route(Scope) of
+        wal ->
+            authorize_journal_http(
+                Path,
+                Req,
+                Env,
+                Opts#{cs_owned_replay => Scope, cs_replay_discover => true},
+                Did,
+                Identity
+            );
+        pg ->
+            auth_ds:condition(
+                false,
+                false,
+                Authorization,
+                Req,
+                Env#{handler_opts := Opts#{cs_replay_discover_pg => true}}
+            );
+        _ ->
+            {stop, elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)}
+    end.
+
+route_enterprise_send(Path, Req, Env, Opts, Authorization, Principal) ->
+    case read_enterprise_send_body(Req) of
+        {ok, Body} ->
+            {ok, Entry} = eb_enterprise_actions:tenant(conversation_messages),
+            {ok, Case} = eb_enterprise_actions:case_for(Entry, <<"POST">>),
+            case msg_journal_cs_http_route:scope(Req, Body, Case) of
+                {ok, Scope} ->
+                    Route = msg_journal_cs_http_route:route(Scope),
+                    authorize_enterprise_send(
+                        Route,
+                        Path,
+                        Req,
+                        Env,
+                        Opts,
+                        Authorization,
+                        Principal,
+                        Scope,
+                        Body
+                    );
+                {error, Reason} ->
+                    {stop, eb_enterprise_http:reply_error(Req, Reason)}
+            end;
+        {error, Reason} ->
+            {stop, eb_enterprise_http:reply_error(Req, Reason)}
+    end.
+
+prepare_enterprise_ack(Path, Req, Env, Opts, Authorization) ->
+    case auth_ds:native_journal_identity(Authorization) of
+        {ok, Identity} ->
+            route_enterprise_ack(Path, Req, Env, Opts, Authorization, {native, Identity});
+        {error, _, _} ->
+            case auth_ds:condition(false, false, Authorization, Req, Env) of
+                {ok, Req1, #{handler_opts := AuthOpts} = Env1} ->
+                    route_enterprise_ack(Path, Req1, Env1, AuthOpts, Authorization, legacy);
+                {stop, _} = Stop ->
+                    Stop
+            end
+    end.
+
+route_enterprise_ack(Path, Req, Env, Opts, Authorization, Principal) ->
+    case read_enterprise_send_body(Req) of
+        {ok, Body} ->
+            {ok, Entry} = eb_enterprise_actions:tenant(ack_delivery),
+            {ok, Case} = eb_enterprise_actions:case_for(Entry, <<"POST">>),
+            case msg_journal_cs_http_route:scope(Req, Body, Case) of
+                {ok, Scope} ->
+                    authorize_enterprise_ack(
+                        msg_journal_cs_http_route:route(Scope),
+                        Path,
+                        Req,
+                        Env,
+                        Opts,
+                        Authorization,
+                        Principal,
+                        Scope,
+                        Body
+                    );
+                {error, Reason} ->
+                    {stop, eb_enterprise_http:reply_error(Req, Reason)}
+            end;
+        {error, Reason} ->
+            {stop, eb_enterprise_http:reply_error(Req, Reason)}
+    end.
+
+authorize_enterprise_ack(
+    wal, Path, Req, Env, Opts, _, {native, #{auth_did := Did} = Identity}, Scope, Body
+) ->
+    authorize_journal_http(Path, Req, Env, Opts#{cs_owned_ack => {Scope, Body}}, Did, Identity);
+authorize_enterprise_ack(wal, _, Req, _, _, _, legacy, _, _) ->
+    {stop,
+        elib_response:error_with_status(
+            Req, 401, <<"device_login_required">>, ?ERR_TOKEN_MALFORMED
+        )};
+authorize_enterprise_ack(pg, _, Req, Env, Opts, Authorization, Principal, _, Body) ->
+    Query = cowboy_req:parse_qs(Req),
+    case
+        maps:is_key(target_event_id, Body) orelse maps:is_key(target_partition_seq, Body) orelse
+            lists:keymember(<<"target_event_id">>, 1, Query) orelse
+            lists:keymember(<<"target_partition_seq">>, 1, Query)
+    of
+        true ->
+            {stop, eb_enterprise_http:reply_error(Req, {invalid_argument, wal_ack_target})};
+        false ->
+            ParsedEnv = Env#{handler_opts := Opts#{cs_send_body => Body}},
+            case Principal of
+                legacy -> {ok, Req, ParsedEnv};
+                {native, _} -> auth_ds:condition(false, false, Authorization, Req, ParsedEnv)
+            end
+    end;
+authorize_enterprise_ack(unavailable, _, Req, _, _, _, _, _, _) ->
+    {stop, elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)}.
+
+read_enterprise_send_body(Req) ->
+    try
+        eb_enterprise_http:read_body(Req)
+    catch
+        error:{badmatch, {more, _, _}} -> {error, {invalid_argument, body}}
+    end.
+
+authorize_enterprise_send(pg, _Path, Req, Env, Opts, _Authorization, legacy, _Scope, Body) ->
+    {ok, Req, Env#{handler_opts := Opts#{cs_send_body => Body}}};
+authorize_enterprise_send(pg, _Path, Req, Env, Opts, Authorization, {native, _}, _Scope, Body) ->
+    auth_ds:condition(false, false, Authorization, Req, Env#{
+        handler_opts := Opts#{cs_send_body => Body}
+    });
+authorize_enterprise_send(
+    wal,
+    Path,
+    Req,
+    Env,
+    Opts,
+    _Authorization,
+    {native, #{auth_did := Did} = Identity},
+    Scope,
+    Body
+) ->
+    authorize_journal_http(Path, Req, Env, Opts#{cs_owned_send => {Scope, Body}}, Did, Identity);
+authorize_enterprise_send(wal, _, Req, _, _, _, legacy, _, _) ->
+    {stop,
+        elib_response:error_with_status(
+            Req, 401, <<"device_login_required">>, ?ERR_TOKEN_MALFORMED
+        )};
+authorize_enterprise_send(unavailable, _, Req, _, _, _, _, _, _) ->
+    {stop, elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)}.
+
+-else.
+bad_enterprise_history_mode(Req) ->
+    enterprise_route_unavailable(Req).
+
+prepare_enterprise_send(_, Req, _, _, _) ->
+    enterprise_route_unavailable(Req).
+
+prepare_enterprise_replay(_, Req, _, _, _, _) ->
+    enterprise_route_unavailable(Req).
+
+prepare_enterprise_ack(_, Req, _, _, _) ->
+    enterprise_route_unavailable(Req).
+
+enterprise_route_unavailable(Req) ->
+    {stop, elib_response:error_with_status(Req, 404, <<"not_found">>, 404)}.
+-endif.
+
+authorize_device_request(Path, Req, Env, Opts, Authorization) ->
+    case auth_ds:native_journal_identity(Authorization) of
+        {ok, #{auth_did := Did} = Identity} ->
+            authorize_journal_http(Path, Req, Env, Opts, Did, Identity);
+        {error, Code, Msg} ->
+            {stop, elib_response:error_with_status(Req, 401, Msg, Code)}
+    end.
+
+self_leave_identity(Req, Opts, Authorization) ->
+    case native_journal_tenant(Opts) andalso auth_ds:native_journal_identity(Authorization) of
+        {ok, #{current_uid := Actor} = Identity} ->
+            %% elib_param:post/1 caches the parsed body for the handler.
+            case elib_param:post(Req) of
+                #{<<"gid">> := Group, <<"member_uids">> := [Uid]} when
+                    is_integer(Group) orelse is_binary(Group)
+                ->
+                    Gid = group_member_handler:leave_id(Group),
+                    case
+                        Gid > 0 andalso Gid =< 16#7fffffffffffffff andalso
+                            (Uid =:= Actor orelse Uid =:= integer_to_binary(Actor))
+                    of
+                        true -> {ok, Identity};
+                        false -> ordinary
+                    end;
+                _ ->
+                    ordinary
+            end;
+        _ ->
+            ordinary
+    end.
+
+%% Only Ra can opt an existing channel into the outage-capable route.
+channel_mutation_wal_route(<<"/api/v1/channel/", _/binary>>, Req, #{action := Action} = Opts) when
+    Action =:= revoke_message;
+    Action =:= delete_message;
+    Action =:= edit_message;
+    Action =:= publish_message
+->
+    Channel = channel_logic_common:decode_positive_id(cowboy_req:binding(channel_id, Req)),
+    case {cowboy_req:method(Req), maps:get(jwt_purpose, Opts, human), Channel} of
+        {<<"POST">>, human, Id} when is_integer(Id), Id > 0, Id =< 16#7fffffffffffffff ->
+            case msg_journal_channel_cutover:ownership_precondition(Id) of
+                {ok, _} ->
+                    case channel_mutation_wal_precondition(Action, Id) of
+                        {ok, _} -> wal;
+                        {error, _} = Error -> Error
+                    end;
+                {error, channel_feed_not_owned} ->
+                    ordinary;
+                {error, _} = Error ->
+                    Error
+            end;
+        _ ->
+            ordinary
+    end;
+channel_mutation_wal_route(_, _, _) ->
+    ordinary.
+
+channel_mutation_auth_error(Req, Authorization, Reason) ->
+    case auth_ds:native_journal_identity(Authorization) of
+        {ok, _} ->
+            {Code, Msg} = channel_mutation_error(Reason),
+            {stop, elib_response:error_with_status(Req, Code, Msg, Code)};
+        {error, Code, Msg} ->
+            {stop, elib_response:error_with_status(Req, 401, Msg, Code)}
+    end.
+
+channel_mutation_error(channel_parent_authority_required) ->
+    {403, <<"channel_parent_authority_required">>};
+channel_mutation_error(channel_feed_inactive) ->
+    {409, <<"channel_feed_inactive">>};
+channel_mutation_error(_) ->
+    {503, <<"service_unavailable">>}.
+
+channel_mutation_wal_precondition(publish_message, Channel) ->
+    case msg_journal_channel_cutover:publish_moderation_precondition(Channel) of
+        {ok, _, Fence} -> {ok, Fence};
+        {error, _} = Error -> Error
+    end;
+channel_mutation_wal_precondition(_, Channel) ->
+    msg_journal_channel_cutover:mutation_status_precondition(Channel).
+
+authorize_journal_http(Path, Req, Env, Opts, Did, Identity) ->
+    DeviceBound =
+        maps:is_key(cs_owned_send, Opts) orelse maps:is_key(cs_owned_replay, Opts) orelse
+            maps:is_key(cs_owned_ack, Opts) orelse
+            Path =:= <<"/api/v1/group_member/alias">> orelse
+            Path =:= <<"/api/v1/group_member/leave">> orelse
+            Path =:= <<"/api/v1/group_member/role">> orelse
+            Path =:= <<"/api/v1/group/transfer">> orelse
+            journal_group_mute_route(Path, cowboy_req:method(Req)) orelse
+            lists:member(maps:get(action, Opts, undefined), [
+                revoke_message, delete_message, edit_message, publish_message
+            ]),
+    case DeviceBound andalso cowboy_req:header(<<"did">>, Req) =/= Did of
+        true ->
+            {stop,
+                elib_response:error_with_status(
+                    Req, 401, <<"device_identity_mismatch">>, ?ERR_TOKEN_MALFORMED
+                )};
+        false ->
+            case msg_journal_ws_session:authorize_http(Identity) of
+                {ok, Auth} ->
+                    {ok, Req, Env#{
+                        handler_opts := Opts#{
+                            current_uid => maps:get(current_uid, Auth),
+                            current_did => Did,
+                            journal_http_auth => Auth
+                        }
+                    }};
+                {error, revoked} ->
+                    {stop, elib_response:error_with_status(Req, 403, <<"device_revoked">>, 403)};
+                {error, unavailable} ->
+                    {stop,
+                        elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)}
+            end
+    end.
+
+journal_device_route(Path, Method, Opts) ->
     Route = {Path, Method, maps:get(action, Opts, undefined)},
-    NativeOffline =
+    NativeJournal =
         Route =:= {<<"/api/v1/msg/offline">>, <<"GET">>, offline} orelse
-            Route =:= {<<"/api/v1/msg/offline_ack">>, <<"POST">>, offline_ack},
-    NativeOffline andalso maps:get(jwt_purpose, Opts, human) =:= human andalso
+            Route =:= {<<"/api/v1/msg/offline_ack">>, <<"POST">>, offline_ack} orelse
+            Route =:= {<<"/api/v1/group_member/alias">>, <<"PUT">>, alias} orelse
+            Route =:= {<<"/api/v1/group_member/alias">>, <<"GET">>, alias} orelse
+            Route =:= {<<"/api/v1/group_member/role">>, <<"POST">>, role} orelse
+            Route =:= {<<"/api/v1/group/transfer">>, <<"POST">>, transfer} orelse
+            (journal_group_mute_route(Path, Method) andalso
+                lists:member(maps:get(action, Opts, undefined), [mute, unmute])),
+    NativeJournal andalso native_journal_tenant(Opts).
+
+native_journal_tenant(Opts) ->
+    maps:get(jwt_purpose, Opts, human) =:= human andalso
         case application:get_env(imboy, journal_lease_tenant) of
             {ok, {dedicated, Tenant}} when is_binary(Tenant), Tenant =/= <<>> -> true;
             _ -> false
         end.
+
+journal_group_mute_route(<<"/api/v1/group_member/mute">>, <<"POST">>) -> true;
+journal_group_mute_route(<<"/api/v1/group_member/unmute">>, <<"POST">>) -> true;
+journal_group_mute_route(_, _) -> false.
 
 is_single_segment_route(Path, Prefix) ->
     PrefixSize = byte_size(Prefix),

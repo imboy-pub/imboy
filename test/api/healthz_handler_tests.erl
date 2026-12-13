@@ -230,6 +230,27 @@ version_hidden_from_external_test_() ->
         fun external_peer_gets_hidden_version/0
     ]}.
 
+rollback_contract_on_degraded_loopback_test_() ->
+    {foreach, fun setup/0, fun cleanup/1, [
+        fun rollback_contract_on_degraded_loopback/0
+    ]}.
+
+rollback_contract_on_degraded_loopback() ->
+    meck:expect(pooler, take_member, fun(pgsql, _) -> error_no_members end),
+    meck:new(cowboy_req, [no_link, non_strict]),
+    try
+        meck:expect(cowboy_req, peer, fun(#{peer := Peer}) -> Peer end),
+        meck:expect(cowboy_req, reply, fun(Code, Headers, _Body, _Req) -> {Code, Headers} end),
+        {ok, {503, Local}, _} = healthz_handler:init(#{peer => {{127, 0, 0, 1}, 51000}}, #{}),
+        ?assertEqual(<<"40">>, maps:get(<<"x-imboy-journal-group-control">>, Local)),
+        ?assertEqual(<<"1">>, maps:get(<<"x-imboy-s2c-archive-contract">>, Local)),
+        {ok, {503, External}, _} = healthz_handler:init(#{peer => {{203, 0, 113, 7}, 51001}}, #{}),
+        ?assertNot(maps:is_key(<<"x-imboy-journal-group-control">>, External)),
+        ?assertNot(maps:is_key(<<"x-imboy-s2c-archive-contract">>, External))
+    after
+        meck:unload(cowboy_req)
+    end.
+
 external_peer_gets_hidden_version() ->
     with_conn(fun() ->
         meck:expect(epgsql, equery, fun(_C, _, _) -> {ok, [], []} end),

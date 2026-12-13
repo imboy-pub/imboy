@@ -149,6 +149,7 @@ transfer_ownerships_tx(Conn, Uid) ->
             ok
         end,
         fun(C, ObjectId) ->
+            ok = workspace_ds:prepare_archive_tx(C, ObjectId),
             {ok, _} = elib_pg:execute(
                 C,
                 <<
@@ -180,6 +181,8 @@ transfer_ownerships_tx(Conn, Uid) ->
             ok
         end,
         fun(C, ObjectId) ->
+            ok = channel_admin_revision:prepare_channel_delete_tx(C, ObjectId),
+            ok = channel_ds:stage_deleted_tx(C, ObjectId),
             {ok, _} = elib_pg:execute(
                 C,
                 <<"DELETE FROM public.channel_message WHERE channel_id = $1">>,
@@ -209,6 +212,7 @@ transfer_ownerships_tx(Conn, Uid) ->
 execute_main_tx(Conn, Uid) ->
     ok = deletion_preflight_gate(Uid),
     ok = talk_record_final_gate_tx(Conn, Uid),
+    ok = moment_notice_revision:prepare_author_delete_tx(Conn, Uid),
     %% mcp_client_grant 无用户列：先按用户 client 子查询删除
     {ok, _} = elib_pg:execute(
         Conn,

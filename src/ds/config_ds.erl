@@ -5,7 +5,7 @@
 % config domain service 缩写
 %%%
 
--export([get/1, get/2]).
+-export([get/1, get/2, cached_policy_values/0, warm_policy_values/0]).
 -export([set/2, set/4]).
 -export([aes_encrypt/1]).
 -export([env/1, env/2, env/3]).
@@ -129,6 +129,94 @@ get(Key, Default) ->
         end,
     imboy_cache:memo(Fun, MemoKey, 864000).
 
+-define(POLICY_KEYS, [<<"product_profile">>, <<"capabilities">>, <<"features">>]).
+-define(POLICY_CACHE_KEY, {config5, journal_cs_policy_snapshot_v1}).
+-define(POLICY_REFRESHER, journal_cs_policy_refresher).
+-define(POLICY_REFRESH_BACKOFF_MS, 1000).
+
+%% An authoritative SQL error must never become a cached default.
+-spec warm_policy_values() -> ok | {error, term()}.
+warm_policy_values() ->
+    Loader = fun() ->
+        case load_policy_values() of
+            {ok, _} = Value -> Value;
+            {error, _} = Error -> imboy_cache:uncached(Error)
+        end
+    end,
+    case imboy_cache:memo(Loader, ?POLICY_CACHE_KEY, 864000) of
+        {ok, _} -> ok;
+        {error, _} = Error -> Error
+    end.
+
+-spec cached_policy_values() -> {ok, map()} | {error, policy_snapshot_unavailable}.
+cached_policy_values() ->
+    case imboy_cache:get(?POLICY_CACHE_KEY) of
+        {ok, {ok, Values}} when is_map(Values) -> {ok, Values};
+        _ ->
+            request_policy_refresh(),
+            {error, policy_snapshot_unavailable}
+    end.
+
+%% Never join a PostgreSQL query in the owned request. Registration makes
+%% simultaneous cold requests share one refresh and caps retries on a down DB.
+request_policy_refresh() ->
+    case whereis(?POLICY_REFRESHER) of
+        undefined ->
+            _ = spawn(fun refresh_policy_values/0),
+            ok;
+        _ ->
+            ok
+    end.
+
+refresh_policy_values() ->
+    try register(?POLICY_REFRESHER, self()) of
+        true ->
+            case try_warm_policy_values() of
+                ok -> ok;
+                {error, _} -> receive
+                    after ?POLICY_REFRESH_BACKOFF_MS -> ok
+                    end
+            end
+    catch
+        error:badarg -> ok
+    end.
+
+try_warm_policy_values() ->
+    try
+        warm_policy_values()
+    catch
+        _:_ -> {error, policy_snapshot_unavailable}
+    end.
+
+load_policy_values() ->
+    Sql = <<
+        "SELECT key, decode(encode(decrypt(decode(replace(value,'aes_cbc_',''),'base64'),"
+        " $1,'aes-cbc/pad:pkcs'),'escape'),'base64') AS value FROM public.config WHERE key=ANY($2::text[])"
+    >>,
+    case elib_pg:query(Sql, [env(postgre_aes_key), ?POLICY_KEYS]) of
+        {ok, Rows} -> decode_policy_values(Rows);
+        {error, _} = Error -> Error
+    end.
+
+decode_policy_values(Rows) ->
+    try
+        maps:from_list([
+            {Key, jsone:decode(Value, [{object_format, map}])}
+         || #{<<"key">> := Key, <<"value">> := Value} <- Rows
+        ])
+    of
+        Values when map_size(Values) =:= length(Rows) -> {ok, Values};
+        _ -> {error, invalid_policy_snapshot}
+    catch
+        _:_ -> {error, invalid_policy_snapshot}
+    end.
+
+invalidate_policy_values(Key) ->
+    case lists:member(Key, ?POLICY_KEYS) of
+        true -> imboy_cache:invalidate(?POLICY_CACHE_KEY);
+        false -> ok
+    end.
+
 % config_ds:set(<<"dbc">>, <<"ddd2">>).
 % config_ds:get(<<"dbc">>).
 -spec set(binary(), term()) -> ok.
@@ -187,6 +275,7 @@ save(Key, Data) ->
                     %% sync 进程不可用时 invalidate 返回 {error, sync_unavailable}，
                     %% 不得反转为写失败（f93a842a 引入的回归）。
                     _ = imboy_cache:invalidate(cache_key(Key)),
+                    _ = invalidate_policy_values(Key),
                     ok;
                 {ok, 0} ->
                     {error, config_not_written};
@@ -278,6 +367,7 @@ do_aes_encrypt(Key, Val) ->
             case elib_pg:update(<<"config">>, #{<<"value">> => Cipher}, <<"key = $1">>, [Key]) of
                 {ok, Count} when Count > 0 ->
                     ok = imboy_cache:invalidate(cache_key(Key)),
+                    _ = invalidate_policy_values(Key),
                     Cipher;
                 {ok, 0} ->
                     {error, config_not_written};
