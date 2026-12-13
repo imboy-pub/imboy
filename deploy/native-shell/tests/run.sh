@@ -146,6 +146,10 @@ render_contract)
     grep -q '{listen_ip, {127, 0, 0, 1}}' "$T/out/sys.config"
     grep -q 'ecron' "$T/out/sys.config"
     grep -q '<<"https://web.delivery.test">>' "$T/out/sys.config"
+    grep -q '{imboy_journal, \[' "$T/out/sys.config"
+    grep -q '{mode, single}' "$T/out/sys.config"
+    grep -q '{data_dir, "/var/lib/imboy/journal"}' "$T/out/sys.config"
+    grep -q 'postgres-projector-v1' "$T/out/sys.config"
     ! grep -q 'abc54321' "$T/out/sys.config"
     ;;
 render_reject)
