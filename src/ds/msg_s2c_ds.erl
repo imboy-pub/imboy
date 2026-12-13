@@ -98,7 +98,11 @@ stage_schedule_remind_tx(Conn, RemindId, ToUid, Payload) ->
     Effect = <<"schedule-remind:", (integer_to_binary(RemindId))/binary>>,
     MsgId = deterministic_msg_id(Effect, ToUid),
     CreatedAt = elib_dt:now(),
-    case msg_store_repo:stage_schedule_remind_tx(Conn, MsgId, ToUid, Payload, CreatedAt) of
+    case
+        msg_store_remind_staging_repo:stage_schedule_remind_tx(
+            Conn, MsgId, ToUid, Payload, CreatedAt
+        )
+    of
         {ok, _} ->
             elib_pg:after_commit(Conn, {schedule_remind, MsgId}, fun() ->
                 msg_store_ds:enqueue(<<"s2c">>, MsgId, #{})

@@ -27,7 +27,8 @@
 %% 写入操作
 -export([stage/10]).
 -export([stage/11, stage_with_sequence/11]).
--export([stage_schedule_remind_tx/5]).
+%% Reminder staging lives in msg_store_remind_staging_repo and builds its row here.
+-export([single_staging_row/13]).
 %% W04.b（channel-group-ux v2.2 §6.4）：创建受理通知的同事务 s2c 入队入口。
 -export([stage_s2c_tx/7]).
 -export([stage/12]).
@@ -1328,38 +1329,11 @@ insert_staging_row(Tb, Data2, GenId, MsgId) ->
             {error, Reason}
     end.
 
-%% The reminder terminal state and its durable S2C staging row must commit together.
-stage_schedule_remind_tx(Conn, MsgId, ToId, Payload, CreatedAt) ->
-    Row = single_staging_row(
-        <<"s2c">>,
-        MsgId,
-        <<>>,
-        <<"schedule_remind">>,
-        null,
-        jsone:encode(Payload, [native_utf8]),
-        0,
-        ToId,
-        CreatedAt,
-        CreatedAt,
-        <<>>,
-        elib_dt:to_rfc3339(elib_dt:millisecond(), millisecond, "Z"),
-        null
-    ),
-    {Sql, Params} = elib_pg_sql:insert(tablename(), Row),
-    Match =
-        <<" ON CONFLICT (type,msg_id) DO UPDATE SET id=msg_store_staging.id ",
-            "WHERE msg_store_staging.to_id=EXCLUDED.to_id AND msg_store_staging.action=EXCLUDED.action ",
-            "AND msg_store_staging.payload=EXCLUDED.payload RETURNING id">>,
-    case elib_pg:query(Conn, <<Sql/binary, Match/binary>>, Params) of
-        {ok, [#{<<"id">> := Id}]} -> {ok, Id};
-        {ok, []} -> {error, staging_identity_conflict};
-        {error, _} = Error -> Error
-    end.
-
 %% W04.b（channel-group-ux v2.2 §6.4）：群/频道创建受理的持久 s2c 通知在
 %% 受理事务内 staging（提交前无任何对外可见投递）；提交后的 kick/drain
 %% 与在线 send_next 由调用方（msg_s2c_ds:send_tx）经 elib_pg:after_commit
-%% 注册，镜像 stage_schedule_remind_tx 的链路分工。MsgId 由调用方按
+%% 注册，镜像 msg_store_remind_staging_repo:stage_schedule_remind_tx/5
+%% 的链路分工。MsgId 由调用方按
 %% 逻辑效果身份确定性派生——staging UNIQUE(type,msg_id) 使同效果的意外
 %% 重复入队以 23505 中止而非重复投递（J23.c 固定消息身份）。
 -spec stage_s2c_tx(

@@ -38,7 +38,7 @@ remind_transaction() ->
     meck:new(workspace_resolver, [passthrough, no_link]),
     meck:new(msg_store_ds, [passthrough, no_link]),
     meck:new(message_ds, [passthrough, no_link]),
-    meck:new(msg_store_repo, [passthrough, no_link]),
+    meck:new(msg_store_remind_staging_repo, [passthrough, no_link]),
     meck:new(imboy_journal, [passthrough, no_link]),
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"schedule-test">>}),
     meck:expect(imboy_journal, scheduled_recipient_mutation, fun(_, _, _, hold, _, _) ->
@@ -144,7 +144,7 @@ remind_transaction() ->
         {ok, _} = elib_pg:execute(
             <<"UPDATE group_schedule_remind SET is_sent=false WHERE id=9900002">>, []
         ),
-        meck:expect(msg_store_repo, stage_schedule_remind_tx, fun(_, _, _, _, _) ->
+        meck:expect(msg_store_remind_staging_repo, stage_schedule_remind_tx, fun(_, _, _, _, _) ->
             {error, injected}
         end),
         ?assertEqual(
@@ -154,7 +154,7 @@ remind_transaction() ->
         {ok, [#{<<"is_sent">> := false}]} = elib_pg:query(
             <<"SELECT is_sent FROM group_schedule_remind WHERE id=9900002">>, []
         ),
-        meck:unload(msg_store_repo),
+        meck:unload(msg_store_remind_staging_repo),
         ?assertEqual(
             {written, sent},
             group_schedule_ds:dispatch_remind(9900002, <<"merge_schedule">>, 9900003)
@@ -284,8 +284,8 @@ remind_transaction() ->
             []
         ),
         meck:expect(msg_store_ds, enqueue, fun(_, _, _) -> ok end),
-        meck:new(msg_store_repo, [passthrough, no_link]),
-        meck:expect(msg_store_repo, stage_schedule_remind_tx, fun(C, M, U, P, T) ->
+        meck:new(msg_store_remind_staging_repo, [passthrough, no_link]),
+        meck:expect(msg_store_remind_staging_repo, stage_schedule_remind_tx, fun(C, M, U, P, T) ->
             Staged = meck:passthrough([C, M, U, P, T]),
             Parent ! {staged, self()},
             receive
@@ -445,7 +445,7 @@ remind_transaction() ->
             <<"SELECT count(*) AS n FROM msg_store_staging WHERE action='schedule_remind' AND to_id=9900003">>,
             []
         ),
-        meck:unload(msg_store_repo),
+        meck:unload(msg_store_remind_staging_repo),
         ?assertEqual(
             {written, sent},
             group_schedule_ds:dispatch_remind(9900002, <<"merge_schedule">>, 9900003)
@@ -502,7 +502,7 @@ remind_transaction() ->
                 imboy_journal,
                 msg_journal_s2c_notice,
                 group_schedule_repo,
-                msg_store_repo,
+                msg_store_remind_staging_repo,
                 message_ds,
                 msg_store_ds,
                 workspace_resolver
