@@ -233,11 +233,24 @@ run_archive_mocks(OrgDbId, TestFun) ->
         {elib_pg, [
             {'with_tx', 1, tx_fun()},
             {'query', 3, fun(_Conn, Sql, _Params) ->
-                case norm_sql(Sql) of
-                    <<"UPDATE workspace SET status = 'archived'", _/binary>> ->
-                        {ok, [#{<<"organization_id">> => OrgDbId}]};
-                    _ ->
-                        {ok, []}
+                Norm = norm_sql(Sql),
+                %% cs_pg_journal_workspace:prepare_change_tx/3 first asks
+                %% whether the deployment carries the journal policy column.
+                HasPolicyColumn = binary:match(Norm, <<"journal_cs_policy_guarded">>) =/= nomatch,
+                if
+                    HasPolicyColumn ->
+                        {ok, [#{<<"installed">> => false}]};
+                    true ->
+                        case Norm of
+                            <<"UPDATE workspace SET status = 'archived'", _/binary>> ->
+                                {ok, [#{<<"organization_id">> => OrgDbId}]};
+                            %% workspace_journal_lifecycle:change/3 locks the same
+                            %% row first and only then runs the archive transaction.
+                            <<"SELECT status FROM workspace WHERE id=$1 FOR UPDATE">> ->
+                                {ok, [#{<<"status">> => <<"active">>}]};
+                            _ ->
+                                {ok, []}
+                        end
                 end
             end},
             {'execute', 3, fun(_Conn, _Sql, _Params) -> {ok, 1} end}

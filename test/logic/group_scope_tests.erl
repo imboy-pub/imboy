@@ -351,19 +351,12 @@ edit_checked_rejects_scope_mutation_body() ->
             {error, {400, _}},
             group_logic:edit_checked(?UID, ?GID, #{<<"workspace_id">> => 1})
         ),
-        %% normal fields pass through
-        meck(group_member_ds, [
-            {'find_by_gid_and_uid', 3, fun(_, _, _) ->
-                #{<<"id">> => 1, <<"role">> => 4}
-            end}
-        ]),
+        %% normal fields pass through: edit/3 hands the write and the
+        %% group_edit notice to group_ds:edit_with_notice/3 (covered by the
+        %% group notice transaction suite).
         meck(group_ds, [
             {'exists', 1, fun(_) -> true end},
-            {'update_by_id', 2, fun(_, _) -> {ok, 1} end},
-            {'member_uids', 1, fun(_) -> [] end}
-        ]),
-        meck(msg_s2c_ds, [
-            {'send', 7, fun(_, _, _, _, _, _, _) -> ok end}
+            {'edit_with_notice', 3, fun(_Uid, _Gid, _Data) -> ok end}
         ]),
         ?assertMatch(
             ok, group_logic:edit_checked(?UID, ?GID, #{<<"title">> => <<"new">>})
@@ -371,8 +364,6 @@ edit_checked_rejects_scope_mutation_body() ->
         %% 中段 re-mock 不在 WITH_MECKS 清理清单内，必须显式卸载，
         %% 否则泄漏到后续套件（实测污染 closure 套件的 group_ds 守卫）
         meck_helper:cleanup_mock(group_ds),
-        meck_helper:cleanup_mock(msg_s2c_ds),
-        meck_helper:cleanup_mock(group_member_ds),
         ok
     end.
 

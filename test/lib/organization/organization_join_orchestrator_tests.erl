@@ -51,6 +51,9 @@ default_mocks() ->
             end}
         ]},
         {workspace_member_repo, [
+            %% 成员修订先锁工作区的频道成员作用域；本工作区无 journal feed
+            %% （返回 false），因此不做修订准备，直接走 upsert。
+            {'lock_channel_membership_scope_tx', 2, fun(fake_conn, ?WS_ID) -> {ok, false} end},
             {'upsert_active_tx', 5, fun(fake_conn, _W, _U, _R, _B) ->
                 record_event(upsert_ws_member),
                 {ok, changed, #{}}
@@ -75,8 +78,10 @@ default_mocks() ->
                 {ok, 1}
             end}
         ]},
-        {channel_subscription_repo, [
-            {'upsert_active', 3, fun(fake_conn, CId, _U) ->
+        {channel_subscription_ds, [
+            %% 订阅先准备 journal audience 修订（由 channel_subscription_ds
+            %% 套件覆盖）；编排层只关心四级落地顺序。
+            {'activate_tx', 3, fun(fake_conn, CId, _U) ->
                 record_event({subscribe_channel, CId}),
                 {ok, true}
             end}
@@ -172,8 +177,8 @@ join_tx_idempotent_replay_test_() ->
                         {ok, 0}
                     end}
                 ]},
-                {channel_subscription_repo, [
-                    {'upsert_active', 3, fun(_C, _Ch, _U) ->
+                {channel_subscription_ds, [
+                    {'activate_tx', 3, fun(_C, _Ch, _U) ->
                         record_event(subscribe_channel),
                         {ok, false}
                     end}

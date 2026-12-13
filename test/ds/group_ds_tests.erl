@@ -47,13 +47,18 @@ authorize_group_history_returns_finite_sequence_snapshot_test_() ->
                 ?assertNotEqual(nomatch, binary:match(Sql, <<"public.msg_store_seq">>)),
                 ?assertNotEqual(nomatch, binary:match(Sql, <<"LEFT JOIN">>)),
                 ?assertNotEqual(nomatch, binary:match(Sql, <<"COALESCE">>)),
-                ?assertNotEqual(nomatch, binary:match(Sql, <<"mss.seq >= gmg.start_seq">>)),
+                %% The store sequence is compared with the tenure floor, not
+                %% with the PostgreSQL generation start.
+                ?assertNotEqual(
+                    nomatch, binary:match(Sql, <<"mss.seq >= history_window.start_seq">>)
+                ),
                 {ok, [
                     #{
                         <<"generation_no">> => 2,
                         <<"start_seq">> => 481,
                         <<"end_seq">> => 900,
-                        <<"journal_epoch">> => 0
+                        <<"journal_epoch">> => 0,
+                        <<"journal_member_version">> => 1
                     }
                 ]}
             end}
@@ -76,7 +81,8 @@ authorize_group_history_allows_empty_current_generation_test_() ->
                         <<"generation_no">> => 1,
                         <<"start_seq">> => 1,
                         <<"end_seq">> => 0,
-                        <<"journal_epoch">> => 0
+                        <<"journal_epoch">> => 0,
+                        <<"journal_member_version">> => 1
                     }
                 ]}
             end}
