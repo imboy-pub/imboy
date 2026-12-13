@@ -1,13 +1,21 @@
 -module(msg_journal_s2c_device_ack).
 -moduledoc "Persist exact S2C WAL receipts with the authenticated device lease.".
 
--export([projected_delete/1, reserved/1, client_ack/3, batch_ack/2]).
+-export([projected_delete/1, http_recheck_required/2, reserved/1, client_ack/3, batch_ack/2]).
 
 -spec projected_delete(term()) -> boolean().
 projected_delete(#{<<"id">> := <<"s2c-", _:32/binary>>, <<"action">> := Action}) ->
     lists:member(Action, [<<"C2C_DEL_EVERYONE">>, <<"C2G_DEL_EVERYONE">>, <<"C2G_DEL_FOR_ME">>]);
 projected_delete(_) ->
     false.
+
+%% HTTP rechecks the device receipt checkpoint before returning PG deletes:
+%% only for an authenticated device whose page holds a projected delete.
+-spec http_recheck_required(binary(), [term()]) -> boolean().
+http_recheck_required(<<>>, _Rows) ->
+    false;
+http_recheck_required(_Did, Rows) ->
+    lists:any(fun projected_delete/1, Rows).
 
 -spec reserved(term()) -> boolean().
 reserved(<<"s2cdel:", _/binary>>) -> true;

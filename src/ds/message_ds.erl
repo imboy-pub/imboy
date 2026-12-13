@@ -735,15 +735,12 @@ check_and_notify_offline_msgs(Uid, DID) ->
         C2GMsgs
     ),
     S2CCount = length(S2CMsgs),
-    % ?DEBUG_LOG([<<"Offline msgs for Uid ">>, Uid,
-    %             <<": C2C=">>, C2CCount, <<", C2G=">>, C2GCount, <<", S2C=">>, S2CCount]),
     % 处理各类型离线消息，收集是否需要发送pull通知
     {NeedPull1, NeedPull2, NeedPull3} = {
         handle_offline_msgs(Uid, DID, <<"C2C">>, C2CMsgs, C2CCount, Threshold),
         C2GAuthorityPending orelse C2GNeedsPull orelse
             handle_offline_msgs(Uid, DID, <<"C2G">>, C2GMsgs, C2GCount, Threshold),
-        %% HTTP rechecks the device receipt checkpoint before returning PG deletes.
-        (DID =/= <<>> andalso lists:any(fun msg_journal_s2c_device_ack:projected_delete/1, S2CMsgs)) orelse
+        msg_journal_s2c_device_ack:http_recheck_required(DID, S2CMsgs) orelse
             handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, S2CCount, Threshold)
     },
 
