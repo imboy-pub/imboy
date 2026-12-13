@@ -24,7 +24,20 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     group_event_subscription_tests,
     msg_journal_auth_lease_tests,
     msg_journal_ws_session_tests,
-    msg_journal_c2c_delivery_tests
+    msg_journal_c2c_delivery_tests,
+    %% BE-CORE-RELIABILITY #188 (BE-01): supervision/lifecycle matrix on
+    %% real supervisor modules with injectable synthetic children, plus the
+    %% pre-existing static msg_store_sup_tests and dynamic
+    %% imboy_plugin_sup_tests suites. No PostgreSQL required.
+    msg_store_sup_tests,
+    imboy_plugin_sup_tests,
+    be01_supervision_lifecycle_tests,
+    be01_supervision_shutdown_tests,
+    %% BE-CORE-RELIABILITY #188 (BE-06): table-driven authorization
+    %% fail-closed negative matrix (HTTP middleware / WS handshake / WS
+    %% journal actions / membership gates × token & identity states), with
+    %% zero-side-effect assertions. No PostgreSQL required.
+    be06_authorization_negative_matrix_tests
   ], case eunit:test(Tests, [verbose]) of ok -> halt(0); _ -> halt(1) end.' \
   2>&1 | tee "$log_file"
 
