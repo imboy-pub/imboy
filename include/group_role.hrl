@@ -48,3 +48,13 @@
 
 %% 检查是否为群主
 -define(IS_OWNER_ROLE(Role), (Role =:= ?ROLE_OWNER)).
+
+%% Compare moderation privileges independently of the persisted role number.
+-define(GROUP_ROLE_RANK(Role), (case (Role) of
+    ?ROLE_MEMBER -> 1;
+    ?ROLE_GUEST -> 2;
+    ?ROLE_ADMIN -> 3;
+    ?ROLE_VICE_OWNER -> 4;
+    ?ROLE_OWNER -> 5;
+    _ -> 0
+end)).

@@ -12,6 +12,7 @@
 -export([face2face_save/3]).
 -export([dissolve_group/4]).
 -export([dissolve_by_org_manager/3]).
+-export([dissolve_by_admin/2]).
 
 -export([member_uids/1]).
 -export([member_uids_strict/1]).
@@ -40,7 +41,10 @@
 -export([load_aggregate/1, save_aggregate/1]).
 
 -include("cache.hrl").
+-include("group_role.hrl").
 -include("log.hrl").
+
+-export([edit_with_notice/3, edit_by_admin/3, stage_external_edit_notice_tx/2]).
 
 -define(GROUP_CACHE_KEY(Gid), {group, Gid}).
 
@@ -524,7 +528,8 @@ face2face_save(Code, Gid, Uid) ->
 
 %% @doc 解散群组（完整事务版本）
 %% @return ok | {error, Reason}
--spec dissolve_group(integer(), integer(), integer(), map()) -> ok | {error, binary()}.
+-spec dissolve_group(integer(), integer(), integer(), map()) ->
+    ok | {error, binary() | unavailable}.
 dissolve_group(Uid, _Gid, OwnerUid, _G) when Uid =/= OwnerUid ->
     {error, <<"只有拥有者才能够解散该群，或者群已解散"/utf8>>};
 dissolve_group(Uid, Gid, _, G) ->
@@ -535,9 +540,37 @@ dissolve_group(Uid, Gid, _, G) ->
 %% 判定与删除同一事务、同一 Conn，撤权与解散无法交错，「先判定后写入」的
 %% 角色变更窗口关闭。事务语义与群主路径完全一致
 %% （归档写守卫 / E2EE 世代关闭 / group_log 审计 / 消息保留）。
--spec dissolve_by_org_manager(integer(), integer(), map()) -> ok | {error, binary()}.
+-spec dissolve_by_org_manager(integer(), integer(), map()) -> ok | {error, binary() | unavailable}.
 dissolve_by_org_manager(Uid, Gid, G) ->
     do_dissolve(Uid, Gid, G, org_manager).
+
+%% Caller has already checked groups:delete and bound Admin to the session.
+-spec dissolve_by_admin(pos_integer(), pos_integer()) -> ok | {error, term()}.
+dissolve_by_admin(Gid, Admin) when is_integer(Gid), Gid > 0, is_integer(Admin), Admin > 0 ->
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            ok = workspace_guard:abort_on_error(
+                workspace_guard:ensure_writable_tx(Conn, {group, Gid})
+            ),
+            ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+            ok = workspace_guard:abort_on_error(
+                micro_community_binding_ds:guard_group_tx(Conn, Gid)
+            ),
+            case msg_journal_c2g_cutover_repo:dissolution_epoch_tx(Conn, Gid) of
+                unowned ->
+                    group_repo:update_by_id_tx(Conn, Gid, #{<<"status">> => -1});
+                {ok, Epoch} ->
+                    submit_journal_dissolution(Gid, Epoch, Admin)
+            end
+        end)
+    of
+        {ok, _} -> ok;
+        {rollback, unavailable} -> {error, unavailable};
+        {rollback, Reason} -> {error, Reason};
+        {error, _} = Error -> Error
+    end;
+dissolve_by_admin(_, _) ->
+    {error, invalid_admin_dissolution}.
 
 %% 事务内授权判定（R3-5）。失败以 abort_tx 标记上抛，由 with_tx 归一后
 %% 在下方 case 中映射回既有稳定文案（不区分「非群主」与「非 org 管理者」）。
@@ -555,11 +588,8 @@ ensure_dissolve_authz_tx(org_manager, Conn, Gid, Uid) ->
     end.
 
 -spec do_dissolve(integer(), integer(), map(), owner | org_manager) ->
-    ok | {error, binary()}.
+    ok | {error, binary() | unavailable}.
 do_dissolve(Uid, Gid, G, Authz) ->
-    Now = elib_dt:now(),
-    {ok, Body} = jsone_encode:encode(G, [native_utf8]),
-
     case
         elib_pg:with_tx(fun(Conn) ->
             %% R3-5 授权判定（同事务、同 Conn）：群主路径已在函数头按
@@ -577,92 +607,17 @@ do_dissolve(Uid, Gid, G, Authz) ->
             ok = workspace_guard:abort_on_error(
                 micro_community_binding_ds:guard_group_tx(Conn, Gid)
             ),
-            %% 解散会删除全部成员；先在同一 conv_seq 锁下关闭所有 open 世代，
-            %% 防止 generation 残留继续授权历史或破坏 append-only 审计语义。
-            ok = group_member_ds:close_group_history_generations(Conn, Gid, <<"dissolve">>),
-            % 添加群日志
-            case
-                group_log_repo:add(
-                    Conn,
-                    #{
-                        type => 101,
-                        option_uid => Uid,
-                        group_id => Gid,
-                        body => Body,
-                        created_at => Now
-                    }
-                )
-            of
-                {ok, _} ->
-                    ok;
-                {error, LogReason} ->
-                    %% R3-6：解散是不可恢复操作，审计行缺失等于不可追溯——
-                    %% 与"业务数据不物理删除"同级，必须整体回滚而不是留痕后继续。
-                    throw({abort_tx, {group_log_add_failed, Gid, Uid, LogReason}})
-            end,
-
-            % 删除群组
-            Tb = group_repo:tablename(),
-            Sql = <<"DELETE FROM ", Tb/binary, " WHERE id = $1">>,
-            {ok, _} = elib_pg:execute(Conn, Sql, [Gid]),
-
-            %% Q05/F07：接收者快照与成员审计同源——事务内、DELETE 成员前
-            %% 读取（member_uids 的 1 小时缓存不再参与投递判定，消除
-            %% stale 缓存多收与缓存折空漏发两个窗口）。
-            MemberRows =
-                case group_member_repo:list_by_gid_tx(Conn, Gid, <<"*">>, 1_000_000) of
-                    {ok, Rows} ->
-                        Rows;
-                    {error, Reason} ->
-                        %% R3-6：成员列表读失败不能当"没有成员"放过——
-                        %% 那会删掉群却一条成员审计都不写。
-                        throw({abort_tx, {group_member_list_failed, Gid, Reason}})
-                end,
-
-            % 批量添加成员日志
-            case MemberRows of
-                [] ->
-                    ok;
-                Li ->
-                    MemberLogs = [
-                        #{
-                            type => 201,
-                            option_uid => Uid,
-                            group_id => Gid,
-                            body =>
-                                case jsone_encode:encode(V, [native_utf8]) of
-                                    {ok, Encoded} -> Encoded;
-                                    _ -> <<>>
-                                end,
-                            created_at => Now
-                        }
-                     || V <- Li
-                    ],
-                    case group_log_repo:batch_add(Conn, MemberLogs) of
-                        {ok, _} ->
-                            ok;
-                        {error, BatchReason} ->
-                            %% R3-6：同 101 审计——成员变更审计缺失即回滚
-                            throw(
-                                {abort_tx, {group_log_batch_add_failed, Gid, BatchReason}}
-                            )
-                    end
-            end,
-
-            % 删除群成员
-            Tb2 = group_member_repo:tablename(),
-            Sql2 = <<"DELETE FROM ", Tb2/binary, " WHERE group_id = $1">>,
-            {ok, _} = elib_pg:execute(Conn, Sql2, [Gid]),
-
-            %% W04.b（channel-group-ux v2.2 §6.4/J24.b）：同事务置位创建回执
-            %% 删除标识——同键重放不泄露内容、不复活对象；receipt 保留已受理
-            %% 事实（不把错误改为首次创建）。无回执行时为合法 no-op。
-            ok = mark_create_receipts_deleted(Conn, Gid),
-
-            %% 事务成功后按本快照直发解散通知（接收者列表提交给外层 case）
-            {ok, [maps:get(<<"user_id">>, V) || V <- MemberRows]}
+            case msg_journal_c2g_cutover_repo:dissolution_epoch_tx(Conn, Gid) of
+                unowned ->
+                    dissolve_pg_tx(Conn, Uid, Gid, G);
+                {ok, Epoch} ->
+                    ok = verify_journal_dissolve_owner(Conn, Gid, Uid, Authz),
+                    submit_journal_dissolution(Gid, Epoch, Uid)
+            end
         end)
     of
+        {ok, journal_dissolution} ->
+            ok;
         {ok, ToUidLi} ->
             % 清除缓存
             dissolve(Gid),
@@ -683,6 +638,8 @@ do_dissolve(Uid, Gid, G, Authz) ->
         {error, {980, _ArchivedMsg} = Archived} ->
             %% T7 收口：归档拒绝（稳定错误码 980）原样透传，不吞成通用失败
             {error, Archived};
+        {rollback, unavailable} ->
+            {error, unavailable};
         {error, dissolve_org_manager_forbidden} ->
             %% R3-5：与群主路径同一拒绝文案（不区分「非群主」与「非 org
             %% 管理者」，不泄露群/组织存在性）
@@ -693,6 +650,123 @@ do_dissolve(Uid, Gid, G, Authz) ->
         Err ->
             ?ERROR_LOG([dissolve_group_tx_failed, Gid, Uid, Err]),
             {error, <<"解散群组失败"/utf8>>}
+    end.
+
+dissolve_pg_tx(Conn, Uid, Gid, G) ->
+    Now = elib_dt:now(),
+    {ok, Body} = jsone_encode:encode(G, [native_utf8]),
+    %% 解散会删除全部成员；先在同一 conv_seq 锁下关闭所有 open 世代，
+    %% 防止 generation 残留继续授权历史或破坏 append-only 审计语义。
+    ok = group_member_ds:close_group_history_generations(Conn, Gid, <<"dissolve">>),
+    % 添加群日志
+    case
+        group_log_repo:add(
+            Conn,
+            #{
+                type => 101,
+                option_uid => Uid,
+                group_id => Gid,
+                body => Body,
+                created_at => Now
+            }
+        )
+    of
+        {ok, _} ->
+            ok;
+        {error, LogReason} ->
+            %% R3-6：解散是不可恢复操作，审计行缺失等于不可追溯——
+            %% 与"业务数据不物理删除"同级，必须整体回滚而不是留痕后继续。
+            throw({abort_tx, {group_log_add_failed, Gid, Uid, LogReason}})
+    end,
+
+    % 删除群组
+    Tb = group_repo:tablename(),
+    Sql = <<"DELETE FROM ", Tb/binary, " WHERE id = $1">>,
+    {ok, _} = elib_pg:execute(Conn, Sql, [Gid]),
+
+    %% Q05/F07：接收者快照与成员审计同源——事务内、DELETE 成员前
+    %% 读取（member_uids 的 1 小时缓存不再参与投递判定，消除
+    %% stale 缓存多收与缓存折空漏发两个窗口）。
+    MemberRows =
+        case group_member_repo:list_by_gid_tx(Conn, Gid, <<"*">>, 1_000_000) of
+            {ok, Rows} ->
+                Rows;
+            {error, Reason} ->
+                %% R3-6：成员列表读失败不能当"没有成员"放过——
+                %% 那会删掉群却一条成员审计都不写。
+                throw({abort_tx, {group_member_list_failed, Gid, Reason}})
+        end,
+
+    % 批量添加成员日志
+    case MemberRows of
+        [] ->
+            ok;
+        Li ->
+            MemberLogs = [
+                #{
+                    type => 201,
+                    option_uid => Uid,
+                    group_id => Gid,
+                    body =>
+                        case jsone_encode:encode(V, [native_utf8]) of
+                            {ok, Encoded} -> Encoded;
+                            _ -> <<>>
+                        end,
+                    created_at => Now
+                }
+             || V <- Li
+            ],
+            case group_log_repo:batch_add(Conn, MemberLogs) of
+                {ok, _} ->
+                    ok;
+                {error, BatchReason} ->
+                    %% R3-6：同 101 审计——成员变更审计缺失即回滚
+                    throw(
+                        {abort_tx, {group_log_batch_add_failed, Gid, BatchReason}}
+                    )
+            end
+    end,
+
+    % 删除群成员
+    Tb2 = group_member_repo:tablename(),
+    Sql2 = <<"DELETE FROM ", Tb2/binary, " WHERE group_id = $1">>,
+    {ok, _} = elib_pg:execute(Conn, Sql2, [Gid]),
+
+    %% W04.b（channel-group-ux v2.2 §6.4/J24.b）：同事务置位创建回执
+    %% 删除标识——同键重放不泄露内容、不复活对象；receipt 保留已受理
+    %% 事实（不把错误改为首次创建）。无回执行时为合法 no-op。
+    ok = mark_create_receipts_deleted(Conn, Gid),
+
+    %% 事务成功后按本快照直发解散通知（接收者列表提交给外层 case）
+    {ok, [maps:get(<<"user_id">>, V) || V <- MemberRows]}.
+
+verify_journal_dissolve_owner(Conn, Gid, Uid, owner) ->
+    Sql = <<"SELECT owner_uid FROM public.\"group\" WHERE id=$1 AND status IN (1,-1)">>,
+    case elib_pg:query(Conn, Sql, [Gid]) of
+        {ok, [#{<<"owner_uid">> := Uid}]} -> ok;
+        {ok, _} -> elib_pg:abort({abort_tx, dissolve_org_manager_forbidden});
+        {error, _} -> elib_pg:abort({rollback, unavailable})
+    end;
+verify_journal_dissolve_owner(_, _, _, org_manager) ->
+    ok.
+
+%% Authorization holds the group lock until the bounded Ra call returns.
+%% That transaction does not mutate a Journal-owned group in PostgreSQL.
+submit_journal_dissolution(Gid, Epoch, Uid) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            try imboy_journal:dissolve_group(Tenant, Gid, Epoch, Uid, Timeout) of
+                {ok, {ok, Status, _, _, _}, _} when Status =:= committed; Status =:= duplicate ->
+                    {ok, journal_dissolution};
+                _ ->
+                    elib_pg:abort({rollback, unavailable})
+            catch
+                error:undef -> elib_pg:abort({rollback, unavailable});
+                exit:_ -> elib_pg:abort({rollback, unavailable})
+            end;
+        _ ->
+            elib_pg:abort({rollback, unavailable})
     end.
 
 %% W04.b（channel-group-ux v2.2 §6.4/J24.b）：解散事务内标记该群的创建
@@ -726,7 +800,11 @@ list_by_ids(Ids, Column) -> group_repo:list_by_ids(Ids, Column).
 page(Page, Size, Where, OrderBy) -> group_repo:page(Page, Size, Where, OrderBy).
 
 -spec update(map()) -> {ok, non_neg_integer()} | {error, any()}.
-update(Data) -> group_repo:update(Data).
+update(Data) ->
+    case group_repo:update(Data) of
+        {rollback, Reason} -> {error, Reason};
+        Result -> Result
+    end.
 
 %% @doc 统计用户拥有的有效群组数
 %% @return 群组数量
@@ -748,9 +826,144 @@ exists(Gid) ->
 update_by_id(Gid, Data) ->
     %% T7 归档写守卫（P0 收口）：群资料更新（edit/set_e2ee_mode 共用本入口）
     %% 与守卫同事务（{group, Gid} → workspace 行锁）；personal 群直通。
-    workspace_guard:write_tx({group, Gid}, fun(Conn) ->
-        group_repo:update_by_id_tx(Conn, Gid, Data)
-    end).
+    case
+        workspace_guard:write_tx({group, Gid}, fun(Conn) ->
+            group_repo:update_by_id_tx(Conn, Gid, Data)
+        end)
+    of
+        {rollback, unavailable} -> {error, unavailable};
+        Result -> Result
+    end.
+
+-spec edit_with_notice(pos_integer(), pos_integer(), map()) -> {ok, map()} | {error, term()}.
+edit_with_notice(Uid, Gid, Data) ->
+    edit_notice_transaction(Gid, fun(Conn) -> stage_group_edit(Conn, Uid, Gid, Data) end).
+
+%% Caller verifies groups:update and binds Admin to the authenticated session.
+-spec edit_by_admin(pos_integer(), pos_integer(), map()) -> {ok, map()} | {error, term()}.
+edit_by_admin(Admin, Gid, Data) when is_integer(Admin), Admin > 0, is_integer(Gid), Gid > 0 ->
+    edit_notice_transaction(Gid, fun(Conn) ->
+        case group_notice_repo:edit_members_tx(Conn, Gid, 0) of
+            {ok, Members} -> write_group_edit(Conn, 0, Gid, Data, Members);
+            {error, _} = Error -> Error
+        end
+    end);
+edit_by_admin(_, _, _) ->
+    {error, invalid_admin_group_edit}.
+
+edit_notice_transaction(Gid, Work) ->
+    case
+        workspace_guard:write_tx({group, Gid}, fun(Conn) ->
+            ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+            Work(Conn)
+        end)
+    of
+        {rollback, Reason} -> {error, Reason};
+        {error, {after_commit_failed, {ok, _} = Committed, _}} -> Committed;
+        Result -> Result
+    end.
+
+stage_group_edit(Conn, Uid, Gid, Data) ->
+    case group_notice_repo:edit_members_tx(Conn, Gid, Uid) of
+        {ok, Members} ->
+            case
+                [
+                    {Epoch, Version}
+                 || #{
+                        <<"user_id">> := Actor,
+                        <<"role">> := Role,
+                        <<"journal_epoch">> := Epoch,
+                        <<"journal_member_version">> := Version
+                    } <- Members,
+                    Actor =:= Uid,
+                    ?IS_OWNER_OR_VICE_OWNER(Role)
+                ]
+            of
+                [{Epoch, Version}] ->
+                    case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch, Version) of
+                        ok -> write_group_edit(Conn, Uid, Gid, Data, Members);
+                        {error, _} = Error -> Error
+                    end;
+                [] ->
+                    {error, <<"只有群主或副群主才能修改群信息"/utf8>>}
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+write_group_edit(Conn, Uid, Gid, Data, Members) ->
+    Updated = (maps:without([group_edit_revision, <<"group_edit_revision">>], Data))#{
+        updated_at => elib_dt:now()
+    },
+    case group_repo:update_by_id_tx(Conn, Gid, Updated) of
+        {ok, 1} ->
+            {Revision, Payload} = group_edit_snapshot(Conn, Gid),
+            case
+                maps:with(
+                    [title, avatar, introduction, <<"title">>, <<"avatar">>, <<"introduction">>],
+                    Updated
+                )
+            of
+                #{} = Fields when map_size(Fields) =:= 0 -> {ok, Payload};
+                _ -> stage_group_edit_snapshot(Conn, Uid, Members, Payload, Revision)
+            end;
+        {ok, 0} ->
+            {error, group_not_found};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% The enclosing OA transaction already holds the group lock and authorized the write.
+-spec stage_external_edit_notice_tx(pid(), pos_integer()) -> ok.
+stage_external_edit_notice_tx(Conn, Gid) ->
+    Members = group_edit_value(group_notice_repo:edit_members_tx(Conn, Gid, 0)),
+    {Revision, Payload} = group_edit_snapshot(Conn, Gid),
+    {ok, _} = stage_group_edit_snapshot(Conn, 0, Members, Payload, Revision),
+    ok.
+
+group_edit_snapshot(Conn, Gid) ->
+    #{<<"group_edit_revision">> := Revision} =
+        Snapshot =
+        group_edit_value(group_repo:editable_snapshot_tx(Conn, Gid)),
+    {Revision, Snapshot#{
+        <<"gid">> => Gid, <<"group_edit_revision">> => integer_to_binary(Revision)
+    }}.
+
+stage_group_edit_snapshot(Conn, Uid, Members, Payload, Revision) when Revision > 0 ->
+    Key = integer_to_binary(Revision),
+    Recipients = [
+        {Member, #{
+            <<"notice_member_generation">> => Generation + Version - 1,
+            <<"group_edit_epoch">> => Epoch,
+            <<"group_edit_member_version">> => Version,
+            <<"group_edit_standalone">> => Personal andalso Epoch > 0
+        }}
+     || #{
+            <<"user_id">> := Member,
+            <<"generation_no">> := Generation,
+            <<"journal_epoch">> := Epoch,
+            <<"journal_member_version">> := Version,
+            <<"personal_unbound">> := Personal
+        } <- Members
+    ],
+    case
+        msg_s2c_ds:send_tx(
+            Conn,
+            Uid,
+            Recipients,
+            <<"group_edit">>,
+            Payload,
+            <<"group-edit:", Key/binary>>
+        )
+    of
+        ok -> {ok, Payload};
+        {error, Reason} -> throw({abort_tx, Reason})
+    end;
+stage_group_edit_snapshot(_, _, _, _, _) ->
+    throw({abort_tx, group_edit_revision_unavailable}).
+
+group_edit_value({ok, Value}) -> Value;
+group_edit_value({error, Reason}) -> throw({abort_tx, Reason}).
 
 %% @doc 插入群组记录
 %% @return {ok, _} | {error, Reason}
@@ -920,7 +1133,8 @@ load_aggregate(Gid) ->
 
 %% @doc 保存群组聚合根：聚合状态 → group 更新行 → group_repo:update。
 %% DS 层经 Repo 落库，不直调 elib_pg。
--spec save_aggregate(group_agg:t()) -> {ok, non_neg_integer()} | {error, any()}.
+-spec save_aggregate(group_agg:t()) ->
+    {ok, non_neg_integer()} | {error, any()} | {rollback, term()}.
 save_aggregate(Agg) ->
     group_repo:update(agg_to_row(Agg)).
 

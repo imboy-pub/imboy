@@ -125,40 +125,20 @@ do_create_schedule(
     },
 
     % 插入日程
-    case normalize_write_result(group_schedule_ds:insert_schedule(ScheduleData)) of
-        {ok, _ScheduleDbId, #{<<"id">> := ScheduleDbId}} ->
-            finish_created_schedule(ScheduleData, ScheduleDbId, ParticipantIds);
+    case normalize_write_result(group_schedule_ds:insert_schedule(ScheduleData, ParticipantIds)) of
+        {ok, _ScheduleDbId, #{<<"id">> := ScheduleDbId, reminder_count := ReminderCount}} ->
+            publish_created_schedule(ScheduleData, ScheduleDbId, ReminderCount);
         {error, Reason} ->
             {error, Reason}
     end.
 
-finish_created_schedule(Data, ScheduleDbId, ParticipantIds) ->
-    ScheduleId = maps:get(schedule_id, Data),
-    CreatorId = maps:get(creator_id, Data),
-    Now = maps:get(created_at, Data),
-    CreatorParticipant = #{
-        schedule_id => ScheduleId,
-        user_id => CreatorId,
-        status => 1,
-        created_at => Now,
-        updated_at => Now
-    },
-    _ = group_schedule_ds:insert_participant(CreatorParticipant),
-    insert_participants(ScheduleId, ParticipantIds, Now),
-    schedule_reminders(
-        ScheduleId,
-        maps:get(start_at, Data),
-        maps:get(remind_before, Data),
-        ParticipantIds ++ [CreatorId]
-    ),
-    publish_created_schedule(Data, ScheduleDbId).
-
-publish_created_schedule(Data, ScheduleDbId) ->
+publish_created_schedule(Data, ScheduleDbId, ReminderCount) ->
     GroupId = maps:get(group_id, Data),
     CreatorId = maps:get(creator_id, Data),
     ScheduleId = maps:get(schedule_id, Data),
     Title = maps:get(title, Data),
     Result = #{schedule_id => ScheduleId, id => ScheduleDbId},
+    WithReminder = register_created_reminders(ScheduleId, ReminderCount, Result),
     Payload = #{
         <<"id">> => integer_to_binary(ScheduleDbId),
         <<"group_id">> => integer_to_binary(GroupId),
@@ -178,8 +158,20 @@ publish_created_schedule(Data, ScheduleDbId) ->
             Payload
         )
     of
-        {ok, Message} -> {ok, Result#{chat_message => Message}};
-        {error, _} -> {ok, Result#{message_status => <<"failed">>}}
+        {ok, Message} -> {ok, WithReminder#{chat_message => Message}};
+        {error, _} -> {ok, WithReminder#{message_status => <<"failed">>}}
+    end.
+
+register_created_reminders(_, 0, Result) ->
+    Result;
+register_created_reminders(Id, _, Result) ->
+    try msg_journal_s2c_notice:register_scheduled_reminders(Id) of
+        ok -> Result#{reminder_registration => <<"registered">>};
+        pending -> Result#{reminder_registration => <<"pending">>}
+    catch
+        Class:Reason ->
+            ?WARN_LOG({schedule_reminder_registration_pending, Id, Class, Reason}),
+            Result#{reminder_registration => <<"pending">>}
     end.
 
 %% @doc 更新群组日程
@@ -562,14 +554,17 @@ validate_schedule_participants(GroupId, ParticipantIds) ->
 %% ===================================================================
 
 %% @doc 处理待发送的提醒
--spec process_reminders() -> {ok, non_neg_integer()}.
+-spec process_reminders() -> {ok, non_neg_integer()} | {error, term()}.
 process_reminders() ->
     case group_schedule_ds:list_pending_reminds() of
         {ok, []} ->
             {ok, 0};
         {ok, Reminds} ->
             Count = process_remind_list(Reminds, 0),
-            {ok, Count}
+            {ok, Count};
+        {error, Reason} = Error ->
+            ?WARN_LOG({schedule_remind_scan_failed, Reason}),
+            Error
     end.
 
 %% @doc 处理提醒列表
@@ -601,42 +596,6 @@ process_remind_list([Remind | Rest], Acc) ->
             process_remind_list(Rest, Acc)
     end.
 
-%% @doc 安排提醒
--spec schedule_reminders(binary(), binary(), integer() | undefined, [integer()]) -> ok.
-schedule_reminders(ScheduleId, StartAt, RemindBefore, UserIds) ->
-    case RemindBefore of
-        undefined ->
-            ok;
-        0 ->
-            ok;
-        _ ->
-            NowTs = elib_dt:rfc3339_to(elib_dt:now()),
-            StartTs = elib_dt:rfc3339_to(StartAt),
-            RemindTs = StartTs - (RemindBefore * 60 * 1000),
-
-            % 只为未来的日程创建提醒
-            case is_integer(NowTs) andalso RemindTs > NowTs of
-                true ->
-                    RemindAt = elib_dt:to_rfc3339(RemindTs),
-                    create_remind_records(ScheduleId, UserIds, RemindAt);
-                false ->
-                    ok
-            end
-    end.
-
-%% @doc 创建提醒记录
-create_remind_records(_ScheduleId, [], _RemindAt) ->
-    ok;
-create_remind_records(ScheduleId, [UserId | Rest], RemindAt) ->
-    RemindData = #{
-        schedule_id => ScheduleId,
-        user_id => UserId,
-        remind_at => RemindAt,
-        is_sent => false
-    },
-    _ = group_schedule_ds:insert_remind(RemindData),
-    create_remind_records(ScheduleId, Rest, RemindAt).
-
 %% @doc 根据数据库主键 ID 查询日程的对外 schedule_id 字段
 %% 用于将数字主键（客户端可能传入）转换为标准 schedule_id（sched_xxx 格式）
 -spec get_schedule_id_by_pk(integer()) -> #{binary() => binary()} | undefined | {error, term()}.
@@ -654,21 +613,6 @@ normalize_write_result({error, {?ERR_WORKSPACE_ARCHIVED, _Msg}}) ->
     {error, ?ERR_WORKSPACE_ARCHIVED};
 normalize_write_result(Other) ->
     Other.
-
-%% @doc 插入参与人列表
-insert_participants(_ScheduleId, [], _Now) ->
-    ok;
-insert_participants(ScheduleId, [UserId | Rest], Now) ->
-    ParticipantData = #{
-        schedule_id => ScheduleId,
-        user_id => UserId,
-        % 待确认
-        status => 0,
-        created_at => Now,
-        updated_at => Now
-    },
-    _ = group_schedule_ds:insert_participant(ParticipantData),
-    insert_participants(ScheduleId, Rest, Now).
 
 %% @doc 生成日程ID
 generate_schedule_id() ->

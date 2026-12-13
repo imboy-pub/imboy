@@ -62,9 +62,9 @@ scope_test(Conn) ->
     reset(Conn),
     ?assertEqual(
         {ok, [
-            #{<<"channel_id">> => 20},
-            #{<<"channel_id">> => 21},
-            #{<<"channel_id">> => 22}
+            #{<<"channel_id">> => 20, <<"admin_removed">> => true},
+            #{<<"channel_id">> => 21, <<"admin_removed">> => false},
+            #{<<"channel_id">> => 22, <<"admin_removed">> => true}
         ]},
         workspace_member_repo:remove_channels_tx(Conn, 10, 2)
     ),

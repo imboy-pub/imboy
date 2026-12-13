@@ -132,7 +132,7 @@ detail_read(Req0, Gid2, Uid, IncludeSendPermission) ->
     GroupCols =
         <<
             "id,type,join_limit,content_limit,owner_uid,creator_uid,member_max,member_count,introduction,avatar,title,"
-            "status,scope,workspace_id,e2ee_mode,updated_at,created_at"
+            "status,scope,workspace_id,e2ee_mode,updated_at,created_at,group_edit_revision"
         >>,
     case group_logic:find_by_id(Gid2, GroupCols) of
         {error, _Reason} ->
@@ -516,6 +516,8 @@ set_e2ee_mode(Req0, State) ->
                     elib_response:success(Req0, #{
                         <<"gid">> => Gid, <<"e2ee_mode">> => Mode
                     });
+                {error, unavailable} ->
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
                 {error, Msg} ->
                     elib_response:error(Req0, Msg, 403)
             end
@@ -546,7 +548,9 @@ validate_gid(_) -> {error, "group id 格式有误"}.
 -spec process_group_edit(cowboy_req:req(), integer(), binary(), integer(), map()) ->
     cowboy_req:req().
 process_group_edit(Req0, Uid, Gid, Gid2, Data) ->
-    case group_logic:edit(Uid, Gid2, Data) of
+    case group_logic:edit_snapshot(Uid, Gid2, Data) of
+        {ok, Snapshot} ->
+            elib_response:success(Req0, Snapshot#{<<"gid">> => Gid}, "success.");
         ok ->
             elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
         {error, EditReason} ->
@@ -581,6 +585,8 @@ dissolve(Req0, State) ->
             case group_logic:dissolve(CurrentUid, Gid2) of
                 ok ->
                     elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
+                {error, unavailable} ->
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
                 {error, Msg} ->
                     elib_response:error(Req0, Msg)
             end;
@@ -745,29 +751,27 @@ msg_page_allowed(Req0, CurrentUid, Gid2) ->
 %% @end
 -spec transfer(cowboy_req:req(), map()) -> cowboy_req:req().
 transfer(Req0, State) ->
-    CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
     Gid = maps:get(<<"gid">>, PostVals, 0),
     Gid2 = elib_cnv:safe_to_integer(Gid),
     NewOwnerUid = maps:get(<<"new_owner_uid">>, PostVals, 0),
     NewOwnerUid2 = elib_cnv:safe_to_integer(NewOwnerUid),
 
-    case imboy_rate_limit:check(per_hour_once, {group_transfer, Gid2}) of
-        {error, unavailable} ->
-            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
-        {limit_exceeded, _, _} ->
-            elib_response:error(Req0, "在处理中，请稍后重试");
-        _ when Gid2 == 0 ->
+    if
+        Gid2 =< 0 ->
             elib_response:error(Req0, "group id 必须");
-        _ when NewOwnerUid2 == 0 ->
+        NewOwnerUid2 =< 0 ->
             elib_response:error(Req0, "新群主 id 必须");
-        _ when Gid2 > 0, NewOwnerUid2 > 0 ->
-            case group_logic:transfer(CurrentUid, Gid2, NewOwnerUid2) of
-                ok ->
-                    elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
-                {error, Msg} ->
-                    elib_response:error(Req0, Msg)
-            end
+        true ->
+            Result = group_member_logic:role_change_http(
+                Gid2,
+                NewOwnerUid2,
+                transfer,
+                1,
+                maps:get(<<"request_id">>, PostVals, undefined),
+                State
+            ),
+            group_member_handler:role_change_response(Req0, #{<<"gid">> => Gid}, Result)
     end.
 
 %% @doc 扫描群二维码
@@ -801,7 +805,9 @@ qrcode(Req, State) ->
     %% only a display hint; signed claims are the sole expiration authority.
     case group_logic:redeem_qrcode_invite(Uid, Gid, Token) of
         ok ->
-            qrcode_group_card(Req, Gid, Uid);
+            qrcode_group_card(Req, Gid, Uid, fun group_logic:find_member/2);
+        {ok, journal_rejoined} ->
+            qrcode_group_card(Req, Gid, Uid, fun group_logic:find_rejoined_qrcode_member/2);
         {error, {Code, Msg}} when is_integer(Code) ->
             elib_response:error(Req, Msg, Code);
         {error, workspace_membership_required} ->
@@ -810,11 +816,11 @@ qrcode(Req, State) ->
             elib_response:error(Req, JoinError)
     end.
 
-qrcode_group_card(Req, Gid, Uid) ->
+qrcode_group_card(Req, Gid, Uid, ReadMember) ->
     Columns = <<"id,title,avatar,member_count,member_max">>,
     case group_logic:find_by_id(Gid, Columns) of
         Group when is_map(Group), map_size(Group) > 0 ->
-            case group_logic:find_member(Gid, Uid) of
+            case ReadMember(Gid, Uid) of
                 Member when is_map(Member), map_size(Member) > 0 ->
                     [Card] = group_member_transfer:member_list([Member]),
                     elib_response:success(

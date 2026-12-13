@@ -338,6 +338,9 @@ invite_rejects_invalid_role_body() ->
 remove_member_conflict_owned_projects_test_() ->
     ?WITH_MECKS(
         [
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(_, _, _, _) -> {ok, no_journal_groups} end}
+            ]},
             {workspace_ds, [
                 {'find_by_id', 1, fun(_) -> ws_row() end},
                 {'find_by_id', 2, fun(_, _) -> ws_row() end}
@@ -384,6 +387,9 @@ remove_member_conflict_owned_projects_body() ->
 remove_member_conflict_unfinished_tasks_test_() ->
     ?WITH_MECKS(
         [
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(_, _, _, _) -> {ok, no_journal_groups} end}
+            ]},
             {workspace_ds, [
                 {'find_by_id', 1, fun(_) -> ws_row() end},
                 {'find_by_id', 2, fun(_, _) -> ws_row() end}
@@ -432,6 +438,9 @@ remove_member_conflict_unfinished_tasks_body() ->
 remove_member_cascades_group_members_test_() ->
     ?WITH_MECKS(
         [
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(_, _, _, _) -> {ok, no_journal_groups} end}
+            ]},
             {workspace_ds, [
                 {'find_by_id', 1, fun(_) -> ws_row() end},
                 {'find_by_id', 2, fun(_, _) -> ws_row() end}
@@ -469,6 +478,7 @@ remove_member_cascades_group_members_test_() ->
                         #{<<"gm_id">> => 555002, <<"group_id">> => 777002, <<"title">> => <<"Dev">>}
                     ]}
                 end},
+                {lock_departure_channel_roles_tx, 3, fun(_, _, _) -> {ok, []} end},
                 {'remove_channels_tx', 3, fun(_, ?WS_ID, ?MEMBER) -> {ok, []} end},
                 {'owned_groups_of_user', 3, fun(_, ?WS_ID, ?MEMBER) -> {ok, []} end},
                 {'remove_tx', 3, fun(_, WsId, Uid) ->

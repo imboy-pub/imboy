@@ -141,7 +141,8 @@ update(<<"POST">>, Req0, State) ->
                     ),
                     case map_size(Data4) > 1 of
                         true ->
-                            case group_ds:update(Data4) of
+                            Admin = maps:get(adm_user_id, State, 0),
+                            case group_ds:edit_by_admin(Admin, Gid, Data4) of
                                 {ok, _} ->
                                     elib_response:success(Req0, #{}, "操作成功");
                                 {error, Reason} ->
@@ -168,16 +169,21 @@ dissolve(<<"POST">>, Req0, State) ->
             Gid = parse_gid_param(Req0),
             case Gid > 0 of
                 true ->
-                    case group_ds:update(#{<<"id">> => Gid, <<"status">> => -1}) of
-                        {ok, _} ->
+                    Admin = maps:get(adm_user_id, State, 0),
+                    case group_ds:dissolve_by_admin(Gid, Admin) of
+                        ok ->
                             _ = audit_group_governance(
-                                maps:get(adm_user_id, State, 0),
+                                Admin,
                                 Gid,
                                 <<"dissolve_group">>,
                                 Gid,
                                 #{<<"scope">> => <<"group">>}
                             ),
                             elib_response:success(Req0, #{}, "操作成功");
+                        {error, unavailable} ->
+                            elib_response:error_with_status(
+                                Req0, 503, <<"service_unavailable">>, 503
+                            );
                         {error, Reason} ->
                             ?ERROR_LOG(["dissolve group error: ", Reason]),
                             elib_response:error(Req0, "操作失败")

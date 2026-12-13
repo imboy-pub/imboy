@@ -44,6 +44,13 @@
 -export([remind_tablename/0]).
 -export([insert_remind/1]).
 -export([insert_remind_tx/2]).
+-export([
+    read_reminder_tx/3,
+    list_reserved_reminders_tx/2,
+    list_workspace_reserved_reminders_tx/2,
+    list_unregistered_reminders/0, list_unregistered_reminders/1,
+    mark_reminder_registered_tx/3
+]).
 -export([list_pending_reminds/0]).
 -export([list_pending_reminds/1]).
 -export([update_remind_sent/1]).
@@ -411,6 +418,78 @@ delete_participant_tx(Conn, ScheduleId, UserId) ->
 %% ===================================================================
 
 %% @doc 获取提醒表的表名
+-spec list_reserved_reminders_tx(pid(), binary()) -> {ok, [map()]} | {error, term()}.
+list_reserved_reminders_tx(Conn, ScheduleId) ->
+    Table = remind_tablename(),
+    elib_pg:query(
+        Conn,
+        <<"SELECT id,user_id,journal_registered_at FROM ", Table/binary,
+            " WHERE schedule_id=$1 AND NOT is_sent AND journal_reserved_at IS NOT NULL",
+            " ORDER BY id">>,
+        [ScheduleId]
+    ).
+
+-spec list_workspace_reserved_reminders_tx(pid(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+list_workspace_reserved_reminders_tx(Conn, WorkspaceId) ->
+    elib_pg:query(
+        Conn,
+        <<
+            "SELECT r.id,r.user_id,r.journal_registered_at FROM public.group_schedule_remind r ",
+            "JOIN public.group_schedule s ON s.schedule_id=r.schedule_id ",
+            "JOIN public.\"group\" g ON g.id=s.group_id ",
+            "WHERE g.workspace_id=$1 AND NOT r.is_sent AND r.journal_reserved_at IS NOT NULL ",
+            "ORDER BY r.id"
+        >>,
+        [WorkspaceId]
+    ).
+
+-spec list_unregistered_reminders() -> {ok, [map()]} | {error, term()}.
+list_unregistered_reminders() ->
+    Table = remind_tablename(),
+    elib_pg:query(
+        <<"SELECT r.id,r.user_id FROM ", Table/binary, " r ",
+            "JOIN public.group_schedule s ON s.schedule_id=r.schedule_id ",
+            "LEFT JOIN public.\"group\" g ON g.id=s.group_id ",
+            "LEFT JOIN public.workspace w ON w.id=g.workspace_id ",
+            "WHERE NOT r.is_sent AND r.journal_reserved_at IS NOT NULL ",
+            "AND r.journal_registered_at IS NULL AND s.status<>4 ",
+            "AND w.status IS DISTINCT FROM 'archived' ORDER BY r.remind_at,r.id LIMIT 64">>,
+        []
+    ).
+
+-spec list_unregistered_reminders(binary()) -> {ok, [map()]} | {error, term()}.
+list_unregistered_reminders(ScheduleId) ->
+    Table = remind_tablename(),
+    elib_pg:query(
+        <<"SELECT id,user_id FROM ", Table/binary,
+            " WHERE schedule_id=$1 AND NOT is_sent AND journal_reserved_at IS NOT NULL",
+            " AND journal_registered_at IS NULL ORDER BY remind_at,id LIMIT 64">>,
+        [ScheduleId]
+    ).
+
+-spec mark_reminder_registered_tx(pid(), pos_integer(), pos_integer()) ->
+    {ok, non_neg_integer()} | {error, term()}.
+mark_reminder_registered_tx(Conn, RemindId, UserId) ->
+    Table = remind_tablename(),
+    elib_pg:execute_count(
+        Conn,
+        <<"UPDATE ", Table/binary,
+            " SET journal_registered_at=GREATEST(journal_reserved_at,statement_timestamp())",
+            " WHERE id=$1 AND user_id=$2 AND NOT is_sent AND journal_reserved_at IS NOT NULL",
+            " AND journal_registered_at IS NULL">>,
+        [RemindId, UserId]
+    ).
+
+-spec read_reminder_tx(pid(), pos_integer(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+read_reminder_tx(Conn, RemindId, UserId) ->
+    Table = remind_tablename(),
+    elib_pg:query(
+        Conn,
+        <<"SELECT id,user_id,schedule_id,is_sent,remind_at,journal_reserved_at,journal_registered_at FROM ",
+            Table/binary, " WHERE id=$1 AND user_id=$2">>,
+        [RemindId, UserId]
+    ).
+
 -spec remind_tablename() -> binary().
 remind_tablename() ->
     elib_pg_sql:public_tablename(<<"group_schedule_remind">>).
@@ -432,7 +511,7 @@ insert_remind_tx(Conn, Data) ->
 insert_remind_run(Exec, Data) ->
     Tb = remind_tablename(),
     Id = elib_tsid:generate(group_schedule_reminder),
-    Data2 = Data#{<<"id">> => Id},
+    Data2 = Data#{<<"id">> => Id, journal_reserved_at => elib_dt:now()},
     {Sql, Params} = elib_pg_sql:insert(Tb, Data2),
     case Exec(Sql, Params) of
         {ok, _Count} -> {ok, Id, Data2};
@@ -448,12 +527,11 @@ list_pending_reminds() ->
 -spec list_pending_reminds(binary()) -> {ok, list(map())} | {error, term()}.
 list_pending_reminds(Column) ->
     Tb = remind_tablename(),
-    Now = elib_dt:now(),
-    Where = #{is_sent => false, remind_at => {op, <<"<=">>, Now}},
-    {Sql, Params} = elib_pg_sql:build_select(Tb, Column, Where, #{
-        order_by => [{remind_at, asc}], limit => 100
-    }),
-    elib_pg:query(Sql, Params).
+    Sql =
+        <<"SELECT ", Column/binary, " FROM ", Tb/binary,
+            " WHERE is_sent=false AND journal_reserved_at IS NULL AND remind_at <= $1",
+            " ORDER BY remind_at ASC, id ASC LIMIT 100">>,
+    elib_pg:query(Sql, [elib_dt:now()]).
 
 %% @doc 更新提醒为已发送
 -spec update_remind_sent(integer()) -> {ok, non_neg_integer()} | {error, term()}.
@@ -494,7 +572,9 @@ cancel_pending_reminds(_) ->
 claim_remind(Id) when Id > 0 ->
     Tb = remind_tablename(),
     Sql =
-        <<"UPDATE ", Tb/binary, " SET is_sent = true", " WHERE id = $1 AND is_sent = false">>,
+        <<"UPDATE ", Tb/binary, " SET is_sent = true",
+            " WHERE id = $1 AND is_sent = false AND journal_reserved_at IS NULL",
+            " AND remind_at <= statement_timestamp()">>,
     elib_pg:execute_count(Sql, [Id]);
 claim_remind(_) ->
     {error, invalid_id}.
@@ -546,7 +626,8 @@ claim_remind_tx(Conn, Id, ScheduleId, UserId) ->
     Tb = remind_tablename(),
     Sql =
         <<"UPDATE ", Tb/binary, " SET is_sent = true",
-            " WHERE id = $1 AND schedule_id = $2 AND user_id = $3 AND is_sent = false">>,
+            " WHERE id = $1 AND schedule_id = $2 AND user_id = $3",
+            " AND is_sent = false AND journal_reserved_at IS NULL AND remind_at <= statement_timestamp()">>,
     elib_pg:execute_count(Conn, Sql, [Id, ScheduleId, UserId]).
 
 cancel_pending_reminds_tx(Conn, ScheduleId) ->

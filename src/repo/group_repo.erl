@@ -5,7 +5,7 @@
 ]).
 -export([mark_workspace_group_read/4]).
 -export([mark_group_read/3]).
--export([mark_group_read_tx/4]).
+-export([mark_group_read_tx/4, mark_group_read_tx/6]).
 %%%
 % group_repo 是 group repository 缩写
 % 群组数据仓库层，提供群组数据的基础数据库操作
@@ -20,6 +20,7 @@
 -export([page/2, page/4]).
 -export([update/1]).
 -export([update_by_id_tx/3]).
+-export([editable_snapshot_tx/2]).
 -export([update_owner_tx/4]).
 
 -ifdef(EUNIT).
@@ -193,7 +194,7 @@ page(Page, Size, Where, OrderBy) ->
     elib_pg:page_with_total(Tb, Column, Where, OrderBy, Page1, Size1).
 
 %% @doc 更新群组信息
--spec update(map()) -> {ok, non_neg_integer()} | {error, any()}.
+-spec update(map()) -> {ok, non_neg_integer()} | {error, any()} | {rollback, term()}.
 update(Data) ->
     Id = maps:get(<<"id">>, Data),
     elib_pg:with_tx(fun(Conn) -> update_by_id_tx(Conn, Id, Data) end).
@@ -202,10 +203,28 @@ update(Data) ->
 -spec update_by_id_tx(any(), integer(), map()) -> {ok, non_neg_integer()} | {error, any()}.
 update_by_id_tx(Conn, Gid, Data) ->
     ok = guard_discussion_shape_tx(Conn, Gid, Data),
+    PgOwnedKeys = [status, <<"status">>, e2ee_mode, <<"e2ee_mode">>],
+    case lists:any(fun(Key) -> maps:is_key(Key, Data) end, PgOwnedKeys) of
+        true ->
+            ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+            ok = msg_journal_c2g_cutover_repo:ensure_pg_owner_tx(Conn, Gid);
+        false ->
+            ok
+    end,
     Tb = tablename(),
     UpdateData = maps:without([<<"id">>], Data),
     {Sql, Params} = elib_pg_sql:update(Tb, UpdateData, <<"id = $1">>, [Gid]),
     elib_pg:execute_count(Conn, Sql, Params).
+
+-spec editable_snapshot_tx(pid(), pos_integer()) -> {ok, map()} | {error, term()}.
+editable_snapshot_tx(Conn, Gid) ->
+    Sql =
+        <<"SELECT title, avatar, introduction, group_edit_revision FROM public.\"group\" WHERE id=$1">>,
+    case elib_pg:query(Conn, Sql, [Gid]) of
+        {ok, [Snapshot]} -> {ok, Snapshot};
+        {ok, []} -> {error, group_not_found};
+        {error, _} = Error -> Error
+    end.
 
 %% @doc 在事务中更新群主
 %% 更新指定群组的群主ID
@@ -397,7 +416,7 @@ mark_workspace_group_read(Conn, Uid, GroupId, MsgIds) ->
 workspace_group_columns() ->
     <<"g.id,g.type,g.join_limit,g.content_limit,", "g.owner_uid,g.creator_uid,",
         "g.member_max,g.member_count,g.introduction,g.avatar,g.title,g.status,g.scope,g.workspace_id,",
-        "g.updated_at,g.created_at">>.
+        "g.updated_at,g.created_at,g.group_edit_revision">>.
 
 %% Q04/F05（I2/AC08）：普通群（会话域）已读游标——复用 workspace_group_read_cursor
 %% （PK = generation_id，成员代际隔离；group_member_generation 覆盖全部群，与 scope 无关）。
@@ -418,11 +437,26 @@ mark_group_read(Uid, GroupId, MsgIds) ->
 mark_group_read_tx(Conn, Uid, GroupId, MsgIds) ->
     elib_pg:query(Conn, mark_group_read_sql(), [Uid, GroupId, MsgIds]).
 
+%% Bind the projected cursor to the Ra-admitted membership generation.
+-spec mark_group_read_tx(pid(), integer(), integer(), list(binary()), pos_integer(), pos_integer()) ->
+    {ok, list(map())} | {error, term()}.
+mark_group_read_tx(Conn, Uid, GroupId, MsgIds, Epoch, MemberVersion) ->
+    Guard =
+        <<" AND EXISTS (SELECT 1 FROM public.msg_journal_c2g_cutover f",
+            " WHERE f.group_id=$2 AND f.cutover_epoch=$4)",
+            " AND public.fn_msg_journal_c2g_current_member($2,$1)",
+            " AND COALESCE((SELECT MAX(r.member_version) FROM public.msg_journal_c2g_member_rejoin r",
+            " WHERE r.group_id=$2 AND r.cutover_epoch=$4 AND r.user_id=$1),1)=$5">>,
+    elib_pg:query(Conn, mark_group_read_sql(Guard), [Uid, GroupId, MsgIds, Epoch, MemberVersion]).
+
 mark_group_read_sql() ->
+    mark_group_read_sql(<<>>).
+
+mark_group_read_sql(Guard) ->
     <<"WITH eligible AS (", " SELECT gen.id, gen.start_seq FROM \"group\" g",
         " JOIN group_member gm ON gm.group_id = g.id AND gm.user_id = $1",
         " JOIN group_member_generation gen ON gen.group_id = g.id AND gen.user_id = $1",
-        " WHERE g.id = $2 AND g.status = 1 AND gm.status = 1 AND gen.end_seq IS NULL",
+        " WHERE g.id = $2 AND g.status = 1 AND gm.status = 1 AND gen.end_seq IS NULL", Guard/binary,
         " ), observed AS (", " SELECT e.id, max(tl.conv_seq) AS seq FROM eligible e",
         " JOIN msg_c2g_timeline tl ON tl.to_uid = $1 AND tl.to_gid = $2",
         " AND tl.msg_id = ANY($3::text[]) AND tl.conv_seq >= e.start_seq",

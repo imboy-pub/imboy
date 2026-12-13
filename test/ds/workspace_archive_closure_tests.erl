@@ -894,8 +894,11 @@ subdomain_closure_test_() ->
                 ]},
                 {group_task_repo, [
                     {'find_by_id', 1, fun(_) ->
-                        {ok, #{<<"creator_id">> => ?UID, <<"task_id">> => ?TASK_ID,
-                            <<"group_id">> => ?GID}}
+                        {ok, #{
+                            <<"creator_id">> => ?UID,
+                            <<"task_id">> => ?TASK_ID,
+                            <<"group_id">> => ?GID
+                        }}
                     end},
                     {'insert_tx', 2, fun(_, _) -> {error, must_not_write} end},
                     {'update_tx', 3, fun(_, _, _) -> {error, must_not_write} end}

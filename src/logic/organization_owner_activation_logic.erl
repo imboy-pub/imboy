@@ -363,6 +363,7 @@ consume_invite_tx(Conn, InviteId) ->
 
 %% user 激活：status 0→1 CAS；已是 1（如用户已在别处真实注册）幂等放行。
 activate_user_tx(Conn, OwnerUid) ->
+    ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, OwnerUid),
     Sql = <<"UPDATE \"user\" SET status = 1 WHERE id = $1 AND status = 0">>,
     elib_pg:execute(Conn, Sql, [OwnerUid]).
 
@@ -530,6 +531,7 @@ create_pending_user_tx(Conn, Mobile, PeerIP) ->
     end.
 
 upsert_member_tx(Conn, OrgId, TargetUid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, TargetUid),
     %% D-05 写点 #12：本函数的 ON CONFLICT 会无条件把成员降为 member——这是
     %% 本地治理决定，必须同时挂 local 归属；否则 OA-granted admin 被无归属
     %% 降级后，下一拍目录同步会按"member+NULL 可授予"再次升回 admin（绕过

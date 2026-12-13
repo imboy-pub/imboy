@@ -211,12 +211,8 @@ init_dissolve_marks_group_disabled_test_() ->
             {elib_param, [
                 {'int', 3, fun(gid, _Req, _Default) -> {ok, 66} end}
             ]},
-            {group_repo, [
-                {'update', 1, fun(Data) ->
-                    ?assertEqual(66, maps:get(<<"id">>, Data)),
-                    ?assertEqual(-1, maps:get(<<"status">>, Data)),
-                    {ok, 1}
-                end}
+            {group_ds, [
+                {'dissolve_by_admin', 2, fun(66, 9001) -> ok end}
             ]},
             {elib_response, [
                 {'success', 3, fun(Req, Payload, Msg) ->
@@ -242,8 +238,8 @@ init_dissolve_permission_denied_test_() ->
                     #{<<"id">> => 9003, <<"role_id">> => 3}
                 end}
             ]},
-            {group_repo, [
-                {'update', 1, fun(_Data) ->
+            {group_ds, [
+                {'dissolve_by_admin', 2, fun(_, _) ->
                     erlang:error(should_not_update_when_permission_denied)
                 end}
             ]},
@@ -259,7 +255,7 @@ init_dissolve_permission_denied_test_() ->
                 action => dissolve, adm_user_id => 9003
             }),
             ?assertEqual(403, maps:get(response_status, RespReq)),
-            ?assertEqual(0, meck:num_calls(group_repo, update, 1))
+            ?assertEqual(0, meck:num_calls(group_ds, dissolve_by_admin, 2))
         end
     ).
 

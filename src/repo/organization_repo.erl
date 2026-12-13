@@ -7,6 +7,7 @@
     create_tx/4,
     create_unclaimed_tx/2,
     find_by_id/1,
+    status_snapshot_tx/2,
     find_for_update_tx/2,
     find_for_no_key_update_tx/2,
     update_tx/5,
@@ -20,11 +21,22 @@
 tablename() ->
     elib_pg_sql:public_tablename(<<"organization">>).
 
+-spec status_snapshot_tx(pid(), pos_integer()) -> {ok, binary()} | {error, term()}.
+status_snapshot_tx(Conn, Organization) ->
+    case
+        elib_pg:query(Conn, <<"SELECT status FROM public.organization WHERE id=$1">>, [Organization])
+    of
+        {ok, [#{<<"status">> := <<"active">>}]} -> {ok, <<"active">>};
+        {ok, _} -> {ok, <<"inactive">>};
+        {error, _} = Error -> Error
+    end.
+
 %% Status 由调用方决定：APP 建企传 'pending'（注册审核），平台/Admin 路径
 %% 自行 INSERT（status='active'，视为已审核）。DB CHECK 兜底枚举合法性。
 -spec create_tx(any(), integer(), binary(), binary()) -> {ok, map()} | {error, term()}.
 create_tx(Conn, OwnerUid, Name, Status) ->
     Id = elib_tsid:generate(organization),
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, Id, OwnerUid),
     Sql =
         <<"INSERT INTO ", (tablename())/binary,
             " (id,name,owner_id,status,branding,settings,created_at,updated_at)",
@@ -83,6 +95,7 @@ update_tx(Conn, OrgId, Name, BrandingJson, SettingsJson) ->
 
 -spec update_owner_tx(any(), integer(), integer()) -> {ok, map()} | {error, not_found | term()}.
 update_owner_tx(Conn, OrgId, NewOwnerUid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, NewOwnerUid),
     Sql =
         <<"UPDATE ", (tablename())/binary, " SET owner_id = $1, updated_at = CURRENT_TIMESTAMP",
             " WHERE id = $2 RETURNING ", ?COLUMNS/binary>>,

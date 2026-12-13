@@ -11,6 +11,8 @@
     find_active_for_share_tx/4,
     find_for_update_tx/4,
     find_organization_for_share_tx/3,
+    has_owned_workspace_channels_tx/2,
+    active_channel_users_tx/3,
     page_by_organization/4,
     member_workspaces/2,
     upsert_active_tx/5,
@@ -22,6 +24,51 @@
 -spec tablename() -> binary().
 tablename() ->
     elib_pg_sql:public_tablename(<<"organization_member">>).
+
+-spec has_owned_workspace_channels_tx(pid(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+has_owned_workspace_channels_tx(Conn, Organization) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<"SELECT id FROM public.organization WHERE id=$1 FOR NO KEY UPDATE">>,
+            [Organization]
+        )
+    of
+        {ok, [_]} -> owned_workspace_channels_tx(Conn, Organization);
+        {ok, []} -> {ok, false};
+        {error, _} = Error -> Error
+    end.
+
+owned_workspace_channels_tx(Conn, Organization) ->
+    Sql =
+        <<"SELECT EXISTS (SELECT 1 FROM public.workspace w ",
+            "JOIN public.channel c ON c.workspace_id=w.id AND c.scope='workspace' ",
+            "WHERE w.organization_id=$1 AND c.journal_feed_owned) AS owned">>,
+    case elib_pg:query(Conn, Sql, [Organization]) of
+        {ok, [#{<<"owned">> := true}]} ->
+            {ok, true};
+        {ok, [#{<<"owned">> := false}]} ->
+            journal_cs_parent_repo:owned_tx(Conn, organization, Organization);
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, invalid_organization_channel_ownership}
+    end.
+
+-spec active_channel_users_tx(pid(), pos_integer(), pos_integer()) ->
+    {ok, [map()]} | {error, term()}.
+active_channel_users_tx(Conn, Organization, Channel) ->
+    Sql =
+        <<"SELECT m.user_id FROM public.organization_member m ",
+            "JOIN public.channel c ON c.id=$2 WHERE m.organization_id=$1 AND m.status='active' AND (",
+            "m.user_id=c.creator_uid OR EXISTS (SELECT 1 FROM public.channel_admin a ",
+            "WHERE a.channel_id=c.id AND a.user_id=m.user_id) OR ",
+            "EXISTS (SELECT 1 FROM public.channel_subscription s WHERE s.channel_id=c.id AND s.user_id=m.user_id ",
+            "AND s.status=1) OR EXISTS (SELECT 1 FROM public.workspace_member w ",
+            "WHERE w.workspace_id=c.workspace_id AND w.user_id=m.user_id AND w.status='active') OR ",
+            "EXISTS (SELECT 1 FROM public.channel_message p WHERE p.channel_id=c.id AND p.author_id=m.user_id)) ",
+            "ORDER BY m.user_id">>,
+    elib_pg:query(Conn, Sql, [Organization, Channel]).
 
 -spec find_active(integer(), integer(), binary()) -> {ok, map()} | {error, not_found | term()}.
 find_active(OrgId, Uid, Columns) when
@@ -163,6 +210,7 @@ workspace_tablename() ->
 -spec upsert_active_tx(any(), integer(), integer(), binary(), integer() | null) ->
     {ok, changed | unchanged | role_conflict, map()} | {error, term()}.
 upsert_active_tx(Conn, OrgId, Uid, Role, InvitedBy) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     case find_for_update_tx(Conn, OrgId, Uid, <<"role,status">>) of
         {ok, #{<<"status">> := <<"active">>, <<"role">> := Role}} ->
             {ok, unchanged, #{}};
@@ -181,6 +229,7 @@ upsert_active_tx(Conn, OrgId, Uid, Role, InvitedBy) ->
 %% role 而留 NULL 归属，下一拍目录同步可把本地撤销的 admin 重新授回）。
 -spec update_role_tx(any(), integer(), integer(), binary()) -> ok | {error, term()}.
 update_role_tx(Conn, OrgId, Uid, Role) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     Sql =
         <<"UPDATE ", (tablename())/binary,
             " SET role = $1, role_source_kind = 'local', role_source_id = NULL,"
@@ -191,6 +240,7 @@ update_role_tx(Conn, OrgId, Uid, Role) ->
 
 -spec remove_tx(any(), integer(), integer()) -> ok | {error, term()}.
 remove_tx(Conn, OrgId, Uid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     Sql =
         <<"UPDATE ", (tablename())/binary,
             " SET status = 'removed', updated_at = CURRENT_TIMESTAMP",
@@ -238,6 +288,7 @@ activate_tx(Conn, OrgId, Uid, Role, InvitedBy) ->
 %% 防复活不变量）；既有行的 role/归属一律不动，角色变化由 grant/revoke 收敛。
 -spec insert_projected_active_tx(any(), integer(), integer()) -> ok | {error, term()}.
 insert_projected_active_tx(Conn, OrgId, Uid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     Sql =
         <<"INSERT INTO ", (tablename())/binary,
             " (organization_id,user_id,role,joined_at,status,created_at,updated_at)",

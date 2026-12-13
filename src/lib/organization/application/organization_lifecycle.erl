@@ -21,7 +21,7 @@
 %%
 %% 鉴权口径与既有治理写一致：仅 active owner/admin 可 archive/restore。
 
--export([archive/2, restore/2]).
+-export([archive/2, restore/2, preflight_status/2]).
 
 -include("log.hrl").
 
@@ -50,7 +50,15 @@ transition(ActorUid, OrgId, TargetStatus) ->
             <<"active">> -> organization_restored
         end,
     Tx = fun(Conn) -> transition_tx(Conn, ActorUid, OrgId, TargetStatus) end,
-    case elib_pg:with_tx(Tx) of
+    Preflight = fun(Conn) ->
+        Org = authorize_transition_tx(Conn, ActorUid, OrgId),
+        preflight_status(Org, TargetStatus)
+    end,
+    case
+        workspace_journal_lifecycle:change_organization(
+            OrgId, {ActorUid, TargetStatus}, Preflight, Tx
+        )
+    of
         {ok, {Org, true}} ->
             %% 状态实际发生变化：审计一次（幂等重放不进此分支）
             ok = ?INFO_LOG([AuditTag, OrgId, ActorUid, TargetStatus]),
@@ -60,6 +68,8 @@ transition(ActorUid, OrgId, TargetStatus) ->
             {ok, Org};
         {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
             {error, {Code, Msg}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, {503, <<"组织授权同步中，请稍后重试"/utf8>>}};
         {error, Reason} ->
             ?ERROR_LOG([organization_lifecycle_failed, AuditTag, OrgId, ActorUid, Reason]),
             {error, {500, <<"操作失败，请稍后重试"/utf8>>}};
@@ -69,6 +79,18 @@ transition(ActorUid, OrgId, TargetStatus) ->
     end.
 
 transition_tx(Conn, ActorUid, OrgId, TargetStatus) ->
+    Org = authorize_transition_tx(Conn, ActorUid, OrgId),
+    case preflight_status(Org, TargetStatus) of
+        {ok, unchanged} ->
+            {ok, {Org, false}};
+        ok ->
+            case organization_lifecycle_pg:set_status_tx(Conn, OrgId, TargetStatus) of
+                {ok, Updated} -> {ok, {Updated, true}};
+                {error, Reason} -> throw({abort_tx, {internal, Reason}})
+            end
+    end.
+
+authorize_transition_tx(Conn, ActorUid, OrgId) ->
     %% 1) 锁组织行 + 存在性
     Org =
         case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
@@ -90,24 +112,18 @@ transition_tx(Conn, ActorUid, OrgId, TargetStatus) ->
         {error, Reason2} ->
             throw({abort_tx, {internal, Reason2}})
     end,
-    %% 3) 生命周期门 + 幂等推进：目标状态 == 当前状态 → 直接返回当前行
-    %%    （不写、不审计）；pending/rejected 不是本模块的合法起点/终点
-    %%    （其出口只有运营审核 approve/reject），一律 409——restore 尤其
-    %%    不得把 pending 推成 active 绕过审核。
+    Org.
+
+preflight_status(Org, TargetStatus) ->
     case maps:get(<<"status">>, Org) of
         TargetStatus ->
-            {ok, {Org, false}};
+            {ok, unchanged};
         <<"pending">> ->
             abort(409, <<"Organization 待审核，审核通过前不能执行此操作"/utf8>>);
         <<"rejected">> ->
             abort(409, <<"Organization 未通过审核，不能执行此操作"/utf8>>);
         _Current ->
-            case organization_lifecycle_pg:set_status_tx(Conn, OrgId, TargetStatus) of
-                {ok, Updated} ->
-                    {ok, {Updated, true}};
-                {error, Reason3} ->
-                    throw({abort_tx, {internal, Reason3}})
-            end
+            ok
     end.
 
 -spec abort(integer(), binary()) -> no_return().

@@ -9,6 +9,7 @@
 -export([add/2]).
 -export([upsert_active/5]).
 -export([ensure_capacity_tx/3]).
+-export([find_rejoined_card/2]).
 -export([find/3, find_result/3]).
 -export([find_tx/4, member_uids_tx/2]).
 -export([lock_inviter_tx/3, lock_public_join_policy_tx/2, ensure_join_capacity_tx/3]).
@@ -177,6 +178,42 @@ lock_public_join_policy_tx(Conn, Gid) ->
 ensure_join_capacity_tx(Conn, Gid, Uid) ->
     ensure_capacity_tx(Conn, Gid, Uid).
 
+%% QR card only: permit the existing ordinary member row after the new
+%% generation is projected and verified against Ra. This does not grant role
+%% privileges through the general-purpose member lookup.
+-spec find_rejoined_card(pos_integer(), pos_integer()) -> map().
+find_rejoined_card(Gid, Uid) ->
+    {_Columns, Joins, Active} = group_history_access_repo:history_window_sql(),
+    Entitlement = micro_community_access_repo:predicate_sql(<<"gmg.group_id">>, <<"$2">>),
+    Sql =
+        <<"SELECT gm.id,gm.group_id,gm.user_id,gm.alias,gm.description,gm.role,gm.is_join,",
+            "gm.join_mode,gm.status,gm.updated_at,gm.created_at,gm.remark,gm.mute_until,gm.category_id,",
+            "cutover.cutover_epoch::text AS journal_member_epoch,",
+            "history_window.member_version::text AS journal_member_version ",
+            "FROM public.group_member_generation gmg ",
+            "JOIN public.group_member gm ON gm.group_id=gmg.group_id AND gm.user_id=gmg.user_id ",
+            "JOIN public.\"group\" grp ON grp.id=gm.group_id AND grp.status=1 ", Joins/binary,
+            "WHERE gmg.group_id=$1 AND gmg.user_id=$2 AND gmg.end_seq IS NULL ",
+            "AND gm.status=1 AND gm.role=1 AND history_window.member_version>2 ", "AND ",
+            Entitlement/binary, " AND ", Active/binary>>,
+    case elib_pg:query(Sql, [Gid, Uid]) of
+        {ok, [
+            #{<<"journal_member_epoch">> := Epoch, <<"journal_member_version">> := Version} = Card
+        ]} when
+            is_binary(Epoch), is_binary(Version)
+        ->
+            case
+                msg_journal_c2g_cutover_repo:current_member(
+                    Gid, Uid, binary_to_integer(Epoch), binary_to_integer(Version)
+                )
+            of
+                ok -> Card;
+                {error, _} -> #{}
+            end;
+        _ ->
+            #{}
+    end.
+
 find_sql(Column) ->
     Tb = tablename(),
     Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
@@ -203,7 +240,7 @@ member_uids_tx(Conn, Gid) ->
 -spec list_active_relation_uids(integer()) -> {ok, [map()]} | {error, term()}.
 list_active_relation_uids(Gid) ->
     Tb = tablename(),
-    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Active = msg_journal_c2g_cutover_repo:current_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     elib_pg:query(
         <<"SELECT gm.user_id FROM ", Tb/binary, " gm WHERE gm.group_id=$1 AND gm.status=1 AND ",
             Active/binary, " LIMIT 10000">>,

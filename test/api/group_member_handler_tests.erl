@@ -228,6 +228,7 @@ page_web_nonmember_cannot_read_metadata_test_() ->
     ?WITH_MECKS(
         [
             {cowboy_req, [{'parse_qs', 1, fun(req0) -> [{<<"gid">>, <<"101">>}] end}]},
+            {group_logic, [{find_rejoined_qrcode_member, 2, fun(101, 12345) -> #{} end}]},
             {group_member_logic, [
                 {'find_by_gid_and_uid', 3, fun(101, 12345, <<"id">>) -> #{} end},
                 {'page_with_user_info', 3, fun(_, _, _) ->
@@ -245,10 +246,80 @@ page_web_nonmember_cannot_read_metadata_test_() ->
         end
     ).
 
+page_rejoined_member_requires_same_active_tenure_test() ->
+    Card = #{
+        <<"group_id">> => 101,
+        <<"user_id">> => 12345,
+        <<"role">> => 1,
+        <<"status">> => 1,
+        <<"journal_member_epoch">> => <<"7">>,
+        <<"journal_member_version">> => <<"3">>
+    },
+    pure_mock_fixture:with_mocks(
+        [
+            {cowboy_req, [
+                {parse_qs, 1, fun(req0) -> [{<<"gid">>, <<"101">>}, {<<"user_id">>, <<"999">>}] end}
+            ]},
+            {elib_param, [{page, 1, fun(req0) -> {1, 20} end}]},
+            {group_member_logic, [
+                {find_by_gid_and_uid, 3, fun(101, 12345, <<"id">>) -> #{} end},
+                {page_with_user_info, 3, fun(101, 1, 20) ->
+                    {ok, #{total => 1, list => [privacy_member()]}}
+                end}
+            ]},
+            {group_logic, [{find_rejoined_qrcode_member, 2, fun(101, 12345) -> Card end}]},
+            {elib_response, [
+                {success, 2, fun(req0, Payload) -> Payload end},
+                {error, 2, fun(req0, _) -> denied end}
+            ]}
+        ],
+        fun() ->
+            Page = fun() ->
+                State = #{action => page, current_uid => 12345, surface => web_human},
+                {ok, Response, _} = group_member_handler:init(req0, State),
+                Response
+            end,
+            #{list := [Item]} = Page(),
+            ?assertNot(maps:is_key(<<"account">>, Item)),
+            lists:foreach(
+                fun(Invalid) ->
+                    meck:expect(group_logic, find_rejoined_qrcode_member, fun(101, 12345) ->
+                        Invalid
+                    end),
+                    ?assertEqual(denied, Page())
+                end,
+                [
+                    Card#{<<"user_id">> := 999},
+                    Card#{<<"group_id">> := 102},
+                    Card#{<<"status">> := 0},
+                    Card#{<<"role">> := 4},
+                    Card#{<<"journal_member_version">> := <<"1">>}
+                ]
+            ),
+            ?assertEqual(1, meck:num_calls(group_member_logic, page_with_user_info, 3)),
+            lists:foreach(
+                fun(Changed) ->
+                    meck:expect(
+                        group_logic,
+                        find_rejoined_qrcode_member,
+                        [101, 12345],
+                        meck:seq([Card, Changed])
+                    ),
+                    ?assertEqual(denied, Page())
+                end,
+                [
+                    #{},
+                    Card#{<<"journal_member_version">> := <<"5">>},
+                    Card#{<<"journal_member_epoch">> := <<"8">>}
+                ]
+            ),
+            ?assertEqual(4, meck:num_calls(group_member_logic, page_with_user_info, 3))
+        end
+    ).
+
 read_group_member_handler_source() ->
     {ok, Bin} = file:read_file("src/api/group_member_handler.erl"),
     Bin.
-
 
 %% API must accept vice-owner role=5 while ownership transfer remains a separate action.
 role_accepts_vice_owner_value_test_() ->

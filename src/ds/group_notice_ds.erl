@@ -81,22 +81,24 @@ insert_published_tx(Conn, Uid, #{group_id := Gid} = Notice, Payload) ->
     end).
 
 with_publication_members(Conn, Gid, Uid, Write) ->
+    ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
     case group_notice_repo:publication_members_tx(Conn, Gid, Uid) of
         {ok, Members} ->
             case
                 [
-                    Epoch
+                    {Epoch, Version}
                  || #{
                         <<"user_id">> := Member,
                         <<"role">> := Role,
-                        <<"journal_epoch">> := Epoch
+                        <<"journal_epoch">> := Epoch,
+                        <<"journal_member_version">> := Version
                     } <- Members,
                     Member =:= Uid,
                     ?IS_ADMIN_ROLE(Role)
                 ]
             of
-                [Epoch] ->
-                    case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch) of
+                [{Epoch, Version}] ->
+                    case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch, Version) of
                         ok -> Write(Members);
                         {error, _} = Error -> Error
                     end;
@@ -108,7 +110,43 @@ with_publication_members(Conn, Gid, Uid, Write) ->
     end.
 
 stage_notice_tx(Conn, Id, Uid, Members, Payload, Key) ->
-    Recipients = lists:usort([Member || #{<<"user_id">> := Member} <- Members]),
+    Recipients = lists:usort(
+        lists:map(
+            fun(#{<<"user_id">> := Member, <<"generation_no">> := Generation} = Row) ->
+                Fields = #{<<"notice_member_generation">> => Generation},
+                case Row of
+                    #{
+                        <<"journal_epoch">> := Epoch,
+                        <<"journal_member_version">> := Version,
+                        <<"personal_unbound">> := Personal
+                    } when
+                        is_integer(Epoch),
+                        Epoch > 0,
+                        is_integer(Version),
+                        Version > 0,
+                        is_boolean(Personal)
+                    ->
+                        Scope =
+                            case Personal of
+                                true -> <<"personal">>;
+                                false -> <<"parent">>
+                            end,
+                        {Member, Fields#{
+                            <<"notice_ra_epoch">> => Epoch,
+                            <<"notice_ra_version">> => Version,
+                            <<"notice_ra_scope">> => Scope
+                        }};
+                    #{<<"journal_epoch">> := Epoch, <<"personal_unbound">> := true} when
+                        is_integer(Epoch), Epoch > 0, Generation =:= 1
+                    ->
+                        {Member, Fields#{<<"notice_personal_epoch">> => Epoch}};
+                    _ ->
+                        {Member, Fields}
+                end
+            end,
+            Members
+        )
+    ),
     case
         msg_s2c_ds:send_tx(
             Conn,

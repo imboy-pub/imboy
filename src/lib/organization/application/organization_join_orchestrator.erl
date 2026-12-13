@@ -153,7 +153,11 @@ join_workspace_tx(Conn, OrgId, Uid, InvitedBy, WsId, Outcome) ->
     ),
     %% workspace member upsert（幂等；必须在 join_group 之前——
     %% Group Member ⊆ Workspace Member 同事务校验依赖此行可见）
-    case workspace_member_repo:upsert_active_tx(Conn, WsId, Uid, <<"member">>, InvitedBy) of
+    case
+        msg_journal_workspace_member_revision:upsert_active_tx(
+            Conn, WsId, Uid, <<"member">>, InvitedBy
+        )
+    of
         {ok, changed, _} -> ok;
         {ok, unchanged, _} -> ok;
         {ok, role_conflict, _} -> abort(409, <<"该用户已是工作区成员，角色不同"/utf8>>);
@@ -189,7 +193,7 @@ join_general_tx(Conn, Uid, Gid) ->
 subscribe_announcements_tx(_Conn, _Uid, none) ->
     ok;
 subscribe_announcements_tx(Conn, Uid, CId) ->
-    case channel_subscription_repo:upsert_active(Conn, CId, Uid) of
+    case channel_subscription_ds:activate_tx(Conn, CId, Uid) of
         {ok, _} ->
             ok;
         {error, Reason} ->

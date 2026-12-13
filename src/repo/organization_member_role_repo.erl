@@ -219,6 +219,7 @@ rederive_revoked(Conn, OrgId, Kind, Sid, UserIds) ->
 
 %% 升 admin：仅 member 且归属 NULL/来源形；否则仅记账（noop）。
 promote(Conn, OrgId, UserId, Kind, Sid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, UserId),
     case
         elib_pg:execute(
             Conn,
@@ -290,6 +291,7 @@ retarget(Conn, OrgId, UserId, OldKind, OldId, NewKind, NewId) ->
 %% 无剩余 grant：降回 member 且归属置 NULL（未来来源可再授；本地降级路径
 %% 才写 'local'，见 D-05 防复活不变量）。
 demote(Conn, OrgId, UserId, Kind, Sid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, UserId),
     case
         elib_pg:execute(
             Conn,

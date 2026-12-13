@@ -16,7 +16,7 @@
 -export([member_uids_tx/2]).
 -export([list_members_with_info/1]).
 -export([add_member/2]).
--export([join_group/5]).
+-export([join_group/5, authorize_journal_rejoin_tx/4]).
 -export([leave/4]).
 %% E2EE-2026-012：workspace_logic.remove_member_tx 级联关闭世代（跨模块消费）
 -export([close_history_generation/4]).
@@ -184,6 +184,38 @@ join_group_after_capacity(Conn, JoinMode, Uid, Gid, Role) ->
             end;
         {error, Reason} ->
             throw({abort_tx, {group_member_upsert_failed, Reason}})
+    end.
+
+%% QR redemption has already verified its signed invitation. Keep the PG
+%% scope/policy checks under the normal locks before staging a WAL rejoin.
+-spec authorize_journal_rejoin_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
+    unowned | {ok, pos_integer(), pos_integer()} | {error, term()}.
+authorize_journal_rejoin_tx(Conn, Gid, Uid, Issuer) ->
+    ok = workspace_guard:abort_on_error(workspace_guard:ensure_writable_tx(Conn, {group, Gid})),
+    ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+    case msg_journal_c2g_cutover_repo:dissolution_epoch_tx(Conn, Gid) of
+        unowned ->
+            unowned;
+        {ok, Epoch} ->
+            ok = ensure_join_authorization(Conn, Gid, #{invite_issuer => Issuer}),
+            ok = ensure_workspace_membership(Conn, Gid, Uid),
+            case micro_community_access_ds:eligible_tx(Conn, Gid, Uid) of
+                true -> ordinary_rejoin_capacity(Conn, Gid, Uid, Epoch);
+                false -> {error, discussion_access_denied}
+            end
+    end.
+
+ordinary_rejoin_capacity(Conn, Gid, Uid, Epoch) ->
+    %% A retained pre-cutover admin row must never be reactivated with its
+    %% old privileges. Role-changing readmission requires its own projection.
+    Sql =
+        <<"SELECT g.member_max FROM public.\"group\" g ",
+            "JOIN public.group_member gm ON gm.group_id=g.id AND gm.user_id=$2 ",
+            "WHERE g.id=$1 AND g.status=1 AND gm.status=1 AND gm.role=1">>,
+    case elib_pg:query(Conn, Sql, [Gid, Uid]) of
+        {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max > 0 -> {ok, Epoch, Max};
+        {ok, _} -> {error, journal_rejoin_requires_ordinary_member};
+        {error, _} = Error -> Error
     end.
 
 %% API/QR callers carry server-resolved authorization, never raw client fields.
@@ -428,12 +460,22 @@ member_uids_tx(Conn, Gid) ->
 %% @return ok
 -spec alias(integer(), integer(), binary(), binary()) -> ok | {error, any()}.
 alias(Uid, Gid, Alias, Description) ->
-    Now = elib_dt:now(),
-    Data = #{alias => Alias, description => Description, updated_at => Now},
-    GMTb = group_member_repo:tablename(),
-    case elib_pg:update(GMTb, Data, <<"group_id = $1 AND user_id = $2">>, [Gid, Uid]) of
-        {ok, _} -> ok;
-        {error, Reason} -> {error, Reason}
+    case
+        workspace_guard:write_tx({group, Gid}, fun(Conn) ->
+            ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+            ok = msg_journal_c2g_cutover_repo:ensure_pg_owner_tx(Conn, Gid),
+            Data = #{alias => Alias, description => Description, updated_at => elib_dt:now()},
+            Tb = group_member_repo:tablename(),
+            Sql = <<"group_id = $1 AND user_id = $2 AND status = 1">>,
+            case elib_pg:update(Conn, Tb, Data, Sql, [Gid, Uid]) of
+                {ok, 1} -> ok;
+                {ok, _} -> {error, not_found};
+                {error, _} = Error -> Error
+            end
+        end)
+    of
+        {rollback, unavailable} -> {error, unavailable};
+        Result -> Result
     end.
 
 %% @doc 更新群组统计信息
@@ -510,7 +552,11 @@ update_mute(Conn, Gid, UserId, MuteUntil) ->
         end,
     Data = #{mute_until => FixedMuteUntil, updated_at => Now},
 
-    case elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2 AND status = 1">>, [Gid, UserId]) of
+    case
+        elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2 AND status = 1">>, [
+            Gid, UserId
+        ])
+    of
         {ok, 1} -> ok;
         {ok, _} -> {error, target_not_group_member};
         {error, Reason} -> {error, Reason}
@@ -555,7 +601,11 @@ update_role(Conn, Gid, UserId, Role) ->
 update_role(Conn, Gid, UserId, Role, UpdatedAt) ->
     GMTb = group_member_repo:tablename(),
     Data = #{role => Role, updated_at => UpdatedAt},
-    case elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2 AND status = 1">>, [Gid, UserId]) of
+    case
+        elib_pg:update(Conn, GMTb, Data, <<"group_id = $1 AND user_id = $2 AND status = 1">>, [
+            Gid, UserId
+        ])
+    of
         {ok, 1} -> ok;
         {ok, _} -> {error, target_not_group_member};
         {error, Reason} -> {error, Reason}
@@ -611,18 +661,32 @@ update_remark(Gid, Uid, Remark) ->
 page_with_user_info(Gid, Page, Size) ->
     UTb = user_repo:tablename(),
     MTb = group_member_repo:tablename(),
-    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Active = msg_journal_c2g_cutover_repo:current_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
     Tb =
-        <<UTb/binary, " u LEFT JOIN (SELECT gm.* FROM ", MTb/binary, " gm WHERE ", Active/binary,
-            ") m ON u.id = m.user_id">>,
+        <<UTb/binary, " u JOIN (SELECT gm.* FROM ", MTb/binary, " gm WHERE gm.status=1 AND ",
+            Active/binary, ") m ON u.id = m.user_id ",
+            "LEFT JOIN public.msg_journal_c2g_cutover gc ON gc.group_id=m.group_id">>,
     Fields =
         <<
             "u.nickname, u.avatar, u.account, u.sign, m.id, m.user_id, m.group_id, "
-            "m.alias, m.invite_code, m.description, m.role, m.is_join, m.join_mod"
-            "e, m.status, m.mute_until, m.updated_at, m.created_at"
+            "m.alias, m.invite_code, m.description, m.role, m.is_join, m.join_mode, "
+            "m.status, m.mute_until, m.updated_at, m.created_at, "
+            "gc.cutover_epoch::text AS journal_member_epoch, "
+            "COALESCE((SELECT MAX(r.member_version) FROM public.msg_journal_c2g_member_rejoin r "
+            "WHERE r.group_id=m.group_id AND r.cutover_epoch=gc.cutover_epoch "
+            "AND r.user_id=m.user_id),1)::text AS journal_member_version"
         >>,
     Where = #{<<"m.group_id">> => Gid},
-    elib_pg:page_with_total(Tb, Fields, Where, <<"m.id desc">>, Page, Size).
+    case elib_pg:page_with_total(Tb, Fields, Where, <<"m.id desc">>, Page, Size) of
+        {ok, #{list := Rows} = Result} ->
+            {ok, Result#{list := [roster_tenure(Row) || Row <- Rows]}};
+        Error ->
+            Error
+    end.
+
+%% A group without a cutover has no Journal tenure, including no baseline version.
+roster_tenure(#{<<"journal_member_epoch">> := Epoch} = Row) when is_binary(Epoch) -> Row;
+roster_tenure(Row) -> maps:without([<<"journal_member_epoch">>, <<"journal_member_version">>], Row).
 
 %% ===================================================================
 %% Internal Function Definitions

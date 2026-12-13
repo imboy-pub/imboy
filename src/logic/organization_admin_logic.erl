@@ -500,6 +500,7 @@ ws_field(_, _) ->
 %%      公告频道（含订阅）——与建工作区路径同一实现（R3-3/F3）。
 insert_org_core_tx(Conn, OwnerUid, Name, WsName) ->
     OrgId = elib_tsid:generate(organization),
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, OwnerUid),
     case
         elib_pg:execute(
             Conn,
@@ -912,7 +913,18 @@ transition(AdmUserId, OrgId, TargetStatus, AuditCtx) when is_integer(OrgId), Org
             ok = audit_governance_tx(Conn, AdmUserId, Action, OrgId, #{}, AuditCtx),
             Res
         end,
-    case elib_pg:with_tx(Tx) of
+    Preflight = fun(Conn) ->
+        case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
+            {ok, Org} -> organization_lifecycle:preflight_status(Org, TargetStatus);
+            {error, not_found} -> abort(404, <<"Organization 不存在"/utf8>>);
+            {error, Reason} -> throw({abort_tx, {internal, Reason}})
+        end
+    end,
+    case
+        workspace_journal_lifecycle:change_organization(
+            OrgId, {admin, AdmUserId, TargetStatus}, Preflight, Tx
+        )
+    of
         {ok, {_Org, Changed}} ->
             AuditTag =
                 case TargetStatus of
@@ -926,6 +938,8 @@ transition(AdmUserId, OrgId, TargetStatus, AuditCtx) when is_integer(OrgId), Org
             {ok, #{organization_id => OrgId, status => TargetStatus, changed => Changed}};
         {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
             {error, {Code, Msg}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, {503, <<"组织授权同步中，请稍后重试"/utf8>>}};
         {error, Reason} ->
             _ = ?ERROR_LOG([organization_admin_transition_failed, OrgId, TargetStatus, Reason]),
             {error, {500, <<"操作失败，请稍后重试"/utf8>>}};
@@ -1074,18 +1088,8 @@ member_transition(AdmUserId, OrgId, TargetUid, Action, AuditCtx) when
 ->
     Tx =
         fun(Conn) ->
-            Res =
-                %% 组织行先锁 + archived 门禁（C16：归档禁新写）
-                case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
-                    {ok, #{<<"status">> := <<"active">>}} ->
-                        member_transition_locked(Conn, OrgId, TargetUid, Action);
-                    {ok, _Archived} ->
-                        abort(409, <<"Organization 已归档，成员管理被拒绝"/utf8>>);
-                    {error, not_found} ->
-                        abort(404, <<"Organization 不存在"/utf8>>);
-                    {error, Reason1} ->
-                        throw({abort_tx, {internal, Reason1}})
-                end,
+            ok = require_active_for_member_transition(Conn, OrgId),
+            Res = member_transition_locked(Conn, OrgId, TargetUid, Action),
             %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚
             {ok, _} = Res,
             ok = audit_governance_tx(
@@ -1098,7 +1102,25 @@ member_transition(AdmUserId, OrgId, TargetUid, Action, AuditCtx) when
             ),
             Res
         end,
-    case elib_pg:with_tx(Tx) of
+    Outcome =
+        case Action of
+            remove ->
+                organization_journal_departure_logic:remove_member(
+                    OrgId,
+                    TargetUid,
+                    fun(Conn) -> validate_admin_member_removal(Conn, OrgId, TargetUid) end,
+                    Tx
+                );
+            _ ->
+                workspace_journal_lifecycle:change_organization_member(
+                    OrgId,
+                    TargetUid,
+                    {admin, AdmUserId, Action},
+                    fun(Conn) -> require_active_for_member_transition(Conn, OrgId) end,
+                    Tx
+                )
+        end,
+    case Outcome of
         {ok, Result} when is_map(Result) ->
             lists:foreach(
                 fun workspace_ds:member_removed/1, maps:get(affected_workspaces, Result, [])
@@ -1109,6 +1131,10 @@ member_transition(AdmUserId, OrgId, TargetUid, Action, AuditCtx) when
             {error, {Code, Msg}};
         {error, {membership_conflict, _}} ->
             {error, {409, <<"该成员仍有需交接的群、频道、项目或任务，请先完成交接"/utf8>>}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, {503, <<"组织授权同步中，请稍后重试"/utf8>>}};
+        {error, organization_journal_departure_pending} ->
+            {error, {503, <<"群撤权正在同步，请稍后重试离场操作"/utf8>>}};
         {rollback, Reason} ->
             _ = ?ERROR_LOG([organization_admin_member_failed, Action, OrgId, TargetUid, Reason]),
             {error, {500, <<"操作失败，请稍后重试"/utf8>>}};
@@ -1118,6 +1144,29 @@ member_transition(AdmUserId, OrgId, TargetUid, Action, AuditCtx) when
     end;
 member_transition(_, _, _, _, _) ->
     {error, {400, <<"organization_id 和 user_id 必须是正整数"/utf8>>}}.
+
+require_active_for_member_transition(Conn, OrgId) ->
+    case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
+        {ok, #{<<"status">> := <<"active">>}} -> ok;
+        {ok, _} -> abort(409, <<"Organization 已归档，成员管理被拒绝"/utf8>>);
+        {error, not_found} -> abort(404, <<"Organization 不存在"/utf8>>);
+        {error, Reason} -> throw({abort_tx, {internal, Reason}})
+    end.
+
+validate_admin_member_removal(Conn, OrgId, Uid) ->
+    ok = require_active_for_member_transition(Conn, OrgId),
+    case organization_member_repo:find_for_update_tx(Conn, OrgId, Uid, <<"role,status">>) of
+        {ok, #{<<"role">> := <<"owner">>}} ->
+            abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
+        {ok, #{<<"status">> := Status}} when Status =:= <<"active">>; Status =:= <<"suspended">> ->
+            ok;
+        {ok, _} ->
+            abort(409, member_not_active_msg());
+        {error, not_found} ->
+            abort(409, member_not_active_msg());
+        {error, Reason} ->
+            throw({abort_tx, {internal, Reason}})
+    end.
 
 member_action_name(suspend) -> <<"member_suspend">>;
 member_action_name(restore) -> <<"member_restore">>;
@@ -1183,6 +1232,7 @@ decide_member(_Conn, _OrgId, _TargetUid, remove, _Other) ->
 %% 镜像 organization_member_logic:set_member_status_tx（私有）：精确单列状态迁移，
 %% 只接受仍处于来源态的行；影响行数不为 1 即显式失败，不静默成功。
 set_member_status_tx(Conn, OrgId, Uid, FromStatus, Status) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     Sql =
         <<
             "UPDATE organization_member SET status = $4, updated_at = CURRENT_TIMESTAMP"
@@ -1201,6 +1251,7 @@ set_member_status_tx(Conn, OrgId, Uid, FromStatus, Status) ->
 %% 出发的精确移除；依赖资源守卫（active 经办关系 23514）由调用方经
 %% organization_member_logic:dependent_resources_conflict/1（已导出）翻译成 409。
 remove_member_row_tx(Conn, OrgId, Uid) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     Sql =
         <<
             "UPDATE organization_member SET status = 'removed', updated_at = CURRENT_TIMESTAMP"

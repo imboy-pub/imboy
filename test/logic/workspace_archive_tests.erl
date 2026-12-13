@@ -99,6 +99,28 @@ archive_test_() ->
                 end
             end)
         end},
+        {"archive fails if reserved reminders cannot be fenced", fun() ->
+            run_with_mocks(archive_mocks(<<"active">>, Self), fun() ->
+                meck:new(group_schedule_repo, [passthrough, no_link]),
+                try
+                    meck:expect(
+                        group_schedule_repo,
+                        list_workspace_reserved_reminders_tx,
+                        fun(fake_conn, ?WS_ID) -> {error, journal_reminder_lookup_unavailable} end
+                    ),
+                    ?assertMatch({error, _}, workspace_logic:archive(?OWNER, ?WS_ID)),
+                    ?assert(
+                        meck:called(
+                            group_schedule_repo,
+                            list_workspace_reserved_reminders_tx,
+                            [fake_conn, ?WS_ID]
+                        )
+                    )
+                after
+                    meck:unload(group_schedule_repo)
+                end
+            end)
+        end},
         {"non owner cannot archive (403)", fun() ->
             run_with_mocks(archive_mocks(<<"active">>, Self), fun() ->
                 ?assertMatch(
@@ -209,6 +231,12 @@ archive_mocks(CurrStatus, Self) ->
                             <<"workspace_id">> => ?WS_ID
                         }
                     ]};
+                (
+                    fake_conn,
+                    <<"SELECT r.id,r.user_id,r.journal_registered_at", _/binary>>,
+                    [?WS_ID]
+                ) ->
+                    {ok, []};
                 %% C05/ORG-05：归档交接需事务内读归属 Org（本 mock 返回 null=个人域）
                 (
                     fake_conn,

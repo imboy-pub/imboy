@@ -15,6 +15,11 @@
 -export([upsert_active_tx/5]).
 -export([find/3]).
 -export([find_tx/4]).
+-export([
+    direct_active_tx/3,
+    lock_channel_membership_scope_tx/2,
+    list_channel_workspace_members_tx/2
+]).
 -export([list_by_workspace/2]).
 -export([page_by_workspace/4]).
 -export([count_by_role/2]).
@@ -24,7 +29,7 @@
 -export([list_active_workspace_groups_of_user/3]).
 -export([owned_projects_of_user/3]).
 -export([unfinished_tasks_of_user/3]).
--export([remove_channels_tx/3]).
+-export([remove_channels_tx/3, lock_departure_channel_roles_tx/3]).
 -export([disable_group_member_tx/2]).
 -export([lock_organization_memberships_tx/3, owned_groups_of_user/3]).
 
@@ -106,6 +111,51 @@ find(WsId, Uid, Column) ->
         {ok, Row} -> Row;
         _ -> #{}
     end.
+
+-spec direct_active_tx(pid(), pos_integer(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+direct_active_tx(Conn, Workspace, User) ->
+    Sql =
+        <<"SELECT EXISTS (SELECT 1 FROM public.workspace_member m ",
+            "WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.status='active') AS active">>,
+    case elib_pg:query(Conn, Sql, [Workspace, User]) of
+        {ok, [#{<<"active">> := Active}]} when is_boolean(Active) -> {ok, Active};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_workspace_membership_snapshot}
+    end.
+
+-spec lock_channel_membership_scope_tx(pid(), pos_integer()) ->
+    {ok, boolean()} | {error, term()}.
+lock_channel_membership_scope_tx(Conn, Workspace) ->
+    Sql = <<"SELECT id FROM public.workspace WHERE id=$1 FOR UPDATE">>,
+    case elib_pg:query(Conn, Sql, [Workspace]) of
+        {ok, [_]} ->
+            FeedSql =
+                <<"SELECT EXISTS (SELECT 1 FROM public.channel WHERE workspace_id=$1 ",
+                    "AND scope='workspace' AND journal_feed_owned) AS owned">>,
+            case elib_pg:query(Conn, FeedSql, [Workspace]) of
+                {ok, [#{<<"owned">> := true}]} ->
+                    {ok, true};
+                {ok, [#{<<"owned">> := false}]} ->
+                    journal_cs_parent_repo:owned_tx(Conn, workspace, Workspace);
+                {error, _} = Error ->
+                    Error;
+                _ ->
+                    {error, invalid_workspace_feed_ownership}
+            end;
+        {ok, _} ->
+            {ok, false};
+        {error, _} = Error ->
+            Error
+    end.
+
+-spec list_channel_workspace_members_tx(pid(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+list_channel_workspace_members_tx(Conn, Channel) ->
+    Sql =
+        <<"SELECT w.id AS workspace_id,m.user_id FROM public.channel c ",
+            "JOIN public.workspace w ON w.id=c.workspace_id ",
+            "JOIN public.workspace_member m ON m.workspace_id=w.id AND m.status='active' ",
+            "WHERE c.id=$1 AND c.scope='workspace' ORDER BY m.user_id">>,
+    elib_pg:query(Conn, Sql, [Channel]).
 
 %% @doc 事务内查询工作区成员行
 -spec find_tx(any(), integer(), integer(), binary()) -> map().
@@ -230,7 +280,13 @@ list_active_workspace_groups_of_user(Conn, WsId, Uid) ->
         <<"SELECT gm.id AS gm_id, gm.group_id, g.title", " FROM group_member gm",
             " JOIN \"group\" g ON g.id = gm.group_id",
             " WHERE g.workspace_id = $1 AND g.scope = 'workspace'",
-            " AND gm.user_id = $2 AND gm.status = 1", " ORDER BY gm.group_id ASC">>,
+            " AND gm.user_id = $2 AND gm.status = 1",
+            " AND (NOT EXISTS (SELECT 1 FROM public.msg_journal_c2g_parent_authority_intent pending",
+            " JOIN public.msg_journal_c2g_cutover cutover ON cutover.group_id=pending.group_id",
+            " AND cutover.cutover_epoch=pending.cutover_epoch",
+            " WHERE pending.group_id=gm.group_id AND pending.state IN ('held','ready'))",
+            " OR public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id))",
+            " ORDER BY gm.group_id ASC">>,
     case elib_pg:query(Conn, Sql, [WsId, Uid]) of
         {ok, Rows} -> {ok, Rows};
         {error, Reason} -> {error, Reason}
@@ -260,6 +316,26 @@ unfinished_tasks_of_user(Conn, WsId, Uid) ->
         {error, Reason} -> {error, Reason}
     end.
 
+-spec lock_departure_channel_roles_tx(pid(), pos_integer(), pos_integer()) ->
+    {ok, [map()]} | {error, term()}.
+lock_departure_channel_roles_tx(Conn, WsId, Uid) ->
+    case elib_pg:query(Conn, <<"SELECT id FROM workspace WHERE id = $1 FOR UPDATE">>, [WsId]) of
+        {ok, [_]} ->
+            elib_pg:query(
+                Conn,
+                <<
+                    "SELECT ca.channel_id FROM channel_admin ca JOIN channel c ON c.id = ca.channel_id"
+                    " WHERE c.workspace_id = $1 AND c.scope = 'workspace' AND ca.user_id = $2"
+                    " ORDER BY ca.channel_id"
+                >>,
+                [WsId, Uid]
+            );
+        {ok, []} ->
+            {error, workspace_not_found};
+        {error, _} = Error ->
+            Error
+    end.
+
 %% @doc 撤销工作区频道资格；与父成员移除使用同一事务。保留频道及消息。
 %% RETURNING 清单也包含仅有管理员资格的频道，供提交后清理投递缓存。
 -spec remove_channels_tx(any(), integer(), integer()) -> {ok, [map()]} | {error, term()}.
@@ -277,8 +353,10 @@ remove_channels_tx(Conn, WsId, Uid) ->
         " admins AS (DELETE FROM channel_admin ca USING channel c"
         " WHERE ca.channel_id = c.id AND c.workspace_id = $1 AND c.scope = 'workspace'"
         " AND ca.user_id = $2 RETURNING ca.channel_id)"
-        " SELECT channel_id FROM subscriptions UNION SELECT channel_id FROM admins"
-        " ORDER BY channel_id"
+        " SELECT channel_id, bool_or(admin_removed) AS admin_removed FROM ("
+        " SELECT channel_id, false AS admin_removed FROM subscriptions UNION ALL"
+        " SELECT channel_id, true AS admin_removed FROM admins) affected"
+        " GROUP BY channel_id ORDER BY channel_id"
     >>,
     elib_pg:query(Conn, Sql, [WsId, Uid]).
 

@@ -32,6 +32,7 @@ create_schedule_success_test() ->
     meck:expect(group_schedule_repo, insert_participant_tx, fun(_Conn, _Data) ->
         {ok, 2001, #{<<"id">> => 2001}}
     end),
+    meck:expect(group_schedule_repo, list_unregistered_reminders, fun(_) -> {ok, []} end),
     meck:expect(group_schedule_repo, insert_remind_tx, fun(_Conn, _Data) ->
         {ok, 3001, #{<<"id">> => 3001}}
     end),
@@ -62,7 +63,14 @@ create_schedule_success_test() ->
         [789, 790]
     ),
 
-    ?assertMatch({ok, #{schedule_id := <<"sched_", _/binary>>, chat_message := #{}}}, Result),
+    ?assertMatch(
+        {ok, #{
+            schedule_id := <<"sched_", _/binary>>,
+            reminder_registration := <<"registered">>,
+            chat_message := #{}
+        }},
+        Result
+    ),
     meck:unload(group_collab_message_logic),
     meck:unload(elib_dt),
     meck:unload(group_ds),
@@ -87,6 +95,9 @@ create_schedule_without_participants_test() ->
     end),
     meck:expect(group_schedule_repo, insert_participant_tx, fun(_Conn, _Data) ->
         {ok, 2001, #{<<"id">> => 2001}}
+    end),
+    meck:expect(group_schedule_repo, list_unregistered_reminders, fun(_) ->
+        {error, pg_unavailable}
     end),
     meck:expect(group_schedule_repo, insert_remind_tx, fun(_Conn, _Data) ->
         {ok, 3001, #{<<"id">> => 3001}}
@@ -118,7 +129,10 @@ create_schedule_without_participants_test() ->
         []
     ),
 
-    ?assertMatch({ok, #{chat_message := #{}}}, Result),
+    ?assertMatch(
+        {ok, #{reminder_registration := <<"pending">>, chat_message := #{}}},
+        Result
+    ),
     meck:unload(group_collab_message_logic),
     meck:unload(elib_dt),
     meck:unload(group_ds),
@@ -279,6 +293,7 @@ update_schedule_success_test() ->
         {ok, 1}
     end),
     %% R18：更新后重排提醒（remind_before=undefined 时不建提醒，仅作废旧 pending）
+    meck:expect(group_schedule_repo, list_reserved_reminders_tx, fun(_, _) -> {ok, []} end),
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _SchedId) -> {ok, 0} end),
     meck:expect(group_schedule_repo, list_participants_tx, fun(_Conn, _SchedId) -> {ok, []} end),
 
@@ -396,6 +411,7 @@ cancel_schedule_success_test() ->
         {ok, 1}
     end),
     %% R18：取消后作废全部待发提醒
+    meck:expect(group_schedule_repo, list_reserved_reminders_tx, fun(_, _) -> {ok, []} end),
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _SchedId) -> {ok, 0} end),
 
     Result = group_schedule_logic:cancel_schedule(<<"sched_123">>, 456),
@@ -834,7 +850,7 @@ process_reminders_success_test() ->
     end),
     _ = catch meck:unload(msg_s2c_ds),
     meck:new(msg_s2c_ds, [passthrough, no_link]),
-    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _) -> ok end),
+    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _, _) -> ok end),
     meck:expect(msg_s2c_ds, send, fun(_From, _To, _Action, _MsgId, _Body, _Payload, _Save) ->
         ok
     end),
@@ -863,6 +879,29 @@ process_reminders_failed_delivery_stays_pending_test() ->
     after
         meck:unload(group_schedule_ds)
     end.
+
+process_reminders_unavailable_then_recovers_test() ->
+    pure_mock_fixture:with_mocks(
+        [
+            {group_schedule_ds, [
+                {list_pending_reminds, 0, fun() -> {error, {dependency_timeout, pgsql}} end},
+                {dispatch_remind, 3, fun(_, _, _) -> {written, sent} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, {dependency_timeout, pgsql}}, group_schedule_logic:process_reminders()
+            ),
+            ?assertEqual(0, meck:num_calls(group_schedule_ds, dispatch_remind, 3)),
+            meck:expect(group_schedule_ds, list_pending_reminds, fun() ->
+                {ok, [
+                    #{<<"id">> => 3001, <<"schedule_id">> => <<"schedule">>, <<"user_id">> => 789}
+                ]}
+            end),
+            ?assertEqual({ok, 1}, group_schedule_logic:process_reminders()),
+            ?assert(meck:called(group_schedule_ds, dispatch_remind, [3001, <<"schedule">>, 789]))
+        end
+    ).
 
 process_reminders_empty_test() ->
     _ = catch meck:unload(group_schedule_repo),
@@ -1045,6 +1084,7 @@ r18_update_reschedules_pending_reminds_test() ->
         {ok, [#{<<"id">> => 1001, <<"status">> => 1, <<"remind_before">> => 15}]}
     end),
     meck:expect(group_schedule_repo, update_tx, fun(_Conn, _Id, _Data) -> {ok, 1} end),
+    meck:expect(group_schedule_repo, list_reserved_reminders_tx, fun(_, _) -> {ok, []} end),
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _SchedId) ->
         {ok, 2}
     end),
@@ -1097,6 +1137,7 @@ r18_cancel_stops_pending_reminds_test() ->
         {ok, [#{<<"id">> => 1001, <<"status">> => 1, <<"remind_before">> => undefined}]}
     end),
     meck:expect(group_schedule_repo, update_status_tx, fun(_C, _DbId, _St) -> {ok, 1} end),
+    meck:expect(group_schedule_repo, list_reserved_reminders_tx, fun(_, _) -> {ok, []} end),
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _SchedId) -> {ok, 3} end),
 
     Result = group_schedule_logic:cancel_schedule(<<"sched_123">>, 55),
@@ -1119,7 +1160,7 @@ r18_cancelled_schedule_skips_send_test() ->
     meck:new(workspace_resolver, [passthrough, no_link]),
     meck:new(elib_pg, [passthrough, no_link]),
     meck:new(msg_s2c_ds, [passthrough, no_link]),
-    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _) -> ok end),
+    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _, _) -> ok end),
     meck:expect(workspace_resolver, resolve_workspace, fun(_T) -> personal end),
     meck:expect(elib_pg, with_tx, fun(F) -> F(fake_conn) end),
     meck:expect(group_schedule_repo, list_pending_reminds, fun() ->
@@ -1166,7 +1207,7 @@ r18_claim_cas_prevents_duplicate_test() ->
     meck:new(workspace_resolver, [passthrough, no_link]),
     meck:new(elib_pg, [passthrough, no_link]),
     meck:new(msg_s2c_ds, [passthrough, no_link]),
-    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _) -> ok end),
+    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _, _) -> ok end),
     meck:expect(workspace_resolver, resolve_workspace, fun(_T) -> personal end),
     meck:expect(elib_pg, with_tx, fun(F) -> F(fake_conn) end),
     meck:expect(group_schedule_repo, list_pending_reminds, fun() ->
@@ -1212,7 +1253,7 @@ r18_active_schedule_sends_once_test() ->
     meck:new(workspace_resolver, [passthrough, no_link]),
     meck:new(elib_pg, [passthrough, no_link]),
     meck:new(msg_s2c_ds, [passthrough, no_link]),
-    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(_, _, _) -> ok end),
+    meck:expect(msg_s2c_ds, stage_schedule_remind_tx, fun(fake_conn, 3001, 789, _) -> ok end),
     meck:expect(workspace_resolver, resolve_workspace, fun(_T) -> personal end),
     meck:expect(elib_pg, with_tx, fun(F) -> F(fake_conn) end),
     meck:expect(group_schedule_repo, list_pending_reminds, fun() ->
@@ -1241,7 +1282,7 @@ r18_active_schedule_sends_once_test() ->
     Result = group_schedule_logic:process_reminders(),
 
     ?assertEqual({ok, 1}, Result),
-    ?assert(meck:called(msg_s2c_ds, stage_schedule_remind_tx, '_')),
+    ?assertEqual(1, meck:num_calls(msg_s2c_ds, stage_schedule_remind_tx, 4)),
     meck:unload(msg_s2c_ds),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),

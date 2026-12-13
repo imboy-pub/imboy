@@ -7,7 +7,7 @@
 
 -export([tablename/0]).
 -export([insert/1]).
--export([insert_tx/2, publication_members_tx/3]).
+-export([insert_tx/2, publication_members_tx/3, edit_members_tx/3]).
 -export([update/2]).
 -export([update_tx/3]).
 -export([
@@ -123,16 +123,33 @@ lock_publication_tx(Conn, Id, Gid) ->
 
 -spec publication_members_tx(pid(), integer(), integer()) -> {ok, [map()]} | {error, term()}.
 publication_members_tx(Conn, Gid, Publisher) ->
+    notice_members_tx(Conn, Gid, Publisher).
+
+-spec edit_members_tx(pid(), pos_integer(), non_neg_integer()) -> {ok, [map()]} | {error, term()}.
+edit_members_tx(Conn, Gid, Editor) ->
+    notice_members_tx(Conn, Gid, Editor).
+
+notice_members_tx(Conn, Gid, Publisher) ->
+    {HistoryColumns, HistoryJoins, Active} = group_history_access_repo:history_window_sql(),
     Allowed = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
-    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
-    Epoch = msg_journal_c2g_cutover_repo:epoch_sql(<<"gm.group_id">>),
+    PublisherQuery =
+        case Publisher of
+            0 ->
+                <<"SELECT NULL::smallint AS role">>;
+            _ ->
+                <<"SELECT role FROM public.group_member ",
+                    "WHERE group_id=$1 AND user_id=$2 AND status=1 FOR SHARE">>
+        end,
     elib_pg:query(
         Conn,
-        <<"WITH publisher AS MATERIALIZED (SELECT role FROM public.group_member ",
-            "WHERE group_id=$1 AND user_id=$2 AND status=1 FOR SHARE) ",
-            "SELECT gm.user_id, CASE WHEN gm.user_id=$2 THEN publisher.role ELSE gm.role END AS role, ",
-            Epoch/binary, " AS journal_epoch ",
+        <<"WITH publisher AS MATERIALIZED (", PublisherQuery/binary, ") ", "SELECT gm.user_id, ",
+            HistoryColumns/binary, ", ",
+            "CASE WHEN gm.user_id=$2::bigint THEN publisher.role ELSE gm.role END AS role, ",
+            "(g.scope='personal' AND g.workspace_id IS NULL AND ",
+            "NOT EXISTS (SELECT 1 FROM public.channel c WHERE c.discussion_group_id=g.id)) AS personal_unbound ",
             "FROM public.group_member gm JOIN public.\"group\" g ON g.id=gm.group_id ",
+            "JOIN public.group_member_generation gmg ON gmg.group_id=gm.group_id ",
+            "AND gmg.user_id=gm.user_id AND gmg.end_seq IS NULL ", HistoryJoins/binary,
             "CROSS JOIN publisher WHERE gm.group_id=$1 AND gm.status=1 AND g.status=1 AND ",
             Active/binary, " AND ", Allowed/binary>>,
         [Gid, Publisher]

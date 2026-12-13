@@ -25,6 +25,7 @@
 -export([member_list_by_uids/1]).
 -export([count_by_owner/1]).
 -export([edit/3]).
+-export([edit_snapshot/3]).
 -export([set_e2ee_mode/3]).
 -export([page_by_owner/3, page_by_owner/4]).
 -export([page_joined/3, page_joined/4]).
@@ -35,7 +36,7 @@
 -export([find_member/2]).
 -export([get_remark/2]).
 -export([update_remark/3]).
--export([issue_qrcode_invite/2, redeem_qrcode_invite/3]).
+-export([issue_qrcode_invite/2, redeem_qrcode_invite/3, find_rejoined_qrcode_member/2]).
 
 %% ==================== T5 scope 感知（双体验 v2.5.2 WP3/T5）====================
 %% 新增函数，不改上方任何既有函数签名；personal 路径行为零变化。
@@ -62,6 +63,10 @@
 issue_qrcode_invite(Uid, Gid) -> group_invite_logic:issue(Uid, Gid).
 redeem_qrcode_invite(Uid, Gid, Token) -> group_invite_logic:redeem(Uid, Gid, Token).
 
+-spec find_rejoined_qrcode_member(pos_integer(), pos_integer()) -> map().
+find_rejoined_qrcode_member(Gid, Uid) ->
+    group_member_repo:find_rejoined_card(Gid, Uid).
+
 %% @doc 群行出站 DTO 边界（ID 已直接以 integer 返回，无需转换）。
 %% 统一剥除 chat_aes_key（群消息密钥列）：detail 等端点走 SELECT *，
 %% 该列会随行带出——当前无代码读写（恒空串默认值），但任何持 JWT 的
@@ -69,7 +74,13 @@ redeem_qrcode_invite(Uid, Gid, Token) -> group_invite_logic:redeem(Uid, Gid, Tok
 %% 群密钥明文泄漏。剥在 transfer 层，三处出站点一次收口。
 -spec group_transfer(map()) -> map().
 group_transfer(G) ->
-    maps:remove(<<"chat_aes_key">>, G).
+    Public = maps:remove(<<"chat_aes_key">>, G),
+    case Public of
+        #{<<"group_edit_revision">> := Revision} when is_integer(Revision), Revision >= 0 ->
+            Public#{<<"group_edit_revision">> => integer_to_binary(Revision)};
+        _ ->
+            Public
+    end.
 
 %% @doc 面对面建群
 %% 通过随机码创建或加入附近的群组
@@ -185,7 +196,7 @@ add(Count, Uid, Type, MemberUids) ->
 %% @param OwnerUid 群主用户ID
 %% @param G 群组信息
 %% @return ok | {error, Reason}
--spec dissolve(integer(), integer(), integer(), map()) -> ok | {error, binary()}.
+-spec dissolve(integer(), integer(), integer(), map()) -> ok | {error, binary() | unavailable}.
 dissolve(Uid, Gid, OwnerUid, G) ->
     group_ds:dissolve_group(Uid, Gid, OwnerUid, G).
 
@@ -528,40 +539,17 @@ count_by_owner(OwnerUid) ->
 %% @return ok | {error, any()}
 -spec edit(integer(), integer(), map()) -> ok | {error, any()}.
 edit(Uid, Gid, Data) ->
+    case edit_snapshot(Uid, Gid, Data) of
+        {ok, _} -> ok;
+        Result -> Result
+    end.
+
+-spec edit_snapshot(integer(), integer(), map()) -> ok | {ok, map()} | {error, term()}.
+edit_snapshot(Uid, Gid, Data) ->
     Now = elib_dt:now(),
     case group_ds:exists(Gid) of
         true ->
-            Member = group_member_ds:find_by_gid_and_uid(Gid, Uid, <<"role">>),
-            Role = maps:get(<<"role">>, Member, 0),
-            case ?IS_OWNER_OR_VICE_OWNER(Role) of
-                false ->
-                    {error, <<"只有群主或副群主才能修改群信息"/utf8>>};
-                true ->
-                    case group_ds:update_by_id(Gid, Data#{updated_at => Now}) of
-                        {ok, _} ->
-                            ToUidLi = group_ds:member_uids(Gid),
-                            Action = <<"group_edit">>,
-                            case
-                                msg_s2c_ds:send(
-                                    Uid,
-                                    ToUidLi,
-                                    Action,
-                                    <<>>,
-                                    null,
-                                    Data#{<<"gid">> => Gid},
-                                    save
-                                )
-                            of
-                                ok ->
-                                    ok;
-                                {error, Reason} ->
-                                    ?WARN_LOG({group_edit_notification_failed, Reason}),
-                                    ok
-                            end;
-                        {error, _} = Err ->
-                            Err
-                    end
-            end;
+            group_ds:edit_with_notice(Uid, Gid, Data);
         false ->
             M3 = group_random_code_ds:find_by_gid(Gid, <<"user_id, created_at">>),
             case maps:get(<<"user_id">>, M3, undefined) of
@@ -634,6 +622,8 @@ do_set_e2ee_mode(Uid, Gid) ->
                             ?WARN_LOG({group_e2ee_notification_failed, Reason}),
                             ok
                     end;
+                {error, unavailable} ->
+                    {error, unavailable};
                 {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
                     %% T7 收口：归档守卫（980）等稳定错误码原样透传
                     {error, {Code, Msg}};
@@ -648,7 +638,7 @@ do_set_e2ee_mode(Uid, Gid) ->
 %% @param Uid 操作者用户ID
 %% @param Gid 群组ID
 %% @return ok | {error, binary()}
--spec dissolve(integer(), integer()) -> ok | {error, binary()}.
+-spec dissolve(integer(), integer()) -> ok | {error, binary() | unavailable}.
 dissolve(Uid, Gid) ->
     case group_ds:find_by_id(Gid, <<"*">>) of
         {error, _} ->
@@ -669,7 +659,7 @@ dissolve(Uid, Gid) ->
 %% （判定与删除同事务、同 Conn），本层只做转发；拒绝文案与 fail-closed 503
 %% 语义不变（在 group_ds 的事务结果映射里）。审计仍走 group_log type=101
 %% （option_uid = 实际操作者 uid），消息行不删除。
--spec dissolve_by_org_manager(integer(), integer(), map()) -> ok | {error, binary()}.
+-spec dissolve_by_org_manager(integer(), integer(), map()) -> ok | {error, binary() | unavailable}.
 dissolve_by_org_manager(Uid, Gid, G) ->
     group_ds:dissolve_by_org_manager(Uid, Gid, G).
 

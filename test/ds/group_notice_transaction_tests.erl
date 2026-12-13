@@ -4,7 +4,7 @@
 fanout_test_() ->
     [
         {timeout, 20, ?_test(pure_mock_fixture:run(fun() -> fanout(Mode) end))}
-     || Mode <- [large, delivery_failure, split, rollback]
+     || Mode <- [large, delivery_failure, split, rollback, recipient_generation]
     ].
 
 fanout(Mode) ->
@@ -25,8 +25,14 @@ fanout(Mode) ->
         meck:expect(epgsql, get_cmd_status, fun(_) -> {ok, commit} end),
         meck:expect(epgsql, squery, fun(_, <<"ROLLBACK">>) -> {ok, [], []} end),
         meck:expect(elib_dt, now, fun() -> <<"2026-11-11T00:00:00Z">> end),
-        meck:expect(msg_store_repo, stage_s2c_tx, fun(C, _Mid, _Action, _Payload, _From, _To, _At) ->
+        meck:expect(msg_store_repo, stage_s2c_tx, fun(C, _Mid, _Action, Payload, _From, To, _At) ->
             ?assertEqual(Conn, C),
+            case Mode of
+                recipient_generation ->
+                    ?assertEqual(To + 10, maps:get(<<"notice_member_generation">>, Payload));
+                _ ->
+                    ok
+            end,
             {ok, atomics:add_get(Count, 1, 1)}
         end),
         meck:expect(message_ds, assemble_msg, fun(_, _, To, _, Mid, _, _, _) ->
@@ -45,8 +51,12 @@ fanout(Mode) ->
         end),
         Recipients =
             case Mode of
-                large -> lists:seq(1, 2500);
-                _ -> [1, 2, 3]
+                large ->
+                    lists:seq(1, 2500);
+                recipient_generation ->
+                    [{Uid, #{<<"notice_member_generation">> => Uid + 10}} || Uid <- [1, 2, 3]];
+                _ ->
+                    [1, 2, 3]
             end,
         Result = elib_pg:with_tx(fun(C) ->
             ok = msg_s2c_ds:send_tx(C, 9, Recipients, <<"group_member_leave">>, #{}, <<"effect">>),
@@ -316,7 +326,15 @@ business_atomicity(Op, Mode) ->
         elib_pg
     ],
     [meck:new(M, [no_link, non_strict]) || M <- Modules],
-    meck:expect(group_ds, find_by_id, fun(10, _) -> #{<<"owner_uid">> => 2} end),
+    Owner =
+        case Op of
+            leave -> 4;
+            _ -> 2
+        end,
+    meck:expect(group_ds, find_by_id, fun(10, _) -> #{<<"owner_uid">> => Owner} end),
+    meck:expect(group_member_ds, get_member_info, fun(10, 2, <<"role">>) ->
+        {ok, #{<<"role">> => 1}}
+    end),
     meck:expect(group_ds, update_owner_tx, fun(_, 10, 4, 2) -> ok end),
     meck:expect(group_ds, leave, fun(2, 10) -> ok end),
     meck:expect(group_member_ds, find_by_gid_and_uid, fun(10, 4, _) -> #{<<"id">> => 88} end),
@@ -383,3 +401,104 @@ business_atomicity(Op, Mode) ->
     after
         [meck:unload(M) || M <- Modules]
     end.
+
+notice_replay_membership_generation_test() ->
+    pure_mock_fixture:run(fun() ->
+        meck:new(group_history_access_repo, [no_link, non_strict]),
+        try
+            meck:expect(group_history_access_repo, authorize_strict, fun(2, 10) ->
+                {ok, #{generation_no => 3}}
+            end),
+            Frame = #{<<"type">> => <<"S2C">>, <<"action">> => <<"group_notice_published">>},
+            Payload = #{<<"gid">> => 10},
+            Allowed = fun(Fields) ->
+                micro_community_access_ds:delivery_allowed_strict(2, Frame#{<<"payload">> => Fields})
+            end,
+            ?assertEqual({ok, true}, Allowed(Payload)),
+            ?assertEqual({ok, true}, Allowed(Payload#{<<"notice_member_generation">> => 3})),
+            ?assertEqual({ok, false}, Allowed(Payload#{<<"notice_member_generation">> => 1})),
+            meck:expect(group_history_access_repo, authorize_strict, fun(2, 10) ->
+                {error, {storage_unavailable, disconnected}}
+            end),
+            ?assertEqual(
+                {error, {storage_unavailable, disconnected}},
+                Allowed(Payload#{<<"notice_member_generation">> => 3})
+            )
+        after
+            meck:unload(group_history_access_repo)
+        end
+    end).
+
+publication_reads_effective_pg_generation_and_ra_version_test() ->
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [
+                {query, 3, fun(conn, Sql, [10, 2]) ->
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(
+                            Sql,
+                            <<"gmg.generation_no + history_window.member_version - 1 AS generation_no">>
+                        )
+                    ),
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(
+                            Sql,
+                            <<"history_window.member_version AS journal_member_version">>
+                        )
+                    ),
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"latest_rejoin">>)),
+                    {ok, []}
+                end}
+            ]}
+        ],
+        fun() -> ?assertEqual({ok, []}, group_notice_repo:publication_members_tx(conn, 10, 2)) end
+    ).
+
+publication_requires_exact_publisher_tenure_test_() ->
+    [
+        ?_test(publication_requires_exact_publisher_tenure(Result))
+     || Result <- [ok, {error, denied}, {error, {storage_unavailable, timeout}}]
+    ].
+
+publication_requires_exact_publisher_tenure(Result) ->
+    pure_mock_fixture:with_mocks(
+        [
+            {workspace_guard, [{write_tx, 2, fun({group, 10}, Write) -> Write(conn) end}]},
+            {micro_community_access_repo, [{lock_group_tx, 2, fun(conn, 10) -> ok end}]},
+            {group_notice_repo, [
+                {publication_members_tx, 3, fun(conn, 10, 2) ->
+                    {ok, [
+                        #{
+                            <<"user_id">> => 2,
+                            <<"role">> => 4,
+                            <<"generation_no">> => 9,
+                            <<"journal_epoch">> => 5,
+                            <<"journal_member_version">> => 3
+                        }
+                    ]}
+                end},
+                {insert_tx, 2, fun(conn, #{publication_notified := true}) ->
+                    {error, synthetic_write_failure}
+                end}
+            ]},
+            {msg_journal_c2g_cutover_repo, [{current_member, 4, fun(10, 2, 5, 3) -> Result end}]}
+        ],
+        fun() ->
+            Expected =
+                case Result of
+                    ok -> {error, synthetic_write_failure};
+                    _ -> Result
+                end,
+            ?assertEqual(
+                Expected, group_notice_ds:insert_published(2, #{group_id => 10, user_id => 2}, #{})
+            ),
+            Calls =
+                case Result of
+                    ok -> 1;
+                    _ -> 0
+                end,
+            ?assertEqual(Calls, meck:num_calls(group_notice_repo, insert_tx, 2))
+        end
+    ).

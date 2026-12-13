@@ -23,7 +23,7 @@
 
 %% G3：日程主表 pass-through
 -export([
-    insert_schedule/1,
+    insert_schedule/1, insert_schedule/2,
     update_schedule/2,
     update_status/2,
     list_by_group_id/5,
@@ -49,7 +49,14 @@
     claim_remind/1
 ]).
 
--export([dispatch_remind/3, update_with_reminders/4, cancel_with_reminders/2]).
+-export([
+    dispatch_remind/3,
+    update_with_reminders/4,
+    cancel_with_reminders/2,
+    resolve_reminder_hold/3,
+    hold_workspace_reminders_tx/2
+]).
+-export([list_unregistered_reminders/0, list_unregistered_reminders/1, register_reminder/3]).
 
 %% F：日程实时状态批量查询 pass-through（消息历史读时注入用）
 -export([status_by_ids/1]).
@@ -78,6 +85,50 @@ insert_schedule(Data) ->
         _ ->
             group_schedule_repo:insert(Data)
     end.
+
+-spec insert_schedule(map(), [pos_integer()]) -> {ok, pos_integer(), map()} | {error, term()}.
+insert_schedule(
+    #{
+        group_id := GroupId,
+        schedule_id := ScheduleId,
+        creator_id := Creator,
+        created_at := Now,
+        start_at := StartsAt,
+        remind_before := RemindBefore
+    } = Data,
+    Participants
+) ->
+    workspace_guard:write_tx({group, GroupId}, fun(Conn) ->
+        case group_schedule_repo:insert_tx(Conn, Data) of
+            {ok, SchedulePk, Row} ->
+                Users = lists:usort([Creator | Participants]),
+                lists:foreach(
+                    fun(User) ->
+                        Status =
+                            case User =:= Creator of
+                                true -> 1;
+                                false -> 0
+                            end,
+                        _ = tx_value(
+                            group_schedule_repo:insert_participant_tx(Conn, #{
+                                schedule_id => ScheduleId,
+                                user_id => User,
+                                status => Status,
+                                created_at => Now,
+                                updated_at => Now
+                            })
+                        )
+                    end,
+                    Users
+                ),
+                ReminderCount = schedule_reminders_tx(
+                    Conn, ScheduleId, StartsAt, RemindBefore, [#{<<"user_id">> => U} || U <- Users]
+                ),
+                {ok, SchedulePk, Row#{reminder_count => ReminderCount}};
+            {error, _} = Error ->
+                Error
+        end
+    end).
 
 update_schedule(Id, Data) ->
     %% T7 归档写守卫：{group_schedule, PK}（PK → group → workspace）
@@ -220,9 +271,77 @@ dispatch_remind(RemindId, ScheduleId, UserId) ->
                         skipped;
                     1 ->
                         Payload = #{schedule_id => ScheduleId, title => Title, start_at => StartAt},
-                        ok = tx_ok(msg_s2c_ds:stage_schedule_remind_tx(Conn, UserId, Payload)),
+                        ok = tx_ok(
+                            msg_s2c_ds:stage_schedule_remind_tx(Conn, RemindId, UserId, Payload)
+                        ),
                         sent
                 end
+        end
+    end).
+
+list_unregistered_reminders() ->
+    group_schedule_repo:list_unregistered_reminders().
+
+list_unregistered_reminders(ScheduleId) ->
+    group_schedule_repo:list_unregistered_reminders(ScheduleId).
+
+-spec register_reminder(pos_integer(), pos_integer(), fun((binary(), map(), integer()) -> term())) ->
+    term().
+register_reminder(RemindId, UserId, Append) ->
+    workspace_guard:write_tx_or_skip({group_schedule_remind, RemindId}, fun(Conn) ->
+        case tx_value(group_schedule_repo:read_reminder_tx(Conn, RemindId, UserId)) of
+            [#{<<"schedule_id">> := ScheduleId}] ->
+                Schedule = locked_schedule(Conn, ScheduleId),
+                Reminder = tx_value(group_schedule_repo:read_reminder_tx(Conn, RemindId, UserId)),
+                register_reminder_tx(Conn, ScheduleId, Schedule, Reminder, Append);
+            [] ->
+                skipped
+        end
+    end).
+
+register_reminder_tx(
+    Conn,
+    ScheduleId,
+    #{<<"status">> := Status, <<"title">> := Title, <<"start_at">> := StartsAt},
+    [
+        #{
+            <<"id">> := Id,
+            <<"user_id">> := User,
+            <<"remind_at">> := At,
+            <<"is_sent">> := false,
+            <<"journal_reserved_at">> := Reserved,
+            <<"journal_registered_at">> := null
+        }
+    ],
+    Append
+) when Status =/= 4, Reserved =/= null ->
+    Due = elib_dt:rfc3339_to(At),
+    Payload = #{schedule_id => ScheduleId, title => Title, start_at => StartsAt},
+    Source = <<"schedule-remind:", (integer_to_binary(Id))/binary>>,
+    ok = tx_ok(Append(Source, Payload, Due)),
+    1 = tx_value(group_schedule_repo:mark_reminder_registered_tx(Conn, Id, User)),
+    registered;
+register_reminder_tx(_, _, _, _, _) ->
+    skipped.
+
+%% The resolver retains the same workspace and schedule locks as dispatch.
+%% Its callback runs while that outcome is stable.
+-spec resolve_reminder_hold(pos_integer(), pos_integer(), fun((cancel | release) -> term())) ->
+    term().
+resolve_reminder_hold(RemindId, UserId, Resolve) ->
+    workspace_guard:write_tx_or_skip({group_schedule_remind, RemindId}, fun(Conn) ->
+        case tx_value(group_schedule_repo:read_reminder_tx(Conn, RemindId, UserId)) of
+            [#{<<"schedule_id">> := ScheduleId}] ->
+                Schedule = locked_schedule(Conn, ScheduleId),
+                Current = tx_value(group_schedule_repo:read_reminder_tx(Conn, RemindId, UserId)),
+                case {Schedule, Current} of
+                    {#{<<"status">> := Status}, [#{<<"is_sent">> := false}]} when Status =/= 4 ->
+                        Resolve(release);
+                    _ ->
+                        Resolve(cancel)
+                end;
+            [] ->
+                {error, reminder_hold_source_not_found}
         end
     end).
 
@@ -230,6 +349,7 @@ update_with_reminders(ScheduleId, Id, Data, StartAt) ->
     workspace_guard:write_tx({group_schedule, Id}, fun(Conn) ->
         case locked_schedule(Conn, ScheduleId) of
             #{<<"id">> := Id, <<"status">> := Status} = Schedule when Status =/= 4 ->
+                ok = hold_reserved_reminders(Conn, ScheduleId),
                 1 = tx_value(group_schedule_repo:update_tx(Conn, Id, Data)),
                 _ = tx_value(group_schedule_repo:cancel_pending_reminds_tx(Conn, ScheduleId)),
                 Rows = tx_value(group_schedule_repo:list_participants_tx(Conn, ScheduleId)),
@@ -264,6 +384,7 @@ cancel_with_reminders(ScheduleId, Id) ->
 %% B′：取消/改期与失效事件同事务（fail-fast）。staging 失败=整体回滚，
 %% 不变量「取消成功 ⇒ 全员必有失效事件」；23505（同键重放）幂等归一 ok。
 cancel_schedule_tx(Conn, Id, ScheduleId) ->
+    ok = hold_reserved_reminders(Conn, ScheduleId),
     case tx_value(group_schedule_repo:update_status_tx(Conn, Id, 4)) of
         1 ->
             _ = tx_value(group_schedule_repo:cancel_pending_reminds_tx(Conn, ScheduleId)),
@@ -339,6 +460,15 @@ identity_and_txid_tx(Conn, ScheduleId) ->
         [ScheduleId]
     ).
 
+-spec hold_workspace_reminders_tx(pid(), pos_integer()) -> ok.
+hold_workspace_reminders_tx(Conn, WorkspaceId) ->
+    Rows = tx_value(group_schedule_repo:list_workspace_reserved_reminders_tx(Conn, WorkspaceId)),
+    tx_ok(msg_journal_s2c_notice:hold_schedule_reminders(Rows)).
+
+hold_reserved_reminders(Conn, ScheduleId) ->
+    Rows = tx_value(group_schedule_repo:list_reserved_reminders_tx(Conn, ScheduleId)),
+    tx_ok(msg_journal_s2c_notice:hold_schedule_reminders(Rows)).
+
 locked_schedule(Conn, ScheduleId) ->
     case tx_value(group_schedule_repo:lock_schedule_tx(Conn, ScheduleId)) of
         [] -> undefined;
@@ -382,9 +512,10 @@ schedule_reminders_tx(Conn, ScheduleId, StartAt, Before0, Rows) ->
                     ok
                 end,
                 Rows
-            );
+            ),
+            length(Rows);
         false ->
-            ok
+            0
     end.
 
 tx_value({ok, Value}) -> Value;

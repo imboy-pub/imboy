@@ -3,6 +3,7 @@
 %%--------------------------------------------------------------------
 -module(group_member_logic).
 -compile([nowarn_deprecated_catch]).
+-include("error_code.hrl").
 
 %% API 导出
 -export([
@@ -12,14 +13,18 @@
     join_group/5,
     leave/3,
     alias/4,
+    alias_wal/2,
+    alias_context/2,
     % 管理端踢出（免群内角色校验，权限由 adm_acl 门禁把守）
     admin_kick/3,
     % 更新群成员角色
     update_role/4,
+    role_change_http/6,
     % 群成员禁言
-    mute/4,
+    mute/4, mute/5,
+    mute_http/5,
     % 群成员解禁
-    unmute/3,
+    unmute/3, unmute/4,
     % 检查禁言状态
     check_mute/2,
     send_precheck/2,
@@ -74,10 +79,24 @@ list_member(Gid, MemberUids) ->
 %% join_group/4
 %% 自动获取事务连接并调用 join_group/5
 %% ===================================================================
--spec join_group(binary(), integer(), integer(), map()) -> ok | {error, term()}.
+-spec join_group(binary(), integer(), integer(), map()) ->
+    ok | {ok, journal_rejoined} | {error, term()}.
+join_group(
+    <<"scan_qr_code">> = JoinMode,
+    Uid,
+    Gid,
+    #{invite_issuer := Issuer, journal_request_id := RequestId} = OptData
+) ->
+    case group_journal_rejoin_logic:join_invited(Gid, Uid, Issuer, RequestId) of
+        unowned -> join_group_pg(JoinMode, Uid, Gid, OptData);
+        Result -> Result
+    end;
 join_group(JoinMode, Uid, Gid, OptData) when is_map(OptData) ->
-    %% Cached capacity hints cannot reject an idempotent rejoin or reserve slots.
-    %% The DS checks current active rows while holding the group lock.
+    join_group_pg(JoinMode, Uid, Gid, OptData).
+
+%% Cached capacity hints cannot reject an idempotent rejoin or reserve slots.
+%% The DS checks current active rows while holding the group lock.
+join_group_pg(JoinMode, Uid, Gid, OptData) ->
     case
         elib_pg:with_tx(fun(Conn) ->
             ok = workspace_guard:abort_on_error(
@@ -217,6 +236,83 @@ alias(Uid, Gid, Alias, Description) ->
             {error, Reason}
     end.
 
+-spec alias_context(pos_integer(), map()) -> {ok, map()} | {error, atom()}.
+alias_context(Group, #{current_uid := Actor, auth_did := Device} = Auth) when
+    is_integer(Group), Group > 0, Group =< 16#7fffffffffffffff
+->
+    case msg_journal_ws_session:proof(Auth) of
+        {ok, #{actor := Actor, device := Device} = Proof} ->
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            case imboy_journal:group_alias_member_context(Group, Proof, Timeout) of
+                {ok, {ok, unowned}, _} ->
+                    {ok, #{<<"gid">> => integer_to_binary(Group), <<"journal_owned">> => false}};
+                {ok, {ok, Epoch, Version}, _} ->
+                    {ok, #{
+                        <<"gid">> => integer_to_binary(Group),
+                        <<"journal_owned">> => true,
+                        <<"journal_member_epoch">> => integer_to_binary(Epoch),
+                        <<"journal_member_version">> => integer_to_binary(Version)
+                    }};
+                _ ->
+                    {error, unavailable}
+            end;
+        _ ->
+            {error, unavailable}
+    end;
+alias_context(_, _) ->
+    {error, invalid_group_alias}.
+
+%% WAL form preserves the caller's original request ID and membership coordinates.
+%% Recomputing the current version would let a retry act on a later tenure.
+-spec alias_wal(map(), map()) -> {ok, map()} | {error, atom()}.
+alias_wal(
+    #{
+        <<"gid">> := Group0,
+        <<"journal_member_epoch">> := Epoch0,
+        <<"journal_member_version">> := Version0,
+        <<"request_id">> := RequestId,
+        <<"alias">> := Alias
+    } = Data,
+    #{current_uid := Actor, auth_did := Device} = Auth
+) ->
+    Group = elib_cnv:safe_to_integer(Group0),
+    Epoch = elib_cnv:safe_to_integer(Epoch0),
+    Version = elib_cnv:safe_to_integer(Version0),
+    Request = #{
+        request_id => RequestId,
+        alias => Alias,
+        description => maps:get(<<"description">>, Data, <<>>)
+    },
+    case msg_journal_ws_session:proof(Auth) of
+        {ok, #{actor := Actor, device := Device} = Proof} ->
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            alias_wal_result(
+                Group,
+                imboy_journal:append_group_alias(Group, Epoch, Version, Request, Proof, Timeout)
+            );
+        _ ->
+            {error, unavailable}
+    end;
+alias_wal(_, _) ->
+    {error, invalid_group_alias}.
+
+alias_wal_result(Group, {ok, {ok, Kind, Id, _, Seq}, _}) when
+    Kind =:= committed; Kind =:= duplicate
+->
+    {ok, #{
+        <<"gid">> => integer_to_binary(Group),
+        <<"journal_event_id">> => Id,
+        <<"journal_control_seq">> => integer_to_binary(Seq)
+    }};
+alias_wal_result(_, {ok, {error, Reason}, _}) when
+    Reason =:= idempotency_conflict; Reason =:= group_member_version_mismatch
+->
+    {error, Reason};
+alias_wal_result(_, {error, invalid_group_alias}) ->
+    {error, invalid_group_alias};
+alias_wal_result(_, _) ->
+    {error, unavailable}.
+
 %% @doc 更新群成员角色
 %% 更新指定群成员的角色
 %%
@@ -232,6 +328,67 @@ update_role(CurrentUid, Gid, UserId, Role) ->
         {error, Reason} -> {error, Reason};
         ok -> update_role_authorized(CurrentUid, Gid, UserId, Role)
     end.
+
+-spec role_change_http(pos_integer(), pos_integer(), set_role | transfer, integer(), term(), map()) ->
+    {ok, map()} | {error, invalid_request | forbidden | conflict | rate_limited | unavailable}.
+role_change_http(Group, Target, Kind, Role, RequestId, #{journal_http_auth := Auth}) when
+    is_integer(Group),
+    Group > 0,
+    is_integer(Target),
+    Target > 0,
+    is_binary(RequestId),
+    byte_size(RequestId) >= 16,
+    byte_size(RequestId) =< 128
+->
+    Rank = role_rank(Role),
+    case Auth of
+        #{current_uid := Target} ->
+            {error, forbidden};
+        #{current_uid := Actor, auth_did := Device} ->
+            case msg_journal_ws_session:proof(Auth) of
+                {ok, #{actor := Actor, device := Device} = Proof} ->
+                    Input = #{
+                        target => Target, kind => Kind, rank => Rank, request_id => RequestId
+                    },
+                    append_http_role_change(Group, Input, Proof);
+                _ ->
+                    {error, unavailable}
+            end;
+        _ ->
+            {error, unavailable}
+    end;
+role_change_http(_, _, _, _, _, #{journal_http_auth := _}) ->
+    {error, invalid_request};
+role_change_http(_, _, _, _, _, _) ->
+    {error, unavailable}.
+
+append_http_role_change(Group, Input, Proof) ->
+    Timeout = msg_journal_projector:timeout_ms(),
+    Reply =
+        case imboy_pg_connection:role_projector_ready() of
+            true -> imboy_journal:append_group_role_change(Group, Input, Proof, Timeout);
+            false -> imboy_journal:group_role_receipt(Group, Input, Proof, Timeout)
+        end,
+    role_http_result(Reply).
+
+role_http_result({ok, {ok, Kind, Id, _, Seq}, _}) when Kind =:= committed; Kind =:= duplicate ->
+    {ok, #{
+        <<"result">> => atom_to_binary(Kind),
+        <<"journal_event_id">> => Id,
+        <<"journal_control_seq">> => integer_to_binary(Seq)
+    }};
+role_http_result({ok, {error, idempotency_conflict}, _}) ->
+    {error, conflict};
+role_http_result({ok, {error, group_role_rate_limited}, _}) ->
+    {error, rate_limited};
+role_http_result({ok, {error, Reason}, _}) when
+    Reason =:= group_role_change_denied; Reason =:= channel_discussion_owner_transfer_denied
+->
+    {error, forbidden};
+role_http_result({error, invalid_group_role_change}) ->
+    {error, invalid_request};
+role_http_result(_) ->
+    {error, unavailable}.
 
 update_role_authorized(CurrentUid, Gid, UserId, Role) ->
     % 验证操作权限（目标等级必须低于操作者，且不能通过此 API 授予群主权）
@@ -275,33 +432,10 @@ update_role_authorized(CurrentUid, Gid, UserId, Role) ->
 %% @end
 -spec mute(integer(), integer(), integer(), integer()) -> ok | {error, binary()}.
 mute(CurrentUid, Gid, UserId, Duration) ->
-    % 验证操作权限
-    case validate_mute_permission(CurrentUid, Gid, UserId) of
-        {error, Reason} ->
-            {error, Reason};
-        ok ->
-            % 获取当前时间
-            Now = elib_dt:millisecond(),
-            % 计算禁言到期时间
-            MuteUntil = Now + Duration * 1000,
-            % 使用事务执行禁言操作
-            case
-                elib_pg:with_tx(fun(Conn) ->
-                    %% T7 归档写守卫（P0 收口）：禁言与守卫同事务
-                    ok = workspace_guard:abort_on_error(
-                        workspace_guard:ensure_writable_tx(Conn, {group, Gid})
-                    ),
-                    mute_internal(Conn, Gid, UserId, MuteUntil)
-                end)
-            of
-                ok ->
-                    % 发送禁言通知
-                    mute_notice(CurrentUid, Gid, UserId, MuteUntil),
-                    ok;
-                {error, Reason} ->
-                    {error, Reason}
-            end
-    end.
+    mute(CurrentUid, Gid, UserId, Duration, #{}).
+
+mute(CurrentUid, Gid, UserId, Duration, Request) ->
+    update_mute_request(CurrentUid, Gid, UserId, Duration, Request).
 
 %% @doc 群成员解禁（slice-9b）
 %% 解除指定群成员的禁言状态。
@@ -319,28 +453,174 @@ mute(CurrentUid, Gid, UserId, Duration) ->
 %% @end
 -spec unmute(integer(), integer(), integer()) -> ok | {error, binary()}.
 unmute(CurrentUid, Gid, UserId) ->
-    case validate_mute_permission(CurrentUid, Gid, UserId) of
-        {error, Reason} ->
-            {error, Reason};
+    unmute(CurrentUid, Gid, UserId, #{}).
+
+unmute(CurrentUid, Gid, UserId, Request) ->
+    update_mute_request(CurrentUid, Gid, UserId, 0, Request).
+
+update_mute_request(Actor, Group, Target, Duration, Request) ->
+    Now = elib_dt:millisecond(),
+    case mute_request_identity(Request, Now) of
+        {ok, Id, IssuedAt} ->
+            Until =
+                case Duration of
+                    0 -> 0;
+                    _ -> IssuedAt + Duration * 1000
+                end,
+            update_mute_authority(Actor, Group, Target, Until, Id);
+        {error, _} = Error ->
+            Error
+    end.
+
+mute_http(Group, Target, Duration, Request, #{current_uid := Actor, auth_did := Device} = Auth) ->
+    Now = elib_dt:millisecond(),
+    case {mute_request_identity(Request, Now), msg_journal_ws_session:proof(Auth)} of
+        {{ok, Id, IssuedAt}, {ok, #{actor := Actor, device := Device} = Proof}} ->
+            Until =
+                case Duration of
+                    0 -> 0;
+                    _ -> IssuedAt + Duration * 1000
+                end,
+            Input = #{target => Target, request_id => Id, until_ms => Until},
+            Timeout = msg_journal_projector:timeout_ms(),
+            mute_http_result(
+                imboy_journal:append_authorized_group_mute(Group, Input, Proof, Timeout),
+                Actor,
+                Group,
+                Target,
+                Until,
+                Id
+            );
+        {{error, _} = Error, _} ->
+            Error;
+        _ ->
+            {error, <<"service_unavailable">>}
+    end.
+
+mute_http_result({ok, {ok, Kind, _, _, _}, _}, _, _, _, _, _) when
+    Kind =:= committed; Kind =:= duplicate
+->
+    ok;
+mute_http_result({ok, {ok, unowned}, _}, Actor, Group, Target, Until, Id) ->
+    update_mute_authority(Actor, Group, Target, Until, Id);
+mute_http_result({ok, {error, idempotency_conflict}, _}, _, _, _, _, _) ->
+    {error, <<"idempotency_conflict">>};
+mute_http_result({ok, {error, group_mute_deadline_elapsed}, _}, _, _, _, _, _) ->
+    {error, <<"invalid_mute_request">>};
+mute_http_result({ok, {error, group_moderation_denied}, _}, _, _, _, _, _) ->
+    {error, <<"mute_permission_denied">>};
+mute_http_result(_, _, _, _, _, _) ->
+    {error, <<"service_unavailable">>}.
+
+mute_request_identity(#{<<"request_id">> := Id, <<"issued_at_ms">> := IssuedAt0}, Now) when
+    is_binary(Id), byte_size(Id) >= 16, byte_size(Id) =< 128
+->
+    IssuedAt = elib_cnv:safe_to_integer(IssuedAt0),
+    case IssuedAt >= Now - 1800000 andalso IssuedAt =< Now + 60000 of
+        true -> {ok, Id, IssuedAt};
+        false -> {error, <<"invalid_mute_request">>}
+    end;
+mute_request_identity(Empty, Now) when map_size(Empty) =:= 0 ->
+    {ok, binary:encode_hex(crypto:strong_rand_bytes(16)), Now};
+mute_request_identity(_, _) ->
+    {error, <<"invalid_mute_request">>}.
+
+update_mute_authority(Actor, Group, Target, Until, RequestId) ->
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            ok = micro_community_access_repo:lock_group_tx(Conn, Group),
+            ok = workspace_guard:abort_on_error(
+                workspace_guard:ensure_writable_tx(Conn, {group, Group})
+            ),
+            case msg_journal_c2g_cutover_repo:dissolution_epoch_tx(Conn, Group) of
+                unowned ->
+                    case validate_mute_permission(Actor, Group, Target) of
+                        ok ->
+                            Deadline =
+                                case Until of
+                                    0 -> null;
+                                    _ -> Until
+                                end,
+                            group_member_ds:update_mute(Conn, Group, Target, Deadline);
+                        Error ->
+                            Error
+                    end;
+                {ok, Epoch} ->
+                    mute_wal_authority(Conn, Actor, Group, Target, Epoch)
+            end
+        end)
+    of
         ok ->
+            mute_notice(Actor, Group, Target, Until);
+        {journal, Epoch, ActorVersion, TargetVersion} ->
+            append_mute_wal(
+                Actor, Group, Target, Epoch, ActorVersion, TargetVersion, Until, RequestId
+            );
+        {error, unavailable} ->
+            {error, <<"service_unavailable">>};
+        {error, _} = Error ->
+            Error
+    end.
+
+mute_wal_authority(Conn, Actor, Group, Target, Epoch) ->
+    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Sql =
+        <<"SELECT gm.user_id,gm.role,coalesce((SELECT max(rj.member_version) ",
+            "FROM public.msg_journal_c2g_member_rejoin rj WHERE rj.group_id=$1 AND rj.cutover_epoch=$4 ",
+            "AND rj.user_id=gm.user_id),1) AS version FROM public.group_member gm ",
+            "WHERE gm.group_id=$1 AND gm.user_id IN ($2,$3) AND gm.status=1 ",
+            "AND public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id) AND ",
+            Entitlement/binary>>,
+    case elib_pg:query(Conn, Sql, [Group, Actor, Target, Epoch]) of
+        {ok, Rows} ->
+            ByUser = maps:from_list([{maps:get(<<"user_id">>, Row), Row} || Row <- Rows]),
+            case ByUser of
+                #{
+                    Actor := #{<<"role">> := ActorRole, <<"version">> := ActorVersion},
+                    Target := #{<<"role">> := TargetRole, <<"version">> := TargetVersion}
+                } ->
+                    case
+                        ?IS_ADMIN_ROLE(ActorRole) andalso
+                            role_rank(TargetRole) < role_rank(ActorRole)
+                    of
+                        true -> {journal, Epoch, ActorVersion, TargetVersion};
+                        false -> {error, <<"mute_permission_denied">>}
+                    end;
+                _ ->
+                    {error, <<"mute_permission_denied">>}
+            end;
+        {error, _} ->
+            {error, <<"service_unavailable">>}
+    end.
+
+append_mute_wal(Actor, Group, Target, Epoch, ActorVersion, TargetVersion, Until, RequestId) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} ->
+            Request = #{
+                actor => Actor,
+                actor_version => ActorVersion,
+                target => Target,
+                target_version => TargetVersion,
+                until_ms => Until,
+                request_id => RequestId
+            },
             case
-                elib_pg:with_tx(
-                    fun(Conn) ->
-                        %% T7 归档写守卫（P0 收口）：解禁与守卫同事务
-                        ok = workspace_guard:abort_on_error(
-                            workspace_guard:ensure_writable_tx(Conn, {group, Gid})
-                        ),
-                        group_member_ds:update_mute(Conn, Gid, UserId, null)
-                    end
+                imboy_journal:append_group_mute(
+                    Tenant, Group, Epoch, Request, msg_journal_projector:timeout_ms()
                 )
             of
-                ok ->
-                    % 广播解禁信号（mute_until = 0）
-                    mute_notice(CurrentUid, Gid, UserId, 0),
-                    ok;
-                {error, Reason} ->
-                    {error, Reason}
-            end
+                {ok, {ok, Kind, _, _, _}, _} when Kind =:= committed; Kind =:= duplicate -> ok;
+                {ok, {error, idempotency_conflict}, _} ->
+                    {error, <<"idempotency_conflict">>};
+                {ok, {error, group_mute_deadline_elapsed}, _} ->
+                    {error, <<"invalid_mute_request">>};
+                {ok, {error, group_mute_authority_changed}, _} ->
+                    {error, <<"mute_permission_denied">>};
+                _ ->
+                    {error, <<"service_unavailable">>}
+            end;
+        _ ->
+            {error, <<"service_unavailable">>}
     end.
 
 %% @doc 检查用户是否被禁言
@@ -375,12 +655,6 @@ muted_now(MemberInfo) ->
         null -> false;
         MuteUntil when is_integer(MuteUntil) -> MuteUntil >= elib_dt:millisecond()
     end.
-
-%% @doc 内部禁言操作（事务内）
--spec mute_internal(pid(), integer(), integer(), integer()) -> {ok, integer()} | {error, any()}.
-mute_internal(Conn, Gid, UserId, MuteUntil) ->
-    % 使用 DS 层接口执行禁言
-    group_member_ds:update_mute(Conn, Gid, UserId, MuteUntil).
 
 -spec to_millisecond(term()) -> integer() | null.
 to_millisecond(null) ->
@@ -418,8 +692,10 @@ validate_mute_permission(CurrentUid, Gid, TargetUid) ->
                 true -> validate_mute_target(Gid, TargetUid, CallerRole);
                 false -> {error, <<"你没有权限禁言群成员"/utf8>>}
             end;
-        {error, not_found} -> {error, <<"你不是群成员"/utf8>>};
-        {error, _} -> {error, <<"service_unavailable">>}
+        {error, not_found} ->
+            {error, <<"你不是群成员"/utf8>>};
+        {error, _} ->
+            {error, <<"service_unavailable">>}
     end.
 
 -spec validate_mute_target(integer(), integer(), integer()) -> ok | {error, binary()}.
@@ -431,19 +707,16 @@ validate_mute_target(Gid, TargetUid, CallerRole) ->
                 true -> ok;
                 false -> {error, <<"无权禁言同级或更高权限成员"/utf8>>}
             end;
-        {error, not_found} -> {error, <<"目标用户不是群成员"/utf8>>};
-        {error, _} -> {error, <<"service_unavailable">>}
+        {error, not_found} ->
+            {error, <<"目标用户不是群成员"/utf8>>};
+        {error, _} ->
+            {error, <<"service_unavailable">>}
     end.
 
 %% 角色权威序：member < guest < admin < vice-owner < owner。
 %% 数值 5（副群主）并不高于数值 4（群主）。
 -spec role_rank(integer()) -> integer().
-role_rank(?ROLE_MEMBER) -> 1;
-role_rank(?ROLE_GUEST) -> 2;
-role_rank(?ROLE_ADMIN) -> 3;
-role_rank(?ROLE_VICE_OWNER) -> 4;
-role_rank(?ROLE_OWNER) -> 5;
-role_rank(_) -> 0.
+role_rank(Role) -> ?GROUP_ROLE_RANK(Role).
 
 -spec validate_assignable_role(integer(), integer(), integer()) -> ok | {error, binary()}.
 validate_assignable_role(CurrentUid, Gid, Role) ->

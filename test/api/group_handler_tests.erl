@@ -3,33 +3,50 @@
 -include("eunit_setup.hrl").
 
 qrcode_issue_uses_authenticated_member_test_() ->
-    ?WITH_MECKS([
-        {cowboy_req, [{method, 1, fun(req0) -> <<"POST">> end}]},
-        {auth_ds, [{current_uid, 1, fun(_) -> 7 end}]},
-        {elib_param, [{post, 1, fun(req0) -> #{<<"gid">> => <<"101">>} end}]},
-        {group_logic, [{issue_qrcode_invite, 2, fun(7, 101) ->
-            {ok, #{<<"token">> => <<"server-token">>}}
-        end}]},
-        {elib_response, [{success, 2, fun(_, Payload) -> Payload end}]}
-    ], fun() ->
-        ?assertEqual(#{<<"token">> => <<"server-token">>},
-            group_handler:handle_action(qrcode_token, req0, #{}))
-    end).
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [{method, 1, fun(req0) -> <<"POST">> end}]},
+            {auth_ds, [{current_uid, 1, fun(_) -> 7 end}]},
+            {elib_param, [{post, 1, fun(req0) -> #{<<"gid">> => <<"101">>} end}]},
+            {group_logic, [
+                {issue_qrcode_invite, 2, fun(7, 101) ->
+                    {ok, #{<<"token">> => <<"server-token">>}}
+                end}
+            ]},
+            {elib_response, [{success, 2, fun(_, Payload) -> Payload end}]}
+        ],
+        fun() ->
+            ?assertEqual(
+                #{<<"token">> => <<"server-token">>},
+                group_handler:handle_action(qrcode_token, req0, #{})
+            )
+        end
+    ).
 
 qrcode_legacy_token_has_no_join_fallback_test_() ->
-    ?WITH_MECKS([
-        {cowboy_req, [{parse_qs, 1, fun(req0) ->
-            [{<<"id">>, <<"101">>}, {<<"tk">>, <<"legacy-checksum">>},
-                {<<"exp">>, <<"4102444800000">>}]
-        end}]},
-        {auth_ds, [{current_uid, 1, fun(_) -> 8 end}]},
-        {group_logic, [{redeem_qrcode_invite, 3, fun(8, 101, <<"legacy-checksum">>) ->
-            {error, {403, <<"invalid invitation">>}}
-        end}]},
-        {elib_response, [{error, 3, fun(_, _, Code) -> Code end}]}
-    ], fun() ->
-        ?assertEqual(403, group_handler:handle_action(qrcode, req0, #{}))
-    end).
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [
+                {parse_qs, 1, fun(req0) ->
+                    [
+                        {<<"id">>, <<"101">>},
+                        {<<"tk">>, <<"legacy-checksum">>},
+                        {<<"exp">>, <<"4102444800000">>}
+                    ]
+                end}
+            ]},
+            {auth_ds, [{current_uid, 1, fun(_) -> 8 end}]},
+            {group_logic, [
+                {redeem_qrcode_invite, 3, fun(8, 101, <<"legacy-checksum">>) ->
+                    {error, {403, <<"invalid invitation">>}}
+                end}
+            ]},
+            {elib_response, [{error, 3, fun(_, _, Code) -> Code end}]}
+        ],
+        fun() ->
+            ?assertEqual(403, group_handler:handle_action(qrcode, req0, #{}))
+        end
+    ).
 
 action_contract_contains_current_actions_test() ->
     Source = read_group_handler_source(),
@@ -235,3 +252,43 @@ msg_page_preserves_atom_list_payload_test_() ->
 read_group_handler_source() ->
     {ok, Bin} = file:read_file("src/api/group_handler.erl"),
     Bin.
+
+qrcode_rejoin_card_preserves_exact_wal_generation_test_() ->
+    Card = #{
+        <<"id">> => 9,
+        <<"group_id">> => 101,
+        <<"user_id">> => 8,
+        <<"journal_member_epoch">> => <<"3">>,
+        <<"journal_member_version">> => <<"5">>
+    },
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [
+                {parse_qs, 1, fun(req0) ->
+                    [{<<"id">>, <<"101">>}, {<<"tk">>, <<"signed-ticket">>}]
+                end}
+            ]},
+            {auth_ds, [{current_uid, 1, fun(_) -> 8 end}]},
+            {group_logic, [
+                {redeem_qrcode_invite, 3, fun(8, 101, <<"signed-ticket">>) ->
+                    {ok, journal_rejoined}
+                end},
+                {find_by_id, 2, fun(101, _) -> #{<<"id">> => 101} end},
+                {find_rejoined_qrcode_member, 2, fun(101, 8) -> Card end},
+                {group_transfer, 1, fun(Group) -> Group end}
+            ]},
+            {elib_response, [
+                {success, 2, fun(_, Payload) -> Payload end},
+                {error, 3, fun(_, _, Code) -> Code end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch(
+                #{<<"group_member">> := Card},
+                group_handler:handle_action(qrcode, req0, #{})
+            ),
+            meck:expect(group_logic, find_rejoined_qrcode_member, fun(101, 8) -> #{} end),
+            ?assertEqual(503, group_handler:handle_action(qrcode, req0, #{})),
+            ?assertEqual(0, meck:num_calls(group_logic, find_member, 2))
+        end
+    ).

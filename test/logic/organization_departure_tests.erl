@@ -100,6 +100,7 @@ mocks(Mode) ->
                 end
             end},
             {list_active_workspace_groups_of_user, 3, fun(conn, _, 2) -> {ok, []} end},
+            {lock_departure_channel_roles_tx, 3, fun(_, _, _) -> {ok, []} end},
             {remove_channels_tx, 3, fun(conn, WsId, 2) ->
                 case {Mode, WsId} of
                     {resource_error, 21} -> {error, unavailable};

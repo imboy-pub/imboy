@@ -59,6 +59,8 @@ dissolve_recipients_from_tx_snapshot_test_() ->
                         {ok, []};
                     (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) ->
                         {ok, []};
+                    (_Conn, <<"SELECT cutover_epoch,pg_high_water_seq", _/binary>>, [?GID]) ->
+                        {ok, []};
                     (_Conn, <<"SELECT id FROM public.\"group\"", _/binary>>, _) ->
                         {ok, []}
                 end}
@@ -118,6 +120,8 @@ dissolve_empty_group_recipients_test_() ->
                         ?assertEqual(self(), Conn),
                         {ok, []};
                     (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) ->
+                        {ok, []};
+                    (_Conn, <<"SELECT cutover_epoch,pg_high_water_seq", _/binary>>, [?GID]) ->
                         {ok, []};
                     (_Conn, <<"SELECT id FROM public.\"group\"", _/binary>>, _) ->
                         {ok, []}

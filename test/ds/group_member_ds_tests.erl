@@ -398,6 +398,15 @@ leave_absent_member_returns_absent_test_() ->
 alias_success_test_() ->
     ?WITH_MECKS(
         [
+            {workspace_guard, [
+                {'write_tx', 2, fun({group, 1}, Write) -> Write(self()) end}
+            ]},
+            {micro_community_access_repo, [
+                {'lock_group_tx', 2, fun(_Conn, 1) -> ok end}
+            ]},
+            {msg_journal_c2g_cutover_repo, [
+                {'ensure_pg_owner_tx', 2, fun(_Conn, 1) -> ok end}
+            ]},
             {group_member_repo, [
                 {'tablename', 0, fun() ->
                     <<"group_member">>
@@ -409,8 +418,12 @@ alias_success_test_() ->
                 end}
             ]},
             {elib_pg, [
-                {'update', 4, fun(
-                    <<"group_member">>, Data, <<"group_id = $1 AND user_id = $2">>, [1, 100]
+                {'update', 5, fun(
+                    _Conn,
+                    <<"group_member">>,
+                    Data,
+                    <<"group_id = $1 AND user_id = $2 AND status = 1">>,
+                    [1, 100]
                 ) ->
                     ?assertEqual(<<"alias">>, maps:get(alias, Data)),
                     {ok, 1}
@@ -432,6 +445,71 @@ get_member_info_not_found_test_() ->
         ],
         fun() ->
             ?assertEqual({error, not_found}, group_member_ds:get_member_info(1, 100, <<"*">>))
+        end
+    ).
+
+current_roster_uses_projected_tenure_test() ->
+    Current = #{
+        <<"user_id">> => 42,
+        <<"journal_member_epoch">> => <<"7">>,
+        <<"journal_member_version">> => <<"3">>
+    },
+    NoCutover = #{
+        <<"user_id">> => 43,
+        <<"journal_member_epoch">> => null,
+        <<"journal_member_version">> => <<"1">>
+    },
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [
+                {page_with_total, 6, fun(
+                    Table, Fields, #{<<"m.group_id">> := Group}, <<"m.id desc">>, 2, 20
+                ) ->
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(
+                            Table,
+                            <<"gm.status=1 AND public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id)">>
+                        )
+                    ),
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(
+                            Table,
+                            <<"LEFT JOIN public.msg_journal_c2g_cutover gc ON gc.group_id=m.group_id">>
+                        )
+                    ),
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(Fields, <<"gc.cutover_epoch::text AS journal_member_epoch">>)
+                    ),
+                    ?assertNotEqual(
+                        nomatch,
+                        binary:match(
+                            Fields,
+                            <<"COALESCE((SELECT MAX(r.member_version) ",
+                                "FROM public.msg_journal_c2g_member_rejoin r WHERE r.group_id=m.group_id ",
+                                "AND r.cutover_epoch=gc.cutover_epoch AND r.user_id=m.user_id),1)::text AS journal_member_version">>
+                        )
+                    ),
+                    case Group of
+                        1 -> {ok, #{total => 21, list => [Current]}};
+                        2 -> {ok, #{total => 21, list => [NoCutover]}};
+                        3 -> {error, unavailable}
+                    end
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {ok, #{total => 21, list => [Current]}},
+                group_member_ds:page_with_user_info(1, 2, 20)
+            ),
+            ?assertEqual(
+                {ok, #{total => 21, list => [#{<<"user_id">> => 43}]}},
+                group_member_ds:page_with_user_info(2, 2, 20)
+            ),
+            ?assertEqual({error, unavailable}, group_member_ds:page_with_user_info(3, 2, 20))
         end
     ).
 

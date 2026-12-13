@@ -135,13 +135,13 @@ change_role(Uid, OrgId, TargetUid, Role) ->
         true when not is_integer(TargetUid); TargetUid =< 0 ->
             {error, {400, <<"user_id 必须是正整数"/utf8>>}};
         true ->
-            Result = write_tx(
+            Result = write_member_policy_tx(
                 Uid,
                 OrgId,
-                fun(Conn, Org, _ActorRole) ->
-                    ensure_primary_owner(Uid, Org),
-                    change_role_tx(Conn, OrgId, TargetUid, Role)
-                end,
+                TargetUid,
+                {change_role, Role},
+                fun(Org) -> ensure_primary_owner(Uid, Org) end,
+                fun(Conn) -> change_role_tx(Conn, OrgId, TargetUid, Role) end,
                 <<"更新失败，请稍后重试"/utf8>>
             ),
             case Result of
@@ -156,10 +156,13 @@ change_role(Uid, OrgId, TargetUid, Role) ->
 -spec remove(integer(), integer(), integer()) ->
     {ok, map()} | {error, {integer(), binary()}}.
 remove(Uid, OrgId, TargetUid) when is_integer(TargetUid), TargetUid > 0 ->
-    Result = write_tx(
+    Result = write_departure_tx(
         Uid,
         OrgId,
-        fun(Conn, Org, _ActorRole) -> remove_tx(Conn, Uid, Org, OrgId, TargetUid) end,
+        TargetUid,
+        fun(Conn, Org, _ActorRole) -> validate_remove_tx(Conn, Uid, Org, OrgId, TargetUid) end,
+        fun(Conn, Org, _) -> remove_tx(Conn, Uid, Org, OrgId, TargetUid) end,
+        governance,
         <<"移除失败，请稍后重试"/utf8>>
     ),
     finish_departure(Result, OrgId, Uid, TargetUid);
@@ -169,22 +172,21 @@ remove(_, _, _) ->
 %% 员工本人退出复用 offboard 路由；身份只来自 Human JWT。
 -spec leave(integer(), integer()) -> {ok, map()} | {error, {integer(), binary()}}.
 leave(Uid, OrgId) ->
-    Result = write_tx(
+    Result = write_departure_tx(
         Uid,
         OrgId,
-        fun(Conn, _Org, {Role, Status}) ->
+        Uid,
+        fun(Conn, _Org, {Role, _}) ->
             case Role of
                 <<"owner">> ->
                     abort(409, <<"请先移交企业负责人，再退出企业"/utf8>>);
                 _ ->
-                    ok = talk_record_delete_logic:ensure_departure_responsibility_tx(
-                        Conn, Uid, OrgId
-                    ),
-                    remove_active_tx(Conn, OrgId, Uid, Status)
+                    talk_record_delete_logic:ensure_departure_responsibility_tx(Conn, Uid, OrgId)
             end
         end,
-        <<"退出失败，请稍后重试"/utf8>>,
-        self_leave
+        fun(Conn, _Org, {_, Status}) -> remove_active_tx(Conn, OrgId, Uid, Status) end,
+        self_leave,
+        <<"退出失败，请稍后重试"/utf8>>
     ),
     finish_departure(Result, OrgId, Uid, Uid).
 
@@ -247,11 +249,14 @@ invite_registered_user(Uid, OrgId, TargetUid, Role) ->
     end.
 
 invite_tx(Uid, OrgId, TargetUid, Role) ->
-    Result = write_tx(
+    Result = write_member_policy_tx(
         Uid,
         OrgId,
-        fun(Conn, Org, _ActorRole) ->
-            ensure_role_grant_allowed(Uid, Org, Role),
+        TargetUid,
+        {invite, Role},
+        fun(Org) -> ensure_role_grant_allowed(Uid, Org, Role) end,
+        fun(Conn) ->
+            ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, TargetUid),
             case
                 organization_member_repo:upsert_active_tx(
                     Conn, OrgId, TargetUid, Role, Uid
@@ -292,6 +297,7 @@ change_role_tx(Conn, OrgId, TargetUid, Role) ->
         {ok, #{<<"status">> := <<"active">>, <<"role">> := Role}} ->
             {ok, unchanged, member_result(OrgId, TargetUid, Role, <<"active">>)};
         {ok, #{<<"status">> := <<"active">>}} ->
+            ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, TargetUid),
             case organization_member_repo:update_role_tx(Conn, OrgId, TargetUid, Role) of
                 ok ->
                     {ok, changed, member_result(OrgId, TargetUid, Role, <<"active">>)};
@@ -310,6 +316,22 @@ change_role_tx(Conn, OrgId, TargetUid, Role) ->
 %% 先撤权再移除）。两者都必须先过数据库守卫（active 经办关系存在即 23514）。
 %% removed / 非成员不在其列 —— 仍然 409，fail-closed 不变。
 -define(REMOVABLE_SOURCE(Status), (Status =:= <<"active">> orelse Status =:= <<"suspended">>)).
+
+validate_remove_tx(Conn, Actor, Org, OrgId, Target) ->
+    case organization_member_repo:find_for_update_tx(Conn, OrgId, Target, <<"role,status">>) of
+        {ok, #{<<"status">> := Status, <<"role">> := Role}} when ?REMOVABLE_SOURCE(Status) ->
+            case Role of
+                <<"owner">> -> abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
+                <<"admin">> -> ensure_primary_owner(Actor, Org);
+                _ -> ok
+            end;
+        {ok, _} ->
+            member_not_active();
+        {error, not_found} ->
+            member_not_active();
+        {error, Reason} ->
+            throw({abort_tx, {internal, Reason}})
+    end.
 
 remove_tx(Conn, Uid, Org, OrgId, TargetUid) ->
     case
@@ -397,6 +419,7 @@ directory_member_org_tx(Conn, _, OrgId) ->
     organization_repo:find_for_no_key_update_tx(Conn, OrgId).
 
 remove_active_tx(Conn, OrgId, TargetUid, Status) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, TargetUid),
     Workspaces = workspace_ds:remove_organization_memberships_tx(Conn, OrgId, TargetUid),
     Result =
         case Status of
@@ -459,10 +482,13 @@ remove_member_row_tx(Conn, OrgId, Uid) ->
 suspend(Uid, OrgId, TargetUid) when
     is_integer(OrgId), OrgId > 0, is_integer(TargetUid), TargetUid > 0
 ->
-    Result = write_tx(
+    Result = write_member_policy_tx(
         Uid,
         OrgId,
-        fun(Conn, _Org, _ActorRole) -> suspend_tx(Conn, OrgId, TargetUid) end,
+        TargetUid,
+        suspend,
+        fun(_Org) -> ok end,
+        fun(Conn) -> suspend_tx(Conn, OrgId, TargetUid) end,
         <<"暂停失败，请稍后重试"/utf8>>
     ),
     case Result of
@@ -488,10 +514,13 @@ suspend(_, _, _) ->
 restore(Uid, OrgId, TargetUid) when
     is_integer(OrgId), OrgId > 0, is_integer(TargetUid), TargetUid > 0
 ->
-    Result = write_tx(
+    Result = write_member_policy_tx(
         Uid,
         OrgId,
-        fun(Conn, _Org, _ActorRole) -> restore_tx(Conn, OrgId, TargetUid) end,
+        TargetUid,
+        restore,
+        fun(_Org) -> ok end,
+        fun(Conn) -> restore_tx(Conn, OrgId, TargetUid) end,
         <<"恢复失败，请稍后重试"/utf8>>
     ),
     case Result of
@@ -558,6 +587,7 @@ suspend_tx(Conn, OrgId, TargetUid) ->
 %% org 作用域显式贯穿，且只接受仍处于来源态的行（并发重复迁移由该条件裁决 ——
 %% 影响行数不为 1 即显式失败，不静默成功）。
 set_member_status_tx(Conn, OrgId, Uid, FromStatus, Status) ->
+    ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, Uid),
     Sql =
         <<
             "UPDATE organization_member SET status = $4, updated_at = CURRENT_TIMESTAMP"
@@ -619,30 +649,62 @@ constraint_name({error, _Severity, _Code, _Codename, _Message, Extra}) when is_l
 constraint_name(_Other) ->
     undefined.
 
-%% 组织行先锁、成员行后锁，所有治理写保持同一锁顺序。
-write_tx(Uid, OrgId, Fun, ErrorMsg) ->
-    write_tx(Uid, OrgId, Fun, ErrorMsg, governance).
-
-write_tx(Uid, OrgId, Fun, ErrorMsg, Mode) when
+write_departure_tx(Uid, OrgId, Target, Preflight, Mutate, Mode, ErrorMsg) when
     is_integer(Uid), Uid > 0, is_integer(OrgId), OrgId > 0
 ->
-    Tx = fun(Conn) ->
+    Context = fun(Conn, Operation) ->
         Org = organization_for_write_tx(Conn, OrgId, Mode),
         ActorRole = actor_role_tx(Conn, OrgId, Uid, Mode),
-        Fun(Conn, Org, ActorRole)
+        Operation(Conn, Org, ActorRole)
     end,
-    case elib_pg:with_tx(Tx) of
+    Result = organization_journal_departure_logic:remove_member(
+        OrgId,
+        Target,
+        fun(Conn) -> Context(Conn, Preflight) end,
+        fun(Conn) -> Context(Conn, Mutate) end
+    ),
+    write_result(Result, Uid, OrgId, ErrorMsg);
+write_departure_tx(_, _, _, _, _, _, _) ->
+    {error, {400, <<"organization_id 和 user_id 必须是正整数"/utf8>>}}.
+
+write_member_policy_tx(Uid, OrgId, Target, Key, Authorize, Mutate) when
+    is_integer(Uid), Uid > 0, is_integer(OrgId), OrgId > 0
+->
+    Validate = fun(Conn) ->
+        Org = organization_for_write_tx(Conn, OrgId, governance),
+        _ = actor_role_tx(Conn, OrgId, Uid, governance),
+        Authorize(Org)
+    end,
+    Write = fun(Conn) ->
+        ok = Validate(Conn),
+        Mutate(Conn)
+    end,
+    workspace_journal_lifecycle:change_organization_member(
+        OrgId, Target, {Uid, Key}, Validate, Write
+    );
+write_member_policy_tx(_, _, _, _, _, _) ->
+    {error, {400, <<"organization_id 和 user_id 必须是正整数"/utf8>>}}.
+
+write_member_policy_tx(Uid, OrgId, Target, Key, Authorize, Mutate, ErrorMsg) ->
+    write_result(
+        write_member_policy_tx(Uid, OrgId, Target, Key, Authorize, Mutate), Uid, OrgId, ErrorMsg
+    ).
+
+write_result(Result, Uid, OrgId, ErrorMsg) ->
+    case Result of
         {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) -> {error, {Code, Msg}};
         {error, {membership_conflict, _}} ->
             {error, {409, <<"该成员仍有需交接的群、频道、项目或任务，请先完成交接"/utf8>>}};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, {503, <<"组织授权同步中，请稍后重试"/utf8>>}};
+        {error, organization_journal_departure_pending} ->
+            {error, {503, <<"群撤权正在同步，请稍后重试离场操作"/utf8>>}};
         {error, Reason} ->
             ?ERROR_LOG([organization_member_write_failed, OrgId, Uid, Reason]),
             internal_error(ErrorMsg);
-        Result ->
-            Result
-    end;
-write_tx(_, _, _, _, _) ->
-    {error, {400, <<"organization_id 和 user_id 必须是正整数"/utf8>>}}.
+        Other ->
+            Other
+    end.
 
 organization_for_write_tx(Conn, OrgId, Mode) ->
     case

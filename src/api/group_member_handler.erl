@@ -1,10 +1,11 @@
 -module(group_member_handler).
+-export([role_change_response/3]).
 -moduledoc "群组成员 API 处理器 / Group member API —— 按 action 分发的成员管理端点。".
 -dialyzer({nowarn_function, [payload_list_key/1]}).
 
 -behaviour(cowboy_rest).
 
--export([init/2]).
+-export([init/2, leave_id/1]).
 
 -include("log.hrl").
 
@@ -228,25 +229,72 @@ join_failure_response(Req, Gid, Error) ->
 %% @return 返回成功响应
 %% @end
 -spec leave(cowboy_req:req(), map()) -> cowboy_req:req().
-leave(Req0, State) ->
+leave(#{method := <<"GET">>} = Req, State) ->
+    Check = cowboy_req:set_resp_header(<<"cache-control">>, <<"no-store">>, Req),
+    case leave_query(cowboy_req:parse_qs(Req)) of
+        {Id, Group, Actor, Epoch, Version} ->
+            case msg_journal_c2g_leave:peer_status(Id, Group, Actor, Epoch, Version, State) of
+                {ok, Payload} ->
+                    elib_response:success(Check, Payload);
+                {error, unavailable} ->
+                    elib_response:error_with_status(Check, 503, <<"service_unavailable">>, 503)
+            end;
+        invalid ->
+            elib_response:error_with_status(Check, 400, <<"invalid_leave_notice">>, 400)
+    end;
+leave(#{method := <<"POST">>} = Req0, State) ->
+    leave_post(Req0, State);
+leave(Req, _) ->
+    elib_response:error_with_status(Req, 405, <<"method_not_allowed">>, 405).
+
+%% Require each field exactly once. Notice IDs use the uppercase SHA-256 wire format.
+leave_query(Params) when length(Params) =:= 5 ->
+    case maps:from_list(Params) of
+        #{
+            <<"notice_id">> := <<"s2cnotice:", Hex:64/binary>> = Id,
+            <<"gid">> := G,
+            <<"leave_uid">> := A,
+            <<"leave_epoch">> := E,
+            <<"leave_version">> := V
+        } ->
+            Group = leave_id(G),
+            Actor = leave_id(A),
+            Epoch = leave_id(E),
+            Version = leave_id(V),
+            case
+                Group > 0 andalso Actor > 0 andalso Epoch > 0 andalso Version > 1 andalso
+                    re:run(Hex, <<"^[A-F0-9]{64}$">>, [{capture, none}]) =:= match
+            of
+                true -> {Id, Group, Actor, Epoch, Version};
+                false -> invalid
+            end;
+        _ ->
+            invalid
+    end;
+leave_query(_) ->
+    invalid.
+
+leave_post(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
     Gid = maps:get(<<"gid">>, PostVals, 0),
     MemberUids = maps:get(<<"member_uids">>, PostVals, []),
-    Gid2 = elib_cnv:safe_to_integer(Gid),
+    Gid2 = leave_id(Gid),
     case imboy_rate_limit:check(three_second_once, {group_member, CurrentUid}) of
         {error, unavailable} ->
             elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
         {limit_exceeded, _, _} ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
-        _ when Gid2 == 0 ->
-            elib_response:error(Req0, <<"group id 格式有误"/utf8>>);
+        _ when Gid2 =< 0 orelse Gid2 > 16#7fffffffffffffff ->
+            elib_response:error_with_status(Req0, 400, <<"invalid_group_id">>, 400);
         _ ->
             case leave_members(MemberUids, Gid2, CurrentUid, Req0, State) of
                 ok ->
                     elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
                 {error, <<"owner_must_transfer_or_disband">>} ->
-                    elib_response:error(Req0, <<"owner_must_transfer_or_disband">>, 409);
+                    elib_response:error_with_status(
+                        Req0, 409, <<"owner_must_transfer_or_disband">>, 409
+                    );
                 {error, <<"service_unavailable">>} ->
                     elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
                 {error, Reason} ->
@@ -254,25 +302,51 @@ leave(Req0, State) ->
             end
     end.
 
-leave_members([Uid] = MemberUids, Gid, CurrentUid, Req, State) ->
-    case elib_cnv:safe_to_integer(Uid) =:= CurrentUid of
-        true ->
+%% Lease admission is exclusively for this device's own single-member leave.
+leave_members(
+    [Uid],
+    Gid,
+    Actor,
+    Req,
+    #{
+        current_did := Did, journal_http_auth := #{current_uid := Actor, auth_did := Did}
+    } = State
+) when is_integer(Actor), Actor > 0 ->
+    case leave_id(Uid) of
+        Actor ->
             msg_journal_c2g_leave:route(
-                Gid, CurrentUid, cowboy_req:header(<<"authorization">>, Req), State
+                Gid, Actor, cowboy_req:header(<<"authorization">>, Req), State
             );
-        false ->
-            leave_members_pg(MemberUids, Gid, CurrentUid)
+        _ ->
+            {error, <<"service_unavailable">>}
     end;
-leave_members(MemberUids, Gid, CurrentUid, _Req, _State) ->
-    case lists:any(fun(Uid) -> elib_cnv:safe_to_integer(Uid) =:= CurrentUid end, MemberUids) of
+leave_members(_, _, _, _, #{journal_http_auth := _}) ->
+    {error, <<"service_unavailable">>};
+leave_members([_ | _] = Uids, Gid, Actor, _Req, _State) when is_list(Uids) ->
+    %% Validate the entire batch before any removal can take effect.
+    Members = [leave_id(Uid) || Uid <- Uids],
+    case lists:member(0, Members) orelse lists:member(Actor, Members) of
         true -> {error, <<"service_unavailable">>};
-        false -> leave_members_pg(MemberUids, Gid, CurrentUid)
-    end.
+        false -> leave_members_pg(Members, Gid, Actor)
+    end;
+leave_members(_, _, _, _, _) ->
+    {error, <<"invalid_member_uids">>}.
+
+-spec leave_id(term()) -> non_neg_integer().
+leave_id(Id) when is_integer(Id), Id > 0, Id =< 16#7fffffffffffffff -> Id;
+leave_id(<<First, _/binary>> = Bin) when First >= $1, First =< $9, byte_size(Bin) =< 19 ->
+    try binary_to_integer(Bin) of
+        Id -> leave_id(Id)
+    catch
+        error:badarg -> 0
+    end;
+leave_id(_) ->
+    0.
 
 leave_members_pg([], _Gid, _CurrentUid) ->
     ok;
 leave_members_pg([Uid | Rest], Gid, CurrentUid) ->
-    case group_member_logic:leave(elib_cnv:safe_to_integer(Uid), Gid, CurrentUid) of
+    case group_member_logic:leave(Uid, Gid, CurrentUid) of
         ok -> leave_members_pg(Rest, Gid, CurrentUid);
         {error, _} = Error -> Error
     end.
@@ -286,6 +360,46 @@ leave_members_pg([Uid | Rest], Gid, CurrentUid) ->
 %% @end
 -spec alias(cowboy_req:req(), map()) -> cowboy_req:req().
 alias(Req0, State) ->
+    case cowboy_req:method(Req0) of
+        <<"PUT">> -> alias_wal(Req0, State);
+        <<"GET">> -> alias_wal_context(Req0, State);
+        <<"POST">> -> alias_compat(Req0, State);
+        _ -> elib_response:error_with_status(Req0, 405, <<"method_not_allowed">>, 405)
+    end.
+
+alias_wal_context(Req, #{journal_http_auth := Auth}) ->
+    Group = elib_cnv:safe_to_integer(
+        proplists:get_value(<<"gid">>, cowboy_req:parse_qs(Req), <<"0">>)
+    ),
+    case group_member_logic:alias_context(Group, Auth) of
+        {ok, Context} ->
+            elib_response:success(Req, Context);
+        {error, invalid_group_alias} ->
+            elib_response:error_with_status(Req, 400, <<"invalid_group_alias">>, 400);
+        {error, unavailable} ->
+            elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)
+    end;
+alias_wal_context(Req, _) ->
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503).
+
+alias_wal(Req, #{journal_http_auth := Auth}) ->
+    Data = elib_param:post(Req),
+    case group_member_logic:alias_wal(Data, Auth) of
+        {ok, Receipt} ->
+            elib_response:success(Req, Receipt);
+        {error, invalid_group_alias} ->
+            elib_response:error_with_status(Req, 400, <<"invalid_group_alias">>, 400);
+        {error, idempotency_conflict} ->
+            elib_response:error_with_status(Req, 409, <<"idempotency_conflict">>, 409);
+        {error, group_member_version_mismatch} ->
+            elib_response:error_with_status(Req, 409, <<"group_member_version_mismatch">>, 409);
+        {error, unavailable} ->
+            elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)
+    end;
+alias_wal(Req, _) ->
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503).
+
+alias_compat(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
     Gid = maps:get(<<"gid">>, PostVals, 0),
@@ -299,6 +413,8 @@ alias(Req0, State) ->
             case group_member_logic:alias(CurrentUid, Gid2, Alias, Description) of
                 ok ->
                     elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
+                {error, unavailable} ->
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
                 {error, Reason} ->
                     elib_response:error(Req0, fmt_reason(Reason))
             end
@@ -317,35 +433,66 @@ page(Req0, State) ->
     Qs1 = cowboy_req:parse_qs(Req0),
     Gid = proplists:get_value(<<"gid">>, Qs1, undefined),
     Gid2 = elib_cnv:safe_to_integer(Gid),
-    GM = group_member_logic:find_by_gid_and_uid(Gid2, CurrentUid, <<"id">>),
-    GMSize = maps:size(GM),
-    case Gid2 of
-        0 ->
+    case roster_access(Gid2, CurrentUid) of
+        invalid ->
             elib_response:error(Req0, <<"group id 必须"/utf8>>);
-        _ when GMSize == 0 ->
+        denied ->
             elib_response:error(Req0, <<"你不是群成员"/utf8>>);
-        _ ->
+        Access ->
             {Page, Size} = elib_param:page(Req0),
             case group_member_logic:page_with_user_info(Gid2, Page, Size) of
                 {ok, #{total := Total, list := Rows}} ->
-                    Rows2 = page_member_rows(group_member_transfer:member_list(Rows), State),
-                    Payload = #{
-                        total => Total,
-                        page => Page,
-                        size => Size,
-                        list => Rows2
-                    },
-                    elib_response:success(Req0, page_transfer(Payload));
+                    case roster_still_current(Access, Gid2, CurrentUid) of
+                        true ->
+                            Rows2 = page_member_rows(
+                                group_member_transfer:member_list(Rows), State
+                            ),
+                            Payload = #{total => Total, page => Page, size => Size, list => Rows2},
+                            elib_response:success(Req0, page_transfer(Payload));
+                        false ->
+                            elib_response:error(Req0, <<"你不是群成员"/utf8>>)
+                    end;
                 {error, Reason} ->
-                    %% 不吞错：把数据层故障伪装成「空群」会让客户端停在
-                    %% 不完整的第一页且 _hasMore=false，第二页成员永久丢失
-                    ?ERROR_LOG(
-                        "group_member page error: ~p, gid=~p",
-                        [Reason, Gid2]
-                    ),
+                    %% 不吞错：把数据层故障伪装成「空群 success」会让客户端停在不完整的第一页。
+                    ?ERROR_LOG("group_member page error: ~p, gid=~p", [Reason, Gid2]),
                     elib_response:error(Req0, <<"获取群成员列表失败"/utf8>>)
             end
     end.
+
+%% A verified rejoin grants only this read, never invitation, admin or history rights.
+roster_access(Gid, _) when not is_integer(Gid); Gid =< 0 -> invalid;
+roster_access(Gid, Uid) when is_integer(Uid), Uid > 0 ->
+    case is_group_member(Gid, Uid) of
+        true -> member;
+        false -> rejoined_tenure(Gid, Uid)
+    end;
+roster_access(_, _) ->
+    denied.
+
+rejoined_tenure(Gid, Uid) ->
+    case group_logic:find_rejoined_qrcode_member(Gid, Uid) of
+        #{
+            <<"group_id">> := Gid,
+            <<"user_id">> := Uid,
+            <<"role">> := 1,
+            <<"status">> := 1,
+            <<"journal_member_epoch">> := Epoch,
+            <<"journal_member_version">> := Version
+        } when
+            is_binary(Epoch), is_binary(Version)
+        ->
+            case
+                elib_cnv:safe_to_integer(Epoch) > 0 andalso elib_cnv:safe_to_integer(Version) > 2
+            of
+                true -> {rejoined, Epoch, Version};
+                false -> denied
+            end;
+        _ ->
+            denied
+    end.
+
+roster_still_current(member, _, _) -> true;
+roster_still_current({rejoined, _, _} = Tenure, Gid, Uid) -> rejoined_tenure(Gid, Uid) =:= Tenure.
 
 %% Web reads do not expose login aliases: account can contain a phone number.
 %% Keep the existing native member contract and pagination/identity fields.
@@ -385,11 +532,17 @@ mute(Req0, State) ->
         _ when Duration =< 0 ->
             elib_response:error(Req0, <<"禁言时长必须大于0"/utf8>>);
         _ ->
-            case group_member_logic:mute(CurrentUid, Gid2, UserId2, Duration) of
+            case submit_mute(State, CurrentUid, Gid2, UserId2, Duration, mute_request(PostVals)) of
                 ok ->
                     elib_response:success(
                         Req0, #{<<"gid">> => Gid, <<"user_id">> => UserId}, "success."
                     );
+                {error, <<"invalid_mute_request">>} ->
+                    elib_response:error_with_status(Req0, 400, <<"invalid_mute_request">>, 400);
+                {error, <<"idempotency_conflict">>} ->
+                    elib_response:error_with_status(Req0, 409, <<"idempotency_conflict">>, 409);
+                {error, <<"service_unavailable">>} ->
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
                 {error, Reason} ->
                     elib_response:error(Req0, fmt_reason(Reason))
             end
@@ -423,15 +576,31 @@ unmute(Req0, State) ->
         _ when UserId2 == 0 ->
             elib_response:error(Req0, <<"用户ID格式有误"/utf8>>);
         _ ->
-            case group_member_logic:unmute(CurrentUid, Gid2, UserId2) of
+            case submit_mute(State, CurrentUid, Gid2, UserId2, 0, mute_request(PostVals)) of
                 ok ->
                     elib_response:success(
                         Req0, #{<<"gid">> => Gid, <<"user_id">> => UserId}, "success."
                     );
+                {error, <<"invalid_mute_request">>} ->
+                    elib_response:error_with_status(Req0, 400, <<"invalid_mute_request">>, 400);
+                {error, <<"idempotency_conflict">>} ->
+                    elib_response:error_with_status(Req0, 409, <<"idempotency_conflict">>, 409);
+                {error, <<"service_unavailable">>} ->
+                    elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
                 {error, Reason} ->
                     elib_response:error(Req0, fmt_reason(Reason))
             end
     end.
+
+submit_mute(#{journal_http_auth := Auth}, _, Group, Target, Duration, Request) ->
+    group_member_logic:mute_http(Group, Target, Duration, Request, Auth);
+submit_mute(_, Actor, Group, Target, 0, Request) ->
+    group_member_logic:unmute(Actor, Group, Target, Request);
+submit_mute(_, Actor, Group, Target, Duration, Request) ->
+    group_member_logic:mute(Actor, Group, Target, Duration, Request).
+
+mute_request(PostVals) ->
+    maps:with([<<"request_id">>, <<"issued_at_ms">>], PostVals).
 
 %% @doc 更新群成员角色
 %% 更新指定群成员的角色
@@ -442,7 +611,6 @@ unmute(Req0, State) ->
 %% @end
 -spec role(cowboy_req:req(), map()) -> cowboy_req:req().
 role(Req0, State) ->
-    CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
     Gid = maps:get(<<"gid">>, PostVals, 0),
     UserId = maps:get(<<"user_id">>, PostVals, 0),
@@ -451,27 +619,37 @@ role(Req0, State) ->
     Gid2 = elib_cnv:safe_to_integer(Gid),
     UserId2 = elib_cnv:safe_to_integer(UserId),
 
-    case imboy_rate_limit:check(three_second_once, {group_member_role, CurrentUid}) of
-        {error, unavailable} ->
-            elib_response:error_with_status(Req0, 503, <<"service_unavailable">>, 503);
-        {limit_exceeded, _, _} ->
-            elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
-        _ when Gid2 == 0 ->
+    if
+        Gid2 =< 0 ->
             elib_response:error(Req0, <<"群组ID格式有误"/utf8>>);
-        _ when UserId2 == 0 ->
+        UserId2 =< 0 ->
             elib_response:error(Req0, <<"用户ID格式有误"/utf8>>);
-        _ when not (Role =:= 1 orelse Role =:= 2 orelse Role =:= 3 orelse Role =:= 5) ->
+        not (Role =:= 1 orelse Role =:= 2 orelse Role =:= 3 orelse Role =:= 5) ->
             elib_response:error(Req0, <<"角色值必须为1、2、3或5；群主角色只能通过转让变更"/utf8>>);
-        _ ->
-            case group_member_logic:update_role(CurrentUid, Gid2, UserId2, Role) of
-                ok ->
-                    elib_response:success(
-                        Req0, #{<<"gid">> => Gid, <<"user_id">> => UserId}, "success."
-                    );
-                {error, Reason} ->
-                    elib_response:error(Req0, fmt_reason(Reason))
-            end
+        true ->
+            Result = group_member_logic:role_change_http(
+                Gid2,
+                UserId2,
+                set_role,
+                Role,
+                maps:get(<<"request_id">>, PostVals, undefined),
+                State
+            ),
+            role_change_response(Req0, #{<<"gid">> => Gid, <<"user_id">> => UserId}, Result)
     end.
+
+role_change_response(Req, Details, {ok, Receipt}) ->
+    elib_response:success(Req, maps:merge(Details, Receipt), "success.");
+role_change_response(Req, _, {error, invalid_request}) ->
+    elib_response:error_with_status(Req, 400, <<"invalid_group_role_change">>, 400);
+role_change_response(Req, _, {error, conflict}) ->
+    elib_response:error_with_status(Req, 409, <<"idempotency_conflict">>, 409);
+role_change_response(Req, _, {error, forbidden}) ->
+    elib_response:error_with_status(Req, 403, <<"group_role_change_denied">>, 403);
+role_change_response(Req, _, {error, rate_limited}) ->
+    elib_response:error_with_status(Req, 429, <<"group_role_rate_limited">>, 429);
+role_change_response(Req, _, {error, unavailable}) ->
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503).
 
 %% @doc 转换群组成员分页数据
 %% 将群组成员数据进行编码转换
