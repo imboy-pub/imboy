@@ -274,10 +274,37 @@ bump_identity_version(Uid, DID) when is_integer(Uid), is_binary(DID) ->
 % user_device_repo:save(1, 1, <<"3f039a2b4724a5b7">>, [{<<"ip">>, <<"127.0.0.1">>}]).
 -spec save(binary() | integer(), integer(), binary(), map()) -> {ok, term()} | {error, term()}.
 save(Now, Uid, DID, PostVals) when is_binary(DID), bit_size(DID) > 0 ->
-    % 调用之前判断一次 DID不为空，可以减少一个数据库count查询
-    LoginCount = user_device_repo:login_count(Uid, DID),
-    % ?DEBUG_LOG(["login save ", Now, Uid, DID, LoginCount]),
-    save(Now, Uid, PostVals, DID, LoginCount);
+    Tb = tablename(),
+    Sql =
+        <<"INSERT INTO ", Tb/binary, " AS existing",
+            " (id, user_id, device_id, device_type, device_vsn, device_name,",
+            " login_count, last_login_ip, last_login_at, status, public_key, created_at)",
+            " VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8::text::timestamptz,",
+            " 1, $9, $8::text::timestamptz)", " ON CONFLICT (user_id, device_id) DO UPDATE SET",
+            " login_count = existing.login_count + 1, last_login_ip = EXCLUDED.last_login_ip,",
+            " last_login_at = EXCLUDED.last_login_at, public_key = EXCLUDED.public_key",
+            " WHERE existing.status = 1 RETURNING existing.id">>,
+    Ip =
+        case maps:get(<<"ip">>, PostVals, <<>>) of
+            undefined -> <<>>;
+            Value -> Value
+        end,
+    Params = [
+        elib_tsid:generate(user_device),
+        Uid,
+        DID,
+        maps:get(<<"cos">>, PostVals, <<>>),
+        maps:get(<<"dvsn">>, PostVals, <<>>),
+        maps:get(<<"dname">>, PostVals, <<>>),
+        Ip,
+        elib_dt:to_rfc3339(Now),
+        maps:get(<<"public_key">>, PostVals, <<>>)
+    ],
+    case elib_pg:query(Sql, Params) of
+        {ok, [#{<<"id">> := Id}]} when is_integer(Id), Id > 0 -> {ok, Id};
+        {ok, []} -> {error, device_conflict};
+        {error, _} = Error -> Error
+    end;
 save(_Now, _Uid, _DID, _PostVals) ->
     % 无设备ID登录，无需记录设备信息
     {ok, 0}.
@@ -313,73 +340,6 @@ get_public_by_uid(Uid) ->
             " WHERE status = 1 AND user_id = $1 "
             " ORDER BY last_active_at desc">>,
     elib_pg:query(Sql, [Uid]).
-
--spec save(binary() | integer(), integer(), map(), binary(), integer()) ->
-    {ok, term()} | {error, term()}.
-save(Now, Uid, PostVals, DID, LoginCount) when bit_size(DID) > 0, LoginCount > 0 ->
-    % 更新登录次数，最近登录时间、IP
-    Ip = maps:get(<<"ip">>, PostVals, <<>>),
-    PublicKey = maps:get(<<"public_key">>, PostVals, <<>>),
-    Tb = tablename(),
-    Ip2 =
-        case Ip of
-            undefined ->
-                <<>>;
-            _ ->
-                Ip
-        end,
-    % 使用安全的参数化查询，避免SQL注入
-    elib_pg:update(
-        Tb,
-        #{
-            login_count => LoginCount + 1,
-            last_login_ip => Ip2,
-            last_login_at => Now,
-            public_key => PublicKey
-        },
-        <<"status = 1 AND user_id = $1 AND device_id = $2">>,
-        [Uid, DID]
-    );
-save(Now, Uid, PostVals, DID, _LoginCount) when bit_size(DID) > 0 ->
-    % 第一次登陆记录设备信息
-    DeviceType = maps:get(<<"cos">>, PostVals, <<>>),
-    DeviceVsn = maps:get(<<"dvsn">>, PostVals, <<>>),
-    DeviceName = maps:get(<<"dname">>, PostVals, <<>>),
-    PublicKey = maps:get(<<"public_key">>, PostVals, <<>>),
-    Ip = maps:get(<<"ip">>, PostVals, <<>>),
-
-    GenId = elib_tsid:generate(user_device),
-    DevData = #{
-        %% 预生成 TSID
-        <<"id">> => GenId,
-        %% 用户ID (字符串类型)
-        <<"user_id">> => Uid,
-        %% 设备类型 (字符串，如"ios"/"android")
-        <<"device_type">> => DeviceType,
-        %% 设备唯一标识 (字符串)
-        <<"device_id">> => DID,
-        %% 设备版本号 (字符串)
-        <<"device_vsn">> => DeviceVsn,
-        %% 设备名称 (字符串)
-        <<"device_name">> => DeviceName,
-        %% 登录次数 (整型)
-        <<"login_count">> => 1,
-        %% 最后登录IP (字符串)
-        <<"last_login_ip">> => Ip,
-        %% 最后登录时间
-        <<"last_login_at">> => Now,
-        %% 状态
-        <<"status">> => 1,
-        %% 公钥 (字符串，特殊字符需要处理)
-        <<"public_key">> => PublicKey,
-        %% 创建时间
-        <<"created_at">> => Now
-    },
-    {Sql, Params} = elib_pg_sql:insert(tablename(), DevData),
-    case elib_pg:query(Sql, Params) of
-        {ok, _Count} -> {ok, GenId};
-        {error, _} = Err -> Err
-    end.
 
 %% Pre-upgrade Web tokens have no marker; trust the stored device type.
 -spec is_active_native(integer(), binary()) -> {ok, boolean()} | {error, term()}.

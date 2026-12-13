@@ -79,7 +79,14 @@ fixture(From, To, Cas, Delete, Test) ->
             ]},
             {channel_order_repo, [
                 {find_for_transition_tx, 2, fun(tx_conn, <<"isolated-order">>) ->
-                    {ok, [#{<<"channel_id">> => 10, <<"user_id">> => 7}]}
+                    {ok, [
+                        #{
+                            <<"channel_id">> => 10,
+                            <<"user_id">> => 7,
+                            <<"status">> => From,
+                            <<"refund_at">> => {{2026, 12, 11}, {0, 0, 0}}
+                        }
+                    ]}
                 end},
                 {transition_tx, 4, fun(tx_conn, <<"isolated-order">>, ActualFrom, {ActualTo, _}) ->
                     ?assertEqual(From, ActualFrom),
@@ -87,7 +94,15 @@ fixture(From, To, Cas, Delete, Test) ->
                     Cas
                 end}
             ]},
-            {micro_community_access_repo, [{lock_channel_tx, 2, fun(tx_conn, 10) -> ok end}]},
+            {workspace_journal_lifecycle, [
+                {change_channel, 4, fun(
+                    10, {refund_reserve, <<"isolated-order">>}, Validate, Mutate
+                ) ->
+                    ok = Validate(tx_conn),
+                    Mutate(tx_conn)
+                end}
+            ]},
+            {micro_community_access_repo, [{lock_channel_tx, 2, fun(tx_conn, 10) -> null end}]},
             {channel_subscription_repo, [{delete, 3, fun(tx_conn, 10, 7) -> Delete end}]},
             {channel_repo, [{increment_subscribers, 3, fun(tx_conn, 10, -1) -> {ok, 1} end}]},
             {micro_community_access_ds, [{revoke_channel_tx, 3, fun(tx_conn, 10, 7) -> ok end}]}

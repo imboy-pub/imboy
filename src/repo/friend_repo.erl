@@ -13,7 +13,8 @@
 -export([friend_fields_batch/3]).
 -export([confirm_friend/7]).
 -export([insert_pending/4, find_pending/2, delete_pending/2]).
--export([delete/2, delete_relationship/2]).
+-export([accept_pending_tx/5, ensure_friend_tx/5]).
+-export([delete/2, delete_relationship/2, delete_relationship_tx/3]).
 -export([move_to_category/3]).
 -export([change_remark/3]).
 -export([set_category_by_cid/3]).
@@ -89,6 +90,41 @@ confirm_friend(false, FromID, ToID, Remark, Setting, Tag, NowTs) ->
         {error, Reason} ->
             ?ERROR_LOG({friend_upsert_failed, FromID, ToID, Reason}),
             erlang:error(friend_write_failed)
+    end.
+
+%% Claim only the authenticated recipient's still-pending request.
+-spec accept_pending_tx(pid(), integer(), integer(), map(), binary()) ->
+    {ok, pos_integer()} | {error, term()}.
+accept_pending_tx(Conn, From, To, #{remark := Remark, setting := Setting, tag := Tag}, Now) ->
+    Sql =
+        <<"UPDATE public.user_friend f SET status=1,remark=$3,setting=$4,tag=$5,updated_at=$6",
+            " WHERE from_user_id=$1 AND to_user_id=$2 AND status=0",
+            " AND NOT EXISTS (SELECT 1 FROM public.user_denylist",
+            " WHERE user_id=$1 AND denied_user_id=$2) RETURNING f.id">>,
+    Encoded = jsone:encode(filter_friend_setting(Setting), [native_utf8]),
+    case elib_pg:query(Conn, Sql, [From, To, Remark, Encoded, Tag, Now]) of
+        {ok, [#{<<"id">> := Id}]} -> {ok, Id};
+        {ok, []} -> {error, no_pending_request};
+        {error, _} = Error -> Error
+    end.
+
+-spec ensure_friend_tx(pid(), integer(), integer(), map(), binary()) -> ok | {error, term()}.
+ensure_friend_tx(Conn, From, To, #{remark := Remark, setting := Setting, tag := Tag}, Now) ->
+    Sql =
+        <<"INSERT INTO public.user_friend AS f",
+            " (id,from_user_id,to_user_id,status,category_id,remark,setting,tag,created_at)",
+            " VALUES ($1,$2,$3,1,0,$4,$5,$6,$7)",
+            " ON CONFLICT (from_user_id,to_user_id) DO UPDATE SET",
+            " status=1,remark=EXCLUDED.remark,setting=EXCLUDED.setting,tag=EXCLUDED.tag,updated_at=$7",
+            " WHERE f.status<>1">>,
+    Encoded = jsone:encode(filter_friend_setting(Setting), [native_utf8]),
+    case
+        elib_pg:execute_count(Conn, Sql, [
+            elib_tsid:generate(friend), From, To, Remark, Encoded, Tag, Now
+        ])
+    of
+        {ok, _} -> ok;
+        {error, _} = Error -> Error
     end.
 
 %% @doc 插入 pending 好友申请行（status=0，单向 from→to）。
@@ -230,6 +266,13 @@ delete(FromID, ToID) ->
 
 -spec delete_relationship(integer(), integer()) -> {ok, boolean()} | {error, term()}.
 delete_relationship(FromID, ToID) ->
+    delete_relationship_using(FromID, ToID, fun elib_pg:query/2).
+
+-spec delete_relationship_tx(pid(), integer(), integer()) -> {ok, boolean()} | {error, term()}.
+delete_relationship_tx(Conn, FromID, ToID) ->
+    delete_relationship_using(FromID, ToID, fun(Sql, Params) -> elib_pg:query(Conn, Sql, Params) end).
+
+delete_relationship_using(FromID, ToID, Query) ->
     Tb = tablename(),
     Sql = <<
         "DELETE FROM ",
@@ -238,7 +281,7 @@ delete_relationship(FromID, ToID) ->
         "    OR (from_user_id = $2 AND to_user_id = $1)"
         " RETURNING status"
     >>,
-    case elib_pg:query(Sql, [FromID, ToID]) of
+    case Query(Sql, [FromID, ToID]) of
         {ok, Rows} ->
             {ok, lists:any(fun(#{<<"status">> := Status}) -> Status =:= 1 end, Rows)};
         {error, _} = Error ->

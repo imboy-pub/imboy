@@ -5,7 +5,17 @@
 %% Run the unchanged unit body in an isolated peer; the parent app is untouched.
 -define(LOCAL_MOCKS(Configs, Test),
     {timeout, 45, fun() ->
-        pure_mock_fixture:run(fun() -> pure_mock_fixture:with_mocks(Configs, Test) end)
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {elib_pg, [{with_tx, 1, fun with_tx/1}]},
+                    {moment_notice_revision, [{prepare_deny_tx, 3, fun(tx, _, _) -> ok end}]},
+                    {epgsql, [{equery, 3, fun(tx, _, _) -> {ok, [], []} end}]}
+                    | Configs
+                ],
+                Test
+            )
+        end)
     end}
 ).
 -define(LOCAL_MOCK(Module, Expectations, Test),
@@ -169,7 +179,7 @@ add_success_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(Uid, DeniedUserId, CreatedAt) ->
+                {'add_tx', 4, fun(tx, Uid, DeniedUserId, CreatedAt) ->
                     ?assertEqual(100, Uid),
                     ?assertEqual(201, DeniedUserId),
                     ?assertEqual(<<"2023-01-01T00:00:00Z">>, CreatedAt),
@@ -187,7 +197,7 @@ add_with_different_timestamp_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(_Uid, _DeniedUserId, CreatedAt) ->
+                {'add_tx', 4, fun(tx, _Uid, _DeniedUserId, CreatedAt) ->
                     ?assertEqual(<<"2023-12-31T23:59:59Z">>, CreatedAt),
                     {ok, 2}
                 end}
@@ -203,7 +213,7 @@ add_with_error_returns_error_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(_Uid, _DeniedUserId, _CreatedAt) ->
+                {'add_tx', 4, fun(tx, _Uid, _DeniedUserId, _CreatedAt) ->
                     {error, <<"duplicate_key"/utf8>>}
                 end}
             ]}
@@ -218,7 +228,7 @@ add_multiple_users_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(Uid, DeniedUserId, _CreatedAt) ->
+                {'add_tx', 4, fun(tx, Uid, DeniedUserId, _CreatedAt) ->
                     ?assertEqual(100, Uid),
                     ?assert(DeniedUserId > 200),
                     {ok, DeniedUserId}
@@ -240,7 +250,7 @@ remove_success_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'remove', 2, fun(Uid, DeniedUserId) ->
+                {'remove_tx', 3, fun(tx, Uid, DeniedUserId) ->
                     ?assertEqual(100, Uid),
                     ?assertEqual(201, DeniedUserId),
                     {ok, 1}
@@ -257,7 +267,7 @@ remove_with_nonexistent_user_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'remove', 2, fun(_Uid, _DeniedUserId) ->
+                {'remove_tx', 3, fun(tx, _Uid, _DeniedUserId) ->
                     {ok, 0}
                 end}
             ]}
@@ -272,7 +282,7 @@ remove_with_error_returns_error_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'remove', 2, fun(_Uid, _DeniedUserId) ->
+                {'remove_tx', 3, fun(tx, _Uid, _DeniedUserId) ->
                     {error, <<"删除失败"/utf8>>}
                 end}
             ]}
@@ -287,7 +297,7 @@ remove_multiple_users_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'remove', 2, fun(Uid, DeniedUserId) ->
+                {'remove_tx', 3, fun(tx, Uid, DeniedUserId) ->
                     ?assertEqual(100, Uid),
                     ?assert(DeniedUserId > 200),
                     {ok, 1}
@@ -419,7 +429,7 @@ add_with_maximum_user_ids_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(Uid, DeniedUserId, _CreatedAt) ->
+                {'add_tx', 4, fun(tx, Uid, DeniedUserId, _CreatedAt) ->
                     ?assertEqual(MaxUid, Uid),
                     ?assertEqual(MaxDeniedUid, DeniedUserId),
                     {ok, 1}
@@ -436,7 +446,7 @@ remove_with_same_uid_and_denied_uid_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'remove', 2, fun(Uid, DeniedUserId) ->
+                {'remove_tx', 3, fun(tx, Uid, DeniedUserId) ->
                     ?assertEqual(Uid, DeniedUserId),
                     {ok, 0}
                 end}
@@ -547,7 +557,7 @@ add_with_utf8_timestamp_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(_Uid, _DeniedUserId, CreatedAt) ->
+                {'add_tx', 4, fun(tx, _Uid, _DeniedUserId, CreatedAt) ->
                     ?assertEqual(<<"2023-01-01T00:00:00Z"/utf8>>, CreatedAt),
                     {ok, 1}
                 end}
@@ -563,7 +573,7 @@ remove_with_utf8_error_message_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'remove', 2, fun(_Uid, _DeniedUserId) ->
+                {'remove_tx', 3, fun(tx, _Uid, _DeniedUserId) ->
                     {error, <<"删除失败"/utf8>>}
                 end}
             ]}
@@ -583,12 +593,12 @@ denylist_lifecycle_test_() ->
         [
             {user_denylist_repo, [
                 {'count_for_uid', 1, fun(_Uid) -> 0 end},
-                {'add', 3, fun(_Uid, _DeniedUserId, _CreatedAt) -> {ok, 1} end},
+                {'add_tx', 4, fun(tx, _Uid, _DeniedUserId, _CreatedAt) -> {ok, 1} end},
                 {'in_denylist', 2, fun(_Uid, _DeniedUserId) -> 1 end},
                 {'page_for_uid', 3, fun(_Uid, _Size, _Offset) ->
                     {ok, [#{<<"denied_user_id">> => 201, <<"nickname">> => <<"测试"/utf8>>}]}
                 end},
-                {'remove', 2, fun(_Uid, _DeniedUserId) -> {ok, 1} end}
+                {'remove_tx', 3, fun(tx, _Uid, _DeniedUserId) -> {ok, 1} end}
             ]}
         ],
         fun() ->
@@ -614,7 +624,7 @@ batch_add_to_denylist_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_denylist_repo, [
-                {'add', 3, fun(_Uid, DeniedUserId, _CreatedAt) ->
+                {'add_tx', 4, fun(tx, _Uid, DeniedUserId, _CreatedAt) ->
                     {ok, DeniedUserId}
                 end},
                 {'count_for_uid', 1, fun(_Uid) -> 5 end}
@@ -632,3 +642,10 @@ batch_add_to_denylist_test_() ->
             ?assertEqual(5, user_denylist_ds:count_for_uid(100))
         end
     ).
+
+with_tx(Work) ->
+    try
+        Work(tx)
+    catch
+        throw:{abort_tx, Reason} -> {error, Reason}
+    end.

@@ -164,17 +164,8 @@ remove_surface_content(Row, Expected) ->
     MsgId = row_positive_int(Row, <<"msg_id">>),
     case {MsgType, MsgId > 0} of
         {<<"channel_message">>, true} ->
-            ChannelId = row_positive_int(Row, <<"to_id">>),
             try channel_message_ds:delete_checked(MsgId, Expected) of
-                {ok, Count} when Count > 0 ->
-                    _ =
-                        try
-                            channel_logic_notify:notify_message_deleted(ChannelId, MsgId)
-                        catch
-                            _:_ -> ok
-                        end,
-                    ok;
-                {ok, 0} ->
+                {ok, _} ->
                     ok;
                 {error, Reason} ->
                     log_remove_failed("moderation reject channel remove failed: ", MsgId, Reason);
@@ -330,7 +321,7 @@ get_bin(_, _) ->
 
 %% msg_id/to_id 在 DB 行中是 bigint 整数，历史数据可能序列化成 binary——两者都收
 -spec row_positive_int(map(), binary()) -> integer().
-row_positive_int(Row, Key) when is_map(Row) ->
+row_positive_int(Row, Key) ->
     case maps:get(Key, Row, 0) of
         V when is_integer(V), V > 0 ->
             V;
@@ -343,9 +334,7 @@ row_positive_int(Row, Key) when is_map(Row) ->
             end;
         _ ->
             0
-    end;
-row_positive_int(_, _) ->
-    0.
+    end.
 
 -spec trim(term()) -> binary().
 trim(B) when is_binary(B) ->

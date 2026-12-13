@@ -168,9 +168,6 @@ moderate_reject_channel_removes_content_test_() ->
             {channel_message_ds, [
                 {'delete_checked', 2, fun(501, <<"reviewed content">>) -> {ok, 1} end}
             ]},
-            {channel_logic_notify, [
-                {'notify_message_deleted', 2, fun(11, 501) -> ok end}
-            ]},
             {elib_pg, [
                 {'one', 2, fun(_, _) -> erlang:error(should_not_hit_db) end}
             ]}

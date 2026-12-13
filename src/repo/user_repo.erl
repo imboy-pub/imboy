@@ -136,6 +136,10 @@ create_tx(Conn, Data0) ->
 %% @doc 事务内更新用户（DS 层 with_tx Fun(Conn) 内调用，TX-01）
 -spec update_tx(any(), pos_integer(), map()) -> {ok, non_neg_integer()} | {error, term()}.
 update_tx(Conn, Id, Data) ->
+    case changes_account_authority(Data) of
+        true -> ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Id);
+        false -> ok
+    end,
     Tb = tablename(),
     {Sql, Params} = elib_pg_sql:update(Tb, Data, <<"id = $1">>, [Id]),
     elib_pg:execute_count(Conn, Sql, Params).
@@ -326,8 +330,14 @@ save(Data) ->
 %% @example user_repo:update(1, #{role_name => <<"修改后的角色名称"/utf8>>}).
 -spec update(integer(), map()) -> {ok, non_neg_integer()} | {error, term()}.
 update(Id, Data) ->
-    Tb = tablename(),
-    elib_pg:update(Tb, Data, <<"id = $1">>, [Id]).
+    case changes_account_authority(Data) of
+        true -> elib_pg:with_tx(fun(Conn) -> update_tx(Conn, Id, Data) end);
+        false -> elib_pg:update(tablename(), Data, <<"id = $1">>, [Id])
+    end.
+
+changes_account_authority(Data) ->
+    maps:is_key(status, Data) orelse maps:is_key(<<"status">>, Data) orelse
+        maps:is_key(account_type, Data) orelse maps:is_key(<<"account_type">>, Data).
 
 %% The old string and its validated selection share one SQL statement.
 -spec update_region_selection(pos_integer(), binary(), map()) ->
@@ -345,8 +355,7 @@ update_region_selection(Uid, Region, Selection) ->
 %% @example user_repo:delete(1).
 -spec delete(pos_integer()) -> {ok, non_neg_integer()} | {error, term()}.
 delete(Id) ->
-    Tb = tablename(),
-    elib_pg:update(Tb, #{status => -1}, <<"id = $1">>, [Id]).
+    update(Id, #{status => -1}).
 
 %% ===================================================================
 %% Internal Function Definitions

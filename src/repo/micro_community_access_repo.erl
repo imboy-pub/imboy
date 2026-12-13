@@ -2,6 +2,8 @@
 -moduledoc "Additional discussion entitlement; existing group ACLs remain required.".
 -export([
     predicate_sql/2, predicate_sql/3,
+    discussion_deadline_sql/3,
+    manager_eligible_tx/3,
     eligible/2,
     eligible_tx/3,
     filter_uids/2,
@@ -54,6 +56,32 @@ manager_sql(UidExpr) ->
         " THEN 3 ELSE 0 END) >= 2 AND (mg.owner_uid = ", UidExpr/binary,
         " OR EXISTS (SELECT 1 FROM public.group_member mm WHERE mm.group_id = mg.id ",
         "AND mm.user_id = ", UidExpr/binary, " AND mm.status = 1 AND mm.role >= 3)))">>.
+
+manager_eligible_tx(Conn, Channel, Uid) ->
+    Manager = manager_sql(<<"$2">>),
+    Sql =
+        <<"SELECT ", Manager/binary, " AS allowed FROM public.channel mc ",
+            "JOIN public.\"group\" mg ON mg.id=mc.discussion_group_id WHERE mc.id=$1">>,
+    case elib_pg:query(Conn, Sql, [Channel, Uid]) of
+        {ok, [#{<<"allowed">> := Allowed}]} -> {ok, Allowed};
+        {ok, []} -> {ok, false};
+        {error, _} = Error -> Error
+    end.
+
+%% Expressions come from the snapshot query, never request input. A valid
+%% open or manager entitlement receives the normal deadline. A paid reader's
+%% latest still-active order can only shorten that deadline.
+discussion_deadline_sql(GroupExpr, UidExpr, DeadlineExpr) ->
+    Eligible = predicate_sql(GroupExpr, UidExpr, true),
+    Manager = manager_sql(UidExpr),
+    <<"(SELECT CASE WHEN ", Manager/binary, " OR mc.access_type<>1 THEN ", DeadlineExpr/binary,
+        " ELSE (SELECT max(CASE WHEN mo.subscription_end_at IS NULL THEN ", DeadlineExpr/binary,
+        " ELSE least(", DeadlineExpr/binary,
+        ",floor(extract(epoch FROM mo.subscription_end_at)*1000)::bigint) END) ",
+        "FROM public.channel_order mo WHERE mo.channel_id=mc.id AND mo.user_id=", UidExpr/binary,
+        " AND mo.status=1 AND (mo.subscription_end_at IS NULL OR mo.subscription_end_at>clock_timestamp())) END ",
+        "FROM public.channel mc JOIN public.\"group\" mg ON mg.id=mc.discussion_group_id ",
+        "WHERE mc.discussion_group_id=", GroupExpr/binary, " AND ", Eligible/binary, ")">>.
 
 eligible(Gid, Uid) when is_integer(Gid), Gid > 0, is_integer(Uid), Uid > 0 ->
     Sql = query_sql(),

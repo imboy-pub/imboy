@@ -10,7 +10,7 @@
     add/3,
     remove/2
 ]).
--export([in_denylist/2]).
+-export([in_denylist/2, add_tx/4, remove_tx/3, pair_denied_tx/3]).
 -export([
     count_for_uid/1,
     page_for_uid/3
@@ -88,6 +88,13 @@ page_for_uid(_Uid, _Limit, _Offset) ->
 %% @return {ok, Id} 添加成功返回记录ID
 -spec add(integer(), integer(), binary()) -> {ok, integer()} | {error, any()}.
 add(Uid, DeniedUserId, Now) ->
+    insert(Uid, DeniedUserId, Now, fun elib_pg:execute/2).
+
+-spec add_tx(pid(), integer(), integer(), binary()) -> {ok, integer()} | {error, term()}.
+add_tx(Conn, Uid, DeniedUserId, Now) ->
+    insert(Uid, DeniedUserId, Now, fun(Sql, Params) -> elib_pg:execute(Conn, Sql, Params) end).
+
+insert(Uid, DeniedUserId, Now, Execute) ->
     Id = elib_tsid:generate(user_denylist),
     {Sql, Params} = elib_pg_sql:insert(tablename(), #{
         id => Id,
@@ -95,7 +102,7 @@ add(Uid, DeniedUserId, Now) ->
         denied_user_id => DeniedUserId,
         created_at => Now
     }),
-    case elib_pg:execute(Sql, Params) of
+    case Execute(Sql, Params) of
         {ok, _Count} -> {ok, Id};
         {error, _} = Err -> Err
     end.
@@ -106,11 +113,31 @@ add(Uid, DeniedUserId, Now) ->
 %% @return ok 移除成功 | {error, Reason} 移除失败
 -spec remove(Uid :: integer(), DeniedUid :: integer()) -> ok | {error, any()}.
 remove(Uid, DeniedUid) ->
+    delete(Uid, DeniedUid, fun elib_pg:execute/2).
+
+-spec remove_tx(pid(), integer(), integer()) -> ok | {error, term()}.
+remove_tx(Conn, Uid, DeniedUid) ->
+    delete(Uid, DeniedUid, fun(Sql, Params) -> elib_pg:execute(Conn, Sql, Params) end).
+
+delete(Uid, DeniedUid, Execute) ->
     Tb = tablename(),
     Sql = <<"DELETE FROM ", Tb/binary, " WHERE user_id = $1 AND denied_user_id = $2">>,
-    case elib_pg:execute(Sql, [Uid, DeniedUid]) of
+    case Execute(Sql, [Uid, DeniedUid]) of
         {ok, _} -> ok;
         {error, Reason} -> {error, Reason}
+    end.
+
+-spec pair_denied_tx(pid(), pos_integer(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+pair_denied_tx(Conn, A, B) ->
+    Tb = tablename(),
+    Sql =
+        <<"SELECT EXISTS (SELECT 1 FROM ", Tb/binary,
+            " WHERE (user_id = $1 AND denied_user_id = $2)",
+            " OR (user_id = $2 AND denied_user_id = $1)) AS denied">>,
+    case elib_pg:query(Conn, Sql, [A, B]) of
+        {ok, [#{<<"denied">> := Denied}]} when is_boolean(Denied) -> {ok, Denied};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_denylist_snapshot}
     end.
 
 %% @doc 检查用户是否在黑名单中

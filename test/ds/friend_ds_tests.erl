@@ -243,10 +243,17 @@ delete_removes_friend_relationship_test_() ->
     ?TEST_WITH_DB(fun() ->
         FromUid = 999998,
         ToUid = 999999,
-        Result = friend_ds:delete(FromUid, ToUid),
-        case Result of
-            {ok, _} -> ok;
-            ok -> ok
+        ok = meck:new(moment_notice_revision, [passthrough, no_link]),
+        try
+            meck:expect(moment_notice_revision, prepare_unfriend_tx, fun(_, F, T) when
+                F =:= FromUid, T =:= ToUid
+            ->
+                ok
+            end),
+            ?assertEqual(ok, friend_ds:delete(FromUid, ToUid)),
+            ?assertEqual(1, meck:num_calls(moment_notice_revision, prepare_unfriend_tx, 3))
+        after
+            meck:unload(moment_notice_revision)
         end
     end).
 

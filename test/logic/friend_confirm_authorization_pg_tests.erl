@@ -15,45 +15,19 @@ confirm_recipient_pg_test_() ->
                 ({ok, Conn}) ->
                     ?WITH_MECKS(
                         [
-                            {friend_ds, [
-                                {pending_status, 2, fun(From, To) ->
-                                    {ok, _, Rows} = epgsql:equery(
-                                        Conn,
-                                        <<"SELECT id FROM public.user_friend WHERE from_user_id=$1 AND to_user_id=$2 AND status=0">>,
-                                        [From, To]
-                                    ),
-                                    case Rows of
-                                        [] -> none;
-                                        _ -> pending
+                            {elib_pg, [
+                                {with_tx, 1, fun(Fun) ->
+                                    put(elib_pg_commit_actions, {Conn, #{}}),
+                                    try
+                                        Fun(Conn)
+                                    catch
+                                        throw:{rollback, _} = Error -> Error
+                                    after
+                                        erase(elib_pg_commit_actions)
                                     end
-                                end},
-                                {is_friend, 2, fun(_, _) -> false end},
-                                {confirm_friend, 7, fun(_, From, To, _, _, _, _) ->
-                                    {ok, 1} =
-                                        case From of
-                                            9007199254740991 ->
-                                                epgsql:equery(
-                                                    Conn,
-                                                    <<"UPDATE public.user_friend SET status=1 WHERE from_user_id=$1 AND to_user_id=$2">>,
-                                                    [From, To]
-                                                );
-                                            _ ->
-                                                epgsql:equery(
-                                                    Conn,
-                                                    <<"INSERT INTO public.user_friend(id,from_user_id,to_user_id,status) VALUES($1,$2,$3,1)">>,
-                                                    [9007199254740981, From, To]
-                                                )
-                                        end,
-                                    ok
-                                end},
-                                {invalidate_cache, 2, fun(_, _) -> ok end}
+                                end}
                             ]},
-                            {msg_s2c_ds, [{write_msg, 8, fun(_, _, _, _, _, _, _, _) -> ok end}]},
-                            {message_ds, [
-                                {assemble_msg, 8, fun(_, _, _, _, _, _, _, _) -> #{} end},
-                                {send_next, 4, fun(_, _, _, _) -> ok end}
-                            ]},
-                            {elib_retry_config, [{intervals, 1, fun(_) -> [] end}]},
+                            {friend_ds, [{invalidate_cache, 2, fun(_, _) -> ok end}]},
                             {imboy_cache, [{invalidate, 1, fun(_) -> ok end}]}
                         ],
                         fun() ->
@@ -75,8 +49,7 @@ confirm_recipient_pg_test_() ->
                                     end,
                                     [From, 9007199254740993]
                                 ),
-                                ?assertNot(meck:called(friend_ds, pending_status, '_')),
-                                ?assertNot(meck:called(msg_s2c_ds, write_msg, '_')),
+                                ?assertNot(meck:called(elib_pg, with_tx, '_')),
                                 ?assertEqual([{From, To, 0}], rows(Conn, From, To)),
                                 ?assertMatch(
                                     {ok, From, _, _},
@@ -88,18 +61,16 @@ confirm_recipient_pg_test_() ->
                                     )
                                 ),
                                 ?assertEqual([{From, To, 1}, {To, From, 1}], rows(Conn, From, To)),
-                                ?assertEqual(1, meck:num_calls(msg_s2c_ds, write_msg, '_')),
-                                ?assert(
-                                    meck:called(message_ds, assemble_msg, [
-                                        <<"S2C">>,
-                                        integer_to_binary(To),
-                                        integer_to_binary(From),
-                                        '_',
-                                        '_',
-                                        <<>>,
-                                        <<"apply_friend_confirm">>,
-                                        null
-                                    ])
+                                ?assertMatch(
+                                    {ok, _, [{1}]},
+                                    epgsql:equery(
+                                        Conn,
+                                        <<
+                                            "SELECT count(*) FROM msg_store_staging "
+                                            "WHERE action='apply_friend_confirm' AND from_id=$1 AND to_id=$2"
+                                        >>,
+                                        [To, From]
+                                    )
                                 )
                             after
                                 epgsql:squery(Conn, "ROLLBACK")

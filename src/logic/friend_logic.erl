@@ -119,46 +119,58 @@ check_setting_allows(ToId, Key, DeniedMsg) ->
 -spec do_add_friend_checked(integer(), binary(), integer(), binary(), binary()) ->
     ok | {error, binary(), binary()}.
 do_add_friend_checked(CurrentUid, To, ToId, Payload, CreatedAt) ->
-    FromBin = ec_cnv:to_binary(CurrentUid),
-    Friendship = friend_agg:rehydrate(#{
-        <<"from_user_id">> => FromBin,
-        <<"to_user_id">> => To,
-        <<"status">> => friend_ds:pending_status(CurrentUid, ToId)
-    }),
-    case friend_agg:request(Friendship) of
-        {error, already_requested} ->
-            {error, <<"already_requested">>, <<"您已发送过好友申请，请等待对方确认"/utf8>>};
-        {error, already_friends} ->
-            {error, <<"already_friends">>, <<"对方已是您的好友"/utf8>>};
-        {error, blocked} ->
-            {error, <<"blocked">>, <<"您已拉黑对方，无法发起好友申请"/utf8>>};
-        {ok, _Friendship2, _Events} ->
-            %% 先持久化 pending 行（供 accept/reject gating + 去重），再发申请消息
-            _ = friend_ds:insert_pending(CurrentUid, ToId, Payload, elib_dt:now()),
-            send_apply_friend(CurrentUid, To, ToId, FromBin, Payload, CreatedAt)
+    PayloadMap =
+        case is_map(Payload) of
+            true -> Payload;
+            false -> jsone:decode(Payload, [{object_format, map}])
+        end,
+    Notice = maps:without([<<"action">>, <<"friend_notice_recipient">>], PayloadMap),
+    Result = elib_pg:with_tx(fun(Conn) ->
+        add_pending_tx(Conn, CurrentUid, To, ToId, Notice, CreatedAt)
+    end),
+    case Result of
+        ok ->
+            _ = friend_ds:invalidate_cache(CurrentUid, ToId),
+            ok;
+        {rollback, {friend_request_rejected, Reason}} ->
+            friend_request_error(Reason);
+        _ ->
+            friend_request_error(service_unavailable)
     end.
 
-%% @doc 发送好友申请 S2C 消息（行为逐字保留自原 do_add_friend 尾部）。
--spec send_apply_friend(integer(), binary(), integer(), binary(), binary() | map(), binary()) ->
-    ok.
-send_apply_friend(CurrentUid, To, ToId, FromBin, Payload, CreatedAt) ->
-    NowTs = elib_dt:now(),
-    MsgId = <<"af_", FromBin/binary, "_", To/binary>>,
-    % v2.0: S2C 消息使用 action 字段，直接作为参数传递
-    Action = <<"apply_friend">>,
-    PayloadMap =
-        case true of
-            _ when is_map(Payload) -> Payload;
-            _ -> jsone:decode(Payload, [{object_format, map}])
-        end,
-    Payload2 = maps:without([<<"action">>], PayloadMap),
-    % 存储消息（v2.0: 使用 write_msg/8 API）
-    _ = msg_s2c_ds:write_msg(CreatedAt, MsgId, Payload2, CurrentUid, ToId, NowTs, Action, <<>>),
-    %% FIX: 使用 FromBin (binary) 而非 CurrentUid (integer)，确保客户端收到字符串类型的 from
-    Msg = message_ds:assemble_msg(<<"S2C">>, FromBin, To, Payload2, MsgId, <<>>, Action, null),
-    MsLi = elib_retry_config:intervals(<<"s2c">>),
-    message_ds:send_next(ToId, MsgId, jsone:encode(Msg, [native_utf8]), MsLi),
-    ok.
+add_pending_tx(Conn, From, ToBin, To, Notice, CreatedAt) ->
+    case friend_ds:pending_status_tx(Conn, From, To) of
+        {error, _} ->
+            throw({rollback, {friend_request_rejected, service_unavailable}});
+        Status ->
+            Friendship = friend_agg:rehydrate(#{
+                <<"from_user_id">> => integer_to_binary(From),
+                <<"to_user_id">> => ToBin,
+                <<"status">> => Status
+            }),
+            case friend_agg:request(Friendship) of
+                {error, Reason} ->
+                    throw({rollback, {friend_request_rejected, Reason}});
+                {ok, _, _} ->
+                    case friend_ds:insert_pending_notice_tx(Conn, From, To, Notice, CreatedAt) of
+                        ok ->
+                            ok;
+                        {error, already_requested} ->
+                            throw({rollback, {friend_request_rejected, already_requested}});
+                        {error, _} ->
+                            throw({rollback, {friend_request_rejected, service_unavailable}})
+                    end
+            end
+    end.
+
+friend_request_error(already_requested) ->
+    {error, <<"already_requested">>, <<"您已发送过好友申请，请等待对方确认"/utf8>>};
+friend_request_error(already_friends) ->
+    {error, <<"already_friends">>, <<"对方已是您的好友"/utf8>>};
+friend_request_error(blocked) ->
+    {error, <<"blocked">>, <<"您已拉黑对方，无法发起好友申请"/utf8>>};
+friend_request_error(_) ->
+    {error, <<"service_unavailable">>, <<"服务暂不可用，请稍后重试"/utf8>>}.
 
 %% @doc 确认好友请求
 %% 接受好友请求，建立双向好友关系
@@ -184,29 +196,11 @@ confirm_friend(CurrentUid, From, To, Payload) ->
         %% 第二元以已绑定的 CurrentUid 做相等匹配：To 规范化后须等于确认人本人，
         %% 否则落入下方 to 参数错误分支（确认人只能确认发给自己的申请）。
         {{ok, FromID}, {ok, CurrentUid}} when is_integer(CurrentUid), CurrentUid > 0 ->
-            confirm_friend_authorized(CurrentUid, Payload, FromID);
+            confirm_friend_do(FromID, CurrentUid, Payload);
         {{error, _}, _} ->
             {error, <<"Parameter error">>, <<"from">>};
         _ ->
             {error, <<"Parameter error">>, <<"to">>}
-    end.
-
-confirm_friend_authorized(CurrentUid, Payload, FromID) ->
-    FromBin = integer_to_binary(FromID),
-    ToBin = integer_to_binary(CurrentUid),
-    ToID = CurrentUid,
-    %% T3.4 余项：accept gating — 仅当存在 From→To pending(status=0) 申请时可确认；
-    %% 否则拒 no_pending_request（落地「无 pending 申请时拒绝 accept」语义）。
-    Pending = friend_agg:rehydrate(#{
-        <<"from_user_id">> => FromBin,
-        <<"to_user_id">> => ToBin,
-        <<"status">> => friend_ds:pending_status(FromID, ToID)
-    }),
-    case friend_agg:accept(Pending) of
-        {error, no_pending_request} ->
-            {error, <<"no_pending_request">>, <<"无待确认的好友申请"/utf8>>};
-        {ok, _AccF, _AccEv} ->
-            confirm_friend_do(CurrentUid, FromBin, ToBin, Payload, FromBin, ToBin, FromID, ToID)
     end.
 
 confirm_id(Id) when is_integer(Id), Id > 0, Id =< 9223372036854775807 ->
@@ -219,91 +213,51 @@ confirm_id(Id) when is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 19 ->
 confirm_id(_) ->
     {error, invalid_id}.
 
-%% @doc confirm_friend 主体（accept gating 通过后执行）：写双向好友关系 +
-%% 发确认消息 + tag + cache flush。From→To 行经 confirm_friend upsert 由
-%% pending(0) promote 为 friends(1)；To→From 行新插 status=1。
--spec confirm_friend_do(
-    integer(), binary(), binary(), binary(), binary(), binary(), integer(), integer()
-) -> {ok, integer(), binary(), binary()}.
-confirm_friend_do(CurrentUid, From, To, Payload, FromBin, ToBin, FromID, ToID) ->
-    NowTs = elib_dt:now(),
-    Payload2 =
-        case true of
-            _ when is_map(Payload) -> Payload;
-            _ -> jsone:decode(Payload, [{object_format, map}])
+confirm_friend_do(From, To, Payload) ->
+    Data =
+        case is_map(Payload) of
+            true -> Payload;
+            false -> jsone:decode(Payload, [{object_format, map}])
         end,
-
-    FromSetting = maps:get(<<"from">>, Payload2, #{}),
-    % Remark1 为 from 对 to 定义的 remark
-    Remark1 = maps:get(<<"remark">>, FromSetting, <<>>),
-    % ToTag 为 from 对 to 定义的 tag
-    ToTag = maps:get(<<"tag">>, FromSetting, <<>>),
+    FromSetting = maps:get(<<"from">>, Data, #{}),
+    ToSetting = maps:get(<<"to">>, Data, #{}),
     Source = maps:get(<<"source">>, FromSetting, <<>>),
-    FromToIsFriend = friend_ds:is_friend(FromID, ToID),
-    % 使用 DS 层接口写入好友关系
-    friend_ds:confirm_friend(
-        FromToIsFriend, FromID, ToID, Remark1, FromSetting#{<<"is_from">> => 1}, ToTag, NowTs
-    ),
-
-    ToSetting = maps:get(<<"to">>, Payload2, #{}),
-    ToFromIsFriend = friend_ds:is_friend(ToID, FromID),
-    % Remark2 为 to 对 from 定义的 remark
-    Remark2 = maps:get(<<"remark">>, ToSetting, <<>>),
-    % FromTag 为 to 对 from 定义的 tag
-    FromTag = maps:get(<<"tag">>, ToSetting, <<>>),
-    % 使用 DS 层接口写入好友关系
-    friend_ds:confirm_friend(
-        ToFromIsFriend,
-        ToID,
-        FromID,
-        Remark2,
-        ToSetting#{<<"source">> => Source},
-        FromTag,
-        NowTs
-    ),
-
-    % 因为是 ToID 通过API确认的，所以只需要给FromID 发送消息
-    MsgId = <<"afc_", FromBin/binary, "_", ToBin/binary>>,
-    %% v2.0: S2C 消息使用 action 字段，直接作为参数传递
-    Action = <<"apply_friend_confirm">>,
-    Payload6 = Payload2#{
-        <<"is_from">> => 1,
-        <<"source">> => Source
-    },
-
-    % 存储消息（v2.0: 使用 write_msg/8 API）
-    _ = msg_s2c_ds:write_msg(NowTs, MsgId, Payload6, CurrentUid, FromID, NowTs, Action, <<>>),
-
-    % 这里的From To 需要对调，离线消息需要对调
-    %% FIX: 将 To (integer) 转为 binary，确保客户端收到字符串类型
-    ToBin = ec_cnv:to_binary(To),
-    Msg = message_ds:assemble_msg(<<"S2C">>, ToBin, From, Payload6, MsgId, <<>>, Action, null),
-
-    % ?DEBUG_LOG(Msg),
-    MsLi = elib_retry_config:intervals(<<"s2c">>),
-    message_ds:send_next(FromID, MsgId, jsone:encode(Msg, [native_utf8]), MsLi),
-
-    case true of
-        _ when ToTag == <<>> ->
-            ok;
+    Forward = friend_fields(FromSetting#{<<"is_from">> => 1}),
+    Reverse = friend_fields(ToSetting#{<<"source">> => Source}),
+    Notice = Data#{<<"is_from">> => 1, <<"source">> => Source},
+    Result = elib_pg:with_tx(fun(Conn) ->
+        case friend_ds:confirm_friend_notice_tx(Conn, From, To, Forward, Reverse, Notice) of
+            ok -> ok;
+            {error, Reason} -> throw({rollback, {friend_confirm_rejected, Reason}})
+        end
+    end),
+    case Result of
+        ok ->
+            _ = friend_ds:invalidate_cache(From, To),
+            imboy_cache:invalidate({is_friend, From, To}),
+            imboy_cache:invalidate({is_friend, To, From}),
+            add_friend_tags(From, To, maps:get(tag, Forward)),
+            add_friend_tags(To, From, maps:get(tag, Reverse)),
+            {ok, From, maps:get(remark, Reverse), Source};
+        {rollback, {friend_confirm_rejected, no_pending_request}} ->
+            {error, <<"no_pending_request">>, <<"无待确认的好友申请"/utf8>>};
         _ ->
-            ToTag2 = [I || I <- binary:split(ToTag, <<",">>, [global]), I /= <<>>],
-            _ = user_tag_relation_logic:add(FromID, 2, ToID, ToTag2),
-            ok
-    end,
-    case true of
-        _ when FromTag == <<>> ->
-            ok;
-        _ ->
-            FromTag2 = [I || I <- binary:split(FromTag, <<",">>, [global]), I /= <<>>],
-            _ = user_tag_relation_logic:add(ToID, 2, FromID, FromTag2),
-            ok
-    end,
-    % 兼容旧缓存键，同时清理当前 friend_ds 使用的缓存键
-    _ = friend_ds:invalidate_cache(FromID, ToID),
-    imboy_cache:invalidate({is_friend, FromID, ToID}),
-    imboy_cache:invalidate({is_friend, ToID, FromID}),
-    {ok, FromID, Remark2, Source}.
+            friend_request_error(service_unavailable)
+    end.
+
+friend_fields(Setting) ->
+    #{
+        remark => maps:get(<<"remark">>, Setting, <<>>),
+        tag => maps:get(<<"tag">>, Setting, <<>>),
+        setting => Setting
+    }.
+
+add_friend_tags(_, _, <<>>) ->
+    ok;
+add_friend_tags(From, To, Raw) ->
+    Tags = [Tag || Tag <- binary:split(Raw, <<",">>, [global]), Tag =/= <<>>],
+    _ = user_tag_relation_logic:add(From, 2, To, Tags),
+    ok.
 
 %% @doc 生成确认好友响应
 %%

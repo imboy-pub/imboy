@@ -74,160 +74,60 @@ add_friend_with_undefined_created_at_returns_error_test_() ->
     end).
 
 add_friend_success_test_() ->
-    ?WITH_MECK(
-        elib_dt,
+    [
+        ?_test(assert_pending_notice(Payload))
+     || Payload <-
+            [#{<<"msg">> => <<"hi">>}, <<"{\"msg\":\"hi\"}">>]
+    ].
+
+assert_pending_notice(Payload) ->
+    run_with_mock(
+        friend_ds,
         [
-            {'to_rfc3339', 1, fun(_Timestamp) -> <<"2023-01-01T00:00:00Z">> end},
-            {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
+            {pending_status_tx, 3, fun(conn, 1, 10002) -> none end},
+            {insert_pending_notice_tx, 5, fun(conn, 1, 10002, #{<<"msg">> := <<"hi">>}, _) ->
+                ok
+            end},
+            {invalidate_cache, 2, fun(1, 10002) -> ok end}
         ],
         fun() ->
-            run_with_mock(
-                msg_s2c_ds,
-                [
-                    {'write_msg', 8, fun(
-                        _CreatedAt, _MsgId, _Payload, _FromId, _ToId, _NowTs, _Action, _E2EE
-                    ) ->
-                        ok
-                    end}
-                ],
-                fun() ->
-                    run_with_mock(
-                        message_ds,
-                        [
-                            {'assemble_msg', 8, fun(
-                                _Type, _From, _To, _Payload, _MsgId, _Body, _Action, _Ext
-                            ) ->
-                                #{<<"type">> => <<"S2C">>, <<"msg_id">> => <<"test_msg_123">>}
-                            end}
-                        ],
-                        fun() ->
-                            run_with_mock(
-                                message_ds,
-                                [
-                                    {'send_next', 4, fun(_ToId, _MsgId, _Message, _MsLi) -> ok end}
-                                ],
-                                fun() ->
-                                    run_with_mock(
-                                        elib_retry_config,
-                                        [
-                                            {'intervals', 1, fun(<<"s2c">>) ->
-                                                [2000, 5000, 7000, 11000]
-                                            end}
-                                        ],
-                                        fun() ->
-                                            run_with_mock(
-                                                friend_ds,
-                                                [
-                                                    {'pending_status', 2, fun(_From, _To) ->
-                                                        none
-                                                    end},
-                                                    {'insert_pending', 4, fun(
-                                                        _From, _To, _Setting, _NowTs
-                                                    ) ->
-                                                        ok
-                                                    end}
-                                                ],
-                                                fun() ->
-                                                    CurrentUid = 1,
-                                                    %% 夹具须为数字串：do_add_friend
-                                                    %% 首步 ec_cnv:to_integer(To)
-                                                    To = <<"10002">>,
-                                                    Payload = #{<<"msg">> => <<"请加我好友"/utf8>>},
-                                                    CreatedAt = 1640995200,
-
-                                                    Result = friend_logic:add_friend(
-                                                        CurrentUid, To, Payload, CreatedAt
-                                                    ),
-                                                    ?assertEqual(ok, Result)
-                                                end
-                                            )
-                                        end
-                                    )
-                                end
-                            )
-                        end
-                    )
-                end
-            )
+            ?assertEqual(ok, add_in_mock_tx(1, <<"10002">>, Payload, 1640995200)),
+            ?assertEqual(1, meck:num_calls(friend_ds, insert_pending_notice_tx, 5))
         end
     ).
 
-add_friend_with_map_payload_test_() ->
-    ?WITH_MECK(
-        elib_dt,
+add_friend_notice_failure_rolls_back_test() ->
+    run_with_mock(
+        friend_ds,
         [
-            {'to_rfc3339', 1, fun(_Timestamp) -> <<"2023-01-01T00:00:00Z">> end},
-            {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
+            {pending_status_tx, 3, fun(conn, 1, 10002) -> none end},
+            {insert_pending_notice_tx, 5, fun(conn, 1, 10002, _, _) -> {error, unavailable} end}
         ],
         fun() ->
-            run_with_mock(
-                msg_s2c_ds,
-                [
-                    {'write_msg', 8, fun(
-                        _CreatedAt, _MsgId, _Payload, _FromId, _ToId, _NowTs, _Action, _E2EE
-                    ) ->
-                        ok
-                    end}
-                ],
-                fun() ->
-                    run_with_mock(
-                        message_ds,
-                        [
-                            {'assemble_msg', 8, fun(
-                                _Type, _From, _To, _Payload, _MsgId, _Body, _Action, _Ext
-                            ) ->
-                                #{<<"type">> => <<"S2C">>}
-                            end}
-                        ],
-                        fun() ->
-                            run_with_mock(
-                                message_ds,
-                                [
-                                    {'send_next', 4, fun(_ToId, _MsgId, _Message, _MsLi) -> ok end}
-                                ],
-                                fun() ->
-                                    run_with_mock(
-                                        elib_retry_config,
-                                        [
-                                            {'intervals', 1, fun(_) -> [2000] end}
-                                        ],
-                                        fun() ->
-                                            run_with_mock(
-                                                friend_ds,
-                                                [
-                                                    {'pending_status', 2, fun(_From, _To) ->
-                                                        none
-                                                    end},
-                                                    {'insert_pending', 4, fun(
-                                                        _From, _To, _Setting, _NowTs
-                                                    ) ->
-                                                        ok
-                                                    end}
-                                                ],
-                                                fun() ->
-                                                    CurrentUid = 1,
-                                                    To = <<"10002">>,
-                                                    Payload = #{
-                                                        <<"msg">> => <<"你好"/utf8>>,
-                                                        <<"source">> => <<"search">>
-                                                    },
-                                                    CreatedAt = <<"2023-01-01T00:00:00Z">>,
-
-                                                    Result = friend_logic:add_friend(
-                                                        CurrentUid, To, Payload, CreatedAt
-                                                    ),
-                                                    ?assertEqual(ok, Result)
-                                                end
-                                            )
-                                        end
-                                    )
-                                end
-                            )
-                        end
-                    )
-                end
-            )
+            ?assertMatch(
+                {error, <<"service_unavailable">>, _},
+                add_in_mock_tx(1, <<"10002">>, #{<<"msg">> => <<"hi">>}, 1640995200)
+            ),
+            ?assertEqual(0, meck:num_calls(friend_ds, invalidate_cache, 2))
         end
+    ).
+
+add_in_mock_tx(Actor, Peer, Payload, CreatedAt) ->
+    with_mock_friend_tx(fun() -> friend_logic:add_friend(Actor, Peer, Payload, CreatedAt) end).
+
+with_mock_friend_tx(Fun) ->
+    run_with_mock(
+        elib_pg,
+        [
+            {with_tx, 1, fun(Tx) ->
+                try
+                    Tx(conn)
+                catch
+                    throw:{rollback, _} = Error -> Error
+                end
+            end}
+        ],
+        Fun
     ).
 
 %% ===================================================================
@@ -239,14 +139,14 @@ add_friend_already_friends_returns_error_test_() ->
     ?WITH_MECK(
         friend_ds,
         [
-            {'pending_status', 2, fun(_From, _To) -> friends end}
+            {'pending_status_tx', 3, fun(conn, _From, _To) -> friends end}
         ],
         fun() ->
             CurrentUid = 1,
             To = <<"2">>,
             Payload = #{<<"msg">> => <<"请加我好友"/utf8>>},
             CreatedAt = 1640995200,
-            Result = friend_logic:add_friend(CurrentUid, To, Payload, CreatedAt),
+            Result = add_in_mock_tx(CurrentUid, To, Payload, CreatedAt),
             ?assertMatch({error, <<"already_friends">>, _}, Result)
         end
     ).
@@ -256,14 +156,14 @@ add_friend_when_blocked_returns_error_test_() ->
     ?WITH_MECK(
         friend_ds,
         [
-            {'pending_status', 2, fun(_From, _To) -> blocked end}
+            {'pending_status_tx', 3, fun(conn, _From, _To) -> blocked end}
         ],
         fun() ->
             CurrentUid = 1,
             To = <<"2">>,
             Payload = #{<<"msg">> => <<"请加我好友"/utf8>>},
             CreatedAt = 1640995200,
-            Result = friend_logic:add_friend(CurrentUid, To, Payload, CreatedAt),
+            Result = add_in_mock_tx(CurrentUid, To, Payload, CreatedAt),
             ?assertMatch({error, <<"blocked">>, _}, Result)
         end
     ).
@@ -273,14 +173,14 @@ add_friend_already_requested_returns_error_test_() ->
     ?WITH_MECK(
         friend_ds,
         [
-            {'pending_status', 2, fun(_From, _To) -> pending end}
+            {'pending_status_tx', 3, fun(conn, _From, _To) -> pending end}
         ],
         fun() ->
             CurrentUid = 1,
             To = <<"2">>,
             Payload = #{<<"msg">> => <<"请加我好友"/utf8>>},
             CreatedAt = 1640995200,
-            Result = friend_logic:add_friend(CurrentUid, To, Payload, CreatedAt),
+            Result = add_in_mock_tx(CurrentUid, To, Payload, CreatedAt),
             ?assertMatch({error, <<"already_requested">>, _}, Result)
         end
     ).
@@ -320,268 +220,43 @@ confirm_friend_with_undefined_payload_returns_error_test_() ->
     end).
 
 confirm_friend_success_test_() ->
-    ?WITH_MECK(
-        elib_dt,
+    [?_test(assert_confirm_notice(Tag)) || Tag <- [<<>>, <<"work,family">>]].
+
+assert_confirm_notice(Tag) ->
+    Payload = jsone:encode(#{
+        <<"from">> => #{<<"remark">> => <<"A">>, <<"tag">> => Tag, <<"source">> => <<"search">>},
+        <<"to">> => #{<<"remark">> => <<"B">>, <<"tag">> => Tag}
+    }),
+    run_with_mocks(
         [
-            {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
+            {friend_ds, [
+                {confirm_friend_notice_tx, 6, fun(conn, 1, 2, Forward, Reverse, Notice) ->
+                    ?assertMatch(#{remark := <<"A">>, tag := Tag}, Forward),
+                    ?assertMatch(#{remark := <<"B">>, tag := Tag}, Reverse),
+                    ?assertMatch(#{<<"source">> := <<"search">>, <<"is_from">> := 1}, Notice),
+                    ok
+                end},
+                {invalidate_cache, 2, fun(1, 2) -> ok end}
+            ]},
+            {imboy_cache, [{invalidate, 1, fun(_) -> ok end}]},
+            {user_tag_relation_logic, [
+                {add, 4, fun(_, 2, _, [<<"work">>, <<"family">>]) -> ok end}
+            ]}
         ],
         fun() ->
-            run_with_mock(
-                jsone,
-                [
-                    {'decode', 2, fun(_Payload, _Opts) ->
-                        %% jsone:decode 直接返回解码结果，不包 {ok, _}
-                        #{
-                            <<"from">> => #{<<"remark">> => <<"好友A"/utf8>>, <<"tag">> => <<>>},
-                            <<"to">> => #{<<"remark">> => <<"好友B"/utf8>>, <<"tag">> => <<>>},
-                            <<"source">> => <<"search">>
-                        }
-                    end}
-                ],
-                fun() ->
-                    run_with_mock(
-                        friend_ds,
-                        [
-                            {'pending_status', 2, fun(_From, _To) -> pending end},
-                            {'is_friend', 2, fun(_FromId, _ToId) -> false end},
-                            {'confirm_friend', 7, fun(
-                                _IsFriend, _FromId, _ToId, _Remark, _Setting, _Tag, _NowTs
-                            ) ->
-                                ok
-                            end}
-                        ],
-                        fun() ->
-                            run_with_mock(
-                                msg_s2c_ds,
-                                [
-                                    {'write_msg', 8, fun(
-                                        _CreatedAt,
-                                        _MsgId,
-                                        _Payload,
-                                        _FromId,
-                                        _ToId,
-                                        _NowTs,
-                                        _Action,
-                                        _E2EE
-                                    ) ->
-                                        ok
-                                    end}
-                                ],
-                                fun() ->
-                                    run_with_mock(
-                                        message_ds,
-                                        [
-                                            {'assemble_msg', 8, fun(
-                                                _Type,
-                                                _From,
-                                                _To,
-                                                _Payload,
-                                                _MsgId,
-                                                _Body,
-                                                _Action,
-                                                _Ext
-                                            ) ->
-                                                #{<<"type">> => <<"S2C">>}
-                                            end}
-                                        ],
-                                        fun() ->
-                                            run_with_mock(
-                                                message_ds,
-                                                [
-                                                    {'send_next', 4, fun(
-                                                        _ToId, _MsgId, _Message, _MsLi
-                                                    ) ->
-                                                        ok
-                                                    end}
-                                                ],
-                                                fun() ->
-                                                    run_with_mock(
-                                                        elib_retry_config,
-                                                        [
-                                                            {'intervals', 1, fun(_) -> [2000] end}
-                                                        ],
-                                                        fun() ->
-                                                            run_with_mock(
-                                                                imboy_cache,
-                                                                [
-                                                                    {'flush', 1, fun(_Key) ->
-                                                                        ok
-                                                                    end}
-                                                                ],
-                                                                fun() ->
-                                                                    CurrentUid = 10002,
-                                                                    From = <<"10001">>,
-                                                                    To = <<"10002">>,
-                                                                    Payload = <<"{}">>,
-
-                                                                    Result = friend_logic:confirm_friend(
-                                                                        CurrentUid,
-                                                                        From,
-                                                                        To,
-                                                                        Payload
-                                                                    ),
-                                                                    ?assertMatch(
-                                                                        {ok, _FromID, _Remark,
-                                                                            _Source},
-                                                                        Result
-                                                                    )
-                                                                end
-                                                            )
-                                                        end
-                                                    )
-                                                end
-                                            )
-                                        end
-                                    )
-                                end
-                            )
-                        end
-                    )
-                end
-            )
+            ?assertEqual({ok, 1, <<"B">>, <<"search">>}, confirm_in_mock_tx(2, 1, 2, Payload)),
+            ?assertEqual(1, meck:num_calls(friend_ds, confirm_friend_notice_tx, 6)),
+            ExpectedTagWrites =
+                case Tag of
+                    <<>> -> 0;
+                    _ -> 2
+                end,
+            ?assertEqual(ExpectedTagWrites, meck:num_calls(user_tag_relation_logic, add, 4))
         end
     ).
 
-confirm_friend_with_tags_test_() ->
-    ?WITH_MECK(
-        elib_dt,
-        [
-            {'now', 0, fun() -> <<"2023-01-01T00:00:00Z">> end}
-        ],
-        fun() ->
-            run_with_mock(
-                jsone,
-                [
-                    {'decode', 2, fun(_Payload, _Opts) ->
-                        #{
-                            <<"from">> => #{
-                                <<"remark">> => <<"朋友"/utf8>>, <<"tag">> => <<"tag1,tag2">>
-                            },
-                            <<"to">> => #{<<"remark">> => <<"同事"/utf8>>, <<"tag">> => <<"tag3">>},
-                            <<"source">> => <<"qrcode">>
-                        }
-                    end}
-                ],
-                fun() ->
-                    run_with_mock(
-                        friend_ds,
-                        [
-                            {'pending_status', 2, fun(_From, _To) -> pending end},
-                            {'is_friend', 2, fun(_FromId, _ToId) -> false end},
-                            {'confirm_friend', 7, fun(
-                                _IsFriend, _FromId, _ToId, _Remark, _Setting, _Tag, _NowTs
-                            ) ->
-                                ok
-                            end}
-                        ],
-                        fun() ->
-                            run_with_mock(
-                                msg_s2c_ds,
-                                [
-                                    {'write_msg', 8, fun(
-                                        _CreatedAt,
-                                        _MsgId,
-                                        _Payload,
-                                        _FromId,
-                                        _ToId,
-                                        _NowTs,
-                                        _Action,
-                                        _E2EE
-                                    ) ->
-                                        ok
-                                    end}
-                                ],
-                                fun() ->
-                                    run_with_mock(
-                                        message_ds,
-                                        [
-                                            {'assemble_msg', 8, fun(
-                                                _Type,
-                                                _From,
-                                                _To,
-                                                _Payload,
-                                                _MsgId,
-                                                _Body,
-                                                _Action,
-                                                _Ext
-                                            ) ->
-                                                #{<<"type">> => <<"S2C">>}
-                                            end}
-                                        ],
-                                        fun() ->
-                                            run_with_mock(
-                                                message_ds,
-                                                [
-                                                    {'send_next', 4, fun(
-                                                        _ToId, _MsgId, _Message, _MsLi
-                                                    ) ->
-                                                        ok
-                                                    end}
-                                                ],
-                                                fun() ->
-                                                    run_with_mock(
-                                                        elib_retry_config,
-                                                        [
-                                                            {'intervals', 1, fun(_) -> [2000] end}
-                                                        ],
-                                                        fun() ->
-                                                            run_with_mock(
-                                                                user_tag_relation_logic,
-                                                                [
-                                                                    {'add', 4, fun(
-                                                                        _Uid,
-                                                                        _Scene,
-                                                                        _TargetUid,
-                                                                        _Tags
-                                                                    ) ->
-                                                                        ok
-                                                                    end}
-                                                                ],
-                                                                fun() ->
-                                                                    run_with_mock(
-                                                                        imboy_cache,
-                                                                        [
-                                                                            {'flush', 1, fun(_Key) ->
-                                                                                ok
-                                                                            end}
-                                                                        ],
-                                                                        fun() ->
-                                                                            CurrentUid = 10002,
-                                                                            From =
-                                                                                <<"10001">>,
-                                                                            To = <<"10002">>,
-                                                                            Payload = <<"{}">>,
-
-                                                                            Result = friend_logic:confirm_friend(
-                                                                                CurrentUid,
-                                                                                From,
-                                                                                To,
-                                                                                Payload
-                                                                            ),
-                                                                            ?assertMatch(
-                                                                                {ok, _FromID,
-                                                                                    _Remark,
-                                                                                    _Source},
-                                                                                Result
-                                                                            )
-                                                                        end
-                                                                    )
-                                                                end
-                                                            )
-                                                        end
-                                                    )
-                                                end
-                                            )
-                                        end
-                                    )
-                                end
-                            )
-                        end
-                    )
-                end
-            )
-        end
-    ).
+confirm_in_mock_tx(Actor, From, To, Payload) ->
+    with_mock_friend_tx(fun() -> friend_logic:confirm_friend(Actor, From, To, Payload) end).
 
 %% ===================================================================
 %% confirm_friend_resp/2 测试
@@ -808,7 +483,11 @@ information_with_nonexistent_user_test_() ->
 confirm_friend_restricts_recipient_and_ids_test_() ->
     ?WITH_MECK(
         friend_ds,
-        [{'pending_status', 2, fun(_, _) -> none end}],
+        [
+            {confirm_friend_notice_tx, 6, fun(conn, _, _, _, _, _) ->
+                {error, no_pending_request}
+            end}
+        ],
         fun() ->
             Payload = <<"{}">>,
             lists:foreach(
@@ -829,20 +508,20 @@ confirm_friend_restricts_recipient_and_ids_test_() ->
                     {2, <<"1">>, <<"9223372036854775808">>, <<"to">>}
                 ]
             ),
-            ?assertNot(meck:called(friend_ds, pending_status, '_')),
+            ?assertNot(meck:called(friend_ds, confirm_friend_notice_tx, '_')),
             ?assertMatch(
                 {error, <<"no_pending_request">>, _},
-                friend_logic:confirm_friend(2, 1, <<"2">>, Payload)
+                confirm_in_mock_tx(2, 1, <<"2">>, Payload)
             ),
             ?assertMatch(
                 {error, <<"no_pending_request">>, _},
-                friend_logic:confirm_friend(2, <<"1">>, 2, Payload)
+                confirm_in_mock_tx(2, <<"1">>, 2, Payload)
             ),
             ?assertMatch(
                 {error, <<"no_pending_request">>, _},
-                friend_logic:confirm_friend(<<"af_1_2">>, 2, <<"1">>, Payload)
+                confirm_in_mock_tx(<<"af_1_2">>, 2, <<"1">>, Payload)
             ),
-            ?assertEqual(3, meck:num_calls(friend_ds, pending_status, [1, 2]))
+            ?assertEqual(3, meck:num_calls(friend_ds, confirm_friend_notice_tx, 6))
         end
     ).
 
@@ -850,14 +529,16 @@ confirm_friend_without_pending_returns_error_test_() ->
     ?WITH_MECK(
         friend_ds,
         [
-            {'pending_status', 2, fun(_From, _To) -> none end}
+            {confirm_friend_notice_tx, 6, fun(conn, _, _, _, _, _) ->
+                {error, no_pending_request}
+            end}
         ],
         fun() ->
             CurrentUid = 2,
             From = <<"1">>,
             To = <<"2">>,
             Payload = <<"{}">>,
-            Result = friend_logic:confirm_friend(CurrentUid, From, To, Payload),
+            Result = confirm_in_mock_tx(CurrentUid, From, To, Payload),
             ?assertMatch({error, <<"no_pending_request">>, _}, Result)
         end
     ).
@@ -930,7 +611,7 @@ add_friend_allowed_when_switch_absent_test_() ->
         [
             {user_setting_ds, [{'find_by_uid', 1, fun(_Uid) -> #{} end}]},
             {friend_ds, [
-                {'pending_status', 2, fun(_From, _To) -> pending end}
+                {'pending_status_tx', 3, fun(conn, _From, _To) -> pending end}
             ]}
         ],
         fun() ->
@@ -940,7 +621,7 @@ add_friend_allowed_when_switch_absent_test_() ->
                 <<"from">> => #{<<"source">> => <<"mobile">>},
                 <<"msg">> => <<"hi">>
             },
-            Result = friend_logic:add_friend(1, <<"2">>, Payload, 1640995200),
+            Result = add_in_mock_tx(1, <<"2">>, Payload, 1640995200),
             ?assertMatch({error, <<"already_requested">>, _}, Result)
         end
     ).
@@ -964,7 +645,7 @@ add_friend_shadow_account_rejected_test_() ->
             %% 影子服务账号不可为好友申请目标——复用「用户不存在」既有
             %% 形态；修复前本腿不返此错误（守卫失配直落 gate）。
             Result =
-                friend_logic:add_friend(
+                add_in_mock_tx(
                     1, <<"991001">>, #{<<"msg">> => <<"hi">>}, 1640995200
                 ),
             ?assertEqual({error, <<"user_not_exist">>, <<"用户不存在"/utf8>>}, Result)
@@ -980,14 +661,14 @@ add_friend_human_account_not_blocked_by_shadow_guard_test_() ->
                 end}
             ]},
             {friend_ds, [
-                {'pending_status', 2, fun(_From, _To) -> pending end}
+                {'pending_status_tx', 3, fun(conn, _From, _To) -> pending end}
             ]}
         ],
         fun() ->
             %% 普通人类账号越过守卫进入状态机（pending 拦截收口）——
             %% 证明守卫不误杀。
             Result =
-                friend_logic:add_friend(
+                add_in_mock_tx(
                     1, <<"991002">>, #{<<"msg">> => <<"hi">>}, 1640995200
                 ),
             ?assertMatch({error, <<"already_requested">>, _}, Result)

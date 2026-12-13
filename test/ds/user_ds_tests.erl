@@ -134,6 +134,9 @@ title_with_utf8_nickname_test_() ->
 delete_all_related_data_cascades_e2ee_tables_test_() ->
     ?WITH_MECKS(
         [
+            {enterprise_internal_signature_repo, [
+                {authority_for_revocation_tx, 1, fun(fake_conn) -> {ok, pg} end}
+            ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
                 {'query', 3, fun(fake_conn, Sql, _Params) ->
@@ -176,6 +179,9 @@ delete_all_related_data_cascades_e2ee_tables_test_() ->
 delete_all_related_data_cascades_olm_tables_test_() ->
     ?WITH_MECKS(
         [
+            {enterprise_internal_signature_repo, [
+                {authority_for_revocation_tx, 1, fun(fake_conn) -> {ok, pg} end}
+            ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
                 {'query', 3, fun(fake_conn, Sql, _Params) ->

@@ -18,6 +18,7 @@
 -export([set_category_id/3]).
 -export([confirm_friend/7]).
 -export([insert_pending/4, delete_pending/2, pending_status/2]).
+-export([pending_status_tx/3, insert_pending_notice_tx/5, confirm_friend_notice_tx/6]).
 -export([delete/2]).
 -export([move_to_category/3]).
 -export([invalidate_cache/2]).
@@ -482,6 +483,44 @@ insert_pending(FromID, ToID, Setting, NowTs) ->
     ok = friend_repo:insert_pending(FromID, ToID, Setting, NowTs),
     invalidate_cache(FromID, ToID).
 
+-spec pending_status_tx(pid(), integer(), integer()) ->
+    none | pending | friends | blocked | {error, term()}.
+pending_status_tx(Conn, From, To) ->
+    enterprise_friend_request_repo:pending_status_tx(Conn, From, To).
+
+%% Store the request and its notice intent on the caller's connection.
+-spec insert_pending_notice_tx(pid(), integer(), integer(), map(), binary()) ->
+    ok | {error, term()}.
+insert_pending_notice_tx(Conn, From, To, Payload, CreatedAt) ->
+    case enterprise_friend_request_repo:insert_pending_tx(Conn, From, To, Payload, CreatedAt) of
+        {ok, {inserted, Id}} ->
+            Effect = <<"friend-request:", (integer_to_binary(Id))/binary>>,
+            Bound = Payload#{<<"friend_notice_recipient">> => To},
+            msg_s2c_ds:send_tx(Conn, From, [To], <<"apply_friend">>, Bound, Effect);
+        {ok, existing} ->
+            {error, already_requested};
+        {error, _} = Error ->
+            Error
+    end.
+
+-spec confirm_friend_notice_tx(pid(), integer(), integer(), map(), map(), map()) ->
+    ok | {error, term()}.
+confirm_friend_notice_tx(Conn, From, To, Forward, Reverse, Notice) ->
+    Now = elib_dt:now(),
+    case friend_repo:accept_pending_tx(Conn, From, To, Forward, Now) of
+        {ok, Id} ->
+            case friend_repo:ensure_friend_tx(Conn, To, From, Reverse, Now) of
+                ok ->
+                    Effect = <<"friend-confirm:", (integer_to_binary(Id))/binary>>,
+                    Bound = Notice#{<<"friend_notice_recipient">> => From},
+                    msg_s2c_ds:send_tx(Conn, To, [From], <<"apply_friend_confirm">>, Bound, Effect);
+                {error, _} = Error ->
+                    Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
 %% @doc 删除 pending 好友申请行（reject 用），并失效关系缓存。
 -spec delete_pending(integer(), integer()) -> ok.
 delete_pending(FromID, ToID) ->
@@ -511,7 +550,23 @@ pending_status(FromID, ToID) ->
 %% @return ok | {error, Reason}
 -spec delete(integer(), integer()) -> ok | {error, any()}.
 delete(FromID, ToID) ->
-    case friend_repo:delete_relationship(FromID, ToID) of
+    Result = elib_pg:with_tx(fun(Conn) ->
+        ok = moment_notice_revision:prepare_unfriend_tx(Conn, FromID, ToID),
+        case friend_repo:delete_relationship_tx(Conn, FromID, ToID) of
+            {error, Reason} -> throw({abort_tx, Reason});
+            Written -> Written
+        end
+    end),
+    case Result of
+        {error, {after_commit_failed, Written, Failures}} ->
+            ?WARN_LOG({friend_fence_resolution_deferred, FromID, ToID, Failures}),
+            finish_delete(FromID, ToID, Written);
+        Other ->
+            finish_delete(FromID, ToID, Other)
+    end.
+
+finish_delete(FromID, ToID, Result) ->
+    case Result of
         {ok, true} ->
             rotate_deleted_relationship(FromID, ToID),
             invalidate_cache(FromID, ToID);

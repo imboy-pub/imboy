@@ -26,7 +26,7 @@ setup_mocks(Opts) ->
     meck:new(user_device_logic, [no_link]),
     meck:new(msg_c2c_repo, [no_link]),
     meck:new(msg_c2g_repo, [no_link]),
-    meck:new(channel_message_repo, [no_link]),
+    meck:new(channel_message_ds, [no_link]),
     meck:expect(elib_pg, with_tx, fun(F) -> F(mock_conn) end),
     meck:expect(elib_id, gen, fun(_Prefix) -> 1799000123456789 end),
     meck:expect(elib_retry_config, intervals, fun(<<"notice">>) -> [60] end),
@@ -58,7 +58,7 @@ teardown_mocks(_) ->
     meck:unload(user_device_logic),
     meck:unload(msg_c2c_repo),
     meck:unload(msg_c2g_repo),
-    meck:unload(channel_message_repo),
+    meck:unload(channel_message_ds),
     ok.
 
 insert_expect(Status) ->
@@ -343,8 +343,8 @@ content_removal_channel_revoke_test_() ->
             fun(_C, _A, _U) -> {ok, false} end
         ),
         meck:expect(
-            channel_message_repo,
-            revoke,
+            channel_message_ds,
+            revoke_for_moderation,
             fun(3001, ?ADM, _At) -> {ok, 1} end
         ),
         insert_expect(<<"executed">>),

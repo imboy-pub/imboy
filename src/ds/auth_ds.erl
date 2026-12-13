@@ -82,7 +82,18 @@ request_sign_key(OS, Version, Package, #{jwt_purpose := rtc_native}) ->
             undefined
     end;
 request_sign_key(OS, Version, Package, _) ->
-    app_version_ds:sign_key(OS, Version, Package).
+    %% Operator-pinned native signing material is available during PG outages.
+    %% Other package/version tuples retain the existing application key lookup.
+    case application:get_env(imboy, journal_native_http_signing_keys, #{}) of
+        Keys when is_map(Keys) ->
+            case maps:get({Package, OS, Version}, Keys, undefined) of
+                Key when is_binary(Key), byte_size(Key) >= 32 -> Key;
+                undefined -> app_version_ds:sign_key(OS, Version, Package);
+                _ -> undefined
+            end;
+        _ ->
+            undefined
+    end.
 
 %% @doc 执行签名验证的底层实现
 -spec do_verify_sign(binary() | undefined, binary(), binary() | undefined, binary() | undefined) ->
@@ -163,6 +174,9 @@ verify_web_refresh_token(Authorization) ->
     verify_web_token(Authorization, <<"rtk">>).
 
 verify_web_token(Authorization, Purpose) ->
+    verify_web_token(Authorization, Purpose, false).
+
+verify_web_token(Authorization, Purpose, AllowReconnect) ->
     try token_ds:decrypt_web_token(parse_authorization_header(Authorization), Purpose) of
         {ok, Uid, ExpiresAt, Purpose, Did, Ep, DeviceRowId} when
             is_integer(Uid),
@@ -175,9 +189,15 @@ verify_web_token(Authorization, Purpose) ->
             is_integer(DeviceRowId),
             DeviceRowId > 0
         ->
-            case web_session_valid(Uid, Did, Ep, DeviceRowId) of
-                true -> {ok, Uid, Did, Ep, ExpiresAt, DeviceRowId};
-                false -> {error, ?ERR_TOKEN_INVALID, <<"WEB SESSION INVALID">>}
+            case web_session_status(Uid, Did, Ep, DeviceRowId) of
+                active ->
+                    {ok, Uid, Did, Ep, ExpiresAt, DeviceRowId};
+                unavailable when AllowReconnect ->
+                    {web_reconnect, Uid, Did, Ep, ExpiresAt, DeviceRowId};
+                unavailable ->
+                    authority_unavailable();
+                revoked ->
+                    {error, ?ERR_TOKEN_INVALID, <<"WEB SESSION INVALID">>}
             end;
         {error, Code, Msg, _} ->
             {error, Code, Msg};
@@ -185,6 +205,27 @@ verify_web_token(Authorization, Purpose) ->
             {error, ?ERR_TOKEN_INVALID, <<"TOKEN PURPOSE OR BINDING INVALID">>}
     catch
         _:_ -> {error, ?ERR_TOKEN_INVALID, <<"WEB SESSION INVALID">>}
+    end.
+
+web_session_status(Uid, Did, Ep, Row) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), Tenant =/= <<>> ->
+            case unicode:characters_to_list(Did) of
+                Chars when is_list(Chars), length(Chars) =< 128 ->
+                    Deadline = erlang:monotonic_time(millisecond) + 1000,
+                    case msg_journal_lease_repo:read_web_session(Uid, Did, Ep, Row, Deadline) of
+                        {ok, _} -> active;
+                        {error, denied} -> revoked;
+                        {error, unavailable} -> unavailable
+                    end;
+                _ ->
+                    revoked
+            end;
+        _ ->
+            case web_session_valid(Uid, Did, Ep, Row) of
+                true -> active;
+                false -> revoked
+            end
     end.
 
 %% @doc status=2 为申请注销中，沿现有 Human 签发语义允许；未知态全部拒绝。
@@ -323,7 +364,7 @@ do_authorization(Authorization, Req, Env) ->
         case maps:get(jwt_purpose, RouteOpts, human) of
             human -> verify_token(Authorization);
             seat -> verify_seat_token(Authorization);
-            web_human -> verify_web_token(Authorization);
+            web_human -> verify_web_token(Authorization, <<"tk">>, web_lease_route(RouteOpts));
             rtc_native -> verify_rtc_http_token(Authorization);
             _ -> {error, ?ERR_TOKEN_INVALID, <<"TOKEN PURPOSE NOT ALLOWED">>}
         end,
@@ -332,6 +373,25 @@ do_authorization(Authorization, Req, Env) ->
             {ok, Req, Env#{
                 handler_opts := RouteOpts#{current_uid => Uid, rtc_journal_identity => Identity}
             }};
+        {web_reconnect, UserId, Did, Ep, ExpiresAt, DeviceRowId} ->
+            Identity = web_journal_identity(Authorization, RouteOpts#{
+                current_uid => UserId,
+                current_did => Did,
+                session_epoch => Ep,
+                token_expire_at => ExpiresAt,
+                device_session_id => DeviceRowId
+            }),
+            case msg_journal_ws_session:reconnect_http(Identity) of
+                {ok, Restricted} ->
+                    {ok, Req, Env#{handler_opts := Restricted}};
+                {error, revoked} ->
+                    {stop, elib_response:error_with_status(Req, 403, <<"device_revoked">>, 403)};
+                {error, unavailable} ->
+                    {stop,
+                        elib_response:error_with_status(
+                            Req, 503, <<"service_unavailable">>, ?ERR_SERVICE_UNAVAILABLE
+                        )}
+            end;
         {ok, UserId, Did, Ep, ExpiresAt, DeviceRowId} ->
             HandlerOpts = maps:get(handler_opts, Env),
             Verified = HandlerOpts#{
@@ -380,21 +440,33 @@ do_authorization(Authorization, Req, Env) ->
             {stop, Req1}
     end.
 
-%% Only the verified access credential on the WebSocket route supplies this
-%% binding. Neither HTTP request parameters nor client frame data set it.
+web_lease_route(#{surface := web_human, web_auth := ws}) ->
+    true;
+web_lease_route(#{surface := web_human, web_auth := access, action := Action}) ->
+    Action =:= offline orelse Action =:= offline_ack;
+web_lease_route(_) ->
+    false.
+
+%% Only a verified Web token on the socket or offline ACK route supplies
+%% this binding. Request parameters and client frames cannot set it.
 web_journal_identity(
     Authorization,
     #{
         surface := web_human,
         jwt_purpose := web_human,
-        web_auth := ws,
+        web_auth := AuthMode,
         current_did := Did,
         device_session_id := Row
     } = State
-) ->
+) when
+    AuthMode =:= ws;
+    AuthMode =:= access,
+    (map_get(action, State) =:= offline orelse
+        map_get(action, State) =:= offline_ack)
+->
     Raw = parse_authorization_header(Authorization),
     Sid = binary:encode_hex(crypto:hash(sha256, term_to_binary({web_wal_receive_v1, Row, Raw}))),
-    State#{auth_did => Did, journal_session_id => Sid};
+    State#{auth_did => Did, journal_session_id => Sid, token_type => <<"tk">>};
 web_journal_identity(_, State) ->
     State.
 

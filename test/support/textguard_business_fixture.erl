@@ -88,15 +88,25 @@ setup_owned() ->
     State.
 
 cleanup(State) ->
-    catch textguard_publisher:stop(),
+    try
+        textguard_publisher:stop()
+    catch
+        _:_ -> ok
+    end,
     textguard_grpcbox_transport:stop(tg20_fault),
     textguard_grpcbox_transport:stop(tg20_real),
     textguard_fault_service:stop(maps:get(fault, State)),
     application:stop(grpcbox),
     application:unset_env(grpcbox, client),
     lists:foreach(
-        fun(Module) -> catch meck:unload(Module) end,
-        [channel_logic_notify, moment_logic_notify, elib_log, elib_tsid, elib_pg]
+        fun(Module) ->
+            try
+                meck:unload(Module)
+            catch
+                _:_ -> ok
+            end
+        end,
+        [channel_logic_notify, msg_s2c_ds, elib_log, elib_tsid, elib_pg]
     ),
     gen_server:stop(maps:get(cache_sync, State)),
     gen_server:stop(maps:get(cache, State)),
@@ -182,41 +192,24 @@ notifications() -> maps:with([published, edited, deleted, moment], counts()).
 start_sinks() ->
     lists:foreach(
         fun(Module) -> meck:new(Module, [passthrough, no_link, no_history]) end,
-        [channel_logic_notify, moment_logic_notify, elib_log]
+        [channel_logic_notify, msg_s2c_ds, elib_log]
     ),
-    meck:expect(
-        channel_logic_notify,
-        broadcast_channel_message,
-        fun(_, _) ->
-            tick(published),
-            ok
+    meck:expect(msg_s2c_ds, send_tx, fun(Conn, From, Uids, Action, Payload, Key) ->
+        case meck:passthrough([Conn, From, Uids, Action, Payload, Key]) of
+            ok when Action =:= <<"moment_new">> ->
+                tick(moment),
+                ok;
+            ok when Action =:= <<"channel_message">> ->
+                tick(published),
+                ok;
+            ok when Action =:= <<"channel_message_edited">> ->
+                tick(edited),
+                ok;
+            Result ->
+                Result
         end
-    ),
-    meck:expect(
-        channel_logic_notify,
-        notify_message_edited,
-        fun(_, _, _, _) ->
-            tick(edited),
-            ok
-        end
-    ),
-    meck:expect(
-        channel_logic_notify,
-        notify_message_deleted,
-        fun(_, _) ->
-            tick(deleted),
-            ok
-        end
-    ),
+    end),
     meck:expect(channel_logic_notify, notify_channel_unread_count, fun(_, _, _) -> ok end),
-    meck:expect(
-        moment_logic_notify,
-        notify_post_created,
-        fun(_, _) ->
-            tick(moment),
-            ok
-        end
-    ),
     meck:expect(elib_log, internal_log, fun(_, Data, _, _) -> record_log(Data) end),
     meck:expect(elib_log, internal_log, fun(_, Data, _, _, _) -> record_log(Data) end).
 
@@ -369,7 +362,13 @@ review_binding(Row, Metadata, Fun) ->
     end),
     meck:expect(channel_message_ds, delete_checked, fun(Id, Expected) ->
         tick(remove_channel),
-        meck:passthrough([Id, Expected])
+        case meck:passthrough([Id, Expected]) of
+            {ok, Count} = Result when Count > 0 ->
+                tick(deleted),
+                Result;
+            Result ->
+                Result
+        end
     end),
     meck:expect(user_ds, update_field_checked, fun(Id, Field, Value, Expected) ->
         tick(remove_profile),

@@ -1,6 +1,12 @@
 -module(moderation_business).
 -export([
-    inspect/3, inspect_channel/4, inspect_moment/2, inspect_profile/2, new_version/0, bind_version/2
+    inspect/3,
+    inspect_channel/4,
+    inspect_channel_visibility/4,
+    inspect_moment/2,
+    inspect_profile/2,
+    new_version/0,
+    bind_version/2
 ]).
 
 -include("log.hrl").
@@ -20,6 +26,16 @@ inspect_channel(ChannelId, MsgType, Content, Payload) ->
                 true ->
                     inspect_public_channel(ChannelId, Content)
             end
+    end.
+
+%% Accept the visibility already bound to the caller's Journal revision.
+inspect_channel_visibility(Public, MsgType, Content, Payload) when is_boolean(Public) ->
+    case {mode(), plaintext(MsgType, Payload)} of
+        {legacy, _} -> moderation_policy:inspect(channel_message, Content);
+        {_, false} -> moderation_policy:inspect(channel_message, Content);
+        {shadow, {error, _}} -> moderation_policy:inspect(channel_message, Content);
+        {_, {error, _}} -> {error, <<"消息载荷或加密标记无效"/utf8>>};
+        {_, true} -> inspect(channel_message, [{<<"content">>, Content}], Public)
     end.
 
 inspect_public_channel(ChannelId, Content) ->

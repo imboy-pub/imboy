@@ -188,8 +188,7 @@ update(Uid, Data) ->
 %% pick_value 崩溃（exit 127，崩溃家族之一），合并为单子句析取守卫（行为等价）
 -spec update_field(integer(), binary(), binary() | integer()) -> {ok, integer()} | {error, any()}.
 update_field(Uid, Field, Val) when is_binary(Val); is_integer(Val) ->
-    Tb = user_repo:tablename(),
-    elib_pg:update(Tb, #{Field => Val}, <<"id = $1">>, [Uid]).
+    user_repo:update(Uid, #{Field => Val}).
 
 update_region_selection(Uid, Region, Selection) ->
     user_repo:update_region_selection(Uid, Region, Selection).
@@ -205,8 +204,7 @@ update_field_checked(Uid, Field, Value, Expected) ->
 %% @return {ok, integer()} | {error, any()}
 -spec update_status(integer(), integer()) -> {ok, integer()} | {error, any()}.
 update_status(Uid, Status) when Status >= -1, Status =< 2 ->
-    Tb = user_repo:tablename(),
-    elib_pg:update(Tb, #{<<"status">> => Status}, <<"id = $1">>, [Uid]).
+    user_repo:update(Uid, #{<<"status">> => Status}).
 
 %% @doc 更新指定用户的所有好友关系中的最后在线时间
 %% @param Uid 用户ID
@@ -281,6 +279,11 @@ delete_all_related_data(Conn, Uid) ->
     % ⚠️ 未清 public.trust_audit（设备信任决策审计流水，含 actor_uid/target_uid）。
     % 审计留存与被遗忘权的取舍是政策判断而非代码判断，需显式拍板后再动，
     % 不在此处默默删除。见 standard/gap-matrix.md E1。
+    ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Uid),
+    case table_exists(Conn, enterprise_external_identity_repo:tablename()) of
+        true -> ok = enterprise_external_identity_repo:prepare_user_deletion_tx(Conn, Uid);
+        false -> ok
+    end,
     ok = delete_from_table_if_exists(Conn, user_repo:tablename(), <<"id = $1">>, [Uid]),
     ok.
 
@@ -428,14 +431,14 @@ upgrade_password_kdf_cas(Uid, V2Hash) ->
 %% @return {ok, Count} | {error, Reason}
 -spec update_status_in_tx(pid(), {integer(), integer()}) -> {ok, integer()} | {error, any()}.
 update_status_in_tx(Conn, {Uid, Status}) when Status >= -1, Status =< 2 ->
-    Tb = user_repo:tablename(),
-    elib_pg:update(Conn, Tb, #{<<"status">> => Status}, <<"id = $1">>, [Uid]).
+    user_repo:update_tx(Conn, Uid, #{<<"status">> => Status}).
 
 %% @doc 事务内标记"申请注销中"（守卫：仅 1=正常 / 2=已申请 可流转）
 %% 2026-09-05（D-01）：带来源守卫的状态流转，防止 -1（已注销）/0 账号
 %% 被重新申请注销而"复活"。RETURNING 行数 0 = 当前状态不允许申请。
 -spec mark_logout_apply_in_tx(pid(), integer()) -> {ok, non_neg_integer()} | {error, any()}.
 mark_logout_apply_in_tx(Conn, Uid) ->
+    ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Uid),
     Tb = user_repo:tablename(),
     Sql =
         <<"UPDATE ", Tb/binary,
@@ -450,6 +453,7 @@ mark_logout_apply_in_tx(Conn, Uid) ->
 %% @doc 事务内撤销"申请注销中"（守卫：仅 2 → 1，-1 已注销绝不复活）
 -spec unmark_logout_apply_in_tx(pid(), integer()) -> {ok, non_neg_integer()} | {error, any()}.
 unmark_logout_apply_in_tx(Conn, Uid) ->
+    ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Uid),
     Tb = user_repo:tablename(),
     Sql =
         <<"UPDATE ", Tb/binary,
@@ -642,6 +646,7 @@ reject_logout_apply(Uid) when is_integer(Uid), Uid > 0 ->
             " WHERE id = $1 AND status = 2"
             " RETURNING id">>,
     elib_pg:with_tx(fun(Conn) ->
+        ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Uid),
         case elib_pg:query(Conn, Sql, [Uid]) of
             {ok, []} ->
                 %% 并发守卫命中：已不在申请中，原样返回空
@@ -666,6 +671,7 @@ approve_logout_apply(Uid) when is_integer(Uid), Uid > 0 ->
             " WHERE id = $1 AND status = 2"
             " RETURNING account">>,
     elib_pg:with_tx(fun(Conn) ->
+        ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Uid),
         case elib_pg:query(Conn, Sql, [Uid]) of
             {ok, []} ->
                 {ok, []};

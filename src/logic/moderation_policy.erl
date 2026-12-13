@@ -13,7 +13,7 @@
 %%%
 
 -export([inspect/2, inspect_snapshot/2]).
--export([enqueue/7]).
+-export([enqueue/7, enqueue_channel_tx/7]).
 -export([normalize_text/1]).
 
 -include("log.hrl").
@@ -111,7 +111,35 @@ enqueue_failed() ->
     ?ERROR_LOG(["review_enqueue_failed"]),
     {error, review_enqueue_failed}.
 
+-spec enqueue_channel_tx(pid(), pos_integer(), pos_integer(), pos_integer(), binary(), binary(), [
+    map()
+]) ->
+    ok | {error, term()}.
+enqueue_channel_tx(Conn, MsgId, ChannelId, Actor, Content, Version, Hits) ->
+    case lists:all(fun valid_wal_hit/1, Hits) of
+        true ->
+            Bound = [Hit#{<<"content_version">> => Version} || Hit <- Hits],
+            Query = fun(Sql, Params) -> elib_pg:query(Conn, Sql, Params) end,
+            case
+                enqueue_row(Query, channel_message, MsgId, ChannelId, Actor, <<>>, Content, Bound)
+            of
+                {ok, _} -> ok;
+                {error, _} = Error -> Error
+            end;
+        false ->
+            {error, invalid_channel_review_hits}
+    end.
+
+valid_wal_hit(#{<<"word">> := Word, <<"severity">> := Severity}) ->
+    is_binary(Word) andalso Word =/= <<>> andalso
+        (Severity =:= <<"medium">> orelse Severity =:= <<"low">>);
+valid_wal_hit(_) ->
+    false.
+
 enqueue_row(Surface, MsgId, ToId, FromId, FromAccount, Content, Hits) ->
+    enqueue_row(fun elib_pg:query/2, Surface, MsgId, ToId, FromId, FromAccount, Content, Hits).
+
+enqueue_row(Query, Surface, MsgId, ToId, FromId, FromAccount, Content, Hits) ->
     Id = elib_tsid:generate(review_queue),
     HitWords = iolist_to_binary(lists:join(<<",">>, [hit_word(H) || H <- Hits])),
     {MsgType, ToType} = surface_types(Surface),
@@ -127,12 +155,14 @@ enqueue_row(Surface, MsgId, ToId, FromId, FromAccount, Content, Hits) ->
         hit_words => [hit_word(H) || H <- Hits],
         content_version =>
             case Hits of
-                [First | _] -> maps:get(content_version, First, null);
-                [] -> null
+                [First | _] ->
+                    maps:get(content_version, First, maps:get(<<"content_version">>, First, null));
+                [] ->
+                    null
             end,
         content_sha256 => binary:encode_hex(crypto:hash(sha256, Content), lowercase)
     }),
-    elib_pg:query(Sql, [
+    Query(Sql, [
         Id,
         ec_cnv:to_binary(MsgId),
         MsgType,
@@ -205,8 +235,8 @@ severity_bin(#{<<"severity">> := S}) when is_binary(S) ->
 severity_bin(_) ->
     <<"medium">>.
 
-hit_word(H) ->
-    maps:get(word, H).
+hit_word(#{<<"word">> := Word}) -> Word;
+hit_word(H) -> maps:get(word, H).
 
 surface_types(channel_message) ->
     {?SURFACE_CHANNEL, <<"channel">>};

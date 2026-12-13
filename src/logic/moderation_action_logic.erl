@@ -283,7 +283,7 @@ run_primitive(<<"content_removal">>, _TargetUid, Opts, CaseRow) ->
         <<"c2g">> ->
             wipe_user_msg(msg_c2g_repo, ServerMsgId);
         <<"channel">> when RowId > 0 ->
-            case channel_message_repo:revoke(RowId, Actor, RevokedAt) of
+            case channel_message_ds:revoke_for_moderation(RowId, Actor, RevokedAt) of
                 {ok, N} when is_integer(N), N > 0 -> ok;
                 {ok, _} -> {error, <<"内容不存在或已删除"/utf8>>};
                 {error, R} -> {error, elib_cnv:safe_to_binary(R)}
