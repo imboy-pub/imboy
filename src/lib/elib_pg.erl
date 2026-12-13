@@ -29,7 +29,7 @@
     abort/1,
     with_tx/1,
     with_tx/2,
-    with_journal_role_projection_tx/1,
+    with_tx_on_pool/5,
     with_deadlock_retry_tx/1,
     with_physical_guard_retry_tx/1,
     after_commit/3,
@@ -358,18 +358,7 @@ with_tx(F, Opts0, RetriesLeft, Delay) ->
         %% T01 已钉住的语义——独立事务 + commit_actions 队列保存/恢复
         %% （nested_transactions_restore_outer_queue 测试）；仅 retry-tx
         %% 作用域拒绝嵌套（重放体必须用传入连接）。
-        _ -> with_tx_unchecked(F, Opts0, RetriesLeft, Delay)
-    end.
-
-with_tx_unchecked(F, Opts0, RetriesLeft, Delay) ->
-    with_tx_on_pool(config_ds:env(sql_driver), F, Opts0, RetriesLeft, Delay).
-
--spec with_journal_role_projection_tx(fun((epgsql:connection()) -> term())) -> term().
-with_journal_role_projection_tx(F) ->
-    case {get(elib_pg_retry_tx_active), application:get_env(imboy, journal_role_pg_conf)} of
-        {true, _} -> {error, nested_transaction_unsupported};
-        {_, {ok, #{}}} -> with_tx_on_pool(pgsql_journal_role, F, [{reraise, true}], 0, 0);
-        _ -> {error, journal_role_projection_credentials_unavailable}
+        _ -> with_tx_on_pool(config_ds:env(sql_driver), F, Opts0, RetriesLeft, Delay)
     end.
 
 with_tx_on_pool(Driver, F, Opts0, RetriesLeft, Delay) ->

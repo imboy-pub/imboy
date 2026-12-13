@@ -51,7 +51,7 @@ role_projector_ready(Username, Pool) ->
             true;
         false ->
             %% A pool that booted while PG was down may only refill on checkout.
-            _ = elib_pg:with_journal_role_projection_tx(fun(_) -> ok end),
+            _ = elib_pg_journal_role:with_journal_role_projection_tx(fun(_) -> ok end),
             persistent_term:get(Key, undefined) =:= {Username, Pool}
     end.
 

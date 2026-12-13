@@ -107,8 +107,8 @@ group_role_control_batch_requires_dedicated_transaction_test() ->
     Mute = #{event_type => <<"group.member.mute.changed">>},
     pure_mock_fixture:with_mocks(
         [
-            {elib_pg, [
-                {with_tx, 1, fun(_) -> ok end},
+            {elib_pg, [{with_tx, 1, fun(_) -> ok end}]},
+            {elib_pg_journal_role, [
                 {with_journal_role_projection_tx, 1, fun(_) -> {error, dedicated_pool} end}
             ]}
         ],

@@ -145,7 +145,7 @@ project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
     {Run, Rest} = lists:splitwith(fun(Event) -> is_group_role_event(Event) =:= Role end, Events),
     Tx =
         case Role of
-            true -> fun elib_pg:with_journal_role_projection_tx/1;
+            true -> fun elib_pg_journal_role:with_journal_role_projection_tx/1;
             false -> fun elib_pg:with_tx/1
         end,
     case
