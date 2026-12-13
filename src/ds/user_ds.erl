@@ -280,6 +280,8 @@ delete_all_related_data(Conn, Uid) ->
     % 审计留存与被遗忘权的取舍是政策判断而非代码判断，需显式拍板后再动，
     % 不在此处默默删除。见 standard/gap-matrix.md E1。
     ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Uid),
+    % 账号行即将删除：活跃期签发的 Journal 租约随事务提交一并失效。
+    ok = msg_journal_lease_revoke:rotate_user_after_commit(Conn, Uid),
     case table_exists(Conn, enterprise_external_identity_repo:tablename()) of
         true -> ok = enterprise_external_identity_repo:prepare_user_deletion_tx(Conn, Uid);
         false -> ok
@@ -677,9 +679,14 @@ approve_logout_apply(Uid) when is_integer(Uid), Uid > 0 ->
                 {ok, []};
             {ok, [#{<<"account">> := Account}]} ->
                 case user_deletion_request_repo:approve_request_tx(Conn, Uid) of
-                    {ok, 1} -> ensure_approved_deletion_job(Conn, Uid, Account);
-                    {ok, 0} -> elib_pg:abort({abort_tx, formal_deletion_request_not_pending});
-                    {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                    {ok, 1} ->
+                        %% 账号自此不可用：活跃期签发的 Journal 租约随事务提交一并失效。
+                        ok = msg_journal_lease_revoke:rotate_user_after_commit(Conn, Uid),
+                        ensure_approved_deletion_job(Conn, Uid, Account);
+                    {ok, 0} ->
+                        elib_pg:abort({abort_tx, formal_deletion_request_not_pending});
+                    {error, Reason} ->
+                        elib_pg:abort({abort_tx, Reason})
                 end;
             {error, Reason} ->
                 {error, Reason}

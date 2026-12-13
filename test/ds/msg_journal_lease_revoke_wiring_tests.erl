@@ -15,7 +15,12 @@ wiring_test_() ->
         fun denylist_bot_uncertain_rotation_skips_pg/0,
         fun friend_delete_rotates_both_directions/0,
         fun friend_delete_failure_skips_rotation/0,
-        fun friend_delete_without_active_relation_skips_rotation/0
+        fun friend_delete_without_active_relation_skips_rotation/0,
+        fun user_ban_publishes_user_fence_after_commit/0,
+        fun user_unban_logout_request_and_account_type_skip_rotation/0,
+        fun user_ban_rolled_back_or_failed_skips_rotation/0,
+        fun approve_logout_apply_publishes_user_fence_after_commit/0,
+        fun hard_delete_publishes_user_fence_after_commit/0
     ]}.
 
 setup() ->
@@ -39,7 +44,10 @@ cleanup(Saved) ->
             moment_notice_revision,
             friend_repo,
             imboy_journal,
-            epgsql
+            epgsql,
+            msg_journal_enterprise_account_revision,
+            user_deletion_request_repo,
+            user_deletion_job_repo
         ]
     ),
     restore_tenant(Saved),
@@ -152,6 +160,71 @@ friend_delete_without_active_relation_skips_rotation() ->
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual(ok, friend_ds:delete(31, 32)),
     ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
+
+%% Account authority loss (ban, approved deletion, hard delete) joins the
+%% M04-C revocation entries. The hand-off stays bound to the transaction: a
+%% rolled-back or failed status change never rotates the fence.
+user_ban_publishes_user_fence_after_commit() ->
+    ok = account_authority_fixture(true),
+    meck:expect(elib_pg, execute_count, 3, {ok, 1}),
+    ?assertEqual({ok, 1}, user_repo:update(17, #{status => 0})),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_user, [17])).
+
+user_unban_logout_request_and_account_type_skip_rotation() ->
+    ok = account_authority_fixture(true),
+    meck:expect(elib_pg, execute_count, 3, {ok, 1}),
+    ?assertEqual({ok, 1}, user_repo:update(17, #{<<"status">> => 1})),
+    ?assertEqual({ok, 1}, user_repo:update(17, #{<<"status">> => 2})),
+    ?assertEqual({ok, 1}, user_repo:update(17, #{account_type => 3})),
+    ?assertEqual(0, meck:num_calls(elib_pg, after_commit, '_')),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_user, '_')).
+
+user_ban_rolled_back_or_failed_skips_rotation() ->
+    %% The commit actions never run: the transaction rolls back.
+    ok = account_authority_fixture(false),
+    meck:expect(elib_pg, execute_count, 3, {ok, 1}),
+    ?assertEqual({ok, 1}, user_repo:update(17, #{status => -1})),
+    ?assertEqual(1, meck:num_calls(elib_pg, after_commit, '_')),
+    meck:expect(elib_pg, execute_count, 3, {error, pg_down}),
+    ?assertEqual({error, pg_down}, user_repo:update(17, #{status => 0})),
+    ?assertEqual(1, meck:num_calls(elib_pg, after_commit, '_')),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_user, '_')).
+
+approve_logout_apply_publishes_user_fence_after_commit() ->
+    ok = account_authority_fixture(true),
+    ok = meck:new(user_deletion_request_repo, [non_strict, no_link]),
+    ok = meck:new(user_deletion_job_repo, [non_strict, no_link]),
+    meck:expect(elib_pg, query, 3, {ok, [#{<<"account">> => <<"acc-19">>}]}),
+    meck:expect(user_deletion_request_repo, approve_request_tx, 2, {ok, 1}),
+    meck:expect(user_deletion_job_repo, ensure_job_tx, 3, {ok, 1}),
+    ?assertEqual({ok, [#{<<"id">> => 19}]}, user_ds:approve_logout_apply(19)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_user, [19])).
+
+hard_delete_publishes_user_fence_after_commit() ->
+    ok = account_authority_fixture(true),
+    %% Every dependent table reads as absent: the hand-off does not depend on them.
+    meck:expect(elib_pg, query, 3, {ok, []}),
+    ?assertEqual(ok, user_ds:delete_all_related_data(21)),
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_user, [21])).
+
+account_authority_fixture(RunCommitActions) ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    ok = meck:new(msg_journal_enterprise_account_revision, [non_strict, no_link]),
+    meck:expect(msg_journal_enterprise_account_revision, prepare_change_tx, 2, ok),
+    meck:expect(elib_pg, with_tx, 1, fun(Work) -> Work(self()) end),
+    meck:expect(elib_pg, after_commit, 3, fun
+        (_Conn, {journal_lease_revoke, _Uid}, Action) when RunCommitActions -> Action();
+        (_Conn, _Id, _Action) -> ok
+    end),
+    %% The binding itself (one commit action that hands off rotate_user/1) is
+    %% pinned by msg_journal_lease_revoke_tests:after_commit_binding_test/0;
+    %% here the recorder shows which call sites bind it and when it fires.
+    meck:expect(msg_journal_lease_revoke, rotate_user_after_commit, 2, fun(Conn, Uid) ->
+        elib_pg:after_commit(Conn, {journal_lease_revoke, Uid}, fun() ->
+            msg_journal_lease_revoke:rotate_user(Uid)
+        end)
+    end),
+    meck:expect(msg_journal_lease_revoke, rotate_user, 1, ok).
 
 denylist_tx_fixture() ->
     ok = meck:new(epgsql, [non_strict, no_link]),

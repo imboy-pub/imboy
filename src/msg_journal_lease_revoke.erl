@@ -41,6 +41,7 @@ Retry policy table (`set_lease_fence` error shapes, M04J §9):
   (publish/4 returns ok for an identical fence), so timeouts are safe.
 """.
 -export([rotate_user/1, rotate_device/2, rotate_relation/2]).
+-export([rotate_user_after_commit/2]).
 -export([rotate_key_sync/2, rotate_scopes_sync/1]).
 -export_type([scope/0, rotate_result/0]).
 
@@ -71,6 +72,15 @@ rotate_device(Uid, Did) when is_integer(Uid), Uid > 0, is_binary(Did), byte_size
 -spec rotate_relation(pos_integer(), pos_integer()) -> ok.
 rotate_relation(Uid, Peer) when is_integer(Uid), Uid > 0, is_integer(Peer), Peer > 0 ->
     async([{relation, Uid, Peer}]).
+
+%% Transaction-bound hand-off for account authority loss (ban, approved
+%% deletion, hard delete). The rotation is queued on the open transaction and
+%% runs only once that transaction has committed, so a rolled-back status
+%% change never rotates the fence. Rotating the user fence also rejects every
+%% c2c proof that targets the account: `subject` is bound to {user, Tenant, Uid}.
+-spec rotate_user_after_commit(pid(), pos_integer()) -> ok.
+rotate_user_after_commit(Conn, Uid) when is_integer(Uid), Uid > 0 ->
+    elib_pg:after_commit(Conn, {journal_lease_revoke, Uid}, fun() -> rotate_user(Uid) end).
 
 %% Synchronous core for tests: bounded escalation, no background retry.
 %% Returns the last error when the Journal stays unavailable — callers in

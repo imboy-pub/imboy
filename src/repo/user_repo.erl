@@ -142,7 +142,18 @@ update_tx(Conn, Id, Data) ->
     end,
     Tb = tablename(),
     {Sql, Params} = elib_pg_sql:update(Tb, Data, <<"id = $1">>, [Id]),
-    elib_pg:execute_count(Conn, Sql, Params).
+    Result = elib_pg:execute_count(Conn, Sql, Params),
+    case {Result, loses_active_status(Data)} of
+        {{ok, _}, true} -> ok = msg_journal_lease_revoke:rotate_user_after_commit(Conn, Id);
+        _ -> ok
+    end,
+    Result.
+
+%% 禁用（0）或注销（-1）后的账号不能继续用活跃期签发的 Journal 租约收发。
+%% 轮换挂在提交后：回滚的状态变更不会轮换围栏。
+loses_active_status(Data) ->
+    Status = maps:get(status, Data, maps:get(<<"status">>, Data, 1)),
+    is_integer(Status) andalso Status =< 0.
 
 %% @doc 兼容旧接口：按 uid 查询用户（排除 password 列）
 %% 注意：user 表自 00000001_foundation 起就没有 updated_at 列，此处列清单

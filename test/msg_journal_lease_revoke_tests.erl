@@ -22,6 +22,31 @@ no_tenant_noop_test() ->
 restore_tenant(undefined) -> application:unset_env(imboy, journal_lease_tenant);
 restore_tenant({ok, Value}) -> application:set_env(imboy, journal_lease_tenant, Value).
 
+%% The transaction-bound hand-off registers exactly one commit action keyed by
+%% the account, and fails closed outside a transaction instead of rotating.
+after_commit_binding_test() ->
+    Previous = application:get_env(imboy, journal_lease_tenant),
+    application:unset_env(imboy, journal_lease_tenant),
+    try
+        Conn = self(),
+        ?assertThrow(
+            {abort_tx, transaction_context_missing},
+            msg_journal_lease_revoke:rotate_user_after_commit(Conn, 18)
+        ),
+        put(elib_pg_commit_actions, {Conn, #{}}),
+        ok = msg_journal_lease_revoke:rotate_user_after_commit(Conn, 18),
+        {Conn, #{{journal_lease_revoke, 18} := Action}} = get(elib_pg_commit_actions),
+        %% Without a lease tenant the rotation is the documented no-op.
+        ?assertEqual(ok, Action()),
+        %% Re-registering in the same transaction keeps a single action.
+        ok = msg_journal_lease_revoke:rotate_user_after_commit(Conn, 18),
+        {Conn, Actions} = get(elib_pg_commit_actions),
+        ?assertEqual(1, map_size(Actions)),
+        erase(elib_pg_commit_actions)
+    after
+        restore_tenant(Previous)
+    end.
+
 %% M04-C: revocation entries publish Journal lease fence rotations against
 %% the real single-node Ra (real PG is exercised by the wiring suites and
 %% the M05 chain drill; this drill owns the fence semantics end to end).
@@ -164,11 +189,39 @@ wal_drill(Dir) ->
     {ok, new, Partition, 6} = msg_journal_writer:append_context_with_lease(
         context(Sender, Peer1, <<"m-6">>), Epoch, Proof5, 5000
     ),
+
+    %% --- banned account: the subject fence rejects every proof that targets
+    %% the account, including a Bot grant issued while it was active ---
+    Bot = 3001,
+    Banned = 1003,
+    BannedPartition = msg_journal_writer:c2c_partition_key(Bot, Banned),
+    {ok, {ok, _}, _} = imboy_journal:activate_partition_cutover(
+        BannedPartition, Tenant, Epoch, 1, 43, 42, 5000
+    ),
+    BotProof = issue_lease(Bot, <<"bot-http:v1">>, Banned),
+    #{versions := #{subject := SubjectV}} = BotProof,
+    true = SubjectV =:= 1,
+    {ok, ok, _} = imboy_journal:check_c2c_lease(BotProof, 5000),
+    {ok, new, BannedPartition, 1} = msg_journal_writer:append_context_with_lease(
+        context(Bot, Banned, <<"b-1">>, <<"bot-http:v1">>), Epoch, BotProof, 5000
+    ),
+    ok = msg_journal_lease_revoke:rotate_key_sync({user, Banned}, 10000),
+    {ok, {error, lease_fence_mismatch}, _} = imboy_journal:check_c2c_lease(BotProof, 5000),
+    {error, lease_fence_mismatch} = msg_journal_writer:append_context_with_lease(
+        context(Bot, Banned, <<"b-2">>, <<"bot-http:v1">>), Epoch, BotProof, 5000
+    ),
+    %% The rotation is scoped to that account: proofs of other accounts keep working.
+    {ok, new, Partition, 7} = msg_journal_writer:append_context_with_lease(
+        context(Sender, Peer1, <<"m-7">>), Epoch, Proof5, 5000
+    ),
     ok.
 
 %% append_context_with_lease/4 takes the pre-encode context map (the writer
 %% owns msg_journal_c2c_event:encode/1).
 context(From, To, MsgId) ->
+    context(From, To, MsgId, <<"sender-device">>).
+
+context(From, To, MsgId, Did) ->
     Stamp = <<"2026-12-06T00:00:00.123Z">>,
     #{
         msg_id => MsgId,
@@ -178,7 +231,7 @@ context(From, To, MsgId) ->
         action => <<>>,
         e2ee => null,
         payload_json => <<"{\"text\":\"hello\"}">>,
-        sender_did => <<"sender-device">>,
+        sender_did => Did,
         created_at => Stamp,
         server_ts => Stamp,
         accepted_at => Stamp,
