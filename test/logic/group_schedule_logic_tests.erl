@@ -880,28 +880,39 @@ process_reminders_failed_delivery_stays_pending_test() ->
         meck:unload(group_schedule_ds)
     end.
 
-process_reminders_unavailable_then_recovers_test() ->
-    pure_mock_fixture:with_mocks(
-        [
-            {group_schedule_ds, [
-                {list_pending_reminds, 0, fun() -> {error, {dependency_timeout, pgsql}} end},
-                {dispatch_remind, 3, fun(_, _, _) -> {written, sent} end}
-            ]}
-        ],
-        fun() ->
-            ?assertEqual(
-                {error, {dependency_timeout, pgsql}}, group_schedule_logic:process_reminders()
-            ),
-            ?assertEqual(0, meck:num_calls(group_schedule_ds, dispatch_remind, 3)),
-            meck:expect(group_schedule_ds, list_pending_reminds, fun() ->
-                {ok, [
-                    #{<<"id">> => 3001, <<"schedule_id">> => <<"schedule">>, <<"user_id">> => 789}
-                ]}
-            end),
-            ?assertEqual({ok, 1}, group_schedule_logic:process_reminders()),
-            ?assert(meck:called(group_schedule_ds, dispatch_remind, [3001, <<"schedule">>, 789]))
-        end
-    ).
+process_reminders_unavailable_then_recovers_test_() ->
+    {timeout, 30, fun() ->
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {group_schedule_ds, [
+                        {list_pending_reminds, 0, fun() -> {error, {dependency_timeout, pgsql}} end},
+                        {dispatch_remind, 3, fun(_, _, _) -> {written, sent} end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {error, {dependency_timeout, pgsql}},
+                        group_schedule_logic:process_reminders()
+                    ),
+                    ?assertEqual(0, meck:num_calls(group_schedule_ds, dispatch_remind, 3)),
+                    meck:expect(group_schedule_ds, list_pending_reminds, fun() ->
+                        {ok, [
+                            #{
+                                <<"id">> => 3001,
+                                <<"schedule_id">> => <<"schedule">>,
+                                <<"user_id">> => 789
+                            }
+                        ]}
+                    end),
+                    ?assertEqual({ok, 1}, group_schedule_logic:process_reminders()),
+                    ?assert(
+                        meck:called(group_schedule_ds, dispatch_remind, [3001, <<"schedule">>, 789])
+                    )
+                end
+            )
+        end)
+    end}.
 
 process_reminders_empty_test() ->
     _ = catch meck:unload(group_schedule_repo),

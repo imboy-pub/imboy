@@ -104,36 +104,43 @@ c2s_sync_routes_to_handle_sync_test_() ->
     ).
 
 c2s_group_sync_times_out_with_correlated_retryable_error_test() ->
-    Parent = self(),
-    DelayQuery = fun(100, 200) ->
-        Parent ! {sync_worker, self()},
-        receive
-        after 10000 -> {error, denied}
-        end
-    end,
-    pure_mock_fixture:with_mocks(
-        [{group_ds, [{authorize_group_history_strict, 2, DelayQuery}]}], fun() ->
-            Id = <<"sync-timeout">>,
-            Cursor = #{<<"conv_key">> => <<"c2g:200">>, <<"seq">> => 10},
-            {reply, #{<<"in_reply_to">> := Id, <<"payload">> := Payload}} =
-                msg_c2s_logic:c2s(Id, 100, #{
-                    <<"to">> => <<"sync">>, <<"payload">> => #{<<"cursors">> => [Cursor]}
-                }),
-            ?assertEqual(<<"storage_unavailable">>, maps:get(<<"error">>, Payload)),
-            ?assertEqual(true, maps:get(<<"retryable">>, Payload)),
-            ?assertNot(maps:is_key(<<"results">>, Payload)),
-            receive
-                {sync_worker, Worker} ->
-                    Ref = erlang:monitor(process, Worker),
+    %% The worker the logic spawns must share the VM with this test process,
+    %% so the whole case - not only the mocked body - runs in the peer VM.
+    {timeout, 30, fun() ->
+        pure_mock_fixture:run(fun() ->
+            Parent = self(),
+            DelayQuery = fun(100, 200) ->
+                Parent ! {sync_worker, self()},
+                receive
+                after 10000 -> {error, denied}
+                end
+            end,
+            pure_mock_fixture:with_mocks(
+                [{group_ds, [{authorize_group_history_strict, 2, DelayQuery}]}],
+                fun() ->
+                    Id = <<"sync-timeout">>,
+                    Cursor = #{<<"conv_key">> => <<"c2g:200">>, <<"seq">> => 10},
+                    {reply, #{<<"in_reply_to">> := Id, <<"payload">> := Payload}} =
+                        msg_c2s_logic:c2s(Id, 100, #{
+                            <<"to">> => <<"sync">>, <<"payload">> => #{<<"cursors">> => [Cursor]}
+                        }),
+                    ?assertEqual(<<"storage_unavailable">>, maps:get(<<"error">>, Payload)),
+                    ?assertEqual(true, maps:get(<<"retryable">>, Payload)),
+                    ?assertNot(maps:is_key(<<"results">>, Payload)),
                     receive
-                        {'DOWN', Ref, process, Worker, _} -> ok
-                    after 500 -> ?assert(false)
+                        {sync_worker, Worker} ->
+                            Ref = erlang:monitor(process, Worker),
+                            receive
+                                {'DOWN', Ref, process, Worker, _} -> ok
+                            after 500 -> ?assert(false)
+                            end
+                    after 500 ->
+                        ?assert(false)
                     end
-            after 500 ->
-                ?assert(false)
-            end
-        end
-    ).
+                end
+            )
+        end)
+    end}.
 
 c2s_sync_uppercase_routes_correctly_test_() ->
     ?WITH_MECKS(
