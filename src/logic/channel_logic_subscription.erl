@@ -17,7 +17,6 @@
 -export([is_subscribed/2]).
 
 -define(CHANNEL_CACHE_KEY(ChannelId), {channel, ChannelId}).
--define(CHANNEL_SUBS_KEY(ChannelId), {channel_subs, ChannelId}).
 
 %% 用户侧出站安全列白名单（P1-7b 宽列治理）：替代 <<"*">>，
 %% 防止 channel 表未来新增敏感列随行自动泄漏进 payload。
@@ -349,7 +348,8 @@ get_subscribers(ChannelIdBin, Cursor, Limit) ->
             end
     end.
 
--spec remove_subscriber(integer(), integer() | binary(), integer()) -> ok | {error, binary()}.
+-spec remove_subscriber(integer(), integer() | binary(), integer()) ->
+    ok | {error, binary() | {integer(), binary()}}.
 remove_subscriber(Uid, ChannelId, TargetUid) when is_binary(ChannelId) ->
     case decode_positive_id(ChannelId) of
         0 ->
@@ -362,31 +362,15 @@ remove_subscriber(Uid, ChannelId, TargetUid) ->
     TargetRole = channel_logic_common:get_user_role(ChannelId, TargetUid),
     case channel_logic_common:get_user_role(ChannelId, Uid) of
         Role when Role >= 2, TargetRole < Role ->
-            Result = elib_pg:with_tx(fun(Conn) ->
-                _ = channel_ds:lock_discussion_tx(Conn, ChannelId),
-                Change =
-                    case channel_subscription_ds:delete(Conn, ChannelId, TargetUid) of
-                        {ok, Affected} when Affected > 0 ->
-                            ok = channel_ds:revoke_discussion_tx(Conn, ChannelId, TargetUid),
-                            case channel_ds:increment_subscribers(Conn, ChannelId, -1) of
-                                {ok, _} ->
-                                    changed;
-                                {error, Reason} ->
-                                    throw({abort_tx, Reason})
-                            end;
-                        {ok, 0} ->
-                            ok = channel_ds:revoke_discussion_tx(Conn, ChannelId, TargetUid),
-                            noop;
-                        {error, Reason} ->
-                            throw({abort_tx, Reason})
-                    end,
-                ok = elib_pg:after_commit(
-                    Conn,
-                    {channel_subscribers, ChannelId},
-                    fun() -> flush_remove_subscriber_cache(ChannelId) end
-                ),
-                Change
-            end),
+            Validate = fun(Conn) ->
+                CurrentRole = channel_logic_common:get_user_role_tx(Conn, ChannelId, Uid),
+                CurrentTarget = channel_logic_common:get_user_role_tx(Conn, ChannelId, TargetUid),
+                case CurrentRole >= 2 andalso CurrentRole > CurrentTarget of
+                    true -> ok;
+                    false -> throw({abort_tx, channel_subscriber_remove_denied})
+                end
+            end,
+            Result = channel_ds:remove_subscription(ChannelId, TargetUid, Validate),
             case Result of
                 changed ->
                     %% ENT-BE-01：踢出成功（changed）best-effort 通知被踢用户，
@@ -412,6 +396,8 @@ remove_subscriber(Uid, ChannelId, TargetUid) ->
                         StartMs
                     ),
                     ok;
+                {error, channel_journal_departure_pending} ->
+                    {error, {503, <<"频道讨论群撤权正在同步，请稍后重试"/utf8>>}};
                 {error, _} ->
                     channel_logic_common:log_channel_action(
                         Uid,
@@ -450,9 +436,3 @@ decode_positive_id(Value) ->
     catch
         _:_ -> 0
     end.
-
--spec flush_remove_subscriber_cache(integer()) -> ok.
-flush_remove_subscriber_cache(ChannelId) ->
-    imboy_cache:invalidate(?CHANNEL_SUBS_KEY(ChannelId)),
-    imboy_cache:invalidate(?CHANNEL_CACHE_KEY(ChannelId)),
-    ok.

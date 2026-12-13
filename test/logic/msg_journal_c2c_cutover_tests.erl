@@ -98,6 +98,19 @@ quote_text_and_plain_text_are_mutually_exclusive_test() ->
 %%% journal_text_context：quote/burn 元数据进 journal 事件
 %%%===================================================================
 
+client_send_timestamp_is_not_part_of_the_journal_payload_test() ->
+    Data = text_data(),
+    Payload = maps:get(<<"payload">>, Data),
+    First = Data#{<<"payload">> := Payload#{<<"client_send_ts">> => 1764500000123}},
+    {ok, Context, _} = msg_c2c_logic:journal_text_context(<<"same">>, 101, 202, First),
+    {ok, Retry, _} = msg_c2c_logic:journal_text_context(<<"same">>, 101, 202, Data),
+    ?assertEqual(maps:get(payload_json, Retry), maps:get(payload_json, Context)),
+    Malformed = First#{<<"payload">> := Payload#{<<"unexpected">> => true}},
+    ?assertMatch(
+        {error, unsupported_journal_c2c_message},
+        msg_c2c_logic:journal_text_context(<<"bad">>, 101, 202, Malformed)
+    ).
+
 burn_context_carries_accepted_at_anchored_expire_at_test() ->
     Data = (text_data())#{<<"expire_secs">> => 60},
     {ok, Context, _Event} = msg_c2c_logic:journal_text_context(<<"m-burn">>, 101, 202, Data),

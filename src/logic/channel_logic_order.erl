@@ -523,7 +523,7 @@ refund_order(Uid, OrderNo, Reason0) ->
                         2 ->
                             {error, <<"订单已退款"/utf8>>};
                         5 ->
-                            {error, <<"订单退款中，请稍后重试"/utf8>>};
+                            resume_refund(ChannelId, Uid, OrderNo, Order);
                         1 ->
                             do_refund_order(ChannelId, Uid, OrderNo, Order, Reason);
                         _ ->
@@ -563,7 +563,7 @@ admin_refund_order(OrderNo, Reason0) ->
                         2 ->
                             {error, <<"订单已退款"/utf8>>};
                         5 ->
-                            {error, <<"订单退款中，请稍后重试"/utf8>>};
+                            resume_refund(ChannelId, OrderUserId, OrderNo, Order);
                         1 ->
                             do_refund_order(ChannelId, OrderUserId, OrderNo, Order, Reason);
                         _ ->
@@ -627,7 +627,11 @@ do_refund_gateway(ChannelId, Uid, OrderNo, Method, PaymentNo, Amount, Reason) ->
         )
     of
         ok ->
-            do_refund_finalize(ChannelId, Uid, OrderNo, Reason);
+            case channel_order_ds:record_refund_success(OrderNo, Reason) of
+                {ok, 1} -> do_refund_finalize(ChannelId, Uid, OrderNo, Reason);
+                {ok, 0} -> {error, <<"订单状态异常，退款无法完成"/utf8>>};
+                {error, StoreReason} -> {error, error_binary(StoreReason)}
+            end;
         {error, PayReason} ->
             %% 网关失败：释放占位回到 paid(1)，允许重试
             _ = channel_order_ds:release_refunding(OrderNo),
@@ -638,6 +642,13 @@ do_refund_gateway(ChannelId, Uid, OrderNo, Method, PaymentNo, Amount, Reason) ->
             _ = release_payment_tx_refunding(OrderNo),
             {error, <<"退款网关返回格式异常"/utf8>>}
     end.
+
+resume_refund(ChannelId, Uid, OrderNo, #{<<"refund_at">> := At, <<"refund_reason">> := Reason}) when
+    At =/= null, At =/= undefined
+->
+    do_refund_finalize(ChannelId, Uid, OrderNo, Reason);
+resume_refund(_, _, _, _) ->
+    {error, <<"订单退款中，请稍后重试"/utf8>>}.
 
 -spec do_refund_finalize(integer(), integer(), binary(), binary()) ->
     ok | {error, binary()}.

@@ -27,7 +27,7 @@ init(Req0, State0) ->
     %% T5（双体验 v2.5.2）：workspace 频道的消息/反应/订阅者入口前置边界——
     %% 非工作区成员稳定 403；personal 频道/无频道上下文零行为变化。
     Req1 =
-        case workspace_resolver:guard_channel_binding(Req0, maps:get(current_uid, State, 0)) of
+        case guard_message_route(Action, Req0, State) of
             ok ->
                 handle_action(Action, Req0, State);
             {error, {403, Msg}} ->
@@ -37,6 +37,13 @@ init(Req0, State0) ->
                 elib_response:error(Req0, Msg, 503)
         end,
     {ok, Req1, State}.
+
+guard_message_route(Action, _, #{journal_http_auth := _}) when
+    Action =:= revoke_message; Action =:= delete_message; Action =:= edit_message
+->
+    ok;
+guard_message_route(_, Req, State) ->
+    workspace_resolver:guard_channel_binding(Req, maps:get(current_uid, State, 0)).
 
 %% /reaction 同路径双语义：POST=点赞写 / GET=反应列表读（镜像
 %% workspace_handler branding 的 method 分派模式）。此前 GET 无独立路由，
@@ -143,6 +150,13 @@ pinned_messages(Req0, State) ->
     end.
 
 -spec delete_message(cowboy_req:req(), map()) -> cowboy_req:req().
+delete_message(Req, #{journal_http_auth := Auth, current_uid := Uid}) ->
+    Channel = channel_logic_common:decode_positive_id(cowboy_req:binding(channel_id, Req)),
+    Message = channel_logic_common:decode_positive_id(cowboy_req:binding(message_id, Req)),
+    case msg_journal_channel_revoke_ingress:delete(Channel, Message, Uid, Auth) of
+        ok -> elib_response:success(Req, #{});
+        {error, {Code, Msg}} -> elib_response:error_with_status(Req, Code, Msg, Code)
+    end;
 delete_message(Req0, State) ->
     Uid = maps:get(current_uid, State),
     case cowboy_req:binding(message_id, Req0) of
@@ -172,9 +186,11 @@ revoke_message(Req0, State) ->
         _ when MessageId =:= <<>> ->
             elib_response:error(Req0, <<"消息ID不能为空"/utf8>>);
         _ ->
-            case channel_logic:revoke_message(Uid, ChannelId, MessageId) of
+            case revoke_message_route(State, Uid, ChannelId, MessageId) of
                 ok ->
                     elib_response:success(Req0, #{});
+                {error, {Code, Msg}} when is_integer(Code), is_map_key(journal_http_auth, State) ->
+                    elib_response:error_with_status(Req0, Code, Msg, Code);
                 {error, {Code, Msg}} when is_integer(Code) ->
                     %% T7 归档写守卫稳定错误码（980）透传 envelope code
                     elib_response:error(Req0, Msg, Code);
@@ -183,7 +199,22 @@ revoke_message(Req0, State) ->
             end
     end.
 
+revoke_message_route(#{journal_http_auth := Auth}, Uid, ChannelId, MessageId) ->
+    Channel = channel_logic_common:decode_positive_id(ChannelId),
+    Message = channel_logic_common:decode_positive_id(MessageId),
+    msg_journal_channel_revoke_ingress:revoke(Channel, Message, Uid, Auth);
+revoke_message_route(_, Uid, Channel, Message) ->
+    channel_logic:revoke_message(Uid, Channel, Message).
+
 -spec edit_message(cowboy_req:req(), map()) -> cowboy_req:req().
+edit_message(Req, #{journal_http_auth := Auth}) ->
+    Post = elib_param:post(Req),
+    Channel = channel_logic_common:decode_positive_id(cowboy_req:binding(channel_id, Req)),
+    Message = channel_logic_common:decode_positive_id(cowboy_req:binding(message_id, Req)),
+    case msg_journal_channel_edit_ingress:edit(Channel, Message, Post, Auth) of
+        ok -> elib_response:success(Req, #{});
+        {error, {Code, Msg}} -> elib_response:error_with_status(Req, Code, Msg, Code)
+    end;
 edit_message(Req0, State) ->
     Uid = maps:get(current_uid, State),
     PostVals = elib_param:post(Req0),

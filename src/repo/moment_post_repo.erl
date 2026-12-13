@@ -6,7 +6,8 @@
 
 -export([tablename/0]).
 -export([add/1, add/2]).
--export([find_by_id/1, find_any_by_id/1]).
+-export([find_by_id/1, find_any_by_id/1, mention_visible/3, mention_visible_tx/4]).
+-export([lock_deletable_tx/3, notice_live_tx/2, author_exists_tx/2, author_has_posts_tx/2]).
 -export([page_feed_candidates/2]).
 -export([page_by_author/3]).
 -export([soft_delete/2, soft_delete/3, soft_delete_by_admin/1, soft_delete_by_admin/2]).
@@ -69,6 +70,40 @@ find_by_id(PostId, Scope) when is_integer(PostId), PostId > 0 ->
 find_by_id(_, _Scope) ->
     #{}.
 
+%% Visibility and relationship predicates must share one PG snapshot.
+-spec mention_visible(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, boolean()} | {error, term()}.
+mention_visible(PostId, Author, Viewer) ->
+    mention_visible_with(PostId, Author, Viewer, fun elib_pg:query/2).
+
+-spec mention_visible_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, boolean()} | {error, term()}.
+mention_visible_tx(Conn, PostId, Author, Viewer) ->
+    mention_visible_with(PostId, Author, Viewer, fun(Sql, Params) ->
+        elib_pg:query(Conn, Sql, Params)
+    end).
+
+mention_visible_with(PostId, Author, Viewer, Query) ->
+    Sql = <<
+        "SELECT EXISTS (SELECT 1 FROM public.moment_post p ",
+        "WHERE p.id=$1 AND p.author_uid=$2 AND p.status=1 AND $2<>$3 ",
+        "AND NOT EXISTS (SELECT 1 FROM public.user_denylist d ",
+        "WHERE (d.user_id=$2 AND d.denied_user_id=$3) OR ",
+        "(d.user_id=$3 AND d.denied_user_id=$2)) ",
+        "AND (p.visibility=0 OR ",
+        "(p.visibility=3 AND EXISTS (SELECT 1 FROM public.moment_post_acl a ",
+        "WHERE a.post_id=p.id AND a.uid=$3 AND a.acl_type=1)) OR ",
+        "(p.visibility IN (1,4) AND EXISTS (SELECT 1 FROM public.user_friend f ",
+        "WHERE f.from_user_id=$2 AND f.to_user_id=$3 AND f.status=1) ",
+        "AND (p.visibility=1 OR NOT EXISTS (SELECT 1 FROM public.moment_post_acl a ",
+        "WHERE a.post_id=p.id AND a.uid=$3 AND a.acl_type=2))))) AS visible"
+    >>,
+    case Query(Sql, [PostId, Author, Viewer]) of
+        {ok, [#{<<"visible">> := Visible}]} when is_boolean(Visible) -> {ok, Visible};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_moment_visibility}
+    end.
+
 -spec page_feed_candidates(integer(), integer()) -> {ok, [map()]} | {error, any()}.
 page_feed_candidates(Cursor, Limit) when is_integer(Cursor), Cursor > 0 ->
     Tb = tablename(),
@@ -100,6 +135,48 @@ page_by_author(AuthorUid, _Cursor, Limit) ->
             " WHERE author_uid = $1 AND status = 1"
             " ORDER BY id DESC LIMIT $2">>,
     elib_pg:query(Sql, [AuthorUid, Limit]).
+
+-spec lock_deletable_tx(pid(), pos_integer(), pos_integer() | admin) ->
+    {ok, boolean()} | {error, term()}.
+lock_deletable_tx(Conn, PostId, admin) ->
+    locked(Conn, <<"id = $1 AND status <> -1">>, [PostId]);
+lock_deletable_tx(Conn, PostId, AuthorUid) ->
+    locked(Conn, <<"id = $1 AND author_uid = $2 AND status = 1">>, [PostId, AuthorUid]).
+
+locked(Conn, Where, Params) ->
+    Tb = tablename(),
+    exists(Conn, <<"SELECT id FROM ", Tb/binary, " WHERE ", Where/binary, " FOR UPDATE">>, Params).
+
+-spec notice_live_tx(pid(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+notice_live_tx(Conn, PostId) ->
+    Tb = tablename(),
+    exists(Conn, <<"SELECT id FROM ", Tb/binary, " WHERE id = $1 AND status = 1">>, [PostId]).
+
+-spec author_exists_tx(pid(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+author_exists_tx(Conn, Author) ->
+    exists(Conn, <<"SELECT id FROM public.\"user\" WHERE id = $1">>, [Author]).
+
+-spec author_has_posts_tx(pid(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+author_has_posts_tx(Conn, Author) ->
+    case
+        elib_pg:query(Conn, <<"SELECT id FROM public.\"user\" WHERE id = $1 FOR UPDATE">>, [Author])
+    of
+        {ok, [_]} ->
+            exists(Conn, <<"SELECT id FROM public.moment_post WHERE author_uid = $1 LIMIT 1">>, [
+                Author
+            ]);
+        {ok, []} ->
+            {ok, false};
+        {error, _} = Error ->
+            Error
+    end.
+
+exists(Conn, Sql, Params) ->
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [_]} -> {ok, true};
+        {ok, []} -> {ok, false};
+        {error, _} = Error -> Error
+    end.
 
 -spec soft_delete(integer(), integer()) -> {ok, non_neg_integer()} | {error, any()}.
 soft_delete(PostId, AuthorUid) ->

@@ -8,8 +8,10 @@
 -export([find_by_id_tx/3, archive_with_authz/2, restore_with_authz/2]).
 -export([is_subscribed/2]).
 -export([subscriber_uids/1]).
+-export([stage_deleted_tx/2]).
 -export([subscribe/2]).
 -export([unsubscribe/2, lock_discussion_tx/2, revoke_discussion_tx/3, flush_subscription_cache/1]).
+-export([remove_subscription/3]).
 -export([publish_message/5]).
 -export([publish_message/6]).
 -export([list_by_ids_since/2, list_by_ids_since/3]).
@@ -181,27 +183,27 @@ subscribe(ChannelId, Uid) ->
     StartMs = elib_dt:millisecond(),
     % P0：所有调用方（含支付/邀请旁路）统一在事务内锁定 Workspace，
     % 避免 logic 层前置检查与订阅写入之间留下归档竞态窗口。
-    Result = elib_pg:with_tx(fun(Conn) ->
-        ok = workspace_guard:abort_on_error(
-            workspace_guard:ensure_writable_tx(Conn, {channel, ChannelId})
-        ),
-        Change =
-            case channel_subscription_repo:upsert_active(Conn, ChannelId, Uid) of
-                {ok, true} ->
-                    % 仅在真实状态变更时增加计数
-                    case channel_repo:increment_subscribers(Conn, ChannelId, 1) of
-                        {ok, _} -> changed;
-                        {error, Reason} -> throw({abort_tx, Reason})
-                    end;
-                {ok, false} ->
-                    % 幂等订阅：原本已订阅
-                    noop;
-                {error, Reason} ->
-                    throw({abort_tx, Reason})
-            end,
-        ok = defer_subscription_cache(Conn, ChannelId),
-        Change
-    end),
+    Preflight = fun(Conn) -> workspace_guard:ensure_writable_tx(Conn, {channel, ChannelId}) end,
+    Result = workspace_journal_lifecycle:change_channel(
+        ChannelId, {subscribe, Uid}, {source_first, Preflight}, fun(Conn) ->
+            Change =
+                case channel_subscription_ds:activate_tx(Conn, ChannelId, Uid) of
+                    {ok, true} ->
+                        % 仅在真实状态变更时增加计数
+                        case channel_repo:increment_subscribers(Conn, ChannelId, 1) of
+                            {ok, _} -> changed;
+                            {error, Reason} -> throw({abort_tx, Reason})
+                        end;
+                    {ok, false} ->
+                        % 幂等订阅：原本已订阅
+                        noop;
+                    {error, Reason} ->
+                        throw({abort_tx, Reason})
+                end,
+            ok = defer_subscription_cache(Conn, ChannelId),
+            Change
+        end
+    ),
     case Result of
         changed ->
             % 清除订阅者缓存
@@ -214,6 +216,8 @@ subscribe(ChannelId, Uid) ->
             %% 归档守卫（980）等稳定错误码原样透传，与 create_channel 同款，不 flatten
             log_subscription_action(Uid, ChannelId, <<"subscribe">>, <<"error">>, StartMs),
             {error, Coded};
+        {error, workspace_journal_lifecycle_pending} ->
+            {error, {503, <<"频道授权同步中，请稍后重试"/utf8>>}};
         {error, Reason} ->
             log_subscription_action(Uid, ChannelId, <<"subscribe">>, <<"error">>, StartMs),
             {error, normalize_error(Reason)}
@@ -224,30 +228,12 @@ subscribe(ChannelId, Uid) ->
 unsubscribe(ChannelId, Uid) ->
     StartMs = elib_dt:millisecond(),
     % 与 subscribe/2 保持同一归档线性化语义，不能让支付/邀请等调用方绕过。
-    Result = elib_pg:with_tx(fun(Conn) ->
-        ok = workspace_guard:abort_on_error(
+    Validate = fun(Conn) ->
+        workspace_guard:abort_on_error(
             workspace_guard:ensure_writable_tx(Conn, {channel, ChannelId})
-        ),
-        _ = micro_community_access_repo:lock_channel_tx(Conn, ChannelId),
-        Change =
-            case channel_subscription_repo:delete(Conn, ChannelId, Uid) of
-                {ok, Affected} when Affected > 0 ->
-                    ok = micro_community_access_ds:revoke_channel_tx(Conn, ChannelId, Uid),
-                    % 只有实际发生状态变更才更新计数
-                    case channel_repo:increment_subscribers(Conn, ChannelId, -1) of
-                        {ok, _} -> changed;
-                        {error, Reason} -> throw({abort_tx, Reason})
-                    end;
-                {ok, 0} ->
-                    ok = micro_community_access_ds:revoke_channel_tx(Conn, ChannelId, Uid),
-                    % 幂等取消：原本已取消或不存在
-                    noop;
-                {error, Reason} ->
-                    throw({abort_tx, Reason})
-            end,
-        ok = defer_subscription_cache(Conn, ChannelId),
-        Change
-    end),
+        )
+    end,
+    Result = remove_subscription(ChannelId, Uid, Validate),
     case Result of
         changed ->
             % 清除缓存
@@ -260,9 +246,35 @@ unsubscribe(ChannelId, Uid) ->
             %% 归档守卫（980）等稳定错误码原样透传，与 create_channel 同款，不 flatten
             log_subscription_action(Uid, ChannelId, <<"unsubscribe">>, <<"error">>, StartMs),
             {error, Coded};
+        {error, channel_journal_departure_pending} ->
+            {error, {503, <<"频道讨论群撤权正在同步，请稍后重试"/utf8>>}};
         {error, Reason} ->
             log_subscription_action(Uid, ChannelId, <<"unsubscribe">>, <<"error">>, StartMs),
             {error, normalize_error(Reason)}
+    end.
+
+remove_subscription(Channel, Uid, Validate) ->
+    channel_journal_departure_logic:change(Channel, Uid, Validate, fun(Conn, Mode) ->
+        case channel_subscription_ds:delete(Conn, Channel, Uid) of
+            {ok, Affected} ->
+                case Mode of
+                    legacy -> ok = micro_community_access_ds:revoke_channel_tx(Conn, Channel, Uid);
+                    preserve -> ok
+                end,
+                Change = decrement_subscription_count(Conn, Channel, Affected),
+                ok = defer_subscription_cache(Conn, Channel),
+                Change;
+            {error, Reason} ->
+                throw({abort_tx, Reason})
+        end
+    end).
+
+decrement_subscription_count(_, _, 0) ->
+    noop;
+decrement_subscription_count(Conn, Channel, _) ->
+    case channel_repo:increment_subscribers(Conn, Channel, -1) of
+        {ok, _} -> changed;
+        {error, Reason} -> throw({abort_tx, Reason})
     end.
 
 %% @doc 发布频道消息
@@ -314,7 +326,7 @@ publish_message(ChannelId, AuthorId, Content, MsgType, Payload, RequestId) ->
         ok = workspace_guard:abort_on_error(
             bind_channel_images_tx(Conn, ChannelId, AuthorId, Keys)
         ),
-        case allocate_update_seq_tx(Conn, ChannelId) of
+        case channel_message_repo:allocate_update_seq_tx(Conn, ChannelId) of
             {ok, UpdateSeq} ->
                 Data = #{
                     channel_id => ChannelId,
@@ -332,9 +344,17 @@ publish_message(ChannelId, AuthorId, Content, MsgType, Payload, RequestId) ->
                 {error, normalize_error(Reason)}
         end
     end,
-    case Keys of
-        [] -> elib_pg:with_tx(Tx);
-        _ -> elib_pg:with_deadlock_retry_tx(Tx)
+    Result =
+        case Keys of
+            [] -> elib_pg:with_tx(Tx);
+            _ -> elib_pg:with_deadlock_retry_tx(Tx)
+        end,
+    case Result of
+        {error, {after_commit_failed, {ok, MessageId, inserted} = Written, Failures}} ->
+            ?WARN_LOG({channel_publication_notification_deferred, MessageId, Failures}),
+            Written;
+        Other ->
+            Other
     end.
 
 %% Local logical keys are locked in stable order before the message is inserted.
@@ -445,8 +465,9 @@ insert_publish_tx(Conn, <<>>, Data, UpdateSeq, AuthorId) ->
     ChannelId = maps:get(channel_id, Data),
     case channel_message_repo:add(Conn, Data) of
         {ok, NewMessageId} ->
-            ok = increment_all_unread_tx(Conn, ChannelId, AuthorId),
-            ok = advance_author_view_tx(Conn, ChannelId, AuthorId, UpdateSeq),
+            ok = channel_message_repo:increment_all_unread_tx(Conn, ChannelId, AuthorId),
+            ok = channel_message_repo:advance_author_view_tx(Conn, ChannelId, AuthorId, UpdateSeq),
+            ok = channel_message_ds:stage_publish_notice(Conn, ChannelId, NewMessageId),
             {ok, NewMessageId, inserted};
         {error, Reason} ->
             {error, normalize_error(Reason)}
@@ -455,55 +476,14 @@ insert_publish_tx(Conn, RequestId, Data, UpdateSeq, AuthorId) ->
     ChannelId = maps:get(channel_id, Data),
     case channel_message_repo:add_with_request_id(Conn, Data, RequestId) of
         {ok, NewMessageId, inserted} ->
-            ok = increment_all_unread_tx(Conn, ChannelId, AuthorId),
-            ok = advance_author_view_tx(Conn, ChannelId, AuthorId, UpdateSeq),
+            ok = channel_message_repo:increment_all_unread_tx(Conn, ChannelId, AuthorId),
+            ok = channel_message_repo:advance_author_view_tx(Conn, ChannelId, AuthorId, UpdateSeq),
+            ok = channel_message_ds:stage_publish_notice(Conn, ChannelId, NewMessageId),
             {ok, NewMessageId, inserted};
         {ok, NewMessageId, duplicate} ->
             {ok, NewMessageId, duplicate};
         {error, Reason} ->
             {error, normalize_error(Reason)}
-    end.
-
-%% W08：发布事务内取每频道下一个发布序号（channel 行锁串行化并发发帖）。
--spec allocate_update_seq_tx(any(), integer()) -> {ok, integer()} | {error, any()}.
-allocate_update_seq_tx(Conn, ChannelId) ->
-    Sql =
-        <<
-            "UPDATE channel SET publish_seq = publish_seq + 1 "
-            "WHERE id = $1 RETURNING publish_seq"
-        >>,
-    case elib_pg:query(Conn, Sql, [ChannelId]) of
-        {ok, [#{<<"publish_seq">> := Seq}]} when is_integer(Seq) -> {ok, Seq};
-        {ok, [#{<<"publish_seq">> := Seq}]} -> {ok, elib_cnv:safe_to_integer(Seq)};
-        {ok, []} -> {error, channel_not_found};
-        {error, _} = Err -> Err
-    end.
-
-%% W08：作者自己的新发布不计其未查看——同事务推进其激活订阅 view_seq。
--spec advance_author_view_tx(any(), integer(), integer(), integer()) -> ok.
-advance_author_view_tx(Conn, ChannelId, AuthorId, UpdateSeq) ->
-    Tb = channel_subscription_repo:tablename(),
-    Sql =
-        <<"UPDATE ", Tb/binary,
-            " SET view_seq = GREATEST(view_seq, $1) "
-            "WHERE channel_id = $2 AND user_id = $3 AND status = 1">>,
-    case elib_pg:execute(Conn, Sql, [UpdateSeq, ChannelId, AuthorId]) of
-        {ok, _} -> ok;
-        {error, Reason} -> throw({abort_tx, {author_view_advance_failed, Reason}})
-    end.
-
-%% W08：与发布同事务的订阅者未读累加（计划 §6.8：计数/水位变更必须
-%% 与发帖同事务，消除事务外累加窗口）。
--spec increment_all_unread_tx(any(), integer(), integer()) -> ok.
-increment_all_unread_tx(Conn, ChannelId, AuthorId) ->
-    Tb = channel_subscription_repo:tablename(),
-    Sql =
-        <<"UPDATE ", Tb/binary,
-            " SET unread_count = unread_count + 1 "
-            "WHERE channel_id = $1 AND status = 1 AND user_id <> $2">>,
-    case elib_pg:execute(Conn, Sql, [ChannelId, AuthorId]) of
-        {ok, _} -> ok;
-        {error, Reason} -> throw({abort_tx, {unread_increment_failed, Reason}})
     end.
 
 %% ===================================================================
@@ -585,7 +565,23 @@ find_by_custom_id(CustomId) -> channel_repo:find_by_custom_id(CustomId).
 -spec update(integer(), map()) -> {ok, integer()} | {error, any()}.
 update(ChannelId, Data) ->
     %% T7 归档写守卫（P0 收口）：频道设置更新与守卫同事务（原自动提交写）。
-    workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
+    change_channel_authority(ChannelId, {settings, Data}, fun(Conn) ->
+        case maps:is_key(name, Data) orelse maps:is_key(<<"name">>, Data) of
+            true -> ok = msg_journal_channel_cutover:prepare_publication_info_tx(Conn, ChannelId);
+            false -> ok
+        end,
+        AccessTouched = maps:is_key(access_type, Data) orelse maps:is_key(<<"access_type">>, Data),
+        case AccessTouched of
+            true -> ok = msg_journal_channel_cutover:prepare_audience_change_tx(Conn, ChannelId);
+            false -> ok
+        end,
+        case
+            AccessTouched orelse maps:is_key(visibility, Data) orelse
+                maps:is_key(<<"visibility">>, Data)
+        of
+            true -> ok = msg_journal_channel_cutover:prepare_status_change_tx(Conn, ChannelId);
+            false -> ok
+        end,
         channel_repo:update_tx(Conn, ChannelId, encode_update_fields(Data))
     end).
 
@@ -608,9 +604,12 @@ encode_update_fields(Data) ->
 -spec delete(integer()) -> {ok, integer()} | {error, any()}.
 delete(ChannelId) ->
     %% T7 归档写守卫（P0 收口）：频道软删与守卫同事务（原自动提交写）。
-    workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
+    Result = change_channel_authority(ChannelId, delete, fun(Conn) ->
+        ok = msg_journal_channel_cutover:prepare_status_change_tx(Conn, ChannelId),
+        ok = channel_admin_revision:prepare_channel_delete_tx(Conn, ChannelId),
         case channel_repo:delete_tx(Conn, ChannelId) of
-            {ok, _} = Ok ->
+            {ok, Count} = Ok when Count > 0 ->
+                ok = stage_deleted_tx(Conn, ChannelId),
                 %% W04.c（channel-group-ux v2.2 §6.4/J24.b）：同事务置位创建
                 %% 回执删除标识——同键重放不泄露内容、不复活对象；receipt
                 %% 保留已受理事实。无回执行时为合法 no-op。
@@ -619,7 +618,32 @@ delete(ChannelId) ->
             Error ->
                 Error
         end
-    end).
+    end),
+    case Result of
+        {error, {after_commit_failed, Written, Failures}} ->
+            ?WARN_LOG({channel_delete_delivery_deferred, ChannelId, Failures}),
+            Written;
+        Other ->
+            Other
+    end.
+
+-spec stage_deleted_tx(pid(), pos_integer()) -> ok.
+stage_deleted_tx(Conn, ChannelId) ->
+    case channel_subscription_repo:list_by_channel_tx(Conn, ChannelId) of
+        {ok, Rows} ->
+            Uids = lists:usort([Uid || #{<<"user_id">> := Uid} <- Rows, is_integer(Uid), Uid > 0]),
+            Key = <<"channel_deleted:", (integer_to_binary(ChannelId))/binary>>,
+            case
+                msg_s2c_ds:send_tx(
+                    Conn, 0, Uids, <<"channel_deleted">>, #{<<"channel_id">> => ChannelId}, Key
+                )
+            of
+                ok -> ok;
+                {error, StageError} -> throw({abort_tx, StageError})
+            end;
+        {error, QueryError} ->
+            throw({abort_tx, QueryError})
+    end.
 
 %% W04.c：删除事务内标记该频道的创建受理回执（resource_create_receipt）。
 %% 失败即中止事务；mark_deleted_by_resource_tx 对无回执行的旧频道天然
@@ -653,8 +677,9 @@ archive(ChannelId) ->
 -spec archive_with_authz(integer(), fun((any()) -> ok | {error, binary()})) ->
     {ok, non_neg_integer()} | {error, term()}.
 archive_with_authz(ChannelId, Authz) ->
-    workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
+    change_channel_authority(ChannelId, archive, fun(Conn) ->
         ok = abort_on_denied(Authz(Conn)),
+        ok = msg_journal_channel_cutover:prepare_status_change_tx(Conn, ChannelId),
         channel_repo:archive_tx(Conn, ChannelId, elib_dt:now())
     end).
 
@@ -662,10 +687,15 @@ archive_with_authz(ChannelId, Authz) ->
 -spec restore_with_authz(integer(), fun((any()) -> ok | {error, binary()})) ->
     {ok, non_neg_integer()} | {error, term()}.
 restore_with_authz(ChannelId, Authz) ->
-    workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
+    change_channel_authority(ChannelId, restore, fun(Conn) ->
         ok = abort_on_denied(Authz(Conn)),
+        ok = msg_journal_channel_cutover:prepare_status_change_tx(Conn, ChannelId),
         channel_repo:restore_tx(Conn, ChannelId, elib_dt:now())
     end).
+
+change_channel_authority(ChannelId, Key, Mutate) ->
+    Preflight = fun(Conn) -> workspace_guard:ensure_writable_tx(Conn, {channel, ChannelId}) end,
+    workspace_journal_lifecycle:change_channel(ChannelId, Key, {source_first, Preflight}, Mutate).
 
 %% 授权失败 → abort_tx（回滚归档/恢复），并保留「被拒」与「DB 异常」的区别：
 %% 前者是稳定业务拒绝，后者交给 with_tx 归一后由调用方的兜底臂处理。

@@ -8,7 +8,15 @@ receipt nor a durable consumer checkpoint.
 
 %% route_committed/3 是白盒入口：WAL 读回后的 decode 三形态门 + 信封授权
 %% 复核只有本入口可直达（EUnit 形态脸直调；生产链路仍只走 after_append）。
--export([after_append/3, authorized_recipient/4, notify/4, route_committed/3, replay_envelope/3]).
+-export([
+    after_enterprise_append/2,
+    after_append/3,
+    authorized_recipient/4,
+    notify/4,
+    route_committed/3,
+    replay_envelope/3,
+    replay_read_source/5
+]).
 
 %% Event is the canonical event submitted by the trusted producer. Mapping is
 %% the active mapping used for this acceptance, never a value from the client.
@@ -48,6 +56,34 @@ after_append({ok, new, _, _}, _Event, _Mapping) ->
 after_append(_Unconfirmed, _Event, _Mapping) ->
     skipped.
 
+-spec after_enterprise_append(binary(), {binary(), binary(), pos_integer()}) -> term().
+after_enterprise_append(Tenant, {Id, Partition, Seq}) ->
+    case imboy_journal:partition_cutover(Partition, timeout()) of
+        {ok, {ok, #{tenant := Tenant, journal_start_seq := Start, conv_start_seq := Base}}, _} ->
+            case msg_journal_c2c_sequence:map(Seq, Start, Base) of
+                {ok, ConvSeq} ->
+                    case imboy_journal:get_event(Id, timeout()) of
+                        {ok,
+                            {ok,
+                                #{
+                                    event_id := Id,
+                                    partition_key := Partition,
+                                    partition_seq := Seq,
+                                    event_type := <<"message.c2c.accepted">>,
+                                    enterprise_admitted := true
+                                } = Stored},
+                            _} ->
+                            route_committed(Tenant, Stored, ConvSeq);
+                        _ ->
+                            {error, committed_delivery_unavailable}
+                    end;
+                Error ->
+                    Error
+            end;
+        _ ->
+            {error, invalid_delivery_mapping}
+    end.
+
 read_and_route(Tenant, EventId, Event, Seq, ConvSeq) ->
     Expected = Event#{event_type => <<"message.c2c.accepted">>, partition_seq => Seq},
     case imboy_journal:get_event(EventId, timeout()) of
@@ -69,6 +105,13 @@ route_committed(Tenant, Event, ConvSeq) ->
 replay_envelope(Uid, Event, ConvSeq) ->
     deliver_committed({offline, Uid}, Event, ConvSeq).
 
+%% Only the sender named by an already verified read event can use this path.
+%% The ordinary recipient replay and receipt routes are unchanged.
+-spec replay_read_source(pos_integer(), pos_integer(), binary(), map(), pos_integer()) ->
+    {ok, map()} | expired | {error, atom()}.
+replay_read_source(Sender, Reader, MsgId, Event, ConvSeq) ->
+    deliver_committed({read_source, Sender, Reader, MsgId}, Event, ConvSeq).
+
 deliver_committed(
     Destination,
     #{
@@ -78,7 +121,7 @@ deliver_committed(
         producer_id := Producer,
         event_id := EventId,
         idempotency_key := Idem
-    },
+    } = Event,
     ConvSeq
 ) ->
     case msg_journal_c2c_event:decode(Payload) of
@@ -87,7 +130,8 @@ deliver_committed(
                 partition_key => Partition,
                 producer_id => Producer,
                 event_id => EventId,
-                idempotency_key => Idem
+                idempotency_key => Idem,
+                enterprise_admitted => maps:get(enterprise_admitted, Event, false)
             },
             route_shape(Destination, Envelope, ConvSeq, Row);
         _ ->
@@ -103,6 +147,28 @@ deliver_committed(_, _, _) ->
 %% 同一信封授权复核与 notify 出口；e2ee 密文与任何 action 元数据保持排除
 %% （E2EE=属主 TODO，勿放宽）。
 
+route_shape(
+    Destination,
+    #{enterprise_admitted := true} = Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := <<>>,
+        <<"msg_type">> := <<"text">>,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"expire_at">> := null,
+        <<"reply_to_msg_id">> := null,
+        <<"reply_to_from_id">> := null,
+        <<"reply_snippet">> := null,
+        <<"enterprise_attribution">> := #{<<"sender_kind">> := <<"human">>}
+    } = Row
+) ->
+    verified_notify(
+        Destination, Envelope, ConvSeq, Row#{enterprise_admitted => true}, From, To, Id, <<>>
+    );
 %% 形态一：plain text（现状契约，逐键不变）。
 route_shape(
     Destination,
@@ -185,18 +251,9 @@ route_shape(_, _, _, _) ->
     {error, unsupported_committed_delivery}.
 
 verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did) ->
-    ExpectedEventId = iolist_to_binary([
-        <<"c2c:">>,
-        integer_to_binary(From),
-        <<":">>,
-        integer_to_binary(byte_size(Did)),
-        <<":">>,
-        Did,
-        <<":">>,
-        integer_to_binary(byte_size(Id)),
-        <<":">>,
-        Id
-    ]),
+    ExpectedEventId = msg_journal_c2c_event:event_id(#{
+        from_id => From, sender_did => Did, msg_id => Id
+    }),
     case
         maps:get(partition_key, Envelope) =:= msg_journal_writer:c2c_partition_key(From, To) andalso
             maps:get(producer_id, Envelope) =:= integer_to_binary(From) andalso
@@ -209,7 +266,7 @@ verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did) ->
     end.
 
 deliver({online, Tenant}, To, Row, Seq) ->
-    notify(Tenant, To, Row, Seq);
+    notify(Tenant, To, Row, Seq, immediate);
 deliver({offline, To}, To, Row, Seq) ->
     case maps:get(<<"expire_at">>, Row, null) of
         null ->
@@ -220,6 +277,13 @@ deliver({offline, To}, To, Row, Seq) ->
                 false -> expired
             end
     end;
+deliver(
+    {read_source, Sender, Reader, MsgId},
+    Reader,
+    #{<<"from_id">> := Sender, <<"msg_id">> := MsgId} = Row,
+    Seq
+) ->
+    deliver({offline, Reader}, Reader, Row, Seq);
 deliver(_, _, _, _) ->
     {error, committed_delivery_mismatch}.
 
@@ -227,12 +291,15 @@ deliver(_, _, _, _) ->
 %% compensator (msg_journal_backlog_delivery) for journal-projected staging
 %% rows; the envelope contract is identical there.
 notify(Tenant, To, Row, ConvSeq) ->
+    notify(Tenant, To, Row, ConvSeq, backlog).
+
+notify(Tenant, To, Row, ConvSeq, Mode) ->
     Partition = msg_journal_writer:c2c_partition_key(maps:get(<<"from_id">>, Row), To),
     Committed = committed_observed(Partition, ConvSeq),
     case build_envelope(To, Row, ConvSeq, Committed) of
         {ok, Envelope} ->
             Frame = imboy_message_helper:encode_json(Envelope),
-            Members = imboy_syn:list_by_uid(To),
+            Members = pending_routes(Mode, Tenant, To, Row, imboy_syn:list_by_uid(To)),
             lists:foreach(
                 fun({Pid, {_Dtype, Did}}) ->
                     message_ds:offer_journal_c2c(Pid, Tenant, To, Did, Frame)
@@ -243,6 +310,35 @@ notify(Tenant, To, Row, ConvSeq) ->
         Error ->
             Error
     end.
+
+%% Suppress only positive device receipts. Unknown status keeps the original
+%% at-least-once offer and its per-socket authorization checks.
+pending_routes(immediate, _, _, _, Members) ->
+    Members;
+pending_routes(backlog, _, _, _, []) ->
+    [];
+pending_routes(
+    backlog,
+    Tenant,
+    To,
+    #{<<"from_id">> := From, <<"sender_did">> := Sender, <<"msg_id">> := Id},
+    Members
+) when
+    is_integer(From), is_binary(Sender), is_binary(Id)
+->
+    Target = msg_journal_c2c_event:event_id(#{from_id => From, sender_did => Sender, msg_id => Id}),
+    Devices = lists:usort([D || {_, {_, D}} <- Members]),
+    try imboy_journal:confirmed_c2c_devices(Target, Tenant, To, Devices, min(timeout(), 100)) of
+        {ok, Confirmed, _} when is_list(Confirmed) ->
+            [M || {_, {_, D}} = M <- Members, not lists:member(D, Confirmed)];
+        _ ->
+            Members
+    catch
+        error:undef -> Members;
+        exit:_ -> Members
+    end;
+pending_routes(backlog, _, _, _, Members) ->
+    Members.
 
 build_envelope(To, Row, ConvSeq, Committed) ->
     Body = jsone:decode(maps:get(<<"payload_json">>, Row), [{object_format, map}]),
@@ -275,10 +371,45 @@ eligible_body(Body, To, Did, Row) when is_map(Body) ->
         maps:get(<<"e2ee">>, Row, null) =:= null andalso
             maps:get(<<"action">>, Row, <<>>) =:= <<>>,
     MetadataOrdinary andalso
-        (ordinary_text(Body, To, Did) orelse
+        (enterprise_text(Body, Row) orelse ordinary_text(Body, To, Did) orelse
             reply_eligible(Body, To, Did, Row) orelse
             burn_eligible(Body, To, Did, Row));
 eligible_body(_, _, _, _) ->
+    false.
+
+enterprise_text(
+    #{<<"text">> := Text, <<"content">> := Text, <<"origin">> := Origin} = Body,
+    #{
+        enterprise_admitted := true,
+        <<"from_id">> := From,
+        <<"enterprise_attribution">> := #{
+            <<"sender_kind">> := <<"human">>,
+            <<"source_kind">> := Domain,
+            <<"source_id">> := Source
+        }
+    }
+) when
+    map_size(Body) =:= 3, is_binary(Text), byte_size(Text) > 0
+->
+    case {Domain, Origin} of
+        {<<"application">>, #{
+            <<"kind">> := <<"enterprise_application">>,
+            <<"application_id">> := Source,
+            <<"sender_kind">> := <<"human">>,
+            <<"sender_user_id">> := From
+        }} ->
+            true;
+        {<<"integration_system">>, #{
+            <<"kind">> := <<"integration_system">>,
+            <<"integration_system_id">> := Source,
+            <<"sender_kind">> := <<"human">>,
+            <<"sender_user_id">> := From
+        }} ->
+            true;
+        _ ->
+            false
+    end;
+enterprise_text(_, _) ->
     false.
 
 %% Flutter carries the recipient in peer_id and websocket_handler stamps

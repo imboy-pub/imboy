@@ -64,14 +64,14 @@ create_post(Uid, PostVals) ->
                     {error, Reason};
                 Verdict ->
                     create_post_with_verdict(
-                        Uid, Data, Content, AtUids, Verdict
+                        Uid, Data, Content, Verdict
                     )
             end;
         {error, Msg} ->
             {error, Msg}
     end.
 
-create_post_with_verdict(Uid, Data, Content, AtUids, Verdict) ->
+create_post_with_verdict(Uid, Data, Content, Verdict) ->
     case moment_ds:create_post(Uid, Data) of
         {ok, PostId} ->
             case Verdict of
@@ -85,9 +85,6 @@ create_post_with_verdict(Uid, Data, Content, AtUids, Verdict) ->
             end,
             Post = moment_ds:get_post(PostId),
             Payload = post_transfer(Post),
-            _ = moment_logic_notify:notify_post_created(Uid, PostId),
-            %% @提醒：best-effort，失败不阻断发帖（见 notify_at_mentions）
-            _ = notify_at_mentions(Uid, PostId, AtUids, Post),
             {ok, Payload};
         {error, Reason} ->
             {error, normalize_error(Reason, <<"发布动态失败"/utf8>>)}
@@ -132,7 +129,6 @@ delete_post(Uid, PostIdRaw) ->
         true ->
             case moment_ds:delete_post(Uid, PostId) of
                 ok ->
-                    _ = moment_logic_notify:notify_post_deleted(Uid, PostId, Uid),
                     ok;
                 {error, no_permission} ->
                     {error, <<"无权限删除该动态"/utf8>>};
@@ -230,11 +226,6 @@ add_comment(Uid, PostIdRaw, ContentRaw, ReplyToUidRaw) ->
             case moment_ds:add_comment(Uid, PostId, Content, ReplyToUid) of
                 {ok, CommentId} ->
                     Comment = moment_ds:find_comment_by_id(CommentId),
-                    Post = moment_ds:get_post(PostId),
-                    AuthorUid = maps:get(<<"author_uid">>, Post, 0),
-                    _ = moment_logic_notify:notify_post_commented(
-                        Uid, PostId, CommentId, AuthorUid
-                    ),
                     {ok, comment_transfer(Comment)};
                 {error, forbidden} ->
                     {error, <<"无权限查看该动态"/utf8>>};
@@ -376,9 +367,7 @@ admin_delete_post(AdmUid, PostIdRaw, ReasonRaw) ->
         false ->
             {error, <<"动态不存在"/utf8>>};
         true ->
-            Post = moment_ds:get_post_any(PostId),
-            AuthorUid = maps:get(<<"author_uid">>, Post, 0),
-            case moment_ds:delete_post_by_admin(PostId) of
+            case moment_ds:delete_post_by_admin(PostId, AdmUid) of
                 ok ->
                     _ = audit_admin_action(
                         AdmUid,
@@ -386,7 +375,6 @@ admin_delete_post(AdmUid, PostIdRaw, ReasonRaw) ->
                         PostId,
                         #{<<"reason">> => Reason}
                     ),
-                    _ = moment_logic_notify:notify_post_deleted(AuthorUid, PostId, AdmUid),
                     ok;
                 {error, not_found} ->
                     {error, <<"动态不存在"/utf8>>};
@@ -445,11 +433,8 @@ admin_resolve_report(AdmUid, ReportIdRaw, Result, NoteRaw) ->
 maybe_delete_post_on_violation(_AdmUid, _PostId, Result) when Result =/= 2 ->
     ok;
 maybe_delete_post_on_violation(AdmUid, PostId, 2) ->
-    Post = moment_ds:get_post_any(PostId),
-    AuthorUid = maps:get(<<"author_uid">>, Post, 0),
-    case moment_ds:delete_post_by_admin(PostId) of
+    case moment_ds:delete_post_by_admin(PostId, AdmUid) of
         ok ->
-            _ = moment_logic_notify:notify_post_deleted(AuthorUid, PostId, AdmUid),
             ok;
         _ ->
             ok
@@ -827,22 +812,6 @@ decode_location(Value) ->
         Map when is_map(Map) -> Map;
         _ -> null
     end.
-
-%% @doc @提醒通知：排除作者本人 + 按可见性 ACL 过滤（被提醒者须能看到该帖），
-%% best-effort（notify glue 内部 catch），失败不阻断发帖。Post 非 map（读回失败）时跳过。
--spec notify_at_mentions(integer(), integer(), [integer()], map() | term()) -> ok.
-notify_at_mentions(_AuthorUid, _PostId, [], _Post) ->
-    ok;
-notify_at_mentions(AuthorUid, PostId, AtUids, Post) when is_map(Post) ->
-    Recipients = [
-        U
-     || U <- AtUids,
-        U =/= AuthorUid,
-        moment_ds:can_view_post(U, Post)
-    ],
-    moment_logic_notify:notify_post_at(AuthorUid, PostId, Recipients);
-notify_at_mentions(_AuthorUid, _PostId, _AtUids, _Post) ->
-    ok.
 
 -spec parse_bool(term(), boolean()) -> boolean().
 parse_bool(true, _Default) ->

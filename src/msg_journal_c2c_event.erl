@@ -1,7 +1,7 @@
 -module(msg_journal_c2c_event).
 -moduledoc "Versioned canonical C2C event encoder for the Journal acceptance boundary.".
 
--export([encode/1, decode/1, same_request/2]).
+-export([event_id/1, encode/1, decode/1, same_request/2]).
 
 -define(SCHEMA_VERSION, 1).
 
@@ -28,7 +28,12 @@ encode(Context) when is_map(Context) ->
                 <<"reply_to_from_id">> => maps:get(reply_to_from_id, Context, null),
                 <<"reply_snippet">> => maps:get(reply_snippet, Context, null)
             },
-            try jsone:encode(Payload) of
+            Envelope =
+                case maps:find(enterprise_attribution, Context) of
+                    {ok, Attribution} -> Payload#{<<"enterprise_attribution">> => Attribution};
+                    error -> Payload
+                end,
+            try jsone:encode(Envelope) of
                 Encoded when is_binary(Encoded) ->
                     {ok, #{
                         event_id => event_id(Context),
@@ -47,7 +52,8 @@ encode(Context) when is_map(Context) ->
             catch
                 Class:Reason -> {error, {event_encoding_failed, Class, Reason}}
             end;
-        {error, _} = Error -> Error
+        {error, _} = Error ->
+            Error
     end;
 encode(_) ->
     {error, invalid_c2c_event_context}.
@@ -85,7 +91,8 @@ request_fields(Binary) ->
         {ok, Payload} ->
             Fields = maps:without([<<"server_ts">>, <<"accepted_at">>, <<"expire_at">>], Payload),
             case maps:get(<<"expire_at">>, Payload, null) of
-                null -> {ok, {Fields, null}};
+                null ->
+                    {ok, {Fields, null}};
                 Expires ->
                     Start = elib_dt:rfc3339_to(maps:get(<<"accepted_at">>, Payload), nanosecond),
                     End = elib_dt:rfc3339_to(Expires, nanosecond),
@@ -94,14 +101,21 @@ request_fields(Binary) ->
                         false -> error
                     end
             end;
-        {error, _} -> error
+        {error, _} ->
+            error
     end.
 
 validate_decoded(Payload) ->
     Required = [
-        <<"from_id">>, <<"to_id">>, <<"msg_id">>, <<"msg_type">>,
-        <<"action">>, <<"payload_json">>, <<"created_at">>,
-        <<"server_ts">>, <<"accepted_at">>
+        <<"from_id">>,
+        <<"to_id">>,
+        <<"msg_id">>,
+        <<"msg_type">>,
+        <<"action">>,
+        <<"payload_json">>,
+        <<"created_at">>,
+        <<"server_ts">>,
+        <<"accepted_at">>
     ],
     BinaryFields = Required -- [<<"from_id">>, <<"to_id">>],
     case validate_fields(Payload, Required, BinaryFields) of
@@ -110,29 +124,38 @@ validate_decoded(Payload) ->
         {error, invalid_type} ->
             {error, invalid_c2c_event_payload};
         ok ->
-            validate_payload_values(Payload)
+            validate_attribution(
+                maps:find(<<"enterprise_attribution">>, Payload),
+                maps:get(<<"sender_did">>, Payload, <<>>),
+                validate_payload_values(Payload)
+            )
     end.
 
 validate_payload_values(Payload) ->
-    validate_common({
-        maps:get(<<"from_id">>, Payload),
-        maps:get(<<"to_id">>, Payload),
-        maps:get(<<"msg_id">>, Payload),
-        maps:get(<<"sender_did">>, Payload, <<>>),
-        maps:get(<<"e2ee">>, Payload, null),
-        maps:get(<<"expire_at">>, Payload, null),
-        maps:get(<<"reply_to_msg_id">>, Payload, null),
-        maps:get(<<"reply_to_from_id">>, Payload, null),
-        maps:get(<<"reply_snippet">>, Payload, null)
-    }, invalid_c2c_event_payload).
+    validate_common(
+        {
+            maps:get(<<"from_id">>, Payload),
+            maps:get(<<"to_id">>, Payload),
+            maps:get(<<"msg_id">>, Payload),
+            maps:get(<<"sender_did">>, Payload, <<>>),
+            maps:get(<<"e2ee">>, Payload, null),
+            maps:get(<<"expire_at">>, Payload, null),
+            maps:get(<<"reply_to_msg_id">>, Payload, null),
+            maps:get(<<"reply_to_from_id">>, Payload, null),
+            maps:get(<<"reply_snippet">>, Payload, null)
+        },
+        invalid_c2c_event_payload
+    ).
 
 validate_fields(Map, RequiredKeys, BinaryKeys) ->
     Missing = [
-        Key || Key <- RequiredKeys,
+        Key
+     || Key <- RequiredKeys,
         not maps:is_key(Key, Map)
     ],
     Invalid = [
-        Key || Key <- BinaryKeys,
+        Key
+     || Key <- BinaryKeys,
         not is_binary(maps:get(Key, Map, undefined))
     ],
     case {Missing, Invalid} of
@@ -141,21 +164,26 @@ validate_fields(Map, RequiredKeys, BinaryKeys) ->
         {[], []} -> ok
     end.
 
-validate_common({
-    From, To, MsgId, SenderDid, E2EE, ExpireAt, ReplyMsgId, ReplyFromId, ReplySnippet
-}, Error) ->
+validate_common(
+    {
+        From, To, MsgId, SenderDid, E2EE, ExpireAt, ReplyMsgId, ReplyFromId, ReplySnippet
+    },
+    Error
+) ->
     OptionalValid =
         is_binary(SenderDid) andalso
-        (E2EE =:= null orelse is_map(E2EE)) andalso
-        (ExpireAt =:= null orelse is_binary(ExpireAt)) andalso
-        (ReplyMsgId =:= null orelse
-            (is_binary(ReplyMsgId) andalso byte_size(ReplyMsgId) > 0)) andalso
-        (ReplyFromId =:= null orelse
-            (is_integer(ReplyFromId) andalso ReplyFromId > 0)) andalso
-        (ReplySnippet =:= null orelse is_binary(ReplySnippet)),
-    case is_integer(From) andalso From > 0 andalso
-         is_integer(To) andalso To > 0 andalso From =/= To andalso
-         is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso OptionalValid of
+            (E2EE =:= null orelse is_map(E2EE)) andalso
+            (ExpireAt =:= null orelse is_binary(ExpireAt)) andalso
+            (ReplyMsgId =:= null orelse
+                (is_binary(ReplyMsgId) andalso byte_size(ReplyMsgId) > 0)) andalso
+            (ReplyFromId =:= null orelse
+                (is_integer(ReplyFromId) andalso ReplyFromId > 0)) andalso
+            (ReplySnippet =:= null orelse is_binary(ReplySnippet)),
+    case
+        is_integer(From) andalso From > 0 andalso
+            is_integer(To) andalso To > 0 andalso From =/= To andalso
+            is_binary(MsgId) andalso byte_size(MsgId) > 0 andalso OptionalValid
+    of
         true -> ok;
         false -> {error, Error}
     end.
@@ -165,15 +193,29 @@ event_id(Context) ->
     SenderDid = maps:get(sender_did, Context, <<>>),
     MsgId = maps:get(msg_id, Context),
     iolist_to_binary([
-        <<"c2c:">>, From, <<":">>,
-        integer_to_binary(byte_size(SenderDid)), <<":">>, SenderDid, <<":">>,
-        integer_to_binary(byte_size(MsgId)), <<":">>, MsgId
+        <<"c2c:">>,
+        From,
+        <<":">>,
+        integer_to_binary(byte_size(SenderDid)),
+        <<":">>,
+        SenderDid,
+        <<":">>,
+        integer_to_binary(byte_size(MsgId)),
+        <<":">>,
+        MsgId
     ]).
 
 validate(Context) ->
     Required = [
-        msg_id, from_id, to_id, msg_type, action, payload_json,
-        created_at, server_ts, accepted_at
+        msg_id,
+        from_id,
+        to_id,
+        msg_type,
+        action,
+        payload_json,
+        created_at,
+        server_ts,
+        accepted_at
     ],
     BinaryFields = Required -- [from_id, to_id],
     case validate_fields(Context, Required, BinaryFields) of
@@ -182,18 +224,56 @@ validate(Context) ->
         {error, invalid_type} ->
             {error, invalid_c2c_event_field};
         ok ->
-            validate_values(Context)
+            validate_attribution(
+                maps:find(enterprise_attribution, Context),
+                maps:get(sender_did, Context, <<>>),
+                validate_values(Context)
+            )
     end.
 
+validate_attribution(_, _, {error, _} = Error) ->
+    Error;
+validate_attribution(error, _, ok) ->
+    ok;
+validate_attribution(
+    {ok,
+        #{
+            <<"organization_id">> := Org,
+            <<"source_kind">> := Domain,
+            <<"source_id">> := Source,
+            <<"sender_kind">> := Kind,
+            <<"row_id">> := Row
+        } = Attribution},
+    <<>>,
+    ok
+) when
+    map_size(Attribution) =:= 5,
+    is_integer(Org),
+    Org > 0,
+    is_integer(Source),
+    Source > 0,
+    is_integer(Row),
+    Row > 0,
+    (Domain =:= <<"application">> andalso (Kind =:= <<"application">> orelse Kind =:= <<"human">>)) orelse
+        (Domain =:= <<"integration_system">> andalso
+            (Kind =:= <<"system">> orelse Kind =:= <<"human">>))
+->
+    ok;
+validate_attribution(_, _, ok) ->
+    {error, invalid_enterprise_attribution}.
+
 validate_values(Context) ->
-    validate_common({
-        maps:get(from_id, Context),
-        maps:get(to_id, Context),
-        maps:get(msg_id, Context),
-        maps:get(sender_did, Context, <<>>),
-        maps:get(e2ee, Context, null),
-        maps:get(expire_at, Context, null),
-        maps:get(reply_to_msg_id, Context, null),
-        maps:get(reply_to_from_id, Context, null),
-        maps:get(reply_snippet, Context, null)
-    }, invalid_c2c_event_field).
+    validate_common(
+        {
+            maps:get(from_id, Context),
+            maps:get(to_id, Context),
+            maps:get(msg_id, Context),
+            maps:get(sender_did, Context, <<>>),
+            maps:get(e2ee, Context, null),
+            maps:get(expire_at, Context, null),
+            maps:get(reply_to_msg_id, Context, null),
+            maps:get(reply_to_from_id, Context, null),
+            maps:get(reply_snippet, Context, null)
+        },
+        invalid_c2c_event_field
+    ).

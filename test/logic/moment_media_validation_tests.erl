@@ -53,8 +53,7 @@ valid_image_video_and_json_array_remain_supported_test_() ->
                     {'get_post', 1, fun(555) ->
                         #{<<"id">> => 555, <<"author_uid">> => 1001, <<"status">> => 1}
                     end}
-                ]},
-                {moment_logic_notify, [{'notify_post_created', 2, fun(1001, 555) -> ok end}]}
+                ]}
             ],
             fun() ->
                 ?assertMatch(

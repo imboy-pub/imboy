@@ -5,7 +5,15 @@
 %%%
 %% Internal persistence detail for the channel_content domain.
 
--export([tablename/0]).
+-export([
+    exists_for_role_tx/2,
+    feed_owner_tx/3,
+    feed_status_tx/2,
+    mark_feed_owned_tx/2,
+    set_feed_status_context_tx/2
+]).
+-export([lock_feed_parent_tx/2, workspace_owned_feeds_tx/2, set_workspace_feed_status_context_tx/2]).
+-export([tablename/0, owned_feed_ids_after/2]).
 -export([add/1]).
 -export([add/2]).
 -export([find_by_id/2]).
@@ -459,6 +467,92 @@ update_tx(Conn, ChannelId, Data) ->
     {Sql, Params} = elib_pg_sql:update(Tb, UpdateData, <<"id = $1">>, [ChannelId]),
     elib_pg:execute_count(Conn, Sql, Params).
 
+-spec feed_owner_tx(pid(), pos_integer(), read | lock) -> {ok, [map()]} | {error, term()}.
+feed_owner_tx(Conn, Channel, Mode) ->
+    Query = <<"SELECT journal_feed_owned FROM public.channel WHERE id=$1">>,
+    Sql =
+        case Mode of
+            read -> Query;
+            lock -> <<Query/binary, " FOR UPDATE">>
+        end,
+    elib_pg:query(Conn, Sql, [Channel]).
+
+-spec owned_feed_ids_after(non_neg_integer(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+owned_feed_ids_after(After, Limit) ->
+    elib_pg:query(
+        <<
+            "SELECT id FROM public.channel WHERE journal_feed_owned AND status=1 "
+            "AND id>$1 ORDER BY id LIMIT $2"
+        >>,
+        [After, Limit]
+    ).
+
+-spec feed_status_tx(pid(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+feed_status_tx(Conn, Channel) ->
+    Sql =
+        <<"SELECT CASE WHEN c.status=1 AND (c.scope='personal' OR ",
+            "(c.scope='workspace' AND w.status='active')) THEN 1 ELSE 0 END AS status,",
+            "c.scope,c.visibility,c.access_type,w.organization_id,c.workspace_id ",
+            "FROM public.channel c LEFT JOIN public.workspace w ON w.id=c.workspace_id WHERE c.id=$1">>,
+    elib_pg:query(Conn, Sql, [Channel]).
+
+lock_feed_parent_tx(Conn, Channel) ->
+    OrgSql =
+        <<"SELECT o.id FROM public.channel c JOIN public.workspace w ON w.id=c.workspace_id ",
+            "JOIN public.organization o ON o.id=w.organization_id ",
+            "WHERE c.id=$1 AND c.scope='workspace' FOR UPDATE OF o">>,
+    case elib_pg:query(Conn, OrgSql, [Channel]) of
+        {ok, _} -> lock_feed_workspace_tx(Conn, Channel);
+        {error, _} = Error -> Error
+    end.
+
+lock_feed_workspace_tx(Conn, Channel) ->
+    %% Advance the row version without invoking the existing status mutation guards.
+    Sql =
+        <<"UPDATE public.workspace w SET version=w.version FROM public.channel c ",
+            "WHERE w.id=c.workspace_id AND c.id=$1 AND c.scope='workspace' ",
+            "RETURNING w.id,w.organization_id">>,
+    elib_pg:query(Conn, Sql, [Channel]).
+
+workspace_owned_feeds_tx(Conn, Workspace) ->
+    Sql =
+        <<"SELECT c.id FROM public.workspace w JOIN public.channel c ON c.workspace_id=w.id ",
+            "WHERE w.id=$1 AND c.scope='workspace' AND c.journal_feed_owned ORDER BY c.id FOR UPDATE OF w">>,
+    elib_pg:query(Conn, Sql, [Workspace]).
+
+set_workspace_feed_status_context_tx(Conn, Workspace) ->
+    set_feed_context_tx(Conn, <<"imboy.workspace_feed_status_change">>, Workspace).
+
+-spec set_feed_status_context_tx(pid(), pos_integer()) -> ok | {error, term()}.
+set_feed_status_context_tx(Conn, Channel) ->
+    set_feed_context_tx(Conn, <<"imboy.channel_feed_status_change">>, Channel).
+
+set_feed_context_tx(Conn, Setting, Resource) ->
+    Sql = <<"SELECT set_config($1,$2,true) AS resource">>,
+    Id = integer_to_binary(Resource),
+    case elib_pg:query(Conn, Sql, [Setting, Id]) of
+        {ok, [#{<<"resource">> := Id}]} -> ok;
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_channel_feed_status_context}
+    end.
+
+-spec mark_feed_owned_tx(pid(), pos_integer()) -> {ok, non_neg_integer()} | {error, term()}.
+mark_feed_owned_tx(Conn, Channel) ->
+    Sql =
+        <<"UPDATE public.channel SET journal_feed_owned=true WHERE id=$1 AND NOT journal_feed_owned">>,
+    elib_pg:execute_count(Conn, Sql, [Channel]).
+
+-spec exists_for_role_tx(pid(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+exists_for_role_tx(Conn, ChannelId) ->
+    Tb = tablename(),
+    Sql = <<"SELECT status FROM ", Tb/binary, " WHERE id = $1">>,
+    case elib_pg:query(Conn, Sql, [ChannelId]) of
+        {ok, []} -> {ok, false};
+        {ok, [#{<<"status">> := Status}]} when is_integer(Status) -> {ok, Status >= 0};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_channel_lifecycle}
+    end.
+
 %% @doc 删除频道（软删除）
 %% @param ChannelId 频道ID
 %% @return {ok, Count} | {error, Reason}
@@ -473,7 +567,9 @@ delete_tx(Conn, ChannelId) ->
         micro_community_binding_repo:guard_channel_tx(Conn, ChannelId)
     ),
     Tb = tablename(),
-    {Sql, Params} = elib_pg_sql:update(Tb, #{status => -1}, <<"id = $1">>, [ChannelId]),
+    {Sql, Params} = elib_pg_sql:update(Tb, #{status => -1}, <<"id = $1 AND status <> -1">>, [
+        ChannelId
+    ]),
     elib_pg:execute_count(Conn, Sql, Params).
 
 %% @doc 事务内归档频道（GZAPP-02/G4：复用 status 软删列语义——

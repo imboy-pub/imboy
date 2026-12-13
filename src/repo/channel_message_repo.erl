@@ -1,5 +1,9 @@
 -module(channel_message_repo).
 -export([update_checked_tx/4, delete_checked_tx/3]).
+-export([feed_message_origin/4]).
+-export([
+    project_feed_tx/6, allocate_update_seq_tx/2, advance_author_view_tx/4, increment_all_unread_tx/3
+]).
 %%%
 % channel_message_repo 是 channel_message repository 缩写
 % 频道消息数据仓库层
@@ -172,6 +176,45 @@ find_by_id(MessageId) ->
         {error, Reason} -> {error, Reason}
     end.
 
+%% Include removed rows: the target identity remains immutable after removal.
+-spec feed_message_origin(pos_integer(), pos_integer(), binary(), binary()) ->
+    {ok, map()} | {error, term()}.
+feed_message_origin(Channel, Message, Consumer, Partition) ->
+    Sql =
+        <<"SELECT m.author_id, floor(extract(epoch FROM m.created_at)*1000)::bigint AS created_at_ms, ",
+            "m.status,m.revoked,coalesce(p.last_partition_seq,0) AS projected_seq ",
+            "FROM public.channel_message m LEFT JOIN public.msg_journal_projector_checkpoint p ",
+            "ON p.consumer_id=$3 AND p.partition_key=$4 WHERE m.channel_id=$1 AND m.id=$2">>,
+    case elib_pg:query(Sql, [Channel, Message, Consumer, Partition]) of
+        {ok, [
+            #{
+                <<"author_id">> := Actor,
+                <<"created_at_ms">> := Created,
+                <<"status">> := Status,
+                <<"revoked">> := Revoked,
+                <<"projected_seq">> := Position
+            }
+        ]} when
+            is_integer(Actor), Actor > 0, is_integer(Created), Created > 0
+        ->
+            {ok, #{
+                author => Actor,
+                created_at_ms => Created,
+                state => feed_origin_state(Status, Revoked),
+                position => Position
+            }};
+        {ok, []} ->
+            {error, channel_feed_message_origin_missing};
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, invalid_channel_feed_message_origin}
+    end.
+
+feed_origin_state(1, false) -> active;
+feed_origin_state(1, true) -> revoked;
+feed_origin_state(_, _) -> deleted.
+
 %% @doc 分页获取频道消息
 %% @param ChannelId 频道ID
 %% @param Cursor 游标（上一页最后一条消息的时间戳），0 表示获取最新
@@ -260,24 +303,30 @@ update_checked_tx(Conn, MessageId, Data, Expected) ->
         maps:get(<<"moderation_version">>, Expected, <<>>)
     ],
     {Sql, Params} = elib_pg_sql:update(tablename(), versioned_update(Data), Where, Values),
-    elib_pg:execute_count(Conn, Sql, Params).
+    updated_channel(Conn, iolist_to_binary([Sql, <<" RETURNING channel_id">>]), Params).
 
 delete_checked_tx(Conn, MessageId, #{content := Content, version := Version}) ->
-    {Sql, Params} = elib_pg_sql:update(
-        tablename(),
-        #{status => -1},
+    delete_where_tx(
+        Conn,
         <<"id = $1 AND content = $2 AND moderation_version = $3 AND status = 1">>,
         [MessageId, Content, Version]
-    ),
-    elib_pg:execute_count(Conn, Sql, Params);
+    );
 delete_checked_tx(Conn, MessageId, Content) ->
-    {Sql, Params} = elib_pg_sql:update(
-        tablename(),
-        #{status => -1},
-        <<"id = $1 AND content = $2 AND status = 1">>,
-        [MessageId, Content]
-    ),
-    elib_pg:execute_count(Conn, Sql, Params).
+    delete_where_tx(Conn, <<"id = $1 AND content = $2 AND status = 1">>, [MessageId, Content]).
+
+delete_where_tx(Conn, Predicate, Params) ->
+    Table = tablename(),
+    Sql =
+        <<"UPDATE ", Table/binary, " SET status = -1 WHERE ", Predicate/binary,
+            " RETURNING channel_id">>,
+    updated_channel(Conn, Sql, Params).
+
+updated_channel(Conn, Sql, Params) ->
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, [#{<<"channel_id">> := ChannelId}]} -> {ok, [ChannelId]};
+        {ok, []} -> {ok, []};
+        {error, _} = Error -> Error
+    end.
 
 versioned_update(Data) ->
     case maps:is_key(content, Data) orelse maps:is_key(<<"content">>, Data) of
@@ -303,11 +352,9 @@ delete(MessageId) ->
     elib_pg:update(Tb, #{status => -1}, <<"id = $1">>, [MessageId]).
 
 %% @doc 事务内软删频道消息（归档写守卫同事务）
--spec delete_tx(any(), integer()) -> {ok, non_neg_integer()} | {error, any()}.
+-spec delete_tx(pid(), integer()) -> {ok, [pos_integer()]} | {error, term()}.
 delete_tx(Conn, MessageId) ->
-    Tb = tablename(),
-    {Sql, Params} = elib_pg_sql:update(Tb, #{status => -1}, <<"id = $1">>, [MessageId]),
-    elib_pg:execute_count(Conn, Sql, Params).
+    delete_where_tx(Conn, <<"id = $1 AND status <> -1">>, [MessageId]).
 
 %% @doc 撤回消息（幂等）
 %% @param MessageId 消息ID
@@ -324,14 +371,98 @@ revoke(MessageId, RevokedBy, RevokedAt) ->
 
 %% @doc 事务内撤回频道消息（归档写守卫同事务）
 -spec revoke_tx(any(), integer(), integer(), binary()) ->
-    {ok, non_neg_integer()} | {error, any()}.
+    {ok, [pos_integer()]} | {error, any()}.
 revoke_tx(Conn, MessageId, RevokedBy, RevokedAt) ->
     Tb = tablename(),
     Sql =
         <<"UPDATE ", Tb/binary,
             " SET revoked = true, revoked_by = $2, revoked_at = $3, updated_at = $3 "
-            "WHERE id = $1 AND status = 1 AND revoked = false">>,
-    elib_pg:execute_count(Conn, Sql, [MessageId, RevokedBy, RevokedAt]).
+            "WHERE id = $1 AND status = 1 AND revoked = false RETURNING channel_id">>,
+    updated_channel(Conn, Sql, [MessageId, RevokedBy, RevokedAt]).
+
+%% The caller owns the ordered projector transaction and persists its
+%% checkpoint in the same transaction as these changes.
+-spec project_feed_tx(pid(), pos_integer(), pos_integer(), pos_integer(), binary(), map()) ->
+    ok | already_projected.
+project_feed_tx(
+    Conn,
+    Channel,
+    Message,
+    Actor,
+    At,
+    #{
+        <<"kind">> := <<"publish">>,
+        <<"content">> := Content,
+        <<"msg_type">> := MsgType,
+        <<"message_payload">> := Body,
+        <<"author_name">> := Name,
+        <<"author_avatar">> := Avatar
+    } = Event
+) when is_binary(Content), is_binary(MsgType), is_map(Body), is_binary(Name), is_binary(Avatar) ->
+    Digest = crypto:hash(
+        sha256,
+        term_to_binary({Channel, Message, Actor, At, Event}, [deterministic, {minor_version, 2}])
+    ),
+    Row = #{
+        id => Message,
+        channel_id => Channel,
+        author_id => Actor,
+        author_name => Name,
+        author_avatar => Avatar,
+        content => Content,
+        msg_type => MsgType,
+        payload => jsone:encode(Body, [native_utf8]),
+        created_at => At,
+        updated_at => At,
+        journal_publish_sha256 => Digest,
+        request_id => maps:get(<<"client_request_id">>, Event, null)
+    },
+    project_publish_row(Conn, Channel, Message, Actor, Digest, Row);
+project_feed_tx(Conn, Channel, Message, _Actor, At, #{
+    <<"kind">> := <<"edit">>, <<"content">> := Content, <<"revision">> := Revision
+}) when is_binary(Content), is_binary(Revision), byte_size(Revision) =:= 32 ->
+    Sql =
+        <<"UPDATE public.channel_message SET content=$3, edited_at=$4, updated_at=$4, ",
+            "moderation_version=$5 WHERE channel_id=$1 AND id=$2 AND status=1 AND revoked=false">>,
+    require_feed_write(elib_pg:execute_count(Conn, Sql, [Channel, Message, Content, At, Revision]));
+project_feed_tx(Conn, Channel, Message, Actor, At, #{<<"kind">> := <<"revoke">>}) ->
+    Sql =
+        <<"UPDATE public.channel_message SET revoked=true, revoked_by=$3, revoked_at=$4, ",
+            "updated_at=$4 WHERE channel_id=$1 AND id=$2 AND status=1 AND revoked=false">>,
+    require_feed_write(elib_pg:execute_count(Conn, Sql, [Channel, Message, Actor, At]));
+project_feed_tx(Conn, Channel, Message, _Actor, At, #{<<"kind">> := <<"delete">>}) ->
+    Sql =
+        <<"UPDATE public.channel_message SET status=-1, updated_at=$3 ",
+            "WHERE channel_id=$1 AND id=$2 AND status<>-1">>,
+    require_feed_write(elib_pg:execute_count(Conn, Sql, [Channel, Message, At]));
+project_feed_tx(_, _, _, _, _, _) ->
+    elib_pg:abort({rollback, invalid_channel_feed_operation}).
+
+project_publish_row(Conn, Channel, Message, Actor, Digest, Row) ->
+    Sql = <<"SELECT journal_publish_sha256 FROM public.channel_message WHERE id=$1 FOR UPDATE">>,
+    case elib_pg:query(Conn, Sql, [Message]) of
+        {ok, []} ->
+            Seq =
+                case allocate_update_seq_tx(Conn, Channel) of
+                    {ok, Value} ->
+                        Value;
+                    {error, Reason} ->
+                        elib_pg:abort({rollback, {channel_publish_sequence_failed, Reason}})
+                end,
+            {Insert, Params} = elib_pg_sql:insert(tablename(), Row#{update_seq => Seq}),
+            require_feed_write(elib_pg:execute_count(Conn, Insert, Params)),
+            ok = increment_all_unread_tx(Conn, Channel, Actor),
+            advance_author_view_tx(Conn, Channel, Actor, Seq);
+        {ok, [#{<<"journal_publish_sha256">> := Digest}]} ->
+            already_projected;
+        {ok, _} ->
+            elib_pg:abort({rollback, channel_publish_projection_conflict});
+        {error, Reason} ->
+            elib_pg:abort({rollback, {channel_publish_projection_lookup_failed, Reason}})
+    end.
+
+require_feed_write({ok, 1}) -> ok;
+require_feed_write(Result) -> elib_pg:abort({rollback, {channel_feed_projection_failed, Result}}).
 
 %% @doc 增加阅读量
 -spec increment_view_count(integer()) -> {ok, non_neg_integer()} | {error, any()}.
@@ -343,3 +474,45 @@ increment_view_count(MessageId) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% W08：发布事务内取每频道下一个发布序号（channel 行锁串行化并发发帖）。
+-spec allocate_update_seq_tx(any(), integer()) -> {ok, integer()} | {error, any()}.
+allocate_update_seq_tx(Conn, ChannelId) ->
+    Sql =
+        <<
+            "UPDATE channel SET publish_seq = publish_seq + 1 "
+            "WHERE id = $1 RETURNING publish_seq"
+        >>,
+    case elib_pg:query(Conn, Sql, [ChannelId]) of
+        {ok, [#{<<"publish_seq">> := Seq}]} when is_integer(Seq) -> {ok, Seq};
+        {ok, [#{<<"publish_seq">> := Seq}]} -> {ok, elib_cnv:safe_to_integer(Seq)};
+        {ok, []} -> {error, channel_not_found};
+        {error, _} = Err -> Err
+    end.
+
+%% W08：作者自己的新发布不计其未查看——同事务推进其激活订阅 view_seq。
+-spec advance_author_view_tx(any(), integer(), integer(), integer()) -> ok.
+advance_author_view_tx(Conn, ChannelId, AuthorId, UpdateSeq) ->
+    Tb = channel_subscription_repo:tablename(),
+    Sql =
+        <<"UPDATE ", Tb/binary,
+            " SET view_seq = GREATEST(view_seq, $1) "
+            "WHERE channel_id = $2 AND user_id = $3 AND status = 1">>,
+    case elib_pg:execute(Conn, Sql, [UpdateSeq, ChannelId, AuthorId]) of
+        {ok, _} -> ok;
+        {error, Reason} -> throw({abort_tx, {author_view_advance_failed, Reason}})
+    end.
+
+%% W08：与发布同事务的订阅者未读累加（计划 §6.8：计数/水位变更必须
+%% 与发帖同事务，消除事务外累加窗口）。
+-spec increment_all_unread_tx(any(), integer(), integer()) -> ok.
+increment_all_unread_tx(Conn, ChannelId, AuthorId) ->
+    Tb = channel_subscription_repo:tablename(),
+    Sql =
+        <<"UPDATE ", Tb/binary,
+            " SET unread_count = unread_count + 1 "
+            "WHERE channel_id = $1 AND status = 1 AND user_id <> $2">>,
+    case elib_pg:execute(Conn, Sql, [ChannelId, AuthorId]) of
+        {ok, _} -> ok;
+        {error, Reason} -> throw({abort_tx, {unread_increment_failed, Reason}})
+    end.

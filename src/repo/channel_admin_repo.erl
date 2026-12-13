@@ -6,6 +6,7 @@
 
 -export([tablename/0]).
 -export([find_tx/3, get_role_tx/3]).
+-export([role_snapshot_tx/3, posting_users_tx/2]).
 -export([add/1]).
 -export([add/2]).
 -export([find/2]).
@@ -31,6 +32,31 @@
 -spec tablename() -> binary().
 tablename() ->
     elib_pg_sql:public_tablename(<<"channel_admin">>).
+
+-spec posting_users_tx(pid(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+posting_users_tx(Conn, Channel) ->
+    Sql =
+        <<"SELECT user_id FROM public.channel_admin WHERE channel_id=$1 AND role BETWEEN 1 AND 3 ",
+            "UNION SELECT creator_uid AS user_id FROM public.channel WHERE id=$1 ORDER BY user_id">>,
+    elib_pg:query(Conn, Sql, [Channel]).
+
+-spec role_snapshot_tx(pid(), pos_integer(), pos_integer()) -> {ok, 0..3} | {error, term()}.
+role_snapshot_tx(Conn, ChannelId, Uid) ->
+    Tb = tablename(),
+    Parent = organization_resource_access_repo:workspace_predicate_sql(
+        <<"c.workspace_id">>, <<"$2">>
+    ),
+    Sql =
+        <<"SELECT CASE WHEN c.scope='workspace' AND NOT ", Parent/binary,
+            " THEN 0 ELSE coalesce(a.role,CASE WHEN c.creator_uid=$2 THEN 3 ELSE 0 END) END AS role ",
+            "FROM public.channel c LEFT JOIN ", Tb/binary,
+            " a ON a.channel_id=c.id AND a.user_id=$2 ", "WHERE c.id=$1">>,
+    case elib_pg:query(Conn, Sql, [ChannelId, Uid]) of
+        {ok, []} -> {ok, 0};
+        {ok, [#{<<"role">> := Role}]} when is_integer(Role), Role >= 0, Role =< 3 -> {ok, Role};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_channel_admin_role}
+    end.
 
 %% @doc 添加管理员
 -spec add(map()) -> {ok, integer()} | {error, term()}.
@@ -59,12 +85,15 @@ add(Conn, Data) ->
 %% @doc 查找管理员记录
 -spec find(integer(), integer()) -> map() | #{}.
 find(ChannelId, Uid) ->
+    case lookup_admin(ChannelId, Uid) of
+        {ok, Row} -> Row;
+        {error, _} -> #{}
+    end.
+
+lookup_admin(ChannelId, Uid) ->
     Tb = tablename(),
     Sql = <<"SELECT * FROM ", Tb/binary, " WHERE channel_id = $1 AND user_id = $2 LIMIT 1">>,
-    case elib_pg:one(Sql, [ChannelId, Uid]) of
-        {ok, Row} -> Row;
-        _ -> #{}
-    end.
+    elib_pg:one(Sql, [ChannelId, Uid]).
 
 %% @doc 事务内查找管理员记录（R3-5：授权判定与写操作同事务同 Conn）。
 %% 语义与 find/2 一致（无行返回 #{}），只是读的是本事务快照。
@@ -122,10 +151,12 @@ is_admin(ChannelId, Uid) ->
 
 %% @doc 获取用户在频道的角色
 %% @return 0: 非管理员 1: 编辑 2: 管理员 3: 创建者
--spec get_role(integer(), integer()) -> integer().
+-spec get_role(integer(), integer()) -> integer() | {error, term()}.
 get_role(ChannelId, Uid) ->
-    Admin = find(ChannelId, Uid),
-    maps:get(<<"role">>, Admin, 0).
+    case lookup_admin(ChannelId, Uid) of
+        {ok, Row} -> maps:get(<<"role">>, Row, 0);
+        {error, _} = Error -> Error
+    end.
 
 %% @doc 更新管理员角色
 -spec update_role(integer(), integer(), integer()) -> {ok, non_neg_integer()} | {error, any()}.

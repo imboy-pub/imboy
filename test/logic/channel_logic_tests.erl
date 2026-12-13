@@ -1135,7 +1135,7 @@ pin_message_returns_error_when_channel_id_type_invalid_test_() ->
         end)
     end}.
 
-delete_message_author_success_still_returns_ok_when_notify_fails_test_() ->
+delete_message_author_can_delete_through_the_transaction_test_() ->
     MessageIdBin = integer_to_binary(99),
     MockConfigs = [
         {channel_message_ds, [
@@ -1155,31 +1155,17 @@ delete_message_author_success_still_returns_ok_when_notify_fails_test_() ->
         {channel_ds, [
             {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [1001, 2002], <<"channel_message_deleted">>, <<>>, null, Payload, save
-            ) ->
-                %% A1c：notify_message_deleted(integer(), integer()) 合同——payload
-                %% channel_id/message_id 均为 integer（delete_message 已校验
-                %% is_integer(ChannelId)）。原 binary 期望是缺陷，断言崩溃被 send_safe
-                %% 吞掉后把「notify 返回 error」路径偷换成了「notify crash」路径。
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ?assertEqual(99, maps:get(<<"message_id">>, Payload)),
-                {error, notify_failed}
-            end}
         ]}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
             Result = channel_logic:delete_message(1001, MessageIdBin),
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_message_ds, delete, 1)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(1, meck:num_calls(channel_message_ds, delete, 1))
         end)
     end}.
 
-delete_message_admin_success_still_returns_ok_when_notify_crashes_test_() ->
+delete_message_admin_can_delete_through_the_transaction_test_() ->
     MessageIdBin = integer_to_binary(100),
     MockConfigs = [
         {channel_message_ds, [
@@ -1199,23 +1185,13 @@ delete_message_admin_success_still_returns_ok_when_notify_crashes_test_() ->
         {channel_ds, [
             {'find_by_id', 2, fun(11, <<"status">>) -> #{<<"status">> => 1} end},
             {'subscriber_uids', 1, fun(11) -> [1001, 2002] end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [1001, 2002], <<"channel_message_deleted">>, <<>>, null, Payload, save
-            ) ->
-                %% A1c：同上——payload channel_id 是 integer 合同，非 binary。
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                erlang:error(mock_notify_crash)
-            end}
         ]}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
         ?_test(begin
             Result = channel_logic:delete_message(1001, MessageIdBin),
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_message_ds, delete, 1)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(1, meck:num_calls(channel_message_ds, delete, 1))
         end)
     end}.
 
@@ -1424,7 +1400,7 @@ delete_message_returns_error_when_required_fields_type_invalid_test_() ->
         end)
     end}.
 
-create_invitation_success_notifies_invitee_test_() ->
+create_invitation_success_returns_invitation_test_() ->
     ChannelIdBin = integer_to_binary(11),
     MockConfigs = [
         {channel_ds, [
@@ -1461,12 +1437,6 @@ create_invitation_success_notifies_invitee_test_() ->
                     <<"invitee_uid">> => 2002
                 }}
             end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(0, [2002], <<"channel_invitation_created">>, <<>>, null, Payload, save) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ok
-            end}
         ]}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
@@ -1476,8 +1446,7 @@ create_invitation_success_notifies_invitee_test_() ->
             ?assertMatch({ok, _}, Result),
             {ok, Invitation} = Result,
             ?assertEqual(11, maps:get(<<"channel_id">>, Invitation)),
-            ?assertEqual(1, meck:num_calls(channel_invitation_ds, create, 1)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(1, meck:num_calls(channel_invitation_ds, create, 1))
         end)
     end}.
 
@@ -5785,17 +5754,6 @@ edit_message_author_success_within_window_writes_edited_at_test_() ->
             {'rfc3339_to', 2, fun(<<"2026-02-22T10:00:00Z">>, millisecond) -> 1708596000000 end},
             {'millisecond', 0, fun() -> 1708596060000 end},
             {'now', 0, fun() -> <<"2026-02-22T10:01:00Z">> end}
-        ]},
-        {msg_s2c_ds, [
-            {'send', 7, fun(
-                0, [1001, 2002], <<"channel_message_edited">>, <<>>, null, Payload, save
-            ) ->
-                ?assertEqual(11, maps:get(<<"channel_id">>, Payload)),
-                ?assertEqual(991, maps:get(<<"message_id">>, Payload)),
-                ?assertEqual(<<"new content"/utf8>>, maps:get(<<"content">>, Payload)),
-                ?assertEqual(<<"2026-02-22T10:01:00Z">>, maps:get(<<"edited_at">>, Payload)),
-                ok
-            end}
         ]}
     ],
     {setup, fun() -> setup_mocks(MockConfigs) end, fun(_) -> cleanup_mocks(MockConfigs) end, fun(_) ->
@@ -5804,8 +5762,7 @@ edit_message_author_success_within_window_writes_edited_at_test_() ->
                 1001, <<"11">>, <<"991">>, <<"new content"/utf8>>
             ),
             ?assertEqual(ok, Result),
-            ?assertEqual(1, meck:num_calls(channel_message_ds, update_checked, 3)),
-            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))
+            ?assertEqual(1, meck:num_calls(channel_message_ds, update_checked, 3))
         end)
     end}.
 
@@ -6118,11 +6075,6 @@ gc13_message_base_mocks() ->
             {rfc3339_to, 2, fun(<<"2026-02-22T10:00:00Z">>, millisecond) -> 1708596000000 end},
             {millisecond, 0, fun() -> 1708596060000 end},
             {now, 0, fun() -> <<"2026-02-22T10:01:00Z">> end}
-        ]},
-        {channel_logic_notify, [
-            {notify_message_deleted, 2, fun(_, _) -> ok end},
-            {notify_message_revoked, 4, fun(_, _, _, _) -> ok end},
-            {notify_message_edited, 4, fun(_, _, _, _) -> ok end}
         ]},
         {moderation_business, [
             {inspect_channel, 4, fun(_, _, _, _) -> allow end}

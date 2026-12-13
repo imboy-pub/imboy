@@ -66,12 +66,24 @@ is_admin_returns_true_when_role_exists_test_() ->
         end
     ).
 
+get_role_preserves_query_error_test_() ->
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [{elib_pg, [{one, 2, fun(_, [11, 2002]) -> {error, connection_closed} end}]}],
+                fun() ->
+                    ?assertEqual({error, connection_closed}, channel_admin_repo:get_role(11, 2002))
+                end
+            )
+        end)
+    ).
+
 get_role_returns_zero_when_not_admin_test_() ->
     ?WITH_MECKS(
         [
             {elib_pg, [
                 {'one', 2, fun(_Sql, [11, 2002]) ->
-                    {error, not_found}
+                    {ok, #{}}
                 end}
             ]}
         ],

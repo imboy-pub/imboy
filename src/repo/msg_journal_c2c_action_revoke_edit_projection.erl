@@ -65,6 +65,7 @@ authoritative time):
     project_batch/3,
     apply_event_tx/4,
     apply_event_tx/5,
+    apply_guarded_event_tx/5,
     is_action_partition/1,
     drain_decision/2,
     window_ms/1
@@ -160,6 +161,97 @@ apply_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) when is_binary(Co
     validate_event_position(Event, Partition),
     project_one(ConsumerId, Conn, Partition, JournalSeq, Event),
     ok.
+
+apply_guarded_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) ->
+    JournalSeq = validate_event_position(Event, Partition),
+    case imboy_journal:verify_c2c_mutation(Event, msg_journal_projector:timeout_ms()) of
+        {ok, ok, _} ->
+            project_guarded(ConsumerId, Conn, Partition, JournalSeq, Event);
+        {ok, {error, untrusted_c2c_mutation}, _} ->
+            logger:warning("skip untrusted C2C mutation partition=~ts seq=~B", [
+                Partition, JournalSeq
+            ]);
+        Other ->
+            elib_pg:abort({rollback, {c2c_mutation_verification_failed, Other}})
+    end.
+
+project_guarded(
+    Consumer,
+    Conn,
+    Partition,
+    Seq,
+    #{
+        event_id := <<"c2cmut:", Hex/binary>> = EventId,
+        payload := Payload,
+        accepted_at_ms := AcceptedAt
+    } = Event
+) ->
+    case binary_to_term(Payload, [safe]) of
+        {{_Tenant, _Epoch, Uid, Peer, read, Targets, _RequestId}, Device} ->
+            project_read(Consumer, Conn, Event, EventId, Uid, Peer, Device, Targets, AcceptedAt);
+        {{_Tenant, _Epoch, Uid, Peer, Kind, Target, _RequestId}, Content} ->
+            Action = guarded_action(Hex, Uid, Peer, Kind, Target, Content, AcceptedAt),
+            apply_action(Consumer, Conn, Partition, Seq, Action, 0)
+    end.
+
+project_read(Consumer, Conn, Event, EventId, Uid, Peer, Device, Targets, AcceptedAt) ->
+    ReadAt = elib_dt:to_rfc3339(AcceptedAt),
+    case msg_read_repo:save_read_batch_tx(Conn, Targets, Peer, Uid, Device, ReadAt) of
+        ok ->
+            Disposition = fun(MsgId) ->
+                read_target_disposition(Consumer, Conn, Event, Uid, Peer, MsgId)
+            end,
+            case
+                enterprise_webhook_logic:stage_read_tx(
+                    Conn, EventId, Targets, Peer, Uid, Disposition
+                )
+            of
+                ok ->
+                    ok;
+                {error, Reason} ->
+                    elib_pg:abort({rollback, {c2c_read_webhook_stage_failed, Reason}})
+            end;
+        {error, Reason} ->
+            elib_pg:abort({rollback, {c2c_read_projection_failed, Reason}})
+    end.
+
+read_target_disposition(Consumer, Conn, Event, Uid, Peer, MsgId) ->
+    Source = msg_journal_writer:c2c_partition_key(Uid, Peer),
+    case
+        imboy_journal:c2c_projected_read_source_positions(Event, msg_journal_projector:timeout_ms())
+    of
+        {ok, {ok, Source, Positions}, _} ->
+            case lists:keyfind(MsgId, 1, Positions) of
+                {MsgId, Seq} when is_integer(Seq), Seq > 0 ->
+                    case c2c_checkpoint_seq(Conn, Consumer, Source) of
+                        {ok, Checkpoint} -> drain_decision(Seq, Checkpoint);
+                        _ -> pending
+                    end;
+                _ ->
+                    pending
+            end;
+        _ ->
+            pending
+    end.
+
+guarded_action(Hex, Uid, Peer, Kind, Target, Content, AcceptedAt) ->
+    Action =
+        case Kind of
+            edit -> <<"edit">>;
+            revoke -> <<"revoke">>
+        end,
+    %% The legacy PG receipt key is globally unique and limited to 50 bytes.
+    Encoded = base64:encode(binary:decode_hex(Hex), #{mode => urlsafe, padding => false}),
+    ReceiptKey = <<"c2m:", Encoded/binary>>,
+    #{
+        <<"uid">> => Uid,
+        <<"peer">> => Peer,
+        <<"action">> => Action,
+        <<"target_msg_id">> => Target,
+        <<"request_msg_id">> => ReceiptKey,
+        <<"judged_at">> => AcceptedAt,
+        <<"content">> => Content
+    }.
 
 project_one(ConsumerId, Conn, Partition, JournalSeq, Event) ->
     case msg_journal_c2c_action_revoke_edit:decode_event(maps:get(payload, Event, undefined)) of
@@ -266,7 +358,12 @@ c2c_checkpoint_seq(Conn, ConsumerId, Partition) ->
             {error, invalid_projector_checkpoint}
     end.
 
-apply_action(ConsumerId, Conn, Partition, JournalSeq, Action) ->
+apply_action(ConsumerId, Conn, Partition, JournalSeq, #{<<"action">> := Kind} = Action) ->
+    apply_action(ConsumerId, Conn, Partition, JournalSeq, Action, window_ms(Kind)).
+
+%% For guarded mutations, Ra has already checked the ordered source time.
+%% Retain the PG effect's ownership, terminal-state and idempotency checks.
+apply_action(ConsumerId, Conn, Partition, JournalSeq, Action, WindowMs) ->
     #{
         <<"uid">> := Uid,
         <<"peer">> := Peer,
@@ -306,7 +403,7 @@ apply_action(ConsumerId, Conn, Partition, JournalSeq, Action) ->
             Uid,
             Peer,
             ActionKind,
-            #{window_ms => window_ms(ActionKind), judged_at => JudgedAt},
+            #{window_ms => WindowMs, judged_at => JudgedAt},
             Content
         )
     of

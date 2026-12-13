@@ -19,12 +19,36 @@
 -export([page/5]).
 
 -spec create(map()) -> {ok, integer()} | {error, term()}.
-create(Data) ->
-    %% T7 归档写守卫（P0 收口）：邀请创建与守卫同事务（{channel, Id} 行锁）
-    ChannelId = maps:get(channel_id, Data, 0),
-    workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
-        channel_invitation_repo:create_tx(Conn, Data)
-    end).
+create(#{channel_id := ChannelId, invitee_uid := Invitee} = Data) ->
+    Result = workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
+        create_with_notice(Conn, ChannelId, Invitee, Data)
+    end),
+    case Result of
+        {rollback, {invitation_notice, Reason}} -> {error, {invitation_notice, Reason}};
+        Other -> Other
+    end.
+
+create_with_notice(Conn, ChannelId, Invitee, Data) ->
+    case channel_invitation_repo:create_tx(Conn, Data) of
+        {ok, InvitationId} = Result ->
+            Id = integer_to_binary(InvitationId),
+            Payload = #{
+                <<"channel_id">> => integer_to_binary(ChannelId),
+                <<"invitation_id">> => Id,
+                <<"invitation_notice_recipient">> => Invitee
+            },
+            Source = <<"channel-invitation:", Id/binary>>,
+            case
+                msg_s2c_ds:send_tx(
+                    Conn, 0, [Invitee], <<"channel_invitation_created">>, Payload, Source
+                )
+            of
+                ok -> Result;
+                {error, Reason} -> throw({rollback, {invitation_notice, Reason}})
+            end;
+        {error, _} = Error ->
+            Error
+    end.
 
 -spec find_by_id(integer()) -> {ok, map()} | {error, any()}.
 find_by_id(Id) -> channel_invitation_repo:find_by_id(Id).

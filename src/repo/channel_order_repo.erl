@@ -15,12 +15,14 @@
 -export([tablename/0]).
 -export([create_order/1]).
 -export([find_by_order_no/1]).
--export([pay/2, pay/3]).
+-export([pay/2, pay/3, pay_tx/4]).
 -export([refund/3]).
 -export([
     mark_refunding/1,
     finalize_refund/3,
     release_refunding/1,
+    release_refunding_tx/2,
+    record_refund_success/2,
     find_for_transition_tx/2,
     transition_tx/4
 ]).
@@ -144,6 +146,17 @@ pay(OrderNo, PaymentData) ->
 %% `expires_at > NOW()` 挡掉，等于我们收了钱不发货 —— 比订单超时严重得多。
 -spec pay(binary(), map(), non_neg_integer()) -> ok | {error, term()}.
 pay(OrderNo, PaymentData, GraceMinutes) ->
+    pay_with(fun elib_pg:execute/2, OrderNo, PaymentData, GraceMinutes).
+
+pay_tx(Conn, OrderNo, PaymentData, GraceMinutes) ->
+    pay_with(
+        fun(Sql, Params) -> elib_pg:execute(Conn, Sql, Params) end,
+        OrderNo,
+        PaymentData,
+        GraceMinutes
+    ).
+
+pay_with(Execute, OrderNo, PaymentData, GraceMinutes) ->
     PaymentNo = maps:get(payment_no, PaymentData, <<>>),
     PaymentMethod = maps:get(payment_method, PaymentData, <<"mock">>),
     SubscriptionStart = maps:get(subscription_start_at, PaymentData, elib_dt:millisecond()),
@@ -158,7 +171,7 @@ pay(OrderNo, PaymentData, GraceMinutes) ->
             "updated_at = NOW() ", "WHERE order_no = $6 AND status = 0 ",
             "AND expires_at > NOW() - make_interval(mins => $7::int)">>,
     case
-        elib_pg:execute(Sql, [
+        Execute(Sql, [
             ?STATUS_PAID,
             PaymentNo,
             PaymentMethod,
@@ -225,6 +238,21 @@ finalize_refund(OrderNo, _AdminUid, Reason) ->
 -spec release_refunding(binary()) -> {ok, 0 | 1} | {error, term()}.
 release_refunding(OrderNo) ->
     cas_status(OrderNo, ?STATUS_REFUNDING, ?STATUS_PAID).
+
+release_refunding_tx(Conn, OrderNo) ->
+    Sql =
+        <<"UPDATE public.channel_order SET status=$1,updated_at=NOW() ",
+            "WHERE order_no=$2 AND status=$3 AND refund_at IS NULL">>,
+    elib_pg:execute_count(Conn, Sql, [?STATUS_PAID, OrderNo, ?STATUS_REFUNDING]).
+
+%% Persist the first positive gateway result while local finalization is pending.
+record_refund_success(OrderNo, Reason) ->
+    elib_pg:execute_count(
+        <<"UPDATE public.channel_order SET refund_at=COALESCE(refund_at,NOW()), ",
+            "refund_reason=CASE WHEN refund_at IS NULL THEN $2 ELSE refund_reason END, ",
+            "updated_at=NOW() WHERE order_no=$1 AND status=5">>,
+        [OrderNo, Reason]
+    ).
 
 %% @doc 获取用户的订单列表
 -spec list_by_user(integer(), integer()) -> {ok, [map()]} | {error, term()}.
@@ -326,7 +354,9 @@ cas_status(OrderNo, From, To) ->
 
 find_for_transition_tx(Conn, OrderNo) ->
     elib_pg:query(
-        Conn, <<"SELECT channel_id,user_id FROM public.channel_order WHERE order_no=$1">>, [OrderNo]
+        Conn,
+        <<"SELECT channel_id,user_id,status,refund_at FROM public.channel_order WHERE order_no=$1">>,
+        [OrderNo]
     ).
 
 transition_tx(Conn, OrderNo, FromStatus, {ToStatus, Reason}) ->
@@ -334,8 +364,8 @@ transition_tx(Conn, OrderNo, FromStatus, {ToStatus, Reason}) ->
         Conn,
         <<
             "UPDATE public.channel_order SET status=$1::smallint, refund_reason=$2, "
-            "refund_at=CASE WHEN $1=2 THEN NOW() ELSE refund_at END, updated_at=NOW() "
-            "WHERE order_no=$3 AND status=$4"
+            "refund_at=CASE WHEN $1=2 THEN COALESCE(refund_at,NOW()) ELSE refund_at END, updated_at=NOW() "
+            "WHERE order_no=$3 AND status=$4 AND ($4<>5 OR refund_at IS NOT NULL)"
         >>,
         [ToStatus, Reason, OrderNo, FromStatus]
     ).

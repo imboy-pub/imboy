@@ -15,7 +15,7 @@ refusals (no witnessed source, ambiguous source, wrong owner) are terminal: the
 caller must not retry them.
 """.
 
--export([handle/4, decode_event/2, envelope/2, frame/3, rejection_action/1]).
+-export([handle/4, decode_event/2, envelope/2, frame/3, authorize_delivery/4, rejection_action/1]).
 
 -define(EVENT_TYPE, <<"message.s2c.delete.v1">>).
 -define(MAX_TARGET, 40).
@@ -159,24 +159,30 @@ append(Action, MsgId, _Uid, Scope, Target, Epoch, Proof) ->
             {reply, reject(MsgId, Action, service_unavailable, transient)}
     end.
 
-%% `C2G_DEL_FOR_ME` has exactly one recipient, the caller, and the caller gets
-%% the receipt below. Fanning it out would deliver the same delete twice.
-notify(<<"C2G_DEL_FOR_ME">>, _EventId, _Timeout) ->
-    ok;
-notify(_Action, EventId, Timeout) ->
-    _ = elib_async:async(fun() -> fan_out(EventId, Timeout) end),
+%% The requesting socket receives the synchronous receipt. For a personal
+%% delete, send the committed event only to the actor's other sockets.
+notify(Action, EventId, Timeout) ->
+    Requester = self(),
+    _ = elib_async:async(fun() -> fan_out(Action, EventId, Timeout, Requester) end),
     ok.
 
-fan_out(EventId, Timeout) ->
+fan_out(Action, EventId, Timeout, Requester) ->
     case imboy_journal:get_event(EventId, Timeout) of
         {ok, {ok, #{partition_seq := Seq} = Event}, _} ->
             case decode_event(Seq, Event) of
-                {ok, #{recipients := Recipients} = Body} ->
+                {ok, #{action := Action, actor := Actor, recipients := Recipients} = Body} ->
                     Delivery = Body#{event_id => EventId},
-                    lists:foreach(
-                        fun(Uid) -> notify_user(Uid, {journal_s2c_delete, Uid, Delivery}) end,
-                        Recipients
-                    );
+                    case Action of
+                        <<"C2G_DEL_FOR_ME">> ->
+                            case Recipients of
+                                [Actor] -> notify_user(Actor, Delivery, [Requester]);
+                                _ -> ok
+                            end;
+                        _ ->
+                            lists:foreach(
+                                fun(Uid) -> notify_user(Uid, Delivery, []) end, Recipients
+                            )
+                    end;
                 _ ->
                     ok
             end;
@@ -184,8 +190,11 @@ fan_out(EventId, Timeout) ->
             ok
     end.
 
-notify_user(Uid, Delivery) ->
-    lists:foreach(fun({Pid, _}) -> Pid ! Delivery end, imboy_syn:list_by_uid(Uid)).
+notify_user(Uid, Body, Excluded) ->
+    lists:foreach(
+        fun({Pid, _}) -> Pid ! {journal_s2c_delete, Uid, Body} end,
+        [{Pid, Meta} || {Pid, Meta} <- imboy_syn:list_by_uid(Uid), not lists:member(Pid, Excluded)]
+    ).
 
 journal_timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of
@@ -213,6 +222,8 @@ decode_event(Seq, #{event_type := ?EVENT_TYPE, payload := Payload}) when is_inte
                 recipients := Recipients,
                 source_partition := SourcePartition,
                 source_seq := SourceSeq,
+                source_epoch := Epoch,
+                source_index := Index,
                 tenant := Tenant
             } when
                 is_binary(Action),
@@ -222,6 +233,10 @@ decode_event(Seq, #{event_type := ?EVENT_TYPE, payload := Payload}) when is_inte
                 is_list(Recipients),
                 is_binary(SourcePartition),
                 is_integer(SourceSeq),
+                is_integer(Epoch),
+                Epoch > 0,
+                is_integer(Index),
+                Index > 0,
                 is_binary(Tenant)
             ->
                 {ok, #{
@@ -232,6 +247,9 @@ decode_event(Seq, #{event_type := ?EVENT_TYPE, payload := Payload}) when is_inte
                     recipients => Recipients,
                     source_partition => SourcePartition,
                     source_seq => SourceSeq,
+                    source_epoch => Epoch,
+                    source_index => Index,
+                    tenant => Tenant,
                     partition_seq => Seq
                 }};
             _ ->
@@ -247,12 +265,24 @@ decode_event(_, _) ->
 %% level and `old_msg_id` in the payload. `to` is the receiving device's own uid,
 %% exactly like the staged notice it replaces.
 -spec envelope(integer(), map()) -> map().
-envelope(Uid, #{action := Action, actor := Actor, target := Target} = Body) ->
+envelope(Uid, #{action := Action, actor := Actor, scope := Scope, target := Target} = Body) ->
+    Payload =
+        case Action of
+            <<"C2C_DEL_EVERYONE">> ->
+                Peer =
+                    case Uid =:= Actor of
+                        true -> Scope;
+                        false -> Actor
+                    end,
+                #{<<"old_msg_id">> => Target, <<"peer_id">> => integer_to_binary(Peer)};
+            _ ->
+                #{<<"old_msg_id">> => Target, <<"gid">> => integer_to_binary(Scope)}
+        end,
     Base = message_ds:assemble_msg(
         <<"S2C">>,
         Actor,
         Uid,
-        #{<<"old_msg_id">> => Target},
+        Payload,
         maps:get(event_id, Body, <<>>),
         <<>>,
         Action,
@@ -263,18 +293,40 @@ envelope(Uid, #{action := Action, actor := Actor, target := Target} = Body) ->
         <<"s2c_seq">> => maps:get(partition_seq, Body, 0)
     }.
 
-%% Recipients were decided by the machine, so this only has to prove the socket
-%% still belongs to that device: a revoked lease must not learn about the delete.
+%% Ra rechecks the receiving session and, for group deletes, the source
+%% membership generation before a committed notice reaches the socket.
 -spec frame(integer(), map(), map()) -> {ok, binary()} | {error, unavailable}.
-frame(Uid, Body, #{current_uid := Uid} = State) when is_integer(Uid) ->
+frame(Uid, Body, #{current_uid := Uid} = State) ->
     try
-        {ok, _Proof} = msg_journal_ws_session:proof(State),
+        {ok, Proof} = msg_journal_ws_session:proof(State),
+        ok = authorize_delivery(Uid, Body, Proof, journal_timeout()),
+        {ok, CurrentProof} = msg_journal_ws_session:proof(State),
+        true = msg_journal_ws_session:same_authority(Proof, CurrentProof),
         {ok, imboy_message_helper:encode_json(envelope(Uid, Body))}
     catch
         _:_ -> {error, unavailable}
     end;
 frame(_, _, _) ->
     {error, unavailable}.
+
+-spec authorize_delivery(pos_integer(), map(), map(), timeout()) -> ok | {error, unavailable}.
+authorize_delivery(
+    Uid,
+    #{tenant := Tenant, recipients := Recipients} = Body,
+    #{actor := Uid, tenant := Tenant} = Proof,
+    Timeout
+) ->
+    case lists:member(Uid, Recipients) andalso delivery_authority(Body, Proof, Timeout) of
+        {ok, ok, _Leader} -> ok;
+        _ -> {error, unavailable}
+    end;
+authorize_delivery(_, _, _, _) ->
+    {error, unavailable}.
+
+delivery_authority(#{action := <<"C2C_DEL_EVERYONE">>}, Proof, Timeout) ->
+    imboy_journal:check_session_lease(Proof, Timeout);
+delivery_authority(#{scope := Group, source_epoch := Epoch, source_index := Index}, Proof, Timeout) ->
+    imboy_journal:check_s2c_group_recipient(Group, Epoch, Index, Proof, Timeout).
 
 %% ===================================================================
 %% Replies

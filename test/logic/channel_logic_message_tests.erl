@@ -3,23 +3,101 @@
 -include("eunit_setup.hrl").
 
 purchase_query_error_never_enters_channel_json_test_() ->
-    ?WITH_MECKS(
-        [
-            {channel_ds, [
-                {find_by_id_with_price, 1, fun(_) -> #{<<"id">> => 42, <<"access_type">> => 1} end},
-                {find_by_custom_id, 1, fun(_) -> #{<<"id">> => 42, <<"access_type">> => 1} end}
-            ]},
-            {channel_order_ds, [{has_purchased, 2, fun(_, _) -> {error, connection_closed} end}]}
-        ],
-        fun() ->
-            ?assertEqual(
-                {error, <<"connection_closed">>}, channel_logic_message:get_channel(<<"42">>, 1001)
-            ),
-            ?assertEqual(
-                {error, <<"connection_closed">>},
-                channel_logic_message:get_channel_by_custom_id(<<"paid">>, 1001)
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {channel_ds, [
+                        {find_by_id_with_price, 1, fun(_) ->
+                            #{<<"id">> => 42, <<"access_type">> => 1}
+                        end},
+                        {find_by_custom_id, 1, fun(_) ->
+                            #{<<"id">> => 42, <<"access_type">> => 1}
+                        end}
+                    ]},
+                    {channel_order_ds, [
+                        {has_purchased, 2, fun(_, _) -> {error, connection_closed} end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {error, {503, <<"purchase_state_unavailable">>}},
+                        channel_logic_message:get_channel(<<"42">>, 1001)
+                    ),
+                    ?assertEqual(
+                        {error, {503, <<"purchase_state_unavailable">>}},
+                        channel_logic_message:get_channel_by_custom_id(<<"paid">>, 1001)
+                    )
+                end
             )
-        end
+        end)
+    ).
+
+channel_snapshot_storage_failure_is_retryable_test_() ->
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {channel_ds, [
+                        {find_by_id_with_price, 1, fun(_) -> {error, connection_closed} end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {error, {503, <<"channel_snapshot_unavailable">>}},
+                        channel_logic_message:get_channel(<<"42">>, 1001)
+                    )
+                end
+            )
+        end)
+    ).
+
+channel_role_storage_failure_is_not_a_demotion_test_() ->
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {channel_ds, [{find_by_id_with_price, 1, fun(_) -> #{<<"id">> => 42} end}]},
+                    {channel_admin_ds, [{get_role, 2, fun(_, _) -> {error, connection_closed} end}]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {error, {503, <<"channel_role_unavailable">>}},
+                        channel_logic_message:get_channel(<<"42">>, 1001)
+                    )
+                end
+            )
+        end)
+    ).
+
+channel_snapshot_uses_real_role_zero_and_creator_fallback_test_() ->
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {channel_ds, [
+                        {find_by_id_with_price, 1, fun
+                            (42) -> #{<<"id">> => 42, <<"creator_uid">> => 1001};
+                            (43) -> #{}
+                        end}
+                    ]},
+                    {channel_admin_ds, [{get_role, 2, fun(42, _) -> 0 end}]},
+                    {channel_subscription_ds, [
+                        {subscription_status, 2, fun(42, 1002) -> {ok, false} end}
+                    ]}
+                ],
+                fun() ->
+                    {ok, Creator} = channel_logic_message:get_channel(<<"42">>, 1001),
+                    ?assertMatch(#{user_role := 3, is_subscribed := true}, Creator),
+                    {ok, Other} = channel_logic_message:get_channel(<<"42">>, 1002),
+                    ?assertMatch(#{user_role := 0, is_subscribed := false}, Other),
+                    ?assertEqual(
+                        {error, <<"频道不存在"/utf8>>},
+                        channel_logic_message:get_channel(<<"43">>, 1002)
+                    )
+                end
+            )
+        end)
     ).
 
 subscription_query_error_never_enters_channel_json_test_() ->

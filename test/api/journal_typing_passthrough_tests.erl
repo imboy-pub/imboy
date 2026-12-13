@@ -18,8 +18,12 @@ journal_allowed_action_whitelist_test() ->
     ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_input">>)),
     ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"device_ack">>)),
     ?assert(message_router_logic:journal_allowed_action(<<"c2g">>, <<"device_ack">>)),
-    ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_revoke">>)),
-    ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_read">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2g">>, <<"message_read">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2g">>, <<"message_edit">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2g">>, <<"message_revoke">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_revoke">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_edit">>)),
+    ?assert(message_router_logic:journal_allowed_action(<<"c2c">>, <<"message_read">>)),
     ?assertNot(message_router_logic:journal_allowed_action(<<"c2g">>, <<"message_input">>)),
     ?assertNot(message_router_logic:journal_allowed_action(<<"c2c">>, <<>>)),
     ?assertNot(message_router_logic:journal_allowed_action(<<"s2c">>, <<"message_input">>)),
@@ -32,12 +36,53 @@ restricted_pg_delivery_ack_returns_correlated_retryable_error_test() ->
     {reply, {text, Reply}, _, hibernate} = websocket_handler:websocket_handle(Frame, State),
     ?assertMatch(
         #{
-            <<"type">> := <<"CLIENT_ACK_ERROR">>,
+            <<"type">> := <<"service_unavailable">>,
             <<"in_reply_to">> := <<"group-receipt">>,
             <<"reason">> := <<"ack_persistence_failed">>
         },
         jsone:decode(Reply)
     ).
+
+restricted_sync_preserves_retry_contract_test_() ->
+    [
+        ?_test(
+            with_frame_mocks(
+                fun() ->
+                    Request = jsone:encode(#{
+                        <<"type">> => <<"C2S">>,
+                        <<"id">> => <<"sync-j1">>,
+                        <<"from">> => <<"5">>,
+                        <<"to">> => To,
+                        <<"msg_type">> => <<"text">>,
+                        <<"payload">> => #{<<"cursors">> => []}
+                    }),
+                    {reply, {text, Bin}, _, hibernate} =
+                        websocket_handler:websocket_handle({text, Request}, restricted_state(5)),
+                    Reply = jsone:decode(Bin),
+                    ?assertEqual(Expected, maps:get(<<"action">>, Reply)),
+                    case Expected of
+                        <<"sync_resp">> ->
+                            ?assertEqual(<<"sync-j1">>, maps:get(<<"in_reply_to">>, Reply)),
+                            ?assertEqual(
+                                #{
+                                    <<"error">> => <<"storage_unavailable">>,
+                                    <<"retryable">> => true
+                                },
+                                maps:get(<<"payload">>, Reply)
+                            );
+                        _ ->
+                            ok
+                    end
+                end,
+                #{heartbeat => Heartbeat, friend => true, online => true}
+            )
+        )
+     || {Heartbeat, To, Expected} <- [
+            {{active, passthrough}, <<"sync">>, <<"sync_resp">>},
+            {unavailable, <<"sync">>, <<"service_unavailable">>},
+            {{active, passthrough}, <<"bot_external">>, <<"service_unavailable">>}
+        ]
+    ].
 
 restricted_typing_frame_is_relayed_test() ->
     with_frame_mocks(
@@ -74,7 +119,7 @@ restricted_typing_frame_offline_peer_is_silently_dropped_test() ->
         #{heartbeat => {active, passthrough}, friend => true, online => false}
     ).
 
-%% 非 whitelist action（如 message_revoke）在 journal_restricted 下仍 fail-closed，
+%% 非 whitelist action（如 message_read_ack）在 journal_restricted 下仍 fail-closed，
 %% 且不得触发心跳/路由。
 restricted_non_whitelisted_action_stays_fail_closed_test() ->
     with_frame_mocks(
@@ -83,7 +128,7 @@ restricted_non_whitelisted_action_stays_fail_closed_test() ->
             Frame =
                 <<
                     "{\"id\":\"rev1\",\"type\":\"C2C\",\"from\":\"5\",\"to\":\"7\","
-                    "\"msg_type\":\"custom\",\"action\":\"message_revoke\","
+                    "\"msg_type\":\"custom\",\"action\":\"message_read_ack\","
                     "\"payload\":{}}"
                 >>,
             Result = websocket_handler:websocket_handle({text, Frame}, State),
@@ -136,8 +181,13 @@ unrestricted_typing_frame_still_routes_test() ->
 %%%===================================================================
 
 with_frame_mocks(Fun, Opts) ->
+    SavedCoalesce = application:get_env(imboy, typing_relay_coalesce),
+    ok = application:set_env(imboy, typing_relay_coalesce, #{
+        min_interval_ms => 0, event_ttl_ms => 0
+    }),
     Mocks = [
         msg_journal_ws_session,
+        imboy_app,
         imboy_rate_limit,
         friend_ds,
         user_logic,
@@ -145,6 +195,7 @@ with_frame_mocks(Fun, Opts) ->
     ],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link, passthrough]) end, Mocks),
     try
+        ok = meck:expect(imboy_app, accepting_requests, fun() -> true end),
         HeartbeatSpec = maps:get(heartbeat, Opts),
         ok = meck:expect(msg_journal_ws_session, heartbeat, fun(_Status, St) ->
             case HeartbeatSpec of
@@ -168,7 +219,11 @@ with_frame_mocks(Fun, Opts) ->
         end),
         Fun()
     after
-        lists:foreach(fun(M) -> meck:unload(M) end, Mocks)
+        lists:foreach(fun(M) -> meck:unload(M) end, Mocks),
+        case SavedCoalesce of
+            undefined -> application:unset_env(imboy, typing_relay_coalesce);
+            {ok, Config} -> application:set_env(imboy, typing_relay_coalesce, Config)
+        end
     end.
 
 restricted_state(Uid) ->

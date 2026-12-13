@@ -4,7 +4,7 @@
 -export([page/3]).
 
 -define(PAGE_MAX, 64).
--define(LEGACY_SCAN_MAX, 512).
+-define(SCAN_MAX, 512).
 -define(START, <<"wal:start">>).
 
 -spec page(map(), undefined | binary(), pos_integer()) ->
@@ -16,12 +16,8 @@ page(Auth, Token, Limit) ->
                 Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
                 {ok, Proof} = msg_journal_ws_session:proof(Auth),
                 State = #{proof => Proof, deadline => Deadline, mappings => #{}, rows => []},
-                Budget =
-                    case Mode of
-                        legacy -> ?LEGACY_SCAN_MAX;
-                        wal -> ?PAGE_MAX
-                    end,
-                {Rows, Last, More} = scan(After, min(Limit, ?PAGE_MAX), Budget, State),
+                %% Confirmed references need no body read or HTTP round trip.
+                {Rows, Last, More} = scan(After, min(Limit, ?PAGE_MAX), ?SCAN_MAX, State),
                 {ok, FreshProof} = msg_journal_ws_session:proof(Auth),
                 true = msg_journal_ws_session:same_authority(Proof, FreshProof),
                 {ok, ok, _} = imboy_journal:check_session_lease(FreshProof, remaining(Deadline)),

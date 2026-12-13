@@ -25,7 +25,7 @@ create_post_rejects_empty_content_and_media_test_() ->
         ?assertEqual({error, <<"动态内容不能为空"/utf8>>}, Result)
     end).
 
-create_post_parses_location_and_notifies_mentions_test_() ->
+create_post_parses_location_and_mentions_test_() ->
     ?WITH_MECKS(
         [
             {moment_ds, [
@@ -47,17 +47,6 @@ create_post_parses_location_and_notifies_mentions_test_() ->
                         <<"location">> => <<"{\"name\":\"Cafe\"}">>,
                         <<"at_uids">> => <<"[2002,2003]">>
                     }
-                end},
-                {'can_view_post', 2, fun
-                    (2002, _Post) -> true;
-                    (2003, _Post) -> false
-                end}
-            ]},
-            {moment_logic_notify, [
-                {'notify_post_created', 2, fun(1001, 555) -> ok end},
-                {'notify_post_at', 3, fun(1001, 555, Recipients) ->
-                    self() ! {captured_at, Recipients},
-                    ok
                 end}
             ]}
         ],
@@ -83,13 +72,6 @@ create_post_parses_location_and_notifies_mentions_test_() ->
             ?assertEqual(121.4, maps:get(<<"lng">>, Loc)),
             ?assertEqual(<<"某街1号"/utf8>>, maps:get(<<"address">>, Loc)),
             ?assertEqual([1001, 2002, 2003], maps:get(at_uids, Data)),
-            %% @提醒 ACL：排除作者 1001、排除无权限 2003，仅通知 2002
-            Recipients =
-                receive
-                    {captured_at, R} -> R
-                after 1000 -> erlang:error(no_at)
-                end,
-            ?assertEqual([2002], Recipients),
             %% 读回 payload 带 location(map) + at_uids(list)
             ?assertEqual(<<"Cafe">>, maps:get(<<"name">>, maps:get(<<"location">>, Payload))),
             ?assertEqual([2002, 2003], maps:get(<<"at_uids">>, Payload))
@@ -119,9 +101,6 @@ create_post_drops_invalid_location_and_skips_at_notify_test_() ->
                         <<"at_uids">> => <<"[]">>
                     }
                 end}
-            ]},
-            {moment_logic_notify, [
-                {'notify_post_created', 2, fun(1001, 556) -> ok end}
             ]}
         ],
         fun() ->
@@ -138,7 +117,6 @@ create_post_drops_invalid_location_and_skips_at_notify_test_() ->
                 end,
             ?assertEqual(undefined, maps:get(location, Data)),
             ?assertEqual([], maps:get(at_uids, Data)),
-            %% notify_post_at 未 mock 且不应被调用（at_uids 为空）
             ?assertEqual(null, maps:get(<<"location">>, Payload)),
             ?assertEqual([], maps:get(<<"at_uids">>, Payload))
         end
@@ -354,9 +332,6 @@ delete_post_success_returns_ok_test_() ->
         [
             {moment_ds, [
                 {'delete_post', 2, fun(1001, 99) -> ok end}
-            ]},
-            {moment_logic_notify, [
-                {'notify_post_deleted', 3, fun(1001, 99, 1001) -> ok end}
             ]}
         ],
         fun() ->
@@ -438,14 +413,16 @@ create_post_transaction_failure_never_notifies_test_() ->
         [
             {moment_ds, [{'create_post', 2, fun(1001, _) -> {error, invalid_media_attachment} end}]},
             {moderation_policy, [{'inspect', 2, fun(moment_post, _) -> allow end}]},
-            {moment_logic_notify, [
-                {'notify_post_created', 2, fun(_, _) -> error(unexpected_notification) end}
+            {msg_s2c_ds, [
+                {'send_tx', 6, fun(_, _, _, _, _, _) -> error(unexpected_notification) end}
             ]}
         ],
         fun() ->
             ?assertMatch(
                 {error, _}, moment_logic:create_post(1001, #{<<"content">> => <<"post">>})
             ),
-            ?assertEqual(0, meck:num_calls(moment_logic_notify, notify_post_created, '_'))
+            ?assertEqual(
+                0, meck:num_calls(msg_s2c_ds, send_tx, ['_', '_', '_', <<"moment_new">>, '_', '_'])
+            )
         end
     ).

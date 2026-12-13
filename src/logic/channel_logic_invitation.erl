@@ -58,9 +58,7 @@ do_create_invitation_checked(ChannelId, InviterUid, InviteeUid) ->
                 {ok, InvitationId} ->
                     case channel_invitation_ds:find_by_id(InvitationId) of
                         {ok, Invitation} when is_map(Invitation) ->
-                            Invitation2 = invitation_transfer(Invitation),
-                            channel_logic_notify:notify_invitation_created(ChannelId, InviteeUid),
-                            {ok, Invitation2};
+                            {ok, invitation_transfer(Invitation)};
                         {ok, InvalidInvitation} ->
                             {error, elib_cnv:safe_to_binary(InvalidInvitation)};
                         {error, Reason} ->

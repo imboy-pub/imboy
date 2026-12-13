@@ -36,10 +36,7 @@
 
 -include("log.hrl").
 
--ifdef(TEST).
-%% 帖子图片归属校验直测（发布链 mock 面大，校验逻辑独立直测）。
 -export([validate_post_images/2]).
--endif.
 
 %% 用户侧出站安全列白名单（P1-7b 宽列治理）：替代 <<"*">>，
 %% 防止 channel 表未来新增敏感列随行自动泄漏进 payload / WS 通知。
@@ -377,7 +374,7 @@ get_channel(ChannelIdBin, Uid) ->
         _ ->
             case channel_ds:find_by_id_with_price(ChannelId) of
                 {error, _} ->
-                    {error, <<"频道不存在"/utf8>>};
+                    {error, {503, <<"channel_snapshot_unavailable">>}};
                 Channel when is_map(Channel), map_size(Channel) =:= 0 -> {error, <<"频道不存在"/utf8>>};
                 Channel when is_map(Channel) ->
                     channel_view(Channel, ChannelId, Uid);
@@ -435,26 +432,32 @@ channel_view(Channel, ChannelId, Uid) ->
     map() | {error, binary() | {integer(), binary()}}.
 add_user_channel_state(Channel, ChannelId, Uid) ->
     case has_purchased(Channel, ChannelId, Uid) of
-        {error, Reason} ->
-            {error, elib_cnv:safe_to_binary(Reason)};
+        {error, _} ->
+            {error, {503, <<"purchase_state_unavailable">>}};
         HasPurchased when is_boolean(HasPurchased) ->
-            UserRole = channel_logic_common:get_user_role(ChannelId, Uid),
-            IsSubscribed =
-                case UserRole of
-                    % 创建者恒订阅
-                    3 -> {ok, true};
-                    _ -> channel_subscription_ds:subscription_status(ChannelId, Uid)
-                end,
-            case IsSubscribed of
-                {ok, Subscribed} when is_boolean(Subscribed) ->
-                    Channel#{
-                        user_role => UserRole,
-                        is_subscribed => Subscribed,
-                        has_purchased => HasPurchased
-                    };
+            case channel_admin_ds:get_role(ChannelId, Uid) of
+                Role when is_integer(Role), Role > 0 ->
+                    add_subscription_state(Channel, ChannelId, Uid, Role, HasPurchased);
+                0 ->
+                    Role = snapshot_creator_role(Channel, Uid),
+                    add_subscription_state(Channel, ChannelId, Uid, Role, HasPurchased);
                 _ ->
-                    {error, {503, <<"subscription_unavailable">>}}
+                    {error, {503, <<"channel_role_unavailable">>}}
             end
+    end.
+
+snapshot_creator_role(#{<<"creator_uid">> := Uid}, Uid) -> 3;
+snapshot_creator_role(#{<<"owner_id">> := Uid}, Uid) -> 3;
+snapshot_creator_role(_, _) -> 0.
+
+add_subscription_state(Channel, _ChannelId, _Uid, 3, HasPurchased) ->
+    Channel#{user_role => 3, is_subscribed => true, has_purchased => HasPurchased};
+add_subscription_state(Channel, ChannelId, Uid, Role, HasPurchased) ->
+    case channel_subscription_ds:subscription_status(ChannelId, Uid) of
+        {ok, Subscribed} when is_boolean(Subscribed) ->
+            Channel#{user_role => Role, is_subscribed => Subscribed, has_purchased => HasPurchased};
+        _ ->
+            {error, {503, <<"subscription_unavailable">>}}
     end.
 
 -spec has_purchased(map(), integer(), integer()) -> boolean() | {error, term()}.
@@ -574,10 +577,8 @@ delete_channel(Uid, ChannelIdBin) ->
                 false ->
                     {error, <<"只有创建者可以删除频道"/utf8>>};
                 true ->
-                    SubscriberUids = safe_subscriber_uids(ChannelId),
                     case channel_ds:delete(ChannelId) of
                         {ok, _} ->
-                            channel_logic_notify:notify_channel_deleted(ChannelId, SubscriberUids),
                             ok;
                         %% T7 收口：归档守卫（980）等稳定错误码透传
                         {error, {Code, Msg}} when is_integer(Code) ->
@@ -666,26 +667,7 @@ restore_channel(Uid, ChannelIdBin) ->
             end
     end.
 
-%% GZAPP-03/D04：频道归档/恢复的双授权源——频道创建者（角色 3）或本频道
-%% 所属 Workspace 的 Organization owner/admin。两者都不满足时返回该操作
-%% 的既有拒绝文案（不区分「非创建者」与「非 org 管理者」，不泄露存在性）；
-%% 授权链 DB 异常 fail-closed 503 原样透传。
--spec manage_authority(integer(), integer(), binary()) -> ok | {error, binary()}.
-manage_authority(Uid, ChannelId, ForbiddenMsg) ->
-    case channel_logic_common:get_user_role(ChannelId, Uid) == 3 of
-        true ->
-            ok;
-        false ->
-            case organization_resource_authority:ensure_manager({channel, ChannelId}, Uid) of
-                ok -> ok;
-                {error, {403, _Msg}} -> {error, ForbiddenMsg};
-                {error, {503, Msg}} -> {error, Msg}
-            end
-    end.
-
-%% @doc 事务内授权判定（R3-5）：与 manage_authority/3 同口径、同对外形状
-%% （ok | {error, binary()}），但两次判定都在传入的 Conn 上完成——调用方在
-%% 写事务内调用它，判定依据即本事务快照。
+%% Resolve channel creator or organization manager authority in the write transaction.
 -spec manage_authority_tx(any(), integer(), integer(), binary()) -> ok | {error, binary()}.
 manage_authority_tx(Conn, Uid, ChannelId, ForbiddenMsg) ->
     case channel_logic_common:get_user_role_tx(Conn, ChannelId, Uid) == 3 of
@@ -798,7 +780,7 @@ do_publish_after_images(Uid, ChannelId, Content, MsgType, Payload, StoreMode) ->
                             {error, elib_cnv:safe_to_binary(Reason)};
                         Message when is_map(Message) ->
                             Message2 = message_transfer(Message),
-                            maybe_notify_new_message(ChannelId, Message2, Status),
+                            maybe_notify_new_message(ChannelId, Status),
                             {ok, Message2}
                     end;
                 %% T7 归档写守卫稳定错误码（980）：元组形态透传给
@@ -880,10 +862,9 @@ maybe_enqueue_review({queued, Hits}, MessageId, ChannelId, Uid, Content) ->
 maybe_enqueue_review(_Other, _MessageId, _ChannelId, _Uid, _Content) ->
     ok.
 
-maybe_notify_new_message(ChannelId, Message, inserted) ->
-    channel_logic_notify:broadcast_channel_message(ChannelId, Message),
+maybe_notify_new_message(ChannelId, inserted) ->
     push_unread_updates(ChannelId);
-maybe_notify_new_message(_ChannelId, _Message, duplicate) ->
+maybe_notify_new_message(_ChannelId, duplicate) ->
     ok.
 
 %% 单篇读取仍先检查频道内容权益，再验证消息属于同一频道。
@@ -1195,8 +1176,6 @@ do_add_admin(ChannelId, NewAdminUid, Role) ->
     },
     case channel_admin_ds:add(Data) of
         {ok, _} ->
-            %% ENT-BE-01：治理成功路径 best-effort 通知新管理员（失败仅记日志）
-            channel_logic_notify:notify_admin_added(ChannelId, NewAdminUid, Role),
             ok;
         %% 稳定错误码（980 等）原样透传供 handler envelope 映射
         {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
@@ -1220,8 +1199,6 @@ remove_admin(Uid, ChannelIdBin, AdminUid) ->
                     %% T7 归档写守卫（R3 #13 收口）：守卫已下沉 channel_admin_ds 写事务
                     case channel_admin_ds:delete(ChannelId, AdminUid) of
                         {ok, _} ->
-                            %% ENT-BE-01：治理成功路径 best-effort 通知被移除管理员
-                            channel_logic_notify:notify_admin_removed(ChannelId, AdminUid),
                             ok;
                         {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
                         {error, Reason} ->
@@ -1326,9 +1303,6 @@ delete_message(Uid, MessageIdBin) ->
                                         ok ->
                                             case channel_message_ds:delete(MessageId) of
                                                 {ok, _} ->
-                                                    channel_logic_notify:notify_message_deleted(
-                                                        ChannelId, MessageId
-                                                    ),
                                                     ok;
                                                 %% T7 收口：归档守卫（980）等稳定错误码透传
                                                 {error, {Code, Msg}} when is_integer(Code) ->
@@ -1391,7 +1365,7 @@ revoke_message(Uid, ChannelIdBin, MessageIdBin) ->
                                                 of
                                                     ok ->
                                                         revoke_message_after_status_gate(
-                                                            Uid, ChannelId, MessageId, Message
+                                                            Uid, MessageId, Message
                                                         );
                                                     {error, _} = StatusErr ->
                                                         StatusErr
@@ -1409,7 +1383,7 @@ revoke_message(Uid, ChannelIdBin, MessageIdBin) ->
     Result.
 
 %% G-C13 主腿：revoke_message 状态门后的既有撤回语义（原内联块平移）。
-revoke_message_after_status_gate(Uid, ChannelId, MessageId, Message) ->
+revoke_message_after_status_gate(Uid, MessageId, Message) ->
     Revoked = maps:get(<<"revoked">>, Message, false),
     case Revoked =:= true of
         true ->
@@ -1422,9 +1396,6 @@ revoke_message_after_status_gate(Uid, ChannelId, MessageId, Message) ->
                     RevokedAt = elib_dt:now(),
                     case channel_message_ds:revoke(MessageId, Uid, RevokedAt) of
                         {ok, _} ->
-                            channel_logic_notify:notify_message_revoked(
-                                ChannelId, MessageId, Uid, RevokedAt
-                            ),
                             ok;
                         %% T7 收口：归档守卫（980）等稳定错误码透传
                         {error, {Code, Msg}} when is_integer(Code) ->
@@ -1525,9 +1496,6 @@ inspect_edit(Uid, ChannelId, MessageId, NewContent, Message) ->
                         Uid,
                         NewContent
                     ),
-                    channel_logic_notify:notify_message_edited(
-                        ChannelId, MessageId, NewContent, EditedAt
-                    ),
                     ok;
                 {ok, 0} ->
                     {error, <<"内容已变化，请重新编辑"/utf8>>};
@@ -1577,8 +1545,6 @@ update_admin_role(Uid, ChannelId, TargetUid, Role) ->
             %% T7 归档写守卫（R3 #13 收口）：守卫已下沉 channel_admin_ds 写事务
             case channel_admin_ds:update_role(ChannelId, TargetUid, Role) of
                 {ok, _} ->
-                    %% ENT-BE-01：治理成功路径 best-effort 通知目标用户角色已变更
-                    channel_logic_notify:notify_admin_role_updated(ChannelId, TargetUid, Role),
                     ok;
                 %% 稳定错误码（980 等）原样透传供 handler envelope 映射
                 {error, {Code, Msg}} when is_integer(Code) -> {error, {Code, Msg}};
@@ -1691,15 +1657,4 @@ is_within_window(Message, WindowSecs) ->
                 CreatedAtMs > 0 andalso
                 NowMs >= CreatedAtMs andalso
                 (NowMs - CreatedAtMs =< WindowSecs * 1000)
-    end.
-
--spec safe_subscriber_uids(integer()) -> list(integer()).
-safe_subscriber_uids(ChannelId) ->
-    try channel_ds:subscriber_uids(ChannelId) of
-        Uids when is_list(Uids) ->
-            Uids;
-        _ ->
-            []
-    catch
-        _:_ -> []
     end.

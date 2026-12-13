@@ -8,14 +8,14 @@
 -export([create_post/2]).
 -export([get_post/1, get_post_any/1]).
 -export([delete_post/2]).
--export([delete_post_by_admin/1]).
+-export([delete_post_by_admin/1, delete_post_by_admin/2]).
 -export([list_feed_candidates/2]).
 -export([list_user_candidates/3]).
 -export([can_view_post/2]).
 -export([like_post/2, unlike_post/2]).
 -export([add_comment/4, list_comments/3, delete_comment/3]).
 -export([report_post/4]).
--export([list_post_acl/1]).
+-export([list_post_acl/1, mention_visible/3]).
 -export([has_liked/2]).
 -export([liked_post_ids/2]).
 -export([recent_likers_by_posts/2]).
@@ -54,6 +54,7 @@ create_post(AuthorUid, Data) ->
     %% 自动提交读。visibility=2 时 Friends 虽不消费仍被严格求值的问题一并
     %% 消除（结果不变，失败面收窄）。
     Recipients = resolve_timeline_recipients(AuthorUid, Visibility, AllowUids, DenyUids),
+    Mentions = [Uid || Uid <- normalize_uid_list(AtUids), Uid =/= AuthorUid],
     case
         elib_pg:with_tx(fun(Conn) ->
             PostData0 = #{
@@ -89,6 +90,18 @@ create_post(AuthorUid, Data) ->
                                 )
                             of
                                 {ok, _} ->
+                                    ok = stage_mentions(
+                                        Conn, PostId, AuthorUid, Visibility, Mentions
+                                    ),
+                                    ok = stage_timeline(
+                                        Conn,
+                                        PostId,
+                                        AuthorUid,
+                                        Visibility,
+                                        Recipients,
+                                        <<"moment_new">>,
+                                        #{}
+                                    ),
                                     ok = elib_pg:after_commit(
                                         Conn,
                                         {moment_acl, PostId},
@@ -126,53 +139,82 @@ get_post_any(PostId) ->
     moment_post_repo:find_any_by_id(PostId).
 
 -spec delete_post(integer(), integer()) -> ok | {error, any()}.
-delete_post(AuthorUid, PostId) ->
-    case
-        elib_pg:with_tx(fun(Conn) ->
-            case moment_post_repo:soft_delete(Conn, PostId, AuthorUid) of
-                {ok, Count} when Count > 0 ->
-                    case moment_timeline_repo:hide_by_post(Conn, PostId) of
-                        {ok, _} ->
-                            ok;
-                        {error, Reason1} ->
-                            throw({abort_tx, Reason1})
-                    end;
-                {ok, _} ->
-                    throw({abort_tx, no_permission});
-                {error, Reason0} ->
-                    throw({abort_tx, Reason0})
-            end
-        end)
-    of
-        ok ->
-            ok;
-        {error, Reason} ->
-            {error, Reason}
-    end.
+delete_post(AuthorUid, PostId) when is_integer(AuthorUid), AuthorUid > 0 ->
+    delete_with_notice(AuthorUid, AuthorUid, PostId).
 
+%% System moderation does not carry a human operator.
 -spec delete_post_by_admin(integer()) -> ok | {error, any()}.
 delete_post_by_admin(PostId) ->
-    case
-        elib_pg:with_tx(fun(Conn) ->
-            case moment_post_repo:soft_delete_by_admin(Conn, PostId) of
-                {ok, Count} when Count > 0 ->
-                    case moment_timeline_repo:hide_by_post(Conn, PostId) of
-                        {ok, _} ->
-                            ok;
-                        {error, Reason1} ->
-                            throw({abort_tx, Reason1})
-                    end;
-                {ok, _} ->
-                    throw({abort_tx, not_found});
-                {error, Reason0} ->
-                    throw({abort_tx, Reason0})
+    delete_with_notice(admin, 0, PostId).
+
+-spec delete_post_by_admin(integer(), pos_integer()) -> ok | {error, any()}.
+delete_post_by_admin(PostId, AdminUid) when is_integer(AdminUid), AdminUid > 0 ->
+    delete_with_notice(admin, AdminUid, PostId).
+
+delete_with_notice(Actor, DeletedBy, PostId) ->
+    elib_pg:with_tx(fun(Conn) ->
+        ok = moment_notice_revision:prepare_delete_tx(Conn, PostId, Actor),
+        %% Certify the original audience while the locked post is still live.
+        case moment_timeline_repo:deletion_audience_tx(Conn, PostId) of
+            {ok, Author, Visibility, Recipients} ->
+                ok = stage_timeline(
+                    Conn,
+                    PostId,
+                    Author,
+                    Visibility,
+                    Recipients,
+                    <<"moment_deleted">>,
+                    #{<<"deleted_by">> => DeletedBy}
+                );
+            {error, Error} ->
+                throw({abort_tx, Error})
+        end,
+        Delete =
+            case Actor of
+                admin -> moment_post_repo:soft_delete_by_admin(Conn, PostId);
+                _ -> moment_post_repo:soft_delete(Conn, PostId, Actor)
+            end,
+        case Delete of
+            {ok, 1} ->
+                case moment_timeline_repo:hide_by_post(Conn, PostId) of
+                    {ok, _} -> ok;
+                    {error, Reason} -> throw({abort_tx, Reason})
+                end;
+            {ok, _} when Actor =:= admin -> throw({abort_tx, not_found});
+            {ok, _} ->
+                throw({abort_tx, no_permission});
+            {error, Reason} ->
+                throw({abort_tx, Reason})
+        end
+    end).
+
+stage_timeline(Conn, Post, Author, Visibility, Recipients, Action, Extra) ->
+    Targets = lists:filtermap(
+        fun(Uid) ->
+            Certificate =
+                case Uid =:= Author of
+                    true -> {ok, <<"self">>};
+                    false -> moment_notice_revision:certify_tx(Conn, Post, Author, Uid, Visibility)
+                end,
+            case Certificate of
+                {ok, Witness} ->
+                    {true,
+                        {Uid, #{
+                            <<"timeline_recipient">> => Uid, <<"visibility_witness">> => Witness
+                        }}};
+                hidden ->
+                    false;
+                {error, Reason} ->
+                    throw({abort_tx, Reason})
             end
-        end)
-    of
-        ok ->
-            ok;
-        {error, Reason} ->
-            {error, Reason}
+        end,
+        Recipients
+    ),
+    Effect = <<Action/binary, ":", (integer_to_binary(Post))/binary>>,
+    Payload = Extra#{<<"moment_id">> => Post, <<"author_uid">> => Author},
+    case msg_s2c_ds:send_tx(Conn, 0, Targets, Action, Payload, Effect) of
+        ok -> ok;
+        {error, Error} -> throw({abort_tx, Error})
     end.
 
 -spec list_feed_candidates(integer(), integer()) -> {ok, [map()]} | {error, any()}.
@@ -269,7 +311,7 @@ unlike_post(UserId, PostId) ->
 -spec add_comment(integer(), integer(), binary(), integer()) -> {ok, integer()} | {error, any()}.
 add_comment(UserId, PostId, Content, ReplyToUid0) ->
     case moment_post_repo:find_by_id(PostId) of
-        Post when is_map(Post), map_size(Post) > 0 ->
+        #{<<"author_uid">> := AuthorUid} = Post ->
             AllowComment = maps:get(<<"allow_comment">>, Post, true),
             case AllowComment of
                 false ->
@@ -299,8 +341,13 @@ add_comment(UserId, PostId, Content, ReplyToUid0) ->
                                                     Conn, PostId, 1
                                                 )
                                             of
-                                                {ok, _} ->
+                                                {ok, 1} ->
+                                                    ok = stage_comment_notice(
+                                                        Conn, UserId, PostId, CommentId, AuthorUid
+                                                    ),
                                                     {ok, CommentId};
+                                                {ok, 0} ->
+                                                    throw({abort_tx, not_found});
                                                 {error, Reason1} ->
                                                     throw({abort_tx, Reason1})
                                             end;
@@ -311,6 +358,9 @@ add_comment(UserId, PostId, Content, ReplyToUid0) ->
                             of
                                 {ok, CommentId} ->
                                     {ok, CommentId};
+                                {error, {after_commit_failed, {ok, CommentId}, _Failures}} ->
+                                    %% The comment and durable staging row already committed.
+                                    {ok, CommentId};
                                 {error, Reason2} ->
                                     {error, Reason2}
                             end
@@ -318,6 +368,21 @@ add_comment(UserId, PostId, Content, ReplyToUid0) ->
             end;
         _ ->
             {error, not_found}
+    end.
+
+stage_comment_notice(_Conn, Author, _Post, _Comment, Author) ->
+    ok;
+stage_comment_notice(Conn, Actor, Post, Comment, Author) ->
+    Payload = #{
+        <<"moment_id">> => Post,
+        <<"comment_id">> => Comment,
+        <<"from_uid">> => Actor,
+        <<"author_uid">> => Author
+    },
+    Source = <<"moment-comment:", (integer_to_binary(Comment))/binary>>,
+    case msg_s2c_ds:send_tx(Conn, 0, [Author], <<"moment_comment">>, Payload, Source) of
+        ok -> ok;
+        {error, Reason} -> throw({abort_tx, Reason})
     end.
 
 -spec list_comments(integer(), integer(), integer()) -> {ok, [map()]} | {error, any()}.
@@ -425,6 +490,35 @@ can_view_by_visibility(ViewerUid, AuthorUid, 4, Post) ->
     end;
 can_view_by_visibility(_ViewerUid, _AuthorUid, _Visibility, _Post) ->
     false.
+
+-spec mention_visible(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, boolean()} | {error, term()}.
+mention_visible(PostId, Author, Viewer) ->
+    moment_post_repo:mention_visible(PostId, Author, Viewer).
+
+stage_mentions(Conn, PostId, Author, Visibility, Recipients) ->
+    Effect = <<"moment-at:", (integer_to_binary(PostId))/binary>>,
+    lists:foreach(
+        fun(Uid) ->
+            case moment_notice_revision:certify_tx(Conn, PostId, Author, Uid, Visibility) of
+                {ok, Witness} ->
+                    Payload = #{
+                        <<"moment_id">> => PostId,
+                        <<"author_uid">> => Author,
+                        <<"visibility_witness">> => Witness
+                    },
+                    case msg_s2c_ds:send_tx(Conn, 0, [Uid], <<"moment_at">>, Payload, Effect) of
+                        ok -> ok;
+                        {error, StageError} -> throw({abort_tx, StageError})
+                    end;
+                hidden ->
+                    ok;
+                {error, Reason} ->
+                    throw({abort_tx, Reason})
+            end
+        end,
+        Recipients
+    ).
 
 -spec resolve_timeline_recipients(integer(), integer(), [integer()], [integer()]) -> [integer()].
 resolve_timeline_recipients(AuthorUid, Visibility, AllowUids0, DenyUids0) ->

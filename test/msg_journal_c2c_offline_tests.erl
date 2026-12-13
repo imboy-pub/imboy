@@ -8,7 +8,6 @@ empty_filtered_page_advances_and_checks_live_lease_test_() ->
     ?_test(
         pure_mock_fixture:run(fun() ->
             Proof = #{actor => 22, tenant => ?T},
-            Refs = [#{cursor => N, acknowledged => true} || N <- lists:seq(1, 64)],
             pure_mock_fixture:with_mocks(
                 [
                     {msg_journal_ws_session, [
@@ -16,7 +15,11 @@ empty_filtered_page_advances_and_checks_live_lease_test_() ->
                         {same_authority, 2, fun(A, B) -> A =:= B end}
                     ]},
                     {imboy_journal, [
-                        {c2c_replay_refs, 4, fun(P, 0, 64, _) when P =:= Proof ->
+                        {c2c_replay_refs, 4, fun(P, After, 64, _) when P =:= Proof, After < 512 ->
+                            Refs = [
+                                #{cursor => N, acknowledged => true}
+                             || N <- lists:seq(After + 1, After + 64)
+                            ],
                             {ok, {ok, Refs, true}, leader}
                         end},
                         {check_session_lease, 2, fun(P, _) when P =:= Proof -> {ok, ok, leader} end}
@@ -27,11 +30,13 @@ empty_filtered_page_advances_and_checks_live_lease_test_() ->
                         {ok, #{
                             <<"list">> := [],
                             <<"has_more">> := true,
-                            <<"next_cursor">> := <<"wal:64">>
+                            <<"next_cursor">> := <<"wal:512">>
                         }},
                         msg_journal_c2c_offline:page(auth, <<"wal:start">>, 1000)
                     ),
-                    ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2))
+                    ?assertEqual(8, meck:num_calls(imboy_journal, c2c_replay_refs, 4)),
+                    ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+                    ?assertEqual(1, meck:num_calls(imboy_journal, check_session_lease, 2))
                 end
             )
         end)
@@ -59,7 +64,7 @@ continued_page_reads_exact_source_and_maps_sequence_test_() ->
             }),
             Event = Encoded#{event_type => <<"message.c2c.accepted">>, partition_seq => 3},
             Ref = #{
-                cursor => 65,
+                cursor => 129,
                 acknowledged => false,
                 event_id => Id,
                 partition_key => ?P,
@@ -72,8 +77,15 @@ continued_page_reads_exact_source_and_maps_sequence_test_() ->
                         {same_authority, 2, fun(A, B) -> A =:= B end}
                     ]},
                     {imboy_journal, [
-                        {c2c_replay_refs, 4, fun(P, 64, 2, _) when P =:= Proof ->
-                            {ok, {ok, [Ref], false}, leader}
+                        {c2c_replay_refs, 4, fun
+                            (P, 64, 64, _) when P =:= Proof ->
+                                Confirmed = [
+                                    #{cursor => N, acknowledged => true}
+                                 || N <- lists:seq(65, 128)
+                                ],
+                                {ok, {ok, Confirmed, true}, leader};
+                            (P, 128, 64, _) when P =:= Proof ->
+                                {ok, {ok, [Ref], false}, leader}
                         end},
                         {get_event, 2, fun(EventId, _) when EventId =:= Id ->
                             {ok, {ok, Event}, leader}
@@ -93,8 +105,9 @@ continued_page_reads_exact_source_and_maps_sequence_test_() ->
                             <<"has_more">> := false,
                             <<"next_cursor">> := <<"wal:start">>
                         }},
-                        msg_journal_c2c_offline:page(auth, <<"wal:64">>, 2)
-                    )
+                        msg_journal_c2c_offline:page(auth, <<"wal:64">>, 1000)
+                    ),
+                    ?assertEqual(1, meck:num_calls(imboy_journal, get_event, 2))
                 end
             )
         end)
@@ -109,11 +122,12 @@ http_offline_uses_wal_when_pg_unavailable_test_() ->
             pure_mock_fixture:with_mocks(
                 [
                     {cowboy_req, [
-                        {parse_qs, 1, fun(_) ->
-                            [
-                                {<<"c2c_last_msg_at">>, <<"999999999999">>},
-                                {<<"c2c_cursor">>, <<"wal:start">>}
-                            ]
+                        {parse_qs, 1, fun(Req) ->
+                            maps:get(extra_query, Req, []) ++
+                                [
+                                    {<<"c2c_last_msg_at">>, <<"999999999999">>},
+                                    {<<"c2c_cursor">>, <<"wal:start">>}
+                                ]
                         end}
                     ]},
                     {elib_param, [{int, 3, fun(limit, _, 1000) -> {ok, 1} end}]},
@@ -123,6 +137,10 @@ http_offline_uses_wal_when_pg_unavailable_test_() ->
                     ]},
                     {msg_journal_c2g_offline, [
                         {page, 3, fun(A, <<>>, 1) when A =:= Auth -> {ok, #{}} end}
+                    ]},
+                    {msg_journal_s2c_delete_offline, [
+                        {page, 4, fun(A, <<"wal:start">>, 1, false) when A =:= Auth -> {ok, Page}
+                        end}
                     ]},
                     {healthz_handler, [{probe_db, 1, fun(_) -> false end}]},
                     {messaging_logic, []}
@@ -135,6 +153,17 @@ http_offline_uses_wal_when_pg_unavailable_test_() ->
                             <<"unavailable_types">> => [<<"s2c">>]
                         },
                         msg_handler:offline(#{}, State)
+                    ),
+                    ?assertEqual(
+                        #{
+                            <<"c2c">> => Page,
+                            <<"c2g">> => #{},
+                            <<"s2c_delete">> => Page,
+                            <<"unavailable_types">> => [<<"s2c">>]
+                        },
+                        msg_handler:offline(
+                            #{extra_query => [{<<"s2c_delete_cursor">>, <<"wal:start">>}]}, State
+                        )
                     )
                 end
             )

@@ -42,6 +42,9 @@
 %% ===================================================================
 
 -spec init(cowboy_req:req(), map()) -> {ok, cowboy_req:req(), map()}.
+init(Req, #{action := publish_message, journal_http_auth := _} = State0) ->
+    State = maps:remove(action, State0),
+    {ok, publish_message(Req, State), State};
 init(Req0, State0) ->
     Action = maps:get(action, State0),
     State = maps:remove(action, State0),
@@ -330,6 +333,8 @@ show(Req0, State) ->
             case channel_logic:get_channel(ChannelId, Uid) of
                 {ok, Channel} ->
                     elib_response:success(Req0, Channel);
+                {error, {503, Msg}} ->
+                    elib_response:error_with_status(Req0, 503, Msg, 503);
                 {error, {Code, Msg}} when is_integer(Code) ->
                     %% T7 归档写守卫稳定错误码（980）透传 envelope code
                     elib_response:error(Req0, Msg, Code);
@@ -572,6 +577,12 @@ unread_summary(Req0, State) ->
 
 %% @doc 发布频道消息
 -spec publish_message(cowboy_req:req(), map()) -> cowboy_req:req().
+publish_message(Req, #{journal_http_auth := Auth}) ->
+    Channel = channel_logic_common:decode_positive_id(cowboy_req:binding(channel_id, Req)),
+    case msg_journal_channel_publish_ingress:publish(Channel, elib_param:post(Req), Auth) of
+        {ok, Message} -> elib_response:success(Req, Message);
+        {error, {Code, Msg}} -> elib_response:error_with_status(Req, Code, Msg, Code)
+    end;
 publish_message(Req0, State) ->
     Uid = maps:get(current_uid, State),
     PostVals = elib_param:post(Req0),

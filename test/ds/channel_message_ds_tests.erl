@@ -119,3 +119,91 @@ message_page_sql_boundary_test_() ->
                 )
             end)
         end}.
+
+moderation_revoke_stages_notice_in_source_transaction_test() ->
+    At = <<"2026-12-11T00:00:00Z">>,
+    pure_mock_fixture:run(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_pg, [{with_tx, 1, fun(Work) -> Work(tx) end}]},
+                {channel_message_repo, [
+                    {revoke_tx, 4, fun(tx, 99, 17, Stamp) when
+                        Stamp =:= At
+                    ->
+                        {ok, [11]}
+                    end}
+                ]},
+                {channel_subscription_repo, [
+                    {list_by_channel_tx, 2, fun(tx, 11) ->
+                        {ok, [#{<<"user_id">> => 42}]}
+                    end}
+                ]},
+                {msg_s2c_ds, [
+                    {send_tx, 6, fun(
+                        tx,
+                        0,
+                        [{42, #{<<"channel_delete_recipient">> := 42}}],
+                        <<"channel_message_revoked">>,
+                        #{
+                            <<"channel_id">> := 11,
+                            <<"message_id">> := 99,
+                            <<"revoked_by">> := 17,
+                            <<"revoked_at">> := Stamp
+                        },
+                        <<"channel-message-revoke:99">>
+                    ) when
+                        Stamp =:= At
+                    ->
+                        ok
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual({ok, 1}, channel_message_ds:revoke_for_moderation(99, 17, At)),
+                ?assertEqual(1, meck:num_calls(msg_s2c_ds, send_tx, 6))
+            end
+        )
+    end).
+
+feed_notice_uses_committed_recipient_generations_and_deadline_test() ->
+    Accepted = 500000,
+    First = #{<<"user_id">> => 17, <<"activation_version">> => 4, <<"valid_until_ms">> => null},
+    AtDeadline = #{
+        <<"user_id">> => 18, <<"activation_version">> => 5, <<"valid_until_ms">> => Accepted
+    },
+    BeforeDeadline = #{
+        <<"user_id">> => 19, <<"activation_version">> => 6, <<"valid_until_ms">> => Accepted + 1
+    },
+    Recipients = [
+        {17, #{<<"channel_edit_recipient">> => 17, <<"channel_edit_generation">> => 4}},
+        {19, #{<<"channel_edit_recipient">> => 19, <<"channel_edit_generation">> => 6}}
+    ],
+    Event = #{
+        <<"kind">> => <<"publish">>,
+        <<"actor_id">> => 44,
+        <<"recipients">> => [AtDeadline, First, BeforeDeadline]
+    },
+    pure_mock_fixture:run(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {msg_s2c_ds, [
+                    {send_tx, 6, fun(
+                        tx,
+                        0,
+                        R,
+                        <<"channel_message">>,
+                        #{<<"channel_id">> := 11, <<"message_id">> := 99},
+                        <<"channel-message-publish:99">>
+                    ) when
+                        R =:= Recipients
+                    ->
+                        ok
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(ok, channel_message_ds:stage_feed_notice(tx, 11, 99, Accepted, Event)),
+                ?assertEqual(1, meck:num_calls(msg_s2c_ds, send_tx, 6))
+            end
+        )
+    end).

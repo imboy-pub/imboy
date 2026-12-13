@@ -51,3 +51,140 @@ native_pull_rejects_another_device_before_read_test() ->
     after
         lists:foreach(fun meck:unload/1, Modules)
     end.
+
+s2c_ack_storage_failure_retries_only_the_bound_device_test() ->
+    pure_mock_fixture:run(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_param, [{post, 1, fun(Body) -> Body end}]},
+                {messaging_logic, [
+                    {offline_ack, 4, fun(17, <<"s2c">>, [<<"msg">>], <<"phone">>) ->
+                        {error, <<"ack_persistence_failed">>}
+                    end}
+                ]},
+                {imboy_syn, [
+                    {list_by_uid, 1, fun(17) ->
+                        [
+                            {self(), {<<"android">>, <<"phone">>}},
+                            {self(), {<<"android">>, <<"tablet">>}}
+                        ]
+                    end}
+                ]},
+                {elib_response, [
+                    {error_with_status, 4, fun(_, Status, _, Code) -> {Status, Code} end}
+                ]}
+            ],
+            fun() ->
+                State = #{current_uid => 17, current_did => <<"phone">>},
+                Body = #{<<"type">> => <<"S2C">>, <<"msg_ids">> => [<<"msg">>]},
+                ?assertEqual({503, 503}, msg_handler:offline_ack(Body, State)),
+                receive
+                    {schedule_offline_pull_retry, 17, <<"phone">>} -> ok
+                after 1000 -> error(missing_retry)
+                end,
+                receive
+                    {schedule_offline_pull_retry, 17, <<"tablet">>} -> error(wrong_device)
+                after 0 -> ok
+                end
+            end
+        )
+    end).
+
+wal_delete_ack_uses_bound_http_and_websocket_device_test() ->
+    assert_wal_ack_uses_bound_device(<<"s2cdel:">>).
+
+wal_notice_ack_uses_bound_http_and_websocket_device_test() ->
+    assert_wal_ack_uses_bound_device(<<"s2cnotice:">>).
+
+assert_wal_ack_uses_bound_device(Prefix) ->
+    pure_mock_fixture:run(fun() ->
+        Id = <<Prefix/binary, (binary:copy(<<"A">>, 64))/binary>>,
+        Auth = #{current_uid => 17, auth_did => <<"phone">>, journal_session_lease => fixture},
+        State = Auth#{
+            current_did => <<"phone">>,
+            journal_http_auth => Auth,
+            did => <<"phone">>,
+            journal_restricted => true,
+            protocol => json
+        },
+        Body = #{<<"type">> => <<"S2C">>, <<"msg_ids">> => [Id, Id]},
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_param, [{post, 1, fun(Req) -> Req end}]},
+                {elib_response, [{success, 2, fun(_, Payload) -> {accepted, Payload} end}]},
+                {msg_journal_ws_session, [
+                    {proof, 1, fun(#{auth_did := <<"phone">>}) ->
+                        {ok, #{actor => 17, device => <<"phone">>}}
+                    end}
+                ]},
+                {imboy_journal, [
+                    {append_s2c_device_ack, 3, fun(AckId, Proof, Timeout) ->
+                        ?assertEqual(Id, AckId),
+                        ?assertMatch(#{actor := 17, device := <<"phone">>}, Proof),
+                        ?assert(Timeout > 0),
+                        {ok, {ok, duplicate, <<"ack">>, <<"s2cack:0">>, 1}, leader}
+                    end}
+                ]},
+                {websocket_logic, [{cancel_timer, 3, fun(17, <<"phone">>, _) -> ok end}]}
+            ],
+            fun() ->
+                ?assertMatch(
+                    {accepted, #{<<"processed_count">> := 1, <<"msg_ids_count">> := 2}},
+                    msg_handler:offline_ack(Body, State)
+                ),
+                Wire = <<"CLIENT_ACK,S2C,", Id/binary, ",phone">>,
+                {reply, {text, Encoded}, _, hibernate} =
+                    websocket_handler:websocket_handle({text, Wire}, State),
+                ?assertMatch(
+                    #{<<"type">> := <<"CLIENT_ACK_CONFIRM">>, <<"id">> := Id},
+                    jsone:decode(Encoded, [{object_format, map}])
+                ),
+                ?assertEqual(2, meck:num_calls(imboy_journal, append_s2c_device_ack, 3))
+            end
+        )
+    end).
+
+wal_delete_ack_unavailable_never_falls_back_to_pg_test() ->
+    pure_mock_fixture:run(fun() ->
+        Id = <<"s2cdel:", (binary:copy(<<"B">>, 64))/binary>>,
+        Auth = #{current_uid => 17, auth_did => <<"phone">>, journal_session_lease => fixture},
+        State = Auth#{
+            current_did => <<"phone">>,
+            journal_http_auth => Auth,
+            did => <<"phone">>,
+            journal_restricted => true,
+            protocol => json
+        },
+        Body = #{<<"type">> => <<"S2C">>, <<"msg_ids">> => [Id, <<"older-pg-notice">>]},
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_param, [{post, 1, fun(Req) -> Req end}]},
+                {elib_response, [{error_with_status, 4, fun(_, Status, _, _) -> Status end}]},
+                {imboy_syn, [{list_by_uid, 1, fun(17) -> [] end}]},
+                {msg_journal_ws_session, [
+                    {proof, 1, fun(_) ->
+                        {ok, #{actor => 17, device => <<"phone">>}}
+                    end}
+                ]},
+                {imboy_journal, [
+                    {append_s2c_device_ack, 3, fun(_, _, _) -> {error, unavailable} end}
+                ]},
+                {messaging_logic, [
+                    {offline_ack, 4, fun(_, _, _, _) ->
+                        error(unexpected_pg_fallback)
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(503, msg_handler:offline_ack(Body, State)),
+                Wire = <<"CLIENT_ACK,S2C,", Id/binary, ",phone">>,
+                {reply, {text, Encoded}, _, hibernate} =
+                    websocket_handler:websocket_handle({text, Wire}, State),
+                ?assertMatch(
+                    #{<<"type">> := <<"service_unavailable">>, <<"id">> := Id},
+                    jsone:decode(Encoded, [{object_format, map}])
+                ),
+                ?assertEqual(0, meck:num_calls(messaging_logic, offline_ack, 4))
+            end
+        )
+    end).

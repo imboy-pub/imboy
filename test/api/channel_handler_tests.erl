@@ -220,13 +220,15 @@ detail_subscription_failure_preserves_unavailable_code_test_() ->
                 end}
             ]},
             {elib_response, [
-                {error, 3, fun(_, Msg, Code) -> {error_resp, Code, Msg} end}
+                {error, 3, fun(_, Msg, Code) -> {error_resp, Code, Msg} end},
+                {error_with_status, 4, fun(_, Status, Msg, Code) -> {Status, Code, Msg} end}
             ]}
         ],
         fun() ->
             Expected = {error_resp, 503, <<"subscription_unavailable">>},
             ?assertEqual(
-                Expected, channel_handler:handle_action(show, req_mock(), #{current_uid => 1001})
+                {503, 503, <<"subscription_unavailable">>},
+                channel_handler:handle_action(show, req_mock(), #{current_uid => 1001})
             ),
             ?assertEqual(
                 Expected,
@@ -1003,6 +1005,31 @@ messages_private_channel_access_denied_returns_error_test_() ->
             Result = channel_handler:handle_action(messages, Req, State),
             ?assertEqual({error_resp, <<"私有频道仅限订阅用户访问"/utf8>>}, Result)
         end
+    ).
+
+show_sends_retryable_http_status_test_() ->
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {cowboy_req, [{binding, 2, fun(channel_id, _) -> <<"42">> end}]},
+                    {channel_logic, [
+                        {get_channel, 2, fun(<<"42">>, 1001) ->
+                            {error, {503, <<"channel_role_unavailable">>}}
+                        end}
+                    ]},
+                    {elib_response, [
+                        {error_with_status, 4, fun(_, Status, Msg, Code) -> {Status, Msg, Code} end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {503, <<"channel_role_unavailable">>, 503},
+                        channel_handler:handle_action(show, req_mock(), #{current_uid => 1001})
+                    )
+                end
+            )
+        end)
     ).
 
 show_uses_path_channel_id_test_() ->

@@ -5,6 +5,14 @@
 %%%
 %% Internal persistence detail for the channel_content domain.
 
+-export([
+    list_by_channel_tx/2,
+    active_generations_tx/2,
+    set_audience_context_tx/2,
+    audience_context_present_tx/2,
+    workspace_subscribed_channels_tx/3
+]).
+-export([edit_recipient_current/5, publish_recipient_message/4]).
 -export([tablename/0]).
 -export([upsert_active/3]).
 -export([find/2]).
@@ -111,13 +119,108 @@ list_by_uid(Uid) ->
 %% @doc 查询频道的所有订阅者
 -spec list_by_channel(integer()) -> {ok, list(map())} | {error, any()}.
 list_by_channel(ChannelId) ->
+    list_by_channel_with(ChannelId, <<"user_id">>, fun elib_pg:query/2).
+
+-spec list_by_channel_tx(pid(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+list_by_channel_tx(Conn, ChannelId) ->
+    list_by_channel_with(
+        ChannelId,
+        <<"user_id, activation_version">>,
+        fun(Sql, Params) -> elib_pg:query(Conn, Sql, Params) end
+    ).
+
+-spec active_generations_tx(pid(), pos_integer()) -> {ok, [map()]} | {error, term()}.
+active_generations_tx(Conn, Channel) ->
+    Entitled = organization_resource_access_repo:resource_predicate_sql(
+        <<"c.scope">>, <<"c.workspace_id">>, <<"cs.user_id">>
+    ),
+    Sql =
+        <<"SELECT cs.user_id,cs.activation_version,CASE ",
+            "WHEN c.access_type<>1 OR paid.unbounded THEN NULL ",
+            "ELSE COALESCE(paid.until_ms,0) END AS valid_until_ms ",
+            "FROM public.channel_subscription cs JOIN public.channel c ON c.id=cs.channel_id ",
+            "LEFT JOIN LATERAL (SELECT bool_or(o.subscription_end_at IS NULL) AS unbounded, ",
+            "floor(extract(epoch FROM max(o.subscription_end_at))*1000)::bigint AS until_ms ",
+            "FROM public.channel_order o WHERE o.channel_id=cs.channel_id AND o.user_id=cs.user_id ",
+            "AND o.status=1 AND c.access_type=1) paid ON true ",
+            "WHERE cs.channel_id=$1 AND cs.status=1 AND ", Entitled/binary,
+            " ORDER BY cs.user_id">>,
+    elib_pg:query(Conn, Sql, [Channel]).
+
+audience_context_present_tx(Conn, Channel) ->
+    Sql =
+        <<"SELECT strpos(coalesce(current_setting('imboy.channel_feed_audiences',true),''),$1)>0 AS prepared">>,
+    Token = <<",", (integer_to_binary(Channel))/binary, ",">>,
+    case elib_pg:query(Conn, Sql, [Token]) of
+        {ok, [#{<<"prepared">> := Prepared}]} when is_boolean(Prepared) -> {ok, Prepared};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_channel_feed_audience_context}
+    end.
+
+set_audience_context_tx(Conn, Channel) ->
+    Sql =
+        <<"SELECT set_config('imboy.channel_feed_audiences', ",
+            "COALESCE(NULLIF(current_setting('imboy.channel_feed_audiences',true),''),',') || $1 || ',', true) AS prepared">>,
+    case elib_pg:query(Conn, Sql, [integer_to_binary(Channel)]) of
+        {ok, [#{<<"prepared">> := _}]} -> ok;
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_channel_feed_audience_context}
+    end.
+
+workspace_subscribed_channels_tx(Conn, Workspace, User) ->
+    Sql =
+        <<"SELECT c.id FROM public.channel c JOIN public.channel_subscription cs ON cs.channel_id=c.id ",
+            "WHERE c.workspace_id=$1 AND c.scope='workspace' AND cs.user_id=$2 AND cs.status=1 ORDER BY c.id">>,
+    elib_pg:query(Conn, Sql, [Workspace, User]).
+
+list_by_channel_with(ChannelId, Columns, Query) ->
     Tb = tablename(),
     %% Cache retained subscription facts; delivery checks current parent access.
     %% G-C11：付费频道且订单过期者不进订阅者列表（订单过期行保留在表上）。
     Sql =
-        <<"SELECT user_id FROM ", Tb/binary, " cs WHERE cs.channel_id = $1 AND cs.status = 1",
-            (paid_expired_filter())/binary>>,
-    elib_pg:query(Sql, [ChannelId]).
+        <<"SELECT ", Columns/binary, " FROM ", Tb/binary,
+            " cs WHERE cs.channel_id = $1 AND cs.status = 1", (paid_expired_filter())/binary>>,
+    Query(Sql, [ChannelId]).
+
+%% Compare both the recipient tenure and source edit identity in one snapshot.
+-spec edit_recipient_current(
+    pos_integer(), pos_integer(), pos_integer(), non_neg_integer(), binary()
+) ->
+    {ok, boolean()} | {error, term()}.
+edit_recipient_current(Channel, Msg, Uid, Activation, Revision) ->
+    Source = recipient_message_sql(),
+    Sql =
+        <<"SELECT EXISTS (SELECT 1 ", Source/binary, " AND m.moderation_version = $5) AS allowed">>,
+    case elib_pg:one(Sql, [Channel, Msg, Uid, Activation, Revision]) of
+        {ok, #{<<"allowed">> := Allowed}} when is_boolean(Allowed) -> {ok, Allowed};
+        {error, _} = Error -> Error;
+        _ -> {error, invalid_channel_edit_recipient_result}
+    end.
+
+-spec publish_recipient_message(pos_integer(), pos_integer(), pos_integer(), non_neg_integer()) ->
+    {ok, map() | false} | {error, term()}.
+publish_recipient_message(Channel, Msg, Uid, Activation) ->
+    Source = recipient_message_sql(),
+    case elib_pg:query(<<"SELECT m.* ", Source/binary>>, [Channel, Msg, Uid, Activation]) of
+        {ok, [#{<<"id">> := Msg, <<"channel_id">> := Channel} = Message]} ->
+            {ok, maps:remove(<<"journal_publish_sha256">>, Message)};
+        {ok, []} ->
+            {ok, false};
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, invalid_channel_publish_recipient_result}
+    end.
+
+recipient_message_sql() ->
+    Access = organization_resource_access_repo:channel_predicate_sql(<<"$1">>, <<"$3">>),
+    <<"FROM public.channel_subscription cs ",
+        "JOIN public.channel ch ON ch.id = cs.channel_id AND ch.status = 1 ",
+        "JOIN public.channel_message m ON m.channel_id = cs.channel_id ",
+        "WHERE cs.channel_id = $1 AND m.id = $2 AND cs.user_id = $3 ",
+        "AND cs.status = 1 AND cs.activation_version = $4 ",
+        "AND m.status = 1 AND m.revoked = false", (paid_expired_filter())/binary, " AND ",
+        Access/binary>>.
 
 %% @doc 分页查询频道的订阅者列表
 %% @param ChannelId 频道ID

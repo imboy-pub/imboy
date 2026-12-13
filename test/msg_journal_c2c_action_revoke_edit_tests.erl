@@ -9,7 +9,7 @@ read_partition_page/4), so every assertion pins the frozen shapes — the
 acceptance-time window judgment three states (pass / expired /
 missing-target_created_at fail-closed), the admission-time journal birth scan
 (verdict faces: verified-young / forged-claim-rejected-at-admission /
-verified-old / read-failure claim fallback / partition-absent), the
+verified-old / read-failure rejects without append / partition-absent), the
 deterministic event identity (`act:{uid}:{peer}:{action}:{target}`), the
 `{accepted, judged_at}` WAL receipt, the fail-closed transient branches, and
 the auth stamping rule (frame uid values never trusted).
@@ -47,11 +47,13 @@ scan_suite_test_() ->
 setup() ->
     application:set_env(imboy, env, test),
     meck:new(imboy_journal, [non_strict, no_link, passthrough]),
-    %% Default birth-scan posture: journal read unavailable → every legacy
-    %% face takes the provisional client-claim judgment (frozen v1 behavior).
-    %% The scan faces below re-expect list_partitions/read_partition_page.
+    Partition = msg_journal_writer:c2c_partition_key(?UID, ?PEER),
     meck:expect(imboy_journal, list_partitions, 0, fun() ->
-        {error, journal_down}
+        {ok, {{1, 1}, [{Partition, 1}]}, leader}
+    end),
+    meck:expect(imboy_journal, read_partition_page, 4, fun(_, _, _, _) ->
+        {ok, {ok, [source_event(<<"m-target-1">>, ?UID, ?PEER, elib_dt:millisecond() - 1000)]},
+            leader}
     end),
     ok.
 
@@ -222,13 +224,13 @@ wire_cases(_Setup) ->
         end},
         {"builtin registry wiring (route fallback without a booted registry)", fun() ->
             ?assertEqual(
-                {ok, {msg_journal_c2c_action_revoke_edit, revoke}},
+                {ok, {msg_journal_c2c_mutation_ingress, revoke}},
                 imboy_ws_action_registry:builtin_lookup(
                     <<"c2c">>, <<"journal_message_revoke">>
                 )
             ),
             ?assertEqual(
-                {ok, {msg_journal_c2c_action_revoke_edit, edit}},
+                {ok, {msg_journal_c2c_mutation_ingress, edit}},
                 imboy_ws_action_registry:builtin_lookup(
                     <<"c2c">>, <<"journal_message_edit">>
                 )
@@ -290,6 +292,10 @@ reject_cases(_Setup) ->
     [
         {"revoke beyond the 2min window is rejected, nothing appended", fun() ->
             Judged0 = elib_dt:millisecond(),
+            Old = source_event(<<"m-target-1">>, ?UID, ?PEER, Judged0 - 121000),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_, _, _, _) ->
+                {ok, {ok, [Old]}, leader}
+            end),
             Before = append_calls(),
             Reply = revoke_frame(<<"m-rev-x">>, target_created_at(Judged0, 121000), <<>>),
             ?assertMatch(
@@ -305,6 +311,10 @@ reject_cases(_Setup) ->
         end},
         {"edit beyond the 24h window is rejected, nothing appended", fun() ->
             Judged0 = elib_dt:millisecond(),
+            Old = source_event(<<"m-target-1">>, ?UID, ?PEER, Judged0 - 86400001),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_, _, _, _) ->
+                {ok, {ok, [Old]}, leader}
+            end),
             Before = append_calls(),
             Reply = edit_frame(
                 <<"m-edit-x">>, target_created_at(Judged0, 86400001), <<"late">>
@@ -366,6 +376,10 @@ reject_cases(_Setup) ->
         end},
         {"journal timeout fails closed with a transient reason (client backs off)", fun() ->
             Judged0 = elib_dt:millisecond(),
+            Source = source_event(<<"m-target-1">>, ?UID, ?PEER, Judged0 - 1000),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_, _, _, _) ->
+                {ok, {ok, [Source]}, leader}
+            end),
             meck:expect(imboy_journal, append, 2, fun(_Event, _Timeout) ->
                 {timeout, server}
             end),
@@ -408,19 +422,8 @@ scan_cases(_Setup) ->
     C2cPartition = msg_journal_writer:c2c_partition_key(?UID, ?PEER),
     Now = elib_dt:millisecond(),
     MsgEvent = fun(Target, BirthMs, Seq) ->
-        #{
-            partition_key => C2cPartition,
-            partition_seq => Seq,
-            event_type => <<"message.c2c.accepted">>,
-            payload =>
-                jsone:encode(
-                    #{
-                        <<"msg_id">> => Target,
-                        <<"accepted_at">> => elib_dt:to_rfc3339(BirthMs),
-                        <<"server_ts">> => elib_dt:to_rfc3339(BirthMs),
-                        <<"created_at">> => elib_dt:to_rfc3339(BirthMs)
-                    }
-                )
+        (source_event(Target, ?UID, ?PEER, BirthMs))#{
+            partition_key => C2cPartition, partition_seq => Seq
         }
     end,
     [
@@ -475,18 +478,38 @@ scan_cases(_Setup) ->
             ),
             ?assertEqual(Before, append_calls())
         end},
-        {"journal read failure degrades to the provisional claim judgment", fun() ->
-            meck:expect(imboy_journal, list_partitions, 0, fun() ->
-                {ok, {{1875, 3}, [{C2cPartition, 3}]}, leader}
-            end),
-            meck:expect(imboy_journal, read_partition_page, 4, fun(_P, _From, _Lim, _T) ->
+        {"journal read failure rejects without append", fun() ->
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_, _, _, _) ->
                 {error, journal_read_failed}
             end),
-            ok = expect_committed_append(),
+            Before = append_calls(),
             Reply = revoke_frame(<<"m-scan-4">>, target_created_at(Now, 60000), <<>>),
-            ?assertMatch(#{<<"status">> := <<"accepted">>}, Reply),
-            Payload = jsone:decode(maps:get(payload, captured_event()), [{object_format, map}]),
-            ?assertEqual(<<"client_claim">>, maps:get(<<"birth_source">>, Payload))
+            ?assertMatch(
+                #{
+                    <<"status">> := <<"rejected">>,
+                    <<"reason">> := <<"action_journal_transient">>
+                },
+                Reply
+            ),
+            ?assertEqual(Before, append_calls())
+        end},
+        {"recipient cannot revoke the peer's message", fun() ->
+            meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                {ok, {{1, 1}, [{C2cPartition, 1}]}, leader}
+            end),
+            meck:expect(imboy_journal, read_partition_page, 4, fun(_, _, _, _) ->
+                {ok, {ok, [source_event(<<"m-target-1">>, ?PEER, ?UID, Now - 1000)]}, leader}
+            end),
+            Before = append_calls(),
+            Reply = revoke_frame(<<"m-scan-peer">>, target_created_at(Now, 1000), <<>>),
+            ?assertMatch(
+                #{
+                    <<"status">> := <<"rejected">>,
+                    <<"reason">> := <<"target_not_found">>
+                },
+                Reply
+            ),
+            ?assertEqual(Before, append_calls())
         end},
         {"partition absent from the journal listing → definitive not-found", fun() ->
             meck:expect(imboy_journal, list_partitions, 0, fun() ->
@@ -501,6 +524,17 @@ scan_cases(_Setup) ->
             ?assertEqual(Before, append_calls())
         end}
     ].
+
+source_event(Target, Author, Recipient, BirthMs) ->
+    #{
+        event_type => <<"message.c2c.accepted">>,
+        payload => jsone:encode(#{
+            <<"msg_id">> => Target,
+            <<"from_id">> => Author,
+            <<"to_id">> => Recipient,
+            <<"accepted_at">> => elib_dt:to_rfc3339(BirthMs)
+        })
+    }.
 
 identity_cases(_Setup) ->
     [

@@ -16,7 +16,7 @@
 -export([count_unread_channels/1]).
 -export([list_unread_by_uid/1]).
 -export([list_by_channel/3]).
--export([delete/3]).
+-export([activate_tx/3, delete/3, prepare_workspace_departure_tx/3]).
 -export([clear_unread/2]).
 -export([list_unread_counts_by_channel/1]).
 -export([page/5]).
@@ -47,7 +47,29 @@ list_by_channel(ChannelId, Cursor, Limit) ->
     channel_subscription_repo:list_by_channel(ChannelId, Cursor, Limit).
 
 -spec delete(epgsql:connection(), integer(), integer()) -> {ok, integer()} | {error, any()}.
-delete(Conn, ChannelId, Uid) -> channel_subscription_repo:delete(Conn, ChannelId, Uid).
+delete(Conn, ChannelId, Uid) ->
+    ok = msg_journal_channel_cutover:prepare_audience_change_tx(Conn, ChannelId),
+    channel_subscription_repo:delete(Conn, ChannelId, Uid).
+
+-spec activate_tx(epgsql:connection(), pos_integer(), pos_integer()) ->
+    {ok, boolean()} | {error, term()}.
+activate_tx(Conn, Channel, User) ->
+    ok = msg_journal_channel_cutover:prepare_audience_change_tx(Conn, Channel),
+    channel_subscription_repo:upsert_active(Conn, Channel, User).
+
+-spec prepare_workspace_departure_tx(epgsql:connection(), pos_integer(), pos_integer()) -> ok.
+prepare_workspace_departure_tx(Conn, Workspace, User) ->
+    case channel_subscription_repo:workspace_subscribed_channels_tx(Conn, Workspace, User) of
+        {ok, Channels} ->
+            lists:foreach(
+                fun(#{<<"id">> := Channel}) ->
+                    ok = msg_journal_channel_cutover:prepare_audience_change_tx(Conn, Channel)
+                end,
+                Channels
+            );
+        {error, Reason} ->
+            elib_pg:abort({abort_tx, Reason})
+    end.
 
 -spec clear_unread(integer(), integer()) ->
     {ok, non_neg_integer()} | skipped | {error, any()}.

@@ -4,7 +4,7 @@
 %%%
 %% Internal persistence detail for the moment_social domain.
 
--export([upsert_batch/5]).
+-export([upsert_batch/5, deletion_audience_tx/2]).
 -export([hide_by_post/1, hide_by_post/2]).
 
 -include("log.hrl").
@@ -51,3 +51,21 @@ hide_by_post(Conn, PostId) ->
     Tb = tablename(),
     Data = #{status => 0},
     elib_pg:update(Conn, Tb, Data, <<"post_id = $1">>, [PostId]).
+
+%% The caller holds the post lock. Never infer prior visibility from today's friend list.
+-spec deletion_audience_tx(pid(), pos_integer()) ->
+    {ok, pos_integer(), integer(), [pos_integer()]} | {error, term()}.
+deletion_audience_tx(Conn, Post) ->
+    Sql =
+        <<"SELECT p.author_uid,p.visibility,t.recipient_uid FROM public.moment_post p ",
+            "LEFT JOIN public.moment_timeline t ON t.post_id=p.id AND t.status=1 ",
+            "AND t.author_uid=p.author_uid WHERE p.id=$1 AND p.status<>-1">>,
+    case elib_pg:query(Conn, Sql, [Post]) of
+        {ok, [#{<<"author_uid">> := Author, <<"visibility">> := Visibility} | _] = Rows} ->
+            Uids = [U || #{<<"recipient_uid">> := U} <- Rows, is_integer(U), U > 0],
+            {ok, Author, Visibility, lists:usort([Author | Uids])};
+        {ok, []} ->
+            {error, not_found};
+        {error, _} = Error ->
+            Error
+    end.

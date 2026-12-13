@@ -49,6 +49,18 @@ wal_drill(Dir) ->
         accepted_at => Stamp
     },
     {ok, Event} = msg_journal_c2c_event:encode(Context),
+    ?assertMatch(
+        {ok, #{<<"id">> := <<"client-1">>, <<"conv_seq">> := 43}},
+        msg_journal_c2c_delivery:replay_read_source(1001, To, <<"client-1">>, Event, 43)
+    ),
+    ?assertEqual(
+        {error, committed_delivery_mismatch},
+        msg_journal_c2c_delivery:replay_read_source(1001, To, <<"different">>, Event, 43)
+    ),
+    ?assertEqual(
+        {error, committed_delivery_mismatch},
+        msg_journal_c2c_delivery:replay_read_source(To, 1001, <<"client-1">>, Event, 43)
+    ),
     {ok, new, Partition, 1} = Fresh = msg_journal_writer:append(Event),
     Mapping = #{
         <<"partition_key">> => Partition,
@@ -343,3 +355,55 @@ granted_recipient_state(_Dir, To, Did, _Tenant) ->
     },
     {ok, Lease} = msg_journal_auth_lease:issue(State, ordinary_session, 300, 10000),
     State#{journal_session_lease => Lease}.
+
+enterprise_human_replay_requires_committed_attribution_test() ->
+    Stamp = <<"2026-12-12T00:00:00.123Z">>,
+    Origin = #{
+        <<"kind">> => <<"integration_system">>,
+        <<"integration_system_id">> => 8,
+        <<"sender_kind">> => <<"human">>,
+        <<"sender_user_id">> => 17
+    },
+    Attribution = #{
+        <<"organization_id">> => 5,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => 8,
+        <<"sender_kind">> => <<"human">>,
+        <<"row_id">> => 61
+    },
+    Context = #{
+        from_id => 17,
+        to_id => 22,
+        msg_id => <<"enterprise-human">>,
+        sender_did => <<>>,
+        msg_type => <<"text">>,
+        action => <<>>,
+        created_at => Stamp,
+        accepted_at => Stamp,
+        server_ts => Stamp,
+        enterprise_attribution => Attribution,
+        payload_json => jsone:encode(
+            #{<<"text">> => <<"hello">>, <<"content">> => <<"hello">>, <<"origin">> => Origin}
+        )
+    },
+    {ok, Event} = msg_journal_writer:encode_enterprise_c2c(Context),
+    Admitted = Event#{enterprise_admitted => true},
+    ?assertMatch(
+        {ok, #{<<"id">> := <<"enterprise-human">>, <<"conv_seq">> := 43}},
+        msg_journal_c2c_delivery:replay_envelope(22, Admitted, 43)
+    ),
+    ?assertEqual(
+        {error, unsupported_committed_delivery},
+        msg_journal_c2c_delivery:replay_envelope(22, Event, 43)
+    ),
+    ?assertEqual(
+        {error, committed_delivery_mismatch},
+        msg_journal_c2c_delivery:replay_envelope(23, Admitted, 43)
+    ),
+    {ok, WrongOrigin} = msg_journal_writer:encode_enterprise_c2c(
+        Context#{enterprise_attribution := Attribution#{<<"source_id">> := 9}}
+    ),
+    ?assertEqual(
+        {error, unsupported_committed_delivery},
+        msg_journal_c2c_delivery:replay_envelope(22, WrongOrigin#{enterprise_admitted => true}, 43)
+    ).

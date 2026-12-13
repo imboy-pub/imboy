@@ -15,9 +15,69 @@ stored entry can never outlive its signature, binding or window. Expiry
 still triggers a fresh authoritative issue attempt; stale cache is never
 renewed during a PostgreSQL outage.
 """.
--export([prepare/3, get/3, cached/2, clear/0, clear/2]).
+-export([prepare/3, get/3, cached/2, clear/0, clear/2, issuer_proof/2]).
+-export([remember_rtc/5, recover_rtc/3, verify_rtc/3, issuer_rtc_proof/3]).
 
--spec prepare(map(), pos_integer(), pos_integer()) -> {ok, map(), map()} | {error, term()}.
+remember_rtc(State, Peer, Call, Lease, Ttl) ->
+    case rtc_key(State, Peer, Call) of
+        undefined -> ok;
+        Key -> remember_node(Key, Lease, Ttl)
+    end.
+
+recover_rtc(State, Peer, Call) ->
+    case issuer_rtc_proof(State, Peer, Call) of
+        {ok, _} ->
+            {ok, {lease_issuer, node()}};
+        {error, _} ->
+            Peers = msg_journal_ws_session:lease_peers(),
+            Claim = msg_journal_ws_session:peer_identity(State),
+            Results = erpc:multicall(Peers, ?MODULE, issuer_rtc_proof, [Claim, Peer, Call], 750),
+            case [Node || {Node, {ok, {ok, _}}} <- lists:zip(Peers, Results)] of
+                [Issuer | _] -> {ok, {lease_issuer, Issuer}};
+                [] -> {error, unavailable}
+            end
+    end.
+
+verify_rtc({lease_issuer, Issuer}, State, {webrtc, Peer, Call}) ->
+    case Issuer of
+        Local when Local =:= node() -> issuer_rtc_proof(State, Peer, Call);
+        _ ->
+            case lists:member(Issuer, msg_journal_ws_session:lease_peers()) of
+                true ->
+                    Claim = msg_journal_ws_session:peer_identity(State),
+                    try
+                        erpc:call(Issuer, ?MODULE, issuer_rtc_proof, [Claim, Peer, Call], 750)
+                    catch
+                        _:_ -> {error, unavailable}
+                    end;
+                false ->
+                    {error, unavailable}
+            end
+    end;
+verify_rtc(Lease, State, Purpose) ->
+    msg_journal_auth_lease:verify(Lease, State, Purpose).
+
+issuer_rtc_proof(State, Peer, Call) ->
+    case node_get(rtc_key(State, Peer, Call)) of
+        undefined -> {error, unavailable};
+        Lease -> msg_journal_auth_lease:verify(Lease, State, {webrtc, Peer, Call})
+    end.
+
+rtc_key(#{journal_session_id := Sid}, Peer, Call) when
+    is_binary(Sid),
+    byte_size(Sid) =:= 64,
+    is_integer(Peer),
+    Peer > 0,
+    is_binary(Call),
+    byte_size(Call) > 0,
+    byte_size(Call) =< 128
+->
+    {local_cache, {?MODULE, rtc_call_lease, Sid, Peer, Call}};
+rtc_key(_, _, _) ->
+    undefined.
+
+-spec prepare(map(), pos_integer(), pos_integer()) ->
+    {ok, msg_journal_auth_lease:lease(), map()} | {error, term()}.
 prepare(State, Peer, Timeout) when
     is_map(State),
     is_integer(Peer),
@@ -41,7 +101,8 @@ prepare(State, Peer, Timeout) when
 prepare(_, _, _) ->
     {error, invalid_request}.
 
--spec get(map(), pos_integer(), pos_integer()) -> {ok, map(), map()} | {error, term()}.
+-spec get(map(), pos_integer(), pos_integer()) ->
+    {ok, msg_journal_auth_lease:lease() | {lease_issuer, node()}, map()} | {error, term()}.
 get(State, Peer, Timeout) when
     is_map(State),
     is_integer(Peer),
@@ -51,10 +112,81 @@ get(State, Peer, Timeout) when
 ->
     case lookup(State, Peer) of
         {ok, _Lease, _Proof} = Ok -> Ok;
-        {error, _} -> prepare(State, Peer, Timeout)
+        {error, _} -> recover_or_prepare(State, Peer, Timeout)
     end;
 get(_, _, _) ->
     {error, invalid_request}.
+
+%% A cross-node reconnect carries a session issuer handle. Verify a saved
+%% peer grant on a configured issuer in its original boot/clock domain.
+%% The caller still submits the proof to the ordered Ra authorization check.
+recover_or_prepare(#{journal_restricted := true} = State, Peer, Timeout) ->
+    recover_peer_grant(State, Peer, Timeout);
+recover_or_prepare(#{journal_session_lease := {lease_issuer, _}} = State, Peer, Timeout) ->
+    recover_peer_grant(State, Peer, Timeout);
+recover_or_prepare(State, Peer, Timeout) ->
+    prepare(State, Peer, Timeout).
+
+recover_peer_grant(
+    #{journal_session_id := Sid, current_uid := Actor, auth_did := Did} = State, Peer, Timeout
+) ->
+    Peers = msg_journal_ws_session:lease_peers(),
+    Claim = maps:merge(msg_journal_ws_session:peer_identity(State), maps:with([surface], State)),
+    Budget = min(Timeout, 750),
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    Results = erpc:multicall(Peers, ?MODULE, issuer_proof, [Claim, Peer], Budget),
+    Candidates = [
+        {Node, Proof}
+     || {Node,
+            {ok,
+                {ok,
+                    #{
+                        actor := A,
+                        device := D,
+                        session := S,
+                        subject := P,
+                        aud := c2c_send
+                    } = Proof}}} <- lists:zip(Peers, Results),
+        A =:= Actor,
+        D =:= Did,
+        S =:= Sid,
+        P =:= Peer
+    ],
+    case check_candidates(Candidates, Deadline) of
+        {ok, _, _} = Verified ->
+            Verified;
+        {error, _} ->
+            case Deadline - erlang:monotonic_time(millisecond) of
+                Left when Left > 0 -> prepare(State, Peer, Left);
+                _ -> {error, lease_storage_unavailable}
+            end
+    end;
+recover_peer_grant(State, Peer, Timeout) ->
+    prepare(State, Peer, Timeout).
+
+check_candidates([], _Deadline) ->
+    {error, unavailable};
+check_candidates([{Issuer, Proof} | Rest], Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Left when Left > 0 ->
+            case imboy_journal:check_c2c_lease(Proof, min(Left, 750)) of
+                {ok, ok, _} -> {ok, {lease_issuer, Issuer}, Proof};
+                _ -> check_candidates(Rest, Deadline)
+            end;
+        _ ->
+            {error, unavailable}
+    end.
+
+-spec issuer_proof(map(), pos_integer()) -> {ok, map()} | {error, term()}.
+issuer_proof(#{journal_session_id := Sid} = Claim, Peer) when
+    is_binary(Sid), byte_size(Sid) =:= 64, is_integer(Peer), Peer > 0
+->
+    case node_get(node_key(Claim, Peer)) of
+        undefined -> {error, unavailable};
+        Lease -> msg_journal_auth_lease:verify(Lease, Claim, {ordinary_c2c_text, Peer})
+    end;
+issuer_proof(_, _) ->
+    {error, unavailable}.
 
 %% An outage-restricted connection can only reuse a previously issued peer lease.
 -spec cached(map(), pos_integer()) -> {ok, msg_journal_auth_lease:lease(), map()} | {error, term()}.
@@ -138,13 +270,16 @@ remember(State, Peer, Lease, Ttl) ->
 node_remember(#{journal_session_id := _Sid} = State, Peer, Lease, Ttl) ->
     %% verify/3 gates every read, so a small eviction margin only avoids a
     %% needless authoritative re-issue while the signed window is still open.
-    try imboy_cache:set(node_key(State, Peer), Lease, Ttl + 60) of
+    remember_node(node_key(State, Peer), Lease, Ttl);
+node_remember(_, _, _, _) ->
+    ok.
+
+remember_node(Key, Lease, Ttl) ->
+    try imboy_cache:set(Key, Lease, Ttl + 60) of
         _ -> ok
     catch
         _:_ -> ok
-    end;
-node_remember(_, _, _, _) ->
-    ok.
+    end.
 
 node_key(#{journal_session_id := Sid}, Peer) ->
     {local_cache, {?MODULE, c2c_peer_lease, Sid, Peer}};

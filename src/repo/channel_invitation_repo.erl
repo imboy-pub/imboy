@@ -75,7 +75,8 @@ create_run(Exec, Data) ->
     Sql =
         <<"INSERT INTO channel_invitation ",
             "(id, channel_id, inviter_uid, invitee_uid, invitation_code, message, status, expires_at, created_at) ",
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8::bigint/1000), to_timestamp($9::bigint/1000))">>,
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8::bigint/1000), to_timestamp($9::bigint/1000)) ",
+            "ON CONFLICT (channel_id, invitee_uid) WHERE status = 0 DO NOTHING">>,
     case
         Exec(Sql, [
             Id,
@@ -89,10 +90,9 @@ create_run(Exec, Data) ->
             CreatedAt
         ])
     of
-        {ok, _Count} ->
+        {ok, 1} ->
             {ok, Id};
-        {error, {pgsql_error, #{code := <<"23505">>}}} ->
-            % 唯一约束违规 - 已存在待处理邀请
+        {ok, 0} ->
             {error, already_invited};
         {error, Reason} ->
             ?ERROR_LOG([channel_invitation_create, failed, Reason]),
