@@ -10,7 +10,7 @@
 # and creates DATA_DIR/backend/log/sasl and DATA_DIR/backend/mnesia afterwards.
 
 # Changing the upstream config requires a reviewed renderer update and new UAT.
-IMBOY_NATIVE_CONFIG_SHA256=72c9dcc96ad22e483df26105c27a0a2563aa1eb9086be4df2c26ca652983ffcc
+IMBOY_NATIVE_CONFIG_SHA256=3aacbf14f4ad3e76c5c17c5f62fcf75fb135b6b9d783d97e2f3380fb0119d5fc
 
 render_backend_config() (
     set -euo pipefail
