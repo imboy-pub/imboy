@@ -13,6 +13,8 @@ result that may be used as the durable SERVER_ACK boundary.
     append/1,
     append_context/1,
     append_context_with_lease/4,
+    append_enterprise_c2c/5,
+    encode_enterprise_c2c/1,
     append_group_text/4,
     c2c_partition_key/2,
     c2c_idempotency_key/3
@@ -48,6 +50,48 @@ append_context_with_lease(Context, Epoch, Proof, Timeout) when
 append_context_with_lease(_, _, _, _) ->
     {error, invalid_owner_lease_append}.
 
+%% The enterprise request must bring its own current resource proof and
+%% stable HTTP identity. A conflict never falls through to another writer.
+-spec append_enterprise_c2c(map(), pos_integer(), map(), map(), pos_integer()) ->
+    {ok, new, map(), {binary(), binary(), pos_integer()}}
+    | {ok, duplicate, map()}
+    | {error, term()}.
+append_enterprise_c2c(Context, Epoch, Lease, Authority, Timeout) when
+    is_integer(Epoch), Epoch > 0, is_map(Lease), is_map(Authority), is_integer(Timeout), Timeout > 0
+->
+    case encode_enterprise_c2c(Context) of
+        {ok, Event} ->
+            Result = imboy_journal:append_enterprise_c2c(Event, Epoch, Lease, Authority, Timeout),
+            normalize_enterprise_append_result(Result);
+        {error, _} = Error ->
+            Error
+    end;
+append_enterprise_c2c(_, _, _, _, _) ->
+    {error, invalid_owner_lease_append}.
+
+%% Use the same canonical event bytes when binding a grant and when appending.
+-spec encode_enterprise_c2c(map()) -> {ok, map()} | {error, term()}.
+encode_enterprise_c2c(Context) ->
+    case msg_journal_c2c_event:encode(Context) of
+        {ok, Event} -> {ok, Event#{event_type => <<"message.c2c.accepted">>}};
+        Error -> Error
+    end.
+
+normalize_enterprise_append_result({ok, {ok, committed, Response, Position}, _}) ->
+    {ok, new, Response, Position};
+normalize_enterprise_append_result({ok, {ok, duplicate, Response}, _}) ->
+    {ok, duplicate, Response};
+normalize_enterprise_append_result({ok, {error, Reason}, _}) ->
+    {error, Reason};
+normalize_enterprise_append_result({error, _} = Error) ->
+    Error;
+normalize_enterprise_append_result({timeout, _}) ->
+    {error, outcome_unknown};
+normalize_enterprise_append_result(Other) ->
+    {error, {unexpected_journal_append_result, Other}}.
+
+append_encoded_context(#{enterprise_attribution := _}, _, _) ->
+    {error, enterprise_append_required};
 append_encoded_context(Context, Timeout, AppendFun) ->
     case msg_journal_c2c_event:encode(Context) of
         {ok, Event} ->
@@ -133,7 +177,7 @@ append_group_text_with_meta(
     Actor,
     Id,
     Body,
-    #{cutover_epoch := Epoch, journal_start_seq := JournalStart, conv_start_seq := ConvStart},
+    #{cutover_epoch := Epoch},
     Proof,
     Timeout
 ) ->
@@ -155,24 +199,31 @@ append_group_text_with_meta(
     case imboy_journal:group_send_context(Group, Epoch, Proof, Timeout) of
         {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
             Append = fun(Request, Budget) ->
-                normalize_append_result(
-                    imboy_journal:append_group(Request, Group, Epoch, Version, Proof, Budget),
-                    EventId,
-                    Partition
-                )
+                Result = imboy_journal:append_group_with_sequence(
+                    Request, Group, Epoch, Version, Proof, Budget
+                ),
+                normalize_group_append_result(Result, EventId, Partition)
             end,
             case group_append(Event#{recipient_uids => Uids}, Append, Deadline) of
-                {ok, Kind, Partition, Seq, Committed} ->
-                    case msg_journal_c2c_sequence:map(Seq, JournalStart, ConvStart) of
-                        {ok, ConvSeq} -> {ok, Kind, ConvSeq, Committed};
-                        Error -> Error
-                    end;
-                Error ->
-                    Error
+                {ok, Kind, Partition, ConvSeq, Committed} -> {ok, Kind, ConvSeq, Committed};
+                Error -> Error
             end;
         Other ->
             normalize_append_result(Other, EventId, Partition)
     end.
+
+normalize_group_append_result({ok, {ok, committed, Id, Partition, _, Seq}, _}, Id, Partition) when
+    is_integer(Seq), Seq > 0
+->
+    {ok, new, Partition, Seq};
+normalize_group_append_result({ok, {ok, duplicate, Id, Partition, _, Seq}, _}, Id, Partition) when
+    is_integer(Seq), Seq > 0
+->
+    {ok, duplicate, Partition, Seq};
+normalize_group_append_result({ok, {ok, _, _, _, _}, _}, _, _) ->
+    {error, group_conversation_sequence_unavailable};
+normalize_group_append_result(Result, Id, Partition) ->
+    normalize_append_result(Result, Id, Partition).
 
 group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo) ->
     Base = #{

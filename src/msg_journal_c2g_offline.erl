@@ -57,7 +57,10 @@ finish_page(Auth, Rows, Next, _Limit, Deadline) ->
     {ok, ok, _} = check_lease(Auth, Deadline),
     {ok, body(Rows, Next)}.
 
-body(Rows, Next) ->
+body(Candidates, Next) ->
+    %% A message can expire while later rows or the final lease are checked.
+    Now = erlang:system_time(millisecond),
+    Rows = [Row || Row <- Candidates, msg_journal_c2g_delivery:unexpired(Row, Now)],
     #{
         <<"list">> => Rows,
         <<"total">> => length(Rows),
@@ -152,16 +155,20 @@ scan([{Group, Epoch, First, Last} | Rest], Limit, Budget, Auth, Deadline, Rows) 
 
 replay(Group, Epoch, Event, Auth, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
-    case imboy_journal:check_group_replay(Group, Epoch, Event, Proof, remaining(Deadline)) of
-        {ok, {ok, pending, Seq}, _} ->
+    case imboy_journal:check_group_replay_tenure(Group, Epoch, Event, Proof, remaining(Deadline)) of
+        {ok, {ok, pending, Seq, MemberVersion}, _} ->
             #{
-                schema_version := Version,
-                payload := Payload,
                 accepted_at_ms := Accepted,
                 event_id := EventId
             } = Event,
-            {ok, Body} = msg_journal_c2g_event:decode(Version, Payload),
-            {true, msg_journal_c2g_delivery:envelope(Group, Seq, Accepted, EventId, Body)};
+            {ok, Body} = msg_journal_c2g_event:decode_event(Event),
+            Frame = msg_journal_c2g_delivery:envelope(
+                Group, Seq, Accepted, EventId, Body, {Epoch, MemberVersion}
+            ),
+            case msg_journal_c2g_delivery:unexpired(Frame, erlang:system_time(millisecond)) of
+                true -> {true, Frame};
+                false -> false
+            end;
         {ok, {ok, acknowledged, _}, _} ->
             false;
         {ok, {error, group_delivery_denied}, _} ->
@@ -211,9 +218,9 @@ replay_action(Group, Epoch, Event, Auth, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
     case imboy_journal:check_group_action_replay(Group, Epoch, Event, Proof, remaining(Deadline)) of
         {ok, {ok, pending, Seq}, _} ->
-            #{payload := Payload, event_id := EventId} = Event,
+            #{payload := Payload} = Event,
             {ok, Frame} = msg_journal_c2g_action:decode_event(Seq, Payload),
-            {true, msg_journal_c2g_delivery:action_envelope(EventId, Frame)};
+            {true, msg_journal_c2g_delivery:offline_action_envelope(Event, Frame)};
         {ok, {ok, acknowledged, _}, _} ->
             false;
         {ok, {error, group_delivery_denied}, _} ->

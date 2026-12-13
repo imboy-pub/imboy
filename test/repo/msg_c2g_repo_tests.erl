@@ -532,3 +532,52 @@ find_msgs_by_reply_to_msg_id_test_() ->
         Result = msg_c2g_reply_repo:find_by_reply_to_msg_id(OriginalMsgId),
         ?assertEqual({ok, []}, Result)
     end).
+
+enterprise_wal_projection_binds_formal_row_id_test() ->
+    Stamp = <<"2026-12-12T00:00:00Z">>,
+    Stage = #{
+        msg_id => <<"enterprise-group">>,
+        from_id => 17,
+        to_id => 19,
+        conv_seq => 43,
+        to_id_list => [17, 22],
+        created_at => Stamp,
+        accepted_at => Stamp,
+        msg_type => <<"text">>,
+        e2ee => null,
+        journal_row_id => 7654321
+    },
+    Snapshot = #{
+        <<"msg_id">> => <<"enterprise-group">>,
+        <<"from_id">> => 17,
+        <<"to_gid">> => 19,
+        <<"conv_seq">> => 43,
+        <<"recipient_uids">> => [17, 22]
+    },
+    pure_mock_fixture:with_mocks(
+        [
+            ?MOCK_ENV,
+            {elib_pg, [
+                {execute, 3, fun(fixture, _, Params) ->
+                    ?assert(lists:member(7654321, Params)),
+                    {ok, []}
+                end},
+                {query, 3, fun(fixture, _, [<<"enterprise-group">>, 17, 19, _]) ->
+                    {ok, [#{<<"id">> => 7654321}]}
+                end},
+                {abort, 1, fun(Reason) -> throw(Reason) end}
+            ]}
+        ],
+        fun() ->
+            Write = fun(S) ->
+                msg_c2g_repo:write_staged_msg_tx(fixture, Stage, undefined, S, <<"{}">>, <<"19">>)
+            end,
+            ?assertThrow(
+                {abort_tx, accepted_snapshot_mismatch}, Write(Snapshot#{<<"conv_seq">> := 44})
+            ),
+            ?assertEqual(0, meck:num_calls(elib_pg, execute, 3)),
+            ok = Write(Snapshot),
+            ok = meck:expect(elib_pg, query, 3, {ok, [#{<<"id">> => 7654322}]}),
+            ?assertThrow({rollback, enterprise_group_row_id_conflict}, Write(Snapshot))
+        end
+    ).

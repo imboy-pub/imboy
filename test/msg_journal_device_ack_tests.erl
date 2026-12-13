@@ -148,6 +148,28 @@ duplicate_append_confirms_with_same_shape_test_() ->
 %% §4 AHEAD + §3 fail-closed branches
 %% ===================================================================
 
+ack_ahead_of_cache_refreshes_committed_watermark_test_() ->
+    {setup, fun setup/0, fun cleanup/1, fun(_) ->
+        fun() ->
+            journal_committed_ok(),
+            application:set_env(imboy, device_ack_committed_ttl_ms, 5000),
+            ?assertEqual(
+                {ok, 52}, msg_journal_device_ack:committed_for_partition(?PARTITION, 1000)
+            ),
+            meck:expect(imboy_journal, list_partitions, 0, fun() ->
+                {ok, [{?PARTITION, 11}], ?LEADER}
+            end),
+            meck:expect(imboy_journal, append, 2, fun(#{event_id := Id}, _) ->
+                {ok, {ok, committed, Id, devack_partition(), 3}, ?LEADER}
+            end),
+            {reply, Reply} = msg_journal_device_ack:device_ack(
+                <<"refresh-1">>, ?UID, frame_data(#{<<"applied_seq">> => <<"53">>})
+            ),
+            ?assertEqual(<<"device_ack_confirm">>, maps:get(<<"action">>, Reply)),
+            ?assertEqual(<<"53">>, maps:get(<<"acked_seq">>, Reply))
+        end
+    end}.
+
 ahead_claim_is_rejected_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         fun() ->

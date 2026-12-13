@@ -93,3 +93,22 @@ a_group_mismatch_is_not_confirmable_test() ->
     {reply, Reply} = msg_journal_c2g_device_ack:device_ack(<<"id-4">>, ?UID, frame(<<"a">>)),
     ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
     cleanup(ok).
+
+exact_action_http_batch_is_confirmable_test() ->
+    setup(),
+    try
+        expect_ok(<<"c2gact:61">>),
+        Id = <<"group-action:", (binary:copy(<<"A">>, 64))/binary>>,
+        Auth = #{current_uid => ?UID, auth_did => <<"dev-1">>, journal_session_lease => #{}},
+        ?assertEqual({ok, 1}, msg_journal_c2g_device_ack:batch_ack([Id, Id], Auth)),
+        ?assert(meck:called(imboy_journal, get_event, [Id, '_']))
+    after
+        cleanup(ok)
+    end.
+
+malformed_action_http_batch_is_rejected_test() ->
+    Id = <<"group-action:", (binary:copy(<<"G">>, 64))/binary>>,
+    ?assertEqual(
+        {error, invalid_batch},
+        msg_journal_c2g_device_ack:batch_ack([Id], #{journal_session_lease => #{}})
+    ).

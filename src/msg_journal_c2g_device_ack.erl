@@ -37,22 +37,29 @@ client_ack(_, _, _) ->
 %% deterministic key. Confirm only after all IDs are committed or duplicates.
 -spec batch_ack(term(), map()) -> {ok, non_neg_integer()} | {error, invalid_batch | unavailable}.
 batch_ack(Ids, #{journal_session_lease := _} = Auth) when is_list(Ids), length(Ids) =< 200 ->
-    case lists:all(fun valid_message_id/1, Ids) of
-        true ->
-            batch_accept(lists:usort(Ids), Auth, deadline(), 0);
-        false ->
-            {error, invalid_batch}
+    Targets = lists:map(fun batch_target/1, Ids),
+    case lists:member(invalid, Targets) of
+        true -> {error, invalid_batch};
+        false -> batch_accept(lists:usort(Targets), Auth, deadline(), 0)
     end;
 batch_ack(_, _) ->
     {error, invalid_batch}.
 
-valid_message_id(Id) ->
-    is_binary(Id) andalso byte_size(Id) > 0 andalso byte_size(Id) =< 40.
+batch_target(<<"group-action:", Digest:64/binary>> = Id) ->
+    try binary:decode_hex(Digest) of
+        _ -> Id
+    catch
+        error:badarg -> invalid
+    end;
+batch_target(Id) when is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 40 ->
+    message_event_id(Id);
+batch_target(_) ->
+    invalid.
 
 batch_accept([], _Auth, _Deadline, Count) ->
     {ok, Count};
 batch_accept([Id | Rest], Auth, Deadline, Count) ->
-    case accept(undefined, message_event_id(Id), Auth, Deadline) of
+    case accept(undefined, Id, Auth, Deadline) of
         {ok, _} -> batch_accept(Rest, Auth, Deadline, Count + 1);
         Error -> Error
     end.

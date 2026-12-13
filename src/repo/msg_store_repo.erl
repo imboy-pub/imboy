@@ -1346,9 +1346,13 @@ stage_schedule_remind_tx(Conn, MsgId, ToId, Payload, CreatedAt) ->
         null
     ),
     {Sql, Params} = elib_pg_sql:insert(tablename(), Row),
-    case elib_pg:execute_count(Conn, Sql, Params) of
-        {ok, 1} -> {ok, maps:get(id, Row)};
-        {ok, Count} -> {error, {unexpected_staging_count, Count}};
+    Match =
+        <<" ON CONFLICT (type,msg_id) DO UPDATE SET id=msg_store_staging.id ",
+            "WHERE msg_store_staging.to_id=EXCLUDED.to_id AND msg_store_staging.action=EXCLUDED.action ",
+            "AND msg_store_staging.payload=EXCLUDED.payload RETURNING id">>,
+    case elib_pg:query(Conn, <<Sql/binary, Match/binary>>, Params) of
+        {ok, [#{<<"id">> := Id}]} -> {ok, Id};
+        {ok, []} -> {error, staging_identity_conflict};
         {error, _} = Error -> Error
     end.
 

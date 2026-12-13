@@ -84,7 +84,7 @@ handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
     case parse_frame(Uid, Payload) of
         {ok, #{applied_seq := AppliedSeq, last_event_id := LastEventId} = Frame} ->
             Timeout = journal_timeout(),
-            case committed_for_partition(PartitionKey, Timeout) of
+            case committed_for_partition(PartitionKey, AppliedSeq, Timeout) of
                 {ok, Committed} when AppliedSeq > Committed ->
                     {reply, ahead_reject(MsgId, PartitionKey, AppliedSeq, LastEventId, Committed)};
                 {ok, Committed} ->
@@ -382,10 +382,15 @@ validate_event_payload(Payload) ->
 -spec committed_for_partition(binary(), pos_integer()) ->
     {ok, non_neg_integer()} | {error, term()}.
 committed_for_partition(PartitionKey, Timeout) when is_binary(PartitionKey) ->
+    committed_for_partition(PartitionKey, 0, Timeout).
+
+committed_for_partition(PartitionKey, AppliedSeq, Timeout) ->
     case cache_lookup(PartitionKey) of
-        {ok, Committed} ->
+        {ok, Committed} when AppliedSeq =< Committed ->
             {ok, Committed};
-        miss ->
+        _ ->
+            %% A valid ACK can overtake a cached observation. Read the WAL
+            %% again before rejecting it as ahead of committed data.
             case journal_committed(PartitionKey, Timeout) of
                 {ok, _} = Ok ->
                     cache_put(PartitionKey, Ok),

@@ -11,6 +11,8 @@ wiring_test_() ->
         fun device_delete_publishes_device_fence/0,
         fun denylist_add_publishes_relation_fences_both_ways/0,
         fun denylist_add_failure_skips_rotation/0,
+        fun denylist_bot_rotates_synchronously_before_pg/0,
+        fun denylist_bot_uncertain_rotation_skips_pg/0,
         fun friend_delete_rotates_both_directions/0,
         fun friend_delete_failure_skips_rotation/0,
         fun friend_delete_without_active_relation_skips_rotation/0
@@ -34,7 +36,9 @@ cleanup(Saved) ->
             user_device_repo,
             olm_identity_repo,
             user_denylist_repo,
+            moment_notice_revision,
             friend_repo,
+            imboy_journal,
             epgsql
         ]
     ),
@@ -75,7 +79,8 @@ device_delete_publishes_device_fence() ->
 denylist_add_publishes_relation_fences_both_ways() ->
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
     ok = meck:new(user_denylist_repo, [non_strict, no_link]),
-    meck:expect(user_denylist_repo, add, 3, {ok, 1}),
+    denylist_tx_fixture(),
+    meck:expect(user_denylist_repo, add_tx, 4, {ok, 1}),
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual({ok, 1}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
     ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_relation, [31, 32])),
@@ -84,14 +89,49 @@ denylist_add_publishes_relation_fences_both_ways() ->
 denylist_add_failure_skips_rotation() ->
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
     ok = meck:new(user_denylist_repo, [non_strict, no_link]),
-    meck:expect(user_denylist_repo, add, 3, {error, pg_down}),
+    denylist_tx_fixture(),
+    meck:expect(user_denylist_repo, add_tx, 4, {error, pg_down}),
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual({error, pg_down}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
     ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
 
+denylist_bot_rotates_synchronously_before_pg() ->
+    bot_denylist_fixture({ok, ok, leader}),
+    meck:expect(user_denylist_repo, add_tx, fun(tx, 31, 32, _) ->
+        ?assertEqual(1, meck:num_calls(imboy_journal, set_lease_fence, '_')),
+        {ok, 1}
+    end),
+    ?assertEqual({ok, 1}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
+
+denylist_bot_uncertain_rotation_skips_pg() ->
+    bot_denylist_fixture({timeout, leader}),
+    meck:expect(user_denylist_repo, add_tx, 4, {error, unexpected_write}),
+    ?assertEqual({error, unavailable}, user_denylist_ds:add(31, 32, <<"2026-12-06">>)),
+    ?assertEqual(0, meck:num_calls(user_denylist_repo, add_tx, '_')),
+    ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
+
+bot_denylist_fixture(SetResult) ->
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    ok = meck:new(user_denylist_repo, [non_strict, no_link]),
+    denylist_tx_fixture(),
+    meck:expect(epgsql, equery, fun(tx, _, [31, 32]) -> {ok, [], [{32}]} end),
+    ok = meck:new(imboy_journal, [non_strict, no_link]),
+    meck:expect(imboy_journal, ensure_lease_versions, fun(
+        c2c_send, #{tenant := <<"T">>, actor := 32, subject := 31}, Timeout
+    ) when Timeout > 0 ->
+        {ok, {ok, #{forward => 17}}, leader}
+    end),
+    meck:expect(imboy_journal, set_lease_fence, fun(
+        {relation, <<"T">>, 32, 31}, 18, active, Timeout
+    ) when Timeout > 0 ->
+        SetResult
+    end).
+
 friend_delete_rotates_both_directions() ->
     ok = meck:new(friend_repo, [non_strict, no_link]),
-    meck:expect(friend_repo, delete_relationship, 2, {ok, true}),
+    denylist_tx_fixture(),
+    meck:expect(friend_repo, delete_relationship_tx, 3, {ok, true}),
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual(ok, friend_ds:delete(31, 32)),
     ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, rotate_relation, [31, 32])),
@@ -99,14 +139,30 @@ friend_delete_rotates_both_directions() ->
 
 friend_delete_failure_skips_rotation() ->
     ok = meck:new(friend_repo, [non_strict, no_link]),
-    meck:expect(friend_repo, delete_relationship, 2, {error, pg_down}),
+    denylist_tx_fixture(),
+    meck:expect(friend_repo, delete_relationship_tx, 3, {error, pg_down}),
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual({error, pg_down}, friend_ds:delete(31, 32)),
     ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
 
 friend_delete_without_active_relation_skips_rotation() ->
     ok = meck:new(friend_repo, [non_strict, no_link]),
-    meck:expect(friend_repo, delete_relationship, 2, {ok, false}),
+    denylist_tx_fixture(),
+    meck:expect(friend_repo, delete_relationship_tx, 3, {ok, false}),
     meck:expect(msg_journal_lease_revoke, rotate_relation, 2, ok),
     ?assertEqual(ok, friend_ds:delete(31, 32)),
     ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_relation, '_')).
+
+denylist_tx_fixture() ->
+    ok = meck:new(epgsql, [non_strict, no_link]),
+    meck:expect(epgsql, equery, 3, {ok, [], []}),
+    ok = meck:new(moment_notice_revision, [non_strict, no_link]),
+    meck:expect(moment_notice_revision, prepare_deny_tx, 3, ok),
+    meck:expect(moment_notice_revision, prepare_unfriend_tx, 3, ok),
+    meck:expect(elib_pg, with_tx, fun(Work) ->
+        try
+            Work(tx)
+        catch
+            throw:{abort_tx, Reason} -> {error, Reason}
+        end
+    end).

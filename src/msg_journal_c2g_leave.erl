@@ -1,27 +1,79 @@
 -module(msg_journal_c2g_leave).
 -moduledoc "Native self-leave for fenced ordinary groups.".
 
--export([route/4]).
+-export([route/4, peer_status/6]).
+
+%% A recipient can only recheck its own WAL notice, never enumerate the group.
+-spec peer_status(binary(), pos_integer(), pos_integer(), pos_integer(), pos_integer(), map()) ->
+    {ok, map()} | {error, unavailable}.
+peer_status(
+    Id,
+    Group,
+    Actor,
+    Epoch,
+    Version,
+    #{
+        current_uid := Recipient,
+        current_did := Did,
+        journal_http_auth := #{current_uid := Recipient, auth_did := Did} = Auth
+    } = State
+) when
+    is_integer(Recipient),
+    Recipient > 0,
+    Recipient =/= Actor,
+    is_binary(Did),
+    byte_size(Did) > 0
+->
+    try
+        human = maps:get(jwt_purpose, State, human),
+        {ok, #{actor := Recipient, device := Did, tenant := Tenant} = Proof} =
+            msg_journal_ws_session:proof(Auth),
+        Timeout = msg_journal_projector:timeout_ms(),
+        {ok, {ok, Result}, _} = imboy_journal:peer_leave_status(
+            Id, Tenant, Recipient, Group, Epoch, Actor, Version, Timeout
+        ),
+        {ok, Fresh} = msg_journal_ws_session:proof(Auth),
+        true = msg_journal_ws_session:same_authority(Proof, Fresh),
+        {ok, ok, _} = imboy_journal:check_session_lease(Fresh, Timeout),
+        {ok, Current} = msg_journal_ws_session:proof(Auth),
+        true = msg_journal_ws_session:same_authority(Fresh, Current),
+        peer_result(Result)
+    catch
+        error:_ -> {error, unavailable};
+        exit:_ -> {error, unavailable}
+    end;
+peer_status(_, _, _, _, _, _) ->
+    {error, unavailable}.
+
+peer_result(false) ->
+    {ok, #{<<"current">> => false}};
+peer_result(Version) when is_integer(Version), Version > 0 ->
+    {ok, #{<<"current">> => true, <<"journal_member_version">> => integer_to_binary(Version)}};
+peer_result(_) ->
+    {error, unavailable}.
 
 -spec route(pos_integer(), pos_integer(), binary() | undefined, map()) ->
     ok | {error, binary()}.
-route(Group, Actor, Authorization, #{current_did := Did} = State) ->
+route(
+    Group,
+    Actor,
+    _Authorization,
+    #{
+        current_did := Did, journal_http_auth := #{current_uid := Actor, auth_did := Did} = Auth
+    } = State
+) when
+    is_integer(Group),
+    Group > 0,
+    is_integer(Actor),
+    Actor > 0,
+    is_binary(Did),
+    byte_size(Did) > 0
+->
     case maps:get(jwt_purpose, State, human) of
         human ->
-            Sql =
-                <<"SELECT gc.cutover_epoch,g.owner_uid,g.scope,g.workspace_id ",
-                    "FROM public.msg_journal_c2g_cutover gc JOIN public.\"group\" g ON g.id=gc.group_id ",
-                    "WHERE gc.group_id=$1">>,
-            case elib_pg:one(Sql, [Group]) of
-                {ok, #{
-                    <<"cutover_epoch">> := Epoch,
-                    <<"owner_uid">> := Owner,
-                    <<"scope">> := <<"personal">>,
-                    <<"workspace_id">> := null
-                }} when
-                    Owner =/= Actor
-                ->
-                    leave(Group, Actor, Epoch, Did, Authorization);
+            case msg_journal_ws_session:proof(Auth) of
+                {ok, #{actor := Actor, device := Did, tenant := Tenant} = Proof} ->
+                    leave_owned(Group, Actor, Tenant, Proof);
                 _ ->
                     unavailable()
             end;
@@ -31,55 +83,32 @@ route(Group, Actor, Authorization, #{current_did := Did} = State) ->
 route(_, _, _, _) ->
     unavailable().
 
-leave(Group, Actor, Epoch, Did, Authorization) ->
-    Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-    case signed_proof(Actor, Did, Authorization, Timeout) of
-        {ok, Proof} ->
-            %% Existing clients cannot submit a version. The initial member
-            %% version is the only generation this rollout may revoke.
-            case imboy_journal:leave_group(Group, Epoch, 1, Proof, Timeout) of
-                {ok, {ok, revoked, 2}, _} -> ok;
-                {ok, {ok, already_revoked, 2}, _} -> ok;
+leave_owned(Group, Actor, Tenant, Proof) ->
+    Timeout = msg_journal_projector:timeout_ms(),
+    Key = msg_archive_repo:conv_key(<<"c2g">>, Actor, Group),
+    case imboy_journal:partition_cutover(Key, Timeout) of
+        {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} ->
+            case imboy_journal:personal_group_scope_ready(Tenant, Group, Epoch, Timeout) of
+                {ok, {ok, true}, _} -> leave(Group, Epoch, Proof, Timeout);
                 _ -> unavailable()
             end;
         _ ->
             unavailable()
     end.
 
-signed_proof(Actor, Did, Authorization, Timeout) when is_binary(Did), byte_size(Did) > 0 ->
-    Token = auth_ds:parse_authorization_header(Authorization),
-    Key = config_ds:env(jwt_key, <<>>),
-    case verify_access_token(Token, Key) of
-        {ok, #{
-            <<"sub">> := <<"tk">>,
-            <<"uid">> := Actor,
-            <<"did">> := Did,
-            <<"ep">> := Epoch,
-            <<"exp">> := Exp
-        }} ->
-            State = #{
-                current_uid => Actor,
-                auth_did => Did,
-                token_type => <<"tk">>,
-                session_epoch => Epoch,
-                token_expire_at => Exp,
-                journal_session_id => binary:encode_hex(crypto:hash(sha256, Token))
-            },
-            Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
-            case msg_journal_auth_lease:issue(State, ordinary_session, Ttl, Timeout) of
-                {ok, Lease} -> msg_journal_auth_lease:verify(Lease, State, ordinary_session);
-                Error -> Error
-            end;
+%% Unversioned client requests can only revoke the initial tenure. Ra rechecks
+%% the lease and current owner rank when committing the membership change.
+leave(Group, Epoch, Proof, Timeout) ->
+    case imboy_journal:leave_group(Group, Epoch, 1, Proof, Timeout) of
+        {ok, {ok, revoked, 2}, _} ->
+            ok;
+        {ok, {ok, already_revoked, 2}, _} ->
+            ok;
+        {ok, {error, owner_must_transfer_or_disband}, _} ->
+            {error, <<"owner_must_transfer_or_disband">>};
         _ ->
             unavailable()
-    end;
-signed_proof(_, _, _, _) ->
-    unavailable().
-
-verify_access_token(Token, Key) when is_binary(Key), byte_size(Key) >= 32 ->
-    imboy_jwt:verify(Token, Key);
-verify_access_token(_, _) ->
-    unavailable().
+    end.
 
 unavailable() ->
     {error, <<"service_unavailable">>}.

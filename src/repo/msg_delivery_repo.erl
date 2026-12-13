@@ -9,7 +9,7 @@
 
 -export([tablename/0]).
 -export([mark_acked/4]).
--export([mark_acked_batch/4]).
+-export([mark_acked_batch/4, mark_acked_batch_tx/5]).
 -export([delete_delivered/4]).
 -export([delete_delivered_batch/4, delete_delivered_batch/5]).
 -export([pending_filter/3, register_read_notice/4]).
@@ -30,26 +30,29 @@ mark_acked(Kind, MsgId, ToUid, ToDid) ->
 mark_acked_batch(_Kind, [], _ToUid, _ToDid) ->
     {ok, 0};
 mark_acked_batch(Kind, MsgIds, ToUid, ToDid) ->
-    delivery_tx(fun(Conn) ->
-        lock_messages(Conn, Kind, MsgIds, ToUid),
-        Tb = tablename(),
-        Main = msg_tablename(Kind),
-        Staging = msg_store_repo:tablename(),
-        %% shortcut: GC 后无终态证据的 ACK 仍保留；需要无限期去重时再引入持久终态账本。
-        Sql =
-            <<"INSERT INTO ", Tb/binary,
-                " (msg_kind,msg_id,to_uid,to_did) SELECT $1::varchar, ids.msg_id, $2::bigint, $3::varchar ",
-                "FROM unnest($4::varchar[]) ids(msg_id) WHERE NOT EXISTS (SELECT 1 FROM ",
-                Staging/binary, " s WHERE (s.type=$1 OR ($1='c2c' AND s.type='c2c_notice' AND ",
-                "s.action='message_read')) AND s.msg_id=ids.msg_id AND s.to_id=$2 ",
-                "AND s.processed_at IS NOT NULL AND s.error_msg IS NULL ",
-                "AND NOT EXISTS (SELECT 1 FROM ", Staging/binary,
-                " p WHERE p.type=$1 AND p.msg_id=ids.msg_id AND p.to_id=$2 ",
-                "AND (p.processed_at IS NULL OR p.error_msg IS NOT NULL)) ",
-                "AND NOT EXISTS (SELECT 1 FROM ", Main/binary,
-                " m WHERE m.msg_id=ids.msg_id AND m.to_id=$2)) ON CONFLICT DO NOTHING">>,
-        checked(elib_pg:execute_count(Conn, Sql, [Kind, ToUid, ToDid, MsgIds]))
-    end).
+    delivery_tx(fun(Conn) -> mark_acked_batch_tx(Conn, Kind, MsgIds, ToUid, ToDid) end).
+
+-spec mark_acked_batch_tx(pid(), binary(), [binary()], integer(), binary()) ->
+    {ok, non_neg_integer()}.
+mark_acked_batch_tx(Conn, Kind, MsgIds, ToUid, ToDid) ->
+    lock_messages(Conn, Kind, MsgIds, ToUid),
+    Tb = tablename(),
+    Main = msg_tablename(Kind),
+    Staging = msg_store_repo:tablename(),
+    %% shortcut: GC 后无终态证据的 ACK 仍保留；需要无限期去重时再引入持久终态账本。
+    Sql =
+        <<"INSERT INTO ", Tb/binary,
+            " (msg_kind,msg_id,to_uid,to_did) SELECT $1::varchar, ids.msg_id, $2::bigint, $3::varchar ",
+            "FROM unnest($4::varchar[]) ids(msg_id) WHERE NOT EXISTS (SELECT 1 FROM ",
+            Staging/binary, " s WHERE (s.type=$1 OR ($1='c2c' AND s.type='c2c_notice' AND ",
+            "s.action='message_read')) AND s.msg_id=ids.msg_id AND s.to_id=$2 ",
+            "AND s.processed_at IS NOT NULL AND s.error_msg IS NULL ",
+            "AND NOT EXISTS (SELECT 1 FROM ", Staging/binary,
+            " p WHERE p.type=$1 AND p.msg_id=ids.msg_id AND p.to_id=$2 ",
+            "AND (p.processed_at IS NULL OR p.error_msg IS NOT NULL)) ",
+            "AND NOT EXISTS (SELECT 1 FROM ", Main/binary,
+            " m WHERE m.msg_id=ids.msg_id AND m.to_id=$2)) ON CONFLICT DO NOTHING">>,
+    checked(elib_pg:execute_count(Conn, Sql, [Kind, ToUid, ToDid, MsgIds])).
 
 %% 在线已读通知不进入时间线；processed_at 仅表示登记已提交，沿用 staging 的 1h GC。
 %% 重放固定 msg_ids；read_at 可因客户端省略后按 now 补齐而变化，不覆盖首次登记。

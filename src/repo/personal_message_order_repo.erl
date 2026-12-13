@@ -264,10 +264,12 @@ materialize_claimed_row(Conn, StagingId) ->
         "INSERT INTO public.msg_c2c AS m "
         "(id,from_id,to_id,msg_id,msg_type,e2ee,payload,server_ts,created_at,"
         "sender_did,accepted_at,expire_at,reply_to_msg_id,reply_to_from_id,reply_snippet,conv_seq) "
-        "SELECT $1,from_id,to_id,msg_id,msg_type,e2ee,"
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM public.enterprise_message_origin o"
+        " WHERE o.conversation_kind='direct' AND o.msg_id=s.msg_id AND o.msg_row_id=s.id)"
+        " THEN s.id ELSE $1 END,from_id,to_id,msg_id,msg_type,e2ee,"
         "CASE WHEN jsonb_typeof(payload)='string' THEN payload #>> '{}' ELSE payload::text END,"
         "server_ts,created_at,nullif(sender_did,''),accepted_at,expire_at,reply_to_msg_id,"
-        "reply_to_from_id,reply_snippet,conv_seq FROM public.msg_store_staging WHERE id=$2 "
+        "reply_to_from_id,reply_snippet,conv_seq FROM public.msg_store_staging s WHERE s.id=$2 "
         %% Preserve the existing reply writer's repair of partial legacy
         %% copies. First acceptance, ciphertext and nonempty bindings stay put.
         "ON CONFLICT (msg_id,created_at) DO UPDATE SET "
@@ -291,7 +293,9 @@ materialize_claimed_row(Conn, StagingId) ->
                     <<
                         "SELECT 1 FROM public.msg_c2c m JOIN public.msg_store_staging s "
                         "ON (m.msg_id,m.from_id,m.to_id,m.conv_seq) = "
-                        "(s.msg_id,s.from_id,s.to_id,s.conv_seq) WHERE s.id=$1"
+                        "(s.msg_id,s.from_id,s.to_id,s.conv_seq) WHERE s.id=$1 "
+                        "AND (m.id=s.id OR NOT EXISTS (SELECT 1 FROM public.enterprise_message_origin o "
+                        "WHERE o.conversation_kind='direct' AND o.msg_id=s.msg_id AND o.msg_row_id=s.id))"
                     >>,
                     [StagingId]
                 )

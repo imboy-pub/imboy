@@ -10,14 +10,13 @@ project(
     Seq,
     #{
         event_type := <<"message.c2g.accepted">>,
-        schema_version := Version,
-        payload := Payload,
+
         accepted_at_ms := Accepted,
         recipient_uids := Recipients,
         producer_id := Producer
     } = Event
 ) when is_integer(Accepted), Accepted > 0, is_list(Recipients) ->
-    case msg_journal_c2g_event:decode(Version, Payload) of
+    case msg_journal_c2g_event:decode_event(Event) of
         {ok,
             #{
                 group_id := Group,
@@ -60,12 +59,28 @@ project(
                         Stage
                 end,
             ReplyMeta = group_reply_meta(maps:get(reply_to, Body, undefined)),
-            materialize(Conn, Stage1, ReplyMeta, Data, Partition);
+            Stage2 =
+                case Body of
+                    #{enterprise_attribution := #{<<"row_id">> := RowId}} ->
+                        Stage1#{journal_row_id => RowId};
+                    _ ->
+                        Stage1
+                end,
+            ok = materialize(Conn, Stage2, ReplyMeta, Data),
+            project_enterprise_origin(Conn, Id, Sender, Group, Body);
         _ ->
             elib_pg:abort({rollback, invalid_c2g_journal_event})
     end;
 project(_, _, _, _) ->
     elib_pg:abort({rollback, invalid_c2g_journal_event}).
+
+project_enterprise_origin(Conn, Id, Sender, Group, #{enterprise_attribution := Origin}) ->
+    case enterprise_message_origin_repo:project_c2g_tx(Conn, Id, Sender, Group, Origin) of
+        ok -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, {enterprise_origin_projection_failed, Reason}})
+    end;
+project_enterprise_origin(_, _, _, _, _) ->
+    ok.
 
 %% 引用三列（msg_id/from_id/snippet）；无引用 = undefined（沿用既有
 %% write_staged_msg_tx 无引用路径）。snippet 置空串：journal 投影不查 PG
@@ -120,29 +135,46 @@ materialize(
         created_at := Created
     } = Stage,
     ReplyMeta,
-    Data,
-    Partition
+    Data
 ) ->
+    Payload = jsone:encode(Data),
+    %% Take the archive counter and message locks before the formal inserts.
+    Archive = #{
+        <<"type">> => <<"c2g">>,
+        <<"msg_id">> => Id,
+        <<"from_id">> => Sender,
+        <<"to_id">> => Gid,
+        <<"conv_seq">> => Seq,
+        <<"msg_type">> => maps:get(msg_type, Stage),
+        <<"e2ee">> => maps:get(e2ee, Stage),
+        <<"sender_did">> => maps:get(sender_did, Stage),
+        <<"payload">> => Payload,
+        <<"created_at">> => Created,
+        <<"server_ts">> => maps:get(accepted_at, Stage),
+        <<"accepted_at">> => maps:get(accepted_at, Stage),
+        <<"expire_at">> => maps:get(expire_at, Stage, null)
+    },
+    ok = msg_archive_repo:archive_tx(Conn, Archive),
     Sql =
         <<"INSERT INTO public.msg_c2g_recipient_snapshot ",
             "(msg_id,from_id,to_gid,conv_seq,recipient_uids,created_at) VALUES ($1,$2,$3,$4,$5,$6) ",
-            "RETURNING msg_id,from_id,to_gid,conv_seq,recipient_uids">>,
-    case elib_pg:query(Conn, Sql, [Id, Sender, Gid, Seq, Recipients, Created]) of
-        {ok, [Snapshot]} ->
-            Payload = jsone:encode(Data),
-            ok = msg_c2g_repo:write_staged_msg_tx(
-                Conn, Stage, ReplyMeta, Snapshot, Payload, integer_to_binary(Gid)
-            ),
-            advance_sequence(Conn, Partition, Seq);
-        {error, Reason} ->
-            elib_pg:abort({rollback, {c2g_snapshot_projection_failed, Reason}})
-    end.
+            "ON CONFLICT (msg_id) DO NOTHING RETURNING msg_id,from_id,to_gid,conv_seq,recipient_uids">>,
+    Snapshot =
+        case elib_pg:query(Conn, Sql, [Id, Sender, Gid, Seq, Recipients, Created]) of
+            {ok, [Inserted]} -> Inserted;
+            {ok, []} -> existing_snapshot(Conn, Id, Created);
+            {error, Reason} -> elib_pg:abort({rollback, {c2g_snapshot_projection_failed, Reason}})
+        end,
+    msg_c2g_repo:write_staged_msg_tx(
+        Conn, Stage, ReplyMeta, Snapshot, Payload, integer_to_binary(Gid)
+    ).
 
-advance_sequence(Conn, Partition, Seq) ->
+existing_snapshot(Conn, Id, Created) ->
     Sql =
-        <<"INSERT INTO public.msg_store_seq (conv_key,seq) VALUES ($1,$2) ",
-            "ON CONFLICT (conv_key) DO UPDATE SET seq=greatest(msg_store_seq.seq,EXCLUDED.seq)">>,
-    case elib_pg:execute(Conn, Sql, [Partition, Seq]) of
-        {ok, 1} -> ok;
-        {error, Reason} -> elib_pg:abort({rollback, Reason})
+        <<"SELECT msg_id,from_id,to_gid,conv_seq,recipient_uids FROM public.msg_c2g_recipient_snapshot ",
+            "WHERE msg_id=$1 AND created_at=$2">>,
+    case elib_pg:query(Conn, Sql, [Id, Created]) of
+        {ok, [Snapshot]} -> Snapshot;
+        {ok, _} -> elib_pg:abort({rollback, c2g_snapshot_projection_conflict});
+        {error, Reason} -> elib_pg:abort({rollback, {c2g_snapshot_projection_failed, Reason}})
     end.

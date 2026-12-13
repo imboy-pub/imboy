@@ -1,5 +1,6 @@
 -module(msg_journal_lease_repo).
 -moduledoc "Read session and ordinary-pair facts from one authoritative PostgreSQL snapshot.".
+-export([native_handshake_status/4]).
 -export([read/5, read_rtc/5, read_web_session/5]).
 
 %% Read directly from the writable Backend pool. Never sign from cache or a replica.
@@ -34,6 +35,14 @@ read_web_session(_, _, _, _, _) ->
 read(Uid, Did, Ep, Peer, Deadline, IncludeRtc) ->
     read_pool([Uid, Did, Ep, Peer, IncludeRtc], Deadline).
 
+-spec native_handshake_status(pos_integer(), binary(), pos_integer(), integer()) ->
+    active | {revoked, binary()} | unavailable.
+native_handshake_status(Uid, Did, Epoch, Deadline) ->
+    case read_pool({native_handshake, Uid, Did, Epoch}, Deadline) of
+        {ok, #{status := Status}} -> Status;
+        _ -> unavailable
+    end.
+
 read_pool(Args, Deadline) ->
     try pooler:take_member(pgsql, max(0, Deadline - erlang:monotonic_time(millisecond))) of
         Conn when is_pid(Conn) -> read_connection(Conn, Args, Deadline);
@@ -64,6 +73,17 @@ read_connection(Conn, Args, Deadline) ->
 
 %% Check the Web device row that the token actually names. A replacement
 %% row with the same DID must not authorize the retired session.
+query(Conn, {native_handshake, Uid, Did, Epoch}) ->
+    Sql =
+        <<"SELECT EXISTS (SELECT 1 FROM public.user_device WHERE user_id=$1 ",
+            "AND device_id=$2 AND status=1 AND device_type IS DISTINCT FROM 'web'), ",
+            "coalesce((SELECT epoch FROM public.user_auth_epoch WHERE user_id=$1),1) > $3::bigint">>,
+    case epgsql:equery(Conn, Sql, [Uid, Did, Epoch]) of
+        {ok, _, [{false, _}]} -> {ok, #{status => {revoked, <<"device_revoked">>}}};
+        {ok, _, [{true, true}]} -> {ok, #{status => {revoked, <<"session_revoked">>}}};
+        {ok, _, [{true, false}]} -> {ok, #{status => active}};
+        _ -> {error, unavailable}
+    end;
 query(Conn, {web_session, Uid, Did, Ep, DeviceRowId}) ->
     Sql = <<
         "SELECT NOT pg_is_in_recovery() AS writable,"

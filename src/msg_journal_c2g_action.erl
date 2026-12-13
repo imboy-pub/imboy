@@ -104,7 +104,7 @@ parse_frame(Kind, MsgId, Data) ->
     Group = ec_cnv:to_integer(maps:get(<<"to">>, Data, 0)),
     Payload = maps:get(<<"payload">>, Data, #{}),
     case {Group > 0, is_map(Payload), maps:get(<<"e2ee">>, Data, null)} of
-        {true, true, null} ->
+        {true, true, E2EE} when E2EE =:= null; E2EE =:= <<>> ->
             case {target_id(Kind, MsgId, Payload), content(Kind, Payload)} of
                 {error, _} ->
                     {error, missing_target};
@@ -118,8 +118,8 @@ parse_frame(Kind, MsgId, Data) ->
         {_, false, _} ->
             {error, invalid_frame};
         {_, _, _} ->
-            %% Encrypted group edits keep the legacy E2EE route; the WAL action
-            %% lane carries plaintext only and must not silently accept ciphertext.
+            %% This action contract accepts only plaintext. Reject encrypted
+            %% frames before admission so they cannot be staged as plaintext.
             {error, unsupported_encrypted_edit}
     end.
 
@@ -142,11 +142,20 @@ single_target(_MsgId, #{<<"original_msg_id">> := Target}) when
 single_target(_, _) ->
     error.
 
-last_target(Ids) ->
-    case [Id || Id <- Ids, is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 40] of
-        [] -> error;
-        Valid -> {ok, lists:last(Valid)}
-    end.
+last_target(Ids) when length(Ids) =< 100 ->
+    case
+        lists:all(
+            fun(Id) ->
+                is_binary(Id) andalso byte_size(Id) > 0 andalso byte_size(Id) =< ?MAX_REQUEST_ID
+            end,
+            Ids
+        )
+    of
+        true -> {ok, lists:last(Ids)};
+        false -> error
+    end;
+last_target(_) ->
+    error.
 
 content(edit, #{<<"content">> := Text}) when
     is_binary(Text), byte_size(Text) > 0, byte_size(Text) =< ?MAX_CONTENT
@@ -154,6 +163,10 @@ content(edit, #{<<"content">> := Text}) when
     {ok, Text};
 content(edit, _) ->
     error;
+content(read, #{<<"msg_ids">> := [_ | _] = Ids}) ->
+    {ok, Ids};
+content(read, _) ->
+    {ok, []};
 content(_, _) ->
     {ok, <<>>}.
 
@@ -182,36 +195,63 @@ group_epoch(Group, Timeout) ->
 append(Kind, MsgId, Uid, Auth, Group, Epoch, TargetMsgId, Content, Timeout) ->
     case msg_journal_ws_session:group_text_proof(Auth) of
         {ok, #{actor := Uid} = Proof} ->
-            Request = #{
-                id => MsgId,
-                target => target_event_id(TargetMsgId),
-                target_msg_id => TargetMsgId,
-                kind => Kind,
-                content => Content,
-                window_ms => window_ms(Kind)
-            },
-            case imboy_journal:append_group_action(Group, Epoch, Request, Proof, Timeout) of
-                {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
-                    Outcome =:= committed; Outcome =:= duplicate
-                ->
-                    notify(Proof, Group, Epoch, EventId, Timeout),
-                    {reply,
-                        accepted(
-                            MsgId, Kind, Group, TargetMsgId, Partition, EventId, Seq
-                        )};
-                {ok, {error, Reason}, _Leader} ->
-                    {reply, reject(MsgId, Kind, Reason, rejection_class(Reason))};
-                _ ->
-                    ok = logger:warning(
-                        "[msg_journal_c2g_action] append failed kind=~p group=~p reason=unavailable",
-                        [Kind, Group]
-                    ),
-                    {reply, reject(MsgId, Kind, journal_unavailable, transient)}
+            case action_request(Kind, MsgId, TargetMsgId, Content, Group, Epoch, Proof, Timeout) of
+                {ok, Request} ->
+                    commit_action(Kind, MsgId, Group, Epoch, TargetMsgId, Request, Proof, Timeout);
+                {error, Reason} ->
+                    {reply, reject(MsgId, Kind, Reason, rejection_class(Reason))}
             end;
         {ok, _OtherActor} ->
             {reply, reject(MsgId, Kind, actor_mismatch, invalid)};
         {error, Reason} ->
             {reply, reject(MsgId, Kind, Reason, transient)}
+    end.
+
+action_request(read, Id, Target, Ids, Group, Epoch, #{tenant := Tenant, actor := Actor}, Timeout) ->
+    case imboy_journal:group_member_status(Group, Tenant, Epoch, Actor, Timeout) of
+        {ok, {ok, active, Version}, _} ->
+            Request = base_request(read, Id, Target, <<>>),
+            %% Keep the cursor target last, even if the input repeats it.
+            Targets = lists:usort(Ids) -- [Target],
+            {ok, Request#{member_version => Version, read_msg_ids => Targets ++ [Target]}};
+        {ok, {ok, revoked, _}, _} ->
+            {error, group_action_denied};
+        _ ->
+            {error, group_unavailable}
+    end;
+action_request(read, _, _, _, _, _, _, _) ->
+    {error, invalid_group_action};
+action_request(Kind, Id, Target, Content, _, _, _, _) ->
+    {ok, base_request(Kind, Id, Target, Content)}.
+
+base_request(Kind, Id, Target, Content) ->
+    #{
+        id => Id,
+        kind => Kind,
+        target => target_event_id(Target),
+        target_msg_id => Target,
+        content => Content,
+        window_ms => window_ms(Kind)
+    }.
+
+commit_action(Kind, MsgId, Group, Epoch, TargetMsgId, Request, Proof, Timeout) ->
+    case imboy_journal:append_group_action(Group, Epoch, Request, Proof, Timeout) of
+        {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
+            Outcome =:= committed; Outcome =:= duplicate
+        ->
+            notify(Proof, Group, Epoch, EventId, Timeout),
+            {reply,
+                accepted(
+                    MsgId, Kind, Group, TargetMsgId, Partition, EventId, Seq
+                )};
+        {ok, {error, Reason}, _Leader} ->
+            {reply, reject(MsgId, Kind, Reason, rejection_class(Reason))};
+        _ ->
+            ok = logger:warning(
+                "[msg_journal_c2g_action] append failed kind=~p group=~p reason=unavailable",
+                [Kind, Group]
+            ),
+            {reply, reject(MsgId, Kind, journal_unavailable, transient)}
     end.
 
 window_ms(read) -> ?READ_WINDOW_MS;
@@ -262,6 +302,8 @@ notify(Proof, Group, Epoch, EventId, Timeout) ->
 
 notify_members(Proof, Group, Epoch, EventId, Timeout) ->
     case imboy_journal:get_event(EventId, Timeout) of
+        {ok, {ok, #{schema_version := 2, partition_seq := Seq} = Event}, _} ->
+            notify_user(maps:get(actor, Proof), {journal_c2g_action, Group, Epoch, Seq, Event});
         {ok, {ok, #{partition_seq := Seq} = Event}, _} ->
             case imboy_journal:group_action_recipients(Group, Epoch, Proof, Timeout) of
                 {ok, {ok, Recipients}, _} ->
@@ -345,6 +387,26 @@ decode_event(Seq, Payload) when is_integer(Seq), Seq > 0, is_binary(Payload) ->
 decode_event(_, _) ->
     {error, invalid_c2g_action_event}.
 
+decode_request(
+    Seq,
+    Group,
+    Epoch,
+    Actor,
+    #{
+        read_msg_ids := Ids,
+        member_version := Version,
+        id := Id,
+        target := Target,
+        target_msg_id := TargetMsgId
+    } = Request
+) ->
+    case imboy_journal_group_auth:action_event(Group, Epoch, Request, #{actor => Actor}) of
+        {ok, #{schema_version := 2}} ->
+            Frame = frame(Seq, Group, Epoch, Actor, read, Id, Target, TargetMsgId, <<>>),
+            {ok, Frame#{read_msg_ids => Ids, member_version => Version}};
+        _ ->
+            {error, invalid_c2g_action_event}
+    end;
 decode_request(Seq, Group, Epoch, Actor, #{
     kind := Kind,
     id := RequestId,

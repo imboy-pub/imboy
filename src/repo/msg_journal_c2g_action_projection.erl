@@ -74,14 +74,14 @@ project(
     Seq,
     #{
         event_type := <<"message.c2g.action.v1">>,
-        schema_version := 1,
+        schema_version := Version,
         event_id := Id,
         idempotency_key := Id,
         producer_id := Producer,
         payload := Payload
     } = Event
 ) ->
-    case decode(Partition, Id, Producer, Payload) of
+    case decode(Partition, Id, Producer, Version, Payload) of
         {ok, Action} ->
             ok = insert_ledger(Conn, [
                 maps:get(group, Action),
@@ -95,6 +95,7 @@ project(
                 Payload
             ]),
             Positioned = Action#{
+                event_id => Id,
                 conv_seq => maps:get(conv_seq, Event, undefined),
                 accepted_at_ms => maps:get(accepted_at_ms, Event, undefined)
             },
@@ -109,6 +110,25 @@ project(_, _, _, _) ->
 %% Business projection
 %% ===================================================================
 
+apply_business(
+    Conn,
+    Partition,
+    Position,
+    #{kind := ?KIND_READ, read_msg_ids := Targets, conv_seq := Seq} = Action
+) when
+    is_integer(Seq), Seq > 0
+->
+    case require_read_targets(Conn, maps:get(group, Action), Targets) of
+        ready ->
+            project_read_batch(Conn, Action);
+        drained ->
+            logger:warning(
+                "[msg_journal_c2g_action_projection] read batch targets missing after message projection partition=~ts seq=~p",
+                [Partition, Position]
+            )
+    end;
+apply_business(_Conn, _, _, #{read_msg_ids := _}) ->
+    elib_pg:abort({rollback, invalid_c2g_read_position});
 apply_business(Conn, Partition, Seq, #{kind := ?KIND_READ} = Action) ->
     Group = maps:get(group, Action),
     Actor = maps:get(actor, Action),
@@ -149,6 +169,45 @@ apply_business(_Conn, Partition, Seq, Action) ->
         [Partition, Seq, maps:get(kind, Action, undefined)]
     ),
     ok.
+
+require_read_targets(Conn, Group, Targets) ->
+    Sql =
+        <<"SELECT count(DISTINCT msg_id) AS found FROM public.msg_c2g_recipient_snapshot ",
+            "WHERE to_gid=$1 AND msg_id=ANY($2::text[])">>,
+    case elib_pg:query(Conn, Sql, [Group, Targets]) of
+        {ok, [#{<<"found">> := Found}]} when Found =:= length(Targets) -> ready;
+        {ok, [#{<<"found">> := Found}]} when is_integer(Found), Found >= 0 ->
+            case target_landing_verdict(Conn, Group) of
+                pending ->
+                    elib_pg:abort({rollback, {c2g_action_target_pending, lists:last(Targets)}});
+                drained ->
+                    drained
+            end;
+        {error, Reason} ->
+            elib_pg:abort({rollback, {c2g_read_targets_unavailable, Reason}});
+        _ ->
+            elib_pg:abort({rollback, invalid_c2g_read_target_projection})
+    end.
+
+project_read_batch(Conn, #{
+    read_msg_ids := Targets,
+    event_id := Id,
+    group := Group,
+    actor := Actor,
+    epoch := Epoch,
+    member_version := Version,
+    conv_seq := Seq
+}) ->
+    ok = require_read_generation(Conn, Group, Epoch, Actor, Version),
+    case enterprise_webhook_logic:stage_group_read_tx(Conn, Id, Targets, Group, Actor, Seq) of
+        ok ->
+            case group_repo:mark_group_read_tx(Conn, Actor, Group, Targets, Epoch, Version) of
+                {ok, _} -> ok;
+                {error, Reason} -> elib_pg:abort({rollback, {c2g_read_projection_failed, Reason}})
+            end;
+        {error, Reason} ->
+            elib_pg:abort({rollback, {c2g_read_webhook_stage_failed, Reason}})
+    end.
 
 %% ===================================================================
 %% Revoke projection (facts + tombstone, legacy parity)
@@ -534,11 +593,27 @@ insert_ledger(Conn, Params) ->
         {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
+%% The control lane can lag the action lane. Wait for the admitted
+%% rejoin fact instead of silently dropping the cursor on that race.
+require_read_generation(_Conn, _Group, _Epoch, _Actor, 1) ->
+    ok;
+require_read_generation(Conn, Group, Epoch, Actor, Version) ->
+    Sql =
+        <<"SELECT 1 AS present FROM public.msg_journal_c2g_member_rejoin",
+            " WHERE group_id=$1 AND cutover_epoch=$2 AND user_id=$3 AND member_version=$4">>,
+    case elib_pg:query(Conn, Sql, [Group, Epoch, Actor, Version]) of
+        {ok, [_]} -> ok;
+        {ok, []} -> elib_pg:abort({rollback, c2g_read_generation_not_projected});
+        {error, Reason} -> elib_pg:abort({rollback, {c2g_read_generation_lookup_failed, Reason}})
+    end.
+
 %% ===================================================================
 %% Decoding
 %% ===================================================================
 
-decode(Partition, Id, Producer, Payload) when is_binary(Payload), byte_size(Payload) =< 66560 ->
+decode(Partition, Id, Producer, Version, Payload) when
+    is_binary(Payload), byte_size(Payload) =< 66560
+->
     try binary_to_term(Payload, [safe, used]) of
         {
             {Group, Epoch, Actor, #{kind := Kind, id := RequestId, target := Target} = Request},
@@ -550,11 +625,12 @@ decode(Partition, Id, Producer, Payload) when is_binary(Payload), byte_size(Payl
             case imboy_journal_group_auth:action_event(Group, Epoch, Request, #{actor => Actor}) of
                 {ok, #{
                     partition_key := Partition,
+                    schema_version := Version,
                     event_id := Id,
                     producer_id := Producer,
                     payload := Payload
                 }} ->
-                    {ok, #{
+                    Action = #{
                         group => Group,
                         epoch => Epoch,
                         actor => Actor,
@@ -563,7 +639,8 @@ decode(Partition, Id, Producer, Payload) when is_binary(Payload), byte_size(Payl
                         target_event_id => Target,
                         target_msg_id => maps:get(target_msg_id, Request, <<>>),
                         content => maps:get(content, Request, <<>>)
-                    }};
+                    },
+                    {ok, maps:merge(Action, maps:with([read_msg_ids, member_version], Request))};
                 _ ->
                     error
             end;
@@ -572,7 +649,7 @@ decode(Partition, Id, Producer, Payload) when is_binary(Payload), byte_size(Payl
     catch
         error:badarg -> error
     end;
-decode(_, _, _, _) ->
+decode(_, _, _, _, _) ->
     error.
 
 %% ===================================================================

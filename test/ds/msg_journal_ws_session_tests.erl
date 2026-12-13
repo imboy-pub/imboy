@@ -146,6 +146,36 @@ postgres_failure_during_renewal_keeps_only_verified_restricted_session_test() ->
         restore_tenant(PreviousTenant)
     end.
 
+http_reconnect_distinguishes_confirmed_revocation_from_unavailability_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
+    Modules = [imboy_cache, msg_journal_auth_lease, imboy_journal],
+    lists:foreach(fun(Module) -> meck:new(Module, [non_strict]) end, Modules),
+    try
+        Identity = #{journal_session_id => <<"test-session">>},
+        Cached = Identity#{journal_session_lease => cached_lease},
+        Proof = #{expires_at_ms => erlang:system_time(millisecond) + 15000},
+        meck:expect(imboy_cache, get, 1, {ok, cached_lease}),
+        meck:expect(msg_journal_auth_lease, verify, 3, {ok, Proof}),
+        meck:expect(imboy_journal, check_session_lease, 2, {ok, ok, member}),
+        ?assertEqual(
+            {ok, Cached#{journal_restricted => true}},
+            msg_journal_ws_session:reconnect_http(Identity)
+        ),
+        ?assertEqual({ok, Cached}, msg_journal_ws_session:authorize_http(Identity)),
+        meck:expect(
+            imboy_journal, check_session_lease, 2, {ok, {error, lease_fence_mismatch}, member}
+        ),
+        ?assertEqual({error, revoked}, msg_journal_ws_session:reconnect_http(Identity)),
+        ?assertEqual({error, revoked}, msg_journal_ws_session:authorize_http(Identity)),
+        ?assertEqual({error, unavailable}, msg_journal_ws_session:reconnect(Identity)),
+        meck:expect(imboy_journal, check_session_lease, 2, {timeout, member}),
+        ?assertEqual({error, unavailable}, msg_journal_ws_session:reconnect_http(Identity))
+    after
+        lists:foreach(fun meck:unload/1, Modules),
+        restore_tenant(PreviousTenant)
+    end.
+
 restore_tenant(undefined) -> application:unset_env(imboy, journal_lease_tenant);
 restore_tenant({ok, Value}) -> application:set_env(imboy, journal_lease_tenant, Value).
 

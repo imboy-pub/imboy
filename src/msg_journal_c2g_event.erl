@@ -1,10 +1,19 @@
 -module(msg_journal_c2g_event).
 -moduledoc "Decode WAL group message bodies for projection and socket delivery.".
 
--export([decode/2]).
+-export([decode/2, decode_event/1]).
 
 -spec decode(integer(), binary()) -> {ok, map()} | {error, invalid_c2g_journal_event}.
 decode(Version, Payload) ->
+    decode(Version, Payload, false).
+
+-spec decode_event(map()) -> {ok, map()} | {error, invalid_c2g_journal_event}.
+decode_event(#{schema_version := Version, payload := Payload} = Event) ->
+    decode(Version, Payload, maps:get(enterprise_admitted, Event, false));
+decode_event(_) ->
+    {error, invalid_c2g_journal_event}.
+
+decode(Version, Payload, EnterpriseAdmitted) ->
     try jsone:decode(Payload) of
         #{
             <<"group_id">> := Group,
@@ -26,7 +35,7 @@ decode(Version, Payload) ->
             byte_size(Device) > 0,
             byte_size(Device) =< 256
         ->
-            case message_payload(Version, Group, Body) of
+            case admitted_payload(Version, Group, Body, EnterpriseAdmitted) of
                 {Type, Data} ->
                     %% PG30 quote/burn 白名单扩展：可选 burn/引用元数据透出
                     %% （additive keys；投影端消费，delivery 帧构建忽略未知键）。
@@ -44,7 +53,7 @@ decode(Version, Payload) ->
                                         msg_type => Type,
                                         payload => Data
                                     },
-                                    Meta
+                                    with_attribution(EnterpriseAdmitted, Body, Meta)
                                 )};
                         {error, Reason} ->
                             {error, Reason}
@@ -57,6 +66,11 @@ decode(Version, Payload) ->
     catch
         error:_ -> {error, invalid_c2g_journal_event}
     end.
+
+with_attribution(true, #{<<"enterprise_attribution">> := Attribution}, Meta) ->
+    Meta#{enterprise_attribution => Attribution};
+with_attribution(_, _, Meta) ->
+    Meta.
 
 %% 可选 burn/引用元数据：缺省 = 无（与既有解码结果逐位一致）；出现则校验
 %% 形态——expire_secs 正整数，reply_to 含 1..50 字节 msg_id 与非负 from_id。
@@ -92,6 +106,55 @@ from_id_result(FromId, Secs, Id) when is_integer(FromId), FromId >= 0 ->
     end;
 from_id_result(_, _, _) ->
     {error, invalid_c2g_journal_event}.
+
+admitted_payload(
+    1,
+    Group,
+    #{
+        <<"enterprise_attribution">> := Attribution,
+        <<"from_id">> := Sender,
+        <<"sender_did">> := <<"enterprise-http:v1">>
+    } = Body,
+    true
+) ->
+    case {message_payload(1, Group, Body), human_origin(Attribution, Sender)} of
+        {{<<"text">>, Data}, {ok, Origin}} ->
+            {<<"text">>, Data#{<<"origin">> => Origin}};
+        _ ->
+            invalid
+    end;
+admitted_payload(_, _, #{<<"enterprise_attribution">> := _}, _) ->
+    invalid;
+admitted_payload(Version, Group, Body, false) ->
+    message_payload(Version, Group, Body);
+admitted_payload(_, _, _, _) ->
+    invalid.
+
+human_origin(
+    #{
+        <<"sender_kind">> := <<"human">>,
+        <<"source_id">> := Source,
+        <<"organization_id">> := Org,
+        <<"source_kind">> := Domain,
+        <<"row_id">> := Row
+    },
+    Sender
+) when
+    is_integer(Source), Source > 0, is_integer(Org), Org > 0, is_integer(Row), Row > 0
+->
+    Base = #{<<"sender_kind">> => <<"human">>, <<"sender_user_id">> => Sender},
+    case Domain of
+        <<"application">> ->
+            {ok, Base#{<<"kind">> => <<"enterprise_application">>, <<"application_id">> => Source}};
+        <<"integration_system">> ->
+            {ok, Base#{
+                <<"kind">> => <<"integration_system">>, <<"integration_system_id">> => Source
+            }};
+        _ ->
+            invalid
+    end;
+human_origin(_, _) ->
+    invalid.
 
 message_payload(1, _, #{<<"text">> := Text}) when is_binary(Text), byte_size(Text) > 0 ->
     {<<"text">>, #{<<"content">> => Text}};

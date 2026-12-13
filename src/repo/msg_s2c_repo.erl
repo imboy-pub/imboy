@@ -9,7 +9,7 @@
 -export([tablename/0]).
 -export([read/2]).
 -export([read_msg/4]).
--export([write_msg/9, write_msg/10]).
+-export([write_msg/9, write_msg/10, insert_journal_notice_tx/6]).
 -export([delete_msg/1]).
 -export([delete_msg/2]).
 -export([count_by_to_id/1]).
@@ -193,3 +193,20 @@ delete_by_msg_ids_and_to_id([], _ToUid) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% The Journal projector serializes each partition and checkpoints this write
+%% in the same transaction, so a retry cannot insert the occurrence again.
+-spec insert_journal_notice_tx(pid(), binary(), integer(), pos_integer(), binary(), map()) -> ok.
+insert_journal_notice_tx(Conn, MsgId, From, To, Action, Payload) ->
+    Table = tablename(),
+    Sql =
+        <<"INSERT INTO ", Table/binary,
+            " (id,msg_id,from_id,to_id,action,payload) VALUES ($1,$2,$3,$4,$5,$6)">>,
+    case
+        elib_pg:execute_count(Conn, Sql, [
+            elib_tsid:generate(msg_s2c), MsgId, From, To, Action, jsone:encode(Payload)
+        ])
+    of
+        {ok, 1} -> ok;
+        Other -> elib_pg:abort({rollback, {recipient_notice_insert_failed, Other}})
+    end.

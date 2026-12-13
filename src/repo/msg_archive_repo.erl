@@ -35,7 +35,7 @@
 
 -export([conv_key/3]).
 -export([next_conv_seq/1]).
--export([archive/1, archive_tx/2]).
+-export([archive/1, archive_tx/2, repair_c2g_archive_batch/2]).
 -export([get_history/3, get_history/4]).
 -export([get_history_batch/2]).
 -export([message_result/4]).
@@ -170,16 +170,15 @@ context_access_tx(_Conn, <<"c2c">>, Uid, Uid, MinSeq) ->
     {c2c, MinSeq};
 context_access_tx(Conn, <<"c2g">>, Uid, Gid, MinSeq) ->
     Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"$2">>),
-    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gmg.group_id">>, <<"gmg.user_id">>),
-    EpochSql = msg_journal_c2g_cutover_repo:epoch_sql(<<"gmg.group_id">>),
+    {Columns, Joins, Active} = group_history_access_repo:history_window_sql(),
     Sql = <<
-        "SELECT gmg.generation_no, gmg.start_seq, ",
-        EpochSql/binary,
-        " AS journal_epoch ",
-        "FROM public.group_member_generation gmg "
-        "JOIN public.group_member gm ON gm.group_id=gmg.group_id "
-        "AND gm.user_id=gmg.user_id AND gm.status=1 "
-        "JOIN public.\"group\" grp ON grp.id=gmg.group_id AND grp.status=1 "
+        "SELECT ",
+        Columns/binary,
+        " FROM public.group_member_generation gmg ",
+        "JOIN public.group_member gm ON gm.group_id=gmg.group_id ",
+        "AND gm.user_id=gmg.user_id AND gm.status=1 ",
+        "JOIN public.\"group\" grp ON grp.id=gmg.group_id AND grp.status=1 ",
+        Joins/binary,
         "WHERE gmg.group_id=$1 AND gmg.user_id=$2 AND gmg.end_seq IS NULL AND ",
         Entitlement/binary,
         " AND ",
@@ -191,10 +190,11 @@ context_access_tx(Conn, <<"c2g">>, Uid, Gid, MinSeq) ->
             #{
                 <<"generation_no">> := Generation,
                 <<"start_seq">> := StartSeq,
-                <<"journal_epoch">> := Epoch
+                <<"journal_epoch">> := Epoch,
+                <<"journal_member_version">> := Version
             }
         ] ->
-            case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch) of
+            case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch, Version) of
                 ok -> {Generation, erlang:max(MinSeq, StartSeq)};
                 {error, denied} -> elib_pg:abort({rollback, permission_denied});
                 {error, Reason} -> elib_pg:abort({rollback, Reason})
@@ -368,8 +368,40 @@ archive_tx(Conn, #{<<"type">> := <<"c2c">>, <<"conv_seq">> := Seq} = Row) when
         [_] -> verify_caller_archive(Conn, Data);
         _ -> throw({rollback, archive_msg_id_conflict})
     end;
+archive_tx(Conn, #{<<"type">> := <<"c2g">>, <<"conv_seq">> := Seq, <<"to_id">> := Gid} = Row) when
+    is_integer(Seq), Seq > 0, is_integer(Gid), Gid > 0
+->
+    {ok, Key, Data} = build_c2g_archive_data(Gid, Row),
+    archive_c2g_tx(Conn, Key, Row, Data);
 archive_tx(_Conn, _Row) ->
     throw({rollback, invalid_accepted_archive}).
+
+%% Repair only retained formal messages with their original accepted sequence.
+%% A zero-row result terminates the per-group loop. Re-running is safe.
+-spec repair_c2g_archive_batch(pos_integer(), 1..100) -> {ok, non_neg_integer()} | {error, term()}.
+repair_c2g_archive_batch(Gid, Limit) when
+    is_integer(Gid), Gid > 0, is_integer(Limit), Limit > 0, Limit =< 100
+->
+    Key = conv_key(<<"c2g">>, 0, Gid),
+    Sql =
+        <<"SELECT 'c2g' AS type, m.to_id, m.from_id, m.msg_id, s.conv_seq, ",
+            "m.msg_type, m.e2ee, m.sender_did, m.payload, m.created_at, m.server_ts, ",
+            "m.accepted_at, m.expire_at, m.reply_to_msg_id, m.reply_to_from_id, m.reply_snippet ",
+            "FROM public.msg_c2g_recipient_snapshot s JOIN public.msg_c2g m ",
+            "ON m.msg_id=s.msg_id AND m.to_id=s.to_gid AND m.from_id=s.from_id ",
+            "WHERE s.to_gid=$1 AND NOT EXISTS (SELECT 1 FROM public.msg_store a ",
+            "WHERE a.conv_key=$2 AND a.msg_id=s.msg_id AND a.conv_seq=s.conv_seq) ",
+            "ORDER BY s.conv_seq LIMIT $3">>,
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            Rows = archive_query(Conn, Sql, [Gid, Key, Limit]),
+            lists:foreach(fun(Row) -> ok = archive_tx(Conn, Row) end, Rows),
+            {ok, length(Rows)}
+        end)
+    of
+        {rollback, Reason} -> {error, Reason};
+        Result -> Result
+    end.
 
 insert_caller_archive(Conn, Data) ->
     {Sql, Params} = elib_pg_sql:insert(?TABLE, Data#{id => elib_tsid:generate(msg_store)}),
@@ -1137,43 +1169,34 @@ build_archive_data(<<"c2c">>, Row) ->
     },
     {ok, ConvKey, maps:merge(Data, archive_reply_fields(Row))};
 build_archive_data(<<"c2g">>, Row) ->
-    FromId = maps:get(<<"from_id">>, Row),
-    MsgId = maps:get(<<"msg_id">>, Row),
-    MsgType = maps:get(<<"msg_type">>, Row, <<>>),
-    E2EE = maps:get(<<"e2ee">>, Row, null),
-    SenderDid = maps:get(<<"sender_did">>, Row, null),
-    Payload = maps:get(<<"payload">>, Row),
-    CreatedAt = maps:get(<<"created_at">>, Row),
-    ServerTs = maps:get(<<"server_ts">>, Row, CreatedAt),
-    %% C2G 的 group_id 存在 payload 的 <<"to">> 字段（字符串格式）
-    case safe_decode_group_id(Payload) of
-        {ok, Gid} ->
-            ConvKey = conv_key(<<"c2g">>, FromId, Gid),
-            Data = #{
-                chat_type => <<"c2g">>,
-                conv_key => ConvKey,
-                msg_id => MsgId,
-                msg_type => MsgType,
-                from_id => FromId,
-                to_id => null,
-                group_id => Gid,
-                e2ee => E2EE,
-                sender_did => SenderDid,
-                payload => Payload,
-                created_at => CreatedAt,
-                server_ts => ServerTs,
-                %% R03/D04：首次接受时间随 staging 行搬运；旧行缺失为 null。
-                accepted_at => maps:get(<<"accepted_at">>, Row, null),
-                %% R05-A：自毁绝对期限随行搬运（缺失 null，不伪造）。
-                expire_at => maps:get(<<"expire_at">>, Row, null)
-            },
-            {ok, ConvKey, Data};
-        {error, Reason} ->
-            {error, {decode_group_id_failed, Reason}}
+    case safe_decode_group_id(maps:get(<<"payload">>, Row)) of
+        {ok, Gid} -> build_c2g_archive_data(Gid, Row);
+        {error, Reason} -> {error, {decode_group_id_failed, Reason}}
     end;
 build_archive_data(_OtherType, _Row) ->
-    %% s2c / c2s 不归档
     skip.
+
+build_c2g_archive_data(Gid, Row) ->
+    FromId = maps:get(<<"from_id">>, Row),
+    CreatedAt = maps:get(<<"created_at">>, Row),
+    Key = conv_key(<<"c2g">>, FromId, Gid),
+    Data = #{
+        chat_type => <<"c2g">>,
+        conv_key => Key,
+        msg_id => maps:get(<<"msg_id">>, Row),
+        msg_type => maps:get(<<"msg_type">>, Row, <<>>),
+        from_id => FromId,
+        to_id => null,
+        group_id => Gid,
+        e2ee => maps:get(<<"e2ee">>, Row, null),
+        sender_did => maps:get(<<"sender_did">>, Row, null),
+        payload => maps:get(<<"payload">>, Row),
+        created_at => CreatedAt,
+        server_ts => maps:get(<<"server_ts">>, Row, CreatedAt),
+        accepted_at => maps:get(<<"accepted_at">>, Row, null),
+        expire_at => maps:get(<<"expire_at">>, Row, null)
+    },
+    {ok, Key, maps:merge(Data, archive_reply_fields(Row))}.
 
 archive_reply_fields(#{<<"reply_to_msg_id">> := Id} = Row) when is_binary(Id), Id =/= <<>> ->
     #{

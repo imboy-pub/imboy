@@ -9,6 +9,14 @@
 %%%===================================================================
 
 %% 受理面：顶层 expire_secs 放行并进受理产物。
+plain_text_ignores_client_send_timestamp_test() ->
+    Retry = group_text_data(),
+    Payload = maps:get(<<"payload">>, Retry),
+    First = Retry#{<<"payload">> := Payload#{<<"client_send_ts">> => 1764500000123}},
+    ?assertEqual(
+        msg_journal_c2g_send:plain_text(20, Retry), msg_journal_c2g_send:plain_text(20, First)
+    ).
+
 plain_text_admits_burn_secs_test() ->
     Data = (group_text_data())#{<<"expire_secs">> => 300},
     {ok, Text, Created, Extra} = msg_journal_c2g_send:plain_text(20, Data),
@@ -80,10 +88,12 @@ append_group_text_encodes_meta_keys_test_() ->
         meck:expect(imboy_journal, group_send_context, fun(_Group, _Epoch, _Proof, _T) ->
             {ok, {ok, #{member_version => 3, recipient_uids => [7, 20]}}, leader}
         end),
-        meck:expect(imboy_journal, append_group, fun(Request, _Group, _Epoch, _V, _P, _B) ->
+        meck:expect(imboy_journal, append_group_with_sequence, fun(
+            Request, _Group, _Epoch, _V, _P, _B
+        ) ->
             self() ! {wal_body, maps:get(payload, Request)},
             EventId = maps:get(event_id, Request),
-            {ok, {ok, committed, EventId, maps:get(partition_key, Request), 1}, leader}
+            {ok, {ok, committed, EventId, maps:get(partition_key, Request), 1, 104}, leader}
         end),
         meck:expect(msg_archive_repo, conv_key, fun(<<"c2g">>, 7, 20) -> <<"c2g:7:20">> end),
         try
@@ -99,7 +109,7 @@ append_group_text_encodes_meta_keys_test_() ->
                 expire_secs => 60,
                 reply_to => #{<<"msg_id">> => <<"gsrc-1">>, <<"from_id">> => 9}
             },
-            {ok, _Kind, _Seq, _Committed} =
+            {ok, new, 104, _Committed} =
                 msg_journal_writer:append_group_text(Body, Mapping, Proof, 5000),
             receive
                 {wal_body, Json} ->
@@ -128,10 +138,12 @@ append_group_text_without_meta_keeps_legacy_body_test_() ->
         meck:expect(imboy_journal, group_send_context, fun(_Group, _Epoch, _Proof, _T) ->
             {ok, {ok, #{member_version => 3, recipient_uids => [7, 20]}}, leader}
         end),
-        meck:expect(imboy_journal, append_group, fun(Request, _Group, _Epoch, _V, _P, _B) ->
+        meck:expect(imboy_journal, append_group_with_sequence, fun(
+            Request, _Group, _Epoch, _V, _P, _B
+        ) ->
             self() ! {wal_body, maps:get(payload, Request)},
             EventId = maps:get(event_id, Request),
-            {ok, {ok, committed, EventId, maps:get(partition_key, Request), 1}, leader}
+            {ok, {ok, committed, EventId, maps:get(partition_key, Request), 1, 100}, leader}
         end),
         meck:expect(msg_archive_repo, conv_key, fun(<<"c2g">>, 7, 20) -> <<"c2g:7:20">> end),
         try
@@ -145,7 +157,7 @@ append_group_text_without_meta_keeps_legacy_body_test_() ->
                 text => <<"plain">>,
                 created_at => 1764500000000
             },
-            {ok, _Kind, _Seq, _Committed} =
+            {ok, new, 100, _Committed} =
                 msg_journal_writer:append_group_text(Body, Mapping, Proof, 5000),
             receive
                 {wal_body, Json} ->
@@ -266,3 +278,125 @@ group_text_data(Payload) ->
         <<"sender_did">> => <<"dev-a">>,
         <<"sender_dtype">> => <<"android">>
     }.
+
+%% D01: only a top-level TTL uses server acceptance time. The same WAL
+%% envelope must be safe both on a live socket and in an offline page.
+burn_delivery_test_() ->
+    [
+        {timeout, 20, fun() -> with_burn_events(Check) end}
+     || Check <-
+            [fun live_metadata/3, fun expired_socket/3, fun expired_page/3]
+    ].
+
+with_burn_events(Check) ->
+    Now = erlang:system_time(millisecond),
+    Expired = burn_event(1, Now - 5000, Now),
+    Live = burn_event(2, Now, Now - 60000),
+    Proof = #{expires_at_ms => Now + 30000},
+    pure_mock_fixture:with_mocks(
+        [
+            {msg_journal_ws_session, [
+                {proof, 1, fun(_) -> {ok, Proof} end},
+                {same_authority, 2, fun(A, B) -> A =:= B end}
+            ]},
+            {imboy_journal, [
+                {group_replay_ranges, 2, fun(_, _) -> {ok, {ok, [{20, 1, 1, 2}]}, leader} end},
+                {read_partition_page, 4, fun(<<"c2g:20">>, 1, 2, _) ->
+                    {ok, {ok, [Expired, Live]}, leader}
+                end},
+                {check_group_replay_tenure, 5, fun(20, 1, #{partition_seq := Seq}, _, _) ->
+                    {ok, {ok, pending, Seq, 1}, leader}
+                end},
+                {group_action_replay_ranges, 2, fun(_, _) -> {ok, {ok, []}, leader} end},
+                {check_session_lease, 2, fun(_, _) -> {ok, ok, leader} end}
+            ]}
+        ],
+        fun() -> Check(#{current_uid => 8}, Expired, Live) end
+    ).
+
+burn_event(Seq, Accepted, Created) ->
+    Id = integer_to_binary(Seq),
+    #{
+        event_type => <<"message.c2g.accepted">>,
+        schema_version => 1,
+        accepted_at_ms => Accepted,
+        recipient_uids => [8],
+        partition_seq => Seq,
+        event_id => <<"c2g:", Id/binary>>,
+        payload => jsone:encode(#{
+            <<"group_id">> => 20,
+            <<"from_id">> => 7,
+            <<"msg_id">> => Id,
+            <<"created_at">> => Created,
+            <<"sender_did">> => <<"dev-a">>,
+            <<"text">> => <<"body">>,
+            <<"expire_secs">> => 5,
+            <<"reply_to">> => #{<<"msg_id">> => <<"ref">>, <<"from_id">> => 7}
+        })
+    }.
+
+live_metadata(Auth, _, Live) ->
+    {ok, Binary} = msg_journal_c2g_delivery:frame(20, 1, Live, Auth),
+    check_live(jsone:decode(Binary), Live).
+
+expired_socket(Auth, Expired, _) ->
+    ?assertEqual({error, expired}, msg_journal_c2g_delivery:frame(20, 1, Expired, Auth)).
+
+expired_page(Auth, _, Live) ->
+    {ok, #{<<"list">> := Rows, <<"total">> := Count}} =
+        msg_journal_c2g_offline:page(Auth, <<"wal:0:0">>, 3),
+    ?assertEqual(1, Count),
+    [Row] = Rows,
+    check_live(Row, Live).
+
+check_live(Frame, #{accepted_at_ms := Accepted}) ->
+    Expires = Accepted + 5000,
+    ?assertMatch(
+        #{
+            <<"conv_seq">> := 2,
+            <<"expire_at">> := Expires,
+            <<"reply_to">> := #{<<"msg_id">> := <<"ref">>, <<"from_id">> := 7}
+        },
+        Frame
+    ).
+
+burn_expiry_boundary_test() ->
+    Frame = #{<<"expire_at">> => 5000},
+    ?assert(msg_journal_c2g_delivery:unexpired(Frame, 4999)),
+    ?assertNot(msg_journal_c2g_delivery:unexpired(Frame, 5000)),
+    ?assertNot(msg_journal_c2g_delivery:unexpired(Frame, 5001)),
+    LocalOnly = #{<<"payload">> => #{<<"expire_secs">> => 5, <<"burn">> => true}},
+    ?assert(msg_journal_c2g_delivery:unexpired(LocalOnly, 999999)).
+
+enterprise_group_origin_requires_admitted_event_test() ->
+    Body = #{
+        <<"group_id">> => 19,
+        <<"from_id">> => 101,
+        <<"sender_did">> => <<"enterprise-http:v1">>,
+        <<"msg_id">> => <<"enterprise-19">>,
+        <<"created_at">> => 1234,
+        <<"text">> => <<"text">>,
+        <<"enterprise_attribution">> => #{
+            <<"organization_id">> => 2,
+            <<"source_kind">> => <<"application">>,
+            <<"source_id">> => 1,
+            <<"sender_kind">> => <<"human">>,
+            <<"row_id">> => 7
+        }
+    },
+    Event = #{schema_version => 1, payload => jsone:encode(Body)},
+    ?assertEqual({error, invalid_c2g_journal_event}, msg_journal_c2g_event:decode_event(Event)),
+    ?assertMatch(
+        {ok, #{
+            payload := #{
+                <<"content">> := <<"text">>,
+                <<"origin">> := #{
+                    <<"kind">> := <<"enterprise_application">>,
+                    <<"application_id">> := 1,
+                    <<"sender_kind">> := <<"human">>,
+                    <<"sender_user_id">> := 101
+                }
+            }
+        }},
+        msg_journal_c2g_event:decode_event(Event#{enterprise_admitted => true})
+    ).

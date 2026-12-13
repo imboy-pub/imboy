@@ -695,33 +695,18 @@ do_write(c2g, Row) ->
         _ ->
             {error, c2g_gid_missing}
     end;
-do_write(s2c, Row) ->
-    PayloadBin = unwrap_staging_payload(maps:get(<<"payload">>, Row)),
-    FromId = maps:get(<<"from_id">>, Row),
-    ToId = maps:get(<<"to_id">>, Row),
-    CreatedAt = maps:get(<<"created_at">>, Row, elib_dt:now()),
-    ServerTs = maps:get(<<"server_ts">>, Row, CreatedAt),
-    MsgId = maps:get(<<"msg_id">>, Row),
-    Action = maps:get(<<"action">>, Row, <<>>),
-    MsgType = maps:get(<<"msg_type">>, Row, <<>>),
-    E2EE = maps:get(<<"e2ee">>, Row, null),
-    case
-        msg_s2c_ds:write_msg(
-            maps:get(<<"id">>, Row),
-            CreatedAt,
-            MsgId,
-            PayloadBin,
-            FromId,
-            ToId,
-            ServerTs,
-            Action,
-            MsgType,
-            E2EE
-        )
-    of
-        {ok, _} -> ok;
-        Other -> Other
+do_write(s2c, #{<<"action">> := Action} = Row) ->
+    case msg_journal_s2c_notice:uses_wal(Action, maps:get(<<"payload">>, Row, undefined)) of
+        true ->
+            case msg_journal_s2c_notice:append_staged(Row) of
+                {ok, Id} -> msg_journal_s2c_notice:deliver(Id, Row);
+                Error -> Error
+            end;
+        false ->
+            write_legacy_s2c(Row)
     end;
+do_write(s2c, Row) ->
+    write_legacy_s2c(Row);
 do_write(c2s, Row) ->
     PayloadBin = unwrap_staging_payload(maps:get(<<"payload">>, Row)),
     FromId = maps:get(<<"from_id">>, Row),
@@ -768,6 +753,34 @@ backoff_seconds(RetryCount) when is_integer(RetryCount), RetryCount >= 0 ->
     end;
 backoff_seconds(_Other) ->
     1.
+
+write_legacy_s2c(Row) ->
+    PayloadBin = unwrap_staging_payload(maps:get(<<"payload">>, Row)),
+    FromId = maps:get(<<"from_id">>, Row),
+    ToId = maps:get(<<"to_id">>, Row),
+    CreatedAt = maps:get(<<"created_at">>, Row, elib_dt:now()),
+    ServerTs = maps:get(<<"server_ts">>, Row, CreatedAt),
+    MsgId = maps:get(<<"msg_id">>, Row),
+    Action = maps:get(<<"action">>, Row, <<>>),
+    MsgType = maps:get(<<"msg_type">>, Row, <<>>),
+    E2EE = maps:get(<<"e2ee">>, Row, null),
+    case
+        msg_s2c_ds:write_msg(
+            maps:get(<<"id">>, Row),
+            CreatedAt,
+            MsgId,
+            PayloadBin,
+            FromId,
+            ToId,
+            ServerTs,
+            Action,
+            MsgType,
+            E2EE
+        )
+    of
+        {ok, _} -> ok;
+        Other -> Other
+    end.
 
 %% @private
 %% @doc 还原 staging.payload 中可能被 msg_store_repo:msg_store_payload_to_jsonb

@@ -426,3 +426,43 @@ no_frame() ->
         {shape_frame, _, _, _, _} -> error(unexpected_shape_frame)
     after 20 -> ok
     end.
+
+backlog_filters_only_confirmed_device_test() ->
+    Mods = [imboy_syn, message_ds, msg_journal_device_ack, imboy_journal],
+    try
+        ok = meck:new(Mods, [non_strict, no_link]),
+        ok = meck:expect(imboy_syn, list_by_uid, fun(1002) ->
+            [{self(), {mobile, <<"phone">>}}, {self(), {desktop, <<"desk">>}}]
+        end),
+        ok = meck:expect(msg_journal_device_ack, committed_for_partition, fun(_, _) -> {ok, 44} end),
+        ok = meck:expect(message_ds, offline_envelope, fun(_, R) -> R end),
+        ok = meck:expect(message_ds, offer_journal_c2c, fun(_, _, _, _, _) -> ok end),
+        ok = meck:expect(
+            imboy_journal,
+            confirmed_c2c_devices,
+            fun(<<"c2c:1001:5:did-1:4:bm-1">>, <<"test">>, 1002, [<<"desk">>, <<"phone">>], _) ->
+                {ok, [<<"phone">>], leader}
+            end
+        ),
+        Row = staging_row(#{<<"payload_json">> => <<"{\"content\":\"hello\"}">>}),
+        Send = fun() -> msg_journal_c2c_delivery:notify(<<"test">>, 1002, Row, 43) end,
+        ?assertEqual({ok, {online_routes, 1}}, Send()),
+        ?assert(meck:called(message_ds, offer_journal_c2c, ['_', '_', 1002, <<"desk">>, '_'])),
+        ?assertNot(meck:called(message_ds, offer_journal_c2c, ['_', '_', 1002, <<"phone">>, '_'])),
+        ok = meck:expect(imboy_journal, confirmed_c2c_devices, fun(_, _, _, _, _) ->
+            {timeout, node()}
+        end),
+        ?assertEqual({ok, {online_routes, 2}}, Send()),
+        ok = meck:expect(imboy_journal, confirmed_c2c_devices, fun(_, _, _, _, _) ->
+            exit(noproc)
+        end),
+        ?assertEqual({ok, {online_routes, 2}}, Send()),
+        ?assertEqual(
+            {ok, {online_routes, 2}},
+            msg_journal_c2c_delivery:notify(
+                <<"test">>, 1002, Row#{<<"sender_did">> => null}, 43
+            )
+        )
+    after
+        lists:foreach(fun meck:unload/1, Mods)
+    end.

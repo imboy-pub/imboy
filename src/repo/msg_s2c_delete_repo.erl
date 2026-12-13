@@ -1,5 +1,6 @@
 -module(msg_s2c_delete_repo).
 -export([source_ready_tx/7, apply_tx/8, history_visible_sql/2, recipient_allowed/2]).
+-export([repair_c2g_tombstone_batch/2]).
 
 %% The frozen WAL audience and tenure are checked by the caller. PostgreSQL
 %% still owns group dissolution and parent-resource entitlement. A failed
@@ -31,6 +32,14 @@ source_ready_tx(C, Consumer, Source, Seq, Epoch, Scope, Target) ->
         [] -> elib_pg:abort({rollback, s2c_source_projection_pending})
     end.
 
+source_sequence(C, <<"c2g:", _/binary>>, _Seq, Epoch, Gid, MsgId) ->
+    %% A group action consumes a conversation position without consuming a
+    %% source message-partition position. Use the projected original identity.
+    Sql =
+        <<"SELECT s.conv_seq AS seq FROM public.msg_c2g_recipient_snapshot s ",
+            "JOIN public.msg_journal_c2g_cutover c ON c.group_id=s.to_gid ",
+            "WHERE s.to_gid=$1 AND s.msg_id=$2 AND c.cutover_epoch=$3">>,
+    mapped_seq(C, Sql, [Gid, MsgId, Epoch]);
 source_sequence(C, Source, Seq, Epoch, Scope, MsgId) ->
     {MapSql, Key} = source_mapping(Source, Scope),
     ConvSeq = mapped_seq(C, MapSql, [Key, Seq, Epoch]),
@@ -41,12 +50,7 @@ source_mapping(<<"c2c:", _/binary>> = Source, _Peer) ->
         <<"SELECT conv_start_seq+($2::bigint-journal_start_seq) AS seq ",
             "FROM public.msg_journal_c2c_cutover WHERE partition_key=$1 AND cutover_epoch=$3 ",
             "AND state IN ('active','retired') AND journal_start_seq <= $2">>,
-    {Sql, Source};
-source_mapping(<<"c2g:", _/binary>>, Gid) ->
-    Sql =
-        <<"SELECT pg_high_water_seq+$2::bigint AS seq FROM public.msg_journal_c2g_cutover ",
-            "WHERE group_id=$1 AND cutover_epoch=$3">>,
-    {Sql, Gid}.
+    {Sql, Source}.
 
 wait_source_staging(C, <<"c2c:", _/binary>>, MsgId, ConvSeq) ->
     Sql =
@@ -55,9 +59,7 @@ wait_source_staging(C, <<"c2c:", _/binary>>, MsgId, ConvSeq) ->
     case query(C, Sql, [MsgId, ConvSeq]) of
         [] -> ConvSeq;
         _ -> elib_pg:abort({rollback, s2c_source_staging_pending})
-    end;
-wait_source_staging(_C, <<"c2g:", _/binary>>, _MsgId, ConvSeq) ->
-    ConvSeq.
+    end.
 
 mapped_seq(C, Sql, Params) ->
     case query(C, Sql, Params) of
@@ -102,6 +104,34 @@ delete_formal(C, <<"C2G_DEL_FOR_ME">>, Target, Actor, Gid, ConvSeq) ->
         [Target, Actor, Gid, ConvSeq]
     ),
     Actor.
+
+%% Repair the pre-shared-sequence delete projection from the immutable
+%% recipient snapshot, without widening the event's original hidden audience.
+-spec repair_c2g_tombstone_batch(pos_integer(), 1..100) ->
+    {ok, non_neg_integer(), non_neg_integer()} | {error, term()}.
+repair_c2g_tombstone_batch(Gid, Limit) when
+    is_integer(Gid), Gid > 0, is_integer(Limit), Limit > 0, Limit =< 100
+->
+    Source = msg_archive_repo:conv_key(<<"c2g">>, 0, Gid),
+    Sql =
+        <<"WITH pending AS (",
+            "SELECT d.event_id,s.conv_seq FROM public.msg_s2c_delete_tombstone d ",
+            "JOIN public.msg_c2g_recipient_snapshot s ON s.to_gid=$1 AND s.msg_id=d.msg_id ",
+            "WHERE d.conv_key=$2 AND d.conv_seq<>s.conv_seq ORDER BY d.event_id ",
+            "LIMIT $3 FOR UPDATE OF d), ",
+            "fixed AS (UPDATE public.msg_s2c_delete_tombstone d SET conv_seq=p.conv_seq ",
+            "FROM pending p WHERE d.event_id=p.event_id ",
+            "RETURNING d.msg_id,d.conv_seq,d.hidden_for_uid), ",
+            "removed AS (DELETE FROM public.msg_c2g_timeline t USING fixed f ",
+            "WHERE t.to_gid=$1 AND t.msg_id=f.msg_id AND t.conv_seq=f.conv_seq ",
+            "AND (f.hidden_for_uid=0 OR t.to_uid=f.hidden_for_uid) RETURNING 1) ",
+            "SELECT (SELECT count(*) FROM fixed) AS fixed, ",
+            "(SELECT count(*) FROM removed) AS removed">>,
+    case elib_pg:query(Sql, [Gid, Source, Limit]) of
+        {ok, [#{<<"fixed">> := Fixed, <<"removed">> := Removed}]} -> {ok, Fixed, Removed};
+        {ok, Other} -> {error, {unexpected_tombstone_repair_result, Other}};
+        {error, Reason} -> {error, Reason}
+    end.
 
 %% Arguments are server-owned SQL identifiers/placeholders, never request data.
 history_visible_sql(Alias, Reader) ->

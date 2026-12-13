@@ -1,7 +1,7 @@
 -module(msg_journal_c2g_send).
 -moduledoc "Route plain group text through the explicitly activated Journal cutover.".
 
--export([route/5]).
+-export([route/5, notify/5]).
 
 -ifdef(TEST).
 %% PG30-ACTIONS-24H T-D：quote/burn 白名单扩展 EUnit 直测入口
@@ -96,6 +96,7 @@ plain_text(_, _) ->
 
 group_payload_echo_keys() ->
     [
+        <<"client_send_ts">>,
         <<"peer_id">>,
         <<"sender_did">>,
         <<"sender_dtype">>,

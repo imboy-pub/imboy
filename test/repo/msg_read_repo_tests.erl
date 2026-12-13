@@ -66,7 +66,9 @@ save_read_dedups_by_three_columns_test_() ->
                     ?assertMatch({_, _}, binary:match(SqlBin, <<"WHERE NOT EXISTS">>)),
                     ?assertMatch(
                         {_, _},
-                        binary:match(SqlBin, <<"msg_id = $1 AND to_uid = $3 AND to_did = $4">>)
+                        binary:match(
+                            SqlBin, <<"msg_id = ids.msg_id AND to_uid = $3 AND to_did = $4">>
+                        )
                     ),
                     ?assertEqual(5, length(Params)),
                     {ok, 1}

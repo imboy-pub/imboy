@@ -81,6 +81,48 @@ append_context_encodes_v1_before_journal_append_test() ->
         meck:unload(imboy_journal)
     end.
 
+enterprise_c2c_uses_guarded_command_without_retry_fallback_test() ->
+    Lease = #{tenant => <<"tenant">>},
+    Authority = #{nonce_epoch => 4},
+    Context = valid_context(),
+    {ok, Encoded} = msg_journal_c2c_event:encode(Context),
+    Event = Encoded#{event_type => <<"message.c2c.accepted">>},
+    Response = #{response_code => 200, response_body => <<"response">>, resource_id => null},
+    Position = {maps:get(event_id, Event), maps:get(partition_key, Event), 8},
+    meck:new(imboy_journal, [non_strict]),
+    try
+        meck:expect(
+            imboy_journal,
+            append_enterprise_c2c,
+            [Event, 9, Lease, Authority, 5000],
+            meck:seq([
+                {ok, {ok, committed, Response, Position}, node_a},
+                {ok, {ok, duplicate, Response}, node_a},
+                {ok, {error, enterprise_authority_stale}, node_a},
+                {ok, {error, idempotency_conflict}, node_a}
+            ])
+        ),
+        ?assertEqual(
+            {ok, new, Response, Position},
+            msg_journal_writer:append_enterprise_c2c(Context, 9, Lease, Authority, 5000)
+        ),
+        ?assertEqual(
+            {ok, duplicate, Response},
+            msg_journal_writer:append_enterprise_c2c(Context, 9, Lease, Authority, 5000)
+        ),
+        ?assertEqual(
+            {error, enterprise_authority_stale},
+            msg_journal_writer:append_enterprise_c2c(Context, 9, Lease, Authority, 5000)
+        ),
+        ?assertEqual(
+            {error, idempotency_conflict},
+            msg_journal_writer:append_enterprise_c2c(Context, 9, Lease, Authority, 5000)
+        ),
+        ?assertEqual(4, length(meck:history(imboy_journal)))
+    after
+        meck:unload(imboy_journal)
+    end.
+
 append_context_rejects_missing_trusted_timestamp_test() ->
     ?assertEqual(
         {error, missing_c2c_event_field},

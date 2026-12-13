@@ -4,11 +4,11 @@ Internal session, Web C2C receipt and ordinary human C2C-text authorization leas
 Verify authenticates a proof. The consumer must perform its ordered Journal
 check (or append) before acting. Issuance never registers or revives a fence.
 """.
--export([issue/4, issue/5, issue_heartbeat/3, verify/3]).
+-export([issue/4, issue/5, issue_heartbeat/3, verify/3, ra_proof/2]).
 -on_load(init/0).
 
 -ifdef(TEST).
--export([check_time/3, ra_proof/2]).
+-export([check_time/3]).
 -endif.
 
 -define(MAX_INT, 16#7fffffffffffffff).
@@ -216,13 +216,18 @@ authorized_surface(
     #{
         surface := web_human,
         jwt_purpose := web_human,
-        web_auth := ws,
+        web_auth := AuthMode,
         auth_did := Did,
         current_did := Did,
         device_session_id := Row
-    },
+    } = State,
     web_c2c_receive
-) ->
+) when
+    AuthMode =:= ws;
+    AuthMode =:= access,
+    (map_get(action, State) =:= offline orelse
+        map_get(action, State) =:= offline_ack)
+->
     positive(Row);
 authorized_surface(_, web_c2c_receive) ->
     false;

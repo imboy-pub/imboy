@@ -370,7 +370,7 @@ write_staged_msg_tx(
         ConvSeq,
         ReplyMeta,
         maps:get(sender_did, Stage, null),
-        {inserted_snapshot, InsertedSnapshot},
+        {inserted_snapshot, InsertedSnapshot, maps:get(journal_row_id, Stage, undefined)},
         AcceptedAt
     ).
 
@@ -511,8 +511,8 @@ write_msg_tx(
                     reply_snippet => RSnip
                 }
         end,
-    GenId = elib_tsid:generate(msg_c2g),
-    MsgData3 = MsgDataR#{id => GenId},
+    RowId = staged_row_id(AcceptanceMode),
+    MsgData3 = MsgDataR#{id => RowId},
     %% ---------- 正文与时间线单语句提交（data-modifying CTE） ----------
     %% Q-03 性能收口：原实现两条独立 INSERT 各占一次扩展协议往返；接受事务
     %% 因此多付一次往返+解析。合并后语义逐位保留：两个 ON CONFLICT「条件补洞」
@@ -540,6 +540,23 @@ write_msg_tx(
         <<".conv_seq IS NULL AND EXCLUDED.conv_seq IS NOT NULL">>
     ]),
     {ok, _} = elib_pg:execute(Conn, SqlCte, ParamsMsg ++ ParamsTimeline),
+    verify_staged_row_id(Conn, AcceptanceMode, MsgId, FromId, Gid, CreatedAt).
+
+staged_row_id({inserted_snapshot, _, Id}) when is_integer(Id), Id > 0 -> Id;
+staged_row_id(_) -> elib_tsid:generate(msg_c2g).
+
+verify_staged_row_id(Conn, {inserted_snapshot, _, Id}, MsgId, FromId, Gid, CreatedAt) when
+    is_integer(Id), Id > 0
+->
+    Sql =
+        <<"SELECT id FROM ", (tablename())/binary,
+            " WHERE msg_id=$1 AND from_id=$2 AND to_id=$3 AND created_at=$4">>,
+    case elib_pg:query(Conn, Sql, [MsgId, FromId, Gid, CreatedAt]) of
+        {ok, [#{<<"id">> := Id}]} -> ok;
+        {ok, _} -> elib_pg:abort({rollback, enterprise_group_row_id_conflict});
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
+    end;
+verify_staged_row_id(_, _, _, _, _, _) ->
     ok.
 
 %% @private 生成时间线 multi-VALUES batch SQL；占位符编号从 Offset+1 起，
@@ -584,7 +601,10 @@ timeline_batch_sql_offset(TbTimeline, Vals, Offset) ->
 
 -spec authorize_c2g_write_tx(
     term(),
-    current_state | accepted | {inserted_snapshot, map()},
+    current_state
+    | accepted
+    | {inserted_snapshot, map()}
+    | {inserted_snapshot, map(), pos_integer() | undefined},
     binary(),
     integer(),
     integer(),
@@ -610,6 +630,10 @@ authorize_c2g_write_tx(
     ToUids
 ) ->
     ok;
+authorize_c2g_write_tx(Conn, {inserted_snapshot, Snapshot, _}, MsgId, FromId, Gid, ConvSeq, ToUids) ->
+    authorize_c2g_write_tx(
+        Conn, {inserted_snapshot, Snapshot}, MsgId, FromId, Gid, ConvSeq, ToUids
+    );
 authorize_c2g_write_tx(_Conn, {inserted_snapshot, _}, _MsgId, _FromId, _Gid, _ConvSeq, _ToUids) ->
     throw({abort_tx, accepted_snapshot_mismatch});
 authorize_c2g_write_tx(Conn, accepted, MsgId, FromId, Gid, ConvSeq, ToUids) ->

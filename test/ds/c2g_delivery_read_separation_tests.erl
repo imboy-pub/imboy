@@ -593,7 +593,7 @@ c2g_read_no_op_when_cursor_not_advanced_test_() ->
 registry_has_c2g_message_read_test_() ->
     ?TEST_SIMPLE(fun() ->
         ?assertEqual(
-            {ok, {msg_c2g_logic, c2g_read}},
+            {ok, {msg_journal_c2g_action, read_action}},
             imboy_ws_action_registry:builtin_lookup(<<"c2g">>, <<"message_read">>)
         )
     end).

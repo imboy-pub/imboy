@@ -12,7 +12,10 @@ Journal notifications. A heartbeat does not grant permission to send a message.
     renew_heartbeat/1,
     authorize_http/1,
     reconnect/1,
+    reconnect_http/1,
     issuer_proof/2,
+    lease_peers/0,
+    peer_identity/1,
     proof/1,
     same_authority/2,
     group_text_proof/1
@@ -93,7 +96,7 @@ renew_heartbeat(State) ->
 
 %% The JWT identity is re-parsed by HTTP middleware. Cached grants stay on
 %% their issuing node, and are checked against the live Ra fences on each use.
--spec authorize_http(map()) -> {ok, map()} | {error, unavailable}.
+-spec authorize_http(map()) -> {ok, map()} | {error, revoked | unavailable}.
 authorize_http(#{journal_session_id := Sid} = Identity) ->
     case imboy_cache:get(http_lease_key(Sid)) of
         {ok, Lease} ->
@@ -111,36 +114,49 @@ authorize_http(_) ->
 %% Only the issuing node interprets the grant's signed monotonic deadline.
 %% The destination still checks Ra before it admits a restricted session.
 -spec reconnect(map()) -> {ok, map()} | {error, unavailable}.
-reconnect(#{journal_session_id := Sid} = Identity) ->
+reconnect(Identity) ->
+    case reconnect_http(Identity) of
+        {error, revoked} -> {error, unavailable};
+        Result -> Result
+    end.
+
+-spec reconnect_http(map()) -> {ok, map()} | {error, revoked | unavailable}.
+reconnect_http(Identity) ->
+    case reconnect_lease(Identity) of
+        {ok, State} ->
+            case check_lease_authority(State) of
+                {active, Verified} -> {ok, Verified};
+                Reason -> {error, Reason}
+            end;
+        {error, unavailable} = Error ->
+            Error
+    end.
+
+reconnect_lease(#{journal_session_id := Sid} = Identity) ->
     case imboy_cache:get(http_lease_key(Sid)) of
-        {ok, Lease} -> admit_reconnect(Identity#{journal_session_lease => Lease});
+        {ok, Lease} -> {ok, Identity#{journal_session_lease => Lease}};
         undefined -> reconnect_peer(Identity)
     end;
-reconnect(_) ->
+reconnect_lease(_) ->
     {error, unavailable}.
-
-admit_reconnect(State) ->
-    case check_offline(State) of
-        {active, Verified} -> {ok, Verified};
-        unavailable -> {error, unavailable}
-    end.
 
 reconnect_peer(Identity) ->
     Claim = peer_identity(Identity),
     Peers = lease_peers(),
-    Results = erpc:multicall(Peers, ?MODULE, issuer_proof, [Claim, ordinary_session], 750),
+    Results = erpc:multicall(Peers, ?MODULE, issuer_proof, [Claim, session_purpose(Identity)], 750),
     case [Peer || {Peer, {ok, {ok, _}}} <- lists:zip(Peers, Results)] of
         [Issuer | _] ->
-            admit_reconnect(Identity#{journal_session_lease => {lease_issuer, Issuer}});
+            {ok, Identity#{journal_session_lease => {lease_issuer, Issuer}}};
         [] ->
             {error, unavailable}
     end.
 
 %% This endpoint is internal to already-connected, configured Backend peers.
 %% It accepts no grant from the caller and never redirects to another issuer.
--spec issuer_proof(map(), ordinary_session | ordinary_group_text) -> {ok, map()} | {error, atom()}.
+-spec issuer_proof(map(), ordinary_session | ordinary_group_text | web_c2c_receive) ->
+    {ok, map()} | {error, atom()}.
 issuer_proof(#{journal_session_id := Sid} = Identity, Purpose) when
-    Purpose =:= ordinary_session; Purpose =:= ordinary_group_text
+    Purpose =:= ordinary_session; Purpose =:= ordinary_group_text; Purpose =:= web_c2c_receive
 ->
     case imboy_cache:get(http_lease_key(Sid)) of
         {ok, Lease} -> msg_journal_auth_lease:verify(Lease, Identity, Purpose);
@@ -159,7 +175,20 @@ lease_peers() ->
 
 peer_identity(State) ->
     maps:with(
-        [current_uid, auth_did, token_type, session_epoch, journal_session_id, token_expire_at],
+        [
+            current_uid,
+            auth_did,
+            token_type,
+            session_epoch,
+            journal_session_id,
+            token_expire_at,
+            surface,
+            jwt_purpose,
+            web_auth,
+            action,
+            current_did,
+            device_session_id
+        ],
         State
     ).
 
@@ -168,7 +197,7 @@ issue_http_lease(Identity) ->
         {ok, State} ->
             confirm_http_lease(State);
         {error, lease_storage_unavailable} ->
-            case reconnect(Identity) of
+            case reconnect_http(Identity) of
                 {ok, State} -> {ok, maps:remove(journal_restricted, State)};
                 Error -> Error
             end;
@@ -177,14 +206,15 @@ issue_http_lease(Identity) ->
     end.
 
 confirm_http_lease(#{journal_session_lease := _} = State) ->
-    case check_offline(State) of
+    case check_lease_authority(State) of
         {active, Verified} -> {ok, maps:remove(journal_restricted, Verified)};
+        revoked -> {error, revoked};
         unavailable -> {error, unavailable}
     end;
 confirm_http_lease(_) ->
     {error, unavailable}.
 
-remember_http_lease(#{surface := web_human}, _Lease) ->
+remember_http_lease(#{surface := web_human, web_auth := access}, _Lease) ->
     ok;
 remember_http_lease(#{journal_session_id := Sid}, Lease) ->
     Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
@@ -210,7 +240,7 @@ group_text_proof(State) ->
     verify_proof(State, ordinary_group_text).
 
 verify_proof(#{journal_session_lease := {lease_issuer, Issuer}} = State, Purpose) when
-    Purpose =:= ordinary_session; Purpose =:= ordinary_group_text
+    Purpose =:= ordinary_session; Purpose =:= ordinary_group_text; Purpose =:= web_c2c_receive
 ->
     case enabled(State) andalso lists:member(Issuer, lease_peers()) of
         true ->
@@ -231,6 +261,12 @@ verify_proof(_, _) ->
     {error, unavailable}.
 
 check_offline(State) ->
+    case check_lease_authority(State) of
+        revoked -> unavailable;
+        Result -> Result
+    end.
+
+check_lease_authority(State) ->
     try
         {ok, #{expires_at_ms := Expires} = Proof} = proof(State),
         Timeout = min(timeout(), Expires - erlang:system_time(millisecond)),
@@ -241,6 +277,8 @@ check_offline(State) ->
                 {ok, CurrentProof} = proof(State),
                 true = same_authority(Proof, CurrentProof),
                 {active, State#{journal_restricted => true}};
+            {ok, {error, lease_fence_mismatch}, _Leader} ->
+                revoked;
             _ ->
                 unavailable
         end
@@ -269,16 +307,26 @@ enabled(State) ->
                 false
         end.
 
-surface_enabled(#{
-    surface := web_human,
-    jwt_purpose := web_human,
-    web_auth := ws,
-    auth_did := Did,
-    current_did := Did,
-    device_session_id := Row,
-    journal_session_id := Sid
-}) when
-    is_binary(Did), Did =/= <<>>, is_integer(Row), Row > 0, is_binary(Sid), byte_size(Sid) =:= 64
+surface_enabled(
+    #{
+        surface := web_human,
+        jwt_purpose := web_human,
+        web_auth := AuthMode,
+        auth_did := Did,
+        current_did := Did,
+        device_session_id := Row,
+        journal_session_id := Sid
+    } = State
+) when
+    is_binary(Did),
+    Did =/= <<>>,
+    is_integer(Row),
+    Row > 0,
+    is_binary(Sid),
+    byte_size(Sid) =:= 64,
+    (AuthMode =:= ws orelse
+        (AuthMode =:= access andalso
+            (map_get(action, State) =:= offline orelse map_get(action, State) =:= offline_ack)))
 ->
     true;
 surface_enabled(#{surface := web_human}) ->

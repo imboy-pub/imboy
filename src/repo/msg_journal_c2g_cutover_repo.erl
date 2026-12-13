@@ -1,16 +1,46 @@
 -module(msg_journal_c2g_cutover_repo).
 -moduledoc "PostgreSQL side of the Journal group cutover.".
+-include("group_role.hrl").
 
 -export([
+    prepare/1,
     prepare_tx/3,
     ensure_pg_owner_tx/2,
+    dissolution_epoch_tx/2,
     activate/3,
+    ensure_parent_moderation_roles/5,
     active_member_sql/2,
+    current_member_sql/2,
     epoch_sql/1,
     current_member/3,
+    current_member/4,
     leave_notice_key/4,
     leave_notice_versions/2
 ]).
+
+%% Explicit operator command uses the same control account as migrations.
+-spec prepare(pos_integer()) -> {ok, map()} | {error, term()}.
+prepare(Gid) when is_integer(Gid), Gid > 0 ->
+    case epgsql:connect(config_ds:env(super_account)) of
+        {ok, Conn} ->
+            try
+                epgsql:with_transaction(
+                    Conn,
+                    fun(Tx) -> prepare_tx(Tx, Gid, 1) end,
+                    #{reraise => false, ensure_committed => true}
+                )
+            of
+                {ok, _} = Prepared -> Prepared;
+                {rollback, {rollback, Reason}} -> {error, Reason};
+                {rollback, _} -> {error, group_cutover_prepare_failed}
+            after
+                epgsql:close(Conn)
+            end;
+        {error, _} ->
+            {error, group_cutover_control_connection_unavailable}
+    end;
+prepare(_) ->
+    {error, invalid_group_cutover}.
 
 %% Use a privileged control connection in a transaction. The application role
 %% can read fences but cannot create or remove them. Commit before contacting Ra.
@@ -32,7 +62,9 @@ prepare_tx(Conn, Gid, Epoch) when
         "SELECT g.id,$2,coalesce(s.seq,0),b.snapshot FROM public.\"group\" g ",
         "LEFT JOIN public.msg_store_seq s ON s.conv_key=$3 CROSS JOIN baseline b ",
         "WHERE g.id=$1 AND g.status=1 AND g.e2ee_mode=0 ",
-        "AND NOT EXISTS (SELECT 1 FROM public.channel WHERE discussion_group_id=g.id) ",
+        "AND (NOT EXISTS (SELECT 1 FROM public.channel WHERE discussion_group_id=g.id) ",
+        "OR (g.scope='personal' AND EXISTS (SELECT 1 FROM public.channel c ",
+        "WHERE c.discussion_group_id=g.id AND c.scope='personal' AND c.status=1 AND c.creator_uid=g.owner_uid))) ",
         "ON CONFLICT (group_id) DO NOTHING"
     >>,
     case elib_pg:execute(Conn, Sql, [Gid, Epoch, Key]) of
@@ -65,7 +97,51 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
         {ok, #{
             <<"cutover_epoch">> := Epoch,
             <<"pg_high_water_seq">> := HighWater,
-            <<"member_baseline">> := Encoded
+            <<"member_baseline">> := Encoded,
+            <<"workspace_scope">> := true,
+            <<"discussion_group">> := false
+        }} ->
+            case
+                group_parent_authority_logic:initialize_workspace(
+                    Gid, Epoch, Tenant, HighWater, decode_baseline(Encoded), Timeout
+                )
+            of
+                {ok, Mapping} ->
+                    case ensure_parent_moderation_roles(Tenant, Gid, Epoch, Timeout, workspace) of
+                        ok -> {ok, Mapping};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, #{
+            <<"cutover_epoch">> := Epoch,
+            <<"pg_high_water_seq">> := HighWater,
+            <<"member_baseline">> := Encoded,
+            <<"personal_scope">> := true,
+            <<"discussion_group">> := true
+        }} ->
+            case
+                group_parent_authority_logic:initialize_channel(
+                    Gid, Epoch, Tenant, HighWater, decode_baseline(Encoded), Timeout
+                )
+            of
+                {ok, Mapping} ->
+                    case ensure_parent_moderation_roles(Tenant, Gid, Epoch, Timeout, channel) of
+                        ok -> {ok, Mapping};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, #{<<"cutover_epoch">> := Epoch, <<"discussion_group">> := true}} ->
+            {error, group_channel_parent_authority_unavailable};
+        {ok, #{
+            <<"cutover_epoch">> := Epoch,
+            <<"pg_high_water_seq">> := HighWater,
+            <<"member_baseline">> := Encoded,
+            <<"personal_scope">> := PersonalScope,
+            <<"discussion_group">> := false
         }} ->
             Members = decode_baseline(Encoded),
             case
@@ -73,10 +149,14 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
                     Gid, Tenant, Epoch, HighWater, Members, Timeout
                 )
             of
-                {ok, {ok, Mapping}, _} -> {ok, Mapping};
-                {ok, {error, Reason}, _} -> {error, Reason};
-                {timeout, _} -> {error, outcome_unknown};
-                {error, _} = Error -> Error
+                {ok, {ok, Mapping}, _} ->
+                    bind_personal_scope(PersonalScope, Tenant, Gid, Epoch, Mapping, Timeout);
+                {ok, {error, Reason}, _} ->
+                    {error, Reason};
+                {timeout, _} ->
+                    {error, outcome_unknown};
+                {error, _} = Error ->
+                    Error
             end;
         {ok, Empty} when map_size(Empty) =:= 0 ->
             {error, group_cutover_not_prepared};
@@ -84,6 +164,69 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
             {error, cutover_epoch_conflict};
         {error, _} = Error ->
             Error
+    end.
+
+bind_personal_scope(false, _Tenant, _Gid, _Epoch, Mapping, _Timeout) ->
+    {ok, Mapping};
+bind_personal_scope(true, Tenant, Gid, Epoch, Mapping, Timeout) ->
+    case imboy_journal:record_personal_group_scope(Tenant, Gid, Epoch, Timeout) of
+        {ok, ok, _} ->
+            case bind_moderation_roles(Tenant, Gid, Epoch, Timeout, personal) of
+                ok -> {ok, Mapping};
+                {error, _} = Error -> Error
+            end;
+        {ok, {error, unsupported_command}, _} ->
+            {ok, Mapping};
+        {ok, {error, Reason}, _} ->
+            {error, Reason};
+        {timeout, _} ->
+            {error, outcome_unknown};
+        {error, _} = Error ->
+            Error
+    end.
+
+ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
+    case imboy_journal:parent_group_moderation_roles_ready(Tenant, Group, Epoch, Scope, Timeout) of
+        {ok, {ok, true}, _} -> ok;
+        {ok, {ok, false}, _} -> bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope);
+        {ok, {error, unsupported_command}, _} -> ok;
+        {ok, {error, Reason}, _} -> {error, Reason};
+        {error, _} = Error -> Error;
+        _ -> {error, group_moderation_authority_unavailable}
+    end.
+
+bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
+    Bind =
+        case Scope of
+            workspace -> fun imboy_journal:bind_parent_group_moderation_roles/5;
+            channel -> fun imboy_journal:bind_channel_group_moderation_roles/5;
+            personal -> fun imboy_journal:bind_group_moderation_roles/5
+        end,
+    Sql =
+        <<"SELECT gm.user_id,gm.role,coalesce((SELECT max(rj.member_version) ",
+            "FROM public.msg_journal_c2g_member_rejoin rj WHERE rj.group_id=$1 AND rj.cutover_epoch=$2 ",
+            "AND rj.user_id=gm.user_id),1) AS version FROM public.group_member gm ",
+            "WHERE gm.group_id=$1 AND gm.status=1 ",
+            "AND ($3::text='personal' OR EXISTS (SELECT 1 FROM public.\"group\" g ",
+            "WHERE g.id=gm.group_id AND g.status=1 AND (($3='workspace' AND g.scope='workspace') ",
+            "OR ($3='channel' AND g.scope='personal' AND EXISTS (SELECT 1 FROM public.channel c ",
+            "WHERE c.discussion_group_id=g.id AND c.scope='personal' AND c.status=1 AND c.creator_uid=g.owner_uid))))) ",
+            "AND public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id) LIMIT 5001">>,
+    case elib_pg:query(Sql, [Group, Epoch, atom_to_binary(Scope)]) of
+        {ok, Rows} when length(Rows) > 0, length(Rows) =< 5000 ->
+            Roles = maps:from_list([
+                {Uid, {Version, ?GROUP_ROLE_RANK(Role)}}
+             || #{<<"user_id">> := Uid, <<"role">> := Role, <<"version">> := Version} <- Rows
+            ]),
+            case Bind(Tenant, Group, Epoch, Roles, Timeout) of
+                {ok, ok, _} -> ok;
+                {ok, {error, unsupported_command}, _} -> ok;
+                {ok, {error, Reason}, _} -> {error, Reason};
+                {timeout, _} -> {error, outcome_unknown};
+                {error, _} = Error -> Error
+            end;
+        _ ->
+            {error, group_moderation_authority_unavailable}
     end.
 
 prepared(Conn, Gid, Epoch) ->
@@ -101,6 +244,15 @@ ensure_pg_owner_tx(Conn, Gid) ->
         [_] -> elib_pg:abort({rollback, unavailable})
     end.
 
+%% Caller holds the group write lock, including when no fence exists.
+-spec dissolution_epoch_tx(pid(), pos_integer()) -> unowned | {ok, pos_integer()}.
+dissolution_epoch_tx(Conn, Gid) ->
+    case lookup(Conn, Gid) of
+        [] -> unowned;
+        [#{<<"cutover_epoch">> := Epoch}] when is_integer(Epoch), Epoch > 0 -> {ok, Epoch};
+        _ -> elib_pg:abort({rollback, unavailable})
+    end.
+
 %% Expressions are fixed SQL fragments supplied by callers, never user values.
 %% Revocations apply only to the currently fenced cutover epoch.
 -spec active_member_sql(binary(), binary()) -> binary().
@@ -109,6 +261,11 @@ active_member_sql(Group, User) ->
         "JOIN public.msg_journal_c2g_cutover gc ON gc.group_id=rv.group_id ",
         "AND gc.cutover_epoch=rv.cutover_epoch ", "WHERE rv.group_id=", Group/binary,
         " AND rv.user_id=", User/binary, ")">>.
+
+%% Current roster only. Historical readers must retain their generation fence.
+-spec current_member_sql(binary(), binary()) -> binary().
+current_member_sql(Group, User) ->
+    <<"public.fn_msg_journal_c2g_current_member(", Group/binary, ",", User/binary, ")">>.
 
 %% The epoch is fetched with the PG authorization result so an unavailable
 %% Journal cannot be mistaken for an unfenced PostgreSQL-owned group.
@@ -119,16 +276,22 @@ epoch_sql(Group) ->
 
 -spec current_member(integer(), integer(), non_neg_integer()) ->
     ok | {error, denied | {storage_unavailable, term()}}.
-current_member(_Group, _Actor, 0) ->
+current_member(Group, Actor, Epoch) ->
+    current_member(Group, Actor, Epoch, 1).
+
+-spec current_member(integer(), integer(), non_neg_integer(), pos_integer()) ->
+    ok | {error, denied | {storage_unavailable, term()}}.
+current_member(_Group, _Actor, 0, 1) ->
     ok;
-current_member(Group, Actor, Epoch) when is_integer(Epoch), Epoch > 0 ->
+current_member(Group, Actor, Epoch, Version) when
+    is_integer(Epoch), Epoch > 0, is_integer(Version), Version > 0
+->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             try imboy_journal:group_member_status(Group, Tenant, Epoch, Actor, Timeout) of
-                {ok, {ok, active, 1}, _} -> ok;
-                %% PG only contains the initial membership generation until
-                %% rejoin projection is implemented. Never reuse that floor.
+                {ok, {ok, active, Version}, _} -> ok;
+                %% A newer Ra member may not yet have a projected history floor.
                 {ok, {ok, active, _}, _} -> {error, denied};
                 {ok, {ok, revoked, _}, _} -> {error, denied};
                 {ok, {ok, absent}, _} -> {error, denied};
@@ -139,7 +302,7 @@ current_member(Group, Actor, Epoch) when is_integer(Epoch), Epoch > 0 ->
         _ ->
             {error, {storage_unavailable, journal_member_check_unavailable}}
     end;
-current_member(_, _, _) ->
+current_member(_, _, _, _) ->
     {error, {storage_unavailable, invalid_group_cutover_epoch}}.
 
 -spec leave_notice_key(pos_integer(), pos_integer(), pos_integer(), pos_integer()) -> binary().
@@ -167,8 +330,12 @@ fence_sql() ->
     <<"SELECT cutover_epoch,pg_high_water_seq FROM public.msg_journal_c2g_cutover WHERE group_id=$1">>.
 
 baseline_sql() ->
-    <<"SELECT cutover_epoch,pg_high_water_seq,member_baseline::text AS member_baseline ",
-        "FROM public.msg_journal_c2g_cutover WHERE group_id=$1">>.
+    <<"SELECT gc.cutover_epoch,gc.pg_high_water_seq,gc.member_baseline::text AS member_baseline, ",
+        "COALESCE(g.scope='personal' AND g.workspace_id IS NULL AND g.status=1,false) AS personal_scope, ",
+        "COALESCE(g.scope='workspace' AND g.workspace_id IS NOT NULL,false) AS workspace_scope, ",
+        "EXISTS(SELECT 1 FROM public.channel WHERE discussion_group_id=g.id) AS discussion_group ",
+        "FROM public.msg_journal_c2g_cutover gc JOIN public.\"group\" g ON g.id=gc.group_id ",
+        "WHERE gc.group_id=$1">>.
 
 decode_baseline(Encoded) ->
     maps:fold(

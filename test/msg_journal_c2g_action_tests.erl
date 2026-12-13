@@ -27,6 +27,9 @@ setup() ->
     end),
     %% The fan-out runs in an async task; keep it away from a real Ra.
     meck:expect(imboy_journal, get_event, 2, fun(_Id, _Timeout) -> {error, not_found} end),
+    meck:expect(imboy_journal, group_member_status, 5, fun(?GROUP, <<"t">>, 3, ?UID, _) ->
+        {ok, {ok, active, 1}, ?LEADER}
+    end),
     meck:expect(imboy_journal, partition_cutover, 2, fun(_P, _T) ->
         {ok, {ok, #{cutover_epoch => 3, journal_start_seq => 1, conv_start_seq => 10}}, ?LEADER}
     end),
@@ -73,11 +76,10 @@ accepted() ->
 read_admits_the_cursor_target_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun() ->
         expect_append(accepted()),
-        Reply = reply(
-            msg_journal_c2g_action:read_action(
-                <<"req-1">>, ?UID, frame(#{<<"msg_ids">> => [<<"m-1">>, <<"m-2">>]})
-            )
-        ),
+        {ok, {Module, Function}} =
+            imboy_ws_action_registry:builtin_lookup(<<"c2g">>, <<"message_read">>),
+        Data = frame(#{<<"msg_ids">> => [<<"m-1">>, <<"m-2">>]}),
+        Reply = reply(Module:Function(<<"req-1">>, ?UID, Data#{<<"e2ee">> => <<>>})),
         ?assertEqual(<<"accepted">>, maps:get(<<"status">>, Reply)),
         %% The receipt name stays dispatchable; the verdict rides beside it.
         ?assertEqual(<<"journal_action_accepted">>, maps:get(<<"action">>, Reply)),
@@ -88,6 +90,8 @@ read_admits_the_cursor_target_test_() ->
         ?assertEqual(1, maps:get(<<"group_seq">>, Reply)),
         Request = captured_request(),
         ?assertEqual(read, maps:get(kind, Request)),
+        ?assertEqual([<<"m-1">>, <<"m-2">>], maps:get(read_msg_ids, Request)),
+        ?assertEqual(1, maps:get(member_version, Request)),
         ?assertEqual(0, maps:get(window_ms, Request)),
         ?assertEqual(<<>>, maps:get(content, Request)),
         %% The machine addresses the deterministic message event, not the id.

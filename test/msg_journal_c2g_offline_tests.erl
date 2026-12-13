@@ -81,6 +81,7 @@ action_event(Kind, Content, Seq) ->
         schema_version => 1,
         payload => term_to_binary({?GROUP, ?EPOCH, ?UID, request(Kind, Content)}),
         partition_seq => Seq,
+        conv_seq => Seq,
         accepted_at_ms => 1000
     }.
 
@@ -138,7 +139,7 @@ an_action_page_resumes_at_its_own_position_test() ->
     {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"walact:61:2">>, 1),
     ?assertEqual(1, maps:get(<<"total">>, Page)),
     [Row] = maps:get(<<"list">>, Page),
-    ?assertEqual(<<"message_revoke">>, maps:get(<<"action">>, Row)),
+    ?assertEqual(<<"message_revoke_ack">>, maps:get(<<"action">>, Row)),
     ?assertEqual(<<"walact:61:3">>, maps:get(<<"next_cursor">>, Page)),
     ?assertEqual(true, maps:get(<<"has_more">>, Page)),
     cleanup(ok).
@@ -166,28 +167,20 @@ a_full_message_page_continues_into_actions_test() ->
         meck:expect(imboy_journal, group_replay_ranges, 2, fun(_, _) ->
             {ok, {ok, [{?GROUP, ?EPOCH, 1, 1}]}, ?LEADER}
         end),
-        expect_events([
-            #{
-                schema_version => 1,
-                accepted_at_ms => 1000,
-                event_id => <<"c2g:m">>,
-                payload => jsone:encode(#{
-                    <<"group_id">> => ?GROUP,
-                    <<"from_id">> => ?UID,
-                    <<"msg_id">> => <<"m">>,
-                    <<"created_at">> => 1000,
-                    <<"sender_did">> => <<"sender">>,
-                    <<"text">> => <<"hi">>
-                })
-            }
-        ]),
-        meck:expect(imboy_journal, check_group_replay, 5, fun(_, _, _, _, _) ->
-            {ok, {ok, pending, 1}, ?LEADER}
+        expect_events([message_event()]),
+        meck:expect(imboy_journal, check_group_replay_tenure, 5, fun(_, _, _, _, _) ->
+            {ok, {ok, pending, 1, 1}, ?LEADER}
         end),
         {ok, Page} = msg_journal_c2g_offline:page(auth(), <<"wal:0:0">>, 1),
         ?assertMatch(
             #{
                 <<"total">> := 1,
+                <<"list">> := [
+                    #{
+                        <<"journal_member_epoch">> := <<"3">>,
+                        <<"journal_member_version">> := <<"1">>
+                    }
+                ],
                 <<"next_cursor">> := <<"walact:start">>,
                 <<"has_more">> := true
             },
@@ -219,3 +212,48 @@ an_invalid_cursor_is_rejected_test() ->
         {error, invalid_cursor}, msg_journal_c2g_offline:page(auth(), <<"walact:x:1">>, 10)
     ),
     cleanup(ok).
+
+message_event() ->
+    #{
+        schema_version => 1,
+        event_type => <<"message.c2g.accepted">>,
+        recipient_uids => [?UID],
+        accepted_at_ms => 1000,
+        event_id => <<"c2g:m">>,
+        payload => jsone:encode(#{
+            <<"group_id">> => ?GROUP,
+            <<"from_id">> => ?UID,
+            <<"msg_id">> => <<"m">>,
+            <<"created_at">> => 1000,
+            <<"sender_did">> => <<"sender">>,
+            <<"text">> => <<"hi">>
+        })
+    }.
+
+online_frame_uses_exact_tenure_and_skips_confirmed_device_test() ->
+    setup(),
+    try
+        expect_proof(),
+        Event = message_event(),
+        meck:expect(imboy_journal, check_group_replay_tenure, 5, fun(_, _, _, _, _) ->
+            {ok, {ok, pending, 4, 3}, ?LEADER}
+        end),
+        {ok, Frame} = msg_journal_c2g_delivery:frame(?GROUP, ?EPOCH, Event, auth()),
+        ?assertMatch(
+            #{
+                <<"journal_member_epoch">> := <<"3">>,
+                <<"journal_member_version">> := <<"3">>,
+                <<"conv_seq">> := 4,
+                <<"journal_event_id">> := <<"c2g:m">>
+            },
+            jsone:decode(Frame)
+        ),
+        meck:expect(imboy_journal, check_group_replay_tenure, 5, fun(_, _, _, _, _) ->
+            {ok, {ok, acknowledged, 4}, ?LEADER}
+        end),
+        ?assertEqual(
+            {error, unavailable}, msg_journal_c2g_delivery:frame(?GROUP, ?EPOCH, Event, auth())
+        )
+    after
+        cleanup(ok)
+    end.

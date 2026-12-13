@@ -130,3 +130,70 @@ an_expired_lease_gets_no_frame_test() ->
         )
     ),
     cleanup(ok).
+
+offline_actions_carry_exact_ack_identity_and_authoritative_order_test() ->
+    lists:foreach(
+        fun({Kind, Marker, Value, WireAction}) ->
+            Content =
+                case Kind of
+                    edit -> <<"example">>;
+                    _ -> <<>>
+                end,
+            Source = event(Kind, Content, 3),
+            #{event_id := Id, payload := Encoded} = Source,
+            {ok, Frame} = msg_journal_c2g_action:decode_event(3, Encoded),
+            Row = msg_journal_c2g_delivery:offline_action_envelope(
+                Source#{conv_seq => 19, accepted_at_ms => 1000}, Frame
+            ),
+            ?assertMatch(
+                #{
+                    <<"msg_id">> := Id,
+                    <<"id">> := Id,
+                    <<"conv_seq">> := 19,
+                    <<"created_at">> := 1000,
+                    <<"action_seq">> := 3,
+                    <<"action">> := WireAction
+                },
+                Row
+            ),
+            ?assertEqual(Value, maps:get(Marker, Row))
+        end,
+        [
+            {read, <<"offline_group_read">>, true, <<"message_read_sync">>},
+            {edit, <<"offline_edit">>, true, <<"message_edit_ack">>},
+            {revoke, <<"offline_terminal">>, <<"revoke_action">>, <<"message_revoke_ack">>}
+        ]
+    ).
+
+batch_read_frame_carries_full_list_for_authorized_device_test() ->
+    setup(),
+    Ids = [<<"m-76">>, <<"m-77">>],
+    Request = (request(read, <<>>))#{
+        read_msg_ids => Ids,
+        member_version => 3,
+        target => msg_journal_c2g_action:target_event_id(<<"m-77">>)
+    },
+    {ok, Event0} = imboy_journal_group_auth:action_event(?GROUP, ?EPOCH, Request, #{actor => ?UID}),
+    Event = Event0#{partition_seq => 1},
+    try
+        meck:expect(
+            msg_journal_ws_session,
+            proof,
+            1,
+            proof_expiring_at(erlang:system_time(millisecond) + 5000)
+        ),
+        meck:expect(imboy_journal, check_group_action_replay, 5, fun(_, _, _, _, _) ->
+            {ok, {error, group_delivery_denied}, ?LEADER}
+        end),
+        ?assertEqual(
+            {error, unavailable},
+            msg_journal_c2g_delivery:action_frame(?GROUP, ?EPOCH, 1, Event, state(?UID))
+        ),
+        meck:expect(imboy_journal, check_group_action_replay, 5, fun(_, _, _, _, _) ->
+            {ok, {ok, pending, 1}, ?LEADER}
+        end),
+        {ok, Wire} = msg_journal_c2g_delivery:action_frame(?GROUP, ?EPOCH, 1, Event, state(?UID)),
+        #{<<"payload">> := #{<<"msg_ids">> := Ids}} = jsone:decode(Wire)
+    after
+        cleanup(ok)
+    end.

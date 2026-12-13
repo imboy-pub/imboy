@@ -66,3 +66,36 @@ c2g_ack_zero_update_requires_persisted_receipt_test_() ->
             {#{}, {error, <<"ack_persistence_failed">>}}
         ]
     ].
+
+self_leave_fenced_group_test_() ->
+    [
+        ?_test(check_leave(Scope, Result, Expected))
+     || {Scope, Result, Expected} <- [
+            {true, {ok, revoked, 2}, ok},
+            {true, {ok, already_revoked, 2}, ok},
+            {true, {error, owner_must_transfer_or_disband},
+                {error, <<"owner_must_transfer_or_disband">>}},
+            {true, {error, group_member_version_mismatch}, {error, <<"service_unavailable">>}},
+            {false, {ok, revoked, 2}, {error, <<"service_unavailable">>}}
+        ]
+    ].
+
+check_leave(Scope, Result, Expected) ->
+    Auth = #{current_uid => 11, auth_did => <<"device">>},
+    Proof = #{actor => 11, device => <<"device">>, tenant => <<"tenant">>},
+    State = #{current_did => <<"device">>, journal_http_auth => Auth},
+    Fence = #{tenant => <<"tenant">>, cutover_epoch => 7},
+    pure_mock_fixture:with_mocks(
+        [
+            {msg_journal_ws_session, [{proof, 1, {ok, Proof}}]},
+            {imboy_journal, [
+                {partition_cutover, 2, {ok, {ok, Fence}, leader}},
+                {personal_group_scope_ready, 4, {ok, {ok, Scope}, leader}},
+                {leave_group, 5, fun(22, 7, 1, P, _) when P =:= Proof -> {ok, Result, leader} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(Expected, msg_journal_c2g_leave:route(22, 11, undefined, State)),
+            ?assertEqual(Scope, meck:called(imboy_journal, leave_group, '_'))
+        end
+    ).
