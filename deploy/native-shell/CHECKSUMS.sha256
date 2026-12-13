@@ -4,7 +4,7 @@ ce439423d55fcb05f939f5a781cc59e677e70affa98c17f0b04ee589b41fecc5  ./admin-init.s
 fe3ffcfd7e45850cba7bb4ca63c5585a643dd4549a212a355bcb1a0c551b2582  ./install.sh
 13e6c0b89a90423d4b07a7cd632f9dc71f451cb224d67ed61a799907f65d98e0  ./lib/common.sh
 f17db9ea07e080077abd04a603f8546172e4e9743a4ac7cc0f671032e05b822a  ./lib/maintenance.sh
-b4b0ea6f5f828e3242f9052d8e392f5acb1977cd2f9993d2214dfbfa2f69500f  ./lib/render.sh
+ec0058ccee1de58fe3c3066087332c28e78eb87ee80ed78d8e15aa46bfa2eefb  ./lib/render.sh
 aa3a1b92660aa1f8fee7020152b555262eb1291dd57d16968c06ea089a5b3d8c  ./lib/services.sh
 9aed91b7a6e7b4b3ec9516d47fbb1a0f803326e3ebcde4f706fd2b94de22e43d  ./metadata/IMBoy-LICENSE
 779152bc85f6fb766d274ebecd8be32e5b14537a7a23ca3bc55d980e045be446  ./metadata/release.env
@@ -22,7 +22,7 @@ b3e237c7e4b826aaf7b007459126648e95b9799479701d7bfc87460dafe39c5b  ./templates/si
 65997f184bc5a5be08f7b8d8074a681ea7f4b760222e3b6d57beca20943b77f6  ./templates/systemd/imboy-backend.service
 a438770ffa1b6deb4236babc3950c40b6e06ebd8874180c8d70a4e3b5042ca60  ./templates/systemd/imboy-garage.service
 0f1bac322ac76ab47bcdbf429f8951280083fff571b331cefc3e367edc1e58d5  ./templates/systemd/imboy-postgresql.service
-1b8352b3e7ef9cc18a08979430b81e41f7fc28221ccf16dd1ca87b444f839026  ./tests/run.sh
+69974e327296c06f39df1bd67757eb6d5b1fdbdcf2fb47c5abe5b1138bbb90dc  ./tests/run.sh
 bc7b486dbd7f137c4ee80a0b3660f0eb91eec36ffd094ed2648b4d9756ecc292  ./tools/build-backend.sh
 ffb52fac911dde0efea0fdeeb09b6368839cc9ea917f5191ae959aed53d9e65e  ./tools/build-native-dependencies.sh
 9471264975f9e91790ebce6e507daffcf1de4c5278aabdff73f7b050e7b7e84c  ./tools/lib-host-packages.sh
