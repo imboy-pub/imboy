@@ -52,7 +52,8 @@ check_response(Cursor, Timeline, Contents) ->
                 {msg_s2c_ds, [
                     {read_offline_page, 4, []},
                     {count_offline_pending, 3, 0}
-                ]}
+                ]},
+                {msg_c2c_read_model_ds, [{pg_committed_seq, 1, 0}]}
             ],
             fun() ->
                 Token =

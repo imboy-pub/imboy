@@ -354,7 +354,8 @@ check_c2c_envelope_pages_on_peer(Scenario) ->
             {count_offline_pending, 3, 1},
             {pg_committed_seq, 1, 0}
         ]},
-        {msg_delivery_repo, [{mark_acked_batch, 4, Mark}]}
+        {msg_delivery_repo, [{mark_acked_batch, 4, Mark}]},
+        {msg_c2c_read_model_ds, [{pg_committed_seq, 1, 0}]}
         | lists:keydelete(elib_dt, 1, lists:keydelete(msg_c2c_ds, 1, Base))
     ],
     pure_mock_fixture:with_mocks(Mocks, fun() ->

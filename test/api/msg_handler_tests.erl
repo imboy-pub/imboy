@@ -186,7 +186,8 @@ offline_with_custom_parameters_test_() ->
                 end}
             ]},
             {msg_c2c_repo, [
-                {'tablename', 0, fun() -> <<"public.msg_c2c">> end}
+                {'tablename', 0, fun() -> <<"public.msg_c2c">> end},
+                {'max_committed_seq', 1, fun(_Uid) -> 0 end}
             ]},
             {msg_c2g_timeline_repo, [
                 {'tablename', 0, fun() -> <<"public.msg_c2g_timeline">> end}
