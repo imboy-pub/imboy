@@ -11,6 +11,13 @@ import sys
 PRODUCTION_LIMIT = 1200
 TEST_LIMIT = 2000
 EXCLUDED = {"imboy_pb.erl", "textguard_pb.erl"}
+# Ceilings for named pre-existing files whose size the generic limit cannot hold
+# (owner decision 2026-12-13). A listed file may grow up to its ceiling instead
+# of "may only shrink"; every other file keeps the strict rule.
+INHERITED_CEILINGS = {
+    "src/api/websocket_handler.erl": 1800,
+    "src/features/enterprise_business/infrastructure/eb_pg_store.erl": 1300,
+}
 
 
 def git(root: str, *args: str) -> bytes:
@@ -67,7 +74,8 @@ def check(root: str, base_ref: str, pr_head: str | None = None) -> list[str]:
         # A copy or a move into another policy class has no inherited allowance.
         inherited = status[0] in ("M", "R", "T") and limit_for(old_path) == limit
         previous = line_count(root, base, old_path) if inherited else 0
-        if current > previous:
+        allowed = max(previous, INHERITED_CEILINGS.get(path, 0)) if inherited else previous
+        if current > allowed:
             errors.append(
                 f"{path}: {previous} -> {current} lines (limit {limit}); "
                 "oversized files may only shrink"

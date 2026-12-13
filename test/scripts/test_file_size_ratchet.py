@@ -126,6 +126,33 @@ class BackendFileSizeRatchetTests(unittest.TestCase):
         self.commit("grow")
         self.assertEqual(1, self.run_gate(base).returncode)
 
+    def test_listed_legacy_file_may_grow_up_to_its_ceiling(self) -> None:
+        path = "src/api/websocket_handler.erl"
+        self.write_lines(path, 1577)
+        base = self.commit("base")
+        self.write_lines(path, 1725)
+        self.commit("grow within ceiling")
+        self.assertEqual(0, self.run_gate(base).returncode)
+        self.write_lines(path, 1800)
+        self.commit("at ceiling")
+        self.assertEqual(0, self.run_gate(base).returncode)
+        self.write_lines(path, 1801)
+        self.commit("above ceiling")
+        result = self.run_gate(base)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("1577 -> 1801 lines (limit 1200)", result.stderr)
+
+    def test_ceiling_does_not_apply_to_new_or_unlisted_files(self) -> None:
+        listed = "src/features/enterprise_business/infrastructure/eb_pg_store.erl"
+        self.write_lines("src/small.erl", 10)
+        base = self.commit("base")
+        self.write_lines(listed, 1300)
+        self.commit("listed path is new in this change")
+        self.assertEqual(1, self.run_gate(base).returncode)
+        self.write_lines("src/api/websocket_handler_extra.erl", 1300)
+        self.commit("unlisted oversized file")
+        self.assertEqual(1, self.run_gate(base).returncode)
+
     def test_parallel_prs_only_exceed_limit_after_merge(self) -> None:
         module = self.root / "src" / "parallel.erl"
         initial = "".join(f"line {i}\n" for i in range(1190))
