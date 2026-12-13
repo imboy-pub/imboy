@@ -202,7 +202,7 @@ admin_detail(OrgId) ->
 -spec admin_member_page(integer(), integer(), integer()) ->
     {ok, map()} | {error, {integer(), binary()}}.
 admin_member_page(OrgId, Page, Size) ->
-    case org_exists(OrgId) of
+    case organization_admin_governance_logic:org_exists(OrgId) of
         false ->
             {error, {404, <<"Organization 不存在"/utf8>>}};
         true ->
@@ -230,7 +230,7 @@ admin_member_page(OrgId, Page, Size) ->
 -spec admin_invitation_list(integer(), binary() | all, integer()) ->
     {ok, [map()]} | {error, {integer(), binary()}}.
 admin_invitation_list(OrgId, Status, Limit) ->
-    case org_exists(OrgId) of
+    case organization_admin_governance_logic:org_exists(OrgId) of
         false ->
             {error, {404, <<"Organization 不存在"/utf8>>}};
         true ->
@@ -264,7 +264,7 @@ admin_invitation_list(OrgId, Status, Limit) ->
 -spec admin_department_list(integer(), binary() | all) ->
     {ok, [map()]} | {error, {integer(), binary()}}.
 admin_department_list(OrgId, Status) ->
-    case org_exists(OrgId) of
+    case organization_admin_governance_logic:org_exists(OrgId) of
         false ->
             {error, {404, <<"Organization 不存在"/utf8>>}};
         true ->
@@ -305,7 +305,7 @@ admin_department_list(OrgId, Status) ->
 -spec admin_workspace_page(integer(), integer(), integer()) ->
     {ok, map()} | {error, {integer(), binary()}}.
 admin_workspace_page(OrgId, Page, Size) ->
-    case org_exists(OrgId) of
+    case organization_admin_governance_logic:org_exists(OrgId) of
         false ->
             {error, {404, <<"Organization 不存在"/utf8>>}};
         true ->
@@ -643,9 +643,11 @@ create_pending_org_tx(Conn, AdmUserId, Mobile, Name, WsName, PeerIP, AuditCtx) -
             );
         {ok, _Uid, _Kind} ->
             %% 活跃注册用户（registered）：引导改用已注册 Owner 模式
-            abort(409, <<"该手机号已是注册活跃用户，请改用已注册 Owner 模式选择该用户"/utf8>>);
+            organization_admin_governance_logic:abort(
+                409, <<"该手机号已是注册活跃用户，请改用已注册 Owner 模式选择该用户"/utf8>>
+            );
         {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
-            abort(Code, Msg);
+            organization_admin_governance_logic:abort(Code, Msg);
         {error, {500, Reason1}} ->
             throw({abort_tx, {internal, Reason1}})
     end.
@@ -779,19 +781,19 @@ owner_gate_tx(Conn, OwnerUid) ->
         )
     of
         {ok, []} ->
-            abort(404, <<"Owner 用户不存在"/utf8>>);
+            organization_admin_governance_logic:abort(404, <<"Owner 用户不存在"/utf8>>);
         {ok, [#{<<"status">> := Status, <<"account_type">> := AccountType}]} ->
             case Status of
                 1 ->
                     ok;
                 _ ->
-                    abort(400, <<"Owner 用户不是活跃账号"/utf8>>)
+                    organization_admin_governance_logic:abort(400, <<"Owner 用户不是活跃账号"/utf8>>)
             end,
             case AccountType of
                 0 ->
                     ok;
                 _ ->
-                    abort(400, <<"Owner 必须是人类账号"/utf8>>)
+                    organization_admin_governance_logic:abort(400, <<"Owner 必须是人类账号"/utf8>>)
             end;
         {ok, _OtherShape} ->
             throw({abort_tx, {internal, owner_row_shape}});
@@ -889,9 +891,13 @@ transition(AdmUserId, OrgId, TargetStatus, AuditCtx) when is_integer(OrgId), Org
                             <<"pending">> ->
                                 %% 审核状态机唯一放行出口是 admin_review，
                                 %% 平台 archive/restore 不得把 pending 推成 active
-                                abort(409, <<"Organization 待审核，审核通过前不能执行此操作"/utf8>>);
+                                organization_admin_governance_logic:abort(
+                                    409, <<"Organization 待审核，审核通过前不能执行此操作"/utf8>>
+                                );
                             <<"rejected">> ->
-                                abort(409, <<"Organization 未通过审核，不能执行此操作"/utf8>>);
+                                organization_admin_governance_logic:abort(
+                                    409, <<"Organization 未通过审核，不能执行此操作"/utf8>>
+                                );
                             _Current ->
                                 case
                                     organization_lifecycle_pg:set_status_tx(
@@ -905,19 +911,24 @@ transition(AdmUserId, OrgId, TargetStatus, AuditCtx) when is_integer(OrgId), Org
                                 end
                         end;
                     {error, not_found} ->
-                        abort(404, <<"Organization 不存在"/utf8>>);
+                        organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
                     {error, Reason} ->
                         throw({abort_tx, {internal, Reason}})
                 end,
             %% 平台审计（事务内；幂等重放同样留痕）：失败整事务回滚
-            ok = audit_governance_tx(Conn, AdmUserId, Action, OrgId, #{}, AuditCtx),
+            ok = organization_admin_governance_logic:audit_governance_tx(
+                Conn, AdmUserId, Action, OrgId, #{}, AuditCtx
+            ),
             Res
         end,
     Preflight = fun(Conn) ->
         case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
-            {ok, Org} -> organization_lifecycle:preflight_status(Org, TargetStatus);
-            {error, not_found} -> abort(404, <<"Organization 不存在"/utf8>>);
-            {error, Reason} -> throw({abort_tx, {internal, Reason}})
+            {ok, Org} ->
+                organization_lifecycle:preflight_status(Org, TargetStatus);
+            {error, not_found} ->
+                organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
+            {error, Reason} ->
+                throw({abort_tx, {internal, Reason}})
         end
     end,
     case
@@ -973,15 +984,17 @@ admin_transfer_owner(AdmUserId, OrgId, TargetUid, AuditCtx) when
                         CurrentOwner = maps:get(<<"owner_id">>, OrgRow),
                         transfer_locked(Conn, OrgId, CurrentOwner, TargetUid);
                     {ok, _Archived} ->
-                        abort(409, <<"Organization 已归档，不能转移 Owner"/utf8>>);
+                        organization_admin_governance_logic:abort(
+                            409, <<"Organization 已归档，不能转移 Owner"/utf8>>
+                        );
                     {error, not_found} ->
-                        abort(404, <<"Organization 不存在"/utf8>>);
+                        organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
                     {error, Reason1} ->
                         throw({abort_tx, {internal, Reason1}})
                 end,
             %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚
             {ok, TransferInfo} = Res,
-            ok = audit_governance_tx(
+            ok = organization_admin_governance_logic:audit_governance_tx(
                 Conn,
                 AdmUserId,
                 <<"owner_transfer">>,
@@ -1018,7 +1031,7 @@ admin_transfer_owner(_, _, _, _) ->
 transfer_locked(Conn, OrgId, CurrentOwner, TargetUid) ->
     case organization_owner_invariant:validate_self_transfer(CurrentOwner, TargetUid) of
         {error, {_Code, Msg}} ->
-            abort(400, Msg);
+            organization_admin_governance_logic:abort(400, Msg);
         ok ->
             case organization_owner_store:lock_member_with_account_tx(Conn, OrgId, TargetUid) of
                 {ok, TargetMember} ->
@@ -1026,10 +1039,10 @@ transfer_locked(Conn, OrgId, CurrentOwner, TargetUid) ->
                         ok ->
                             do_transfer_locked(Conn, OrgId, CurrentOwner, TargetUid);
                         {error, {Code5, Msg5}} ->
-                            abort(Code5, Msg5)
+                            organization_admin_governance_logic:abort(Code5, Msg5)
                     end;
                 {error, not_found} ->
-                    abort(409, <<"该用户不是组织成员或已被移除"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"该用户不是组织成员或已被移除"/utf8>>);
                 {error, Reason4} ->
                     throw({abort_tx, {internal, Reason4}})
             end
@@ -1092,7 +1105,7 @@ member_transition(AdmUserId, OrgId, TargetUid, Action, AuditCtx) when
             Res = member_transition_locked(Conn, OrgId, TargetUid, Action),
             %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚
             {ok, _} = Res,
-            ok = audit_governance_tx(
+            ok = organization_admin_governance_logic:audit_governance_tx(
                 Conn,
                 AdmUserId,
                 member_action_name(Action),
@@ -1147,23 +1160,27 @@ member_transition(_, _, _, _, _) ->
 
 require_active_for_member_transition(Conn, OrgId) ->
     case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
-        {ok, #{<<"status">> := <<"active">>}} -> ok;
-        {ok, _} -> abort(409, <<"Organization 已归档，成员管理被拒绝"/utf8>>);
-        {error, not_found} -> abort(404, <<"Organization 不存在"/utf8>>);
-        {error, Reason} -> throw({abort_tx, {internal, Reason}})
+        {ok, #{<<"status">> := <<"active">>}} ->
+            ok;
+        {ok, _} ->
+            organization_admin_governance_logic:abort(409, <<"Organization 已归档，成员管理被拒绝"/utf8>>);
+        {error, not_found} ->
+            organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
+        {error, Reason} ->
+            throw({abort_tx, {internal, Reason}})
     end.
 
 validate_admin_member_removal(Conn, OrgId, Uid) ->
     ok = require_active_for_member_transition(Conn, OrgId),
     case organization_member_repo:find_for_update_tx(Conn, OrgId, Uid, <<"role,status">>) of
         {ok, #{<<"role">> := <<"owner">>}} ->
-            abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
+            organization_admin_governance_logic:abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
         {ok, #{<<"status">> := Status}} when Status =:= <<"active">>; Status =:= <<"suspended">> ->
             ok;
         {ok, _} ->
-            abort(409, member_not_active_msg());
+            organization_admin_governance_logic:abort(409, member_not_active_msg());
         {error, not_found} ->
-            abort(409, member_not_active_msg());
+            organization_admin_governance_logic:abort(409, member_not_active_msg());
         {error, Reason} ->
             throw({abort_tx, {internal, Reason}})
     end.
@@ -1177,7 +1194,7 @@ member_transition_locked(Conn, OrgId, TargetUid, Action) ->
         {ok, Member} ->
             decide_member(Conn, OrgId, TargetUid, Action, Member);
         {error, not_found} ->
-            abort(409, member_not_active_msg());
+            organization_admin_governance_logic:abort(409, member_not_active_msg());
         {error, Reason} ->
             throw({abort_tx, {internal, Reason}})
     end.
@@ -1185,7 +1202,7 @@ member_transition_locked(Conn, OrgId, TargetUid, Action) ->
 decide_member(Conn, OrgId, TargetUid, suspend, #{<<"status">> := <<"active">>, <<"role">> := Role}) ->
     case Role of
         <<"owner">> ->
-            abort(409, <<"主 Owner 不能被暂停，请先转移 Owner"/utf8>>);
+            organization_admin_governance_logic:abort(409, <<"主 Owner 不能被暂停，请先转移 Owner"/utf8>>);
         _ ->
             case set_member_status_tx(Conn, OrgId, TargetUid, <<"active">>, <<"suspended">>) of
                 ok ->
@@ -1195,7 +1212,7 @@ decide_member(Conn, OrgId, TargetUid, suspend, #{<<"status">> := <<"active">>, <
             end
     end;
 decide_member(_Conn, _OrgId, _TargetUid, suspend, _NotActive) ->
-    abort(409, member_not_active_msg());
+    organization_admin_governance_logic:abort(409, member_not_active_msg());
 decide_member(Conn, OrgId, TargetUid, restore, #{
     <<"status">> := <<"suspended">>, <<"role">> := Role
 }) ->
@@ -1207,9 +1224,9 @@ decide_member(Conn, OrgId, TargetUid, restore, #{
     end;
 decide_member(_Conn, _OrgId, _TargetUid, restore, _NotSuspended) ->
     %% active（无需恢复）与 removed（终态，恢复走重新邀请）都 409——与 app 层同口径
-    abort(409, <<"该成员不在暂停状态，无法恢复"/utf8>>);
+    organization_admin_governance_logic:abort(409, <<"该成员不在暂停状态，无法恢复"/utf8>>);
 decide_member(_Conn, _OrgId, _TargetUid, remove, #{<<"role">> := <<"owner">>}) ->
-    abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
+    organization_admin_governance_logic:abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
 decide_member(Conn, OrgId, TargetUid, remove, #{<<"status">> := Status}) when
     Status =:= <<"active">>; Status =:= <<"suspended">>
 ->
@@ -1221,13 +1238,13 @@ decide_member(Conn, OrgId, TargetUid, remove, #{<<"status">> := Status}) when
         {error, Reason} ->
             case organization_member_logic:dependent_resources_conflict(Reason) of
                 {conflict, Message} ->
-                    abort(409, Message);
+                    organization_admin_governance_logic:abort(409, Message);
                 none ->
                     throw({abort_tx, {internal, Reason}})
             end
     end;
 decide_member(_Conn, _OrgId, _TargetUid, remove, _Other) ->
-    abort(409, member_not_active_msg()).
+    organization_admin_governance_logic:abort(409, member_not_active_msg()).
 
 %% 镜像 organization_member_logic:set_member_status_tx（私有）：精确单列状态迁移，
 %% 只接受仍处于来源态的行；影响行数不为 1 即显式失败，不静默成功。
@@ -1299,9 +1316,11 @@ admin_invitation_create(AdmUserId, OrgId, TargetUid, ExpiresAt, AuditCtx) when
                 {ok, #{<<"status">> := <<"active">>}} ->
                     ok;
                 {ok, _Archived} ->
-                    abort(409, <<"Organization 已归档，不能创建邀请"/utf8>>);
+                    organization_admin_governance_logic:abort(
+                        409, <<"Organization 已归档，不能创建邀请"/utf8>>
+                    );
                 {error, not_found} ->
-                    abort(404, <<"Organization 不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
                 {error, Reason1} ->
                     throw({abort_tx, {internal, Reason1}})
             end,
@@ -1310,7 +1329,7 @@ admin_invitation_create(AdmUserId, OrgId, TargetUid, ExpiresAt, AuditCtx) when
                 {ok, _} ->
                     ok;
                 {error, not_found} ->
-                    abort(404, <<"用户不存在（仅支持邀请已注册用户）"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"用户不存在（仅支持邀请已注册用户）"/utf8>>);
                 {error, Reason35} ->
                     throw({abort_tx, {internal, Reason35}})
             end,
@@ -1338,7 +1357,7 @@ admin_invitation_create(AdmUserId, OrgId, TargetUid, ExpiresAt, AuditCtx) when
             case organization_invitation_pg:insert_tx(Conn, FinalRow) of
                 ok ->
                     %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚（邀请行一并回滚）
-                    ok = audit_governance_tx(
+                    ok = organization_admin_governance_logic:audit_governance_tx(
                         Conn,
                         AdmUserId,
                         <<"invitation_create">>,
@@ -1349,9 +1368,9 @@ admin_invitation_create(AdmUserId, OrgId, TargetUid, ExpiresAt, AuditCtx) when
                     PendingRow = FinalRow#{status => <<"pending">>},
                     {ok, (invitation_view(PendingRow))#{token => Token}};
                 {error, pending_conflict} ->
-                    abort(409, <<"该用户已有待处理邀请"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"该用户已有待处理邀请"/utf8>>);
                 {error, target_user_missing} ->
-                    abort(404, <<"用户不存在（仅支持邀请已注册用户）"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"用户不存在（仅支持邀请已注册用户）"/utf8>>);
                 {error, Reason5} ->
                     throw({abort_tx, {internal, Reason5}})
             end
@@ -1385,9 +1404,9 @@ admin_invitation_cancel(AdmUserId, OrgId, InvitationId, AuditCtx) when
                 {ok, #{<<"status">> := <<"active">>}} ->
                     ok;
                 {ok, _Archived} ->
-                    abort(409, <<"Organization 已归档"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"Organization 已归档"/utf8>>);
                 {error, not_found} ->
-                    abort(404, <<"Organization 不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
                 {error, Reason1} ->
                     throw({abort_tx, {internal, Reason1}})
             end,
@@ -1399,7 +1418,7 @@ admin_invitation_cancel(AdmUserId, OrgId, InvitationId, AuditCtx) when
             end,
             case organization_invitation_pg:find_tx(Conn, OrgId, InvitationId, 0) of
                 {error, not_found} ->
-                    abort(404, <<"邀请不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"邀请不存在"/utf8>>);
                 {error, Reason2} ->
                     throw({abort_tx, {internal, Reason2}});
                 {ok, Row} ->
@@ -1412,7 +1431,7 @@ admin_invitation_cancel(AdmUserId, OrgId, InvitationId, AuditCtx) when
                             of
                                 {ok, Consumed} ->
                                     %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚
-                                    ok = audit_governance_tx(
+                                    ok = organization_admin_governance_logic:audit_governance_tx(
                                         Conn,
                                         AdmUserId,
                                         <<"invitation_cancel">>,
@@ -1426,7 +1445,7 @@ admin_invitation_cancel(AdmUserId, OrgId, InvitationId, AuditCtx) when
                             end;
                         <<"revoked">> ->
                             %% 幂等重放同样留痕（事务内；零写入仅审计）
-                            ok = audit_governance_tx(
+                            ok = organization_admin_governance_logic:audit_governance_tx(
                                 Conn,
                                 AdmUserId,
                                 <<"invitation_cancel">>,
@@ -1436,11 +1455,11 @@ admin_invitation_cancel(AdmUserId, OrgId, InvitationId, AuditCtx) when
                             ),
                             {ok, (invitation_view(Row))#{already_terminal => true}};
                         <<"accepted">> ->
-                            abort(409, <<"邀请已被接受"/utf8>>);
+                            organization_admin_governance_logic:abort(409, <<"邀请已被接受"/utf8>>);
                         <<"expired">> ->
-                            abort(409, <<"邀请已过期"/utf8>>);
+                            organization_admin_governance_logic:abort(409, <<"邀请已过期"/utf8>>);
                         <<"rejected">> ->
-                            abort(409, <<"邀请已被拒绝"/utf8>>)
+                            organization_admin_governance_logic:abort(409, <<"邀请已被拒绝"/utf8>>)
                     end
             end
         end,
@@ -1499,7 +1518,7 @@ admin_department_create(AdmUserId, OrgId, #{<<"name">> := Name} = Params, AuditC
     is_integer(OrgId), OrgId > 0
 ->
     ParentId = normalize_parent(maps:get(<<"parent_id">>, Params, undefined)),
-    case org_exists(OrgId) of
+    case organization_admin_governance_logic:org_exists(OrgId) of
         false ->
             {error, {404, <<"Organization 不存在"/utf8>>}};
         true ->
@@ -1535,7 +1554,7 @@ department_create_tx(AdmUserId, OrgId, ParentId, Name, AuditCtx) ->
             of
                 {ok, Row} ->
                     %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚
-                    ok = audit_governance_tx(
+                    ok = organization_admin_governance_logic:audit_governance_tx(
                         Conn,
                         AdmUserId,
                         <<"department_create">>,
@@ -1545,11 +1564,11 @@ department_create_tx(AdmUserId, OrgId, ParentId, Name, AuditCtx) ->
                     ),
                     {ok, department_view(Row)};
                 {error, name_conflict} ->
-                    abort(409, <<"同级同名部门已存在"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"同级同名部门已存在"/utf8>>);
                 {error, cycle} ->
-                    abort(400, <<"非法的部门父子关系"/utf8>>);
+                    organization_admin_governance_logic:abort(400, <<"非法的部门父子关系"/utf8>>);
                 {error, parent_not_found} ->
-                    abort(404, <<"父部门不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"父部门不存在"/utf8>>);
                 {error, Reason} ->
                     _ = ?ERROR_LOG([
                         organization_admin_department_failed, create, OrgId, Reason
@@ -1631,9 +1650,9 @@ department_rename_tx(AdmUserId, OrgId, DeptId, Name, ExpectedVersion, Params, Au
             %% 门禁（事务内读；与迁移前同口径：404 不存在 / 409 已归档）
             case organization_department_pg:fetch_department_tx(Conn, OrgId, DeptId) of
                 {error, not_found} ->
-                    abort(404, <<"部门不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"部门不存在"/utf8>>);
                 {ok, #{status := archived}} ->
-                    abort(409, <<"部门已归档，禁止修改"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"部门已归档，禁止修改"/utf8>>);
                 {ok, _Dept} ->
                     rename_cas_tx(
                         Conn, AdmUserId, OrgId, DeptId, Name, ExpectedVersion, Params, AuditCtx
@@ -1667,7 +1686,7 @@ rename_cas_tx(Conn, AdmUserId, OrgId, DeptId, Name, ExpectedVersion, Params, Aud
     of
         ok ->
             %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚（CAS 写一并回滚）
-            ok = audit_governance_tx(
+            ok = organization_admin_governance_logic:audit_governance_tx(
                 Conn,
                 AdmUserId,
                 <<"department_rename">>,
@@ -1677,9 +1696,11 @@ rename_cas_tx(Conn, AdmUserId, OrgId, DeptId, Name, ExpectedVersion, Params, Aud
             ),
             ok;
         {error, conflict} ->
-            abort(409, <<"部门版本已过期（stale version），请刷新后重试"/utf8>>);
+            organization_admin_governance_logic:abort(
+                409, <<"部门版本已过期（stale version），请刷新后重试"/utf8>>
+            );
         {error, name_conflict} ->
-            abort(409, <<"同级同名部门已存在"/utf8>>);
+            organization_admin_governance_logic:abort(409, <<"同级同名部门已存在"/utf8>>);
         {error, Reason} ->
             _ = ?ERROR_LOG([
                 organization_admin_department_failed, rename, OrgId, DeptId, Reason
@@ -1698,7 +1719,7 @@ admin_department_move(AdmUserId, OrgId, DeptId, Params, AuditCtx) when
         {error, _} = Err ->
             Err;
         {ok, ExpectedVersion} ->
-            case org_exists(OrgId) of
+            case organization_admin_governance_logic:org_exists(OrgId) of
                 false ->
                     {error, {404, <<"Organization 不存在"/utf8>>}};
                 true ->
@@ -1720,7 +1741,7 @@ department_move_tx(AdmUserId, OrgId, DeptId, NewParentId, ExpectedVersion, Param
             of
                 {ok, Row} ->
                     %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚
-                    ok = audit_governance_tx(
+                    ok = organization_admin_governance_logic:audit_governance_tx(
                         Conn,
                         AdmUserId,
                         <<"department_move">>,
@@ -1730,21 +1751,25 @@ department_move_tx(AdmUserId, OrgId, DeptId, NewParentId, ExpectedVersion, Param
                     ),
                     {ok, department_view(maps:merge(#{status => active}, Row))};
                 {error, not_found} ->
-                    abort(404, <<"部门不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"部门不存在"/utf8>>);
                 {error, department_archived} ->
-                    abort(409, <<"部门已归档，禁止修改"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"部门已归档，禁止修改"/utf8>>);
                 {error, conflict} ->
-                    abort(409, <<"部门版本已过期（stale version），请刷新后重试"/utf8>>);
+                    organization_admin_governance_logic:abort(
+                        409, <<"部门版本已过期（stale version），请刷新后重试"/utf8>>
+                    );
                 {error, {new_parent_not_found, _}} ->
-                    abort(404, <<"父部门不存在"/utf8>>);
+                    organization_admin_governance_logic:abort(404, <<"父部门不存在"/utf8>>);
                 {error, {new_parent_archived, _}} ->
-                    abort(409, <<"父部门已归档"/utf8>>);
+                    organization_admin_governance_logic:abort(409, <<"父部门已归档"/utf8>>);
                 {error, {self_parent, _}} ->
-                    abort(400, <<"不能移动到自身之下"/utf8>>);
+                    organization_admin_governance_logic:abort(400, <<"不能移动到自身之下"/utf8>>);
                 {error, {cycle, _, _}} ->
-                    abort(400, <<"不能移动到自身子树之下"/utf8>>);
+                    organization_admin_governance_logic:abort(400, <<"不能移动到自身子树之下"/utf8>>);
                 {error, {invalid_parent_id, _}} ->
-                    abort(400, <<"parent_id 必须是正整数或 null"/utf8>>)
+                    organization_admin_governance_logic:abort(
+                        400, <<"parent_id 必须是正整数或 null"/utf8>>
+                    )
             end
         end,
     case elib_pg:with_tx(Tx) of
@@ -1766,7 +1791,7 @@ department_move_tx(AdmUserId, OrgId, DeptId, NewParentId, ExpectedVersion, Param
 admin_department_archive(AdmUserId, OrgId, DeptId, AuditCtx) when
     is_integer(OrgId), OrgId > 0, is_integer(DeptId), DeptId > 0
 ->
-    case org_exists(OrgId) of
+    case organization_admin_governance_logic:org_exists(OrgId) of
         false ->
             {error, {404, <<"Organization 不存在"/utf8>>}};
         true ->
@@ -1780,7 +1805,7 @@ admin_department_archive(AdmUserId, OrgId, DeptId, AuditCtx) when
                         {ok, Dept} ->
                             %% 平台审计（事务内；CP-ASSET-05）：失败整事务回滚；
                             %% 幂等命中（archive_idempotent）同样留痕（与迁移前口径一致）
-                            ok = audit_governance_tx(
+                            ok = organization_admin_governance_logic:audit_governance_tx(
                                 Conn,
                                 AdmUserId,
                                 <<"department_archive">>,
@@ -1790,7 +1815,7 @@ admin_department_archive(AdmUserId, OrgId, DeptId, AuditCtx) when
                             ),
                             {ok, Dept};
                         {error, not_found} ->
-                            abort(404, <<"部门不存在"/utf8>>)
+                            organization_admin_governance_logic:abort(404, <<"部门不存在"/utf8>>)
                     end
                 end,
             case elib_pg:with_tx(Tx) of
@@ -1909,13 +1934,17 @@ insert_code_with_retry(AdmUserId, OrgId, Role, ExpiresAt, Left, AuditCtx) ->
             {ok, #{<<"status">> := <<"active">>}} ->
                 ok;
             {ok, #{<<"status">> := <<"pending">>}} ->
-                abort(409, <<"Organization 待审核，审核通过后才能生成邀请码"/utf8>>);
+                organization_admin_governance_logic:abort(
+                    409, <<"Organization 待审核，审核通过后才能生成邀请码"/utf8>>
+                );
             {ok, #{<<"status">> := <<"rejected">>}} ->
-                abort(409, <<"Organization 未通过审核，不能生成邀请码"/utf8>>);
+                organization_admin_governance_logic:abort(
+                    409, <<"Organization 未通过审核，不能生成邀请码"/utf8>>
+                );
             {ok, _Archived} ->
-                abort(409, <<"Organization 已归档，不能生成邀请码"/utf8>>);
+                organization_admin_governance_logic:abort(409, <<"Organization 已归档，不能生成邀请码"/utf8>>);
             {error, not_found} ->
-                abort(404, <<"Organization 不存在"/utf8>>);
+                organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
             {error, Reason1} ->
                 throw({abort_tx, {internal, Reason1}})
         end,
@@ -1930,7 +1959,7 @@ insert_code_with_retry(AdmUserId, OrgId, Role, ExpiresAt, Left, AuditCtx) ->
         end,
         case organization_invite_code_pg:add_tx(Conn, OrgId, Code, null, ExpiresAt, Role) of
             {ok, Row} ->
-                ok = audit_governance_tx(
+                ok = organization_admin_governance_logic:audit_governance_tx(
                     Conn,
                     AdmUserId,
                     <<"invite_code_create">>,
@@ -1964,12 +1993,14 @@ admin_invite_code_revoke(AdmUserId, OrgId, AuditCtx) when is_integer(OrgId), Org
             {ok, _AnyStatus} ->
                 ok;
             {error, not_found} ->
-                abort(404, <<"Organization 不存在"/utf8>>);
+                organization_admin_governance_logic:abort(404, <<"Organization 不存在"/utf8>>);
             {error, Reason1} ->
                 throw({abort_tx, {internal, Reason1}})
         end,
         Res = organization_invite_code_pg:revoke_active_by_org_tx(Conn, OrgId),
-        ok = audit_governance_tx(Conn, AdmUserId, <<"invite_code_revoke">>, OrgId, #{}, AuditCtx),
+        ok = organization_admin_governance_logic:audit_governance_tx(
+            Conn, AdmUserId, <<"invite_code_revoke">>, OrgId, #{}, AuditCtx
+        ),
         Res
     end,
     case elib_pg:with_tx(Tx) of
@@ -2006,122 +2037,8 @@ safe_role(_) -> <<"member">>.
 
 -spec admin_review(integer(), integer(), approve | reject, map()) ->
     {ok, map()} | {error, {integer(), binary()}}.
-admin_review(AdmUserId, OrgId, Action, AuditCtx) when
-    is_integer(OrgId), OrgId > 0, Action =:= approve; Action =:= reject
-->
-    TargetStatus =
-        case Action of
-            approve -> <<"active">>;
-            reject -> <<"rejected">>
-        end,
-    Tx = fun(Conn) ->
-        case organization_lifecycle_pg:lock_organization_tx(Conn, OrgId) of
-            {ok, #{<<"status">> := <<"pending">>}} ->
-                ok;
-            {ok, #{<<"status">> := <<"active">>}} ->
-                abort(409, <<"Organization 已是审核通过状态"/utf8>>);
-            {ok, #{<<"status">> := <<"rejected">>}} ->
-                abort(409, <<"Organization 已被驳回（终态）"/utf8>>);
-            {ok, #{<<"status">> := <<"archived">>}} ->
-                abort(409, <<"Organization 已归档，无待审核事项"/utf8>>);
-            {error, not_found} ->
-                abort(404, <<"Organization 不存在"/utf8>>);
-            {error, Reason1} ->
-                throw({abort_tx, {internal, Reason1}})
-        end,
-        case organization_lifecycle_pg:set_review_status_tx(Conn, OrgId, TargetStatus) of
-            {ok, 1} ->
-                ok = audit_governance_tx(
-                    Conn,
-                    AdmUserId,
-                    case Action of
-                        approve -> <<"approve">>;
-                        reject -> <<"reject">>
-                    end,
-                    OrgId,
-                    review_detail(Action, AuditCtx),
-                    AuditCtx
-                ),
-                {ok, changed};
-            {ok, 0} ->
-                %% 锁行后仍 0 行：理论不可达（防御），按并发已处理归一
-                abort(409, <<"Organization 不在待审核状态"/utf8>>);
-            {error, Reason2} ->
-                throw({abort_tx, {internal, Reason2}})
-        end
-    end,
-    case elib_pg:with_tx(Tx) of
-        {ok, changed} ->
-            _ = ?INFO_LOG([organization_admin_reviewed, Action, OrgId]),
-            {ok, #{organization_id => OrgId, status => TargetStatus, changed => true}};
-        {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) ->
-            {error, {Code, Msg}};
-        {error, Reason} ->
-            _ = ?ERROR_LOG([organization_admin_review_failed, Action, OrgId, Reason]),
-            {error, {500, <<"审核操作失败，请稍后重试"/utf8>>}};
-        {rollback, Reason} ->
-            _ = ?ERROR_LOG([organization_admin_review_failed, Action, OrgId, Reason]),
-            {error, {500, <<"审核操作失败，请稍后重试"/utf8>>}}
-    end;
-admin_review(_, _, _, _) ->
-    {error, {400, <<"审核参数无效"/utf8>>}}.
+admin_review(AdmUserId, OrgId, Action, AuditCtx) ->
+    organization_admin_governance_logic:admin_review(AdmUserId, OrgId, Action, AuditCtx).
 
-%% reject 可带 reason（handler 从 body 提取放 AuditCtx.reason）；approve 无 extra。
-review_detail(reject, AuditCtx) ->
-    case maps:get(reason, AuditCtx, undefined) of
-        Reason when is_binary(Reason), byte_size(Reason) > 0 ->
-            #{<<"reason">> => Reason};
-        _ ->
-            #{}
-    end;
-review_detail(approve, _AuditCtx) ->
-    #{}.
-
-%% ===================================================================
-%% 内部
-%% ===================================================================
-
-%% 平台治理审计（事务内；CP-ASSET-05）：与业务写共用同一 Conn 提交。
-%% 审计能静默丢失等于「治理写做了却没人知道是谁做的」，属治理链路完整性要求，
-%% 故这里不做任何错误吞没（镜像 EADM-01 audit_create_tx 范式）：
-%% 写入失败 throw({abort_tx, {audit_failed, Reason}}) ⇒ elib_pg 回滚整个事务，
-%% 业务写一并回滚（验收 CP-ASSET-A10）。
-%%
-%% action 传短名（如 <<"archive">>），DB action 列写 <<"organization_archive">>、
-%% detail 基础键与迁移前 handler 弱审计完全一致（organization_id + action + Extra）。
--spec audit_governance_tx(term(), integer(), binary(), integer(), map(), map()) -> ok.
-audit_governance_tx(Conn, AdmUserId, Action, OrgId, Extra, AuditCtx) ->
-    Detail = maps:merge(
-        #{
-            <<"organization_id">> => OrgId,
-            <<"action">> => Action
-        },
-        Extra
-    ),
-    case
-        adm_operation_log_ds:insert_tx(
-            Conn,
-            AdmUserId,
-            <<"organization_", Action/binary>>,
-            OrgId,
-            <<"organization">>,
-            Detail,
-            maps:get(ip, AuditCtx, undefined)
-        )
-    of
-        ok -> ok;
-        {error, Reason} -> throw({abort_tx, {audit_failed, Reason}})
-    end.
-
--spec org_exists(integer()) -> boolean().
-org_exists(OrgId) ->
-    case elib_pg:one(<<"SELECT id FROM organization WHERE id = $1">>, [OrgId]) of
-        {ok, #{<<"id">> := _}} ->
-            true;
-        _ ->
-            false
-    end.
-
--spec abort(integer(), binary()) -> no_return().
-abort(Code, Msg) ->
-    throw({abort_tx, {Code, Msg}}).
+%% 平台治理审计（audit_governance_tx/6）、组织存在门（org_exists/1）与统一
+%% abort/2 见 organization_admin_governance_logic（PG30 尺寸棘轮归位；本模块单向依赖）。
