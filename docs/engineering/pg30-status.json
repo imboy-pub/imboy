@@ -74268,7 +74268,7 @@
    "对账脚本口径需按 v58 分类学更新（R1 瞬态豁免、R3 归档门、R3b devack 检查点按客户端类型、R5 不等式）",
    "Journal recipient_status/6 对外来租户/被取代代次应回终局拒绝（Journal 仓改动）",
    "客户端待发已读退避与群已读 HTTP 路径停库退避（见 read-rejection 卡余项）",
-   "夜间全量 eunit 的本车道测试漂移（channel_logic_tests 13 例等）：归因见 pg30_review_round_20261213",
+   "夜间全量 eunit 的本车道测试漂移已全部归因并修复（391d1393d，见 pg30_review_round_20261213）；主干既有的「timeline 夹具日期超出 30 天保留期」同类隐患（粗筛 12 个测试文件，清单见同条）待属主排期审计",
    "Bot/Agent/Application 专属 22 条不属本车道范围，原样待属主"
   ],
   "not_done_by_design": "未部署、未操作生产 PG；合并与清理按属主 2026-12-13 指令执行，结果见后续条目。"
@@ -74290,14 +74290,24 @@
   "nightly_full_sweep": {
    "fixed": [
     "msg_handler_tests（22 通过）、messaging_logic_tests（28 通过）、msg_c2g_offline_storage_tests（5 通过）：补 msg_c2c_read_model_ds 序号查询桩（05bcf3538）",
-    "cs_transfer_capacity_pg_tests（9 通过）"
+    "cs_transfer_capacity_pg_tests（9 通过）",
+    "channel_logic_tests（211 通过）：频道通知随写事务在 DS 层暂存，逻辑层成功用例改断言一次 DS 写 + 0 次直接发送；删除 4 例「通知失败仍返回 ok」旧语义用例（通知行为由 test/ds/channel_message_ds_tests、channel_deleted_wal_tests、channel_admin_notice_tests、channel_admin_revision_tests 覆盖）；get_channel_by_custom_id 角色读取异常改断言 503 channel_role_unavailable；remove_subscriber 4 例改在 channel_ds:remove_subscription/3 契约层打桩（DS 事务内锁→删订阅→撤讨论权益→计数的顺序仍由 test/ds/channel_ds_tests 断言），并新增 channel_journal_departure_pending → 可重试 503 用例（391d1393d）",
+    "c2c_mutation_offline_tests（通过）：补 imboy_journal c2c_read_source_positions / partition_cutover 桩，断言分页不带 source_messages（391d1393d）",
+    "c2g_delivery_read_separation_tests（11 通过）：I3 改断言 REST c2g offline_ack 被拒 journal_device_authority_required 且行保持未确认（391d1393d）",
+    "enterprise_channel_message_v323_pg_tests（18 通过）：负例夹具补 origin_kind 列，命中其本意要测的 CHECK（23514）而非 NOT NULL（23502）；该漂移自迁移 00000307 起已在主干（391d1393d）"
    ],
    "not_applicable": [
     "msg_journal_c2c_cutover_logic_tests / group_schedule_remind_pg_tests / message_result_pg_tests：空 eunit 选择（模块名不在选择集），非失败"
    ],
    "lane_test_drift": "channel_logic_tests 13 例（9 例断言逻辑层 msg_s2c_ds:send 通知，车道已把频道通知/退订移到 WAL 暂存与 channel_journal_departure_logic，主干用例未跟进；4 例 remove_subscriber 在新退订 seam 上 undef）；c2g_delivery_read_separation_tests 1 例（offline_ack 新要求 journal_device_authority_required）；enterprise_channel_message_v323_pg_tests 1 例（夹具缺新增 NOT NULL 列 origin_kind）；c2c_mutation_offline_tests 1 例（车道自带用例 {error,unavailable}）",
    "environment": "enterprise_msg_asset_webhook_pg_tests：缺 EPGZ04_INTTEST_DB 环境变量即 yield，未归因到车道",
-   "status": "IN_PROGRESS_AT_TIME_OF_ENTRY"
+   "status": "ALL_ATTRIBUTED_AND_FIXED",
+   "fix_commit": "391d1393d",
+   "verification": "四个模块经仓库自身 eunit 内层目标（应用对临时测试库启动）逐个重跑：channel_logic_tests 211/211、c2g_delivery_read_separation_tests 11/11、enterprise_channel_message_v323_pg_tests 18/18、c2c_mutation_offline_tests 通过；erlfmt 无差异",
+   "pre_existing_hazards": [
+    "timeline 夹具超出保留期（主干既有）：c2g_delivery_read_separation_tests 复跑时出现 1 次间歇失败，根因=夹具把 timeline 行日期固定为 2026-10-07，早于 msg_c2g_timeline hypertable 的 30 天保留策略；TimescaleDB 保留任务（job 1003，last_run_started_at 2026-12-13 14:41:58.17 UTC）在 i2 用例中途删掉了所在块，mark_read 返回 {ok, []}。SQL 级实证：drop_chunks(now()-30d) 删旧日期行、保留昨日行；夹具改为「昨天」后强制任务在启动期间触发，连跑 3 次 11/11 通过（已随 391d1393d 修复）",
+    "同类隐患待属主排期审计（粗筛：引用 msg_c2g_timeline 且含 2025 年或 2026-09 月及更早字面日期的测试文件，未逐一核实是否直接写 timeline、日期是否落在保留期外），本车道未改动：test/logic/msg_offline_progress_pg_tests.erl、test/repo/group_attachment_acl_integration_tests.erl、test/repo/msg_c2g_timeline_repo_tests.erl、test/repo/msg_c2g_repo_tests.erl、test/repo/msg_store_repo_tests.erl、test/repo/msg_accepted_at_pg_tests.erl、test/repo/c2g_archive_reliability_pg_tests.erl、test/logic/msg_c2g_logic_tests.erl、test/logic/messaging_logic_tests.erl、test/adm/adm_message_handler_tests.erl、test/ds/msg_c2g_ds_tests.erl、test/logic/group_history_boundary_tests.erl"
+   ]
   },
   "related": [
    "pg30_xiaomi_read_rejection_card_20261213",
