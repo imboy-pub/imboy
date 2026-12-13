@@ -164,25 +164,25 @@ contracts:
       - {action: "conversation_restored", class: durable, source: "src/logic/conversation_logic.erl"}
       - {action: "conversation_pinned", class: durable, source: "src/logic/conversation_pin_logic.erl"}
       - {action: "conversation_unpinned", class: durable, source: "src/logic/conversation_pin_logic.erl"}
-      - {action: "moment_new", class: durable, source: "src/logic/moment_logic_notify.erl"}
-      - {action: "moment_deleted", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "moment_new", class: durable, source: "src/ds/moment_ds.erl"}
+      - {action: "moment_deleted", class: durable, source: "src/ds/moment_ds.erl"}
       - {action: "moment_like", class: durable, source: "src/logic/moment_logic_notify.erl"}
-      - {action: "moment_comment", class: durable, source: "src/logic/moment_logic_notify.erl"}
-      - {action: "moment_at", class: durable, source: "src/logic/moment_logic_notify.erl"}
+      - {action: "moment_comment", class: durable, source: "src/ds/moment_ds.erl"}
+      - {action: "moment_at", class: durable, source: "src/ds/moment_ds.erl"}
       - {action: "channel_updated", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_deleted", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_deleted", class: durable, source: "src/ds/channel_ds.erl"}
       - {action: "channel_subscribed", class: durable, source: "src/logic/channel_logic_notify.erl"}
       - {action: "channel_unsubscribed", class: durable, source: "src/logic/channel_logic_notify.erl"}
       - {action: "channel_unread_count", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_message", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_message_deleted", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_message_revoked", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_message_edited", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_message", class: durable, source: "src/ds/channel_message_ds.erl"}
+      - {action: "channel_message_deleted", class: durable, source: "src/ds/channel_message_ds.erl"}
+      - {action: "channel_message_revoked", class: durable, source: "src/ds/channel_message_ds.erl"}
+      - {action: "channel_message_edited", class: durable, source: "src/ds/channel_message_ds.erl"}
       - {action: "channel_invitation_created", class: durable, source: "src/logic/channel_logic_notify.erl"}
       - {action: "channel_order_paid", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_admin_added", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_admin_removed", class: durable, source: "src/logic/channel_logic_notify.erl"}
-      - {action: "channel_admin_role_updated", class: durable, source: "src/logic/channel_logic_notify.erl"}
+      - {action: "channel_admin_added", class: durable, source: "src/ds/channel_admin_ds.erl"}
+      - {action: "channel_admin_removed", class: durable, source: "src/ds/channel_admin_ds.erl"}
+      - {action: "channel_admin_role_updated", class: durable, source: "src/ds/channel_admin_ds.erl"}
       - {action: "ai_agent_reply", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
       - {action: "ai_agent_group_reply", class: durable, source: "docs/engineering/pg30-t0-inventory.md"}
       - {action: "schedule_remind", class: durable, source: "src/ds/msg_s2c_ds.erl"}
@@ -201,11 +201,13 @@ contracts:
       - {action: "device_ack_confirm", class: request_reply, source: "src/msg_journal_device_ack.erl"}
       - {action: "device_ack_rejected", class: request_reply, source: "src/msg_journal_device_ack.erl"}
       - {action: "group_device_ack_confirm", class: request_reply, source: "src/msg_journal_c2g_device_ack.erl"}
-      - {action: "journal_action_accepted", class: request_reply, source: "src/msg_journal_c2g_action.erl; src/msg_journal_c2c_action_revoke_edit.erl"}
-      - {action: "journal_action_rejected", class: request_reply, source: "src/msg_journal_c2g_action.erl; src/msg_journal_c2c_action_revoke_edit.erl"}
+      - {action: "c2c_mutation_committed", class: durable, source: "src/msg_journal_s2c_delete_offline.erl"}
+      - {action: "journal_action_accepted", class: request_reply, source: "src/msg_journal_c2g_action.erl; src/msg_journal_c2c_action_revoke_edit.erl; src/msg_journal_c2c_mutation_ingress.erl"}
+      - {action: "journal_action_rejected", class: request_reply, source: "src/msg_journal_c2g_action.erl; src/msg_journal_c2c_action_revoke_edit.erl; src/msg_journal_c2c_mutation_ingress.erl"}
       - {action: "journal_s2c_delete_accepted", class: request_reply, source: "src/msg_journal_s2c_delete.erl"}
       - {action: "journal_s2c_delete_rejected", class: request_reply, source: "src/msg_journal_s2c_delete.erl"}
       - {action: "c2s_unsupported", class: request_reply, source: "src/logic/msg_c2s_logic.erl"}
+      - {action: "idempotency_conflict", class: request_reply, source: "src/logic/msg_c2c_logic.erl"}
       - {action: "in_denylist", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/webrtc_ws_logic.erl"}
       - {action: "internal_error", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/msg_c2g_logic.erl"}
       - {action: "invalid_message_type", class: request_reply, source: "src/logic/message_router_logic.erl"}
@@ -232,6 +234,9 @@ contracts:
       - {action: "offline", class: ephemeral, source: "src/logic/user_server.erl"}
       - {action: "hide", class: ephemeral, source: "src/logic/user_server.erl"}
     dynamic_emitters:
+      - "src/msg_journal_c2c_mutation_ingress.erl: forwards only journal_action_accepted and journal_action_rejected from its local receipt builders"
+      - "src/ds/channel_admin_ds.erl: forwards the three channel admin actions staged inside the role mutation transaction"
+      - "src/msg_s2c_delete_projection.erl: forwards only the three verified WAL delete actions checked by validate_audience/4"
       - "src/ds/message_ds.erl: forwards a caller action into the staged envelope"
       - "src/ds/msg_s2c_ds.erl: the transport primitive itself; every literal reaches it from a caller"
       - "src/logic/channel_logic_notify.erl: action is a function argument; every literal reachable from its callers must appear above"
@@ -245,12 +250,16 @@ contracts:
       - "src/logic/group_member_logic.erl: member change notification forwards a caller action"
       - "src/logic/group_notice_logic.erl: notice notification forwards a caller action"
       - "src/logic/moderation_action_logic.erl: moderation notice forwards a caller action"
+      - "src/ds/moment_ds.erl: stage_timeline/7 forwards moment_new and moment_deleted"
+      - "src/ds/channel_message_ds.erl: stage_message_notice_to/6 forwards the four reviewed channel feed actions"
       - "src/logic/moment_logic_notify.erl: safe_send/4 forwards its caller's action"
       - "src/logic/msg_reaction_logic.erl: reaction notification binds the action locally"
       - "src/logic/msg_s2c_logic.erl: request-reply entry; also forwards the caller's action"
       - "src/logic/user_server.erl: presence notification forwards its caller's action"
       - "src/ds/group_ds.erl: send/7 action comes from the group member notification callers"
       - "src/msg_journal_s2c_delete.erl: delete receipt reuses the client's own action"
+      - "src/msg_journal_s2c_notice.erl: dispatches only registered recipient notice actions"
+      - "src/msg_journal_s2c_delete_offline.erl: replays verified recipient notices and authorized deletes"
     tests:
       - {id: S2C-SEND-STAGE, test: "test/logic/msg_s2c_logic_tests.erl", selector: "send_system_message_success_test_", evidence: mocked_eunit}
       - {id: S2C-OFFLINE-PULL, test: "test/api/msg_s2c_offline_storage_tests.erl", selector: "denied_first_page_advances_after_device_marker_test_", evidence: mocked_eunit}
