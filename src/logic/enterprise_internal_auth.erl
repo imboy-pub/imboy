@@ -3,6 +3,10 @@
 -export([
     authenticate_signed/5,
     authenticate_signed_tx/6,
+    with_signed_authority_tx/7,
+    with_direct_wal_authority_tx/4,
+    organization_target/1,
+    direct_pg_authority/0,
     decide/4,
     take_retry_after_seconds/0,
     rate_key/3,
@@ -45,6 +49,84 @@ authenticate_signed(Method, Path, Query, Body, Headers) ->
 %% integration_system branch grows in parallel (no A-then-B fallthrough — an
 %% unknown domain value fails closed).
 authenticate_signed_tx(Conn, Method, Path, Query, Body, Signed) ->
+    with_signed_authority_tx(
+        Conn,
+        Method,
+        Path,
+        Query,
+        Body,
+        Signed,
+        fun(Ctx, _Secret, _CredentialExpiresAt) -> {ok, Ctx} end
+    ).
+
+%% Trusted transaction callback for preparing an encrypted, scoped grant.
+%% The verifier never puts signing material into the HTTP authentication context.
+%% CredentialExpiresAt is the verified PG row value, separate from the context.
+-spec with_signed_authority_tx(
+    pid(),
+    binary(),
+    binary(),
+    binary(),
+    binary(),
+    map(),
+    fun((map(), binary(), binary() | null) -> Result)
+) -> Result | {error, term()}.
+with_signed_authority_tx(Conn, Method, Path, Query, Body, Signed, Use) ->
+    case signed_authority_tx(Conn, Method, Path, Query, Body, Signed) of
+        {ok, Ctx, Secret, CredentialExpiresAt} ->
+            case reserve_signed_nonce_tx(Conn, Ctx, Signed) of
+                {ok, Ctx} -> Use(Ctx, Secret, CredentialExpiresAt);
+                Error -> Error
+            end;
+        Error ->
+            Error
+    end.
+
+%% Read the PG authority for cold WAL admission. Only the final Ra append
+%% consumes the send nonce. Do not use this callback for a PG business write.
+-spec with_direct_wal_authority_tx(pid(), map(), pos_integer(), fun((map()) -> Result)) ->
+    Result | {error, term()}.
+with_direct_wal_authority_tx(
+    Conn,
+    #{
+        method := <<"POST">> = Method,
+        path := Path,
+        query := Query,
+        body := Body,
+        headers := Headers
+    },
+    Epoch,
+    Use
+) when
+    is_integer(Epoch),
+    Epoch > 0,
+    is_function(Use, 1),
+    (Path =:= <<"/api/internal/v1/messages/direct">> orelse
+        (is_binary(Path) andalso byte_size(Path) >= 24 andalso
+            binary_part(Path, 0, 24) =:= <<"/api/internal/v1/groups/">>) orelse
+        (is_binary(Path) andalso byte_size(Path) >= 26 andalso
+            binary_part(Path, 0, 26) =:= <<"/api/internal/v1/channels/">>))
+->
+    case enterprise_internal_signature:parse(Headers, erlang:system_time(second)) of
+        {ok, Signed} ->
+            case
+                signed_authority_tx(Conn, Method, Path, Query, Body, Signed#{headers => Headers})
+            of
+                {ok, Ctx, _, _} ->
+                    case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
+                        {ok, {ra, Epoch}} -> Use(Ctx);
+                        _ -> {error, security_gate_closed}
+                    end;
+                Error ->
+                    Error
+            end;
+        _ ->
+            {error, invalid_credential}
+    end;
+with_direct_wal_authority_tx(_, _, _, _) ->
+    {error, invalid_credential}.
+
+signed_authority_tx(Conn, Method, Path, Query, Body, Signed) ->
     case maps:get(credential_domain, Signed, application) of
         application ->
             authenticate_application_tx(Conn, Method, Path, Query, Body, Signed);
@@ -65,8 +147,13 @@ authenticate_application_tx(Conn, Method, Path, Query, Body, Signed) ->
                             Secret, Method, Path, Query, Body, Signed
                         )
                     of
-                        true -> signed_status_tx(Conn, Row, Signed);
-                        false -> {error, invalid_credential}
+                        true ->
+                            case signed_status_tx(Conn, Row, Signed) of
+                                {ok, Ctx} -> {ok, Ctx, Secret, maps:get(<<"expires_at">>, Row)};
+                                Error -> Error
+                            end;
+                        false ->
+                            {error, invalid_credential}
                     end;
                 {error, _} ->
                     {error, invalid_credential}
@@ -100,10 +187,12 @@ authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed) ->
                             %% 键读（列名同形）。纯追加别名键，零行为变更。
                             case signed_integration_status_tx(Conn, Row, Method, Path, Signed) of
                                 {ok, Ctx} ->
-                                    {ok, Ctx#{
-                                        integration_system_id =>
-                                            maps:get(source_id, Ctx, undefined)
-                                    }};
+                                    {ok,
+                                        Ctx#{
+                                            integration_system_id =>
+                                                maps:get(source_id, Ctx, undefined)
+                                        },
+                                        Secret, maps:get(<<"expires_at">>, Row)};
                                 Other ->
                                     Other
                             end;
@@ -147,10 +236,7 @@ signed_status_tx(Conn, Row, Signed) ->
     case check_credential_status(Conn, Row, fun check_application/2) of
         {ok, Ctx} ->
             Target = maps:get(<<"x-imboy-organization">>, maps:get(headers, Signed), undefined),
-            case enterprise_internal_access_repo:resolve_organization_tx(Conn, Ctx, Target) of
-                {ok, Bound} -> reserve_signed_nonce_tx(Conn, Bound, Signed);
-                Error -> Error
-            end;
+            enterprise_internal_access_repo:resolve_organization_tx(Conn, Ctx, Target);
         Error ->
             Error
     end.
@@ -178,7 +264,7 @@ signed_integration_status_tx(Conn, Row, Method, Path, Signed) ->
         {ok, Ctx} ->
             case organization_target(Signed) of
                 {ok, Target} ->
-                    resolve_integration_organization(Conn, Ctx, Target, Method, Path, Signed);
+                    resolve_integration_organization(Conn, Ctx, Target, Method, Path);
                 {error, _} = Error ->
                     Error
             end;
@@ -202,6 +288,17 @@ organization_target(Signed) ->
             {error, invalid_request}
     end.
 
+%% The nonce authority the database selects for a direct internal message,
+%% read in its own transaction. The API layer only needs the reduced answer:
+%% PostgreSQL admits the message, or the gate stays closed. A Journal epoch is
+%% consulted through the Journal, never through PostgreSQL.
+-spec direct_pg_authority() -> pg | unavailable.
+direct_pg_authority() ->
+    case elib_pg:with_tx(fun enterprise_internal_signature_repo:authority_tx/1) of
+        {ok, pg} -> pg;
+        _ -> unavailable
+    end.
+
 control_free(<<>>) ->
     true;
 control_free(<<C, Rest/binary>>) when C >= 16#20, C =/= 16#7F ->
@@ -209,23 +306,18 @@ control_free(<<C, Rest/binary>>) when C >= 16#20, C =/= 16#7F ->
 control_free(_) ->
     false.
 
-resolve_integration_organization(Conn, Ctx, Target, Method, Path, Signed) ->
+resolve_integration_organization(Conn, Ctx, Target, Method, Path) ->
     case integration_org_policy(Method, Path) of
         binding ->
-            case
-                enterprise_internal_access_repo:resolve_integration_organization_tx(
-                    Conn, Ctx, Target
-                )
-            of
-                {ok, Bound} -> reserve_signed_nonce_tx(Conn, Bound, Signed);
-                Error -> Error
-            end;
+            enterprise_internal_access_repo:resolve_integration_organization_tx(
+                Conn, Ctx, Target
+            );
         none ->
             %% Org-less integration route (e.g. binding initiation): the
             %% external org id is the payload of the call, not an existing
             %% attribution — Ctx carries no organization_id yet; the handler
             %% owns the header/body byte-equality check (REV-SD01 ii).
-            reserve_signed_nonce_tx(Conn, Ctx, Signed);
+            {ok, Ctx};
         bootstrap ->
             %% BE17 Strategy-A first-sync admission (ADR-000-14 F-3): a usable
             %% binding resolves exactly like the binding policy; a genuinely
@@ -235,10 +327,8 @@ resolve_integration_organization(Conn, Ctx, Target, Method, Path, Signed) ->
             %% Existing-but-unusable bindings (pending/disabled/revoked/expired)
             %% keep the same boundary denial as before — never revived.
             case enterprise_internal_access_repo:resolve_or_unbound_tx(Conn, Ctx, Target) of
-                {ok, Bound} ->
-                    reserve_signed_nonce_tx(Conn, Bound, Signed);
                 {error, unbound} ->
-                    reserve_signed_nonce_tx(Conn, Ctx#{external_organization_id => Target}, Signed);
+                    {ok, Ctx#{external_organization_id => Target}};
                 Error ->
                     Error
             end

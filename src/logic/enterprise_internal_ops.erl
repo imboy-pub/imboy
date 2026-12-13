@@ -37,8 +37,19 @@ create_application(OrgId, ApplicationKey, Name) ->
 %% @doc 事务内启停 application（active|disabled）。
 -spec set_application_status_tx(any(), integer(), integer(), binary()) ->
     ok | {error, not_found | term()}.
-set_application_status_tx(Conn, OrgId, AppId, Status) ->
-    enterprise_application_repo:update_status_tx(Conn, OrgId, AppId, Status).
+set_application_status_tx(Conn, OrgId, AppId, Status) when
+    Status =:= <<"active">>; Status =:= <<"disabled">>
+->
+    case enterprise_application_repo:lock_tx(Conn, OrgId, AppId) of
+        {ok, _App} ->
+            update_application_status(Conn, AppId, fun() ->
+                enterprise_application_repo:update_status_tx(Conn, OrgId, AppId, Status)
+            end);
+        {error, _} = Error ->
+            Error
+    end;
+set_application_status_tx(_Conn, _OrgId, _AppId, _Status) ->
+    {error, invalid_status}.
 
 %% @doc 池化启停 application。
 -spec set_application_status(integer(), integer(), binary()) -> ok | {error, term()}.
@@ -55,11 +66,26 @@ set_application_status_cas(OrgId, AppId, ExpectedVersion, Status) ->
 set_application_status_cas_tx(Conn, OrgId, AppId, ExpectedVersion, Status) ->
     case validate_lifecycle(Status) of
         ok ->
-            enterprise_application_repo:update_status_cas_tx(
-                Conn, OrgId, AppId, ExpectedVersion, Status
-            );
+            case enterprise_application_repo:lock_tx(Conn, OrgId, AppId) of
+                {ok, #{<<"version">> := ExpectedVersion}} ->
+                    update_application_status(Conn, AppId, fun() ->
+                        enterprise_application_repo:update_status_cas_tx(
+                            Conn, OrgId, AppId, ExpectedVersion, Status
+                        )
+                    end);
+                {ok, _App} ->
+                    {error, version_conflict};
+                {error, _} = Error ->
+                    Error
+            end;
         {error, _} = Err ->
             Err
+    end.
+
+update_application_status(Conn, AppId, Update) ->
+    case enterprise_source_revision:prepare_tx(Conn, application, AppId) of
+        ok -> Update();
+        {error, _} = Error -> Error
     end.
 
 %%%===================================================================
@@ -124,9 +150,7 @@ rotate_credential_tx(Conn, OrgId, OldCredId, ExpiresAt) ->
         {ok, {AppId, CredOrg}} ->
             case issue_credential_tx(Conn, OrgId, AppId, ExpiresAt) of
                 {ok, _} = Ok ->
-                    case
-                        enterprise_application_credential_repo:revoke_tx(Conn, CredOrg, OldCredId)
-                    of
+                    case revoke_locked_credential(Conn, CredOrg, OldCredId) of
                         ok -> Ok;
                         {error, Reason} -> throw({rollback, Reason})
                     end;
@@ -148,7 +172,7 @@ rotate_credential(OrgId, OldCredId) ->
 revoke_credential_tx(Conn, OrgId, CredId) ->
     case rotation_application(Conn, OrgId, CredId) of
         {ok, {_AppId, CredOrg}} ->
-            enterprise_application_credential_repo:revoke_tx(Conn, CredOrg, CredId);
+            revoke_locked_credential(Conn, CredOrg, CredId);
         {error, _} = Err ->
             Err
     end.
@@ -157,6 +181,12 @@ revoke_credential_tx(Conn, OrgId, CredId) ->
 -spec revoke_credential(integer() | null, integer()) -> ok | {error, term()}.
 revoke_credential(OrgId, CredId) ->
     pool(fun(Conn) -> revoke_credential_tx(Conn, OrgId, CredId) end).
+
+revoke_locked_credential(Conn, CredOrg, CredId) ->
+    case enterprise_credential_revision:prepare_revoke_tx(Conn, application, CredId) of
+        ok -> enterprise_application_credential_repo:revoke_tx(Conn, CredOrg, CredId);
+        {error, _} = Error -> Error
+    end.
 
 %%%===================================================================
 %%% 状态查询（redacted：不含 digest / 明文）

@@ -21,11 +21,7 @@ write(Req, Ctx, Operation, IdentityId, Logic) ->
                     ),
                     case {is_map(Body), Digest} of
                         {true, {ok, Hash}} ->
-                            Result = elib_pg:with_tx(fun(Conn) ->
-                                Logic:write_tx(
-                                    Conn, Ctx, Operation, Key, Hash, IdentityId, Body
-                                )
-                            end),
+                            Result = run_write(Logic, Ctx, Operation, Key, Hash, IdentityId, Body),
                             reply(Req1, Result);
                         _ ->
                             enterprise_internal_error:reply(Req1, <<"invalid_request">>)
@@ -34,6 +30,13 @@ write(Req, Ctx, Operation, IdentityId, Logic) ->
                     enterprise_internal_error:reply(Req1, <<"invalid_request">>)
             end
     end.
+
+run_write({coordinated, Logic}, Ctx, Operation, Key, Hash, IdentityId, Body) ->
+    Logic:write(Ctx, Operation, Key, Hash, IdentityId, Body);
+run_write(Logic, Ctx, Operation, Key, Hash, IdentityId, Body) ->
+    elib_pg:with_tx(fun(Conn) ->
+        Logic:write_tx(Conn, Ctx, Operation, Key, Hash, IdentityId, Body)
+    end).
 
 reply(Req, {ok, Map}) -> json(Req, 200, jsone:encode(Map), []);
 reply(Req, {ok, Status, Body, Headers}) -> json(Req, Status, Body, Headers);

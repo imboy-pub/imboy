@@ -91,34 +91,117 @@ begin_tx(Conn, Ctx, ResourceType, Key, Digest) when
     is_binary(ResourceType), is_binary(Key), Key =/= <<>>, is_binary(Digest)
 ->
     ok = serialize_tx(Conn, Ctx, Key),
-    OrgId = maps:get(organization_id, Ctx),
-    %% BE12（ADR-08）：作用域取服务端认证产物 Ctx 的 (source_kind, source_id)。
-    %% App Ctx 两键为 BE03 追加（source_id==application_id），行为字节不变；
-    %% integration Ctx 无 application_id 键，作用域即系统主体。
-    {SourceKind, SourceId} = source_dims(Ctx),
+    case enterprise_receipt_snapshot_repo:state(Conn) of
+        {ok, pg} ->
+            record_pg(Conn, Ctx, ResourceType, Key, Digest);
+        {ok, #{epoch := Epoch, sealed_digest := <<_:32/binary>>}} ->
+            begin_sealed_tx(Conn, Ctx, ResourceType, Key, Digest, Epoch);
+        _ ->
+            {error, security_gate_closed}
+    end.
+
+begin_sealed_tx(_, _, Type, _, _, _) when
+    Type =:= <<"enterprise_message">>; Type =:= <<"enterprise_channel_message">>
+->
+    {error, security_gate_closed};
+begin_sealed_tx(Conn, Ctx, Type, Key, Digest, Epoch) ->
+    {Domain, Source} = source_dims(Ctx),
+    Org = maps:get(organization_id, Ctx),
+    case raw_digest(Digest) of
+        {ok, Raw} ->
+            Scope = #{
+                organization_id => Org,
+                source_kind => Domain,
+                source_id => Source,
+                idempotency_key => Key,
+                digest => Raw
+            },
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            case msg_journal_enterprise_external_receipt:admit_tx(Conn, Epoch, Scope, Timeout) of
+                {ok, claimed, _} ->
+                    record_claimed_pg(Conn, Ctx, Type, Key, Digest);
+                {ok, existing, Expiry} ->
+                    read_external_replay(Conn, Ctx, Type, Key, Digest, Expiry);
+                {error, idempotency_conflict} ->
+                    {error, digest_conflict};
+                {error, receipt_pending} ->
+                    {ok, pending};
+                {error, _} = Error ->
+                    Error
+            end;
+        error ->
+            {error, digest_conflict}
+    end.
+
+raw_digest(Digest) when byte_size(Digest) =:= 64 ->
+    try binary:decode_hex(Digest) of
+        Raw ->
+            case binary:encode_hex(Raw, lowercase) of
+                Digest -> {ok, Raw};
+                _ -> error
+            end
+    catch
+        error:badarg -> error
+    end;
+raw_digest(_) ->
+    error.
+
+read_external_replay(Conn, Ctx, Type, Key, Digest, Expiry) ->
+    {Domain, Source} = source_dims(Ctx),
+    Org = maps:get(organization_id, Ctx),
+    case enterprise_internal_idempotency_repo:find_tx(Conn, Org, Domain, Source, Key) of
+        {ok,
+            #{
+                <<"request_digest">> := Digest,
+                <<"resource_type">> := Type,
+                <<"expires_at_ms">> := Expiry,
+                <<"expired">> := false,
+                <<"response_code">> := Code
+            } = Row} when
+            is_integer(Code), Code >= 200, Code < 300
+        ->
+            replay_row(Ctx, Type, Key, Row, Code);
+        {ok, #{<<"request_digest">> := Other}} when Other =/= Digest ->
+            {error, digest_conflict};
+        _ ->
+            {error, security_gate_closed}
+    end.
+
+record_claimed_pg(Conn, Ctx, Type, Key, Digest) ->
+    case record_pg_row(Conn, Ctx, Type, Key, Digest) of
+        {ok, inserted, _} -> {ok, inserted};
+        {error, _} = Error -> Error;
+        _ -> {error, security_gate_closed}
+    end.
+
+record_pg_row(Conn, Ctx, Type, Key, Digest) ->
+    Org = maps:get(organization_id, Ctx),
+    {Domain, Source} = source_dims(Ctx),
     ExpiresAt = elib_dt:add(elib_dt:now(), {ttl_seconds(), second}),
-    case
-        enterprise_internal_idempotency_repo:record_tx(
-            Conn, OrgId, SourceKind, SourceId, Key, ResourceType, Digest, ExpiresAt
-        )
-    of
-        {ok, inserted, _Row} ->
+    enterprise_internal_idempotency_repo:record_tx(
+        Conn, Org, Domain, Source, Key, Type, Digest, ExpiresAt
+    ).
+
+record_pg(Conn, Ctx, Type, Key, Digest) ->
+    case record_pg_row(Conn, Ctx, Type, Key, Digest) of
+        {ok, inserted, _} ->
             {ok, inserted};
         {ok, existing, Row} ->
             case maps:get(<<"response_code">>, Row, null) of
-                null ->
-                    {ok, pending};
-                Code when is_integer(Code) ->
-                    Replay = #{
-                        resource_id => maps:get(<<"resource_id">>, Row, null),
-                        response_code => Code,
-                        response_body => maps:get(<<"response_body">>, Row, null)
-                    },
-                    open_snapshot(Ctx, ResourceType, Key, Replay)
+                null -> {ok, pending};
+                Code when is_integer(Code) -> replay_row(Ctx, Type, Key, Row, Code)
             end;
-        {error, _} = Err ->
-            Err
+        {error, _} = Error ->
+            Error
     end.
+
+replay_row(Ctx, Type, Key, Row, Code) ->
+    Replay = #{
+        resource_id => maps:get(<<"resource_id">>, Row, null),
+        response_code => Code,
+        response_body => maps:get(<<"response_body">>, Row, null)
+    },
+    open_snapshot(Ctx, Type, Key, Replay).
 
 %% @doc 业务执行成功后回填结果快照（仅允许一次；并发第二执行者得
 %% already_claimed）。ResourceId 可为 null（无新资源的 mutation，如配置

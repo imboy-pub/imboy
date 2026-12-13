@@ -133,7 +133,9 @@ find_tx(Conn, OrgId, SourceKind, SourceId, IdempotencyKey) when
     is_binary(IdempotencyKey), is_integer(SourceId)
 ->
     Sql =
-        <<"SELECT ", ?COLUMNS/binary, ", (expires_at < CURRENT_TIMESTAMP) AS expired", " FROM ",
+        <<"SELECT ", ?COLUMNS/binary,
+            ", (expires_at < CURRENT_TIMESTAMP) AS expired, "
+            "floor(extract(epoch FROM expires_at)*1000)::bigint AS expires_at_ms FROM ",
             (tablename())/binary, " WHERE organization_id = $1 AND source_kind = $2",
             " AND source_id = $3 AND idempotency_key = $4 LIMIT 1">>,
     case

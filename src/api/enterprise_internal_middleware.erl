@@ -59,18 +59,107 @@ signed_execute(Req, Env, Headers) ->
                     Method = cowboy_req:method(Req1),
                     Path = cowboy_req:path(Req1),
                     Query = cowboy_req:qs(Req1),
-                    Auth = fun() ->
-                        enterprise_internal_auth:authenticate_signed(
-                            Method, Path, Query, Body, Headers
-                        )
-                    end,
-                    execute_authenticated(Req1#{enterprise_internal_body => Body}, Env, Auth);
+                    Request = #{
+                        method => Method,
+                        path => Path,
+                        query => Query,
+                        body => Body,
+                        headers => Headers
+                    },
+                    dispatch_signed(Req1#{enterprise_internal_body => Body}, Env, Request);
                 {_, _, Req1} ->
                     {stop, enterprise_internal_error:reply(Req1, <<"invalid_request">>)}
             end;
         {error, _} ->
             {stop, enterprise_internal_error:reply(Req, <<"invalid_credential">>)}
     end.
+
+dispatch_signed(
+    Req, Env, #{method := <<"POST">>, path := <<"/api/internal/v1/messages/direct">>} = Request
+) ->
+    dispatch_message(Req, Env, Request);
+dispatch_signed(
+    Req,
+    Env,
+    #{
+        method := <<"POST">>,
+        path := <<"/api/internal/v1/groups/", Rest/binary>>
+    } = Request
+) ->
+    dispatch_target(Req, Env, Request, Rest);
+dispatch_signed(
+    Req,
+    Env,
+    #{
+        method := <<"POST">>,
+        path := <<"/api/internal/v1/channels/", Rest/binary>>
+    } = Request
+) ->
+    dispatch_target(Req, Env, Request, Rest);
+dispatch_signed(Req, Env, Request) ->
+    dispatch_pg(Req, Env, Request).
+
+dispatch_target(Req, Env, Request, Rest) ->
+    case binary:split(Rest, <<"/">>) of
+        [_, <<"messages">>] -> dispatch_message(Req, Env, Request);
+        _ -> dispatch_pg(Req, Env, Request)
+    end.
+
+dispatch_message(Req, Env, Request) ->
+    Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+    case direct_authority(Timeout) of
+        journal ->
+            {stop,
+                direct_wal_reply(Req, msg_journal_enterprise_direct_send:send(Request, Timeout))};
+        pg ->
+            dispatch_pg(Req, Env, Request);
+        unavailable ->
+            {stop, enterprise_internal_error:reply(Req, <<"security_gate_closed">>)}
+    end.
+
+dispatch_pg(Req, Env, #{
+    method := Method, path := Path, query := Query, body := Body, headers := Headers
+}) ->
+    Auth = fun() ->
+        enterprise_internal_auth:authenticate_signed(Method, Path, Query, Body, Headers)
+    end,
+    execute_authenticated(Req, Env, Auth).
+
+direct_authority(Timeout) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            try imboy_journal:enterprise_nonce_cutover(Tenant, status, Timeout) of
+                {ok, {ready, _}, _} -> journal;
+                {ok, missing, _} -> direct_pg_authority();
+                _ -> unavailable
+            catch
+                error:undef -> unavailable
+            end;
+        _ ->
+            direct_pg_authority()
+    end.
+
+direct_pg_authority() ->
+    enterprise_internal_auth:direct_pg_authority().
+
+direct_wal_reply(Req, {ok, new, #{response_code := Code, response_body := Body}, _}) ->
+    cowboy_req:reply(Code, #{<<"content-type">> => <<"application/json">>}, Body, Req);
+direct_wal_reply(Req, {ok, duplicate, #{response_code := Code, response_body := Body}}) ->
+    Headers = maps:from_list([enterprise_internal_idempotency:replay_header()]),
+    cowboy_req:reply(Code, Headers#{<<"content-type">> => <<"application/json">>}, Body, Req);
+direct_wal_reply(Req, {error, Reason}) ->
+    Code = direct_wal_error(Reason),
+    enterprise_internal_error:reply(Req, Code, extra_headers(Code)).
+
+direct_wal_error({Code, _}) when is_binary(Code) -> Code;
+direct_wal_error(invalid_credential) -> <<"invalid_credential">>;
+direct_wal_error(nonce_replayed) -> <<"invalid_credential">>;
+direct_wal_error(rate_limited) -> <<"rate_limited">>;
+direct_wal_error(idempotency_conflict) -> <<"idempotency_conflict">>;
+direct_wal_error(digest_conflict) -> <<"idempotency_conflict">>;
+direct_wal_error(invalid_request) -> <<"invalid_request">>;
+direct_wal_error(non_canonical) -> <<"invalid_request">>;
+direct_wal_error(_) -> <<"security_gate_closed">>.
 
 execute_authenticated(Req, Env, AuthFun) ->
     Method = cowboy_req:method(Req),

@@ -130,6 +130,7 @@ change_valid(C, SystemId, ExternalId, Action, Input, AdmId) ->
             {ok, unchanged};
         {_, S} ->
             check_change(Action, S, Input, Before),
+            ok = must(enterprise_binding_revision:prepare_tx(C, SystemId, ExternalId)),
             {Name, After} = apply_change(C, SystemId, ExternalId, Action, Input, AdmId, S),
             OrgId = maps:get(<<"organization_id">>, After),
             case OrgId of
