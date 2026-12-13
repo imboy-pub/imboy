@@ -9,7 +9,7 @@ The starting inventory is [T0 message entrypoint and PostgreSQL-outage inventory
 The protocol-level retry and envelope rules remain in [WebSocket protocol contract](../ws-protocol-contract.md). In particular:
 - client send retries and server delivery retries are separate policies;
 - C2G server delivery retry remains `[0]`, not an assumed retry loop;
-- C2S `sync` is a read-only query, distinct from the internal side-effecting `c2s_to_external/5` helper;
+- C2S `sync` is a read-only query, distinct from the internal side-effecting `c2s_to_external/5` helper; on current main the helper has zero production call sites and `test/logic/msg_c2s_entrypoint_guard_tests.erl` (assertion `C2S-EXTERNAL-NO-PUBLIC-ENTRY`) fails the gate if any is added without first satisfying the idempotency/outbox requirements;
 - S2C durable events and ephemeral online-only events are not interchangeable.
 
 ## Four independent contracts
