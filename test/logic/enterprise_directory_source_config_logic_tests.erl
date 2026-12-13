@@ -282,9 +282,13 @@ mocks(Fun) ->
         elib_pg,
         enterprise_directory_source_repo,
         enterprise_audit_event_repo,
-        enterprise_application_repo
+        enterprise_application_repo,
+        %% The Journal directory revision is fenced before the PG commit; the
+        %% fence has its own suite and is a no-op for this file's assertions.
+        enterprise_application_directory_revision
     ],
     lists:foreach(fun(Module) -> meck:new(Module, [non_strict, no_link]) end, Modules),
+    meck:expect(enterprise_application_directory_revision, prepare_tx, fun(conn, _) -> ok end),
     try
         Fun()
     after

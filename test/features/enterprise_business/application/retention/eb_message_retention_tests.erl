@@ -464,12 +464,14 @@ a07_ordinary_role_direct_delete_is_rejected() ->
         ?assertEqual(1, alive_message(Org, Ws, MessageId)),
         %% 应用层（本卡）也没有暴露任何删除/更新 canonical 的入口
         %% （EB-06 重开新增 `latest_retention_policy/2`、`fetch_hold/2`、
-        %%  `hold_lookup_verdict/3` —— 全是读；没有 delete/update/force 形状）
+        %%  `hold_lookup_verdict/3`，Journal 激活预检新增 `latest_policy_in/4`
+        %%  —— 全是读；没有 delete/update/force 形状）
         ?assertEqual(
             lists:sort([
                 {create_hold, 2},
                 {fetch_hold, 2},
                 {hold_lookup_verdict, 3},
+                {latest_policy_in, 4},
                 {latest_retention_policy, 2},
                 {open_retention_policy, 2},
                 {purge_batch, 2},

@@ -433,9 +433,17 @@ machine_departure_reuses_cleanup_test() ->
             organization_repo,
             organization_member_repo,
             workspace_ds,
-            elib_pg
+            elib_pg,
+            %% The Journal member revision is fenced before the removal; its
+            %% guard has its own suite and is a no-op for this file's assertions.
+            msg_journal_organization_member_revision
         ],
         fun() ->
+            meck:expect(msg_journal_organization_member_revision, prepare_change_tx, fun(
+                conn, _, _
+            ) ->
+                ok
+            end),
             meck:expect(enterprise_directory_source_repo, authorize_tx, fun(conn, _) ->
                 {ok, #{}}
             end),
@@ -758,9 +766,15 @@ with_sync_mocks(Fun) ->
             organization_repo,
             enterprise_audit_event_repo,
             enterprise_source_person_repo,
-            organization_member_logic
+            organization_member_logic,
+            %% The Journal directory revision is fenced before the PG commit; the
+            %% fence has its own suite and is a no-op for this file's assertions.
+            enterprise_application_directory_revision
         ],
         fun() ->
+            meck:expect(enterprise_application_directory_revision, prepare_tx, fun(conn, _) ->
+                ok
+            end),
             meck:expect(enterprise_internal_idempotency, serialize_tx, fun(_, _, _) -> ok end),
             meck:expect(enterprise_internal_idempotency, valid_key, fun(_) -> true end),
             meck:expect(enterprise_internal_idempotency, request_digest, fun(_, _, _) ->

@@ -363,6 +363,8 @@ with_pg(Fun) ->
     %% P06 起 project_member_tx/8 同时收敛角色授予/撤销/重导出；本文件的
     %% 断言聚焦成员状态机与 SQL，role 侧效以 no-op 替身隔离。
     meck:new(organization_member_role_repo, [non_strict, no_link]),
+    %% Journal 成员修订前置（PG30）同理：恢复成员前先登记 Ra 修订，守卫另有套件。
+    meck:new(msg_journal_organization_member_revision, [non_strict, no_link]),
     try
         meck:expect(organization_member_role_repo, grant_tx, fun(_, _, _, _, _, _) ->
             {ok, noop}
@@ -371,8 +373,12 @@ with_pg(Fun) ->
             {ok, noop}
         end),
         meck:expect(organization_member_role_repo, rederive_tx, fun(_, _, _) -> {ok, noop} end),
+        meck:expect(msg_journal_organization_member_revision, prepare_change_tx, fun(_, _, _) ->
+            ok
+        end),
         Fun()
     after
+        meck:unload(msg_journal_organization_member_revision),
         meck:unload(organization_member_role_repo),
         meck:unload(elib_pg)
     end.

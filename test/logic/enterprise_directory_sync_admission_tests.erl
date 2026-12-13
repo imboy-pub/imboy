@@ -52,7 +52,11 @@ human_governance_is_separate_test() ->
             organization_member_repo,
             workspace_ds,
             elib_log,
-            enterprise_directory_source_repo
+            enterprise_directory_source_repo,
+            %% A human removal now reserves the Journal departure first and
+            %% fences the member revision; both have their own suites.
+            workspace_journal_departure_repo,
+            msg_journal_organization_member_revision
         ],
         fun() ->
             meck:expect(elib_pg, with_tx, fun(Callback) ->
@@ -61,6 +65,14 @@ human_governance_is_separate_test() ->
                 catch
                     throw:{abort_tx, Reason} -> {error, Reason}
                 end
+            end),
+            meck:expect(workspace_journal_departure_repo, targets_tx, fun(conn, _, 42) ->
+                {ok, []}
+            end),
+            meck:expect(msg_journal_organization_member_revision, prepare_change_tx, fun(
+                conn, _, _
+            ) ->
+                ok
             end),
             meck:expect(
                 organization_member_repo,
@@ -88,15 +100,13 @@ human_governance_is_separate_test() ->
                 []
             end),
             meck:expect(organization_member_repo, remove_tx, fun(conn, 10, 42) -> ok end),
-            meck:expect(elib_pg, query, fun(conn, _Sql, [42, 10]) -> {ok, []} end),
+            meck:expect(elib_pg, query, departure_queries({ok, []})),
             meck:expect(elib_log, internal_log, fun(_, _, _, _) -> ok end),
             ?assertMatch({ok, _}, organization_member_logic:remove(99, 10, 42)),
             ?assertEqual(1, meck:num_calls(elib_pg, query, [conn, '_', [42, 10]])),
             ?assertMatch({error, {403, _}}, organization_member_logic:remove(98, 10, 42)),
             ?assertEqual(1, meck:num_calls(elib_pg, query, [conn, '_', [42, 10]])),
-            meck:expect(elib_pg, query, fun(conn, _Sql, [42, 10]) ->
-                {error, custody_projection_failed}
-            end),
+            meck:expect(elib_pg, query, departure_queries({error, custody_projection_failed})),
             ?assertMatch({error, {500, _}}, organization_member_logic:remove(99, 10, 42)),
             ?assertEqual(2, meck:num_calls(elib_pg, query, [conn, '_', [42, 10]])),
             ?assertEqual(0, meck:num_calls(enterprise_directory_source_repo, authorize_tx, '_'))
@@ -237,3 +247,16 @@ child_before_parent_input_is_ordered_test() ->
             meck:unload(organization_department_pg)
         end
     end).
+
+%% The custody projection keeps its own parameters ([Uid, Org]); the Journal
+%% departure reservation reads the locked membership ([Org, Uid]) and any
+%% existing departure row ([Org, Uid, JoinedAt]) before the removal runs.
+departure_queries(Custody) ->
+    fun
+        (conn, _Sql, [42, 10]) ->
+            Custody;
+        (conn, _Sql, [10, 42]) ->
+            {ok, [#{<<"joined_at">> => <<"2026-01-01T00:00:00Z">>, <<"status">> => <<"active">>}]};
+        (conn, _Sql, [10, 42, _]) ->
+            {ok, []}
+    end.

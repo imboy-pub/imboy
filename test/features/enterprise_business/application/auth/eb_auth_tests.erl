@@ -919,6 +919,8 @@ tenant_path_must_not_passthrough(Path) ->
         [
             {cowboy_req, [
                 {'path', 1, fun(_Req) -> Path end},
+                %% The Journal route classes (alias / mute / leave) key on the verb.
+                {'method', 1, fun(_Req) -> <<"GET">> end},
                 {'header', 2, fun(<<"authorization">>, _Req) -> undefined end}
             ]},
             {config_ds, [
@@ -949,6 +951,7 @@ ordinary_open_path_stays_passthrough() ->
         [
             {cowboy_req, [
                 {'path', 1, fun(_Req) -> Path end},
+                {'method', 1, fun(_Req) -> <<"GET">> end},
                 {'header', 2, fun(<<"authorization">>, _Req) -> undefined end}
             ]},
             {config_ds, [

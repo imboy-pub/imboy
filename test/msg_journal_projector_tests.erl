@@ -513,12 +513,20 @@ live_probe_deferred() ->
 
 device_ack_never_touches_projector_checkpoint_test() ->
     Root = beam_path_root(),
+    %% Every module that mentions the checkpoint position or table. The last
+    %% five only read it (history splice, privilege probe, relay position,
+    %% timeline gap check, S2C delete admission); none is on the device ACK path.
     CheckpointWriters = lists:sort([
         <<"src/msg_journal_projector.erl">>,
         <<"src/repo/msg_journal_c2c_action_projection.erl">>,
         <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,
         <<"src/repo/msg_journal_c2c_projector_callback.erl">>,
-        <<"src/repo/msg_journal_c2g_action_projection.erl">>
+        <<"src/repo/msg_journal_c2g_action_projection.erl">>,
+        <<"src/features/customer_service/infrastructure/cs_pg_journal_history.erl">>,
+        <<"src/lib/imboy_pg_connection.erl">>,
+        <<"src/msg_journal_channel_removal_relay.erl">>,
+        <<"src/repo/channel_message_repo.erl">>,
+        <<"src/repo/msg_s2c_delete_repo.erl">>
     ]),
     %% projector checkpoint 的写点（journal checkpoint 调用 / PG checkpoint 表）
     %% 只允许存在于 projector 消费循环、PG 回调与各业务投影（恢复后落 PG 读
