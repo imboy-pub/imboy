@@ -73,13 +73,16 @@ create_sql(#{user_id := UserId, name := Name, owner_uid := OwnerUid} = Data) ->
     Events = maps:get(events, Data, <<"[]">>),
     IsPublic = maps:get(is_public, Data, false),
     Status = maps:get(status, Data, 1),
+    %% 明文 api_token 列已退役（WH-01：入库只剩摘要+前缀），但列上仍留着
+    %% 迁移 70 的 UNIQUE（bot_api_token_key）。退役列必须写 NULL：UNIQUE 不把
+    %% 多个 NULL 判重，而常量 '' 会让同一库的第二个 Bot 注册必然 23505。
     Sql =
         <<"INSERT INTO ", Tb/binary,
             " (user_id, name, username, description, avatar, owner_uid,"
             "  webhook_url, api_token, verify_token, api_token_digest, api_token_prefix,"
             "  verify_token_enc, token_migrated, commands, permissions, events,"
             "  is_public, status, created_at, updated_at)"
-            " VALUES ($1,$2,$3,$4,$5,$6,$7,'','',$8,$9,$10,true,"
+            " VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,'',$8,$9,$10,true,"
             "  $11::jsonb,$12::jsonb,$13::jsonb,$14,$15,NOW(),NOW())"
             " RETURNING user_id">>,
     {Sql, [
@@ -456,7 +459,7 @@ set_api_token_credential(BotUserId, ApiToken) when is_binary(ApiToken), byte_siz
     Sql =
         <<"UPDATE ", Tb/binary,
             " SET api_token_digest = $2, api_token_prefix = $3,"
-            " api_token = '', updated_at = NOW() WHERE user_id = $1">>,
+            " api_token = NULL, updated_at = NOW() WHERE user_id = $1">>,
     update_with_credential_fence(
         BotUserId,
         Sql,

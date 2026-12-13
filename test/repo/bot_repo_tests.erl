@@ -34,6 +34,43 @@ create_inserts_bot_record_test_() ->
         end
     ).
 
+%% 退役的明文 token 列必须写 NULL：列上仍有 UNIQUE（bot_api_token_key），
+%% 写常量 '' 时同一库的第二个 Bot 必然 23505。
+create_writes_null_into_retired_plaintext_token_column_test_() ->
+    %% 夹具在 instantiator 进程里生成，收件进程只能在 mock 被调用时取。
+    ?WITH_MECKS(
+        [
+            {elib_pg_sql, [
+                {'public_tablename', 1, fun(<<"bot">>) -> <<"public.bot">> end}
+            ]},
+            {elib_pg, [
+                {'query', 2, fun(Sql, _Params) ->
+                    self() ! {create_sql, Sql},
+                    {ok, [#{<<"user_id">> => 1}]}
+                end}
+            ]}
+        ],
+        fun() ->
+            {ok, _} =
+                bot_repo:create(#{
+                    user_id => 1,
+                    name => <<"TestBot">>,
+                    username => <<"testbot">>,
+                    owner_uid => 100,
+                    api_token_digest => <<"digest">>,
+                    api_token_prefix => <<"prefix">>,
+                    verify_token_enc => <<"enc">>
+                }),
+            receive
+                {create_sql, Sql} ->
+                    ?assertNotEqual(nomatch, binary:match(Sql, <<"$7,NULL,'',$8,$9,$10,true">>)),
+                    ?assertEqual(nomatch, binary:match(Sql, <<"$7,'','',$8">>))
+            after 1000 ->
+                error(create_sql_not_captured)
+            end
+        end
+    ).
+
 %% ===================================================================
 %% find
 %% ===================================================================
