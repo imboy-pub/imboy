@@ -24,6 +24,8 @@
     defer_delivery/3,
     defer_delivery/2,
     clear_backlog_notice/1,
+    notify_offline_pull/1,
+    notify_offline_pull/2,
     notify_projected_c2c/1,
     notify_projected_c2c/3,
     clear_projected_pull/1,
@@ -460,6 +462,28 @@ clear_backlog_notice(Pid) when is_pid(Pid) ->
         _ ->
             _ = ets:insert(?DELIVERY_BUDGET_TAB, {Pid, 0}),
             ok
+    end.
+
+-spec notify_offline_pull(pos_integer()) -> ok | {error, term()}.
+notify_offline_pull(Uid) ->
+    notify_offline_pull(Uid, schedule_offline_pull_retry).
+
+-spec notify_offline_pull(pos_integer(), schedule_offline_pull_retry | notify_wal_offline_pull) ->
+    ok | {error, term()}.
+notify_offline_pull(Uid, Notice) ->
+    try syn:members(?CHAT_SCOPE, Uid) of
+        Members when is_list(Members) ->
+            lists:foreach(
+                fun
+                    ({Pid, {_, Did}}) when is_pid(Pid), is_binary(Did), Did =/= <<>> ->
+                        Pid ! {Notice, Uid, Did};
+                    (_) ->
+                        ok
+                end,
+                Members
+            )
+    catch
+        Class:Reason -> {error, {offline_pull_registry, Class, Reason}}
     end.
 
 %% A budget notice can be consumed before its messages reach the offline

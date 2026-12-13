@@ -204,8 +204,8 @@ post(Req) ->
                     _ ->
                         ok = elib_log:error(
                             io_lib:format(
-                                "elib_param:post error: ContentType ~p; ~p ~n",
-                                [ContentType, Req]
+                                "elib_param:post error: ContentType ~p ~n",
+                                [ContentType]
                             )
                         ),
                         #{}

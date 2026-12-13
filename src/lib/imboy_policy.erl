@@ -28,6 +28,7 @@
     saved_view/0,
     effective_capabilities/0,
     effective_features/0,
+    cached_effective_features/0,
     preview_admin_config/1,
     save_admin_config/1,
     message_search_enabled/0,
@@ -343,6 +344,33 @@ effective_features() ->
         load_feature_config()
     ),
     Features.
+
+%% Owned Journal ingress has no synchronous PostgreSQL read.
+-spec cached_effective_features() -> {ok, map()} | {error, term()}.
+cached_effective_features() ->
+    case config_ds:cached_policy_values() of
+        {ok, Values} ->
+            Profile = imboy_profile_preset:normalize_profile(
+                snapshot_value(
+                    Values, <<"product_profile">>, config_ds:env(product_profile, standard)
+                )
+            ),
+            #{features := Features} = effective_from_configs(
+                Profile,
+                snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
+                snapshot_value(Values, <<"features">>, config_ds:env(features, undefined))
+            ),
+            {ok, Features};
+        {error, _} = Error ->
+            Error
+    end.
+
+snapshot_value(Values, Key, Default) ->
+    case maps:get(Key, Values, null) of
+        null -> Default;
+        undefined -> Default;
+        Value -> Value
+    end.
 
 -spec effective_plugins(map()) -> map().
 effective_plugins(Features) ->

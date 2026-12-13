@@ -55,6 +55,7 @@ save_config(Payload) when is_map(Payload) ->
     case validate_save_sections(Sections) of
         {ok, SaveSections} when map_size(SaveSections) > 0 ->
             persist_config_sections(SaveSections),
+            _ = refresh_cs_policy_cache(),
             {ok, save_result_view()};
         {ok, _SaveSections} ->
             imboy_policy_codec:policy_error_result(
@@ -70,6 +71,12 @@ save_config(_) ->
     imboy_policy_codec:policy_error_result(
         undefined, undefined, invalid_payload_type, <<"policy payload must be an object">>
     ).
+
+refresh_cs_policy_cache() ->
+    case imboy_feature:compiled(customer_service) of
+        true -> config_ds:warm_policy_values();
+        false -> ok
+    end.
 
 -spec save_result_view() -> map().
 save_result_view() ->

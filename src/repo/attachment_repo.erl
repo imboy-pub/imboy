@@ -595,31 +595,44 @@ authorize_group_access(ObjectKey, Uid) ->
     Tb = tablename(),
     Sql = group_access_sql(Tb),
     case elib_pg:one(Sql, [ObjectKey, Uid]) of
-        {ok, #{<<"allowed">> := true}} -> true;
-        _ -> false
+        {ok, #{
+            <<"allowed">> := true,
+            <<"group_id">> := Gid,
+            <<"journal_epoch">> := Epoch,
+            <<"journal_member_version">> := Version
+        }} ->
+            msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch, Version) =:= ok;
+        _ ->
+            false
     end.
 
 -spec group_access_sql(binary()) -> binary().
 group_access_sql(Tb) ->
     Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"$2">>),
     ScopeSql = resource_scope_access_sql(),
-    Active = msg_journal_c2g_cutover_repo:active_member_sql(<<"gmg.group_id">>, <<"gmg.user_id">>),
-    <<"SELECT EXISTS (SELECT 1 FROM ", Tb/binary, " a ", "JOIN public.group_member_generation gmg ",
+    {_Columns, Joins, Active} = group_history_access_repo:history_window_sql(),
+    <<"WITH authorized AS (SELECT DISTINCT gmg.group_id, ",
+        "COALESCE(cutover.cutover_epoch,0) AS journal_epoch, ",
+        "history_window.member_version AS journal_member_version FROM ", Tb/binary, " a ",
+        "JOIN public.group_member_generation gmg ",
         " ON a.scope_ref = gmg.group_id::text AND gmg.user_id = $2 ", " AND gmg.end_seq IS NULL ",
         "JOIN public.group_member gm ON gm.group_id = gmg.group_id ",
         " AND gm.user_id = gmg.user_id AND gm.status = 1 ",
-        "JOIN public.\"group\" grp ON grp.id = gmg.group_id AND grp.status = 1 ",
+        "JOIN public.\"group\" grp ON grp.id = gmg.group_id AND grp.status = 1 ", Joins/binary,
         "WHERE a.path = $1 AND a.scope = 'group' AND a.status >= 0 AND ", Entitlement/binary,
         " AND ", Active/binary, <<" ">>/binary, ScopeSql/binary,
         "AND ((a.group_file_id IS NULL AND a.anchor_conv_seq IS NOT NULL ",
-        "      AND gmg.start_seq <= a.anchor_conv_seq) ",
+        "      AND history_window.start_seq <= a.anchor_conv_seq) ",
         " OR (a.group_file_id IS NOT NULL AND EXISTS (",
         "      SELECT 1 FROM public.group_file gf ",
         "      WHERE gf.id = a.group_file_id AND gf.group_id = gmg.group_id ",
         "        AND gf.status = 1)) ", " OR EXISTS (SELECT 1 FROM public.group_album_photo gap ",
         "      JOIN public.group_album ga ON ga.album_id = gap.album_id ",
         "      WHERE gap.photo_url = a.path AND gap.group_id = gmg.group_id ",
-        "        AND ga.group_id = gmg.group_id AND gap.status = 1 AND ga.status = 1))) AS allowed">>.
+        "        AND ga.group_id = gmg.group_id AND gap.status = 1 AND ga.status = 1))) ",
+        "SELECT count(*)=1 AS allowed, min(group_id) AS group_id, ",
+        "min(journal_epoch) AS journal_epoch, min(journal_member_version) AS journal_member_version ",
+        "FROM authorized">>.
 
 %% @doc 频道附件的父级范围资格；订阅/付费/频道角色仍由原逻辑裁决。
 -spec authorize_channel_scope(integer(), integer()) -> boolean().

@@ -110,7 +110,8 @@ offline_s2c_section(CurrentUid, DID, Limit, S2CLastMsgAtInt) ->
             <<>> -> ms_to_since_ts(S2CLastMsgAtInt);
             _ -> undefined
         end,
-    S2CMsgs = msg_s2c_ds:read_offline_page(CurrentUid, DID, Limit, S2cSince),
+    Read = fun() -> msg_s2c_ds:read_offline_page(CurrentUid, DID, Limit, S2cSince) end,
+    S2CMsgs = pending_after_delete_acks(CurrentUid, DID, Read),
     %% S2C 计数放在读取之后：带 DID 的读取会把本设备已无权接收的行（如退群后的
     %% 群通知）按 (uid, did) 标记已确认（msg_s2c_ds:read_msg_for_device/4），先读
     %% 后数让 count 与 list 落在同一 pending 集上——否则这些行「数得到、读不出」，
@@ -134,6 +135,26 @@ offline_s2c_section(CurrentUid, DID, Limit, S2CLastMsgAtInt) ->
         <<"total">> => CountS2CMsg,
         <<"list">> => ProcessedS2CMsgs
     }.
+
+%% A device can ACK the WAL event while its PG delivery marker is still
+%% queued. Only re-read pages with projected deletes, after the ACK fence.
+pending_after_delete_acks(Uid, Did, Read) ->
+    Rows = Read(),
+    case Did =/= <<>> andalso lists:any(fun msg_journal_s2c_device_ack:projected_delete/1, Rows) of
+        false ->
+            Rows;
+        true ->
+            case application:get_env(imboy, journal_lease_tenant) of
+                {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+                    Partition = imboy_journal_s2c_delete:receipt_partition(Tenant, Uid),
+                    case msg_journal_projector:partition_caught_up(Partition) of
+                        true -> Read();
+                        false -> error({offline_read_failed, s2c_ack_projection_pending})
+                    end;
+                _ ->
+                    error({offline_read_failed, s2c_ack_tenant_unavailable})
+            end
+    end.
 
 offline_group_section(_Uid, _Limit, _LastAt, {journal, Page}) ->
     Page;

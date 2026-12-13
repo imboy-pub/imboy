@@ -47,9 +47,17 @@ post(Url, Params, Headers) ->
 post(Url, Params, Headers, TimeoutMs) ->
     req(post, Url, Params, Headers, [{timeout, TimeoutMs}, {connect_timeout, TimeoutMs}]).
 
--spec body(cowboy_req:req(), list()) -> {ok, map(), cowboy_req:req()}.
+-spec body(cowboy_req:req(), list()) ->
+    {ok, map(), cowboy_req:req()} | {error, body_too_large, cowboy_req:req()}.
+body(Req0, [{max_bytes, Limit}]) when is_integer(Limit), Limit > 0 ->
+    decode_body(read_bounded_body(Req0, Limit, <<>>));
 body(Req0, _Opts) ->
-    case read_full_body(Req0, <<>>) of
+    decode_body(read_full_body(Req0, <<>>)).
+
+decode_body(Result) ->
+    case Result of
+        {error, body_too_large, _} = Error ->
+            Error;
         {ok, <<>>, Req1} ->
             {ok, #{}, Req1};
         {ok, BodyBin, Req1} ->
@@ -60,6 +68,15 @@ body(Req0, _Opts) ->
                 _ ->
                     {ok, #{}, Req1}
             end
+    end.
+
+read_bounded_body(Req0, Limit, Acc) ->
+    Remaining = Limit - byte_size(Acc),
+    {Status, Data, Req1} = cowboy_req:read_body(Req0, #{length => Remaining + 1}),
+    case {byte_size(Data) =< Remaining, Status} of
+        {false, _} -> {error, body_too_large, Req1};
+        {true, ok} -> {ok, <<Acc/binary, Data/binary>>, Req1};
+        {true, more} -> read_bounded_body(Req1, Limit, <<Acc/binary, Data/binary>>)
     end.
 
 -spec post_params(cowboy_req:req()) -> map().

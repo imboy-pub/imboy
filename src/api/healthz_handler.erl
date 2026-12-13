@@ -88,17 +88,28 @@ init(Req0, State) ->
     Nodes = nodes_json(lists:usort([node() | nodes()])),
     Tsid = tsid_readiness(),
     {Code, Body} = probe_body(probe_db(), Tsid, Vsn, Nodes, imboy_app:readiness(), Otp, Erts, Os),
-    Req = cowboy_req:reply(
-        Code,
-        #{
-            <<"content-type">> => <<"application/json; charset=utf-8">>,
-            %% 探针结果绝不能被任何中间层缓存，否则挂了还一直返 200
-            <<"cache-control">> => <<"no-store">>
-        },
-        Body,
-        Req0
-    ),
+    Headers = #{
+        <<"content-type">> => <<"application/json; charset=utf-8">>,
+        %% 探针结果绝不能被任何中间层缓存，否则挂了还一直返 200
+        <<"cache-control">> => <<"no-store">>
+    },
+    Req = cowboy_req:reply(Code, journal_rollback_headers(Req0, Headers), Body, Req0),
     {ok, Req, State}.
+
+%% This is the highest group-control contract this Backend can project.
+%% It is a code capability, not a Ra or PostgreSQL health check.
+journal_rollback_headers(#{peer := {{127, _, _, _}, _}}, Headers) ->
+    journal_local_capabilities(Headers);
+journal_rollback_headers(#{peer := {{0, 0, 0, 0, 0, 0, 0, 1}, _}}, Headers) ->
+    journal_local_capabilities(Headers);
+journal_rollback_headers(_, Headers) ->
+    Headers.
+
+journal_local_capabilities(Headers) ->
+    Headers#{
+        <<"x-imboy-journal-group-control">> => <<"40">>,
+        <<"x-imboy-s2c-archive-contract">> => <<"1">>
+    }.
 
 probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os) ->
     {Code, _} = probe(ready, #{db => Db, tsid => Tsid, runtime => Runtime}),

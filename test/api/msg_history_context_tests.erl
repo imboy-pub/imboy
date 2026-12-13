@@ -283,7 +283,7 @@ repo_bounded_single_statement_test_() ->
                 fun(_Conn, Sql, Params) ->
                     case binary:match(Sql, <<"target AS MATERIALIZED">>) =/= nomatch of
                         true ->
-                            ?assertEqual([?KEY, ?TARGET, 0, Before, After], Params),
+                            ?assertEqual([?KEY, ?TARGET, 0, Before, After, 100], Params),
                             put(repo_queries, pdict(repo_queries) + 1),
                             lists:foreach(
                                 fun(Fragment) ->
@@ -336,7 +336,7 @@ repo_rechecks_current_generation_and_uses_fresh_floor_test() ->
                         ]
                     ),
                     {ok, [generation(2, 5)]};
-                [<<"c2g:300">>, ?TARGET, 5, 24, 25] ->
+                [<<"c2g:300">>, ?TARGET, 5, 24, 25, 100] ->
                     {ok, [row(?TARGET, 7)]};
                 _Other ->
                     %% 撤回可见性投影（c2c_action_receipt facts，三列 unnest
@@ -498,7 +498,12 @@ pdict(Key) ->
     end.
 
 generation(Generation, StartSeq) ->
-    #{<<"generation_no">> => Generation, <<"start_seq">> => StartSeq, <<"journal_epoch">> => 0}.
+    #{
+        <<"generation_no">> => Generation,
+        <<"start_seq">> => StartSeq,
+        <<"journal_epoch">> => 0,
+        <<"journal_member_version">> => 1
+    }.
 
 row(MsgId, Seq) ->
     #{
@@ -536,7 +541,8 @@ with_handler(Check) ->
     end.
 
 with_logic(Result, Check) ->
-    mocked([config_ds, msg_archive_ds, group_ds], fun() ->
+    mocked([config_ds, msg_archive_ds, group_ds, msg_c2c_reply_ds], fun() ->
+        meck:expect(msg_c2c_reply_ds, visible_reply_snippets, fun(_) -> #{} end),
         meck:expect(config_ds, env, fun(msg_archive_enabled, false) -> true end),
         meck:expect(msg_archive_ds, history_context, fun(_, _, _, _, _, _, _) -> Result end),
         meck:expect(

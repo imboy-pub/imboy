@@ -25,7 +25,11 @@ c2s(MsgId, CurrentUid, Data) ->
             Payload = maps:get(<<"payload">>, Data, #{}),
             Cursors = maps:get(<<"cursors">>, Payload, []),
             Limit = maps:get(<<"limit">>, Payload, 50),
-            Result = handle_sync(CurrentUid, Cursors, Limit),
+            Result =
+                case maps:get(journal_only, Data, false) of
+                    true -> sync_unavailable();
+                    false -> bounded_sync(CurrentUid, Cursors, Limit)
+                end,
             {reply, #{
                 <<"id">> => MsgId,
                 <<"type">> => <<"C2S">>,
@@ -212,6 +216,21 @@ send_service_response(To, MsgId, CurrentUid, From, Payload0, RespMap, TopicId, C
 %% Sync — 客户端增量同步（基于 conv_seq 游标）
 %% ===================================================================
 
+%% The socket must still service ping and durable writes while the read-only
+%% history query waits for a PG connection. Cancel the borrower on deadline.
+bounded_sync(CurrentUid, Cursors, Limit) ->
+    {Pid, Ref} = spawn_monitor(fun() ->
+        exit({sync_result, handle_sync(CurrentUid, Cursors, Limit)})
+    end),
+    receive
+        {'DOWN', Ref, process, Pid, {sync_result, Result}} -> Result;
+        {'DOWN', Ref, process, Pid, Reason} -> sync_storage_error(c2s_sync_worker_failed, Reason)
+    after 2500 ->
+        exit(Pid, kill),
+        erlang:demonitor(Ref, [flush]),
+        sync_storage_error(c2s_sync_worker_timeout, deadline)
+    end.
+
 %% @doc 处理客户端 sync 请求
 %% 客户端传入多个会话的游标 [{conv_key, seq}...]，服务端返回每个会话的增量消息。
 %% 成功一律 `#{<<"results">> := [...]}`（空成功也只有 results 键）。存储故障（群游标
@@ -296,6 +315,9 @@ sync_authorized_cursors(CurrentUid, Authed, ClampedLimit) ->
 
 sync_storage_error(Event, Reason) ->
     ?ERROR_LOG([Event, Reason]),
+    sync_unavailable().
+
+sync_unavailable() ->
     #{<<"error">> => <<"storage_unavailable">>, <<"retryable">> => true}.
 
 %% @private 逐游标鉴权。deny 的游标照常过滤；任一群游标鉴权遇存储故障即整体短路——

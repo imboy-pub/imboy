@@ -141,6 +141,60 @@ origin_and_multiple_credential_sources_reject_test() ->
         )
     end).
 
+web_upgrade_reports_authority_outage_as_retryable_test() ->
+    with_mocks(fun() ->
+        Previous = application:get_env(imboy, journal_lease_tenant),
+        meck:new(msg_journal_lease_repo, [non_strict, no_link]),
+        meck:new(msg_journal_ws_session, [passthrough, no_link]),
+        try
+            application:set_env(imboy, journal_lease_tenant, {dedicated, <<"test-tenant">>}),
+            Req = request(valid_protocol()),
+            Env = #{handler_opts => opts()},
+            Check = fun(Result, Status) ->
+                meck:expect(
+                    msg_journal_lease_repo,
+                    read_web_session,
+                    fun(123, <<"trusted-device">>, 2, 456, Deadline) when
+                        is_integer(Deadline)
+                    ->
+                        Result
+                    end
+                ),
+                ?assertMatch(
+                    {stop, #{status := Status}},
+                    auth_middleware_api_v1:execute(Req, Env)
+                )
+            end,
+            meck:expect(msg_journal_ws_session, reconnect, 1, {error, unavailable}),
+            Check({error, unavailable}, 503),
+            meck:expect(msg_journal_ws_session, reconnect, fun(
+                #{
+                    current_uid := 123,
+                    current_did := <<"trusted-device">>,
+                    device_session_id := 456,
+                    journal_session_id := Sid
+                } = Identity
+            ) when
+                byte_size(Sid) =:= 64
+            ->
+                {ok, Identity#{journal_restricted => true}}
+            end),
+            ?assertMatch(
+                {ok, _, #{handler_opts := #{journal_restricted := true}}},
+                auth_middleware_api_v1:execute(Req, Env)
+            ),
+            Check({error, denied}, 401),
+            ?assertEqual(2, meck:num_calls(msg_journal_ws_session, reconnect, '_'))
+        after
+            meck:unload(msg_journal_ws_session),
+            meck:unload(msg_journal_lease_repo),
+            case Previous of
+                {ok, Value} -> application:set_env(imboy, journal_lease_tenant, Value);
+                undefined -> application:unset_env(imboy, journal_lease_tenant)
+            end
+        end
+    end).
+
 trusted_state_only_and_no_auth_subprotocol_echo_test() ->
     with_mocks(fun() ->
         {ok, R, #{handler_opts := State}} = auth_middleware_api_v1:execute(
@@ -483,7 +537,12 @@ outbound_infos() ->
 
 web_outage_only_authorizes_heartbeat_and_wal_receive_test() ->
     with_outbound_mocks(fun() ->
-        Modules = [msg_journal_lease_repo, msg_journal_auth_lease, imboy_journal],
+        Modules = [
+            msg_journal_lease_repo,
+            msg_journal_auth_lease,
+            imboy_journal,
+            msg_journal_c2c_device_ack
+        ],
         [meck:new(M, [non_strict, no_link]) || M <- Modules],
         Keys = [journal_lease_tenant],
         Previous = [{K, application:get_env(imboy, K)} || K <- Keys],
@@ -523,8 +582,18 @@ web_outage_only_authorizes_heartbeat_and_wal_receive_test() ->
                 )
             ),
             ?assertEqual({ok, R, hibernate}, websocket_handler:websocket_info({reply, Frame}, R)),
+            meck:expect(
+                msg_journal_c2c_device_ack,
+                client_ack,
+                fun(<<"123">>, 123, #{auth_did := <<"trusted-device">>}) -> ok end
+            ),
+            ?assertMatch(
+                {reply, {binary, _}, R, hibernate},
+                websocket_handler:websocket_handle({binary, imboy_frame:ack(123)}, R)
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_c2c_device_ack, client_ack, '_')),
             {reply, {binary, Reject}, R, hibernate} = websocket_handler:websocket_handle(
-                {binary, imboy_frame:ack(123)}, R
+                {text, <<"CLIENT_ACK,c2g,123,trusted-device">>}, R
             ),
             ?assertEqual(imboy_frame:error_frame(service_unavailable), Reject),
             meck:expect(

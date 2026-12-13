@@ -81,6 +81,9 @@
 %% @doc Key 是否走 19.3 generation 栅栏（V2 物理键路径）。
 %% 显式 namespace 以及开启分布式同步时的敏感 invalidate 投影启用。
 -spec is_fenced(term()) -> boolean().
+%% Even a single-node policy refresh can race a local committed disable.
+is_fenced({config5, journal_cs_policy_snapshot_v1}) ->
+    true;
 is_fenced(Key) ->
     NS = namespace_of(Key),
     (NS =/= undefined andalso lists:member(NS, fenced_namespaces())) orelse
@@ -384,9 +387,11 @@ cached_digest(Name, Inputs, PartsFun) ->
 
 %% Miss-only, bounded traversal. List cons cells count separately because ETF
 %% packs byte lists much more tightly than their on-heap representation.
-small_digest_inputs([], _) -> true;
+small_digest_inputs([], _) ->
+    true;
 small_digest_inputs(_, Left) when Left =< 0 -> false;
-small_digest_inputs([[] | Rest], Left) -> small_digest_inputs(Rest, Left - 1);
+small_digest_inputs([[] | Rest], Left) ->
+    small_digest_inputs(Rest, Left - 1);
 small_digest_inputs([[H | T] | Rest], Left) ->
     small_digest_inputs([H, T | Rest], Left - 1);
 small_digest_inputs([V | Rest], Left) when is_tuple(V), tuple_size(V) < Left ->
@@ -397,7 +402,8 @@ small_digest_inputs([V | Rest], Left) when is_binary(V) ->
     binary:referenced_byte_size(V) =< 4096 andalso small_digest_inputs(Rest, Left - 1);
 small_digest_inputs([V | Rest], Left) when is_atom(V); is_number(V) ->
     small_digest_inputs(Rest, Left - 1);
-small_digest_inputs(_, _) -> false.
+small_digest_inputs(_, _) ->
+    false.
 
 digest_parts(Parts) ->
     <<Digest:16/binary, _/binary>> = crypto:hash(

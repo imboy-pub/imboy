@@ -5,6 +5,7 @@
 %%%
 
 -export([c2c/3]).
+-export([send_bot/5]).
 -export([prepare_journal_lease/3]).
 -export([c2c/4]).
 -export([c2c_client_ack/3]).
@@ -21,8 +22,9 @@
 %% BE-04:LOCAL:03 服务端可信时间窗规则的唯一判定点；导出供真库测试
 %% 直接约束边界语义（== 窗口在窗内，> 窗口过期）与低可信回退行为。
 -export([trusted_window_decision/2]).
+-export([journal_cutover_route/2]).
 -ifdef(TEST).
--export([trusted_window_decision/3, journal_cutover_route/2, journal_plain_text/3]).
+-export([trusted_window_decision/3, journal_plain_text/3]).
 %% PG30-ACTIONS-24H T-D：quote/burn 白名单扩展 EUnit 直测入口
 -export([journal_text_context/4]).
 -endif.
@@ -59,6 +61,99 @@ c2c(MsgId, CurrentUid, Data) ->
         _ ->
             c2c_send(MsgId, CurrentUid, To, ToId, Data)
     end.
+
+%% The trusted Bot authority supplies this proof separately from the message.
+%% Check it before touching the cutover or looking up a retry receipt.
+-spec send_bot(binary(), pos_integer(), pos_integer(), map(), map()) -> ok | {reply, map()}.
+send_bot(
+    MsgId,
+    BotId,
+    Peer,
+    #{<<"payload">> := _, <<"created_at">> := _} = Data,
+    #{aud := c2c_send, actor := BotId, subject := Peer, device := Device} = Proof
+) when
+    is_binary(MsgId),
+    byte_size(MsgId) > 0,
+    byte_size(MsgId) =< 50,
+    is_integer(BotId),
+    BotId > 0,
+    is_integer(Peer),
+    Peer > 0,
+    BotId =/= Peer
+->
+    To = integer_to_binary(Peer),
+    Timeout = journal_timeout(),
+    case Device =:= msg_journal_bot_lease:device() andalso bot_lease_active(Proof, Timeout) of
+        false ->
+            journal_c2c_unavailable(MsgId, To);
+        true ->
+            case msg_rate_logic:check_and_record(BotId) of
+                {error, muted} ->
+                    {reply, message_ds:assemble_s2c(MsgId, <<"rate_limited">>, To)};
+                _ ->
+                    send_bot_wal(
+                        MsgId,
+                        BotId,
+                        Peer,
+                        To,
+                        Data#{<<"to">> => To, <<"sender_did">> => Device},
+                        Proof,
+                        Timeout
+                    )
+            end
+    end;
+send_bot(MsgId, _, _, _, _) ->
+    journal_c2c_unavailable(MsgId, <<>>).
+
+bot_lease_active(Proof, Timeout) ->
+    case imboy_journal:check_c2c_lease(Proof, Timeout) of
+        {ok, ok, _} -> true;
+        _ -> false
+    end.
+
+send_bot_wal(MsgId, BotId, Peer, To, Data, Proof, Timeout) ->
+    case journal_text_context(MsgId, BotId, Peer, Data) of
+        {ok, Context, Event} ->
+            case bot_cutover(BotId, Peer, Timeout) of
+                {ok, Mapping} ->
+                    commit_bot_wal(MsgId, To, Context, Event, Mapping, Proof, Timeout);
+                {error, _} ->
+                    journal_c2c_unavailable(MsgId, To)
+            end;
+        {error, _} ->
+            journal_c2c_unavailable(MsgId, To)
+    end.
+
+bot_cutover(BotId, Peer, Timeout) ->
+    case journal_cutover_route(BotId, Peer) of
+        {journal, Mapping} -> {ok, Mapping};
+        unowned -> msg_journal_c2c_cutover:ensure(BotId, Peer, Timeout);
+        unavailable -> {error, unavailable}
+    end.
+
+commit_bot_wal(MsgId, To, Context, Event, Mapping, Proof, Timeout) ->
+    case append_owned_c2c(Context, Mapping, Proof, Timeout) of
+        {ok, new, Partition, JournalSeq} ->
+            journal_c2c_committed(new, MsgId, To, Partition, JournalSeq, Event, Mapping);
+        {ok, duplicate, Partition, JournalSeq} ->
+            %% Ra returns the original receipt for a duplicate. Recheck authority
+            %% before exposing it in case revocation raced with the retry.
+            case bot_lease_active(Proof, Timeout) of
+                true ->
+                    journal_c2c_committed(
+                        duplicate, MsgId, To, Partition, JournalSeq, Event, Mapping
+                    );
+                false ->
+                    journal_c2c_unavailable(MsgId, To)
+            end;
+        {error, idempotency_conflict} ->
+            {reply, message_ds:assemble_s2c(MsgId, <<"idempotency_conflict">>, To)};
+        {error, _} ->
+            journal_c2c_unavailable(MsgId, To)
+    end.
+
+append_owned_c2c(Context, #{cutover_epoch := Epoch}, Proof, Timeout) ->
+    msg_journal_writer:append_context_with_lease(Context, Epoch, Proof, Timeout).
 
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
@@ -170,12 +265,7 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
             Timeout = journal_timeout(),
             case msg_journal_c2c_lease_cache:get(Auth, ToId, Timeout) of
                 {ok, _Lease, Proof} ->
-                    Epoch = maps:get(cutover_epoch, Mapping),
-                    case
-                        msg_journal_writer:append_context_with_lease(
-                            Context, Epoch, Proof, Timeout
-                        )
-                    of
+                    case append_owned_c2c(Context, Mapping, Proof, Timeout) of
                         {ok, new, Partition, JournalSeq} ->
                             journal_c2c_committed(
                                 new, MsgId, To, Partition, JournalSeq, Event, Mapping
@@ -220,7 +310,13 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
 %% 同会话完整性由 PG 读取面 visible_reply_snippet_sql 的会话配对约束兜底。
 journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),
-    PayloadJson = message_policy:encode_payload(Payload),
+    PayloadMap = compat_payload_map(Payload),
+    {JournalPayload, CanonicalPayload} =
+        case maps:take(<<"client_send_ts">>, PayloadMap) of
+            {_, Body} -> {Body, Body};
+            error -> {PayloadMap, Payload}
+        end,
+    PayloadJson = message_policy:encode_payload(CanonicalPayload),
     SenderDid = maps:get(<<"sender_did">>, Data, <<>>),
     Reply = reply_reference(Data, MsgType, Payload),
     #{
@@ -232,7 +328,7 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     ValidReply = Reply =:= none orelse is_ok_reply_reference(Reply),
     MessageClass = MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
     case
-        journal_plain_text(compat_payload_map(Payload), ToId, SenderDid) andalso
+        journal_plain_text(JournalPayload, ToId, SenderDid) andalso
             MessageClass andalso Action =:= <<>> andalso E2EE =:= null andalso
             ValidReply andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0
@@ -328,26 +424,27 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
                 ))#{
                     <<"conv_seq">> => ConvSeq
                 }},
-            case Kind of
-                new ->
-                    _ = billing_meter:meter(<<"messages_sent">>, 1),
-                    DeliveryMapping = #{
-                        <<"partition_key">> => Partition,
-                        <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
-                        <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
-                        <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
-                    },
-                    _ = elib_async:async(fun() ->
-                        Result = msg_journal_c2c_delivery:after_append(
-                            {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
-                        ),
-                        log_journal_delivery_result(Result)
-                    end);
-                duplicate ->
-                    %% A duplicate only restores the original SERVER_ACK. It
-                    %% never allocates a new sequence or repeats billing.
-                    ok
-            end,
+            _ =
+                case Kind of
+                    new ->
+                        _ = billing_meter:meter(<<"messages_sent">>, 1),
+                        DeliveryMapping = #{
+                            <<"partition_key">> => Partition,
+                            <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
+                            <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
+                            <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
+                        },
+                        _ = elib_async:async(fun() ->
+                            Result = msg_journal_c2c_delivery:after_append(
+                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                            ),
+                            log_journal_delivery_result(Result)
+                        end);
+                    duplicate ->
+                        %% A duplicate only restores the original SERVER_ACK. It
+                        %% never allocates a new sequence or repeats billing.
+                        ok
+                end,
             ok;
         {error, Reason} ->
             logger:error("Committed Journal C2C sequence mapping failed: ~p", [Reason]),
@@ -414,7 +511,8 @@ validate_agent_peer_c2c_write(ToId, MsgType, Action, E2EE, PayloadJson) ->
 
 %% @doc 准备单聊消息数据
 %% @private
--spec prepare_c2c_data(integer(), map()) -> {integer(), binary(), binary(), binary(), map(), map()}.
+-spec prepare_c2c_data(integer(), map()) ->
+    {integer(), binary() | map(), binary(), binary(), map() | null, map()}.
 prepare_c2c_data(CurrentUid, Data) ->
     NowTs = elib_dt:now(),
     NowMS = elib_dt:rfc3339_to(NowTs, millisecond),
@@ -1438,19 +1536,6 @@ ensure_coalesce_table() ->
 %% Internal Function Definitions
 %% ===================================================================
 
-c2c_delivery_snapshot(MsgId, From, To, MsgType, ReplyReference) when
-    MsgType =:= <<"quote">>; ReplyReference =/= none
-->
-    Snapshots = msg_c2c_reply_ds:visible_reply_snippets([MsgId]),
-    maps:get({MsgId, From, To}, Snapshots, null);
-c2c_delivery_snapshot(_MsgId, _From, _To, _MsgType, _ReplyReference) ->
-    not_a_reply.
-
-delivery_reply_payload(Payload, not_a_reply) ->
-    Payload;
-delivery_reply_payload(Payload, Snapshot) ->
-    msg_c2c_reply_ds:redact_reply_payload(Payload, Snapshot).
-
 reply_reference(Data, MsgType, Payload) ->
     case maps:get(<<"reply_to">>, Data, undefined) of
         undefined when MsgType =:= <<"quote">> ->
@@ -1597,36 +1682,3 @@ cancel_revoke_delivery_timers(ToId, OriginalMsgId) ->
      || DID <- user_device_logic:online_dids(ToId)
     ],
     ok.
-
-%% @doc 若接收方是 Bot，异步推送消息到其 webhook URL
-%% fire-and-forget，不阻塞主路径；推送失败仅记日志
--spec maybe_webhook_push(integer(), integer(), binary(), map()) -> ok.
-maybe_webhook_push(FromUid, ToId, MsgId, Data) ->
-    case bot_ds:is_bot(ToId) of
-        true ->
-            FromUser = #{<<"user_id">> => FromUid},
-            %% RT-P2-05（2026-08-27）：E2EE 会话里 payload 是密文二进制而非 map，
-            %% bot webhook 本不支持端到端加密消息——跳过推送，不在 badmap 上崩。
-            case maps:get(<<"payload">>, Data, #{}) of
-                Payload when is_map(Payload) ->
-                    Text = maps:get(<<"text">>, Payload, <<>>),
-                    Msg = #{
-                        <<"msg_id">> => MsgId,
-                        <<"msg_type">> => maps:get(<<"msg_type">>, Data, <<"text">>),
-                        <<"text">> => Text,
-                        <<"chat_id">> => c2c_conv_key(FromUid, ToId)
-                    },
-                    bot_webhook_logic:push_message(ToId, FromUser, Msg);
-                _ ->
-                    ok
-            end;
-        false ->
-            ok
-    end.
-
-%% @doc 生成 C2C conv_key（与 msg_archive 一致）
--spec c2c_conv_key(integer(), integer()) -> binary().
-c2c_conv_key(A, B) when A < B ->
-    <<"c2c:", (integer_to_binary(A))/binary, ":", (integer_to_binary(B))/binary>>;
-c2c_conv_key(A, B) ->
-    <<"c2c:", (integer_to_binary(B))/binary, ":", (integer_to_binary(A))/binary>>.

@@ -17,8 +17,11 @@ ensure_started() ->
 
 %% @doc 只回收本测试启动的实例；borrowed（app 所有）归其所有者。
 stop_owned({owned, Pid}) ->
-    catch gen:stop(Pid, normal, 1000),
-    ok;
+    try gen:stop(Pid, normal, 1000) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end;
 stop_owned(_) ->
     ok.
 
@@ -29,7 +32,7 @@ builtin_actions_test_() ->
         ok = imboy_ws_action_registry:init_builtin(),
         %% C2C 内置 action
         ?assertEqual(
-            {ok, {msg_c2c_logic, c2c_revoke}},
+            {ok, {msg_journal_c2c_mutation_ingress, revoke}},
             imboy_ws_action_registry:lookup(<<"c2c">>, <<"message_revoke">>)
         ),
         ?assertEqual(
@@ -37,7 +40,7 @@ builtin_actions_test_() ->
             imboy_ws_action_registry:lookup(<<"c2c">>, <<"message_edit_ack">>)
         ),
         ?assertEqual(
-            {ok, {msg_c2c_logic, c2c_read}},
+            {ok, {msg_journal_c2c_mutation_ingress, read}},
             imboy_ws_action_registry:lookup(<<"c2c">>, <<"message_read">>)
         ),
         ?assertEqual(
@@ -46,12 +49,16 @@ builtin_actions_test_() ->
         ),
         %% C2G 内置 action
         ?assertEqual(
-            {ok, {msg_c2g_logic, c2g_revoke}},
+            {ok, {msg_journal_c2g_action, revoke_action}},
             imboy_ws_action_registry:lookup(<<"c2g">>, <<"message_revoke">>)
         ),
         ?assertEqual(
-            {ok, {msg_c2g_logic, c2g_edit}},
+            {ok, {msg_journal_c2g_action, edit_action}},
             imboy_ws_action_registry:lookup(<<"c2g">>, <<"message_edit">>)
+        ),
+        ?assertEqual(
+            {ok, {msg_journal_c2g_action, read_action}},
+            imboy_ws_action_registry:lookup(<<"c2g">>, <<"message_read">>)
         ),
         stop_owned(Reg)
     end).
@@ -86,7 +93,7 @@ dynamic_register_test_() ->
         ),
         %% 内置 action 仍在
         ?assertEqual(
-            {ok, {msg_c2c_logic, c2c_revoke}},
+            {ok, {msg_journal_c2c_mutation_ingress, revoke}},
             imboy_ws_action_registry:lookup(<<"c2c">>, <<"message_revoke">>)
         ),
         stop_owned(Reg)

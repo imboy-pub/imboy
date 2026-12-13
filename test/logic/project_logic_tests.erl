@@ -357,6 +357,9 @@ remove_member_conflict_test_() ->
     {"remove_member returns 409 conflict list when assignee has unfinished tasks", fun() ->
         run_with_mocks(
             [
+                {workspace_journal_departure_repo, [
+                    {reserve_tx, 4, fun(_, _, _, _) -> {ok, no_journal_groups} end}
+                ]},
                 {workspace_ds, [
                     %% ds 现行 1 元包装（原 2 元契约已收进 repo 层）
                     {'find_by_id', 1, fun(?WS_ID) ->

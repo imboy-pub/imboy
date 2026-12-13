@@ -29,6 +29,7 @@
     abort/1,
     with_tx/1,
     with_tx/2,
+    with_journal_role_projection_tx/1,
     with_deadlock_retry_tx/1,
     with_physical_guard_retry_tx/1,
     after_commit/3,
@@ -361,7 +362,17 @@ with_tx(F, Opts0, RetriesLeft, Delay) ->
     end.
 
 with_tx_unchecked(F, Opts0, RetriesLeft, Delay) ->
-    Driver = config_ds:env(sql_driver),
+    with_tx_on_pool(config_ds:env(sql_driver), F, Opts0, RetriesLeft, Delay).
+
+-spec with_journal_role_projection_tx(fun((epgsql:connection()) -> term())) -> term().
+with_journal_role_projection_tx(F) ->
+    case {get(elib_pg_retry_tx_active), application:get_env(imboy, journal_role_pg_conf)} of
+        {true, _} -> {error, nested_transaction_unsupported};
+        {_, {ok, #{}}} -> with_tx_on_pool(pgsql_journal_role, F, [{reraise, true}], 0, 0);
+        _ -> {error, journal_role_projection_credentials_unavailable}
+    end.
+
+with_tx_on_pool(Driver, F, Opts0, RetriesLeft, Delay) ->
     Tag = make_ref(),
     case
         with_conn(

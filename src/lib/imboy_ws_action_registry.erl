@@ -47,11 +47,11 @@
 
 %% 内置 action → {Module, Function}（从 message_router_logic 原函数头分派迁移而来）
 -define(BUILTIN_ACTIONS, [
-    {<<"c2c">>, <<"message_revoke">>, msg_c2c_logic, c2c_revoke},
+    {<<"c2c">>, <<"message_revoke">>, msg_journal_c2c_mutation_ingress, revoke},
     {<<"c2c">>, <<"message_revoke_ack">>, msg_c2c_logic, c2c_revoke_ack},
-    {<<"c2c">>, <<"message_edit">>, msg_c2c_logic, c2c_edit},
+    {<<"c2c">>, <<"message_edit">>, msg_journal_c2c_mutation_ingress, edit},
     {<<"c2c">>, <<"message_edit_ack">>, msg_c2c_logic, c2c_edit_ack},
-    {<<"c2c">>, <<"message_read">>, msg_c2c_logic, c2c_read},
+    {<<"c2c">>, <<"message_read">>, msg_journal_c2c_mutation_ingress, read},
     {<<"c2c">>, <<"message_read_ack">>, msg_c2c_logic, c2c_read_ack},
     {<<"c2c">>, <<"message_input">>, msg_c2c_logic, c2c_input},
     {<<"c2c">>, <<"journal_c2c_lease">>, msg_c2c_logic, prepare_journal_lease},
@@ -64,8 +64,8 @@
     %% act:{uid}:{peer}:{action}:{target_msg_id} → 回执 {accepted, judged_at}；
     %% 恢复后投影（msg_journal_c2c_action_revoke_edit_projection）用 PG 权威
     %% created_at 复核同一窗口并走既有 replay-safe 动作逻辑落库。
-    {<<"c2c">>, <<"journal_message_revoke">>, msg_journal_c2c_action_revoke_edit, revoke},
-    {<<"c2c">>, <<"journal_message_edit">>, msg_journal_c2c_action_revoke_edit, edit},
+    {<<"c2c">>, <<"journal_message_revoke">>, msg_journal_c2c_mutation_ingress, revoke},
+    {<<"c2c">>, <<"journal_message_edit">>, msg_journal_c2c_mutation_ingress, edit},
     %% PG30-ACTIONS-24H（freeze v1，T-B）：C2C 已读/操作确认动作通道
     %% （message.c2c.action.v1 → Journal act:{uid}:{peer} 分区，停库期间经
     %% WAL 受理回执，恢复后由 msg_journal_c2c_action_projection 投影落 PG
@@ -74,14 +74,14 @@
     %% （read/ack）是语义权威，路由名仅是入口坐标。
     {<<"c2c">>, <<"read_action">>, msg_journal_c2c_action, c2c_action},
     {<<"c2c">>, <<"ack_action">>, msg_journal_c2c_action, c2c_action},
-    {<<"c2g">>, <<"message_revoke">>, msg_c2g_logic, c2g_revoke},
+    {<<"c2g">>, <<"message_revoke">>, msg_journal_c2g_action, revoke_action},
     {<<"c2g">>, <<"message_revoke_ack">>, msg_c2g_logic, c2g_revoke_ack},
-    {<<"c2g">>, <<"message_edit">>, msg_c2g_logic, c2g_edit},
+    {<<"c2g">>, <<"message_edit">>, msg_journal_c2g_action, edit_action},
     {<<"c2g">>, <<"message_edit_ack">>, msg_c2g_logic, c2g_edit_ack},
     %% Q04/F05（AC07/AC08）：群消息已读上报——推进 per-user per-group 已读游标
     %% （与 c2c/message_read 对称）。送达（CLIENT_ACK）与已读（本 action）自此
     %% 分离：已读游标驱动未读，client_ack 仅作 per-uid 投递确认（I1/I5）。
-    {<<"c2g">>, <<"message_read">>, msg_c2g_logic, c2g_read},
+    {<<"c2g">>, <<"message_read">>, msg_journal_c2g_action, read_action},
     %% PG30 closeout：C2G 已读/编辑/撤回经有序 WAL 受理（c2gact:{gid} 分区）。
     %% 与 C2C 的 journal_* 入口对称：窗口按 WAL 记录的权威受理时刻判定
     %% （read 0 / revoke 120s / edit 24h），目标元数据不可信或已回收时显式拒绝。
