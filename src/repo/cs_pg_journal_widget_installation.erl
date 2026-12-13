@@ -104,6 +104,7 @@ update(Conn, Sql, Params) ->
         {error, Reason} -> rollback({error, cs_pg_common:normalize_error(Reason)})
     end.
 
+-spec rollback(term()) -> no_return().
 rollback(Reason) -> elib_pg:abort({rollback, Reason}).
 
 -ifdef(TEST).

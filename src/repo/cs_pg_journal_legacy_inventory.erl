@@ -234,5 +234,6 @@ query(Conn, Sql, Params) ->
         {error, Reason} -> abort(Reason)
     end.
 
+-spec abort(term()) -> no_return().
 abort(Reason) ->
     elib_pg:abort({rollback, {error, Reason}}).

@@ -637,6 +637,7 @@ verify_projected_ack(Conn, [Org, Workspace, _Id | Target]) ->
         {error, Reason} -> abort_projected_ack(eb_pg_store_sql:normalize_error(Reason))
     end.
 
+-spec abort_projected_ack(term()) -> no_return().
 abort_projected_ack(Reason) ->
     elib_pg:abort({rollback, {enterprise_delivery_ack_projection_failed, Reason}}).
 

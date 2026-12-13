@@ -193,6 +193,7 @@ require(ok) -> ok;
 require({ok, Value}) -> Value;
 require({error, Reason}) -> abort(Reason).
 
+-spec abort(term()) -> no_return().
 abort(Reason) -> elib_pg:abort({rollback, {error, Reason}}).
 
 -ifdef(TEST).

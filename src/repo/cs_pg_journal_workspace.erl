@@ -259,5 +259,6 @@ lock(Conn, Workspace) ->
 key(Org, Workspace) ->
     <<"cs-workspace:", (integer_to_binary(Org))/binary, $:, (integer_to_binary(Workspace))/binary>>.
 
+-spec abort(term()) -> no_return().
 abort(Reason) ->
     elib_pg:abort({abort_tx, Reason}).

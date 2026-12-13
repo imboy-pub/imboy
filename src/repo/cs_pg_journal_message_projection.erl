@@ -52,10 +52,10 @@ project_accepted_in(Conn, Org, Workspace, #{
             ],
             ensure_projected(insert_event(Conn, Params, Effect));
         false ->
-            ensure_projected({error, invalid_cs_accepted_message})
+            abort_projection(invalid_cs_accepted_message)
     end;
 project_accepted_in(_, _, _, _) ->
-    ensure_projected({error, invalid_cs_accepted_message}).
+    abort_projection(invalid_cs_accepted_message).
 
 %% Called only after exact Journal provenance and the canonical message/audit
 %% rows have been verified in this same transaction.
@@ -82,7 +82,7 @@ record_position_in(
     ],
     ensure_projected(insert_position(Conn, Params));
 record_position_in(_, _, _, _) ->
-    ensure_projected({error, invalid_cs_journal_position}).
+    abort_projection(invalid_cs_journal_position).
 
 insert_position(Conn, Params) ->
     Sql = <<
@@ -233,9 +233,14 @@ write_response(Conn, Sql, Params) ->
         {error, Reason} -> {error, cs_pg_common:normalize_error(Reason)}
     end.
 
+-spec ensure_projected(ok | {error, term()}) -> ok.
 ensure_projected(ok) ->
     ok;
 ensure_projected({error, Reason}) ->
+    abort_projection(Reason).
+
+-spec abort_projection(term()) -> no_return().
+abort_projection(Reason) ->
     elib_pg:abort({rollback, {cs_accepted_message_projection_failed, Reason}}).
 
 -else.

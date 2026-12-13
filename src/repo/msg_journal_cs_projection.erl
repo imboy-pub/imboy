@@ -100,6 +100,7 @@ producer_identity(#{sender_type := business_identity, actor_user_id := Actor}) -
 producer_identity(#{sender_type := contact, sender_contact_id := Contact}) ->
     {<<"cs-contact:", (integer_to_binary(Contact))/binary>>, Contact}.
 
+-spec abort(term()) -> no_return().
 abort(Reason) ->
     elib_pg:abort({rollback, {cs_fenced_projection_failed, Reason}}).
 

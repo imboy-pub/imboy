@@ -111,4 +111,5 @@ decode(Payload) ->
         error:badarg -> error
     end.
 
+-spec abort(term()) -> no_return().
 abort(Reason) -> elib_pg:abort({rollback, {cs_device_ack_projection_failed, Reason}}).

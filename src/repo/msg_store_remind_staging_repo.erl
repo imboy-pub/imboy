@@ -7,7 +7,7 @@
 %% The same (type, msg_id) is an idempotent replay only when recipient, action and
 %% payload are all unchanged; anything else is reported as an identity conflict.
 -spec stage_schedule_remind_tx(
-    epgsql:connection() | pid(), binary(), pos_integer(), map(), integer()
+    epgsql:connection() | pid(), binary(), integer(), jsone:json_value(), integer() | binary()
 ) ->
     {ok, integer()} | {error, term()}.
 stage_schedule_remind_tx(Conn, MsgId, ToId, Payload, CreatedAt) ->

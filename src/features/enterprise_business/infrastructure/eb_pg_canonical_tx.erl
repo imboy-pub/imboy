@@ -286,10 +286,10 @@ project_accepted_in(
         true ->
             ensure_projected(project_message(Conn, Org, Workspace, Message, AcceptedAt, Effects));
         false ->
-            ensure_projected({error, invalid_canonical_projection})
+            abort_projection(invalid_canonical_projection)
     end;
 project_accepted_in(_, _, _, _, _) ->
-    ensure_projected({error, invalid_canonical_projection}).
+    abort_projection(invalid_canonical_projection).
 
 valid_projection(
     Org,
@@ -404,9 +404,14 @@ verify_projected_message(Conn, Org, Workspace, Message, AcceptedAt, Stored, Even
             {error, canonical_projection_conflict}
     end.
 
+-spec ensure_projected(ok | {error, term()}) -> ok.
 ensure_projected(ok) ->
     ok;
 ensure_projected({error, Reason}) ->
+    abort_projection(Reason).
+
+-spec abort_projection(term()) -> no_return().
+abort_projection(Reason) ->
     elib_pg:abort({rollback, {enterprise_canonical_projection_failed, Reason}}).
 
 persist(Conn, OrgId, WorkspaceId, Message, Params, AcceptedAt, Sealed) ->
