@@ -62,6 +62,14 @@ removal_case(Mode) ->
                         throw:{abort_tx, Reason} -> {error, Reason};
                         Class:Reason -> {error, {Class, Reason}}
                     end
+                end},
+                %% workspace_journal_lifecycle:change/3 locks the workspace row
+                %% before the removal; no cut-over group belongs to it.
+                {query, 3, fun
+                    (conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
+                        {ok, [#{<<"status">> => <<"active">>}]};
+                    (conn, _Sql, _Params) ->
+                        {ok, []}
                 end}
             ]},
             {imboy_cache, [

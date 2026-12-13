@@ -24,6 +24,32 @@ tx_fun() ->
         end
     end.
 
+%% workspace_journal_lifecycle:change/3 orders the admin archive/restore: it
+%% takes the workspace row lock first (Status is the locked status: <<"active">>
+%% archives, <<"archived">> restores), asks for the Journal policy column and
+%% fences the reserved reminders. Update answers the caller's own status
+%% statement; `undefined` means "no Journal scope here" (no policy column, no
+%% owned feed, no cut-over group, no reserved reminder).
+lifecycle_query(Status, Update) ->
+    fun
+        (_Conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
+            {ok, [#{<<"status">> => Status}]};
+        (_Conn, <<"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute", _/binary>>, []) ->
+            {ok, [#{<<"installed">> => false}]};
+        (Conn, Sql, Params) ->
+            case Update(Conn, Sql, Params) of
+                undefined -> {ok, []};
+                Result -> Result
+            end
+    end.
+
+no_update(_Conn, _Sql, _Params) ->
+    undefined.
+
+%% A failed lifecycle attempt reconciles outside the transaction.
+lifecycle_reconcile_mock() ->
+    {'query', 2, fun(_Sql, _Params) -> {ok, []} end}.
+
 ws_exists_mocks() ->
     {workspace_ds, [
         {'find_by_id', 2, fun(?WS_ID, <<"id">>) -> #{<<"id">> => ?WS_ID} end}
@@ -213,15 +239,24 @@ admin_archive_writes_audit_columns_test_() ->
         ws_exists_mocks(),
         {elib_pg, [
             {'with_tx', 1, tx_fun()},
+            lifecycle_reconcile_mock(),
             %% C05/ORG-05：归档交接需事务内读归属 Org（null=个人域，钩子仍被调）
-            {'query', 3, fun
-                (
-                    _Conn, <<"UPDATE public.workspace SET status = 'archived'", _/binary>>, _
-                ) ->
-                    {ok, [#{<<"organization_id">> => null}]};
-                (_Conn, <<"SELECT r.id,r.user_id,r.journal_registered_at", _/binary>>, [?WS_ID]) ->
-                    {ok, []}
-            end},
+            {'query', 3,
+                lifecycle_query(
+                    <<"active">>,
+                    fun
+                        (_Conn, <<"UPDATE public.workspace SET status = 'archived'", _/binary>>, _) ->
+                            {ok, [#{<<"organization_id">> => null}]};
+                        (
+                            _Conn,
+                            <<"SELECT r.id,r.user_id,r.journal_registered_at", _/binary>>,
+                            [?WS_ID]
+                        ) ->
+                            {ok, []};
+                        (_Conn, _Sql, _Params) ->
+                            undefined
+                    end
+                )},
             {'execute', 3, fun(_Conn, _Sql, _Params) -> {ok, 1} end}
         ]},
         {organization_default_workspace_app, [
@@ -256,7 +291,9 @@ admin_archive_writes_audit_columns_test_() ->
                 %% 新契约核心 = 返回 archived_by:null（DB 列写 NULL，操作者审计
                 %% 由 admin_operation_logs 承担）；真库端到端见
                 %% workspace_admin_archive_fk_tests（归档后列值断言）
-                ?assertEqual(2, meck:num_calls(elib_pg, query, 3))
+                %% Lifecycle row lock, Journal scope, owned feeds, policy
+                %% column probe, the archive UPDATE and the reminder fence.
+                ?assertEqual(6, meck:num_calls(elib_pg, query, 3))
             end}
         ]}.
 
@@ -274,21 +311,22 @@ admin_archive_is_not_owner_gated_test_() ->
                     ]},
                     {elib_pg, [
                         {'with_tx', 1, tx_fun()},
-                        {'query', 3, fun
-                            (
-                                _Conn,
-                                <<"UPDATE public.workspace SET status = 'archived'", _/binary>>,
-                                _
-                            ) ->
-                                Self ! archived,
-                                {ok, [#{<<"organization_id">> => null}]};
-                            (
-                                _Conn,
-                                <<"SELECT r.id,r.user_id,r.journal_registered_at", _/binary>>,
-                                [?WS_ID]
-                            ) ->
-                                {ok, []}
-                        end}
+                        {'query', 3,
+                            lifecycle_query(
+                                <<"active">>,
+                                fun
+                                    (
+                                        _Conn,
+                                        <<"UPDATE public.workspace SET status = 'archived'",
+                                            _/binary>>,
+                                        _
+                                    ) ->
+                                        Self ! archived,
+                                        {ok, [#{<<"organization_id">> => null}]};
+                                    (_Conn, _Sql, _Params) ->
+                                        undefined
+                                end
+                            )}
                     ]},
                     {organization_default_workspace_app, [
                         {'replace_on_archive_tx', 4, fun(_Conn, _OrgId, _WsId, _ReplacementWsId) ->
@@ -314,7 +352,9 @@ admin_archive_double_rejected_409_test_() ->
             ws_exists_mocks(),
             {elib_pg, [
                 {'with_tx', 1, tx_fun()},
-                {'query', 3, fun(_Conn, _Sql, _Params) -> {ok, []} end}
+                lifecycle_reconcile_mock(),
+                %% The workspace is already archived: the lifecycle lock refuses.
+                {'query', 3, lifecycle_query(<<"archived">>, fun no_update/3)}
             ]}
         ],
         fun() ->
@@ -347,6 +387,7 @@ admin_restore_clears_audit_columns_test_() ->
                     ws_exists_mocks(),
                     {elib_pg, [
                         {'with_tx', 1, tx_fun()},
+                        {'query', 3, lifecycle_query(<<"archived">>, fun no_update/3)},
                         {'execute', 3, fun(_Conn, Sql, _Params) ->
                             Self ! {admin_restore_sql, Sql},
                             {ok, 1}
@@ -375,6 +416,9 @@ admin_restore_not_archived_409_test_() ->
             ws_exists_mocks(),
             {elib_pg, [
                 {'with_tx', 1, tx_fun()},
+                lifecycle_reconcile_mock(),
+                %% The workspace is still active: the lifecycle lock refuses.
+                {'query', 3, lifecycle_query(<<"active">>, fun no_update/3)},
                 {'execute', 3, fun(_Conn, _Sql, _Params) -> {ok, 0} end}
             ]}
         ],
@@ -402,21 +446,22 @@ admin_archive_then_business_write_rejected_980_test_() ->
                     {elib_pg, [
                         {'with_tx', 1, tx_fun()},
                         %% C05/ORG-05：归档交接需事务内读归属 Org（null=个人域）
-                        {'query', 3, fun
-                            (
-                                _Conn,
-                                <<"UPDATE public.workspace SET status = 'archived'", _/binary>>,
-                                _
-                            ) ->
-                                Self ! archived,
-                                {ok, [#{<<"organization_id">> => null}]};
-                            (
-                                _Conn,
-                                <<"SELECT r.id,r.user_id,r.journal_registered_at", _/binary>>,
-                                [?WS_ID]
-                            ) ->
-                                {ok, []}
-                        end},
+                        {'query', 3,
+                            lifecycle_query(
+                                <<"active">>,
+                                fun
+                                    (
+                                        _Conn,
+                                        <<"UPDATE public.workspace SET status = 'archived'",
+                                            _/binary>>,
+                                        _
+                                    ) ->
+                                        Self ! archived,
+                                        {ok, [#{<<"organization_id">> => null}]};
+                                    (_Conn, _Sql, _Params) ->
+                                        undefined
+                                end
+                            )},
                         %% admin_archive 落库后 workspace.status = archived：
                         %% workspace_guard 的行状态读取命中归档分支
                         {'one', 2, fun(<<"SELECT status FROM workspace WHERE id = $1">>, [?WS_ID]) ->
@@ -456,6 +501,7 @@ admin_restore_then_business_write_allowed_test_() ->
             ws_exists_mocks(),
             {elib_pg, [
                 {'with_tx', 1, tx_fun()},
+                {'query', 3, lifecycle_query(<<"archived">>, fun no_update/3)},
                 {'execute', 3, fun(_Conn, _Sql, _Params) -> {ok, 1} end},
                 {'one', 2, fun(<<"SELECT status FROM workspace WHERE id = $1">>, [?WS_ID]) ->
                     {ok, #{<<"status">> => <<"active">>}}

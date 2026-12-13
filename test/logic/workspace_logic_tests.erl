@@ -24,6 +24,21 @@ ws_row() ->
         <<"branding">> => <<"{}">>
     }.
 
+%% workspace_journal_lifecycle:change/3 locks the workspace row before a member
+%% change; this workspace has no cut-over group, so the scope query is empty.
+lifecycle_query_mock() ->
+    {'query', 3, fun
+        (_Conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
+            {ok, [#{<<"status">> => <<"active">>}]};
+        (_Conn, _Sql, _Params) ->
+            {ok, []}
+    end}.
+
+%% A membership write first locks the channel-membership scope; this workspace
+%% owns no Journal feed, so no revision is prepared.
+member_scope_lock_mock() ->
+    {'lock_channel_membership_scope_tx', 2, fun(_Conn, _WsId) -> {ok, false} end}.
+
 %% ===================================================================
 %% 三角色矩阵（§1.4.2）
 %% ===================================================================
@@ -169,7 +184,8 @@ invite_idempotent_and_no_auto_join_test_() ->
                 {'memo', 3, fun(F, _Key, _TTL) -> F() end}
             ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                lifecycle_query_mock()
             ]},
             %% I14 红线：邀请只写 workspace_member，不得自动写群成员/频道订阅
             {group_member_ds, [
@@ -447,6 +463,7 @@ remove_member_cascades_group_members_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                lifecycle_query_mock(),
                 %% E2EE-2026-012：workspace 移除级联关闭世代（首子句，不入清单）；
                 %% 原成员禁用记录为第二子句
                 {'execute', 3, fun
@@ -463,6 +480,7 @@ remove_member_cascades_group_members_test_() ->
                 end}
             ]},
             {workspace_member_repo, [
+                member_scope_lock_mock(),
                 {'find', 3, fun(?WS_ID, ?OWNER, _) ->
                     #{<<"role">> => <<"owner">>, <<"status">> => <<"active">>}
                 end},
@@ -627,7 +645,8 @@ change_role_last_owner_protection_test_() ->
                     catch
                         throw:{abort_tx, Reason} -> {error, Reason}
                     end
-                end}
+                end},
+                lifecycle_query_mock()
             ]}
         ],
         fun() -> change_role_last_owner_protection_body() end
@@ -681,7 +700,8 @@ change_role_succeeds_with_second_owner_test_() ->
                 {'abort_on_error', 1, fun(ok) -> ok end}
             ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                lifecycle_query_mock()
             ]}
         ],
         fun() -> change_role_succeeds_with_second_owner_body() end
@@ -728,7 +748,8 @@ change_role_rechecks_actor_after_lock_test_() ->
                     catch
                         throw:{abort_tx, Reason} -> {error, Reason}
                     end
-                end}
+                end},
+                lifecycle_query_mock()
             ]}
         ],
         fun() ->
@@ -782,7 +803,8 @@ transfer_owner_test_() ->
                 end}
             ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                lifecycle_query_mock()
             ]}
         ],
         fun() -> transfer_owner_body() end
@@ -1349,7 +1371,8 @@ join_by_code_happy_and_idempotent_test_() ->
                 {workspace_parent_allowed, 2, fun(_, _) -> true end}
             ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                lifecycle_query_mock()
             ]},
             {workspace_invite_repo, [
                 {'find_active_by_code_tx', 2, fun(_, <<"ABCD2345">>) ->
@@ -1364,6 +1387,7 @@ join_by_code_happy_and_idempotent_test_() ->
                 {'find_by_id', 1, fun(?WS_ID) -> ws_row() end}
             ]},
             {workspace_member_repo, [
+                member_scope_lock_mock(),
                 {'find', 3, fun
                     (?WS_ID, ?OUTSIDER, _) ->
                         #{};
@@ -1375,10 +1399,12 @@ join_by_code_happy_and_idempotent_test_() ->
                     {ok, changed, #{}}
                 end}
             ]},
+            %% The lifecycle takes the in-transaction write guard on the locked
+            %% row before the member upsert.
             {workspace_guard, [
-                {'write_tx', 2, fun({workspace, WsId}, WriteFun) ->
+                {'ensure_writable_tx', 2, fun(fake_conn, {workspace, WsId}) ->
                     put(t_guard_locked, WsId),
-                    WriteFun(fake_conn)
+                    ok
                 end}
             ]}
         ],
@@ -1446,7 +1472,16 @@ join_by_code_guard_passthrough_test_() ->
                 {workspace_parent_allowed, 2, fun(_, _) -> true end}
             ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                %% Same contract as the real transaction: an abort_tx throw
+                %% rolls back and surfaces as {error, Reason}.
+                {'with_tx', 1, fun(Fun) ->
+                    try
+                        Fun(fake_conn)
+                    catch
+                        throw:{abort_tx, Reason} -> {error, Reason}
+                    end
+                end},
+                lifecycle_query_mock()
             ]},
             {workspace_invite_repo, [
                 {'find_active_by_code_tx', 2, fun(_, <<"ABCD2345">>) ->
@@ -1461,15 +1496,24 @@ join_by_code_guard_passthrough_test_() ->
                 {'find_by_id', 1, fun(?WS_ID) -> ws_row() end}
             ]},
             {workspace_member_repo, [
-                {'find', 3, fun(?WS_ID, ?OUTSIDER, _) -> #{} end}
+                member_scope_lock_mock(),
+                {'find', 3, fun(?WS_ID, ?OUTSIDER, _) -> #{} end},
+                {'upsert_active_tx', 5, fun(_Conn, _WsId, _Uid, _Role, _InvitedBy) ->
+                    case get(t_guard_mode) of
+                        role_conflict -> {ok, role_conflict, #{}};
+                        _ -> {ok, changed, #{}}
+                    end
+                end}
             ]},
+            %% The lifecycle takes the in-transaction write guard on the locked
+            %% row before the member upsert; its refusal aborts the transaction.
             {workspace_guard, [
-                {'write_tx', 2, fun({workspace, ?WS_ID}, _WriteFun) ->
+                {'ensure_writable_tx', 2, fun(fake_conn, {workspace, ?WS_ID}) ->
                     case get(t_guard_mode) of
                         archived ->
                             {error, {980, <<"工作区已归档，写操作被拒绝"/utf8>>}};
                         role_conflict ->
-                            {ok, role_conflict, #{}}
+                            ok
                     end
                 end}
             ]}

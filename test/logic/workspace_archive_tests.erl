@@ -215,12 +215,25 @@ archive_mocks(CurrStatus, Self) ->
         ]},
         {elib_pg, [
             {'with_tx', 1, tx_fun()},
+            %% A failed lifecycle attempt reconciles outside the transaction.
+            {'query', 2, fun(_Sql, _Params) -> {ok, []} end},
             {'one', 2, fun(<<"SELECT status FROM workspace", _/binary>>, _) ->
                 {ok, #{<<"status">> => ws_status_of(CurrStatus)}}
             end},
             {'query', 3, fun
                 (fake_conn, <<"SELECT status FROM workspace", _/binary>>, _) ->
                     {ok, [#{<<"status">> => ws_status_of(CurrStatus)}]};
+                %% workspace_journal_lifecycle:change/3 takes the workspace
+                %% row lock before the archive or restore transaction.
+                (fake_conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
+                    {ok, [#{<<"status">> => ws_status_of(CurrStatus)}]};
+                %% The deployment carries no Journal policy column.
+                (
+                    fake_conn,
+                    <<"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute", _/binary>>,
+                    []
+                ) ->
+                    {ok, [#{<<"installed">> => false}]};
                 %% 频道发布走 ensure_writable_tx_retryable（channel_ds:311）：
                 %% 14:35 双臂版 retryable 臂仍经 resolve_workspace_tx 查归属行，
                 %% 须在此应答 workspace scope 才能命中归档守卫
@@ -249,7 +262,11 @@ archive_mocks(CurrStatus, Self) ->
                             {ok, [#{<<"organization_id">> => null}]};
                         _ ->
                             {ok, []}
-                    end
+                    end;
+                %% Journal preparation around the status change: no owned
+                %% feed, no cut-over group and no reserved reminder.
+                (fake_conn, _Sql, _Params) ->
+                    {ok, []}
             end},
             {'execute', 3, fun(fake_conn, Sql, Params) ->
                 case Sql of
