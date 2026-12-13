@@ -20,11 +20,11 @@ cleanup(_) ->
     true = ets:delete_all_objects(msg_rate_muted),
     ok.
 
-%% 把 Uid 打到自动禁言态（超过 600 条/分钟阈值）
+%% 把 Uid 打到自动禁言态（超过 1200 条/分钟阈值）
 mute(Uid) ->
     lists:foreach(
         fun(_) -> msg_rate_logic:check_and_record(Uid) end,
-        lists:seq(1, 601)
+        lists:seq(1, 1201)
     ),
     true = msg_rate_logic:is_muted(Uid),
     ok.

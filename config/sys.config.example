@@ -17,8 +17,8 @@
 [
     {imboy, [
         %% 消息业务层每分钟告警和自动禁言阈值，独立于 WS msg_per_user。
-        {msg_rate_warn_threshold, 480},
-        {msg_rate_mute_threshold, 600},
+        {msg_rate_warn_threshold, 960},
+        {msg_rate_mute_threshold, 1200},
         %% Set only on a dedicated instance exclusively bound to one tenant.
         %% The same tenant binding scopes native-session leases and Journal C2C delivery.
         %% PG-authorized seconds (1..36000), capped by access-token expiry.
@@ -76,7 +76,7 @@
         {limiter_allow_empty_start, true},
         {limiter_ip_rates, #{
             passport_per_ip => {10, 60000},
-            api_per_ip => {60, 60000},
+            api_per_ip => {120, 60000},
             oidc_request => {100, 3600000}
         }},
         %, {cacertfile, "/ssl/dev.imboy.pub_chain.csr"}
@@ -765,26 +765,28 @@
             %% 扩展双窗：扩展=改存储结构（每 scope 多计数器），超残余范围。
             {refreshtoken_minute, 11, per_minute},
             {refreshtoken_second, 5, per_second},
-            {throttle_ws_minute, 120, per_minute},
-            {throttle_ws_second, 30, per_second},
+            %% 2026-12-13 PG30（属主指令）API/WS/msg 限流整体放宽（代码缺省
+            %% imboy_app/imboy_rate_limit 与本表同步改值）。
+            {throttle_ws_minute, 300, per_minute},
+            {throttle_ws_second, 60, per_second},
             % 3 秒 1次
             {three_second_once, 1, 3000},
             {per_hour_once, 1, per_hour},
             {per_minute_once, 1, per_minute},
             % 每用户每分钟 API 调用上限（活跃 IM 客户端列表/历史/离线分页
             % 一轮就是十几个请求，与启动缺省保持一致）
-            {api_per_user, 45000, per_minute},
+            {api_per_user, 90000, per_minute},
             % 每用户每秒 API 突发上限：与分钟桶串联，挡住固定分钟窗口
             % 边界处的请求突刺（中间件 throttle_middleware 双桶检查）
-            {api_per_user_burst, 4500, per_second},
+            {api_per_user_burst, 9000, per_second},
             % Widget 接入面：每 IP 每分钟请求上限（bootstrap/消息/SSE 共享；
             % 访客无 UID 恒按 IP；代码级缺省同值，CSB-03）
             {cs_widget_per_ip, 300, per_minute},
-            {webrtc_per_user, 960, per_minute},
+            {webrtc_per_user, 1920, per_minute},
             % 每用户每分钟消息发送上限
-            {msg_per_user, 600, per_minute},
+            {msg_per_user, 1200, per_minute},
             % WAL 设备回执使用独立预算，避免被消息发送或回放流量挤占。
-            {device_ack_per_user, 2400, per_minute},
+            {device_ack_per_user, 4800, per_minute},
             % 密钥上报：每用户每小时最多 200 次
             {e2ee_report_key, 200, per_hour},
             % 加密密钥备份：每用户每小时最多 200 次（put/delete 共享）
@@ -795,12 +797,12 @@
             {e2ee_decrypt_shard, 200, per_hour},
             % 设备间密钥转移：每用户每小时最多 200 次（create/accept/confirm/cancel 共享）
             {e2ee_transfer, 200, per_hour},
-            % OTK claim：每用户每分钟最多 30 次（claim_key + batch_claim 共享）
-            {olm_claim, 30, per_minute},
+            % OTK claim：每用户每分钟最多 60 次（claim_key + batch_claim 共享）
+            {olm_claim, 60, per_minute},
             %% E2EE-062 续：目标级抗耗尽。键是**被领取方**，防「换账号 / 换 request_id」
-            %% 抽干同一目标的 OTK 池。60/min 远高于真实新会话速率，又把 100 条池的抽空
+            %% 抽干同一目标的 OTK 池。120/min 远高于真实新会话速率，又把 100 条池的抽空
             %% 时间抬到分钟级，给客户端低水位补传留窗口。耗尽本身不拒服务（fallback 兜底）。
-            {olm_claim_target, 60, per_minute}
+            {olm_claim_target, 120, per_minute}
         ]}
     ]},
     %% sync 仅在 IMBOYENV=local 时进 DEPS（见 Makefile）：它会扫描源码自动

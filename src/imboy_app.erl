@@ -589,39 +589,39 @@ init_throttle_rates() ->
         end
     end,
     %% 每用户每分钟 API 调用上限（与 sys.config 保持一致）
-    ok = throttle:setup(api_per_user, RateFor(api_per_user, 45000, per_minute), per_minute),
+    ok = throttle:setup(api_per_user, RateFor(api_per_user, 90000, per_minute), per_minute),
     %% 每用户每秒 API 突发上限（与 sys.config 保持一致）：与分钟桶串联，
     %% 挡住固定分钟窗口边界处的请求突刺（throttle 分钟桶是整点清零的固定窗口）
-    BurstN = RateFor(api_per_user_burst, 4500, per_second),
+    BurstN = RateFor(api_per_user_burst, 9000, per_second),
     ok = throttle:setup(api_per_user_burst, BurstN, per_second),
     ok = throttle:setup(
-        throttle_ws_second, RateFor(throttle_ws_second, 30, per_second), per_second
+        throttle_ws_second, RateFor(throttle_ws_second, 60, per_second), per_second
     ),
     ok = throttle:setup(
-        throttle_ws_minute, RateFor(throttle_ws_minute, 120, per_minute), per_minute
+        throttle_ws_minute, RateFor(throttle_ws_minute, 300, per_minute), per_minute
     ),
     %% CSB-03：widget 接入面每 IP 每分钟限流（bootstrap/消息/SSE 共享；访客无
     %% UID 恒按 IP）。代码级缺省与 sys.config.example 同值，配置仅用于覆写。
-    ok = throttle:setup(cs_widget_per_ip, RateFor(cs_widget_per_ip, 30, per_minute), per_minute),
+    ok = throttle:setup(cs_widget_per_ip, RateFor(cs_widget_per_ip, 300, per_minute), per_minute),
     %% webrtc_* 信令独立高限额桶：ICE trickle 一次通话可发 8~20 条 candidate，
     %% 与普通消息共用额度可能丢弃 candidate 致公网通话间歇性失败
-    ok = throttle:setup(webrtc_per_user, RateFor(webrtc_per_user, 960, per_minute), per_minute),
+    ok = throttle:setup(webrtc_per_user, RateFor(webrtc_per_user, 1920, per_minute), per_minute),
     %% RT-P3-02（2026-08-27）：OTK claim 双层限流 scope 启动期兜底注册。
     %% 此前它们只存在于 sys.config——漏配即 rate_not_set 静默放行（scoped ERROR
     %% 日志是唯一信号），配置漂移会让 E2EE-062 抗耗尽门无声消失。给与
     %% sys.config.example 相同数值的代码级默认后，两个 scope 不可能未注册，
     %% 配置仅用于覆写速率。改动须同步 e2ee_throttle_scope_config_tests。
-    ok = throttle:setup(olm_claim, RateFor(olm_claim, 30, per_minute), per_minute),
-    ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 60, per_minute), per_minute),
+    ok = throttle:setup(olm_claim, RateFor(olm_claim, 60, per_minute), per_minute),
+    ok = throttle:setup(olm_claim_target, RateFor(olm_claim_target, 120, per_minute), per_minute),
     %% P17（2026-12-06）：WS 业务消息限流 scope 启动期兜底注册（RT-P3-02 同款）。
     %% 此前只存在于 sys.config——演练/裁剪配置漏掉该键即 rate_not_set：
     %% v2 业务帧路径静默放行（限流失效），legacy text/protobuf 路径回
-    %% service_unavailable 全拒。给与 sys.config.example 相同数值（600/min）
+    %% service_unavailable 全拒。给与 sys.config.example 相同数值（1200/min）
     %% 的代码级默认后，scope 不可能未注册，配置仅用于覆写速率。
     %% 改动须同步 e2ee_throttle_scope_config_tests。
-    ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 600, per_minute), per_minute),
+    ok = throttle:setup(msg_per_user, RateFor(msg_per_user, 1200, per_minute), per_minute),
     ok = throttle:setup(
-        device_ack_per_user, RateFor(device_ack_per_user, 2400, per_minute), per_minute
+        device_ack_per_user, RateFor(device_ack_per_user, 4800, per_minute), per_minute
     ),
     %% BE11 三桶（internal_read/write/sso）启动期装配：#119 把 internal 限流
     %% 改成「请求只检查现有 scope、缺桶不在请求中重建」，但 boot 半边漏落 —

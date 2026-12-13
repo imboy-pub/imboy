@@ -26,36 +26,36 @@ not_muted_test_() ->
         [?_assertEqual(false, msg_rate_logic:is_muted(2001))]
     end}.
 
-%% @doc 超过警告阈值（480 条/分钟）
+%% @doc 超过警告阈值（960 条/分钟）
 warning_threshold_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         Uid = 3001,
-        %% 发送 480 条消息，不触发警告
+        %% 发送 960 条消息，不触发警告
         lists:foreach(
             fun(_) ->
                 msg_rate_logic:check_and_record(Uid)
             end,
-            lists:seq(1, 479)
+            lists:seq(1, 959)
         ),
         ?assertEqual(ok, msg_rate_logic:check_and_record(Uid)),
-        %% 第 481 条应触发警告
+        %% 第 961 条应触发警告
         Result = msg_rate_logic:check_and_record(Uid),
-        [?_assertEqual({warning, 481}, Result)]
+        [?_assertEqual({warning, 961}, Result)]
     end}.
 
-%% @doc 超过禁言阈值（600 条/分钟）
+%% @doc 超过禁言阈值（1200 条/分钟）
 mute_threshold_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         Uid = 4001,
-        %% 发送 600 条消息
+        %% 发送 1200 条消息
         lists:foreach(
             fun(_) ->
                 msg_rate_logic:check_and_record(Uid)
             end,
-            lists:seq(1, 599)
+            lists:seq(1, 1199)
         ),
-        ?assertEqual({warning, 600}, msg_rate_logic:check_and_record(Uid)),
-        %% 第 601 条应触发禁言
+        ?assertEqual({warning, 1200}, msg_rate_logic:check_and_record(Uid)),
+        %% 第 1201 条应触发禁言
         Result = msg_rate_logic:check_and_record(Uid),
         [
             ?_assertEqual({error, muted}, Result),
@@ -67,12 +67,12 @@ mute_threshold_test_() ->
 muted_user_rejected_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         Uid = 5001,
-        %% 发送 601 条消息触发禁言
+        %% 发送 1201 条消息触发禁言
         lists:foreach(
             fun(_) ->
                 msg_rate_logic:check_and_record(Uid)
             end,
-            lists:seq(1, 601)
+            lists:seq(1, 1201)
         ),
         %% 后续消息应被拒绝
         Result = msg_rate_logic:check_and_record(Uid),
@@ -111,12 +111,12 @@ unmute_nonexistent_test_() ->
 window_reset_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         Uid = 8001,
-        %% 累积到超过警告阈值（481 条 → 第 481 条 warning）
+        %% 累积到超过警告阈值（961 条 → 第 961 条 warning）
         lists:foreach(
             fun(_) ->
                 msg_rate_logic:check_and_record(Uid)
             end,
-            lists:seq(1, 481)
+            lists:seq(1, 961)
         ),
         ?assertMatch({warning, _}, msg_rate_logic:check_and_record(Uid)),
         %% 窗口重置（定时器每分钟做同样的事）
