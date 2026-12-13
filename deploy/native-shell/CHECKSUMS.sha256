@@ -1,13 +1,13 @@
-4359bdcf9d73d0a8bee642c226ee99ac0b3033b5936b638b309c8905a82ae2f1  ./README.md
 ce439423d55fcb05f939f5a781cc59e677e70affa98c17f0b04ee589b41fecc5  ./admin-init.sh
 8ea4ae91706bd7938aaf0a6d8e369663d55b9c859a31c8df2c67ed10dd3bf6c7  ./backup.sh
 fe3ffcfd7e45850cba7bb4ca63c5585a643dd4549a212a355bcb1a0c551b2582  ./install.sh
 13e6c0b89a90423d4b07a7cd632f9dc71f451cb224d67ed61a799907f65d98e0  ./lib/common.sh
 f17db9ea07e080077abd04a603f8546172e4e9743a4ac7cc0f671032e05b822a  ./lib/maintenance.sh
-ef7096bdbd99d68890191d0e93f86261e33154706f53bac21f89ddd3eea8de99  ./lib/render.sh
+554a34d727ebffb0f78812d7461114aa877a93af84650245c74e29b15d20bb83  ./lib/render.sh
 aa3a1b92660aa1f8fee7020152b555262eb1291dd57d16968c06ea089a5b3d8c  ./lib/services.sh
 9aed91b7a6e7b4b3ec9516d47fbb1a0f803326e3ebcde4f706fd2b94de22e43d  ./metadata/IMBoy-LICENSE
 779152bc85f6fb766d274ebecd8be32e5b14537a7a23ca3bc55d980e045be446  ./metadata/release.env
+4359bdcf9d73d0a8bee642c226ee99ac0b3033b5936b638b309c8905a82ae2f1  ./README.md
 1e1b9e336f73048f3254c9303a0d36253701135b2059c3533109043e6f1dba34  ./renew-tls.sh
 cc36278acf98aac6c862b9ee59bad25ea1793bd9d267bde6bf8a3c46e465a5d4  ./restore.sh
 3fe42b3fce261ba9d889430e66a392096f29f0a734ab9faca6deaafc420e4eb2  ./templates/acceptance.tsv
@@ -22,7 +22,7 @@ b3e237c7e4b826aaf7b007459126648e95b9799479701d7bfc87460dafe39c5b  ./templates/si
 65997f184bc5a5be08f7b8d8074a681ea7f4b760222e3b6d57beca20943b77f6  ./templates/systemd/imboy-backend.service
 a438770ffa1b6deb4236babc3950c40b6e06ebd8874180c8d70a4e3b5042ca60  ./templates/systemd/imboy-garage.service
 0f1bac322ac76ab47bcdbf429f8951280083fff571b331cefc3e367edc1e58d5  ./templates/systemd/imboy-postgresql.service
-783c2f0fafd9d9da1fe233caca0131fcf0bd1664e6f13c5e74ad4b5f5281b9b0  ./tests/run.sh
+51423b353d7836ccccbeb3ce090b2e35eb8afdbac3446e31c08fe267be30ac52  ./tests/run.sh
 bc7b486dbd7f137c4ee80a0b3660f0eb91eec36ffd094ed2648b4d9756ecc292  ./tools/build-backend.sh
 ffb52fac911dde0efea0fdeeb09b6368839cc9ea917f5191ae959aed53d9e65e  ./tools/build-native-dependencies.sh
 9471264975f9e91790ebce6e507daffcf1de4c5278aabdff73f7b050e7b7e84c  ./tools/lib-host-packages.sh
