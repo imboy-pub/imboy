@@ -205,6 +205,10 @@ fixture(C) ->
         "CREATE TABLE customer_service_event(id bigint PRIMARY KEY,organization_id bigint,workspace_id bigint,session_id bigint,business_identity_id bigint,actor_user_id bigint,actor_kind text,action text CHECK(action <> 'reject'),detail jsonb);"
         "CREATE TABLE customer_service_read_cursor(id bigint,organization_id bigint,workspace_id bigint,session_id bigint,business_identity_id bigint,last_read_message_id bigint,created_at timestamptz,updated_at timestamptz,UNIQUE(organization_id,session_id,business_identity_id));"
         "CREATE TABLE enterprise_message(id bigint,organization_id bigint,workspace_id bigint,conversation_id bigint);"
+        %% CS WAL 切片后会话变更先经 cs_pg_journal_authority 探测 enterprise_conversation
+        %% 是否装了 journal_cs_owned 列（regclass 解析，表缺失即 42P01）；本夹具不带
+        %% 该列 ⇒ installed=false ⇒ 走未托管的既有事务路径。
+        "CREATE TABLE enterprise_conversation(id bigint,organization_id bigint,workspace_id bigint);"
     >>).
 
 value(C, Query) ->
