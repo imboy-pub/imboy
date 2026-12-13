@@ -624,7 +624,7 @@
     "../evidence/t7-group-snapshot-live.log",
     "../evidence/t7-group-snapshot-xref.log"
    ],
-   "activation": "Backend activate/3 用独立已提交 PG 读取校验围栏与期望 epoch；仅启用且专属租户可调用；Ra v8 以 PG 高水位+1 为会话起点，重试取原映射。内部控制操作仍未提供启用入口。",
+   "activation": "Backend msg_journal_c2g_cutover_logic:activate/3（2026-12-13 自 msg_journal_c2g_cutover_repo 上移到 logic 层以满足 Repo→Logic 分层门；repo 只保留 committed_fence/1 读取；imboy_ctl c2g cutover backfill 的 RPC 目标同步改为 logic）用独立已提交 PG 读取校验围栏与期望 epoch；仅专属租户可调用；Ra v8 以 PG 高水位+1 为会话起点，重试取原映射。内部控制操作仍未提供启用入口。",
    "activation_evidence": [
     "../evidence/t7-group-activate-backend-tests.log",
     "../evidence/t7-group-activate-ra-tests.log",
@@ -9856,7 +9856,7 @@
   "status": "BLOCKED_PG_ACTION_INGRESS_AND_RESTRICTED_C2C_GAP",
   "c2g_release_preflight": {
    "status": "BLOCKED_BACKFILL_AND_STARTUP_GATE_NOT_WIRED",
-   "existing": "msg_journal_c2g_cutover_repo:prepare_tx/3 and activate/3 are control primitives. prepare_tx freezes the committed PG high-water and member baseline under the group lock; activate reads the committed fence and establishes Ra ownership. The app manifest advertises journal_c2g_actions unconditionally.",
+   "existing": "msg_journal_c2g_cutover_repo:prepare_tx/3 and msg_journal_c2g_cutover_logic:activate/3 are control primitives (activate moved from the repo to the logic layer on 2026-12-13 for the Repo→Logic gate; the commands recorded in this block ran the repo entry point as it existed then). prepare_tx freezes the committed PG high-water and member baseline under the group lock; activate reads the committed fence and establishes Ra ownership. The app manifest advertises journal_c2g_actions unconditionally.",
    "gap": "The documented imboy c2g-backfill command and coverage readiness gate have no implementation reference in the checked src, scripts, deploy and test trees. The WAL switch scanner exits 0 but only checks env reads.",
    "isolation": "Read-only v30_qa inventory: 1 active group, 1 active plaintext non-channel group, 0 such groups without a PG cutover row. This one seeded group does not demonstrate automated preparation or Ra coverage.",
    "live_control_boundary": "Read-only isolated probe exit 0. The one seeded group's committed PG epoch 1 and high-water 0 matched live Ra partition_cutover; Ra tenant matched the configured dedicated tenant. PostgreSQL has_table_privilege verified v5_app_runtime can SELECT but cannot INSERT the group fence. Do not copy C2C ensure_fence's application-pool write pattern into C2G; the control path must commit with a privileged connection, then activate via Ra.",

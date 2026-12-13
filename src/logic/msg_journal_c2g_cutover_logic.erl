@@ -1,0 +1,139 @@
+-module(msg_journal_c2g_cutover_logic).
+-moduledoc "Group cutover activation orchestration over the committed PostgreSQL fence.".
+
+-export([activate/3]).
+
+%% The independent read intentionally cannot see an uncommitted preparation.
+%% This is a control-plane operation; there is no public HTTP activation route.
+-spec activate(pos_integer(), pos_integer(), pos_integer()) -> {ok, map()} | {error, term()}.
+activate(Gid, Epoch, Timeout) when
+    is_integer(Gid),
+    Gid > 0,
+    is_integer(Epoch),
+    Epoch > 0,
+    is_integer(Timeout),
+    Timeout > 0
+->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            activate_committed_fence(Gid, Epoch, Tenant, Timeout);
+        _ ->
+            {error, journal_group_cutover_unavailable}
+    end;
+activate(_, _, _) ->
+    {error, invalid_group_cutover}.
+
+activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
+    case msg_journal_c2g_cutover_repo:committed_fence(Gid) of
+        {ok, #{
+            <<"cutover_epoch">> := Epoch,
+            <<"pg_high_water_seq">> := HighWater,
+            <<"member_baseline">> := Encoded,
+            <<"workspace_scope">> := true,
+            <<"discussion_group">> := false
+        }} ->
+            case
+                group_parent_authority_logic:initialize_workspace(
+                    Gid,
+                    Epoch,
+                    Tenant,
+                    HighWater,
+                    msg_journal_c2g_cutover_repo:decode_baseline(Encoded),
+                    Timeout
+                )
+            of
+                {ok, Mapping} ->
+                    case
+                        msg_journal_c2g_cutover_repo:ensure_parent_moderation_roles(
+                            Tenant, Gid, Epoch, Timeout, workspace
+                        )
+                    of
+                        ok -> {ok, Mapping};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, #{
+            <<"cutover_epoch">> := Epoch,
+            <<"pg_high_water_seq">> := HighWater,
+            <<"member_baseline">> := Encoded,
+            <<"personal_scope">> := true,
+            <<"discussion_group">> := true
+        }} ->
+            case
+                group_parent_authority_logic:initialize_channel(
+                    Gid,
+                    Epoch,
+                    Tenant,
+                    HighWater,
+                    msg_journal_c2g_cutover_repo:decode_baseline(Encoded),
+                    Timeout
+                )
+            of
+                {ok, Mapping} ->
+                    case
+                        msg_journal_c2g_cutover_repo:ensure_parent_moderation_roles(
+                            Tenant, Gid, Epoch, Timeout, channel
+                        )
+                    of
+                        ok -> {ok, Mapping};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, #{<<"cutover_epoch">> := Epoch, <<"discussion_group">> := true}} ->
+            {error, group_channel_parent_authority_unavailable};
+        {ok, #{
+            <<"cutover_epoch">> := Epoch,
+            <<"pg_high_water_seq">> := HighWater,
+            <<"member_baseline">> := Encoded,
+            <<"personal_scope">> := PersonalScope,
+            <<"discussion_group">> := false
+        }} ->
+            Members = msg_journal_c2g_cutover_repo:decode_baseline(Encoded),
+            case
+                imboy_journal:activate_group_baseline(
+                    Gid, Tenant, Epoch, HighWater, Members, Timeout
+                )
+            of
+                {ok, {ok, Mapping}, _} ->
+                    bind_personal_scope(PersonalScope, Tenant, Gid, Epoch, Mapping, Timeout);
+                {ok, {error, Reason}, _} ->
+                    {error, Reason};
+                {timeout, _} ->
+                    {error, outcome_unknown};
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, Empty} when map_size(Empty) =:= 0 ->
+            {error, group_cutover_not_prepared};
+        {ok, _} ->
+            {error, cutover_epoch_conflict};
+        {error, _} = Error ->
+            Error
+    end.
+
+bind_personal_scope(false, _Tenant, _Gid, _Epoch, Mapping, _Timeout) ->
+    {ok, Mapping};
+bind_personal_scope(true, Tenant, Gid, Epoch, Mapping, Timeout) ->
+    case imboy_journal:record_personal_group_scope(Tenant, Gid, Epoch, Timeout) of
+        {ok, ok, _} ->
+            case
+                msg_journal_c2g_cutover_repo:bind_moderation_roles(
+                    Tenant, Gid, Epoch, Timeout, personal
+                )
+            of
+                ok -> {ok, Mapping};
+                {error, _} = Error -> Error
+            end;
+        {ok, {error, unsupported_command}, _} ->
+            {ok, Mapping};
+        {ok, {error, Reason}, _} ->
+            {error, Reason};
+        {timeout, _} ->
+            {error, outcome_unknown};
+        {error, _} = Error ->
+            Error
+    end.

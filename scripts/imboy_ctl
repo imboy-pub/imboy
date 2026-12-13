@@ -852,7 +852,7 @@ handle_c2g_cutover_group(Node, Args, Tenant, backfill, #{<<"group_id">> := Gid} 
             end
     end,
     #{<<"cutover_epoch">> := FenceEpoch} = Fence,
-    case do_rpc(Node, Args, msg_journal_c2g_cutover_repo, activate, [Gid, FenceEpoch, 5000]) of
+    case do_rpc(Node, Args, msg_journal_c2g_cutover_logic, activate, [Gid, FenceEpoch, 5000]) of
         {ok, _} -> check_c2g_cutover_group(Node, Args, Tenant, Fence);
         _ -> c2g_backfill_failed(Gid, activation_unverified)
     end.
