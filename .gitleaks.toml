@@ -74,6 +74,9 @@ regexes = [
     # Erlang 测试模块原子（generic-api-key 误报）：eb09_facts_probe 是
     # eb_tenant_handler_tests 的装配口径模块名，非密钥（CS-04 轮 A0）。
     '\beb09_facts_probe\b',
+    # pg30 账本证据日志路径键名（generic-api-key 误报）：rtc_live_journal_api_otp28/29
+    # 是 RTC Journal live API 探针日志的收据键名，非密钥（PG30 2026-12-13）。
+    '\brtc_live_journal_api_otp(28|29)\b',
 ]
 
 # 冻结源码哈希：仅限此清单路径和37个已审查的精确值同时匹配。
@@ -131,6 +134,9 @@ regexes = [
 
 # pg30 冻结候选源文件指纹：文件名含 auth 等关键词触发 generic-api-key 误报。
 # 同上先例：仅限此路径 + 精确已审查值同时匹配（condition=AND）。
+# 2026-12-13 追加 5 值：HEAD 既有账本指纹（文件→sha256 证据绑定表），
+# 整文件重排（缩进规整）后重入 staged diff 被扫描命中；均为 auth_middleware/
+# auth_ds/msg_journal_auth_lease/imboy_journal_wal_api_tests 源文件哈希。
 [[rules.allowlists]]
 description = "pg30-status.json 冻结候选源码 SHA256 指纹 / frozen candidate source fingerprints"
 condition = "AND"
@@ -140,6 +146,11 @@ regexes = [
     '''^077ad147334bc90ceccb1d1222d16e6b09d25017ae01147313bb16089ff4820e$''',
     '''^6c5d0e7933301e5769d586d902332f743fc03d50eedc44e17d9ee55bc2bf0492$''',
     '''^69dae999f4e3b6071595ecfdd3dddb2289c7f13cb1a92a5546b265a4852aed70$''',
+    '''^dd5b61d36ecc3e6f680708a838a0c73e23937157dd7c31f488e1dbe201370624$''',
+    '''^df25a557c1d6e2a40bf0fe20d4635c451c69a9bb4c6edd00ba6fb53d9e0e200a$''',
+    '''^fb312e160f0ae2f2d780e1c36d15f5e394b908030ea97fc88c71449e4175f036$''',
+    '''^3bd4ab693b138cea36cb589f30013936c08f278c3dc968c48ba6e85acf7c0a5a$''',
+    '''^9c61a5fd19eeb340265788d85a8cb4aebb49d1c0870e1bcfbf38579756d3dcee$''',
 ]
 
 # ---------------------------------------------------------------------------
