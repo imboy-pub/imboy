@@ -22,7 +22,7 @@ b3e237c7e4b826aaf7b007459126648e95b9799479701d7bfc87460dafe39c5b  ./templates/si
 65997f184bc5a5be08f7b8d8074a681ea7f4b760222e3b6d57beca20943b77f6  ./templates/systemd/imboy-backend.service
 a438770ffa1b6deb4236babc3950c40b6e06ebd8874180c8d70a4e3b5042ca60  ./templates/systemd/imboy-garage.service
 0f1bac322ac76ab47bcdbf429f8951280083fff571b331cefc3e367edc1e58d5  ./templates/systemd/imboy-postgresql.service
-b4667749d12d65ba4c47fde68d8f3c6b37eb81e56f851d22fe6c2f1d647fab02  ./tests/run.sh
+783c2f0fafd9d9da1fe233caca0131fcf0bd1664e6f13c5e74ad4b5f5281b9b0  ./tests/run.sh
 bc7b486dbd7f137c4ee80a0b3660f0eb91eec36ffd094ed2648b4d9756ecc292  ./tools/build-backend.sh
 ffb52fac911dde0efea0fdeeb09b6368839cc9ea917f5191ae959aed53d9e65e  ./tools/build-native-dependencies.sh
 9471264975f9e91790ebce6e507daffcf1de4c5278aabdff73f7b050e7b7e84c  ./tools/lib-host-packages.sh
