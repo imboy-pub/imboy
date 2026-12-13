@@ -300,6 +300,27 @@ imboy_native_base_config() {
 
 [
     {imboy, [
+        %% 消息业务层每分钟告警和自动禁言阈值，独立于 WS msg_per_user。
+        {msg_rate_warn_threshold, 960},
+        {msg_rate_mute_threshold, 1200},
+        %% Set only on a dedicated instance exclusively bound to one tenant.
+        %% The same tenant binding scopes native-session leases and Journal C2C delivery.
+        %% PG-authorized seconds (1..36000), capped by access-token expiry.
+        {journal_lease_ttl_seconds, 1800},
+        %% 实验性单聊 RTC Journal 路径。启用时入房请求必须通过客户端 HMAC。
+        %% 由部署注入签名密钥，键为 {Pkg, ClientOS, SignKeyVersion}，值为至少 32 字节 binary。
+        {journal_rtc_http_signing_keys, #{}},
+        %% Provision native signing keys on every node that must accept HTTP/WS without PostgreSQL.
+        %% {Package, ClientOS, KeyVersion} => binary key (minimum 32 bytes); rotate with a new version.
+        {journal_native_http_signing_keys, #{}},
+        {projector_callback, msg_journal_c2c_projector_callback},
+        {projector_poll_interval_ms, 1000},
+        {projector_max_poll_interval_ms, 30000},
+        %% Journal operation and C2C PostgreSQL batch budget. PG row locks
+        %% use at most half the batch budget so an ordinary timeout can roll back.
+        {projector_timeout_ms, 5000},
+        {projector_batch_size, 100},
+        {projector_max_partitions_per_poll, 8},
         %% ====================================================================
         %% SECTION A — 网络与服务端口
         %% Section A — Networking & service ports
@@ -1165,6 +1186,8 @@ imboy_native_base_config() {
             %% R18：日程提醒派发（每分钟扫 pending；claim CAS 幂等，多 worker 安全）
             {group_schedule_remind, "* * * * *",
                 {group_schedule_logic, process_reminders, []}},
+            {journal_reminder_recovery, "* * * * *", {msg_journal_s2c_notice, recover_reminder_holds, []}},
+            {journal_reminder_register, "* * * * *", {msg_journal_s2c_notice, register_scheduled_reminders, []}},
             %% G3/Q09：推送过期 token 定期清理。把超过 N 天未更新的不活跃
             %% token 行翻转为 status=0（不物理删除），补齐 cleanup_inactive_tokens
             %% 的生产挂载点（此前仅 provider 404/410/1003 被动下线）。
