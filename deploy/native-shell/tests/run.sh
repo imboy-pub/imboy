@@ -138,7 +138,9 @@ render_repeat)
     for f in sys.config vm.args backend.env; do cmp "$T/a/$f" "$T/b/$f"; [[ $(stat -c %a "$T/a/$f") == 600 ]]; done
     ;;
 render_contract)
-    setup_render; render_backend_config "$T/release" "$T/out"
+    setup_render
+    cmp <(imboy_native_base_config) "$ROOT/../../config/sys.config.example"
+    render_backend_config "$T/release" "$T/out"
     grep -q 'IMBOY_WS_URL=wss://api.delivery.test/api/v1/ws' "$T/out/backend.env"
     grep -q '^HTTP_PORT=9800$' "$T/out/backend.env"
     grep -q '^IMBOY_GARAGE_PUBLIC_ENDPOINT=https://s3.delivery.test$' "$T/out/backend.env"
