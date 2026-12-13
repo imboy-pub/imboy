@@ -360,7 +360,12 @@ list_widget_installations_page(OrgId, AfterId, Limit) ->
 
 -spec revoke_widget_installation(integer(), integer(), integer()) -> ok | {error, term()}.
 revoke_widget_installation(OrgId, InstallationId, At) ->
-    update_exactly_one(?SQL_REVOKE_INSTALLATION, [OrgId, InstallationId, At]).
+    cs_pg_journal_widget_installation:revoke(
+        OrgId,
+        InstallationId,
+        ?SQL_REVOKE_INSTALLATION,
+        [OrgId, InstallationId, At]
+    ).
 
 -spec update_widget_installation(integer(), integer(), integer(), map()) ->
     {ok, map()} | {error, term()}.
@@ -495,7 +500,13 @@ touch_widget_bootstrap_token(OrgId, InstallationId, TokenId, At) ->
 -spec revoke_widget_bootstrap_token(integer(), integer(), integer(), integer()) ->
     ok | {error, term()}.
 revoke_widget_bootstrap_token(OrgId, InstallationId, TokenId, At) ->
-    update_exactly_one(?SQL_REVOKE_BOOTSTRAP_TOKEN, [OrgId, InstallationId, TokenId, At]).
+    cs_pg_journal_widget_token:revoke(
+        OrgId,
+        InstallationId,
+        TokenId,
+        ?SQL_REVOKE_BOOTSTRAP_TOKEN,
+        [OrgId, InstallationId, TokenId, At]
+    ).
 
 %% ===================================================================
 %% widget JTI nonce（重放防护；DB 唯一裁决）

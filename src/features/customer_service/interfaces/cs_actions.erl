@@ -834,7 +834,10 @@ table(widget) ->
                     {<<"GET">>, widget_history_after,
                         [
                             {installation_id, tsid, required},
+                            {history_mode, binary, optional},
                             {after_id, tsid, optional},
+                            {after_seq, int, optional},
+                            {through_seq, int, optional},
                             {limit, int, optional}
                         ],
                         [{id, session_id}]},

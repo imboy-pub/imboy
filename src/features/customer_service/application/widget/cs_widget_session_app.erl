@@ -26,6 +26,8 @@
     list_sessions/2,
     history_after/2,
     visitor_message/2,
+    widget_history_after/2,
+    widget_visitor_message/2,
     rate/2,
     asset_presign/2,
     asset_confirm/2,
@@ -34,6 +36,170 @@
     %% BE-S01b：访客附件内容代理
     asset_content/2
 ]).
+
+-spec widget_history_after(integer(), map()) -> term().
+widget_history_after(
+    OrgId,
+    #{
+        history_mode := <<"discover">>,
+        installation_id := Installation,
+        session_id := Session,
+        secret := Secret
+    } = Params
+) ->
+    case maps:with([after_id, after_seq, through_seq, limit], Params) of
+        Empty when map_size(Empty) =:= 0 ->
+            discover_widget_history(OrgId, Installation, Session, Secret, Params);
+        _ ->
+            {error, {invalid_param, history_mode}}
+    end;
+widget_history_after(
+    OrgId,
+    #{
+        history_mode := <<"recover">>,
+        installation_id := Installation,
+        session_id := Session,
+        secret := Secret,
+        after_seq := _,
+        through_seq := _
+    } = Params
+) when not is_map_key(after_id, Params) ->
+    Cursor = (maps:with([after_seq, through_seq], Params))#{limit => maps:get(limit, Params, 64)},
+    msg_journal_cs_history_splice:read({widget, OrgId, Installation, Session, Secret}, Cursor);
+widget_history_after(_, #{history_mode := _}) ->
+    {error, {invalid_param, history_mode}};
+widget_history_after(
+    OrgId,
+    #{installation_id := InstallationId, secret := Secret, session_id := SessionId} = Params
+) when
+    is_integer(InstallationId), is_binary(Secret), is_integer(SessionId), is_map(Params)
+->
+    case
+        {
+            msg_journal_cs_widget_send:route(SessionId),
+            maps:is_key(after_id, Params),
+            maps:is_key(after_seq, Params) orelse maps:is_key(through_seq, Params)
+        }
+    of
+        {wal, false, true} ->
+            Cursor = #{
+                after_seq => maps:get(after_seq, Params, 0),
+                through_seq => maps:get(through_seq, Params, latest),
+                limit => maps:get(limit, Params, 64)
+            },
+            msg_journal_cs_widget_replay:page(OrgId, InstallationId, SessionId, Secret, Cursor);
+        {wal, _, _} ->
+            {error, {invalid_param, after_seq}};
+        {pg, _, false} ->
+            widget_pg_history(Params);
+        {pg, _, true} ->
+            {error, {invalid_param, after_seq}};
+        {unavailable, _, _} ->
+            {error, cs_journal_unavailable}
+    end;
+widget_history_after(_OrgId, Params) when is_map(Params) ->
+    {error, {invalid_argument, widget_history_after}};
+widget_history_after(OrgId, _Params) ->
+    {error, {invalid_argument, {organization_id, OrgId}}}.
+
+discover_widget_history(Org, Installation, Session, Secret, Params) ->
+    case msg_journal_cs_widget_send:route(Session) of
+        wal ->
+            %% A zero-width page checks the current token and fences in Ra
+            %% without reading any event or depending on the retained floor.
+            Cursor = #{after_seq => 0, through_seq => 0, limit => 1},
+            case msg_journal_cs_widget_replay:page(Org, Installation, Session, Secret, Cursor) of
+                {ok, _} -> {ok, #{history_mode => <<"wal">>, cursor => <<"after_seq">>}};
+                {error, _} = Error -> Error
+            end;
+        pg ->
+            widget_pg_history_call(Params, fun canonical_history_mode/2);
+        unavailable ->
+            {error, cs_journal_unavailable}
+    end.
+
+canonical_history_mode(Org, Params) ->
+    case cs_widget_session_app:visitor_session_scope(Org, Params) of
+        {ok, _} -> {ok, #{history_mode => <<"canonical">>, cursor => <<"after_id">>}};
+        {error, _} = Error -> Error
+    end.
+
+widget_pg_history(Params) ->
+    widget_pg_history_call(Params, fun cs_widget_session_app:history_after/2).
+
+widget_pg_history_call(Params, History) ->
+    case cs_widget_support:derive_org_by_token(Params) of
+        {ok, OrgId} ->
+            case cs_widget_env:merge_visitor(OrgId, Params) of
+                {ok, Merged} -> History(OrgId, Merged);
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+-spec widget_visitor_message(integer(), map()) -> term().
+widget_visitor_message(
+    OrgId,
+    #{
+        installation_id := InstallationId,
+        secret := Secret,
+        session_id := SessionId,
+        client_msg_id := ClientMsgId
+    } = Params
+) when
+    is_integer(InstallationId),
+    is_binary(Secret),
+    is_integer(SessionId),
+    is_binary(ClientMsgId),
+    is_map(Params)
+->
+    case maps:get(body, Params, undefined) of
+        Body when is_binary(Body); Body =:= undefined ->
+            case msg_journal_cs_widget_send:route(SessionId) of
+                wal ->
+                    widget_journal_message(
+                        OrgId, InstallationId, SessionId, Secret, ClientMsgId, Body, Params
+                    );
+                pg ->
+                    widget_pg_message(Params);
+                unavailable ->
+                    {error, cs_journal_unavailable}
+            end;
+        _Other ->
+            {error, {invalid_argument, widget_visitor_message}}
+    end;
+widget_visitor_message(_OrgId, Params) when is_map(Params) ->
+    {error, {invalid_argument, widget_visitor_message}};
+widget_visitor_message(OrgId, _Params) ->
+    {error, {invalid_argument, {organization_id, OrgId}}}.
+
+widget_pg_message(Params) ->
+    case cs_widget_support:derive_org_by_token(Params) of
+        {ok, OrgId} ->
+            case cs_widget_env:merge_visitor(OrgId, Params) of
+                {ok, Merged} -> cs_widget_session_app:visitor_message(OrgId, Merged);
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+widget_journal_message(Org, Installation, Session, Secret, Client, Body, Params) ->
+    Input = #{client_msg_id => Client, body => Body, asset_ids => maps:get(asset_ids, Params, [])},
+    case msg_journal_cs_widget_send:send(Org, Installation, Session, Secret, Input) of
+        {ok, #{message_id := Id, accepted_at_ms := Stamp, partition_seq := Seq}} ->
+            {ok, #{
+                id => Id,
+                client_msg_id => Client,
+                body => Body,
+                sender_type => <<"contact">>,
+                created_at => Stamp div 1000,
+                partition_seq => Seq
+            }};
+        {error, _} = Error ->
+            Error
+    end.
 
 %% ===================================================================
 %% 访客开会话（服务端派生 Org/Workspace/contact/conversation）

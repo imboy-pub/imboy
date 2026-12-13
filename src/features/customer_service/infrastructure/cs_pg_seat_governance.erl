@@ -51,6 +51,11 @@ operate(Conn, OrgId, update, P) ->
     %% Same org lock order as capacity-checked creation, before locking a seat.
     _ = must(elib_pg:query(Conn, <<"SELECT pg_advisory_xact_lock($1::bigint)">>, [OrgId])),
     IdentityId = maps:get(business_identity_id, P),
+    ok =
+        case cs_pg_journal_seat_authority:lock_tx(Conn, OrgId, IdentityId) of
+            ok -> ok;
+            {error, Reason} -> rollback(cs_pg_common:normalize_error(Reason))
+        end,
     Before = seat(Conn, OrgId, IdentityId, <<" FOR UPDATE">>),
     case maps:get(version, Before) =:= maps:get(expected_version, P) of
         false ->

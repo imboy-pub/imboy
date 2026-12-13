@@ -621,4 +621,9 @@
 %% Only the canonical fallback uses this new optional port capability.
 -callback observe_response_in(term(), integer(), integer(), integer(), unknown | pos_integer()) ->
     ok | {error, term()}.
--optional_callbacks([observe_response_in/5]).
+-callback prepare_journal_seat_authority_tx(term(), integer(), integer()) -> ok | {error, term()}.
+-callback with_journal_policy_insert(integer(), integer(), term(), term(), term(), fun((pid()) -> T)) ->
+    T | {error, term()}.
+-optional_callbacks([
+    observe_response_in/5, prepare_journal_seat_authority_tx/3, with_journal_policy_insert/6
+]).

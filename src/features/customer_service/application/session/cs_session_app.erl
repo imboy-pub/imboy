@@ -38,6 +38,8 @@
     seat_session_page/2,
     %% CS-BE-07：按需统计
     observe_response_in/5,
+    prepare_journal_seat_authority_tx/3,
+    with_journal_policy_insert/6,
     session_stats/2
 ]).
 
@@ -1558,6 +1560,16 @@ conversation_assignee(Org, #{workspace_id := Ws, conversation_id := Conv} = Para
             {error, _} = Err ->
                 Err
         end
+    end).
+
+prepare_journal_seat_authority_tx(Conn, Org, Identity) ->
+    cs_app_support:with_store(#{}, fun(Store) ->
+        Store:prepare_journal_seat_authority_tx(Conn, Org, Identity)
+    end).
+
+with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert) ->
+    cs_app_support:with_store(#{}, fun(Store) ->
+        Store:with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert)
     end).
 
 %% Canonical fallback covers all production message entry points without guessing sender.

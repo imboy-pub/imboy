@@ -259,7 +259,13 @@ list_visit_tokens_page(OrgId, AfterId, Limit) ->
 
 -spec revoke_visit_token(integer(), integer(), integer()) -> ok | {error, term()}.
 revoke_visit_token(OrgId, TokenId, At) ->
-    revoke(?SQL_REVOKE_VISIT_TOKEN, [OrgId, TokenId, At]).
+    cs_pg_journal_widget_token:revoke(
+        OrgId,
+        undefined,
+        TokenId,
+        ?SQL_REVOKE_VISIT_TOKEN,
+        [OrgId, TokenId, At]
+    ).
 
 %% ===================================================================
 %% 内部辅助

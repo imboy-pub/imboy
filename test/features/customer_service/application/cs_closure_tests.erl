@@ -8,7 +8,8 @@
 %%%        a) customer_service 自己的模块；或
 %%%        b) `cs_ports:external_reference_whitelist()`（当前仅
 %%%          `enterprise_business_facade`，EB-D08 / A03 的唯一跨 Feature 入口）；或
-%%%        c) OTP / core lib 白名单（`otp_lib_whitelist/0`）。
+%%%        c) OTP / core lib 白名单（`otp_lib_whitelist/0`）；或
+%%%        d) 当前调用模块明确获准使用的 WAL 接口。
 %%%      任何 `eb_*` 内层模块（application/infrastructure）出现在客服代码里
 %%%      都会因不在白名单而变红——消息/客户/附件不得绕过 facade（A03）。
 %%%   2. **负向对照**：把白名单判定用在故意越界的样例上必须判红（判定有牙齿）。
@@ -36,8 +37,60 @@ all_remote_calls_within_whitelist_test() ->
     Refs = lists:usort(lists:append([remote_calls_in_module(M) || M <- Modules])),
     ?assert(length(Refs) > 0),
     Allowed = allowed_modules(Modules),
-    Offenders = [R || R <- Refs, not lists:member(R, Allowed)],
+    Offenders = [
+        {Module, Ref}
+     || Module <- Modules,
+        Ref <- remote_calls_in_module(Module),
+        not allowed_reference(Module, Ref, Allowed)
+    ],
     ?assertEqual([], Offenders).
+
+allowed_reference(Module, Ref, Allowed) ->
+    lists:member(Ref, Allowed) orelse lists:member(Ref, wal_adapter_dependencies(Module)).
+
+%% Retention, authority and replay have separate consumers. Keep each dependency
+%% scoped to its caller so adding a WAL call elsewhere requires a contract review.
+wal_adapter_dependencies(cs_http) ->
+    [msg_journal_cs_history_http];
+wal_adapter_dependencies(cs_widget_session_app) ->
+    [msg_journal_cs_history_splice, msg_journal_cs_widget_replay, msg_journal_cs_widget_send];
+wal_adapter_dependencies(cs_pg_journal_authority) ->
+    [imboy_journal, msg_journal_cs_conversation_revision, msg_journal_projector];
+wal_adapter_dependencies(cs_pg_journal_history) ->
+    [elib_pg_deadline, imboy_dependency_guard];
+wal_adapter_dependencies(cs_pg_journal_legacy_inventory) ->
+    [imboy_journal, msg_journal_cs_accepted_event, msg_journal_cs_conversation_revision];
+wal_adapter_dependencies(cs_pg_journal_response_baseline) ->
+    [
+        imboy_journal,
+        journal_revision_guard,
+        journal_revision_repo,
+        msg_journal_cs_conversation_revision,
+        msg_journal_cs_send_authority
+    ];
+wal_adapter_dependencies(cs_pg_journal_policy) ->
+    [journal_revision_guard, journal_revision_repo];
+wal_adapter_dependencies(cs_pg_journal_seat_authority) ->
+    [journal_revision_guard, journal_revision_repo];
+wal_adapter_dependencies(cs_pg_journal_widget_default) ->
+    [journal_revision_guard, journal_revision_repo];
+wal_adapter_dependencies(cs_pg_journal_widget_installation) ->
+    [journal_revision_guard, msg_journal_cs_widget_authority];
+wal_adapter_dependencies(cs_pg_journal_widget_session) ->
+    [journal_revision_guard, msg_journal_cs_conversation_revision, msg_journal_cs_widget_authority];
+wal_adapter_dependencies(cs_pg_journal_widget_token) ->
+    [journal_revision_guard, msg_journal_cs_widget_authority];
+wal_adapter_dependencies(cs_pg_journal_workspace) ->
+    [journal_revision_guard];
+wal_adapter_dependencies(_) ->
+    [].
+
+wal_dependency_remains_scoped_to_its_caller_test() ->
+    Allowed = allowed_modules(cs_modules()),
+    ?assert(allowed_reference(cs_widget_session_app, msg_journal_cs_widget_send, Allowed)),
+    ?assertNot(allowed_reference(?FACADE_MOD, msg_journal_cs_widget_send, Allowed)),
+    ?assertNot(allowed_reference(cs_pg_journal_policy, eb_pg_store, Allowed)),
+    ?assertNot(allowed_reference(cs_pg_journal_widget_token, meck, Allowed)).
 
 %% 负向对照 1：引用 eb 内层模块必须判红（A03 的牙齿）
 eb_inner_module_reference_is_flagged_test() ->
@@ -219,6 +272,8 @@ otp_lib_whitelist() ->
         %% CS-BE-07：统计窗口换算（date ↔ UTC epoch 秒、日历日校验）——
         %% OTP stdlib 纯时间函数，非跨 Feature 依赖。
         calendar,
+        application,
+        ordsets,
         %% R3-FR5 跑绿补录：cs_message_preview 降级口径的 warning 走 OTP
         %% logger（结构化 report，无跨 Feature 依赖）；cs 域首个合法用户。
         logger
@@ -244,7 +299,7 @@ module_source_rel(Mod) ->
     end.
 
 calls_in_source(Source) when is_binary(Source) ->
-    Code = strip_comments(Source),
+    Code = strip_test_sections(strip_comments(Source)),
     case
         re:run(Code, "\\b([a-z][a-z0-9_]*):[a-z_][a-z0-9_]*\\s*\\(", [
             global, {capture, [1], binary}
@@ -255,6 +310,32 @@ calls_in_source(Source) when is_binary(Source) ->
         nomatch ->
             []
     end.
+
+%% In-module EUnit fixtures sit under a trailing -ifdef(TEST). A TEST block
+%% with an else or nested directive stays visible to keep production calls checked.
+strip_test_sections(Source) ->
+    re:replace(
+        Source,
+        <<"^-ifdef\\(TEST\\)\\.[^\\n]*\\n(?:(?!^-(?:if|else|elif|endif))[\\s\\S])*?^-endif\\.">>,
+        <<>>,
+        [global, multiline, {return, binary}]
+    ).
+
+strip_test_sections_keep_production_calls_test() ->
+    Source = <<
+        "f() -> journal_revision_guard:reconcile(key, snapshot).\n"
+        "-ifdef(TEST).\n"
+        "check() -> meck:num_calls(example, operation, 1).\n"
+        "-endif.\n"
+        "g() -> eb_pg_store:latest_policy(1, 2, data).\n"
+    >>,
+    ?assertEqual([eb_pg_store, journal_revision_guard], calls_in_source(Source)),
+    ?assertEqual(
+        [eb_pg_store, meck],
+        calls_in_source(
+            <<"-ifdef(TEST).\nf() -> meck:x().\n-else.\nf() -> eb_pg_store:x().\n-endif.">>
+        )
+    ).
 
 strip_comments(Source) ->
     Lines = binary:split(Source, <<"\n">>, [global]),

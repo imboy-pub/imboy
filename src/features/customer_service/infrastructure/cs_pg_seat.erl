@@ -265,27 +265,26 @@
     " RETURNING id"
 >>).
 
-%% BE-S01b（sse-event-contract）：游标作用域裁决——按 id 全局唯一读
+%% SSE 游标在各工作区有序、全局唯一，独立于不可变的事件主键。
 %% (organization_id, workspace_id)，跨租户/跨 Workspace 游标由此逐字比对。
 -define(SQL_FETCH_EVENT_SCOPE, <<
-    "SELECT organization_id, workspace_id FROM customer_service_event WHERE id = $1"
+    "SELECT organization_id, workspace_id FROM customer_service_event WHERE stream_pos = $1"
 >>).
 
-%% BE-S01b：SSE 键集读页（迁移 135 的 i_cse_org_ws_id 唯一入口；升序 = 乱序
-%% 不产生；`id > $3` = 不重）。同语句绑定 (Org, Workspace)。
+%% SSE 的行 id 投影为协议游标；审计、消息和资源标识保留原值。
 -define(SQL_LIST_EVENTS_PAGE, <<
-    "SELECT id, organization_id, workspace_id, session_id, business_identity_id,"
+    "SELECT stream_pos AS id, organization_id, workspace_id, session_id, business_identity_id,"
     "       actor_kind, action, detail,"
     "       extract(epoch from created_at)::bigint AS created_at"
     "  FROM customer_service_event"
-    " WHERE organization_id = $1 AND workspace_id = $2 AND id > $3"
-    " ORDER BY id ASC"
+    " WHERE organization_id = $1 AND workspace_id = $2 AND stream_pos > $3"
+    " ORDER BY stream_pos ASC"
     " LIMIT $4"
 >>).
 
 %% BE-S01b：当前水位（resync 后从这里继续，不重放历史）。
 -define(SQL_EVENT_WATERMARK, <<
-    "SELECT COALESCE(max(id), 0) AS watermark FROM customer_service_event"
+    "SELECT COALESCE(max(stream_pos), 0) AS watermark FROM customer_service_event"
     " WHERE organization_id = $1 AND workspace_id = $2"
 >>).
 
@@ -559,6 +558,7 @@ is_seat_enabled(Conn, OrgId, IdentityId) ->
     end.
 
 do_set_enabled(Conn, OrgId, IdentityId, Enabled, At) ->
+    ok = prepare_seat_change(Conn, OrgId, IdentityId),
     case elib_pg:execute(Conn, ?SQL_SET_ENABLED, [OrgId, IdentityId, Enabled, At]) of
         {ok, 1} -> fetch_seat_in(Conn, OrgId, IdentityId);
         {ok, 0} -> throw({rollback, {error, not_found}});
@@ -567,6 +567,7 @@ do_set_enabled(Conn, OrgId, IdentityId, Enabled, At) ->
 
 %% 事务内 INSERT（create_seat_limit_tx 用；形状同池化 insert_seat）。
 insert_seat_in(Conn, OrgId, IdentityId, Enabled, MaxConcurrent, CreatedBy) ->
+    ok = prepare_seat_change(Conn, OrgId, IdentityId),
     Params = [OrgId, IdentityId, Enabled, MaxConcurrent, cs_pg_common:nullify(CreatedBy)],
     case elib_pg:execute(Conn, ?SQL_INSERT_SEAT, Params) of
         {ok, 1} -> fetch_seat_in(Conn, OrgId, IdentityId);
@@ -601,17 +602,22 @@ fetch_identity_function(OrgId, IdentityId) ->
 -spec insert_seat(integer(), map()) -> {ok, map()} | {error, term()}.
 insert_seat(OrgId, Seat) when is_map(Seat) ->
     IdentityId = maps:get(business_identity_id, Seat),
-    Params = [
-        OrgId,
-        IdentityId,
-        maps:get(enabled, Seat, true),
-        maps:get(max_concurrent, Seat, 1),
-        cs_pg_common:nullify(maps:get(created_by_user_id, Seat, undefined))
-    ],
-    case elib_pg:execute(?SQL_INSERT_SEAT, Params) of
-        {ok, 1} -> fetch_seat(OrgId, IdentityId);
-        {ok, 0} -> {error, no_row};
-        {error, Reason} -> {error, cs_pg_common:normalize_error(Reason)}
+    case
+        undo_rollback(
+            elib_pg:with_tx(fun(Conn) ->
+                insert_seat_in(
+                    Conn,
+                    OrgId,
+                    IdentityId,
+                    maps:get(enabled, Seat, true),
+                    maps:get(max_concurrent, Seat, 1),
+                    maps:get(created_by_user_id, Seat, undefined)
+                )
+            end)
+        )
+    of
+        {error, insert_failed} -> {error, no_row};
+        Result -> Result
     end;
 insert_seat(_OrgId, _Seat) ->
     {error, invalid_seat}.
@@ -689,12 +695,11 @@ list_all_seats_page(OrgFilter, AfterId, Limit) ->
 
 -spec set_seat_enabled(integer(), integer(), boolean(), integer()) -> {ok, map()} | {error, term()}.
 set_seat_enabled(OrgId, IdentityId, Enabled, At) ->
-    Params = [OrgId, IdentityId, Enabled, At],
-    case elib_pg:execute(?SQL_SET_ENABLED, Params) of
-        {ok, 1} -> fetch_seat(OrgId, IdentityId);
-        {ok, 0} -> {error, not_found};
-        {error, Reason} -> {error, cs_pg_common:normalize_error(Reason)}
-    end.
+    undo_rollback(
+        elib_pg:with_tx(fun(Conn) ->
+            do_set_enabled(Conn, OrgId, IdentityId, Enabled, At)
+        end)
+    ).
 
 %% ===================================================================
 %% BE-S01a：坐席上下文聚合 / 转接目标（主体自身作用域 + 最小投影）
@@ -773,7 +778,7 @@ insert_event_in(_Conn, OrgId, _Event) ->
 %% BE-S01b：SSE 事件读取（游标裁决 / 键集读页 / 水位）
 %% ===================================================================
 
-%% @doc 按事件 id 读作用域（sse-event-contract 游标裁决的数据面）：
+%% @doc 按流游标读作用域（sse-event-contract 游标裁决的数据面）：
 %% 行存在 ⇒ `{ok, #{organization_id, workspace_id}}`（调用方逐字比对）；
 %% 不存在 ⇒ `{error, not_found}`（游标缺失/超窗 ⇒ resync 面）。
 -spec fetch_event_scope(integer(), integer()) ->
@@ -784,7 +789,7 @@ fetch_event_scope(OrgId, EventId) when is_integer(OrgId), is_integer(EventId) ->
 fetch_event_scope(OrgId, _EventId) ->
     {error, {invalid_organization_id, OrgId}}.
 
-%% @doc SSE 补偿/轮询读页（键集下推，升序 = 乱序不产生，`id >` = 不重）。
+%% @doc SSE 按工作区流位置升序补偿读取。
 %% 行键投影与 append_event 写入面同源；detail 归一为 map（jsonb 读出 binary）。
 -spec list_events_page(integer(), integer(), non_neg_integer(), pos_integer()) ->
     {ok, [map()]} | {error, term()}.
@@ -956,6 +961,7 @@ insert_assignment_in(Conn, OrgId, Provision, IdentityId) ->
     end.
 
 upsert_seat_in(Conn, OrgId, IdentityId, Provision) ->
+    ok = prepare_seat_change(Conn, OrgId, IdentityId),
     Params = [
         OrgId,
         IdentityId,
@@ -972,6 +978,12 @@ upsert_seat_in(Conn, OrgId, IdentityId, Provision) ->
             throw({rollback, {error, seat_not_found}});
         {error, Reason} ->
             throw({rollback, {error, cs_pg_common:normalize_error(Reason)}})
+    end.
+
+prepare_seat_change(Conn, OrgId, IdentityId) ->
+    case cs_pg_journal_seat_authority:prepare_tx(Conn, OrgId, IdentityId) of
+        ok -> ok;
+        {error, Reason} -> throw({rollback, {error, cs_pg_common:normalize_error(Reason)}})
     end.
 
 %% 审计（不可抵赖：append-only 事件行，trigger 拒绝改写）：actor_kind=

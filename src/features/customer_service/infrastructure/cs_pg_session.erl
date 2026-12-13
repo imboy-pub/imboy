@@ -32,6 +32,7 @@
     list_contact_notes_page/3,
     %% CS-BE-04：已读游标（单调 ACK 幂等 + 未读事实现算）
     ack_session_read/6,
+    project_accepted_read_in/4,
     fetch_session_read_state/4,
     %% CS-BE-07：按需统计（窗口聚合 + 当前 status 计数）
     session_stats/4,
@@ -355,6 +356,15 @@
     "       < EXCLUDED.last_read_message_id"
 >>).
 
+%% A verified WAL fact already resolved the effective cursor. Only check its
+%% exact projected target and tenant here; never clamp against a later PG view.
+-define(SQL_PROJECTED_READ_TARGET, <<
+    "SELECT s.id FROM customer_service_session s"
+    " WHERE (s.organization_id,s.workspace_id,s.id,s.conversation_id) = ($1,$2,$3,$4)"
+    " AND ($5::bigint = 0 OR EXISTS (SELECT 1 FROM enterprise_message m"
+    " WHERE (m.organization_id,m.workspace_id,m.conversation_id,m.id) = ($1,$2,$4,$5)))"
+>>).
+
 %% CS-BE-04：ACK 目标收敛——候选游标只能指向该会话 conversation 中已存在的
 %% 消息 id（不存在的/未来的 id 不越过消息事实上界），无更早消息则 0。
 -define(SQL_ACK_EFFECTIVE_CURSOR, <<
@@ -652,6 +662,7 @@ sql_statements() ->
         ?SQL_CONTACT_NOTES_PAGE,
         %% CS-BE-04：已读游标（单调 ACK upsert / 候选收敛 / 读状态 / transfer 边界）
         ?SQL_ACK_CURSOR_UPSERT,
+        ?SQL_PROJECTED_READ_TARGET,
         ?SQL_ACK_EFFECTIVE_CURSOR,
         ?SQL_ACK_CROSS_CONVERSATION,
         ?SQL_TRANSFER_BOUNDARY_MAX,
@@ -808,13 +819,15 @@ claim_session(OrgId, WorkspaceId, SessionId, IdentityId, ExpectedVersion, Claime
     Result = elib_pg:with_tx(fun(Conn) ->
         claim_tx(Conn, OrgId, WorkspaceId, SessionId, IdentityId, ExpectedVersion, ClaimedAt, Event)
     end),
-    undo_rollback(Result).
+    cs_pg_journal_authority:finish_change(Result).
 
 claim_tx(Conn, OrgId, WorkspaceId, SessionId, IdentityId, ExpectedVersion, ClaimedAt, Event) ->
     lock_available_seat(Conn, OrgId, IdentityId),
-    cas_claim_update(
-        Conn, OrgId, WorkspaceId, SessionId, IdentityId, ExpectedVersion, ClaimedAt, Event
-    ).
+    cs_pg_journal_authority:with_session_change_tx(Conn, OrgId, WorkspaceId, SessionId, fun() ->
+        cas_claim_update(
+            Conn, OrgId, WorkspaceId, SessionId, IdentityId, ExpectedVersion, ClaimedAt, Event
+        )
+    end).
 
 %% Claim and transfer share the target-seat lock and capacity decision.
 lock_available_seat(Conn, OrgId, IdentityId) ->
@@ -869,38 +882,45 @@ transfer_session(OrgId, WorkspaceId, SessionId, ToIdentityId, ExpectedVersion, A
     %% CS-DEC-02）；任一步失败全回滚。
     Result = elib_pg:with_tx(fun(Conn) ->
         lock_available_seat(Conn, OrgId, ToIdentityId),
-        From = maps:get(<<"from">>, maps:get(detail, Event)),
-        Params = [
-            OrgId,
-            WorkspaceId,
-            SessionId,
-            ToIdentityId,
-            ExpectedVersion,
-            At,
-            cs_pg_common:nullify(From)
-        ],
-        case elib_pg:execute(Conn, ?SQL_TRANSFER_UPDATE, Params) of
-            {ok, 1} ->
-                write_event_or_rollback(Conn, OrgId, Event),
-                {ok, Session} = fetch_session_in(Conn, OrgId, WorkspaceId, SessionId),
-                ok =
-                    transfer_cursor_boundary_in(
-                        Conn,
-                        OrgId,
-                        WorkspaceId,
-                        SessionId,
-                        ToIdentityId,
-                        maps:get(conversation_id, Session),
-                        At
-                    ),
-                {ok, Session};
-            {ok, 0} ->
-                throw({rollback, {error, conflict}});
-            {error, Reason} ->
-                throw({rollback, {error, cs_pg_common:normalize_error(Reason)}})
-        end
+        cs_pg_journal_authority:with_session_change_tx(Conn, OrgId, WorkspaceId, SessionId, fun() ->
+            transfer_tx(
+                Conn, OrgId, WorkspaceId, SessionId, ToIdentityId, ExpectedVersion, At, Event
+            )
+        end)
     end),
-    undo_rollback(Result).
+    cs_pg_journal_authority:finish_change(Result).
+
+transfer_tx(Conn, OrgId, WorkspaceId, SessionId, ToIdentityId, ExpectedVersion, At, Event) ->
+    From = maps:get(<<"from">>, maps:get(detail, Event)),
+    Params = [
+        OrgId,
+        WorkspaceId,
+        SessionId,
+        ToIdentityId,
+        ExpectedVersion,
+        At,
+        cs_pg_common:nullify(From)
+    ],
+    case elib_pg:execute(Conn, ?SQL_TRANSFER_UPDATE, Params) of
+        {ok, 1} ->
+            write_event_or_rollback(Conn, OrgId, Event),
+            {ok, Session} = fetch_session_in(Conn, OrgId, WorkspaceId, SessionId),
+            ok =
+                transfer_cursor_boundary_in(
+                    Conn,
+                    OrgId,
+                    WorkspaceId,
+                    SessionId,
+                    ToIdentityId,
+                    maps:get(conversation_id, Session),
+                    At
+                ),
+            {ok, Session};
+        {ok, 0} ->
+            throw({rollback, {error, conflict}});
+        {error, Reason} ->
+            throw({rollback, {error, cs_pg_common:normalize_error(Reason)}})
+    end.
 
 -spec close_session(integer(), integer(), integer(), term(), integer(), integer(), map()) ->
     {ok, map()} | {error, term()}.
@@ -914,27 +934,34 @@ close_session(OrgId, WorkspaceId, SessionId, Reason, ExpectedVersion, At, Event)
         At,
         cs_pg_common:nullify(maps:get(business_identity_id, Event, undefined))
     ],
-    cas_in_tx(?SQL_CLOSE_UPDATE, Params, OrgId, WorkspaceId, SessionId, Event).
+    WithChange = fun(Conn, Mutate) ->
+        cs_pg_journal_authority:with_session_change_tx(Conn, OrgId, WorkspaceId, SessionId, Mutate)
+    end,
+    cas_in_tx(?SQL_CLOSE_UPDATE, Params, OrgId, WorkspaceId, SessionId, Event, WithChange).
 
 -spec rate_session(integer(), integer(), integer(), pos_integer(), integer(), integer(), map()) ->
     {ok, map()} | {error, term()}.
 rate_session(OrgId, WorkspaceId, SessionId, Rating, ExpectedVersion, At, Event) ->
     Params = [OrgId, WorkspaceId, SessionId, Rating, ExpectedVersion, At],
-    cas_in_tx(?SQL_RATE_UPDATE, Params, OrgId, WorkspaceId, SessionId, Event).
+    cas_in_tx(?SQL_RATE_UPDATE, Params, OrgId, WorkspaceId, SessionId, Event, fun(_, Mutate) ->
+        Mutate()
+    end).
 
-cas_in_tx(Sql, Params, OrgId, WorkspaceId, SessionId, Event) ->
+cas_in_tx(Sql, Params, OrgId, WorkspaceId, SessionId, Event, WithChange) ->
     Result = elib_pg:with_tx(fun(Conn) ->
-        case elib_pg:execute(Conn, Sql, Params) of
-            {ok, 1} ->
-                write_event_or_rollback(Conn, OrgId, Event),
-                fetch_session_in(Conn, OrgId, WorkspaceId, SessionId);
-            {ok, 0} ->
-                throw({rollback, {error, conflict}});
-            {error, Reason} ->
-                throw({rollback, {error, cs_pg_common:normalize_error(Reason)}})
-        end
+        WithChange(Conn, fun() ->
+            case elib_pg:execute(Conn, Sql, Params) of
+                {ok, 1} ->
+                    write_event_or_rollback(Conn, OrgId, Event),
+                    fetch_session_in(Conn, OrgId, WorkspaceId, SessionId);
+                {ok, 0} ->
+                    throw({rollback, {error, conflict}});
+                {error, Reason} ->
+                    throw({rollback, {error, cs_pg_common:normalize_error(Reason)}})
+            end
+        end)
     end),
-    undo_rollback(Result).
+    cs_pg_journal_authority:finish_change(Result).
 
 %% ===================================================================
 %% CS-BE-04：已读游标（单调 ACK 幂等 + 未读事实现算）
@@ -960,6 +987,48 @@ ack_session_read(OrgId, WorkspaceId, SessionId, IdentityId, LastReadMessageId, A
         read_state_in(Conn, OrgId, WorkspaceId, SessionId, IdentityId)
     end),
     undo_rollback(Result).
+
+%% The verified caller owns Ra authority plus ordering against transfer and
+%% must project the target message before this fact in its checkpoint transaction.
+-spec project_accepted_read_in(term(), pos_integer(), pos_integer(), map()) -> ok.
+project_accepted_read_in(Conn, Org, Workspace, #{
+    session_id := Session,
+    conversation_id := Conversation,
+    business_identity_id := Identity,
+    effective_message_id := Effective,
+    accepted_at := At
+}) when
+    is_integer(Org),
+    Org > 0,
+    is_integer(Workspace),
+    Workspace > 0,
+    is_integer(Session),
+    Session > 0,
+    is_integer(Conversation),
+    Conversation > 0,
+    is_integer(Identity),
+    Identity > 0,
+    is_integer(Effective),
+    Effective >= 0,
+    is_integer(At),
+    At > 0
+->
+    case
+        elib_pg:query(Conn, ?SQL_PROJECTED_READ_TARGET, [
+            Org, Workspace, Session, Conversation, Effective
+        ])
+    of
+        {ok, [#{<<"id">> := Session}]} ->
+            upsert_cursor_in(Conn, Org, Workspace, Session, Identity, Effective, At);
+        {ok, []} ->
+            elib_pg:abort({rollback, cs_read_projection_target_unavailable});
+        {error, Reason} ->
+            elib_pg:abort(
+                {rollback, {cs_read_projection_failed, cs_pg_common:normalize_error(Reason)}}
+            )
+    end;
+project_accepted_read_in(_, _, _, _) ->
+    elib_pg:abort({rollback, invalid_cs_accepted_read}).
 
 %% @doc 会话读状态（游标 + 未读数；单语句租户裁决，只读零副作用）。
 -spec fetch_session_read_state(integer(), integer(), integer(), integer()) ->

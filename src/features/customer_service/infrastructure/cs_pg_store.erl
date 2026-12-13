@@ -10,6 +10,8 @@
 
 -export([
     observe_response_in/5,
+    prepare_journal_seat_authority_tx/3,
+    with_journal_policy_insert/6,
     fetch_identity_function/2,
     %% seat
     insert_seat/2,
@@ -400,6 +402,12 @@ widget_event_in(Conn, OrgId, ContactId, Event) ->
 widget_tx_result({ok, Result}) -> Result;
 widget_tx_result(ok) -> ok;
 widget_tx_result({error, Reason}) -> throw({abort_tx, Reason}).
+
+prepare_journal_seat_authority_tx(Conn, Org, Identity) ->
+    cs_pg_journal_seat_authority:prepare_tx(Conn, Org, Identity).
+
+with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert) ->
+    cs_pg_journal_policy:with_policy_insert(Org, Workspace, Id, Version, Days, Insert).
 
 observe_response_in(Conn, Org, Workspace, Conversation, Observation) ->
     cs_pg_session:observe_response_in(Conn, Org, Workspace, Conversation, Observation).

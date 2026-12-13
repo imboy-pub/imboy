@@ -33,6 +33,8 @@
     close/2,
     rate/2,
     observe_response_in/5,
+    prepare_journal_seat_authority_tx/3,
+    with_journal_policy_insert/6,
     append_session_message/2,
     append_session_message/3,
     append_conversation_message/2,
@@ -732,62 +734,12 @@ widget_list_sessions(OrgId, _Params) ->
     {error, {invalid_argument, {organization_id, OrgId}}}.
 
 -spec widget_history_after(integer(), map()) -> term().
-widget_history_after(
-    _OrgId,
-    #{installation_id := InstallationId, secret := Secret, session_id := SessionId} = Params
-) when
-    is_integer(InstallationId), is_binary(Secret), is_integer(SessionId), is_map(Params)
-->
-    case cs_widget_support:derive_org_by_token(Params) of
-        {error, _} = Err ->
-            Err;
-        {ok, OrgId} ->
-            case cs_widget_env:merge_visitor(OrgId, Params) of
-                {ok, Merged} -> cs_widget_session_app:history_after(OrgId, Merged);
-                {error, _} = Err2 -> Err2
-            end
-    end;
-widget_history_after(_OrgId, Params) when is_map(Params) ->
-    {error, {invalid_argument, widget_history_after}};
-widget_history_after(OrgId, _Params) ->
-    {error, {invalid_argument, {organization_id, OrgId}}}.
+widget_history_after(Org, Params) ->
+    cs_widget_session_app:widget_history_after(Org, Params).
 
 -spec widget_visitor_message(integer(), map()) -> term().
-widget_visitor_message(
-    _OrgId,
-    #{
-        installation_id := InstallationId,
-        secret := Secret,
-        session_id := SessionId,
-        client_msg_id := ClientMsgId
-    } = Params
-) when
-    is_integer(InstallationId),
-    is_binary(Secret),
-    is_integer(SessionId),
-    is_binary(ClientMsgId),
-    is_map(Params)
-->
-    %% BE-PATCH-01：body 可选（附件消息 = 空正文 + asset_ids，载荷规则由应用层
-    %% 与企业 canonical 侧裁决）；这里只挡形状错（给出但非 binary）。
-    case maps:get(body, Params, undefined) of
-        Body when is_binary(Body); Body =:= undefined ->
-            case cs_widget_support:derive_org_by_token(Params) of
-                {error, _} = Err ->
-                    Err;
-                {ok, OrgId} ->
-                    case cs_widget_env:merge_visitor(OrgId, Params) of
-                        {ok, Merged} -> cs_widget_session_app:visitor_message(OrgId, Merged);
-                        {error, _} = Err2 -> Err2
-                    end
-            end;
-        _Other ->
-            {error, {invalid_argument, widget_visitor_message}}
-    end;
-widget_visitor_message(_OrgId, Params) when is_map(Params) ->
-    {error, {invalid_argument, widget_visitor_message}};
-widget_visitor_message(OrgId, _Params) ->
-    {error, {invalid_argument, {organization_id, OrgId}}}.
+widget_visitor_message(Org, Params) ->
+    cs_widget_session_app:widget_visitor_message(Org, Params).
 
 -spec widget_rate(integer(), map()) -> term().
 widget_rate(
@@ -1266,6 +1218,13 @@ append_session_message(OrgId, Params, Context) ->
 
 append_conversation_message(OrgId, Params, Context) ->
     cs_session_app:append_conversation_message(OrgId, Params, Context).
+
+%% Trusted transaction interfaces for canonical mutations owned by Enterprise Business.
+prepare_journal_seat_authority_tx(Conn, Org, Identity) ->
+    cs_session_app:prepare_journal_seat_authority_tx(Conn, Org, Identity).
+
+with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert) ->
+    cs_session_app:with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert).
 
 observe_response_in(Conn, Org, Workspace, Conversation, Observation) ->
     cs_session_app:observe_response_in(Conn, Org, Workspace, Conversation, Observation).

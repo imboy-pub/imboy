@@ -743,8 +743,13 @@ reply_error(Req, {cas_mismatch, Detail}) when is_map(Detail) ->
     Data = maps:with([expected_version, actual_version], Detail),
     elib_response:error_with_status(Req, ?ERR_CONFLICT, <<"cas_mismatch">>, Data, ?ERR_CONFLICT);
 reply_error(Req, Reason) ->
-    Status = status(Reason),
-    elib_response:error_with_status(Req, Status, tag(Reason), Status).
+    case msg_journal_cs_history_http:reply_error(Req, Reason) of
+        {ok, Response} ->
+            Response;
+        unhandled ->
+            Status = status(Reason),
+            elib_response:error_with_status(Req, Status, tag(Reason), Status)
+    end.
 
 %% ===================================================================
 %% 错误 → HTTP 状态（默认 500 fail-closed）
@@ -1065,6 +1070,39 @@ classify({invalid_message_id, _}) ->
 %% 租户未启用签名身份换绑）。
 classify(identity_key_not_configured) ->
     ?ERR_UNPROCESSABLE_ENTITY;
+classify({cs_journal_projection_lag, _, _}) ->
+    ?ERR_SERVICE_UNAVAILABLE;
+classify({cs_journal_projection_unavailable, _}) ->
+    ?ERR_SERVICE_UNAVAILABLE;
+classify({cs_journal_authority_unavailable, _}) ->
+    ?ERR_SERVICE_UNAVAILABLE;
+classify(Reason) when
+    Reason =:= cs_journal_unavailable;
+    Reason =:= cs_journal_timeout;
+    Reason =:= cs_pg_history_unavailable;
+    Reason =:= cs_pg_history_projection_lag;
+    Reason =:= cs_send_authority_unavailable;
+    Reason =:= cs_response_state_unavailable;
+    Reason =:= unsupported_command;
+    Reason =:= widget_default_workspace_unavailable;
+    Reason =:= revision_precondition_failed;
+    Reason =:= partition_sequence_mismatch
+->
+    ?ERR_SERVICE_UNAVAILABLE;
+classify(invalid_page_cursor) ->
+    ?ERR_BAD_REQUEST;
+classify(invalid_cs_history_range) ->
+    ?ERR_UNPROCESSABLE_ENTITY;
+classify(cs_history_gap_unverified) ->
+    ?ERR_CONFLICT;
+classify(Reason) when Reason =:= idempotency_conflict; Reason =:= legacy_idempotency_conflict ->
+    ?ERR_CONFLICT;
+classify(feature_disabled) ->
+    ?ERR_FORBIDDEN;
+classify(Reason) when
+    Reason =:= invalid_cs_widget_payload; Reason =:= cs_journal_asset_reservation_unavailable
+->
+    ?ERR_UNPROCESSABLE_ENTITY;
 %% --- 500：服务端自身不可用/配置缺失（绝不伪装成 4xx）---
 classify(Reason) ->
     case server_side(Reason) of
@@ -1103,6 +1141,12 @@ server_side(_Other) -> false.
 %%% 客户端申报服务端派生键对外是合同 S3 的 `server_derived_key_rejected`
 %%% ——不回显命中键名，避免把服务端派生键集合变成客户端的枚举面。
 -spec tag(term()) -> binary().
+tag({cs_journal_projection_lag, _, _}) ->
+    <<"cs_journal_projection_lag">>;
+tag({cs_journal_projection_unavailable, _}) ->
+    <<"cs_journal_projection_unavailable">>;
+tag({cs_journal_authority_unavailable, _}) ->
+    <<"cs_journal_authority_unavailable">>;
 tag({assignee_change_requires_offboarding, _}) ->
     <<"offboarding_required">>;
 %% CSD-BE-01R（hosted-widget-contract S3 冻结码）：键名不出线（枚举面收口）。
