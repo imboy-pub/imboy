@@ -251,9 +251,25 @@ external_reference_whitelist() ->
     %% enterprise_webhook_logic（V3-24 G-5）：cs.session.changed 事件 emit 的
     %% 归属通道（src/logic legacy 层，Feature → Core/legacy 单向，铁律 5
     %% 合法方向）；审计落行成功后的 fail-safe 通知，非跨 Feature 业务边。
+    %% cs_pg_journal_*（PG30 CS WAL 切片）：Journal 会话所有权 / 投影 / widget
+    %% 安装与会话的 PG 事实。它们被始终编译的核心模块（workspace_*、
+    %% user_deletion_logic、msg_journal_cs_*）调用，故常驻 src/repo、不随
+    %% customer_service 裁剪；Feature → Core 单向，铁律 5 合法方向。
     [
         enterprise_business_facade,
         enterprise_webhook_logic,
         organization_repo,
-        imboy_llm_registry
+        imboy_llm_registry,
+        cs_pg_journal_authority,
+        cs_pg_journal_history,
+        cs_pg_journal_legacy_inventory,
+        cs_pg_journal_message_projection,
+        cs_pg_journal_policy,
+        cs_pg_journal_response_baseline,
+        cs_pg_journal_seat_authority,
+        cs_pg_journal_widget_default,
+        cs_pg_journal_widget_installation,
+        cs_pg_journal_widget_session,
+        cs_pg_journal_widget_token,
+        cs_pg_journal_workspace
     ].
