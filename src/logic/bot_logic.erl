@@ -12,9 +12,7 @@
 -export([admin_set_status/2]).
 -export([list_mine/2]).
 -export([search/3]).
--export([has_exchange/2]).
--export([send_message/3]).
--export([send_message/4]).
+-export([send_direct/3]).
 -export([send_group_message/3]).
 
 -include("log.hrl").
@@ -166,54 +164,97 @@ search(Keyword, Page, Size) ->
         {error, Reason} -> {error, elib_cnv:safe_to_binary(Reason)}
     end.
 
-%% @doc 判断 Bot 与用户是否已有双向历史消息；查询失败时按无历史处理。
--spec has_exchange(pos_integer(), pos_integer()) -> boolean().
-has_exchange(BotId, UserId) ->
-    bot_repo:has_exchange(BotId, UserId).
-
-%% @doc Bot 发送消息
-%% Bot 以自身身份向指定用户发送 C2C 消息。
-%% MsgData 键：msg_type(必填), payload(必填), created_at, e2ee
-%% 先校验 Bot 存在且启用，再生成 MsgId（fail fast，避免无效请求生成消息 ID）。
--spec send_message(integer(), integer(), map()) -> {ok, map()} | {error, binary()}.
-send_message(BotId, ToUid, MsgData) ->
-    case bot_repo:find(BotId) of
-        {ok, #{<<"status">> := 1}} ->
-            MsgId = elib_uuid:gen_v7(),
-            send_message(MsgId, BotId, ToUid, MsgData);
-        {ok, _} ->
-            {error, <<"Bot 已停用"/utf8>>};
-        {error, notfound} ->
-            {error, <<"Bot 不存在"/utf8>>};
-        {error, Reason} ->
-            {error, elib_cnv:safe_to_binary(Reason)}
+%% @doc Bot 单聊以 Ra 授权版本及提交回执作为受理依据。
+-spec send_direct(binary(), pos_integer(), map()) ->
+    {ok, map()}
+    | {error,
+        denied
+        | unavailable
+        | rate_limited
+        | invalid_message_id
+        | invalid_message_payload
+        | idempotency_conflict}.
+send_direct(Token, ToUid, Body) ->
+    case maps:get(<<"payload">>, Body, #{}) of
+        Payload when is_map(Payload); is_binary(Payload) -> send_direct_valid(Token, ToUid, Body);
+        _ -> {error, invalid_message_payload}
     end.
 
-%% @doc Bot 发送消息（指定消息 ID）
--spec send_message(binary(), integer(), integer(), map()) -> {ok, map()} | {error, binary()}.
-send_message(MsgId, BotId, ToUid, MsgData) ->
-    case bot_repo:find(BotId) of
-        {ok, #{<<"status">> := 1}} ->
-            To = integer_to_binary(ToUid),
-            Data = #{
-                <<"to">> => To,
-                <<"payload">> => maps:get(<<"payload">>, MsgData, #{}),
-                <<"created_at">> => maps:get(<<"created_at">>, MsgData, elib_dt:now()),
-                <<"msg_type">> => maps:get(<<"msg_type">>, MsgData, <<"text">>),
-                <<"e2ee">> => maps:get(<<"e2ee">>, MsgData, null)
-            },
-            case msg_c2c_logic:c2c(MsgId, BotId, Data) of
-                ok ->
-                    {ok, #{<<"msg_id">> => MsgId}};
-                {reply, _S2c} ->
-                    {ok, #{<<"msg_id">> => MsgId}}
+send_direct_valid(Token, ToUid, Body) ->
+    case direct_identity(Body) of
+        {ok, MsgId, CreatedAt} ->
+            case msg_journal_bot_lease:authorize(Token, ToUid, direct_timeout()) of
+                {ok, BotId, Proof} ->
+                    send_direct_authorized(MsgId, BotId, ToUid, Body, CreatedAt, Proof);
+                {error, _} = Error ->
+                    Error
             end;
-        {ok, _} ->
-            {error, <<"Bot 已停用"/utf8>>};
-        {error, notfound} ->
-            {error, <<"Bot 不存在"/utf8>>};
-        {error, Reason} ->
-            {error, elib_cnv:safe_to_binary(Reason)}
+        {error, _} = Error ->
+            Error
+    end.
+
+direct_identity(Body) ->
+    Id =
+        case maps:find(<<"msg_id">>, Body) of
+            error -> elib_uuid:gen_v7();
+            {ok, Supplied} -> Supplied
+        end,
+    case Id of
+        <<A:8/binary, "-", B:4/binary, "-", C:4/binary, "-", D:4/binary, "-", E:12/binary>> ->
+            decode_direct_identity(<<A/binary, B/binary, C/binary, D/binary, E/binary>>);
+        _ ->
+            {error, invalid_message_id}
+    end.
+
+decode_direct_identity(Hex) ->
+    Latest = erlang:system_time(millisecond) + 300000,
+    try binary:decode_hex(Hex) of
+        <<Millis:48, 7:4, _:12, 2:2, _:62>> = Uuid when
+            Millis > 0, Millis =< Latest
+        ->
+            <<A:8/binary, B:4/binary, C:4/binary, D:4/binary, E:12/binary>> =
+                binary:encode_hex(Uuid, lowercase),
+            Id = <<A/binary, "-", B/binary, "-", C/binary, "-", D/binary, "-", E/binary>>,
+            {ok, Id, elib_dt:to_rfc3339(Millis, millisecond, "Z")};
+        _ ->
+            {error, invalid_message_id}
+    catch
+        error:badarg -> {error, invalid_message_id}
+    end.
+
+send_direct_authorized(MsgId, BotId, ToUid, Body, CreatedAt, Proof) ->
+    case agent_rate_limiter:allow(BotId, BotId) of
+        allow ->
+            Data = #{
+                <<"payload">> => maps:get(<<"payload">>, Body, #{}),
+                <<"created_at">> => CreatedAt,
+                <<"msg_type">> => maps:get(<<"msg_type">>, Body, <<"text">>)
+            },
+            direct_commit_result(MsgId, msg_c2c_logic:send_bot(MsgId, BotId, ToUid, Data, Proof));
+        {deny, _} ->
+            {error, rate_limited}
+    end.
+
+direct_commit_result(MsgId, ok) ->
+    receive
+        {journal_commit_ack, #{<<"id">> := MsgId, <<"conv_seq">> := Seq}} when
+            is_integer(Seq), Seq > 0
+        ->
+            {ok, #{<<"msg_id">> => MsgId, <<"conv_seq">> => Seq}}
+    after 0 ->
+        {error, unavailable}
+    end;
+direct_commit_result(_, {reply, #{<<"action">> := <<"rate_limited">>}}) ->
+    {error, rate_limited};
+direct_commit_result(_, {reply, #{<<"action">> := <<"idempotency_conflict">>}}) ->
+    {error, idempotency_conflict};
+direct_commit_result(_, {reply, _}) ->
+    {error, unavailable}.
+
+direct_timeout() ->
+    case application:get_env(imboy_journal, default_timeout, 5000) of
+        N when is_integer(N), N > 0 -> N;
+        _ -> 5000
     end.
 
 %% @doc Bot 以自身身份向 reply context 锁定的群发送纯文本消息。

@@ -145,47 +145,47 @@ search(Req0, _State) ->
             elib_response:error(Req0, Reason)
     end.
 
-%% @doc Bot 发送消息（Bot 服务器调用，api_token 认证，无用户 JWT）
-%%
-%% 认证：Authorization: Bearer <api_token>（仅以摘要索引查表比对）
-%% 防护：① agent_rate_limiter 以 bot_id 为 scope 限流（open 端点必须设闸）；
-%%       ② 仅允许回复已有往来消息的用户（has_exchange，Telegram started-chat
-%%          范式），阻止 Bot 主动骚扰任意用户。
-%% 该路由在 imboy_router:open() 白名单内（外部服务器无 JWT），凭证校验收敛于此。
+%% @doc Bot 服务器用 Bearer 凭证发送单聊或回复已有群回调。
 -spec send_message(cowboy_req:req(), map()) -> cowboy_req:req().
 send_message(Req0, _State) ->
-    case authenticate(Req0) of
-        {ok, #{<<"user_id">> := BotId} = Bot} ->
-            %% scope=BotId（计费身份），requester=BotId（Bot 是唯一请求者）：
-            %% 与 ai_agent_reply 的 allow(ToId, FromUid) 同一闸门
-            case agent_rate_limiter:allow(BotId, BotId) of
-                {deny, _Reason} ->
-                    elib_response:error(Req0, <<"请求过于频繁，请稍后再试"/utf8>>);
-                allow ->
-                    do_send_message(Req0, BotId, Bot)
-            end;
-        {error, Reason} ->
-            elib_response:error(Req0, Reason)
+    case cowboy_req:header(<<"authorization">>, Req0, <<>>) of
+        <<"Bearer ", Token/binary>> when byte_size(Token) > 0, byte_size(Token) =< 128 ->
+            read_send_body(Req0, Token);
+        _ ->
+            elib_response:error(Req0, <<"缺少 Bearer api_token"/utf8>>)
     end.
 
--spec do_send_message(cowboy_req:req(), integer(), map()) -> cowboy_req:req().
-do_send_message(Req0, BotId, Bot) ->
-    case elib_req:body(Req0, []) of
-        {ok, Body, Req1} ->
-            %% BOT-01：携带 reply_context → 回复原 C2G 群（校验签名/归属/到期/一次性）
-            case maps:get(<<"reply_context">>, Body, undefined) of
-                undefined ->
-                    do_send_c2c(Req1, BotId, Body);
-                ReplyCtx ->
-                    do_send_group_reply(Req1, BotId, Bot, ReplyCtx, Body)
+read_send_body(Req0, Token) ->
+    case elib_req:body(Req0, [{max_bytes, 65536}]) of
+        {error, body_too_large, Req1} ->
+            elib_response:error_with_status(Req1, 413, <<"body_too_large">>, 413);
+        {ok, #{<<"reply_context">> := ReplyCtx} = Body, Req1} when ReplyCtx =/= undefined ->
+            case imboy_feature:ensure_enabled(Req1, bot_webhook) of
+                ok -> authenticate_group_reply(Req1, Token, ReplyCtx, Body);
+                {error, ErrorReq} -> ErrorReq
             end;
-        {error, _} = Err ->
-            elib_response:error(Req0, Err)
+        {ok, Body, Req1} ->
+            send_direct(Req1, Token, Body)
+    end.
+
+authenticate_group_reply(Req, Token, ReplyCtx, Body) ->
+    case bot_ds:find_by_token(Token) of
+        {ok, #{<<"user_id">> := BotId, <<"status">> := 1}} ->
+            case agent_rate_limiter:allow(BotId, BotId) of
+                allow -> do_send_group_reply(Req, BotId, ReplyCtx, Body);
+                {deny, _} -> elib_response:error(Req, <<"请求过于频繁，请稍后再试"/utf8>>)
+            end;
+        {ok, _} ->
+            elib_response:error(Req, <<"Bot 已停用"/utf8>>);
+        {error, not_found} ->
+            elib_response:error(Req, <<"无效的 Bot 凭证"/utf8>>);
+        {error, _} ->
+            elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503)
     end.
 
 %% @doc 回复原 C2G 群：reply_context 签名/归属/到期/一次性全验 +
 %% bot 群成员关系（服务端权威），通过后以 bot 身份发布到原群。
-do_send_group_reply(Req1, BotId, _Bot, ReplyCtx, Body) ->
+do_send_group_reply(Req1, BotId, ReplyCtx, Body) ->
     case bot_webhook_logic:consume_reply_context(ReplyCtx, BotId) of
         {error, _} ->
             %% 签名、归属、到期、成员和重放错误对外同形，避免泄露 context 结构。
@@ -201,52 +201,28 @@ do_send_group_reply(Req1, BotId, _Bot, ReplyCtx, Body) ->
             end
     end.
 
-%% 原 C2C 发送路径（保持不变）
-do_send_c2c(Req1, BotId, Body) ->
-    ToUid = maps:get(<<"to_uid">>, Body, 0),
-    case elib_cnv:safe_to_integer(ToUid) of
+send_direct(Req, Token, Body) ->
+    case elib_cnv:safe_to_integer(maps:get(<<"to_uid">>, Body, 0)) of
         ToId when ToId > 0 ->
-            BotIdPos = positive_integer(BotId),
-            ToIdPos = positive_integer(ToId),
-            case bot_logic:has_exchange(BotIdPos, ToIdPos) of
-                true ->
-                    MsgData = #{
-                        <<"msg_type">> => maps:get(<<"msg_type">>, Body, <<"text">>),
-                        <<"payload">> => maps:get(<<"payload">>, Body, #{})
-                    },
-                    case bot_logic:send_message(BotIdPos, ToIdPos, MsgData) of
-                        {ok, Result} ->
-                            elib_response:success(Req1, Result);
-                        {error, Reason} ->
-                            elib_response:error(Req1, Reason)
-                    end;
-                false ->
-                    elib_response:error(
-                        Req1, <<"用户未与 Bot 建立会话，不可主动发送"/utf8>>
-                    )
-            end;
+            direct_response(Req, bot_logic:send_direct(Token, ToId, Body));
         _ ->
-            elib_response:error(Req1, <<"to_uid 不能为空"/utf8>>)
+            elib_response:error(Req, <<"to_uid 不能为空"/utf8>>)
     end.
 
-%% @doc 从 Authorization: Bearer <api_token> 认证 Bot
-%% 仅信任 48 位强随机 api_token 的摘要索引，查表命中且状态正常即通过。
--spec authenticate(cowboy_req:req()) -> {ok, map()} | {error, binary()}.
-authenticate(Req0) ->
-    Authorization = cowboy_req:header(<<"authorization">>, Req0, <<>>),
-    case Authorization of
-        <<"Bearer ", Token/binary>> when byte_size(Token) > 0 ->
-            case bot_ds:find_by_token(Token) of
-                {ok, #{<<"status">> := 1} = Bot} ->
-                    {ok, Bot};
-                {ok, _} ->
-                    {error, <<"Bot 已停用"/utf8>>};
-                {error, _} ->
-                    {error, <<"无效的 Bot 凭证"/utf8>>}
-            end;
-        _ ->
-            {error, <<"缺少 Bearer api_token"/utf8>>}
-    end.
+direct_response(Req, {ok, Result}) ->
+    elib_response:success(Req, Result);
+direct_response(Req, {error, idempotency_conflict}) ->
+    elib_response:error_with_status(Req, 409, <<"idempotency_conflict">>, 409);
+direct_response(Req, {error, unavailable}) ->
+    elib_response:error_with_status(Req, 503, <<"service_unavailable">>, 503);
+direct_response(Req, {error, denied}) ->
+    elib_response:error(Req, <<"Bot 或收件人无权发送"/utf8>>);
+direct_response(Req, {error, rate_limited}) ->
+    elib_response:error(Req, <<"请求过于频繁，请稍后再试"/utf8>>);
+direct_response(Req, {error, invalid_message_payload}) ->
+    elib_response:error_with_status(Req, 400, <<"invalid_message_payload">>, 400);
+direct_response(Req, {error, invalid_message_id}) ->
+    elib_response:error(Req, <<"msg_id 必须是 UUIDv7"/utf8>>).
 
 %% @doc 启停 Bot 的公共路径（仅属主）
 -spec change_status(cowboy_req:req(), map(), -1 | 0 | 1) -> cowboy_req:req().

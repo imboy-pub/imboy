@@ -198,22 +198,43 @@ update_with_empty_data_returns_ok_test_() ->
 %% set_status
 %% ===================================================================
 
-set_status_updates_status_test_() ->
+set_status_rotates_the_bot_fence_under_row_lock_test_() ->
     ?WITH_MECKS(
         [
-            {elib_pg_sql, [
-                {'public_tablename', 1, fun(<<"bot">>) -> <<"public.bot">> end}
-            ]},
             {elib_pg, [
-                {'update', 4, fun(Tb, Data, _Where, _Params) ->
-                    ?assertEqual(<<"public.bot">>, Tb),
-                    ?assertEqual(0, maps:get(status, Data)),
-                    {ok, 1}
+                {'with_tx', 1, fun(Run) -> Run(self()) end}
+            ]},
+            {epgsql, [
+                {'equery', 3, fun
+                    (Conn, <<"SELECT", _/binary>> = Sql, [Uid]) when Conn =:= self() ->
+                        ?assertNotEqual(nomatch, binary:match(Sql, <<"FOR UPDATE">>)),
+                        put(bot_status_test_stage, {locked, Uid}),
+                        {ok, [], [{Uid}]};
+                    (Conn, <<"UPDATE", _/binary>>, [Uid, 0, _]) when Conn =:= self() ->
+                        ?assertEqual({rotated, Uid}, get(bot_status_test_stage)),
+                        {ok, 1}
+                end}
+            ]},
+            {msg_journal_bot_lease, [
+                {'rotate_device', 2, fun
+                    (1, _) ->
+                        ?assertEqual({locked, 1}, get(bot_status_test_stage)),
+                        put(bot_status_test_stage, {rotated, 1}),
+                        ok;
+                    (2, _) ->
+                        ?assertEqual({locked, 2}, get(bot_status_test_stage)),
+                        {error, unavailable}
                 end}
             ]}
         ],
         fun() ->
-            ?assertMatch({ok, 1}, bot_repo:set_status(1, 0))
+            try
+                ?assertEqual({ok, 1}, bot_repo:set_status(1, 0)),
+                ?assertEqual({error, unavailable}, bot_repo:set_status(2, 0)),
+                ?assertEqual({locked, 2}, get(bot_status_test_stage))
+            after
+                erase(bot_status_test_stage)
+            end
         end
     ).
 

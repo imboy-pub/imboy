@@ -9,7 +9,6 @@
     end}
 ).
 
-
 %% ===================================================================
 %% register
 %% ===================================================================
@@ -286,67 +285,8 @@ search_returns_public_bots_test_() ->
         end
     ).
 
-%% ===================================================================
-%% send_message
-%% ===================================================================
-
-send_message_sends_c2c_message_test_() ->
-    ?WITH_MECKS(
-        [
-            {elib_uuid, [{'gen_v7', 0, fun() -> <<"018f0000-0000-7000-8000-000000012345">> end}]},
-            {bot_repo, [
-                {'find', 1, fun(1) ->
-                    {ok, #{<<"user_id">> => 1, <<"status">> => 1}}
-                end}
-            ]},
-            {msg_c2c_logic, [
-                {'c2c', 3, fun(_MsgId, 1, Data) ->
-                    ?assertEqual(<<"text">>, maps:get(<<"msg_type">>, Data)),
-                    ok
-                end}
-            ]}
-        ],
-        fun() ->
-            {ok, Result} = bot_logic:send_message(1, 2, #{
-                <<"msg_type">> => <<"text">>,
-                <<"payload">> => #{<<"text">> => <<"Hello">>}
-            }),
-            ?assert(maps:is_key(<<"msg_id">>, Result))
-        end
-    ).
-
-send_message_returns_error_when_bot_disabled_test_() ->
-    ?WITH_MECKS(
-        [
-            {bot_repo, [
-                {'find', 1, fun(1) ->
-                    {ok, #{<<"user_id">> => 1, <<"status">> => 0}}
-                end}
-            ]}
-        ],
-        fun() ->
-            ?assertEqual(
-                {error, <<"Bot 已停用"/utf8>>},
-                bot_logic:send_message(1, 2, #{<<"msg_type">> => <<"text">>})
-            )
-        end
-    ).
-
-send_message_returns_error_when_bot_not_found_test_() ->
-    ?WITH_MECKS(
-        [
-            {bot_repo, [
-                {'find', 1, fun(999) -> {error, notfound} end}
-            ]}
-        ],
-        fun() ->
-            ?assertEqual(
-                {error, <<"Bot 不存在"/utf8>>},
-                bot_logic:send_message(999, 2, #{<<"msg_type">> => <<"text">>})
-            )
-        end
-    ).
-
+%% HTTP direct acceptance, rejection and stable IDs are exercised through
+%% bot_handler_tests:bot_direct_http_wal_test_/0 and the real Bot logic.
 send_group_message_requires_real_c2g_ack_test_() ->
     ?WITH_MECKS(
         [
@@ -414,53 +354,78 @@ server_generated_message_ids_are_uuid_v7_across_types_test_() ->
         [
             {elib_tsid, [{'generate', 1, fun(_) -> 42 end}]},
             {bot_repo, [{'find', 1, fun(_) -> {ok, #{<<"status">> => 1}} end}]},
-            {msg_c2c_logic, [{'c2c', 3, fun(_, _, _) -> ok end}]},
-            {msg_c2g_logic, [{'c2g', 3, fun(MsgId, _, _) ->
-                self() ! {reply, #{<<"id">> => MsgId, <<"type">> => <<"C2G_SERVER_ACK">>}},
-                ok
-            end}]}
+            {msg_journal_bot_lease, [
+                {authorize, 3, fun(<<"test-token">>, 2, _) -> {ok, 1, #{}} end}
+            ]},
+            {agent_rate_limiter, [{allow, 2, fun(1, 1) -> allow end}]},
+            {msg_c2c_logic, [
+                {send_bot, 5, fun(Id, 1, 2, _, #{}) ->
+                    self() ! {journal_commit_ack, #{<<"id">> => Id, <<"conv_seq">> => 1}},
+                    ok
+                end}
+            ]},
+            {msg_c2g_logic, [
+                {'c2g', 3, fun(MsgId, _, _) ->
+                    self() ! {reply, #{<<"id">> => MsgId, <<"type">> => <<"C2G_SERVER_ACK">>}},
+                    ok
+                end}
+            ]}
         ],
         fun() ->
-            Ids = lists:flatmap(fun(_) ->
-                {ok, #{<<"msg_id">> := C2C}} = bot_logic:send_message(1, 2, #{}),
-                {ok, #{<<"msg_id">> := C2G}} = bot_logic:send_group_message(1, 3, <<"hello">>),
-                [C2C, C2G]
-            end, lists:seq(1, 32)),
+            Ids = lists:flatmap(
+                fun(_) ->
+                    {ok, #{<<"msg_id">> := C2C}} = bot_logic:send_direct(<<"test-token">>, 2, #{}),
+                    {ok, #{<<"msg_id">> := C2G}} = bot_logic:send_group_message(1, 3, <<"hello">>),
+                    [C2C, C2G]
+                end,
+                lists:seq(1, 32)
+            ),
             ?assertEqual(64, length(lists:usort(Ids))),
-            lists:foreach(fun(Id) ->
-                ?assertEqual(36, byte_size(Id)),
-                ?assertMatch({match, _}, re:run(Id,
-                    <<"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$">>))
-            end, Ids),
+            lists:foreach(
+                fun(Id) ->
+                    ?assertEqual(36, byte_size(Id)),
+                    ?assertMatch(
+                        {match, _},
+                        re:run(
+                            Id,
+                            <<"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$">>
+                        )
+                    )
+                end,
+                Ids
+            ),
             ?assertEqual(0, meck:num_calls(elib_tsid, generate, 1))
         end
     ).
 
-specified_message_ids_and_e2ee_bindings_are_preserved_test_() ->
+send_direct_never_accepts_a_mismatched_ack_test_() ->
     ?PURE_MOCKS(
         [
-            {elib_uuid, [{'gen_v7', 0, fun() -> error(unexpected_message_id_replacement) end}]},
-            {bot_repo, [{'find', 1, fun(_) -> {ok, #{<<"status">> => 1}} end}]},
-            {msg_c2c_logic, [{'c2c', 3, fun(_, _, _) -> ok end}]}
+            {msg_journal_bot_lease, [
+                {authorize, 3, fun(<<"test-token">>, 2, _) -> {ok, 1, #{}} end}
+            ]},
+            {agent_rate_limiter, [{allow, 2, fun(1, 1) -> allow end}]},
+            {msg_c2c_logic, [
+                {send_bot, 5, fun(_, 1, 2, _, #{}) ->
+                    self() !
+                        {journal_commit_ack, #{<<"id">> => <<"wrong-id">>, <<"conv_seq">> => 42}},
+                    ok
+                end}
+            ]}
         ],
         fun() ->
-            E2EE = #{<<"sender_did">> => <<"test-device">>, <<"e2ee">> => true},
-            Data = #{<<"msg_type">> => <<"e2ee">>,
-                <<"payload">> => <<"opaque-ciphertext">>, <<"e2ee">> => E2EE},
-            Ids = [<<"63825930240000000">>, <<"d2q9i6rvp1dc73i5hhvg">>,
-                <<"018f0000-0000-7000-8000-000000000001">>],
-            lists:foreach(fun(Id) ->
-                %% Repeating the same request must preserve its original identity.
-                lists:foreach(fun(_) ->
-                    ?assertEqual({ok, #{<<"msg_id">> => Id}},
-                        bot_logic:send_message(Id, 1, 2, Data))
-                end, [first, retry]),
-                ?assertEqual(2, meck:num_calls(msg_c2c_logic, c2c, [Id, 1, '_']))
-            end, Ids),
-            lists:foreach(fun({_, {_, c2c, [_, 1, Sent]}, _}) ->
-                ?assertEqual(E2EE, maps:get(<<"e2ee">>, Sent)),
-                ?assertEqual(<<"opaque-ciphertext">>, maps:get(<<"payload">>, Sent))
-            end, meck:history(msg_c2c_logic)),
-            ?assertEqual(0, meck:num_calls(elib_uuid, gen_v7, 0))
+            ?assertEqual(
+                {error, unavailable},
+                bot_logic:send_direct(
+                    <<"test-token">>,
+                    2,
+                    #{<<"msg_id">> => <<"018f0000-0000-7000-8000-000000000001">>}
+                )
+            ),
+            receive
+                {journal_commit_ack, #{<<"id">> := <<"wrong-id">>}} -> ok
+            after 0 ->
+                ?assert(false)
+            end
         end
     ).

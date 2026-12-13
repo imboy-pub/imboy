@@ -114,9 +114,7 @@ change_status(<<"POST">>, Req0, Status) ->
                     end;
                 _ ->
                     elib_response:error(Req0, <<"Bot ID 不能为空"/utf8>>)
-            end;
-        {error, _} ->
-            elib_response:error(Req0, <<"参数错误"/utf8>>)
+            end
     end;
 change_status(_, Req0, _Status) ->
     Req0.

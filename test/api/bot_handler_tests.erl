@@ -2,6 +2,12 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 
+-define(PURE_MOCKS(Configs, Test),
+    {timeout, 45, fun() ->
+        pure_mock_fixture:run(fun() -> pure_mock_fixture:with_mocks(Configs, Test) end)
+    end}
+).
+
 %%%===================================================================
 %%% @doc bot_handler 的 API 层单元测试
 %%% 覆盖：register 身份覆盖（H1 回归）、list_mine map 读取（H3 回归）、
@@ -160,123 +166,96 @@ disable_passes_current_uid_to_logic_test_() ->
 %% send_message：api_token 认证 + 防骚扰前置校验（H4 回归）
 %% ===================================================================
 
-send_message_with_valid_token_sends_message_test_() ->
-    ?WITH_MECKS(
+bot_direct_http_wal_test_() ->
+    ?PURE_MOCKS(
         [
             {cowboy_req, [
-                {'header', 3, fun(<<"authorization">>, _Req, _Default) ->
-                    <<"Bearer valid_token_48hex">>
-                end}
+                {header, 3, fun(<<"authorization">>, _, _) -> <<"Bearer test-token">> end}
             ]},
-            {bot_ds, [
-                {'find_by_token', 1, fun(<<"valid_token_48hex">>) ->
-                    {ok, #{<<"user_id">> => 1, <<"status">> => 1}}
+            {elib_req, [{body, 2, fun(Body, _) -> {ok, Body, fake_req} end}]},
+            {msg_journal_bot_lease, [
+                {authorize, 3, fun
+                    (<<"test-token">>, 200, _) -> {ok, 1, #{proof => test}};
+                    (<<"test-token">>, 201, _) -> {error, denied};
+                    (<<"test-token">>, 202, _) -> {error, unavailable};
+                    (<<"test-token">>, 203, _) -> {ok, 99, #{proof => test}}
                 end}
             ]},
             {agent_rate_limiter, [
-                {'allow', 2, fun(1, 1) -> allow end}
-            ]},
-            {elib_req, [
-                {'body', 2, fun(_Req, _Opts) ->
-                    {ok,
-                        #{
-                            <<"to_uid">> => 200,
-                            <<"msg_type">> => <<"text">>,
-                            <<"payload">> => #{<<"text">> => <<"Hi">>}
-                        },
-                        fake_req}
+                {allow, 2, fun
+                    (1, 1) -> allow;
+                    (99, 99) -> {deny, rate_limited}
                 end}
             ]},
-            {bot_logic, [
-                {'has_exchange', 2, fun(1, 200) -> true end},
-                {'send_message', 3, fun(1, 200, #{<<"msg_type">> := <<"text">>}) ->
-                    {ok, #{<<"msg_id">> => <<"m123">>}}
-                end}
+            {msg_c2c_logic, [
+                {send_bot, 5, fun bot_direct_test_commit/5}
             ]},
             {elib_response, [
-                {'success', 2, fun(_Req, Data) ->
-                    cowboy_req_h:new(#{response_status => 200, response_body => Data})
-                end}
+                {success, 2, fun(_, Data) -> {200, Data} end},
+                {error, 2, fun(_, Reason) -> {denied, Reason} end},
+                {error_with_status, 4, fun(_, Code, Reason, Code) -> {Code, Reason} end}
             ]}
         ],
         fun() ->
-            MockReq = cowboy_req_h:new(#{method => <<"POST">>}),
-            {ok, Req, _} = bot_handler:init(MockReq, #{action => send_message}),
-            {StatusCode, _, Body} = cowboy_req_h:response(Req),
-            ?ASSERT_EQUAL(200, StatusCode),
-            ?ASSERT_EQUAL(<<"m123">>, maps:get(<<"msg_id">>, Body))
+            Id = <<"018f0000-0000-7000-8000-000000012345">>,
+            Request = #{
+                <<"to_uid">> => 200,
+                <<"msg_id">> => Id,
+                <<"payload">> => #{<<"text">> => <<"hello">>}
+            },
+            Ack = {200, #{<<"msg_id">> => Id, <<"conv_seq">> => 44}},
+            ?assertEqual(Ack, bot_direct_http(Request)),
+            ?assertEqual(Ack, bot_direct_http(Request#{<<"msg_id">> := string:uppercase(Id)})),
+            ?assertEqual(
+                {409, <<"idempotency_conflict">>},
+                bot_direct_http(Request#{<<"payload">> := #{<<"text">> => <<"changed">>}})
+            ),
+            ?assertEqual(
+                {503, <<"service_unavailable">>},
+                bot_direct_http(Request#{<<"payload">> := #{<<"text">> => <<"no ack">>}})
+            ),
+            ?assertMatch({denied, _}, bot_direct_http(Request#{<<"to_uid">> := 201})),
+            ?assertEqual(
+                {503, <<"service_unavailable">>}, bot_direct_http(Request#{<<"to_uid">> := 202})
+            ),
+            ?assertMatch({denied, _}, bot_direct_http(Request#{<<"to_uid">> := 203})),
+            ?assertMatch({denied, _}, bot_direct_http(Request#{<<"msg_id">> := <<"invalid-id">>})),
+            ?assertMatch(
+                {200, #{<<"msg_id">> := <<_:36/binary>>, <<"conv_seq">> := 44}},
+                bot_direct_http(maps:remove(<<"msg_id">>, Request))
+            ),
+            ?assertEqual(5, meck:num_calls(msg_c2c_logic, send_bot, 5))
         end
     ).
 
-send_message_rejects_invalid_token_test_() ->
-    ?WITH_MECKS(
-        [
-            {cowboy_req, [
-                {'header', 3, fun(<<"authorization">>, _Req, _Default) ->
-                    <<"Bearer wrong_token">>
-                end}
-            ]},
-            {bot_ds, [
-                {'find_by_token', 1, fun(<<"wrong_token">>) -> {error, not_found} end}
-            ]},
-            {elib_response, [
-                {'error', 2, fun(_Req, _Reason) ->
-                    cowboy_req_h:new(#{response_status => 200, response_body => #{errcode => 1}})
-                end}
-            ]}
-        ],
-        fun() ->
-            MockReq = cowboy_req_h:new(#{method => <<"POST">>}),
-            {ok, Req, _} = bot_handler:init(MockReq, #{action => send_message}),
-            {StatusCode, _, Body} = cowboy_req_h:response(Req),
-            ?ASSERT_EQUAL(200, StatusCode),
-            ?ASSERT_EQUAL(1, maps:get(errcode, Body))
-        end
-    ).
+bot_direct_http(Body) ->
+    {ok, Response, _} = bot_handler:init(Body, #{action => send_message}),
+    Response.
 
-send_message_rejects_user_without_prior_exchange_test_() ->
-    ?WITH_MECKS(
-        [
-            {cowboy_req, [
-                {'header', 3, fun(<<"authorization">>, _Req, _Default) ->
-                    <<"Bearer valid_token_48hex">>
-                end}
-            ]},
-            {bot_ds, [
-                {'find_by_token', 1, fun(<<"valid_token_48hex">>) ->
-                    {ok, #{<<"user_id">> => 1, <<"status">> => 1}}
-                end}
-            ]},
-            {agent_rate_limiter, [
-                {'allow', 2, fun(1, 1) -> allow end}
-            ]},
-            {elib_req, [
-                {'body', 2, fun(_Req, _Opts) ->
-                    {ok, #{<<"to_uid">> => 999}, fake_req}
-                end}
-            ]},
-            {bot_logic, [
-                {'has_exchange', 2, fun(1, 999) -> false end},
-                {'send_message', 3, fun(_, _, _) -> exit(send_should_not_be_called) end}
-            ]},
-            {elib_response, [
-                {'error', 2, fun(_Req, _Reason) ->
-                    cowboy_req_h:new(#{response_status => 200, response_body => #{errcode => 1}})
-                end}
-            ]}
-        ],
-        fun() ->
-            MockReq = cowboy_req_h:new(#{method => <<"POST">>}),
-            {ok, Req, _} = bot_handler:init(MockReq, #{action => send_message}),
-            {StatusCode, _, Body} = cowboy_req_h:response(Req),
-            ?ASSERT_EQUAL(200, StatusCode),
-            ?ASSERT_EQUAL(1, maps:get(errcode, Body))
-        end
-    ).
+bot_direct_test_commit(
+    Id,
+    1,
+    200,
+    #{<<"payload">> := #{<<"text">> := <<"hello">>}, <<"created_at">> := CreatedAt},
+    #{proof := test}
+) ->
+    <<Millis:48, _/binary>> = binary:decode_hex(binary:replace(Id, <<"-">>, <<>>, [global])),
+    ?assertEqual(elib_dt:to_rfc3339(Millis, millisecond, "Z"), CreatedAt),
+    self() ! {journal_commit_ack, #{<<"id">> => Id, <<"conv_seq">> => 44}},
+    ok;
+bot_direct_test_commit(_, 1, 200, #{<<"payload">> := #{<<"text">> := <<"changed">>}}, #{
+    proof := test
+}) ->
+    {reply, #{<<"action">> => <<"idempotency_conflict">>}};
+bot_direct_test_commit(_, 1, 200, #{<<"payload">> := #{<<"text">> := <<"no ack">>}}, #{
+    proof := test
+}) ->
+    ok.
 
 send_group_reply_uses_consumed_server_context_test_() ->
-    ?WITH_MECKS(
+    ?PURE_MOCKS(
         [
+            {imboy_feature, [{ensure_enabled, 2, fun(_, bot_webhook) -> ok end}]},
             {cowboy_req, [
                 {'header', 3, fun(<<"authorization">>, _Req, _Default) ->
                     <<"Bearer valid_bot_token">>
@@ -326,8 +305,9 @@ send_group_reply_uses_consumed_server_context_test_() ->
     ).
 
 send_group_reply_rejects_invalid_context_without_sending_test_() ->
-    ?WITH_MECKS(
+    ?PURE_MOCKS(
         [
+            {imboy_feature, [{ensure_enabled, 2, fun(_, bot_webhook) -> ok end}]},
             {cowboy_req, [
                 {'header', 3, fun(<<"authorization">>, _Req, _Default) ->
                     <<"Bearer valid_bot_token">>

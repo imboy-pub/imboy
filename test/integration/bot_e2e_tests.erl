@@ -65,7 +65,7 @@ bot_logic_exports_contract_test() ->
     ?assert(erlang:function_exported(bot_logic, admin_set_status, 2)),
     ?assert(erlang:function_exported(bot_logic, list_mine, 2)),
     ?assert(erlang:function_exported(bot_logic, search, 3)),
-    ?assert(erlang:function_exported(bot_logic, send_message, 3)),
+    ?assert(erlang:function_exported(bot_logic, send_direct, 3)),
     ?assert(erlang:function_exported(bot_logic, send_group_message, 3)).
 
 bot_webhook_logic_exports_contract_test() ->

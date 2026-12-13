@@ -17,7 +17,7 @@
 -export([page/2]).
 -export([page_by_owner/3]).
 -export([search/3]).
--export([has_exchange/2]).
+-export([has_exchange/2, authorize_direct_tx/3]).
 %% WH-01：凭证安全
 -export([find_by_api_token/1, set_api_token_credential/2, prepare_credentials/2]).
 -export([set_verify_token_enc/2, get_verify_token/1, list_encrypted_bot_ids/0]).
@@ -208,9 +208,16 @@ join_binary([First | Rest]) ->
 -spec set_status(integer(), -1 | 0 | 1) -> {ok, term()} | {error, term()}.
 set_status(UserId, Status) ->
     Tb = tablename(),
-    elib_pg:update(Tb, #{status => Status, updated_at => elib_dt:now()}, <<"user_id = $1">>, [
-        UserId
-    ]).
+    {Sql, Params} = elib_pg_sql:update(
+        Tb,
+        #{status => Status, updated_at => elib_dt:now()},
+        <<"user_id = $1">>,
+        [UserId]
+    ),
+    case Status of
+        1 -> elib_pg:execute_count(Sql, Params);
+        _ -> update_with_credential_fence(UserId, Sql, Params)
+    end.
 
 %% @doc 分页列出所有 Bot（管理后台）
 -spec page(pos_integer(), pos_integer()) -> {ok, map()} | {error, term()}.
@@ -324,26 +331,74 @@ search(Keyword, Page, Size) when Page > 0, Size > 0 ->
 empty_page(Page, Size) ->
     #{total => 0, page => Page, size => Size, list => []}.
 
-%% @doc 判断 Bot 与用户之间是否存在历史 C2C 消息（双向任一即算）
-%% 用于 send_message 的防骚扰前置校验：用户未先发起对话则 Bot 不可主动私信
-%% （Telegram started-chat 范式）。命中 i_c2c_fromid / i_c2c_toid 索引，EXISTS 短路。
--spec has_exchange(integer(), integer()) -> boolean().
+%% @doc Bot 只能联系已有 C2C 往来的用户，任一方向的正式消息均可证明往来。
+%% 历史消息可留在旧表，WAL 投影可处于暂存表或归档表。
+-spec has_exchange(integer(), integer()) -> boolean() | {error, unavailable}.
 has_exchange(BotId, UserId) ->
+    {Sql, Params} = exchange_query(BotId, UserId),
+    exchange_result(elib_pg:query(Sql, Params)).
+
+%% The caller must keep the transaction open until it finishes granting authority.
+%% Lock the credential row before checking history so a status or credential
+%% update cannot race past the grant on a separate connection.
+-spec authorize_direct_tx(epgsql:connection(), binary(), pos_integer()) ->
+    {ok, pos_integer()} | {error, denied | unavailable}.
+authorize_direct_tx(Conn, ApiToken, Peer) when
+    is_binary(ApiToken), byte_size(ApiToken) > 0, is_integer(Peer), Peer > 0
+->
+    Tb = tablename(),
+    UserTable = user_repo:tablename(),
+    Sql =
+        <<"SELECT b.user_id FROM ", Tb/binary, " b", " JOIN ", UserTable/binary,
+            " actor ON actor.id = b.user_id", " JOIN ", UserTable/binary, " peer ON peer.id = $2",
+            " WHERE b.api_token_digest = $1 AND b.status = 1",
+            " AND actor.status = 1 AND actor.account_type = 3 AND peer.status = 1",
+            " AND actor.id <> peer.id", " AND NOT EXISTS (SELECT 1 FROM public.user_denylist",
+            " WHERE (user_id = actor.id AND denied_user_id = peer.id)",
+            " OR (user_id = peer.id AND denied_user_id = actor.id))", " FOR UPDATE OF b">>,
+    %% Keep credential digests out of the application SQL trace.
+    case epgsql:equery(Conn, Sql, [digest_hex(ApiToken), Peer]) of
+        {ok, _, [{BotId}]} when is_integer(BotId), BotId > 0, BotId =/= Peer ->
+            {ExchangeSql, Params} = exchange_query(BotId, Peer),
+            case exchange_result(elib_pg:query(Conn, ExchangeSql, Params)) of
+                true -> {ok, BotId};
+                false -> {error, denied};
+                {error, unavailable} = Error -> Error
+            end;
+        {ok, _, []} ->
+            {error, denied};
+        _ ->
+            {error, unavailable}
+    end;
+authorize_direct_tx(_, _, _) ->
+    {error, denied}.
+
+exchange_query(BotId, UserId) ->
     Sql = <<
         "SELECT EXISTS ("
         "  SELECT 1 FROM public.msg_c2c"
         "  WHERE (from_id = $1 AND to_id = $2)"
         "     OR (from_id = $2 AND to_id = $1)"
+        "  UNION ALL"
+        "  SELECT 1 FROM public.msg_store_staging"
+        "  WHERE type = 'c2c' AND conv_seq > 0 AND COALESCE(action, '') = ''"
+        "    AND msg_type IS NOT NULL AND least(from_id, to_id) = least($1, $2)"
+        "    AND greatest(from_id, to_id) = greatest($1, $2)"
+        "    AND to_id IS NOT NULL"
+        "    AND (processed_at IS NULL OR error_msg IS NULL)"
+        "  UNION ALL"
+        "  SELECT 1 FROM public.msg_store"
+        "  WHERE chat_type = 'c2c' AND conv_key = $3 AND conv_seq > 0"
+        "    AND ((from_id = $1 AND to_id = $2) OR (from_id = $2 AND to_id = $1))"
         ") AS ok"
     >>,
-    case elib_pg:query(Sql, [BotId, UserId]) of
-        {ok, [#{<<"ok">> := Ok} | _]} ->
-            Ok;
-        {error, Reason} ->
-            ?ERROR_LOG("bot_repo:has_exchange ~p:~p error ~p~n", [BotId, UserId, Reason]),
-            %% 查询失败按无历史处理（fail closed，阻止 Bot 主动私信）
-            false
-    end.
+    ConvKey = msg_archive_repo:conv_key(<<"c2c">>, BotId, UserId),
+    {Sql, [BotId, UserId, ConvKey]}.
+
+exchange_result({ok, [#{<<"ok">> := Ok}]}) when is_boolean(Ok) ->
+    Ok;
+exchange_result(_) ->
+    {error, unavailable}.
 
 %% ===================================================================
 %% WH-01：凭证安全（api_token 摘要认证 + verify_token AEAD 可认证加密）
@@ -396,16 +451,55 @@ find_by_api_token(ApiToken) when is_binary(ApiToken), ApiToken =/= <<>> ->
 %% @doc 写入 api_token 凭证（digest + prefix），明文不落库。
 -spec set_api_token_credential(integer(), binary()) ->
     {ok, non_neg_integer()} | {error, term()}.
-set_api_token_credential(BotUserId, ApiToken) when is_binary(ApiToken), ApiToken =/= <<>> ->
+set_api_token_credential(BotUserId, ApiToken) when is_binary(ApiToken), byte_size(ApiToken) >= 8 ->
     Tb = tablename(),
-    %% 计数契约走 execute_count：execute 宽化的 {ok, [tuple()]} 臂破坏
-    %% {ok, non_neg_integer()} 承诺（2026-10-04）。
-    elib_pg:execute_count(
+    Sql =
         <<"UPDATE ", Tb/binary,
             " SET api_token_digest = $2, api_token_prefix = $3,"
             " api_token = '', updated_at = NOW() WHERE user_id = $1">>,
+    update_with_credential_fence(
+        BotUserId,
+        Sql,
         [BotUserId, digest_hex(ApiToken), binary:part(ApiToken, 0, 8)]
-    ).
+    );
+set_api_token_credential(_, _) ->
+    {error, invalid_api_token}.
+
+%% Serialize credential changes with grant issuance. Revoke in Ra first so
+%% uncertain PG commit or rollback cannot leave an old grant valid.
+update_with_credential_fence(BotUserId, Sql, Params) ->
+    Lock = <<"SELECT user_id FROM ", (tablename())/binary, " WHERE user_id = $1 FOR UPDATE">>,
+    Result = elib_pg:with_tx(fun(Conn) ->
+        case epgsql:equery(Conn, Lock, [BotUserId]) of
+            {ok, _, [{BotUserId}]} ->
+                rotate_credential_and_update(Conn, BotUserId, Sql, Params);
+            {ok, _, []} ->
+                {ok, 0};
+            _ ->
+                {error, unavailable}
+        end
+    end),
+    case Result of
+        {ok, _} -> Result;
+        _ -> {error, unavailable}
+    end.
+
+rotate_credential_and_update(Conn, BotUserId, Sql, Params) ->
+    Timeout =
+        case application:get_env(imboy_journal, default_timeout, 5000) of
+            N when is_integer(N), N > 0 -> N;
+            _ -> 5000
+        end,
+    case msg_journal_bot_lease:rotate_device(BotUserId, Timeout) of
+        ok ->
+            %% Token rotation must not expose the digest via ELIB_PG_TRACE.
+            case epgsql:equery(Conn, iolist_to_binary(Sql), Params) of
+                {ok, Count} when is_integer(Count), Count >= 0 -> {ok, Count};
+                _ -> {error, unavailable}
+            end;
+        {error, _} ->
+            {error, unavailable}
+    end.
 
 %% @doc AEAD 加密密钥：postgre_aes_key 派生（sha256 → 32 字节）。
 -spec aead_key() -> {ok, binary()} | {error, no_key}.
