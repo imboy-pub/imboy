@@ -1221,10 +1221,10 @@ append_conversation_message(OrgId, Params, Context) ->
 
 %% Trusted transaction interfaces for canonical mutations owned by Enterprise Business.
 prepare_journal_seat_authority_tx(Conn, Org, Identity) ->
-    cs_session_app:prepare_journal_seat_authority_tx(Conn, Org, Identity).
+    cs_session_journal_app:prepare_journal_seat_authority_tx(Conn, Org, Identity).
 
 with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert) ->
-    cs_session_app:with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert).
+    cs_session_journal_app:with_journal_policy_insert(Org, Workspace, Id, Version, Days, Insert).
 
 observe_response_in(Conn, Org, Workspace, Conversation, Observation) ->
     cs_session_app:observe_response_in(Conn, Org, Workspace, Conversation, Observation).

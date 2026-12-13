@@ -225,7 +225,9 @@ facade_targets() ->
         cs_widget_env,
         %% BE13：访客升级 Human 安全关联（contact_human_link → link_tx 的
         %% application 编排；冻结名单欠登记由 cs_closure_tests 暴露）。
-        cs_human_link_app
+        cs_human_link_app,
+        %% PG30：会话写入的 Journal 坐席授权预备与策略插入（store 委派）。
+        cs_session_journal_app
     ].
 
 %% @doc facade 可引用的非 application 模块白名单：空集（纯「参数收敛 + 委派」）。

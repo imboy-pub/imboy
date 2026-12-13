@@ -150,6 +150,8 @@ FEATURE_BACKEND_MODULES = {
         "cs_dispatch",
         "cs_facade_call",
         "cs_http",
+        # PG30 尺寸棘轮拆分（错误分类 / 平台路由表 / Journal 写入委派 / 已读游标）。
+        "cs_http_error",
         "cs_id_port",
         "cs_infra_ports",
         "cs_message_preview",
@@ -171,9 +173,11 @@ FEATURE_BACKEND_MODULES = {
         "cs_pg_seat_governance",
         "cs_pg_seat_console",
         "cs_pg_session",
+        "cs_pg_session_read",
         "cs_pg_store",
         "cs_pg_token",
         "cs_platform_handler",
+        "cs_platform_actions",
         "cs_presence",
         # V3-27 子能力：坐席快捷回复（app 编排 + cs_pg_quick_reply Port）
         "cs_quick_reply_app",
@@ -189,6 +193,7 @@ FEATURE_BACKEND_MODULES = {
         "cs_seat_message_body",
         "cs_session",
         "cs_session_app",
+        "cs_session_journal_app",
         "cs_store_port",
         "cs_tenant_handler",
         "cs_tsid",
