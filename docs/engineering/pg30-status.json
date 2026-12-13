@@ -1600,7 +1600,7 @@
     ],
     "remaining": "Xiaomi reached explicit isolated HTTP init/version endpoints but has no authenticated WebSocket. Add isolated-test-package native fixture or re-authenticate the existing QA client, then confirm SQLCipher and exact ACK. Set a stable PG published port before any unified window. T8 and T10 remain open."
   },
-  "next_action": "[2026-12-13 09:0x+08 zcode] 存量 WIP 收口完成（10 笔功能提交全钩子绿+三重证据重绑）。下一步：①Flutter rtc_room_api/Podfile.lock 亲核后单独提交、.g.dart 保留；②bot/Application 专属 22 条等属主裁定范围；③冻结三仓候选执行联合真机 1800s 停机窗（复用 R9 驱动与已老化租约配方）；④Widget 自动恢复 ACK 保持 BLOCKED 待独立工作树授权。",
+  "next_action": "[2026-12-13 09:2x+08 zcode] 存量 WIP 收口完成：Backend 11 笔功能提交（9c33fcd2b..cfc0205a6）+Flutter 1 笔（0bc4e00f8）全钩子绿，三重证据重绑（严格编译/CS144/架构门）。下一步：①bot/Application 专属 22 条等属主裁定；②在新冻结候选（imboy cfc0205a6 + journal 3ce87164 + flutter 0bc4e00f8）上重跑联合真机 1800s 停机窗（复用 R9 驱动与已老化租约配方，20 分钟预老化+30 分钟真窗）；③Widget 自动恢复 ACK 保持 BLOCKED 待独立工作树授权。",
   "resume_interrupted": "2026-12-07 19:11 zcode：resume_interrupted 批次（C2C REST 显式错误、C2G 正文 503 映射、C2G DS 错误传播、message_ds 登录探针保留补拉通知、v2 count_after_marks、safe_heads 错误传播、msg_c2c_logic journal_only 守卫与 journal_commit_ack 标签）已全部重编译（57 src，-Werror +debug_info 零诊断）并完成定向验证：58/58 + 42/42 + 7/7 + 聚焦溢出守卫 PASS + live 冷却重试两跑 PASS，均绑定 Journal bda68e9。该批次保持未暂存未提交。",
   "pause_checkpoint": {
     "at": "2026-12-07T16:20:04+08:00",
@@ -74063,7 +74063,7 @@
   "pg30_existing_wip_closeout_zcode_20261213": {
     "status": "PASS_LOCAL_FUNCTION_COMMITS_EVIDENCE_REBOUND",
     "result": "接管 Codex 会话（锁 owner PID 85787 已停、07:37 后零写入、active_processes=[]）。存量 WIP 436 条路径按功能分组本地提交 10 笔（9c33fcd2b c2g 投递/设备ACK/journal 会话 → 745950eb3 频道feed/S2C通知/C2C mutation ingress → be88f06ce 群/组织/工作区离场权威 → 38585cc85 RTC journal → 90c50c1f1 企业 WAL（排除 bot 入口）→ 4d3f477cf 客服 WAL 切片 → 123f9a9c9 journal revision 守卫与跨切片接缝 → 2c641f11b moderation/identity 对齐 → 944133ca0 policy/cache/ws registry 对齐 → d725bea86 journal v48 pin 与运维脚本/文档）。erlfmt 对 394 个待提交 .erl/.hrl 全量写回后重绑全部证据；每笔提交钩子（erlfmt+make compile+逐模块 dialyzer undef+gitleaks+arch-check）全绿。",
-    "tests": "erlfmt --check 394 文件 0 告警；OTP28/29 严格全源编译（复用旧会话 compile.sh 配方，-Werror，v58 journal/ra）exit=0 各 1273 模块；CS 切片 20 套件 144/144 双 OTP 通过（v58 journal cs_event 修正 snap 库后）；架构裁剪门 PASS 警告 0；迁移 326-373 沿用前会话严格隔离收据（734 SQL 指纹复验 734 OK）。",
+    "tests": "erlfmt --check 394 文件 0 告警；OTP28/29 严格全源编译（复用旧会话 compile.sh 配方，-Werror，v58 journal/ra）exit=0 各 1273 模块；CS 切片 20 套件 144/144 双 OTP 通过（v58 journal cs_event 修正 snap 库后）；架构裁剪门 PASS 警告 0；迁移 326-373 沿用前会话严格隔离收据（734 SQL 指纹复验 734 OK）。；Flutter dart analyze rtc_room_api.dart 零问题（pub get 修复包解析后）+ RTC 聚焦测试 42 通过 2 skip；Podfile.lock diff 亲核=1 行 CDN URL→trunk: 恢复（与 main 规范式一致，无版本 bump）。",
     "evidence": [
       "/tmp/pg30-closeout-format-strict/otp28.strict.log",
       "/tmp/pg30-closeout-format-strict/otp29.strict.log",
@@ -74073,7 +74073,7 @@
       "/tmp/pg30-closeout-format-strict/cs144.sh",
       "/tmp/pg30-commit-groups/"
     ],
-    "remaining": "bot/Application 专属 22 条与运行数据 data/ 保持未提交（范围约束）；Flutter 4 个 .g.dart 生成物漂移保留未提交、rtc_room_api.dart 诊断与 macos/Podfile.lock 待亲核后单独提交；Widget 独立工作树授权与真实自动恢复/显式浏览器 ACK 仍 BLOCKED；冻结候选联合真机 1800s 停机窗与 integrated client 门禁待执行。",
+    "remaining": "bot/Application 专属 22 条与运行数据 data/ 保持未提交（范围约束）；Flutter 4 个 .g.dart 生成物漂移保留未提交（build_runner 重生修正过期哈希，agent 审查+亲核 diff 确认无语义变化）；Widget 独立工作树授权与真实自动恢复/显式浏览器 ACK 仍 BLOCKED；冻结候选联合真机 1800s 停机窗与 integrated client 门禁待执行（物理收据绑定格式化前源，须在新冻结候选上重跑）。",
     "at": "2026-12-13T09:05:00+08:00",
     "sources": {
       "imboy-relay2": {
@@ -74081,7 +74081,8 @@
         "branch": "work/pg30-relay2",
         "journal_head": "3ce87164f5bfff3e79ee23a20070c29e0bc7c579",
         "flutter_head": "57b27abfeb2f640971196b63f4698a31b081d76a"
-      }
+      },
+      "flutter_head": "0bc4e00f8"
     }
   }
 }
