@@ -53,7 +53,7 @@ edit_accepted_seq_falls_back_without_a_position_test() ->
     ?assertEqual(5, msg_journal_c2g_action_projection:action_accepted_seq(not_an_integer, 4)).
 
 read_v2_projects_exact_batch_only_after_generation_test() ->
-    Modules = [elib_pg, group_repo, enterprise_webhook_logic, imboy_journal],
+    Modules = [elib_pg, group_repo, msg_journal_enterprise_read_stage, imboy_journal],
     lists:foreach(fun(M) -> meck:new(M, [passthrough, no_link]) end, Modules),
     Group = 71,
     Ids = [<<"first">>, <<"last">>],
@@ -82,7 +82,7 @@ read_v2_projects_exact_batch_only_after_generation_test() ->
         ?assertThrow(
             {rollback, {c2g_action_target_pending, <<"last">>}}, Project(Event#{conv_seq => 12})
         ),
-        ?assertEqual(0, meck:num_calls(enterprise_webhook_logic, stage_group_read_tx, 6)),
+        ?assertEqual(0, meck:num_calls(msg_journal_enterprise_read_stage, stage_group_read_tx, 6)),
         ok = meck:expect(elib_pg, query, fun
             (conn, _, [71, Batch]) when Batch =:= Ids -> {ok, [#{<<"found">> => 2}]};
             (conn, _, [71, 1, 102, 3]) -> {ok, []}
@@ -90,13 +90,13 @@ read_v2_projects_exact_batch_only_after_generation_test() ->
         ?assertThrow(
             {rollback, c2g_read_generation_not_projected}, Project(Event#{conv_seq => 12})
         ),
-        ?assertEqual(0, meck:num_calls(enterprise_webhook_logic, stage_group_read_tx, 6)),
+        ?assertEqual(0, meck:num_calls(msg_journal_enterprise_read_stage, stage_group_read_tx, 6)),
         ok = meck:expect(elib_pg, query, fun
             (conn, _, [71, Batch]) when Batch =:= Ids -> {ok, [#{<<"found">> => 2}]};
             (conn, _, [71, 1, 102, 3]) -> {ok, [#{}]}
         end),
         ok = meck:expect(
-            enterprise_webhook_logic,
+            msg_journal_enterprise_read_stage,
             stage_group_read_tx,
             fun(conn, Wal, Targets, 71, 102, 12) when Wal =:= WalId, Targets =:= Ids ->
                 {error, storage_unavailable}
@@ -108,7 +108,7 @@ read_v2_projects_exact_batch_only_after_generation_test() ->
         ),
         ?assertEqual(0, meck:num_calls(group_repo, mark_group_read_tx, 6)),
         ok = meck:expect(
-            enterprise_webhook_logic,
+            msg_journal_enterprise_read_stage,
             stage_group_read_tx,
             fun(conn, Wal, Targets, 71, 102, 12) when Wal =:= WalId, Targets =:= Ids -> ok end
         ),

@@ -199,7 +199,9 @@ project_read_batch(Conn, #{
     conv_seq := Seq
 }) ->
     ok = require_read_generation(Conn, Group, Epoch, Actor, Version),
-    case enterprise_webhook_logic:stage_group_read_tx(Conn, Id, Targets, Group, Actor, Seq) of
+    case
+        msg_journal_enterprise_read_stage:stage_group_read_tx(Conn, Id, Targets, Group, Actor, Seq)
+    of
         ok ->
             case group_repo:mark_group_read_tx(Conn, Actor, Group, Targets, Epoch, Version) of
                 {ok, _} -> ok;

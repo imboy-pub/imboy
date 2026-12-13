@@ -316,22 +316,22 @@ wal_read_stages_stable_outbox_id_without_transport_test_() ->
         fun() ->
             ?assertEqual(
                 {error, read_target_not_projected},
-                enterprise_webhook_logic:stage_read_tx(
+                msg_journal_enterprise_read_stage:stage_read_tx(
                     test_conn, <<"wal-1">>, [<<"pending">>], 11, 12
                 )
             ),
             ?assertEqual(
                 ok,
-                enterprise_webhook_logic:stage_read_tx(
+                msg_journal_enterprise_read_stage:stage_read_tx(
                     test_conn, <<"wal-1">>, [<<"pending">>], 11, 12, fun(<<"pending">>) ->
                         drained
                     end
                 )
             ),
-            ok = enterprise_webhook_logic:stage_read_tx(
+            ok = msg_journal_enterprise_read_stage:stage_read_tx(
                 test_conn, <<"wal-1">>, [<<"human">>, <<"owned">>], 11, 12
             ),
-            ok = enterprise_webhook_logic:stage_read_tx(
+            ok = msg_journal_enterprise_read_stage:stage_read_tx(
                 test_conn, <<"wal-1">>, [<<"owned">>], 11, 12
             ),
             First =
@@ -346,7 +346,7 @@ wal_read_stages_stable_outbox_id_without_transport_test_() ->
                 end,
             ?assertEqual(First, Second),
             ?assertEqual(2, meck:num_calls(enterprise_webhook_repo, insert_delivery_tx, 2)),
-            ok = enterprise_webhook_logic:stage_read_tx(
+            ok = msg_journal_enterprise_read_stage:stage_read_tx(
                 test_conn,
                 <<"wal-1">>,
                 [<<"late">>],
@@ -361,7 +361,7 @@ wal_read_stages_stable_outbox_id_without_transport_test_() ->
             ?assertEqual(3, meck:num_calls(enterprise_webhook_repo, insert_delivery_tx, 2)),
             ?assertEqual(
                 {error, connection_lost},
-                enterprise_webhook_logic:stage_read_tx(
+                msg_journal_enterprise_read_stage:stage_read_tx(
                     test_conn, <<"wal-1">>, [<<"unavailable">>], 11, 12
                 )
             )

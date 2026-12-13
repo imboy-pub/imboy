@@ -202,7 +202,7 @@ project_read(Consumer, Conn, Event, EventId, Uid, Peer, Device, Targets, Accepte
                 read_target_disposition(Consumer, Conn, Event, Uid, Peer, MsgId)
             end,
             case
-                enterprise_webhook_logic:stage_read_tx(
+                msg_journal_enterprise_read_stage:stage_read_tx(
                     Conn, EventId, Targets, Peer, Uid, Disposition
                 )
             of

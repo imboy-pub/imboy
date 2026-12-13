@@ -52,7 +52,7 @@ guarded_projection_test() ->
     end.
 
 guarded_read_projects_entire_batch_under_checkpoint_transaction_test() ->
-    Modules = [imboy_journal, msg_read_repo, enterprise_webhook_logic],
+    Modules = [imboy_journal, msg_read_repo, msg_journal_enterprise_read_stage],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Modules),
     Partition = <<"c2cmut:12:11">>,
     Timestamp = 100000000,
@@ -83,7 +83,7 @@ guarded_read_projects_entire_batch_under_checkpoint_transaction_test() ->
         ),
         ?assertEqual(1, meck:num_calls(msg_read_repo, save_read_batch_tx, 6)),
         ok = meck:expect(msg_read_repo, save_read_batch_tx, fun(_, _, _, _, _, _) -> ok end),
-        ok = meck:expect(enterprise_webhook_logic, stage_read_tx, fun(
+        ok = meck:expect(msg_journal_enterprise_read_stage, stage_read_tx, fun(
             conn, <<"c2cmut:read">>, Ids, 11, 12, _
         ) when
             Ids =:= Targets
