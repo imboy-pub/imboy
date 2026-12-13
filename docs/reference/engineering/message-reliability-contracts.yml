@@ -104,7 +104,7 @@ contracts:
     actions:
       - {action: "to=sync", class: read_only, source: "src/logic/msg_c2s_logic.erl"}
       - {action: "to=bot_*", class: unsupported, source: "src/logic/msg_c2s_logic.erl; deprecated response only"}
-      - {action: "c2s_to_external/5", class: side_effecting, source: "internal helper; current public route is not established by this contract"}
+      - {action: "c2s_to_external/5", class: side_effecting, source: "internal helper; zero production call sites on main (guard: C2S-EXTERNAL-NO-PUBLIC-ENTRY)"}
       - {action: "C2S client ACK", class: control, source: "msg_ack_logic"}
     tests:
       - {id: C2S-SYNC-AUTH, test: "test/logic/msg_c2s_logic_tests.erl", selector: "handle_sync_rejects_unauthorized_c2c_test_", evidence: mocked_eunit}
@@ -113,11 +113,11 @@ contracts:
       - {id: C2S-EXTERNAL-DUPLICATE, test: "test/logic/msg_c2s_logic_tests.erl", selector: "c2s_to_external_with_valid_data_succeeds_test_", evidence: mocked_eunit}
       - {id: C2S-ACK-IDEMPOTENCY, test: "test/logic/msg_c2s_logic_tests.erl", selector: "c2s_client_ack_duplicate_calls_idempotent_test_", evidence: mocked_eunit}
       - {id: C2S-ACK-SQL, test: "test/msg_ack_logic_SUITE.erl", selector: "c2s_ack_uses_parameterized_query", evidence: common_test}
+      - {id: C2S-EXTERNAL-NO-PUBLIC-ENTRY, test: "test/logic/msg_c2s_entrypoint_guard_tests.erl", selector: "c2s_to_external_has_no_production_call_sites_test_", evidence: unit_eunit}
     runtime:
       status: BLOCKED
       blocked_reasons:
-        - "No current-candidate PostgreSQL outage evidence for sync authorization/history reads."
-        - "c2s_to_external/5 is an internal helper and is not proof of a currently reachable public C2S route."
+        - "sync outage fail-closed is evidenced by the PG30 final windows (ledger keys pg30_final_candidate_window_20261213 and pg30_joint_window_20261213), but external-work runtime evidence has no reachable path: c2s_to_external/5 has zero production call sites on main and the guard test C2S-EXTERNAL-NO-PUBLIC-ENTRY forces re-review before any public entrypoint is wired."
         - "Third-party side-effect replay and crash-after-provider-success behavior need an isolated provider fixture."
   MSG-S2C:
     action_matrix: docs/reference/engineering/s2c-actions.tsv
