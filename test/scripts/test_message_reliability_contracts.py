@@ -155,6 +155,19 @@ class MessageReliabilityContractTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_request_reply_class_is_accepted_and_completable(self):
+        tmp, root, doc = self.fixture()
+        try:
+            item = doc["contracts"]["MSG-S2C"]
+            item["inventory_complete"] = True
+            item["unclassified"] = []
+            item["actions"][0]["class"] = "request_reply"
+            errors, report = gate.validate_contract_document(root, doc)
+            self.assertFalse(any("invalid class" in e for e in errors), errors)
+            self.assertEqual("PASS", report["definition_gate"])
+        finally:
+            tmp.cleanup()
+
     def test_unknown_action_class_is_rejected(self):
         tmp, root, doc = self.fixture()
         try:

@@ -10,8 +10,11 @@ from pathlib import Path
 import yaml
 
 CONTRACT_IDS = {"MSG-C2C", "MSG-C2G", "MSG-C2S", "MSG-S2C"}
+# request_reply: an answer to one client request (ack/confirm/reject or an
+# error reply). It is not stored or replayed; the client retries the request.
 ACTION_CLASSES = {"durable", "ephemeral", "read_only", "side_effecting",
-                  "security_control", "control", "unsupported", "unknown"}
+                  "security_control", "control", "request_reply", "unsupported",
+                  "unknown"}
 EVIDENCE_CLASSES = {"mocked_eunit", "unit_eunit", "common_test", "real_postgresql",
                     "historical_websocket_postgresql_drill"}
 REQUIRED_ASSERTIONS = {

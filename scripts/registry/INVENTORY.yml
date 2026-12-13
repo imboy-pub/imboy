@@ -424,6 +424,12 @@
   purpose: "REST contract coverage 门"
   evidence: "Makefile:253"
 
+- path: scripts/checks/contracts/check_s2c_action_inventory.py
+  category: core
+  disposition: keep
+  purpose: "S2C 动作清单门：代码产生的 action 必须登记在消息可靠性合同矩阵"
+  evidence: "Makefile:280; issue #223"
+
 - path: scripts/checks/contracts/contract_gate.py
   category: core
   disposition: keep
