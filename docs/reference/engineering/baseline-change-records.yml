@@ -37,3 +37,30 @@ records:
       The imboy_policy no_god_modules allowance stays at one. The msg_c2c_logic
       dont_repeat_yourself allowance falls from four to three, matching the
       historical scan, the PR base and the scan of fed79bf57.
+  - id: IMBOY-PG30-20261213
+    files:
+      - .qa/elvis-baseline.tsv
+    reason: "Admit the PG30 lane module findings and tighten what its splits removed"
+    linked_issue: "https://github.com/imboy-pub/imboy/pull/255"
+    owner: "imboy-pub maintainers"
+    reviewer: "Independent maintainer review pending; approval label applied only after explicit repository-owner authorization"
+    before_commit_sha: 16eaef8ef2135e1a6c0e44414ed26aafdb50aa8e
+    before_blob_shas:
+      .qa/elvis-baseline.tsv: 7ad503c38d9c7a2902b7c88e5d5271aeab268442
+    after_blob_shas:
+      .qa/elvis-baseline.tsv: d0215f80871c5915e46bea776fc5e9705addea06
+    generated_by: >-
+      elvis 5.0.3 rock built from source as in CI, run on the PG30 candidate
+      tree 824f8717c (no Erlang source differs at the head of this PR). The
+      counts are identical to CI run 49091533733: NEW=315 KNOWN=3256 FIXED=75
+      before the change, NEW=0 KNOWN=3571 FIXED=0 after it.
+    summary: >-
+      Net allowance grows by 240 findings over 138 more data rows
+      (1106 -> 1244 rows, 3331 -> 3571 findings).
+      Admitted: 167 keys / 315 findings, of which 229 sit on 104 lane keys in
+      modules that do not exist on main, 64 on 49 keys of existing files under
+      a rule that was not previously allowed there, and 22 grown on 14
+      existing keys.
+      Tightened: 43 keys / 75 findings that the lane's file splits and fixes
+      removed (15 keys with no remaining finding, 28 keys with a lower count).
+      No allowance was lowered for a finding that is still present.
