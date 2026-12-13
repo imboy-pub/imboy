@@ -85,7 +85,8 @@ page_manager_uses_joined_query_test_() ->
                 {'page', 1, fun(req0) -> {1, 20} end}
             ]},
             {group_repo, [
-                {'tablename', 0, fun() -> <<"public.group">> end}
+                %% The real tablename carries the quoted reserved word.
+                {'tablename', 0, fun() -> <<"public.\"group\"">> end}
             ]},
             {group_member_repo, [
                 {'tablename', 0, fun() -> <<"public.group_member">> end}
@@ -117,7 +118,7 @@ page_manager_uses_joined_query_test_() ->
                         {_, _},
                         binary:match(
                             Tb,
-                            <<"public.\\\"group\\\" g LEFT JOIN public.group_member m ON g.id = m.group_id AND">>
+                            <<"public.\"group\" g LEFT JOIN public.group_member m ON g.id = m.group_id AND">>
                         )
                     ),
                     %% The active-member JOIN must fence revoked rows by the
@@ -125,7 +126,10 @@ page_manager_uses_joined_query_test_() ->
                     %% fragment to incidental formatting.
                     ?assertMatch(
                         {_, _},
-                        binary:match(Tb, <<"NOT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_revocation rv">>)
+                        binary:match(
+                            Tb,
+                            <<"NOT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_revocation rv">>
+                        )
                     ),
                     ?assertMatch(
                         {_, _},

@@ -448,70 +448,78 @@ get_member_info_not_found_test_() ->
         end
     ).
 
-current_roster_uses_projected_tenure_test() ->
-    Current = #{
-        <<"user_id">> => 42,
-        <<"journal_member_epoch">> => <<"7">>,
-        <<"journal_member_version">> => <<"3">>
-    },
-    NoCutover = #{
-        <<"user_id">> => 43,
-        <<"journal_member_epoch">> => null,
-        <<"journal_member_version">> => <<"1">>
-    },
-    pure_mock_fixture:with_mocks(
-        [
-            {elib_pg, [
-                {page_with_total, 6, fun(
-                    Table, Fields, #{<<"m.group_id">> := Group}, <<"m.id desc">>, 2, 20
-                ) ->
-                    ?assertNotEqual(
-                        nomatch,
-                        binary:match(
-                            Table,
-                            <<"gm.status=1 AND public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id)">>
-                        )
+current_roster_uses_projected_tenure_test_() ->
+    {timeout, 30, fun() ->
+        Current = #{
+            <<"user_id">> => 42,
+            <<"journal_member_epoch">> => <<"7">>,
+            <<"journal_member_version">> => <<"3">>
+        },
+        NoCutover = #{
+            <<"user_id">> => 43,
+            <<"journal_member_epoch">> => null,
+            <<"journal_member_version">> => <<"1">>
+        },
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
+                [
+                    {elib_pg, [
+                        {page_with_total, 6, fun(
+                            Table, Fields, #{<<"m.group_id">> := Group}, <<"m.id desc">>, 2, 20
+                        ) ->
+                            ?assertNotEqual(
+                                nomatch,
+                                binary:match(
+                                    Table,
+                                    <<"gm.status=1 AND public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id)">>
+                                )
+                            ),
+                            ?assertNotEqual(
+                                nomatch,
+                                binary:match(
+                                    Table,
+                                    <<"LEFT JOIN public.msg_journal_c2g_cutover gc ON gc.group_id=m.group_id">>
+                                )
+                            ),
+                            ?assertNotEqual(
+                                nomatch,
+                                binary:match(
+                                    Fields, <<"gc.cutover_epoch::text AS journal_member_epoch">>
+                                )
+                            ),
+                            ?assertNotEqual(
+                                nomatch,
+                                binary:match(
+                                    Fields,
+                                    <<"COALESCE((SELECT MAX(r.member_version) ",
+                                        "FROM public.msg_journal_c2g_member_rejoin r WHERE r.group_id=m.group_id ",
+                                        "AND r.cutover_epoch=gc.cutover_epoch AND r.user_id=m.user_id),1)::text AS journal_member_version">>
+                                )
+                            ),
+                            case Group of
+                                1 -> {ok, #{total => 21, list => [Current]}};
+                                2 -> {ok, #{total => 21, list => [NoCutover]}};
+                                3 -> {error, unavailable}
+                            end
+                        end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        {ok, #{total => 21, list => [Current]}},
+                        group_member_ds:page_with_user_info(1, 2, 20)
                     ),
-                    ?assertNotEqual(
-                        nomatch,
-                        binary:match(
-                            Table,
-                            <<"LEFT JOIN public.msg_journal_c2g_cutover gc ON gc.group_id=m.group_id">>
-                        )
+                    ?assertEqual(
+                        {ok, #{total => 21, list => [#{<<"user_id">> => 43}]}},
+                        group_member_ds:page_with_user_info(2, 2, 20)
                     ),
-                    ?assertNotEqual(
-                        nomatch,
-                        binary:match(Fields, <<"gc.cutover_epoch::text AS journal_member_epoch">>)
-                    ),
-                    ?assertNotEqual(
-                        nomatch,
-                        binary:match(
-                            Fields,
-                            <<"COALESCE((SELECT MAX(r.member_version) ",
-                                "FROM public.msg_journal_c2g_member_rejoin r WHERE r.group_id=m.group_id ",
-                                "AND r.cutover_epoch=gc.cutover_epoch AND r.user_id=m.user_id),1)::text AS journal_member_version">>
-                        )
-                    ),
-                    case Group of
-                        1 -> {ok, #{total => 21, list => [Current]}};
-                        2 -> {ok, #{total => 21, list => [NoCutover]}};
-                        3 -> {error, unavailable}
-                    end
-                end}
-            ]}
-        ],
-        fun() ->
-            ?assertEqual(
-                {ok, #{total => 21, list => [Current]}},
-                group_member_ds:page_with_user_info(1, 2, 20)
-            ),
-            ?assertEqual(
-                {ok, #{total => 21, list => [#{<<"user_id">> => 43}]}},
-                group_member_ds:page_with_user_info(2, 2, 20)
-            ),
-            ?assertEqual({error, unavailable}, group_member_ds:page_with_user_info(3, 2, 20))
-        end
-    ).
+                    ?assertEqual(
+                        {error, unavailable}, group_member_ds:page_with_user_info(3, 2, 20)
+                    )
+                end
+            )
+        end)
+    end}.
 
 get_member_info_preserves_storage_error_test_() ->
     {timeout, 30, fun() ->
@@ -623,7 +631,6 @@ join_guard_failure(Kind) ->
         end
     ).
 
-
 %% Concurrent joiners serialize on the group row; a new member cannot exceed member_max.
 join_group_rejects_capacity_overflow_test_() ->
     capacity_rejection_test(10, 10).
@@ -646,7 +653,8 @@ capacity_rejection_test(Max, Count) ->
             ]},
             {elib_pg, [
                 {'query', 3, fun
-                    (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) -> {ok, []};
+                    (_Conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
+                        {ok, []};
                     (_Conn, <<"SELECT member_max FROM ", _/binary>>, [1]) ->
                         {ok, [#{<<"member_max">> => Max}]};
                     (_Conn, <<"SELECT COUNT(*) AS active_count", _/binary>>, [1, 100]) ->
@@ -661,10 +669,14 @@ capacity_rejection_test(Max, Count) ->
                             Sql
                         ),
                         {ok, [#{<<"allowed">> => true}]};
-                    (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) -> {ok, []};
-                    (_Conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) -> {ok, []};
-                    (_Conn, <<"SELECT id FROM public.\"group\"", _/binary>>, _) -> {ok, []};
-                    (_Conn, <<"SELECT workspace_id FROM \"group\"", _/binary>>, _) -> {ok, []}
+                    (_Conn, <<"SELECT id FROM public.channel", _/binary>>, _) ->
+                        {ok, []};
+                    (_Conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) ->
+                        {ok, []};
+                    (_Conn, <<"SELECT id FROM public.\"group\"", _/binary>>, _) ->
+                        {ok, []};
+                    (_Conn, <<"SELECT workspace_id FROM \"group\"", _/binary>>, _) ->
+                        {ok, []}
                 end}
             ]}
         ],

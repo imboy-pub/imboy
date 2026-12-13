@@ -1731,7 +1731,10 @@ init_schedule_cancel_success_writes_audit_test_() ->
                     end},
                     {'update_status_tx', 3, fun(_Conn, 77, 4) ->
                         {ok, 1}
-                    end}
+                    end},
+                    %% The cancel transaction first holds the reminders the
+                    %% Journal reserved for this schedule in the same transaction.
+                    {'list_reserved_reminders_tx', 2, fun(_Conn, <<"sched_abc">>) -> {ok, []} end}
                 ]},
                 {user_log_repo, [
                     {'add', 1, fun(Data) ->

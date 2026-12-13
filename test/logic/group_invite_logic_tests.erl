@@ -4,25 +4,31 @@
 
 -define(KEY, <<"synthetic-server-key-32-bytes-long-only-tests">>).
 
-mocks() -> [
-    {config_ds, [{env, 2, fun(jwt_key, <<>>) -> ?KEY end}]},
-    {group_member_ds, [{is_member, 2, fun(101, 7) -> true; (_, _) -> false end}]},
-    {group_member_logic, [
-        {get_group_capacity, 1, fun(101) ->
-            #{<<"member_max">> => 100, <<"member_count">> => 100}
-        end},
-        %% A full group must not be rejected by cached hints: the DS rechecks
-        %% active rows under the group lock. The QR path also carries the WAL
-        %% rejoin request id.
-        {join_group, 4, fun(<<"scan_qr_code">>, 8, 101, Options) ->
-            ?assertEqual(7, maps:get(invite_issuer, Options)),
-            ?assertEqual(32, byte_size(maps:get(journal_request_id, Options))),
-            ?assertNot(maps:is_key(max_members, Options)),
-            ?assertNot(maps:is_key(current_count, Options)),
-            ok
-        end}
-    ]}
-].
+mocks() ->
+    [
+        {config_ds, [{env, 2, fun(jwt_key, <<>>) -> ?KEY end}]},
+        {group_member_ds, [
+            {is_member, 2, fun
+                (101, 7) -> true;
+                (_, _) -> false
+            end}
+        ]},
+        {group_member_logic, [
+            {get_group_capacity, 1, fun(101) ->
+                #{<<"member_max">> => 100, <<"member_count">> => 100}
+            end},
+            %% A full group must not be rejected by cached hints: the DS rechecks
+            %% active rows under the group lock. The QR path also carries the WAL
+            %% rejoin request id.
+            {join_group, 4, fun(<<"scan_qr_code">>, 8, 101, Options) ->
+                ?assertEqual(7, maps:get(invite_issuer, Options)),
+                ?assertEqual(32, byte_size(maps:get(journal_request_id, Options))),
+                ?assertNot(maps:is_key(max_members, Options)),
+                ?assertNot(maps:is_key(current_count, Options)),
+                ok
+            end}
+        ]}
+    ].
 
 invite_key() -> crypto:mac(hmac, sha256, ?KEY, <<"imboy/group-invite/v1">>).
 claims() ->
@@ -178,9 +184,12 @@ redeem_capacity_conflict_has_409_code_test_() ->
     ?WITH_MECKS(mocks(), fun() ->
         {ok, #{<<"token">> := Token}} = group_invite_logic:issue(7, 101),
         meck:expect(group_member_logic, join_group, fun(_, _, _, Options) ->
-            ?assertEqual(#{invite_issuer => 7}, Options),
+            ?assertEqual(7, maps:get(invite_issuer, Options)),
+            ?assertEqual(32, byte_size(maps:get(journal_request_id, Options))),
             {error, group_capacity_reached}
         end),
-        ?assertEqual({error, {409, <<"群成员已满"/utf8>>}},
-            group_invite_logic:redeem(8, 101, Token))
+        ?assertEqual(
+            {error, {409, <<"群成员已满"/utf8>>}},
+            group_invite_logic:redeem(8, 101, Token)
+        )
     end).

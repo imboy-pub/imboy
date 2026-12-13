@@ -31,6 +31,10 @@ setup_repo_lock(Row, LockFun) ->
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _ScheduleId) ->
         {ok, 1}
     end),
+    %% Cancel/update hold the journal-reserved reminders in the same transaction.
+    meck:expect(group_schedule_repo, list_reserved_reminders_tx, fun(_Conn, _ScheduleId) ->
+        {ok, []}
+    end),
     meck:expect(group_schedule_repo, list_participants_tx, fun(_Conn, _ScheduleId) ->
         {ok, []}
     end),
@@ -194,6 +198,9 @@ missing_group_id_skips_invalidate_test() ->
     meck:expect(group_schedule_repo, update_status_tx, fun(_Conn, _Id, _Status) -> {ok, 1} end),
     meck:expect(group_schedule_repo, cancel_pending_reminds_tx, fun(_Conn, _ScheduleId) ->
         {ok, 1}
+    end),
+    meck:expect(group_schedule_repo, list_reserved_reminders_tx, fun(_Conn, _ScheduleId) ->
+        {ok, []}
     end),
     %% 身份查询只回 txid/updated_at（旧形态 mock）→ 缺身份键即跳过
     meck:expect(elib_pg, query, fun(_Conn, _Sql, _Params) ->

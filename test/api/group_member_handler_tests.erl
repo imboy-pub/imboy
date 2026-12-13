@@ -45,7 +45,7 @@ mute_accepts_string_duration_test_() ->
                 end}
             ]},
             {group_member_logic, [
-                {'mute', 4, fun(12345, 101, 202, 60) -> ok end}
+                {'mute', 5, fun(12345, 101, 202, 60, #{}) -> ok end}
             ]},
             {elib_response, [
                 {'success', 3, fun(_Req, Payload, _Msg) ->
@@ -76,7 +76,13 @@ role_accepts_string_role_test_() ->
                 end}
             ]},
             {group_member_logic, [
-                {'update_role', 4, fun(12345, 101, 202, 3) -> ok end}
+                %% The handler delegates to the journal-backed role change and
+                %% merges the WAL receipt into the success payload.
+                {'role_change_http', 6, fun(
+                    101, 202, set_role, 3, undefined, #{current_uid := 12345}
+                ) ->
+                    {ok, #{<<"result">> => <<"committed">>}}
+                end}
             ]},
             {elib_response, [
                 {'success', 3, fun(_Req, Payload, _Msg) ->
@@ -246,76 +252,82 @@ page_web_nonmember_cannot_read_metadata_test_() ->
         end
     ).
 
-page_rejoined_member_requires_same_active_tenure_test() ->
-    Card = #{
-        <<"group_id">> => 101,
-        <<"user_id">> => 12345,
-        <<"role">> => 1,
-        <<"status">> => 1,
-        <<"journal_member_epoch">> => <<"7">>,
-        <<"journal_member_version">> => <<"3">>
-    },
-    pure_mock_fixture:with_mocks(
-        [
-            {cowboy_req, [
-                {parse_qs, 1, fun(req0) -> [{<<"gid">>, <<"101">>}, {<<"user_id">>, <<"999">>}] end}
-            ]},
-            {elib_param, [{page, 1, fun(req0) -> {1, 20} end}]},
-            {group_member_logic, [
-                {find_by_gid_and_uid, 3, fun(101, 12345, <<"id">>) -> #{} end},
-                {page_with_user_info, 3, fun(101, 1, 20) ->
-                    {ok, #{total => 1, list => [privacy_member()]}}
-                end}
-            ]},
-            {group_logic, [{find_rejoined_qrcode_member, 2, fun(101, 12345) -> Card end}]},
-            {elib_response, [
-                {success, 2, fun(req0, Payload) -> Payload end},
-                {error, 2, fun(req0, _) -> denied end}
-            ]}
-        ],
-        fun() ->
-            Page = fun() ->
-                State = #{action => page, current_uid => 12345, surface => web_human},
-                {ok, Response, _} = group_member_handler:init(req0, State),
-                Response
-            end,
-            #{list := [Item]} = Page(),
-            ?assertNot(maps:is_key(<<"account">>, Item)),
-            lists:foreach(
-                fun(Invalid) ->
-                    meck:expect(group_logic, find_rejoined_qrcode_member, fun(101, 12345) ->
-                        Invalid
-                    end),
-                    ?assertEqual(denied, Page())
-                end,
+page_rejoined_member_requires_same_active_tenure_test_() ->
+    {timeout, 30, fun() ->
+        Card = #{
+            <<"group_id">> => 101,
+            <<"user_id">> => 12345,
+            <<"role">> => 1,
+            <<"status">> => 1,
+            <<"journal_member_epoch">> => <<"7">>,
+            <<"journal_member_version">> => <<"3">>
+        },
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks(
                 [
-                    Card#{<<"user_id">> := 999},
-                    Card#{<<"group_id">> := 102},
-                    Card#{<<"status">> := 0},
-                    Card#{<<"role">> := 4},
-                    Card#{<<"journal_member_version">> := <<"1">>}
-                ]
-            ),
-            ?assertEqual(1, meck:num_calls(group_member_logic, page_with_user_info, 3)),
-            lists:foreach(
-                fun(Changed) ->
-                    meck:expect(
-                        group_logic,
-                        find_rejoined_qrcode_member,
-                        [101, 12345],
-                        meck:seq([Card, Changed])
+                    {cowboy_req, [
+                        {parse_qs, 1, fun(req0) ->
+                            [{<<"gid">>, <<"101">>}, {<<"user_id">>, <<"999">>}]
+                        end}
+                    ]},
+                    {elib_param, [{page, 1, fun(req0) -> {1, 20} end}]},
+                    {group_member_logic, [
+                        {find_by_gid_and_uid, 3, fun(101, 12345, <<"id">>) -> #{} end},
+                        {page_with_user_info, 3, fun(101, 1, 20) ->
+                            {ok, #{total => 1, list => [privacy_member()]}}
+                        end}
+                    ]},
+                    {group_logic, [{find_rejoined_qrcode_member, 2, fun(101, 12345) -> Card end}]},
+                    {elib_response, [
+                        {success, 2, fun(req0, Payload) -> Payload end},
+                        {error, 2, fun(req0, _) -> denied end}
+                    ]}
+                ],
+                fun() ->
+                    Page = fun() ->
+                        State = #{action => page, current_uid => 12345, surface => web_human},
+                        {ok, Response, _} = group_member_handler:init(req0, State),
+                        Response
+                    end,
+                    #{list := [Item]} = Page(),
+                    ?assertNot(maps:is_key(<<"account">>, Item)),
+                    lists:foreach(
+                        fun(Invalid) ->
+                            meck:expect(group_logic, find_rejoined_qrcode_member, fun(101, 12345) ->
+                                Invalid
+                            end),
+                            ?assertEqual(denied, Page())
+                        end,
+                        [
+                            Card#{<<"user_id">> := 999},
+                            Card#{<<"group_id">> := 102},
+                            Card#{<<"status">> := 0},
+                            Card#{<<"role">> := 4},
+                            Card#{<<"journal_member_version">> := <<"1">>}
+                        ]
                     ),
-                    ?assertEqual(denied, Page())
-                end,
-                [
-                    #{},
-                    Card#{<<"journal_member_version">> := <<"5">>},
-                    Card#{<<"journal_member_epoch">> := <<"8">>}
-                ]
-            ),
-            ?assertEqual(4, meck:num_calls(group_member_logic, page_with_user_info, 3))
-        end
-    ).
+                    ?assertEqual(1, meck:num_calls(group_member_logic, page_with_user_info, 3)),
+                    lists:foreach(
+                        fun(Changed) ->
+                            meck:expect(
+                                group_logic,
+                                find_rejoined_qrcode_member,
+                                [101, 12345],
+                                meck:seq([Card, Changed])
+                            ),
+                            ?assertEqual(denied, Page())
+                        end,
+                        [
+                            #{},
+                            Card#{<<"journal_member_version">> := <<"5">>},
+                            Card#{<<"journal_member_epoch">> := <<"8">>}
+                        ]
+                    ),
+                    ?assertEqual(4, meck:num_calls(group_member_logic, page_with_user_info, 3))
+                end
+            )
+        end)
+    end}.
 
 read_group_member_handler_source() ->
     {ok, Bin} = file:read_file("src/api/group_member_handler.erl"),
@@ -336,7 +348,11 @@ role_accepts_vice_owner_value_test_() ->
                 end}
             ]},
             {group_member_logic, [
-                {'update_role', 4, fun(12345, 101, 202, 5) -> ok end}
+                {'role_change_http', 6, fun(
+                    101, 202, set_role, 5, undefined, #{current_uid := 12345}
+                ) ->
+                    {ok, #{}}
+                end}
             ]},
             {elib_response, [
                 {'success', 3, fun(_Req, Payload, _Msg) ->
