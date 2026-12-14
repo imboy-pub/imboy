@@ -86,6 +86,13 @@ backend:
       size: 5Gi
       storageClass: ""
       accessMode: ReadWriteOnce
+    # Journal WAL 数据卷（/var/lib/imboy/journal，{imboy_journal,data_dir} 默认值）。
+    # 缺卷则 Ra log 落容器临时层——pod 重建即丢唯一事实源（PG30 审计 I-P1-2）。
+    journal:
+      enabled: true
+      size: 20Gi
+      storageClass: ""
+      accessMode: ReadWriteOnce
   # 探针语义三分：liveness 只看进程活着（/livez 恒 200——依赖故障
   # （PG 挂 / TSID 时钟偏差阻断）不触发容器重启风暴）；readiness 聚合
   # PG + TSID（/readyz，不可生成 ID 即 503 摘流量）。

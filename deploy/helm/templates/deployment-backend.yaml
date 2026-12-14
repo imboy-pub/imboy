@@ -69,7 +69,9 @@ spec:
       # 以非 root 用户运行
       securityContext:
         runAsNonRoot: false     # Erlang 镜像可能需要 root，视实际镜像调整
-        fsGroup: 1000
+        # 镜像内 imboy 用户为 UID/GID 10001（backend_Dockerfile:74-75）；
+        # fsGroup 必须与之对齐，否则 PVC 挂载点（含 journal WAL）对运行用户不可写。
+        fsGroup: 10001
 
       containers:
         - name: backend
@@ -244,6 +246,10 @@ spec:
             - name: backend-priv
               mountPath: /opt/imboy/priv_runtime
             {{- end }}
+            {{- if .Values.backend.persistence.journal.enabled }}
+            - name: backend-journal
+              mountPath: /var/lib/imboy/journal
+            {{- end }}
 
 
 
@@ -257,6 +263,11 @@ spec:
         - name: backend-priv
           persistentVolumeClaim:
             claimName: {{ include "imboy.fullname" . }}-backend-priv
+        {{- end }}
+        {{- if .Values.backend.persistence.journal.enabled }}
+        - name: backend-journal
+          persistentVolumeClaim:
+            claimName: {{ include "imboy.fullname" . }}-backend-journal
         {{- end }}
 
 
@@ -309,6 +320,25 @@ spec:
       storage: {{ .Values.backend.persistence.priv.size }}
   {{- if .Values.backend.persistence.priv.storageClass }}
   storageClassName: {{ .Values.backend.persistence.priv.storageClass }}
+  {{- end }}
+{{- end }}
+---
+{{- if .Values.backend.persistence.journal.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "imboy.fullname" . }}-backend-journal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "imboy.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.backend.persistence.journal.accessMode }}
+  resources:
+    requests:
+      storage: {{ .Values.backend.persistence.journal.size }}
+  {{- if .Values.backend.persistence.journal.storageClass }}
+  storageClassName: {{ .Values.backend.persistence.journal.storageClass }}
   {{- end }}
 {{- end }}
 ---

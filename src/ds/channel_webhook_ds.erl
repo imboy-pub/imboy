@@ -108,26 +108,34 @@ create(ChannelId, Name, CreatorUid) ->
 %%   2) grace_digest 查找（rotate 宽限窗内旧 token，grace_until 过滤在 SQL）；
 %%   3) 旧明文双读（迁移期：存量行 token 列匹配且未回填 digest）→ 命中惰性回填。
 %% 命中即 touch last_used_at（best-effort）；含停用行，状态判断在 Logic 层。
--spec find_by_token(binary()) -> {ok, map()} | {error, not_found}.
+-spec find_by_token(binary()) ->
+    {ok, map()} | {error, not_found | storage_unavailable}.
 find_by_token(Token) when is_binary(Token), Token =/= <<>> ->
     Digest = digest_hex(Token),
     Row =
         case row_by_digest(Digest) of
             {ok, R} ->
                 R;
+            {storage_error, _Reason} ->
+                %% PG 故障不得伪装成 404（调用方会误判 token 失效而轮换）：
+                %% 显式短路，不再下探 grace/legacy 双读（同样会失败）。
+                storage_error;
             error ->
                 case row_by_grace(Digest) of
                     {ok, R2} -> R2;
+                    {storage_error, _} -> storage_error;
                     error -> row_by_legacy_and_backfill(Token)
                 end
         end,
-    case is_map(Row) andalso map_size(Row) > 0 of
-        true ->
+    case Row of
+        M when is_map(M), map_size(M) > 0 ->
             _ = channel_webhook_repo:touch_last_used(
-                maps:get(<<"id">>, Row, 0)
+                maps:get(<<"id">>, M, 0)
             ),
-            {ok, Row};
-        false ->
+            {ok, M};
+        storage_error ->
+            {error, storage_unavailable};
+        _ ->
             {error, not_found}
     end;
 find_by_token(_) ->
@@ -136,12 +144,14 @@ find_by_token(_) ->
 row_by_digest(Digest) ->
     case channel_webhook_repo:find_by_digest(Digest) of
         Row when is_map(Row), map_size(Row) > 0 -> {ok, Row};
+        {error, Reason} -> {storage_error, Reason};
         _ -> error
     end.
 
 row_by_grace(Digest) ->
     case channel_webhook_repo:find_by_grace_digest(Digest) of
         Row when is_map(Row), map_size(Row) > 0 -> {ok, Row};
+        {error, Reason} -> {storage_error, Reason};
         _ -> error
     end.
 

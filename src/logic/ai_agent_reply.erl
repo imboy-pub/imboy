@@ -13,6 +13,8 @@
 -export([maybe_dispatch/3]).
 %% 供内部 async 闭包与测试调用
 -export([run_and_reply/5]).
+%% PG30 审计 D1 回归需要直测投递编排的 stage 失败分支
+-export([do_deliver_reply/5]).
 
 -include("log.hrl").
 
@@ -171,9 +173,26 @@ do_deliver_reply(FromUid, ToId, MsgId, PayloadMap, PayloadJson) ->
     %% 命名警告：本模块的 FromUid 是**收消息的人类**，ToId 是 agent。
     %% 落库的 from_id/to_id 必须按"消息方向"填，不能照抄变量名。
     NowTs = elib_dt:now(),
-    _ = msg_store_ds:stage(
-        <<"c2c">>, MsgId, <<"text">>, <<>>, null, PayloadJson, ToId, FromUid, NowTs, NowTs
-    ),
+    %% PG30 审计 D1：staging 失败不得照常 enqueue+send_next——那会造成
+    %% 「在线设备可见但历史/离线补拉无此消息」的静默丢失与误报成功
+    %% （staging 无行 → 恢复后无物可补）。duplicate=此前 stage 已落（崩溃于
+    %% stage 与 enqueue 之间），补投递是正确的恢复语义。
+    case
+        msg_store_ds:stage(
+            <<"c2c">>, MsgId, <<"text">>, <<>>, null, PayloadJson, ToId, FromUid, NowTs, NowTs
+        )
+    of
+        {ok, _NewOrDuplicate} ->
+            do_deliver_reply_enqueue(FromUid, ToId, MsgId, PayloadMap, NowTs);
+        StageError ->
+            ok = ?ERROR_LOG(
+                "[AGENT_REPLY_STAGE_FAILED] msg=~p human_to=~p agent_from=~p stage=~p~n",
+                [MsgId, FromUid, ToId, StageError]
+            ),
+            ok
+    end.
+
+do_deliver_reply_enqueue(FromUid, ToId, MsgId, PayloadMap, NowTs) ->
     msg_store_ds:enqueue(<<"c2c">>, MsgId, #{
         payload => PayloadMap,
         from_id => ToId,

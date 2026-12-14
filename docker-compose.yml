@@ -636,6 +636,16 @@ services:
       nofile:
         soft: 1048576
         hard: 1048576
+    healthcheck:
+      # PG30 审计 I-P2-4：prod 容器运行期健康门此前不含 journal readiness
+      # （镜像 HEALTHCHECK 只有 ping+probe_db+tsid）。复用 dev 形态：
+      # readiness 聚合 journal leader，journal 崩溃期 Docker/nginx 摘流。
+      # relx eval may exit zero on an expression error; compare actual output.
+      test: [CMD-SHELL, 'test "$$(/opt/imboy/bin/imboy eval "healthz_handler:probe_db() andalso elib_tsid:readiness() =:= ready andalso imboy_app:readiness() =:= ready." 2>/dev/null)" = true']
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
     deploy:
       resources:
         limits:

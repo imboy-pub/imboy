@@ -206,6 +206,8 @@ service_templates)
     grep -q '^Environment=VMARGS_PATH=' "$T/units/imboy-backend.service"
     grep -q '^Environment=RELX_REPLACE_OS_VARS=$' "$T/units/imboy-backend.service"
     ! grep -q '^Environment=RELX_VM_ARGS=' "$T/units/imboy-backend.service"
+    # Journal WAL 目录必须出现在 ReadWritePaths（PG30 审计 I-P1-1；DATA_DIR 为测试态覆盖）
+    grep -Fq "ReadWritePaths=$DATA_DIR/backend $DATA_DIR/journal" "$T/units/imboy-backend.service"
     ;;
 backup_snapshot)
     systemctl() { fixture_systemctl "$@"; }
