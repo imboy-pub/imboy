@@ -40,6 +40,9 @@ read_admitted(Request, Timeout) when is_map(Request), is_integer(Timeout), Timeo
                         {{error, Reason}, _} ->
                             report(admission_failed, Request, Reason),
                             {error, Reason};
+                        {ok, {error, Reason}} ->
+                            report(admission_unconfirmed, Request, Reason),
+                            {error, Reason};
                         {ok, Stale} ->
                             Stale
                     end
@@ -120,10 +123,20 @@ report(admitted, #{path := Path}, Refresh) ->
         "Enterprise credential admitted from PostgreSQL: path=~p reason=~p",
         [Path, Refresh]
     );
+%% A rejected credential is the caller's problem and can be provoked by
+%% anyone: keep it at info so probing cannot flood the warning log.
+report(admission_failed, #{path := Path}, invalid_credential) ->
+    logger:info("Enterprise credential admission rejected: path=~p", [Path]);
 report(admission_failed, #{path := Path}, Reason) ->
     logger:warning("Enterprise credential admission failed: path=~p reason=~p", [
         Path, Reason
     ]);
+report(admission_unconfirmed, #{path := Path}, Reason) ->
+    logger:warning(
+        "Enterprise credential admission was not confirmed by the Journal: path=~p reason=~p", [
+            Path, Reason
+        ]
+    );
 report(_, _, _) ->
     ok.
 

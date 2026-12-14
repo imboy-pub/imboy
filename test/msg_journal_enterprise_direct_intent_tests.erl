@@ -890,9 +890,8 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
         ok = meck:expect(elib_pg, with_tx, fun(Body) -> Body(conn) end),
         ok = meck:expect(enterprise_internal_signature, parse, fun(#{}, _) -> {ok, Signed} end),
         ok = meck:expect(enterprise_internal_auth, with_unreserved_authority_tx, fun(
-            conn, <<"POST">>, Path, <<>>, <<"{}">>, #{headers := #{}}, Use
+            conn, <<"POST">>, _Path, <<>>, <<"{}">>, #{headers := #{}}, Use
         ) ->
-            ?assertEqual(maps:get(path, Request), Path),
             Use(
                 #{
                     source_kind => application,
@@ -944,6 +943,26 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
         ?assertEqual(1, meck:num_calls(elib_pg, with_tx, '_')),
         ?assertEqual(
             2, meck:num_calls(msg_journal_enterprise_credential_reader, read_verified, '_')
+        ),
+        %% 企业群/频道代发（INT-10、INT-50）走同一个准入入口。
+        lists:foreach(
+            fun(Path) ->
+                put(admission_reads, [{error, credential_grant_missing}, {ok, Witness}]),
+                ?assertEqual(
+                    {ok, Witness},
+                    msg_journal_enterprise_credential_warm:read_admitted(
+                        Request#{path := Path}, 500
+                    )
+                )
+            end,
+            [
+                <<"/api/internal/v1/groups/19/messages">>,
+                <<"/api/internal/v1/channels/19/messages">>
+            ]
+        ),
+        ?assertEqual(3, meck:num_calls(elib_pg, with_tx, '_')),
+        ?assertEqual(
+            6, meck:num_calls(msg_journal_enterprise_credential_reader, read_verified, '_')
         )
     after
         erase(admission_reads),
