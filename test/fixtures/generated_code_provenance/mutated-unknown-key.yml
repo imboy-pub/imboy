@@ -1,0 +1,18 @@
+# Deliberate mutation fixture (NEW-10 tests): an unknown family key. Unknown
+# keys must be rejected so silently-ignored fields cannot weaken a family.
+# Expected violation: "unknown keys".
+schema_version: 1
+families:
+  - id: mini-unknown-key
+    repo: backend
+    description: Family carrying a field the schema does not define.
+    generator:
+      entry: gen/generate_table.py
+      regenerate: python3 gen/generate_table.py
+      check: python3 gen/generate_table.py --check
+    source_inputs:
+      - gen/table_source.tsv
+    outputs:
+      - gen/table_generated.out
+    vendor: false
+    skip_drift_check: true

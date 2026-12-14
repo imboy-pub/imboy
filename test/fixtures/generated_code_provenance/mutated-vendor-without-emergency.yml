@@ -1,0 +1,16 @@
+# Deliberate mutation fixture (NEW-10 tests): a vendored family without the
+# mandatory emergency record (reason / owner / review trigger).
+# Expected violation: "vendored families need emergency reason/owner/review".
+schema_version: 1
+families:
+  - id: mini-vendor-no-record
+    repo: backend
+    description: Vendored copy that forgot its documented emergency record.
+    generator:
+      entry: vendor-copy/README.md
+      regenerate: "manual vendor sync"
+      check: "manual review against the recorded upstream commit"
+    source_inputs: []
+    outputs:
+      - vendor-copy/
+    vendor: true

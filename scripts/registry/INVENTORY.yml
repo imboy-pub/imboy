@@ -8,7 +8,9 @@
 #         disposition(keep|move|merge|archive|delete) / purpose / evidence / notes.
 # Guard: scripts/check_scripts_registry.py validates coverage, root allowlist,
 #        archive isolation and active documentation/flow references.
-# Stats: total=474 optional=44 core=123 archived=48 acceptance=259 | disposition keep=426 archive=48
+# Stats: total=520 optional=48 core=144 archived=48 acceptance=280 | disposition keep=472 archive=48
+#       (recounted 2026-12-14 with the NEW-10 entries; the previous 474 line
+#        had drifted from the real entry count before this change)
 
 - path: bench
   category: optional
@@ -471,6 +473,11 @@
   disposition: keep
   purpose: "NEW-09 old/new 契约兼容判定、消费端候选解析与 exact-SHA 兼容收据校验"
   evidence: ".github/workflows/contract-gate.yml; 自身测试"
+- path: scripts/checks/contracts/generated_code_provenance.py
+  category: core
+  disposition: keep
+  purpose: "NEW-10 生成物来源清单校验、三仓生成器 pin 复核与后端产物改动门（check/pins/diff，fail-closed）"
+  evidence: "docs/reference/engineering/generated-code-provenance.yml; .github/workflows/contract-gate.yml; 自身测试"
 
 - path: scripts/checks/features/check_feature_architecture.sh
   category: core
@@ -1526,6 +1533,30 @@
   disposition: keep
   purpose: "dex OIDC 测试配置"
   evidence: "sso_oidc_e2e.sh"
+
+- path: test/fixtures/generated_code_provenance/valid-mini.yml
+  category: optional
+  disposition: keep
+  purpose: "NEW-10 有效最小清单 fixture（pins/diff 语义测试）"
+  evidence: "test/scripts/imboy/test_generated_code_provenance.py"
+
+- path: test/fixtures/generated_code_provenance/mutated-duplicate-output.yml
+  category: optional
+  disposition: keep
+  purpose: "NEW-10 变异 fixture：同一产物被两个 family 声明"
+  evidence: "test/scripts/imboy/test_generated_code_provenance.py"
+
+- path: test/fixtures/generated_code_provenance/mutated-vendor-without-emergency.yml
+  category: optional
+  disposition: keep
+  purpose: "NEW-10 变异 fixture：vendor 缺 emergency 记录"
+  evidence: "test/scripts/imboy/test_generated_code_provenance.py"
+
+- path: test/fixtures/generated_code_provenance/mutated-unknown-key.yml
+  category: optional
+  disposition: keep
+  purpose: "NEW-10 变异 fixture：未知 family 字段被拒绝"
+  evidence: "test/scripts/imboy/test_generated_code_provenance.py"
 
 - path: test/bench/erlang/channel_perf_benchmark.erl
   category: optional
@@ -2933,6 +2964,10 @@
   category: core
   disposition: keep
   purpose: "NEW-09 old/new 成对夹具、消费端候选与收据 fail-closed 回归"
+- path: test/scripts/imboy/test_generated_code_provenance.py
+  category: core
+  disposition: keep
+  purpose: "NEW-10 清单 schema/pin/diff 语义与变异 fixture 回归"
   evidence: ".github/workflows/contract-gate.yml"
 
 - path: test/scripts/imboy/verify_community_images_test.sh
