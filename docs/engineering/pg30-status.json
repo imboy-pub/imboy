@@ -74362,7 +74362,8 @@
    "test/msg_journal_lease_revoke_tests.erl 重写为 5 例：无租户无操作；两个事务入口各只落一个围栏；没有次数上限（围栏在 41 的账号封禁落到 64、33 次调用；围栏在 2000 的落到 2016、94 次调用）；失败即关闭（终态错误立即返回，结果未知带 150 毫秒预算时回 rotation_deadline 且围栏没落）；单节点真 Ra 演练 11 条腿——轮换让在途 proof 失效而新签发可用、围栏在 41 的账号封禁后真 append 被拒且签发回 fence_rejected、Journal 停机时封禁抛 journal_revocation_unavailable、Journal 重启保持 revoked 且解封后新租约拿到版本 3、Bot 发给被封账号被拒、恢复门。没有靠 sleep 等轮换的测试。",
    "test/ds/msg_journal_lease_revoke_wiring_tests.erl 的账号部分重写，15→20 例：封禁在事务里且在 UPDATE 与 prepare 之后落围栏、只有从不活跃状态写回活跃才解封、无迁移或无行不碰围栏、落不下则回滚且不留后台工作进程、审批注销与硬删在事务里落围栏，以及 Owner 激活 3 例（0→1 在两条 UPDATE 之后解封、已是活跃账号不碰围栏、落不下则整个激活回滚成 500）。test/ds/user_ds_tests.erl 去掉两处已不存在的 after_commit 期望。",
    "a25d1022f 的回归：引用改动路径的 16 个测试模块在隔离 PG 上逐模块跑，14 个通过；2 个红与本改动之前逐项相同（msg_journal_m07_ws_session_drill_tests 第 83 行 badmatch；identity_lookup_failure_tests 67 过 2 败）。后者的红来自 1549feefd（2026-12-09）把手机号登录查询改调 user_ds:lookup_mobile_compat/2，而该夹具只给 user_ds 声明了 lookup/3；被测路径上的 passport_logic.erl、测试文件和夹具在本分支零改动。它只在 nightly 全量 eunit 里跑，不在 PR 路径。",
-   "a25d1022f 的真库行为 harness 门（test/acceptance/postgres/run_pg_behavior_harnesses.sh，隔离 PG）：3 支全绿，其中 gzapp_enterprise 走到了 Owner 激活的 activate_by_token/1。"
+   "a25d1022f 的真库行为 harness 门（test/acceptance/postgres/run_pg_behavior_harnesses.sh，隔离 PG）：3 支全绿，其中 gzapp_enterprise 走到了 Owner 激活的 activate_by_token/1。",
+   "审计验收条件对照：AC1（封禁返回起旧 proof 不能再追加）= 真实 PG 用例、QA 节点 20/20、活 WS 会话被封后发送被拒；AC2（Journal 不可用则明确失败、PG 不变）= 单元测试、对等节点演练、QA 节点 Journal 停机两腿；AC3（高版本账号仍能封）= 围栏在 41 与 2000 两档（单测、演练、QA）；AC4（重复与并发封禁/解封）= 真实 PG 两例；AC5（解封后旧 proof 无效、新签发可用）= 真实 PG 与 QA；AC6（revoked 经得起 Journal 重启）= 演练的 journal_restart 腿与 QA 的重启腿；AC7（不靠 sleep 等轮换）= 没有等待型 sleep，唯一的时间断言是被测函数自己的预算（结果未知时至少等满 150 毫秒预算才返回）。审计测试计划里没有做的：T3 不带心跳的变体、三节点形态的 T11。"
   ],
   "local_gates": [
    "erlfmt --check：6 个改动文件干净（user_ds.erl 按格式化器展开了两处同级的 case 子句）。",
@@ -74443,7 +74444,8 @@
    "QA 过程里的事故（属主须知，均为隔离 QA 环境的临时材料，没有进任何仓库）：(a) 一个 QA Bot 的 api_token 曾被夹具脚本打印到会话记录，该 Bot 已停用并换新；(b) QA init 配置密钥两次进入节点日志和会话记录（一次命令行传参报错带出全值，一次 IV 类型错误带出前 16 个字符），均已作废并轮换，现用密钥的 IV 独立生成；(c) 一次预准入的回显带出授权密封体的前缀，后续预准入已覆盖；(d) QA 包第一次构建漏了 APP_ENV，默认指向生产 pro.imboy.pub，在小米上启动了两次并点了一次登录（QA 账号，登录失败），随后立即强停、卸载、重建，并加了环境门禁。",
    "生产 Ra 集群上每条命令的耗时没有实测（QA 是单节点，约 0.3–0.4 毫秒一条）。事务内落围栏的 5 秒预算在单节点上可覆盖几十万个旧版本；集群上命令更慢，覆盖的版本数按比例下降，超出时封禁会明确失败而不是静默不吊销。要精确读出版本需要给 Journal 加单键读接口。",
    "残余（审计方案里已列）：进程在围栏落地之后、PG 提交之前崩溃，会留下 PG 仍活跃而 Journal 已 revoked 的账号（fail-closed，签不出租约），对它做一次封禁再解封即可恢复；瞬时轮换的两个阶段之间工作进程崩溃同样留下 revoked（原有行为）。",
-   "没有覆盖：T3「不带心跳的客户端」变体；三节点 T11 只做到单节点演练加 QA 单节点实测；Owner 激活的解封路径没有在线实证。"
+   "没有覆盖：T3「不带心跳的客户端」变体；三节点 T11 只做到单节点演练加 QA 单节点实测；Owner 激活的解封路径没有在线实证。",
+   "继承的风险，新协议下后果更明确：Journal 的围栏表 lease_fences 没有淘汰，上限 MAX_SCOPES=1000000，会话、设备、账号、关系键共用这一张表（每次登录新增会话键）。表满之后新键写不进去（lease_capacity_exceeded）：签发新会话本来就会失败；a25d1022f 之后，封禁一个还没有围栏条目的账号也会明确失败并回滚，而旧代码是 PG 状态改成封禁、租约没有吊销。这是审计方案的既定取舍（失败即回滚、绝不静默），根因在 Journal 没有单键读和淘汰，需要另行处理。"
   ]
  }
 }
