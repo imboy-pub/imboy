@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 OUT = sys.argv[1]
 URL = os.environ["HTTP_URL"]
 PG_ID = os.environ["PG_CONTAINER_ID"]
+HTTP_TIMEOUT = float(os.environ.get("WEBHOOK_PROBE_TIMEOUT_S", "90"))
 os.makedirs(OUT, exist_ok=True)
 U = urlsplit(URL)
 
@@ -58,14 +59,20 @@ def pg_ready(limit=120):
 
 
 def post_webhook(token):
-    """POST /api/v1/webhook/channel/<token>，body {"text": "..."}；返回 (status, body)。"""
-    conn = http.client.HTTPConnection(U.hostname, U.port, timeout=20)
+    """POST /api/v1/webhook/channel/<token>，body {"text": "..."}；返回 (status, body)。
+
+    停库期连接池取连接没有调用方时限（elib_pg:with_conn_legacy 的 pooler:take_member
+    默认无限等），所以 HTTP 超时必须长于业务等待：超时按 status=None 记一条观察，不
+    中断探针（finally 仍会启动 PG）。"""
+    conn = http.client.HTTPConnection(U.hostname, U.port, timeout=HTTP_TIMEOUT)
     try:
         body = json.dumps({"text": "pg30 webhook outage probe"})
         conn.request("POST", "/api/v1/webhook/channel/" + token, body, headers={
             "content-type": "application/json", "content-length": str(len(body))})
         resp = conn.getresponse()
         raw = resp.read()
+    except TimeoutError:
+        return None, {"error": "client_timeout"}
     finally:
         conn.close()
     try:
@@ -110,11 +117,13 @@ def main():
         deadline = time.monotonic() + 60
         restored = None
         while time.monotonic() < deadline:
+            started = time.monotonic()
             status, body = post_webhook("pg30probe-" + secrets.token_hex(8))
             if status == 404 and body.get("error") == "not_found":
                 restored = True
                 emit("pg_restored_unknown_token", status=status, error=body.get("error"),
-                     ok=body.get("ok"), expected_status=404, expected_error="not_found", matched=True)
+                     ok=body.get("ok"), latency_ms=round((time.monotonic() - started) * 1000),
+                     expected_status=404, expected_error="not_found", matched=True)
                 break
             time.sleep(1)
         if restored is None:

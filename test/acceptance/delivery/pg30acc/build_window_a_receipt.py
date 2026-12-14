@@ -222,7 +222,7 @@ def post_restore_section(rows, recovered, out0, out1):
             "ws_device_ack_confirm": len(all_of(rows, "ws_device_ack_confirm")),
             "device_excluded": len(all_of(rows, "device_excluded")),
         },
-        # None = the engine did not reach the end of its post-restore segment.
+        # None = the engine stopped before finishing its post-restore segment.
         "summary": one(rows, "post_restore_complete"),
         "outage_window_s": round(out1 - out0, 3),
         "pg_unreachable_span_s": round(rec - out0, 3),
@@ -244,9 +244,15 @@ def device_legs_section(path, label, recovered_epoch):
     rows = load_jsonl(full)
     start, done = one(rows, "device_legs_start"), one(rows, "device_legs_complete")
     began = event_utc(start, full, "first")
+    devices, seen = [], set()
+    for role, uid, did in (start or {}).get("devices") or []:
+        if (role, did) not in seen:
+            seen.add((role, did))
+            devices.append(dict(role=role, uid=uid, did=did))
     return {
         "evidence": label,
-        "utc_source": "event time" if isinstance((start or {}).get("time"), (int, float)) else "evidence file birth/mtime",
+        "utc_source": "event time" if isinstance((start or {}).get("time"), (int, float))
+        else "evidence file birth/mtime",
         "started_utc": began,
         "started_after_recovery_s": (
             round(datetime.datetime.fromisoformat(began.replace("Z", "+00:00")).timestamp() - recovered_epoch, 1)
@@ -262,16 +268,15 @@ def device_legs_section(path, label, recovered_epoch):
                 role=r["role"],
                 uid=r["uid"],
                 did=r["did"],
-                read_twice=len([x for x in rows if x.get("event") == "device_read_twice" and x["role"] == r["role"]]),
-                excluded=len([x for x in rows if x.get("event") == "device_excluded" and x["role"] == r["role"]]),
-                ws_ack_confirms=len(
-                    [x for x in rows if x.get("event") == "ws_device_ack_confirm" and x["role"] == r["role"]]
+                read_twice=sum(1 for x in rows if x.get("event") == "device_read_twice" and x.get("role") == r["role"]),
+                excluded=sum(1 for x in rows if x.get("event") == "device_excluded" and x.get("role") == r["role"]),
+                ws_ack_confirms=sum(
+                    1 for x in rows if x.get("event") == "ws_device_ack_confirm" and x.get("role") == r["role"]
                 ),
-                acked=(next((x["count"] for x in rows if x.get("event") == "device_ack_and_repeat"
-                             and x["role"] == r["role"]), None)),
+                acked=next((x.get("count") for x in rows if x.get("event") == "device_ack_and_repeat"
+                            and x.get("role") == r["role"]), None),
             )
-            for r in all_of(rows, "device_legs_start") and start["devices"]
-            and [dict(role=role, uid=uid, did=did) for role, uid, did in start["devices"]]
+            for r in devices
         ],
     }
 
@@ -285,6 +290,27 @@ def pull_probe_section(path, label):
         "legacy_vs_cursor": before,
         "ack_pending": ack,
         "legacy_after_empty_backlog": after or "NOT_RUN",
+    }
+
+
+def webhook_probe_section(path, label):
+    """Channel webhook inbound while PostgreSQL is stopped (R3-10): 404 / 503 / 404."""
+    rows = load_jsonl(f"{path}/webhook-outage.jsonl")
+    done = one(rows, "webhook_outage_complete")
+    keep = ("status", "error", "ok", "latency_ms", "expected_status", "expected_error", "matched")
+
+    def pick(name):
+        row = one(rows, name)
+        return {k: row.get(k) for k in keep} if row else "NOT_RUN"
+
+    return {
+        "evidence": label,
+        "pg_up_unknown_token": pick("pg_up_unknown_token"),
+        "pg_stopped_unknown_token": pick("pg_stopped_unknown_token"),
+        "pg_restored_unknown_token": pick("pg_restored_unknown_token"),
+        "pg_stopped_utc": utc(one(rows, "pg_stopped")["time"]) if one(rows, "pg_stopped") else None,
+        "pg_started_utc": utc(one(rows, "pg_started")["time"]) if one(rows, "pg_started") else None,
+        "all_matched": done.get("all_matched") if done else None,
     }
 
 
@@ -492,6 +518,9 @@ def main():
     p.add_argument("--shared")
     p.add_argument("--g11")
     p.add_argument("--probe")
+    p.add_argument("--device-legs", help="device-legs-<ts> 目录（scenario_a_device_legs.py 的产物）")
+    p.add_argument("--pull-probe", help="legacy-pull-probe-<ts> 目录（legacy_offline_pull_probe.py 的产物）")
+    p.add_argument("--webhook-outage", help="webhook-outage-probe-<ts> 目录（webhook_outage_probe.py 的产物）")
     args = p.parse_args()
 
     label = f"{args.after.rstrip('/').split('/')[-1]}/engine.jsonl" if args.after else None
@@ -536,10 +565,43 @@ def main():
         "l2_survival": l2_history_section(args.survival, rel(args.survival)) if args.survival else "NOT_RUN",
         "shared_token": l2_history_section(args.shared, rel(args.shared)) if args.shared else "NOT_RUN",
         "g11_no_heartbeat_send_renewal": g11_section(args.g11, rel(args.g11)) if args.g11 else "NOT_RUN",
+        "legacy_offline_pull": pull_probe_section(args.pull_probe, rel(args.pull_probe))
+        if args.pull_probe else "NOT_RUN",
+        "webhook_inbound_outage": webhook_probe_section(args.webhook_outage, rel(args.webhook_outage))
+        if args.webhook_outage else "NOT_RUN",
     }
+    rec_after = epoch(after["pg_recovered_utc"]) if after and after["pg_recovered_utc"] else None
+    standalone_legs = device_legs_section(args.device_legs, rel(args.device_legs), rec_after) if args.device_legs else "NOT_RUN"
+    legs_in_engine = bool(
+        after and after["post_restore"] != "NOT_RUN (engine ended at the wall; PG-side reconciliation done by scenario_a_reconcile.py)"
+        and after["post_restore"]["device_legs"]["device_ack_and_repeat"]
+    )
+    if legs_in_engine:
+        legs_verdict = "PASS (the engine ran check_devices after recovery)"
+    elif args.device_legs and standalone_legs.get("completed"):
+        legs_verdict = (
+            "PASS (standalone scenario_a_device_legs.py on the post-recovery state, "
+            f"started {standalone_legs.get('started_after_recovery_s')}s after PG answered; "
+            "NOT a recovery-latency measurement)"
+        )
+    else:
+        legs_verdict = "NOT_RUN"
 
     bob_before = (before or {}).get("sidecar", {}).get("per_role", {}).get("bob", {}).get("C2G", {}) if before else {}
     bob_after = (sidecars.get("after") or {}).get("no_heartbeat_sidecar", {}).get("bob", {}).get("C2G", {})
+    post = after["post_restore"] if after and isinstance(after["post_restore"], dict) else None
+    target5 = "NOT_RUN"
+    if post:
+        target5 = (
+            f"PASS (PG side: {len(post['delete_projection'])}/{after['accepted']} tombstones projected, "
+            f"max {post['projection_observed_max_after_recovery_s']}s after PG answered; "
+            f"negative inbox checked for {len(post['negative_inbox'])} device(s))"
+        )
+        if after.get("engine_end"):
+            target5 += (
+                f"; engine stopped at {after['engine_end'].get('detail')} (GAPS G15) "
+                "before post_restore_complete and check_devices"
+            )
     verdict = {
         "scenario_a_target1_core_chat_continuous_for_1800s": "FAIL",
         "scenario_a_target1_reason": (
@@ -547,11 +609,8 @@ def main():
             "(Journal cap 1800000ms); every connection meets its lease wall before PostgreSQL returns"
         ),
         "scenario_a_targets_2_4_wal_only_zero_loss_zero_dup": "PASS",
-        "scenario_a_target5_backfill_after_recovery": (
-            "PASS (PG side + device legs in the candidate run)"
-            if after and after["post_restore"] != "NOT_RUN (engine ended at the wall; PG-side reconciliation done by scenario_a_reconcile.py)"
-            else "PASS (PG side); device-side leg NOT_RUN"
-        ),
+        "scenario_a_target5_backfill_after_recovery": target5,
+        "scenario_a_target5_device_legs": legs_verdict,
         "scenario_a_target6_no_manual_switch": "PASS for operation; continuity fails at the lease wall",
         "g11_no_heartbeat_c2g_after_recovery": {
             "before_fix_refused_after_recovery": bob_before.get("refused_after_recovery"),
@@ -575,6 +634,7 @@ def main():
             "journal_max_lease_ms": 1800000,
         },
         "candidate_run": ({"engine": after, "sidecars": sidecars.get("after")} if after else "NOT_RUN"),
+        "device_legs_standalone": standalone_legs,
         "first_run_18b56791f": before,
         "lease_wall_mechanism": mechanism,
         "verdict": verdict,

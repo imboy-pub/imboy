@@ -58,12 +58,12 @@ async def main():
             uncertain.append(a)
     sender = engine.device("ALICE")
     # 与引擎相同的设备顺序：Bob 两个设备在前（第二个设备是重复拉取的观测点）。
-    devices = (sender,) + tuple(
+    devices = tuple(
         engine.device(*roles) for roles in (("BOB",), ("BOB2", "BOB"), ("CAROL",), ("ALICE",), ("ALICE2", "ALICE")))
     emit("device_legs_start", engine_log=ENGINE_LOG, accepted=len(accepted), refused=refused,
          uncertain=len(uncertain), devices=[(d.role, d.uid, d.did) for d in devices])
     if accepted:
-        await engine.check_devices(URL, sender, devices[1:], accepted, None, uncertain)
+        await engine.check_devices(URL, sender, devices, accepted, None, uncertain)
     emit("device_legs_complete", accepted=len(accepted), refused=refused, uncertain=len(uncertain))
 
 
