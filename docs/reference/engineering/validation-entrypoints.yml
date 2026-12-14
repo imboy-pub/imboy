@@ -42,7 +42,7 @@ entrypoints:
     command: "IMBOYENV=local make test-build"
     working_dir: "."
     prerequisites:
-      erlang_otp: "28 (CI erlef/setup-beam otp-version 28)"
+      erlang_otp: "28 or 29.2 (backend-ci compile matrix: otp 29.2 and 28; debian-core runs on OTP 29.2; the remaining backend-ci and nightly jobs run on 28)"
       gnu_make: "POSIX make (erlang.mk vendored in-repo)"
     toolchain: "Erlang/OTP 28 + vendored erlang.mk"
     resource_class: cpu-heavy
@@ -471,8 +471,12 @@ unmapped_ci_commands:
   - {command: "scripts/checks/compliance/validate_p5_manifest.sh", reason: "P5 release-candidate manifest gate (release domain)"}
   - {command: "scripts/checks/compliance/validate_third_party_inventory.py", reason: "third-party data inventory gate (V-01)"}
   - {command: "scripts/checks/contracts/contract_impact.py", reason: "NEW-09 contract impact classifier (map-check/impact subcommands)"}
+  - {command: "scripts/checks/contracts/contract_compat.py", reason: "NEW-09 old/new compatibility planner, consumer candidate resolver and exact-SHA receipt verifier"}
   - {command: "scripts/checks/contracts/verify_admin_contract_evidence.py", reason: "NEW-09 Admin contract evidence auditor"}
   - {command: "scripts/checks/contracts/verify_flutter_contract_evidence.py", reason: "NEW-09 Flutter contract evidence auditor"}
+  - {command: "scripts/check_sdk_compatibility.py", reason: "imboyapp script run by the NEW-09 consumer checks against the linked Flutter candidate; lives in the sibling repository"}
+  - {command: "scripts/generate_error_code.dart", reason: "imboyapp generator run by the NEW-09 error-code consumer check against the linked Flutter candidate; lives in the sibling repository"}
+  - {command: "scripts/regen_protobuf.sh", reason: "imboyapp generator run by the NEW-09 proto consumer check against the linked Flutter candidate; lives in the sibling repository"}
   - {command: "scripts/checks/docs/check_message_reliability_contracts.py", reason: "message reliability contract definition gate (its own GOV checker)"}
   - {command: "scripts/checks/features/check_product_feature_cross_repo.py", reason: "cross-repo feature artifact consistency gate (ADR-0007)"}
   - {command: "scripts/checks/features/check_widget_asset_pairing.sh", reason: "widget pairing gate inside release candidate build"}
@@ -533,6 +537,7 @@ unmapped_ci_commands:
   - {command: "unittest-discover:test/scripts/imboy:test_bench_websocket.py", reason: "bench runner self-test in the compile job"}
   - {command: "unittest-discover:test/scripts/imboy:test_check_validation_entrypoints.py", reason: "NEW-12 validation entrypoints checker self-test (meta-validation)"}
   - {command: "unittest-discover:test/scripts/imboy:test_contract_impact.py", reason: "NEW-09 impact classifier self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_contract_compat.py", reason: "NEW-09 compatibility and receipt verifier self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_deploy_script_paths.py", reason: "deploy script path checker self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_gitleaks_gate.py", reason: "secrets gate self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_makefile.py", reason: "Makefile contract self-test"}

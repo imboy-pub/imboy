@@ -8,7 +8,7 @@
 #         disposition(keep|move|merge|archive|delete) / purpose / evidence / notes.
 # Guard: scripts/check_scripts_registry.py validates coverage, root allowlist,
 #        archive isolation and active documentation/flow references.
-# Stats: total=476 optional=44 core=125 archived=48 acceptance=259 | disposition keep=428 archive=48
+# Stats: total=474 optional=44 core=123 archived=48 acceptance=259 | disposition keep=426 archive=48
 
 - path: bench
   category: optional
