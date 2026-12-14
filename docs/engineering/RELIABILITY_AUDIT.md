@@ -267,11 +267,81 @@ Journal 与 imboy 同 BEAM 内嵌运行：release 含 `{ra, load}, {imboy_journa
 
 ## Phase 6：故障注入与真实验收
 
+### 6.1 隔离栈（bootstrap_stack.sh up）
+
+一次性 PG18 容器 `imboy-rel30-acc-pg18`（image imboy/pg18:3.7.0-1 @18499，
+`--restart no`，container id `dca4e84c71d2ce45…` 全程钉死为唯一停库授权目标）
++ release 副本（http 19381 / 节点 imboy-acc@127.0.0.1 / WAL 数据目录
+`$ACC/wal` / 显式注入 `{journal_lease_tenant, {dedicated, <<"rel30acc">>}}`
+—— I-P1-3 的安装器缺口在演练栈以补丁方式绕过）。`IMBOYENV=local` + 测试密钥
+（仅 `$ACC/acc.env` 0600，不入收据）+ `IMBOY_CLUSTER_NODES="[]"`（单节点显式
+声明；幽灵 cluster_nodes 会使 cache_sync 永卡 recovering—— I-P1-4 实测）。
+种子：alice/bob/carol（81001/81002/81003）× 双设备（did 88011/88021、88012/
+88022、88013/88023，did 绑定 token + user_device 行——journal 会话面要求非空
+auth_did 与设备权威行）。cutover：`c2c:81001:81002` / `c2c:81001:81003` /
+`c2c:81002:81003` 均 epoch 1 active；群 `129113656362534912` c2g cutover active。
+
+### 6.2 全链路 WS 冒烟（正常基线）
+
+`ws_load.py` 三角色互发（C2C 白名单 payload 单键 `{"content": …}` + C2G 单键
++ prepare `journal_c2c_lease`（须带 msg_type）+ CLIENT_ACK 链）：46+ 帧零错
+零重连，SERVER_ACK 仅在 Ra commit 后返回，CONFIRM 全闭环。
+证据：`$ACC/evidence/ws-smoke.jsonl`、`ws-resmoke.jsonl`（恢复后三角色
+18/18/10 sent，errors 0，reconnects 0）。
+
+### 6.3 短时故障 suite（s2c README 契约门）
+
+| suite | 结果 | 备注 |
+|---|---|---|
+| `python3 -m unittest test_s2c_pg30.py`（oracle） | **19/19 PASS** | |
+| `run-pg.sh` | **rc=0 PASS（修复后）** | main 基线即红：五层陈旧（见 Phase 7 R3-2）；CI 未门禁此套件=过程发现 |
+| `device/run.sh` | **3/3 PASS**（补 ERL_LIBS 后） | epgsql undef=code path 缺 deps，非产品缺陷 |
+| `cross/run.sh` | **rc=0 PASS**（补 ERL_LIBS 后） | |
+
+### 6.4 场景 B+C 窗口（停库 15 分钟 + 停库中 VM 重启 + journal 重启）
+
+- 第 1 跑：harness 缺陷（系统 python3 缺 websockets → 流量零发；
+  `PG_USER` 未落 acc.env 被 set -u 杀于 T+240）——修复入 997611d2e。
+- 第 2 跑（2026-12-14 14:12:40Z，imboy=902c14bd6）：**T+240 场景 C 抓获真
+  P0 缺陷**——停库期间 backend VM 重启后 180s readyz 不通，`error.log`
+  三轮 crash 循环（14:27:32 / 14:28:52 / 14:30:13Z）：`msg_store_ds:init`
+  → `ensure_table_exists` → `{msg_store_init_failed,no_connection}` →
+  `msg_store_sup` → `imboy_sup` 整树崩 → imboy 应用拒启直至 PG 恢复。
+  **停库窗内 IM 全面（含不依赖 PG 的 journal/WS 面）不可用**。
+  证据：`$ACC/evidence/window-bc-20261214T141240Z/{timeline.txt,journal-restart.out}`、
+  `$ACC/rel/imboy/log/error.log`。
+- 第 3 跑（14:46:57Z）：P0 修复后的 release 首次上场，但窗口门仍用全量
+  readyz——停库窗内 cache_sync 卡 `recovering` → readiness=degraded →
+  readyz=503 属实状态，门误杀；T+94 主动停跑，门改为「listener 有响应
+  （200/503 皆算 boot 成功）」（degraded≠不可用，见 ACCEPTANCE §6）。
+- 第 4 跑（14:49:25Z）：**T+240 场景 C 实证 P0 修复**——VM 重启开始
+  （14:53:25Z）→ `backend boot ok`（14:54:59Z，94s，修复前 >180s FATAL）；
+  新 beam 日志零 `start_error/failed_to_start_child`（仅 PG 池 worker 暂态
+  econnrefused）。同跑捕获 **W-1 新缺陷**：boot 后停库窗内三角色 WS 重连
+  全被 503 拒（冷节点 attach 无法离线完成设备权威校验；重启前已 attach
+  会话持续收发正常）→ GAPS G2。次要 harness 缺陷：CLIENT_ACK 未带真实
+  did（`did_mismatch` 拒，ACK 闭环证据以第 5 跑为准）；
+  `journal_restart.escript` 缺 `-name` 分布参数（场景 B 未执行，已修，
+  第 5 跑补证）。收据见 6.4.1（待回填）。
+
+### 6.5 场景 A：真实 1800s 连续停库（s2c_pg30.py 引擎 + ws_load 侧车）
+
 （进行中）
 
 ## Phase 7：修复记录
 
-（进行中）
+### R3（本轮 Phase 6/7 追加，branch work/pg30-prod-acceptance）
+
+| # | 级别 | 缺陷 | 修复 | 回归 |
+|---|---|---|---|---|
+| R3-1 | **P0★** | 停库窗 VM 重启 → `msg_store_ds:init` 连接暂态崩整树（6.4 第 2 跑实测） | `staging_check/1` 分类：`no_connection` 延后 5s 重探自愈；迁移缺失维持 fail-fast 拒启；重探期缺表只记 fatal 不 crash | be01 新增 deferred-boot 用例；57/57 绿（be01+msg_store_ds_tests+msg_store_sup_tests）；commit 26d34a6e0 |
+| R3-2 | P2 | run-pg.sh 五层陈旧（缺 snapshot/rejoin 表、send_next 旧合同、编译清单缺 4 模块、meck 集缺 current_member_sql/2 与 /4、读者位置未随窗口语义更新） | 全部按产品现合同修复；Expected 两条列表在新 floor=10 下重算不变 | rc=0 五里程碑行全过；commit 997611d2e |
+| R3-3 | P2 | pg30acc 窗口 harness 三缺陷（`$HERE` 未定义/系统 python3 无 websockets/PG_USER 未落 acc.env） | bootstrap+run_window_bc 修复 | 第 2 跑流量真实发射（三角色零错）；commit 997611d2e |
+
+归因注：`msg_store_worker_tests` 裸 VM 6 挂（undef via pure_mock_fixture）
+经 stash 基线对照确认=既有轨道不匹配（该套件属 eunit_runner 轨道），
+与本轮修复无关；`device/run.sh`、`cross/run.sh` 首跑 undef=ERL_LIBS 缺
+backend deps，runner 侧使用方式问题。
 
 ## Phase 8：最终验收矩阵
 
