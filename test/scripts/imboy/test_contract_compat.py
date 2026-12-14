@@ -313,11 +313,12 @@ class CliTests(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(directory)
         try:
-            code, out, _ = self.run_cli("plan", "--base", base, "--format", "json")
+            code, out, _ = self.run_cli("plan", "--base", "HEAD~1", "--format", "json")
             self.assertEqual((2, "BLOCKED_NO_CANDIDATE"), (code, json.loads(out)["status"]))
-            code, out, _ = self.run_cli("plan", "--base", base, "--body", str(self.body(LINK)), "--format", "json")
+            code, out, _ = self.run_cli("plan", "--base", "HEAD~1", "--body", str(self.body(LINK)), "--format", "json")
             plan = json.loads(out)
             self.assertEqual(0, code)
+            self.assertEqual(base, plan["base_sha"])  # a ref name is stored as its commit
             self.assertEqual(["error_codes"], plan["impacted_families"])
             self.assertEqual("ADDITIVE", plan["compat"]["error_codes"]["verdict"])
             self.assertEqual(["ERR_NEW_THING"], plan["compat"]["error_codes"]["added"])

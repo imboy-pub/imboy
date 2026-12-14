@@ -304,6 +304,15 @@ def load_body(path):
     return path.read_text(encoding="utf-8") if path else ""
 
 
+def resolve_rev(rev: str) -> str:
+    """Canonical 40-hex commit for a ref, so receipts never store a moving name."""
+    result = subprocess.run(["git", "rev-parse", "--verify", f"{rev}^{{commit}}"], capture_output=True, text=True)
+    commit = result.stdout.strip()
+    if result.returncode != 0 or not SHA.fullmatch(commit):
+        raise ValueError(f"cannot resolve base revision to a commit: {rev}")
+    return commit
+
+
 # ---------------------------------------------------------------------------
 # receipt
 # ---------------------------------------------------------------------------
@@ -450,11 +459,12 @@ def _load_document(path):
 
 def cmd_plan(args) -> int:
     document = _load_document(args.map)
-    changed = impact.changed_files(args.base, args.head)
+    base = resolve_rev(args.base)
+    changed = impact.changed_files(base, args.head)
     impacted, unclassified = impact.classify(document, changed)
-    compat = compat_report(document, impacted, git_read, args.base, args.head)
+    compat = compat_report(document, impacted, git_read, base, args.head)
     body = load_body(args.body)
-    plan = build_plan(document, args.base, impacted, unclassified, compat, breaking_acks(body), body)
+    plan = build_plan(document, base, impacted, unclassified, compat, breaking_acks(body), body)
     if args.out:
         args.out.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.github_output:
