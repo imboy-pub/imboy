@@ -42,9 +42,7 @@ read_admitted(Request, Timeout) when is_map(Request), is_integer(Timeout), Timeo
                             {error, Reason};
                         {ok, {error, Reason}} ->
                             report(admission_unconfirmed, Request, Reason),
-                            {error, Reason};
-                        {ok, Stale} ->
-                            Stale
+                            {error, Reason}
                     end
             end;
         Current ->
