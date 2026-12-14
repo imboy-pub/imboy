@@ -248,9 +248,9 @@ stop_backend() {
   done
 }
 
-# 运行节点的 wall-clock 运行秒数。
+# 运行节点的 wall-clock 运行秒数（release 脚本的 eval 需要以句点结尾的表达式）。
 backend_uptime_s() {
-  ( cd "$ACC_DIR/rel/imboy" && ./bin/imboy eval "element(1, erlang:statistics(wall_clock)) div 1000" 2>/dev/null | tail -1 )
+  ( cd "$ACC_DIR/rel/imboy" && ./bin/imboy eval "element(1, erlang:statistics(wall_clock)) div 1000." 2>/dev/null | tail -1 )
 }
 
 # release 副本里 imboy 应用自己的 lib 目录（imboy-<vsn>）。
