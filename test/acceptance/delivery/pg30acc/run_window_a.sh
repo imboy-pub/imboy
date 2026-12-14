@@ -98,16 +98,19 @@ do_seed() {
 
 run_sidecars() {
   local dur="$1" hb="$2" rc=0
+  # 每个进程都要带全三个 uid：ws_load 用 uid 表把 peer 名解析成 to，缺项会把名字原样
+  # 发出去（服务端 list_to_float badarg → WS 兜底回 invalid_json）。
+  local uids=(--uid "alice=${ALICE_UID:-81001}" --uid "bob=${BOB_UID:-81002}" --uid "carol=${CAROL_UID:-81003}")
   # 侧车必须先于引擎的停库连上：停库后新连接拿不到 PG 背书的签发。
   "$PY_BIN" "$HERE/ws_load.py" --ws "$WS_URL" \
     --role "alice=@$ACC_DIR/alice2.token" --role "carol=@$ACC_DIR/carol2.token" \
-    --uid "alice=${ALICE_UID:-81001}" --uid "carol=${CAROL_UID:-81003}" \
+    "${uids[@]}" \
     --did "alice=88021" --did "carol=88023" \
     --peers "alice=bob,carol" --peers "carol=alice" \
     --heartbeat "$hb" --interval 5 --duration "$dur" --out "$EVD/sidecar-hb.jsonl" > "$EVD/sidecar-hb.log" 2>&1 &
   local hb_pid=$!
   "$PY_BIN" "$HERE/ws_load.py" --ws "$WS_URL" \
-    --role "bob=@$ACC_DIR/bob2.token" --uid "bob=${BOB_UID:-81002}" --did "bob=88022" \
+    --role "bob=@$ACC_DIR/bob2.token" "${uids[@]}" --did "bob=88022" \
     --peers "bob=alice" --gid "$TEST_GID" \
     --interval 5 --duration "$dur" --out "$EVD/sidecar-nohb.jsonl" > "$EVD/sidecar-nohb.log" 2>&1 &
   local nohb_pid=$!
