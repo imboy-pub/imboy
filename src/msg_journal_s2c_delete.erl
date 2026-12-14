@@ -139,11 +139,10 @@ c2c_proof(Auth, Peer, Timeout) ->
         {error, Reason} -> {error, Reason}
     end.
 
+%% A group delete is a send: like the per-peer C2C lease above, the session
+%% lease is renewed from PG-backed facts when it has outlived its grant.
 session_proof(Auth) ->
-    case msg_journal_ws_session:proof(Auth) of
-        {ok, Proof} -> {ok, Proof};
-        {error, Reason} -> {error, Reason}
-    end.
+    msg_journal_ws_session:send_proof(Auth).
 
 append(Action, MsgId, _Uid, Scope, Target, Epoch, Proof) ->
     Timeout = journal_timeout(),

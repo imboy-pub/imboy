@@ -5,6 +5,7 @@ Only a server-issued local handle and a fresh majority decision can keep the
 connection alive while the ordinary authentication check is unavailable.
 The handler restricts this state to heartbeats and separately authorized
 Journal notifications. A heartbeat does not grant permission to send a message.
+A send renews an expired lease only from PG-backed facts, as a heartbeat does.
 """.
 -export([
     attach/1,
@@ -17,8 +18,9 @@ Journal notifications. A heartbeat does not grant permission to send a message.
     lease_peers/0,
     peer_identity/1,
     proof/1,
-    same_authority/2,
-    group_text_proof/1
+    send_proof/1,
+    group_text_proof/1,
+    same_authority/2
 ]).
 
 -spec attach(map()) -> {ok, map()} | {error, unavailable}.
@@ -235,9 +237,36 @@ http_lease_key(Sid) ->
 proof(State) ->
     verify_proof(State, session_purpose(State)).
 
+%% Send-side session proof (group deletes). See renewing_proof/2.
+-spec send_proof(map()) -> {ok, map()} | {error, atom()}.
+send_proof(State) ->
+    renewing_proof(State, session_purpose(State)).
+
 -spec group_text_proof(map()) -> {ok, map()} | {error, atom()}.
 group_text_proof(State) ->
-    verify_proof(State, ordinary_group_text).
+    renewing_proof(State, ordinary_group_text).
+
+%% A send can be the first frame after PostgreSQL returned. The stored lease
+%% then outlived its grant because no heartbeat renewed it meanwhile, and a
+%% client that never heartbeats would stay refused until it reconnects. Renew
+%% such a lease once from PG-backed facts, exactly as a heartbeat does; this
+%% mirrors the per-peer C2C lease. Issuance never revives a revoked fence and
+%% the caller still runs its ordered Journal check on the returned proof. The
+%% stored lease is left to the handler. Receive paths keep proof/1: they
+%% re-verify one unchanged lease around a quorum wait and must not mint one.
+renewing_proof(#{journal_session_lease := {#{}, _}} = State, Purpose) ->
+    case verify_proof(State, Purpose) of
+        {error, expired} ->
+            Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+            case msg_journal_auth_lease:issue_heartbeat(State, Ttl, timeout()) of
+                {ok, Renewed} -> verify_proof(State#{journal_session_lease => Renewed}, Purpose);
+                {error, _} = Error -> Error
+            end;
+        Result ->
+            Result
+    end;
+renewing_proof(State, Purpose) ->
+    verify_proof(State, Purpose).
 
 verify_proof(#{journal_session_lease := {lease_issuer, Issuer}} = State, Purpose) when
     Purpose =:= ordinary_session; Purpose =:= ordinary_group_text; Purpose =:= web_c2c_receive

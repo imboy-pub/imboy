@@ -146,6 +146,76 @@ postgres_failure_during_renewal_keeps_only_verified_restricted_session_test() ->
         restore_tenant(PreviousTenant)
     end.
 
+send_side_proof_renews_only_an_expired_local_lease_from_pg_facts_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
+    meck:new(msg_journal_auth_lease, [non_strict]),
+    try
+        Stored = {#{proof => #{stored => true}}, <<0:256>>},
+        Renewed = {#{proof => #{renewed => true}}, <<1:256>>},
+        State = #{journal_session_lease => Stored},
+        Issued = fun() -> meck:num_calls(msg_journal_auth_lease, issue_heartbeat, '_') end,
+        %% A lease that still verifies is used as is: a valid send adds no PG read.
+        meck:expect(msg_journal_auth_lease, verify, 3, {ok, stored_proof}),
+        ?assertEqual({ok, stored_proof}, msg_journal_ws_session:group_text_proof(State)),
+        ?assertEqual({ok, stored_proof}, msg_journal_ws_session:send_proof(State)),
+        ?assertEqual({ok, stored_proof}, msg_journal_ws_session:proof(State)),
+        ?assertEqual(0, Issued()),
+        %% Expired: renew exactly as a heartbeat would (same State, TTL, timeout),
+        %% then verify the renewed lease for the requested purpose.
+        Verify = fun
+            (Lease, _, Purpose) when
+                Lease =:= Stored, Purpose =:= ordinary_group_text;
+                Lease =:= Stored, Purpose =:= ordinary_session
+            ->
+                {error, expired};
+            (Lease, #{journal_session_lease := Lease}, _) ->
+                {ok, renewed_proof}
+        end,
+        meck:expect(msg_journal_auth_lease, verify, Verify),
+        Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+        Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+        meck:expect(msg_journal_auth_lease, issue_heartbeat, fun(S, T, S_) when
+            S =:= State, T =:= Ttl, S_ =:= Timeout
+        ->
+            {ok, Renewed}
+        end),
+        ?assertEqual({ok, renewed_proof}, msg_journal_ws_session:group_text_proof(State)),
+        ?assertEqual({ok, renewed_proof}, msg_journal_ws_session:send_proof(State)),
+        ?assertEqual(2, Issued()),
+        %% The handler keeps its own copy: the stored lease is never replaced here.
+        ?assertEqual(Stored, maps:get(journal_session_lease, State)),
+        %% PostgreSQL still unreadable, or the session revoked there: no proof,
+        %% and never a fallback to the expired lease.
+        meck:expect(msg_journal_auth_lease, issue_heartbeat, 3, {error, lease_storage_unavailable}),
+        ?assertEqual(
+            {error, lease_storage_unavailable},
+            msg_journal_ws_session:group_text_proof(State)
+        ),
+        meck:expect(msg_journal_auth_lease, issue_heartbeat, 3, {error, denied}),
+        ?assertEqual({error, denied}, msg_journal_ws_session:send_proof(State)),
+        ?assertEqual(4, Issued()),
+        %% Any other verification failure is final: it is not retried by issuance.
+        meck:expect(msg_journal_auth_lease, verify, 3, {error, invalid_lease}),
+        ?assertEqual({error, invalid_lease}, msg_journal_ws_session:group_text_proof(State)),
+        ?assertEqual(4, Issued()),
+        %% The receive-side proof re-verifies the stored lease and never renews.
+        meck:expect(msg_journal_auth_lease, verify, 3, {error, expired}),
+        ?assertEqual({error, expired}, msg_journal_ws_session:proof(State)),
+        ?assertEqual(4, Issued()),
+        %% Neither does an issuer-bound lease on this node.
+        ?assertEqual(
+            {error, unavailable},
+            msg_journal_ws_session:group_text_proof(State#{
+                journal_session_lease => {lease_issuer, other}
+            })
+        ),
+        ?assertEqual(4, Issued())
+    after
+        meck:unload(msg_journal_auth_lease),
+        restore_tenant(PreviousTenant)
+    end.
+
 http_reconnect_distinguishes_confirmed_revocation_from_unavailability_test() ->
     PreviousTenant = application:get_env(imboy, journal_lease_tenant),
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
