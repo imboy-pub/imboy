@@ -235,21 +235,24 @@ class Receipt:
 
 
 def classify_reply(resp, a, actor):
-    if resp.get("id") != a.mid or resp.get("type") != "S2C" or str(resp.get("to")) != a.to:
+    """Current product receipt contract (#281/#283): the accepted reply keeps the
+    client's action at the top level and carries journal_event_id / partition_key /
+    s2c_seq / status="accepted" / target_msg_id as flat frame fields; explicit
+    refusals keep the action with status="rejected" and a reason."""
+    if resp.get("id") != a.mid or resp.get("type") != "S2C":
         return "unknown", None
-    body = resp.get("payload")
-    if not isinstance(body, dict) or body.get("outcome") == "unknown":
-        return "unknown", None
-    if resp.get("action") == a.action:
-        wal = body.get("wal")
-        if (str(resp.get("from")) == actor.uid and body.get("old_msg_id") == a.target
-                and isinstance(wal, dict) and isinstance(wal.get("event_id"), str)
-                and re.fullmatch(r"s2cdel:[0-9A-F]{64}", wal["event_id"])
-                and wal.get("partition") == "s2cdel:" + a.source_partition(actor)
-                and type(wal.get("seq")) is int and wal["seq"] > 0):
-            return "accepted", Receipt(wal["event_id"], wal["partition"], wal["seq"])
+    if resp.get("action") == a.action and resp.get("status") == "accepted":
+        eid = resp.get("journal_event_id")
+        part = resp.get("partition_key")
+        seq = resp.get("s2c_seq")
+        if (str(resp.get("to")) == a.to and resp.get("target_msg_id") == a.target
+                and isinstance(eid, str)
+                and re.fullmatch(r"s2cdel:[0-9A-F]{64}", eid)
+                and part == "s2cdel:" + a.source_partition(actor)
+                and type(seq) is int and seq > 0):
+            return "accepted", Receipt(eid, part, seq)
         return "invalid_receipt", None
-    if resp.get("action") in ("service_unavailable", "permission_denied") and body == {}:
+    if resp.get("status") == "rejected":
         return "refused", None
     return "unknown", None
 

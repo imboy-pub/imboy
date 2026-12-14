@@ -81,26 +81,31 @@ class WalOracleTests(unittest.TestCase):
         self.actor = Device("ALICE", "101", "A", "")
         self.a = Action("C2C", "fixture", "20", "op")
         self.wal = dict(event_id="s2cdel:" + "A4" * 32, partition="s2cdel:c2c:20:101", seq=12)
-        self.frame = dict(type="S2C", id="op", action=self.a.action,
-                          payload=dict(old_msg_id="fixture", wal=self.wal), **{"from": "101", "to": "20"})
+        self.frame = dict(type="S2C", id="op", action=self.a.action, status="accepted",
+                          target_msg_id="fixture", to="20",
+                          journal_event_id=self.wal["event_id"],
+                          partition_key=self.wal["partition"], s2c_seq=self.wal["seq"])
 
     def observe(self, **fields):
         return classify_reply(dict(self.frame, **fields), self.a, self.actor)
 
     def test_correlated_receipt_uses_numeric_c2c_order_and_exact_wal_fields(self):
         self.assertEqual(("accepted", Receipt(**self.wal)), self.observe())
-        for override in (dict(event_id="A"*64), dict(event_id="s2cdel:"+"ab"*32),
-                         dict(partition="s2cdel:c2c:101:20"), dict(seq="12"), dict(seq=True), dict(seq=0)):
-            payload = dict(old_msg_id="fixture", wal=dict(self.wal, **override))
-            self.assertEqual(("invalid_receipt", None), self.observe(payload=payload))
-        self.assertEqual(("invalid_receipt", None), self.observe(payload=dict(old_msg_id="fixture")))
+        for override in (dict(journal_event_id="A"*64), dict(journal_event_id="s2cdel:"+"ab"*32),
+                         dict(partition_key="s2cdel:c2c:101:20"), dict(s2c_seq="12"),
+                         dict(s2c_seq=True), dict(s2c_seq=0), dict(target_msg_id="other"),
+                         dict(to="90")):
+            self.assertEqual(("invalid_receipt", None), self.observe(**override))
+        self.assertEqual(("unknown", None), self.observe(**{"status": None}))
+        self.assertEqual(("invalid_receipt", None), self.observe(journal_event_id=None))
         self.assertEqual(("unknown", None), self.observe(id="another-request"))
 
     def test_submit_timeout_and_explicit_pre_submit_refusal_are_distinct(self):
-        self.assertEqual(("unknown", None), self.observe(action="service_unavailable", payload={"outcome": "unknown"}))
-        self.assertEqual(("refused", None), self.observe(action="service_unavailable", payload={}))
-        self.assertEqual(("refused", None), self.observe(action="permission_denied", payload={}))
-        self.assertEqual(("unknown", None), self.observe(action="internal_error", payload={}))
+        self.assertEqual(("unknown", None), self.observe(action="internal_error"))
+        self.assertEqual(("unknown", None), self.observe(status="error", reason="internal_error"))
+        self.assertEqual(("refused", None), self.observe(status="rejected", reason="service_unavailable"))
+        self.assertEqual(("refused", None), self.observe(status="rejected", reason="permission_denied"))
+        self.assertEqual(("refused", None), self.observe(status="rejected", reason="not_deletable"))
 
     def test_ambiguous_attempt_cannot_be_inferred_negative_from_later_refusal(self):
         denied = ("refused", None)
