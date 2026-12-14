@@ -466,6 +466,12 @@
   purpose: "NEW-09 契约影响图校验与 PR diff 影响分类（fail-closed）"
   evidence: ".github/workflows/contract-gate.yml; 自身测试"
 
+- path: scripts/checks/contracts/contract_compat.py
+  category: core
+  disposition: keep
+  purpose: "NEW-09 old/new 契约兼容判定、消费端候选解析与 exact-SHA 兼容收据校验"
+  evidence: ".github/workflows/contract-gate.yml; 自身测试"
+
 - path: scripts/checks/features/check_feature_architecture.sh
   category: core
   disposition: keep
@@ -2921,6 +2927,12 @@
   category: core
   disposition: keep
   purpose: "NEW-09 契约影响图不变式与分类 fail-closed 回归"
+  evidence: ".github/workflows/contract-gate.yml"
+
+- path: test/scripts/imboy/test_contract_compat.py
+  category: core
+  disposition: keep
+  purpose: "NEW-09 old/new 成对夹具、消费端候选与收据 fail-closed 回归"
   evidence: ".github/workflows/contract-gate.yml"
 
 - path: test/scripts/imboy/verify_community_images_test.sh

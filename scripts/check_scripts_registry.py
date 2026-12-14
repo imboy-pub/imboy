@@ -67,6 +67,14 @@ EXPECTED_REL = {
         "admin image build-context helper supplied by the sibling imboyadmin repository",
     ("docs/architecture/hird-poc/IMBOY_HIRD_AUTH_REPLAY_POC_V1.md", "scripts/hird_poc_v1"):
         "历史步骤记录保留旧目录名，同句已注明归档路径",
+    # NEW-09 consumer checks execute the linked Flutter candidate's own scripts
+    # inside that checkout (working-directory: flutter-candidate), never in this repository.
+    (".github/workflows/contract-gate.yml", "scripts/generate_error_code.dart"):
+        "imboy-flutter script re-run inside the linked Flutter candidate checkout",
+    (".github/workflows/contract-gate.yml", "scripts/regen_protobuf.sh"):
+        "imboy-flutter script re-run inside the linked Flutter candidate checkout",
+    (".github/workflows/contract-gate.yml", "scripts/check_sdk_compatibility.py"):
+        "imboy-flutter script re-run inside the linked Flutter candidate checkout",
 }
 
 
