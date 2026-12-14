@@ -1,0 +1,140 @@
+# NEW-11 依赖与许可证政策 / Dependency & license policy (PRD NEW-11, umbrella issue #216, GOV-V2).
+#
+# 单一归类权威 / single classification authority:
+#   - 事实层：scripts/release/compliance/license_inventory.sh 读磁盘上真实的
+#     LICENSE 正文判别许可证；`--tsv` 输出 name/version/scope/license/evidence/note，
+#     scope 取自 Makefile 声明处（DEPS=runtime / BUILD_DEPS=build / TEST_DEPS=test /
+#     DOC_DEPS=doc，其余=transitive），evidence 标明判定来源（license_body /
+#     app_metadata / none）。shell 只产出事实，不做政策判断。
+#   - 政策层：本文件定义 approved/review/prohibited 三类与 unknown 处置规则；
+#     归类裁决只发生在 scripts/checks/compliance/check_license_policy.py。
+#
+# 用法:
+#   bash scripts/release/compliance/license_inventory.sh --tsv > /tmp/license.tsv
+#   python3 scripts/checks/compliance/check_license_policy.py policy
+#   python3 scripts/checks/compliance/check_license_policy.py evaluate \
+#     --inventory /tmp/license.tsv --out /tmp/license-report.json
+#
+# enforcement（如实声明，勿拔高 / truthful enforcement level）:
+#   - quality.yml `license-policy` job（blocking）：
+#       1) `check_license_policy.py policy` —— 政策文件 fail-closed 校验；
+#       2) `test/scripts/imboy/test_check_license_policy.py` —— 归类语义单测；
+#       3) `test/scripts/imboy/license_inventory_tsv_test.sh` —— --tsv 回归。
+#   - `evaluate` 当前不挂 CI 门：它消费 deps/* 的 LICENSE 正文，需要先
+#     `make deps`（网络 + Erlang）。quality.yml 现有 job 均不物化完整 deps/
+#     （third-party-inventory 仅 clone deps/erlang_pay 单包，不足以支撑全量清单；
+#     拿部分清单跑 evaluate 等于谎报覆盖）。如需 CI 强制，挂到 backend-ci.yml
+#     已缓存 deps/ 的 compile job，并同步更新本段声明。
+#
+# 已有的独立强制控制不受本文件影响、继续生效（PRD NEW-11：安全扫描与锁文件
+# 完整性是独立强制控制）：sbom-diff.yml（Trivy CycloneDX + 覆盖契约），
+# security-scan.yml（Semgrep + Trivy），license_inventory.sh --check（强
+# copyleft 原始门——因 deps/proper 退出 1 属既有已知状态，见 exceptions）。
+
+schema_version: 1
+
+# 覆盖范围如实声明：未扫的部分是真未扫（与 docs/legal/third-party-licenses.md 口径一致）。
+coverage:
+  backend_erlang_deps:
+    scanned: true
+    source: "license_inventory.sh --tsv（deps/*，优先读 LICENSE 正文）"
+    gated: false            # evaluate 未挂 CI，见 enforcement 段
+  flutter_direct_main:
+    scanned: true
+    gated: false
+    note: "仅 report 模式且本机并排 checkout imboyapp 时；TSV 不含 Flutter 侧"
+  flutter_transitive:
+    scanned: false
+  admin_npm:
+    scanned: false
+
+# shell 正文判别输出的粗粒度 token（BSD/LGPL/GPL）不构成完整 SPDX id，
+# 经本表映射到唯一规范 id 后归类——这是唯一的规范化步骤（canonicalisation）。
+# alias key 不得与任何类别成员重名；target 必须恰好属于一个类别。
+license_aliases:
+  BSD: BSD-3-Clause         # 正文启发式无法区分 2/3-clause，按仓内更常见形态归类
+  LGPL: LGPL-2.1            # 仓内实际命中（gpb COPYING.LIB = LGPL-2.1）
+  GPL: GPL-3.0              # proper app.src 自述 "GPL 3.0"
+
+# SPDX 许可证表达式支持：OR（择优，双许可任选其一）/ AND（择严，全部适用）/
+# WITH（异常子句不改变归类，随基础 id；要放宽须走 exceptions 台账显式记录）/
+# 括号 / 尾缀 +（"或更高版本"随基础 id 归类）。类别成员只允许单个 SPDX id
+# （校验器拒绝表达式/别名做类别成员）。id 不在任何类别且非 UNKNOWN →
+# unclassified，按 unclassified_license.treatment 处置。
+classes:
+  approved:
+    - Apache-2.0
+    - MIT
+    - ISC
+    - BSD-2-Clause
+    - BSD-3-Clause
+    - MPL-2.0               # 弱 copyleft、文件级、无网络条款——工程归类为可用，待 owner 确认
+  review:
+    - LGPL-2.0
+    - LGPL-2.1
+    - LGPL-3.0
+  prohibited:
+    - AGPL-1.0
+    - AGPL-3.0
+    - GPL-1.0
+    - GPL-2.0
+    - GPL-3.0
+    - SSPL-1.0
+
+# UNKNOWN（工具既读不到正文也读不到元数据声明）的确定性处置（PRD NEW-11
+# acceptance："deterministic and blocks unknown/unapproved licenses according
+# to the approved policy"）：
+#   baseline 文件（按依赖名）已记录的 unknown → REVIEW：不阻断，持续披露；
+#   新出现的 unknown → BLOCK：evaluate 退出非 0，先记入 baseline（含理由、
+#   owner、复核触发）再评估，或者补上授权文本使工具判别成功。
+unknown_license:
+  treatment: baseline_review   # 允许集合：{baseline_review}（fail-closed，无更弱模式）
+  baseline_file: docs/reference/engineering/license-unknown-baseline.yml
+
+# 出现在清单里、不属任何类别、也不是 UNKNOWN 的许可证 id：fail-closed 阻断。
+# 必须由 owner 明确加入某个类别（或以 exception 记录）后才能通过——
+# 防止"新许可证静默按宽松处理"。
+unclassified_license:
+  treatment: block             # 允许集合：{block}
+
+# 范围规则（工程归类声明，非法律结论 / engineering classification, not a legal opinion）:
+#   strong copyleft 挂在 test/build/doc 范围依赖上时不随产品分发，因此该场景
+#   不做硬阻断，但必须以 exception 记录（依赖/许可证/范围/理由/owner/复核触发），
+#   让"为什么可以带着 GPL 测试工具开发"成为有 owner、有复核触发的显式决定。
+#   runtime（以及无法证明不分发的 transitive）命中 prohibited 且无 exception
+#   → 硬阻断。
+#   本归类须由 repository owner（必要时法务）确认；本文件只表达工程侧拦截行为。
+scope_rule:
+  prohibited_runtime: block                  # 无 exception 即阻断
+  prohibited_non_runtime: exception_required  # test/build/doc 亦必须有 exception 才放行
+  transitive_strictness: runtime              # transitive 按 runtime 严格度治理
+  confirming_party: repository-owner          # 工程归类的最终确认方（必要时含法务）
+
+# 例外台账 / exceptions ledger。只登记事实存在的例外（2026-12-14 以
+# license_inventory.sh 只读运行核实）；exception 的 license 字段必须指向
+# review 或 prohibited 类别中的 id。
+exceptions:
+  - dependency: proper
+    license: GPL-3.0
+    scope: test
+    reason: >-
+      PropEr 属性测试工具，Makefile 仅在 TEST_DEPS 声明，test 目标下编译运行，
+      不随生产 release 分发。license_inventory.sh --check 因它退出 1 属既有
+      已知状态（evidence_manifest 亦如实记录）。
+    owner: repository-owner
+    review_trigger: >-
+      任何把 proper 移出 TEST_DEPS、并入 release/生产 profile 的变更；引入
+      GPL 运行时依赖的变更；owner/法务对本工程归类的确认结论。
+
+  - dependency: gpb
+    license: LGPL-2.1
+    scope: build
+    reason: >-
+      protobuf 编译器，Makefile 仅在 BUILD_DEPS 声明，仅构建期使用。COPYING.LIB
+      正文开头明示 "ok to link this library with code covered by other
+      licenses"，且 license_inventory.sh 既有备注记录生成代码不受其约束。
+      许可证本体为弱 copyleft（review 类），随构建工具存在，不随产品分发。
+    owner: repository-owner
+    review_trigger: >-
+      gpb 升级或 COPYING.LIB 例外文本变化；把 gpb 移入 DEPS/运行时的变更；
+      owner/法务对本工程归类的确认结论。
