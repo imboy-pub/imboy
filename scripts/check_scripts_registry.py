@@ -63,6 +63,12 @@ EXPECTED_REL = {
         "sibling imboyapp command, not a backend script",
     ("CONTRIBUTING.md", "scripts/generate_error_code.dart"):
         "imboyapp 仓内命令，文档上下文为并排双仓工作目录",
+    # NEW-10 provenance inventory records the regeneration commands of the
+    # sibling repositories verbatim; those scripts live in imboyapp, not here.
+    ("docs/reference/engineering/generated-code-provenance.yml", "scripts/generate_error_code.dart"):
+        "sibling imboyapp generator command recorded verbatim by the NEW-10 inventory",
+    ("docs/reference/engineering/generated-code-provenance.yml", "scripts/regen_protobuf.sh"):
+        "sibling imboyapp generator command recorded verbatim by the NEW-10 inventory",
     ("docker/admin_Dockerfile", "scripts/ts6-sidecar.sh"):
         "admin image build-context helper supplied by the sibling imboyadmin repository",
     ("docs/architecture/hird-poc/IMBOY_HIRD_AUTH_REPLAY_POC_V1.md", "scripts/hird_poc_v1"):
