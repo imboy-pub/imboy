@@ -21,7 +21,7 @@
 | # | 级别 | 缺陷（根因锚点） | 修复 | 回归 |
 |---|---|---|---|---|
 | D1 | P0 | `ai_agent_reply.erl:174` / `ai_agent_proactive.erl:62` / `ai_agent_group_reply.erl:265` / `agent_task_observer.erl:187`：`_ = msg_store_ds:stage(...)` 吞持久化错误 → 停库期静默丢 + 在线端假成功 | stage 结果显式 case：`{ok,_}` 才 enqueue 推送；失败 `ERROR_LOG` 跳过在线推送（fail-closed，不假 ACK） | ai_agent_reply 12/12、proactive 13/13、group_reply 17/17、observer 13/13 |
-| D2 | P1 | `channel_webhook_ds.erl` `find_by_token` 把 `{storage_error,_}` 当「无此 token」→ 停库期 webhook 入站被误拒 401 | 短路 `{error, storage_unavailable}`；logic 层 passthrough；handler 映射 **503** | channel_webhook_logic 8/8（新增 storage_unavailable 用例） |
+| D2 | P1 | `channel_webhook_ds.erl` `find_by_token` 把 `{storage_error,_}` 当「无此 token」→ 停库期 webhook 入站被误拒 401 | 短路 `{error, storage_unavailable}`；logic 层 passthrough；handler 映射 **503**。⚠️ **首版（caaacd159）是假修复**：Repo 把查询失败折叠成空行，该分支不可达，单测用 meck 假合同才过；真修复见 **R3-10（7164b9d49）** | channel_webhook_logic 8/8 + R3-10 的 DS 真故障注入 6 例 |
 | I-P1-1 | P1 | native-shell `ReadWritePaths` 缺 journal 数据目录 → systemd 沙箱内 WAL 写失败 | `install -d -m 700` journal 目录 + `ReadWritePaths=$DATA_DIR/backend $DATA_DIR/journal` | native-shell service_templates PASS（套件回到 macOS 既有基线 19 PASS/10 BSD-FAIL） |
 | I-P1-2 | P1 | helm deployment 无 journal PVC/mount → Ra log 落容器临时层，重启即丢 | `values.yaml` `persistence.journal 20Gi` + PVC 挂载 + `fsGroup: 10001` | helm template 静态校验 5/5 |
 | I-P2-4 | P2 | compose prod service 无 healthcheck（readiness 不含 journal 门） | 复用 dev readiness 形态 | compose config 解析 + healthcheck present |
@@ -106,6 +106,110 @@ oracle 单测 19 → 22（新增 3 例），全绿。
   在补登前报 2 个未登记资产）。
 - 诊断只解释机制，不替代真实 1800s 停库证据。
 
+### R3-8（commit `3a47136b1`）G11：发送侧会话租约惰性续签（产品代码）
+
+- **根因**：C2G 文本与动作（`msg_journal_c2g_send` / `msg_journal_c2g_action`
+  → `msg_journal_ws_session:group_text_proof/1`）和群删除
+  （`msg_journal_s2c_delete:session_proof/1` → `proof/1`）只校验 socket 上
+  存的那张会话租约，而这张租约只在 attach 与应用层心跳时更换。停库超过
+  租约寿命后，不发心跳的连接在 PG 恢复后仍被持续拒绝，直到重连。
+- **修复**：新增 `renewing_proof/2`——仅当本地租约校验返回 `expired` 时，
+  按心跳同款路径（`msg_journal_auth_lease:issue_heartbeat/3`）重签一次再
+  复核。签发必须读到 PG 权威事实、从不复活已吊销的围栏；调用方仍对返回
+  的 proof 跑有序 Journal 检查。租约有效时不产生任何额外读；签发方在别的
+  节点上的租约与其它校验失败都不重试。`group_text_proof/1` 改走该路径，
+  新增 `send_proof/1` 供群删除使用。**接收侧保持 `proof/1`**：它在一次
+  法定人数等待前后复核同一张租约，不应另签。
+- **不放宽任何校验**：没有心跳的连接恢复后能重新发送，但仍要等下一次
+  心跳或重连才恢复接收（GAPS G11 残余）。真实客户端 60s 心跳，两种路径
+  都在一个心跳间隔内自愈。
+- **回归**：`msg_journal_ws_session_tests` 新增续签合同（只在过期时续签；
+  PG 不可达与 denied 都不回落到旧租约；不动 handler 的那张租约；接收侧
+  proof 与 issuer-bound 租约不续签）；`msg_journal_s2c_delete_tests` 钉住
+  接线。聚焦套件 53/53、纯 mock 依赖方 165/165。39 个相关套件的宽口径
+  裸轨跑 362 过 16 败，与不含本改动的基线逐模块对照：其中 6 个在基线上
+  同样失败（裸 `make eunit` 轨道既有红），另 10 个是合并跑的取消/超时
+  假红（逐个单跑全绿）。
+- **实证**：真实窗口第二跑里不发心跳的侧车 bob2（ACCEPTANCE §3）与压缩
+  诊断 g11 腿（ACCEPTANCE §3 归因表）。
+
+### R3-9（commit `29bddc8f3`…`967d271d6`）验收 harness：挺过租约墙、真实客户端侧车、可复现编排（非产品代码）
+
+- **引擎挺过租约墙（G13）**：固定波次抽成 `outage_waves/6`，把 socket
+  错误作为返回值而不是异常抛出——PG 采样继续到 1800s，未发出的每个阶段
+  记为 `not_attempted`（不推断），恢复后的对账与设备侧腿照常执行；判定
+  仍因丢失 socket 或任何未受理的尝试而失败。首次墓碑观测附带「恢复后
+  多少秒观测到」的上界。oracle 22 → 27（新增 5 例墙存活合同）。
+- **真实客户端侧车**：`ws_load.py --heartbeat N`（文本 ping、pong 20s 超时，
+  与 Flutter 客户端一致），关闭码与重连原因进 jsonl。场景 A 侧车拆成两个
+  进程：alice2/carol2 发 60s 心跳，bob2 不发心跳（G11 的观测点）。
+- **可复现编排**：`run_window_a.sh` 新增 `reset-inbox`（引擎要求三个合成
+  用户 S2C 收件箱为空，否则验收不可重跑）、`seed`（预热帧签发一个 C2C 每
+  peer 租约，其墙 = 签发 + TTL，确定落在停库窗口内）、`schedule`（种子 →
+  575s → 侧车 → 引擎 → 等全部结束，一条命令）。
+- **redeploy**：`bootstrap_stack.sh redeploy` 用当前 `make rel` 产物按校验和
+  更新 release 副本的应用 beam 并重启 backend，不动 PG 容器、WAL 目录、
+  vm.args/sys.config 补丁与已签发 token；带 TEST 导出守卫、干净工作树守卫、
+  「运行节点确为本次启动」的 uptime 守卫，beam 变化清单与候选 SHA 入证据。
+- **桩干跑与冒烟抓到并修掉的 harness 缺陷**（均发生在停库之前，不影响任何
+  真实窗口证据）：
+  1. release 脚本没有 `get_pid` 命令（只有 `pid`/`ping`）——它打印用法并
+     返回 1，使「已在运行」恒为假：`up` 每次都重复启动，`redeploy` 整段
+     跳过停节点并拿旧节点的 readyz 冒充成功。**靠 RPC 核对运行节点里已
+     加载的模块才发现**（部署的 beam 文件已更新，运行中的节点还是旧的）。
+  2. `vm.args` 带 `-heart`：`imboy stop` 是 halt 语义，节点 2 秒后被 heart
+     拉起，stop 脚本则一直等旧 pid 而挂死。改用 `rpc init stop`（退出码 0，
+     heart 不重启）；`down` 同改，否则清理后会留下一个被 heart 拉起的 VM。
+  3. 侧车拆成两进程后各自只带了自己的 `--uid`，`ws_load` 把对端名字原样
+     发成 C2C 的 `to`，服务端 `list_to_float("bob")` badarg，WS 兜底回
+     `invalid_json`（25s 冒烟发现）。
+  4. `schedule` 的三处 shell 错误：`case` 分支里用 `local`；`wait` 放进管道
+     （子壳里等不到本壳的子进程）；函数体内重开 `set -e` 让引擎的非零退出
+     直接终止整个脚本。桩引擎干跑（不碰 PG）逐一暴露。
+- 服务端对内部崩溃一律回 `invalid_json`（「消息格式错误」）属既有行为，
+  记入 GAPS G14。
+
+### R3-10（commit `7164b9d49`）★D2 真修复：webhook token 查找把存储失败与未知 token 分开（产品代码）
+
+- **根因**：R1 的 D2 只在 DS 加了 `storage_unavailable` 分支，但
+  `channel_webhook_repo:find_by_digest/1`、`find_by_grace_digest/1`、
+  `find_by_token/1` 对 `elib_pg:one/2` 的任何非真行结果（含
+  `{error, econnrefused}`）都回落 `#{}`。DS 的 `storage_error` 分支永远走不
+  到；停库期 webhook 入站仍被当「无此 token」回 404，调用方会误判 token 失效
+  而轮换。原单测因 meck 让 Repo 返回 `{storage_error, _}` 才通过——夹具与真
+  Repo 合同不符。
+- **发现方式**：工作树复跑 dialyzer 基线门（`make dialyze-check`；此前
+  pre-commit 因缺 `.imboy.plt` 降级放行）报 6 条新告警——DS/Logic/Handler 的
+  不可达模式，正是「假修复」的直接证据。
+- **修复**：三个 Repo 查找函数改为 `{ok, map()} | not_found | {error, term()}`
+  （`lookup/2` 把 `elib_pg:one/2` 的零行 `{ok, #{}}` 与查询错误分开）；DS
+  三级查找（digest → grace → 旧明文）任一层失败即经 `storage_error` 短路为
+  `{error, storage_unavailable}` 且不再下探（不再多耗停库期超时）；`not_found`
+  只在三次干净未命中后返回；旧明文命中回填失败不阻断认证。Handler/Logic 的
+  503/透传保持不变。
+- **测试**：`test/ds/channel_webhook_ds_tests.erl` 新增 6 例——**真 Repo**、
+  只在 `elib_pg:one/2` 注入：digest/grace/legacy 三层各自失败 →
+  `storage_unavailable` 且调用次数 1/2/3（短路）；三次干净未命中 → `not_found`；
+  摘要命中 touch `last_used_at`；旧明文命中回填 digest/prefix 且随后 touch。
+  反证：把 Repo 换回旧吞错版，6 例全红（6/6），原有 6 例真库用例仍绿。
+  `test/repo/channel_webhook_repo_tests.erl` 真库断言改为 `{ok, Row}` /
+  `not_found`（宽限过期、未知摘要、未知明文）。
+- **实证**（隔离栈，短停 PG 24s，三步）：`webhook-outage-probe-20261214T221042Z`
+  ——PG 运行中未知 token **404 `not_found`**（13ms）；PG 停库中未知 token
+  **503 `storage_unavailable`**（24028ms）；PG 恢复后 **404**（25ms）。候选
+  `b75ce1c7e`（`bootstrap_stack.sh redeploy`，3 个 beam 变化，uptime 守卫通过）。
+  停库期 503 返回延迟 ~24s 单列 GAPS G16。
+
+### R3-11（commit `4b719dc39`）msg_store_ds 不可达子句清理（产品代码，无行为变化）
+
+- `staging_check/1` 与 `staging_check_re/1` 的 `true` / `{ok, _}` 子句在
+  `msg_store_repo:ensure_table_exists/0` 合同（`ok | {error, _}`）下不可达，
+  dialyzer 对 R3-1 引入的这两处报 2 条新告警。删除并按合同注释；
+  be01 32/32、msg_store_ds_tests 23/23、msg_store_sup_tests 2/2 绿。
+- **回归门**：`make dialyze-check`（工作树用自己的 deps 重建 `.imboy.plt` 后）
+  **GREEN**——177 条告警全在基线内、无新增；8 条新告警全部靠真修复消除，未
+  放宽基线。
+
 ## 2. 计划中修复（需属主拍板或另立卡，未实施）
 
 | # | 级别 | 缺口 | 最小修法（已设计，未实施） |
@@ -117,9 +221,13 @@ oracle 单测 19 → 22（新增 3 例），全绿。
 | I-P2-3 | P2 | disk_guard 全形态零接线零默认 | 渲染 `disk_guard_enabled=true` + `disk_max_bytes/min_free_bytes` 显式预算（缺预算 fail-closed 拒启是现行为，勿绕）；readiness 聚合 `imboy_journal_disk_guard:status/0` |
 | I-P2-5 | P2 | 蓝绿 sys.pro.config 反向覆盖无 journal 段漂移校验 | 构建期校验 journal data_dir 绝对路径存在且非容器临时层 |
 | G10 租约墙 | **P1（设计裁决）** | 授权租约只能在 PG 可读时签发，TTL=1800s 且 Journal 上限同为 1800000ms；连续停库 30 分钟必现拒绝窗口（ACCEPTANCE §3、GAPS G10） | 三选项见 GAPS G10：接受并写入 SLO / 抬高上限并让 C2C 每 peer 租约随心跳重锚（两仓协议常量）/ 停库期滑动续租。不做任何跳过租约校验的开关 |
-| G11 | P3 | 不发应用层心跳的连接在 PG 恢复后会话租约不续签，C2G 持续被拒（真实客户端 60s 心跳不受影响） | C2G 发送路径在 session proof 过期且 PG 可读时惰性续签并重试（对齐 C2C） |
 | G12 | P2 | 租约墙事件零日志零指标，停库期被 PG 连接池日志洪水淹没，事后无法从服务端归因 | 拒绝与关闭路径打结构化日志/计数器（reason、租约年龄，不带 PII）；连接池崩溃日志限流聚合 |
-| G13 | P2（harness） | s2c_pg30 引擎在会话墙被关闭后 post-restore 段不执行（留痕已补于 R3-6） | 恢复后对账放进 `finally`，墙后重连完成设备侧腿 |
+| G14 | P2（可诊断性） | WS 帧处理兜底把任何内部崩溃回成 `invalid_json`（「消息格式错误」），客户端与排障被引向错误方向（GAPS G14） | 兜底按错误类别区分客户端校验错误与内部错误（后者 retryable、无消息体泄露），并带可关联的请求 id |
+| G15 | P1（可用性） | 旧式（无游标）离线补拉在设备留存引用 ≥512（已确认也占 `SCAN_MAX` 预算）时持续 503，连同 S2C/C2G 段；1 小时重放窗内不恢复（GAPS G15） | 弃用无游标形态并写文档 / 已确认引用不占扫描预算（须有界） / journal 侧为旧式记扫描位置；旧式子句补单测 |
+| G16 | P2（延迟） | 停库期 webhook 入站 503 约 24s 才返回（`elib_pg:with_conn_legacy` 无调用方时限的取连接+重试链；GAPS G16） | 入站读路径加显式读取预算（超时即 503）或启用 dependency_guards pgsql 策略；文档写明客户端超时建议 |
+
+已实施并移出本表：G11（发送侧，R3-8；接收侧残余见 GAPS G11）、G13（R3-9）、
+D2 真修复（R3-10）。
 
 ## 3. 明确不改（有意决策，防回归误判）
 

@@ -86,9 +86,13 @@ issue_223_release_acceptance=BLOCKED；host_flutter_sqlite 与
 physical_device_ui 未在本车道执行（无 Flutter 候选检出/真机）。
 另有既有车道遗留（见项目记忆）：端上渲染、真机补拉、INT-10/50 在线实证。
 
-场景 A 新增 NOT RUN：引擎 `check_devices`（逐 DID 离线补拉、重复设备 ACK）
-未执行——引擎在租约墙处被服务端关闭（G13），post-restore 段没有运行；PG 侧
-对账已由 `s2c/scenario_a_reconcile.py` 用引擎同名函数补做（6/6 PASS）。
+场景 A 的 NOT RUN（第二跑，候选 967d271d6）：引擎内 `check_devices` 与
+`post_restore_complete` 未执行——引擎的恢复段被旧式离线补拉 503 阻断（G15）。
+PG 侧由引擎 post-restore 段完成（5/5 墓碑投影 + 负向收件箱 4 设备）；设备侧腿
+已用 `s2c/scenario_a_device_legs.py` 在恢复后状态独立跑通（5 设备全 PASS，
+`device-legs-20261214T205125Z`，恢复后 529s 执行，非恢复时延测量）；首跑
+（引擎在墙处被关闭，G13）的 PG 对账仍由 `s2c/scenario_a_reconcile.py` 补做
+（6/6 PASS）。`host_flutter_sqlite`、`physical_device_ui` 仍 NOT RUN。
 
 ## G10（P1·设计裁决，待属主拍板）：授权租约墙——30 分钟连续停库内必然出现拒绝窗口
 
@@ -121,6 +125,17 @@ physical_device_ui 未在本车道执行（无 Flutter 候选检出/真机）。
     删除在其会话租约到期前仍 15ms 接受。
   - 时间完整性：引擎 1790 个停库采样最大间隔 <3s，墙钟与单调钟 1800s 累计
     偏差 +11.6ms、无跳变——拒绝不是时钟问题。
+  - 第二跑（候选 967d271d6，停库 1800.216s，PG 于 20:42:36.684Z = T+1802.153s
+    可达；数字取自收据 `candidate_run`）：预置的 C2C 每 peer 租约（20:02:51.338Z
+    签发，TTL=1800s）墙在 **T+1216.8s**（20:32:51.338Z）；第三波（T+1710 发送）
+    C2C 删除 6.0s 后于 20:41:10.535Z 被拒 `status=rejected
+    reason=lease_storage_unavailable retryable=true`（重放 20:41:15.545Z 再拒），
+    同 socket 的 C2G 删除 20:41:15.553Z 仍 accepted（seq 10）；连接即签发租约的
+    侧车墙在 20:42:26.948Z（T+1792.4s），首个被拒应答 20:42:27.5Z（T+1793.0s）
+    → 死尾 ≥9.2s；引擎心跳 20:42:35.529Z 被关闭 `1013 session_check_unavailable`
+    （T+1801.0s）；停库期心跳仍得 pong 但每次 ~1.0s（签发读 PG 超时，未续签）。
+    1791 个采样最大间隔 1.012s、墙钟偏差 −4.5ms。两跑（1800.178s / 1800.216s）
+    给出同一结论：TTL 与窗口等长，停库 30 分钟内必然出现拒绝窗口。
 - **结论**：TTL 恰等于要保障的停机时长。即使所有租约都在停库起点签发，PG
   恢复延迟也保证存在拒绝窗口；而 C2C 每 peer 租约的锚点往往更早，**对某个
   peer 的 C2C 可能在停库开始后任意时刻失效**（剩余寿命在 (0,1800s] 内分布）。
@@ -138,15 +153,28 @@ physical_device_ui 未在本车道执行（无 Flutter 候选检出/真机）。
      改动最大、安全模型变化最大。
 - **红线**：不接受任何「跳过租约校验」的运行时开关。
 
-## G11（P3）：非心跳连接的恢复不对称
+## G11（P3，发送侧已修）：非心跳连接的恢复不对称
 
-- 实测：PG 恢复后，C2C 在下一次发送即惰性重签自愈（侧车 alice/bob/carol
-  恢复后分别 104/52/54 次发送被接受）；会话租约只在应用层心跳时续签，从不
-  发心跳的连接其 C2G 持续被拒（侧车 bob 连拒 56 次至运行结束 16:16:46Z，
-  零恢复）。真实客户端 60s 心跳 → 最多一个心跳间隔内自愈，无需人工。
-- 修法方向（未实施）：C2G 发送路径在 session proof 过期且 PG 可读时惰性
-  续签并重试（对齐 C2C 路径）。未实施原因：触及授权路径末段，收益仅限
-  不发心跳的非标准客户端。
+- **实测（首跑，imboy=18b56791f，无应用层心跳的侧车）**：PG 恢复后 C2C
+  在下一次发送即惰性重签自愈（alice/bob/carol 恢复后分别 104/52/54 次
+  发送被接受）；会话租约只在应用层心跳时续签，从不发心跳的连接其 C2G
+  持续被拒（bob 连拒 52 次至运行结束 16:16:46Z，零恢复）。真实客户端 60s
+  心跳 → 最多一个心跳间隔内自愈，无需人工。
+- **已修（发送侧，commit `3a47136b1`，FIX_PLAN R3-8）**：C2G 文本/动作与
+  群删除的会话证明在本地租约校验为 `expired` 时，按心跳同款路径重签一次
+  再复核（必须读到 PG 权威事实，从不复活已吊销的围栏）。第二跑实测：不发
+  心跳的 bob2 恢复后 C2G **55 次全接受、0 拒绝**（首 ACK 20:42:36.793Z；首跑
+  同角色恢复后 52 次全拒至结束）；压缩 g11 腿（TTL=120s）墙后仍拒
+  （1006/1005ms 显式拒绝、未被绕过）→ PG 恢复后同 socket 零心跳首发即续签
+  （34ms ACK / 5ms accepted）。带 60s 心跳的侧车 alice2/carol2 在恢复后到
+  下一次心跳（20:42:56.1Z，since_connect 1829.2s，3–4ms）前仍被拒 8/4 次，
+  随后恢复（首 ACK 20:42:59.960Z / 20:42:58.959Z）。
+- **残余（未修）**：接收侧（投递、离线补拉用的 `proof/1` 复核）仍只认
+  handler 上存的那张租约——不发心跳的 socket 恢复后能发不能收，直到下一次
+  心跳或重连。不修的原因：接收路径在一次 Ra 等待前后复核同一张租约，另签
+  会改变投递语义，并给扇出路径在停库期加上 PG 读。
+- **客户端侧建议**：把「60s 应用层心跳」写入第三方接入文档（属主 12-10
+  已裁决大小写 PING 都必须续租，同一动机）。
 
 ## G12（P2·可观测性）：租约墙事件零日志
 
@@ -157,12 +185,69 @@ physical_device_ui 未在本车道执行（无 Flutter 候选检出/真机）。
 - 修法：拒绝与关闭路径打结构化日志/计数器（reason、租约年龄、peer 维度，
   不带 PII），并对 PG 池崩溃日志做限流聚合。
 
-## G13（harness）：引擎在墙处终止，恢复后对账段不执行
+## G13（harness，已关闭）：引擎在墙处终止，恢复后对账段不执行
 
-- `s2c_pg30.py` 引擎单 socket 贯穿、固定波次 0/900/1710。会话墙一到即
-  `ConnectionClosed` → post-restore 对账段没有运行（本跑由
+- 首跑：`s2c_pg30.py` 引擎单 socket 贯穿、固定波次 0/900/1710，会话墙一到
+  即 `ConnectionClosed` → post-restore 对账段没有运行（由
   `s2c/scenario_a_reconcile.py` 以引擎同名函数补做 PG 侧对账 6/6；设备侧腿
-  NOT RUN）。只要租约锚点早于停库起点 1710s 以上，第三波就会落在墙后。
-- 本次已补留痕：拒绝帧 `status/reason/retryable` 进 `sender_reply`、
-  `heartbeat_closed` 关闭码、`probe_incomplete_leaf` 叶子异常类型。
-- 建议：把恢复后对账放进 `finally`，墙后重连完成设备侧腿。
+  NOT RUN）。
+- 已修（commit `29bddc8f3`，FIX_PLAN R3-9）：波次循环抽成 `outage_waves/6`，
+  socket 错误作为返回值——采样继续到 1800s、未发出的阶段记 `not_attempted`、
+  恢复后对账与设备侧腿照常执行；判定仍因丢失 socket 而失败。第二跑结果见
+  ACCEPTANCE §3/§5。
+
+## G14（P2·可诊断性）：WS 兜底把内部崩溃回成 `invalid_json`
+
+- `websocket_handler` 的帧处理兜底对任何异常都回
+  `S2C/invalid_json`（「消息格式错误」），崩溃原因只进服务端日志
+  （`json_message_error`）。本轮定位侧车配置缺陷时，客户端看到的是
+  「消息格式错误」，真实原因是服务端在 `ec_cnv:to_integer("bob")` 抛
+  `badarg`——客户端与排障都被引向错误方向。
+- 修法：兜底按错误类别区分「客户端校验错误」与「内部错误」（后者
+  retryable、不带消息体），并带可关联的请求 id；`to` 等字段的类型校验前移。
+
+## G15（P1·可用性，第二跑恢复段抓获）：旧式（无游标）离线补拉持续 503
+
+- **现象**：引擎 `s2c_pg30.py` 的离线拉取只带 `did`+`limit`，ALICE2（did
+  88021）得到 HTTP 503，同设备的游标拉取（`c2c_cursor=wal:start`）200 且
+  5 条待补 C2C 全在（2 页，第 1 页 0 行、第 2 页 5 行）。只读/对照探针
+  `legacy_offline_pull_probe.py`（`legacy-pull-probe-20261214T205456Z`）在
+  同批 5 设备实测：ALICE2 旧式 503 vs 游标 200；其余 4 设备旧式 200
+  （ALICE 819 行、BOB 400、BOB2 50、CAROL 402）。用公开 `offline_ack` 把
+  ALICE2 的 5 条待补确认掉（processed_count=5）后，旧式**仍然 503**，
+  游标 200/0 行。
+- **根因**（`src/msg_journal_c2c_offline.erl`）：`scan/4` 的扫描预算
+  `SCAN_MAX=512` 按留存引用条数扣减（`acknowledged=true` 的引用也占预算）；
+  无游标请求的游标固定为 0（`cursor(undefined) -> {ok, legacy, 0}`）。设备
+  最早的未确认引用之前若已有 ≥512 条已确认引用，整页被过滤 →
+  `response(legacy, [], _After, true) -> {error, unavailable}` → 503：刻意
+  fail-closed（时间戳客户端无法从全过滤页续扫，宁可拒答也不报「拉完了」），
+  但每次重试从 0 重扫，而引用要等 Journal 重放窗 `C2C_REPLAY_WINDOW_MS`
+  （1 小时）过期才回收 → 活跃设备在这 1 小时内持续 503；`journal_message_pages`
+  先取 C2C 再取 C2G，C2C 的 503 同时带走 S2C/C2G 段（`offline_unavailable`
+  → handler 503）。
+- **影响**：时间戳式客户端（不带 `c2c_cursor` 的旧客户端/集成）对活跃设备的
+  离线补拉与 S2C 通知持续 503（fail-closed：不丢账、不假成功）；Flutter
+  客户端（`lib/service/message_offline.dart:511` 恒带 `c2c_cursor`，初始
+  `wal:start`）不受影响。引擎已改为受支持客户端合同（带
+  `c2c_cursor=wal:start`，commit `6882bcafb`）；旧式子句无单测覆盖。
+- **修法方向（未实施，需设计）**：(a) 弃用无游标形态并写文档；(b) 让已确认
+  引用不占扫描预算（须有界，防大窗退化为全表扫描）；(c) 在 journal 侧为旧式
+  客户端记「上次扫描位置」以跨请求续扫。
+
+## G16（P2·延迟/可观测性）：停库期 webhook 入站 503 约 24s 才返回
+
+- **实测**（`webhook-outage-probe-20261214T221042Z`，候选 `b75ce1c7e`，
+  PG 短停 24s）：未知 token 在 PG 运行时 **404 not_found**（13ms）；PG 停库
+  时 **503 storage_unavailable** 耗时 **24028ms**（两次复跑 24017/24028ms）；
+  PG 恢复后 **404 not_found**（25ms）。首版探针的 20s HTTP 超时先被客户端
+  切断（`webhook-outage-probe-20261214T220752Z`）。
+- **根因（未深挖）**：`channel_webhook_ds` → `elib_pg:one/2` → `query_ro` →
+  `with_conn`（本栈 `dependency_guards=undefined` → 无调用方时限的
+  `with_conn_legacy(pgsql, Fun, 3, 1000)`：`pooler:take_member` 默认无限等 +
+  重试退避）；停库期连接池成员反复 `econnrefused` 重启，请求要等完整重试链
+  才拿到 `{error, no_connection}` → 503。调用方（webhook 发送方）通常超时
+  远短于 24s 会当作超时重试（未发布任何消息，幂等）。
+- **修法方向（未实施）**：给入站读路径加显式读取预算（类似 journal 租约
+  签发的 1s 预算或 dependency_guard 的 timeout_ms），超时即回 503；或启用
+  `dependency_guards` 的 pgsql 策略；文档写明客户端超时建议。

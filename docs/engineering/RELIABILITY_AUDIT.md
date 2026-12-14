@@ -330,13 +330,32 @@ auth_did 与设备权威行）。cutover：`c2c:81001:81002` / `c2c:81001:81003`
 - 首跑（15:35:50Z，imboy=997611d2e）：oracle 仍按旧回执合同判
   `invalid_receipt`（服务端实际已受理），主动终止、PG 复位；合同迁移见
   R3-4。
-- 终跑（`window-a-20261214T154155Z` 引擎 + `…T154147Z` 侧车，
+- 第一轮终跑（`window-a-20261214T154155Z` 引擎 + `…T154147Z` 侧车，
   imboy=18b56791f）：停库实测 1800.178s（1790 采样、最大间隔 1.026s、
   墙钟无跳变）。删除动作 5/6 accepted；第三波（T+1710）C2C 删除被拒；
   引擎在会话墙被服务端关闭后以 `ExceptionGroup` 终止，post-restore 段未
   执行（PG 侧对账后补 6/6）。侧车 1960 次发送 = 1894 ACK + 66 显式拒绝、
   0 次无应答；墙 = 连接 + 1800s。完整时间线、结果账与判定见
   ACCEPTANCE §3；数字收据 `receipts/pg30acc-scenario-a-receipt.json`。
+- 第二轮（`window-a-20261214T200250Z`，候选 **967d271d6** = 产品 3a47136b1
+  R3-8 + harness）：停库实测 **1800.216s**（1791 采样、最大间隔 1.012s、
+  墙钟偏差 −4.5ms）。预置 C2C 每 peer 租约墙 T+1216.8s；第三波 C2C 删除拒
+  `lease_storage_unavailable retryable=true`，同 socket C2G 删除 accepted
+  （seq 10）；心跳被关 **1013**（T+1801.0s）；删除 5 accepted + 1 refused。
+  PG 恢复后 5/5 墓碑投影 ≤21.223s 观测到、负向收件箱 4 设备；引擎在 ALICE2
+  旧式离线拉取 503 处终止（**G15 新发现**）→ `post_restore_complete` 未置位；
+  设备侧腿以独立脚本在恢复后 529s 补跑 PASS（非恢复时延测量）。侧车
+  1960 次发送 = 1940 ACK + 20 显式拒绝、0 次无应答；G11 修复生效（无心跳
+  bob2 恢复后 C2G 55 次全接受 0 拒绝；首跑同角色 52 次全拒）。心跳侧车恢复后
+  到下一次心跳（20:42:56.1Z）前仍拒 8/4 次后恢复。收据同文件
+  `candidate_run`；时间线 ACCEPTANCE §3。
+- 新增发现与更正（第二轮）：**G15** 旧式（无游标）离线补拉 503（扫描预算被
+  已确认引用占满，1 小时重放窗内持续；游标拉取不受影响，Flutter 恒带游标）；
+  **G16** 停库期 webhook 入站 503 约 24s 才返回；**D2 假修复更正**——R1 的
+  webhook storage_unavailable 分支因 Repo 吞错不可达，dialyzer 基线门在
+  R3-10（7164b9d49）后真修复并实测 404→503（PG 停）→404；R3-1 引入的
+  msg_store_ds 不可达子句在 R3-11（4b719dc39）清理。`make dialyze-check`
+  工作树重建 PLT 后 GREEN（177 条全在基线，0 新增）。
 - **根因（受控实验：压缩 TTL / 短停库，运行时环境变量，系统时钟未改）**：
   授权租约只能在 PG 可读时签发，TTL=1800s 与 Journal 上限相同；会话租约
   锚在最后一次心跳/attach，C2C 每 peer 租约锚在上一次签发（首发/过期/
@@ -361,6 +380,10 @@ auth_did 与设备权威行）。cutover：`c2c:81001:81002` / `c2c:81001:81003`
 | R3-5 | P2（harness） | 场景 A driver 缺失、窗口门误杀、ws_load 假 did、escript 缺 `-name` | run_window_a.sh + 门/参数修正 | preflight 全绿；commit 8d4b732a4 |
 | R3-6 | P3（harness） | 引擎以裸 `ExceptionGroup` 终止、拒绝回执无原因 | `sender_reply` 记 `reply_status/reason/retryable`、`heartbeat_closed` 关闭码、`probe_incomplete_leaf` | oracle 22/22；commit fe4218cbe |
 | R3-7 | —（诊断） | 租约墙归因工具缺失、两脚本未登记 | 压缩 TTL/L2 存活/同 token 并发三诊断 + 场景 A 只读对账脚本 + INVENTORY 登记 | 仓内版本实跑复现全部现象；commit 96472f4d5 |
+| R3-8 | P3（产品·G11） | 不发心跳的连接在会话租约过期后恢复发送仍被持续拒绝（只有心跳续签） | `msg_journal_ws_session:renewing_proof/2`：仅在本地租约校验 `expired` 时按心跳同款路径重签一次再复核（PG 权威事实、从不复活已吊销围栏）；`group_text_proof/1` 与新增 `send_proof/1`（群删除）走该路径；接收侧保持 `proof/1` | ws_session 续签合同新用例 + s2c_delete 接线断言；聚焦 53/53、纯 mock 依赖方 165/165；第二跑 bob2 恢复后 C2G 0 拒绝 + g11 压缩腿；commit 3a47136b1 |
+| R3-9 | P2（harness） | 引擎在墙处终止（G13）、侧车合成缺陷（缺 uid → invalid_json）、redeploy 假成功（无 get_pid / heart 复活 / eval 无句点）与 schedule 三处 shell 错误、旧式拉取 503 阻断恢复段 | 波次 loop 改返回值 + `not_attempted`；侧车加 `--heartbeat` 双进程；redeploy 用 `init:stop` + uptime 守卫 + TEST 导出守卫；`reset-inbox`/`seed`/`schedule` 编排；引擎拉取改带 `c2c_cursor=wal:start`；新增 `legacy_offline_pull_probe.py` / `scenario_a_device_legs.py` / `build_window_a_receipt.py` / `webhook_outage_probe.py` 并登记 | oracle 22→30/30；第二跑完整 1800s + 设备侧腿独立跑 + 收据由日志推导；commits 29bddc8f3…967d271d6、6882bcafb、b75ce1c7e |
+| R3-10 | **P1（产品·D2 真修复）** | webhook token 查找把 PG 查询失败折叠成空行 → 停库期入站回 404（调用方误判 token 失效而轮换）；R1 的 D2 分支不可达，dialyzer 报 6 条新告警 | Repo 三查找改 `{ok, map()} | not_found | {error, term()}`；DS 三级查找任一层失败短路 `storage_unavailable`，`not_found` 仅三次干净未命中；handler 503 不变 | DS 新 6 例真 Repo + `elib_pg:one/2` 注入（对旧 Repo 反证 6/6 红）；repo 真库 2/2；logic 8/8、handler 6/6；实停 PG 404→503(24.0s)→404；commit 7164b9d49 |
+| R3-11 | P3（产品·清理） | `msg_store_ds` staging 校验的 `true`/`{ok,_}` 子句与 repo 合同不符（dialyzer 2 条新告警） | 删除不可达子句并注释合同 | be01 32/32、msg_store_ds 23/23、sup 2/2；dialyze-check GREEN；commit 4b719dc39 |
 
 归因注：`msg_store_worker_tests` 裸 VM 6 挂（undef via pure_mock_fixture）
 经 stash 基线对照确认=既有轨道不匹配（该套件属 eunit_runner 轨道），
