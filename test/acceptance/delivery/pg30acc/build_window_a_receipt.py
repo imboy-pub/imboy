@@ -20,7 +20,7 @@ import json
 import os
 import re
 
-TTL_S = 1800  # 隔离栈 sys.config 的显式 journal_lease_ttl_seconds；各节另从 RPC 回显核对
+TTL_S = 2040  # 隔离栈 sys.config 的显式 journal_lease_ttl_seconds；各节另从 RPC 回显核对
 
 
 def diag_path(path):

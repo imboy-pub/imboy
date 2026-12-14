@@ -18,7 +18,7 @@ main(_) ->
 
 run(Node, "env", []) ->
     case rpc:call(Node, application, get_env, [imboy, journal_lease_ttl_seconds]) of
-        undefined -> io:format("journal_lease_ttl_seconds=undefined (default 1800)~n");
+        undefined -> io:format("journal_lease_ttl_seconds=undefined (default 2040)~n");
         {ok, V} -> io:format("journal_lease_ttl_seconds=~p~n", [V])
     end;
 run(Node, "set_ttl", [TtlStr]) ->

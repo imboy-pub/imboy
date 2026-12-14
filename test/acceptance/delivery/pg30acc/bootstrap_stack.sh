@@ -278,14 +278,23 @@ cmd_redeploy() {
       false -> ok
     end, halt(0).' || die "release 产物校验失败"
   local redeploy_epoch=$SECONDS beamlist uptime
+  local src_journal dst_journal jbeamlist
+  src_journal="$(ls -d "$REL_SRC"/lib/imboy_journal-*/ebin 2>/dev/null | head -1)"
+  dst_journal="$(ls -d "$ACC_DIR/rel/imboy"/lib/imboy_journal-*/ebin 2>/dev/null | head -1)"
+  [[ -n "$src_journal" && -d "$src_journal" && -n "$dst_journal" && -d "$dst_journal" ]] \
+    || die "release 中找不到 imboy_journal lib"
   step "1/3 停 backend（PG 容器与 WAL 目录保持）"
   stop_backend
-  step "2/3 更新应用 beam（按校验和，只列真正变化的文件）"
+  step "2/3 更新应用与 journal beam（按校验和，只列真正变化的文件）"
   beamlist="$ACC_DIR/evidence/redeploy-$(date -u +%Y%m%dT%H%M%SZ).beamlist.txt"
   rsync -aic --include="*.beam" --include="*.app" --exclude="*" "$src_ebin/" "$dst_ebin/" | tee "$beamlist"
   echo "beams changed: $(grep -c '^>f' "$beamlist" || true)"
+  jbeamlist="$ACC_DIR/evidence/redeploy-$(date -u +%Y%m%dT%H%M%SZ)-journal.beamlist.txt"
+  rsync -aic --include="*.beam" --include="*.app" --exclude="*" "$src_journal/" "$dst_journal/" | tee "$jbeamlist"
+  echo "journal beams changed: $(grep -c '^>f' "$jbeamlist" || true)"
   git -C "$REPO_ROOT" rev-parse HEAD > "$ACC_DIR/evidence/redeploy-candidate-sha.txt"
-  echo "candidate: $(cat "$ACC_DIR/evidence/redeploy-candidate-sha.txt")"
+  git -C "$REPO_ROOT/deps/imboy_journal" rev-parse HEAD > "$ACC_DIR/evidence/redeploy-journal-sha.txt"
+  echo "candidate: $(cat "$ACC_DIR/evidence/redeploy-candidate-sha.txt") journal: $(cat "$ACC_DIR/evidence/redeploy-journal-sha.txt")"
   step "3/3 启动 backend + 等待 readyz"
   start_backend
   wait_readyz || { echo "--- start log ---"; tail -50 "$ACC_DIR/logs/imboy-start.out"; die "readyz 未通过"; }
