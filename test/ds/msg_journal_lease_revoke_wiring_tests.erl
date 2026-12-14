@@ -170,8 +170,8 @@ friend_delete_without_active_relation_skips_rotation() ->
 
 %% Account authority (ban, approved deletion, hard delete) moves the Journal
 %% user fence synchronously, inside the status transaction and after the row
-%% lock: the fence entry runs once the status is written and before the
-%% transaction can commit; a fence that does not land rolls it back.
+%% lock: the fence entry runs once the status is written, as the last
+%% statement before the commit; a fence that does not land rolls it back.
 user_ban_lands_the_revoked_fence_inside_the_transaction() ->
     ok = account_authority_fixture(1),
     meck:expect(elib_pg, execute_count, 3, fun(tx, _Sql, _Params) ->
@@ -243,26 +243,36 @@ approve_logout_apply_lands_the_revoked_fence_inside_the_transaction() ->
         (tx, _Sql, _Params) -> {ok, []}
     end),
     meck:expect(user_deletion_request_repo, approve_request_tx, 2, {ok, 1}),
-    meck:expect(user_deletion_job_repo, ensure_job_tx, 3, fun(_Conn, _Uid, _Account) ->
-        ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, revoke_user_tx, [19])),
-        {ok, 1}
+    meck:expect(user_deletion_job_repo, ensure_job_tx, 3, {ok, 1}),
+    %% Last statement of the transaction: the status write and the deletion
+    %% job are done, and nothing touches PostgreSQL after it.
+    meck:expect(msg_journal_lease_revoke, revoke_user_tx, 1, fun(19) ->
+        ?assertEqual(1, meck:num_calls(user_deletion_job_repo, ensure_job_tx, '_')),
+        ?assertEqual(1, meck:num_calls(elib_pg, query, '_')),
+        put(queries_at_revoke, meck:num_calls(elib_pg, query, '_')),
+        ok
     end),
     ?assertEqual({ok, [#{<<"id">> => 19}]}, user_ds:approve_logout_apply(19)),
     ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, revoke_user_tx, [19])),
+    ?assertEqual(get(queries_at_revoke), meck:num_calls(elib_pg, query, '_')),
     ?assertEqual(0, meck:num_calls(msg_journal_lease_revoke, rotate_user, '_')).
 
 hard_delete_lands_the_revoked_fence_inside_the_transaction() ->
     ok = account_authority_fixture(1),
     %% Every dependent table reads as absent: the fence entry does not depend on them.
     meck:expect(elib_pg, query, 3, {ok, []}),
+    %% Last statement of the cascade, under the account row lock.
     meck:expect(msg_journal_lease_revoke, revoke_user_tx, 1, fun(21) ->
         ?assertEqual(
             1, meck:num_calls(msg_journal_enterprise_account_revision, prepare_change_tx, '_')
         ),
+        ?assert(meck:num_calls(elib_pg, query, '_') > 0),
+        put(queries_at_revoke, meck:num_calls(elib_pg, query, '_')),
         ok
     end),
     ?assertEqual(ok, user_ds:delete_all_related_data(21)),
-    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, revoke_user_tx, [21])).
+    ?assertEqual(1, meck:num_calls(msg_journal_lease_revoke, revoke_user_tx, [21])),
+    ?assertEqual(get(queries_at_revoke), meck:num_calls(elib_pg, query, '_')).
 
 %% Owner activation writes status 0 -> 1 with its own statement (not through
 %% user_repo:update_tx): it is an unban all the same, and the fence is

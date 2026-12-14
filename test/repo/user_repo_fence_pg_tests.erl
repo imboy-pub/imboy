@@ -117,7 +117,8 @@ transient_rotation_cannot_reactivate_a_banned_account_test_() ->
         ?assertEqual({4, active}, journal_fence_fake:fence(fence_key(Uid)))
     end).
 
-%% 账号硬删：围栏先落成 revoked，那一刻账号行还在。
+%% 账号硬删：围栏在提交之前落成 revoked；删除还没提交，那一刻另一条连接
+%% 仍然能看到账号行。
 hard_delete_lands_the_revoked_fence_before_the_row_is_gone_test_() ->
     with_account(fun(Uid) ->
         record_publishes(Uid),
