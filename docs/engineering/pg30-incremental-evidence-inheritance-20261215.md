@@ -259,3 +259,25 @@ python3 test/acceptance/delivery/c2c_pg_outage.py --ws "${IMBOY_TEST_WS:?}" \
 - 测试与驱动：`scripts/ci/core-eunit.sh`、`.github/workflows/backend-ci.yml`、`test/acceptance/delivery/c2c_pg_outage.py`、
   `test/acceptance/delivery/s2c/s2c_pg30.py`、`docs/guides/operations/s2c-pg30.md`、`docs/engineering/pg30-handoff.md`。
 - 本机没有 `/tmp/pg30-final.stage`（旧窗原始日志已不在本机；按 `pg30_t6_closure_20261213.resolutions.evidence_archive` 以台账条目为归档记录）。
+
+## 9. 方案 A 执行结果（2026-12-15，冻结候选 `9ceac174d`）
+
+按第 6.1 节在独立 worktree `/tmp/imboy-pg30-planA`（`9ceac174de081dfd3e0f22edac3a5b81bd512911`）执行；
+Journal 依赖重建为 `44816b9e`（`imboy_journal_wal_machine:version() = 58`）；一次性 PG18 容器 `imboy-pg30-audit-pg18`
+（`imboy/pg18:3.7.0-1`，127.0.0.1:15433，12 扩展，迁移到 head）。日志在
+`~/imboy-pg30-audit-evidence-20261215/`（`plana-build.log`、`plana-migrate.log`、`plana-A1.log` … `plana-A5.log`）。
+
+| 步骤 | 命令/范围 | 结果 |
+|---|---|---|
+| A0 构建 | `IMBOYENV=local make test-build` | exit 0（约 76 s）；Journal 依赖 `44816b9e` 重建，`version()=58` |
+| A1 免 PG / 真 Ra peer | 7 模块：`msg_journal_c2c_mutation_ingress_tests`、`msg_journal_c2c_delivery_tests`、`msg_journal_c2c_offline_tests`、`msg_journal_lease_revoke_wiring_tests`、`msg_journal_lease_revoke_tests`、`msg_journal_enterprise_direct_intent_tests`、`friend_delete_refused_tests` | **All 56 tests passed**（exit 0，47 s）；含真单节点 Ra 11 腿围栏演练与真单节点 Ra C2C 投递演练 |
+| A2 真 PG18 | `user_repo_fence_pg_tests`、`bot_ds_tests`、`bot_repo_tests`、`bot_repo_db_tests`、`user_ds_tests` | **All 46 tests passed**（exit 0，37 s） |
+| A3 真 PG18 + 真 Journal | `msg_journal_c2c_worker_pg_tests`、`msg_journal_projector_recovery_pg_tests` | **2 tests passed**（exit 0，34 s） |
+| A4 候选 per-PR 非 PG 公共门 | `bash scripts/ci/core-eunit.sh` | 本机 **226 passed / 1 failed**：唯一失败 `imboy_cluster_tests:distribution_fragmented_payload_rpc_roundtrip_test_` 在 `net_kernel:connect_node(PeerNode)` 返回 `false`（本机 macOS 分发/主机名环境问题，与增量无关；同一选择在候选 CI run `49296486953` 的 Debian 13 core EUnit 为 **success**） |
+| A5 native-shell 渲染契约（可选） | `bash deploy/native-shell/tests/run.sh` | 本机 macOS 19/29：10 个失败全部来自 GNU 工具选项（`chmod --`、`rm --`、`tar --transform`）在 BSD 工具下不支持；非候选行为。候选 CI 的 `Native Shell delivery contracts` 最后一次在最后一次改 `deploy/native-shell` 的 `e718f84be` 上 success，`9ceac174d` 无后续 deploy 变更 |
+
+**结论（方案 A）**：4 笔增量对应的分支级回归（#281 租约围栏同步协议与 Bot 注册、#283 企业冷准入/投递/离线跳过、
+#297 好友删除拒绝、`d718a7518` unowned 终局拒绝）在冻结候选的源码上全部通过；配合候选 CI 已通过的 core EUnit 与
+真 PG journal recovery/projector 两步，**未发现增量引入的可定位回归**。候选级层 5（最新候选 ≥1800s 统一停库）
+仍未运行，本结果按第 5.3 节作为“增量受限证据”，不改变历史 PASS 对 `b0ce7e51c` 的绑定。未操作生产、未加业务开关、
+未重跑长任务；一次性 PG18 容器与测试 worktree 为临时环境。
