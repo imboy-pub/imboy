@@ -15,6 +15,9 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+    # NEW-09：PR 正文（消费端候选链接 / NEW-09-BREAKING-ACK）与基线提交都是门禁
+    # 输入。正文或基线被编辑后必须重算，否则已绿的检查对应的是旧输入。
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       backend_candidate:
