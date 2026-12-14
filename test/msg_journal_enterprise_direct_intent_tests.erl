@@ -613,6 +613,7 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"isolated-send">>}),
     Mods = [
         msg_journal_enterprise_credential_reader,
+        msg_journal_enterprise_credential_warm,
         msg_journal_enterprise_direct_resource,
         imboy_journal,
         elib_tsid,
@@ -641,6 +642,11 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
             read_verified,
             fun(Tested, _) when Tested =:= Request -> {ok, Witness} end
         ),
+        meck:expect(msg_journal_enterprise_credential_warm, read_admitted, fun(Tested, _) when
+            Tested =:= Request
+        ->
+            {ok, Witness}
+        end),
         meck:expect(
             msg_journal_enterprise_direct_resource,
             read,
@@ -790,7 +796,7 @@ enterprise_application_send_notifies_recipient_test() ->
     Env = application:get_env(imboy, journal_lease_tenant),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"isolated-send">>}),
     Mods = [
-        msg_journal_enterprise_credential_reader,
+        msg_journal_enterprise_credential_warm,
         msg_journal_enterprise_direct_resource,
         imboy_journal,
         elib_tsid,
@@ -808,7 +814,7 @@ enterprise_application_send_notifies_recipient_test() ->
         meck:expect(msg_journal_c2c_delivery, after_enterprise_append, fun(_, _) ->
             {ok, {online_routes, 1}}
         end),
-        meck:expect(msg_journal_enterprise_credential_reader, read_verified, fun(_, _) ->
+        meck:expect(msg_journal_enterprise_credential_warm, read_admitted, fun(_, _) ->
             {ok, Witness}
         end),
         meck:expect(msg_journal_enterprise_direct_resource, read, fun(_, _, _) ->
@@ -845,6 +851,428 @@ enterprise_application_send_notifies_recipient_test() ->
                 [<<"isolated-send">>, {<<"allocated-id">>, <<"c2c:100:101">>, 1}]
             )
         )
+    after
+        meck:unload(Mods),
+        case Env of
+            {ok, Old} -> application:set_env(imboy, journal_lease_tenant, Old);
+            undefined -> application:unset_env(imboy, journal_lease_tenant)
+        end
+    end.
+
+%% 切换到 Journal 后凭证授权此前没有任何生产入口（warm_tx/7 零调用）。惰性准入：
+%% Journal 里没有可用授权时，按 PG 复核同一个已签名请求并发布授权；发送 nonce 不被
+%% 准入占用（只由最后的 Ra 追加消费），之后 Journal 仍是唯一权威。
+cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
+    Request = signed_direct_request(),
+    Signed = #{credential_domain => application, headers => #{}},
+    Witness = #{admitted => true},
+    Env = application:get_env(imboy, journal_lease_tenant),
+    ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"admission">>}),
+    Mods = [
+        msg_journal_enterprise_credential_reader,
+        elib_pg,
+        enterprise_internal_signature,
+        enterprise_internal_auth,
+        enterprise_internal_signature_repo,
+        msg_journal_enterprise_nonce,
+        enterprise_application_directory_revision,
+        journal_revision_guard,
+        msg_journal_organization_lifecycle_revision,
+        msg_journal_enterprise_credential,
+        imboy_journal
+    ],
+    ok = meck:new(Mods, [non_strict]),
+    try
+        put(admission_reads, [{error, credential_grant_missing}, {ok, Witness}]),
+        ok = meck:expect(
+            msg_journal_enterprise_credential_reader, read_verified, fun admission_read/2
+        ),
+        ok = meck:expect(elib_pg, with_tx, fun(Body) -> Body(conn) end),
+        ok = meck:expect(enterprise_internal_signature, parse, fun(#{}, _) -> {ok, Signed} end),
+        ok = meck:expect(enterprise_internal_auth, with_unreserved_authority_tx, fun(
+            conn, <<"POST">>, Path, <<>>, <<"{}">>, #{headers := #{}}, Use
+        ) ->
+            ?assertEqual(maps:get(path, Request), Path),
+            Use(
+                #{
+                    source_kind => application,
+                    source_id => 7,
+                    credential_id => 8,
+                    organization_id => 9
+                },
+                <<"secret">>,
+                null
+            )
+        end),
+        ok = meck:expect(enterprise_internal_signature_repo, authority_tx, fun(conn) ->
+            {ok, {ra, 3}}
+        end),
+        ok = meck:expect(msg_journal_enterprise_nonce, check_ready_epoch, fun(3, _) -> ok end),
+        ok = meck:expect(enterprise_application_directory_revision, verified_target_tx, fun(
+            conn, _, undefined
+        ) ->
+            {ok, 2, null, 0}
+        end),
+        ok = meck:expect(journal_revision_guard, verified_revision_tx, fun(conn, _, _) ->
+            {ok, 4, <<1>>}
+        end),
+        ok = meck:expect(msg_journal_organization_lifecycle_revision, verified_tx, fun(conn, 9) ->
+            {ok, 5}
+        end),
+        ok = meck:expect(msg_journal_enterprise_credential, wire_key, fun(_) ->
+            {ok, <<"wire-key">>}
+        end),
+        ok = meck:expect(msg_journal_enterprise_credential, seal_wire, fun(_, _, _, _, _, _, _, _) ->
+            {ok, <<"sealed">>}
+        end),
+        ok = meck:expect(imboy_journal, expiring_grant, fun
+            (<<"admission">>, {read, <<"wire-key">>}, _) ->
+                {ok, missing, leader};
+            (<<"admission">>, {put, <<"wire-key">>, missing, _, <<"sealed">>}, _) ->
+                put(admission_published, true),
+                {ok, ok, leader}
+        end),
+        ?assertEqual(
+            {ok, Witness}, msg_journal_enterprise_credential_warm:read_admitted(Request, 500)
+        ),
+        ?assertEqual(true, get(admission_published)),
+        %% 发送 nonce 没有被准入占用：只走了不预留的校验入口，且只进了一次 PG 事务。
+        ?assertEqual(
+            1, meck:num_calls(enterprise_internal_auth, with_unreserved_authority_tx, '_')
+        ),
+        ?assertEqual(0, meck:num_calls(enterprise_internal_auth, with_signed_authority_tx, '_')),
+        ?assertEqual(1, meck:num_calls(elib_pg, with_tx, '_')),
+        ?assertEqual(
+            2, meck:num_calls(msg_journal_enterprise_credential_reader, read_verified, '_')
+        )
+    after
+        erase(admission_reads),
+        erase(admission_published),
+        meck:unload(Mods),
+        case Env of
+            {ok, Old} -> application:set_env(imboy, journal_lease_tenant, Old);
+            undefined -> application:unset_env(imboy, journal_lease_tenant)
+        end
+    end.
+
+%% 授权缺失/漂移之外的状态不进 PG；准入的各类结局如何落到调用方。
+credential_refresh_outcomes_test() ->
+    Request = signed_direct_request(),
+    Witness = #{admitted => true},
+    Env = application:get_env(imboy, journal_lease_tenant),
+    ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"admission">>}),
+    Mods = [msg_journal_enterprise_credential_reader, elib_pg],
+    ok = meck:new(Mods, [non_strict]),
+    try
+        Run =
+            fun(Reads, Transaction) ->
+                put(admission_reads, Reads),
+                meck:reset(msg_journal_enterprise_credential_reader),
+                meck:reset(elib_pg),
+                ok = meck:expect(
+                    msg_journal_enterprise_credential_reader, read_verified, fun admission_read/2
+                ),
+                ok = meck:expect(elib_pg, with_tx, fun(_) -> Transaction end),
+                Outcome = msg_journal_enterprise_credential_warm:read_admitted(Request, 500),
+                #{
+                    result => Outcome,
+                    reads => meck:num_calls(
+                        msg_journal_enterprise_credential_reader, read_verified, '_'
+                    ),
+                    transactions => meck:num_calls(elib_pg, with_tx, '_')
+                }
+            end,
+        %% 授权有效：全程不碰 PG。
+        ?assertEqual(
+            #{result => {ok, Witness}, reads => 1, transactions => 0},
+            Run([{ok, Witness}], ok)
+        ),
+        %% 授权钉住的修订已移动：同样走惰性准入。
+        ?assertEqual(
+            #{result => {ok, Witness}, reads => 2, transactions => 1},
+            Run([{error, credential_grant_stale}, {ok, Witness}], ok)
+        ),
+        %% 并发竞争：本请求的发布没成功，但另一请求已发布，以第二次读为准。
+        ?assertEqual(
+            #{result => {ok, Witness}, reads => 2, transactions => 1},
+            Run([{error, credential_grant_missing}, {ok, Witness}], {rollback, cas_lost})
+        ),
+        %% PG 判定凭证本身不可用：直接拒绝，不再读第二次。
+        ?assertEqual(
+            #{result => {error, invalid_credential}, reads => 1, transactions => 1},
+            Run([{error, credential_grant_missing}], {error, invalid_credential})
+        ),
+        %% PG 不可用：原样返回失败原因，不发布任何授权。
+        ?assertEqual(
+            #{result => {error, no_connection}, reads => 2, transactions => 1},
+            Run(
+                [{error, credential_grant_missing}, {error, credential_grant_missing}],
+                {error, no_connection}
+            )
+        ),
+        %% 准入成功但读回仍不可用（例如 Ra 侧未就绪）：以读回为准。
+        ?assertEqual(
+            #{result => {error, security_gate_closed}, reads => 2, transactions => 1},
+            Run(
+                [{error, credential_grant_missing}, {error, security_gate_closed}],
+                {rollback, not_ready}
+            )
+        ),
+        %% Journal 自身失败与签名错误：关闸/原样返回，不进 PG。
+        ?assertEqual(
+            #{result => {error, security_gate_closed}, reads => 1, transactions => 0},
+            Run([{error, security_gate_closed}], ok)
+        ),
+        ?assertEqual(
+            #{result => {error, invalid_credential}, reads => 1, transactions => 0},
+            Run([{error, invalid_credential}], ok)
+        )
+    after
+        erase(admission_reads),
+        meck:unload(Mods),
+        case Env of
+            {ok, Old} -> application:set_env(imboy, journal_lease_tenant, Old);
+            undefined -> application:unset_env(imboy, journal_lease_tenant)
+        end
+    end.
+
+%% reader 把"只有 PG 能裁决"的两种状态单列出来，其余失败保持原样。
+credential_reader_names_the_states_postgresql_can_decide_test() ->
+    Now = erlang:system_time(millisecond),
+    Request = signed_direct_request(),
+    Signed = #{credential_domain => application, headers => #{}, nonce => <<"n">>, seconds => 1},
+    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Grant = #{signing_secret => <<"secret">>, expires_at_ms => Now + 60000, source_id => 7},
+    Lease = #{tenant => <<"reader">>, actor => 100, subject => 101, expires_at_ms => Now + 60000},
+    CredentialKey = enterprise_credential_revision:key(application, 8),
+    Resolved = #{
+        CredentialKey => {resolved, 4, <<1>>},
+        enterprise_source_revision:key(application, 7) => {resolved, 6, <<1>>},
+        msg_journal_organization_lifecycle_revision:key(9) => {resolved, 5, <<"active">>},
+        enterprise_application_directory_revision:key(7) => {resolved, 2, <<"mapping-v1">>}
+    },
+    Env = application:get_env(imboy, journal_lease_tenant),
+    ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"reader">>}),
+    Mods = [
+        enterprise_internal_signature,
+        enterprise_internal_request,
+        msg_journal_enterprise_credential,
+        msg_journal_enterprise_nonce,
+        imboy_journal,
+        msg_journal_enterprise_direct_resource,
+        elib_pg
+    ],
+    ok = meck:new(Mods, [non_strict]),
+    try
+        meck:expect(enterprise_internal_signature, parse, fun(#{}, _) -> {ok, Signed} end),
+        meck:expect(enterprise_internal_signature, verify, fun(_, _, _, _, _, _) -> true end),
+        meck:expect(enterprise_internal_signature, canonical, fun(_, _, _, _, _) ->
+            <<"canonical">>
+        end),
+        meck:expect(enterprise_internal_request, signed_message_fingerprint, fun(_) ->
+            {ok, <<1:32>>}
+        end),
+        meck:expect(msg_journal_enterprise_nonce, check_ready_epoch, fun(_, _) -> ok end),
+        meck:expect(msg_journal_enterprise_nonce, nonce_key, fun(_, _, _) -> <<"nonce-key">> end),
+        meck:expect(msg_journal_enterprise_credential, wire_key, fun(_) -> {ok, <<"wire-key">>} end),
+        meck:expect(msg_journal_enterprise_credential, open_wire, fun(_, _, _, _) ->
+            {ok, Binding, Grant, 3, 4, 6, 5, {2, null}, 0}
+        end),
+        Read =
+            fun() ->
+                msg_journal_enterprise_credential_reader:read_verified(Request, 500)
+            end,
+        %% 没有可用授权：交给惰性准入。
+        ok = meck:expect(imboy_journal, expiring_grant, fun(_, {read, <<"wire-key">>}, _) ->
+            {ok, missing, leader}
+        end),
+        ?assertEqual({error, credential_grant_missing}, Read()),
+        %% Journal 不可用：关闸，不进 PG。
+        ok = meck:expect(imboy_journal, expiring_grant, fun(_, _, _) ->
+            {error, {journal_unavailable, leader}}
+        end),
+        ?assertEqual({error, security_gate_closed}, Read()),
+        %% 有授权但钉住的凭证修订已移动。
+        ok = meck:expect(imboy_journal, expiring_grant, fun(_, {read, <<"wire-key">>}, _) ->
+            {ok, {grant, Now + 60000, <<"value">>}, leader}
+        end),
+        Moved = Resolved#{CredentialKey => {resolved, 9, <<1>>}},
+        ok = meck:expect(imboy_journal, revision_fence, fun(_, {read_many, _}, _) ->
+            {ok, {ok, Moved}, leader}
+        end),
+        ?assertEqual({error, credential_grant_stale}, Read()),
+        %% 修订尚未解析（变更进行中）：关闸。
+        Pending = Resolved#{CredentialKey => pending},
+        ok = meck:expect(imboy_journal, revision_fence, fun(_, {read_many, _}, _) ->
+            {ok, {ok, Pending}, leader}
+        end),
+        ?assertEqual({error, security_gate_closed}, Read()),
+        %% PG-free 入口对外维持原来的两种回答，且不触碰 PG。
+        ok = meck:expect(imboy_journal, revision_fence, fun(_, {read_many, _}, _) ->
+            {ok, {ok, Moved}, leader}
+        end),
+        ?assertEqual(
+            {error, invalid_credential},
+            msg_journal_enterprise_direct_send:send(Request, 9, Lease, 500)
+        ),
+        ok = meck:expect(imboy_journal, expiring_grant, fun(_, {read, <<"wire-key">>}, _) ->
+            {ok, missing, leader}
+        end),
+        ?assertEqual(
+            {error, security_gate_closed},
+            msg_journal_enterprise_direct_send:send(Request, 9, Lease, 500)
+        ),
+        ?assertEqual(0, meck:num_calls(elib_pg, '_', '_')),
+        %% 修订一致：放行到见证。
+        ok = meck:expect(imboy_journal, expiring_grant, fun(_, {read, <<"wire-key">>}, _) ->
+            {ok, {grant, Now + 60000, <<"value">>}, leader}
+        end),
+        ok = meck:expect(imboy_journal, revision_fence, fun(_, {read_many, _}, _) ->
+            {ok, {ok, Resolved}, leader}
+        end),
+        ?assertMatch({ok, #{binding := Binding}}, Read())
+    after
+        meck:unload(Mods),
+        case Env of
+            {ok, Old} -> application:set_env(imboy, journal_lease_tenant, Old);
+            undefined -> application:unset_env(imboy, journal_lease_tenant)
+        end
+    end.
+
+signed_direct_request() ->
+    #{
+        method => <<"POST">>,
+        path => <<"/api/internal/v1/messages/direct">>,
+        query => <<>>,
+        body => <<"{}">>,
+        headers => #{}
+    }.
+
+%% 按进程字典里的队列依次给出读结果；队列耗尽即让用例失败。
+admission_read(Tested, _) ->
+    case get(admission_reads) of
+        [Next | Rest] ->
+            put(admission_reads, Rest),
+            Next;
+        _ ->
+            error(admission_reads_exhausted)
+    end.
+
+%% 已备路由钉住的修订发生移动（如身份映射写入）后，Ra 在追加前拒绝该路由。
+%% 同一个已签名请求在重新备路由后重试一次：拒绝发生在任何追加之前，nonce 未被消费。
+stale_direct_route_is_provisioned_once_before_failing_test() ->
+    Now = erlang:system_time(millisecond),
+    Request = #{
+        method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
+    },
+    Witness = #{
+        organization_id => 9,
+        grant_key => <<"credential">>,
+        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        grant => #{source_id => 7}
+    },
+    Lease = #{
+        tenant => <<"isolated-stale">>,
+        actor => 100,
+        subject => 101,
+        expires_at_ms => Now + 60000
+    },
+    Resource = #{
+        sender_uid => 100,
+        recipient_uid => 101,
+        msg_type => <<"text">>,
+        payload => #{<<"content">> => <<"body">>, <<"origin">> => #{}},
+        source_kind => application,
+        source_id => 7,
+        organization_id => 9,
+        sender_kind => <<"application">>,
+        expires_at_ms => Now + 60000,
+        receipt => #{key => <<"receipt">>},
+        resource_revisions => [{<<"resource">>, 1, <<1>>}],
+        message_fingerprint => <<1:256>>,
+        route => {9, Lease}
+    },
+    Stale = {error, enterprise_resource_stale},
+    Env = application:get_env(imboy, journal_lease_tenant),
+    ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"isolated-stale">>}),
+    Mods = [
+        msg_journal_enterprise_credential_warm,
+        msg_journal_enterprise_direct_resource,
+        imboy_journal,
+        elib_tsid,
+        elib_uuid,
+        enterprise_internal_auth,
+        elib_async,
+        msg_journal_c2c_delivery
+    ],
+    ok = meck:new(Mods, [non_strict]),
+    try
+        meck:expect(elib_async, async, fun(Fun) ->
+            Fun(),
+            self()
+        end),
+        meck:expect(msg_journal_c2c_delivery, after_enterprise_append, fun(_, _) ->
+            {ok, {online_routes, 1}}
+        end),
+        meck:expect(msg_journal_enterprise_credential_warm, read_admitted, fun(_, _) ->
+            {ok, Witness}
+        end),
+        meck:expect(msg_journal_enterprise_direct_resource, read, fun(_, _, _) ->
+            {ok, Resource}
+        end),
+        meck:expect(enterprise_internal_auth, decide, fun(_, _, _, Authenticate) ->
+            Authenticate()
+        end),
+        meck:expect(elib_tsid, generate, fun(msg_c2c) -> 123 end),
+        meck:expect(elib_uuid, gen_v7, fun() -> <<"allocated-id">> end),
+        meck:expect(imboy_journal, enterprise_receipt_cutover, fun(_, status, _) ->
+            {ok, {ready, 7, 0, <<>>}, fixture}
+        end),
+        meck:expect(imboy_journal, expiring_grant, fun(_, _, _) -> {ok, ok, fixture} end),
+        ok = meck:expect(imboy_journal, append_enterprise_c2c, fun(_, _, _, _, _) -> Stale end),
+        %% 备路由失败：原样返回失败原因，不再追加。
+        ok = meck:expect(msg_journal_enterprise_direct_resource, warm_for_send, fun(_, _, _) ->
+            {error, no_connection}
+        end),
+        ?assertEqual({error, no_connection}, msg_journal_enterprise_direct_send:send(Request, 500)),
+        ?assertEqual(1, meck:num_calls(imboy_journal, append_enterprise_c2c, '_')),
+        ?assertEqual(1, meck:num_calls(msg_journal_enterprise_direct_resource, warm_for_send, '_')),
+        %% 备路由成功：同一个已签名请求重试一次并提交（第一次追加 stale，第二次落）。
+        ok = meck:expect(msg_journal_enterprise_direct_resource, warm_for_send, fun(_, _, _) ->
+            ok
+        end),
+        put(stale_first_append, true),
+        ok = meck:expect(imboy_journal, append_enterprise_c2c, fun(
+            _, _, _, #{receipt := #{response := Response}}, _
+        ) ->
+            case get(stale_first_append) of
+                true ->
+                    put(stale_first_append, false),
+                    Stale;
+                _ ->
+                    {ok, {ok, committed, Response, {<<"allocated-id">>, <<"c2c:100:101">>, 1}},
+                        fixture}
+            end
+        end),
+        ?assertMatch(
+            {ok, new, #{resource_id := 123}, _},
+            msg_journal_enterprise_direct_send:send(Request, 500)
+        ),
+        ?assertEqual(2, meck:num_calls(msg_journal_enterprise_direct_resource, warm_for_send, '_')),
+        ?assertEqual(3, meck:num_calls(imboy_journal, append_enterprise_c2c, '_')),
+        %% 重备后仍然 stale：只重备一次，不无限重试。
+        ok = meck:expect(imboy_journal, append_enterprise_c2c, fun(_, _, _, _, _) -> Stale end),
+        ?assertEqual(Stale, msg_journal_enterprise_direct_send:send(Request, 500)),
+        ?assertEqual(3, meck:num_calls(msg_journal_enterprise_direct_resource, warm_for_send, '_')),
+        ?assertEqual(5, meck:num_calls(imboy_journal, append_enterprise_c2c, '_')),
+        %% 与 stale 无关的失败不触发重备。
+        ok = meck:expect(imboy_journal, append_enterprise_c2c, fun(_, _, _, _, _) ->
+            {error, security_gate_closed}
+        end),
+        ?assertEqual(
+            {error, security_gate_closed}, msg_journal_enterprise_direct_send:send(Request, 500)
+        ),
+        ?assertEqual(3, meck:num_calls(msg_journal_enterprise_direct_resource, warm_for_send, '_'))
     after
         meck:unload(Mods),
         case Env of

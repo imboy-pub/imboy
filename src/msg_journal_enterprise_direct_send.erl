@@ -4,7 +4,8 @@
 
 -define(EVENT_GRANT_TTL_MS, 30000).
 
-%% Normal callers use only the lease and epoch issued during prewarming.
+%% Callers use the lease and epoch issued during prewarming. The credential
+%% grant itself is admitted lazily on the first Journal read that needs it.
 -spec send(map(), pos_integer()) ->
     {ok, new, map(), tuple()} | {ok, duplicate, map()} | {error, term()}.
 send(#{method := Method, path := Path, headers := Headers} = Request, Timeout) when
@@ -12,17 +13,36 @@ send(#{method := Method, path := Path, headers := Headers} = Request, Timeout) w
 ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     Auth = fun() ->
-        case msg_journal_enterprise_credential_reader:read_verified(Request, remaining(Deadline)) of
+        case msg_journal_enterprise_credential_warm:read_admitted(Request, remaining(Deadline)) of
             {ok, Witness} -> {ok, rate_context(Witness)};
             Error -> Error
         end
     end,
     case enterprise_internal_auth:decide(Method, Path, Headers, Auth) of
-        {ok, #{verified_witness := Witness}} -> send_with_route(Request, Witness, Deadline);
+        {ok, #{verified_witness := Witness}} -> send_prepared(Request, Witness, Deadline);
         {error, _} = Error -> Error
     end;
 send(_, _) ->
     {error, invalid_enterprise_resource}.
+
+send_prepared(Request, Witness, Deadline) ->
+    case send_with_route(Request, Witness, Deadline) of
+        {error, enterprise_resource_stale} ->
+            %% A revision pinned by the cached route moved (an identity mapping
+            %% write is the common case) or the route lease ran out. The route
+            %% was refused before any append, so the same signed request can be
+            %% retried once after provisioning it again from PostgreSQL.
+            case
+                msg_journal_enterprise_direct_resource:warm_for_send(
+                    Request, Witness, remaining(Deadline)
+                )
+            of
+                ok -> send_with_route(Request, Witness, Deadline);
+                Error -> Error
+            end;
+        Result ->
+            Result
+    end.
 
 rate_context(
     #{
@@ -107,6 +127,12 @@ verify_and_send(Request, Epoch, Lease, Deadline) ->
                 {ok, Resource} -> submit(Resource, Witness, Epoch, Lease, Deadline);
                 Error -> Error
             end;
+        %% No PostgreSQL on this entry: a grant that needs admission or a
+        %% refresh keeps the closed-gate / invalid-credential reply it had.
+        {error, credential_grant_missing} ->
+            {error, security_gate_closed};
+        {error, credential_grant_stale} ->
+            {error, invalid_credential};
         Error ->
             Error
     end.

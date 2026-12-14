@@ -48,8 +48,10 @@ warm_signed(
                 )
             end),
             publish_after_commit(Result, Request, Witness, Deadline);
-        {{error, security_gate_closed} = Error, _} ->
-            Error;
+        {{error, Closed}, _} when
+            Closed =:= security_gate_closed; Closed =:= credential_grant_missing
+        ->
+            {error, Closed};
         _ ->
             {error, invalid_credential}
     end;

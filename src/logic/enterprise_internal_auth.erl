@@ -4,6 +4,7 @@
     authenticate_signed/5,
     authenticate_signed_tx/6,
     with_signed_authority_tx/7,
+    with_unreserved_authority_tx/7,
     with_direct_wal_authority_tx/4,
     organization_target/1,
     direct_pg_authority/0,
@@ -80,6 +81,25 @@ with_signed_authority_tx(Conn, Method, Path, Query, Body, Signed, Use) ->
             end;
         Error ->
             Error
+    end.
+
+%% PG verification for a cold credential grant on the WAL admission path.
+%% The send nonce is left unconsumed: the same signed request still has to
+%% pass the final Ra append, which is the only step that reserves it. As with
+%% with_signed_authority_tx/7, signing material never enters the HTTP context.
+-spec with_unreserved_authority_tx(
+    pid(),
+    binary(),
+    binary(),
+    binary(),
+    binary(),
+    map(),
+    fun((map(), binary(), binary() | null) -> Result)
+) -> Result | {error, term()}.
+with_unreserved_authority_tx(Conn, Method, Path, Query, Body, Signed, Use) ->
+    case signed_authority_tx(Conn, Method, Path, Query, Body, Signed) of
+        {ok, Ctx, Secret, CredentialExpiresAt} -> Use(Ctx, Secret, CredentialExpiresAt);
+        Error -> Error
     end.
 
 %% Read the PG authority for cold WAL admission. Only the final Ra append
