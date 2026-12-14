@@ -74370,7 +74370,8 @@
    "API 契约：.contract/api_contract.json 没有指向这三个产品文件的行号锚点。",
    "elvis：user_repo.erl 与 user_ds.erl 的发现与 main 逐条相同，只有行号平移，没有新增。",
    "第二处修复：erlfmt 干净；make security-gate 通过；elvis 只有 bot_repo.erl 第 4 行既有的宏命名发现；gitleaks 对该提交干净。",
-   "a25d1022f：10 个改动文件 erlfmt 干净；make security-gate 通过（含 Logic 层调用 msg_journal_lease_revoke 的新依赖）；elvis 发现行总数 1244→1244，改动文件的发现逐条与改动前相同、没有新增；gitleaks（提交钩子与对改动文件的单独扫描）无泄漏。本机 dialyzer 见下一条。"
+   "a25d1022f：10 个改动文件 erlfmt 干净；make security-gate 通过（含 Logic 层调用 msg_journal_lease_revoke 的新依赖）；elvis 发现行总数 1244→1244，改动文件的发现逐条与改动前相同、没有新增；gitleaks（提交钩子与对改动文件的单独扫描）无泄漏。本机 dialyzer 见下一条。",
+   "a25d1022f 的本机 dialyzer：工作树没有 .imboy.plt（提交钩子里的 dialyze 因此降级放行），改用只含 OTP 核心应用与 epgsql、jsone、imboy_journal、pooler 的小 PLT 对整个 ebin 做分析。改动的 5 个模块只有 adm_user_handler.erl 一条「变量 _ 永远匹配不上」，它的指纹已在 dialyzer.baseline 里，不是本次引入；另一条 cowboy_rest 回调信息不可用是小 PLT 不含 cowboy 所致。依赖大部分不在 PLT 里，精度低于 CI；完整口径（全量 PLT 加基线比对）由 CI 的 dialyze-check 覆盖。"
   ],
   "remaining": [
    "合并待属主授权（PR #281，分支 work/bot-app-closeout）。",
