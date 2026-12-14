@@ -14,6 +14,7 @@
 #   bash run_window_a.sh legs <engine.jsonl>  # 对已结束的一跑单独补跑设备侧腿（引擎在该段之前中止时）
 #   bash run_window_a.sh pull-probe [ROLE]    # 只读对照：旧式（无游标）离线补拉 vs 游标补拉（GAPS G15）；
 #                                             # 带 ROLE 时先清空该角色待补 C2C 再对照一次
+#   bash run_window_a.sh webhook-probe         # 停库实测 webhook 入站：未知 token 运行时 404、停库 503、恢复 404
 #   bash run_window_a.sh schedule     # 一键时序：seed → 575s → 侧车 → 引擎 → 等全部结束（约 45 分钟）
 #
 # 系统时钟全程不动；停库时长由引擎的每秒采样实测。
@@ -157,6 +158,14 @@ case "${1:-run}" in
       "$PY_BIN" "$HERE/legacy_offline_pull_probe.py" "$EVD"
     fi
     ;;
+  # 停库实测 webhook 入站语义（GAPS/审计 D2 修复 7164b9d49）：短停 PG 约 20 秒，自动恢复。
+  webhook-probe)
+    rmdir "$EVD"
+    EVD="$ACC_DIR/evidence/webhook-outage-probe-$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "$EVD"
+    echo "evidence: $EVD"
+    "$PY_BIN" "$HERE/webhook_outage_probe.py" "$EVD"
+    ;;
   seed) do_seed ;;
   run) run_engine ;;
   sidecar) run_sidecars "${2:-2100}" "${3:-60}" ;;
@@ -184,5 +193,5 @@ case "${1:-run}" in
     set -e
     echo "$(stamp) done: engine rc=$ENGINE_RC sidecars rc=$SIDECAR_RC" | tee -a "$EVD/schedule.log"
     ;;
-  *) echo "usage: run_window_a.sh {preflight|reset-inbox|legs <engine.jsonl>|pull-probe [ROLE]|seed|run|sidecar [dur] [heartbeat_s]|schedule}" >&2; exit 2 ;;
+  *) echo "usage: run_window_a.sh {preflight|reset-inbox|legs <engine.jsonl>|pull-probe [ROLE]|webhook-probe|seed|run|sidecar [dur] [heartbeat_s]|schedule}" >&2; exit 2 ;;
 esac

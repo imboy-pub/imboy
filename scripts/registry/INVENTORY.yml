@@ -3189,7 +3189,7 @@
 - path: test/acceptance/delivery/pg30acc/run_window_a.sh
   category: acceptance
   disposition: keep
-  purpose: "Scenario A orchestrator: preflight, inbox reset, stale C2C lease seed, real 1800s outage driven by the s2c_pg30 engine plus heartbeat and no-heartbeat sidecars, one-shot schedule, standalone device legs for an aborted run, legacy-vs-cursor offline pull probe"
+  purpose: "Scenario A orchestrator: preflight, inbox reset, stale C2C lease seed, real 1800s outage driven by the s2c_pg30 engine plus heartbeat and no-heartbeat sidecars, one-shot schedule, standalone device legs for an aborted run, legacy-vs-cursor offline pull probe, webhook inbound outage probe"
   evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 3"
 
 - path: test/acceptance/delivery/pg30acc/mint_token.escript
@@ -3251,6 +3251,12 @@
   disposition: keep
   purpose: "Legacy (timestamp-only) versus cursor offline pull comparison on the isolated stack; optional empty-backlog step showing the legacy pull stays 503 (GAPS G15)"
   evidence: "docs/engineering/RELIABILITY_GAPS.md G15"
+
+- path: test/acceptance/delivery/pg30acc/webhook_outage_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Channel webhook inbound semantics while PostgreSQL is stopped on the isolated stack: unknown token 404 when up, 503 storage_unavailable when down, 404 after recovery"
+  evidence: "docs/engineering/RELIABILITY_FIX_PLAN.md R3-10"
 
 - path: test/acceptance/delivery/s2c/cross/fixture.sql
   category: acceptance
