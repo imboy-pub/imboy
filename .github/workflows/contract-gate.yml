@@ -29,9 +29,18 @@ on:
         description: Flutter main-push run ID for the optional exact-pair audit
         type: string
         required: false
+      admin_candidate:
+        description: Full Admin commit SHA for the exact-pair audit
+        type: string
+        required: false
+      admin_run_id:
+        description: Admin workflow_dispatch run ID publishing admin-contract-receipt
+        type: string
+        required: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   api-contract:
@@ -51,6 +60,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: imboy-pub/imboy-admin-frontend
+          ref: ${{ inputs.admin_candidate || 'main' }}
           path: imboyadmin
 
       - name: Select an exact Flutter commit
@@ -76,14 +86,23 @@ jobs:
       - name: Verify static check inputs
         env:
           FLUTTER_SHA: ${{ steps.flutter.outputs.sha }}
+          ADMIN_CANDIDATE: ${{ inputs.admin_candidate }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C imboyapp rev-parse HEAD)" = "$FLUTTER_SHA"
-          printf 'Static contract sources: Backend %s, Flutter %s.\n' "$GITHUB_SHA" "$FLUTTER_SHA" >> "$GITHUB_STEP_SUMMARY"
+          admin_sha="$(git -C imboyadmin rev-parse HEAD)"
+          if [[ -n "$ADMIN_CANDIDATE" ]]; then
+            [[ "$ADMIN_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+            test "$admin_sha" = "$ADMIN_CANDIDATE"
+          fi
+          printf 'Static contract sources: Backend %s, Admin %s, Flutter %s.\n' "$GITHUB_SHA" "$admin_sha" "$FLUTTER_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test Flutter evidence verifier
         run: python3 -m unittest discover -s test/scripts/imboy -p test_verify_flutter_contract_evidence.py -v
+
+      - name: Test Admin evidence verifier
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_verify_admin_contract_evidence.py -v
 
       - name: Test NEW-09 contract impact classifier
         run: python3 -m unittest discover -s test/scripts/imboy -p test_contract_impact.py -v
@@ -115,6 +134,35 @@ jobs:
 
       - name: REST test coverage contract check
         run: make rest-contract-check
+
+      - name: Audit exact Admin/Backend contract evidence
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.admin_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_CANDIDATE: ${{ inputs.backend_candidate }}
+          ADMIN_SHA: ${{ inputs.admin_candidate }}
+          RUN_ID: ${{ inputs.admin_run_id }}
+        run: |
+          set -euo pipefail
+          backend_sha="${BACKEND_CANDIDATE:-$GITHUB_SHA}"
+          [[ "$backend_sha" =~ ^[0-9a-f]{40}$ && "$ADMIN_SHA" =~ ^[0-9a-f]{40}$ && "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$backend_sha"
+          backend_tree="$(git rev-parse 'HEAD^{tree}')"
+          admin_tree="$(gh api "repos/imboy-pub/imboy-admin-frontend/commits/$ADMIN_SHA" --jq .commit.tree.sha)"
+          evidence="$(mktemp -d)"
+          repo="repos/imboy-pub/imboy-admin-frontend"
+          run="$repo/actions/runs/$RUN_ID"
+          gh api "$run" > "$evidence/admin-run.json"
+          gh api --paginate --slurp "$run/attempts/1/jobs?per_page=100" > "$evidence/admin-jobs.json"
+          gh api --paginate --slurp "$run/artifacts?per_page=100" > "$evidence/admin-artifacts.json"
+          id="$(jq -er '[.[].artifacts[] | select(.name == "admin-contract-receipt")] | if length == 1 and .[0].expired == false then .[0].id else error("missing, expired or ambiguous Admin receipt") end' "$evidence/admin-artifacts.json")"
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          gh api "$repo/actions/artifacts/$id/zip" > "$evidence/admin-contract-receipt.zip"
+          python3 scripts/checks/contracts/verify_admin_contract_evidence.py \
+            --evidence "$evidence" --run-id "$RUN_ID" \
+            --backend-sha "$backend_sha" --backend-tree "$backend_tree" \
+            --admin-sha "$ADMIN_SHA" --admin-tree "$admin_tree" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Summarize
         if: always()
