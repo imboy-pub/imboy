@@ -219,7 +219,7 @@ scope(#{tenant := Tenant, subject := Peer, session := Session}, Actor) ->
     #{tenant => Tenant, subject => Peer, session => Session, actor => Actor, device => device()}.
 
 publish(#{key := Key} = Context, Record, Identity, Versions) ->
-    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
     case is_integer(Ttl) andalso Ttl > 0 andalso Ttl =< ?MAX_TTL of
         true ->
             Now = erlang:system_time(millisecond),

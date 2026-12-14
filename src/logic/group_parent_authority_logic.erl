@@ -258,7 +258,7 @@ stage_parent_tx(Conn, Group, Epoch, Revision, Token, GrantsSource) ->
         group_parent_authority_intent_repo:lock_reservation_tx(Conn, Group, Epoch, Revision, Token)
     of
         ok ->
-            Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+            Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
             case is_integer(Ttl) andalso Ttl > 0 of
                 true ->
                     case GrantsSource(Conn, Group, Epoch, Ttl * 1000) of
@@ -311,7 +311,7 @@ publish({Tenant, Group, Epoch, Revision, Token, Grants}, Timeout) ->
     end.
 
 refresh_workspace_page(Cursor) ->
-    case application:get_env(imboy, journal_lease_ttl_seconds, 1800) of
+    case application:get_env(imboy, journal_lease_ttl_seconds, 2040) of
         Ttl when is_integer(Ttl), Ttl > 0 -> refresh_workspace_page(Cursor, Ttl);
         _ -> {error, invalid_group_parent_grants}
     end.

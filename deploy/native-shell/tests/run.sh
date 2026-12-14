@@ -149,7 +149,7 @@ render_contract)
     grep -q 'ecron' "$T/out/sys.config"
     grep -q '<<"https://web.delivery.test">>' "$T/out/sys.config"
     grep -q '{imboy_journal, \[' "$T/out/sys.config"
-    grep -q '{journal_lease_ttl_seconds, 1800}' "$T/out/sys.config"
+    grep -q '{journal_lease_ttl_seconds, 2040}' "$T/out/sys.config"
     grep -q '{journal_rtc_http_signing_keys, #{}}' "$T/out/sys.config"
     grep -q '{journal_native_http_signing_keys, #{}}' "$T/out/sys.config"
     grep -q '{projector_callback, msg_journal_c2c_projector_callback}' "$T/out/sys.config"

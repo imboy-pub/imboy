@@ -173,7 +173,7 @@ send_side_proof_renews_only_an_expired_local_lease_from_pg_facts_test() ->
                 {ok, renewed_proof}
         end,
         meck:expect(msg_journal_auth_lease, verify, Verify),
-        Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+        Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
         Timeout = application:get_env(imboy_journal, default_timeout, 5000),
         meck:expect(msg_journal_auth_lease, issue_heartbeat, fun(S, T, S_) when
             S =:= State, T =:= Ttl, S_ =:= Timeout
@@ -260,3 +260,51 @@ restricted_connection_drops_unchecked_delivery_test() ->
         websocket_handler:websocket_info({timeout, make_ref(), <<"unverified">>}, State)
     ),
     ?assertEqual({stop, State}, websocket_handler:websocket_info(stop, State)).
+
+heartbeat_and_attach_reanchor_cached_peers_only_when_pg_issuance_succeeds_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
+    meck:new(msg_journal_auth_lease, [non_strict]),
+    meck:new(msg_journal_c2c_lease_cache, [non_strict]),
+    try
+        Sid = binary:copy(<<"s">>, 64),
+        State = #{
+            current_uid => 123,
+            auth_did => <<"did">>,
+            journal_session_id => Sid,
+            journal_session_lease => old_lease
+        },
+        NewLease = {#{until_mono => erlang:monotonic_time(millisecond) + 2040000}, <<0:256>>},
+        meck:expect(msg_journal_c2c_lease_cache, reanchor, 3, fun(_, _, _) -> ok end),
+        meck:expect(msg_journal_auth_lease, issue_heartbeat, fun(S, 2040, _) when S =:= State ->
+            {ok, NewLease}
+        end),
+        meck:expect(msg_journal_auth_lease, issue, fun(S, ordinary_session, 2040, _) when
+            S =:= State
+        ->
+            {ok, NewLease}
+        end),
+        Reanchors = fun() -> meck:num_calls(msg_journal_c2c_lease_cache, reanchor, 3) end,
+        %% Successful heartbeat issuance re-anchors cached peer leases.
+        ?assertMatch({active, _}, msg_journal_ws_session:renew_heartbeat(State)),
+        ?assertEqual(1, Reanchors()),
+        [{_, {msg_journal_c2c_lease_cache, reanchor, [ReanchorState, Ttl, Budget]}, _}] =
+            meck:history(msg_journal_c2c_lease_cache),
+        ?assertEqual(Sid, maps:get(journal_session_id, ReanchorState)),
+        ?assertEqual(2040, Ttl),
+        ?assertEqual(1000, Budget),
+        %% Successful attach does the same.
+        ?assertMatch({ok, _}, msg_journal_ws_session:attach(State)),
+        ?assertEqual(2, Reanchors()),
+        %% Outage: issuance fails, so no peer re-anchor is attempted.
+        meck:expect(msg_journal_auth_lease, issue_heartbeat, 3, {error, lease_storage_unavailable}),
+        meck:expect(msg_journal_auth_lease, issue, 4, {error, lease_storage_unavailable}),
+        meck:expect(msg_journal_auth_lease, verify, 3, {error, expired}),
+        ?assertEqual(unavailable, msg_journal_ws_session:renew_heartbeat(State)),
+        ?assertEqual({error, unavailable}, msg_journal_ws_session:attach(State)),
+        ?assertEqual(2, Reanchors())
+    after
+        meck:unload(msg_journal_c2c_lease_cache),
+        meck:unload(msg_journal_auth_lease),
+        restore_tenant(PreviousTenant)
+    end.

@@ -554,4 +554,4 @@ key(Channel, Message) ->
     {local_cache, journal_channel_message_origin, Channel, Message}.
 
 remember(Key, Origin) ->
-    imboy_cache:set(Key, Origin, application:get_env(imboy, journal_lease_ttl_seconds, 1800)).
+    imboy_cache:set(Key, Origin, application:get_env(imboy, journal_lease_ttl_seconds, 2040)).
