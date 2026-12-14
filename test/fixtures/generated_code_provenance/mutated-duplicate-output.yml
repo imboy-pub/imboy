@@ -1,0 +1,30 @@
+# Deliberate mutation fixture (NEW-10 tests): the same output file is claimed
+# by two families, which would let one family's drift gate mask the other's.
+# Expected violation: "output claimed by two families".
+schema_version: 1
+families:
+  - id: mini-generated-table
+    repo: backend
+    description: Minimal deterministic generated table used by the checker tests.
+    generator:
+      entry: gen/generate_table.py
+      regenerate: python3 gen/generate_table.py
+      check: python3 gen/generate_table.py --check
+    source_inputs:
+      - gen/table_source.tsv
+    outputs:
+      - gen/table_generated.out
+    vendor: false
+
+  - id: mini-duplicate-claim
+    repo: backend
+    description: Second family illegally claiming the same generated output.
+    generator:
+      entry: gen/other_generator.py
+      regenerate: python3 gen/other_generator.py
+      check: python3 gen/other_generator.py --check
+    source_inputs:
+      - gen/other_source.tsv
+    outputs:
+      - gen/table_generated.out
+    vendor: false

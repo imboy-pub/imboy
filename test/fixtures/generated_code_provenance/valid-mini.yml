@@ -1,0 +1,55 @@
+# Positive and mutation fixtures for the NEW-10 generated-code provenance
+# checker (test/scripts/imboy/test_generated_code_provenance.py).
+#
+# valid-mini.yml is a minimal VALID inventory: it models the three shapes the
+# tests must exercise (backend generated family with inputs, pinned sibling
+# family, vendored family). The mutated-*.yml files below each violate exactly
+# one invariant; tests assert the checker reports that violation. Paths are
+# synthetic and never point at real repository files.
+schema_version: 1
+families:
+  - id: mini-generated-table
+    repo: backend
+    description: Minimal deterministic generated table used by the checker tests.
+    generator:
+      entry: gen/generate_table.py
+      regenerate: python3 gen/generate_table.py
+      check: python3 gen/generate_table.py --check
+    source_inputs:
+      - gen/table_source.tsv
+    outputs:
+      - gen/table_generated.out
+    vendor: false
+
+  - id: mini-pinned-flutter
+    repo: imboyapp
+    description: Pinned sibling family used to exercise the pins audit.
+    generator:
+      entry: gen/generate.dart
+      regenerate: dart run gen/generate.dart
+      check: dart run gen/generate.dart --check
+    source_inputs:
+      - gen/source.yaml
+    outputs:
+      - gen/out.dart
+    vendor: false
+    pin:
+      value: "1.2.3"
+      source: tool/pin.txt
+      pattern: 'pin (\d+\.\d+\.\d+)'
+
+  - id: mini-vendor-copy
+    repo: backend
+    description: Vendored copy used to prove the diff exemption path.
+    generator:
+      entry: vendor-copy/README.md
+      regenerate: "manual vendor sync"
+      check: "manual review against the recorded upstream commit"
+    source_inputs: []
+    outputs:
+      - vendor-copy/
+    vendor: true
+    emergency:
+      reason: vendored upstream copy carrying local patches
+      owner: fixture owners
+      review: re-diff against the upstream commit at every refresh
