@@ -365,7 +365,16 @@ consume_invite_tx(Conn, InviteId) ->
 activate_user_tx(Conn, OwnerUid) ->
     ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, OwnerUid),
     Sql = <<"UPDATE \"user\" SET status = 1 WHERE id = $1 AND status = 0">>,
-    elib_pg:execute(Conn, Sql, [OwnerUid]).
+    case elib_pg:execute(Conn, Sql, [OwnerUid]) of
+        {ok, 1} = Activated ->
+            %% 0→1 是解封类迁移（同 user_repo:update_tx）：Journal 用户围栏在同一
+            %% 事务、同一把行锁下恢复成 active，被封过的 Owner 才能重新签发租约；
+            %% 落不下则整个激活事务回滚。
+            ok = msg_journal_lease_revoke:release_user_tx(OwnerUid),
+            Activated;
+        Other ->
+            Other
+    end.
 
 %% ===================================================================
 %% 读：待激活 Owner 状态（治理面板）

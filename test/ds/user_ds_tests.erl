@@ -139,8 +139,6 @@ delete_all_related_data_cascades_e2ee_tables_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                %% 账号硬删随事务提交交接 Journal 用户围栏轮换（uid 42）。
-                {'after_commit', 3, fun(fake_conn, {journal_lease_revoke, 42}, _Action) -> ok end},
                 {'query', 3, fun(fake_conn, Sql, _Params) ->
                     case Sql of
                         <<"SELECT to_regclass", _/binary>> ->
@@ -186,8 +184,6 @@ delete_all_related_data_cascades_olm_tables_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                %% 同上：账号硬删的 Journal 用户围栏轮换交接（uid 42）。
-                {'after_commit', 3, fun(fake_conn, {journal_lease_revoke, 42}, _Action) -> ok end},
                 {'query', 3, fun(fake_conn, Sql, _Params) ->
                     case Sql of
                         <<"SELECT to_regclass", _/binary>> ->

@@ -12,6 +12,7 @@
 -export([save/1, update/2, delete/1]).
 -export([create/1, find_by_uid/1]).
 -export([create_tx/2, update_tx/3, lookup_tx/4]).
+-export([locked_status_tx/2]).
 -export([page/2, page/4]).
 
 -export([
@@ -140,20 +141,59 @@ update_tx(Conn, Id, Data) ->
         true -> ok = msg_journal_enterprise_account_revision:prepare_change_tx(Conn, Id);
         false -> ok
     end,
+    %% 写 status 时账号行已被上面的 prepare 锁住：先读这份 UPDATE 要替换的状态。
+    Status = requested_status(Data),
+    Previous =
+        case Status of
+            undefined ->
+                undefined;
+            _ ->
+                case locked_status_tx(Conn, Id) of
+                    {ok, PreviousStatus} -> PreviousStatus;
+                    {error, not_found} -> undefined;
+                    {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                end
+        end,
     Tb = tablename(),
     {Sql, Params} = elib_pg_sql:update(Tb, Data, <<"id = $1">>, [Id]),
     Result = elib_pg:execute_count(Conn, Sql, Params),
-    case {Result, loses_active_status(Data)} of
-        {{ok, _}, true} -> ok = msg_journal_lease_revoke:rotate_user_after_commit(Conn, Id);
+    case Result of
+        {ok, 1} -> ok = account_fence_tx(Id, Status, Previous);
         _ -> ok
     end,
     Result.
 
-%% 禁用（0）或注销（-1）后的账号不能继续用活跃期签发的 Journal 租约收发。
-%% 轮换挂在提交后：回滚的状态变更不会轮换围栏。
-loses_active_status(Data) ->
-    Status = maps:get(status, Data, maps:get(<<"status">>, Data, 1)),
-    is_integer(Status) andalso Status =< 0.
+%% 账号状态与 Journal 租约围栏在同一个事务里、同一把行锁之下一起变：
+%% 禁用（0）或注销（-1）把围栏落成 revoked 并一直保持；解封（把 0 或 -1 写成正数）
+%% 是唯一把它恢复成 active 的迁移。围栏在提交之前落地，落不下就回滚整个事务
+%% （见 msg_journal_lease_revoke）。其余状态写入不动围栏。
+account_fence_tx(Id, Status, _Previous) when is_integer(Status), Status =< 0 ->
+    ok = msg_journal_lease_revoke:revoke_user_tx(Id);
+account_fence_tx(Id, Status, Previous) when
+    is_integer(Status), Status > 0, is_integer(Previous), Previous =< 0
+->
+    ok = msg_journal_lease_revoke:release_user_tx(Id);
+account_fence_tx(_Id, _Status, _Previous) ->
+    ok.
+
+requested_status(Data) ->
+    case maps:get(status, Data, maps:get(<<"status">>, Data, undefined)) of
+        Status when is_integer(Status) -> Status;
+        _ -> undefined
+    end.
+
+%% @doc 事务内：账号行锁（FOR SHARE）之下读当前状态。写状态的事务持的是
+%% FOR NO KEY UPDATE，与它互斥，所以读到的一定是已提交的或本事务自己的最新值。
+%% 行不存在或 status 非整数时返回 {error, not_found}。
+-spec locked_status_tx(any(), pos_integer()) -> {ok, integer()} | {error, not_found | term()}.
+locked_status_tx(Conn, Id) ->
+    Sql = <<"SELECT status FROM ", (tablename())/binary, " WHERE id = $1 FOR SHARE">>,
+    case elib_pg:query(Conn, Sql, [Id]) of
+        {ok, [#{<<"status">> := Status}]} when is_integer(Status) -> {ok, Status};
+        {ok, [_]} -> {error, not_found};
+        {ok, []} -> {error, not_found};
+        {error, Reason} -> {error, Reason}
+    end.
 
 %% @doc 兼容旧接口：按 uid 查询用户（排除 password 列）
 %% 注意：user 表自 00000001_foundation 起就没有 updated_at 列，此处列清单
