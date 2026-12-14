@@ -88,7 +88,13 @@ found_user_login_test_() ->
             },
             pure_mock_fixture:with_mocks(
                 [
-                    {user_ds, [{lookup, 3, fun(_, _, _) -> {ok, User} end}]},
+                    {user_ds, [
+                        {lookup, 3, fun(_, _, _) -> {ok, User} end},
+                        {lookup_mobile_compat, 2, fun(_, _) -> {ok, User} end}
+                    ]},
+                    %% 手机号验证码登录成功后的 D-17 收尾钩子会读一次待挂起目录链接；
+                    %% 本用例只关心登录结果，声明为"没有待消费的链接"。
+                    {elib_pg, [{with_tx, 1, fun(_) -> {ok, []} end}]},
                     {login_attempt_ds, [
                         {begin_attempt, 3, fun({user, 7}, _, _) -> {ok, synthetic_attempt} end},
                         {end_attempt, 2, fun(synthetic_attempt, reset) -> ok end}
@@ -159,7 +165,11 @@ login_failure(Mode, Type) ->
                     passport_logic:do_login_by_code(Type, Account, <<"000000">>, <<>>, <<>>)
             end,
         ?assertEqual({error, service_unavailable}, Result),
-        ?assertEqual(1, meck:num_calls(user_ds, lookup, 3)),
+        %% 恰好一次身份查询：account/email 走 lookup/3，mobile 走兼容查询。
+        Lookups =
+            meck:num_calls(user_ds, lookup, 3) +
+                meck:num_calls(user_ds, lookup_mobile_compat, 2),
+        ?assertEqual(1, Lookups),
         ?assertEqual(0, meck:num_calls(login_attempt_ds, begin_attempt, 3))
     end).
 
@@ -582,7 +592,11 @@ admin_governance_failure_test_() ->
     ].
 
 failed_user_queries() ->
-    [{lookup, 3, fun(_, _, _) -> {error, synthetic_database_failure} end}] ++
+    [
+        {lookup, 3, fun(_, _, _) -> {error, synthetic_database_failure} end},
+        %% 手机号登录走 X-01 的兼容查询（+86 / 裸号回退），同一故障口径。
+        {lookup_mobile_compat, 2, fun(_, _) -> {error, synthetic_database_failure} end}
+    ] ++
         [
             {Function, 2, fun(_, _) -> #{} end}
          || Function <- [find_by_email, find_by_mobile, find_by_account, find_by_id]
