@@ -1,0 +1,43 @@
+# Fixture: valid minimal license policy for check_license_policy tests.
+# Mirrors the real docs/reference/engineering/license-policy.yml structure:
+# single SPDX ids per class, coarse-token aliases, baseline_review unknown
+# handling, and one test-scope GPL exception.
+schema_version: 1
+
+license_aliases:
+  BSD: BSD-3-Clause
+  GPL: GPL-3.0
+  LGPL: LGPL-2.1
+
+classes:
+  approved:
+    - Apache-2.0
+    - MIT
+    - ISC
+    - BSD-3-Clause
+  review:
+    - LGPL-2.1
+  prohibited:
+    - GPL-2.0
+    - GPL-3.0
+    - AGPL-3.0
+
+unknown_license:
+  treatment: baseline_review
+  baseline_file: test/fixtures/license_policy/baseline-valid.yml
+
+unclassified_license:
+  treatment: block
+
+scope_rule:
+  prohibited_runtime: block
+  prohibited_non_runtime: exception_required
+  transitive_strictness: runtime
+
+exceptions:
+  - dependency: prop_gpl
+    license: GPL-3.0
+    scope: test
+    reason: "fixture exception: GPL property-testing tool, TEST_DEPS only"
+    owner: fixture-owner
+    review_trigger: "any change moving the dependency out of TEST_DEPS"

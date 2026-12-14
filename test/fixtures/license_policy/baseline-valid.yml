@@ -1,0 +1,12 @@
+# Fixture: valid unknown-license baseline for check_license_policy tests.
+# lib_unknown_base is pre-recorded (REVIEW); lib_unknown_new is deliberately
+# absent so tests can assert the "new unknown blocks" branch.
+schema_version: 1
+
+entries:
+  - dependency: lib_unknown_base
+    scope: runtime
+    reason: "fixture: unknown license already recorded before the policy took effect"
+    evidence: "fixture inventory inventory-clean.tsv"
+    first_recorded: 2026-12-14
+    review_trigger: "fixture: converge when upstream publishes a LICENSE body"
