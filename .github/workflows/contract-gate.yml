@@ -15,6 +15,9 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+    # NEW-09：PR 正文（消费端候选链接 / NEW-09-BREAKING-ACK）与基线提交都是门禁
+    # 输入。正文或基线被编辑后必须重算，否则已绿的检查对应的是旧输入。
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       backend_candidate:
@@ -46,7 +49,7 @@ jobs:
   api-contract:
     name: API contract (router/enums/EntityId vs admin & flutter)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout imboy (contract source of truth)
@@ -84,6 +87,7 @@ jobs:
           path: imboyapp
 
       - name: Verify static check inputs
+        id: sources
         env:
           FLUTTER_SHA: ${{ steps.flutter.outputs.sha }}
           ADMIN_CANDIDATE: ${{ inputs.admin_candidate }}
@@ -96,6 +100,7 @@ jobs:
             [[ "$ADMIN_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
             test "$admin_sha" = "$ADMIN_CANDIDATE"
           fi
+          printf 'admin_sha=%s\n' "$admin_sha" >> "$GITHUB_OUTPUT"
           printf 'Static contract sources: Backend %s, Admin %s, Flutter %s.\n' "$GITHUB_SHA" "$admin_sha" "$FLUTTER_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test Flutter evidence verifier
@@ -104,25 +109,135 @@ jobs:
       - name: Test Admin evidence verifier
         run: python3 -m unittest discover -s test/scripts/imboy -p test_verify_admin_contract_evidence.py -v
 
-      - name: Test NEW-09 contract impact classifier
-        run: python3 -m unittest discover -s test/scripts/imboy -p test_contract_impact.py -v
+      - name: Test NEW-09 contract impact classifier, compatibility and receipt verifier
+        run: |
+          python3 -m unittest discover -s test/scripts/imboy -p test_contract_impact.py -v
+          python3 -m unittest discover -s test/scripts/imboy -p test_contract_compat.py -v
 
       - name: NEW-09 impact map invariants (fail-closed)
         run: |
           python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml
           python3 scripts/checks/contracts/contract_impact.py map-check
 
-      - name: NEW-09 classify contract impact on the PR diff
+      - name: NEW-09 plan (impact, old/new compatibility, consumer candidates)
         if: github.event_name == 'pull_request'
+        id: new09_plan
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
           python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml
           git cat-file -e "$PR_BASE^{commit}" || { echo "PR base $PR_BASE unreachable (fetch-depth 0 required)" >&2; exit 2; }
-          python3 scripts/checks/contracts/contract_impact.py impact --base "$PR_BASE" --format text | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr_body.md"
+          # exit 0 = classified and every consumer has an exact candidate;
+          # 3 = breaking change without NEW-09-BREAKING-ACK;
+          # 2 = unclassified contract change or a missing consumer candidate.
+          python3 scripts/checks/contracts/contract_compat.py plan --base "$PR_BASE" \
+            --body "$RUNNER_TEMP/pr_body.md" --out "$RUNNER_TEMP/new09-plan.json" \
+            --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # ------------------------------------------------------------------
+      # NEW-09：PR 正文链接的 Flutter 候选（…/commit/<sha> 或 …/pull/N）必须
+      # 源锁到本 PR 头提交；随后在**该精确 SHA** 上重跑 Flutter 仓自己的契约
+      # 检查（复用其生成器与脚本，不另造校验器）。只在受影响家族需要时运行。
+      # ------------------------------------------------------------------
+      - name: Checkout linked Flutter candidate (exact SHA)
+        if: github.event_name == 'pull_request' && (steps.new09_plan.outputs.rerun_flutter_error_code == 'true' || steps.new09_plan.outputs.rerun_flutter_proto == 'true')
+        uses: actions/checkout@v7
+        with:
+          repository: imboy-pub/imboy-flutter
+          ref: ${{ steps.new09_plan.outputs.flutter_error_code_ref || steps.new09_plan.outputs.flutter_proto_ref }}
+          path: flutter-candidate
+          persist-credentials: false
+
+      - name: Assert the Flutter candidate is source-locked to this PR head
+        if: github.event_name == 'pull_request' && (steps.new09_plan.outputs.rerun_flutter_error_code == 'true' || steps.new09_plan.outputs.rerun_flutter_proto == 'true')
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+          lock = json.load(open("flutter-candidate/.github/ci-source-lock.json", encoding="utf-8"))
+          pinned = ((lock.get("repositories") or {}).get("backend") or {}).get("sha", "").lower()
+          head = os.environ["PR_HEAD_SHA"].lower()
+          if pinned != head:
+              sys.exit(f"NEW-09 gate: the linked Flutter candidate is source-locked to Backend {pinned or '(none)'}, not this PR head {head}; bump .github/ci-source-lock.json in the Flutter candidate")
+          print(f"Flutter candidate source lock pins Backend {head}")
+          PY
+          git -C flutter-candidate rev-parse HEAD | tee "$RUNNER_TEMP/flutter_candidate_sha"
+
+      - name: Setup Dart
+        if: github.event_name == 'pull_request' && (steps.new09_plan.outputs.rerun_flutter_error_code == 'true' || steps.new09_plan.outputs.rerun_flutter_proto == 'true')
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.4'
+
+      - name: Flutter candidate SDK compatibility
+        if: github.event_name == 'pull_request' && (steps.new09_plan.outputs.rerun_flutter_error_code == 'true' || steps.new09_plan.outputs.rerun_flutter_proto == 'true')
+        working-directory: flutter-candidate
+        run: python3 scripts/check_sdk_compatibility.py --dart-only
+
+      - name: Flutter consumer check - error_code.dart vs error_code.hrl at the exact candidate
+        id: flutter_error_code
+        if: github.event_name == 'pull_request' && steps.new09_plan.outputs.rerun_flutter_error_code == 'true'
+        working-directory: flutter-candidate
+        run: dart scripts/generate_error_code.dart --check --source="$GITHUB_WORKSPACE/include/error_code.hrl"
+
+      - name: Install protoc
+        if: github.event_name == 'pull_request' && steps.new09_plan.outputs.rerun_flutter_proto == 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq protobuf-compiler
+          protoc --version
+
+      - name: Flutter consumer check - proto regen drift at the exact candidate
+        id: flutter_proto
+        if: github.event_name == 'pull_request' && steps.new09_plan.outputs.rerun_flutter_proto == 'true'
+        working-directory: flutter-candidate
+        env:
+          IMBOY_BACKEND_ROOT: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          dart pub global activate protoc_plugin 25.1.0
+          bash scripts/regen_protobuf.sh --check
+
+      # ------------------------------------------------------------------
+      # NEW-09：enterprise_business_sql 家族（Admin 跨仓 7 测的后端真源）。在
+      # 链接的 Admin 候选（缺省 = 上方按精确 SHA 检出的主干头）上重跑 Admin 仓
+      # 自己的跨仓契约测试。只在受影响家族需要时运行。
+      # ------------------------------------------------------------------
+      - name: Checkout linked Admin candidate (exact SHA)
+        if: github.event_name == 'pull_request' && steps.new09_plan.outputs.rerun_admin_cross_repo == 'true' && steps.new09_plan.outputs.admin_cross_repo_ref != ''
+        uses: actions/checkout@v7
+        with:
+          repository: imboy-pub/imboy-admin-frontend
+          ref: ${{ steps.new09_plan.outputs.admin_cross_repo_ref }}
+          path: admin-candidate
+          persist-credentials: false
+
+      - name: Setup Bun
+        if: github.event_name == 'pull_request' && steps.new09_plan.outputs.rerun_admin_cross_repo == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+
+      - name: Admin consumer check - cross-repo contract (7 required tests) at the exact candidate
+        id: admin_cross_repo
+        if: github.event_name == 'pull_request' && steps.new09_plan.outputs.rerun_admin_cross_repo == 'true'
+        env:
+          IMBOY_REPO_DIR: ${{ github.workspace }}
+          IMBOY_CROSS_REPO_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          candidate=imboyadmin
+          if [[ -d admin-candidate ]]; then candidate=admin-candidate; fi
+          cd "$candidate"
+          bun install --frozen-lockfile
+          bun run test src/modules/enterprise_business/api/crossRepoContract.test.ts
 
       - name: Contract check (self diff + dual-end enum diff + EntityId rules)
+        id: contract_check
         run: |
           set -euo pipefail
           # ① 重导出与落仓产物 diff（router/迁移/错误码漂移自检）
@@ -134,6 +249,42 @@ jobs:
 
       - name: REST test coverage contract check
         run: make rest-contract-check
+
+      # NEW-09：把上面的影响分类、old/new 判定、各消费端精确 SHA 与检查结果
+      # 汇成一张 exact-SHA 兼容收据并自校验——任何缺失/过期/失败/跳过的消费端
+      # 证据都会让本步骤失败（收据仍以 BLOCKED 状态留存，供事后审计）。
+      # review_required 家族没有自动化消费端检查：按注册表语义可见但不阻断，
+      # 收据里如实标 REVIEW_REQUIRED，总体状态为 PASS_WITH_REVIEW_GATED。
+      - name: NEW-09 finalize the exact-SHA compatibility receipt
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml
+          admin_dir=imboyadmin
+          if [[ -d admin-candidate ]]; then admin_dir=admin-candidate; fi
+          python3 scripts/checks/contracts/contract_compat.py receipt \
+            --allow-review-required \
+            --plan "$RUNNER_TEMP/new09-plan.json" \
+            --backend-sha "$GITHUB_SHA" \
+            --head-sha "${{ github.event.pull_request.head.sha }}" \
+            --base-sha "${{ github.event.pull_request.base.sha }}" \
+            --out "$RUNNER_TEMP/new09-compatibility-receipt.json" \
+            --checkout "imboy-pub/imboy-admin-frontend|*=$admin_dir" \
+            --checkout "imboy-pub/imboy-flutter|ci_check=imboyapp" \
+            --checkout "imboy-pub/imboy-flutter|exact_sha_receipt=flutter-candidate" \
+            --outcome "API contract (router/enums/EntityId vs admin & flutter)=${{ steps.contract_check.outcome }}" \
+            --outcome "contract-gates / Error code contract (hrl ↔ generated dart)=${{ steps.flutter_error_code.outcome }}" \
+            --outcome "contract-gates / Proto regen drift (imboy.proto ↔ lib/service/protocol)=${{ steps.flutter_proto.outcome }}" \
+            --outcome "lint-and-build=${{ steps.admin_cross_repo.outcome }}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain NEW-09 compatibility receipt
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: new09-compatibility-receipt
+          path: ${{ runner.temp }}/new09-compatibility-receipt.json
+          if-no-files-found: warn
 
       - name: Audit exact Admin/Backend contract evidence
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.admin_run_id != '' }}

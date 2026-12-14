@@ -7,17 +7,28 @@
 #   - `impact --base <sha>` classifies a PR diff: any changed file under a
 #     watched root MUST be classified into at least one family, otherwise the
 #     gate fails with an "unclassified contract change" error.
+# and by `scripts/checks/contracts/contract_compat.py`:
+#   - `plan` compares producer inventories of base and head per impacted
+#     family and resolves the consumer candidates linked from the PR body;
+#   - `receipt` emits and verifies the exact-SHA compatibility receipt.
+#
+# `required_check` is the exact GitHub check name of the consumer job. When the
+# originating Backend PR impacts a family, the API Contract Gate job re-runs
+# that consumer's own check at an exact consumer SHA (linked commit or resolved
+# default-branch head) and records the pair in the receipt.
 #
 # Truth sources are anchored to what `contract_gate.py` actually exports and
 # what the consumer workflows actually run (contract.yml in imboy-flutter;
-# the admin mirror checks in this repository's API Contract Gate).
+# the admin mirror checks in this repository's API Contract Gate; the Admin
+# cross-repo contract step in Admin Frontend CI).
 #
 # evidence_policy:
 #   ci_check           - consumer compatibility is asserted by a named CI check
 #                        running against the candidate pair;
-#   exact_sha_receipt  - the consumer publishes a source-checkout receipt bound
-#                        to exact backend+consumer SHAs, verified by
-#                        verify_flutter_contract_evidence.py;
+#   exact_sha_receipt  - the PR must link an exact consumer candidate
+#                        (https://github.com/<repo>/commit/<40-hex> or /pull/N)
+#                        whose own contract check is re-run in this job; a
+#                        missing candidate blocks the gate;
 #   review_required    - no automated consumer check exists yet; compatibility
 #                        is review-gated and the gap is stated in `note`.
 # Never infer compatibility from source-file existence (PRD NEW-09).
@@ -34,6 +45,7 @@ watched_roots:
   - priv/migrations
   - .contract
   - docs/reference/engineering/s2c-actions.tsv
+  - src/features/enterprise_business/infrastructure/eb_pg_store_sql.erl
 
 families:
   - id: rest_endpoints
@@ -48,11 +60,11 @@ families:
     mixed_version_window: "Deployed consumers tolerate unknown endpoints only by not calling them; new clients must degrade gracefully on 404 for endpoints newer than the deployed backend."
     consumers:
       - repo: imboy-pub/imboy-admin-frontend
-        required_check: "API Contract Gate / API contract (router/enums/EntityId vs admin & flutter)"
+        required_check: "API contract (router/enums/EntityId vs admin & flutter)"
         evidence_policy: ci_check
         note: "Admin compatibility is asserted by this repository's api-contract job checking out imboy-admin-frontend main."
       - repo: imboy-pub/imboy-flutter
-        required_check: "API Contract Gate / API contract (router/enums/EntityId vs admin & flutter)"
+        required_check: "API contract (router/enums/EntityId vs admin & flutter)"
         evidence_policy: ci_check
         note: "Flutter REST surface shares the same api-contract job checkout."
 
@@ -70,11 +82,11 @@ families:
     mixed_version_window: "Clients must treat unknown enum values as display-unknown without crashing; servers never emit values older clients cannot persist."
     consumers:
       - repo: imboy-pub/imboy-admin-frontend
-        required_check: "API Contract Gate / API contract (router/enums/EntityId vs admin & flutter)"
+        required_check: "API contract (router/enums/EntityId vs admin & flutter)"
         evidence_policy: ci_check
         note: "ADMIN_ENUM_BINDINGS (src/types/billing.ts, PaymentTransactionListPage.tsx label maps) checked exact against the exported enums."
       - repo: imboy-pub/imboy-flutter
-        required_check: "API Contract Gate / API contract (router/enums/EntityId vs admin & flutter)"
+        required_check: "API contract (router/enums/EntityId vs admin & flutter)"
         evidence_policy: ci_check
         note: "FLUTTER_ENUM_BINDINGS (lib/page/wallet/wallet_provider.dart chk_wallet_tx_type anchor) checked exact."
 
@@ -89,7 +101,7 @@ families:
     mixed_version_window: "Clients tolerate unknown error codes as generic failures; servers may only remove codes after all consumers stop branching on them."
     consumers:
       - repo: imboy-pub/imboy-flutter
-        required_check: "imboyapp Contract Gate / Error code contract (hrl ↔ generated dart)"
+        required_check: "contract-gates / Error code contract (hrl ↔ generated dart)"
         evidence_policy: exact_sha_receipt
         note: "Receipt artifacts error-code-source-checkout are verified against exact backend+flutter SHAs by verify_flutter_contract_evidence.py."
 
@@ -103,7 +115,7 @@ families:
     mixed_version_window: "Proto is lockstep: mixed versions are only supported while wire fields are additive; breaking field changes require a coordinated cutover window."
     consumers:
       - repo: imboy-pub/imboy-flutter
-        required_check: "imboyapp Contract Gate / Proto regen drift (imboy.proto ↔ lib/service/protocol)"
+        required_check: "contract-gates / Proto regen drift (imboy.proto ↔ lib/service/protocol)"
         evidence_policy: exact_sha_receipt
         note: "Receipt artifacts proto-source-checkout are verified against exact backend+flutter SHAs by verify_flutter_contract_evidence.py."
 
@@ -148,10 +160,24 @@ families:
     mixed_version_window: "Not applicable while the format is frozen; changing it requires a versioned migration plan approved under the needs-review label."
     consumers:
       - repo: imboy-pub/imboy-admin-frontend
-        required_check: "API Contract Gate / API contract (router/enums/EntityId vs admin & flutter)"
+        required_check: "API contract (router/enums/EntityId vs admin & flutter)"
         evidence_policy: ci_check
         note: "EntityId rules subset (safeParseBigIntJson wiring, EntityId type, forbidden numeric id fields) runs with the --admin checkout."
       - repo: imboy-pub/imboy-flutter
         required_check: null
         evidence_policy: review_required
         note: "Flutter side uses safeParseBigIntJson conventions (imboyapp); no cross-repo CI assertion on this repository side yet."
+
+  - id: enterprise_business_sql
+    canonical_source: src/features/enterprise_business/infrastructure/eb_pg_store_sql.erl
+    produced_artifacts: []
+    paths:
+      - src/features/enterprise_business/infrastructure/eb_pg_store_sql.erl
+    compatibility_direction: producer_first_additive
+    rollout: "The frozen enterprise SQL outbound-column set is mirrored by the Admin API field whitelists (Admin crossRepoContract.test.ts). Keep every existing outbound column; a Backend PR touching this file re-runs the Admin cross-repo contract at the linked or default Admin candidate."
+    mixed_version_window: "Admin reads this file statically at test time only; a removed outbound column breaks the Admin contract tests, never runtime traffic."
+    consumers:
+      - repo: imboy-pub/imboy-admin-frontend
+        required_check: "lint-and-build"
+        evidence_policy: ci_check
+        note: "Admin Frontend CI job lint-and-build, step 'Cross-repo contract (7 required tests)' with IMBOY_CROSS_REPO_REQUIRED=1; paired runs also accept a backend SHA via workflow_dispatch."

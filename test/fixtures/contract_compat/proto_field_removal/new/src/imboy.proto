@@ -1,0 +1,24 @@
+syntax = "proto3";
+package imboy;
+
+// top-level comment with id = 9; that is not a field
+message IMBoyMessage {
+  string id = 1;
+  E2EEMeta e2ee = 7;
+  oneof body {
+    string text = 8;
+    bytes blob = 9;
+  }
+  map<string, int64> tags = 10;
+  message Inner {
+    int32 x = 1;
+  }
+  reserved 20 to 30;
+}
+message E2EEMeta {
+  string sender = 1;
+}
+enum MsgDirection {
+  MSG_DIRECTION_UNSPECIFIED = 0;
+  SEND = 1;
+}

@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "note": "Old/new producer contract pairs (synthetic). Positive cases are additive or unchanged and compatible with an old consumer; negative cases remove, renumber or re-bind an existing contract item and break an old consumer.",
+  "cases": [
+    {
+      "id": "error_codes_additive",
+      "family": "error_codes",
+      "direction": "producer_first_additive",
+      "verdict": "ADDITIVE",
+      "source": "include/error_code.hrl",
+      "added": [
+        "ERR_NEW_THING"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    {
+      "id": "error_codes_comment_only",
+      "family": "error_codes",
+      "direction": "producer_first_additive",
+      "verdict": "UNCHANGED",
+      "source": "include/error_code.hrl",
+      "added": [],
+      "removed": [],
+      "changed": []
+    },
+    {
+      "id": "error_codes_removal",
+      "family": "error_codes",
+      "direction": "producer_first_additive",
+      "verdict": "BREAKING",
+      "source": "include/error_code.hrl",
+      "added": [],
+      "removed": [
+        "ERR_LEGACY"
+      ],
+      "changed": []
+    },
+    {
+      "id": "error_codes_renumber",
+      "family": "error_codes",
+      "direction": "producer_first_additive",
+      "verdict": "BREAKING",
+      "source": "include/error_code.hrl",
+      "added": [],
+      "removed": [],
+      "changed": [
+        "ERR_X (950 -> 951)"
+      ]
+    },
+    {
+      "id": "rest_endpoints_additive",
+      "family": "rest_endpoints",
+      "direction": "producer_first_additive",
+      "verdict": "ADDITIVE",
+      "source": ".contract/api_contract.json",
+      "added": [
+        "api_v1 /api/v1/widgets/show show"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    {
+      "id": "rest_endpoints_removal",
+      "family": "rest_endpoints",
+      "direction": "producer_first_additive",
+      "verdict": "BREAKING",
+      "source": ".contract/api_contract.json",
+      "added": [],
+      "removed": [
+        "api_v1 /api/v1/widgets/show show"
+      ],
+      "changed": []
+    },
+    {
+      "id": "rest_endpoints_handler_change",
+      "family": "rest_endpoints",
+      "direction": "producer_first_additive",
+      "verdict": "BREAKING",
+      "source": ".contract/api_contract.json",
+      "added": [],
+      "removed": [],
+      "changed": [
+        "api_v1 /api/v1/widgets index (widget_handler|static=False -> widget_handler_v2|static=False)"
+      ]
+    },
+    {
+      "id": "db_enum_additive",
+      "family": "db_enum_values",
+      "direction": "producer_first_additive",
+      "verdict": "ADDITIVE",
+      "source": ".contract/api_contract.json",
+      "added": [
+        "wallet_status=2"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    {
+      "id": "db_enum_value_removal",
+      "family": "db_enum_values",
+      "direction": "producer_first_additive",
+      "verdict": "BREAKING",
+      "source": ".contract/api_contract.json",
+      "added": [],
+      "removed": [
+        "wallet_status=2"
+      ],
+      "changed": []
+    },
+    {
+      "id": "ws_actions_additive",
+      "family": "ws_actions_upstream",
+      "direction": "producer_first_additive",
+      "verdict": "ADDITIVE",
+      "source": ".contract/api_contract.json",
+      "added": [
+        "c2c.message_pin"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    {
+      "id": "ws_actions_handler_change",
+      "family": "ws_actions_upstream",
+      "direction": "producer_first_additive",
+      "verdict": "BREAKING",
+      "source": ".contract/api_contract.json",
+      "added": [],
+      "removed": [],
+      "changed": [
+        "c2c.message_edit (msg_journal_c2c_mutation_ingress|edit -> msg_journal_c2c_mutation_ingress_v2|edit)"
+      ]
+    },
+    {
+      "id": "proto_additive",
+      "family": "proto_messages",
+      "direction": "lockstep",
+      "verdict": "ADDITIVE",
+      "source": "src/imboy.proto",
+      "added": [
+        "IMBoyMessage.action=6"
+      ],
+      "removed": [],
+      "changed": []
+    },
+    {
+      "id": "proto_field_removal",
+      "family": "proto_messages",
+      "direction": "lockstep",
+      "verdict": "LOCKSTEP_CHANGE",
+      "source": "src/imboy.proto",
+      "added": [],
+      "removed": [
+        "IMBoyMessage.type=2"
+      ],
+      "changed": []
+    },
+    {
+      "id": "proto_renumber",
+      "family": "proto_messages",
+      "direction": "lockstep",
+      "verdict": "LOCKSTEP_CHANGE",
+      "source": "src/imboy.proto",
+      "added": [
+        "IMBoyMessage.id=3"
+      ],
+      "removed": [
+        "IMBoyMessage.id=1"
+      ],
+      "changed": []
+    }
+  ]
+}

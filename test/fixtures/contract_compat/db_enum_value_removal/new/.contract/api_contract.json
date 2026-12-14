@@ -1,0 +1,31 @@
+{
+  "endpoints": {
+    "api_v1": [
+      {
+        "path": "/api/v1/widgets",
+        "action": "index",
+        "handler": "widget_handler",
+        "static": false
+      }
+    ]
+  },
+  "enums": {
+    "wallet_status": {
+      "kind": "int",
+      "values": [
+        0,
+        1
+      ]
+    }
+  },
+  "ws_actions": {
+    "actions": [
+      {
+        "route": "c2c",
+        "action": "message_edit",
+        "handler": "msg_journal_c2c_mutation_ingress",
+        "function": "edit"
+      }
+    ]
+  }
+}
