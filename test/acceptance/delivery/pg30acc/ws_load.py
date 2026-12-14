@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import signal
+import sys
 import time
 
 try:
@@ -42,10 +43,12 @@ def resolve_token(v):
 
 
 class Role:
-    def __init__(self, name, token, uid, did, peers, gid, ws_url, interval, out, duration):
+    def __init__(self, name, token, uid, did, peers, gid, ws_url, interval, out, duration,
+                 peer_uids=None):
         self.name = name
         self.token = token
         self.uid = uid
+        self.peer_uids = peer_uids or {}
         self.did = did or f"{name}-acc"
         self.peers = peers or []
         self.gid = gid
@@ -83,17 +86,31 @@ class Role:
 
     def c2c_frame(self, peer):
         mid = self.next_id("c2c")
+        peer_uid = str(self.peer_uids.get(peer, peer))
         text = f"pg30acc load {self.name}->{peer} seq={self.seq}"
-        return {"id": mid, "type": "C2C", "from": str(self.uid), "to": str(peer),
+        return {"id": mid, "type": "C2C", "from": str(self.uid), "to": peer_uid,
                 "msg_type": "text", "created_at": int(time.time() * 1000),
-                "payload": {"msg_type": "text", "content": text, "text": text}}, mid
+                "payload": {"content": text}}, mid
 
     def c2g_frame(self):
         mid = self.next_id("c2g")
         text = f"pg30acc load {self.name}->group seq={self.seq}"
         return {"id": mid, "type": "C2G", "from": str(self.uid), "to": str(self.gid),
                 "msg_type": "text", "created_at": int(time.time() * 1000),
-                "payload": {"msg_type": "text", "content": text, "text": text}}, mid
+                "payload": {"content": text}}, mid
+
+    async def prepare_leases(self, ws):
+        """对每个 peer 发 journal_c2c_lease 预热帧（受理租据；需 PG 健康）。"""
+        for peer in self.peers:
+            peer_uid = str(self.peer_uids.get(peer, peer))
+            frame = {"id": self.next_id("prep"), "type": "C2C", "from": str(self.uid),
+                     "to": peer_uid, "msg_type": "text", "action": "journal_c2c_lease",
+                     "created_at": int(time.time() * 1000), "payload": {}}
+            try:
+                await ws.send(json.dumps(frame, ensure_ascii=False))
+                self.log("send", frame)
+            except Exception as e:  # noqa: BLE001
+                self.log("send_error", {"error": str(e), "prep_peer": str(peer)})
 
     async def sender_loop(self, ws):
         while not self.stop_flag:
@@ -152,6 +169,8 @@ class Role:
             try:
                 ws = await asyncio.wait_for(self.connect(), timeout=10)
                 self.log("info", {"event": "connected"})
+                if self.peers:
+                    await self.prepare_leases(ws)
             except Exception as e:  # noqa: BLE001
                 self.stats["errors"] += 1
                 self.log("info", {"event": "connect_failed", "error": str(e)})
@@ -206,7 +225,7 @@ async def main_async(args):
             did=dids.get(name), peers=peers.get(name, []),
             gid=str(args.gid) if args.gid and name == "bob" else None,
             ws_url=args.ws, interval=args.interval, out=args.out,
-            duration=args.duration,
+            duration=args.duration, peer_uids=uids,
         )
         role.start()
         roles.append(role)

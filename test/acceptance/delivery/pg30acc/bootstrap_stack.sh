@@ -14,7 +14,7 @@
 # 证据: $ACC_DIR/{acc.env,logs,wal,evidence}；密钥只进 acc.env（0600），不入收据。
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ACC_DIR="${ACC_DIR:-/private/tmp/imboy-rel30-acc}"
 PG_CONTAINER="${PG_CONTAINER:-imboy-rel30-acc-pg18}"
 PG_IMAGE="${PG_IMAGE:-imboy/pg18:3.7.0-1}"
@@ -40,8 +40,17 @@ load_env() {
   set -a; . "$ENV_FILE"; set +a
   [[ -n "${PG_PASSWORD:-}" ]] || {
     PG_PASSWORD="$(openssl rand -hex 16)"
-    printf 'PG_PASSWORD=%s\nHTTP_PORT=%s\nPG_PORT=%s\nALICE_UID=%s\nBOB_UID=%s\nCAROL_UID=%s\n' \
-      "$PG_PASSWORD" "$HTTP_PORT" "$PG_PORT" "$ALICE_UID" "$BOB_UID" "$CAROL_UID" >> "$ENV_FILE"
+    # 运行时密钥（仅测试栈；strict 校验要求 + token 签发需要 jwt_key）
+    JWT_KEY="$(openssl rand -hex 32)"
+    ADM_COOKIE_SECRET="$(openssl rand -hex 32)"
+    POSTGRE_AES_KEY="$(openssl rand -hex 32)"
+    PASSWORD_SALT="$(openssl rand -hex 16)"
+    SOLIDIFIED_KEY="$(openssl rand -hex 32)"
+    SOLIDIFIED_KEY_IV="$(openssl rand -hex 16)"
+    printf 'PG_PASSWORD=%s\nHTTP_PORT=%s\nPG_PORT=%s\nALICE_UID=%s\nBOB_UID=%s\nCAROL_UID=%s\nJWT_KEY=%s\nADM_COOKIE_SECRET=%s\nPOSTGRE_AES_KEY=%s\nPASSWORD_SALT=%s\nSOLIDIFIED_KEY=%s\nSOLIDIFIED_KEY_IV=%s\n' \
+      "$PG_PASSWORD" "$HTTP_PORT" "$PG_PORT" "$ALICE_UID" "$BOB_UID" "$CAROL_UID" \
+      "$JWT_KEY" "$ADM_COOKIE_SECRET" "$POSTGRE_AES_KEY" "$PASSWORD_SALT" \
+      "$SOLIDIFIED_KEY" "$SOLIDIFIED_KEY_IV" >> "$ENV_FILE"
     chmod 600 "$ENV_FILE"
   }
 }
@@ -85,23 +94,28 @@ cmd_up() {
 
   step "2/6 release 副本 + 隔离补丁"
   if [[ ! -d "$ACC_DIR/rel/imboy" ]]; then
+    mkdir -p "$ACC_DIR/rel"
     cp -R "$REL_SRC" "$ACC_DIR/rel/imboy"
     local VDIR; VDIR="$ACC_DIR/rel/imboy/releases"
     local VER; VER="$(ls "$VDIR" | grep -E '^[0-9]' | head -1)"
-    # 节点名/cookie：ctl 可经 IMBOY_CTL_NODE/COOKIE 覆盖；独立命名防撞
-    grep -q -- "-name $NODE_NAME" "$VDIR/$VER/vm.args" || echo "-name $NODE_NAME" >> "$VDIR/$VER/vm.args"
-    grep -q -- "-setcookie $CTL_COOKIE" "$VDIR/$VER/vm.args" || echo "-setcookie $CTL_COOKIE" >> "$VDIR/$VER/vm.args"
-    # http 端口 + journal 数据目录/租户（幂等补丁；无 imboy_journal 节则补最小节）
+    # 节点名/cookie：替换式（release 自带 -name/-setcookie 行，追加会重复冲突）
+    sed -i '' -e "s/^-name .*/-name $NODE_NAME/" -e "s/^-setcookie .*/-setcookie $CTL_COOKIE/" "$VDIR/$VER/vm.args"
+    grep -q -- "^-name " "$VDIR/$VER/vm.args" || echo "-name $NODE_NAME" >> "$VDIR/$VER/vm.args"
+    grep -q -- "^-setcookie " "$VDIR/$VER/vm.args" || echo "-setcookie $CTL_COOKIE" >> "$VDIR/$VER/vm.args"
+    # http 端口 + journal 数据目录 + 专属租户键（幂等补丁）
+    # I-P1-3：journal_lease_tenant 为 cutover/租据/企业路径必需键，安装器不渲染，
+    # 演练栈在此显式注入 {imboy, [...]} 节首。
     python3 - "$VDIR/$VER/sys.config" "$HTTP_PORT" "$ACC_DIR/wal" <<'PYEOF'
 import re, sys
 path, port, wald = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(path).read()
 s = re.sub(r'\{http_port, *\d+\}', '{http_port, %s}' % port, s, count=1)
+if '{journal_lease_tenant,' not in s:
+    s = s.replace('{imboy, [', '{imboy, [\n        {journal_lease_tenant, {dedicated, <<"rel30acc">>}},', 1)
 if '{imboy_journal,' not in s:
     s = s.replace('[\n', '[\n    {imboy_journal, [\n'
         '        {data_dir, "%s"},\n'
-        '        {mode, single},\n'
-        '        {journal_lease_tenant, {dedicated, <<"rel30acc">>}}\n'
+        '        {mode, single}\n'
         '    ]},\n' % wald, 1)
 else:
     s = re.sub(r'\{data_dir, *"[^"]*"\}', '{data_dir, "%s"}' % wald, s, count=1)
@@ -110,13 +124,18 @@ print('sys.config patched:', path)
 PYEOF
   fi
 
-  step "3/6 启动 backend（IMBOY_PG_* 指向隔离容器）"
+  step "3/6 启动 backend（IMBOY_PG_* 指向隔离容器；IMBOYENV=local 非严格 + 测试密钥）"
   if ! ("$(rel_bin)" get_pid >/dev/null 2>&1); then
     ( cd "$ACC_DIR/rel/imboy" && \
+      IMBOYENV=local \
       IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$PG_PORT" IMBOY_PG_PASSWORD="$PG_PASSWORD" \
       IMBOY_PG_USER="$PG_USER" IMBOY_PG_DATABASE="$PG_DB" \
+      IMBOY_JWT_KEY="$JWT_KEY" IMBOY_ADM_COOKIE_SECRET="$ADM_COOKIE_SECRET" \
+      IMBOY_POSTGRE_AES_KEY="$POSTGRE_AES_KEY" IMBOY_PASSWORD_SALT="$PASSWORD_SALT" \
+      IMBOY_SOLIDIFIED_KEY="$SOLIDIFIED_KEY" IMBOY_SOLIDIFIED_KEY_IV="$SOLIDIFIED_KEY_IV" \
+      IMBOY_CLUSTER_NODES="[]" \
       IMBOY_AUTO_MIGRATE=true \
-      nohup ./bin/imboy start > "$ACC_DIR/logs/imboy-start.out" 2>&1 )
+      nohup ./bin/imboy daemon > "$ACC_DIR/logs/imboy-start.out" 2>&1 )
   fi
   step "4/6 等待 readyz（含自动迁移）"
   wait_readyz || { echo "--- start log ---"; tail -50 "$ACC_DIR/logs/imboy-start.out"; die "readyz 未通过"; }
@@ -148,23 +167,41 @@ WHERE NOT EXISTS (
   SELECT 1 FROM public.user_friend f
   WHERE f.from_user_id = a.from_user_id AND f.to_user_id = a.to_user_id);
 SQL
-  token_for "$ALICE_UID" "" "$ACC_DIR/alice1.token"
-  token_for "$BOB_UID" "" "$ACC_DIR/bob1.token"
-  token_for "$CAROL_UID" "" "$ACC_DIR/carol1.token"
-  token_for "$ALICE_UID" 88011 "$ACC_DIR/alice2.token"
-  token_for "$BOB_UID" 88012 "$ACC_DIR/bob2.token"
-  token_for "$CAROL_UID" 88013 "$ACC_DIR/carol2.token"
+  # 设备行（journal 会话面要求 auth_did 非空 + 设备权威行；did 即整数设备号）
+  docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
+INSERT INTO public.user_device (id, user_id, device_id, status)
+SELECT d.did, d.uid, d.did::text, 1 FROM (VALUES
+  (88011, $ALICE_UID::bigint), (88012, $BOB_UID::bigint), (88013, $CAROL_UID::bigint)
+) AS d(did, uid)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.user_device ud WHERE ud.user_id = d.uid AND ud.device_id = d.did::text);
+SQL
+  # 主角色一律用 did 绑定令牌（journal 会话面要求非空 auth_did）
+  token_for "$ALICE_UID" 88011 "$ACC_DIR/alice1.token"
+  token_for "$BOB_UID" 88012 "$ACC_DIR/bob1.token"
+  token_for "$CAROL_UID" 88013 "$ACC_DIR/carol1.token"
+  token_for "$ALICE_UID" 88021 "$ACC_DIR/alice2.token"
+  token_for "$BOB_UID" 88022 "$ACC_DIR/bob2.token"
+  token_for "$CAROL_UID" 88023 "$ACC_DIR/carol2.token"
+  # 第二设备行
+  docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
+INSERT INTO public.user_device (id, user_id, device_id, status)
+SELECT d.did, d.uid, d.did::text, 1 FROM (VALUES
+  (88021, $ALICE_UID::bigint), (88022, $BOB_UID::bigint), (88023, $CAROL_UID::bigint)
+) AS d(did, uid)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.user_device ud WHERE ud.user_id = d.uid AND ud.device_id = d.did::text);
+SQL
   echo "tokens written: $ACC_DIR/{alice1,bob1,carol1,alice2,bob2,carol2}.token"
 }
 
 seed_user() {
   local uid="$1" nick="$2"
-  if "$(rel_bin)" rpc user_repo may_exist "$uid" 2>/dev/null | grep -q true; then
-    echo "user $uid exists"; return 0
-  fi
+  # create 对已存在用户 rc!=0 且输出中文提示；seed 幂等语义下忽略该结果
   IMBOY_CTL_NODE="$NODE_NAME" IMBOY_CTL_COOKIE="$CTL_COOKIE" \
-    escript "$REPO_ROOT/scripts/imboy_ctl" user create -a "$nick" -n "$nick" -p "Acc-$(openssl rand -hex 8)" >/dev/null
-  echo "user $uid created ($nick)"
+    escript "$REPO_ROOT/scripts/imboy_ctl" user create "$uid" -a "$nick" -n "$nick" \
+    -p "Acc-$(openssl rand -hex 8)" >/dev/null 2>&1 || true
+  echo "user $uid ensured ($nick)"
 }
 
 token_for() {
@@ -173,7 +210,8 @@ token_for() {
     IMBOY_CTL_NODE="$NODE_NAME" IMBOY_CTL_COOKIE="$CTL_COOKIE" \
       escript "$REPO_ROOT/scripts/imboy_ctl" user token "$uid" | tail -1 > "$out"
   else
-    "$(rel_bin)" rpc token_ds encrypt_token "$uid" "$did" | tail -1 > "$out"
+    # release rpc(erl_call) 解析不了 binary 字面量 → 用 escript RPC 铸 did 令牌
+    escript "$HERE/mint_token.escript" "$NODE_NAME" "$CTL_COOKIE" "$uid" "$did" | tail -1 > "$out"
   fi
   chmod 600 "$out"
 }

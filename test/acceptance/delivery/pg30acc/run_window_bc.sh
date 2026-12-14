@@ -38,10 +38,15 @@ now_ms() { python3 -c 'import time; print(round(time.monotonic()*1000))'; }
 backend_stop() { "$ACC_DIR/rel/imboy/bin/imboy" stop || true; }
 backend_start() {
   ( cd "$ACC_DIR/rel/imboy" && \
+    IMBOYENV=local \
     IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$PG_PORT" IMBOY_PG_PASSWORD="$PG_PASSWORD" \
     IMBOY_PG_USER="$PG_USER" IMBOY_PG_DATABASE="$PG_DB" \
+    IMBOY_JWT_KEY="$JWT_KEY" IMBOY_ADM_COOKIE_SECRET="$ADM_COOKIE_SECRET" \
+    IMBOY_POSTGRE_AES_KEY="$POSTGRE_AES_KEY" IMBOY_PASSWORD_SALT="$PASSWORD_SALT" \
+    IMBOY_SOLIDIFIED_KEY="$SOLIDIFIED_KEY" IMBOY_SOLIDIFIED_KEY_IV="$SOLIDIFIED_KEY_IV" \
+    IMBOY_CLUSTER_NODES="[]" \
     IMBOY_AUTO_MIGRATE=false \
-    nohup ./bin/imboy start > "$ACC_DIR/logs/imboy-restart.out" 2>&1 )
+    nohup ./bin/imboy daemon > "$ACC_DIR/logs/imboy-restart.out" 2>&1 )
 }
 
 say "window B+C start; imboy=$(git -C "$REPO_ROOT" rev-parse HEAD) journal=$(cd /private/tmp/imboy-journal-rel30 && git rev-parse HEAD)"

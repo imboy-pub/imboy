@@ -257,7 +257,8 @@ Journal 与 imboy 同 BEAM 内嵌运行：release 含 `{ra, load}, {imboy_journa
 ### 5.3 缺陷清单（Phase 7 实施范围）
 
 - **I-P1-1（亲核）native-shell journal 目录被 systemd 沙箱阻断**：最小修法三处——prepare_accounts 增 `install -d -m 700 -o imboy -g imboy "$DATA_DIR/journal"`；unit `ReadWritePaths` 追加 journal；tests/run.sh 补断言。
-- **I-P1-2（亲核）helm journal 卷缺失**：values 增 `persistence.journal` PVC + deployment 挂载 `/var/lib/imboy/journal`；升级路径加数据迁移说明。
+- **I-P1-3（亲核，bootstrap 实测发现）`journal_lease_tenant` 未被任何安装形态渲染**：`{imboy, journal_lease_tenant}` 为 C2C cutover ensure、群控制投影、企业直发、CS 鉴权、reminder 等 ~20 处的必需键（grep src/ 全部为读侧），但 sys.config.example / render.sh / release sys.config 均无此键——**全新默认安装无法建立任何新会话 cutover（PG 健康时同样失败，`journal_cutover_tenant_unavailable`）**。生产现役靠服务器本地 sys.pro.config 手工补（漂移面）。最小修法：渲染层增加该键（专属单实例部署可给部署级默认值），sys.config.example 补注释示例；演练栈经 bootstrap 补丁注入 `{journal_lease_tenant, {dedicated, <<"rel30acc">>}}`。
+- **I-P1-4（亲核，bootstrap 实测发现）示例配置默认幽灵集群节点**：sys.config.example:224 `{cluster_nodes, ['node1@127.0.0.1','node2@127.0.0.1']}` → 单机源码安装/Docker 构建（Dockerfile cp example→sys.config）在未设 `IMBOY_CLUSTER_NODES` 时节点尝试加入幽灵 peer（日志「加入集群失败: no_nodes_connected」），`imboy_cache_sync` 永等权威（status=recovering）→ readiness 永 degraded、`/readyz` 503。零开关原则下单机默认应为显式 `[]`。演练栈以 `IMBOY_CLUSTER_NODES="[]"` 显式单节点。
 - I-P2-3 **全形态 disk_guard 零接线零默认**（与 Phase 2 §2.2#9 呼应）：渲染配置启用 `disk_guard_enabled=true` + 显式预算键；readiness 聚合 `imboy_journal_disk_guard:status/0`；prometheus 专项告警。（注：属运维开关，非 WAL-only 写路径开关，不违反 check_wal_only_switches 门禁。）
 - I-P2-4 compose prod service 无 healthcheck（镜像 HEALTHCHECK 不含 journal readiness）→ 复用 dev 形态 healthcheck。
 - I-P2-5 蓝绿 sys.pro.config 反向覆盖无 journal 段漂移校验 → 构建期 fail-fast 校验 data_dir 绝对路径。
