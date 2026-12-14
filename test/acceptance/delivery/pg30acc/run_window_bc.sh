@@ -61,7 +61,8 @@ say "window B+C start; imboy=$(git -C "$REPO_ROOT" rev-parse HEAD) journal=$(cd 
 	"$PY_BIN" "$HERE/ws_load.py" \
   --ws "ws://127.0.0.1:$HTTP_PORT/api/v1/ws" \
   --role "alice=@$ACC_DIR/alice1.token" --role "bob=@$ACC_DIR/bob1.token" --role "carol=@$ACC_DIR/carol1.token" \
-  --uid "alice=${ALICE_UID:-81001}" --uid "bob=${BOB_UID:-81002}" --uid "carol=${CAROL_UID:-81003}" \
+	  --uid "alice=${ALICE_UID:-81001}" --uid "bob=${BOB_UID:-81002}" --uid "carol=${CAROL_UID:-81003}" \
+	  --did "alice=88011" --did "bob=88012" --did "carol=88013" \
   --peers "alice=bob,carol" --peers "bob=alice" --peers "carol=alice" \
   ${GID:+--gid "$GID"} \
   --interval 5 --duration "$T_END" --out "$TRAFFIC" &
@@ -77,12 +78,19 @@ say "SCENARIO C: backend VM restart begins"
 backend_stop
 sleep 5
 backend_start
+# 停库窗内 cache_sync 卡 recovering（权威不可达）→ readiness=degraded →
+# readyz=503 是如实状态；本门只验证「boot 成功、listener 在位」。
+backend_http_up() {
+  local code
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -m 3 "http://127.0.0.1:$HTTP_PORT/readyz" 2>/dev/null || echo 000)
+  [[ "$code" == "200" || "$code" == "503" ]]
+}
 deadline=$((SECONDS + 180))
-until curl -fsS "http://127.0.0.1:$HTTP_PORT/readyz" >/dev/null 2>&1; do
-  (( SECONDS < deadline )) || { say "FATAL: backend not ready after VM restart"; exit 3; }
+until backend_http_up; do
+  (( SECONDS < deadline )) || { say "FATAL: backend not listening after VM restart"; exit 3; }
   sleep 3
 done
-say "SCENARIO C: backend ready (recovery ok)"
+say "SCENARIO C: backend boot ok (listener up; readyz=degraded expected during outage)"
 
 sleep $((T_JOURNAL_RESTART - T_VM_RESTART))
 say "SCENARIO B: journal application-level restart (WAL replay)"

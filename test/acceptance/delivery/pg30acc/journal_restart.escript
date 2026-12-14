@@ -1,4 +1,5 @@
 #!/usr/bin/env escript
+%%! -name pg30jr@127.0.0.1
 %% pg30acc journal_restart.escript — 场景 B：对运行中节点做 imboy_journal 应用级重启。
 %% Ra server 停止→重启 = 从 WAL+快照重放恢复；期间 backend VM 与其余应用不受影响。
 %% 用法: escript journal_restart.escript <node如 imboy-acc@127.0.0.1> <cookie> [stop|restart|status]
