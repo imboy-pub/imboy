@@ -93,7 +93,8 @@ python3 -m unittest discover -s test/scripts -p 'test_rule_registry.py' -v
 - `bun run <script>` 是否已在对应仓库 `package.json` 声明；
 - `ci_blocking` 是否声明至少一种执行映射；
 - planned 规则不得冒充 active 强制门；
-- 例外记录状态、规则 ID、日期和复审期限。
+- 例外记录状态、规则 ID、日期和复审期限；
+- Registry 顶层声明 `rollout_ledger` 时，同时校验规则交付台账：文档级 schema、verdict 与验收项一致性、PR 提交字段、受管前缀（`IMBOY-GOV-NEW-`/`BE-V2-`/`APP-V2-`/`ADM-V2-`）规则全覆盖；未声明该键时跳过台账校验 / When the registry declares a top-level `rollout_ledger`, the validator also checks the rollout ledger: document schema, rule-verdict-to-acceptance-items consistency, PR commit fields, and full coverage of governed-prefix rule ids; the ledger is skipped when the key is absent.
 
 CI 通过 checkout 三仓当前 main 来校验跨仓路径，并上传 30 天保留期的 `rule-registry-health` JSON artifact。报告记录三仓 SHA、规则总数与状态分布、执行映射数量、例外状态及校验结果。该检查证明文件和入口存在，不证明脚本语义正确或每条规则覆盖了所有代码路径；负向测试、真实 CI 执行和人工架构评审仍不可替代。
 
