@@ -42,7 +42,7 @@ Fixture 创建两个独立用户 A、B 并各自通过真实 `POST /api/v1/passp
 - 步骤 1：HTTP 200，`code=0`，`msg="success."`，`payload={}`。
 - 步骤 2：HTTP 200，`code=0`，`payload.id`/`payload.peerId` 均为 A 的 uid，`payload.is_friend=1`（`friend_logic:confirm_friend_resp/2`）。
 - 步骤 3：`code=0`，`payload.mine.id` 为 A；`payload.friend` 列表包含 `id == B` 的行。
-- 步骤 4：`code=0`，`msg="success"`（`elib_response:success/2` 默认），`payload={}`；删除同时移除双向 friend 行。
+- 步骤 4：`code=0`，`msg="success"`（`elib_response:success/2` 默认），`payload={}`；删除同时移除双向 friend 行。例外（#295）：围栏权威不可用或写入失败使删除事务回滚时，关系不变，应答回业务错误 `code=1`、`msg="service_unavailable"`、`field="服务暂不可用，请稍后重试"`，不得回成功。
 - 步骤 5：`payload.friend` 不再包含 B。
 
 ### FRIEND-002: Authentication — 无 token / 坏 token
@@ -142,7 +142,7 @@ A、B 已登录且已是好友（add → confirm 完成）。
 
 #### Then
 
-- 步骤 1：HTTP 200，`code=0`，`msg="success"`（删除永远回成功，即使无关系）。
+- 步骤 1：HTTP 200，`code=0`，`msg="success"`（没有关系可删时仍回成功）。只有围栏权威不可用或写入失败、删除事务回滚时才回业务错误 `code=1`、`msg="service_unavailable"`（#295）。
 - 步骤 2：`code=0`，`msg="success."` —— 业务明确允许重新添加已删除的好友（无 Conflict 错误），登记为真实 Validation 语义而非缺陷。
 
 ## Throttle / 隔离说明
