@@ -5,7 +5,8 @@
 #     LICENSE 正文判别许可证；`--tsv` 输出 name/version/scope/license/evidence/note，
 #     scope 取自 Makefile 声明处（DEPS=runtime / BUILD_DEPS=build / TEST_DEPS=test /
 #     DOC_DEPS=doc，其余=transitive），evidence 标明判定来源（license_body /
-#     app_metadata / none）。shell 只产出事实，不做政策判断。
+#     app_metadata / none）。LICENSE-APACHE + LICENSE-MIT 双许可布局在两份正文
+#     都能判别时拼成 "Apache-2.0 OR MIT"。shell 只产出事实，不做政策判断。
 #   - 政策层：本文件定义 approved/review/prohibited 三类与 unknown 处置规则；
 #     归类裁决只发生在 scripts/checks/compliance/check_license_policy.py。
 #
@@ -16,15 +17,16 @@
 #     --inventory /tmp/license.tsv --out /tmp/license-report.json
 #
 # enforcement（如实声明，勿拔高 / truthful enforcement level）:
-#   - quality.yml `license-policy` job（blocking）：
+#   - backend-ci.yml `compile` job 步骤 "Check dependency licenses against the
+#     policy (NEW-11)"（blocking，仅 otp=29 矩阵腿）：`make test-build` 之后对
+#     真实 deps/ 树执行 `license_inventory.sh --tsv` + `evaluate`。禁用许可证
+#     无例外、新出现的未知许可证、未归类许可证、失效的未知基线条目都会阻断。
+#   - quality.yml `license-policy` job（blocking，不需要 deps/）：
 #       1) `check_license_policy.py policy` —— 政策文件 fail-closed 校验；
 #       2) `test/scripts/imboy/test_check_license_policy.py` —— 归类语义单测；
 #       3) `test/scripts/imboy/license_inventory_tsv_test.sh` —— --tsv 回归。
-#   - `evaluate` 当前不挂 CI 门：它消费 deps/* 的 LICENSE 正文，需要先
-#     `make deps`（网络 + Erlang）。quality.yml 现有 job 均不物化完整 deps/
-#     （third-party-inventory 仅 clone deps/erlang_pay 单包，不足以支撑全量清单；
-#     拿部分清单跑 evaluate 等于谎报覆盖）。如需 CI 强制，挂到 backend-ci.yml
-#     已缓存 deps/ 的 compile job，并同步更新本段声明。
+#   - 撤掉 backend-ci.yml 里的 evaluate 步骤时必须同步改写本段；Rule Registry
+#     的 NEW-11 记录按本段登记 workflow/job/step。
 #
 # 已有的独立强制控制不受本文件影响、继续生效（PRD NEW-11：安全扫描与锁文件
 # 完整性是独立强制控制）：sbom-diff.yml（Trivy CycloneDX + 覆盖契约），
@@ -38,7 +40,7 @@ coverage:
   backend_erlang_deps:
     scanned: true
     source: "license_inventory.sh --tsv（deps/*，优先读 LICENSE 正文）"
-    gated: false            # evaluate 未挂 CI，见 enforcement 段
+    gated: true             # backend-ci.yml compile job（evaluate）
   flutter_direct_main:
     scanned: true
     gated: false

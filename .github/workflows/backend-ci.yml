@@ -281,6 +281,21 @@ jobs:
       - name: Check fixture environment restoration (no PostgreSQL)
         run: bash scripts/ci/core-eunit.sh
 
+      # NEW-11：对真实依赖树做许可证政策裁决。上面的 `make test-build` 之后
+      # deps/ 含 DEPS + BUILD_DEPS + TEST_DEPS，是本工作流唯一完整的一棵树。
+      # 禁用许可证无例外、新出现的未知许可证、未归类许可证、以及已失效的
+      # 未知基线条目都会在这里阻断。安全扫描（security-scan.yml）与 SBOM
+      # （sbom-diff.yml）是各自独立的强制控制，本步骤不代替它们。
+      - name: Check dependency licenses against the policy (NEW-11)
+        if: matrix.otp == '29'
+        run: |
+          set -euo pipefail
+          bash scripts/release/compliance/license_inventory.sh --tsv > "$RUNNER_TEMP/license-inventory.tsv"
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml
+          python3 scripts/checks/compliance/check_license_policy.py evaluate \
+            --inventory "$RUNNER_TEMP/license-inventory.tsv" \
+            --out "$RUNNER_TEMP/license-report.json"
+
   debian-core:
     name: Debian 13 compile and core EUnit (OTP 29.2)
     runs-on: ubuntu-24.04

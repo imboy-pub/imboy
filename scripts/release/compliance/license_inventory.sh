@@ -72,6 +72,18 @@ license_file() {
     return 1
 }
 
+# 双许可布局（Rust 生态惯用）：LICENSE-<SPDX> 按文件名各放一份正文。两份
+# 正文各自经 classify 判别，都是已知的才拼成 "A OR B"（任选其一）；任一份
+# 判不出来就整体按未知处理——不凭文件名口头放行。
+dual_license() {
+    local dir="$1" a b
+    [ -f "$dir/LICENSE-APACHE" ] && [ -f "$dir/LICENSE-MIT" ] || return 1
+    a="$(classify "$dir/LICENSE-APACHE")"
+    b="$(classify "$dir/LICENSE-MIT")"
+    [ "$a" = "Apache-2.0" ] && [ "$b" = "MIT" ] || return 1
+    echo "Apache-2.0 OR MIT"
+}
+
 # 分发范围只认 Makefile 声明处（erlang.mk 语义）：DEPS=runtime，
 # BUILD_DEPS=build，TEST_DEPS=test，DOC_DEPS=doc。deps/ 里其余目录是上游
 # 传递拉进来的，Makefile 未直接声明——记 transitive，政策侧按"可能随产品
@@ -158,6 +170,9 @@ scan_erlang() {
             # （"ok to link this library with code covered by other licenses"），
             # 且明确不覆盖 gpb 生成的代码——我们只用它编 protobuf，属例外范围内。
             [ "$name" = "gpb" ] && note="LGPL-2.1 + 链接例外；生成代码不受其约束"
+        elif lic="$(dual_license "$d")"; then
+            # evidence 仍为 license_body：结论来自两份许可证正文的判别。
+            note="双许可（LICENSE-APACHE + LICENSE-MIT），任选其一"
         else
             # 无 LICENSE 正文时退回 app.src 的 {licenses,[...]} 元数据。
             # 元数据比正文弱（可以填错、也不构成授权），所以必须显式标注来源，

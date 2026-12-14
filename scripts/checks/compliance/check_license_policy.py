@@ -116,16 +116,8 @@ def validate_baseline(document: object) -> list[str]:
     return errors
 
 
-def validate_policy(document: object, root: Path = REPO) -> list[str]:
-    """Return a list of policy invariant violations (empty = valid)."""
-    errors: list[str] = []
-    if not isinstance(document, dict) or document.get("schema_version") != 1:
-        return ["license policy must be a schema_version 1 mapping"]
-
-    classes = document.get("classes")
-    if not isinstance(classes, dict) or set(classes) != set(CLASS_NAMES):
-        return [f"classes must define exactly {list(CLASS_NAMES)}"]
-
+def _validate_classes(classes: dict, errors: list[str]) -> dict[str, str]:
+    """Validate the three license classes; return {license id: class name}."""
     owner: dict[str, str] = {}
     for name in CLASS_NAMES:
         ids = classes.get(name)
@@ -146,55 +138,57 @@ def validate_policy(document: object, root: Path = REPO) -> list[str]:
                 errors.append(f"license id in two classes: {lic} "
                               f"({owner[lic]} and {name})")
             owner[lic] = name
+    return owner
 
-    aliases = document.get("license_aliases", {})
+
+def _validate_aliases(aliases: object, owner: dict[str, str],
+                      errors: list[str]) -> None:
     if not isinstance(aliases, dict):
         errors.append("license_aliases must be a mapping")
-    else:
-        for key, target in aliases.items():
-            if not isinstance(key, str) or not SPDX_ID_RE.fullmatch(key):
-                errors.append(f"license_aliases: malformed alias key: {key!r}")
-            elif key in owner:
-                errors.append(f"license_aliases: {key} collides with a class member")
-            if target not in owner:
-                errors.append(f"license_aliases: {key!r} target {target!r} "
-                              "is not a class member")
+        return
+    for key, target in aliases.items():
+        if not isinstance(key, str) or not SPDX_ID_RE.fullmatch(key):
+            errors.append(f"license_aliases: malformed alias key: {key!r}")
+        elif key in owner:
+            errors.append(f"license_aliases: {key} collides with a class member")
+        if target not in owner:
+            errors.append(f"license_aliases: {key!r} target {target!r} "
+                          "is not a class member")
 
-    unknown = document.get("unknown_license")
-    baseline_file: str | None = None
+
+def _validate_unknown(unknown: object, errors: list[str]) -> object:
+    """Validate unknown_license; return the declared baseline path."""
     if not isinstance(unknown, dict):
         errors.append("unknown_license must be a mapping")
-    else:
-        if unknown.get("treatment") not in UNKNOWN_TREATMENTS:
-            errors.append(f"unknown_license.treatment must be one of "
-                          f"{sorted(UNKNOWN_TREATMENTS)}")
-        baseline_file = unknown.get("baseline_file")
-        if not _nonempty_str(baseline_file):
-            errors.append("unknown_license.baseline_file must be a non-empty path")
+        return None
+    if unknown.get("treatment") not in UNKNOWN_TREATMENTS:
+        errors.append(f"unknown_license.treatment must be one of "
+                      f"{sorted(UNKNOWN_TREATMENTS)}")
+    baseline_file = unknown.get("baseline_file")
+    if not _nonempty_str(baseline_file):
+        errors.append("unknown_license.baseline_file must be a non-empty path")
+    return baseline_file
 
-    unclassified = document.get("unclassified_license", {"treatment": "block"})
-    if not isinstance(unclassified, dict) or \
-            unclassified.get("treatment") not in UNCLASSIFIED_TREATMENTS:
-        errors.append(f"unclassified_license.treatment must be one of "
-                      f"{sorted(UNCLASSIFIED_TREATMENTS)}")
 
-    scope_rule = document.get("scope_rule", {})
+def _validate_scope_rule(scope_rule: object, errors: list[str]) -> None:
     if not isinstance(scope_rule, dict):
         errors.append("scope_rule must be a mapping")
-    else:
-        allowed = {
-            "prohibited_runtime": {"block"},
-            "prohibited_non_runtime": {"exception_required"},
-            "transitive_strictness": set(SCOPES),
-        }
-        for key, values in allowed.items():
-            if key in scope_rule and scope_rule[key] not in values:
-                errors.append(f"scope_rule.{key} must be one of {sorted(values)}")
+        return
+    allowed = {
+        "prohibited_runtime": {"block"},
+        "prohibited_non_runtime": {"exception_required"},
+        "transitive_strictness": set(SCOPES),
+    }
+    for key, values in allowed.items():
+        if key in scope_rule and scope_rule[key] not in values:
+            errors.append(f"scope_rule.{key} must be one of {sorted(values)}")
 
-    exceptions = document.get("exceptions")
+
+def _validate_exceptions(exceptions: object, owner: dict[str, str],
+                         errors: list[str]) -> None:
     if not isinstance(exceptions, list):
         errors.append("exceptions must be a list")
-        exceptions = []
+        return
     required = ("dependency", "license", "scope", "reason", "owner", "review_trigger")
     seen_exceptions: set[tuple[str, str]] = set()
     for index, exc in enumerate(exceptions):
@@ -221,28 +215,59 @@ def validate_policy(document: object, root: Path = REPO) -> list[str]:
                           "dependency and scope")
         seen_exceptions.add(key)
 
-    coverage = document.get("coverage", {})
+
+def _validate_coverage(coverage: object, errors: list[str]) -> None:
     if not isinstance(coverage, dict):
         errors.append("coverage must be a mapping")
-    else:
-        for key, value in coverage.items():
-            if not isinstance(value, dict):
-                errors.append(f"coverage.{key} must be a mapping")
-                continue
-            for flag in ("scanned", "gated"):
-                if flag in value and not isinstance(value[flag], bool):
-                    errors.append(f"coverage.{key}.{flag} must be a boolean")
+        return
+    for key, value in coverage.items():
+        if not isinstance(value, dict):
+            errors.append(f"coverage.{key} must be a mapping")
+            continue
+        for flag in ("scanned", "gated"):
+            if flag in value and not isinstance(value[flag], bool):
+                errors.append(f"coverage.{key}.{flag} must be a boolean")
 
+
+def _validate_baseline_file(baseline_file: object, root: Path,
+                            errors: list[str]) -> None:
     # The policy declares the baseline, so a missing or malformed baseline is
     # a policy defect: the recorded-state contract must hold before evaluation.
-    if _nonempty_str(baseline_file):
-        baseline_path = root / baseline_file
-        if not baseline_path.is_file():
-            errors.append(f"unknown_license.baseline_file does not exist: "
-                          f"{baseline_file}")
-        else:
-            for error in validate_baseline(load_yaml(baseline_path)):
-                errors.append(f"baseline_file: {error}")
+    if not _nonempty_str(baseline_file):
+        return
+    baseline_path = root / baseline_file
+    if not baseline_path.is_file():
+        errors.append(f"unknown_license.baseline_file does not exist: "
+                      f"{baseline_file}")
+        return
+    for error in validate_baseline(load_yaml(baseline_path)):
+        errors.append(f"baseline_file: {error}")
+
+
+def validate_policy(document: object, root: Path = REPO) -> list[str]:
+    """Return a list of policy invariant violations (empty = valid)."""
+    errors: list[str] = []
+    if not isinstance(document, dict) or document.get("schema_version") != 1:
+        return ["license policy must be a schema_version 1 mapping"]
+
+    classes = document.get("classes")
+    if not isinstance(classes, dict) or set(classes) != set(CLASS_NAMES):
+        return [f"classes must define exactly {list(CLASS_NAMES)}"]
+
+    owner = _validate_classes(classes, errors)
+    _validate_aliases(document.get("license_aliases", {}), owner, errors)
+    baseline_file = _validate_unknown(document.get("unknown_license"), errors)
+
+    unclassified = document.get("unclassified_license", {"treatment": "block"})
+    if not isinstance(unclassified, dict) or \
+            unclassified.get("treatment") not in UNCLASSIFIED_TREATMENTS:
+        errors.append(f"unclassified_license.treatment must be one of "
+                      f"{sorted(UNCLASSIFIED_TREATMENTS)}")
+
+    _validate_scope_rule(document.get("scope_rule", {}), errors)
+    _validate_exceptions(document.get("exceptions"), owner, errors)
+    _validate_coverage(document.get("coverage", {}), errors)
+    _validate_baseline_file(baseline_file, root, errors)
     return errors
 
 
@@ -517,6 +542,65 @@ def text_report(entries: list[dict], policy_path: Path, inventory_path: str,
     return "\n".join(lines) + "\n"
 
 
+def load_inventory_rows(inventory_path: str) -> list[dict]:
+    if inventory_path == "-":
+        return parse_tsv(sys.stdin.read())
+    inventory = Path(inventory_path)
+    if not inventory.is_file():
+        raise PolicyError(f"inventory file does not exist: {inventory_path}")
+    return parse_tsv(inventory.read_text(encoding="utf-8"))
+
+
+def load_baseline(document: dict, baseline_override: str | None) -> dict[str, dict]:
+    baseline_rel = document["unknown_license"]["baseline_file"]
+    baseline_path = Path(baseline_override) if baseline_override \
+        else REPO / baseline_rel
+    baseline_doc = load_yaml(baseline_path)
+    baseline_errors = validate_baseline(baseline_doc)
+    if baseline_errors:
+        print("unknown-license baseline FAILED (fail-closed):", file=sys.stderr)
+        for error in baseline_errors:
+            print(f"  - {error}", file=sys.stderr)
+        raise PolicyError("malformed unknown-license baseline")
+    return baseline_names(baseline_doc)
+
+
+def stale_baseline(entries: list[dict], unknowns: dict[str, dict]) -> list[dict]:
+    """Baseline entries whose dependency now resolves to a known license.
+
+    The baseline may only shrink: an entry kept after the inventory can
+    classify its dependency hides a real classification behind REVIEW.
+    """
+    return [entry for entry in entries
+            if entry["name"] in unknowns and entry["license"] != UNKNOWN_TOKEN]
+
+
+def summarize(entries: list[dict]) -> dict:
+    counts = {"ok": 0, "review": 0, "exception": 0, "review_unknown": 0,
+              "blocked": 0}
+    for entry in entries:
+        if entry["status"].startswith("blocked"):
+            counts["blocked"] += 1
+        else:
+            counts[entry["status"]] += 1
+    return counts
+
+
+def blocked_reasons(entries: list[dict]) -> list[str]:
+    reasons: list[str] = []
+    for entry in entries:
+        name, lic = entry["name"], entry["license"]
+        if entry["status"] == "blocked_prohibited":
+            reasons.append(f"BLOCKED: {name} license={lic} "
+                           "is prohibited with no covering exception")
+        elif entry["status"] == "blocked_new_unknown":
+            reasons.append(f"BLOCKED: {name} has an UNKNOWN license that is "
+                           "not recorded in the unknown baseline")
+        elif entry["status"] == "blocked_unclassified":
+            reasons.append(f"BLOCKED: {name} license={lic} belongs to no policy class")
+    return reasons
+
+
 def evaluate(policy_path: Path, inventory_path: str, baseline_override: str | None,
              out_path: Path | None) -> int:
     document = load_yaml(policy_path)
@@ -527,36 +611,19 @@ def evaluate(policy_path: Path, inventory_path: str, baseline_override: str | No
             print(f"  - {error}", file=sys.stderr)
         return 2
 
-    if inventory_path == "-":
-        rows = parse_tsv(sys.stdin.read())
-    else:
-        inventory = Path(inventory_path)
-        if not inventory.is_file():
-            raise PolicyError(f"inventory file does not exist: {inventory_path}")
-        rows = parse_tsv(inventory.read_text(encoding="utf-8"))
-
-    unknown: dict[str, dict] = {}
-    baseline_rel = document["unknown_license"]["baseline_file"]
-    baseline_path = Path(baseline_override) if baseline_override \
-        else REPO / baseline_rel
-    baseline_doc = load_yaml(baseline_path)
-    baseline_errors = validate_baseline(baseline_doc)
-    if baseline_errors:
-        print("unknown-license baseline FAILED (fail-closed):", file=sys.stderr)
-        for error in baseline_errors:
-            print(f"  - {error}", file=sys.stderr)
-        return 2
-    unknown = baseline_names(baseline_doc)
-
+    rows = load_inventory_rows(inventory_path)
+    unknown = load_baseline(document, baseline_override)
     entries = evaluate_rows(rows, document, unknown)
-    counts = {"ok": 0, "review": 0, "exception": 0, "review_unknown": 0,
-              "blocked": 0}
-    for entry in entries:
-        if entry["status"].startswith("blocked"):
-            counts["blocked"] += 1
-        else:
-            counts[entry["status"]] += 1
+    stale = stale_baseline(entries, unknown)
+    if stale:
+        print("unknown-license baseline has stale entries (fail-closed):",
+              file=sys.stderr)
+        for entry in stale:
+            print(f"  - {entry['name']} now resolves to {entry['license']}; "
+                  "remove it from the baseline", file=sys.stderr)
+        return 2
 
+    counts = summarize(entries)
     status = "BLOCKED" if counts["blocked"] else "OK"
     if out_path is not None:
         out_path.write_text(json.dumps({
@@ -570,19 +637,10 @@ def evaluate(policy_path: Path, inventory_path: str, baseline_override: str | No
     print(text_report(entries, policy_path, inventory_path, counts))
     if out_path is not None:
         print(f"report written: {out_path}")
-    if counts["blocked"]:
-        for entry in entries:
-            if entry["status"] == "blocked_prohibited":
-                print(f"BLOCKED: {entry['name']} license={entry['license']} "
-                      "is prohibited with no covering exception", file=sys.stderr)
-            elif entry["status"] == "blocked_new_unknown":
-                print(f"BLOCKED: {entry['name']} has an UNKNOWN license that is "
-                      "not recorded in the unknown baseline", file=sys.stderr)
-            elif entry["status"] == "blocked_unclassified":
-                print(f"BLOCKED: {entry['name']} license={entry['license']} "
-                      "belongs to no policy class", file=sys.stderr)
-        return 1
-    return 0
+    reasons = blocked_reasons(entries)
+    for reason in reasons:
+        print(reason, file=sys.stderr)
+    return 1 if reasons else 0
 
 
 # ---------------------------------------------------------------------------

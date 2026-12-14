@@ -7,23 +7,14 @@
 # 从正文判别成功，或 owner 作出授权结论后走政策类别（或 exception）。
 #
 # 校验：schema_version 必须为 1；entries 按 dependency 唯一。
+#
+# 基线只收不增：清单里某个依赖已经能从正文判别出许可证时，它的基线条目
+# 就是失效条目，evaluate 失败关闭——必须从本表移除（2026-12-14 hird_runtime
+# 即按此路径移出：license_inventory.sh 已识别 LICENSE-APACHE + LICENSE-MIT
+# 双许可布局，归类为 Apache-2.0 OR MIT）。
 schema_version: 1
 
 entries:
-  - dependency: hird_runtime
-    scope: runtime
-    reason: >-
-      工具只识别 LICENSE/LICENSE.md/LICENSE.txt/LICENCE/COPYING/COPYING.LIB/
-      COPYRIGHT 文件名；deps/hird_runtime 采用 Rust 生态惯用的 LICENSE-APACHE +
-      LICENSE-MIT 双许可布局（两份正文均实存于仓内，内容为标准 Apache-2.0 与
-      MIT 文本），工具当前不识别该布局 → 判 UNKNOWN。识别扩展前按 unknown
-      治理（REVIEW），不得因"仓里看得见 LICENSE 文件"而口头放行。
-    evidence: "deps/hird_runtime/LICENSE-APACHE; deps/hird_runtime/LICENSE-MIT"
-    first_recorded: 2026-12-14
-    review_trigger: >-
-      license_inventory.sh 扩展识别 LICENSE-* 双许可布局并复核归类后移出本表；
-      或 hird_runtime 上游授权条款变化时复核。
-
   - dependency: simple_captcha
     scope: runtime
     reason: >-

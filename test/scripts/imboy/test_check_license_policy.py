@@ -342,6 +342,35 @@ class CliTests(unittest.TestCase):
             self.assertEqual("blocked_prohibited",
                              by_name["lib_wrong_exc_scope"]["status"])
 
+    def test_evaluate_rejects_baseline_entry_that_no_longer_is_unknown(self):
+        # The baseline may only shrink: once the inventory classifies a
+        # baseline dependency, keeping its entry hides the real class.
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "stale.tsv"
+            stale.write_text(
+                "# name\tversion\tscope\tlicense\tevidence\tnote\n"
+                "lib_unknown_base\t1.0\truntime\tApache-2.0\tlicense_body\t\n",
+                encoding="utf-8")
+            rc, _, stderr = run_cli("evaluate", "--inventory", str(stale),
+                                    "--policy", str(POLICY))
+            self.assertEqual(2, rc, stderr)
+            self.assertIn("stale entries", stderr)
+            self.assertIn("lib_unknown_base now resolves to Apache-2.0", stderr)
+
+    def test_evaluate_does_not_judge_baseline_entries_absent_from_the_inventory(self):
+        # A scope-partial inventory (no test tree fetched) cannot classify a
+        # dependency it does not list; that is not a stale entry.
+        with tempfile.TemporaryDirectory() as tmp:
+            partial = Path(tmp) / "partial.tsv"
+            partial.write_text(
+                "# name\tversion\tscope\tlicense\tevidence\tnote\n"
+                "lib_plain\t1.0\truntime\tApache-2.0\tlicense_body\t\n",
+                encoding="utf-8")
+            rc, stdout, _ = run_cli("evaluate", "--inventory", str(partial),
+                                    "--policy", str(POLICY))
+            self.assertEqual(0, rc, stdout)
+            self.assertIn("blocked=0", stdout)
+
     def test_evaluate_stdin_inventory(self):
         tsv = (FIXTURES / "inventory-clean.tsv").read_text(encoding="utf-8")
         proc = subprocess.run(

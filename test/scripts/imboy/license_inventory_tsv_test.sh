@@ -48,6 +48,15 @@ mk_dep straysrv LICENSE 'ISC License
 
 Permission to use, copy, modify, and/or dist'  # 未在 Makefile 声明 -> transitive
 mk_dep nolicense NONE ''                       # 无 LICENSE 文件 + licenses 为空 -> UNKNOWN/none/note
+# 双许可布局（LICENSE-APACHE + LICENSE-MIT）：两份正文都能判别才拼成
+# "Apache-2.0 OR MIT"；任一份判不出来就整体按未知处理，不凭文件名放行。
+mk_dep dualok NONE ''
+printf 'Apache License\nVersion 2.0\n' > "$TMP/repo/deps/dualok/LICENSE-APACHE"
+printf 'MIT License\n\nCopyright (c) 2026\n' > "$TMP/repo/deps/dualok/LICENSE-MIT"
+mk_dep dualbad NONE ''
+printf 'Proprietary text that matches no known license\n' \
+  > "$TMP/repo/deps/dualbad/LICENSE-APACHE"
+printf 'MIT License\n\nCopyright (c) 2026\n' > "$TMP/repo/deps/dualbad/LICENSE-MIT"
 
 # ---- 1) 列契约 ----
 TSV="$(cd "$TMP/repo" && bash scripts/release/compliance/license_inventory.sh --tsv)" \
@@ -84,6 +93,8 @@ check_row testtool  test       AGPL-3.0    license_body
 check_row doctool   doc        MIT         license_body
 check_row straysrv  transitive ISC         license_body
 check_row nolicense transitive UNKNOWN     none
+check_row dualok    transitive "Apache-2.0 OR MIT" license_body
+check_row dualbad   transitive UNKNOWN     none
 row_of nolicense | grep -q "既无 LICENSE 正文也无元数据声明" \
   || fail "no-license-file row lost its note column"
 
@@ -100,4 +111,4 @@ printf '%s\n' "$REPORT" | grep -q '⛔' || fail "report mode lost the strong-cop
 ( cd "$TMP/repo" && bash scripts/release/compliance/license_inventory.sh --check ) >/dev/null 2>&1 \
   && fail "--check must exit 1 when a strong-copyleft dep exists"
 
-echo "license_inventory --tsv regression: OK (8 scope rows, column contract, legacy modes intact)"
+echo "license_inventory --tsv regression: OK (10 scope rows, column contract, legacy modes intact)"
