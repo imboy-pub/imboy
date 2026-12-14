@@ -37,6 +37,7 @@ jobs:
 
   # ----------------------------------------------------------------
   # 1b) Scripts 登记簿护栏 — S2-07：登记完整性 / 归档隔离 / 文档引用存在性
+  #     NEW-12: validation-entrypoints manifest guardrail runs here too
   # ----------------------------------------------------------------
   scripts-registry:
     name: Scripts registry guardrail
@@ -49,6 +50,12 @@ jobs:
       - run: python3 scripts/check_scripts_registry.py
       - run: python3 -m unittest discover -s test/scripts/imboy -p test_scripts_registry.py -v
       - run: python3 -m unittest discover -s test/scripts/imboy -p test_deploy_script_paths.py -v
+      - name: Install pinned manifest parser (NEW-12)
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Test NEW-12 validation entrypoints checker
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_check_validation_entrypoints.py -v
+      - name: Validate NEW-12 validation entrypoints manifest and CI ratchet
+        run: python3 scripts/checks/repository/check_validation_entrypoints.py check --repo-root .
 
   # ----------------------------------------------------------------
   # 1c) Engineering Rule Registry — source, enforcement mapping, IDs and exceptions

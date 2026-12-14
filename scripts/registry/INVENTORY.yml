@@ -603,6 +603,12 @@
   purpose: "跟踪产物仓库卫生检查"
   evidence: "quality.yml:29; test/scripts"
 
+- path: scripts/checks/repository/check_validation_entrypoints.py
+  category: core
+  disposition: keep
+  purpose: "NEW-12 校验入口清单门：schema/资产存在性/CI 未知命令棘轮/共享资源并发，另有 record 子命令校验代理证据记录"
+  evidence: "docs/reference/engineering/validation-entrypoints.yml; quality.yml scripts-registry job"
+
 - path: scripts/checks/security/check_no_edge_otel.sh
   category: acceptance
   disposition: keep
@@ -2911,6 +2917,12 @@
   disposition: keep
   purpose: "蓝绿发布校验器路径迁移回归"
   evidence: "quality.yml scripts-registry job discover -p test_deploy_script_paths.py"
+
+- path: test/scripts/imboy/test_check_validation_entrypoints.py
+  category: core
+  disposition: keep
+  purpose: "NEW-12 校验入口清单门自测（临时仓 fixtures + 真仓清单绿断言 + 登记簿解析等价）"
+  evidence: "quality.yml scripts-registry job discover -p test_check_validation_entrypoints.py"
 
 - path: test/scripts/imboy/test_talk_record_cleanup_retry_contract.py
   category: acceptance
