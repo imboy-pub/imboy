@@ -1,0 +1,568 @@
+# NEW-12 validation entrypoints — backend repository manifest
+# Rule: docs/design/engineering-rules-v2/PRD.md (NEW-12, GOV-V2 umbrella imboy-pub/imboy#216).
+# Checker: scripts/checks/repository/check_validation_entrypoints.py (fail-closed).
+#
+# What this file is: the per-repository manifest of canonical validation commands
+# (prerequisites, toolchain, resource class, isolation, shared resources,
+# concurrency/lock, cleanup and evidence outputs) plus the explicit ratchet of
+# CI-invoked repository commands that are NOT validation entrypoints.
+# CI runs the checker against this manifest and every workflow: any CI command
+# that is neither a declared entry nor listed under unmapped_ci_commands fails.
+#
+# Command key format (the canonical identity matched by the checker):
+#   - `make:<target>`            for `make` invocations (only when `make` starts a
+#                                logical line after VAR=VALUE prefixes, or follows
+#                                the `.qa/nightly-gate.sh ... -- make <target>` wrapper)
+#   - `<script path>`            for bash/sh/python3/escript (or `./`) invocations of
+#                                scripts/ test/scripts/ test/smoke/ test/bench/ test/acceptance/
+#                                assets, normalised without a leading `./`
+#   - `unittest-discover:<-s>:<-p>` for `python3 -m unittest discover` invocations
+# Shared resources list only FIXED cross-invocation resources (endpoints, ports,
+# node names, directories). Per-run-unique resources (mktemp dirs, PID-keyed
+# files, unique peer node names) are captured under `isolation`, not here.
+# Entries for other repositories may carry `repo:`; their enforcement is out of
+# scope for this manifest and for the backend checker (no foreign entries today).
+#
+# Selection principle (what is declared vs. ratcheted):
+#   Declared = (a) product validation gates an agent must run or cite when
+#   claiming a gate passed: compile, EUnit tracks, dialyzer, xref, elvis,
+#   contracts, migrations, PostgreSQL suites; (b) GOV-V2 engineering-process
+#   meta-gates with a dedicated quality.yml job (repository hygiene, scripts
+#   registry, rule registry, governance controls, validation entrypoints).
+#   Everything else a workflow invokes is ratcheted below with a reason; new CI
+#   commands must either extend this manifest as entries or add an unmapped line.
+schema_version: 1
+rule: NEW-12
+evidence_schema: docs/reference/engineering/ai-engineering/VERIFICATION_POLICY.md
+working_repo: imboy
+
+entrypoints:
+  - id: compile-test-build
+    purpose: "Compile the application and test beams (beam-presence guard, quality test support) that every Erlang validation track consumes."
+    command: "IMBOYENV=local make test-build"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28 (CI erlef/setup-beam otp-version 28)"
+      gnu_make: "POSIX make (erlang.mk vendored in-repo)"
+    toolchain: "Erlang/OTP 28 + vendored erlang.mk"
+    resource_class: cpu-heavy
+    isolation: none
+    shared_resources: ["checkout build tree: ebin/ _build/ deps/ .erlang.mk/"]
+    concurrency: exclusive
+    lock: checkout-build-tree
+    lock_mechanism: "AGENTS.md Erlang validation cadence forbids concurrent make/BEAM against one checkout; CI gives each job a dedicated runner."
+    cleanup: {mode: none, reason: "Build tree is intentionally retained across invocations; CI discards it with the runner."}
+    evidence_outputs: ["CI step console log; ebin/ beams retained for the job"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: compile}
+      - {workflow: .github/workflows/backend-ci.yml, job: debian-core}
+      - {workflow: .github/workflows/backend-ci.yml, job: e2ee-verify}
+      - {workflow: .github/workflows/backend-ci.yml, job: quick-reply-pg}
+      - {workflow: .github/workflows/nightly.yml, job: compile}
+      - {workflow: .github/workflows/nightly.yml, job: eqwalize}
+      - {workflow: .github/workflows/nightly.yml, job: gradualize}
+      - {workflow: .github/workflows/nightly.yml, job: rest-ct}
+
+  - id: core-eunit
+    purpose: "Shared non-PostgreSQL EUnit regression selection (plus OTP29 quality Phase0 suites); requires a positive non-empty test summary."
+    command: "bash scripts/ci/core-eunit.sh"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28+ (Phase0 EUnit requires 29/30/31 and is deferred otherwise)"
+    toolchain: "Erlang/OTP + erlc/erl from the compiled checkout"
+    resource_class: cpu-light
+    isolation: tmpdir
+    shared_resources: ["checkout build tree: ebin/ deps/*/ebin (read; one BEAM cadence per checkout)"]
+    concurrency: exclusive
+    lock: checkout-build-tree
+    lock_mechanism: "Same AGENTS.md make/BEAM cadence as compile-test-build; script scratch uses mktemp -d imboy-core-eunit.XXXXXXXX."
+    cleanup: {mode: none, reason: "Script scratch (core_dir, quality_beams) is removed by its own EXIT trap; the build tree it reads is retained by design."}
+    evidence_outputs: ["CI step console log (tee'd eunit.log in the removed scratch dir); grep enforces a positive test summary"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: compile}
+      - {workflow: .github/workflows/backend-ci.yml, job: debian-core}
+
+  - id: full-eunit-pg
+    purpose: "Local/CI full EUnit track (quality route or EUNIT_MODS subsets) against config/sys or config/sys.local with the pg_relay supervisor."
+    command: "IMBOYENV=local make eunit-local"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28"
+      postgresql: "18 reachable at 127.0.0.1:4323 (dev instance, or CI scratch container)"
+    toolchain: "Erlang/OTP 28 + erlang.mk; test/common/pg_relay_supervisor.py (python3)"
+    resource_class: needs-postgres
+    isolation: none
+    shared_resources:
+      - "PG endpoint 127.0.0.1:4323 database imboy_v1 (config default; CI scratch container imboy_pg_eunit)"
+      - "fixed local ports: EUNIT_RELAY_PORT 15432, EUNIT_HTTP_PORT 19980, EUNIT_HTTP_ADM_PORT 19970"
+    concurrency: exclusive
+    lock: pg-imboy-v1-4323
+    lock_mechanism: "One PG owner per host: CI jobs each own one scratch container (imboy_pg_eunit, destroyed with the runner); locally the AGENTS.md cadence serialises and the developer PG is never dropped."
+    cleanup: {mode: none, reason: "Fixture lifecycle is owned by the enclosing CI job (container destroyed with the runner); runs must never drop the local developer PG."}
+    evidence_outputs: ["CI step console log; optional EUNIT_OPTS surefire XML dirs (e.g. group-collab-eunit/, fts-eunit/)"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: moment-eunit}
+      - {workflow: .github/workflows/backend-ci.yml, job: e2ee-verify}
+      - {workflow: .github/workflows/nightly.yml, job: full-eunit}
+
+  - id: e2ee-verify-suite
+    purpose: "Critical E2EE/OTL EUnit suite via `make e2ee-verify` against the migrated head-schema scratch PG; cancelled tests fail the gate."
+    command: "make e2ee-verify"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28"
+      postgresql: "imboy-pg18:ci scratch container imboy_pg_eunit on 127.0.0.1:4323 with extensions + migrations applied to head"
+    toolchain: "Erlang/OTP 28 + erlang.mk"
+    resource_class: needs-postgres
+    isolation: none
+    shared_resources: ["PG endpoint 127.0.0.1:4323 database imboy_v1 (CI scratch container imboy_pg_eunit, migrated to head)"]
+    concurrency: exclusive
+    lock: pg-imboy-v1-4323
+    lock_mechanism: "Same single 4323 PG owner per host as full-eunit-pg; the e2ee-verify CI job owns the container for its whole run."
+    cleanup: {mode: none, reason: "Container fixture is owned by the backend-ci e2ee-verify job and destroyed with the runner; IMBOY_AUTO_MIGRATE=false during the suite."}
+    evidence_outputs: ["e2ee-verify.log step log; cancelled-test guard grep over that log"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: e2ee-verify}
+
+  - id: rest-ct-acceptance
+    purpose: "REST API black-box Common Test runner (RTF-01/03/05): scratch database provisioning, extension probe, CT run, evidence cross-check, residue check."
+    command: "bash test/acceptance/postgres/run_rest_api_tests.sh"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28"
+      postgresql: "18 endpoint from REST_PG_*/IMBOY_* env (nightly: scratch container imboy_pg_rest on 127.0.0.1:4323)"
+      jq: "any (result.json generation)"
+      psql_client: "psql/createdb matching the server"
+    toolchain: "Erlang/OTP 28 Common Test (erlang.mk -sname ct_imboy)"
+    resource_class: needs-postgres
+    isolation: none
+    shared_resources:
+      - "fixed Common Test shortname ct_imboy (hardcoded by erlang.mk)"
+      - "epmd on localhost (port 4369)"
+      - "REST scratch PG endpoint from REST_PG_* env (nightly: 127.0.0.1:4323); scratch database imboy_rest_<run_id> is per-run unique"
+    concurrency: exclusive
+    lock: epmd-ct-imboy
+    lock_mechanism: "wait_ct_node_free polls `epmd -names` for the fixed ct_imboy name up to REST_CT_WAIT_SECONDS (default 600s) and exits 75 BLOCKED_SHARED_CT while busy."
+    cleanup: {mode: self, detail: "Script EXIT trap drops its own imboy_rest_<run_id> scratch database and fails on residue; foreign databases are recorded, never policed."}
+    evidence_outputs: ["REPORT_ROOT/result.json (single machine-truth verdict), CT logs and cross-check evidence under REPORT_ROOT"]
+    ci_mapping:
+      - {workflow: .github/workflows/nightly.yml, job: rest-ct}
+
+  - id: dialyzer-baseline
+    purpose: "Decreasing-baseline dialyzer gate (make dialyze-check: full analysis vs dialyzer.baseline; any new warning fails)."
+    command: "make dialyze-check"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28"
+      rebar3: "3.27 (nightly setup-beam rebar3-version)"
+    toolchain: "Erlang/OTP dialyzer + erlang.mk (include/quality.mk)"
+    resource_class: cpu-heavy
+    isolation: none
+    shared_resources: ["checkout build tree: ebin/ _build/ deps/", "dialyzer PLT (DIALYZER_PLT cache)"]
+    concurrency: exclusive
+    lock: checkout-build-tree
+    lock_mechanism: "AGENTS.md make/BEAM cadence; PLT is per-checkout cache keyed by the CI cache action."
+    cleanup: {mode: none, reason: "Build tree and PLT are intentionally retained across invocations; CI discards them with the runner."}
+    evidence_outputs: ["CI step console log; dialyzer.baseline diff (new warnings fail)"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: dialyzer-baseline}
+      - {workflow: .github/workflows/nightly.yml, job: dialyze}
+
+  - id: erlang-lint-elvis
+    purpose: "Elvis 5.0.3 style gate with the exact file ratchet (.qa/classify.sh verdict on elvis output)."
+    command: "make lint-erlang"
+    working_dir: "."
+    prerequisites:
+      elvis: "5.0.3 (built from pinned source; needs rebar3 3.28.0 on PATH)"
+      erlang_otp: "28"
+    toolchain: "elvis rock over elvis.config"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only over sources and elvis.config; logs are caller-owned files (elvis-output.txt/elvis.log)."}
+    evidence_outputs: ["elvis-output.txt (PR ratchet 10352/298), .qa/classify.sh machine verdict"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: erlang-lint}
+      - {workflow: .github/workflows/nightly.yml, job: elvis}
+
+  - id: xref-gate
+    purpose: "Full xref over compiled beams; any undefined function call fails; refuses empty evidence files."
+    command: "bash scripts/ci/xref-gate.sh xref.log"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28"
+      compiled_beams: "requires compile-test-build to have run first"
+    toolchain: "Erlang/OTP xref via make xref"
+    resource_class: cpu-heavy
+    isolation: none
+    shared_resources: ["checkout build tree: ebin/ deps/*/ebin (make xref reads them)"]
+    concurrency: exclusive
+    lock: checkout-build-tree
+    lock_mechanism: "AGENTS.md make/BEAM cadence; the gate itself runs `IMBOYENV=local make xref` inside the checkout."
+    cleanup: {mode: none, reason: "xref.log is the retained evidence file; the build tree is retained by design."}
+    evidence_outputs: ["xref.log (nonempty evidence required; 'Undefined function' count must be 0)"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: xref}
+
+  - id: contract-definitions-gate
+    purpose: "Contract check: re-export/delivered-artifact diff, dual-end enum diffs and EntityId/TSID rules against sibling checkouts."
+    command: "make contract-check ADMIN_DIR=imboyadmin FLUTTER_DIR=imboyapp"
+    working_dir: "."
+    prerequisites:
+      gnu_make: "any"
+      sibling_checkouts: "imboyadmin and imboyapp worktrees passed as ADMIN_DIR/FLUTTER_DIR (CI checks them out)"
+    toolchain: "bash + python3 diff logic via scripts/checks/contracts/*"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only over api/, src/ and the sibling checkouts passed as arguments."}
+    evidence_outputs: ["step console log / GITHUB_STEP_SUMMARY (nonzero exit prints the drifted enum detail)"]
+    ci_mapping:
+      - {workflow: .github/workflows/contract-gate.yml, job: api-contract}
+
+  - id: rest-contract-coverage-gate
+    purpose: "REST test coverage contract check (check_rest_contract_coverage.sh) keeping CT cases and the contract matrix aligned."
+    command: "make rest-contract-check"
+    working_dir: "."
+    prerequisites:
+      gnu_make: "any"
+    toolchain: "bash via scripts/checks/contracts/check_rest_contract_coverage.sh"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only cross-check of test sources and contract matrix."}
+    evidence_outputs: ["step console log (nonzero exit on coverage drift)"]
+    ci_mapping:
+      - {workflow: .github/workflows/contract-gate.yml, job: api-contract}
+      - {workflow: .github/workflows/contract-gate.yml, job: rest-contract}
+
+  - id: migration-files-gate
+    purpose: "ADR-0002 migration file gate: naming format, up/down pairs, unique versions (missing down breaks the whole rollback chain)."
+    command: "bash scripts/checks/operations/check_migrations.sh"
+    working_dir: "."
+    prerequisites:
+      bash: "coreutils only (find/grep/awk/sed)"
+    toolchain: "pure bash, zero external dependencies"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only scan of priv/migrations/."}
+    evidence_outputs: ["step console log (FAIL lines block the quality job)"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: migrations}
+
+  - id: repository-hygiene-guard
+    purpose: "Repository hygiene checker (placement/structure gates) with `--revision HEAD`; part of the GOV-V2 process meta-gates."
+    command: "python3 scripts/checks/repository/check_repository_hygiene.py --revision HEAD"
+    working_dir: "."
+    prerequisites:
+      python3: "3.x (stdlib only)"
+    toolchain: "Python stdlib"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only repository scan."}
+    evidence_outputs: ["step console log (FAIL lines)"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: repository-hygiene}
+
+  - id: scripts-registry-guard
+    purpose: "Scripts registry guardrail (S2-07): inventory coverage, root allowlist, archive isolation, live reference existence."
+    command: "python3 scripts/check_scripts_registry.py"
+    working_dir: "."
+    prerequisites:
+      python3: "3.x (stdlib only)"
+      git: "any (git ls-files)"
+    toolchain: "Python stdlib"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only scan over tracked files."}
+    evidence_outputs: ["step console log (FAIL lines + OK summary counters)"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: scripts-registry}
+
+  - id: rule-registry-guard
+    purpose: "Engineering rule registry guardrail: rule IDs, sources, workflow/job mappings, commands and exception ledger (fail-closed)."
+    command: "python3 scripts/checks/docs/check_rule_registry.py --repo-root ."
+    working_dir: "."
+    prerequisites:
+      python3: "3.12 (CI setup-python)"
+      pyyaml: "6.0.2 (pinned pip install in the job)"
+    toolchain: "Python + PyYAML"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only validation; optional report file goes to $RUNNER_TEMP."}
+    evidence_outputs: ["step console log; $RUNNER_TEMP/rule-registry-health.json artifact (30d)"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: rule-registry}
+
+  - id: governance-controls-guard
+    purpose: "GOV-V2 mandatory-gate/test-assurance/baseline controls audit (NEW-06/07/08): bypass, approval and baseline rollback rejection."
+    command: "python3 scripts/checks/docs/check_governance_controls.py --repo-root ."
+    working_dir: "."
+    prerequisites:
+      python3: "3.x"
+      pyyaml: "6.0.2 (pinned pip install in the job)"
+    toolchain: "Python + PyYAML"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only audit of registry and workflow files."}
+    evidence_outputs: ["step console log (FAIL lines)"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: governance-controls}
+
+  - id: validation-entrypoints-guard
+    purpose: "THIS manifest's guardrail (NEW-12): schema, script/make existence + registry, unknown-CI-command ratchet, unsafe shared-resource concurrency; also validates NEW-12 agent evidence records (`record` subcommand)."
+    command: "python3 scripts/checks/repository/check_validation_entrypoints.py check --repo-root ."
+    working_dir: "."
+    prerequisites:
+      python3: "3.x"
+      pyyaml: ">= 6 (PyYAML 6.0.2 pinned in the quality job)"
+    toolchain: "Python + PyYAML"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only validation of manifest, workflows, Makefile and inventory."}
+    evidence_outputs: ["step console log (FAIL lines + OK summary counters)"]
+    ci_mapping:
+      - {workflow: .github/workflows/quality.yml, job: scripts-registry}
+
+  - id: pg18-init-gate
+    purpose: "Real imboy-pg18:ci image entrypoint drill: three empty clusters, TCP init barrier, extension idempotency, restart survival."
+    command: "bash test/scripts/imboy/pg18_init_gate.sh imboy-pg18:ci"
+    working_dir: "."
+    prerequisites:
+      docker: "any modern engine (buildx used by the jobs to build the image)"
+      image: "imboy-pg18:ci built from docker/pg18_Dockerfile"
+    toolchain: "bash + docker CLI + container psql/pg_isready"
+    resource_class: needs-docker
+    isolation: docker
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: self, detail: "EXIT trap does `docker rm -fv` of container imboy_pg_init_gate_${GITHUB_RUN_ID:-$$} and removes the mktemp dir; ERR trap dumps container logs."}
+    evidence_outputs: ["step console log with per-round 'PG initialization round N: PASS' lines"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: e2ee-verify}
+      - {workflow: .github/workflows/nightly.yml, job: full-eunit}
+
+  - id: cs-quick-reply-pg-gate
+    purpose: "Quick-reply business schema regression on an owned native PostgreSQL 18 cluster (CRUD suite with unique peer report)."
+    command: "bash test/scripts/imboy/cs_quick_reply_pg_gate.sh"
+    working_dir: "."
+    prerequisites:
+      postgresql: "18 native toolchain on PATH (pg_config/postgres/pg_ctl); refuses root"
+      python3: "3.x (free-port and secret helpers)"
+    toolchain: "bash + native PG 18 + IMBOYENV=local make eunit-local (internal, EUNIT_USE_RELAY=0)"
+    resource_class: needs-postgres
+    isolation: tmpdir
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: self, detail: "EXIT trap stops the owned cluster (pg_ctl -m fast) and removes mktemp -d /tmp/imboy-cs-quick-reply.XXXXXXXX; cluster listens on a random free port with a per-run secret password."}
+    evidence_outputs: ["step console log; gate's unique successful quick-reply peer report check"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: quick-reply-pg}
+
+  - id: group-schedule-pg-gate
+    purpose: "Schedule reminder exclusive PostgreSQL gate (IMBOY_TEST_EXCLUSIVE_DATABASE=schedule_remind_ci) on the migrated scratch fixture."
+    command: "bash test/scripts/imboy/group_schedule_remind_pg_gate.sh"
+    working_dir: "."
+    prerequisites:
+      postgresql: "job-owned scratch container imboy_pg_eunit with extensions + migrations applied to head"
+    toolchain: "bash + container psql + escript drill_migrate"
+    resource_class: needs-postgres
+    isolation: none
+    shared_resources:
+      - "PG endpoint 127.0.0.1:4323 (job-owned container imboy_pg_eunit)"
+      - "fixed database name schedule_remind_ci (createdb per run inside the shared container)"
+    concurrency: exclusive
+    lock: pg-imboy-v1-4323
+    lock_mechanism: "Same single 4323 fixture owner per host as the other PG-suite entries; createdb collides on rerun without a fresh container."
+    cleanup: {mode: none, reason: "Database lifecycle is owned by the backend-ci e2ee-verify job (container destroyed with the runner); no destructive drop in the gate itself."}
+    evidence_outputs: ["step console log (psql extension/migration assertions)"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: e2ee-verify}
+
+  - id: lee5-acceptance
+    purpose: "LEE-5 real PostgreSQL + two-peer QR-login acceptance on the disposable CI fixture; CI-only by explicit env acknowledgement."
+    command: "bash scripts/ci/lee5-acceptance.sh"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28"
+      postgresql: "job-owned disposable imboy_pg_eunit fixture (LEE5_CI_DISPOSABLE=1 + GITHUB_ACTIONS=true required by the script)"
+      python3_venv: "verifier venv with defusedxml==0.7.1 (pinned in the follow-up CI step)"
+    toolchain: "Erlang/OTP 28 one VM per suite + epgsql against the fixture"
+    resource_class: needs-postgres
+    isolation: none
+    shared_resources:
+      - "PG endpoint 127.0.0.1:4323 database imboy_v1 (job-owned disposable container imboy_pg_eunit)"
+      - "fixed evidence directory lee5-evidence/ (stale evidence refused before the run)"
+    concurrency: exclusive
+    lock: pg-imboy-v1-4323
+    lock_mechanism: "Script hard-refuses anything but the explicitly authorised disposable GitHub Actions fixture; evidence dir refusal serialises reruns in one checkout."
+    cleanup: {mode: none, reason: "Disposable CI fixture is destroyed with the runner; the fixed lee5-evidence/ dir is retained as required evidence, guarded by the stale-evidence refusal."}
+    evidence_outputs: ["lee5-evidence/ (commit.txt, acceptance-mode.txt, raw/, beams/, runner-exit.txt); audited by scripts/ci/verify_lee5_evidence.py --commit HEAD"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: e2ee-verify}
+
+  - id: pg-behavior-harnesses
+    purpose: "Three real-PostgreSQL behavior harnesses (25+53+11 probes) via make pg-harness-check, nightly-classified by .qa/nightly-gate.sh."
+    command: "make pg-harness-check"
+    working_dir: "."
+    prerequisites:
+      erlang_otp: "28 (rebar3 3.27)"
+      postgresql: "nightly scratch container imboy_pg_ci on 127.0.0.1:5432 database imboy_ci, extensions + migrations applied to head"
+    toolchain: "bash + test/acceptance/postgres/run_pg_behavior_harnesses.sh + epgsql"
+    resource_class: needs-postgres
+    isolation: none
+    shared_resources: ["PG endpoint 127.0.0.1:5432 database imboy_ci (nightly scratch container imboy_pg_ci)"]
+    concurrency: exclusive
+    lock: pg-imboy-ci-5432
+    lock_mechanism: "The nightly pg-behavior-harnesses job owns one scratch container per runner (PGHOST/PGPORT/PGDATABASE env, 5432)."
+    cleanup: {mode: none, reason: "Container fixture is owned by the nightly job and destroyed with the runner."}
+    evidence_outputs: ["pg-harness.log + .qa/nightly-gate.sh QA_CLASSIFY machine line"]
+    ci_mapping:
+      - {workflow: .github/workflows/nightly.yml, job: pg-behavior-harnesses}
+
+  - id: cleanup-db-postgres-gate
+    purpose: "Real PostgreSQL cleanup-db identity/transaction regression using an isolated Compose project against deploy/init-cleanup-db.sh fixtures."
+    command: "bash test/scripts/imboy/cleanup_db_postgres_test.sh"
+    working_dir: "."
+    prerequisites:
+      docker: "engine + Compose v2"
+      tools: "jq openssl awk grep mktemp on PATH (script-enforced)"
+    toolchain: "bash + docker compose + jq"
+    resource_class: needs-docker
+    isolation: tmpdir
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: self, detail: "Compose project runs from a mktemp fixture dir copied from deploy/ and is torn down by the script."}
+    evidence_outputs: ["step console log with [PASS]/[FAIL] lines"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: cleanup-db-postgres}
+
+# Ratchet of repository-referencing commands invoked by CI workflows that are
+# NOT validation entrypoints. The checker fails on any workflow command that is
+# neither declared above nor listed here, and on ratchet lines whose command no
+# longer appears in any workflow (keeps this list honest in both directions).
+unmapped_ci_commands:
+  - {command: "make:compile", reason: "erlang.mk build plumbing feeding the nightly pg-behavior-harnesses fixture (declared entry is make:pg-harness-check)"}
+  - {command: "make:deps", reason: "erlang.mk dependency fetch/compile plumbing inside nightly full-eunit and pg-behavior-harnesses jobs"}
+  - {command: "make:elp-setup", reason: "nightly ELP analysis lane setup plumbing"}
+  - {command: "make:eqwalize-layer", reason: "nightly eqwalize per-layer analysis lane, not an agent validation entrypoint"}
+  - {command: "make:gradualize-audit", reason: "nightly gradualizer audit lane"}
+  - {command: "make:gradualizer-setup", reason: "nightly gradualizer toolchain setup plumbing"}
+  - {command: "make:install", reason: "GNU make install of the pinned PostgreSQL source tree inside quick-reply-pg job (not a repository Makefile target)"}
+  - {command: "make:rel", reason: "erlang.mk release packaging step in debian-core (artifact build, not validation)"}
+  - {command: "make:terminology-check", reason: "docs terminology gate bundled into the backend-ci compile job"}
+  - {command: "make:widget-asset-pairing-check", reason: "widget asset pairing gate, its own rule domain (widget-pairing workflow)"}
+  - {command: "scripts/checks/check_intapi_param_coverage.py", reason: "internal API parameter coverage gate (quality contract-lint job)"}
+  - {command: "scripts/checks/compliance/validate_p5_manifest.sh", reason: "P5 release-candidate manifest gate (release domain)"}
+  - {command: "scripts/checks/compliance/validate_third_party_inventory.py", reason: "third-party data inventory gate (V-01)"}
+  - {command: "scripts/checks/contracts/contract_impact.py", reason: "NEW-09 contract impact classifier (map-check/impact subcommands)"}
+  - {command: "scripts/checks/contracts/verify_admin_contract_evidence.py", reason: "NEW-09 Admin contract evidence auditor"}
+  - {command: "scripts/checks/contracts/verify_flutter_contract_evidence.py", reason: "NEW-09 Flutter contract evidence auditor"}
+  - {command: "scripts/checks/docs/check_message_reliability_contracts.py", reason: "message reliability contract definition gate (its own GOV checker)"}
+  - {command: "scripts/checks/features/check_product_feature_cross_repo.py", reason: "cross-repo feature artifact consistency gate (ADR-0007)"}
+  - {command: "scripts/checks/features/check_widget_asset_pairing.sh", reason: "widget pairing gate inside release candidate build"}
+  - {command: "scripts/checks/file_size_ratchet.py", reason: "changed-file size ratchet (IMBOY-CROSS-FILE-001, architecture-gates job)"}
+  - {command: "scripts/checks/operations/check_cron_config.sh", reason: "cron configuration gate bundled into the compile job"}
+  - {command: "scripts/checks/release/check_release_consistency.sh", reason: "release consistency gate bundled into the compile job"}
+  - {command: "scripts/checks/reliability/check_inventory.py", reason: "release inventory gate bundled into the compile job"}
+  - {command: "scripts/checks/reliability/check_wal_only_switches.py", reason: "PG30 WAL-only switch gate bundled into the compile job"}
+  - {command: "scripts/checks/repository/check_duplicate_modules.sh", reason: "duplicate module gate bundled into the compile job"}
+  - {command: "scripts/checks/repository/check_pr_dco.sh", reason: "PR DCO contribution hygiene meta-check"}
+  - {command: "scripts/checks/security/check_no_edge_otel.sh", reason: "edge OTEL dependency gate (deployment-config job)"}
+  - {command: "scripts/checks/security/check_server_zero_crypto.sh", reason: "server zero-crypto gate bundled into the compile job"}
+  - {command: "scripts/ci/impact_analysis.py", reason: "ci-impact affected-job selection plumbing"}
+  - {command: "scripts/ci/native-eunit-bootstrap.sh", reason: "self-hosted native EUnit lane bootstrap (hardware runner fleet; resources not redeclared here)"}
+  - {command: "scripts/ci/native-eunit-run.sh", reason: "self-hosted native EUnit lane runner (hardware runner fleet; resources not redeclared here)"}
+  - {command: "scripts/ci/receipt_producer.py", reason: "ci-impact receipt plumbing"}
+  - {command: "scripts/ci/verify_lee5_evidence.py", reason: "audits the lee5-acceptance entrypoint's evidence dir after the run"}
+  - {command: "scripts/ops/migration/drill_migrate.escript", reason: "migration drill escript applying migrations to the job-owned scratch PG fixture (setup step, not a standalone gate)"}
+  - {command: "scripts/release/dockerhub_production_preflight.py", reason: "DockerHub production preflight (release pipeline)"}
+  - {command: "scripts/release/release_promote.sh", reason: "image promotion pipeline plumbing"}
+  - {command: "scripts/release/release_version.sh", reason: "release version contract tooling (deployment-config/release-contract jobs)"}
+  - {command: "scripts/release/sbom/sbom.py", reason: "SBOM generation/diff plumbing"}
+  - {command: "scripts/release/validation/check_enterprise_release_manifest.py", reason: "enterprise release manifest gate (quality contract-lint job)"}
+  - {command: "scripts/release/validation/validate_release_evidence.py", reason: "promotion evidence validation plumbing"}
+  - {command: "scripts/release/verify_dual_registry.sh", reason: "dual registry verification plumbing"}
+  - {command: "scripts/release/verify_registry_platforms.py", reason: "registry platform verification plumbing"}
+  - {command: "scripts/release/verify_release_receipts.py", reason: "release receipt verification plumbing"}
+  - {command: "test/scripts/imboy/backend_runtime_test.sh", reason: "post-deploy runtime lane (backend-runtime.yml), not a code-change validation gate"}
+  - {command: "test/scripts/imboy/check_pr_dco_test.sh", reason: "DCO checker self-test"}
+  - {command: "test/scripts/imboy/check_release_consistency_test.sh", reason: "release consistency checker self-test"}
+  - {command: "test/scripts/imboy/cleanup_db_shell_test.sh", reason: "cleanup-db shell tool self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/compose_upgrade_evidence_test.sh", reason: "compose upgrade evidence self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/dev_compose_test.sh", reason: "compose dev-stack lane (backend-runtime.yml)"}
+  - {command: "test/scripts/imboy/dialyzer_nightly_test.sh", reason: "behavioral self-test of the nightly dialyzer producer/classifier plumbing"}
+  - {command: "test/scripts/imboy/elvis_ratchet_v2_test.sh", reason: "elvis file-ratchet fixture gate preceding make lint-erlang (quality ratchet plumbing)"}
+  - {command: "test/scripts/imboy/enterprise_asset_garage_gate.sh", reason: "nightly Garage real-object-store gate (nightly-only lane)"}
+  - {command: "test/scripts/imboy/init_letsencrypt_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/install_one_click_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/lk_preflight_rtc_turn_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/lk_turn_hook_install_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/release_contract_test.sh", reason: "release contract self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/test_dev_compose.py", reason: "compose candidate smoke self-test (release.yml)"}
+  - {command: "test/scripts/imboy/xref_gate_test.sh", reason: "behavioral self-test of the xref-gate wrapper"}
+  - {command: "test/scripts/test_check_pr_dco.py", reason: "DCO checker self-test (repository-wide)"}
+  - {command: "test/smoke/journal_release_boot.sh", reason: "release boot smoke inside the debian-core packaging job"}
+  - {command: "unittest-discover:.github/scripts:test_prepare_semgrep_sarif.py", reason: "security-scan workflow tooling self-test (outside managed test trees)"}
+  - {command: "unittest-discover:$repo/test/scripts:test_generate_product_features.py", reason: "feature artifact generator self-test in the compile job"}
+  - {command: "unittest-discover:docker:test_dockerhub_production_preflight.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_promotion_workflow.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_publish_images_contract.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_release_evidence_bundle.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_release_evidence_bundle_builder.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_release_workflow_dispatch.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_verify_dual_registry.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_verify_registry_platforms.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:docker:test_verify_release_receipts.py", reason: "release workflow tooling self-test under docker/"}
+  - {command: "unittest-discover:test/ci:test_*.py", reason: "ci-impact tooling self-tests"}
+  - {command: "unittest-discover:test/scripts/imboy:test_bench_websocket.py", reason: "bench runner self-test in the compile job"}
+  - {command: "unittest-discover:test/scripts/imboy:test_check_validation_entrypoints.py", reason: "NEW-12 validation entrypoints checker self-test (meta-validation)"}
+  - {command: "unittest-discover:test/scripts/imboy:test_contract_impact.py", reason: "NEW-09 impact classifier self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_deploy_script_paths.py", reason: "deploy script path checker self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_gitleaks_gate.py", reason: "secrets gate self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_makefile.py", reason: "Makefile contract self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_nightly_summary.py", reason: "nightly summary self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_sbom_workflow.py", reason: "SBOM workflow self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_scripts_registry.py", reason: "scripts registry guardrail self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_verify_admin_contract_evidence.py", reason: "NEW-09 evidence verifier self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_verify_flutter_contract_evidence.py", reason: "NEW-09 evidence verifier self-test"}
+  - {command: "unittest-discover:test/scripts:test_api_*.py", reason: "OpenAPI contract checker self-tests (contract-lint job)"}
+  - {command: "unittest-discover:test/scripts:test_governance_controls.py", reason: "governance controls checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_message_reliability_contracts.py", reason: "message reliability checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_repository_hygiene.py", reason: "repository hygiene checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_rule_registry.py", reason: "rule registry checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_s2c_action_inventory.py", reason: "S2C action inventory checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_s2c_pg30.py", reason: "S2C PG30 checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_validate_third_party_inventory.py", reason: "third-party inventory checker self-test"}
+  - {command: "unittest-discover:test/scripts:test_wal_only_switches.py", reason: "WAL-only switch checker self-test"}
+
+# NEW-12 agent evidence record schema. It REFERENCES the policy schema and only
+# adds the fields NEW-12 requires; it does not redefine VERIFICATION_POLICY.md.
+record_schema:
+  reference: docs/reference/engineering/ai-engineering/VERIFICATION_POLICY.md
+  required: [command, exit_code, commit_sha, environment, evidence_path, verdict]
+  required_for_pass: [entrypoint_id]
+  optional_policy_fields: [task_id, run_id, verifier, verdict_at, commits, branch, base, levels, level_selection_rationale, not_covered, counts, notes]
+  notes: >-
+    A record with verdict PASS must cite a declared entrypoint_id and its command
+    must match that entrypoint's canonical command key (no weaker substitute may
+    claim a canonical gate passed). FAIL / NEEDS_MANUAL_REVIEW records may record
+    any diagnostic command. exit_code is never waivable (policy: evidence
+    exit codes must be real); --allow {commit_sha,environment,evidence_path}
+    explicitly accepts a record missing that field for policy-style evidence
+    where the value is supplied at file level.
