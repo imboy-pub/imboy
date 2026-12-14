@@ -339,6 +339,25 @@ entrypoints:
     ci_mapping:
       - {workflow: .github/workflows/quality.yml, job: scripts-registry}
 
+  - id: license-policy-guard
+    purpose: "GOV-V2 dependency license policy (NEW-11): fail-closed policy-file validation and a deterministic decision per dependency row of the backend dependency tree."
+    command: "python3 scripts/checks/compliance/check_license_policy.py"
+    working_dir: "."
+    prerequisites:
+      python3: "3.x"
+      pyyaml: ">= 6 (quality.yml license-policy pins 6.0.2; backend-ci compile installs PyYAML only when the runner image lacks it)"
+      dependency_tree: "`evaluate` in backend-ci compile reads deps/ after compile-test-build; `policy` in quality.yml needs no dependency tree"
+    toolchain: "Python + PyYAML"
+    resource_class: cpu-light
+    isolation: none
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: none, reason: "Read-only evaluation; the report file goes to $RUNNER_TEMP."}
+    evidence_outputs: ["step console log; $RUNNER_TEMP/license-report.json in the compile job"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-ci.yml, job: compile}
+      - {workflow: .github/workflows/quality.yml, job: license-policy}
+
   - id: pg18-init-gate
     purpose: "Real imboy-pg18:ci image entrypoint drill: three empty clusters, TCP init barrier, extension idempotency, restart survival."
     command: "bash test/scripts/imboy/pg18_init_gate.sh imboy-pg18:ci"
@@ -472,6 +491,7 @@ unmapped_ci_commands:
   - {command: "scripts/checks/compliance/validate_third_party_inventory.py", reason: "third-party data inventory gate (V-01)"}
   - {command: "scripts/checks/contracts/contract_impact.py", reason: "NEW-09 contract impact classifier (map-check/impact subcommands)"}
   - {command: "scripts/checks/contracts/contract_compat.py", reason: "NEW-09 old/new compatibility planner, consumer candidate resolver and exact-SHA receipt verifier"}
+  - {command: "scripts/checks/contracts/generated_code_provenance.py", reason: "NEW-10 generated-code provenance inventory, generator pin audit and PR provenance diff (contract-gate api-contract job)"}
   - {command: "scripts/checks/contracts/verify_admin_contract_evidence.py", reason: "NEW-09 Admin contract evidence auditor"}
   - {command: "scripts/checks/contracts/verify_flutter_contract_evidence.py", reason: "NEW-09 Flutter contract evidence auditor"}
   - {command: "scripts/check_sdk_compatibility.py", reason: "imboyapp script run by the NEW-09 consumer checks against the linked Flutter candidate; lives in the sibling repository"}
@@ -495,6 +515,7 @@ unmapped_ci_commands:
   - {command: "scripts/ci/receipt_producer.py", reason: "ci-impact receipt plumbing"}
   - {command: "scripts/ci/verify_lee5_evidence.py", reason: "audits the lee5-acceptance entrypoint's evidence dir after the run"}
   - {command: "scripts/ops/migration/drill_migrate.escript", reason: "migration drill escript applying migrations to the job-owned scratch PG fixture (setup step, not a standalone gate)"}
+  - {command: "scripts/release/compliance/license_inventory.sh", reason: "license inventory TSV feed of the license-policy-guard entry in backend-ci compile (data producer; the gate is check_license_policy.py)"}
   - {command: "scripts/release/dockerhub_production_preflight.py", reason: "DockerHub production preflight (release pipeline)"}
   - {command: "scripts/release/release_promote.sh", reason: "image promotion pipeline plumbing"}
   - {command: "scripts/release/release_version.sh", reason: "release version contract tooling (deployment-config/release-contract jobs)"}
@@ -515,6 +536,7 @@ unmapped_ci_commands:
   - {command: "test/scripts/imboy/enterprise_asset_garage_gate.sh", reason: "nightly Garage real-object-store gate (nightly-only lane)"}
   - {command: "test/scripts/imboy/init_letsencrypt_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
   - {command: "test/scripts/imboy/install_one_click_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
+  - {command: "test/scripts/imboy/license_inventory_tsv_test.sh", reason: "license inventory --tsv output-contract regression (license-policy job)"}
   - {command: "test/scripts/imboy/lk_preflight_rtc_turn_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
   - {command: "test/scripts/imboy/lk_turn_hook_install_test.sh", reason: "deploy tooling self-test (deployment-config job)"}
   - {command: "test/scripts/imboy/release_contract_test.sh", reason: "release contract self-test (deployment-config job)"}
@@ -536,9 +558,11 @@ unmapped_ci_commands:
   - {command: "unittest-discover:test/ci:test_*.py", reason: "ci-impact tooling self-tests"}
   - {command: "unittest-discover:test/scripts/imboy:test_bench_websocket.py", reason: "bench runner self-test in the compile job"}
   - {command: "unittest-discover:test/scripts/imboy:test_check_validation_entrypoints.py", reason: "NEW-12 validation entrypoints checker self-test (meta-validation)"}
+  - {command: "unittest-discover:test/scripts/imboy:test_check_license_policy.py", reason: "license policy checker self-test (license-policy job)"}
   - {command: "unittest-discover:test/scripts/imboy:test_contract_impact.py", reason: "NEW-09 impact classifier self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_contract_compat.py", reason: "NEW-09 compatibility and receipt verifier self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_deploy_script_paths.py", reason: "deploy script path checker self-test"}
+  - {command: "unittest-discover:test/scripts/imboy:test_generated_code_provenance.py", reason: "NEW-10 provenance checker self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_gitleaks_gate.py", reason: "secrets gate self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_makefile.py", reason: "Makefile contract self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_nightly_summary.py", reason: "nightly summary self-test"}
