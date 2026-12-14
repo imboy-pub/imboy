@@ -59,7 +59,18 @@ reader_read(Request, Timeout) ->
 %% the final Ra append, which is the only step that consumes it.
 -spec admit(map(), pos_integer()) -> ok | {error, term()}.
 admit(Request, Timeout) ->
-    case elib_pg:with_tx(fun(Conn) -> admit_tx(Conn, Request, Timeout) end) of
+    case
+        try
+            elib_pg:with_tx(fun(Conn) -> admit_tx(Conn, Request, Timeout) end)
+        catch
+            %% with_tx/1 re-raises whatever the transaction body raised. A defect
+            %% in the admission must fail closed like every other closed gate
+            %% instead of taking the request process down; keep the cause.
+            Class:Reason:_Stack ->
+                report(admission_crashed, Request, {Class, Reason}),
+                {rollback, {Class, Reason}}
+        end
+    of
         ok ->
             ok;
         {rollback, _} ->
@@ -135,6 +146,10 @@ report(admission_unconfirmed, #{path := Path}, Reason) ->
             Path, Reason
         ]
     );
+report(admission_crashed, #{path := Path}, {Class, Reason}) ->
+    logger:warning("Enterprise credential admission crashed: path=~p class=~p reason=~0P", [
+        Path, Class, Reason, 9
+    ]);
 report(_, _, _) ->
     ok.
 

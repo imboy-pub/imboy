@@ -991,7 +991,14 @@ credential_refresh_outcomes_test() ->
                 ok = meck:expect(
                     msg_journal_enterprise_credential_reader, read_verified, fun admission_read/2
                 ),
-                ok = meck:expect(elib_pg, with_tx, fun(_) -> Transaction end),
+                ok = meck:expect(
+                    elib_pg,
+                    with_tx,
+                    fun
+                        (_) when is_function(Transaction, 0) -> Transaction();
+                        (_) -> Transaction
+                    end
+                ),
                 Outcome = msg_journal_enterprise_credential_warm:read_admitted(Request, 500),
                 #{
                     result => Outcome,
@@ -1035,6 +1042,14 @@ credential_refresh_outcomes_test() ->
             Run(
                 [{error, credential_grant_missing}, {error, security_gate_closed}],
                 {rollback, not_ready}
+            )
+        ),
+        %% 准入事务体自身抛出异常：回滚后关闸，不打死请求进程。
+        ?assertEqual(
+            #{result => {error, security_gate_closed}, reads => 2, transactions => 1},
+            Run(
+                [{error, credential_grant_missing}, {error, credential_grant_missing}],
+                fun() -> error(admission_defect) end
             )
         ),
         %% Journal 自身失败与签名错误：关闸/原样返回，不进 PG。
