@@ -13,6 +13,8 @@ import sys
 
 import yaml
 
+from check_rule_rollout_ledger import build_ledger_summary, validate_registry_ledger_reference
+
 VALID_LEVELS = {"ci_blocking", "local_advisory", "review_required", "planned", "retired"}
 VALID_STATUSES = {"active", "planned", "retired"}
 VALID_PRIORITIES = {"P0", "P1", "P2"}
@@ -266,7 +268,36 @@ def validate_exceptions(ledger: Path, known_rule_ids: set[str], today: date | No
     return errors
 
 
-def build_health_report(roots: dict[str, Path], registry_data: dict, errors: list[str]) -> dict:
+def _count_exceptions(roots: dict[str, Path]) -> dict[str, int]:
+    """Count exception ledger rows by status for the health report."""
+    exception_counts = {"active": 0, "closed": 0, "retired": 0, "invalid": 0}
+    ledger = roots["imboy"] / "docs/reference/engineering/convention-exceptions.md"
+    if ledger.is_file():
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            if not line.startswith("|") or line.startswith("|---"):
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if len(cells) >= 10 and cells[0] not in {"PR", "PR / Issue", "—"}:
+                state = cells[9].lower()
+                exception_counts[state if state in exception_counts else "invalid"] += 1
+    return exception_counts
+
+
+def _repo_revisions(roots: dict[str, Path]) -> dict:
+    revisions = {}
+    for name, root in roots.items():
+        try:
+            revisions[name] = subprocess.check_output(
+                ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            revisions[name] = None
+    return revisions
+
+
+def build_health_report(
+    roots: dict[str, Path], registry_data: dict, errors: list[str], ledger_data: dict | None = None
+) -> dict:
     rules = registry_data.get("rules", [])
     levels: dict[str, int] = {}
     statuses: dict[str, int] = {}
@@ -288,25 +319,9 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             workflow_mappings += len(enforcement.get("evidence", [])) if isinstance(enforcement.get("evidence", []), list) else 0
             command_mappings += bool(enforcement.get("command"))
 
-    exception_counts = {"active": 0, "closed": 0, "retired": 0, "invalid": 0}
-    ledger = roots["imboy"] / "docs/reference/engineering/convention-exceptions.md"
-    if ledger.is_file():
-        for line in ledger.read_text(encoding="utf-8").splitlines():
-            if not line.startswith("|") or line.startswith("|---"):
-                continue
-            cells = [cell.strip() for cell in line.strip("|").split("|")]
-            if len(cells) >= 10 and cells[0] not in {"PR", "PR / Issue", "—"}:
-                state = cells[9].lower()
-                exception_counts[state if state in exception_counts else "invalid"] += 1
+    exception_counts = _count_exceptions(roots)
 
-    revisions = {}
-    for name, root in roots.items():
-        try:
-            revisions[name] = subprocess.check_output(
-                ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
-            ).strip()
-        except (OSError, subprocess.CalledProcessError):
-            revisions[name] = None
+    revisions = _repo_revisions(roots)
 
     return {
         "schema_version": 2,
@@ -322,7 +337,28 @@ def build_health_report(roots: dict[str, Path], registry_data: dict, errors: lis
             "command_mappings": command_mappings,
         },
         "exceptions": exception_counts,
+        "rollout_ledger": build_ledger_summary(ledger_data) if isinstance(ledger_data, dict) else None,
     }
+
+
+def _load_registry_and_exceptions(registry: Path, ledger: Path, errors: list[str]) -> tuple[dict, set[str]]:
+    known_rule_ids: set[str] = set()
+    try:
+        registry_data = load_yaml(registry)
+        known_rule_ids = {
+            rule.get("id") for rule in registry_data.get("rules", [])
+            if isinstance(rule, dict) and isinstance(rule.get("id"), str)
+        }
+        errors.extend(validate_exceptions(ledger, known_rule_ids))
+    except (OSError, yaml.YAMLError, AttributeError):
+        registry_data = {"rules": []}
+        # Registry load errors are already reported by validate_registry.
+    return registry_data, known_rule_ids
+
+
+def _ledger_note(report: dict) -> str:
+    summary = report.get("rollout_ledger")
+    return "skipped" if not summary else f"{summary['entries']} entries"
 
 
 def main() -> int:
@@ -346,17 +382,10 @@ def main() -> int:
             print(f"FAIL: required governance document missing: {required}")
             return 1
     errors = validate_registry(registry, roots)
-    try:
-        registry_data = load_yaml(registry)
-        known_rule_ids = {
-            rule.get("id") for rule in registry_data.get("rules", [])
-            if isinstance(rule, dict) and isinstance(rule.get("id"), str)
-        }
-        errors.extend(validate_exceptions(ledger, known_rule_ids))
-    except (OSError, yaml.YAMLError, AttributeError):
-        registry_data = {"rules": []}
-        # Registry load errors are already reported by validate_registry.
-    report = build_health_report(roots, registry_data, errors)
+    registry_data, known_rule_ids = _load_registry_and_exceptions(registry, ledger, errors)
+    ledger_errors, ledger_data = validate_registry_ledger_reference(registry_data, roots, known_rule_ids)
+    errors.extend(ledger_errors)
+    report = build_health_report(roots, registry_data, errors, ledger_data)
     if args.report_json:
         args.report_json.parent.mkdir(parents=True, exist_ok=True)
         args.report_json.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -370,7 +399,8 @@ def main() -> int:
         f"sources={report['rules']['source_mappings']}; "
         f"workflow_mappings={report['rules']['workflow_mappings']}; "
         f"command_mappings={report['rules']['command_mappings']}; "
-        f"exceptions={report['exceptions']}"
+        f"exceptions={report['exceptions']}; "
+        f"rollout_ledger={_ledger_note(report)}"
     )
     return 0
 

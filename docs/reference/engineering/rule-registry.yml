@@ -4,6 +4,7 @@ authority: docs/CONVENTIONS.md
 governance: docs/reference/engineering/rule-governance.md
 exceptions: docs/reference/engineering/convention-exceptions.md
 baseline_change_records: docs/reference/engineering/baseline-change-records.yml
+rollout_ledger: docs/reference/engineering/rule-rollout-ledger.yml
 
 # This is an index, not a duplicate copy of technical specifications.
 # Keep thresholds and contract details in the source documents below.
@@ -263,6 +264,371 @@ rules:
       command: python3 scripts/checks/docs/check_governance_controls.py
     status: active
 
+  - id: IMBOY-GOV-NEW-09
+    priority: P0
+    scope: ["OpenAPI, Proto, error codes, message envelope, identifiers, timestamps, pagination, auth and shared event schema changes", "Producers imboy; consumers imboyapp and imboyadmin"]
+    rationale: "Prevent Backend, App and Admin contract drift by validating a shared contract change against every impacted consumer."
+    title: Shared API contract changes require cross-repository validation
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/contract-gate.yml
+      job: api-contract
+      command: python3 scripts/checks/contracts/contract_impact.py
+      note: "Impact map, pull request impact classification, old and new compatibility planning and exact-SHA evidence receipts. Independent review of the three slices is not recorded; see the rollout ledger."
+    status: active
+
+  - id: IMBOY-GOV-NEW-10
+    priority: P1
+    scope: ["Generated outputs of the backend-api-contract, product-feature-artifact, protobuf, error-code, slang, SQLite-migration and license families"]
+    rationale: "Prevent hand-edited generated files and stale generated artifacts by tying each output to its inputs and generator."
+    title: Generated code has provenance and drift checks
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/contract-gate.yml
+      job: api-contract
+      command: python3 scripts/checks/contracts/generated_code_provenance.py
+      note: "Inventory, generator pin audit and pull request provenance diff for 12 families. Eight families have a CI drift check; four are inventory-only. Drift checks inside the Flutter and Admin repositories are not added."
+    status: active
+
+  - id: IMBOY-GOV-NEW-11
+    priority: P1
+    scope: ["Backend Erlang dependencies under deps/"]
+    rationale: "Prevent license incompatibility and unreviewed dependencies by deciding every dependency against an explicit license policy."
+    title: New dependencies justify necessity and license
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/backend-ci.yml
+      job: compile
+      command: python3 scripts/checks/compliance/check_license_policy.py
+      evidence:
+        - imboy: quality.yml
+      note: "License policy evaluation runs against the real backend dependency tree in backend-ci.yml compile; quality.yml license-policy validates the policy file. A lockfile-diff dependency summary and Flutter or Admin coverage are not implemented."
+    status: active
+
+  - id: IMBOY-GOV-NEW-12
+    priority: P1
+    scope: ["Repository commands invoked by backend CI workflows", "Backend validation entrypoints manifest"]
+    rationale: "Prevent undeclared substitute commands, shared resource collisions and misleading test reports in multi-agent execution."
+    title: Agents use approved validation entrypoints and resource classes
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: ci_blocking
+      workflow: .github/workflows/quality.yml
+      job: scripts-registry
+      command: python3 scripts/checks/repository/check_validation_entrypoints.py check --repo-root .
+      note: "Backend manifest only: every CI-invoked repository command must be a declared entrypoint or a ratcheted unmapped command. No Flutter or Admin manifest exists, and nothing requires an agent evidence record."
+    status: active
+
+  - id: IMBOY-BE-V2-01
+    priority: P0
+    scope: ["OTP processes and behaviours under Backend src/ and their supervision contracts"]
+    rationale: "Prove supervisor guarantees and externally observable cleanup instead of assuming process lifecycle correctness."
+    title: OTP process lifecycle and supervision is tested
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboy: backend-ci.yml
+      note: "The lifecycle, shutdown and duplicate or dependency matrix modules run on every pull request (backend-ci.yml compile and debian-core, scripts/ci/core-eunit.sh) on representative real supervisors; production children that need PostgreSQL or app environment and the real-node lifecycle anchor are not covered."
+    status: active
+
+  - id: IMBOY-BE-V2-02
+    priority: P0
+    scope: ["MSG-C2C, MSG-C2G, MSG-S2C and MSG-C2S contracts and their test manifest"]
+    rationale: "Keep producer, authority, acknowledgement and retry semantics explicit and tested per direction instead of assumed."
+    title: Four message-direction reliability contracts have an independent quality gate
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboy: quality.yml
+        - imboy: backend-ci.yml
+      note: "quality.yml message-reliability-contracts blocks on the contract definitions and the assertion-to-test manifest; backend-ci.yml e2ee-verify runs the MSG-C2C Journal recovery tests on real PostgreSQL. Runtime acceptance of all four contracts is BLOCKED in the manifest for the current candidate."
+    status: active
+
+  - id: IMBOY-BE-V2-03
+    priority: P0
+    scope: ["Message, delivery and action state transitions for C2C, C2G, S2C and C2S"]
+    rationale: "Prevent illegal or duplicate state transitions and undefined recovery behaviour."
+    title: Message state machines are tested per direction
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      note: "No state graph definition and no registered state-machine suite exist on main. Duplicate-accept and crash-recovery cases live in Journal tests but assert no illegal or duplicate state transition."
+    status: active
+
+  - id: IMBOY-BE-V2-04
+    priority: P0
+    scope: ["Backend capabilities that depend on PostgreSQL availability"]
+    rationale: "Make continue, degrade and fail-closed behaviour explicit for each capability when PostgreSQL is unavailable."
+    title: Database unavailable and degraded behavior is specified and tested
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboy: backend-ci.yml
+      note: "Every pull request runs fail-closed and write-before-invalidate unit tests and the Journal recovery tests on real PostgreSQL (backend-ci.yml compile and e2ee-verify). Outage duration, backpressure and reconciliation evidence comes from manual stop-database drills bound to their own candidates; no per-capability degradation matrix exists."
+    status: active
+
+  - id: IMBOY-BE-V2-05
+    priority: P0
+    scope: ["Backend features that claim cluster support"]
+    rationale: "Prove cross-node routing, duplicate suppression and failover instead of inferring them from single-node tests."
+    title: Multi-node behavior is tested on separate nodes
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboy: backend-ci.yml
+      note: "Only a two-node distribution round trip runs on every pull request (imboy_cluster_tests in backend-ci.yml compile). No CI job proves cross-node routing, duplicate suppression, ownership failover or partition behaviour."
+    status: active
+
+  - id: IMBOY-BE-V2-06
+    priority: P0
+    scope: ["HTTP middleware, WebSocket handshake, WebSocket journal actions and membership gates"]
+    rationale: "Deny sensitive operations by default when identity, permission, scope or tenant cannot be established."
+    title: Backend authorization fails closed
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboy: backend-ci.yml
+      note: "A 25-row negative matrix with zero-side-effect assertions runs on every pull request (backend-ci.yml compile and debian-core, scripts/ci/core-eunit.sh). Malformed scope, tenant mismatch outside the E2EE analogue, and the Admin and enterprise credential chains are not in the matrix."
+    status: active
+
+  - id: IMBOY-BE-V2-07
+    priority: P0
+    scope: ["Database migrations under priv/migrations and the migration runner"]
+    rationale: "Prove clean install, upgrade, recovery and reversal behaviour on real PostgreSQL before a migration reaches production."
+    title: SQL migration upgrade and recovery is tested on real PostgreSQL
+    owner: backend
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboy: quality.yml
+        - imboy: backend-ci.yml
+        - imboy: nightly.yml
+      note: "Every pull request runs the migration file gate (quality.yml migrations) and an apply-to-head drill on real PostgreSQL (backend-ci.yml e2ee-verify). Lock contention, interrupted transaction recovery, historical upgrade traversal, down migrations and the irreversible-migration contract are not tested in CI."
+    status: active
+
+  - id: IMBOY-APP-V2-01
+    priority: P1
+    scope: ["Riverpod providers that hold subscriptions, timers, streams, controllers, sockets or database handles"]
+    rationale: "Prevent leaked resources and late writes after a provider or an account session is disposed."
+    title: Provider lifecycle and resource release is tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      workflow: ../imboyapp/.github/workflows/quality.yml
+      job: flutter-analyze
+      command: dart run tool/check_riverpod_lifecycle.dart
+      note: "The lifecycle ratchet and runtime release tests for four provider families run on every pull request. Provider-held sockets and database handles have no runtime release test."
+    status: active
+
+  - id: IMBOY-APP-V2-02
+    priority: P0
+    scope: ["Flutter WebSocket connection, reconnect strategy and send session"]
+    rationale: "Prevent duplicate listeners, parallel sessions and duplicated side effects across reconnects."
+    title: WebSocket reconnect is idempotent
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: ci_blocking
+      workflow: ../imboyapp/.github/workflows/quality.yml
+      job: messaging-reliability-gate
+      note: "Host-level tests against a loopback WebSocket server; no real-device or flaky-network evidence is claimed."
+    status: active
+
+  - id: IMBOY-APP-V2-03
+    priority: P0
+    scope: ["SQLite schema migrations and their generated outputs"]
+    rationale: "Prevent data loss and unrecoverable databases across app upgrades and downgrades."
+    title: Local database migration compatibility is tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: ci_blocking
+      workflow: ../imboyapp/.github/workflows/quality.yml
+      job: sqlite-migration-gate
+      command: bash ../imboyapp/scripts/run_sqlite_migration_gate.sh --ci
+      note: "Host-level migration matrix and drift check. Real-device process-kill replay is manual and runs in no workflow."
+    status: active
+
+  - id: IMBOY-APP-V2-04
+    priority: P0
+    scope: ["E2EE protocol layer: key identity, sessions, rotation, replay, revocation, backup and ciphertext parsing"]
+    rationale: "Separate cryptographic correctness from UI success and prevent plaintext or fixture-secret leakage."
+    title: E2EE cross-device compatibility is tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      workflow: ../imboyapp/.github/workflows/quality.yml
+      job: e2ee-reliability-gate
+      note: "Protocol tests run against the real vodozemac host library on every pull request. Real-device cross-platform interoperability is manual only, and five coverage-matrix capabilities need a real device."
+    status: active
+
+  - id: IMBOY-APP-V2-05
+    priority: P1
+    scope: ["Attachment URL resolver, cached image provider and customer-service asset policy"]
+    rationale: "Prevent a cache hit from bypassing current authorization, expiry or account ownership."
+    title: Attachment URL reauthorization is tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboyapp: ci.yml
+      note: "Revocation, expiry, endpoint-change and grant-recovery tests run on every pull request through the unit-test catalog. Token refresh, offline cache behaviour and the byte ownership policy are not asserted or documented."
+    status: active
+
+  - id: IMBOY-APP-V2-06
+    priority: P1
+    scope: ["Async views, channel edit, web view and other pages that render loading, error or stale states"]
+    rationale: "Prevent unrecoverable blank pages and stale state after errors, account switches or route re-entry."
+    title: Page and state recovery is tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboyapp: ci.yml
+      note: "Shared async view, channel edit and web view recovery tests run on every pull request. No critical-screen inventory exists, the global error handler is untested, and no process-death restoration contract exists."
+    status: active
+
+  - id: IMBOY-APP-V2-07
+    priority: P1
+    scope: ["Shared controls and critical screens of the Flutter client"]
+    rationale: "Expose role, label and action semantics and keep accessibility claims tied to what is actually tested."
+    title: Interactive UI semantics are tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboyapp: ci.yml
+      note: "Semantics tests for message bubbles and a few shared controls run on every pull request. No tap-target audit and no real accessibility bridge exist; chat page wiring is unproven."
+    status: active
+
+  - id: IMBOY-APP-V2-08
+    priority: P0
+    scope: ["Offline cursor, outbox, inbox dedupe and pagination of the Flutter client"]
+    rationale: "Prevent cursor skips and duplicate logical messages after crash, replay or reconnect."
+    title: Offline message recovery is tested
+    owner: app
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      workflow: ../imboyapp/.github/workflows/quality.yml
+      job: messaging-reliability-gate
+      note: "Cursor, replay, pagination and outbox crash-safety tests run on every pull request at host level. A real process-kill replay is manual and runs in no workflow."
+    status: active
+
+  - id: IMBOY-ADM-V2-02
+    priority: P1
+    scope: ["Admin form pages and their validation functions"]
+    rationale: "Keep the server authoritative and make client validation behaviour consistent and tested."
+    title: Admin form validation is unified and tested
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      note: "zod is used in two form pages; the rest hand-roll validation with page-local tests. No schema-to-server relationship and no field-level error mapping are defined."
+    status: active
+
+  - id: IMBOY-ADM-V2-03
+    priority: P0
+    scope: ["Admin route guards, permission hook, batch action gate and HTTP client session handling"]
+    rationale: "Deny sensitive UI actions until authorization is resolved; hiding UI is not the control."
+    title: Admin authorization fails closed
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      evidence:
+        - imboyadmin: ci.yml
+        - imboyadmin: admin-nightly-hybrid.yml
+      note: "Fail-closed, navigation, forged-state and batch-action tests run on every pull request; the read-only role rejection runs nightly against a real backend. No test asserts zero mutations while permission is loading, and the real-backend negative spec never runs automatically."
+    status: active
+
+  - id: IMBOY-ADM-V2-04
+    priority: P1
+    scope: ["Delete, revoke, ban, archive, dissolve, force-offline, credential rotation and bulk destructive operations"]
+    rationale: "Require risk-appropriate confirmation with target, consequence and duplicate-submit protection."
+    title: Admin destructive actions require confirmation
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      note: "A shared ConfirmDialog exists and has six component tests; destructive variant, in-flight protection and a per-operation inventory are not tested or documented. imboy-admin-frontend#201 addresses this."
+    status: active
+
+  - id: IMBOY-ADM-V2-05
+    priority: P1
+    scope: ["Admin list pages, detail pages and mutation hooks"]
+    rationale: "Represent loading, error, empty and success states explicitly and prevent unsafe duplicate submissions."
+    title: Admin API request states are complete
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      note: "Shared state components are tested and a nightly spec injects errors. No per-surface completeness check and no tested duplicate-submit guard exist."
+    status: active
+
+  - id: IMBOY-ADM-V2-06
+    priority: P0
+    scope: ["Wire JSON parsing, EntityId typing and TSID helpers in the Admin console"]
+    rationale: "Never round-trip 64-bit identifiers through JS Number."
+    title: Admin big integer identifiers are handled safely
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      workflow: ../imboyadmin/.github/workflows/quality.yml
+      job: secrets-scan
+      evidence:
+        - imboyadmin: ci.yml
+      note: "Lossless parsing tests run on every pull request and the secrets scan blocks numeric identifier type declarations. Leading zeros, validation before use and numeric conversion calls are not covered."
+    status: active
+
+  - id: IMBOY-ADM-V2-07
+    priority: P1
+    scope: ["DataTablePagination and list query state hooks"]
+    rationale: "Keep page, filter and sort behaviour predictable and free of stale-response overwrites."
+    title: Admin table pagination and filter contract is tested
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: review_required
+      note: "Pagination boundary tests exist. Page reset on filter change, page size change, query race and URL synchronization are untested. imboy-admin-frontend#201 addresses this."
+    status: active
+
+  - id: IMBOY-ADM-V2-08
+    priority: P0
+    scope: ["Release-critical Admin business flows and their E2E entrypoints"]
+    rationale: "Prove critical user journeys and backend state changes, and report a missing environment as BLOCKED instead of PASS."
+    title: Admin critical business flows have E2E coverage
+    owner: admin
+    source: docs/design/engineering-rules-v2/PRD.md
+    enforcement:
+      level: planned
+      note: "No business-flow manifest exists on main and the manifest checker runs in no workflow. The nightly hybrid pool covers 37 specs but silently skips cases when a fixture is missing. imboy-admin-frontend#201 wires the gate."
+    status: planned
   - id: IMBOY-GOV-REGISTRY-001
     priority: P0
     scope: ["Cross-repository rule registry, source files, workflow mappings and exceptions"]

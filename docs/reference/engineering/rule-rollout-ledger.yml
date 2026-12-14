@@ -1,0 +1,1288 @@
+# Engineering Rules V2 rollout ledger.
+# One entry per governed rule ID (IMBOY-GOV-NEW-*, IMBOY-BE-V2-*, IMBOY-APP-V2-*, IMBOY-ADM-V2-*),
+# plus IMBOY-ADMIN-MODULE-001, which is ADM-01 of the PRD.
+#
+# Every acceptance item carries one of PASS / FAIL / BLOCKED / NOT_RUN. The rule verdict is derived
+# from its items and must equal it: VERIFIED (all PASS), FAIL (any FAIL), BLOCKED (any BLOCKED, no FAIL),
+# PARTIAL (PASS and NOT_RUN, nothing worse), NOT_RUN (all NOT_RUN).
+# `candidate` binds each verdict to the exact commit that was evaluated. A verdict is not inherited by a
+# later commit. `evidence_tier` names the strongest kind of evidence behind the PASS items.
+# Validator: scripts/checks/docs/check_rule_rollout_ledger.py (run by check_rule_registry.py).
+schema_version: 1
+authority: docs/design/engineering-rules-v2/PRD.md
+registry: docs/reference/engineering/rule-registry.yml
+recorded_through: 2026-12-14
+rules:
+  - rule_id: IMBOY-GOV-NEW-01
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "Duplicate rule IDs, missing sources and duplicate authoritative definitions are rejected by validator tests"
+        verdict: PASS
+        evidence: "test/scripts/test_rule_registry.py: test_duplicate_ids_and_missing_sources_are_reported, test_duplicate_authoritative_definition_is_rejected; quality.yml rule-registry job (check_rule_registry.py and its tests)"
+      - item: "Conflicting thresholds between rules are detected and tested with fixtures"
+        verdict: NOT_RUN
+        evidence: "The registry validator has no threshold-conflict concept and no threshold fixture exists."
+      - item: "Cross-repository source references resolve to existing files in the sibling repositories"
+        verdict: PASS
+        evidence: "check_rule_registry.py resolve_repo_path handles ../imboyapp/ and ../imboyadmin/; quality.yml rule-registry checks out both sibling repositories at main before validating."
+      - item: "Cross-repository source references are bound to pinned commit SHAs"
+        verdict: NOT_RUN
+        evidence: "Sibling sources are resolved against whatever main is at run time; the health report records the SHAs it saw but nothing pins or compares them."
+      - item: "A human-readable inventory links one source for every rule ID"
+        verdict: NOT_RUN
+        evidence: "rule-registry.yml carries one source per ID; no markdown index lists each ID with its source (rule-governance.md section 2 maps scope to authority only)."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 212
+        state: MERGED
+        merge_commit: "152c0ea9ce6e30a652395c33bd3a830a55750c18"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+    non_claims:
+      - "Threshold conflicts between two rules are not detected."
+      - "Sibling sources are validated against the current sibling main, not a pinned SHA."
+    review_trigger: "Any change to check_rule_registry.py, the registry schema or a cross-repository source path."
+  - rule_id: IMBOY-GOV-NEW-02
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "The registry schema rejects unknown or missing enforcement levels and planned rules registered as active"
+        verdict: PASS
+        evidence: "check_rule_registry.py validate_registry: invalid enforcement level, planned rule must use the planned level, active rule cannot use the planned level; quality.yml rule-registry job (check_rule_registry.py and its tests)"
+      - item: "A ci_blocking rule without a workflow, evidence or command mapping is rejected"
+        verdict: PASS
+        evidence: "check_rule_registry.py: ci_blocking rule needs a workflow, evidence, or command mapping; a local ci_blocking workflow must declare a job."
+      - item: "A negative fixture asserts rejection of an unknown enforcement level"
+        verdict: NOT_RUN
+        evidence: "No test covers the invalid-level or missing-mapping branches (test_rule_registry.py)."
+      - item: "Mapped workflows, jobs and commands are re-audited against the live workflow files on every run"
+        verdict: PASS
+        evidence: "check_governance_controls.py audit_workflow_bypasses; quality.yml governance-controls."
+      - item: "A scheduled audit compares registry mappings with recent workflow runs"
+        verdict: NOT_RUN
+        evidence: "rule-governance.md section 7 is a manual quarterly checklist; nothing is scheduled and no run history is compared."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 212
+        state: MERGED
+        merge_commit: "152c0ea9ce6e30a652395c33bd3a830a55750c18"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+    non_claims:
+      - "Quarterly rule health review is a document, not a scheduled job."
+    review_trigger: "Any change to the enforcement-level schema or to a mapped workflow job."
+  - rule_id: IMBOY-GOV-NEW-03
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "The PR template and the rule proposal template require value, scope and duplication fields for rule additions"
+        verdict: PASS
+        evidence: ".github/pull_request_template.md governance section; docs/reference/engineering/rule-proposal-template.md."
+      - item: "A registry change in a pull request declares the changed rule IDs and ships checker tests"
+        verdict: PASS
+        evidence: "check_governance_controls.py validate_change_approvals requires 'Rule IDs changed:'; test_governance_controls.py test_registry_change_requires_checker_tests_and_rule_ids."
+      - item: "The registry schema stores a rationale and a scope for every rule"
+        verdict: PASS
+        evidence: "check_rule_registry.py: rationale of at least 12 characters and a non-empty scope list; test_rule_requires_priority_scope_rationale."
+      - item: "A rule whose value cannot be distinguished from an existing gate is rejected"
+        verdict: NOT_RUN
+        evidence: "Only identical (source, title) pairs are rejected mechanically; semantic overlap is a prose checklist item."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 212
+        state: MERGED
+        merge_commit: "152c0ea9ce6e30a652395c33bd3a830a55750c18"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+    non_claims:
+      - "Semantic overlap between two rules is left to reviewer judgement."
+    review_trigger: "Any new rule ID or change to the rule proposal template."
+  - rule_id: IMBOY-GOV-NEW-04
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: VERIFIED
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "Registry tests validate the referenced checker, workflow and job"
+        verdict: PASS
+        evidence: "test_rule_registry.py: test_missing_workflow_job_and_command_are_reported, test_evidence_workflow_path_cannot_escape_workflow_directory, test_local_ci_blocking_workflow_requires_job_mapping, test_missing_bun_script_is_reported."
+      - item: "Checker tests prove both rejection and acceptance"
+        verdict: PASS
+        evidence: "test_valid_registry_passes plus the negative tests for missing job, missing command, escaping evidence path and missing bun script."
+      - item: "A review checklist verifies semantic behaviour, and a registry change cannot land without its checker tests"
+        verdict: PASS
+        evidence: "rule-proposal-template.md review checklist; check_governance_controls.py enforces that an automated normative source change ships checker and tests in the same pull request."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 212
+        state: MERGED
+        merge_commit: "152c0ea9ce6e30a652395c33bd3a830a55750c18"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+    non_claims:
+      - "The checklist is manual; the machine check proves that files and entry points exist, not that the checker is semantically equivalent to the rule."
+    review_trigger: "Any change to check_governance_controls.py or the rule proposal template."
+  - rule_id: IMBOY-GOV-NEW-05
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "An active exception needs an owner, a reason, an exact scope and a review date or objective trigger"
+        verdict: PASS
+        evidence: "check_rule_registry.py validate_exceptions (ten-column row, complete fields, trigger grammar)."
+      - item: "Broad repository-wide exception scopes are rejected"
+        verdict: PASS
+        evidence: "test_rule_registry.py broad-scope negative test; validate_exceptions scope blacklist."
+      - item: "Expired review dates are rejected"
+        verdict: PASS
+        evidence: "test_rule_registry.py expired-date negative test; validate_exceptions date check."
+      - item: "A missing owner or a missing reason is rejected by a dedicated negative test"
+        verdict: NOT_RUN
+        evidence: "The 'active exception has incomplete fields' branch has no dedicated test."
+      - item: "No unmigrated exception exists while the gate is blocking"
+        verdict: PASS
+        evidence: "docs/reference/engineering/convention-exceptions.md holds only the all-placeholder row on the candidate, so there is no exception outside the schema."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 212
+        state: MERGED
+        merge_commit: "152c0ea9ce6e30a652395c33bd3a830a55750c18"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+    non_claims:
+      - "This records the state of the exception ledger on the candidate, not the history of the audit that preceded the gate."
+    review_trigger: "Any new row in convention-exceptions.md or change to the exception schema."
+  - rule_id: IMBOY-GOV-NEW-06
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "A static workflow audit catches continue-on-error, false conditions and success fallbacks in mapped gate jobs"
+        verdict: PASS
+        evidence: "check_governance_controls.py audit_workflow_bypasses and audit_gitcode_workflow; test_governance_controls.py: test_required_job_continue_on_error_is_rejected, test_required_step_false_condition_is_rejected, test_mandatory_command_success_fallback_is_rejected."
+      - item: "A missing required job and a missing event payload fail closed"
+        verdict: PASS
+        evidence: "test_governance_controls.py test_local_blocking_workflow_requires_explicit_job_mapping and test_missing_pull_request_event_payload_fails_closed."
+      - item: "The Flutter and Admin repositories run their own adapters of the same audit"
+        verdict: PASS
+        evidence: "imboyapp quality.yml governance-assurance; imboyadmin quality.yml governance-adapter and governance-assurance.yml (imboy-flutter#137, imboy-admin-frontend#191 and #192)."
+      - item: "Fixtures cover skipped, cancelled, timed-out and incomplete gate outcomes"
+        verdict: NOT_RUN
+        evidence: "No fixture or check-run conclusion logic exists for these outcomes."
+      - item: "A synthetic negative workflow proves that required-check aggregation fails closed"
+        verdict: NOT_RUN
+        evidence: "No required-check aggregation mechanism or synthetic workflow exists."
+      - item: "Branch protection required-check configuration is exported and compared with the registry"
+        verdict: NOT_RUN
+        evidence: "No exporter or comparator exists; the backend main branch has no branch protection configured."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 210
+        state: MERGED
+        merge_commit: "afda50a287293af206c7c6edbdd9e1e89cfe918d"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+      - repo: imboy-pub/imboy
+        number: 220
+        state: MERGED
+        merge_commit: "355171f3bd4b12ac8931e1683057ea93da0a9d59"
+      - repo: imboy-pub/imboy
+        number: 233
+        state: MERGED
+        merge_commit: "d7da46f8af441749249ecb123790bf7a3b00ccb0"
+      - repo: imboy-pub/imboy-flutter
+        number: 137
+        state: MERGED
+        merge_commit: "603f67d81f63c0f5fe16146c9bf6b0b832bc3dbe"
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 191
+        state: MERGED
+        merge_commit: "6f8f5e30d4d04fc7dc752e281da2552a4aeee952"
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 192
+        state: MERGED
+        merge_commit: "eb5d635e6de671aac35e87fc9ccaf09aa06a2c5a"
+    non_claims:
+      - "A job that is skipped, cancelled or incomplete is not judged by any checker."
+      - "Required checks are not enforced by branch protection; the governance gate is a workflow, not a protection rule."
+    review_trigger: "Any change to a mapped gate workflow or to branch protection."
+  - rule_id: IMBOY-GOV-NEW-07
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "Deleted tests, removed assertions and skip-marker changes need a maintainer label and a recorded rationale"
+        verdict: PASS
+        evidence: "check_governance_controls.py validate_change_approvals and removed_test_assertions; test_governance_controls.py: test_deleted_test_requires_maintainer_approval_and_rationale, test_removing_test_assertion_requires_assurance_review, test_removed_skip_marker_is_detected_as_test_assurance_change."
+      - item: "Coverage configuration changes need maintainer approval and a recorded rationale"
+        verdict: PASS
+        evidence: "check_governance_controls.py is_coverage_config; test_governance_controls.py test_coverage_config_change_requires_review_label."
+      - item: "A coverage gate records baseline and threshold and blocks unapproved decreases"
+        verdict: NOT_RUN
+        evidence: "No coverage threshold gate exists; rule-governance.md NEW-07 states that thresholds are deferred to a separate effort."
+      - item: "A test quarantine registry is machine-validated"
+        verdict: NOT_RUN
+        evidence: "No quarantine registry or validator exists."
+      - item: "Negative tests prove that threshold reduction and expired quarantine are rejected"
+        verdict: NOT_RUN
+        evidence: "Both depend on the two mechanisms above."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 210
+        state: MERGED
+        merge_commit: "afda50a287293af206c7c6edbdd9e1e89cfe918d"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+      - repo: imboy-pub/imboy
+        number: 220
+        state: MERGED
+        merge_commit: "355171f3bd4b12ac8931e1683057ea93da0a9d59"
+      - repo: imboy-pub/imboy
+        number: 233
+        state: MERGED
+        merge_commit: "d7da46f8af441749249ecb123790bf7a3b00ccb0"
+      - repo: imboy-pub/imboy-flutter
+        number: 137
+        state: MERGED
+        merge_commit: "603f67d81f63c0f5fe16146c9bf6b0b832bc3dbe"
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 191
+        state: MERGED
+        merge_commit: "6f8f5e30d4d04fc7dc752e281da2552a4aeee952"
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 192
+        state: MERGED
+        merge_commit: "eb5d635e6de671aac35e87fc9ccaf09aa06a2c5a"
+    non_claims:
+      - "Coverage thresholds are not enforced in any of the three repositories."
+      - "Test quarantine has no registry, so expiry cannot fail."
+    review_trigger: "Any change to coverage configuration, or the introduction of a coverage threshold gate."
+  - rule_id: IMBOY-GOV-NEW-08
+    package: GOV-V2
+    issue: imboy-pub/imboy#186
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "A baseline update needs a maintainer label, a change record and exact before and after blob SHAs"
+        verdict: PASS
+        evidence: "check_governance_controls.py validate_baseline_record; test_governance_controls.py: test_baseline_record_must_cover_exact_changed_files, test_baseline_record_requires_real_before_and_after_blob_shas, test_baseline_record_rejects_impossible_head_commit_self_reference."
+      - item: "The dialyzer baseline updater emits a machine-readable summary and fails on an incomplete scan"
+        verdict: PASS
+        evidence: "scripts/checks/general/check_dialyzer_baseline.sh DIALYZER_RESULT lines; test/scripts/imboy/dialyzer_nightly_test.sh truncated-log guard."
+      - item: "Every baseline updater has a dry-run or diff mode and a machine-readable summary"
+        verdict: NOT_RUN
+        evidence: ".gitleaksignore and .qa/known-failures.yaml are maintained by hand; no updater or dry-run exists for them."
+      - item: "Negative tests cover increased debt and toolchain drift"
+        verdict: NOT_RUN
+        evidence: "Only missing evidence, incomplete scan and head self-reference are covered."
+      - item: "A protected review policy applies to baseline files"
+        verdict: NOT_RUN
+        evidence: ".github/CODEOWNERS covers them only through its default owner rule, and the backend main branch has no branch protection that would require that review; the approval label gate is the enforced control."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 197
+        state: MERGED
+        merge_commit: "0edca01867b992f36518f9bc291dadd8d752c0a9"
+      - repo: imboy-pub/imboy
+        number: 210
+        state: MERGED
+        merge_commit: "afda50a287293af206c7c6edbdd9e1e89cfe918d"
+      - repo: imboy-pub/imboy
+        number: 215
+        state: MERGED
+        merge_commit: "f0e1e744183ccbb898df683de7b382edf974bf6e"
+      - repo: imboy-pub/imboy
+        number: 220
+        state: MERGED
+        merge_commit: "355171f3bd4b12ac8931e1683057ea93da0a9d59"
+      - repo: imboy-pub/imboy
+        number: 233
+        state: MERGED
+        merge_commit: "d7da46f8af441749249ecb123790bf7a3b00ccb0"
+      - repo: imboy-pub/imboy-flutter
+        number: 137
+        state: MERGED
+        merge_commit: "603f67d81f63c0f5fe16146c9bf6b0b832bc3dbe"
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 191
+        state: MERGED
+        merge_commit: "6f8f5e30d4d04fc7dc752e281da2552a4aeee952"
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 192
+        state: MERGED
+        merge_commit: "eb5d635e6de671aac35e87fc9ccaf09aa06a2c5a"
+    non_claims:
+      - "Two hand-maintained baselines have no updater and therefore no dry-run or summary."
+    review_trigger: "Any change to a managed baseline file or to check_governance_controls.py."
+  - rule_id: IMBOY-GOV-NEW-09
+    package: GOV-V2
+    issue: imboy-pub/imboy#250
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "The change-impact map is machine-readable and its invariants are gated"
+        verdict: PASS
+        evidence: "docs/reference/engineering/api-contract-impact-map.yml; contract-gate.yml api-contract runs contract_impact.py map-check; test_contract_impact.py (19 tests)."
+      - item: "Positive and negative compatibility fixtures cover old and new producer-consumer combinations"
+        verdict: PASS
+        evidence: "scripts/checks/contracts/contract_compat.py; test_contract_compat.py (39 tests) including test_positive_and_negative_fixtures_are_both_present, test_stale_backend_sha_blocks and test_exact_sha_family_without_a_linked_candidate_is_blocked."
+      - item: "Required impacted checks are visible on the originating pull request, or an exact-SHA receipt stands in for a consumer that is not built"
+        verdict: PASS
+        evidence: "contract-gate.yml api-contract NEW-09 plan step; verify_flutter_contract_evidence.py (13 tests) and verify_admin_contract_evidence.py (10 tests) reject wrong SHAs, wrong trees, dirty checkouts and failed, skipped or incomplete jobs."
+      - item: "Missing, stale, failed or skipped evidence blocks the gate"
+        verdict: PASS
+        evidence: "test_contract_compat.py test_stale_backend_sha_blocks, test_ambiguous_candidate_links_fail_closed; test_verify_admin_contract_evidence.py test_rejects_failed_or_skipped_admin_job; test_verify_flutter_contract_evidence.py test_rejects_failed_or_skipped_required_jobs."
+      - item: "An independent review confirms there is no duplicate gate framework and no false PASS path"
+        verdict: NOT_RUN
+        evidence: "No review by a second person is recorded on #279, #282 or #285. The author's own review and the pull request drills do not satisfy this item."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 279
+        state: MERGED
+        merge_commit: "af2e46d067dd7f7873457e2eb90c0cd4931e5636"
+      - repo: imboy-pub/imboy
+        number: 282
+        state: MERGED
+        merge_commit: "e9d0858db370141142cbad3f18e74da68a6a774f"
+      - repo: imboy-pub/imboy
+        number: 285
+        state: MERGED
+        merge_commit: "7e50593491e359eb43ec85922aab31c677476f56"
+    non_claims:
+      - "The three slices were reviewed by their author only."
+    review_trigger: "Any change to the impact map, the contract gate workflow or a consumer evidence receipt format."
+  - rule_id: IMBOY-GOV-NEW-10
+    package: GOV-V2
+    issue: imboy-pub/imboy#216
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "An inventory of generated file families and their source-of-truth pairs exists"
+        verdict: PASS
+        evidence: "docs/reference/engineering/generated-code-provenance.yml: 12 families; generated_code_provenance.py check (fail-closed)."
+      - item: "Generator versions are pinned or recorded and re-read from the pinning repository"
+        verdict: PASS
+        evidence: "generated_code_provenance.py pins: 12 of 12 OK with the sibling repositories at main."
+      - item: "Tests prove that a deliberate generated-output mutation is detected"
+        verdict: PASS
+        evidence: "test_generated_code_provenance.py (39 tests); drill on a temporary clone: a hand-edited contract is BLOCKED, the same edit with NEW-10-EMERGENCY is ACKNOWLEDGED, a regenerated output after a generator change is OK."
+      - item: "Eight of the twelve families have a CI drift check"
+        verdict: PASS
+        evidence: "Families carrying a ci key in the inventory: API contract JSON, backend, Flutter and Admin product feature artifacts, Flutter protobuf, error code, slang i18n and SQLite migration SQL."
+      - item: "Every inventoried family has a CI drift check"
+        verdict: NOT_RUN
+        evidence: "flutter-build-runner-dart: 63 committed riverpod part files disagree with the locked generator (riverpod_generator 4.0.10). admin-third-party-licenses: bun run licenses:check is wired into no workflow. backend-vendor-throttle and flutter-envied-config are inventory-only by declaration."
+      - item: "Drift checks are added inside the Flutter and Admin repositories"
+        verdict: NOT_RUN
+        evidence: "This slice only reads those repositories from the backend gate."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 291
+        state: MERGED
+        merge_commit: "100baa2849e58a7e80328b9770571bdc4281cb60"
+    non_claims:
+      - "The committed riverpod output and the locked generator are not reconciled."
+      - "Admin license drift is inventoried but not checked."
+    review_trigger: "Any new generated family, generator version bump or removal of a CI drift check."
+  - rule_id: IMBOY-GOV-NEW-11
+    package: GOV-V2
+    issue: imboy-pub/imboy#216
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "The license policy is explicit and supports approved, review-required and prohibited classes"
+        verdict: PASS
+        evidence: "docs/reference/engineering/license-policy.yml; check_license_policy.py policy (fail-closed)."
+      - item: "The license inventory check is deterministic and blocks unknown or unapproved licenses"
+        verdict: PASS
+        evidence: "backend-ci.yml compile step 'Check dependency licenses against the policy (NEW-11)' runs evaluate on the real dependency tree; 53 dependencies: ok=50 review=1 exception=1 review_unknown=1 blocked=0. Mutation probes on the real inventory: a new unknown license, a prohibited runtime license, a prohibited test-scope license without exception and an unclassified license each exit 1; a stale baseline entry exits 2."
+      - item: "Review metadata is recorded in a machine-readable inventory"
+        verdict: PASS
+        evidence: "Exceptions in license-policy.yml; docs/reference/engineering/license-unknown-baseline.yml."
+      - item: "No dependency is accepted because a scanner reports no vulnerability"
+        verdict: PASS
+        evidence: "The policy decides on license and scope only; security-scan.yml and sbom-diff.yml stay independent controls."
+      - item: "A pull request dependency-change summary is generated from the lockfile diff"
+        verdict: NOT_RUN
+        evidence: "No dependency-review step exists."
+      - item: "Per-pull-request review metadata states purpose, maintenance health and size impact"
+        verdict: NOT_RUN
+        evidence: "Not recorded anywhere."
+      - item: "The policy covers Flutter and Admin dependencies"
+        verdict: NOT_RUN
+        evidence: "Only backend Erlang dependencies are evaluated."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 292
+        state: MERGED
+        merge_commit: "56167a440639d37307c02da3b88c2c1667a09141"
+    non_claims:
+      - "Flutter transitive and Admin npm dependencies are not license-checked."
+      - "The license classes are engineering decisions, not legal ones."
+      - "simple_captcha is a runtime dependency with no license text; it sits in the unknown baseline."
+    review_trigger: "Any dependency change, new license class or new exception."
+  - rule_id: IMBOY-GOV-NEW-12
+    package: GOV-V2
+    issue: imboy-pub/imboy#216
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "A versioned validation-entrypoint manifest exists for the backend repository"
+        verdict: PASS
+        evidence: "docs/reference/engineering/validation-entrypoints.yml schema_version 1: 23 entrypoints with prerequisites, toolchain, resource class, isolation, concurrency, cleanup and evidence outputs."
+      - item: "CI validates that every declared command exists and runs where the manifest says"
+        verdict: PASS
+        evidence: "check_validation_entrypoints.py check in quality.yml scripts-registry: script presence and scripts registry membership, make target presence, bidirectional ci_mapping."
+      - item: "An unknown CI command is rejected unless it is declared or ratcheted with a reason"
+        verdict: PASS
+        evidence: "unmapped_ci_commands ratchet; after #291 and #292 merged, the checker reported exactly the six commands they had added."
+      - item: "Negative tests reject unsafe resource concurrency declarations"
+        verdict: PASS
+        evidence: "test/scripts/imboy/test_check_validation_entrypoints.py (26 tests), validate_concurrency."
+      - item: "An agent evidence record cannot claim a canonical gate with a weaker command"
+        verdict: PASS
+        evidence: "check_validation_entrypoints.py record: a PASS record must cite a declared entrypoint_id whose canonical command equals the recorded command."
+      - item: "Manifests exist for the Flutter and Admin repositories"
+        verdict: NOT_RUN
+        evidence: "Only the backend repository has a manifest."
+      - item: "Agent task plans cite the manifest entrypoint and resource class"
+        verdict: NOT_RUN
+        evidence: "No check or convention enforces this; record validates a record only when one is produced."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 293
+        state: MERGED
+        merge_commit: "03e97a5c4b6b693eb239eafcd0c64720337c7e61"
+    non_claims:
+      - "Resource classes were read from workflows and scripts, not measured on a runner."
+      - "The ratchet lists 103 CI commands whose resources are not described."
+    review_trigger: "Any new CI command, workflow job or change to the manifest schema."
+  - rule_id: IMBOY-BE-V2-01
+    package: BE-CORE-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Normal start and stop, and the child restart policy, are tested"
+        verdict: PASS
+        evidence: "test/lib/be01_supervision_lifecycle_tests.erl: real_msg_store_sup_children_restart_policy_test_, transient_child_normal_exit_is_not_restarted_test_, permanent_child_normal_exit_is_restarted_test_; backend-ci.yml compile and debian-core via scripts/ci/core-eunit.sh (every pull request)"
+      - item: "Abnormal exit and restart intensity are tested on both sides of the limit"
+        verdict: PASS
+        evidence: "be01_supervision_lifecycle_tests.erl: restart_intensity_exceeded_sup_gives_up_test_, restart_intensity_within_limit_sup_survives_test_."
+      - item: "Terminate, cleanup and resource release are tested without asserting terminate/2 after a brutal kill"
+        verdict: PASS
+        evidence: "test/lib/be01_supervision_shutdown_tests.erl: normal_shutdown_releases_resources_test_, brutal_kill_releases_owned_ets_test_."
+      - item: "State recovery or explicit state loss after a restart is tested"
+        verdict: PASS
+        evidence: "be01_supervision_shutdown_tests.erl: child_restart_declares_state_loss_test_."
+      - item: "Shutdown timeout and in-flight work behaviour are tested"
+        verdict: PASS
+        evidence: "be01_supervision_shutdown_tests.erl: shutdown_timeout_kills_stalling_child_test_, shutdown_aborts_in_flight_work_test_."
+      - item: "Duplicate registration, duplicate worker start and an unavailable dependency are tested"
+        verdict: PASS
+        evidence: "be01_supervision_lifecycle_tests.erl: duplicate_sup_start_is_rejected_test_, duplicate_child_start_is_rejected_test_, dependency_unavailable_child_start_is_rejected_test_, msg_store_sup_dependency_failure_rejects_start_test_."
+      - item: "The matrix spans every production OTP child, or each uncovered child is declared out of scope"
+        verdict: NOT_RUN
+        evidence: "Production children that need PostgreSQL or the application environment are exercised only through representative real supervisors with synthetic children; the real-node SIGTERM anchor test/lib/imboy_real_lifecycle_tests.erl stays env-gated (docs/engineering/be-core-risk-to-test-map.md)."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 280
+        state: MERGED
+        merge_commit: "9a6548ea4e70be40a3181766b5f435714894fa06"
+      - repo: imboy-pub/imboy
+        number: 288
+        state: MERGED
+        merge_commit: "2fc08f6930adb47b57d8d69961f037e5aa57322e"
+    non_claims:
+      - "Supervision semantics are proven on imboy_plugin_generic_sup and msg_store_sup, not on every production child."
+      - "No real-node SIGTERM lifecycle test runs in CI."
+    review_trigger: "Any new OTP worker or supervisor under src/, or a change to the supervision tree."
+  - rule_id: IMBOY-BE-V2-02
+    package: BE-MSG-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: BLOCKED
+    evidence_tier: real_wal
+    acceptance:
+      - item: "Each of the four contracts defines identity, acceptance point, acknowledgement, ordering, retry, persistence, authorization, unknown outcome, recovery and telemetry"
+        verdict: PASS
+        evidence: "docs/reference/engineering/message-reliability-contracts.yml for MSG-C2C, MSG-C2G, MSG-S2C and MSG-C2S."
+      - item: "A named workflow job, separate from the generic unit-test pass, validates the contracts and the assertion-to-test manifest"
+        verdict: PASS
+        evidence: "quality.yml message-reliability-contracts runs check_message_reliability_contracts.py; test/scripts/test_message_reliability_contracts.py."
+      - item: "Journal acceptance, duplicate append, crash-after-commit and replay cases for MSG-C2C run against real PostgreSQL and Journal on every pull request"
+        verdict: PASS
+        evidence: "backend-ci.yml e2ee-verify: test/repo/msg_journal_c2c_worker_pg_tests.erl journal_worker_archive_replay_test_, test/repo/msg_journal_projector_recovery_pg_tests.erl crash_after_pg_commit_test_."
+      - item: "Blocked runtime acceptance is reported as BLOCKED, never as PASS, and historical receipts are candidate-bound"
+        verdict: PASS
+        evidence: "message-reliability-contracts.yml carries runtime.status and blocked_reasons per contract and an evidence_rule that rejects receipts bound to another commit; the quality job uploads the status with its artifact."
+      - item: "Every contract assertion in the manifest is executed against real PostgreSQL, Journal or cluster infrastructure for the current candidate"
+        verdict: BLOCKED
+        evidence: "runtime.status is BLOCKED for all four directions: the C2C receipt is bound to an older commit and F-M10-01 is open; no current-candidate outage drill covers C2G; external-work evidence for C2S has no reachable path; the complete durable S2C inventory is unproven."
+      - item: "The ten-case fault matrix is executable per contract, including concurrent ordering, storage recovery and multi-node"
+        verdict: BLOCKED
+        evidence: "Concurrent-send ordering, multi-node and per-contract storage recovery drills are not in CI; the outage harnesses test/acceptance/delivery/c2c_pg_outage.py and s2c/run-pg.sh are manual."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 255
+        state: MERGED
+        merge_commit: "44c5df68e07a292fa0b9750b4e4b90b0a8a465e9"
+      - repo: imboy-pub/imboy
+        number: 278
+        state: MERGED
+        merge_commit: "62f6d733d1642a035df070546f848f3d04af87e4"
+    non_claims:
+      - "Runtime acceptance of the four contracts is BLOCKED in the manifest for the current candidate."
+      - "No single job runs the whole mapped suite against real Journal or cluster infrastructure."
+    review_trigger: "A new candidate for the unified window, a Journal contract change, or a change to the manifest."
+  - rule_id: IMBOY-BE-V2-03
+    package: BE-MSG-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: NOT_RUN
+    evidence_tier: review
+    acceptance:
+      - item: "A state graph with legal transitions is defined per message, delivery and action state"
+        verdict: NOT_RUN
+        evidence: "No state graph definition was found under src/ or docs/."
+      - item: "Every legal transition, rejected illegal transition, duplicate transition, timeout and recovery is tested"
+        verdict: NOT_RUN
+        evidence: "Journal tests cover duplicate acceptance (test/msg_journal_c2c_action_tests.erl duplicate_append_confirms_with_same_shape_test_) and crash-after-commit recovery, but no suite asserts an illegal or duplicate state transition. test/msg_ack_logic_SUITE.erl and test/msg_delivery_SUITE.erl are executed by no workflow."
+      - item: "Persisted state and externally observable effects are asserted per transition"
+        verdict: NOT_RUN
+        evidence: "No per-transition persisted-state matrix exists."
+      - item: "C2C, C2G, S2C and C2S state machines are kept separate"
+        verdict: NOT_RUN
+        evidence: "Separate test modules exist per direction, none of them a state-machine suite."
+    pull_requests: []
+    non_claims:
+      - "No state-machine suite is registered for this rule."
+    review_trigger: "Any change to message, delivery or action state handling, or the delivery of a state graph definition."
+  - rule_id: IMBOY-BE-V2-04
+    package: BE-CORE-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: real_wal
+    acceptance:
+      - item: "Authorization-dependent operations fail closed when authority or a valid bounded lease is unavailable"
+        verdict: PASS
+        evidence: "test/logic/msg_journal_auth_lease_tests.erl and the journal_backend_down rows of test/api/be06_authorization_negative_matrix_tests.erl; backend-ci.yml compile and debian-core via scripts/ci/core-eunit.sh (every pull request)"
+      - item: "A failed database write aborts before business cache invalidation"
+        verdict: PASS
+        evidence: "test/ds/cache_authority_error_tests.erl (11 cases). Verified by a local run on 2026-12-14 and by a mutation drill: a logic layer that invalidates before checking the write result fails three cases. Per pull request since #294."
+      - item: "Read paths do not treat a database error as authoritative"
+        verdict: PASS
+        evidence: "test/api/qr_login_pg_failure_tests.erl pg_failure_contract_test_ (per pull request); test/repo/conversation_tx_read_failure_tests.erl transaction_read_failure_test_ runs in nightly.yml full-eunit only (not on the pull-request path) and passed a local run on 2026-12-14 (11 cases); test/ds/cache_authority_error_tests.erl, whose conversation restore case injects the failure at the transaction seam, runs per pull request since #294 (11 cases in the same local run)."
+      - item: "Offline pull uses the WAL when PostgreSQL is unavailable"
+        verdict: PASS
+        evidence: "test/msg_journal_c2c_offline_tests.erl http_offline_uses_wal_when_pg_unavailable_test_ and the journal_unreachable and journal_timeout fail-closed cases of msg_journal_c2c_action_tests.erl; both modules run in nightly.yml full-eunit only (not on the pull-request path) and passed a local run on 2026-12-14 (4 and 20 cases)."
+      - item: "Journal recovery after a crash around the durable commit is tested on real PostgreSQL on every pull request"
+        verdict: PASS
+        evidence: "backend-ci.yml e2ee-verify: msg_journal_projector_recovery_pg_tests crash_after_pg_commit_test_, msg_journal_c2c_worker_pg_tests journal_worker_archive_replay_test_."
+      - item: "A per-capability matrix states which operations continue, degrade or fail closed when PostgreSQL is unavailable"
+        verdict: NOT_RUN
+        evidence: "The contract documents specify Journal paths; no capability-by-capability degradation matrix exists."
+      - item: "Outage duration, bounded queues, backpressure and reconciliation are tested in CI"
+        verdict: NOT_RUN
+        evidence: "Evidence comes only from manual stop-database drills bound to their own candidate commits (docs/engineering/pg30-status.json); no pull-request or nightly job runs them."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 280
+        state: MERGED
+        merge_commit: "9a6548ea4e70be40a3181766b5f435714894fa06"
+      - repo: imboy-pub/imboy
+        number: 294
+        state: MERGED
+        merge_commit: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    non_claims:
+      - "Real-stop outage evidence is candidate-bound and is not repeated on the current main head."
+      - "Several degraded-behaviour tests run only in the nightly track, which produced no result between 2026-12-11 and #290."
+    review_trigger: "A new candidate for the unified window, or any change to a fail-closed or degraded path."
+  - rule_id: IMBOY-BE-V2-05
+    package: BE-CORE-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "A test starts a separate node and proves cross-node execution"
+        verdict: PASS
+        evidence: "test/lib/imboy_cluster_tests.erl distribution_fragmented_payload_rpc_roundtrip_test_ (peer:start_link and a 2 MiB erpc round trip); backend-ci.yml compile and debian-core via scripts/ci/core-eunit.sh (every pull request)."
+      - item: "Cross-node routing, duplicate suppression, ordering scope, ownership failover, membership change and partition behaviour are tested in this repository"
+        verdict: NOT_RUN
+        evidence: "No test under test/ covers these behaviours; the strongest quorum evidence lives in imboy-journal and is FINAL_PENDING."
+      - item: "Single-node features declare their scope and are not described as cluster-safe"
+        verdict: NOT_RUN
+        evidence: "No declaration mechanism was found."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 280
+        state: MERGED
+        merge_commit: "9a6548ea4e70be40a3181766b5f435714894fa06"
+    non_claims:
+      - "Distribution transport is proven; multi-node message behaviour is not."
+      - "The two-node test did not connect on the audit laptop; its passing evidence is the CI run."
+    review_trigger: "Any feature that claims cluster support, or a change to imboy_cluster."
+  - rule_id: IMBOY-BE-V2-06
+    package: BE-CORE-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Missing identity, expired, malformed and revoked credentials deny sensitive operations"
+        verdict: PASS
+        evidence: "test/api/be06_authorization_negative_matrix_tests.erl matrix (25 rows: missing identity, expired 705, malformed 706, wrong purpose, device or session revoked); backend-ci.yml compile and debian-core via scripts/ci/core-eunit.sh (every pull request)"
+      - item: "An authorization backend failure denies sensitive operations"
+        verdict: PASS
+        evidence: "The authority-backend-down and journal-backend-down rows of the same matrix."
+      - item: "HTTP and WebSocket entrypoints are both tested and a denied request causes no side effect"
+        verdict: PASS
+        evidence: "Five entrypoints in the matrix (HTTP auth middleware, WS handshake, WS journal action, WS C2G logic, E2EE membership); every row asserts zero calls to the write functions."
+      - item: "A member generation mismatch is denied for WebSocket journal actions"
+        verdict: PASS
+        evidence: "The member_generation_mismatch row of the ws_journal_action group."
+      - item: "A malformed scope is denied"
+        verdict: NOT_RUN
+        evidence: "The matrix has no malformed-scope row."
+      - item: "A tenant or organization mismatch is denied for every tenant-scoped entrypoint"
+        verdict: NOT_RUN
+        evidence: "Covered only through the E2EE membership analogue."
+      - item: "A policy or permission version mismatch is denied for HTTP entrypoints"
+        verdict: NOT_RUN
+        evidence: "Only the member-generation analogue is asserted."
+      - item: "The Admin and enterprise credential chains are covered by the negative matrix"
+        verdict: NOT_RUN
+        evidence: "adm_auth_middleware and enterprise_internal_middleware rely on their own suites."
+      - item: "Any fail-open behaviour is an explicit, narrowly scoped decision"
+        verdict: NOT_RUN
+        evidence: "No decision record or test was found."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 280
+        state: MERGED
+        merge_commit: "9a6548ea4e70be40a3181766b5f435714894fa06"
+      - repo: imboy-pub/imboy
+        number: 288
+        state: MERGED
+        merge_commit: "2fc08f6930adb47b57d8d69961f037e5aa57322e"
+    non_claims:
+      - "The matrix covers five entrypoints; malformed scope and tenant mismatch are not rows."
+    review_trigger: "Any new sensitive entrypoint, middleware or authorization check."
+  - rule_id: IMBOY-BE-V2-07
+    package: BE-CORE-RELIABILITY
+    issue: imboy-pub/imboy#188
+    candidate:
+      imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
+    verdict: PARTIAL
+    evidence_tier: ci_gate
+    acceptance:
+      - item: "Migrations apply to head on real PostgreSQL in CI"
+        verdict: PASS
+        evidence: "scripts/ops/migration/drill_migrate.escript up in backend-ci.yml e2ee-verify and in the nightly jobs."
+      - item: "A clean install on the real image is drilled"
+        verdict: PASS
+        evidence: "test/scripts/imboy/pg18_init_gate.sh in nightly.yml full-eunit: three empty clusters and a restart."
+      - item: "Migration files are paired, named and contiguous (static gate on every pull request)"
+        verdict: PASS
+        evidence: "quality.yml migrations runs scripts/checks/operations/check_migrations.sh."
+      - item: "Repeated application (idempotency) and interrupted-transaction cleanup are tested on real PostgreSQL in CI"
+        verdict: NOT_RUN
+        evidence: "test/imboy_quality_ct03_migration_SUITE.erl covers both but is run only by the local scripts/quality.escript; no workflow executes it."
+      - item: "A supported upgrade from an older schema version is tested"
+        verdict: NOT_RUN
+        evidence: "CI applies the chain to head on an empty database; no historical-version traversal is tested."
+      - item: "Lock contention and post-failure recovery are tested"
+        verdict: NOT_RUN
+        evidence: "Not tested anywhere visible to CI."
+      - item: "A down migration is tested where reversal is safe"
+        verdict: NOT_RUN
+        evidence: "drill_migrate.escript implements down but no workflow or test invokes it."
+      - item: "Irreversible or data-loss migrations carry an explicit marker, backup plan, preflight invariant and recovery rehearsal"
+        verdict: NOT_RUN
+        evidence: "check_migrations.sh checks naming and pairing only; no marker or rehearsal exists."
+    pull_requests:
+      - repo: imboy-pub/imboy
+        number: 280
+        state: MERGED
+        merge_commit: "9a6548ea4e70be40a3181766b5f435714894fa06"
+    non_claims:
+      - "Upgrade, lock, interruption and down-migration behaviour is untested in CI."
+    review_trigger: "Any new migration, a change to the migration runner or to check_migrations.sh."
+  - rule_id: IMBOY-APP-V2-01
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Runtime tests prove resource release for timer, stream subscription, controller and notifier providers"
+        verdict: PASS
+        evidence: "test/unit_test/tooling/riverpod_runtime_resource_release_test.dart (3 tests) and riverpod_runtime_resource_release_matrix_test.dart (3 tests); quality.yml flutter-analyze step 'Riverpod runtime resource release tests'."
+      - item: "Dispose and cancel are asserted and late writes after disposal do not reach the provider"
+        verdict: PASS
+        evidence: "The matrix test asserts that a late bus event, a late state write and a late invalidateSelf do not reach a disposed provider."
+      - item: "The Riverpod lifecycle analyzer and its fingerprint ratchet are enforced"
+        verdict: PASS
+        evidence: "tool/check_riverpod_lifecycle.dart with scripts/quality/riverpod_lifecycle_baseline.txt; quality.yml flutter-analyze step 'Riverpod lifecycle ratchet'."
+      - item: "Sockets and database handles held by providers have runtime release tests"
+        verdict: NOT_RUN
+        evidence: "Socket teardown is exercised only indirectly through WebSocketService; no provider-held database handle is tested."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 150
+        state: MERGED
+        merge_commit: "ac8fb67f19b26ff409147e466b954b75607da9fb"
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "Resource release is proven for four provider families, not for every resource-bearing provider."
+    review_trigger: "Any new provider that holds a socket, database handle or subscription."
+  - rule_id: IMBOY-APP-V2-02
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: VERIFIED
+    evidence_tier: unit
+    acceptance:
+      - item: "Reconnect does not duplicate listeners, schedules or parallel sessions"
+        verdict: PASS
+        evidence: "test/unit_test/service/websocket_reconnect_idempotency_test.dart: five repeated disconnect and reconnect cycles keep exactly one connection, one schedule and one listener per cycle; quality.yml messaging-reliability-gate."
+      - item: "Disconnect and reconnect, auth refresh, account switch, stale callback, pending ACK and in-flight retry are tested"
+        verdict: PASS
+        evidence: "test/unit_test/service/websocket_reconnect_idempotency_test.dart; component/http/auth_session_race_test.dart (13 tests); component/http/account_switch_push_test.dart; websocket_send_session_test.dart stale-session and pending-ACK cases; message_s2c_dedup_test.dart."
+      - item: "Exactly one logical subscription and one logical side effect remain after repeated reconnect attempts"
+        verdict: PASS
+        evidence: "test/unit_test/service/websocket_reconnect_idempotency_test.dart: one listener fire and one status transition per cycle, one outbound frame per event after six init calls."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "Host-level tests against a loopback WebSocket server; no real-device or flaky-network evidence is claimed."
+    review_trigger: "Any change to the WebSocket service, reconnect strategy or send session."
+  - rule_id: IMBOY-APP-V2-03
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: VERIFIED
+    evidence_tier: unit
+    acceptance:
+      - item: "The typed migration manifest is the single source and the generated SQL passes a drift check"
+        verdict: PASS
+        evidence: "scripts/run_sqlite_migration_gate.sh runs dart run tool/generate_sqlite_migrations.dart --check; quality.yml sqlite-migration-gate."
+      - item: "Old-version snapshot upgrade, fresh install, data preservation and reopen are tested"
+        verdict: PASS
+        evidence: "test/unit_test/integration/sqlite_migration_matrix_test.dart: upgrade matrix from versions 9, 16, 18, 25, 29 and 30 to 31 with zero data loss, fresh install, restart and idempotent reopen."
+      - item: "Failure rollback, an unwritable snapshot, a wrong key and a corrupt database fail closed"
+        verdict: PASS
+        evidence: "sqlite_migration_matrix_test.dart fault-injection rollback, unwritable snapshot, wrong key and corrupt-bytes-preserved cases."
+      - item: "Downgrade is tested where supported and rejected explicitly where unsupported"
+        verdict: PASS
+        evidence: "sqlite_migration_matrix_test.dart supported downgrade 31 to 30 and rejected missing edge with the database unchanged; db_downgrade_v10_to_v9_test.dart; db_multi_version_downgrade_test.dart."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "Real-device process-kill replay (integration_test/sqlite_migration/sqlite_migration_kill_replay_test.dart) is manual and executed by no workflow."
+    review_trigger: "Any new SQLite migration or change to the migration generator."
+  - rule_id: IMBOY-APP-V2-04
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "E2EE protocol tests run against the real vodozemac host library on every pull request"
+        verdict: PASS
+        evidence: "quality.yml e2ee-reliability-gate builds the vodozemac host FFI library and runs test/unit_test/service/e2ee/ (104 files, about 1145 tests)."
+      - item: "Key identity, session establishment, rotation, replay, revocation, backup and malformed ciphertext have tests"
+        verdict: PASS
+        evidence: "tofu_identity_pin_test.dart, trust_identity_signature_test.dart, c2g_outbound_session_test.dart, collect_keychain_rotation_test.dart, replay_counter_epoch_test.dart, group_revocation_semantics_test.dart, megolm_backup_section_test.dart, decrypt_error_taxonomy_test.dart."
+      - item: "Cryptographic correctness is separated from UI success"
+        verdict: PASS
+        evidence: "Protocol tests are headless; render acceptance is the separate device test integration_test/chat/c2c_e2ee_send_render_test.dart."
+      - item: "Real protocol interoperability across supported device and platform combinations runs in CI"
+        verdict: NOT_RUN
+        evidence: "integration_test/two_client (10 files, Android A-side and macOS B-side) is workflow_dispatch only on self-hosted devices and disabled in the test catalog."
+      - item: "Every capability in the E2EE coverage matrix has a passing test"
+        verdict: NOT_RUN
+        evidence: "TEST_COVERAGE_MATRIX.md marks Megolm session rotation, Safety Number, device-identity version monotonicity, PCS and the local downgrade warning as needing a real device."
+      - item: "A dedicated assertion excludes plaintext logging of E2EE material"
+        verdict: NOT_RUN
+        evidence: "Only the repository-wide gitleaks ratchet (baseline 22 existing findings) applies."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "Cross-device interoperability on real hardware is not evidenced in CI."
+    review_trigger: "Any change to the E2EE protocol layer, key storage or backup format."
+  - rule_id: IMBOY-APP-V2-05
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "URL revocation is fail-closed on the render path: no reuse after invalidation, a new URL after re revocation, cleared on account switch"
+        verdict: PASS
+        evidence: "test/unit_test/service/asset_url_revocation_test.dart; runs on every pull request through the ci.yml unit-test catalog."
+      - item: "URL expiry, refresh and endpoint (workspace domain) change are tested"
+        verdict: PASS
+        evidence: "asset_url_resolver_test.dart (TTL expiry refetch, expires_at) and the authDomain group of asset_url_revocation_test.dart."
+      - item: "A denied grant recovers after confirmation without losing the image"
+        verdict: PASS
+        evidence: "component/ui/chat_image_authorization_recovery_test.dart."
+      - item: "Token refresh and offline cache behaviour for attachment URLs are tested"
+        verdict: NOT_RUN
+        evidence: "No token-refresh-specific or offline-cache test was found."
+      - item: "The cache byte ownership policy is documented"
+        verdict: NOT_RUN
+        evidence: "No governing document was located; only the enforcing tests exist."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "Token refresh and offline cache behaviour for attachment URLs are not asserted."
+    review_trigger: "Any change to the asset URL resolver or the cached image provider."
+  - rule_id: IMBOY-APP-V2-06
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Loading, error, empty and permission states with retry are tested for the shared async view"
+        verdict: PASS
+        evidence: "component/ui/async_state_view_test.dart (8 widget tests); ci.yml unit-test catalog."
+      - item: "Stale async responses and account switches cannot overwrite current page state"
+        verdict: PASS
+        evidence: "page/channel/channel_edit_recovery_test.dart (11 widget tests): a late load cannot overwrite a draft, an old account's late response is not shown."
+      - item: "Web view failure and retry recovery are tested"
+        verdict: PASS
+        evidence: "component/web_view_recovery_test.dart (11 widget tests)."
+      - item: "Route re-entry and partial-state behaviour are tested for every critical screen"
+        verdict: NOT_RUN
+        evidence: "Covered per screen where a recovery test exists; no critical-screen inventory."
+      - item: "No unhandled async exception leaves an unrecoverable blank page, proven for the global handler"
+        verdict: NOT_RUN
+        evidence: "lib/run.dart installs runZonedGuarded and FlutterError.onError; no test asserts that the handler yields recoverable UI."
+      - item: "State preservation or discard on process death follows an explicit restoration contract"
+        verdict: NOT_RUN
+        evidence: "lib/ uses no RestorationMixin or restorationId."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "tool/uiux/recovery_contract_test.py is not evidence for this rule: it tests drill-interruption recovery of the plan tooling."
+    review_trigger: "Any new page or shared async view, or a change to lib/run.dart error handling."
+  - rule_id: IMBOY-APP-V2-07
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Non-text message semantics expose role, direction and label"
+        verdict: PASS
+        evidence: "page/chat/widget/message_semantics_test.dart (7 tests); ci.yml unit-test catalog."
+      - item: "Shared controls (send button, multi-select action bar, avatar button) expose semantics labels"
+        verdict: PASS
+        evidence: "chat_input_test.dart send-button semantics, message_multi_select_action_bar_test.dart, personal_shell_drawer_avatar_button_test.dart."
+      - item: "Keyboard and focus behaviour is tested for a critical workflow"
+        verdict: PASS
+        evidence: "page/chat/select_friend_page_keyboard_test.dart."
+      - item: "Semantics tests cover every critical screen and prove the chat page builders are wired"
+        verdict: NOT_RUN
+        evidence: "message_semantics_test.dart states that it cannot prove chat_page's four builders call it."
+      - item: "Tap target sizes are audited"
+        verdict: NOT_RUN
+        evidence: "No tap-target-size audit exists."
+      - item: "Accessibility automation uses a real accessibility bridge"
+        verdict: NOT_RUN
+        evidence: "Tests use Flutter ensureSemantics and getSemantics only; no OS-level accessibility bridge exists."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "No accessibility claim beyond Flutter's semantics tree is made."
+    review_trigger: "Any new shared control or critical screen."
+  - rule_id: IMBOY-APP-V2-08
+    package: APP-RELIABILITY
+    issue: imboy-pub/imboy#189
+    candidate:
+      imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "The cursor advances only after a durable local commit and never on invalid input"
+        verdict: PASS
+        evidence: "message_offline_cursor_test.dart; message_delivery_durability_test.dart; quality.yml messaging-reliability-gate."
+      - item: "Duplicate replay and a lost acknowledgement retry yield one object per message id"
+        verdict: PASS
+        evidence: "integration/offline_cursor_recovery_test.dart: a poison frame preserves the durable cursor, a lost ACK batch retries to one object per msg_id, a poison page never duplicates."
+      - item: "Pagination gaps and per-account cursor isolation are tested"
+        verdict: PASS
+        evidence: "message_offline_pagination_test.dart; per-environment and per-user cursor key isolation."
+      - item: "Outbox crash safety (no key reuse during retry, atomic inbox dedupe) is tested"
+        verdict: PASS
+        evidence: "service/e2ee/outbox_crash_recovery_test.dart."
+      - item: "A real process kill and restart replay runs in CI"
+        verdict: NOT_RUN
+        evidence: "integration_test/sqlite_migration/sqlite_migration_kill_replay_test.dart and scripts/run_kill_replay.sh are executed by no workflow."
+    pull_requests:
+      - repo: imboy-pub/imboy-flutter
+        number: 154
+        state: MERGED
+        merge_commit: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    non_claims:
+      - "Crash recovery is proven at host level with fault injection, not by killing a real process in CI."
+    review_trigger: "Any change to the outbox, the offline cursor or the SQLite schema."
+  - rule_id: IMBOY-ADMIN-MODULE-001
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "A new module must register its public entrypoints; a missing module or entry file fails the scan"
+        verdict: PASS
+        evidence: "scripts/module-boundary/{audit,check,verdict}.mts with manifest.json; module-boundary-check.test.ts '新增模块未在 manifest 声明' and '声明的公共入口文件不存在'; quality.yml react-lint step 'Module boundary gate (#177)'."
+      - item: "Same-module internal imports remain legal"
+        verdict: PASS
+        evidence: "module-boundary-check.test.ts '同模块内部深导入' and the shared-layer case."
+      - item: "Cross-module deep imports fail unless an exact, current exception"
+        verdict: PASS
+        evidence: "module-boundary-check.test.ts alias, relative, dynamic, template literal, re-export and type cases; eslint.config.js no-restricted-imports via bun run lint (ci.yml lint-and-build)."
+      - item: "Unresolved imports and incomplete scans fail closed"
+        verdict: PASS
+        evidence: "module-boundary-check.test.ts '扫描不完整一律 FAIL'."
+      - item: "Stale exceptions fail"
+        verdict: PASS
+        evidence: "module-boundary-check.test.ts '例外过期'; check.mts 'FAIL 例外清单陈旧'."
+      - item: "A stale baseline fails, proven by a negative test"
+        verdict: NOT_RUN
+        evidence: "check.mts implements 'FAIL baseline 陈旧' but the test file has no stale-baseline case."
+    pull_requests:
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 181
+        state: MERGED
+        merge_commit: "d7bfe3a6b971a2d544815e9258a9a53745ebe8be"
+    non_claims:
+      - "Stale-baseline rejection is implemented but has no negative test."
+    review_trigger: "Any new Admin module or change to scripts/module-boundary."
+  - rule_id: IMBOY-ADM-V2-02
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Server responses remain authoritative and their error text is surfaced to the user"
+        verdict: PASS
+        evidence: "src/pages/LoginPage.test.tsx (server verdict surfaced verbatim); client.interceptor.test.ts 'prefers backend code and msg when present'; ci.yml lint-and-build step 'Test'."
+      - item: "A defined schema-to-server validation relationship exists and client validation is documented as usability only"
+        verdict: NOT_RUN
+        evidence: "No document or code comment defines the relationship."
+      - item: "Required, format, length, range, cross-field and asynchronous validation behaviour is tested per form"
+        verdict: NOT_RUN
+        evidence: "zod is used in LoginPage and SetupPage only; other pages hand-roll validate functions with page-local tests."
+      - item: "Server field errors are mapped to actionable form field errors"
+        verdict: NOT_RUN
+        evidence: "No field-level error mapping into form fields was evidenced."
+    pull_requests: []
+    non_claims:
+      - "No single pull request delivered this rule; the cited tests predate the V2 package."
+    review_trigger: "Any new form page or introduction of a validation library."
+  - rule_id: IMBOY-ADM-V2-03
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Unknown permission, loading state, failed permission fetch and expired session deny sensitive UI actions"
+        verdict: PASS
+        evidence: "useAdminPermission.rbac404.test.tsx (fail closed, loading locked, unavailable with retry); batchActionGate.test.ts; client.interceptor.test.ts 401 handling; ci.yml lint-and-build step 'Test'."
+      - item: "Direct route navigation without permission is redirected"
+        verdict: PASS
+        evidence: "auth.test.tsx ProtectedRoute redirect cases."
+      - item: "Forged or stale client state cannot unlock actions"
+        verdict: PASS
+        evidence: "auth.test.tsx forged and stale state cases."
+      - item: "Batch actions are denied for high-risk operations without permission"
+        verdict: PASS
+        evidence: "batchActionGate.test.ts (8 tests)."
+      - item: "The server rejects mutations from read-only roles"
+        verdict: PASS
+        evidence: "tests/e2e/eadm-readonly-access.spec.ts in admin-nightly-hybrid.yml (nightly)."
+      - item: "No sensitive mutation is sent before authorization resolves, asserted by a test"
+        verdict: NOT_RUN
+        evidence: "The hook denies while permission is pending, but no test asserts zero network mutations during loading."
+      - item: "The real-backend negative authorization spec runs in CI"
+        verdict: NOT_RUN
+        evidence: "tests/e2e/customer-service-real/a02-authorization-negative.spec.ts is executed by no workflow."
+    pull_requests: []
+    non_claims:
+      - "No single pull request delivered this rule; the cited tests predate the V2 package."
+      - "The real-backend negative spec never runs automatically."
+    review_trigger: "Any new sensitive action, permission hook change or auth middleware change."
+  - rule_id: IMBOY-ADM-V2-04
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "A shared ConfirmDialog identifies target and consequence with an accessible fallback"
+        verdict: PASS
+        evidence: "src/components/shared/ConfirmDialog.tsx; shared.test.tsx describe('ConfirmDialog') (6 tests); ci.yml lint-and-build step 'Test'."
+      - item: "Destructive variant and in-flight duplicate-submit protection are asserted by component tests"
+        verdict: NOT_RUN
+        evidence: "The variant='destructive' and loading props exist and loading disables the buttons, but no test asserts either."
+      - item: "Every destructive operation uses a risk-appropriate confirmation"
+        verdict: NOT_RUN
+        evidence: "ConfirmDialog is used in 65 files; AdminListPage and FeedbackListPage use a bare AlertDialog; no per-operation inventory exists."
+      - item: "Exceptions for reversible or low-risk operations are documented"
+        verdict: NOT_RUN
+        evidence: "No exception list was found under docs/, AGENTS.md or CLAUDE.md."
+    pull_requests:
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 201
+        state: OPEN
+        head_commit: "185748fb6f4e090ba016e00c5e82eb060c765852"
+    non_claims:
+      - "imboy-admin-frontend#201 adds the missing component tests but is open and waits for the maintainer label test-assurance-approved."
+    review_trigger: "Any new destructive action, or the merge of imboy-admin-frontend#201."
+  - rule_id: IMBOY-ADM-V2-05
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Shared loading, error and empty state components are tested, including retry"
+        verdict: PASS
+        evidence: "shared.test.tsx LoadingState, ErrorState and EmptyState (12 tests); ci.yml lint-and-build step 'Test'."
+      - item: "Mutations expose pending, success and failure with tested send flows"
+        verdict: PASS
+        evidence: "seat workbench send tests (workbenchHooks.send.test.tsx and the seatSend tests)."
+      - item: "Pages keep query semantics explicit instead of a universal wrapper"
+        verdict: PASS
+        evidence: "EntityManageListPageLayout.tsx delegates query, enabled and placeholderData semantics to the pages."
+      - item: "Every asynchronous data surface is proven to represent loading, error, empty and success"
+        verdict: NOT_RUN
+        evidence: "ErrorState is imported by 108 files, but no per-surface check exists."
+      - item: "Duplicate submissions of unsafe mutations are prevented by a tested guard"
+        verdict: NOT_RUN
+        evidence: "Only the untested ConfirmDialog loading path exists."
+    pull_requests: []
+    non_claims:
+      - "No single pull request delivered this rule; the cited tests predate the V2 package."
+    review_trigger: "Any new list page or mutation hook."
+  - rule_id: IMBOY-ADM-V2-06
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "Wire JSON with 64-bit identifiers is parsed losslessly"
+        verdict: PASS
+        evidence: "src/lib/safeParseBigIntJson.test.ts (19 tests: 2^53-1, 2^53, 2^53+1, 2^63-1, malformed JSON, serialization round trip); client.ts applies it to every response; ci.yml lint-and-build step 'Test'."
+      - item: "TSID helpers are tested"
+        verdict: PASS
+        evidence: "seat/tsid.test.ts (10 tests)."
+      - item: "Numeric identifier type declarations are blocked by a scan"
+        verdict: PASS
+        evidence: ".gitleaks.toml rule admin-tsid-numeric-misuse; quality.yml secrets-scan."
+      - item: "Leading zeros and canonical form are tested"
+        verdict: NOT_RUN
+        evidence: "No test covers leading zeros or canonical form."
+      - item: "Identifiers are validated before route, query or mutation use, asserted by a test"
+        verdict: NOT_RUN
+        evidence: "No validation-before-use test was found."
+      - item: "Numeric conversion calls on identifiers are blocked by lint"
+        verdict: NOT_RUN
+        evidence: "No ESLint rule exists; the scan rule matches type annotations only."
+    pull_requests: []
+    non_claims:
+      - "No single pull request delivered this rule; the cited tests predate the V2 package."
+    review_trigger: "Any change to the identifier parsing helper or the EntityId convention."
+  - rule_id: IMBOY-ADM-V2-07
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: PARTIAL
+    evidence_tier: unit
+    acceptance:
+      - item: "DataTablePagination handles empty results, a single item, last-page shrink and page jumps"
+        verdict: PASS
+        evidence: "shared.test.tsx describe('DataTablePagination') (9 tests); ci.yml lint-and-build step 'Test'."
+      - item: "Filter and sort changes reset the page to 1, asserted by a test"
+        verdict: NOT_RUN
+        evidence: "14 setPage(1) call sites follow the convention; no test asserts the reset."
+      - item: "Page size change, stable sort, query race and URL or state synchronization are tested"
+        verdict: NOT_RUN
+        evidence: "src/hooks/useListQueryState.ts has no test file."
+      - item: "A stale response cannot overwrite newer filter state, asserted by a test"
+        verdict: NOT_RUN
+        evidence: "Pages rely on TanStack keepPreviousData and query keys; no race-guard test exists."
+    pull_requests:
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 201
+        state: OPEN
+        head_commit: "185748fb6f4e090ba016e00c5e82eb060c765852"
+    non_claims:
+      - "imboy-admin-frontend#201 adds the missing tests but is open and waits for the maintainer label test-assurance-approved."
+    review_trigger: "Any change to DataTablePagination or useListQueryState, or the merge of imboy-admin-frontend#201."
+  - rule_id: IMBOY-ADM-V2-08
+    package: ADMIN-SAFETY
+    issue: imboy-pub/imboy#190
+    candidate:
+      imboyadmin: "e9cbb0734b14f1300f0dfec2ca68341b3524cb4d"
+    verdict: FAIL
+    evidence_tier: unit
+    acceptance:
+      - item: "A business-flow inventory with owner, risk, setup, oracle and E2E entrypoint exists"
+        verdict: NOT_RUN
+        evidence: "tests/e2e/scripts/check_scenario_manifest.mjs exists but no manifest file exists and no workflow calls the checker."
+      - item: "Authentication, RBAC, organization, user and role, customer-service and destructive flows have E2E specs"
+        verdict: PASS
+        evidence: "admin-nightly-hybrid.yml runs 37 specs against a real backend (nightly); admin-e2e.yml runs 2 mock specs per pull request."
+      - item: "Integration credential and webhook governance flows run in CI"
+        verdict: NOT_RUN
+        evidence: "The enterprise-app-governance specs are in neither the nightly list nor admin-e2e.yml."
+      - item: "E2E asserts backend state, not only page render"
+        verdict: PASS
+        evidence: "tests/e2e/admin-organization-governance.spec.ts mutates and reads back server state and asserts 403 negatives (nightly)."
+      - item: "A missing external environment is reported BLOCKED and never silently skipped"
+        verdict: FAIL
+        evidence: "channel-messages.spec.ts (test.skip at lines 41 and 70), gzadm-pending-owner.spec.ts (lines 73, 83 and 106) and tests/e2e/support/scenarioManifest.ts (five test.skip calls) skip when a fixture or environment is missing; these specs are in the nightly list and admin-nightly-hybrid.yml has no skipped-test gate."
+    pull_requests:
+      - repo: imboy-pub/imboy-admin-frontend
+        number: 201
+        state: OPEN
+        head_commit: "185748fb6f4e090ba016e00c5e82eb060c765852"
+    non_claims:
+      - "imboy-admin-frontend#201 wires the manifest checker and the BLOCKED semantics but is open and waits for the maintainer label test-assurance-approved."
+    review_trigger: "Any change to admin-nightly-hybrid.yml, or the merge of imboy-admin-frontend#201."

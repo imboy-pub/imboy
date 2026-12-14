@@ -358,6 +358,12 @@
   purpose: "Validate the machine-readable engineering Rule Registry and exception ledger"
   evidence: "quality.yml rule-registry job; test_rule_registry.py"
 
+- path: scripts/checks/docs/check_rule_rollout_ledger.py
+  category: core
+  disposition: keep
+  purpose: "Validate the engineering rule rollout ledger (schema, verdict consistency, governed-rule coverage) referenced by the Rule Registry"
+  evidence: "quality.yml rule-registry job; test/scripts/test_rule_registry.py"
+
 - path: scripts/checks/file_size_ratchet.py
   category: core
   disposition: keep
