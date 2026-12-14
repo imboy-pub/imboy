@@ -74329,12 +74329,14 @@
    "③ v49 发布 pin：已被 Journal v58 pin（44816b9e）取代，见 pg30_t6_closure_20261213 的 T3。",
    "④ 三节点混合升级：已由 pg30_journal_v48_v51_mixed_upgrade_20261213 与 pg30_journal_v51_enterprise_mixed_gate_20261213 覆盖。",
    "⑤ 可用性修订（租户级单键，粗粒度属设计）：代码已闭。组织生命周期写入在 Ra 权威下调用 prepare_org_availability_tx/1；隐式全局 Application 的热校验经 verified_target_tx/3 读当前修订并随授权下发，Ra 在提交与重放时复核，旧授权因修订不符被拒，下一次热校验（需要 PG）拿到新修订。mapping_expiry/3 只统计 active 组织，非活跃组织的未过期映射不再造成保守拒绝。在线刷新的端到端验证本次没有做。",
-   "⑥ 账号状态同步吊销：原未闭，本车道修复（a13e828cf，见 fix）。企业路径此前已有账号修订、迁移 356 的 SQL 围栏和 user_repo:update_tx/3 的仓储级 prepare，缺的是设备租约与 Bot 授权。真机窗实证成立：封禁后 B 的 WebSocket 在下一次心跳被 4001 session_revoked 关闭；Bot→B 在 PG 正常、30 分钟停库的前 6 分钟、恢复之后都回业务码 1「Bot 或收件人无权发送」，解封 4 秒后恢复为成功。",
+   "⑥ 账号状态同步吊销：本车道修了两次。第一次 a13e828cf 把轮换挂在提交之后（尽力而为）；PR #281 的并行审计（sess_59a3773d，2026-12-14）判定它留两个缺口并在真机上复现：封禁返回时轮换还没落，旧 proof 仍能过；CAS 探测上限 16 次把账号的第 9 次轮换静默丢掉，此后封禁再也不吊销。按审计方案 A 第二次修复 a25d1022f，见 fix。企业路径此前已有账号修订、迁移 356 的 SQL 围栏和 user_repo:update_tx/3 的仓储级 prepare。真机窗实证：封禁后 B 的 WebSocket 在下一次心跳被 4001 session_revoked 关闭；Bot→B 在 PG 正常、30 分钟停库的前 6 分钟、恢复之后都回业务码 1「Bot 或收件人无权发送」，解封 4 秒后恢复为成功。",
    "⑦ 最终候选真机停库窗：已做，见 window。企业群/频道代发没有做在线实证，见 remaining。"
   ],
   "fix": [
-   "a13e828cf fix(account)：新增 msg_journal_lease_revoke:rotate_user_after_commit/2，在打开的事务上登记提交后的用户围栏轮换（事务回滚不轮换，事务外调用 fail-closed）。三条失去活跃状态的路径接入：user_repo:update_tx/3 把 status 写成 0 或 -1 且 UPDATE 成功时（覆盖管理端封禁/解封经 user_repo:update/2 的路径与 user_ds:update_status*）、user_ds:approve_logout_apply/1 审批通过（2→-1）、user_ds:delete_all_related_data/2 硬删。依据：c2c_send 授权的 subject 绑定 {user, Tenant, 账号}（imboy_journal_lease:keys/2），轮换该围栏同时让该账号自己的会话证明和所有以它为接收方的授权失效，Ra 准入与复制校验回 lease_fence_mismatch。轮换沿用 M04-C 的提交后 best-effort 交接，不阻塞也不改变封禁结果。不轮换的情形：解封（0→1）、撤销注销申请（2→1）、申请注销（1→2，宽限期内账号仍可用）、仅改 account_type。",
-   "81d08aa62 fix(bot)：同一数据库里第二个 Bot 注册必然失败。明文 api_token 列在 WH-01 已退役（入库只剩摘要和前缀），但迁移 70 给这一列留了 UNIQUE（bot_api_token_key），退役后固定写空串，第二个 Bot 就撞 23505，对外报成「Bot 调用名已被占用」。改成写 NULL（UNIQUE 不把多个 NULL 判重），set_api_token_credential/2 同步改。"
+   "（已被 a25d1022f 取代，保留作过程记录）a13e828cf fix(account)：新增 msg_journal_lease_revoke:rotate_user_after_commit/2，在打开的事务上登记提交后的用户围栏轮换（事务回滚不轮换，事务外调用 fail-closed）。三条失去活跃状态的路径接入：user_repo:update_tx/3 把 status 写成 0 或 -1 且 UPDATE 成功时（覆盖管理端封禁/解封经 user_repo:update/2 的路径与 user_ds:update_status*）、user_ds:approve_logout_apply/1 审批通过（2→-1）、user_ds:delete_all_related_data/2 硬删。依据：c2c_send 授权的 subject 绑定 {user, Tenant, 账号}（imboy_journal_lease:keys/2），轮换该围栏同时让该账号自己的会话证明和所有以它为接收方的授权失效，Ra 准入与复制校验回 lease_fence_mismatch。轮换沿用 M04-C 的提交后 best-effort 交接，不阻塞也不改变封禁结果。不轮换的情形：解封（0→1）、撤销注销申请（2→1）、申请注销（1→2，宽限期内账号仍可用）、仅改 account_type。",
+   "81d08aa62 fix(bot)：同一数据库里第二个 Bot 注册必然失败。明文 api_token 列在 WH-01 已退役（入库只剩摘要和前缀），但迁移 70 给这一列留了 UNIQUE（bot_api_token_key），退役后固定写空串，第二个 Bot 就撞 23505，对外报成「Bot 调用名已被占用」。改成写 NULL（UNIQUE 不把多个 NULL 判重），set_api_token_credential/2 同步改。",
+   "a25d1022f fix(account)：账号权威迁移改为在写状态的那个 PG 事务里、同一把账号行锁之下同步落 Journal 用户围栏。封禁、审批注销、硬删落成 {Seen+1, revoked} 并一直保持，不再有第二阶段恢复；解封是唯一把它恢复成 active 的迁移，版本更高一位。围栏落不下就回滚整个事务（管理端封禁入口回「操作失败：消息日志不可用，状态未变更，请稍后重试」）；结果未知时在同一版本上退避重试到 5 秒预算为止；没有配置 Journal 租约的部署不碰 Journal。删除 rotate_user_after_commit/2 与 16 次探测上限。接入点：user_repo:update_tx/3（先在锁下读旧状态，UPDATE 命中后按「新状态≤0 → 吊销；旧状态≤0 且新状态>0 → 解封」）、user_ds:approve_logout_apply/1、user_ds:delete_all_related_data/2、organization_owner_activation_logic:activate_user_tx/2（Owner 激活用自己的 SQL 把 0 写成 1，不走 update_tx，是审计最小范围之外补上的一条解封路径）。瞬时轮换（登出、改密、删设备、拉黑、删好友）仍是提交后的两阶段尽力而为，但账号围栏的恢复阶段改为在持有账号行锁的事务里读 PG 状态，只有账号在 PG 里是活跃的才重新发布 active，所以不能撤销一次封禁。",
+   "落点怎么找：钉住的 Journal（44816b9e）没有单键读围栏的接口，只能从版本 1 往上发布，stale_lease_fence 表示围栏在这一版或更高，第一个 ok 就是落点。事务内落围栏不再有次数上限，改为前 32 个版本逐个探测、之后每步 32：落点最多比精确的下一版高 31（版本号对所有校验都是不透明的），账号有 k 个旧版本时约 32 + k/32 条 Ra 命令；瞬时轮换仍逐个探测、落点精确。Journal 侧版本上界是它自己的 ?MAX_INT，落点最多高出一个步长，不会越过它。"
   ],
   "tests": [
    "针对性用例：msg_journal_lease_revoke_wiring_tests 15/15（新增 5 条：封禁、解封/申请注销/仅改账号类型不轮换、回滚或失败不轮换、注销审批通过、硬删）；msg_journal_lease_revoke_tests 3/3（新增提交后绑定测试；真实单节点 Ra 演练新增被禁账号腿：轮换 {user, 租户, 账号} 后，以该账号为接收方的 c2c 授权在复制校验和追加都回 lease_fence_mismatch，其他账号的授权不受影响）；user_ds_tests 7/7（两个级联夹具补 after_commit 钩子）。",
@@ -74355,14 +74357,20 @@
    "\"对照结论：这 12 个模块在本分支与纯净 main（44c5df68e）上的结果逐一相同。9 个通过；3 个失败在两边一致，不是本车道引入，也不经过本修复改动的代码：enterprise_internal_auth_domain_dispatch_tests（route_domain_gate 用例的限流桶读不到配置，回 security_gate_closed）、enterprise_webhook_migration_pg_tests（两个迁移 schema 断言：约束 ck_ewh_delivery_owner_pair 不存在，先命中的是 ck_bwd_owner_org_anchor）、msg_journal_m07_ws_session_drill_tests（小写 ping 之后 journal_restricted 丢失）。它们在 CI 环境下是否同样失败，以本 PR 的 CI 和 main 的夜间全量为准。\",",
    "\"首轮用 IMBOYENV=local。HTTP 类夹具（intbe02_http_support:snapshot_default_pool/1）断言环境名必须是 test，所以这 11 个改用 IMBOYENV=test 重跑；基线对照也用 test。\",",
    "\"本机门禁未跑 dialyzer（基线 worktree 无现成 PLT），由 PR 的 CI 覆盖。\",",
-   "第二处修复（81d08aa62）：真实 PG 上旧代码红（第二个 create 报 duplicate key value violates unique constraint bot_api_token_key），SQL 形状用例在旧字面量上红（nomatch），修复后绿：bot_ds_tests 8/8（新增两个 Bot 共存的用例，并断言 api_token 为 NULL）、bot_repo_tests 19/19、bot_repo_db_tests 3/3、bot_logic_tests 17/17、bot_e2e_tests 10/10、bot_webhook_delivery_repo_tests 16/16、bot_handler_tests 7/7（IMBOYENV=test）、bot_group_mention_tests 6/6。"
+   "第二处修复（81d08aa62）：真实 PG 上旧代码红（第二个 create 报 duplicate key value violates unique constraint bot_api_token_key），SQL 形状用例在旧字面量上红（nomatch），修复后绿：bot_ds_tests 8/8（新增两个 Bot 共存的用例，并断言 api_token 为 NULL）、bot_repo_tests 19/19、bot_repo_db_tests 3/3、bot_logic_tests 17/17、bot_e2e_tests 10/10、bot_webhook_delivery_repo_tests 16/16、bot_handler_tests 7/7（IMBOYENV=test）、bot_group_mention_tests 6/6。",
+   "a25d1022f 新增 test/journal_fence_fake.erl（把 WAL 机器自己的 imboy_journal_lease:publish/4 作用在测试共享的表上，保留真实 CAS 语义；每次 publish 都计数，可观察那一刻另一条连接读到的账号状态）。新增 test/repo/user_repo_fence_pg_tests.erl，真实 PG 9 例：封禁在提交前落 revoked（publish 那一刻另一条连接读到的还是旧状态）、落不下回滚且状态不变、解封高一位恢复、不改变活跃状态的状态写入不碰围栏、重复封禁保持 revoked、4 个进程并发 20 次封禁/解封全部成功且终态随最后一次写入、无租户不碰 Journal、瞬时轮换不能把被封账号恢复成 active、硬删在账号行还在时落围栏。",
+   "test/msg_journal_lease_revoke_tests.erl 重写为 5 例：无租户无操作；两个事务入口各只落一个围栏；没有次数上限（围栏在 41 的账号封禁落到 64、33 次调用；围栏在 2000 的落到 2016、94 次调用）；失败即关闭（终态错误立即返回，结果未知带 150 毫秒预算时回 rotation_deadline 且围栏没落）；单节点真 Ra 演练 11 条腿——轮换让在途 proof 失效而新签发可用、围栏在 41 的账号封禁后真 append 被拒且签发回 fence_rejected、Journal 停机时封禁抛 journal_revocation_unavailable、Journal 重启保持 revoked 且解封后新租约拿到版本 3、Bot 发给被封账号被拒、恢复门。没有靠 sleep 等轮换的测试。",
+   "test/ds/msg_journal_lease_revoke_wiring_tests.erl 的账号部分重写，17→20 例：封禁在事务里且在 UPDATE 与 prepare 之后落围栏、只有从不活跃状态写回活跃才解封、无迁移或无行不碰围栏、落不下则回滚且不留后台工作进程、审批注销与硬删在事务里落围栏，以及 Owner 激活 3 例（0→1 在两条 UPDATE 之后解封、已是活跃账号不碰围栏、落不下则整个激活回滚成 500）。test/ds/user_ds_tests.erl 去掉两处已不存在的 after_commit 期望。",
+   "a25d1022f 的回归：引用改动路径的 16 个测试模块在隔离 PG 上逐模块跑，14 个通过；2 个红与本改动之前逐项相同（msg_journal_m07_ws_session_drill_tests 第 83 行 badmatch；identity_lookup_failure_tests 67 过 2 败）。后者的红来自 1549feefd（2026-12-09）把手机号登录查询改调 user_ds:lookup_mobile_compat/2，而该夹具只给 user_ds 声明了 lookup/3；被测路径上的 passport_logic.erl、测试文件和夹具在本分支零改动。它只在 nightly 全量 eunit 里跑，不在 PR 路径。",
+   "a25d1022f 的真库行为 harness 门（test/acceptance/postgres/run_pg_behavior_harnesses.sh，隔离 PG）：3 支全绿，其中 gzapp_enterprise 走到了 Owner 激活的 activate_by_token/1。"
   ],
   "local_gates": [
    "erlfmt --check：6 个改动文件干净（user_ds.erl 按格式化器展开了两处同级的 case 子句）。",
    "make security-gate：服务端零密码学、模块边界、纵切架构守护全过。",
    "API 契约：.contract/api_contract.json 没有指向这三个产品文件的行号锚点。",
    "elvis：user_repo.erl 与 user_ds.erl 的发现与 main 逐条相同，只有行号平移，没有新增。",
-   "第二处修复：erlfmt 干净；make security-gate 通过；elvis 只有 bot_repo.erl 第 4 行既有的宏命名发现；gitleaks 对该提交干净。"
+   "第二处修复：erlfmt 干净；make security-gate 通过；elvis 只有 bot_repo.erl 第 4 行既有的宏命名发现；gitleaks 对该提交干净。",
+   "a25d1022f：10 个改动文件 erlfmt 干净；make security-gate 通过（含 Logic 层调用 msg_journal_lease_revoke 的新依赖）；elvis 发现行总数 1244→1244，改动文件的发现逐条与改动前相同、没有新增；gitleaks（提交钩子与对改动文件的单独扫描）无泄漏。本机 dialyzer 见下一条。"
   ],
   "remaining": [
    "合并待属主授权（PR #281，分支 work/bot-app-closeout）。",
@@ -74370,15 +74378,19 @@
    "企业群/频道代发（INT-10、INT-50）没有做在线实证：要先建 workspace 并过 Journal 的成员修订围栏，再走 INT-04 建群，本次时间不够。它们与直发共用凭证授权与幂等，上界结论大概率相同，但没有验证。",
    "授权和租约到期之后在停库中 fail-closed 是现有设计；如果产品要求 30 分钟停库内 Bot 与企业发送不停，需要让授权能在停库中经 Journal 续期，这是设计变更。",
    "⑤ 可用性修订的在线刷新验证没有做。",
-   "企业内部写路径的生产启用取决于 nonce WAL 切换，属运维操作，不在本车道范围。"
+   "企业内部写路径的生产启用取决于 nonce WAL 切换，属运维操作，不在本车道范围。",
+   "identity_lookup_failure_tests 的既有红（1549feefd 起，仅 nightly 全量 eunit 跑）需另行立卡：夹具给 user_ds 补声明 lookup_mobile_compat/2。",
+   "PR #281 的治理门 NEW-07 需要属主加 test-assurance-approved 标签；a25d1022f 又替换了若干断言，理由写在 PR 描述的 Test assurance rationale。",
+   "部署注意：配置了 Journal 租约的部署上，封禁、解封、审批注销、硬删、Owner 激活新增对 Journal 的同步依赖（最多等 5 秒，失败则回滚）。"
   ],
-  "at": "2026-12-14T11:08:46+08:00",
+  "at": "2026-12-14T12:27:48+08:00",
   "sources": {
    "work/bot-app-closeout": {
     "base": "44c5df68e",
     "fix": "a13e828cf",
     "fix_2": "81d08aa62",
-    "window_candidate": "81d08aa62"
+    "window_candidate": "81d08aa62",
+    "fix_3": "a25d1022f"
    }
   },
   "related": [
@@ -74394,7 +74406,8 @@
    "QA 候选：独立构建树 imboy-botapp-qa，检出 81d08aa62（main 44c5df68e 之上本车道三笔）。功能清单用 Git 之外的 /tmp 清单（phase1_delivery 的选择再加 bot_webhook），因为交付档 phase1_delivery 不选 bot_webhook，Bot HTTP 路由在交付构建里被裁掉。非 TEST 编译，OTP 29，1282 个 beam。",
    "隔离 PG18 容器 imboy-botapp-eunit-pg（imboy/pg18:3.7.0-1，127.0.0.1:15433，库 imboy_qa_botapp）。QA 节点 imboy_botapp@127.0.0.1，单节点，租户 botapp-qa，nonce 与回执均已切到 Journal。",
    "夹具：QA 账号 A、B（人类）、C（组织属主）、D（应用 principal），Bot 一个。企业应用用的是第三个应用 app3：前两个应用的路由在排障时被身份映射写入打坏（见 findings）。Bot 与 A、B 的首次往来用真实 WebSocket 客户端走出，因为人类租约不接受 Bot 对端（见 findings）。",
-   "小米 Mi 8（45861a）装 QA 包：Flutter main 604ce94d1 的车道克隆，加了两个 dart-define 覆盖；APP_ENV=local_home，API 与 WS 指向 127.0.0.1:9800（adb reverse），init 配置密钥与 QA 节点对齐。logcat 里看到 initConfig 解密完成之后才登录。"
+   "小米 Mi 8（45861a）装 QA 包：Flutter main 604ce94d1 的车道克隆，加了两个 dart-define 覆盖；APP_ENV=local_home，API 与 WS 指向 127.0.0.1:9800（adb reverse），init 配置密钥与 QA 节点对齐。logcat 里看到 initConfig 解密完成之后才登录。",
+   "围栏协议对照实测没有重建节点：QA 节点仍跑 81d08aa62 的代码，把改动的 4 个模块（msg_journal_lease_revoke、user_repo、user_ds、adm_user_handler）用 OTP 29 重编后热加载进去；organization_owner_activation_logic 没有热加载，Owner 激活路径只有单元级验证。实测给 C、D 各做了一次真实登录（设备 qa-ws-c1、qa-ws-d1），B↔C 的临时好友行已删除（复核为 0 行），B、C、D 终态都是 status=1。"
   ],
   "window": [
    "候选 81d08aa62，2026-12-14 09:44:17 起共 3240 秒：20 分钟预老化、30 分钟真停库（docker stop 容器）、4 分钟恢复。接收端是小米真机（账号 A 在线，停在会话列表页；只读 uiautomator 采样，不截图、不输入）。",
@@ -74409,7 +74422,10 @@
    "补充跑（20261214T105236，10:52:36 起 14 分钟：2 分钟预老化 + 10 分钟停库 + 2 分钟恢复；同一候选、同一夹具，用来对照授权较新时能撑多久）。停库开始时凭证是 105 秒前预准入的（剩 28 分钟），企业路由租约是主窗恢复后重新备的（人类类 10:35:57、应用类 10:36:07，剩约 11 分钟）：企业两条腿停库内全部成功（应用类 30/30、人类类 15/15），PG 恢复后不需要重新预准入，第一条就 200。Bot 授权没有在这次跑开始时重新签发（还有效就沿用），用的是主窗恢复后 10:34:22 那次发送签发的一份，停库开始时只剩 9 分 45 秒：停库内前 59 条成功，11:04:32 那条（停库第 595 秒，PG 恢复前 6 秒）503 service_unavailable，正好是签发时间加 1800 秒（11:04:22）之后的第一个发送槽（到期前 1.7 秒的最后一条成功），PG 恢复后第一条就恢复成功。封禁腿：停库 10 分钟里 20 次全部仍是业务码 1（Bot 授权有效时，被封账号的状态不依赖 PG 就能判出），解封后恢复为成功。真机：停库第 20 秒进两个会话看到的都是当时最新的标记，恢复后列表页是最新的 Bot 与人类类消息。幂等：停库第 20 秒 Bot 同一 msg_id 两次 200 且序号相同、改文本 409，企业重放带 idempotent-replayed、改内容 409；恢复后重放结果相同。这一跑把主窗的结论从两面各证了一次：能撑过停库的时长等于停库开始时授权或租约的剩余有效期，到期时刻固定在签发加 1800 秒，与停库何时开始无关。",
    "停库实际 1804.1 秒（docker stop 用时 0.5 秒；docker start 到 healthz 报 db up 用时 4.4 秒）。",
    "B 的 WebSocket 观察会话：0.5 秒 ws_b_open ；50.6 秒 ws_b_closed session_revoked。",
-   "收据文件（events/summary/reconcile 的 JSON）在车道 /tmp 目录，按约束不入库；本条是它的摘要。"
+   "收据文件（events/summary/reconcile 的 JSON）在车道 /tmp 目录，按约束不入库；本条是它的摘要。",
+   "围栏协议在 QA 节点上的对照实测。旧代码：新账号 D 封禁 10 轮，8 轮在 user_ds:update 返回的同一刻封禁前的 proof 仍通过校验（2 轮恰好已拒），封禁耗时最大 20.8 毫秒；围栏已在 17 的账号 B 第 9 次轮换回 cas_attempts_exhausted，随后封禁 B（17 毫秒），2 秒后旧 proof 仍有效。新代码：B 封禁 20 轮，20 轮在同一进程里即刻被拒（封禁耗时最大 63.5 毫秒）；同一账号的第 9 次轮换成功且旧 proof 失效；C 封禁返回 19.5 毫秒、327 微秒后校验即 lease_fence_mismatch，解封后旧 proof 仍被拒、新签发可用（actor 版本 6 → 8）；被封期间跑瞬时轮换，围栏保持 {9, revoked}；围栏在 2000 的账号封禁 40 毫秒落到 2016；Journal 停机时围栏这一步 5001 毫秒后回 {error,{rotation_deadline,not_started}}，状态不变；Journal 重启后 revoked 保持（再吊销回同一版本 15）。",
+   "活连接：B 的 WebSocket 先发一条 C2C 给 C（C2C_SERVER_ACK seq 1），封禁后同一条连接再发，租约预签与发送都回 S2C service_unavailable，3 轮一致；解封后不重连即恢复（seq 2、3、4）。连接本身不会被封禁关闭。",
+   "QA 节点上 Journal 停机时走完整封禁入口回 {error, security_gate_closed}（5 毫秒）且 PG 状态不变：这是既有的企业账号修订守卫（nonce 权威在 Ra 时它也要问 Journal）先于围栏一步拒绝了。围栏一步自己的失败形状 journal_revocation_unavailable 由单元测试和对等节点演练覆盖，这个节点上观察不到。"
   ],
   "findings": [
    "交付档未选 bot_webhook：config/product-feature-manifest.json 的 phase1_delivery 不含 bot_webhook，deploy/native-shell/tools/build-backend.sh 第 66 行只接受这个档位，所以交付构建里 /api/v1/bot/register、send_message 等路由被裁掉。需要属主定：Bot 通道是否随交付档出货。",
@@ -74423,7 +74439,10 @@
    "imboy_ctl：长选项被 argparse 当成短选项（user create -account … 报错，要用 -a）；msg send 走的 msg_c2c_logic:c2c/4 没有租约上下文，在 Journal 接管的部署上恒回 service_unavailable。",
    "真机的离线补拉 503：见 window 的真机一条。根因没有查清（msg_handler:journal_message_pages 走到 unavailable 分支）；同一接口对非 Journal 会话（B）回 200。本次窗口没有消息在端上断线期间被接受，所以没有观察到丢失，但断线补拉在这个候选上没有验证通过。",
    "封禁不主动踢连接：user_ds:update 这条入口不主动关闭被封账号的连接，靠下一次心跳（本次 15 秒内）；没有 Journal 租约的连接在停库中回 1013 session_check_unavailable。",
-   "QA 过程里的事故（属主须知，均为隔离 QA 环境的临时材料，没有进任何仓库）：(a) 一个 QA Bot 的 api_token 曾被夹具脚本打印到会话记录，该 Bot 已停用并换新；(b) QA init 配置密钥两次进入节点日志和会话记录（一次命令行传参报错带出全值，一次 IV 类型错误带出前 16 个字符），均已作废并轮换，现用密钥的 IV 独立生成；(c) 一次预准入的回显带出授权密封体的前缀，后续预准入已覆盖；(d) QA 包第一次构建漏了 APP_ENV，默认指向生产 pro.imboy.pub，在小米上启动了两次并点了一次登录（QA 账号，登录失败），随后立即强停、卸载、重建，并加了环境门禁。"
+   "QA 过程里的事故（属主须知，均为隔离 QA 环境的临时材料，没有进任何仓库）：(a) 一个 QA Bot 的 api_token 曾被夹具脚本打印到会话记录，该 Bot 已停用并换新；(b) QA init 配置密钥两次进入节点日志和会话记录（一次命令行传参报错带出全值，一次 IV 类型错误带出前 16 个字符），均已作废并轮换，现用密钥的 IV 独立生成；(c) 一次预准入的回显带出授权密封体的前缀，后续预准入已覆盖；(d) QA 包第一次构建漏了 APP_ENV，默认指向生产 pro.imboy.pub，在小米上启动了两次并点了一次登录（QA 账号，登录失败），随后立即强停、卸载、重建，并加了环境门禁。",
+   "生产 Ra 集群上每条命令的耗时没有实测（QA 是单节点，约 0.3–0.4 毫秒一条）。事务内落围栏的 5 秒预算在单节点上可覆盖几十万个旧版本；集群上命令更慢，覆盖的版本数按比例下降，超出时封禁会明确失败而不是静默不吊销。要精确读出版本需要给 Journal 加单键读接口。",
+   "残余（审计方案里已列）：进程在围栏落地之后、PG 提交之前崩溃，会留下 PG 仍活跃而 Journal 已 revoked 的账号（fail-closed，签不出租约），对它做一次封禁再解封即可恢复；瞬时轮换的两个阶段之间工作进程崩溃同样留下 revoked（原有行为）。",
+   "没有覆盖：T3「不带心跳的客户端」变体；三节点 T11 只做到单节点演练加 QA 单节点实测；Owner 激活的解封路径没有在线实证。"
   ]
  }
 }
