@@ -5,6 +5,8 @@
   * sender 周期性发 C2C（对 --peers 中每个对端）与 C2G（仅 bob 对 --gid），ID 递增不重发；
   * 全部帧记录到 --out jsonl（ts_monotonic/ts_utc/role/dir/frame）；
   * 收到 C2C/C2G 下行即回 CLIENT_ACK,type,msgid,did，并记录 CLIENT_ACK_CONFIRM；
+  * --heartbeat N 时按真实客户端行为发应用层心跳（Flutter v1：每 60s 文本 "ping"，
+    pong 20s 未到判死；服务端在会话租约墙后会以关闭帧应答心跳）；
   * 结束时打印角色级统计（sent/server_acked/received/client_acked/errors/reconnects）。
 
 例:
@@ -44,7 +46,7 @@ def resolve_token(v):
 
 class Role:
     def __init__(self, name, token, uid, did, peers, gid, ws_url, interval, out, duration,
-                 peer_uids=None):
+                 peer_uids=None, heartbeat=0):
         self.name = name
         self.token = token
         self.uid = uid
@@ -56,8 +58,13 @@ class Role:
         self.interval = interval
         self.out_path = out
         self.duration = duration
+        self.heartbeat = heartbeat
+        self.pong_timeout = 20
+        self.pong = asyncio.Event()
         self.stats = {"sent": 0, "server_acked": 0, "received": 0,
-                      "client_acked": 0, "ack_confirmed": 0, "errors": 0, "reconnects": 0}
+                      "client_acked": 0, "ack_confirmed": 0, "errors": 0, "reconnects": 0,
+                      "heartbeats": 0, "heartbeat_failed": 0}
+        self.connected_at = None
         self.stop_flag = False
         self.seq = 0
 
@@ -133,6 +140,10 @@ class Role:
 
     async def receiver_loop(self, ws):
         async for raw in ws:
+            if raw == "pong":
+                self.pong.set()
+                self.log("recv", {"pong": True})
+                continue
             try:
                 frame = json.loads(raw)
             except (json.JSONDecodeError, TypeError):
@@ -154,6 +165,33 @@ class Role:
                 self.stats["ack_confirmed"] += 1
             if "ERROR" in ftype.upper():
                 self.stats["errors"] += 1
+
+    async def heartbeat_loop(self, ws):
+        """应用层心跳（Flutter v1 客户端同款）：每 heartbeat 秒发文本 "ping"，
+        pong 超过 pong_timeout 未到即判定连接已死（抛出 → 触发重连）。"""
+        while not self.stop_flag:
+            await asyncio.sleep(self.heartbeat)
+            if self.stop_flag:
+                return
+            self.pong.clear()
+            started = time.monotonic()
+            try:
+                await ws.send("ping")
+                self.log("send", {"heartbeat": "ping"})
+            except Exception as e:  # noqa: BLE001
+                self.stats["heartbeat_failed"] += 1
+                self.log("info", {"event": "heartbeat_send_failed", "error": str(e)})
+                raise
+            try:
+                await asyncio.wait_for(self.pong.wait(), timeout=self.pong_timeout)
+            except (TimeoutError, asyncio.TimeoutError):
+                self.stats["heartbeat_failed"] += 1
+                self.log("info", {"event": "heartbeat_timeout", "pong_timeout_s": self.pong_timeout,
+                                  "since_connect_s": round(started - self.connected_at, 1)})
+                raise ConnectionError(f"heartbeat pong timeout after {self.pong_timeout}s")
+            self.stats["heartbeats"] += 1
+            self.log("info", {"event": "heartbeat", "latency_ms": round((time.monotonic() - started) * 1000),
+                              "since_connect_s": round(started - self.connected_at, 1)})
 
     async def reporter_loop(self):
         last = dict(self.stats)
@@ -181,6 +219,9 @@ class Role:
                      asyncio.create_task(self.sender_loop(ws)),
                      asyncio.create_task(self.reporter_loop()),
                      stop_wait]
+            if self.heartbeat > 0:
+                self.connected_at = time.monotonic()
+                tasks.append(asyncio.create_task(self.heartbeat_loop(ws)))
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 crashed = [t for t in done if t is not stop_wait and t.exception()]
@@ -226,6 +267,7 @@ async def main_async(args):
             gid=str(args.gid) if args.gid and name == "bob" else None,
             ws_url=args.ws, interval=args.interval, out=args.out,
             duration=args.duration, peer_uids=uids,
+            heartbeat=args.heartbeat,
         )
         role.start()
         roles.append(role)
@@ -261,6 +303,8 @@ def main():
     p.add_argument("--interval", type=int, default=5)
     p.add_argument("--out", required=True)
     p.add_argument("--duration", type=int, default=0)
+    p.add_argument("--heartbeat", type=int, default=0,
+                   help="应用层心跳间隔秒数（0=不发；真实客户端为 60）")
     args = p.parse_args()
     try:
         asyncio.run(main_async(args))

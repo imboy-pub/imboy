@@ -9,6 +9,8 @@
 
 本脚本只做机制诊断，不能替代真实 1800s 停库证据（场景 A）。
 用法: python3 lease_wall_diag.py <out_dir> [ttl_seconds=120]
+      python3 lease_wall_diag.py <out_dir> seed       # 只为场景 A 预置一个「陈旧」C2C 每 peer 租约
+      python3 lease_wall_diag.py <out_dir> g11 [ttl]  # 无心跳 socket：会话租约过期被拒 → PG 恢复后首发即续签
 环境: ACC_DIR, WS_URL, PG_CONTAINER_ID, ACC_NODE, ACC_COOKIE, PG30_RPC
 """
 import asyncio
@@ -26,6 +28,8 @@ import websockets
 ACC = os.environ.get("ACC_DIR", "/private/tmp/imboy-rel30-acc")
 WS = os.environ.get("WS_URL", "ws://127.0.0.1:19381/api/v1/ws")
 PG_ID = os.environ["PG_CONTAINER_ID"]
+PG_USER = os.environ.get("PG_USER", "imboy_user")
+PG_DB = os.environ.get("PG_DB", "imboy_v1")
 HTTP = os.environ.get("HTTP_URL", "http://127.0.0.1:19381")
 NODE = os.environ.get("ACC_NODE", "imboy-acc@127.0.0.1")
 COOKIE = os.environ["ACC_COOKIE"]
@@ -34,7 +38,13 @@ ACTOR, PEER = "81001", "81002"
 ACTOR_DID = "88011"
 
 OUT = sys.argv[1]
-TTL = int(sys.argv[2]) if len(sys.argv) > 2 else 120
+ARGS = sys.argv[2:]
+if ARGS[:1] == ["seed"]:
+    MODE, TTL = "seed", 0
+elif ARGS[:1] == ["g11"]:
+    MODE, TTL = "g11", (int(ARGS[1]) if len(ARGS) > 1 else 120)
+else:
+    MODE, TTL = "compressed", (int(ARGS[0]) if ARGS else 120)
 os.makedirs(OUT, exist_ok=True)
 GID = open(f"{ACC}/test_gid").read().strip()
 SEQ = [0]
@@ -278,14 +288,80 @@ async def run():
     await c.close()
 
 
+async def seed():
+    """只签发并登记一个 C2C 每 peer 租约，供场景 A 预置「陈旧」租约；不停库、不改 TTL。
+
+    引擎 alice（alice1.token / did 88011）的 C2C 动作按 (sha256(token), peer) 复用 L2
+    缓存里仍有效的租约。run_window_a.sh seed 在停库前约 10 分钟调用本模式：这里签发
+    的租约，其墙 = 签发时刻 + TTL，就确定地落在停库窗口内（第二波之后、第三波之前）。
+    """
+    emit("start", mode="seed_stale_c2c_lease", pg_container=PG_ID)
+    emit("rpc_env", result=rpc("env")[1])
+    emit("seed_l2_before", result=rpc("l2", f"{ACC}/alice1.token", PEER)[1])
+    a = await connect("alice1", ACTOR_DID)
+    reply, ms = await request(a, prep_frame(PEER), ("C2C_SERVER_ACK", "S2C"))
+    emit("seed_prep", latency_ms=ms, **outcome(reply))
+    emit("seed_l2_after", result=rpc("l2", f"{ACC}/alice1.token", PEER)[1])
+    await a.close()
+
+
+def pg_ready(limit=120):
+    """PG 容器内 pg_isready（恢复点；readyz 在 cache_sync 回收期会如实 503，不作恢复判据）。"""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if docker("exec", PG_ID, "pg_isready", "-U", PG_USER, "-d", PG_DB)[0] == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+async def g11():
+    """无心跳 socket 的恢复不对称（G11）。
+
+    该 socket 全程不发应用层心跳：会话租约只在 attach 时签发一次。停库并越过租约墙后，
+    C2G 发送与 C2G 删除被拒；PG 恢复后在同一 socket 上直接再发（仍不发心跳）——发送侧
+    惰性续签生效时，首个 C2G 发送/删除即被受理。接收侧不在本腿范围（它仍等心跳）。
+    """
+    emit("start", mode="g11_no_heartbeat_send_renewal", ttl_seconds=TTL, pg_container=PG_ID)
+    env_before = rpc("env")[1]
+    ORIGINAL_TTL[0] = None if "undefined" in env_before else int(env_before.rstrip().rsplit("=", 1)[1])
+    emit("rpc_set_ttl", result=rpc("set_ttl", str(TTL))[1])
+    T0[0] = time.monotonic()
+    a = await connect("alice1", ACTOR_DID)
+    attach_ms = round((time.monotonic() - T0[0]) * 1000)
+    reply, ms = await request(a, text_frame("C2G", GID), ("C2G_SERVER_ACK", "S2C"))
+    c2g_target = reply.get("id")
+    emit("g11_baseline_c2g", attach_ms=attach_ms, latency_ms=ms, target=c2g_target, **outcome(reply))
+    await wait_until(attach_ms + TTL * 1000 // 3, "PG stop")
+    code, out = docker("stop", "--time", "15", PG_ID)
+    emit("pg_stopped", rc=code, running=pg_running(), out=out)
+    await wait_until(attach_ms + TTL * 1000 + 8000, "session wall")
+    reply, ms = await request(a, text_frame("C2G", GID), ("C2G_SERVER_ACK", "S2C"), timeout=20)
+    emit("g11_c2g_after_wall_pg_down", latency_ms=ms, **outcome(reply))
+    reply, ms = await request(a, delete_frame("C2G_DEL_EVERYONE", GID, c2g_target), "S2C", timeout=20)
+    emit("g11_c2g_delete_after_wall_pg_down", latency_ms=ms, **outcome(reply))
+    code, out = docker("start", PG_ID)
+    emit("pg_started", rc=code, running=pg_running(), out=out)
+    ready = await asyncio.to_thread(pg_ready)
+    emit("pg_ready", ok=ready, since_start_s=round(time.monotonic() - T0[0], 1))
+    # 同一 socket、零心跳：发送侧应自行从 PG 事实续签。
+    reply, ms = await request(a, text_frame("C2G", GID), ("C2G_SERVER_ACK", "S2C"), timeout=20)
+    emit("g11_c2g_after_recovery_no_heartbeat", latency_ms=ms, **outcome(reply))
+    reply, ms = await request(a, delete_frame("C2G_DEL_EVERYONE", GID, c2g_target), "S2C", timeout=20)
+    emit("g11_c2g_delete_after_recovery_no_heartbeat", latency_ms=ms, **outcome(reply))
+    await a.close()
+
+
 def main():
     try:
-        asyncio.run(run())
+        asyncio.run({"seed": seed, "g11": g11}.get(MODE, run)())
         emit("diag_complete")
     finally:
         if not pg_running():
             emit("restore_pg_start", result=docker("start", PG_ID))
-        if ORIGINAL_TTL[0] is None:
+        if MODE == "seed":
+            emit("restore_ttl", result="untouched (seed mode)")
+        elif ORIGINAL_TTL[0] is None:
             emit("restore_ttl", result=rpc("unset_ttl")[1])
         else:
             emit("restore_ttl", result=rpc("set_ttl", str(ORIGINAL_TTL[0]))[1])

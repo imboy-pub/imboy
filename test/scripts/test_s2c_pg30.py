@@ -6,11 +6,11 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance/delivery/s2c"))
 from s2c_pg30 import (Action, Device, Receipt, classify_reply, compare_attempts,
-                      confirm_device_ack, delete, heartbeat_until, index_rows, leaves,
-                      notification_id, projected, source_position,
+                      confirm_device_ack, delete, failed_checks, heartbeat_until, index_rows, leaves,
+                      mark_unattempted, notification_id, outage_waves, projected, source_position,
                       isolated_pg_container, flutter_patch_fingerprint, check_warmup_content)
 
 
@@ -186,6 +186,121 @@ class RefusalEvidenceTests(unittest.IsolatedAsyncioTestCase):
         group = ExceptionGroup("outer", [first, ExceptionGroup("inner", [second])])
         self.assertEqual([ValueError, KeyError], [type(leaf) for leaf in leaves(group)])
         self.assertEqual([first], list(leaves(first)))
+
+
+class OutageSurvivalTests(unittest.IsolatedAsyncioTestCase):
+    """The server closes a socket at its session-lease wall; the window must survive it."""
+
+    class Closed(Exception):
+        def __init__(self):
+            super().__init__("closed")
+            self.rcvd = types.SimpleNamespace(code=1013, reason="session_check_unavailable")
+
+    def setUp(self):
+        self.sender = Device("ALICE", "10", "A", "")
+        # make_targets order: per round C2C then C2G, so wave i is actions[2i:2i+2].
+        self.actions = [Action(kind, f"{kind.lower()}-{i}", "90" if kind == "C2G" else "20", f"op-{kind}-{i}")
+                        for i in range(3) for kind in ("C2C", "C2G")]
+        self.attempts = {a: [] for a in self.actions}
+        self.receipts = {a: Receipt("s2cdel:" + "A" * 64, "s2cdel:" + a.source_partition(self.sender), 7)
+                         for a in self.actions}
+        modules = {"websockets": types.ModuleType("websockets"),
+                   "websockets.exceptions": types.SimpleNamespace(ConnectionClosed=self.Closed)}
+        patcher = patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def accepting(self):
+        """delete() stand-in: both phases of one action return that action's WAL receipt."""
+        async def delete(sock, sender, a, phase):
+            return "accepted", self.receipts[a]
+        return delete
+
+    async def run_waves(self, heartbeat, delete_reply):
+        with patch("s2c_pg30.heartbeat_until", new=heartbeat), \
+                patch("s2c_pg30.delete", new=delete_reply), patch("s2c_pg30.emit") as emit:
+            lost = await outage_waves(None, self.sender, self.actions, self.attempts, 1000.0, 2)
+        events = [call.args[0] for call in emit.call_args_list]
+        return lost, events, emit
+
+    async def test_close_at_the_closing_heartbeat_keeps_every_attempt_and_reports_the_code(self):
+        async def heartbeat(sock, deadline):
+            if deadline == 2800.0:
+                raise self.Closed()
+
+        lost, events, emit = await self.run_waves(heartbeat, self.accepting())
+        self.assertIsInstance(lost, self.Closed)
+        self.assertEqual(0, failed_checks(self.attempts))
+        first = self.actions[0]
+        self.assertEqual([("accepted", self.receipts[first])] * 2, self.attempts[first])
+        emit.assert_any_call("outage_socket_lost", elapsed=ANY, error="Closed",
+                             close_code=1013, close_reason="session_check_unavailable")
+        self.assertNotIn("missing_reply", events)
+
+    async def test_close_between_waves_marks_the_rest_not_attempted_instead_of_raising(self):
+        async def heartbeat(sock, deadline):
+            if deadline == 1900.0:
+                raise self.Closed()
+
+        lost, events, emit = await self.run_waves(heartbeat, self.accepting())
+        self.assertIsInstance(lost, self.Closed)
+        for a in self.actions[:2]:
+            self.assertEqual(("accepted", self.receipts[a]), compare_attempts(self.attempts[a]))
+        for a in self.actions[2:]:
+            self.assertEqual([("not_attempted", None)] * 2, self.attempts[a])
+            # An absent reply is no evidence: it must not read as accepted or refused.
+            self.assertEqual(("unknown", None), compare_attempts(self.attempts[a]))
+        self.assertEqual(8, failed_checks(self.attempts))
+        marked = [call.kwargs for call in emit.call_args_list if call.args[0] == "missing_reply"]
+        self.assertEqual(8, len(marked))
+        self.assertEqual({a.mid for a in self.actions[2:]}, {m["operation"] for m in marked})
+        for a in self.actions[2:]:
+            self.assertEqual(("outage", "same_id_replay"),
+                             tuple(m["phase"] for m in marked if m["operation"] == a.mid))
+        self.assertTrue(all(m["outcome"] == "not_attempted" and m["error"] == "Closed" for m in marked))
+
+    async def test_close_inside_a_delete_records_that_reply_as_unknown_then_stops_sending(self):
+        calls = []
+        accepted = self.accepting()
+
+        async def delete(sock, sender, a, phase):
+            calls.append(a.mid)
+            if len(calls) == 3:
+                raise self.Closed()
+            return await accepted(sock, sender, a, phase)
+
+        lost, events, emit = await self.run_waves(AsyncMock(), delete)
+        self.assertIsInstance(lost, self.Closed)
+        self.assertEqual(3, len(calls), "nothing may be sent on a closed socket")
+        first, second = self.actions[0], self.actions[1]
+        self.assertEqual([("accepted", self.receipts[first])] * 2, self.attempts[first])
+        self.assertEqual([("unknown", None), ("not_attempted", None)], self.attempts[second])
+        self.assertEqual(("unknown", None), compare_attempts(self.attempts[second]))
+        self.assertEqual(10, failed_checks(self.attempts))
+
+    async def test_late_reply_does_not_end_the_waves(self):
+        replies = 0
+        accepted = self.accepting()
+
+        async def delete(sock, sender, a, phase):
+            nonlocal replies
+            replies += 1
+            if replies == 1:
+                raise TimeoutError("late")
+            return await accepted(sock, sender, a, phase)
+
+        lost, events, emit = await self.run_waves(AsyncMock(), delete)
+        self.assertIsNone(lost)
+        self.assertNotIn("outage_socket_lost", events)
+        self.assertEqual(1, failed_checks(self.attempts))
+        self.assertEqual(12, replies)
+
+    def test_mark_unattempted_never_exceeds_the_two_phases(self):
+        with patch("s2c_pg30.emit") as emit:
+            mark_unattempted(self.actions[:1], self.attempts, "Closed")
+            mark_unattempted(self.actions[:1], self.attempts, "Closed")
+        self.assertEqual([("not_attempted", None)] * 2, self.attempts[self.actions[0]])
+        self.assertEqual(2, emit.call_count)
 
 
 class DestructiveSafetyTests(unittest.TestCase):

@@ -297,6 +297,63 @@ def compare_attempts(results):
     return "unknown", None
 
 
+def mark_unattempted(actions, attempts, error):
+    """Record every wave phase never sent on the outage socket as not attempted.
+
+    compare_attempts still classifies such an action as unknown: an absent reply is
+    no evidence either way, and reconciliation reports it instead of inferring.
+    """
+    for a in actions:
+        while len(attempts[a]) < 2:
+            phase = ("outage", "same_id_replay")[len(attempts[a])]
+            attempts[a].append(("not_attempted", None))
+            emit("missing_reply", phase=phase, operation=a.mid, target=a.target,
+                 outcome="not_attempted", error=error)
+
+
+def failed_checks(attempts):
+    return sum(1 for results in attempts.values() for status, _ in results if status != "accepted")
+
+
+async def outage_waves(sock, sender, actions, attempts, start, step):
+    """Run the fixed waves and the closing heartbeat on the single outage socket.
+
+    Returns the exception that ended use of the socket (the fail-closed lease wall
+    closes it with 1013), or None when every wave ran. Nothing is raised: PG
+    sampling must continue to the end of the window and reconciliation must run
+    after recovery either way.
+    """
+    from websockets.exceptions import ConnectionClosed
+    try:
+        for i, offset in enumerate((0, 900, 1710)):
+            await heartbeat_until(sock, start + offset)
+            for a in actions[i*step:(i+1)*step]:
+                for phase in ("outage", "same_id_replay"):
+                    try:
+                        attempts[a].append(await delete(sock, sender, a, phase))
+                    # A late reply leaves the socket usable (TimeoutError is an
+                    # OSError, so it must be matched first); a closed one does not.
+                    except TimeoutError as err:
+                        attempts[a].append(("unknown", None))
+                        emit("missing_reply", phase=phase, operation=a.mid, target=a.target,
+                             outcome="unknown", error=type(err).__name__)
+                    except (OSError, EOFError, ConnectionClosed) as err:
+                        attempts[a].append(("unknown", None))
+                        emit("missing_reply", phase=phase, operation=a.mid, target=a.target,
+                             outcome="unknown", error=type(err).__name__)
+                        raise
+        # The final action wave starts at 1710 s. Keep the same socket alive
+        # through the remaining outage window without concurrent recv.
+        await heartbeat_until(sock, start + 1800)
+    except (OSError, EOFError, ConnectionClosed) as err:
+        close = getattr(err, "rcvd", None)
+        emit("outage_socket_lost", elapsed=round(time.monotonic()-start, 3), error=type(err).__name__,
+             close_code=close.code if close else None, close_reason=close.reason if close else None)
+        mark_unattempted(actions, attempts, type(err).__name__)
+        return err
+    return None
+
+
 def timeline_readers(a):
     rows = pg_rows("SELECT to_uid FROM public.msg_c2g_timeline WHERE msg_id=%s AND to_gid=%s",
                    (a.target, int(a.to)))
@@ -601,25 +658,11 @@ async def run(args):
                     await asyncio.sleep(1)
             async with asyncio.TaskGroup() as group:
                 group.create_task(sample())
-                for i, offset in enumerate((0, 900, 1710)):
-                    await heartbeat_until(sock, start + offset)
-                    step = 3 if args.include_for_me else 2
-                    for a in actions[i*step:(i+1)*step]:
-                        for phase in ("outage", "same_id_replay"):
-                            try:
-                                result = await delete(sock, sender, a, phase)
-                                attempts[a].append(result)
-                                if result[0] != "accepted":
-                                    failures += 1
-                            except (OSError, TimeoutError, EOFError, ConnectionClosed) as err:
-                                failures += 1
-                                attempts[a].append(("unknown", None))
-                                emit("missing_reply", phase=phase, operation=a.mid, target=a.target,
-                                     outcome="unknown", error=type(err).__name__)
-                # The final action wave starts at 1710 s. Keep the same socket
-                # alive through the remaining outage window without concurrent recv.
-                await heartbeat_until(sock, start + 1800)
-            emit("outage_complete", seconds=round(last-start, 3), failed_sender_checks=failures)
+                socket_lost = await outage_waves(sock, sender, actions, attempts, start,
+                                                 3 if args.include_for_me else 2)
+            failures = failed_checks(attempts) + int(socket_lost is not None)
+            emit("outage_complete", seconds=round(last-start, 3), failed_sender_checks=failures,
+                 socket_lost=type(socket_lost).__name__ if socket_lost else None)
         finally:
             # Even a stop timeout can follow a successful stop. Restore this exact test container.
             await asyncio.gather(stop, return_exceptions=True)
@@ -628,6 +671,7 @@ async def run(args):
                 return await asyncio.to_thread(pq.PGconn.ping, b"connect_timeout=2") == pq.Ping.OK
             await eventually(healthy, 120, "PG recovery")
             emit("pg_recovered", pg_container=cid)
+            recovered_at = time.monotonic()
         accepted, refused, uncertain = {}, [], []
         for a, results in attempts.items():
             outcome, receipt = compare_attempts(results)
@@ -658,7 +702,10 @@ async def run(args):
                 emit("private_timeline_observed", target=a.target, before=sorted(timelines[a]), after=sorted(readers))
             emit("delete_projection_observed", target=a.target, operation=a.mid, action=a.action,
                  hidden_for_uid=hidden, original_conv_seq=conv_seq, event_id=event_id, partition=receipt.partition,
-                 wal_seq=receipt.seq, pg_checkpoint=cursor, consumer=consumer, original_present=a.private)
+                 wal_seq=receipt.seq, pg_checkpoint=cursor, consumer=consumer, original_present=a.private,
+                 # Upper bound only: the first observation after PG answered, not the
+                 # projector's own completion time.
+                 observed_after_recovery_s=round(time.monotonic() - recovered_at, 3))
         if refused:
             for a in refused:
                 check(await targets_exist([a], sender, 1) and not await asyncio.to_thread(projection_rows, a, sender, consumer),
@@ -676,6 +723,9 @@ async def run(args):
                  original_present=await targets_exist([a], sender, 1))
         if accepted:
             await check_devices(args.ws, sender, devices, accepted, flutter_root, uncertain)
+        emit("post_restore_complete", accepted=len(accepted), refused=len(refused), uncertain=len(uncertain),
+             failed_sender_checks=failures, socket_lost=type(socket_lost).__name__ if socket_lost else None)
+        check(socket_lost is None, "server closed the outage socket before the window ended (lease wall)")
         check(failures == 0, "one or more outage operations lacked a successful correlated reply")
         emit("protocol_probe_pass", duration=last-start, action_count=len(actions),
              coverage="wire replies / physical PG rows / per-DID offline and repeated ACK",

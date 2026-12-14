@@ -8,6 +8,8 @@
 #   bash bootstrap_stack.sh up        # 建容器 + 准备 release + 启动 + 等待 readyz + 种子
 #   bash bootstrap_stack.sh status    # 栈健康检查（只读）
 #   bash bootstrap_stack.sh seed      # 仅补种子（幂等）
+#   bash bootstrap_stack.sh redeploy  # 用当前 make rel 产物的应用 beam 更新副本并重启 backend
+#                                     # （不动 PG 容器 / WAL 目录 / vm.args+sys.config 补丁 / token）
 #   bash bootstrap_stack.sh down      # 停 backend + 删容器（保留 $ACC_DIR 证据）
 #
 # 前置: make rel 已产出 _rel/imboy；docker 可用。
@@ -126,18 +128,7 @@ PYEOF
   fi
 
   step "3/6 启动 backend（IMBOY_PG_* 指向隔离容器；IMBOYENV=local 非严格 + 测试密钥）"
-  if ! ("$(rel_bin)" get_pid >/dev/null 2>&1); then
-    ( cd "$ACC_DIR/rel/imboy" && \
-      IMBOYENV=local \
-      IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$PG_PORT" IMBOY_PG_PASSWORD="$PG_PASSWORD" \
-      IMBOY_PG_USER="$PG_USER" IMBOY_PG_DATABASE="$PG_DB" \
-      IMBOY_JWT_KEY="$JWT_KEY" IMBOY_ADM_COOKIE_SECRET="$ADM_COOKIE_SECRET" \
-      IMBOY_POSTGRE_AES_KEY="$POSTGRE_AES_KEY" IMBOY_PASSWORD_SALT="$PASSWORD_SALT" \
-      IMBOY_SOLIDIFIED_KEY="$SOLIDIFIED_KEY" IMBOY_SOLIDIFIED_KEY_IV="$SOLIDIFIED_KEY_IV" \
-      IMBOY_CLUSTER_NODES="[]" \
-      IMBOY_AUTO_MIGRATE=true \
-      nohup ./bin/imboy daemon > "$ACC_DIR/logs/imboy-start.out" 2>&1 )
-  fi
+  start_backend
   step "4/6 等待 readyz（含自动迁移）"
   wait_readyz || { echo "--- start log ---"; tail -50 "$ACC_DIR/logs/imboy-start.out"; die "readyz 未通过"; }
   echo "readyz OK"
@@ -225,6 +216,60 @@ cmd_status() {
   echo "--- journal ---"; "$(rel_bin)" rpc imboy_journal_cluster status 2>&1 | head -20 || true
 }
 
+start_backend() {
+  if ! ("$(rel_bin)" get_pid >/dev/null 2>&1); then
+    ( cd "$ACC_DIR/rel/imboy" && \
+      IMBOYENV=local \
+      IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$PG_PORT" IMBOY_PG_PASSWORD="$PG_PASSWORD" \
+      IMBOY_PG_USER="$PG_USER" IMBOY_PG_DATABASE="$PG_DB" \
+      IMBOY_JWT_KEY="$JWT_KEY" IMBOY_ADM_COOKIE_SECRET="$ADM_COOKIE_SECRET" \
+      IMBOY_POSTGRE_AES_KEY="$POSTGRE_AES_KEY" IMBOY_PASSWORD_SALT="$PASSWORD_SALT" \
+      IMBOY_SOLIDIFIED_KEY="$SOLIDIFIED_KEY" IMBOY_SOLIDIFIED_KEY_IV="$SOLIDIFIED_KEY_IV" \
+      IMBOY_CLUSTER_NODES="[]" \
+      IMBOY_AUTO_MIGRATE=true \
+      nohup ./bin/imboy daemon > "$ACC_DIR/logs/imboy-start.out" 2>&1 )
+  fi
+}
+
+# release 副本里 imboy 应用自己的 lib 目录（imboy-<vsn>）。
+app_lib_dir() {
+  local root="$1" name
+  name="$(ls "$root/lib" | grep -E '^imboy-[0-9]' | head -1)"
+  [[ -n "$name" ]] || die "release lib 中找不到 imboy-<vsn>: $root"
+  echo "$root/lib/$name"
+}
+
+cmd_redeploy() {
+  load_env
+  [[ -d "$REL_SRC" ]] || die "release 不存在: $REL_SRC （先 make rel）"
+  [[ -d "$ACC_DIR/rel/imboy" ]] || die "release 副本不存在: 先 bootstrap_stack.sh up"
+  # 候选必须是一个提交：收据里的 SHA 才能唯一指回被测代码。
+  [[ -z "$(git -C "$REPO_ROOT" status --porcelain)" ]] || die "工作树不干净：先提交候选再 redeploy"
+  local src_ebin dst_ebin
+  src_ebin="$(app_lib_dir "$REL_SRC")/ebin"
+  dst_ebin="$(app_lib_dir "$ACC_DIR/rel/imboy")/ebin"
+  # 测试轨 beam（-DTEST）多出仅供 EUnit 的导出；发布副本绝不能带上它们。
+  SRC_EBIN="$src_ebin" erl -noshell -eval '
+    {ok, {_, [{exports, Exports}]}} = beam_lib:chunks(os:getenv("SRC_EBIN") ++ "/msg_journal_auth_lease.beam", [exports]),
+    case lists:keymember(check_time, 1, Exports) of
+      true -> io:format("ERROR: make rel 产物带 -DTEST 导出，拒绝部署~n"), halt(1);
+      false -> ok
+    end, halt(0).' || die "release 产物校验失败"
+  step "1/3 停 backend（PG 容器与 WAL 目录保持）"
+  if "$(rel_bin)" get_pid >/dev/null 2>&1; then
+    ( cd "$ACC_DIR/rel/imboy" && ./bin/imboy stop )
+  fi
+  step "2/3 更新应用 beam"
+  rsync -ai --include="*.beam" --include="*.app" --exclude="*" "$src_ebin/" "$dst_ebin/" \
+    | tee "$ACC_DIR/evidence/redeploy-$(date -u +%Y%m%dT%H%M%SZ).beamlist.txt"
+  git -C "$REPO_ROOT" rev-parse HEAD > "$ACC_DIR/evidence/redeploy-candidate-sha.txt"
+  echo "candidate: $(cat "$ACC_DIR/evidence/redeploy-candidate-sha.txt")"
+  step "3/3 启动 backend + 等待 readyz"
+  start_backend
+  wait_readyz || { echo "--- start log ---"; tail -50 "$ACC_DIR/logs/imboy-start.out"; die "readyz 未通过"; }
+  echo "readyz OK"
+}
+
 cmd_down() {
   "$(rel_bin)" stop >/dev/null 2>&1 || true
   docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
@@ -235,6 +280,7 @@ case "${1:-up}" in
   up) cmd_up ;;
   status) cmd_status ;;
   seed) load_env; cmd_seed ;;
+  redeploy) cmd_redeploy ;;
   down) cmd_down ;;
-  *) die "usage: bootstrap_stack.sh {up|status|seed|down}" ;;
+  *) die "usage: bootstrap_stack.sh {up|status|seed|redeploy|down}" ;;
 esac

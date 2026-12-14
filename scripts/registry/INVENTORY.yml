@@ -3165,13 +3165,13 @@
 - path: test/acceptance/delivery/pg30acc/bootstrap_stack.sh
   category: acceptance
   disposition: keep
-  purpose: "Isolated PG30 acceptance stack bootstrap (one-off PG18 container + release copy + synthetic identities)"
+  purpose: "Isolated PG30 acceptance stack bootstrap (one-off PG18 container + release copy + synthetic identities) with redeploy of the current make rel app beams"
   evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6; RELIABILITY_ACCEPTANCE.md"
 
 - path: test/acceptance/delivery/pg30acc/ws_load.py
   category: acceptance
   disposition: keep
-  purpose: "Persistent multi-client C2C/C2G/ACK traffic driver with jsonl evidence and auto-reconnect"
+  purpose: "Persistent multi-client C2C/C2G/ACK traffic driver with jsonl evidence, auto-reconnect and optional client-style application heartbeat"
   evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6; RELIABILITY_ACCEPTANCE.md"
 
 - path: test/acceptance/delivery/pg30acc/journal_restart.escript
@@ -3189,7 +3189,7 @@
 - path: test/acceptance/delivery/pg30acc/run_window_a.sh
   category: acceptance
   disposition: keep
-  purpose: "Scenario A orchestrator: preflight / real 1800s outage driven by the s2c_pg30 engine plus ws_load sidecar"
+  purpose: "Scenario A orchestrator: preflight, inbox reset, stale C2C lease seed, real 1800s outage driven by the s2c_pg30 engine plus heartbeat and no-heartbeat sidecars, one-shot schedule"
   evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 3"
 
 - path: test/acceptance/delivery/pg30acc/mint_token.escript
@@ -3201,7 +3201,7 @@
 - path: test/acceptance/delivery/pg30acc/run_lease_wall_diag.sh
   category: acceptance
   disposition: keep
-  purpose: "Lease-wall mechanism diagnostics orchestrator (compressed TTL, L2 survival, shared token) on the isolated stack; explains but never replaces the real 1800s window"
+  purpose: "Lease-wall diagnostics orchestrator (compressed TTL, L2 survival, shared token, g11 no-heartbeat send renewal, seed) on the isolated stack; explains but never replaces the real 1800s window"
   evidence: "docs/engineering/RELIABILITY_GAPS.md G10; RELIABILITY_ACCEPTANCE.md section 3"
 
 - path: test/acceptance/delivery/pg30acc/lease_wall_rpc.escript
@@ -3213,7 +3213,7 @@
 - path: test/acceptance/delivery/pg30acc/lease_wall_diag.py
   category: acceptance
   disposition: keep
-  purpose: "Compressed-TTL diagnostic: same-token reconnect reuses the L2 lease, C2C refused while C2G is accepted, heartbeat closed 1013, lazy re-issue after recovery"
+  purpose: "Lease-wall diagnostics: compressed TTL (same-token L2 lease reuse, C2C refused while C2G accepted, close 1013, lazy re-issue), g11 no-heartbeat send renewal, scenario A stale-lease seed"
   evidence: "docs/engineering/RELIABILITY_GAPS.md G10; RELIABILITY_ACCEPTANCE.md section 3"
 
 - path: test/acceptance/delivery/pg30acc/l2_survival_diag.py
