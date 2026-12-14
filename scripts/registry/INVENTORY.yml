@@ -8,7 +8,7 @@
 #         disposition(keep|move|merge|archive|delete) / purpose / evidence / notes.
 # Guard: scripts/check_scripts_registry.py validates coverage, root allowlist,
 #        archive isolation and active documentation/flow references.
-# Stats: total=475 optional=44 core=124 archived=48 acceptance=259 | disposition keep=427 archive=48
+# Stats: total=476 optional=44 core=125 archived=48 acceptance=259 | disposition keep=428 archive=48
 
 - path: bench
   category: optional
@@ -2917,6 +2917,12 @@
   disposition: keep
   purpose: "蓝绿发布校验器路径迁移回归"
   evidence: "quality.yml scripts-registry job discover -p test_deploy_script_paths.py"
+
+- path: test/scripts/imboy/test_check_validation_entrypoints.py
+  category: core
+  disposition: keep
+  purpose: "NEW-12 校验入口清单门自测（临时仓 fixtures + 真仓清单绿断言 + 登记簿解析等价）"
+  evidence: "quality.yml scripts-registry job discover -p test_check_validation_entrypoints.py"
 
 - path: test/scripts/imboy/test_talk_record_cleanup_retry_contract.py
   category: acceptance
