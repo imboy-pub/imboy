@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# pg30acc bootstrap — PG30 生产验收隔离栈
+#
+# 一次性 PG18 容器 + release 副本（隔离 http 端口/节点名/WAL 数据目录）+ 合成身份种子。
+# 与共享 dev 栈（imboy_pg18:4323）完全隔离；不触碰任何并行车道容器。
+#
+# 用法:
+#   bash bootstrap_stack.sh up        # 建容器 + 准备 release + 启动 + 等待 readyz + 种子
+#   bash bootstrap_stack.sh status    # 栈健康检查（只读）
+#   bash bootstrap_stack.sh seed      # 仅补种子（幂等）
+#   bash bootstrap_stack.sh down      # 停 backend + 删容器（保留 $ACC_DIR 证据）
+#
+# 前置: make rel 已产出 _rel/imboy；docker 可用。
+# 证据: $ACC_DIR/{acc.env,logs,wal,evidence}；密钥只进 acc.env（0600），不入收据。
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+ACC_DIR="${ACC_DIR:-/private/tmp/imboy-rel30-acc}"
+PG_CONTAINER="${PG_CONTAINER:-imboy-rel30-acc-pg18}"
+PG_IMAGE="${PG_IMAGE:-imboy/pg18:3.7.0-1}"
+PG_PORT="${PG_PORT:-18499}"
+HTTP_PORT="${HTTP_PORT:-19381}"
+NODE_NAME="${NODE_NAME:-imboy-acc@127.0.0.1}"
+CTL_COOKIE="${CTL_COOKIE:-imboy_rel30acc_cookie}"
+PG_USER="${PG_USER:-imboy_user}"
+PG_DB="${PG_DB:-imboy_v1}"
+REL_SRC="${REL_SRC:-$REPO_ROOT/_rel/imboy}"
+ALICE_UID="${ALICE_UID:-81001}"
+BOB_UID="${BOB_UID:-81002}"
+CAROL_UID="${CAROL_UID:-81003}"
+
+step() { printf '\n==> %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+ENV_FILE="$ACC_DIR/acc.env"
+
+load_env() {
+  mkdir -p "$ACC_DIR"
+  touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+  set -a; . "$ENV_FILE"; set +a
+  [[ -n "${PG_PASSWORD:-}" ]] || {
+    PG_PASSWORD="$(openssl rand -hex 16)"
+    printf 'PG_PASSWORD=%s\nHTTP_PORT=%s\nPG_PORT=%s\nALICE_UID=%s\nBOB_UID=%s\nCAROL_UID=%s\n' \
+      "$PG_PASSWORD" "$HTTP_PORT" "$PG_PORT" "$ALICE_UID" "$BOB_UID" "$CAROL_UID" >> "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+  }
+}
+
+ctl_env() {
+  export IMBOY_CTL_NODE="$NODE_NAME" IMBOY_CTL_COOKIE="$CTL_COOKIE"
+}
+
+rel_bin() { echo "$ACC_DIR/rel/imboy/bin/imboy"; }
+
+wait_readyz() {
+  local deadline=$((SECONDS + 180))
+  while (( SECONDS < deadline )); do
+    if curl -fsS "http://127.0.0.1:$HTTP_PORT/readyz" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+cmd_up() {
+  [[ -d "$REL_SRC" ]] || die "release 不存在: $REL_SRC （先 make rel）"
+  load_env
+  mkdir -p "$ACC_DIR/logs" "$ACC_DIR/wal" "$ACC_DIR/evidence"
+
+  step "1/6 PG18 一次性容器 ($PG_CONTAINER:$PG_PORT)"
+  if ! docker inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+    docker run -d --name "$PG_CONTAINER" --restart no \
+      -p "127.0.0.1:$PG_PORT:5432" \
+      -e POSTGRES_USER="$PG_USER" -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+      -e POSTGRES_DB="$PG_DB" \
+      "$PG_IMAGE" > /dev/null
+  fi
+  docker start "$PG_CONTAINER" >/dev/null 2>&1 || true
+  local deadline=$((SECONDS + 90))
+  until docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; do
+    (( SECONDS < deadline )) || die "PG 未就绪"
+    sleep 2
+  done
+  docker inspect --format '{{.Id}}' "$PG_CONTAINER" > "$ACC_DIR/evidence/pg_container_id"
+  echo "container id: $(cat "$ACC_DIR/evidence/pg_container_id")（停库演练唯一授权目标）"
+
+  step "2/6 release 副本 + 隔离补丁"
+  if [[ ! -d "$ACC_DIR/rel/imboy" ]]; then
+    cp -R "$REL_SRC" "$ACC_DIR/rel/imboy"
+    local VDIR; VDIR="$ACC_DIR/rel/imboy/releases"
+    local VER; VER="$(ls "$VDIR" | grep -E '^[0-9]' | head -1)"
+    # 节点名/cookie：ctl 可经 IMBOY_CTL_NODE/COOKIE 覆盖；独立命名防撞
+    grep -q -- "-name $NODE_NAME" "$VDIR/$VER/vm.args" || echo "-name $NODE_NAME" >> "$VDIR/$VER/vm.args"
+    grep -q -- "-setcookie $CTL_COOKIE" "$VDIR/$VER/vm.args" || echo "-setcookie $CTL_COOKIE" >> "$VDIR/$VER/vm.args"
+    # http 端口 + journal 数据目录/租户（幂等补丁；无 imboy_journal 节则补最小节）
+    python3 - "$VDIR/$VER/sys.config" "$HTTP_PORT" "$ACC_DIR/wal" <<'PYEOF'
+import re, sys
+path, port, wald = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(path).read()
+s = re.sub(r'\{http_port, *\d+\}', '{http_port, %s}' % port, s, count=1)
+if '{imboy_journal,' not in s:
+    s = s.replace('[\n', '[\n    {imboy_journal, [\n'
+        '        {data_dir, "%s"},\n'
+        '        {mode, single},\n'
+        '        {journal_lease_tenant, {dedicated, <<"rel30acc">>}}\n'
+        '    ]},\n' % wald, 1)
+else:
+    s = re.sub(r'\{data_dir, *"[^"]*"\}', '{data_dir, "%s"}' % wald, s, count=1)
+open(path, 'w').write(s)
+print('sys.config patched:', path)
+PYEOF
+  fi
+
+  step "3/6 启动 backend（IMBOY_PG_* 指向隔离容器）"
+  if ! ("$(rel_bin)" get_pid >/dev/null 2>&1); then
+    ( cd "$ACC_DIR/rel/imboy" && \
+      IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$PG_PORT" IMBOY_PG_PASSWORD="$PG_PASSWORD" \
+      IMBOY_PG_USER="$PG_USER" IMBOY_PG_DATABASE="$PG_DB" \
+      IMBOY_AUTO_MIGRATE=true \
+      nohup ./bin/imboy start > "$ACC_DIR/logs/imboy-start.out" 2>&1 )
+  fi
+  step "4/6 等待 readyz（含自动迁移）"
+  wait_readyz || { echo "--- start log ---"; tail -50 "$ACC_DIR/logs/imboy-start.out"; die "readyz 未通过"; }
+  echo "readyz OK"
+
+  step "5/6 journal 状态"
+  ctl_env
+  "$(rel_bin)" rpc imboy_journal_cluster status > "$ACC_DIR/evidence/journal-status-boot.txt" 2>&1 || true
+  cat "$ACC_DIR/evidence/journal-status-boot.txt" || true
+
+  step "6/6 种子身份"
+  cmd_seed
+  echo "bootstrap 完成：http=127.0.0.1:$HTTP_PORT ws=ws://127.0.0.1:$HTTP_PORT/api/v1/ws"
+}
+
+cmd_seed() {
+  ctl_env
+  local REL; REL="$(rel_bin)"
+  seed_user "$ALICE_UID" alice_acc; seed_user "$BOB_UID" bob_acc; seed_user "$CAROL_UID" carol_acc
+  # 双向好友（幂等）
+  docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 <<SQL
+INSERT INTO public.user_friend (id, from_user_id, to_user_id, status)
+SELECT 910000000001 + row_number() OVER (ORDER BY a.from_user_id, a.to_user_id), a.from_user_id, a.to_user_id, 1 FROM (VALUES
+  ($ALICE_UID::bigint, $BOB_UID::bigint), ($BOB_UID::bigint, $ALICE_UID::bigint),
+  ($ALICE_UID::bigint, $CAROL_UID::bigint), ($CAROL_UID::bigint, $ALICE_UID::bigint),
+  ($BOB_UID::bigint, $CAROL_UID::bigint), ($CAROL_UID::bigint, $BOB_UID::bigint)
+) AS a(from_user_id, to_user_id)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.user_friend f
+  WHERE f.from_user_id = a.from_user_id AND f.to_user_id = a.to_user_id);
+SQL
+  token_for "$ALICE_UID" "" "$ACC_DIR/alice1.token"
+  token_for "$BOB_UID" "" "$ACC_DIR/bob1.token"
+  token_for "$CAROL_UID" "" "$ACC_DIR/carol1.token"
+  token_for "$ALICE_UID" 88011 "$ACC_DIR/alice2.token"
+  token_for "$BOB_UID" 88012 "$ACC_DIR/bob2.token"
+  token_for "$CAROL_UID" 88013 "$ACC_DIR/carol2.token"
+  echo "tokens written: $ACC_DIR/{alice1,bob1,carol1,alice2,bob2,carol2}.token"
+}
+
+seed_user() {
+  local uid="$1" nick="$2"
+  if "$(rel_bin)" rpc user_repo may_exist "$uid" 2>/dev/null | grep -q true; then
+    echo "user $uid exists"; return 0
+  fi
+  IMBOY_CTL_NODE="$NODE_NAME" IMBOY_CTL_COOKIE="$CTL_COOKIE" \
+    escript "$REPO_ROOT/scripts/imboy_ctl" user create -a "$nick" -n "$nick" -p "Acc-$(openssl rand -hex 8)" >/dev/null
+  echo "user $uid created ($nick)"
+}
+
+token_for() {
+  local uid="$1" did="$2" out="$3"
+  if [[ -z "$did" ]]; then
+    IMBOY_CTL_NODE="$NODE_NAME" IMBOY_CTL_COOKIE="$CTL_COOKIE" \
+      escript "$REPO_ROOT/scripts/imboy_ctl" user token "$uid" | tail -1 > "$out"
+  else
+    "$(rel_bin)" rpc token_ds encrypt_token "$uid" "$did" | tail -1 > "$out"
+  fi
+  chmod 600 "$out"
+}
+
+cmd_status() {
+  ctl_env
+  echo "--- pg container ---"; docker ps --filter "name=$PG_CONTAINER" --format '{{.Names}} {{.Status}}'
+  echo "--- backend pid ---"; "$(rel_bin)" get_pid 2>&1 || true
+  echo "--- readyz ---"; curl -fsS "http://127.0.0.1:$HTTP_PORT/readyz" && echo
+  echo "--- journal ---"; "$(rel_bin)" rpc imboy_journal_cluster status 2>&1 | head -20 || true
+}
+
+cmd_down() {
+  "$(rel_bin)" stop >/dev/null 2>&1 || true
+  docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
+  echo "stack down（$ACC_DIR 证据保留）"
+}
+
+case "${1:-up}" in
+  up) cmd_up ;;
+  status) cmd_status ;;
+  seed) load_env; cmd_seed ;;
+  down) cmd_down ;;
+  *) die "usage: bootstrap_stack.sh {up|status|seed|down}" ;;
+esac

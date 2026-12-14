@@ -3162,6 +3162,30 @@
   purpose: "Private Ra and PG Backend admission/projection runner"
   evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
 
+- path: test/acceptance/delivery/pg30acc/bootstrap_stack.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Isolated PG30 acceptance stack bootstrap (one-off PG18 container + release copy + synthetic identities)"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6; RELIABILITY_ACCEPTANCE.md"
+
+- path: test/acceptance/delivery/pg30acc/ws_load.py
+  category: acceptance
+  disposition: keep
+  purpose: "Persistent multi-client C2C/C2G/ACK traffic driver with jsonl evidence and auto-reconnect"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6; RELIABILITY_ACCEPTANCE.md"
+
+- path: test/acceptance/delivery/pg30acc/journal_restart.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Fault injector: application-level imboy_journal restart (Ra WAL replay) on a live node"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6 scenarios B"
+
+- path: test/acceptance/delivery/pg30acc/run_window_bc.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Scenario B+C orchestrator: outage with backend VM restart and journal restart plus reconciliation"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6 scenarios B/C; RELIABILITY_ACCEPTANCE.md"
+
 - path: test/acceptance/delivery/s2c/cross/fixture.sql
   category: acceptance
   disposition: keep
