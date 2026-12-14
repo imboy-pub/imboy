@@ -4,13 +4,23 @@ Verify the credential for a signed enterprise message without PostgreSQL.
 Resource authorization and rate admission still apply. The WAL commit
 command reserves the nonce and checks the revisions. A business retry
 uses a fresh signature and nonce with the same idempotency key.
+
+credential_grant_missing and credential_grant_stale name the two states a
+current Journal cannot decide: no live grant, or a grant pinned to
+revisions that have since moved. msg_journal_enterprise_credential_warm
+re-verifies both against PostgreSQL and republishes. Every other failure
+stays a closed gate and never reaches PostgreSQL.
 """.
 
 -export([read_verified/2]).
 
 -spec read_verified(map(), pos_integer()) ->
     {ok, map()}
-    | {error, invalid_credential | security_gate_closed}.
+    | {error,
+        invalid_credential
+        | security_gate_closed
+        | credential_grant_missing
+        | credential_grant_stale}.
 read_verified(
     #{
         method := <<"POST">> = Method,
@@ -60,6 +70,8 @@ verify_authority(Request, Signed, Timeout) ->
         case imboy_journal:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
             {ok, {grant, Expires, Value}, _} ->
                 verify_grant(Tenant, Key, Request, Signed, Expires, Value, Deadline);
+            {ok, missing, _} ->
+                {error, credential_grant_missing};
             _ ->
                 {error, security_gate_closed}
         end
@@ -188,7 +200,10 @@ match_revisions([], _) ->
 match_revisions([{Key, Revision, Value} | Rest], Values) ->
     case maps:get(Key, Values, missing) of
         {resolved, Revision, Value} -> match_revisions(Rest, Values);
-        {resolved, _, _} -> {error, invalid_credential};
+        %% The grant pins a revision that has since moved (credential, source,
+        %% organization, directory or availability). Only PostgreSQL knows
+        %% whether the credential is still entitled: hand the decision back.
+        {resolved, _, _} -> {error, credential_grant_stale};
         _ -> {error, security_gate_closed}
     end.
 

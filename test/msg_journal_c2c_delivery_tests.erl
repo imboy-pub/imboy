@@ -293,7 +293,18 @@ retained_offline_drill(Context, Tenant) ->
     {ok, new, Partition, 2} = msg_journal_writer:append_context_with_lease(
         C#{msg_id := <<"second">>}, 1, Sender, 5000
     ),
-    {ok, {ok, checkpointed, 2}, _} = imboy_journal:checkpoint(<<"inbox-test">>, Partition, 2),
+    %% 已受理但投递面不受理的正文（嵌套 action）同样留在回放收件箱里。
+    %% 此前它让该设备的整页补拉恒 503（真机停库窗实测），现在只跳过它自己。
+    {ok, new, Partition, 3} = msg_journal_writer:append_context_with_lease(
+        C#{
+            msg_id := <<"undeliverable">>,
+            payload_json => jsone:encode(#{<<"text">> => <<"x">>, <<"action">> => <<"edit">>})
+        },
+        1,
+        Sender,
+        5000
+    ),
+    {ok, {ok, checkpointed, 3}, _} = imboy_journal:checkpoint(<<"inbox-test">>, Partition, 3),
     ok = meck:new(msg_journal_ws_session, [passthrough, no_link]),
     try
         ok = meck:expect(msg_journal_ws_session, proof, fun(P) -> {ok, P} end),
@@ -406,4 +417,90 @@ enterprise_human_replay_requires_committed_attribution_test() ->
     ?assertEqual(
         {error, unsupported_committed_delivery},
         msg_journal_c2c_delivery:replay_envelope(22, WrongOrigin#{enterprise_admitted => true}, 43)
+    ).
+
+%% 应用代发与系统身份代发走同一条回放门：归属与正文 origin 逐键一致才放行。
+enterprise_application_and_system_replay_test() ->
+    Stamp = <<"2026-12-12T00:00:00.123Z">>,
+    Principal = 31,
+    Application = #{
+        <<"organization_id">> => 5,
+        <<"source_kind">> => <<"application">>,
+        <<"source_id">> => 7,
+        <<"sender_kind">> => <<"application">>,
+        <<"row_id">> => 62
+    },
+    System = #{
+        <<"organization_id">> => 5,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => 8,
+        <<"sender_kind">> => <<"system">>,
+        <<"row_id">> => 63
+    },
+    ApplicationOrigin = #{
+        <<"kind">> => <<"enterprise_application">>,
+        <<"application_id">> => 7,
+        <<"sender_kind">> => <<"application">>
+    },
+    SystemOrigin = #{
+        <<"kind">> => <<"integration_system">>,
+        <<"integration_system_id">> => 8,
+        <<"sender_kind">> => <<"system">>,
+        <<"system_display_name">> => <<"Ops Desk">>
+    },
+    Admitted =
+        fun(Attribution, Id, Origin) ->
+            Body = #{
+                <<"text">> => <<"notice">>,
+                <<"content">> => <<"notice">>,
+                <<"origin">> => Origin
+            },
+            {ok, Event} = msg_journal_writer:encode_enterprise_c2c(#{
+                from_id => Principal,
+                to_id => 22,
+                msg_id => Id,
+                sender_did => <<>>,
+                msg_type => <<"text">>,
+                action => <<>>,
+                created_at => Stamp,
+                accepted_at => Stamp,
+                server_ts => Stamp,
+                enterprise_attribution => Attribution,
+                payload_json => jsone:encode(Body)
+            }),
+            Event#{enterprise_admitted => true}
+        end,
+    ?assertMatch(
+        {ok, #{
+            <<"id">> := <<"enterprise-application">>,
+            <<"conv_seq">> := 43,
+            <<"payload">> := #{<<"origin">> := ApplicationOrigin}
+        }},
+        msg_journal_c2c_delivery:replay_envelope(
+            22, Admitted(Application, <<"enterprise-application">>, ApplicationOrigin), 43
+        )
+    ),
+    ?assertMatch(
+        {ok, #{
+            <<"id">> := <<"enterprise-system">>,
+            <<"payload">> := #{<<"origin">> := SystemOrigin}
+        }},
+        msg_journal_c2c_delivery:replay_envelope(
+            22, Admitted(System, <<"enterprise-system">>, SystemOrigin), 43
+        )
+    ),
+    %% 归属与正文 origin 必须说同一个人：多一个键、换一种身份、换一个来源都拒绝。
+    lists:foreach(
+        fun({Attribution, Id, Origin}) ->
+            ?assertEqual(
+                {error, unsupported_committed_delivery},
+                msg_journal_c2c_delivery:replay_envelope(22, Admitted(Attribution, Id, Origin), 43)
+            )
+        end,
+        [
+            {Application, <<"with-user">>, ApplicationOrigin#{<<"sender_user_id">> => Principal}},
+            {System, <<"cross-kind">>, ApplicationOrigin},
+            {Application, <<"cross-source">>, ApplicationOrigin#{<<"application_id">> => 9}},
+            {System, <<"no-name">>, SystemOrigin#{<<"system_display_name">> => <<>>}}
+        ]
     ).

@@ -3,9 +3,158 @@
 Pre-admit a signed enterprise credential while PG is available.
 The signed warming request consumes its own nonce. Use a new signed
 request for a subsequent business send.
+
+read_admitted/2 is the production entry. It reads the Journal first and
+admits lazily when no live grant exists or the grant is pinned to revisions
+that have since moved. The admission re-verifies the signed request against
+PostgreSQL without reserving the send nonce and republishes the grant; only
+the final Ra append consumes the nonce. While the grant is current nothing
+touches PostgreSQL, and a Journal failure never falls through to it.
 """.
 
--export([warm_tx/7]).
+-export([warm_tx/7, read_admitted/2]).
+
+%% Journal-first credential read with lazy cold admission.
+-spec read_admitted(map(), pos_integer()) -> {ok, map()} | {error, term()}.
+read_admitted(Request, Timeout) when is_map(Request), is_integer(Timeout), Timeout > 0 ->
+    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+    case msg_journal_enterprise_credential_reader:read_verified(Request, Timeout) of
+        {error, Refresh} when
+            Refresh =:= credential_grant_missing; Refresh =:= credential_grant_stale
+        ->
+            Admitted = admit(Request, left(Deadline)),
+            case Admitted of
+                {error, invalid_credential} = Rejected ->
+                    %% PostgreSQL decided that the credential itself is unusable.
+                    %% A concurrent publisher cannot change that verdict.
+                    report(admission_failed, Request, invalid_credential),
+                    Rejected;
+                _ ->
+                    %% A concurrent request may have published the same grant
+                    %% first, so the second read decides; the admission result
+                    %% only names a failure.
+                    case {Admitted, reader_read(Request, left(Deadline))} of
+                        {_, {ok, _} = Current} ->
+                            report(admitted, Request, Refresh),
+                            Current;
+                        {{error, Reason}, _} ->
+                            report(admission_failed, Request, Reason),
+                            {error, Reason};
+                        {ok, {error, Reason}} ->
+                            report(admission_unconfirmed, Request, Reason),
+                            {error, Reason}
+                    end
+            end;
+        Current ->
+            Current
+    end;
+read_admitted(_, _) ->
+    {error, invalid_credential}.
+
+reader_read(Request, Timeout) ->
+    msg_journal_enterprise_credential_reader:read_verified(Request, Timeout).
+
+%% Re-verify the signed request against PostgreSQL and publish the grant.
+%% The send nonce is not reserved here: the same request still has to pass
+%% the final Ra append, which is the only step that consumes it.
+-spec admit(map(), pos_integer()) -> ok | {error, term()}.
+admit(Request, Timeout) ->
+    case
+        try
+            elib_pg:with_tx(fun(Conn) -> admit_tx(Conn, Request, Timeout) end)
+        catch
+            %% with_tx/1 re-raises whatever the transaction body raised. A defect
+            %% in the admission must fail closed like every other closed gate
+            %% instead of taking the request process down; keep the cause.
+            Class:Reason:_Stack ->
+                report(admission_crashed, Request, {Class, Reason}),
+                {rollback, {Class, Reason}}
+        end
+    of
+        ok ->
+            ok;
+        {rollback, _} ->
+            {error, security_gate_closed};
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, security_gate_closed}
+    end.
+
+admit_tx(
+    Conn,
+    #{
+        method := <<"POST">> = Method,
+        path := Path,
+        query := Query,
+        body := Body,
+        headers := Headers
+    },
+    Timeout
+) when
+    is_binary(Path),
+    is_binary(Query),
+    is_binary(Body),
+    is_map(Headers),
+    is_integer(Timeout),
+    Timeout > 0
+->
+    case enterprise_internal_routes:match(Method, Path) of
+        {ok, #{id := Route}} when
+            Route =:= <<"INT-09">>; Route =:= <<"INT-10">>; Route =:= <<"INT-50">>
+        ->
+            case enterprise_internal_signature:parse(Headers, erlang:system_time(second)) of
+                {ok, Parsed} ->
+                    Signed = Parsed#{headers => Headers},
+                    Deadline = erlang:monotonic_time(millisecond) + Timeout,
+                    enterprise_internal_auth:with_unreserved_authority_tx(
+                        Conn,
+                        Method,
+                        Path,
+                        Query,
+                        Body,
+                        Signed,
+                        fun(Ctx, Secret, CredentialExpires) ->
+                            warm_verified(Conn, Ctx, Secret, CredentialExpires, Signed, Deadline)
+                        end
+                    );
+                _ ->
+                    {error, invalid_credential}
+            end;
+        _ ->
+            {error, invalid_credential}
+    end;
+admit_tx(_, _, _) ->
+    {error, invalid_credential}.
+
+report(admitted, #{path := Path}, Refresh) ->
+    logger:info(
+        "Enterprise credential admitted from PostgreSQL: path=~p reason=~p",
+        [Path, Refresh]
+    );
+%% A rejected credential is the caller's problem and can be provoked by
+%% anyone: keep it at info so probing cannot flood the warning log.
+report(admission_failed, #{path := Path}, invalid_credential) ->
+    logger:info("Enterprise credential admission rejected: path=~p", [Path]);
+report(admission_failed, #{path := Path}, Reason) ->
+    logger:warning("Enterprise credential admission failed: path=~p reason=~p", [
+        Path, Reason
+    ]);
+report(admission_unconfirmed, #{path := Path}, Reason) ->
+    logger:warning(
+        "Enterprise credential admission was not confirmed by the Journal: path=~p reason=~p", [
+            Path, Reason
+        ]
+    );
+report(admission_crashed, #{path := Path}, {Class, Reason}) ->
+    logger:warning("Enterprise credential admission crashed: path=~p class=~p reason=~0P", [
+        Path, Class, Reason, 9
+    ]);
+report(_, _, _) ->
+    ok.
+
+left(Deadline) ->
+    max(1, Deadline - erlang:monotonic_time(millisecond)).
 
 -spec warm_tx(epgsql:connection(), binary(), binary(), binary(), binary(), map(), pos_integer()) ->
     ok | {error, term()}.
