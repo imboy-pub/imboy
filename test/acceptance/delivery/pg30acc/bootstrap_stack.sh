@@ -211,13 +211,17 @@ token_for() {
 cmd_status() {
   ctl_env
   echo "--- pg container ---"; docker ps --filter "name=$PG_CONTAINER" --format '{{.Names}} {{.Status}}'
-  echo "--- backend pid ---"; "$(rel_bin)" get_pid 2>&1 || true
+  echo "--- backend pid ---"; "$(rel_bin)" pid 2>&1 || true
   echo "--- readyz ---"; curl -fsS "http://127.0.0.1:$HTTP_PORT/readyz" && echo
   echo "--- journal ---"; "$(rel_bin)" rpc imboy_journal_cluster status 2>&1 | head -20 || true
 }
 
+# release 脚本没有 get_pid 命令（只有 pid/ping）：它打印用法并返回 1，曾让「已在运行」
+# 的判断恒为假——启动被重复执行，停节点被整段跳过。
+backend_running() { "$(rel_bin)" ping >/dev/null 2>&1; }
+
 start_backend() {
-  if ! ("$(rel_bin)" get_pid >/dev/null 2>&1); then
+  if ! backend_running; then
     ( cd "$ACC_DIR/rel/imboy" && \
       IMBOYENV=local \
       IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$PG_PORT" IMBOY_PG_PASSWORD="$PG_PASSWORD" \
@@ -229,6 +233,24 @@ start_backend() {
       IMBOY_AUTO_MIGRATE=true \
       nohup ./bin/imboy daemon > "$ACC_DIR/logs/imboy-start.out" 2>&1 )
   fi
+}
+
+# vm.args 带 -heart：`imboy stop` 是 halt 语义，heart 会立刻把节点拉起，而 stop 脚本还在等
+# 旧 pid 退出（于是挂死）。受 heart 监管的节点只能以 init:stop() 正常退出：退出码 0，heart 不重启。
+stop_backend() {
+  local deadline=$((SECONDS + 90))
+  if backend_running; then
+    ( cd "$ACC_DIR/rel/imboy" && ./bin/imboy rpc init stop >/dev/null 2>&1 ) || true
+  fi
+  while backend_running; do
+    (( SECONDS < deadline )) || die "backend 未在 90s 内停止"
+    sleep 2
+  done
+}
+
+# 运行节点的 wall-clock 运行秒数。
+backend_uptime_s() {
+  ( cd "$ACC_DIR/rel/imboy" && ./bin/imboy eval "element(1, erlang:statistics(wall_clock)) div 1000" 2>/dev/null | tail -1 )
 }
 
 # release 副本里 imboy 应用自己的 lib 目录（imboy-<vsn>）。
@@ -255,23 +277,27 @@ cmd_redeploy() {
       true -> io:format("ERROR: make rel 产物带 -DTEST 导出，拒绝部署~n"), halt(1);
       false -> ok
     end, halt(0).' || die "release 产物校验失败"
+  local redeploy_epoch=$SECONDS beamlist uptime
   step "1/3 停 backend（PG 容器与 WAL 目录保持）"
-  if "$(rel_bin)" get_pid >/dev/null 2>&1; then
-    ( cd "$ACC_DIR/rel/imboy" && ./bin/imboy stop )
-  fi
-  step "2/3 更新应用 beam"
-  rsync -ai --include="*.beam" --include="*.app" --exclude="*" "$src_ebin/" "$dst_ebin/" \
-    | tee "$ACC_DIR/evidence/redeploy-$(date -u +%Y%m%dT%H%M%SZ).beamlist.txt"
+  stop_backend
+  step "2/3 更新应用 beam（按校验和，只列真正变化的文件）"
+  beamlist="$ACC_DIR/evidence/redeploy-$(date -u +%Y%m%dT%H%M%SZ).beamlist.txt"
+  rsync -aic --include="*.beam" --include="*.app" --exclude="*" "$src_ebin/" "$dst_ebin/" | tee "$beamlist"
+  echo "beams changed: $(grep -c '^>f' "$beamlist" || true)"
   git -C "$REPO_ROOT" rev-parse HEAD > "$ACC_DIR/evidence/redeploy-candidate-sha.txt"
   echo "candidate: $(cat "$ACC_DIR/evidence/redeploy-candidate-sha.txt")"
   step "3/3 启动 backend + 等待 readyz"
   start_backend
   wait_readyz || { echo "--- start log ---"; tail -50 "$ACC_DIR/logs/imboy-start.out"; die "readyz 未通过"; }
-  echo "readyz OK"
+  # 被测代码必须就是这次启动加载的：节点不能早于本次 redeploy 开始就在运行。
+  uptime="$(backend_uptime_s)"
+  [[ "$uptime" =~ ^[0-9]+$ ]] && (( uptime <= SECONDS - redeploy_epoch )) \
+    || die "运行中的节点不是本次 redeploy 启动的（uptime=${uptime}s）"
+  echo "readyz OK（节点 uptime ${uptime}s）"
 }
 
 cmd_down() {
-  "$(rel_bin)" stop >/dev/null 2>&1 || true
+  stop_backend
   docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
   echo "stack down（$ACC_DIR 证据保留）"
 }
