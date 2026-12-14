@@ -74329,7 +74329,7 @@
    "③ v49 发布 pin：已被 Journal v58 pin（44816b9e）取代，见 pg30_t6_closure_20261213 的 T3。",
    "④ 三节点混合升级：已由 pg30_journal_v48_v51_mixed_upgrade_20261213 与 pg30_journal_v51_enterprise_mixed_gate_20261213 覆盖。",
    "⑤ 可用性修订（租户级单键，粗粒度属设计）：代码已闭。组织生命周期写入在 Ra 权威下调用 prepare_org_availability_tx/1；隐式全局 Application 的热校验经 verified_target_tx/3 读当前修订并随授权下发，Ra 在提交与重放时复核，旧授权因修订不符被拒，下一次热校验（需要 PG）拿到新修订。mapping_expiry/3 只统计 active 组织，非活跃组织的未过期映射不再造成保守拒绝。在线刷新的端到端验证本次没有做。",
-   "⑥ 账号状态同步吊销：本车道修了两次。第一次 a13e828cf 把轮换挂在提交之后（尽力而为）；PR #281 的并行审计（sess_59a3773d，2026-12-14）判定它留两个缺口并在真机上复现：封禁返回时轮换还没落，旧 proof 仍能过；CAS 探测上限 16 次把账号的第 9 次轮换静默丢掉，此后封禁再也不吊销。按审计方案 A 第二次修复 a25d1022f，见 fix。企业路径此前已有账号修订、迁移 356 的 SQL 围栏和 user_repo:update_tx/3 的仓储级 prepare。真机窗实证：封禁后 B 的 WebSocket 在下一次心跳被 4001 session_revoked 关闭；Bot→B 在 PG 正常、30 分钟停库的前 6 分钟、恢复之后都回业务码 1「Bot 或收件人无权发送」，解封 4 秒后恢复为成功。",
+   "⑥ 账号状态同步吊销：本车道修了两次。第一次 a13e828cf 把轮换挂在提交之后（尽力而为）；PR #281 的并行审计（2026-12-14）判定它留两个缺口并在真机上复现：封禁返回时轮换还没落，旧 proof 仍能过；CAS 探测上限 16 次把账号的第 9 次轮换静默丢掉，此后封禁再也不吊销。按审计方案 A 第二次修复 a25d1022f，见 fix。企业路径此前已有账号修订、迁移 356 的 SQL 围栏和 user_repo:update_tx/3 的仓储级 prepare。真机窗实证：封禁后 B 的 WebSocket 在下一次心跳被 4001 session_revoked 关闭；Bot→B 在 PG 正常、30 分钟停库的前 6 分钟、恢复之后都回业务码 1「Bot 或收件人无权发送」，解封 4 秒后恢复为成功。",
    "⑦ 最终候选真机停库窗：已做，见 window。企业群/频道代发没有做在线实证，见 remaining。"
   ],
   "fix": [
@@ -74360,7 +74360,7 @@
    "第二处修复（81d08aa62）：真实 PG 上旧代码红（第二个 create 报 duplicate key value violates unique constraint bot_api_token_key），SQL 形状用例在旧字面量上红（nomatch），修复后绿：bot_ds_tests 8/8（新增两个 Bot 共存的用例，并断言 api_token 为 NULL）、bot_repo_tests 19/19、bot_repo_db_tests 3/3、bot_logic_tests 17/17、bot_e2e_tests 10/10、bot_webhook_delivery_repo_tests 16/16、bot_handler_tests 7/7（IMBOYENV=test）、bot_group_mention_tests 6/6。",
    "a25d1022f 新增 test/journal_fence_fake.erl（把 WAL 机器自己的 imboy_journal_lease:publish/4 作用在测试共享的表上，保留真实 CAS 语义；每次 publish 都计数，可观察那一刻另一条连接读到的账号状态）。新增 test/repo/user_repo_fence_pg_tests.erl，真实 PG 9 例：封禁在提交前落 revoked（publish 那一刻另一条连接读到的还是旧状态）、落不下回滚且状态不变、解封高一位恢复、不改变活跃状态的状态写入不碰围栏、重复封禁保持 revoked、4 个进程并发 20 次封禁/解封全部成功且终态随最后一次写入、无租户不碰 Journal、瞬时轮换不能把被封账号恢复成 active、硬删在账号行还在时落围栏。",
    "test/msg_journal_lease_revoke_tests.erl 重写为 5 例：无租户无操作；两个事务入口各只落一个围栏；没有次数上限（围栏在 41 的账号封禁落到 64、33 次调用；围栏在 2000 的落到 2016、94 次调用）；失败即关闭（终态错误立即返回，结果未知带 150 毫秒预算时回 rotation_deadline 且围栏没落）；单节点真 Ra 演练 11 条腿——轮换让在途 proof 失效而新签发可用、围栏在 41 的账号封禁后真 append 被拒且签发回 fence_rejected、Journal 停机时封禁抛 journal_revocation_unavailable、Journal 重启保持 revoked 且解封后新租约拿到版本 3、Bot 发给被封账号被拒、恢复门。没有靠 sleep 等轮换的测试。",
-   "test/ds/msg_journal_lease_revoke_wiring_tests.erl 的账号部分重写，17→20 例：封禁在事务里且在 UPDATE 与 prepare 之后落围栏、只有从不活跃状态写回活跃才解封、无迁移或无行不碰围栏、落不下则回滚且不留后台工作进程、审批注销与硬删在事务里落围栏，以及 Owner 激活 3 例（0→1 在两条 UPDATE 之后解封、已是活跃账号不碰围栏、落不下则整个激活回滚成 500）。test/ds/user_ds_tests.erl 去掉两处已不存在的 after_commit 期望。",
+   "test/ds/msg_journal_lease_revoke_wiring_tests.erl 的账号部分重写，15→20 例：封禁在事务里且在 UPDATE 与 prepare 之后落围栏、只有从不活跃状态写回活跃才解封、无迁移或无行不碰围栏、落不下则回滚且不留后台工作进程、审批注销与硬删在事务里落围栏，以及 Owner 激活 3 例（0→1 在两条 UPDATE 之后解封、已是活跃账号不碰围栏、落不下则整个激活回滚成 500）。test/ds/user_ds_tests.erl 去掉两处已不存在的 after_commit 期望。",
    "a25d1022f 的回归：引用改动路径的 16 个测试模块在隔离 PG 上逐模块跑，14 个通过；2 个红与本改动之前逐项相同（msg_journal_m07_ws_session_drill_tests 第 83 行 badmatch；identity_lookup_failure_tests 67 过 2 败）。后者的红来自 1549feefd（2026-12-09）把手机号登录查询改调 user_ds:lookup_mobile_compat/2，而该夹具只给 user_ds 声明了 lookup/3；被测路径上的 passport_logic.erl、测试文件和夹具在本分支零改动。它只在 nightly 全量 eunit 里跑，不在 PR 路径。",
    "a25d1022f 的真库行为 harness 门（test/acceptance/postgres/run_pg_behavior_harnesses.sh，隔离 PG）：3 支全绿，其中 gzapp_enterprise 走到了 Owner 激活的 activate_by_token/1。"
   ],
