@@ -94,7 +94,7 @@ PG 侧由引擎 post-restore 段完成（5/5 墓碑投影 + 负向收件箱 4 �
 （引擎在墙处被关闭，G13）的 PG 对账仍由 `s2c/scenario_a_reconcile.py` 补做
 （6/6 PASS）。`host_flutter_sqlite`、`physical_device_ui` 仍 NOT RUN。
 
-## G10（P1·设计裁决，待属主拍板）：授权租约墙——30 分钟连续停库内必然出现拒绝窗口
+## G10（P1·已修复，FIX_PLAN R3-12）：授权租约墙——30 分钟连续停库内必然出现拒绝窗口
 
 - **机制**（代码 + 实测，证据见 `receipts/pg30acc-scenario-a-receipt.json`）：
   1. WAL-only 面每个动作都要带授权租约（`msg_journal_auth_lease`）。租约只能在
@@ -140,7 +140,7 @@ PG 侧由引擎 post-restore 段完成（5/5 墓碑投影 + 负向收件箱 4 �
   恢复延迟也保证存在拒绝窗口；而 C2C 每 peer 租约的锚点往往更早，**对某个
   peer 的 C2C 可能在停库开始后任意时刻失效**（剩余寿命在 (0,1800s] 内分布）。
   验收目标 (1)「停机 30 分钟内核心聊天持续可靠运行」在当前常量下不可能达成。
-- **可选处置（本车道未实施：跨仓协议常量 + 安全姿态变更，须属主裁决）**：
+- **可选处置（属主已批准 Option 2，由 R3-12 实施；原选项备查）**：
   1. **接受并写入 SLO**：WAL-only 连续性保障 =「距最后一次 PG 背书签发
      ≤1800s」；部署文档明示；客户端对 `lease_storage_unavailable` /
      `service_unavailable`（retryable）退避重试，1013 后重连。
@@ -152,6 +152,37 @@ PG 侧由引擎 post-restore 段完成（5/5 墓碑投影 + 负向收件箱 4 �
   3. **停库期滑动续租**：以 Journal 围栏为权威延长仍有效的租约并设硬上限。
      改动最大、安全模型变化最大。
 - **红线**：不接受任何「跳过租约校验」的运行时开关。
+- **已实施（R3-12，2026-12-15；属主批准 Option 2）**：
+  1. **Journal 机器 v59（`imboy-journal` @ `d8a3e771`）**：普通租约上限
+     `MAX_LEASE_MS_V2=2040000`（`MAX_LEASE_MS_V2_VERSION=59`）；
+     `valid_for_command/3` 按 `Meta.machine_version` 门控——v59+ 命令用 2040000ms，
+     v58 及更早命令保留 1800000ms（确定性重放/混合版本窗口）；`wal_machine`
+     版本 59，RTC 发送/信号路径改用 `valid_for_command/3`。2040s 口径 = 30 分钟
+     停机 + 4×60s 客户端心跳间隔：最坏情况下停库起点租约已老化近 1 个心跳间隔，
+     再覆盖下一心跳、允许丢 1 次心跳与恢复余量（原拟 1980=1800+3×60，实施时按
+     最坏租约年龄修正为 2040）。
+  2. **imboy 侧（`36eee52a3`）**：`RA_PROOF_MS=2040000`；13 处
+     `journal_lease_ttl_seconds` 默认值 2040（sys.config.example、native-shell
+     render、各签发/缓存调用点）；C2C 每 peer 租约新增
+     `msg_journal_c2c_lease_cache:reanchor/3`——仅在剩余寿命 ≤ TTL−60s 时用同一批
+     PG 权威事实重签（预算 1s），附在 attach / heartbeat 签发成功路径之后
+     （签发失败不调用、不阻塞心跳、不复活已撤权围栏）；新增每会话 peer 索引
+     （L2）与 `clear/2` 清理。运行节点实签验证：`seed` 预热帧 L2 lifetime=2040.0s，
+     Journal v59 受理 2040s proof。
+- **第三跑实测（候选 `cb72e2833` / journal `d8a3e771`，
+  `window-a-20261214T224946Z`）**：停库 **1800.424s**（1791 采样，最大间隔
+  1.020s，墙钟偏差 −1.7ms）；删除 **6/6 accepted、0 refused**；引擎
+  `failed_sender_checks=0`、`socket_lost=None`、无 1013 关闭；侧车 1960 次发送
+  = **1960 ACK + 0 拒绝 + 0 无应答**；预置种子租约原墙 T+1456.3s（早于第三波
+  T+1711.0s），因 attach/心跳重锚续期而第三波 accepted；恢复后 6/6 墓碑投影
+  18.664–21.871s 首次观测到；引擎内 `check_devices` 五设备 PASS，
+  `post_restore_complete` 置位。单测：journal `rebar3 eunit` 142/0（lease 17 例：
+  v59 接受 2040000、v58 拒、2040001 拒、Ra 到期、撤权）；imboy 聚焦 19/19；
+  `make dialyze-check` GREEN（177 基线，0 新增）。详见 ACCEPTANCE §3.1 与收据
+  `candidate_run`。
+- **残余权衡（如实记录）**：停库期授权陈旧上界由 30 分钟升至 34 分钟（2040s）；
+  停库期撤权本就无法生效（依赖 PG 权威事实），签发前 PG 事实读取与 Journal
+  围栏校验均未放宽；未引入任何跳过租约校验的运行时开关。
 
 ## G11（P3，发送侧已修）：非心跳连接的恢复不对称
 

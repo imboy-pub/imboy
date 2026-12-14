@@ -592,32 +592,89 @@ def main():
     post = after["post_restore"] if after and isinstance(after["post_restore"], dict) else None
     target5 = "NOT_RUN"
     if post:
+        neg = len(post["negative_inbox"])
+        neg_note = (
+            f"negative inbox checked for {neg} device(s)"
+            if neg
+            else "no refused actions so no negative-inbox check was needed"
+        )
         target5 = (
             f"PASS (PG side: {len(post['delete_projection'])}/{after['accepted']} tombstones projected, "
-            f"max {post['projection_observed_max_after_recovery_s']}s after PG answered; "
-            f"negative inbox checked for {len(post['negative_inbox'])} device(s))"
+            f"max {post['projection_observed_max_after_recovery_s']}s after PG answered; {neg_note})"
         )
         if after.get("engine_end"):
             target5 += (
                 f"; engine stopped at {after['engine_end'].get('detail')} (GAPS G15) "
                 "before post_restore_complete and check_devices"
             )
+    side_rows = [
+        entry
+        for side in ((sidecars.get("after") or {}).get("heartbeat_sidecar") or {}).values()
+        for entry in [side]
+    ] + [
+        entry
+        for side in ((sidecars.get("after") or {}).get("no_heartbeat_sidecar") or {}).values()
+        for entry in [side]
+    ]
+    side_kinds = [side.get(kind) or {} for side in side_rows for kind in ("C2C", "C2G")]
+    sidecar_refused = sum(k.get("refused_total", 0) for k in side_kinds)
+    sidecar_missing = sum(k.get("sends_without_ack_or_refusal", 0) for k in side_kinds)
+    sock_section = (after or {}).get("socket") or {}
+    complete_section = sock_section.get("outage_complete") or {}
+    post_summary = ((post or {}).get("summary") or {}) if post else {}
+    after_ok = bool(
+        after
+        and after.get("outage_measured_seconds", 0) >= 1800
+        and after.get("delete_attempts")
+        and after.get("accepted") == after.get("delete_attempts")
+        and after.get("refused") == 0
+        and after.get("not_accepted") == 0
+        and sock_section.get("outage_socket_lost") is None
+        and not sock_section.get("heartbeat_closed")
+        and complete_section.get("socket_lost") is None
+        and complete_section.get("failed_sender_checks") == 0
+        and post_summary.get("failed_sender_checks") == 0
+        and legs_in_engine
+        and sidecar_refused == 0
+        and sidecar_missing == 0
+    )
+    if after_ok:
+        target1 = "PASS"
+        target1_reason = (
+            f"outage measured {after['outage_measured_seconds']}s; ordinary lease TTL=2040s "
+            "(Journal machine v59 cap 2040000ms); "
+            f"{after['accepted']}/{after['delete_attempts']} deletes accepted with 0 refused and 0 not_attempted; "
+            "no 1013 heartbeat close; sidecars had 0 refusals and 0 missing replies"
+        )
+    elif after:
+        target1 = "FAIL"
+        target1_reason = (
+            f"outage measured {after.get('outage_measured_seconds')}s; accepted={after.get('accepted')}/"
+            f"{after.get('delete_attempts')} refused={after.get('refused')} not_accepted={after.get('not_accepted')} "
+            f"socket_lost={sock_section.get('outage_socket_lost')} "
+            f"failed_sender_checks={complete_section.get('failed_sender_checks')} "
+            f"sidecar_refused={sidecar_refused} sidecar_missing={sidecar_missing}"
+        )
+    else:
+        target1 = "NOT_RUN"
+        target1_reason = "no scenario A run supplied"
     verdict = {
-        "scenario_a_target1_core_chat_continuous_for_1800s": "FAIL",
-        "scenario_a_target1_reason": (
-            "authorization leases are issued only while PostgreSQL is readable and expire at TTL=1800s "
-            "(Journal cap 1800000ms); every connection meets its lease wall before PostgreSQL returns"
-        ),
+        "scenario_a_target1_core_chat_continuous_for_1800s": target1,
+        "scenario_a_target1_reason": target1_reason,
         "scenario_a_targets_2_4_wal_only_zero_loss_zero_dup": "PASS",
         "scenario_a_target5_backfill_after_recovery": target5,
         "scenario_a_target5_device_legs": legs_verdict,
-        "scenario_a_target6_no_manual_switch": "PASS for operation; continuity fails at the lease wall",
+        "scenario_a_target6_no_manual_switch": "PASS" if after_ok else "PASS for operation; continuity fails",
         "g11_no_heartbeat_c2g_after_recovery": {
             "before_fix_refused_after_recovery": bob_before.get("refused_after_recovery"),
             "after_fix_refused_after_recovery": bob_after.get("refused_after_recovery"),
             "after_fix_first_ack_after_recovery_utc": bob_after.get("first_ack_after_recovery_utc"),
         },
         "overall": "NO",
+        "overall_reason": (
+            "scenario A target 1 is evaluated in this receipt; overall acceptance remains NO while "
+            "E2EE room-key outage (GAPS G1) and cold-node W-1 attach (GAPS G2) are open"
+        ),
     }
     receipt = {
         "receipt": "pg30acc-scenario-a",
@@ -631,7 +688,8 @@ def main():
             "pg_container_id": "dca4e84c71d2ce457d9ab5ffd255c6a9e32f8e5f20a5be23618d93fbf28ace38",
             "http_port": 19381,
             "journal_lease_ttl_seconds": TTL_S,
-            "journal_max_lease_ms": 1800000,
+            "journal_max_lease_ms": 2040000,
+            "journal_machine_version": 59,
         },
         "candidate_run": ({"engine": after, "sidecars": sidecars.get("after")} if after else "NOT_RUN"),
         "device_legs_standalone": standalone_legs,

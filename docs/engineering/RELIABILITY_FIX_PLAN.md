@@ -210,6 +210,44 @@ oracle 单测 19 → 22（新增 3 例），全绿。
   **GREEN**——177 条告警全在基线内、无新增；8 条新告警全部靠真修复消除，未
   放宽基线。
 
+### R3-12（commits `36eee52a3` + journal `d8a3e771`）★G10 租约墙：v59 2040s 上限 + attach/心跳每 peer 重锚
+
+- **设计**（属主批准 Option 2）：Journal 机器 v59 抬普通租约上限，imboy TTL
+  与 `RA_PROOF_MS` 同步，C2C 每 peer 租约随 attach/心跳从同一批 PG 权威事实
+  重锚；不改任何围栏/撤权/签发前 PG 事实校验，不引入跳过租约校验的开关。
+  上限口径 **2040s = 1800s 停机 + 4×60s 客户端心跳间隔**（最坏情况下停库起点
+  租约已老化近 1 个心跳间隔，再覆盖下一心跳、允许丢 1 次心跳与恢复余量；
+  原拟 1980=1800+3×60，实施时按最坏租约年龄修正为 2040）。
+- **产品改动**：
+  - `imboy-journal`（`d8a3e771`，分支 `work/pg30-lease-ceiling-v59`，尚未推送）：
+    `imboy_journal_lease` `MAX_LEASE_MS_V2=2040000` / `MAX_LEASE_MS_V2_VERSION=59`；
+    `valid_for_command/3` 按 `Meta.machine_version` 门控（v59+ 用 2040000ms，
+    v58 及更早保留 1800000ms 以确定性重放/混合版本窗口）；
+    `imboy_journal_wal_machine` `MACHINE_VERSION=59`，RTC 路径改用
+    `valid_for_command/3`；版本兼容文档补 v59 节。
+  - `imboy`（`36eee52a3`）：`msg_journal_auth_lease:RA_PROOF_MS=2040000`；
+    13 处 `journal_lease_ttl_seconds` 默认 1800→2040（`sys.config.example`、
+    native-shell render/测试、WS/企业/频道/RTC 调用点）；
+    `msg_journal_c2c_lease_cache` 新增 `reanchor/3`（只在剩余寿命 ≤ TTL−60s 时
+    用同一批 PG 事实重签，预算 ≤1s、失败保留旧值、不复活已撤权围栏；新增每会话
+    peer 索引与 `clear/2` 清理）；`msg_journal_ws_session` 在 attach 与
+    heartbeat/renew_heartbeat 签发成功后调用重锚；`include/deps.mk` 钉
+    `d8a3e771`。
+- **测试**：journal `rebar3 eunit` **142 tests / 0 failures**（lease 17 例：
+  v59 接受 2040000、v58 拒、2040001 拒、Ra 时间到期、撤权；wal_machine 版本
+  门控）；`rebar3 xref` rc=0；imboy 聚焦 **19/19**（lease 5 + c2c cache 4 +
+  ws session 10，含重锚阈值/失败保留/预算 0/clear 清理断言）；变基 `9ceac174d`
+  后 `make dialyze-check` **GREEN**（177 基线，0 新增）。
+- **真实 1800s 窗口实证**（第三跑，`window-a-20261214T224946Z`，候选
+  `cb72e2833` / journal `d8a3e771`）：停库 **1800.424s**（1791 采样，最大间隔
+  1.020s，墙钟偏差 −1.7ms）；删除 **6/6 accepted、0 refused**（修复前两跑均
+  5 accepted + 1 refused）；引擎 `failed_sender_checks=0`、`socket_lost=None`、
+  无 1013（修复前第二跑 1013 `session_check_unavailable`）；侧车 1960 次发送
+  = **1960 ACK + 0 拒绝 + 0 无应答**（修复前 1940/20/0 与 1894/66/0）；预置种子
+  租约原墙 T+1456.3s（早于第三波 T+1711.0s）因心跳重锚续期而通过；恢复后
+  6/6 墓碑投影 18.664–21.871s 首次观测到，引擎内 `check_devices` 五设备 PASS，
+  `post_restore_complete` 置位。收据 `candidate_run`。
+
 ## 2. 计划中修复（需属主拍板或另立卡，未实施）
 
 | # | 级别 | 缺口 | 最小修法（已设计，未实施） |
@@ -220,21 +258,22 @@ oracle 单测 19 → 22（新增 3 例），全绿。
 | I-P1-4 | P1 | `sys.config.example:224` 幽灵 `cluster_nodes` → cache_sync 永卡 recovering → readyz 永 503 | example 改注释化或空表；启动校验非空即要求可达 |
 | I-P2-3 | P2 | disk_guard 全形态零接线零默认 | 渲染 `disk_guard_enabled=true` + `disk_max_bytes/min_free_bytes` 显式预算（缺预算 fail-closed 拒启是现行为，勿绕）；readiness 聚合 `imboy_journal_disk_guard:status/0` |
 | I-P2-5 | P2 | 蓝绿 sys.pro.config 反向覆盖无 journal 段漂移校验 | 构建期校验 journal data_dir 绝对路径存在且非容器临时层 |
-| G10 租约墙 | **P1（设计裁决）** | 授权租约只能在 PG 可读时签发，TTL=1800s 且 Journal 上限同为 1800000ms；连续停库 30 分钟必现拒绝窗口（ACCEPTANCE §3、GAPS G10） | 三选项见 GAPS G10：接受并写入 SLO / 抬高上限并让 C2C 每 peer 租约随心跳重锚（两仓协议常量）/ 停库期滑动续租。不做任何跳过租约校验的开关 |
 | G12 | P2 | 租约墙事件零日志零指标，停库期被 PG 连接池日志洪水淹没，事后无法从服务端归因 | 拒绝与关闭路径打结构化日志/计数器（reason、租约年龄，不带 PII）；连接池崩溃日志限流聚合 |
 | G14 | P2（可诊断性） | WS 帧处理兜底把任何内部崩溃回成 `invalid_json`（「消息格式错误」），客户端与排障被引向错误方向（GAPS G14） | 兜底按错误类别区分客户端校验错误与内部错误（后者 retryable、无消息体泄露），并带可关联的请求 id |
 | G15 | P1（可用性） | 旧式（无游标）离线补拉在设备留存引用 ≥512（已确认也占 `SCAN_MAX` 预算）时持续 503，连同 S2C/C2G 段；1 小时重放窗内不恢复（GAPS G15） | 弃用无游标形态并写文档 / 已确认引用不占扫描预算（须有界） / journal 侧为旧式记扫描位置；旧式子句补单测 |
 | G16 | P2（延迟） | 停库期 webhook 入站 503 约 24s 才返回（`elib_pg:with_conn_legacy` 无调用方时限的取连接+重试链；GAPS G16） | 入站读路径加显式读取预算（超时即 503）或启用 dependency_guards pgsql 策略；文档写明客户端超时建议 |
 
 已实施并移出本表：G11（发送侧，R3-8；接收侧残余见 GAPS G11）、G13（R3-9）、
-D2 真修复（R3-10）。
+D2 真修复（R3-10）、G10 租约墙（R3-12，属主批准 Option 2，第三跑实测通过）。
 
 ## 3. 明确不改（有意决策，防回归误判）
 
-- **租约常量不改**：`journal_lease_ttl_seconds` 与 Journal `MAX_LEASE_MS`
-  保持 1800 / 1800000，不引入任何跳过租约校验的开关。抬高上限或停库期
-  滑动续租是安全姿态与跨仓协议常量的变更，交属主裁决（GAPS G10）。
-- journal 仓本轮零改动（`44816b9e` 原样）——Phase 2 审计未发现其核心路径
+- **租约上限按属主裁决变更（R3-12）**：`journal_lease_ttl_seconds` 与 Journal
+  普通租约上限由 1800 / 1800000 调整为 2040 / 2040000（机器 v59 门控；v58
+  及更早命令仍按 1800000 重放），C2C 每 peer 租约随 attach/心跳重锚；仍不引入
+  任何跳过租约校验的开关，围栏与签发前 PG 事实校验保持原样。停库期授权陈旧
+  上界 30→34 分钟的权衡记录在 GAPS G10。
+- journal 仓除 R3-12 v59 上限变更外无其他改动——Phase 2 审计未发现其核心路径
   （Ra append/checkpoint/lease verify/capacity）需修缺陷；E2EE room-key 属
   端到端协议层，单改 journal 不成立（见 GAPS）。
 - `imboy_app.erl` readiness 门不放宽：停库窗内 readyz=degraded 是如实状态

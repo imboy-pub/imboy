@@ -1,82 +1,142 @@
 # RELIABILITY_ACCEPTANCE.md — PG30 WAL-only 生产验收矩阵与时间线
 
-> 候选（场景 A 第二跑，本文件的主证据）：`imboy` @ `967d271d6`
-> （branch `work/pg30-prod-acceptance`，基线 main `8c3a429bb`；相对首跑
-> 18b56791f 的产品改动= R3-8 `3a47136b1`，其余为验收 harness）。其后
-> `7164b9d49`（R3-10 webhook D2 真修复）与探针在候选 `b75ce1c7e` 上单独
-> 实测（§5）。`imboy-journal` @ `44816b9e`（原样）。
+> 候选（场景 A 第三跑，本文件的主证据）：`imboy` @ `cb72e2833`
+> （branch `work/pg30-prod-acceptance`，基线 main `9ceac174d`；相对第二跑
+> 967d271d6 的产品改动= R3-12 `36eee52a3` Journal v59  Lease 上限 2040s +
+> C2C 每 peer 租约 attach/心跳重锚，其余为验收 harness 与 main `#297`）。
+> `imboy-journal` @ `d8a3e771`（v59；`include/deps.mk` 同钉；分支
+> `work/pg30-lease-ceiling-v59`，尚未推送）。
 > 隔离栈：一次性 PG18 容器（`--restart no`，全 id 钉死）+ release 副本
 > （19381/18499 隔离端口）+ 合成身份；与共享 dev 栈零共享。
 > 证据根：`/private/tmp/imboy-rel30-acc/evidence/`；场景 A 收据：
 > [pg30acc-scenario-a-receipt.json](./receipts/pg30acc-scenario-a-receipt.json)
 > （数字由原始日志推导，不手抄）。
-> 首跑（18b56791f）的证据保留在收据 `first_run_18b56791f` 与 §3 对照；
-> 其时间线仅作 G11 修复前后对照使用。
+> 首跑（18b56791f）的证据保留在收据 `first_run_18b56791f`；第二跑
+> （967d271d6）时间线保留在 §3.2，仅作修复前后对照。
 
 ## 0. 最终结论（YES/NO）
 
-**NO。** 按任务书口径，任何一项未过即不得宣布整体达标。未过的三项：
+**NO。** 按任务书口径，任何一项未过即不得宣布整体达标。未过的两项：
 
-1. **授权租约墙（本轮两跑实测坐实，GAPS G10，待属主裁决）**
-   WAL-only 面的每个动作都要带授权租约；租约只能在 PG 可读时签发，寿命
-   `journal_lease_ttl_seconds=1800s`，Journal 侧上限 `MAX_LEASE_MS=1800000`
-   相同，且校验无提前量。连续停库 30 分钟时每个连接都必然在 PG 返回前撞墙：
-   - 会话租约（接收、C2G 发送）锚在最后一次 PG 背书的签发（attach / 心跳）；
-   - C2C 每 peer 租约锚在该 `(token, peer)` 上一次 PG 背书的签发，**不随心跳
-     刷新**，并按 `sha256(token)` 的节点级缓存被同 token 的新连接复用——
-     重连不刷新墙；
-   - 第二跑实测（停库 1800.216s，PG 于 T+1802.153s 可达）：预置的 C2C
-     每 peer 租约（签发 20:02:51.338Z，TTL=1800s → 墙 20:32:51.338Z =
-     **T+1216.8s**）使第三波（T+1710 发送）C2C 删除 6.0s 后于
-     20:41:10.535Z 被拒 `status=rejected reason=lease_storage_unavailable
-     retryable=true`（同 id 重放再拒）；**同 socket 的 C2G 删除
-     20:41:15.553Z 仍 accepted**（seq 10）；引擎心跳 20:42:35.529Z 被
-     服务端关闭 **1013 `session_check_unavailable`**（T+1801.0s）；
-     连接即签发租约的侧车墙在 20:42:26.948Z（T+1792.4s），首个被拒应答
-     20:42:27.5Z（T+1793.0s）→ **拒绝窗口 ≥9.2s**；停库期心跳仍 pong
-     但每次 ~1.0s（签发读 PG 超时预算，未续签）。
-   - 第一跑（1800.178s）同样：侧车墙 T+1781.7s、拒绝窗口 ≥21s、引擎复用
-     旧 C2C 租约第三波被拒（5 成 1 败）、心跳连接被关 1013。
-
-   → 验收目标 (1) 不成立。
-2. **E2EE room-key 停库断路（G1）**：**FAIL**（结构性，属主已裁决延后另立卡
+1. **E2EE room-key 停库断路（G1）**：**FAIL**（结构性，属主已裁决延后另立卡
    E2EE-in-WAL，Issue #238）——仅此一项即足以回答 NO：当前 IMBoy 不能在 PG
    停机 30 分钟内「可靠处理**全部**核心聊天消息」。
-3. **W-1 冷节点停库 attach 503（G2）**：停库窗内 VM 重启后，未缓存设备权威的
+2. **W-1 冷节点停库 attach 503（G2）**：停库窗内 VM 重启后，未缓存设备权威的
    冷节点拒绝 WS attach（fail-closed，存量会话不受影响）。
 
-成立的：目标 (2)(3)(4) 在租约寿命内 PASS——WAL-only 接收/持久化/ACK/投递、
-零丢失零重复；第二跑 6 次删除 5 accepted + 1 refused（拒绝原因与租约墙一致），
-恢复后 5/5 墓碑投影在 21.2s 内观测到，被拒动作原消息在、无墓碑、无设备通知；
-(5) PG 侧 PASS，设备侧腿以独立跑补做 PASS（恢复后 529s，非恢复时延测量；
-引擎内原定 check_devices 被 G15 阻断——见 §5）；(6) 运行期零人工开关 PASS，
-但连续性在租约墙处中断。G11 发送侧修复（R3-8）在第二跑实测生效（§5）。
+**已修复并实测：授权租约墙（原第 1 项阻塞，GAPS G10 → FIX_PLAN R3-12）**。
+按属主批准方案（Option 2）：Journal 机器 v59 将普通租约上限抬至
+`MAX_LEASE_MS_V2=2040000`（= 1800s 停机 + 4×60s 客户端心跳间隔；v58 及更早
+命令保留 1800000ms 以确定性重放），imboy TTL/`RA_PROOF_MS` 同步为 2040s，
+并在 attach / 心跳签发成功时从同一批 PG 权威事实重锚缓存中的每 peer C2C
+租约（≤1s 预算；失败保留旧租约；签发仍过围栏，不复活已撤权）。第三跑实测
+（候选 `cb72e2833` / journal `d8a3e771`，停库 **1800.424s**，1791 采样、
+最大间隔 1.020s、墙钟偏差 −1.7ms）：删除 **6/6 accepted、0 refused**；引擎
+`failed_sender_checks=0`、`socket_lost=None`、无 1013 关闭；侧车 1960 次发送
+**1960 ACK、0 拒绝、0 无应答**；预置种子租约原墙 T+1456.3s（早于第三波
+T+1711.0s），仍被心跳重锚续期并在第三波 accepted——修复前两跑同场景为
+5 accepted + 1 refused、9.2–21s 拒绝窗口、1013 关闭。
+
+成立的：目标 (2)(3)(4) PASS——WAL-only 接收/持久化/ACK/投递、零丢失零重复；
+第三跑 6 次删除全部 accepted，恢复后 6/6 墓碑投影在 21.871s 内首次观测到，
+设备侧腿（引擎内 `check_devices`，5 设备 27 次重拉同身份 + ACK 清除）PASS；
+(5) PASS；(6) 运行期零人工开关 PASS。G11 发送侧修复（R3-8）继续成立
+（第三跑无心跳 bob2 恢复后 0 拒绝）。
 
 ## 1. 验收目标 → 状态映射（矩阵）
 
 | # | 验收目标（任务书） | 状态 | 证据锚 |
 |---|---|---|---|
-| 1 | 停机 30 分钟内核心聊天持续可靠运行 | **FAIL**（租约寿命内 PASS；租约墙后 C2C/C2G 被拒、心跳连接被关；E2EE room-key FAIL；agent 族 PARTIAL） | §3；GAPS G10/G1/G3 |
-| 2 | 持久化消息/业务动作由 Journal WAL-only 保障 | PASS（C2C/C2G 文本 + S2C 删除三动作 WAL 幂等实测；停库 1800s 内 Ra commit 回执） | §3/§4 |
-| 3 | 不依赖 PG 完成接收/持久化/ACK/投递 | PASS（租约寿命内 prepare→SERVER_ACK 仅在 Ra commit 后；墙后路径在 5–6s 签发超时后显式拒绝，不假成功） | §3/§4 |
-| 4 | 不丢消息、不重复执行、ACK 与持久化一致 | PASS（第二跑侧车 1960 次发送 = 1940 ACK + 20 显式拒绝、0 次无应答；同 id 重放同收据；6 次删除判定 5 accepted + 1 refused） | §3/§5 |
-| 5 | PG 恢复后自动补积压 | PASS（PG 侧：5/5 墓碑投影在恢复后 ≤21.2s 观测到；设备侧腿独立跑 PASS——引擎内 check_devices 被 G15 阻断；非恢复时延测量） | §5 |
-| 6 | 无需人工开关/降级/重启 | PASS（运行期零人工；墙后自愈：C2C 下一次发送即惰性重签；不发心跳的 socket 恢复后首个 C2G 发送即续签（R3-8 生效）；会话租约在下一次心跳续签——真实客户端 60s） | §3/§5；GAPS G11 |
+| 1 | 停机 30 分钟内核心聊天持续可靠运行 | **FAIL**（仅剩 E2EE room-key FAIL (G1) 与 W-1 冷节点 attach (G2)；agent 族 G3 PARTIAL。租约墙 G10 已由 R3-12 修复并在第三跑 1800.424s 实测 6/6 accepted、0 拒绝、无 1013） | §3；GAPS G1/G2/G3 |
+| 2 | 持久化消息/业务动作由 Journal WAL-only 保障 | PASS（C2C/C2G 文本 + S2C 删除三动作 WAL 幂等实测；停库 1800.424s 内 Ra commit 回执） | §3/§4 |
+| 3 | 不依赖 PG 完成接收/持久化/ACK/投递 | PASS（第三跑停库 1800.424s 内 prepare→SERVER_ACK 仅在 Ra commit 后；6 次删除全 accepted；侧车 1960/1960 ACK；无拒绝窗口） | §3/§4 |
+| 4 | 不丢消息、不重复执行、ACK 与持久化一致 | PASS（第三跑侧车 1960 次发送 = 1960 ACK + 0 显式拒绝 + 0 无应答；同 id 重放同收据；6 次删除 6 accepted） | §3/§5 |
+| 5 | PG 恢复后自动补积压 | PASS（第三跑引擎内 post-restore：PG 侧 6/6 墓碑投影在恢复后 ≤21.871s 观测到；`check_devices` 五设备 PASS：27 次重拉同身份、ACK 清除；`post_restore_complete` 置位） | §5 |
+| 6 | 无需人工开关/降级/重启 | PASS（运行期零人工开关；第三跑租约未过期无需自愈；R3-8 发送侧续签在第二跑与 g11 压缩腿验证） | §3/§5；GAPS G11 |
 
 ## 2. 短时故障 suite（契约门）
 
 | suite | 结果 |
 |---|---|
 | oracle `test_s2c_pg30.py` | 30/30 PASS（27 + 3 例游标拉取合同：拉取带 `c2c_cursor=wal:start`、ACK 不带、503 仍判失败） |
+| `imboy-journal` `rebar3 eunit`（v59） | 142 tests / 0 failures（含 lease 17 例：v59 接受 2040000ms、v58 拒、2040001 拒、Ra 到期、撤权）；`rebar3 xref` rc=0 |
+| imboy 聚焦 EUnit（变基 `9ceac174d` 后） | `msg_journal_auth_lease_tests` 5 + `msg_journal_c2c_lease_cache_tests` 4 + `msg_journal_ws_session_tests` 10 = **19/19 PASS** |
 | `channel_webhook_ds_tests`（真库） | 12/12 PASS（6 个新用例：真 Repo + 仅在 `elib_pg:one/2` 注入故障；对旧吞错 Repo 反证 6/6 红） |
 | `channel_webhook_repo_tests`（真库） | 2/2 PASS（命中 `{ok, Row}`、零行 `not_found`） |
 | `channel_webhook_logic_tests` / `channel_webhook_handler_tests` | 8/8、6/6 PASS |
 | `be01_supervision_lifecycle_tests` / `msg_store_ds_tests` / `msg_store_sup_tests` | 32/32、23/23、2/2 PASS |
 | `workspace_archive_closure_tests` | 41/41 PASS |
-| `make dialyze-check`（工作树重建 PLT 后） | **GREEN**：177 条告警全在基线内，无新增（此前 8 条新增全部靠真修复消掉，未动基线） |
+| `make dialyze-check`（工作树重建 PLT 后） | **GREEN**：177 条告警全在基线内，无新增（变基后复跑仍 GREEN） |
 | run-pg.sh / device/run.sh / cross/run.sh | 首轮已修：rc=0 / 3/3 / rc=0（本轮未回归跑） |
 
-## 3. 场景 A：真实 1800s 连续停库（第二跑，候选 `967d271d6`）
+## 3. 场景 A：真实 1800s 连续停库
+
+### 3.1 第三跑（当前候选：`cb72e2833` / journal `d8a3e771`，2040s 租约上限）
+
+证据：`window-a-20261214T224946Z/`（种子 `seed.jsonl`、引擎 `engine.jsonl`、
+侧车 `sidecar-hb.jsonl` / `sidecar-nohb.jsonl`、编排 `schedule.log`）。
+
+- **引擎** `s2c_pg30.py`（alice 五设备，alice 每 20s 应用层心跳，固定波次
+  0/900/1710）。
+- **侧车** `ws_load.py` 两进程：alice2/carol2 发 60s 应用层心跳（真实客户端
+  节奏），bob2 **不发心跳**（G11 观测点）；每 5s 发送；连接即发
+  `journal_c2c_lease` 预热帧。
+- **种子**：`lease_wall_diag.py seed` 于 22:49:47.403Z 为 alice1→bob 签发
+  C2C 每 peer 租约，L2 实证 `lifetime_s=2040.0`，原墙 23:23:47.403Z
+  （T+1456.3s，落在第二波与第三波之间）。engine 连接后每 20s 心跳；
+  attach/心跳重锚按 `TTL−60s` lead 阈值续签该缓存租约，因此第三波可用。
+- 系统时钟未被修改。
+
+| T+ (s) | UTC | 事件 |
+|---|---|---|
+| — | 22:49:47.403 | 种子租约签发（C2C alice1→bob，TTL 2040s；原墙 23:23:47.403 = T+1456.3s） |
+| — | 22:59:23.011 | 侧车三角色连接：会话/C2C 租约签发（TTL 2040s；墙 ≈ T+2031.9s） |
+| — | 22:59:28.368 | 引擎启动，五设备连接（20s 应用层心跳） |
+| 0 | 22:59:31.101 | **PG STOP**（docker stop，唯一授权容器）；首个 `pg_no_response` |
+| 0.001–0.007 | 22:59:31.102–.108 | 第一波：C2C 删除 accepted（seq 7）、C2G 删除 accepted（seq 12）；同 id 重放均同一收据 |
+| 901.0 | 23:14:32.100–.107 | 第二波：C2C seq 8、C2G seq 13 accepted；重放同收据 |
+| 1456.3 | 23:23:47.403 | 种子租约**原墙**；此前已被心跳重锚续期，本时刻不拒绝 |
+| 1711.0 | 23:28:02.108–.122 | 第三波：C2C seq 9、C2G seq 14 accepted；重放同收据 |
+| 1800.424 | 23:29:31.521 | 最后一个停库采样（共 1791 个，最大间隔 1.020s；墙钟偏差 −1.7ms、0 次 >0.5s 跳变） |
+| 1800.424 | 23:29:32.103 | `outage_complete` seconds=1800.424，failed_sender_checks=0，socket_lost=None；无 `heartbeat_closed`（无 1013） |
+| 1802.682 | 23:29:33.784 | **PG 可达**（ping OK） |
+| — | 23:29:33–34 | post-restore 首次观测：6 accepted / 0 refused（原消息均在；attempts 均 accepted/accepted） |
+| — | 恢复后 18.664–21.871s | 6 个墓碑投影首次观测到（上界；`hidden_for_uid=0`，pg_checkpoint 与 WAL seq 匹配，原消息行消失） |
+| — | post-restore 段 | `check_devices` 五设备 PASS（BOB/BOB2/CAROL/ALICE/ALICE2；27 次重复拉取身份不变、12 次 WS 设备 ACK 确认、3 条排除项）；`post_restore_complete` accepted=6 refused=0 uncertain=0 failed_sender_checks=0 socket_lost=None；`protocol_probe_pass` |
+
+**结果账**
+
+- **停库时长**：采样 elapsed 1800.424s；PG 不可达从 22:59:31.101 持续到
+  23:29:33.784（T+1802.682s）。
+- **时间完整性**：1791 个采样最大间隔 1.020s；墙钟与单调钟累计偏差
+  −1.7ms、0 次 >0.5s 跳变。
+- **删除动作**：6 次尝试（3 C2C + 3 C2G，每次含同 id 重放）= **6 accepted
+  + 0 refused**。每个 accepted 的重放返回同一收据（幂等）；6 个 WAL 标识
+  互不相同（C2C seq 7/8/9，C2G seq 12/13/14）。
+- **侧车（按服务端应答时刻分桶）**：1960 次发送 = **1960 SERVER_ACK + 0 显式
+  拒绝 + 0 次无应答**，零重连、零错误：
+
+  | 角色 | 心跳 | 类型 | 发送 | ACK | 拒绝 | 无应答 |
+  |---|---|---|---|---|---|---|
+  | alice2 | 60s（34 次，0 失败） | C2C | 778 | 778 | 0 | 0 |
+  | carol2 | 60s（34 次，0 失败） | C2C | 404 | 404 | 0 | 0 |
+  | bob2 | 无 | C2C | 389 | 389 | 0 | 0 |
+  | bob2 | 无 | C2G | 389 | 389 | 0 | 0 |
+
+  - 停库期无 1013 / 无会话关闭；心跳侧车 34 次心跳全部有应答。
+  - 不发心跳的 bob2 恢复后 0 拒绝（C2C 首 ACK 23:29:34.629Z；继续验证 G11）。
+- **与修复前两跑对照**：
+
+  | 项 | 第一跑 18b56791f | 第二跑 967d271d6 | 第三跑 cb72e2833 |
+  |---|---|---|---|
+  | 租约 TTL / Journal 上限 | 1800s / 1800000ms | 1800s / 1800000ms | **2040s / 2040000ms（v59）** |
+  | 停库实测 | 1800.178s | 1800.216s | **1800.424s** |
+  | 删除判定 | 5 accepted + 1 refused | 5 accepted + 1 refused | **6 accepted + 0 refused** |
+  | 侧车发送（ACK/拒绝/无应答） | 1960（1894/66/0） | 1960（1940/20/0） | **1960（1960/0/0）** |
+  | 引擎 socket 结局 | ExceptionGroup（关闭码未记录） | 1013 `session_check_unavailable` | **无关闭；socket_lost=None** |
+  | post-restore / check_devices | 未执行；reconcile 6/6 | G15 503 处中止；独立腿 PASS | **引擎内完成 6/6；五设备 PASS** |
+
+### 3.2 第二跑历史（候选 `967d271d6`，1800s 无裕量租约墙）
 
 证据：`window-a-20261214T200250Z/`（种子 `seed.jsonl`、引擎 `engine.jsonl`、
 侧车 `sidecar-hb.jsonl` / `sidecar-nohb.jsonl`、编排 `schedule.log`）。
@@ -228,6 +288,30 @@ W-1 冷节点重连为已记录缺口，存量会话不受影响）。
 
 **场景 B+C**：见 §4 对账（恢复后 ws_load 重连收发、ACK 闭环、零丢失零重复）。
 
+**场景 A 第三跑**（PG 于 23:29:33.784Z 可达，候选 `cb72e2833`）：
+
+- **PG 侧（引擎 post-restore 段完整执行）**：
+  - 6 个动作全部 accepted、0 refused、0 uncertain；首次观测时 6 个动作原消息
+    均在、`attempts` 均为 `["accepted","accepted"]`；
+  - 6 个 accepted 删除的墓碑行在恢复后 **18.664–21.871s** 内被首次观测到
+    （`delete_projection_observed.observed_after_recovery_s`，是「恢复后首次
+    观测」的上界，不是投影器完成时刻）：WAL seq 7/8/9（C2C）与 12/13/14
+    （C2G）全部匹配，`hidden_for_uid=0`、`pg_checkpoint` 一致、原消息行消失；
+  - 无 refused，故无需负向收件箱断言（0 条）；
+  - `post_restore_complete`：accepted=6 refused=0 uncertain=0
+    failed_sender_checks=0 socket_lost=None；
+    `protocol_probe_pass` duration=1800.424s action_count=6。
+- **设备侧腿（引擎内 `check_devices`）**：五设备全部 PASS——
+  `device_read_twice` 27 次（首次 ACK 丢失后同 DID 重拉得到同一通知身份）、
+  `ws_device_ack_confirm` 12 次（BOB 首设备经 WS `CLIENT_ACK` 两次尝试）、
+  `device_ack_and_repeat` 5 行（BOB/BOB2/CAROL/ALICE/ALICE2）、
+  `device_excluded` 3 条；无需独立补跑脚本，设备侧结果已在第三跑引擎收据中。
+- **旧式离线补拉**：引擎已按支持客户端合同带 `c2c_cursor=wal:start`
+  （R3-9 修复），第三跑 post-restore 拉取不再被 G15 503 阻断
+  （G15 旧式子句本身仍未修，见 GAPS G15）。
+- **G11 与自愈**：无心跳 bob2 恢复后 0 拒绝（C2C 首 ACK 23:29:34.629Z），
+  侧车与引擎全程零拒绝、零 1013。
+
 **场景 A 第二跑**（PG 于 20:42:36.684Z 可达，候选 967d271d6）：
 
 - **PG 侧（引擎 post-restore 段，实际执行到 G15 处）**：
@@ -299,8 +383,9 @@ W-1 冷节点重连为已记录缺口，存量会话不受影响）。
 - 压缩 TTL / 短停库诊断只用于解释机制，不替代真实 1800s 停库证据；诊断
   期间系统时钟未被修改。
 - 租约过期后的拒绝与 1013 关闭本身是正确的 fail-closed 行为（不假成功、
-  不丢账）；**未达标的不是这个行为，而是「30 分钟连续停机」这一验收目标
-  与 1800s 租约上限不相容**——处置选项见 GAPS G10，需属主裁决。
+  不丢账）；R3-12 已按属主批准把上限抬到 2040s 并重锚每 peer C2C 租约，
+  第三跑实测 6/6 accepted、无拒绝窗口、无 1013；**未过项不再是租约墙**，
+  而是 G1（E2EE room-key）与 G2（W-1 冷节点 attach）。
 - 旧式（无游标）离线补拉的 503（G15）与 webhook 入站 503 的 ~24s 延迟
-  （G16）是已记录缺口，不改判定口径；`post_restore_complete` 未置位，
-  §5 中的设备侧腿以「独立跑 PASS」口径记录，不冒充引擎内执行。
+  （G16）是已记录缺口，不改判定口径；第三跑 `post_restore_complete` 已在
+  引擎内置位并完成 `check_devices`（第二跑的独立腿记录保留为历史）。

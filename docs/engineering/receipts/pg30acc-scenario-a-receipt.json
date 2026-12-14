@@ -1,43 +1,44 @@
 {
   "receipt": "pg30acc-scenario-a",
-  "generated_utc": "2026-12-14T22:11:13Z",
+  "generated_utc": "2026-12-14T23:34:57Z",
   "builder": "test/acceptance/delivery/pg30acc/build_window_a_receipt.py",
   "candidates": {
-    "BACKEND_SHA": "967d271d6f498e3f156f7df6ebbbbf3293ab236a",
-    "JOURNAL_SHA": "44816b9e9b0f1886c710bb12e015f108813d6893",
+    "BACKEND_SHA": "cb72e283384037ad1819ff8414cd7c334b119825",
+    "JOURNAL_SHA": "d8a3e7711ed7625cafa57a27782909bab2aaa3e0",
     "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
   },
   "stack": {
     "pg_container": "imboy-rel30-acc-pg18",
     "pg_container_id": "dca4e84c71d2ce457d9ab5ffd255c6a9e32f8e5f20a5be23618d93fbf28ace38",
     "http_port": 19381,
-    "journal_lease_ttl_seconds": 1800,
-    "journal_max_lease_ms": 1800000
+    "journal_lease_ttl_seconds": 2040,
+    "journal_max_lease_ms": 2040000,
+    "journal_machine_version": 59
   },
   "candidate_run": {
     "engine": {
-      "evidence": "window-a-20261214T200250Z/engine.jsonl",
+      "evidence": "window-a-20261214T224946Z/engine.jsonl",
       "candidates": {
-        "BACKEND_SHA": "967d271d6f498e3f156f7df6ebbbbf3293ab236a",
-        "JOURNAL_SHA": "44816b9e9b0f1886c710bb12e015f108813d6893",
+        "BACKEND_SHA": "cb72e283384037ad1819ff8414cd7c334b119825",
+        "JOURNAL_SHA": "d8a3e7711ed7625cafa57a27782909bab2aaa3e0",
         "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
       },
-      "engine_start_utc": "2026-12-14T20:12:32.305Z",
-      "pg_first_no_response_utc": "2026-12-14T20:12:34.530Z",
-      "pg_last_no_response_utc": "2026-12-14T20:42:34.739Z",
-      "outage_measured_seconds": 1800.216,
+      "engine_start_utc": "2026-12-14T22:59:28.368Z",
+      "pg_first_no_response_utc": "2026-12-14T22:59:31.101Z",
+      "pg_last_no_response_utc": "2026-12-14T23:29:31.521Z",
+      "outage_measured_seconds": 1800.424,
       "pg_no_response_samples": 1791,
-      "max_sampling_gap_s": 1.012,
-      "wall_vs_monotonic_skew_ms_over_outage": -4.5,
+      "max_sampling_gap_s": 1.02,
+      "wall_vs_monotonic_skew_ms_over_outage": -1.7,
       "wall_clock_steps_over_0_5s": 0,
       "delete_attempts": 6,
-      "accepted": 5,
-      "refused": 1,
+      "accepted": 6,
+      "refused": 0,
       "not_accepted": 0,
       "idempotent_replays_same_receipt": true,
       "sender_replies": [
         {
-          "utc": "2026-12-14T20:12:34.532Z",
+          "utc": "2026-12-14T22:59:31.102Z",
           "since_outage_start_s": 0.001,
           "action": "C2C_DEL_EVERYONE",
           "phase": "outage",
@@ -46,13 +47,13 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:8B9CFDBC4A6B504B23AADD441D27BB515F79B4CD065778B77E701644103B7D61",
+            "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
             "partition": "s2cdel:c2c:81001:81002",
-            "seq": 5
+            "seq": 7
           }
         },
         {
-          "utc": "2026-12-14T20:12:34.534Z",
+          "utc": "2026-12-14T22:59:31.104Z",
           "since_outage_start_s": 0.003,
           "action": "C2C_DEL_EVERYONE",
           "phase": "same_id_replay",
@@ -61,14 +62,14 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:8B9CFDBC4A6B504B23AADD441D27BB515F79B4CD065778B77E701644103B7D61",
+            "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
             "partition": "s2cdel:c2c:81001:81002",
-            "seq": 5
+            "seq": 7
           }
         },
         {
-          "utc": "2026-12-14T20:12:34.537Z",
-          "since_outage_start_s": 0.006,
+          "utc": "2026-12-14T22:59:31.106Z",
+          "since_outage_start_s": 0.005,
           "action": "C2G_DEL_EVERYONE",
           "phase": "outage",
           "outcome": "accepted",
@@ -76,14 +77,14 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:0ACAEEF335F32C6530FC87027DB7F3DD1466115928037AA634FFA66AF8804105",
+            "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
             "partition": "s2cdel:c2g:129113656362534912",
-            "seq": 8
+            "seq": 12
           }
         },
         {
-          "utc": "2026-12-14T20:12:34.540Z",
-          "since_outage_start_s": 0.009,
+          "utc": "2026-12-14T22:59:31.108Z",
+          "since_outage_start_s": 0.007,
           "action": "C2G_DEL_EVERYONE",
           "phase": "same_id_replay",
           "outcome": "accepted",
@@ -91,44 +92,44 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:0ACAEEF335F32C6530FC87027DB7F3DD1466115928037AA634FFA66AF8804105",
+            "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
             "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 12
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.100Z",
+          "since_outage_start_s": 900.998,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+            "partition": "s2cdel:c2c:81001:81002",
             "seq": 8
           }
         },
         {
-          "utc": "2026-12-14T20:27:35.535Z",
+          "utc": "2026-12-14T23:14:32.101Z",
+          "since_outage_start_s": 901.0,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 8
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.105Z",
           "since_outage_start_s": 901.004,
-          "action": "C2C_DEL_EVERYONE",
-          "phase": "outage",
-          "outcome": "accepted",
-          "reply_status": "accepted",
-          "reply_reason": null,
-          "reply_retryable": null,
-          "wal": {
-            "event_id": "s2cdel:D95BFDAB041FEDD762749FDF4C71D82165B529156918FA02B7C136B7C78E0A26",
-            "partition": "s2cdel:c2c:81001:81002",
-            "seq": 6
-          }
-        },
-        {
-          "utc": "2026-12-14T20:27:35.538Z",
-          "since_outage_start_s": 901.007,
-          "action": "C2C_DEL_EVERYONE",
-          "phase": "same_id_replay",
-          "outcome": "accepted",
-          "reply_status": "accepted",
-          "reply_reason": null,
-          "reply_retryable": null,
-          "wal": {
-            "event_id": "s2cdel:D95BFDAB041FEDD762749FDF4C71D82165B529156918FA02B7C136B7C78E0A26",
-            "partition": "s2cdel:c2c:81001:81002",
-            "seq": 6
-          }
-        },
-        {
-          "utc": "2026-12-14T20:27:35.541Z",
-          "since_outage_start_s": 901.011,
           "action": "C2G_DEL_EVERYONE",
           "phase": "outage",
           "outcome": "accepted",
@@ -136,51 +137,59 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:634ED337F8A13DC4693EC603CE9E3EED817C7A423EE9EC6FF7F52417CB9DC5FA",
+            "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
             "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 13
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.107Z",
+          "since_outage_start_s": 901.006,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 13
+          }
+        },
+        {
+          "utc": "2026-12-14T23:28:02.108Z",
+          "since_outage_start_s": 1711.007,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+            "partition": "s2cdel:c2c:81001:81002",
             "seq": 9
           }
         },
         {
-          "utc": "2026-12-14T20:27:35.545Z",
-          "since_outage_start_s": 901.014,
-          "action": "C2G_DEL_EVERYONE",
+          "utc": "2026-12-14T23:28:02.113Z",
+          "since_outage_start_s": 1711.012,
+          "action": "C2C_DEL_EVERYONE",
           "phase": "same_id_replay",
           "outcome": "accepted",
           "reply_status": "accepted",
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:634ED337F8A13DC4693EC603CE9E3EED817C7A423EE9EC6FF7F52417CB9DC5FA",
-            "partition": "s2cdel:c2g:129113656362534912",
+            "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+            "partition": "s2cdel:c2c:81001:81002",
             "seq": 9
           }
         },
         {
-          "utc": "2026-12-14T20:41:10.535Z",
-          "since_outage_start_s": 1716.005,
-          "action": "C2C_DEL_EVERYONE",
-          "phase": "outage",
-          "outcome": "refused",
-          "reply_status": "rejected",
-          "reply_reason": "lease_storage_unavailable",
-          "reply_retryable": true,
-          "wal": null
-        },
-        {
-          "utc": "2026-12-14T20:41:15.545Z",
-          "since_outage_start_s": 1721.014,
-          "action": "C2C_DEL_EVERYONE",
-          "phase": "same_id_replay",
-          "outcome": "refused",
-          "reply_status": "rejected",
-          "reply_reason": "lease_storage_unavailable",
-          "reply_retryable": true,
-          "wal": null
-        },
-        {
-          "utc": "2026-12-14T20:41:15.553Z",
-          "since_outage_start_s": 1721.022,
+          "utc": "2026-12-14T23:28:02.119Z",
+          "since_outage_start_s": 1711.017,
           "action": "C2G_DEL_EVERYONE",
           "phase": "outage",
           "outcome": "accepted",
@@ -188,14 +197,14 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:628892963AA905EA38DFE5DD8DD4C155C22EF219CA1517B97544C16A61F41444",
+            "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
             "partition": "s2cdel:c2g:129113656362534912",
-            "seq": 10
+            "seq": 14
           }
         },
         {
-          "utc": "2026-12-14T20:41:15.556Z",
-          "since_outage_start_s": 1721.025,
+          "utc": "2026-12-14T23:28:02.122Z",
+          "since_outage_start_s": 1711.021,
           "action": "C2G_DEL_EVERYONE",
           "phase": "same_id_replay",
           "outcome": "accepted",
@@ -203,44 +212,31 @@
           "reply_reason": null,
           "reply_retryable": null,
           "wal": {
-            "event_id": "s2cdel:628892963AA905EA38DFE5DD8DD4C155C22EF219CA1517B97544C16A61F41444",
+            "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
             "partition": "s2cdel:c2g:129113656362534912",
-            "seq": 10
+            "seq": 14
           }
         }
       ],
       "missing_replies": [],
       "seeded_c2c_lease": {
-        "evidence": "/private/tmp/imboy-rel30-acc/evidence/window-a-20261214T200250Z/seed.jsonl",
-        "issued_utc": "2026-12-14T20:02:51.338Z",
-        "expires_utc": "2026-12-14T20:32:51.338Z",
-        "lifetime_s": 1800.0,
-        "wall_since_outage_start_s": 1216.8
+        "evidence": "/private/tmp/imboy-rel30-acc/evidence/window-a-20261214T224946Z/seed.jsonl",
+        "issued_utc": "2026-12-14T22:49:47.403Z",
+        "expires_utc": "2026-12-14T23:23:47.403Z",
+        "lifetime_s": 2040.0,
+        "wall_since_outage_start_s": 1456.3
       },
       "socket": {
-        "heartbeat_closed": [
-          {
-            "utc": "2026-12-14T20:42:35.529Z",
-            "since_outage_start_s": 1800.999,
-            "code": 1013,
-            "reason": "session_check_unavailable"
-          }
-        ],
-        "outage_socket_lost": {
-          "utc": "2026-12-14T20:42:35.529Z",
-          "elapsed_s": 1801.007,
-          "error": "ConnectionClosedError",
-          "close_code": 1013,
-          "close_reason": "session_check_unavailable"
-        },
+        "heartbeat_closed": [],
+        "outage_socket_lost": null,
         "outage_complete": {
-          "utc": "2026-12-14T20:42:35.529Z",
-          "seconds": 1800.216,
-          "failed_sender_checks": 3,
-          "socket_lost": "ConnectionClosedError"
+          "utc": "2026-12-14T23:29:32.103Z",
+          "seconds": 1800.424,
+          "failed_sender_checks": 0,
+          "socket_lost": null
         }
       },
-      "pg_recovered_utc": "2026-12-14T20:42:36.684Z",
+      "pg_recovered_utc": "2026-12-14T23:29:33.784Z",
       "post_restore": {
         "first_observation": [
           {
@@ -252,9 +248,9 @@
             ],
             "original_present": true,
             "wal": {
-              "event_id": "s2cdel:8B9CFDBC4A6B504B23AADD441D27BB515F79B4CD065778B77E701644103B7D61",
+              "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
               "partition": "s2cdel:c2c:81001:81002",
-              "seq": 5
+              "seq": 7
             }
           },
           {
@@ -266,26 +262,26 @@
             ],
             "original_present": true,
             "wal": {
-              "event_id": "s2cdel:0ACAEEF335F32C6530FC87027DB7F3DD1466115928037AA634FFA66AF8804105",
+              "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
               "partition": "s2cdel:c2g:129113656362534912",
+              "seq": 12
+            }
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+              "partition": "s2cdel:c2c:81001:81002",
               "seq": 8
             }
           },
           {
-            "action": "C2C_DEL_EVERYONE",
-            "outcome": "accepted",
-            "attempts": [
-              "accepted",
-              "accepted"
-            ],
-            "original_present": true,
-            "wal": {
-              "event_id": "s2cdel:D95BFDAB041FEDD762749FDF4C71D82165B529156918FA02B7C136B7C78E0A26",
-              "partition": "s2cdel:c2c:81001:81002",
-              "seq": 6
-            }
-          },
-          {
             "action": "C2G_DEL_EVERYONE",
             "outcome": "accepted",
             "attempts": [
@@ -294,22 +290,26 @@
             ],
             "original_present": true,
             "wal": {
-              "event_id": "s2cdel:634ED337F8A13DC4693EC603CE9E3EED817C7A423EE9EC6FF7F52417CB9DC5FA",
+              "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
               "partition": "s2cdel:c2g:129113656362534912",
+              "seq": 13
+            }
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+              "partition": "s2cdel:c2c:81001:81002",
               "seq": 9
             }
           },
           {
-            "action": "C2C_DEL_EVERYONE",
-            "outcome": "refused",
-            "attempts": [
-              "refused",
-              "refused"
-            ],
-            "original_present": true,
-            "wal": null
-          },
-          {
             "action": "C2G_DEL_EVERYONE",
             "outcome": "accepted",
             "attempts": [
@@ -318,102 +318,102 @@
             ],
             "original_present": true,
             "wal": {
-              "event_id": "s2cdel:628892963AA905EA38DFE5DD8DD4C155C22EF219CA1517B97544C16A61F41444",
+              "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
               "partition": "s2cdel:c2g:129113656362534912",
-              "seq": 10
+              "seq": 14
             }
           }
         ],
         "delete_projection": [
           {
             "action": "C2C_DEL_EVERYONE",
-            "operation": "ebf36d8598b640b2ad6ff52e56c3cc26",
-            "event_id": "s2cdel:8B9CFDBC4A6B504B23AADD441D27BB515F79B4CD065778B77E701644103B7D61",
-            "wal_seq": 5,
-            "pg_checkpoint": 6,
-            "original_conv_seq": 1491,
+            "operation": "eab04a79815449a99dc076dbd478c071",
+            "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
+            "wal_seq": 7,
+            "pg_checkpoint": 9,
+            "original_conv_seq": 2265,
             "hidden_for_uid": 0,
-            "observed_after_recovery_s": 19.101
+            "observed_after_recovery_s": 18.664
           },
           {
             "action": "C2G_DEL_EVERYONE",
-            "operation": "d3c6ab7429474eb088d6dcbe208b68fb",
-            "event_id": "s2cdel:0ACAEEF335F32C6530FC87027DB7F3DD1466115928037AA634FFA66AF8804105",
-            "wal_seq": 8,
-            "pg_checkpoint": 10,
-            "original_conv_seq": 689,
+            "operation": "601a274f55854126a2eaa005d88078a8",
+            "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
+            "wal_seq": 12,
+            "pg_checkpoint": 14,
+            "original_conv_seq": 1082,
             "hidden_for_uid": 0,
-            "observed_after_recovery_s": 21.172
+            "observed_after_recovery_s": 21.805
           },
           {
             "action": "C2C_DEL_EVERYONE",
-            "operation": "06d291f4896f40ec9761e7454018814f",
-            "event_id": "s2cdel:D95BFDAB041FEDD762749FDF4C71D82165B529156918FA02B7C136B7C78E0A26",
-            "wal_seq": 6,
-            "pg_checkpoint": 6,
-            "original_conv_seq": 1492,
+            "operation": "f2b92e136ec04ab5b49d425400deee76",
+            "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+            "wal_seq": 8,
+            "pg_checkpoint": 9,
+            "original_conv_seq": 2266,
             "hidden_for_uid": 0,
-            "observed_after_recovery_s": 21.19
+            "observed_after_recovery_s": 21.821
           },
           {
             "action": "C2G_DEL_EVERYONE",
-            "operation": "f6d584102629447088976e26d45c1405",
-            "event_id": "s2cdel:634ED337F8A13DC4693EC603CE9E3EED817C7A423EE9EC6FF7F52417CB9DC5FA",
+            "operation": "d5a0d392ea4141b7b99cbcab7b1bdaaf",
+            "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
+            "wal_seq": 13,
+            "pg_checkpoint": 14,
+            "original_conv_seq": 1083,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 21.838
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "operation": "26fb70a0eed54fad91b5bd326015c1e0",
+            "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
             "wal_seq": 9,
-            "pg_checkpoint": 10,
-            "original_conv_seq": 690,
+            "pg_checkpoint": 9,
+            "original_conv_seq": 2267,
             "hidden_for_uid": 0,
-            "observed_after_recovery_s": 21.207
+            "observed_after_recovery_s": 21.854
           },
           {
             "action": "C2G_DEL_EVERYONE",
-            "operation": "94943fb6966d4c25b57bd95621625542",
-            "event_id": "s2cdel:628892963AA905EA38DFE5DD8DD4C155C22EF219CA1517B97544C16A61F41444",
-            "wal_seq": 10,
-            "pg_checkpoint": 10,
-            "original_conv_seq": 691,
+            "operation": "5e47ee2fba7d4e14b34d3e1b12cf13c6",
+            "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
+            "wal_seq": 14,
+            "pg_checkpoint": 14,
+            "original_conv_seq": 1084,
             "hidden_for_uid": 0,
-            "observed_after_recovery_s": 21.223
+            "observed_after_recovery_s": 21.871
           }
         ],
-        "projection_observed_max_after_recovery_s": 21.223,
-        "negative_inbox": [
-          {
-            "role": "BOB",
-            "checked": 1
-          },
-          {
-            "role": "BOB2",
-            "checked": 1
-          },
-          {
-            "role": "CAROL",
-            "checked": 1
-          },
-          {
-            "role": "ALICE",
-            "checked": 1
-          }
-        ],
+        "projection_observed_max_after_recovery_s": 21.871,
+        "negative_inbox": [],
         "uncertain_projection": [],
         "device_legs": {
-          "device_read_twice": 0,
-          "device_ack_and_repeat": [],
-          "ws_device_ack_confirm": 0,
-          "device_excluded": 0
+          "device_read_twice": 27,
+          "device_ack_and_repeat": [
+            "BOB",
+            "BOB2",
+            "CAROL",
+            "ALICE",
+            "ALICE2"
+          ],
+          "ws_device_ack_confirm": 12,
+          "device_excluded": 3
         },
-        "summary": null,
-        "outage_window_s": 1800.209,
-        "pg_unreachable_span_s": 1802.153
+        "summary": {
+          "event": "post_restore_complete",
+          "time": 1797290996.387854,
+          "accepted": 6,
+          "refused": 0,
+          "uncertain": 0,
+          "failed_sender_checks": 0,
+          "socket_lost": null
+        },
+        "outage_window_s": 1800.42,
+        "pg_unreachable_span_s": 1802.682
       },
-      "engine_end": {
-        "utc": "2026-12-14T20:42:58.059Z",
-        "error": "ValueError",
-        "detail": "offline API HTTP 503",
-        "leaves": [
-          "ValueError"
-        ]
-      }
+      "engine_end": null
     },
     "sidecars": {
       "heartbeat_sidecar": {
@@ -422,25 +422,25 @@
           "did": "88021",
           "app_level_heartbeat_s": 60,
           "connects": 1,
-          "first_connect_utc": "2026-12-14T20:12:26.948Z",
+          "first_connect_utc": "2026-12-14T22:59:23.011Z",
           "heartbeats": 34,
           "heartbeat_timeouts": 0,
           "connect_or_session_errors": [],
           "C2C": {
             "sent_total": 778,
-            "acked_total": 766,
-            "refused_total": 12,
+            "acked_total": 778,
+            "refused_total": 0,
             "sends_without_ack_or_refusal": 0,
             "acked_before_outage": 4,
-            "acked_during_outage": 662,
-            "refused_during_outage": 4,
-            "first_refusal_answer_utc": "2026-12-14T20:42:27.521Z",
-            "last_refusal_answer_during_outage_utc": "2026-12-14T20:42:33.131Z",
-            "first_ack_after_recovery_utc": "2026-12-14T20:42:59.960Z",
-            "acked_after_recovery": 100,
-            "refused_after_recovery": 8,
-            "first_refusal_after_recovery_utc": "2026-12-14T20:42:38.334Z",
-            "last_refusal_after_recovery_utc": "2026-12-14T20:42:54.749Z"
+            "acked_during_outage": 666,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.429Z",
+            "acked_after_recovery": 108,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
           },
           "C2G": {
             "sent_total": 0,
@@ -464,25 +464,25 @@
           "did": "88023",
           "app_level_heartbeat_s": 60,
           "connects": 1,
-          "first_connect_utc": "2026-12-14T20:12:26.948Z",
+          "first_connect_utc": "2026-12-14T22:59:23.011Z",
           "heartbeats": 34,
           "heartbeat_timeouts": 0,
           "connect_or_session_errors": [],
           "C2C": {
             "sent_total": 404,
-            "acked_total": 398,
-            "refused_total": 6,
+            "acked_total": 404,
+            "refused_total": 0,
             "sends_without_ack_or_refusal": 0,
             "acked_before_outage": 2,
-            "acked_during_outage": 344,
-            "refused_during_outage": 2,
-            "first_refusal_answer_utc": "2026-12-14T20:42:27.732Z",
-            "last_refusal_answer_during_outage_utc": "2026-12-14T20:42:32.935Z",
-            "first_ack_after_recovery_utc": "2026-12-14T20:42:58.959Z",
-            "acked_after_recovery": 52,
-            "refused_after_recovery": 4,
-            "first_refusal_after_recovery_utc": "2026-12-14T20:42:38.136Z",
-            "last_refusal_after_recovery_utc": "2026-12-14T20:42:53.744Z"
+            "acked_during_outage": 346,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.230Z",
+            "acked_after_recovery": 56,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
           },
           "C2G": {
             "sent_total": 0,
@@ -508,38 +508,38 @@
           "did": "88022",
           "app_level_heartbeat_s": 0,
           "connects": 1,
-          "first_connect_utc": "2026-12-14T20:12:26.948Z",
+          "first_connect_utc": "2026-12-14T22:59:23.011Z",
           "heartbeats": 0,
           "heartbeat_timeouts": 0,
           "connect_or_session_errors": [],
           "C2C": {
             "sent_total": 389,
-            "acked_total": 388,
-            "refused_total": 1,
+            "acked_total": 389,
+            "refused_total": 0,
             "sends_without_ack_or_refusal": 0,
             "acked_before_outage": 2,
-            "acked_during_outage": 331,
-            "refused_during_outage": 1,
-            "first_refusal_answer_utc": "2026-12-14T20:42:32.524Z",
-            "last_refusal_answer_during_outage_utc": "2026-12-14T20:42:32.524Z",
-            "first_ack_after_recovery_utc": "2026-12-14T20:42:36.773Z",
-            "acked_after_recovery": 55,
+            "acked_during_outage": 333,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.428Z",
+            "acked_after_recovery": 54,
             "refused_after_recovery": 0,
             "first_refusal_after_recovery_utc": null,
             "last_refusal_after_recovery_utc": null
           },
           "C2G": {
             "sent_total": 389,
-            "acked_total": 388,
-            "refused_total": 1,
+            "acked_total": 389,
+            "refused_total": 0,
             "sends_without_ack_or_refusal": 0,
             "acked_before_outage": 2,
-            "acked_during_outage": 331,
-            "refused_during_outage": 1,
-            "first_refusal_answer_utc": "2026-12-14T20:42:33.527Z",
-            "last_refusal_answer_during_outage_utc": "2026-12-14T20:42:33.527Z",
-            "first_ack_after_recovery_utc": "2026-12-14T20:42:36.793Z",
-            "acked_after_recovery": 55,
+            "acked_during_outage": 333,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.629Z",
+            "acked_after_recovery": 54,
             "refused_after_recovery": 0,
             "first_refusal_after_recovery_utc": null,
             "last_refusal_after_recovery_utc": null
@@ -547,9 +547,9 @@
         }
       },
       "connect_utc": {
-        "alice": "2026-12-14T20:12:26.948Z",
-        "carol": "2026-12-14T20:12:26.948Z",
-        "bob": "2026-12-14T20:12:26.948Z"
+        "alice": "2026-12-14T22:59:23.011Z",
+        "carol": "2026-12-14T22:59:23.011Z",
+        "bob": "2026-12-14T22:59:23.011Z"
       }
     }
   },
@@ -557,7 +557,7 @@
     "evidence": "device-legs-20261214T205125Z",
     "utc_source": "evidence file birth/mtime",
     "started_utc": "2026-12-14T20:51:25.647Z",
-    "started_after_recovery_s": 529.0,
+    "started_after_recovery_s": -9488.1,
     "ended_utc": "2026-12-14T20:51:26.431Z",
     "completed": true,
     "accepted": 5,
@@ -1528,18 +1528,19 @@
     }
   },
   "verdict": {
-    "scenario_a_target1_core_chat_continuous_for_1800s": "FAIL",
-    "scenario_a_target1_reason": "authorization leases are issued only while PostgreSQL is readable and expire at TTL=1800s (Journal cap 1800000ms); every connection meets its lease wall before PostgreSQL returns",
+    "scenario_a_target1_core_chat_continuous_for_1800s": "PASS",
+    "scenario_a_target1_reason": "outage measured 1800.424s; ordinary lease TTL=2040s (Journal machine v59 cap 2040000ms); 6/6 deletes accepted with 0 refused and 0 not_attempted; no 1013 heartbeat close; sidecars had 0 refusals and 0 missing replies",
     "scenario_a_targets_2_4_wal_only_zero_loss_zero_dup": "PASS",
-    "scenario_a_target5_backfill_after_recovery": "PASS (PG side: 5/5 tombstones projected, max 21.223s after PG answered; negative inbox checked for 4 device(s)); engine stopped at offline API HTTP 503 (GAPS G15) before post_restore_complete and check_devices",
-    "scenario_a_target5_device_legs": "PASS (standalone scenario_a_device_legs.py on the post-recovery state, started 529.0s after PG answered; NOT a recovery-latency measurement)",
-    "scenario_a_target6_no_manual_switch": "PASS for operation; continuity fails at the lease wall",
+    "scenario_a_target5_backfill_after_recovery": "PASS (PG side: 6/6 tombstones projected, max 21.871s after PG answered; no refused actions so no negative-inbox check was needed)",
+    "scenario_a_target5_device_legs": "PASS (the engine ran check_devices after recovery)",
+    "scenario_a_target6_no_manual_switch": "PASS",
     "g11_no_heartbeat_c2g_after_recovery": {
       "before_fix_refused_after_recovery": 52,
       "after_fix_refused_after_recovery": 0,
-      "after_fix_first_ack_after_recovery_utc": "2026-12-14T20:42:36.793Z"
+      "after_fix_first_ack_after_recovery_utc": "2026-12-14T23:29:34.629Z"
     },
-    "overall": "NO"
+    "overall": "NO",
+    "overall_reason": "scenario A target 1 is evaluated in this receipt; overall acceptance remains NO while E2EE room-key outage (GAPS G1) and cold-node W-1 attach (GAPS G2) are open"
   },
   "evidence_root": "/private/tmp/imboy-rel30-acc/evidence/"
 }
