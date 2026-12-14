@@ -144,6 +144,12 @@ set_user_status(Req0, State, NewStatus, Action) ->
                         elib_req:peer_ip(Req0)
                     ),
                     elib_response:success(Req0, #{}, "操作成功");
+                {error, {journal_revocation_unavailable, _} = Reason} ->
+                    %% 围栏没落下时整个事务已回滚：状态没变，封禁/解封没有生效。
+                    ?ERROR_LOG(["set user status error: ", Action, Reason]),
+                    elib_response:error(
+                        Req0, <<"操作失败：消息日志不可用，状态未变更，请稍后重试"/utf8>>
+                    );
                 {error, Reason} ->
                     ?ERROR_LOG(["set user status error: ", Action, Reason]),
                     elib_response:error(Req0, "操作失败")

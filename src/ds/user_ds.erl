@@ -285,6 +285,10 @@ delete_all_related_data(Conn, Uid) ->
         false -> ok
     end,
     ok = delete_from_table_if_exists(Conn, user_repo:tablename(), <<"id = $1">>, [Uid]),
+    % 账号行已在本事务里删除：最后一步把 Journal 用户围栏落成 revoked（提交之前、
+    % 不恢复），落不下就回滚整个删除事务。放在最后，围栏落地之后不会再有别的写入
+    % 失败把账号留在「PG 里还在、围栏已 revoked」的状态。
+    ok = msg_journal_lease_revoke:revoke_user_tx(Uid),
     ok.
 
 %% @doc 从表中删除数据的辅助函数
@@ -677,9 +681,16 @@ approve_logout_apply(Uid) when is_integer(Uid), Uid > 0 ->
                 {ok, []};
             {ok, [#{<<"account">> := Account}]} ->
                 case user_deletion_request_repo:approve_request_tx(Conn, Uid) of
-                    {ok, 1} -> ensure_approved_deletion_job(Conn, Uid, Account);
-                    {ok, 0} -> elib_pg:abort({abort_tx, formal_deletion_request_not_pending});
-                    {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                    {ok, 1} ->
+                        %% 账号自此不可用：同一事务里把 Journal 用户围栏落成 revoked
+                        %% （提交之前、不恢复），放在最后一步，落不下就回滚。
+                        ok = ensure_approved_deletion_job(Conn, Uid, Account),
+                        ok = msg_journal_lease_revoke:revoke_user_tx(Uid),
+                        {ok, [#{<<"id">> => Uid}]};
+                    {ok, 0} ->
+                        elib_pg:abort({abort_tx, formal_deletion_request_not_pending});
+                    {error, Reason} ->
+                        elib_pg:abort({abort_tx, Reason})
                 end;
             {error, Reason} ->
                 {error, Reason}
@@ -688,7 +699,7 @@ approve_logout_apply(Uid) when is_integer(Uid), Uid > 0 ->
 
 ensure_approved_deletion_job(Conn, Uid, Account) ->
     case user_deletion_job_repo:ensure_job_tx(Conn, Uid, Account) of
-        {ok, _} -> {ok, [#{<<"id">> => Uid}]};
+        {ok, _} -> ok;
         {error, Reason} -> elib_pg:abort({abort_tx, Reason})
     end.
 

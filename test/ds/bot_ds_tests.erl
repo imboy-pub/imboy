@@ -62,7 +62,8 @@ create_persists_user_bot_and_account_type_test_() ->
         ?assertEqual(1, maps:get(<<"owner_uid">>, Bot)),
         ?assertEqual(1, maps:get(<<"status">>, Bot)),
         ApiToken = <<"tok_", Username/binary>>,
-        ?assertEqual(<<>>, maps:get(<<"api_token">>, Bot)),
+        %% 明文列已退役：写入 NULL（列上仍有 UNIQUE，空串会让第二个 Bot 注册失败）
+        ?assertEqual(null, maps:get(<<"api_token">>, Bot)),
         ?assertEqual(<<>>, maps:get(<<"verify_token">>, Bot)),
         ?assertEqual(
             binary:encode_hex(crypto:hash(sha256, ApiToken), lowercase),
@@ -152,6 +153,34 @@ create_duplicate_username_sequential_keeps_single_entity_test_() ->
         cleanup_username(Username)
     end).
 
+%% 不同调用名的两个 Bot 必须能共存。WH-01 之后入库的是摘要+前缀，退役的明文
+%% api_token 列被写成常量 ''——该列仍带 UNIQUE（迁移 70 的 bot_api_token_key），
+%% 空串重复即 23505，于是每个库只能注册出一个 Bot，且被报成"调用名已被占用"。
+%% 空测反证：把 bot_repo:create_sql 里的 NULL 改回 '' 必红。
+create_two_distinct_bots_coexist_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        Username1 = unique_username(<<"co-a">>),
+        Username2 = unique_username(<<"co-b">>),
+        cleanup_username(Username1),
+        cleanup_username(Username2),
+        try
+            {ok, #{<<"user_id">> := Uid1}} = bot_ds:create(bot_data(Username1)),
+            {ok, #{<<"user_id">> := Uid2}} = bot_ds:create(bot_data(Username2)),
+            ?assertNotEqual(Uid1, Uid2),
+            {ok, Rows} =
+                elib_pg:query(
+                    <<"SELECT user_id, api_token FROM ", (bot_repo:tablename())/binary,
+                        " WHERE user_id = ANY($1) ORDER BY user_id">>,
+                    [[Uid1, Uid2]]
+                ),
+            %% 明文列退役：两行都必须是 NULL，而不是彼此相等的空串
+            ?assertEqual([null, null], [maps:get(<<"api_token">>, R) || R <- Rows])
+        after
+            cleanup_username(Username1),
+            cleanup_username(Username2)
+        end
+    end).
+
 %% 并发用例真库 + spawn 往返可能超过 eunit 默认 5s：timeout 须经
 %% TEST_WITH_DB_TIMEOUT 放在 setup 体内（外包 {timeout, T, ?TEST_WITH_DB(...)}
 %% 不生效——带 fixture 的 group 不下推 timeout，见 eunit_setup.hrl 注释）
@@ -196,9 +225,8 @@ bot_data(Username) ->
         name => <<"TX-01 Bot"/utf8>>,
         username => Username,
         owner_uid => 1,
-        %% bot.api_token 有 UNIQUE 约束且 bot_repo 默认空串 <<>>（非 NULL），
-        %% 任一行 '' 残留都会让后续不传 api_token 的创建整体 23505——
-        %% 测试逐用例给唯一 token（与生产 bot_logic:register 生成 token 对齐）
+        %% 明文不入库（WH-01）：token 只用来派生摘要与前缀，逐用例给唯一值便于
+        %% 按 token 反查（与生产 bot_logic:register 生成 token 对齐）
         api_token => <<"tok_", Username/binary>>,
         verify_token => <<"verify_", Username/binary>>
     }.
