@@ -122,9 +122,16 @@ find_by_token(Token) when is_binary(Token), Token =/= <<>> ->
                 storage_error;
             error ->
                 case row_by_grace(Digest) of
-                    {ok, R2} -> R2;
-                    {storage_error, _} -> storage_error;
-                    error -> row_by_legacy_and_backfill(Token)
+                    {ok, R2} ->
+                        R2;
+                    {storage_error, _} ->
+                        storage_error;
+                    error ->
+                        %% 三级查找都未命中之前存储失败：无法断定 token 不存在。
+                        case row_by_legacy_and_backfill(Token) of
+                            {storage_error, _} -> storage_error;
+                            Legacy -> Legacy
+                        end
                 end
         end,
     case Row of
@@ -141,24 +148,26 @@ find_by_token(Token) when is_binary(Token), Token =/= <<>> ->
 find_by_token(_) ->
     {error, not_found}.
 
+%% Repo 把「无此行」(not_found) 与「查询失败」({error, Reason}) 分开返回；这里
+%% 折成 {ok, Row} | error | {storage_error, Reason}。
 row_by_digest(Digest) ->
     case channel_webhook_repo:find_by_digest(Digest) of
-        Row when is_map(Row), map_size(Row) > 0 -> {ok, Row};
+        {ok, Row} -> {ok, Row};
         {error, Reason} -> {storage_error, Reason};
-        _ -> error
+        not_found -> error
     end.
 
 row_by_grace(Digest) ->
     case channel_webhook_repo:find_by_grace_digest(Digest) of
-        Row when is_map(Row), map_size(Row) > 0 -> {ok, Row};
+        {ok, Row} -> {ok, Row};
         {error, Reason} -> {storage_error, Reason};
-        _ -> error
+        not_found -> error
     end.
 
 %% 迁移期双读：存量行明文列匹配 → 惰性回填 digest/prefix（回填失败不阻断认证）
 row_by_legacy_and_backfill(Token) ->
     case channel_webhook_repo:find_by_token(Token) of
-        Row when is_map(Row), map_size(Row) > 0 ->
+        {ok, Row} ->
             WebhookId = maps:get(<<"id">>, Row, 0),
             _ = elib_pg:execute(
                 <<"UPDATE ", (channel_webhook_repo:tablename())/binary,
@@ -171,7 +180,9 @@ row_by_legacy_and_backfill(Token) ->
                 ]
             ),
             Row;
-        _ ->
+        {error, Reason} ->
+            {storage_error, Reason};
+        not_found ->
             error
     end.
 

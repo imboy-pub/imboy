@@ -31,19 +31,32 @@ rotate_grace_window_test_() ->
         Future = elib_dt:to_rfc3339(os:system_time(second) + 600),
         {ok, _} = channel_webhook_repo:rotate(Id, NewDigest, <<"newpre">>, OldDigest, Future),
         %% 新摘要命中
-        New = channel_webhook_repo:find_by_digest(NewDigest),
-        ?assert(is_map(New)),
+        {ok, New} = channel_webhook_repo:find_by_digest(NewDigest),
+        ?assertEqual(Id, maps:get(<<"id">>, New)),
         %% 宽限窗内旧摘要命中
-        Grace = channel_webhook_repo:find_by_grace_digest(OldDigest),
-        ?assert(is_map(Grace)),
-        %% 窗口过期（把 grace_until 拨到过去）→ 不命中
+        {ok, Grace} = channel_webhook_repo:find_by_grace_digest(OldDigest),
+        ?assertEqual(Id, maps:get(<<"id">>, Grace)),
+        %% 窗口过期（把 grace_until 拨到过去）→ 不命中：零行是 not_found，
+        %% 与「查询失败」的 {error, Reason} 分开（PG30 审计 D2）
         Past = elib_dt:to_rfc3339(os:system_time(second) - 10),
         {ok, _} = elib_pg:execute(
             <<"UPDATE public.channel_webhook SET grace_until = $2 WHERE id = $1">>,
             [Id, Past]
         ),
-        Empty = channel_webhook_repo:find_by_grace_digest(OldDigest),
-        ?assertEqual(#{}, Empty)
+        ?assertEqual(not_found, channel_webhook_repo:find_by_grace_digest(OldDigest)),
+        ?assertEqual(
+            not_found,
+            channel_webhook_repo:find_by_digest(digest(<<"no-such-token-", (uniq())/binary>>))
+        ),
+        %% 旧明文列（迁移期双读）
+        Plain = <<"plain-", (uniq())/binary>>,
+        {ok, _} = elib_pg:execute(
+            <<"UPDATE public.channel_webhook SET token = $2 WHERE id = $1">>,
+            [Id, Plain]
+        ),
+        {ok, Legacy} = channel_webhook_repo:find_by_token(Plain),
+        ?assertEqual(Id, maps:get(<<"id">>, Legacy)),
+        ?assertEqual(not_found, channel_webhook_repo:find_by_token(<<"absent-", Plain/binary>>))
     end).
 
 %% touch_last_used 更新最近使用
