@@ -74317,7 +74317,7 @@
   ]
  },
  "pg30_bot_app_closeout_20261214": {
-  "status": "PHYSICAL_WINDOW_DONE__PR_281_OPEN_MERGE_PENDING",
+  "status": "PR_281_MERGED__FOLLOWUP_LOCAL_PASS_NOT_PUSHED",
   "scope": [
    "范围沿用 12-12 裁定：只处理企业/平台 Application 与 Bot 通道的未闭项；Bot/Agent 应用设计与交付不纳入。",
    "旧分支 work/bot-application-wip（8cc0b94e5）已删除。删除前做了全分支复核：相对分叉点 9ad0c96a8d 共 61 笔提交、610 个文件，其中 508 个与 main 逐字节相同，31 个的改动是 main 的子集；其余 71 个里 55 个的旧版本原样存在于 main 历史，16 个是其他车道 squash 之前的旧版本（群容量、群日程、契约行号、gitleaks 指纹），main 上是更完整的终版。合并模拟对 .contract/api_contract.json、include/deps.mk、本台账等 40 多个文件直接冲突。三个远端无该分支，无关联 PR。",
@@ -74375,17 +74375,17 @@
    "a25d1022f 的本机 dialyzer：工作树没有 .imboy.plt（提交钩子里的 dialyze 因此降级放行），改用只含 OTP 核心应用与 epgsql、jsone、imboy_journal、pooler 的小 PLT 对整个 ebin 做分析。改动的 5 个模块只有 adm_user_handler.erl 一条「变量 _ 永远匹配不上」，它的指纹已在 dialyzer.baseline 里，不是本次引入；另一条 cowboy_rest 回调信息不可用是小 PLT 不含 cowboy 所致。依赖大部分不在 PLT 里，精度低于 CI；完整口径（全量 PLT 加基线比对）由 CI 的 dialyze-check 覆盖。"
   ],
   "remaining": [
-   "合并待属主授权（PR #281，分支 work/bot-app-closeout）。",
-   "需要属主拍板的发现：交付档是否选 bot_webhook；凭证预准入的入口与有效期策略；身份映射写入后的路由失效；应用类消息的在线投递；真机离线补拉 503。",
-   "企业群/频道代发（INT-10、INT-50）没有做在线实证：要先建 workspace 并过 Journal 的成员修订围栏，再走 INT-04 建群，本次时间不够。它们与直发共用凭证授权与幂等，上界结论大概率相同，但没有验证。",
+   "后续修复（见 followup）已在本地分支 work/enterprise-journal-followup 按功能提交五笔（基于 ba168648c），尚未推送、没有过 CI、没有合并：推送、开 PR 与合并待属主授权。",
+   "应用/系统身份消息的在线投递与离线补拉修复只到单元与真 WAL 演练一级：端上渲染和真机断线补拉没有复验（QA 节点、QA 包与隔离环境已随前序清理删除；小米测试机面板级故障，screencap 为 0 字节）。",
+   "企业群/频道代发（INT-10、INT-50）仍没有在线实证：惰性准入对三条路由是同一个入口，已有用例覆盖这两条路由的准入，但 workspace 与成员修订围栏的端到端在线验证没有做。",
    "授权和租约到期之后在停库中 fail-closed 是现有设计；如果产品要求 30 分钟停库内 Bot 与企业发送不停，需要让授权能在停库中经 Journal 续期，这是设计变更。",
-   "⑤ 可用性修订的在线刷新验证没有做。",
    "企业内部写路径的生产启用取决于 nonce WAL 切换，属运维操作，不在本车道范围。",
-   "identity_lookup_failure_tests 的既有红（1549feefd 起，仅 nightly 全量 eunit 跑）需另行立卡：夹具给 user_ds 补声明 lookup_mobile_compat/2。",
-   "PR #281 的治理门 NEW-07 需要属主加 test-assurance-approved 标签；a25d1022f 又替换了若干断言，理由写在 PR 描述的 Test assurance rationale。",
-   "部署注意：配置了 Journal 租约的部署上，封禁、解封、审批注销、硬删、Owner 激活新增对 Journal 的同步依赖（最多等 5 秒，失败则回滚）。"
+   "部署注意：配置了 Journal 租约的部署上，封禁、解封、审批注销、硬删、Owner 激活新增对 Journal 的同步依赖（最多等 5 秒，失败则回滚）。",
+   "⑤ 可用性修订：修订漂移现在会让授权被判为 credential_grant_stale 并经 PG 重新准入（用例 credential_reader_names_the_states_postgresql_can_decide_test 钉住机制），在线实证仍没有做。",
+   "惰性准入让 WAL 路径在授权缺失或漂移时重新依赖一次 PG 事务（PG 不可用时该请求回 503）；授权有效期内仍然不碰 PG。",
+   "T3 无心跳变体、三节点 T11、Owner 激活解封的在线实证仍未覆盖（见 findings 14）。"
   ],
-  "at": "2026-12-14T12:27:48+08:00",
+  "at": "2026-12-14T14:38:47+08:00",
   "sources": {
    "work/bot-app-closeout": {
     "base": "44c5df68e",
@@ -74393,6 +74393,14 @@
     "fix_2": "81d08aa62",
     "window_candidate": "81d08aa62",
     "fix_3": "a25d1022f"
+   },
+   "work/enterprise-journal-followup": {
+    "base": "ba168648c",
+    "fixture": "ecd583295",
+    "delivery_fix": "ca75097cd",
+    "admission_fix": "9dc6a2e2e",
+    "admission_logging": "f8d744099",
+    "dialyzer_cleanup": "afff275b0"
    }
   },
   "related": [
@@ -74446,6 +74454,17 @@
    "残余（审计方案里已列）：进程在围栏落地之后、PG 提交之前崩溃，会留下 PG 仍活跃而 Journal 已 revoked 的账号（fail-closed，签不出租约），对它做一次封禁再解封即可恢复；瞬时轮换的两个阶段之间工作进程崩溃同样留下 revoked（原有行为）。",
    "没有覆盖：T3「不带心跳的客户端」变体；三节点 T11 只做到单节点演练加 QA 单节点实测；Owner 激活的解封路径没有在线实证。",
    "继承的风险，新协议下后果更明确：Journal 的围栏表 lease_fences 没有淘汰，上限 MAX_SCOPES=1000000，会话、设备、账号、关系键共用这一张表（每次登录新增会话键）。表满之后新键写不进去（lease_capacity_exceeded）：签发新会话本来就会失败；a25d1022f 之后，封禁一个还没有围栏条目的账号也会明确失败并回滚，而旧代码是 PG 状态改成封禁、租约没有吊销。这是审计方案的既定取舍（失败即回滚、绝不静默），根因在 Journal 没有单键读和淘汰，需要另行处理。"
+  ],
+  "followup": [
+   "授权：属主 2026-12-14 指示“按最优方向执行”，以下五项由车道自行定方向并实施，提交都在本地分支 work/enterprise-journal-followup 上。",
+   "交付档不含 bot_webhook（findings 0）：维持现状，不改。phase1_delivery 清单不选 bot_webhook，Bot 的 send_message 入口由 feature_gate_middleware 按该特性关闭；与销售口径“Bot 交付锁关闭”一致，Bot/Agent 应用交付也不在 12-12 的范围裁定内。企业应用通道（INT-09）才是交付档里应用发给用户的消息路径。",
+   "凭证预准入无入口（findings 1）：根因是 warm_tx/7 在 src 里零调用，而且它会消耗自己的 nonce，不适合放在业务请求里。修法是惰性冷准入（9dc6a2e2e）：msg_journal_enterprise_credential_warm:read_admitted/2 先读 Journal；授权缺失（credential_grant_missing）或授权钉住的修订已移动（credential_grant_stale）时，在一个 PG 事务里经新增的 enterprise_internal_auth:with_unreserved_authority_tx/7 复核同一个已签名请求，不预留发送 nonce（nonce 只由最后的 Ra 追加消费），发布授权后再读一次 Journal。并发时以第二次读为准；PG 判凭证不可用直接拒绝；Journal 自身失败不进 PG；PG 不可用时该请求回 503。授权有效期内仍不碰 PG。对外可见的变化：WAL 路径上未知凭证此前回 security_gate_closed，现在与 PG 权威路径一致回 invalid_credential。",
+   "身份映射写入打坏路由（findings 2）：根因是路由授权里钉住了身份绑定修订（enterprise-external-identities:*），bind_tx/5 先做修订 prepare，Ra 在追加前按 authorize_enterprise_resource 拒绝旧路由（enterprise_resource_stale），而热路径只在 cache_miss 时重备。修法在同一提交：send/2 收到 enterprise_resource_stale 后重新备一次路由（warm_for_send，PG 复核加 CAS 发布），并用同一个已签名请求重试一次；拒绝发生在任何追加之前、nonce 未被消费，所以不会重复投递；只重试一次。",
+   "应用类不在线投递与离线补拉 503（findings 3、9）是同一个缺口：WAL 投递面 msg_journal_c2c_delivery:route_shape/4 与 enterprise_text/2 只认 sender_kind 为 human，应用/系统身份的事件返回 unsupported_committed_delivery，notify_recipient/3 也只对 human 触发在线投递。msg_journal_c2c_offline:read_ref/2 没有 error 子句，遇到这种事件整页崩成 unavailable（503），而该事件送达不了也就永远不被确认：一条应用消息就让该设备的离线补拉永久 503。修法（ca75097cd）：投递面对 application/system 归属按与 human 相同的门放行（信封身份复核不变，正文 origin 必须与归属逐键一致：应用代发三键、系统身份四键含展示名）；三种归属都触发在线投递；离线回放遇到投递面不受理的引用只跳过该条、保持未确认、每页告警一次。",
+   "夹具：identity_lookup_failure_tests 的两条手机号验证码登录腿自 1549feefd 起红，原因是纯 mock 夹具要求声明 user_ds:lookup_mobile_compat/2（X-01 的裸号回退）和登录成功后 D-17 钩子的一次 elib_pg:with_tx；补声明后 69/69（ecd583295），产品代码未动。",
+   "验证：msg_journal_enterprise_direct_intent_tests 18/18（新增用例：应用代发触发在线投递、冷准入不占 nonce、准入各类结局、reader 的两种待裁决状态、stale 路由只重备一次、INT-10 与 INT-50 走同一准入）；msg_journal_c2c_delivery_tests 3/3（真 WAL 演练里追加一条已受理但投递面不受理的留存事件，补拉页只跳过它）；msg_journal_c2c_offline_tests 4/4。对照：把改动的源文件换回 ba168648c，这些新增用例变红。引用到改动模块的 27 个测试套件里 25 个全绿；enterprise_internal_auth_domain_dispatch_tests（17/18）与 web_human_ws_tests（10/11）各红 1 条，换回 ba168648c 的源码在同一环境下同样红，属既有或环境性失败。",
+   "本地门禁（对齐 CI）：make dialyze-check 基线门 GREEN（新增 0、存量 177；期间抓到并修掉一条不可达子句 afff275b0）；xref 未定义调用 0；elvis 棘轮 NEW=0；文件尺寸棘轮、仓库卫生、脚本登记、模块边界、静默捕获 0、API→Repo 与 Repo→Logic 0、消息可靠性契约定义、规则登记表均过。没有在本地跑的：E2EE Verify Gate、OTP 29 编译矩阵、治理门 NEW-06/07/08（需要 PR 事件）。",
+   "未覆盖的处置：三节点 T11 与 T3 无心跳变体需要多节点 Journal 集群和真机，本次没有条件，维持未覆盖；围栏协议是单条 Ra 日志命令，集群上只影响耗时（见 findings 12）。Owner 激活解封与 ⑤ 可用性修订只有单元级证据。应用/系统身份消息的端上渲染建议在有可用真机时补一次实测再对客户开放。"
   ]
  }
 }
