@@ -5945,7 +5945,7 @@
     }
   },
   "error_code_summary": {
-    "defines": 176,
+    "defines": 175,
     "distinct_codes": [
       0,
       1,
@@ -5959,7 +5959,6 @@
       408,
       409,
       410,
-      412,
       413,
       415,
       422,
@@ -6099,7 +6098,7 @@
     "note": "flutter 全量契约由 C1 imboyapp/scripts/generate_error_code.dart --check 承担",
     "segments": {
       "0": 2,
-      "400": 16,
+      "400": 15,
       "500": 6,
       "5000": 41,
       "5100": 7,

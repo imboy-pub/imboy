@@ -106,8 +106,6 @@
 -define(ERR_GONE, 410).
 %% 412 Precondition Failed - 前置条件失败
 
-% 前置条件失败
--define(ERR_PRECONDITION_FAILED, 412).
 %% 413 Payload Too Large - 请求体过大
 
 % 请求体过大
