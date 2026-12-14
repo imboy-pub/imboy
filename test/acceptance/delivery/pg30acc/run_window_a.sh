@@ -138,7 +138,6 @@ case "${1:-run}" in
     SEED_LEAD="${SEED_LEAD:-575}"
     echo "$(stamp) seed" | tee -a "$EVD/schedule.log"
     do_seed
-    local seeded_at wait_s
     seeded_at="$(date +%s)"
     wait_s=$((seeded_at + SEED_LEAD - $(date +%s)))
     echo "$(stamp) wait ${wait_s}s before the outage" | tee -a "$EVD/schedule.log"
