@@ -236,6 +236,36 @@ jobs:
           bun install --frozen-lockfile
           bun run test src/modules/enterprise_business/api/crossRepoContract.test.ts
 
+      # NEW-10（generated-code provenance）：清单 schema 门 + 三仓生成器 pin
+      # 复核。本 job 已 checkout imboyapp/imboyadmin，因此三个仓的 pin 都能
+      # 真读实核（缺目录会以 NOT_VERIFIED + 退出码 2 呈现，绝不静默放行）。
+      - name: Test NEW-10 generated-code provenance checker
+        run: python3 -m unittest discover -s test/scripts/imboy -p test_generated_code_provenance.py -v
+
+      - name: NEW-10 inventory invariants + generator pins (fail-closed)
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml
+          python3 scripts/checks/contracts/generated_code_provenance.py check \
+            --flutter-dir imboyapp --admin-dir imboyadmin
+          python3 scripts/checks/contracts/generated_code_provenance.py pins \
+            --flutter-dir imboyapp --admin-dir imboyadmin \
+            --github-output "$RUNNER_TEMP/new10-pins.env"
+
+      - name: NEW-10 generated-output mutation guard on the PR diff
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --user pyyaml
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/new10-pr-body.md"
+          python3 scripts/checks/contracts/generated_code_provenance.py diff \
+            --base "$PR_BASE" --body-file "$RUNNER_TEMP/new10-pr-body.md" \
+            --flutter-dir imboyapp --admin-dir imboyadmin \
+            --format text | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Contract check (self diff + dual-end enum diff + EntityId rules)
         id: contract_check
         run: |
