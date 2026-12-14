@@ -509,6 +509,9 @@
 % 目标为 legacy 明文行，v1 sealed 操作不可覆盖（升级路径 T2 属 M2）
 -define(ERR_COLLECT_LEGACY_CONFLICT, 5506).
 
+%% NEW-09 paired-consumer drill (this branch is never merged): exercises the error_codes family.
+-define(ERR_NEW09_DRILL, 989).
+
 %% ===================================================================
 %% 辅助函数
 %% ===================================================================

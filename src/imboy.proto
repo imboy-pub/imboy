@@ -394,3 +394,5 @@ message PayloadWebRTCBye {
 message IMBoyBatch {
   repeated IMBoyMessage messages = 1;
 }
+
+// NEW-09 paired-consumer drill: comment-only change that exercises the proto_messages family.

@@ -751,3 +751,5 @@ delivery_fields() ->
         {acked_at, <<"acked_at">>, ts},
         {version, <<"version">>, int}
     ].
+
+%% NEW-09 paired-consumer drill: comment-only change that exercises enterprise_business_sql.
