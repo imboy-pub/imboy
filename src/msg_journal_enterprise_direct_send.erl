@@ -189,9 +189,12 @@ encode_and_append(
             Error
     end.
 
+%% 每一种发送方归属都走同一条在线投递/唤醒链。应用与系统身份的消息此前只落
+%% WAL，端上要重进会话才出现（PG30 bot/企业应用收口实测）；投递面对归属与
+%% 正文 origin 的一致性复核在 msg_journal_c2c_delivery，这里不再按归属分叉。
 notify_recipient(
     Tenant,
-    #{recipient_uid := Recipient, sender_kind := <<"human">>},
+    #{recipient_uid := Recipient},
     {ok, new, _, Position} = Result
 ) ->
     _ = elib_async:async(fun() ->

@@ -15,9 +15,16 @@ page(Auth, Token, Limit) ->
             try
                 Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
                 {ok, Proof} = msg_journal_ws_session:proof(Auth),
-                State = #{proof => Proof, deadline => Deadline, mappings => #{}, rows => []},
+                State = #{
+                    proof => Proof,
+                    deadline => Deadline,
+                    mappings => #{},
+                    rows => [],
+                    skipped => #{}
+                },
                 %% Confirmed references need no body read or HTTP round trip.
-                {Rows, Last, More} = scan(After, min(Limit, ?PAGE_MAX), ?SCAN_MAX, State),
+                {Rows, Last, More, Skipped} = scan(After, min(Limit, ?PAGE_MAX), ?SCAN_MAX, State),
+                warn_skipped(maps:get(actor, Proof, undefined), Skipped),
                 {ok, FreshProof} = msg_journal_ws_session:proof(Auth),
                 true = msg_journal_ws_session:same_authority(Proof, FreshProof),
                 {ok, ok, _} = imboy_journal:check_session_lease(FreshProof, remaining(Deadline)),
@@ -61,8 +68,8 @@ response(Mode, Rows, After, More) ->
             {ok, Base#{<<"next_cursor">> => Next}}
     end.
 
-scan(After, Limit, Budget, #{rows := Rows}) when Limit =:= 0; Budget =:= 0 ->
-    {lists:reverse(Rows), After, true};
+scan(After, Limit, Budget, #{rows := Rows, skipped := Skipped}) when Limit =:= 0; Budget =:= 0 ->
+    {lists:reverse(Rows), After, true, Skipped};
 scan(After, Limit, Budget, #{proof := Proof, deadline := Deadline} = State) ->
     Count = min(min(Limit, Budget), ?PAGE_MAX),
     {ok, {ok, Refs, More}, _} = imboy_journal:c2c_replay_refs(
@@ -70,8 +77,10 @@ scan(After, Limit, Budget, #{proof := Proof, deadline := Deadline} = State) ->
     ),
     {Last, NextLimit, NextState} = lists:foldl(fun read_ref/2, {After, Limit, State}, Refs),
     case More of
-        true -> scan(Last, NextLimit, Budget - length(Refs), NextState);
-        false -> {lists:reverse(maps:get(rows, NextState)), Last, false}
+        true ->
+            scan(Last, NextLimit, Budget - length(Refs), NextState);
+        false ->
+            {lists:reverse(maps:get(rows, NextState)), Last, false, maps:get(skipped, NextState)}
     end.
 
 read_ref(#{cursor := Cursor, acknowledged := true}, {_, Limit, State}) ->
@@ -109,8 +118,25 @@ read_ref(
         {ok, Envelope} ->
             {Cursor, Limit - 1, State#{mappings => NextMappings, rows => [Envelope | Rows]}};
         expired ->
-            {Cursor, Limit, State#{mappings => NextMappings}}
+            {Cursor, Limit, State#{mappings => NextMappings}};
+        {error, Reason} ->
+            %% 一条投递面不受理的留存事件不能拖垮整页：该引用保持未确认，
+            %% 后面的消息照常下发。原因在页级汇总告警（见 warn_skipped/2）。
+            {Cursor, Limit, skip(Reason, State#{mappings => NextMappings})}
     end.
+
+skip(Reason, #{skipped := Skipped} = State) ->
+    State#{skipped => maps:update_with(Reason, fun(Count) -> Count + 1 end, 1, Skipped)}.
+
+warn_skipped(Actor, Skipped) when map_size(Skipped) =:= 0 ->
+    _ = Actor,
+    ok;
+warn_skipped(Actor, Skipped) ->
+    Count = lists:sum(maps:values(Skipped)),
+    logger:warning(
+        "Journal C2C offline replay left ~p retained reference(s) undeliverable: user=~p reasons=~p",
+        [Count, Actor, maps:to_list(Skipped)]
+    ).
 
 mapping(Partition, Tenant, Deadline, Mappings) ->
     case maps:find(Partition, Mappings) of

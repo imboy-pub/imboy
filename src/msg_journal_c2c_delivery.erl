@@ -163,9 +163,13 @@ route_shape(
         <<"reply_to_msg_id">> := null,
         <<"reply_to_from_id">> := null,
         <<"reply_snippet">> := null,
-        <<"enterprise_attribution">> := #{<<"sender_kind">> := <<"human">>}
+        <<"enterprise_attribution">> := #{<<"sender_kind">> := Kind}
     } = Row
-) ->
+) when
+    Kind =:= <<"human">> orelse Kind =:= <<"application">> orelse Kind =:= <<"system">>
+->
+    %% human/application/system 三种归属同一道门：信封身份复核（verified_notify）
+    %% 不变，正文 origin 与归属的一致性由 enterprise_text 逐类钉死。
     verified_notify(
         Destination, Envelope, ConvSeq, Row#{enterprise_admitted => true}, From, To, Id, <<>>
     );
@@ -406,6 +410,53 @@ enterprise_text(
             <<"sender_user_id">> := From
         }} ->
             true;
+        _ ->
+            false
+    end;
+%% 应用代发：origin 只有来源三键、没有 sender_user_id（与
+%% enterprise_message_payload:origin/4 的 application 态逐键一致）；多一个键
+%% 即视为形态异常，不放行。
+enterprise_text(
+    #{<<"text">> := Text, <<"content">> := Text, <<"origin">> := Origin} = Body,
+    #{
+        enterprise_admitted := true,
+        <<"enterprise_attribution">> := #{
+            <<"sender_kind">> := <<"application">>,
+            <<"source_kind">> := <<"application">>,
+            <<"source_id">> := Source
+        }
+    }
+) when
+    map_size(Body) =:= 3, is_binary(Text), byte_size(Text) > 0
+->
+    Origin =:=
+        #{
+            <<"kind">> => <<"enterprise_application">>,
+            <<"application_id">> => Source,
+            <<"sender_kind">> => <<"application">>
+        };
+%% 系统身份（仅 integration_system 域）：origin 四键含注册时快照的展示名。
+enterprise_text(
+    #{<<"text">> := Text, <<"content">> := Text, <<"origin">> := Origin} = Body,
+    #{
+        enterprise_admitted := true,
+        <<"enterprise_attribution">> := #{
+            <<"sender_kind">> := <<"system">>,
+            <<"source_kind">> := <<"integration_system">>,
+            <<"source_id">> := Source
+        }
+    }
+) when
+    map_size(Body) =:= 3, is_binary(Text), byte_size(Text) > 0
+->
+    case Origin of
+        #{
+            <<"kind">> := <<"integration_system">>,
+            <<"integration_system_id">> := Source,
+            <<"sender_kind">> := <<"system">>,
+            <<"system_display_name">> := Name
+        } ->
+            is_binary(Name) andalso byte_size(Name) > 0;
         _ ->
             false
     end;

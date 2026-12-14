@@ -754,6 +754,105 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
         end
     end.
 
+%% 应用代发此前只落 WAL、不触发在线投递（端上要重进会话才出现）；
+%% 现在与 human 走同一条 after_enterprise_append 链。
+enterprise_application_send_notifies_recipient_test() ->
+    Request = #{
+        method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
+    },
+    Witness = #{
+        organization_id => 9,
+        grant_key => <<"credential">>,
+        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        grant => #{source_id => 7}
+    },
+    Lease = #{
+        tenant => <<"isolated-send">>,
+        actor => 100,
+        subject => 101,
+        expires_at_ms => erlang:system_time(millisecond) + 60000
+    },
+    Resource = #{
+        sender_uid => 100,
+        recipient_uid => 101,
+        msg_type => <<"text">>,
+        payload => #{<<"content">> => <<"body">>, <<"origin">> => #{}},
+        source_kind => application,
+        source_id => 7,
+        organization_id => 9,
+        sender_kind => <<"application">>,
+        expires_at_ms => erlang:system_time(millisecond) + 60000,
+        receipt => #{key => <<"receipt">>},
+        resource_revisions => [{<<"resource">>, 1, <<1>>}],
+        message_fingerprint => <<1:256>>,
+        route => {9, Lease}
+    },
+    Env = application:get_env(imboy, journal_lease_tenant),
+    ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"isolated-send">>}),
+    Mods = [
+        msg_journal_enterprise_credential_reader,
+        msg_journal_enterprise_direct_resource,
+        imboy_journal,
+        elib_tsid,
+        elib_uuid,
+        enterprise_internal_auth,
+        elib_async,
+        msg_journal_c2c_delivery
+    ],
+    ok = meck:new(Mods, [non_strict]),
+    try
+        meck:expect(elib_async, async, fun(Fun) ->
+            Fun(),
+            self()
+        end),
+        meck:expect(msg_journal_c2c_delivery, after_enterprise_append, fun(_, _) ->
+            {ok, {online_routes, 1}}
+        end),
+        meck:expect(msg_journal_enterprise_credential_reader, read_verified, fun(_, _) ->
+            {ok, Witness}
+        end),
+        meck:expect(msg_journal_enterprise_direct_resource, read, fun(_, _, _) ->
+            {ok, Resource}
+        end),
+        meck:expect(
+            enterprise_internal_auth,
+            decide,
+            fun(<<"POST">>, <<"/api/internal/v1/messages/direct">>, #{}, Authenticate) ->
+                {ok, Ctx} = Authenticate(),
+                {ok, Ctx}
+            end
+        ),
+        meck:expect(elib_tsid, generate, fun(msg_c2c) -> 123 end),
+        meck:expect(elib_uuid, gen_v7, fun() -> <<"allocated-id">> end),
+        meck:expect(imboy_journal, enterprise_receipt_cutover, fun(_, status, _) ->
+            {ok, {ready, 7, 0, <<>>}, fixture}
+        end),
+        meck:expect(imboy_journal, expiring_grant, fun(_, _, _) -> {ok, ok, fixture} end),
+        meck:expect(imboy_journal, append_enterprise_c2c, fun(
+            _, _, _, #{receipt := #{response := Response}}, _
+        ) ->
+            {ok, {ok, committed, Response, {<<"allocated-id">>, <<"c2c:100:101">>, 1}}, fixture}
+        end),
+        ?assertMatch(
+            {ok, new, #{resource_id := 123}, {<<"allocated-id">>, _, 1}},
+            msg_journal_enterprise_direct_send:send(Request, 500)
+        ),
+        ?assertEqual(
+            1,
+            meck:num_calls(
+                msg_journal_c2c_delivery,
+                after_enterprise_append,
+                [<<"isolated-send">>, {<<"allocated-id">>, <<"c2c:100:101">>, 1}]
+            )
+        )
+    after
+        meck:unload(Mods),
+        case Env of
+            {ok, Old} -> application:set_env(imboy, journal_lease_tenant, Old);
+            undefined -> application:unset_env(imboy, journal_lease_tenant)
+        end
+    end.
+
 http_messages_use_wal_after_cutover_without_pg_fallback_test() ->
     lists:foreach(
         fun assert_http_message_uses_wal/1,

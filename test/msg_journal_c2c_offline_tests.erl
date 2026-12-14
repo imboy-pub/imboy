@@ -113,6 +113,93 @@ continued_page_reads_exact_source_and_maps_sequence_test_() ->
         end)
     ).
 
+%% 一条投递面不受理的留存引用只跳过自己，不再把整页拖成 503（真机停库窗里
+%% 这是 Journal 会话离线补拉恒失败的根因）。
+undeliverable_reference_is_skipped_without_failing_the_page_test_() ->
+    ?_test(
+        pure_mock_fixture:run(fun() ->
+            Proof = #{actor => 22, tenant => ?T},
+            Ts = <<"2026-01-02T00:00:00.000Z">>,
+            Encoded =
+                fun(Id, Body) ->
+                    {ok, #{event_id := EventId} = Event} = msg_journal_c2c_event:encode(#{
+                        from_id => 11,
+                        to_id => 22,
+                        msg_id => Id,
+                        sender_did => <<"s">>,
+                        msg_type => <<"text">>,
+                        action => <<>>,
+                        payload_json => jsone:encode(Body),
+                        created_at => Ts,
+                        server_ts => Ts,
+                        accepted_at => Ts
+                    }),
+                    {EventId, Event#{event_type => <<"message.c2c.accepted">>, partition_seq => 3}}
+                end,
+            %% 嵌套指令：受理面放行、投递面不受理。
+            {PoisonId, Poison} = Encoded(
+                <<"poison">>,
+                #{
+                    <<"peer_id">> => <<"22">>,
+                    <<"sender_did">> => <<"s">>,
+                    <<"text">> => <<"x">>,
+                    <<"action">> => <<"edit">>
+                }
+            ),
+            {GoodId, Good} = Encoded(
+                <<"late">>,
+                #{<<"peer_id">> => <<"22">>, <<"sender_did">> => <<"s">>, <<"text">> => <<"late">>}
+            ),
+            Ref =
+                fun(Cursor, Id) ->
+                    #{
+                        cursor => Cursor,
+                        acknowledged => false,
+                        event_id => Id,
+                        partition_key => ?P,
+                        partition_seq => 3
+                    }
+                end,
+            pure_mock_fixture:with_mocks(
+                [
+                    {msg_journal_ws_session, [
+                        {proof, 1, fun(auth) -> {ok, Proof} end},
+                        {same_authority, 2, fun(A, B) -> A =:= B end}
+                    ]},
+                    {imboy_journal, [
+                        {c2c_replay_refs, 4, fun(P, 0, _, _) when P =:= Proof ->
+                            {ok, {ok, [Ref(1, PoisonId), Ref(2, GoodId)], false}, leader}
+                        end},
+                        {get_event, 2, fun
+                            (Id, _) when Id =:= PoisonId -> {ok, {ok, Poison}, leader};
+                            (Id, _) when Id =:= GoodId -> {ok, {ok, Good}, leader}
+                        end},
+                        {partition_cutover, 2, fun(?P, _) ->
+                            {ok,
+                                {ok, #{tenant => ?T, journal_start_seq => 1, conv_start_seq => 100}},
+                                leader}
+                        end},
+                        {check_session_lease, 2, fun(P, _) when P =:= Proof -> {ok, ok, leader} end}
+                    ]}
+                ],
+                fun() ->
+                    ?assertMatch(
+                        {ok, #{
+                            <<"list">> := [#{<<"id">> := <<"late">>, <<"conv_seq">> := 102}],
+                            <<"total">> := 1,
+                            <<"has_more">> := false,
+                            <<"next_cursor">> := <<"wal:start">>
+                        }},
+                        msg_journal_c2c_offline:page(auth, <<"wal:start">>, 1000)
+                    ),
+                    %% 两条引用都读过正文：被跳过的那条只是跳过，没有代为确认
+                    %% （夹具里没有 ack 入口，任何确认调用都会让本用例直接失败）。
+                    ?assertEqual(2, meck:num_calls(imboy_journal, get_event, 2))
+                end
+            )
+        end)
+    ).
+
 http_offline_uses_wal_when_pg_unavailable_test_() ->
     ?_test(
         pure_mock_fixture:run(fun() ->
