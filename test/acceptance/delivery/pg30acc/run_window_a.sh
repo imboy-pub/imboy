@@ -11,6 +11,9 @@
 #   bash run_window_a.sh sidecar [duration=2100] [heartbeat_s=60]
 #                                     # 侧车两进程：alice2/carol2 发应用层心跳（真实客户端 60s）；
 #                                     # bob2 不发心跳（C2G 发送侧惰性续签的观测点）
+#   bash run_window_a.sh legs <engine.jsonl>  # 对已结束的一跑单独补跑设备侧腿（引擎在该段之前中止时）
+#   bash run_window_a.sh pull-probe [ROLE]    # 只读对照：旧式（无游标）离线补拉 vs 游标补拉（GAPS G15）；
+#                                             # 带 ROLE 时先清空该角色待补 C2C 再对照一次
 #   bash run_window_a.sh schedule     # 一键时序：seed → 575s → 侧车 → 引擎 → 等全部结束（约 45 分钟）
 #
 # 系统时钟全程不动；停库时长由引擎的每秒采样实测。
@@ -132,6 +135,28 @@ case "${1:-run}" in
       2>&1 | tee "$EVD/preflight.jsonl"
     ;;
   reset-inbox) reset_inbox ;;
+  # 引擎在设备侧腿之前中止时，对那一跑的状态单独补跑设备侧腿（只 ACK，不动夹具）。
+  legs)
+    [[ -n "${2:-}" && -f "$2" ]] || { echo "usage: run_window_a.sh legs <engine.jsonl>" >&2; exit 2; }
+    rmdir "$EVD"
+    EVD="$ACC_DIR/evidence/device-legs-$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "$EVD"
+    echo "evidence: $EVD"
+    TEST_WS_URL="$WS_URL" "$PY_BIN" "$HERE/../s2c/scenario_a_device_legs.py" "$2" "$EVD"
+    ;;
+  # 只读对照：旧式（无游标）离线补拉 vs 游标补拉（GAPS G15 的证据）。
+  # 可选第二参数 ROLE：用公开 offline_ack 清空该角色待补的 C2C 后再对照一次（唯一的写步骤）。
+  pull-probe)
+    rmdir "$EVD"
+    EVD="$ACC_DIR/evidence/legacy-pull-probe-$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "$EVD"
+    echo "evidence: $EVD"
+    if [[ -n "${2:-}" ]]; then
+      "$PY_BIN" "$HERE/legacy_offline_pull_probe.py" "$EVD" --ack-pending "$2"
+    else
+      "$PY_BIN" "$HERE/legacy_offline_pull_probe.py" "$EVD"
+    fi
+    ;;
   seed) do_seed ;;
   run) run_engine ;;
   sidecar) run_sidecars "${2:-2100}" "${3:-60}" ;;
@@ -159,5 +184,5 @@ case "${1:-run}" in
     set -e
     echo "$(stamp) done: engine rc=$ENGINE_RC sidecars rc=$SIDECAR_RC" | tee -a "$EVD/schedule.log"
     ;;
-  *) echo "usage: run_window_a.sh {preflight|reset-inbox|seed|run|sidecar [dur] [heartbeat_s]|schedule}" >&2; exit 2 ;;
+  *) echo "usage: run_window_a.sh {preflight|reset-inbox|legs <engine.jsonl>|pull-probe [ROLE]|seed|run|sidecar [dur] [heartbeat_s]|schedule}" >&2; exit 2 ;;
 esac

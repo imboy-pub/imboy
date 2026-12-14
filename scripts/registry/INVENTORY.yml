@@ -3189,7 +3189,7 @@
 - path: test/acceptance/delivery/pg30acc/run_window_a.sh
   category: acceptance
   disposition: keep
-  purpose: "Scenario A orchestrator: preflight, inbox reset, stale C2C lease seed, real 1800s outage driven by the s2c_pg30 engine plus heartbeat and no-heartbeat sidecars, one-shot schedule"
+  purpose: "Scenario A orchestrator: preflight, inbox reset, stale C2C lease seed, real 1800s outage driven by the s2c_pg30 engine plus heartbeat and no-heartbeat sidecars, one-shot schedule, standalone device legs for an aborted run, legacy-vs-cursor offline pull probe"
   evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 3"
 
 - path: test/acceptance/delivery/pg30acc/mint_token.escript
@@ -3228,11 +3228,29 @@
   purpose: "Control: a concurrent second connection on the same token does not evict the shared L2 lease"
   evidence: "docs/engineering/RELIABILITY_GAPS.md G10"
 
+- path: test/acceptance/delivery/pg30acc/build_window_a_receipt.py
+  category: acceptance
+  disposition: keep
+  purpose: "Derive the scenario A receipt (both real outage runs, sidecar timelines, lease-wall diagnostics) from the raw evidence logs; no hand-typed numbers"
+  evidence: "docs/engineering/receipts/pg30acc-scenario-a-receipt.json"
+
 - path: test/acceptance/delivery/s2c/scenario_a_reconcile.py
   category: acceptance
   disposition: keep
   purpose: "Read-only post-restore PG reconciliation of an s2c_pg30 engine run (finished or aborted) using the engine's own checks"
   evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 5"
+
+- path: test/acceptance/delivery/s2c/scenario_a_device_legs.py
+  category: acceptance
+  disposition: keep
+  purpose: "Post-restore device-side legs of scenario A (per-DID offline pull, repeated pull after a lost ACK, first-device WS ACK) for an engine run that stopped before them; calls the engine's check_devices unchanged"
+  evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 3"
+
+- path: test/acceptance/delivery/pg30acc/legacy_offline_pull_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Legacy (timestamp-only) versus cursor offline pull comparison on the isolated stack; optional empty-backlog step showing the legacy pull stays 503 (GAPS G15)"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G15"
 
 - path: test/acceptance/delivery/s2c/cross/fixture.sql
   category: acceptance

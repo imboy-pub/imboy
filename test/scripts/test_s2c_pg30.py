@@ -6,12 +6,14 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import ANY, AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance/delivery/s2c"))
 from s2c_pg30 import (Action, Device, Receipt, classify_reply, compare_attempts,
                       confirm_device_ack, delete, failed_checks, heartbeat_until, index_rows, leaves,
-                      mark_unattempted, notification_id, outage_waves, projected, source_position,
-                      isolated_pg_container, flutter_patch_fingerprint, check_warmup_content)
+                      mark_unattempted, notification_id, offline, outage_waves, projected,
+                      source_position, isolated_pg_container, flutter_patch_fingerprint,
+                      check_warmup_content)
 
 
 class DeviceOracleTests(unittest.TestCase):
@@ -350,6 +352,43 @@ class DestructiveSafetyTests(unittest.TestCase):
             self.assertEqual(changed, flutter_patch_fingerprint(tmp))
             git("commit", "-m", "synthetic candidate")
             self.assertEqual(clean, flutter_patch_fingerprint(tmp))
+
+
+class OfflinePullTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Device("ALICE2", "10", "A2", "test-token")
+        self.conn = MagicMock()
+        self.resp = MagicMock(status=200)
+        self.resp.read.return_value = json.dumps(
+            {"code": 0, "payload": {"s2c": {"has_more": False, "list": []}}}).encode()
+        self.conn.getresponse.return_value = self.resp
+        factory = patch("s2c_pg30.http.client.HTTPConnection", return_value=self.conn)
+        factory.start()
+        self.addCleanup(factory.stop)
+
+    def test_pull_sends_the_cursor_the_supported_client_sends(self):
+        self.assertEqual([], offline("http://127.0.0.1:19381", self.d))
+        method, path = self.conn.request.call_args.args[:2]
+        query = parse_qs(urlsplit(path).query)
+        self.assertEqual(("GET", "/api/v1/msg/offline"), (method, urlsplit(path).path))
+        self.assertEqual("wal:start", query["c2c_cursor"][0])
+        self.assertEqual(("A2", "100"), (query["did"][0], query["limit"][0]))
+        self.conn.close.assert_called_once()
+
+    def test_device_ack_is_a_post_without_the_cursor(self):
+        self.resp.read.return_value = json.dumps(
+            {"code": 0, "payload": {"processed_count": 1}}).encode()
+        offline("http://127.0.0.1:19381", self.d, ["notice-1"])
+        method, path, body = self.conn.request.call_args.args[:3]
+        self.assertEqual(("POST", "/api/v1/msg/offline_ack"), (method, path))
+        self.assertNotIn("c2c_cursor", path)
+        self.assertEqual({"type": "s2c", "msg_ids": ["notice-1"], "did": "A2"}, json.loads(body))
+
+    def test_a_refused_pull_still_fails_the_check(self):
+        self.resp.status = 503
+        with self.assertRaisesRegex(ValueError, "offline API HTTP 503"):
+            offline("http://127.0.0.1:19381", self.d)
+        self.conn.close.assert_called_once()
 
 
 class WarmupOracleTests(unittest.IsolatedAsyncioTestCase):

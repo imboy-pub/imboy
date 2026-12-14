@@ -403,7 +403,14 @@ def offline(url, d, ids=None):
     try:
         h = headers(d)
         if ids is None:
-            conn.request("GET", "/api/v1/msg/offline?" + urlencode({"did": d.did, "limit": 100}), headers=h)
+            # Pull the way the supported client does (message_offline.dart sends
+            # c2c_cursor=wal:start). A timestamp-only pull is answered 503 for a
+            # busy device whose first scan budget is all acknowledged references
+            # (msg_journal_c2c_offline:response/3, legacy clause), which also hides
+            # the S2C section; that behaviour is tracked as GAPS G15, not bypassed
+            # silently. The S2C assertions below are the same for both pull styles.
+            conn.request("GET", "/api/v1/msg/offline?" + urlencode(
+                {"did": d.did, "limit": 100, "c2c_cursor": "wal:start"}), headers=h)
         else:
             h["content-type"] = "application/json"
             conn.request("POST", "/api/v1/msg/offline_ack", json.dumps(
