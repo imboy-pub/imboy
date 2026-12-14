@@ -237,8 +237,9 @@ jobs:
           bun run test src/modules/enterprise_business/api/crossRepoContract.test.ts
 
       # NEW-10（generated-code provenance）：清单 schema 门 + 三仓生成器 pin
-      # 复核。本 job 已 checkout imboyapp/imboyadmin，因此三个仓的 pin 都能
-      # 真读实核（缺目录会以 NOT_VERIFIED + 退出码 2 呈现，绝不静默放行）。
+      # 复核。本 job 已 checkout imboyapp/imboyadmin（均为 main HEAD），因此
+      # 三个仓的 pin 都能真读实核；兄弟仓升级生成器后，本仓 PR 会保持红，
+      # 直到清单行同步更新（缺目录会以 NOT_VERIFIED + 退出码 2 呈现）。
       - name: Test NEW-10 generated-code provenance checker
         run: python3 -m unittest discover -s test/scripts/imboy -p test_generated_code_provenance.py -v
 
@@ -249,8 +250,7 @@ jobs:
           python3 scripts/checks/contracts/generated_code_provenance.py check \
             --flutter-dir imboyapp --admin-dir imboyadmin
           python3 scripts/checks/contracts/generated_code_provenance.py pins \
-            --flutter-dir imboyapp --admin-dir imboyadmin \
-            --github-output "$RUNNER_TEMP/new10-pins.env"
+            --flutter-dir imboyapp --admin-dir imboyadmin | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: NEW-10 generated-output mutation guard on the PR diff
         if: github.event_name == 'pull_request'

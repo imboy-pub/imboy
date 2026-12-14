@@ -14,7 +14,8 @@ Subcommands:
                               unverified pin.
   diff --base <sha> [--body-file <path>]
                               For backend-owned families: an output that changed while
-                              none of its declared source inputs changed is BLOCKED
+                              none of its declared source inputs and not its
+                              in-repository generator entry changed is BLOCKED
                               (exit 2) unless the PR body contains a line
                               `NEW-10-EMERGENCY: <family-id>: <reason>`. Vendored
                               families are exempt by declaration and printed as such.
@@ -31,10 +32,17 @@ Design rules (PRD NEW-10):
   - vendored copies are modelled explicitly (no inputs, vendor: true, with a
     recorded reason / owner / review trigger) and exempt by declaration;
   - fail closed on unknown, unmapped, or malformed input.
+
+Output declarations are repo-relative paths, directory prefixes (trailing
+`/`) or globs (`**`, `*`, `?`); an optional `exclude` list removes paths from
+a family. When a repository directory is known, output ownership is judged on
+the files the declarations actually expand to, so a glob and a directory
+prefix that share a file are rejected.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -46,7 +54,8 @@ import yaml
 REPOS = ("backend", "imboyapp", "imboyadmin")
 ROOT_KEYS = {"schema_version", "families"}
 FAMILY_KEYS = {"id", "repo", "description", "generator", "source_inputs",
-               "outputs", "vendor", "local_only", "emergency", "pin", "ci"}
+               "outputs", "exclude", "vendor", "local_only", "emergency", "pin",
+               "ci"}
 GENERATOR_KEYS = {"entry", "regenerate", "check"}
 PIN_KEYS = {"value", "source", "pattern"}
 EMERGENCY_KEYS = {"reason", "owner", "review"}
@@ -87,10 +96,56 @@ def safe_path(raw: object) -> str | None:
     return path
 
 
+@functools.lru_cache(maxsize=None)
+def glob_regex(pattern: str) -> re.Pattern:
+    """Translate a repo-relative glob (`**`, `*`, `?`) into an anchored regex."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            parts.append("(?:.*/)?")
+            index += 3
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("^" + "".join(parts) + "$")
+
+
 def path_matches(path: str, pattern: str) -> bool:
+    if "*" in pattern or "?" in pattern:
+        return bool(glob_regex(pattern).match(path))
     if pattern.endswith("/"):
         return path.startswith(pattern)
     return path == pattern
+
+
+def family_owns(family: dict, path: str) -> bool:
+    """Whether `path` is one of the family's outputs (minus its exclusions)."""
+    excluded = any(path_matches(path, entry) for entry in family.get("exclude", []))
+    return not excluded and any(path_matches(path, out) for out in family["outputs"])
+
+
+def expand_outputs(family: dict, directory: Path) -> list[str]:
+    """Concrete existing files the family claims inside `directory`."""
+    claimed: set[str] = set()
+    for pattern in family["outputs"]:
+        if "*" in pattern or "?" in pattern:
+            found = (path for path in directory.glob(pattern) if path.is_file())
+            claimed.update(str(path.relative_to(directory)) for path in found)
+        elif pattern.endswith("/"):
+            root = directory / pattern
+            if root.is_dir():
+                found = (path for path in root.rglob("*") if path.is_file())
+                claimed.update(str(path.relative_to(directory)) for path in found)
+        elif (directory / pattern).is_file():
+            claimed.add(pattern)
+    return sorted(path for path in claimed if family_owns(family, path))
 
 
 def validate_inventory(document: object, repo_dirs: dict) -> list[str]:
@@ -111,16 +166,13 @@ def validate_inventory(document: object, repo_dirs: dict) -> list[str]:
         return errors + ["families must be a non-empty list"]
 
     seen_ids: set[str] = set()
-    claimed: list[tuple[str, str]] = []
     for index, family in enumerate(families):
         prefix = f"family[{index}]"
         if not isinstance(family, dict):
             errors.append(f"{prefix}: must be a mapping")
             continue
         errors.extend(_validate_family(family, prefix, repo_dirs, seen_ids))
-        claimed.extend((fid, output) for output in family.get("outputs", [])
-                       if (fid := family.get("id")) and safe_path(output) is not None)
-    errors.extend(_validate_output_ownership(claimed))
+    errors.extend(_validate_output_ownership(families, repo_dirs))
     return errors
 
 
@@ -185,6 +237,13 @@ def _validate_lists(family: dict, prefix: str) -> list[str]:
     for output in outputs:
         if safe_path(output) is None:
             errors.append(f"{prefix}: unsafe output path: {output!r}")
+    exclude = family.get("exclude", [])
+    if not isinstance(exclude, list):
+        errors.append(f"{prefix}: exclude must be a list")
+    else:
+        for entry in exclude:
+            if safe_path(entry) is None:
+                errors.append(f"{prefix}: unsafe exclude path: {entry!r}")
     return errors
 
 
@@ -245,11 +304,14 @@ def _validate_ci(ci: object, prefix: str, repo_dirs: dict) -> list[str]:
 def _validate_family_paths(family: dict, prefix: str, repo_dirs: dict) -> list[str]:
     directory = Path(repo_dirs[family["repo"]])
     errors: list[str] = []
+    # local_only families are generated into gitignored paths at build time;
+    # their declared outputs intentionally never exist in a checkout.
     if not family.get("local_only"):
-        # local_only families are generated into gitignored paths at build
-        # time; their declared outputs intentionally never exist in a checkout.
-        for output in family.get("outputs", []):
-            if safe_path(output) and not (directory / output).exists():
+        for output in family["outputs"]:
+            if "*" in output or "?" in output:
+                if not any(path.is_file() for path in directory.glob(output)):
+                    errors.append(f"{prefix}: output glob matched no file in repo: {output}")
+            elif safe_path(output) is not None and not (directory / output).exists():
                 errors.append(f"{prefix}: output missing in repo: {output}")
     for entry in family.get("source_inputs", []):
         repo, path = _input_entry(entry)
@@ -259,10 +321,40 @@ def _validate_family_paths(family: dict, prefix: str, repo_dirs: dict) -> list[s
     return errors
 
 
-def _validate_output_ownership(claimed: list) -> list[str]:
+def _is_glob(pattern: str) -> bool:
+    return "*" in pattern or "?" in pattern
+
+
+def _declared_outputs(family: dict) -> list:
+    return [output for output in family.get("outputs", [])
+            if isinstance(output, str) and not _is_glob(output)]
+
+
+def _claims(family: dict, path: str, repo_dirs: dict) -> bool:
+    """Whether `family` owns `path`: expanded files when its directory is
+    known (so an `exclude` is honoured), its declarations otherwise."""
+    if family.get("local_only"):
+        return False
+    directory = repo_dirs.get(family.get("repo"))
+    if directory:
+        return path in expand_outputs(family, Path(directory))
+    return any(path_matches(path, output) for output in _declared_outputs(family)) \
+        and not any(path_matches(path, entry) for entry in family.get("exclude", []))
+
+
+def _validate_output_ownership(families: list, repo_dirs: dict) -> list[str]:
+    """Reject one path claimed by two families.
+
+    Plain declarations are compared as paths and prefixes. A glob is compared
+    on the files it expands to in its repository directory, which is the only
+    way a glob and a prefix can be shown to share a file.
+    """
     errors: list[str] = []
-    for index, (owner_a, path_a) in enumerate(claimed):
-        for owner_b, path_b in claimed[index + 1:]:
+    valid = [family for family in families if isinstance(family, dict)
+             and isinstance(family.get("id"), str)]
+    declared = [(family["id"], output) for family in valid for output in _declared_outputs(family)]
+    for index, (owner_a, path_a) in enumerate(declared):
+        for owner_b, path_b in declared[index + 1:]:
             if owner_a == owner_b:
                 continue
             if path_a == path_b \
@@ -270,6 +362,18 @@ def _validate_output_ownership(claimed: list) -> list[str]:
                     or (path_b.endswith("/") and path_a.startswith(path_b)):
                 errors.append(f"output claimed by two families: {path_a} "
                               f"({owner_a}) vs {path_b} ({owner_b})")
+    for family in valid:
+        directory = repo_dirs.get(family.get("repo"))
+        globs = [output for output in family.get("outputs", []) if _is_glob(str(output))]
+        if not globs or not directory or family.get("local_only"):
+            continue
+        for path in expand_outputs(family, Path(directory)):
+            other = next((candidate for candidate in valid
+                          if candidate["id"] != family["id"]
+                          and _claims(candidate, path, repo_dirs)), None)
+            if other is not None:
+                errors.append(f"output claimed by two families: {path} "
+                              f"({family['id']}) vs {path} ({other['id']})")
     return errors
 
 
@@ -391,12 +495,19 @@ def backend_families(document: dict) -> list[dict]:
     return [family for family in document["families"] if family["repo"] == "backend"]
 
 
+def generator_entry_path(family: dict) -> str | None:
+    """In-repository generator entry of a family (sibling entries are None)."""
+    entry = family.get("generator", {}).get("entry")
+    if not isinstance(entry, str) or entry.startswith("../"):
+        return None
+    return safe_path(entry)
+
+
 def diff_verdicts(document: dict, changed: list[str], acks: dict) -> dict:
     """Classify backend families into ok / vendor_exempt / blocked records."""
     records: list[dict] = []
     for family in backend_families(document):
-        touched = [path for path in changed
-                   for pattern in family["outputs"] if path_matches(path, pattern)]
+        touched = [path for path in changed if family_owns(family, path)]
         if not touched:
             continue
         fid = family["id"]
@@ -409,10 +520,19 @@ def diff_verdicts(document: dict, changed: list[str], acks: dict) -> dict:
                           for input_repo, input_path in [_input_entry(entry)]
                           if input_repo in ("family", "backend") and input_path
                           and path_matches(path, input_path)]
-        if inputs_touched:
-            records.append({"family": fid, "status": "OK", "outputs": touched,
-                            "inputs": inputs_touched,
-                            "detail": "output changed together with its source inputs"})
+        # A regenerated output after a first-party generator change is as
+        # legitimate as one after a source-input change.
+        entry = generator_entry_path(family)
+        generator_touched = [path for path in changed
+                             if entry and path_matches(path, entry)]
+        if inputs_touched or generator_touched:
+            record = {"family": fid, "status": "OK", "outputs": touched,
+                      "inputs": inputs_touched, "generator": generator_touched}
+            if generator_touched and not inputs_touched:
+                record["detail"] = "output regenerated together with its generator"
+            else:
+                record["detail"] = "output changed together with its source inputs"
+            records.append(record)
         elif fid in acks:
             records.append({"family": fid, "status": "ACKNOWLEDGED", "outputs": touched,
                             "inputs": [], "acknowledgement": acks[fid],
@@ -470,13 +590,6 @@ def _run_pins(args) -> int:
         return 1
     rows = pin_statuses(document, repo_dirs_for(REPO, args.flutter_dir, args.admin_dir))
     print(pins_text_report(rows))
-    if args.github_output:
-        code = pins_exit_code(rows)
-        overall = {0: "OK", 1: "FAILED", 2: "NOT_VERIFIED"}[code]
-        with open(args.github_output, "a", encoding="utf-8") as stream:
-            stream.write(f"new10_pins_status={overall}\n")
-            stream.write(f"new10_pins_unverified="
-                         f"{sum(1 for r in rows if r['status'] == 'NOT_VERIFIED')}\n")
     return pins_exit_code(rows)
 
 
@@ -523,7 +636,6 @@ def main(argv: list[str] | None = None) -> int:
         child = sub.add_parser(name, help=help_text)
         _add_repo_dirs(child)
         child.add_argument("--format", choices=("text", "json"), default="text")
-    sub.choices["pins"].add_argument("--github-output", help="append key=value status lines")
     diff_parser = sub.choices["diff"]
     diff_parser.add_argument("--base", required=True, help="base commit SHA (PR base)")
     diff_parser.add_argument("--head", default="HEAD")

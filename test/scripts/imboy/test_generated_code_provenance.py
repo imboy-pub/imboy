@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -143,6 +144,113 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertTrue(any("output claimed by two families" in e for e in errors), errors)
 
 
+class GlobOutputTests(unittest.TestCase):
+    """Glob outputs are owned by the files they expand to, minus `exclude`."""
+
+    def _sibling(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        sibling = Path(holder.name)
+        for name in ("lib/page/page_provider.g.dart", "lib/i18n/strings.g.dart",
+                     "lib/i18n/helper.dart"):
+            path = sibling / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("generated\n", encoding="utf-8")
+        return sibling
+
+    def _doc(self, **overrides):
+        glob_family = {"id": "mini-glob", "repo": "imboyapp", "description": "glob family",
+                       "generator": {"entry": "build.yaml", "regenerate": "r", "check": "c"},
+                       "source_inputs": ["lib/"], "outputs": ["lib/**/*.g.dart"],
+                       "vendor": False}
+        glob_family.update(overrides)
+        i18n = {"id": "mini-i18n", "repo": "imboyapp", "description": "slang family",
+                "generator": {"entry": "slang.yaml", "regenerate": "r", "check": "c"},
+                "source_inputs": ["lib/i18n/helper.dart"], "outputs": ["lib/i18n/"],
+                "vendor": False}
+        return {"schema_version": 1, "families": [glob_family, i18n]}
+
+    def _errors(self, sibling, **overrides):
+        return errors_for(self._doc(**overrides), backend_dir=None,
+                          flutter_dir=sibling, admin_dir=None)
+
+    def test_glob_and_prefix_sharing_a_file_rejected(self):
+        errors = self._errors(self._sibling())
+        self.assertIn("output claimed by two families: lib/i18n/strings.g.dart "
+                      "(mini-glob) vs lib/i18n/strings.g.dart (mini-i18n)", errors)
+
+    def test_exclude_resolves_the_overlap(self):
+        self.assertEqual([], self._errors(self._sibling(), exclude=["lib/i18n/"]))
+
+    def test_glob_matching_nothing_rejected(self):
+        errors = self._errors(self._sibling(), outputs=["lib/**/*.freezed.dart"])
+        self.assertTrue(any("output glob matched no file in repo: lib/**/*.freezed.dart"
+                            in e for e in errors), errors)
+
+    def test_unsafe_exclude_rejected(self):
+        errors = self._errors(self._sibling(), exclude=["../outside/"])
+        self.assertTrue(any("unsafe exclude path" in e for e in errors), errors)
+
+    def test_family_owns_honours_exclude(self):
+        family = {"outputs": ["lib/**/*.g.dart"], "exclude": ["lib/i18n/"]}
+        self.assertTrue(provenance.family_owns(family, "lib/page/page_provider.g.dart"))
+        self.assertFalse(provenance.family_owns(family, "lib/i18n/strings.g.dart"))
+        self.assertFalse(provenance.family_owns(family, "lib/i18n/helper.dart"))
+
+    def test_glob_regex_semantics(self):
+        matches = provenance.path_matches
+        self.assertTrue(matches("lib/a/b/x.g.dart", "lib/**/*.g.dart"))
+        self.assertTrue(matches("lib/x.g.dart", "lib/**/*.g.dart"))
+        self.assertFalse(matches("lib/a/b/x.dart", "lib/**/*.g.dart"))
+        self.assertFalse(matches("libx/a.g.dart", "lib/**/*.g.dart"))
+        self.assertTrue(matches("lib/a/x_provider.g.dart", "lib/**/*_provider.g.dart"))
+
+
+class ExporterSourceCoverageTests(unittest.TestCase):
+    """The contract family must declare every input its exporter reports."""
+
+    @staticmethod
+    def _probe_path(token):
+        """A concrete file path that an exporter source token stands for."""
+        named = re.search(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-*]+)+", token)
+        value = named.group(0) if named else token
+        if "*" in value:
+            return re.sub(r"\*[^/]*$", "sample.erl", value)
+        last = value.rsplit("/", 1)[-1]
+        return value if "." in last else value + "/sample.txt"
+
+    def test_contract_family_inputs_cover_the_exporter_sources(self):
+        real = provenance.load_inventory(provenance.INVENTORY_PATH)
+        family = next(f for f in real["families"] if f["id"] == "backend-api-contract-json")
+        contract = json.loads((REPO / ".contract/api_contract.json").read_text(encoding="utf-8"))
+        inputs = [entry if isinstance(entry, str) else entry["path"]
+                  for entry in family["source_inputs"]]
+        tokens = []
+        for value in contract["sources"].values():
+            tokens.extend(value if isinstance(value, list) else [value])
+        uncovered = [token for token in tokens
+                     if not any(provenance.path_matches(self._probe_path(token), entry)
+                                for entry in inputs)]
+        self.assertEqual([], uncovered)
+
+    def test_probe_path_shapes(self):
+        probe = self._probe_path
+        self.assertEqual("include/error_code.hrl", probe("include/error_code.hrl"))
+        self.assertEqual("priv/migrations/sample.txt", probe("priv/migrations"))
+        self.assertEqual("src/**/sample.erl", probe("assemble_s2c 字面量（src/**/*.erl）"))
+
+    def test_narrow_input_list_is_reported_as_uncovered(self):
+        # Mutation probe: the pre-fix narrow list misses the S2C scan and the
+        # route delegates the exporter really reads.
+        narrowed = ["src/imboy_router.erl", "priv/migrations/", "include/error_code.hrl"]
+        self.assertFalse(any(provenance.path_matches(
+            self._probe_path("assemble_s2c 字面量（src/**/*.erl）"), entry)
+            for entry in narrowed))
+        self.assertFalse(any(provenance.path_matches(
+            self._probe_path("src/api/talk_record_routes.erl"), entry)
+            for entry in narrowed))
+
+
 class PinAuditTests(unittest.TestCase):
     def _sibling(self, pin_text):
         holder = tempfile.TemporaryDirectory()
@@ -259,6 +367,19 @@ class DiffRuleTests(unittest.TestCase):
         record = self._records(out)[0]
         self.assertEqual("ACKNOWLEDGED", record["status"])
         self.assertEqual("hotfix hand edit pending regen", record["acknowledgement"])
+
+    def test_output_regenerated_with_generator_change_is_ok(self):
+        # A first-party generator update that changes its output is a
+        # legitimate origin: no source input changed, the generator did.
+        files = {"gen/generate_table.py": "print('generator v2')\n",
+                 "gen/table_generated.out": "generated v2\n"}
+        code, out = self._run_diff(extra_files=files)
+        self.assertEqual(0, code)
+        record = self._records(out)[0]
+        self.assertEqual("OK", record["status"])
+        self.assertEqual([], record["inputs"])
+        self.assertEqual(["gen/generate_table.py"], record["generator"])
+        self.assertIn("together with its generator", record["detail"])
 
     def test_vendor_output_change_is_exempt(self):
         code, out = self._run_diff(extra_files={"vendor-copy/note.txt": "changed\n"})
