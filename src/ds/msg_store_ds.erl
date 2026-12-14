@@ -803,13 +803,11 @@ init([]) ->
 
 %% @private staging 校验结果分类：ensured=就绪；deferred=连接暂态（重探）；
 %% fatal=迁移产物缺失（保持拒启语义——init 内以 error() 抛出）。
+%% msg_store_repo:ensure_table_exists/0 只返回 ok | {error, _}（dialyzer 对合同外的
+%% 防御子句报不可达，不要加回）。
 staging_check(Res) ->
     case Res of
-        true ->
-            ensured;
         ok ->
-            ensured;
-        {ok, _} ->
             ensured;
         {error, no_connection} ->
             ?ERROR_LOG([msg_store_init_deferred, ensure_table_exists, no_connection]),
@@ -884,11 +882,7 @@ handle_info(_Info, State) ->
 %% @private 重探路径的结果分类（与 staging_check/1 的差异：fatal 不抛）。
 staging_check_re(Res) ->
     case Res of
-        true ->
-            ensured;
         ok ->
-            ensured;
-        {ok, _} ->
             ensured;
         {error, no_connection} ->
             deferred;
