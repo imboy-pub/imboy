@@ -20,6 +20,11 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     imboy_app_registry_validate_tests,
     e2ee_presign_mime_binding_tests,
     qr_login_pg_failure_tests,
+    %% BE-CORE-RELIABILITY #188 (BE-04): a database failure must abort before
+    %% business cache invalidation. Hermetic (mocked writes). The denylist
+    %% cases went stale silently when the deny-fence transaction landed
+    %% because this module only ran in the nightly full track.
+    cache_authority_error_tests,
     attachment_v3_download_contract_tests,
     group_event_subscription_tests,
     msg_journal_auth_lease_tests,

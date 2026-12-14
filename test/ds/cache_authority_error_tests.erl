@@ -11,6 +11,7 @@ authority_errors_test_() ->
         fun(_) -> ?_test(dnd_delete_error_does_not_invalidate()) end,
         fun(_) -> ?_test(denylist_add_error_does_not_invalidate()) end,
         fun(_) -> ?_test(denylist_remove_error_does_not_invalidate()) end,
+        fun(_) -> ?_test(denylist_tx_unavailable_does_not_invalidate()) end,
         fun(_) -> ?_test(conversation_restore_error_does_not_invalidate()) end,
         fun(_) -> ?_test(successful_writes_invalidate()) end,
         fun(_) -> ?_test(conversation_direct_caller_propagates_error()) end
@@ -29,13 +30,22 @@ setup() ->
     PreviousDriver.
 cleanup(PreviousDriver) ->
     try
-        [meck:unload(M) || M <- [elib_tsid, elib_pg, imboy_cache]]
+        [meck:unload(M) || M <- cleanup_modules(), lists:member(M, meck:mocked())]
     after
         case PreviousDriver of
             undefined -> application:unset_env(imboy, sql_driver);
             {ok, Value} -> application:set_env(imboy, sql_driver, Value)
         end
     end.
+cleanup_modules() ->
+    [
+        elib_tsid,
+        elib_pg,
+        imboy_cache,
+        moment_notice_revision,
+        msg_journal_bot_lease,
+        msg_journal_lease_revoke
+    ].
 
 not_invalidated() -> ?assertEqual(0, meck:num_calls(imboy_cache, invalidate, 1)).
 friend_confirm_error_does_not_invalidate() ->
@@ -62,12 +72,52 @@ dnd_save_error_does_not_invalidate() ->
 dnd_delete_error_does_not_invalidate() ->
     ?assertError(dnd_write_failed, user_dnd_rule_ds:delete(1)),
     not_invalidated().
+%% 黑名单写自 f2e20b715 起在 elib_pg:with_tx/1 的事务里完成（围栏准备 +
+%% Bot 对租约轮转 + 写），仓库层改用带连接的 elib_pg:execute/3；setup 只 mock
+%% 2 元 execute，事务体 passthrough 会去拿真实连接。这里用假连接跑真实事务体，
+%% 把 throw({abort_tx, Reason}) 按 with_tx 的公开契约折回 {error, Reason}，
+%% 协作者（围栏准备、Bot 对轮转、提交后的关系轮转）打桩，错误只在 execute/3 注入。
 denylist_add_error_does_not_invalidate() ->
+    denylist_tx(write_failure),
     ?assertError(denylist_write_failed, user_denylist_logic:add(1, 2)),
     not_invalidated().
 denylist_remove_error_does_not_invalidate() ->
+    denylist_tx(write_failure),
     ?assertError(denylist_write_failed, user_denylist_logic:remove(1, 2)),
     not_invalidated().
+denylist_tx_unavailable_does_not_invalidate() ->
+    %% 取不到连接时 with_tx/1 直接返回 {error, _}，写未发生，不得失效缓存。
+    meck:expect(elib_pg, with_tx, fun(_TxFun) -> {error, no_connection} end),
+    ?assertError(denylist_write_failed, user_denylist_logic:add(1, 2)),
+    ?assertError(denylist_write_failed, user_denylist_logic:remove(1, 2)),
+    not_invalidated().
+denylist_tx(Outcome) ->
+    [
+        maybe_mock(M)
+     || M <- [moment_notice_revision, msg_journal_bot_lease, msg_journal_lease_revoke]
+    ],
+    meck:expect(moment_notice_revision, prepare_deny_tx, fun(_, _, _) -> ok end),
+    meck:expect(msg_journal_bot_lease, rotate_block_pair_tx, fun(_, _, _, _) -> {ok, ordinary} end),
+    meck:expect(msg_journal_lease_revoke, rotate_relation, fun(_, _) -> ok end),
+    meck:expect(elib_pg, execute, fun(_, _, _) ->
+        put(authority_write_done, true),
+        case Outcome of
+            write_failure -> {error, unavailable};
+            write_ok -> {ok, 1}
+        end
+    end),
+    meck:expect(elib_pg, with_tx, fun run_tx_on_fake_conn/1).
+maybe_mock(Module) ->
+    case lists:member(Module, meck:mocked()) of
+        true -> ok;
+        false -> meck:new(Module, [no_link, passthrough])
+    end.
+run_tx_on_fake_conn(TxFun) ->
+    try
+        TxFun(fake_conn)
+    catch
+        throw:{abort_tx, Reason} -> {error, Reason}
+    end.
 conversation_restore_error_does_not_invalidate() ->
     ?assertError(
         conversation_restore_failed, conversation_delete_ds:restore_conversation(1, 2, <<"c2c">>)
@@ -98,8 +148,14 @@ successful_writes_invalidate() ->
         fun() -> friend_ds:delete_pending(1, 2) end,
         fun() -> user_dnd_rule_ds:save(#{<<"user_id">> => 1, <<"status">> => 1}) end,
         fun() -> user_dnd_rule_ds:delete(1) end,
-        fun() -> user_denylist_logic:add(1, 2) end,
-        fun() -> user_denylist_logic:remove(1, 2) end,
+        fun() ->
+            denylist_tx(write_ok),
+            user_denylist_logic:add(1, 2)
+        end,
+        fun() ->
+            denylist_tx(write_ok),
+            user_denylist_logic:remove(1, 2)
+        end,
         fun() -> conversation_delete_ds:restore_conversation(1, 2, <<"c2c">>) end
     ],
     lists:foreach(
