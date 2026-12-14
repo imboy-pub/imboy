@@ -80,18 +80,20 @@ print(json.dumps({"event": "inbox_reset", "uids": uids,
 PY
 }
 
-run_engine() {
+# 子壳里跑引擎：退出码原样交给调用方，函数内不切换 set -e（在函数体里重开 -e 会让
+# schedule 的非零退出直接终止整个脚本）。
+run_engine() (
   if [[ "${SKIP_INBOX_RESET:-0}" != "1" ]]; then reset_inbox; fi
-  set +e
   "$PY_BIN" "$ENGINE" --ws "$WS_URL" --pg-container "$PG_CONTAINER" 2>&1 | tee "$EVD/engine.jsonl"
-  local rc=${PIPESTATUS[0]}
-  set -e
+  rc=${PIPESTATUS[0]}
   echo "engine rc=$rc"
-  return $rc
-}
+  exit "$rc"
+)
 
 do_seed() {
-  "$PY_BIN" "$HERE/lease_wall_diag.py" "$EVD" seed > "$EVD/seed.log" 2>&1 || echo "seed rc=$?"
+  # 种子失败即中止：没有陈旧租约，后面的波次就测不到 C2C 每 peer 租约的墙。
+  "$PY_BIN" "$HERE/lease_wall_diag.py" "$EVD" seed > "$EVD/seed.log" 2>&1 \
+    || { echo "seed failed (see $EVD/seed.log)" >&2; exit 3; }
   mv "$EVD/diag.jsonl" "$EVD/seed.jsonl"
   grep -E '"event": "(seed_|rpc_env|connected)' "$EVD/seed.jsonl" | cut -c1-400
 }
@@ -143,15 +145,17 @@ case "${1:-run}" in
     echo "$(stamp) wait ${wait_s}s before the outage" | tee -a "$EVD/schedule.log"
     sleep "$wait_s"
     echo "$(stamp) sidecars start" | tee -a "$EVD/schedule.log"
-    run_sidecars "${SIDECAR_DURATION:-2100}" "${SIDECAR_HEARTBEAT:-60}" &
+    run_sidecars "${SIDECAR_DURATION:-2100}" "${SIDECAR_HEARTBEAT:-60}" >> "$EVD/schedule.log" 2>&1 &
     SIDECAR_PID=$!
     sleep 5
     echo "$(stamp) engine start" | tee -a "$EVD/schedule.log"
     set +e
-    run_engine | tee -a "$EVD/schedule.log"
-    ENGINE_RC=${PIPESTATUS[0]}
-    wait "$SIDECAR_PID" | tee -a "$EVD/schedule.log"
-    SIDECAR_RC=${PIPESTATUS[0]}
+    # 引擎的逐事件输出已由 run_engine 写进 engine.jsonl；这里只收退出码。
+    run_engine > /dev/null
+    ENGINE_RC=$?
+    # wait 不能放进管道（子壳里等不到本壳的子进程）。
+    SIDECAR_RC=0
+    wait "$SIDECAR_PID" || SIDECAR_RC=$?
     set -e
     echo "$(stamp) done: engine rc=$ENGINE_RC sidecars rc=$SIDECAR_RC" | tee -a "$EVD/schedule.log"
     ;;
