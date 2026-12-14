@@ -9,10 +9,10 @@ Boundary: BE-02 (four-direction message contracts) and BE-03 (message state
 machines) belong to BE-MSG-RELIABILITY (#221–#224, closed 2026-12-13/14 with
 the PG30 closeout) and are intentionally out of this map.
 
-Candidate binding: Backend `origin/main = 9a6548ea4` (2026-12-14, the map
-merge #280 itself; BE-01/BE-06 test-matrix rows from #188 are built on this
-base). Evidence keys cited below live in `docs/engineering/pg30-status.json`
-at the 44c5df68e lineage of that base.
+Candidate binding: Backend main `c7b846a99` (2026-12-14; the BE-01/BE-06
+test-matrix rows from #188 are built on this base, after the map merge #280 at
+`9a6548ea4`). Evidence keys cited below live in `docs/engineering/pg30-status.json`
+and were re-verified present at `c7b846a99`.
 Statuses are honest per the PRD: `EVIDENCED` (implementation + blocking CI +
 negative cases), `PARTIAL` (real coverage with named gaps), `NOT_RUN`,
 `BLOCKED`. Nothing on this map may be promoted to `EVIDENCED` by lane prose

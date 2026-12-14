@@ -368,8 +368,9 @@ assert_ws_deny(State, Req, ResultState, Expect) ->
 
 run_ws_action_row(State, Expect) ->
     Mocks = [imboy_journal, msg_journal_ws_session, msg_s2c_ds],
-    %% 当前 pinned dep 的 imboy_journal 构建产物缺 append_group_action/5
-    %% （imboy 仓 src 引用了它）：non_strict 允许对该函数形状打桩，
+    %% imboy_journal 与 test/msg_journal_c2g_action_tests.erl 同款 non_strict：
+    %% 对 append_group_action/5 等的打桩不依赖本地 dep 构建是否追平
+    %% include/deps.mk 的 pin（pinned 的 imboy_journal 已导出这些函数）。
     %% 受理判定逻辑（msg_journal_c2g_action）照常以 Journal 为注入权威运行。
     lists:foreach(
         fun(M) ->
