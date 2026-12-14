@@ -326,19 +326,25 @@ reject_friend(CurrentUid, From) ->
 
 %% @doc 删除好友
 %% 删除好友关系，清理相关缓存
+%% 删除在拒绝围栏事务内执行；围栏权威不可用时事务回滚、关系未变，
+%% 此时必须回业务错误，不能回成功（#295）
 %% @param CurrentUid 当前用户ID
 %% @param Uid 要删除的好友用户ID（整数）
-%% @return ok
--spec delete_friend(integer(), binary() | integer()) -> ok.
+%% @return ok | {error, Msg, Field}
+-spec delete_friend(integer(), binary() | integer()) -> ok | {error, binary(), binary()}.
 delete_friend(CurrentUid, Uid) when is_binary(Uid) ->
     Uid2 = ec_cnv:to_integer(Uid),
     delete_friend(CurrentUid, Uid2);
 delete_friend(CurrentUid, Uid) ->
-    _ = friend_ds:delete(CurrentUid, Uid),
-    % 为了简单，删除好友关系清理两个缓存
-    imboy_cache:invalidate({is_friend, CurrentUid, Uid}),
-    imboy_cache:invalidate({is_friend, Uid, CurrentUid}),
-    ok.
+    case friend_ds:delete(CurrentUid, Uid) of
+        ok ->
+            % 为了简单，删除好友关系清理两个缓存
+            imboy_cache:invalidate({is_friend, CurrentUid, Uid}),
+            imboy_cache:invalidate({is_friend, Uid, CurrentUid}),
+            ok;
+        {error, _} ->
+            friend_request_error(delete_refused)
+    end.
 
 %% @doc 移动好友到分组
 -spec move_to_category(integer(), binary() | integer(), integer()) -> ok.

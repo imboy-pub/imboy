@@ -112,15 +112,19 @@ reject(Req0, State) ->
 %%
 %% @param Req0 Cowboy请求对象，包含目标用户ID
 %% @param State 状态映射，包含 current_uid
-%% @return 返回成功响应
+%% @return 返回成功响应；删除被拒绝（围栏权威不可用、写入失败）时返回业务错误
 %% @end
 -spec delete_friend(cowboy_req:req(), map()) -> cowboy_req:req().
 delete_friend(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
     Uid = maps:get(<<"user_id">>, PostVals, maps:get(<<"uid">>, PostVals, undefined)),
-    friend_logic:delete_friend(CurrentUid, Uid),
-    elib_response:success(Req0, #{}).
+    case friend_logic:delete_friend(CurrentUid, Uid) of
+        ok ->
+            elib_response:success(Req0, #{});
+        {error, Msg, Param} ->
+            elib_response:error(Req0, Msg, 1, #{<<"field">> => Param})
+    end.
 
 %% @doc 获取好友列表
 %% 获取当前用户的所有好友信息

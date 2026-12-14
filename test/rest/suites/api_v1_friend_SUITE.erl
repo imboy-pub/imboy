@@ -351,10 +351,11 @@ friend_006_reject_flow(Config) ->
     ).
 
 %% ===================================================================
-%% FRIEND-007 Re-add after delete: delete always answers success (even
-%% without a relationship) and removes both directions; the business
-%% explicitly allows re-adding a deleted friend (add answers code 0
-%% again, no Conflict error).
+%% FRIEND-007 Re-add after delete: delete answers success when there is no
+%% relationship and removes both directions; it answers a business error
+%% only when the revision-fence authority refuses the delete (#295). The
+%% business explicitly allows re-adding a deleted friend (add answers
+%% code 0 again, no Conflict error).
 %% ===================================================================
 friend_007_readd_after_delete(Config) ->
     {A, B} = friend_pair(Config),

@@ -25,6 +25,10 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     %% cases went stale silently when the deny-fence transaction landed
     %% because this module only ran in the nightly full track.
     cache_authority_error_tests,
+    %% #295 (BE-04): a relationship mutation that the revision-fence
+    %% authority refuses must be reported, never answered as success.
+    %% Hermetic (mocked friend_ds, cache and response boundaries).
+    friend_delete_refused_tests,
     attachment_v3_download_contract_tests,
     group_event_subscription_tests,
     msg_journal_auth_lease_tests,
