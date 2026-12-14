@@ -118,6 +118,34 @@ jobs:
         run: python3 scripts/checks/docs/check_governance_controls.py --repo-root .
 
   # ----------------------------------------------------------------
+  # 1d-2) NEW-11 dependency & license policy (umbrella issue #216).
+  # Blocking: policy-file fail-closed validation, checker semantics tests,
+  # and the license_inventory.sh --tsv output-contract regression.
+  #
+  # `evaluate`（对真实依赖树归类裁决）不在此 job 重复：它消费 deps/* 的
+  # LICENSE 正文，而本 workflow 没有 job 物化完整 deps/（third-party-inventory
+  # 只 clone deps/erlang_pay 单包，拿部分清单跑 evaluate 等于谎报覆盖）。
+  # evaluate 接在 backend-ci.yml 的 `compile` job（`make test-build` 之后），
+  # 步骤 "Check dependency licenses against the policy (NEW-11)"。
+  # ----------------------------------------------------------------
+  license-policy:
+    name: License policy (NEW-11)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install pinned policy parser
+        run: python3 -m pip install PyYAML==6.0.2
+      - name: Validate license policy file (fail-closed)
+        run: python3 scripts/checks/compliance/check_license_policy.py policy
+      - name: Test license policy checker semantics
+        run: python3 -m unittest discover -s test/scripts/imboy -p 'test_check_license_policy.py' -v
+      - name: Regression for license_inventory.sh --tsv output contract
+        run: bash test/scripts/imboy/license_inventory_tsv_test.sh
+
+  # ----------------------------------------------------------------
   # 1e) Independent four-direction message reliability contract gate.
   # Definition consistency is distinct from runtime acceptance; BLOCKED is
   # recorded in the artifact and must never be interpreted as reliability PASS.

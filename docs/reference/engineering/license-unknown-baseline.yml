@@ -1,0 +1,30 @@
+# NEW-11 unknown-license baseline（由 docs/reference/engineering/license-policy.yml
+# 的 unknown_license.baseline_file 指认）。
+#
+# 记录政策生效时已存在、且工具判为 UNKNOWN 的依赖：按政策记 REVIEW（不阻断，
+# 但持续披露并逐个收敛）。凡不在此表的 UNKNOWN 依赖都是新出现的 → evaluate
+# 阻断。收敛路径只有两条：上游补回/补齐授权文本使 license_inventory.sh 能
+# 从正文判别成功，或 owner 作出授权结论后走政策类别（或 exception）。
+#
+# 校验：schema_version 必须为 1；entries 按 dependency 唯一。
+#
+# 基线只收不增：清单里某个依赖已经能从正文判别出许可证时，它的基线条目
+# 就是失效条目，evaluate 失败关闭——必须从本表移除（2026-12-14 hird_runtime
+# 即按此路径移出：license_inventory.sh 已识别 LICENSE-APACHE + LICENSE-MIT
+# 双许可布局，归类为 Apache-2.0 OR MIT）。
+schema_version: 1
+
+entries:
+  - dependency: simple_captcha
+    scope: runtime
+    reason: >-
+      仓内既无 LICENSE 正文，src/simple_captcha.app.src 的 {licenses,[]} 亦为
+      空——不存在任何授权文本。上游须补回 LICENSE 正文；owner 须依正文确认
+      授权类别（approved/review/prohibited 或 exception）后方可移出本表。
+      运行时范围 + 零授权文本 = 分发风险最高的形态，收敛优先级最高。
+    evidence: >-
+      deps/simple_captcha/（无 LICENSE/COPYING* 文件）；
+      deps/simple_captcha/src/simple_captcha.app.src {licenses,[]}
+    first_recorded: 2026-12-14
+    review_trigger: >-
+      上游补回 LICENSE 正文时按正文归类复核；或 owner 作出授权结论时复核。

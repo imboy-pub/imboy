@@ -1,0 +1,7 @@
+# name	version	scope	license	evidence	note
+lib_ok	1.0.0	runtime	MIT	license_body	
+gpl_runtime	1.0.0	runtime	GPL	license_body	prohibited at runtime, no exception
+prop_gpl	1.4.0	test	GPL	license_body	exception covers test scope
+lib_unknown_new	1.0.0	runtime	UNKNOWN	none	not in baseline
+lib_bad_id	1.0.0	runtime	Artistic-2.0	license_body	in no class
+lib_wrong_exc_scope	1.0.0	transitive	GPL	license_body	exception only covers test

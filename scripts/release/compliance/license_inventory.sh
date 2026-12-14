@@ -22,6 +22,15 @@ _find_repo_root() {
 #   scripts/release/compliance/license_inventory.sh              # 输出 Markdown 到 stdout
 #   scripts/release/compliance/license_inventory.sh --check      # 只做门禁：发现强 copyleft 则退出 1
 #   scripts/release/compliance/license_inventory.sh --selftest   # 校验 classify 判别正确（10 条样本）
+#   scripts/release/compliance/license_inventory.sh --tsv        # 机器可读 TSV（仅 Erlang 后端 deps/*）
+#
+# --tsv 列: name \t version \t scope \t license \t evidence \t note
+#   scope    —— 只认 Makefile 声明处（DEPS=runtime / BUILD_DEPS=build /
+#               TEST_DEPS=test / DOC_DEPS=doc，其余=transitive）
+#   evidence —— license_body（正文判别）/ app_metadata（app.src 元数据）/ none
+#   本模式只输出事实（license token + scope + 判定来源），approved/review/
+#   prohibited 的政策归类由 scripts/checks/compliance/check_license_policy.py
+#   统一裁决——shell 不做政策判断（NEW-11 单一归类权威）。
 #
 # 覆盖范围（明确声明，避免"看起来全扫了"的误读）:
 #   ✅ imboy   Erlang 运行时依赖  <- deps/*/         （需先 make deps）
@@ -61,6 +70,51 @@ license_file() {
         [ -f "$dir/$f" ] && { echo "$dir/$f"; return 0; }
     done
     return 1
+}
+
+# 双许可布局（Rust 生态惯用）：LICENSE-<SPDX> 按文件名各放一份正文。两份
+# 正文各自经 classify 判别，都是已知的才拼成 "A OR B"（任选其一）；任一份
+# 判不出来就整体按未知处理——不凭文件名口头放行。
+dual_license() {
+    local dir="$1" a b
+    [ -f "$dir/LICENSE-APACHE" ] && [ -f "$dir/LICENSE-MIT" ] || return 1
+    a="$(classify "$dir/LICENSE-APACHE")"
+    b="$(classify "$dir/LICENSE-MIT")"
+    [ "$a" = "Apache-2.0" ] && [ "$b" = "MIT" ] || return 1
+    echo "Apache-2.0 OR MIT"
+}
+
+# 分发范围只认 Makefile 声明处（erlang.mk 语义）：DEPS=runtime，
+# BUILD_DEPS=build，TEST_DEPS=test，DOC_DEPS=doc。deps/ 里其余目录是上游
+# 传递拉进来的，Makefile 未直接声明——记 transitive，政策侧按"可能随产品
+# 分发"的 runtime 严格度治理（无法证明不分发就不放宽）。
+scope_of() {
+    local name="$1" hit var
+    hit="$(awk -v dep="$name" '
+        match($0, /^(DEPS|BUILD_DEPS|TEST_DEPS|DOC_DEPS)[ \t]*([+?])?=/) {
+            var = substr($0, 1, RLENGTH)
+            sub(/[ \t]*([+?])?=$/, "", var)
+            line = substr($0, RLENGTH + 1)
+            sub(/#.*/, "", line)
+            n = split(line, w, /[ \t]+/)
+            for (i = 1; i <= n; i++) if (w[i] == dep) { print var; exit }
+        }
+    ' Makefile)"
+    case "$hit" in
+        DEPS)       echo runtime ;;
+        BUILD_DEPS) echo build ;;
+        TEST_DEPS)  echo test ;;
+        DOC_DEPS)   echo doc ;;
+        *)          echo transitive ;;
+    esac
+}
+
+# TSV 单行：name \t version \t scope \t license \t evidence \t note。
+# note 里的制表/换行压成空格，保证字段数恒定（机器解析不破列）。
+emit_tsv_row() {
+    local name="$1" ver="$2" lic="$3" note="${4:-}" ev="$5"
+    note="$(printf '%s' "$note" | tr '\t\n' '  ')"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "$(scope_of "$name")" "$lic" "$ev" "$note"
 }
 
 # 单条记录：名称 | 版本 | 许可证 | 备注。强 copyleft 顺带置位全局门禁标记。
@@ -103,24 +157,29 @@ selftest() {
 }
 
 scan_erlang() {
-    local d name lf lic ver note
+    local d name lf lic ver note ev
     for d in deps/*/; do
         [ -d "$d" ] || continue
         name="$(basename "$d")"
         ver="$(sed -n 's/.*{vsn, *"\([^"]*\)".*/\1/p' "$d"src/"$name".app.src 2>/dev/null | head -1)"
         note=""
+        ev="license_body"
         if lf="$(license_file "$d")"; then
             lic="$(classify "$lf")"
             # gpb 的 COPYING.LIB 是 LGPL-2.1，但正文开头写死了链接例外
             # （"ok to link this library with code covered by other licenses"），
             # 且明确不覆盖 gpb 生成的代码——我们只用它编 protobuf，属例外范围内。
             [ "$name" = "gpb" ] && note="LGPL-2.1 + 链接例外；生成代码不受其约束"
+        elif lic="$(dual_license "$d")"; then
+            # evidence 仍为 license_body：结论来自两份许可证正文的判别。
+            note="双许可（LICENSE-APACHE + LICENSE-MIT），任选其一"
         else
             # 无 LICENSE 正文时退回 app.src 的 {licenses,[...]} 元数据。
             # 元数据比正文弱（可以填错、也不构成授权），所以必须显式标注来源，
             # 不能让它冒充成"已核实"。
             lic="$(sed -n 's/.*{licenses, *\["\([^"]*\)".*/\1/p' "$d"src/"$name".app.src 2>/dev/null | head -1)"
             if [ -n "$lic" ]; then
+                ev="app_metadata"
                 case "$lic" in
                     *AGPL*) lic="AGPL-3.0" ;;
                     *LGPL*) lic="LGPL" ;;
@@ -129,10 +188,15 @@ scan_erlang() {
                 note="仅 app.src 元数据声明，仓内无许可证正文——须向上游补回 LICENSE"
             else
                 lic="UNKNOWN"
+                ev="none"
                 note="既无 LICENSE 正文也无元数据声明，未获授权不得随产品分发"
             fi
         fi
-        emit_row "$name" "${ver:-?}" "$lic" "$note"
+        if [ "$MODE" = "--tsv" ]; then
+            emit_tsv_row "$name" "${ver:-?}" "$lic" "$note" "$ev"
+        else
+            emit_row "$name" "${ver:-?}" "$lic" "$note"
+        fi
     done
 }
 
@@ -194,6 +258,15 @@ scan_flutter() {
 
 if [ "$MODE" = "--selftest" ]; then
     selftest && { echo "✅ classify 自检 10/10"; exit 0; } || { echo "❌ classify 自检失败" >&2; exit 1; }
+fi
+
+# --tsv 只覆盖 Erlang 后端 deps/*（发布门范围）。Flutter 侧依赖 pubspec.lock
+# 与 ~/.pub-cache，CI 无法物化，故不进 TSV——report 模式照旧（本机并排
+# checkout 时输出，不能当"已扫全"的凭据）。
+if [ "$MODE" = "--tsv" ]; then
+    printf '# name\tversion\tscope\tlicense\tevidence\tnote\n'
+    scan_erlang
+    exit 0
 fi
 
 REPORT="$(

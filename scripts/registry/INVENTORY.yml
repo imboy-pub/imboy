@@ -418,6 +418,12 @@
   purpose: "第三方数据清单校验"
   evidence: "quality.yml:406"
 
+- path: scripts/checks/compliance/check_license_policy.py
+  category: core
+  disposition: keep
+  purpose: "NEW-11 许可证政策校验与归类裁决（policy/evaluate，唯一归类权威）"
+  evidence: "docs/reference/engineering/license-policy.yml; quality.yml license-policy job"
+
 - path: scripts/checks/contracts/check_rest_contract_coverage.sh
   category: core
   disposition: keep
@@ -2967,6 +2973,17 @@
   disposition: keep
   purpose: "NEW-10 清单 schema/pin/diff 语义与变异 fixture 回归"
   evidence: ".github/workflows/contract-gate.yml"
+- path: test/scripts/imboy/test_check_license_policy.py
+  category: core
+  disposition: keep
+  purpose: "NEW-11 许可证政策归类语义 fail-closed 回归（OR/AND/WITH/unknown/例外）"
+  evidence: ".github/workflows/quality.yml license-policy job"
+
+- path: test/scripts/imboy/license_inventory_tsv_test.sh
+  category: core
+  disposition: keep
+  purpose: "license_inventory.sh --tsv 列契约与 Makefile scope 判定回归（沙箱仓）"
+  evidence: ".github/workflows/quality.yml license-policy job"
 
 - path: test/scripts/imboy/verify_community_images_test.sh
   category: acceptance

@@ -1,0 +1,11 @@
+# name	version	scope	license	evidence	note
+lib_ok	1.0.0	runtime	MIT	license_body	
+lib_or	2.0.0	runtime	Apache-2.0 OR GPL-3.0	license_body	dual license
+lib_and_weak	1.0.0	runtime	MIT AND LGPL-2.1	license_body	
+lib_with	1.0.0	build	LGPL-2.1 WITH Classpath-exception-2.0	license_body	
+lib_paren	1.0.0	runtime	(MIT OR GPL-3.0) AND ISC	license_body	
+lib_alias	1.0.0	runtime	BSD	license_body	
+lib_plus	1.0.0	runtime	Apache-2.0+	license_body	
+lib_unknown_base	1.0.0	runtime	UNKNOWN	none	
+prop_gpl	1.4.0	test	GPL	license_body	
+gpb_like	0.9.0	build	LGPL	license_body	
