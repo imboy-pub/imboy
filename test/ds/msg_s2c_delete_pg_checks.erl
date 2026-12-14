@@ -89,6 +89,13 @@ run(Port) when is_integer(Port) ->
             C,
             "CREATE TABLE msg_journal_c2g_cutover(group_id bigint,cutover_epoch bigint,pg_high_water_seq bigint)"
         ),
+        %% C2G 源定位经 recipient snapshot 取 conv_seq（msg_s2c_delete_repo:source_sequence/6）。
+        ddl(
+            C,
+            "CREATE TABLE msg_c2g_recipient_snapshot(msg_id varchar(40),from_id bigint,"
+            "to_gid bigint,conv_seq bigint,recipient_uids bigint[],created_at timestamptz,"
+            "PRIMARY KEY(msg_id,to_gid))"
+        ),
         {ok, Sql} = file:read_file("priv/migrations/00000322_s2c_delete_tombstone.up.sql"),
         %% Fresh disposable cluster has no deployment roles.
         ddl(C, "CREATE ROLE v5_fn_owner"),
@@ -110,6 +117,22 @@ run(Port) when is_integer(Port) ->
             C, "INSERT INTO msg_journal_c2c_cutover VALUES('c2c:1:4',1,10,1,'active')"
         ),
         {ok, 1} = epgsql:squery(C, "INSERT INTO msg_journal_c2g_cutover VALUES(2,1,9)"),
+        %% c2g 历史窗口 start_seq = GREATEST(gmg.start_seq, pg_high_water+rejoin_pos+1)。
+        ddl(
+            C,
+            "CREATE TABLE msg_journal_c2g_member_rejoin(group_id bigint,user_id bigint,"
+            "cutover_epoch bigint,member_version bigint,journal_position bigint,"
+            "PRIMARY KEY(group_id,user_id,cutover_epoch,member_version))"
+        ),
+        {ok, 2} = epgsql:squery(
+            C,
+            "INSERT INTO msg_journal_c2g_member_rejoin VALUES(2,1,1,1,0),(2,5,1,1,0)"
+        ),
+        {ok, 2} = epgsql:squery(
+            C,
+            "INSERT INTO msg_c2g_recipient_snapshot VALUES"
+            "('old-g',1,2,10,'{1,3,4,5}',NOW()),('mine',1,2,11,'{1,5}',NOW())"
+        ),
         Direct = event(<<"C2C_DEL_EVERYONE">>, 4, <<"old-c">>, [1, 4], <<"c2c:1:4">>, 1, 1),
         Group = event(<<"C2G_DEL_EVERYONE">>, 2, <<"old-g">>, [1, 3, 4, 5], <<"c2g:2">>, 1, 1),
         Mine = event(<<"C2G_DEL_FOR_ME">>, 2, <<"mine">>, [1], <<"c2g:2">>, 2, 2),
@@ -161,7 +184,10 @@ run(Port) when is_integer(Port) ->
         ok = project(Direct),
         ok = project(Mine),
         ok = project(Mine),
-        ?assertEqual(7, meck:num_calls(message_ds, send_next, '_')),
+        %% WAL deletes fan out at Ra commit (wal_delivers/2 gates this lane off):
+        %% the PG projection must stage rows for late devices but never
+        %% double-deliver under the PG id.
+        ?assertNot(meck:called(message_ds, send_next, '_')),
         {ok, _, [{1, <<"4">>}, {4, <<"4">>}]} = epgsql:equery(
             C,
             "SELECT to_id,payload->>'peer_id' FROM msg_store_staging "
@@ -191,7 +217,7 @@ run(Port) when is_integer(Port) ->
         Cleared = event(<<"C2C_DEL_EVERYONE">>, 4, <<"gone">>, [1, 4], <<"c2c:1:4">>, 3, 2),
         ok = project(Cleared),
         ok = project(Cleared),
-        ?assertEqual(9, meck:num_calls(message_ds, send_next, '_')),
+        ?assertNot(meck:called(message_ds, send_next, '_')),
         io:format(
             "PG_PROJECT_COMMIT direct=2 group=4 private=1 archive_cleaned=2; actor_included=true peer_scope=verified; duplicate_sends=0; group=~p~n",
             [GroupRows]
@@ -262,8 +288,12 @@ test_history(C) ->
     %% Independent ACL predicates and edit/revoke postprocessing are fixtures.
     meck:expect(micro_community_access_repo, predicate_sql, fun(_, _) -> <<"true">> end),
     meck:expect(msg_journal_c2g_cutover_repo, active_member_sql, fun(_, _) -> <<"true">> end),
+    %% c2g 历史窗口经 history_window_sql() 组装 current_member_sql/2 谓词；
+    %% 独立 ACL 谓词按本套件约定以夹具替代。
+    meck:expect(msg_journal_c2g_cutover_repo, current_member_sql, fun(_, _) -> <<"true">> end),
     meck:expect(msg_journal_c2g_cutover_repo, epoch_sql, fun(_) -> <<"1::bigint">> end),
     meck:expect(msg_journal_c2g_cutover_repo, current_member, fun(2, _, 1) -> ok end),
+    meck:expect(msg_journal_c2g_cutover_repo, current_member, fun(2, _, 1, _) -> ok end),
     meck:expect(msg_history_projection_repo, project_history_result, fun(R) -> R end),
     meck:expect(msg_history_projection_repo, project_history_rows, fun(_, Rows, _) -> Rows end),
     {ok, []} = msg_archive_repo:get_history(<<"c2c:1:4">>, 0, 10),
@@ -272,18 +302,18 @@ test_history(C) ->
         begin
             Key = <<"c2g:2">>,
             {ok, Rows, 12, []} = msg_archive_repo:safe_history(
-                Key, 0, 10, <<"c2g">>, 2, {group_reader, Uid, 1}
+                Key, 0, 10, <<"c2g">>, 2, {group_reader, Uid, 10}
             ),
             ?assertEqual(Expected, ids(Rows)),
             {ok, Rows, 12, false} = msg_archive_repo:backfill(
-                Key, 0, 10, <<"c2g">>, 2, {group_reader, Uid, 1}
+                Key, 0, 10, <<"c2g">>, 2, {group_reader, Uid, 10}
             ),
             {ok, Batch} = msg_archive_repo:get_history_batch(
                 [{Key, 0, {group_reader, Uid, 2}}], 10
             ),
             ?assertEqual(Expected, ids(Batch)),
             {ok, Context} = msg_archive_repo:history_context(
-                Key, <<"unrelated">>, 3, <<"c2g">>, Uid, 2, 1
+                Key, <<"unrelated">>, 3, <<"c2g">>, Uid, 2, 10
             ),
             ?assertEqual(Expected, ids(Context))
         end

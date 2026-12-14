@@ -15,6 +15,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ACC_DIR="${ACC_DIR:-/private/tmp/imboy-rel30-acc}"
 PG_CONTAINER="${PG_CONTAINER:-imboy-rel30-acc-pg18}"
 PG_IMAGE="${PG_IMAGE:-imboy/pg18:3.7.0-1}"

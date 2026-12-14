@@ -26,6 +26,11 @@ T_PG_START="${T_PG_START:-960}"
 T_END="${T_END:-1260}"
 
 set -a; . "$ACC_DIR/acc.env"; set +a
+# bootstrap 的 PG_USER/PG_DB 是脚本内默认值，不落 acc.env；此处补齐（set -u 需要）
+PG_USER="${PG_USER:-imboy_user}"
+PG_DB="${PG_DB:-imboy_v1}"
+# ws_load 依赖 websockets 包，固定用隔离栈 venv 解释器
+PY_BIN="${PY_BIN:-$ACC_DIR/venv/bin/python}"
 export IMBOY_CTL_NODE="$NODE_NAME" IMBOY_CTL_COOKIE="$CTL_COOKIE"
 EVD="$ACC_DIR/evidence/window-bc-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$EVD"
@@ -52,8 +57,8 @@ backend_start() {
 say "window B+C start; imboy=$(git -C "$REPO_ROOT" rev-parse HEAD) journal=$(cd /private/tmp/imboy-journal-rel30 && git rev-parse HEAD)"
 
 # T+0 流量启动（alice/bob/carol 互发 C2C + bob->群 C2G）
-GID="$(cat "$ACC_DIR/test_gid" 2>/dev/null || echo 0)"
-python3 "$HERE/ws_load.py" \
+	GID="$(cat "$ACC_DIR/test_gid" 2>/dev/null || echo 0)"
+	"$PY_BIN" "$HERE/ws_load.py" \
   --ws "ws://127.0.0.1:$HTTP_PORT/api/v1/ws" \
   --role "alice=@$ACC_DIR/alice1.token" --role "bob=@$ACC_DIR/bob1.token" --role "carol=@$ACC_DIR/carol1.token" \
   --uid "alice=${ALICE_UID:-81001}" --uid "bob=${BOB_UID:-81002}" --uid "carol=${CAROL_UID:-81003}" \
