@@ -100,12 +100,17 @@
 -define(SERVER, ?MODULE).
 % 清理间隔：1 小时
 -define(CLEANUP_INTERVAL, 3600000).
+%% 停库窗 VM 重启等暂态下 staging 表校验的重探节奏（连接恢复后自动转 ready）
+-define(STAGING_ENSURE_RETRY_MS, 5000).
 -define(C2G_LEDGER_AGE_SECONDS, 370 * 86400).
 -define(C2G_LEDGER_CLEANUP_BATCH_SIZE, 1000).
 -define(C2G_LEDGER_CLEANUP_MAX_BATCHES, 10).
 
 -record(state, {
-    last_flush_time
+    last_flush_time,
+    %% true = staging 表存在性尚未确认（PG 暂不可达的延后探测态；
+    %% readiness 以 whereis 门仍可见本进程，但 cache_sync/journal 门会如实降级）
+    staging_pending = false
 }).
 
 %% ==================== API Functions ====================
@@ -770,24 +775,49 @@ status() ->
 
 %% @private
 init([]) ->
-    %% 生产保持 fail-fast（迁移未跑透就拒绝启动）；仅测试 VM 关闭校验
-    %% （eunit mock 轨道空 schema 免迁移启动，与 msg_store_worker_tick_ms
-    %% 同款 test-env 让位——C10 起 ensure_table_exists 不再动态建表）。
+    %% 迁移产物缺失（表不存在/权限）保持生产 fail-fast（迁移未跑透就拒绝启动）；
+    %% 仅测试 VM 关闭校验（eunit mock 轨道空 schema 免迁移启动，与
+    %% msg_store_worker_tick_ms 同款 test-env 让位——C10 起 ensure_table_exists
+    %% 不再动态建表）。
+    %% PG 连接暂态不可达（停库窗 VM 重启是其中一例）与迁移缺失不同：迁移面
+    %% 未知≠迁移未跑透，按暂态延后重探（?STAGING_ENSURE_RETRY_MS），PG 恢复后
+    %% 自动转 ready；否则停库窗内整个 imboy 应用随 msg_store_sup 连坐拒启，
+    %% journal/WS 会话面（不依赖 PG）被一并拉倒，违背 WAL-only 目标。
     VerifyStaging = application:get_env(imboy, msg_store_staging_verify, true),
-    case VerifyStaging =:= false orelse msg_store_repo:ensure_table_exists() of
+    Pending =
+        case VerifyStaging of
+            false ->
+                false;
+            true ->
+                case staging_check(msg_store_repo:ensure_table_exists()) of
+                    ensured ->
+                        false;
+                    deferred ->
+                        erlang:send_after(?STAGING_ENSURE_RETRY_MS, self(), retry_ensure_table),
+                        true
+                end
+        end,
+    _ = ?INFO_LOG("msg_store_ds started successfully"),
+    erlang:send_after(?CLEANUP_INTERVAL, self(), cleanup_staging),
+    {ok, #state{last_flush_time = erlang:monotonic_time(millisecond), staging_pending = Pending}}.
+
+%% @private staging 校验结果分类：ensured=就绪；deferred=连接暂态（重探）；
+%% fatal=迁移产物缺失（保持拒启语义——init 内以 error() 抛出）。
+staging_check(Res) ->
+    case Res of
         true ->
-            ok;
+            ensured;
         ok ->
-            ok;
+            ensured;
         {ok, _} ->
-            ok;
+            ensured;
+        {error, no_connection} ->
+            ?ERROR_LOG([msg_store_init_deferred, ensure_table_exists, no_connection]),
+            deferred;
         {error, Reason} ->
             ?ERROR_LOG([msg_store_init_failed, ensure_table_exists, Reason]),
             error({msg_store_init_failed, Reason})
-    end,
-    _ = ?INFO_LOG("msg_store_ds started successfully"),
-    erlang:send_after(?CLEANUP_INTERVAL, self(), cleanup_staging),
-    {ok, #state{last_flush_time = erlang:monotonic_time(millisecond)}}.
+    end.
 
 %% @private
 handle_call(status, _From, State) ->
@@ -834,8 +864,38 @@ handle_info(cleanup_staging, State) ->
     % 重新启动定时器
     erlang:send_after(?CLEANUP_INTERVAL, self(), cleanup_staging),
     {noreply, State};
+handle_info(retry_ensure_table, #state{staging_pending = true} = State) ->
+    %% 重探期间进程已带在线会话：迁移产物此时才确认缺失也只记 fatal 日志并
+    %% 停止重试（停留 pending、readiness 持续 degraded），不 crash 整树——
+    %% crash 会把不依赖 PG 的 journal/WS 会话面一并拉倒。
+    case staging_check_re(msg_store_repo:ensure_table_exists()) of
+        ensured ->
+            _ = ?INFO_LOG("msg_store_ds staging ensured after storage recovery"),
+            {noreply, State#state{staging_pending = false}};
+        deferred ->
+            erlang:send_after(?STAGING_ENSURE_RETRY_MS, self(), retry_ensure_table),
+            {noreply, State};
+        fatal ->
+            {noreply, State}
+    end;
 handle_info(_Info, State) ->
     {noreply, State}.
+
+%% @private 重探路径的结果分类（与 staging_check/1 的差异：fatal 不抛）。
+staging_check_re(Res) ->
+    case Res of
+        true ->
+            ensured;
+        ok ->
+            ensured;
+        {ok, _} ->
+            ensured;
+        {error, no_connection} ->
+            deferred;
+        {error, Reason} ->
+            ?ERROR_LOG([msg_store_init_failed, ensure_table_exists, Reason]),
+            fatal
+    end.
 
 -spec cleanup_expired_c2g_ledgers() -> {ok, non_neg_integer()} | {error, term()}.
 cleanup_expired_c2g_ledgers() ->

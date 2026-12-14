@@ -217,6 +217,75 @@ msg_store_sup_dependency_failure_rejects_start_test_() ->
             end}
     end.
 
+%% PG30 场景 C 回归：连接暂态（no_connection，停库窗 VM 重启是其中一例）
+%% 与迁移缺失区分——sup 正常启动、msg_store_ds 注册在位（延后探测态），
+%% 连接恢复后经 retry_ensure_table 自愈翻转 pending。仅在无应用实例的
+%% VM（core-eunit 轨道）运行；full 轨道返回空清单让位。
+msg_store_sup_no_connection_defers_boot_test_() ->
+    case app_msg_store_sup_present() of
+        true ->
+            [];
+        false ->
+            {setup, fun setup_no_connection/0, fun cleanup_no_connection/1, fun() ->
+                {ok, SupPid} = msg_store_sup:start_link(),
+                DsPid = wait_registered(msg_store_ds, 100),
+                Pending0 = pending_flag(DsPid),
+                %% 重探成功：pending 翻转（不依赖真实 5s 定时器）
+                ok = meck:expect(msg_store_repo, ensure_table_exists, fun() -> ok end),
+                DsPid ! retry_ensure_table,
+                Pending1 = wait_pending(DsPid, Pending0, 100),
+                [
+                    ?_assert(is_pid(DsPid)),
+                    ?_assert(Pending0),
+                    ?_assertNot(Pending1),
+                    ?_assert(is_process_alive(SupPid))
+                ]
+            end}
+    end.
+
+setup_no_connection() ->
+    meck:new(msg_store_repo, [no_link, non_strict]),
+    meck:expect(msg_store_repo, ensure_table_exists, fun() -> {error, no_connection} end),
+    #{staging_verify_saved => application:get_env(imboy, msg_store_staging_verify)}.
+
+cleanup_no_connection(Saved) ->
+    cleanup_dep_failure(Saved),
+    case whereis(msg_store_sup) of
+        undefined ->
+            ok;
+        SupPid ->
+            stop_sup(SupPid),
+            ok = await_registered_gone(msg_store_ds),
+            ok = await_registered_gone(msg_store_worker)
+    end.
+
+%% sys:get_state 读 gen_server 内部 #state{}：{state, LastFlush, Pending}
+pending_flag(Pid) when is_pid(Pid) ->
+    {state, _, Pending} = sys:get_state(Pid),
+    Pending.
+
+wait_registered(Name, Tries) when Tries =< 0 ->
+    error({not_registered, Name});
+wait_registered(Name, Tries) ->
+    case whereis(Name) of
+        undefined ->
+            timer:sleep(20),
+            wait_registered(Name, Tries - 1);
+        Pid ->
+            Pid
+    end.
+
+wait_pending(Pid, _Current, Tries) when Tries =< 0 ->
+    pending_flag(Pid);
+wait_pending(Pid, Current, Tries) ->
+    case pending_flag(Pid) of
+        Current ->
+            timer:sleep(20),
+            wait_pending(Pid, Current, Tries - 1);
+        Flipped ->
+            Flipped
+    end.
+
 %% 隔离进程执行 Fun：监督者 link 到隔离进程而非 eunit 测试进程；
 %% 启动失败的 EXIT 信号被隔离进程 trap 后吸收，结果带回主进程。
 run_isolated(Fun) ->
