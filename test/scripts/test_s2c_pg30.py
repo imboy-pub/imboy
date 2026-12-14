@@ -4,11 +4,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance/delivery/s2c"))
 from s2c_pg30 import (Action, Device, Receipt, classify_reply, compare_attempts,
-                      confirm_device_ack, index_rows, notification_id, projected, source_position,
+                      confirm_device_ack, delete, heartbeat_until, index_rows, leaves,
+                      notification_id, projected, source_position,
                       isolated_pg_container, flutter_patch_fingerprint, check_warmup_content)
 
 
@@ -144,6 +146,47 @@ class WalOracleTests(unittest.TestCase):
                 self.assertIsNone(source_position(action, self.actor, "reader", 135))
             with patch("s2c_pg30.pg_rows", side_effect=[[(9, 12)], []]):
                 self.assertIsNone(source_position(action, self.actor, "reader", 135))
+
+class RefusalEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refusal_reply_keeps_status_reason_and_retryable(self):
+        a = Action("C2C", "fixture", "20", "op")
+        sender = Device("ALICE", "10", "A", "")
+        reply = {"type": "S2C", "id": "op", "action": "C2C_DEL_EVERYONE", "status": "rejected",
+                 "reason": "service_unavailable", "retryable": True}
+        with patch("s2c_pg30.reply", new=AsyncMock(return_value=reply)), patch("s2c_pg30.emit") as emit:
+            self.assertEqual(("refused", None), await delete(AsyncMock(), sender, a, "outage"))
+        sent = emit.call_args.kwargs
+        self.assertEqual(("rejected", "service_unavailable", True),
+                         (sent["reply_status"], sent["reply_reason"], sent["reply_retryable"]))
+        self.assertEqual(("refused", "outage"), (sent["outcome"], sent["phase"]))
+
+    async def test_server_close_during_heartbeat_is_recorded_before_raising(self):
+        class Closed(Exception):
+            def __init__(self):
+                super().__init__("closed")
+                self.rcvd = types.SimpleNamespace(code=1013, reason="session_check_unavailable")
+
+        class Sock:
+            async def send(self, frame):
+                return None
+
+            async def recv(self):
+                raise Closed()
+
+        modules = {"websockets": types.ModuleType("websockets"),
+                   "websockets.exceptions": types.SimpleNamespace(ConnectionClosed=Closed)}
+        with patch.dict(sys.modules, modules), patch("s2c_pg30.emit") as emit, \
+                patch("s2c_pg30.asyncio.sleep", new=AsyncMock()):
+            with self.assertRaises(Closed):
+                await heartbeat_until(Sock(), sys.float_info.max)
+        emit.assert_called_once_with("heartbeat_closed", code=1013, reason="session_check_unavailable")
+
+    def test_leaves_flatten_nested_groups_down_to_the_failing_exceptions(self):
+        first, second = ValueError("a"), KeyError("b")
+        group = ExceptionGroup("outer", [first, ExceptionGroup("inner", [second])])
+        self.assertEqual([ValueError, KeyError], [type(leaf) for leaf in leaves(group)])
+        self.assertEqual([first], list(leaves(first)))
+
 
 class DestructiveSafetyTests(unittest.TestCase):
     def info(self):

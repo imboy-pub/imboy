@@ -150,12 +150,30 @@ class Action:
 
 
 async def heartbeat_until(sock, deadline):
+    from websockets.exceptions import ConnectionClosed
     while deadline > time.monotonic():
         await asyncio.sleep(min(20, max(0, deadline - time.monotonic())))
         await sock.send("ping")
-        async with asyncio.timeout(8):
-            while await sock.recv() != "pong":
-                pass
+        try:
+            async with asyncio.timeout(8):
+                while await sock.recv() != "pong":
+                    pass
+        except ConnectionClosed as err:
+            # A server-side close while PG is down is the fail-closed lease wall:
+            # the session lease can neither be renewed nor verified. Keep the wire
+            # evidence (close code/reason) instead of only an ExceptionGroup leaf.
+            emit("heartbeat_closed", code=err.rcvd.code if err.rcvd else None,
+                 reason=err.rcvd.reason if err.rcvd else None)
+            raise
+
+
+def leaves(err):
+    """Flatten nested ExceptionGroups down to their leaf exception objects."""
+    if isinstance(err, BaseExceptionGroup):
+        for child in err.exceptions:
+            yield from leaves(child)
+    else:
+        yield err
 
 
 async def confirm_device_ack(socket, d, mid, attempt):
@@ -261,8 +279,12 @@ async def delete(sock, sender, a, phase):
     await sock.send(json.dumps(a.request(sender)))
     resp = await reply(sock, a.mid)
     verdict, receipt = classify_reply(resp, a, sender)
+    # Refusal detail is scalar protocol data (never a credential): record it so a
+    # lease-wall refusal is attributable from the receipt alone.
     emit("sender_reply", phase=phase, action=a.action, operation=a.mid, target=a.target,
-         returned_action=resp.get("action"), outcome=verdict, wal=asdict(receipt) if receipt else None)
+         returned_action=resp.get("action"), outcome=verdict, wal=asdict(receipt) if receipt else None,
+         reply_status=resp.get("status"), reply_reason=resp.get("reason"),
+         reply_retryable=resp.get("retryable"))
     return verdict, receipt
 
 
@@ -695,6 +717,10 @@ def main():
         # Avoid exposing credentials from failed network/subprocess command representations.
         emit("probe_incomplete", error=type(err).__name__,
              detail=str(err) if isinstance(err, ValueError) else "see preceding stage receipts")
+        # ExceptionGroup hides the failing stage behind "ExceptionGroup"; name each
+        # leaf type only (messages stay suppressed for the same reason as above).
+        for leaf in leaves(err):
+            emit("probe_incomplete_leaf", error=type(leaf).__name__)
         return 1
     return 0
 
