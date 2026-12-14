@@ -114,7 +114,7 @@ Phase 4 agent 称「Bot 群消息未属群走 legacy staging」，Phase 1 agent 
 - **F1（P1）C2G 未激活群 fail-closed 且无懒激活**：`msg_journal_c2g_send.erl:15-19` 唯一出口对 unowned 一律 unavailable；激活=控制面 `db c2g-backfill`；`db c2g-cutover-check` 为部署验证门。新群在两次 backfill 之间不可发 C2G（PG 健康时亦然）。与 C2C 懒激活不对称。修法建议（不本轮实施）：route 对已提交 fence 的群做 C2C 同构懒激活，或建群提交后异步激活。本轮演练按生产 runbook 显式 backfill。
 - F2/F3（P0，与 Phase 3 E-P0-1/E-P0-2 同源）：e2ee_room_key 与附件/加密正文 fail-closed 拒绝。
 - F4（P1）C2C mutation 仅受理 WAL witnessed 目标；cutover 前历史消息 revoke/edit → terminal 拒绝；批量 read 含未 witnessed 目标整批拒绝。
-- F5（P1）租约 TTL 1800s=窗口上限；停库期无法新建/续期租约；到期连接关闭后重连需 PG。
+- F5（P1）租约 TTL 1800s=窗口上限；停库期无法新建/续期租约；到期连接关闭后重连需 PG。**场景 A 实测修正（见 6.5 / GAPS G10）**：墙不一定落在窗口末端——C2C 每 peer 租约锚在该 peer 上一次签发，可能早于停库起点任意时刻；最好情形（连接即签发）实测死尾仍 ≥21s。
 - F6（P1）`msg_s2c_ds:send(save)` 家族无确定性通知身份、单成员失败继续循环。
 - F7（P2）契约-实现错位三件（durable 标 vs nosave 实现 / logged_another_device push-only / key_changed_ack 无持久化）。
 - F8（P2）死代码与过时模块文档（msg_s2c_logic 旧 delete 子句「先删后 stage」仅靠路由拦截保持不可达；act: revoke_edit 通道无注册表接线）。
@@ -164,6 +164,7 @@ Journal 自带 28 个测试套件（recovery_tests / single_recovery_tests / sto
 ### 2.4 边界与观察项（如实记录）
 
 - **租约上限 1800s**（`imboy_journal_lease.erl:9` MAX_LEASE_MS=1,800,000ms）：停库前签发的会话/对端租约最长覆盖 1800s；停库期间无法续期（续期依赖 PG 权威）。冷登录（首次授权）在停库期间不可用——**已知设计边界**，30min 窗口内热会话存活的验收以此为前提；超窗或冷登录需求=BLOCKED 项。
+  - **实测修正（6.5）**：这个前提在真实 1800s 停库下不成立——TTL 与窗口等长，没有裕量；且「停库前签发的租约最长覆盖 1800s」只是上界，C2C 每 peer 租约的实际剩余寿命取决于该 peer 上一次签发时刻（不随心跳刷新、重连不刷新）。验收目标 (1) 因此判 FAIL，处置选项见 GAPS G10。
 - `disk_guard_enabled` 默认 false：若原生安装器不启用 → 磁盘满时依赖 Ra 写失败显式报错（不谎报成功，但不预防性拒绝）。待 Phase 5 核定部署默认值。
 - 事件元数据含 payload_sha256 但不含 payload——WAL 事件**载荷明文仅存于 Ra log**（加密责任在 Backend 信封层，Phase 3 核定）。
 
@@ -223,7 +224,7 @@ journal 侧文档自证（`docs/engineering/pg30-status.json`「e2ee_room_key_re
 - **D3（P0/P1★）agent 任务终态卡停库期静默丢**：`agent_task_observer.erl:39-45` 全吞异常 + durable 投递无重试无补偿。
 - **D4（P1）频道 webhook 停库期 404 误报**：`channel_webhook_logic.erl:117-126` PG 错误与无效 token 同映射。
 - **D5（P2）webhook 入站无幂等键**：`channel_logic_message.erl:699` 无 RequestId 版本被调用。
-- **D6（P2）授权 TTL 1800s 与 30min 窗口零裕量**（全局 journal_lease_ttl_seconds 默认 1800）：窗口末端 grant 到期→fail-closed 显式拒绝（正确但可用性归零）；运维预案=停库前预热。
+- **D6（P2）授权 TTL 1800s 与 30min 窗口零裕量**（全局 journal_lease_ttl_seconds 默认 1800）：窗口末端 grant 到期→fail-closed 显式拒绝（正确但可用性归零）；运维预案=停库前预热。**实测修正（6.5）**：「预热」只对计划内停库可行，且预热后仍是零裕量（实测死尾 ≥21s）；C2C 每 peer 租约不随心跳刷新，非计划停库下对某 peer 的 C2C 可在停库开始后任意时刻失效。升级为设计裁决项 → GAPS G10。
 - **架构观察（P2）**：journal 通用原语（fenced 协议）已可复用，但机器命令/授权模块按业务硬编码于 journal 仓（`imboy_journal_wal_machine.erl:152-244` + machine_version 门槛）→ 新增消息业务需跨仓发布。与任务「新业务不改 journal」原则存在张力，登记为发布约束，非本次重构范围。
 
 ### 4.3 未确认项（移交 Phase 6 实证或后续）
@@ -322,11 +323,30 @@ auth_did 与设备权威行）。cutover：`c2c:81001:81002` / `c2c:81001:81003`
   会话持续收发正常）→ GAPS G2。次要 harness 缺陷：CLIENT_ACK 未带真实
   did（`did_mismatch` 拒，ACK 闭环证据以第 5 跑为准）；
   `journal_restart.escript` 缺 `-name` 分布参数（场景 B 未执行，已修，
-  第 5 跑补证）。收据见 6.4.1（待回填）。
+  第 5 跑补证）。收据：`receipts/pg30acc-bc-window-receipt.json`。
 
 ### 6.5 场景 A：真实 1800s 连续停库（s2c_pg30.py 引擎 + ws_load 侧车）
 
-（进行中）
+- 首跑（15:35:50Z，imboy=997611d2e）：oracle 仍按旧回执合同判
+  `invalid_receipt`（服务端实际已受理），主动终止、PG 复位；合同迁移见
+  R3-4。
+- 终跑（`window-a-20261214T154155Z` 引擎 + `…T154147Z` 侧车，
+  imboy=18b56791f）：停库实测 1800.178s（1790 采样、最大间隔 1.026s、
+  墙钟无跳变）。删除动作 5/6 accepted；第三波（T+1710）C2C 删除被拒；
+  引擎在会话墙被服务端关闭后以 `ExceptionGroup` 终止，post-restore 段未
+  执行（PG 侧对账后补 6/6）。侧车 1960 次发送 = 1894 ACK + 66 显式拒绝、
+  0 次无应答；墙 = 连接 + 1800s。完整时间线、结果账与判定见
+  ACCEPTANCE §3；数字收据 `receipts/pg30acc-scenario-a-receipt.json`。
+- **根因（受控实验：压缩 TTL / 短停库，运行时环境变量，系统时钟未改）**：
+  授权租约只能在 PG 可读时签发，TTL=1800s 与 Journal 上限相同；会话租约
+  锚在最后一次心跳/attach，C2C 每 peer 租约锚在上一次签发（首发/过期/
+  围栏失配/预热帧）且被同 token 新连接经 L2（`Sid=sha256(token)`）复用；
+  校验无提前量（+110s ok、+120s expired）。排除项：depcache 内存淘汰
+  （5.7–10.5KB / 1024MB）、签名键（`config_ds:env` 即
+  `application:get_env`）、墙钟跳变（1800s 偏差 +11.6ms）、hibernate/GC
+  丢进程字典（微测 200/200）。→ GAPS G10（设计裁决）。
+- 附带：L2 在 PG 停启前后存活；同 token 并发第二连接不淘汰共享条目；
+  改 TTL 后新连接仍复用残留租约（诊断脚本因此加前置校验，R3-7）。
 
 ## Phase 7：修复记录
 
@@ -337,6 +357,10 @@ auth_did 与设备权威行）。cutover：`c2c:81001:81002` / `c2c:81001:81003`
 | R3-1 | **P0★** | 停库窗 VM 重启 → `msg_store_ds:init` 连接暂态崩整树（6.4 第 2 跑实测） | `staging_check/1` 分类：`no_connection` 延后 5s 重探自愈；迁移缺失维持 fail-fast 拒启；重探期缺表只记 fatal 不 crash | be01 新增 deferred-boot 用例；57/57 绿（be01+msg_store_ds_tests+msg_store_sup_tests）；commit 26d34a6e0 |
 | R3-2 | P2 | run-pg.sh 五层陈旧（缺 snapshot/rejoin 表、send_next 旧合同、编译清单缺 4 模块、meck 集缺 current_member_sql/2 与 /4、读者位置未随窗口语义更新） | 全部按产品现合同修复；Expected 两条列表在新 floor=10 下重算不变 | rc=0 五里程碑行全过；commit 997611d2e |
 | R3-3 | P2 | pg30acc 窗口 harness 三缺陷（`$HERE` 未定义/系统 python3 无 websockets/PG_USER 未落 acc.env） | bootstrap+run_window_bc 修复 | 第 2 跑流量真实发射（三角色零错）；commit 997611d2e |
+| R3-4 | P2（harness） | s2c_pg30 oracle 仍按 #281/#283 之前的嵌套 `payload.wal` 回执判受理（场景 A 首跑把已受理判成 `invalid_receipt`） | 分类器与夹具迁到顶层 `journal_event_id/partition_key/s2c_seq + status/reason`；绑定不降、负例新增 | oracle 19/19；场景 A 终跑 5/6 accepted；commit 18b56791f |
+| R3-5 | P2（harness） | 场景 A driver 缺失、窗口门误杀、ws_load 假 did、escript 缺 `-name` | run_window_a.sh + 门/参数修正 | preflight 全绿；commit 8d4b732a4 |
+| R3-6 | P3（harness） | 引擎以裸 `ExceptionGroup` 终止、拒绝回执无原因 | `sender_reply` 记 `reply_status/reason/retryable`、`heartbeat_closed` 关闭码、`probe_incomplete_leaf` | oracle 22/22；commit fe4218cbe |
+| R3-7 | —（诊断） | 租约墙归因工具缺失、两脚本未登记 | 压缩 TTL/L2 存活/同 token 并发三诊断 + 场景 A 只读对账脚本 + INVENTORY 登记 | 仓内版本实跑复现全部现象；commit 96472f4d5 |
 
 归因注：`msg_store_worker_tests` 裸 VM 6 挂（undef via pure_mock_fixture）
 经 stash 基线对照确认=既有轨道不匹配（该套件属 eunit_runner 轨道），

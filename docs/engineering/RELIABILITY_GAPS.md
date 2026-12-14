@@ -43,7 +43,7 @@
   三处发送点切换 journal 事件类型。工作量：中；依赖租据面复核（bot 通道
   已实证同形状可用）。
 
-## G3（P1）：`journal_lease_tenant` 安装器缺口（I-P1-3）
+## G4（P1）：`journal_lease_tenant` 安装器缺口（I-P1-3）
 
 - 全部安装形态（compose/helm/native-shell/源码 example）均不渲染
   `{journal_lease_tenant, {dedicated, …}}`；缺省装完 → cutover/租据/企业路径
@@ -85,3 +85,84 @@ all_durable_s2c_actions / deployment_sha_attestation=NOT_RUN；
 issue_223_release_acceptance=BLOCKED；host_flutter_sqlite 与
 physical_device_ui 未在本车道执行（无 Flutter 候选检出/真机）。
 另有既有车道遗留（见项目记忆）：端上渲染、真机补拉、INT-10/50 在线实证。
+
+场景 A 新增 NOT RUN：引擎 `check_devices`（逐 DID 离线补拉、重复设备 ACK）
+未执行——引擎在租约墙处被服务端关闭（G13），post-restore 段没有运行；PG 侧
+对账已由 `s2c/scenario_a_reconcile.py` 用引擎同名函数补做（6/6 PASS）。
+
+## G10（P1·设计裁决，待属主拍板）：授权租约墙——30 分钟连续停库内必然出现拒绝窗口
+
+- **机制**（代码 + 实测，证据见 `receipts/pg30acc-scenario-a-receipt.json`）：
+  1. WAL-only 面每个动作都要带授权租约（`msg_journal_auth_lease`）。租约只能在
+     PG 可读时签发（签发要读用户/设备/会话/关系/策略权威事实），寿命
+     `journal_lease_ttl_seconds=1800s`；Journal 侧 `imboy_journal_lease` 的
+     `MAX_LEASE_MS=1800000` 是同一上限（窗口更长的 proof 直接非法）。校验同时
+     看墙钟与单调钟（`check_time`），**没有提前量**：探针按真实签发路径签
+     120s 租约，+110s 仍 ok、+120s 即 `expired`。
+  2. **会话租约**（接收、C2G 发送等 session proof 面）锚在最后一次 PG 背书的
+     签发：attach 及每次应用层心跳（`renew_heartbeat`）。停库期心跳无法续签。
+  3. **C2C 每 peer 租约**锚在该 `(token, peer)` 上一次 PG 背书的签发：首次
+     发送、过期后惰性重签、围栏失配清除后重签、或客户端 `journal_c2c_lease`
+     预热帧（`msg_c2c_logic:prepare_journal_lease/3` 无条件重签，Flutter 打开
+     会话时发）；**不随心跳刷新**。L2 节点级缓存按
+     `Sid = sha256(access token)` 作用域，同 token 的新连接直接复用剩余寿命
+     ——重连不刷新墙（压缩诊断：新连接首发后 L2 的 `issued_at` 纹丝不动）。
+- **实测**（场景 A，停库 1800.2s，PG 于 16:12:08.99Z 恢复可达）：
+
+  | 连接 | 锚点 | 墙 | 实测首个被拒 |
+  |---|---|---|---|
+  | 侧车三角色（连接即发预热帧；无应用层心跳） | 15:41:47.9Z | 16:11:47.9Z | 16:11:48.8Z（停库 T+1782.5s，PG 可达前 20.2s） |
+  | 引擎 alice 的 C2C 删除（不发预热帧，复用被杀的首跑在 15:35:52.97Z 签发的旧租约） | 15:35:52.97Z | 16:05:52.97Z | 第三波 T+1710（16:10:36Z 发送） |
+  | 引擎 alice 的会话（attach 15:41:56Z；C2G 删除/心跳） | 15:41:56Z | 16:11:56Z | C2G 第三波仍接受；16:12:06Z 心跳被服务端关闭 **1013 `session_check_unavailable`** |
+
+  - 墙后行为（压缩诊断逐帧实证）：C2C 文本被拒 `S2C/service_unavailable`，
+    C2C 删除被拒 `status=rejected reason=lease_storage_unavailable
+    retryable=true`，每次约 5s（签发读 PG 超时后才拒）；同一 socket 的 C2G
+    删除在其会话租约到期前仍 15ms 接受。
+  - 时间完整性：引擎 1790 个停库采样最大间隔 <3s，墙钟与单调钟 1800s 累计
+    偏差 +11.6ms、无跳变——拒绝不是时钟问题。
+- **结论**：TTL 恰等于要保障的停机时长。即使所有租约都在停库起点签发，PG
+  恢复延迟也保证存在拒绝窗口；而 C2C 每 peer 租约的锚点往往更早，**对某个
+  peer 的 C2C 可能在停库开始后任意时刻失效**（剩余寿命在 (0,1800s] 内分布）。
+  验收目标 (1)「停机 30 分钟内核心聊天持续可靠运行」在当前常量下不可能达成。
+- **可选处置（本车道未实施：跨仓协议常量 + 安全姿态变更，须属主裁决）**：
+  1. **接受并写入 SLO**：WAL-only 连续性保障 =「距最后一次 PG 背书签发
+     ≤1800s」；部署文档明示；客户端对 `lease_storage_unavailable` /
+     `service_unavailable`（retryable）退避重试，1013 后重连。
+  2. **抬高上限并重锚**：`journal_lease_ttl_seconds` ≥ 1800 + 心跳间隔(60s)
+     + 恢复余量（建议 ≥1920s），**同时**抬 Journal `MAX_LEASE_MS`（协议
+     常量，须走版本化机变更、两仓同步）；并让 C2C 每 peer 租约随心跳重锚
+     （或心跳时对活跃 peer 预热），否则 C2C 仍会提前失效。代价：停库期授权
+     陈旧上界从 30 分钟升到约 32 分钟以上（停库期撤销本就无法生效）。
+  3. **停库期滑动续租**：以 Journal 围栏为权威延长仍有效的租约并设硬上限。
+     改动最大、安全模型变化最大。
+- **红线**：不接受任何「跳过租约校验」的运行时开关。
+
+## G11（P3）：非心跳连接的恢复不对称
+
+- 实测：PG 恢复后，C2C 在下一次发送即惰性重签自愈（侧车 alice/bob/carol
+  恢复后分别 104/52/54 次发送被接受）；会话租约只在应用层心跳时续签，从不
+  发心跳的连接其 C2G 持续被拒（侧车 bob 连拒 56 次至运行结束 16:16:46Z，
+  零恢复）。真实客户端 60s 心跳 → 最多一个心跳间隔内自愈，无需人工。
+- 修法方向（未实施）：C2G 发送路径在 session proof 过期且 PG 可读时惰性
+  续签并重试（对齐 C2C 路径）。未实施原因：触及授权路径末段，收益仅限
+  不发心跳的非标准客户端。
+
+## G12（P2·可观测性）：租约墙事件零日志
+
+- 墙路径（`c2c_proof` 失败、`check_lease_authority` 判过期、1013 关闭、
+  `prepare` 失败）除 PG 连接池 `econnrefused` 洪水外没有任何业务日志或
+  指标；lager 在停库期对超过 50 条/秒的日志限速丢弃 → 事后无法从服务端
+  日志归因拒绝原因（本轮只能靠客户端帧 + 受控实验）。
+- 修法：拒绝与关闭路径打结构化日志/计数器（reason、租约年龄、peer 维度，
+  不带 PII），并对 PG 池崩溃日志做限流聚合。
+
+## G13（harness）：引擎在墙处终止，恢复后对账段不执行
+
+- `s2c_pg30.py` 引擎单 socket 贯穿、固定波次 0/900/1710。会话墙一到即
+  `ConnectionClosed` → post-restore 对账段没有运行（本跑由
+  `s2c/scenario_a_reconcile.py` 以引擎同名函数补做 PG 侧对账 6/6；设备侧腿
+  NOT RUN）。只要租约锚点早于停库起点 1710s 以上，第三波就会落在墙后。
+- 本次已补留痕：拒绝帧 `status/reason/retryable` 进 `sender_reply`、
+  `heartbeat_closed` 关闭码、`probe_incomplete_leaf` 叶子异常类型。
+- 建议：把恢复后对账放进 `finally`，墙后重连完成设备侧腿。

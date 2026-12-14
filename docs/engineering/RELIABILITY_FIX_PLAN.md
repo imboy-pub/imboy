@@ -60,6 +60,52 @@
 - 归因澄清（stash 基线对照）：`msg_store_worker_tests` 裸 VM 6 挂（undef via
   pure_mock_fixture）= 既有轨道不匹配（eunit_runner 轨道套件），与本轮无关。
 
+### R3-4（commit `18b56791f`）s2c_pg30 oracle 合同迁移
+
+场景 A 首跑实测：S2C 删除**受理成功**（停库中 WAL-only 路径工作正常）但
+回执被引擎判 `invalid_receipt`——#281/#283 已把回执从 `payload.wal{}` 嵌套
+迁到帧顶层 `journal_event_id/partition_key/s2c_seq + status=accepted/
+rejected+reason`（`msg_journal_s2c_delete:accepted/7` 与 `reject/4` 现行
+合同）。分类器与 oracle 夹具同步迁移：event_id 正则
+`s2cdel:[0-9A-F]{64}`（大写 hex，`binary:encode_hex` 实证）、partition
+绑定、seq>0、`target_msg_id`/`to` 绑定全保留；`status=rejected` 族为
+explicit refusal。断言强度不降（新增 target/status 缺失负例）。
+oracle 19/19 绿。
+
+### R3-5（commit `8d4b732a4`）pg30acc 场景 A driver 与窗口门
+
+run_window_a.sh（场景 A 编排+REPO_ROOT 层级修正）、window 门改为
+listener 有响应即 boot 成功（停库窗 cache_sync=recovering → readyz=503
+是如实状态）、ws_load 补 `--did`、journal_restart.escript 补 `-name`。
+窗口 5 实证：ACK 闭环全程闭合、场景 B WAL 重放执行成功。
+
+### R3-6（commit `fe4218cbe`）s2c 引擎留痕：拒绝原因、关闭码、叶子异常
+
+场景 A 终跑的引擎以裸 `ExceptionGroup` 终止，拒绝回执不带原因，墙的归因
+只能靠客户端帧与时序推定。只加证据、不动判据：`sender_reply` 增
+`reply_status / reply_reason / reply_retryable`；`heartbeat_until` 在服务端
+关闭时记 `heartbeat_closed{code, reason}`；`main` 对 ExceptionGroup 逐叶
+记录 `probe_incomplete_leaf{error}`（只记类型名、不记消息，避免凭据外泄）。
+oracle 单测 19 → 22（新增 3 例），全绿。
+
+### R3-7（commit `96472f4d5`）租约墙机制诊断与场景 A 对账脚本（非产品代码）
+
+- `pg30acc/lease_wall_rpc.escript`：节点 RPC 辅助（读/设 TTL 环境、按
+  token 哈希读 L2 租约时间字段、缓存占用），不打印 token 与签名。
+- `pg30acc/lease_wall_diag.py`：压缩 TTL（运行时环境变量，不动系统时钟）
+  复现「同 token 新连接复用旧租约 → C2C 被拒而同 socket 的 C2G 仍接受 →
+  心跳被关 1013 → 恢复后惰性重签」。**先发预热帧并校验租约寿命**：实测
+  发现改 TTL 后新连接仍会复用此前实验残留的 1800s 租约（TTL 只在下一次
+  签发生效），不设前置校验会产出「看似通过」的腿。
+- `l2_survival_diag.py` / `shared_token_diag.py`：L2 在 PG 停启前后是否
+  存活、同 token 并发第二连接是否淘汰共享条目——两项对照均「不」。
+- `s2c/scenario_a_reconcile.py`：用引擎同名函数对已结束/中断的引擎跑做
+  只读 PG 对账（本跑 6/6 PASS）。
+- `run_lease_wall_diag.sh` 编排 + INVENTORY 登记；同时补登此前漏登的
+  `mint_token.escript` 与 `run_window_a.sh`（`check_scripts_registry.py`
+  在补登前报 2 个未登记资产）。
+- 诊断只解释机制，不替代真实 1800s 停库证据。
+
 ## 2. 计划中修复（需属主拍板或另立卡，未实施）
 
 | # | 级别 | 缺口 | 最小修法（已设计，未实施） |
@@ -70,9 +116,16 @@
 | I-P1-4 | P1 | `sys.config.example:224` 幽灵 `cluster_nodes` → cache_sync 永卡 recovering → readyz 永 503 | example 改注释化或空表；启动校验非空即要求可达 |
 | I-P2-3 | P2 | disk_guard 全形态零接线零默认 | 渲染 `disk_guard_enabled=true` + `disk_max_bytes/min_free_bytes` 显式预算（缺预算 fail-closed 拒启是现行为，勿绕）；readiness 聚合 `imboy_journal_disk_guard:status/0` |
 | I-P2-5 | P2 | 蓝绿 sys.pro.config 反向覆盖无 journal 段漂移校验 | 构建期校验 journal data_dir 绝对路径存在且非容器临时层 |
+| G10 租约墙 | **P1（设计裁决）** | 授权租约只能在 PG 可读时签发，TTL=1800s 且 Journal 上限同为 1800000ms；连续停库 30 分钟必现拒绝窗口（ACCEPTANCE §3、GAPS G10） | 三选项见 GAPS G10：接受并写入 SLO / 抬高上限并让 C2C 每 peer 租约随心跳重锚（两仓协议常量）/ 停库期滑动续租。不做任何跳过租约校验的开关 |
+| G11 | P3 | 不发应用层心跳的连接在 PG 恢复后会话租约不续签，C2G 持续被拒（真实客户端 60s 心跳不受影响） | C2G 发送路径在 session proof 过期且 PG 可读时惰性续签并重试（对齐 C2C） |
+| G12 | P2 | 租约墙事件零日志零指标，停库期被 PG 连接池日志洪水淹没，事后无法从服务端归因 | 拒绝与关闭路径打结构化日志/计数器（reason、租约年龄，不带 PII）；连接池崩溃日志限流聚合 |
+| G13 | P2（harness） | s2c_pg30 引擎在会话墙被关闭后 post-restore 段不执行（留痕已补于 R3-6） | 恢复后对账放进 `finally`，墙后重连完成设备侧腿 |
 
 ## 3. 明确不改（有意决策，防回归误判）
 
+- **租约常量不改**：`journal_lease_ttl_seconds` 与 Journal `MAX_LEASE_MS`
+  保持 1800 / 1800000，不引入任何跳过租约校验的开关。抬高上限或停库期
+  滑动续租是安全姿态与跨仓协议常量的变更，交属主裁决（GAPS G10）。
 - journal 仓本轮零改动（`44816b9e` 原样）——Phase 2 审计未发现其核心路径
   （Ra append/checkpoint/lease verify/capacity）需修缺陷；E2EE room-key 属
   端到端协议层，单改 journal 不成立（见 GAPS）。

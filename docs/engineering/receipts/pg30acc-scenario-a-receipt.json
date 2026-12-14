@@ -1,0 +1,570 @@
+{
+  "receipt": "pg30acc-scenario-a",
+  "generated_utc": "2026-12-14T18:59:33Z",
+  "candidates": {
+    "BACKEND_SHA": "18b56791f24c7b2d5c76ab103a510c612be706ef",
+    "JOURNAL_SHA": "44816b9e9b0f1886c710bb12e015f108813d6893",
+    "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+  },
+  "stack": {
+    "pg_container": "imboy-rel30-acc-pg18",
+    "pg_container_id": "dca4e84c71d2ce457d9ab5ffd255c6a9e32f8e5f20a5be23618d93fbf28ace38",
+    "http_port": 19381,
+    "journal_lease_ttl_seconds": 1800,
+    "journal_max_lease_ms": 1800000
+  },
+  "engine": {
+    "evidence": "window-a-20261214T154155Z/engine.jsonl (copy: window-a-final/engine.log)",
+    "engine_start_utc": "2026-12-14T15:41:56.097Z",
+    "candidates": {
+      "BACKEND_SHA": "18b56791f24c7b2d5c76ab103a510c612be706ef",
+      "JOURNAL_SHA": "44816b9e9b0f1886c710bb12e015f108813d6893",
+      "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    },
+    "fixture_bound_to_pg_utc": "2026-12-14T15:42:06.055Z",
+    "pg_first_no_response_utc": "2026-12-14T15:42:06.242Z",
+    "pg_last_no_response_utc": "2026-12-14T16:12:06.429Z",
+    "outage_measured_seconds": 1800.178,
+    "pg_no_response_samples": 1790,
+    "max_sampling_gap_s": 1.026,
+    "wall_vs_monotonic_skew_ms_over_outage": 11.6,
+    "wall_clock_steps_over_0_5s": 0,
+    "pg_recovered_utc": "2026-12-14T16:12:08.988Z",
+    "sender_replies": [
+      {
+        "utc": "2026-12-14T15:42:06.245Z",
+        "since_outage_start_s": 0.003,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "outage",
+        "operation": "023db6af617d4121aba02fa56522c57c",
+        "target": "49a0a5220dcc4ca7b4b1a5695993bf50",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:DD4533B809BFDAB98EF91683A3598BFA6612D3BF878CA18826929F0A68AC2A38",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:42:06.247Z",
+        "since_outage_start_s": 0.005,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "operation": "023db6af617d4121aba02fa56522c57c",
+        "target": "49a0a5220dcc4ca7b4b1a5695993bf50",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:DD4533B809BFDAB98EF91683A3598BFA6612D3BF878CA18826929F0A68AC2A38",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:42:06.250Z",
+        "since_outage_start_s": 0.007,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "outage",
+        "operation": "58c30675c56f43169f473e3e326cf744",
+        "target": "6edc2af2958e47a6a50c0a51eab66613",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:06D10F370A325FE160DC7329E4D7D5E1CF5AD26AC97C0D08EE251259779C0F5B",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:42:06.251Z",
+        "since_outage_start_s": 0.009,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "operation": "58c30675c56f43169f473e3e326cf744",
+        "target": "6edc2af2958e47a6a50c0a51eab66613",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:06D10F370A325FE160DC7329E4D7D5E1CF5AD26AC97C0D08EE251259779C0F5B",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.253Z",
+        "since_outage_start_s": 901.01,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "outage",
+        "operation": "fecd9587e0174dcaaf2ef8bc43e56642",
+        "target": "23bd960e256c4f4e8f57deaea44f7271",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:FA358050BA7CFFB64EC7E233B2195E68122073C6B1E8858E31FD3B3DC2AE244E",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.259Z",
+        "since_outage_start_s": 901.017,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "operation": "fecd9587e0174dcaaf2ef8bc43e56642",
+        "target": "23bd960e256c4f4e8f57deaea44f7271",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:FA358050BA7CFFB64EC7E233B2195E68122073C6B1E8858E31FD3B3DC2AE244E",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.269Z",
+        "since_outage_start_s": 901.027,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "outage",
+        "operation": "cf0f55a475284d5ab3a051ad924b61a1",
+        "target": "2c1b5b4aecd1490e913e82363cc4e326",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:20F5ED17E3B8F29C2D04C50F969EF9DF3AAACC110F1BADCCCB2E6868155C15EA",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.276Z",
+        "since_outage_start_s": 901.034,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "operation": "cf0f55a475284d5ab3a051ad924b61a1",
+        "target": "2c1b5b4aecd1490e913e82363cc4e326",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:20F5ED17E3B8F29C2D04C50F969EF9DF3AAACC110F1BADCCCB2E6868155C15EA",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T16:10:42.257Z",
+        "since_outage_start_s": 1716.015,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "outage",
+        "operation": "8a7be942d39f41a48e20d5c1656f17fd",
+        "target": "75e2e0e881e146e286c653353ca4eb89",
+        "outcome": "refused",
+        "wal": null
+      },
+      {
+        "utc": "2026-12-14T16:10:47.266Z",
+        "since_outage_start_s": 1721.024,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "operation": "8a7be942d39f41a48e20d5c1656f17fd",
+        "target": "75e2e0e881e146e286c653353ca4eb89",
+        "outcome": "refused",
+        "wal": null
+      },
+      {
+        "utc": "2026-12-14T16:10:47.280Z",
+        "since_outage_start_s": 1721.038,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "outage",
+        "operation": "c1c2269b209c4bed8740fa05774cffa4",
+        "target": "e3938680c43845ca9a761388423d0c50",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:4A811A6B4324F5258D0064F8ED940CA9E9E2DEFDD5839FC5EB193020F996B73F",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 4
+        }
+      },
+      {
+        "utc": "2026-12-14T16:10:47.284Z",
+        "since_outage_start_s": 1721.042,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "operation": "c1c2269b209c4bed8740fa05774cffa4",
+        "target": "e3938680c43845ca9a761388423d0c50",
+        "outcome": "accepted",
+        "wal": {
+          "event_id": "s2cdel:4A811A6B4324F5258D0064F8ED940CA9E9E2DEFDD5839FC5EB193020F996B73F",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 4
+        }
+      }
+    ],
+    "delete_attempts": 6,
+    "accepted": 5,
+    "refused": 1,
+    "idempotent_replays_same_receipt": true,
+    "engine_end": {
+      "event": "probe_incomplete",
+      "error": "ExceptionGroup",
+      "detail": "see preceding stage receipts",
+      "utc": "2026-12-14T16:12:08.989Z"
+    },
+    "engine_end_attribution": "derived from code and timing, leaf not logged by 18b56791f: heartbeat_until pings at start+1800 (16:12:06.24Z) after the engine socket's session lease wall (attach 15:41:56Z + 1800s); server heartbeat_reply closes 1013 session_check_unavailable -> ConnectionClosedError; same close reproduced by lease-wall-compressed-20261214T185609Z and lease-wall-diag-20261214T184330Z",
+    "c2c_wave3_refusal_attribution": "engine sends no journal_c2c_lease prep frame, so its first C2C goes through lookup and reuses the L2 lease (Sid=sha256(token)) issued by the aborted first run at 15:35:52.97Z -> wall 16:05:52.97Z, between wave 2 (15:57:07Z accepted) and wave 3 (16:10:36Z refused); the socket's own session lease (issued at attach 15:41:56Z) stays valid until 16:11:56Z, so C2G wave 3 is accepted; mechanism reproduced by lease-wall-compressed-20261214T185609Z and lease-wall-diag-20261214T184330Z"
+  },
+  "sidecar": {
+    "evidence": "window-a-20261214T154147Z/sidecar.jsonl (copy: window-a-final/sidecar.log)",
+    "roles": {
+      "alice": {
+        "uid": "81001",
+        "did": "88021"
+      },
+      "bob": {
+        "uid": "81002",
+        "did": "88022"
+      },
+      "carol": {
+        "uid": "81003",
+        "did": "88023"
+      }
+    },
+    "connected_utc": "2026-12-14T15:41:47.890Z",
+    "interval_s": 5,
+    "app_level_heartbeat": false,
+    "reconnects": 0,
+    "session_and_c2c_lease_wall": "connect (prep frame journal_c2c_lease forces a fresh C2C lease) + 1800s = 16:11:47.9Z",
+    "per_role": {
+      "alice": {
+        "C2C": {
+          "sent_total": 778,
+          "acked_total": 774,
+          "refused_total": 4,
+          "sends_without_ack_or_refusal": 0,
+          "acked_before_outage": 8,
+          "acked_during_outage": 662,
+          "refused_during_outage": 4,
+          "last_ack_before_wall_utc": "2026-12-14T16:11:43.578Z",
+          "first_refused_send_utc": "2026-12-14T16:11:48.769Z",
+          "first_refusal_answer_utc": "2026-12-14T16:11:53.783Z",
+          "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:08.792Z",
+          "first_unacked_send_since_connect_s": 1800.879,
+          "first_ack_after_pg_recovered_utc": "2026-12-14T16:12:10.413Z",
+          "acked_after_recovery": 104,
+          "refused_after_recovery": 0,
+          "last_refusal_answer_utc": "2026-12-14T16:12:08.792Z"
+        },
+        "C2G": {
+          "sent_total": 0,
+          "acked_total": 0,
+          "refused_total": 0,
+          "sends_without_ack_or_refusal": 0,
+          "acked_before_outage": 0,
+          "acked_during_outage": 0,
+          "refused_during_outage": 0,
+          "last_ack_before_wall_utc": null,
+          "first_refused_send_utc": null,
+          "first_refusal_answer_utc": null,
+          "last_refusal_answer_during_outage_utc": null,
+          "first_unacked_send_since_connect_s": null,
+          "first_ack_after_pg_recovered_utc": null,
+          "acked_after_recovery": 0,
+          "refused_after_recovery": 0,
+          "last_refusal_answer_utc": null
+        }
+      },
+      "bob": {
+        "C2C": {
+          "sent_total": 389,
+          "acked_total": 386,
+          "refused_total": 3,
+          "sends_without_ack_or_refusal": 0,
+          "acked_before_outage": 4,
+          "acked_during_outage": 330,
+          "refused_during_outage": 3,
+          "last_ack_before_wall_utc": "2026-12-14T16:11:43.377Z",
+          "first_refused_send_utc": "2026-12-14T16:11:48.770Z",
+          "first_refusal_answer_utc": "2026-12-14T16:11:53.783Z",
+          "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:04.600Z",
+          "first_unacked_send_since_connect_s": 1800.88,
+          "first_ack_after_pg_recovered_utc": "2026-12-14T16:12:10.413Z",
+          "acked_after_recovery": 52,
+          "refused_after_recovery": 0,
+          "last_refusal_answer_utc": "2026-12-14T16:12:04.600Z"
+        },
+        "C2G": {
+          "sent_total": 389,
+          "acked_total": 333,
+          "refused_total": 56,
+          "sends_without_ack_or_refusal": 0,
+          "acked_before_outage": 4,
+          "acked_during_outage": 329,
+          "refused_during_outage": 4,
+          "last_ack_before_wall_utc": "2026-12-14T16:11:43.580Z",
+          "first_refused_send_utc": "2026-12-14T16:11:48.974Z",
+          "first_refusal_answer_utc": "2026-12-14T16:11:53.785Z",
+          "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:08.855Z",
+          "first_unacked_send_since_connect_s": 1801.084,
+          "first_ack_after_pg_recovered_utc": null,
+          "acked_after_recovery": 0,
+          "refused_after_recovery": 52,
+          "last_refusal_answer_utc": "2026-12-14T16:16:46.393Z"
+        }
+      },
+      "carol": {
+        "C2C": {
+          "sent_total": 404,
+          "acked_total": 401,
+          "refused_total": 3,
+          "sends_without_ack_or_refusal": 0,
+          "acked_before_outage": 4,
+          "acked_during_outage": 343,
+          "refused_during_outage": 3,
+          "last_ack_before_wall_utc": "2026-12-14T16:11:43.525Z",
+          "first_refused_send_utc": "2026-12-14T16:11:48.715Z",
+          "first_refusal_answer_utc": "2026-12-14T16:11:53.732Z",
+          "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:04.139Z",
+          "first_unacked_send_since_connect_s": 1800.825,
+          "first_ack_after_pg_recovered_utc": "2026-12-14T16:12:09.549Z",
+          "acked_after_recovery": 54,
+          "refused_after_recovery": 0,
+          "last_refusal_answer_utc": "2026-12-14T16:12:04.139Z"
+        },
+        "C2G": {
+          "sent_total": 0,
+          "acked_total": 0,
+          "refused_total": 0,
+          "sends_without_ack_or_refusal": 0,
+          "acked_before_outage": 0,
+          "acked_during_outage": 0,
+          "refused_during_outage": 0,
+          "last_ack_before_wall_utc": null,
+          "first_refused_send_utc": null,
+          "first_refusal_answer_utc": null,
+          "last_refusal_answer_during_outage_utc": null,
+          "first_unacked_send_since_connect_s": null,
+          "first_ack_after_pg_recovered_utc": null,
+          "acked_after_recovery": 0,
+          "refused_after_recovery": 0,
+          "last_refusal_answer_utc": null
+        }
+      }
+    },
+    "s2c_delete_notifications_during_run": {
+      "C2C_DEL_EVERYONE": {
+        "frames": 8,
+        "distinct_event_ids": 2
+      },
+      "C2G_DEL_EVERYONE": {
+        "frames": 18,
+        "distinct_event_ids": 3
+      }
+    }
+  },
+  "reconcile": {
+    "evidence": "window-a-final/reconcile.jsonl",
+    "method": "s2c/scenario_a_reconcile.py reusing s2c_pg30.py engine functions (targets_exist, projection_rows, source_position, projected, compare_attempts); read-only PG",
+    "verdicts": [
+      [
+        "023db6af617d4121aba02fa56522c57c",
+        "PASS"
+      ],
+      [
+        "58c30675c56f43169f473e3e326cf744",
+        "PASS"
+      ],
+      [
+        "fecd9587e0174dcaaf2ef8bc43e56642",
+        "PASS"
+      ],
+      [
+        "cf0f55a475284d5ab3a051ad924b61a1",
+        "PASS"
+      ],
+      [
+        "8a7be942d39f41a48e20d5c1656f17fd",
+        "PASS"
+      ],
+      [
+        "c1c2269b209c4bed8740fa05774cffa4",
+        "PASS"
+      ]
+    ],
+    "failures": 0,
+    "delete_projection": [
+      {
+        "action": "C2C_DEL_EVERYONE",
+        "target": "49a0a5220dcc4ca7b4b1a5695993bf50",
+        "event_id": "s2cdel:DD4533B809BFDAB98EF91683A3598BFA6612D3BF878CA18826929F0A68AC2A38",
+        "original_conv_seq": 659,
+        "hidden_for_uid": 0,
+        "pg_checkpoint": 3,
+        "wal_seq": 2,
+        "source_position": [
+          1,
+          659,
+          1443
+        ],
+        "original_present": false,
+        "projected": true
+      },
+      {
+        "action": "C2G_DEL_EVERYONE",
+        "target": "6edc2af2958e47a6a50c0a51eab66613",
+        "event_id": "s2cdel:06D10F370A325FE160DC7329E4D7D5E1CF5AD26AC97C0D08EE251259779C0F5B",
+        "original_conv_seq": 331,
+        "hidden_for_uid": 0,
+        "pg_checkpoint": 5,
+        "wal_seq": 2,
+        "source_position": [
+          1,
+          331,
+          666
+        ],
+        "original_present": false,
+        "projected": true
+      },
+      {
+        "action": "C2C_DEL_EVERYONE",
+        "target": "23bd960e256c4f4e8f57deaea44f7271",
+        "event_id": "s2cdel:FA358050BA7CFFB64EC7E233B2195E68122073C6B1E8858E31FD3B3DC2AE244E",
+        "original_conv_seq": 660,
+        "hidden_for_uid": 0,
+        "pg_checkpoint": 3,
+        "wal_seq": 3,
+        "source_position": [
+          1,
+          660,
+          1443
+        ],
+        "original_present": false,
+        "projected": true
+      },
+      {
+        "action": "C2G_DEL_EVERYONE",
+        "target": "2c1b5b4aecd1490e913e82363cc4e326",
+        "event_id": "s2cdel:20F5ED17E3B8F29C2D04C50F969EF9DF3AAACC110F1BADCCCB2E6868155C15EA",
+        "original_conv_seq": 332,
+        "hidden_for_uid": 0,
+        "pg_checkpoint": 5,
+        "wal_seq": 3,
+        "source_position": [
+          1,
+          332,
+          666
+        ],
+        "original_present": false,
+        "projected": true
+      },
+      {
+        "action": "C2G_DEL_EVERYONE",
+        "target": "e3938680c43845ca9a761388423d0c50",
+        "event_id": "s2cdel:4A811A6B4324F5258D0064F8ED940CA9E9E2DEFDD5839FC5EB193020F996B73F",
+        "original_conv_seq": 333,
+        "hidden_for_uid": 0,
+        "pg_checkpoint": 5,
+        "wal_seq": 4,
+        "source_position": [
+          1,
+          333,
+          666
+        ],
+        "original_present": false,
+        "projected": true
+      }
+    ],
+    "refusal_left_no_tombstone": [
+      {
+        "action": "C2C_DEL_EVERYONE",
+        "target": "75e2e0e881e146e286c653353ca4eb89",
+        "original_present": true,
+        "projection_rows": [],
+        "ok": true
+      }
+    ],
+    "not_run": "engine check_devices (per-DID offline pull and repeated device ACK) did not run: the engine stopped at the lease wall"
+  },
+  "lease_wall_mechanism": {
+    "summary": "Authorization leases can only be issued or renewed while PostgreSQL is readable; TTL equals the outage the target requires, so every connection meets its lease wall before PostgreSQL returns.",
+    "constants": {
+      "journal_lease_ttl_seconds": 1800,
+      "imboy_journal_max_lease_ms": 1800000
+    },
+    "anchors": {
+      "session_lease": "last PG-backed issuance: attach, then every application-level heartbeat (msg_journal_ws_session:renew_heartbeat/1)",
+      "c2c_per_peer_lease": "last PG-backed issuance for this (token, peer): first send, lazy re-issue after expiry, re-issue after a fence mismatch, or a journal_c2c_lease prep frame (msg_c2c_logic:prepare_journal_lease/3 issues unconditionally); never refreshed by heartbeats",
+      "l2_scope": "node cache keyed by Sid = sha256(access token) and peer (src/ds/websocket_ds.erl:197, src/ds/msg_journal_c2c_lease_cache.erl node_key/2); a connection using the same token reuses the remaining lifetime, so a reconnect does not move the wall"
+    },
+    "verify_time_check": {
+      "evidence": "lease-wall-probe/lease-time-probe.log",
+      "method": "escript RPC: issue session and c2c leases through the real issue path with TTL=120, sample verify every 10s",
+      "result": "+110s ok for both, +120s expired for both (no early expiry)"
+    },
+    "experiments": {
+      "compressed_ttl_120": {
+        "script": "pg30acc/lease_wall_diag.py via run_lease_wall_diag.sh compressed 120",
+        "evidence": [
+          "lease-wall-compressed-20261214T185609Z",
+          "lease-wall-compressed-20261214T185609Z and lease-wall-diag-20261214T184330Z (pre-repo copy, first C2C send issued the lease)"
+        ],
+        "system_clock_modified": false,
+        "ttl_override": "runtime application:set_env on the isolated node, restored to 1800 afterwards",
+        "facts": [
+          "prep frame at t=0.03s issues a lease with lifetime 120.0s",
+          "same-token connection B attached at t=40.0s: first C2C accepted, L2 issued_at unchanged (reuse)",
+          "PG stopped at t=50.3s",
+          "t=135s C2C text refused after 5004ms: S2C/service_unavailable",
+          "t=140s C2C delete rejected after 5004ms: status=rejected reason=lease_storage_unavailable retryable=true",
+          "t=140s C2G delete on the same socket accepted in 6ms (session lease valid until t=160s)",
+          "t=169s heartbeat: server close 1013 session_check_unavailable",
+          "PG recovered: new same-token connection accepted in 13ms, L2 re-issued (lifetime 120.0s)"
+        ]
+      },
+      "l2_survival": {
+        "script": "pg30acc/l2_survival_diag.py",
+        "evidence": [
+          "lease-wall-survival-20261214T185216Z",
+          "l2-survival-20261214T184625Z (pre-repo copy)"
+        ],
+        "facts": [
+          "both peer entries present before the outage, 10s into it, after recovery and 20s later, issued_at unchanged",
+          "a later same-token connection reused both entries (issued_at unchanged)"
+        ]
+      },
+      "shared_token": {
+        "script": "pg30acc/shared_token_diag.py",
+        "evidence": [
+          "lease-wall-shared-20261214T185251Z",
+          "shared-token-20261214T184939Z (pre-repo copy)"
+        ],
+        "facts": [
+          "a concurrent second connection on the same token reuses the entry and both connections keep working",
+          "an abrupt disconnect of the second connection does not evict the entry",
+          "a later same-token connection reuses the entry issued minutes earlier"
+        ]
+      },
+      "stale_lease_observation": {
+        "evidence": "lease-wall-compressed-20261214T185259Z",
+        "facts": [
+          "with TTL set to 120 a new connection's first C2C send still reused a 1800s lease issued 43s earlier by another run (lifetime_s=1800.0, remaining 1756.9s); a TTL change only takes effect at the next issuance",
+          "this is why the committed diagnostic sends a prep frame first and checks the lease lifetime before running the outage legs"
+        ]
+      },
+      "wall_clock_integrity": {
+        "engine_wall_vs_monotonic_skew_ms_over_1800s": 11.6,
+        "steps_over_0_5s": 0
+      },
+      "excluded": [
+        "depcache memory eviction: data table 5.7-10.5KB against a 1024MB limit",
+        "signing key: config_ds:env is application:get_env (in-memory, stable)",
+        "wall-clock step: none during the outage",
+        "hibernate or GC dropping the process-dict lease: micro-test 200/200 intact"
+      ]
+    },
+    "real_run_attribution": {
+      "sidecar": "connect at 15:41:47.89Z sends journal_c2c_lease prep frames, so both its session lease and its C2C leases are anchored at connect: wall 16:11:47.89Z, first refused send 16:11:48.7Z",
+      "engine": "no prep frame: its first C2C went through lookup and reused the L2 lease issued by the aborted first run (same token) at 15:35:52.97Z, wall about 16:05:52.97Z, between wave 2 (accepted) and wave 3 (refused); its own session lease was issued at attach 15:41:56Z, so C2G wave 3 was still accepted and the heartbeat at start+1800 hit the session wall",
+      "caveat": "the engine's lease instance itself was evicted at the refusal and cannot be inspected afterwards; the attribution rests on the timeline plus the reproduced mechanism"
+    }
+  },
+  "verdict": {
+    "scenario_a_target1_core_chat_continuous_for_1800s": "FAIL",
+    "scenario_a_targets_2_4_wal_only_zero_loss_zero_dup": "PASS",
+    "scenario_a_target5_backfill_after_recovery": "PASS (PG side); device-side leg NOT RUN",
+    "scenario_a_target6_no_manual_switch": "PASS for operation; continuity fails at the lease wall",
+    "overall": "NO"
+  },
+  "evidence_root": "/private/tmp/imboy-rel30-acc/evidence/"
+}
