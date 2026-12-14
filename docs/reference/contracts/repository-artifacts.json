@@ -349,6 +349,12 @@
       "sha256": "3f874dc9e871b9c76b0c54d71b7675b83da77449a105f93c0cceab0d86d20384",
       "source_contract": "docs/retro/payments-channel/gap-register.md",
       "purpose": "Payments amount-unit unification design draft (G-C09); implementation separately chartered"
+    },
+    {
+      "path": "docs/engineering/RELIABILITY_FIX_PLAN.md",
+      "sha256": "629e9db6baec5a969af0a86af6a15899b93ab63732e38b5f9bdd8062fca66112",
+      "source_contract": "docs/engineering/RELIABILITY_ACCEPTANCE.md",
+      "purpose": "PG30 WAL-only reliability fix plan deliverable mandated by the task book (R3 fixes, G10 closure, remaining gaps); not an AI execution prompt"
     }
   ]
 }
