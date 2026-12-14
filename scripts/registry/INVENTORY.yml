@@ -8,7 +8,7 @@
 #         disposition(keep|move|merge|archive|delete) / purpose / evidence / notes.
 # Guard: scripts/check_scripts_registry.py validates coverage, root allowlist,
 #        archive isolation and active documentation/flow references.
-# Stats: total=474 optional=44 core=123 archived=48 acceptance=259 | disposition keep=426 archive=48
+# Stats: total=477 optional=44 core=126 archived=48 acceptance=259 | disposition keep=429 archive=48
 
 - path: bench
   category: optional
@@ -417,6 +417,12 @@
   disposition: keep
   purpose: "第三方数据清单校验"
   evidence: "quality.yml:406"
+
+- path: scripts/checks/compliance/check_license_policy.py
+  category: core
+  disposition: keep
+  purpose: "NEW-11 许可证政策校验与归类裁决（policy/evaluate，唯一归类权威）"
+  evidence: "docs/reference/engineering/license-policy.yml; quality.yml license-policy job"
 
 - path: scripts/checks/contracts/check_rest_contract_coverage.sh
   category: core
@@ -2934,6 +2940,17 @@
   disposition: keep
   purpose: "NEW-09 old/new 成对夹具、消费端候选与收据 fail-closed 回归"
   evidence: ".github/workflows/contract-gate.yml"
+- path: test/scripts/imboy/test_check_license_policy.py
+  category: core
+  disposition: keep
+  purpose: "NEW-11 许可证政策归类语义 fail-closed 回归（OR/AND/WITH/unknown/例外）"
+  evidence: ".github/workflows/quality.yml license-policy job"
+
+- path: test/scripts/imboy/license_inventory_tsv_test.sh
+  category: core
+  disposition: keep
+  purpose: "license_inventory.sh --tsv 列契约与 Makefile scope 判定回归（沙箱仓）"
+  evidence: ".github/workflows/quality.yml license-policy job"
 
 - path: test/scripts/imboy/verify_community_images_test.sh
   category: acceptance
