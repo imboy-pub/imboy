@@ -93,6 +93,9 @@ put:
   summary: 向企业群添加成员（幂等）
   description: |
     成员须为本组织已映射用户；已在群（active）计入 already_member，不重复开世代。
+    成员若尚未加入工作区且为本组织 active Human，则在同一事务自动补齐
+    workspace_member(role=member, status=active)（T05；跨企/guest/removed/非 Human
+    整批拒绝零残留）；回执 backfilled_workspace_members 为本次补齐数量。
     群 owner 不可被移除（owner invariant 由 INT-06 强制）。
   security:
     - ibIntHmacCredential: []
@@ -139,6 +142,7 @@ put:
               member_count: { type: integer }
               added: { type: integer, description: 本次新开世代数 }
               already_member: { type: integer, description: 已在群的数量 }
+              backfilled_workspace_members: { type: integer, description: 本次同事务自动补齐为工作区成员（active member）的数量（T05：未加入工作区的本企业 active Human 自动补齐） }
       headers:
         Idempotent-Replayed:
           description: 重放首次已提交的 HTTP 状态与正文时为 true；首次响应不带此头。

@@ -88,6 +88,16 @@ setup_conn() ->
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
     {AppA, AppB} = app_ids(C),
+    %% T05：admit_batch_tx 内经 workspace_guard:ensure_writable_tx 走
+    %% autocommit 归属解析（elib_pg:one → query_ro seam）；本套件直连
+    %% marker 连接、eunit VM 无 app PG 池（BE06 d01 同款）——套件级 mock
+    %% resolver 恒等返回 {workspace, WsId} → {ok, WsId}（守卫的归档判定与
+    %% 行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
     State#{
         conn => C,
         app_a => AppA,
@@ -95,6 +105,7 @@ setup_conn() ->
     }.
 
 close_conn(State) ->
+    catch meck:unload(workspace_resolver),
     inttest_marker_db:release(State),
     ok.
 
@@ -689,15 +700,23 @@ group_create_unmapped(C, CtxA) ->
     ok.
 
 group_create_non_ws_member(C, CtxA) ->
-    %% H_A3 映射存在但只在 WS_A2，不是 WS_A1 成员 → invalid_request
-    ?assertMatch(
-        {error, {<<"invalid_request">>, {not_workspace_members, [?EXT_A3]}}},
+    %% T05（合同 v1.4，AC-G1-1）：H_A3 是本 org active 成员、只在 WS_A2 ——
+    %% 不再拒 not_workspace_members：建群同事务自动补齐 WS_A1 的
+    %% workspace_member(role=member,status=active) 并创建成功。
+    {ok, #{<<"group_id">> := Gid}} =
         enterprise_group_logic:create_group_tx(C, CtxA, #{
             workspace_id => ?WS_A1,
             title => <<"t">>,
             members => [?EXT_A1, ?EXT_A3]
-        })
+        }),
+    ?assert(is_integer(Gid) andalso Gid > 0),
+    Backfilled = one(
+        C,
+        <<"SELECT role, status FROM workspace_member WHERE workspace_id = $1 AND user_id = $2">>,
+        [?WS_A1, ?H_A3]
     ),
+    ?assertEqual(<<"member">>, maps:get(<<"role">>, Backfilled)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Backfilled)),
     ok.
 
 group_create_cross_org_ws(C, CtxA) ->
@@ -845,11 +864,24 @@ group_add_unmapped(C, CtxA) ->
     ok.
 
 group_add_non_ws_member(C, CtxA) ->
+    %% T05（合同 v1.4）：INT-05 加人同事务补齐工作区成员，回执带
+    %% backfilled_workspace_members（自动补齐成功而非拒绝）。
     {ok, #{<<"group_id">> := Gid}} = create_a1_only(C, CtxA),
     ?assertMatch(
-        {error, {<<"invalid_request">>, {not_workspace_members, [?EXT_A3]}}},
+        {ok, #{
+            <<"added">> := 1,
+            <<"already_member">> := 0,
+            <<"backfilled_workspace_members">> := 1
+        }},
         enterprise_group_logic:add_members_tx(C, CtxA, Gid, [?EXT_A3])
     ),
+    Backfilled = one(
+        C,
+        <<"SELECT role, status FROM workspace_member WHERE workspace_id = $1 AND user_id = $2">>,
+        [?WS_A1, ?H_A3]
+    ),
+    ?assertEqual(<<"member">>, maps:get(<<"role">>, Backfilled)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Backfilled)),
     ok.
 
 group_add_cross_org(C, CtxA, CtxB) ->

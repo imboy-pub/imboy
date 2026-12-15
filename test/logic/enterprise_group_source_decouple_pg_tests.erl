@@ -78,6 +78,15 @@ setup() ->
         Key when is_list(Key), Key =/= [] -> ok;
         _ -> application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32))
     end,
+    %% T05：admit_batch_tx 经 workspace_guard:ensure_writable_tx 走 autocommit
+    %% 归属解析（elib_pg:one → query_ro seam）；本套件直连 marker 连接、eunit
+    %% VM 无 app PG 池（BE06 d01 同款）——套件级 mock resolver 恒等返回
+    %% {workspace, WsId} → {ok, WsId}（归档判定与行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
     State =
         inttest_marker_db:provision(#{
             env_prefix => ?PREFIX,
@@ -99,6 +108,7 @@ setup() ->
     end.
 
 cleanup(State) ->
+    catch meck:unload(workspace_resolver),
     application:unset_env(imboy, ?CURSOR_KEY_CFG),
     inttest_marker_db:release(State),
     ok.
@@ -690,10 +700,20 @@ d01_body(State, C) ->
     %% PG 池——workspace_guard 的 autocommit 归属解析（elib_pg:one → query_ro
     %% 连接池 seam）不可用；mock resolver 返回本 ws（守卫的 archived 判定
     %% 仍走真实 FOR UPDATE 查询，与 full_api meck elib_oss 同款套件级 mock）。
-    ok = meck:new(workspace_resolver, [passthrough, no_link]),
-    ok = meck:expect(workspace_resolver, resolve_workspace, fun({workspace, WsId}) ->
-        {ok, WsId}
-    end),
+    %% T05 起 setup 已套件级 mock resolver（恒等返回 workspace 目标）；
+    %% 本段沿用该 mock（若未装则自装并负责卸载），其余目标 passthrough 同款。
+    OwnResolverMock =
+        try
+            ok = meck:new(workspace_resolver, [passthrough, no_link]),
+            ok = meck:expect(workspace_resolver, resolve_workspace, fun
+                ({workspace, WsId}) -> {ok, WsId};
+                (Target) -> meck:passthrough([Target])
+            end),
+            true
+        catch
+            error:{already_started, _} ->
+                false
+        end,
     ChBody = #{
         <<"workspace_id">> => ?WS_A1,
         <<"creator_user_id">> => ?H_A1,
@@ -729,7 +749,7 @@ d01_body(State, C) ->
                 end
             }
         after
-            meck:unload(workspace_resolver)
+            OwnResolverMock andalso meck:unload(workspace_resolver)
         end,
     {{ok, 200, SysChJson, []}, {ok, 200, AppChJson, []}} = Res,
     SysChId = maps:get(<<"channel_id">>, jsone:decode(SysChJson)),
