@@ -121,6 +121,8 @@ group_tx(Conn, Ctx, GroupId, Input) ->
                     finish_accept(Conn, Ctx, Kind, Sender, <<"msg_c2g">>, RowId, MsgId, Extra);
                 {error, group_not_pg_owned} ->
                     {error, {<<"security_gate_closed">>, group_not_pg_owned}};
+                {error, no_recipients} ->
+                    {error, {<<"invalid_request">>, no_recipients}};
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
