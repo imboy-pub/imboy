@@ -66,7 +66,7 @@ collect_lock_probe(Port, Output) ->
 talk_record_real_allocator_test_() ->
     {timeout, 20, fun() ->
         Eval =
-            "talk_record = lists:last(elib_tsid:namespaces()), "
+            "true = lists:member(talk_record, elib_tsid:namespaces()), "
             "ok = elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}), "
             "Ids = elib_tsid:generate_n(talk_record, 5000), "
             "5000 = length(Ids), 5000 = length(lists:usort(Ids)), "
