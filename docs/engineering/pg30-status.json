@@ -74207,7 +74207,7 @@
    "run_tag": "finaljoint200635",
    "window": "2026-12-13 20:06:35 → 20:58:46 本地时间"
   },
-  "after_window_commits": "窗口之后进入 main 的运行代码提交有 d718a7518（C2C 动作入口 unowned 分支改终局拒绝，见 pg30_xiaomi_read_rejection_card_20261213）、ba168648c（#281 账号状态同步 Journal 租约围栏）、c7b846a99（#283 企业惰性准入/应用系统投递/离线跳过）、9ceac174d（#297 好友删除被拒返回错误）；另有 include/deps.mk 同树换钉与 native-shell 渲染器更新。以上增量对首窗仅作路径级继承，层 5 未在 9ceac174d 重跑；见 pg30_incremental_evidence_inheritance_20261215。",
+  "after_window_commits": "窗口之后进入 main 的运行代码提交有 d718a7518（C2C 动作入口 unowned 分支改终局拒绝，见 pg30_xiaomi_read_rejection_card_20261213）、ba168648c（#281 账号状态同步 Journal 租约围栏）、c7b846a99（#283 企业惰性准入/应用系统投递/离线跳过）、9ceac174d（#297 好友删除被拒返回错误）、3c8712082（PR #298：租约上限 2040s（Journal v59 d8a3e771）+ 重锚、webhook/agent/msg_store 可靠性修复、部署项；其场景 A 第三跑 cb72e2833 + d8a3e771 真实停库 1800.424s 见 pg30_post_298_main_evidence_20261215）；另有 include/deps.mk 换钉与 native-shell 渲染器更新。以上增量对首窗仅作路径级继承，层 5 未在 9ceac174d 或 3c8712082 重跑；见 pg30_incremental_evidence_inheritance_20261215 与 pg30_post_298_main_evidence_20261215。",
   "related": [
    "pg30_final_candidate_window_20261213",
    "pg30_xiaomi_read_rejection_card_20261213"
@@ -74481,6 +74481,29 @@
   "targeted_verification": "Plan A executed 2026-12-15 on 9ceac174d: build OK, A1 56/56, A2 46/46, A3 2/2; A4 core-eunit 226/227 local (one macOS distribution-environment failure, candidate CI green), A5 native-shell 19/29 local (BSD tool flags; optional). See docs/engineering/pg30-incremental-evidence-inheritance-20261215.md sections 6.1 and 9.",
   "layer5": "NOT_RUN on 9ceac174d; historical PASS remains bound to b0ce7e51c (final183227 / finaljoint200635)",
   "related": [
+   "pg30_joint_window_20261213",
+   "pg30_final_candidate_window_20261213",
+   "pg30_bot_app_closeout_20261214"
+  ]
+ },
+ "pg30_post_298_main_evidence_20261215": {
+  "status": "SCENARIO_A_1800S_WINDOW_INHERITED_PATH_LEVEL__UNIFIED_LAYER5_NOT_RUN",
+  "candidate": {
+   "backend": "3c8712082a8aad42f4b3b4ce4bfcf6a0df484e26",
+   "backend_window_candidate": "cb72e283384037ad1819ff8414cd7c334b119825",
+   "journal": "d8a3e7711ed7625cafa57a27782909bab2aaa3e0",
+   "journal_main_at_check": "cef565439505017ecc8267017178114b1429e263",
+   "flutter": "9c0e3f0160c2695dc392baba8fa2cbf65b780652",
+   "flutter_window_metadata": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+  },
+  "increment": "9ceac174d..3c8712082 = PR #298 squash (tree identical to 0537503a0): 31 commits, 67 files, +7446/-197; production src 20 files (+429/-99): R3-12 lease ceiling 2040s (Journal v59 d8a3e771) + per-peer C2C reanchor + send-side session lease renewal (R3-8), D1-D4 reliability fixes (agent stage failures fail-closed, webhook storage errors 503, msg_store deferred staging check on no_connection), config/sys.config.example TTL 1800->2040, docker-compose healthcheck, helm journal PVC, native-shell journal dir/ReadWritePaths/render hash; no priv/migrations, proto or .contract changes",
+  "window_evidence": "window-a-20261214T224946Z on cb72e2833 + Journal d8a3e771: real PG stop 1800.424s, 6/6 delete accepted 0 refused, 1960/1960 sidecar ACK, no 1013, 5-device check_devices PASS, 6/6 tombstones <=21.871s; receipt docs/engineering/receipts/pg30acc-scenario-a-receipt.json; docs/engineering/RELIABILITY_ACCEPTANCE.md section 3.1",
+  "delta_window_to_main": "cb72e2833..0537503a0: 5 commits; only src change src/ds/channel_webhook_ds.erl repo_lookup/1 refactor (behavior-preserving); renderer hash, checksums, docs/receipt/registry",
+  "valid_path_level": "scenario-A path (C2C/C2G text, S2C delete, device ACK, lease reanchor under 2040s/v59) inherited to 3c8712082 via the behavior-preserving delta; historical owned/human 8-leg etc. remain bound to b0ce7e51c + Journal v58 as path-level references only",
+  "invalidated_or_not_covered": "unified 8-leg joint window on 3c8712082/cb72e2833 NOT_RUN (layer 5); Flutter real-device joint window NOT_RUN; #281 account lease fence and #283 enterprise lazy admission/app-system delivery have only Plan A module-level evidence; old Bot/enterprise window (81d08aa62) still invalid; G1 E2EE room-key, G2 W-1 cold-node attach, G3 AI agent family remain gaps (RELIABILITY_GAPS)",
+  "layer5": "NOT_RUN on 3c8712082; scenario-A 1800.424s window bound to cb72e2833 + d8a3e771 (ancestor, same journal pin, behavior-preserving delta); historical joint PASS (finaljoint200635) remains bound to b0ce7e51c",
+  "related": [
+   "pg30_incremental_evidence_inheritance_20261215",
    "pg30_joint_window_20261213",
    "pg30_final_candidate_window_20261213",
    "pg30_bot_app_closeout_20261214"

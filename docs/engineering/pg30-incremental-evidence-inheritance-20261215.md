@@ -12,8 +12,13 @@
 > | Backend | `9ceac174de081dfd3e0f22edac3a5b81bd512911` | `github/main` 与 `origin/main`（gitee）一致；本地 main `2fc08f693` 落后 6 提交，不作为审计基准 |
 > | Journal | `44816b9e9b0f1886c710bb12e015f108813d6893` | `include/deps.mk` 钉住；tree `ce4e65153c8476d05a43e4b9fe69236f5f41b708` 与已验收候选 `3ce87164f5bfff3e79ee23a20070c29e0bc7c579` 的 tree 相同（GitHub API + 本地 `git rev-parse` 双核） |
 > | Flutter | `afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176` | 当前 main；`git diff --stat 2f2c70e02..afeeb327d -- lib` 为空（5 笔提交均为测试/CI/文档），与真机已验收头 `2f2c70e02` 的 `lib/` 相同 |
+>
+> **合并后更新（2026-12-15，PR #298 并入 main 后）**：Backend main 已由 `9ceac174d` 前进到
+> `3c8712082`（PR #298 squash，`0537503a0` 同树；2026-12-15T00:55:35Z）；Journal pin 改为
+> `d8a3e771`（machine v59）；Flutter main 现为 `9c0e3f016`。§1–§9 保留冻结 `9ceac174d` 时的
+> 审计内容；合并后的增量、证据继承与台账更新见 **§10**。
 
-## 1. 结论摘要
+## 1. 结论摘要（冻结候选 `9ceac174d`；合并后更新见 §10）
 
 1. **增量规模**：`b0ce7e51c..9ceac174d` 共 **37 个提交、126 个文件**。生产源码只有 **4 笔提交、
    16 个 `src/` 文件（+667/−95）**：`d718a7518`（C2C 动作入口 unowned 终局拒绝）、`ba168648c`
@@ -245,6 +250,8 @@ python3 test/acceptance/delivery/c2c_pg_outage.py --ws "${IMBOY_TEST_WS:?}" \
 
 `pg30_joint_window_20261213.after_window_commits` 已改为列出窗口后进入 main 的运行代码提交
 `d718a7518`、`ba168648c`、`c7b846a99`、`9ceac174d`（以及 `include/deps.mk` 同树换钉、native-shell 渲染器更新）。
+PR #298 并入 main 后的追加台账更新（新键 `pg30_post_298_main_evidence_20261215`、`after_window_commits` 与
+candidate binding 更新）见 §10.5。
 
 ## 8. 本审计实际使用的只读证据
 
@@ -281,3 +288,112 @@ Journal 依赖重建为 `44816b9e`（`imboy_journal_wal_machine:version() = 58`�
 真 PG journal recovery/projector 两步，**未发现增量引入的可定位回归**。候选级层 5（最新候选 ≥1800s 统一停库）
 仍未运行，本结果按第 5.3 节作为“增量受限证据”，不改变历史 PASS 对 `b0ce7e51c` 的绑定。未操作生产、未加业务开关、
 未重跑长任务；一次性 PG18 容器与测试 worktree 为临时环境。
+
+## 10. 合并后更新：PR #298 并入 main `3c8712082`（2026-12-15）
+
+> 性质：本条是 §1–§9 冻结 `9ceac174d` 之后的状态更新；不改写前文的历史结论，也不把
+> `cb72e2833` 的场景 A 回执写成 `3c8712082` 的候选级层 5 PASS。
+
+### 10.1 新基准（三仓）
+
+| 仓 | 新基准 SHA | 说明 |
+|---|---|---|
+| Backend | `3c8712082a8aad42f4b3b4ce4bfcf6a0df484e26` | `github/main`；PR #298 以 squash 合入（2026-12-15T00:55:35Z），树与分支头 `0537503a0` 逐字节一致（`git diff --stat 0537503a0 3c8712082` 为空）；分支相对 `9ceac174d` 共 31 个提交 |
+| Journal | pin `d8a3e7711ed7625cafa57a27782909bab2aaa3e0` | `include/deps.mk` 钉住（machine v59：`MAX_LEASE_MS_V2=2040000`，v58 及更早保留 1800000ms）；核对时 Journal main 为 `cef5654`（#16 v59 + #17 v60 容量回收）；v60 策略默认关闭，Backend pin 仍为 v59 |
+| Flutter | `9c0e3f0160c2695dc392baba8fa2cbf65b780652` | 当前 main（三远端一致）；较 `afeeb327d` 新增 2 笔：`f9ef31b59`（依赖升级；`lib/` 10 文件 +14/−12：emojiSet 显式全集、评分控件 5.0 只读语义、7 个生成 provider hash）与 `9c0e3f016`（Riverpod 漂移门 CI）；`lib/service` 无变化；`2f2c70e02` 与 `afeeb327d` 的 `lib/` 相同仍成立，但与 `9c0e3f016` 不再相同 |
+
+### 10.2 增量 `9ceac174d..3c8712082`（PR #298）
+
+- 规模：31 提交（squash），67 文件，**+7446/−197**；生产 `src/` **20 文件 +429/−99**；
+  无 `priv/migrations`、`proto/`、`.contract/` 变化；`test/` 新增/修改 10 个 EUnit 模块与
+  `test/scripts/test_s2c_pg30.py`，以及 `test/acceptance/delivery/pg30acc/**` 等验收驱动；
+  新增 `docs/engineering/RELIABILITY_{ACCEPTANCE,AUDIT,FIX_PLAN,GAPS}.md` 与
+  `docs/engineering/receipts/pg30acc-{scenario-a,bc-window}-receipt.json`。
+- 生产行为分类：
+  1. **租约上限与重锚（R3-12 / G10）**：`msg_journal_auth_lease` 的 `RA_PROOF_MS`
+     1800000→2040000；`msg_journal_ws_session` 在 attach/心跳/续签成功后调用
+     `msg_journal_c2c_lease_cache:reanchor/3`（每会话 peer 索引、≤60s lead 窗口、
+     1s 预算、失败保留旧租约、签发仍过围栏不复活撤权）；12 处
+     `journal_lease_ttl_seconds` 默认值 1800→2040（另有 3 处新代码直取 2040）；`config/sys.config.example`
+     同步改为 2040；`include/deps.mk` 换钉 Journal `d8a3e771`（v59）。
+  2. **发送侧会话租约惰性续签（R3-8 / G11）**：`msg_journal_ws_session:send_proof/1`
+     与 `renewing_proof/2`——仅当本地租约 `expired` 时按心跳同款路径从 PG 事实重签一次，
+     不复活吊销围栏；`group_text_proof/1`、`msg_journal_s2c_delete:session_proof/1`
+     改走该路径。
+  3. **持久化失败显式化（D1–D4 / R3-10）**：`ai_agent_reply`、`ai_agent_proactive`、
+     `ai_agent_group_reply`、`agent_task_observer` 不再吞 `msg_store_ds:stage/9` 或
+     `msg_c2g_logic:c2g/3` 的错误（失败打 `ERROR_LOG`、不 enqueue/不推在线，fail-closed）；
+     `channel_webhook_repo`/`ds`/`logic`/`handler` 把存储故障与“无此 token”区分开，
+     停库期入站返回 **503 `storage_unavailable`**（此前折叠成 404/401）。
+  4. **停库窗 VM 重启不自崩（R3-1）**：`msg_store_ds` 的 staging 表校验对
+     `{error, no_connection}` 延后 5s 重探，不再让 `msg_store_sup`/`imboy_sup` 连坐拒启；
+     迁移产物缺失仍 fail-fast。
+  5. **部署面**：`docker-compose.yml` 增加含 Journal readiness 的 healthcheck；
+     helm 增加 journal PVC（20Gi，fsGroup 10001）与挂载；native-shell 创建 journal
+     数据目录并加入 systemd `ReadWritePaths`，渲染器默认 TTL 2040 并刷新冻结 hash
+     （`f15e034b…`）与 `CHECKSUMS.sha256`。
+- **未修且如实列为缺口**（`RELIABILITY_GAPS.md`）：G1 E2EE room-key 停库断路（FAIL，
+  属主已裁决延后）、G2 冷节点停库窗 WS attach 503（W-1，FAIL）、G3 AI agent 家族未接
+  Journal（PARTIAL）、G4–G9、G12 租约墙事件零日志、G14 WS 兜底 `invalid_json`、
+  G15 旧式无游标离线补拉 503、G16 webhook 503 约 24s 延迟。`RELIABILITY_ACCEPTANCE.md` §0
+  整体结论仍为 **NO**（仅 G10 租约墙已修复并实测通过）。
+
+### 10.3 PR #298 带来的新证据（绑定与边界）
+
+| 证据 | 候选绑定 | 事实 | 对 `3c8712082` 的继承 |
+|---|---|---|---|
+| 场景 A 第三跑 `window-a-20261214T224946Z` | Backend `cb72e2833` + Journal `d8a3e771`（收据 `candidates` 还记 Flutter `afeeb327d`） | 真实停库 **1800.424s**（1791 采样、最大间隔 1.020s）；删除 6/6 accepted、0 refused；侧车 1960 发送 = 1960 ACK、0 拒绝、0 无应答；无 1013；恢复后 6/6 墓碑 ≤21.871s；引擎 `check_devices` 五设备 PASS。收据 `docs/engineering/receipts/pg30acc-scenario-a-receipt.json`（`candidate_run` / `verdict`）；`RELIABILITY_ACCEPTANCE.md` §3.1 | **路径级继承**：`cb72e2833..0537503a0`（= `3c8712082` 树）仅 5 提交，`src/` 唯一变化是 `channel_webhook_ds.erl` 的 `repo_lookup/1` 等价重构（22 行，行为不变），其余为渲染器 hash、checksums、收据/文档/登记。不是 `3c8712082` 字面候选级回执 |
+| 场景 B+C `window-bc-20261214T151230Z` | 分支候选 `997611d2e`（早于租约上限 2040s） | 停库 998s；T+240 VM 重启 94s 恢复；T+634 journal 应用级重启成功；`true_missing=0`、`true_duplicate_same_role=0`、ACK 闭环贯穿停库；W-1 冷节点 attach 503 记为缺口 | **仅路径级参考**（候选早于 `cb72e2833`/`3c8712082`，未在 2040s 租约代码上重跑） |
+| webhook 停库探针 `webhook-outage-probe-20261214T221042Z`（R3-10） | 分支候选 `b75ce1c7e` | 24s 短停：PG 正常未知 token 404 → 停库 503 `storage_unavailable`（24.0s）→ 恢复 404（无人工动作） | **路径级**（短停+单路径；`3c8712082` 的 webhook 查找路径与 `cb72e2833` 等价） |
+| 契约/单元回归 | 分支 `0537503a0` 的 CI 与本地记录（见 `RELIABILITY_ACCEPTANCE.md` §2、`RELIABILITY_FIX_PLAN.md` 各条目） | 租约 19/19、journal 142/0（v59 lease 17 例：v59 接受 2040000、v58 拒、2040001 拒、Ra 到期、撤权）；webhook DS 真库 12/12（6 新例）、logic 8/8、repo 2/2；be01+msg_store 57/57；`make dialyze-check` GREEN | 模块级；随 `3c8712082` 的 PR CI 继续有效 |
+
+### 10.4 合并后证据判定
+
+- **层 5（`3c8712082` 的统一 ≥1800s 八腿联合窗）仍为 NOT_RUN**：台账无 `3c8712082`
+  或 `cb72e2833` 的八腿联合窗条目；第三跑是场景 A（C2C/C2G 文本与三波 S2C 删除 +
+  设备腿），**不是**旧 `finaljoint200635` 的 82 轮 × 八腿 + 反向 C2C + C2S 负例 +
+  RTC 冷呼 + B withheld + R1–R8，也没有 Flutter 真机。历史联合窗 PASS 仍只绑定
+  `b0ce7e51c` + Journal v58。
+- **对 `3c8712082` 可成立的表述**：在 `cb72e2833` + Journal `d8a3e771`（与
+  `3c8712082` 同 pin、同一批租约/重锚代码、仅差行为等价的 webhook 重构与部署/文档
+  提交）上，真实 PG 停库 1800.424s 场景 A 全绿；这是**场景 A 候选级回执，按路径级
+  继承到 `3c8712082`**，不能写成 `3c8712082` 的统一八腿层 5 PASS。
+- **仍未覆盖（旧结论不变或更新）**：
+  - #281 账号封禁/解封/删除/Owner 激活围栏、#283 企业惰性准入/恢复与应用/系统消息
+    在线+离线：第三跑不涉及这些路径，仍只有本报告 §9 的 Plan A 模块级证据；
+  - 8 腿中第三跑未重演的 `read/edit/revoke/revmsg/反向 C2C/C2S 负例/RTC 冷呼/
+    withheld/R1–R8`：旧窗（`b0ce7e51c` + Journal v58）仅作路径级参考；Journal 已从
+    v58（`44816b9e`）换到 v59（`d8a3e771`，租约上限变化），`3c8712082` 上没有这些腿的
+    新物理停库证据；
+  - G1（E2EE room-key）、G2（W-1 冷节点 attach）、G3（AI agent 家族）、G15（旧式离线
+    补拉 503）、G16（webhook 503 延迟）等仍由 `RELIABILITY_GAPS.md` 记录，整体验收
+    结论仍为 NO；
+  - Flutter 腿：真机已验收 `lib/` 为 `2f2c70e02`（= `afeeb327d`）；当前 Flutter main
+    `9c0e3f016` 的 10 个 `lib/` 改动属依赖升级 UI/生成层适配（无 `lib/service`），但
+    未在新候选上重跑真机联合窗。
+- **旧 Bot/企业窗 `pg30_bot_app_closeout_20261214`（`81d08aa62`）仍然失效**（早于
+  #281/#283，且 #298 未重跑它覆盖的企业/应用路径）。
+
+### 10.5 台账与风险映射追加更新（已在本分支落实）
+
+- `docs/engineering/pg30-status.json` 追加键 `pg30_post_298_main_evidence_20261215`
+  （状态 `SCENARIO_A_1800S_WINDOW_INHERITED_PATH_LEVEL__UNIFIED_LAYER5_NOT_RUN`，
+  候选 `3c8712082` / pin `d8a3e771` / Flutter `9c0e3f016`，含 `backend_window_candidate`
+  `cb72e2833`、`window_evidence`、`delta_window_to_main`、`layer5` 等）；
+  更新 `pg30_joint_window_20261213.after_window_commits` 列入 `3c8712082`（PR #298）。
+- `docs/engineering/be-core-risk-to-test-map.md` 的 candidate binding 从 `9ceac174d`
+  更新为 `3c8712082`，注明层 5 NOT_RUN 与场景 A 回执的绑定边界。
+
+### 10.6 本条更新使用的只读证据
+
+- `git diff --name-status/--numstat 9ceac174d 3c8712082`；`git log --oneline 9ceac174d..0537503a0`（31）；
+  `git diff --stat 0537503a0 3c8712082`（空，树一致）；`git diff --stat cb72e2833 0537503a0 -- src config include`（仅 `channel_webhook_ds.erl` 22 行）。
+- `docs/engineering/receipts/pg30acc-scenario-a-receipt.json`（`candidate_run.candidates`、
+  `candidate_run.engine`、`verdict`）；`docs/engineering/RELIABILITY_ACCEPTANCE.md` §0/§1/§3/§4/§5；
+  `RELIABILITY_GAPS.md`；`RELIABILITY_FIX_PLAN.md`。
+- Journal：`git -C imboy-journal merge-base --is-ancestor d8a3e771 cef5654`（真）；
+  `git -C imboy-journal log --oneline -3`（`cef5654` #17 v60、`b225dfb` P-4、`2176686` v60）。
+- Flutter：`git -C imboyapp log -2 github/main`（`9c0e3f016`、`f9ef31b59`）；
+  `git diff --name-status afeeb327d github/main -- lib`（10 文件，均非 `lib/service`）；
+  `git diff --stat 2f2c70e02 afeeb327d -- lib`（空）。
+- 远端：`gh api repos/imboy-pub/imboy-flutter/commits/main` = `9c0e3f016…`（三远端 main 一致）。
