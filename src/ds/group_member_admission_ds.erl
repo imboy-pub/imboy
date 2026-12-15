@@ -474,9 +474,14 @@ write_membership(Conn, WsId, WillJoin, Revive) ->
 %% 新补行：INSERT ... ON CONFLICT DO NOTHING（自动路径永不恢复既有行）。
 -spec backfill_new(any(), pos_integer(), pos_integer()) -> boolean().
 backfill_new(Conn, WsId, Uid) ->
-    %% Journal 修订守卫 prepare 先行（T03 ensure_default_member_tx 同纪律；
-    %% 返回新 Revision 号，忽略）
-    _ = msg_journal_workspace_member_revision:prepare_tx(Conn, WsId, Uid),
+    %% Journal 修订守卫先行（与 T03 organization_first_entry_app /
+    %% upsert_active_tx 同款 prepare_change_tx）：仅当工作区存在
+    %% journal_feed_owned 频道时 prepare 修订并 set_config
+    %% imboy.workspace_member_revision（无 feed 频道时为 no-op）。
+    %% 不能用裸 prepare_tx：它不设 revision 上下文（有 feed 频道时 INSERT 会
+    %% 撞 00000346 触发器 55000），且在无 Journal 租户环境的测试/部署里
+    %% tenant() 直接 throw journal_tenant_unavailable。
+    ok = msg_journal_workspace_member_revision:prepare_change_tx(Conn, WsId, Uid),
     Now = elib_dt:now(),
     Sql =
         <<
