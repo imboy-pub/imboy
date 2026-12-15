@@ -1003,6 +1003,64 @@ authorize_channel_uploader_subscribed_grants_test_() ->
         end
     ).
 
+%% V5 前存量频道头像为 scope=private（creator=上传者），v5 身份守卫禁止改
+%% scope；读侧兼容：该 path 被活跃频道 avatar 引用时按频道权益放行。
+authorize_legacy_private_channel_avatar_subscriber_grants_test() ->
+    Modules = [channel_ds, attachment_ds, channel_admin_ds, channel_subscription_ds],
+    lists:foreach(fun(M) -> meck:new(M, [no_link]) end, Modules),
+    try
+        meck:expect(channel_ds, find_ids_by_avatar, fun(<<"u3/legacy.jpg">>) -> {ok, [9]} end),
+        meck:expect(channel_ds, find_by_id, fun(9, _Fields) -> #{<<"access_type">> => 0} end),
+        meck:expect(attachment_ds, authorize_channel_scope, fun(9, 50) -> true end),
+        meck:expect(channel_admin_ds, get_role, fun(9, 50) -> 0 end),
+        meck:expect(channel_subscription_ds, is_subscribed, fun(9, 50) -> true end),
+        Rec = #{
+            <<"scope">> => <<"private">>,
+            <<"creator_user_id">> => 3,
+            <<"path">> => <<"u3/legacy.jpg">>
+        },
+        ?assert(attach_logic:authorize(50, Rec))
+    after
+        lists:foreach(fun(M) -> meck:unload(M) end, Modules)
+    end.
+
+authorize_legacy_private_channel_avatar_non_subscriber_denies_test() ->
+    Modules = [channel_ds, attachment_ds, channel_admin_ds, channel_subscription_ds],
+    lists:foreach(fun(M) -> meck:new(M, [no_link]) end, Modules),
+    try
+        meck:expect(channel_ds, find_ids_by_avatar, fun(<<"u3/legacy.jpg">>) -> {ok, [9]} end),
+        meck:expect(channel_ds, find_by_id, fun(9, _Fields) -> #{<<"access_type">> => 0} end),
+        meck:expect(attachment_ds, authorize_channel_scope, fun(9, 50) -> true end),
+        meck:expect(channel_admin_ds, get_role, fun(9, 50) -> 0 end),
+        meck:expect(channel_subscription_ds, is_subscribed, fun(9, 50) -> false end),
+        Rec = #{
+            <<"scope">> => <<"private">>,
+            <<"creator_user_id">> => 3,
+            <<"path">> => <<"u3/legacy.jpg">>
+        },
+        ?assertNot(attach_logic:authorize(50, Rec))
+    after
+        lists:foreach(fun(M) -> meck:unload(M) end, Modules)
+    end.
+
+%% 非频道头像引用的 private 附件仍只认 creator，不因查询失败/空结果放行。
+authorize_private_non_avatar_lookup_failure_denies_test() ->
+    meck:new(channel_ds, [no_link]),
+    try
+        meck:expect(channel_ds, find_ids_by_avatar, fun(<<"u3/plain.jpg">>) ->
+            {error, connection_closed}
+        end),
+        Rec = #{
+            <<"scope">> => <<"private">>,
+            <<"creator_user_id">> => 3,
+            <<"path">> => <<"u3/plain.jpg">>
+        },
+        ?assertNot(attach_logic:authorize(50, Rec)),
+        ?assert(attach_logic:authorize(3, Rec))
+    after
+        meck:unload(channel_ds)
+    end.
+
 %% moment 用例守卫：moment 族被 preset 物理裁剪（如 agent_hub：ERLC_EXCLUDE
 %% 排除 moment 模块且无 IMBOY_FEATURE_MOMENT 宏）时 attach_logic 的
 %% authorize_moment_scope 编译为 fail-closed 版，mock 到不了真实 moment 分支

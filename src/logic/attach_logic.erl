@@ -1201,7 +1201,8 @@ authorize_forwarded(_, _) ->
 authorize(<<"public">>, _Uid, _Rec) ->
     true;
 authorize(<<"private">>, Uid, Rec) ->
-    Uid =:= maps:get(<<"creator_user_id">>, Rec, 0);
+    Uid =:= maps:get(<<"creator_user_id">>, Rec, 0) orelse
+        authorize_legacy_channel_avatar(Uid, maps:get(<<"path">>, Rec, undefined));
 authorize(<<"c2c">>, Uid, Rec) ->
     case scope_ref(Rec) of
         ScopeRef when is_binary(ScopeRef) ->
@@ -1232,6 +1233,25 @@ authorize(<<"moment">>, Uid, Rec) ->
 authorize(<<"talk_record">>, Uid, Rec) ->
     talk_record_attachment_adapter:authorize(Uid, Rec);
 authorize(_Scope, _Uid, _Rec) ->
+    false.
+
+%% V5 前存量频道头像落库 scope=private（creator=上传者），而 v5 身份守卫禁止
+%% 事后改 scope。读侧补一条窄兼容：仅当该 private 附件确被某活跃频道
+%% channel.avatar 引用且查看者具备该频道附件权益时放行；其余 private 附件
+%% 仍只认 creator。失败一律 false（fail-closed）。
+authorize_legacy_channel_avatar(Uid, ObjectKey) when
+    is_integer(Uid), Uid > 0, is_binary(ObjectKey), ObjectKey =/= <<>>
+->
+    case channel_ds:find_ids_by_avatar(ObjectKey) of
+        {ok, ChannelIds} when is_list(ChannelIds) ->
+            lists:any(
+                fun(ChannelId) -> has_channel_attachment_access(Uid, ChannelId) end,
+                ChannelIds
+            );
+        _ ->
+            false
+    end;
+authorize_legacy_channel_avatar(_, _) ->
     false.
 
 %% BUILD-00R：moment 未编译时 scope 走 fail-closed（false），不引用 moment_ds

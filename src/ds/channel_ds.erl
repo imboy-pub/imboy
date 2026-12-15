@@ -17,6 +17,7 @@
 -export([list_by_ids_since/2, list_by_ids_since/3]).
 %% G3 thin wrappers for channel_logic_*
 -export([find_by_id/2]).
+-export([find_ids_by_avatar/1]).
 -export([find_by_id_with_price/1]).
 -export([list_managed/1, list_managed/2, list_managed_keyset/4]).
 %% T5（双体验 v2.5.2）：工作区频道列表（scope 分区）
@@ -561,6 +562,9 @@ workspace_channel_page(WsId, Cursor, Limit, Status, Q) ->
 
 -spec find_by_custom_id(binary()) -> map() | {error, any()}.
 find_by_custom_id(CustomId) -> channel_repo:find_by_custom_id(CustomId).
+
+-spec find_ids_by_avatar(binary()) -> {ok, list(integer())} | {error, any()}.
+find_ids_by_avatar(AvatarPath) -> channel_repo:find_ids_by_avatar(AvatarPath).
 
 -spec update(integer(), map()) -> {ok, integer()} | {error, any()}.
 update(ChannelId, Data) ->

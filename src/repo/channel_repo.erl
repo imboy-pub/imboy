@@ -20,6 +20,7 @@
 -export([find_by_id_tx/3]).
 -export([find_by_id_with_price/1]).
 -export([find_by_custom_id/1]).
+-export([find_ids_by_avatar/1]).
 -export([list_by_ids/2]).
 -export([list_by_ids_since/2, list_by_ids_since/3]).
 -export([list_subscribed/2, list_subscribed/3, list_subscribed_keyset/4]).
@@ -173,6 +174,18 @@ find_by_custom_id(CustomId) ->
         {ok, Row} -> Row;
         {error, Reason} -> {error, Reason}
     end.
+
+%% @doc 按头像对象键反查活跃频道 id（V5 前存量频道头像 scope=private 读侧兼容用）。
+-spec find_ids_by_avatar(binary()) -> {ok, list(integer())} | {error, any()}.
+find_ids_by_avatar(AvatarPath) when is_binary(AvatarPath), AvatarPath =/= <<>> ->
+    Tb = tablename(),
+    Sql = <<"SELECT id FROM ", Tb/binary, " WHERE avatar = $1 AND status = 1">>,
+    case elib_pg:query(Sql, [AvatarPath]) of
+        {ok, Rows} -> {ok, [maps:get(<<"id">>, Row) || Row <- Rows]};
+        {error, Reason} -> {error, Reason}
+    end;
+find_ids_by_avatar(_) ->
+    {ok, []}.
 
 %% @doc 根据频道ID列表批量查询频道信息
 %% @param Ids 频道ID列表
