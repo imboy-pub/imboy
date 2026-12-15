@@ -298,22 +298,27 @@ routes() ->
         %%      依赖；match/2 在 Router 接线前即可对这 8 条做方法/路径/
         %%      scope 求值（认证链负例天然可测，正例待 A2）。----
         %% INT-24 Workspace 列表（只读 keyset；行集被 Grant 覆盖 W 收窄）
+        %% T02（ENT48H-RUN1）：双域翻转——logic/repo 链 ibs_ 已可用（org 走
+        %% SD-01 绑定解析，enterprise_internal_access_repo 双域 SQL 并排）；
+        %% 无 domain 则认证层即拒（BE08 双域翻转先例同款）。
         #{
             id => <<"INT-24">>,
             method => <<"GET">>,
             path => <<"/api/internal/v1/workspaces">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            domain => application_and_integration
         },
-        %% INT-25 Workspace 详情（path W 边界）
+        %% INT-25 Workspace 详情（path W 边界；T02 双域翻转，依据同 INT-24）
         #{
             id => <<"INT-25">>,
             method => <<"GET">>,
             path => <<"/api/internal/v1/workspaces/{workspace_id}">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            domain => application_and_integration
         },
         %% INT-26 企业群列表（只读 keyset；origin app + 覆盖 W 过滤）
         #{

@@ -88,7 +88,7 @@
 | INT-24 | `GET /api/internal/v1/workspaces` | read | — |
 | INT-25 | `GET /api/internal/v1/workspaces/{workspace_id}` | read | — |
 
-Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集，已归档 Workspace 不可见。写操作 INT-37..39 已实现。
+Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集，已归档 Workspace 不可见。T02 起凭证域双域（application + integration；ibs_ 系统凭证经 SD-01 绑定解析组织），响应纯追加 `status`（恒 `"active"`）与 `is_default`（默认工作区标识，无需调用方提供 workspace_id）；只读链路，无懒创建写副作用。写操作 INT-37..39 已实现。
 
 ## 企业项目（只读）
 
