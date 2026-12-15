@@ -1,7 +1,7 @@
 -module(organization_direct_conversation_logic).
 -moduledoc "User-facing organization direct conversation use cases.".
 
--export([ensure/3, list/4]).
+-export([ensure/3, list/4, history/5, search/6]).
 
 -define(MAX_ID, 16#7fffffffffffffff).
 -define(PAGE_MAX, 100).
@@ -50,6 +50,146 @@ list(Org, Actor, Before, Limit0) when
     end;
 list(_, _, _, _) ->
     {error, 400, <<"invalid_request">>}.
+
+%% @doc Messages of one organization direct conversation, after_seq ordered.
+%% Membership and the visibility start are checked on every call.
+-spec history(integer(), integer(), integer(), integer(), integer()) ->
+    {ok, map()} | {error, pos_integer(), binary()}.
+history(Org, Actor, Conv, AfterSeq, Limit0) when
+    Org > 0,
+    Org =< ?MAX_ID,
+    Actor > 0,
+    Actor =< ?MAX_ID,
+    Conv > 0,
+    Conv =< ?MAX_ID,
+    AfterSeq >= 0,
+    AfterSeq =< ?MAX_ID,
+    Limit0 > 0
+->
+    Limit = min(?PAGE_MAX, Limit0),
+    case read_access(Org, Actor, Conv) of
+        {ok, Peer, Since} ->
+            ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
+            case visible_filter(Since) of
+                empty ->
+                    {ok, history_payload(Org, Conv, [], AfterSeq, false)};
+                {ok, SinceMs} ->
+                    case
+                        organization_direct_conversation_repo:history_page(
+                            Conv, ConvKey, AfterSeq, Limit + 1, SinceMs
+                        )
+                    of
+                        {ok, Rows} ->
+                            HasMore = length(Rows) > Limit,
+                            PageRows = lists:sublist(Rows, Limit),
+                            Messages = [
+                                messaging_logic:encode_history_msg(Actor, Row)
+                             || Row <- PageRows
+                            ],
+                            NextSeq =
+                                case Messages of
+                                    [] -> AfterSeq;
+                                    _ -> maps:get(<<"conv_seq">>, lists:last(Messages), AfterSeq)
+                                end,
+                            {ok, history_payload(Org, Conv, Messages, NextSeq, HasMore)};
+                        {error, _} ->
+                            unavailable()
+                    end
+            end;
+        {error, _, _} = Error ->
+            Error
+    end;
+history(_, _, _, _, _) ->
+    {error, 400, <<"invalid_request">>}.
+
+%% @doc Full-text search inside one organization direct conversation.
+-spec search(integer(), integer(), integer(), binary(), integer(), integer()) ->
+    {ok, map()} | {error, pos_integer(), binary()}.
+search(Org, Actor, Conv, Keyword, Limit0, Offset) when
+    Org > 0,
+    Org =< ?MAX_ID,
+    Actor > 0,
+    Actor =< ?MAX_ID,
+    Conv > 0,
+    Conv =< ?MAX_ID,
+    is_binary(Keyword),
+    byte_size(Keyword) > 0,
+    byte_size(Keyword) =< 200,
+    Limit0 > 0,
+    Offset >= 0,
+    Offset =< ?MAX_ID
+->
+    Limit = min(?PAGE_MAX, Limit0),
+    case read_access(Org, Actor, Conv) of
+        {ok, Peer, Since} ->
+            ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
+            case visible_filter(Since) of
+                empty ->
+                    {ok, search_payload(Org, Conv, [], 0, Limit, Offset)};
+                {ok, SinceMs} ->
+                    case
+                        organization_direct_conversation_repo:search_page(
+                            Conv, ConvKey, Keyword, SinceMs, Limit, Offset
+                        )
+                    of
+                        {ok, Rows, Total} ->
+                            Messages = [
+                                messaging_logic:encode_history_msg(Actor, Row)
+                             || Row <- Rows
+                            ],
+                            {ok, search_payload(Org, Conv, Messages, Total, Limit, Offset)};
+                        {error, _} ->
+                            unavailable()
+                    end
+            end;
+        {error, _, _} = Error ->
+            Error
+    end;
+search(_, _, _, _, _, _) ->
+    {error, 400, <<"invalid_request">>}.
+
+read_access(Org, Actor, Conv) ->
+    case organization_direct_conversation_access_ds:member(Org, Actor) of
+        {ok, #{visible_since := Since}} ->
+            case organization_direct_conversation_repo:conversation_peer(Org, Conv, Actor) of
+                {ok, Peer} when is_integer(Peer), Peer > 0 ->
+                    {ok, Peer, Since};
+                not_found ->
+                    {error, 403, <<"organization_boundary_violation">>};
+                {error, _} ->
+                    unavailable()
+            end;
+        {error, revoked} ->
+            {error, 403, <<"organization_boundary_violation">>};
+        {error, organization_inactive} ->
+            {error, 403, <<"organization_boundary_violation">>};
+        {error, _} ->
+            unavailable()
+    end.
+
+visible_filter(unbounded) -> {ok, unbounded};
+visible_filter({since, Ms}) when is_integer(Ms) -> {ok, Ms};
+visible_filter(never) -> empty.
+
+history_payload(Org, Conv, Messages, NextSeq, HasMore) ->
+    #{
+        <<"organization_id">> => Org,
+        <<"conversation_id">> => Conv,
+        <<"messages">> => Messages,
+        <<"next_seq">> => NextSeq,
+        <<"has_more">> => HasMore
+    }.
+
+search_payload(Org, Conv, Messages, Total, Limit, Offset) ->
+    #{
+        <<"organization_id">> => Org,
+        <<"conversation_id">> => Conv,
+        <<"messages">> => Messages,
+        <<"total">> => Total,
+        <<"limit">> => Limit,
+        <<"offset">> => Offset,
+        <<"has_more">> => Offset + length(Messages) < Total
+    }.
 
 page([], _More) ->
     #{<<"list">> => [], <<"has_more">> => false, <<"cursor">> => 0};

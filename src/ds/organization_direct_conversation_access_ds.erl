@@ -20,6 +20,7 @@ and to read a visibility start that is not cached yet.
 
 -define(VISIBILITY_TTL_SECONDS, 3600).
 -define(CONVERSATION_ORG_TTL_SECONDS, 86400).
+-define(ELIGIBLE_TTL_SECONDS, 3600).
 
 -type visible_since() :: unbounded | never | {since, integer()}.
 -type member() :: #{
@@ -143,7 +144,7 @@ visibility(Org, User, Revision, Role) ->
     Key = {?MODULE, visible_since, Org, User, Revision},
     case cached_visible_since(Key) of
         {ok, Since} ->
-            {ok, #{role => Role, revision => Revision, visible_since => Since}};
+            member_state(Org, User, Revision, Role, Since);
         miss ->
             case read_visible_since(Org, User) of
                 {ok, Since} ->
@@ -153,9 +154,43 @@ visibility(Org, User, Revision, Role) ->
                         catch
                             _:_ -> ok
                         end,
-                    {ok, #{role => Role, revision => Revision, visible_since => Since}};
+                    member_state(Org, User, Revision, Role, Since);
                 {error, _} = Error ->
                     Error
+            end
+    end.
+
+member_state(Org, User, Revision, Role, Since) ->
+    case eligible(Org, User) of
+        ok -> {ok, #{role => Role, revision => Revision, visible_since => Since}};
+        {error, _} = Error -> Error
+    end.
+
+%% The ordered member fence covers status changes on organization_member; the
+%% workspace-guest eligibility rule is the same predicate T21 uses to create
+%% conversations. Positive results are remembered for outage resilience.
+eligible(Org, User) ->
+    Key = {?MODULE, eligible, Org, User},
+    case cached_visible_since(Key) of
+        {ok, true} ->
+            ok;
+        _ ->
+            case organization_direct_conversation_repo:actor_eligible(Org, User) of
+                {ok, true} ->
+                    _ =
+                        try
+                            imboy_cache:set(Key, true, ?ELIGIBLE_TTL_SECONDS)
+                        catch
+                            _:_ -> ok
+                        end,
+                    ok;
+                {ok, false} ->
+                    case lifecycle(Org) of
+                        ok -> {error, revoked};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} ->
+                    {error, unavailable}
             end
     end.
 

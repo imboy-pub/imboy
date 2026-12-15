@@ -737,6 +737,20 @@ down 只能恢复空结构，不能恢复业务数据、审计记录、媒体或
 
 ---
 
+## 企业组织单聊 / Organization Direct Conversations
+
+| 方法 Method | 路径 Path | 鉴权 Auth | Handler#action | 用途 Purpose（中 / EN） | 请求参数 Request | 响应载荷 Response payload |
+|---|---|---|---|---|---|---|
+| POST | /api/v1/organizations/:organization_id/direct-conversations | JWT | organization_direct_conversation_handler#init | 创建或获取组织级单聊会话 / Create or return direct conversation | Body(JSON): `peer_user_id`(int64)* | `{id,organization_id,peer_user_id}` |
+| GET | /api/v1/organizations/:organization_id/direct-conversations | JWT | organization_direct_conversation_handler#init | 列出调用者的企业单聊列表 / List caller conversations | Query: `cursor`(会话 ID,默认0),`limit`(默认50,≤100) | `{list:[{id,organization_id,peer_user_id,peer_nickname,peer_avatar}],has_more,cursor}` |
+| GET | /api/v1/organizations/:organization_id/direct-conversations/:conversation_id/messages | JWT | organization_direct_conversation_history_handler#messages | 企业单聊历史（conv_seq 游标）/ Conversation history | Query: `after_seq`(默认0),`limit`(默认50,1..100) | `{organization_id,conversation_id,messages,next_seq,has_more}`；message 沿用 ArchivedMessage 形状并含 `conversation_kind`,`conversation_id` |
+| GET | /api/v1/organizations/:organization_id/direct-conversations/:conversation_id/search | JWT | organization_direct_conversation_history_handler#search | 企业单聊明文检索 / Plaintext search | Query: `keyword`(1..200字节)*,`limit`(默认20,1..100),`offset`(默认0) | `{organization_id,conversation_id,messages,total,limit,offset,has_more}`；仅 `e2ee IS NULL` 明文行进入检索 |
+
+- 资格与隔离：每次请求重新校验调用者的组织成员资格、工作区 guest-only 规则与可见性起点（重新入职后只可见恢复起点之后接受的消息）；会话必须属于路径组织且调用者为双方之一，否则统一 `403 organization_boundary_violation`；存储不可用为 `503 direct_conversation_unavailable`。个人单聊列表/历史/检索/离线/同步均排除企业单聊行。
+- 加密：默认构建（`storage_mode=disabled`）允许明文；非全局关闭 E2EE 的部署要求 C2C 帧从首条起携带 E2EE 信封，明文拒绝 `encrypted_message_required`。
+
+---
+
 ## 附录：标注约定 / Appendix: Annotation Conventions
 
 - `*` 表示必填参数 / required parameter.

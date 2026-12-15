@@ -822,6 +822,14 @@ get_routes() ->
                     }},
                 {"/api/v1/organizations/:organization_id/direct-conversations",
                     organization_direct_conversation_handler, #{}},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/messages",
+                    organization_direct_conversation_history_handler, #{
+                        action => messages
+                    }},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/search",
+                    organization_direct_conversation_history_handler, #{
+                        action => search
+                    }},
                 %% default workspace（C05：显式 default relation，GET 读 /
                 %% POST set / DELETE clear 同路径按 method 分派）
                 {"/api/v1/organizations/:organization_id/default-workspace",

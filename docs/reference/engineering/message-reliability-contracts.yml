@@ -48,6 +48,30 @@ contracts:
         - "M10 receipt is bound to Backend commit 0712bf7ad0a12624f47280f7ff7ab58058d07fe1, not the current candidate."
         - "M10 finding F-M10-01 remains unresolved: under overload a class of accepted messages was not visible through either online delivery or offline pull."
         - "Current JSON/Protobuf paths, current client builds, real device ACK and lease/revocation evidence must be bound to one candidate."
+  MSG-ORGDIRECT:
+    direction: "client -> client (organization-scoped direct conversation)"
+    inventory_complete: false
+    unclassified:
+      - "organization direct attachments, revoke/edit actions and audit replay are separate tasks (T25/T27) and not claimed by this contract entry"
+    identity: "Same C2C msg_id idempotency rules plus server-derived conversation_kind=organization_direct and conversation_id from the immutable conversation row; conversation keys travel in the Journal event payload and must match on replay. Event id/idempotency remain domain-blind, so a duplicate msg_id across personal and organization domains fails closed as idempotency_conflict."
+    acceptance_point: "Existing Journal c2c:{min}:{max} partition append with organization lease purpose {organization_direct_text, Conv, Peer}; admission requires both active eligible members, active organization, and OPEN-04 encryption policy (plaintext only when storage_mode=disabled, otherwise E2EE envelope required from the first message with encrypted_message_required rejection)."
+    acknowledgement: "Existing C2C_SERVER_ACK and per-device ACK semantics are unchanged; device receipts are not user-visible read receipts."
+    ordering: "conv_seq remains authoritative; organization messages share the pair's conversation sequence space, while read paths filter by conversation_kind/conversation_id so personal and organization views never cross."
+    retry: "Existing client retry intervals and Journal duplicate handling apply; lease fence mismatch clears only the conversation's cached lease and never falls back to plaintext or the legacy writer."
+    persistence: "Projection writes conversation_kind/conversation_id to msg_store_staging, msg_c2c and msg_store; personal read/search/sync paths add conversation_kind IS NULL. Delivery and offline replay gate recipients by member revision fence and accepted_at >= visible_since."
+    authorization: "Member revision fence plus workspace-guest eligibility checked on admission, delivery, offline replay, history and search; suspending or removing a member refuses immediately and re-admission only exposes messages accepted after the new visibility start. Olm claim additionally allows same-active-organization colleagues without friendship."
+    unknown_outcome: "Same-ID retry resolves the original Journal receipt; delivery refusal returns an error and offline replay skips the reference without acknowledging it as delivered."
+    recovery: "Reuses existing Journal projector/checkpoint, device ACK and offline replay; organization rows never appear in personal history, search, offline or conversation list."
+    telemetry: "Metadata only: conversation keys, event/msg identity, acceptance result and refusal reason; never log plaintext or E2EE keys."
+    tests:
+      - {id: ORGDIRECT-EVENT, test: "test/logic/organization_direct_conversation_event_tests.erl", evidence: unit_eunit}
+      - {id: ORGDIRECT-ADMISSION, test: "test/logic/organization_direct_conversation_message_tests.erl", evidence: mocked_eunit}
+      - {id: ORGDIRECT-LEASE, test: "test/logic/organization_direct_conversation_lease_tests.erl", evidence: mocked_eunit}
+      - {id: ORGDIRECT-LEASE-PG, test: "test/logic/organization_direct_conversation_lease_pg_tests.erl", evidence: real_postgresql}
+      - {id: ORGDIRECT-DELIVERY, test: "test/logic/organization_direct_conversation_delivery_tests.erl", evidence: mocked_eunit}
+      - {id: ORGDIRECT-ISOLATION-PG, test: "test/ds/organization_direct_conversation_isolation_pg_tests.erl", evidence: real_postgresql}
+      - {id: ORGDIRECT-HISTORY-HTTP-PG, test: "test/api/organization_direct_conversation_history_http_pg_tests.erl", evidence: real_http_postgresql}
+      - {id: ORGDIRECT-OLM-CLAIM, test: "test/logic/organization_direct_conversation_olm_claim_tests.erl", evidence: mocked_eunit}
   MSG-C2G:
     direction: "client -> group"
     inventory_complete: false

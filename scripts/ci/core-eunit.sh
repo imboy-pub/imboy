@@ -34,6 +34,14 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     msg_journal_auth_lease_tests,
     msg_journal_ws_session_tests,
     msg_journal_c2c_delivery_tests,
+    %% T22 organization direct conversations: hermetic event/lease/admission/
+    %% envelope/delivery/Olm-claim suites (no PostgreSQL required).
+    organization_direct_conversation_event_tests,
+    organization_direct_conversation_message_tests,
+    organization_direct_conversation_lease_tests,
+    organization_direct_conversation_envelope_tests,
+    organization_direct_conversation_delivery_tests,
+    organization_direct_conversation_olm_claim_tests,
     %% BE-CORE-RELIABILITY #188 (BE-01): supervision/lifecycle matrix on
     %% real supervisor modules with injectable synthetic children, plus the
     %% pre-existing static msg_store_sup_tests and dynamic
