@@ -222,10 +222,11 @@ python3 test/acceptance/delivery/c2c_pg_outage.py --ws "${IMBOY_TEST_WS:?}" \
 - 若同时要覆盖本审计的 #281/#283 新路径，需在 B 轮窗口额外增加：封禁/解封（检查旧 proof 立即失败与新签发恢复）、
   企业凭据到期/缺失时惰性 PG 准入与 PG 恢复后的自动恢复、应用/系统消息在线投递与断线离线补拉；否则这些分支请以 A1/A2 证据为准。
 
-## 7. 台账更新建议（审计未改台账文件）
+## 7. 台账更新（已在本分支落实）
 
-若属主选择“有限证据接受”（方案 A 后），建议在 `docs/engineering/pg30-status.json` 追加一条独立键（不覆盖旧窗），
-并由 PR 更新；核心字段建议：
+按属主“继续当前计划”的指示，本分支在审计提交之后更新了台账与风险映射：在 `docs/engineering/pg30-status.json` 追加独立键
+`pg30_incremental_evidence_inheritance_20261215`（不覆盖旧窗），修正 `pg30_joint_window_20261213.after_window_commits`，
+并把 `docs/engineering/be-core-risk-to-test-map.md` 的 candidate binding 更新为 `9ceac174d`。新增条目核心字段：
 
 ```json
 "pg30_incremental_evidence_inheritance_20261215": {
@@ -242,9 +243,8 @@ python3 test/acceptance/delivery/c2c_pg_outage.py --ws "${IMBOY_TEST_WS:?}" \
 }
 ```
 
-同时修正 `pg30_joint_window_20261213.after_window_commits`：窗口后进入 main 的运行代码提交现在包括
-`d718a7518`、`ba168648c`、`c7b846a99`、`9ceac174d`（以及 `include/deps.mk` 同树换钉、native-shell 渲染器更新），并同步
-`be-core-risk-to-test-map.md` 的 candidate binding（目前仍写 `c7b846a99`）。
+`pg30_joint_window_20261213.after_window_commits` 已改为列出窗口后进入 main 的运行代码提交
+`d718a7518`、`ba168648c`、`c7b846a99`、`9ceac174d`（以及 `include/deps.mk` 同树换钉、native-shell 渲染器更新）。
 
 ## 8. 本审计实际使用的只读证据
 
