@@ -4459,6 +4459,18 @@
         "static": false
       },
       {
+        "action": null,
+        "handler": "enterprise_organization_announcement_handler",
+        "path": "/api/v1/organizations/:organization_id/announcements",
+        "static": false
+      },
+      {
+        "action": null,
+        "handler": "enterprise_organization_announcement_handler",
+        "path": "/api/v1/organizations/:organization_id/announcements/:message_id",
+        "static": false
+      },
+      {
         "action": "archive",
         "handler": "organization_handler",
         "path": "/api/v1/organizations/:organization_id/archive",
