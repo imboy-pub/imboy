@@ -339,9 +339,9 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
         accepted_at_rfc := AcceptedAt,
         expire_at_rfc := ExpireAt
     } = Timestamps,
-    ValidReply = Reply =:= none orelse is_ok_reply_reference(Reply),
+    ValidReply = Reply =:= none orelse msg_c2c_journal_payload:is_ok_reply_reference(Reply),
     MessageClass = MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
-    ConversationKeys = conversation_context_keys(Data),
+    ConversationKeys = msg_c2c_journal_payload:conversation_context_keys(Data),
     case
         ConversationKeys =/= error andalso
             journal_plain_text(JournalPayload, ToId, SenderDid) andalso
@@ -381,29 +381,9 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
             {error, unsupported_journal_c2c_message}
     end.
 
-conversation_context_keys(Data) ->
-    case
-        {
-            maps:find(<<"conversation_kind">>, Data),
-            maps:find(<<"conversation_id">>, Data)
-        }
-    of
-        {error, error} ->
-            #{};
-        {{ok, Kind}, {ok, Id}} when
-            Kind =:= <<"organization_direct">>, is_integer(Id), Id > 0
-        ->
-            #{conversation_kind => Kind, conversation_id => Id};
-        _ ->
-            error
-    end.
-
-is_ok_reply_reference({ok, Id}) -> is_binary(Id) andalso byte_size(Id) > 0;
-is_ok_reply_reference(_) -> false.
-
 -spec journal_plain_text(map(), integer(), term()) -> boolean().
 journal_plain_text(Payload, ToId, SenderDid) ->
-    Text = journal_payload_text(Payload),
+    Text = msg_c2c_journal_payload:journal_payload_text(Payload),
     Allowed = [
         <<"text">>,
         <<"content">>,
@@ -426,22 +406,6 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         map_size(maps:without(Allowed, Payload)) =:= 0 andalso PeerMatches andalso
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
         is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
-
-%% 正文键：普通 text 消息为 text/content 二选一；quote 消息为 quote_text
-%% （三键互斥，两键及以上并存视为不支持形态）。
-journal_payload_text(Payload) ->
-    case
-        {
-            maps:find(<<"text">>, Payload),
-            maps:find(<<"content">>, Payload),
-            maps:find(<<"quote_text">>, Payload)
-        }
-    of
-        {{ok, Value}, error, error} -> Value;
-        {error, {ok, Value}, error} -> Value;
-        {error, error, {ok, Value}} -> Value;
-        _ -> undefined
-    end.
 
 journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
     case
