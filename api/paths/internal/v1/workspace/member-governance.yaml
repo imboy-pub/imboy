@@ -1,0 +1,66 @@
+post:
+  tags: [internal]
+  summary: INT-65 工作区成员治理
+  description: |
+    仅接受当前组织绑定的集成系统签名。目标须通过本系统来源人员 ID 定位。
+    主 Owner 不可操作。暂停和移出撤销工作区及其下级资源资格；
+    显式纳入与恢复须复核目标仍是有效组织成员，不恢复旧群关系或频道订阅。
+    暂停和移出要求 PostgreSQL 持有回执写入权威。Ra 回执权威封存后，这两项操作拒绝执行且不写入状态。
+  operationId: internalWorkspaceMemberGovernance
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_write
+  x-imboy-idempotency: required
+  parameters:
+    - name: workspace_id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1, maximum: 9223372036854775807 }
+    - name: X-IMBoy-Organization
+      in: header
+      required: true
+      schema: { type: string }
+    - name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string }
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          additionalProperties: false
+          required: [action, external_user_id]
+          properties:
+            action: { type: string, enum: [admit, suspend, remove, restore] }
+            external_user_id:
+              type: string
+              minLength: 1
+              maxLength: 256
+              description: 本系统来源人员标识，UTF-8 编码最多 256 字节且不含 NUL。
+  responses:
+    '200':
+      description: 成员治理完成或返回同键同载荷的原结果。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [workspace_id, external_user_id, action, status]
+            properties:
+              workspace_id: { type: integer, format: int64, minimum: 1 }
+              external_user_id: { type: string }
+              action: { type: string, enum: [admit, suspend, remove, restore] }
+              status: { type: string, enum: [active, removed] }
+    '400': { $ref: '../../../../components/responses/internal/invalid_request.yaml' }
+    '401': { $ref: '../../../../components/responses/internal/unauthorized.yaml' }
+    '403': { $ref: '../../../../components/responses/internal/forbidden.yaml' }
+    '404': { $ref: '../../../../components/responses/internal/resource_not_found.yaml' }
+    '409': { $ref: '../../../../components/responses/internal/resource_conflict.yaml' }
+    '429': { $ref: '../../../../components/responses/internal/rate_limited.yaml' }
+    '500': { $ref: '../../../../components/responses/internal/internal_error.yaml' }
+    '503': { $ref: '../../../../components/responses/internal/security_gate_closed.yaml' }

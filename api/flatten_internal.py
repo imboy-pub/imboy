@@ -30,8 +30,8 @@ BUNDLE = API_DIR / 'openapi-internal.bundle.yaml'
 METHODS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'}
 
 # 自校验冻结口径（计划 §15.1 修正后）
-EXPECT_PATHS = 44
-EXPECT_OPS = 59
+EXPECT_PATHS = 45
+EXPECT_OPS = 60
 
 
 def load_yaml(path):
