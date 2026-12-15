@@ -2093,6 +2093,12 @@
         "static": false
       },
       {
+        "action": "department_admins",
+        "handler": "enterprise_directory_handler",
+        "path": "/api/internal/v1/directory/department-admins",
+        "static": false
+      },
+      {
         "action": "departments",
         "handler": "enterprise_directory_handler",
         "path": "/api/internal/v1/directory/departments",

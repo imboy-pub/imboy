@@ -256,8 +256,11 @@ English summary: Three channel write operations are implemented with HMAC authen
 | INT-46 | GET /directory/departments | internal_read | — |
 | INT-47 | GET /directory/persons | internal_read | — |
 | INT-57 | POST /directory/persons/provision | internal_write | 必需 |
+| INT-64 | GET /directory/department-admins | internal_read | — |
 
 INT-43 可由 `ibs_` 签名请求追加 `department_admin_changes`。每项包含 `department_external_id`、`external_user_id` 和布尔值 `is_admin`。同键重放返回原回执，整批任撤与目录同步同事务。
+
+INT-64 使用 `ibs_` 签名和 `X-IMBoy-Organization`，仅能核对本来源已映射的部门。必传 `external_department_id`，默认 `view=admins`，可切换 `view=audit`。游标绑定系统、组织、部门和视图。
 
 INT-46/47 必传 external_organization_id；分页 page_size=1..100（默认 50）、cursor。
 INT-46 可按 external_department_id/status 过滤；INT-47 可按 external_user_id、source_status、

@@ -646,7 +646,7 @@ set_local_admin_tx(Conn, DeptId, UserId, IsAdmin, ActorId) ->
         elib_pg:query(
             Conn,
             <<
-                "SELECT dm.is_admin, dm.admin_source_system_id, EXISTS ("
+                "SELECT dm.organization_id, dm.is_admin, dm.admin_source_system_id, EXISTS ("
                 " SELECT 1 FROM organization_member a WHERE a.organization_id = dm.organization_id"
                 " AND a.user_id = $3 AND a.status = 'active' AND a.role IN ('owner','admin')"
                 ") AS can_take_over FROM organization_department_member dm"
@@ -666,13 +666,13 @@ set_local_admin_tx(Conn, DeptId, UserId, IsAdmin, ActorId) ->
             is_integer(Source)
         ->
             {error, {actor_not_permitted, ActorId}};
-        {ok, [_]} ->
-            write_local_admin_tx(Conn, DeptId, UserId, IsAdmin);
+        {ok, [#{<<"organization_id">> := OrgId}]} ->
+            write_local_admin_tx(Conn, OrgId, DeptId, UserId, IsAdmin, ActorId);
         {error, _} = Err ->
             Err
     end.
 
-write_local_admin_tx(Conn, DeptId, UserId, IsAdmin) ->
+write_local_admin_tx(Conn, OrgId, DeptId, UserId, IsAdmin, ActorId) ->
     case
         elib_pg:execute(
             Conn,
@@ -683,8 +683,22 @@ write_local_admin_tx(Conn, DeptId, UserId, IsAdmin) ->
             [DeptId, UserId, IsAdmin]
         )
     of
-        {ok, 1} -> {ok, changed};
-        {error, _} = Err -> Err
+        {ok, 1} ->
+            case
+                enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
+                    resource_type => <<"department_admin">>,
+                    resource_id => DeptId,
+                    action => <<"department_admin.changed">>,
+                    actor_user_id => ActorId,
+                    actor_role => <<"human">>,
+                    detail => #{<<"user_id">> => UserId, <<"is_admin">> => IsAdmin}
+                })
+            of
+                {ok, _} -> {ok, changed};
+                {error, Reason} -> throw({abort_tx, Reason})
+            end;
+        {error, _} = Err ->
+            Err
     end.
 
 set_source_admin_tx(Conn, OrgId, DeptId, UserId, SystemId, Flag) ->

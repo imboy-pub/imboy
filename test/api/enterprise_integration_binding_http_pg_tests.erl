@@ -1,4 +1,5 @@
 -module(enterprise_integration_binding_http_pg_tests).
+-export([department_admin_wiring/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").
@@ -535,6 +536,26 @@ run_directory_migration_305(C, Direction) ->
     ?assert(is_list(Results)),
     ?assertEqual([], [E || {error, _} = E <- Results]).
 
+department_admin_wiring(#{conn := C} = S) ->
+    {System, _, Credential} = system(C, <<"t16-wiring">>),
+    Admin = admin_headers(C),
+    Org = intbe02_http_support:fixture(org_a, S),
+    Ext = <<"t16-wiring-org">>,
+    register_directory(S, Admin, System, Credential, Ext, Org),
+    Body = directory_body(Ext, <<"T16 wiring department">>, <<"t16-unmapped">>, 1),
+    #{status := 200} = directory_sync(S, Credential, Ext, Body, <<"t16-wiring-sync">>),
+    #{status := 200, body := Page} = directory_http(
+        S,
+        Credential,
+        Ext,
+        <<"GET">>,
+        <<"/api/internal/v1/directory/department-admins?external_department_id=shared-dept">>,
+        <<>>,
+        undefined
+    ),
+    #{<<"items">> := [], <<"has_more">> := false} = jsone:decode(Page),
+    ok.
+
 directory_sources(#{conn := C} = S) ->
     {A, _, CredA} = system(C, <<"be04-system-a">>),
     {B, _, CredB} = system(C, <<"be04-system-b">>),
@@ -567,6 +588,7 @@ directory_sources(#{conn := C} = S) ->
     ),
     link_and_check_shared_member(S, C, {A, CredA}, {B, CredB}, OrgA, Ext, Person),
     assert_directory_cursor(S, CredA, CredB, Ext, Person),
+    verify_two_admin_batch(S, CredA, A, Ext, Person),
     ?assertEqual(0, admin_code(S, <<"DELETE">>, binding_path(A, Ext), <<>>, Admin)),
     ?assertEqual(
         403,
@@ -731,6 +753,66 @@ assert_directory_cursor(S, CredA, CredB, Ext, Person) ->
     ),
     #{status := 400} = directory_http(S, CredB, Ext, <<"GET">>, Next, <<>>, undefined).
 
+verify_two_admin_batch(#{conn := C} = S, Cred, System, Ext, Person) ->
+    Extra = <<"zz-directory-person">>,
+    ExtraUser = intbe02_http_support:fixture(h_a3, S),
+    {ok, _} = enterprise_source_person_repo:claim_tx(
+        C, {<<"integration_system">>, System}, Extra, ExtraUser
+    ),
+    Body = directory_body(Ext, <<"Source A department">>, Extra, 4),
+    Changes = [
+        #{
+            <<"department_external_id">> => <<"shared-dept">>,
+            <<"external_user_id">> => ExternalId,
+            <<"is_admin">> => true
+        }
+     || ExternalId <- [Person, Extra]
+    ],
+    Grant = Body#{<<"department_admin_changes">> => Changes},
+    #{status := 200} = directory_sync(S, Cred, Ext, Grant, <<"grant-two-department-admins">>),
+    {ReadCtx, Query} = department_read_fixture(C, System, Ext),
+    List = fun() ->
+        enterprise_department_admin_read_logic:page(ReadCtx, Query#{<<"page_size">> => <<"2">>})
+    end,
+    {ok, #{<<"items">> := Admins, <<"has_more">> := false}} = List(),
+    ?assertEqual(
+        lists:sort([995021, ExtraUser]),
+        lists:sort([maps:get(<<"user_id">>, Row) || Row <- Admins])
+    ),
+    Revoke = Grant#{
+        <<"department_admin_changes">> =>
+            [Change#{<<"is_admin">> => false} || Change <- Changes]
+    },
+    #{status := 200} = directory_sync(S, Cred, Ext, Revoke, <<"revoke-two-department-admins">>),
+    ?assertMatch({ok, #{<<"items">> := []}}, List()),
+    After = #{<<"is_admin">> => false, <<"admin_source_system_id">> => null},
+    ?assertEqual(After, department_appointment(C, System, 995021)),
+    ?assertEqual(After, department_appointment(C, System, ExtraUser)),
+    verify_archived_department_rejects_grant(S, Cred, System, Ext, Grant),
+    ?assertEqual(After, department_appointment(C, System, 995021)),
+    ?assertEqual(After, department_appointment(C, System, ExtraUser)).
+
+verify_archived_department_rejects_grant(#{conn := C} = S, Cred, System, Ext, Grant) ->
+    SetStatus = fun(Status) ->
+        intbe02_http_support:sql_exec(
+            C,
+            <<
+                "UPDATE organization_department d SET status=$2"
+                " FROM enterprise_directory_department_source s"
+                " WHERE s.department_id=d.id AND s.integration_system_id=$1"
+                " AND s.external_department_id='shared-dept'"
+            >>,
+            [System, Status]
+        )
+    end,
+    ok = SetStatus(<<"archived">>),
+    try
+        AppointmentOnly = Grant#{<<"departments">> => [], <<"persons">> => []},
+        #{status := 409} = directory_sync(S, Cred, Ext, AppointmentOnly, <<"archive-admin-reject">>)
+    after
+        ok = SetStatus(<<"active">>)
+    end.
+
 check_department_admin_changes(S, C, Cred, System, User, Ext, Person, Body) ->
     Change = #{
         <<"department_external_id">> => <<"shared-dept">>,
@@ -762,14 +844,36 @@ check_department_admin_changes(S, C, Cred, System, User, Ext, Person, Body) ->
         <<"invalid-admin">>
     ),
     ?assertEqual(Before, Read()),
-    #{status := 200} = directory_sync(S, Cred, Ext, Grant, <<"grant-admin">>),
+    assert_concurrent_admin_grant(S, Cred, Ext, Grant),
     ?assertEqual(Granted, Read()),
+    ?assertEqual(#{<<"n">> => 1}, AuditCount()),
+    {ReadCtx, ReadQuery} = department_read_fixture(C, System, Ext),
+    #{status := 200, body := SignedAdmins} = directory_http(
+        S,
+        Cred,
+        Ext,
+        <<"GET">>,
+        <<"/api/internal/v1/directory/department-admins?external_department_id=shared-dept">>,
+        <<>>,
+        undefined
+    ),
+    #{<<"items">> := [#{<<"user_id">> := User, <<"system_id">> := System}]} =
+        jsone:decode(SignedAdmins),
+    ?assertMatch(
+        {ok, #{
+            <<"items">> := [#{<<"source">> := <<"integration_system">>, <<"user_id">> := User}],
+            <<"has_more">> := false
+        }},
+        enterprise_department_admin_read_logic:page(ReadCtx, ReadQuery)
+    ),
     #{status := 409} = directory_sync(S, Cred, Ext, Revoke, <<"grant-admin">>),
     #{status := 200} = directory_sync(S, Cred, Ext, Revoke, <<"revoke-admin">>),
     ?assertEqual(Before, Read()),
     #{status := 200} = directory_sync(S, Cred, Ext, Grant, <<"grant-admin">>),
     ?assertEqual(Before, Read()),
     ?assertEqual(#{<<"n">> => 2}, AuditCount()),
+    check_department_audit_pages(ReadCtx, ReadQuery, User),
+    check_signed_department_audit(S, Cred, Ext, User),
     ok = intbe02_http_support:sql_exec(
         C,
         <<
@@ -790,6 +894,101 @@ check_department_admin_changes(S, C, Cred, System, User, Ext, Person, Body) ->
             " AND s.integration_system_id=$1 AND dm.user_id=$2"
         >>,
         [System, User]
+    ).
+
+assert_concurrent_admin_grant(S, Cred, Ext, Grant) ->
+    Parent = self(),
+    Ref = make_ref(),
+    Start = fun() ->
+        spawn_link(fun() ->
+            receive
+                {Ref, start} -> ok
+            end,
+            Parent ! {Ref, directory_sync(S, Cred, Ext, Grant, <<"grant-admin">>)}
+        end)
+    end,
+    Workers = [Start(), Start()],
+    lists:foreach(fun(Pid) -> Pid ! {Ref, start} end, Workers),
+    Results = [
+        receive
+            {Ref, Reply} -> Reply
+        after 15000 -> error(admin_grant_timeout)
+        end
+     || _ <- Workers
+    ],
+    [#{status := 200, body := Accepted}, #{status := 200, body := Accepted}] = Results,
+    ?assertEqual(
+        [undefined, <<"true">>],
+        lists:sort([
+            intbe02_http_support:json_header_val(R, <<"idempotent-replayed">>)
+         || R <- Results
+        ])
+    ).
+
+department_read_fixture(C, System, Ext) ->
+    #{<<"organization_id">> := Org, <<"credential_id">> := Credential} = intbe02_http_support:one(
+        C,
+        <<
+            "SELECT b.organization_id,c.id AS credential_id"
+            " FROM enterprise_integration_org_binding b JOIN enterprise_integration_access_key c"
+            " ON c.integration_system_id=b.system_id"
+            " WHERE b.system_id=$1 AND b.external_organization_id=$2 AND c.status='active'"
+        >>,
+        [System, Ext]
+    ),
+    {
+        #{
+            authentication => hmac,
+            source_kind => integration_system,
+            organization_id => Org,
+            source_id => System,
+            credential_id => Credential
+        },
+        #{<<"external_department_id">> => <<"shared-dept">>, <<"page_size">> => <<"1">>}
+    }.
+
+check_signed_department_audit(S, Cred, Ext, User) ->
+    Base =
+        <<"/api/internal/v1/directory/department-admins?external_department_id=shared-dept&page_size=1">>,
+    Audit = <<Base/binary, "&view=audit">>,
+    Get = fun(Path) -> directory_http(S, Cred, Ext, <<"GET">>, Path, <<>>, undefined) end,
+    #{status := 200, body := First} = Get(Audit),
+    #{
+        <<"items">> := [#{<<"user_id">> := User, <<"is_admin">> := false}],
+        <<"has_more">> := true,
+        <<"next_cursor">> := Cursor
+    } = jsone:decode(First),
+    #{status := 200, body := Second} = Get(<<Audit/binary, "&cursor=", Cursor/binary>>),
+    #{
+        <<"items">> := [#{<<"user_id">> := User, <<"is_admin">> := true}],
+        <<"has_more">> := false,
+        <<"next_cursor">> := null
+    } = jsone:decode(Second),
+    #{status := 400} = Get(<<Base/binary, "&cursor=", Cursor/binary>>),
+    #{status := 401} = intbe02_http_support:http(maps:get(port, S), <<"GET">>, Audit).
+
+check_department_audit_pages(Ctx, Query, User) ->
+    Audit = Query#{<<"view">> => <<"audit">>},
+    {ok, #{
+        <<"items">> := [#{<<"user_id">> := User, <<"is_admin">> := false}],
+        <<"has_more">> := true,
+        <<"next_cursor">> := Cursor
+    }} =
+        enterprise_department_admin_read_logic:page(Ctx, Audit),
+    ?assertMatch(
+        {ok, #{
+            <<"items">> := [#{<<"user_id">> := User, <<"is_admin">> := true}],
+            <<"has_more">> := false
+        }},
+        enterprise_department_admin_read_logic:page(Ctx, Audit#{<<"cursor">> => Cursor})
+    ),
+    ?assertEqual(
+        {error, invalid_request},
+        enterprise_department_admin_read_logic:page(Ctx, Query#{<<"cursor">> => Cursor})
+    ),
+    ?assertEqual(
+        {error, organization_boundary_violation},
+        enterprise_department_admin_read_logic:page(maps:remove(credential_id, Ctx), Audit)
     ).
 
 department_appointment(C, System, User) ->
