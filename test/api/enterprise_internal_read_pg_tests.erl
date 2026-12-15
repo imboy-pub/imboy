@@ -1061,11 +1061,15 @@ projection_frozen(C, State) ->
     {ok, GP} = enterprise_group_logic:list_groups_tx(C, Ctx, #{}),
     lists:foreach(
         fun(I) ->
+            %% status：T06（ENTERPRISE_48H-RUN1）group_view 纯追加键
+            %% （INT-26 两分支 SELECT 追加 g.status；冻结清单同步收编，
+            %% 口径同上方 workspace family 的 T02 收编注释）
             ?assertEqual(
                 [
                     <<"created_at">>,
                     <<"group_id">>,
                     <<"member_count">>,
+                    <<"status">>,
                     <<"title">>,
                     <<"workspace_id">>
                 ],
