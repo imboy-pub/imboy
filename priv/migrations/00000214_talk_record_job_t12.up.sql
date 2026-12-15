@@ -64,7 +64,7 @@ CREATE TABLE talk_record_assembly (
 
 COMMENT ON TABLE  talk_record_assembly IS '面聊拼装 manifest 固化（§3 complete 事务固化；job 输入版本绑定真源）';
 COMMENT ON COLUMN talk_record_assembly.manifest_hash IS '整体 manifest 指纹（canonical JSON SHA-256）；job.input_manifest_hash 与之 CAS 比对';
-COMMENT ON COLUMN talk_record_assembly.audio_attachment_id IS 'V1 恒 NULL：无字节级拼接，回听按 segments 逐段/Range；集成期合成音频经附件 adapter 登记后回填';
+COMMENT ON COLUMN talk_record_assembly.audio_attachment_id IS '成品音频附件 ID，成品发布时回填客户端直传的附件 ID';
 
 -- V1 单 capture 单 manifest（重放同 hash 幂等刷新；多 capture 聚合留后续迁移）
 CREATE UNIQUE INDEX uq_tra_record ON talk_record_assembly (record_id);
