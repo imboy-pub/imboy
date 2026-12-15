@@ -263,6 +263,8 @@ English summary: Three channel write operations are implemented with HMAC authen
 | INT-47 | GET /directory/persons | internal_read | — |
 | INT-57 | POST /directory/persons/provision | internal_write | 必需 |
 
+INT-43 可由 `ibs_` 签名请求追加 `department_admin_changes`。每项包含 `department_external_id`、`external_user_id` 和布尔值 `is_admin`。同键重放返回原回执，整批任撤与目录同步同事务。
+
 INT-46/47 必传 external_organization_id；分页 page_size=1..100（默认 50）、cursor。
 INT-46 可按 external_department_id/status 过滤；INT-47 可按 external_user_id、source_status、
 membership_status、projection_status 精确过滤。未知或重复参数拒绝，游标绑定完整过滤条件。

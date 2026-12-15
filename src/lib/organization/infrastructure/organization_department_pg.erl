@@ -27,8 +27,9 @@
     insert_member/5,
     insert_member_tx/5,
     delete_member/3,
-    delete_member_tx/3,
+    delete_member_tx/4,
     set_admin/5,
+    set_source_admin_tx/6,
     list_members/2,
     count_members/2,
     is_department_admin/3,
@@ -600,15 +601,16 @@ insert_member_tx(Conn, OrgId, DeptId, UserId, ActorId) ->
         {error, Reason} -> {error, Reason}
     end.
 
-delete_member_tx(Conn, DeptId, UserId) ->
+delete_member_tx(Conn, DeptId, UserId, SourceSystemId) ->
     case
         elib_pg:execute(
             Conn,
             <<
                 "DELETE FROM organization_department_member"
-                " WHERE department_id=$1 AND user_id=$2 AND NOT is_admin"
+                " WHERE department_id=$1 AND user_id=$2"
+                " AND (NOT is_admin OR admin_source_system_id=$3)"
             >>,
-            [DeptId, UserId]
+            [DeptId, UserId, SourceSystemId]
         )
     of
         {ok, 1} -> {ok, removed};
@@ -683,6 +685,51 @@ write_local_admin_tx(Conn, DeptId, UserId, IsAdmin) ->
     of
         {ok, 1} -> {ok, changed};
         {error, _} = Err -> Err
+    end.
+
+set_source_admin_tx(Conn, OrgId, DeptId, UserId, SystemId, Flag) ->
+    Row = elib_pg:query(
+        Conn,
+        <<
+            "SELECT dm.is_admin, dm.admin_source_system_id FROM organization_department_member dm"
+            " JOIN organization_department d ON d.id=dm.department_id AND d.status='active'"
+            " JOIN organization_member m ON m.organization_id=dm.organization_id"
+            " AND m.user_id=dm.user_id AND m.status='active'"
+            " WHERE dm.organization_id=$1 AND dm.department_id=$2 AND dm.user_id=$3"
+            " FOR UPDATE OF dm FOR SHARE OF d, m"
+        >>,
+        [OrgId, DeptId, UserId]
+    ),
+    case Row of
+        {ok, [#{<<"is_admin">> := true, <<"admin_source_system_id">> := Other}]} when
+            Other =/= SystemId
+        ->
+            {error, resource_conflict};
+        {ok, [#{<<"is_admin">> := Flag}]} ->
+            {ok, unchanged};
+        {ok, [_]} ->
+            Source =
+                case Flag of
+                    true -> SystemId;
+                    false -> null
+                end,
+            case
+                elib_pg:execute(
+                    Conn,
+                    <<
+                        "UPDATE organization_department_member SET is_admin=$3, admin_source_system_id=$4,"
+                        " updated_at=CURRENT_TIMESTAMP WHERE department_id=$1 AND user_id=$2"
+                    >>,
+                    [DeptId, UserId, Flag, Source]
+                )
+            of
+                {ok, 1} -> {ok, changed};
+                {error, _} = Error -> Error
+            end;
+        {ok, []} ->
+            {error, resource_conflict};
+        {error, _} = Error ->
+            Error
     end.
 
 -spec list_members(integer(), term()) -> {ok, [map()]} | {error, term()}.

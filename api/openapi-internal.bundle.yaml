@@ -4854,6 +4854,28 @@ paths:
               - departments
               - persons
               properties:
+                department_admin_changes:
+                  type: array
+                  maxItems: 100
+                  description: 仅 ibs_ 集成系统可提交。省略或空数组不改变任命。目标必须为本来源已映射的同组织在职部门成员。任撤与目录同步同事务，不能覆盖本地或其他来源的任命。部门与人员外部 ID 组合必须唯一。
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - department_external_id
+                    - external_user_id
+                    - is_admin
+                    properties:
+                      department_external_id:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      external_user_id:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      is_admin:
+                        type: boolean
                 organization:
                   type: object
                   additionalProperties: false

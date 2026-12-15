@@ -649,6 +649,7 @@ link_and_check_shared_member(S, C, {A, CredA}, {B, CredB}, Org, Ext, Person) ->
     ),
     BodyA = directory_body(Ext, <<"Source A department">>, Person, 2),
     #{status := 200} = directory_sync(S, CredA, Ext, BodyA, <<"project-a">>),
+    check_department_admin_changes(S, C, CredA, A, User, Ext, Person, BodyA),
     #{
         <<"member_status">> := <<"active">>,
         <<"member_version">> := V1,
@@ -729,6 +730,78 @@ assert_directory_cursor(S, CredA, CredB, Ext, Person) ->
         Second
     ),
     #{status := 400} = directory_http(S, CredB, Ext, <<"GET">>, Next, <<>>, undefined).
+
+check_department_admin_changes(S, C, Cred, System, User, Ext, Person, Body) ->
+    Change = #{
+        <<"department_external_id">> => <<"shared-dept">>,
+        <<"external_user_id">> => Person,
+        <<"is_admin">> => true
+    },
+    Grant = Body#{<<"department_admin_changes">> => [Change]},
+    Revoke = Grant#{<<"department_admin_changes">> => [Change#{<<"is_admin">> => false}]},
+    Missing = Change#{<<"external_user_id">> => <<"zz-unmapped-admin-user">>},
+    Before = #{<<"is_admin">> => false, <<"admin_source_system_id">> => null},
+    Granted = #{<<"is_admin">> => true, <<"admin_source_system_id">> => System},
+    Read = fun() -> department_appointment(C, System, User) end,
+    AuditCount = fun() ->
+        intbe02_http_support:one(
+            C,
+            <<
+                "SELECT count(*) AS n FROM enterprise_audit_event WHERE action='department_admin.changed'"
+                " AND detail->>'system_id'=$1 AND detail->>'user_id'=$2"
+            >>,
+            [integer_to_binary(System), integer_to_binary(User)]
+        )
+    end,
+    ?assertEqual(Before, Read()),
+    #{status := 404} = directory_sync(
+        S,
+        Cred,
+        Ext,
+        Grant#{<<"department_admin_changes">> => [Change, Missing]},
+        <<"invalid-admin">>
+    ),
+    ?assertEqual(Before, Read()),
+    #{status := 200} = directory_sync(S, Cred, Ext, Grant, <<"grant-admin">>),
+    ?assertEqual(Granted, Read()),
+    #{status := 409} = directory_sync(S, Cred, Ext, Revoke, <<"grant-admin">>),
+    #{status := 200} = directory_sync(S, Cred, Ext, Revoke, <<"revoke-admin">>),
+    ?assertEqual(Before, Read()),
+    #{status := 200} = directory_sync(S, Cred, Ext, Grant, <<"grant-admin">>),
+    ?assertEqual(Before, Read()),
+    ?assertEqual(#{<<"n">> => 2}, AuditCount()),
+    ok = intbe02_http_support:sql_exec(
+        C,
+        <<
+            "UPDATE organization_department_member dm SET is_admin=true"
+            " FROM enterprise_directory_department_source s WHERE s.department_id=dm.department_id"
+            " AND s.integration_system_id=$1 AND dm.user_id=$2"
+        >>,
+        [System, User]
+    ),
+    #{status := 409} = directory_sync(S, Cred, Ext, Revoke, <<"revoke-local-admin">>),
+    ?assertEqual(Before#{<<"is_admin">> => true}, Read()),
+    ?assertEqual(#{<<"n">> => 2}, AuditCount()),
+    ok = intbe02_http_support:sql_exec(
+        C,
+        <<
+            "UPDATE organization_department_member dm SET is_admin=false"
+            " FROM enterprise_directory_department_source s WHERE s.department_id=dm.department_id"
+            " AND s.integration_system_id=$1 AND dm.user_id=$2"
+        >>,
+        [System, User]
+    ).
+
+department_appointment(C, System, User) ->
+    intbe02_http_support:one(
+        C,
+        <<
+            "SELECT dm.is_admin,dm.admin_source_system_id FROM organization_department_member dm"
+            " JOIN enterprise_directory_department_source s ON s.department_id=dm.department_id"
+            " WHERE s.integration_system_id=$1 AND dm.user_id=$2"
+        >>,
+        [System, User]
+    ).
 
 member_read(S, Credential, Ext, ExternalUser) ->
     Path =

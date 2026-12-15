@@ -462,6 +462,7 @@ routes:
     method: POST
     path: /api/internal/v1/directory/sync
     resource: directory
+    notes: Optional department_admin_changes requires ibs_ HMAC.
     actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write

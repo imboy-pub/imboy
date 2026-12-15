@@ -345,7 +345,7 @@ source_department_admin_is_preserved_test() ->
                 (conn, _, [20, 42]) ->
                     {ok, [#{<<"user_id">> => 42}]}
             end),
-            meck:expect(organization_department_pg, delete_member_tx, fun(conn, 20, 42) ->
+            meck:expect(organization_department_pg, delete_member_tx, fun(conn, 20, 42, null) ->
                 {ok, not_present}
             end),
             ?assertThrow(
