@@ -106,6 +106,9 @@ cases(_State) ->
         end},
         {timeout, 180, fun() ->
             with_fixture(fun authorize_lock_pinned_to_tx_rejection_clean/1)
+        end},
+        {timeout, 180, fun() ->
+            with_fixture(fun pending_departure_read_tx/1)
         end}
     ].
 
@@ -208,6 +211,35 @@ authorize_lock_pinned_to_tx_rejection_clean(#{conn := Conn, probe := Probe}) ->
     ?assertEqual(1, member_count(Conn, WsId, Uid, <<"active">>)),
     ?assertEqual(0, member_count(Conn, WsId, Uid, <<"removed">>)),
     ?assertEqual(0, departure_row_count(Conn, WsId, Uid)),
+    ok.
+
+%% pending_departure/2 只读对账查询：直接种一条未完成预约行 → {pending, Targets}；
+%% 标记 completed=true 后 → none（无锁读，不改变业务状态）。
+pending_departure_read_tx(#{conn := Conn}) ->
+    {WsId, Uid, _OwnerUid} = seed_workspace_member(Conn, 7400141, 7400144),
+    Targets = [[7410001, 1, 3]],
+    sql_params(
+        Conn,
+        <<
+            "INSERT INTO public.workspace_journal_departure"
+            "(workspace_id, user_id, joined_at, operation_token, targets, completed) "
+            "VALUES ($1, $2, (SELECT COALESCE(joined_at, created_at) FROM workspace_member "
+            "WHERE workspace_id=$1 AND user_id=$2), $3, $4::jsonb, false)"
+        >>,
+        [WsId, Uid, <<"dh1-pending-token-0001">>, jsone:encode(Targets)]
+    ),
+    ?assertEqual(
+        {pending, Targets}, workspace_journal_departure_logic:pending_departure(WsId, Uid)
+    ),
+    sql_params(
+        Conn,
+        <<
+            "UPDATE public.workspace_journal_departure SET completed=true "
+            "WHERE workspace_id=$1 AND user_id=$2"
+        >>,
+        [WsId, Uid]
+    ),
+    ?assertEqual(none, workspace_journal_departure_logic:pending_departure(WsId, Uid)),
     ok.
 
 %%%===================================================================

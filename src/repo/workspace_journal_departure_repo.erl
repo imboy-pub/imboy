@@ -3,6 +3,7 @@
 
 -export([reserve_tx/4, lock_current_tx/4, bind_operation_tx/2, complete_tx/4]).
 -export([targets_tx/3]).
+-export([pending_tx/3]).
 
 %% Serialize requests on the membership row. A retry reads the original
 %% targets even when some revocations have already projected.
@@ -32,6 +33,26 @@ membership(Conn, Workspace, Uid) ->
             {ok, Joined, Status};
         {ok, _} ->
             {error, member_not_active};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @doc 只读查询：该成员是否存在未完成的离场预约（completed=false，无锁）。
+%% 对账/审计入口：remove_member/3 返回 {error, {workspace_departure_authorization_denied, _}}
+%% 或其它失败后，调用方用它判定是否已留存 pending 预约。
+%% 返回 {pending, Targets} | none | {error, Reason}。
+-spec pending_tx(any(), pos_integer(), pos_integer()) ->
+    {pending, list()} | none | {error, term()}.
+pending_tx(Conn, Workspace, Uid) ->
+    Sql =
+        <<"SELECT targets::text AS targets FROM public.workspace_journal_departure ",
+            "WHERE workspace_id=$1 AND user_id=$2 AND completed=false ",
+            "ORDER BY joined_at DESC LIMIT 1">>,
+    case elib_pg:query(Conn, Sql, [Workspace, Uid]) of
+        {ok, []} ->
+            none;
+        {ok, [#{<<"targets">> := Json} | _]} ->
+            {pending, jsone:decode(Json)};
         {error, _} = Error ->
             Error
     end.
