@@ -1715,6 +1715,8 @@ paths:
     $ref: './paths/adm/v1/cs-ai/stats.yaml'
   /api/adm/cs/ai/preview:
     $ref: './paths/adm/v1/cs-ai/preview.yaml'
+  /api/adm/enterprise/integration/systems/{system_id}/organizations/{organization_id}/announcement-targets:
+    $ref: './paths/adm/v1/enterprise/announcement-targets.yaml'
   /api/adm/enterprise/organizations/{org_id}/applications:
     $ref: './paths/adm/v1/enterprise/applications.yaml'
   /api/adm/enterprise/organizations/{org_id}/applications/{application_id}:

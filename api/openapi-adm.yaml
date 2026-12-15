@@ -309,6 +309,7 @@ paths:
   /api/adm/cs/ai/session_turns: {$ref: './paths/adm/v1/cs-ai/session_turns.yaml'}
   /api/adm/cs/ai/stats: {$ref: './paths/adm/v1/cs-ai/stats.yaml'}
   /api/adm/cs/ai/preview: {$ref: './paths/adm/v1/cs-ai/preview.yaml'}
+  /api/adm/enterprise/integration/systems/{system_id}/organizations/{organization_id}/announcement-targets: {$ref: './paths/adm/v1/enterprise/announcement-targets.yaml'}
   /api/adm/enterprise/organizations/{org_id}/applications: {$ref: './paths/adm/v1/enterprise/applications.yaml'}
   /api/adm/enterprise/organizations/{org_id}/applications/{application_id}: {$ref: './paths/adm/v1/enterprise/application.yaml'}
   /api/adm/enterprise/organizations/{org_id}/applications/{application_id}/status: {$ref: './paths/adm/v1/enterprise/status.yaml'}

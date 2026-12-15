@@ -45,6 +45,8 @@ init(Req0, State0) ->
 -spec dispatch(atom(), binary(), cowboy_req:req(), map()) -> cowboy_req:req().
 dispatch(systems, Method, Req0, State) ->
     systems_action(Method, Req0, State);
+dispatch(announcement_targets, Method, Req0, State) ->
+    announcement_targets_action(Method, Req0, State);
 dispatch(system_detail, Method, Req0, State) ->
     system_detail_action(Method, Req0, State);
 dispatch(system_status, Method, Req0, State) ->
@@ -147,6 +149,48 @@ system_detail_action(<<"GET">>, Req0, State) ->
     end);
 system_detail_action(_, Req0, _State) ->
     method_not_allowed(Req0).
+
+announcement_targets_action(<<"GET">>, Req0, State) ->
+    with_read(Req0, State, fun(Req1) ->
+        with_announcement_scope(Req1, fun(SystemId, OrgId) ->
+            announcement_targets_reply(
+                Req1, enterprise_announcement_targets_admin_logic:get(SystemId, OrgId)
+            )
+        end)
+    end);
+announcement_targets_action(<<"POST">>, Req0, State) ->
+    with_write(Req0, State, fun(Req1) ->
+        with_announcement_scope(Req1, fun(SystemId, OrgId) ->
+            case read_body_map(Req1) of
+                {ok, Body} ->
+                    Result = enterprise_announcement_targets_admin_logic:replace(
+                        SystemId, OrgId, Body, actor(State)
+                    ),
+                    announcement_targets_reply(Req1, Result);
+                {error, Message} ->
+                    elib_response:error(Req1, Message, ?ERR_BAD_REQUEST)
+            end
+        end)
+    end);
+announcement_targets_action(_, Req, _) ->
+    method_not_allowed(Req).
+
+with_announcement_scope(Req, Fun) ->
+    case {parse_id(Req, system_id), parse_id(Req, organization_id)} of
+        {{ok, SystemId}, {ok, OrgId}} when
+            SystemId =< 9223372036854775807, OrgId =< 9223372036854775807
+        ->
+            Fun(SystemId, OrgId);
+        _ ->
+            bad_id(Req)
+    end.
+
+announcement_targets_reply(Req, {ok, Data}) ->
+    elib_response:success(Req, Data);
+announcement_targets_reply(Req, {error, version_conflict}) ->
+    elib_response:error(Req, <<"version_conflict">>, ?ERR_CONFLICT);
+announcement_targets_reply(Req, {error, Reason}) ->
+    reply_error(Req, Reason).
 
 %% ===================================================================
 %% GI-04 生命周期迁移（POST，CAS）
