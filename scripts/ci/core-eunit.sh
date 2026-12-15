@@ -43,6 +43,7 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     organization_direct_conversation_delivery_tests,
     organization_direct_conversation_olm_claim_tests,
     organization_direct_forward_guard_tests,
+    attach_logic_org_dm_tests,
     %% BE-CORE-RELIABILITY #188 (BE-01): supervision/lifecycle matrix on
     %% real supervisor modules with injectable synthetic children, plus the
     %% pre-existing static msg_store_sup_tests and dynamic

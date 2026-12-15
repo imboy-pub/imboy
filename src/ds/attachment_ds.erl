@@ -21,6 +21,7 @@
 -export([status_lookup/1, renew_capability/3, register_content_pin/2]).
 -export([find_by_path_and_uid/2]).
 -export([find_by_path/1]).
+-export([find_created_at_ms/1]).
 -export([bind_moment_scope_ref/4]).
 
 -export([find_path_by_id/1]).
@@ -312,6 +313,11 @@ find_by_path_and_uid(ObjectKey, Uid) ->
 -spec find_by_path(binary()) -> {ok, map()} | {error, not_found | term()}.
 find_by_path(ObjectKey) ->
     attachment_repo:find_by_path(ObjectKey).
+
+%% @doc 附件创建时间（毫秒），组织单聊附件可见起点比较用
+-spec find_created_at_ms(binary()) -> {ok, integer()} | {error, not_found | term()}.
+find_created_at_ms(ObjectKey) ->
+    attachment_repo:find_created_at_ms(ObjectKey).
 
 %% @doc 群附件按消息 anchor 与当前 membership generation 授权。
 -spec authorize_group_access(binary(), integer()) -> boolean().
