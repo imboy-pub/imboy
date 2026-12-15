@@ -44,6 +44,15 @@
 policies() ->
     [
         #{
+            id => <<"INT-66">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/announcements/{announcement_id}">>,
+            verdict => required_audit,
+            audit_action => <<"announcement.delivery.decided">>,
+            audit_resource_type => <<"enterprise_announcement">>,
+            reason => <<"System announcement delivery outcomes are audited per target">>
+        },
+        #{
             id => <<"INT-65">>,
             method => <<"POST">>,
             path => <<"/api/internal/v1/workspaces/{workspace_id}/members/governance">>,

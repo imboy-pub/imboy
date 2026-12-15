@@ -669,6 +669,26 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             org_policy => binding
+        },
+        #{
+            id => <<"INT-66">>,
+            domain => integration_system,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/announcements/{announcement_id}">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            org_policy => binding
+        },
+        #{
+            id => <<"INT-67">>,
+            domain => integration_system,
+            method => <<"GET">>,
+            path => <<"/api/internal/v1/announcements/{announcement_id}">>,
+            rate_bucket => internal_read,
+            idempotency => not_required,
+            sender_mode => none,
+            org_policy => binding
         }
     ].
 

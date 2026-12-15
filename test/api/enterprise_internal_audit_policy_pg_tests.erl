@@ -57,9 +57,9 @@ policy_coverage() ->
         length(lists:usort(Required ++ Deviation)),
         overlapping_verdicts
     ),
-    ?assertEqual(60, length(enterprise_internal_routes:routes())),
-    ?assertEqual(41, length(NonGet)),
-    ?assertEqual(32, length(Required)),
+    ?assertEqual(62, length(enterprise_internal_routes:routes())),
+    ?assertEqual(42, length(NonGet)),
+    ?assertEqual(33, length(Required)),
     ?assertEqual(9, length(Deviation)),
     lists:foreach(
         fun(Policy) ->
@@ -180,6 +180,7 @@ run_audit(S) ->
     %% replay 零写），否则 assert_complete 恒缺 INT-57。
     ok = enterprise_internal_audit_http_checks:directory_provision(S),
     ok = enterprise_integration_binding_http_pg_tests:workspace_membership_wiring(S),
+    #{status := 200} = enterprise_internal_audit_http_checks:announcement_delivery(S),
     enterprise_internal_audit_http_checks:assert_complete(),
     [].
 
