@@ -8,7 +8,13 @@
 eligibility_http_test_() ->
     {timeout, 900,
         {setup, fun ?H:setup_all/0, fun teardown/1, fun(State) ->
-            {"JWT eligibility is organization-scoped and read-only", fun() -> check(State) end}
+            [
+                {"JWT eligibility is organization-scoped and read-only", fun() -> check(State) end},
+                {"JWT workspace invitation rolls back a mixed batch, then accepts a valid batch",
+                    fun() ->
+                        check_invitation(State)
+                    end}
+            ]
         end}}.
 
 teardown(State) ->
@@ -43,6 +49,41 @@ check(#{conn := C, port := Port} = State) ->
     ?assertEqual(Before, snapshot(C, Group, Workspace)),
     #{status := 403} = ?H:http(Port, <<"POST">>, ?PATH, Body, session(External)),
     ?assertEqual(Before, snapshot(C, Group, Workspace)).
+
+check_invitation(#{conn := C, port := Port} = State) ->
+    Group = ?H:fixture(grp_human, State),
+    Workspace = ?H:fixture(ws_a1, State),
+    Actor = ?H:fixture(h_a1, State),
+    Valid = ?H:fixture(h_a2, State),
+    External = ?H:fixture(fr_b, State),
+    Path = <<"/api/v1/group_member/join">>,
+    Headers = session(Actor),
+    Before = snapshot(C, Group, Workspace),
+    Mixed = #{<<"gid">> => Group, <<"member_uids">> => [Valid, External]},
+    #{status := 409, body := Denied} = ?H:http(Port, <<"POST">>, Path, Mixed, Headers),
+    ?assertMatch(
+        #{<<"code">> := 409, <<"payload">> := #{<<"rejected">> := [#{<<"user_id">> := External}]}},
+        jsone:decode(Denied)
+    ),
+    ?assertEqual(Before, snapshot(C, Group, Workspace)),
+    %% The normal group invite route permits one write per actor every three seconds.
+    timer:sleep(3100),
+    #{status := 200, body := Accepted} = ?H:http(
+        Port, <<"POST">>, Path, Mixed#{<<"member_uids">> := [Valid]}, Headers
+    ),
+    ?assertMatch(#{<<"code">> := 0}, jsone:decode(Accepted)),
+    ?assertMatch(
+        #{<<"status">> := 1},
+        ?H:one(
+            C,
+            <<"SELECT status FROM group_member WHERE group_id=$1 AND user_id=$2">>,
+            [Group, Valid]
+        )
+    ),
+    ?assertEqual(
+        maps:get(<<"workspace_members">>, Before),
+        maps:get(<<"workspace_members">>, snapshot(C, Group, Workspace))
+    ).
 
 snapshot(C, Group, Workspace) ->
     ?H:one(
