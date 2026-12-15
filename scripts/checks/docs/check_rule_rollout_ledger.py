@@ -58,7 +58,15 @@ CANDIDATE_REPOS = {"imboy", "imboyapp", "imboyadmin"}
 PR_REPOS = {"imboy-pub/imboy", "imboy-pub/imboy-flutter", "imboy-pub/imboy-admin-frontend"}
 PR_STATES = {"MERGED", "OPEN", "CLOSED_UNMERGED"}
 PR_FIELDS = {"repo", "number", "state", "merge_commit", "head_commit"}
-ACCEPTANCE_FIELDS = {"item", "verdict", "evidence"}
+ACCEPTANCE_FIELDS = {"item", "verdict", "evidence", "receipt"}
+SQLITE_RECEIPT_SCOPE = "flutter-sqlite-migration-matrix-linux-v1"
+SQLITE_RECEIPT_EVIDENCE = {
+    "Old-version snapshot upgrade, fresh install, data preservation and reopen are tested":
+        "Exact-SHA Linux host SQLite migration matrix: reviewed 68-case upgrade/fresh-install/data/reopen target; host scope only.",
+    "Failure rollback, an unwritable snapshot, a wrong key and a corrupt database fail closed":
+        "Exact-SHA Linux host SQLite migration matrix: reviewed 68-case failure-injection target; simulated wrong key, not native-device SQLCipher.",
+}
+RECEIPT_FIELDS = {"scope", "run_id", "attempt", "job_id", "artifact_id", "artifact_digest"}
 ISSUE_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+")
 HEX40_PATTERN = re.compile(r"[0-9a-f]{40}")
 GOVERNED_PREFIXES = ("IMBOY-GOV-NEW-", "IMBOY-BE-V2-", "IMBOY-APP-V2-", "IMBOY-ADM-V2-")
@@ -157,6 +165,30 @@ def _validate_candidate(entry: dict, label: str, rule_id, errors) -> None:
             )
 
 
+
+def validate_sqlite_receipt_reference(rule: dict, item: dict) -> None:
+    """Validate only the supported receipt reference and its bounded statement.
+
+    Shape validation is not authentication; the PR transition audit retrieves
+    independent GitHub metadata and the actual archive before admitting PASS.
+    """
+    receipt = item.get("receipt")
+    key = item.get("item")
+    candidate = rule.get("candidate")
+    if (rule.get("rule_id") != "IMBOY-APP-V2-03" or rule.get("evidence_tier") != "unit"
+            or key not in SQLITE_RECEIPT_EVIDENCE or item.get("verdict") != "PASS"
+            or not isinstance(candidate, dict) or set(candidate) != {"imboyapp"}
+            or item.get("evidence") != SQLITE_RECEIPT_EVIDENCE.get(key)):
+        raise ValueError("receipt scope, candidate, verdict, tier or canonical evidence does not match reviewed APP-03 obligation")
+    if (not isinstance(receipt, dict) or set(receipt) != RECEIPT_FIELDS
+            or receipt.get("scope") != SQLITE_RECEIPT_SCOPE
+            or any(type(receipt.get(field)) is not int or receipt[field] <= 0
+                   for field in ("run_id", "attempt", "job_id", "artifact_id"))
+            or not isinstance(receipt.get("artifact_digest"), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt["artifact_digest"])):
+        raise ValueError("invalid exact SQLite receipt reference")
+
+
 def _validate_acceptance(entry: dict, label: str, rule_id, errors) -> None:
     acceptance = entry.get("acceptance")
     if not isinstance(acceptance, list) or not acceptance:
@@ -187,6 +219,11 @@ def _validate_acceptance(entry: dict, label: str, rule_id, errors) -> None:
         evidence = item.get("evidence")
         if verdict == "PASS" and (not isinstance(evidence, str) or not evidence.strip()):
             errors.append(f"{item_label}: PASS item requires non-empty evidence")
+        if "receipt" in item:
+            try:
+                validate_sqlite_receipt_reference(entry, item)
+            except (ValueError, TypeError) as exc:
+                errors.append(f"{item_label}: {exc}")
     expected = derive_rule_verdict(item_verdicts)
     claimed = entry.get("verdict")
     if claimed in RULE_VERDICTS and expected is not None and claimed != expected:
@@ -338,8 +375,8 @@ def validate_obligation_transition(before, after) -> list[str]:
 
 
 
-def validate_evidence_transition(before, after) -> list[str]:
-    """Contain new acceptance claims while scope-specific receipt admission is absent.
+def validate_evidence_transition(before, after, verify_receipt=None) -> list[str]:
+    """Reject new acceptance claims without a verified, obligation-scoped receipt.
 
     Existing PASS records remain historical statements on the same candidate,
     evidence text and tier; they are not authenticated or silently re-certified.
@@ -358,10 +395,17 @@ def validate_evidence_transition(before, after) -> list[str]:
             if (prior.get("verdict") != "PASS" or prior != item
                     or previous.get("candidate") != rule.get("candidate")
                     or previous.get("evidence_tier") != rule.get("evidence_tier")):
-                errors.append(
-                    f"{rule_id}: new or changed PASS requires independently verified "
-                    f"scope-specific exact-SHA receipt: {item['item']!r}"
-                )
+                if verify_receipt is None or "receipt" not in item:
+                    errors.append(
+                        f"{rule_id}: new or changed PASS requires independently verified "
+                        f"scope-specific exact-SHA receipt: {item['item']!r}"
+                    )
+                else:
+                    try:
+                        validate_sqlite_receipt_reference(rule, item)
+                        verify_receipt(rule, item)
+                    except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
+                        errors.append(f"{rule_id}: BLOCKED: receipt admission: {exc}")
         if pass_items:
             # Do not broaden the scope by stripping a historical caveat.
             def claims(entry):

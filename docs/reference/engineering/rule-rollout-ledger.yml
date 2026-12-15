@@ -871,10 +871,24 @@ rules:
         evidence: "scripts/run_sqlite_migration_gate.sh runs dart run tool/generate_sqlite_migrations.dart --check; quality.yml sqlite-migration-gate."
       - item: "Old-version snapshot upgrade, fresh install, data preservation and reopen are tested"
         verdict: PASS
-        evidence: "test/unit_test/integration/sqlite_migration_matrix_test.dart: upgrade matrix from versions 9, 16, 18, 25, 29 and 30 to 31 with zero data loss, fresh install, restart and idempotent reopen."
+        evidence: "Exact-SHA Linux host SQLite migration matrix: reviewed 68-case upgrade/fresh-install/data/reopen target; host scope only."
+        receipt:
+          scope: flutter-sqlite-migration-matrix-linux-v1
+          run_id: 49266423794
+          attempt: 3
+          job_id: 151678795826
+          artifact_id: 16741927171
+          artifact_digest: sha256:e1f2f54f89891c36cc26fc7c452903c9eda22f63e45bc879cd04c7c81447d705
       - item: "Failure rollback, an unwritable snapshot, a wrong key and a corrupt database fail closed"
         verdict: PASS
-        evidence: "sqlite_migration_matrix_test.dart fault-injection rollback, unwritable snapshot, wrong key and corrupt-bytes-preserved cases."
+        evidence: "Exact-SHA Linux host SQLite migration matrix: reviewed 68-case failure-injection target; simulated wrong key, not native-device SQLCipher."
+        receipt:
+          scope: flutter-sqlite-migration-matrix-linux-v1
+          run_id: 49266423794
+          attempt: 3
+          job_id: 151678795826
+          artifact_id: 16741927171
+          artifact_digest: sha256:e1f2f54f89891c36cc26fc7c452903c9eda22f63e45bc879cd04c7c81447d705
       - item: "Downgrade is tested where supported and rejected explicitly where unsupported"
         verdict: PASS
         evidence: "sqlite_migration_matrix_test.dart supported downgrade 31 to 30 and rejected missing edge with the database unchanged; db_downgrade_v10_to_v9_test.dart; db_multi_version_downgrade_test.dart."
