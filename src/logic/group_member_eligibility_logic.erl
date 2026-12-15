@@ -5,10 +5,11 @@
 -export([evaluate/4, project/2]).
 
 -type evaluation() :: #{
+    organization_id => pos_integer(),
     eligible := [pos_integer()],
     will_join_workspace := [pos_integer()],
     already_group_member := [pos_integer()],
-    rejected := [{pos_integer(), atom()}]
+    rejected := [{term(), term()}]
 }.
 
 -spec evaluate(pos_integer(), pos_integer(), pos_integer() | undefined, [pos_integer()]) ->
@@ -61,7 +62,7 @@ project(Uids, #{
     EligibleSet = sets:from_list(Eligible),
     BackfillSet = sets:from_list(Backfill),
     AlreadySet = sets:from_list(Already),
-    Reasons = maps:from_list([{Uid, atom_to_binary(Reason)} || {Uid, Reason} <- Rejected]),
+    Reasons = maps:from_list([{Uid, eligibility_reason(Reason)} || {Uid, Reason} <- Rejected]),
     lists:map(
         fun(Uid) ->
             Reason = maps:get(Uid, Reasons, null),
@@ -78,3 +79,8 @@ project(Uids, #{
         end,
         lists:uniq(Uids)
     ).
+
+%% Advisory reads must keep a rejected user unselectable even when the
+%% evaluator returns a structured internal reason.
+eligibility_reason(Reason) when is_atom(Reason) -> atom_to_binary(Reason);
+eligibility_reason(_) -> <<"eligibility_unavailable">>.
