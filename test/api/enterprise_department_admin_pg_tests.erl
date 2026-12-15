@@ -1,0 +1,189 @@
+%% Department appointment provenance on a disposable marker database.
+-module(enterprise_department_admin_pg_tests).
+
+-include_lib("eunit/include/eunit.hrl").
+-include_lib("epgsql/include/epgsql.hrl").
+
+-define(SUPPORT, intbe02_http_support).
+-define(APP, organization_department_app).
+
+department_admin_pg_test_() ->
+    {timeout, 900,
+        {setup, fun ?SUPPORT:setup_all/0, fun teardown/1, fun(State) ->
+            [
+                ?_test(local_takeover_and_release(State)),
+                ?_test(source_requires_same_organization_binding(State)),
+                ?_test(departure_clears_appointment(State)),
+                ?_test(previous_head_roundtrip())
+            ]
+        end}}.
+
+teardown(State) ->
+    try
+        ?SUPPORT:teardown_all(State)
+    after
+        inttest_marker_db:release(State)
+    end.
+
+local_takeover_and_release(#{conn := Conn} = State) ->
+    {Org, Owner, Dept, Uid} = member_fixture(State, <<"takeover">>, h_a1),
+    System = source_binding(Conn, Org, Owner, <<"takeover">>),
+    ok = seed_appointment(Conn, Dept, Uid, System),
+    ?assertEqual(
+        #{<<"is_admin">> => true, <<"admin_source_system_id">> => System},
+        appointment(Conn, Dept, Uid)
+    ),
+    ?assertEqual({error, {actor_not_permitted, Uid}}, set_local(Org, Dept, Uid, Uid, true)),
+    ?assertEqual(
+        #{<<"is_admin">> => true, <<"admin_source_system_id">> => System},
+        appointment(Conn, Dept, Uid)
+    ),
+    ?assertMatch({ok, #{is_admin := true}}, set_local(Org, Dept, Uid, Owner, true)),
+    ?assertEqual(
+        #{<<"is_admin">> => true, <<"admin_source_system_id">> => null},
+        appointment(Conn, Dept, Uid)
+    ),
+    ?assertMatch({ok, #{idempotent := true}}, set_local(Org, Dept, Uid, Owner, true)),
+    ?assertMatch({ok, #{is_admin := false}}, set_local(Org, Dept, Uid, Owner, false)),
+    ?assertEqual(
+        #{<<"is_admin">> => false, <<"admin_source_system_id">> => null},
+        appointment(Conn, Dept, Uid)
+    ).
+
+source_requires_same_organization_binding(#{conn := Conn} = State) ->
+    {Org, Owner, Dept, Uid} = member_fixture(State, <<"cross-org">>, h_a1),
+    OtherOrg = ?SUPPORT:fixture(org_b, State),
+    OtherOwner = owner(Conn, OtherOrg),
+    System = source_binding(Conn, OtherOrg, OtherOwner, <<"cross-org">>),
+    ?assertMatch({ok, #{is_admin := true}}, set_local(Org, Dept, Uid, Owner, true)),
+    ?assertMatch(
+        {error, #error{code = <<"23503">>}},
+        elib_pg:execute(
+            Conn,
+            <<"UPDATE organization_department_member SET admin_source_system_id=$3 WHERE department_id=$1 AND user_id=$2">>,
+            [Dept, Uid, System]
+        )
+    ),
+    ?assertEqual(
+        #{<<"is_admin">> => true, <<"admin_source_system_id">> => null},
+        appointment(Conn, Dept, Uid)
+    ).
+
+departure_clears_appointment(#{conn := Conn} = State) ->
+    {Org, Owner, Dept, Uid} = member_fixture(State, <<"departure">>, h_a3),
+    System = source_binding(Conn, Org, Owner, <<"departure">>),
+    ok = seed_appointment(Conn, Dept, Uid, System),
+    ok = ?SUPPORT:sql_exec(
+        Conn,
+        <<"UPDATE organization_member SET status='removed' WHERE organization_id=$1 AND user_id=$2">>,
+        [Org, Uid]
+    ),
+    ?assertEqual(
+        #{<<"is_admin">> => false, <<"admin_source_system_id">> => null},
+        appointment(Conn, Dept, Uid)
+    ).
+
+previous_head_roundtrip() ->
+    State = inttest_marker_db:provision(#{
+        env_prefix => <<"INTBE02_INTTEST">>, migration_target => 373
+    }),
+    Conn = maps:get(conn, State),
+    try
+        ok = seed_legacy_local_appointment(Conn),
+        Config = #{conn => Conn, dir => imboy_migrate:get_scripts_path(), strict => true},
+        ok = erlang_migrate:up(Config, 1),
+        ?assertEqual({ok, 374, false}, erlang_migrate:version(Config)),
+        ?assertEqual(
+            #{<<"is_admin">> => true, <<"admin_source_system_id">> => null},
+            appointment(Conn, 374003, 374001)
+        ),
+        ok = erlang_migrate:down(Config, 1),
+        ?assertEqual({ok, 373, false}, erlang_migrate:version(Config)),
+        ?assertEqual(
+            #{<<"is_admin">> => true},
+            ?SUPPORT:one(
+                Conn,
+                <<"SELECT is_admin FROM organization_department_member WHERE department_id=374003 AND user_id=374001">>
+            )
+        )
+    after
+        inttest_marker_db:release(State)
+    end.
+
+seed_legacy_local_appointment(Conn) ->
+    ok = ?SUPPORT:sql_exec(
+        Conn,
+        <<
+            "INSERT INTO \"user\"(id,password,account,reg_ip,reg_cosv)"
+            " VALUES(374001,'synthetic','legacy-department-owner','127.0.0.1','synthetic')"
+        >>
+    ),
+    ok = ?SUPPORT:sql_exec(
+        Conn,
+        <<"INSERT INTO organization(id,name,owner_id,status) VALUES(374002,'legacy',374001,'active')">>
+    ),
+    ok = ?SUPPORT:sql_exec(
+        Conn,
+        <<"INSERT INTO organization_department(id,organization_id,name) VALUES(374003,374002,'legacy')">>
+    ),
+    ?SUPPORT:sql_exec(
+        Conn,
+        <<
+            "INSERT INTO organization_department_member(organization_id,department_id,user_id,is_admin)"
+            " VALUES(374002,374003,374001,true)"
+        >>
+    ).
+
+member_fixture(#{conn := Conn} = State, Name, User) ->
+    Org = ?SUPPORT:fixture(org_a, State),
+    Owner = owner(Conn, Org),
+    Uid = ?SUPPORT:fixture(User, State),
+    {ok, #{id := Dept}} = ?APP:create_department(Org, #{name => Name, actor_user_id => Owner}),
+    {ok, _} = ?APP:add_member(Org, #{department_id => Dept, user_id => Uid, actor_user_id => Owner}),
+    {Org, Owner, Dept, Uid}.
+
+owner(Conn, Org) ->
+    maps:get(
+        <<"owner_id">>,
+        ?SUPPORT:one(Conn, <<"SELECT owner_id FROM organization WHERE id=$1">>, [Org])
+    ).
+
+source_binding(Conn, Org, Owner, Name) ->
+    System = elib_tsid:generate(enterprise_integration_system),
+    ok = ?SUPPORT:sql_exec(
+        Conn,
+        <<"INSERT INTO enterprise_integration_system (id,name,display_name,status) VALUES ($1,$2,$2,'active')">>,
+        [System, Name]
+    ),
+    ok = ?SUPPORT:sql_exec(
+        Conn,
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id,external_organization_id,organization_id,enabled,confirmed_owner_user_id,confirmed_at)"
+            " VALUES($1,$2,$3,true,$4,now())"
+        >>,
+        [System, Name, Org, Owner]
+    ),
+    System.
+
+seed_appointment(Conn, Dept, Uid, System) ->
+    ?SUPPORT:sql_exec(
+        Conn,
+        <<
+            "UPDATE organization_department_member SET is_admin=true,admin_source_system_id=$3"
+            " WHERE department_id=$1 AND user_id=$2"
+        >>,
+        [Dept, Uid, System]
+    ).
+
+appointment(Conn, Dept, Uid) ->
+    ?SUPPORT:one(
+        Conn,
+        <<"SELECT is_admin,admin_source_system_id FROM organization_department_member WHERE department_id=$1 AND user_id=$2">>,
+        [Dept, Uid]
+    ).
+
+set_local(Org, Dept, Uid, Actor, Flag) ->
+    ?APP:set_admin(Org, #{
+        department_id => Dept, user_id => Uid, actor_user_id => Actor, admin => Flag
+    }).
