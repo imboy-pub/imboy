@@ -150,19 +150,15 @@ find_by_token(_) ->
 
 %% Repo 把「无此行」(not_found) 与「查询失败」({error, Reason}) 分开返回；这里
 %% 折成 {ok, Row} | error | {storage_error, Reason}。
+repo_lookup({ok, Row}) -> {ok, Row};
+repo_lookup({error, Reason}) -> {storage_error, Reason};
+repo_lookup(not_found) -> error.
+
 row_by_digest(Digest) ->
-    case channel_webhook_repo:find_by_digest(Digest) of
-        {ok, Row} -> {ok, Row};
-        {error, Reason} -> {storage_error, Reason};
-        not_found -> error
-    end.
+    repo_lookup(channel_webhook_repo:find_by_digest(Digest)).
 
 row_by_grace(Digest) ->
-    case channel_webhook_repo:find_by_grace_digest(Digest) of
-        {ok, Row} -> {ok, Row};
-        {error, Reason} -> {storage_error, Reason};
-        not_found -> error
-    end.
+    repo_lookup(channel_webhook_repo:find_by_grace_digest(Digest)).
 
 %% 迁移期双读：存量行明文列匹配 → 惰性回填 digest/prefix（回填失败不阻断认证）
 row_by_legacy_and_backfill(Token) ->
@@ -180,10 +176,8 @@ row_by_legacy_and_backfill(Token) ->
                 ]
             ),
             Row;
-        {error, Reason} ->
-            {storage_error, Reason};
-        not_found ->
-            error
+        Other ->
+            repo_lookup(Other)
     end.
 
 digest_hex(Token) when is_binary(Token) ->
