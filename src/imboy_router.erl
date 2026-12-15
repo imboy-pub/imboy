@@ -337,6 +337,9 @@ get_routes() ->
                 {"/api/v1/group/category/sort", group_category_handler, #{action => sort}},
 
                 {"/api/v1/group_member/join", group_member_handler, #{action => join}},
+                {"/api/v1/group_member/eligibility", group_member_eligibility_handler, #{
+                    action => eligibility
+                }},
                 {"/api/v1/group_member/leave", group_member_handler, #{action => leave}},
                 {"/api/v1/group_member/page", group_member_handler, #{action => page}},
                 {"/api/v1/group_member/alias", group_member_handler, #{action => alias}},
