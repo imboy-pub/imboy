@@ -22,6 +22,11 @@ claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
             case enterprise_directory_source_repo:authorize_tx(Conn, TxCtx) of
                 {ok, _} ->
                     project_claim(Conn, Ctx, ExternalId, Person, Source),
+                    %% T03 首次进入：投影成功后同事务补默认工作区成员
+                    %% （缺失/已有行均 ok 跳过；失败 abort_tx 整体回滚认证写）。
+                    ok = organization_first_entry_app:ensure_default_member_tx(
+                        Conn, maps:get(<<"organization_id">>, Source), UserId
+                    ),
                     Count;
                 {error, organization_boundary_violation} ->
                     Count + 1;
@@ -43,7 +48,11 @@ claim_and_project_tx(Conn, Ctx, ExternalId, UserId) ->
     ),
     lists:foreach(
         fun(Source) ->
-            project_claim(Conn, Ctx, ExternalId, Person, Source)
+            project_claim(Conn, Ctx, ExternalId, Person, Source),
+            %% T03 首次进入：投影成功后同事务补默认工作区成员（对称挂点）。
+            ok = organization_first_entry_app:ensure_default_member_tx(
+                Conn, maps:get(<<"organization_id">>, Source), UserId
+            )
         end,
         Sources
     ),
