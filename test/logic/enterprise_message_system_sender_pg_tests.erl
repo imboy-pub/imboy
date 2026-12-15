@@ -454,6 +454,12 @@ a05_group_scope_authorized_then_revoked(State) ->
     ok = enterprise_announcement_target_grant_repo:replace_tx(C, ?SYS_CTX_SYS_ID, ?ORG_A, [
         {group, Group}
     ]),
+    ?assertEqual(
+        {error, {<<"invalid_request">>, no_recipients}},
+        enterprise_message_logic:group_tx(C, SysCtx, Group, Input)
+    ),
+    ?assertEqual(Before, Count()),
+    seed_group_recipient(C, Group),
     ?assertMatch(
         {ok, #{<<"integration_system_id">> := ?SYS_CTX_SYS_ID}},
         enterprise_message_logic:group_tx(C, SysCtx, Group, Input)
@@ -654,6 +660,26 @@ seed_group_and_channel(C) ->
         [?OWNER_A, ?WS_A1]
     ),
     ok.
+
+seed_group_recipient(C, Group) ->
+    ok = exec_params(
+        C,
+        <<
+            "INSERT INTO workspace_member"
+            " (workspace_id,user_id,role,status,joined_at,created_at,updated_at)"
+            " VALUES ($1,$2,'member','active',NOW(),NOW(),NOW())"
+        >>,
+        [?WS_A1, ?H_A1]
+    ),
+    ok = exec_params(
+        C,
+        <<
+            "INSERT INTO group_member"
+            " (id,group_id,user_id,role,is_join,status,created_at,updated_at)"
+            " VALUES (985903,$1,$2,1,true,1,NOW(),NOW())"
+        >>,
+        [Group, ?H_A1]
+    ).
 
 seed_system(C) ->
     exec_params(

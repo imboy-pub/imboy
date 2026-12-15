@@ -125,6 +125,8 @@ insert_system_group_tx(Conn, MsgId, From, Group, Kind, Body) ->
 
 insert_pg_system_group(Conn, MsgId, From, Group, Kind, Body) ->
     case system_group_recipients(Conn, Group) of
+        {ok, []} ->
+            {error, no_recipients};
         {ok, Recipients} when length(Recipients) =< 5000 ->
             write_system_group(Conn, MsgId, From, Group, Kind, Body, Recipients);
         {ok, _} ->
