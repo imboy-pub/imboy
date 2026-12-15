@@ -16,9 +16,11 @@ down. PostgreSQL is needed only to initialize a fence that does not exist yet
 and to read a visibility start that is not cached yet.
 """.
 
--export([admit/3, deliver/3, member/2]).
+-export([admit/3, conversation_org/3, deliver/3, deliver_conversation/4, member/2]).
 
 -define(VISIBILITY_TTL_SECONDS, 3600).
+-define(CONVERSATION_ORG_TTL_SECONDS, 86400).
+-define(ELIGIBLE_TTL_SECONDS, 3600).
 
 -type visible_since() :: unbounded | never | {since, integer()}.
 -type member() :: #{
@@ -56,6 +58,62 @@ deliver(Org, User, AcceptedAtMs) ->
             Error
     end.
 
+%% @doc Organization that owns conversation `Conv` when `Low`/`High` are its
+%% two participants. Immutable rows are cached so delivery keeps answering while
+%% PostgreSQL is down after the conversation has been seen once on this node.
+-spec conversation_org(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, pos_integer()} | not_found | {error, term()}.
+conversation_org(Conv, Low, High) when
+    is_integer(Conv), Conv > 0, is_integer(Low), Low > 0, is_integer(High), High > Low
+->
+    Key = {?MODULE, conversation_org, Conv, Low, High},
+    case cached_visible_since(Key) of
+        {ok, Org} when is_integer(Org), Org > 0 ->
+            {ok, Org};
+        _ ->
+            case organization_direct_conversation_repo:pair_organization(Conv, Low, High) of
+                {ok, Org} when is_integer(Org), Org > 0 ->
+                    _ =
+                        try
+                            imboy_cache:set(Key, Org, ?CONVERSATION_ORG_TTL_SECONDS)
+                        catch
+                            _:_ -> ok
+                        end,
+                    {ok, Org};
+                not_found ->
+                    not_found;
+                {error, _} = Error ->
+                    Error;
+                _ ->
+                    {error, unavailable}
+            end
+    end;
+conversation_org(_, _, _) ->
+    not_found.
+
+%% @doc Delivery gate addressed by the conversation key carried in the event.
+-spec deliver_conversation(pos_integer(), pos_integer(), pos_integer(), integer()) ->
+    ok | {error, refusal()}.
+deliver_conversation(Conv, User, Peer, AcceptedAtMs) when
+    is_integer(Conv),
+    Conv > 0,
+    is_integer(User),
+    User > 0,
+    is_integer(Peer),
+    Peer > 0,
+    User =/= Peer,
+    is_integer(AcceptedAtMs)
+->
+    Low = min(User, Peer),
+    High = max(User, Peer),
+    case conversation_org(Conv, Low, High) of
+        {ok, Org} -> deliver(Org, User, AcceptedAtMs);
+        not_found -> {error, revoked};
+        {error, _} -> {error, unavailable}
+    end;
+deliver_conversation(_, _, _, _) ->
+    {error, unavailable}.
+
 %% @doc Current rights of one member, or why the member has none.
 -spec member(pos_integer(), pos_integer()) -> {ok, member()} | {error, refusal()}.
 member(Org, User) when Org > 0, User > 0 ->
@@ -86,7 +144,7 @@ visibility(Org, User, Revision, Role) ->
     Key = {?MODULE, visible_since, Org, User, Revision},
     case cached_visible_since(Key) of
         {ok, Since} ->
-            {ok, #{role => Role, revision => Revision, visible_since => Since}};
+            member_state(Org, User, Revision, Role, Since);
         miss ->
             case read_visible_since(Org, User) of
                 {ok, Since} ->
@@ -96,9 +154,43 @@ visibility(Org, User, Revision, Role) ->
                         catch
                             _:_ -> ok
                         end,
-                    {ok, #{role => Role, revision => Revision, visible_since => Since}};
+                    member_state(Org, User, Revision, Role, Since);
                 {error, _} = Error ->
                     Error
+            end
+    end.
+
+member_state(Org, User, Revision, Role, Since) ->
+    case eligible(Org, User) of
+        ok -> {ok, #{role => Role, revision => Revision, visible_since => Since}};
+        {error, _} = Error -> Error
+    end.
+
+%% The ordered member fence covers status changes on organization_member; the
+%% workspace-guest eligibility rule is the same predicate T21 uses to create
+%% conversations. Positive results are remembered for outage resilience.
+eligible(Org, User) ->
+    Key = {?MODULE, eligible, Org, User},
+    case cached_visible_since(Key) of
+        {ok, true} ->
+            ok;
+        _ ->
+            case organization_direct_conversation_repo:actor_eligible(Org, User) of
+                {ok, true} ->
+                    _ =
+                        try
+                            imboy_cache:set(Key, true, ?ELIGIBLE_TTL_SECONDS)
+                        catch
+                            _:_ -> ok
+                        end,
+                    ok;
+                {ok, false} ->
+                    case lifecycle(Org) of
+                        ok -> {error, revoked};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} ->
+                    {error, unavailable}
             end
     end.
 

@@ -450,6 +450,12 @@ jobs:
             cs_quick_reply_validation_tests
             eb_asset_download_ticket_tests
             enterprise_message_id_tests
+            organization_direct_conversation_event_tests
+            organization_direct_conversation_message_tests
+            organization_direct_conversation_lease_tests
+            organization_direct_conversation_envelope_tests
+            organization_direct_conversation_delivery_tests
+            organization_direct_conversation_olm_claim_tests
             talk_record_audio_validate_tests
             talk_record_completion_recovery_tests
             talk_record_export_download_ref_tests
@@ -828,6 +834,17 @@ jobs:
         run: |
           IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
             EUNIT_MODS='msg_journal_c2c_worker_pg_tests msg_journal_projector_recovery_pg_tests'
+
+      - name: Organization direct conversation PostgreSQL gates
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+          INTBE04_INTTEST_PG_HOST: "127.0.0.1"
+          INTBE04_INTTEST_PG_PORT: "4323"
+          INTBE04_INTTEST_PG_USER: "imboy_user"
+          INTBE04_INTTEST_PG_PASSWORD: "abc54321"
+        run: |
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS='organization_direct_conversation_migration_pg_tests organization_direct_conversation_access_pg_tests organization_direct_conversation_lease_pg_tests organization_direct_conversation_isolation_pg_tests organization_direct_conversation_history_http_pg_tests'
 
       - name: Schedule reminder exclusive PostgreSQL gate
         env:

@@ -263,13 +263,15 @@ materialize_claimed_row(Conn, StagingId) ->
     Sql = <<
         "INSERT INTO public.msg_c2c AS m "
         "(id,from_id,to_id,msg_id,msg_type,e2ee,payload,server_ts,created_at,"
-        "sender_did,accepted_at,expire_at,reply_to_msg_id,reply_to_from_id,reply_snippet,conv_seq) "
+        "sender_did,accepted_at,expire_at,reply_to_msg_id,reply_to_from_id,reply_snippet,conv_seq,"
+        "conversation_kind,conversation_id) "
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM public.enterprise_message_origin o"
         " WHERE o.conversation_kind='direct' AND o.msg_id=s.msg_id AND o.msg_row_id=s.id)"
         " THEN s.id ELSE $1 END,from_id,to_id,msg_id,msg_type,e2ee,"
         "CASE WHEN jsonb_typeof(payload)='string' THEN payload #>> '{}' ELSE payload::text END,"
         "server_ts,created_at,nullif(sender_did,''),accepted_at,expire_at,reply_to_msg_id,"
-        "reply_to_from_id,reply_snippet,conv_seq FROM public.msg_store_staging s WHERE s.id=$2 "
+        "reply_to_from_id,reply_snippet,conv_seq,conversation_kind,conversation_id "
+        "FROM public.msg_store_staging s WHERE s.id=$2 "
         %% Preserve the existing reply writer's repair of partial legacy
         %% copies. First acceptance, ciphertext and nonempty bindings stay put.
         "ON CONFLICT (msg_id,created_at) DO UPDATE SET "

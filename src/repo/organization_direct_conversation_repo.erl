@@ -2,6 +2,8 @@
 -moduledoc "PostgreSQL persistence for organization-scoped direct conversations.".
 
 -export([active_humans_tx/4, find_or_insert_tx/4, actor_eligible/2, list_for/4]).
+-export([pair_organization/3, shared_active_organization/2]).
+-export([conversation_peer/3, history_page/5, search_page/6]).
 
 -spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, boolean()} | {error, term()}.
@@ -24,6 +26,43 @@ active_humans_tx(Conn, Org, First, Second) ->
         {error, _} = Error ->
             Error
     end.
+
+%% @doc Both users are active eligible Human members of one active organization.
+%% Used to authorize Olm key claims for organization direct conversations; no
+%% friendship is required.
+-spec shared_active_organization(integer(), integer()) -> boolean().
+shared_active_organization(Uid1, Uid2) when
+    is_integer(Uid1), Uid1 > 0, is_integer(Uid2), Uid2 > 0, Uid1 =/= Uid2
+->
+    Sql = <<
+        "SELECT 1 FROM public.organization o",
+        " JOIN public.organization_member m1 ON m1.organization_id=o.id",
+        "  AND m1.user_id=$1 AND m1.status='active'",
+        " JOIN public.organization_member m2 ON m2.organization_id=o.id",
+        "  AND m2.user_id=$2 AND m2.status='active'",
+        " WHERE o.status='active'",
+        " AND EXISTS (SELECT 1 FROM public.\"user\" u1 WHERE u1.id=$1",
+        "  AND u1.status=1 AND u1.account_type=0)",
+        " AND EXISTS (SELECT 1 FROM public.\"user\" u2 WHERE u2.id=$2",
+        "  AND u2.status=1 AND u2.account_type=0)",
+        " AND NOT EXISTS (SELECT 1 FROM public.workspace_member wm",
+        "  JOIN public.workspace w ON w.id=wm.workspace_id",
+        "  WHERE w.organization_id=o.id AND wm.user_id=$1 AND wm.status='active'",
+        "  HAVING bool_and(wm.role='guest'))",
+        " AND NOT EXISTS (SELECT 1 FROM public.workspace_member wm",
+        "  JOIN public.workspace w ON w.id=wm.workspace_id",
+        "  WHERE w.organization_id=o.id AND wm.user_id=$2 AND wm.status='active'",
+        "  HAVING bool_and(wm.role='guest'))",
+        " LIMIT 1"
+    >>,
+    try elib_pg:query(Sql, [Uid1, Uid2]) of
+        {ok, [_ | _]} -> true;
+        _ -> false
+    catch
+        _:_ -> false
+    end;
+shared_active_organization(_, _) ->
+    false.
 
 %% @doc Read-path twin of active_humans_tx/4 for one user, without row locks.
 -spec actor_eligible(pos_integer(), pos_integer()) -> {ok, boolean()} | {error, term()}.
@@ -103,6 +142,164 @@ fetch_id(Conn, Org, First, Second) ->
         {ok, []} -> {ok, undefined};
         {error, _} = Error -> Error
     end.
+
+%% @doc Organization that owns conversation `Conv` when `Low`/`High` are exactly
+%% its two participants; `not_found` otherwise (including a mismatched pair).
+-spec pair_organization(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, pos_integer()} | not_found | {error, term()}.
+pair_organization(Conv, Low, High) when
+    is_integer(Conv), Conv > 0, is_integer(Low), Low > 0, is_integer(High), High > Low
+->
+    Sql =
+        <<
+            "SELECT organization_id FROM public.organization_direct_conversation",
+            " WHERE id=$1 AND user_id_low=$2 AND user_id_high=$3"
+        >>,
+    case elib_pg:query(Sql, [Conv, Low, High]) of
+        {ok, [#{<<"organization_id">> := Org}]} when is_integer(Org), Org > 0 -> {ok, Org};
+        {ok, []} -> not_found;
+        {error, _} = Error -> Error
+    end;
+pair_organization(_, _, _) ->
+    not_found.
+
+%% @doc Peer of `User` in conversation `Conv` owned by `Org`.
+-spec conversation_peer(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, pos_integer()} | not_found | {error, term()}.
+conversation_peer(Org, Conv, User) when
+    is_integer(Org), Org > 0, is_integer(Conv), Conv > 0, is_integer(User), User > 0
+->
+    Sql =
+        <<
+            "SELECT CASE WHEN c.user_id_low=$3 THEN c.user_id_high ELSE c.user_id_low END AS peer_user_id",
+            " FROM public.organization_direct_conversation c",
+            " WHERE c.organization_id=$1 AND c.id=$2 AND $3 IN (c.user_id_low,c.user_id_high)"
+        >>,
+    case elib_pg:query(Sql, [Org, Conv, User]) of
+        {ok, [#{<<"peer_user_id">> := Peer}]} when is_integer(Peer), Peer > 0 -> {ok, Peer};
+        {ok, []} -> not_found;
+        {error, _} = Error -> Error;
+        _ -> not_found
+    end;
+conversation_peer(_, _, _) ->
+    not_found.
+
+%% @doc One page of organization direct messages in conv_seq order. `SinceMs`
+%% is the caller's visibility start in milliseconds or `unbounded` (null).
+-spec history_page(
+    pos_integer(), binary(), non_neg_integer(), pos_integer(), integer() | unbounded
+) -> {ok, [map()]} | {error, term()}.
+history_page(Conv, ConvKey, AfterSeq, Limit, SinceMs) when
+    is_integer(Conv),
+    Conv > 0,
+    is_binary(ConvKey),
+    is_integer(AfterSeq),
+    AfterSeq >= 0,
+    is_integer(Limit),
+    Limit > 0
+->
+    SinceParam =
+        case SinceMs of
+            unbounded -> null;
+            Ms when is_integer(Ms) -> Ms
+        end,
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"m">>, <<"0">>),
+    Sql =
+        <<
+            "SELECT m.msg_id, m.chat_type, m.conv_seq, m.msg_type, m.from_id, m.to_id,",
+            " m.group_id, m.e2ee, m.sender_did, m.payload, m.created_at, m.server_ts,",
+            " m.accepted_at, m.conversation_kind, m.conversation_id",
+            " FROM public.msg_store m",
+            " WHERE m.chat_type='c2c' AND m.conversation_kind='organization_direct'",
+            " AND m.conversation_id=$1::bigint AND m.conv_key=$2",
+            " AND m.conv_seq > $3::bigint",
+            " AND (m.expire_at IS NULL OR m.expire_at > NOW())",
+            " AND ($5::bigint IS NULL OR m.accepted_at >= to_timestamp($5::double precision/1000.0))",
+            " AND ",
+            Visible/binary,
+            " ORDER BY m.conv_seq ASC LIMIT $4::int"
+        >>,
+    case elib_pg:query(Sql, [Conv, ConvKey, AfterSeq, Limit, SinceParam]) of
+        {ok, Rows} -> {ok, Rows};
+        {error, _} = Error -> Error
+    end;
+history_page(_, _, _, _, _) ->
+    {error, invalid_request}.
+
+%% @doc Search one organization direct conversation (plaintext rows only) and
+%% return the page plus the total matching count.
+-spec search_page(
+    pos_integer(), binary(), binary(), integer() | unbounded, pos_integer(), non_neg_integer()
+) -> {ok, [map()], non_neg_integer()} | {error, term()}.
+search_page(Conv, ConvKey, Keyword, SinceMs, Limit, Offset) when
+    is_integer(Conv),
+    Conv > 0,
+    is_binary(ConvKey),
+    is_binary(Keyword),
+    byte_size(Keyword) > 0,
+    is_integer(Limit),
+    Limit > 0,
+    is_integer(Offset),
+    Offset >= 0
+->
+    SinceParam =
+        case SinceMs of
+            unbounded -> null;
+            Ms when is_integer(Ms) -> Ms
+        end,
+    Visible = msg_s2c_delete_repo:history_visible_sql(<<"m">>, <<"0">>),
+    Body =
+        <<"(CASE WHEN left(ltrim(m.payload),1)='{' THEN m.payload::jsonb ELSE '{}'::jsonb END)">>,
+    Match =
+        <<
+            "(",
+            Body/binary,
+            "->>'text') ILIKE ('%' || $4 || '%')",
+            " OR to_tsvector('jiebacfg', coalesce(",
+            Body/binary,
+            "->>'text', ",
+            Body/binary,
+            "->>'quote_text', ",
+            Body/binary,
+            "->>'content', '')) @@ websearch_to_tsquery('jiebacfg', $4)"
+        >>,
+    Where =
+        <<
+            "m.chat_type='c2c' AND m.conversation_kind='organization_direct'",
+            " AND m.conversation_id=$1::bigint AND m.conv_key=$2",
+            " AND m.e2ee IS NULL",
+            " AND (m.expire_at IS NULL OR m.expire_at > NOW())",
+            " AND ($3::bigint IS NULL OR m.accepted_at >= to_timestamp($3::double precision/1000.0))",
+            " AND ",
+            Visible/binary,
+            " AND (",
+            Match/binary,
+            ")"
+        >>,
+    CountSql = <<"SELECT count(*) AS total FROM public.msg_store m WHERE ", Where/binary>>,
+    PageSql =
+        <<
+            "SELECT m.msg_id, m.chat_type, m.conv_seq, m.msg_type, m.from_id, m.to_id,",
+            " m.group_id, m.e2ee, m.sender_did, m.payload, m.created_at, m.server_ts,",
+            " m.accepted_at, m.conversation_kind, m.conversation_id",
+            " FROM public.msg_store m WHERE ",
+            Where/binary,
+            " ORDER BY m.conv_seq DESC LIMIT $5::int OFFSET $6::int"
+        >>,
+    BaseParams = [Conv, ConvKey, SinceParam, Keyword],
+    case elib_pg:query(CountSql, BaseParams) of
+        {ok, [#{<<"total">> := Total}]} when is_integer(Total), Total >= 0 ->
+            case elib_pg:query(PageSql, BaseParams ++ [Limit, Offset]) of
+                {ok, Rows} -> {ok, Rows, Total};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, search_unavailable}
+    end;
+search_page(_, _, _, _, _, _) ->
+    {error, invalid_request}.
 
 %% @doc Newest first, keyset paged by conversation id. `Before` 0 starts the list.
 -spec list_for(pos_integer(), pos_integer(), non_neg_integer(), pos_integer()) ->
