@@ -133,7 +133,7 @@ rules:
     issue: imboy-pub/imboy#186
     candidate:
       imboy: "1ad3474fe7628929d1e372be8c474f1b1d7d88c6"
-    verdict: VERIFIED
+    verdict: PARTIAL
     evidence_tier: ci_gate
     acceptance:
       - item: "Registry tests validate the referenced checker, workflow and job"
@@ -143,8 +143,8 @@ rules:
         verdict: PASS
         evidence: "test_valid_registry_passes plus the negative tests for missing job, missing command, escaping evidence path and missing bun script."
       - item: "A review checklist verifies semantic behaviour, and a registry change cannot land without its checker tests"
-        verdict: PASS
-        evidence: "rule-proposal-template.md review checklist; check_governance_controls.py enforces that an automated normative source change ships checker and tests in the same pull request."
+        verdict: NOT_RUN
+        evidence: "Checklist and companion-file gate exist; completed independent semantic review is not established."
     pull_requests:
       - repo: imboy-pub/imboy
         number: 197
@@ -838,7 +838,7 @@ rules:
     issue: imboy-pub/imboy#189
     candidate:
       imboyapp: "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
-    verdict: VERIFIED
+    verdict: PARTIAL
     evidence_tier: unit
     acceptance:
       - item: "Reconnect does not duplicate listeners, schedules or parallel sessions"
@@ -848,8 +848,8 @@ rules:
         verdict: PASS
         evidence: "test/unit_test/service/websocket_reconnect_idempotency_test.dart; component/http/auth_session_race_test.dart (13 tests); component/http/account_switch_push_test.dart; websocket_send_session_test.dart stale-session and pending-ACK cases; message_s2c_dedup_test.dart."
       - item: "Exactly one logical subscription and one logical side effect remain after repeated reconnect attempts"
-        verdict: PASS
-        evidence: "test/unit_test/service/websocket_reconnect_idempotency_test.dart: one listener fire and one status transition per cycle, one outbound frame per event after six init calls."
+        verdict: NOT_RUN
+        evidence: "Existing test calls the handler directly; actual EventBus subscription evidence remains pending Flutter PR #155."
     pull_requests:
       - repo: imboy-pub/imboy-flutter
         number: 154
@@ -1117,8 +1117,8 @@ rules:
     evidence_tier: unit
     acceptance:
       - item: "Unknown permission, loading state, failed permission fetch and expired session deny sensitive UI actions"
-        verdict: PASS
-        evidence: "useAdminPermission.rbac404.test.tsx (fail closed, loading locked, unavailable with retry); batchActionGate.test.ts; client.interceptor.test.ts 401 handling; ci.yml lint-and-build step 'Test'."
+        verdict: NOT_RUN
+        evidence: "Existing tests cover selected states; RBAC failure can use role/sidebar fallback, so blanket denial is not established."
       - item: "Direct route navigation without permission is redirected"
         verdict: PASS
         evidence: "auth.test.tsx ProtectedRoute redirect cases."
@@ -1126,8 +1126,8 @@ rules:
         verdict: PASS
         evidence: "auth.test.tsx forged and stale state cases."
       - item: "Batch actions are denied for high-risk operations without permission"
-        verdict: PASS
-        evidence: "batchActionGate.test.ts (8 tests)."
+        verdict: NOT_RUN
+        evidence: "Existing batchActionGate test copies the expression rather than exercising production wiring."
       - item: "The server rejects mutations from read-only roles"
         verdict: PASS
         evidence: "tests/e2e/eadm-readonly-access.spec.ts in admin-nightly-hybrid.yml (nightly)."
