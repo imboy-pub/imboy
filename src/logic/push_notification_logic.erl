@@ -16,7 +16,7 @@
 -export([maybe_push_for_c2g/4]).
 -export([maybe_push_for_enterprise_c2c/2]).
 -export([maybe_push_for_enterprise_c2g/3]).
--export([notify_org_invitation/1]).
+-export([notify_org_invitation/1, notify_organization_announcement/4]).
 
 %% ===================================================================
 %% Token 管理 API
@@ -118,6 +118,18 @@ notify_org_invitation(TargetUid) when TargetUid > 0 ->
     ok;
 notify_org_invitation(_) ->
     ok.
+
+-spec notify_organization_announcement(
+    pos_integer(), pos_integer(), pos_integer(), fun(() -> boolean())
+) -> provider_accepted | skipped | unknown.
+notify_organization_announcement(User, Org, Message, StillAuthorized) ->
+    Eligible = fun() ->
+        imboy_syn:count_user(User) =:= 0 andalso not dnd_muted(User) andalso StillAuthorized()
+    end,
+    case Eligible() of
+        true -> push_notification_ds:send_organization_announcement(User, Org, Message, Eligible);
+        false -> skipped
+    end.
 
 %% @doc C2C 消息离线推送入口
 %% 在消息发送后异步调用，检查接收方是否离线

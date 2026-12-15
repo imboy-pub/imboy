@@ -765,6 +765,8 @@ get_routes() ->
                     enterprise_organization_announcement_handler, #{}},
                 {"/api/v1/organizations/:organization_id/announcements/:message_id",
                     enterprise_organization_announcement_handler, #{}},
+                {"/api/v1/organizations/:organization_id/announcements/:message_id/read",
+                    enterprise_organization_announcement_handler, #{action => mark_read}},
                 {"/api/v1/organizations/:organization_id/invitations", organization_api_handler, #{
                     action => invitation_collection
                 }},
