@@ -158,7 +158,7 @@ organization_message(Conn, Ctx, System, Org, Announcement, Content, Input) ->
                             Conn, Org, System, Announcement, Payload, maps:get(important, Content)
                         )
                     of
-                        {ok, _} = Result -> Result;
+                        {ok, Id} -> enqueue_organization_push(Conn, Org, Id, Content);
                         {error, _} -> {error, ?FAILED}
                     end;
                 {error, {Code, _}} ->
@@ -167,6 +167,14 @@ organization_message(Conn, Ctx, System, Org, Announcement, Content, Input) ->
         {error, {Code, _}} ->
             {error, Code}
     end.
+
+enqueue_organization_push(Conn, Org, Id, #{important := true}) ->
+    case enterprise_announcement_delivery_state_repo:enqueue_tx(Conn, Org, Id) of
+        ok -> {ok, Id};
+        {error, _} -> {error, ?FAILED}
+    end;
+enqueue_organization_push(_, _, Id, _) ->
+    {ok, Id}.
 
 message_row({ok, #{<<"webhook_resource_id">> := Id}}) -> {ok, Id};
 message_row({error, {Code, _}}) -> {error, Code}.

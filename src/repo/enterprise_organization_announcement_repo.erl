@@ -6,6 +6,8 @@
 
 -define(PROJECTION,
     "SELECT d.announcement_id,d.message_id,a.payload,a.important,"
+    " EXISTS (SELECT 1 FROM public.enterprise_organization_announcement_read r"
+    " WHERE r.message_id=a.id AND r.user_id=$2) AS read,"
     " to_char(d.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS delivered_at"
     " FROM public.enterprise_announcement_delivery d"
     " JOIN public.enterprise_organization_announcement a"
@@ -32,8 +34,8 @@ insert_tx(Conn, Org, System, Announcement, Payload, Important) ->
 
 -spec find_tx(any(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
-find_tx(Conn, Org, _User, Id) ->
-    case elib_pg:query(Conn, <<?PROJECTION, " AND d.message_id=$2">>, [Org, Id]) of
+find_tx(Conn, Org, User, Id) ->
+    case elib_pg:query(Conn, <<?PROJECTION, " AND d.message_id=$3">>, [Org, User, Id]) of
         {ok, [Row]} -> {ok, Row};
         {ok, []} -> {error, not_found};
         {error, _} = Error -> Error
@@ -42,13 +44,13 @@ find_tx(Conn, Org, _User, Id) ->
 -spec page_tx(
     any(), pos_integer(), pos_integer(), pos_integer(), first | {binary(), pos_integer()}
 ) -> {ok, [map()]} | {error, term()}.
-page_tx(Conn, Org, _User, Limit, first) ->
-    Sql = <<?PROJECTION, " ORDER BY d.finished_at DESC,d.message_id DESC LIMIT $2">>,
-    elib_pg:query(Conn, Sql, [Org, Limit]);
-page_tx(Conn, Org, _User, Limit, {FinishedAt, Id}) ->
+page_tx(Conn, Org, User, Limit, first) ->
+    Sql = <<?PROJECTION, " ORDER BY d.finished_at DESC,d.message_id DESC LIMIT $3">>,
+    elib_pg:query(Conn, Sql, [Org, User, Limit]);
+page_tx(Conn, Org, User, Limit, {FinishedAt, Id}) ->
     Sql = <<
         ?PROJECTION,
-        " AND (d.finished_at,d.message_id) < ($3::text::timestamptz,$4)"
-        " ORDER BY d.finished_at DESC,d.message_id DESC LIMIT $2"
+        " AND (d.finished_at,d.message_id) < ($4::text::timestamptz,$5)"
+        " ORDER BY d.finished_at DESC,d.message_id DESC LIMIT $3"
     >>,
-    elib_pg:query(Conn, Sql, [Org, Limit, FinishedAt, Id]).
+    elib_pg:query(Conn, Sql, [Org, User, Limit, FinishedAt, Id]).

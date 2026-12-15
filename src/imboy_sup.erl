@@ -372,6 +372,14 @@ init([]) ->
             OlmOtkCleanupWorker,
             QrLoginCleanupWorker,
             BotDeliveryWorker,
+            #{
+                id => enterprise_announcement_push_worker,
+                start => {enterprise_announcement_push_worker, start_link, []},
+                restart => permanent,
+                shutdown => 5000,
+                type => worker,
+                modules => [enterprise_announcement_push_worker]
+            },
             CredentialRetentionWorker,
             AgentPaymentCompensationWorker,
             #{

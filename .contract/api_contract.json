@@ -4471,6 +4471,12 @@
         "static": false
       },
       {
+        "action": "mark_read",
+        "handler": "enterprise_organization_announcement_handler",
+        "path": "/api/v1/organizations/:organization_id/announcements/:message_id/read",
+        "static": false
+      },
+      {
         "action": "archive",
         "handler": "organization_handler",
         "path": "/api/v1/organizations/:organization_id/archive",

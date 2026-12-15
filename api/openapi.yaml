@@ -1013,6 +1013,8 @@ paths:
     $ref: './paths/api/v1/organization/announcements.yaml'
   /api/v1/organizations/{organization_id}/announcements/{message_id}:
     $ref: './paths/api/v1/organization/announcement.yaml'
+  /api/v1/organizations/{organization_id}/announcements/{message_id}/read:
+    $ref: './paths/api/v1/organization/announcement-read.yaml'
   /api/v1/organizations/{organization_id}/departments:
     $ref: './paths/api/v1/organization/departments.yaml'
   /api/v1/organizations/{organization_id}/departments/{department_id}:
