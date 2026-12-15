@@ -628,8 +628,12 @@ create_in_workspace(Conn, OrgId, Scope, #{
             case resolve_all_mapped(Conn, OrgId, Scope, Members) of
                 {ok, ExtToUid} ->
                     Uids = [maps:get(M, ExtToUid) || M <- Members],
-                    case enterprise_group_repo:non_ws_member_uids_tx(Conn, WsId, Uids) of
-                        {ok, []} ->
+                    %% T05（T05-contract v1_5）：建群同事务准入 + 工作区成员自动
+                    %% 补齐。原 non_ws_member_uids_tx 拒绝分支删除——未入工作区
+                    %% 的本企业 active Human 自动补 workspace_member(member,active)；
+                    %% 跨企 / guest / removed / 非 Human / 非本 org 仍整批零残留拒绝。
+                    case enterprise_group_admission:create_admit_tx(Conn, WsId, Uids, Scope) of
+                        ok ->
                             insert_group_with_members(
                                 Conn,
                                 OrgId,
@@ -641,15 +645,8 @@ create_in_workspace(Conn, OrgId, Scope, #{
                                 OwnerExt,
                                 ExtToUid
                             );
-                        {ok, NonMembers} ->
-                            BadExt = [
-                                M
-                             || M <- Members,
-                                lists:member(maps:get(M, ExtToUid), NonMembers)
-                            ],
-                            {error, {<<"invalid_request">>, {not_workspace_members, BadExt}}};
-                        {error, Reason} ->
-                            {error, {<<"internal_error">>, Reason}}
+                        {error, _} = Err ->
+                            Err
                     end;
                 {error, _} = Err ->
                     Err
@@ -920,39 +917,45 @@ locate_group(_Conn, _OrgId, _GroupId) ->
 
 -spec mutate_checked(any(), integer(), integer(), map(), [binary()], add | remove) ->
     {ok, map()} | {error, {binary(), term()}}.
-mutate_checked(Conn, OrgId, AppId, Group, Members, Op) ->
+mutate_checked(Conn, OrgId, AppId, Group, Members, add) ->
     Gid = maps:get(<<"id">>, Group),
     case resolve_all_mapped(Conn, OrgId, AppId, Members) of
         {ok, ExtToUid} ->
-            case precheck(Conn, Group, Members, ExtToUid, Op) of
+            Uids = [maps:get(M, ExtToUid) || M <- Members],
+            %% T05（T05-contract v1_5）：INT-05 加人先走共享准入原语
+            %% （Gid 给定时含频道绑定 → 群行容量预检锁序）；成功则同事务补齐
+            %% 缺失的工作区成员，并在回执追加 backfilled_workspace_members。
+            WsId = maps:get(<<"workspace_id">>, Group),
+            case enterprise_group_admission:add_admit_tx(Conn, WsId, Gid, Uids, AppId) of
+                {ok, Backfilled} ->
+                    case fold_one_by_one(Conn, Gid, Members, ExtToUid, add, {0, 0}) of
+                        {ok, Result} ->
+                            {ok, Result#{
+                                <<"backfilled_workspace_members">> => length(Backfilled)
+                            }};
+                        {error, _} = Err ->
+                            Err
+                    end;
+                {error, _} = Err ->
+                    Err
+            end;
+        {error, _} = Err ->
+            Err
+    end;
+mutate_checked(Conn, OrgId, AppId, Group, Members, remove) ->
+    Gid = maps:get(<<"id">>, Group),
+    case resolve_all_mapped(Conn, OrgId, AppId, Members) of
+        {ok, ExtToUid} ->
+            RemoveUids = [maps:get(M, ExtToUid) || M <- Members],
+            case owner_invariant(Conn, Group, RemoveUids) of
                 ok ->
-                    fold_one_by_one(Conn, Gid, Members, ExtToUid, Op, {0, 0});
+                    fold_one_by_one(Conn, Gid, Members, ExtToUid, remove, {0, 0});
                 {error, _} = Err ->
                     Err
             end;
         {error, _} = Err ->
             Err
     end.
-
-%% @doc 操作前置：add 要求全部为 workspace active 成员（DB 子集触发器同源）；
-%% remove 只做 owner invariant（不要求仍是 workspace 成员）。
--spec precheck(any(), map(), [binary()], map(), add | remove) ->
-    ok | {error, {binary(), term()}}.
-precheck(Conn, Group, Members, ExtToUid, add) ->
-    WsId = maps:get(<<"workspace_id">>, Group),
-    Uids = [maps:get(M, ExtToUid) || M <- Members],
-    case enterprise_group_repo:non_ws_member_uids_tx(Conn, WsId, Uids) of
-        {ok, []} ->
-            ok;
-        {ok, NonMembers} ->
-            BadExt = [M || M <- Members, lists:member(maps:get(M, ExtToUid), NonMembers)],
-            {error, {<<"invalid_request">>, {not_workspace_members, BadExt}}};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end;
-precheck(Conn, Group, Members, ExtToUid, remove) ->
-    RemoveUids = [maps:get(M, ExtToUid) || M <- Members],
-    owner_invariant(Conn, Group, RemoveUids).
 
 -spec fold_one_by_one(
     any(), pos_integer(), [binary()], map(), add | remove, {integer(), integer()}

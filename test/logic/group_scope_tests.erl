@@ -239,9 +239,19 @@ add_scope_validation_test_() ->
                     (_, _) ->
                         {ok, #{}}
                 end},
-                %% FOR UPDATE status 行锁查询
-                {'query', 3, fun(_Conn, <<"SELECT status FROM workspace", _/binary>>, [?WS_ID]) ->
-                    {ok, [#{<<"status">> => <<"active">>}]}
+                {'query', 3, fun
+                    (_Conn, <<"SELECT organization_id FROM workspace", _/binary>>, [?WS_ID]) ->
+                        %% T05：组织归属工作区走 admit_batch_tx（org SHARE → ws
+                        %% FOR UPDATE → 成员批行）；此处返回 org id 走组织分支。
+                        {ok, [#{<<"organization_id">> => 700001}]};
+                    (_Conn, <<"SELECT status FROM workspace", _/binary>>, [?WS_ID]) ->
+                        {ok, [#{<<"status">> => <<"active">>}]}
+                end}
+            ]},
+            {group_member_admission_ds, [
+                {'admit_batch_tx', 5, fun(_Conn, WsId, Gid, Uids, Opts) ->
+                    put(t_gs_admit, {WsId, Gid, Uids, Opts}),
+                    {ok, Uids, []}
                 end}
             ]},
             {elib_tsid, [
@@ -282,6 +292,11 @@ add_scope_validation_body() ->
             {?GID, ?UID, <<"workspace">>, ?WS_ID},
             erase(t_gs_scoped_created),
             "scoped group not created"
+        ),
+        ?assertEqual(
+            {?WS_ID, undefined, [], #{scope => app_jwt}},
+            erase(t_gs_admit),
+            "t05 admission must run before group creation (app_jwt scope)"
         ),
         ?assertEqual(committed, erase(t_gs_tx_outcome)),
         %% An invalid returned result raises badmatch inside the transaction;
