@@ -13,7 +13,6 @@ mapping, ACK and delivery pipeline with the organization lease purpose.
 -export([owns_frame/1, selection/1, send/5]).
 
 -define(KIND, <<"organization_direct">>).
--define(CONV_ORG_TTL_SECONDS, 86400).
 -define(MAX_ID, 16#7fffffffffffffff).
 
 %% @doc A frame selects this path when either conversation key is present.
@@ -82,7 +81,7 @@ send_admitted(MsgId, Uid, To, ToId, Conv, Data) ->
 admit(Conv, Uid, Peer) ->
     Low = min(Uid, Peer),
     High = max(Uid, Peer),
-    case conversation_org(Conv, Low, High) of
+    case organization_direct_conversation_access_ds:conversation_org(Conv, Low, High) of
         {ok, Org} ->
             case organization_direct_conversation_access_ds:admit(Org, Uid, Peer) of
                 {ok, _} ->
@@ -100,26 +99,6 @@ admit(Conv, Uid, Peer) ->
             {error, boundary};
         {error, _} ->
             {error, unavailable}
-    end.
-
-%% The conversation row is immutable; remember the pair's organization so the
-%% membership gate keeps answering through a PostgreSQL outage after the first
-%% successful conversation use on this node.
-conversation_org(Conv, Low, High) ->
-    Key = {?MODULE, conversation_org, Conv, Low, High},
-    case cache_get(Key) of
-        {ok, Org} ->
-            {ok, Org};
-        miss ->
-            case organization_direct_conversation_repo:pair_organization(Conv, Low, High) of
-                {ok, Org} ->
-                    cache_set(Key, Org, ?CONV_ORG_TTL_SECONDS),
-                    {ok, Org};
-                not_found ->
-                    not_found;
-                {error, _} = Error ->
-                    Error
-            end
     end.
 
 message_context(MsgId, Uid, ToId, Conv, Data) ->
@@ -325,19 +304,4 @@ journal_timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of
         N when is_integer(N), N > 0 -> N;
         _ -> 5000
-    end.
-
-cache_get(Key) ->
-    try imboy_cache:get(Key) of
-        {ok, Value} -> {ok, Value};
-        _ -> miss
-    catch
-        _:_ -> miss
-    end.
-
-cache_set(Key, Value, Ttl) ->
-    try
-        imboy_cache:set(Key, Value, Ttl)
-    catch
-        _:_ -> ok
     end.

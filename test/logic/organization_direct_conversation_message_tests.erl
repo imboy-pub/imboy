@@ -183,6 +183,9 @@ expect_all() ->
     meck:expect(organization_direct_conversation_repo, pair_organization, fun(_, _, _) ->
         get(pair_org)
     end),
+    meck:expect(organization_direct_conversation_access_ds, conversation_org, fun(_, _, _) ->
+        get(pair_org)
+    end),
     meck:expect(organization_direct_conversation_access_ds, admit, fun(_, _, _) ->
         get(admit_result)
     end),

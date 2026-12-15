@@ -1008,6 +1008,7 @@ cleanup_consumed_one_time_keys(_) ->
 %%  - 自身（多设备同步，self-claim）
 %%  - 好友关系
 %%  - 同群成员（共享群组）
+%%  - 同组织有效成员（企业单聊不要求好友）
 %% 否则拒接，防任意用户抽干他人 OTK 池。
 -spec ensure_claim_authorized(integer(), integer()) -> ok | {error, binary()}.
 ensure_claim_authorized(CurrentUid, TargetUid) when
@@ -1025,8 +1026,17 @@ ensure_claim_authorized(CurrentUid, TargetUid) when
                         true ->
                             ok;
                         false ->
-                            _ = elib_metric:increment(olm_claim_unauthorized_total),
-                            {error, <<"claim_not_authorized">>}
+                            case
+                                organization_direct_conversation_repo:shared_active_organization(
+                                    CurrentUid, TargetUid
+                                )
+                            of
+                                true ->
+                                    ok;
+                                false ->
+                                    _ = elib_metric:increment(olm_claim_unauthorized_total),
+                                    {error, <<"claim_not_authorized">>}
+                            end
                     end
             end
     end;

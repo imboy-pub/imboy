@@ -2,7 +2,7 @@
 -moduledoc "PostgreSQL persistence for organization-scoped direct conversations.".
 
 -export([active_humans_tx/4, find_or_insert_tx/4, actor_eligible/2, list_for/4]).
--export([pair_organization/3]).
+-export([pair_organization/3, shared_active_organization/2]).
 
 -spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, boolean()} | {error, term()}.
@@ -25,6 +25,43 @@ active_humans_tx(Conn, Org, First, Second) ->
         {error, _} = Error ->
             Error
     end.
+
+%% @doc Both users are active eligible Human members of one active organization.
+%% Used to authorize Olm key claims for organization direct conversations; no
+%% friendship is required.
+-spec shared_active_organization(integer(), integer()) -> boolean().
+shared_active_organization(Uid1, Uid2) when
+    is_integer(Uid1), Uid1 > 0, is_integer(Uid2), Uid2 > 0, Uid1 =/= Uid2
+->
+    Sql = <<
+        "SELECT 1 FROM public.organization o",
+        " JOIN public.organization_member m1 ON m1.organization_id=o.id",
+        "  AND m1.user_id=$1 AND m1.status='active'",
+        " JOIN public.organization_member m2 ON m2.organization_id=o.id",
+        "  AND m2.user_id=$2 AND m2.status='active'",
+        " WHERE o.status='active'",
+        " AND EXISTS (SELECT 1 FROM public.\"user\" u1 WHERE u1.id=$1",
+        "  AND u1.status=1 AND u1.account_type=0)",
+        " AND EXISTS (SELECT 1 FROM public.\"user\" u2 WHERE u2.id=$2",
+        "  AND u2.status=1 AND u2.account_type=0)",
+        " AND NOT EXISTS (SELECT 1 FROM public.workspace_member wm",
+        "  JOIN public.workspace w ON w.id=wm.workspace_id",
+        "  WHERE w.organization_id=o.id AND wm.user_id=$1 AND wm.status='active'",
+        "  HAVING bool_and(wm.role='guest'))",
+        " AND NOT EXISTS (SELECT 1 FROM public.workspace_member wm",
+        "  JOIN public.workspace w ON w.id=wm.workspace_id",
+        "  WHERE w.organization_id=o.id AND wm.user_id=$2 AND wm.status='active'",
+        "  HAVING bool_and(wm.role='guest'))",
+        " LIMIT 1"
+    >>,
+    try elib_pg:query(Sql, [Uid1, Uid2]) of
+        {ok, [_ | _]} -> true;
+        _ -> false
+    catch
+        _:_ -> false
+    end;
+shared_active_organization(_, _) ->
+    false.
 
 %% @doc Read-path twin of active_humans_tx/4 for one user, without row locks.
 -spec actor_eligible(pos_integer(), pos_integer()) -> {ok, boolean()} | {error, term()}.

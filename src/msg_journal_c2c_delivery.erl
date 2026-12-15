@@ -18,6 +18,8 @@ receipt nor a durable consumer checkpoint.
     replay_read_source/5
 ]).
 
+-define(ORG_DIRECT, <<"organization_direct">>).
+
 %% Event is the canonical event submitted by the trusted producer. Mapping is
 %% the active mapping used for this acceptance, never a value from the client.
 after_append({ok, duplicate, _Partition, _Seq}, _Event, _Mapping) ->
@@ -173,6 +175,75 @@ route_shape(
     verified_notify(
         Destination, Envelope, ConvSeq, Row#{enterprise_admitted => true}, From, To, Id, <<>>
     );
+%% 组织单聊（明文，默认构建）：携带会话键，正文按个人文本契约判定。
+route_shape(
+    Destination,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := MsgType,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"expire_at">> := ExpireAt,
+        <<"reply_to_msg_id">> := ReplyId,
+        <<"reply_to_from_id">> := ReplyFrom,
+        <<"reply_snippet">> := ReplySnippet,
+        <<"conversation_kind">> := ?ORG_DIRECT,
+        <<"conversation_id">> := ConvId
+    } = Row
+) when
+    is_integer(ConvId),
+    ConvId > 0,
+    is_binary(Did),
+    byte_size(Did) > 0,
+    (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>),
+    (ExpireAt =:= null orelse is_binary(ExpireAt)),
+    (ReplyId =:= null orelse (is_binary(ReplyId) andalso byte_size(ReplyId) > 0)),
+    (ReplyFrom =:= null orelse (is_integer(ReplyFrom) andalso ReplyFrom > 0)),
+    (ReplySnippet =:= null orelse is_binary(ReplySnippet))
+->
+    verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
+%% 组织单聊（密文信封）：不解码载荷，只验证信封形状。
+route_shape(
+    Destination,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := MsgType,
+        <<"action">> := <<>>,
+        <<"e2ee">> := E2EE,
+        <<"expire_at">> := null,
+        <<"reply_to_msg_id">> := null,
+        <<"reply_to_from_id">> := null,
+        <<"reply_snippet">> := null,
+        <<"conversation_kind">> := ?ORG_DIRECT,
+        <<"conversation_id">> := ConvId,
+        <<"payload_json">> := PayloadJson
+    } = Row
+) when
+    is_integer(ConvId),
+    ConvId > 0,
+    is_map(E2EE),
+    map_size(E2EE) > 0,
+    is_binary(Did),
+    byte_size(Did) > 0,
+    (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>),
+    is_binary(PayloadJson)
+->
+    case imboy_policy:encrypted_message_body(MsgType, E2EE, PayloadJson) of
+        true ->
+            verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
+        false ->
+            {error, unsupported_committed_delivery}
+    end;
 %% 形态一：plain text（现状契约，逐键不变）。
 route_shape(
     Destination,
@@ -272,14 +343,22 @@ verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did) ->
 deliver({online, Tenant}, To, Row, Seq) ->
     notify(Tenant, To, Row, Seq, immediate);
 deliver({offline, To}, To, Row, Seq) ->
-    case maps:get(<<"expire_at">>, Row, null) of
-        null ->
-            build_envelope(To, Row, Seq, Seq);
-        Expiry ->
-            case elib_dt:rfc3339_to(Expiry, millisecond) > erlang:system_time(millisecond) of
-                true -> build_envelope(To, Row, Seq, Seq);
-                false -> expired
-            end
+    case delivery_gate(Row, To) of
+        ok ->
+            case maps:get(<<"expire_at">>, Row, null) of
+                null ->
+                    build_envelope(To, Row, Seq, Seq);
+                Expiry ->
+                    case
+                        elib_dt:rfc3339_to(Expiry, millisecond) >
+                            erlang:system_time(millisecond)
+                    of
+                        true -> build_envelope(To, Row, Seq, Seq);
+                        false -> expired
+                    end
+            end;
+        {error, _} = Error ->
+            Error
     end;
 deliver(
     {read_source, Sender, Reader, MsgId},
@@ -298,21 +377,63 @@ notify(Tenant, To, Row, ConvSeq) ->
     notify(Tenant, To, Row, ConvSeq, backlog).
 
 notify(Tenant, To, Row, ConvSeq, Mode) ->
-    Partition = msg_journal_writer:c2c_partition_key(maps:get(<<"from_id">>, Row), To),
-    Committed = committed_observed(Partition, ConvSeq),
-    case build_envelope(To, Row, ConvSeq, Committed) of
-        {ok, Envelope} ->
-            Frame = imboy_message_helper:encode_json(Envelope),
-            Members = pending_routes(Mode, Tenant, To, Row, imboy_syn:list_by_uid(To)),
-            lists:foreach(
-                fun({Pid, {_Dtype, Did}}) ->
-                    message_ds:offer_journal_c2c(Pid, Tenant, To, Did, Frame)
-                end,
-                Members
-            ),
-            {ok, {online_routes, length(Members)}};
-        Error ->
+    case delivery_gate(Row, To) of
+        ok ->
+            Partition = msg_journal_writer:c2c_partition_key(maps:get(<<"from_id">>, Row), To),
+            Committed = committed_observed(Partition, ConvSeq),
+            case build_envelope(To, Row, ConvSeq, Committed) of
+                {ok, Envelope} ->
+                    Frame = imboy_message_helper:encode_json(Envelope),
+                    Members = pending_routes(Mode, Tenant, To, Row, imboy_syn:list_by_uid(To)),
+                    lists:foreach(
+                        fun({Pid, {_Dtype, Did}}) ->
+                            message_ds:offer_journal_c2c(Pid, Tenant, To, Did, Frame)
+                        end,
+                        Members
+                    ),
+                    {ok, {online_routes, length(Members)}};
+                Error ->
+                    Error
+            end;
+        {error, _} = Error ->
             Error
+    end.
+
+%% Organization direct delivery is gated by the ordered member fence and the
+%% visibility start at the message's accepted time. Personal rows pass through.
+delivery_gate(Row, To) ->
+    case maps:get(<<"conversation_kind">>, Row, null) of
+        null ->
+            ok;
+        ?ORG_DIRECT ->
+            ConvId = maps:get(<<"conversation_id">>, Row, null),
+            From = maps:get(<<"from_id">>, Row, null),
+            AcceptedAt = maps:get(<<"accepted_at">>, Row, null),
+            case
+                is_integer(ConvId) andalso ConvId > 0 andalso
+                    is_integer(From) andalso From > 0 andalso
+                    is_integer(To) andalso To > 0 andalso
+                    is_binary(AcceptedAt)
+            of
+                true ->
+                    case elib_dt:rfc3339_to(AcceptedAt, millisecond) of
+                        Ms when is_integer(Ms) ->
+                            case
+                                organization_direct_conversation_access_ds:deliver_conversation(
+                                    ConvId, To, From, Ms
+                                )
+                            of
+                                ok -> ok;
+                                {error, _} -> {error, organization_delivery_forbidden}
+                            end;
+                        _ ->
+                            {error, organization_delivery_forbidden}
+                    end;
+                false ->
+                    {error, organization_delivery_forbidden}
+            end;
+        _ ->
+            {error, organization_delivery_forbidden}
     end.
 
 %% Suppress only positive device receipts. Unknown status keeps the original
@@ -345,6 +466,16 @@ pending_routes(backlog, _, _, _, Members) ->
     Members.
 
 build_envelope(To, Row, ConvSeq, Committed) ->
+    case maps:get(<<"conversation_kind">>, Row, null) of
+        ?ORG_DIRECT ->
+            build_organization_envelope(To, Row, ConvSeq, Committed);
+        null ->
+            build_personal_envelope(To, Row, ConvSeq, Committed);
+        _ ->
+            {error, unsupported_committed_delivery}
+    end.
+
+build_personal_envelope(To, Row, ConvSeq, Committed) ->
     Body = jsone:decode(maps:get(<<"payload_json">>, Row), [{object_format, map}]),
     case eligible_body(Body, To, maps:get(<<"sender_did">>, Row), Row) of
         true ->
@@ -365,6 +496,101 @@ build_envelope(To, Row, ConvSeq, Committed) ->
         false ->
             {error, unsupported_committed_delivery}
     end.
+
+build_organization_envelope(To, Row, ConvSeq, Committed) ->
+    case organization_payload(To, Row) of
+        {ok, Body} ->
+            Created = elib_dt:rfc3339_to(maps:get(<<"created_at">>, Row), millisecond),
+            Server = elib_dt:rfc3339_to(maps:get(<<"server_ts">>, Row), millisecond),
+            case is_integer(Created) andalso is_integer(Server) of
+                true ->
+                    Msg = message_ds:offline_envelope(<<"C2C">>, Row#{
+                        <<"id">> => maps:get(<<"msg_id">>, Row),
+                        <<"payload">> => Body,
+                        <<"conv_seq">> => ConvSeq,
+                        <<"committed_seq">> => Committed
+                    }),
+                    {ok, Msg#{<<"created_at">> => Created, <<"server_ts">> => Server}};
+                false ->
+                    {error, invalid_delivery_timestamp}
+            end;
+        error ->
+            {error, unsupported_committed_delivery}
+    end.
+
+%% Plaintext bodies are decoded and checked against the text contract; E2EE
+%% rows keep payload_json opaque (binary) and are never JSON-decoded here.
+organization_payload(To, Row) ->
+    From = maps:get(<<"from_id">>, Row, undefined),
+    ToId = maps:get(<<"to_id">>, Row, undefined),
+    Id = maps:get(<<"msg_id">>, Row, undefined),
+    Did = maps:get(<<"sender_did">>, Row, <<>>),
+    MsgType = maps:get(<<"msg_type">>, Row, <<>>),
+    Action = maps:get(<<"action">>, Row, <<>>),
+    E2EE = maps:get(<<"e2ee">>, Row, null),
+    ExpireAt = maps:get(<<"expire_at">>, Row, null),
+    ConvId = maps:get(<<"conversation_id">>, Row, null),
+    ShapeOk =
+        is_integer(From) andalso From > 0 andalso
+            is_integer(ToId) andalso ToId =:= To andalso
+            is_binary(Id) andalso byte_size(Id) > 0 andalso
+            is_binary(Did) andalso byte_size(Did) > 0 andalso
+            (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+            Action =:= <<>> andalso
+            is_integer(ConvId) andalso ConvId > 0,
+    case ShapeOk of
+        false ->
+            error;
+        true ->
+            PayloadJson = maps:get(<<"payload_json">>, Row, <<>>),
+            case E2EE of
+                null ->
+                    case ExpireAt =:= null orelse is_binary(ExpireAt) of
+                        false ->
+                            error;
+                        true ->
+                            case json_map(PayloadJson) of
+                                {ok, Body} ->
+                                    case eligible_body(Body, To, Did, Row) of
+                                        true -> {ok, Body};
+                                        false -> error
+                                    end;
+                                error ->
+                                    error
+                            end
+                    end;
+                Map when is_map(Map), map_size(Map) > 0 ->
+                    case
+                        ExpireAt =:= null andalso
+                            reply_shape_ok(Row) andalso
+                            is_binary(PayloadJson) andalso
+                            imboy_policy:encrypted_message_body(MsgType, Map, PayloadJson)
+                    of
+                        true -> {ok, PayloadJson};
+                        false -> error
+                    end;
+                _ ->
+                    error
+            end
+    end.
+
+json_map(Bin) when is_binary(Bin) ->
+    try jsone:decode(Bin, [{object_format, map}]) of
+        Map when is_map(Map) -> {ok, Map};
+        _ -> error
+    catch
+        _:_ -> error
+    end;
+json_map(_) ->
+    error.
+
+reply_shape_ok(Row) ->
+    ReplyId = maps:get(<<"reply_to_msg_id">>, Row, null),
+    ReplyFrom = maps:get(<<"reply_to_from_id">>, Row, null),
+    Snippet = maps:get(<<"reply_snippet">>, Row, null),
+    (ReplyId =:= null orelse (is_binary(ReplyId) andalso byte_size(ReplyId) > 0)) andalso
+        (ReplyFrom =:= null orelse (is_integer(ReplyFrom) andalso ReplyFrom > 0)) andalso
+        (Snippet =:= null orelse is_binary(Snippet)).
 
 %% PG30 残余收口：原 ordinary_text 拆为 eligible_body——原文本判定 OR reply
 %% 判定 OR burn 判定。加密与 action 元数据在这里先钉死排除：route_committed

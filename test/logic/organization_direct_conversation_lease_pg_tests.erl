@@ -92,6 +92,24 @@ facts_gate(Conn) ->
         )
     ),
 
+    %% Olm claim predicate: any two active eligible members of one active org.
+    ?assertEqual(
+        true,
+        organization_direct_conversation_repo:shared_active_organization(Owner, Peer)
+    ),
+    ?assertEqual(
+        false,
+        organization_direct_conversation_repo:shared_active_organization(Owner, Suspended)
+    ),
+    ?assertEqual(
+        false,
+        organization_direct_conversation_repo:shared_active_organization(Owner, Removed)
+    ),
+    ?assertEqual(
+        false,
+        organization_direct_conversation_repo:shared_active_organization(Owner, Outsider)
+    ),
+
     %% active pair, both directions
     ?assertMatch(
         {ok, #{now_ms := Now, profile := _, capabilities := _, features := _}} when
