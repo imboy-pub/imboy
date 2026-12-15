@@ -94,7 +94,9 @@ pair_scope(Base, _, _, _, _) ->
     Base.
 
 authorized_page_query(Conn, <<"c2c">>, Base, Order, UidParam, Args, Limit, Offset, Advanced) ->
-    Guard = <<"(m.from_id=", UidParam/binary, " OR m.to_id=", UidParam/binary, ")">>,
+    Guard =
+        <<"(m.from_id=", UidParam/binary, " OR m.to_id=", UidParam/binary,
+            ") AND m.conversation_kind IS NULL">>,
     Where = <<Base/binary, " AND ", Guard/binary>>,
     page_rows(Conn, <<"c2c">>, Where, Order, Args, Limit, Offset, Advanced, <<"false">>);
 authorized_page_query(Conn, <<"c2g">>, Base, Order, UidParam, Args, Limit, Offset, Advanced) ->

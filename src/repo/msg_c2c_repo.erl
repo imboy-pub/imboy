@@ -987,12 +987,13 @@ visible_reply_snippet_sql() ->
     <<
         "CASE WHEN msg_c2c.reply_to_msg_id IS NOT NULL AND EXISTS ("
         "SELECT 1 FROM ("
-        "SELECT from_id, to_id, expire_at FROM public.msg_c2c AS formal WHERE formal.msg_id = msg_c2c.reply_to_msg_id "
-        "UNION ALL SELECT from_id, to_id, expire_at FROM public.msg_store_staging "
+        "SELECT from_id, to_id, expire_at, conversation_kind FROM public.msg_c2c AS formal WHERE formal.msg_id = msg_c2c.reply_to_msg_id "
+        "UNION ALL SELECT from_id, to_id, expire_at, conversation_kind FROM public.msg_store_staging "
         "WHERE type = 'c2c' AND msg_id = msg_c2c.reply_to_msg_id AND processed_at IS NULL AND conv_seq > 0 "
-        "UNION ALL SELECT from_id, to_id, expire_at FROM public.msg_store "
+        "UNION ALL SELECT from_id, to_id, expire_at, conversation_kind FROM public.msg_store "
         "WHERE chat_type = 'c2c' AND msg_id = msg_c2c.reply_to_msg_id) AS source "
         "WHERE source.from_id = msg_c2c.reply_to_from_id "
+        "AND source.conversation_kind IS NOT DISTINCT FROM msg_c2c.conversation_kind "
         "AND ((source.from_id = msg_c2c.from_id AND source.to_id = msg_c2c.to_id) "
         "OR (source.from_id = msg_c2c.to_id AND source.to_id = msg_c2c.from_id)) "
         "AND (source.expire_at IS NULL OR source.expire_at > statement_timestamp()) "
@@ -1003,7 +1004,8 @@ visible_reply_snippet_sql() ->
 
 -spec visible_reply_snippets([binary()]) -> {ok, [map()]} | {error, term()}.
 visible_reply_snippets(Ids) ->
-    Columns = <<"msg_id, from_id, to_id, reply_to_msg_id, reply_to_from_id, reply_snippet">>,
+    Columns =
+        <<"msg_id, from_id, to_id, reply_to_msg_id, reply_to_from_id, reply_snippet, conversation_kind">>,
     elib_pg:query(
         <<
             "SELECT DISTINCT ON (msg_id, from_id, to_id) "
@@ -1061,8 +1063,12 @@ count_offline_pending(ToId, Since, DID) ->
     Tb = tablename(),
     {Where, Args} =
         case Since of
-            undefined -> {<<" WHERE to_id = $1">>, [ToId]};
-            _ -> {<<" WHERE to_id = $1 AND created_at >= $2">>, [ToId, Since]}
+            undefined ->
+                {<<" WHERE to_id = $1 AND conversation_kind IS NULL">>, [ToId]};
+            _ ->
+                {<<" WHERE to_id = $1 AND created_at >= $2 AND conversation_kind IS NULL">>, [
+                    ToId, Since
+                ]}
         end,
     {Filter, Params} =
         case DID of
