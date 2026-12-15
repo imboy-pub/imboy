@@ -28,7 +28,8 @@ ledger entry; entries may also reference other registered ids.
 
 The current item text is the stable obligation key within each rule. The PR
 governance check compares base and head documents, forbidding removal or rewriting
-of existing obligations. It does not certify execution evidence.
+of existing obligations and new or changed unverified PASS claims. Historical
+PASS records are not thereby authenticated or certified as current evidence.
 
 This module is a library; ``check_rule_registry.py`` stays the single CLI entry
 point. Imports from ``check_rule_registry`` are deferred into functions to avoid a
@@ -334,6 +335,48 @@ def validate_obligation_transition(before, after) -> list[str]:
         for rule_id, keys in sorted(old.items())
         for key in sorted(keys - new.get(rule_id, set()))
     ]
+
+
+
+def validate_evidence_transition(before, after) -> list[str]:
+    """Contain new acceptance claims while scope-specific receipt admission is absent.
+
+    Existing PASS records remain historical statements on the same candidate,
+    evidence text and tier; they are not authenticated or silently re-certified.
+    A newly asserted or modified PASS needs an independently trusted, obligation-
+    specific receipt verifier, not another self-asserted field in the ledger.
+    """
+    old = {rule["rule_id"]: rule for rule in before["rules"]}
+    errors = []
+    for rule in after["rules"]:
+        rule_id = rule["rule_id"]
+        previous = old.get(rule_id, {})
+        old_items = {item["item"]: item for item in previous.get("acceptance", [])}
+        pass_items = [item for item in rule["acceptance"] if item.get("verdict") == "PASS"]
+        for item in pass_items:
+            prior = old_items.get(item["item"], {})
+            if (prior.get("verdict") != "PASS" or prior != item
+                    or previous.get("candidate") != rule.get("candidate")
+                    or previous.get("evidence_tier") != rule.get("evidence_tier")):
+                errors.append(
+                    f"{rule_id}: new or changed PASS requires independently verified "
+                    f"scope-specific exact-SHA receipt: {item['item']!r}"
+                )
+        if pass_items:
+            # Do not broaden the scope by stripping a historical caveat.
+            def claims(entry):
+                values = entry.get("non_claims", [])
+                if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                    raise ValueError(f"{rule_id}: malformed non_claims")
+                return set(values)
+            try:
+                removed = claims(previous) - claims(rule)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if removed:
+                errors.append(f"{rule_id}: historical PASS limitations cannot be removed: {sorted(removed)!r}")
+    return errors
 
 
 def validate_ledger(ledger_path: Path, roots: dict[str, Path], known_rule_ids: set[str], today: date | None = None) -> list[str]:
