@@ -379,6 +379,8 @@ paths:
     $ref: './paths/api/v1/group/transfer.yaml'
   /api/v1/group_member/join:
     $ref: './paths/api/v1/group-member/join.yaml'
+  /api/v1/group_member/eligibility:
+    $ref: './paths/api/v1/group-member/eligibility.yaml'
   /api/v1/group_member/leave:
     $ref: './paths/api/v1/group-member/leave.yaml'
   /api/v1/group_member/page:
