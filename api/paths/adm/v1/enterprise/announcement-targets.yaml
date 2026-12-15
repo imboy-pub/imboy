@@ -16,7 +16,17 @@ parameters:
 get:
   operationId: admEnterpriseAnnouncementTargetsGet
   summary: 读取集成系统公告目标
-  description: 需 enterprise_business:read。已配置但已停用或归档的目标仍返回，标记为不可用。
+  description: 需 enterprise_business:read。已配置但已停用或归档的目标仍返回，标记为不可用。指定 candidate_type 时需另有 enterprise_business:write，仅返回当前有效绑定内的活动群或频道候选，并要求 page 与 size。
+  parameters:
+  - name: candidate_type
+    in: query
+    schema: {type: string, enum: [group, channel]}
+  - name: page
+    in: query
+    schema: {type: integer, minimum: 1, maximum: 100000}
+  - name: size
+    in: query
+    schema: {type: integer, minimum: 1, maximum: 100}
   tags: [admin]
   security: &adminSecurity
   - adminSessionId: []
@@ -60,6 +70,30 @@ get:
                               type: string
                             available:
                               type: boolean
+            - allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  code:
+                    const: 0
+                  payload:
+                    type: object
+                    required: [items, page, size, total, total_pages]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [type, id, label, available]
+                          properties:
+                            type: {type: string, enum: [group, channel]}
+                            id: {type: integer, format: int64, minimum: 1}
+                            label: {type: string}
+                            available: {const: true}
+                      page: {type: integer, minimum: 1}
+                      size: {type: integer, minimum: 1}
+                      total: {type: integer, minimum: 0}
+                      total_pages: {type: integer, minimum: 0}
             - $ref: ../../../../components/schemas/BusinessErrorEnvelope.yaml
     '401':
       description: 管理员会话缺失或无效
