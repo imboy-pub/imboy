@@ -1036,6 +1036,56 @@ check_candidate_pg30_pretraffic() {
     || fail "PG30 Ra 版本、表结构、权限或 C2G 接管覆盖检查失败，拒绝切流。"
 }
 
+# Journal 落盘成员身份绑定节点名（validate_boot_config.escript --node-name）：按守卫的判定行
+# 给出处置。输入只有判定与节点名，这里不接触配置值；不是落盘身份类的失败就不产出文本。
+journal_store_hint() {
+  local out=$1 reason persisted candidate
+  reason=$(printf '%s\n' "$out" | sed -nE 's/^BOOT_CONFIG=FAIL (journal_[a-z_]+)( .*)?$/\1/p' | head -1)
+  [ -n "$reason" ] || return 0
+  case "$reason" in
+    journal_member_node_mismatch)
+      persisted=$(printf '%s\n' "$out" | sed -nE 's/^BOOT_CONFIG=FAIL journal_member_node_mismatch persisted ([^ ]+) candidate .*/\1/p' | head -1)
+      candidate=$(printf '%s\n' "$out" | sed -nE 's/^BOOT_CONFIG=FAIL journal_member_node_mismatch persisted [^ ]+ candidate ([^ ]+).*/\1/p' | head -1)
+      cat <<EOF
+  原因：Journal 数据目录的落盘成员属于节点 ${persisted:-?}，候选节点名是 ${candidate:-?}；换了名字
+  就打不开既有存储，启动必崩。
+  处置：在 .env.deploy 设 DEPLOY_NODE_NAME=${persisted%%@*}（与落盘成员同名）后重试。Journal 落盘
+  之后节点名就是这台服务器的身份，必须跨发布保持不变；与旧节点同名时两者不能并存，同名发布须走
+  api --offline（停旧节点后以同名启动，一次短暂重启）。不要删除或改名数据目录来绕过：
+  里面有未归档的 WAL 与群接管归属。
+EOF
+      ;;
+    journal_member_retention_mismatch)
+      cat <<EOF
+  原因：候选的 Journal 保留策略与落盘成员不一致，库同样以 ra_member_config_mismatch 拒启。
+  处置：把判定行列出的键（required_consumers / max_pending_payload_bytes / snapshot_interval）
+  恢复成数据目录落盘时的取值后重试；要改保留策略须先按 Journal 运维流程迁移数据目录。
+EOF
+      ;;
+    journal_member_*|journal_store_*|journal_identity_*|journal_node_name_invalid)
+      cat <<EOF
+  原因：Journal 数据目录的落盘成员身份无法核对（$reason），库同样会拒启。
+  处置：保留现场，不要删除数据目录；按部署手册「Journal 数据目录与节点名」排查。
+EOF
+      ;;
+  esac
+}
+
+# 续跑路径不经过上面的启动前门禁（候选 release 已装好、配置已校验过），但候选启动之前
+# 同样要核对落盘成员身份：只读形态，不写任何东西。
+journal_store_gate() {
+  JOURNAL_STORE_OUT="$(ssh_capture "
+    : imboy-journal-store-gate
+    set -eu
+    REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+    command -v escript >/dev/null 2>&1 || { echo GUARD_NO_ESCRIPT; exit 1; }
+    escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' --node-name '${NODE_NAME}@${NODE_HOST}' \
+      \"\$REL_VSN_DIR/sys.config\" 2>&1 | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|JOURNAL_STORE=)' || true
+  ")" || return 1
+  [ -n "$JOURNAL_STORE_OUT" ] || return 1
+  printf '%s\n' "$JOURNAL_STORE_OUT" | grep -q '^BOOT_CONFIG=PASS'
+}
+
 switch_nginx() {
   local from_port=$1 to_port=$2
   ssh_exec "
@@ -1308,6 +1358,9 @@ if ssh_exec "[ -d '$RELEASE_DIR' ]"; then
       if [ "$UPGRADE_PENDING" -eq 1 ]; then
         [ "$UPGRADE_FROM_PORT" != "$OLD_PORT" ] && wait_for_port_closed "$UPGRADE_FROM_PORT" \
           || fail "无法证明原活动槽已停止，保留维护状态"
+        # 候选启动之前先核对 Journal 落盘成员身份（与上面的启动前门禁同一判定）。
+        journal_store_gate || fail "续跑前核对 Journal 落盘成员身份失败，候选未启动，保留维护状态（$UPGRADE_MARKER）：
+${JOURNAL_STORE_OUT:-（远端校验未产出判定行）}$(journal_store_hint "${JOURNAL_STORE_OUT:-}")$([ "$OLD_NODE_STOPPED" -eq 1 ] && printf '\n  旧节点已停：先用原 release 自己的节点名把它启动起来恢复服务，见部署手册「回滚时旧节点未运行」。' || true)"
         if [ "$OLD_NODE_STOPPED" -eq 1 ]; then
           START_AUTO_MIGRATE=false
           start_candidate "$OLD_PORT" "IMBOY_TSID_DC_ID='$OLD_TSID_DC_ID' IMBOY_TSID_NODE_ID='$OLD_TSID_NODE_ID' IMBOY_TSID_DC_BITS='$OLD_TSID_DC_BITS'"
@@ -1556,6 +1609,9 @@ ssh_exec "
 # journal_data_dir_must_be_absolute 拒启；离线升级此时旧节点已停、迁移已跑，不回退。
 # 判定与 check_prod_config.sh 共用 release/validate_boot_config.escript，只回传判定行
 # （守卫崩溃报告可能带配置项，不得进入日志）。本步早于 stop_old_node：失败时旧节点仍在线。
+# --node-name 另核对 Journal 落盘成员身份：ra/<uid>/config 与 identity/<cluster>.term 把数据
+# 目录绑定到节点名，候选换了名字，库在 imboy_journal_cluster 启动处以
+# ra_member_config_mismatch 拒启（2026-12-15 第二次停机：旧节点停掉之后才崩）。
 UPGRADE_HINT=""
 if [ "$UPGRADE_PENDING" -eq 1 ]; then
   UPGRADE_HINT="
@@ -1573,8 +1629,9 @@ BOOT_GUARD_OUT="$(ssh_capture "
     JTMP=\$(mktemp \"\$REL_VSN_DIR/.sys.config.journal.XXXXXX\")
     trap 'rm -f \"\$JTMP\"' EXIT
     JOUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
-      --journal-data-dir '$JOURNAL_DATA_DIR' --write \"\$JTMP\" \"\$REL_SYS\" 2>&1 \
-      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=)' || true)
+      --journal-data-dir '$JOURNAL_DATA_DIR' --node-name '${NODE_NAME}@${NODE_HOST}' \
+      --write \"\$JTMP\" \"\$REL_SYS\" 2>&1 \
+      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=)' || true)
     if [ -z \"\$JOUT\" ]; then echo GUARD_APPLY_NO_VERDICT; exit 1; fi
     if ! printf '%s\n' \"\$JOUT\" | grep -qx 'CONFIG_KEYS_OK' \\
        || ! printf '%s\n' \"\$JOUT\" | grep -q '^BOOT_CONFIG=PASS'; then
@@ -1589,8 +1646,9 @@ BOOT_GUARD_OUT="$(ssh_capture "
       echo 'journal_dir_source=DEPLOY_JOURNAL_DATA_DIR'
     fi
   fi
-  GUARD_OUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \"\$REL_SYS\" 2>&1 \
-    | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=)' || true)
+  GUARD_OUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
+    --node-name '${NODE_NAME}@${NODE_HOST}' \"\$REL_SYS\" 2>&1 \
+    | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=)' || true)
   JOURNAL_DIR=\$(printf '%s\n' \"\$GUARD_OUT\" | sed -n 's/^journal_data_dir=//p')
   if ! printf '%s\n' \"\$GUARD_OUT\" | grep -q '^BOOT_CONFIG=PASS' || [ -z \"\$JOURNAL_DIR\" ]; then
     printf '%s\n' \"\$GUARD_OUT\"
@@ -1605,13 +1663,22 @@ BOOT_GUARD_OUT="$(ssh_capture "
   install -d -m 0700 -- \"\$JOURNAL_DIR\" 2>&1 || { echo \"journal_data_dir_create_failed \$JOURNAL_DIR\"; exit 1; }
   test -w \"\$JOURNAL_DIR\" || { echo \"journal_data_dir_unwritable \$JOURNAL_DIR\"; exit 1; }
   printf 'journal_data_dir=%s\n' \"\$JOURNAL_DIR\"
-")" || fail "候选 sys.config 未通过启动前校验，未启停任何节点：
+  printf '%s\n' \"\$GUARD_OUT\" | grep -E '^JOURNAL_STORE=' || true
+")" || {
+  JOURNAL_STORE_HINT="$(journal_store_hint "${BOOT_GUARD_OUT:-}")"
+  if [ -n "$JOURNAL_STORE_HINT" ]; then
+    fail "候选 sys.config 未通过启动前校验，未启停任何节点：
+${BOOT_GUARD_OUT:-（远端校验未产出判定行，用 -v 查看详情）}$JOURNAL_STORE_HINT$UPGRADE_HINT"
+  fi
+  fail "候选 sys.config 未通过启动前校验，未启停任何节点：
 ${BOOT_GUARD_OUT:-（远端校验未产出判定行，用 -v 查看详情）}
   修复：按上方 BOOT_CONFIG=FAIL 的原因补齐配置真源 $PROJECT_DIR/config/sys.pro.config
   （块形状见 config/sys.config.example 的 {imboy_journal, [...]} 段），或在 .env.deploy 设
   DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal 由发布写入候选 release，然后重试。蓝绿模式下旧节点仍在线。$UPGRADE_HINT"
+}
 JOURNAL_DIR_SOURCE="$(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_dir_source=//p')"
 ok "启动前配置校验通过，Journal 数据目录就绪: $(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_data_dir=//p')${JOURNAL_DIR_SOURCE:+（来源 $JOURNAL_DIR_SOURCE）}"
+ok "Journal 落盘存储身份校验通过（候选节点 ${NODE_NAME}@${NODE_HOST}）: $(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^JOURNAL_STORE=//p')"
 ok "release 已安装，vm.args 已写入 / Release installed, vm.args written"
 ssh_exec "rm -rf -- '$BUILD_OUTPUT_DIR'" || log "警告：本次构建目录清理失败: $BUILD_OUTPUT_DIR"
 

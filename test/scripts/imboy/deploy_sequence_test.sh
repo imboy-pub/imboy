@@ -33,6 +33,17 @@ for last_arg in "$@"; do :; done
 cmd="${last_arg:-}"
 
 case "$cmd" in
+  *": imboy-journal-store-gate"*)
+    # 续跑前核对 Journal 落盘成员身份（只读）：默认与候选节点名一致；旋钮打开时报不一致。
+    echo STORE_GATE >>"$MOCK_LOG"
+    printf '%s\n' CONFIG_KEYS_OK
+    if [ -n "${MOCK_JOURNAL_STORE_FAIL:-}" ]; then
+      printf '%s\n' 'BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_old@127.0.0.1 candidate testnode@127.0.0.1'
+    else
+      printf '%s\n' 'BOOT_CONFIG=PASS mode=single' 'JOURNAL_STORE=BOUND node=testnode@127.0.0.1'
+    fi
+    exit 0
+    ;;
   *": imboy-offline-state"*)
     if [ -f "$MOCK_LOG.upgrade" ]; then cat "$MOCK_LOG.upgrade"; fi
     exit 0
@@ -542,6 +553,28 @@ if ! run_deploy health blue --offline \
   ok '切流中断后同一候选重跑补齐 Nginx 配置'
 else
   bad '切流中断后无法继续' "$(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# 2026-12-15 第二次停机：候选换了节点名就打不开 Journal 数据目录，旧节点停掉之后才崩。
+# 续跑路径在候选启动之前核对落盘成员身份：不一致则不启动候选、不切流、保留维护标记。
+if run_deploy health blue --offline && [ -s "$MOCK_LOG.upgrade" ]; then
+  bad '落盘身份用例的前置失败未触发' "$(cat "$TMP_ROOT/output.log")"
+else
+  : >"$MOCK_LOG"
+  if MOCK_NGINX_COLOR=green MOCK_RELEASE_EXISTS=1 MOCK_JOURNAL_STORE_FAIL=1 \
+     MOCK_ACTIVE_RELEASE_DIR="/usr/local/imboy-${TEST_VSN}-testnode" run_deploy '' green --offline; then
+    bad '候选节点名与落盘成员不一致时续跑被放行' "$(tr '\n' ',' <"$MOCK_LOG")"
+  else
+    if grep -qx STORE_GATE "$MOCK_LOG" && ! grep -qx 'DAEMON' "$MOCK_LOG" \
+       && ! grep -qx SWITCH "$MOCK_LOG" && [ -s "$MOCK_LOG.upgrade" ] \
+       && grep -q 'journal_member_node_mismatch' "$TMP_ROOT/output.log" \
+       && grep -q 'DEPLOY_NODE_NAME=prod_old' "$TMP_ROOT/output.log"; then
+      ok '落盘成员身份不一致时候选不启动、维护标记保留'
+    else
+      bad '落盘成员身份不一致时的处置不完整' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+    fi
+  fi
 fi
 rm -f -- "$MOCK_LOG.upgrade"
 

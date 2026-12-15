@@ -96,7 +96,10 @@ DB_PORT=5182                   # 宿主机映射端口
 > `.env.deploy` 已加入 `.gitignore`，不会提交到仓库。
 
 旧命令中的服务器地址和版本号分别迁移为 `SERVER_HOST`、`DEPLOY_VSN`；
-节点名优先读取 `DEPLOY_NODE_NAME`；留空时由统一入口按时间自动生成。旧 `-v` 对应统一入口末尾的 `-v`。
+节点名优先读取 `DEPLOY_NODE_NAME`；留空时由统一入口按时间自动生成（`api --offline` 为
+`upgrade_<源码头>`）。**含 Journal 的部署（alpha.86 起）不要留空**：数据目录的 Ra 成员绑定落盘时的
+节点名，换名候选会被启动前门禁拒绝；从第一次发布起固定一个值，之后走 `api --offline`
+（见常见问题「Journal 数据目录与节点名」）。旧 `-v` 对应统一入口末尾的 `-v`。
 `api/all --local` 会在 SSH 前把本地 `VERSION`、`relx.config` 和
 `DEPLOY_RELX_CONFIG`（默认 `relxpro.config`）同步为 `DEPLOY_VSN`，再上传同一版本源码。
 销售版还必须为每套客户配置独立的 `DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE`：
@@ -281,7 +284,8 @@ SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has
 |------|------|
 | SSH ControlMaster | 整个部署只握手一次，所有命令复用同一 TCP 连接 |
 | 远端编译 | `git pull` + `make rel` 在服务器上执行，避免本地环境差异 |
-| 节点命名 | `DEPLOY_NODE_NAME@127.0.0.1`；留空时使用 `MMDDHHmm@127.0.0.1` |
+| 节点命名 | `DEPLOY_NODE_NAME@127.0.0.1`；留空时使用 `MMDDHHmm@127.0.0.1`（`api --offline` 为 `upgrade_<源码头 12 位>@127.0.0.1`）。Journal 落盘之后必须固定，见常见问题「Journal 数据目录与节点名」 |
+| Journal 落盘身份 | 启动前门禁带候选节点名，只读核对数据目录的 `ra/<uid>/config` 与 `identity/<cluster>.term`：节点名、选民集、保留策略任一与候选不一致即拒绝，未启停任何节点；续跑路径在候选启动前做同一核对 |
 | 就绪检测 | 新节点就绪检测用 40s 轮询（每 2s 探 `GET /healthz`，需 HTTP 200 且自报 `version` 与目标版本一致才判就绪，见 `scripts/lib/blue_green_deploy.sh` 的 `wait_for_health/2`），替代固定 sleep，慢服务器不误报 |
 | 依赖 pin 对齐 | 编译前 `scripts/lib/sync_pinned_deps.sh` 让服务器 `deps/` 的检出与 `include/deps.mk` 的 pin 一致（erlang.mk 只在依赖目录缺失时才拉取，pin 升级本身不触发），编译后 `--check` 复核。无漂移时零开销；有漂移时该次发布把漂移的依赖一次性升到 pin 并重编，构建明显变长 |
 | 输入校验 | `SERVER_HOST`、`VSN`、`COOKIE` 等均有正则校验，防注入 |
@@ -335,7 +339,7 @@ BOOT_CONFIG=FAIL journal_block_missing
 新节点 boot 会拒绝的配置形状在停旧节点之前被拦下；蓝绿模式下旧节点仍在线，
 `api --offline` 按提示以同一候选续跑。`BOOT_CONFIG=FAIL` 的原因指出缺口：
 `journal_block_missing` / `journal_data_dir_*` / `journal_required_consumers_missing` /
-`projector_callback_missing` 等。处置二选一：
+`projector_callback_missing` 等（`journal_member_*` 是落盘存储身份，见下一节）。处置二选一：
 
 - 在 `.env.deploy` 设 `DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal`：发布把该目录写进
   候选 release 的 `{imboy_journal, data_dir}` 并补齐 `projector_callback`，服务器
@@ -348,6 +352,44 @@ BOOT_CONFIG=FAIL journal_block_missing
 ```bash
 escript scripts/release/validate_boot_config.escript <sys.config>
 escript scripts/release/validate_boot_config.escript --journal-data-dir /var/lib/imboy/journal <sys.config>
+```
+
+### Journal 数据目录与节点名
+
+```
+✗ 候选 sys.config 未通过启动前校验，未启停任何节点：
+BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_a833bb49f@127.0.0.1 candidate prod_1289b2f6d@127.0.0.1
+  原因：Journal 数据目录的落盘成员属于节点 prod_a833bb49f@127.0.0.1，候选节点名是 prod_1289b2f6d@127.0.0.1；换了名字
+  就打不开既有存储，启动必崩。
+  处置：在 .env.deploy 设 DEPLOY_NODE_NAME=prod_a833bb49f（与落盘成员同名）后重试。…
+```
+
+Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁证（`identity/<cluster>.term`）
+把存储绑定到**落盘时的节点名、选民集与保留策略**。库打开既有存储时逐项比对，任一不同即以
+`ra_member_config_mismatch` 拒启：节点名换了，候选就打不开既有数据目录，而离线升级此时旧节点
+已经停了（2026-12-15 因此发生第二次停机）。启动前门禁带候选节点名（`--node-name`）只读核对
+这三项，早于任何节点启停，通过时输出 `JOURNAL_STORE=` 一行：
+
+- `JOURNAL_STORE=NEW data_dir=<dir>`：数据目录还没有落盘成员，候选以自己的节点名建库；
+- `JOURNAL_STORE=BOUND node=<name@host>`：落盘成员与候选节点名一致；
+- `BOOT_CONFIG=FAIL journal_member_node_mismatch`（节点名）、`journal_member_retention_mismatch`
+  （保留策略）、`journal_member_voters_mismatch`（集群选民集）等：不一致，拒绝。
+
+处置要点：
+
+- **从第一次含 Journal 的发布起固定 `DEPLOY_NODE_NAME`，之后不再改。** 留空自动生成的名字
+  （时间戳、`upgrade_<源码头>`）每次发布都不同；数据目录一旦落盘，下一次发布就会被拒绝。
+- 与旧节点同名时两者不能并存（同名注册冲突）：固定节点名之后，生产发布须走 `api --offline`
+  ——停旧节点后以同名启动新版本，是一次受控的短暂重启，不是零停机蓝绿。
+- 保留策略三项（`required_consumers` / `max_pending_payload_bytes` / `snapshot_interval`）同样
+  绑定：改动它们等于换存储，须走 Journal 运维流程，不要直接改配置真源后重启。
+- **不要删除或改名数据目录来绕过**：未归档的 WAL 与群接管归属都在里面。
+- 回滚目标同理：含 Journal 的旧 release 只有带着同一个节点名才起得来。
+
+自检（只输出判定与节点名，不写任何东西）：
+
+```bash
+escript scripts/release/validate_boot_config.escript --node-name prod_a833bb49f@127.0.0.1 <sys.config>
 ```
 
 ### 依赖拉取未完成（PIN_SYNC=FETCH_FAILED）

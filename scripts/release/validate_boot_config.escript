@@ -19,12 +19,17 @@
 %% {imboy, journal_lease_tenant, {dedicated, <<"name">>}（缺失才插入；已绑了别的租户
 %% 是显式决定：不覆盖，以 journal_lease_tenant_mismatch 拒绝，不落盘）。
 %% 两个写入选项可任给其一或同时给；判定通过且给了 --write 才落盘（<tmp> 须由调用方
-%% 先以 0600 建好，由调用方原子 mv）。
+%% 先以 0600 建好，由调用方原子 mv）；
+%% --node-name <name@host>：候选节点的 node()。配置规则通过之后，只读地核对 Journal
+%% 数据目录的落盘成员身份（ra/<uid>/config 与 identity/<cluster>.term）能否被这个节点名
+%% 打开：库打开既有存储时逐项比对成员 id、选民集与保留策略，任一不同即拒启。不给则不判。
 %%
 %% 输出契约 / Output contract（每项一行，调用方按前缀解析）：
 %%   CONFIG_KEYS_OK | CONFIG_KEYS_FAIL missing=[..] empty_binary=[..] | CONFIG_KEYS_ERROR <reason>
 %%   BOOT_CONFIG=PASS mode=<single|cluster>，随后一行 journal_data_dir=<dir>
 %%   BOOT_CONFIG=FAIL <reason>（CONFIG_KEYS_* 未通过时不输出）
+%%   JOURNAL_STORE=NEW data_dir=<dir> | JOURNAL_STORE=BOUND node=<name@host>
+%%     （仅给了 --node-name 且 BOOT_CONFIG=PASS 时输出；落盘身份不符归入 BOOT_CONFIG=FAIL）
 %% 退出码：全部通过 0，否则 1。每行只含判定、键名与路径，单行可打印 ASCII。
 %%
 %% 背景（2026-12-14 alpha.86 停机事故）：#145 清理后 Journal 随 backend 无条件启动，
@@ -40,10 +45,19 @@
 %% --self-test 须补对应形状。Journal 启动链上的校验不止 imboy_app 一处：
 %% 2026-12-15 首版只覆盖 imboy_app，候选过了门禁才在 imboy_sup 启动 projector 时
 %% 以 invalid_journal_projector_configuration 拒启。
+%% 2026-12-15 第二次停机：配置全对的候选换了节点名，imboy_journal_cluster 以
+%% ra_member_config_mismatch 拒启——落盘身份与 node() 绑定，故另设 --node-name 核对。
 
 -mode(compile).
 -export([main/1]).
 -include_lib("kernel/include/file.hrl").
+
+%% imboy_journal_cluster:machine_config/4 对保留策略三项的缺省值：落盘成员与候选
+%% 配置比较时两边都按同一缺省补齐。
+-define(RETENTION_KEYS, [required_consumers, max_pending_payload_bytes, snapshot_interval]).
+-define(CONSUMERS_DEFAULT, [<<"pg_projector">>]).
+-define(PENDING_BYTES_DEFAULT, 1073741824).
+-define(SNAPSHOT_INTERVAL_DEFAULT, 1000).
 
 %% backend projector 的缺省消费者身份（msg_journal_projector）。Journal 库自身的
 %% app env 缺省是 pg_projector，二者不同：sys.config 不显式写 required_consumers
@@ -64,11 +78,11 @@ main(["--self-test"]) ->
     self_test();
 main(Args) ->
     case options(Args) of
-        %% --write 只对「给了写入选项」有意义。
-        {ok, Dir, Tenant, OutPath, [Path | RequiredKeys]} when
-            Dir =/= undefined; Tenant =/= undefined; OutPath =:= undefined
+        %% --write 只对「给了写入选项」有意义：没给写入选项而只给 --write，一律视为用法错误。
+        {ok, Dir, Tenant, Node, OutPath, [Path | RequiredKeys]} when
+            Dir =/= undefined; Tenant =/= undefined; Node =/= undefined; OutPath =:= undefined
         ->
-            run(Path, [list_to_atom(K) || K <- RequiredKeys], Dir, Tenant, OutPath);
+            run(Path, [list_to_atom(K) || K <- RequiredKeys], Dir, Tenant, Node, OutPath);
         _ ->
             usage()
     end.
@@ -76,58 +90,62 @@ main(Args) ->
 %% 选项可出现在任意位置（值缺失、重复或未知选项一律拒绝，不猜）；其余参数
 %% 依次为 <sys.config> 与必需键。
 options(Args) ->
-    options(Args, undefined, undefined, undefined, []).
+    options(Args, undefined, undefined, undefined, undefined, []).
 
-options(["--journal-data-dir", Value | Rest], undefined, Tenant, OutPath, Acc) ->
-    options(Rest, Value, Tenant, OutPath, Acc);
-options(["--journal-lease-tenant", Value | Rest], Dir, undefined, OutPath, Acc) ->
-    options(Rest, Dir, Value, OutPath, Acc);
-options(["--write", Value | Rest], Dir, Tenant, undefined, Acc) ->
-    options(Rest, Dir, Tenant, Value, Acc);
-options(["--" ++ _ | _], _Dir, _Tenant, _OutPath, _Acc) ->
+options(["--journal-data-dir", Value | Rest], undefined, Tenant, Node, OutPath, Acc) ->
+    options(Rest, Value, Tenant, Node, OutPath, Acc);
+options(["--journal-lease-tenant", Value | Rest], Dir, undefined, Node, OutPath, Acc) ->
+    options(Rest, Dir, Value, Node, OutPath, Acc);
+options(["--node-name", Value | Rest], Dir, Tenant, undefined, OutPath, Acc) ->
+    options(Rest, Dir, Tenant, Value, OutPath, Acc);
+options(["--write", Value | Rest], Dir, Tenant, Node, undefined, Acc) ->
+    options(Rest, Dir, Tenant, Node, Value, Acc);
+options(["--" ++ _ | _], _Dir, _Tenant, _Node, _OutPath, _Acc) ->
     error;
-options([Arg | Rest], Dir, Tenant, OutPath, Acc) ->
-    options(Rest, Dir, Tenant, OutPath, [Arg | Acc]);
-options([], Dir, Tenant, OutPath, Acc) ->
-    {ok, Dir, Tenant, OutPath, lists:reverse(Acc)}.
+options([Arg | Rest], Dir, Tenant, Node, OutPath, Acc) ->
+    options(Rest, Dir, Tenant, Node, OutPath, [Arg | Acc]);
+options([], Dir, Tenant, Node, OutPath, Acc) ->
+    {ok, Dir, Tenant, Node, OutPath, lists:reverse(Acc)}.
 
 usage() ->
     io:format(
         standard_error,
         "usage: validate_boot_config.escript [--journal-data-dir <dir>] [--journal-lease-tenant <name>] "
-        "[--write <tmp>] <sys.config> [RequiredKey ...] | --self-test~n",
+        "[--node-name <name@host>] [--write <tmp>] <sys.config> [RequiredKey ...] | --self-test~n",
         []
     ),
     halt(2).
 
-run(Path, RequiredKeys, Dir, Tenant, OutPath) ->
+run(Path, RequiredKeys, Dir, Tenant, Node, OutPath) ->
     %% 任何意外异常都不得把配置项带进崩溃报告：统一收敛为一行判定。
+    %% 结果统一为 {{必需键判定, 启动判定}, 落盘身份判定}，不适用的一律是 skip。
     try
         Verdicts =
             case load(Path) of
                 {ok, Bin, Terms} ->
                     case with_overrides(Bin, Terms, Dir, Tenant) of
                         {ok, FinalBin, FinalTerms} ->
-                            Verdict = evaluate(FinalTerms, RequiredKeys),
+                            {Verdict, Store} = store_check(evaluate(FinalTerms, RequiredKeys), FinalTerms, Node),
                             ok = maybe_write(Verdict, FinalBin, OutPath),
-                            Verdict;
+                            {Verdict, Store};
                         %% 写入阶段给出的明确判定（如租户不一致）：沿用原配置的必需键结论。
                         {error, {boot_fail, _} = Forced} ->
                             case evaluate(Terms, RequiredKeys) of
-                                {keys_ok, _} -> {keys_ok, Forced};
-                                {OriginalKeys, _} -> {OriginalKeys, skip}
+                                {keys_ok, _} -> {{keys_ok, Forced}, skip};
+                                {OriginalKeys, _} -> {{OriginalKeys, skip}, skip}
                             end;
                         {error, Reason} ->
-                            {{keys_error, Reason}, skip}
+                            {{{keys_error, Reason}, skip}, skip}
                     end;
                 {error, Reason} ->
-                    {{keys_error, consult_error(Reason)}, skip}
+                    {{{keys_error, consult_error(Reason)}, skip}, skip}
             end,
-        {KeysVerdict, BootVerdict} = Verdicts,
+        {{KeysVerdict, BootVerdict}, StoreVerdict} = Verdicts,
         print(KeysVerdict),
         print(BootVerdict),
+        print(StoreVerdict),
         case Verdicts of
-            {keys_ok, {boot_pass, _, _}} -> halt(0);
+            {{keys_ok, {boot_pass, _, _}}, _} -> halt(0);
             _ -> halt(1)
         end
     catch
@@ -483,6 +501,181 @@ check_members(JEnv) ->
     end.
 
 %% ---------------------------------------------------------------------------
+%% 落盘存储身份（只读）。Journal 的 Ra 成员配置把数据目录绑定到「节点名 + 选民集 +
+%% 保留策略」：imboy_journal_cluster 打开既有存储时逐项比对 ra/<uid>/config 与
+%% identity/<cluster>.term，任一不同即以 ra_member_config_mismatch 拒启。节点名随发布
+%% 变化的蓝绿部署因此会在停掉旧节点之后才崩（2026-12-15 第二次停机）。这里不加载
+%% release 代码、不开 DETS，只读两个普通文件，与库同一套判定，供发布在任何节点启停
+%% 之前执行。
+%% ---------------------------------------------------------------------------
+
+%% 配置规则全过之后才看落盘存储；没给 --node-name 的调用方（对配置真源的预检）不判。
+store_check({keys_ok, {boot_pass, _, DataDir}} = Passed, Terms, Node) when Node =/= undefined ->
+    {ok, JEnv} = app_env(imboy_journal, lists:flatten(Terms)),
+    case store_rules(DataDir, JEnv, Node) of
+        {ok, Store} -> {Passed, Store};
+        {error, Reason} -> {{keys_ok, {boot_fail, Reason}}, skip}
+    end;
+store_check(Evaluation, _Terms, _Node) ->
+    {Evaluation, skip}.
+
+store_rules(DataDir, JEnv, Node) ->
+    try
+        Candidate = check_node(Node),
+        System = proplists:get_value(ra_system, JEnv, imboy_journal),
+        Cluster = proplists:get_value(cluster_name, JEnv, imboy_journal),
+        Members =
+            case proplists:get_value(mode, JEnv, single) of
+                single -> [Candidate];
+                cluster -> proplists:get_value(cluster_members, JEnv, [])
+            end,
+        ServerId = {Cluster, Candidate},
+        Voters = lists:sort([{Cluster, N} || N <- Members]),
+        RaDir = filename:join(DataDir, "ra"),
+        SidecarFile = file:read_file(filename:join([DataDir, "identity", atom_to_list(Cluster) ++ ".term"])),
+        case {member_dirs(RaDir), SidecarFile} of
+            %% 从未成为成员的目录：候选以自己的节点名建库。
+            {[], {error, enoent}} ->
+                {ok, {store_new, DataDir}};
+            %% 有身份旁证却没有成员目录（库判 existing_store_missing_identity）：不是新库。
+            {[], {ok, _}} ->
+                {error, journal_store_identity_missing};
+            {[Member], Sidecar} ->
+                case read_member_config(filename:join(RaDir, Member)) of
+                    {ok, #{id := Id, uid := Uid, initial_members := Ids,
+                           cluster_name := Cluster, machine := Machine}} ->
+                        %% 节点差异最先报：它的处置最明确（换回落盘成员的节点名）。
+                        Id =:= ServerId orelse throw({journal_member_node_mismatch, persisted, node_of(Id), candidate, Candidate}),
+                        lists:sort(Ids) =:= Voters orelse throw(journal_member_voters_mismatch),
+                        Stored =
+                            case Machine of
+                                {module, imboy_journal_wal_machine, S} -> S;
+                                _ -> throw(journal_member_config_invalid)
+                            end,
+                        Wanted = retention_policy(candidate_machine_config(JEnv)),
+                        case retention_policy(Stored) =:= Wanted of
+                            true ->
+                                ok;
+                            false ->
+                                throw(
+                                    {journal_member_retention_mismatch, [
+                                        K
+                                     || K <- ?RETENTION_KEYS,
+                                        maps:get(K, retention_policy(Stored), undefined) =/= maps:get(K, Wanted, undefined)
+                                    ]}
+                                )
+                        end,
+                        ok = check_sidecar(Sidecar, System, Cluster, ServerId, Uid, Members),
+                        {ok, {store_bound, Node}};
+                    %% 形状不认识：库一律拒启；带 id 时仍把节点差异报出来。
+                    {ok, #{id := Id}} ->
+                        Id =:= ServerId orelse throw({journal_member_node_mismatch, persisted, node_of(Id), candidate, Candidate}),
+                        throw(journal_member_config_invalid);
+                    {ok, _} ->
+                        throw(journal_member_config_invalid);
+                    {error, Reason} ->
+                        throw({journal_member_config_unreadable, Reason})
+                end;
+            {_Many, _} ->
+                {error, journal_member_ambiguous}
+        end
+    catch
+        throw:Thrown -> {error, Thrown};
+        _:_ -> {error, journal_store_check_failed}
+    end.
+
+%% 节点名会进判定行，也用于构造 atom：只接受 name@host 形态的部署标识字符。
+check_node(Node) when is_list(Node), length(Node) =< 128 ->
+    case re:run(Node, "^[A-Za-z0-9_-]+@[A-Za-z0-9._-]+$") of
+        {match, _} -> list_to_atom(Node);
+        nomatch -> throw(journal_node_name_invalid)
+    end;
+check_node(_) ->
+    throw(journal_node_name_invalid).
+
+%% 判定行里只写节点名（name@host），不展开 {cluster, node}。
+node_of({_, N}) when is_atom(N) -> N;
+node_of(Other) -> Other.
+
+%% 与 imboy_journal_cluster:member_directory_present/1 同判：只有 ra/ 下除 wal 之外的
+%% 子目录才算落盘成员；names.dets、meta.dets、wal/ 是从未成为成员的节点也会有的脚手架。
+member_dirs(RaDir) ->
+    case file:list_dir(RaDir) of
+        {error, enoent} -> [];
+        {ok, Entries} ->
+            [E || E <- Entries, E =/= "wal", filelib:is_dir(filename:join(RaDir, E))];
+        {error, Reason} ->
+            throw({journal_store_unavailable, Reason})
+    end.
+
+%% 与 ra_lib:consult/1 同判：Ra 把成员配置以 ~p. 文本写在 <成员目录>/config。
+read_member_config(MemberDir) ->
+    case file:read_file(filename:join(MemberDir, "config")) of
+        {ok, Bin} ->
+            case erl_scan:string(erlang:binary_to_list(Bin)) of
+                {ok, Tokens, _} ->
+                    case erl_parse:parse_term(Tokens) of
+                        {ok, Term} -> {ok, Term};
+                        {error, _} -> {error, unparsable}
+                    end;
+                {error, _, _} ->
+                    {error, unparsable}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% 与 imboy_journal_cluster:machine_config/4 的保留策略三项同值（缺省也同）。
+candidate_machine_config(JEnv) ->
+    #{
+        required_consumers => proplists:get_value(required_consumers, JEnv, ?CONSUMERS_DEFAULT),
+        max_pending_payload_bytes =>
+            proplists:get_value(max_pending_payload_bytes, JEnv, ?PENDING_BYTES_DEFAULT),
+        snapshot_interval => proplists:get_value(snapshot_interval, JEnv, ?SNAPSHOT_INTERVAL_DEFAULT)
+    }.
+
+%% 与 imboy_journal_cluster:retention_policy/1 同判：消费者顺序无意义，集合有意义。
+retention_policy(Config) ->
+    Policy = maps:with(?RETENTION_KEYS, Config),
+    Policy#{required_consumers => lists:usort(maps:get(required_consumers, Policy, []))}.
+
+%% 与 imboy_journal_cluster:check_identity/2 同判：没有旁证的旧安装放行，有则除 members
+%% 顺序外逐字段相等。
+check_sidecar({error, enoent}, _System, _Cluster, _ServerId, _Uid, _Members) ->
+    ok;
+check_sidecar({ok, Bin}, System, Cluster, ServerId, Uid, Members) ->
+    Expected =
+        #{
+            schema_version => 1,
+            system => System,
+            cluster => Cluster,
+            server_id => ServerId,
+            uid => Uid,
+            members => Members
+        },
+    try binary_to_term(Bin, [safe]) of
+            #{members := StoredMembers} = Stored when is_list(StoredMembers) ->
+                Same =
+                    maps:remove(members, Stored) =:= maps:remove(members, Expected) andalso
+                        lists:sort(StoredMembers) =:= lists:sort(Members),
+                case {Same, maps:get(server_id, Stored, undefined)} of
+                    {true, _} -> ok;
+                    {false, StoredId} when StoredId =/= ServerId ->
+                        throw({journal_member_node_mismatch, persisted, node_of(StoredId), candidate, node_of(ServerId)});
+                    {false, _} ->
+                        throw(journal_member_identity_mismatch)
+                end;
+            #{server_id := StoredId} when StoredId =/= ServerId ->
+                throw({journal_member_node_mismatch, persisted, node_of(StoredId), candidate, node_of(ServerId)});
+            _ ->
+                throw(journal_member_identity_mismatch)
+    catch
+        error:badarg -> throw(journal_member_identity_invalid)
+    end;
+check_sidecar({error, Reason}, _System, _Cluster, _ServerId, _Uid, _Members) ->
+    throw({journal_identity_unreadable, Reason}).
+
+%% ---------------------------------------------------------------------------
 %% 文本级写入 {imboy_journal, data_dir}：不重排、不回显配置，只改必须改的字节。
 %% 扫描时跳过 %% 注释、字符串、带引号 atom 与 $x 字符字面量，所以注释或字符串里
 %% 出现的括号、甚至同名的 {data_dir, ...} 字样都不会被误认。
@@ -802,7 +995,11 @@ render({keys_error, Reason}) ->
 render({boot_pass, Mode, DataDir}) ->
     ["BOOT_CONFIG=PASS mode=", flat(Mode, " "), $\n, "journal_data_dir=", DataDir];
 render({boot_fail, Reason}) ->
-    ["BOOT_CONFIG=FAIL ", flat(Reason, " ")].
+    ["BOOT_CONFIG=FAIL ", flat(Reason, " ")];
+render({store_new, DataDir}) ->
+    ["JOURNAL_STORE=NEW data_dir=", DataDir];
+render({store_bound, Node}) ->
+    ["JOURNAL_STORE=BOUND node=", Node].
 
 %% 判定必须单行且只含可打印 ASCII：~p 会把长项折行，路径等自由文本不得破坏日志行。
 flat(Term, _Sep) when is_tuple(Term); is_atom(Term); is_integer(Term); is_binary(Term) ->
@@ -1031,9 +1228,12 @@ self_test() ->
         Verdict =/= skip
     ]),
     ApplyFailed = apply_self_test(),
-    case {Failed, BadLines, ApplyFailed} of
-        {[], [], []} ->
-            io:format("BOOT_CONFIG_SELF_TEST=PASS cases=~p~n", [length(Cases)]);
+    StoreFailed = store_self_test(),
+    case {Failed, BadLines, ApplyFailed, StoreFailed} of
+        {[], [], [], []} ->
+            io:format("BOOT_CONFIG_SELF_TEST=PASS cases=~p~n", [
+                length(Cases) + length(store_cases())
+            ]);
         _ ->
             [
                 io:format(standard_error, "BOOT_CONFIG_SELF_TEST=FAIL ~ts got=~w expected=~w~n", [
@@ -1051,6 +1251,10 @@ self_test() ->
                 [
                     io:format(standard_error, "BOOT_CONFIG_SELF_TEST=FAIL apply ~ts ~w~n", [Name, Detail])
                  || {Name, Detail} <- ApplyFailed
+                ] ++
+                [
+                    io:format(standard_error, "BOOT_CONFIG_SELF_TEST=FAIL store ~ts ~w~n", [Name, Detail])
+                 || {Name, Detail} <- StoreFailed
                 ],
             halt(1)
     end.
@@ -1207,6 +1411,260 @@ apply_rejections(Pass) ->
     [{invalid_dir_accepted, Dir0} || Dir0 <- BadDirs] ++
         [{invalid_tenant_accepted, T0} || T0 <- BadTenants] ++
         WriteRefused.
+
+%% ---------------------------------------------------------------------------
+%% --self-test：落盘存储身份。夹具是真实目录里的 ra/<uid>/config（~p. 文本）与
+%% identity/<cluster>.term（term_to_binary），与库的落盘形态一致；每例跑完核对目录里
+%% 的文件字节未变（守卫对落盘存储只读）。
+%% ---------------------------------------------------------------------------
+
+-define(STORE_SELFTEST_PREFIX, "imboy-boot-config-store-").
+
+store_self_test() ->
+    Root = filename:join([os:getenv("TMPDIR", "/tmp"), ?STORE_SELFTEST_PREFIX ++ os:getpid()]),
+    NodeMismatch =
+        {boot_fail,
+            {journal_member_node_mismatch, persisted, 'prod_a833bb49f@127.0.0.1', candidate,
+                'prod_1289b2f6d@127.0.0.1'}},
+    %% 落盘身份的判定同样是调用方逐行解析的输出：固定一行、可打印 ASCII、文本确定。
+    Rendered =
+        [
+            {render, {Want, iolist_to_binary(render(Got))}}
+         || {Got, Want} <-
+                [
+                    {{store_new, "/var/lib/imboy/journal"}, <<"JOURNAL_STORE=NEW data_dir=/var/lib/imboy/journal">>},
+                    {{store_bound, "prod_a@127.0.0.1"}, <<"JOURNAL_STORE=BOUND node=prod_a@127.0.0.1">>},
+                    {NodeMismatch,
+                        <<"BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_a833bb49f@127.0.0.1 "
+                          "candidate prod_1289b2f6d@127.0.0.1">>}
+                ],
+            iolist_to_binary(render(Got)) =/= Want
+        ] ++
+            [{render, Lines} || Lines <- lists:append([check_render(store, V) || V <- [{store_new, "/d"}, NodeMismatch]])],
+    Failed =
+        [
+            {Name, {got, Got, expected, Expect}}
+         || {Name, Got, Expect} <- store_results(Root),
+            Got =/= Expect
+        ] ++
+        Rendered,
+    rm_rf(Root),
+    Failed.
+
+%% {落盘成员 A 的节点名, 换名后的候选 B, 成员配置, 身份旁证, 库缺省的保留策略}。
+store_kit() ->
+    A = "prod_a833bb49f@127.0.0.1",
+    B = "prod_1289b2f6d@127.0.0.1",
+    Consumers = [<<"postgres-projector-v1">>],
+    Default = [
+        {required_consumers, Consumers},
+        {max_pending_payload_bytes, 1073741824},
+        {snapshot_interval, 1000}
+    ],
+    Voter = fun(N) -> {imboy_journal, list_to_atom(N)} end,
+    Member =
+        fun(Id, Voters, Retention) ->
+            #{
+                id => Voter(Id),
+                cluster_name => imboy_journal,
+                uid => <<"UID1">>,
+                initial_members => [Voter(V) || V <- Voters],
+                machine =>
+                    {module, imboy_journal_wal_machine,
+                        maps:merge(
+                            #{name => imboy_journal, max_events => 100000},
+                            maps:from_list(Retention)
+                        )}
+            }
+        end,
+    Sidecar =
+        fun(Id, Members) ->
+            #{
+                schema_version => 1,
+                system => imboy_journal,
+                cluster => imboy_journal,
+                server_id => Voter(Id),
+                uid => <<"UID1">>,
+                members => [list_to_atom(M) || M <- Members]
+            }
+        end,
+    %% 候选配置不写保留策略三项：两边都按库缺省补齐后比较。
+    Single = fun(Dir) -> [{mode, single}, {data_dir, Dir}, {required_consumers, Consumers}] end,
+    {A, B, Member, Sidecar, Default, Single}.
+
+%% {名称, 夹具, 候选节点, 候选配置, 期望}。期望 new 表示由候选以自己的节点名建库。
+store_cases() ->
+    {A, B, Member, Sidecar, Default, Single} = store_kit(),
+    Cluster = ["imboy1@10.0.0.1", "imboy2@10.0.0.2", "imboy3@10.0.0.3"],
+    ClusterEnv =
+        fun(Dir) ->
+            [
+                {mode, cluster},
+                {cluster_members, [list_to_atom(N) || N <- Cluster]},
+                {cluster_seed_node, list_to_atom(hd(Cluster))},
+                {data_dir, Dir},
+                {required_consumers, [<<"postgres-projector-v1">>]}
+            ]
+        end,
+    %% maps:from_list 同键后者生效：Default ++ [{K, V}] 即「只改 K」。
+    NodeMismatch =
+        {error, {journal_member_node_mismatch, persisted, list_to_atom(A), candidate, list_to_atom(B)}},
+    [
+        {"store_new_absent_dir", absent, B, Single, {ok, new}},
+        {"store_new_scaffold_only", scaffold, B, Single, {ok, new}},
+        {"store_bound_same_node", {members, [Member(A, [A], Default)], Sidecar(A, [A])}, A, Single, {ok, {bound, A}}},
+        {"store_node_mismatch", {members, [Member(A, [A], Default)], Sidecar(A, [A])}, B, Single, NodeMismatch},
+        {"store_bound_without_sidecar", {members, [Member(A, [A], Default)], undefined}, A, Single, {ok, {bound, A}}},
+        {"store_retention_mismatch",
+            {members, [Member(A, [A], Default ++ [{max_pending_payload_bytes, 536870912}])], Sidecar(A, [A])},
+            A, Single,
+            {error, {journal_member_retention_mismatch, [max_pending_payload_bytes]}}},
+        {"store_retention_explicit_match",
+            {members, [Member(A, [A], Default ++ [{snapshot_interval, 500}])], Sidecar(A, [A])},
+            A, fun(Dir) -> [{snapshot_interval, 500} | Single(Dir)] end,
+            {ok, {bound, A}}},
+        {"store_consumers_order_irrelevant",
+            {members,
+                [
+                    Member(A, [A], Default ++
+                        [{required_consumers, [<<"zz">>, <<"postgres-projector-v1">>]}])
+                ],
+                Sidecar(A, [A])},
+            A,
+            fun(Dir) -> [{required_consumers, [<<"zz">>, <<"postgres-projector-v1">>]} | Single(Dir)] end,
+            {ok, {bound, A}}},
+        {"store_two_members", {members, [Member(A, [A], Default), Member(A, [A], Default)], Sidecar(A, [A])},
+            A, Single, {error, journal_member_ambiguous}},
+        {"store_config_unreadable", {raw, <<"#{this is not a term">>, Sidecar(A, [A])}, A, Single,
+            {error, {journal_member_config_unreadable, unparsable}}},
+        {"store_sidecar_without_member", {sidecar_only, Sidecar(A, [A])}, A, Single,
+            {error, journal_store_identity_missing}},
+        {"store_sidecar_node_mismatch", {members, [Member(A, [A], Default)], Sidecar(B, [B])}, A, Single,
+            {error, {journal_member_node_mismatch, persisted, list_to_atom(B), candidate, list_to_atom(A)}}},
+        {"store_cluster_voters_match", {members, [Member(hd(Cluster), Cluster, Default)], Sidecar(hd(Cluster), Cluster)},
+            hd(Cluster), ClusterEnv, {ok, {bound, hd(Cluster)}}},
+        {"store_cluster_voters_mismatch",
+            {members, [Member(hd(Cluster), lists:sublist(Cluster, 2), Default)], Sidecar(hd(Cluster), Cluster)},
+            hd(Cluster), ClusterEnv, {error, journal_member_voters_mismatch}},
+        {"store_config_shape_unknown", {raw, <<"#{foo => bar}.">>, undefined}, A, Single,
+            {error, journal_member_config_invalid}},
+        {"store_config_id_only_node_mismatch",
+            {raw, <<"#{id => {imboy_journal, 'prod_a833bb49f@127.0.0.1'}}.">>, undefined}, B, Single, NodeMismatch},
+        {"store_node_name_invalid", {members, [Member(A, [A], Default)], Sidecar(A, [A])}, "bad node", Single,
+            {error, journal_node_name_invalid}}
+    ].
+
+store_results(Root) ->
+    {A, B, Member, Sidecar, Default, _Single} = store_kit(),
+    Cases =
+        [
+            begin
+                Dir = filename:join(Root, Name),
+                ok = store_fixture(Dir, Fixture),
+                Before = snapshot(Dir),
+                Got = {store_rules(Dir, EnvOf(Dir), Node), snapshot(Dir) =:= Before},
+                Expect =
+                    case Expect0 of
+                        {ok, new} -> {ok, {store_new, Dir}};
+                        {ok, {bound, Node}} -> {ok, {store_bound, Node}};
+                        {error, _} = Error -> Error
+                    end,
+                {Name, Got, {Expect, true}}
+            end
+         || {Name, Fixture, Node, EnvOf, Expect0} <- store_cases()
+        ],
+    %% store_check 的接线：配置规则没过就不看落盘；没给 --node-name 不判；给了则按判定改写启动结论。
+    Bound = filename:join(Root, "store_check_bound"),
+    ok = store_fixture(Bound, {members, [Member(A, [A], Default)], Sidecar(A, [A])}),
+    Terms = [
+        [
+            {imboy, []},
+            {imboy_journal, [
+                {mode, single},
+                {data_dir, Bound},
+                {required_consumers, [<<"postgres-projector-v1">>]}
+            ]}
+        ]
+    ],
+    Passed = {keys_ok, {boot_pass, single, Bound}},
+    Mismatch =
+        {{keys_ok, {boot_fail, {journal_member_node_mismatch, persisted, list_to_atom(A), candidate, list_to_atom(B)}}}, skip},
+    ConfigFailed = {{keys_error, missing_imboy_application_config}, skip},
+    Cases ++
+        [
+            {"store_check_skipped_without_node", store_check(Passed, Terms, undefined), {Passed, skip}},
+            {"store_check_flips_pass_on_node_mismatch", store_check(Passed, Terms, B), Mismatch},
+            {"store_check_reports_bound_store", store_check(Passed, Terms, A), {Passed, {store_bound, A}}},
+            {"store_check_skipped_when_config_failed", store_check(ConfigFailed, Terms, B), {ConfigFailed, skip}}
+        ].
+
+%% 夹具落盘形态：成员目录 ra/UID<n>/config 写 ~p. 文本，旁证 identity/<cluster>.term 写
+%% term_to_binary；scaffold 是从未成为成员的节点也会有的脚手架。
+store_fixture(_Dir, absent) ->
+    ok;
+store_fixture(Dir, scaffold) ->
+    %% wal/ 与 names.dets 是脚手架，不算成员目录。
+    ok = filelib:ensure_dir(filename:join([Dir, "ra", "wal", "x"])),
+    ok = file:write_file(filename:join([Dir, "ra", "names.dets"]), <<>>);
+store_fixture(Dir, {members, Configs, SidecarTerm}) ->
+    Ra = filename:join(Dir, "ra"),
+    lists:foldl(
+        fun(Config, N) ->
+            Member = filename:join(Ra, "UID" ++ integer_to_list(N)),
+            ok = filelib:ensure_dir(filename:join(Member, "config")),
+            ok = file:write_file(filename:join(Member, "config"), io_lib:format("~p.", [Config])),
+            N + 1
+        end,
+        1,
+        Configs
+    ),
+    store_sidecar(Dir, SidecarTerm);
+store_fixture(Dir, {raw, Text, SidecarTerm}) ->
+    ok = filelib:ensure_dir(filename:join([Dir, "ra", "UID1", "config"])),
+    ok = file:write_file(filename:join([Dir, "ra", "UID1", "config"]), Text),
+    store_sidecar(Dir, SidecarTerm);
+store_fixture(Dir, {sidecar_only, SidecarTerm}) ->
+    store_sidecar(Dir, SidecarTerm).
+
+store_sidecar(_Dir, undefined) ->
+    ok;
+store_sidecar(Dir, SidecarTerm) ->
+    Path = filename:join([Dir, "identity", "imboy_journal.term"]),
+    ok = filelib:ensure_dir(Path),
+    file:write_file(Path, term_to_binary(SidecarTerm, [compressed])).
+
+%% 目录下全部文件的相对路径与字节：守卫跑前跑后必须一致。
+snapshot(Dir) ->
+    lists:sort(snapshot(Dir, ".")).
+snapshot(Dir, Rel) ->
+    Path = filename:join(Dir, Rel),
+    case file:read_file_info(Path, [{time, posix}]) of
+        {ok, #file_info{type = directory}} ->
+            lists:append([
+                snapshot(Dir, filename:join(Rel, E))
+             || E <- lists:sort(element(2, file:list_dir(Path)))
+            ]);
+        {ok, _} ->
+            [{Rel, element(2, file:read_file(Path))}];
+        _ ->
+            []
+    end.
+
+%% 只清理自测自己的临时目录：目录名不带自测前缀时什么都不做。
+rm_rf(Path) ->
+    case filename:basename(Path) of
+        ?STORE_SELFTEST_PREFIX ++ _ -> do_rm_rf(Path);
+        _ -> ok
+    end.
+
+do_rm_rf(Path) ->
+    case file:list_dir(Path) of
+        {ok, Entries} ->
+            [do_rm_rf(filename:join(Path, E)) || E <- Entries],
+            file:del_dir(Path);
+        _ ->
+            file:delete(Path)
+    end.
 
 apply_case(Text, {Dir, Tenant}, Checks, Expect) ->
     {ok, Applied, _} = apply_all(unicode:characters_to_binary(Text), Dir, Tenant),

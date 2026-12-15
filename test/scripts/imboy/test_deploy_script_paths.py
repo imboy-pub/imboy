@@ -146,6 +146,14 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertLess(gate, first_start)
         # 缺 PASS 判定必须失败，不得静默跳过（overlay 曾因 test 恒 false 被静默跳过）。
         self.assertIn("grep -q '^BOOT_CONFIG=PASS'", source)
+        # 2026-12-15 第二次停机：候选换了节点名，Journal 落盘成员打不开，旧节点停掉之后才崩。
+        # 启动前门禁与续跑路径都必须带上候选节点名核对落盘身份。
+        main_gate = source.index('BOOT_GUARD_OUT="$(ssh_capture "')
+        self.assertIn("--node-name '${NODE_NAME}@${NODE_HOST}'", source[main_gate:offline_stop])
+        resume_start = source.index('start_candidate "$OLD_PORT"')
+        resume_gate = source.index("journal_store_gate || fail")
+        self.assertLess(resume_gate, resume_start)
+        self.assertIn("JOURNAL_STORE=", source[main_gate:offline_stop])
 
     def test_guard_self_test_passes(self):
         self.require_escript()
@@ -418,7 +426,7 @@ class BootConfigGuardTest(unittest.TestCase):
     def gate_config(self, *blocks):
         return "[\n    " + ",\n    ".join(blocks) + "\n].\n"
 
-    def run_gate(self, case, sys_config_text, journal_dir=None):
+    def run_gate(self, case, sys_config_text, journal_dir=None, node_name=None):
         """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段，ssh_capture
         换成本地 bash，release 树是假的，守卫用仓库真身。返回 (进程结果, 版本目录)。"""
         self.require_escript()
@@ -427,7 +435,7 @@ class BootConfigGuardTest(unittest.TestCase):
             'BOOT_GUARD_OUT="$(ssh_capture "\n  set -eu\n  REL_VSN_DIR='
         )
         tail = source[start:]
-        gate = tail[: tail.index("\n", tail.index('ok "启动前配置校验通过'))]
+        gate = tail[: tail.index("\n", tail.index('ok "Journal 落盘存储身份校验通过'))]
         release = self.root / case / "release"
         vsn_dir = release / "releases/1.0.0"
         vsn_dir.mkdir(parents=True)
@@ -446,6 +454,9 @@ class BootConfigGuardTest(unittest.TestCase):
             encoding="utf-8",
         )
         fake_chmod.chmod(0o755)
+        # journal_store_hint 是门禁失败路径上的函数：一并从源码取出来。
+        hint = source[source.index("journal_store_hint() {"):]
+        hint = hint[: hint.index("\n}\n") + 3]
         harness = self.root / case / "gate.sh"
         harness.write_text(
             textwrap.dedent(
@@ -460,8 +471,11 @@ class BootConfigGuardTest(unittest.TestCase):
                 RELEASE_DIR='{release}'
                 PROJECT_DIR='{ROOT}'
                 JOURNAL_DATA_DIR='{journal_dir or ""}'
+                NODE_NAME='{node_name or "prod_test"}'
+                NODE_HOST='127.0.0.1'
                 """
             )
+            + hint
             + gate
             + "\n",
             encoding="utf-8",
@@ -532,6 +546,156 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertIn("journal_consumer_not_required", result.stderr)
         self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
         self.assertEqual(list(vsn_dir.glob(".sys.config.journal.*")), [])
+
+    # 2026-12-15 第二次停机：Journal 的 Ra 成员属于落盘时的节点名，换了名字的候选打不开
+    # 既有存储，库在 imboy_journal_cluster 启动处以 ra_member_config_mismatch 拒启——离线
+    # 发布此时旧节点已停。
+    OLD_NODE = "prod_old@127.0.0.1"
+
+    def journal_store(self, store, node=OLD_NODE, retention=None):
+        """落盘存储夹具，与 imboy_journal_cluster 的落盘形态一致：ra/<uid>/config 是 Ra 以
+        ~p. 写的文本，identity/<cluster>.term 是 term_to_binary。"""
+        machine = {
+            "name": "imboy_journal",
+            "max_events": 100000,
+            "max_payload_bytes": 1048576,
+            "max_read_page_size": 1000,
+            "required_consumers": '[<<"postgres-projector-v1">>]',
+            "max_pending_payload_bytes": 1073741824,
+            "snapshot_interval": 1000,
+            "max_dedup_entries": 1000000,
+            "max_partitions": 100000,
+        }
+        machine.update(retention or {})
+        config = (
+            f"#{{cluster_name => imboy_journal,id => {{imboy_journal,'{node}'}},"
+            f"initial_members => [{{imboy_journal,'{node}'}}],"
+            "machine => {module,imboy_journal_wal_machine,#{"
+            + ",".join(f"{k} => {v}" for k, v in machine.items())
+            + "}},uid => <<\"UID1\">>}."
+        )
+        member = store / "ra" / "UID1"
+        member.mkdir(parents=True)
+        (member / "config").write_text(config, encoding="utf-8")
+        identity = store / "identity"
+        identity.mkdir()
+        script = self.root / "write_term.escript"
+        script.write_text(
+            "#!/usr/bin/env escript\n"
+            "main([Path]) ->\n"
+            "    file:write_file(Path, term_to_binary(#{schema_version => 1, system => imboy_journal,\n"
+            f"        cluster => imboy_journal, server_id => {{imboy_journal, '{node}'}},\n"
+            f"        uid => <<\"UID1\">>, members => ['{node}']}}, [compressed])),\n"
+            "    halt(0).\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["escript", str(script), str(identity / "imboy_journal.term")], check=True)
+
+    @staticmethod
+    def store_bytes(store):
+        return sorted((p.relative_to(store), p.read_bytes()) for p in store.rglob("*") if p.is_file())
+
+    def guard_with_node(self, config, node):
+        return subprocess.run(
+            ["escript", str(self.guard), "--node-name", node, str(config), *self.REQUIRED_KEYS],
+            capture_output=True, text=True,
+        )
+
+    def test_store_identity_is_bound_to_the_persisted_node_name(self):
+        self.require_escript()
+        store = self.root / "journal-store"
+        self.journal_store(store)
+        config = self.config(
+            "store.config", self.APP_BLOCK,
+            self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", str(store)),
+        )
+        config_before = config.read_bytes()
+        store_before = self.store_bytes(store)
+        same = self.guard_with_node(config, self.OLD_NODE)
+        self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        self.assertEqual(same.stdout.splitlines()[-1], f"JOURNAL_STORE=BOUND node={self.OLD_NODE}")
+        renamed = self.guard_with_node(config, "prod_new@127.0.0.1")
+        self.assert_no_secret(renamed)
+        self.assertEqual(renamed.returncode, 1)
+        self.assertEqual(
+            renamed.stdout.splitlines()[-1],
+            "BOOT_CONFIG=FAIL journal_member_node_mismatch "
+            "persisted prod_old@127.0.0.1 candidate prod_new@127.0.0.1",
+        )
+        # 不给节点名的调用方（对配置真源的预检）不判落盘身份：输出契约不变。
+        plain = self.run_guard(config)
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+        self.assertNotIn("JOURNAL_STORE=", plain.stdout)
+        # 守卫对配置与落盘存储都只读。
+        self.assertEqual(config.read_bytes(), config_before)
+        self.assertEqual(self.store_bytes(store), store_before)
+
+    def test_store_retention_change_is_refused_before_boot(self):
+        # 库同样比对保留策略三项：候选改了 max_pending_payload_bytes 就打不开既有存储。
+        self.require_escript()
+        store = self.root / "journal-retention"
+        self.journal_store(store, retention={"max_pending_payload_bytes": 536870912})
+        block = self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", str(store)).replace(
+            "    ]}", ",\n        {max_pending_payload_bytes, 1073741824}\n    ]}"
+        )
+        result = self.guard_with_node(self.config("retention.config", self.APP_BLOCK, block), self.OLD_NODE)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines()[-1],
+            "BOOT_CONFIG=FAIL journal_member_retention_mismatch max_pending_payload_bytes",
+        )
+
+    def test_gate_refuses_renamed_candidate_before_touching_anything(self):
+        # 真实部署里此时旧节点仍在线：换名候选在门禁处被拒，处置指向落盘成员的节点名，
+        # 候选配置与落盘存储零改动；同名候选放行并报出落盘身份。
+        self.require_escript()
+        store = self.root / "journal-store"
+        self.journal_store(store)
+        text = self.gate_config(
+            self.APP_BLOCK, self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", str(store))
+        )
+        store_before = self.store_bytes(store)
+        result, vsn_dir = self.run_gate("renamed", text, node_name="prod_new")
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("未启停任何节点", result.stderr)
+        self.assertIn(
+            "BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_old@127.0.0.1 "
+            "candidate prod_new@127.0.0.1",
+            result.stderr,
+        )
+        self.assertIn("DEPLOY_NODE_NAME=prod_old", result.stderr)
+        self.assertNotIn("补齐配置真源", result.stderr)
+        self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
+        self.assertEqual(self.store_bytes(store), store_before)
+        # 目录由 .env.deploy 写入候选的形态：同样先拒，不留下半写的候选配置或临时文件。
+        result, vsn_dir = self.run_gate(
+            "renamed-apply", self.gate_config(self.APP_BLOCK), journal_dir=str(store), node_name="prod_new"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("journal_member_node_mismatch", result.stderr)
+        self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), self.gate_config(self.APP_BLOCK))
+        self.assertEqual(list(vsn_dir.glob(".sys.config.journal.*")), [])
+        result, _ = self.run_gate("same-name", text, node_name="prod_old")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            f"Journal 落盘存储身份校验通过（候选节点 {self.OLD_NODE}）: BOUND node={self.OLD_NODE}",
+            result.stdout,
+        )
+
+    def test_gate_reports_a_fresh_store(self):
+        # 数据目录还没有落盘成员：候选以自己的节点名建库。
+        journal_dir = str(self.root / "journal")
+        text = self.gate_config(
+            self.APP_BLOCK, self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", journal_dir)
+        )
+        result, _ = self.run_gate("fresh", text)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "Journal 落盘存储身份校验通过（候选节点 prod_test@127.0.0.1）: "
+            f"NEW data_dir={journal_dir}",
+            result.stdout,
+        )
 
     def test_projector_callback_gap_is_rejected_and_filled_by_apply(self):
         # 2026-12-15 生产第二次拒启：Journal 块齐了，但 {imboy, Env} 缺 projector_callback。
