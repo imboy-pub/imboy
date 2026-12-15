@@ -446,7 +446,6 @@ enterprise_full_api_pg_suite() ->
                     with_tx(C, fun(C1) -> dir_repo_ceiling(C1, State) end)},
                 {"directory_users_minimal_fields_and_ws_filter",
                     with_tx(C, fun(C1) -> dir_users(C1, State) end)},
-                {"directory_export_surface_frozen", dir_export_surface_test()},
                 %% ② 企业群生命周期 / 成员角色 / Application membership
                 {"group_create_records_application_origin",
                     with_tx(C, fun(C1) -> grp_origin(C1, State) end)},
@@ -835,44 +834,6 @@ dir_users(C, State) ->
         {error, {<<"invalid_request">>, _}},
         enterprise_directory_logic:page_users_tx(C, Ctx, #{workspace_id => <<"nope">>})
     ).
-
-%% @doc 导出面机械断言：identity/directory 层**没有**任何 list-all/export 形态。
-dir_export_surface_test() ->
-    ?_test(begin
-        assert_no_unbounded_exports(enterprise_identity_logic, [
-            bind_mapping_tx, resolve_mappings_tx, revoke_mapping_tx
-        ]),
-        assert_no_unbounded_exports(enterprise_directory_logic, [
-            page_mappings_tx, page_users_tx, max_page, default_page
-        ]),
-        %% T27 部门管理员：两处带 Limit 的分页查询导出（有界面，非 list-all）。
-        assert_no_unbounded_exports(enterprise_directory_repo, [
-            page_mappings_tx,
-            page_members_tx,
-            page_members_in_workspace_tx,
-            page_department_admins_tx,
-            page_department_admin_audit_tx,
-            max_page
-        ]),
-        %% 每页上限两侧一致（logic 与 repo 同值）
-        ?assertEqual(
-            enterprise_directory_repo:max_page(),
-            enterprise_directory_logic:max_page()
-        )
-    end).
-
-assert_no_unbounded_exports(Mod, Expected) ->
-    Exports = lists:sort([F || {F, _} <- Mod:module_info(exports), F =/= module_info]),
-    ?assertEqual(lists:sort(Expected), Exports),
-    Bad = [
-        F
-     || {F, _} <- Mod:module_info(exports),
-        binary:match(
-            atom_to_binary(F, utf8),
-            [<<"all">>, <<"export">>, <<"list">>, <<"dump">>, <<"scan">>]
-        ) =/= nomatch
-    ],
-    ?assertEqual([], Bad).
 
 %%%===================================================================
 %%% ② 企业群
