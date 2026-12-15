@@ -7,9 +7,21 @@ import json
 import os
 import re
 import subprocess
+from urllib.request import Request, urlopen
 from pathlib import Path
 
 import yaml
+
+if __package__:
+    from .check_rule_rollout_ledger import (
+        CANONICAL_LEDGER_PATH, HEX40_PATTERN, PR_REPOS, PR_STATES,
+        validate_evidence_transition, validate_obligation_transition,
+    )
+else:
+    from check_rule_rollout_ledger import (
+        CANONICAL_LEDGER_PATH, HEX40_PATTERN, PR_REPOS, PR_STATES,
+        validate_evidence_transition, validate_obligation_transition,
+    )
 
 
 def load_yaml(path: Path):
@@ -349,6 +361,165 @@ def removed_test_assertions(root: Path, base: str, head: str, changes: list[tupl
     return any(assertion.search(line) for line in proc.stdout.splitlines())
 
 
+
+# These are public, read-only GitHub lookups. No PR-supplied URL or token is used.
+ROLLOUT_REPOS = {
+    "imboy": "imboy-pub/imboy",
+    "imboyapp": "imboy-pub/imboy-flutter",
+    "imboyadmin": "imboy-pub/imboy-admin-frontend",
+}
+
+
+def github_rollout_metadata(path: str) -> dict:
+    request = Request(f"https://api.github.com/repos/{path}", headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "IMBoy-rollout-source-audit",
+    })
+    limit = 4 * 1024 * 1024
+    with urlopen(request, timeout=10) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("GitHub response exceeds source audit size limit")
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError("GitHub source metadata must be a JSON object")
+    return value
+
+
+def audit_rollout_source_transition(before, after, read_metadata=github_rollout_metadata) -> list[str]:
+    """Validate new/changed candidate and PR links without recertifying unchanged history."""
+    original = {rule["rule_id"]: rule for rule in before["rules"]}
+    cache = {}
+
+    def get(path):
+        if path not in cache:
+            cache[path] = read_metadata(path)
+        return cache[path]
+
+    def sha(value):
+        if not isinstance(value, str) or not HEX40_PATTERN.fullmatch(value) or value == "0" * 40:
+            raise ValueError(f"invalid exact source commit {value!r}")
+        return value
+
+    def ancestor(repo, older, newer):
+        comparison = get(f"{repo}/compare/{sha(older)}...{sha(newer)}?per_page=1")
+        return (comparison.get("status") in {"ahead", "identical"}
+                and (comparison.get("merge_base_commit") or {}).get("sha") == older)
+
+    def links(values):
+        result = {}
+        if not isinstance(values, list):
+            raise ValueError("pull_requests must be a list")
+        for pr in values:
+            if not isinstance(pr, dict) or pr.get("repo") not in PR_REPOS or pr.get("state") not in PR_STATES:
+                raise ValueError("malformed rollout pull request reference")
+            number = pr.get("number")
+            if type(number) is not int or number <= 0:
+                raise ValueError("invalid PR number")
+            key = (pr["repo"], number)
+            if key in result:
+                raise ValueError(f"duplicate PR reference: {key!r}")
+            result[key] = pr
+        return result
+
+    errors = []
+    for rule in after["rules"]:
+        rule_id = rule["rule_id"]
+        prior = original.get(rule_id, {})
+        try:
+            candidates = rule.get("candidate")
+            changed_candidates = candidates != prior.get("candidate")
+            previous_links = links(prior.get("pull_requests", []))
+            current_links = links(rule.get("pull_requests", []))
+            if set(previous_links) - set(current_links):
+                raise ValueError("existing PR references cannot be removed")
+            changed_links = {
+                key: pr for key, pr in current_links.items()
+                if changed_candidates or previous_links.get(key) != pr
+            }
+            if not changed_candidates and not changed_links:
+                continue
+            if not isinstance(candidates, dict) or not candidates or set(candidates) - set(ROLLOUT_REPOS):
+                raise ValueError("invalid candidate repository inventory")
+            checked = {}
+            for key, value in candidates.items():
+                repo = ROLLOUT_REPOS[key]
+                value = sha(value)
+                if not changed_candidates and repo not in {link[0] for link in changed_links}:
+                    continue
+                if get(f"{repo}/commits/{value}").get("sha") != value:
+                    raise ValueError(f"{repo}: candidate commit identity mismatch")
+                main = get(f"{repo}/branches/main")
+                if main.get("name") != "main":
+                    raise ValueError(f"{repo}: main ref identity mismatch")
+                main_sha = sha((main.get("commit") or {}).get("sha"))
+                checked[repo] = (value, ancestor(repo, value, main_sha))
+
+            # A non-main candidate is acceptable only as explicit, non-PASS
+            # pending evidence on a confirmed same-repository unmerged PR.
+            pending_heads = set()
+            for (repo, number), pr in changed_links.items():
+                info = get(f"{repo}/pulls/{number}")
+                base = info.get("base") or {}
+                head = info.get("head") or {}
+                if (info.get("number") != number or base.get("ref") != "main"
+                        or (base.get("repo") or {}).get("full_name") != repo):
+                    raise ValueError(f"{repo}#{number}: wrong PR identity or target branch")
+                candidate, on_main = checked.get(repo, (None, False))
+                if candidate is None:
+                    raise ValueError(f"{repo}#{number}: missing candidate binding")
+                state = pr["state"]
+                if state == "MERGED":
+                    merge = sha(pr.get("merge_commit"))
+                    if (info.get("merged") is not True or info.get("state") != "closed"
+                            or info.get("merge_commit_sha") != merge):
+                        raise ValueError(f"{repo}#{number}: MERGED state/commit is not confirmed")
+                    if not on_main or not ancestor(repo, merge, candidate):
+                        raise ValueError(f"{repo}#{number}: merge commit not in candidate main history")
+                else:
+                    claimed_head = sha(pr.get("head_commit"))
+                    if (info.get("merged") is not False
+                            or info.get("state") != ("open" if state == "OPEN" else "closed")
+                            or head.get("sha") != claimed_head
+                            or (head.get("repo") or {}).get("full_name") != repo):
+                        raise ValueError(f"{repo}#{number}: unmerged PR state/head is not confirmed")
+                    pending_heads.add((repo, claimed_head))
+
+            has_pass = any(item.get("verdict") == "PASS" for item in rule["acceptance"])
+            for repo, (candidate, on_main) in checked.items():
+                if not on_main and (has_pass or (repo, candidate) not in pending_heads):
+                    raise ValueError(f"{repo}: candidate is not reachable from main or an explicit non-PASS PR")
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+            errors.append(f"{rule_id}: BLOCKED: rollout source audit: {exc}")
+    return errors
+
+
+def audit_rollout_ledger_transition(root: Path, base: str, head: str) -> list[str]:
+    """Read the exact event commits, not mutable workspace files or claimed candidate SHAs."""
+    def read(revision, path):
+        result = subprocess.run(
+            ["git", "-C", str(root), "show", f"{revision}:{path}"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return yaml.safe_load(result.stdout)
+
+    try:
+        registry = read(head, "docs/reference/engineering/rule-registry.yml")
+        if not isinstance(registry, dict) or registry.get("rollout_ledger") != CANONICAL_LEDGER_PATH:
+            return [f"head Rule Registry must retain canonical rollout_ledger reference: {CANONICAL_LEDGER_PATH}"]
+        before = read(base, CANONICAL_LEDGER_PATH)
+        after = read(head, CANONICAL_LEDGER_PATH)
+        errors = validate_obligation_transition(before, after)
+        if errors:
+            return errors
+        errors = validate_evidence_transition(before, after)
+        if errors:
+            return errors
+        return audit_rollout_source_transition(before, after)
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        return [f"BLOCKED: rollout ledger transition audit incomplete: {exc}"]
+
+
 def validate_change_approvals(
     root: Path, changes: list[tuple[str, str]], event: dict | None,
     assertions_removed: bool = False, base: str | None = None, head: str | None = None,
@@ -362,6 +533,11 @@ def validate_change_approvals(
     errors: list[str] = []
     changed = {path for _, path in changes}
     registry_changed = "docs/reference/engineering/rule-registry.yml" in changed
+    if CANONICAL_LEDGER_PATH in changed or registry_changed:
+        if not base or not head:
+            errors.append("BLOCKED: rollout ledger/registry change requires exact base and head commits")
+        else:
+            errors.extend(audit_rollout_ledger_transition(root, base, head))
     source_candidate_changes = {
         path for path in changed
         if Path(path).suffix.lower() in {".md", ".rst", ".yml", ".yaml", ".toml"}

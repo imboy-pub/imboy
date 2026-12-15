@@ -114,7 +114,231 @@ class GovernanceControlsTests(unittest.TestCase):
                 ("M", "scripts/checks/docs/check_rule_registry.py"),
                 ("M", "test/scripts/test_rule_registry.py"),
             ]
-            self.assertEqual([], guard.validate_change_approvals(root, complete, event))
+            self.assertEqual(
+                ["BLOCKED: rollout ledger/registry change requires exact base and head commits"],
+                guard.validate_change_approvals(root, complete, event))
+
+    def make_rollout_git_fixture(self, mutate):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.name", "GOV Test"], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.email", "gov@example.invalid"], check=True)
+        ledger_path = root / guard.CANONICAL_LEDGER_PATH
+        ledger_path.parent.mkdir(parents=True)
+        registry_path = ledger_path.parent / "rule-registry.yml"
+        registry = {"rollout_ledger": guard.CANONICAL_LEDGER_PATH, "rules": []}
+        ledger = {"rules": [
+            {"rule_id": "IMBOY-GOV-NEW-09", "verdict": "PARTIAL", "acceptance": [
+                {"item": "existing PASS", "verdict": "PASS", "evidence": "historical note"},
+                {"item": "independent review", "verdict": "NOT_RUN"}]},
+            {"rule_id": "IMBOY-ADM-V2-08", "verdict": "FAIL", "acceptance": [
+                {"item": "existing PASS", "verdict": "PASS", "evidence": "historical note"},
+                {"item": "negative case", "verdict": "FAIL"},
+                {"item": "pending case", "verdict": "NOT_RUN"}]},
+        ]}
+        def commit(message):
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "--allow-empty", "-qm", message], check=True)
+            return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        registry_path.write_text(yaml.safe_dump(registry))
+        ledger_path.write_text(yaml.safe_dump(ledger))
+        base = commit("base")
+        mutate(ledger, registry)
+        registry_path.write_text(yaml.safe_dump(registry))
+        ledger_path.write_text(yaml.safe_dump(ledger))
+        head = commit("candidate")
+        return root, base, head, registry_path, ledger_path
+
+    def test_rollout_transition_rejects_deleting_non_pass_obligations(self):
+        for index in (0, 1):
+            def mutate(ledger, registry):
+                rule = ledger["rules"][index]
+                rule["acceptance"] = [i for i in rule["acceptance"] if i["verdict"] == "PASS"]
+                rule["verdict"] = "VERIFIED"
+            root, base, head, _, _ = self.make_rollout_git_fixture(mutate)
+            errors = guard.validate_change_approvals(
+                root, guard.changed_paths(root, base, head),
+                {"pull_request": {"labels": [{"name": "test-assurance-approved"}]}},
+                base=base, head=head)
+            self.assertTrue(any("existing acceptance obligation removed or rewritten" in e for e in errors), errors)
+
+    def test_rollout_transition_rejects_rename_replacement_and_rule_deletion(self):
+        def rename(ledger, registry):
+            ledger["rules"][0]["acceptance"][1]["item"] = "different easy requirement"
+        def remove(ledger, registry):
+            ledger["rules"].pop()
+        for mutate in (rename, remove):
+            root, base, head, _, _ = self.make_rollout_git_fixture(mutate)
+            errors = guard.audit_rollout_ledger_transition(root, base, head)
+            self.assertTrue(any("existing acceptance obligation removed or rewritten" in e for e in errors), errors)
+
+    def test_rollout_transition_allows_additive_obligations_and_downgrade(self):
+        def mutate(ledger, registry):
+            rule = ledger["rules"][0]
+            rule["acceptance"][0]["verdict"] = "NOT_RUN"
+            rule["acceptance"].append({"item": "new negative case", "verdict": "NOT_RUN"})
+            rule["verdict"] = "NOT_RUN"
+            rule["acceptance"].reverse()
+        root, base, head, _, _ = self.make_rollout_git_fixture(mutate)
+        self.assertEqual([], guard.audit_rollout_ledger_transition(root, base, head))
+
+    def test_rollout_transition_rejects_pointer_removal_and_workspace_spoof(self):
+        def mutate(ledger, registry):
+            del registry["rollout_ledger"]
+            ledger["rules"][0]["acceptance"].pop()
+        root, base, head, registry_path, ledger_path = self.make_rollout_git_fixture(mutate)
+        # A clean-looking workspace is not evidence about the committed head.
+        for path in (registry_path, ledger_path):
+            path.write_bytes(subprocess.check_output(
+                ["git", "-C", str(root), "show", f"{base}:{path.relative_to(root)}"]))
+        errors = guard.audit_rollout_ledger_transition(root, base, head)
+        self.assertTrue(any("retain canonical rollout_ledger reference" in e for e in errors), errors)
+
+    def test_rollout_transition_allows_registry_edit_with_exact_commits(self):
+        def mutate(ledger, registry):
+            registry["schema_version"] = 2
+        root, base, head, _, _ = self.make_rollout_git_fixture(mutate)
+        changes = guard.changed_paths(root, base, head) + [
+            ("M", "scripts/checks/docs/check_governance_controls.py"),
+            ("M", "test/scripts/test_governance_controls.py"),
+        ]
+        errors = guard.validate_change_approvals(
+            root, changes, {"pull_request": {"body": "Rule IDs changed: IMBOY-GOV-NEW-09"}},
+            base=base, head=head)
+        self.assertEqual([], errors)
+
+    def test_rollout_transition_blocks_deleted_ledger(self):
+        root, base, _, _, ledger_path = self.make_rollout_git_fixture(lambda ledger, registry: None)
+        ledger_path.unlink()
+        subprocess.run(["git", "-C", str(root), "add", "-u"], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "delete ledger"], check=True)
+        head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        errors = guard.audit_rollout_ledger_transition(root, base, head)
+        self.assertTrue(any("transition audit incomplete" in e for e in errors), errors)
+
+    def test_rollout_transition_rejects_missing_commit(self):
+        root, base, head, _, _ = self.make_rollout_git_fixture(lambda ledger, registry: None)
+        errors = guard.audit_rollout_ledger_transition(root, base, "f" * 40)
+        self.assertTrue(any("transition audit incomplete" in e for e in errors), errors)
+
+    def test_rollout_evidence_transition_rejects_positive_claim_laundering(self):
+        def promote(ledger, registry):
+            item = ledger["rules"][0]["acceptance"][1]
+            item.update(verdict="PASS", evidence="FABRICATED 9999 tests PASS")
+            ledger["rules"][0]["verdict"] = "VERIFIED"
+        def fabricate(ledger, registry):
+            ledger["rules"][0]["acceptance"][0]["evidence"] = "deleted_test.py::test_fake passed"
+        def retarget(ledger, registry):
+            ledger["rules"][0]["candidate"] = {"imboy": "f" * 40}
+        def elevate(ledger, registry):
+            ledger["rules"][0]["evidence_tier"] = "unified_window"
+        for mutate in (promote, fabricate, retarget, elevate):
+            with self.subTest(mutate=mutate.__name__):
+                root, base, head, _, _ = self.make_rollout_git_fixture(mutate)
+                errors = guard.audit_rollout_ledger_transition(root, base, head)
+                self.assertTrue(any("scope-specific exact-SHA receipt" in e for e in errors), errors)
+
+    def test_rollout_evidence_transition_rejects_removing_historical_limitation(self):
+        from scripts.checks.docs.check_rule_rollout_ledger import validate_evidence_transition
+        before = {"rules": [{"rule_id": "demo", "candidate": {"imboy": "a" * 40},
+                             "evidence_tier": "unit", "non_claims": ["not real device"],
+                             "acceptance": [{"item": "host only", "verdict": "PASS", "evidence": "as recorded"}]}]}
+        after = yaml.safe_load(yaml.safe_dump(before))
+        after["rules"][0]["non_claims"] = []
+        self.assertTrue(any("limitations cannot be removed" in e for e in
+                            validate_evidence_transition(before, after)))
+
+    def rollout_source_fixture(self):
+        merge = "a" * 40
+        candidate = "b" * 40
+        pending = "c" * 40
+        repo = "imboy-pub/imboy"
+        old = {"rules": [{"rule_id": "demo", "candidate": {"imboy": candidate},
+                          "acceptance": [{"item": "not yet verified", "verdict": "NOT_RUN"}],
+                          "pull_requests": []}]}
+        new = yaml.safe_load(yaml.safe_dump(old))
+        new["rules"][0]["pull_requests"] = [{
+            "repo": repo, "number": 123, "state": "MERGED", "merge_commit": merge,
+        }]
+        data = {
+            f"{repo}/commits/{candidate}": {"sha": candidate},
+            f"{repo}/branches/main": {"name": "main", "commit": {"sha": "e" * 40}},
+            f"{repo}/compare/{candidate}...{'e' * 40}?per_page=1": {
+                "status": "ahead", "merge_base_commit": {"sha": candidate}},
+            f"{repo}/compare/{merge}...{candidate}?per_page=1": {
+                "status": "ahead", "merge_base_commit": {"sha": merge}},
+            f"{repo}/pulls/123": {"number": 123, "state": "closed", "merged": True,
+                                  "merge_commit_sha": merge, "base": {"ref": "main", "repo": {"full_name": repo}},
+                                  "head": {"sha": pending, "repo": {"full_name": repo}}},
+        }
+        return old, new, data, repo, merge, candidate, pending
+
+    def test_rollout_source_transition_accepts_confirmed_main_ancestry(self):
+        old, new, data, *_ = self.rollout_source_fixture()
+        self.assertEqual([], guard.audit_rollout_source_transition(old, new, data.__getitem__))
+
+    def test_rollout_source_transition_rejects_open_pr_labeled_merged(self):
+        old, new, data, repo, *_ = self.rollout_source_fixture()
+        data[f"{repo}/pulls/123"].update(state="open", merged=False)
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("MERGED state/commit is not confirmed" in e for e in errors), errors)
+
+    def test_rollout_source_transition_rejects_merge_not_in_candidate(self):
+        old, new, data, repo, merge, candidate, _ = self.rollout_source_fixture()
+        data[f"{repo}/compare/{merge}...{candidate}?per_page=1"]["status"] = "behind"
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("merge commit not in candidate main history" in e for e in errors), errors)
+
+    def test_rollout_source_transition_rejects_candidate_not_on_main(self):
+        old, new, data, repo, _, candidate, _ = self.rollout_source_fixture()
+        data[f"{repo}/compare/{candidate}...{'e' * 40}?per_page=1"]["status"] = "diverged"
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("merge commit not in candidate main history" in e for e in errors), errors)
+
+    def test_rollout_source_transition_allows_explicit_pending_pr_without_pass(self):
+        old, new, data, repo, _, _, pending = self.rollout_source_fixture()
+        new["rules"][0]["candidate"] = {"imboy": pending}
+        new["rules"][0]["pull_requests"] = [{"repo": repo, "number": 123, "state": "OPEN", "head_commit": pending}]
+        data[f"{repo}/pulls/123"].update(state="open", merged=False)
+        data[f"{repo}/commits/{pending}"] = {"sha": pending}
+        data[f"{repo}/compare/{pending}...{'e' * 40}?per_page=1"] = {
+            "status": "diverged", "merge_base_commit": {"sha": "a" * 40}}
+        self.assertEqual([], guard.audit_rollout_source_transition(old, new, data.__getitem__))
+        new["rules"][0]["acceptance"][0]["verdict"] = "PASS"
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("candidate is not reachable from main" in e for e in errors), errors)
+
+    def test_rollout_source_transition_blocks_wrong_sha_and_network_failure(self):
+        old, new, data, repo, _, candidate, _ = self.rollout_source_fixture()
+        data[f"{repo}/commits/{candidate}"] = {"sha": "d" * 40}
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("candidate commit identity mismatch" in e for e in errors), errors)
+        def unavailable(path):
+            raise OSError("API unavailable")
+        errors = guard.audit_rollout_source_transition(old, new, unavailable)
+        self.assertTrue(any("BLOCKED: rollout source audit" in e for e in errors), errors)
+
+    def test_rollout_source_transition_rejects_zero_sha_and_removed_pr(self):
+        old, new, data, *_ = self.rollout_source_fixture()
+        new["rules"][0]["candidate"] = {"imboy": "0" * 40}
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("invalid exact source commit" in e for e in errors), errors)
+        errors = guard.audit_rollout_source_transition(new, old, data.__getitem__)
+        self.assertTrue(any("PR references cannot be removed" in e for e in errors), errors)
+
+    def test_rollout_source_transition_rejects_wrong_pr_target(self):
+        old, new, data, repo, *_ = self.rollout_source_fixture()
+        data[f"{repo}/pulls/123"]["base"]["ref"] = "dev"
+        errors = guard.audit_rollout_source_transition(old, new, data.__getitem__)
+        self.assertTrue(any("wrong PR identity or target" in e for e in errors), errors)
+
+    def test_rollout_source_transition_unchanged_history_never_fetches(self):
+        old, new, data, *_ = self.rollout_source_fixture()
+        def unexpected(path):
+            self.fail(f"untouched history unexpectedly fetched {path}")
+        self.assertEqual([], guard.audit_rollout_source_transition(new, new, unexpected))
 
     def test_deleted_test_requires_maintainer_approval_and_rationale(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -289,7 +289,7 @@ class RuleRegistryTests(unittest.TestCase):
 
 SHA_A = "ab" * 20
 SHA_B = "cd" * 20
-KNOWN_LEDGER_IDS = {"IMBOY-GOV-NEW-09", "IMBOY-ADMIN-MODULE-001"}
+KNOWN_LEDGER_IDS = {"IMBOY-GOV-NEW-09"}
 ACCEPT_BLOCK = (
     '    acceptance:\n'
     '      - item: "Change-impact map is machine-readable"\n'
@@ -557,19 +557,42 @@ class RuleRolloutLedgerTests(unittest.TestCase):
         errors = self._errors(VALID_LEDGER, known)
         self.assertTrue(any("missing the governed rule id: IMBOY-GOV-NEW-01" in e for e in errors), errors)
 
-    def test_non_governed_registry_id_entry_is_accepted(self):
+    def test_legacy_adm01_registry_id_requires_ledger_entry(self):
+        known = KNOWN_LEDGER_IDS | {"IMBOY-ADMIN-MODULE-001"}
+        self.assertTrue(any("missing the governed rule id: IMBOY-ADMIN-MODULE-001" in e
+                            for e in self._errors(VALID_LEDGER, known)))
         second = ENTRY_BLOCK.replace("rule_id: IMBOY-GOV-NEW-09", "rule_id: IMBOY-ADMIN-MODULE-001")
-        self.assertEqual([], self._errors(LEDGER_HEADER + ENTRY_BLOCK + second))
+        self.assertEqual([], self._errors(LEDGER_HEADER + ENTRY_BLOCK + second, known))
 
-    def test_registry_without_ledger_key_skips_validation(self):
+    def test_missing_non_claims_is_rejected_for_partial_rule(self):
+        text = _verdict_ledger("NOT_RUN", "NOT_RUN").replace(
+            '    non_claims:\n      - "Not fully verified yet."\n', "")
+        self.assertTrue(any("requires non_claims" in e for e in self._errors(text)))
+
+    def test_duplicate_acceptance_text_is_rejected(self):
+        text = _verdict_ledger("VERIFIED", "PASS", "run 1").replace(
+            "    pull_requests: []\n",
+            '      - item: "Only item"\n        verdict: PASS\n        evidence: "run 2"\n    pull_requests: []\n')
+        self.assertTrue(any("duplicate acceptance obligation" in e for e in self._errors(text)))
+
+    def test_registry_without_governed_rules_may_skip_ledger(self):
         errors, data = ledger_guard.validate_registry_ledger_reference(
-            {"rules": []}, {"imboy": Path("/nonexistent-imboy")}, KNOWN_LEDGER_IDS, self.TODAY)
+            {"rules": []}, {"imboy": Path("/nonexistent-imboy")}, set(), self.TODAY)
         self.assertEqual([], errors)
         self.assertIsNone(data)
 
+    def test_governed_registry_cannot_remove_empty_or_redirect_ledger_pointer(self):
+        for registry in ({"rules": []}, {"rollout_ledger": ""}, {"rollout_ledger": None},
+                         {"rollout_ledger": "docs/fabricated.yml"}):
+            with self.subTest(registry=registry):
+                errors, data = ledger_guard.validate_registry_ledger_reference(
+                    registry, {"imboy": Path("/nonexistent-imboy")}, KNOWN_LEDGER_IDS, self.TODAY)
+                self.assertTrue(any("require canonical rollout_ledger" in e for e in errors), errors)
+                self.assertIsNone(data)
+
     def test_registry_missing_ledger_file_is_reported(self):
         errors, data = ledger_guard.validate_registry_ledger_reference(
-            {"rollout_ledger": "docs/absent.yml"}, {"imboy": Path("/nonexistent-imboy")},
+            {"rollout_ledger": ledger_guard.CANONICAL_LEDGER_PATH}, {"imboy": Path("/nonexistent-imboy")},
             KNOWN_LEDGER_IDS, self.TODAY)
         self.assertTrue(any("rollout_ledger reference does not exist" in e for e in errors), errors)
         self.assertIsNone(data)
@@ -578,9 +601,11 @@ class RuleRolloutLedgerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             roots = self._roots(root)
-            (root / "docs/ledger.yml").write_text(VALID_LEDGER)
+            path = root / ledger_guard.CANONICAL_LEDGER_PATH
+            path.parent.mkdir(parents=True)
+            path.write_text(VALID_LEDGER)
             errors, data = ledger_guard.validate_registry_ledger_reference(
-                {"rollout_ledger": "docs/ledger.yml"}, roots, KNOWN_LEDGER_IDS, self.TODAY)
+                {"rollout_ledger": ledger_guard.CANONICAL_LEDGER_PATH}, roots, KNOWN_LEDGER_IDS, self.TODAY)
             self.assertEqual([], errors)
             self.assertIsInstance(data, dict)
 
@@ -588,9 +613,11 @@ class RuleRolloutLedgerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             roots = self._roots(root)
-            (root / "ledger.yml").write_text(VALID_LEDGER)
+            path = root / ledger_guard.CANONICAL_LEDGER_PATH
+            path.parent.mkdir(parents=True)
+            path.write_text(VALID_LEDGER)
             errors, data = ledger_guard.validate_registry_ledger_reference(
-                {"rollout_ledger": "ledger.yml"}, roots, KNOWN_LEDGER_IDS, self.TODAY)
+                {"rollout_ledger": ledger_guard.CANONICAL_LEDGER_PATH}, roots, KNOWN_LEDGER_IDS, self.TODAY)
             self.assertEqual([], errors)
             report = guard.build_health_report(roots, {"rules": []}, [], data)
             no_ledger = guard.build_health_report(roots, {"rules": []}, [])
