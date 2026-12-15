@@ -22,11 +22,25 @@
 
 -include("log.hrl").
 
+%% 默认工作区命名与 APP 建企同构（organization_logic:?DEFAULT_WS_NAME 同字面量；
+%% Admin 建企由调用方显式给名，而认领合同不新增 default_workspace_name 字段，
+%% 故取 APP 侧固定名——不发明新的服务端命名/多语言方案）。
+-define(DEFAULT_WS_NAME, <<"默认工作区"/utf8>>).
+
 %% Operator = #{adm_user_id := integer()} (audit attribution only; it never
 %% grants the claim itself — evidence rules below are server-side).
+%%
+%% Journal 感知包裹与 workspace_ds:create_template/4 同款
+%% （cs_pg_journal_workspace:with_change_tx——仓内「同事务创建 Workspace
+%% 资源」的既定写法；本事务经 create_default_template_tx 间接建 Workspace
+%% 行，回滚时由该封装按登记 scope 做 best-effort 对账）。
 claim(_Conn, OrgId, Input) when is_integer(OrgId), OrgId > 0 ->
     #{claimant_user_id := Claimant, operator := Operator} = require_input(Input),
-    run_tx(fun(C) -> claim_tx(C, OrgId, Claimant, Operator) end);
+    tx_result(
+        cs_pg_journal_workspace:with_change_tx(fun(C) ->
+            claim_tx(C, OrgId, Claimant, Operator)
+        end)
+    );
 claim(_, _, _) ->
     {error, invalid_request}.
 
@@ -43,11 +57,10 @@ transfer(_, _, _) ->
     {error, invalid_request}.
 
 run_tx(Fun) ->
-    case elib_pg:with_tx(Fun) of
-        {rollback, Reason} -> {error, Reason};
-        {error, _} = Error -> Error;
-        {ok, _} = Ok -> Ok
-    end.
+    tx_result(elib_pg:with_tx(Fun)).
+
+tx_result({rollback, Reason}) -> {error, Reason};
+tx_result(Result) -> Result.
 
 %%%===================================================================
 %%% Transactions (Logic -> Repo single direction)
@@ -55,19 +68,44 @@ run_tx(Fun) ->
 
 claim_tx(Conn, OrgId, Claimant, Operator) ->
     Org = must(enterprise_owner_claim_repo:find_for_update_tx(Conn, OrgId)),
-    <<"pending_claim">> = claim_status(Org),
-    %% F-4 evidence gate: fail closed without a directory owner marker mapping.
+    case claim_status(Org) of
+        <<"pending_claim">> -> ok;
+        <<"claimed">> -> fail(already_claimed)
+    end,
+    true = maps:get(<<"status">>, Org) =:= <<"active">> orelse fail(resource_conflict),
+    %% Require trusted directory evidence before any owner or resource write.
     ok = must(
         enterprise_directory_source_repo:claim_evidence_tx(Conn, OrgId, Claimant)
     ),
-    reassign_tx(
+    {ok, Claimed} = reassign_tx(
         Conn,
         Org,
         Claimant,
         <<"organization_owner_claimed">>,
         <<"directory_owner_marker">>,
         Operator
-    ).
+    ),
+    ok = provision_default_workspace_tx(Conn, Claimed, Claimant),
+    {ok, Claimed}.
+
+provision_default_workspace_tx(Conn, #{<<"id">> := OrgId}, Claimant) ->
+    %% The organization row remains locked until ownership and the entire template commit.
+    case organization_default_workspace_pg:find_tx(Conn, OrgId) of
+        {ok, _} ->
+            ok;
+        {error, not_found} ->
+            {ok, #{workspace_id := WsId}} =
+                workspace_ds:create_default_template_tx(
+                    Conn, Claimant, OrgId, ?DEFAULT_WS_NAME
+                ),
+            %% Legacy pending organizations can already contain a non-default workspace:
+            %% ensure_first_workspace_tx (inside the template primitive) only sets the
+            %% default relation for the first workspace, so set it explicitly here.
+            _ = must(organization_default_workspace_pg:upsert_tx(Conn, OrgId, WsId)),
+            ok;
+        {error, Reason} ->
+            fail(Reason)
+    end.
 
 change_tx(Conn, OrgId, Claimant, Operator) ->
     Org = must(enterprise_owner_claim_repo:find_for_update_tx(Conn, OrgId)),
