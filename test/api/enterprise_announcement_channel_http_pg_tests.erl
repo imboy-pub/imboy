@@ -95,7 +95,12 @@ delivery(#{conn := C, port := Port} = State) ->
         ),
     ?assert(Seq > 0),
     ?assertEqual(<<"Maintenance notice\n\nScheduled service update\n\n<", Url/binary, ">">>, Feed),
-    Reader = ?H:fixture(h_a1, State),
+    Reader = ?H:fixture(h_a2, State),
+    ok = ?H:sql_exec(
+        C,
+        <<"INSERT INTO channel_subscription(id,channel_id,user_id) VALUES ($1,$2,$3)">>,
+        [elib_tsid:generate(channel_subscription), Channel, Reader]
+    ),
     ReadPath = <<"/api/v1/channel/", (integer_to_binary(Channel))/binary, "/messages">>,
     #{status := 200, body := FeedBody} = ?H:http(
         Port, <<"GET">>, ReadPath, <<>>, ?G:session(Reader)
@@ -103,7 +108,15 @@ delivery(#{conn := C, port := Port} = State) ->
     ?assertMatch(
         #{
             <<"code">> := 0,
-            <<"payload">> := #{<<"list">> := [#{<<"id">> := Row, <<"content">> := Feed}]}
+            <<"payload">> := #{
+                <<"list">> := [
+                    #{
+                        <<"id">> := Row,
+                        <<"content">> := Feed,
+                        <<"system_sender_name">> := DisplayName
+                    }
+                ]
+            }
         },
         jsone:decode(FeedBody)
     ),
@@ -119,4 +132,63 @@ delivery(#{conn := C, port := Port} = State) ->
             >>,
             [Channel]
         )
-    ).
+    ),
+    verify_sender_visibility(State, Channel, Reader, Row, DisplayName).
+
+verify_sender_visibility(#{port := Port, conn := Conn} = State, Channel, Reader, Row, Name) ->
+    Base = <<"/api/v1/channel/", (integer_to_binary(Channel))/binary>>,
+    Message = <<Base/binary, "/message">>,
+    Detail = <<Message/binary, "/", (integer_to_binary(Row))/binary>>,
+    Headers = ?G:session(Reader),
+    #{<<"id">> := Row, <<"system_sender_name">> := Name} = read_payload(Port, Detail, Headers),
+    OtherChannel = ?H:fixture(chn_a2, State),
+    Wrong =
+        <<"/api/v1/channel/", (integer_to_binary(OtherChannel))/binary, "/message/",
+            (integer_to_binary(Row))/binary>>,
+    assert_hidden(Port, Wrong, Headers),
+    assert_hidden(Port, Detail, ?G:session(?H:fixture(fr_b, State))),
+    Fake = #{
+        <<"origin">> => #{
+            <<"kind">> => <<"integration_system">>,
+            <<"sender_kind">> => <<"system">>,
+            <<"system_display_name">> => Name
+        }
+    },
+    #{<<"id">> := Ordinary} = publish_ordinary(?H:fixture(h_a1, State), Channel, Fake),
+    %% Historical rows produced in another TSID namespace can share a feed ID.
+    ok = ?H:sql_exec(
+        Conn,
+        <<
+            "INSERT INTO enterprise_channel_message"
+            " (id, channel_id, organization_id, from_id, msg_id, msg_type, payload, server_ts, created_at)"
+            " SELECT $1,channel_id,organization_id,from_id,$2,msg_type,payload,NOW(),NOW()"
+            " FROM enterprise_channel_message WHERE id=$3"
+        >>,
+        [Ordinary, elib_uuid:gen_v7(), Row]
+    ),
+    OrdinaryDetail = <<Message/binary, "/", (integer_to_binary(Ordinary))/binary>>,
+    OrdinaryItem = read_payload(Port, OrdinaryDetail, Headers),
+    ?assertNot(maps:is_key(<<"system_sender_name">>, OrdinaryItem)),
+    #{<<"list">> := [First], <<"next_cursor">> := Cursor} =
+        read_payload(Port, <<Base/binary, "/messages?limit=1">>, Headers),
+    #{<<"list">> := [Second]} =
+        read_payload(Port, <<Base/binary, "/messages?limit=1&cursor=", Cursor/binary>>, Headers),
+    ById = maps:from_list([{maps:get(<<"id">>, Item), Item} || Item <- [First, Second]]),
+    ?assertEqual(Name, maps:get(<<"system_sender_name">>, maps:get(Row, ById))),
+    ?assertNot(maps:is_key(<<"system_sender_name">>, maps:get(Ordinary, ById))).
+
+publish_ordinary(Reader, Channel, Fake) ->
+    {ok, Published} = channel_logic:publish_message(
+        Reader, integer_to_binary(Channel), <<"ordinary message">>, <<"text">>, Fake
+    ),
+    Published.
+
+read_payload(Port, Path, Headers) ->
+    #{status := 200, body := Body} = ?H:http(Port, <<"GET">>, Path, <<>>, Headers),
+    #{<<"code">> := 0, <<"payload">> := Payload} = jsone:decode(Body),
+    Payload.
+
+assert_hidden(Port, Path, Headers) ->
+    #{body := Body} = ?H:http(Port, <<"GET">>, Path, <<>>, Headers),
+    ?assertNotEqual(0, maps:get(<<"code">>, jsone:decode(Body))),
+    ?assertEqual(nomatch, binary:match(Body, <<"system_sender_name">>)).

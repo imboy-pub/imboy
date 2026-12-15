@@ -26,6 +26,8 @@
 % push_notification_logic 无频道形态，V3-23 不扩推送面（偏差已登记）。
 %%%
 
+-export([attach_system_senders/2]).
+
 -export([channel_tx/4, prepare_channel_tx/4]).
 
 %%%===================================================================
@@ -205,3 +207,41 @@ sender_channel_authorized(Conn, _Ctx, <<"human">>, SenderUid, ChannelId) ->
 
 next_msg_id() ->
     elib_uuid:gen_v7().
+
+%% Called only after the standard channel content access check.
+attach_system_senders(ChannelId, {ok, #{list := Messages} = Page}) ->
+    {ok, Page#{list := attach_sender_names(ChannelId, Messages)}};
+attach_system_senders(ChannelId, {ok, Messages}) when is_list(Messages) ->
+    {ok, attach_sender_names(ChannelId, Messages)};
+attach_system_senders(ChannelId, {ok, Message}) when is_map(Message) ->
+    [Result] = attach_sender_names(ChannelId, [Message]),
+    {ok, Result}.
+
+attach_sender_names(_ChannelId, []) ->
+    [];
+attach_sender_names(ChannelId, Messages) ->
+    Ids = [Id || #{<<"id">> := Id} <- Messages, is_integer(Id)],
+    Senders =
+        try enterprise_channel_message_repo:system_sender_names(ChannelId, Ids) of
+            {ok, Rows} ->
+                maps:from_list([
+                    {Id, Name}
+                 || #{<<"id">> := Id, <<"system_sender_name">> := Name} <- Rows,
+                    is_binary(Name),
+                    byte_size(Name) > 0
+                ]);
+            {error, _} ->
+                #{}
+        catch
+            error:_ -> #{};
+            exit:_ -> #{}
+        end,
+    [attach_sender_name(Message, Senders) || Message <- Messages].
+
+attach_sender_name(#{<<"id">> := Id} = Message, Senders) ->
+    case maps:find(Id, Senders) of
+        {ok, Name} -> Message#{<<"system_sender_name">> => Name};
+        error -> Message
+    end;
+attach_sender_name(Message, _Senders) ->
+    Message.

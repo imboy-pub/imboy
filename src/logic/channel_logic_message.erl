@@ -888,7 +888,7 @@ read_message(Uid, ChannelId, MessageId) ->
             {error, <<"内容不可用"/utf8>>};
         #{<<"channel_id">> := ChannelId} = Message ->
             [Result] = attach_my_reactions(Uid, [message_transfer(Message)]),
-            {ok, Result};
+            enterprise_channel_message_logic:attach_system_senders(ChannelId, {ok, Result});
         {error, _} = Error ->
             Error;
         _ ->
@@ -910,7 +910,9 @@ get_messages_with_access(Uid, ChannelIdBin, Cursor, Limit) ->
                 ok ->
                     case message_rows(ChannelId, Cursor, Limit) of
                         {ok, Messages} when is_list(Messages) ->
-                            message_page(Uid, Cursor, Messages, Limit);
+                            enterprise_channel_message_logic:attach_system_senders(
+                                ChannelId, message_page(Uid, Cursor, Messages, Limit)
+                            );
                         {ok, UnexpectedMessages} ->
                             {error, elib_cnv:safe_to_binary(UnexpectedMessages)};
                         {error, Reason} ->
