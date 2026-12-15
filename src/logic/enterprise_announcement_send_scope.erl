@@ -24,7 +24,7 @@ authorize_tx(_, _, _, _) ->
     {error, denied}.
 
 live_target(Conn, System, Org, Type, Target) ->
-    case enterprise_announcement_target_scope_repo:validate_tx(Conn, Org, [{Type, Target}]) of
+    case enterprise_announcement_target_scope_repo:validate_send_tx(Conn, Org, {Type, Target}) of
         {ok, [_]} ->
             case
                 enterprise_announcement_target_grant_repo:allowed_tx(

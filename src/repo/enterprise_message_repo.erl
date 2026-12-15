@@ -24,6 +24,8 @@
     find_active_principal_tx/2,
     insert_direct_tx/6,
     insert_group_tx/6,
+    insert_system_group_tx/6,
+    group_recipients_for_message_tx/3,
     insert_audit_tx/4,
     find_direct_tx/2,
     find_group_tx/2,
@@ -109,6 +111,120 @@ insert_group_tx(Conn, MsgId, FromId, GroupId, MsgType, Payload) ->
     of
         {ok, _} -> {ok, RowId};
         {error, Reason} -> {error, Reason}
+    end.
+
+%% The signed system path receives the same PG sequence, recipient snapshot,
+%% timeline and history materialization as the ordinary accepted group message.
+-spec insert_system_group_tx(pid(), binary(), pos_integer(), pos_integer(), binary(), map()) ->
+    {ok, pos_integer()} | {error, term()}.
+insert_system_group_tx(Conn, MsgId, From, Group, Kind, Body) ->
+    case msg_journal_c2g_cutover_repo:dissolution_epoch_tx(Conn, Group) of
+        unowned -> insert_pg_system_group(Conn, MsgId, From, Group, Kind, Body);
+        {ok, _} -> {error, group_not_pg_owned}
+    end.
+
+insert_pg_system_group(Conn, MsgId, From, Group, Kind, Body) ->
+    case system_group_recipients(Conn, Group) of
+        {ok, Recipients} when length(Recipients) =< 5000 ->
+            write_system_group(Conn, MsgId, From, Group, Kind, Body, Recipients);
+        {ok, _} ->
+            {error, group_recipient_limit};
+        {error, _} = Error ->
+            Error
+    end.
+
+system_group_recipients(Conn, Group) ->
+    Access = micro_community_access_repo:predicate_sql(<<"g.id">>, <<"gm.user_id">>),
+    Sql = <<
+        "SELECT gm.user_id FROM public.\"group\" g"
+        " JOIN public.workspace w ON w.id=g.workspace_id"
+        " JOIN public.group_member gm ON gm.group_id=g.id AND gm.status=1"
+        " JOIN public.workspace_member wm ON wm.workspace_id=w.id AND wm.user_id=gm.user_id"
+        " JOIN public.organization_member om ON om.organization_id=w.organization_id AND om.user_id=gm.user_id"
+        " JOIN public.\"user\" u ON u.id=gm.user_id"
+        " WHERE g.id=$1 AND g.status=1 AND w.status='active' AND wm.status='active'"
+        " AND om.status='active' AND u.account_type=0 AND u.status=1 AND ",
+        Access/binary,
+        " ORDER BY gm.user_id LIMIT 5001"
+    >>,
+    case elib_pg:query(Conn, Sql, [Group]) of
+        {ok, Rows} -> {ok, [User || #{<<"user_id">> := User} <- Rows]};
+        {error, _} = Error -> Error
+    end.
+
+write_system_group(Conn, MsgId, From, Group, Kind, Body, Users) ->
+    ConvKey = msg_archive_repo:conv_key(<<"c2g">>, From, Group),
+    {ok, [#{<<"seq">> := Seq}]} = elib_pg:query(
+        Conn,
+        <<
+            "INSERT INTO public.msg_store_seq(conv_key,seq) VALUES ($1,1)"
+            " ON CONFLICT (conv_key) DO UPDATE SET seq=public.msg_store_seq.seq + 1 RETURNING seq"
+        >>,
+        [ConvKey]
+    ),
+    At = elib_dt:now(),
+    Snapshot = snapshot_group_recipients(Conn, MsgId, From, Group, Seq, Users, At),
+    RowId = next_id(msg_c2g),
+    Stage = #{
+        msg_id => MsgId,
+        from_id => From,
+        to_id => Group,
+        to_id_list => Users,
+        created_at => At,
+        accepted_at => At,
+        conv_seq => Seq,
+        msg_type => Kind,
+        e2ee => null,
+        journal_row_id => RowId
+    },
+    ok = msg_c2g_repo:write_staged_msg_tx(
+        Conn, Stage, undefined, Snapshot, jsone:encode(Body), Group
+    ),
+    {ok, Row} = find_group_tx(Conn, MsgId),
+    ok = msg_archive_repo:archive_tx(Conn, Row#{
+        <<"type">> => <<"c2g">>,
+        <<"conv_seq">> => Seq,
+        <<"accepted_at">> => At,
+        <<"payload">> => jsone:encode(Body)
+    }),
+    {ok, RowId}.
+
+snapshot_group_recipients(Conn, MsgId, From, Group, Seq, Users, At) ->
+    Sql = <<
+        "INSERT INTO public.msg_c2g_recipient_snapshot"
+        " (msg_id,from_id,to_gid,conv_seq,recipient_uids,created_at)"
+        " VALUES ($1,$2,$3,$4,$5,$6) RETURNING msg_id,from_id,to_gid,conv_seq,recipient_uids"
+    >>,
+    {ok, [Snapshot]} = elib_pg:query(Conn, Sql, [MsgId, From, Group, Seq, Users, At]),
+    Snapshot.
+
+-spec group_recipients_for_message_tx(any(), pos_integer(), binary()) ->
+    {ok, map()} | {error, term()}.
+group_recipients_for_message_tx(Conn, Group, MsgId) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT conv_seq,recipient_uids FROM public.msg_c2g_recipient_snapshot"
+                " WHERE msg_id=$1"
+            >>,
+            [MsgId]
+        )
+    of
+        {ok, [#{<<"recipient_uids">> := AtAccept} = Snapshot]} ->
+            case system_group_recipients(Conn, Group) of
+                {ok, Current} ->
+                    Eligible = ordsets:intersection(
+                        ordsets:from_list(AtAccept), ordsets:from_list(Current)
+                    ),
+                    {ok, Snapshot#{<<"recipient_uids">> := Eligible}};
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, []} ->
+            {error, not_found};
+        {error, _} = Error ->
+            Error
     end.
 
 %%%===================================================================

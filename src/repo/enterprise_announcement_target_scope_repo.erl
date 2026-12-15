@@ -2,7 +2,7 @@
 
 -moduledoc "按组织锁定并校验公告群、频道和全员目标。".
 
--export([validate_tx/3, available_tx/3, lock_binding_tx/3, candidates_tx/5]).
+-export([validate_tx/3, validate_send_tx/3, available_tx/3, lock_binding_tx/3, candidates_tx/5]).
 
 -type target() :: {group | channel | organization, pos_integer()}.
 
@@ -30,8 +30,21 @@ validate_tx(Conn, OrgId, Targets) ->
         {error, _} = Error -> Error
     end.
 
+%% Lock the resource for publication before taking the ordinary validation
+%% read locks. Concurrent sends can then serialize instead of upgrading SHARE.
+-spec validate_send_tx(any(), pos_integer(), target()) -> {ok, [map()]} | {error, term()}.
+validate_send_tx(Conn, OrgId, Target) ->
+    case available_tx(Conn, OrgId, [Target], send) of
+        {ok, [_]} = Result -> Result;
+        {ok, []} -> {error, invalid_request};
+        {error, _} = Error -> Error
+    end.
+
 -spec available_tx(any(), pos_integer(), [target()]) -> {ok, [map()]} | {error, term()}.
 available_tx(Conn, OrgId, Targets) ->
+    available_tx(Conn, OrgId, Targets, read).
+
+available_tx(Conn, OrgId, Targets, Mode) ->
     Groups = [Id || {group, Id} <- Targets],
     Channels = [Id || {channel, Id} <- Targets],
     case
@@ -42,16 +55,17 @@ available_tx(Conn, OrgId, Targets) ->
         )
     of
         {ok, [#{<<"label">> := Label}]} ->
-            validate_resources(Conn, OrgId, Targets, Groups, Channels, Label);
+            validate_resources(Conn, OrgId, Targets, Groups, Channels, Label, Mode);
         {ok, []} ->
             {error, resource_not_found};
         {error, _} = Error ->
             Error
     end.
 
-validate_resources(Conn, OrgId, Targets, Groups, Channels, Label) ->
+validate_resources(Conn, OrgId, Targets, Groups, Channels, Label, Mode) ->
     case lock_workspaces(Conn, OrgId, Groups, Channels) of
         {ok, Workspaces} ->
+            ok = lock_send_target(Conn, Mode, Workspaces, Targets),
             case visible_channels(Conn, Workspaces, Channels) of
                 {ok, ChannelRows} ->
                     case visible_groups(Conn, Workspaces, Groups) of
@@ -70,6 +84,16 @@ validate_resources(Conn, OrgId, Targets, Groups, Channels, Label) ->
         {error, _} = Error ->
             Error
     end.
+
+lock_send_target(Conn, send, Workspaces, [{group, Group}]) when Workspaces =/= [] ->
+    Sql =
+        <<"SELECT id FROM public.\"group\" WHERE id=$1 AND workspace_id=ANY($2::bigint[]) FOR UPDATE">>,
+    case elib_pg:query(Conn, Sql, [Group, Workspaces]) of
+        {ok, _} -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
+    end;
+lock_send_target(_, _, _, _) ->
+    ok.
 
 -spec candidates_tx(any(), pos_integer(), group | channel, pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
