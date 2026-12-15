@@ -133,6 +133,7 @@ lease_fence_mismatch_clears_only_this_conversation_test() ->
 
 new_commit_records_body_free_send_audit_test() ->
     with_mocks(fun() ->
+        put(run_async, true),
         ?assertEqual(
             ok, ?LOGIC:send(<<"org-audit-1">>, ?SENDER, <<"202">>, ?PEER, base_data())
         ),

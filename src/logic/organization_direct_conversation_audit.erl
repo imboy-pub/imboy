@@ -7,18 +7,36 @@ All events reuse the existing append-only `enterprise_audit_event` table via
 (user ids, conversation id, action/result/reason, message id, counts, statuses)
 so message bodies, E2EE payloads, descriptors and keys can never enter audit.
 Replay reads the same authorized repository entry and decodes detail rows.
+Callers MUST enforce administrator authorization (org-scoped audit permission)
+before calling replay/replay_org; those functions return metadata only and can
+never return message bodies, E2EE envelopes, descriptors or keys.
 """.
 
--export([record/8, replay/3, replay_org/2]).
+-export([record/8, record_tx/9, record_member_change/8, replay/3, replay_org/2]).
 
 -define(RESOURCE, <<"organization_direct_conversation">>).
 -define(MAX_PAGE_SIZE, 100).
+-define(FORBIDDEN_DETAIL_KEYS, [
+    <<"text">>,
+    <<"payload">>,
+    <<"content">>,
+    <<"body">>,
+    <<"e2ee">>,
+    <<"attachment_descriptor">>,
+    <<"descriptor">>,
+    <<"ciphertext">>,
+    <<"plaintext">>,
+    <<"key">>,
+    <<"content_key">>
+]).
 -define(ALLOWED_EXTRA, [
     <<"msg_id">>,
     <<"msg_count">>,
     <<"from_status">>,
     <<"to_status">>,
-    <<"target_user_id">>
+    <<"target_user_id">>,
+    <<"source_kind">>,
+    <<"source_id">>
 ]).
 
 %% @doc Append one metadata-only audit event. Audit failures never roll back or
@@ -36,11 +54,86 @@ Replay reads the same authorized repository entry and decodes detail rows.
 record(Org, Conv, Action, Actor, Peer, Result, Reason, Extra) when
     is_integer(Org), Org > 0, is_binary(Action), byte_size(Action) > 0, is_map(Extra)
 ->
+    append(Org, build_event(Org, Conv, Action, Actor, Peer, Result, Reason, Extra));
+record(_, _, _, _, _, _, _, _) ->
+    ok.
+
+%% @doc Append on an existing transaction connection (member lifecycle audit).
+%% The caller's primary write (e.g. member suspension) is security critical:
+%% the audit insert runs under its own SAVEPOINT, so a failed append is rolled
+%% back locally and only logged; it can never abort the caller's transaction.
+-spec record_tx(
+    any(),
+    integer(),
+    integer() | null | undefined,
+    binary(),
+    integer() | null | undefined,
+    integer() | null | undefined,
+    atom() | binary(),
+    binary() | null | undefined,
+    map()
+) -> {ok, integer()} | {error, term()}.
+record_tx(Conn, Org, Conv, Action, Actor, Peer, Result, Reason, Extra) when
+    is_integer(Org), Org > 0, is_binary(Action), byte_size(Action) > 0, is_map(Extra)
+->
+    Event = build_event(Org, Conv, Action, Actor, Peer, Result, Reason, Extra),
+    case elib_pg:query(Conn, <<"SAVEPOINT orgdm_audit">>, []) of
+        {ok, _} ->
+            append_isolated_tx(Conn, Org, Event);
+        {error, Reason} ->
+            logger:warning("organization direct audit savepoint failed: ~p", [Reason]),
+            {error, Reason}
+    end;
+record_tx(_, _, _, _, _, _, _, _, _) ->
+    {error, invalid_request}.
+
+append_isolated_tx(Conn, Org, Event) ->
+    try enterprise_audit_event_repo:append_tx(Conn, Org, Event) of
+        {ok, Id} ->
+            _ = elib_pg:query(Conn, <<"RELEASE SAVEPOINT orgdm_audit">>, []),
+            {ok, Id};
+        {error, Reason} ->
+            audit_tx_failed(Conn, Reason)
+    catch
+        Class:Reason ->
+            audit_tx_failed(Conn, {Class, Reason})
+    end.
+
+audit_tx_failed(Conn, Reason) ->
+    _ = elib_pg:query(Conn, <<"ROLLBACK TO SAVEPOINT orgdm_audit">>, []),
+    _ = elib_pg:query(Conn, <<"RELEASE SAVEPOINT orgdm_audit">>, []),
+    logger:warning("organization direct audit tx append failed: ~p", [Reason]),
+    {error, Reason}.
+
+%% @doc Permission-change metadata event for organization member lifecycle
+%% (suspend/restore/remove/leave). Never stores message bodies.
+-spec record_member_change(
+    integer(),
+    binary(),
+    integer() | null | undefined,
+    integer() | null | undefined,
+    binary() | null | undefined,
+    binary() | null | undefined,
+    atom() | binary(),
+    binary() | null | undefined
+) -> {ok, integer()} | {error, term()} | ok.
+record_member_change(Org, Action, Actor, Target, FromStatus, ToStatus, Result, Reason) when
+    is_binary(Action), byte_size(Action) > 0
+->
+    record(Org, null, Action, valid_actor(Actor), Target, Result, Reason, #{
+        <<"target_user_id">> => nullable(Target),
+        <<"from_status">> => nullable(FromStatus),
+        <<"to_status">> => nullable(ToStatus)
+    });
+record_member_change(_, _, _, _, _, _, _, _) ->
+    ok.
+
+build_event(Org, Conv, Action, Actor, Peer, Result, Reason, Extra) ->
     Detail = maps:merge(
         #{
             <<"organization_id">> => Org,
             <<"conversation_id">> => nullable(Conv),
-            <<"actor_user_id">> => nullable(Actor),
+            <<"actor_user_id">> => valid_actor(Actor),
             <<"peer_user_id">> => nullable(Peer),
             <<"action">> => Action,
             <<"result">> => result_bin(Result),
@@ -49,17 +142,14 @@ record(Org, Conv, Action, Actor, Peer, Result, Reason, Extra) when
         },
         metadata_extra(Extra)
     ),
-    Event = #{
+    #{
         resource_type => ?RESOURCE,
         resource_id => nullable(Conv),
         action => Action,
-        actor_user_id => nullable(Actor),
+        actor_user_id => valid_actor(Actor),
         actor_role => <<"human">>,
         detail => Detail
-    },
-    append(Org, Event);
-record(_, _, _, _, _, _, _, _) ->
-    ok.
+    }.
 
 %% @doc Replay audit metadata for one conversation (org + conversation scoped).
 -spec replay(pos_integer(), pos_integer(), map()) -> {ok, [map()]} | {error, term()}.
@@ -74,7 +164,15 @@ replay(_, _, _) ->
 %% create denials that have no conversation id yet).
 -spec replay_org(pos_integer(), map()) -> {ok, [map()]} | {error, term()}.
 replay_org(Org, Opts) when is_integer(Org), Org > 0, is_map(Opts) ->
-    read_events(Org, undefined, Opts);
+    case read_events(Org, undefined, Opts) of
+        {ok, Direct} ->
+            case read_events_type(Org, <<"organization_member">>, undefined, Opts) of
+                {ok, Member} -> {ok, Direct ++ Member};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end;
 replay_org(_, _) ->
     {error, invalid_request}.
 
@@ -99,6 +197,9 @@ append(Org, Event) ->
     end.
 
 read_events(Org, ResourceId, Opts) ->
+    read_events_type(Org, ?RESOURCE, ResourceId, Opts).
+
+read_events_type(Org, ResourceType, ResourceId, Opts) ->
     Page = opt_int(Opts, <<"page">>, 1),
     Size = min(?MAX_PAGE_SIZE, opt_int(Opts, <<"size">>, 50)),
     try
@@ -106,7 +207,7 @@ read_events(Org, ResourceId, Opts) ->
             enterprise_audit_event_repo:list_tx(
                 Conn,
                 Org,
-                ?RESOURCE,
+                ResourceType,
                 ResourceId,
                 #{page => Page, size => Size}
             )
@@ -128,7 +229,7 @@ shape_row(Row) ->
         <<"action">> => maps:get(<<"action">>, Row, <<>>),
         <<"actor_user_id">> => maps:get(<<"actor_user_id">>, Row, null),
         <<"actor_role">> => maps:get(<<"actor_role">>, Row, null),
-        <<"detail">> => decode_json(maps:get(<<"detail">>, Row, #{})),
+        <<"detail">> => sanitize_detail(decode_json(maps:get(<<"detail">>, Row, #{}))),
         <<"created_at">> => maps:get(<<"created_at">>, Row, null)
     }.
 
@@ -152,9 +253,22 @@ nullable(null) -> null;
 nullable(undefined) -> null;
 nullable(Value) -> Value.
 
+valid_actor(Actor) when is_integer(Actor), Actor > 0 -> Actor;
+valid_actor(_) -> null.
+
 result_bin(Value) when is_atom(Value) -> atom_to_binary(Value, utf8);
 result_bin(Value) when is_binary(Value) -> Value;
 result_bin(_) -> <<"unknown">>.
+
+%% Defense in depth for replay output: even if a legacy/other audit writer
+%% stored a body-like key, replay never returns those keys to callers.
+sanitize_detail(Map) when is_map(Map) ->
+    maps:filter(
+        fun(Key, _Value) -> not lists:member(Key, ?FORBIDDEN_DETAIL_KEYS) end,
+        Map
+    );
+sanitize_detail(Value) ->
+    Value.
 
 decode_json(Value) when is_binary(Value) ->
     try jsone:decode(Value, [{object_format, map}]) of

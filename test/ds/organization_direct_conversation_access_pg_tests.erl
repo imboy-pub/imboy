@@ -52,6 +52,9 @@ cases(State) ->
         {"suspension takes the rights at commit and resumption does not reach back", fun() ->
             suspend_and_resume(Scope)
         end},
+        {"a warmed eligibility cache cannot outlive its member revision", fun() ->
+            revision_scoped_eligibility(Scope)
+        end},
         {"an archived organization refuses", fun() -> archived(Scope) end},
         {"the visibility start follows membership writes from any path", fun() ->
             visibility_trigger(Scope)
@@ -112,6 +115,21 @@ suspend_and_resume(#{org_id := Org, m_root := Peer, m_child := Member}) ->
         ?ACCESS:member(Org, Member)
     ),
     ?assertEqual(ok, ?ACCESS:deliver(Org, Member, now_ms())),
+    ?assertMatch({ok, _}, ?ACCESS:admit(Org, Peer, Member)).
+
+%% Regression for the live send path: a member whose eligibility was already
+%% cached positive (like a live org_dm sender) must lose the send right the
+%% moment the suspension rotates the member revision fence.
+revision_scoped_eligibility(#{org_id := Org, m_root := Peer, m_child := Member}) ->
+    %% Warm the positive eligibility cache exactly like a live sender holds it.
+    ?assertMatch({ok, _}, ?ACCESS:member(Org, Member)),
+    ?assertMatch({ok, _}, ?ACCESS:admit(Org, Peer, Member)),
+    change_status(Org, Member, <<"suspended">>),
+    ?assertEqual({error, revoked}, ?ACCESS:member(Org, Member)),
+    ?assertEqual({error, revoked}, ?ACCESS:admit(Org, Peer, Member)),
+    ?assertEqual({error, revoked}, ?ACCESS:deliver(Org, Member, now_ms())),
+    change_status(Org, Member, <<"active">>),
+    ?assertMatch({ok, _}, ?ACCESS:member(Org, Member)),
     ?assertMatch({ok, _}, ?ACCESS:admit(Org, Peer, Member)).
 
 archived(#{archived_org_id := Org, owner_user_id := Owner}) ->

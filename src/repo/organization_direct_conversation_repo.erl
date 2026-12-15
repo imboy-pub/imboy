@@ -4,6 +4,7 @@
 -export([active_humans_tx/4, find_or_insert_tx/4, actor_eligible/2, list_for/4]).
 -export([pair_organization/3, shared_active_organization/2]).
 -export([conversation_peer/3, history_page/5, search_page/6, mark_read/8]).
+-export([message_action/7]).
 
 -spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, boolean()} | {error, term()}.
@@ -336,12 +337,15 @@ mark_read(Conv, ConvKey, Actor, Peer, Did, MsgIds, SinceMs, ReadAtRfc) when
     elib_pg:with_tx(fun(Conn) ->
         Sql =
             <<
-                "SELECT msg_id, from_id FROM public.msg_store",
-                " WHERE chat_type='c2c' AND conversation_kind='organization_direct'",
-                " AND conversation_id=$1::bigint AND conv_key=$2 AND to_id=$3",
-                " AND msg_id = ANY($4::varchar[])",
-                " AND ($5::bigint IS NULL OR accepted_at >= to_timestamp($5::double precision/1000.0))",
-                " AND (expire_at IS NULL OR expire_at > NOW())"
+                "SELECT m.msg_id, m.from_id FROM public.msg_store m",
+                " WHERE m.chat_type='c2c' AND m.conversation_kind='organization_direct'",
+                " AND m.conversation_id=$1::bigint AND m.conv_key=$2 AND m.to_id=$3",
+                " AND m.msg_id = ANY($4::varchar[])",
+                " AND ($5::bigint IS NULL OR m.accepted_at >= to_timestamp($5::double precision/1000.0))",
+                " AND (m.expire_at IS NULL OR m.expire_at > NOW())",
+                " AND NOT EXISTS (SELECT 1 FROM public.msg_s2c_delete_tombstone del",
+                " WHERE del.conv_key=m.conv_key AND del.msg_id=m.msg_id",
+                " AND del.conv_seq=m.conv_seq AND del.hidden_for_uid IN (0,$3))"
             >>,
         case elib_pg:query(Conn, Sql, [Conv, ConvKey, Actor, Unique, SinceParam]) of
             {ok, Rows} when length(Rows) =:= length(Unique) ->
@@ -374,6 +378,124 @@ mark_read(Conv, ConvKey, Actor, Peer, Did, MsgIds, SinceMs, ReadAtRfc) when
 mark_read(_, _, _, _, _, _, _, _) ->
     {error, invalid_read_target}.
 
+%% @doc Organization-direct message revoke/delete: inserts the shared history
+%% tombstone and removes the active msg_c2c row in the same transaction.
+%% Only the sender's own domain row is eligible; personal rows are untouched.
+-spec message_action(
+    pos_integer(),
+    binary(),
+    pos_integer(),
+    pos_integer(),
+    binary(),
+    revoke | delete,
+    integer() | unbounded
+) -> {ok, #{duplicate := boolean(), conv_seq := integer()}} | {error, term()}.
+message_action(Conv, ConvKey, Actor, Peer, MsgId, Action, SinceMs) when
+    is_integer(Conv),
+    Conv > 0,
+    is_binary(ConvKey),
+    is_integer(Actor),
+    Actor > 0,
+    is_integer(Peer),
+    Peer > 0,
+    is_binary(MsgId),
+    byte_size(MsgId) > 0,
+    (Action =:= revoke orelse Action =:= delete)
+->
+    SinceParam =
+        case SinceMs of
+            unbounded -> null;
+            Ms when is_integer(Ms) -> Ms
+        end,
+    elib_pg:with_tx(fun(Conn) ->
+        message_action_tx(Conn, Conv, ConvKey, Actor, Peer, MsgId, Action, SinceParam)
+    end);
+message_action(_, _, _, _, _, _, _) ->
+    {error, invalid_request}.
+
+message_action_tx(Conn, Conv, ConvKey, Actor, Peer, MsgId, Action, SinceParam) ->
+    case find_org_message_tx(Conn, Conv, ConvKey, MsgId, SinceParam) of
+        {ok, #{<<"from_id">> := Actor, <<"to_id">> := Peer, <<"conv_seq">> := Seq}} when
+            is_integer(Seq), Seq > 0
+        ->
+            case
+                elib_pg:query(
+                    Conn,
+                    <<
+                        "SELECT conv_seq FROM public.msg_s2c_delete_tombstone",
+                        " WHERE conv_key=$1 AND msg_id=$2 AND hidden_for_uid=0 LIMIT 1"
+                    >>,
+                    [ConvKey, MsgId]
+                )
+            of
+                {ok, [_]} ->
+                    {ok, #{duplicate => true, conv_seq => Seq}};
+                {ok, []} ->
+                    insert_tombstone_tx(Conn, Conv, ConvKey, Actor, Peer, MsgId, Action, Seq);
+                {error, _} = Error ->
+                    Error
+            end;
+        {ok, #{<<"from_id">> := _Other}} ->
+            {error, forbidden};
+        {ok, _} ->
+            {error, not_found};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% msg_store is the authoritative history source (it owns conv_key); msg_c2c
+%% has no conv_key column and only mirrors the active formal row.
+find_org_message_tx(Conn, Conv, ConvKey, MsgId, SinceParam) ->
+    Sql =
+        <<
+            "SELECT m.msg_id, m.from_id, m.to_id, m.conv_seq FROM public.msg_store m",
+            " WHERE m.chat_type='c2c' AND m.conversation_kind='organization_direct'",
+            " AND m.conversation_id=$1::bigint AND m.conv_key=$2 AND m.msg_id=$3",
+            " AND ($4::bigint IS NULL OR m.accepted_at >= to_timestamp($4::double precision/1000.0))",
+            " AND (m.expire_at IS NULL OR m.expire_at > NOW()) LIMIT 1"
+        >>,
+    case elib_pg:query(Conn, Sql, [Conv, ConvKey, MsgId, SinceParam]) of
+        {ok, [Row | _]} -> {ok, Row};
+        {ok, []} -> {error, not_found};
+        {error, _} = Error -> Error
+    end.
+
+%% Same shape as the personal C2C_DEL_EVERYONE formal delete
+%% (msg_s2c_delete_repo:delete_formal), restricted to the organization
+%% direct domain so a personal row with the same ids is never removed.
+insert_tombstone_tx(Conn, Conv, ConvKey, Actor, Peer, MsgId, Action, Seq) ->
+    DeleteSql =
+        <<
+            "DELETE FROM public.msg_c2c WHERE msg_id=$1 AND from_id=$2 AND to_id=$3 AND conv_seq=$4",
+            " AND conversation_kind='organization_direct' AND conversation_id=$5::bigint"
+        >>,
+    case elib_pg:execute_count(Conn, DeleteSql, [MsgId, Actor, Peer, Seq, Conv]) of
+        {ok, _} ->
+            EventId = iolist_to_binary([
+                <<"orgdm-">>,
+                atom_to_binary(Action, utf8),
+                <<"-">>,
+                integer_to_binary(erlang:unique_integer([positive])),
+                <<"-">>,
+                MsgId
+            ]),
+            InsertSql =
+                <<
+                    "INSERT INTO public.msg_s2c_delete_tombstone",
+                    " (conv_key,msg_id,conv_seq,hidden_for_uid,event_id)",
+                    " VALUES ($1,$2,$3,0,$4)",
+                    " ON CONFLICT (conv_key,msg_id,conv_seq,hidden_for_uid) DO NOTHING",
+                    " RETURNING event_id"
+                >>,
+            case elib_pg:query(Conn, InsertSql, [ConvKey, MsgId, Seq, EventId]) of
+                {ok, [_]} -> {ok, #{duplicate => false, conv_seq => Seq}};
+                {ok, []} -> {ok, #{duplicate => true, conv_seq => Seq}};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
 %% @doc Newest first, keyset paged by conversation id. `Before` 0 starts the list.
 %% Includes the caller's unread count per conversation (per-user read state).
 -spec list_for(pos_integer(), pos_integer(), non_neg_integer(), pos_integer()) ->
@@ -391,7 +513,12 @@ list_for(Org, User, Before, Limit) ->
             " AND v.visible_since IS NOT NULL AND m.accepted_at >= v.visible_since",
             " AND NOT EXISTS (SELECT 1 FROM public.msg_read r",
             " WHERE r.msg_id=m.msg_id AND r.to_uid=$2)",
+            " AND NOT EXISTS (SELECT 1 FROM public.msg_s2c_delete_tombstone del",
+            " WHERE del.conv_key=m.conv_key AND del.msg_id=m.msg_id",
+            " AND del.conv_seq=m.conv_seq AND del.hidden_for_uid IN (0,$2))",
             " UNION",
+            %% msg_c2c mirrors only active formal rows (no conv_key); a revoke
+            %% or delete removes the row in the same transaction as the tombstone.
             " SELECT m.msg_id FROM public.msg_c2c m",
             " WHERE m.conversation_kind='organization_direct'",
             " AND m.conversation_id=c.id AND m.to_id=$2",

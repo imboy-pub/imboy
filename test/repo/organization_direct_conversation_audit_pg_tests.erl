@@ -134,6 +134,97 @@ run(Conn) ->
     ],
     ?assertMatch([_ | _], Denied),
     ?assertEqual(null, maps:get(<<"resource_id">>, hd(Denied))),
+
+    %% Permission-change metadata (direct member management + directory path).
+    {ok, _PermId} = ?AUDIT:record_member_change(
+        Org,
+        <<"permission.member_suspend">>,
+        Actor,
+        Peer,
+        <<"active">>,
+        <<"suspended">>,
+        ok,
+        null
+    ),
+    {ok, _DirId} = enterprise_audit_event_repo:append_tx(Conn, Org, #{
+        resource_type => <<"organization_member">>,
+        resource_id => Peer,
+        action => <<"directory.member_status_changed">>,
+        actor_user_id => Actor,
+        actor_role => <<"human">>,
+        detail => #{
+            <<"from_status">> => <<"active">>,
+            <<"to_status">> => <<"suspended">>,
+            <<"text">> => <<"SECRET">>
+        }
+    }),
+    {ok, PermEvents} = ?AUDIT:replay_org(Org, #{<<"size">> => 100}),
+    [PermRow | _] = [
+        E
+     || E <- PermEvents, maps:get(<<"action">>, E) =:= <<"permission.member_suspend">>
+    ],
+    PermDetail = maps:get(<<"detail">>, PermRow),
+    ?assertEqual(Actor, maps:get(<<"actor_user_id">>, PermDetail)),
+    ?assertEqual(Peer, maps:get(<<"target_user_id">>, PermDetail)),
+    ?assertEqual(<<"active">>, maps:get(<<"from_status">>, PermDetail)),
+    ?assertEqual(<<"suspended">>, maps:get(<<"to_status">>, PermDetail)),
+    ?assertEqual(<<"ok">>, maps:get(<<"result">>, PermDetail)),
+    [DirRow | _] =
+        DirRows = [
+            E
+         || E <- PermEvents,
+            maps:get(<<"resource_type">>, E) =:= <<"organization_member">>,
+            maps:get(<<"action">>, E) =:= <<"directory.member_status_changed">>
+        ],
+    ?assertMatch([_ | _], DirRows),
+    DirDetail = maps:get(<<"detail">>, DirRow),
+    ?assertEqual(false, maps:is_key(<<"text">>, DirDetail)),
+    ?assertEqual(false, maps:is_key(<<"payload">>, DirDetail)),
+    ?assertEqual(<<"suspended">>, maps:get(<<"to_status">>, DirDetail)),
+
+    %% An audit failure inside a caller transaction never aborts that
+    %% transaction (member suspend/remove must not depend on the audit table).
+    ok = exec(Conn, <<"BEGIN">>, []),
+    {error, _} =
+        ?AUDIT:record_tx(
+            Conn,
+            ?BAND + 777,
+            null,
+            <<"permission.member_suspend">>,
+            Actor,
+            Peer,
+            ok,
+            null,
+            #{<<"target_user_id">> => Peer}
+        ),
+    {ok, _} = elib_pg:query(Conn, <<"SELECT 1 AS alive">>, []),
+    {ok, _RestoredId} =
+        ?AUDIT:record_tx(
+            Conn,
+            Org,
+            null,
+            <<"permission.member_restore">>,
+            Actor,
+            Peer,
+            ok,
+            null,
+            #{
+                <<"target_user_id">> => Peer,
+                <<"from_status">> => <<"suspended">>,
+                <<"to_status">> => <<"active">>
+            }
+        ),
+    {ok, _} = elib_pg:query(Conn, <<"SELECT 1 AS alive">>, []),
+    ok = exec(Conn, <<"ROLLBACK">>, []),
+    {ok, EventsAfter} = ?AUDIT:replay_org(Org, #{<<"size">> => 100}),
+    ?assertEqual(
+        [],
+        [
+            E
+         || E <- EventsAfter,
+            maps:get(<<"action">>, E) =:= <<"permission.member_restore">>
+        ]
+    ),
     ok.
 
 inspect_event(Row) ->

@@ -2,6 +2,7 @@
 -moduledoc "User-facing organization direct conversation use cases.".
 
 -export([ensure/3, list/4, history/5, search/6, mark_read/5]).
+-export([revoke_message/4, delete_message/4]).
 
 -define(MAX_ID, 16#7fffffffffffffff).
 -define(PAGE_MAX, 100).
@@ -318,6 +319,149 @@ mark_read(Org, Actor, Conv, Did, MsgIds) when
     end;
 mark_read(_, _, _, _, _) ->
     {error, 400, <<"invalid_request">>}.
+
+-spec revoke_message(integer(), integer(), integer(), binary()) ->
+    {ok, map()} | {error, pos_integer(), binary()}.
+revoke_message(Org, Actor, Conv, MsgId) ->
+    message_action(Org, Actor, Conv, MsgId, revoke).
+
+-spec delete_message(integer(), integer(), integer(), binary()) ->
+    {ok, map()} | {error, pos_integer(), binary()}.
+delete_message(Org, Actor, Conv, MsgId) ->
+    message_action(Org, Actor, Conv, MsgId, delete).
+
+message_action(Org, Actor, Conv, MsgId, Action) when
+    is_integer(Org),
+    Org > 0,
+    Org =< ?MAX_ID,
+    is_integer(Actor),
+    Actor > 0,
+    Actor =< ?MAX_ID,
+    is_integer(Conv),
+    Conv > 0,
+    Conv =< ?MAX_ID,
+    is_binary(MsgId),
+    byte_size(MsgId) > 0,
+    byte_size(MsgId) =< 128,
+    (Action =:= revoke orelse Action =:= delete)
+->
+    AuditAction = audit_action(Action),
+    case read_access(Org, Actor, Conv) of
+        {ok, Peer, Since} ->
+            case visible_filter(Since) of
+                empty ->
+                    audit_message_action(
+                        Org, Conv, Action, Actor, Peer, MsgId, denied, <<"not_visible">>
+                    ),
+                    {error, 403, <<"organization_boundary_violation">>};
+                {ok, SinceFilter} ->
+                    SinceArg =
+                        case SinceFilter of
+                            unbounded -> unbounded;
+                            Ms when is_integer(Ms) -> Ms
+                        end,
+                    ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
+                    case
+                        organization_direct_conversation_repo:message_action(
+                            Conv, ConvKey, Actor, Peer, MsgId, Action, SinceArg
+                        )
+                    of
+                        {ok, #{duplicate := Duplicate, conv_seq := _Seq}} ->
+                            Result =
+                                case Duplicate of
+                                    true -> duplicate;
+                                    false -> ok
+                                end,
+                            audit_message_action(
+                                Org, Conv, Action, Actor, Peer, MsgId, Result, null
+                            ),
+                            NowMs = elib_dt:millisecond(),
+                            {ok, #{
+                                <<"organization_id">> => Org,
+                                <<"conversation_id">> => Conv,
+                                <<"msg_id">> => MsgId,
+                                <<"action">> => atom_to_binary(Action, utf8),
+                                <<"duplicate">> => Duplicate,
+                                action_time_key(Action) => NowMs
+                            }};
+                        {error, forbidden} ->
+                            audit_message_action(
+                                Org,
+                                Conv,
+                                Action,
+                                Actor,
+                                Peer,
+                                MsgId,
+                                denied,
+                                <<"message_action_forbidden">>
+                            ),
+                            {error, 403, <<"message_action_forbidden">>};
+                        {error, not_found} ->
+                            audit_message_action(
+                                Org,
+                                Conv,
+                                Action,
+                                Actor,
+                                Peer,
+                                MsgId,
+                                denied,
+                                <<"message_not_found">>
+                            ),
+                            {error, 404, <<"message_not_found">>};
+                        {error, _} ->
+                            unavailable()
+                    end
+            end;
+        {error, 403, _} = Error ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                Conv,
+                AuditAction,
+                Actor,
+                null,
+                denied,
+                <<"organization_boundary_violation">>,
+                #{<<"msg_id">> => MsgId}
+            ),
+            Error;
+        {error, _, _} = Error ->
+            Error
+    end;
+message_action(Org, Actor, Conv, _MsgId, Action) when
+    is_integer(Org), Org > 0, is_integer(Actor), Actor > 0, is_integer(Conv), Conv > 0
+->
+    _ = organization_direct_conversation_audit:record(
+        Org,
+        Conv,
+        audit_action(Action),
+        Actor,
+        null,
+        denied,
+        <<"invalid_request">>,
+        #{}
+    ),
+    {error, 400, <<"invalid_request">>};
+message_action(_, _, _, _, _) ->
+    {error, 400, <<"invalid_request">>}.
+
+audit_action(revoke) -> <<"message.revoke">>;
+audit_action(delete) -> <<"message.delete">>.
+
+action_time_key(revoke) -> <<"revoked_at">>;
+action_time_key(delete) -> <<"deleted_at">>.
+
+audit_message_action(Org, Conv, Action, Actor, Peer, MsgId, Result, Reason) ->
+    _ = organization_direct_conversation_audit:record(
+        Org,
+        Conv,
+        audit_action(Action),
+        Actor,
+        Peer,
+        Result,
+        Reason,
+        #{<<"msg_id">> => MsgId}
+    ),
+    ok.
 
 read_access(Org, Actor, Conv) ->
     case organization_direct_conversation_access_ds:member(Org, Actor) of
