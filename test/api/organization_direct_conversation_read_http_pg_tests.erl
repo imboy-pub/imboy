@@ -102,6 +102,14 @@ read_and_unread(State) ->
     ?assertEqual(true, maps:is_key(<<"msg_ids">>, Payload)),
     ?assertEqual(false, maps:is_key(<<"text">>, Payload)),
     ?assertEqual(false, maps:is_key(<<"payload">>, Payload)),
+    {ok, PeerSyncRows} = elib_pg:query(
+        <<
+            "SELECT payload::text AS payload FROM public.msg_store_staging "
+            "WHERE type='s2c' AND action='message_read_sync' AND to_id=$1"
+        >>,
+        [Peer]
+    ),
+    ?assertEqual([], PeerSyncRows),
     ok.
 
 denied_and_invalid(State) ->

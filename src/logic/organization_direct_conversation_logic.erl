@@ -191,9 +191,13 @@ mark_read(Org, Actor, Conv, Did, MsgIds) when
                                 <<"read_at">> => NowMs
                             },
                             case
+                                %% Read sync is for the reader's own other devices,
+                                %% mirroring personal msg_c2c_logic (send only to
+                                %% CurrentUid). Sending it to Peer would make the
+                                %% peer's client apply Actor's read ids locally.
                                 msg_s2c_ds:send(
                                     0,
-                                    [Actor, Peer],
+                                    [Actor],
                                     <<"message_read_sync">>,
                                     <<>>,
                                     null,
