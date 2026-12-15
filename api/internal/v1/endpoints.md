@@ -133,6 +133,7 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 - 请求显式声明 `sender_mode=application | human`：
   两种模式均使用 HMAC；`human` 还必须指定本组织已映射、已启用的发送者
   （不接受别名参数，平台侧强制校验），不另设逐接口 scope 权限。
+- INT-10 另支持 `sender_mode=system`。有效的集成系统须绑定当前组织并获授权发送到目标群，系统展示名取服务端快照。
 - 消息为**企业托管、固定非端到端加密**；幂等窗口内相同请求重放首次结果。
 - 响应 `msg_id` 为 UUID v7 字符串，`webhook_resource_id` 为 JSON int64 行 ID；
   `accepted_at` 为 Unix 毫秒。三者不能互换。

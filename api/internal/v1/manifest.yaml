@@ -145,11 +145,11 @@ routes:
     method: POST
     path: /api/internal/v1/groups/{group_id}/messages
     resource: enterprise hosted group message/file; NON-E2EE
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
-    sender_mode: application|human
-    sender_constraints: same as INT-09
+    sender_mode: application|human|system
+    sender_constraints: active mapped Human must be a group member; system requires active organization binding and an explicit group grant
 
   - id: INT-11
     method: POST
