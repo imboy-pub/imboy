@@ -3,7 +3,7 @@
 -moduledoc "企业 OA 代发消息业务逻辑（EPGZ-04 INT-09/10）—— 企业托管非 E2EE：direct / Workspace 企业群。".
 
 -export([direct_tx/3, prepare_direct_tx/3, group_tx/4, prepare_group_tx/4]).
--export([push_after_commit/2]).
+-export([push_after_commit/2, online_system_group_after_commit/1]).
 -export([with_principal_tx/2, fetch_row_id_tx/3]).
 %% V3-23 企业频道通道（INT-50）复用判定链：sender 解析 / payload 构造 /
 %% 受理收尾（origin + 审计 + webhook 事件同事务）。
@@ -882,7 +882,38 @@ push_after_commit_tx(Conn, <<"msg_c2g">>, MsgId) ->
 push_after_commit_tx(_Conn, _Table, _MsgId) ->
     ok.
 
-deliver_system_group(
+%% INT-66 delivery uses the committed recipient snapshot for an online frame
+%% only. Its offline dispatch policy remains separate from INT-10 push.
+-spec online_system_group_after_commit(binary()) -> ok.
+online_system_group_after_commit(MsgId) ->
+    try
+        _ = elib_pg:with_tx(fun(Conn) ->
+            case enterprise_message_repo:find_group_tx(Conn, MsgId) of
+                {ok, #{<<"payload">> := Raw} = Row} ->
+                    case jsone:decode(Raw) of
+                        #{<<"origin">> := #{<<"sender_kind">> := <<"system">>}} = Payload ->
+                            send_system_group_frame(Conn, Row, Payload);
+                        _ ->
+                            ok
+                    end;
+                _ ->
+                    ok
+            end
+        end),
+        ok
+    catch
+        Class:Reason ->
+            ?ERROR_LOG(["enterprise announcement online delivery failed", MsgId, Class, Reason]),
+            ok
+    end.
+
+deliver_system_group(Conn, #{<<"from_id">> := From, <<"to_id">> := Group} = Row, Payload) ->
+    case send_system_group_frame(Conn, Row, Payload) of
+        {ok, Uids} -> push_notification_logic:maybe_push_for_enterprise_c2g(From, Group, Uids);
+        _ -> ok
+    end.
+
+send_system_group_frame(
     Conn,
     #{
         <<"msg_id">> := MsgId,
@@ -908,7 +939,7 @@ deliver_system_group(
                 <<"server_ts">> => At
             }),
             ok = message_ds:send_group_next(Uids, MsgId, Frame, [0]),
-            push_notification_logic:maybe_push_for_enterprise_c2g(From, Group, Uids);
+            {ok, Uids};
         _ ->
             ok
     end.

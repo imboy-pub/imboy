@@ -141,11 +141,22 @@ write_message(Conn, Ctx, {System, Org, Announcement, Type, Id}, Content) ->
     Input = input(Content),
     case Type of
         group ->
-            message_row(enterprise_message_logic:group_tx(Conn, Ctx, Id, Input));
+            write_group(Conn, Ctx, Id, Input);
         channel ->
             message_row(enterprise_channel_message_logic:channel_tx(Conn, Ctx, Id, Input));
         organization ->
             organization_message(Conn, Ctx, System, Org, Announcement, Content, Input)
+    end.
+
+write_group(Conn, Ctx, Group, Input) ->
+    case enterprise_message_logic:group_tx(Conn, Ctx, Group, Input) of
+        {ok, #{<<"msg_id">> := WireId}} = Result ->
+            ok = elib_pg:after_commit(Conn, {announcement_group_online, WireId}, fun() ->
+                enterprise_message_logic:online_system_group_after_commit(WireId)
+            end),
+            message_row(Result);
+        Error ->
+            message_row(Error)
     end.
 
 organization_message(Conn, Ctx, System, Org, Announcement, Content, Input) ->

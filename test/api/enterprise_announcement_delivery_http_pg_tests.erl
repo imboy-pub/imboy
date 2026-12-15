@@ -10,9 +10,14 @@
 announcement_delivery_http_test_() ->
     {timeout, 900,
         {setup, fun ?H:setup_all/0, fun cleanup/1, fun(State) ->
-            {"system delivers each authorized target once and records its receipt", fun() ->
-                delivery(State)
-            end}
+            [
+                {"system delivers each authorized target once and records its receipt", fun() ->
+                    delivery(State)
+                end},
+                {"group target sends a committed online frame once", fun() ->
+                    online_group_delivery(State)
+                end}
+            ]
         end}}.
 
 cleanup(State) ->
@@ -99,6 +104,80 @@ delivery(#{conn := C} = State) ->
     assert_projected_once(State, Group, GroupId, Channel, ChannelId, Reader),
     assert_status(State, Credential, Path, MessageId),
     assert_concurrent_replay(State, Credential, Base#{<<"targets">> => [OrgTarget]}, System).
+
+online_group_delivery(#{conn := C, port := Port} = State) ->
+    Org = ?H:fixture(org_a, State),
+    Group = ?H:fixture(grp_human, State),
+    Reader = ?H:fixture(h_a1, State),
+    ok = imboy_syn:init(),
+    ok = ack_retry_cache:init_table(),
+    ok = imboy_syn:join(Reader, <<"test">>, self(), <<"int66-online-fixture">>),
+    try
+        {System, {ExternalOrg, Secret} = Credential} = ?G:source(C, Org, <<"int66-online">>),
+        Params = #{
+            <<"title">> => <<"Live release notice">>,
+            <<"body">> => <<"Read the rollout notice">>,
+            <<"url">> => <<"https://oa.example.test/live">>,
+            <<"targets">> => [target(<<"group">>, Group)]
+        },
+        [#{<<"state">> := <<"failed">>}] = send(
+            State,
+            Credential,
+            <<"/api/internal/v1/announcements/int66-denied">>,
+            Params,
+            <<"denied">>
+        ),
+        assert_no_online_group_frame(),
+        ok = enterprise_announcement_target_grant_repo:replace_tx(C, System, Org, [{group, Group}]),
+        Path = <<"/api/internal/v1/announcements/int66-live">>,
+        Key = <<"int66-live-first">>,
+        Body = jsone:encode(Params),
+        Headers = #{
+            <<"content-type">> => <<"application/json">>,
+            <<"x-imboy-organization">> => ExternalOrg,
+            <<"idempotency-key">> => Key
+        },
+        Wire = ?H:signed_headers(Secret, <<"POST">>, Path, Body, Headers, sha256),
+        #{status := 200, body := Result} = ?H:http(Port, <<"POST">>, Path, Body, Wire),
+        #{<<"targets">> := [#{<<"state">> := <<"succeeded">>, <<"message_id">> := RowId}]} =
+            jsone:decode(Result),
+        assert_online_group_frame(C, RowId, Group),
+        #{status := ReusedNonceStatus} = ?H:http(Port, <<"POST">>, Path, Body, Wire),
+        ?assert(ReusedNonceStatus >= 400 andalso ReusedNonceStatus < 500),
+        assert_no_online_group_frame(),
+        [#{<<"message_id">> := RowId}] = send(State, Credential, Path, Params, Key),
+        assert_no_online_group_frame()
+    after
+        ok = imboy_syn:leave(Reader, self())
+    end.
+
+assert_online_group_frame(C, RowId, Group) ->
+    #{<<"msg_id">> := WireId} = ?H:one(C, <<"SELECT msg_id FROM msg_c2g WHERE id=$1">>, [RowId]),
+    GroupBin = integer_to_binary(Group),
+    receive
+        {timeout, _, Frame} when is_binary(Frame) ->
+            ?assertMatch(
+                #{
+                    <<"id">> := WireId,
+                    <<"type">> := <<"C2G">>,
+                    <<"msg_type">> := <<"link_card">>,
+                    <<"to">> := GroupBin,
+                    <<"payload">> := #{
+                        <<"link_card">> := #{<<"title">> := <<"Live release notice">>}
+                    }
+                },
+                jsone:decode(Frame)
+            )
+    after 2000 ->
+        error(first_online_group_frame_missing)
+    end.
+
+assert_no_online_group_frame() ->
+    receive
+        {timeout, _, Frame} when is_binary(Frame) -> error(unexpected_online_group_frame)
+    after 150 ->
+        ok
+    end.
 
 assert_projected_once(#{conn := C, port := Port}, Group, GroupId, Channel, ChannelId, Reader) ->
     Auth = ?G:session(Reader),
