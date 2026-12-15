@@ -1,0 +1,265 @@
+-module(organization_direct_conversation_message_tests).
+-moduledoc """
+Unit tests for organization direct conversation message admission.
+
+The organization row lookup, membership gate, lease and Journal writer are
+mocked at their boundaries; the plaintext context builder, event encoder,
+sequence mapping and S2C reply assembly run the real code.
+""".
+
+-include_lib("eunit/include/eunit.hrl").
+
+-define(KIND, <<"organization_direct">>).
+-define(ORG, 9001).
+-define(CONV, 424242).
+-define(SENDER, 101).
+-define(PEER, 202).
+
+-define(LOGIC, organization_direct_conversation_message_logic).
+
+plaintext_default_build_is_accepted_with_conversation_keys_test() ->
+    with_mocks(fun() ->
+        put(e2ee_disabled, true),
+        Data = base_data(),
+        ?assertEqual(
+            ok, ?LOGIC:send(<<"org-msg-1">>, ?SENDER, <<"202">>, ?PEER, Data)
+        ),
+        Context = get(captured_context),
+        ?assertEqual(?KIND, maps:get(conversation_kind, Context)),
+        ?assertEqual(?CONV, maps:get(conversation_id, Context)),
+        ?assertEqual(null, maps:get(e2ee, Context)),
+        ?assertEqual(<<"text">>, maps:get(msg_type, Context)),
+        ?assertEqual(?SENDER, maps:get(from_id, Context)),
+        ?assertEqual(?PEER, maps:get(to_id, Context)),
+        ?assertEqual(
+            true,
+            is_binary(maps:get(payload_json, Context)) andalso
+                byte_size(maps:get(payload_json, Context)) > 0
+        ),
+        ?assertEqual(
+            1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+        ),
+        receive
+            {journal_commit_ack, Ack} ->
+                ?assertEqual(<<"org-msg-1">>, maps:get(<<"id">>, Ack)),
+                ?assertEqual(55, maps:get(<<"conv_seq">>, Ack))
+        after 100 ->
+            error(missing_journal_commit_ack)
+        end
+    end).
+
+encrypted_deployment_accepts_e2ee_envelope_test() ->
+    with_mocks(fun() ->
+        put(e2ee_disabled, false),
+        Data = encrypted_data(),
+        ?assertEqual(
+            ok, ?LOGIC:send(<<"org-enc-1">>, ?SENDER, <<"202">>, ?PEER, Data)
+        ),
+        Context = get(captured_context),
+        ?assertEqual(?KIND, maps:get(conversation_kind, Context)),
+        ?assertEqual(?CONV, maps:get(conversation_id, Context)),
+        ?assertEqual(maps:get(<<"e2ee">>, Data), maps:get(e2ee, Context)),
+        ?assertEqual(<<>>, maps:get(payload_json, Context)),
+        ?assertEqual(
+            1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+        )
+    end).
+
+encrypted_deployment_rejects_plaintext_test() ->
+    with_mocks(fun() ->
+        put(e2ee_disabled, false),
+        Data = base_data(),
+        {reply, Reply} = ?LOGIC:send(<<"org-plain-1">>, ?SENDER, <<"202">>, ?PEER, Data),
+        ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(
+            <<"encrypted_message_required">>,
+            maps:get(<<"reason">>, maps:get(<<"payload">>, Reply))
+        ),
+        ?assertEqual(undefined, get(captured_context)),
+        ?assertEqual(
+            0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+        )
+    end).
+
+malformed_selection_never_downgrades_to_personal_test() ->
+    with_mocks(fun() ->
+        NoKind = maps:remove(<<"conversation_kind">>, base_data()),
+        {reply, Reply1} = ?LOGIC:send(<<"org-bad-1">>, ?SENDER, <<"202">>, ?PEER, NoKind),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply1)),
+        NoId = maps:remove(<<"conversation_id">>, base_data()),
+        {reply, Reply2} = ?LOGIC:send(<<"org-bad-2">>, ?SENDER, <<"202">>, ?PEER, NoId),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply2)),
+        BadKind = (base_data())#{<<"conversation_kind">> => <<"personal">>},
+        {reply, Reply3} = ?LOGIC:send(<<"org-bad-3">>, ?SENDER, <<"202">>, ?PEER, BadKind),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply3)),
+        ?assertEqual(undefined, get(captured_context))
+    end).
+
+revoked_member_is_denied_test() ->
+    with_mocks(fun() ->
+        put(admit_result, {error, revoked}),
+        {reply, Reply} = ?LOGIC:send(<<"org-denied-1">>, ?SENDER, <<"202">>, ?PEER, base_data()),
+        ?assertEqual(<<"organization_boundary_violation">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(undefined, get(captured_context)),
+        ?assertEqual(
+            0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+        )
+    end).
+
+conversation_pair_mismatch_is_denied_test() ->
+    with_mocks(fun() ->
+        put(pair_org, not_found),
+        {reply, Reply} = ?LOGIC:send(<<"org-denied-2">>, ?SENDER, <<"202">>, ?PEER, base_data()),
+        ?assertEqual(<<"organization_boundary_violation">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(undefined, get(captured_context))
+    end).
+
+pair_lookup_failure_is_unavailable_test() ->
+    with_mocks(fun() ->
+        put(pair_org, {error, unavailable}),
+        {reply, Reply} = ?LOGIC:send(<<"org-unavail-1">>, ?SENDER, <<"202">>, ?PEER, base_data()),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(undefined, get(captured_context))
+    end).
+
+lease_fence_mismatch_clears_only_this_conversation_test() ->
+    with_mocks(fun() ->
+        put(append_result, {error, lease_fence_mismatch}),
+        {reply, Reply} = ?LOGIC:send(<<"org-fence-1">>, ?SENDER, <<"202">>, ?PEER, base_data()),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(1, get(captured_clear)),
+        ?assertEqual(1, meck:num_calls(organization_direct_conversation_lease_ds, clear, 3))
+    end).
+
+%%%===================================================================
+%%% Helpers
+%%%===================================================================
+
+with_mocks(Fun) ->
+    Mods = [
+        {organization_direct_conversation_repo, [non_strict, no_link]},
+        {organization_direct_conversation_access_ds, [non_strict, no_link]},
+        {organization_direct_conversation_lease_ds, [non_strict, no_link]},
+        {msg_journal_writer, [passthrough, no_link]},
+        {msg_c2c_logic, [passthrough, no_link]},
+        {imboy_policy, [passthrough, no_link]},
+        {elib_async, [non_strict, no_link]},
+        {billing_meter, [non_strict, no_link]}
+    ],
+    lists:foreach(fun({Mod, _}) -> _ = code:ensure_loaded(Mod) end, Mods),
+    lists:foreach(fun({Mod, Opts}) -> meck:new(Mod, Opts) end, Mods),
+    try
+        put_defaults(),
+        expect_all(),
+        Fun()
+    after
+        lists:foreach(fun({Mod, _}) -> catch meck:unload(Mod) end, Mods),
+        lists:foreach(
+            fun(Key) -> erase(Key) end,
+            [
+                e2ee_disabled,
+                pair_org,
+                admit_result,
+                cutover_result,
+                lease_result,
+                append_result,
+                captured_context,
+                captured_clear
+            ]
+        )
+    end.
+
+put_defaults() ->
+    put(e2ee_disabled, true),
+    put(pair_org, {ok, ?ORG}),
+    put(admit_result, {ok, #{sender => #{}, peer => #{}}}),
+    put(cutover_result, {journal, mapping()}),
+    put(lease_result, {ok, {#{proof => #{}}, <<0:256>>}, proof()}),
+    put(append_result, {ok, new, partition(), 105}),
+    put(captured_context, undefined),
+    put(captured_clear, 0).
+
+expect_all() ->
+    meck:expect(organization_direct_conversation_repo, pair_organization, fun(_, _, _) ->
+        get(pair_org)
+    end),
+    meck:expect(organization_direct_conversation_access_ds, admit, fun(_, _, _) ->
+        get(admit_result)
+    end),
+    meck:expect(organization_direct_conversation_lease_ds, get, fun(_, _, _, _) ->
+        get(lease_result)
+    end),
+    meck:expect(organization_direct_conversation_lease_ds, clear, fun(_, _, _) ->
+        put(captured_clear, get(captured_clear) + 1),
+        ok
+    end),
+    meck:expect(msg_c2c_logic, journal_cutover_route, fun(_, _) ->
+        get(cutover_result)
+    end),
+    meck:expect(msg_journal_writer, append_context_with_lease, fun(
+        Context, _Epoch, _Proof, _Timeout
+    ) ->
+        put(captured_context, Context),
+        get(append_result)
+    end),
+    meck:expect(imboy_policy, e2ee_disabled, fun() -> get(e2ee_disabled) end),
+    meck:expect(elib_async, async, fun(_) -> ok end),
+    meck:expect(billing_meter, meter, fun(_, _) -> ok end).
+
+mapping() ->
+    #{
+        <<"partition_key">> => partition(),
+        cutover_epoch => 7,
+        journal_start_seq => 100,
+        conv_start_seq => 50
+    }.
+
+partition() ->
+    <<"c2c:101:202">>.
+
+proof() ->
+    #{actor => ?SENDER, subject => ?PEER, aud => c2c_send}.
+
+base_data() ->
+    #{
+        <<"to">> => integer_to_binary(?PEER),
+        <<"msg_type">> => <<"text">>,
+        <<"action">> => <<>>,
+        <<"e2ee">> => null,
+        <<"payload">> => #{
+            <<"text">> => <<"hello org">>,
+            <<"peer_id">> => integer_to_binary(?PEER),
+            <<"sender_did">> => <<"did-sender">>,
+            <<"sender_dtype">> => <<"ios">>
+        },
+        <<"created_at">> => 1733000000000,
+        <<"sender_did">> => <<"did-sender">>,
+        <<"conversation_kind">> => ?KIND,
+        <<"conversation_id">> => integer_to_binary(?CONV),
+        journal_auth_context => auth_context()
+    }.
+
+encrypted_data() ->
+    (base_data())#{
+        <<"payload">> => <<>>,
+        <<"e2ee">> => #{
+            <<"e2ee">> => true,
+            <<"e2ee_ver">> => 3,
+            <<"devices">> => #{
+                <<"device-peer">> => #{
+                    <<"ciphertext">> => <<"c2VjcmV0">>,
+                    <<"header_hash">> => <<"hash">>
+                }
+            }
+        }
+    }.
+
+auth_context() ->
+    #{
+        current_uid => ?SENDER,
+        auth_did => <<"did-sender">>,
+        token_type => <<"tk">>,
+        session_epoch => 1,
+        journal_session_id => binary:copy(<<"s">>, 64),
+        token_expire_at => erlang:system_time(second) + 3600
+    }.

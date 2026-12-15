@@ -1,0 +1,343 @@
+-module(organization_direct_conversation_message_logic).
+-moduledoc """
+Admission and reliable write for organization direct conversation messages.
+
+The frame selects its conversation with the optional `conversation_kind` /
+`conversation_id` pair (both or neither; personal frames carry neither). The
+server derives the organization from the immutable conversation row, checks
+membership through the ordered member revision fence, applies the deployment
+encryption policy and reuses the existing Journal C2C partition, sequence
+mapping, ACK and delivery pipeline with the organization lease purpose.
+""".
+
+-export([owns_frame/1, selection/1, send/5]).
+
+-define(KIND, <<"organization_direct">>).
+-define(CONV_ORG_TTL_SECONDS, 86400).
+-define(MAX_ID, 16#7fffffffffffffff).
+
+%% @doc A frame selects this path when either conversation key is present.
+%% A malformed selection is rejected on the organization path, never downgraded
+%% to a personal message.
+-spec owns_frame(term()) -> boolean().
+owns_frame(Data) when is_map(Data) ->
+    maps:is_key(<<"conversation_kind">>, Data) orelse
+        maps:is_key(<<"conversation_id">>, Data);
+owns_frame(_) ->
+    false.
+
+-spec selection(map()) -> {ok, pos_integer()} | {error, invalid_conversation_selection}.
+selection(Data) when is_map(Data) ->
+    case {maps:find(<<"conversation_kind">>, Data), maps:find(<<"conversation_id">>, Data)} of
+        {{ok, ?KIND}, {ok, RawId}} ->
+            case positive_id(RawId) of
+                {ok, Id} -> {ok, Id};
+                error -> {error, invalid_conversation_selection}
+            end;
+        _ ->
+            {error, invalid_conversation_selection}
+    end;
+selection(_) ->
+    {error, invalid_conversation_selection}.
+
+-spec send(binary(), integer(), binary() | integer(), integer(), map()) ->
+    ok | {reply, map()}.
+send(MsgId, CurrentUid, To, ToId, Data) when
+    is_binary(MsgId),
+    byte_size(MsgId) > 0,
+    is_integer(CurrentUid),
+    CurrentUid > 0,
+    is_integer(ToId),
+    ToId > 0,
+    ToId =/= CurrentUid
+->
+    case selection(Data) of
+        {ok, Conv} ->
+            case admit(Conv, CurrentUid, ToId) of
+                ok ->
+                    send_admitted(MsgId, CurrentUid, To, ToId, Conv, Data);
+                {error, boundary} ->
+                    reply(MsgId, To, <<"organization_boundary_violation">>);
+                {error, unavailable} ->
+                    unavailable(MsgId, To)
+            end;
+        {error, _} ->
+            unavailable(MsgId, To)
+    end;
+send(MsgId, _CurrentUid, To, _ToId, _Data) ->
+    unavailable(MsgId, To).
+
+send_admitted(MsgId, Uid, To, ToId, Conv, Data) ->
+    case message_context(MsgId, Uid, ToId, Conv, Data) of
+        {ok, Context, Event} ->
+            deliver_to_journal(MsgId, Uid, To, ToId, Conv, Context, Event, Data);
+        {error, encrypted_message_required} ->
+            policy_violation_reply(MsgId, <<"encrypted_message_required">>);
+        {error, invalid_encrypted_message} ->
+            policy_violation_reply(MsgId, <<"invalid_e2ee_envelope">>);
+        {error, _} ->
+            unavailable(MsgId, To)
+    end.
+
+admit(Conv, Uid, Peer) ->
+    Low = min(Uid, Peer),
+    High = max(Uid, Peer),
+    case conversation_org(Conv, Low, High) of
+        {ok, Org} ->
+            case organization_direct_conversation_access_ds:admit(Org, Uid, Peer) of
+                {ok, _} ->
+                    ok;
+                {error, revoked} ->
+                    {error, boundary};
+                {error, organization_inactive} ->
+                    {error, boundary};
+                {error, not_visible} ->
+                    {error, boundary};
+                {error, _} ->
+                    {error, unavailable}
+            end;
+        not_found ->
+            {error, boundary};
+        {error, _} ->
+            {error, unavailable}
+    end.
+
+%% The conversation row is immutable; remember the pair's organization so the
+%% membership gate keeps answering through a PostgreSQL outage after the first
+%% successful conversation use on this node.
+conversation_org(Conv, Low, High) ->
+    Key = {?MODULE, conversation_org, Conv, Low, High},
+    case cache_get(Key) of
+        {ok, Org} ->
+            {ok, Org};
+        miss ->
+            case organization_direct_conversation_repo:pair_organization(Conv, Low, High) of
+                {ok, Org} ->
+                    cache_set(Key, Org, ?CONV_ORG_TTL_SECONDS),
+                    {ok, Org};
+                not_found ->
+                    not_found;
+                {error, _} = Error ->
+                    Error
+            end
+    end.
+
+message_context(MsgId, Uid, ToId, Conv, Data) ->
+    case maps:get(<<"e2ee">>, Data, null) of
+        null ->
+            case imboy_policy:e2ee_disabled() of
+                true -> plaintext_context(MsgId, Uid, ToId, Conv, Data);
+                false -> {error, encrypted_message_required}
+            end;
+        E2EE when is_map(E2EE) ->
+            encrypted_context(MsgId, Uid, ToId, Conv, Data, E2EE);
+        _ ->
+            {error, invalid_encrypted_message}
+    end.
+
+plaintext_context(MsgId, Uid, ToId, Conv, Data) ->
+    Data1 = Data#{<<"conversation_kind">> => ?KIND, <<"conversation_id">> => Conv},
+    case msg_c2c_logic:journal_text_context(MsgId, Uid, ToId, Data1) of
+        {ok, _, _} = Ok -> Ok;
+        {error, _} -> {error, invalid_plaintext_message}
+    end.
+
+encrypted_context(MsgId, Uid, ToId, Conv, Data, E2EE) ->
+    MsgType = maps:get(<<"msg_type">>, Data, <<>>),
+    Action = maps:get(<<"action">>, Data, <<>>),
+    Payload = maps:get(<<"payload">>, Data, <<>>),
+    PayloadBin = payload_binary(Payload),
+    SenderDid = maps:get(<<"sender_did">>, Data, <<>>),
+    ReplyTo = maps:get(<<"reply_to">>, Data, undefined),
+    ExpireSecs = maps:get(<<"expire_secs">>, Data, undefined),
+    ValidShape =
+        (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+            Action =:= <<>> andalso
+            is_binary(SenderDid) andalso byte_size(SenderDid) > 0 andalso
+            (ReplyTo =:= undefined orelse ReplyTo =:= null) andalso
+            (ExpireSecs =:= undefined orelse ExpireSecs =:= null) andalso
+            imboy_policy:encrypted_message_body(MsgType, E2EE, PayloadBin),
+    case ValidShape of
+        true ->
+            NowTs = elib_dt:now(),
+            AcceptedAt = elib_dt:to_rfc3339(elib_dt:millisecond(), millisecond, "Z"),
+            CreatedAtRaw = maps:get(<<"created_at">>, Data, elib_dt:now()),
+            CreatedAt = elib_dt:to_rfc3339(CreatedAtRaw),
+            Context = #{
+                msg_id => MsgId,
+                from_id => Uid,
+                to_id => ToId,
+                msg_type => MsgType,
+                action => <<>>,
+                e2ee => E2EE,
+                payload_json => PayloadBin,
+                sender_did => SenderDid,
+                created_at => CreatedAt,
+                server_ts => NowTs,
+                accepted_at => AcceptedAt,
+                expire_at => null,
+                reply_to_msg_id => null,
+                reply_to_from_id => null,
+                reply_snippet => null,
+                conversation_kind => ?KIND,
+                conversation_id => Conv
+            },
+            case msg_journal_c2c_event:encode(Context) of
+                {ok, Event} -> {ok, Context, Event};
+                {error, _} -> {error, invalid_encrypted_message}
+            end;
+        false ->
+            {error, invalid_encrypted_message}
+    end.
+
+deliver_to_journal(MsgId, Uid, To, ToId, Conv, Context, Event, Data) ->
+    Auth = maps:get(journal_auth_context, Data, #{}),
+    Timeout = journal_timeout(),
+    case cutover_mapping(Uid, ToId, Data, Timeout) of
+        {ok, Mapping} ->
+            case organization_direct_conversation_lease_ds:get(Auth, Conv, ToId, Timeout) of
+                {ok, _Lease, Proof} ->
+                    append_journal(
+                        MsgId, To, Auth, Conv, ToId, Context, Event, Mapping, Proof, Timeout
+                    );
+                {error, Reason} ->
+                    logger:warning("Organization direct lease unavailable: ~p", [Reason]),
+                    unavailable(MsgId, To)
+            end;
+        {error, _} ->
+            unavailable(MsgId, To)
+    end.
+
+cutover_mapping(Uid, ToId, Data, Timeout) ->
+    case msg_c2c_logic:journal_cutover_route(Uid, ToId) of
+        {journal, Mapping} ->
+            {ok, Mapping};
+        unowned ->
+            case maps:get(journal_only, Data, false) of
+                true ->
+                    {error, unavailable};
+                false ->
+                    msg_journal_c2c_cutover:ensure(Uid, ToId, Timeout)
+            end;
+        unavailable ->
+            {error, unavailable}
+    end.
+
+append_journal(MsgId, To, Auth, Conv, Peer, Context, Event, Mapping, Proof, Timeout) ->
+    Epoch = maps:get(cutover_epoch, Mapping),
+    case msg_journal_writer:append_context_with_lease(Context, Epoch, Proof, Timeout) of
+        {ok, Kind, Partition, JournalSeq} when Kind =:= new; Kind =:= duplicate ->
+            committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping);
+        {error, lease_fence_mismatch} = Mismatch ->
+            organization_direct_conversation_lease_ds:clear(Auth, Conv, Peer),
+            logger:warning("Organization direct append fence mismatch: ~p", [Mismatch]),
+            unavailable(MsgId, To);
+        {error, Reason} ->
+            logger:warning("Organization direct append rejected: ~p", [Reason]),
+            unavailable(MsgId, To)
+    end.
+
+committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+    case
+        msg_journal_c2c_sequence:map(
+            JournalSeq,
+            maps:get(journal_start_seq, Mapping),
+            maps:get(conv_start_seq, Mapping)
+        )
+    of
+        {ok, ConvSeq} ->
+            self() !
+                {journal_commit_ack, (message_policy:build_server_ack(
+                    MsgId, elib_dt:millisecond()
+                ))#{
+                    <<"conv_seq">> => ConvSeq
+                }},
+            _ =
+                case Kind of
+                    new ->
+                        _ = billing_meter:meter(<<"messages_sent">>, 1),
+                        DeliveryMapping = #{
+                            <<"partition_key">> => Partition,
+                            <<"cutover_epoch">> => maps:get(cutover_epoch, Mapping),
+                            <<"journal_start_seq">> => maps:get(journal_start_seq, Mapping),
+                            <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
+                        },
+                        _ = elib_async:async(fun() ->
+                            Result = msg_journal_c2c_delivery:after_append(
+                                {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
+                            ),
+                            log_delivery_result(Result)
+                        end);
+                    duplicate ->
+                        ok
+                end,
+            ok;
+        {error, Reason} ->
+            logger:error("Committed Journal organization direct sequence mapping failed: ~p", [
+                Reason
+            ]),
+            unavailable(MsgId, To)
+    end.
+
+log_delivery_result({error, Reason}) ->
+    logger:warning("Journal organization direct online delivery failed: ~p", [Reason]);
+log_delivery_result(_) ->
+    ok.
+
+unavailable(MsgId, To) ->
+    {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, reply_target(To))}.
+
+reply(MsgId, To, Action) ->
+    {reply, message_ds:assemble_s2c(MsgId, Action, reply_target(To))}.
+
+policy_violation_reply(MsgId, Reason) ->
+    {reply, #{
+        <<"id">> => MsgId,
+        <<"type">> => <<"S2C">>,
+        <<"action">> => <<"policy_violation">>,
+        <<"payload">> => #{<<"reason">> => Reason},
+        <<"server_ts">> => elib_dt:millisecond()
+    }}.
+
+reply_target(To) when is_binary(To); is_integer(To) -> To;
+reply_target(_) -> <<>>.
+
+payload_binary(P) when is_binary(P) -> P;
+payload_binary(P) when is_map(P) -> jsone:encode(P, [native_utf8]);
+payload_binary(_) -> <<>>.
+
+positive_id(Id) when is_integer(Id), Id > 0, Id =< ?MAX_ID ->
+    {ok, Id};
+positive_id(Id) when is_binary(Id), byte_size(Id) > 0, byte_size(Id) =< 19 ->
+    case re:run(Id, <<"^[0-9]{1,19}$">>, [{capture, none}]) of
+        match ->
+            case binary_to_integer(Id) of
+                N when N > 0, N =< ?MAX_ID -> {ok, N};
+                _ -> error
+            end;
+        nomatch ->
+            error
+    end;
+positive_id(_) ->
+    error.
+
+journal_timeout() ->
+    case application:get_env(imboy_journal, default_timeout, 5000) of
+        N when is_integer(N), N > 0 -> N;
+        _ -> 5000
+    end.
+
+cache_get(Key) ->
+    try imboy_cache:get(Key) of
+        {ok, Value} -> {ok, Value};
+        _ -> miss
+    catch
+        _:_ -> miss
+    end.
+
+cache_set(Key, Value, Ttl) ->
+    try
+        imboy_cache:set(Key, Value, Ttl)
+    catch
+        _:_ -> ok
+    end.

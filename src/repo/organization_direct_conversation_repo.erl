@@ -2,6 +2,7 @@
 -moduledoc "PostgreSQL persistence for organization-scoped direct conversations.".
 
 -export([active_humans_tx/4, find_or_insert_tx/4, actor_eligible/2, list_for/4]).
+-export([pair_organization/3]).
 
 -spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, boolean()} | {error, term()}.
@@ -103,6 +104,26 @@ fetch_id(Conn, Org, First, Second) ->
         {ok, []} -> {ok, undefined};
         {error, _} = Error -> Error
     end.
+
+%% @doc Organization that owns conversation `Conv` when `Low`/`High` are exactly
+%% its two participants; `not_found` otherwise (including a mismatched pair).
+-spec pair_organization(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, pos_integer()} | not_found | {error, term()}.
+pair_organization(Conv, Low, High) when
+    is_integer(Conv), Conv > 0, is_integer(Low), Low > 0, is_integer(High), High > Low
+->
+    Sql =
+        <<
+            "SELECT organization_id FROM public.organization_direct_conversation",
+            " WHERE id=$1 AND user_id_low=$2 AND user_id_high=$3"
+        >>,
+    case elib_pg:query(Sql, [Conv, Low, High]) of
+        {ok, [#{<<"organization_id">> := Org}]} when is_integer(Org), Org > 0 -> {ok, Org};
+        {ok, []} -> not_found;
+        {error, _} = Error -> Error
+    end;
+pair_organization(_, _, _) ->
+    not_found.
 
 %% @doc Newest first, keyset paged by conversation id. `Before` 0 starts the list.
 -spec list_for(pos_integer(), pos_integer(), non_neg_integer(), pos_integer()) ->
