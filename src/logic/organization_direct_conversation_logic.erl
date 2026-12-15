@@ -1,7 +1,7 @@
 -module(organization_direct_conversation_logic).
 -moduledoc "User-facing organization direct conversation use cases.".
 
--export([ensure/3, list/4, history/5, search/6]).
+-export([ensure/3, list/4, history/5, search/6, mark_read/5]).
 
 -define(MAX_ID, 16#7fffffffffffffff).
 -define(PAGE_MAX, 100).
@@ -146,6 +146,81 @@ search(Org, Actor, Conv, Keyword, Limit0, Offset) when
             Error
     end;
 search(_, _, _, _, _, _) ->
+    {error, 400, <<"invalid_request">>}.
+
+%% @doc Mark visible messages of one organization conversation as read by the
+%% caller. Read state is stored in the existing msg_read table and synced to
+%% the caller's and peer's devices as a body-free S2C action.
+-spec mark_read(integer(), integer(), integer(), binary(), [binary()]) ->
+    {ok, map()} | {error, pos_integer(), binary()}.
+mark_read(Org, Actor, Conv, Did, MsgIds) when
+    Org > 0,
+    Org =< ?MAX_ID,
+    Actor > 0,
+    Actor =< ?MAX_ID,
+    Conv > 0,
+    Conv =< ?MAX_ID,
+    is_binary(Did),
+    byte_size(Did) > 0,
+    byte_size(Did) =< 128,
+    is_list(MsgIds),
+    MsgIds =/= [],
+    length(MsgIds) =< 64
+->
+    case read_access(Org, Actor, Conv) of
+        {ok, Peer, Since} ->
+            ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
+            case visible_filter(Since) of
+                empty ->
+                    {error, 403, <<"organization_boundary_violation">>};
+                {ok, SinceMs} ->
+                    NowMs = elib_dt:millisecond(),
+                    ReadAtRfc = elib_dt:to_rfc3339(NowMs),
+                    case
+                        organization_direct_conversation_repo:mark_read(
+                            Conv, ConvKey, Actor, Peer, Did, MsgIds, SinceMs, ReadAtRfc
+                        )
+                    of
+                        {ok, ReadIds} ->
+                            Payload = #{
+                                <<"organization_id">> => Org,
+                                <<"conversation_id">> => Conv,
+                                <<"conversation_kind">> => <<"organization_direct">>,
+                                <<"peer">> => Peer,
+                                <<"msg_ids">> => ReadIds,
+                                <<"read_at">> => NowMs
+                            },
+                            case
+                                msg_s2c_ds:send(
+                                    0,
+                                    [Actor, Peer],
+                                    <<"message_read_sync">>,
+                                    <<>>,
+                                    null,
+                                    Payload,
+                                    save
+                                )
+                            of
+                                ok ->
+                                    {ok, #{
+                                        <<"organization_id">> => Org,
+                                        <<"conversation_id">> => Conv,
+                                        <<"msg_ids">> => ReadIds,
+                                        <<"read_at">> => NowMs
+                                    }};
+                                {error, _} ->
+                                    unavailable()
+                            end;
+                        {error, invalid_read_target} ->
+                            {error, 400, <<"invalid_read_target">>};
+                        {error, _} ->
+                            unavailable()
+                    end
+            end;
+        {error, _, _} = Error ->
+            Error
+    end;
+mark_read(_, _, _, _, _) ->
     {error, 400, <<"invalid_request">>}.
 
 read_access(Org, Actor, Conv) ->

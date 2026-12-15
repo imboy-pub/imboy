@@ -103,6 +103,10 @@ get:
                           peer_user_id: { type: integer, format: int64, minimum: 1 }
                           peer_nickname: { type: string }
                           peer_avatar: { type: string }
+                          unread_count:
+                            type: integer
+                            minimum: 0
+                            description: 调用者在该企业单聊会话中的未读消息数（仅企业单聊；读后清零，与个人单聊未读隔离）/ Caller's unread organization direct messages in this conversation.
                     has_more: { type: boolean }
                     cursor: { type: integer, format: int64, minimum: 0 }
     '400':

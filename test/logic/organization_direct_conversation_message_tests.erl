@@ -131,6 +131,19 @@ lease_fence_mismatch_clears_only_this_conversation_test() ->
         ?assertEqual(1, meck:num_calls(organization_direct_conversation_lease_ds, clear, 3))
     end).
 
+new_commit_schedules_constant_body_push_once_test() ->
+    with_mocks(fun() ->
+        put(run_async, true),
+        ?assertEqual(
+            ok, ?LOGIC:send(<<"org-push-1">>, ?SENDER, <<"202">>, ?PEER, base_data())
+        ),
+        ?assertEqual(
+            {?SENDER, ?PEER, <<"organization_direct">>, <<>>},
+            get(captured_push)
+        ),
+        ?assertEqual(1, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4))
+    end).
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
@@ -144,7 +157,9 @@ with_mocks(Fun) ->
         {msg_c2c_logic, [passthrough, no_link]},
         {imboy_policy, [passthrough, no_link]},
         {elib_async, [non_strict, no_link]},
-        {billing_meter, [non_strict, no_link]}
+        {billing_meter, [non_strict, no_link]},
+        {push_notification_logic, [non_strict, no_link]},
+        {msg_journal_c2c_delivery, [non_strict, no_link]}
     ],
     lists:foreach(fun({Mod, _}) -> _ = code:ensure_loaded(Mod) end, Mods),
     lists:foreach(fun({Mod, Opts}) -> meck:new(Mod, Opts) end, Mods),
@@ -164,7 +179,9 @@ with_mocks(Fun) ->
                 lease_result,
                 append_result,
                 captured_context,
-                captured_clear
+                captured_clear,
+                run_async,
+                captured_push
             ]
         )
     end.
@@ -177,7 +194,9 @@ put_defaults() ->
     put(lease_result, {ok, {#{proof => #{}}, <<0:256>>}, proof()}),
     put(append_result, {ok, new, partition(), 105}),
     put(captured_context, undefined),
-    put(captured_clear, 0).
+    put(captured_clear, 0),
+    put(run_async, false),
+    put(captured_push, undefined).
 
 expect_all() ->
     meck:expect(organization_direct_conversation_repo, pair_organization, fun(_, _, _) ->
@@ -206,8 +225,18 @@ expect_all() ->
         get(append_result)
     end),
     meck:expect(imboy_policy, e2ee_disabled, fun() -> get(e2ee_disabled) end),
-    meck:expect(elib_async, async, fun(_) -> ok end),
-    meck:expect(billing_meter, meter, fun(_, _) -> ok end).
+    meck:expect(elib_async, async, fun(Fun) ->
+        case get(run_async) of
+            true -> Fun();
+            _ -> ok
+        end
+    end),
+    meck:expect(billing_meter, meter, fun(_, _) -> ok end),
+    meck:expect(push_notification_logic, maybe_push_for_c2c, fun(From, To, Type, Payload) ->
+        put(captured_push, {From, To, Type, Payload}),
+        ok
+    end),
+    meck:expect(msg_journal_c2c_delivery, after_append, fun(_, _, _) -> ok end).
 
 mapping() ->
     #{
