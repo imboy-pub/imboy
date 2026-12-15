@@ -1001,6 +1001,10 @@ paths:
     $ref: './paths/api/v1/organization/invitation-reject.yaml'
   /api/v1/organizations/{organization_id}/invitations/{invitation_id}/revoke:
     $ref: './paths/api/v1/organization/invitation-revoke.yaml'
+  /api/v1/organizations/{organization_id}/announcements:
+    $ref: './paths/api/v1/organization/announcements.yaml'
+  /api/v1/organizations/{organization_id}/announcements/{message_id}:
+    $ref: './paths/api/v1/organization/announcement.yaml'
   /api/v1/organizations/{organization_id}/departments:
     $ref: './paths/api/v1/organization/departments.yaml'
   /api/v1/organizations/{organization_id}/departments/{department_id}:

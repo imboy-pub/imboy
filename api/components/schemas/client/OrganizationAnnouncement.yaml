@@ -1,0 +1,15 @@
+type: object
+required: [message_id, announcement_id, title, body, url, important, sender_display_name, delivered_at, read]
+properties:
+  message_id:
+    type: string
+    pattern: '^[1-9][0-9]{0,18}$'
+    description: 组织公告消息 TSID 的十进制字符串。
+  announcement_id: {type: string}
+  title: {type: string}
+  body: {type: string}
+  url: {type: string, format: uri}
+  important: {type: boolean}
+  sender_display_name: {type: string}
+  delivered_at: {type: string, format: date-time}
+  read: {type: boolean}
