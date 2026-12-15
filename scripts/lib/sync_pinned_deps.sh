@@ -112,6 +112,8 @@ remove_stale() {
 parse_pins
 find_stale
 if [ "${#stale[@]}" -eq 0 ] && [ "${#pending[@]}" -eq 0 ]; then
+  # 名单里的依赖都已回到 pin（可能经别的途径拉回）：抹掉名单。--check 不动任何文件。
+  [ "$check" -eq 1 ] || rm -f -- "$pending_file"
   echo "PIN_SYNC=OK checked=$ok"
   exit 0
 fi

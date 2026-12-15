@@ -604,9 +604,7 @@ fi
         self.new = {}
 
     def git(self, *args, cwd=None):
-        env = dict(
-            os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull
-        )
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         return subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
             cwd=cwd or self.root,
@@ -645,14 +643,8 @@ fi
         (self.root / "include/deps.mk").write_text("".join(f"{line}\n" for line in lines))
 
     def run_sync(self, *args, fail_first=0, env=None):
-        env = dict(
-            os.environ,
-            PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-            STUB_LOG=str(self.log),
-            STUB_COUNT=str(self.count),
-            FAIL_FIRST=str(fail_first),
-            **(env or {}),
-        )
+        stub = {"STUB_LOG": str(self.log), "STUB_COUNT": str(self.count), "FAIL_FIRST": str(fail_first)}
+        env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", **stub, **(env or {}))
         return subprocess.run(
             ["bash", str(self.script), *args],
             cwd=self.root,
@@ -737,6 +729,18 @@ fi
         result = self.run_sync("--check")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
+
+    def test_pending_list_is_cleared_once_back_at_pin_by_another_route(self):
+        url, _old = self.stale_alpha()
+        self.assertEqual(self.run_sync(fail_first=99).returncode, 1)
+        # 名单里的依赖已被别的途径拉回（生产上 hex_core 是手工按依赖目标拉的）。
+        self.git("clone", "-q", "-n", url, "deps/alpha")
+        self.git("checkout", "-q", self.new["alpha"], cwd=self.root / "deps/alpha")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
+        self.assertEqual(self.makes(), 10)
+        self.assertFalse((self.root / ".erlang.mk/pin-sync.pending").exists())
 
     def test_dep_fetch_deps_does_not_cover_is_fetched_by_its_make_target(self):
         # erlang.mk 的隐式依赖（hex_core）：fetch-deps 不会主动拉，按依赖目标才拉得到。
