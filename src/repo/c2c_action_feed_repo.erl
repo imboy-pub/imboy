@@ -30,12 +30,12 @@ page_tx(Conn, Account, After, Limit) ->
         end,
     {ok, Actions, Next, length(Rows) > Limit}.
 
-action_message(#{<<"history_action">> := <<"edit">>, <<"conv_seq">> := Seq} = Row)
-    when is_integer(Seq), Seq > 0
+action_message(#{<<"history_action">> := <<"edit">>, <<"conv_seq">> := Seq} = Row) when
+    is_integer(Seq), Seq > 0
 ->
     maps:remove(<<"action_seq">>, Row);
-action_message(#{<<"history_action">> := <<"revoke">>, <<"conv_seq">> := Seq} = Row)
-    when is_integer(Seq), Seq > 0
+action_message(#{<<"history_action">> := <<"revoke">>, <<"conv_seq">> := Seq} = Row) when
+    is_integer(Seq), Seq > 0
 ->
     maps:remove(<<"action_seq">>, Row);
 action_message(_Row) ->
@@ -69,13 +69,15 @@ target_sql() ->
         "WHERE chat_type='c2c' AND msg_id=a.original_msg_id "
         "AND conv_key='c2c:' || least(a.actor_uid,a.peer_uid)::text || ':' || greatest(a.actor_uid,a.peer_uid)::text "
         "AND from_id=a.actor_uid AND to_id=a.peer_uid AND conv_seq>0 "
+        "AND conversation_kind IS NULL "
         "UNION ALL SELECT msg_id,'c2c',conv_seq,msg_type,from_id,to_id,e2ee,sender_did,"
         "payload,created_at,server_ts,accepted_at,expire_at,1 FROM public.msg_c2c "
         "WHERE msg_id=a.original_msg_id AND from_id=a.actor_uid AND to_id=a.peer_uid AND conv_seq>0 "
+        "AND conversation_kind IS NULL "
         "UNION ALL SELECT msg_id,'c2c',conv_seq,msg_type,from_id,to_id,e2ee,sender_did,"
         "payload::text,created_at,server_ts,accepted_at,expire_at,2 FROM public.msg_store_staging "
         "WHERE type='c2c' AND msg_id=a.original_msg_id AND from_id=a.actor_uid AND to_id=a.peer_uid "
-        "AND conv_seq>0 AND processed_at IS NULL"
+        "AND conv_seq>0 AND processed_at IS NULL AND conversation_kind IS NULL"
     >>.
 
 query(Conn, Sql, Params) ->

@@ -1093,7 +1093,7 @@ batch_conflict_stops_before_loading_sources_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(789, 123) -> {true, false} end}
+                {'check_relationship', 2, fun(_ToId, _FromUid) -> {true, false} end}
             ]},
             {msg_forward_repo, [
                 {'bind_batch', 5, fun(_, _, _, _, _) -> {error, forward_request_conflict} end},
@@ -1109,6 +1109,36 @@ batch_conflict_stops_before_loading_sources_test_() ->
                 msg_forward_logic:forward(
                     [<<"changed">>], 123, 789, <<"c2c">>, <<"batch-retry-token">>
                 )
+            )
+        end
+    ).
+
+organization_direct_message_is_not_forwardable_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_c2c_ds, [
+                {'find_msg_by_id', 1, fun(<<"org-msg">>) ->
+                    {ok, #{
+                        <<"from_id">> => 123,
+                        <<"to_id">> => 456,
+                        <<"msg_type">> => <<"text">>,
+                        <<"payload">> => <<"{\"text\":\"secret\"}">>,
+                        <<"conversation_kind">> => <<"organization_direct">>,
+                        <<"conversation_id">> => 777
+                    }}
+                end}
+            ]},
+            {friend_ds, [
+                {'check_relationship', 2, fun(_ToId, _FromUid) -> {true, false} end}
+            ]},
+            {msg_c2c_logic, [
+                {'c2c', 3, fun(_, _, _) -> error(org_message_forwarded) end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch(
+                {error, {permission_denied, _}},
+                msg_forward_logic:forward([<<"org-msg">>], 123, 789, <<"c2c">>)
             )
         end
     ).

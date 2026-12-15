@@ -57,7 +57,8 @@ find_msg_by_id(MsgId) ->
     %% msg_type/e2ee 供转发链路复制原消息的渲染类型与加密标记：
     %% 只取 payload 的旧列集合会让转发方无从判断「这条能不能原样复刻」。
     Sql = <<
-        "SELECT from_id, to_id, created_at, server_ts, accepted_at, expire_at, msg_type, payload, e2ee "
+        "SELECT from_id, to_id, created_at, server_ts, accepted_at, expire_at, msg_type, payload, e2ee, "
+        "conversation_kind, conversation_id "
         "FROM ",
         Tb/binary,
         " WHERE msg_id = $1 LIMIT 1"

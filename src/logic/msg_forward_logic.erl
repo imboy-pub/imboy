@@ -253,6 +253,14 @@ get_original_message(MsgId) ->
 %% @doc 验证转发权限
 -spec validate_forward_permission(map(), binary(), integer()) -> ok | {error, term()}.
 validate_forward_permission(Msg, MsgId, CurrentUid) ->
+    case maps:get(<<"conversation_kind">>, Msg, null) of
+        null ->
+            validate_forward_permission_personal(Msg, MsgId, CurrentUid);
+        _ ->
+            {error, {permission_denied, <<"企业单聊消息不可转发"/utf8>>}}
+    end.
+
+validate_forward_permission_personal(Msg, MsgId, CurrentUid) ->
     % 检查用户是否是消息的发送者或接收者
     FromId = maps:get(<<"from_id">>, Msg, undefined),
     ToId = maps:get(<<"to_id">>, Msg, undefined),
