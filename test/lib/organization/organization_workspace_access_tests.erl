@@ -234,3 +234,96 @@ ensure_org_manager_for_ws_test_() ->
             )
         end}
     ].
+
+%% ===================================================================
+%% OPEN-02：ensure_org_member/2（Organization active 成员读取入口）
+%% ===================================================================
+
+ensure_org_member_test_() ->
+    [
+        {"active member (role=member) passes", fun() ->
+            with_member_repo(
+                {'find_active', 3, fun(?ORG_ID, ?ORG_MEMBER, <<"user_id">>) ->
+                    {ok, #{<<"user_id">> => ?ORG_MEMBER}}
+                end},
+                fun() ->
+                    ?assertEqual(
+                        ok,
+                        organization_workspace_access:ensure_org_member(?ORG_ID, ?ORG_MEMBER)
+                    )
+                end
+            )
+        end},
+        {"active owner passes (any active role)", fun() ->
+            with_member_repo(
+                {'find_active', 3, fun(?ORG_ID, ?ORG_OWNER, <<"user_id">>) ->
+                    {ok, #{<<"user_id">> => ?ORG_OWNER}}
+                end},
+                fun() ->
+                    ?assertEqual(
+                        ok,
+                        organization_workspace_access:ensure_org_member(?ORG_ID, ?ORG_OWNER)
+                    )
+                end
+            )
+        end},
+        {"active admin passes (any active role)", fun() ->
+            with_member_repo(
+                {'find_active', 3, fun(?ORG_ID, ?ORG_ADMIN, <<"user_id">>) ->
+                    {ok, #{<<"user_id">> => ?ORG_ADMIN}}
+                end},
+                fun() ->
+                    ?assertEqual(
+                        ok,
+                        organization_workspace_access:ensure_org_member(?ORG_ID, ?ORG_ADMIN)
+                    )
+                end
+            )
+        end},
+        {"non member (find_active not_found) rejected 403", fun() ->
+            with_member_repo(
+                {'find_active', 3, fun(?ORG_ID, ?OUTSIDER, <<"user_id">>) ->
+                    {error, not_found}
+                end},
+                fun() ->
+                    ?assertMatch(
+                        {error, {403, _}},
+                        organization_workspace_access:ensure_org_member(?ORG_ID, ?OUTSIDER)
+                    )
+                end
+            )
+        end},
+        {"db error fail-closed 503", fun() ->
+            with_member_repo(
+                {'find_active', 3, fun(_Org, _Uid, <<"user_id">>) -> {error, timeout} end},
+                fun() ->
+                    ?assertMatch(
+                        {error, {503, _}},
+                        organization_workspace_access:ensure_org_member(?ORG_ID, ?ORG_MEMBER)
+                    )
+                end
+            )
+        end},
+        {"non-integer user/org id rejected 403 without db access", fun() ->
+            with_member_repo(
+                {'find_active', 3, fun(_Org, _Uid, <<"user_id">>) ->
+                    {ok, #{<<"user_id">> => ?ORG_MEMBER}}
+                end},
+                fun() ->
+                    ?assertMatch(
+                        {error, {403, _}},
+                        organization_workspace_access:ensure_org_member(?ORG_ID, undefined)
+                    ),
+                    ?assertMatch(
+                        {error, {403, _}},
+                        organization_workspace_access:ensure_org_member(?ORG_ID, not_an_id)
+                    ),
+                    ?assertMatch(
+                        {error, {403, _}},
+                        organization_workspace_access:ensure_org_member(undefined, ?ORG_MEMBER)
+                    ),
+                    ?assertEqual(0, meck:num_calls(organization_member_repo, find_active, 3))
+                end
+            )
+        end}
+    ].
