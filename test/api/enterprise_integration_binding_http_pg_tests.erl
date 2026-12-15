@@ -17,9 +17,63 @@ binding_http_test_() ->
                 ?_test(lifecycle(State)),
                 ?_test(disable_revokes_source_grants(State)),
                 ?_test(source_topology(State)),
-                ?_test(directory_sources(State))
+                ?_test(directory_sources(State)),
+                ?_test(announcement_targets(State))
             ]
         end}}.
+
+announcement_targets(#{conn := C} = S) ->
+    {System, _, _} = system(C, <<"t08-announcement-config">>),
+    Org = intbe02_http_support:fixture(org_a, S),
+    ok = intbe02_http_support:sql_exec(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id,external_organization_id,organization_id,enabled)"
+            " VALUES($1,'t08-announcement-org',$2,true)"
+        >>,
+        [System, Org]
+    ),
+    Path = iolist_to_binary([
+        "/api/adm/enterprise/integration/systems/",
+        integer_to_binary(System),
+        "/organizations/",
+        integer_to_binary(Org),
+        "/announcement-targets"
+    ]),
+    Admin = admin_headers(C),
+    ?assertNotEqual(0, admin_code(S, <<"GET">>, Path, <<>>, #{})),
+    #{
+        <<"code">> := 0,
+        <<"payload">> := #{<<"configuration_version">> := Version, <<"targets">> := []}
+    } =
+        admin_response(S, <<"GET">>, Path, <<>>, Admin),
+    Replace = #{
+        <<"expected_version">> => Version,
+        <<"targets">> => [#{<<"type">> => <<"organization">>, <<"id">> => integer_to_binary(Org)}]
+    },
+    ?assertNotEqual(0, admin_code(S, <<"POST">>, Path, Replace, #{})),
+    NextVersion = Version + 1,
+    ?assertMatch(
+        #{
+            <<"code">> := 0,
+            <<"payload">> := #{
+                <<"configuration_version">> := NextVersion,
+                <<"targets">> := [#{<<"id">> := Org, <<"available">> := true}]
+            }
+        },
+        admin_response(S, <<"POST">>, Path, Replace, Admin)
+    ),
+    ?assertMatch(
+        #{<<"code">> := 409, <<"msg">> := <<"version_conflict">>},
+        admin_response(S, <<"POST">>, Path, Replace, Admin)
+    ),
+    Clear = #{<<"expected_version">> => NextVersion, <<"targets">> => []},
+    ?assertEqual(0, admin_code(S, <<"POST">>, Path, Clear, Admin)),
+    ?assertMatch(
+        #{<<"code">> := 0, <<"payload">> := #{<<"targets">> := []}},
+        admin_response(S, <<"GET">>, Path, <<>>, Admin)
+    ).
 
 teardown(State) ->
     try

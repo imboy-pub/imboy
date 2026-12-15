@@ -2245,6 +2245,8 @@ enterprise_integration_governance_routes() ->
         %% GI-03 详情（GET，含密钥元数据数组——无 secret）
         {"/api/adm/enterprise/integration/systems/:system_id", adm_enterprise_integration_handler,
             #{action => system_detail}},
+        {"/api/adm/enterprise/integration/systems/:system_id/organizations/:organization_id/announcement-targets",
+            adm_enterprise_integration_handler, #{action => announcement_targets}},
         %% GI-04 生命周期迁移（POST，CAS expected_version）
         {"/api/adm/enterprise/integration/systems/:system_id/status",
             adm_enterprise_integration_handler, #{action => system_status}},

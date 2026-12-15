@@ -205,10 +205,9 @@ update_display_name_cas_tx(_Conn, _Id, _ExpectedVersion, _DisplayName) ->
 bump_configuration_version_tx(Conn, Id) when is_integer(Id) ->
     Sql =
         <<"UPDATE ", (tablename())/binary,
-            " SET configuration_version = configuration_version + 1, updated_at=$2"
+            " SET configuration_version = configuration_version + 1, updated_at=clock_timestamp()"
             " WHERE id = $1 RETURNING configuration_version">>,
-    Now = elib_dt:now(),
-    case elib_pg:query(Conn, Sql, [Now, Id]) of
+    case elib_pg:query(Conn, Sql, [Id]) of
         {ok, [#{<<"configuration_version">> := NewV}]} -> {ok, NewV};
         {ok, []} -> {error, not_found};
         {error, Reason} -> {error, Reason}
