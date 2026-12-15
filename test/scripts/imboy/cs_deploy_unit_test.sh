@@ -9,7 +9,7 @@
 #   A03 步骤序列精确等于合同 S7 且各恰一次；Backend 复用 deploy_api 零第二套蓝绿
 #   A04 五个故障点回滚 oracle + 首次安装失败无残余（fake 文件系统断言 symlink 指向）
 #   A05 verbose 输出脱敏断言（cookie/证书私钥零出现，仅脱敏占位）
-#   A06 all -l backend 恰一次且顺序 api→admin→cs；既有组件行为不回归
+#   A06 all -l backend 恰一次且顺序 api→admin→cs→web；既有组件行为不回归
 #   A07 cs-widget 网关模板合同（Seat 嵌入；seat SSE 正则 ↔ imboy_router
 #       真实路由表逐段对照，REVIEW-2 P1 防再漂移闭环）
 #   A08 preflight IMBOY_BASE_URL ↔ API_DOMAIN 比对检查（正例/
@@ -43,6 +43,8 @@ trap cleanup EXIT
 # ---------- 复制被测脚本 + 蓝绿桩 ----------
 cp scripts/imboy-deploy.sh "$TEST_SCRIPTS/imboy-deploy.sh"
 cp scripts/lib/cs_deploy.sh "$TEST_SCRIPTS/lib/cs_deploy.sh"
+# all 现在包含 web；脚本会 source web_deploy.sh 并执行本地构建与独立发布。
+cp scripts/lib/web_deploy.sh "$TEST_SCRIPTS/lib/web_deploy.sh"
 # 1b2ca499 起 imboy-deploy.sh 对 api/cs/all 惰性 source 生产配置键预检库，
 # harness 必须同步携带（否则 source 失败，事务在构建前即死）。
 cp scripts/lib/check_prod_config.sh "$TEST_SCRIPTS/lib/check_prod_config.sh"
@@ -73,12 +75,19 @@ setup_fake_fs() {
   mkdir -p "$FAKE_ROOT/www/wwwroot/cs.imboy.test/releases/old-release" \
            "$FAKE_ROOT/www/wwwroot/admin.imboy.test" \
            "$FAKE_ROOT/admin-src" \
+           "$FAKE_ROOT/web-src/lib/config" "$FAKE_ROOT/web-src/web" "$FAKE_ROOT/web-src/.dart_tool" \
            "$FAKE_ROOT/etc/nginx" "$FAKE_ROOT/etc/ssl" "$FAKE_ROOT/tmp"
   printf 'marker' >"$FAKE_ROOT/www/wwwroot/cs.imboy.test/.imboy-cs-root"
   printf 'old-loader' >"$FAKE_ROOT/www/wwwroot/cs.imboy.test/releases/old-release/loader.js"
   printf '{"scripts":{"build":"bun run build"}}' >"$FAKE_ROOT/www/wwwroot/admin.imboy.test/package.json"
   printf 'admin-marker' >"$FAKE_ROOT/www/wwwroot/admin.imboy.test/.imboy-admin-root"
   printf '%s\n' '{"scripts":{"build:widget":"vite build --mode widget"}}' >"$FAKE_ROOT/admin-src/package.json"
+  printf 'name: web\n' >"$FAKE_ROOT/web-src/pubspec.yaml"
+  printf 'void main() {}\n' >"$FAKE_ROOT/web-src/lib/main.dart"
+  printf '<html></html>\n' >"$FAKE_ROOT/web-src/web/index.html"
+  printf '{}\n' >"$FAKE_ROOT/web-src/.dart_tool/package_config.json"
+  printf "const _publicApiRoot = String.fromEnvironment('WEB_API_BASE_URL');\n" \
+    >"$FAKE_ROOT/web-src/lib/config/env_factory_web.dart"
   printf 'api-upstream-9800\nserver 127.0.0.1:9800;\n' >"$FAKE_ROOT/etc/nginx/api.imboy.test.conf"
   printf 'prodadm-upstream-9800\n' >"$FAKE_ROOT/etc/nginx/prodadm.imboy.test.conf"
   printf -- '-----BEGIN CERTIFICATE-----\nfake-fullchain-body\n' >"$FAKE_ROOT/etc/ssl/cs.imboy.test.fullchain.pem"
@@ -116,7 +125,14 @@ CS_NGINX_CONF=/etc/nginx/cs.imboy.test.conf
 CS_CERT_FULLCHAIN=/etc/ssl/cs.imboy.test.fullchain.pem
 CS_CERT_KEY=/etc/ssl/cs.imboy.test.key.pem
 CS_SMOKE_SHOP_ORIGIN=https://shop.imboy.test
+WEB_DOMAIN=web.imboy.test
+DEPLOY_TSID_DC_ID=1
+DEPLOY_TSID_DC_BITS=3
+DEPLOY_TSID_BLUE_NODE_ID=1
+DEPLOY_TSID_GREEN_NODE_ID=2
 EOF
+  # web_validate 要求 WEB_BUILD_DIR 为绝对路径（相对路径不会被接受）。
+  printf 'WEB_BUILD_DIR=%s\n' "$FAKE_ROOT/web-src" >>"$ENV_FILE"
 }
 
 # 覆盖/追加一个配置项：值一律单引号包裹，防止 source 时执行 $( )/反引号
@@ -312,6 +328,20 @@ case "$cmd" in
   *"imboy-config-key-guard.escript"*)
     # 守卫清理远端临时 escript 的 ssh 调用：静默成功。
     exit 0 ;;
+  "bash -s -- "*" prepare -")
+    # web_deploy 的远端 prepare：返回旧 current（首次为 -）。
+    log_event WEB_PREPARE
+    printf '%s\n' -
+    exit 0 ;;
+  "bash -s -- "*" activate "*)
+    log_event WEB_ACTIVATE
+    exit 0 ;;
+  "bash -s -- "*" rollback "*)
+    log_event WEB_ROLLBACK
+    exit 0 ;;
+  "bash -s -- "*" unlock "*)
+    log_event WEB_UNLOCK
+    exit 0 ;;
   *)
     log_event "SSH_OTHER:$(printf '%s' "$cmd" | cut -c1-40)"
     exit 0 ;;
@@ -384,9 +414,19 @@ chmod +x "$MOCK_BIN/rsync"
 
 cat >"$MOCK_BIN/git" <<'MOCK'
 #!/usr/bin/env bash
+dir=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-C" ] && dir="$a"
+  prev="$a"
+done
 case " $* " in
   *" rev-parse HEAD "*) printf '%s\n' "$TEST_SOURCE_HEAD" ;;
-  *" status --porcelain "*) [ "${MOCK_GIT_DIRTY:-0}" = 1 ] && printf ' M src/widget-demo.ts\n' ;;
+  *" status --porcelain "*)
+    if [ "${MOCK_GIT_DIRTY:-0}" = 1 ] && [[ "$dir" == */admin-src ]]; then
+      printf ' M src/widget-demo.ts\n'
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 MOCK
@@ -422,6 +462,41 @@ esac
 exit 0
 MOCK
 chmod +x "$MOCK_BIN/bun"
+
+cat >"$MOCK_BIN/flutter" <<'MOCK'
+#!/usr/bin/env bash
+# fake flutter：web_deploy 只调用 `flutter build web ... --output DIR`。
+log_event() { printf '%s\n' "$1" >>"$MOCK_LOG"; }
+out=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--output" ] && out="$a"
+  prev="$a"
+done
+mkdir -p "$out"
+printf '<html>web-ok</html>\n' >"$out/index.html"
+printf 'console.log(1);\n' >"$out/main.dart.js"
+log_event FLUTTER_BUILD
+exit 0
+MOCK
+chmod +x "$MOCK_BIN/flutter"
+
+cat >"$MOCK_BIN/curl" <<'MOCK'
+#!/usr/bin/env bash
+# web_deploy 的本地 smoke curl：按 __web_release.json 的 release 读 fake 远端已 rsync 的产物。
+url=""
+for a in "$@"; do
+  case "$a" in http://*|https://*) url="$a" ;; esac
+done
+case "$url" in
+  *"/__web_release.json?release="*)
+    rel="${url##*release=}"
+    cat "$FAKE_ROOT/www/wwwroot/web.imboy.test/releases/$rel/__web_release.json" ;;
+  *"/main.dart.js?release="*) exit 0 ;;
+  *) exit 0 ;;
+esac
+MOCK
+chmod +x "$MOCK_BIN/curl"
 
 # ---------- 断言助手 ----------
 PASS=0
@@ -944,7 +1019,7 @@ else
 fi
 
 # =============================================================================
-echo "== A06. all -l：backend 恰一次、顺序 api→admin→cs；既有组件不回归 =="
+echo "== A06. all -l：backend 恰一次、顺序 api→admin→cs→web；既有组件不回归 =="
 setup_fake_fs upgrade; write_env
 run_component all -l --env-file "$ENV_FILE"
 rc=$?
@@ -952,17 +1027,42 @@ if [ "$rc" -ne 0 ]; then bad "all -l 应成功" "$(tail -5 "$OUT")"; fi
 assert_event_count "all -l 蓝绿恰一次（backend 不重复部署）" BLUEGREEN 1
 assert_event_count "all -l admin 构建恰一次" BUN_BUILD_ADMIN 1
 assert_event_count "all -l widget 构建恰一次" BUN_BUILD_WIDGET 1
+assert_event_count "all -l web 构建恰一次" FLUTTER_BUILD 1
+assert_event_count "all -l web 激活恰一次" WEB_ACTIVATE 1
 assert_event_count "all -l 统一 readiness 恰一次" READINESS 1
 assert_steps_equal_contract "all -l 中 cs 段步骤序列完整"
 bg_line="$(grep -an '^BLUEGREEN' "$MOCK_LOG" | head -1 | cut -d: -f1)"
 admin_line="$(grep -an '^BUN_BUILD_ADMIN' "$MOCK_LOG" | head -1 | cut -d: -f1)"
 widget_line="$(grep -an '^BUN_BUILD_WIDGET' "$MOCK_LOG" | head -1 | cut -d: -f1)"
 swap_line="$(grep -an '^SWAP_SYMLINK' "$MOCK_LOG" | head -1 | cut -d: -f1)"
+web_line="$(grep -an '^FLUTTER_BUILD' "$MOCK_LOG" | head -1 | cut -d: -f1)"
+readiness_line="$(grep -an '^READINESS' "$MOCK_LOG" | head -1 | cut -d: -f1)"
 if [ -n "$bg_line" ] && [ -n "$admin_line" ] && [ -n "$widget_line" ] && [ -n "$swap_line" ] \
-   && [ "$bg_line" -lt "$admin_line" ] && [ "$admin_line" -lt "$widget_line" ] && [ "$widget_line" -lt "$swap_line" ]; then
-  ok "all -l 总顺序 = api → admin → cs artifact/gateway"
+   && [ -n "$web_line" ] && [ -n "$readiness_line" ] \
+   && [ "$bg_line" -lt "$admin_line" ] && [ "$admin_line" -lt "$widget_line" ] \
+   && [ "$widget_line" -lt "$swap_line" ] && [ "$swap_line" -lt "$web_line" ] \
+   && [ "$web_line" -lt "$readiness_line" ]; then
+  ok "all -l 总顺序 = api → admin → cs artifact/gateway → web → readiness"
 else
-  bad "all -l 总顺序错误" "bg=$bg_line admin=$admin_line widget=$widget_line swap=$swap_line"
+  bad "all -l 总顺序错误" "bg=$bg_line admin=$admin_line widget=$widget_line swap=$swap_line web=$web_line readiness=$readiness_line"
+fi
+# all 现在包含 web（本地 Flutter 构建）：不带 -l 必须在任何远端调用之前拒绝。
+setup_fake_fs upgrade; write_env
+run_component all --env-file "$ENV_FILE"
+rc=$?
+if [ "$rc" -ne 0 ] && grep -q "必须使用 -l" "$OUT" && [ ! -s "$SSH_CALLS" ]; then
+  ok "all 缺少 -l 时在任何远端调用前拒绝"
+else
+  bad "all 缺少 -l 未按预期拒绝" "rc=$rc ssh=$(cat "$SSH_CALLS" 2>/dev/null || echo 0) $(tail -2 "$OUT")"
+fi
+# 回归：web 组件单独发布仍可用。
+setup_fake_fs upgrade; write_env
+run_component web -l --env-file "$ENV_FILE"
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$(event_count FLUTTER_BUILD)" = 1 ] && [ "$(event_count WEB_ACTIVATE)" = 1 ]; then
+  ok "回归: web -l 单独发布成功"
+else
+  bad "回归: web -l" "rc=$rc flutter=$(event_count FLUTTER_BUILD) activate=$(event_count WEB_ACTIVATE) $(tail -3 "$OUT")"
 fi
 
 # 既有组件回归：api -v -l / admin 单独运行

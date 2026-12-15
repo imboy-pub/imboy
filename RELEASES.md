@@ -68,8 +68,9 @@ docker compose --env-file .env --profile prod -f ../docker-compose.yml logs -f p
 
 ```bash
 # 统一入口（HTTP 持续可用，旧 WebSocket 在迁移前短暂重连）
-# 组件：all / api / admin / cs / migrate / rollback
-bash scripts/imboy-deploy.sh all
+# 组件：all / api / admin / cs / web / migrate / rollback
+# all 等价于 api + admin + cs + web 四样（后端恰一次，迁移在 api 内；需 -l）
+bash scripts/imboy-deploy.sh all -l
 ```
 
 用法、环境变量与迁移时序详见 [scripts/README.md](./scripts/README.md)。

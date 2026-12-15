@@ -6,10 +6,11 @@
 #   bash scripts/imboy-deploy.sh <component> [-v] [-l] [--env-file PATH]
 #
 # Component:
-#   all       全量部署：api（内含 migrate）→ admin → cs
+#   all       全量部署（需 -l）：api（内含 migrate）→ admin → cs → web
 #   api       部署 Erlang 后端（首次边界迁移可能进入维护窗口）
 #   admin     仅部署 React 管理后台（本地构建 + 上传）
 #   cs        部署托管客服 Widget 网关（构建/暂存 → 复用 api 蓝绿 → 原子激活 → smoke）
+#   web       仅部署 Flutter Web 独立站点（本地构建，需 -l）
 #   migrate   仅在另一蓝绿节点已停止后执行数据库迁移
 #   rollback  回滚：将 Nginx 切回旧节点端口
 #
@@ -20,7 +21,7 @@
 #
 # 示例 / Examples:
 #
-#   bash scripts/imboy-deploy.sh all
+#   bash scripts/imboy-deploy.sh all -l
 #   bash scripts/imboy-deploy.sh api -v -l
 #   bash scripts/imboy-deploy.sh api -v -l --env-file ~/.config/imboy/acme.env
 #   bash scripts/imboy-deploy.sh admin
@@ -41,6 +42,7 @@ API_PHASE_NAME="本地配置预检"
 
 usage() {
   echo "用法: bash scripts/imboy-deploy.sh <all|api|admin|cs|web|migrate|rollback> [-v|--verbose] [-l|--local] [--env-file PATH]"
+  echo "      bash scripts/imboy-deploy.sh all -l                    # 全量：api + admin + cs + web（后端恰一次）"
   echo "      bash scripts/imboy-deploy.sh migrate --offline [-v] [-l] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH] [--c2g-backfill]"
   echo "      bash scripts/imboy-deploy.sh cs --skip-backend          # 仅发布 CS 面（后端不动）"
@@ -95,6 +97,13 @@ done
 if [[ "$COMPONENT" == cs || "$COMPONENT" == all || "$COMPONENT" == api ]]; then
   # shellcheck source=lib/cs_deploy.sh
   source "$SCRIPT_DIR/lib/cs_deploy.sh"
+fi
+
+# Web 组件部署 helper：web 独立发布；all 现在包含 web（api + admin + cs + web），
+# 都需要它。web 为本地 Flutter 构建，只支持 -l（见下方 all 的校验）。
+if [[ "$COMPONENT" == web || "$COMPONENT" == all ]]; then
+  # shellcheck source=lib/web_deploy.sh
+  source "$SCRIPT_DIR/lib/web_deploy.sh"
 fi
 
 # 生产配置键预检（api/cs/all 都级联 backend；admin 不碰后端不检查）。
@@ -343,6 +352,14 @@ fi
 if [[ "$COMPONENT" == cs || "$COMPONENT" == all ]]; then
   cs_validate_config
   cs_resolve_build_paths
+fi
+
+# ---------- Web 组件（all 包含 web）配置校验：在任何本地改动与 SSH 之前 ----------
+if [[ "$COMPONENT" == all ]]; then
+  [[ "$LOCAL_MODE" -eq 1 ]] \
+    || fail "all 包含 web 组件（本地 Flutter 构建），必须使用 -l/--local"
+  web_validate "$LOCAL_MODE" \
+    || fail "all 包含 web 组件：Web 配置/源码校验失败（检查 WEB_BUILD_DIR、WEB_DOMAIN 与 Flutter 工具链）"
 fi
 
 if [[ "$COMPONENT" == api || "$COMPONENT" == all ]]; then
@@ -797,8 +814,10 @@ case "$COMPONENT" in
   all)
     deploy_api
     deploy_admin
-    # all -l（合同 A06）：Backend 恰一次，总顺序 api → admin → cs artifact/gateway
+    # all -l（合同 A06）：Backend 恰一次，总顺序 api → admin → cs artifact/gateway → web。
+    # 等价于分别 api + admin + cs --skip-backend + web 四样；migrate 仍含在 api 内。
     deploy_cs skip-backend
+    web_deploy "$LOCAL_MODE"
     deploy_readiness
     echo
     ok "════ 全量部署完成 / Full deploy complete ════"

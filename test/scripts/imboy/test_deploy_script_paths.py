@@ -79,6 +79,29 @@ class DeploymentScriptPathTest(unittest.TestCase):
         check = lib.index("check_candidate_pg30_pretraffic() {\n")
         self.assertIn('[ "$C2G_BACKFILL" -eq 0 ] || backfill_candidate_c2g\n', lib[check:])
 
+    def test_all_covers_api_admin_cs_web_without_duplicate_backend_or_migrate(self):
+        # all 等价于分别 api + admin + cs + web 四样：后端恰一次，migrate 含在 api 内。
+        cli = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
+        match = re.search(r"\n  all\)\n(.*?)\n    ;;", cli, re.S)
+        self.assertIsNotNone(match, "all branch not found")
+        body = match.group(1)
+        calls = (
+            "deploy_api",
+            "deploy_admin",
+            "deploy_cs skip-backend",
+            'web_deploy "$LOCAL_MODE"',
+            "deploy_readiness",
+        )
+        positions = [body.index(call) for call in calls]
+        self.assertEqual(positions, sorted(positions), "all order drifted")
+        self.assertNotIn("deploy_migrate", body)
+        self.assertNotIn("deploy_cs with-backend", body)
+        # all 包含 web（本地 Flutter 构建）：不带 -l 在预检阶段拒绝。
+        self.assertIn(
+            '|| fail "all 包含 web 组件（本地 Flutter 构建），必须使用 -l/--local"', cli
+        )
+        self.assertIn('if [[ "$COMPONENT" == web || "$COMPONENT" == all ]]; then', cli)
+
 
 class BootConfigGuardTest(unittest.TestCase):
     """2026-12-14 alpha.86 停机回归：启动级配置缺口必须在停旧节点之前被拒绝。"""

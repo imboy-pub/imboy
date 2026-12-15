@@ -40,7 +40,7 @@ bash scripts/imboy-deploy.sh rollback
 
 | 模式 | 命令 | 说明 |
 |------|------|------|
-| **全量部署** | `bash scripts/imboy-deploy.sh all` | 编译→上传→重启→迁移→前端，一步到位 |
+| **全量部署** | `bash scripts/imboy-deploy.sh all -l` | api + admin + cs + web（后端恰一次，迁移在 api 内），一步到位 |
 | **增量部署** | `bash scripts/imboy-deploy.sh <组件>` | 按需只部署某个组件 |
 
 服务器地址、端口和 Key 写在默认的 `scripts/.env.deploy`，也可用 `--env-file PATH`
@@ -85,6 +85,10 @@ DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal     # Journal 数据目录（绝�
 ADMIN_BUILD_DIR=../imboy-admin-frontend            # 本地 admin 仓库路径（相对 imboy/scripts/）
 ADMIN_REMOTE_DIR=/www/wwwroot/prodadm.domain.com   # 服务器上静态文件目录
 ADMIN_DOMAIN=prodadm.domain.com                    # Admin 对外域名
+
+# ── Flutter Web ──────────────────────────────────────────
+WEB_BUILD_DIR=/path/to/imboyapp                    # 本地 Web 源码目录（绝对路径，需已安装 Flutter 依赖）
+WEB_DOMAIN=web.domain.com                          # Web 独立域名（省略默认 web.imboy.pub）
 
 # ── 数据库 ────────────────────────────────────────────────
 DB_CONTAINER=prod_imboy_pg18   # Docker 容器名
@@ -134,10 +138,13 @@ ssh -p $SERVER_PORT $SERVER_USER@$SERVER_HOST "echo ok"
 
 ### 全量部署
 
-按顺序执行：api 蓝绿部署 → 数据库迁移 → admin 前端上传。
+`all` 等价于依次执行 `api`、`admin`、`cs --skip-backend`、`web` 四个组件（后端只做一次蓝绿，
+数据库迁移包含在 `api` 内；`migrate` 不作为独立步骤重复执行）。顺序为
+api → admin → cs artifact/gateway → web → 统一 readiness。`all` 包含 web（本地 Flutter 构建），
+因此必须带 `-l`：
 
 ```bash
-bash scripts/imboy-deploy.sh all
+bash scripts/imboy-deploy.sh all -l
 ```
 
 ### 增量部署
@@ -151,6 +158,9 @@ bash scripts/imboy-deploy.sh api -v -l --env-file ~/.config/imboy/deploy/custome
 
 # 只部署 React 管理后台（本地 bun build → rsync 上传）
 bash scripts/imboy-deploy.sh admin
+
+# 只部署 Flutter Web 独立站点（本地构建，必须 -l）
+bash scripts/imboy-deploy.sh web -l
 
 # 只执行数据库迁移
 bash scripts/imboy-deploy.sh migrate
