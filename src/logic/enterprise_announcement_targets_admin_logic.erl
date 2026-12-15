@@ -2,7 +2,15 @@
 
 -moduledoc "公告目标配置的组织绑定与系统版本串行化。".
 
--export([get/2, get_tx/3, replace/4, replace_tx/5, lock_configuration_tx/4]).
+-export([get/2, get_tx/3, candidates/5, replace/4, replace_tx/5, lock_configuration_tx/4]).
+
+-spec candidates(pos_integer(), pos_integer(), group | channel, pos_integer(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+candidates(SystemId, OrgId, Type, Page, Size) ->
+    tx(fun(Conn) ->
+        _ = must(configuration_version_tx(Conn, SystemId, OrgId)),
+        enterprise_announcement_target_scope_repo:candidates_tx(Conn, OrgId, Type, Page, Size)
+    end).
 
 -spec get(pos_integer(), pos_integer()) -> {ok, map()} | {error, term()}.
 get(SystemId, OrgId) ->

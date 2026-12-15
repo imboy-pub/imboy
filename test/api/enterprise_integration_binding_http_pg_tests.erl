@@ -42,6 +42,14 @@ announcement_targets(#{conn := C} = S) ->
         "/announcement-targets"
     ]),
     Admin = admin_headers(C),
+    CandidatePath = <<Path/binary, "?candidate_type=group&page=1&size=10">>,
+    Candidate = intbe02_http_support:fixture(grp_human, S),
+    Foreign = intbe02_http_support:fixture(grp_b, S),
+    #{<<"code">> := 0, <<"payload">> := #{<<"items">> := Candidates}} =
+        admin_response(S, <<"GET">>, CandidatePath, <<>>, Admin),
+    ?assert(lists:any(fun(#{<<"id">> := Id}) -> Id =:= Candidate end, Candidates)),
+    ?assertNot(lists:any(fun(#{<<"id">> := Id}) -> Id =:= Foreign end, Candidates)),
+    ?assertNotEqual(0, admin_code(S, <<"GET">>, CandidatePath, <<>>, #{})),
     ?assertNotEqual(0, admin_code(S, <<"GET">>, Path, <<>>, #{})),
     #{
         <<"code">> := 0,
