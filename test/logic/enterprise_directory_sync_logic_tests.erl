@@ -443,9 +443,18 @@ machine_departure_reuses_cleanup_test() ->
             elib_pg,
             %% The Journal member revision is fenced before the removal; its
             %% guard has its own suite and is a no-op for this file's assertions.
-            msg_journal_organization_member_revision
+            msg_journal_organization_member_revision,
+            %% The post-removal direct-conversation audit runs on its own
+            %% SAVEPOINT; the stubbed connection has no clause for it and the
+            %% audit is not what this case asserts (F-B-02).
+            organization_direct_conversation_audit
         ],
         fun() ->
+            meck:expect(organization_direct_conversation_audit, record_tx, fun(
+                _, _, _, _, _, _, _, _, _
+            ) ->
+                {ok, 1}
+            end),
             meck:expect(msg_journal_organization_member_revision, prepare_change_tx, fun(
                 conn, _, _
             ) ->

@@ -56,9 +56,18 @@ human_governance_is_separate_test() ->
             %% A human removal now reserves the Journal departure first and
             %% fences the member revision; both have their own suites.
             workspace_journal_departure_repo,
-            msg_journal_organization_member_revision
+            msg_journal_organization_member_revision,
+            %% The post-removal direct-conversation audit runs on its own
+            %% SAVEPOINT; the stubbed connection has no clause for it and the
+            %% audit is not what this case asserts (F-B-02).
+            organization_direct_conversation_audit
         ],
         fun() ->
+            meck:expect(organization_direct_conversation_audit, record_tx, fun(
+                _, _, _, _, _, _, _, _, _
+            ) ->
+                {ok, 1}
+            end),
             meck:expect(elib_pg, with_tx, fun(Callback) ->
                 try
                     Callback(conn)
