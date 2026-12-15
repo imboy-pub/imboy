@@ -19,13 +19,11 @@ init([]) ->
     {ok, #{}}.
 
 handle_info(tick, State) ->
-    try
-        run_once()
+    try run_once() of
+        ok -> ok;
+        {error, _} -> report_tick_failure(storage)
     catch
-        Class:_ ->
-            logger:warning("organization announcement push worker tick failed", #{
-                failure_class => Class
-            })
+        Class:_ -> report_tick_failure(Class)
     end,
     schedule(),
     {noreply, State};
@@ -37,6 +35,11 @@ handle_call(_, _, State) ->
 
 handle_cast(_, State) ->
     {noreply, State}.
+
+report_tick_failure(Class) ->
+    logger:warning("organization announcement push worker tick failed", #{
+        failure_class => Class
+    }).
 
 schedule() ->
     erlang:send_after(?TICK_MS, self(), tick).
@@ -55,8 +58,10 @@ dispatch(Budget) ->
         {ok, none} ->
             ok;
         {ok, Row} ->
-            deliver(Row),
-            dispatch(Budget - 1);
+            case deliver(Row) of
+                ok -> dispatch(Budget - 1);
+                {error, _} = Error -> Error
+            end;
         {error, _} = Error ->
             Error
     end.
