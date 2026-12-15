@@ -60,10 +60,10 @@ delivery(#{conn := C, port := Port} = State) ->
         State, Source, Path, Params, <<"accepted-channel">>
     ),
     #{<<"msg_id">> := MessageId, <<"sender_kind">> := <<"system">>} = jsone:decode(Accepted),
-    #{<<"payload">> := Raw, <<"id">> := Row} = ?H:one(
+    #{<<"payload">> := Raw, <<"id">> := Row, <<"from_id">> := SystemAuthor} = ?H:one(
         C,
         <<
-            "SELECT id,payload FROM enterprise_channel_message"
+            "SELECT id,payload,from_id FROM enterprise_channel_message"
             " WHERE channel_id=$1 AND msg_id=$2"
         >>,
         [Channel, MessageId]
@@ -133,7 +133,8 @@ delivery(#{conn := C, port := Port} = State) ->
             [Channel]
         )
     ),
-    verify_sender_visibility(State, Channel, Reader, Row, DisplayName).
+    verify_sender_visibility(State, Channel, Reader, Row, DisplayName),
+    same_tick_channel_writes(State, Org, Channel, SystemAuthor, Reader).
 
 verify_sender_visibility(#{port := Port, conn := Conn} = State, Channel, Reader, Row, Name) ->
     Base = <<"/api/v1/channel/", (integer_to_binary(Channel))/binary>>,
@@ -166,6 +167,20 @@ verify_sender_visibility(#{port := Port, conn := Conn} = State, Channel, Reader,
         >>,
         [Ordinary, elib_uuid:gen_v7(), Row]
     ),
+    ?assertEqual(
+        {error, enterprise_channel_projection_conflict},
+        enterprise_channel_message_repo:project_tx(
+            Conn,
+            Ordinary,
+            Channel,
+            ?H:fixture(org_a, State),
+            Reader,
+            elib_uuid:gen_v7(),
+            <<"text">>,
+            Fake,
+            elib_dt:now()
+        )
+    ),
     OrdinaryDetail = <<Message/binary, "/", (integer_to_binary(Ordinary))/binary>>,
     OrdinaryItem = read_payload(Port, OrdinaryDetail, Headers),
     ?assertNot(maps:is_key(<<"system_sender_name">>, OrdinaryItem)),
@@ -176,6 +191,60 @@ verify_sender_visibility(#{port := Port, conn := Conn} = State, Channel, Reader,
     ById = maps:from_list([{maps:get(<<"id">>, Item), Item} || Item <- [First, Second]]),
     ?assertEqual(Name, maps:get(<<"system_sender_name">>, maps:get(Row, ById))),
     ?assertNot(maps:is_key(<<"system_sender_name">>, maps:get(Ordinary, ById))).
+
+same_tick_channel_writes(#{conn := Conn}, Org, Channel, System, Reader) ->
+    Wall = elib_tsid:wall_clock_ms() + 1000,
+    Parent = self(),
+    Writes = [
+        fun(C) ->
+            channel_message_repo:add(C, #{
+                channel_id => Channel, author_id => Reader, content => <<"ordinary same tick">>
+            })
+        end,
+        fun(C) ->
+            Payload = #{<<"text">> => <<"system same tick">>},
+            {ok, Id} = enterprise_channel_message_repo:insert_tx(
+                C, Channel, Org, System, elib_uuid:gen_v7(), <<"text">>, Payload
+            ),
+            ok = enterprise_channel_message_repo:project_pg_feed_tx(
+                C,
+                Id,
+                Channel,
+                System,
+                <<"Registered sender">>,
+                maps:get(<<"text">>, Payload),
+                #{type => <<"text">>, body => Payload}
+            ),
+            {ok, Id}
+        end
+    ],
+    Refs = [start_same_tick_write(Parent, Wall, Write) || Write <- Writes],
+    [Ordinary, Enterprise] = [receive_write(Ref) || Ref <- Refs],
+    ?assertNotEqual(Ordinary, Enterprise),
+    ?assertEqual([Wall, Wall], [elib_tsid:timestamp(Id) || Id <- [Ordinary, Enterprise]]),
+    ?assertEqual(
+        #{<<"total">> => 2},
+        ?H:one(
+            Conn,
+            <<"SELECT count(*) AS total FROM channel_message WHERE id=ANY($1::bigint[])">>,
+            [[Ordinary, Enterprise]]
+        )
+    ).
+
+start_same_tick_write(Parent, Wall, Write) ->
+    Ref = make_ref(),
+    spawn(fun() ->
+        put({elib_tsid, test_wall_ms}, Wall),
+        Parent ! {Ref, elib_pg:with_tx(Write)}
+    end),
+    Ref.
+
+receive_write(Ref) ->
+    receive
+        {Ref, {ok, Id}} -> Id;
+        {Ref, Error} -> error({channel_write_failed, Error})
+    after 15000 -> error(channel_write_timeout)
+    end.
 
 publish_ordinary(Reader, Channel, Fake) ->
     {ok, Published} = channel_logic:publish_message(
