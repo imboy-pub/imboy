@@ -4489,6 +4489,12 @@
         "static": false
       },
       {
+        "action": null,
+        "handler": "organization_direct_conversation_handler",
+        "path": "/api/v1/organizations/:organization_id/direct-conversations",
+        "static": false
+      },
+      {
         "action": "directory_departments",
         "handler": "organization_directory_handler",
         "path": "/api/v1/organizations/:organization_id/directory/departments",

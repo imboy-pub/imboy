@@ -1,0 +1,85 @@
+-module(organization_direct_conversation_repo).
+-moduledoc "PostgreSQL persistence for organization-scoped direct conversations.".
+
+-export([active_humans_tx/4, find_or_insert_tx/4]).
+
+-spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, boolean()} | {error, term()}.
+active_humans_tx(Conn, Org, First, Second) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<"SELECT id FROM public.organization WHERE id=$1 AND status='active' FOR SHARE">>,
+            [Org]
+        )
+    of
+        {ok, [_]} ->
+            lock_pair(Conn, Org, First, Second);
+        {ok, []} ->
+            {ok, false};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% Workspace membership is not required. A member whose every active
+%% workspace membership in this organization is the guest role is an
+%% external visitor and takes no part in a direct conversation.
+lock_pair(Conn, Org, First, Second) ->
+    Sql =
+        <<
+            "SELECT m.user_id FROM public.organization_member m"
+            " JOIN public.\"user\" u ON u.id=m.user_id"
+            " WHERE m.organization_id=$1 AND m.user_id IN ($2,$3)"
+            " AND m.status='active' AND u.status=1 AND u.account_type=0"
+            " AND NOT EXISTS ("
+            "SELECT 1 FROM public.workspace_member wm"
+            " JOIN public.workspace w ON w.id=wm.workspace_id"
+            " WHERE w.organization_id=m.organization_id AND wm.user_id=m.user_id"
+            " AND wm.status='active' HAVING bool_and(wm.role='guest'))"
+            " ORDER BY m.user_id FOR SHARE OF m,u"
+        >>,
+    case elib_pg:query(Conn, Sql, [Org, First, Second]) of
+        {ok, Rows} -> {ok, length(Rows) =:= 2};
+        {error, _} = Error -> Error
+    end.
+
+-spec find_or_insert_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, pos_integer()} | {error, term()}.
+find_or_insert_tx(Conn, Org, First, Second) ->
+    case fetch_id(Conn, Org, First, Second) of
+        {ok, undefined} -> insert(Conn, Org, First, Second);
+        Existing -> Existing
+    end.
+
+insert(Conn, Org, First, Second) ->
+    Id = elib_tsid:generate(organization_direct_conversation),
+    Sql =
+        <<
+            "INSERT INTO public.organization_direct_conversation(organization_id,user_id_low,user_id_high,id)"
+            " VALUES ($1,$2,$3,$4) ON CONFLICT (organization_id,user_id_low,user_id_high)"
+            " DO NOTHING RETURNING id"
+        >>,
+    case elib_pg:query(Conn, Sql, [Org, First, Second, Id]) of
+        {ok, [#{<<"id">> := Id}]} ->
+            {ok, Id};
+        {ok, []} ->
+            %% A competing committed insert is visible to the next statement.
+            case fetch_id(Conn, Org, First, Second) of
+                {ok, undefined} -> {error, missing_conflicting_conversation};
+                Found -> Found
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+fetch_id(Conn, Org, First, Second) ->
+    Sql =
+        <<
+            "SELECT id FROM public.organization_direct_conversation"
+            " WHERE organization_id=$1 AND user_id_low=$2 AND user_id_high=$3"
+        >>,
+    case elib_pg:query(Conn, Sql, [Org, First, Second]) of
+        {ok, [#{<<"id">> := Id}]} -> {ok, Id};
+        {ok, []} -> {ok, undefined};
+        {error, _} = Error -> Error
+    end.
