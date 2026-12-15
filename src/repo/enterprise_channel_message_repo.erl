@@ -57,7 +57,7 @@ project_pg_feed_tx(Conn, RowId, Channel, Author, Name, Content, #{type := Type, 
                 id => RowId,
                 channel_id => Channel,
                 author_id => Author,
-                author_name => Name,
+                author_name => feed_author_name(Name),
                 author_avatar => <<>>,
                 content => Content,
                 msg_type => Type,
@@ -78,6 +78,12 @@ project_pg_feed_tx(Conn, RowId, Channel, Author, Name, Content, #{type := Type, 
         {error, _} = Error ->
             Error
     end.
+
+%% The generic feed label has a smaller column than the system display name.
+%% Keep the original registration snapshot in the message payload.
+feed_author_name(Name) ->
+    Characters = unicode:characters_to_list(Name),
+    unicode:characters_to_binary(lists:sublist(Characters, 200)).
 
 -spec project_tx(
     pid(),
