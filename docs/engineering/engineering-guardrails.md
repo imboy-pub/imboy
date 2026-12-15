@@ -1,6 +1,6 @@
 # 工程守则（跨车道硬规则 / engineering-guardrails）
 
-> 版本 1.1 | 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）
+> 版本 1.2 | 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）| 2026-12-15 增补 §6（生产发布停机事故实证：同目录 [deploy-outage-2026-12-14.md](./deploy-outage-2026-12-14.md)）
 > 证据链：同目录 `r0-capacity-remediation-design.md`（§11 勘误）、`r0-capacity-test-results.md`（六态总账）、`r0-capacity-status.json`；实施 PR #78（merge commit `62ebb54ed`）。
 > 根级 `AGENTS.md`「AI 使用指引」第 9 条指向本文件。修改任一条前先复核证据是否仍然成立。
 
@@ -59,3 +59,22 @@
 - source-lock relock 的 PR：先 `GET /repos/<o>/<r>/git/trees/<新SHA>?recursive=1` dump 仓树，消费侧引用路径逐条 `grep -qx` 对账后再改锁。
 - 测试夹具若以 `__file__` 深度推导仓根（`parents[N]`），随夹具文件移动同步改 N。
 - CI 判据：重跑（rerun --failed）**原样复现 = 系统性缺陷**，速死 ≠ infra 抖动；ENV_MISSING 的真因直证在 evidence artifact 的 `environment_missing` 行，不在 job 日志首屏。
+
+## 6. 发布零停机：停旧节点之前，把能验的全部验完
+
+**规则**：发布不得以停机换验证。候选的运行期前置条件——启动级配置、依赖 pin、数据面接管覆盖、持久化身份——必须在停止旧节点**之前**有静态校验或沙箱预演。离线升级（停旧节点 → 迁移 → 启动候选，`api --offline`）没有安全的自动回退，是例外路径而非普通发布：执行前必须完成停机前预演并显式确认维护窗口。Journal 落盘的部署，节点名是这台服务器的持久身份，不是每次发布的临时标识。
+
+**背景（2026-12-14 生产停机事故实证，约 18 小时 + 第二次约 6 分半）**：alpha.86 首次发布到生产被要求走离线升级；新版本的五项前置条件直到停机之后才逐项暴露——配置真源缺 `{imboy_journal, ...}` 块、缺 `projector_callback`、服务器 `deps/` 有 17 个依赖停在旧 pin（生产自 9 月起一直用旧依赖配新代码运行）、缺 `journal_lease_tenant`（约 50 个模块硬匹配、无任何安装形态渲染）、31 个存量群未做 C2G 接管回填。每一项都需要在停机状态下跑完一整轮发布才能看到下一项。恢复四分钟后第二次停机：又一次离线发布换了节点名（`prod_1289b2f6d`），候选打不开落盘成员为 `prod_a833bb49f` 的 Journal 数据目录，在 `imboy_journal_cluster` 启动处崩溃循环——门禁当时只校验配置形状，没有任何一处核对“这个节点名能不能打开既有存储”。完整因果链与时间线见 [deploy-outage-2026-12-14.md](./deploy-outage-2026-12-14.md)。
+
+**操作要求**：
+
+- 新增「缺配即拒启 / 即崩」的配置键，**同一个 PR** 必须补齐四件：安装形态渲染（compose / helm / native-shell）、`scripts/release/validate_boot_config.escript` 的规则与 `--self-test` 形状、示例配置、`check_prod_config.sh` 的处置提示。缺一件不得合并。
+- 启动守卫与探测脚本的输出契约：只出判定行与键名，不回显配置值；生产配置的任何探测都走这一契约。
+- 服务器上改过依赖 pin 之后的第一次发布，日志里构建前、后各须有一行 `PIN_SYNC=OK`；release 内的依赖版本必须等于 `include/deps.mk` 的 pin。
+- 离线升级之前：对配置真源跑 `escript scripts/release/validate_boot_config.escript <sys.config>` 必须为 PASS；核对未回填的存量群数与租户绑定；配置备份放 `/root/imboy-config-backups/`（服务器 `config/` 下不在仓库里的文件会被本地源码同步删除）。
+- Journal 落盘的部署：首次含 Journal 的发布就在 `.env.deploy` 固定 `DEPLOY_NODE_NAME`，之后不换（留空自动生成的名字每次都不同，数据目录落盘后下一次发布即被拒）。换节点名、改保留策略三项（`required_consumers` / `max_pending_payload_bytes` / `snapshot_interval`）、改集群选民集都等于换存储，须走 Journal 运维流程，不得直接改配置后重启，更不得删除或改名数据目录来绕过。
+- 固定节点名之后新旧节点不能并存：生产发布走 `api --offline`（停旧 → 同名启新），按维护窗口对待。在 Journal 与单机蓝绿的共存方案定下来之前，不把“在线蓝绿”当成 Journal 部署的可用路径。
+- 新增绑定持久身份的存储类依赖（Ra 集群成员、DETS 所有权、按节点名归属的状态）时，**同一个 PR** 给启动前门禁补身份核对（`validate_boot_config.escript --node-name`），演练须覆盖“换节点名重启”与“改配置重启”两种形状。
+- 恢复旧节点用脚本拼装的启动环境，或照部署手册的完整命令执行，不凭记忆手敲：`IMBOY_E2EE_MODE` 这类值缺省回落会直接改变线上行为（回落到库里的 `required` 即拒收明文消息）。
+- 迁移含 contract 或挂在存量表上的围栏触发器时，视作不可回退的发布：必须附「旧 release × 新 schema」兼容性证明，或经批准的离线升级计划。
+- 演练栈不得用补丁注入配置来绕过安装 / 部署路径；演练必须走与生产相同的发布命令和配置形状。
