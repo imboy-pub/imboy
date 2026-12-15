@@ -197,8 +197,18 @@ durable_group_message(GroupId, AgentUid, Text, TaskMeta) ->
         },
         <<"created_at">> => elib_dt:millisecond()
     },
-    _ = msg_c2g_logic:c2g(MsgId, AgentUid, Data),
-    ok.
+    %% PG30 审计 D3：终态/审批卡投递失败必须显式可见——停库期/未属群下 c2g
+    %% 回错误帧，静默丢弃会让任务完成事实失去群内可见性且无补偿队列。
+    case msg_c2g_logic:c2g(MsgId, AgentUid, Data) of
+        ok ->
+            ok;
+        {reply, Reply} ->
+            ok = ?ERROR_LOG(
+                "[AGENT_TASK_CARD_DELIVERY_FAILED] gid=~p agent=~p msg=~p task=~p reply=~p~n",
+                [GroupId, AgentUid, MsgId, maps:get(<<"task_id">>, TaskMeta, TaskMeta), Reply]
+            ),
+            ok
+    end.
 
 %% E2EE 红线闸门（fail-closed）：仅当调用方**显式**声明 e2ee=false 才放行。
 %% 无群级 E2EE 权威源（imboy E2EE 是逐消息的），故契约要求调用方按触发消息/群

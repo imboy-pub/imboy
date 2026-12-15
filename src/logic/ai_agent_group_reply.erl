@@ -272,8 +272,18 @@ deliver_group_reply(ToGID, AgentUid, MsgId, Result) ->
         <<"payload">> => #{<<"content">> => Content, <<"text">> => Content},
         <<"created_at">> => elib_dt:millisecond()
     },
-    _ = msg_c2g_logic:c2g(MsgId, AgentUid, Data),
-    ok.
+    %% PG30 审计 D2：投递失败必须显式可见——WAL 未属群/停库下 c2g 回错误帧，
+    %% 静默丢弃会让 LLM 成本已花而群成员无感知（legacy 群 staging 失败同理）。
+    case msg_c2g_logic:c2g(MsgId, AgentUid, Data) of
+        ok ->
+            ok;
+        {reply, Reply} ->
+            ok = ?ERROR_LOG(
+                "[AGENT_GROUP_REPLY_FAILED] gid=~p agent=~p msg=~p reply=~p~n",
+                [ToGID, AgentUid, MsgId, Reply]
+            ),
+            ok
+    end.
 
 %% 从 payload.mentions 里筛出「是启用中 agent」的被 @ 成员，返回 [{Uid, AgentMap}]
 -spec mentioned_agents(map(), [integer()]) -> [{integer(), map()}].

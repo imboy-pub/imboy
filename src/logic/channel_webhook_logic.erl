@@ -97,7 +97,14 @@ list(Uid, ChannelIdBin) ->
 %% 换 token 枚举时每个候选都是新 key，约束不到"遍历 token 打库"；故第一道
 %% 按来源 IP 限流且前置于一切分支（含空 text 短路），覆盖全部入站路径。
 -spec incoming(binary(), binary(), binary()) ->
-    ok | {error, rate_limited | not_found | workspace_archived | binary() | {integer(), binary()}}.
+    ok
+    | {error,
+        rate_limited
+        | not_found
+        | workspace_archived
+        | storage_unavailable
+        | binary()
+        | {integer(), binary()}}.
 incoming(Token, Text, Ip) ->
     case agent_rate_limiter:allow(<<"webhook_ip:", Ip/binary>>, 0) of
         {deny, _} ->
@@ -121,6 +128,9 @@ incoming_checked(Token, Text) ->
                     <<"bot_uid">> := BotUid
                 }} ->
                     publish(BotUid, ChannelId, Text);
+                %% PG30 审计 D4：存储故障透传（handler 回 503），不得并入 404
+                {error, storage_unavailable} ->
+                    {error, storage_unavailable};
                 _ ->
                     {error, not_found}
             end

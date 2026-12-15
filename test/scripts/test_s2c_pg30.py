@@ -4,12 +4,16 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance/delivery/s2c"))
 from s2c_pg30 import (Action, Device, Receipt, classify_reply, compare_attempts,
-                      confirm_device_ack, index_rows, notification_id, projected, source_position,
-                      isolated_pg_container, flutter_patch_fingerprint, check_warmup_content)
+                      confirm_device_ack, delete, failed_checks, heartbeat_until, index_rows, leaves,
+                      mark_unattempted, notification_id, offline, outage_waves, projected,
+                      source_position, isolated_pg_container, flutter_patch_fingerprint,
+                      check_warmup_content)
 
 
 class DeviceOracleTests(unittest.TestCase):
@@ -81,26 +85,31 @@ class WalOracleTests(unittest.TestCase):
         self.actor = Device("ALICE", "101", "A", "")
         self.a = Action("C2C", "fixture", "20", "op")
         self.wal = dict(event_id="s2cdel:" + "A4" * 32, partition="s2cdel:c2c:20:101", seq=12)
-        self.frame = dict(type="S2C", id="op", action=self.a.action,
-                          payload=dict(old_msg_id="fixture", wal=self.wal), **{"from": "101", "to": "20"})
+        self.frame = dict(type="S2C", id="op", action=self.a.action, status="accepted",
+                          target_msg_id="fixture", to="20",
+                          journal_event_id=self.wal["event_id"],
+                          partition_key=self.wal["partition"], s2c_seq=self.wal["seq"])
 
     def observe(self, **fields):
         return classify_reply(dict(self.frame, **fields), self.a, self.actor)
 
     def test_correlated_receipt_uses_numeric_c2c_order_and_exact_wal_fields(self):
         self.assertEqual(("accepted", Receipt(**self.wal)), self.observe())
-        for override in (dict(event_id="A"*64), dict(event_id="s2cdel:"+"ab"*32),
-                         dict(partition="s2cdel:c2c:101:20"), dict(seq="12"), dict(seq=True), dict(seq=0)):
-            payload = dict(old_msg_id="fixture", wal=dict(self.wal, **override))
-            self.assertEqual(("invalid_receipt", None), self.observe(payload=payload))
-        self.assertEqual(("invalid_receipt", None), self.observe(payload=dict(old_msg_id="fixture")))
+        for override in (dict(journal_event_id="A"*64), dict(journal_event_id="s2cdel:"+"ab"*32),
+                         dict(partition_key="s2cdel:c2c:101:20"), dict(s2c_seq="12"),
+                         dict(s2c_seq=True), dict(s2c_seq=0), dict(target_msg_id="other"),
+                         dict(to="90")):
+            self.assertEqual(("invalid_receipt", None), self.observe(**override))
+        self.assertEqual(("unknown", None), self.observe(**{"status": None}))
+        self.assertEqual(("invalid_receipt", None), self.observe(journal_event_id=None))
         self.assertEqual(("unknown", None), self.observe(id="another-request"))
 
     def test_submit_timeout_and_explicit_pre_submit_refusal_are_distinct(self):
-        self.assertEqual(("unknown", None), self.observe(action="service_unavailable", payload={"outcome": "unknown"}))
-        self.assertEqual(("refused", None), self.observe(action="service_unavailable", payload={}))
-        self.assertEqual(("refused", None), self.observe(action="permission_denied", payload={}))
-        self.assertEqual(("unknown", None), self.observe(action="internal_error", payload={}))
+        self.assertEqual(("unknown", None), self.observe(action="internal_error"))
+        self.assertEqual(("unknown", None), self.observe(status="error", reason="internal_error"))
+        self.assertEqual(("refused", None), self.observe(status="rejected", reason="service_unavailable"))
+        self.assertEqual(("refused", None), self.observe(status="rejected", reason="permission_denied"))
+        self.assertEqual(("refused", None), self.observe(status="rejected", reason="not_deletable"))
 
     def test_ambiguous_attempt_cannot_be_inferred_negative_from_later_refusal(self):
         denied = ("refused", None)
@@ -139,6 +148,162 @@ class WalOracleTests(unittest.TestCase):
                 self.assertIsNone(source_position(action, self.actor, "reader", 135))
             with patch("s2c_pg30.pg_rows", side_effect=[[(9, 12)], []]):
                 self.assertIsNone(source_position(action, self.actor, "reader", 135))
+
+class RefusalEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refusal_reply_keeps_status_reason_and_retryable(self):
+        a = Action("C2C", "fixture", "20", "op")
+        sender = Device("ALICE", "10", "A", "")
+        reply = {"type": "S2C", "id": "op", "action": "C2C_DEL_EVERYONE", "status": "rejected",
+                 "reason": "service_unavailable", "retryable": True}
+        with patch("s2c_pg30.reply", new=AsyncMock(return_value=reply)), patch("s2c_pg30.emit") as emit:
+            self.assertEqual(("refused", None), await delete(AsyncMock(), sender, a, "outage"))
+        sent = emit.call_args.kwargs
+        self.assertEqual(("rejected", "service_unavailable", True),
+                         (sent["reply_status"], sent["reply_reason"], sent["reply_retryable"]))
+        self.assertEqual(("refused", "outage"), (sent["outcome"], sent["phase"]))
+
+    async def test_server_close_during_heartbeat_is_recorded_before_raising(self):
+        class Closed(Exception):
+            def __init__(self):
+                super().__init__("closed")
+                self.rcvd = types.SimpleNamespace(code=1013, reason="session_check_unavailable")
+
+        class Sock:
+            async def send(self, frame):
+                return None
+
+            async def recv(self):
+                raise Closed()
+
+        modules = {"websockets": types.ModuleType("websockets"),
+                   "websockets.exceptions": types.SimpleNamespace(ConnectionClosed=Closed)}
+        with patch.dict(sys.modules, modules), patch("s2c_pg30.emit") as emit, \
+                patch("s2c_pg30.asyncio.sleep", new=AsyncMock()):
+            with self.assertRaises(Closed):
+                await heartbeat_until(Sock(), sys.float_info.max)
+        emit.assert_called_once_with("heartbeat_closed", code=1013, reason="session_check_unavailable")
+
+    def test_leaves_flatten_nested_groups_down_to_the_failing_exceptions(self):
+        first, second = ValueError("a"), KeyError("b")
+        group = ExceptionGroup("outer", [first, ExceptionGroup("inner", [second])])
+        self.assertEqual([ValueError, KeyError], [type(leaf) for leaf in leaves(group)])
+        self.assertEqual([first], list(leaves(first)))
+
+
+class OutageSurvivalTests(unittest.IsolatedAsyncioTestCase):
+    """The server closes a socket at its session-lease wall; the window must survive it."""
+
+    class Closed(Exception):
+        def __init__(self):
+            super().__init__("closed")
+            self.rcvd = types.SimpleNamespace(code=1013, reason="session_check_unavailable")
+
+    def setUp(self):
+        self.sender = Device("ALICE", "10", "A", "")
+        # make_targets order: per round C2C then C2G, so wave i is actions[2i:2i+2].
+        self.actions = [Action(kind, f"{kind.lower()}-{i}", "90" if kind == "C2G" else "20", f"op-{kind}-{i}")
+                        for i in range(3) for kind in ("C2C", "C2G")]
+        self.attempts = {a: [] for a in self.actions}
+        self.receipts = {a: Receipt("s2cdel:" + "A" * 64, "s2cdel:" + a.source_partition(self.sender), 7)
+                         for a in self.actions}
+        modules = {"websockets": types.ModuleType("websockets"),
+                   "websockets.exceptions": types.SimpleNamespace(ConnectionClosed=self.Closed)}
+        patcher = patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def accepting(self):
+        """delete() stand-in: both phases of one action return that action's WAL receipt."""
+        async def delete(sock, sender, a, phase):
+            return "accepted", self.receipts[a]
+        return delete
+
+    async def run_waves(self, heartbeat, delete_reply):
+        with patch("s2c_pg30.heartbeat_until", new=heartbeat), \
+                patch("s2c_pg30.delete", new=delete_reply), patch("s2c_pg30.emit") as emit:
+            lost = await outage_waves(None, self.sender, self.actions, self.attempts, 1000.0, 2)
+        events = [call.args[0] for call in emit.call_args_list]
+        return lost, events, emit
+
+    async def test_close_at_the_closing_heartbeat_keeps_every_attempt_and_reports_the_code(self):
+        async def heartbeat(sock, deadline):
+            if deadline == 2800.0:
+                raise self.Closed()
+
+        lost, events, emit = await self.run_waves(heartbeat, self.accepting())
+        self.assertIsInstance(lost, self.Closed)
+        self.assertEqual(0, failed_checks(self.attempts))
+        first = self.actions[0]
+        self.assertEqual([("accepted", self.receipts[first])] * 2, self.attempts[first])
+        emit.assert_any_call("outage_socket_lost", elapsed=ANY, error="Closed",
+                             close_code=1013, close_reason="session_check_unavailable")
+        self.assertNotIn("missing_reply", events)
+
+    async def test_close_between_waves_marks_the_rest_not_attempted_instead_of_raising(self):
+        async def heartbeat(sock, deadline):
+            if deadline == 1900.0:
+                raise self.Closed()
+
+        lost, events, emit = await self.run_waves(heartbeat, self.accepting())
+        self.assertIsInstance(lost, self.Closed)
+        for a in self.actions[:2]:
+            self.assertEqual(("accepted", self.receipts[a]), compare_attempts(self.attempts[a]))
+        for a in self.actions[2:]:
+            self.assertEqual([("not_attempted", None)] * 2, self.attempts[a])
+            # An absent reply is no evidence: it must not read as accepted or refused.
+            self.assertEqual(("unknown", None), compare_attempts(self.attempts[a]))
+        self.assertEqual(8, failed_checks(self.attempts))
+        marked = [call.kwargs for call in emit.call_args_list if call.args[0] == "missing_reply"]
+        self.assertEqual(8, len(marked))
+        self.assertEqual({a.mid for a in self.actions[2:]}, {m["operation"] for m in marked})
+        for a in self.actions[2:]:
+            self.assertEqual(("outage", "same_id_replay"),
+                             tuple(m["phase"] for m in marked if m["operation"] == a.mid))
+        self.assertTrue(all(m["outcome"] == "not_attempted" and m["error"] == "Closed" for m in marked))
+
+    async def test_close_inside_a_delete_records_that_reply_as_unknown_then_stops_sending(self):
+        calls = []
+        accepted = self.accepting()
+
+        async def delete(sock, sender, a, phase):
+            calls.append(a.mid)
+            if len(calls) == 3:
+                raise self.Closed()
+            return await accepted(sock, sender, a, phase)
+
+        lost, events, emit = await self.run_waves(AsyncMock(), delete)
+        self.assertIsInstance(lost, self.Closed)
+        self.assertEqual(3, len(calls), "nothing may be sent on a closed socket")
+        first, second = self.actions[0], self.actions[1]
+        self.assertEqual([("accepted", self.receipts[first])] * 2, self.attempts[first])
+        self.assertEqual([("unknown", None), ("not_attempted", None)], self.attempts[second])
+        self.assertEqual(("unknown", None), compare_attempts(self.attempts[second]))
+        self.assertEqual(10, failed_checks(self.attempts))
+
+    async def test_late_reply_does_not_end_the_waves(self):
+        replies = 0
+        accepted = self.accepting()
+
+        async def delete(sock, sender, a, phase):
+            nonlocal replies
+            replies += 1
+            if replies == 1:
+                raise TimeoutError("late")
+            return await accepted(sock, sender, a, phase)
+
+        lost, events, emit = await self.run_waves(AsyncMock(), delete)
+        self.assertIsNone(lost)
+        self.assertNotIn("outage_socket_lost", events)
+        self.assertEqual(1, failed_checks(self.attempts))
+        self.assertEqual(12, replies)
+
+    def test_mark_unattempted_never_exceeds_the_two_phases(self):
+        with patch("s2c_pg30.emit") as emit:
+            mark_unattempted(self.actions[:1], self.attempts, "Closed")
+            mark_unattempted(self.actions[:1], self.attempts, "Closed")
+        self.assertEqual([("not_attempted", None)] * 2, self.attempts[self.actions[0]])
+        self.assertEqual(2, emit.call_count)
+
 
 class DestructiveSafetyTests(unittest.TestCase):
     def info(self):
@@ -187,6 +352,43 @@ class DestructiveSafetyTests(unittest.TestCase):
             self.assertEqual(changed, flutter_patch_fingerprint(tmp))
             git("commit", "-m", "synthetic candidate")
             self.assertEqual(clean, flutter_patch_fingerprint(tmp))
+
+
+class OfflinePullTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Device("ALICE2", "10", "A2", "test-token")
+        self.conn = MagicMock()
+        self.resp = MagicMock(status=200)
+        self.resp.read.return_value = json.dumps(
+            {"code": 0, "payload": {"s2c": {"has_more": False, "list": []}}}).encode()
+        self.conn.getresponse.return_value = self.resp
+        factory = patch("s2c_pg30.http.client.HTTPConnection", return_value=self.conn)
+        factory.start()
+        self.addCleanup(factory.stop)
+
+    def test_pull_sends_the_cursor_the_supported_client_sends(self):
+        self.assertEqual([], offline("http://127.0.0.1:19381", self.d))
+        method, path = self.conn.request.call_args.args[:2]
+        query = parse_qs(urlsplit(path).query)
+        self.assertEqual(("GET", "/api/v1/msg/offline"), (method, urlsplit(path).path))
+        self.assertEqual("wal:start", query["c2c_cursor"][0])
+        self.assertEqual(("A2", "100"), (query["did"][0], query["limit"][0]))
+        self.conn.close.assert_called_once()
+
+    def test_device_ack_is_a_post_without_the_cursor(self):
+        self.resp.read.return_value = json.dumps(
+            {"code": 0, "payload": {"processed_count": 1}}).encode()
+        offline("http://127.0.0.1:19381", self.d, ["notice-1"])
+        method, path, body = self.conn.request.call_args.args[:3]
+        self.assertEqual(("POST", "/api/v1/msg/offline_ack"), (method, path))
+        self.assertNotIn("c2c_cursor", path)
+        self.assertEqual({"type": "s2c", "msg_ids": ["notice-1"], "did": "A2"}, json.loads(body))
+
+    def test_a_refused_pull_still_fails_the_check(self):
+        self.resp.status = 503
+        with self.assertRaisesRegex(ValueError, "offline API HTTP 503"):
+            offline("http://127.0.0.1:19381", self.d)
+        self.conn.close.assert_called_once()
 
 
 class WarmupOracleTests(unittest.IsolatedAsyncioTestCase):

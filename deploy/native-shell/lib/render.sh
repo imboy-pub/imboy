@@ -10,7 +10,7 @@
 # and creates DATA_DIR/backend/log/sasl and DATA_DIR/backend/mnesia afterwards.
 
 # Changing the upstream config requires a reviewed renderer update and new UAT.
-IMBOY_NATIVE_CONFIG_SHA256=3aacbf14f4ad3e76c5c17c5f62fcf75fb135b6b9d783d97e2f3380fb0119d5fc
+IMBOY_NATIVE_CONFIG_SHA256=f15e034bda22525e9ffca9c38efa552277161af643e507eb7b18f1260e118ad9
 
 render_backend_config() (
     set -euo pipefail
@@ -306,7 +306,9 @@ imboy_native_base_config() {
         %% Set only on a dedicated instance exclusively bound to one tenant.
         %% The same tenant binding scopes native-session leases and Journal C2C delivery.
         %% PG-authorized seconds (1..36000), capped by access-token expiry.
-        {journal_lease_ttl_seconds, 1800},
+        %% Default 2040 = 30 min outage + 4 x 60 s client heartbeat interval
+        %% (matches Journal machine version 59 ordinary lease ceiling).
+        {journal_lease_ttl_seconds, 2040},
         %% 实验性单聊 RTC Journal 路径。启用时入房请求必须通过客户端 HMAC。
         %% 由部署注入签名密钥，键为 {Pkg, ClientOS, SignKeyVersion}，值为至少 32 字节 binary。
         {journal_rtc_http_signing_keys, #{}},

@@ -14,7 +14,10 @@ check (or append) before acting. Issuance never registers or revives a fence.
 -define(MAX_INT, 16#7fffffffffffffff).
 -define(MAX_SKEW_MS, 5000).
 -define(MAX_GRANT_SECONDS, 36000).
--define(RA_PROOF_MS, 1800000).
+%% Ra proof window: the Journal machine version 59 ceiling (30 min outage +
+%% 4 x 60 s client heartbeat interval). Must match imboy_journal_lease's
+%% MAX_LEASE_MS_V2 or the journal rejects longer proofs.
+-define(RA_PROOF_MS, 2040000).
 -define(PURPOSE, <<"imboy/internal/native-chat-lease/v1">>).
 -type issue_purpose() ::
     ordinary_session

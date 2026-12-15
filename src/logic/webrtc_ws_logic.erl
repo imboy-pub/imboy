@@ -275,7 +275,7 @@ install_call_lease(Peer, Id, State) ->
         false ->
             case journal_enabled(State) andalso map_size(Valid) < ?MAX_CALL_LEASES of
                 true ->
-                    TTL = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+                    TTL = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
                     case
                         msg_journal_auth_lease:issue(
                             State, {webrtc, Peer, Id}, TTL, journal_timeout()

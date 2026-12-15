@@ -3162,6 +3162,102 @@
   purpose: "Private Ra and PG Backend admission/projection runner"
   evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
 
+- path: test/acceptance/delivery/pg30acc/bootstrap_stack.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Isolated PG30 acceptance stack bootstrap (one-off PG18 container + release copy + synthetic identities) with redeploy of the current make rel app beams"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6; RELIABILITY_ACCEPTANCE.md"
+
+- path: test/acceptance/delivery/pg30acc/ws_load.py
+  category: acceptance
+  disposition: keep
+  purpose: "Persistent multi-client C2C/C2G/ACK traffic driver with jsonl evidence, auto-reconnect and optional client-style application heartbeat"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6; RELIABILITY_ACCEPTANCE.md"
+
+- path: test/acceptance/delivery/pg30acc/journal_restart.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Fault injector: application-level imboy_journal restart (Ra WAL replay) on a live node"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6 scenarios B"
+
+- path: test/acceptance/delivery/pg30acc/run_window_bc.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Scenario B+C orchestrator: outage with backend VM restart and journal restart plus reconciliation"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6 scenarios B/C; RELIABILITY_ACCEPTANCE.md"
+
+- path: test/acceptance/delivery/pg30acc/run_window_a.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Scenario A orchestrator: preflight, inbox reset, stale C2C lease seed, real 1800s outage driven by the s2c_pg30 engine plus heartbeat and no-heartbeat sidecars, one-shot schedule, standalone device legs for an aborted run, legacy-vs-cursor offline pull probe, webhook inbound outage probe"
+  evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 3"
+
+- path: test/acceptance/delivery/pg30acc/mint_token.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Mint a did-bound synthetic test token for one isolated-stack user through node RPC"
+  evidence: "docs/engineering/RELIABILITY_AUDIT.md Phase 6.1"
+
+- path: test/acceptance/delivery/pg30acc/run_lease_wall_diag.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Lease-wall diagnostics orchestrator (compressed TTL, L2 survival, shared token, g11 no-heartbeat send renewal, seed) on the isolated stack; explains but never replaces the real 1800s window"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G10; RELIABILITY_ACCEPTANCE.md section 3"
+
+- path: test/acceptance/delivery/pg30acc/lease_wall_rpc.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Node RPC helper for lease diagnostics: read/set lease TTL env, read L2 lease time fields by token hash, depcache memory"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G10"
+
+- path: test/acceptance/delivery/pg30acc/lease_wall_diag.py
+  category: acceptance
+  disposition: keep
+  purpose: "Lease-wall diagnostics: compressed TTL (same-token L2 lease reuse, C2C refused while C2G accepted, close 1013, lazy re-issue), g11 no-heartbeat send renewal, scenario A stale-lease seed"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G10; RELIABILITY_ACCEPTANCE.md section 3"
+
+- path: test/acceptance/delivery/pg30acc/l2_survival_diag.py
+  category: acceptance
+  disposition: keep
+  purpose: "Control: L2 lease entries survive a PG stop/start and are reused by a later connection"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G10"
+
+- path: test/acceptance/delivery/pg30acc/shared_token_diag.py
+  category: acceptance
+  disposition: keep
+  purpose: "Control: a concurrent second connection on the same token does not evict the shared L2 lease"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G10"
+
+- path: test/acceptance/delivery/pg30acc/build_window_a_receipt.py
+  category: acceptance
+  disposition: keep
+  purpose: "Derive the scenario A receipt (both real outage runs, sidecar timelines, lease-wall diagnostics) from the raw evidence logs; no hand-typed numbers"
+  evidence: "docs/engineering/receipts/pg30acc-scenario-a-receipt.json"
+
+- path: test/acceptance/delivery/s2c/scenario_a_reconcile.py
+  category: acceptance
+  disposition: keep
+  purpose: "Read-only post-restore PG reconciliation of an s2c_pg30 engine run (finished or aborted) using the engine's own checks"
+  evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 5"
+
+- path: test/acceptance/delivery/s2c/scenario_a_device_legs.py
+  category: acceptance
+  disposition: keep
+  purpose: "Post-restore device-side legs of scenario A (per-DID offline pull, repeated pull after a lost ACK, first-device WS ACK) for an engine run that stopped before them; calls the engine's check_devices unchanged"
+  evidence: "docs/engineering/RELIABILITY_ACCEPTANCE.md section 3"
+
+- path: test/acceptance/delivery/pg30acc/legacy_offline_pull_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Legacy (timestamp-only) versus cursor offline pull comparison on the isolated stack; optional empty-backlog step showing the legacy pull stays 503 (GAPS G15)"
+  evidence: "docs/engineering/RELIABILITY_GAPS.md G15"
+
+- path: test/acceptance/delivery/pg30acc/webhook_outage_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Channel webhook inbound semantics while PostgreSQL is stopped on the isolated stack: unknown token 404 when up, 503 storage_unavailable when down, 404 after recovery"
+  evidence: "docs/engineering/RELIABILITY_FIX_PLAN.md R3-10"
+
 - path: test/acceptance/delivery/s2c/cross/fixture.sql
   category: acceptance
   disposition: keep

@@ -46,6 +46,24 @@ incoming_disabled_webhook_test_() ->
         end
     ).
 
+%% ②b PG30 审计 D4：存储故障 → storage_unavailable（不再伪装 404，
+%%    防调用方误判 token 失效而轮换；handler 映射 503）
+incoming_storage_unavailable_test_() ->
+    ?WITH_MECKS(
+        [
+            {agent_rate_limiter, [{'allow', 2, fun(_, 0) -> allow end}]},
+            {channel_webhook_ds, [
+                {'find_by_token', 1, fun(<<"pgdowntok">>) -> {error, storage_unavailable} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, storage_unavailable},
+                channel_webhook_logic:incoming(<<"pgdowntok">>, <<"hello">>, <<"1.2.3.4">>)
+            )
+        end
+    ).
+
 %% ③ 限流拒绝 → rate_limited（在查库之前，不触达 DS）
 incoming_rate_limited_test_() ->
     ?WITH_MECKS(

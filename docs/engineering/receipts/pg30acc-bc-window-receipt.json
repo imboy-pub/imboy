@@ -1,0 +1,75 @@
+{
+  "receipt": "pg30acc-bc-window",
+  "generated_utc": "2026-12-14T15:37:03Z",
+  "candidates": {
+    "imboy": "997611d2e67b659ece650c7f22ae0e84a2e69762",
+    "imboy_journal": "44816b9e9b0f1886c710bb12e015f108813d6893"
+  },
+  "stack": {
+    "pg_container": "imboy-rel30-acc-pg18",
+    "pg_container_id": "dca4e84c71d2ce457d9ab5ffd255c6a9e32f8e5f20a5be23618d93fbf28ace38",
+    "http_port": 19381,
+    "journal_data_dir": "/private/tmp/imboy-rel30-acc/wal",
+    "journal_lease_tenant": "rel30acc"
+  },
+  "windows": {
+    "run4_pre_fix_evidence": {
+      "dir": "window-bc-20261214T141240Z",
+      "note": "P0 captured: msg_store boot crash tree on outage VM restart (imboy=902c14bd6)"
+    },
+    "run4": {
+      "dir": "window-bc-20261214T144925Z",
+      "outage_seconds": 994,
+      "vm_restart_boot_seconds": 94,
+      "msg_store_init_deferred_log": "14:54:51.058Z",
+      "sent": 418,
+      "true_missing_delivery": 0,
+      "true_duplicate_same_role": 137,
+      "duplicate_attribution": "harness CLIENT_ACK did_mismatch (fake did) -> server ack-position not advanced -> at-least-once catch-up redelivery on reconnect; product behavior correct",
+      "c2g_fanout": "83/83"
+    },
+    "run5_final": {
+      "dir": "window-bc-20261214T151230Z",
+      "outage_seconds": 998,
+      "vm_restart_boot_seconds": 94,
+      "scenario_b_journal_restart": {
+        "executed_utc": "15:23:04Z",
+        "wal_replay_leader_ok": true
+      },
+      "sent": 418,
+      "msg_server_acked": 418,
+      "true_missing_delivery": 0,
+      "true_duplicate_same_role": 0,
+      "c2g_fanout": "83/83",
+      "ack_chain": {
+        "alice": [
+          252,
+          252
+        ],
+        "bob": [
+          166,
+          166
+        ],
+        "carol": [
+          166,
+          166
+        ],
+        "note": "received==client_acked==ack_confirmed per role"
+      },
+      "mid_outage_sample": {
+        "utc": "15:24:01Z",
+        "outage_elapsed_s": 631,
+        "c2c_sent_frames": 368,
+        "server_acks": 231,
+        "client_ack_confirms": 317
+      }
+    }
+  },
+  "verdict": {
+    "scenario_c_vm_restart_during_outage": "PASS_after_fix_26d34a6e0",
+    "scenario_b_journal_wal_replay": "PASS",
+    "delivery_continuity": "PASS",
+    "new_gap_w1_cold_node_attach_503": "documented_gaps_G2"
+  },
+  "evidence_root": "/private/tmp/imboy-rel30-acc/evidence/"
+}

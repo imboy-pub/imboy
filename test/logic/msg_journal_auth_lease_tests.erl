@@ -42,20 +42,21 @@ long_grant_ra_window_test() ->
             Proof = msg_journal_auth_lease:ra_proof(Grant, Now),
             #{issued_at_ms := I, expires_at_ms := E} = Proof,
             ?assert(I >= Start andalso I =< Now),
-            ?assert(E > Now andalso E =< End andalso E - I =< 1800000),
-            ?assertEqual(
-                ok, imboy_journal_lease:check(session, Proof, #{system_time => Now}, Active)
-            ),
+            ?assert(E > Now andalso E =< End andalso E - I =< 2040000),
+            %% Journal machine v59 is the version that accepts the 2040 s
+            %% Ra proof window this helper now produces.
+            Meta = #{system_time => Now, machine_version => 59},
+            ?assertEqual(ok, imboy_journal_lease:check(session, Proof, Meta, Active)),
             ?assertEqual(
                 {error, lease_fence_mismatch},
-                imboy_journal_lease:check(session, Proof, #{system_time => Now}, Revoked)
+                imboy_journal_lease:check(session, Proof, Meta, Revoked)
             ),
             ?assertEqual(
                 {error, lease_expired},
-                imboy_journal_lease:check(session, Proof, #{system_time => End}, Active)
+                imboy_journal_lease:check(session, Proof, Meta#{system_time := End}, Active)
             )
         end,
-        [0, 1200000, 1799999, 1800000, 3000000, 3599999]
+        [0, 1200000, 1799999, 1800000, 2039999, 2040000, 3000000, 3599999]
     ),
     ?assertError({deny, expired}, msg_journal_auth_lease:check_time(Claims, End, 3599999)).
 
@@ -74,7 +75,7 @@ version_and_signature() ->
         {imboy_journal, [
             {check_session_lease, 2, fun
                 (#{versions := VV, issued_at_ms := I, expires_at_ms := E}, _) when
-                    VV =:= V, E - I =< 1800000
+                    VV =:= V, E - I =< 2040000
                 ->
                     {ok, ok, leader};
                 (_, _) ->
@@ -113,7 +114,7 @@ version_and_signature() ->
                 {ok, Slice} = msg_journal_auth_lease:verify(LongLease, LongState, P),
                 Start = maps:get(issued_at_ms, Grant),
                 ?assertEqual(Start + Ttl * 1000, maps:get(expires_at_ms, Grant)),
-                ?assertEqual(Start + min(Ttl, 1800) * 1000, maps:get(expires_at_ms, Slice)),
+                ?assertEqual(Start + min(Ttl, 2040) * 1000, maps:get(expires_at_ms, Slice)),
                 ?assertEqual(V, maps:get(versions, Slice))
             end,
             [600, 3600, 7200, 36000]

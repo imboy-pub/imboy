@@ -323,3 +323,136 @@ captured_uid(Ets) ->
             ets:delete(Ets),
             error(no_captured_uid)
     end.
+
+%% ===================================================================
+%% find_by_token/1：真 Repo + 只在 elib_pg:one/2 注入（PG30 审计 D2 的故障面）。
+%% Repo 必须把「无此行」与「查询失败」分开；此前它把失败折叠成空行，DS 的
+%% storage_error 分支不可达，停库期 webhook 入站被当成 token 失效（401）。
+%% ===================================================================
+
+%% OneFun(Sql, Params) -> {ok, map()} | {error, term()}：与 elib_pg:one/2 同合同
+%% （零行 = {ok, #{}}）。其余 elib_pg 函数一律拒绝，碰到即为测试失败。
+with_pg_one(OneFun, Body) ->
+    pure_mock_fixture:run(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_pg, [
+                    {one, 2, OneFun},
+                    {execute, 2, fun(_Sql, _Params) -> {ok, 1} end}
+                ]}
+            ],
+            Body
+        )
+    end).
+
+%% Rules：[{SQL 片段, 参数断言, 返回值}]；语句都不匹配 = 零行。
+by_statement(Rules) ->
+    fun(Sql, Params) ->
+        case
+            [
+                Rule
+             || {Needle, _Check, _Return} = Rule <- Rules, binary:match(Sql, Needle) =/= nomatch
+            ]
+        of
+            [{_Needle, Check, Return}] ->
+                ok = Check(Params),
+                Return;
+            [] ->
+                {ok, #{}}
+        end
+    end.
+
+digest_param([Digest]) when is_binary(Digest), byte_size(Digest) =:= 64 ->
+    ok.
+
+find_by_token_storage_failure_on_digest_lookup_test() ->
+    Token = <<"pg-down-token">>,
+    with_pg_one(
+        by_statement([{<<"token_digest = $1">>, fun digest_param/1, {error, econnrefused}}]),
+        fun() ->
+            ?assertEqual({error, storage_unavailable}, channel_webhook_ds:find_by_token(Token)),
+            %% 不再下探 grace/legacy：两者同样会失败，且多耗一次停库期超时。
+            ?assertEqual(1, meck:num_calls(elib_pg, one, 2)),
+            ?assertEqual(0, meck:num_calls(elib_pg, execute, 2))
+        end
+    ).
+
+find_by_token_storage_failure_on_grace_lookup_test() ->
+    Token = <<"grace-fail-token">>,
+    with_pg_one(
+        by_statement([{<<"grace_digest = $1">>, fun digest_param/1, {error, econnrefused}}]),
+        fun() ->
+            ?assertEqual({error, storage_unavailable}, channel_webhook_ds:find_by_token(Token)),
+            ?assertEqual(2, meck:num_calls(elib_pg, one, 2))
+        end
+    ).
+
+find_by_token_storage_failure_on_legacy_lookup_test() ->
+    Token = <<"legacy-fail-token">>,
+    Check = fun([Param]) ->
+        ?assertEqual(Token, Param),
+        ok
+    end,
+    with_pg_one(
+        by_statement([{<<"token = $1">>, Check, {error, econnrefused}}]),
+        fun() ->
+            ?assertEqual({error, storage_unavailable}, channel_webhook_ds:find_by_token(Token)),
+            ?assertEqual(3, meck:num_calls(elib_pg, one, 2))
+        end
+    ).
+
+find_by_token_unknown_only_after_three_clean_misses_test() ->
+    Token = <<"unknown-token">>,
+    with_pg_one(
+        fun(_Sql, _Params) -> {ok, #{}} end,
+        fun() ->
+            ?assertEqual({error, not_found}, channel_webhook_ds:find_by_token(Token)),
+            ?assertEqual(3, meck:num_calls(elib_pg, one, 2))
+        end
+    ).
+
+find_by_token_digest_hit_touches_the_row_test() ->
+    Row = #{<<"id">> => 42, <<"status">> => 1},
+    Token = <<"known-token">>,
+    with_pg_one(
+        by_statement([{<<"token_digest = $1">>, fun digest_param/1, {ok, Row}}]),
+        fun() ->
+            ?assertEqual({ok, Row}, channel_webhook_ds:find_by_token(Token)),
+            ?assertEqual(1, meck:num_calls(elib_pg, one, 2)),
+            ?assertMatch([{_Sql, [42]}], meck_history(elib_pg, execute))
+        end
+    ).
+
+find_by_token_legacy_hit_backfills_the_digest_test() ->
+    Row = #{<<"id">> => 77, <<"status">> => 1},
+    Token = <<"legacy-plain-token">>,
+    Check = fun([Param]) ->
+        ?assertEqual(Token, Param),
+        ok
+    end,
+    with_pg_one(
+        by_statement([{<<"token = $1">>, Check, {ok, Row}}]),
+        fun() ->
+            ?assertEqual({ok, Row}, channel_webhook_ds:find_by_token(Token)),
+            %% 先回填 digest/prefix，再 touch last_used_at（两条写入）
+            [
+                {Backfill, [77, Digest, Prefix]},
+                {Touch, [77]}
+            ] = meck_history(elib_pg, execute),
+            ?assertNotEqual(
+                nomatch, binary:match(Backfill, <<"SET token_digest = $2, token_prefix = $3">>)
+            ),
+            ?assertNotEqual(nomatch, binary:match(Touch, <<"SET last_used_at = NOW()">>)),
+            ?assertEqual(64, byte_size(Digest)),
+            ?assertEqual(binary:part(Token, 0, 8), Prefix)
+        end
+    ).
+
+%% 生成器模式里的变量是遮蔽绑定而不是过滤，须显式比较模块与函数名。
+meck_history(Module, Function) ->
+    [
+        {Sql, Params}
+     || {_Pid, {M, F, [Sql, Params]}, _Result} <- meck:history(Module),
+        M =:= Module,
+        F =:= Function
+    ].

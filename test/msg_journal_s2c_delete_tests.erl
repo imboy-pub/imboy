@@ -36,11 +36,10 @@ setup() ->
         {ok, {ok, #{cutover_epoch => 4}}, ?LEADER}
     end),
     meck:expect(imboy_journal, get_event, 2, fun(_Id, _T) -> {error, not_found} end),
-    meck:expect(msg_journal_ws_session, proof, 1, fun(_) ->
-        {ok, #{
-            actor => ?UID, tenant => ?TENANT, device => ?DID, session => <<"s">>, aud => session
-        }}
-    end),
+    SessionProof =
+        #{actor => ?UID, tenant => ?TENANT, device => ?DID, session => <<"s">>, aud => session},
+    meck:expect(msg_journal_ws_session, proof, 1, fun(_) -> {ok, SessionProof} end),
+    meck:expect(msg_journal_ws_session, send_proof, 1, fun(_) -> {ok, SessionProof} end),
     meck:expect(msg_journal_c2c_lease_cache, get, 3, fun(_, Peer, _) ->
         {ok, lease, #{
             actor => ?UID,
@@ -148,7 +147,11 @@ c2g_delete_commits_and_returns_event_id_test_body() ->
     ?assertEqual(<<"C2G_DEL_EVERYONE">>, maps:get(<<"action">>, Reply)),
     ?assertEqual(<<"accepted">>, maps:get(<<"status">>, Reply)),
     ?assertEqual(<<"s2cdel:abc">>, maps:get(<<"journal_event_id">>, Reply)),
-    ?assertEqual(<<"s2cdel:c2g:21">>, maps:get(<<"partition_key">>, Reply)).
+    ?assertEqual(<<"s2cdel:c2g:21">>, maps:get(<<"partition_key">>, Reply)),
+    %% A group delete is a send: it takes the proof that may renew an expired
+    %% lease, never the receive-side one that re-verifies a stored lease.
+    ?assertEqual(1, meck:num_calls(msg_journal_ws_session, send_proof, [auth()])),
+    ?assertEqual(0, meck:num_calls(msg_journal_ws_session, proof, '_')).
 
 for_me_delete_only_notifies_other_actor_devices_test() ->
     with_mocks(fun() ->

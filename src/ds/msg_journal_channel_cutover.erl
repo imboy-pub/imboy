@@ -389,7 +389,7 @@ load_audience(Channel, Cache) ->
     end.
 
 cache_audience(Cache, Fence, Rows) ->
-    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
     ok = imboy_cache:set(Cache, Rows, Ttl),
     {ok, Fence, Rows}.
 

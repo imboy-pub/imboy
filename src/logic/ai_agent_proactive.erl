@@ -59,9 +59,24 @@ do_send_text(AgentUid, ToUid, PayloadMap, PayloadJson) ->
     %% 再 enqueue 触发 msg_store_worker claim staging → 写 msg_c2c。send_next 只推
     %% imboy_syn 在线设备，新用户注册时通常无 WS 会话，缺此步则离线欢迎消息永久丢失。
     NowTs = elib_dt:now(),
-    _ = msg_store_ds:stage(
-        <<"c2c">>, MsgId, <<"text">>, <<>>, null, PayloadJson, AgentUid, ToUid, NowTs, NowTs
-    ),
+    %% PG30 审计 D1：staging 失败不得照常 enqueue+send_next（同 ai_agent_reply），
+    %% 否则停库期静默丢+在线误报成功。duplicate 视为补投递恢复语义。
+    case
+        msg_store_ds:stage(
+            <<"c2c">>, MsgId, <<"text">>, <<>>, null, PayloadJson, AgentUid, ToUid, NowTs, NowTs
+        )
+    of
+        {ok, _NewOrDuplicate} ->
+            do_send_text_enqueue(AgentUid, ToUid, MsgId, PayloadMap, NowTs);
+        StageError ->
+            ok = ?ERROR_LOG(
+                "[AGENT_PROACTIVE_STAGE_FAILED] msg=~p agent=~p to=~p stage=~p~n",
+                [MsgId, AgentUid, ToUid, StageError]
+            ),
+            ok
+    end.
+
+do_send_text_enqueue(AgentUid, ToUid, MsgId, PayloadMap, NowTs) ->
     msg_store_ds:enqueue(<<"c2c">>, MsgId, #{
         payload => PayloadMap,
         from_id => AgentUid,

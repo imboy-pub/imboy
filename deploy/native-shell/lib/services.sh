@@ -10,6 +10,9 @@ prepare_accounts() {
     install -d -m 755 "$INSTALL_DIR" "$INSTALL_DIR/releases" "$INSTALL_DIR/runtime" "$DATA_DIR" "$CONF_DIR"
     install -d -m 700 -o imboy -g imboy "$DATA_DIR/backend"
     install -d -m 700 -o imboy -g imboy "$DATA_DIR/backend/log" "$DATA_DIR/backend/log/sasl" "$DATA_DIR/backend/mnesia"
+    # Journal WAL 数据目录（render.sh data_dir=/var/lib/imboy/journal）；缺此目录
+    # + systemd ReadWritePaths 沙箱会让 ra ensure_dir EROFS → 节点崩溃循环（PG30 审计 I-P1-1）。
+    install -d -m 700 -o imboy -g imboy "$DATA_DIR/journal"
     install -d -m 700 -o imboy-pg -g imboy-pg "$DATA_DIR/postgres"
     install -d -m 700 -o imboy-garage -g imboy-garage "$DATA_DIR/garage" "$DATA_DIR/garage/meta" "$DATA_DIR/garage/data"
     install -d -m 750 -o root -g imboy "$CONF_DIR/keys"
@@ -169,7 +172,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=$DATA_DIR/backend
+ReadWritePaths=$DATA_DIR/backend $DATA_DIR/journal
 [Install]
 WantedBy=multi-user.target
 EOF

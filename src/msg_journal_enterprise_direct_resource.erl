@@ -261,7 +261,7 @@ lease_identity(
 
 issue_lease(Resource, Audience, Identity, Epoch, Expiry, Deadline) ->
     Now = erlang:system_time(millisecond),
-    case application:get_env(imboy, journal_lease_ttl_seconds, 1800) of
+    case application:get_env(imboy, journal_lease_ttl_seconds, 2040) of
         Ttl when is_integer(Ttl), Ttl > 0, Ttl * 1000 =< ?MAX_LEASE_MS, Expiry > Now ->
             EffectiveExpiry = min(Expiry, Now + Ttl * 1000),
             case imboy_journal:ensure_lease_versions(Audience, Identity, time_left(Deadline)) of

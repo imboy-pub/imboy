@@ -20,9 +20,11 @@
 
 %% B-30：回复必须先 stage/enqueue 落库再推在线设备，故这两个边界要打桩。
 %% 不打桩会穿透打真库 —— 这三条用例此前正是因此变红。
+%% stage 返回域对齐真实契约（msg_store_ds:stage/10 → {ok,new}|{ok,duplicate}|{error,_}|error，
+%% 从不返回裸 ok；PG30 审计 D1 后投递编排开始消费该返回值）。
 -define(STAGE_STUB,
     {msg_store_ds, [
-        {'stage', 10, fun(_T, _Id, _MT, _E, _E2, _P, _From, _To, _C, _S) -> ok end},
+        {'stage', 10, fun(_T, _Id, _MT, _E, _E2, _P, _From, _To, _C, _S) -> {ok, new} end},
         {'enqueue', 3, fun(_T, _Id, _Meta) -> ok end}
     ]}
 ).
@@ -275,10 +277,16 @@ agent_dm_streams_deltas_then_finalizes_test_() ->
                 P0 = maps:get(<<"payload">>, D0),
                 ?assertEqual(<<"你好世界"/utf8>>, maps:get(<<"delta">>, P0)),
                 ?assertEqual(0, maps:get(<<"index">>, P0)),
-                ?assertEqual(<<"018f0000-0000-7000-8000-000000012345">>, maps:get(<<"stream_id">>, P0)),
+                ?assertEqual(
+                    <<"018f0000-0000-7000-8000-000000012345">>, maps:get(<<"stream_id">>, P0)
+                ),
                 ?assertEqual(1, meck:num_calls(elib_uuid, gen_v7, 0)),
                 %% 定稿走 send_next，复用同一 StreamId（前端主键去重替换气泡）
-                ?assert(meck:called(message_ds, send_next, [7, <<"018f0000-0000-7000-8000-000000012345">>, '_', '_']))
+                ?assert(
+                    meck:called(message_ds, send_next, [
+                        7, <<"018f0000-0000-7000-8000-000000012345">>, '_', '_'
+                    ])
+                )
             after
                 application:unset_env(imboy, llm_stream_enabled)
             end
@@ -325,7 +333,11 @@ stream_error_finalizes_partial_test_() ->
                 },
                 ?assertEqual(ok, ai_agent_reply:maybe_dispatch(7, 42, Data)),
                 %% 兜底定稿：已累积 "部分回复" 走 send_next，同一 id
-                ?assert(meck:called(message_ds, send_next, [7, <<"018f0000-0000-7000-8000-000000000999">>, '_', '_']))
+                ?assert(
+                    meck:called(message_ds, send_next, [
+                        7, <<"018f0000-0000-7000-8000-000000000999">>, '_', '_'
+                    ])
+                )
             after
                 application:unset_env(imboy, llm_stream_enabled)
             end
@@ -431,5 +443,32 @@ reply_delivered_when_encryption_required_test_() ->
             ?assertEqual(1, meck:num_calls(msg_store_ds, stage, '_')),
             ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, '_')),
             ?assertEqual(1, meck:num_calls(message_ds, send_next, '_'))
+        end
+    ).
+
+%% PG30 审计 D1 回归：staging 失败必须零入队+零在线推送（不得误报成功）。
+%% stage 返回真实契约的失败形状；enqueue/send_next 被调即 fail。
+stage_failure_skips_online_push_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_store_ds, [
+                {'stage', 10, fun(_T, _Id, _MT, _E, _E2, _P, _From, _To, _C, _S) ->
+                    {error, {terminating, pg_down}}
+                end},
+                {'enqueue', 3, fun(_T, _Id, _Meta) -> meck:fail(enqueue_must_not_be_called) end}
+            ]},
+            {message_ds, [
+                {'send_next', 4, fun(_Uid, _Id, _Json, _Li) ->
+                    meck:fail(send_next_must_not_be_called)
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                ok,
+                ai_agent_reply:do_deliver_reply(7, 42, <<"pg30acc-m1">>, #{}, <<"{\"a\":1}">>)
+            ),
+            ?assertEqual(0, meck:num_calls(message_ds, send_next, '_')),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, '_'))
         end
     ).

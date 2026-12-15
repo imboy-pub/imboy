@@ -48,14 +48,20 @@ add_tx(Conn, Data) ->
         {error, _} = Err -> Err
     end.
 
-%% @doc 按 token 查找 webhook（含停用行，状态判断在 Logic 层）
--spec find_by_token(binary()) -> map().
+%% @doc 按 token 查找 webhook（含停用行，状态判断在 Logic 层）。
+%% 「无此行」与「查询失败」分开返回：存储故障原样上抛，不得折叠成空行——
+%% 否则停库期 webhook 入站会被当成 token 失效（PG30 审计 D2）。
+-spec find_by_token(binary()) -> {ok, map()} | not_found | {error, term()}.
 find_by_token(Token) ->
-    Tb = tablename(),
-    Sql = <<"SELECT * FROM ", Tb/binary, " WHERE token = $1 LIMIT 1">>,
-    case elib_pg:one(Sql, [Token]) of
-        {ok, Row} -> Row;
-        _ -> #{}
+    Sql = <<"SELECT * FROM ", (tablename())/binary, " WHERE token = $1 LIMIT 1">>,
+    lookup(Sql, [Token]).
+
+%% @private elib_pg:one/2 对零行返回 {ok, #{}}（缺省值），这里与真行、错误区分开。
+lookup(Sql, Params) ->
+    case elib_pg:one(Sql, Params) of
+        {ok, Row} when is_map(Row), map_size(Row) > 0 -> {ok, Row};
+        {ok, _} -> not_found;
+        {error, _} = Error -> Error
     end.
 
 %% @doc 查询频道的 webhook 列表
@@ -95,26 +101,19 @@ set_status_tx(Conn, ChannelId, WebhookId, Status) ->
 %% WH-02：token 摘要化与轮换（PDT-01 webhook 契约 §3）
 %% ===================================================================
 
-%% @doc 按新 token 摘要精确查找（新 token 只存摘要）。
--spec find_by_digest(binary()) -> map().
+%% @doc 按新 token 摘要精确查找（新 token 只存摘要）；返回约定同 find_by_token/1。
+-spec find_by_digest(binary()) -> {ok, map()} | not_found | {error, term()}.
 find_by_digest(Digest) ->
-    Tb = tablename(),
-    Sql = <<"SELECT * FROM ", Tb/binary, " WHERE token_digest = $1 LIMIT 1">>,
-    case elib_pg:one(Sql, [Digest]) of
-        {ok, Row} -> Row;
-        _ -> #{}
-    end.
+    Sql = <<"SELECT * FROM ", (tablename())/binary, " WHERE token_digest = $1 LIMIT 1">>,
+    lookup(Sql, [Digest]).
 
-%% @doc 按宽限摘要查找（rotate 后旧 token 的宽限窗）。
--spec find_by_grace_digest(binary()) -> map().
+%% @doc 按宽限摘要查找（rotate 后旧 token 的宽限窗）；返回约定同 find_by_token/1。
+-spec find_by_grace_digest(binary()) -> {ok, map()} | not_found | {error, term()}.
 find_by_grace_digest(Digest) ->
-    Tb = tablename(),
     Sql =
-        <<"SELECT * FROM ", Tb/binary, " WHERE grace_digest = $1 AND grace_until > NOW() LIMIT 1">>,
-    case elib_pg:one(Sql, [Digest]) of
-        {ok, Row} -> Row;
-        _ -> #{}
-    end.
+        <<"SELECT * FROM ", (tablename())/binary,
+            " WHERE grace_digest = $1 AND grace_until > NOW() LIMIT 1">>,
+    lookup(Sql, [Digest]).
 
 %% @doc 轮换：新摘要生效，旧摘要进宽限窗（grace_until 后稳定 404）。
 %% GraceUntil 须为 RFC3339 binary（本仓 timestamptz 编解码器 elib_dt.rfc3339 形态），

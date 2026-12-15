@@ -331,7 +331,7 @@ publish(
     end.
 
 grant_expiry(Now, {CredentialExpires, BindingExpires}) ->
-    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
     case is_integer(Ttl) andalso Ttl > 0 andalso Ttl =< 36000 of
         true ->
             min(

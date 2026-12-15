@@ -13,10 +13,20 @@ Entries are scoped by the signed proof to the authenticated
 user/device/session and peer, and every read re-verifies the lease, so a
 stored entry can never outlive its signature, binding or window. Expiry
 still triggers a fresh authoritative issue attempt; stale cache is never
-renewed during a PostgreSQL outage.
+renewed during a PostgreSQL outage. A successful attach/heartbeat (which
+just proved PostgreSQL readable) re-anchors cached per-peer leases that
+are inside their lead window, so the 30 min outage stays within the lease
+lifetime; see reanchor/3.
 """.
--export([prepare/3, get/3, cached/2, clear/0, clear/2, issuer_proof/2]).
+-export([prepare/3, get/3, cached/2, clear/0, clear/2, issuer_proof/2, reanchor/3]).
 -export([remember_rtc/5, recover_rtc/3, verify_rtc/3, issuer_rtc_proof/3]).
+
+%% A cached per-peer lease is renewed when its remaining lifetime enters this
+%% lead window (one client heartbeat interval). With the 2040 s ceiling and
+%% 60 s heartbeats each active peer is re-issued about once per heartbeat,
+%% keeping at least 1800 s + 3 x 60 s remaining at every moment (GAPS G10).
+-define(REANCHOR_LEAD_SECONDS, 60).
+-define(REANCHOR_TIMEOUT_MS, 1000).
 
 remember_rtc(State, Peer, Call, Lease, Ttl) ->
     case rtc_key(State, Peer, Call) of
@@ -85,7 +95,7 @@ prepare(State, Peer, Timeout) when
     is_integer(Timeout),
     Timeout > 0
 ->
-    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 1800),
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
     case msg_journal_auth_lease:issue(State, {ordinary_c2c_text, Peer}, Ttl, Timeout) of
         {ok, Lease} ->
             case msg_journal_auth_lease:verify(Lease, State, {ordinary_c2c_text, Peer}) of
@@ -204,6 +214,104 @@ cached(State, Peer) ->
             end
     end.
 
+%% Re-issue cached per-peer leases that are close to expiry using the same
+%% authoritative PostgreSQL facts a fresh prepare/3 reads. The caller runs
+%% this only after a successful session attach/heartbeat issuance, i.e. while
+%% PostgreSQL is demonstrably readable: during an outage the session issuance
+%% fails first and no extra peer reads are attempted. Issuance checks the
+%% replicated fences, so a revoked peer is never revived; a failed renewal
+%% keeps the already valid cached lease. The pass stops at BudgetMs; peers
+%% left over are retried on the next heartbeat.
+-spec reanchor(map(), pos_integer(), non_neg_integer()) -> ok.
+reanchor(#{journal_session_id := Sid} = State, Ttl, BudgetMs) when
+    is_binary(Sid),
+    byte_size(Sid) =:= 64,
+    is_integer(Ttl),
+    Ttl > 0,
+    is_integer(BudgetMs),
+    BudgetMs >= 0
+->
+    try
+        ThresholdMs = reanchor_threshold_ms(Ttl),
+        Deadline = erlang:monotonic_time(millisecond) + BudgetMs,
+        reanchor_peers(reanchor_candidates(State), State, Ttl, ThresholdMs, Deadline),
+        ok
+    catch
+        _:_ -> ok
+    end;
+reanchor(_, _, _) ->
+    ok.
+
+reanchor_peers([], _State, _Ttl, _ThresholdMs, _Deadline) ->
+    ok;
+reanchor_peers([Peer | Rest], State, Ttl, ThresholdMs, Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Left when Left > 0 ->
+            maybe_reanchor(State, Peer, Ttl, ThresholdMs, Left),
+            reanchor_peers(Rest, State, Ttl, ThresholdMs, Deadline);
+        _ ->
+            ok
+    end.
+
+reanchor_candidates(State) ->
+    Peers =
+        case node_peers(State) of
+            List when is_list(List) -> List;
+            _ -> []
+        end,
+    lists:sort(
+        fun(A, B) -> remaining_or_infinity(State, A) =< remaining_or_infinity(State, B) end,
+        Peers
+    ).
+
+remaining_or_infinity(State, Peer) ->
+    case node_get(node_key(State, Peer)) of
+        undefined ->
+            16#7fffffffffffffff;
+        Lease ->
+            case lease_remaining_ms(Lease) of
+                Remaining when is_integer(Remaining) -> Remaining;
+                _ -> 16#7fffffffffffffff
+            end
+    end.
+
+maybe_reanchor(State, Peer, Ttl, ThresholdMs, RemainingBudget) ->
+    case node_get(node_key(State, Peer)) of
+        undefined ->
+            ok;
+        Lease ->
+            case lease_remaining_ms(Lease) of
+                Remaining when is_integer(Remaining), Remaining =< ThresholdMs ->
+                    renew_peer(State, Peer, Ttl, RemainingBudget);
+                _ ->
+                    ok
+            end
+    end.
+
+renew_peer(State, Peer, Ttl, RemainingBudget) ->
+    Budget = max(1, min(RemainingBudget, ?REANCHOR_TIMEOUT_MS)),
+    case msg_journal_auth_lease:issue(State, {ordinary_c2c_text, Peer}, Ttl, Budget) of
+        {ok, Lease} ->
+            case msg_journal_auth_lease:verify(Lease, State, {ordinary_c2c_text, Peer}) of
+                {ok, _Proof} -> remember(State, Peer, Lease, Ttl);
+                {error, _} -> ok
+            end;
+        {error, _} ->
+            ok
+    end.
+
+lease_remaining_ms({Claims, _Sig}) when is_map(Claims) ->
+    case maps:find(until_mono, Claims) of
+        {ok, Until} when is_integer(Until) -> Until - erlang:monotonic_time(millisecond);
+        _ -> undefined
+    end;
+lease_remaining_ms(_) ->
+    undefined.
+
+reanchor_threshold_ms(Ttl) ->
+    LeadMs = min(?REANCHOR_LEAD_SECONDS * 1000, (Ttl * 1000) div 4),
+    max(0, Ttl * 1000 - LeadMs).
+
 -spec clear() -> ok.
 clear() ->
     lists:foreach(
@@ -223,7 +331,8 @@ clear() ->
 -spec clear(map(), pos_integer()) -> ok.
 clear(State, Peer) when is_map(State), is_integer(Peer), Peer > 0 ->
     clear(),
-    node_forget(node_key(State, Peer));
+    node_forget(node_key(State, Peer)),
+    forget_peer(State, Peer);
 clear(_, _) ->
     ok.
 
@@ -267,12 +376,46 @@ remember(State, Peer, Lease, Ttl) ->
     erlang:put(cache_key(Peer), Lease),
     node_remember(State, Peer, Lease, Ttl).
 
-node_remember(#{journal_session_id := _Sid} = State, Peer, Lease, Ttl) ->
+node_remember(#{journal_session_id := Sid} = State, Peer, Lease, Ttl) ->
     %% verify/3 gates every read, so a small eviction margin only avoids a
     %% needless authoritative re-issue while the signed window is still open.
-    remember_node(node_key(State, Peer), Lease, Ttl);
+    remember_node(node_key(State, Peer), Lease, Ttl),
+    remember_peer(Sid, Peer, Ttl);
 node_remember(_, _, _, _) ->
     ok.
+
+%% Per-session peer index so attach/heartbeat can re-anchor cached leases.
+remember_peer(Sid, Peer, Ttl) ->
+    Key = peers_key(Sid),
+    Peers =
+        case node_get(Key) of
+            Existing when is_list(Existing) -> Existing;
+            _ -> []
+        end,
+    remember_node(Key, lists:usort([Peer | Peers]), Ttl).
+
+forget_peer(#{journal_session_id := Sid}, Peer) ->
+    Key = peers_key(Sid),
+    case node_get(Key) of
+        Peers when is_list(Peers) ->
+            case lists:delete(Peer, Peers) of
+                [] ->
+                    node_forget(Key);
+                Rest ->
+                    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
+                    remember_node(Key, Rest, Ttl)
+            end;
+        _ ->
+            ok
+    end;
+forget_peer(_, _) ->
+    ok.
+
+node_peers(#{journal_session_id := Sid}) ->
+    node_get(peers_key(Sid)).
+
+peers_key(Sid) ->
+    {local_cache, {?MODULE, c2c_peer_index, Sid}}.
 
 remember_node(Key, Lease, Ttl) ->
     try imboy_cache:set(Key, Lease, Ttl + 60) of

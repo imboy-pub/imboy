@@ -1,0 +1,1546 @@
+{
+  "receipt": "pg30acc-scenario-a",
+  "generated_utc": "2026-12-14T23:34:57Z",
+  "builder": "test/acceptance/delivery/pg30acc/build_window_a_receipt.py",
+  "candidates": {
+    "BACKEND_SHA": "cb72e283384037ad1819ff8414cd7c334b119825",
+    "JOURNAL_SHA": "d8a3e7711ed7625cafa57a27782909bab2aaa3e0",
+    "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+  },
+  "stack": {
+    "pg_container": "imboy-rel30-acc-pg18",
+    "pg_container_id": "dca4e84c71d2ce457d9ab5ffd255c6a9e32f8e5f20a5be23618d93fbf28ace38",
+    "http_port": 19381,
+    "journal_lease_ttl_seconds": 2040,
+    "journal_max_lease_ms": 2040000,
+    "journal_machine_version": 59
+  },
+  "candidate_run": {
+    "engine": {
+      "evidence": "window-a-20261214T224946Z/engine.jsonl",
+      "candidates": {
+        "BACKEND_SHA": "cb72e283384037ad1819ff8414cd7c334b119825",
+        "JOURNAL_SHA": "d8a3e7711ed7625cafa57a27782909bab2aaa3e0",
+        "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+      },
+      "engine_start_utc": "2026-12-14T22:59:28.368Z",
+      "pg_first_no_response_utc": "2026-12-14T22:59:31.101Z",
+      "pg_last_no_response_utc": "2026-12-14T23:29:31.521Z",
+      "outage_measured_seconds": 1800.424,
+      "pg_no_response_samples": 1791,
+      "max_sampling_gap_s": 1.02,
+      "wall_vs_monotonic_skew_ms_over_outage": -1.7,
+      "wall_clock_steps_over_0_5s": 0,
+      "delete_attempts": 6,
+      "accepted": 6,
+      "refused": 0,
+      "not_accepted": 0,
+      "idempotent_replays_same_receipt": true,
+      "sender_replies": [
+        {
+          "utc": "2026-12-14T22:59:31.102Z",
+          "since_outage_start_s": 0.001,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 7
+          }
+        },
+        {
+          "utc": "2026-12-14T22:59:31.104Z",
+          "since_outage_start_s": 0.003,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 7
+          }
+        },
+        {
+          "utc": "2026-12-14T22:59:31.106Z",
+          "since_outage_start_s": 0.005,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 12
+          }
+        },
+        {
+          "utc": "2026-12-14T22:59:31.108Z",
+          "since_outage_start_s": 0.007,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 12
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.100Z",
+          "since_outage_start_s": 900.998,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 8
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.101Z",
+          "since_outage_start_s": 901.0,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 8
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.105Z",
+          "since_outage_start_s": 901.004,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 13
+          }
+        },
+        {
+          "utc": "2026-12-14T23:14:32.107Z",
+          "since_outage_start_s": 901.006,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 13
+          }
+        },
+        {
+          "utc": "2026-12-14T23:28:02.108Z",
+          "since_outage_start_s": 1711.007,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 9
+          }
+        },
+        {
+          "utc": "2026-12-14T23:28:02.113Z",
+          "since_outage_start_s": 1711.012,
+          "action": "C2C_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+            "partition": "s2cdel:c2c:81001:81002",
+            "seq": 9
+          }
+        },
+        {
+          "utc": "2026-12-14T23:28:02.119Z",
+          "since_outage_start_s": 1711.017,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "outage",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 14
+          }
+        },
+        {
+          "utc": "2026-12-14T23:28:02.122Z",
+          "since_outage_start_s": 1711.021,
+          "action": "C2G_DEL_EVERYONE",
+          "phase": "same_id_replay",
+          "outcome": "accepted",
+          "reply_status": "accepted",
+          "reply_reason": null,
+          "reply_retryable": null,
+          "wal": {
+            "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
+            "partition": "s2cdel:c2g:129113656362534912",
+            "seq": 14
+          }
+        }
+      ],
+      "missing_replies": [],
+      "seeded_c2c_lease": {
+        "evidence": "/private/tmp/imboy-rel30-acc/evidence/window-a-20261214T224946Z/seed.jsonl",
+        "issued_utc": "2026-12-14T22:49:47.403Z",
+        "expires_utc": "2026-12-14T23:23:47.403Z",
+        "lifetime_s": 2040.0,
+        "wall_since_outage_start_s": 1456.3
+      },
+      "socket": {
+        "heartbeat_closed": [],
+        "outage_socket_lost": null,
+        "outage_complete": {
+          "utc": "2026-12-14T23:29:32.103Z",
+          "seconds": 1800.424,
+          "failed_sender_checks": 0,
+          "socket_lost": null
+        }
+      },
+      "pg_recovered_utc": "2026-12-14T23:29:33.784Z",
+      "post_restore": {
+        "first_observation": [
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
+              "partition": "s2cdel:c2c:81001:81002",
+              "seq": 7
+            }
+          },
+          {
+            "action": "C2G_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
+              "partition": "s2cdel:c2g:129113656362534912",
+              "seq": 12
+            }
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+              "partition": "s2cdel:c2c:81001:81002",
+              "seq": 8
+            }
+          },
+          {
+            "action": "C2G_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
+              "partition": "s2cdel:c2g:129113656362534912",
+              "seq": 13
+            }
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+              "partition": "s2cdel:c2c:81001:81002",
+              "seq": 9
+            }
+          },
+          {
+            "action": "C2G_DEL_EVERYONE",
+            "outcome": "accepted",
+            "attempts": [
+              "accepted",
+              "accepted"
+            ],
+            "original_present": true,
+            "wal": {
+              "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
+              "partition": "s2cdel:c2g:129113656362534912",
+              "seq": 14
+            }
+          }
+        ],
+        "delete_projection": [
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "operation": "eab04a79815449a99dc076dbd478c071",
+            "event_id": "s2cdel:CA99B7BFD4AB4B89B69AE3913DFDEEB0F11E52AA38C6C72205349F6F55161A7F",
+            "wal_seq": 7,
+            "pg_checkpoint": 9,
+            "original_conv_seq": 2265,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 18.664
+          },
+          {
+            "action": "C2G_DEL_EVERYONE",
+            "operation": "601a274f55854126a2eaa005d88078a8",
+            "event_id": "s2cdel:6071E5856D2BD106E6C6372D39E1C186FEF875137CD72444920B7CFA97AE5806",
+            "wal_seq": 12,
+            "pg_checkpoint": 14,
+            "original_conv_seq": 1082,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 21.805
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "operation": "f2b92e136ec04ab5b49d425400deee76",
+            "event_id": "s2cdel:A86A381461AD2F6B13AF0A8AB48325078A4CE7321FCB4202C548B0CC47F2610C",
+            "wal_seq": 8,
+            "pg_checkpoint": 9,
+            "original_conv_seq": 2266,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 21.821
+          },
+          {
+            "action": "C2G_DEL_EVERYONE",
+            "operation": "d5a0d392ea4141b7b99cbcab7b1bdaaf",
+            "event_id": "s2cdel:CCF5971E09E2DF97CFAF3AA8D93221ECB7B2009B944C45567FE2397F04CF498C",
+            "wal_seq": 13,
+            "pg_checkpoint": 14,
+            "original_conv_seq": 1083,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 21.838
+          },
+          {
+            "action": "C2C_DEL_EVERYONE",
+            "operation": "26fb70a0eed54fad91b5bd326015c1e0",
+            "event_id": "s2cdel:0BD1CC284055F2002BF7021188D16689F6F89209A59C8850505578083D4E9825",
+            "wal_seq": 9,
+            "pg_checkpoint": 9,
+            "original_conv_seq": 2267,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 21.854
+          },
+          {
+            "action": "C2G_DEL_EVERYONE",
+            "operation": "5e47ee2fba7d4e14b34d3e1b12cf13c6",
+            "event_id": "s2cdel:297BA79535A8D03F57533188839A9779282FFB266811B100C215898D7E651941",
+            "wal_seq": 14,
+            "pg_checkpoint": 14,
+            "original_conv_seq": 1084,
+            "hidden_for_uid": 0,
+            "observed_after_recovery_s": 21.871
+          }
+        ],
+        "projection_observed_max_after_recovery_s": 21.871,
+        "negative_inbox": [],
+        "uncertain_projection": [],
+        "device_legs": {
+          "device_read_twice": 27,
+          "device_ack_and_repeat": [
+            "BOB",
+            "BOB2",
+            "CAROL",
+            "ALICE",
+            "ALICE2"
+          ],
+          "ws_device_ack_confirm": 12,
+          "device_excluded": 3
+        },
+        "summary": {
+          "event": "post_restore_complete",
+          "time": 1797290996.387854,
+          "accepted": 6,
+          "refused": 0,
+          "uncertain": 0,
+          "failed_sender_checks": 0,
+          "socket_lost": null
+        },
+        "outage_window_s": 1800.42,
+        "pg_unreachable_span_s": 1802.682
+      },
+      "engine_end": null
+    },
+    "sidecars": {
+      "heartbeat_sidecar": {
+        "alice": {
+          "uid": "81001",
+          "did": "88021",
+          "app_level_heartbeat_s": 60,
+          "connects": 1,
+          "first_connect_utc": "2026-12-14T22:59:23.011Z",
+          "heartbeats": 34,
+          "heartbeat_timeouts": 0,
+          "connect_or_session_errors": [],
+          "C2C": {
+            "sent_total": 778,
+            "acked_total": 778,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 4,
+            "acked_during_outage": 666,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.429Z",
+            "acked_after_recovery": 108,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          },
+          "C2G": {
+            "sent_total": 0,
+            "acked_total": 0,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 0,
+            "acked_during_outage": 0,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": null,
+            "acked_after_recovery": 0,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          }
+        },
+        "carol": {
+          "uid": "81003",
+          "did": "88023",
+          "app_level_heartbeat_s": 60,
+          "connects": 1,
+          "first_connect_utc": "2026-12-14T22:59:23.011Z",
+          "heartbeats": 34,
+          "heartbeat_timeouts": 0,
+          "connect_or_session_errors": [],
+          "C2C": {
+            "sent_total": 404,
+            "acked_total": 404,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 2,
+            "acked_during_outage": 346,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.230Z",
+            "acked_after_recovery": 56,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          },
+          "C2G": {
+            "sent_total": 0,
+            "acked_total": 0,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 0,
+            "acked_during_outage": 0,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": null,
+            "acked_after_recovery": 0,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          }
+        }
+      },
+      "no_heartbeat_sidecar": {
+        "bob": {
+          "uid": "81002",
+          "did": "88022",
+          "app_level_heartbeat_s": 0,
+          "connects": 1,
+          "first_connect_utc": "2026-12-14T22:59:23.011Z",
+          "heartbeats": 0,
+          "heartbeat_timeouts": 0,
+          "connect_or_session_errors": [],
+          "C2C": {
+            "sent_total": 389,
+            "acked_total": 389,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 2,
+            "acked_during_outage": 333,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.428Z",
+            "acked_after_recovery": 54,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          },
+          "C2G": {
+            "sent_total": 389,
+            "acked_total": 389,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 2,
+            "acked_during_outage": 333,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": "2026-12-14T23:29:34.629Z",
+            "acked_after_recovery": 54,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          }
+        }
+      },
+      "connect_utc": {
+        "alice": "2026-12-14T22:59:23.011Z",
+        "carol": "2026-12-14T22:59:23.011Z",
+        "bob": "2026-12-14T22:59:23.011Z"
+      }
+    }
+  },
+  "device_legs_standalone": {
+    "evidence": "device-legs-20261214T205125Z",
+    "utc_source": "evidence file birth/mtime",
+    "started_utc": "2026-12-14T20:51:25.647Z",
+    "started_after_recovery_s": -9488.1,
+    "ended_utc": "2026-12-14T20:51:26.431Z",
+    "completed": true,
+    "accepted": 5,
+    "refused": 1,
+    "uncertain": 0,
+    "per_role": [
+      {
+        "role": "ALICE",
+        "uid": "81001",
+        "did": "88011",
+        "read_twice": 5,
+        "excluded": 0,
+        "ws_ack_confirms": 0,
+        "acked": 5
+      },
+      {
+        "role": "BOB",
+        "uid": "81002",
+        "did": "88012",
+        "read_twice": 5,
+        "excluded": 0,
+        "ws_ack_confirms": 10,
+        "acked": 5
+      },
+      {
+        "role": "BOB2",
+        "uid": "81002",
+        "did": "88022",
+        "read_twice": 5,
+        "excluded": 0,
+        "ws_ack_confirms": 0,
+        "acked": 5
+      },
+      {
+        "role": "CAROL",
+        "uid": "81003",
+        "did": "88013",
+        "read_twice": 3,
+        "excluded": 2,
+        "ws_ack_confirms": 0,
+        "acked": 3
+      },
+      {
+        "role": "ALICE2",
+        "uid": "81001",
+        "did": "88021",
+        "read_twice": 5,
+        "excluded": 0,
+        "ws_ack_confirms": 0,
+        "acked": 5
+      }
+    ]
+  },
+  "first_run_18b56791f": {
+    "evidence": "window-a-20261214T154155Z/engine.jsonl (copy: window-a-final/engine.log)",
+    "candidates": {
+      "BACKEND_SHA": "18b56791f24c7b2d5c76ab103a510c612be706ef",
+      "JOURNAL_SHA": "44816b9e9b0f1886c710bb12e015f108813d6893",
+      "FLUTTER_SHA": "afeeb327d77f3e2c3bcf8ac6d30dfe51c3595176"
+    },
+    "engine_start_utc": "2026-12-14T15:41:56.097Z",
+    "pg_first_no_response_utc": "2026-12-14T15:42:06.242Z",
+    "pg_last_no_response_utc": "2026-12-14T16:12:06.429Z",
+    "outage_measured_seconds": 1800.178,
+    "pg_no_response_samples": 1790,
+    "max_sampling_gap_s": 1.026,
+    "wall_vs_monotonic_skew_ms_over_outage": 11.6,
+    "wall_clock_steps_over_0_5s": 0,
+    "delete_attempts": 6,
+    "accepted": 5,
+    "refused": 1,
+    "not_accepted": 0,
+    "idempotent_replays_same_receipt": true,
+    "sender_replies": [
+      {
+        "utc": "2026-12-14T15:42:06.245Z",
+        "since_outage_start_s": 0.003,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "outage",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:DD4533B809BFDAB98EF91683A3598BFA6612D3BF878CA18826929F0A68AC2A38",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:42:06.247Z",
+        "since_outage_start_s": 0.005,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:DD4533B809BFDAB98EF91683A3598BFA6612D3BF878CA18826929F0A68AC2A38",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:42:06.250Z",
+        "since_outage_start_s": 0.007,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "outage",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:06D10F370A325FE160DC7329E4D7D5E1CF5AD26AC97C0D08EE251259779C0F5B",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:42:06.251Z",
+        "since_outage_start_s": 0.009,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:06D10F370A325FE160DC7329E4D7D5E1CF5AD26AC97C0D08EE251259779C0F5B",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 2
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.253Z",
+        "since_outage_start_s": 901.01,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "outage",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:FA358050BA7CFFB64EC7E233B2195E68122073C6B1E8858E31FD3B3DC2AE244E",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.259Z",
+        "since_outage_start_s": 901.017,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:FA358050BA7CFFB64EC7E233B2195E68122073C6B1E8858E31FD3B3DC2AE244E",
+          "partition": "s2cdel:c2c:81001:81002",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.269Z",
+        "since_outage_start_s": 901.027,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "outage",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:20F5ED17E3B8F29C2D04C50F969EF9DF3AAACC110F1BADCCCB2E6868155C15EA",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T15:57:07.276Z",
+        "since_outage_start_s": 901.034,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:20F5ED17E3B8F29C2D04C50F969EF9DF3AAACC110F1BADCCCB2E6868155C15EA",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 3
+        }
+      },
+      {
+        "utc": "2026-12-14T16:10:42.257Z",
+        "since_outage_start_s": 1716.015,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "outage",
+        "outcome": "refused",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": null
+      },
+      {
+        "utc": "2026-12-14T16:10:47.266Z",
+        "since_outage_start_s": 1721.024,
+        "action": "C2C_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "outcome": "refused",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": null
+      },
+      {
+        "utc": "2026-12-14T16:10:47.280Z",
+        "since_outage_start_s": 1721.038,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "outage",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:4A811A6B4324F5258D0064F8ED940CA9E9E2DEFDD5839FC5EB193020F996B73F",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 4
+        }
+      },
+      {
+        "utc": "2026-12-14T16:10:47.284Z",
+        "since_outage_start_s": 1721.042,
+        "action": "C2G_DEL_EVERYONE",
+        "phase": "same_id_replay",
+        "outcome": "accepted",
+        "reply_status": null,
+        "reply_reason": null,
+        "reply_retryable": null,
+        "wal": {
+          "event_id": "s2cdel:4A811A6B4324F5258D0064F8ED940CA9E9E2DEFDD5839FC5EB193020F996B73F",
+          "partition": "s2cdel:c2g:129113656362534912",
+          "seq": 4
+        }
+      }
+    ],
+    "missing_replies": [],
+    "socket": {
+      "heartbeat_closed": [],
+      "outage_socket_lost": null,
+      "outage_complete": null
+    },
+    "pg_recovered_utc": "2026-12-14T16:12:08.988Z",
+    "post_restore": {
+      "first_observation": [],
+      "delete_projection": [],
+      "projection_observed_max_after_recovery_s": null,
+      "negative_inbox": [],
+      "uncertain_projection": [],
+      "device_legs": {
+        "device_read_twice": 0,
+        "device_ack_and_repeat": [],
+        "ws_device_ack_confirm": 0,
+        "device_excluded": 0
+      },
+      "summary": null,
+      "outage_window_s": 1800.187,
+      "pg_unreachable_span_s": 1802.746
+    },
+    "engine_end": {
+      "utc": "2026-12-14T16:12:08.989Z",
+      "error": "ExceptionGroup",
+      "detail": "see preceding stage receipts",
+      "leaves": []
+    },
+    "sidecar": {
+      "per_role": {
+        "alice": {
+          "uid": "81001",
+          "did": "88021",
+          "app_level_heartbeat_s": 0,
+          "connects": 1,
+          "first_connect_utc": "2026-12-14T15:41:47.890Z",
+          "heartbeats": 0,
+          "heartbeat_timeouts": 0,
+          "connect_or_session_errors": [],
+          "C2C": {
+            "sent_total": 778,
+            "acked_total": 774,
+            "refused_total": 4,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 8,
+            "acked_during_outage": 662,
+            "refused_during_outage": 4,
+            "first_refusal_answer_utc": "2026-12-14T16:11:53.783Z",
+            "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:08.792Z",
+            "first_ack_after_recovery_utc": "2026-12-14T16:12:10.413Z",
+            "acked_after_recovery": 104,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          },
+          "C2G": {
+            "sent_total": 0,
+            "acked_total": 0,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 0,
+            "acked_during_outage": 0,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": null,
+            "acked_after_recovery": 0,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          }
+        },
+        "bob": {
+          "uid": "81002",
+          "did": "88022",
+          "app_level_heartbeat_s": 0,
+          "connects": 1,
+          "first_connect_utc": "2026-12-14T15:41:47.891Z",
+          "heartbeats": 0,
+          "heartbeat_timeouts": 0,
+          "connect_or_session_errors": [],
+          "C2C": {
+            "sent_total": 389,
+            "acked_total": 386,
+            "refused_total": 3,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 4,
+            "acked_during_outage": 330,
+            "refused_during_outage": 3,
+            "first_refusal_answer_utc": "2026-12-14T16:11:53.783Z",
+            "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:04.600Z",
+            "first_ack_after_recovery_utc": "2026-12-14T16:12:10.413Z",
+            "acked_after_recovery": 52,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          },
+          "C2G": {
+            "sent_total": 389,
+            "acked_total": 333,
+            "refused_total": 56,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 4,
+            "acked_during_outage": 329,
+            "refused_during_outage": 4,
+            "first_refusal_answer_utc": "2026-12-14T16:11:53.785Z",
+            "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:08.855Z",
+            "first_ack_after_recovery_utc": null,
+            "acked_after_recovery": 0,
+            "refused_after_recovery": 52,
+            "first_refusal_after_recovery_utc": "2026-12-14T16:12:10.616Z",
+            "last_refusal_after_recovery_utc": "2026-12-14T16:16:46.393Z"
+          }
+        },
+        "carol": {
+          "uid": "81003",
+          "did": "88023",
+          "app_level_heartbeat_s": 0,
+          "connects": 1,
+          "first_connect_utc": "2026-12-14T15:41:47.891Z",
+          "heartbeats": 0,
+          "heartbeat_timeouts": 0,
+          "connect_or_session_errors": [],
+          "C2C": {
+            "sent_total": 404,
+            "acked_total": 401,
+            "refused_total": 3,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 4,
+            "acked_during_outage": 343,
+            "refused_during_outage": 3,
+            "first_refusal_answer_utc": "2026-12-14T16:11:53.732Z",
+            "last_refusal_answer_during_outage_utc": "2026-12-14T16:12:04.139Z",
+            "first_ack_after_recovery_utc": "2026-12-14T16:12:09.549Z",
+            "acked_after_recovery": 54,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          },
+          "C2G": {
+            "sent_total": 0,
+            "acked_total": 0,
+            "refused_total": 0,
+            "sends_without_ack_or_refusal": 0,
+            "acked_before_outage": 0,
+            "acked_during_outage": 0,
+            "refused_during_outage": 0,
+            "first_refusal_answer_utc": null,
+            "last_refusal_answer_during_outage_utc": null,
+            "first_ack_after_recovery_utc": null,
+            "acked_after_recovery": 0,
+            "refused_after_recovery": 0,
+            "first_refusal_after_recovery_utc": null,
+            "last_refusal_after_recovery_utc": null
+          }
+        }
+      },
+      "connected_utc": {
+        "alice": "2026-12-14T15:41:47.890Z",
+        "bob": "2026-12-14T15:41:47.891Z",
+        "carol": "2026-12-14T15:41:47.891Z"
+      }
+    },
+    "reconcile": {
+      "evidence": "window-a-final/reconcile.jsonl",
+      "method": "s2c/scenario_a_reconcile.py reusing s2c_pg30.py engine functions (targets_exist, projection_rows, source_position, projected, compare_attempts); read-only PG",
+      "verdicts": [
+        [
+          "023db6af617d4121aba02fa56522c57c",
+          "PASS"
+        ],
+        [
+          "58c30675c56f43169f473e3e326cf744",
+          "PASS"
+        ],
+        [
+          "fecd9587e0174dcaaf2ef8bc43e56642",
+          "PASS"
+        ],
+        [
+          "cf0f55a475284d5ab3a051ad924b61a1",
+          "PASS"
+        ],
+        [
+          "8a7be942d39f41a48e20d5c1656f17fd",
+          "PASS"
+        ],
+        [
+          "c1c2269b209c4bed8740fa05774cffa4",
+          "PASS"
+        ]
+      ],
+      "failures": 0,
+      "delete_projection": [
+        {
+          "action": "C2C_DEL_EVERYONE",
+          "target": "49a0a5220dcc4ca7b4b1a5695993bf50",
+          "event_id": "s2cdel:DD4533B809BFDAB98EF91683A3598BFA6612D3BF878CA18826929F0A68AC2A38",
+          "original_conv_seq": 659,
+          "hidden_for_uid": 0,
+          "pg_checkpoint": 3,
+          "wal_seq": 2,
+          "source_position": [
+            1,
+            659,
+            1443
+          ],
+          "original_present": false,
+          "projected": true
+        },
+        {
+          "action": "C2G_DEL_EVERYONE",
+          "target": "6edc2af2958e47a6a50c0a51eab66613",
+          "event_id": "s2cdel:06D10F370A325FE160DC7329E4D7D5E1CF5AD26AC97C0D08EE251259779C0F5B",
+          "original_conv_seq": 331,
+          "hidden_for_uid": 0,
+          "pg_checkpoint": 5,
+          "wal_seq": 2,
+          "source_position": [
+            1,
+            331,
+            666
+          ],
+          "original_present": false,
+          "projected": true
+        },
+        {
+          "action": "C2C_DEL_EVERYONE",
+          "target": "23bd960e256c4f4e8f57deaea44f7271",
+          "event_id": "s2cdel:FA358050BA7CFFB64EC7E233B2195E68122073C6B1E8858E31FD3B3DC2AE244E",
+          "original_conv_seq": 660,
+          "hidden_for_uid": 0,
+          "pg_checkpoint": 3,
+          "wal_seq": 3,
+          "source_position": [
+            1,
+            660,
+            1443
+          ],
+          "original_present": false,
+          "projected": true
+        },
+        {
+          "action": "C2G_DEL_EVERYONE",
+          "target": "2c1b5b4aecd1490e913e82363cc4e326",
+          "event_id": "s2cdel:20F5ED17E3B8F29C2D04C50F969EF9DF3AAACC110F1BADCCCB2E6868155C15EA",
+          "original_conv_seq": 332,
+          "hidden_for_uid": 0,
+          "pg_checkpoint": 5,
+          "wal_seq": 3,
+          "source_position": [
+            1,
+            332,
+            666
+          ],
+          "original_present": false,
+          "projected": true
+        },
+        {
+          "action": "C2G_DEL_EVERYONE",
+          "target": "e3938680c43845ca9a761388423d0c50",
+          "event_id": "s2cdel:4A811A6B4324F5258D0064F8ED940CA9E9E2DEFDD5839FC5EB193020F996B73F",
+          "original_conv_seq": 333,
+          "hidden_for_uid": 0,
+          "pg_checkpoint": 5,
+          "wal_seq": 4,
+          "source_position": [
+            1,
+            333,
+            666
+          ],
+          "original_present": false,
+          "projected": true
+        }
+      ],
+      "refusal_left_no_tombstone": [
+        {
+          "action": "C2C_DEL_EVERYONE",
+          "target": "75e2e0e881e146e286c653353ca4eb89",
+          "original_present": true,
+          "projection_rows": [],
+          "ok": true
+        }
+      ]
+    }
+  },
+  "lease_wall_mechanism": {
+    "lease_time_probe": {
+      "evidence": "lease-wall-probe/lease-time-probe.log",
+      "lease_lifetime_ms": 120000,
+      "samples": [
+        {
+          "offset_s": 0,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 10,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 20,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 30,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 40,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 50,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 60,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 70,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 80,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 90,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 100,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 110,
+          "c2c": "ok",
+          "session": "ok"
+        },
+        {
+          "offset_s": 120,
+          "c2c": "expired",
+          "session": "expired"
+        }
+      ],
+      "last_ok_offset_s": 110,
+      "first_expired_offset_s": 120
+    },
+    "compressed_ttl": [
+      {
+        "evidence": "lease-wall-compressed-20261214T185609Z",
+        "ttl_seconds": 120,
+        "a_lease": {
+          "issued_utc": "2026-12-14T18:56:10.061Z",
+          "expires_utc": "2026-12-14T18:58:10.061Z",
+          "lifetime_s": 120.0
+        },
+        "b_attach_ms": 40011,
+        "b_first_c2c_latency_ms": 12,
+        "b_lease_lifetime_s": 120.0,
+        "b_reused_a_lease": true,
+        "pg_stopped_utc": "2026-12-14T18:57:00.288Z",
+        "pg_stopped_since_t0_s": 50.3,
+        "after_c2c_wall_pg_down": {
+          "c2c_text": {
+            "t_ms": 135005,
+            "latency_ms": 5004,
+            "type": "S2C",
+            "action": "service_unavailable"
+          },
+          "c2c_delete": {
+            "t_ms": 140009,
+            "latency_ms": 5004,
+            "type": "S2C",
+            "action": "C2C_DEL_EVERYONE",
+            "status": "rejected",
+            "reason": "lease_storage_unavailable",
+            "retryable": true
+          },
+          "same_socket_c2g_delete": {
+            "t_ms": 140016,
+            "latency_ms": 6,
+            "action": "C2G_DEL_EVERYONE",
+            "status": "accepted"
+          }
+        },
+        "session_wall_expected_ms": 160011,
+        "heartbeat_after_session_wall": {
+          "t_ms": 169017,
+          "code": 1013,
+          "reason": "session_check_unavailable",
+          "error": "ConnectionClosedError"
+        },
+        "after_recovery_new_connection": {
+          "c2c": {
+            "t_ms": 170739,
+            "latency_ms": 13,
+            "type": "C2C_SERVER_ACK"
+          },
+          "lease_reissued": true
+        },
+        "restored_env": "journal_lease_ttl_seconds=1800"
+      },
+      {
+        "evidence": "lease-wall-compressed-20261214T185259Z",
+        "ttl_seconds": 120,
+        "a_lease": null,
+        "b_attach_ms": 40007,
+        "b_first_c2c_latency_ms": 11,
+        "b_lease_lifetime_s": 1800.0,
+        "b_reused_a_lease": false,
+        "pg_stopped_utc": "2026-12-14T18:53:50.300Z",
+        "pg_stopped_since_t0_s": 50.2,
+        "after_c2c_wall_pg_down": {
+          "c2c_text": {
+            "t_ms": 130007,
+            "latency_ms": 5,
+            "type": "C2C_SERVER_ACK"
+          },
+          "c2c_delete": {
+            "t_ms": 130016,
+            "latency_ms": 8,
+            "type": "S2C",
+            "action": "C2C_DEL_EVERYONE",
+            "status": "accepted"
+          },
+          "same_socket_c2g_delete": {
+            "t_ms": 130023,
+            "latency_ms": 7,
+            "action": "C2G_DEL_EVERYONE",
+            "status": "accepted"
+          }
+        },
+        "session_wall_expected_ms": 160007,
+        "heartbeat_after_session_wall": {
+          "t_ms": 169013,
+          "code": 1013,
+          "reason": "session_check_unavailable",
+          "error": "ConnectionClosedError"
+        },
+        "after_recovery_new_connection": {
+          "c2c": {
+            "t_ms": 171013,
+            "latency_ms": 9,
+            "type": "C2C_SERVER_ACK"
+          },
+          "lease_reissued": false
+        },
+        "restored_env": "journal_lease_ttl_seconds=1800"
+      }
+    ],
+    "l2_survival": {
+      "evidence": "lease-wall-survival-20261214T185216Z",
+      "mode": "l2_survival",
+      "issued_utc_by_observation": {
+        "81002": [
+          [
+            "after_a_issued",
+            "2026-12-14T18:52:17.215Z"
+          ],
+          [
+            "outage_10s",
+            "2026-12-14T18:52:17.215Z"
+          ],
+          [
+            "after_recovery_ready",
+            "2026-12-14T18:52:17.215Z"
+          ],
+          [
+            "after_recovery_20s",
+            "2026-12-14T18:52:17.215Z"
+          ],
+          [
+            "after_b_first_send_81002",
+            "2026-12-14T18:52:17.215Z"
+          ],
+          [
+            "after_b_first_send_81003",
+            "2026-12-14T18:52:17.215Z"
+          ]
+        ],
+        "81003": [
+          [
+            "after_a_issued",
+            "2026-12-14T18:46:26.252Z"
+          ],
+          [
+            "outage_10s",
+            "2026-12-14T18:46:26.252Z"
+          ],
+          [
+            "after_recovery_ready",
+            "2026-12-14T18:46:26.252Z"
+          ],
+          [
+            "after_recovery_20s",
+            "2026-12-14T18:46:26.252Z"
+          ],
+          [
+            "after_b_first_send_81002",
+            "2026-12-14T18:46:26.252Z"
+          ],
+          [
+            "after_b_first_send_81003",
+            "2026-12-14T18:46:26.252Z"
+          ]
+        ]
+      },
+      "issued_at_constant_per_peer": {
+        "81002": true,
+        "81003": true
+      }
+    },
+    "shared_token": {
+      "evidence": "lease-wall-shared-20261214T185251Z",
+      "mode": "shared_token_l2",
+      "issued_utc_by_observation": {
+        "only_peer": [
+          [
+            "before_anything",
+            "2026-12-14T18:49:39.825Z"
+          ],
+          [
+            "after_S_first_c2c",
+            "2026-12-14T18:49:39.825Z"
+          ],
+          [
+            "after_E_first_c2c",
+            "2026-12-14T18:49:39.825Z"
+          ],
+          [
+            "after_S_second_c2c",
+            "2026-12-14T18:49:39.825Z"
+          ],
+          [
+            "after_E_gone",
+            "2026-12-14T18:49:39.825Z"
+          ],
+          [
+            "after_S2_first_c2c",
+            "2026-12-14T18:49:39.825Z"
+          ]
+        ]
+      },
+      "issued_at_constant_per_peer": {
+        "only_peer": true
+      }
+    },
+    "g11_no_heartbeat_send_renewal": {
+      "evidence": "lease-wall-g11-20261214T205517Z",
+      "ttl_seconds": 120,
+      "baseline_attach_ms": 15,
+      "pg_ready": {
+        "ts": "2026-12-14T20:57:29.642Z",
+        "t_ms": 131326,
+        "event": "pg_ready",
+        "ok": true,
+        "since_start_s": 131.3
+      },
+      "restored_env": "journal_lease_ttl_seconds=1800",
+      "g11_baseline_c2g": {
+        "ts": "2026-12-14T20:55:18.340Z",
+        "t_ms": 25,
+        "latency_ms": 10,
+        "type": "C2G_SERVER_ACK"
+      },
+      "g11_c2g_after_wall_pg_down": {
+        "ts": "2026-12-14T20:57:27.339Z",
+        "t_ms": 129024,
+        "latency_ms": 1006,
+        "type": "S2C",
+        "action": "service_unavailable"
+      },
+      "g11_c2g_delete_after_wall_pg_down": {
+        "ts": "2026-12-14T20:57:28.345Z",
+        "t_ms": 130030,
+        "latency_ms": 1005,
+        "type": "S2C",
+        "action": "C2G_DEL_EVERYONE",
+        "status": "rejected",
+        "reason": "lease_storage_unavailable",
+        "retryable": true
+      },
+      "g11_c2g_after_recovery_no_heartbeat": {
+        "ts": "2026-12-14T20:57:29.676Z",
+        "t_ms": 131361,
+        "latency_ms": 34,
+        "type": "C2G_SERVER_ACK"
+      },
+      "g11_c2g_delete_after_recovery_no_heartbeat": {
+        "ts": "2026-12-14T20:57:29.681Z",
+        "t_ms": 131366,
+        "latency_ms": 5,
+        "type": "S2C",
+        "action": "C2G_DEL_EVERYONE",
+        "status": "accepted",
+        "journal_event_id": "s2cdel:37242958E738879845DAF5D9F1A2A2955D761800C6EBD1B4E4F8FBD9CA40F7A2",
+        "s2c_seq": 11
+      }
+    },
+    "legacy_offline_pull": {
+      "evidence": "legacy-pull-probe-20261214T205456Z",
+      "legacy_vs_cursor": {
+        "event": "legacy_vs_cursor",
+        "time": 1797281697.948338,
+        "refused_roles": [
+          "ALICE2"
+        ],
+        "rows": [
+          {
+            "role": "ALICE",
+            "did": "88011",
+            "legacy_status": 200,
+            "cursor_status": 200,
+            "walk_pages": 13,
+            "rows_total": 819,
+            "walk_complete": true
+          },
+          {
+            "role": "ALICE2",
+            "did": "88021",
+            "legacy_status": 503,
+            "cursor_status": 200,
+            "walk_pages": 2,
+            "rows_total": 5,
+            "walk_complete": true
+          },
+          {
+            "role": "BOB",
+            "did": "88012",
+            "legacy_status": 200,
+            "cursor_status": 200,
+            "walk_pages": 7,
+            "rows_total": 400,
+            "walk_complete": true
+          },
+          {
+            "role": "BOB2",
+            "did": "88022",
+            "legacy_status": 200,
+            "cursor_status": 200,
+            "walk_pages": 1,
+            "rows_total": 50,
+            "walk_complete": true
+          },
+          {
+            "role": "CAROL",
+            "did": "88013",
+            "legacy_status": 200,
+            "cursor_status": 200,
+            "walk_pages": 7,
+            "rows_total": 402,
+            "walk_complete": true
+          }
+        ]
+      },
+      "ack_pending": {
+        "event": "ack_pending",
+        "time": 1797281697.991292,
+        "role": "ALICE2",
+        "did": "88021",
+        "acknowledged": 5,
+        "status": 200,
+        "code": 0,
+        "processed_count": 5
+      },
+      "legacy_after_empty_backlog": {
+        "event": "legacy_after_empty_backlog",
+        "time": 1797281698.031414,
+        "role": "ALICE2",
+        "legacy_status": 503,
+        "cursor_status": 200,
+        "cursor_rows_total": 0
+      }
+    },
+    "webhook_inbound_outage": {
+      "evidence": "webhook-outage-probe-20261214T221042Z",
+      "pg_up_unknown_token": {
+        "status": 404,
+        "error": "not_found",
+        "ok": false,
+        "latency_ms": 13,
+        "expected_status": 404,
+        "expected_error": "not_found",
+        "matched": true
+      },
+      "pg_stopped_unknown_token": {
+        "status": 503,
+        "error": "storage_unavailable",
+        "ok": false,
+        "latency_ms": 24028,
+        "expected_status": 503,
+        "expected_error": "storage_unavailable",
+        "matched": true
+      },
+      "pg_restored_unknown_token": {
+        "status": 404,
+        "error": "not_found",
+        "ok": false,
+        "latency_ms": 25,
+        "expected_status": 404,
+        "expected_error": "not_found",
+        "matched": true
+      },
+      "pg_stopped_utc": "2026-12-14T22:10:42.896Z",
+      "pg_started_utc": "2026-12-14T22:11:07.068Z",
+      "all_matched": true
+    }
+  },
+  "verdict": {
+    "scenario_a_target1_core_chat_continuous_for_1800s": "PASS",
+    "scenario_a_target1_reason": "outage measured 1800.424s; ordinary lease TTL=2040s (Journal machine v59 cap 2040000ms); 6/6 deletes accepted with 0 refused and 0 not_attempted; no 1013 heartbeat close; sidecars had 0 refusals and 0 missing replies",
+    "scenario_a_targets_2_4_wal_only_zero_loss_zero_dup": "PASS",
+    "scenario_a_target5_backfill_after_recovery": "PASS (PG side: 6/6 tombstones projected, max 21.871s after PG answered; no refused actions so no negative-inbox check was needed)",
+    "scenario_a_target5_device_legs": "PASS (the engine ran check_devices after recovery)",
+    "scenario_a_target6_no_manual_switch": "PASS",
+    "g11_no_heartbeat_c2g_after_recovery": {
+      "before_fix_refused_after_recovery": 52,
+      "after_fix_refused_after_recovery": 0,
+      "after_fix_first_ack_after_recovery_utc": "2026-12-14T23:29:34.629Z"
+    },
+    "overall": "NO",
+    "overall_reason": "scenario A target 1 is evaluated in this receipt; overall acceptance remains NO while E2EE room-key outage (GAPS G1) and cold-node W-1 attach (GAPS G2) are open"
+  },
+  "evidence_root": "/private/tmp/imboy-rel30-acc/evidence/"
+}
