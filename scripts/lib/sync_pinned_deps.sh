@@ -132,16 +132,38 @@ echo "PIN_SYNC=REFETCH checked=$((ok + ${#want[@]})) ok=$ok refetch=[${want[*]}]
 echo "  与 pin 不一致的依赖检出已移除，按 include/deps.mk 重新拉取"
 
 attempt=1
+absent=()
 while :; do
-  if fetch_out="$("${MAKE:-make}" fetch-deps 2>&1)"; then fetch_rc=0; else fetch_rc=$?; fi
+  if fetch_out="$("${MAKE:-make}" fetch-deps 2>&1)"; then fetch_failed=0; else fetch_failed=1; fi
+  # fetch-deps 只拉顶层声明与递归到的依赖；erlang.mk 的隐式依赖（hex_core）等仍缺失的，
+  # 直接走 erlang.mk 的依赖目标：同一份克隆、检出与 autopatch 规则。目标不存在说明
+  # 这份构建图里没有它，无可拉取，不必等待。
+  for name in "${want[@]}"; do
+    [ -e "deps/$name" ] && continue
+    case " ${absent[*]-} " in *" $name "*) continue ;; esac
+    if target_out="$("${MAKE:-make}" "$PWD/deps/$name" 2>&1)"; then continue; fi
+    fetch_out+="$target_out"$'\n'
+    if printf '%s\n' "$target_out" | grep -q "No rule to make target"; then
+      absent+=("$name")
+    else
+      fetch_failed=1
+    fi
+  done
   find_stale
   remaining=()
   for name in "${want[@]}"; do
+    case " ${absent[*]-} " in *" $name "*) continue ;; esac
     at_pin "$name" "$(pin_of "$name")" || remaining+=("$name")
   done
-  if [ "$fetch_rc" -eq 0 ] && [ "${#stale[@]}" -eq 0 ] && [ "${#remaining[@]}" -eq 0 ]; then
+  # 名单全部回到 pin 即完成；fetch-deps 若因名单之外的原因失败，留给随后的 make rel。
+  if [ "${#stale[@]}" -eq 0 ] && [ "${#remaining[@]}" -eq 0 ]; then
     rm -f -- "$pending_file"
     echo "PIN_SYNC=FETCHED attempts=$attempt"
+    [ -z "${absent[*]-}" ] || echo "  不在本次构建图、无需拉取: [${absent[*]}]"
+    if [ "$fetch_failed" -eq 1 ]; then
+      echo "  make fetch-deps 有与 pin 名单无关的失败，随后的 make rel 会继续拉取：" >&2
+      printf '%s\n' "$fetch_out" | tail -n 5 >&2
+    fi
     exit 0
   fi
   [ "$attempt" -lt 5 ] || break

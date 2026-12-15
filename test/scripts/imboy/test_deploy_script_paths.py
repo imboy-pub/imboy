@@ -543,7 +543,9 @@ class BootConfigGuardTest(unittest.TestCase):
 class SyncPinnedDepsTest(unittest.TestCase):
     """2026-12-15 生产回归：pin 升级在持久构建树里被 erlang.mk 静默忽略。"""
 
-    # 桩 make：像 erlang.mk 一样只拉取缺失的依赖目录；FAIL_FIRST 模拟依赖源超时。
+    # 桩 make：像 erlang.mk 一样只拉取缺失的依赖目录；FAIL_FIRST 模拟依赖源超时，
+    # FETCH_DEPS_ONLY=none 模拟 fetch-deps 不覆盖的隐式依赖（按依赖目标才拉得到），
+    # NO_RULE_FOR 模拟不在构建图里的依赖（make 报 No rule to make target）。
     STUB_MAKE = r"""#!/usr/bin/env bash
 set -e
 echo "$*" >> "$STUB_LOG"
@@ -553,14 +555,29 @@ if [ "$n" -le "${FAIL_FIRST:-0}" ]; then
   echo "fatal: unable to access (simulated timeout)" >&2
   exit 128
 fi
-[ "$1" = fetch-deps ] || exit 0
-while IFS= read -r line; do
-  [[ "$line" =~ ^dep_([A-Za-z0-9_]+)\ =\ git\ ([^ ]+)\ ([^ ]+)$ ]] || continue
-  dir="deps/${BASH_REMATCH[1]}"
-  [ -e "$dir" ] && continue
-  git clone -q -n "${BASH_REMATCH[2]}" "$dir"
-  git -C "$dir" checkout -q "${BASH_REMATCH[3]}"
-done < include/deps.mk
+# erlang.mk 的 git 拉取：clone -n + checkout pin，目录已在则无事可做。
+fetch_one() {
+  local name=$1 line url ver
+  line="$(grep -E "^dep_$name = git " include/deps.mk)" || return 0
+  url="$(printf '%s\n' "$line" | awk '{print $4}')"
+  ver="$(printf '%s\n' "$line" | awk '{print $5}')"
+  [ -e "deps/$name" ] && return 0
+  git clone -q -n "$url" "deps/$name"
+  git -C "deps/$name" checkout -q "$ver"
+}
+if [ "$1" = fetch-deps ]; then
+  [ "${FETCH_DEPS_ONLY:-all}" != none ] || exit 0
+  while IFS= read -r line; do
+    [[ "$line" =~ ^dep_([A-Za-z0-9_]+)\ =\ git\  ]] || continue
+    fetch_one "${BASH_REMATCH[1]}"
+  done < include/deps.mk
+elif [[ "$1" == "$PWD"/deps/* ]]; then
+  name="${1##*/}"
+  case " ${NO_RULE_FOR:-} " in
+    *" $name "*) echo "make: *** No rule to make target '$1'.  Stop." >&2; exit 2 ;;
+  esac
+  fetch_one "$name"
+fi
 """
 
     def setUp(self):
@@ -627,13 +644,14 @@ done < include/deps.mk
         (self.root / "include").mkdir(exist_ok=True)
         (self.root / "include/deps.mk").write_text("".join(f"{line}\n" for line in lines))
 
-    def run_sync(self, *args, fail_first=0):
+    def run_sync(self, *args, fail_first=0, env=None):
         env = dict(
             os.environ,
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             STUB_LOG=str(self.log),
             STUB_COUNT=str(self.count),
             FAIL_FIRST=str(fail_first),
+            **(env or {}),
         )
         return subprocess.run(
             ["bash", str(self.script), *args],
@@ -687,10 +705,11 @@ done < include/deps.mk
 
     def test_transient_fetch_failure_is_retried(self):
         self.stale_alpha()
-        result = self.run_sync(fail_first=1)
+        # 每轮先 fetch-deps 再按依赖目标补拉：前两次调用都失败，第二轮才到位。
+        result = self.run_sync(fail_first=2)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PIN_SYNC=FETCHED attempts=2", result.stdout)
-        self.assertEqual(self.makes(), 2)
+        self.assertEqual(self.makes(), 3)
         self.assertEqual(self.head("alpha"), self.new["alpha"])
 
     def test_persistent_fetch_failure_fails_loudly_and_stays_pending(self):
@@ -699,7 +718,7 @@ done < include/deps.mk
         self.assertEqual(result.returncode, 1)
         self.assertIn("PIN_SYNC=FETCH_FAILED attempts=5 stale=[none] pending=[alpha]", result.stderr)
         self.assertIn("simulated timeout", result.stderr)
-        self.assertEqual(self.makes(), 5)
+        self.assertEqual(self.makes(), 10)
         # 没拉到位的目录不留在 deps/ 里冒充依赖；也不因为「目录不存在」就报一致。
         self.assertFalse((self.root / "deps/alpha").exists())
         result = self.run_sync("--check")
@@ -718,6 +737,24 @@ done < include/deps.mk
         result = self.run_sync("--check")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
+
+    def test_dep_fetch_deps_does_not_cover_is_fetched_by_its_make_target(self):
+        # erlang.mk 的隐式依赖（hex_core）：fetch-deps 不会主动拉，按依赖目标才拉得到。
+        self.stale_alpha()
+        result = self.run_sync(env={"FETCH_DEPS_ONLY": "none"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
+        self.assertIn(str(self.root / "deps" / "alpha"), self.log.read_text())
+        self.assertEqual(self.head("alpha"), self.new["alpha"])
+
+    def test_dep_without_a_make_rule_is_reported_absent(self):
+        self.stale_alpha()
+        result = self.run_sync(env={"FETCH_DEPS_ONLY": "none", "NO_RULE_FOR": "alpha"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
+        self.assertIn("不在本次构建图、无需拉取: [alpha]", result.stdout)
+        self.assertFalse((self.root / "deps/alpha").exists())
+        self.assertFalse((self.root / ".erlang.mk/pin-sync.pending").exists())
 
     def test_only_exact_git_pins_are_managed(self):
         url, old = self.remote("alpha")
