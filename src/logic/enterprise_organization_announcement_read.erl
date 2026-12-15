@@ -2,7 +2,7 @@
 
 -moduledoc "普通组织成员的全员公告列表和详情。".
 
--export([list/4, detail/3]).
+-export([list/4, detail/3, mark_read/3]).
 
 -define(CURSOR_OPTS, #{padding => false, mode => urlsafe}).
 
@@ -24,6 +24,21 @@ detail(Org, User, Id) ->
         case enterprise_organization_announcement_repo:find_tx(Conn, Org, User, Id) of
             {ok, Row} -> {ok, item(Row)};
             {error, _} = Error -> Error
+        end
+    end).
+
+-spec mark_read(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+mark_read(Org, User, Id) ->
+    authorized(Org, User, fun(Conn) ->
+        case enterprise_organization_announcement_repo:find_tx(Conn, Org, User, Id) of
+            {ok, _} ->
+                case enterprise_announcement_delivery_state_repo:mark_read_tx(Conn, Id, User) of
+                    ok -> {ok, #{<<"read">> => true}};
+                    {error, _} = Error -> Error
+                end;
+            {error, _} = Error ->
+                Error
         end
     end).
 
@@ -84,6 +99,7 @@ item(#{
     <<"announcement_id">> := Announcement,
     <<"delivered_at">> := DeliveredAt,
     <<"important">> := Important,
+    <<"read">> := Read,
     <<"payload">> := Payload0
 }) ->
     Payload =
@@ -101,5 +117,5 @@ item(#{
         <<"sender_display_name">> => maps:get(<<"system_display_name">>, Origin),
         <<"delivered_at">> => DeliveredAt,
         <<"important">> => Important,
-        <<"read">> => false
+        <<"read">> => Read
     }.

@@ -4,12 +4,31 @@
 
 -export([init/2]).
 
-init(#{method := <<"GET">>} = Req, State) ->
+init(#{method := <<"GET">>} = Req, State) when not is_map_key(action, State) ->
     User = auth_ds:current_uid(State),
     Response = respond(Req, read(Req, User, positive(cowboy_req:binding(organization_id, Req)))),
     {ok, Response, State};
+init(#{method := <<"POST">>} = Req, #{action := mark_read} = State) ->
+    User = auth_ds:current_uid(State),
+    Org = positive(cowboy_req:binding(organization_id, Req)),
+    Id = positive(cowboy_req:binding(message_id, Req)),
+    {ok, respond(Req, mark_read(Org, User, Id)), State};
 init(Req, State) ->
-    {ok, cowboy_req:reply(405, #{<<"allow">> => <<"GET">>}, Req), State}.
+    Allow =
+        case maps:get(action, State, undefined) of
+            mark_read -> <<"POST">>;
+            _ -> <<"GET">>
+        end,
+    {ok, cowboy_req:reply(405, #{<<"allow">> => Allow}, Req), State}.
+
+mark_read(_, User, _) when not is_integer(User); User =< 0 ->
+    {error, not_authenticated};
+mark_read(error, _, _) ->
+    {error, invalid_request};
+mark_read(_, _, error) ->
+    {error, invalid_request};
+mark_read(Org, User, Id) ->
+    enterprise_organization_announcement_read:mark_read(Org, User, Id).
 
 read(_, User, _) when not is_integer(User); User =< 0 ->
     {error, not_authenticated};
