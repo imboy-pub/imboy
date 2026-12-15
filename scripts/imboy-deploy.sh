@@ -317,6 +317,13 @@ fi
 if [[ -n "${DEPLOY_NODE_NAME:-}" && ! "$DEPLOY_NODE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]]; then
   fail "DEPLOY_NODE_NAME 非法，拒绝建立 SSH"
 fi
+# Journal 数据目录（可选）：指定后 api 发布把它写进候选 release 的 {imboy_journal, data_dir}
+# （服务器 sys.pro.config 真源不改；留空 = 以真源为准）。路径会拼进远端 shell，只放行安全字符。
+if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${DEPLOY_JOURNAL_DATA_DIR:-}" ]]; then
+  [[ "$DEPLOY_JOURNAL_DATA_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ && "$DEPLOY_JOURNAL_DATA_DIR" != "/" \
+     && "$DEPLOY_JOURNAL_DATA_DIR" != *..* && "$DEPLOY_JOURNAL_DATA_DIR" != */ ]] \
+    || fail "DEPLOY_JOURNAL_DATA_DIR 必须是无 .. 、不以 / 结尾的绝对路径，如 /var/lib/imboy/journal"
+fi
 
 if [[ "$OFFLINE_MIGRATE" -eq 1 ]]; then
   OFFLINE_PROD_ENV="${IMBOY_DEPLOY_PROD_ENV_FILE:-/usr/local/imboy-prod.env}"
@@ -465,6 +472,7 @@ deploy_api() {
     "IMBOY_DEPLOY_DB_NAME=$DB_NAME"
     "IMBOY_DEPLOY_DB_USER=$DB_USER"
     "IMBOY_DEPLOY_PROD_ENV_FILE=${IMBOY_DEPLOY_PROD_ENV_FILE:-/usr/local/imboy-prod.env}"
+    "IMBOY_DEPLOY_JOURNAL_DATA_DIR=${DEPLOY_JOURNAL_DATA_DIR:-}"
     "IMBOY_DEPLOY_EXPAND_MIGRATIONS=${DEPLOY_EXPAND_MIGRATIONS:-}"
     "IMBOY_DEPLOY_START_AUTO_MIGRATE=${DEPLOY_START_AUTO_MIGRATE:-false}"
     "IMBOY_DEPLOY_SALES_RELEASE=${DEPLOY_SALES_RELEASE:-true}"
@@ -764,7 +772,7 @@ if [[ "$LOCAL_MODE" -eq 1 ]]; then
   SOURCE_MODE=local-rsync
   [[ "$OFFLINE_MIGRATE" -eq 0 ]] || SOURCE_MODE=local-sql
 fi
-log "策略: sales=${DEPLOY_SALES_RELEASE:-true} | e2ee=${DEPLOY_E2EE_MODE:-auto} | expand=${#CONFIGURED_EXPAND_MIGRATIONS[@]} | stop_old=${DEPLOY_STOP_OLD:-true} | source=$SOURCE_MODE | verbose=$([[ "$VERBOSE" -eq 1 ]] && echo true || echo false)"
+log "策略: sales=${DEPLOY_SALES_RELEASE:-true} | e2ee=${DEPLOY_E2EE_MODE:-auto} | expand=${#CONFIGURED_EXPAND_MIGRATIONS[@]} | stop_old=${DEPLOY_STOP_OLD:-true} | source=$SOURCE_MODE | verbose=$([[ "$VERBOSE" -eq 1 ]] && echo true || echo false) | journal_dir=${DEPLOY_JOURNAL_DATA_DIR:-<sys.pro.config>}"
 if [[ "$COMPONENT" == cs || "$COMPONENT" == all ]]; then
   # I7: cookie 仅以脱敏占位出现；证书内容/私钥/secret 永不打印
   log "CS: domain=$CS_WIDGET_DOMAIN | root=$CS_REMOTE_ROOT | vhost=$CS_NGINX_CONF | build=$CS_BUILD_PATH | smoke_origin=$CS_SMOKE_SHOP_ORIGIN | mode=source-build | cookie=$(cs_redact "${DEPLOY_COOKIE:-}")"

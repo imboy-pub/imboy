@@ -46,6 +46,9 @@ cp scripts/lib/cs_deploy.sh "$TEST_SCRIPTS/lib/cs_deploy.sh"
 # 1b2ca499 起 imboy-deploy.sh 对 api/cs/all 惰性 source 生产配置键预检库，
 # harness 必须同步携带（否则 source 失败，事务在构建前即死）。
 cp scripts/lib/check_prod_config.sh "$TEST_SCRIPTS/lib/check_prod_config.sh"
+# 预检库依赖的启动级配置守卫（validate_boot_config.escript）须同树携带。
+mkdir -p "$TEST_SCRIPTS/release"
+cp scripts/release/validate_boot_config.escript "$TEST_SCRIPTS/release/validate_boot_config.escript"
 cat >"$TEST_SCRIPTS/lib/blue_green_deploy.sh" <<'STUB'
 #!/usr/bin/env bash
 # CSD-CLI-01 测试桩：只记录被调用与参数，可注入失败。
@@ -304,7 +307,7 @@ case "$cmd" in
     # check_prod_config 远端守卫执行命令（1b2ca499 引入）：离线桩直接回 OK。
     # 守卫自身逻辑属生产路径，本 harness 只保证其不改变 cs/api/all 事务时序。
     log_event CONFIG_GUARD
-    printf 'CONFIG_KEYS_OK\n'
+    printf 'CONFIG_KEYS_OK\nBOOT_CONFIG=PASS mode=single\n'
     exit 0 ;;
   *"imboy-config-key-guard.escript"*)
     # 守卫清理远端临时 escript 的 ssh 调用：静默成功。

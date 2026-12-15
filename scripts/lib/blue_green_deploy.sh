@@ -133,6 +133,9 @@ PLUGIN_TRUSTED_PUBLIC_KEY_FILE="${IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE:-}
 # 同样必须加载——strict 启动校验缺 registry 会以 attachment_registry_empty
 # 拒启并进入 heart 崩溃循环，/healthz 永不就绪（2026-10-22 alpha.83 实发）。
 PROD_ENV_FILE="${IMBOY_DEPLOY_PROD_ENV_FILE:-/usr/local/imboy-prod.env}"
+# .env.deploy 的 DEPLOY_JOURNAL_DATA_DIR：候选 release 的 {imboy_journal, data_dir}
+# （空 = 以服务器 sys.pro.config 真源为准）。
+JOURNAL_DATA_DIR="${IMBOY_DEPLOY_JOURNAL_DATA_DIR:-}"
 TSID_DC_ID="${IMBOY_DEPLOY_TSID_DC_ID:-1}"
 TSID_DC_BITS="${IMBOY_DEPLOY_TSID_DC_BITS:-3}"
 TSID_BLUE_NODE_ID="${IMBOY_DEPLOY_TSID_BLUE_NODE_ID:-}"
@@ -263,6 +266,11 @@ if [[ -n "$DB_USER" && ! "$DB_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
 fi
 [[ "$PROD_ENV_FILE" =~ ^/[a-zA-Z0-9._/-]+$ && "$PROD_ENV_FILE" != *..* ]] \
   || { echo "PROD_ENV_FILE 必须是无 .. 的安全绝对路径 / unsafe PROD_ENV_FILE: $PROD_ENV_FILE" >&2; exit 1; }
+# 该路径会原样拼进远端 shell 与 sys.config：只放行不改变 shell 语义的字符。
+if [[ -n "$JOURNAL_DATA_DIR" && ( ! "$JOURNAL_DATA_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ || "$JOURNAL_DATA_DIR" == *..* ) ]]; then
+  echo "IMBOY_DEPLOY_JOURNAL_DATA_DIR 必须是无 .. 的安全绝对路径 / unsafe journal data dir" >&2
+  exit 1
+fi
 # 远端 POSIX sh 片段，拼在每个 ./bin/imboy daemon 之前：存在则 source 并
 # export（与 start_imboy_prod 同语义）。部署期显式变量（端口/E2EE/TSID/公钥）
 # 必须写在本片段之后，以命令前缀赋值压过文件内同名项。
@@ -1523,6 +1531,66 @@ ssh_exec "
     exit 1
   fi
 " || fail "非 community 档位缺少插件可信公钥，拒绝启动新节点；请配置 DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE"
+# 启动前校验候选最终 sys.config（overlay + 端口/迁移 sed 之后、任何节点启停之前）。
+# 2026-12-14 alpha.86 停机事故：服务器 sys.pro.config 缺 {imboy_journal, ...}，候选以
+# journal_data_dir_must_be_absolute 拒启；离线升级此时旧节点已停、迁移已跑，不回退。
+# 判定与 check_prod_config.sh 共用 release/validate_boot_config.escript，只回传判定行
+# （守卫崩溃报告可能带配置项，不得进入日志）。本步早于 stop_old_node：失败时旧节点仍在线。
+UPGRADE_HINT=""
+if [ "$UPGRADE_PENDING" -eq 1 ]; then
+  UPGRADE_HINT="
+  维护升级标记仍保留（$UPGRADE_MARKER）：修复后以同一候选续跑 api --offline。"
+fi
+BOOT_GUARD_OUT="$(ssh_capture "
+  set -eu
+  REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+  command -v escript >/dev/null 2>&1 || { echo GUARD_NO_ESCRIPT; exit 1; }
+  REL_SYS=\"\$REL_VSN_DIR/sys.config\"
+  if [ -n '$JOURNAL_DATA_DIR' ]; then
+    # .env.deploy 指定了目录：守卫把它写进候选最终 sys.config（判定 PASS 才写，TMP 由
+    # mktemp 建、0600），原子替换；内容未变则不换。服务器 sys.pro.config 真源不动。
+    JTMP=\$(mktemp \"\$REL_VSN_DIR/.sys.config.journal.XXXXXX\")
+    trap 'rm -f \"\$JTMP\"' EXIT
+    JOUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
+      --journal-data-dir '$JOURNAL_DATA_DIR' --write \"\$JTMP\" \"\$REL_SYS\" 2>&1 \
+      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=)' || true)
+    if [ -z \"\$JOUT\" ]; then echo GUARD_APPLY_NO_VERDICT; exit 1; fi
+    if ! printf '%s\n' \"\$JOUT\" | grep -qx 'CONFIG_KEYS_OK' \\
+       || ! printf '%s\n' \"\$JOUT\" | grep -q '^BOOT_CONFIG=PASS'; then
+      printf '%s\n' \"\$JOUT\"
+      exit 1
+    fi
+    if cmp -s \"\$JTMP\" \"\$REL_SYS\"; then
+      echo 'journal_dir_source=sys.pro.config'
+    else
+      chmod --reference=\"\$REL_SYS\" \"\$JTMP\"
+      mv -f \"\$JTMP\" \"\$REL_SYS\"
+      echo 'journal_dir_source=DEPLOY_JOURNAL_DATA_DIR'
+    fi
+  fi
+  GUARD_OUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \"\$REL_SYS\" 2>&1 \
+    | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=)' || true)
+  JOURNAL_DIR=\$(printf '%s\n' \"\$GUARD_OUT\" | sed -n 's/^journal_data_dir=//p')
+  if ! printf '%s\n' \"\$GUARD_OUT\" | grep -q '^BOOT_CONFIG=PASS' || [ -z \"\$JOURNAL_DIR\" ]; then
+    printf '%s\n' \"\$GUARD_OUT\"
+    exit 1
+  fi
+  if [ -n '$JOURNAL_DATA_DIR' ] && [ \"\$JOURNAL_DIR\" != '$JOURNAL_DATA_DIR' ]; then
+    echo 'journal_dir_override_mismatch'
+    exit 1
+  fi
+  # Journal 启动时才建 <data_dir>/ra；这里先建根目录并验可写，把「卷未挂载/只读」
+  # 提前到停机之前暴露。
+  install -d -m 0700 -- \"\$JOURNAL_DIR\" 2>&1 || { echo \"journal_data_dir_create_failed \$JOURNAL_DIR\"; exit 1; }
+  test -w \"\$JOURNAL_DIR\" || { echo \"journal_data_dir_unwritable \$JOURNAL_DIR\"; exit 1; }
+  printf 'journal_data_dir=%s\n' \"\$JOURNAL_DIR\"
+")" || fail "候选 sys.config 未通过启动前校验，未启停任何节点：
+${BOOT_GUARD_OUT:-（远端校验未产出判定行，用 -v 查看详情）}
+  修复：按上方 BOOT_CONFIG=FAIL 的原因补齐配置真源 $PROJECT_DIR/config/sys.pro.config
+  （块形状见 config/sys.config.example 的 {imboy_journal, [...]} 段），或在 .env.deploy 设
+  DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal 由发布写入候选 release；后重试。蓝绿模式下旧节点仍在线。$UPGRADE_HINT"
+JOURNAL_DIR_SOURCE="$(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_dir_source=//p')"
+ok "启动前配置校验通过，Journal 数据目录就绪: $(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_data_dir=//p')${JOURNAL_DIR_SOURCE:+（来源 $JOURNAL_DIR_SOURCE）}"
 ok "release 已安装，vm.args 已写入 / Release installed, vm.args written"
 ssh_exec "rm -rf -- '$BUILD_OUTPUT_DIR'" || log "警告：本次构建目录清理失败: $BUILD_OUTPUT_DIR"
 

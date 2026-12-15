@@ -91,7 +91,13 @@ git clone -q --no-hardlinks "$REPO" "$RUN_REPO" || exit 1
 cp "$REPO/scripts/imboy-deploy.sh" "$RUN_REPO/scripts/imboy-deploy.sh" || exit 1
 cp "$REPO/scripts/lib/blue_green_deploy.sh" "$RUN_REPO/scripts/lib/blue_green_deploy.sh" || exit 1
 cp "$REPO/scripts/lib/cs_deploy.sh" "$RUN_REPO/scripts/lib/cs_deploy.sh" || exit 1
-git -C "$RUN_REPO" add scripts/imboy-deploy.sh scripts/lib/blue_green_deploy.sh scripts/lib/cs_deploy.sh
+# 生产配置键预检库及其启动级配置守卫同属部署实现，一并携带。
+mkdir -p "$RUN_REPO/scripts/release" || exit 1
+cp "$REPO/scripts/lib/check_prod_config.sh" "$RUN_REPO/scripts/lib/check_prod_config.sh" || exit 1
+cp "$REPO/scripts/release/validate_boot_config.escript" \
+  "$RUN_REPO/scripts/release/validate_boot_config.escript" || exit 1
+git -C "$RUN_REPO" add scripts/imboy-deploy.sh scripts/lib/blue_green_deploy.sh scripts/lib/cs_deploy.sh \
+  scripts/lib/check_prod_config.sh scripts/release/validate_boot_config.escript
 GIT_AUTHOR_NAME=leeyi GIT_AUTHOR_EMAIL=leeyisoft@qq.com \
 GIT_COMMITTER_NAME=leeyi GIT_COMMITTER_EMAIL=leeyisoft@qq.com \
   git -C "$RUN_REPO" -c commit.gpgsign=false commit --allow-empty -qm 'test: isolated deployment source' || exit 1
@@ -189,10 +195,10 @@ FB
 
   # ---- escript：check_prod_config 远端守卫桩。fake ssh 会真实执行守卫命令，
   #      `command -v escript` 命中本桩即回 OK（守卫逻辑属生产路径，离线桩只
-  #      需保证预检不改变部署事务时序）。
+  #      需保证预检不改变部署事务时序）。判定协议两行：必需键 + 启动级（Journal 块）。
   cat >"$bd/escript" <<'FB'
 #!/usr/bin/env bash
-printf 'CONFIG_KEYS_OK\n'
+printf 'CONFIG_KEYS_OK\nBOOT_CONFIG=PASS mode=single\njournal_data_dir=/var/lib/imboy/journal\n'
 exit 0
 FB
 

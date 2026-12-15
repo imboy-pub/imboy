@@ -1,7 +1,12 @@
 """Regression guard for executable deployment-script paths."""
 
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import tempfile
+import textwrap
 import unittest
 
 
@@ -64,6 +69,430 @@ class DeploymentScriptPathTest(unittest.TestCase):
             release_apps("relx.config"),
             release_apps("relxpro.config"),
             "relx.config and relxpro.config release app sets drifted",
+        )
+
+
+class BootConfigGuardTest(unittest.TestCase):
+    """2026-12-14 alpha.86 停机回归：启动级配置缺口必须在停旧节点之前被拒绝。"""
+
+    REQUIRED_KEYS = ("cs_widget_subject_key", "eb_enterprise_keyring", "cors_widget_origins")
+    SECRET = "SYNTHETIC-SECRET-VALUE-42"
+    APP_BLOCK = (
+        "{imboy, [\n"
+        '        {cs_widget_subject_key, <<"SYNTHETIC-SECRET-VALUE-42">>},\n'
+        '        {eb_enterprise_keyring, <<"synthetic-keyring">>},\n'
+        '        {cors_widget_origins, [<<"https://cs.example.test">>]}\n'
+        "    ]}"
+    )
+    JOURNAL_BLOCK = (
+        "{imboy_journal, [\n"
+        "        {mode, single},\n"
+        '        {data_dir, "/var/lib/imboy/journal"},\n'
+        '        {required_consumers, [<<"postgres-projector-v1">>]}\n'
+        "    ]}"
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.guard = ROOT / "scripts/release/validate_boot_config.escript"
+        # 守卫只接受无空格、无 .. 的绝对路径：临时目录须满足同一约束。
+        self.APPLY_DIR = str(self.root / "journal-from-env")
+        if not re.fullmatch(r"/[A-Za-z0-9._/@+-]+", self.APPLY_DIR):
+            self.skipTest(f"tmp dir is not a shell-safe journal path: {self.APPLY_DIR}")
+
+    def require_escript(self):
+        if shutil.which("escript") is None:
+            self.skipTest("escript not available")
+
+    def config(self, name, *blocks):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[\n    " + ",\n    ".join(blocks) + "\n].\n", encoding="utf-8")
+        return path
+
+    def run_guard(self, config):
+        return subprocess.run(
+            ["escript", str(self.guard), str(config), *self.REQUIRED_KEYS],
+            capture_output=True, text=True,
+        )
+
+    def assert_no_secret(self, result):
+        self.assertNotIn(self.SECRET, result.stdout + result.stderr)
+
+    def test_candidate_gate_precedes_every_node_stop(self):
+        # 离线升级先停旧节点、跑迁移才启动候选：启动级校验必须排在任何启停之前。
+        source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        gate = source.index("escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript'")
+        offline_stop = source.index("\n  stop_old_node\n  offline_upgrade_db migrate")
+        first_start = source.index('start_candidate "$APP_PORT"')
+        self.assertLess(gate, offline_stop)
+        self.assertLess(gate, first_start)
+        # 缺 PASS 判定必须失败，不得静默跳过（overlay 曾因 test 恒 false 被静默跳过）。
+        self.assertIn("grep -q '^BOOT_CONFIG=PASS'", source)
+
+    def test_guard_self_test_passes(self):
+        self.require_escript()
+        result = subprocess.run(
+            ["escript", str(self.guard), "--self-test"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("BOOT_CONFIG_SELF_TEST=PASS", result.stdout)
+
+    def test_incident_shape_is_rejected_without_leaking_values(self):
+        # 服务器 sys.pro.config 整块缺失 → 库缺省相对路径 → 新节点拒启。
+        self.require_escript()
+        result = self.run_guard(self.config("incident.config", self.APP_BLOCK))
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["CONFIG_KEYS_OK", "BOOT_CONFIG=FAIL journal_block_missing"],
+        )
+
+    def test_fixed_shape_passes_and_reports_journal_dir(self):
+        self.require_escript()
+        result = self.run_guard(
+            self.config("fixed.config", self.APP_BLOCK, self.JOURNAL_BLOCK)
+        )
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "CONFIG_KEYS_OK",
+                "BOOT_CONFIG=PASS mode=single",
+                "journal_data_dir=/var/lib/imboy/journal",
+            ],
+        )
+
+    def test_missing_required_key_skips_boot_rules(self):
+        self.require_escript()
+        app = self.APP_BLOCK.replace(
+            '        {eb_enterprise_keyring, <<"synthetic-keyring">>},\n', ""
+        )
+        result = self.run_guard(self.config("keys.config", app, self.JOURNAL_BLOCK))
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["CONFIG_KEYS_FAIL missing=[eb_enterprise_keyring] empty_binary=[]"],
+        )
+
+    def test_unparseable_config_yields_single_error_line(self):
+        # file:consult 失败不得把崩溃报告（可能带配置项）交给部署日志。
+        self.require_escript()
+        broken = self.root / "broken.config"
+        broken.write_text(
+            '[\n    {imboy, [{cs_widget_subject_key, <<"' + self.SECRET, encoding="utf-8"
+        )
+        result = self.run_guard(broken)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("CONFIG_KEYS_ERROR consult_failed parse_error"), lines[0])
+
+    def run_preflight(self, config, journal_dir=None):
+        # 远端命令原样本地执行，仅把上传后的守卫路径换回仓库真身；
+        # 清理命令不替换，避免删到仓库文件。
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        env_file = self.root / "imboy-prod.env"
+        env_file.write_text("IMBOY_ATTACHMENT_REGISTRY=/synthetic/roots\n", encoding="utf-8")
+        fake_ssh = bin_dir / "ssh"
+        fake_ssh.write_text(
+            "#!/usr/bin/env bash\n"
+            'for last in "$@"; do :; done\n'
+            'case "$last" in\n'
+            '  "rm -f "*) exit 0 ;;\n'
+            "esac\n"
+            'if [[ "$last" == *"command -v escript"* ]]; then\n'
+            '  last="$(printf \'%s\\n\' "$last" \\\n'
+            '    | sed "s|/tmp/imboy-config-key-guard\\.escript\\.[0-9][0-9]*|$GUARD|")"\n'
+            "fi\n"
+            'exec bash -c "$last"\n',
+            encoding="utf-8",
+        )
+        fake_scp = bin_dir / "scp"
+        fake_scp.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        for fake in (fake_ssh, fake_scp):
+            fake.chmod(0o755)
+        harness = self.root / "preflight.sh"
+        harness.write_text(
+            textwrap.dedent(
+                """\
+                set -Eeuo pipefail
+                ok()   { echo "OK $*"; }
+                warn() { echo "WARN $*"; }
+                fail() { echo "FAIL $*" >&2; exit 1; }
+                SSH_OPTS=(-p 2222)
+                source "$SCRIPT_DIR/lib/check_prod_config.sh"
+                check_prod_config deploy@example.invalid 2222
+                """
+            ),
+            encoding="utf-8",
+        )
+        env = dict(
+            os.environ,
+            PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            GUARD=str(self.guard),
+            SCRIPT_DIR=str(ROOT / "scripts"),
+            DEPLOY_PROJECT_DIR=str(self.root / "project"),
+            IMBOY_DEPLOY_PROD_ENV_FILE=str(env_file),
+        )
+        if journal_dir is not None:
+            env["DEPLOY_JOURNAL_DATA_DIR"] = journal_dir
+        return subprocess.run(
+            ["bash", str(harness)], capture_output=True, text=True, env=env, cwd=str(ROOT)
+        )
+
+    def test_preflight_fails_closed_on_journal_block_gap(self):
+        self.require_escript()
+        config = self.config("project/config/sys.pro.config", self.APP_BLOCK)
+        result = self.run_preflight(config)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "生产配置不满足启动级要求: BOOT_CONFIG=FAIL journal_block_missing",
+            result.stdout + result.stderr,
+        )
+
+    def test_preflight_passes_with_journal_block(self):
+        self.require_escript()
+        config = self.config("project/config/sys.pro.config", self.APP_BLOCK, self.JOURNAL_BLOCK)
+        result = self.run_preflight(config)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("生产配置键预检通过", result.stdout)
+
+    def test_preflight_rejects_unparseable_config(self):
+        self.require_escript()
+        config = self.config("project/config/sys.pro.config", self.APP_BLOCK)
+        config.write_text(
+            '[\n    {imboy, [{cs_widget_subject_key, <<"' + self.SECRET, encoding="utf-8"
+        )
+        result = self.run_preflight(config)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("生产配置键预检输出异常", result.stdout + result.stderr)
+
+    # ---- DEPLOY_JOURNAL_DATA_DIR：.env.deploy 指定 Journal 目录的绝对路径 ----
+
+    def apply(self, config, *extra, option_first=False):
+        """守卫写入模式。目录用与夹具不同的值，证明结果里的目录来自参数。"""
+        self.require_escript()
+        option = ["--journal-data-dir", self.APPLY_DIR]
+        if option_first:
+            argv = ["escript", str(self.guard), *option, str(config)]
+        else:
+            argv = ["escript", str(self.guard), str(config), *option]
+        return subprocess.run(
+            argv + list(extra) + list(self.REQUIRED_KEYS), capture_output=True, text=True
+        )
+
+    def test_apply_in_memory_leaves_source_untouched(self):
+        config = self.config("incident.config", self.APP_BLOCK)
+        before = config.read_bytes()
+        result = self.apply(config)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["CONFIG_KEYS_OK", "BOOT_CONFIG=PASS mode=single", f"journal_data_dir={self.APPLY_DIR}"],
+        )
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_apply_option_order_does_not_matter(self):
+        config = self.config("incident.config", self.APP_BLOCK)
+        self.assertEqual(self.apply(config).stdout, self.apply(config, option_first=True).stdout)
+
+    def test_apply_writes_only_into_precreated_target(self):
+        config = self.config("incident.config", self.APP_BLOCK)
+        before = config.read_bytes()
+        target = self.root / "staged.config"
+        target.touch(mode=0o600)
+        result = self.apply(config, "--write", str(target))
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        verdict = self.run_guard(target)
+        self.assertEqual(verdict.returncode, 0, verdict.stdout + verdict.stderr)
+        self.assertIn(f"journal_data_dir={self.APPLY_DIR}", verdict.stdout)
+        missing = self.root / "missing.config"
+        result = self.apply(config, "--write", str(missing))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(), ["CONFIG_KEYS_ERROR write_failed write_target_missing"]
+        )
+        self.assertFalse(missing.exists())
+
+    def test_apply_refuses_unsafe_dir_or_unbootable_result_without_writing(self):
+        config = self.config("incident.config", self.APP_BLOCK)
+        before = config.read_bytes()
+        result = subprocess.run(
+            ["escript", str(self.guard), str(config), "--journal-data-dir", "data/relative",
+             *self.REQUIRED_KEYS],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.splitlines(), ["CONFIG_KEYS_ERROR journal_data_dir_apply_failed"])
+        # 写入只负责 data_dir：块缺 required_consumers 时判定不过，--write 目标保持空。
+        broken = self.config(
+            "consumers.config", self.APP_BLOCK, '{imboy_journal, [{data_dir, "/old/path"}]}'
+        )
+        target = self.root / "staged.config"
+        target.touch(mode=0o600)
+        result = self.apply(broken, "--write", str(target))
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines()[-1], "BOOT_CONFIG=FAIL journal_required_consumers_missing"
+        )
+        self.assertEqual(target.read_bytes(), b"")
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_preflight_honours_journal_dir_without_touching_config(self):
+        # 真源缺整块、.env.deploy 给了目录：预检按「真源 + 目录」放行，且不改真源。
+        self.require_escript()
+        config = self.config("project/config/sys.pro.config", self.APP_BLOCK)
+        before = config.read_bytes()
+        result = self.run_preflight(config, journal_dir=self.APPLY_DIR)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"DEPLOY_JOURNAL_DATA_DIR={self.APPLY_DIR}", result.stdout)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_preflight_rejects_unsafe_journal_dir(self):
+        config = self.config("project/config/sys.pro.config", self.APP_BLOCK)
+        result = self.run_preflight(config, journal_dir="/var/lib;touch /tmp/pwned")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("DEPLOY_JOURNAL_DATA_DIR 不安全", result.stderr)
+
+    def gate_config(self, *blocks):
+        return "[\n    " + ",\n    ".join(blocks) + "\n].\n"
+
+    def run_gate(self, case, sys_config_text, journal_dir=None):
+        """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段，ssh_capture
+        换成本地 bash，release 树是假的，守卫用仓库真身。返回 (进程结果, 版本目录)。"""
+        self.require_escript()
+        source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        start = source.index(
+            'BOOT_GUARD_OUT="$(ssh_capture "\n  set -eu\n  REL_VSN_DIR='
+        )
+        tail = source[start:]
+        gate = tail[: tail.index("\n", tail.index('ok "启动前配置校验通过'))]
+        release = self.root / case / "release"
+        vsn_dir = release / "releases/1.0.0"
+        vsn_dir.mkdir(parents=True)
+        (vsn_dir / "sys.config").write_text(sys_config_text, encoding="utf-8")
+        bin_dir = self.root / case / "bin"
+        bin_dir.mkdir()
+        # 远端是 Linux；macOS 的 chmod 没有 --reference，垫片只认这一个形态。
+        fake_chmod = bin_dir / "chmod"
+        fake_chmod.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "$1" == --reference=* ]]; then\n'
+            '  exec python3 -c \'import os, sys; os.chmod(sys.argv[2], os.stat(sys.argv[1]).st_mode & 0o7777)\' '
+            '"${1#--reference=}" "$2"\n'
+            "fi\n"
+            "exec /bin/chmod \"$@\"\n",
+            encoding="utf-8",
+        )
+        fake_chmod.chmod(0o755)
+        harness = self.root / case / "gate.sh"
+        harness.write_text(
+            textwrap.dedent(
+                f"""\
+                set -Eeuo pipefail
+                ssh_capture() {{ bash -c "$1"; }}
+                fail() {{ echo "FAIL $*" >&2; exit 1; }}
+                ok()   {{ echo "OK $*"; }}
+                UPGRADE_MARKER=/unused/offline/marker
+                UPGRADE_PENDING=0
+                UPGRADE_HINT=""
+                RELEASE_DIR='{release}'
+                PROJECT_DIR='{ROOT}'
+                JOURNAL_DATA_DIR='{journal_dir or ""}'
+                """
+            )
+            + gate
+            + "\n",
+            encoding="utf-8",
+        )
+        env = dict(
+            os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        )
+        result = subprocess.run(
+            ["bash", str(harness)], capture_output=True, text=True, env=env
+        )
+        return result, vsn_dir
+
+    def test_gate_without_override_keeps_config_and_prepares_dir(self):
+        journal_dir = str(self.root / "journal")
+        text = self.gate_config(
+            self.APP_BLOCK, self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", journal_dir)
+        )
+        result, vsn_dir = self.run_gate("plain", text)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Journal 数据目录就绪: {journal_dir}", result.stdout)
+        self.assertNotIn("来源", result.stdout)
+        self.assertEqual(Path(journal_dir).stat().st_mode & 0o777, 0o700)
+        self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
+
+    def test_gate_with_override_writes_dir_into_candidate_only(self):
+        # 目录只写进候选 release 的 sys.config：整块缺失则补块，目录不同则替换，相同则不换文件。
+        self.require_escript()
+        block = self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", "{DIR}")
+        for case, journal_block, source in (
+            ("gap", None, "DEPLOY_JOURNAL_DATA_DIR"),
+            ("same", block.replace("{DIR}", self.APPLY_DIR), "sys.pro.config"),
+            ("other", block.replace("{DIR}", "/old/path"), "DEPLOY_JOURNAL_DATA_DIR"),
+        ):
+            with self.subTest(case=case):
+                blocks = [self.APP_BLOCK] + ([journal_block] if journal_block else [])
+                result, vsn_dir = self.run_gate(case, self.gate_config(*blocks), self.APPLY_DIR)
+                self.assert_no_secret(result)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"（来源 {source}）", result.stdout)
+                self.assertIn(f"Journal 数据目录就绪: {self.APPLY_DIR}", result.stdout)
+                candidate = vsn_dir / "sys.config"
+                text = candidate.read_text(encoding="utf-8")
+                self.assertNotIn("/old/path", text)
+                verdict = self.run_guard(candidate)
+                self.assertEqual(verdict.returncode, 0, verdict.stdout + verdict.stderr)
+                self.assertEqual(list(vsn_dir.glob(".sys.config.journal.*")), [])
+                self.assertEqual(Path(self.APPLY_DIR).stat().st_mode & 0o777, 0o700)
+
+    def test_gate_refuses_before_touching_candidate(self):
+        # 无 override 且整块缺失：拒绝，候选原样、目录不建（真实部署里此时旧节点仍在线）。
+        text = self.gate_config(self.APP_BLOCK)
+        result, vsn_dir = self.run_gate("gap-plain", text)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("候选 sys.config 未通过启动前校验", result.stderr)
+        self.assertIn("BOOT_CONFIG=FAIL journal_block_missing", result.stderr)
+        self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
+        self.assertFalse((self.root / "journal").exists())
+        # 有 override 但缺口不是目录能修的：同样拒绝，不留下半写文件或临时文件。
+        text = self.gate_config(
+            self.APP_BLOCK,
+            '{imboy_journal, [{data_dir, "/old/path"}, {required_consumers, [<<"pg_projector">>]}]}',
+        )
+        result, vsn_dir = self.run_gate("consumer", text, self.APPLY_DIR)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("journal_consumer_not_required", result.stderr)
+        self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
+        self.assertEqual(list(vsn_dir.glob(".sys.config.journal.*")), [])
+
+    def test_env_dir_is_passed_to_blue_green_deploy(self):
+        deploy = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            '"IMBOY_DEPLOY_JOURNAL_DATA_DIR=${DEPLOY_JOURNAL_DATA_DIR:-}"', deploy
         )
 
 

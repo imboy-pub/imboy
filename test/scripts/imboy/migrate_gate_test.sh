@@ -26,6 +26,9 @@ sed "s|/usr/local/imboy-\"|$TMP_ROOT/imboy-\"|" scripts/lib/offline_migrate.sh >
 # 1b2ca499 起 imboy-deploy.sh 对 api/cs/all 惰性 source 生产配置键预检库，
 # harness 需同步携带（baseline-drift 机械同步，不改任何 oracle 语义）。
 cp scripts/lib/check_prod_config.sh "$TEST_SCRIPT_DIR/lib/check_prod_config.sh"
+# 预检库依赖的启动级配置守卫（validate_boot_config.escript）须同树携带。
+mkdir -p "$TEST_SCRIPT_DIR/release"
+cp scripts/release/validate_boot_config.escript "$TEST_SCRIPT_DIR/release/validate_boot_config.escript"
 printf '%s\n' 0.0.0 >"$TMP_ROOT/VERSION"
 printf '%s\n' '## [1.0.0] - 2026-09-14' >"$TMP_ROOT/CHANGELOG.md"
 printf '%s\n' \
@@ -111,7 +114,7 @@ case "$cmd" in
   *"command -v escript"*)
     # check_prod_config 远端守卫执行（1b2ca499）：离线桩回 OK，保证 api 流
     # 事务时序不被新预检阻断（守卫逻辑属生产路径，另有其卡负责）。
-    printf 'CONFIG_KEYS_OK\n'
+    printf 'CONFIG_KEYS_OK\nBOOT_CONFIG=PASS mode=single\n'
     ;;
   *"deploy-meta.json"*)
     # api 收尾 admin 落后检测：远端 sed 提取后的净 head 值（mock 不执行管道，

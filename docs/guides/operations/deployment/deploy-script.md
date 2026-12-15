@@ -79,6 +79,7 @@ NGINX_CONF=/path/to/nginx/pro.conf                 # nginx 配置文件路径
 API_DOMAIN=api.domain.com                          # API 对外域名
 PRODADM_CONF=/path/to/nginx/admin.conf             # Admin API vhost 配置路径
 DEPLOY_STOP_OLD=true                               # 部署后是否停旧节点
+DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal     # Journal 数据目录（绝对路径；留空 = 以服务器 sys.pro.config 为准）
 
 # ── 管理后台 ─────────────────────────────────────────────
 ADMIN_BUILD_DIR=../imboy-admin-frontend            # 本地 admin 仓库路径（相对 imboy/scripts/）
@@ -100,6 +101,12 @@ DB_PORT=5182                   # 宿主机映射端口
 `DEPLOY_RELX_CONFIG`（默认 `relxpro.config`）同步为 `DEPLOY_VSN`，再上传同一版本源码。
 销售版还必须为每套客户配置独立的 `DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE`：
 它是 32 字节 Ed25519 raw 公钥，脚本只把公钥安装进新 release，私钥不得进入仓库或服务器。
+
+`DEPLOY_JOURNAL_DATA_DIR` 指定 Journal（WAL）数据目录的绝对路径：api 发布把它写进候选
+release 的 `{imboy_journal, data_dir}`（整块缺失则补标准块，服务器 `config/sys.pro.config`
+不动），并在启动候选前建好目录。留空时以服务器 `sys.pro.config` 为准；Journal 块缺失或
+`data_dir` 不是绝对路径时，发布在停旧节点之前拒绝——新节点 boot 会以
+`journal_data_dir_must_be_absolute` 拒启，而 `api --offline` 维护升级到那一步不会自动回退。
 
 多客户部署建议把配置放在仓库外并限制读取权限：
 
@@ -307,6 +314,28 @@ SSH 到服务器查看日志：
 ```bash
 tail -100 /usr/local/imboy-*/log/console.log
 tail -100 /usr/local/imboy-*/log/error.log
+```
+
+### 候选 sys.config 未通过启动前校验
+
+```
+✗ 候选 sys.config 未通过启动前校验，未启停任何节点：
+BOOT_CONFIG=FAIL journal_block_missing
+```
+
+新节点 boot 会拒绝的配置形状在停旧节点之前被拦下；蓝绿模式下旧节点仍在线，
+`api --offline` 按提示以同一候选续跑。处置二选一：
+
+- 在 `.env.deploy` 设 `DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal`：发布把该目录写进
+  候选 release 的 `{imboy_journal, data_dir}`，服务器 `config/sys.pro.config` 不动；
+- 或补服务器 `config/sys.pro.config`（release `sys.config` 的 overlay 真源），块形状见
+  `config/sys.config.example` 的 `{imboy_journal, [...]}` 段。
+
+自检只输出判定行、不回显配置值：
+
+```bash
+escript scripts/release/validate_boot_config.escript <sys.config>
+escript scripts/release/validate_boot_config.escript --journal-data-dir /var/lib/imboy/journal <sys.config>
 ```
 
 ### bun 未安装

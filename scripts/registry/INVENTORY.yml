@@ -1106,6 +1106,12 @@
   purpose: "销售发布配置校验"
   evidence: "lib/blue_green_deploy.sh"
 
+- path: scripts/release/validate_boot_config.escript
+  category: optional
+  disposition: keep
+  purpose: "启动级配置校验（Journal 块；部署预检与候选启动前共用）"
+  evidence: "lib/check_prod_config.sh / lib/blue_green_deploy.sh"
+
 - path: scripts/release/validation/check_enterprise_release_manifest.py
   category: acceptance
   disposition: keep
