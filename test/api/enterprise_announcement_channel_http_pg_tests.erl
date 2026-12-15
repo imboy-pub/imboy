@@ -24,6 +24,14 @@ delivery(#{conn := C, port := Port} = State) ->
     Channel = ?H:fixture(chn_a1, State),
     Group = ?H:fixture(grp_human, State),
     {System, Source} = ?G:source(C, Org, <<"t17-announcement-system">>),
+    FeedName = binary:copy(<<"a">>, 200),
+    DisplayName = <<FeedName/binary, "b">>,
+    ok = ?H:sql_exec(
+        C,
+        <<"UPDATE enterprise_integration_system SET display_name=$1 WHERE id=$2">>,
+        [DisplayName, System]
+    ),
+
     Path = <<"/api/internal/v1/channels/", (integer_to_binary(Channel))/binary, "/messages">>,
     BaseUrl = <<"https://oa.example.test/notice/">>,
     PathPadding = binary:copy(<<"a">>, 2048 - byte_size(BaseUrl)),
@@ -68,7 +76,7 @@ delivery(#{conn := C, port := Port} = State) ->
                 <<"url">> := Url
             },
             <<"origin">> := #{
-                <<"system_display_name">> := <<"t17-announcement-system">>,
+                <<"system_display_name">> := DisplayName,
                 <<"integration_system_id">> := System
             }
         },
@@ -76,7 +84,7 @@ delivery(#{conn := C, port := Port} = State) ->
     ),
     #{
         <<"content">> := Feed,
-        <<"author_name">> := <<"t17-announcement-system">>,
+        <<"author_name">> := FeedName,
         <<"update_seq">> := Seq,
         <<"journal_publish_sha256">> := null
     } =
