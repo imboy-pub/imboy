@@ -1588,7 +1588,7 @@ BOOT_GUARD_OUT="$(ssh_capture "
 ${BOOT_GUARD_OUT:-（远端校验未产出判定行，用 -v 查看详情）}
   修复：按上方 BOOT_CONFIG=FAIL 的原因补齐配置真源 $PROJECT_DIR/config/sys.pro.config
   （块形状见 config/sys.config.example 的 {imboy_journal, [...]} 段），或在 .env.deploy 设
-  DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal 由发布写入候选 release；后重试。蓝绿模式下旧节点仍在线。$UPGRADE_HINT"
+  DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal 由发布写入候选 release，然后重试。蓝绿模式下旧节点仍在线。$UPGRADE_HINT"
 JOURNAL_DIR_SOURCE="$(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_dir_source=//p')"
 ok "启动前配置校验通过，Journal 数据目录就绪: $(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_data_dir=//p')${JOURNAL_DIR_SOURCE:+（来源 $JOURNAL_DIR_SOURCE）}"
 ok "release 已安装，vm.args 已写入 / Release installed, vm.args written"
