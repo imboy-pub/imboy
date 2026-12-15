@@ -6,8 +6,10 @@
 %%     lock_current_tx 之前）各被调用恰一次；tx1 进入时无从预知预约是否已完成，
 %%     故已完成再调的只读路径 authorize 仍被调用恰一次（与组织级同构实现
 %%     organization_journal_departure_logic:remove_member/4 一致）；
-%%   * authorize 拒绝 → throw({abort_tx, Reason}) → with_tx 层转 {error, Reason}，
-%%     且此刻事务内零写入（tx1 连 reserve_tx 都未执行，预约零影响）；
+%%   * authorize 拒绝：tx1（无预约）→ {error, Reason}（throw({abort_tx, Reason})），
+%%     事务内零写入（连 reserve_tx 都未执行）；tx2（已留存 pending 预约）→
+%%     {error, {workspace_departure_authorization_denied, Reason}}（阶段标识，
+%%     供调用方只对已留存 pending 的拒绝写对账审计）；
 %%   * on_committed/2 在同一事务内、写入全部完成之后被调用并拿到与 /2 返回
 %%     同形的结果 map；其返回 {error, Reason} → 整个事务回滚（成员恢复 active）；
 %%   * {already_removed, _} 分支不调用 on_committed；
@@ -274,9 +276,9 @@ journal_tx2_authorize_rejection_completes_nothing_test() ->
                 end
             },
             %% prepare 成功之后事务二首句拒绝：不 bind、不移除、不 complete、
-            %% on_committed 不被调用；对外 {error, ibs_owner_changed}。
+            %% on_committed 不被调用；对外带阶段标识的拒绝（预约已留存 pending）。
             ?assertEqual(
-                {error, ibs_owner_changed},
+                {error, {workspace_departure_authorization_denied, ibs_owner_changed}},
                 workspace_journal_departure_logic:remove_member(27, 8, Opts)
             ),
             %% tx2 首句即拒绝：lock_current_tx 及其后的一切都不执行，零消息。
@@ -442,3 +444,49 @@ drain() ->
     after 0 ->
         ok
     end.
+
+%%%===================================================================
+%%% pending_departure/2 只读对账查询
+%%%===================================================================
+
+pending_departure_reports_pending_targets_test() ->
+    Targets = [[11, 1, 3]],
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [with_tx_mock()]},
+            {workspace_journal_departure_repo, [
+                {pending_tx, 3, fun(conn, 27, 8) -> {pending, Targets} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {pending, Targets}, workspace_journal_departure_logic:pending_departure(27, 8)
+            )
+        end
+    ).
+
+pending_departure_none_and_error_pass_through_test() ->
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [with_tx_mock()]},
+            {workspace_journal_departure_repo, [
+                {pending_tx, 3, fun(conn, 27, 8) -> none end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(none, workspace_journal_departure_logic:pending_departure(27, 8))
+        end
+    ),
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [with_tx_mock()]},
+            {workspace_journal_departure_repo, [
+                {pending_tx, 3, fun(conn, 27, 8) -> {error, db_down} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, db_down}, workspace_journal_departure_logic:pending_departure(27, 8)
+            )
+        end
+    ).
