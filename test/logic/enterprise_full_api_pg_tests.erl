@@ -105,9 +105,20 @@ setup_conn() ->
     end,
     {AppA, AppB} = app_ids(C),
     {PrinAppA, PrinAppB} = prin_app_ids(C),
+    %% T05：create_group_tx / add_members_tx 经 group_member_admission_ds 走
+    %% workspace_guard:ensure_writable_tx 的 autocommit 归属解析（elib_pg:one →
+    %% query_ro seam）；本套件直连 marker 连接、eunit VM 无 app PG 池（EPGZ03
+    %% 同款）——套件级 mock resolver 恒等返回 {workspace, WsId} → {ok, WsId}
+    %% （守卫的归档判定与行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
     State#{conn => C, app_a => AppA, app_b => AppB, prin_a => PrinAppA, prin_b => PrinAppB}.
 
 close_conn(State) ->
+    catch meck:unload(workspace_resolver),
     application:unset_env(imboy, ?CURSOR_KEY_CFG),
     attachment_fixture_release(State),
     ok.
@@ -834,8 +845,14 @@ dir_export_surface_test() ->
         assert_no_unbounded_exports(enterprise_directory_logic, [
             page_mappings_tx, page_users_tx, max_page, default_page
         ]),
+        %% T27 部门管理员：两处带 Limit 的分页查询导出（有界面，非 list-all）。
         assert_no_unbounded_exports(enterprise_directory_repo, [
-            page_mappings_tx, page_members_tx, page_members_in_workspace_tx, max_page
+            page_mappings_tx,
+            page_members_tx,
+            page_members_in_workspace_tx,
+            page_department_admins_tx,
+            page_department_admin_audit_tx,
+            max_page
         ]),
         %% 每页上限两侧一致（logic 与 repo 同值）
         ?assertEqual(
@@ -1137,15 +1154,23 @@ grp_cross_org(C, State) ->
         {error, {<<"resource_not_found">>, _}},
         enterprise_group_logic:group_detail_tx(C, Ctx, Personal)
     ),
-    %% 非 workspace 成员的 human sender 不可入群（强约束）
-    ?assertMatch(
-        {error, {<<"invalid_request">>, _}},
+    %% T05（合同 v1.4，AC-G1-1）：本 org 的 mapped human 不是该 workspace 成员时，
+    %% 建群同事务自动补齐 workspace_member(role=member, status=active) 并创建成功
+    %% ——不再拒 not_workspace_members；入群后「群成员 ⊆ 工作区成员」仍成立。
+    {ok, #{<<"group_id">> := Ws2Gid, <<"workspace_id">> := ?WS_A2}} =
         enterprise_group_logic:create_group_tx(C, Ctx, #{
             workspace_id => ?WS_A2,
             title => <<"ws2"/utf8>>,
             members => [?EXT_A1]
-        })
-    ).
+        }),
+    ?assert(is_integer(Ws2Gid) andalso Ws2Gid > 0),
+    Backfilled = one(
+        C,
+        <<"SELECT role, status FROM workspace_member WHERE workspace_id = $1 AND user_id = $2">>,
+        [?WS_A2, ?H_A1]
+    ),
+    ?assertEqual(<<"member">>, maps:get(<<"role">>, Backfilled)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Backfilled)).
 
 %%%===================================================================
 %%% ③ 企业附件

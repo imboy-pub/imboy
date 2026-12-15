@@ -141,9 +141,20 @@ setup_conn() ->
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
     ok = exec(C, <<"COMMIT">>),
+    %% T05：create_group_tx / add_members_tx 经 group_member_admission_ds 走
+    %% workspace_guard:ensure_writable_tx 的 autocommit 归属解析（elib_pg:one →
+    %% query_ro seam）；本套件直连 marker 连接、eunit VM 无 app PG 池（EPGZ03
+    %% 同款）——套件级 mock resolver 恒等返回 {workspace, WsId} → {ok, WsId}
+    %% （守卫的归档判定与行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
     State0#{conn => C, app_a => app_id(C, <<"v324-oa-a">>), app_b => app_id(C, <<"v324-oa-b">>)}.
 
 close_conn(State) ->
+    catch meck:unload(workspace_resolver),
     catch meck:unload(enterprise_webhook_repo),
     catch meck:unload(bot_webhook_delivery_repo),
     catch meck:unload(elib_metric),
