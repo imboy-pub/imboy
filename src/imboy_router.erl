@@ -760,6 +760,11 @@ get_routes() ->
                 }},
                 %% invitation（C11：invite / accept / reject / revoke / list 是
                 %% 不同 command；同路径 GET=list（org 治理面）/ POST=create）
+                %% Plan A T18 ordinary Human announcement projection.
+                {"/api/v1/organizations/:organization_id/announcements",
+                    enterprise_organization_announcement_handler, #{}},
+                {"/api/v1/organizations/:organization_id/announcements/:message_id",
+                    enterprise_organization_announcement_handler, #{}},
                 {"/api/v1/organizations/:organization_id/invitations", organization_api_handler, #{
                     action => invitation_collection
                 }},
