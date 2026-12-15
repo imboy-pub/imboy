@@ -94,6 +94,7 @@ cases(_State) ->
         {timeout, 120, fun() -> with_conn(fun f4_claim_concurrent/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_resync_keeps_single_template/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_change_and_transfer/1) end},
+        {timeout, 120, fun() -> with_conn(fun t03_claim_template_then_member_first_entry/1) end},
         {timeout, 60, fun validate_owner_marker_shape/0}
     ].
 
@@ -792,6 +793,63 @@ f4_change_and_transfer(_Conn) ->
             )
     end),
     ok.
+
+%%%===================================================================
+%%% ENT48H-RUN1 T03 组合面：认领建模板（T01）+ 普通成员首次进入
+%%%（organization_first_entry_app:ensure_default_member_tx）
+%%%===================================================================
+
+%% 认领同事务建默认工作区模板后，普通成员（上游已投影为 organization_member
+%% active）首次进入恰补一行 workspace_member{role=member,status=active}；
+%% 模板五产物（ws/默认关系/owner 成员/General/Announcements）前后不增不减。
+t03_claim_template_then_member_first_entry(Conn) ->
+    {OrgId, OwnerUid} = seed_claim_pair(Conn, 905001, 905101, <<"t03-combo">>),
+    {ok, _} = claim_on_pool(OrgId, OwnerUid),
+    ?assertEqual({1, 1, 1, 1, 1}, template_counts(Conn, OrgId, OwnerUid)),
+    {ok, _, [{WsId}]} =
+        epgsql:equery(
+            Conn,
+            "SELECT workspace_id FROM organization_default_workspace WHERE organization_id=$1",
+            [OrgId]
+        ),
+    MemberUid = 905201,
+    ok = seed_user(Conn, MemberUid, <<"t03-combo-member">>),
+    %% 进入前：该成员在模板工作区零成员行
+    ?assertEqual(0, t03_ws_member_count(Conn, OrgId, MemberUid)),
+    in_tx(Conn, fun(C) ->
+        %% 上游语义模拟：同步/邀请链已把该成员写成 organization_member active
+        write_ok(
+            epgsql:equery(
+                C,
+                "INSERT INTO organization_member(organization_id,user_id,role,status)"
+                " VALUES ($1,$2,'member','active')",
+                [OrgId, MemberUid]
+            )
+        ),
+        ok = organization_first_entry_app:ensure_default_member_tx(C, OrgId, MemberUid),
+        %% 模板五产物不增不减；新成员恰一行 member/active
+        ?assertEqual({1, 1, 1, 1, 1}, template_counts(C, OrgId, OwnerUid)),
+        ?assertEqual(1, t03_ws_member_count(C, OrgId, MemberUid)),
+        {ok, _, [{1}]} =
+            epgsql:equery(
+                C,
+                "SELECT count(*)::int FROM workspace_member"
+                " WHERE workspace_id=$1 AND user_id=$2 AND role='member' AND status='active'",
+                [WsId, MemberUid]
+            )
+    end),
+    ok.
+
+t03_ws_member_count(Conn, OrgId, Uid) ->
+    {ok, _, [{Count}]} =
+        epgsql:equery(
+            Conn,
+            "SELECT count(*)::int FROM workspace_member m"
+            " JOIN workspace w ON w.id=m.workspace_id"
+            " WHERE w.organization_id=$1 AND m.user_id=$2",
+            [OrgId, Uid]
+        ),
+    Count.
 
 %%%===================================================================
 %%% F-4 纯验证（无 PG）：owner 标记可选键与引用校验

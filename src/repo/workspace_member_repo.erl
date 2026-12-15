@@ -17,6 +17,7 @@
 -export([find_tx/4]).
 -export([
     direct_active_tx/3,
+    find_raw_tx/4,
     lock_channel_membership_scope_tx/2,
     list_channel_workspace_members_tx/2
 ]).
