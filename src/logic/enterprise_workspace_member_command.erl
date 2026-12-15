@@ -97,7 +97,7 @@ pg_admission_intent(Conn, #{organization_id := Org, source_id := Source}, Uid, K
         ->
             replay({ok, replay, #{response_code => Status, response_body => Body}});
         {ok, #{<<"request_digest">> := Digest}} ->
-            replay({ok, pending});
+            fail(idempotency_conflict);
         {ok, _} ->
             fail(digest_conflict);
         {error, _} ->
@@ -196,6 +196,7 @@ require(ok) -> ok;
 require({ok, Value}) -> Value;
 require({error, Reason}) -> fail(Reason).
 
+-spec fail(term()) -> no_return().
 fail(Reason) ->
     elib_pg:abort({rollback, {internal_error_code, error_code(Reason)}}).
 
