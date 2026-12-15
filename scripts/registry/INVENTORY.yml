@@ -878,6 +878,12 @@
   purpose: "发布构建准备"
   evidence: "imboy-deploy.sh / backup_pg.sh / cron 链"
 
+- path: scripts/lib/sync_pinned_deps.sh
+  category: core
+  disposition: keep
+  purpose: "依赖检出对齐 deps.mk pin（构建前同步、构建后复核）"
+  evidence: "lib/blue_green_deploy.sh 编译与 release 组装"
+
 - path: scripts/lib/web_deploy.sh
   category: core
   disposition: keep

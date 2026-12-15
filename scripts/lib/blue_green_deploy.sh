@@ -1444,12 +1444,18 @@ ssh_exec "
   if [ -f relxpro.config ]; then
     sed -i 's/^{release, {imboy, \"[^\"]*\"}/{release, {imboy, \"$VSN\"}/' relxpro.config
   fi
+  # 依赖检出先与 include/deps.mk 的 pin 对齐：erlang.mk 只在 deps/<name> 缺失时才拉取，
+  # 持久构建树里的旧检出会让 pin 升级被静默忽略（2026-12-15：旧 Journal 库配新后端，
+  # 候选健康但切流前检查 undef）。无漂移时零开销。
+  IMBOYENV=pro bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh'
   # 只在缓存不完整、版本/编译模式变化时清理应用，保留依赖与正常增量编译。
   bash scripts/lib/prepare_release_build.sh '$VSN'
   IMBOYENV=pro \
     RELX_DEV_MODE=false \
     RELX_INCLUDE_ERTS=true \
     make rel RELX_TAR=0 RELX_OUTPUT_DIR='$BUILD_OUTPUT_DIR'
+  # 构建后复核：release 里的依赖必须全部处于 pin（中途拉到别的版本即中止）。
+  bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh' --check
   # 用服务器实际 sys.pro.config（含生产凭证）覆盖编译产物里的占位符 sys.config
   # Overlay generated sys.config with server's authoritative pro config (real credentials)
   # 同上：路径一律单引号内本地展开，远端文本零双引号零活 $（REL_SYS_CONFIG

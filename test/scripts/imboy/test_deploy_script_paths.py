@@ -540,5 +540,199 @@ class BootConfigGuardTest(unittest.TestCase):
         )
 
 
+class SyncPinnedDepsTest(unittest.TestCase):
+    """2026-12-15 生产回归：pin 升级在持久构建树里被 erlang.mk 静默忽略。"""
+
+    # 桩 make：像 erlang.mk 一样只拉取缺失的依赖目录；FAIL_FIRST 模拟依赖源超时。
+    STUB_MAKE = r"""#!/usr/bin/env bash
+set -e
+echo "$*" >> "$STUB_LOG"
+n=$(($(cat "$STUB_COUNT" 2>/dev/null || echo 0) + 1))
+echo "$n" > "$STUB_COUNT"
+if [ "$n" -le "${FAIL_FIRST:-0}" ]; then
+  echo "fatal: unable to access (simulated timeout)" >&2
+  exit 128
+fi
+[ "$1" = fetch-deps ] || exit 0
+while IFS= read -r line; do
+  [[ "$line" =~ ^dep_([A-Za-z0-9_]+)\ =\ git\ ([^ ]+)\ ([^ ]+)$ ]] || continue
+  dir="deps/${BASH_REMATCH[1]}"
+  [ -e "$dir" ] && continue
+  git clone -q -n "${BASH_REMATCH[2]}" "$dir"
+  git -C "$dir" checkout -q "${BASH_REMATCH[3]}"
+done < include/deps.mk
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.root = base / "repo"
+        self.bin = base / "bin"
+        for path in (
+            self.root / "deps",
+            self.root / ".erlang.mk/dep_built",
+            base / "remotes",
+            self.bin,
+        ):
+            path.mkdir(parents=True)
+        (self.bin / "make").write_text(self.STUB_MAKE)
+        # 重试间隔不拖慢测试：脚本里的 sleep 走这个空桩。
+        (self.bin / "sleep").write_text("#!/usr/bin/env bash\n")
+        for stub in self.bin.iterdir():
+            stub.chmod(0o755)
+        self.log = base / "make.log"
+        self.count = base / "make.count"
+        self.script = ROOT / "scripts/lib/sync_pinned_deps.sh"
+        self.new = {}
+
+    def git(self, *args, cwd=None):
+        env = dict(
+            os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull
+        )
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=cwd or self.root,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def remote(self, name):
+        """裸仓库当依赖源：master 指向新提交，新提交打 v2 标签；返回 (url, 旧提交)。"""
+        work = Path(self.tmp.name) / f"{name}-work"
+        work.mkdir()
+        self.git("init", "-q", "-b", "master", str(work))
+        (work / "a.erl").write_text("-module(a).\n")
+        self.git("add", "a.erl", cwd=work)
+        self.git("commit", "-qm", "old", cwd=work)
+        old = self.git("rev-parse", "HEAD", cwd=work)
+        (work / "a.erl").write_text("-module(a).\n% new\n")
+        self.git("commit", "-qam", "new", cwd=work)
+        self.new[name] = self.git("rev-parse", "HEAD", cwd=work)
+        self.git("tag", "v2", cwd=work)
+        repo = Path(self.tmp.name) / "remotes" / f"{name}.git"
+        self.git("init", "-q", "--bare", str(repo))
+        self.git("push", "-q", str(repo), "master", "v2", cwd=work)
+        return repo.as_uri(), old
+
+    def checkout(self, name, url, commit):
+        """erlang.mk 拉取后的检出形状：clone -n + checkout，带已构建戳。"""
+        self.git("clone", "-q", "-n", url, f"deps/{name}")
+        self.git("checkout", "-q", commit, cwd=self.root / "deps" / name)
+        (self.root / ".erlang.mk/dep_built" / name).touch()
+
+    def pins(self, *lines):
+        (self.root / "include").mkdir(exist_ok=True)
+        (self.root / "include/deps.mk").write_text("".join(f"{line}\n" for line in lines))
+
+    def run_sync(self, *args, fail_first=0):
+        env = dict(
+            os.environ,
+            PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            STUB_LOG=str(self.log),
+            STUB_COUNT=str(self.count),
+            FAIL_FIRST=str(fail_first),
+        )
+        return subprocess.run(
+            ["bash", str(self.script), *args],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def makes(self):
+        if not self.log.exists():
+            return 0
+        return len(self.log.read_text().splitlines())
+
+    def head(self, name):
+        return self.git("rev-parse", "HEAD", cwd=self.root / "deps" / name)
+
+    def stale_alpha(self):
+        url, old = self.remote("alpha")
+        self.pins(f"dep_alpha = git {url} v2")
+        self.checkout("alpha", url, old)
+        return url, old
+
+    def test_everything_at_pin_is_a_noop(self):
+        url, _old = self.remote("alpha")
+        self.pins(f"dep_alpha = git {url} v2")
+        self.checkout("alpha", url, self.new["alpha"])
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
+        self.assertEqual(self.makes(), 0)
+
+    def test_stale_checkout_is_refetched_at_the_pin(self):
+        _url, _old = self.stale_alpha()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=REFETCH checked=1 ok=0 refetch=[alpha]", result.stdout)
+        self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
+        self.assertEqual(self.head("alpha"), self.new["alpha"])
+        # 旧模块的已构建戳一并清掉，随后的 make 一定重编。
+        self.assertFalse((self.root / ".erlang.mk/dep_built/alpha").exists())
+
+    def test_check_reports_drift_without_touching_anything(self):
+        _url, old = self.stale_alpha()
+        result = self.run_sync("--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PIN_SYNC=DRIFT checked=1 stale=[alpha]", result.stderr)
+        self.assertEqual(self.head("alpha"), old)
+        self.assertTrue((self.root / ".erlang.mk/dep_built/alpha").exists())
+        self.assertEqual(self.makes(), 0)
+
+    def test_transient_fetch_failure_is_retried(self):
+        self.stale_alpha()
+        result = self.run_sync(fail_first=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=FETCHED attempts=2", result.stdout)
+        self.assertEqual(self.makes(), 2)
+        self.assertEqual(self.head("alpha"), self.new["alpha"])
+
+    def test_persistent_fetch_failure_fails_loudly(self):
+        self.stale_alpha()
+        result = self.run_sync(fail_first=99)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PIN_SYNC=FETCH_FAILED attempts=5 stale=[none]", result.stderr)
+        self.assertIn("simulated timeout", result.stderr)
+        self.assertEqual(self.makes(), 5)
+        # 没拉到位的目录不留在 deps/ 里冒充依赖。
+        self.assertFalse((self.root / "deps/alpha").exists())
+
+    def test_only_exact_git_pins_are_managed(self):
+        url, old = self.remote("alpha")
+        beta_url, _old = self.remote("beta")
+        self.pins(
+            f"dep_alpha = git {url} v2",
+            f"dep_beta = git {beta_url} {self.new['beta']}",
+            "dep_odd = git file:///nowhere/odd.git master extra",
+            "dep_hexish = hex 1.2.3",
+        )
+        self.checkout("alpha", url, old)
+        self.checkout("beta", beta_url, self.new["beta"])
+        for name in ("odd", "hexish"):
+            (self.root / "deps" / name).mkdir()
+            (self.root / "deps" / name / "keep").touch()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=REFETCH checked=2 ok=1 refetch=[alpha]", result.stdout)
+        self.assertTrue((self.root / "deps/odd/keep").exists())
+        self.assertTrue((self.root / "deps/hexish/keep").exists())
+
+    def test_release_build_syncs_pins_before_and_verifies_after(self):
+        source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        sync = source.index("IMBOYENV=pro bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh'\n")
+        prepare = source.index("bash scripts/lib/prepare_release_build.sh '$VSN'")
+        build = source.index("make rel RELX_TAR=0 RELX_OUTPUT_DIR='$BUILD_OUTPUT_DIR'")
+        verify = source.index("bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh' --check")
+        self.assertLess(sync, prepare)
+        self.assertLess(prepare, build)
+        self.assertLess(build, verify)
+
+
 if __name__ == "__main__":
     unittest.main()

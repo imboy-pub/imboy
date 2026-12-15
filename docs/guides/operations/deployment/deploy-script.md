@@ -276,6 +276,7 @@ SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has
 | 远端编译 | `git pull` + `make rel` 在服务器上执行，避免本地环境差异 |
 | 节点命名 | `DEPLOY_NODE_NAME@127.0.0.1`；留空时使用 `MMDDHHmm@127.0.0.1` |
 | 就绪检测 | 新节点就绪检测用 40s 轮询（每 2s 探 `GET /healthz`，需 HTTP 200 且自报 `version` 与目标版本一致才判就绪，见 `scripts/lib/blue_green_deploy.sh` 的 `wait_for_health/2`），替代固定 sleep，慢服务器不误报 |
+| 依赖 pin 对齐 | 编译前 `scripts/lib/sync_pinned_deps.sh` 让服务器 `deps/` 的检出与 `include/deps.mk` 的 pin 一致（erlang.mk 只在依赖目录缺失时才拉取，pin 升级本身不触发），编译后 `--check` 复核。无漂移时零开销；有漂移时该次发布把漂移的依赖一次性升到 pin 并重编，构建明显变长 |
 | 输入校验 | `SERVER_HOST`、`VSN`、`COOKIE` 等均有正则校验，防注入 |
 | 错误中止 | `set -Eeuo pipefail`，任意步骤失败立即终止 |
 | 退出清理 | `trap cleanup EXIT` 确保 SSH 连接正常关闭 |
@@ -341,6 +342,25 @@ BOOT_CONFIG=FAIL journal_block_missing
 escript scripts/release/validate_boot_config.escript <sys.config>
 escript scripts/release/validate_boot_config.escript --journal-data-dir /var/lib/imboy/journal <sys.config>
 ```
+
+### 依赖拉取未完成（PIN_SYNC=FETCH_FAILED）
+
+```
+PIN_SYNC=REFETCH checked=32 ok=15 refetch=[ranch cowlib cowboy ...]
+PIN_SYNC=FETCH_FAILED attempts=5 stale=[cowboy]
+```
+
+服务器 `deps/` 里有依赖停在旧版本，发布把它们按 `include/deps.mk` 的 pin 重新拉取，
+但服务器访问依赖源（GitHub）间歇超时，5 次仍没拉完。未启停任何节点，稍后重跑发布即可，
+已到位的依赖不再重拉。只核对不拉取：
+
+```bash
+cd <服务器项目目录> && bash scripts/lib/sync_pinned_deps.sh --check   # 全部在 pin 时输出 PIN_SYNC=OK
+```
+
+注意：积压了多次 pin 升级的服务器，第一次带此步的发布会把所有漂移依赖一次升到 pin
+（例如 2026-12-15 的生产一次升了 17 个），不是只升报错里点名的那一个——这是让生产
+回到 CI 实际构建和测试的依赖组合。
 
 ### bun 未安装
 
