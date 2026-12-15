@@ -15,7 +15,14 @@
 %     同事务收尾（msg_channel resource type）。
 %%%
 
--export([insert_tx/7, project_pg_feed_tx/7, project_tx/9, find_tx/2, count_for_channel_tx/2]).
+-export([
+    insert_tx/7,
+    project_pg_feed_tx/7,
+    project_tx/9,
+    find_tx/2,
+    count_for_channel_tx/2,
+    system_sender_names/2
+]).
 
 %%%===================================================================
 %%% API
@@ -148,3 +155,16 @@ count_for_channel_tx(Conn, ChannelId) when is_integer(ChannelId) ->
         {ok, []} -> {ok, 0};
         {error, Reason} -> {error, Reason}
     end.
+
+%% Read the signed sender snapshot for canonical message rows in one batch.
+-spec system_sender_names(pos_integer(), [pos_integer()]) -> {ok, [map()]} | {error, term()}.
+system_sender_names(ChannelId, Ids) ->
+    Sql = <<
+        "SELECT source.id, source.payload->'origin'->>'system_display_name' AS system_sender_name"
+        " FROM enterprise_channel_message source JOIN channel_message feed"
+        " ON feed.id=source.id AND feed.channel_id=source.channel_id AND feed.author_id=source.from_id"
+        " WHERE source.channel_id=$1 AND source.id=ANY($2::bigint[])"
+        " AND source.payload->'origin'->>'kind'='integration_system'"
+        " AND source.payload->'origin'->>'sender_kind'='system'"
+    >>,
+    elib_pg:query(Sql, [ChannelId, Ids]).
