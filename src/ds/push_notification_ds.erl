@@ -94,7 +94,7 @@ send_announcement_to_device(User, Row, Data, Eligible) ->
 still_bound(User, Row) ->
     case push_token_repo:list_by_uid(User) of
         {ok, Current} -> lists:member(Row, Current);
-        {error, _} -> false
+        {error, _} -> error(announcement_push_token_lookup_failed)
     end.
 
 announcement_push_result(Results) ->

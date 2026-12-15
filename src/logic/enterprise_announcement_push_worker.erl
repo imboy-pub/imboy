@@ -72,9 +72,14 @@ deliver(#{<<"organization_id">> := Org, <<"message_id">> := Id, <<"user_id">> :=
     elib_pg:with_tx(fun(Conn) -> ?REPO:finish_tx(Conn, Id, User, Result) end).
 
 allowed(Org, Id, User) ->
-    elib_pg:with_tx(fun(Conn) ->
+    Result = elib_pg:with_tx(fun(Conn) ->
         case enterprise_organization_announcement_access:authorize_tx(Conn, Org, User) of
             ok -> ?REPO:still_unread_tx(Conn, Id, User);
-            _ -> false
+            {error, not_found} -> false;
+            {error, _} = Error -> Error
         end
-    end) =:= true.
+    end),
+    case Result of
+        Eligible when is_boolean(Eligible) -> Eligible;
+        _ -> error(announcement_push_eligibility_unavailable)
+    end.
