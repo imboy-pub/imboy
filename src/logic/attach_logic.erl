@@ -23,9 +23,7 @@
 
 -ifdef(TEST).
 %% 纯函数，导出仅为可直接验收「不做套件协商」这一 fail-closed 语义
--export([confirm_v5_tx/8]).
-%% 纯测试入口：org_dm 上传权由 hermetic 单测直接验收
--export([can_upload/3]).
+-export([confirm_v5_tx/8, can_upload/3]).
 -endif.
 
 -include("log.hrl").
@@ -896,21 +894,8 @@ can_upload(_Uid, <<"moment">>, _ScopeRef) ->
 %% creator 语义绕过记录 ACL。
 can_upload(Uid, <<"talk_record">>, ScopeRef) ->
     talk_record_attachment_adapter:can_upload(Uid, ScopeRef);
-%% 组织单聊附件（T25）：scope_ref=org_dm:<orgId>:<convId>；调用者须为
-%% 当前 active 且非纯 guest 的组织成员并属于该会话。资格门消费成员修订
-%% 栅栏与可见起点（失败一律拒绝，不绕回个人域）。
-can_upload(Uid, <<"org_dm">>, ScopeRef) ->
-    case parse_org_dm_ref(ScopeRef) of
-        {ok, Org, Conv} ->
-            case org_dm_participant(Uid, Org, Conv) of
-                true -> ok;
-                false -> {error, forbidden}
-            end;
-        error ->
-            {error, forbidden}
-    end;
-can_upload(_Uid, _Scope, _ScopeRef) ->
-    {error, forbidden}.
+can_upload(Uid, Scope, ScopeRef) ->
+    attach_logic_scope_adapter:can_upload(Uid, Scope, ScopeRef).
 
 %% ===================================================================
 %% 读取鉴权 view_url/2 + authorize/2（六分支全就位）
@@ -1246,22 +1231,8 @@ authorize(<<"moment">>, Uid, Rec) ->
 %% 通用用户附件授权（private 按 creator）不构成旁路。无引用 fail-closed。
 authorize(<<"talk_record">>, Uid, Rec) ->
     talk_record_attachment_adapter:authorize(Uid, Rec);
-%% 组织单聊附件（T25）：每次签发前重验成员 fence、会话参与人类别与可见起点；
-%% 被撤权后重入的成员不得读取 visible_since 之前创建的附件。
-authorize(<<"org_dm">>, Uid, Rec) ->
-    case {parse_org_dm_ref(scope_ref(Rec)), maps:get(<<"path">>, Rec, undefined)} of
-        {{ok, Org, Conv}, Path} when is_binary(Path), Path =/= <<>> ->
-            case organization_direct_conversation_access_ds:member(Org, Uid) of
-                {ok, #{visible_since := Since}} ->
-                    org_dm_attachment_visible(Uid, Org, Conv, Since, Path);
-                _ ->
-                    false
-            end;
-        _ ->
-            false
-    end;
-authorize(_Scope, _Uid, _Rec) ->
-    false.
+authorize(Scope, Uid, Rec) ->
+    attach_logic_scope_adapter:authorize(Scope, Uid, Rec).
 
 %% BUILD-00R：moment 未编译时 scope 走 fail-closed（false），不引用 moment_ds
 -ifdef(IMBOY_FEATURE_MOMENT).
@@ -1328,64 +1299,6 @@ maybe_public_url(<<"public">>, ObjectKey, Map) ->
     Map#{<<"public_url">> => elib_oss:public_url_for_key(ObjectKey)};
 maybe_public_url(_Scope, _ObjectKey, Map) ->
     Map.
-
-parse_org_dm_ref(Ref) when is_binary(Ref) ->
-    case binary:split(Ref, <<":">>, [global]) of
-        [<<"org_dm">>, OrgBin, ConvBin] ->
-            case {positive_decimal(OrgBin), positive_decimal(ConvBin)} of
-                {{ok, Org}, {ok, Conv}} -> {ok, Org, Conv};
-                _ -> error
-            end;
-        _ ->
-            error
-    end;
-parse_org_dm_ref(_) ->
-    error.
-
-positive_decimal(Bin) when is_binary(Bin), byte_size(Bin) > 0, byte_size(Bin) =< 19 ->
-    case re:run(Bin, <<"^[0-9]{1,19}$">>, [{capture, none}]) of
-        match ->
-            Value = binary_to_integer(Bin),
-            case Value > 0 andalso Value =< 16#7fffffffffffffff of
-                true -> {ok, Value};
-                false -> error
-            end;
-        nomatch ->
-            error
-    end;
-positive_decimal(_) ->
-    error.
-
-org_dm_participant(Uid, Org, Conv) when is_integer(Uid), Uid > 0 ->
-    case organization_direct_conversation_access_ds:member(Org, Uid) of
-        {ok, #{visible_since := Since}} when Since =/= never ->
-            case organization_direct_conversation_repo:conversation_peer(Org, Conv, Uid) of
-                {ok, Peer} when is_integer(Peer), Peer > 0 -> true;
-                _ -> false
-            end;
-        _ ->
-            false
-    end;
-org_dm_participant(_, _, _) ->
-    false.
-
-org_dm_attachment_visible(Uid, Org, Conv, Since, Path) ->
-    case org_dm_participant(Uid, Org, Conv) of
-        false ->
-            false;
-        true ->
-            case Since of
-                unbounded ->
-                    true;
-                {since, SinceMs} when is_integer(SinceMs) ->
-                    case attachment_ds:find_created_at_ms(Path) of
-                        {ok, CreatedMs} when is_integer(CreatedMs) -> CreatedMs >= SinceMs;
-                        _ -> false
-                    end;
-                _ ->
-                    false
-            end
-    end.
 
 -spec scope_ref(map()) -> binary() | undefined.
 scope_ref(Rec) ->
