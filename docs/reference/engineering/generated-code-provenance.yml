@@ -209,7 +209,7 @@ families:
       - lib/i18n/
     vendor: false
     pin:
-      value: "4.19.2"
+      value: "4.19.4"
       source: pubspec.lock
       pattern: '^  slang:\n.*?^    version: "([^"]+)"'
     ci:
@@ -273,7 +273,7 @@ families:
     vendor: false
     local_only: true
     pin:
-      value: "1.3.10"
+      value: "1.3.11"
       source: pubspec.lock
       pattern: '^  envied_generator:\n.*?^    version: "([^"]+)"'
 
