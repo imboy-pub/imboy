@@ -6528,7 +6528,7 @@
           "src/logic/msg_c2c_logic.erl:495",
           "src/logic/msg_c2g_logic.erl:667",
           "src/logic/msg_c2g_logic.erl:669",
-          "src/logic/organization_direct_conversation_message_logic.erl:277",
+          "src/logic/organization_direct_conversation_message_logic.erl:326",
           "src/logic/webrtc_ws_logic.erl:79",
           "src/logic/webrtc_ws_logic.erl:341",
           "src/msg_journal_c2g_device_ack.erl:113",
