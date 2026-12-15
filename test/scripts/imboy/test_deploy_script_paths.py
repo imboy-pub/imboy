@@ -77,8 +77,12 @@ class BootConfigGuardTest(unittest.TestCase):
 
     REQUIRED_KEYS = ("cs_widget_subject_key", "eb_enterprise_keyring", "cors_widget_origins")
     SECRET = "SYNTHETIC-SECRET-VALUE-42"
+    # Journal 起来之后 imboy_sup 立即启动 projector：{imboy, Env} 必须带回调
+    # （msg_journal_projector:validate_config/0 无缺省）。
+    CALLBACK = "{projector_callback, msg_journal_c2c_projector_callback}"
     APP_BLOCK = (
         "{imboy, [\n"
+        '        {projector_callback, msg_journal_c2c_projector_callback},\n'
         '        {cs_widget_subject_key, <<"SYNTHETIC-SECRET-VALUE-42">>},\n'
         '        {eb_enterprise_keyring, <<"synthetic-keyring">>},\n'
         '        {cors_widget_origins, [<<"https://cs.example.test">>]}\n'
@@ -488,6 +492,46 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertIn("journal_consumer_not_required", result.stderr)
         self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
         self.assertEqual(list(vsn_dir.glob(".sys.config.journal.*")), [])
+
+    def test_projector_callback_gap_is_rejected_and_filled_by_apply(self):
+        # 2026-12-15 生产第二次拒启：Journal 块齐了，但 {imboy, Env} 缺 projector_callback。
+        self.require_escript()
+        without_callback = self.APP_BLOCK.replace("        " + self.CALLBACK + ",\n", "")
+        config = self.config("callback.config", without_callback, self.JOURNAL_BLOCK)
+        before = config.read_bytes()
+        result = self.run_guard(config)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.splitlines()[-1], "BOOT_CONFIG=FAIL projector_callback_missing")
+        # --journal-data-dir 只修 Journal 可启动所需的配置：回调补进 {imboy, Env} 开头。
+        result = self.apply(config)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(config.read_bytes(), before)
+        target = self.root / "staged.config"
+        target.touch(mode=0o600)
+        result = self.apply(config, "--write", str(target))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = target.read_text(encoding="utf-8")
+        self.assertEqual(text.count(self.CALLBACK), 1)
+        self.assertLess(text.index(self.CALLBACK), text.index("cs_widget_subject_key"))
+        verdict = self.run_guard(target)
+        self.assertEqual(verdict.returncode, 0, verdict.stdout + verdict.stderr)
+        # 配了别的回调是显式决定：不覆盖、判定拒绝、不落盘。
+        other = self.config(
+            "other.config",
+            self.APP_BLOCK.replace(self.CALLBACK, "{projector_callback, some_other_module}"),
+            self.JOURNAL_BLOCK,
+        )
+        target = self.root / "staged-other.config"
+        target.touch(mode=0o600)
+        result = self.apply(other, "--write", str(target))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines()[-1],
+            "BOOT_CONFIG=FAIL projector_callback_unsupported some_other_module",
+        )
+        self.assertEqual(target.read_bytes(), b"")
 
     def test_env_dir_is_passed_to_blue_green_deploy(self):
         deploy = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")

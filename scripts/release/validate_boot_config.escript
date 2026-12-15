@@ -7,11 +7,13 @@
 %%
 %% 用法 / Usage:
 %%   escript scripts/release/validate_boot_config.escript <sys.config> [RequiredKey ...]
-%%   escript scripts/release/validate_boot_config.escript --journal-data-dir <dir> [--write <tmp>] <sys.config> [RequiredKey ...]
+%%   escript scripts/release/validate_boot_config.escript [--journal-data-dir <dir> [--write <tmp>]]
+%%       <sys.config> [RequiredKey ...]   （选项位置任意）
 %%   escript scripts/release/validate_boot_config.escript --self-test
 %%
 %% --journal-data-dir：把 .env.deploy 指定的 Journal 目录写进配置里的
 %% {imboy_journal, data_dir}（已有键则替换、块内无键则插入、整块缺失则追加标准块），
+%% 并确保 {imboy, Env} 里有 Journal projector 拒启所缺的 projector_callback，
 %% 再对写入后的结果做同一套判定。文本级修改，只动必须动的字节，不重排不回显；
 %% 判定通过且给了 --write 才落盘（<tmp> 须由调用方先以 0600 建好，由调用方原子 mv）。
 %%
@@ -29,8 +31,11 @@
 %% 停机之前，供 check_prod_config.sh（对配置真源）与 blue_green_deploy.sh（对候选
 %% 最终 sys.config）共用同一份判定。
 %%
-%% 维护纪律：新增「缺配即拒启」的启动级配置时，在 journal_rules/2 同步追加规则，
-%% 并与 imboy_app 的 fail-fast 校验同判；--self-test 须补对应形状。
+%% 维护纪律：新增「缺配即拒启」的启动级配置时，在 journal_rules/2 或 projector_rules/1
+%% 同步追加规则，并与 imboy_app / msg_journal_projector 的 fail-fast 校验同判；
+%% --self-test 须补对应形状。Journal 启动链上的校验不止 imboy_app 一处：
+%% 2026-12-15 首版只覆盖 imboy_app，候选过了门禁才在 imboy_sup 启动 projector 时
+%% 以 invalid_journal_projector_configuration 拒启。
 
 -mode(compile).
 -export([main/1]).
@@ -40,6 +45,12 @@
 %% app env 缺省是 pg_projector，二者不同：sys.config 不显式写 required_consumers
 %% 时 projector 以 projector_not_required_consumer 拒启。
 -define(CONSUMER_DEFAULT, <<"postgres-projector-v1">>).
+
+%% {imboy, Env} 里 Journal projector 的回调模块与数值键（见 projector_rules/1）。
+-define(PROJECTOR_CALLBACK, msg_journal_c2c_projector_callback).
+-define(PROJECTOR_POS_INTEGERS,
+    [projector_batch_size, projector_poll_interval_ms, projector_max_poll_interval_ms,
+        projector_timeout_ms, projector_max_partitions_per_poll]).
 
 %% --self-test 写入用例的目录。
 -define(APPLY_DIR, "/var/lib/imboy/journal").
@@ -149,13 +160,53 @@ with_journal_dir(Bin, Terms, undefined) ->
 with_journal_dir(Bin, _Terms, Dir) ->
     try
         ok = check_data_dir(Dir),
-        FinalBin = apply_data_dir(Bin, Dir),
-        case consult_binary(FinalBin) of
-            {ok, FinalBin, FinalTerms} -> {ok, FinalBin, FinalTerms};
-            {error, Reason} -> {error, consult_error(Reason)}
-        end
+        {ok, FinalBin, FinalTerms} = apply_all(Bin, Dir),
+        {ok, FinalBin, FinalTerms}
     catch
         _:_ -> {error, journal_data_dir_apply_failed}
+    end.
+
+%% 写入目录，并补齐 projector 回调：二者任一缺失，Journal 都起不来。
+apply_all(Bin, Dir) ->
+    consult_each([fun(B) -> apply_data_dir(B, Dir) end, fun apply_projector_callback/1], Bin).
+
+%% 依次做文本级修改；每步之后都重新解析，解析不了即中止（不落盘）。
+consult_each([], Bin) ->
+    consult_binary(Bin);
+consult_each([Step | Steps], Bin) ->
+    {ok, Next, _} = consult_binary(Step(Bin)),
+    consult_each(Steps, Next).
+
+%% Journal 起来之后 imboy_sup 立即启动 projector，它缺 {imboy, projector_callback}
+%% 即拒启。未配置时补上本仓库唯一的实现（插到 Env 列表开头，首者生效）；配了别的
+%% 值是运维的显式决定，不去覆盖，交给判定阶段报错。
+apply_projector_callback(Bin) ->
+    {ok, _, Terms} = consult_binary(Bin),
+    case app_env(imboy, lists:flatten(Terms)) of
+        {ok, Env} ->
+            case proplists:get_value(projector_callback, Env) of
+                undefined -> insert_projector_callback(Bin);
+                ?PROJECTOR_CALLBACK -> Bin;
+                _Other -> Bin
+            end;
+        %% 没有 {imboy, ...} 块就无从插入：原样返回，判定阶段会以 missing_imboy_application_config 拒绝。
+        error ->
+            Bin
+    end.
+
+insert_projector_callback(Bin) ->
+    case app_tuple(Bin, <<"imboy">>) of
+        {ok, _Open, Comma, _Close} ->
+            case next_sig(Bin, Comma + 1) of
+                { $[, L } ->
+                    insert_after_list_open(
+                        Bin, L, "{projector_callback, msg_journal_c2c_projector_callback},"
+                    );
+                _ ->
+                    throw(imboy_env_not_a_list)
+            end;
+        none ->
+            throw(imboy_block_missing)
     end.
 
 %% 输出文件由调用方先用 mktemp 建好（0600）：这里只截断重写，配置内容不经过更宽的
@@ -218,8 +269,43 @@ boot(Config, Env) ->
             _ -> duplicated
         end,
     case journal_rules(Journal, Consumer) of
-        {ok, Mode, DataDir} -> {boot_pass, Mode, DataDir};
-        {error, Reason} -> {boot_fail, Reason}
+        {ok, Mode, DataDir} ->
+            case projector_rules(Env) of
+                ok -> {boot_pass, Mode, DataDir};
+                {error, Reason} -> {boot_fail, Reason}
+            end;
+        {error, Reason} ->
+            {boot_fail, Reason}
+    end.
+
+%% 与 msg_journal_projector:validate_config/0 同判（Journal 起来之后 imboy_sup 立即
+%% 启动它，缺配同样拒启）：callback 无缺省，必须是导出 project_batch/3 的模块。
+%% 守卫不加载 release 代码，只认本仓库唯一的实现；其余数值键缺省合法，配了则
+%% 必须是正整数，且轮询上限不小于轮询间隔。
+projector_rules(Env) ->
+    try
+        case proplists:get_value(projector_callback, Env) of
+            ?PROJECTOR_CALLBACK -> ok;
+            undefined -> throw(projector_callback_missing);
+            C when is_atom(C) -> throw({projector_callback_unsupported, C});
+            Other -> throw({projector_callback_invalid, type(Other)})
+        end,
+        [
+            case proplists:get_value(K, Env) of
+                undefined -> ok;
+                V when is_integer(V), V > 0 -> ok;
+                V -> throw({projector_setting_invalid, K, type(V)})
+            end
+         || K <- ?PROJECTOR_POS_INTEGERS
+        ],
+        Poll = proplists:get_value(projector_poll_interval_ms, Env, 1000),
+        MaxPoll = proplists:get_value(projector_max_poll_interval_ms, Env, 30000),
+        case MaxPoll >= Poll of
+            true -> ok;
+            false -> throw({projector_poll_interval_invalid, Poll, MaxPoll})
+        end
+    catch
+        throw:Reason -> {error, Reason}
     end.
 
 %% 与 imboy_app:validate_journal_runtime_config/0 同判（data_dir 绝对路径、mode、
@@ -308,20 +394,20 @@ check_members(JEnv) ->
 %% 出现的括号、甚至同名的 {data_dir, ...} 字样都不会被误认。
 %% ---------------------------------------------------------------------------
 apply_data_dir(Bin, Dir) ->
-    case journal_block(Bin) of
+    case app_tuple(Bin, <<"imboy_journal">>) of
         {ok, Open, Comma, Close} ->
             set_in_block(Bin, Open, Comma, Close, Dir);
         none ->
             insert_block(Bin, Dir)
     end.
 
-%% 顶层列表里直接作为元素的 {imboy_journal, ...} 元组：
-%% {ok, 起始 { 的偏移, 其后逗号的偏移, 配对 } 的偏移}。
-journal_block(Bin) ->
+%% 顶层列表里直接作为元素的 {Name, ...} application 元组：
+%% {ok, 起始 { 的偏移, 其后逗号的偏移, 配对 } 的偏移}；没有则 none。
+app_tuple(Bin, Name) ->
     case next_sig(Bin, 0) of
         { $[, Start0 } ->
             {Start, _Levels} = innermost(Bin, Start0, 0),
-            scan_block(Bin, Start + 1, 1);
+            scan_block(Bin, Start + 1, 1, Name);
         _ ->
             throw(not_a_list)
     end.
@@ -342,30 +428,30 @@ tail_ok(B, P, Levels) ->
         _ -> throw(unsupported_layout)
     end.
 
-scan_block(B, P, LD) ->
+scan_block(B, P, LD, Name) ->
     case next_sig(B, P) of
         eos ->
             none;
         { $], _ } when LD =:= 1 ->
             none;
         { $], P2 } ->
-            scan_block(B, P2 + 1, LD - 1);
+            scan_block(B, P2 + 1, LD - 1, Name);
         { $[, P2 } ->
-            scan_block(B, P2 + 1, LD + 1);
+            scan_block(B, P2 + 1, LD + 1, Name);
         { ${, P2 } when LD =:= 1 ->
             %% next_sig 返回 {字符, 偏移}；这里要的是 atom 首字母的偏移。
             {_, AtomStart} = next_sig(B, P2 + 1),
-            case word_at(B, AtomStart, <<"imboy_journal">>) of
+            case word_at(B, AtomStart, Name) of
                 {ok, After} ->
                     case next_sig(B, After) of
                         { $,, Comma } -> {ok, P2, Comma, match_brace(B, P2)};
-                        _ -> scan_block(B, After, LD)
+                        _ -> scan_block(B, After, LD, Name)
                     end;
                 false ->
-                    scan_block(B, P2 + 1, LD)
+                    scan_block(B, P2 + 1, LD, Name)
             end;
         { _, P2 } ->
-            scan_block(B, P2 + 1, LD)
+            scan_block(B, P2 + 1, LD, Name)
     end.
 
 match_brace(B, Open) ->
@@ -410,15 +496,7 @@ set_in_block(B, Open, Comma, Close, Dir) ->
             %% 块内尚无 data_dir：插到环境列表开头。
             case next_sig(B, Comma + 1) of
                 { $[, L } ->
-                    Head = binary:part(B, 0, L + 1),
-                    Tail = binary:part(B, L + 1, byte_size(B) - L - 1),
-                    %% 单行块里逗号后不是空白时补一个空格，避免 `{...},{mode, ...}` 挤在一起。
-                    Gap =
-                        case binary:at(B, L + 1) of
-                            C when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r -> "";
-                            _ -> " "
-                        end,
-                    iolist_to_binary([Head, "{data_dir, \"", Dir, "\"},", Gap, Tail]);
+                    insert_after_list_open(B, L, ["{data_dir, \"", Dir, "\"},"]);
                 _ ->
                     throw(journal_block_invalid)
             end;
@@ -426,6 +504,18 @@ set_in_block(B, Open, Comma, Close, Dir) ->
         _ ->
             throw(journal_data_dir_duplicated)
     end.
+
+%% 在列表起始 [ 之后插入 Text；单行块里逗号后不是空白时补一个空格，
+%% 避免 `{...},{mode, ...}` 挤在一起。
+insert_after_list_open(B, L, Text) ->
+    Head = binary:part(B, 0, L + 1),
+    Tail = binary:part(B, L + 1, byte_size(B) - L - 1),
+    Gap =
+        case binary:at(B, L + 1) of
+            C when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r -> "";
+            _ -> " "
+        end,
+    iolist_to_binary([Head, Text, Gap, Tail]).
 
 %% 块内各处 {data_dir, "..."} 的字符串字面量区间（含引号），按出现顺序。
 data_dir_tuples(B, P, Limit, Acc) ->
@@ -646,8 +736,12 @@ printable(IoList) ->
 %% 自测：全部形状在进程内走 evaluate/2 与 render/1（与 CLI 同一条判定与输出路径）。
 %% ---------------------------------------------------------------------------
 %% 自测夹具：各用一个最小合法形状。
+%% 最小可启动的 {imboy, Env}：必需键 + Journal projector 回调；Extra 排在前面（首者生效）。
 st_app() ->
-    {imboy, [{cs_widget_subject_key, <<"k">>}]}.
+    st_app([]).
+
+st_app(Extra) ->
+    {imboy, Extra ++ [{cs_widget_subject_key, <<"k">>}, {projector_callback, ?PROJECTOR_CALLBACK}]}.
 
 st_consumers() ->
     {required_consumers, [<<"postgres-projector-v1">>]}.
@@ -672,7 +766,8 @@ st_members() ->
 
 %% 自测用例表：{名称, sys.config 项列表, 期望判定}。
 self_test_cases() ->
-    journal_pass_cases() ++ journal_fail_cases() ++ required_key_cases().
+    journal_pass_cases() ++ journal_fail_cases() ++ projector_pass_cases() ++
+        projector_fail_cases() ++ required_key_cases().
 
 journal_pass_cases() ->
     Pass = st_pass(),
@@ -684,7 +779,7 @@ journal_pass_cases() ->
         {"nested_wrapper_[[...]]", [[st_good(st_single())]], Pass},
         {"custom_consumer_id",
             [
-                {imboy, [{cs_widget_subject_key, <<"k">>}, {projector_consumer_id, <<"tenant-projector">>}]},
+                st_app([{projector_consumer_id, <<"tenant-projector">>}]),
                 {imboy_journal, [Dir, {required_consumers, [<<"tenant-projector">>]}]}
             ],
             Pass},
@@ -738,6 +833,54 @@ journal_fail_cases() ->
                 {cluster_seed_node, 'imboy1@10.0.0.1'}
             ]}),
             Fail(journal_cluster_members_invalid)}
+    ].
+
+projector_pass_cases() ->
+    [
+        {"projector_defaults_ok", st_good(st_single()), st_pass()},
+        {"projector_custom_settings_ok",
+            st_good(st_single()) ++
+                [
+                    {imboy, [
+                        {cs_widget_subject_key, <<"k">>},
+                        {projector_callback, ?PROJECTOR_CALLBACK},
+                        {projector_poll_interval_ms, 250},
+                        {projector_max_poll_interval_ms, 250},
+                        {projector_timeout_ms, 9000},
+                        {projector_batch_size, 50},
+                        {projector_max_partitions_per_poll, 2}
+                    ]}
+                ],
+            st_pass()}
+    ].
+
+%% Journal 起来之后 imboy_sup 立即启动 projector（msg_journal_projector:validate_config/0）：
+%% 2026-12-15 生产第二次拒启就是这里——首版守卫只看 imboy_app 的校验，放行了缺回调的配置。
+projector_fail_cases() ->
+    Bare = {imboy, [{cs_widget_subject_key, <<"k">>}]},
+    Fail = fun(Reason) -> {keys_ok, {boot_fail, Reason}} end,
+    [
+        {"projector_callback_missing", [Bare, st_single()], Fail(projector_callback_missing)},
+        {"projector_callback_undefined",
+            [st_app([{projector_callback, undefined}]), st_single()], Fail(projector_callback_missing)},
+        {"projector_callback_unsupported",
+            [st_app([{projector_callback, some_other_module}]), st_single()],
+            Fail({projector_callback_unsupported, some_other_module})},
+        {"projector_callback_invalid_type",
+            [st_app([{projector_callback, <<"x">>}]), st_single()],
+            Fail({projector_callback_invalid, binary})},
+        {"projector_setting_not_positive",
+            [st_app([{projector_batch_size, 0}]), st_single()],
+            Fail({projector_setting_invalid, projector_batch_size, integer})},
+        {"projector_setting_wrong_type",
+            [st_app([{projector_timeout_ms, <<"5000">>}]), st_single()],
+            Fail({projector_setting_invalid, projector_timeout_ms, binary})},
+        {"projector_poll_exceeds_max",
+            [
+                st_app([{projector_poll_interval_ms, 5000}, {projector_max_poll_interval_ms, 1000}]),
+                st_single()
+            ],
+            Fail({projector_poll_interval_invalid, 5000, 1000})}
     ].
 
 required_key_cases() ->
@@ -814,13 +957,14 @@ apply_fixtures() ->
     Consumers = "{required_consumers, [<<\"postgres-projector-v1\">>]}",
     {App, "[\n" ++ App ++ ",\n", Block, Consumers}.
 
-apply_checks(App) ->
+apply_checks() ->
     Lit = <<"{data_dir, \"/var/lib/imboy/journal\"}">>,
     Consumers = "{required_consumers, [<<\"postgres-projector-v1\">>]}",
     fun
         (block_once) -> {"block once", once(Lit)};
         (old_gone) -> {"old path gone", none(<<"/old/path">>)};
-        (app_untouched) -> {"app block untouched", has(App)};
+        (app_untouched) ->
+            {"app content kept", has("{note, \"brackets ]} %% and {imboy_journal, [ inside a string\"}")};
         (trailing_comment) -> {"trailing comment kept", has("尾部注释")};
         (commented) -> {"commented path kept", once(<<"/commented">>)};
         (wrapped) ->
@@ -829,20 +973,21 @@ apply_checks(App) ->
         (inserted) -> {"inserted once", once(<<"{data_dir, \"/var/lib/imboy/journal\"},">>)};
         (before_consumers) -> {"inserted before consumers", before(<<"{data_dir">>, Consumers)};
         (inline) ->
-            {"inline insert", has(<<"[{data_dir, \"/var/lib/imboy/journal\"}, {mode, single}">>)}
+            {"inline insert", has(<<"[{data_dir, \"/var/lib/imboy/journal\"}, {mode, single}">>)};
+        (callback_once) -> {"projector callback once", once("{projector_callback, msg_journal_c2c_projector_callback},")}
     end.
 
 %% {名称, 配置文本, 写入结果须满足的检查, 期望判定}。
 apply_cases() ->
     {App, AppFirst, Block, Consumers} = apply_fixtures(),
-    C = apply_checks(App),
+    C = apply_checks(),
     Pass = {keys_ok, {boot_pass, single, ?APPLY_DIR}},
     NoDataDir = "    {imboy_journal, [\n        {mode, single},\n        " ++ Consumers ++ "\n    ]}\n].\n",
     OneLine = "    {imboy_journal, [{mode, single}, " ++ Consumers ++ "]}\n].\n",
     [
         {"append_after_trailing_comment",
             "[\n" ++ App ++ "\n    %% 尾部注释，必须原样保留。\n].\n",
-            [C(block_once), C(trailing_comment), C(app_untouched), C(commented)], Pass},
+            [C(block_once), C(trailing_comment), C(app_untouched), C(commented), C(callback_once)], Pass},
         {"replace_existing_data_dir",
             AppFirst ++ Block("/old/path") ++ "\n].\n",
             [C(old_gone), C(block_once), C(app_untouched)], Pass},
@@ -873,6 +1018,10 @@ apply_refusals() ->
             {"data_dir_not_a_string",
                 AppFirst ++ "    {imboy_journal, [{data_dir, undefined}, " ++ Consumers ++ "]\n].\n"},
             {"block_not_a_list", AppFirst ++ "    {imboy_journal, #{data_dir => \"/old/path\"}}\n].\n"},
+            %% 回调配了别的值是显式决定：不覆盖，判定报错，不落盘。
+            {"projector_callback_invalid_type",
+             "[\n" ++ "{imboy, [\n        {projector_callback, \"not-a-module\"},\n        {note, 1}\n    ]},\n" ++
+                 Block("/old/path") ++ "\n].\n"},
             %% apply 只负责 data_dir：块缺 required_consumers 时判定不过，不落盘。
             {"required_consumers_missing", Bare}
         ]
@@ -894,8 +1043,8 @@ apply_rejections(Pass) ->
     [{invalid_dir_accepted, Dir0} || Dir0 <- BadDirs] ++ WriteRefused.
 
 apply_case(Text, Dir, Checks, Expect) ->
-    Applied = apply_data_dir(unicode:characters_to_binary(Text), Dir),
-    Twice = apply_data_dir(Applied, Dir),
+    {ok, Applied, _} = apply_all(unicode:characters_to_binary(Text), Dir),
+    {ok, Twice, _} = apply_all(Applied, Dir),
     {ok, _, Terms} = consult_binary(Applied),
     Verdict = evaluate(Terms, []),
     FailedChecks = [Desc || {Desc, Fun} <- Checks, not Fun(Applied)],

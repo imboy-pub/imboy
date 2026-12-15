@@ -1547,8 +1547,9 @@ BOOT_GUARD_OUT="$(ssh_capture "
   command -v escript >/dev/null 2>&1 || { echo GUARD_NO_ESCRIPT; exit 1; }
   REL_SYS=\"\$REL_VSN_DIR/sys.config\"
   if [ -n '$JOURNAL_DATA_DIR' ]; then
-    # .env.deploy 指定了目录：守卫把它写进候选最终 sys.config（判定 PASS 才写，TMP 由
-    # mktemp 建、0600），原子替换；内容未变则不换。服务器 sys.pro.config 真源不动。
+    # .env.deploy 指定了目录：守卫把它与 Journal 所需的 projector_callback 写进候选最终
+    # sys.config（判定 PASS 才写，TMP 由 mktemp 建、0600），原子替换；内容未变则不换。
+    # 服务器 sys.pro.config 真源不动。
     JTMP=\$(mktemp \"\$REL_VSN_DIR/.sys.config.journal.XXXXXX\")
     trap 'rm -f \"\$JTMP\"' EXIT
     JOUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \

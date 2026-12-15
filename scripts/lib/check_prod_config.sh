@@ -126,6 +126,10 @@ journal_fail_hint() {
       printf '%s' "{imboy_journal, data_dir} 必须是规范的绝对路径，位于独立持久化磁盘/卷（不放 release 目录内）" ;;
     *journal_consumer_not_required*|*journal_required_consumers_*)
       printf '%s' "{imboy_journal, required_consumers} 必须包含 backend 消费者 postgres-projector-v1（库缺省 pg_projector 不等于它）" ;;
+    *projector_callback_missing*)
+      printf '%s' "{imboy, [...]} 缺 Journal projector 回调 {projector_callback, msg_journal_c2c_projector_callback}（代码无缺省），或在 .env.deploy 设 DEPLOY_JOURNAL_DATA_DIR 由发布自动补齐" ;;
+    *projector_*)
+      printf '%s' "按 msg_journal_projector:validate_config/0 核对 {imboy, [...]} 的 projector_* 键（回调须为 msg_journal_c2c_projector_callback，数值键须为正整数）" ;;
     *)
       printf '%s' "按 config/sys.config.example 的 {imboy_journal, [...]} 段核对" ;;
   esac

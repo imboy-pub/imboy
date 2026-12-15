@@ -103,8 +103,9 @@ DB_PORT=5182                   # 宿主机映射端口
 它是 32 字节 Ed25519 raw 公钥，脚本只把公钥安装进新 release，私钥不得进入仓库或服务器。
 
 `DEPLOY_JOURNAL_DATA_DIR` 指定 Journal（WAL）数据目录的绝对路径：api 发布把它写进候选
-release 的 `{imboy_journal, data_dir}`（整块缺失则补标准块，服务器 `config/sys.pro.config`
-不动），并在启动候选前建好目录。留空时以服务器 `sys.pro.config` 为准；Journal 块缺失或
+release 的 `{imboy_journal, data_dir}`（整块缺失则补标准块），同时确保 `{imboy, [...]}`
+里有 Journal projector 必需的 `{projector_callback, msg_journal_c2c_projector_callback}`
+（代码无缺省），服务器 `config/sys.pro.config` 不动，并在启动候选前建好目录。留空时以服务器 `sys.pro.config` 为准；Journal 块缺失或
 `data_dir` 不是绝对路径时，发布在停旧节点之前拒绝——新节点 boot 会以
 `journal_data_dir_must_be_absolute` 拒启，而 `api --offline` 维护升级到那一步不会自动回退。
 
@@ -324,10 +325,13 @@ BOOT_CONFIG=FAIL journal_block_missing
 ```
 
 新节点 boot 会拒绝的配置形状在停旧节点之前被拦下；蓝绿模式下旧节点仍在线，
-`api --offline` 按提示以同一候选续跑。处置二选一：
+`api --offline` 按提示以同一候选续跑。`BOOT_CONFIG=FAIL` 的原因指出缺口：
+`journal_block_missing` / `journal_data_dir_*` / `journal_required_consumers_missing` /
+`projector_callback_missing` 等。处置二选一：
 
 - 在 `.env.deploy` 设 `DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal`：发布把该目录写进
-  候选 release 的 `{imboy_journal, data_dir}`，服务器 `config/sys.pro.config` 不动；
+  候选 release 的 `{imboy_journal, data_dir}` 并补齐 `projector_callback`，服务器
+  `config/sys.pro.config` 不动；
 - 或补服务器 `config/sys.pro.config`（release `sys.config` 的 overlay 真源），块形状见
   `config/sys.config.example` 的 `{imboy_journal, [...]}` 段。
 
