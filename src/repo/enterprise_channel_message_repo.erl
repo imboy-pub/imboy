@@ -33,7 +33,7 @@
 -spec insert_tx(any(), pos_integer(), pos_integer(), pos_integer(), binary(), binary(), map()) ->
     {ok, pos_integer()} | {error, term()}.
 insert_tx(Conn, ChannelId, OrgId, FromId, MsgId, MsgType, Payload) ->
-    RowId = elib_tsid:generate(enterprise_channel_message),
+    RowId = elib_tsid:generate(channel_message),
     Sql =
         <<
             %% accepted 时刻与 server_ts 同事务 PG 时钟（NOW()，R03/D04 口径）。
