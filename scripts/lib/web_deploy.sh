@@ -26,7 +26,7 @@ web_validate() {
     [[ -f "$WEB_SOURCE/$key" ]] || { web_error "源码或已安装依赖缺失: $key"; return 1; }
   done
   grep -q WEB_API_BASE_URL "$WEB_SOURCE/lib/config/env_factory_web.dart" || return 1
-  for key in flutter git ssh rsync curl cmp; do command -v "$key" >/dev/null || return 1; done
+  for key in flutter git ssh rsync curl cmp gzip; do command -v "$key" >/dev/null || return 1; done
 }
 
 # Every argument used in this remote command has passed the local allowlist.
@@ -127,10 +127,17 @@ web_deploy() (
   fi
   printf 'Web: source=%s head=%s origin=https://%s release=%s\n' "$WEB_SOURCE" "$head" "$WEB_DOMAIN" "$WEB_RELEASE"
   (cd "$WEB_SOURCE" && env -u DART_DEFINES -u DART_DEFINES_FROM_FILE \
-    flutter build web --release --no-pub --output "$work/dist" \
+    flutter build web --release --no-pub --no-web-resources-cdn --output "$work/dist" \
     --dart-define=APP_ENV=pro --dart-define="WEB_API_BASE_URL=https://$WEB_DOMAIN")
   [[ -s "$work/dist/index.html" && -s "$work/dist/main.dart.js" ]]
   [[ -z $(find "$work/dist" -type l -print -quit) ]] || exit 1
+  # 资源内联（--no-web-resources-cdn）：CanvasKit 从同源 /canvaskit/ 加载，
+  # 不再走 www.gstatic.com（大陆网络不可达/高延迟，是首屏卡顿主因之一）。
+  # 预压缩文本资源配合 nginx gzip_static：省去每请求即时压缩（24MB JS 实测
+  # TTFB 430ms → ~40ms），且保证 .gz 与发布产物原子同版。
+  find "$work/dist" -type f \
+    \( -name '*.js' -o -name '*.wasm' -o -name '*.json' -o -name '*.otf' -o -name '*.ttf' -o -name '*.svg' -o -name '*.css' \) \
+    -size +1024c -exec gzip -9 -k -f {} +
   printf '{"release_id":"%s","source_head":"%s","api_origin":"https://%s"}\n' \
     "$WEB_RELEASE" "$head" "$WEB_DOMAIN" > "$work/dist/__web_release.json"
   printf '%s\n' "$WEB_RELEASE" > "$work/dist/.imboy-web-release"

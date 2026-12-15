@@ -440,6 +440,11 @@ expected_routes() ->
         {"init", "bootstrap", index_handler, web_bootstrap, [<<"GET">>], bootstrap},
         {"passport/login", "passport/login", passport_handler, login, [<<"POST">>], login},
         {"refreshtoken", "refreshtoken", passport_handler, refreshtoken, [<<"POST">>], refresh},
+        %% Web 登录设备管理：列表/改名/强制下线（均为自有设备，access 面）
+        {"user_device/page", "user_device/page", user_device_handler, page, [<<"GET">>], access},
+        {"user_device/change_name", "user_device/change_name", user_device_handler, change_name,
+            [<<"POST">>], access},
+        {"user_device/kick", "user_device/kick", user_device_handler, kick, [<<"POST">>], access},
         {"user_device/delete", "user_device/delete", user_device_handler, delete, [<<"POST">>],
             access},
         {"passport/qr_login/create", "passport/qr_login/create", qr_login_handler, create,
