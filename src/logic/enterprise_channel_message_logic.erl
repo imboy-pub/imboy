@@ -57,14 +57,69 @@ channel_tx(Conn, Ctx, ChannelId, Input) ->
                 )
             of
                 {ok, RowId} ->
-                    enterprise_message_logic:finish_accept(
-                        Conn, Ctx, Kind, Sender, <<"msg_channel">>, RowId, MsgId, Extra
-                    );
+                    case
+                        project_system_feed(
+                            Conn, Kind, ChannelId, RowId, Sender, Type, Payload, Extra
+                        )
+                    of
+                        ok ->
+                            enterprise_message_logic:finish_accept(
+                                Conn, Ctx, Kind, Sender, <<"msg_channel">>, RowId, MsgId, Extra
+                            );
+                        {error, _} = FeedError ->
+                            FeedError
+                    end;
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
         Error ->
             Error
+    end.
+
+%% authorize_tx holds the channel row lock through the source and feed writes.
+project_system_feed(Conn, <<"system">>, Channel, Row, Sender, Type, Payload, Extra) ->
+    case channel_repo:feed_owner_tx(Conn, Channel, read) of
+        {ok, [#{<<"journal_feed_owned">> := false}]} ->
+            case
+                enterprise_channel_message_repo:project_pg_feed_tx(
+                    Conn,
+                    Row,
+                    Channel,
+                    Sender,
+                    maps:get(display_name, Extra),
+                    system_feed_content(Payload),
+                    #{type => Type, body => Payload}
+                )
+            of
+                ok -> ok;
+                {error, Reason} -> {error, {<<"internal_error">>, Reason}}
+            end;
+        _ ->
+            {error, {<<"security_gate_closed">>, channel_feed_not_pg_owned}}
+    end;
+project_system_feed(_, _, _, _, _, _, _, _) ->
+    ok.
+
+system_feed_content(#{<<"text">> := Text}) ->
+    markdown_text(Text);
+system_feed_content(#{<<"link_card">> := #{<<"title">> := Title, <<"url">> := Url} = Card}) ->
+    Description = maps:get(<<"description">>, Card, <<>>),
+    iolist_to_binary([
+        markdown_text(Title), <<"\n\n">>, markdown_text(Description), <<"\n\n<">>, Url, <<">">>
+    ]);
+system_feed_content(#{<<"business_action_card">> := #{<<"title">> := Title} = Card}) ->
+    Description = maps:get(<<"description">>, Card, <<>>),
+    iolist_to_binary([markdown_text(Title), <<"\n\n">>, markdown_text(Description)]);
+system_feed_content(_) ->
+    <<>>.
+
+markdown_text(Text) ->
+    iolist_to_binary([markdown_byte(Byte) || <<Byte>> <= Text]).
+
+markdown_byte(Byte) ->
+    case lists:member(Byte, "\\`*_{}[]<>()#+-.!|>~") of
+        true -> [$\\, Byte];
+        false -> Byte
     end.
 
 -spec prepare_channel_tx(any(), map(), integer(), map()) ->

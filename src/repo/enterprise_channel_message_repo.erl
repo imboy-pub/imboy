@@ -15,7 +15,7 @@
 %     同事务收尾（msg_channel resource type）。
 %%%
 
--export([insert_tx/7, project_tx/9, find_tx/2, count_for_channel_tx/2]).
+-export([insert_tx/7, project_pg_feed_tx/7, project_tx/9, find_tx/2, count_for_channel_tx/2]).
 
 %%%===================================================================
 %%% API
@@ -42,6 +42,41 @@ insert_tx(Conn, ChannelId, OrgId, FromId, MsgId, MsgType, Payload) ->
     of
         {ok, _} -> {ok, RowId};
         {error, Reason} -> {error, Reason}
+    end.
+
+%% PG-owned announcements share the canonical channel row ID and sequence.
+%% Journal-only digest columns stay NULL on this path.
+-spec project_pg_feed_tx(
+    pid(), pos_integer(), pos_integer(), pos_integer(), binary(), binary(), map()
+) ->
+    ok | {error, term()}.
+project_pg_feed_tx(Conn, RowId, Channel, Author, Name, Content, #{type := Type, body := Body}) ->
+    case channel_message_repo:allocate_update_seq_tx(Conn, Channel) of
+        {ok, Seq} ->
+            Data = #{
+                id => RowId,
+                channel_id => Channel,
+                author_id => Author,
+                author_name => Name,
+                author_avatar => <<>>,
+                content => Content,
+                msg_type => Type,
+                payload => jsone:encode(Body, [native_utf8]),
+                update_seq => Seq,
+                created_at => elib_dt:now()
+            },
+            {Sql, Params} = elib_pg_sql:insert(channel_message_repo:tablename(), Data),
+            case elib_pg:execute_count(Conn, Sql, Params) of
+                {ok, 1} ->
+                    ok = channel_message_repo:increment_all_unread_tx(Conn, Channel, Author),
+                    channel_message_repo:advance_author_view_tx(Conn, Channel, Author, Seq);
+                {error, _} = Error ->
+                    Error;
+                _ ->
+                    {error, channel_feed_insert_failed}
+            end;
+        {error, _} = Error ->
+            Error
     end.
 
 -spec project_tx(
