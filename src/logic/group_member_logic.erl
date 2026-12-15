@@ -11,6 +11,7 @@
     join_group/4,
     % 事务内部核心逻辑
     join_group/5,
+    admit_workspace_invite_batch_tx/5,
     leave/3,
     alias/4,
     alias_wal/2,
@@ -808,6 +809,50 @@ build_invite_join_mode(Uid) ->
 -spec get_group_capacity(integer()) -> map() | {error, any()}.
 get_group_capacity(Gid) ->
     group_ds:find_by_id(Gid, <<"member_max,member_count">>).
+
+%% The read-only evaluation acquires the shared admission lock sequence.
+%% Recheck the invitation before returning target details or preparing any writes.
+-spec admit_workspace_invite_batch_tx(
+    any(), pos_integer(), pos_integer(), [pos_integer()], pos_integer()
+) ->
+    ok | no_return().
+admit_workspace_invite_batch_tx(Conn, Workspace, Group, Uids, Issuer) ->
+    Opts = #{scope => app_jwt},
+    case group_member_admission_ds:evaluate_batch_tx(Conn, Workspace, Group, Uids, Opts) of
+        {ok, #{organization_id := Org, rejected := Rejected}} ->
+            require_workspace_inviter(Conn, Org, Workspace, Group, Issuer),
+            case Rejected of
+                [] ->
+                    case
+                        group_member_admission_ds:admit_batch_tx(Conn, Workspace, Group, Uids, Opts)
+                    of
+                        {ok, _, _} -> ok;
+                        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                    end;
+                [_ | _] ->
+                    elib_pg:abort({abort_tx, {batch_member_rejected, Rejected}})
+            end;
+        {error, {group_capacity_reached, _} = Reason} ->
+            require_inviter(Conn, Group, Issuer),
+            elib_pg:abort({abort_tx, Reason});
+        {error, Reason} ->
+            elib_pg:abort({abort_tx, Reason})
+    end.
+
+require_workspace_inviter(Conn, Org, Workspace, Group, Issuer) ->
+    case enterprise_group_repo:find_group_in_org_tx(Conn, Org, Group) of
+        {ok, #{<<"workspace_id">> := Workspace}} -> require_inviter(Conn, Group, Issuer);
+        {ok, _} -> elib_pg:abort({abort_tx, invalid_group_invitation});
+        {error, not_found} -> elib_pg:abort({abort_tx, invalid_group_invitation});
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+    end.
+
+require_inviter(Conn, Group, Issuer) ->
+    case group_member_repo:lock_inviter_tx(Conn, Group, Issuer) of
+        {ok, [_ | _]} -> ok;
+        {ok, []} -> elib_pg:abort({abort_tx, invalid_group_invitation});
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+    end.
 
 %% @doc 查询指定群中指定用户的成员记录（用于鉴权检查）
 -spec find_by_gid_and_uid(integer(), integer(), binary()) -> map().
