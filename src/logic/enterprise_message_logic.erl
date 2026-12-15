@@ -116,17 +116,22 @@ group_tx(Conn, Ctx, GroupId, Input) ->
             origin_extra := Extra
         }} ->
             MsgId = next_msg_id(),
-            case
-                enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, GroupId, Type, Payload)
-            of
+            case insert_hosted_group(Conn, Kind, MsgId, Sender, GroupId, Type, Payload) of
                 {ok, RowId} ->
                     finish_accept(Conn, Ctx, Kind, Sender, <<"msg_c2g">>, RowId, MsgId, Extra);
+                {error, group_not_pg_owned} ->
+                    {error, {<<"security_gate_closed">>, group_not_pg_owned}};
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
         Error ->
             Error
     end.
+
+insert_hosted_group(Conn, <<"system">>, MsgId, Sender, Group, Type, Payload) ->
+    enterprise_message_repo:insert_system_group_tx(Conn, MsgId, Sender, Group, Type, Payload);
+insert_hosted_group(Conn, _, MsgId, Sender, Group, Type, Payload) ->
+    enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, Group, Type, Payload).
 
 %% Resolve enterprise policy and payload before the caller selects the write path.
 -spec prepare_group_tx(any(), map(), integer(), map()) ->
@@ -854,22 +859,57 @@ push_after_commit_tx(Conn, <<"msg_c2c">>, MsgId) ->
     end;
 push_after_commit_tx(Conn, <<"msg_c2g">>, MsgId) ->
     case enterprise_message_repo:find_group_tx(Conn, MsgId) of
-        {ok, #{<<"from_id">> := FromId, <<"to_id">> := GroupId}} ->
-            case enterprise_group_repo:active_member_uids_tx(Conn, GroupId) of
-                {ok, MemberUids} ->
-                    %% 发送者剔除与离线判定在 push_notification_logic 内单点实现
-                    %% （c2g 的发送者永不自收）。
-                    push_notification_logic:maybe_push_for_enterprise_c2g(
-                        FromId, GroupId, MemberUids
-                    );
+        {ok, #{<<"from_id">> := FromId, <<"to_id">> := GroupId, <<"payload">> := Raw} = Row} ->
+            Payload = jsone:decode(Raw),
+            case maps:get(<<"origin">>, Payload, #{}) of
+                #{<<"sender_kind">> := <<"system">>} ->
+                    deliver_system_group(Conn, Row, Payload);
                 _ ->
-                    ok
+                    case enterprise_group_repo:active_member_uids_tx(Conn, GroupId) of
+                        {ok, Uids} ->
+                            push_notification_logic:maybe_push_for_enterprise_c2g(
+                                FromId, GroupId, Uids
+                            );
+                        _ ->
+                            ok
+                    end
             end;
         _ ->
             ok
     end;
 push_after_commit_tx(_Conn, _Table, _MsgId) ->
     ok.
+
+deliver_system_group(
+    Conn,
+    #{
+        <<"msg_id">> := MsgId,
+        <<"from_id">> := From,
+        <<"to_id">> := Group,
+        <<"msg_type">> := Type,
+        <<"server_ts">> := Timestamp
+    },
+    Payload
+) ->
+    case enterprise_message_repo:group_recipients_for_message_tx(Conn, Group, MsgId) of
+        {ok, #{<<"conv_seq">> := Seq, <<"recipient_uids">> := Uids}} ->
+            At = elib_dt:rfc3339_to(Timestamp),
+            Frame = jsone:encode(#{
+                <<"id">> => MsgId,
+                <<"from">> => integer_to_binary(From),
+                <<"to">> => integer_to_binary(Group),
+                <<"type">> => <<"C2G">>,
+                <<"msg_type">> => Type,
+                <<"payload">> => Payload,
+                <<"conv_seq">> => Seq,
+                <<"created_at">> => At,
+                <<"server_ts">> => At
+            }),
+            ok = message_ds:send_group_next(Uids, MsgId, Frame, [0]),
+            push_notification_logic:maybe_push_for_enterprise_c2g(From, Group, Uids);
+        _ ->
+            ok
+    end.
 
 %% principal 预取（application 发送主体；human 模式不依赖，缺省即拒）。
 %% find_tx/3 以 (organization_id, id) 定位（Org 边界在 SQL 内强制，F2 修复：
