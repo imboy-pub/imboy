@@ -654,7 +654,7 @@ decode_websocket_message(Data) ->
             _ -> undefined
         end,
 
-    Decoded = #{
+    Decoded0 = #{
         <<"ver">> => Ver,
         <<"id">> => maps:get(<<"id">>, Msg, <<>>),
         <<"type">> => Type,
@@ -671,6 +671,7 @@ decode_websocket_message(Data) ->
         %% 上线以来从未落库。undefined 由 extract_reply_info 兜底为无引用。
         <<"reply_to">> => maps:get(<<"reply_to">>, Msg, undefined)
     },
+    Decoded = maybe_carry_conversation_keys(Msg, Decoded0),
     case Type of
         <<"C2C">> ->
             %% Capture raw JSON intent before compatibility defaults add null.
@@ -681,6 +682,17 @@ decode_websocket_message(Data) ->
             };
         _ ->
             Decoded
+    end.
+
+maybe_carry_conversation_keys(Msg, Decoded) ->
+    Decoded1 =
+        case maps:find(<<"conversation_kind">>, Msg) of
+            {ok, Kind} -> Decoded#{<<"conversation_kind">> => Kind};
+            error -> Decoded
+        end,
+    case maps:find(<<"conversation_id">>, Msg) of
+        {ok, Id} -> Decoded1#{<<"conversation_id">> => Id};
+        error -> Decoded1
     end.
 
 %% @doc 检查并通知离线消息
@@ -887,9 +899,24 @@ offline_envelope(Type, Row) ->
             _ ->
                 Msg
         end,
-    case maps:get(<<"sender_did">>, Row, null) of
-        Did when is_binary(Did), Did =/= <<>> -> WithSequence#{<<"sender_did">> => Did};
-        _ -> WithSequence
+    WithSender =
+        case maps:get(<<"sender_did">>, Row, null) of
+            Did when is_binary(Did), Did =/= <<>> -> WithSequence#{<<"sender_did">> => Did};
+            _ -> WithSequence
+        end,
+    maybe_conversation_envelope(WithSender, Row).
+
+maybe_conversation_envelope(Envelope, Row) ->
+    case
+        {maps:get(<<"conversation_kind">>, Row, null), maps:get(<<"conversation_id">>, Row, null)}
+    of
+        {Kind, Id} when is_binary(Kind), Kind =/= <<>>, is_integer(Id), Id > 0 ->
+            Envelope#{
+                <<"conversation_kind">> => Kind,
+                <<"conversation_id">> => integer_to_binary(Id)
+            };
+        _ ->
+            Envelope
     end.
 
 -spec e2ee_relay_action(term()) -> binary().
@@ -1406,6 +1433,7 @@ adm_scope_sql(c2c, Tbc2c, _Tbc2g, _Tbc2s, _Tbs2c, _TbTimeline) ->
         Tbc2c,
         <<" m ">>,
         <<"WHERE ($1 = 0 OR from_id = $1 OR to_id = $1) ">>,
+        <<"AND m.conversation_kind IS NULL ">>,
         <<"AND ($2 = 0 OR ((from_id = $2 AND to_id = $3) OR (from_id = $3 AND to_id = $2))) ">>,
         <<"AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz) ">>,
         <<"AND ($6::timestamptz IS NULL OR created_at <= $6::timestamptz) ">>,
