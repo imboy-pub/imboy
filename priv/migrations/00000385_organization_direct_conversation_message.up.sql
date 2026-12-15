@@ -1,4 +1,4 @@
--- 00000378_organization_direct_conversation_message.up.sql
+-- 00000385_organization_direct_conversation_message.up.sql
 -- Enterprise 48H / B 线 T22 密文可靠收发：企业单聊消息的会话维度与成员可见性。
 --
 -- 企业单聊沿用 Journal 的 C2C 管道与三张消息事实表，以两列可空的会话键分域：

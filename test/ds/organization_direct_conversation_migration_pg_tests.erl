@@ -1,13 +1,13 @@
 -module(organization_direct_conversation_migration_pg_tests).
 -moduledoc """
-Migration 378 up / down / up on a disposable database: the conversation keys,
+Migration 385 up / down / up on a disposable database: the conversation keys,
 the visibility table, its backfill and its trigger come and go together, and
 membership rows keep accepting writes.
 """.
 
 -include_lib("eunit/include/eunit.hrl").
 
--define(VERSION, 378).
+-define(VERSION, 385).
 
 roundtrip_test_() ->
     {timeout, 900, {setup, fun setup/0, fun inttest_marker_db:release/1, fun roundtrip/1}}.
@@ -34,8 +34,9 @@ up_down_up(#{conn := Conn}) ->
     ?assertMatch({ok, ?VERSION, false}, erlang_migrate:version(Config)),
     present(Conn),
 
-    ok = erlang_migrate:goto(Config, ?VERSION - 1),
-    ?assertMatch({ok, ?VERSION - 1, false}, erlang_migrate:version(Config)),
+    Previous = previous_version(),
+    ok = erlang_migrate:goto(Config, Previous),
+    ?assertMatch({ok, Previous, false}, erlang_migrate:version(Config)),
     absent(Conn),
 
     %% Rows that exist before the upgrade are backfilled by status.
@@ -205,6 +206,15 @@ seed(Conn) ->
         [Org, Active, Suspended]
     ),
     #{org => Org, owner => Owner, active => Active, suspended => Suspended}.
+
+previous_version() ->
+    Versions = [
+        Version
+     || Path <- filelib:wildcard("priv/migrations/*.up.sql"),
+        Version <- [list_to_integer(string:substr(filename:basename(Path), 1, 8))],
+        Version < ?VERSION
+    ],
+    lists:max(Versions).
 
 visible_since(Conn, Org, User) ->
     {ok, _, [{Blocked, Unbounded, SinceMs}]} = epgsql:equery(

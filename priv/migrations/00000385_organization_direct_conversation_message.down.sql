@@ -1,4 +1,4 @@
--- 00000378_organization_direct_conversation_message.down.sql
+-- 00000385_organization_direct_conversation_message.down.sql
 -- 回滚 T22 的会话维度与成员可见性。
 --   已写入的企业单聊行会失去会话键（两列被删除后无法再与个人消息区分），
 --   可见性起点不可恢复。物理 down 仅限隔离迁移演练库。

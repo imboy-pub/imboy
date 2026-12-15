@@ -8,7 +8,7 @@ Two ordered facts decide whether a user may take part:
   before its PostgreSQL transaction commits. Once a suspend or a removal
   commits, the next check is refused, and a check that meets an in-flight
   mutation waits for its outcome.
-* the visibility start (migration 378), kept by a trigger. A message accepted
+* the visibility start (migration 385), kept by a trigger. A message accepted
   before it is not shown: rights that are regained do not reach back.
 
 The fence is read through Ra, so the gate keeps answering while PostgreSQL is
