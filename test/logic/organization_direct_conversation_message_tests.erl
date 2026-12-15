@@ -131,6 +131,30 @@ lease_fence_mismatch_clears_only_this_conversation_test() ->
         ?assertEqual(1, meck:num_calls(organization_direct_conversation_lease_ds, clear, 3))
     end).
 
+new_commit_records_body_free_send_audit_test() ->
+    with_mocks(fun() ->
+        ?assertEqual(
+            ok, ?LOGIC:send(<<"org-audit-1">>, ?SENDER, <<"202">>, ?PEER, base_data())
+        ),
+        ?assertEqual(
+            {
+                ?ORG,
+                ?CONV,
+                <<"message.send">>,
+                ?SENDER,
+                ?PEER,
+                accepted,
+                null,
+                #{<<"msg_id">> => <<"org-audit-1">>}
+            },
+            get(captured_audit)
+        ),
+        {_, _, _, _, _, _, _, Extra} = get(captured_audit),
+        ?assertEqual(false, maps:is_key(<<"text">>, Extra)),
+        ?assertEqual(false, maps:is_key(<<"payload">>, Extra)),
+        ?assertEqual(false, maps:is_key(<<"e2ee">>, Extra))
+    end).
+
 new_commit_schedules_constant_body_push_once_test() ->
     with_mocks(fun() ->
         put(run_async, true),
@@ -159,7 +183,8 @@ with_mocks(Fun) ->
         {elib_async, [non_strict, no_link]},
         {billing_meter, [non_strict, no_link]},
         {push_notification_logic, [non_strict, no_link]},
-        {msg_journal_c2c_delivery, [non_strict, no_link]}
+        {msg_journal_c2c_delivery, [non_strict, no_link]},
+        {organization_direct_conversation_audit, [non_strict, no_link]}
     ],
     lists:foreach(fun({Mod, _}) -> _ = code:ensure_loaded(Mod) end, Mods),
     lists:foreach(fun({Mod, Opts}) -> meck:new(Mod, Opts) end, Mods),
@@ -181,7 +206,8 @@ with_mocks(Fun) ->
                 captured_context,
                 captured_clear,
                 run_async,
-                captured_push
+                captured_push,
+                captured_audit
             ]
         )
     end.
@@ -196,7 +222,8 @@ put_defaults() ->
     put(captured_context, undefined),
     put(captured_clear, 0),
     put(run_async, false),
-    put(captured_push, undefined).
+    put(captured_push, undefined),
+    put(captured_audit, undefined).
 
 expect_all() ->
     meck:expect(organization_direct_conversation_repo, pair_organization, fun(_, _, _) ->
@@ -236,7 +263,13 @@ expect_all() ->
         put(captured_push, {From, To, Type, Payload}),
         ok
     end),
-    meck:expect(msg_journal_c2c_delivery, after_append, fun(_, _, _) -> ok end).
+    meck:expect(msg_journal_c2c_delivery, after_append, fun(_, _, _) -> ok end),
+    meck:expect(organization_direct_conversation_audit, record, fun(
+        Org, Conv, Action, Actor, Peer, Result, Reason, Extra
+    ) ->
+        put(captured_audit, {Org, Conv, Action, Actor, Peer, Result, Reason, Extra}),
+        ok
+    end).
 
 mapping() ->
     #{

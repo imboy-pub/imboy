@@ -846,7 +846,7 @@ jobs:
           INTBE04_INTTEST_PG_PASSWORD: "abc54321"
         run: |
           IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
-            EUNIT_MODS='organization_direct_conversation_migration_pg_tests organization_direct_conversation_access_pg_tests organization_direct_conversation_lease_pg_tests organization_direct_conversation_isolation_pg_tests organization_direct_conversation_history_http_pg_tests organization_direct_conversation_read_pg_tests organization_direct_conversation_read_http_pg_tests'
+            EUNIT_MODS='organization_direct_conversation_migration_pg_tests organization_direct_conversation_access_pg_tests organization_direct_conversation_lease_pg_tests organization_direct_conversation_isolation_pg_tests organization_direct_conversation_history_http_pg_tests organization_direct_conversation_read_pg_tests organization_direct_conversation_read_http_pg_tests organization_direct_conversation_audit_pg_tests'
 
       - name: Schedule reminder exclusive PostgreSQL gate
         env:
