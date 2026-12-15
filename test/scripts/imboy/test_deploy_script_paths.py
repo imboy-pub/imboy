@@ -71,6 +71,14 @@ class DeploymentScriptPathTest(unittest.TestCase):
             "relx.config and relxpro.config release app sets drifted",
         )
 
+    def test_c2g_backfill_flag_runs_before_the_pretraffic_check(self):
+        # 存量群没有接管围栏时切流前检查必拒：回填必须发生在检查之前，且只能显式开启。
+        cli = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
+        self.assertIn("C2G_BACKFILL=1; DEPLOY_ARGS+=(--c2g-backfill); shift ;;", cli)
+        lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        check = lib.index("check_candidate_pg30_pretraffic() {\n")
+        self.assertIn('[ "$C2G_BACKFILL" -eq 0 ] || backfill_candidate_c2g\n', lib[check:])
+
 
 class BootConfigGuardTest(unittest.TestCase):
     """2026-12-14 alpha.86 停机回归：启动级配置缺口必须在停旧节点之前被拒绝。"""
@@ -80,10 +88,13 @@ class BootConfigGuardTest(unittest.TestCase):
     # Journal 起来之后 imboy_sup 立即启动 projector：{imboy, Env} 必须带回调
     # （msg_journal_projector:validate_config/0 无缺省）。
     CALLBACK = "{projector_callback, msg_journal_c2c_projector_callback}"
+    # Journal 租约与 C2C/C2G 投递的必需键：读侧硬匹配 {dedicated, Binary}，无代码缺省。
+    TENANT_LINE = '        {journal_lease_tenant, {dedicated, <<"pro">>}},\n'
     APP_BLOCK = (
         "{imboy, [\n"
         '        {projector_callback, msg_journal_c2c_projector_callback},\n'
-        '        {cs_widget_subject_key, <<"SYNTHETIC-SECRET-VALUE-42">>},\n'
+        + TENANT_LINE
+        + '        {cs_widget_subject_key, <<"SYNTHETIC-SECRET-VALUE-42">>},\n'
         '        {eb_enterprise_keyring, <<"synthetic-keyring">>},\n'
         '        {cors_widget_origins, [<<"https://cs.example.test">>]}\n'
         "    ]}"
@@ -358,6 +369,35 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"")
         self.assertEqual(config.read_bytes(), before)
 
+    def test_journal_lease_tenant_is_filled_when_missing_and_never_overridden(self):
+        # 2026-12-15 生产第三次发布：停机前的 release 与配置真源都没有这个键，候选健康但
+        # 切流前检查以 tenant_unavailable 拒绝切流。缺 → 拒；--journal-lease-tenant 补上。
+        self.require_escript()
+
+        def stage(config, name):
+            """只给租户选项的写入模式；返回 (退出码, 目标文件)。"""
+            target = self.root / name
+            target.touch(mode=0o600)
+            result = subprocess.run(
+                ["escript", str(self.guard), str(config), "--journal-lease-tenant", "pro", "--write", str(target),
+                 *self.REQUIRED_KEYS], capture_output=True, text=True,
+            )
+            return result, target
+
+        no_tenant = self.config("no-tenant.config", self.APP_BLOCK.replace(self.TENANT_LINE, ""), self.JOURNAL_BLOCK)
+        verdict = self.run_guard(no_tenant)
+        self.assertEqual((verdict.returncode, verdict.stdout.splitlines()[-1]),
+                         (1, "BOOT_CONFIG=FAIL journal_lease_tenant_missing"))
+        result, target = stage(no_tenant, "staged-tenant.config")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8").count(self.TENANT_LINE.strip()), 1)
+        # 已绑别的租户是显式决定：不覆盖、不替运维二选一，判定拒绝，不落盘。
+        other = self.config("other-tenant.config", self.APP_BLOCK.replace('<<"pro">>', '<<"acme">>'), self.JOURNAL_BLOCK)
+        result, target = stage(other, "staged-other-tenant.config")
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]),
+                         (1, "BOOT_CONFIG=FAIL journal_lease_tenant_mismatch"))
+        self.assertEqual(target.read_bytes(), b"")
+
     def test_preflight_honours_journal_dir_without_touching_config(self):
         # 真源缺整块、.env.deploy 给了目录：预检按「真源 + 目录」放行，且不改真源。
         self.require_escript()
@@ -543,9 +583,8 @@ class BootConfigGuardTest(unittest.TestCase):
 class SyncPinnedDepsTest(unittest.TestCase):
     """2026-12-15 生产回归：pin 升级在持久构建树里被 erlang.mk 静默忽略。"""
 
-    # 桩 make：像 erlang.mk 一样只拉取缺失的依赖目录；FAIL_FIRST 模拟依赖源超时，
-    # FETCH_DEPS_ONLY=none 模拟 fetch-deps 不覆盖的隐式依赖（按依赖目标才拉得到），
-    # NO_RULE_FOR 模拟不在构建图里的依赖（make 报 No rule to make target）。
+    # 桩 make：像 erlang.mk 一样只拉取缺失的依赖目录。FAIL_FIRST 模拟依赖源超时；
+    # FETCH_DEPS_ONLY=none 模拟 fetch-deps 不覆盖的隐式依赖（按依赖目标才拉）；NO_RULE_FOR 模拟不在构建图里的依赖。
     STUB_MAKE = r"""#!/usr/bin/env bash
 set -e
 echo "$*" >> "$STUB_LOG"
@@ -586,13 +625,10 @@ fi
         base = Path(self.tmp.name)
         self.root = base / "repo"
         self.bin = base / "bin"
-        for path in (
-            self.root / "deps",
-            self.root / ".erlang.mk/dep_built",
-            base / "remotes",
-            self.bin,
-        ):
-            path.mkdir(parents=True)
+        for path in ("deps", ".erlang.mk/dep_built"):
+            (self.root / path).mkdir(parents=True)
+        (base / "remotes").mkdir()
+        self.bin.mkdir()
         (self.bin / "make").write_text(self.STUB_MAKE)
         # 重试间隔不拖慢测试：脚本里的 sleep 走这个空桩。
         (self.bin / "sleep").write_text("#!/usr/bin/env bash\n")
@@ -605,14 +641,8 @@ fi
 
     def git(self, *args, cwd=None):
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
-        return subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-            cwd=cwd or self.root,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
+        return subprocess.run(cmd, cwd=cwd or self.root, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
     def remote(self, name):
         """裸仓库当依赖源：master 指向新提交，新提交打 v2 标签；返回 (url, 旧提交)。"""
@@ -633,7 +663,6 @@ fi
         return repo.as_uri(), old
 
     def checkout(self, name, url, commit):
-        """erlang.mk 拉取后的检出形状：clone -n + checkout，带已构建戳。"""
         self.git("clone", "-q", "-n", url, f"deps/{name}")
         self.git("checkout", "-q", commit, cwd=self.root / "deps" / name)
         (self.root / ".erlang.mk/dep_built" / name).touch()
@@ -645,72 +674,56 @@ fi
     def run_sync(self, *args, fail_first=0, env=None):
         stub = {"STUB_LOG": str(self.log), "STUB_COUNT": str(self.count), "FAIL_FIRST": str(fail_first)}
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", **stub, **(env or {}))
-        return subprocess.run(
-            ["bash", str(self.script), *args],
-            cwd=self.root,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        return subprocess.run(["bash", str(self.script), *args], cwd=self.root, env=env, capture_output=True, text=True)
 
     def makes(self):
-        if not self.log.exists():
-            return 0
-        return len(self.log.read_text().splitlines())
+        return len(self.log.read_text().splitlines()) if self.log.exists() else 0
 
     def head(self, name):
         return self.git("rev-parse", "HEAD", cwd=self.root / "deps" / name)
 
-    def stale_alpha(self):
+    def alpha(self, stale=True):
+        """一个依赖：stale 时检出停在旧提交，否则已在 pin（tag v2）。"""
         url, old = self.remote("alpha")
         self.pins(f"dep_alpha = git {url} v2")
-        self.checkout("alpha", url, old)
+        self.checkout("alpha", url, old if stale else self.new["alpha"])
         return url, old
 
     def test_everything_at_pin_is_a_noop(self):
-        url, _old = self.remote("alpha")
-        self.pins(f"dep_alpha = git {url} v2")
-        self.checkout("alpha", url, self.new["alpha"])
+        self.alpha(stale=False)
         result = self.run_sync()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
-        self.assertEqual(self.makes(), 0)
+        self.assertEqual((result.returncode, result.stdout, self.makes()), (0, "PIN_SYNC=OK checked=1\n", 0))
 
     def test_stale_checkout_is_refetched_at_the_pin(self):
-        _url, _old = self.stale_alpha()
+        self.alpha()
         result = self.run_sync()
-        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PIN_SYNC=REFETCH checked=1 ok=0 refetch=[alpha]", result.stdout)
         self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
-        self.assertEqual(self.head("alpha"), self.new["alpha"])
+        self.assertEqual((result.returncode, self.head("alpha")), (0, self.new["alpha"]))
         # 旧模块的已构建戳一并清掉，随后的 make 一定重编。
         self.assertFalse((self.root / ".erlang.mk/dep_built/alpha").exists())
 
     def test_check_reports_drift_without_touching_anything(self):
-        _url, old = self.stale_alpha()
+        _url, old = self.alpha()
         result = self.run_sync("--check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("PIN_SYNC=DRIFT checked=1 stale=[alpha]", result.stderr)
-        self.assertEqual(self.head("alpha"), old)
+        self.assertEqual((result.returncode, result.stderr.count("PIN_SYNC=DRIFT checked=1 stale=[alpha]")), (1, 1))
+        self.assertEqual((self.head("alpha"), self.makes()), (old, 0))
         self.assertTrue((self.root / ".erlang.mk/dep_built/alpha").exists())
-        self.assertEqual(self.makes(), 0)
 
     def test_transient_fetch_failure_is_retried(self):
-        self.stale_alpha()
+        self.alpha()
         # 每轮先 fetch-deps 再按依赖目标补拉：前两次调用都失败，第二轮才到位。
         result = self.run_sync(fail_first=2)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((result.returncode, self.makes()), (0, 3))
         self.assertIn("PIN_SYNC=FETCHED attempts=2", result.stdout)
-        self.assertEqual(self.makes(), 3)
         self.assertEqual(self.head("alpha"), self.new["alpha"])
 
     def test_persistent_fetch_failure_fails_loudly_and_stays_pending(self):
-        self.stale_alpha()
+        self.alpha()
         result = self.run_sync(fail_first=99)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual((result.returncode, self.makes()), (1, 10))
         self.assertIn("PIN_SYNC=FETCH_FAILED attempts=5 stale=[none] pending=[alpha]", result.stderr)
         self.assertIn("simulated timeout", result.stderr)
-        self.assertEqual(self.makes(), 10)
         # 没拉到位的目录不留在 deps/ 里冒充依赖；也不因为「目录不存在」就报一致。
         self.assertFalse((self.root / "deps/alpha").exists())
         result = self.run_sync("--check")
@@ -718,47 +731,41 @@ fi
         self.assertIn("PIN_SYNC=DRIFT checked=1 stale=[none] pending=[alpha]", result.stderr)
 
     def test_rerun_resumes_the_pending_fetch(self):
-        self.stale_alpha()
+        self.alpha()
         self.assertEqual(self.run_sync(fail_first=99).returncode, 1)
         result = self.run_sync()
-        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PIN_SYNC=REFETCH checked=1 ok=0 refetch=[alpha]", result.stdout)
         self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
-        self.assertEqual(self.head("alpha"), self.new["alpha"])
+        self.assertEqual((result.returncode, self.head("alpha")), (0, self.new["alpha"]))
         self.assertFalse((self.root / ".erlang.mk/pin-sync.pending").exists())
         result = self.run_sync("--check")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
+        self.assertEqual((result.returncode, result.stdout), (0, "PIN_SYNC=OK checked=1\n"))
 
     def test_pending_list_is_cleared_once_back_at_pin_by_another_route(self):
-        url, _old = self.stale_alpha()
+        url, _old = self.alpha()
         self.assertEqual(self.run_sync(fail_first=99).returncode, 1)
         # 名单里的依赖已被别的途径拉回（生产上 hex_core 是手工按依赖目标拉的）。
-        self.git("clone", "-q", "-n", url, "deps/alpha")
-        self.git("checkout", "-q", self.new["alpha"], cwd=self.root / "deps/alpha")
+        self.checkout("alpha", url, self.new["alpha"])
         result = self.run_sync()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
-        self.assertEqual(self.makes(), 10)
+        self.assertEqual((result.returncode, result.stdout, self.makes()), (0, "PIN_SYNC=OK checked=1\n", 10))
         self.assertFalse((self.root / ".erlang.mk/pin-sync.pending").exists())
 
     def test_dep_fetch_deps_does_not_cover_is_fetched_by_its_make_target(self):
         # erlang.mk 的隐式依赖（hex_core）：fetch-deps 不会主动拉，按依赖目标才拉得到。
-        self.stale_alpha()
+        self.alpha()
         result = self.run_sync(env={"FETCH_DEPS_ONLY": "none"})
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((result.returncode, self.head("alpha")), (0, self.new["alpha"]))
         self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
         self.assertIn(str(self.root / "deps" / "alpha"), self.log.read_text())
-        self.assertEqual(self.head("alpha"), self.new["alpha"])
 
     def test_dep_without_a_make_rule_is_reported_absent(self):
-        self.stale_alpha()
+        self.alpha()
         result = self.run_sync(env={"FETCH_DEPS_ONLY": "none", "NO_RULE_FOR": "alpha"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
         self.assertIn("不在本次构建图、无需拉取: [alpha]", result.stdout)
-        self.assertFalse((self.root / "deps/alpha").exists())
-        self.assertFalse((self.root / ".erlang.mk/pin-sync.pending").exists())
+        pending = self.root / ".erlang.mk/pin-sync.pending"
+        self.assertFalse((self.root / "deps/alpha").exists() or pending.exists())
 
     def test_only_exact_git_pins_are_managed(self):
         url, old = self.remote("alpha")
@@ -782,13 +789,10 @@ fi
 
     def test_release_build_syncs_pins_before_and_verifies_after(self):
         source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
-        sync = source.index("IMBOYENV=pro bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh'\n")
-        prepare = source.index("bash scripts/lib/prepare_release_build.sh '$VSN'")
-        build = source.index("make rel RELX_TAR=0 RELX_OUTPUT_DIR='$BUILD_OUTPUT_DIR'")
-        verify = source.index("bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh' --check")
-        self.assertLess(sync, prepare)
-        self.assertLess(prepare, build)
-        self.assertLess(build, verify)
+        steps = ("IMBOYENV=pro bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh'\n",
+                 "bash scripts/lib/prepare_release_build.sh '$VSN'", "make rel RELX_TAR=0 RELX_OUTPUT_DIR=",
+                 "bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh' --check")
+        self.assertEqual([source.index(s) for s in steps], sorted(source.index(s) for s in steps))
 
 
 if __name__ == "__main__":

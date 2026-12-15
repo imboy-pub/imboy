@@ -67,6 +67,7 @@ LOCAL_MODE=0
 SKIP_MIGRATE=0
 ROLLBACK=0
 OFFLINE_UPGRADE=0
+C2G_BACKFILL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v|--verbose)    SILENT=0; shift ;;
@@ -75,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     -M|--no-migrate) SKIP_MIGRATE=1; shift ;;
     --rollback)      ROLLBACK=1; shift ;;
     --offline)       OFFLINE_UPGRADE=1; shift ;;
+    --c2g-backfill)  C2G_BACKFILL=1; shift ;;
     --) shift; break ;;
     -*) echo "未知参数 / Unknown flag: $1" >&2; exit 1 ;;
     *)  break ;;
@@ -1017,7 +1019,19 @@ start_candidate() {
   ssh_exec "cd '$RELEASE_DIR' && $PROD_ENV_LOAD && IMBOYENV=pro IMBOY_AUTO_MIGRATE='$START_AUTO_MIGRATE' HTTP_PORT='$port' IMBOY_HTTP_PORT='$port' IMBOY_E2EE_MODE='$E2EE_MODE' IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE' $identity_env ./bin/imboy daemon"
 }
 
+# 首次把含 Journal C2G 接管的版本上线到存量实例：C2G 没有懒激活，存量群在回填之前
+# 发消息一律 unavailable（PG 健康时亦然）。--c2g-backfill 在候选就绪后、切流之前经
+# 控制面入口给每个存量群写入接管围栏并激活（imboy_ctl db c2g-backfill）。
+backfill_candidate_c2g() {
+  log "存量群 C2G 接管回填 / Backfilling group cutover ownership..."
+  ssh_exec "cd '$RELEASE_DIR' && IMBOY_CTL_NODE='${NODE_NAME}@${NODE_HOST}' IMBOY_CTL_COOKIE='${COOKIE}' escript bin/imboy_ctl db c2g-backfill" \
+    || fail "存量群 C2G 接管回填失败，拒绝切流。"
+}
+
 check_candidate_pg30_pretraffic() {
+  [ "$C2G_BACKFILL" -eq 0 ] || backfill_candidate_c2g
+  # tenant_unavailable = 候选缺 {imboy, journal_lease_tenant}；pg_fence_missing = 存量群
+  # 尚未回填（api 发布加 --c2g-backfill）。
   ssh_exec "cd '$RELEASE_DIR' && IMBOY_CTL_NODE='${NODE_NAME}@${NODE_HOST}' IMBOY_CTL_COOKIE='${COOKIE}' escript bin/imboy_ctl db pg30-pretraffic-check" \
     || fail "PG30 Ra 版本、表结构、权限或 C2G 接管覆盖检查失败，拒绝切流。"
 }

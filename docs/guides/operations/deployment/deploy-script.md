@@ -154,7 +154,14 @@ bash scripts/imboy-deploy.sh migrate
 
 # 紧急回滚（将 Nginx 切回另一个节点端口）
 bash scripts/imboy-deploy.sh rollback
+
+# 首次把含 Journal C2G 接管的版本上线到存量实例（离线升级同样适用）
+bash scripts/imboy-deploy.sh api --offline -l -v --c2g-backfill
 ```
+
+`--c2g-backfill`（仅 `api`）：候选就绪后、切流之前，经控制面入口 `imboy_ctl db c2g-backfill`
+给每个存量群写入接管围栏并激活。C2G 没有懒激活，回填之前存量群发消息一律
+`unavailable`，切流前检查也会以 `pg_fence_missing` 拒绝切流；已回填过的实例不需要再带。
 
 ---
 
@@ -362,6 +369,24 @@ cd <服务器项目目录> && bash scripts/lib/sync_pinned_deps.sh --check   # �
 注意：积压了多次 pin 升级的服务器，第一次带此步的发布会把所有漂移依赖一次升到 pin
 （例如 2026-12-15 的生产一次升了 17 个），不是只升报错里点名的那一个——这是让生产
 回到 CI 实际构建和测试的依赖组合。
+
+### 切流前检查：C2G_CUTOVER=ERROR tenant_unavailable / pg_fence_missing
+
+```
+PG30_JOURNAL=OK effective_machine_version=59
+PG30_SCHEMA=OK
+C2G_CUTOVER=ERROR tenant_unavailable
+✗ PG30 Ra 版本、表结构、权限或 C2G 接管覆盖检查失败，拒绝切流。
+```
+
+候选已健康，但切流前检查不放行。两种原因各有固定处置：
+
+- `tenant_unavailable`：候选缺 `{imboy, journal_lease_tenant, {dedicated, <<"部署标识">>}}`。
+  这是 Journal 租约与 C2C/C2G 投递约 50 个模块的必需键（读侧硬匹配、无代码缺省），
+  没有任何安装形态渲染它；实例独占绑定一个租户时才设。在服务器
+  `config/sys.pro.config` 的 `{imboy, [...]}` 里补上（启动前校验
+  `validate_boot_config.escript` 同样以 `journal_lease_tenant_missing` 拦截）。
+- `pg_fence_missing group=N`：存量群还没有接管围栏。`api` 发布加 `--c2g-backfill`。
 
 ### bun 未安装
 

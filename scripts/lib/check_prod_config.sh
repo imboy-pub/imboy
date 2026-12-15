@@ -126,6 +126,10 @@ journal_fail_hint() {
       printf '%s' "{imboy_journal, data_dir} 必须是规范的绝对路径，位于独立持久化磁盘/卷（不放 release 目录内）" ;;
     *journal_consumer_not_required*|*journal_required_consumers_*)
       printf '%s' "{imboy_journal, required_consumers} 必须包含 backend 消费者 postgres-projector-v1（库缺省 pg_projector 不等于它）" ;;
+    *journal_lease_tenant_missing*)
+      printf '%s' "{imboy, [...]} 缺 Journal 租户绑定 {journal_lease_tenant, {dedicated, <<\"部署标识\">>}}（约 50 个模块的必需键，无代码缺省；实例独占绑定一个租户时设）——在服务器 config/sys.pro.config 的 {imboy, [...]} 里补上该键" ;;
+    *journal_lease_tenant_*)
+      printf '%s' "{imboy, journal_lease_tenant} 必须是 {dedicated, <<\"...\">>}（1..128 字节的 binary）；已绑定的租户不会被发布改写" ;;
     *projector_callback_missing*)
       printf '%s' "{imboy, [...]} 缺 Journal projector 回调 {projector_callback, msg_journal_c2c_projector_callback}（代码无缺省），或在 .env.deploy 设 DEPLOY_JOURNAL_DATA_DIR 由发布自动补齐" ;;
     *projector_*)

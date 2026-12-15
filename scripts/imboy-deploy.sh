@@ -42,8 +42,9 @@ API_PHASE_NAME="本地配置预检"
 usage() {
   echo "用法: bash scripts/imboy-deploy.sh <all|api|admin|cs|web|migrate|rollback> [-v|--verbose] [-l|--local] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh migrate --offline [-v] [-l] [--env-file PATH]"
-  echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH]"
+  echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH] [--c2g-backfill]"
   echo "      bash scripts/imboy-deploy.sh cs --skip-backend          # 仅发布 CS 面（后端不动）"
+  echo "      --c2g-backfill：api 发布在候选就绪后、切流前对存量群做一次 Journal C2G 接管回填"
 }
 
 case "$COMPONENT" in
@@ -58,6 +59,7 @@ VERBOSE=0
 CS_SKIP_BACKEND=0
 OFFLINE_MIGRATE=0
 OFFLINE_UPGRADE=0
+C2G_BACKFILL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v|--verbose) DEPLOY_ARGS+=(-v); VERBOSE=1; shift ;;
@@ -69,6 +71,9 @@ while [[ $# -gt 0 ]]; do
         *) echo "--offline 仅适用于 api 或 migrate" >&2; exit 1 ;;
       esac
       shift ;;
+    --c2g-backfill)
+      [[ "$COMPONENT" == api ]] || { echo "--c2g-backfill 仅适用于 api 组件" >&2; usage; exit 1; }
+      C2G_BACKFILL=1; DEPLOY_ARGS+=(--c2g-backfill); shift ;;
     --skip-backend)
       [[ "$COMPONENT" == cs ]] || { echo "--skip-backend 仅适用于 cs 组件" >&2; usage; exit 1; }
       CS_SKIP_BACKEND=1; shift ;;
@@ -772,7 +777,7 @@ if [[ "$LOCAL_MODE" -eq 1 ]]; then
   SOURCE_MODE=local-rsync
   [[ "$OFFLINE_MIGRATE" -eq 0 ]] || SOURCE_MODE=local-sql
 fi
-log "策略: sales=${DEPLOY_SALES_RELEASE:-true} | e2ee=${DEPLOY_E2EE_MODE:-auto} | expand=${#CONFIGURED_EXPAND_MIGRATIONS[@]} | stop_old=${DEPLOY_STOP_OLD:-true} | source=$SOURCE_MODE | verbose=$([[ "$VERBOSE" -eq 1 ]] && echo true || echo false) | journal_dir=${DEPLOY_JOURNAL_DATA_DIR:-<sys.pro.config>}"
+log "策略: sales=${DEPLOY_SALES_RELEASE:-true} | e2ee=${DEPLOY_E2EE_MODE:-auto} | expand=${#CONFIGURED_EXPAND_MIGRATIONS[@]} | stop_old=${DEPLOY_STOP_OLD:-true} | source=$SOURCE_MODE | verbose=$([[ "$VERBOSE" -eq 1 ]] && echo true || echo false) | journal_dir=${DEPLOY_JOURNAL_DATA_DIR:-<sys.pro.config>} | c2g_backfill=$C2G_BACKFILL"
 if [[ "$COMPONENT" == cs || "$COMPONENT" == all ]]; then
   # I7: cookie 仅以脱敏占位出现；证书内容/私钥/secret 永不打印
   log "CS: domain=$CS_WIDGET_DOMAIN | root=$CS_REMOTE_ROOT | vhost=$CS_NGINX_CONF | build=$CS_BUILD_PATH | smoke_origin=$CS_SMOKE_SHOP_ORIGIN | mode=source-build | cookie=$(cs_redact "${DEPLOY_COOKIE:-}")"
