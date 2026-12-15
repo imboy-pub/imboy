@@ -92,6 +92,11 @@ lock_send_target(Conn, send, Workspaces, [{group, Group}]) when Workspaces =/= [
         {ok, _} -> ok;
         {error, Reason} -> elib_pg:abort({rollback, Reason})
     end;
+lock_send_target(Conn, send, [_ | _], [{channel, Channel}]) ->
+    case channel_repo:feed_owner_tx(Conn, Channel, lock) of
+        {ok, _} -> ok;
+        {error, Reason} -> elib_pg:abort({rollback, Reason})
+    end;
 lock_send_target(_, _, _, _) ->
     ok.
 

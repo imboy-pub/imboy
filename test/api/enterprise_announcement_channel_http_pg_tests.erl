@@ -19,7 +19,7 @@ cleanup(State) ->
         inttest_marker_db:release(State)
     end.
 
-delivery(#{conn := C} = State) ->
+delivery(#{conn := C, port := Port} = State) ->
     Org = ?H:fixture(org_a, State),
     Channel = ?H:fixture(chn_a1, State),
     Group = ?H:fixture(grp_human, State),
@@ -52,10 +52,10 @@ delivery(#{conn := C} = State) ->
         State, Source, Path, Params, <<"accepted-channel">>
     ),
     #{<<"msg_id">> := MessageId, <<"sender_kind">> := <<"system">>} = jsone:decode(Accepted),
-    #{<<"payload">> := Raw} = ?H:one(
+    #{<<"payload">> := Raw, <<"id">> := Row} = ?H:one(
         C,
         <<
-            "SELECT payload FROM enterprise_channel_message"
+            "SELECT id,payload FROM enterprise_channel_message"
             " WHERE channel_id=$1 AND msg_id=$2"
         >>,
         [Channel, MessageId]
@@ -73,6 +73,31 @@ delivery(#{conn := C} = State) ->
             }
         },
         jsone:decode(Raw)
+    ),
+    #{
+        <<"content">> := Feed,
+        <<"author_name">> := <<"t17-announcement-system">>,
+        <<"update_seq">> := Seq,
+        <<"journal_publish_sha256">> := null
+    } =
+        ?H:one(
+            C,
+            <<"SELECT content,author_name,update_seq,journal_publish_sha256 FROM channel_message WHERE channel_id=$1 AND id=$2">>,
+            [Channel, Row]
+        ),
+    ?assert(Seq > 0),
+    ?assertEqual(<<"Maintenance notice\n\nScheduled service update\n\n<", Url/binary, ">">>, Feed),
+    Reader = ?H:fixture(h_a1, State),
+    ReadPath = <<"/api/v1/channel/", (integer_to_binary(Channel))/binary, "/messages">>,
+    #{status := 200, body := FeedBody} = ?H:http(
+        Port, <<"GET">>, ReadPath, <<>>, ?G:session(Reader)
+    ),
+    ?assertMatch(
+        #{
+            <<"code">> := 0,
+            <<"payload">> := #{<<"list">> := [#{<<"id">> := Row, <<"content">> := Feed}]}
+        },
+        jsone:decode(FeedBody)
     ),
     ok = enterprise_integration_ops:set_system_status_cas_tx(C, System, 2, <<"disabled">>),
     #{status := 403} = ?G:signed(State, Source, Path, Params, <<"disabled-system">>),
