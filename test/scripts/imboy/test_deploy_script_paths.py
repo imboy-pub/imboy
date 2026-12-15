@@ -102,6 +102,21 @@ class DeploymentScriptPathTest(unittest.TestCase):
         )
         self.assertIn('if [[ "$COMPONENT" == web || "$COMPONENT" == all ]]; then', cli)
 
+    def test_journal_member_node_overrides_config_and_auto_uses_offline_upgrade(self):
+        # 配置里的节点名与 Journal 落盘成员不一致时，以落盘成员为准并自动走离线升级。
+        cli = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
+        self.assertIn("PROBE_JOURNAL_MEMBER=1 check_prod_config", cli)
+        resolve = cli.index(
+            'if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${JOURNAL_MEMBER_NODE:-}" ]]; then'
+        )
+        tail = cli[resolve:]
+        self.assertIn('DEPLOY_NODE_NAME="$journal_member_name"', tail)
+        self.assertIn("DEPLOY_ARGS+=(--offline)", tail)
+        self.assertIn("all) OFFLINE_UPGRADE=1; DEPLOY_ARGS+=(--offline) ;;", cli)
+        lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        # 同版本同固定节点名的离线升级：活动目录源码已变时给候选加源码头短 sha 后缀。
+        self.assertIn('RELEASE_DIR="${RELEASE_DIR}-${SOURCE_HEAD:0:9}"', lib)
+
 
 class BootConfigGuardTest(unittest.TestCase):
     """2026-12-14 alpha.86 停机回归：启动级配置缺口必须在停旧节点之前被拒绝。"""
@@ -240,7 +255,7 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("CONFIG_KEYS_ERROR consult_failed parse_error"), lines[0])
 
-    def run_preflight(self, config, journal_dir=None):
+    def run_preflight(self, config, journal_dir=None, probe=False):
         # 远端命令原样本地执行，仅把上传后的守卫路径换回仓库真身；
         # 清理命令不替换，避免删到仓库文件。
         bin_dir = self.root / "bin"
@@ -290,6 +305,8 @@ class BootConfigGuardTest(unittest.TestCase):
         )
         if journal_dir is not None:
             env["DEPLOY_JOURNAL_DATA_DIR"] = journal_dir
+        if probe:
+            env["PROBE_JOURNAL_MEMBER"] = "1"
         return subprocess.run(
             ["bash", str(harness)], capture_output=True, text=True, env=env, cwd=str(ROOT)
         )
@@ -312,6 +329,23 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assert_no_secret(result)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("生产配置键预检通过", result.stdout)
+
+    def test_preflight_probe_reports_persisted_journal_member(self):
+        # 探测模式用一个哨兵节点名触发 journal_member_node_mismatch 判定行；
+        # 配置预检照常通过，并把落盘成员节点名交给上层自动切换节点名与升级时序。
+        self.require_escript()
+        store = self.root / "journal-store-probe"
+        self.journal_store(store)
+        config = self.config(
+            "project/config/sys.pro.config",
+            self.APP_BLOCK,
+            self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", str(store)),
+        )
+        result = self.run_preflight(config, probe=True)
+        self.assert_no_secret(result)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("生产配置键预检通过", result.stdout)
+        self.assertIn(f"Journal 落盘成员 {self.OLD_NODE}", result.stdout)
 
     def test_preflight_rejects_unparseable_config(self):
         self.require_escript()

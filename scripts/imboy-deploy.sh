@@ -43,6 +43,8 @@ API_PHASE_NAME="本地配置预检"
 usage() {
   echo "用法: bash scripts/imboy-deploy.sh <all|api|admin|cs|web|migrate|rollback> [-v|--verbose] [-l|--local] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh all -l                    # 全量：api + admin + cs + web（后端恰一次）"
+  echo "      bash scripts/imboy-deploy.sh all --offline -l          # 全量，后端走离线升级时序（Journal 固定节点名）"
+  echo "      注：api/all 探测到 Journal 落盘成员时会自动固定该节点名并改用离线升级时序"
   echo "      bash scripts/imboy-deploy.sh migrate --offline [-v] [-l] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH] [--c2g-backfill]"
   echo "      bash scripts/imboy-deploy.sh cs --skip-backend          # 仅发布 CS 面（后端不动）"
@@ -70,7 +72,8 @@ while [[ $# -gt 0 ]]; do
       case "$COMPONENT" in
         migrate) OFFLINE_MIGRATE=1 ;;
         api) OFFLINE_UPGRADE=1; DEPLOY_ARGS+=(--offline) ;;
-        *) echo "--offline 仅适用于 api 或 migrate" >&2; exit 1 ;;
+        all) OFFLINE_UPGRADE=1; DEPLOY_ARGS+=(--offline) ;;
+        *) echo "--offline 仅适用于 api、all 或 migrate" >&2; exit 1 ;;
       esac
       shift ;;
     --c2g-backfill)
@@ -805,10 +808,36 @@ _ssh_connect
 # 生产配置键预检：backend 相关组件部署前，远端配置真源必须含全部必需键
 # 且值非空（缺键即 fail-fast，杜绝「新代码读新键、线上 4xx 才暴露」）。
 case "$COMPONENT" in
-  api|cs|all)
+  api|all)
+    PROBE_JOURNAL_MEMBER=1 check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
+    ;;
+  cs)
     check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
     ;;
 esac
+
+# Journal 落盘后节点名是这台服务器的持久身份（Ra 成员配置绑定 node()）。
+# 发布配置里的 DEPLOY_NODE_NAME（或自动生成的临时名字）与落盘成员不一致时，
+# 以落盘成员为准并自动改用离线升级时序（停旧节点 → 迁移 → 同名启动），
+# 让 `all -l` / `api` 不再因为节点名漂移在停机前被拒。
+if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${JOURNAL_MEMBER_NODE:-}" ]]; then
+  journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
+  journal_member_host="${JOURNAL_MEMBER_NODE#*@}"
+  journal_node_host="${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}"
+  [[ "$journal_member_host" == "$journal_node_host" ]] \
+    || fail "Journal 落盘成员 $JOURNAL_MEMBER_NODE 与部署节点主机 $journal_node_host 不一致，拒绝自动切换节点名"
+  if [[ -n "${DEPLOY_NODE_NAME:-}" && "$DEPLOY_NODE_NAME" != "$journal_member_name" ]]; then
+    log "Journal 数据目录落盘成员为 $JOURNAL_MEMBER_NODE：忽略配置节点名 $DEPLOY_NODE_NAME，改用固定节点名 $journal_member_name"
+  elif [[ -z "${DEPLOY_NODE_NAME:-}" ]]; then
+    log "Journal 数据目录落盘成员为 $JOURNAL_MEMBER_NODE：使用固定节点名 $journal_member_name"
+  fi
+  DEPLOY_NODE_NAME="$journal_member_name"
+  if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+    OFFLINE_UPGRADE=1
+    DEPLOY_ARGS+=(--offline)
+    log "Journal 落盘成员与候选节点同名：自动改用离线升级时序（停旧节点→迁移→同名启动）"
+  fi
+fi
 
 case "$COMPONENT" in
   all)

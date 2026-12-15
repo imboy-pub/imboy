@@ -38,6 +38,7 @@ check_prod_config() {
   local host="$1" port="$2"
   local remote_escript="/tmp/imboy-config-key-guard.escript.$$"
   local erl="escript"
+  JOURNAL_MEMBER_NODE=""
   # overlay 真源：blue_green_deploy.sh 以 $DEPLOY_PROJECT_DIR/config/sys.pro.config
   # 覆盖 release 的 sys.config，预检必须查同一份文件（默认值与该脚本一致）。
   local conf="${DEPLOY_PROJECT_DIR:-/www/wwwroot/imboy-api}/config/sys.pro.config"
@@ -50,6 +51,12 @@ check_prod_config() {
       || fail "DEPLOY_JOURNAL_DATA_DIR 不安全 / unsafe journal data dir"
     apply_args=(--journal-data-dir "$DEPLOY_JOURNAL_DATA_DIR")
   fi
+  local -a probe_args=()
+  if [[ "${PROBE_JOURNAL_MEMBER:-0}" == 1 ]]; then
+    # 只读探测 Journal 落盘成员节点名：用一个固定哨兵节点名触发
+    # journal_member_node_mismatch 判定行，从 persisted 字段取得合法候选节点名。
+    probe_args=(--node-name "imboy-probe@127.0.0.1")
+  fi
   local out out_rc=0
   [[ "$conf" =~ ^/[a-zA-Z0-9._/-]+$ && "$conf" != *..* ]] \
     || fail "sys.pro.config 路径不安全 / unsafe config path: $conf"
@@ -61,8 +68,8 @@ check_prod_config() {
     && ssh -p "$port" "${SSH_OPTS[@]}" "$host" \
       "if [ -x '$erl' ]; then E='$erl'; else E=\$(command -v escript || true); fi; \
        [ -n \"\$E\" ] || { echo GUARD_NO_ESCRIPT; exit 9; }; \
-       \"\$E\" '$remote_escript' '$conf' ${REQUIRED_KEYS[*]} ${apply_args[*]+"${apply_args[*]}"} 2>&1 \
-         | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|GUARD_)'")" || out_rc=$?
+       \"\$E\" '$remote_escript' '$conf' ${REQUIRED_KEYS[*]} ${apply_args[*]+"${apply_args[*]}"} ${probe_args[*]+"${probe_args[*]}"} 2>&1 \
+         | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|GUARD_)'")" || out_rc=$?
   if [ "$out_rc" -ne 0 ]; then
     fail "生产配置键预检执行失败（SSH/远端 escript 异常）——请人工核对 $host:$conf"
   fi
@@ -92,8 +99,24 @@ check_prod_config_verdicts() {
   esac
   case "$boot_verdict" in
     BOOT_CONFIG=PASS*)
+      JOURNAL_MEMBER_NODE="$(printf '%s\n' "$out" | sed -nE 's/^JOURNAL_STORE=BOUND node=(.*)$/\1/p' | head -n 1)"
       check_prod_env_layer "$host" "$port"
       ok "生产配置键预检通过（sys.config ${#REQUIRED_KEYS[@]} 键 + $(journal_source_note) + env 层 ${#REQUIRED_ENV_VARS[@]} 变量齐全非空）"
+      ;;
+    BOOT_CONFIG=FAIL*journal_member_node_mismatch*)
+      # 探测模式：Journal 数据目录已有落盘成员，节点名取自落盘身份而不是配置。
+      if [[ "${PROBE_JOURNAL_MEMBER:-0}" != 1 ]]; then
+        fail "生产配置不满足启动级要求: $boot_verdict
+  修复：$(journal_fail_hint "$boot_verdict")。
+  编辑 $host:$conf 后重试。缺配会在新节点 boot 时 fail-fast 拒启；api --offline 维护升级
+  在停旧节点、迁移之后才启动候选，届时不会自动回退。"
+      fi
+      JOURNAL_MEMBER_NODE="$(printf '%s\n' "$boot_verdict" \
+        | sed -nE 's/.*persisted ([^ ]+) candidate [^ ]+.*/\1/p' | head -n 1)"
+      [[ -n "$JOURNAL_MEMBER_NODE" ]] \
+        || fail "无法从守卫判定行解析 Journal 落盘成员节点名: $boot_verdict"
+      check_prod_env_layer "$host" "$port"
+      ok "生产配置键预检通过（sys.config ${#REQUIRED_KEYS[@]} 键 + $(journal_source_note) + env 层 ${#REQUIRED_ENV_VARS[@]} 变量齐全非空；Journal 落盘成员 $JOURNAL_MEMBER_NODE）"
       ;;
     BOOT_CONFIG=FAIL*)
       fail "生产配置不满足启动级要求: $boot_verdict

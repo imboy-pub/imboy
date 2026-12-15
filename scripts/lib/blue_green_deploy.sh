@@ -1295,6 +1295,24 @@ if [ "$CURRENT_COLOR" != none ] && [ "$OFFLINE_UPGRADE" -eq 0 ]; then
     fail "活动槽无法安全消费 WAL S2C 待归档记录，请使用 api --offline 维护升级"
   fi
 fi
+# 同版本同固定节点名的离线升级：Journal 绑定节点名，候选必须同名；活动 release
+# 目录名（imboy-<vsn>-<node>）与候选相同但源码头已变时，给候选目录加源码头短 sha
+# 后缀，避免覆盖活动目录（仍可作恢复点）也不绕过同版本幂等拒绝规则。若源码头与
+# 活动 release 相同，候选直接复用活动目录以命中等价幂等成功路径。
+if [ "$OFFLINE_UPGRADE" -eq 1 ] && [ -n "$ACTIVE_DIR" ]; then
+  ACTIVE_SOURCE_HEAD="$(ssh_capture "cat '$ACTIVE_DIR/etc/source-head' 2>/dev/null" || true)"
+  if [ -n "$ACTIVE_SOURCE_HEAD" ]; then
+    if [ "$ACTIVE_SOURCE_HEAD" = "$SOURCE_HEAD" ]; then
+      RELEASE_DIR="$ACTIVE_DIR"
+    elif [ "$RELEASE_DIR" = "$ACTIVE_DIR" ] || ssh_exec "[ -d '$RELEASE_DIR' ]"; then
+      RELEASE_DIR="${RELEASE_DIR}-${SOURCE_HEAD:0:9}"
+    fi
+    PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE="$RELEASE_DIR/etc/plugin_trusted_ed25519.pub"
+    safe_release_dir "$RELEASE_DIR" || fail "候选 release 目录不符合安全模板: $RELEASE_DIR"
+    [ "$RELEASE_DIR" = "/usr/local/imboy-${VSN}-${NODE_NAME}" ] \
+      || log "候选使用独立 release 目录: $RELEASE_DIR（活动: $ACTIVE_DIR）"
+  fi
+fi
 if [ "$UPGRADE_PENDING" -eq 1 ] && [ "$OLD_NODE_STOPPED" -eq 0 ] && [ "$ACTIVE_DIR" != "$RELEASE_DIR" ]; then
   fail "维护期间原节点重新启动，请暂停自动拉起并停止该节点"
 fi
