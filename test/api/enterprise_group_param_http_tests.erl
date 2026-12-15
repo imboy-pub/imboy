@@ -8,8 +8,9 @@
 %%%    → 400 invalid_request；未知键白名单静默丢；跨 Org workspace →
 %%%    边界拒绝；缺幂等键 400/重放存证/异 body 409；
 %%%  * INT-05（digest 用具体群路径）：valid add → 200 + member 行；缺键/
-%%%    空数组 → 400；未映射 → 422；已映射但非 ws 成员 → 400
-%%%    not_workspace_members；未知群 404（统一不泄露存在性）；同 key 换群
+%%%    空数组 → 400；未映射 → 422；已映射但非 ws 成员 → 200 并同事务
+%%%    自动补齐 workspace_member（T05；回执 backfilled_workspace_members=1）；
+%%%    未知群 404（统一不泄露存在性）；同 key 换群
 %%%    路径 → 409 idempotency_conflict；
 %%%  * INT-06：remove 非 owner → 200 removed；owner invariant 拒（stable 码
 %%%    以 r1 实证钉死）；重复移除 → 200 already_absent（幂等同结果）；
@@ -134,9 +135,10 @@ build_cases(State) ->
         {<<"INT-05-PARAM-004 unmapped id -> 422 identity_not_mapped">>, fun() ->
             t05_unmapped(State)
         end},
-        {<<"INT-05-PARAM-005 mapped but non-ws-member -> 400 (not_workspace_members)">>, fun() ->
-            t05_non_ws_member(State)
-        end},
+        {<<"INT-05-PARAM-005 mapped but non-ws-member -> 200 auto-backfill ws member (T05)">>,
+            fun() ->
+                t05_non_ws_member(State)
+            end},
         {<<"INT-05-PARAM-006 unknown group -> 404 resource_not_found">>, fun() ->
             t05_unknown_group(State)
         end},
@@ -358,7 +360,9 @@ t05_unmapped(State) ->
     ok.
 
 t05_non_ws_member(State) ->
-    %% ?NON_WS_EXT 已映射（setup 补绑 ALICE/AppA）但 ALICE 非 ws_a1 成员 → 400
+    %% T05（合同 v1.4）：?NON_WS_EXT 已映射（setup 补绑 ALICE/AppA：组织 active
+    %% 成员、非 ws_a1 成员）——INT-05 加人同事务补齐 workspace_member，200 且
+    %% 回执 backfilled_workspace_members=1（不再 400 not_workspace_members）。
     Grp = group_id(State),
     R = put(
         State,
@@ -366,8 +370,14 @@ t05_non_ws_member(State) ->
         #{<<"external_user_ids">> => [?NON_WS_EXT]},
         <<"intapi-t05-k5">>
     ),
-    ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-05-PARAM-005">>, r, R}),
-    ?assertEqual(<<"invalid_request">>, error_code(R)),
+    ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-05-PARAM-005">>, r, R}),
+    Json = jsone:decode(maps:get(body, R)),
+    ?assertEqual(1, maps:get(<<"added">>, Json), {case_id, <<"INT-05-PARAM-005">>, json, Json}),
+    ?assertEqual(
+        1,
+        maps:get(<<"backfilled_workspace_members">>, Json),
+        {case_id, <<"INT-05-PARAM-005">>, json, Json}
+    ),
     ok.
 
 t05_unknown_group(State) ->

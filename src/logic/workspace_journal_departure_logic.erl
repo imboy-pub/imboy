@@ -2,6 +2,7 @@
 -moduledoc "Remove workspace membership after its WAL-owned child revocations project.".
 
 -export([remove_member/2, remove_member/3, prepare_targets/3]).
+-export([pending_departure/2, pending_departure_tx/3]).
 
 %% remove_member/3 is the thin hook entry for callers that own extra state a
 %% removal must stay consistent with (e.g. integration-system user mappings).
@@ -34,10 +35,17 @@
 %% remove_member/4:19,36 - the org-level twin of this hook, which likewise
 %% validates as the first statement of reserve and finish.
 %%
-%% Rejection contract: {error, Reason} -> throw({abort_tx, Reason}) (this
-%% module's existing convention; elib_pg rolls the transaction back and the
-%% caller observes {error, Reason}). At that point nothing has been written in
-%% the transaction, so the reservation (if any) is untouched.
+%% Rejection contract (phase-tagged since A REQUEST--0033):
+%%   * tx 1 (before reserve_tx): {error, Reason} -> throw({abort_tx, Reason});
+%%     the caller observes {error, Reason}. Nothing was written, no
+%%     reservation exists (query pending_departure/2 to confirm: none).
+%%   * tx 2 (finish, a pending reservation already exists): the caller
+%%     observes {error, {workspace_departure_authorization_denied, Reason}}.
+%%     The reservation from tx 1 stays pending (existing semantics); the
+%%     caller can write a reconciliation audit only for this tagged shape,
+%%     or query pending_departure/2 / pending_departure_tx/3 (read-only,
+%%     unlocked) at any time for the authoritative pending state.
+%% Other errors keep their existing shapes (e.g. workspace_journal_departure_pending).
 %%
 %% No hook holds any lock between the two transactions (the WAL window); the
 %% tx 2 re-authorization is what guarantees "every write happens while the
@@ -173,7 +181,7 @@ finish(
     OnCommitted
 ) ->
     elib_pg:with_tx(fun(Conn) ->
-        ok = require_ok(Authorize(Conn)),
+        ok = require_finish_authorize(Authorize(Conn)),
         case workspace_journal_departure_repo:lock_current_tx(Conn, Workspace, Uid, Joined) of
             {ok, #{token := Token, targets := Targets, completed := false}} ->
                 lists:foreach(
@@ -211,6 +219,25 @@ finish(
 add_groups(#{affected_groups := Existing} = Result, Targets) ->
     Groups = lists:usort(Existing ++ [#{group_id => Group} || [Group | _] <- Targets]),
     Result#{affected_groups := Groups}.
+
+%% tx2（预约已存在）授权拒绝：带阶段标识，便于调用方只对已留存 pending
+%% 的拒绝写对账审计；tx1 拒绝仍返回裸 Reason（此时零写入、无预约）。
+require_finish_authorize(ok) ->
+    ok;
+require_finish_authorize({error, Reason}) ->
+    throw({abort_tx, {workspace_departure_authorization_denied, Reason}}).
+
+%% @doc 只读查询该成员是否存在未完成的离场预约（自开事务）。
+-spec pending_departure(pos_integer(), pos_integer()) ->
+    {pending, list()} | none | {error, term()}.
+pending_departure(Workspace, Uid) ->
+    elib_pg:with_tx(fun(Conn) -> pending_departure_tx(Conn, Workspace, Uid) end).
+
+%% @doc 调用方已有事务连接时的只读查询（无锁）：{pending, Targets} | none | {error, Reason}。
+-spec pending_departure_tx(any(), pos_integer(), pos_integer()) ->
+    {pending, list()} | none | {error, term()}.
+pending_departure_tx(Conn, Workspace, Uid) ->
+    workspace_journal_departure_repo:pending_tx(Conn, Workspace, Uid).
 
 require_ok(ok) -> ok;
 require_ok({error, Reason}) -> throw({abort_tx, Reason}).
