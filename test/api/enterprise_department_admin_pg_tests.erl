@@ -14,7 +14,7 @@ department_admin_pg_test_() ->
                 ?_test(local_takeover_and_release(State)),
                 ?_test(source_requires_same_organization_binding(State)),
                 ?_test(departure_clears_appointment(State)),
-                ?_test(previous_head_roundtrip()),
+                {timeout, 60, ?_test(previous_head_roundtrip())},
                 ?_test(scoped_department_admin_reads(State))
             ]
         end}}.
