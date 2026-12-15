@@ -511,11 +511,14 @@ department_connection_test() ->
         meck:expect(elib_pg, query, fun(conn, _, [10, 20, 42, null]) ->
             {ok, [#{<<"user_id">> => 42}]}
         end),
-        meck:expect(elib_pg, execute, fun(conn, _, [20, 42]) -> {ok, 1} end),
+        meck:expect(elib_pg, execute, fun(conn, Sql, [20, 42, 7]) ->
+            ?assertNotEqual(nomatch, binary:match(Sql, <<"admin_source_system_id=$3">>)),
+            {ok, 1}
+        end),
         ?assertMatch(
             {ok, _, added}, organization_department_pg:insert_member_tx(conn, 10, 20, 42, null)
         ),
-        ?assertEqual({ok, removed}, organization_department_pg:delete_member_tx(conn, 20, 42)),
+        ?assertEqual({ok, removed}, organization_department_pg:delete_member_tx(conn, 20, 42, 7)),
         ?assertEqual(0, meck:num_calls(elib_pg, query, ['_', '_']))
     end).
 
