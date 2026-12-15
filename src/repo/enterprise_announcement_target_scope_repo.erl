@@ -2,7 +2,7 @@
 
 -moduledoc "按组织锁定并校验公告群、频道和全员目标。".
 
--export([validate_tx/3, available_tx/3, lock_binding_tx/3]).
+-export([validate_tx/3, available_tx/3, lock_binding_tx/3, candidates_tx/5]).
 
 -type target() :: {group | channel | organization, pos_integer()}.
 
@@ -70,6 +70,41 @@ validate_resources(Conn, OrgId, Targets, Groups, Channels, Label) ->
         {error, _} = Error ->
             Error
     end.
+
+-spec candidates_tx(any(), pos_integer(), group | channel, pos_integer(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+candidates_tx(Conn, OrgId, Type, Page, Size) ->
+    Resource = candidate_resource(Type),
+    Sql = <<
+        "WITH eligible AS (",
+        Resource/binary,
+        " JOIN public.workspace w ON w.id=r.workspace_id WHERE w.organization_id=$1 AND w.status='active'"
+        " AND r.scope='workspace' AND r.status=1),"
+        " page AS (SELECT id,label FROM eligible ORDER BY id LIMIT $2 OFFSET $3)"
+        " SELECT totals.total,page.id,page.label FROM (SELECT count(*) AS total FROM eligible) totals"
+        " LEFT JOIN page ON true ORDER BY page.id"
+    >>,
+    case elib_pg:query(Conn, Sql, [OrgId, Size, (Page - 1) * Size]) of
+        {ok, [#{<<"total">> := Total} | _] = Rows} ->
+            Items = [
+                row(Type, Id, Label)
+             || #{<<"id">> := Id, <<"label">> := Label} <- Rows, is_integer(Id)
+            ],
+            {ok, #{
+                <<"items">> => Items,
+                <<"page">> => Page,
+                <<"size">> => Size,
+                <<"total">> => Total,
+                <<"total_pages">> => (Total + Size - 1) div Size
+            }};
+        {ok, []} ->
+            {error, invalid_candidate_result};
+        {error, _} = Error ->
+            Error
+    end.
+
+candidate_resource(group) -> <<"SELECT r.id,r.title AS label FROM public.\"group\" r">>;
+candidate_resource(channel) -> <<"SELECT r.id,r.name AS label FROM public.channel r">>.
 
 lock_workspaces(_, _, [], []) ->
     {ok, []};

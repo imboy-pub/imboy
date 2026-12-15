@@ -152,11 +152,17 @@ system_detail_action(_, Req0, _State) ->
 
 announcement_targets_action(<<"GET">>, Req0, State) ->
     with_read(Req0, State, fun(Req1) ->
-        with_announcement_scope(Req1, fun(SystemId, OrgId) ->
-            announcement_targets_reply(
-                Req1, enterprise_announcement_targets_admin_logic:get(SystemId, OrgId)
-            )
-        end)
+        Qs = maps:from_list(cowboy_req:parse_qs(Req1)),
+        case maps:find(<<"candidate_type">>, Qs) of
+            error ->
+                with_announcement_scope(Req1, fun(SystemId, OrgId) ->
+                    announcement_targets_reply(
+                        Req1, enterprise_announcement_targets_admin_logic:get(SystemId, OrgId)
+                    )
+                end);
+            {ok, Type} ->
+                with_write(Req1, State, fun(Req2) -> announcement_candidates(Req2, Type, Qs) end)
+        end
     end);
 announcement_targets_action(<<"POST">>, Req0, State) ->
     with_write(Req0, State, fun(Req1) ->
@@ -174,6 +180,35 @@ announcement_targets_action(<<"POST">>, Req0, State) ->
     end);
 announcement_targets_action(_, Req, _) ->
     method_not_allowed(Req).
+
+announcement_candidates(Req, Type, Qs) ->
+    Page = int_field(Qs, <<"page">>),
+    Size = int_field(Qs, <<"size">>),
+    case {announcement_candidate_type(Type), Page, Size} of
+        {Kind, P, S} when
+            Kind =/= invalid,
+            is_integer(P),
+            P >= 1,
+            P =< 100000,
+            is_integer(S),
+            S >= 1,
+            S =< 100
+        ->
+            with_announcement_scope(Req, fun(SystemId, OrgId) ->
+                announcement_targets_reply(
+                    Req,
+                    enterprise_announcement_targets_admin_logic:candidates(
+                        SystemId, OrgId, Kind, P, S
+                    )
+                )
+            end);
+        _ ->
+            reply_error(Req, invalid_request)
+    end.
+
+announcement_candidate_type(<<"group">>) -> group;
+announcement_candidate_type(<<"channel">>) -> channel;
+announcement_candidate_type(_) -> invalid.
 
 with_announcement_scope(Req, Fun) ->
     case {parse_id(Req, system_id), parse_id(Req, organization_id)} of
