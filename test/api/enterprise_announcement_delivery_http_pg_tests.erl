@@ -32,6 +32,16 @@ delivery(#{conn := C} = State) ->
     Org = ?H:fixture(org_a, State),
     Group = ?H:fixture(grp_human, State),
     Channel = ?H:fixture(chn_a1, State),
+    Reader = ?H:fixture(h_a1, State),
+    ok = ?H:sql_exec(
+        C,
+        <<
+            "INSERT INTO group_member_generation (group_id,user_id,generation_no,start_seq)"
+            " VALUES($1,$2,1,1) ON CONFLICT DO NOTHING"
+        >>,
+        [Group, Reader]
+    ),
+
     {System, Credential} = ?G:source(C, Org, <<"t19-announcement-system">>),
     Path = <<"/api/internal/v1/announcements/t19-batch">>,
     Base = #{
@@ -86,8 +96,29 @@ delivery(#{conn := C} = State) ->
             System
         )
     ),
+    assert_projected_once(State, Group, GroupId, Channel, ChannelId, Reader),
     assert_status(State, Credential, Path, MessageId),
     assert_concurrent_replay(State, Credential, Base#{<<"targets">> => [OrgTarget]}, System).
+
+assert_projected_once(#{conn := C, port := Port}, Group, GroupId, Channel, ChannelId, Reader) ->
+    Auth = ?G:session(Reader),
+    GroupPath =
+        <<"/api/v1/msg/history?chat_type=c2g&after_seq=0&peer_id=",
+            (integer_to_binary(Group))/binary>>,
+    #{status := 200, body := History} = ?H:http(Port, <<"GET">>, GroupPath, <<>>, Auth),
+    ?assertMatch(
+        #{<<"code">> := 0, <<"payload">> := #{<<"messages">> := [_]}}, jsone:decode(History)
+    ),
+    #{<<"msg_id">> := GroupWireId} = ?H:one(C, <<"SELECT msg_id FROM msg_c2g WHERE id=$1">>, [
+        GroupId
+    ]),
+    ?assertMatch({_, _}, binary:match(History, GroupWireId)),
+    ChannelPath = <<"/api/v1/channel/", (integer_to_binary(Channel))/binary, "/messages">>,
+    #{status := 200, body := Feed} = ?H:http(Port, <<"GET">>, ChannelPath, <<>>, Auth),
+    ?assertMatch(
+        #{<<"code">> := 0, <<"payload">> := #{<<"list">> := [#{<<"id">> := ChannelId}]}},
+        jsone:decode(Feed)
+    ).
 
 target(Type, Id) ->
     #{<<"type">> => Type, <<"id">> => Id}.
