@@ -79,7 +79,7 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
             item for item in self.requests
             if "/api/internal/v1/" in item.get("request", {}).get("url", {}).get("raw", "")
         ]
-        self.assertEqual(len(internal), 60, "59 INT operations + provisional GI-31")
+        self.assertEqual(len(internal), 62, "61 INT operations + provisional GI-31")
         missing = []
         for item in internal:
             scripts = [
@@ -88,7 +88,7 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
                 if event.get("listen") == "prerequest"
             ]
             source = "\n".join(line for script in scripts for line in script)
-            system_only = item["name"].startswith("INT-65 ")
+            system_only = item["name"].startswith(("INT-65 ", "INT-66 ", "INT-67 "))
             if not (
                 "ibs_" in source
                 and ("ib_int_" not in source if system_only else "ib_int_" in source)

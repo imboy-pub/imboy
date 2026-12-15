@@ -287,3 +287,13 @@ source reconciliation. Human login exchange/link/register remain outside the Int
 INT-48 必传 external_organization_id、external_user_id，返回成员版本及离职阻塞计数。
 INT-49 使用相同外部标识、status=active/suspended、expected_member_version；仅来源托管普通成员，
 恢复必须匹配来源暂停标记。离职先暂停、人工交接，再由 INT-43 显式移除任职。详见 README 的 OA 企业与成员生命周期。
+
+
+### 公告逐目标投递
+
+| 编号 | 接口 | 限流 | 幂等 |
+|---|---|---|---|
+| INT-66 | `POST /api/internal/v1/announcements/{announcement_id}` | write | K |
+| INT-67 | `GET /api/internal/v1/announcements/{announcement_id}` | read | — |
+
+投递按组织、集成系统、业务 ID 和目标记录。相同正文重放成功结果，异体返回该目标冲突。失败目标可以单独重试，不影响已完成目标。状态查询仅返回当前来源和组织的结果。
