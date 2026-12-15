@@ -65,6 +65,11 @@ post:
                 required: [object_key]
                 properties:
                   object_key: { type: string }
+            - if:
+                properties:
+                  msg_type: { const: link_card }
+              then:
+                required: [title, url]
           properties:
             sender_mode:
               type: string
@@ -74,12 +79,19 @@ post:
               description: human 模式必填；OA 侧标识（须该群 active 成员）
             msg_type:
               type: string
-              enum: [text, file]
+              enum: [text, file, link_card]
             content:
               type: string
               minLength: 1
               maxLength: 4000
               description: msg_type=text 必填；UTF-8 编码 1..4000 字节
+            title: { type: string, minLength: 1, maxLength: 200 }
+            description: { type: string, maxLength: 2000 }
+            url:
+              type: string
+              format: uri
+              maxLength: 2048
+              description: 链接卡片必填。系统公告仅接受带主机的 HTTP/HTTPS 链接，且不接受 URL 用户信息。
             object_key:
               type: string
               description: msg_type=file 必填（本 org/app 已 confirm 附件）

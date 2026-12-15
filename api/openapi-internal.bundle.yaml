@@ -10226,6 +10226,14 @@ paths:
                   properties:
                     object_key:
                       type: string
+              - if:
+                  properties:
+                    msg_type:
+                      const: link_card
+                then:
+                  required:
+                  - title
+                  - url
               properties:
                 sender_mode:
                   type: string
@@ -10241,11 +10249,24 @@ paths:
                   enum:
                   - text
                   - file
+                  - link_card
                 content:
                   type: string
                   minLength: 1
                   maxLength: 4000
                   description: msg_type=text 必填；UTF-8 编码 1..4000 字节
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                description:
+                  type: string
+                  maxLength: 2000
+                url:
+                  type: string
+                  format: uri
+                  maxLength: 2048
+                  description: 链接卡片必填。系统公告仅接受带主机的 HTTP/HTTPS 链接，且不接受 URL 用户信息。
                 object_key:
                   type: string
                   description: msg_type=file 必填（本 org/app 已 confirm 附件）
@@ -21723,13 +21744,16 @@ paths:
     post:
       tags:
       - internal
-      summary: 企业托管频道消息（应用直发 / 人类代发）
+      summary: 企业托管频道消息（应用直发 / 人类代发 / 系统公告）
       description: |
         向业务归属匹配的 Workspace 企业频道发送固定非端到端加密的消息。
         频道必须 scope=workspace、status=1，且所属 Workspace 有效；个人频道、
         已归档频道和不匹配的业务归属统一返回 resource_not_found。
         application 模式使用本应用的有效 principal；human 模式另须本来源的有效
         Human 映射、有效企业成员身份，以及目标频道 status=1 的订阅。
+        system 须使用当前组织有效绑定的集成系统身份，并单独获得目标频道授权。
+        群授权不适用于频道；发送者展示名来自服务端可信快照。
+        系统公告的 HTTP/HTTPS 链接必须有主机，最多 2048 字节，且不得包含用户信息。
         as_user_id / actor_user_id 字段一旦出现即拒绝，包括 null。
 
         消息、origin、受理审计及幂等结果在同一事务提交。相同幂等键、方法、
@@ -21785,8 +21809,9 @@ paths:
                   enum:
                   - application
                   - human
+                  - system
                 sender_user_id:
-                  description: human 模式必填 OA 外部用户标识字符串；application 模式忽略此字段。
+                  description: human 模式必填 OA 外部用户标识字符串；application 与 system 模式出现此字段即拒绝。
                 msg_type:
                   type: string
                   enum:
@@ -21974,21 +21999,31 @@ paths:
                     enum:
                     - application
                     - human
+                    - system
                   sender_user_id:
-                    type: integer
+                    type:
+                    - integer
+                    - 'null'
                     format: int64
                     minimum: 1
                     maximum: 9223372036854775807
-                    description: application 模式为应用 principal 的平台用户 ID；human 模式为已映射 Human 的平台用户 ID，均不为 null。
+                    description: application 模式为应用 principal 的平台用户 ID；human 模式为已映射 Human 的平台用户 ID；system 模式为 null。
                   origin_kind:
                     type: string
                     enum:
                     - enterprise_application
+                    - integration_system
                   origin_application_id:
-                    type: integer
+                    type:
+                    - integer
+                    - 'null'
                     format: int64
                     minimum: 1
                     maximum: 9223372036854775807
+                  integration_system_id:
+                    type: integer
+                    format: int64
+                    description: 集成系统来源时返回
                   accepted_at:
                     type: integer
                     format: int64

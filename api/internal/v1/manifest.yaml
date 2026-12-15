@@ -517,11 +517,11 @@ routes:
     method: POST
     path: /api/internal/v1/channels/{channel_id}/messages
     resource: enterprise hosted Workspace channel message; NON-E2EE
-    actor: application | integration system (ibs_ HMAC, system sender); audit actor is the application
+    actor: application | integration system (ibs_ HMAC, system sender)
     idempotency: required
     rate: internal_write
-    sender_mode: application|human
-    sender_constraints: active application principal; human additionally requires active source mapping, member and channel subscription
+    sender_mode: application|human|system
+    sender_constraints: active application principal; human additionally requires active source mapping, member and channel subscription; system requires active organization binding and explicit channel grant
     resource_constraints: matching organization attribution; scope=workspace; active channel and Workspace
 
   - id: INT-51
