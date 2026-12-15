@@ -50,7 +50,23 @@ check(#{conn := C, port := Port} = State) ->
     #{status := 403} = ?H:http(Port, <<"POST">>, ?PATH, Body, session(External)),
     ?assertEqual(Before, snapshot(C, Group, Workspace)).
 
-check_invitation(#{conn := C, port := Port} = State) ->
+check_invitation(State) ->
+    Scope = {throttle, three_second_once},
+    Existing = lists:keymember(Scope, 1, supervisor:which_children(throttle_sup)),
+    ok = throttle:setup(three_second_once, 1, 3000),
+    try
+        check_invitation_with_scope(State)
+    after
+        case Existing of
+            true ->
+                ok;
+            false ->
+                ok = supervisor:terminate_child(throttle_sup, Scope),
+                ok = supervisor:delete_child(throttle_sup, Scope)
+        end
+    end.
+
+check_invitation_with_scope(#{conn := C, port := Port} = State) ->
     Group = ?H:fixture(grp_human, State),
     Workspace = ?H:fixture(ws_a1, State),
     Actor = ?H:fixture(h_a1, State),
