@@ -63,7 +63,7 @@ insert_member_tx(Conn, WsId, Data0) ->
 %% @doc 事务内幂等邀请：插入或恢复 active（ON CONFLICT DO UPDATE）
 %% 返回 {ok, changed} 表示状态真实变化；{ok, unchanged} 表示已是目标状态
 %% （active 且角色相同 → 幂等；active 但角色不同 → 按调用方策略拒绝，不静默改角色）。
--spec upsert_active_tx(any(), integer(), integer(), binary(), integer() | nil) ->
+-spec upsert_active_tx(any(), integer(), integer(), binary(), integer() | null) ->
     {ok, changed | unchanged | role_conflict, map()} | {error, term()}.
 upsert_active_tx(Conn, WsId, Uid, Role, InvitedBy) ->
     Tb = tablename(),
