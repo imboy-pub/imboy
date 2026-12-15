@@ -56,16 +56,19 @@ send(MsgId, CurrentUid, To, ToId, Data) when
                 {ok, Org} ->
                     send_admitted(MsgId, CurrentUid, To, ToId, Conv, Org, Data);
                 {error, boundary, Org} ->
-                    _ = organization_direct_conversation_audit:record(
-                        Org,
-                        Conv,
-                        <<"message.send">>,
-                        CurrentUid,
-                        ToId,
-                        denied,
-                        <<"organization_boundary_violation">>,
-                        #{<<"msg_id">> => MsgId}
-                    ),
+                    _ = elib_async:async(fun() ->
+                        _ = organization_direct_conversation_audit:record(
+                            Org,
+                            Conv,
+                            <<"message.send">>,
+                            CurrentUid,
+                            ToId,
+                            denied,
+                            <<"organization_boundary_violation">>,
+                            #{<<"msg_id">> => MsgId}
+                        ),
+                        ok
+                    end),
                     reply(MsgId, To, <<"organization_boundary_violation">>);
                 {error, unavailable} ->
                     unavailable(MsgId, To)
@@ -81,28 +84,34 @@ send_admitted(MsgId, Uid, To, ToId, Conv, Org, Data) ->
         {ok, Context, Event} ->
             deliver_to_journal(MsgId, Uid, To, ToId, Conv, Org, Context, Event, Data);
         {error, encrypted_message_required} ->
-            _ = organization_direct_conversation_audit:record(
-                Org,
-                Conv,
-                <<"message.send">>,
-                Uid,
-                ToId,
-                denied,
-                <<"encrypted_message_required">>,
-                #{<<"msg_id">> => MsgId}
-            ),
+            _ = elib_async:async(fun() ->
+                _ = organization_direct_conversation_audit:record(
+                    Org,
+                    Conv,
+                    <<"message.send">>,
+                    Uid,
+                    ToId,
+                    denied,
+                    <<"encrypted_message_required">>,
+                    #{<<"msg_id">> => MsgId}
+                ),
+                ok
+            end),
             policy_violation_reply(MsgId, <<"encrypted_message_required">>);
         {error, invalid_encrypted_message} ->
-            _ = organization_direct_conversation_audit:record(
-                Org,
-                Conv,
-                <<"message.send">>,
-                Uid,
-                ToId,
-                denied,
-                <<"invalid_e2ee_envelope">>,
-                #{<<"msg_id">> => MsgId}
-            ),
+            _ = elib_async:async(fun() ->
+                _ = organization_direct_conversation_audit:record(
+                    Org,
+                    Conv,
+                    <<"message.send">>,
+                    Uid,
+                    ToId,
+                    denied,
+                    <<"invalid_e2ee_envelope">>,
+                    #{<<"msg_id">> => MsgId}
+                ),
+                ok
+            end),
             policy_violation_reply(MsgId, <<"invalid_e2ee_envelope">>);
         {error, _} ->
             unavailable(MsgId, To)
@@ -264,16 +273,6 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, 
             _ =
                 case Kind of
                     new ->
-                        _ = organization_direct_conversation_audit:record(
-                            Org,
-                            Conv,
-                            <<"message.send">>,
-                            maps:get(from_id, Context),
-                            maps:get(to_id, Context),
-                            accepted,
-                            null,
-                            #{<<"msg_id">> => MsgId}
-                        ),
                         _ = billing_meter:meter(<<"messages_sent">>, 1),
                         DeliveryMapping = #{
                             <<"partition_key">> => Partition,
@@ -282,6 +281,16 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, 
                             <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
                         },
                         _ = elib_async:async(fun() ->
+                            _ = organization_direct_conversation_audit:record(
+                                Org,
+                                Conv,
+                                <<"message.send">>,
+                                maps:get(from_id, Context),
+                                maps:get(to_id, Context),
+                                accepted,
+                                null,
+                                #{<<"msg_id">> => MsgId}
+                            ),
                             try
                                 push_notification_logic:maybe_push_for_c2c(
                                     maps:get(from_id, Context),
@@ -298,16 +307,19 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, 
                             log_delivery_result(Result)
                         end);
                     duplicate ->
-                        _ = organization_direct_conversation_audit:record(
-                            Org,
-                            Conv,
-                            <<"message.send">>,
-                            maps:get(from_id, Context),
-                            maps:get(to_id, Context),
-                            duplicate,
-                            null,
-                            #{<<"msg_id">> => MsgId}
-                        )
+                        _ = elib_async:async(fun() ->
+                            _ = organization_direct_conversation_audit:record(
+                                Org,
+                                Conv,
+                                <<"message.send">>,
+                                maps:get(from_id, Context),
+                                maps:get(to_id, Context),
+                                duplicate,
+                                null,
+                                #{<<"msg_id">> => MsgId}
+                            ),
+                            ok
+                        end)
                 end,
             ok;
         {error, Reason} ->
