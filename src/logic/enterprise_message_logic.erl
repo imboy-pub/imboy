@@ -144,7 +144,9 @@ prepare_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(Group
                     case enterprise_group_repo:find_workspace_in_org_tx(Conn, OrgId, WsId) of
                         {ok, #{<<"status">> := <<"active">>}} ->
                             case
-                                sender_group_authorized(Conn, SenderKind, SenderUid, WsId, GroupId)
+                                sender_group_authorized(
+                                    Conn, Ctx, SenderKind, SenderUid, WsId, GroupId
+                                )
                             of
                                 ok ->
                                     prepare_group_payload(
@@ -463,18 +465,18 @@ active_human_fact(Conn, OrgId, Uid) ->
 
 %% human sender：群消息还须是目标 Workspace 权限下的群 active 成员
 %% （群成员 ⊆ Workspace 成员，A3 选型 4）。
-sender_group_authorized(_Conn, <<"application">>, _SenderUid, _WsId, _GroupId) ->
+sender_group_authorized(_Conn, _Ctx, <<"application">>, _SenderUid, _WsId, _GroupId) ->
     ok;
-%% BE08（BE08-OPEN-2 缺省语义 = fail-closed）：system 态群/频道目标范围白名单
-%% 的配置面（存放位置/配置端点）仍为 INT01 开放点（int01-freeze-checklist b2
-%% OPEN-2 行，建议值「白名单空=拒 + 挂系统级 + GI 族只读投影」）。配置面未落
-%% 地前等价于白名单恒空集——按该缺省语义显式拒绝，码走既有稳定码
-%% organization_boundary_violation + detail 原子 system_group_scope_denied
-%% （「既有稳定码 + detail 表达」纪律，E 表 #8 的最小膨胀形态；INT01 定名
-%% 独立稳定码时仅需改本 detail）。拒绝路径不产生任何写行。
-sender_group_authorized(_Conn, <<"system">>, _SenderUid, _WsId, _GroupId) ->
-    {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
-sender_group_authorized(Conn, <<"human">>, SenderUid, WsId, GroupId) ->
+sender_group_authorized(Conn, Ctx, <<"system">>, _SenderUid, _WsId, GroupId) ->
+    case enterprise_announcement_send_scope:authorize_tx(Conn, Ctx, group, GroupId) of
+        ok ->
+            ok;
+        {error, denied} ->
+            {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end;
+sender_group_authorized(Conn, _Ctx, <<"human">>, SenderUid, WsId, GroupId) ->
     case enterprise_group_repo:non_ws_member_uids_tx(Conn, WsId, [SenderUid]) of
         {ok, []} ->
             case enterprise_group_repo:group_member_status_tx(Conn, GroupId, SenderUid) of

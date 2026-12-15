@@ -10154,6 +10154,9 @@ paths:
       description: |
         发送到企业群。HMAC 无需 Scope。
         human 发送者必须是该群 active 成员；企业托管消息固定非端到端加密。
+        system 仅接受有效的集成系统签名及同组织绑定，且必须获授权发送到目标群。
+        系统身份及展示名快照由服务端生成，传入发送者身份或展示名会被拒绝。
+        白名单为空或撤销后拒绝发送，不写入消息或投递事件。
         **as_user_id / actor_user_id 别名参数出现即拒**（INV-5）。
       security:
       - ibIntHmacCredential: []
@@ -10229,6 +10232,7 @@ paths:
                   enum:
                   - application
                   - human
+                  - system
                 sender_user_id:
                   type: string
                   description: human 模式必填；OA 侧标识（须该群 active 成员）
@@ -10277,6 +10281,7 @@ paths:
                     enum:
                     - application
                     - human
+                    - system
                   sender_user_id:
                     type:
                     - integer
@@ -10286,9 +10291,16 @@ paths:
                     type: string
                     enum:
                     - enterprise_application
+                    - integration_system
                   origin_application_id:
+                    type:
+                    - integer
+                    - 'null'
+                    format: int64
+                  integration_system_id:
                     type: integer
                     format: int64
+                    description: 集成系统来源时返回
                   accepted_at:
                     type: integer
                     format: int64
