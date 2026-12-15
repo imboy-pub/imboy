@@ -33,6 +33,7 @@
 
 -define(ORG_A, 993101).
 -define(ORG_B, 993102).
+-define(ORG_C, 993103).
 
 -define(OWNER_A, 993001).
 -define(OWNER_B, 993002).
@@ -45,6 +46,14 @@
 -define(WS_A_ARCH, 993203).
 -define(WS_A_PERSONAL, 993204).
 -define(WS_B1, 993211).
+
+%% T02（ENT48H-RUN1）：ibs_ 域夹具（系统/凭证/绑定，R3 sys_ctx 同配方）
+-define(SYS_A, 993801).
+-define(SYS_B, 993802).
+-define(SYS_C, 993803).
+-define(KEY_A, 993811).
+-define(KEY_B, 993812).
+-define(KEY_C, 993813).
 
 -define(FAR_FUTURE, <<"2099-01-01T00:00:00Z">>).
 -define(CURSOR_KEY_CFG, enterprise_internal_cursor_signing_key).
@@ -89,7 +98,17 @@ setup_conn() ->
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
     {AppA, AppC} = app_ids(C),
-    State#{conn => C, app_a => AppA, app_c => AppC}.
+    State#{
+        conn => C,
+        app_a => AppA,
+        app_c => AppC,
+        sys_a => ?SYS_A,
+        sys_b => ?SYS_B,
+        sys_c => ?SYS_C,
+        key_a => ?KEY_A,
+        key_b => ?KEY_B,
+        key_c => ?KEY_C
+    }.
 
 close_conn(State) ->
     application:unset_env(imboy, ?CURSOR_KEY_CFG),
@@ -203,6 +222,18 @@ seed_matrix(C) ->
     seed_group_member(C, 993604, 993501, 993002, 1, 1, 400),
     seed_group_member(C, 993605, 993501, 993021, 1, 0, 500),
     seed_group_member(C, 993606, 993501, 993099, 1, 2, 600),
+    %% T02：ibs_ 域夹具——SYS_A→ORG_A、SYS_B→ORG_B（跨租户负例用）、
+    %% SYS_C→ORG_C（ORG_C 零 workspace 行：无默认+空列表负例用）
+    seed_org(C, ?ORG_C, ?OWNER_A, <<"eov21a2-org-c">>),
+    seed_system(C, ?SYS_A, <<"eov21a2-sys-a">>),
+    seed_system(C, ?SYS_B, <<"eov21a2-sys-b">>),
+    seed_system(C, ?SYS_C, <<"eov21a2-sys-c">>),
+    seed_access_key(C, ?KEY_A, ?SYS_A),
+    seed_access_key(C, ?KEY_B, ?SYS_B),
+    seed_access_key(C, ?KEY_C, ?SYS_C),
+    ok = seed_binding(C, ?SYS_A, <<"eov21a2-ext-org-a">>, ?ORG_A),
+    ok = seed_binding(C, ?SYS_B, <<"eov21a2-ext-org-b">>, ?ORG_B),
+    ok = seed_binding(C, ?SYS_C, <<"eov21a2-ext-org-c">>, ?ORG_C),
     ok.
 
 app_c_id(C) ->
@@ -406,6 +437,77 @@ seed_group_member(C, MId, Gid, Uid, Role, Status, CreatedOffsetSec) ->
         <<" seconds'::interval), CURRENT_TIMESTAMP)">>
     ]).
 
+%% ---- T02：ibs_ 系统域夹具（R3 sys_ctx 同配方；organization_tx 只验关系列，
+%% 不解密 signing_secret_enc，凭证密文直接落随机字节） ----
+
+seed_system(C, SysId, Name) ->
+    exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id, name, display_name, status) VALUES (">>,
+        integer_to_binary(SysId),
+        ", '",
+        Name,
+        "', '",
+        Name,
+        <<"', 'active') ON CONFLICT (name) DO NOTHING">>
+    ]).
+
+seed_access_key(C, KeyId, SysId) ->
+    case
+        elib_pg:query(
+            C,
+            <<
+                "INSERT INTO enterprise_integration_access_key (id, integration_system_id, "
+                "credential_prefix, status, signing_secret_enc) VALUES ($1, $2, $3, 'active', $4)"
+            >>,
+            [
+                KeyId,
+                SysId,
+                <<"ibs_", (integer_to_binary(KeyId))/binary>>,
+                crypto:strong_rand_bytes(48)
+            ]
+        )
+    of
+        {ok, _} -> ok;
+        {error, Reason} -> erlang:error({sql_error, Reason, seed_access_key})
+    end.
+
+seed_binding(C, SysId, ExtOrgId, OrgId) ->
+    exec(C, [
+        <<"INSERT INTO enterprise_integration_org_binding (system_id, external_organization_id, organization_id, enabled) VALUES (">>,
+        integer_to_binary(SysId),
+        ", '",
+        ExtOrgId,
+        "', ",
+        integer_to_binary(OrgId),
+        <<", true)">>
+    ]),
+    ok.
+
+%% T01 认领产物形态（claim 链同事务落的默认关系行）：org 默认 → active ws
+seed_org_default(C, OrgId, WsId) ->
+    exec(C, [
+        <<"INSERT INTO organization_default_workspace (organization_id, workspace_id) VALUES (">>,
+        integer_to_binary(OrgId),
+        ", ",
+        integer_to_binary(WsId),
+        <<") ON CONFLICT (organization_id) DO NOTHING">>
+    ]),
+    ok.
+
+default_row_count(C, OrgId) ->
+    scalar(
+        C,
+        <<"SELECT count(*) FROM organization_default_workspace WHERE organization_id = $1">>,
+        [OrgId]
+    ).
+
+workspace_count(C, OrgId) ->
+    scalar(
+        C,
+        <<"SELECT count(*) FROM workspace WHERE organization_id = $1">>,
+        [OrgId]
+    ).
+
 %% ---- ctx 构造（真链路 context_tx 求值；与 handler 从认证链拿到的同形状） ----
 
 ctx_of(C, State, AppKey) ->
@@ -431,9 +533,18 @@ tests(C, State) ->
         {"int24_paging_oracle_no_dup_no_loss", with_tx(C, fun(C1) -> int24_paging(C1, State) end)},
         {"int24_cursor_negatives",
             with_tx(C, fun(C1) -> cursor_negatives(C1, State, <<"workspaces">>, workspaces) end)},
+        %% T02（ENT48H-RUN1）：ibs_ 双域读取（AC-I1-1）
+        {"int24_ibs_dual_domain_lists_default_first",
+            with_tx(C, fun(C1) -> int24_ibs_default(C1, State) end)},
+        {"int24_ibs_no_default_no_write",
+            with_tx(C, fun(C1) -> int24_ibs_no_default(C1, State) end)},
+        {"int24_cross_tenant_cursor_rejected",
+            with_tx(C, fun(C1) -> int24_cross_tenant_cursor(C1, State) end)},
         %% ② INT-25
         {"int25_detail_and_idor_same_body_and_boundary",
             with_tx(C, fun(C1) -> int25(C1, State) end)},
+        {"int25_ibs_cross_org_detail_404",
+            with_tx(C, fun(C1) -> int25_ibs_cross_org(C1, State) end)},
         %% ③ INT-26
         {"int26_origin_app_filter_and_ordering", with_tx(C, fun(C1) -> int26(C1, State) end)},
         {"int26_cursor_negatives",
@@ -628,12 +739,24 @@ int25(C, State) ->
     ?assertEqual(ok, enterprise_internal_boundary:enforce(C, Ctx, <<"INT-25">>, ?WS_A1)),
     {ok, Detail} = enterprise_workspace_logic:detail_tx(C, Ctx, Ws1),
     %% version：448b9551/95115377 乐观锁并发写引入的合法投影键（更新需
-    %% If-Match 回带）——冻结清单同步收编。
+    %% If-Match 回带）；status/is_default：T02 纯追加键——冻结清单同步收编
+    %% （封闭投影口径不变：恰等于清单）。
     ?assertEqual(
-        [<<"created_at">>, <<"name">>, <<"owner_id">>, <<"version">>, <<"workspace_id">>],
+        [
+            <<"created_at">>,
+            <<"is_default">>,
+            <<"name">>,
+            <<"owner_id">>,
+            <<"status">>,
+            <<"version">>,
+            <<"workspace_id">>
+        ],
         lists:sort(maps:keys(Detail))
     ),
     ?assertEqual(?WS_A1, maps:get(<<"workspace_id">>, Detail)),
+    %% 夹具未设默认关系 → false；status 恒 active（详情 WHERE 过滤）
+    ?assertEqual(false, maps:get(<<"is_default">>, Detail)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Detail)),
     %% archived → resource_not_found
     ?assertMatch(
         {error, {<<"resource_not_found">>, _}},
@@ -918,12 +1041,15 @@ projection_frozen(C, State) ->
     {ok, WP} = enterprise_workspace_logic:list_workspaces_tx(C, Ctx, #{}),
     lists:foreach(
         fun(I) ->
-            %% version：乐观锁并发写的合法投影键（同 int25/detail 口径）
+            %% version：乐观锁并发写的合法投影键（同 int25/detail 口径）；
+            %% status/is_default：T02 纯追加键（冻结清单同步收编）
             ?assertEqual(
                 [
                     <<"created_at">>,
+                    <<"is_default">>,
                     <<"name">>,
                     <<"owner_id">>,
+                    <<"status">>,
                     <<"version">>,
                     <<"workspace_id">>
                 ],
@@ -1044,4 +1170,111 @@ int24_narrow(C, State) ->
     ?assertEqual(
         lists:sort([?WS_A1, ?WS_A2]),
         lists:sort([maps:get(<<"workspace_id">>, X) || X <- maps:get(<<"items">>, Page)])
+    ).
+
+%%%===================================================================
+%%% T02（ENT48H-RUN1）：ibs_ 双域读取（AC-I1-1；域翻转真源=routes 表，
+%%% 本套件走 logic 层 ibs_ Ctx 链路，域门端到端由 param HTTP 套件实证）
+%%%===================================================================
+
+%% ibs_ Ctx（认证链 finalize_integration_auth + SD-01 绑定解析产物同形状；
+%% R3 enterprise_group_source_decouple_pg_tests sys_ctx 同配方）。
+sys_ctx(State, SysKey, KeyKey, OrgId) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => maps:get(SysKey, State),
+        credential_id => maps:get(KeyKey, State),
+        principal_user_id => null,
+        organization_id => OrgId
+    }.
+
+int24_ibs_default(C, State) ->
+    %% T01 认领产物形态：默认关系行已由 claim 链同事务落库（此处按同形状
+    %% 种子；组合 FK/守卫约束默认行必须指向 active workspace）
+    ok = seed_org_default(C, ?ORG_A, ?WS_A1),
+    CtxA = sys_ctx(State, sys_a, key_a, ?ORG_A),
+    {ok, Page} = enterprise_workspace_logic:list_workspaces_tx(C, CtxA, #{limit => 50}),
+    Items = maps:get(<<"items">>, Page),
+    %% 行集=本 org active 工作区（created_at DESC：WS_A1 新于 WS_A2，
+    %% 同 int24_full 口径），调用方**无需提供 workspace_id** 即得默认标识
+    %% （AC-I1-1）
+    ?assertEqual([?WS_A1, ?WS_A2], [maps:get(<<"workspace_id">>, I) || I <- Items]),
+    ById = maps:from_list([{maps:get(<<"workspace_id">>, I), I} || I <- Items]),
+    %% 默认工作区 is_default=true；非默认行 false；status 恒 active
+    ?assertEqual(true, maps:get(<<"is_default">>, maps:get(?WS_A1, ById))),
+    ?assertEqual(false, maps:get(<<"is_default">>, maps:get(?WS_A2, ById))),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, maps:get(?WS_A1, ById))),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, maps:get(?WS_A2, ById))),
+    %% single_active_workspace 真库交叉实证：ORG_A 两 active（已设默认）
+    %% → false（「多个 active → false」态）
+    ?assertEqual(
+        {ok, false}, organization_default_workspace_pg:single_active_workspace_tx(C, ?ORG_A)
+    ).
+
+int24_ibs_no_default(C, State) ->
+    %% ORG_C：零 workspace 行且未设默认 → 空列表且零写副作用（禁止 GET 懒写）
+    CtxC = sys_ctx(State, sys_c, key_c, ?ORG_C),
+    ?assertEqual(0, default_row_count(C, ?ORG_C)),
+    ?assertEqual(0, workspace_count(C, ?ORG_C)),
+    {ok, PageC} = enterprise_workspace_logic:list_workspaces_tx(C, CtxC, #{limit => 50}),
+    ?assertEqual([], maps:get(<<"items">>, PageC)),
+    ?assertEqual(0, default_row_count(C, ?ORG_C)),
+    ?assertEqual(0, workspace_count(C, ?ORG_C)),
+    ?assertEqual(
+        {ok, false}, organization_default_workspace_pg:single_active_workspace_tx(C, ?ORG_C)
+    ),
+    %% ORG_B：有 1 个 active workspace 但未设默认 → 行集照常、is_default=false、
+    %% 默认关系基数不变（只读链路零写）
+    CtxB = sys_ctx(State, sys_b, key_b, ?ORG_B),
+    ?assertEqual(0, default_row_count(C, ?ORG_B)),
+    {ok, PageB} = enterprise_workspace_logic:list_workspaces_tx(C, CtxB, #{limit => 50}),
+    ?assertEqual([?WS_B1], [maps:get(<<"workspace_id">>, I) || I <- maps:get(<<"items">>, PageB)]),
+    lists:foreach(
+        fun(I) ->
+            ?assertEqual(false, maps:get(<<"is_default">>, I)),
+            ?assertEqual(<<"active">>, maps:get(<<"status">>, I))
+        end,
+        maps:get(<<"items">>, PageB)
+    ),
+    ?assertEqual(0, default_row_count(C, ?ORG_B)),
+    ?assertEqual(
+        {ok, false}, organization_default_workspace_pg:single_active_workspace_tx(C, ?ORG_B)
+    ),
+    %% 显式补默认关系（恰一 active 且即默认行）→ true（「恰一且默认」态）
+    ok = seed_org_default(C, ?ORG_B, ?WS_B1),
+    ?assertEqual(
+        {ok, true}, organization_default_workspace_pg:single_active_workspace_tx(C, ?ORG_B)
+    ).
+
+int25_ibs_cross_org(C, State) ->
+    CtxA = sys_ctx(State, sys_a, key_a, ?ORG_A),
+    %% ibs_ 详情正例（新键在：status/is_default 纯追加）
+    {ok, Ws1} = enterprise_workspace_logic:locate_active_tx(C, CtxA, ?WS_A1),
+    {ok, Detail} = enterprise_workspace_logic:detail_tx(C, CtxA, Ws1),
+    ?assertEqual(?WS_A1, maps:get(<<"workspace_id">>, Detail)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Detail)),
+    ?assertEqual(false, maps:get(<<"is_default">>, Detail)),
+    %% 跨 Org（ORG_B 的 WS_B1）→ 404 同不存在同体（org 过滤 IDOR 不泄露）
+    ?assertMatch(
+        {error, {<<"resource_not_found">>, _}},
+        enterprise_workspace_logic:locate_active_tx(C, CtxA, ?WS_B1)
+    ),
+    ?assertMatch(
+        {error, {<<"resource_not_found">>, _}},
+        enterprise_workspace_logic:locate_active_tx(C, CtxA, 999999999)
+    ).
+
+int24_cross_tenant_cursor(C, State) ->
+    %% S1（ORG_A 绑定系统）翻页拿游标
+    CtxA = sys_ctx(State, sys_a, key_a, ?ORG_A),
+    {ok, P1} = enterprise_workspace_logic:list_workspaces_tx(C, CtxA, #{limit => 1}),
+    ?assertEqual(true, maps:get(<<"has_more">>, P1)),
+    Cursor = maps:get(<<"next_cursor">>, P1),
+    %% S2（ORG_B 绑定系统）重放 S1 游标：org + source 绑定双失配
+    %% → 400 invalid_request（CURSOR-V2 source_binds 既有语义）
+    CtxB = sys_ctx(State, sys_b, key_b, ?ORG_B),
+    ?assertMatch(
+        {error, {<<"invalid_request">>, cursor_invalid}},
+        enterprise_workspace_logic:list_workspaces_tx(C, CtxB, #{limit => 1, cursor => Cursor})
     ).

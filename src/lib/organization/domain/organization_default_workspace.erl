@@ -22,7 +22,8 @@
     valid_id/1,
     ensure_settable_target/3,
     archive_decision/2,
-    next_default_policy/0
+    next_default_policy/0,
+    single_active_decision/1
 ]).
 
 %% ===================================================================
@@ -84,3 +85,22 @@ archive_decision(true, []) ->
     {error, no_active_replacement};
 archive_decision(true, [MinId | _]) when is_integer(MinId), MinId > 0 ->
     {replace, MinId}.
+
+%% ===================================================================
+%% 单 active 工作区判定（T02 / ENT48H-RUN1）
+%% ===================================================================
+
+%% @doc single_active_workspace 判决（纯函数）。
+%% 输入 = 本 Org 的 active workspace 行集，每行携带默认关系指向
+%% （`<<"default_ws">>`：未设默认为 null）。true 仅当「恰有一个 active
+%% workspace 且默认关系行指向它」；未设默认 / 0 个 / 多个 active /
+%% 默认指向非该行（如历史脏数据指向 archived）一律 false。
+%% false 语义 = 「未知或非单工作区」，调用方（Flutter T28）对 false
+%% 保留完整导航（安全退路）。
+-spec single_active_decision([map()]) -> boolean().
+single_active_decision([#{<<"id">> := WsId, <<"default_ws">> := DefaultWs}]) when
+    is_integer(WsId), WsId > 0, is_integer(DefaultWs)
+->
+    DefaultWs =:= WsId;
+single_active_decision(_) ->
+    false.

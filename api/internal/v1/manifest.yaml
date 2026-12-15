@@ -287,20 +287,22 @@ routes:
   - id: INT-24
     method: GET
     path: /api/internal/v1/workspaces
-    resource: workspace keyset list (archived invisible)
+    resource: workspace keyset list (archived invisible; items carry status + is_default)
     actor: application
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T02 flip; ibs_ org via SD-01 binding)
 
   - id: INT-25
     method: GET
     path: /api/internal/v1/workspaces/{workspace_id}
-    resource: workspace detail (path W boundary)
+    resource: workspace detail (path W boundary; carries status + is_default)
     actor: application
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T02 flip; ibs_ org via SD-01 binding)
 
   - id: INT-26
     method: GET

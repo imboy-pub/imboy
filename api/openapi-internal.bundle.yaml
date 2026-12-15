@@ -15808,7 +15808,13 @@ paths:
       tags:
       - internal
       summary: Workspace 列表（业务组织归属）
-      description: 当前组织业务归属内的活跃工作空间列表。分页使用签名游标，游标绑定组织、应用及筛选条件。
+      description: |
+        当前组织业务归属内的活跃工作空间列表（T02 起凭证域双域：application 与
+        integration——ibs_ 系统凭证经 SD-01 绑定解析组织，X-Imboy-Organization
+        为来源侧外部组织 ID）。分页使用签名游标，游标绑定组织、来源及筛选条件
+        （跨租户重放一律 400 invalid_request）。行投影纯追加 status 与
+        is_default（默认工作区标识无需调用方提供 workspace_id）；本端点为只读
+        链路，不产生任何懒创建写副作用。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -15865,6 +15871,8 @@ paths:
                       - owner_id
                       - created_at
                       - version
+                      - status
+                      - is_default
                       additionalProperties: false
                       properties:
                         workspace_id:
@@ -15878,6 +15886,14 @@ paths:
                         created_at:
                           type: string
                           description: RFC3339 时间戳
+                        status:
+                          type: string
+                          enum:
+                          - active
+                          description: 行集恒为 active（列表过滤已归档，T02 追加显式键）
+                        is_default:
+                          type: boolean
+                          description: 该工作区是否为当前组织的默认工作区（organization_default_workspace 关系命中）
                         version:
                           type: integer
                           format: int64
@@ -16671,7 +16687,11 @@ paths:
       tags:
       - internal
       summary: Workspace 详情
-      description: 读取当前组织内的活跃工作空间。跨组织、不存在和已归档资源均返回 resource_not_found。
+      description: |
+        读取当前组织内的活跃工作空间（T02 起凭证域双域：application 与
+        integration——ibs_ 系统凭证经 SD-01 绑定解析组织）。跨组织、不存在和
+        已归档资源均返回 resource_not_found（不泄露存在性）。响应纯追加
+        status 与 is_default；只读链路，无懒创建写副作用。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -16704,6 +16724,8 @@ paths:
                 - owner_id
                 - created_at
                 - version
+                - status
+                - is_default
                 additionalProperties: false
                 properties:
                   workspace_id:
@@ -16717,6 +16739,14 @@ paths:
                   created_at:
                     type: string
                     description: RFC3339 时间戳
+                  status:
+                    type: string
+                    enum:
+                    - active
+                    description: 详情仅返回 active 工作区（T02 追加显式键）
+                  is_default:
+                    type: boolean
+                    description: 该工作区是否为当前组织的默认工作区（organization_default_workspace 关系命中）
                   version:
                     type: integer
                     format: int64

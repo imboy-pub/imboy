@@ -72,6 +72,9 @@ detail_tx(_Conn, _Ctx, Row) ->
 %%% Internal
 %%%===================================================================
 
+%% T02（ENT48H-RUN1）：纯追加 <<"status">>（列表/详情 WHERE 恒 active）与
+%% <<"is_default">>（organization_default_workspace 关系命中）两键；
+%% 既有键不动——App(ib_int_) 域响应向后兼容。
 -spec workspace_view(map()) -> map().
 workspace_view(Row) ->
     #{
@@ -79,7 +82,9 @@ workspace_view(Row) ->
         <<"name">> => maps:get(<<"name">>, Row),
         <<"owner_id">> => maps:get(<<"owner_id">>, Row),
         <<"version">> => maps:get(<<"version">>, Row),
-        <<"created_at">> => maps:get(<<"created_at">>, Row)
+        <<"created_at">> => maps:get(<<"created_at">>, Row),
+        <<"status">> => maps:get(<<"status">>, Row),
+        <<"is_default">> => maps:get(<<"is_default">>, Row)
     }.
 
 %% 列表信封 + 末行 sort_tuple 游标签发（§10.1/§10.2：created_at DESC, id DESC）。
