@@ -154,6 +154,13 @@ claim_projects_pending_membership_and_departments_test() ->
             ),
             ?assertEqual(
                 1, meck:num_calls(enterprise_directory_source_repo, department_members_tx, '_')
+            ),
+            %% T03 挂点：投影成功后同事务补默认工作区成员（组织 10、用户 42，恰一次）。
+            ?assertEqual(
+                1,
+                meck:num_calls(organization_first_entry_app, ensure_default_member_tx, [
+                    conn, 10, 42
+                ])
             )
         after
             meck:unload(organization_department_pg)
@@ -769,9 +776,15 @@ with_sync_mocks(Fun) ->
             organization_member_logic,
             %% The Journal directory revision is fenced before the PG commit; the
             %% fence has its own suite and is a no-op for this file's assertions.
-            enterprise_application_directory_revision
+            enterprise_application_directory_revision,
+            %% T03 首次进入挂点（C 写入 claim_login_tx / claim_and_project_tx）：
+            %% 默认工作区成员补齐有自己的 PG 套件，本文件只断言挂点被调用。
+            organization_first_entry_app
         ],
         fun() ->
+            meck:expect(organization_first_entry_app, ensure_default_member_tx, fun(conn, _, _) ->
+                ok
+            end),
             meck:expect(enterprise_application_directory_revision, prepare_tx, fun(conn, _) ->
                 ok
             end),
