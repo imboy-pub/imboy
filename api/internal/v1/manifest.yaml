@@ -457,6 +457,7 @@ routes:
     method: POST
     path: /api/internal/v1/directory/sync
     resource: directory
+    notes: Optional department_admin_changes requires ibs_ HMAC.
     actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
@@ -589,6 +590,16 @@ routes:
     sender_mode: none
     sender_constraints: active integration system (BE03 auth gate); body persons 1..100 exact-key objects
     resource_constraints: org binding resolved by header; person must be previously synced by INT-43; whole-batch single TX; no owner writes (owner stays pending_claim)
+
+  - id: INT-64
+    method: GET
+    path: /api/internal/v1/directory/department-admins
+    resource: department administrators and appointment audit
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    resource_constraints: active organization binding and department mapped by this system
 
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,

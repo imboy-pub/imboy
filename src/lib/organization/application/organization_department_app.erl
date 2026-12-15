@@ -411,34 +411,20 @@ set_admin(OrgId, Params) when is_integer(OrgId), is_map(Params) ->
             case admin_op_gate(OrgId, DeptId, Params) of
                 {error, _} = Err ->
                     Err;
-                {ok, _ActorId} ->
-                    set_admin_gate(OrgId, DeptId, UserId, Flag)
+                {ok, ActorId} ->
+                    set_admin_gate(DeptId, UserId, Flag, ActorId)
             end
     end;
 set_admin(_OrgId, _Params) ->
     {error, {invalid_argument, set_admin}}.
 
-set_admin_gate(_OrgId, DeptId, UserId, Flag) when is_boolean(Flag) ->
-    case ?PG:fetch_member(DeptId, UserId, none) of
-        {error, not_found} ->
-            {error, not_department_member};
-        {ok, #{is_admin := Flag}} ->
-            %% 幂等：同值零写入
-            {ok, #{
-                department_id => DeptId,
-                user_id => UserId,
-                is_admin => Flag,
-                idempotent => true
-            }};
-        {ok, _Row} ->
-            case ?PG:set_admin(DeptId, UserId, Flag, none, none) of
-                ok ->
-                    {ok, #{department_id => DeptId, user_id => UserId, is_admin => Flag}};
-                {error, _} = Err ->
-                    Err
-            end;
-        {error, _} = Err ->
-            Err
+set_admin_gate(DeptId, UserId, Flag, ActorId) ->
+    Result = #{department_id => DeptId, user_id => UserId, is_admin => Flag},
+    case ?PG:set_admin(DeptId, UserId, Flag, ActorId, none) of
+        {ok, changed} -> {ok, Result};
+        {ok, unchanged} -> {ok, Result#{idempotent => true}};
+        {error, not_member} -> {error, not_department_member};
+        {error, _} = Err -> Err
     end.
 
 %% admin 操作闸门：部门存在且 active；actor 是 org owner|admin 或该部门管理员。

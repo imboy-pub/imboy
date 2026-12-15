@@ -14,8 +14,8 @@ info:
   x-stability: stable
   summary: IMBoy 企业内部集成 API（Internal API v1，冻结）
   description: |
-    本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 43 条
-    path（58 个操作）。受众为企业 OA / 第三方集成系统开发者。
+    本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 44 条
+    path（59 个操作）。受众为企业 OA / 第三方集成系统开发者。
 
     **认证**：仅使用 HMAC-SHA256 请求签名。
     签名头为 X-Imboy-Credential、X-Imboy-Timestamp、X-Imboy-Nonce、X-Imboy-Signature；
@@ -2410,6 +2410,170 @@ paths:
                       code:
                         enum:
                         - security_gate_closed
+  /api/internal/v1/directory/department-admins:
+    get:
+      tags:
+      - internal
+      summary: INT-64 部门管理员与任命审计
+      description: 仅接受 ibs_ 集成系统。X-IMBoy-Organization 必须指向本来源当前有效的组织绑定，部门必须已由本来源映射。管理员列表只返回有效组织成员在活动部门的任命。审计视图保留历史任命及撤销。游标绑定系统、组织、部门和视图。
+      operationId: internalDepartmentAdminReconciliation
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_read
+      x-imboy-idempotency: not_required
+      parameters:
+      - name: X-IMBoy-Organization
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: external_department_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: view
+        in: query
+        schema:
+          type: string
+          enum:
+          - admins
+          - audit
+          default: admins
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: cursor
+        in: query
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 8192
+      responses:
+        '200':
+          description: 只读分页
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page_size
+                - has_more
+                - next_cursor
+                properties:
+                  items:
+                    type: array
+                    items:
+                      oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required:
+                        - department_id
+                        - user_id
+                        - source
+                        - system_id
+                        properties:
+                          department_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          user_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          source:
+                            type: string
+                            enum:
+                            - local
+                            - integration_system
+                          system_id:
+                            type:
+                            - integer
+                            - 'null'
+                            format: int64
+                            minimum: 1
+                      - type: object
+                        additionalProperties: false
+                        required:
+                        - department_id
+                        - user_id
+                        - system_id
+                        - actor_user_id
+                        - actor_role
+                        - action
+                        - is_admin
+                        - created_at
+                        properties:
+                          department_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          user_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          system_id:
+                            type:
+                            - integer
+                            - 'null'
+                            format: int64
+                            minimum: 1
+                          actor_user_id:
+                            type:
+                            - integer
+                            - 'null'
+                            format: int64
+                            minimum: 1
+                          actor_role:
+                            type: string
+                            enum:
+                            - human
+                            - enterprise_integration_system
+                          action:
+                            type: string
+                            const: department_admin.changed
+                          is_admin:
+                            type: boolean
+                          created_at:
+                            type: integer
+                            format: int64
+                            description: UTC Unix 毫秒
+                  page_size:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                  has_more:
+                    type: boolean
+                  next_cursor:
+                    type:
+                    - string
+                    - 'null'
+        '400':
+          description: 非法或重复的查询参数，或游标绑定不匹配
+        '401':
+          description: 签名凭据无效或已过期
+        '403':
+          description: 系统域或组织绑定不允许
+        '404':
+          description: 此来源未映射指定部门
+        '429':
+          description: 请求超过限流
+        '503':
+          description: 依赖不可用
   /api/internal/v1/directory/departments:
     get:
       tags:
@@ -4854,6 +5018,28 @@ paths:
               - departments
               - persons
               properties:
+                department_admin_changes:
+                  type: array
+                  maxItems: 100
+                  description: 仅 ibs_ 集成系统可提交。省略或空数组不改变任命。目标必须为本来源已映射的同组织在职部门成员。任撤与目录同步同事务，不能覆盖本地或其他来源的任命。部门与人员外部 ID 组合必须唯一。
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - department_external_id
+                    - external_user_id
+                    - is_admin
+                    properties:
+                      department_external_id:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      external_user_id:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      is_admin:
+                        type: boolean
                 organization:
                   type: object
                   additionalProperties: false

@@ -79,7 +79,7 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
             item for item in self.requests
             if "/api/internal/v1/" in item.get("request", {}).get("url", {}).get("raw", "")
         ]
-        self.assertEqual(len(internal), 57, "56 INT operations + provisional GI-31")
+        self.assertEqual(len(internal), 59, "58 INT operations + provisional GI-31")
         missing = []
         for item in internal:
             scripts = [

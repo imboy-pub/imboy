@@ -23,6 +23,7 @@ init(Req0, State0) ->
             provision -> provision(Method, Req0, State);
             organizations -> source_page(organizations, Method, Req0, State);
             departments -> source_page(departments, Method, Req0, State);
+            department_admins -> source_page(department_admins, Method, Req0, State);
             persons -> source_page(persons, Method, Req0, State);
             _ -> Req0
         end,
@@ -36,9 +37,7 @@ source_page(Kind, <<"GET">>, Req, State) ->
     Result =
         case source_query(Req) of
             {ok, Query} ->
-                enterprise_directory_source_read_logic:page(
-                    maps:get(enterprise_internal, State, #{}), Kind, Query
-                );
+                source_page_data(Kind, maps:get(enterprise_internal, State, #{}), Query);
             Error ->
                 Error
         end,
@@ -60,6 +59,11 @@ source_page(Kind, <<"GET">>, Req, State) ->
     end;
 source_page(_, _, Req, _) ->
     cowboy_req:reply(405, #{<<"allow">> => <<"GET">>}, <<>>, Req).
+
+source_page_data(department_admins, Ctx, Query) ->
+    enterprise_department_admin_read_logic:page(Ctx, Query);
+source_page_data(Kind, Ctx, Query) ->
+    enterprise_directory_source_read_logic:page(Ctx, Kind, Query).
 
 source_query(Req) ->
     try cowboy_req:parse_qs(Req) of
