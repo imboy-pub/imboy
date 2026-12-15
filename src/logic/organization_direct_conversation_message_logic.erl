@@ -206,7 +206,7 @@ append_journal(MsgId, To, Auth, Conv, Peer, Context, Event, Mapping, Proof, Time
     Epoch = maps:get(cutover_epoch, Mapping),
     case msg_journal_writer:append_context_with_lease(Context, Epoch, Proof, Timeout) of
         {ok, Kind, Partition, JournalSeq} when Kind =:= new; Kind =:= duplicate ->
-            committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping);
+            committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context);
         {error, lease_fence_mismatch} = Mismatch ->
             organization_direct_conversation_lease_ds:clear(Auth, Conv, Peer),
             logger:warning("Organization direct append fence mismatch: ~p", [Mismatch]),
@@ -216,7 +216,7 @@ append_journal(MsgId, To, Auth, Conv, Peer, Context, Event, Mapping, Proof, Time
             unavailable(MsgId, To)
     end.
 
-committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context) ->
     case
         msg_journal_c2c_sequence:map(
             JournalSeq,
@@ -242,6 +242,16 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
                             <<"conv_start_seq">> => maps:get(conv_start_seq, Mapping)
                         },
                         _ = elib_async:async(fun() ->
+                            try
+                                push_notification_logic:maybe_push_for_c2c(
+                                    maps:get(from_id, Context),
+                                    maps:get(to_id, Context),
+                                    <<"organization_direct">>,
+                                    <<>>
+                                )
+                            catch
+                                _:_ -> ok
+                            end,
                             Result = msg_journal_c2c_delivery:after_append(
                                 {ok, new, Partition, JournalSeq}, Event, DeliveryMapping
                             ),

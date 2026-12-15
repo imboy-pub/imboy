@@ -7,9 +7,21 @@
 init(Req0, State) ->
     Req =
         case cowboy_req:method(Req0) of
-            <<"POST">> -> ensure(Req0, auth_ds:current_uid(State));
-            <<"GET">> -> list(Req0, auth_ds:current_uid(State));
-            _ -> cowboy_req:reply(405, #{<<"allow">> => <<"GET, POST">>}, Req0)
+            <<"POST">> ->
+                case maps:get(action, State, undefined) of
+                    read ->
+                        read(
+                            Req0,
+                            auth_ds:current_uid(State),
+                            auth_ds:current_did(State)
+                        );
+                    _ ->
+                        ensure(Req0, auth_ds:current_uid(State))
+                end;
+            <<"GET">> ->
+                list(Req0, auth_ds:current_uid(State));
+            _ ->
+                cowboy_req:reply(405, #{<<"allow">> => <<"GET, POST">>}, Req0)
         end,
     {ok, Req, State}.
 
@@ -34,6 +46,60 @@ list(Req, Actor) ->
         _ ->
             respond(Req, {error, 400, <<"invalid_request">>})
     end.
+
+read(Req, Actor, Did0) ->
+    Did =
+        case Did0 of
+            Bound when is_binary(Bound), byte_size(Bound) > 0 -> Bound;
+            _ -> cowboy_req:header(<<"did">>, Req, <<>>)
+        end,
+    Org = positive_id(cowboy_req:binding(organization_id, Req)),
+    Conv = positive_id(cowboy_req:binding(conversation_id, Req)),
+    Body = elib_param:post(Req),
+    MsgIds = body_msg_ids(Body),
+    case {Org, Conv, Actor, Did, MsgIds} of
+        {O, C, A, D, Ids} when
+            is_integer(O),
+            is_integer(C),
+            is_integer(A),
+            is_binary(D),
+            byte_size(D) > 0,
+            is_list(Ids),
+            Ids =/= []
+        ->
+            respond(Req, organization_direct_conversation_logic:mark_read(O, A, C, D, Ids));
+        _ ->
+            respond(Req, {error, 400, <<"invalid_request">>})
+    end.
+
+body_msg_ids(#{<<"msg_ids">> := Ids}) when is_list(Ids), length(Ids) =< 64, Ids =/= [] ->
+    case
+        lists:all(
+            fun(Id) ->
+                is_binary(Id) andalso byte_size(Id) > 0 andalso byte_size(Id) =< 80
+            end,
+            Ids
+        )
+    of
+        true -> lists:usort(Ids);
+        false -> invalid
+    end;
+body_msg_ids(_) ->
+    invalid.
+
+positive_id(Value) when is_binary(Value), byte_size(Value) > 0, byte_size(Value) =< 19 ->
+    case re:run(Value, <<"^[0-9]{1,19}$">>, [{capture, none}]) of
+        match ->
+            Id = binary_to_integer(Value),
+            case Id > 0 andalso Id =< 16#7fffffffffffffff of
+                true -> Id;
+                false -> invalid
+            end;
+        nomatch ->
+            invalid
+    end;
+positive_id(_) ->
+    invalid.
 
 %% @doc Non-negative integer query parameter. A malformed value is `invalid`.
 qs_int(Req, Key, Default) ->

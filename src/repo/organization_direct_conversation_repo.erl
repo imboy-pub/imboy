@@ -3,7 +3,7 @@
 
 -export([active_humans_tx/4, find_or_insert_tx/4, actor_eligible/2, list_for/4]).
 -export([pair_organization/3, shared_active_organization/2]).
--export([conversation_peer/3, history_page/5, search_page/6]).
+-export([conversation_peer/3, history_page/5, search_page/6, mark_read/8]).
 
 -spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, boolean()} | {error, term()}.
@@ -301,17 +301,110 @@ search_page(Conv, ConvKey, Keyword, SinceMs, Limit, Offset) when
 search_page(_, _, _, _, _, _) ->
     {error, invalid_request}.
 
+%% @doc Mark visible organization direct messages addressed to `Actor` as read.
+%% Every message id must belong to this conversation and be visible since the
+%% caller's visibility start. Read state is idempotent in msg_read.
+-spec mark_read(
+    pos_integer(),
+    binary(),
+    pos_integer(),
+    pos_integer(),
+    binary(),
+    [binary()],
+    integer() | unbounded,
+    binary()
+) -> {ok, [binary()]} | {error, invalid_read_target | term()}.
+mark_read(Conv, ConvKey, Actor, Peer, Did, MsgIds, SinceMs, ReadAtRfc) when
+    is_integer(Conv),
+    Conv > 0,
+    is_binary(ConvKey),
+    is_integer(Actor),
+    Actor > 0,
+    is_integer(Peer),
+    Peer > 0,
+    is_binary(Did),
+    byte_size(Did) > 0,
+    is_list(MsgIds),
+    MsgIds =/= []
+->
+    SinceParam =
+        case SinceMs of
+            unbounded -> null;
+            Ms when is_integer(Ms) -> Ms
+        end,
+    Unique = lists:usort(MsgIds),
+    elib_pg:with_tx(fun(Conn) ->
+        Sql =
+            <<
+                "SELECT msg_id, from_id FROM public.msg_store",
+                " WHERE chat_type='c2c' AND conversation_kind='organization_direct'",
+                " AND conversation_id=$1::bigint AND conv_key=$2 AND to_id=$3",
+                " AND msg_id = ANY($4::varchar[])",
+                " AND ($5::bigint IS NULL OR accepted_at >= to_timestamp($5::double precision/1000.0))",
+                " AND (expire_at IS NULL OR expire_at > NOW())"
+            >>,
+        case elib_pg:query(Conn, Sql, [Conv, ConvKey, Actor, Unique, SinceParam]) of
+            {ok, Rows} when length(Rows) =:= length(Unique) ->
+                SamePeer =
+                    lists:all(
+                        fun(Row) -> maps:get(<<"from_id">>, Row, null) =:= Peer end,
+                        Rows
+                    ),
+                case SamePeer of
+                    true ->
+                        case
+                            msg_read_repo:save_read_batch_tx(
+                                Conn, Unique, Peer, Actor, Did, ReadAtRfc
+                            )
+                        of
+                            ok ->
+                                {ok, Unique};
+                            {error, _} = Error ->
+                                Error
+                        end;
+                    false ->
+                        {error, invalid_read_target}
+                end;
+            {ok, _} ->
+                {error, invalid_read_target};
+            {error, _} = Error ->
+                Error
+        end
+    end);
+mark_read(_, _, _, _, _, _, _, _) ->
+    {error, invalid_read_target}.
+
 %% @doc Newest first, keyset paged by conversation id. `Before` 0 starts the list.
+%% Includes the caller's unread count per conversation (per-user read state).
 -spec list_for(pos_integer(), pos_integer(), non_neg_integer(), pos_integer()) ->
     {ok, [map()]} | {error, term()}.
 list_for(Org, User, Before, Limit) ->
     Sql =
         <<
             "SELECT c.id, c.organization_id, p.id AS peer_user_id,",
-            " p.nickname AS peer_nickname, p.avatar AS peer_avatar",
+            " p.nickname AS peer_nickname, p.avatar AS peer_avatar,",
+            " COALESCE((SELECT count(*) FROM (",
+            " SELECT m.msg_id FROM public.msg_store m",
+            " WHERE m.chat_type='c2c' AND m.conversation_kind='organization_direct'",
+            " AND m.conversation_id=c.id AND m.to_id=$2",
+            " AND (m.expire_at IS NULL OR m.expire_at > NOW())",
+            " AND v.visible_since IS NOT NULL AND m.accepted_at >= v.visible_since",
+            " AND NOT EXISTS (SELECT 1 FROM public.msg_read r",
+            " WHERE r.msg_id=m.msg_id AND r.to_uid=$2)",
+            " UNION",
+            " SELECT m.msg_id FROM public.msg_c2c m",
+            " WHERE m.conversation_kind='organization_direct'",
+            " AND m.conversation_id=c.id AND m.to_id=$2",
+            " AND (m.expire_at IS NULL OR m.expire_at > NOW())",
+            " AND v.visible_since IS NOT NULL AND m.accepted_at >= v.visible_since",
+            " AND NOT EXISTS (SELECT 1 FROM public.msg_read r",
+            " WHERE r.msg_id=m.msg_id AND r.to_uid=$2)",
+            " ) u),0)::bigint AS unread_count",
             " FROM public.organization_direct_conversation c",
             " JOIN public.\"user\" p ON p.id=CASE WHEN c.user_id_low=$2",
             " THEN c.user_id_high ELSE c.user_id_low END",
+            " LEFT JOIN public.organization_direct_conversation_visibility v",
+            " ON v.organization_id=c.organization_id AND v.user_id=$2",
             " WHERE c.organization_id=$1 AND $2 IN (c.user_id_low,c.user_id_high)",
             " AND ($3::bigint=0 OR c.id<$3::bigint) ORDER BY c.id DESC LIMIT $4::int"
         >>,
