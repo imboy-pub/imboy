@@ -372,49 +372,18 @@ do_archive(Conn, Group, Gid) ->
     {ok, map()} | {error, {binary(), term()}}.
 set_member_roles_tx(Conn, Ctx, GroupId, Roles) ->
     OrgId = maps:get(organization_id, Ctx),
-    %% BE06 FP-06-5：成员解析按来源作用域（ibs_ 分支见 resolve_all_mapped/4，
-    %% INT-20 ibs_ 核对行 DEFERRED-BE05）。
+    %% BE06 FP-06-5：成员解析按来源作用域（ibs_ 分支见 resolve_all_mapped/4）。
     Scope = enterprise_source_scope:from_context(Ctx),
     case parse_roles_input(Roles) of
         {ok, Wanted} ->
             case locate_group(Conn, OrgId, GroupId) of
                 {ok, Group} ->
                     Gid = maps:get(<<"id">>, Group),
-                    OwnerUid = maps:get(<<"owner_uid">>, Group),
-                    case resolve_all_mapped(Conn, OrgId, Scope, [E || {E, _} <- Wanted]) of
-                        {ok, ExtToUid} ->
-                            case check_role_targets(Conn, Gid, OwnerUid, Wanted, ExtToUid) of
-                                ok ->
-                                    %% INT-BE-03 冻结政策 INT-20=REQUIRED_AUDIT。
-                                    case apply_roles(Conn, Gid, Wanted, ExtToUid) of
-                                        {ok, Ok} ->
-                                            case
-                                                audit_mutation(
-                                                    Conn,
-                                                    Ctx,
-                                                    <<"group.member_roles.set">>,
-                                                    Gid,
-                                                    #{
-                                                        <<"updated">> =>
-                                                            maps:get(<<"updated">>, Ok, 0),
-                                                        <<"unchanged">> =>
-                                                            maps:get(<<"unchanged">>, Ok, 0)
-                                                    }
-                                                )
-                                            of
-                                                ok ->
-                                                    {ok, Ok};
-                                                {error, Reason} ->
-                                                    {error, {<<"internal_error">>, {audit, Reason}}}
-                                            end;
-                                        {error, _} = Err ->
-                                            Err
-                                    end;
-                                {error, _} = Err ->
-                                    Err
-                            end;
-                        {error, _} = Err ->
-                            Err
+                    %% T04：ibs_ 来源管理权收紧（creator|manage active 现查；
+                    %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
+                    case assert_source_manage_tx(Conn, OrgId, Gid, Scope) of
+                        ok -> set_member_roles_checked(Conn, Ctx, Scope, Group, Gid, Wanted);
+                        {error, _} = Err -> Err
                     end;
                 {error, _} = Err ->
                     Err
@@ -704,26 +673,79 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
                     [{maps:get(M, ExtToUid), 1} || M <- Members, M =/= OwnerExt],
             case activate_one_by_one(Conn, Gid, UidRoles, ok) of
                 ok ->
-                    %% Application membership（FULL-02）：建群同事务登记归属行
-                    %% （哪份 Application 在哪个 Org/Workspace 建立该企业群）。
-                    %% 归属行禁止物理删除、归档单向（migration 00000140 触发器）。
-                    case register_origin_tx(Conn, Gid, OrgId, Scope, WsId) of
-                        {ok, _} ->
-                            {ok, #{
-                                <<"group_id">> => Gid,
-                                <<"workspace_id">> => WsId,
-                                <<"owner_user_id">> => OwnerUid,
-                                <<"member_count">> => length(UidRoles),
-                                <<"origin_application_id">> => origin_app_id(Scope)
-                            }};
-                        {error, Reason} ->
-                            {error, {<<"internal_error">>, {group_origin, Reason}}}
-                    end;
+                    register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles);
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
         {error, Reason} ->
             {error, {<<"internal_error">>, Reason}}
+    end.
+
+%% T04（D-T04-1）：建群同事务登记来源归属并组装响应。
+%%   * Application membership（FULL-02，逐字不变）：App 来源登记 origin 行
+%%     （migration 00000140 触发器：行禁止物理删除、归档单向）；ibs_ 来源无
+%%     origin 行（no_origin_row，既有语义）。
+%%   * 来源 creator 授权行：仅 ibs_ 分支同事务写 enterprise_group_source_grant
+%%     creator 行（source_kind=integration_system，migration 00000380）——
+%%     INT-05/06/20 管理、T06 读面与 INT-26 系统行集的判定基础；App 分支
+%%     **不写镜像行**（origin 表已承载 App 归属，App 建群路径逐字不变）。
+%%   * 响应：App 既有键不变（origin_application_id=AppId）；ibs_ 分支追加
+%%     origin_source（kind/id），origin_application_id=null 既有键保留
+%%    （合同样例 ibs_int04_create_ok wire）。
+-spec register_source_and_reply(
+    any(),
+    pos_integer(),
+    integer(),
+    integer() | {binary(), integer()},
+    integer(),
+    integer(),
+    [{integer(), integer()}]
+) ->
+    {ok, map()} | {error, {binary(), term()}}.
+register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
+    case register_origin_tx(Conn, Gid, OrgId, Scope, WsId) of
+        {ok, _} ->
+            case register_source_creator_tx(Conn, Gid, OrgId, Scope, WsId) of
+                {ok, Extra} ->
+                    {ok,
+                        maps:merge(
+                            #{
+                                <<"group_id">> => Gid,
+                                <<"workspace_id">> => WsId,
+                                <<"owner_user_id">> => OwnerUid,
+                                <<"member_count">> => length(UidRoles),
+                                <<"origin_application_id">> => origin_app_id(Scope)
+                            },
+                            Extra
+                        )};
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, {group_source_grant, Reason}}}
+            end;
+        {error, Reason} ->
+            {error, {<<"internal_error">>, {group_origin, Reason}}}
+    end.
+
+%% App 域：不写 grant 行、响应无 origin_source 键（D-T04-1：App 建群路径
+%% 逐字不变，不写镜像行）。ibs_ 域：同事务写 creator 行并回 origin_source。
+-spec register_source_creator_tx(
+    any(), pos_integer(), integer(), integer() | {binary(), integer()}, integer()
+) ->
+    {ok, map()} | {error, term()}.
+register_source_creator_tx(_Conn, _Gid, _OrgId, AppId, _WsId) when is_integer(AppId) ->
+    {ok, #{}};
+register_source_creator_tx(Conn, Gid, OrgId, {<<"integration_system">>, SystemId}, WsId) ->
+    case
+        enterprise_group_source_grant_repo:register_creator_tx(
+            Conn, Gid, OrgId, WsId, <<"integration_system">>, SystemId
+        )
+    of
+        {ok, _} ->
+            {ok, #{
+                <<"origin_source">> =>
+                    #{<<"kind">> => <<"integration_system">>, <<"id">> => SystemId}
+            }};
+        {error, Reason} ->
+            {error, Reason}
     end.
 
 %% BE06 FP-06-5：App 归属行仅 App 来源登记（insert_tx 仅 App 分支调用，禁止
@@ -769,16 +791,96 @@ activate_one_by_one(Conn, Gid, [{Uid, Role} | Rest], ok) ->
     {ok, map()} | {error, {binary(), term()}}.
 mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
     OrgId = maps:get(organization_id, Ctx),
-    %% BE06 FP-06-5：成员解析按来源作用域（INT-05/06 ibs_ 核对行
-    %% DEFERRED-BE05，见 resolve_all_mapped/4）。
+    %% BE06 FP-06-5：成员解析按来源作用域（见 resolve_all_mapped/4）。
     Scope = enterprise_source_scope:from_context(Ctx),
     case locate_group(Conn, OrgId, GroupId) of
         {ok, Group} ->
-            case parse_member_list(ExternalIds) of
-                {ok, Members} ->
-                    mutate_checked(Conn, OrgId, Scope, Group, lists:usort(Members), Op);
-                {error, Detail} ->
-                    {error, {<<"invalid_request">>, Detail}}
+            %% T04：ibs_ 来源管理权收紧（creator|manage active 现查；
+            %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
+            case assert_source_manage_tx(Conn, OrgId, maps:get(<<"id">>, Group), Scope) of
+                ok ->
+                    case parse_member_list(ExternalIds) of
+                        {ok, Members} ->
+                            mutate_checked(Conn, OrgId, Scope, Group, lists:usort(Members), Op);
+                        {error, Detail} ->
+                            {error, {<<"invalid_request">>, Detail}}
+                    end;
+                {error, _} = Err ->
+                    Err
+            end;
+        {error, _} = Err ->
+            Err
+    end.
+
+%% T04（D-T04-1）：来源管理权断言**只针对 integration_system（ibs_）域**——
+%% enterprise_group_source_grant 现查 creator|manage 且 status='active'
+%%（撤权即时生效，无缓存）；无权 → resource_not_found/group_not_found
+%%（与不存在同响应，不泄露存在性，AC-I3-2）。application（ib_int_）域
+%% 行为保持现状（org+workspace 边界即管理边界，不加断言）。
+-spec assert_source_manage_tx(
+    any(), integer(), pos_integer(), integer() | {binary(), pos_integer()}
+) ->
+    ok | {error, {binary(), term()}}.
+assert_source_manage_tx(_Conn, _OrgId, _Gid, AppId) when is_integer(AppId) ->
+    ok;
+assert_source_manage_tx(Conn, OrgId, Gid, {<<"integration_system">>, SystemId}) ->
+    case
+        enterprise_group_source_grant_repo:can_manage_tx(
+            Conn, Gid, OrgId, <<"integration_system">>, SystemId
+        )
+    of
+        {ok, true} ->
+            ok;
+        {ok, false} ->
+            {error, {<<"resource_not_found">>, group_not_found}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end.
+
+%% INT-20 断言后段（原 set_member_roles_tx locate 后逻辑，语义逐字迁移）。
+-spec set_member_roles_checked(
+    any(),
+    map(),
+    integer() | {binary(), integer()},
+    map(),
+    pos_integer(),
+    [{binary(), integer()}]
+) ->
+    {ok, map()} | {error, {binary(), term()}}.
+set_member_roles_checked(Conn, Ctx, Scope, Group, Gid, Wanted) ->
+    OrgId = maps:get(organization_id, Ctx),
+    OwnerUid = maps:get(<<"owner_uid">>, Group),
+    case resolve_all_mapped(Conn, OrgId, Scope, [E || {E, _} <- Wanted]) of
+        {ok, ExtToUid} ->
+            case check_role_targets(Conn, Gid, OwnerUid, Wanted, ExtToUid) of
+                ok ->
+                    %% INT-BE-03 冻结政策 INT-20=REQUIRED_AUDIT。
+                    case apply_roles(Conn, Gid, Wanted, ExtToUid) of
+                        {ok, Ok} ->
+                            case
+                                audit_mutation(
+                                    Conn,
+                                    Ctx,
+                                    <<"group.member_roles.set">>,
+                                    Gid,
+                                    #{
+                                        <<"updated">> =>
+                                            maps:get(<<"updated">>, Ok, 0),
+                                        <<"unchanged">> =>
+                                            maps:get(<<"unchanged">>, Ok, 0)
+                                    }
+                                )
+                            of
+                                ok ->
+                                    {ok, Ok};
+                                {error, Reason} ->
+                                    {error, {<<"internal_error">>, {audit, Reason}}}
+                            end;
+                        {error, _} = Err ->
+                            Err
+                    end;
+                {error, _} = Err ->
+                    Err
             end;
         {error, _} = Err ->
             Err
