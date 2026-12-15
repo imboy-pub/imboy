@@ -693,15 +693,31 @@ done < include/deps.mk
         self.assertEqual(self.makes(), 2)
         self.assertEqual(self.head("alpha"), self.new["alpha"])
 
-    def test_persistent_fetch_failure_fails_loudly(self):
+    def test_persistent_fetch_failure_fails_loudly_and_stays_pending(self):
         self.stale_alpha()
         result = self.run_sync(fail_first=99)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("PIN_SYNC=FETCH_FAILED attempts=5 stale=[none]", result.stderr)
+        self.assertIn("PIN_SYNC=FETCH_FAILED attempts=5 stale=[none] pending=[alpha]", result.stderr)
         self.assertIn("simulated timeout", result.stderr)
         self.assertEqual(self.makes(), 5)
-        # 没拉到位的目录不留在 deps/ 里冒充依赖。
+        # 没拉到位的目录不留在 deps/ 里冒充依赖；也不因为「目录不存在」就报一致。
         self.assertFalse((self.root / "deps/alpha").exists())
+        result = self.run_sync("--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PIN_SYNC=DRIFT checked=1 stale=[none] pending=[alpha]", result.stderr)
+
+    def test_rerun_resumes_the_pending_fetch(self):
+        self.stale_alpha()
+        self.assertEqual(self.run_sync(fail_first=99).returncode, 1)
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=REFETCH checked=1 ok=0 refetch=[alpha]", result.stdout)
+        self.assertIn("PIN_SYNC=FETCHED attempts=1", result.stdout)
+        self.assertEqual(self.head("alpha"), self.new["alpha"])
+        self.assertFalse((self.root / ".erlang.mk/pin-sync.pending").exists())
+        result = self.run_sync("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PIN_SYNC=OK checked=1", result.stdout)
 
     def test_only_exact_git_pins_are_managed(self):
         url, old = self.remote("alpha")

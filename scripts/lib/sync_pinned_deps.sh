@@ -11,10 +11,12 @@
 # 做法：逐个核对 include/deps.mk 里已存在于 deps/ 的 git 依赖。
 #   - 不访问网络即可判定：40 位 SHA pin 直接比对；tag pin 在检出内解析成提交再比对；
 #     分支 pin（master/main）取检出内的远端分支。旧检出里解析不出 pin 同样算不一致。
-#   - 不一致的目录连同 .erlang.mk/dep_built/<name> 戳一起删除，再 make fetch-deps
-#     按 pin 重新拉取（随后的 make rel 会重编）。拉取最多 5 次：服务器直连依赖源
-#     间歇超时，没拉到位的下次再拉，已到位的不动。
-#   - --check 只报告不删除、不拉取，仍有不一致即退出 1（构建后复核用）。
+#   - 不一致的目录连同 .erlang.mk/dep_built/<name> 戳一起删除，再把名单记到
+#     .erlang.mk/pin-sync.pending，然后 make fetch-deps 按 pin 重新拉取（随后的
+#     make rel 会重编）。全部到位才抹掉名单：拉取中途失败后重跑本脚本会接着补拉
+#     名单里的依赖，不会因为「目录不存在」而误报一致。
+#   - 拉取最多 5 次：服务器直连依赖源间歇超时，没拉到位的下次再拉。
+#   - --check 只报告不删除、不拉取，仍有不一致或待补拉即退出 1（构建后复核用）。
 # 不处理 hex 依赖（deps/<name> 里没有可比对的版本信息）与 ln 依赖。
 # 用法: sync_pinned_deps.sh [--check]
 #   构建变量（如 IMBOYENV=pro）原样传给内部的 make fetch-deps。
@@ -29,8 +31,31 @@ check=0
 
 # 只认恰好「git <url> <ver>」三段；其它形状不猜，绝不因解析不了而删除。
 dep_re='^dep_([A-Za-z0-9_]+) = git ([^ ]+) ([^ ]+)$'
-ok=0
-stale=()
+pending_file=".erlang.mk/pin-sync.pending"
+names=()
+pins=()
+
+parse_pins() {
+  local line
+  names=()
+  pins=()
+  while IFS= read -r line; do
+    [[ "$line" =~ $dep_re ]] || continue
+    names+=("${BASH_REMATCH[1]}")
+    pins+=("${BASH_REMATCH[3]}")
+  done < include/deps.mk
+}
+
+pin_of() {
+  local i
+  for i in "${!names[@]}"; do
+    if [ "${names[$i]}" = "$1" ]; then
+      printf '%s\n' "${pins[$i]}"
+      return 0
+    fi
+  done
+  return 1
+}
 
 # 把 pin 解析成提交：SHA 原样返回，其余在检出内解析。
 resolve_pin() {
@@ -44,28 +69,36 @@ resolve_pin() {
     || return 1
 }
 
-# 一致的个数写入 ok，不一致的依赖名写入 stale。
+# 依赖 $1（pin 为 $2）的目录存在且 HEAD 就是 pin。
+at_pin() {
+  local dir="deps/$1" head
+  [ -e "$dir/.git" ] || return 1
+  head="$(git -C "$dir" rev-parse HEAD 2>/dev/null)" || return 1
+  [ "$head" = "$(resolve_pin "$dir" "$2")" ]
+}
+
+# 一致的个数写入 ok；目录存在但不一致的写入 stale；上次没拉完的写入 pending。
 find_stale() {
-  local line name ver dir head pin
+  local i name
   ok=0
   stale=()
-  while IFS= read -r line; do
-    [[ "$line" =~ $dep_re ]] || continue
-    name="${BASH_REMATCH[1]}"
-    ver="${BASH_REMATCH[3]}"
-    dir="deps/$name"
-    [ -e "$dir" ] || continue
-    if [ ! -e "$dir/.git" ]; then
-      stale+=("$name")
-      continue
-    fi
-    head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || printf unknown)"
-    if pin="$(resolve_pin "$dir" "$ver")" && [ "$head" = "$pin" ]; then
+  pending=()
+  for i in "${!names[@]}"; do
+    name="${names[$i]}"
+    [ -e "deps/$name" ] || continue
+    if at_pin "$name" "${pins[$i]}"; then
       ok=$((ok + 1))
     else
       stale+=("$name")
     fi
-  done < include/deps.mk
+  done
+  [ -f "$pending_file" ] || return 0
+  while IFS= read -r name; do
+    [[ "$name" =~ ^[A-Za-z0-9_]+$ ]] && pin_of "$name" >/dev/null || continue
+    at_pin "$name" "$(pin_of "$name")" && continue
+    case " ${stale[*]-} " in *" $name "*) continue ;; esac
+    pending+=("$name")
+  done < "$pending_file"
 }
 
 remove_stale() {
@@ -76,26 +109,38 @@ remove_stale() {
   done
 }
 
+parse_pins
 find_stale
-if [ "${#stale[@]}" -eq 0 ]; then
+if [ "${#stale[@]}" -eq 0 ] && [ "${#pending[@]}" -eq 0 ]; then
   echo "PIN_SYNC=OK checked=$ok"
   exit 0
 fi
-names="${stale[*]}"
+detail="stale=[${stale[*]:-none}]"
+[ "${#pending[@]}" -eq 0 ] || detail="$detail pending=[${pending[*]}]"
 if [ "$check" -eq 1 ]; then
-  echo "PIN_SYNC=DRIFT checked=$((ok + ${#stale[@]})) stale=[$names]" >&2
-  echo "  依赖检出与 include/deps.mk 的 pin 不一致：在仓库根目录执行 bash scripts/lib/sync_pinned_deps.sh 后重新构建" >&2
+  echo "PIN_SYNC=DRIFT checked=$((ok + ${#stale[@]} + ${#pending[@]})) $detail" >&2
+  echo "  依赖检出与 include/deps.mk 的 pin 不一致或尚未拉回：在仓库根目录执行 bash scripts/lib/sync_pinned_deps.sh" >&2
   exit 1
 fi
 remove_stale
-echo "PIN_SYNC=REFETCH checked=$((ok + ${#stale[@]})) ok=$ok refetch=[$names]"
-echo "  已移除与 pin 不一致的依赖检出，按 include/deps.mk 重新拉取"
+want=()
+[ "${#pending[@]}" -eq 0 ] || want+=("${pending[@]}")
+[ "${#stale[@]}" -eq 0 ] || want+=("${stale[@]}")
+mkdir -p .erlang.mk
+printf '%s\n' "${want[@]}" > "$pending_file"
+echo "PIN_SYNC=REFETCH checked=$((ok + ${#want[@]})) ok=$ok refetch=[${want[*]}]"
+echo "  与 pin 不一致的依赖检出已移除，按 include/deps.mk 重新拉取"
 
 attempt=1
 while :; do
   if fetch_out="$("${MAKE:-make}" fetch-deps 2>&1)"; then fetch_rc=0; else fetch_rc=$?; fi
   find_stale
-  if [ "$fetch_rc" -eq 0 ] && [ "${#stale[@]}" -eq 0 ]; then
+  remaining=()
+  for name in "${want[@]}"; do
+    at_pin "$name" "$(pin_of "$name")" || remaining+=("$name")
+  done
+  if [ "$fetch_rc" -eq 0 ] && [ "${#stale[@]}" -eq 0 ] && [ "${#remaining[@]}" -eq 0 ]; then
+    rm -f -- "$pending_file"
     echo "PIN_SYNC=FETCHED attempts=$attempt"
     exit 0
   fi
@@ -105,7 +150,7 @@ while :; do
   attempt=$((attempt + 1))
   sleep 15
 done
-echo "PIN_SYNC=FETCH_FAILED attempts=$attempt stale=[${stale[*]:-none}]" >&2
-echo "  依赖拉取未完成（服务器访问依赖源超时？）：稍后在仓库根目录重跑本脚本" >&2
+echo "PIN_SYNC=FETCH_FAILED attempts=$attempt stale=[${stale[*]:-none}] pending=[${remaining[*]:-none}]" >&2
+echo "  依赖拉取未完成（服务器访问依赖源超时？）：稍后在仓库根目录重跑本脚本接着补拉" >&2
 printf '%s\n' "$fetch_out" | tail -n 15 >&2
 exit 1

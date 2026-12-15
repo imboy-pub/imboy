@@ -347,12 +347,13 @@ escript scripts/release/validate_boot_config.escript --journal-data-dir /var/lib
 
 ```
 PIN_SYNC=REFETCH checked=32 ok=15 refetch=[ranch cowlib cowboy ...]
-PIN_SYNC=FETCH_FAILED attempts=5 stale=[cowboy]
+PIN_SYNC=FETCH_FAILED attempts=5 stale=[none] pending=[cowboy]
 ```
 
 服务器 `deps/` 里有依赖停在旧版本，发布把它们按 `include/deps.mk` 的 pin 重新拉取，
 但服务器访问依赖源（GitHub）间歇超时，5 次仍没拉完。未启停任何节点，稍后重跑发布即可，
-已到位的依赖不再重拉。只核对不拉取：
+已到位的依赖不再重拉。没拉完的名单记在 `.erlang.mk/pin-sync.pending`：这期间
+`--check` 一直报 `pending=[...]`，直到名单里的依赖全部回到 pin 才清除。只核对不拉取：
 
 ```bash
 cd <服务器项目目录> && bash scripts/lib/sync_pinned_deps.sh --check   # 全部在 pin 时输出 PIN_SYNC=OK
