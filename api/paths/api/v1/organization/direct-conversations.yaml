@@ -1,0 +1,54 @@
+post:
+  tags: [organization]
+  operationId: organizationDirectConversationEnsure
+  summary: 创建或获取企业单聊会话 / Create or return an organization direct conversation
+  description: |
+    同一有效组织中的两名有效 Human 成员可以发起企业单聊。换向或重复提交返回同一个会话。工作区或好友关系不影响组织成员资格。
+    Two active Human members of the active organization may start a direct conversation.
+    Retries and reverse-direction requests return the same conversation.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [peer_user_id]
+          properties:
+            peer_user_id:
+              type: integer
+              format: int64
+              minimum: 1
+              description: 目标成员用户 ID / Peer member user ID
+  responses:
+    '200':
+      description: 会话标识及当前用户所见的另一方 / Conversation ID and the caller's peer
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [id, organization_id, peer_user_id]
+                  properties:
+                    id: { type: integer, format: int64, minimum: 1 }
+                    organization_id: { type: integer, format: int64, minimum: 1 }
+                    peer_user_id: { type: integer, format: int64, minimum: 1 }
+    '400':
+      description: 标识无效或发送者与目标为同一人 / Invalid ID or self conversation
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 组织或参与者不满足资格 / Organization or participant ineligible
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储暂不可用 / Conversation storage unavailable

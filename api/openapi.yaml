@@ -99,6 +99,8 @@ paths:
     $ref: './paths/api/v1/organization/mine.yaml'
   /api/v1/organizations/{organization_id}:
     $ref: './paths/api/v1/organization/detail.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations:
+    $ref: './paths/api/v1/organization/direct-conversations.yaml'
   /api/v1/organizations/{organization_id}/members:
     $ref: './paths/api/v1/organization/members.yaml'
   /api/v1/organizations/{organization_id}/members/transfer_owner:
