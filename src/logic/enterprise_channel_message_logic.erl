@@ -77,7 +77,7 @@ prepare_channel_tx(Conn, Ctx, ChannelId, Input) when
         {ok, SenderKind, SenderUid, Extra} ->
             case channel_repo:internal_find_tx(Conn, OrgId, ChannelId) of
                 {ok, #{<<"workspace_id">> := Workspace}} ->
-                    case sender_channel_authorized(Conn, SenderKind, SenderUid, ChannelId) of
+                    case sender_channel_authorized(Conn, Ctx, SenderKind, SenderUid, ChannelId) of
                         ok ->
                             case
                                 prepare_channel_payload(
@@ -120,14 +120,18 @@ prepare_channel_payload(Conn, Ctx, Input, SenderKind, SenderUid, ChannelId, Extr
 %%% sender 订阅边界
 %%%===================================================================
 
-sender_channel_authorized(_Conn, <<"application">>, _SenderUid, _ChannelId) ->
+sender_channel_authorized(_Conn, _Ctx, <<"application">>, _SenderUid, _ChannelId) ->
     ok;
-%% BE08：system 态频道目标 fail-closed 拒绝（BE08-OPEN-2 白名单空=拒缺省，
-%% 与 sender_group_authorized 同判同码——配置面 INT01 开放点，详见
-%% enterprise_message_logic 同名注记）。
-sender_channel_authorized(_Conn, <<"system">>, _SenderUid, _ChannelId) ->
-    {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
-sender_channel_authorized(Conn, <<"human">>, SenderUid, ChannelId) ->
+sender_channel_authorized(Conn, Ctx, <<"system">>, _SenderUid, ChannelId) ->
+    case enterprise_announcement_send_scope:authorize_tx(Conn, Ctx, channel, ChannelId) of
+        ok ->
+            ok;
+        {error, denied} ->
+            {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end;
+sender_channel_authorized(Conn, _Ctx, <<"human">>, SenderUid, ChannelId) ->
     %% 事务连接上读（与业务写同一快照；SQL 口径同
     %% channel_subscription_repo:subscription_status/2，status=1 active）。
     Sql =

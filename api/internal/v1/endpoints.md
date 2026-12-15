@@ -145,6 +145,8 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 `resource_not_found`。`application` 使用本应用有效 principal，无订阅要求；
 `human` 的 `sender_user_id` 必须是本来源有效映射的 **OA 外部标识字符串**，
 映射用户须为有效 Human/企业成员且具有该频道 `status=1` 的订阅。
+`system` 要求当前组织有效绑定和明确的频道授权，且不会触发群聊推送。
+INT-10/50 的系统链接卡片接受带主机且无用户信息的 HTTP/HTTPS OA 链接。
 `as_user_id`、`actor_user_id` 出现即 400，即使值为 null。
 
 | msg_type | 必填字段 | 可选字段及校验 |
