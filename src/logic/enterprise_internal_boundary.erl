@@ -193,6 +193,8 @@ spec(<<"INT-57">>) ->
     {ok, #{kind => none}};
 spec(<<"INT-64">>) ->
     {ok, #{kind => none}};
+spec(<<"INT-65">>) ->
+    {ok, #{kind => workspace}};
 spec(_RouteId) ->
     error.
 
@@ -296,7 +298,8 @@ candidate_ids() ->
                 <<"INT-55">>,
                 <<"INT-56">>,
                 <<"INT-57">>,
-                <<"INT-64">>
+                <<"INT-64">>,
+                <<"INT-65">>
             ]
     ].
 

@@ -601,6 +601,16 @@ routes:
     sender_mode: none
     resource_constraints: active organization binding and department mapped by this system
 
+  - id: INT-65
+    method: POST
+    path: /api/internal/v1/workspaces/{workspace_id}/members/governance
+    resource: workspace membership governance
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    resource_constraints: active bound organization and workspace; target must be locally mapped by the source and remain an active organization member; primary workspace Owner cannot be modified
+
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,
   resource_not_found, identity_not_mapped,

@@ -643,6 +643,16 @@ routes() ->
             idempotency => not_required,
             sender_mode => none,
             org_policy => binding
+        },
+        #{
+            id => <<"INT-65">>,
+            domain => integration_system,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/workspaces/{workspace_id}/members/governance">>,
+            rate_bucket => internal_write,
+            idempotency => required,
+            sender_mode => none,
+            org_policy => binding
         }
     ].
 

@@ -44,6 +44,15 @@
 policies() ->
     [
         #{
+            id => <<"INT-65">>,
+            method => <<"POST">>,
+            path => <<"/api/internal/v1/workspaces/{workspace_id}/members/governance">>,
+            verdict => required_audit,
+            audit_action => <<"workspace.member.governed">>,
+            audit_resource_type => <<"workspace">>,
+            reason => <<"Workspace membership actions change access to organization resources">>
+        },
+        #{
             id => <<"INT-49">>,
             method => <<"PATCH">>,
             path => <<"/api/internal/v1/directory/memberships">>,

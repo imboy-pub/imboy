@@ -228,6 +228,9 @@ INT-23 分页为 CURSOR-V2 签名游标（`cursor` / `page_size`，缺省 20 上
 | INT-37 | `POST /api/internal/v1/workspaces` | write | K |
 | INT-38 | `PATCH /api/internal/v1/workspaces/{workspace_id}` | write | K |
 | INT-39 | `DELETE /api/internal/v1/workspaces/{workspace_id}` | write | K |
+| INT-65 | `POST /api/internal/v1/workspaces/{workspace_id}/members/governance` | write | K |
+
+INT-65 仅接受绑定当前组织的 `ibs_` 签名。请求包含 `action` 与来源人员标识 `external_user_id`。支持纳入、暂停、移出和显式恢复，禁止修改工作区主 Owner。暂停和移出撤销工作区访问。显式恢复重验组织资格，只恢复工作区成员关系。
 
 
 ## 企业频道写管理（INT-40..42）
