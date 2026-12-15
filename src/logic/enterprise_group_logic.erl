@@ -21,6 +21,8 @@
 %       - resource_not_found       workspace 或 group 不存在 / 跨 Org /
 %                                  archived workspace / 个人群（不泄露存在性）
 %       - identity_not_mapped      external 未映射（Detail 列出全部缺失项）
+%   * 入参解析/校验（创建/更新/角色/成员列表）是不触库的纯函数，放在
+%     enterprise_group_input（文件行数棘轮迁出；稳定码逐字不变）。
 %%%
 
 -export([
@@ -35,16 +37,6 @@
     list_groups_tx/3,
     list_members_tx/4
 ]).
-
--define(MAX_TITLE_LEN, 200).
--define(MAX_INTRODUCTION_LEN, 2000).
--define(MAX_MEMBERS, 200).
-
-%% OA 可分配的角色集合（migration 00000001 group_member.role 注释：
-%%   0 未定义 1 普通成员 2 嘉宾 3 管理员 4 群主 5 副群主）。
-%% 4（群主）**不开放给 OA**——群主转让走人类/管理端流程；
-%% 0（未定义）不是有效角色。显式枚举即白名单（表外值一律 invalid_request）。
--define(ASSIGNABLE_ROLES, [1, 2, 3, 5]).
 
 %% 群详情面成员列表硬上限（与 repo ?DETAIL_MEMBER_LIMIT 同源；超过即拒）。
 -define(MAX_DETAIL_MEMBERS, 200).
@@ -69,7 +61,7 @@ create_group_tx(Conn, Ctx, Input) when is_map(Input) ->
     %% Scope = integer(AppId) | {<<"integration_system">>, SystemId}；
     %% 系统来源不建 App 归属行（origin 留 NULL + 审计 detail 记 source 双键）。
     Scope = enterprise_source_scope:from_context(Ctx),
-    case parse_create_input(Input) of
+    case enterprise_group_input:parse_create_input(Input) of
         {ok, Creator} ->
             %% INT-BE-03 冻结政策 INT-04=REQUIRED_AUDIT：建群审计与业务写同事务。
             case create_in_workspace(Conn, OrgId, Scope, Creator) of
@@ -251,7 +243,7 @@ group_detail_checked(Conn, Ctx, Scope, Group) ->
     {ok, map()} | {error, {binary(), term()}}.
 update_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input) ->
     OrgId = maps:get(organization_id, Ctx),
-    case parse_update_input(Input) of
+    case enterprise_group_input:parse_update_input(Input) of
         {ok, Title, Intro} ->
             case locate_group(Conn, OrgId, GroupId) of
                 {ok, Group} ->
@@ -389,7 +381,7 @@ set_member_roles_tx(Conn, Ctx, GroupId, Roles) ->
     OrgId = maps:get(organization_id, Ctx),
     %% BE06 FP-06-5：成员解析按来源作用域（ibs_ 分支见 resolve_all_mapped/4）。
     Scope = enterprise_source_scope:from_context(Ctx),
-    case parse_roles_input(Roles) of
+    case enterprise_group_input:parse_roles_input(Roles) of
         {ok, Wanted} ->
             case locate_group(Conn, OrgId, GroupId) of
                 {ok, Group} ->
@@ -463,70 +455,11 @@ own_origin(Conn, Gid, OrgId, AppId) when is_integer(AppId) ->
             {error, {<<"internal_error">>, Reason}}
     end.
 
--spec parse_update_input(map()) ->
-    {ok, undefined | binary(), undefined | binary()} | {error, term()}.
-parse_update_input(Input) ->
-    Title = maps:get(title, Input, undefined),
-    Intro = maps:get(introduction, Input, undefined),
-    case {Title, Intro} of
-        {undefined, undefined} ->
-            {error, empty_update};
-        _ ->
-            case valid_title(Title) andalso valid_introduction(Intro) of
-                true -> {ok, Title, Intro};
-                false -> {error, invalid_group_meta}
-            end
-    end.
-
--spec valid_title(undefined | binary()) -> boolean().
-valid_title(undefined) ->
-    true;
-valid_title(T) when is_binary(T) ->
-    byte_size(T) > 0 andalso byte_size(T) =< ?MAX_TITLE_LEN;
-valid_title(_) ->
-    false.
-
--spec valid_introduction(undefined | binary()) -> boolean().
-valid_introduction(undefined) ->
-    true;
-valid_introduction(I) when is_binary(I) ->
-    byte_size(I) =< ?MAX_INTRODUCTION_LEN;
-valid_introduction(_) ->
-    false.
-
 -spec default(undefined | T, T) -> T.
 default(undefined, Default) ->
     Default;
 default(Value, _Default) ->
     Value.
-
--spec parse_roles_input(term()) ->
-    {ok, [{binary(), integer()}]} | {error, term()}.
-parse_roles_input(Roles) when is_list(Roles), length(Roles) > 0 ->
-    case length(Roles) =< ?MAX_MEMBERS of
-        false ->
-            {error, too_many_roles};
-        true ->
-            parse_roles_each(Roles, [])
-    end;
-parse_roles_input(Roles) when is_list(Roles) ->
-    {error, empty_roles};
-parse_roles_input(_) ->
-    {error, roles_not_list}.
-
--spec parse_roles_each([term()], [{binary(), integer()}]) ->
-    {ok, [{binary(), integer()}]} | {error, term()}.
-parse_roles_each([], Acc) ->
-    {ok, lists:reverse(Acc)};
-parse_roles_each([#{external_user_id := Ext, role := Role} | Rest], Acc) when
-    is_binary(Ext), Ext =/= <<>>, is_integer(Role)
-->
-    case lists:member(Role, ?ASSIGNABLE_ROLES) of
-        true -> parse_roles_each(Rest, [{Ext, Role} | Acc]);
-        false -> {error, {role_not_assignable, Role}}
-    end;
-parse_roles_each(_Bad, _Acc) ->
-    {error, invalid_role_entry}.
 
 %% @doc 角色目标前置（逐项）：
 %%   * 目标不能是群 owner（owner_uid）→ cannot_change_owner_role；
@@ -811,7 +744,7 @@ mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
             %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
             case assert_source_manage_tx(Conn, OrgId, maps:get(<<"id">>, Group), Scope) of
                 ok ->
-                    case parse_member_list(ExternalIds) of
+                    case enterprise_group_input:parse_member_list(ExternalIds) of
                         {ok, Members} ->
                             mutate_checked(Conn, OrgId, Scope, Group, lists:usort(Members), Op);
                         {error, Detail} ->
@@ -1045,104 +978,6 @@ count_removing_owners(Conn, Gid, RemoveUids) ->
         0,
         RemoveUids
     ).
-
-%% ===================================================================
-%% 校验与解析
-%% ===================================================================
-
--spec parse_create_input(map()) -> {ok, map()} | {error, term()}.
-parse_create_input(Input) ->
-    WsId = maps:get(workspace_id, Input, undefined),
-    Title = maps:get(title, Input, undefined),
-    Members = maps:get(members, Input, undefined),
-    OwnerExt0 = maps:get(owner_external_user_id, Input, undefined),
-    Intro = maps:get(introduction, Input, <<>>),
-    case is_integer(WsId) andalso WsId > 0 of
-        false ->
-            {error, invalid_workspace_id};
-        true ->
-            case
-                is_binary(Title) andalso
-                    byte_size(Title) > 0 andalso
-                    byte_size(Title) =< ?MAX_TITLE_LEN
-            of
-                false ->
-                    {error, invalid_title};
-                true ->
-                    case validate_member_batch(Members) of
-                        ok ->
-                            OwnerExt =
-                                case OwnerExt0 of
-                                    undefined -> hd(Members);
-                                    _ -> OwnerExt0
-                                end,
-                            check_owner_and_intro(OwnerExt, Members, Intro, WsId, Title);
-                        %% 校验失败（空列表/超限/非列表/元素非法）→ 稳定
-                        %% invalid_request（§15 stable code），绝不 case_clause
-                        %% 落 500（F3 F-05：members:[] 曾炸 internal_error）。
-                        {error, Detail} ->
-                            {error, Detail}
-                    end
-            end
-    end.
-
--spec check_owner_and_intro(binary(), [binary()], binary(), integer(), binary()) ->
-    {ok, map()} | {error, term()}.
-check_owner_and_intro(OwnerExt, Members, Intro, WsId, Title) ->
-    case lists:member(OwnerExt, Members) of
-        false ->
-            {error, owner_not_in_members};
-        true ->
-            case is_binary(Intro) andalso byte_size(Intro) =< ?MAX_INTRODUCTION_LEN of
-                true ->
-                    {ok, #{
-                        workspace_id => WsId,
-                        title => Title,
-                        members => Members,
-                        owner_ext => OwnerExt,
-                        introduction => Intro
-                    }};
-                false ->
-                    {error, invalid_introduction}
-            end
-    end.
-
--spec parse_member_list(term()) -> {ok, [binary()]} | {error, term()}.
-parse_member_list(Members) when is_list(Members), length(Members) > 0 ->
-    case validate_member_batch(Members) of
-        ok ->
-            {ok, Members};
-        {error, _} = Err ->
-            Err
-    end;
-parse_member_list(Members) when is_list(Members) ->
-    {error, empty_members};
-parse_member_list(_) ->
-    {error, members_not_list}.
-
--spec validate_member_batch(term()) -> ok | {error, term()}.
-validate_member_batch(Members) when is_list(Members) ->
-    case length(Members) of
-        0 ->
-            {error, empty_members};
-        N when N > ?MAX_MEMBERS ->
-            {error, too_many_members};
-        _ ->
-            validate_each_external(Members)
-    end;
-validate_member_batch(_) ->
-    {error, members_not_list}.
-
--spec validate_each_external([binary()]) -> ok | {error, term()}.
-validate_each_external([]) ->
-    ok;
-validate_each_external([E | Rest]) ->
-    case is_binary(E) andalso byte_size(E) > 0 andalso byte_size(E) =< 256 of
-        true ->
-            validate_each_external(Rest);
-        false ->
-            {error, invalid_external_id}
-    end.
 
 %% @doc 批量解析 external -> uid；任一未映射即 identity_not_mapped（列出全部缺失）。
 %% BE05：App (org, app) 与 ibs_ (org, integration_system) 双作用域（FP-05-1
