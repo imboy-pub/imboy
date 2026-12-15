@@ -2057,6 +2057,12 @@
     ],
     "api_internal": [
       {
+        "action": null,
+        "handler": "enterprise_announcement_delivery_handler",
+        "path": "/api/internal/v1/announcements/:announcement_id",
+        "static": false
+      },
+      {
         "action": "self_info",
         "handler": "enterprise_application_handler",
         "path": "/api/internal/v1/application",

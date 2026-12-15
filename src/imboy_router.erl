@@ -2957,6 +2957,8 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/workspaces", enterprise_workspace_handler, #{action => workspaces}},
         {"/api/internal/v1/workspaces/:workspace_id/members/governance",
             enterprise_workspace_member_handler, #{}},
+        {"/api/internal/v1/announcements/:announcement_id",
+            enterprise_announcement_delivery_handler, #{}},
         {"/api/internal/v1/workspaces/:workspace_id", enterprise_workspace_handler, #{
             action => workspace
         }},

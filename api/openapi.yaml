@@ -1999,6 +1999,8 @@ paths:
     $ref: './paths/internal/v1/workspace/list.yaml'
   /api/internal/v1/workspaces/{workspace_id}/members/governance:
     $ref: './paths/internal/v1/workspace/member-governance.yaml'
+  /api/internal/v1/announcements/{announcement_id}:
+    $ref: './paths/internal/v1/announcements.yaml'
   /api/internal/v1/workspaces/{workspace_id}:
     $ref: './paths/internal/v1/workspace/detail.yaml'
   /api/internal/v1/projects:

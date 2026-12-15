@@ -208,7 +208,8 @@ namespaces() ->
         enterprise_webhook_config,
         %% BE13（ADR-06）：Contact→Human 关联账本（insert-only；升级端点）
         enterprise_contact_human_binding,
-        organization_direct_conversation
+        organization_direct_conversation,
+        enterprise_organization_announcement
     ].
 
 %% @doc 别名 → canonical 映射：写同一张表的旧标签静态归并到同一游标。

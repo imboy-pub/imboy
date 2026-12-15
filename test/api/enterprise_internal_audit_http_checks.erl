@@ -9,7 +9,8 @@
     directory_provision/1,
     oa_login/1,
     seats/1,
-    binding/1
+    binding/1,
+    announcement_delivery/1
 ]).
 -include_lib("eunit/include/eunit.hrl").
 
@@ -19,7 +20,7 @@ reset() ->
 
 assert_complete() ->
     Required = enterprise_internal_audit_policy:required_ids(),
-    ?assertEqual(32, length(Required)),
+    ?assertEqual(33, length(Required)),
     Seen = seen(),
     ?assertEqual(
         lists:sort(Required),
@@ -28,6 +29,25 @@ assert_complete() ->
             lists:sort(Seen -- Required)}
     ),
     io:format("INTERNAL_REQUIRED_AUDIT_RESULT=ok operations=~B~n", [length(Required)]).
+
+announcement_delivery(#{conn := C, port := Port} = S) ->
+    Org = intbe02_http_support:fixture(org_a, S),
+    {System, {ExternalOrg, Credential}} = enterprise_announcement_group_http_pg_tests:source(
+        C, Org, <<"synthetic-audit-announcement-system">>
+    ),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(C, System, Org, [{organization, Org}]),
+    Headers = #{
+        signed_credential => Credential,
+        <<"x-imboy-organization">> => ExternalOrg,
+        <<"idempotency-key">> => <<"t19-audit-matrix">>
+    },
+    Body = #{
+        <<"title">> => <<"Audit matrix">>,
+        <<"body">> => <<"Synthetic notice">>,
+        <<"url">> => <<"https://oa.example.test/audit">>,
+        <<"targets">> => [#{<<"type">> => <<"organization">>, <<"id">> => Org}]
+    },
+    http(C, Port, <<"POST">>, <<"/api/internal/v1/announcements/t19-audit-matrix">>, Body, Headers).
 
 seats(S) ->
     Path = <<"/api/internal/v1/customer-service/seats">>,
@@ -238,9 +258,7 @@ audited(C, Port, M, P, B, H, Id) ->
     reject_audits(C, true),
     try
         Failed = intbe02_http_support:http(Port, M, P, B, H),
-        ?assertEqual(500, maps:get(status, Failed), {audit_failure, Id}),
-        Json = jsone:decode(maps:get(body, Failed)),
-        ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))),
+        assert_audit_failure(Id, Failed),
         ?assertEqual(Before, snapshot(C), {audit_rollback, Id})
     after
         reject_audits(C, false)
@@ -260,6 +278,25 @@ audited(C, Port, M, P, B, H, Id) ->
     record(Id),
     First.
 
+assert_audit_failure(<<"INT-66">>, #{status := 200, body := Body}) ->
+    ?assertMatch(
+        #{
+            <<"targets">> := [
+                #{<<"state">> := <<"failed">>, <<"failure_code">> := <<"internal_error">>}
+            ]
+        },
+        jsone:decode(Body)
+    );
+assert_audit_failure(Id, Failed) ->
+    ?assertEqual(500, maps:get(status, Failed), {audit_failure, Id}),
+    Json = jsone:decode(maps:get(body, Failed)),
+    ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))).
+
+assert_replay(C, <<"INT-66">> = Id, First, Replay, {After, _, AuditCount}) ->
+    ?assertEqual(200, maps:get(status, Replay)),
+    ?assertEqual(jsone:decode(maps:get(body, First)), jsone:decode(maps:get(body, Replay))),
+    ?assertEqual(After, snapshot(C), {replay_no_write, Id}),
+    ?assertEqual(AuditCount, audit_count(C, Id));
 assert_replay(C, <<"INT-44">> = Id, First, Replay, {_After, TicketCount, AuditCount}) ->
     ?assertNotEqual(ticket(First), ticket(Replay)),
     ?assertNotEqual(
@@ -391,7 +428,11 @@ record(Id) ->
                 [
                     jsone:encode(#{
                         id => Id,
-                        audit_failure_status => 500,
+                        audit_failure_status =>
+                            case Id of
+                                <<"INT-66">> -> 200;
+                                _ -> 500
+                            end,
                         rollback => true,
                         retry_status => 200,
                         replay_no_write => Id =/= <<"INT-44">>,
@@ -399,6 +440,7 @@ record(Id) ->
                             case Id of
                                 <<"INT-44">> -> fresh_ticket;
                                 <<"INT-14">> -> consumed_code_rejected;
+                                <<"INT-66">> -> target_result_replay;
                                 _ -> idempotent_replay
                             end
                     }),

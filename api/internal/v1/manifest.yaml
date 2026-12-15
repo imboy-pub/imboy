@@ -616,6 +616,26 @@ routes:
     sender_mode: none
     resource_constraints: active bound organization and workspace; target must be locally mapped by the source and remain an active organization member; primary workspace Owner cannot be modified
 
+  - id: INT-66
+    method: POST
+    path: /api/internal/v1/announcements/{announcement_id}
+    resource: enterprise announcement delivery per target
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    resource_constraints: active organization binding and explicit grant per target
+
+  - id: INT-67
+    method: GET
+    path: /api/internal/v1/announcements/{announcement_id}
+    resource: enterprise announcement delivery results
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    resource_constraints: active organization binding; only results recorded by the caller
+
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,
   resource_not_found, identity_not_mapped,
