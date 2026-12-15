@@ -20,28 +20,92 @@
 write(Ctx, governance, Key, Digest, Workspace, Body) ->
     case parse(Body) of
         {ok, #{action := Action} = Command} when Action =:= admit; Action =:= restore ->
-            elib_pg:with_tx(fun(Conn) -> admit(Conn, Ctx, Workspace, Key, Digest, Command) end);
+            coordinated_admission(Ctx, Workspace, Key, Digest, Command);
         {ok, Command} ->
             coordinated_departure(Ctx, Workspace, Key, Digest, Command);
         {error, Reason} ->
             {rollback, {internal_error_code, error_code(Reason)}}
     end.
 
-admit(Conn, Ctx, Workspace, Key, Digest, #{external_user_id := External} = Command) ->
+coordinated_admission(
+    #{organization_id := Org} = Ctx,
+    Workspace,
+    Key,
+    Digest,
+    #{external_user_id := External} = Command
+) ->
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            admission_preflight(Conn, Ctx, Workspace, Key, Digest, Command)
+        end)
+    of
+        {admit, Uid} ->
+            ScopeKey = {enterprise_source_scope:from_context(Ctx), Key, Digest},
+            %% Lock idempotency then organization before checking the live target.
+            %% The lifecycle will keep that same organization lock for its hold plan.
+            Validate = fun(Conn) ->
+                ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx, Key),
+                _ = require(organization_repo:find_for_update_tx(Conn, Org)),
+                ok = require(authorize_target_tx(Conn, Ctx, Workspace, External, Uid))
+            end,
+            case
+                workspace_journal_lifecycle:change_organization_member(
+                    Org,
+                    Uid,
+                    ScopeKey,
+                    {source_first, Validate},
+                    fun(Conn) -> admit(Conn, Ctx, Workspace, Uid, Key, Digest, Command) end
+                )
+            of
+                {error, workspace_journal_lifecycle_pending} ->
+                    {rollback, {internal_error_code, <<"security_gate_closed">>}};
+                Result ->
+                    Result
+            end;
+        Result ->
+            Result
+    end;
+coordinated_admission(_, _, _, _, _) ->
+    {rollback, {internal_error_code, <<"organization_boundary_violation">>}}.
+
+admission_preflight(Conn, Ctx, Workspace, Key, Digest, #{external_user_id := External}) ->
     ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx, Key),
     Uid = require(admission_target(Conn, Ctx, External)),
-    Opts = #{
-        scope => internal,
-        restore_removed => true,
-        restore_authorize => fun(C, User) ->
-            authorize_target_tx(C, Ctx, Workspace, External, User)
-        end
-    },
-    case group_member_admission_ds:evaluate_batch_tx(Conn, Workspace, undefined, [Uid], Opts) of
-        {ok, _} -> ok;
-        {error, Reason} -> fail(Reason)
-    end,
-    ok = require(authorize_target_tx(Conn, Ctx, Workspace, External, Uid)),
+    _ = admission_options(Conn, Ctx, Workspace, Uid, External),
+    case enterprise_receipt_snapshot_repo:state(Conn) of
+        {ok, pg} ->
+            pg_admission_intent(Conn, Ctx, Uid, Key, Digest);
+        {ok, #{sealed_digest := <<_:32/binary>>}} ->
+            %% Only the final mutation transaction may claim the Ra receipt.
+            {admit, Uid};
+        _ ->
+            fail(security_gate_closed)
+    end.
+
+pg_admission_intent(Conn, #{organization_id := Org, source_id := Source}, Uid, Key, Digest) ->
+    case enterprise_internal_idempotency_repo:find_tx(Conn, Org, integration_system, Source, Key) of
+        {error, not_found} ->
+            {admit, Uid};
+        {ok, #{<<"expired">> := true}} ->
+            {admit, Uid};
+        {ok, #{
+            <<"request_digest">> := Digest,
+            <<"response_code">> := Status,
+            <<"response_body">> := Body
+        }} when
+            is_integer(Status), is_binary(Body)
+        ->
+            replay({ok, replay, #{response_code => Status, response_body => Body}});
+        {ok, #{<<"request_digest">> := Digest}} ->
+            replay({ok, pending});
+        {ok, _} ->
+            fail(digest_conflict);
+        {error, _} ->
+            fail(security_gate_closed)
+    end.
+
+admit(Conn, Ctx, Workspace, Uid, Key, Digest, #{external_user_id := External} = Command) ->
+    Opts = admission_options(Conn, Ctx, Workspace, Uid, External),
     case enterprise_internal_idempotency:begin_tx(Conn, Ctx, ?RECEIPT_TYPE, Key, Digest) of
         {ok, inserted} ->
             case
@@ -49,12 +113,26 @@ admit(Conn, Ctx, Workspace, Key, Digest, #{external_user_id := External} = Comma
             of
                 {ok, _, _} ->
                     {ok, 200, require(complete_tx(Conn, Ctx, Workspace, Uid, Key, Command)), []};
-                {error, Reason2} ->
-                    fail(Reason2)
+                {error, Reason} ->
+                    fail(Reason)
             end;
         Decision ->
             replay(Decision)
     end.
+
+admission_options(Conn, Ctx, Workspace, Uid, External) ->
+    Opts = #{
+        scope => internal,
+        restore_removed => true,
+        restore_authorize => fun(C, User) ->
+            authorize_target_tx(C, Ctx, Workspace, External, User)
+        end
+    },
+    _ = require(
+        group_member_admission_ds:evaluate_batch_tx(Conn, Workspace, undefined, [Uid], Opts)
+    ),
+    ok = require(authorize_target_tx(Conn, Ctx, Workspace, External, Uid)),
+    Opts.
 
 admission_target(
     Conn,
