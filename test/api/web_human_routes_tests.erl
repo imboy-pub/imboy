@@ -434,6 +434,76 @@ group_creation_family_web_aliases_test() ->
         ?assertEqual(0, meck:num_calls(auth_ds, verify_sign, '_'))
     end).
 
+%% 朋友圈 Web 别名：create 必须早于通配 :moment_id（否则建动态被 show 捕获），
+%% 且全部为私有 access 面，不落入 native 902 签名门。
+moment_family_web_aliases_test() ->
+    with_mocks(fun() ->
+        [{_, All}] = imboy_router:get_routes(),
+        Paths = [
+            "/api/v1/web/moment/create",
+            "/api/v1/web/moments/feed",
+            "/api/v1/web/moments/user/:uid",
+            "/api/v1/web/moment/:moment_id",
+            "/api/v1/web/moment/:moment_id/delete",
+            "/api/v1/web/moment/:moment_id/like",
+            "/api/v1/web/moment/:moment_id/unlike",
+            "/api/v1/web/moment/:moment_id/comment",
+            "/api/v1/web/moment/:moment_id/comments",
+            "/api/v1/web/moment/:moment_id/comment/:comment_id/delete",
+            "/api/v1/web/moment/:moment_id/report"
+        ],
+        lists:foreach(
+            fun(Path) ->
+                ?assert(route_index(Path, All) >= 0),
+                ?assertNot(lists:member(list_to_binary(Path), imboy_router:open())),
+                ?assertNot(lists:member(list_to_binary(Path), imboy_router:option()))
+            end,
+            Paths
+        ),
+        ?assert(
+            route_index("/api/v1/web/moment/create", All) <
+                route_index("/api/v1/web/moment/:moment_id", All)
+        ),
+        {"/api/v1/web/moment/create", moment_handler, CreateOpts} = lists:keyfind(
+            "/api/v1/web/moment/create", 1, All
+        ),
+        ?assertMatch(
+            {stop, #{status := 401}},
+            auth_middleware_api_v1:execute(
+                #{method => <<"POST">>, path => <<"/api/v1/web/moment/create">>},
+                #{handler_opts => CreateOpts}
+            )
+        ),
+        ?assertMatch(
+            {stop, #{status := 405}},
+            auth_middleware_api_v1:execute(
+                #{method => <<"GET">>, path => <<"/api/v1/web/moment/create">>},
+                #{handler_opts => CreateOpts}
+            )
+        ),
+        H = #{<<"authorization">> => <<"Bearer synthetic-web">>},
+        ?assertMatch(
+            {ok, _, #{handler_opts := #{current_uid := 123}}},
+            auth_middleware_api_v1:execute(
+                #{
+                    method => <<"POST">>,
+                    path => <<"/api/v1/web/moment/create">>,
+                    headers => H
+                },
+                #{handler_opts => CreateOpts}
+            )
+        ),
+        ?assertEqual(0, meck:num_calls(auth_ds, verify_sign, '_'))
+    end).
+
+route_index(Path, Routes) ->
+    case lists:keyfind(Path, 1, Routes) of
+        false ->
+            -1;
+        _ ->
+            length(lists:takewhile(fun({P, _, _}) -> P =/= Path end, Routes))
+    end.
+
 %% 从冻结契约显式抄录；不从实现函数生成期望集合。
 expected_routes() ->
     [
@@ -560,6 +630,26 @@ expected_routes() ->
         {"channel/:channel_id", "channel/:channel_id", channel_handler, show, [<<"GET">>], access},
         {"channel/:channel_id/messages", "channel/:channel_id/messages", channel_handler, messages,
             [<<"GET">>], access},
+        %% 朋友圈 Web 面：与 moment_api_routes/0 同 handler/action，access 面。
+        {"moment/create", "moment/create", moment_handler, create, [<<"POST">>], access},
+        {"moments/feed", "moments/feed", moment_handler, feed, [<<"GET">>], access},
+        {"moments/user/:uid", "moments/user/:uid", moment_handler, user_posts, [<<"GET">>], access},
+        {"moment/:moment_id", "moment/:moment_id", moment_handler, show, [<<"GET">>], access},
+        {"moment/:moment_id/delete", "moment/:moment_id/delete", moment_handler, delete,
+            [<<"POST">>], access},
+        {"moment/:moment_id/like", "moment/:moment_id/like", moment_handler, like, [<<"POST">>],
+            access},
+        {"moment/:moment_id/unlike", "moment/:moment_id/unlike", moment_handler, unlike,
+            [<<"POST">>], access},
+        {"moment/:moment_id/comment", "moment/:moment_id/comment", moment_handler, add_comment,
+            [<<"POST">>], access},
+        {"moment/:moment_id/comments", "moment/:moment_id/comments", moment_handler, comments,
+            [<<"GET">>], access},
+        {"moment/:moment_id/comment/:comment_id/delete",
+            "moment/:moment_id/comment/:comment_id/delete", moment_handler, delete_comment,
+            [<<"POST">>], access},
+        {"moment/:moment_id/report", "moment/:moment_id/report", moment_handler, report,
+            [<<"POST">>], access},
         {"ws", "ws", websocket_handler, undefined, [<<"GET">>], ws},
         {"attachment/direct/:action", "attachment/direct/:action", attach_direct_handler, undefined,
             [<<"GET">>, <<"POST">>], access}

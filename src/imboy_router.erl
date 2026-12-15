@@ -1582,6 +1582,19 @@ web_human_routes(Sources) ->
         {"channels/unread/summary", [<<"GET">>], access},
         {"channel/:channel_id", [<<"GET">>], access},
         {"channel/:channel_id/messages", [<<"GET">>], access},
+        %% 朋友圈 Web 面：与 moment_api_routes/0 同 handler/action，有限别名。
+        %% moment/create 必须排在 moment/:moment_id 之前，避免被通配路由遮蔽。
+        {"moment/create", [<<"POST">>], access},
+        {"moments/feed", [<<"GET">>], access},
+        {"moments/user/:uid", [<<"GET">>], access},
+        {"moment/:moment_id", [<<"GET">>], access},
+        {"moment/:moment_id/delete", [<<"POST">>], access},
+        {"moment/:moment_id/like", [<<"POST">>], access},
+        {"moment/:moment_id/unlike", [<<"POST">>], access},
+        {"moment/:moment_id/comment", [<<"POST">>], access},
+        {"moment/:moment_id/comments", [<<"GET">>], access},
+        {"moment/:moment_id/comment/:comment_id/delete", [<<"POST">>], access},
+        {"moment/:moment_id/report", [<<"POST">>], access},
         {"ws", [<<"GET">>], ws}
     ],
     [
