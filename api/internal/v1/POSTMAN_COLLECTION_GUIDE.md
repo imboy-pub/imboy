@@ -291,12 +291,12 @@ INT-14 与 INT-44 是两个方向不同的协议，不能互换。客户端的 `
 | 操作 | API | 前置条件 | 说明 |
 |---|---|---|---|
 | 创建群组 | INT-04 · `POST /groups` | 初始成员必须是本组织已映射且有效的用户 | 创建企业群并设置初始成员 |
-| 查询群组列表 | INT-26 · `GET /groups` | 当前凭证对目标业务组织有效 | 分页查询当前应用可访问的企业群 |
-| 查询群组详情 | INT-18 · `GET /groups/{group_id}` | 群必须属于当前业务组织/应用可见范围 | 读取群资料等元数据 |
+| 查询群组列表 | INT-26 · `GET /groups` | 当前凭证对目标业务组织有效 | 分页查询来源作用域内的企业群（ib_int_=origin 归属群；ibs_=本系统 creator/manage active 授权群，item 含 status） |
+| 查询群组详情 | INT-18 · `GET /groups/{group_id}` | 群必须属于当前业务组织/应用可见范围（ibs_ 另须该群 creator/manage active 来源授权） | 读取群资料等元数据（含 status 键） |
 | 修改群资料 | INT-19 · `PATCH /groups/{group_id}` | 群归属校验通过；提供允许修改的字段 | 修改群标题、介绍等允许字段 |
 | 解散群组 | INT-21 · `DELETE /groups/{group_id}` | 确认目标群及业务影响；必须幂等 | 解散企业群，属于破坏性操作 |
 | 添加群成员 | INT-05 · `PUT /groups/{group_id}/members` | 成员必须是本组织已映射且有效的用户 | 将已映射且有效的企业用户加入群组 |
-| 查询群成员 | INT-27 · `GET /groups/{group_id}/members` | 群必须属于当前业务组织/应用可见范围 | 分页查询指定群成员 |
+| 查询群成员 | INT-27 · `GET /groups/{group_id}/members` | 群必须属于当前业务组织/应用可见范围（ibs_ 另须该群 creator/manage active 来源授权） | 分页查询指定群成员 |
 | 移除群成员 | INT-06 · `DELETE /groups/{group_id}/members` | 成员标识必须属于目标群及本组织 | 从指定群移除成员 |
 | 修改群成员角色 | INT-20 · `PUT /groups/{group_id}/members/roles` | 成员必须有效；群主角色不可修改 | 设置普通成员、嘉宾、管理员或副群主角色 |
 

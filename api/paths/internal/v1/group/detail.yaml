@@ -3,6 +3,10 @@ get:
   - internal
   summary: 读取企业群详情
   description: 读取本组织工作空间内的群资料，跨组织或不存在均返回 resource_not_found；执行当前资源归属检查。
+    （T06 ENTERPRISE_48H-RUN1 domain dual：Integration system（ibs_）调用方须持
+    本群 creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查，
+    撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found，
+    不泄露存在性；响应新增 status 键（1=active），其余键不变。）
   security:
     - ibIntHmacCredential: []
       ibIntHmacTimestamp: []
@@ -36,6 +40,7 @@ get:
             - title
             - owner_user_id
             - member_count
+            - status
             - members
             - origin
             additionalProperties: false
@@ -53,6 +58,9 @@ get:
                 format: int64
               member_count:
                 type: integer
+              status:
+                type: integer
+                description: 群状态（1=active；详情仅可达 active 群）
               members:
                 type: array
                 items:

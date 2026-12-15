@@ -112,7 +112,7 @@ cases(State) ->
         {"sys_group_create_fail_closed", with_tx(State, fun b01_sys_group_create_fail_closed/1)},
         {"sys_group_archive_fail_closed", with_tx(State, fun b02_sys_group_archive_fail_closed/1)},
         {"sys_group_detail_origin_null", with_tx(State, fun b03_sys_group_detail_origin_null/1)},
-        {"sys_int26_empty_fail_closed", with_tx(State, fun b04_sys_int26_empty_fail_closed/1)},
+        {"sys_int26_lists_own_groups", with_tx(State, fun b04_sys_int26_lists_own_groups/1)},
         {"sys_member_ops_deferred_be05", with_tx(State, fun b05_sys_member_ops_deferred_be05/1)},
         {"t04_creator_row_written_ibs_only",
             with_tx(State, fun t04_creator_row_written_ibs_only/1)},
@@ -516,7 +516,20 @@ b03_sys_group_detail_origin_null(State) ->
             workspace_id => ?WS_A1, title => <<"be06-origin-view">>, members => [?EXT_A1]
         }),
     Gid = maps:get(<<"group_id">>, Created),
-    %% FP-06-5 §5：系统调用方 origin=null（与人类自建群同形——不可区分性）
+    %% T06（ENTERPRISE_48H-RUN1，AC-I3-2）：无 creator|manage active 授权的
+    %% 系统调用方读 App 建群 → resource_not_found/group_not_found（与不存在
+    %% 同响应；原「无授权 200 直读」被来源读断言收紧——合同
+    %% domain_behavior_matrix：跨来源一切 404）。
+    ?assertMatch(
+        {error, {<<"resource_not_found">>, group_not_found}},
+        enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), Gid)
+    ),
+    %% 显式 manage 授权后：FP-06-5 §5 特性保持——系统调用方 origin=null
+    %%（与人类自建群同形，不可区分性；读权限由 grant 表判定，不依赖 origin）
+    {ok, created} =
+        enterprise_group_source_grant_repo:grant_tx(
+            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_A, <<"manage">>
+        ),
     {ok, SysDetail} = enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), Gid),
     ?assertEqual(null, maps:get(<<"origin">>, SysDetail)),
     ?assertEqual(<<"be06-origin-view">>, maps:get(<<"title">>, SysDetail)),
@@ -527,23 +540,53 @@ b03_sys_group_detail_origin_null(State) ->
     ?assertEqual(true, maps:get(<<"mine">>, Origin)),
     ok.
 
-b04_sys_int26_empty_fail_closed(State) ->
+%% T06（ENTERPRISE_48H-RUN1，D-C-07）改写（原 b04_sys_int26_empty_fail_closed）：
+%% N-5「系统侧恒空集 fail-closed」由真实来源授权行集替代——「无归属为空、
+%% 有归属可见」。INT-26 行集=creator|manage active 现查（page_by_source_tx）：
+%%   * S1 经 INT-04 建群 → S1 列表含己建群（item 追加 status 键=1）；
+%%   * S2（同 org 第二系统）无归属 → 空集（语义由 SQL 自然保持）；
+%%   * 显式 manage 授权 → S2 列表立即可见；revoke → 立即消失（现查无缓存）；
+%%   * App origin 行集不变：App 列表仍不含 ibs_ 建群（存量行为零变化）。
+b04_sys_int26_lists_own_groups(State) ->
     C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
-    {ok, _} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-int26">>, members => [?EXT_A1]
-        }),
-    %% N-5：同 org 内 App 列表含归属群；系统侧行集=空集 fail-closed
-    {ok, AppPage} = enterprise_group_logic:list_groups_tx(C, Ctx, #{limit => 10}),
-    ?assertEqual(1, length(maps:get(<<"items">>, AppPage))),
-    SysPage = enterprise_group_logic:list_groups_tx(C, sys_a_ctx(State), #{limit => 10}),
+    {ok, Created} = sys_owned_group(C),
+    Gid = maps:get(<<"group_id">>, Created),
+    %% S1：己建群可见 + status 纯追加键（1=active）
+    {ok, S1Page} = enterprise_group_logic:list_groups_tx(C, sys_a_ctx(State), #{limit => 10}),
+    S1Items = maps:get(<<"items">>, S1Page),
+    ?assertEqual(1, length(S1Items)),
+    S1Item = hd(S1Items),
+    ?assertEqual(Gid, maps:get(<<"group_id">>, S1Item)),
+    ?assertEqual(1, maps:get(<<"status">>, S1Item)),
+    ?assertEqual(false, maps:get(<<"has_more">>, S1Page)),
+    %% S2：无归属 → 空集（同 org 第二系统不借 A 的任何可见性）
     ?assertMatch(
-        {ok, #{<<"items">> := [], <<"has_more">> := false, <<"next_cursor">> := null}}, SysPage
+        {ok, #{<<"items">> := [], <<"has_more">> := false, <<"next_cursor">> := null}},
+        enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10})
     ),
-    %% 系统 B 同判（同 org 第二系统不借 A 的任何可见性）
+    %% App origin 行集不变：App 列表不含 ibs_ 建群（系统群无 App 归属行）
+    {ok, AppPage} =
+        enterprise_group_logic:list_groups_tx(C, app_ctx(State), #{limit => 10}),
+    ?assertEqual(
+        false,
+        lists:member(
+            Gid, [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, AppPage)]
+        )
+    ),
+    %% 显式 manage 授权 → S2 立即可见（现查 active）
+    {ok, created} =
+        enterprise_group_source_grant_repo:grant_tx(
+            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_B, <<"manage">>
+        ),
+    {ok, S2Page} = enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10}),
+    S2Items = maps:get(<<"items">>, S2Page),
+    ?assertEqual(1, length(S2Items)),
+    ?assertEqual(Gid, maps:get(<<"group_id">>, hd(S2Items))),
+    %% revoke → 立即从列表消失（现查 status='active'，无缓存通道）
+    {ok, revoked} =
+        enterprise_group_source_grant_repo:revoke_tx(
+            C, Gid, <<"integration_system">>, ?SYS_B, <<"manage">>
+        ),
     ?assertMatch(
         {ok, #{<<"items">> := []}},
         enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10})

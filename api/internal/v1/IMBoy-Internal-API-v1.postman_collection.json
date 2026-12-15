@@ -1318,7 +1318,7 @@
               ]
             },
             "header": [],
-            "description": "读取群标题、成员数等元数据。无请求体。",
+            "description": "读取群标题、成员数等元数据。无请求体。（T06：响应含 status 键（1=active）。ibs_ 集成系统调用方须持本群 creator|manage 且 active 的来源授权（现查，撤权即时生效），无权与不存在同响应 resource_not_found 404，不泄露存在性。）",
             "auth": {
               "type": "noauth"
             }
@@ -1690,7 +1690,7 @@
               ]
             },
             "header": [],
-            "description": "分页查看本应用可访问的企业群（origin app + 业务归属匹配过滤）。无请求体。",
+            "description": "分页查看来源作用域内的企业群。App 凭证（ib_int_）：本应用 origin 建立的群（origin app + 业务归属匹配过滤，存量行为不变）。ibs_ 凭证：本系统 creator|manage 且 active 的授权群（现查，撤权即时生效），无归属时为空列表。item 含 status 键（1=active）。（T06 ENTERPRISE_48H-RUN1）",
             "auth": {
               "type": "noauth"
             }
@@ -1775,7 +1775,7 @@
               ]
             },
             "header": [],
-            "description": "分页查看企业群成员（须在本应用 业务归属匹配的群内）。无请求体。",
+            "description": "分页查看企业群成员（须在本应用 业务归属匹配的群内）。无请求体。（T06：ibs_ 集成系统调用方须持本群 creator|manage 且 active 的来源授权（现查，撤权即时生效），无权与不存在同响应 resource_not_found 404，不泄露存在性。）",
             "auth": {
               "type": "noauth"
             }
