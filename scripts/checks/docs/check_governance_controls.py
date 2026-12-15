@@ -11,6 +11,11 @@ from pathlib import Path
 
 import yaml
 
+if __package__:
+    from .check_rule_rollout_ledger import CANONICAL_LEDGER_PATH, validate_obligation_transition
+else:
+    from check_rule_rollout_ledger import CANONICAL_LEDGER_PATH, validate_obligation_transition
+
 
 def load_yaml(path: Path):
     with path.open(encoding="utf-8") as stream:
@@ -349,6 +354,26 @@ def removed_test_assertions(root: Path, base: str, head: str, changes: list[tupl
     return any(assertion.search(line) for line in proc.stdout.splitlines())
 
 
+def audit_rollout_ledger_transition(root: Path, base: str, head: str) -> list[str]:
+    """Read the exact event commits, not mutable workspace files or claimed candidate SHAs."""
+    def read(revision, path):
+        result = subprocess.run(
+            ["git", "-C", str(root), "show", f"{revision}:{path}"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return yaml.safe_load(result.stdout)
+
+    try:
+        registry = read(head, "docs/reference/engineering/rule-registry.yml")
+        if not isinstance(registry, dict) or registry.get("rollout_ledger") != CANONICAL_LEDGER_PATH:
+            return [f"head Rule Registry must retain canonical rollout_ledger reference: {CANONICAL_LEDGER_PATH}"]
+        return validate_obligation_transition(
+            read(base, CANONICAL_LEDGER_PATH), read(head, CANONICAL_LEDGER_PATH),
+        )
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        return [f"BLOCKED: rollout ledger transition audit incomplete: {exc}"]
+
+
 def validate_change_approvals(
     root: Path, changes: list[tuple[str, str]], event: dict | None,
     assertions_removed: bool = False, base: str | None = None, head: str | None = None,
@@ -362,6 +387,11 @@ def validate_change_approvals(
     errors: list[str] = []
     changed = {path for _, path in changes}
     registry_changed = "docs/reference/engineering/rule-registry.yml" in changed
+    if CANONICAL_LEDGER_PATH in changed or registry_changed:
+        if not base or not head:
+            errors.append("BLOCKED: rollout ledger/registry change requires exact base and head commits")
+        else:
+            errors.extend(audit_rollout_ledger_transition(root, base, head))
     source_candidate_changes = {
         path for path in changed
         if Path(path).suffix.lower() in {".md", ".rst", ".yml", ".yaml", ".toml"}

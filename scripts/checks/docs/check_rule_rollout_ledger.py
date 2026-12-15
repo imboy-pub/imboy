@@ -7,8 +7,8 @@ evidence bound to exact commit SHAs. The rollout ledger
 (``docs/reference/engineering/rule-rollout-ledger.yml``, ``schema_version: 1``) is
 the machine-readable record of those reports. The Rule Registry points at it via a
 top-level ``rollout_ledger`` key; ``check_rule_registry.py`` validates the ledger
-when (and only when) that key is present, so a registry without the key keeps CI
-green.
+when that key is present. Governed rules require the canonical reference; only
+registries with no governed rules may omit it.
 
 Fail-closed verdict consistency between a rule entry and its acceptance items: the
 declared rule verdict must equal the verdict derived from the item verdicts.
@@ -23,7 +23,12 @@ Any other combination has no valid rule verdict and is rejected.
 
 Coverage: every registry rule id under a governed prefix
 (``IMBOY-GOV-NEW-`` / ``IMBOY-BE-V2-`` / ``IMBOY-APP-V2-`` / ``IMBOY-ADM-V2-``)
-must have exactly one ledger entry; entries may also reference other registered ids.
+and the original ADM-01 id (IMBOY-ADMIN-MODULE-001) must have exactly one
+ledger entry; entries may also reference other registered ids.
+
+The current item text is the stable obligation key within each rule. The PR
+governance check compares base and head documents, forbidding removal or rewriting
+of existing obligations. It does not certify execution evidence.
 
 This module is a library; ``check_rule_registry.py`` stays the single CLI entry
 point. Imports from ``check_rule_registry`` are deferred into functions to avoid a
@@ -38,6 +43,7 @@ import re
 import yaml
 
 SCHEMA_VERSION = 1
+CANONICAL_LEDGER_PATH = "docs/reference/engineering/rule-rollout-ledger.yml"
 ALLOWED_ROOT_KEYS = {"schema_version", "authority", "registry", "recorded_through", "rules"}
 REQUIRED_ENTRY_KEYS = {
     "rule_id", "package", "issue", "candidate", "verdict", "evidence_tier",
@@ -65,7 +71,9 @@ def _registry_guard():
 
 
 def is_governed_rule_id(rule_id: str) -> bool:
-    return any(rule_id.startswith(prefix) for prefix in GOVERNED_PREFIXES)
+    return rule_id == "IMBOY-ADMIN-MODULE-001" or any(
+        rule_id.startswith(prefix) for prefix in GOVERNED_PREFIXES
+    )
 
 
 def derive_rule_verdict(item_verdicts: list[str]) -> str | None:
@@ -154,6 +162,7 @@ def _validate_acceptance(entry: dict, label: str, rule_id, errors) -> None:
         errors.append(f"{label} {rule_id}: acceptance must be a non-empty list")
         return
     item_verdicts: list[str] = []
+    seen_items: set[str] = set()
     for index, item in enumerate(acceptance, start=1):
         item_label = f"{label} {rule_id} acceptance[{index}]"
         if not isinstance(item, dict):
@@ -162,8 +171,13 @@ def _validate_acceptance(entry: dict, label: str, rule_id, errors) -> None:
         unknown = set(item) - ACCEPTANCE_FIELDS
         if unknown:
             errors.append(f"{item_label} has unknown keys: {sorted(unknown)}")
-        if not isinstance(item.get("item"), str) or not item["item"].strip():
+        key = item.get("item")
+        if not isinstance(key, str) or not key.strip():
             errors.append(f"{item_label} item must be a non-empty string")
+        elif key in seen_items:
+            errors.append(f"{item_label}: duplicate acceptance obligation {key!r}")
+        else:
+            seen_items.add(key)
         verdict = item.get("verdict")
         if verdict not in ITEM_VERDICTS:
             errors.append(f"{item_label}: invalid verdict {verdict!r}")
@@ -224,6 +238,8 @@ def _validate_pr_commits(pr: dict, pr_label: str, state: str, errors) -> None:
 
 
 def _validate_extras(entry: dict, label: str, rule_id, errors) -> None:
+    if entry.get("verdict") != "VERIFIED" and "non_claims" not in entry:
+        errors.append(f"{label} {rule_id}: non-VERIFIED rule requires non_claims")
     if "non_claims" in entry:
         non_claims = entry.get("non_claims")
         if not isinstance(non_claims, list):
@@ -280,6 +296,46 @@ def validate_ledger_data(data, roots: dict[str, Path], known_rule_ids: set[str],
     return errors
 
 
+def validate_obligation_transition(before, after) -> list[str]:
+    """Keep each existing obligation (rule_id, exact item text) in the next ledger.
+
+    An intentional change to an obligation requires a separately reviewed
+    schema/authority migration; ordinary ledger updates can add obligations
+    or update their verdict/evidence, but cannot silently remove or rename one.
+    """
+    def index(data, version):
+        if not isinstance(data, dict) or not isinstance(data.get("rules"), list) or not data["rules"]:
+            raise ValueError(f"{version} rollout ledger has no rule list")
+        entries = {}
+        for rule in data["rules"]:
+            if not isinstance(rule, dict) or not isinstance(rule.get("rule_id"), str) or not rule["rule_id"].strip():
+                raise ValueError(f"{version} rollout ledger has invalid rule id")
+            rule_id = rule["rule_id"]
+            if rule_id in entries:
+                raise ValueError(f"{version} rollout ledger has duplicate rule {rule_id}")
+            items = rule.get("acceptance")
+            if not isinstance(items, list) or not items:
+                raise ValueError(f"{version} {rule_id} has no acceptance obligations")
+            keys = set()
+            for item in items:
+                key = item.get("item") if isinstance(item, dict) else None
+                if not isinstance(key, str) or not key.strip() or key in keys:
+                    raise ValueError(f"{version} {rule_id} has invalid or duplicate acceptance obligation")
+                keys.add(key)
+            entries[rule_id] = keys
+        return entries
+
+    try:
+        old, new = index(before, "base"), index(after, "head")
+    except ValueError as exc:
+        return [str(exc)]
+    return [
+        f"{rule_id}: existing acceptance obligation removed or rewritten: {key!r}"
+        for rule_id, keys in sorted(old.items())
+        for key in sorted(keys - new.get(rule_id, set()))
+    ]
+
+
 def validate_ledger(ledger_path: Path, roots: dict[str, Path], known_rule_ids: set[str], today: date | None = None) -> list[str]:
     """Load a rollout ledger from disk and validate it."""
     guard = _registry_guard()
@@ -295,13 +351,16 @@ def validate_registry_ledger_reference(
 ) -> tuple[list[str], dict | None]:
     """Resolve and validate the rollout ledger when the registry references one.
 
-    Returns ``(errors, ledger_data)``. When the registry carries no
-    ``rollout_ledger`` key the ledger is skipped: ``([], None)``.
+    Returns ``(errors, ledger_data)``. Only a registry with no governed rule
+    may omit the ledger reference.
     """
-    if not isinstance(registry_data, dict) or not registry_data.get("rollout_ledger"):
+    governed = any(is_governed_rule_id(rule_id) for rule_id in known_rule_ids)
+    ref = registry_data.get("rollout_ledger") if isinstance(registry_data, dict) else None
+    if governed and ref != CANONICAL_LEDGER_PATH:
+        return [f"governed rules require canonical rollout_ledger reference: {CANONICAL_LEDGER_PATH}"], None
+    if not ref:
         return [], None
     guard = _registry_guard()
-    ref = registry_data.get("rollout_ledger")
     path = guard.resolve_repo_path(ref, roots)
     if path is None or not path.is_file():
         return [f"registry rollout_ledger reference does not exist: {ref!r}"], None

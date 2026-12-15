@@ -94,7 +94,9 @@ python3 -m unittest discover -s test/scripts -p 'test_rule_registry.py' -v
 - `ci_blocking` 是否声明至少一种执行映射；
 - planned 规则不得冒充 active 强制门；
 - 例外记录状态、规则 ID、日期和复审期限；
-- Registry 顶层声明 `rollout_ledger` 时，同时校验规则交付台账：文档级 schema、verdict 与验收项一致性、PR 提交字段、受管前缀（`IMBOY-GOV-NEW-`/`BE-V2-`/`APP-V2-`/`ADM-V2-`）规则全覆盖；未声明该键时跳过台账校验 / When the registry declares a top-level `rollout_ledger`, the validator also checks the rollout ledger: document schema, rule-verdict-to-acceptance-items consistency, PR commit fields, and full coverage of governed-prefix rule ids; the ledger is skipped when the key is absent.
+- 存在受管规则时，Registry 必须引用唯一台账 `docs/reference/engineering/rule-rollout-ledger.yml`（含 ADM-01 原始 ID `IMBOY-ADMIN-MODULE-001`）；校验规则全覆盖、schema、verdict 一致性、PR 字段、验收项唯一性，非 VERIFIED 必须披露 non_claims。仅没有受管规则的 Registry 可以省略台账引用 / A registry containing governed rules (including the original ADM-01 ID) must reference the canonical ledger. Validate coverage, schema, verdict consistency, PR fields, unique obligations and non-claims for non-VERIFIED rules. Only registries without governed rules may omit the ledger reference.
+- 台账验收义务以 `rule_id` 与原始 `item` 文本作为现有稳定键，不另建副本。GitHub/AtomGit PR 治理审计直接比较事件提供的目标提交与候选提交中的台账：普通台账更新可以追加验收义务或更新 verdict/evidence，但不得删除、替换原有义务或移除/重定向台账引用；如需改变义务，须在单独评审的权威规范/Schema 迁移中说明，不以 PR 标签豁免 / The existing obligation key is `rule_id` plus the exact `item` text. The PR governance audit compares the committed base and head ledger, allowing additions and status/evidence updates but not removals, replacements or pointer removal/redirection. Changing an obligation requires a separately reviewed authority/schema migration; no PR-label exemption.
+- 上述校验仅保护台账结构与义务完整性；不验证证据真实性或候选 SHA 对应的实际执行，也不把结构检查 PASS 当作业务验收 PASS / These checks protect structure and obligation completeness only; they do not authenticate evidence or establish actual execution on the candidate SHA.
 
 CI 通过 checkout 三仓当前 main 来校验跨仓路径，并上传 30 天保留期的 `rule-registry-health` JSON artifact。报告记录三仓 SHA、规则总数与状态分布、执行映射数量、例外状态及校验结果。该检查证明文件和入口存在，不证明脚本语义正确或每条规则覆盖了所有代码路径；负向测试、真实 CI 执行和人工架构评审仍不可替代。
 
