@@ -42,17 +42,19 @@ claim_next_tx(Conn) ->
         {error, _} = Error -> Error
     end.
 
--spec still_unread_tx(any(), pos_integer(), pos_integer()) -> boolean().
+-spec still_unread_tx(any(), pos_integer(), pos_integer()) -> boolean() | {error, term()}.
 still_unread_tx(Conn, Id, User) ->
     Sql = <<
         "SELECT 1 FROM public.enterprise_organization_announcement_push p"
         " WHERE p.message_id=$1 AND p.user_id=$2 AND p.state='dispatching'"
+        " AND p.created_at >= now() - interval '24 hours'"
         " AND NOT EXISTS (SELECT 1 FROM public.enterprise_organization_announcement_read r"
         " WHERE r.message_id=p.message_id AND r.user_id=p.user_id)"
     >>,
     case elib_pg:query(Conn, Sql, [Id, User]) of
         {ok, [_]} -> true;
-        _ -> false
+        {ok, []} -> false;
+        {error, _} = Error -> Error
     end.
 
 -spec finish_tx(any(), pos_integer(), pos_integer(), skipped | provider_accepted | unknown) ->
