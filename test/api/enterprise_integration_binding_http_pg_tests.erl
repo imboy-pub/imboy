@@ -1,5 +1,5 @@
 -module(enterprise_integration_binding_http_pg_tests).
--export([department_admin_wiring/1]).
+-export([department_admin_wiring/1, workspace_membership_wiring/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").
@@ -18,7 +18,8 @@ binding_http_test_() ->
                 ?_test(disable_revokes_source_grants(State)),
                 ?_test(source_topology(State)),
                 ?_test(directory_sources(State)),
-                ?_test(announcement_targets(State))
+                ?_test(announcement_targets(State)),
+                ?_test(workspace_membership_wiring(State))
             ]
         end}}.
 
@@ -82,6 +83,76 @@ announcement_targets(#{conn := C} = S) ->
         #{<<"code">> := 0, <<"payload">> := #{<<"targets">> := []}},
         admin_response(S, <<"GET">>, Path, <<>>, Admin)
     ).
+
+workspace_membership_wiring(#{conn := C, port := Port} = State) ->
+    {System, _, Credential} = system(C, <<"t07-workspace-governance">>),
+    Org = intbe02_http_support:fixture(org_a, State),
+    Workspace = intbe02_http_support:fixture(ws_a1, State),
+    Target = intbe02_http_support:fixture(h_a2, State),
+    ExtOrg = <<"t07-governance-org">>,
+    ExtUser = <<"t07-active-person">>,
+    ok = intbe02_http_support:sql_exec(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id,external_organization_id,organization_id,enabled)"
+            " VALUES($1,$2,$3,true)"
+        >>,
+        [System, ExtOrg, Org]
+    ),
+    Mapping = elib_tsid:generate(enterprise_external_identity),
+    ok = intbe02_http_support:sql_exec(
+        C,
+        <<
+            "INSERT INTO enterprise_external_identity"
+            " (id,organization_id,integration_system_id,external_user_id,user_id,status)"
+            " VALUES($1,$2,$3,$4,$5,'active')"
+        >>,
+        [Mapping, Org, System, ExtUser, Target]
+    ),
+    Path =
+        <<"/api/internal/v1/workspaces/", (integer_to_binary(Workspace))/binary,
+            "/members/governance">>,
+    Request = fun(Action, Key) ->
+        Body = jsone:encode(#{<<"action">> => Action, <<"external_user_id">> => ExtUser}),
+        Headers = #{
+            <<"content-type">> => <<"application/json">>,
+            <<"x-imboy-organization">> => ExtOrg,
+            <<"idempotency-key">> => Key
+        },
+        case Action of
+            <<"restore">> ->
+                enterprise_internal_audit_http_checks:http(
+                    C, Port, <<"POST">>, Path, Body, Headers#{signed_credential => Credential}
+                );
+            _ ->
+                Wire = intbe02_http_support:signed_headers(
+                    Credential, <<"POST">>, Path, Body, Headers, sha256
+                ),
+                intbe02_http_support:http(Port, <<"POST">>, Path, Body, Wire)
+        end
+    end,
+    #{status := 200, body := Removed} = Request(<<"suspend">>, <<"t07-suspend">>),
+    ?assertMatch(
+        #{<<"status">> := <<"removed">>, <<"action">> := <<"suspend">>}, jsone:decode(Removed)
+    ),
+    #{status := 200, body := Removed, headers := ReplayHeaders} = Request(
+        <<"suspend">>, <<"t07-suspend">>
+    ),
+    ?assertEqual(<<"true">>, header(<<"idempotent-replayed">>, ReplayHeaders)),
+    #{status := 200, body := Restored} = Request(<<"restore">>, <<"t07-restore">>),
+    ?assertMatch(
+        #{<<"status">> := <<"active">>, <<"action">> := <<"restore">>}, jsone:decode(Restored)
+    ),
+    ?assertMatch(
+        #{<<"status">> := <<"active">>},
+        intbe02_http_support:one(
+            C,
+            <<"SELECT status FROM workspace_member WHERE workspace_id=$1 AND user_id=$2">>,
+            [Workspace, Target]
+        )
+    ),
+    ok.
 
 teardown(State) ->
     try

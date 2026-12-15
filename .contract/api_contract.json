@@ -2319,6 +2319,12 @@
         "handler": "enterprise_workspace_handler",
         "path": "/api/internal/v1/workspaces/:workspace_id",
         "static": false
+      },
+      {
+        "action": null,
+        "handler": "enterprise_workspace_member_handler",
+        "path": "/api/internal/v1/workspaces/:workspace_id/members/governance",
+        "static": false
       }
     ],
     "api_v1": [

@@ -53,23 +53,23 @@ route_table() ->
     %% 唯一 path 42→43（directory/persons/provision）。注册形态另由
     %% manifest_v21_entries 断言。
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(59, length(Manifest)),
+    ?assertEqual(60, length(Manifest)),
     %% 多方法共享 cowboy path，58 条 operation 对应 43 条唯一 path。
     Wired = Manifest,
-    ?assertEqual(59, length(Wired)),
+    ?assertEqual(60, length(Wired)),
     %% 冻结表用 {name} 占位符语法，cowboy 路由用 :name —— 归一后逐条比对。
     WiredPaths = lists:usort([
         cowboy_path(binary_to_list(maps:get(path, R)))
      || R <- Wired
     ]),
-    ?assertEqual(44, length(WiredPaths)),
+    ?assertEqual(45, length(WiredPaths)),
     lists:foreach(
         fun(P) ->
             ?assert(lists:member(P, Paths))
         end,
         WiredPaths
     ),
-    ?assertEqual(44, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
+    ?assertEqual(45, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
 
     %% ③ internal 前缀不在匿名白名单；零 open 面
     Open = imboy_router:open(),
@@ -98,7 +98,7 @@ manifest_v21_entries_test_() ->
 
 manifest_v21_entries() ->
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(59, length(Manifest)),
+    ?assertEqual(60, length(Manifest)),
     Ids = lists:sort([maps:get(id, R) || R <- Manifest]),
     %% BE10 GI-31（SSO 登录票）+ INT-51..56（BE11 webhook system 腿族）
     %% + BE21 INT-57（OA 免人工接入）合入后：manifest = GI-31 + INT-01..57
@@ -106,7 +106,7 @@ manifest_v21_entries() ->
     ?assertEqual(
         [<<"GI-31">>] ++
             [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 57)] ++
-            [<<"INT-64">>],
+            [<<"INT-64">>, <<"INT-65">>],
         Ids
     ),
     lists:foreach(
@@ -357,6 +357,8 @@ run_conformance(S) ->
     ok = enterprise_internal_audit_http_checks:directory_provision(S),
     ok = enterprise_integration_binding_http_pg_tests:department_admin_wiring(S),
     cover(<<"INT-64">>),
+    ok = enterprise_integration_binding_http_pg_tests:workspace_membership_wiring(S),
+    cover(<<"INT-65">>),
     %% BE10/BE11 六条新面（GI-31 + INT-52..56）：覆盖登记走真实 HTTP 腿
     %% （无凭据 → 401 invalid_credential，证明 dispatch+中间件链贯通、
     %% 非裸 404）；正例业务腿随审计演练腿一并补齐（见
@@ -1371,7 +1373,7 @@ assert_coverage() ->
     Expected =
         lists:sort([maps:get(id, R) || R <- enterprise_internal_routes:routes()]),
     Actual = intbe02_http_support:covered_ids(),
-    ?assertEqual(59, length(Expected)),
+    ?assertEqual(60, length(Expected)),
     ?assertEqual(Expected, Actual, {coverage_gap, Expected -- Actual, Actual -- Expected}),
     write_coverage(Actual).
 
