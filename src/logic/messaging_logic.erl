@@ -780,7 +780,7 @@ encode_history_msg(_CurrentUid, Row) ->
         <<"e2ee">> => decode_history_jsonb(maps:get(<<"e2ee">>, Row, null)),
         <<"payload">> => decode_history_jsonb(maps:get(<<"payload">>, Row, null))
     },
-    Row2 = maps:remove(<<"from_id">>, Row1),
+    Row2 = maps:remove(<<"from_id">>, msg_journal_c2g_event:normalize_history_text(Row1)),
     Row3 = maps:remove(<<"to_id">>, Row2),
     Row4 = maps:remove(<<"group_id">>, Row3),
     Row5 =

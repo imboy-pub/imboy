@@ -911,7 +911,10 @@ page_transfer(Payload) ->
 msg_page_transfer(Payload) ->
     Key = payload_list_key(Payload),
     Li = maps:get(Key, Payload, []),
-    Li2 = [group_logic:group_transfer(M) || M <- Li],
+    Li2 = [
+        msg_journal_c2g_event:normalize_history_text(group_logic:group_transfer(M))
+     || M <- Li
+    ],
     Payload#{Key => Li2}.
 
 -spec payload_list_key(map()) -> list | binary().
