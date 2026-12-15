@@ -456,6 +456,7 @@ jobs:
             organization_direct_conversation_envelope_tests
             organization_direct_conversation_delivery_tests
             organization_direct_conversation_olm_claim_tests
+            organization_direct_forward_guard_tests
             talk_record_audio_validate_tests
             talk_record_completion_recovery_tests
             talk_record_export_download_ref_tests

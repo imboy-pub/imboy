@@ -53,7 +53,8 @@ isolation_pg_test_() ->
             elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}),
             Conn = maps:get(conn, State),
             projection_and_archive(Conn),
-            personal_reads_exclude_organization_rows(Conn)
+            personal_reads_exclude_organization_rows(Conn),
+            scoped_consumers_exclude_organization_rows(Conn)
         after
             try
                 pooler:rm_pool(pgsql)
@@ -304,6 +305,109 @@ personal_reads_exclude_organization_rows(Conn) ->
         0
     ),
     ?assertEqual([<<"p-store">>], msg_ids(ContextRows)),
+    ok.
+
+scoped_consumers_exclude_organization_rows(Conn) ->
+    From = ?BAND + 100,
+    To = ?BAND + 200,
+    Conv = iolist_to_binary([
+        <<"c2c:">>, integer_to_binary(From), <<":">>, integer_to_binary(To)
+    ]),
+
+    %% find_msg_by_id returns conversation keys without changing other fields.
+    {ok, Personal} = msg_c2c_ds:find_msg_by_id(<<"p-msg">>),
+    ?assertEqual(null, maps:get(<<"conversation_kind">>, Personal, null)),
+    {ok, Enterprise} = msg_c2c_ds:find_msg_by_id(<<"e-msg">>),
+    ?assertEqual(?KIND, maps:get(<<"conversation_kind">>, Enterprise)),
+    ?assertEqual(555, maps:get(<<"conversation_id">>, Enterprise)),
+
+    %% Personal history accepted-message resolution excludes organization rows.
+    Domain = personal_history_ds:domain(),
+    {ok, _} = personal_history_repo:insert_authorization_tx(
+        Conn, From, Domain, 1, <<"iso-pg">>
+    ),
+    ok = exec(
+        Conn,
+        <<
+            "UPDATE public.personal_history_authorization SET enabled_at = "
+            "'2026-12-15T00:00:00Z'::timestamptz WHERE account_id=$1 AND domain=$2"
+        >>,
+        [From, Domain]
+    ),
+    ?assertMatch(
+        {ok, #{<<"conv_seq">> := 1}},
+        personal_history_repo:find_accepted_message_tx(
+            Conn, From, Domain, Conv, <<"p-msg">>
+        )
+    ),
+    ?assertEqual(
+        {ok, undefined},
+        personal_history_repo:find_accepted_message_tx(
+            Conn, From, Domain, Conv, <<"e-msg">>
+        )
+    ),
+
+    %% Personal action feed resolves personal targets only.
+    TsNow = elib_dt:now(),
+    ok = seed_msg_c2c(
+        Conn,
+        ?BAND + 306,
+        From,
+        To,
+        <<"iso-feed-p">>,
+        <<"{\"text\":\"personal feed\"}">>,
+        7,
+        TsNow,
+        null,
+        null,
+        null,
+        null
+    ),
+    ok = seed_msg_c2c(
+        Conn,
+        ?BAND + 307,
+        From,
+        To,
+        <<"iso-feed-e">>,
+        <<"{\"text\":\"org feed\"}">>,
+        8,
+        TsNow,
+        ?KIND,
+        556,
+        null,
+        null
+    ),
+    {ok, new, _} = c2c_action_receipt_repo:commit_action(
+        <<"iso-feed-personal">>, <<"iso-feed-p">>, From, To, <<"revoke">>, 120000, <<>>
+    ),
+    {ok, new, _} = c2c_action_receipt_repo:commit_action(
+        <<"iso-feed-org">>, <<"iso-feed-e">>, From, To, <<"revoke">>, 120000, <<>>
+    ),
+    {ok, Actions, _, _} = c2c_action_feed_repo:page(From, 0, 10),
+    ?assertEqual(2, length(Actions)),
+    Targets = [M || {_, M} <- Actions, M =/= null],
+    ?assertEqual(
+        [<<"iso-feed-p">>],
+        [maps:get(<<"msg_id">>, M) || M <- Targets]
+    ),
+
+    %% claim_pending carries conversation keys to the archive worker.
+    ok = exec(
+        Conn,
+        <<
+            "INSERT INTO public.msg_store_staging",
+            "(id,type,msg_id,msg_type,action,e2ee,payload,from_id,to_id,",
+            "created_at,server_ts,sender_did,conv_seq,accepted_at,available_at,",
+            "conversation_kind,conversation_id)",
+            " VALUES ($1,'c2c','org-claim-1','text','',NULL,'{\"text\":\"claim\"}'::jsonb,",
+            "$2,$3,NOW(),NOW(),'did-claim',9,NOW(),NOW(),$4,$5)"
+        >>,
+        [?BAND + 9001, From, To, ?KIND, 556]
+    ),
+    {ok, Claimed} = msg_store_repo:claim_pending(100, 30),
+    [ClaimRow] = [R || R <- Claimed, maps:get(<<"msg_id">>, R, null) =:= <<"org-claim-1">>],
+    ?assertEqual(?KIND, maps:get(<<"conversation_kind">>, ClaimRow)),
+    ?assertEqual(556, maps:get(<<"conversation_id">>, ClaimRow)),
     ok.
 
 seed_msg_c2c(Conn, Id, From, To, MsgId, Payload, Seq, Ts, Kind, ConvId, ReplyId, Snippet) ->
