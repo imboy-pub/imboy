@@ -5219,7 +5219,7 @@
                 "bindings"
               ]
             },
-            "description": "绑定 intake 幂等重放面。"
+            "description": "ibs_ 请求可额外提交 department_admin_changes，每项包含 department_external_id、external_user_id、is_admin。绑定 intake 幂等重放面。"
           },
           "event": [
             {
