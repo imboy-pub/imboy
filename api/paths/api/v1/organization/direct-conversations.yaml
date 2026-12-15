@@ -52,3 +52,66 @@ post:
       description: Method Not Allowed
     '503':
       description: 会话存储暂不可用 / Conversation storage unavailable
+get:
+  tags: [organization]
+  operationId: organizationDirectConversationList
+  summary: 列出本人在企业内的单聊会话 / List the caller's organization direct conversations
+  description: |
+    按组织返回调用者参与的全部企业单聊，与工作区无关，不含群聊和个人单聊。每次请求重新校验
+    调用者的组织成员资格，已停用或移除的成员得不到任何会话。结果按会话 ID 倒序，游标为上一页
+    最后一条的会话 ID。
+    Returns every direct conversation the caller takes part in within the organization,
+    regardless of workspace. Membership is checked again on every request. Rows are
+    newest first; the cursor is the conversation id of the last row of the previous page.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: cursor
+    in: query
+    required: false
+    description: 上一页最后一条的会话 ID / Conversation id of the last row of the previous page
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: limit
+    in: query
+    required: false
+    schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+  responses:
+    '200':
+      description: 调用者的企业单聊会话 / The caller's organization direct conversations
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [list, has_more, cursor]
+                  properties:
+                    list:
+                      type: array
+                      items:
+                        type: object
+                        required: [id, organization_id, peer_user_id, peer_nickname, peer_avatar]
+                        properties:
+                          id: { type: integer, format: int64, minimum: 1 }
+                          organization_id: { type: integer, format: int64, minimum: 1 }
+                          peer_user_id: { type: integer, format: int64, minimum: 1 }
+                          peer_nickname: { type: string }
+                          peer_avatar: { type: string }
+                    has_more: { type: boolean }
+                    cursor: { type: integer, format: int64, minimum: 0 }
+    '400':
+      description: 参数不是非负整数 / Malformed cursor or limit
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 组织或调用者不满足资格 / Organization or caller ineligible
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储暂不可用 / Conversation storage unavailable
