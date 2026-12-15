@@ -885,6 +885,12 @@
         "static": false
       },
       {
+        "action": "announcement_targets",
+        "handler": "adm_enterprise_integration_handler",
+        "path": "/api/adm/enterprise/integration/systems/:system_id/organizations/:organization_id/announcement-targets",
+        "static": false
+      },
+      {
         "action": "sso_audiences",
         "handler": "adm_enterprise_integration_handler",
         "path": "/api/adm/enterprise/integration/systems/:system_id/sso-audiences",
