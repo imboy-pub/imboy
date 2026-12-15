@@ -4105,6 +4105,12 @@
         "static": false
       },
       {
+        "action": "eligibility",
+        "handler": "group_member_eligibility_handler",
+        "path": "/api/v1/group_member/eligibility",
+        "static": false
+      },
+      {
         "action": "join",
         "handler": "group_member_handler",
         "path": "/api/v1/group_member/join",

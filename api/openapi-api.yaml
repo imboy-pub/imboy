@@ -253,6 +253,7 @@ paths:
   /api/v1/group/remark: { $ref: './paths/api/v1/group/remark.yaml' }
   /api/v1/group/transfer: { $ref: './paths/api/v1/group/transfer.yaml' }
   /api/v1/group_member/join: { $ref: './paths/api/v1/group-member/join.yaml' }
+  /api/v1/group_member/eligibility: { $ref: './paths/api/v1/group-member/eligibility.yaml' }
   /api/v1/group_member/leave: { $ref: './paths/api/v1/group-member/leave.yaml' }
   /api/v1/group_member/page: { $ref: './paths/api/v1/group-member/page.yaml' }
   /api/v1/group_member/alias: { $ref: './paths/api/v1/group-member/alias.yaml' }
