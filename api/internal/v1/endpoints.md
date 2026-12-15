@@ -79,7 +79,13 @@
 `roles: [{external_user_id, role}]`，role 为整数 1/2/3/5（普通成员/嘉宾/管理员/副群主）。
 标识须映射到本组织有效用户；群主角色不由该接口调整。跨组织 `group_id`
 一律 `resource_not_found`（平台侧不区分「不存在」与「不归你」）。
-签名请求无需为群详情或成员分页另配读取权限。
+应用凭证（ib_int_）无需为群详情或成员分页另配读取权限；
+集成系统凭证（ibs_）读群列表/详情/成员（INT-26/18/27）须持该群
+`creator|manage` 且 active 的来源授权（enterprise_group_source_grant
+现查，撤权即时生效），无权与不存在同响应 `resource_not_found` 404
+（不泄露存在性）；INT-26 行集=本系统 creator|manage active 授权群
+（无归属为空列表），列表与详情 item 均含 `status` 键（1=active）。
+（T06 ENTERPRISE_48H-RUN1）
 
 ## Workspace
 

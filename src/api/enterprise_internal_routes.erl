@@ -240,7 +240,11 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% T06（ENTERPRISE_48H-RUN1）：双域翻转（INT-04 同款依据）；
+            %% ibs_ 读权由 enterprise_group_logic 来源读断言收紧（creator|
+            %% manage active 现查，无权 404 同不存在）。
+            domain => application_and_integration
         },
         %% INT-19 群更新
         #{
@@ -315,14 +319,18 @@ routes() ->
             idempotency => not_required,
             sender_mode => none
         },
-        %% INT-26 企业群列表（只读 keyset；origin app + 覆盖 W 过滤）
+        %% INT-26 企业群列表（只读 keyset；App=origin app 归属，ibs_=来源授权行集）
         #{
             id => <<"INT-26">>,
             method => <<"GET">>,
             path => <<"/api/internal/v1/groups">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% T06（ENTERPRISE_48H-RUN1）：双域翻转；ibs_ 行集 =
+            %% enterprise_group_source_grant creator|manage active 现查
+            %%（page_by_source_tx；无归属自然空集）。
+            domain => application_and_integration
         },
         %% INT-27 群成员列表（只读 keyset；group W 边界）
         #{
@@ -331,7 +339,10 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}/members">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% T06（ENTERPRISE_48H-RUN1）：双域翻转；ibs_ 读权断言同 INT-18
+            %%（creator|manage active 现查，无权 404 同不存在）。
+            domain => application_and_integration
         },
         %% INT-28 企业项目列表（只读 keyset；W 过滤必填）
         #{

@@ -211,7 +211,7 @@ page_by_source_tx(Conn, OrgId, SourceKind, SourceId, Pivot, Limit) when
         end,
     LimitPh = integer_to_binary(4 + length(Params)),
     Sql = <<
-        "SELECT g.id,g.workspace_id,g.title,g.member_count,g.created_at "
+        "SELECT g.id,g.workspace_id,g.title,g.member_count,g.status,g.created_at "
         "FROM public.\"group\" g "
         "JOIN ",
         (tablename())/binary,

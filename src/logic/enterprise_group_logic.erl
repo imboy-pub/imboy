@@ -201,32 +201,47 @@ group_detail_tx(Conn, Ctx, GroupId) ->
     Scope = enterprise_source_scope:from_context(Ctx),
     case locate_group(Conn, OrgId, GroupId) of
         {ok, Group} ->
+            %% T06（AC-I3-2）：ibs_ 来源读门（creator|manage active 现查）；
+            %% App 域现状保持（D-C-01）。判定原语见
+            %% enterprise_group_source_read_guard。
             Gid = maps:get(<<"id">>, Group),
-            case enterprise_group_repo:active_member_rows_tx(Conn, Gid) of
-                {ok, Rows} when length(Rows) =< ?MAX_DETAIL_MEMBERS ->
-                    case origin_view(Conn, Gid, OrgId, Scope) of
-                        {ok, Origin} ->
-                            {ok, #{
-                                <<"group_id">> => Gid,
-                                <<"workspace_id">> => maps:get(<<"workspace_id">>, Group),
-                                <<"title">> => maps:get(<<"title">>, Group, <<>>),
-                                <<"owner_user_id">> => maps:get(<<"owner_uid">>, Group),
-                                <<"member_count">> => maps:get(<<"member_count">>, Group, 0),
-                                <<"members">> => [member_view(R) || R <- Rows],
-                                <<"origin">> => Origin
-                            }};
-                        {error, _} = Err ->
-                            Err
-                    end;
-                {ok, _TooMany} ->
-                    {error, {<<"invalid_request">>, members_over_limit}};
-                {error, too_many_members} ->
-                    {error, {<<"invalid_request">>, members_over_limit}};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
+            case enterprise_group_source_read_guard:assert_read_tx(Conn, OrgId, Gid, Scope) of
+                ok -> group_detail_checked(Conn, Ctx, Scope, Group);
+                {error, _} = Err -> Err
             end;
         {error, _} = Err ->
             Err
+    end.
+
+%% T06 拆出：详情组装（成员上限 + origin 视图 + status 纯追加键）。
+-spec group_detail_checked(any(), map(), integer() | {binary(), pos_integer()}, map()) ->
+    {ok, map()} | {error, {binary(), term()}}.
+group_detail_checked(Conn, Ctx, Scope, Group) ->
+    OrgId = maps:get(organization_id, Ctx),
+    Gid = maps:get(<<"id">>, Group),
+    case enterprise_group_repo:active_member_rows_tx(Conn, Gid) of
+        {ok, Rows} when length(Rows) =< ?MAX_DETAIL_MEMBERS ->
+            case origin_view(Conn, Gid, OrgId, Scope) of
+                {ok, Origin} ->
+                    {ok, #{
+                        <<"group_id">> => Gid,
+                        <<"workspace_id">> => maps:get(<<"workspace_id">>, Group),
+                        <<"title">> => maps:get(<<"title">>, Group, <<>>),
+                        <<"owner_user_id">> => maps:get(<<"owner_uid">>, Group),
+                        <<"member_count">> => maps:get(<<"member_count">>, Group, 0),
+                        <<"status">> => maps:get(<<"status">>, Group),
+                        <<"members">> => [member_view(R) || R <- Rows],
+                        <<"origin">> => Origin
+                    }};
+                {error, _} = Err ->
+                    Err
+            end;
+        {ok, _TooMany} ->
+            {error, {<<"invalid_request">>, members_over_limit}};
+        {error, too_many_members} ->
+            {error, {<<"invalid_request">>, members_over_limit}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
     end.
 
 %% @doc 群更新（标题/简介；成员输入用 external_user_id，与 INT-05/06 一致）。
@@ -1220,15 +1235,20 @@ list_members_tx(Conn, Ctx, GroupId, Opts) when
     Filter = #{<<"group_id">> => GroupId},
     case enterprise_internal_read_page:resolve(Cursor, Ctx, <<"group_members">>, Filter) of
         {ok, Pivot} ->
-            case enterprise_group_repo:internal_member_page_tx(Conn, GroupId, Pivot, Limit + 1) of
-                {ok, Rows0} when length(Rows0) > Limit ->
-                    member_page_reply(
-                        Conn, Ctx, GroupId, lists:sublist(Rows0, Limit), Limit, true
+            %% T06（AC-I3-2）：仅 ibs_ 域在分页前做 locate + 来源读门
+            %%（不存在/无权同 404，不泄露存在性）；App 域现状保持（D-C-01）。
+            %% 门与分页组装见 enterprise_group_source_read_guard（locate 注入）。
+            case
+                enterprise_group_source_read_guard:members_gate_tx(
+                    Conn, Ctx, GroupId, fun locate_group/3
+                )
+            of
+                ok ->
+                    enterprise_group_source_read_guard:member_page_tx(
+                        Conn, Ctx, GroupId, Pivot, Limit
                     );
-                {ok, Rows} ->
-                    member_page_reply(Conn, Ctx, GroupId, Rows, Limit, false);
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
+                {error, _} = Err ->
+                    Err
             end;
         {error, invalid_request} ->
             {error, {<<"invalid_request">>, cursor_invalid}};
@@ -1245,14 +1265,9 @@ group_view(Row) ->
         <<"workspace_id">> => maps:get(<<"workspace_id">>, Row),
         <<"title">> => maps:get(<<"title">>, Row),
         <<"member_count">> => maps:get(<<"member_count">>, Row),
-        <<"created_at">> => maps:get(<<"created_at">>, Row)
-    }.
-
--spec member_view_page(map()) -> map().
-member_view_page(Row) ->
-    #{
-        <<"user_id">> => maps:get(<<"user_id">>, Row),
-        <<"role">> => maps:get(<<"role">>, Row),
+        %% T06（ENTERPRISE_48H-RUN1）：纯追加键（1=active；列表行集恒 active，
+        %% 显式返回满足「返回群 ID/名称/状态/成员数」验收）。旧键不动。
+        <<"status">> => maps:get(<<"status">>, Row),
         <<"created_at">> => maps:get(<<"created_at">>, Row)
     }.
 
@@ -1275,35 +1290,6 @@ group_page_reply(_Conn, Ctx, Rows, Limit, HasMore) ->
     %%（A0 分配号，proposal 见 A2 RESULT）。
     {ok, #{
         <<"items">> => [group_view(R) || R <- Rows],
-        <<"limit">> => Limit,
-        <<"has_more">> => HasMore,
-        <<"next_cursor">> => Next
-    }}.
-
--spec member_page_reply(any(), map(), pos_integer(), [map()], pos_integer(), boolean()) ->
-    {ok, map()} | {error, {binary(), term()}}.
-member_page_reply(_Conn, Ctx, GroupId, Rows, Limit, HasMore) ->
-    Filter = #{<<"group_id">> => GroupId},
-    Next =
-        case HasMore andalso Rows =/= [] of
-            true ->
-                Last = lists:last(Rows),
-                %% 升序 family：tie-breaker 是 group_member.id（投影外键，
-                %% repo 行未携带时由 SQL 列补——internal_member_page_tx 已选 id）。
-                Tuple = {maps:get(<<"created_at">>, Last), maps:get(<<"id">>, Last)},
-                case
-                    enterprise_internal_read_page:encode(
-                        Ctx, <<"group_members">>, Filter, Tuple
-                    )
-                of
-                    {ok, Cursor} -> Cursor;
-                    {error, EncodeReason} -> erlang:error({cursor_encode_failed, EncodeReason})
-                end;
-            false ->
-                null
-        end,
-    {ok, #{
-        <<"items">> => [member_view_page(R) || R <- Rows],
         <<"limit">> => Limit,
         <<"has_more">> => HasMore,
         <<"next_cursor">> => Next

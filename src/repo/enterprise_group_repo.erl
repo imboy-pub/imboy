@@ -469,15 +469,28 @@ internal_member_page_tx(Conn, Gid, Pivot, Limit) when
         {error, Reason} -> {error, Reason}
     end.
 
-%% BE06 N-5 fail-closed：INT-26 行集**定义上**=本 App 归属群（下方 SQL inner
-%% join enterprise_group_origin o.application_id=...）；系统来源不建 App 归属
-%% 行（FP-06-5）⇒ 系统侧行集=空集（核对行预期 200+空列表），不执行 App 作用
-%% 域查询。若属主要求系统见「本系统建群」列表，依赖 BE08 origin_kind 词表归
-%% 属行，转 BE08/BE16 范围。
+%% INT-26 行集按来源分支（T06 ENTERPRISE_48H-RUN1，C0 决策 D-C-07）：
+%%   * integration_system（ibs_）：本系统 creator|manage active 授权行
+%%     （enterprise_group_source_grant 现查 status='active'，撤权即时生效）
+%%     join 群/ws active——无归属自然空集（BE06 N-5 原「恒空集 fail-closed」
+%%     由真实归属查询替代，空集语义由 SQL 自然保持）；
+%%   * application（App）：BE06 N-5 既有 origin 归属 join 逐字保持
+%%    （行集定义上=本 App 归属群，存量行为零变化）。
+%% 两分支 SELECT 均追加 g.status（group_view 纯追加键，旧键不动）。
 internal_signature_page_tx(
-    _Conn, #{authentication := hmac, source_kind := integration_system}, _Pivot, _Limit
+    Conn,
+    #{authentication := hmac, source_kind := integration_system} = Ctx,
+    Pivot,
+    Limit
 ) ->
-    {ok, []};
+    enterprise_group_source_grant_repo:page_by_source_tx(
+        Conn,
+        maps:get(organization_id, Ctx),
+        <<"integration_system">>,
+        maps:get(source_id, Ctx),
+        Pivot,
+        Limit
+    );
 internal_signature_page_tx(Conn, #{authentication := hmac} = Ctx, Pivot, Limit) ->
     case enterprise_internal_access_repo:organization_tx(Conn, Ctx) of
         ok ->
@@ -487,7 +500,7 @@ internal_signature_page_tx(Conn, #{authentication := hmac} = Ctx, Pivot, Limit) 
                     {Created, Id} -> {<<" AND (g.created_at,g.id)<($3,$4)">>, [Created, Id]}
                 end,
             Sql = <<
-                "SELECT g.id,g.workspace_id,g.title,g.member_count,g.created_at "
+                "SELECT g.id,g.workspace_id,g.title,g.member_count,g.status,g.created_at "
                 "FROM public.\"group\" g JOIN enterprise_group_origin o ON o.group_id=g.id "
                 "AND o.organization_id=$1 AND o.application_id=$2 AND o.status='active' "
                 "JOIN workspace w ON w.id=g.workspace_id AND w.organization_id=$1 AND w.status='active' "
