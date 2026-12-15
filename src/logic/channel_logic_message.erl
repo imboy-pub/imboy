@@ -38,11 +38,9 @@
 
 -export([validate_post_images/2]).
 
-%% 用户侧出站安全列白名单（P1-7b 宽列治理）：替代 <<"*">>，
-%% 防止 channel 表未来新增敏感列随行自动泄漏进 payload / WS 通知。
-%% 内部状态列 status（审核/软删，查询恒过滤 status=1）不下发；
-%% 向本清单新增列前必须评估其用户侧敏感性。
-%% 注意与 channel_logic_subscription.erl 中的同名宏保持一致。
+%% User-visible columns are allowlisted for payloads and WS notifications.
+%% Exclude status and review new columns for sensitivity before adding them.
+%% Keep the list aligned with channel_logic_subscription.erl.
 -define(CHANNEL_SAFE_COLUMNS, <<
     "id,name,description,avatar,custom_id,creator_uid,subscriber_count,"
     "is_verified,tags,visibility,access_type,join_policy,created_at,updated_at"
