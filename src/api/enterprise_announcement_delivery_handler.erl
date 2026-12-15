@@ -43,6 +43,4 @@ reply(Req, {ok, Map}) ->
         200, #{<<"content-type">> => <<"application/json; charset=utf-8">>}, jsone:encode(Map), Req
     );
 reply(Req, {error, Code}) ->
-    enterprise_internal_error:reply(Req, Code);
-reply(Req, _) ->
-    enterprise_internal_error:reply(Req, <<"internal_error">>).
+    enterprise_internal_error:reply(Req, Code).
