@@ -279,7 +279,8 @@ can_manage_member(C, Ctx, Row) ->
     end.
 
 audit(C, Ctx, User, From, To) ->
-    enterprise_audit_event_repo:append_tx(C, maps:get(organization_id, Ctx), #{
+    OrgId = maps:get(organization_id, Ctx),
+    Result = enterprise_audit_event_repo:append_tx(C, OrgId, #{
         resource_type => <<"organization_member">>,
         resource_id => User,
         action => <<"directory.member_status_changed">>,
@@ -292,7 +293,37 @@ audit(C, Ctx, User, From, To) ->
             },
             enterprise_internal_auth:audit_detail(Ctx)
         )
-    }).
+    }),
+    case Result of
+        {ok, _} ->
+            _ = organization_direct_conversation_audit:record_tx(
+                C,
+                OrgId,
+                null,
+                <<"permission.member_status_changed">>,
+                maps:get(actor_user_id, Ctx, null),
+                User,
+                ok,
+                null,
+                #{
+                    <<"target_user_id">> => User,
+                    <<"from_status">> => From,
+                    <<"to_status">> => To,
+                    <<"source_kind">> => source_kind_bin(Ctx),
+                    <<"source_id">> => maps:get(source_id, Ctx, null)
+                }
+            ),
+            Result;
+        _ ->
+            Result
+    end.
+
+source_kind_bin(#{source_kind := Kind}) when is_atom(Kind) ->
+    atom_to_binary(Kind, utf8);
+source_kind_bin(#{source_kind := Kind}) when is_binary(Kind) ->
+    Kind;
+source_kind_bin(_) ->
+    <<"unknown">>.
 
 %% V3-24 G-3：成员停启用（active<->suspended）改变映射可用性 → 与审计同
 %% 事务 emit user.mapping.changed（resource_type=enterprise_member）。旁路
