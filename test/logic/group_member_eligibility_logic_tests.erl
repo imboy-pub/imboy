@@ -39,3 +39,22 @@ project_does_not_grant_missing_or_rejected_users_test() ->
         ],
         Result
     ).
+
+structured_rejection_stays_unselectable_test() ->
+    Result = group_member_eligibility_logic:project([7], #{
+        organization_id => 123,
+        eligible => [7],
+        will_join_workspace => [7],
+        already_group_member => [],
+        rejected => [{7, {storage_unavailable, fixture_detail}}]
+    }),
+    ?assertMatch(
+        [
+            #{
+                <<"eligible">> := false,
+                <<"will_join_workspace">> := false,
+                <<"reason">> := <<"eligibility_unavailable">>
+            }
+        ],
+        Result
+    ).
