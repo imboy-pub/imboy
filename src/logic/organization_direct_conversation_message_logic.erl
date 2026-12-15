@@ -53,9 +53,19 @@ send(MsgId, CurrentUid, To, ToId, Data) when
     case selection(Data) of
         {ok, Conv} ->
             case admit(Conv, CurrentUid, ToId) of
-                ok ->
-                    send_admitted(MsgId, CurrentUid, To, ToId, Conv, Data);
-                {error, boundary} ->
+                {ok, Org} ->
+                    send_admitted(MsgId, CurrentUid, To, ToId, Conv, Org, Data);
+                {error, boundary, Org} ->
+                    _ = organization_direct_conversation_audit:record(
+                        Org,
+                        Conv,
+                        <<"message.send">>,
+                        CurrentUid,
+                        ToId,
+                        denied,
+                        <<"organization_boundary_violation">>,
+                        #{<<"msg_id">> => MsgId}
+                    ),
                     reply(MsgId, To, <<"organization_boundary_violation">>);
                 {error, unavailable} ->
                     unavailable(MsgId, To)
@@ -66,13 +76,33 @@ send(MsgId, CurrentUid, To, ToId, Data) when
 send(MsgId, _CurrentUid, To, _ToId, _Data) ->
     unavailable(MsgId, To).
 
-send_admitted(MsgId, Uid, To, ToId, Conv, Data) ->
+send_admitted(MsgId, Uid, To, ToId, Conv, Org, Data) ->
     case message_context(MsgId, Uid, ToId, Conv, Data) of
         {ok, Context, Event} ->
-            deliver_to_journal(MsgId, Uid, To, ToId, Conv, Context, Event, Data);
+            deliver_to_journal(MsgId, Uid, To, ToId, Conv, Org, Context, Event, Data);
         {error, encrypted_message_required} ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                Conv,
+                <<"message.send">>,
+                Uid,
+                ToId,
+                denied,
+                <<"encrypted_message_required">>,
+                #{<<"msg_id">> => MsgId}
+            ),
             policy_violation_reply(MsgId, <<"encrypted_message_required">>);
         {error, invalid_encrypted_message} ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                Conv,
+                <<"message.send">>,
+                Uid,
+                ToId,
+                denied,
+                <<"invalid_e2ee_envelope">>,
+                #{<<"msg_id">> => MsgId}
+            ),
             policy_violation_reply(MsgId, <<"invalid_e2ee_envelope">>);
         {error, _} ->
             unavailable(MsgId, To)
@@ -85,18 +115,18 @@ admit(Conv, Uid, Peer) ->
         {ok, Org} ->
             case organization_direct_conversation_access_ds:admit(Org, Uid, Peer) of
                 {ok, _} ->
-                    ok;
+                    {ok, Org};
                 {error, revoked} ->
-                    {error, boundary};
+                    {error, boundary, Org};
                 {error, organization_inactive} ->
-                    {error, boundary};
+                    {error, boundary, Org};
                 {error, not_visible} ->
-                    {error, boundary};
+                    {error, boundary, Org};
                 {error, _} ->
                     {error, unavailable}
             end;
         not_found ->
-            {error, boundary};
+            {error, boundary, undefined};
         {error, _} ->
             {error, unavailable}
     end.
@@ -169,7 +199,7 @@ encrypted_context(MsgId, Uid, ToId, Conv, Data, E2EE) ->
             {error, invalid_encrypted_message}
     end.
 
-deliver_to_journal(MsgId, Uid, To, ToId, Conv, Context, Event, Data) ->
+deliver_to_journal(MsgId, Uid, To, ToId, Conv, Org, Context, Event, Data) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
     Timeout = journal_timeout(),
     case cutover_mapping(Uid, ToId, Data, Timeout) of
@@ -177,7 +207,7 @@ deliver_to_journal(MsgId, Uid, To, ToId, Conv, Context, Event, Data) ->
             case organization_direct_conversation_lease_ds:get(Auth, Conv, ToId, Timeout) of
                 {ok, _Lease, Proof} ->
                     append_journal(
-                        MsgId, To, Auth, Conv, ToId, Context, Event, Mapping, Proof, Timeout
+                        MsgId, To, Auth, Conv, Org, ToId, Context, Event, Mapping, Proof, Timeout
                     );
                 {error, Reason} ->
                     logger:warning("Organization direct lease unavailable: ~p", [Reason]),
@@ -202,11 +232,11 @@ cutover_mapping(Uid, ToId, Data, Timeout) ->
             {error, unavailable}
     end.
 
-append_journal(MsgId, To, Auth, Conv, Peer, Context, Event, Mapping, Proof, Timeout) ->
+append_journal(MsgId, To, Auth, Conv, Org, Peer, Context, Event, Mapping, Proof, Timeout) ->
     Epoch = maps:get(cutover_epoch, Mapping),
     case msg_journal_writer:append_context_with_lease(Context, Epoch, Proof, Timeout) of
         {ok, Kind, Partition, JournalSeq} when Kind =:= new; Kind =:= duplicate ->
-            committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context);
+            committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, Conv);
         {error, lease_fence_mismatch} = Mismatch ->
             organization_direct_conversation_lease_ds:clear(Auth, Conv, Peer),
             logger:warning("Organization direct append fence mismatch: ~p", [Mismatch]),
@@ -216,7 +246,7 @@ append_journal(MsgId, To, Auth, Conv, Peer, Context, Event, Mapping, Proof, Time
             unavailable(MsgId, To)
     end.
 
-committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context) ->
+committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, Conv) ->
     case
         msg_journal_c2c_sequence:map(
             JournalSeq,
@@ -234,6 +264,16 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context) ->
             _ =
                 case Kind of
                     new ->
+                        _ = organization_direct_conversation_audit:record(
+                            Org,
+                            Conv,
+                            <<"message.send">>,
+                            maps:get(from_id, Context),
+                            maps:get(to_id, Context),
+                            accepted,
+                            null,
+                            #{<<"msg_id">> => MsgId}
+                        ),
                         _ = billing_meter:meter(<<"messages_sent">>, 1),
                         DeliveryMapping = #{
                             <<"partition_key">> => Partition,
@@ -258,7 +298,16 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context) ->
                             log_delivery_result(Result)
                         end);
                     duplicate ->
-                        ok
+                        _ = organization_direct_conversation_audit:record(
+                            Org,
+                            Conv,
+                            <<"message.send">>,
+                            maps:get(from_id, Context),
+                            maps:get(to_id, Context),
+                            duplicate,
+                            null,
+                            #{<<"msg_id">> => MsgId}
+                        )
                 end,
             ok;
         {error, Reason} ->

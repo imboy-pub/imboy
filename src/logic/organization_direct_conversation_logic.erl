@@ -14,8 +14,21 @@ ensure(Org, Actor, Peer) when
     Second = max(Actor, Peer),
     case organization_direct_conversation_ds:ensure(Org, First, Second) of
         {ok, Id} ->
+            _ = organization_direct_conversation_audit:record(
+                Org, Id, <<"conversation.create">>, Actor, Peer, ok, null, #{}
+            ),
             {ok, #{<<"id">> => Id, <<"organization_id">> => Org, <<"peer_user_id">> => Peer}};
         {error, organization_boundary_violation} ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                null,
+                <<"conversation.create">>,
+                Actor,
+                Peer,
+                denied,
+                <<"organization_boundary_violation">>,
+                #{}
+            ),
             {error, 403, <<"organization_boundary_violation">>};
         _ ->
             unavailable()
@@ -44,6 +57,16 @@ list(Org, Actor, Before, Limit0) when
                 {error, _} -> unavailable()
             end;
         {ok, false} ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                null,
+                <<"conversation.list">>,
+                Actor,
+                null,
+                denied,
+                <<"organization_boundary_violation">>,
+                #{}
+            ),
             {error, 403, <<"organization_boundary_violation">>};
         {error, _} ->
             unavailable()
@@ -72,6 +95,16 @@ history(Org, Actor, Conv, AfterSeq, Limit0) when
             ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
             case visible_filter(Since) of
                 empty ->
+                    _ = organization_direct_conversation_audit:record(
+                        Org,
+                        Conv,
+                        <<"conversation.history">>,
+                        Actor,
+                        null,
+                        denied,
+                        <<"not_visible">>,
+                        #{}
+                    ),
                     {ok, history_payload(Org, Conv, [], AfterSeq, false)};
                 {ok, SinceMs} ->
                     case
@@ -96,6 +129,18 @@ history(Org, Actor, Conv, AfterSeq, Limit0) when
                             unavailable()
                     end
             end;
+        {error, 403, _} = Error ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                Conv,
+                <<"conversation.history">>,
+                Actor,
+                null,
+                denied,
+                <<"organization_boundary_violation">>,
+                #{}
+            ),
+            Error;
         {error, _, _} = Error ->
             Error
     end;
@@ -125,6 +170,16 @@ search(Org, Actor, Conv, Keyword, Limit0, Offset) when
             ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
             case visible_filter(Since) of
                 empty ->
+                    _ = organization_direct_conversation_audit:record(
+                        Org,
+                        Conv,
+                        <<"conversation.search">>,
+                        Actor,
+                        null,
+                        denied,
+                        <<"not_visible">>,
+                        #{}
+                    ),
                     {ok, search_payload(Org, Conv, [], 0, Limit, Offset)};
                 {ok, SinceMs} ->
                     case
@@ -142,6 +197,18 @@ search(Org, Actor, Conv, Keyword, Limit0, Offset) when
                             unavailable()
                     end
             end;
+        {error, 403, _} = Error ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                Conv,
+                <<"conversation.search">>,
+                Actor,
+                null,
+                denied,
+                <<"organization_boundary_violation">>,
+                #{}
+            ),
+            Error;
         {error, _, _} = Error ->
             Error
     end;
@@ -172,6 +239,9 @@ mark_read(Org, Actor, Conv, Did, MsgIds) when
             ConvKey = msg_archive_repo:conv_key(<<"c2c">>, Actor, Peer),
             case visible_filter(Since) of
                 empty ->
+                    _ = organization_direct_conversation_audit:record(
+                        Org, Conv, <<"message.read">>, Actor, Peer, denied, <<"not_visible">>, #{}
+                    ),
                     {error, 403, <<"organization_boundary_violation">>};
                 {ok, SinceMs} ->
                     NowMs = elib_dt:millisecond(),
@@ -206,6 +276,16 @@ mark_read(Org, Actor, Conv, Did, MsgIds) when
                                 )
                             of
                                 ok ->
+                                    _ = organization_direct_conversation_audit:record(
+                                        Org,
+                                        Conv,
+                                        <<"message.read">>,
+                                        Actor,
+                                        Peer,
+                                        ok,
+                                        null,
+                                        #{<<"msg_count">> => length(ReadIds)}
+                                    ),
                                     {ok, #{
                                         <<"organization_id">> => Org,
                                         <<"conversation_id">> => Conv,
@@ -221,6 +301,18 @@ mark_read(Org, Actor, Conv, Did, MsgIds) when
                             unavailable()
                     end
             end;
+        {error, 403, _} = Error ->
+            _ = organization_direct_conversation_audit:record(
+                Org,
+                Conv,
+                <<"message.read">>,
+                Actor,
+                null,
+                denied,
+                <<"organization_boundary_violation">>,
+                #{}
+            ),
+            Error;
         {error, _, _} = Error ->
             Error
     end;
