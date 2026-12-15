@@ -724,5 +724,182 @@ class GovernanceControlsTests(unittest.TestCase):
             self.assertTrue(any("does not match" in e for e in errors), errors)
 
 
+
+class SqliteRolloutReceiptTests(unittest.TestCase):
+    """Small synthetic archives for negative probes; no network or Flutter rerun."""
+
+    def fixture(self, *, skipped=False, root_user=False, omit_raw_done=False):
+        import base64
+        import hashlib
+        import io
+        import json
+        import zipfile
+        from scripts.checks.docs.check_rule_rollout_ledger import (
+            SQLITE_RECEIPT_EVIDENCE, SQLITE_RECEIPT_SCOPE,
+        )
+
+        sha = guard._sha256
+        candidate, tree = "a" * 40, "b" * 40
+        target = guard.SQLITE_TARGET
+        blobs, metadata = {}, {}
+        repo_path = guard.SQLITE_REPO
+        for path in guard.SQLITE_REVIEWED_BLOBS:
+            source = path.encode()
+            blob = hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
+            blobs[path] = blob
+            metadata[f"{repo_path}/contents/{path}?ref={candidate}"] = {
+                "type": "file", "path": path, "sha": blob, "encoding": "base64",
+                "content": base64.b64encode(source).decode(),
+            }
+        for key, value in [
+            ("SQLITE_REVIEWED_BLOBS", blobs), ("SQLITE_CASES", 1),
+            ("SQLITE_CASE_NAMES_SHA256", sha(b'["reviewed case"]')),
+        ]:
+            patcher = patch.object(guard, key, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        root = "/worker/execution-linux-sqlite-ffi"
+        prefix = "batches/0000/attempt-1/"
+        members = {}
+
+        def dump(obj):
+            return json.dumps(obj).encode()
+
+        def put(name, raw):
+            path = prefix + name
+            members[path] = raw
+            return root + "/" + path, sha(raw)
+
+        def events(values):
+            return b"\n".join(dump(event) for event in values)
+
+        test_events = [
+            {"type": "suite", "suite": {"id": 10, "platform": "vm", "path": "/checkout/" + target}},
+            {"type": "testStart", "test": {"suiteID": 10, "id": 1, "name": "reviewed case", "metadata": {"skip": skipped}}},
+            {"type": "testDone", "testID": 1, "result": "success", "hidden": False, "skipped": skipped},
+        ]
+        machine_events = test_events[:-1] if omit_raw_done else test_events
+        log, log_sha = put("machine.jsonl", events(machine_events + [{"type": "done", "success": True}]))
+        evidence, evidence_sha = put("evidence.jsonl", events(test_events))
+        context = {"schema_version": 1, "host_platform": "linux", "euid": 0 if root_user else 1001,
+                   "linux_cap_eff": "0000000000000000"}
+        cp, cs = put("execution-context.json", dump(context))
+        context_ref = {"path": cp, "sha256": cs, "value": context}
+        command = ["flutter", "test", "--machine", target]
+        process, process_sha = put("process.json", dump({
+            "exit_code": 0, "error": None, "command": command, "machine": log,
+            "machine_sha256": log_sha, "log_sha256": log_sha, "execution_context": context_ref,
+        }))
+        counts = {"passed": 1, "failed": 0, "skipped": 0, "executed": 1, "actually_run": 1}
+        instance = {"target": target, "commit": candidate, "platform": "linux", "suite": "sqlite-ffi",
+                    "required": True, "selected": True}
+        row = dict(instance, profile="pr", product_profile="phase1_delivery", role="primary",
+                   variant="default", status="PASS", counts=counts, attempts=[{
+                       "fingerprint": {"app_head": candidate, "backend_head": "NOT_USED", "target_sha256": sha(target.encode())},
+                       "process_exit_code": 0, "instance": instance, "command": command,
+                       "evidence": evidence, "evidence_sha256": evidence_sha, "log": log, "log_sha256": log_sha,
+                       "process_receipt": process, "process_receipt_sha256": process_sha,
+                       "execution_context": context_ref, "execution_errors": [],
+                       "parsed": dict(counts, test_status="PASS"),
+                   }])
+        members.update({
+            "source-checkout.json": dump({"schema_version": 1, "scope": "source-checkout-only", "status": "BOUND",
+                                           "repositories": {"app": {"head": candidate, "tree": tree, "changed_paths": [],
+                                                                    "diff_sha256": sha(b"")}}}),
+            "results.json": dump({"artifact_root": root, "results": [row]}),
+            "summary.json": dump({"status": "PASS", "exit_code": 0, "scope": "worker", "commit": candidate,
+                                  "missing_instances": [], "upstream_failed": [], "results": [row]}),
+        })
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            for name, raw in members.items():
+                archive.writestr(name, raw)
+        raw = output.getvalue()
+        digest = "sha256:" + sha(raw)
+        run_key = f"{repo_path}/actions/runs/11"
+        jobs_key = run_key + "/attempts/1/jobs?per_page=100"
+        artifacts_key = run_key + "/artifacts?per_page=100"
+        meta_repo = {"full_name": repo_path, "id": 1}
+        job = {"id": 22, "name": "PR tests (linux, sqlite-ffi)", "run_id": 11, "run_attempt": 1,
+               "head_sha": candidate, "status": "completed", "conclusion": "success",
+               "started_at": "2026-12-14T00:00:00Z", "completed_at": "2026-12-14T00:10:00Z",
+               "steps": [{"name": name, "status": "completed", "conclusion": "success"} for name in (
+                   "Verify actual source checkouts", "Run declared PR instances and collect coverage in the same run",
+                   "Upload execution evidence even after failure")]}
+        art = {"id": 33, "name": guard.SQLITE_ARTIFACT_NAME, "digest": digest, "expired": False,
+               "created_at": "2026-12-14T00:09:00Z", "updated_at": "2026-12-14T00:09:00Z",
+               "size_in_bytes": len(raw), "workflow_run": {"id": 11, "head_sha": candidate, "head_branch": "main",
+                                                            "repository_id": 1, "head_repository_id": 1}}
+        metadata.update({
+            run_key: {"id": 11, "run_attempt": 1, "head_sha": candidate, "path": ".github/workflows/ci.yml",
+                      "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
+                      "repository": meta_repo, "head_repository": meta_repo},
+            jobs_key: {"total_count": 1, "jobs": [job]},
+            artifacts_key: {"total_count": 1, "artifacts": [art]},
+            f"{repo_path}/commits/{candidate}": {"sha": candidate, "commit": {"tree": {"sha": tree}}},
+        })
+        item_text, evidence_text = next(iter(SQLITE_RECEIPT_EVIDENCE.items()))
+        item = {"item": item_text, "verdict": "PASS", "evidence": evidence_text, "receipt": {
+            "scope": SQLITE_RECEIPT_SCOPE, "run_id": 11, "attempt": 1, "job_id": 22, "artifact_id": 33,
+            "artifact_digest": digest,
+        }}
+        rule = {"rule_id": "IMBOY-APP-V2-03", "candidate": {"imboyapp": candidate},
+                "evidence_tier": "unit", "acceptance": [item]}
+        return rule, item, metadata, raw, run_key, job, art
+
+    def verify(self, fixture):
+        rule, item, metadata, raw, *_ = fixture
+        guard.verify_sqlite_rollout_receipt(rule, item, metadata.__getitem__, lambda _: raw)
+
+    def test_exact_receipt_allows_only_bound_pass_transition(self):
+        from scripts.checks.docs.check_rule_rollout_ledger import validate_evidence_transition
+        f = self.fixture()
+        self.verify(f)
+        rule = f[0]
+        before = {"rules": [dict(rule, acceptance=[{"item": f[1]["item"], "verdict": "NOT_RUN"}])]}
+        after = {"rules": [rule]}
+        self.assertTrue(validate_evidence_transition(before, after))
+        self.assertEqual([], validate_evidence_transition(before, after, lambda *_: self.verify(f)))
+
+    def test_metadata_mutations_fail_closed(self):
+        for kind in ("wrong_sha", "old_attempt", "wrong_job", "skipped_step", "expired", "old_artifact",
+                     "wrong_digest", "removed_test", "modified_source", "wrong_workflow"):
+            with self.subTest(kind=kind):
+                f = self.fixture()
+                rule, item, metadata, raw, run, job, artifact = f
+                source_key = f"{guard.SQLITE_REPO}/contents/{guard.SQLITE_TARGET}?ref={rule['candidate']['imboyapp']}"
+                if kind == "wrong_sha": metadata[run]["head_sha"] = "c" * 40
+                if kind == "old_attempt": metadata[run]["run_attempt"] = 2
+                if kind == "wrong_job": job["id"] = 99
+                if kind == "skipped_step": job["steps"][1]["conclusion"] = "skipped"
+                if kind == "expired": artifact["expired"] = True
+                if kind == "old_artifact":
+                    artifact.update(created_at="2026-12-13T00:00:00Z", updated_at="2026-12-13T00:00:00Z")
+                if kind == "wrong_digest": artifact["digest"] = "sha256:" + "c" * 64
+                if kind == "removed_test": del metadata[source_key]
+                if kind == "modified_source": metadata[source_key]["content"] = "ZmFrZQ=="
+                if kind == "wrong_workflow": metadata[run]["path"] = ".github/workflows/unrelated.yml"
+                with self.assertRaises((ValueError, KeyError)):
+                    self.verify(f)
+
+    def test_self_consistent_skipped_or_privileged_or_incomplete_archive_rejected(self):
+        for kwargs in ({"skipped": True}, {"root_user": True}, {"omit_raw_done": True}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    self.verify(self.fixture(**kwargs))
+
+    def test_forged_nonempty_claim_and_wrong_tier_rejected(self):
+        for change in ("evidence", "tier", "item", "bytes"):
+            with self.subTest(change=change):
+                f = self.fixture()
+                rule, item, metadata, raw, *_ = f
+                if change == "evidence": item["evidence"] = "all tests passed"
+                if change == "tier": rule["evidence_tier"] = "real_device"
+                if change == "item": item["item"] = "Unreviewed unrelated obligation"
+                if change == "bytes": f = (*f[:3], raw[:-1], *f[4:])
+                with self.assertRaises(ValueError):
+                    self.verify(f)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

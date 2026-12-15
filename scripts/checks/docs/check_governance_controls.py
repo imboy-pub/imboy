@@ -3,24 +3,30 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import tempfile
+import zipfile
+from datetime import datetime
 from urllib.request import Request, urlopen
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 if __package__:
     from .check_rule_rollout_ledger import (
         CANONICAL_LEDGER_PATH, HEX40_PATTERN, PR_REPOS, PR_STATES,
-        validate_evidence_transition, validate_obligation_transition,
+        validate_evidence_transition, validate_obligation_transition, validate_sqlite_receipt_reference,
     )
 else:
     from check_rule_rollout_ledger import (
         CANONICAL_LEDGER_PATH, HEX40_PATTERN, PR_REPOS, PR_STATES,
-        validate_evidence_transition, validate_obligation_transition,
+        validate_evidence_transition, validate_obligation_transition, validate_sqlite_receipt_reference,
     )
 
 
@@ -386,6 +392,256 @@ def github_rollout_metadata(path: str) -> dict:
     return value
 
 
+# First bounded T02b adapter. These are reviewed public source blobs/cases,
+# not arbitrary targets or a generic assertion that every green job is evidence.
+SQLITE_REPO = ROLLOUT_REPOS["imboyapp"]
+SQLITE_TARGET = "test/unit_test/integration/sqlite_migration_matrix_test.dart"
+SQLITE_REVIEWED_BLOBS = {
+    ".github/workflows/ci.yml": "c496f5945c954bc04fcf5e72fd84767b577a08fd",
+    SQLITE_TARGET: "f3d068c35c171e37a349c4c762ca430ceb710e6d",
+    "test/fixtures/sqlite_migration/sqlite_migration_fixtures.dart": "7c879579c1f61d58a57b1cf9e2b8e1a8adfc9871",
+    "test/fixtures/sqlite_migration/schema/v32.json": "4d6c32c4e08ee20e40a2df6405d9cba4e11a17b9",
+}
+SQLITE_CASES = 68
+SQLITE_CASE_NAMES_SHA256 = "3d6b8113bcd40f87295a46e4ae6d9a6e3a0e896a11c5602e45dbbf7c0c2dbd1a"
+SQLITE_ZIP_LIMIT = 16 * 1024 * 1024
+SQLITE_MEMBER_LIMIT = 32 * 1024 * 1024
+SQLITE_ARTIFACT_NAME = "execution-linux-sqlite-ffi"
+
+
+def _receipt_require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_sqlite_artifact(artifact_id):
+    """Use existing authenticated gh API mechanism; never accept a ledger URL."""
+    _receipt_require(bool(os.getenv("GH_TOKEN")), "GH_TOKEN unavailable for read-only artifact download")
+    with tempfile.TemporaryFile() as output:
+        try:
+            result = subprocess.run(
+                ["gh", "api", f"repos/{SQLITE_REPO}/actions/artifacts/{artifact_id}/zip"],
+                stdout=output, stderr=subprocess.DEVNULL, timeout=60, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("GitHub artifact download unavailable") from exc
+        _receipt_require(result.returncode == 0 and 0 < output.tell() <= SQLITE_ZIP_LIMIT,
+                         "GitHub artifact download failed or exceeded limit")
+        output.seek(0)
+        return output.read(SQLITE_ZIP_LIMIT + 1)
+
+
+def _verify_sqlite_matrix_archive(raw, candidate, tree, target_digest):
+    """Verify the existing worker result, process and raw per-target test events."""
+    counts = {"passed": SQLITE_CASES, "failed": 0, "skipped": 0,
+              "executed": SQLITE_CASES, "actually_run": SQLITE_CASES}
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        entries = archive.infolist()
+        names = {item.filename for item in entries}
+        _receipt_require(len(names) == len(entries), "duplicate artifact member")
+
+        def member(name):
+            info = archive.getinfo(name)
+            _receipt_require(0 < info.file_size <= SQLITE_MEMBER_LIMIT, f"invalid member size: {name}")
+            return archive.read(info)
+
+        source = json.loads(member("source-checkout.json"))
+        app = source["repositories"]["app"]
+        _receipt_require((source.get("schema_version"), source.get("scope"), source.get("status"),
+                          app.get("head"), app.get("tree"), app.get("changed_paths"), app.get("diff_sha256"))
+                         == (1, "source-checkout-only", "BOUND", candidate, tree, [], _sha256(b"")),
+                         "worker checkout candidate/tree not clean or mismatched")
+        results = json.loads(member("results.json"))
+        summary = json.loads(member("summary.json"))
+        _receipt_require((summary.get("status"), summary.get("exit_code"), summary.get("scope"),
+                          summary.get("commit"), summary.get("missing_instances"), summary.get("upstream_failed"))
+                         == ("PASS", 0, "worker", candidate, [], []), "worker summary not a complete PASS")
+        matching = [row for row in results["results"] if row.get("target") == SQLITE_TARGET]
+        summary_matching = [row for row in summary["results"] if row.get("target") == SQLITE_TARGET]
+        _receipt_require(len(matching) == 1 and matching == summary_matching, "missing/ambiguous/inconsistent target")
+        row = matching[0]
+        _receipt_require((row.get("commit"), row.get("profile"), row.get("suite"), row.get("platform"),
+                          row.get("product_profile"), row.get("role"), row.get("variant"),
+                          row.get("selected"), row.get("status"), row.get("counts"))
+                         == (candidate, "pr", "sqlite-ffi", "linux", "phase1_delivery", "primary",
+                             "default", True, "PASS", counts), "wrong target scope or non-PASS counts")
+        _receipt_require(len(row["attempts"]) == 1, "ambiguous/retried target receipt")
+        attempt = row["attempts"][0]
+        fp = attempt["fingerprint"]
+        _receipt_require((fp.get("app_head"), fp.get("backend_head"), fp.get("target_sha256"),
+                          attempt.get("process_exit_code"))
+                         == (candidate, "NOT_USED", target_digest, 0), "target fingerprint/exit mismatch")
+        instance = attempt["instance"]
+        _receipt_require((instance.get("target"), instance.get("commit"), instance.get("platform"),
+                          instance.get("suite"), instance.get("required"), instance.get("selected"))
+                         == (SQLITE_TARGET, candidate, "linux", "sqlite-ffi", True, True),
+                         "target instance scope mismatch")
+
+        root = PurePosixPath(results["artifact_root"])
+        _receipt_require(root.is_absolute() and root.name == SQLITE_ARTIFACT_NAME and ".." not in root.parts,
+                         "wrong archive-root mapping")
+
+        def bound_path(value, digest):
+            path = PurePosixPath(value).relative_to(root)
+            _receipt_require(len(path.parts) == 4 and path.parts[0] == "batches" and ".." not in path.parts,
+                             "artifact path outside expected batch")
+            data = member(str(path))
+            _receipt_require(_sha256(data) == digest, f"{path.name} digest mismatch")
+            return data
+
+        def bound_member(field, digest_field):
+            return bound_path(attempt[field], attempt[digest_field])
+
+        evidence = bound_member("evidence", "evidence_sha256")
+        process = json.loads(bound_member("process_receipt", "process_receipt_sha256"))
+        machine = bound_member("log", "log_sha256")
+        _receipt_require(process.get("exit_code") == 0 and process.get("error") is None
+                         and process.get("command") == attempt.get("command")
+                         and SQLITE_TARGET in process["command"] and "--machine" in process["command"]
+                         and process.get("machine_sha256") == _sha256(machine)
+                         and process.get("log_sha256") == _sha256(machine)
+                         and process.get("machine") == attempt["log"],
+                         "process receipt, command or raw machine log mismatch")
+
+        context = attempt["execution_context"]
+        recorded_context = json.loads(bound_path(context["path"], context["sha256"]))
+        _receipt_require(context == process.get("execution_context")
+                         and recorded_context == context["value"]
+                         and recorded_context.get("schema_version") == 1
+                         and recorded_context.get("host_platform") == "linux"
+                         and type(recorded_context.get("euid")) is int and recorded_context["euid"] > 0
+                         and recorded_context.get("linux_cap_eff") == "0000000000000000"
+                         and attempt.get("execution_errors") == []
+                         and all(attempt["parsed"].get(key) == count for key, count in counts.items())
+                         and attempt["parsed"].get("test_status") == "PASS",
+                         "worker execution context or parsed result invalid (unwritable case requires non-root)")
+        events = [json.loads(line) for line in evidence.splitlines() if line.strip()]
+        suites = [event["suite"] for event in events if event.get("type") == "suite"]
+        _receipt_require(len(suites) == 1 and suites[0].get("platform") == "vm"
+                         and suites[0]["path"].endswith("/" + SQLITE_TARGET), "wrong machine suite")
+        suite_id = suites[0]["id"]
+        starts, dones = {}, {}
+        for event in events:
+            kind = event.get("type")
+            if kind == "testStart":
+                test = event["test"]
+                _receipt_require(test["suiteID"] == suite_id and test["id"] not in starts
+                                 and test["metadata"]["skip"] is False, "wrong, duplicate or skipped test start")
+                starts[test["id"]] = event
+            elif kind == "testDone":
+                test_id = event["testID"]
+                _receipt_require(test_id in starts and test_id not in dones
+                                 and event["result"] == "success" and event["skipped"] is False
+                                 and type(event["hidden"]) is bool, "failed, skipped or ambiguous test completion")
+                dones[test_id] = event
+            elif kind == "error":
+                raise ValueError("error in target machine events")
+        _receipt_require(starts.keys() == dones.keys(), "unmatched test starts/completions")
+        cases = sorted(starts[test_id]["test"]["name"] for test_id, event in dones.items() if not event["hidden"])
+        _receipt_require(len(cases) == len(set(cases)) == SQLITE_CASES
+                         and _sha256(json.dumps(cases, ensure_ascii=False, separators=(",", ":")).encode())
+                         == SQLITE_CASE_NAMES_SHA256, "reviewed visible case inventory mismatch")
+
+        # Compare the per-target projection with its batch machine stream: do
+        # not trust a fabricated subset or just the worker's declared counters.
+        raw_starts, raw_dones, raw_suites, terminal = {}, {}, [], []
+        for line in machine.splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                continue  # Flutter machine stream also emits JSON arrays.
+            kind = event.get("type")
+            if kind == "suite" and event["suite"]["id"] == suite_id:
+                raw_suites.append(event["suite"])
+            elif kind == "testStart" and event["test"]["suiteID"] == suite_id:
+                test_id = event["test"]["id"]
+                _receipt_require(test_id not in raw_starts, "duplicate batch test start")
+                raw_starts[test_id] = event
+            elif kind == "testDone" and event["testID"] in starts:
+                _receipt_require(event["testID"] not in raw_dones, "duplicate batch test completion")
+                raw_dones[event["testID"]] = event
+            elif kind == "done":
+                terminal.append(event)
+        _receipt_require(raw_suites == suites and raw_starts == starts and raw_dones == dones
+                         and len(terminal) == 1 and terminal[0].get("success") is True,
+                         "batch machine result does not match target events or terminal PASS")
+
+
+def verify_sqlite_rollout_receipt(rule, item, read_metadata=github_rollout_metadata,
+                                  download_artifact=_read_sqlite_artifact):
+    """Admit only the reviewed APP-03 Linux host matrix obligations."""
+    validate_sqlite_receipt_reference(rule, item)
+    candidate = rule["candidate"]["imboyapp"]
+    _receipt_require(isinstance(candidate, str) and HEX40_PATTERN.fullmatch(candidate)
+                     and candidate != "0" * 40, "invalid Flutter candidate SHA")
+    ref = item["receipt"]
+    run_id, attempt, job_id, artifact_id = (ref[key] for key in ("run_id", "attempt", "job_id", "artifact_id"))
+    root = f"{SQLITE_REPO}/actions/runs/{run_id}"
+    run = read_metadata(root)
+    repo = run["repository"]
+    _receipt_require((run.get("id"), run.get("run_attempt"), run.get("head_sha"),
+                      run.get("path"), run.get("event"), run.get("head_branch"), run.get("status"),
+                      run.get("conclusion"), repo.get("full_name"), run["head_repository"].get("full_name"))
+                     == (run_id, attempt, candidate, ".github/workflows/ci.yml", "push", "main",
+                         "completed", "success", SQLITE_REPO, SQLITE_REPO), "wrong run/candidate/attempt/workflow")
+    jobs = read_metadata(f"{root}/attempts/{attempt}/jobs?per_page=100")
+    matching = [job for job in jobs["jobs"] if job.get("name") == "PR tests (linux, sqlite-ffi)"]
+    _receipt_require(jobs.get("total_count") == len(jobs["jobs"]) and len(matching) == 1, "missing/ambiguous worker job")
+    job = matching[0]
+    _receipt_require((job.get("id"), job.get("run_id"), job.get("run_attempt"), job.get("head_sha"),
+                      job.get("status"), job.get("conclusion"))
+                     == (job_id, run_id, attempt, candidate, "completed", "success"), "wrong worker job identity/result")
+    for name in ("Verify actual source checkouts", "Run declared PR instances and collect coverage in the same run",
+                 "Upload execution evidence even after failure"):
+        steps = [step for step in job["steps"] if step.get("name") == name]
+        _receipt_require(len(steps) == 1 and (steps[0].get("status"), steps[0].get("conclusion"))
+                         == ("completed", "success"), f"required worker step did not succeed: {name}")
+    artifacts = read_metadata(f"{root}/artifacts?per_page=100")
+    matching = [a for a in artifacts["artifacts"] if a.get("name") == SQLITE_ARTIFACT_NAME]
+    _receipt_require(artifacts.get("total_count") == len(artifacts["artifacts"]) and len(matching) == 1,
+                     "missing/ambiguous worker artifact")
+    artifact = matching[0]
+    arun = artifact["workflow_run"]
+    _receipt_require((artifact.get("id"), artifact.get("digest"), artifact.get("expired"),
+                      arun.get("id"), arun.get("head_sha"), arun.get("head_branch"),
+                      arun.get("repository_id"), arun.get("head_repository_id"))
+                     == (artifact_id, ref["artifact_digest"], False, run_id, candidate, "main",
+                         repo["id"], repo["id"]), "wrong artifact identity/digest or expired")
+    timestamp = lambda value: datetime.fromisoformat(value.replace("Z", "+00:00"))
+    _receipt_require(timestamp(job["started_at"]) <= timestamp(artifact["created_at"])
+                     == timestamp(artifact["updated_at"]) <= timestamp(job["completed_at"]),
+                     "artifact creation does not belong to the exact worker attempt")
+    size = artifact["size_in_bytes"]
+    _receipt_require(type(size) is int and 0 < size <= SQLITE_ZIP_LIMIT, "worker artifact too large")
+    commit = read_metadata(f"{SQLITE_REPO}/commits/{candidate}")
+    tree = commit["commit"]["tree"]["sha"]
+    _receipt_require(commit.get("sha") == candidate and HEX40_PATTERN.fullmatch(tree),
+                     "Flutter commit/tree metadata mismatch")
+    target_digest = None
+    for path, reviewed_blob in SQLITE_REVIEWED_BLOBS.items():
+        contents = read_metadata(f"{SQLITE_REPO}/contents/{path}?ref={candidate}")
+        _receipt_require(contents.get("type") == "file" and contents.get("path") == path
+                         and contents.get("encoding") == "base64" and contents.get("sha") == reviewed_blob,
+                         f"reviewed workflow/test/fixture changed or absent: {path}")
+        raw_source = base64.b64decode("".join(contents["content"].split()), validate=True)
+        blob = hashlib.sha1(b"blob " + str(len(raw_source)).encode() + b"\0" + raw_source).hexdigest()
+        _receipt_require(blob == reviewed_blob, f"source blob bytes mismatch: {path}")
+        if path == SQLITE_TARGET:
+            target_digest = _sha256(raw_source)
+    raw = download_artifact(artifact_id)
+    _receipt_require(len(raw) == size and "sha256:" + _sha256(raw) == artifact["digest"],
+                     "downloaded artifact bytes/digest mismatch")
+    try:
+        _verify_sqlite_matrix_archive(raw, candidate, tree, target_digest)
+    except (zipfile.BadZipFile, RuntimeError, UnicodeDecodeError) as exc:
+        raise ValueError("invalid worker archive or events") from exc
+
+
 def audit_rollout_source_transition(before, after, read_metadata=github_rollout_metadata) -> list[str]:
     """Validate new/changed candidate and PR links without recertifying unchanged history."""
     original = {rule["rule_id"]: rule for rule in before["rules"]}
@@ -512,7 +768,16 @@ def audit_rollout_ledger_transition(root: Path, base: str, head: str) -> list[st
         errors = validate_obligation_transition(before, after)
         if errors:
             return errors
-        errors = validate_evidence_transition(before, after)
+        verified = set()
+
+        def verify_receipt(rule, item):
+            # Both reviewed obligations share one immutable worker receipt.
+            key = (rule["candidate"]["imboyapp"], tuple(sorted(item["receipt"].items())))
+            if key not in verified:
+                verify_sqlite_rollout_receipt(rule, item)
+                verified.add(key)
+
+        errors = validate_evidence_transition(before, after, verify_receipt)
         if errors:
             return errors
         return audit_rollout_source_transition(before, after)
