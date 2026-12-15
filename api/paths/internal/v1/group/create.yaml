@@ -9,17 +9,27 @@
 # 凭证域：POST(INT-04) domain dual（application and integration；BE15-c1 翻转，
 # 路由真源 src/api/enterprise_internal_routes.erl；ibs_ 组织头走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
-# GET    /api/internal/v1/groups — 企业群列表（INT-26，V2.1 新增；只读）
+# GET    /api/internal/v1/groups — 企业群列表（INT-26，V2.1 新增；只读；
+#        T06 ENTERPRISE_48H-RUN1 domain dual：App=origin 归属行集不变；
+#        ibs_=本系统 creator|manage active 授权行集（无归属自然空集），
+#        item 纯追加 status 键）
 # ----------------------------------------------------------------------------
 get:
   tags: [internal]
-  summary: 本应用建立的企业群列表
+  summary: 企业群列表（来源作用域）
   description: |
-    本 Application origin 建立（enterprise_group_origin active）的企业群
-    keyset 列表（created_at DESC, id DESC）。行集收窄为 active workspace 内
-    scope=workspace 且组织归属匹配的 W（收窄谓词在服务端列表 SQL 内）。
-    人类自建群/他应用建群/已归档群不可见。分页为 CURSOR-V2 签名游标
-    （非法/过期/foreign 一律 400 invalid_request，客户端从首页重启）。
+    按调用方凭证域给出来源作用域内的企业群 keyset 列表（created_at DESC,
+    id DESC），行集收窄为 active workspace 内 scope=workspace 且组织归属
+    匹配的 W（收窄谓词在服务端列表 SQL 内）：
+    - Application（ib_int_）：本 Application origin 建立
+      （enterprise_group_origin active）的群——人类自建群/他应用建群/
+      已归档群不可见（存量行为不变）；
+    - Integration system（ibs_）：本系统 creator|manage 且 active 的授权行
+      对应的群（enterprise_group_source_grant 现查，撤权即时生效），
+      无归属时为空列表；他系统/人类自建群不可见。
+    item 键 group_id/workspace_id/title/member_count/status（1=active）/
+    created_at。分页为 CURSOR-V2 签名游标（非法/过期/foreign 一律
+    400 invalid_request，客户端从首页重启）。
   security:
     - ibIntHmacCredential: []
       ibIntHmacTimestamp: []
@@ -65,13 +75,14 @@ get:
                 type: array
                 items:
                   type: object
-                  required: [group_id, workspace_id, title, member_count, created_at]
+                  required: [group_id, workspace_id, title, member_count, status, created_at]
                   additionalProperties: false
                   properties:
                     group_id: { type: integer, format: int64 }
                     workspace_id: { type: integer, format: int64 }
                     title: { type: string }
                     member_count: { type: integer }
+                    status: { type: integer, description: 群状态（1=active；列表恒 active 行） }
                     created_at: { type: string, description: RFC3339 时间戳 }
               limit: { type: integer, minimum: 1, maximum: 100 }
               has_more: { type: boolean }

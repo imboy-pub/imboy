@@ -231,11 +231,12 @@ routes:
   - id: INT-18
     method: GET
     path: /api/internal/v1/groups/{group_id}
-    resource: enterprise group detail
-    actor: application
+    resource: enterprise group detail (response adds status key; ibs_ read requires an active creator|manage grant, denial = 404 same as missing)
+    actor: application and integration system
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T06 flip ENTERPRISE_48H-RUN1; ibs_ org via SD-01 binding; source-read assert in logic)
 
   - id: INT-19
     method: PATCH
@@ -307,20 +308,22 @@ routes:
   - id: INT-26
     method: GET
     path: /api/internal/v1/groups
-    resource: enterprise group keyset list
-    actor: application
+    resource: enterprise group keyset list (item adds status key; App = origin-attributed rows unchanged, ibs_ = own creator|manage active grant rows, empty when no attribution)
+    actor: application and integration system
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T06 flip ENTERPRISE_48H-RUN1; ibs_ org via SD-01 binding)
 
   - id: INT-27
     method: GET
     path: /api/internal/v1/groups/{group_id}/members
-    resource: enterprise group member keyset list (group W boundary)
-    actor: application
+    resource: enterprise group member keyset list (group W boundary; ibs_ read requires an active creator|manage grant, denial = 404 same as missing)
+    actor: application and integration system
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T06 flip ENTERPRISE_48H-RUN1; ibs_ org via SD-01 binding; source-read assert in logic)
 
   - id: INT-28
     method: GET

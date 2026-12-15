@@ -5969,13 +5969,20 @@ paths:
     get:
       tags:
       - internal
-      summary: 本应用建立的企业群列表
+      summary: 企业群列表（来源作用域）
       description: |
-        本 Application origin 建立（enterprise_group_origin active）的企业群
-        keyset 列表（created_at DESC, id DESC）。行集收窄为 active workspace 内
-        scope=workspace 且组织归属匹配的 W（收窄谓词在服务端列表 SQL 内）。
-        人类自建群/他应用建群/已归档群不可见。分页为 CURSOR-V2 签名游标
-        （非法/过期/foreign 一律 400 invalid_request，客户端从首页重启）。
+        按调用方凭证域给出来源作用域内的企业群 keyset 列表（created_at DESC,
+        id DESC），行集收窄为 active workspace 内 scope=workspace 且组织归属
+        匹配的 W（收窄谓词在服务端列表 SQL 内）：
+        - Application（ib_int_）：本 Application origin 建立
+          （enterprise_group_origin active）的群——人类自建群/他应用建群/
+          已归档群不可见（存量行为不变）；
+        - Integration system（ibs_）：本系统 creator|manage 且 active 的授权行
+          对应的群（enterprise_group_source_grant 现查，撤权即时生效），
+          无归属时为空列表；他系统/人类自建群不可见。
+        item 键 group_id/workspace_id/title/member_count/status（1=active）/
+        created_at。分页为 CURSOR-V2 签名游标（非法/过期/foreign 一律
+        400 invalid_request，客户端从首页重启）。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -6031,6 +6038,7 @@ paths:
                       - workspace_id
                       - title
                       - member_count
+                      - status
                       - created_at
                       additionalProperties: false
                       properties:
@@ -6044,6 +6052,9 @@ paths:
                           type: string
                         member_count:
                           type: integer
+                        status:
+                          type: integer
+                          description: 群状态（1=active；列表恒 active 行）
                         created_at:
                           type: string
                           description: RFC3339 时间戳
@@ -6857,7 +6868,9 @@ paths:
       tags:
       - internal
       summary: 读取企业群详情
-      description: 读取本组织工作空间内的群资料，跨组织或不存在均返回 resource_not_found；执行当前资源归属检查。
+      description: 读取本组织工作空间内的群资料，跨组织或不存在均返回 resource_not_found；执行当前资源归属检查。 （T06 ENTERPRISE_48H-RUN1 domain dual：Integration
+        system（ibs_）调用方须持 本群 creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查， 撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found，
+        不泄露存在性；响应新增 status 键（1=active），其余键不变。）
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -6890,6 +6903,7 @@ paths:
                 - title
                 - owner_user_id
                 - member_count
+                - status
                 - members
                 - origin
                 additionalProperties: false
@@ -6907,6 +6921,9 @@ paths:
                     format: int64
                   member_count:
                     type: integer
+                  status:
+                    type: integer
+                    description: 群状态（1=active；详情仅可达 active 群）
                   members:
                     type: array
                     items:
@@ -8161,8 +8178,11 @@ paths:
         群 active（status=1）成员 keyset 列表——§10.2 唯一升序 family
         （created_at ASC, id ASC）。群定位跨 Org/个人群/已归档一律
         resource_not_found（不泄露存在性）；同 Org 但群所属工作空间不符合业务归属
-        → organization_boundary_violation（403）。分页为 CURSOR-V2 签名游标
-        （非法/过期/跨群游标一律 400 invalid_request）。
+        → organization_boundary_violation（403）。
+        （T06 ENTERPRISE_48H-RUN1：Integration system（ibs_）调用方须持本群
+        creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查，
+        撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found。）
+        分页为 CURSOR-V2 签名游标（非法/过期/跨群游标一律 400 invalid_request）。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []

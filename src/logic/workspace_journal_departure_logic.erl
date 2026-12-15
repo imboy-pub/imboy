@@ -1,11 +1,74 @@
 -module(workspace_journal_departure_logic).
 -moduledoc "Remove workspace membership after its WAL-owned child revocations project.".
 
--export([remove_member/2, prepare_targets/3]).
+-export([remove_member/2, remove_member/3, prepare_targets/3]).
+
+%% remove_member/3 is the thin hook entry for callers that own extra state a
+%% removal must stay consistent with (e.g. integration-system user mappings).
+%% It keeps every rule of remove_member/2 and adds two caller-supplied hooks.
+%% This module owns NO business rules (source / organization / owner protection
+%% live in the caller's callbacks).
+%%
+%% == authorize :: fun((Conn) -> ok | {error, Reason}) ==
+%%
+%% Runs as the FIRST statement of every write transaction of this module,
+%% before this module touches any row:
+%%   * tx 1 (reserve_or_remove): before workspace_journal_departure_repo:
+%%     reserve_tx/4, i.e. before the workspace_member row lock is taken.
+%%   * tx 2 (finish): before workspace_journal_departure_repo:lock_current_tx/4.
+%% The callback takes its own locks in the caller's global lock order and
+%% validates; everything it locks stays pinned until the transaction ends.
+%% It may pre-lock the workspace_member row itself (re-locking within the same
+%% transaction is a no-op) and must never open a transaction of its own - it
+%% receives this module's transaction Conn.
+%%
+%% GLOBAL LOCK ORDER (the only one; A-line and T05 callers must follow it):
+%%   organization row (callback, FOR SHARE/UPDATE as needed)
+%%   -> workspace row (FOR UPDATE)
+%%   -> workspace_member row (FOR UPDATE, taken by reserve_tx / lock_current_tx)
+%%   -> channel bindings
+%%   -> group rows.
+%% Rationale in-tree: organization_join_orchestrator.erl:29 (join lock order),
+%% organization_member_logic:directory_remove_tx (authorize_tx first, org row
+%% FOR UPDATE, then removal), and organization_journal_departure_logic:
+%% remove_member/4:19,36 - the org-level twin of this hook, which likewise
+%% validates as the first statement of reserve and finish.
+%%
+%% Rejection contract: {error, Reason} -> throw({abort_tx, Reason}) (this
+%% module's existing convention; elib_pg rolls the transaction back and the
+%% caller observes {error, Reason}). At that point nothing has been written in
+%% the transaction, so the reservation (if any) is untouched.
+%%
+%% No hook holds any lock between the two transactions (the WAL window); the
+%% tx 2 re-authorization is what guarantees "every write happens while the
+%% authorization holds".
+%%
+%% == on_committed :: fun((Conn, Result) -> ok | {error, Reason}) ==
+%%
+%% Runs INSIDE the same transaction, after this module's writes are done, with
+%% the final result map (same shape as the /2 return: workspace_id, user_id,
+%% status => <<"removed">>, affected_groups, affected_channels; on the journal
+%% path affected_groups also carries the departure targets). Use it for audit
+%% rows / idempotency receipts. {error, Reason} -> require_ok turns it into
+%% throw({abort_tx, Reason}): the whole transaction rolls back and the member
+%% stays active. Placement: no-journal path right after workspace_ds:
+%% remove_member_tx/3 succeeds; journal path right after complete_tx/4
+%% succeeds. Not called on the {already_removed, _} path.
+%%
+%% Both hooks default to no-op, so remove_member/2 behaves exactly as before.
 
 remove_member(Workspace, Uid) ->
+    remove_member(Workspace, Uid, #{}).
+
+remove_member(Workspace, Uid, Opts) when is_map(Opts) ->
+    Authorize = maps:get(authorize, Opts, fun(_Conn) -> ok end),
+    OnCommitted = maps:get(on_committed, Opts, fun(_Conn, _Result) -> ok end),
     NewToken = binary:encode_hex(crypto:strong_rand_bytes(16)),
-    case elib_pg:with_tx(fun(Conn) -> reserve_or_remove(Conn, Workspace, Uid, NewToken) end) of
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            reserve_or_remove(Conn, Workspace, Uid, NewToken, Authorize, OnCommitted)
+        end)
+    of
         {journal_departure, #{completed := true, targets := Targets}} ->
             {already_removed,
                 add_groups(
@@ -19,15 +82,18 @@ remove_member(Workspace, Uid) ->
                     Targets
                 )};
         {journal_departure, Plan} ->
-            prepare(Workspace, Uid, Plan);
+            prepare(Workspace, Uid, Plan, Authorize, OnCommitted);
         Other ->
             Other
     end.
 
-reserve_or_remove(Conn, Workspace, Uid, Token) ->
+reserve_or_remove(Conn, Workspace, Uid, Token, Authorize, OnCommitted) ->
+    ok = require_ok(Authorize(Conn)),
     case workspace_journal_departure_repo:reserve_tx(Conn, Workspace, Uid, Token) of
         {ok, no_journal_groups} ->
-            workspace_ds:remove_member_tx(Conn, Workspace, Uid);
+            Result = workspace_ds:remove_member_tx(Conn, Workspace, Uid),
+            ok = require_ok(OnCommitted(Conn, Result)),
+            Result;
         {ok, #{completed := false} = Plan} ->
             ok = workspace_ds:ensure_removal_dependencies_tx(Conn, Workspace, Uid),
             {journal_departure, Plan};
@@ -37,9 +103,9 @@ reserve_or_remove(Conn, Workspace, Uid, Token) ->
             Error
     end.
 
-prepare(Workspace, Uid, #{token := Token, targets := Targets} = Plan) ->
+prepare(Workspace, Uid, #{token := Token, targets := Targets} = Plan, Authorize, OnCommitted) ->
     case prepare_targets(Targets, Uid, Token) of
-        {ok, Proofs} -> finish(Workspace, Uid, Plan, Proofs);
+        {ok, Proofs} -> finish(Workspace, Uid, Plan, Proofs, Authorize, OnCommitted);
         {error, _} = Error -> Error
     end.
 
@@ -98,8 +164,16 @@ prepare_target([Group, Epoch, Version, Seq], Tenant, Uid, Token, Timeout) ->
         Tenant, Group, Epoch, Uid, Version, Seq, Token, Timeout
     ).
 
-finish(Workspace, Uid, #{joined_at := Joined, targets := Targets, token := Token}, Proofs) ->
+finish(
+    Workspace,
+    Uid,
+    #{joined_at := Joined, targets := Targets, token := Token},
+    Proofs,
+    Authorize,
+    OnCommitted
+) ->
     elib_pg:with_tx(fun(Conn) ->
+        ok = require_ok(Authorize(Conn)),
         case workspace_journal_departure_repo:lock_current_tx(Conn, Workspace, Uid, Joined) of
             {ok, #{token := Token, targets := Targets, completed := false}} ->
                 lists:foreach(
@@ -126,7 +200,9 @@ finish(Workspace, Uid, #{joined_at := Joined, targets := Targets, token := Token
                 ok = require_ok(
                     workspace_journal_departure_repo:complete_tx(Conn, Workspace, Uid, Joined)
                 ),
-                add_groups(Result, Targets);
+                FinalResult = add_groups(Result, Targets),
+                ok = require_ok(OnCommitted(Conn, FinalResult)),
+                FinalResult;
             _ ->
                 {error, workspace_journal_departure_pending}
         end
