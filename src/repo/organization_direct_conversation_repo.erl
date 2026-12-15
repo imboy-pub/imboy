@@ -1,7 +1,7 @@
 -module(organization_direct_conversation_repo).
 -moduledoc "PostgreSQL persistence for organization-scoped direct conversations.".
 
--export([active_humans_tx/4, find_or_insert_tx/4]).
+-export([active_humans_tx/4, find_or_insert_tx/4, actor_eligible/2, list_for/4]).
 
 -spec active_humans_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, boolean()} | {error, term()}.
@@ -14,7 +14,30 @@ active_humans_tx(Conn, Org, First, Second) ->
         )
     of
         {ok, [_]} ->
-            lock_pair(Conn, Org, First, Second);
+            Sql = eligible_sql(<<"IN ($2,$3)">>, <<" FOR SHARE OF m,u">>),
+            case elib_pg:query(Conn, Sql, [Org, First, Second]) of
+                {ok, Rows} -> {ok, length(Rows) =:= 2};
+                {error, _} = Error -> Error
+            end;
+        {ok, []} ->
+            {ok, false};
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @doc Read-path twin of active_humans_tx/4 for one user, without row locks.
+-spec actor_eligible(pos_integer(), pos_integer()) -> {ok, boolean()} | {error, term()}.
+actor_eligible(Org, User) ->
+    case
+        elib_pg:query(<<"SELECT id FROM public.organization WHERE id=$1 AND status='active'">>, [
+            Org
+        ])
+    of
+        {ok, [_]} ->
+            case elib_pg:query(eligible_sql(<<"= $2">>, <<>>), [Org, User]) of
+                {ok, Rows} -> {ok, length(Rows) =:= 1};
+                {error, _} = Error -> Error
+            end;
         {ok, []} ->
             {ok, false};
         {error, _} = Error ->
@@ -24,24 +47,21 @@ active_humans_tx(Conn, Org, First, Second) ->
 %% Workspace membership is not required. A member whose every active
 %% workspace membership in this organization is the guest role is an
 %% external visitor and takes no part in a direct conversation.
-lock_pair(Conn, Org, First, Second) ->
-    Sql =
-        <<
-            "SELECT m.user_id FROM public.organization_member m"
-            " JOIN public.\"user\" u ON u.id=m.user_id"
-            " WHERE m.organization_id=$1 AND m.user_id IN ($2,$3)"
-            " AND m.status='active' AND u.status=1 AND u.account_type=0"
-            " AND NOT EXISTS ("
-            "SELECT 1 FROM public.workspace_member wm"
-            " JOIN public.workspace w ON w.id=wm.workspace_id"
-            " WHERE w.organization_id=m.organization_id AND wm.user_id=m.user_id"
-            " AND wm.status='active' HAVING bool_and(wm.role='guest'))"
-            " ORDER BY m.user_id FOR SHARE OF m,u"
-        >>,
-    case elib_pg:query(Conn, Sql, [Org, First, Second]) of
-        {ok, Rows} -> {ok, length(Rows) =:= 2};
-        {error, _} = Error -> Error
-    end.
+eligible_sql(Users, Lock) ->
+    <<
+        "SELECT m.user_id FROM public.organization_member m",
+        " JOIN public.\"user\" u ON u.id=m.user_id",
+        " WHERE m.organization_id=$1 AND m.user_id ",
+        Users/binary,
+        " AND m.status='active' AND u.status=1 AND u.account_type=0",
+        " AND NOT EXISTS (",
+        "SELECT 1 FROM public.workspace_member wm",
+        " JOIN public.workspace w ON w.id=wm.workspace_id",
+        " WHERE w.organization_id=m.organization_id AND wm.user_id=m.user_id",
+        " AND wm.status='active' HAVING bool_and(wm.role='guest'))",
+        " ORDER BY m.user_id",
+        Lock/binary
+    >>.
 
 -spec find_or_insert_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
     {ok, pos_integer()} | {error, term()}.
@@ -83,3 +103,19 @@ fetch_id(Conn, Org, First, Second) ->
         {ok, []} -> {ok, undefined};
         {error, _} = Error -> Error
     end.
+
+%% @doc Newest first, keyset paged by conversation id. `Before` 0 starts the list.
+-spec list_for(pos_integer(), pos_integer(), non_neg_integer(), pos_integer()) ->
+    {ok, [map()]} | {error, term()}.
+list_for(Org, User, Before, Limit) ->
+    Sql =
+        <<
+            "SELECT c.id, c.organization_id, p.id AS peer_user_id,",
+            " p.nickname AS peer_nickname, p.avatar AS peer_avatar",
+            " FROM public.organization_direct_conversation c",
+            " JOIN public.\"user\" p ON p.id=CASE WHEN c.user_id_low=$2",
+            " THEN c.user_id_high ELSE c.user_id_low END",
+            " WHERE c.organization_id=$1 AND $2 IN (c.user_id_low,c.user_id_high)",
+            " AND ($3::bigint=0 OR c.id<$3::bigint) ORDER BY c.id DESC LIMIT $4::int"
+        >>,
+    elib_pg:query(Sql, [Org, User, Before, Limit]).

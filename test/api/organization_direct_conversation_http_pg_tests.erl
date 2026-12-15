@@ -20,6 +20,13 @@ cases(State) ->
         {"a member who is only a workspace guest is denied, a mixed-role member is not", fun() ->
             workspace_guest(State)
         end},
+        {"listing returns only the caller's conversations with peer identity and pages by cursor",
+            fun() ->
+                listing(State)
+            end},
+        {"listing needs an eligible member and well-formed parameters", fun() ->
+            listing_denied(State)
+        end},
         {"missing organization and inaccessible organization have the same response", fun() ->
             hidden_organization(State)
         end},
@@ -105,6 +112,68 @@ workspace_guest(State) ->
         lists:foreach(fun remove_workspace/1, [GuestWs, MemberWs])
     end.
 
+listing(State) ->
+    #{org_id := Org, m_root := Actor, m_child := First, m_search := Second} = maps:get(
+        scope, State
+    ),
+    %% A conversation between two other colleagues stays out of the caller's list.
+    OtherId = created_id(create(State, Org, First, Second), Org, Second),
+    IdFirst = created_id(create(State, Org, Actor, First), Org, First),
+    IdSecond = created_id(create(State, Org, Actor, Second), Org, Second),
+    #{status := 200, json := #{<<"code">> := 0, <<"payload">> := Mine}} =
+        get(State, Org, ?HTTP:bearer(Actor), <<>>),
+    ?assertEqual(
+        lists:sort([IdFirst, IdSecond]),
+        lists:sort([Id || #{<<"id">> := Id} <- maps:get(<<"list">>, Mine)])
+    ),
+    ?assertEqual(false, maps:get(<<"has_more">>, Mine)),
+    [Row] = [R || #{<<"id">> := Id} = R <- maps:get(<<"list">>, Mine), Id =:= IdFirst],
+    ?assertMatch(
+        #{
+            <<"organization_id">> := Org,
+            <<"peer_user_id">> := First,
+            <<"peer_nickname">> := <<"orgdir-child">>,
+            <<"peer_avatar">> := <<>>
+        },
+        Row
+    ),
+    %% Keyset paging shows every conversation exactly once.
+    #{status := 200, json := #{<<"code">> := 0, <<"payload">> := Page1}} =
+        get(State, Org, ?HTTP:bearer(First), <<"?limit=1">>),
+    [Row1] = maps:get(<<"list">>, Page1),
+    ?assertEqual(true, maps:get(<<"has_more">>, Page1)),
+    ?assertEqual(maps:get(<<"id">>, Row1), maps:get(<<"cursor">>, Page1)),
+    Qs = <<"?limit=1&cursor=", (integer_to_binary(maps:get(<<"id">>, Row1)))/binary>>,
+    #{status := 200, json := #{<<"code">> := 0, <<"payload">> := Page2}} =
+        get(State, Org, ?HTTP:bearer(First), Qs),
+    [Row2] = maps:get(<<"list">>, Page2),
+    ?assertEqual(false, maps:get(<<"has_more">>, Page2)),
+    ?assertEqual(
+        lists:sort([IdFirst, OtherId]),
+        lists:sort([maps:get(<<"id">>, Row1), maps:get(<<"id">>, Row2)])
+    ).
+
+listing_denied(State) ->
+    #{
+        org_id := Org,
+        other_org_id := OtherOrg,
+        m_root := Member,
+        other_member := Stranger,
+        m_suspended := Suspended
+    } =
+        maps:get(scope, State),
+    ?assertEqual(401, maps:get(status, get(State, Org, ?HTTP:device_headers(), <<>>))),
+    assert_denied(get(State, Org, ?HTTP:bearer(Stranger), <<>>)),
+    assert_denied(get(State, Org, ?HTTP:bearer(Suspended), <<"?limit=1">>)),
+    %% A member of this organization gets the same answer for another
+    %% organization and for an unknown one.
+    MissingOrg = elib_tsid:generate(organization),
+    assert_denied(get(State, OtherOrg, ?HTTP:bearer(Member), <<>>)),
+    assert_denied(get(State, MissingOrg, ?HTTP:bearer(Member), <<>>)),
+    ?assertMatch(#{status := 400}, get(State, Org, ?HTTP:bearer(Member), <<"?cursor=abc">>)),
+    ?assertMatch(#{status := 400}, get(State, Org, ?HTTP:bearer(Member), <<"?cursor=-5">>)),
+    ?assertMatch(#{status := 400}, get(State, Org, ?HTTP:bearer(Member), <<"?limit=abc">>)).
+
 hidden_organization(State) ->
     #{org_id := Org, m_root := Peer, other_member := Other} = maps:get(scope, State),
     MissingOrg = elib_tsid:generate(organization),
@@ -160,6 +229,14 @@ post(State, Org, Headers, Peer) ->
         State, <<"POST">>, <<"/api/v1/organizations/", OrgBin/binary, "/direct-conversations">>, #{
             headers => Headers, body => jsone:encode(#{<<"peer_user_id">> => Peer})
         }
+    ).
+
+get(State, Org, Headers, Qs) ->
+    OrgBin = integer_to_binary(Org),
+    ?HTTP:http(
+        State,
+        <<"/api/v1/organizations/", OrgBin/binary, "/direct-conversations", Qs/binary>>,
+        #{headers => Headers}
     ).
 
 conversation_count(Org) ->
