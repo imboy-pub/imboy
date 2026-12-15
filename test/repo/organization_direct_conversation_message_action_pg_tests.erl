@@ -141,6 +141,15 @@ run(Conn) ->
         {error, not_found},
         ?REPO:message_action(Conv, ConvKey, Actor, Peer, <<"missing">>, delete, unbounded)
     ),
+
+    %% The personal C2C_DEL_EVERYONE path cannot remove an organization direct
+    %% row: the message stays visible and no unaudited tombstone appears.
+    ok = msg_operation_ds:delete_c2c_msg(Msg4, Actor),
+    ?assertEqual(1, c2c_count(Conn, Msg4)),
+    ?assertEqual(0, tombstone_count(Conn, ConvKey, Msg4)),
+    {ok, HistoryRows3} = ?REPO:history_page(Conv, ConvKey, 0, 20, unbounded),
+    ?assertEqual([Msg3, Msg4], [maps:get(<<"msg_id">>, R) || R <- HistoryRows3]),
+    ?assertEqual(1, peer_unread_new(Org, Peer)),
     ok.
 
 peer_unread(Org, Peer) ->
