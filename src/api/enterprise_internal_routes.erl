@@ -647,6 +647,18 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             org_policy => binding
+        },
+
+        %% Plan A — department administrator reconciliation.
+        #{
+            id => <<"INT-64">>,
+            domain => integration_system,
+            method => <<"GET">>,
+            path => <<"/api/internal/v1/directory/department-admins">>,
+            rate_bucket => internal_read,
+            idempotency => not_required,
+            sender_mode => none,
+            org_policy => binding
         }
     ].
 

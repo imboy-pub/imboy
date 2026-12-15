@@ -1,0 +1,96 @@
+get:
+  tags: [internal]
+  summary: INT-64 部门管理员与任命审计
+  description: 仅接受 ibs_ 集成系统。X-IMBoy-Organization 必须指向本来源当前有效的组织绑定，部门必须已由本来源映射。管理员列表只返回有效组织成员在活动部门的任命。审计视图保留历史任命及撤销。游标绑定系统、组织、部门和视图。
+  operationId: internalDepartmentAdminReconciliation
+  security:
+    - ibIntHmacCredential: []
+      ibIntHmacTimestamp: []
+      ibIntHmacNonce: []
+      ibIntHmacSignature: []
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_read
+  x-imboy-idempotency: not_required
+  parameters:
+    - name: X-IMBoy-Organization
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 256
+    - name: external_department_id
+      in: query
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 256
+    - name: view
+      in: query
+      schema:
+        type: string
+        enum: [admins, audit]
+        default: admins
+    - name: page_size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    - name: cursor
+      in: query
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 8192
+  responses:
+    '200':
+      description: 只读分页
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [items, page_size, has_more, next_cursor]
+            properties:
+              items:
+                type: array
+                items:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required: [department_id, user_id, source, system_id]
+                      properties:
+                        department_id: &id {type: integer, format: int64, minimum: 1}
+                        user_id: *id
+                        source: {type: string, enum: [local, integration_system]}
+                        system_id: &nullableId {type: [integer, 'null'], format: int64, minimum: 1}
+                    - type: object
+                      additionalProperties: false
+                      required: [department_id, user_id, system_id, actor_user_id, actor_role, action, is_admin, created_at]
+                      properties:
+                        department_id: *id
+                        user_id: *id
+                        system_id: *nullableId
+                        actor_user_id: *nullableId
+                        actor_role: {type: string, enum: [human, enterprise_integration_system]}
+                        action: {type: string, const: department_admin.changed}
+                        is_admin: {type: boolean}
+                        created_at: {type: integer, format: int64, description: UTC Unix 毫秒}
+              page_size: {type: integer, minimum: 1, maximum: 100}
+              has_more: {type: boolean}
+              next_cursor: {type: [string, 'null']}
+    '400':
+      description: 非法或重复的查询参数，或游标绑定不匹配
+    '401':
+      description: 签名凭据无效或已过期
+    '403':
+      description: 系统域或组织绑定不允许
+    '404':
+      description: 此来源未映射指定部门
+    '429':
+      description: 请求超过限流
+    '503':
+      description: 依赖不可用

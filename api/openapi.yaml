@@ -1937,6 +1937,8 @@ paths:
     $ref: './paths/internal/v1/identity/directory.yaml'
   /api/internal/v1/directory/organizations:
     $ref: './paths/internal/v1/directory/organizations.yaml'
+  /api/internal/v1/directory/department-admins:
+    $ref: './paths/internal/v1/directory/department-admins.yaml'
   /api/internal/v1/directory/departments:
     $ref: './paths/internal/v1/directory/departments.yaml'
   /api/internal/v1/directory/memberships:

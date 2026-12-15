@@ -14,7 +14,8 @@ department_admin_pg_test_() ->
                 ?_test(local_takeover_and_release(State)),
                 ?_test(source_requires_same_organization_binding(State)),
                 ?_test(departure_clears_appointment(State)),
-                ?_test(previous_head_roundtrip())
+                ?_test(previous_head_roundtrip()),
+                ?_test(scoped_department_admin_reads(State))
             ]
         end}}.
 
@@ -81,6 +82,58 @@ departure_clears_appointment(#{conn := Conn} = State) ->
     ?assertEqual(
         #{<<"is_admin">> => false, <<"admin_source_system_id">> => null},
         appointment(Conn, Dept, Uid)
+    ).
+
+scoped_department_admin_reads(#{conn := Conn} = State) ->
+    {Org, Owner, Dept, User} = member_fixture(State, <<"admin-reads">>, h_a1),
+    System = source_binding(Conn, Org, Owner, <<"admin-reads">>),
+    Scope = {<<"integration_system">>, System},
+    ok = enterprise_directory_source_repo:sync_binding_projection_tx(
+        Conn, System, <<"admin-reads">>, Org, null
+    ),
+    ok = enterprise_directory_source_repo:save_department_tx(
+        Conn, Scope, Org, <<"admin-reads">>, Dept, #{<<"version">> => 1}
+    ),
+    ok = seed_appointment(Conn, Dept, User, System),
+    ?assertMatch(
+        {ok, [#{<<"user_id">> := User, <<"system_id">> := System}]},
+        enterprise_directory_repo:page_department_admins_tx(Conn, Org, System, Dept, 0, 2)
+    ),
+    ?assertEqual(
+        {ok, []},
+        enterprise_directory_repo:page_department_admins_tx(Conn, Org, System, Dept, User, 2)
+    ),
+    ?assertEqual(
+        {ok, []},
+        enterprise_directory_repo:page_department_admins_tx(Conn, Org, System + 1, Dept, 0, 2)
+    ),
+    ?assertMatch({ok, #{is_admin := true}}, set_local(Org, Dept, User, Owner, true)),
+    ?assertMatch({ok, #{idempotent := true}}, set_local(Org, Dept, User, Owner, true)),
+    ?assertMatch(
+        {ok, [#{<<"source">> := <<"local">>, <<"system_id">> := null}]},
+        enterprise_directory_repo:page_department_admins_tx(Conn, Org, System, Dept, 0, 2)
+    ),
+    {ok, [
+        #{
+            <<"id">> := AuditId,
+            <<"actor_user_id">> := Owner,
+            <<"system_id">> := null,
+            <<"user_id">> := User,
+            <<"is_admin">> := true
+        }
+    ]} =
+        enterprise_directory_repo:page_department_admin_audit_tx(Conn, Org, System, Dept, null, 2),
+    ?assertEqual(
+        {ok, []},
+        enterprise_directory_repo:page_department_admin_audit_tx(
+            Conn, Org, System, Dept, AuditId, 2
+        )
+    ),
+    ?assertEqual(
+        {ok, []},
+        enterprise_directory_repo:page_department_admin_audit_tx(
+            Conn, Org, System + 1, Dept, null, 2
+        )
     ).
 
 previous_head_roundtrip() ->

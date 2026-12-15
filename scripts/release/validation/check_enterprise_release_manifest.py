@@ -51,8 +51,8 @@ PREFIX = "/api/internal/v1/"
 # （路由 50->56、cowboy 35->42），重算口径=本脚本自身统计逻辑；
 # 重锚（P06, 2026-12-09）：INT-57 批量人员开通（路由 56->57、cowboy 42->43）。
 # manifest 总条目=常量+1（HUMAN-SSO-01 不计入）。
-MANIFEST_ROUTE_COUNT = 58
-ROUTER_PATH_COUNT = 43
+MANIFEST_ROUTE_COUNT = 59
+ROUTER_PATH_COUNT = 44
 # 代码类扫描根（§8「含 alias / handler / migration / OpenAPI 全谱」）
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}
