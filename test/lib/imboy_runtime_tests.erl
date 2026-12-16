@@ -109,11 +109,11 @@ check_drain_config(Value, Expect) ->
     try
         case Expect of
             ok ->
-                ?assertEqual(ok, imboy_app:validate_drain_config());
+                ?assertEqual(ok, imboy_boot_config:validate_drain_config());
             reject ->
                 ?assertError(
                     {invalid_config, drain_timeout_ms, Value},
-                    imboy_app:validate_drain_config()
+                    imboy_boot_config:validate_drain_config()
                 )
         end
     after

@@ -111,7 +111,8 @@ ensure_tool_path() ->
             os:putenv("PATH", NewPath);
         _ ->
             ok
-    end.
+    end,
+    ok.
 
 %% @doc BE-W01 A02：企业密钥环 _FILE 装载守卫留在 imboy_app（铁律5 禁止
 %% Core→Feature 反向依赖，其 -ifdef 引用 eb_keyring_file 不能进 src/lib）。
