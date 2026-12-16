@@ -44,9 +44,11 @@ dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
 dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 
 # Pin the WAL-only revision with group/RTC leases, guarded S2C deletes and the
-# qualified PG30 machine v59 (ordinary lease ceiling 2040 s; v58 keeps 1800 s).
-# Use an immutable commit in releases.
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git d8a3e7711ed7625cafa57a27782909bab2aaa3e0
+# PG30 machine versions: v59 ordinary lease ceiling 2040 s (v58 keeps 1800 s);
+# v60 idempotency capacity reclamation (retention policy off by default).
+# Machine versions only move forward: a v58/v59 release cannot open a store
+# that has taken effect at v60. Use an immutable commit in releases.
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git ea0b9dffaad3ffbf5870be8486b281810ccbe9af
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
