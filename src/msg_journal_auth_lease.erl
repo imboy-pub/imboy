@@ -66,56 +66,37 @@ issue_with_read_budget(State, Purpose, WantedVersions, Ttl, Timeout, ReadBudget)
     is_integer(Timeout),
     Timeout > 0
 ->
-    try
-        Mono = erlang:monotonic_time(millisecond),
-        Deadline = Mono + Timeout,
-        Wall = erlang:system_time(millisecond),
-        {Scope, Ep, TkExp, Peer} = identity(State, Purpose),
-        Key = signing_key(),
-        #{actor := Uid, device := Did} = Scope,
-        %% Obtain authoritative PG facts first. Only after user/device/session/
-        %% relation/denylist/policy checks pass may missing Journal fences be
-        %% initialized; an existing revoked fence is never revived.
-        case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Mono + ReadBudget) of
-            {ok, #{now_ms := DbWall} = Facts} ->
-                require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
-                Versions = versions(Scope, WantedVersions, Deadline),
-                validate_versions(Scope, Versions),
-                ConfirmedFacts = confirm_authorization(
-                    Purpose, State, Uid, Did, Ep, Peer, Deadline, Facts
-                ),
-                Modes = policy(Purpose, ConfirmedFacts),
-                ok = check_policy(Purpose, Modes),
-                Iat = min(Wall, DbWall),
-                Exp = min(Iat + Ttl * 1000, TkExp * 1000),
-                Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
-                Claims = #{
-                    proof => Proof,
-                    binding => purpose_binding(Purpose, State),
-                    policy => Modes,
-                    session_epoch => Ep,
-                    access_expires_at => TkExp,
-                    boot => persistent_term:get({?MODULE, boot}),
-                    until_mono => Mono + Exp - max(Wall, DbWall)
-                },
-                ok = check_time(Claims),
-                Remaining = Deadline - erlang:monotonic_time(millisecond),
-                require(Remaining > 0, unavailable),
-                ok = active(ra_proof(Proof, Wall), Remaining),
-                require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
-                ok = check_time(Claims),
-                {ok, {Claims, signature(Claims, Key)}};
-            {error, unavailable} ->
-                {error, lease_storage_unavailable};
-            {error, Reason} ->
-                {error, Reason}
-        end
-    catch
-        error:{deny, Why} -> {error, Why};
-        _:_ -> {error, unavailable}
-    end;
+    with_lease(Timeout, fun(Clock) ->
+        pg_lease_grant(State, Purpose, WantedVersions, Ttl, ReadBudget, Clock)
+    end);
 issue_with_read_budget(_, _, _, _, _, _) ->
     {error, invalid_request}.
+
+%% PG 事实门路径的签发回执；时间窗以 PG 墙钟纠偏（RefWall = DbWall，交给 sign_lease/3）。
+pg_lease_grant(State, Purpose, WantedVersions, Ttl, ReadBudget, Clock) ->
+    {Mono, Deadline, Wall} = Clock,
+    {Scope, Ep, TkExp, Peer} = identity(State, Purpose),
+    #{actor := Uid, device := Did} = Scope,
+    %% Obtain authoritative PG facts first. Only after user/device/session/
+    %% relation/denylist/policy checks pass may missing Journal fences be
+    %% initialized; an existing revoked fence is never revived.
+    case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Mono + ReadBudget) of
+        {ok, #{now_ms := DbWall} = Facts} ->
+            require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
+            Versions = versions(Scope, WantedVersions, Deadline),
+            validate_versions(Scope, Versions),
+            ConfirmedFacts = confirm_authorization(
+                Purpose, State, Uid, Did, Ep, Peer, Deadline, Facts
+            ),
+            Modes = policy(Purpose, ConfirmedFacts),
+            ok = check_policy(Purpose, Modes),
+            Base = {Scope, Ep, TkExp, Purpose, State},
+            {ok, {Base, Modes, Versions, Ttl, DbWall}};
+        {error, unavailable} ->
+            {error, lease_storage_unavailable};
+        {error, Reason} ->
+            {error, Reason}
+    end.
 
 %% PG30 W-1 停库冷重连（IMBOY-PG30-RELEASE-REKEY-20261215）：PG 不可读时无法
 %% 走 read_authorization 事实门，但「Ra fence 已为该会话记录 active 版本」本身
@@ -138,53 +119,76 @@ issue_restricted_offline(State, Ttl, Timeout) when
     is_integer(Timeout),
     Timeout > 0
 ->
+    with_lease(Timeout, fun(Clock) -> offline_lease_grant(State, Ttl, Timeout, Clock) end);
+issue_restricted_offline(_, _, _) ->
+    {error, invalid_request}.
+
+%% W-1 停库冷重连路径的签发回执；无 PG 墙钟可纠偏，RefWall 取本机墙钟。
+offline_lease_grant(State, Ttl, Timeout, Clock) ->
+    {_Mono, _Deadline, Wall} = Clock,
+    Purpose = restricted_offline_purpose(State),
+    {Scope, Ep, TkExp, _Peer} = identity(State, Purpose),
+    Base = {Scope, Ep, TkExp, Purpose, State},
+    case imboy_journal:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
+        %% wal_owner_command 形态：{ok, MachineReply, Leader}
+        {ok, {ok, Versions}, _Leader} when is_map(Versions), map_size(Versions) > 0 ->
+            validate_versions(Scope, Versions),
+            {ok, {Base, undefined, Versions, Ttl, Wall}};
+        {ok, {error, lease_fence_mismatch}, _Leader} ->
+            %% 撤权 fence 或全新会话：一律拒绝（fail-closed）。
+            {error, denied};
+        {ok, {error, unavailable}, _Leader} ->
+            {error, lease_storage_unavailable};
+        {ok, {error, Reason}, _Leader} ->
+            {error, Reason};
+        _Other ->
+            %% wal-owner/transport 层失败（选举、超时等）：停库语义不可得。
+            {error, lease_storage_unavailable}
+    end.
+
+%% 两条签发路径的公共外壳：统一时钟（单调起点、截止、墙钟），Body 产出签发回执
+%% Grant 或 {error, Reason}；deny 归一为 {error, Why}，其余异常兜底为 unavailable。
+with_lease(Timeout, Body) ->
     try
         Mono = erlang:monotonic_time(millisecond),
         Deadline = Mono + Timeout,
         Wall = erlang:system_time(millisecond),
-        Purpose = restricted_offline_purpose(State),
-        {Scope, Ep, TkExp, _Peer} = identity(State, Purpose),
-        Key = signing_key(),
-        case imboy_journal:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
-            %% wal_owner_command 形态：{ok, MachineReply, Leader}
-            {ok, {ok, Versions}, _Leader} when is_map(Versions), map_size(Versions) > 0 ->
-                validate_versions(Scope, Versions),
-                Iat = Wall,
-                Exp = min(Iat + Ttl * 1000, TkExp * 1000),
-                Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
-                Claims = #{
-                    proof => Proof,
-                    binding => purpose_binding(Purpose, State),
-                    policy => undefined,
-                    session_epoch => Ep,
-                    access_expires_at => TkExp,
-                    boot => persistent_term:get({?MODULE, boot}),
-                    until_mono => Mono + Exp - Wall
-                },
-                ok = check_time(Claims),
-                Remaining = Deadline - erlang:monotonic_time(millisecond),
-                require(Remaining > 0, unavailable),
-                ok = active(ra_proof(Proof, Wall), Remaining),
-                require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
-                ok = check_time(Claims),
-                {ok, {Claims, signature(Claims, Key)}};
-            {ok, {error, lease_fence_mismatch}, _Leader} ->
-                %% 撤权 fence 或全新会话：一律拒绝（fail-closed）。
-                {error, denied};
-            {ok, {error, unavailable}, _Leader} ->
-                {error, lease_storage_unavailable};
-            {ok, {error, Reason}, _Leader} ->
-                {error, Reason};
-            _Other ->
-                %% wal-owner/transport 层失败（选举、超时等）：停库语义不可得。
-                {error, lease_storage_unavailable}
+        Clock = {Mono, Deadline, Wall},
+        case Body(Clock) of
+            {ok, Grant} -> sign_lease(Grant, Clock, signing_key());
+            {error, Reason} -> {error, Reason}
         end
     catch
         error:{deny, Why} -> {error, Why};
         _:_ -> {error, unavailable}
-    end;
-issue_restricted_offline(_, _, _) ->
-    {error, invalid_request}.
+    end.
+
+%% 签发收尾（两条路径的唯一汇合点）：按 Ttl 定时间窗——Iat 取本机与参考墙钟较小者、
+%% 到期基准取较大者——随后组 proof 与 claims → 时间校验 → 有界 Ra 激活 proof →
+%% 再校验 → 签名。
+sign_lease(Grant, Clock, Key) ->
+    {Base, Policy, Versions, Ttl, RefWall} = Grant,
+    {Scope, Ep, TkExp, Purpose, State} = Base,
+    {Mono, Deadline, Wall} = Clock,
+    Iat = min(Wall, RefWall),
+    Exp = min(Iat + Ttl * 1000, TkExp * 1000),
+    Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
+    Claims = #{
+        proof => Proof,
+        binding => purpose_binding(Purpose, State),
+        policy => Policy,
+        session_epoch => Ep,
+        access_expires_at => TkExp,
+        boot => persistent_term:get({?MODULE, boot}),
+        until_mono => Mono + Exp - max(Wall, RefWall)
+    },
+    ok = check_time(Claims),
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    require(Remaining > 0, unavailable),
+    ok = active(ra_proof(Proof, Wall), Remaining),
+    require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
+    ok = check_time(Claims),
+    {ok, {Claims, signature(Claims, Key)}}.
 
 restricted_offline_purpose(#{surface := web_human}) -> web_c2c_receive;
 restricted_offline_purpose(_) -> ordinary_session.

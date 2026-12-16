@@ -379,3 +379,77 @@ deferred_status_lifecycle_test() ->
         ok = imboy_migrate:deferred_reset()
     end,
     ?assertEqual(done, imboy_migrate:deferred_status()).
+
+%% 启动期入口 migrate_or_defer/1（imboy_app:maybe_migrate/0 的 true 分支）：成功 → ok
+%% 且不进入延迟态；PG 此刻不可达 → ok 并降级为后台延迟重试（状态置 pending）；
+%% 其余失败原样 raise（拒绝启动）。
+migrate_or_defer_test() ->
+    ok = imboy_migrate:deferred_reset(),
+    ?assertEqual(ok, imboy_migrate:migrate_or_defer(fun() -> ok end)),
+    ?assertEqual(done, imboy_migrate:deferred_status()),
+    try
+        ?assertEqual(
+            ok,
+            imboy_migrate:migrate_or_defer(
+                fun() -> error({migration_pg_unavailable, econnrefused}) end
+            )
+        ),
+        ?assertEqual(pending, imboy_migrate:deferred_status())
+    after
+        %% 延迟 worker 只监视本测试进程，用例进程退出即随之退出；全局状态在此复位。
+        ok = imboy_migrate:deferred_reset()
+    end,
+    ?assertEqual(done, imboy_migrate:deferred_status()),
+    ?assertError(
+        {migration_connect_failed, invalid_password},
+        imboy_migrate:migrate_or_defer(
+            fun() -> error({migration_connect_failed, invalid_password}) end
+        )
+    ),
+    ?assertError(
+        {migration_dirty, <<"hint">>},
+        imboy_migrate:migrate_or_defer(fun() -> error({migration_dirty, <<"hint">>}) end)
+    ),
+    ?assertEqual(done, imboy_migrate:deferred_status()).
+
+%% migrate/1 兜底超时：迁移 helper 卡死（连接永不返回）→ 到点 raise
+%% migration_timeout 并 kill helper，调用方不再无限挂住；非法超时配置 fail-fast。
+migrate_call_timeout_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun migrate_call_timeout_case/0) end}.
+
+migrate_call_timeout_case() ->
+    Previous = application:get_env(imboy, migrate_call_timeout_ms),
+    try
+        ok = application:set_env(imboy, migrate_call_timeout_ms, 50),
+        pure_mock_fixture:with_mocks(
+            [
+                migrate_env_mock(),
+                %% helper 卡在连接阶段：epgsql:connect 永不返回（模拟迁移卡死）。
+                {epgsql, [
+                    {connect, 1, fun(_Conf) ->
+                        receive
+                            stop -> {ok, stuck}
+                        end
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(
+                    {permanent, error, {migration_timeout, 50}},
+                    imboy_migrate:retry_outcome(fun imboy_migrate:migrate/0)
+                )
+            end
+        ),
+        ok = application:set_env(imboy, migrate_call_timeout_ms, 0),
+        ?assertError(
+            {invalid_config, migrate_call_timeout_ms, 0},
+            imboy_migrate:migrate()
+        )
+    after
+        restore_migrate_env(Previous)
+    end.
+
+restore_migrate_env(undefined) ->
+    application:unset_env(imboy, migrate_call_timeout_ms);
+restore_migrate_env({ok, Value}) ->
+    application:set_env(imboy, migrate_call_timeout_ms, Value).

@@ -1,6 +1,7 @@
--module(imboy_app_rekey_txn_guard_tests).
+-module(imboy_journal_rekey_guard_tests).
 
-%% IMBOY-PG30-V5（A4）：imboy_app:guard_journal_rekey_txn/0 定向单测。
+%% IMBOY-PG30-V5（A4）：imboy_journal_rekey_guard:guard/0 定向单测（启动期由
+%% imboy_app:start/2 在数据库迁移之前调用）。
 %% 形态：无事务 / complete / started / 损坏清单 / 非 map / 缺 state / verify_failed /
 %% 孤儿 backup / 仅 lock / 目录不可读（fail-closed）+ 纯判定器分类。
 %% 「未完成事务」的结构性判定须与 scripts/release/journal_node_rekey.escript
@@ -106,13 +107,13 @@ normalize_keys(Map) ->
 
 case_no_txn() ->
     with_root(fun(_Root) ->
-        ok = imboy_app:guard_journal_rekey_txn()
+        ok = imboy_journal_rekey_guard:guard()
     end).
 
 case_complete() ->
     with_root(fun(Root) ->
         ok = make_txn(Root, #{state => <<"complete">>}),
-        ok = imboy_app:guard_journal_rekey_txn()
+        ok = imboy_journal_rekey_guard:guard()
     end).
 
 case_started() ->
@@ -120,7 +121,7 @@ case_started() ->
         ok = make_txn(Root, #{state => <<"started">>}),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, _}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -129,7 +130,7 @@ case_unparseable() ->
         ok = make_raw_txn(Root, <<"{not valid json">>),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, [{txn_unparseable, _}]}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -138,7 +139,7 @@ case_not_map() ->
         ok = make_raw_txn(Root, <<"[1,2,3]">>),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, _}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -147,7 +148,7 @@ case_missing_state() ->
         ok = make_txn(Root, #{other => true}),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, [{txn_missing_state, _}]}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -156,7 +157,7 @@ case_verify_failed() ->
         ok = make_txn(Root, #{state => <<"verify_failed">>}),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, [{txn_state, _, <<"verify_failed">>}]}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -166,7 +167,7 @@ case_backup() ->
         ok = file:make_dir(txn_path(Root, "txn-abc.backup")),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, [{backup_found, _}]}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -176,7 +177,7 @@ case_lock() ->
         ok = file:write_file(txn_path(Root, "lock"), <<"a4-holder">>),
         ?assertError(
             {journal_rekey_txn_guard, {unfinished_txn, _, [{lock_found, "lock"}]}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -188,7 +189,7 @@ case_notdir() ->
         ok = application:set_env(imboy_journal, data_dir, FilePath),
         ?assertError(
             {journal_rekey_txn_guard, {txn_dir_unreadable, _, enotdir}},
-            imboy_app:guard_journal_rekey_txn()
+            imboy_journal_rekey_guard:guard()
         )
     end).
 
@@ -200,7 +201,7 @@ case_classifier() ->
         ok = file:write_file(txn_path(Root, "lock"), <<>>),
         ok = file:make_dir(txn_path(Root, "txn-x.backup")),
         {ok, Entries} = file:list_dir(txn_dir(Root)),
-        Hits = imboy_app:journal_rekey_hits(txn_dir(Root), lists:sort(Entries)),
+        Hits = imboy_journal_rekey_guard:hits(txn_dir(Root), lists:sort(Entries)),
         ?assert(lists:keymember(backup_found, 1, Hits)),
         ?assert(lists:keymember(lock_found, 1, Hits)),
         ?assert(length([H || H <- Hits, element(1, H) =:= txn_missing_state]) >= 1),

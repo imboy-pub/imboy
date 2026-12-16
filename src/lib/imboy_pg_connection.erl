@@ -145,20 +145,21 @@ note_pg_down_and_backoff(Host, Port) ->
 
 log_pg_down(Host, Port, WasUp, Streak, Interval) ->
     Endpoint = endpoint_str(Host, Port),
-    if
-        WasUp ->
+    %% 首次失败必记一条；其后每 ?PG_DOWN_LOG_EVERY 次连续失败汇总一条（日志节律）。
+    case {WasUp, Streak rem ?PG_DOWN_LOG_EVERY} of
+        {true, _} ->
             logger:warning(
                 "pg_endpoint ~ts not listening; pool member start backs off "
                 "(base interval ~pms; summary every ~p consecutive failures)",
                 [Endpoint, Interval, ?PG_DOWN_LOG_EVERY]
             );
-        Streak rem ?PG_DOWN_LOG_EVERY =:= 0 ->
+        {_, 0} ->
             logger:warning(
                 "pg_endpoint ~ts still not listening (~p consecutive failed probes, "
                 "backoff ~pms); crash-free degraded mode",
                 [Endpoint, Streak, Interval]
             );
-        true ->
+        _ ->
             ok
     end.
 

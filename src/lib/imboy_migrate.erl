@@ -6,6 +6,7 @@
 -export([migrate/0]).
 -export([migrate/1]).
 -export([migrate/2]).
+-export([migrate_or_defer/1]).
 -export([deferred_retry/0]).
 -export([deferred_status/0]).
 -export([deferred_reset/0]).
@@ -27,6 +28,8 @@
 %% 延迟迁移状态（imboy_app:readiness/0 据此在补齐完成前保持 degraded）：
 %% done | pending | failed；默认 done（非延迟启动路径）。
 -define(DEFERRED_STATUS_KEY, {?MODULE, deferred_status}).
+%% migrate/1 等待迁移 helper 的兜底上限；可用 {imboy, migrate_call_timeout_ms} 覆盖。
+-define(MIGRATE_CALL_TIMEOUT_MS, 600000).
 
 -ifdef(EUNIT).
 -include_lib("eunit/include/eunit.hrl").
@@ -106,6 +109,7 @@ migrate(Path) ->
     %% 杀死，分类结果根本传不回去——延迟迁移 worker 因此在第一次重试就静默死亡
     %% （boot 路径只是因为 application master 自带 trap_exit 才侥幸存活）。故
     %% 「连接 + 迁移」整体在独立进程里执行，调用方只 monitor 不 link，异常原样重抛。
+    Timeout = migrate_call_timeout(),
     Caller = self(),
     Ref = erlang:make_ref(),
     Helper = spawn(fun() -> migrate_isolated(Caller, Ref, Path) end),
@@ -119,6 +123,20 @@ migrate(Path) ->
             end;
         {'DOWN', Monitor, process, Helper, Reason} ->
             erlang:error({migration_worker_died, Reason})
+    after Timeout ->
+        %% 仅作兜底：连接、迁移锁、每条语句各有自己的超时（epgsql 默认 5s、迁移锁
+        %% 15s），正常迁移远早于此返回。到点仍未返回即视为迁移卡死，按失败处理，
+        %% 不无限挂住调用方（启动期 application master / 部署脚本的 db migrate）。
+        erlang:demonitor(Monitor, [flush]),
+        exit(Helper, kill),
+        erlang:error({migration_timeout, Timeout})
+    end.
+
+%% 兜底超时取值：正整数毫秒；非法值 fail-fast（与其它启动期配置校验同款）。
+migrate_call_timeout() ->
+    case application:get_env(imboy, migrate_call_timeout_ms, ?MIGRATE_CALL_TIMEOUT_MS) of
+        Ms when is_integer(Ms), Ms > 0 -> Ms;
+        Other -> erlang:error({invalid_config, migrate_call_timeout_ms, Other})
     end.
 
 migrate_isolated(Caller, Ref, Path) ->
@@ -232,6 +250,26 @@ deferred_retry() ->
         Ref = erlang:monitor(process, Parent),
         deferred_retry_loop(fun migrate/0, 1, Ref)
     end).
+
+%% @doc PG30 W-1 停库冷启动的启动期入口：Attempt 成功 → ok；PG 此刻不可达 → 降级为
+%% 后台延迟重试并返回 ok（停库窗内节点照常起 listener/Journal 会话面，PG 恢复后
+%% 自动补齐）；其余失败（schema 故障、凭据/配置故障）原样 raise，拒绝启动。
+%% Attempt 以参数传入而非直接调 migrate/0：调用方给的是 `fun imboy_migrate:migrate/0`
+%% 这种外部函数字面量，测试对 migrate/0 打桩（meck passthrough）时才拦得到。
+-spec migrate_or_defer(fun(() -> ok)) -> ok.
+migrate_or_defer(Attempt) ->
+    try Attempt() of
+        ok -> ok
+    catch
+        error:{migration_pg_unavailable, PgReason} ->
+            ?LOG_WARNING(
+                "[imboy_migrate] PG unavailable at boot (~p); deferring migration "
+                "to background retry (W-1 cold start)",
+                [PgReason]
+            ),
+            _ = deferred_retry(),
+            ok
+    end.
 
 %% 等待下一轮，同时响应父进程（application master）退出。
 wait_next_retry(Ref) ->

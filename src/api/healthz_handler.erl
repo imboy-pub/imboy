@@ -42,9 +42,9 @@
 %% tsid_readiness/0 供探针/部署脚本直调；probe/2 为纯决策
 %% 函数，EUnit 合同测试与端点逻辑共用同一判据。
 -export([tsid_readiness/0, probe/2]).
-%% probe_body/9 为纯 JSON 编码函数，导出供 EUnit/验收脚本核对 /healthz
+%% probe_body/6 为纯 JSON 编码函数，导出供 EUnit/验收脚本核对 /healthz
 %% 契约（T3 动态节点名合同：顶层 node 字段断言入口）。
--export([probe_body/9]).
+-export([probe_body/6]).
 
 %% T02 探针独立预算：elib_pg:with_conn/2 的第二参数是**初始重试 sleep**
 %% （T01 语义），池耗尽时公共路径会累计约 1+2+3 秒等待；epgsql 的
@@ -81,7 +81,7 @@ init(Req0, State) ->
     %% 节点列表则按运维可见性决策**公网可见**（owner 2026-09-18）：Erlang dist
     %% 端口只绑 127.0.0.1，节点名不构成可达路径，泄露面仅限侦察信息；
     %% uptime/启动时间属同级侦察信息，随节点列表同政策公开。
-    {Vsn, Otp, Erts, Os} =
+    Fingerprint =
         case is_internal(Req0) of
             true ->
                 {app_vsn(), otp_release_bin(), erts_version_bin(), os_pretty_name()};
@@ -93,17 +93,7 @@ init(Req0, State) ->
     %% T3 动态节点名合同：顶层 node 字段返回实际运行 node()（不是配置字符串），
     %% 发布后用它核对「vm.args / node() / Journal 落盘成员」三者一致。加法兼容。
     NodeBin = atom_to_binary(node(), utf8),
-    {Code, Body} = probe_body(
-        probe_db(),
-        Tsid,
-        Vsn,
-        Nodes,
-        imboy_app:readiness(),
-        Otp,
-        Erts,
-        Os,
-        NodeBin
-    ),
+    {Code, Body} = probe_body(probe_db(), Tsid, Fingerprint, Nodes, imboy_app:readiness(), NodeBin),
     Headers = #{
         <<"content-type">> => <<"application/json; charset=utf-8">>,
         %% 探针结果绝不能被任何中间层缓存，否则挂了还一直返 200
@@ -127,7 +117,17 @@ journal_local_capabilities(Headers) ->
         <<"x-imboy-s2c-archive-contract">> => <<"1">>
     }.
 
-probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os, NodeBin) ->
+%% Fingerprint 为 {Vsn, Otp, Erts, Os}：内网请求给精确版本，公网请求全为 hidden。
+-spec probe_body(
+    boolean(),
+    ready | clock_unsafe | not_initialized,
+    {binary(), binary(), binary(), binary()},
+    binary(),
+    ready | starting | draining | degraded,
+    binary()
+) -> {200 | 503, binary()}.
+probe_body(Db, Tsid, Fingerprint, Nodes, Runtime, NodeBin) ->
+    {Vsn, Otp, Erts, Os} = Fingerprint,
     {Code, _} = probe(ready, #{db => Db, tsid => Tsid, runtime => Runtime}),
     StatusBin =
         case Code of
