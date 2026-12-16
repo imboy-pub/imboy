@@ -142,7 +142,7 @@ policy_of(Id) ->
 
 audit_policy_http_test_() ->
     {timeout, 900,
-        {setup, fun intbe02_http_support:setup_all/0, fun teardown_marker/1, fun(S) ->
+        {setup, fun intbe02_sso_support:setup_all/0, fun teardown_marker/1, fun(S) ->
             {timeout, 900, fun() -> run_audit(S) end}
         end}}.
 
@@ -191,8 +191,8 @@ run_audit(S) ->
 positive_with_audit(S) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
-    SSO = intbe02_http_support:auth(maps:get(cred_sso, S)),
+    A = intbe02_sso_support:sys_headers(S),
+    SSO = intbe02_sso_support:sys_headers(S),
     H1 = intbe02_http_support:fixture(ext_h1, x),
     H2 = intbe02_http_support:fixture(ext_h2, x),
     H3 = intbe02_http_support:fixture(ext_h3, x),
@@ -229,9 +229,7 @@ positive_with_audit(S) ->
         <<"organization_id">> => intbe02_http_support:fixture(org_a, x),
         <<"resource_type">> => <<"group">>,
         <<"resource_id">> => Gid,
-        <<"actor_role">> => <<"enterprise_application">>,
-        <<"actor_user_id">> => 995014,
-        <<"origin_application_id">> => integer_to_binary(app_id(S, <<"intbe02-oa-a">>))
+        <<"actor_role">> => <<"enterprise_integration_system">>
     }),
 
     %% ---- INT-05 加成员 ----
@@ -329,7 +327,7 @@ positive_with_audit(S) ->
         <<"organization_id">> => intbe02_http_support:fixture(org_a, x),
         <<"resource_type">> => <<"attachment">>,
         <<"resource_id">> => resource_id_of_action(C, <<"file.confirmed">>),
-        <<"actor_role">> => <<"enterprise_application">>
+        <<"actor_role">> => <<"enterprise_integration_system">>
     }),
 
     %% ---- INT-22 governance（REQUIRED；DEVIATION 不含本条）----
@@ -462,8 +460,7 @@ positive_with_audit(S) ->
         <<"action">> => <<"oa.sso.exchanged">>,
         <<"organization_id">> => intbe02_http_support:fixture(org_a, x),
         <<"resource_type">> => <<"enterprise_oa_sso">>,
-        <<"actor_role">> => <<"enterprise_application">>,
-        <<"actor_user_id">> => 995017
+        <<"actor_role">> => <<"enterprise_integration_system">>
     }),
 
     %% ---- INT-15 撤销映射（REQUIRED）----
@@ -546,7 +543,7 @@ positive_with_audit(S) ->
 atomicity(S, Ctx) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     Body = #{
         <<"workspace_id">> => intbe02_http_support:fixture(ws_a1, x),
         <<"title">> => <<"audit-atomic-probe"/utf8>>,
@@ -601,7 +598,7 @@ atomicity(S, Ctx) ->
 replay_no_dup(S, Ctx) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     #{body04 := Body04, body14 := Body14, sso_headers := SSO} = Ctx,
 
     %% (a) INT-04 同 key 同 body 精确重放：200 + Idempotent-Replayed 头 +
@@ -692,15 +689,6 @@ assert_err(Resp, Code) ->
 
 with_dns(Fun) -> intbe02_http_support:with_public_dns(Fun).
 
-app_id(S, Key) ->
-    maps:get(
-        Key,
-        #{
-            <<"intbe02-oa-a">> => maps:get(app_a, S),
-            <<"intbe02-oa-sso">> => maps:get(app_sso, S)
-        }
-    ).
-
 %% ---- 审计断言（marker 库直连 SQL；append-only 表只读查询）----
 
 audit_count(C, Action) ->
@@ -743,7 +731,8 @@ assert_audit_row(C, Expected) ->
         C,
         <<
             "SELECT organization_id, resource_type, resource_id, action, actor_user_id,"
-            " actor_role, detail->>'origin_application_id' AS origin_application_id,"
+            " actor_role, detail->>'source_kind' AS source_kind,"
+            " detail->>'source_id' AS source_id,"
             " detail->>'correlation_id' AS correlation_id"
             " FROM enterprise_audit_event WHERE action = $1"
         >>,
@@ -760,9 +749,13 @@ assert_audit_row(C, Expected) ->
             maps:get(<<"correlation_id">>, Row) =/= <<>>,
         {audit_correlation_missing, Action}
     ),
+    %% R05 重锚（IMBOY_Internal_API_ROOT）：internal 面唯一来源 =
+    %% integration_system（R01 契约 §3）；应用来源行不再产生。
     ?assert(
-        is_binary(maps:get(<<"origin_application_id">>, Row, undefined)),
-        {audit_application_missing, Action}
+        maps:get(<<"source_kind">>, Row, undefined) =:= <<"integration_system">> andalso
+            is_binary(maps:get(<<"source_id">>, Row, undefined)) andalso
+            maps:get(<<"source_id">>, Row) =/= <<>>,
+        {audit_source_missing, Action}
     ).
 
 resource_id_of_action(C, Action) ->

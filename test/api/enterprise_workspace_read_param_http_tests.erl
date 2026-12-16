@@ -216,14 +216,9 @@ t25_unknown(State) ->
     ok.
 
 t25_non_numeric(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     R =
-        intbe02_http_support:http(
-            maps:get(port, State),
-            <<"GET">>,
-            <<?PATH_LIST/binary, "/abc">>,
-            #{},
-            Headers
+        intbe02_sso_support:sys_http(
+            State, <<"GET">>, <<?PATH_LIST/binary, "/abc">>, <<>>, #{}
         ),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-25-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -268,21 +263,12 @@ t25_ibs_keys(State) ->
 %%%===================================================================
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, #{}, Headers
-    ).
+    intbe02_sso_support:sys_http(State, <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, <<>>, #{}).
 
 get_detail(State, WsId) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     WsBin = integer_to_binary(WsId),
-    intbe02_http_support:http(
-        maps:get(port, State),
-        <<"GET">>,
-        <<?PATH_LIST/binary, "/", WsBin/binary>>,
-        #{},
-        Headers
-    ).
+    Path = <<?PATH_LIST/binary, "/", WsBin/binary>>,
+    intbe02_sso_support:sys_http(State, <<"GET">>, Path, <<>>, #{}).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

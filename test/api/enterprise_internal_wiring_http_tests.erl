@@ -322,7 +322,7 @@ normalize_code() ->
 
 conformance_test_() ->
     {timeout, 900,
-        {setup, fun intbe02_http_support:setup_all/0, fun teardown_marker/1, fun(
+        {setup, fun intbe02_sso_support:setup_all/0, fun teardown_marker/1, fun(
             S
         ) ->
             {timeout, 900, fun() -> run_conformance(S) end}
@@ -427,8 +427,8 @@ seed_delivery_row(C, S) ->
 positive_chain(S) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
-    SSO = intbe02_http_support:auth(maps:get(cred_sso, S)),
+    A = intbe02_sso_support:sys_headers(S),
+    SSO = intbe02_sso_support:sys_headers(S),
     H1 = intbe02_http_support:fixture(ext_h1, x),
     H2 = intbe02_http_support:fixture(ext_h2, x),
     H3 = intbe02_http_support:fixture(ext_h3, x),
@@ -1111,7 +1111,7 @@ assert_presign_window(C, Registration) ->
 
 seat_concurrent_update(S) ->
     Port = maps:get(port, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     Path = <<"/api/internal/v1/customer-service/seats/995701">>,
     Parent = self(),
     Workers = [
@@ -1186,7 +1186,7 @@ seat_audit_rollback(S, A, Path) ->
 seat_negative_matrix(S) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     Seats = <<"/api/internal/v1/customer-service/seats">>,
     Detail = <<Seats/binary, "/995701">>,
     assert_err(
@@ -1252,7 +1252,7 @@ seat_negative_matrix(S) ->
 
 idempotency_matrix(S, Specs) ->
     Port = maps:get(port, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     [{<<"INT-08">>, _, _, _, _, Confirmed}] = [D || D <- Specs, element(1, D) =:= <<"INT-08">>],
     ConfirmedId = maps:get(<<"file_id">>, jsone:decode(maps:get(body, Confirmed))),
     lists:foreach(
@@ -1362,7 +1362,7 @@ grp_id_from(Specs) ->
 
 negative_matrix(S) ->
     Port = maps:get(port, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     WsB = intbe02_http_support:fixture(ws_b1, S),
     R = intbe02_http_support:http(
         Port,

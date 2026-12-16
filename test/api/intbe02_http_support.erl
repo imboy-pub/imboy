@@ -677,6 +677,7 @@ fixture(grp_b, _) -> ?GRP_B;
 fixture(prj_a1, _) -> ?PRJ_A1;
 fixture(chn_a1, _) -> ?CHN_A1;
 fixture(chn_a2, _) -> ?CHN_A2;
+fixture(prin_a, _) -> ?PRIN_A;
 fixture(ext_h1, _) -> ?EXT_H1;
 fixture(ext_h2, _) -> ?EXT_H2;
 fixture(ext_h3, _) -> ?EXT_H3;

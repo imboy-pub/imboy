@@ -108,9 +108,9 @@ directory_sync(#{conn := C, app_a := App} = S) ->
     ),
     intbe02_http_support:cover(<<"INT-43">>, ok).
 
-oa_login(#{conn := C, port := Port, cred_sso := Credential}) ->
+oa_login(State = #{conn := C, port := Port}) ->
     Path = <<"/api/internal/v1/oa/login/tickets">>,
-    Auth = intbe02_http_support:auth(Credential),
+    Auth = intbe02_sso_support:sys_headers(State),
     Params = #{
         <<"external_user_id">> => <<"audit-oa-login">>,
         <<"intent">> => <<"login">>,
@@ -226,7 +226,7 @@ assert_error(Reply, Code) ->
 
 request(S, M, P, B, K) ->
     H = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, S)),
+        intbe02_sso_support:sys_headers(S),
         intbe02_http_support:idem(K)
     ),
     http(maps:get(conn, S), maps:get(port, S), M, P, B, H).

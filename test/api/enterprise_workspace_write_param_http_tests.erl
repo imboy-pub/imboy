@@ -40,7 +40,7 @@ workspace_write_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    State0 = intbe02_sso_support:setup_all(),
     %% 真值（r1 实证）：create 的 owner 须 org owner/admin——harness 全员
     %% role='member'，升 H_A1 为 admin 供 valid 例；普通成员负例=PARAM-008
     OrgA = intbe02_http_support:fixture(org_a, State0),
@@ -238,11 +238,7 @@ t37_unknown_key(State) ->
     ok.
 
 t37_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    R =
-        intbe02_http_support:http(
-            maps:get(port, State), <<"POST">>, ?PATH_LIST, create_body(State), Headers
-        ),
+    R = intbe02_sso_support:sys_http(State, <<"POST">>, ?PATH_LIST, create_body(State), #{}),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-37-PARAM-007">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
@@ -538,11 +534,7 @@ ws_path(WsId) ->
     <<?PATH_LIST/binary, "/", WsBin/binary>>.
 
 send(State, Method, Path, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).
+    intbe02_sso_support:sys_http(State, Method, Path, Body, intbe02_http_support:idem(IdemKey)).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),
