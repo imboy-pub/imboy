@@ -401,3 +401,11 @@
 - 两套件纯复验（R05b 时代已在 ibs_ 腿）：`enterprise_sso_issue_param_http_tests` 21/21（GI-31；目录 23 行含 BLOCKED/NA 各 1）；`enterprise_directory_provision_param_http_tests` 24/24（INT-57）。
 - 语义翻转一处：INT-57-PARAM-013 App 凭证负例——原断言「域门 404」，R04 删除 App 凭证腿后认证层即拒 `invalid_credential`（401），域门不可达；用例更名 `t_app_credential_401`，负例意图不变（App 腿不可达本域面）断言前移；目录行 scenario+receipt（EVD-034→EVD-040）同步。
 - 日志：`run/main/r07_sync.log`、`r07_bind.log`、`r07_identity_resolve.log`、`r07_identity_revoke_directory.log`、`r07_directory_source_read.log`、`r07_oa_sso_exchange.log`、`r07_sso_issue.log`、`r07_directory_provision.log`。
+
+## EVD-041 — R08 消息/公告/客服参数套件 ibs_ 腿迁移 + INT-66/67 参数矩阵（2026-12-17）
+
+- 迁移 8 族套件 App 腿（cred_a/ib_int_）→ ibs_ 系统腿（intbe02_sso_support:setup_all + sys_http/sys_headers），R04 应用凭证域退役后全绿（隔离 PG18）：`enterprise_message_direct_param_http_tests` 26/26、`enterprise_message_group_param_http_tests` 13/13、`enterprise_friend_request_param_http_tests` 15/15、`enterprise_governance_deliveries_param_http_tests` 26/26、`enterprise_cs_seat_read_param_http_tests` 13/13、`enterprise_cs_seat_write_param_http_tests` 19/19、`enterprise_membership_message_param_http_tests` 19/19、`enterprise_message_authorization_http_checks` passed。
+- 语义重锚（R01 契约）：INT-09/10/50 正例改 system 发送者（`esys_<sysid>` 影子账号 from_id、origin_kind=integration_system、application_id=NULL）与 human 代发（ext_sub→H_A1 / ext_h1→PRIN_A 995014）；application sender_mode 在 ibs_ 域 400 invalid_request（应用 principal 退役钉）；CS 读不计量 application usage；INT-23 在 ibs_ 域走系统投递列表信封（无 summary；须先经 INT-52 system 自服务配置建 config 行）；INT-11 审计 actor_role=enterprise_integration_system。
+- 产品修复 2：`enterprise_message_payload:find_confirmed_source_tx/4` 仅在 application 分支读 application_id（ibs_ file/image 消息原 500 badarg）；`enterprise_message_logic:resolve_active_identity/3` 增 is_binary 守卫（缺 recipient_user_id 400 invalid_request，原 422 identity_not_mapped）。
+- 新套件 `enterprise_announcement_delivery_param_http_tests` 29/29（INT-66 23 例 + INT-67 6 例）：合法组织目标投递+DB+审计、13 类参数/幂等/边界 400、无 grant/跨组织目标 failed boundary 零业务落库、同 announcement+target 同内容重放同 message_id 零新行、异内容 conflict、异 announcement 新行；GET 投递结果/未知 404/坏 id 400/跨系统不可见 404/pending 不可见 404/未绑定组织头 403。
+- 目录：CASE_CATALOG.tsv 增 INT-66/67 共 29 行（op 覆盖 60→62，全 62 op 补齐）；日志 `run/main/r08b_*.log`（终绿）、`run/main/r08a_*.log`（迁移初轮基线）。

@@ -17,10 +17,12 @@
 %%%    expected_version/workspace_id → 400；版本不符 → 409 version_conflict；
 %%%    max_concurrent 0 → 400；未知身份 → 404；重放存证。
 %%%
+%%% R08（IMBOY_Internal_API_ROOT）：R04 应用凭证域退役后全链走 ibs_ 系统腿
+%%% ——setup 换 intbe02_sso_support:setup_all/0，请求头换 sys_http/sys_headers。
 %%% 载体：基架已种身份 995701（Org_A）/995702（Org_B）；setup 另种
 %%% 995703（Org_A 第二 CS 身份）+ customer_service_seat_limit=1（额度线，
 %%% 使第二 enabled 创建撞 409；无 limit 行=unlimited，repo 实证）。
-%%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
+%%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
 %%% make eunit t=enterprise_cs_seat_write_param_http_tests`。
 -module(enterprise_cs_seat_write_param_http_tests).
 
@@ -40,7 +42,7 @@ cs_seat_write_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    State0 = intbe02_sso_support:setup_all(),
     Conn = maps:get(conn, State0),
     OrgBin = integer_to_binary(intbe02_http_support:fixture(org_a, State0)),
     %% 第二 CS 身份（额度撞线负例锚）+ org 额度线=1
@@ -71,7 +73,7 @@ setup() ->
     State0.
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-35">>, State),
@@ -249,7 +251,7 @@ t35_quota(State) ->
     ok.
 
 t35_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State),
@@ -431,11 +433,9 @@ identity_path(IdentityId) ->
     <<?PATH_LIST/binary, "/", IdBin/binary>>.
 
 send(State, Method, Path, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).
+    intbe02_sso_support:sys_http(
+        State, Method, Path, Body, intbe02_http_support:idem(IdemKey)
+    ).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

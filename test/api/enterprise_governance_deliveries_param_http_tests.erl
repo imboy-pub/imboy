@@ -18,11 +18,11 @@
 %%%    任一出现 → 400 cursor_required_v1（versioned 迁移码）**；status=dead →
 %%%    200 过滤形；status=未知值 → 400 invalid_request（R09 严格枚举，CD-036 收口）。
 %%%
-%%% 载体：intbe02_sso_support setup（ibs_ 系统凭据 + binding→ORG_A）；
-%%% setup 经 INT-52 自服务配置种 enterprise_webhook_config 行（INT-23
-%%% delivery_ctx_tx 前提）；garage_mode=stub（meck 拦 httpc:request），每正例经
-%%% presign→httpc PUT→confirm 造独立 confirmed 文件（client_upload_id 程序化
-%%% 唯一 UUID 形）。
+%%% 载体：intbe02_sso_support setup（ibs_ 系统凭据 + binding→ORG_A；R08 迁移
+%%% 系统腿）；setup 经 INT-52 自服务配置种 enterprise_webhook_config 行
+%%% （INT-23 delivery_ctx_tx 前提）；garage_mode=stub（meck 拦 httpc:request），
+%%% 每正例经 presign→httpc PUT→confirm 造独立 confirmed 文件（client_upload_id
+%%% 程序化唯一 UUID 形）。
 %%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
 %%% make eunit t=enterprise_governance_deliveries_param_http_tests`。
 -module(enterprise_governance_deliveries_param_http_tests).
@@ -132,7 +132,7 @@ build_cases(State) ->
         end},
 
         %% ---- INT-23 投递查询 ----
-        {<<"INT-23-PARAM-001 valid defaults -> 200 page_size=20 + summary">>, fun() ->
+        {<<"INT-23-PARAM-001 valid defaults -> 200 page_size=20 (no summary)">>, fun() ->
             t23_valid(State)
         end},
         {<<"INT-23-PARAM-002 page_size 0 -> 400 invalid_request">>, fun() ->
@@ -671,17 +671,14 @@ gov(State, Body, IdemKey) ->
     post(State, ?PATH_GOVERNANCE, Body, IdemKey).
 
 get_qs(State, Qs) ->
-    Headers = intbe02_sso_support:sys_headers(State),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"GET">>, <<?PATH_DELIVERIES/binary, Qs/binary>>, #{}, Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_DELIVERIES/binary, Qs/binary>>, <<>>, #{}
     ).
 
 post(State, Path, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_sso_support:sys_headers(State),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(maps:get(port, State), <<"POST">>, Path, Body, Headers).
+    intbe02_sso_support:sys_http(
+        State, <<"POST">>, Path, Body, intbe02_http_support:idem(IdemKey)
+    ).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),
