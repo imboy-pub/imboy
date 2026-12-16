@@ -116,32 +116,45 @@ save_channel_version(Req0) ->
     Changelog = maps:get(<<"changelog">>, PostVals, []),
     FileSize = maps:get(<<"file_size">>, PostVals, 0),
     FileHash = maps:get(<<"file_hash">>, PostVals, <<>>),
+    %% app_version_ds:save/1 与 adm_app_version_logic:save/1 均按 binary 列名读
+    %% Data（maps:remove(<<"id">>, ...) / maps:get(<<"sign_key">>, ...)）。
+    %% 此前这里用 atom key，新记录路径带出重复 id 列（PG 42701 duplicate
+    %% column）且 sign_key 同步被静默跳过，接口却恒返回 success——新部署经
+    %% 管理台登记首个版本时设备签名材料实际没有落库。
     Data =
         #{
-            id => Id,
-            region_code => RCode,
-            type => Type,
-            package_name => PkgName,
-            app_name => AppName,
-            vsn => Vsn,
-            sort => adm_app_version_logic:vsn_sort(Vsn),
-            sign_key => SKey,
-            download_url => DUrl,
-            description => Desc,
-            force_update => ec_cnv:to_integer(ForceUpdate) =:= 1,
-            status => ec_cnv:to_integer(Status),
+            <<"id">> => Id,
+            <<"region_code">> => RCode,
+            <<"type">> => Type,
+            <<"package_name">> => PkgName,
+            <<"app_name">> => AppName,
+            <<"vsn">> => Vsn,
+            <<"sort">> => adm_app_version_logic:vsn_sort(Vsn),
+            <<"sign_key">> => SKey,
+            <<"download_url">> => DUrl,
+            <<"description">> => Desc,
+            <<"force_update">> => ec_cnv:to_integer(ForceUpdate) =:= 1,
+            <<"status">> => ec_cnv:to_integer(Status),
             %% 升级策略字段
-            min_supported_vsn => MinSupportedVsn,
-            grayscale_percent => ec_cnv:to_integer(GrayscalePercent),
-            upgrade_type => UpgradeType,
-            changelog => jsone:encode(Changelog, [
+            <<"min_supported_vsn">> => MinSupportedVsn,
+            <<"grayscale_percent">> => ec_cnv:to_integer(GrayscalePercent),
+            <<"upgrade_type">> => UpgradeType,
+            <<"changelog">> => jsone:encode(Changelog, [
                 native_utf8, {float_format, [{decimals, 4}, compact]}
             ]),
-            file_size => ec_cnv:to_integer(FileSize),
-            file_hash => FileHash
+            <<"file_size">> => ec_cnv:to_integer(FileSize),
+            <<"file_hash">> => FileHash
         },
-    _ = adm_app_version_logic:save(Data),
-    elib_response:success(Req0, PostVals, <<"success."/utf8>>).
+    case adm_app_version_logic:save(Data) of
+        {ok, _} ->
+            elib_response:success(Req0, PostVals, <<"success."/utf8>>);
+        {error, Reason} ->
+            logger:error(
+                "[adm_app_version] save failed: package=~p vsn=~p reason=~p",
+                [PkgName, Vsn, Reason]
+            ),
+            elib_response:error(Req0, <<"保存失败"/utf8>>)
+    end.
 
 %% @doc 删除应用版本信息
 %% 处理 DELETE 请求，删除指定的应用版本配置

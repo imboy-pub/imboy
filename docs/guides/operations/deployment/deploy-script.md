@@ -421,10 +421,26 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
 - 回滚目标同理：含 Journal 的旧 release 只有带着同一个节点名才起得来。
 - **机器版本只升不降**：候选打开 Journal 并生效更高机器版本之后（当前 pin 为 v60；确认口径是
   `ra:member_overview/2` 的 `effective_machine_version`），v58/v59 的旧 release 读不懂 v60 快照，
-  遇到升级条目后状态冻结（写入只进日志、调用超时）。回滚到旧 release 必须同时恢复升级前的
-  Journal 快照与日志。部署脚本目前不在离线升级前后备份 Journal 数据目录，`rollback` 只切节点、
-  不恢复数据目录：升级生效后如需回滚，先恢复升级前的一致性备份（旧节点停止后、候选启动前
-  对数据目录做的整目录备份），不要只执行 `rollback`。
+  遇到升级条目后状态冻结（写入只进日志、调用超时）。部署链对该场景做了最小机制化
+  （B-31，2026-12-16）：
+  - **升级前一致性备份**：离线升级（`api --offline`）在「旧节点已停、候选未启动」窗口内
+    （停旧节点之后、身份重签之前）对 Journal 数据目录做整目录 + 清单备份：
+    `<journal_dir>.preupgrade-<UTC 时间戳>/`，内含 `preupgrade-manifest.json`（落盘机器版本、
+    文件数、总字节数与逐文件 sha256）。磁盘不足（需要约目录大小 +10% 余量）或复制/核验失败时
+    候选不启动，保留维护状态并给出明确信息；全新安装（无落盘成员）跳过。
+  - **启动守卫**：`validate_boot_config.escript`（同层新增只读探针
+    `scripts/release/journal_machine_version.escript`）在启动前比对「落盘有效机器版本」与
+    「候选 release 机器版本」（同一口径：rash/segment 里的升级条目与 RASN 快照 meta 的
+    `machine_version` 取最大；ra 3.3 的 `{noop, #{ts => T}, MacVer}` 与旧式
+    `{machine_version,Old,New}` 均识别）。落盘可证明更高而候选更低时以
+    `BOOT_CONFIG=FAIL journal_machine_version_ahead_of_release persisted <n> release <n>` 拒绝。
+  - **`rollback` 降版恢复**：`rollback` 目标槽未运行/不健康时，若目标 release 的机器版本低于
+    落盘有效版本且存在升级前备份，先停当前槽、把当前目录改名保留
+    `<journal_dir>.postupgrade-<ts>`、还原最新 `.preupgrade-*` 备份（同时回退升级前落盘身份），
+    再经恢复点守卫/TSID 校验后拉起旧 release；无备份时明确拒绝
+    （`journal_machine_downgrade_without_backup`），不会盲拉旧 release。
+  - **备份不是长期归档**：升级成功后 `.preupgrade-*` 目录仍留在 Journal 目录旁，确认新版本稳定
+    后可由人工清理；`.postupgrade-*` 是降版恢复时保留的升级现场，供核查后人工清理。
 
 自检（只输出判定与节点名，不写任何东西）：
 

@@ -79,7 +79,12 @@ notify_replay_recipient({Kind, Recipient}) when
 ->
     imboy_syn:notify_offline_pull(Recipient, notify_wal_offline_pull);
 notify_replay_recipient(Recipient) when is_integer(Recipient), Recipient > 0 ->
-    imboy_syn:notify_offline_pull(Recipient);
+    %% 定时提醒（schedule_remind）等预定 recipient 事件在 WAL 已提交后才到期。
+    %% 走 notify_wal_offline_pull 的 150ms 批量提示（携 wal_committed=true）；
+    %% 退回 1-arg notify_offline_pull 会落入 OFFLINE_PULL_RETRY_MS=35000 的
+    %% 背压重试定时器：到期后 ~35s 才发通知，且停库窗内定时器触发时若
+    %% 租约校验失败会被静默丢弃（到期无通知）。
+    imboy_syn:notify_offline_pull(Recipient, notify_wal_offline_pull);
 notify_replay_recipient(_) ->
     {error, invalid_recipient_hint}.
 
