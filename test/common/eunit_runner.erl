@@ -1071,7 +1071,7 @@ ensure_default_pool() ->
 %% throttle_middleware 未认证分支委托的 login_attempt_ds 缺席时 admit 恒
 %% unavailable → 503——历史上只在「同 VM 先行 app boot 残留 DS」时侥幸
 %% 通过，与根调度顺序耦合。缺席才就地补齐：start_link + set_ip_rates +
-%% activate_empty（空态批准与 imboy_app:maybe_activate_limiter 同一 seam，
+%% activate_empty（空态批准与 imboy_rate_limit:maybe_activate_limiter 同一 seam，
 %% 本模块 eunit_setup 已置 limiter_allow_empty_start=true）；已存在则原样
 %% 复用（含 degraded 等真实状态，不掩盖）。RatesOverride 按 scope 覆写
 %% 默认三联（夹具放大配额防自限流），其余键保持生产默认。

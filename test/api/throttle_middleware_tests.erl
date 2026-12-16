@@ -114,8 +114,13 @@ required_scope_failure_returns_503_test_() ->
                 {throttle, [{'check', 2, fun(_, _) -> rate_not_set end}]}
             ],
             fun() ->
-                ?assertMatch({stop, _}, throttle_middleware:execute(#{},
-                    #{handler_opts => #{current_uid => 123}}))
+                ?assertMatch(
+                    {stop, _},
+                    throttle_middleware:execute(
+                        #{},
+                        #{handler_opts => #{current_uid => 123}}
+                    )
+                )
             end
         )
      || Path <- [<<"/api/v1/user/info">>, <<"/api/v1/cs/widget/bootstrap">>]
@@ -134,8 +139,13 @@ uid_limit_carries_retry_after_seconds_test_() ->
             {throttle, [{'check', 2, fun(_, _) -> {limit_exceeded, 0, 1001} end}]}
         ],
         fun() ->
-            ?assertMatch({stop, _}, throttle_middleware:execute(#{},
-                #{handler_opts => #{current_uid => 123}}))
+            ?assertMatch(
+                {stop, _},
+                throttle_middleware:execute(
+                    #{},
+                    #{handler_opts => #{current_uid => 123}}
+                )
+            )
         end
     ).
 
@@ -509,7 +519,7 @@ limiter_scope_owner_test_() ->
                     %% 2. 重复初始化不重置有效额度：init_throttle_rates 重跑
                     %%    （幂等，不再 setup 两 IP scope）+ set_ip_rates 同值重放
                     %%    （C.4：重复提交在生效前按最后一次替换，不动已有窗口）
-                    ok = imboy_app:init_throttle_rates(),
+                    ok = imboy_rate_limit:init_throttle_rates(),
                     ok = login_attempt_ds:set_ip_rates(#{passport_per_ip => {10, 60000}}),
                     {ok, S3} = login_attempt_ds:admit(passport_per_ip, Ip),
                     ?assertEqual(C1 + 2, maps:get(count, S3)),
@@ -565,15 +575,15 @@ limiter_migration_validation_rejects_stale_scopes_test_() ->
                 application:set_env(throttle, rates, [{passport_per_ip, 10, per_minute}]),
                 ?assertError(
                     {limiter_migration_incomplete, [passport_per_ip]},
-                    imboy_app:validate_limiter_ip_migration()
+                    imboy_rate_limit:validate_limiter_ip_migration()
                 ),
                 application:set_env(throttle, rates, [{api_per_ip, 60, per_minute}]),
                 ?assertError(
                     {limiter_migration_incomplete, [api_per_ip]},
-                    imboy_app:validate_limiter_ip_migration()
+                    imboy_rate_limit:validate_limiter_ip_migration()
                 ),
                 application:unset_env(throttle, rates),
-                ?assertEqual(ok, imboy_app:validate_limiter_ip_migration())
+                ?assertEqual(ok, imboy_rate_limit:validate_limiter_ip_migration())
             after
                 case OldRates of
                     {ok, R} -> application:set_env(throttle, rates, R);
@@ -581,6 +591,6 @@ limiter_migration_validation_rejects_stale_scopes_test_() ->
                 end
             end,
             %% 当前启动配置（已迁出）必须通过
-            ?assertEqual(ok, imboy_app:validate_limiter_ip_migration())
+            ?assertEqual(ok, imboy_rate_limit:validate_limiter_ip_migration())
         end
     ).

@@ -292,7 +292,7 @@ start_dependencies() ->
         end
      || App <- Apps
     ],
-    ok = imboy_app:init_throttle_rates().
+    ok = imboy_rate_limit:init_throttle_rates().
 
 fixture_session(Conn, Callback, Mode) ->
     fixtures_absent(Conn),

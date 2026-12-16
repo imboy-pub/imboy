@@ -33,7 +33,7 @@ buckets() ->
     [internal_read, internal_write, internal_sso].
 
 %% @doc 启动期显式装配（#119 语义「缺 scope 不在请求中重建」的配套半边）：
-%% 配置在的桶逐个 throttle:setup（per_minute，imboy_app:init_throttle_rates/0
+%% 配置在的桶逐个 throttle:setup（per_minute，imboy_rate_limit:init_throttle_rates/0
 %% 期调用）；配置缺失的桶保持缺省不可用（运行期 limit/1 继续把守
 %% fail-closed）。simple_one_for_one 同参子进程已在时 setup 以 badmatch 崩
 %%（78cfbee2a 实证契约），语义等同成功。
