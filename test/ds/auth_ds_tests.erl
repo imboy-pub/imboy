@@ -356,26 +356,40 @@ web_seat_token_requires_its_active_row_and_epoch_test_() ->
             ]}
         ],
         fun() ->
-            Seat = token_ds:encrypt_web_seat_token(123, <<"seat-browser">>, 7, 9001),
-            Human = token_ds:encrypt_web_token(123, <<"seat-browser">>, 7, 9001),
-            ?assertEqual({ok, 123, <<"seat-browser">>}, auth_ds:verify_seat_token(Seat)),
-            ?assertMatch(
-                {ok, 123, <<"seat-browser">>, 7, _, 9001}, auth_ds:verify_web_token(Human)
-            ),
-            ?assertMatch({error, ?ERR_TOKEN_MALFORMED, _}, auth_ds:verify_web_token(Seat)),
-            ?assertMatch({error, ?ERR_TOKEN_MALFORMED, _}, auth_ds:verify_token(Seat)),
-            ?assertMatch({error, ?ERR_TOKEN_MALFORMED, _}, auth_ds:verify_seat_token(Human)),
-            WrongRow = token_ds:encrypt_web_seat_token(123, <<"seat-browser">>, 7, 9002),
-            ?assertMatch({error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(WrongRow)),
-            ?assertNot(meck:called(user_device_ds, native_status, ['_', '_'])),
-            UnboundSeat = token_ds:encrypt_seat_token(123, <<"seat-browser">>),
-            ?assertMatch({error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(UnboundSeat)),
-            NativeSeat = token_ds:encrypt_seat_token(123, <<"native-seat">>),
-            ?assertEqual({ok, 123, <<"native-seat">>}, auth_ds:verify_seat_token(NativeSeat)),
-            NativeHuman = token_ds:encrypt_token(123, <<"native-seat">>),
-            ?assertMatch({error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(NativeHuman)),
-            meck:expect(auth_session_ds, current_epoch, fun(123) -> {ok, 8} end),
-            ?assertMatch({error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(Seat))
+            %% PostgreSQL authority is the fixture oracle for row and epoch checks.
+            Previous = application:get_env(imboy, journal_lease_tenant),
+            ok = application:unset_env(imboy, journal_lease_tenant),
+            try
+                Seat = token_ds:encrypt_web_seat_token(123, <<"seat-browser">>, 7, 9001),
+                Human = token_ds:encrypt_web_token(123, <<"seat-browser">>, 7, 9001),
+                ?assertEqual({ok, 123, <<"seat-browser">>}, auth_ds:verify_seat_token(Seat)),
+                ?assertMatch(
+                    {ok, 123, <<"seat-browser">>, 7, _, 9001}, auth_ds:verify_web_token(Human)
+                ),
+                ?assertMatch({error, ?ERR_TOKEN_MALFORMED, _}, auth_ds:verify_web_token(Seat)),
+                ?assertMatch({error, ?ERR_TOKEN_MALFORMED, _}, auth_ds:verify_token(Seat)),
+                ?assertMatch({error, ?ERR_TOKEN_MALFORMED, _}, auth_ds:verify_seat_token(Human)),
+                WrongRow = token_ds:encrypt_web_seat_token(123, <<"seat-browser">>, 7, 9002),
+                ?assertMatch({error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(WrongRow)),
+                ?assertNot(meck:called(user_device_ds, native_status, ['_', '_'])),
+                UnboundSeat = token_ds:encrypt_seat_token(123, <<"seat-browser">>),
+                ?assertMatch(
+                    {error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(UnboundSeat)
+                ),
+                NativeSeat = token_ds:encrypt_seat_token(123, <<"native-seat">>),
+                ?assertEqual({ok, 123, <<"native-seat">>}, auth_ds:verify_seat_token(NativeSeat)),
+                NativeHuman = token_ds:encrypt_token(123, <<"native-seat">>),
+                ?assertMatch(
+                    {error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(NativeHuman)
+                ),
+                meck:expect(auth_session_ds, current_epoch, fun(123) -> {ok, 8} end),
+                ?assertMatch({error, ?ERR_TOKEN_INVALID, _}, auth_ds:verify_seat_token(Seat))
+            after
+                case Previous of
+                    {ok, Tenant} -> application:set_env(imboy, journal_lease_tenant, Tenant);
+                    undefined -> ok
+                end
+            end
         end
     ).
 
