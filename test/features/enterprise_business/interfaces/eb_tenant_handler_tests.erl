@@ -99,9 +99,15 @@ cases({ok, _Conn}) ->
         {timeout, ?TIMEOUT_S, fun a06_ack_delivery_only_idempotent_probe/0},
         %% EB-07 播种后新增：A05 的 asset content **端到端**闭环（真 HTTP → 真 facade
         %% → 真 eb_asset_app → 本地替身对象存储 → 流式字节）
-        {timeout, ?TIMEOUT_S, fun a05_asset_content_end_to_end_through_http/0},
-        {timeout, ?TIMEOUT_S, fun a05_asset_content_negative_cases_through_http/0},
-        {timeout, ?TIMEOUT_S, fun a05_asset_download_writes_no_personal_attachment/0},
+        {timeout, ?TIMEOUT_S, fun() ->
+            with_direct_asset_fixture(fun a05_asset_content_end_to_end_through_http/0)
+        end},
+        {timeout, ?TIMEOUT_S, fun() ->
+            with_direct_asset_fixture(fun a05_asset_content_negative_cases_through_http/0)
+        end},
+        {timeout, ?TIMEOUT_S, fun() ->
+            with_direct_asset_fixture(fun a05_asset_download_writes_no_personal_attachment/0)
+        end},
         %% F6：服务端经 `imboy.eb_enterprise_keyring` 装配主密钥（两面）。
         {timeout, ?TIMEOUT_S, fun a05_presign_resolves_server_side_keyring/0},
         {timeout, ?TIMEOUT_S, fun a05_presign_fails_closed_without_server_key/0}
@@ -750,16 +756,8 @@ a06_ack_delivery_only_idempotent_probe() ->
 %% A05：asset content 端到端（EB-07 播种后的完整链路）
 %% ===================================================================
 
-%% @doc A05 的**正向闭环**：客户端 PUT 直写私有桶（不经本 API）→ 经 HTTP 下载。
-%%
-%% 链路：真 cowboy 路由/route metadata → eb_tenant_handler → eb_auth_app（真事实
-%% 逐请求读库）→ facade `content_stream/2` → **真** `eb_asset_app`（EB-07 播种）→
-%% `eb_asset_store`（本地替身对象存储）→ 对象字节**流式**返回。
-%%
-%% 断言（红线，逐条）：① 返回的是**对象字节本身**（不是 URL/JSON 包装、不是重定向）；
-%% ② 响应头只含白名单四项且 `x-asset-id`/`x-asset-sha256` 与真值一致；
-%% ③ 响应（含头）在**值层**扫不到派生 object key / key 前缀 / `://` / bucket /
-%% endpoint / presign / garage；④ 无 `location` 头（不签发 GET URL）。
+%% V3 B01 (§1/§2): authorize in Backend, then fetch the verified bytes directly
+%% from the owned Garage endpoint using the short-lived GET capability.
 a05_asset_content_end_to_end_through_http() ->
     Scope = eb_asset_it_lib:new_scope(),
     ok = eb09_facts_probe:grant([<<"asset.read">>]),
@@ -770,7 +768,8 @@ a05_asset_content_end_to_end_through_http() ->
         Hash = eb_asset_content:sha256_hex(Payload),
         AssetId = upload_canonical(Scope, Actor, Payload, Hash),
         %% 对象确实落在**私有桶**里（否则下面的「返回的是对象字节」可能只是空跑）
-        ?assertEqual(true, eb_asset_it_lib:object_present(Org, Ws, AssetId)),
+        Size = byte_size(Payload),
+        ?assertMatch({ok, #{size := Size}}, eb_asset_store:head_content(Org, Ws, AssetId)),
         ?assertEqual({ok, active}, wrap_status(eb_asset_it_lib:asset_status(Org, Ws, AssetId))),
         ?S:with_listener(tenant, asset_content, session(probe, Actor), fun(Port) ->
             Resp = ?S:request(
@@ -780,22 +779,16 @@ a05_asset_content_end_to_end_through_http() ->
                     {<<"workspace_id">>, Ws}
                 ])
             ),
-            %% V3-17：旧接口名=有界鉴权壳——302 到自家边缘（location 必含
-            %% edge 票据），正文由边缘 OS 进程承载（BEAM 零字节）。
             ?assertEqual(302, maps:get(status, Resp)),
             ?assertEqual(<<>>, maps:get(body, Resp)),
             Headers = maps:get(headers, Resp),
             Location = maps:get(<<"location">>, Headers),
             ?assert(is_binary(Location) andalso byte_size(Location) > 0),
-            %% 自家边缘票据 URL：非存储 presign（无 X-Amz- 签名特征、无
-            %% 存储直链 query）
-            ?assertEqual(nomatch, binary:match(Location, <<"X-Amz-">>)),
-            ?assertEqual(nomatch, binary:match(Location, <<"x-amz-">>)),
+            assert_owned_direct_download(Location, Payload, Hash),
             ?assertEqual(<<"private, no-store">>, maps:get(<<"cache-control">>, Headers)),
             ?assertEqual(integer_to_binary(AssetId), maps:get(<<"x-asset-id">>, Headers)),
             ?assertEqual(Hash, maps:get(<<"x-asset-sha256">>, Headers)),
-            %% ③ 值层扫描：剥离自家 location 后全量深扫——真派生 object key
-            %% 与 key 前缀都不得出现在其余响应里（判据强度不降）
+            %% Only Location may contain the storage capability or its object key.
             Raw0 = ?S:raw(Resp),
             Raw = binary:replace(Raw0, Location, <<"">>, [global]),
             ?assertEqual(ok, eb_enterprise_http:storage_leak_scan(Raw)),
@@ -816,6 +809,40 @@ a05_asset_content_end_to_end_through_http() ->
     after
         ok = eb09_facts_probe:clear(),
         ?FIX:cleanup(Scope)
+    end.
+
+assert_owned_direct_download(Location, Expected, ExpectedHash) ->
+    {ok, Endpoint} = elib_oss:client_endpoint(),
+    Authority = [scheme, host, port],
+    Parsed = uri_string:parse(Location),
+    ?assertEqual(maps:with(Authority, uri_string:parse(Endpoint)), maps:with(Authority, Parsed)),
+    ?assertEqual(false, maps:is_key(userinfo, Parsed)),
+    ?assertEqual(false, maps:is_key(fragment, Parsed)),
+    Query = uri_string:dissect_query(maps:get(query, Parsed)),
+    [Expiry] = proplists:get_all_values(<<"X-Amz-Expires">>, Query),
+    TTL = binary_to_integer(Expiry),
+    ?assert(TTL > 0 andalso TTL =< 60),
+    [Signature] = proplists:get_all_values(<<"X-Amz-Signature">>, Query),
+    ?assertEqual(64, byte_size(Signature)),
+    {Status, Bytes} = direct_get(Location),
+    ?assertEqual(200, Status),
+    ?assertEqual(Expected, Bytes),
+    ?assertEqual(ExpectedHash, eb_asset_content:sha256_hex(Bytes)),
+    Unsigned = uri_string:recompose(maps:remove(query, Parsed)),
+    {UnsignedStatus, _} = direct_get(Unsigned),
+    ?assertEqual(403, UnsignedStatus).
+
+direct_get(Url) ->
+    case
+        httpc:request(
+            get,
+            {binary_to_list(Url), []},
+            [{timeout, 10000}, {autoredirect, false}],
+            [{body_format, binary}]
+        )
+    of
+        {ok, {{_, Status, _}, _, Body}} -> {Status, Body};
+        _ -> error(owned_direct_download_failed)
     end.
 
 %% @doc A05 的**真负例**（逐条真请求，且每条都断言响应体里没有对象字节）：
@@ -1073,39 +1100,94 @@ a05_presign_fails_closed_without_server_key() ->
 %% A05 内部辅助
 %% -------------------------------------------------------------------
 
-%% 服务端准备：facade presign（真端口 + 测试主密钥）→ PUT 直写私有桶 →
-%% confirm。返回 asset_id。这是**生产**的 presign/PUT/confirm 语义（PUT 不经本 API）。
+%% Retain the owned frozen root through upload, read, and scope cleanup.
+with_direct_asset_fixture(Fun) ->
+    PreviousStore = application:get_env(imboy, eb_asset_object_store),
+    PreviousRegistry = application:get_env(imboy, attachment_storage_registry),
+    Namespace =
+        case os:getenv("EB_TEST_PROOF_NAMESPACE") of
+            V when is_list(V), V =/= [] -> list_to_binary(V);
+            _ -> error(owned_eb_proof_worker_required)
+        end,
+    #{roots := Roots, upload_namespaces := Uploads} = Registry = attachment_storage:registry(),
+    #{endpoint := Endpoint, bucket := Bucket} = elib_oss:garage_config(),
+    OwnedRoot = #{
+        driver => <<"garage">>, namespace => Namespace, endpoint => Endpoint, container => Bucket
+    },
+    try
+        ok = application:set_env(imboy, attachment_storage_registry, Registry#{
+            roots => Roots#{Namespace => OwnedRoot},
+            upload_namespaces => Uploads#{<<"enterprise">> => Namespace}
+        }),
+        ok = application:set_env(imboy, eb_asset_object_store, garage),
+        Fun()
+    after
+        eb_pg_test_fixture:restore_asset_store(PreviousStore),
+        case PreviousRegistry of
+            {ok, Saved} -> application:set_env(imboy, attachment_storage_registry, Saved);
+            undefined -> application:unset_env(imboy, attachment_storage_registry)
+        end
+    end.
+
+%% A05 uses the production direct upload and proof path against owned Garage.
 upload_canonical(Scope, Actor, Payload, Hash) ->
     Conv = maps:get(conversation_id, Scope),
-    {ok, Presign} = eb_asset_it_lib:facade_presign(Scope, Actor, #{
+    {Org, Ws} = eb_asset_it_lib:tenant(Scope),
+    {ok, #{
+        object_key := Key,
+        attempt_id := Attempt,
+        upload := #{url := Url, required_headers := RequiredHeaders}
+    }} = eb_asset_it_lib:facade_presign(Scope, Actor, #{
         conversation_id => Conv,
         mime => <<"text/plain">>,
         size_bytes => byte_size(Payload),
-        object_hash => Hash
+        object_hash => Hash,
+        client_upload_id => elib_uuid:gen_v7(),
+        operation => <<"register">>
     }),
-    AssetId = maps:get(asset_id, Presign),
-    Ref = maps:get(upload_ref, Presign),
-    {Org, Ws} = eb_asset_it_lib:tenant(Scope),
-    %% A05 confirm/HEAD and subsequent content reads use the real Garage
-    %% object. Keep the rest of this broad handler suite on its explicit stub.
-    PreviousStore = application:get_env(imboy, eb_asset_object_store),
-    ok = application:set_env(imboy, eb_asset_object_store, garage),
-    PutResult = try
-        eb_asset_app:put_object(Org, #{
-            workspace_id => Ws,
-            actor_user_id => Actor,
-            conversation_id => Conv,
-            upload_ref => Ref,
-            payload => Payload,
-            key_ref => eb_asset_it_lib:key_ref(Scope)
-        })
-    after
-        eb_pg_test_fixture:restore_asset_store(PreviousStore)
-    end,
-    {ok, _Put} = PutResult,
-    {ok, Confirmed} = eb_asset_it_lib:facade_confirm(Scope, Actor, Ref, Conv),
-    ?assertEqual(active, maps:get(status, Confirmed, undefined)),
+    Headers = [{binary_to_list(K), binary_to_list(V)} || {K, V} <- maps:to_list(RequiredHeaders)],
+    ok = direct_put(Url, Headers, Payload),
+    {ok, #{asset_id := AssetId, status := active}} = confirm_direct_fixture(Org, #{
+        workspace_id => Ws,
+        actor_user_id => Actor,
+        conversation_id => Conv,
+        object_key => Key,
+        attempt_id => Attempt,
+        key_ref => eb_asset_it_lib:key_ref(Scope)
+    }),
     AssetId.
+
+direct_put(Url, Headers, Payload) ->
+    case
+        httpc:request(
+            put,
+            {binary_to_list(Url), Headers, "text/plain", Payload},
+            [{timeout, 30000}, {autoredirect, false}],
+            [{body_format, binary}]
+        )
+    of
+        {ok, {{_, Status, _}, _, _}} ->
+            ?assert(Status >= 200 andalso Status < 300);
+        _ ->
+            error(owned_direct_upload_failed)
+    end.
+
+confirm_direct_fixture(Org, Params) ->
+    confirm_direct_fixture(Org, Params, erlang:monotonic_time(millisecond) + 25000).
+
+confirm_direct_fixture(Org, Params, Deadline) ->
+    case enterprise_business_facade:confirm_asset(Org, Params) of
+        {error, proof_pending} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true ->
+                    timer:sleep(1000),
+                    confirm_direct_fixture(Org, Params, Deadline);
+                false ->
+                    error({asset_proof_timeout, eb_asset_app:session_status(Org, Params)})
+            end;
+        Result ->
+            Result
+    end.
 
 suspend(Org, UserId) ->
     ok = ?FIX:exec(
