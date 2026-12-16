@@ -595,12 +595,11 @@ e2ee_c2g_push_body_never_leaks_test() ->
 %% 防止"断言不执行静默通过"。
 %% ===================================================================
 
-%% DND 桩辅助：按 Uid 返回是否命中，并把收到的分钟数回传供域断言
+%% 通过 meck 调用记录核对用户，避免向后续用例遗留邮箱消息。
 stub_dnd(HitUids) ->
     %% D02 后 dnd_muted 委托 is_dnd_now/1：当地分钟换算在 DS 内部（PG）完成，
     %% mock 面只按 Uid 判定（传输仍全 mock，不触真推送渠道）。
     meck:expect(user_dnd_rule_ds, is_dnd_now, fun(Uid) ->
-        self() ! {dnd_checked, Uid},
         lists:member(Uid, HitUids)
     end).
 
@@ -714,12 +713,7 @@ dnd_checked_once_for_offline_user_test() ->
         stub_dnd([]),
         meck:expect(push_notification_ds, send_to_user_with_data, fun(_, _, _, _) -> ok end),
         ?assertEqual(ok, push_notification_logic:notify_offline_user(9, <<"title">>, <<"body">>)),
-        receive
-            {dnd_checked, 9} ->
-                ok
-        after 1000 ->
-            erlang:error(dnd_not_checked)
-        end,
+        ?assertEqual(1, meck:num_calls(user_dnd_rule_ds, is_dnd_now, [9])),
         ?assertEqual(1, meck:num_calls(user_dnd_rule_ds, is_dnd_now, '_'))
     end).
 

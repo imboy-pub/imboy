@@ -310,7 +310,7 @@ group_text_data(Payload) ->
 %% envelope must be safe both on a live socket and in an offline page.
 burn_delivery_test_() ->
     [
-        {timeout, 20, fun() -> with_burn_events(Check) end}
+        {timeout, 20, fun() -> pure_mock_fixture:run(fun() -> with_burn_events(Check) end) end}
      || Check <-
             [fun live_metadata/3, fun expired_socket/3, fun expired_page/3]
     ].
