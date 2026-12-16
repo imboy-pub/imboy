@@ -806,6 +806,10 @@ route_domain_gate_test() ->
     ?_test(begin
         {ok, _} = application:ensure_all_started(throttle),
         ok = application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG),
+        %% 隔离单套件 VM 不经过 imboy boot：三桶 scope 须本用例自装
+        %% （boot_install 幂等：already_started/configuration_mismatch 均收敛）。
+        %% 缺自装时 decide→rate_gate 走 INV-9 fail-closed（security_gate_closed）。
+        ok = enterprise_internal_rate:boot_install(),
         Method = <<"GET">>,
         Path = <<"/api/internal/v1/application">>,
         H = intbe02_http_support:signed_headers(
