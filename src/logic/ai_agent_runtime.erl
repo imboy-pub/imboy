@@ -81,5 +81,10 @@ refresh(State) ->
 
 -spec join_one(integer(), map()) -> map().
 join_one(Uid, #{ids := Ids} = State) ->
-    _ = imboy_syn:join(Uid, ?DTYPE, self(), ?DID),
+    case imboy_syn:join(Uid, ?DTYPE, self(), ?DID) of
+        ok ->
+            ok;
+        {error, Reason} ->
+            _ = ?WARN_LOG({ai_agent_join_failed, Uid, Reason})
+    end,
     State#{ids => sets:add_element(Uid, Ids)}.

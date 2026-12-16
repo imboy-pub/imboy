@@ -16,7 +16,8 @@
 runtime_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
         {"启用中 agent 全部注册在线", fun registers_active_agents/0},
-        {"DB 出错时不注册且进程存活", fun survives_db_error/0}
+        {"DB 出错时不注册且进程存活", fun survives_db_error/0},
+        {"注册失败时进程存活、记告警且下次刷新重试", fun survives_join_error/0}
     ]}.
 
 setup() ->
@@ -64,6 +65,26 @@ survives_db_error() ->
     try
         ?assertEqual([], ai_agent_runtime:online_ids()),
         ?assertNot(meck:called(imboy_syn, join, ['_', '_', Pid, '_']))
+    after
+        catch gen_server:stop(Pid)
+    end,
+    ok.
+
+survives_join_error() ->
+    meck:expect(ai_agent_repo, active_ids, 0, {ok, [303]}),
+    meck:expect(imboy_syn, join, 4, {error, badpid}),
+    meck:expect(elib_log, internal_log, 5, ok),
+    {ok, Pid} = ai_agent_runtime:start_link(),
+    try
+        %% online_ids 是 call：等 init 的 refresh 处理完再断言（避免与异步 refresh 竞态）
+        ?assertEqual([303], lists:sort(ai_agent_runtime:online_ids())),
+        ?assert(is_process_alive(Pid)),
+        ?assert(meck:called(imboy_syn, join, [303, <<"ai">>, Pid, <<"ai_runtime">>])),
+        ?assert(
+            meck:called(elib_log, internal_log, [
+                warning, {ai_agent_join_failed, 303, badpid}, '_', '_'
+            ])
+        )
     after
         catch gen_server:stop(Pid)
     end,

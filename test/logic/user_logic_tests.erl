@@ -534,6 +534,24 @@ online_joins_syn_and_casts_online_test_() ->
         end
     ).
 
+online_register_failure_is_returned_without_casting_test_() ->
+    ?WITH_IDENTITY_MECKS(
+        [
+            {imboy_syn, [
+                {'join', 4, fun(_Uid, _DType, _Pid, _DID) -> {error, badpid} end}
+            ]},
+            {user_server, [
+                {'cast_online', 4, fun(_Uid, _Pid, _DID, _DType) -> ok end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, badpid}, user_logic:online(1, <<"ios">>, self(), <<"device_123">>)
+            ),
+            ?assertNot(meck:called(user_server, cast_online, '_'))
+        end
+    ).
+
 %% ===================================================================
 %% offline/3 测试
 %% ===================================================================

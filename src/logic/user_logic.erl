@@ -250,12 +250,18 @@ expected_deletion_at(ReqAt, GraceDays) when is_tuple(ReqAt), tuple_size(ReqAt) =
     calendar:gregorian_seconds_to_datetime(Seconds + GraceDays * 86400).
 
 %% @doc 用户上线：加入在线管理并触发上线处理（检查离线消息等）。
--spec online(pos_integer(), binary(), pid(), binary()) -> ok.
+-spec online(pos_integer(), binary(), pid(), binary()) -> ok | {error, term()}.
 online(Uid, DType, Pid, DID) ->
-    _ = imboy_syn:join(Uid, DType, Pid, DID),
-    % 用异步队列实现 检查离线消息 等
-    user_server:cast_online(Uid, Pid, DID, DType),
-    ok.
+    case imboy_syn:join(Uid, DType, Pid, DID) of
+        ok ->
+            % 用异步队列实现 检查离线消息 等
+            user_server:cast_online(Uid, Pid, DID, DType),
+            ok;
+        {error, Reason} ->
+            %% 注册失败的会话收不到实时推送：记告警并把失败交给调用方处置，不静默当在线。
+            _ = ?WARN_LOG({user_online_register_failed, Uid, Reason}),
+            {error, Reason}
+    end.
 
 %% @doc 用户下线：移出在线管理并触发下线清理。
 -spec offline(pos_integer(), pid(), binary()) -> ok.

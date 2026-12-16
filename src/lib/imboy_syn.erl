@@ -83,7 +83,9 @@ announce_delivery_capability(Name, Metadata) ->
     end.
 
 -spec join(integer(), binary(), pid(), binary()) -> ok | {error, term()}.
-join(Uid, DType, Pid, DID) ->
+%% 非 pid 入参在本地拒绝：转给 syn 会在依赖库的 is_process_alive/1 上抛 badarg，
+%% 打崩整个作用域服务器，同节点全部在线注册随之丢失。
+join(Uid, DType, Pid, DID) when is_pid(Pid) ->
     % Li = list_by_uid(Uid),
     % [{<0.2497.0>,{<<"macos">>,<<"did13">>}}]
     % ?DEBUG_LOG(["imboy_syn:join/4", Uid, Li]),
@@ -93,7 +95,9 @@ join(Uid, DType, Pid, DID) ->
         ok
     catch
         _:Reason -> {error, Reason}
-    end.
+    end;
+join(_, _, _, _) ->
+    {error, badpid}.
 
 -spec leave(integer(), pid()) -> ok | {error, term()}.
 leave(Uid, Pid) ->

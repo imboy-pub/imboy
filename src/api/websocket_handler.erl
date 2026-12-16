@@ -215,16 +215,25 @@ register_online_socket(State) ->
     CurrentUid = auth_ds:current_uid(State),
     DID = maps:get(did, State, <<>>),
     DType = maps:get(dtype, State, <<>>),
-    user_logic:online(CurrentUid, DType, self(), DID),
-    Next =
-        case State of
-            #{journal_restricted := true} ->
-                schedule_offline_pull_retry(State);
-            _ ->
-                maybe_send_upgrade_notice(maps:get(vsn, State, undefined), DType, DID, self()),
-                State
-        end,
-    {ok, Next, hibernate}.
+    case user_logic:online(CurrentUid, DType, self(), DID) of
+        ok ->
+            Next =
+                case State of
+                    #{journal_restricted := true} ->
+                        schedule_offline_pull_retry(State);
+                    _ ->
+                        maybe_send_upgrade_notice(
+                            maps:get(vsn, State, undefined), DType, DID, self()
+                        ),
+                        State
+                end,
+            {ok, Next, hibernate};
+        {error, Reason} ->
+            %% 在线注册失败的会话收不到实时推送：按既有 1013 合同关闭，
+            %% 客户端走指数退避重连（同 ws_capacity_full / session_check_unavailable）。
+            ok = ?WARN_LOG({ws_online_register_failed, CurrentUid, Reason}),
+            {reply, {close, 1013, <<"online_registry_unavailable">>}, State}
+    end.
 
 %% @doc 处理WebSocket消息
 %% 处理客户端发送的WebSocket消息
