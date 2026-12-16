@@ -155,10 +155,11 @@ full_chain_case(Path, Expected) ->
             ]}
         ],
         fun() ->
-            Result = auth_middleware:execute(#{}, #{}),
+            Req = #{method => <<"POST">>},
+            Result = auth_middleware:execute(Req, #{}),
             case Expected of
                 open ->
-                    ?assertEqual({ok, #{}, #{}}, Result),
+                    ?assertEqual({ok, Req, #{}}, Result),
                     ?assertEqual(0, meck:num_calls(auth_ds, verify_sign, 2));
                 protected ->
                     ?assertMatch({stop, #{auth_error := 902}}, Result),
