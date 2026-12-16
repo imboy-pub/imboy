@@ -65,6 +65,14 @@ install(Scope, Limit, Period) ->
 
 %% Keep the dependency's successful result shape; infrastructure failure has
 %% its own result and must never be mistaken for quota exhaustion or success.
+%% WS 信令/收据路径以带标签元组描述 scope（{webrtc_per_user, <<>>}、
+%% {device_ack_per_user, Id} 等，见 websocket_handler:ws_throttle_scope/1），
+%% 但 throttle 库以 scope 项本身（boot 期 setup 的 atom）注册与查表——
+%% 元组不拆包即恒 rate_not_set：786e2e674 之后所有 WS 业务文本帧
+%% （含 webrtc_* 信令与 C2C 文本）都被误判为 unavailable → 503
+%% service_unavailable。这里在门面统一拆标签，语义与配置表对齐。
+check({Scope, _Tag}, Key) when is_atom(Scope) ->
+    check(Scope, Key);
 check(Scope, Key) ->
     try throttle:check(Scope, Key) of
         {ok, Remaining, RetryAfter} when
