@@ -2046,6 +2046,13 @@ tables:
     mechanism: 迁移 340 建立短流程意图；确认接纳后按 token 删除，滞留和账号注销待复核
     review: pending-owner
     retention: unknown
+  msg_journal_c2g_member_admission_intent:
+    action: retain
+    owner: messaging
+    reason: 普通群成员加入在 Journal 与数据库之间的待确认记录
+    mechanism: 迁移 374 按群、切换代次和用户暂存，投影成功或确认撤销后删除。未决记录的注销处置待复核
+    review: pending-owner
+    retention: unknown
   msg_journal_c2g_cutover:
     action: retain
     owner: messaging
