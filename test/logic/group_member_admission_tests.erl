@@ -16,6 +16,9 @@
 %% ===================================================================
 
 epoch_from_committed_fence_test() ->
+    pure_mock_fixture:run(fun epoch_from_committed_fence_case/0).
+
+epoch_from_committed_fence_case() ->
     pure_mock_fixture:with_mocks(
         [
             {msg_journal_c2g_cutover_repo, [
@@ -30,6 +33,9 @@ epoch_from_committed_fence_test() ->
     ).
 
 epoch_unowned_without_fence_test() ->
+    pure_mock_fixture:run(fun epoch_unowned_without_fence_case/0).
+
+epoch_unowned_without_fence_case() ->
     pure_mock_fixture:with_mocks(
         [
             {msg_journal_c2g_cutover_repo, [{committed_fence, 1, fun(?GID) -> {ok, #{}} end}]}
@@ -40,6 +46,9 @@ epoch_unowned_without_fence_test() ->
     ).
 
 epoch_probe_failure_is_not_unowned_test() ->
+    pure_mock_fixture:run(fun epoch_probe_failure_is_not_unowned_case/0).
+
+epoch_probe_failure_is_not_unowned_case() ->
     %% 停库期 fence 读失败：显式 error（调用方 503），绝不当作未 cutover 直写。
     pure_mock_fixture:with_mocks(
         [
@@ -59,6 +68,9 @@ epoch_probe_failure_is_not_unowned_test() ->
 %% ===================================================================
 
 stage_absent_member_reserves_capacity_and_intent_test() ->
+    pure_mock_fixture:run(fun stage_absent_member_reserves_capacity_and_intent_case/0).
+
+stage_absent_member_reserves_capacity_and_intent_case() ->
     with_stage_mocks(
         #{
             member_row => none,
@@ -76,6 +88,9 @@ stage_absent_member_reserves_capacity_and_intent_test() ->
     ).
 
 stage_active_without_projection_row_converges_test() ->
+    pure_mock_fixture:run(fun stage_active_without_projection_row_converges_case/0).
+
+stage_active_without_projection_row_converges_case() ->
     %% WAL 已落地而投影行缺失（崩溃窗口）：暂存 intent 但跳过 WAL（NeedsWal=false）。
     with_stage_mocks(
         #{
@@ -93,6 +108,9 @@ stage_active_without_projection_row_converges_test() ->
     ).
 
 stage_current_member_is_idempotent_test() ->
+    pure_mock_fixture:run(fun stage_current_member_is_idempotent_case/0).
+
+stage_current_member_is_idempotent_case() ->
     with_stage_mocks(
         #{member_row => current},
         fun() ->
@@ -108,6 +126,9 @@ stage_current_member_is_idempotent_test() ->
     ).
 
 stage_revoked_retained_row_requires_rejoin_test() ->
+    pure_mock_fixture:run(fun stage_revoked_retained_row_requires_rejoin_case/0).
+
+stage_revoked_retained_row_requires_rejoin_case() ->
     with_stage_mocks(
         #{member_row => revoked_retained},
         fun() ->
@@ -121,6 +142,9 @@ stage_revoked_retained_row_requires_rejoin_test() ->
     ).
 
 stage_capacity_reached_rejects_before_intent_test() ->
+    pure_mock_fixture:run(fun stage_capacity_reached_rejects_before_intent_case/0).
+
+stage_capacity_reached_rejects_before_intent_case() ->
     with_stage_mocks(
         #{
             member_row => none,
@@ -139,6 +163,9 @@ stage_capacity_reached_rejects_before_intent_test() ->
     ).
 
 stage_journal_unavailable_fails_closed_test() ->
+    pure_mock_fixture:run(fun stage_journal_unavailable_fails_closed_case/0).
+
+stage_journal_unavailable_fails_closed_case() ->
     with_stage_mocks(
         #{
             member_row => none,
@@ -155,6 +182,9 @@ stage_journal_unavailable_fails_closed_test() ->
     ).
 
 stage_tenant_missing_fails_closed_test() ->
+    pure_mock_fixture:run(fun stage_tenant_missing_fails_closed_case/0).
+
+stage_tenant_missing_fails_closed_case() ->
     pure_mock_fixture:with_mocks(
         [
             {group_member_repo, [
@@ -190,6 +220,9 @@ stage_tenant_missing_fails_closed_test() ->
     ).
 
 stage_invalid_invitation_aborts_test() ->
+    pure_mock_fixture:run(fun stage_invalid_invitation_aborts_case/0).
+
+stage_invalid_invitation_aborts_case() ->
     with_stage_mocks(
         #{member_row => none, inviter_authorized => false},
         fun() ->
@@ -203,6 +236,9 @@ stage_invalid_invitation_aborts_test() ->
     ).
 
 stage_workspace_membership_required_aborts_test() ->
+    pure_mock_fixture:run(fun stage_workspace_membership_required_aborts_case/0).
+
+stage_workspace_membership_required_aborts_case() ->
     with_stage_mocks(
         #{member_row => none, workspace_member_missing => true},
         fun() ->
@@ -220,6 +256,9 @@ stage_workspace_membership_required_aborts_test() ->
 %% ===================================================================
 
 join_admission_happy_path_wal_then_projection_test() ->
+    pure_mock_fixture:run(fun join_admission_happy_path_wal_then_projection_case/0).
+
+join_admission_happy_path_wal_then_projection_case() ->
     TestPid = self(),
     with_join_mocks(
         #{
@@ -248,6 +287,9 @@ join_admission_happy_path_wal_then_projection_test() ->
     ).
 
 join_admission_already_projected_is_idempotent_test() ->
+    pure_mock_fixture:run(fun join_admission_already_projected_is_idempotent_case/0).
+
+join_admission_already_projected_is_idempotent_case() ->
     with_join_mocks(
         #{
             staged => [{?UID, ?MAX, ?TOKEN, true}],
@@ -266,6 +308,9 @@ join_admission_already_projected_is_idempotent_test() ->
     ).
 
 join_admission_wal_ambiguous_lands_projection_only_test() ->
+    pure_mock_fixture:run(fun join_admission_wal_ambiguous_lands_projection_only_case/0).
+
+join_admission_wal_ambiguous_lands_projection_only_case() ->
     %% WAL 结果歧义（status=active）：不再重复 WAL，直接收敛投影。
     with_join_mocks(
         #{
@@ -285,6 +330,9 @@ join_admission_wal_ambiguous_lands_projection_only_test() ->
     ).
 
 join_admission_wal_error_is_explicit_test() ->
+    pure_mock_fixture:run(fun join_admission_wal_error_is_explicit_case/0).
+
+join_admission_wal_error_is_explicit_case() ->
     with_join_mocks(
         #{
             staged => [{?UID, ?MAX, ?TOKEN, true}],
@@ -302,6 +350,9 @@ join_admission_wal_error_is_explicit_test() ->
     ).
 
 join_admission_projection_mismatch_is_explicit_test() ->
+    pure_mock_fixture:run(fun join_admission_projection_mismatch_is_explicit_case/0).
+
+join_admission_projection_mismatch_is_explicit_case() ->
     with_join_mocks(
         #{
             staged => [{?UID, ?MAX, ?TOKEN, true}],
@@ -320,6 +371,9 @@ join_admission_projection_mismatch_is_explicit_test() ->
     ).
 
 join_admission_projection_capacity_maps_to_contract_code_test() ->
+    pure_mock_fixture:run(fun join_admission_projection_capacity_maps_to_contract_code_case/0).
+
+join_admission_projection_capacity_maps_to_contract_code_case() ->
     with_join_mocks(
         #{
             staged => [{?UID, ?MAX, ?TOKEN, true}],
@@ -338,6 +392,9 @@ join_admission_projection_capacity_maps_to_contract_code_test() ->
     ).
 
 join_admission_journal_down_mid_flow_fails_closed_test() ->
+    pure_mock_fixture:run(fun join_admission_journal_down_mid_flow_fails_closed_case/0).
+
+join_admission_journal_down_mid_flow_fails_closed_case() ->
     with_join_mocks(
         #{
             staged => [{?UID, ?MAX, ?TOKEN, true}],
@@ -369,6 +426,9 @@ workspace_batch_refusal_precedes_journal_staging() ->
     end).
 
 join_admission_revoked_wal_race_requires_rejoin_test() ->
+    pure_mock_fixture:run(fun join_admission_revoked_wal_race_requires_rejoin_case/0).
+
+join_admission_revoked_wal_race_requires_rejoin_case() ->
     with_join_mocks(
         #{
             staged => [{?UID, ?MAX, ?TOKEN, true}],
@@ -385,6 +445,9 @@ join_admission_revoked_wal_race_requires_rejoin_test() ->
     ).
 
 join_admission_batch_mixes_already_member_and_admission_test() ->
+    pure_mock_fixture:run(fun join_admission_batch_mixes_already_member_and_admission_case/0).
+
+join_admission_batch_mixes_already_member_and_admission_case() ->
     Other = 5004,
     with_join_mocks(
         #{
@@ -405,6 +468,9 @@ join_admission_batch_mixes_already_member_and_admission_test() ->
     ).
 
 join_admission_staging_abort_keeps_batch_atomic_test() ->
+    pure_mock_fixture:run(fun join_admission_staging_abort_keeps_batch_atomic_case/0).
+
+join_admission_staging_abort_keeps_batch_atomic_case() ->
     with_join_mocks(
         #{
             staged => abort_invalid_invitation
@@ -426,6 +492,9 @@ join_admission_staging_abort_keeps_batch_atomic_test() ->
 %% ===================================================================
 
 recovery_projects_wal_landed_intent_test() ->
+    pure_mock_fixture:run(fun recovery_projects_wal_landed_intent_case/0).
+
+recovery_projects_wal_landed_intent_case() ->
     with_recovery_mocks(
         #{
             intents => [intent_row()],
@@ -440,6 +509,9 @@ recovery_projects_wal_landed_intent_test() ->
     ).
 
 recovery_submits_missing_wal_test() ->
+    pure_mock_fixture:run(fun recovery_submits_missing_wal_case/0).
+
+recovery_submits_missing_wal_case() ->
     with_recovery_mocks(
         #{
             intents => [intent_row()],
@@ -454,6 +526,9 @@ recovery_submits_missing_wal_test() ->
     ).
 
 recovery_releases_dead_revoked_intent_test() ->
+    pure_mock_fixture:run(fun recovery_releases_dead_revoked_intent_case/0).
+
+recovery_releases_dead_revoked_intent_case() ->
     with_recovery_mocks(
         #{
             intents => [intent_row()],
@@ -467,6 +542,9 @@ recovery_releases_dead_revoked_intent_test() ->
     ).
 
 recovery_tolerates_empty_stage_test() ->
+    pure_mock_fixture:run(fun recovery_tolerates_empty_stage_case/0).
+
+recovery_tolerates_empty_stage_case() ->
     with_recovery_mocks(#{intents => []}, fun() ->
         ok = group_journal_rejoin_logic:recover_member_admissions(<<"T">>)
     end).

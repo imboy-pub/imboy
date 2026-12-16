@@ -4,6 +4,9 @@
 -define(NOTICE, <<"s2cnotice:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF">>).
 
 peer_leave_get_test() ->
+    pure_mock_fixture:run(fun peer_leave_get_case/0).
+
+peer_leave_get_case() ->
     pure_mock_fixture:with_mocks(peer_mocks(), fun() ->
         application:set_env(imboy, journal_lease_tenant, {dedicated, <<"fixture">>}),
         Query =
@@ -91,6 +94,9 @@ peer_mocks() ->
     ].
 
 self_leave_only_test() ->
+    pure_mock_fixture:run(fun self_leave_only_case/0).
+
+self_leave_only_case() ->
     pure_mock_fixture:with_mocks(mocks(), fun() ->
         application:set_env(imboy, journal_lease_tenant, {dedicated, <<"fixture">>}),
         Req = request([<<"71">>]),

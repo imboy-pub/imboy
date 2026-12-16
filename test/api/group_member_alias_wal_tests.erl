@@ -2,6 +2,11 @@
 -include_lib("eunit/include/eunit.hrl").
 
 signed_put_binds_jwt_device_and_dispatches_exact_alias_request_test() ->
+    pure_mock_fixture:run(
+        fun signed_put_binds_jwt_device_and_dispatches_exact_alias_request_case/0
+    ).
+
+signed_put_binds_jwt_device_and_dispatches_exact_alias_request_case() ->
     Identity = #{current_uid => 71, auth_did => <<"did-71">>},
     Proof = #{actor => 71, device => <<"did-71">>},
     State = #{action => alias},
