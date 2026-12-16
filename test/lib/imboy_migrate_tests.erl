@@ -52,6 +52,13 @@ get_scripts_path_falls_back_to_priv_dir_test_() ->
         end
     ).
 
+%% 历史一次性 msg_v2 迁移入口及其私有 SQL 文件执行 helper 已移除；
+%% 防止旧 API 被误恢复（全仓无调用方，依赖的 2023 年 SQL 文件已不存在）。
+legacy_msg_v2_migration_removed_test() ->
+    ?assertNot(
+        lists:member({migrate_to_msg_v2, 0}, imboy_migrate:module_info(exports))
+    ).
+
 set_max_id_seq_counts_successes_and_failures_test_() ->
     ScriptsPath = filename:join(code:priv_dir(imboy), "migrations"),
     ?WITH_MECKS(
