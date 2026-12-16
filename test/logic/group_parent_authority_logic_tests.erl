@@ -1,7 +1,12 @@
 -module(group_parent_authority_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-publish_timeout_keeps_exact_snapshot_available_test() ->
+publish_timeout_keeps_exact_snapshot_available_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun publish_timeout_keeps_exact_snapshot_available/0)
+    end}.
+
+publish_timeout_keeps_exact_snapshot_available() ->
     Tenant = <<"tenant">>,
     Token = <<"authorization-revision-001">>,
     Grants = #{18 => {3, 1893456000000}},
@@ -38,7 +43,12 @@ publish_timeout_keeps_exact_snapshot_available_test() ->
         end
     ).
 
-hold_only_allows_mutation_for_unstaged_reservation_test() ->
+hold_only_allows_mutation_for_unstaged_reservation_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun hold_only_allows_mutation_for_unstaged_reservation/0)
+    end}.
+
+hold_only_allows_mutation_for_unstaged_reservation() ->
     Tenant = <<"tenant">>,
     Token = <<"authorization-revision-001">>,
     pure_mock_fixture:with_mocks(
@@ -76,7 +86,12 @@ hold_only_allows_mutation_for_unstaged_reservation_test() ->
         end
     ).
 
-recovery_worker_continues_past_failed_parent_test() ->
+recovery_worker_continues_past_failed_parent_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun recovery_worker_continues_past_failed_parent/0)
+    end}.
+
+recovery_worker_continues_past_failed_parent() ->
     Test = self(),
     Previous = application:get_env(imboy, journal_lease_tenant),
     application:set_env(imboy, journal_lease_tenant, {dedicated, <<"test">>}),
@@ -126,7 +141,12 @@ recovery_worker_continues_past_failed_parent_test() ->
         end
     end.
 
-departure_carries_exact_wal_sequence_into_pg_transaction_test() ->
+departure_carries_exact_wal_sequence_into_pg_transaction_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun departure_carries_exact_wal_sequence_into_pg_transaction/0)
+    end}.
+
+departure_carries_exact_wal_sequence_into_pg_transaction() ->
     Tenant = <<"tenant">>,
     Token = <<"authorization-revision-027">>,
     Result = {27, 1, 8, 4, 19, 2, Token, #{9 => {1, 1893456000000}}},
@@ -187,7 +207,14 @@ departure_carries_exact_wal_sequence_into_pg_transaction_test() ->
         end
     ).
 
-workspace_role_backfill_reuses_ready_raft_ranks_and_binds_missing_only_test() ->
+workspace_role_backfill_reuses_ready_raft_ranks_and_binds_missing_only_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(
+            fun workspace_role_backfill_reuses_ready_raft_ranks_and_binds_missing_only/0
+        )
+    end}.
+
+workspace_role_backfill_reuses_ready_raft_ranks_and_binds_missing_only() ->
     Tenant = <<"tenant">>,
     pure_mock_fixture:with_mocks(
         [
@@ -229,7 +256,12 @@ workspace_role_backfill_reuses_ready_raft_ranks_and_binds_missing_only_test() ->
         end
     ).
 
-workspace_role_backfill_page_advances_past_transient_failure_test() ->
+workspace_role_backfill_page_advances_past_transient_failure_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun workspace_role_backfill_page_advances_past_transient_failure/0)
+    end}.
+
+workspace_role_backfill_page_advances_past_transient_failure() ->
     Tenant = <<"tenant">>,
     Rows = [
         #{

@@ -38,9 +38,11 @@ assert_invalid_configuration() ->
     end.
 
 timeout_override_is_bounded_test() ->
-    ok = application:set_env(imboy, projector_timeout_ms, 250),
-    ?assertEqual(1250, msg_journal_projector:call_timeout_ms()),
-    application:unset_env(imboy, projector_timeout_ms).
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, projector_timeout_ms, 250),
+        ?assertEqual(1250, msg_journal_projector:call_timeout_ms()),
+        application:unset_env(imboy, projector_timeout_ms)
+    end).
 
 partition_retry_state_is_independent_test() ->
     {Retries1, Delay1} = msg_journal_projector:partition_retry(<<"p1">>, #{}, 1000, 30000),
@@ -148,24 +150,32 @@ malformed_event_in_page_is_rejected_test() ->
     ).
 
 default_projector_consumer_matches_required_consumer_test() ->
-    application:unset_env(imboy_journal, required_consumers),
-    %% Journal main (4c2c07fd6e) is WAL-only: the engine precondition moved
-    %% into the journal itself, the projector only guards required consumers.
-    ?assertEqual(
-        ok,
-        msg_journal_projector:validate_journal_contract(<<"postgres-projector-v1">>)
-    ).
+    pure_mock_fixture:run(fun() ->
+        application:unset_env(imboy_journal, required_consumers),
+        %% Journal main (4c2c07fd6e) is WAL-only: the engine precondition moved
+        %% into the journal itself, the projector only guards required consumers.
+        ?assertEqual(
+            ok,
+            msg_journal_projector:validate_journal_contract(<<"postgres-projector-v1">>)
+        )
+    end).
 
 required_consumer_is_accepted_test() ->
-    ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
-    ?assertEqual(ok, msg_journal_projector:validate_journal_contract(<<"postgres-projector-v1">>)).
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
+        ?assertEqual(
+            ok, msg_journal_projector:validate_journal_contract(<<"postgres-projector-v1">>)
+        )
+    end).
 
 unregistered_consumer_is_rejected_test() ->
-    ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
-    ?assertEqual(
-        {error, {projector_not_required_consumer, <<"other">>}},
-        msg_journal_projector:validate_journal_contract(<<"other">>)
-    ).
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
+        ?assertEqual(
+            {error, {projector_not_required_consumer, <<"other">>}},
+            msg_journal_projector:validate_journal_contract(<<"other">>)
+        )
+    end).
 
 empty_consumer_is_rejected_test() ->
     ?assertEqual(
@@ -184,14 +194,7 @@ wal_replay_and_checkpoint_test_() ->
         try
             pure_mock_fixture:run(fun() -> wal_replay_and_checkpoint(Dir) end)
         after
-            %% 逐项还原共享 VM 环境（否则污染后续整 app 启动的 projector 契约校验）：
-            catch application:stop(imboy_journal),
-            application:unset_env(imboy_journal, required_consumers),
-            application:unset_env(imboy_journal, data_dir),
-            application:unset_env(imboy, projector_consumer_id),
-            application:unset_env(imboy, projector_poll_interval_ms),
-            application:unset_env(imboy, projector_max_poll_interval_ms),
-            application:unset_env(imboy, projector_callback),
+            %% The peer owns its applications and environment.
             file:del_dir_r(Dir)
         end
     end}.

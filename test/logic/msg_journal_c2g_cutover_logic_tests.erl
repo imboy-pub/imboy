@@ -1,7 +1,10 @@
 -module(msg_journal_c2g_cutover_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-activate_reads_committed_fence_test() ->
+activate_reads_committed_fence_test_() ->
+    {timeout, 35, fun() -> pure_mock_fixture:run(fun activate_reads_committed_fence/0) end}.
+
+activate_reads_committed_fence() ->
     Mapping = #{partition_key => <<"c2g:19">>, conv_start_seq => 43},
     TestPid = self(),
     with_activation(
@@ -34,7 +37,12 @@ activate_reads_committed_fence_test() ->
         end
     ).
 
-activate_does_not_register_workspace_scope_test() ->
+activate_does_not_register_workspace_scope_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun activate_does_not_register_workspace_scope/0)
+    end}.
+
+activate_does_not_register_workspace_scope() ->
     Mapping = #{partition_key => <<"c2g:19">>},
     with_activation(
         {ok, #{
@@ -52,7 +60,12 @@ activate_does_not_register_workspace_scope_test() ->
         end
     ).
 
-activate_rejects_missing_or_mismatched_fence_test() ->
+activate_rejects_missing_or_mismatched_fence_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun activate_rejects_missing_or_mismatched_fence/0)
+    end}.
+
+activate_rejects_missing_or_mismatched_fence() ->
     lists:foreach(
         fun({Row, Expected}) ->
             with_activation(
@@ -80,7 +93,12 @@ activate_rejects_missing_or_mismatched_fence_test() ->
 %% A workspace group is owned by its parent authority: the committed fence is
 %% handed to the workspace initializer with the frozen members, and the parent
 %% moderation roles are bound before activation reports success.
-activate_binds_workspace_parent_authority_test() ->
+activate_binds_workspace_parent_authority_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun activate_binds_workspace_parent_authority/0)
+    end}.
+
+activate_binds_workspace_parent_authority() ->
     Mapping = #{partition_key => <<"c2g:19">>, conv_start_seq => 43},
     TestPid = self(),
     pure_mock_fixture:with_mocks(
