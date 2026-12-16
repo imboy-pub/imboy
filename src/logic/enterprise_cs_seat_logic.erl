@@ -134,13 +134,21 @@ boundary(Conn, Ctx, Route) ->
 
 -ifdef(IMBOY_FEATURE_CUSTOMER_SERVICE).
 invoke(Conn, Ctx, Operation, Params) ->
-    Trusted = Params#{
+    %% R05 家族：操作者按认证源槽位注入（App 腿 application_id 逐字不变；
+    %% ibs_ 腿 integration_system_id——不伪造 App 归属）。
+    Base = Params#{
         connection => Conn,
         operation => Operation,
-        application_id => maps:get(application_id, Ctx),
         correlation_id => maps:get(correlation_id, Ctx),
         at => os:system_time(second)
     },
+    Trusted =
+        case maps:get(source_kind, Ctx, application) of
+            integration_system ->
+                Base#{integration_system_id => maps:get(source_id, Ctx)};
+            application ->
+                Base#{application_id => maps:get(application_id, Ctx)}
+        end,
     Result =
         try
             customer_service_facade:govern_seat(maps:get(organization_id, Ctx), Trusted)
@@ -156,16 +164,22 @@ invoke(_, _, _, _) -> fail(security_gate_closed).
 -endif.
 
 usage(Conn, Ctx) ->
-    case
-        enterprise_application_usage_repo:bump_tx(
-            Conn,
-            maps:get(organization_id, Ctx),
-            maps:get(application_id, Ctx),
-            <<"seat.read">>
-        )
-    of
-        ok -> ok;
-        _ -> fail(internal_error)
+    %% R05 家族：App 用量计量仅 application 槽位（ibs_ 腿无 App 行可计量）。
+    case maps:get(source_kind, Ctx, application) of
+        application ->
+            case
+                enterprise_application_usage_repo:bump_tx(
+                    Conn,
+                    maps:get(organization_id, Ctx),
+                    maps:get(application_id, Ctx),
+                    <<"seat.read">>
+                )
+            of
+                ok -> ok;
+                _ -> fail(internal_error)
+            end;
+        integration_system ->
+            ok
     end.
 view(Row) -> maps:from_list([{atom_to_binary(K, utf8), V} || {K, V} <- maps:to_list(Row)]).
 code({invalid_argument, _}) -> invalid_request;

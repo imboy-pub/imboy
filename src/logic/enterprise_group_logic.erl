@@ -438,13 +438,23 @@ origin_view(Conn, Gid, _OrgId, AppId) when is_integer(AppId) ->
 
 -spec own_origin(any(), pos_integer(), integer(), integer() | {binary(), integer()}) ->
     ok | {error, {binary(), term()}}.
-%% BE06 FP-06-6 fail-closed：系统来源归档判定 = 无 App 归属行 ⇒ 与人类自建群
-%% 同判 not_group_owner_application（pack §B 红线「系统来源不得冒充
-%% application 归属」直接推论；INT-21 ibs_ 核对行可测断言）。系统群生命周期
-%% 治理显式留白跟随 BE08 origin_kind 词表 + 后续 adm 治理卡，本卡不发明
-%% 临时判定；「恢复」冻结为不存在（归档终态，无恢复端点=现状合同）。
-own_origin(_Conn, _Gid, _OrgId, {<<"integration_system">>, _SystemId}) ->
-    {error, {<<"invalid_request">>, not_group_owner_application}};
+%% R06（IMBOY_Internal_API_ROOT）：系统来源治理归属 = creator/manage grant
+%% 行判定（BE06 留白的治理卡；建群同事务 register_creator_tx，无 origin 行
+%% ——BE06 契约「系统来源不建 App 归属行」不变，不冒充 application 归属）。
+%% 「恢复」仍冻结为不存在（归档终态，无恢复端点=现状合同）。
+own_origin(Conn, Gid, OrgId, {<<"integration_system">>, SystemId}) ->
+    case
+        enterprise_group_source_grant_repo:can_manage_tx(
+            Conn, Gid, OrgId, <<"integration_system">>, SystemId
+        )
+    of
+        {ok, true} ->
+            ok;
+        {ok, false} ->
+            {error, {<<"invalid_request">>, not_group_owner_application}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end;
 own_origin(Conn, Gid, OrgId, AppId) when is_integer(AppId) ->
     case enterprise_group_origin_repo:owns_tx(Conn, Gid, OrgId, AppId) of
         {ok, true} ->

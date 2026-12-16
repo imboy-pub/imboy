@@ -43,7 +43,10 @@
 -spec create_request_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
 create_request_tx(Conn, Ctx, Input) when is_map(Input) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    %% R05 家族（IMBOY_Internal_API_ROOT）：身份解析按认证来源域分派
+    %% （BE08 resolve_active_identity 同款）——App (org, app) 逐字不变；
+    %% ibs_ (org, integration_system) 本系统映射。
+    Source = source_subject(Ctx),
     SenderExt = maps:get(sender_user_id, Input, undefined),
     TargetExt = maps:get(target_user_id, Input, undefined),
     Greeting = maps:get(greeting, Input, <<>>),
@@ -51,7 +54,7 @@ create_request_tx(Conn, Ctx, Input) when is_map(Input) ->
         ok ->
             %% INT-BE-03 冻结政策 INT-11=REQUIRED_AUDIT：代发起好友申请审计
             %% 与 pending 落库同事务（审计失败 → error → 调用方整体回滚）。
-            case resolve_and_create(Conn, OrgId, AppId, SenderExt, TargetExt, Greeting) of
+            case resolve_and_create(Conn, OrgId, Source, SenderExt, TargetExt, Greeting) of
                 {ok, Ok} ->
                     case audit_mutation(Conn, Ctx, SenderExt, TargetExt) of
                         ok -> {ok, Ok};
@@ -65,6 +68,12 @@ create_request_tx(Conn, Ctx, Input) when is_map(Input) ->
     end;
 create_request_tx(_Conn, _Ctx, _Other) ->
     {error, {<<"invalid_request">>, input_not_map}}.
+
+%% R05 家族：源身份唯一读点（audit_source 单点）。
+-spec source_subject(map()) -> {application | integration_system, integer()}.
+source_subject(Ctx) ->
+    #{source_kind := Kind, source_id := SubjId} = enterprise_internal_auth:audit_source(Ctx),
+    {Kind, SubjId}.
 
 %% @doc INT-BE-03 冻结政策 REQUIRED_AUDIT 审计接线（本模块私有）：调用
 %% enterprise_audit_event_repo:append_tx/3（append-only 真源的唯一 repo 入口）
@@ -124,14 +133,16 @@ validate_input(SenderExt, TargetExt, Greeting) ->
 valid_external(E) ->
     is_binary(E) andalso byte_size(E) > 0 andalso byte_size(E) =< ?MAX_EXTERNAL_ID_LEN.
 
-%% @doc 双侧解析（同 Org 本 app 映射的 active 行）+ 状态机 + pending 落库。
+%% @doc 双侧解析（同 Org 本源域映射的 active 行）+ 状态机 + pending 落库。
 %% 解析失败精确指明 sender/target 哪一侧未映射（stable 码同一：identity_not_mapped）。
--spec resolve_and_create(any(), integer(), integer(), binary(), binary(), binary()) ->
+-spec resolve_and_create(
+    any(), integer(), {application | integration_system, integer()}, binary(), binary(), binary()
+) ->
     {ok, map()} | {error, {binary(), term()}}.
-resolve_and_create(Conn, OrgId, AppId, SenderExt, TargetExt, Greeting) ->
-    case resolve_one(Conn, OrgId, AppId, SenderExt) of
+resolve_and_create(Conn, OrgId, Source, SenderExt, TargetExt, Greeting) ->
+    case resolve_one(Conn, OrgId, Source, SenderExt) of
         {ok, SenderUid} ->
-            case resolve_one(Conn, OrgId, AppId, TargetExt) of
+            case resolve_one(Conn, OrgId, Source, TargetExt) of
                 {ok, TargetUid} ->
                     gate_and_insert(Conn, SenderUid, TargetUid, SenderExt, TargetExt, Greeting);
                 {error, not_mapped} ->
@@ -141,10 +152,19 @@ resolve_and_create(Conn, OrgId, AppId, SenderExt, TargetExt, Greeting) ->
             {error, {<<"identity_not_mapped">>, sender_not_mapped}}
     end.
 
--spec resolve_one(any(), integer(), integer(), binary()) ->
+-spec resolve_one(any(), integer(), {application | integration_system, integer()}, binary()) ->
     {ok, integer()} | {error, not_mapped}.
-resolve_one(Conn, OrgId, AppId, ExternalId) ->
+resolve_one(Conn, OrgId, {application, AppId}, ExternalId) ->
     case enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, [ExternalId]) of
+        {ok, [#{<<"user_id">> := Uid} | _]} ->
+            {ok, Uid};
+        {ok, []} ->
+            {error, not_mapped};
+        {error, _} ->
+            {error, not_mapped}
+    end;
+resolve_one(Conn, OrgId, {integration_system, SysId}, ExternalId) ->
+    case enterprise_external_identity_repo:resolve_system_tx(Conn, OrgId, SysId, [ExternalId]) of
         {ok, [#{<<"user_id">> := Uid} | _]} ->
             {ok, Uid};
         {ok, []} ->

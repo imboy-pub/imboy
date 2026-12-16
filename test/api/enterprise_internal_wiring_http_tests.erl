@@ -388,31 +388,26 @@ run_conformance(S) ->
     assert_coverage(),
     ok.
 
-%% INT-13 正例需要一条本 App 归属、终态（success）的 bot_delivery 行。
-%% 企业行生而 pending 是 DB 守卫（trg_ewh_delivery_guard）强制，故沿用
-%% enterprise_webhook_governance_pg_tests 的「插 pending → 迁 success」两步。
+%% INT-13 正例需要一条本系统归属、终态（success）的 bot_delivery 行
+%% （R05b：R04 删 App 腿后 replay_owner_ok 的 ibs_ 分支要求双证 =
+%% ewh_owner_integration_system_id + bot_id 'esys:<sysid>'；live config 行由
+%% 正例链 INT-12 configure 先建）。
+%% 企业行生而 pending 是 DB 守卫强制，故沿用「插 pending → 迁 success」两步。
 %% webhook host 必须是 with_public_dns 替身认领的 oa.customer.example.com
 %% （replay_finalize 会重新 validate_and_pin 当前端点）。
 seed_delivery_row(C, S) ->
-    AppA = integer_to_binary(maps:get(app_a, S)),
-    %% 账本守卫三元一致（migration 00000141）：bot_delivery 归属校验要求数据库
-    %% 存在 bot 行（bot.user_id = application.principal_user_id）——先补 PRIN_A
-    %% 的 bot 行，再插 pending 投递行、迁移到终态 success。
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot (user_id, name, username, owner_uid, webhook_url, events,">>,
-        <<" is_public, status, created_at, updated_at) VALUES (995014, 'intbe02 bot',">>,
-        <<" 'intbe02-bot-995014', 995001, 'https://oa.customer.example.com/intbe02/hook',">>,
-        <<" '[]'::jsonb, false, 1, NOW(), NOW())">>
-    ]),
+    SysBin = integer_to_binary(maps:get(system_id, maps:get(sso, S))),
     ok = intbe02_http_support:sql_exec(C, [
         <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
         <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
-        <<" status, ewh_owner_organization_id, ewh_owner_application_id,">>,
-        <<" created_at, updated_at) VALUES ('intbe02-dlv-0001', 'eapp:995014',">>,
+        <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
+        <<" created_at, updated_at) VALUES ('intbe02-dlv-0001', 'esys:">>,
+        SysBin,
+        <<"',">>,
         <<" 'file.confirmed', '{}', 'intbe02-corr-0001', 'intbe02-dlv-idem-0001',">>,
         <<" 'https://oa.customer.example.com/intbe02/hook',">>,
         <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
-        AppA,
+        SysBin,
         <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
     ]),
     ok = intbe02_http_support:sql_exec(
@@ -580,7 +575,9 @@ positive_chain(S) ->
         ),
     #{<<"object_key">> := ObjectKey} = Registration = assert_ok_json(R07),
     ?assert(is_binary(ObjectKey), ObjectKey),
-    ?assertNotEqual(nomatch, binary:match(ObjectKey, <<"eoa/">>)),
+    %% R05b：系统腿 object key 走 eis/<org>/<sys>/ 槽位（应用 eoa/ 槽位保留
+    %% 给 OA/App 既有行）。
+    ?assertNotEqual(nomatch, binary:match(ObjectKey, <<"eis/">>)),
     cover(<<"INT-07">>),
     %% V5 caches stable registration only; capability signing is post-COMMIT.
     %% Exercise this equivalence while the session is still registered.
@@ -679,9 +676,24 @@ positive_chain(S) ->
     cover(<<"INT-10">>),
 
     %% ---- INT-50 POST /channels/{cid}/messages（企业频道代发，W4/V3-23：
-    %%      application 模式无订阅要求；channel W 边界在 logic fail-closed）----
+    %%      R05b 后 ibs_ 腿原生 sender_mode=system（application 模式需 App
+    %%      principal，系统域 fail-closed 400）——先播种频道 target grant
+    %%      （system 发送边界 = announcement send scope + grant）----
+    {ok, _} = elib_pg:query(
+        C,
+        <<
+            "INSERT INTO enterprise_announcement_target_grant"
+            " (system_id, organization_id, target_type, target_id)"
+            " VALUES ($1, $2, 'channel', $3) ON CONFLICT DO NOTHING"
+        >>,
+        [
+            maps:get(system_id, maps:get(sso, S)),
+            intbe02_http_support:fixture(org_a, x),
+            ChnA1
+        ]
+    ),
     Body50 = #{
-        <<"sender_mode">> => <<"application">>,
+        <<"sender_mode">> => <<"system">>,
         <<"msg_type">> => <<"text">>,
         <<"content">> => <<"intbe02 channel hello"/utf8>>
     },
@@ -831,8 +843,11 @@ positive_chain(S) ->
             A
         ),
     #{<<"items">> := Items16} = assert_page(R16),
+    %% R05b：sso_support 在同一 ibs_ 源（995901）播种 ext_sub↔h_a1——本源
+    %% scope 目录列表如实含该行（R02 契约：按调用凭证源 scope，不混来源）。
+    SsoExtSub = maps:get(ext_sub, maps:get(sso, S)),
     ?assertEqual(
-        lists:sort([H1, H2, H3]),
+        lists:sort([H1, H2, H3, SsoExtSub]),
         lists:sort([maps:get(<<"external_user_id">>, M) || M <- Items16])
     ),
     cover(<<"INT-16">>),
@@ -1230,9 +1245,12 @@ seat_negative_matrix(S) ->
         ),
         <<"resource_not_found">>
     ),
-    AppId = maps:get(app_a, S),
+    %% R05b：App 状态事实随 R04 腿退役——ibs_ 腿授权事实=系统停用
+    %% （auth 中间件 system disabled 先拒 403 integration_system_disabled，
+    %% 实证同 enterprise_internal_authorization_http_checks）。
+    SysId = maps:get(system_id, maps:get(sso, S)),
     ok = intbe02_http_support:sql_exec(
-        C, <<"UPDATE enterprise_application SET status='disabled' WHERE id=$1">>, [AppId]
+        C, <<"UPDATE enterprise_integration_system SET status='disabled' WHERE id=$1">>, [SysId]
     ),
     try
         assert_err(
@@ -1242,11 +1260,11 @@ seat_negative_matrix(S) ->
                 #{<<"workspace_id">> => Ws, <<"expected_version">> => 1, <<"enabled">> => false},
                 <<"intbe02-idem-36">>
             ),
-            <<"application_disabled">>
+            <<"integration_system_disabled">>
         )
     after
         ok = intbe02_http_support:sql_exec(
-            C, <<"UPDATE enterprise_application SET status='active' WHERE id=$1">>, [AppId]
+            C, <<"UPDATE enterprise_integration_system SET status='active' WHERE id=$1">>, [SysId]
         )
     end.
 

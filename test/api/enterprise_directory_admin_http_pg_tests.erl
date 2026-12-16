@@ -46,7 +46,10 @@ exercise(State) ->
         signed_credential => maps:get(<<"secret">>, Credential),
         <<"idempotency-key">> => <<"directory-http-sync-1">>
     },
-    sync_and_verify(State, Conn, AppId, Machine, Owner),
+    %% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 机器凭证腿随 R04 从
+    %% internal 面退役——sync 腿换 ibs_ 系统凭证（sys_headers）；admin 侧
+    %% App 连接 CRUD/授权续期/非 admin 凭证拒绝保持 App 域原样。
+    sync_and_verify(State, Conn, AppId, Owner),
     Renewed = payload(
         request(
             State,
@@ -133,19 +136,42 @@ revoke_and_verify(State, Conn, Path, Configuration, Headers, Machine, AppId) ->
     ),
     ?assertEqual(false, maps:get(<<"enabled">>, Disabled)),
     ?assertEqual(946684800000, maps:get(<<"authorization_expires_at">>, Disabled)),
+    %% R05 家族迁移：App 机器凭证随 R04 从 internal 面退役——拒绝演练换
+    %% ibs_ 系统腿：系统域源行停用后 sync 走 authorize fail-closed
+    %% （organization_boundary_violation，与 App 域停用语义同码）。
+    SysId = maps:get(system_id, maps:get(sso, State)),
+    ok = intbe02_http_support:sql_exec(
+        Conn,
+        <<
+            "UPDATE enterprise_directory_organization_source SET enabled=false"
+            " WHERE integration_system_id=$1 AND external_organization_id='intapi-sso-ext-org'"
+        >>,
+        [SysId]
+    ),
     Rejected = request(
         State,
         <<"/api/internal/v1/directory/sync">>,
         #{
             <<"organization">> => #{
-                <<"external_id">> => <<"oa-directory-org">>,
+                <<"external_id">> => <<"intapi-sso-ext-org">>,
                 <<"name">> => <<"OA Created Org">>,
                 <<"version">> => 1
             },
             <<"departments">> => [],
             <<"persons">> => []
         },
-        Machine
+        maps:merge(
+            intbe02_sso_support:sys_headers(State),
+            intbe02_http_support:idem(<<"adm-sync-rejected-1">>)
+        )
+    ),
+    ok = intbe02_http_support:sql_exec(
+        Conn,
+        <<
+            "UPDATE enterprise_directory_organization_source SET enabled=true"
+            " WHERE integration_system_id=$1 AND external_organization_id='intapi-sso-ext-org'"
+        >>,
+        [SysId]
     ),
     ?assertMatch(
         #{<<"error">> := #{<<"code">> := <<"organization_boundary_violation">>}}, Rejected
@@ -169,26 +195,43 @@ revoke_and_verify(State, Conn, Path, Configuration, Headers, Machine, AppId) ->
         )
     ).
 
-sync_and_verify(State, Conn, AppId, Headers, Owner) ->
+sync_and_verify(State, Conn, AppId, Owner) ->
+    SysId = maps:get(system_id, maps:get(sso, State)),
+    %% 系统域源行（bound org 复用 org_a；绑定决议 (system, ext_org) 后
+    %% sync 落同一 (source_kind, source_id) 源）。
+    ok = intbe02_http_support:sql_exec(
+        Conn,
+        <<
+            "INSERT INTO enterprise_directory_organization_source"
+            " (integration_system_id,external_organization_id,organization_id,enabled)"
+            " VALUES($1,'intapi-sso-ext-org',$2,true) ON CONFLICT DO NOTHING"
+        >>,
+        [SysId, intbe02_http_support:fixture(org_a, State)]
+    ),
     Body = #{
         <<"organization">> => #{
-            <<"external_id">> => <<"oa-directory-org">>,
+            <<"external_id">> => <<"intapi-sso-ext-org">>,
             <<"name">> => <<"OA Created Org">>,
             <<"version">> => 1
         },
         <<"departments">> => [],
         <<"persons">> => []
     },
-    Synced = request(State, <<"/api/internal/v1/directory/sync">>, Body, Headers),
+    %% INT-43 路由 idempotency=required——sys 腿同样必须携 Idempotency-Key。
+    SysHeaders = maps:merge(
+        intbe02_sso_support:sys_headers(State), intbe02_http_support:idem(<<"adm-sync-1">>)
+    ),
+    Synced = request(State, <<"/api/internal/v1/directory/sync">>, Body, SysHeaders),
     ?assertEqual(true, maps:get(<<"synced">>, Synced)),
-    ?assertEqual(Synced, request(State, <<"/api/internal/v1/directory/sync">>, Body, Headers)),
-    {ok, [#{<<"owner_id">> := Owner, <<"organization_id">> := OrgId}]} = elib_pg:query(
+    ?assertEqual(Synced, request(State, <<"/api/internal/v1/directory/sync">>, Body, SysHeaders)),
+    %% bound org 路径不 bootstrap 新 org：owner=org_a 既属主（OWNER_A）。
+    {ok, [#{<<"owner_id">> := 995001, <<"organization_id">> := OrgId}]} = elib_pg:query(
         Conn,
         <<
             "SELECT o.owner_id,s.organization_id FROM enterprise_directory_organization_source s"
-            " JOIN organization o ON o.id=s.organization_id WHERE s.application_id=$1"
+            " JOIN organization o ON o.id=s.organization_id WHERE s.integration_system_id=$1"
         >>,
-        [binary_to_integer(AppId)]
+        [SysId]
     ),
     ?assert(is_integer(OrgId)),
     ?assertMatch(

@@ -21,6 +21,8 @@
     page_mappings_tx/5,
     page_members_tx/5,
     page_members_in_workspace_tx/6,
+    page_members_system_tx/5,
+    page_members_in_workspace_system_tx/6,
     max_page/0,
     page_department_admins_tx/6,
     page_department_admin_audit_tx/6
@@ -146,6 +148,74 @@ page_members_in_workspace_tx(Conn, OrgId, AppId, WsId, AfterUid, Limit0) when
             Uid when is_integer(Uid) ->
                 {<<Base/binary, " AND om.user_id > $4 ORDER BY om.user_id LIMIT $5">>, [
                     OrgId, AppId, WsId, Uid, Limit
+                ]}
+        end,
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, Rows} -> {ok, Rows};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% R05 家族（IMBOY_Internal_API_ROOT）：ibs_ 源域成员分页——映射 JOIN 换
+%% (org, integration_system_id) scope（uq_eesp_source_user 源内唯一），
+%% 其余谓词与 App 版逐字一致。cursor 族标签同 family（分页骨架不分源）。
+-spec page_members_system_tx(any(), integer(), integer(), undefined | integer(), pos_integer()) ->
+    {ok, [map()]} | {error, term()}.
+page_members_system_tx(Conn, OrgId, SysId, AfterUid, Limit0) when is_integer(Limit0), Limit0 > 0 ->
+    Limit = clamp(Limit0),
+    Base = <<
+        "SELECT om.user_id, om.role AS member_role, om.status AS member_status,"
+        " m.external_user_id"
+        " FROM organization_member om"
+        " JOIN \"user\" u ON u.id = om.user_id"
+        " LEFT JOIN enterprise_external_identity m"
+        "   ON m.organization_id = $1 AND m.integration_system_id = $2"
+        "  AND m.user_id = om.user_id AND m.status = 'active'"
+        " WHERE om.organization_id = $1 AND om.status = 'active'"
+        "   AND u.account_type = 0 AND u.status = 1"
+    >>,
+    {Sql, Params} =
+        case AfterUid of
+            undefined ->
+                {<<Base/binary, " ORDER BY om.user_id LIMIT $3">>, [OrgId, SysId, Limit]};
+            Uid when is_integer(Uid) ->
+                {<<Base/binary, " AND om.user_id > $3 ORDER BY om.user_id LIMIT $4">>, [
+                    OrgId, SysId, Uid, Limit
+                ]}
+        end,
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, Rows} -> {ok, Rows};
+        {error, Reason} -> {error, Reason}
+    end.
+
+-spec page_members_in_workspace_system_tx(
+    any(), integer(), integer(), integer(), undefined | integer(), pos_integer()
+) ->
+    {ok, [map()]} | {error, term()}.
+page_members_in_workspace_system_tx(Conn, OrgId, SysId, WsId, AfterUid, Limit0) when
+    is_integer(Limit0), Limit0 > 0
+->
+    Limit = clamp(Limit0),
+    Base = <<
+        "SELECT om.user_id, om.role AS member_role, om.status AS member_status,"
+        " m.external_user_id"
+        " FROM organization_member om"
+        " JOIN \"user\" u ON u.id = om.user_id"
+        " JOIN workspace w ON w.id = $3 AND w.organization_id = $1"
+        " JOIN workspace_member wm ON wm.workspace_id = w.id"
+        "   AND wm.user_id = om.user_id AND wm.status = 'active'"
+        " LEFT JOIN enterprise_external_identity m"
+        "   ON m.organization_id = $1 AND m.integration_system_id = $2"
+        "  AND m.user_id = om.user_id AND m.status = 'active'"
+        " WHERE om.organization_id = $1 AND om.status = 'active'"
+        "   AND u.account_type = 0 AND u.status = 1"
+    >>,
+    {Sql, Params} =
+        case AfterUid of
+            undefined ->
+                {<<Base/binary, " ORDER BY om.user_id LIMIT $4">>, [OrgId, SysId, WsId, Limit]};
+            Uid when is_integer(Uid) ->
+                {<<Base/binary, " AND om.user_id > $4 ORDER BY om.user_id LIMIT $5">>, [
+                    OrgId, SysId, WsId, Uid, Limit
                 ]}
         end,
     case elib_pg:query(Conn, Sql, Params) of

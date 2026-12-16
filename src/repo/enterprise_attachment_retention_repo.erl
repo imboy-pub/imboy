@@ -21,6 +21,7 @@
     tablename/0,
     view_purgeable/0,
     upsert_tx/4,
+    upsert_system_tx/4,
     upsert_talk_record_tx/4,
     find_tx/2,
     extend_tx/3,
@@ -69,6 +70,35 @@ upsert_tx(Conn, AttachmentId, OrgId, AppId) when
             " AND enterprise_attachment_retention.application_id=EXCLUDED.application_id",
             " RETURNING ", ?COLUMNS/binary>>,
     case elib_pg:query(Conn, Sql, [AttachmentId, OrgId, AppId, retention_days()]) of
+        {ok, [Row | _]} -> {ok, Row};
+        {ok, []} -> {error, upsert_empty_result};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% @doc R05b：integration_system 槽位登记（migration 00000390 第三臂）。
+%% 幂等 upsert 同 /4 口径：只延长 retention_until；WHERE 钉 source_kind/
+%% org/system 三键一致——跨源（application/talk_record）既有行不被追认，
+%% 归一 {error, upsert_empty_result}。(系统, 组织) 一致性由
+%% fk_ear_integration_system（→ org_binding 复合键）DB 层强制。
+-spec upsert_system_tx(any(), pos_integer(), integer(), integer()) ->
+    {ok, map()} | {error, term()}.
+upsert_system_tx(Conn, AttachmentId, OrgId, SysId) when
+    is_integer(AttachmentId), AttachmentId > 0
+->
+    Sql =
+        <<"INSERT INTO ", (tablename())/binary,
+            " (attachment_id, organization_id, application_id, source_kind,"
+            "  integration_system_id, retention_until, hold_state, purge_state,"
+            "  created_at, updated_at)",
+            " VALUES ($1, $2, NULL, 'integration_system', $3,"
+            "  CURRENT_TIMESTAMP + ($4 || ' days')::interval, 'none', 'live', NOW(), NOW())",
+            " ON CONFLICT (attachment_id) DO UPDATE", "  SET retention_until = GREATEST(",
+            (tablename())/binary, ".retention_until, EXCLUDED.retention_until), updated_at = NOW()",
+            " WHERE enterprise_attachment_retention.source_kind='integration_system'"
+            " AND enterprise_attachment_retention.organization_id=EXCLUDED.organization_id"
+            " AND enterprise_attachment_retention.integration_system_id=EXCLUDED.integration_system_id",
+            " RETURNING ", ?COLUMNS/binary>>,
+    case elib_pg:query(Conn, Sql, [AttachmentId, OrgId, SysId, retention_days()]) of
         {ok, [Row | _]} -> {ok, Row};
         {ok, []} -> {error, upsert_empty_result};
         {error, Reason} -> {error, Reason}

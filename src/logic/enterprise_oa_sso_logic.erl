@@ -151,7 +151,7 @@ exchange_authorized_tx(Conn, Ctx, Params) ->
             case exchange_tx(Conn, Ctx, Params) of
                 {ok, Payload} ->
                     %% code/identity 等锁可以跨凭证截止时间，成功前再次复核。
-                    case credential_current_tx(Conn, maps:get(credential_id, Ctx)) of
+                    case credential_current_recheck_tx(Conn, Ctx) of
                         ok ->
                             {ok, Payload};
                         Error ->
@@ -164,6 +164,33 @@ exchange_authorized_tx(Conn, Ctx, Params) ->
             Error
     end.
 
+%% R05 家族：成功前凭证时效复核按源域取 repo——App 腿查 App 凭证行
+%% （逐字不变）；ibs_ 腿查 access key 行（CredId 即 access key id）。
+credential_current_recheck_tx(Conn, #{source_kind := integration_system} = Ctx) ->
+    case enterprise_integration_access_key_repo:expired_tx(Conn, maps:get(credential_id, Ctx)) of
+        {ok, false} -> ok;
+        {ok, true} -> {error, <<"credential_expired">>};
+        {error, _} -> {error, <<"internal_error">>}
+    end;
+credential_current_recheck_tx(Conn, Ctx) ->
+    credential_current_tx(Conn, maps:get(credential_id, Ctx)).
+
+%% R05 家族（IMBOY_Internal_API_ROOT）：ibs_ 授权事实 = binding 可用 + 系统
+%% active（integration_authority_tx，org 仅寻址——INT-14 定位修订）+
+%% access key 时效复核。签名/nonce 已由认证中间件核验，无需 App 凭证锁
+%% （App 链路 R04 起 App 腿不可达）；App 臂逐字保留。
+lock_authority_tx(Conn, #{source_kind := integration_system} = Ctx) when is_map(Ctx) ->
+    SysId = maps:get(source_id, Ctx),
+    OrgId = maps:get(organization_id, Ctx),
+    CredId = maps:get(credential_id, Ctx),
+    case enterprise_internal_access_repo:integration_authority_tx(Conn, SysId, OrgId) of
+        ok ->
+            enterprise_integration_access_key_repo:current_locked_tx(Conn, CredId);
+        {error, organization_boundary_violation} ->
+            {error, <<"invalid_credential">>};
+        {error, _} ->
+            {error, <<"internal_error">>}
+    end;
 lock_authority_tx(
     Conn,
     #{
@@ -216,20 +243,38 @@ credential_current_tx(Conn, CredId) ->
 exchange_tx(Conn, Ctx, Params) ->
     OrgId = maps:get(organization_id, Ctx, undefined),
     AppId = maps:get(application_id, Ctx, undefined),
-    case
-        ((is_integer(OrgId) andalso OrgId > 0) orelse OrgId =:= null) andalso
-            is_integer(AppId) andalso AppId > 0
-    of
-        false ->
-            %% 认证产物缺失属程序错误（中间件未注入 ctx）：fail-closed
-            ?ERROR_LOG([enterprise_oa_sso_exchange_ctx_invalid, #{}]),
-            {error, <<"internal_error">>};
-        true ->
+    %% R05 家族：ibs_ 域 exchange 不按调用方 App 过滤——票据行 application
+    %% 即权威（code 一次性 + redirect/nonce 绑定不变）；App 域合同逐字不变。
+    AppFilter =
+        case maps:get(source_kind, Ctx, application) of
+            integration_system ->
+                case is_integer(OrgId) andalso OrgId > 0 of
+                    true ->
+                        {ok, any_application};
+                    false ->
+                        %% 认证产物缺失属程序错误（中间件未注入 ctx）：fail-closed
+                        ?ERROR_LOG([enterprise_oa_sso_exchange_ctx_invalid, #{}]),
+                        {error, <<"internal_error">>}
+                end;
+            application ->
+                case
+                    ((is_integer(OrgId) andalso OrgId > 0) orelse OrgId =:= null) andalso
+                        is_integer(AppId) andalso AppId > 0
+                of
+                    true ->
+                        {ok, AppId};
+                    false ->
+                        ?ERROR_LOG([enterprise_oa_sso_exchange_ctx_invalid, #{}]),
+                        {error, <<"internal_error">>}
+                end
+        end,
+    case AppFilter of
+        {ok, Filter} ->
             %% INT-BE-03 冻结政策 INT-14=REQUIRED_AUDIT：交换成功审计与 code
             %% CAS 消费同事务（审计失败 → internal_error → 调用方回滚 → code
             %% 停留 issued）；重放已消费 code 走统一 404 拒绝、无业务变更 →
             %% 无审计行，幂等由 CAS 保证（政策冻结条款）。
-            case exchange_authenticated(Conn, AppId, Params) of
+            case exchange_authenticated(Conn, Filter, Params) of
                 {ok, Payload} ->
                     case audit_exchange(Conn, Ctx, Payload) of
                         ok -> {ok, Payload};
@@ -237,7 +282,9 @@ exchange_tx(Conn, Ctx, Params) ->
                     end;
                 {error, _} = Err ->
                     Err
-            end
+            end;
+        {error, _} = Err ->
+            Err
     end.
 
 %% @doc INT-BE-03 冻结政策 REQUIRED_AUDIT 审计接线（本模块私有）：调用
@@ -425,7 +472,7 @@ applications_by_key_tx(Conn, ApplicationKey) ->
 %%% INT-14 交换主流程
 %%%===================================================================
 
--spec exchange_authenticated(any(), integer(), map()) ->
+-spec exchange_authenticated(any(), integer() | any_application, map()) ->
     {ok, map()} | {error, binary()}.
 exchange_authenticated(Conn, AppId, Params) ->
     case validate_exchange_params(Params) of
@@ -436,7 +483,7 @@ exchange_authenticated(Conn, AppId, Params) ->
             exchange_with_digest(Conn, AppId, CodeDigest, RedirectUri, Nonce)
     end.
 
--spec exchange_with_digest(any(), integer(), binary(), binary(), binary()) ->
+-spec exchange_with_digest(any(), integer() | any_application, binary(), binary(), binary()) ->
     {ok, map()} | {error, binary()}.
 exchange_with_digest(Conn, AppId, CodeDigest, RedirectUri, Nonce) ->
     case enterprise_oa_sso_code_repo:find_by_digest_tx(Conn, CodeDigest) of
@@ -456,14 +503,21 @@ exchange_with_digest(Conn, AppId, CodeDigest, RedirectUri, Nonce) ->
 %% app/user/redirect_uri/nonce；org 不参与——任一绑定失败一律
 %% resource_not_found，不区分具体原因）。user 绑定经 CAS 后的
 %% consume_and_resolve 流程隐式成立（code 行 user_id 即绑定值）。
--spec exchange_with_row(any(), integer(), map(), binary(), binary()) ->
+-spec exchange_with_row(any(), integer() | any_application, map(), binary(), binary()) ->
     {ok, map()} | {error, binary()}.
-exchange_with_row(Conn, AppId, Row, RedirectUri, Nonce) ->
+exchange_with_row(Conn, AppFilter, Row, RedirectUri, Nonce) ->
     NonceDigest = enterprise_oa_sso_code_repo:digest_hex(Nonce),
+    %% R05 家族：AppFilter=any_application（ibs_ 腿）跳过调用方 App 比对，
+    %% 票据行 application 即权威；App 腿比对语义逐字不变。
+    AppMatch =
+        case AppFilter of
+            any_application -> true;
+            AppId -> maps:get(<<"application_id">>, Row) =:= AppId
+        end,
     BindingOk =
         maps:get(<<"expired">>, Row, false) =:= false andalso
             maps:get(<<"consumed_at">>, Row) =:= null andalso
-            maps:get(<<"application_id">>, Row) =:= AppId andalso
+            AppMatch andalso
             maps:get(<<"redirect_uri">>, Row) =:= RedirectUri andalso
             constant_time_eq(NonceDigest, maps:get(<<"nonce_digest">>, Row)),
     case BindingOk of

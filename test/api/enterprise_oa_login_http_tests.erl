@@ -3,7 +3,8 @@
 
 oa_login_http_test_() ->
     {timeout, 600, fun() ->
-        State = intbe02_http_support:setup_all(),
+        %% R05 家族迁移：setup 换 sso 支持版（种 ibs_ 系统/绑定/凭证）。
+        State = intbe02_sso_support:setup_all(),
         CacheOwner =
             case whereis(imboy_cache_sync) of
                 undefined ->
@@ -23,7 +24,7 @@ oa_login_http_test_() ->
                 undefined -> ok;
                 _ -> gen_server:stop(CacheOwner)
             end,
-            intbe02_http_support:teardown_all(State),
+            intbe02_sso_support:teardown_all(State),
             inttest_marker_db:release(State)
         end
     end}.
@@ -33,16 +34,8 @@ machine_signature(State) ->
     Missing = post(State, issue, Params, #{}),
     ?assertEqual(401, maps:get(status, Missing)),
     ?assert(is_binary(maps:get(<<"code">>, maps:get(<<"error">>, maps:get(json, Missing))))),
-    Connection = maps:get(conn, State),
-    Application = maps:get(app_sso, State),
-    ok = intbe02_http_support:sql_exec(
-        Connection,
-        <<
-            "UPDATE enterprise_application_credential SET organization_id=NULL "
-            "WHERE application_id=$1"
-        >>,
-        [Application]
-    ),
+    %% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 凭证腿随 R04 退役——
+    %% 签发票据换 ibs_ 系统腿（binding 决议 org 由 auth 链提供）。
     Issued = success(post(State, issue, Params, machine_auth(State))),
     ?assertEqual(60, maps:get(<<"expires_in">>, Issued)),
     ?assertEqual(43, byte_size(maps:get(<<"ticket">>, Issued))).
@@ -131,8 +124,12 @@ link_account(State) ->
         <<"synthetic.oa">>,
         <<"synthetic-oa-device-sign-key">>
     ),
-    User = intbe02_http_support:fixture(h_a1, State),
-    Other = intbe02_http_support:fixture(h_a2, State),
+    %% R05 家族迁移：迁移 305 触发器把 sso_seed 的 eeI 映射镜像为 sys 源
+    %% person 行（uq_eesp_source_user 源内 user 唯一）——h_a1/h_a2 已被
+    %% sso-sub/ext-h1/ext-h2 占用；link drill 换未占用 org_a human
+    %% （fr_a 与 org owner）。
+    User = intbe02_http_support:fixture(fr_a, State),
+    Other = 995001,
     Device = <<"http-link-device">>,
     Auth = human_auth(User, Device),
     OtherAuth = human_auth(Other, Device),
@@ -206,13 +203,14 @@ assert_session(Session, User, Device) ->
     ?assert(is_integer(Epoch)).
 
 assert_binding(State, External, User) ->
+    %% R05 家族迁移：person 投影断言随源域走（integration_system 源）。
     #{<<"user_id">> := Bound} = intbe02_http_support:one(
         maps:get(conn, State),
         <<
             "SELECT user_id FROM enterprise_source_person "
-            "WHERE application_id=$1 AND external_user_id=$2"
+            "WHERE integration_system_id=$1 AND external_user_id=$2"
         >>,
-        [maps:get(app_sso, State), External]
+        [maps:get(system_id, maps:get(sso, State)), External]
     ),
     ?assertEqual(User, Bound).
 
@@ -240,9 +238,10 @@ pending(State, External, Intent, Device) ->
 
 ticket(State, External, Intent, Device) ->
     Issued = success(post(State, issue, issue_params(External, Intent), machine_auth(State))),
+    %% R05 家族迁移：系统源票据不带 application_key（verified_ticket 的
+    %% 重校对系统臂默认 undefined）；错键负例仍可注入以触发同一拒绝。
     #{
         <<"ticket">> => maps:get(<<"ticket">>, Issued),
-        <<"application_key">> => <<"intbe02-oa-sso">>,
         <<"code_verifier">> => verifier(),
         <<"did">> => Device
     }.
@@ -257,7 +256,8 @@ issue_params(External, Intent) ->
 
 verifier() -> <<"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk">>.
 
-machine_auth(State) -> intbe02_http_support:auth(maps:get(cred_sso, State)).
+%% R05 家族迁移：INT-44 签发腿换 ibs_ 系统凭证（sys_headers 单点）。
+machine_auth(State) -> intbe02_sso_support:sys_headers(State).
 
 post(State, Action, Params, Headers) ->
     Path =
@@ -321,14 +321,18 @@ oa_login_link_wrong_key_fixture() ->
                 {timeout, 900, fun() -> focused_link_wrong_key(S) end}
             end}}.
 
-focused_link_wrong_key(S) ->
+focused_link_wrong_key(S0) ->
+    %% R05 家族迁移：第三方夹具的 State 无 sso——补种 ibs_ 系统栈。
+    S = intbe02_sso_support:ensure_seeded(S0),
     ok = app_version_ds:set_sign_key(
         <<"synthetic">>,
         <<"oa-http-test">>,
         <<"synthetic.oa">>,
         <<"synthetic-oa-device-sign-key">>
     ),
-    User = intbe02_http_support:fixture(h_a1, S),
+    %% R05 家族迁移：h_a1 已被 sso-sub 的 sys 源 person 行占用（迁移 305
+    %% 触发器镜像）——换未占用 human fr_a。
+    User = intbe02_http_support:fixture(fr_a, S),
     Device = <<"http-link-device">>,
     Auth = human_auth(User, Device),
     Params = pending(S, <<"three-gap-http-link">>, <<"link">>, Device),
@@ -337,7 +341,8 @@ focused_link_wrong_key(S) ->
         <<"SELECT application_key FROM enterprise_application WHERE id=$1 AND status='active'">>,
         [maps:get(app_a, S)]
     ),
-    ?assertNotEqual(maps:get(<<"application_key">>, Params), Wrong),
+    %% 系统源票据缺省不带 application_key（undefined ≠ 错键）。
+    ?assertNotEqual(maps:get(<<"application_key">>, Params, undefined), Wrong),
     Before = enterprise_oa_login_three_gap_pg_checks:snapshot(S),
     error_reply(
         post(S, link, Params#{<<"application_key">> => Wrong}, Auth),

@@ -78,18 +78,34 @@ page_users_tx(_Conn, _Ctx, _Opts) ->
 
 -spec user_page(any(), map(), undefined | integer(), undefined | integer(), pos_integer()) ->
     {ok, [map()]} | {error, term()}.
-user_page(Conn, Ctx, undefined, After, Limit) ->
-    fetch_users(
-        enterprise_directory_repo:page_members_tx(
-            Conn, org_id(Ctx), app_id(Ctx), After, Limit
-        )
-    );
 user_page(Conn, Ctx, WsId, After, Limit) ->
-    fetch_users(
-        enterprise_directory_repo:page_members_in_workspace_tx(
-            Conn, org_id(Ctx), app_id(Ctx), WsId, After, Limit
-        )
-    ).
+    %% R05 家族：成员分页按认证源域取映射 scope（mapping_source 同口径）。
+    Fetched =
+        case mapping_source(Ctx) of
+            {integration_system, SysId} when is_integer(SysId) ->
+                case WsId of
+                    undefined ->
+                        enterprise_directory_repo:page_members_system_tx(
+                            Conn, org_id(Ctx), SysId, After, Limit
+                        );
+                    Ws ->
+                        enterprise_directory_repo:page_members_in_workspace_system_tx(
+                            Conn, org_id(Ctx), SysId, Ws, After, Limit
+                        )
+                end;
+            AppId when is_integer(AppId) ->
+                case WsId of
+                    undefined ->
+                        enterprise_directory_repo:page_members_tx(
+                            Conn, org_id(Ctx), AppId, After, Limit
+                        );
+                    Ws ->
+                        enterprise_directory_repo:page_members_in_workspace_tx(
+                            Conn, org_id(Ctx), AppId, Ws, After, Limit
+                        )
+                end
+        end,
+    fetch_users(Fetched).
 
 -spec fetch_users({ok, [map()]} | {error, term()}) ->
     {ok, [map()]} | {error, term()}.

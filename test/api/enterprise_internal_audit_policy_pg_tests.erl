@@ -157,13 +157,28 @@ run_audit(S) ->
     Channel = intbe02_http_support:fixture(chn_a1, S),
     ChannelPath =
         <<"/api/internal/v1/channels/", (integer_to_binary(Channel))/binary, "/messages">>,
+    %% R05b：ibs_ 腿原生 sender_mode=system（application 模式需 App principal，
+    %% 系统域 fail-closed 400）——先播种频道 target grant（system 发送边界）。
+    {ok, _} = elib_pg:query(
+        maps:get(conn, S),
+        <<
+            "INSERT INTO enterprise_announcement_target_grant"
+            " (system_id, organization_id, target_type, target_id)"
+            " VALUES ($1, $2, 'channel', $3) ON CONFLICT DO NOTHING"
+        >>,
+        [
+            maps:get(system_id, maps:get(sso, S)),
+            intbe02_http_support:fixture(org_a, S),
+            Channel
+        ]
+    ),
     with_dns(fun() ->
         enterprise_internal_audit_http_checks:request(
             S,
             <<"POST">>,
             ChannelPath,
             #{
-                <<"sender_mode">> => <<"application">>,
+                <<"sender_mode">> => <<"system">>,
                 <<"msg_type">> => <<"text">>,
                 <<"content">> => <<"synthetic audit channel message">>
             },
@@ -634,26 +649,23 @@ replay_no_dup(S, Ctx) ->
 %%% harness helpers
 %%%===================================================================
 
-%% INT-13 正例需要本 App 归属、终态（success）的 bot_delivery 行（与
+%% INT-13 正例需要本源归属、终态（success）的 bot_delivery 行（与
 %% conformance 同款两步：插 pending → UPDATE 迁终态；DB 守卫要求生而
-%% pending）。
+%% pending）。R05 家族迁移：App 归属随 R04 腿退役——种子换 ibs_
+%% 系统归属（esys:<sysid>），与 wiring seed_delivery_row 同款。
 seed_delivery_row(C, S) ->
-    AppA = integer_to_binary(maps:get(app_a, S)),
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot (user_id, name, username, owner_uid, webhook_url, events,">>,
-        <<" is_public, status, created_at, updated_at) VALUES (995014, 'intbe03 bot',">>,
-        <<" 'intbe03-bot-995014', 995001, 'https://oa.customer.example.com/intbe03/hook',">>,
-        <<" '[]'::jsonb, false, 1, NOW(), NOW())">>
-    ]),
+    SysBin = integer_to_binary(maps:get(system_id, maps:get(sso, S))),
     ok = intbe02_http_support:sql_exec(C, [
         <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
         <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
-        <<" status, ewh_owner_organization_id, ewh_owner_application_id,">>,
-        <<" created_at, updated_at) VALUES ('intbe03-dlv-0001', 'eapp:995014',">>,
+        <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
+        <<" created_at, updated_at) VALUES ('intbe03-dlv-0001', 'esys:">>,
+        SysBin,
+        <<"',">>,
         <<" 'file.confirmed', '{}', 'intbe03-corr-0001', 'intbe03-dlv-idem-0001',">>,
         <<" 'https://oa.customer.example.com/intbe03/hook',">>,
         <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
-        AppA,
+        SysBin,
         <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
     ]),
     ok = intbe02_http_support:sql_exec(

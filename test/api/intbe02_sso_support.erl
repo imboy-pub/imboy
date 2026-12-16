@@ -23,11 +23,13 @@
 
 -export([
     setup_all/0,
+    ensure_seeded/1,
     teardown_all/1,
     sso_post/3,
     sso_post/4,
     sys_http/5,
     sys_headers/1,
+    full_credential/1,
     mint_valid/1,
     mint_valid/2,
     sql_one/2,
@@ -81,6 +83,28 @@ setup_all() ->
 
 teardown_all(State) ->
     intbe02_http_support:teardown_all(State).
+
+%% 为第三方 setup（如 three_gap 夹具）补种 ibs_ 系统栈并挂 sso map——
+%% 幂等由 sso_seed 的 ON CONFLICT（system）/新库单次调用保证。
+ensure_seeded(State) ->
+    case maps:is_key(sso, State) of
+        true ->
+            State;
+        false ->
+            sso_seed(State),
+            State#{
+                sso => #{
+                    system_id => ?SSO_SYSTEM_ID,
+                    key_id => ?SSO_KEY_ID,
+                    key_prefix => ?SSO_KEY_PREFIX,
+                    secret => ?SSO_SECRET,
+                    ext_org => ?SSO_EXT_ORG,
+                    ext_sub => ?SSO_EXT_SUB,
+                    aud => ?SSO_AUD,
+                    challenge => ?SSO_CHALLENGE
+                }
+            }
+    end.
 
 %% 顺序依赖：system → binding → aud → key（signing_secret_enc 用当前
 %% postgre_aes_key 派生密钥，intbe02 setup_storage 已设随机值）→ 映射。

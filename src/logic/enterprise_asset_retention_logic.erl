@@ -45,18 +45,31 @@
 %% 内容策略
 %% ===================================================================
 
-%% @doc 读本 (org, app) 的内容策略；应用行缺失 → fail-closed（internal_error）。
-%% 返回 {ok, #{allowed_mime_types, max_file_size_bytes}}。
+%% @doc 读本 (org, 主体) 的内容策略。R05b 源维度：application 走应用策略行
+%% （缺失 → fail-closed internal_error）；integration_system 无应用行可收紧，
+%% 内容地板=全局白名单+全局上限（mime_allowed/effective_max_bytes 的空表/
+%% undefined 分支即全局口径——不放宽全局，也无应用耦合，PRD §7.4
+%% application_id 不充当默认身份）。
 -spec content_policy_tx(any(), map(), map()) ->
     {ok, map()} | {error, {binary(), term()}}.
-content_policy_tx(Conn, #{organization_id := OrgId, application_id := AppId}, _Input) ->
-    case enterprise_application_repo:policy_tx(Conn, OrgId, AppId) of
-        {ok, Policy} ->
-            {ok, Policy};
-        {error, not_found} ->
-            {error, {<<"internal_error">>, application_missing}};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
+content_policy_tx(Conn, Ctx, _Input) when is_map(Ctx) ->
+    OrgId = maps:get(organization_id, Ctx),
+    case enterprise_internal_auth:audit_source(Ctx) of
+        #{source_kind := application, source_id := AppId} when is_integer(AppId) ->
+            case enterprise_application_repo:policy_tx(Conn, OrgId, AppId) of
+                {ok, Policy} ->
+                    {ok, Policy};
+                {error, not_found} ->
+                    {error, {<<"internal_error">>, application_missing}};
+                {error, Reason} ->
+                    {error, {<<"internal_error">>, Reason}}
+            end;
+        #{source_kind := integration_system} ->
+            {ok, #{allowed_mime_types => [], max_file_size_bytes => undefined}};
+        _ ->
+            %% application 域缺 application_id（认证门 INV-9 应已拦）——
+            %% fail-closed 不放行。
+            {error, {<<"internal_error">>, application_missing}}
     end.
 
 %% @doc 有效单文件上限 = min(全局 elib_oss:max_file_size(), 应用配置)。
@@ -93,10 +106,19 @@ mime_allowed(_Policy, _Mime) ->
 
 %% @doc confirm 转正时登记留存（同事务原子：附件转正失败则治理行一并回滚）。
 %% 已存在治理行时只延长、不缩短（触发器兜底）。
--spec register_retention_tx(any(), {integer(), integer(), integer()}) ->
+-spec register_retention_tx(any(), {
+    integer(), integer(), application | integration_system, integer()
+}) ->
     ok | {error, {binary(), term()}}.
-register_retention_tx(Conn, {AttachmentId, OrgId, AppId}) ->
+register_retention_tx(Conn, {AttachmentId, OrgId, application, AppId}) ->
     case enterprise_attachment_retention_repo:upsert_tx(Conn, AttachmentId, OrgId, AppId) of
+        {ok, _Row} ->
+            ok;
+        {error, Reason} ->
+            {error, {<<"internal_error">>, {retention_register, Reason}}}
+    end;
+register_retention_tx(Conn, {AttachmentId, OrgId, integration_system, SysId}) ->
+    case enterprise_attachment_retention_repo:upsert_system_tx(Conn, AttachmentId, OrgId, SysId) of
         {ok, _Row} ->
             ok;
         {error, Reason} ->
@@ -163,14 +185,14 @@ resolve_locked_attachment(Conn, Ctx, ObjectKey) ->
             Error
     end.
 
-%% @doc 对象定位：必须是本 (org, app) 已 confirm 的附件（跨 org/app 的 key
+%% @doc 对象定位：必须是本 (org, 主体) 已 confirm 的附件（跨源/跨 org 的 key
 %% 一律 resource_not_found，不泄露存在性）。
 -spec resolve_attachment(any(), map(), term()) ->
     {ok, map()} | {error, {binary(), term()}}.
 resolve_attachment(Conn, Ctx, ObjectKey) when is_binary(ObjectKey), ObjectKey =/= <<>> ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
-    case enterprise_asset_repo:find_confirmed_tx(Conn, OrgId, AppId, ObjectKey) of
+    {Kind, SubjId} = subject(Ctx),
+    case enterprise_asset_repo:find_confirmed_kind_tx(Conn, Kind, OrgId, SubjId, ObjectKey) of
         {ok, Att} ->
             {ok, Att};
         {error, not_found} ->
@@ -178,6 +200,12 @@ resolve_attachment(Conn, Ctx, ObjectKey) when is_binary(ObjectKey), ObjectKey =/
     end;
 resolve_attachment(_Conn, _Ctx, _ObjectKey) ->
     {error, {<<"invalid_request">>, object_key_required}}.
+
+%% R05b：源身份唯一读点（audit_source 单点，与 asset_logic 同口径）。
+-spec subject(map()) -> {application | integration_system, integer()}.
+subject(Ctx) ->
+    #{source_kind := Kind, source_id := SubjId} = enterprise_internal_auth:audit_source(Ctx),
+    {Kind, SubjId}.
 
 %% @doc 治理 op 统一成功出口：INT-BE-03 冻结政策 INT-22=REQUIRED_AUDIT——
 %% 治理审计（audit_action 冻结为 file.governance.op，具体 op 落 detail.op）
@@ -202,14 +230,14 @@ apply_op(_Conn, _Ctx, _Op, _Att, _Input) ->
 with_row(Conn, Ctx, Att, Fun) ->
     AttId = maps:get(<<"id">>, Att),
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    {Kind, SubjId} = subject(Ctx),
     case enterprise_attachment_retention_repo:find_tx(Conn, AttId) of
         {ok, _} ->
             Fun(AttId);
         {error, not_found} ->
-            case enterprise_attachment_retention_repo:upsert_tx(Conn, AttId, OrgId, AppId) of
-                {ok, _} -> Fun(AttId);
-                {error, Reason} -> {error, {<<"internal_error">>, {retention_register, Reason}}}
+            case register_retention_tx(Conn, {AttId, OrgId, Kind, SubjId}) of
+                ok -> Fun(AttId);
+                {error, Reason} -> {error, Reason}
             end;
         {error, Reason} ->
             {error, {<<"internal_error">>, Reason}}
@@ -284,12 +312,19 @@ do_purge(Conn, Ctx, AttId, Att) ->
                         )
                     of
                         ok ->
-                            _ = enterprise_application_usage_repo:bump_tx(
-                                Conn,
-                                maps:get(organization_id, Ctx),
-                                maps:get(application_id, Ctx),
-                                <<"file.confirmed">>
-                            ),
+                            %% R05b：应用计量仅 application 槽位（系统腿无应用
+                            %% 行可计量，旁路跳过——与 confirm_side_effects 同口径）。
+                            case subject(Ctx) of
+                                {application, AppId} ->
+                                    _ = enterprise_application_usage_repo:bump_tx(
+                                        Conn,
+                                        maps:get(organization_id, Ctx),
+                                        AppId,
+                                        <<"file.confirmed">>
+                                    );
+                                {integration_system, _SysId} ->
+                                    ok
+                            end,
                             Base = base_reply(AttId, Att, PurgedAt),
                             {ok, Base#{<<"purged">> => true, <<"held">> => false}};
                         {error, Reason} ->

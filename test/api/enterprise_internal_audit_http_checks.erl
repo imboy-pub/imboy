@@ -75,16 +75,19 @@ seats(S) ->
     #{<<"enabled">> := false, <<"version">> := Next} = jsone:decode(maps:get(body, Updated)),
     ?assertEqual(Version + 1, Next).
 
-directory_sync(#{conn := C, app_a := App} = S) ->
+directory_sync(#{conn := C} = S) ->
+    %% R05 家族迁移：App 域 source 行随 R04 腿退役——种子换 ibs_ 系统域
+    %% 行（INT-43 bootstrap 决议 (system, ext_org) 后同步落同一源）。
     Org = intbe02_http_support:fixture(org_a, S),
+    SysId = maps:get(system_id, maps:get(sso, S)),
     ok = intbe02_http_support:sql_exec(
         C,
         <<
             "INSERT INTO enterprise_directory_organization_source "
-            "(application_id,external_organization_id,organization_id,enabled,authorization_expires_at) "
-            "VALUES($1,'audit-directory-org',$2,true,'2099-01-01T00:00:00Z')"
+            "(integration_system_id,external_organization_id,organization_id,enabled) "
+            "VALUES($1,'intapi-sso-ext-org',$2,true) ON CONFLICT DO NOTHING"
         >>,
-        [App, Org]
+        [SysId, Org]
     ),
     Reply = request(
         S,
@@ -92,9 +95,13 @@ directory_sync(#{conn := C, app_a := App} = S) ->
         <<"/api/internal/v1/directory/sync">>,
         #{
             <<"organization">> => #{
-                <<"external_id">> => <<"audit-directory-org">>,
+                %% uq_edos_source_org：一个 (system, org) 只容一个源行——
+                %% wiring 链内 admin exercise 已以 'intapi-sso-ext-org' 占住
+                %% (SysId, Org) 槽位；DO NOTHING 幂等兼独立跑自备，版本经
+                %% Spec version=2 前向推进。
+                <<"external_id">> => <<"intapi-sso-ext-org">>,
                 <<"name">> => <<"Synthetic audited directory">>,
-                <<"version">> => 1
+                <<"version">> => 2
             },
             <<"departments">> => [],
             <<"persons">> => []
@@ -288,7 +295,7 @@ assert_audit_failure(<<"INT-66">>, #{status := 200, body := Body}) ->
         jsone:decode(Body)
     );
 assert_audit_failure(Id, Failed) ->
-    ?assertEqual(500, maps:get(status, Failed), {audit_failure, Id}),
+    ?assertEqual(500, maps:get(status, Failed), {audit_failure, Id, maps:get(body, Failed)}),
     Json = jsone:decode(maps:get(body, Failed)),
     ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))).
 
@@ -345,7 +352,9 @@ audit_count(C, Id) ->
     Filter =
         case Id of
             <<"INT-44">> ->
-                <<"action=$1 AND resource_type='enterprise_application'">>;
+                %% R05 家族迁移：App/系统两臂各自按 audit_source 落
+                %% resource_type——计数对两臂形态都成立。
+                <<"action=$1 AND resource_type IN ('enterprise_application','enterprise_integration_system')">>;
             <<"INT-43">> ->
                 <<"action=$1 AND resource_type='directory_sync'">>;
             <<"INT-51">> ->

@@ -17,6 +17,11 @@
 %%%
 %%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
 %%% make eunit t=enterprise_asset_param_http_tests`。
+%%%
+%%% R05b（IMBOY_Internal_API_ROOT）：R04 删除应用域凭证腿后全链走 ibs_ 系统腿
+%%% ——setup 换 intbe02_sso_support:setup_all/0，请求头换 sys_headers/1；
+%%% INT-07/08 产物 key/scope 断言随之换 eis/<org>/<sys>/ 系统槽位
+%%% （应用 eoa/ 槽位保留给 OA/App 既有行，域格式负例仍可用 eoa/ 形状）。
 -module(enterprise_asset_param_http_tests).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -34,10 +39,10 @@ asset_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-07">>, State),
@@ -192,7 +197,7 @@ t07_status_known(State) ->
     ok.
 
 t07_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R = intbe02_http_support:http(
         maps:get(port, State), <<"POST">>, ?PATH_PRESIGN, register_body(), Headers
     ),
@@ -265,18 +270,17 @@ t08_missing_key(State) ->
     ok.
 
 t08_bad_domain(State) ->
-    R = confirm(State, #{<<"object_key">> => <<"not-eoa/key.txt">>}, <<"intapi-t08-k3">>),
+    %% 域格式负例：eoa/eis 双前缀均不命中 → well_formed_key false → 400
+    R = confirm(State, #{<<"object_key">> => <<"not-enterprise/key.txt">>}, <<"intapi-t08-k3">>),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-08-PARAM-003">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
 t08_foreign_key(State) ->
-    %% well-formed 但 org 段非本 org → key_not_visible 404（两级裁决不泄露）
+    %% well-formed 但 org 段非本 org → key_not_visible 404（两级裁决不泄露；
+    %% R05b：系统槽位 eis/<OrgB>/<sys> 跨 org 形状）
     OrgB = intbe02_http_support:fixture(org_b, State),
-    AppA = maps:get(app_a, State),
-    Key =
-        <<"eoa/", (integer_to_binary(OrgB))/binary, "/", (integer_to_binary(AppA))/binary,
-            "/20261208/intapi/foreign.txt">>,
+    Key = sys_key(OrgB, State, <<"foreign.txt">>),
     R = confirm(State, #{<<"object_key">> => Key}, <<"intapi-t08-k4">>),
     ?assertEqual(404, maps:get(status, R), {case_id, <<"INT-08-PARAM-004">>, r, R}),
     ?assertEqual(<<"resource_not_found">>, error_code(R)),
@@ -284,10 +288,7 @@ t08_foreign_key(State) ->
 
 t08_not_presigned(State) ->
     OrgA = intbe02_http_support:fixture(org_a, State),
-    AppA = maps:get(app_a, State),
-    Key =
-        <<"eoa/", (integer_to_binary(OrgA))/binary, "/", (integer_to_binary(AppA))/binary,
-            "/20261208/intapi/never-presigned.txt">>,
+    Key = sys_key(OrgA, State, <<"never-presigned.txt">>),
     R = confirm(State, #{<<"object_key">> => Key}, <<"intapi-t08-k5">>),
     %% 真值（r1/r2 实证）：not_presigned 为 logic detail 原子，信封码恒
     %% invalid_request（stable 码不外显——盘点 ：456-470 语义保留但信封泛化）
@@ -297,10 +298,7 @@ t08_not_presigned(State) ->
 
 t08_bad_hash(State) ->
     OrgA = intbe02_http_support:fixture(org_a, State),
-    AppA = maps:get(app_a, State),
-    Key =
-        <<"eoa/", (integer_to_binary(OrgA))/binary, "/", (integer_to_binary(AppA))/binary,
-            "/20261208/intapi/hash-test.txt">>,
+    Key = sys_key(OrgA, State, <<"hash-test.txt">>),
     R =
         confirm(
             State,
@@ -315,12 +313,9 @@ t08_bad_hash(State) ->
     ok.
 
 t08_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     OrgA = intbe02_http_support:fixture(org_a, State),
-    AppA = maps:get(app_a, State),
-    Key =
-        <<"eoa/", (integer_to_binary(OrgA))/binary, "/", (integer_to_binary(AppA))/binary,
-            "/20261208/intapi/noidem.txt">>,
+    Key = sys_key(OrgA, State, <<"noidem.txt">>),
     R = intbe02_http_support:http(
         maps:get(port, State),
         <<"POST">>,
@@ -371,10 +366,16 @@ confirm(State, Body, IdemKey) ->
 
 post(State, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), <<"POST">>, Path, Body, Headers).
+
+%% R05b：本系统槽位 key（eis/<org>/<sys>/<Ymd>/<tail>）。
+sys_key(OrgId, State, Tail) ->
+    SysId = maps:get(system_id, maps:get(sso, State)),
+    <<"eis/", (integer_to_binary(OrgId))/binary, "/", (integer_to_binary(SysId))/binary,
+        "/20261208/intapi/", Tail/binary>>.
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

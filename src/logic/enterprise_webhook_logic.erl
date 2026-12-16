@@ -307,6 +307,19 @@ lower_hex(Bin) ->
 %% 返回 {ok, #{url, events, status, rotated, secret?}}。
 -spec configure_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
 configure_tx(Conn, Ctx, Input) when is_map(Input) ->
+    case maps:get(source_kind, Ctx, application) of
+        integration_system ->
+            %% R05 家族（IMBOY_Internal_API_ROOT）：R04 删 App 腿后 INT-12 在
+            %% ibs_ 域 = system 自服务配置（INT-52 同语义镜像；政策账本
+            %% webhook.configured=REQUIRED_AUDIT，configure_system_tx 内
+            %% audit_system_configure 同事务落审计）。App 域路径逐字不变。
+            configure_system_tx(Conn, Ctx, Input);
+        application ->
+            configure_application_tx(Conn, Ctx, Input)
+    end.
+
+%% App 域 configure（原 configure_tx 主体逐字保留）。
+configure_application_tx(Conn, Ctx, Input) when is_map(Input) ->
     Url = maps:get(url, Input, undefined),
     Events = maps:get(events, Input, undefined),
     Status = status_of(maps:get(status, Input, enabled)),
@@ -335,7 +348,7 @@ configure_tx(Conn, Ctx, Input) when is_map(Input) ->
         false ->
             {error, {<<"invalid_request">>, invalid_webhook_config}}
     end;
-configure_tx(_Conn, _Ctx, _Input) ->
+configure_application_tx(_Conn, _Ctx, _Input) ->
     {error, {<<"invalid_request">>, input_not_map}}.
 
 configure_principal(Conn, Ctx, Url, Events, Status, Rotate) ->
@@ -1534,6 +1547,17 @@ metric_replay(Result) ->
 -spec deliveries_tx(any(), map(), map(), pos_integer()) ->
     {ok, map()} | {error, {binary(), term()}}.
 deliveries_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
+    case maps:get(source_kind, Ctx, application) of
+        integration_system ->
+            %% R05 家族：R04 删 App 腿后 INT-23 在 ibs_ 域 = system 投递列表
+            %% （INT-53 同语义；CURSOR-V2 分族防串页）。
+            deliveries_system_tx(Conn, Ctx, Params, DefaultSize);
+        application ->
+            deliveries_application_tx(Conn, Ctx, Params, DefaultSize)
+    end.
+
+%% App 域投递列表（原 deliveries_tx 主体逐字保留）。
+deliveries_application_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
     case legacy_offset_params(Params) of
         true ->
             {error, {?CURSOR_REQUIRED_V1, legacy_offset_params_removed}};
@@ -1571,7 +1595,7 @@ deliveries_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
                     {error, {<<"invalid_request">>, Detail}}
             end
     end;
-deliveries_tx(_Conn, _Ctx, _Params, _DefaultSize) ->
+deliveries_application_tx(_Conn, _Ctx, _Params, _DefaultSize) ->
     {error, {<<"invalid_request">>, invalid_params}}.
 
 %% 旧 offset 参数门（DEC-INT23-COMPAT）：page/size 任一出现即拒——

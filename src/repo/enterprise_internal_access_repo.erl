@@ -25,6 +25,7 @@
 
 -export([
     organization_tx/2,
+    integration_authority_tx/3,
     workspace_tx/4,
     resolve_integration_organization_tx/3,
     resolve_or_unbound_tx/3
@@ -65,6 +66,31 @@ organization_query(#{
     {ok, ?INTEGRATION_SYSTEM_ORGANIZATION_SQL, [Org, SysId, Cred]};
 organization_query(_) ->
     error.
+
+%% R05 家族（IMBOY_Internal_API_ROOT）：ibs_ 授权事实锁（INT-14 等 ticket 面）。
+%% binding 可用（enabled + 未撤销 + 未过期 + org pin）且 system active 且
+%% access key 现行（expires_at 判定交由 access key repo 复核）；**不含**
+%% organization.status——INT-14 定位修订（org archived 非拒绝条件，org 仅寻址）。
+%% FOR SHARE 钉 (binding, system) 行供事务内稳定判定。
+-spec integration_authority_tx(any(), integer(), integer()) ->
+    ok | {error, organization_boundary_violation | term()}.
+integration_authority_tx(Conn, SysId, OrgId) ->
+    Sql =
+        <<
+            "SELECT b.organization_id FROM enterprise_integration_org_binding b"
+            " JOIN enterprise_integration_system s ON s.id = b.system_id"
+            "  AND s.status = 'active'"
+            " WHERE b.system_id = $1 AND b.organization_id = $2"
+            "   AND b.enabled AND b.revoked_at IS NULL"
+            "   AND (b.authorization_expires_at IS NULL"
+            "        OR b.authorization_expires_at > clock_timestamp())"
+            " FOR SHARE OF b, s"
+        >>,
+    case elib_pg:query(Conn, Sql, [SysId, OrgId]) of
+        {ok, [_]} -> ok;
+        {ok, []} -> {error, organization_boundary_violation};
+        {error, _} = Error -> Error
+    end.
 
 workspace_tx(Conn, Ctx, WorkspaceId, LockMode) when is_integer(WorkspaceId), WorkspaceId > 0 ->
     case organization_tx(Conn, Ctx) of
