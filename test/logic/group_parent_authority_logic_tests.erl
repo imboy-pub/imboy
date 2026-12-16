@@ -95,7 +95,9 @@ recovery_worker_continues_past_failed_parent_test() ->
                     {refresh_workspace_page, 1, fun(0) -> {ok, 0, []} end}
                 ]},
                 {group_journal_rejoin_logic, [
-                    {recover_channel_admissions, 1, fun(<<"test">>) -> ok end}
+                    {recover_channel_admissions, 1, fun(<<"test">>) -> ok end},
+                    %% F-1：恢复扫描合同扩展为两次扫描（channel + member admission）。
+                    {recover_member_admissions, 1, fun(<<"test">>) -> ok end}
                 ]},
                 {workspace_journal_lifecycle, [
                     {recover_abandoned_page, 2, fun(0, 1000) -> {ok, 0} end}
