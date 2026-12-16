@@ -107,6 +107,9 @@
 
 %% -- contact / contact_identity（R0-1：调用点已在用，契约未声明）-------------
 
+-callback bind_contact_human_tx(term(), integer(), integer(), integer()) ->
+    {ok, inserted | already_linked, map()} | {error, term()}.
+
 %% @doc 客户建档（Org 域；workspace 只做归属校验，见实现的同语句 scope 子查询）。
 -callback ensure_contact_in(term(), integer(), integer(), contact(), contact_identity()) ->
     {ok, map()} | {error, term()}.

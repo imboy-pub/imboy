@@ -111,6 +111,7 @@ ports_have_explicit_frozen_contracts_test() ->
             {advance_assignment, 5},
             {advance_offboarding_case, 6},
             {append_message, 3},
+            {bind_contact_human_tx, 4},
             {ensure_contact_in, 5},
             {fetch_contact, 3},
             {fetch_conversation, 3},

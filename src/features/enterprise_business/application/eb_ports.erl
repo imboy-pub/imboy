@@ -201,6 +201,7 @@ contracts() ->
             %% ---- EB-03R 追加：P6 四件齐 ----
             {fetch_hold, 3},
             {ensure_contact_in, 5},
+            {bind_contact_human_tx, 4},
             %% ---- 冻结表补登记（V3/BE 演进欠账）：winner proof 复核 ----
             {winner_proof_ok, 3}
         ],
