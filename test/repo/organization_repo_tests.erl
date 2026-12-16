@@ -9,8 +9,17 @@ create_tx_passes_explicit_status_and_returns_row_test_() ->
             {elib_tsid, [
                 {'generate', 1, fun(organization) -> 101 end}
             ]},
+            {msg_journal_organization_member_revision, [
+                {'prepare_change_tx', 3, fun(fake_conn, 101, 201) -> ok end}
+            ]},
             {elib_pg, [
                 {'query', 3, fun(fake_conn, Sql, Params) ->
+                    ?assertEqual(
+                        1,
+                        meck:num_calls(
+                            msg_journal_organization_member_revision, prepare_change_tx, 3
+                        )
+                    ),
                     SqlBin = iolist_to_binary(Sql),
                     ?assertNotEqual(nomatch, binary:match(SqlBin, <<"INSERT INTO">>)),
                     ?assertNotEqual(nomatch, binary:match(SqlBin, <<"(id,name,owner_id,status">>)),
@@ -79,8 +88,17 @@ update_tx_uses_parameterized_shallow_json_merge_test_() ->
 update_owner_tx_updates_anchor_and_returns_row_test_() ->
     ?WITH_MECKS(
         [
+            {msg_journal_organization_member_revision, [
+                {'prepare_change_tx', 3, fun(fake_conn, 101, 202) -> ok end}
+            ]},
             {elib_pg, [
                 {'query', 3, fun(fake_conn, Sql, Params) ->
+                    ?assertEqual(
+                        1,
+                        meck:num_calls(
+                            msg_journal_organization_member_revision, prepare_change_tx, 3
+                        )
+                    ),
                     SqlBin = iolist_to_binary(Sql),
                     ?assertNotEqual(nomatch, binary:match(SqlBin, <<"SET owner_id = $1">>)),
                     ?assertNotEqual(nomatch, binary:match(SqlBin, <<"CURRENT_TIMESTAMP">>)),

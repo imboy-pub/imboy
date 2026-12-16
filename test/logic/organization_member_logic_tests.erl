@@ -62,7 +62,7 @@ admin_cannot_manage_admin_role_test_() ->
                 {error, {403, _}},
                 organization_member_logic:remove(?ADMIN, ?ORG_ID, ?ADMIN)
             ),
-            ?assertEqual(0, meck:num_calls(elib_pg, query, [fake_conn, '_', '_']))
+            assert_no_member_side_effects()
         end
     ).
 
@@ -98,7 +98,7 @@ primary_owner_is_protected_test_() ->
                     ?OWNER, ?ORG_ID, ?OWNER, <<"member">>
                 )
             ),
-            ?assertEqual(0, meck:num_calls(elib_pg, query, [fake_conn, '_', '_']))
+            assert_no_member_side_effects()
         end
     ).
 
@@ -366,8 +366,47 @@ transfer_owner_validation_and_sync_failures_test_() ->
         end
     ).
 
+assert_no_member_side_effects() ->
+    ?assertEqual(0, meck:num_calls(organization_member_repo, upsert_active_tx, 5)),
+    ?assertEqual(0, meck:num_calls(organization_member_repo, update_role_tx, 4)),
+    ?assertEqual(0, meck:num_calls(organization_member_repo, remove_tx, 3)),
+    ?assertEqual(0, meck:num_calls(msg_journal_organization_member_revision, prepare_change_tx, 3)),
+    ?assertEqual(0, meck:num_calls(enterprise_audit_event_repo, append_tx, 3)),
+    History = meck:history(elib_pg),
+    ?assertEqual([], [
+        Call
+     || {_, {elib_pg, query, [fake_conn, _, _]} = Call, _, _, _} <- History
+    ]),
+    Queries = [
+        {Sql, Params}
+     || {_, {elib_pg, query, [fake_conn, Sql, Params]}, _} <- History
+    ],
+    lists:foreach(
+        fun
+            ({<<"SELECT id FROM public.organization WHERE id=$1 FOR UPDATE">>, [?ORG_ID]}) ->
+                ok;
+            ({<<"SELECT g.id AS group_id,c.cutover_epoch,", _/binary>>, [?ORG_ID, _]}) ->
+                ok;
+            (Unexpected) ->
+                error({unexpected_member_query, Unexpected})
+        end,
+        Queries
+    ).
+
 common_mocks(ActorUid, ActorRole) ->
     [
+        {enterprise_audit_event_repo, [
+            {append_tx, 3, fun(fake_conn, ?ORG_ID, #{action := <<"permission.", _/binary>>}) ->
+                {ok, 1}
+            end}
+        ]},
+        {msg_journal_organization_member_revision, [
+            {prepare_change_tx, 3, fun(fake_conn, ?ORG_ID, Target) when
+                Target =:= ?MEMBER; Target =:= ?ADMIN
+            ->
+                ok
+            end}
+        ]},
         {elib_pg, [
             {'with_tx', 1, fun run_tx/1},
             {'query', 3, fun custody_projection_query/3}
@@ -415,7 +454,55 @@ common_mocks(ActorUid, ActorRole) ->
         ]}
     ].
 
-%% No owned recordings in these membership fixtures; keep the real projection path.
+%% No Journal-owned groups or existing departure reservations in these fixtures.
+custody_projection_query(fake_conn, <<"SAVEPOINT orgdm_audit">>, []) ->
+    {ok, []};
+custody_projection_query(fake_conn, <<"RELEASE SAVEPOINT orgdm_audit">>, []) ->
+    {ok, []};
+custody_projection_query(
+    fake_conn, <<"SELECT id FROM public.organization WHERE id=$1 FOR NO KEY UPDATE">>, [?ORG_ID]
+) ->
+    {ok, [#{<<"id">> => ?ORG_ID}]};
+custody_projection_query(
+    fake_conn,
+    <<"SELECT EXISTS (SELECT 1 FROM public.workspace w JOIN public.channel ", _/binary>>,
+    [?ORG_ID]
+) ->
+    {ok, [#{<<"owned">> => false}]};
+custody_projection_query(
+    fake_conn, <<"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute", _/binary>>, []
+) ->
+    {ok, [#{<<"owned">> => true}]};
+custody_projection_query(
+    fake_conn,
+    <<"SELECT EXISTS (SELECT 1 FROM public.enterprise_conversation", _/binary>>,
+    [?ORG_ID]
+) ->
+    {ok, [#{<<"owned">> => false}]};
+custody_projection_query(
+    fake_conn, <<"SELECT id FROM public.organization WHERE id=$1 FOR UPDATE">>, [?ORG_ID]
+) ->
+    {ok, [#{<<"id">> => ?ORG_ID}]};
+custody_projection_query(
+    fake_conn, <<"SELECT g.id AS group_id,c.cutover_epoch,", _/binary>>, [?ORG_ID, TargetUid]
+) when TargetUid =:= ?MEMBER; TargetUid =:= ?ADMIN; TargetUid =:= ?OWNER ->
+    {ok, []};
+custody_projection_query(
+    fake_conn,
+    <<"SELECT COALESCE(joined_at,created_at)::text AS joined_at,", _/binary>>,
+    [?ORG_ID, TargetUid]
+) when TargetUid =:= ?MEMBER; TargetUid =:= ?ADMIN ->
+    {ok, [#{<<"joined_at">> => <<"2026-01-01T00:00:00+00:00">>, <<"status">> => <<"active">>}]};
+custody_projection_query(
+    fake_conn,
+    <<"SELECT operation_token,targets::text AS targets,completed ", _/binary>>,
+    [?ORG_ID, TargetUid, <<"2026-01-01T00:00:00+00:00">>]
+) when TargetUid =:= ?MEMBER; TargetUid =:= ?ADMIN ->
+    {ok, []};
+custody_projection_query(
+    fake_conn, <<"SELECT gm.group_id,c.cutover_epoch,", _/binary>>, [?ORG_ID, TargetUid]
+) when TargetUid =:= ?MEMBER; TargetUid =:= ?ADMIN ->
+    {ok, []};
 custody_projection_query(fake_conn, _Sql, [TargetUid, ?ORG_ID]) when
     TargetUid =:= ?MEMBER; TargetUid =:= ?ADMIN
 ->
@@ -547,6 +634,18 @@ suspend_validates_arguments_test() ->
 %% suspend 的 meck 期望：成员状态走 execute，面聊责任投影走同连接 query。
 suspend_mocks() ->
     [
+        {enterprise_audit_event_repo, [
+            {append_tx, 3, fun(fake_conn, ?ORG_ID, #{action := <<"permission.", _/binary>>}) ->
+                {ok, 1}
+            end}
+        ]},
+        {msg_journal_organization_member_revision, [
+            {prepare_change_tx, 3, fun(fake_conn, ?ORG_ID, Target) when
+                Target =:= ?MEMBER; Target =:= ?ADMIN
+            ->
+                ok
+            end}
+        ]},
         {elib_pg, [
             {'with_tx', 1, fun run_tx/1},
             {'query', 3, fun custody_projection_query/3},
@@ -719,8 +818,21 @@ other_db_errors_stay_internal_test_() ->
 
 remove_mocks(RemoveTxFun) ->
     [
+        {enterprise_audit_event_repo, [
+            {append_tx, 3, fun(fake_conn, ?ORG_ID, #{action := <<"permission.", _/binary>>}) ->
+                {ok, 1}
+            end}
+        ]},
+        {msg_journal_organization_member_revision, [
+            {prepare_change_tx, 3, fun(fake_conn, ?ORG_ID, Target) when
+                Target =:= ?MEMBER; Target =:= ?ADMIN
+            ->
+                ok
+            end}
+        ]},
         {elib_pg, [
-            {'with_tx', 1, fun run_tx/1}
+            {'with_tx', 1, fun run_tx/1},
+            {'query', 3, fun custody_projection_query/3}
         ]},
         {workspace_member_repo, [
             {lock_organization_memberships_tx, 3, fun(_, ?ORG_ID, _) -> {ok, []} end}
