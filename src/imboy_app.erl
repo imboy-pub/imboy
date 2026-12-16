@@ -14,8 +14,8 @@
 %% 导出供测试直调（registry 启动校验：strict 拒启/豁免/一致性）。
 -export([validate_attachment_registry/0]).
 %% 导出供纯 HTTP 链套件复刻启动语义（enterprise_mobile_bootstrap_http_tests
-%% 等不起 imboy app 的 marker DB 套件需显式准备 RSA env）；幂等，纯 env/文件操作
--export([ensure_rsa_keys/0]).
+%% 等不起 imboy app 的 marker DB 套件需显式准备 RSA env）；幂等，纯 env/文件操作。
+%% F 拆分（2026-12-16）：实现在 imboy_secret_policy:ensure_rsa_keys/0。
 
 -ifdef(TEST).
 -export([start_clear/2, start_tls/2, start_runtime/2, validate_journal_runtime_config/0]).
@@ -38,7 +38,7 @@ start(_Type, _Args) ->
     %% 同款），未选中档调用整条省略。
     ok = maybe_load_keyring_env_file(),
     %% 确保 os:cmd 能找到 homebrew/系统工具（captcha 依赖 ImageMagick convert）
-    ok = ensure_tool_path(),
+    ok = imboy_secret_policy:ensure_tool_path(),
     %% prime IMBOYENV 缓存：所有运行时模块统一走 imboy_env:current/0
     _ = imboy_env:current(),
     ok = validate_runtime_config(),
@@ -54,15 +54,15 @@ start(_Type, _Args) ->
     %% OTP 28 原生 json 在启动期一次性校验术语映射；请求期从
     %% persistent_term 只读，业务权限、路由和状态机不依赖这些展示词。
     ok = product_terminology:init(),
-    ok = ensure_solidified_keys(),
-    ok = ensure_jwt_key(),
-    ok = ensure_password_salt(),
-    ok = ensure_postgre_aes_key(),
+    ok = imboy_secret_policy:ensure_solidified_keys(),
+    ok = imboy_secret_policy:ensure_jwt_key(),
+    ok = imboy_secret_policy:ensure_password_salt(),
+    ok = imboy_secret_policy:ensure_postgre_aes_key(),
     %% LT-06：为仍缺失的三类核心 secret 派生 node-local dev 值
     %% （strict profile 已在上面 fail-fast，不会走到这里；实际仅补 adm_cookie_secret）
     ok = imboy_secret_policy:ensure_dev_defaults(),
-    ok = ensure_rsa_keys(),
-    ok = ensure_alipay_keys(),
+    ok = imboy_secret_policy:ensure_rsa_keys(),
+    ok = imboy_secret_policy:ensure_alipay_keys(),
     %% PG30-V5 A4：rekey-txn 只读启动守卫，须先于 maybe_migrate（拒启时不先改动 schema）。
     ok = imboy_journal_rekey_guard:guard(),
     ok = maybe_migrate(),
@@ -470,12 +470,7 @@ stop_listener(Name) ->
 
 %% @doc code:priv_dir/1 返回 string() | {error, bad_name}；
 %% 本应用运行期必然已加载，bad_name 视为致命配置错误而非可恢复分支。
--spec priv_dir() -> string().
-priv_dir() ->
-    case code:priv_dir(imboy) of
-        Dir when is_list(Dir) -> Dir;
-        {error, bad_name} -> erlang:error({badarg, imboy_priv_dir_unavailable})
-    end.
+%% F 拆分（2026-12-16）：实现在 imboy_secret_policy:priv_dir/0。
 
 %% ===================================================================
 %% TSID 命名生成器配置
@@ -497,7 +492,7 @@ start_quic(_Dispatch) ->
 
 -spec start_tls(map(), integer()) -> {ok, pid()} | {error, any()}.
 start_tls(ProtoOpts, Port) ->
-    PrivDir = priv_dir(),
+    PrivDir = imboy_secret_policy:priv_dir(),
     Base = listener_socket_opts(Port),
     %% TLS 证书属 socket 层选项：必须进 socket_opts（ranch 只把该键的值
     %% 传给 ssl:listen；map 顶层的未知键会被 validate_transport_opts 拒绝）
@@ -665,10 +660,8 @@ throttle_rates() ->
         _ -> []
     end.
 
-%% @doc BE-W01 A02：特性可选的企业密钥环 _FILE 装载守卫。
-%% eb_keyring_file 随 enterprise_business 裁剪（ERLC_EXCLUDE）不参与
-%% 未选中档编译；远程调用是运行期解析的——按 F-EB10-1 函数级 -ifdef
-%% 保护（check_feature_prune_calls 门禁口径）：未选中档调用整条省略。
+%% BE-W01 A02：特性可选的企业密钥环 _FILE 装载守卫（留在本模块：铁律5 禁止
+%% Core→Feature 反向依赖，-ifdef 引用 eb_keyring_file 不能下沉 src/lib）。
 -spec maybe_load_keyring_env_file() -> ok.
 -ifdef(IMBOY_FEATURE_ENTERPRISE_BUSINESS).
 maybe_load_keyring_env_file() ->
@@ -693,7 +686,7 @@ maybe_load_keyring_env_file() ->
 validate_attachment_registry() ->
     Registry = attachment_storage:registry(),
     Roots = maps:get(roots, Registry, #{}),
-    Strict = is_strict_env(runtime_env()),
+    Strict = imboy_secret_policy:is_strict_env(imboy_secret_policy:runtime_env()),
     %% V3-20 退役：disk driver 已删除——任何显式 disk root 配置一律拒绝启动
     %% （不区分 strict/non-strict：disk 根在 S3-only 合同下永远不可执行）。
     DiskRoots = [Id || {Id, R} <- maps:to_list(Roots), maps:get(driver, R, <<>>) =:= <<"disk">>],
@@ -800,7 +793,7 @@ log_registry_summary(Registry) ->
 
 -spec validate_runtime_config() -> ok.
 validate_runtime_config() ->
-    case is_strict_env(runtime_env()) of
+    case imboy_secret_policy:is_strict_env(imboy_secret_policy:runtime_env()) of
         true ->
             %% 生产环境必须配置的敏感项
             %% LT-06：jwt_key / postgre_aes_key / adm_cookie_secret 三类核心
@@ -809,11 +802,11 @@ validate_runtime_config() ->
                 ok -> ok;
                 {error, Reason} -> erlang:error(Reason)
             end,
-            ok = ensure_required_secret(solidified_key),
-            ok = ensure_required_secret(solidified_key_iv),
-            ok = ensure_required_secret(password_salt),
-            ok = ensure_required_file(login_rsa_pub_key_file),
-            ok = ensure_required_file(login_rsa_priv_key_file),
+            ok = imboy_secret_policy:ensure_required_secret(solidified_key),
+            ok = imboy_secret_policy:ensure_required_secret(solidified_key_iv),
+            ok = imboy_secret_policy:ensure_required_secret(password_salt),
+            ok = imboy_secret_policy:ensure_required_file(login_rsa_pub_key_file),
+            ok = imboy_secret_policy:ensure_required_file(login_rsa_priv_key_file),
             %% API 签名验证开关在生产环境必须显式开启
             ok = ensure_api_auth_switch_on(),
             %% 若启用了推送通知，则极光凭据不可为空
@@ -821,7 +814,7 @@ validate_runtime_config() ->
             %% 若启用了短信，则平台凭据不可为空
             ok = ensure_sms_if_enabled(),
             %% 验证数据库密码不是默认值（pg_conf + super_account 同步检查）
-            ok = ensure_pg_password_not_default(),
+            ok = imboy_secret_policy:ensure_pg_password_not_default(),
             ok = ensure_super_account_password_not_default(),
             %% 外部支付网关未启用时，整段网关校验不适用 —— 端点已在 handler
             %% 层返回 ?ERR_FEATURE_DISABLED，不存在"零验签通道"可言。
@@ -855,8 +848,8 @@ ensure_plugin_signature_config() ->
 ensure_jpush_if_push_enabled() ->
     case config_ds:env([push, enabled], false) of
         true ->
-            ok = ensure_required_secret(jpush_app_key),
-            ok = ensure_required_secret(jpush_master_secret),
+            ok = imboy_secret_policy:ensure_required_secret(jpush_app_key),
+            ok = imboy_secret_policy:ensure_required_secret(jpush_master_secret),
             ok;
         _ ->
             ok
@@ -874,14 +867,14 @@ ensure_sms_if_enabled() ->
     end.
 
 ensure_sms_platform_credentials(<<"yjsms">>) ->
-    ok = ensure_required_secret(yjsms_account),
-    ok = ensure_required_secret(yjsms_secret),
-    ok = ensure_required_secret(yjsms_url);
+    ok = imboy_secret_policy:ensure_required_secret(yjsms_account),
+    ok = imboy_secret_policy:ensure_required_secret(yjsms_secret),
+    ok = imboy_secret_policy:ensure_required_secret(yjsms_url);
 ensure_sms_platform_credentials(<<"jsms">>) ->
-    ok = ensure_required_secret(jpush_app_key),
-    ok = ensure_required_secret(jpush_master_secret),
-    ok = ensure_required_secret(jsms_temp_id),
-    ok = ensure_required_secret(jsms_sign_id);
+    ok = imboy_secret_policy:ensure_required_secret(jpush_app_key),
+    ok = imboy_secret_policy:ensure_required_secret(jpush_master_secret),
+    ok = imboy_secret_policy:ensure_required_secret(jsms_temp_id),
+    ok = imboy_secret_policy:ensure_required_secret(jsms_sign_id);
 ensure_sms_platform_credentials(_) ->
     %% 未知平台或留空：sms.switch=on 的前提下视为配置错误
     erlang:error({missing_required_config, {sms, platform}}).
@@ -1008,314 +1001,3 @@ ensure_api_auth_switch_on() ->
                     "export IMBOY_API_AUTH_SWITCH=on"}
             )
     end.
-
-%% @doc 确保 solidified_key / solidified_key_iv 已就绪
-%% 生产环境：validate_runtime_config 已 fail-fast，此处无需处理。
-%% 非生产环境：未配置则基于节点名哈希派生稳定 dev key（重启不变，节点间不同）。
--spec ensure_solidified_keys() -> ok.
-ensure_solidified_keys() ->
-    case normalize_secret(config_ds:env(solidified_key, <<>>)) of
-        <<>> ->
-            Seed = erlang:phash2(node()),
-            DevKey = base64:encode(crypto:hash(sha256, integer_to_binary(Seed))),
-            DevIV = binary:part(DevKey, 0, 16),
-            ok = application:set_env(imboy, solidified_key, DevKey),
-            ok = application:set_env(imboy, solidified_key_iv, DevIV),
-            logger:warning(
-                "[imboy] solidified_key not set — generated node-local dev key. "
-                "MUST set IMBOY_SOLIDIFIED_KEY in production."
-            ),
-            ok;
-        _ ->
-            %% key 已配置；若 iv 单独缺失也补全
-            case normalize_secret(config_ds:env(solidified_key_iv, <<>>)) of
-                <<>> ->
-                    Seed = erlang:phash2(node()),
-                    DevKey = base64:encode(crypto:hash(sha256, integer_to_binary(Seed))),
-                    DevIV = binary:part(DevKey, 0, 16),
-                    ok = application:set_env(imboy, solidified_key_iv, DevIV),
-                    logger:warning("[imboy] solidified_key_iv not set — using derived dev iv."),
-                    ok;
-                _ ->
-                    ok
-            end
-    end.
-
-%% @doc 确保 jwt_key 已就绪
-%% 生产环境：validate_runtime_config 已 fail-fast，此处无需处理。
-%% 非生产环境：未配置则基于节点名哈希派生稳定 dev key（重启不变，节点间不同），
-%% 与 ensure_solidified_keys 同模式。空串占位（sys.runtime.config）也视为未配置。
--spec ensure_jwt_key() -> ok.
-ensure_jwt_key() ->
-    case normalize_secret(config_ds:env(jwt_key, <<>>)) of
-        <<>> ->
-            Seed = erlang:phash2(node()),
-            DevKey = base64:encode(crypto:hash(sha256, integer_to_binary(Seed))),
-            ok = application:set_env(imboy, jwt_key, DevKey),
-            logger:warning(
-                "[imboy] jwt_key not set — generated node-local dev key. "
-                "MUST set IMBOY_JWT_KEY in production."
-            ),
-            ok;
-        _ ->
-            ok
-    end.
-
-%% @doc 确保 password_salt 已就绪
-%% 生产环境：validate_runtime_config 已 fail-fast。非生产环境空串时派生稳定 dev salt
-%% （MD5 回退路径用；新格式 HMAC-SHA512 每条记录独立盐不受影响）。
--spec ensure_password_salt() -> ok.
-ensure_password_salt() ->
-    case normalize_secret(config_ds:env(password_salt, <<>>)) of
-        <<>> ->
-            Seed = erlang:phash2(node()),
-            DevSalt = base64:encode(crypto:hash(sha256, integer_to_binary(Seed))),
-            ok = application:set_env(imboy, password_salt, DevSalt),
-            logger:warning(
-                "[imboy] password_salt not set — generated node-local dev salt. "
-                "MUST set IMBOY_PASSWORD_SALT in production."
-            ),
-            ok;
-        _ ->
-            ok
-    end.
-
-%% @doc 确保 postgre_aes_key 已就绪
-%% 生产环境：validate_runtime_config 已 fail-fast。非生产环境空串时派生稳定
-%% dev key（精确 32 字节，满足 elib_hasher:aes_key/0 的长度校验；PG encrypt/decrypt
-%% 的 AES-256 要求 32 字节 key）。用 raw SHA256 bytes 而非 base64（后者 44 字节）。
-%% 注意：已有 aes_cbc_ 前缀的加密 config 数据用旧 key 加密，换 key 后解密会返回
-%% 默认值——非生产环境可接受（config_ds:get/2 有 Default 兜底）。
--spec ensure_postgre_aes_key() -> ok.
-ensure_postgre_aes_key() ->
-    case normalize_secret(config_ds:env(postgre_aes_key, <<>>)) of
-        <<>> ->
-            Seed = erlang:phash2(node()),
-            DevKey = crypto:hash(sha256, integer_to_binary(Seed)),
-            ok = application:set_env(imboy, postgre_aes_key, DevKey),
-            logger:warning(
-                "[imboy] postgre_aes_key not set — generated node-local dev key. "
-                "MUST set IMBOY_POSTGRE_AES_KEY in production."
-            ),
-            ok;
-        _ ->
-            ok
-    end.
-
-%% @doc 确保生产环境数据库密码不是常见弱密码
--spec ensure_pg_password_not_default() -> ok.
-ensure_pg_password_not_default() ->
-    case application:get_env(imboy, pg_conf) of
-        {ok, #{start_mfa := {_, _, [#{password := Pwd}]}}} ->
-            BlockedPasswords = ["123456", "password", "abc54321", ""],
-            case lists:member(Pwd, BlockedPasswords) of
-                true ->
-                    erlang:error(
-                        {insecure_pg_password,
-                            "Production database password is too weak or is a known default"}
-                    );
-                false ->
-                    ok
-            end;
-        _ ->
-            ok
-    end.
-
-%% @doc 确保 RSA 公私钥已就绪（PEM 二进制写入 application env）
-%% 生产环境：配置文件路径，启动时读取；validate_runtime_config 已 fail-fast
-%% 非生产环境：未配置则使用/生成 priv/dev_keys/login_rsa_{pub,priv}.pem
-%%   - 首次启动自动生成并落盘；后续启动复用，保证客户端缓存的公钥有效
-%%   - 仅 `make rel` 重建 release 时会丢失（release 目录整体重建）
-%%   - 需要跨 release 稳定：显式配置 login_rsa_*_key_file 指向 release 外路径
--spec ensure_rsa_keys() -> ok.
-ensure_rsa_keys() ->
-    PubFile = normalize_secret(config_ds:env(login_rsa_pub_key_file, "")),
-    PrivFile = normalize_secret(config_ds:env(login_rsa_priv_key_file, "")),
-    case {PubFile, PrivFile} of
-        {<<>>, _} ->
-            %% 未配置文件路径 → 走 dev_keys 持久化默认路径
-            {PubPem, PrivPem} = ensure_dev_rsa_keypair(),
-            ok = application:set_env(imboy, login_rsa_pub_key, PubPem),
-            ok = application:set_env(imboy, login_rsa_priv_key, PrivPem),
-            %% jverification 共用 login 私钥（开发环境）
-            ok = application:set_env(imboy, jverification_rsa_priv_key, PrivPem);
-        {PubF, PrivF} ->
-            {ok, PubPem} = file:read_file(binary_to_list(PubF)),
-            {ok, PrivPem} = file:read_file(binary_to_list(PrivF)),
-            ok = application:set_env(imboy, login_rsa_pub_key, PubPem),
-            ok = application:set_env(imboy, login_rsa_priv_key, PrivPem),
-            ok = application:set_env(
-                imboy, jverification_rsa_priv_key, resolve_jverification_priv_key(PrivPem)
-            )
-    end,
-    ok.
-
-%% @doc 解析极光认证（一键登录）私钥 —— 可选能力，绝不阻断启动。
-%% - 未配置（空）      → 复用 login 私钥
-%% - 已配置且可读      → 使用独立私钥
-%% - 已配置但不可读    → 告警 + 回退 login 私钥
-%% N-5：旧实现对该键做裸 `{ok,P}=file:read_file`，当配置 login_rsa_*_key_file 后
-%% 仍残留 jverification 默认路径（如 /etc/imboy/keys/login_rsa_priv.pem）时，
-%% 文件缺失即 badmatch 拖垮**整个节点**；而该私钥仅被
-%% imboy_sms:decrypt_jverification_phone/1 使用，运行期本就有 try/catch 降级，
-%% 不应在 boot 期拿到生杀权。
--spec resolve_jverification_priv_key(binary()) -> binary().
-resolve_jverification_priv_key(LoginPrivPem) ->
-    case normalize_secret(config_ds:env(jverification_rsa_priv_key_file, "")) of
-        <<>> ->
-            LoginPrivPem;
-        JvF ->
-            case file:read_file(binary_to_list(JvF)) of
-                {ok, Pem} ->
-                    Pem;
-                {error, Reason} ->
-                    logger:warning(
-                        "[imboy] jverification_rsa_priv_key_file=~ts unreadable (~p) — "
-                        "falling back to login private key. Mount the file, set "
-                        "IMBOY_JVERIFICATION_RSA_PRIV_KEY_FILE, or blank the key.",
-                        [JvF, Reason]
-                    ),
-                    LoginPrivPem
-            end
-    end.
-
-%% @doc 支付宝密钥支持文件路径形态（与 login_rsa_*_key_file 同思路）
-%% alipay_private_key/alipay_public_key 的值以 <<"/">> 开头时视为 PEM 文件路径，
-%% 启动时读取文件内容回填 application env；PEM 内联值（-----BEGIN 开头）不受影响。
-%% 业务代码（payment_alipay_gateway / payment_sign / passport_logic）始终读 env 内容，
-%% 无需感知配置形态。
--spec ensure_alipay_keys() -> ok.
-ensure_alipay_keys() ->
-    case payment_gateway:enabled() of
-        false ->
-            %% 社区版关闭外部支付网关时，默认模板中的支付证书路径不应成为
-            %% 启动依赖；相关端点已在 handler 层拒绝。
-            ok;
-        true ->
-            ok = resolve_secret_file(alipay_private_key),
-            ok = resolve_secret_file(alipay_public_key)
-    end.
-
--spec resolve_secret_file(atom()) -> ok.
-resolve_secret_file(Key) ->
-    case normalize_secret(config_ds:env(Key, <<>>)) of
-        <<"/", _/binary>> = Path ->
-            {ok, Pem} = file:read_file(binary_to_list(Path)),
-            ok = application:set_env(imboy, Key, Pem);
-        _ ->
-            ok
-    end.
-
-%% @doc dev/local 环境 RSA 密钥对持久化逻辑
-%% 优先读取 priv/dev_keys/login_rsa_{pub,priv}.pem
-%% 若缺失则生成并落盘，保证重启后客户端缓存的公钥继续可用
--spec ensure_dev_rsa_keypair() -> {binary(), binary()}.
-ensure_dev_rsa_keypair() ->
-    PrivDir = priv_dir(),
-    DevDir = filename:join(PrivDir, "dev_keys"),
-    PubPath = filename:join(DevDir, "login_rsa_pub.pem"),
-    PrivPath = filename:join(DevDir, "login_rsa_priv.pem"),
-    case {file:read_file(PubPath), file:read_file(PrivPath)} of
-        {{ok, PubPem}, {ok, PrivPem}} ->
-            %% Reject old PKCS#1 (BEGIN RSA PUBLIC KEY) keys — Web Crypto API needs PKCS#8.
-            case binary:match(PubPem, <<"-----BEGIN PUBLIC KEY-----">>) of
-                nomatch ->
-                    logger:warning(
-                        "[imboy] dev_keys: old PKCS#1 public key detected, regenerating."
-                    ),
-                    regen_dev_rsa_keypair(DevDir, PubPath, PrivPath);
-                _ ->
-                    {PubPem, PrivPem}
-            end;
-        _ ->
-            regen_dev_rsa_keypair(DevDir, PubPath, PrivPath)
-    end.
-
--spec regen_dev_rsa_keypair(string(), string(), string()) -> {binary(), binary()}.
-regen_dev_rsa_keypair(DevDir, PubPath, PrivPath) ->
-    ok = filelib:ensure_dir(filename:join(DevDir, ".keep")),
-    {PubPem, PrivPem} = generate_rsa_keypair(),
-    ok = file:write_file(PubPath, PubPem),
-    ok = file:write_file(PrivPath, PrivPem),
-    logger:warning(
-        "[imboy] login_rsa_*_key_file not configured — "
-        "generated stable dev RSA-2048 keypair (SubjectPublicKeyInfo) at ~ts. "
-        "Set IMBOY_LOGIN_RSA_PUB_KEY_FILE / IMBOY_LOGIN_RSA_PRIV_KEY_FILE "
-        "in production (fail-fast rejects blank values).",
-        [DevDir]
-    ),
-    {PubPem, PrivPem}.
-
-%% @doc 生成 RSA-2048 密钥对，返回 {PubPem, PrivPem}
--spec generate_rsa_keypair() -> {binary(), binary()}.
-generate_rsa_keypair() ->
-    PrivKey = public_key:generate_key({rsa, 2048, 65537}),
-    #'RSAPrivateKey'{modulus = Mod, publicExponent = Exp} = PrivKey,
-    PubKey = #'RSAPublicKey'{modulus = Mod, publicExponent = Exp},
-    PrivPem = public_key:pem_encode([public_key:pem_entry_encode('RSAPrivateKey', PrivKey)]),
-    %% Use SubjectPublicKeyInfo (BEGIN PUBLIC KEY) for Web Crypto API 'spki' format compatibility.
-    %% PKCS#1 (BEGIN RSA PUBLIC KEY) is NOT accepted by subtle.importKey('spki', ...).
-    PubPem = public_key:pem_encode([public_key:pem_entry_encode('SubjectPublicKeyInfo', PubKey)]),
-    {PubPem, PrivPem}.
-
-%% @doc 生产环境：确保指定的文件路径配置项非空
--spec ensure_required_file(atom()) -> ok.
-ensure_required_file(Key) ->
-    case normalize_secret(config_ds:env(Key, "")) of
-        <<>> ->
-            erlang:error({missing_required_config, Key});
-        _ ->
-            ok
-    end.
-
--spec ensure_required_secret(atom()) -> ok.
-ensure_required_secret(Key) ->
-    case normalize_secret(config_ds:env(Key, <<>>)) of
-        <<>> ->
-            erlang:error({missing_required_config, Key});
-        _ ->
-            ok
-    end.
-
--spec runtime_env() -> binary().
-runtime_env() ->
-    %% 薄封装到 imboy_env:current/0，保留旧名以避免外部调用方破坏
-    imboy_env:current().
-
--spec is_strict_env(binary()) -> boolean().
-%% 默认严格：仅显式的 dev/local/test 宽松；空或未知 env 一律按生产严格对待，
-%% 与 current/0 的文档约定一致，避免漏设环境标识时静默跳过 fail-fast 校验。
-is_strict_env(Env) ->
-    not lists:member(Env, [<<"dev">>, <<"local">>, <<"test">>]).
-
--spec normalize_secret(term()) -> binary().
-normalize_secret(undefined) ->
-    <<>>;
-normalize_secret(false) ->
-    <<>>;
-normalize_secret(Value) when is_binary(Value) ->
-    Value;
-normalize_secret(Value) when is_list(Value) ->
-    %% sys.config 中的密钥按 UTF-8 字符串配置；非法 chardata 走 latin1 字节兜底
-    %% （与 ec_cnv:to_binary 同语义，坏配置在 iolist_to_binary 处 fail-fast）
-    case unicode:characters_to_binary(Value) of
-        Bin when is_binary(Bin) -> Bin;
-        {error, _, _} -> erlang:iolist_to_binary(Value);
-        {incomplete, _, _} -> erlang:iolist_to_binary(Value)
-    end;
-normalize_secret(Value) when is_atom(Value) ->
-    atom_to_binary(Value, utf8);
-normalize_secret(Value) ->
-    ec_cnv:to_binary(Value).
-
--spec ensure_tool_path() -> ok.
-ensure_tool_path() ->
-    case os:type() of
-        {unix, darwin} ->
-            CurrentPath = os:getenv("PATH", ""),
-            NewPath = "/opt/homebrew/bin:/usr/local/bin:" ++ CurrentPath,
-            os:putenv("PATH", NewPath);
-        _ ->
-            ok
-    end,
-    ok.

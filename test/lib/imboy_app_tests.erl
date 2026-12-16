@@ -166,7 +166,7 @@ rsa_cases(#{jv := Jv}) ->
     [
         {"jv 留空 → 复用 login 私钥", fun() ->
             ok = application:set_env(imboy, jverification_rsa_priv_key_file, ""),
-            ?assertEqual(ok, imboy_app:ensure_rsa_keys()),
+            ?assertEqual(ok, imboy_secret_policy:ensure_rsa_keys()),
             ?assertEqual(
                 {ok, <<"PRIVPEM">>},
                 application:get_env(imboy, jverification_rsa_priv_key)
@@ -174,7 +174,7 @@ rsa_cases(#{jv := Jv}) ->
         end},
         {"jv 已配置且可读 → 使用独立私钥", fun() ->
             ok = application:set_env(imboy, jverification_rsa_priv_key_file, Jv),
-            ?assertEqual(ok, imboy_app:ensure_rsa_keys()),
+            ?assertEqual(ok, imboy_secret_policy:ensure_rsa_keys()),
             ?assertEqual(
                 {ok, <<"JVPEM">>},
                 application:get_env(imboy, jverification_rsa_priv_key)
@@ -186,7 +186,7 @@ rsa_cases(#{jv := Jv}) ->
                 jverification_rsa_priv_key_file,
                 "/tmp/imboy_definitely_missing_jv_priv.pem"
             ),
-            ?assertEqual(ok, imboy_app:ensure_rsa_keys()),
+            ?assertEqual(ok, imboy_secret_policy:ensure_rsa_keys()),
             ?assertEqual(
                 {ok, <<"PRIVPEM">>},
                 application:get_env(imboy, jverification_rsa_priv_key)

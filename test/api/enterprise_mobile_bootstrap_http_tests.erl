@@ -254,7 +254,7 @@ configure(#{conn := C}) ->
     %% 本链不起 imboy app：RSA 公私钥 env 无人生效（app 启动时由
     %% ensure_rsa_keys/0 set_env），此处显式准备——纯 env/文件操作，
     %% 幂等且不依赖 app 运行，dev keypair 落 priv/dev_keys 复用。
-    ok = imboy_app:ensure_rsa_keys(),
+    ok = imboy_secret_policy:ensure_rsa_keys(),
     ok = app_version_ds:set_sign_key(
         <<"android">>, <<"1">>, <<"synthetic.enterprise.mobile">>, ?KEY
     ),
