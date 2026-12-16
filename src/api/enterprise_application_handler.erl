@@ -1,6 +1,9 @@
 -module(enterprise_application_handler).
 
--moduledoc "企业 Application 自检端点壳（EPGZ-08 W4 INT-01）—— 路由经 Router lease 登记。".
+-moduledoc "INT-01 自检端点壳（EPGZ-08 W4；R04 重锚 IMBOY_Internal_API_ROOT）——\n"
+"R01 冻结契约：internal 面 ibs_-only，本端点业务目标 = 调用系统自检\n"
+"（integration system 元数据 + 绑定组织 + 认证方式）。路径保持冻结\n"
+"（GET /api/internal/v1/application），响应不再携带 application 凭证面。".
 
 -behaviour(cowboy_rest).
 
@@ -32,18 +35,16 @@ init(Req0, State0) ->
 self_info(<<"GET">>, Req0, State) ->
     Ctx = maps:get(enterprise_internal, State, #{}),
     OrgId = maps:get(organization_id, Ctx, undefined),
-    AppId = maps:get(application_id, Ctx, undefined),
-    case {is_integer(OrgId) orelse OrgId =:= null, is_integer(AppId)} of
+    SystemId = maps:get(integration_system_id, Ctx, undefined),
+    case {is_integer(OrgId) orelse OrgId =:= undefined, is_integer(SystemId)} of
         {true, true} ->
-            case
-                enterprise_internal_ops:application_status(
-                    maps:get(application_organization_id, Ctx, OrgId), AppId
-                )
-            of
-                {ok, Status} ->
-                    reply_json(Req0, 200, self_payload(Status, Ctx));
+            case enterprise_integration_ops:system_status(SystemId) of
+                {ok, System} ->
+                    reply_json(Req0, 200, self_payload(System, Ctx));
                 {error, Reason} ->
-                    ?ERROR_LOG("enterprise_application_handler status error: ~p~n", [Reason]),
+                    ?ERROR_LOG("enterprise_application_handler system_status error: ~p~n", [
+                        Reason
+                    ]),
                     enterprise_internal_error:reply(Req0, <<"internal_error">>)
             end;
         _ ->
@@ -53,18 +54,16 @@ self_info(<<"GET">>, Req0, State) ->
 self_info(_, Req0, _State) ->
     cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
 
-%% @doc 自检载荷：application 元数据 + 认证方式 + 凭证清单。
+%% @doc 自检载荷：integration system 元数据 + 绑定组织 + 认证方式。
+%% 密钥元数据不出自检面（GI-05 属 /api/adm 治理面）。
 -spec self_payload(map(), map()) -> map().
-self_payload(Status, Ctx) ->
-    App = maps:get(application, Status, #{}),
+self_payload(System, Ctx) ->
     #{
-        <<"organization_id">> => maps:get(organization_id, Ctx),
-        <<"application_id">> => maps:get(application_id, Ctx),
+        <<"integration_system_id">> => maps:get(source_id, Ctx, null),
+        <<"organization_id">> => maps:get(organization_id, Ctx, null),
         <<"credential_id">> => maps:get(credential_id, Ctx, null),
-        <<"application_key">> => maps:get(application_key, Ctx, null),
         <<"authentication">> => <<"hmac">>,
-        <<"application">> => atom_map_to_bin(App),
-        <<"credentials">> => [atom_map_to_bin(C) || C <- maps:get(credentials, Status, [])]
+        <<"integration_system">> => atom_map_to_bin(System)
     }.
 
 %% @doc ops 返回 atom 键 map（repo 行），internal 面响应统一 binary 键 JSON。

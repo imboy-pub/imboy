@@ -48,7 +48,9 @@ routes() ->
             path => <<"/api/internal/v1/oa/login/tickets">>,
             rate_bucket => internal_sso,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-01">>,
@@ -56,7 +58,9 @@ routes() ->
             path => <<"/api/internal/v1/application">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% BE10 GI-31（INT01-FROZEN）：SSO 登录
         %% ticket 签发——单次工件自幂等（INT-44 同款 not_required）；
@@ -69,7 +73,7 @@ routes() ->
             rate_bucket => internal_sso,
             idempotency => not_required,
             sender_mode => none,
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-02">>,
@@ -80,7 +84,7 @@ routes() ->
             sender_mode => none,
             %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
             %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-03">>,
@@ -91,7 +95,7 @@ routes() ->
             sender_mode => none,
             %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
             %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-04">>,
@@ -102,7 +106,7 @@ routes() ->
             sender_mode => none,
             %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转——logic 层 ibs_ 已可用
             %% （BE05SBX a04 实证；org 走 SD-01 绑定解析）；E2E01/02 主链依赖。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-05">>,
@@ -112,7 +116,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-06">>,
@@ -122,7 +126,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-07">>,
@@ -130,7 +134,9 @@ routes() ->
             path => <<"/api/internal/v1/files/presign">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-08">>,
@@ -138,7 +144,9 @@ routes() ->
             path => <<"/api/internal/v1/files/confirm">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-09">>,
@@ -152,7 +160,7 @@ routes() ->
             %% 先例 INT-43/45-49（routes :421-475）。system 态进一步由 logic
             %% system_sender 的 system_source_required 收口（App 凭证可用
             %% application/human 态，system 态 fail-closed）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-10">>,
@@ -162,7 +170,7 @@ routes() ->
             idempotency => required,
             sender_mode => application_human,
             %% BE08：同 INT-09 双域翻转（F-1）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-11">>,
@@ -170,7 +178,9 @@ routes() ->
             path => <<"/api/internal/v1/friend-requests">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => human
+            sender_mode => human,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-12">>,
@@ -178,7 +188,9 @@ routes() ->
             path => <<"/api/internal/v1/webhook">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-13">>,
@@ -186,7 +198,9 @@ routes() ->
             path => <<"/api/internal/v1/webhook/deliveries/{delivery_id}/replay">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-14">>,
@@ -194,7 +208,9 @@ routes() ->
             path => <<"/api/internal/v1/oa/sso/exchange">>,
             rate_bucket => internal_sso,
             idempotency => single_use_code,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% ---- FULL-02 新增（A0 接线）。grant 边界规格见
         %%      enterprise_internal_boundary:spec/1，两侧必须逐条一致
@@ -210,7 +226,7 @@ routes() ->
             sender_mode => none,
             %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
             %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-16 映射 cursor directory（受限分页；无全量导出形态）
         #{
@@ -222,7 +238,7 @@ routes() ->
             sender_mode => none,
             %% BE05（FP-05-4 对照表）：ibs_ 域可绑定/解析/撤销/目录——
             %% 双域翻转（BE08 INT-09/10/50 同款；无 domain 则认证层即拒）。
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-17 成员 cursor directory（受限分页）
         #{
@@ -231,7 +247,9 @@ routes() ->
             path => <<"/api/internal/v1/directory/users">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-18 群详情（GET 读操作，rate internal_read）
         #{
@@ -244,7 +262,7 @@ routes() ->
             %% T06（ENTERPRISE_48H-RUN1）：双域翻转（INT-04 同款依据）；
             %% ibs_ 读权由 enterprise_group_logic 来源读断言收紧（creator|
             %% manage active 现查，无权 404 同不存在）。
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-19 群更新
         #{
@@ -253,7 +271,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-20 成员角色
         #{
@@ -264,7 +284,7 @@ routes() ->
             idempotency => required,
             sender_mode => none,
             %% BE15-c1（INT01-FROZEN ④ b6）：双域翻转（INT-04 同款依据）。
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-21 群归档（DELETE = 归档语义）
         #{
@@ -273,7 +293,9 @@ routes() ->
             path => <<"/api/internal/v1/groups/{group_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-22 附件留存/hold/purge 治理
         #{
@@ -282,7 +304,9 @@ routes() ->
             path => <<"/api/internal/v1/files/governance">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% ---- FULL-03 新增（A0 接线）----
         %% INT-23 投递列表 + 健康度摘要（只读；无 payload——信封键集封闭）
@@ -292,7 +316,9 @@ routes() ->
             path => <<"/api/internal/v1/webhook/deliveries">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% ---- V2.1 新增资源只读面（plan §6.1 冻结 INT-24..31；A1 只登记
         %%      注册条目，handler 模块（enterprise_workspace_handler /
@@ -312,7 +338,7 @@ routes() ->
             rate_bucket => internal_read,
             idempotency => not_required,
             sender_mode => none,
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-25 Workspace 详情（path W 边界；T02 双域翻转，依据同 INT-24）
         #{
@@ -322,7 +348,7 @@ routes() ->
             rate_bucket => internal_read,
             idempotency => not_required,
             sender_mode => none,
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-26 企业群列表（只读 keyset；App=origin app 归属，ibs_=来源授权行集）
         #{
@@ -335,7 +361,7 @@ routes() ->
             %% T06（ENTERPRISE_48H-RUN1）：双域翻转；ibs_ 行集 =
             %% enterprise_group_source_grant creator|manage active 现查
             %%（page_by_source_tx；无归属自然空集）。
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-27 群成员列表（只读 keyset；group W 边界）
         #{
@@ -347,7 +373,7 @@ routes() ->
             sender_mode => none,
             %% T06（ENTERPRISE_48H-RUN1）：双域翻转；ibs_ 读权断言同 INT-18
             %%（creator|manage active 现查，无权 404 同不存在）。
-            domain => application_and_integration
+            domain => integration_system
         },
         %% INT-28 企业项目列表（只读 keyset；W 过滤必填）
         #{
@@ -356,7 +382,9 @@ routes() ->
             path => <<"/api/internal/v1/projects">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-29 项目详情（project W 边界）
         #{
@@ -365,7 +393,9 @@ routes() ->
             path => <<"/api/internal/v1/projects/{project_id}">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-30 工作区频道列表（只读 keyset；scope=workspace AND status=1，W 必填）
         #{
@@ -374,7 +404,9 @@ routes() ->
             path => <<"/api/internal/v1/channels">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-31 频道详情（channel W 边界；status=1 only）
         #{
@@ -383,7 +415,9 @@ routes() ->
             path => <<"/api/internal/v1/channels/{channel_id}">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         %% INT-32 测试投递（v1.1.1 追加）：合成 webhook.ping 事件出站，
         %% 验证集成方回调链路。与 INT-12/13/23 同为 application 自属面。
@@ -393,7 +427,9 @@ routes() ->
             path => <<"/api/internal/v1/webhook/test-delivery">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-33">>,
@@ -401,7 +437,9 @@ routes() ->
             path => <<"/api/internal/v1/customer-service/seats">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-34">>,
@@ -409,7 +447,9 @@ routes() ->
             path => <<"/api/internal/v1/customer-service/seats/{business_identity_id}">>,
             rate_bucket => internal_read,
             idempotency => not_required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-35">>,
@@ -417,7 +457,9 @@ routes() ->
             path => <<"/api/internal/v1/customer-service/seats">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-36">>,
@@ -425,7 +467,9 @@ routes() ->
             path => <<"/api/internal/v1/customer-service/seats/{business_identity_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-37">>,
@@ -433,7 +477,9 @@ routes() ->
             path => <<"/api/internal/v1/workspaces">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-38">>,
@@ -441,7 +487,9 @@ routes() ->
             path => <<"/api/internal/v1/workspaces/{workspace_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-39">>,
@@ -449,7 +497,9 @@ routes() ->
             path => <<"/api/internal/v1/workspaces/{workspace_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-40">>,
@@ -457,7 +507,9 @@ routes() ->
             path => <<"/api/internal/v1/channels">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-41">>,
@@ -465,7 +517,9 @@ routes() ->
             path => <<"/api/internal/v1/channels/{channel_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-42">>,
@@ -473,11 +527,13 @@ routes() ->
             path => <<"/api/internal/v1/channels/{channel_id}">>,
             rate_bucket => internal_write,
             idempotency => required,
-            sender_mode => none
+            sender_mode => none,
+            %% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役，全表唯一凭证域。
+            domain => integration_system
         },
         #{
             id => <<"INT-43">>,
-            domain => application_and_integration,
+            domain => integration_system,
             method => <<"POST">>,
             path => <<"/api/internal/v1/directory/sync">>,
             rate_bucket => internal_write,
@@ -492,7 +548,7 @@ routes() ->
         },
         #{
             id => <<"INT-45">>,
-            domain => application_and_integration,
+            domain => integration_system,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/organizations">>,
             rate_bucket => internal_read,
@@ -501,7 +557,7 @@ routes() ->
         },
         #{
             id => <<"INT-46">>,
-            domain => application_and_integration,
+            domain => integration_system,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/departments">>,
             rate_bucket => internal_read,
@@ -510,7 +566,7 @@ routes() ->
         },
         #{
             id => <<"INT-47">>,
-            domain => application_and_integration,
+            domain => integration_system,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/persons">>,
             rate_bucket => internal_read,
@@ -519,7 +575,7 @@ routes() ->
         },
         #{
             id => <<"INT-48">>,
-            domain => application_and_integration,
+            domain => integration_system,
             method => <<"GET">>,
             path => <<"/api/internal/v1/directory/memberships">>,
             rate_bucket => internal_read,
@@ -528,7 +584,7 @@ routes() ->
         },
         #{
             id => <<"INT-49">>,
-            domain => application_and_integration,
+            domain => integration_system,
             method => <<"PATCH">>,
             path => <<"/api/internal/v1/directory/memberships">>,
             rate_bucket => internal_write,
@@ -546,7 +602,7 @@ routes() ->
             idempotency => required,
             sender_mode => application_human,
             %% BE08：同 INT-09 双域翻转（F-1）。
-            domain => application_and_integration
+            domain => integration_system
         },
         #{
             id => <<"INT-51">>,

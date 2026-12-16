@@ -26,7 +26,6 @@
 -export([
     organization_tx/2,
     workspace_tx/4,
-    resolve_organization_tx/3,
     resolve_integration_organization_tx/3,
     resolve_or_unbound_tx/3
 ]).
@@ -105,41 +104,6 @@ resolve_bound_organization_tx(Conn, Ctx, Org) ->
         Error ->
             log_db_error(#{stage => integration_organization_boundary, reason => Error}),
             Error
-    end.
-
-%% Organization is business addressing, not a tenant. A signed client may pick
-%% only the application's attribution or a live, Admin-configured source map.
-resolve_organization_tx(Conn, Ctx, undefined) ->
-    case maps:get(application_organization_id, Ctx) of
-        Org when is_integer(Org) -> {ok, Ctx#{organization_id => Org}};
-        null ->
-            case
-                elib_pg:query(
-                    Conn,
-                    <<
-                        "SELECT DISTINCT s.organization_id FROM enterprise_directory_organization_source s "
-                        "JOIN organization o ON o.id=s.organization_id AND o.status='active' "
-                        "WHERE s.application_id=$1 AND s.enabled AND s.authorization_expires_at>clock_timestamp() "
-                        "ORDER BY s.organization_id LIMIT 2"
-                    >>,
-                    [maps:get(application_id, Ctx)]
-                )
-            of
-                {ok, [#{<<"organization_id">> := Org}]} -> {ok, Ctx#{organization_id => Org}};
-                {ok, _} -> {ok, Ctx#{organization_id => null}};
-                {error, _} -> {error, security_gate_closed}
-            end
-    end;
-resolve_organization_tx(Conn, Ctx, Target) when is_binary(Target) ->
-    case elib_tsid:from_binary(Target) of
-        {ok, Org} ->
-            Bound = Ctx#{organization_id => Org},
-            case organization_tx(Conn, Bound) of
-                ok -> {ok, Bound};
-                Error -> Error
-            end;
-        error ->
-            {error, invalid_request}
     end.
 
 %% ibs_ domain resolution (BE03, SD-01/REV-SD01). The required, shape-checked

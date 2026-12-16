@@ -13,11 +13,18 @@ hmac_only_admission_test_() ->
                     R = hd(enterprise_internal_routes:routes()),
                     M = maps:get(method, R),
                     P = maps:get(path, R),
+                    %% R04：ib_int_ 域退役，decide 注入用 ibs_ 认证产物 Ctx
                     Auth = fun() ->
-                        {ok, #{authentication => hmac, application_id => 1, organization_id => 1}}
+                        {ok, #{
+                            authentication => hmac,
+                            source_kind => integration_system,
+                            source_id => 1,
+                            credential_id => 1,
+                            organization_id => 1
+                        }}
                     end,
                     H = intbe02_http_support:signed_headers(
-                        <<"ib_int_1.synthetic-secret">>, M, P, <<>>, #{}, sha256
+                        <<"ibs_1.synthetic-secret">>, M, P, <<>>, #{}, sha256
                     ),
                     ?assertMatch({ok, _}, enterprise_internal_auth:decide(M, P, H, Auth)),
                     ?assertEqual(
@@ -29,7 +36,7 @@ hmac_only_admission_test_() ->
                         enterprise_internal_auth:decide(
                             M,
                             P,
-                            #{<<"authorization">> => <<"Bearer ib_int_1.synthetic-secret">>},
+                            #{<<"authorization">> => <<"Bearer ibs_1.synthetic-secret">>},
                             Auth
                         )
                     ),
@@ -54,7 +61,7 @@ hmac_only_admission_test_() ->
                 end),
                 ?_test(begin
                     H = intbe02_http_support:signed_headers(
-                        <<"ib_int_1.synthetic-secret">>,
+                        <<"ibs_1.synthetic-secret">>,
                         <<"POST">>,
                         <<"/api/internal/v1/groups">>,
                         <<>>,
@@ -62,7 +69,13 @@ hmac_only_admission_test_() ->
                         sha256
                     ),
                     Auth = fun() ->
-                        {ok, #{authentication => hmac, application_id => 1, organization_id => 1}}
+                        {ok, #{
+                            authentication => hmac,
+                            source_kind => integration_system,
+                            source_id => 1,
+                            credential_id => 1,
+                            organization_id => 1
+                        }}
                     end,
                     ?assertEqual(
                         {error, invalid_request},

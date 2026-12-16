@@ -148,41 +148,22 @@ with_direct_wal_authority_tx(_, _, _, _) ->
 
 signed_authority_tx(Conn, Method, Path, Query, Body, Signed) ->
     case maps:get(credential_domain, Signed, application) of
-        application ->
-            authenticate_application_tx(Conn, Method, Path, Query, Body, Signed);
         integration_system ->
             authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed);
-        _UnknownDomain ->
+        _LegacyOrUnknownDomain ->
+            %% R04（IMBOY_Internal_API_ROOT；R01 冻结契约 §3.3）：ib_int_ 无兼容、
+            %% 无回退——internal 面唯一凭证域 = 新签发 ibs_ 系统密钥。
+            %% 旧应用凭证在此 fail-closed（invalid_credential，无 oracle），
+            %% 应用凭证生命周期仍由 /api/adm 治理面管理（R10/R11 负责清退）。
             {error, invalid_credential}
     end.
 
-%% App (ib_int_) domain — the historical chain, verbatim.
-authenticate_application_tx(Conn, Method, Path, Query, Body, Signed) ->
-    case enterprise_application_credential_repo:find_by_prefix_tx(Conn, maps:get(prefix, Signed)) of
-        {ok, Row} ->
-            case enterprise_application_credential_repo:signing_secret(Row) of
-                {ok, Secret} ->
-                    case
-                        enterprise_internal_signature:verify(
-                            Secret, Method, Path, Query, Body, Signed
-                        )
-                    of
-                        true ->
-                            case signed_status_tx(Conn, Row, Signed) of
-                                {ok, Ctx} -> {ok, Ctx, Secret, maps:get(<<"expires_at">>, Row)};
-                                Error -> Error
-                            end;
-                        false ->
-                            {error, invalid_credential}
-                    end;
-                {error, _} ->
-                    {error, invalid_credential}
-            end;
-        {error, not_found} ->
-            {error, invalid_credential};
-        {error, _} ->
-            {error, security_gate_closed}
-    end.
+%% App (ib_int_) domain accept path REMOVED at R04 (IMBOY_Internal_API_ROOT;
+%% R01 frozen contract §3.3): the application-credential chain (credential
+%% lookup, AEAD verify, app org fallback) no longer exists on the internal
+%% surface. ib_int_ requests fail closed in signed_authority_tx with
+%% invalid_credential before any table lookup. Admin-side application
+%% credential lifecycle remains on /api/adm until R10/R11 retire it.
 
 %% Integration system (ibs_) domain — parallel growth (ADR-01/ADR-10): same
 %% HMAC algorithm, its own credential table (enterprise_integration_access_key,
@@ -250,15 +231,6 @@ authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed) ->
             {error, invalid_credential};
         {error, _} ->
             {error, security_gate_closed}
-    end.
-
-signed_status_tx(Conn, Row, Signed) ->
-    case check_credential_status(Conn, Row, fun check_application/2) of
-        {ok, Ctx} ->
-            Target = maps:get(<<"x-imboy-organization">>, maps:get(headers, Signed), undefined),
-            enterprise_internal_access_repo:resolve_organization_tx(Conn, Ctx, Target);
-        Error ->
-            Error
     end.
 
 %% ibs_ domain status chain (BE03): reuses the domain-neutral credential
@@ -395,10 +367,10 @@ touch_last_used(Conn, #{source_kind := integration_system} = Ctx) ->
     enterprise_integration_access_key_repo:touch_last_used_tx(
         Conn, maps:get(credential_id, Ctx)
     );
-touch_last_used(Conn, Ctx) ->
-    enterprise_application_credential_repo:touch_last_used_tx(
-        Conn, maps:get(credential_id, Ctx)
-    ).
+%% R04：internal 面 ibs_-only 后不再有 App 域凭证行可触；此处仅剩
+%% 认证产物 Ctx（恒 integration_system）——其他形态 fail-closed。
+touch_last_used(_Conn, _Ctx) ->
+    {error, invalid_credential}.
 
 %% @doc 中间件编排决策（认证链之上的路由/限流/幂等键编排）。
 %% AuthFun/0 返回认证链结果（{ok, Ctx} | {error, StableCode}）——运行时
@@ -466,10 +438,13 @@ chain(Route, Headers, AuthFun) ->
 %% source_kind is a server-side authentication product — request-controlled
 %% fields can never influence this gate.
 route_domain_allows(Route, Ctx) ->
-    SourceKind = maps:get(source_kind, Ctx, application),
-    case maps:get(domain, Route, application) of
-        application_and_integration ->
-            SourceKind =:= application orelse SourceKind =:= integration_system;
+    %% R04：internal 面 ibs_-only——Ctx 只能来自 ibs_ 认证链
+    %% （source_kind 恒 integration_system；此值是服务端认证产物，
+    %% 请求可控字段进不了键空间）。路由表 62 条已全表显式
+    %% domain => integration_system；缺省值收敛为唯一域（新路由漏声明
+    %% 不再形成 application 假域）。
+    SourceKind = maps:get(source_kind, Ctx, integration_system),
+    case maps:get(domain, Route, integration_system) of
         Domain ->
             Domain =:= SourceKind
     end.
@@ -513,42 +488,10 @@ rate_limited(RetryAfterMs) ->
 %% 在业务事务中通过可信目录源解析组织，初次 App 建企时组织尚不存在。
 %% 第三方系统仅在路由声明 org_policy=none 时使用单维限流。
 -spec rate_key(map(), atom(), map()) -> {ok, term()} | {error, atom()}.
+%% R04：internal 面 ibs_-only——限流桶键恒走 integration 维
+%% （(来源身份, org) 双维；org-less/bootstrap 路由单维）。
 rate_key(Route, Bucket, Ctx) ->
-    case maps:get(source_kind, Ctx, application) of
-        application -> application_rate_key(Route, Bucket, Ctx);
-        integration_system -> integration_rate_key(Route, Bucket, Ctx)
-    end.
-
-application_rate_key(Route, Bucket, Ctx) ->
-    case {maps:get(application_id, Ctx, null), maps:find(organization_id, Ctx)} of
-        {AppId, {ok, OrgId}} when is_integer(AppId), AppId > 0, is_integer(OrgId), OrgId > 0 ->
-            {ok,
-                {Bucket,
-                    <<"application:", (tsid_bin(AppId))/binary, ":", (tsid_bin(OrgId))/binary>>}};
-        {AppId, {ok, null}} when is_integer(AppId), AppId > 0 ->
-            case maps:get(id, Route, undefined) of
-                Id when
-                    Id =:= <<"INT-01">>;
-                    Id =:= <<"INT-14">>;
-                    Id =:= <<"INT-23">>;
-                    Id =:= <<"INT-44">>;
-                    Id =:= <<"INT-43">>;
-                    Id =:= <<"INT-45">>;
-                    Id =:= <<"INT-46">>;
-                    Id =:= <<"INT-47">>;
-                    Id =:= <<"INT-48">>;
-                    Id =:= <<"INT-49">>
-                ->
-                    {ok, {Bucket, <<"application:", (tsid_bin(AppId))/binary>>}};
-                <<"INT-24">> ->
-                    %% The workspace list requires a resolved organization.
-                    {error, organization_boundary_violation};
-                _ ->
-                    {error, security_gate_closed}
-            end;
-        _ ->
-            {error, security_gate_closed}
-    end.
+    integration_rate_key(Route, Bucket, Ctx).
 
 integration_rate_key(Route, Bucket, Ctx) ->
     SysId = maps:get(source_id, Ctx, null),
@@ -609,8 +552,8 @@ finalize_ctx(Route, Ctx) ->
 %%%===================================================================
 
 %% Credential status/expiry gates are domain-neutral (BE03 surgery §A4): the
-%% next hop after expiry is the domain-specific system gate, threaded as a
-%% continuation so the App branch keeps its exact historical behaviour.
+%% next hop after expiry is the system gate (R04 后唯一分支)，threaded as a
+%% continuation。
 -spec check_credential_status(any(), map(), fun((any(), map()) -> {ok, map()} | {error, atom()})) ->
     {ok, map()} | {error, atom()}.
 check_credential_status(Conn, Row, NextHop) ->
@@ -646,48 +589,6 @@ check_credential_expiry(Conn, Row, NextHop) ->
         _NoExpiry ->
             NextHop(Conn, Row)
     end.
-
--spec check_application(any(), map()) -> {ok, map()} | {error, atom()}.
-check_application(Conn, Row) ->
-    AppId = maps:get(<<"application_id">>, Row),
-    case enterprise_application_repo:find_by_id_tx(Conn, AppId) of
-        {ok, #{<<"status">> := <<"active">>} = App} ->
-            finalize_auth(Conn, Row, App);
-        {ok, _DisabledApp} ->
-            log_reject(application_disabled, application_disabled),
-            {error, application_disabled};
-        {error, not_found} ->
-            %% AppId FK 保证存在；缺失即异常态：fail-closed，不给 oracle
-            log_reject(application_missing, invalid_credential),
-            {error, invalid_credential};
-        {error, Reason} ->
-            ?ERROR_LOG([
-                enterprise_internal_auth_db_error, #{stage => application_lookup, reason => Reason}
-            ]),
-            {error, invalid_credential}
-    end.
-
--spec finalize_auth(any(), map(), map()) -> {ok, map()} | {error, atom()}.
-finalize_auth(_Conn, Row, App) ->
-    CredId = maps:get(<<"id">>, Row),
-    OrgId = maps:get(<<"organization_id">>, App),
-    AppId = maps:get(<<"application_id">>, Row),
-    %% BE03: the seven historical App keys stay verbatim (ADR-10 App-path
-    %% zero-change contract); source_kind/source_id are appended additions
-    %% (source_id == application_id), consumed by the BE12 source-scoped
-    %% rate/idempotency/audit layers. Old consumers that never read them are
-    %% unaffected.
-    {ok, #{
-        authentication => hmac,
-        organization_id => OrgId,
-        application_organization_id => OrgId,
-        application_id => AppId,
-        credential_id => CredId,
-        application_key => maps:get(<<"application_key">>, App, undefined),
-        principal_user_id => maps:get(<<"principal_user_id">>, App, null),
-        source_kind => application,
-        source_id => AppId
-    }}.
 
 %% ibs_ domain system gate (surgery §A5): the hosting integration system must
 %% be active; anything else fails closed without an oracle (unknown system

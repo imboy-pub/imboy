@@ -50,9 +50,6 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
         ok = meck:expect(IntegrationStatus, find_by_id_tx, fun(conn, 61) ->
             {ok, #{<<"status">> => <<"active">>}}
         end),
-        ok = meck:expect(Access, resolve_organization_tx, fun(conn, Ctx, <<"org">>) ->
-            {ok, Ctx#{organization_id := 92}}
-        end),
         ok = meck:expect(Access, resolve_integration_organization_tx, fun(conn, Ctx, <<"org">>) ->
             {ok, Ctx#{organization_id => 92}}
         end),
@@ -69,29 +66,21 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
         Path = <<"/api/internal/v1/messages/direct">>,
         App = signed(<<"ib_int_101">>, Path, Secret),
         Integration = signed(<<"ibs_201">>, Path, Secret),
-        Use = fun(#{source_kind := Domain} = Ctx, Value, Exp) ->
-            ?assertEqual(accepted, get({nonce, Domain, <<"qa_signed_nonce_both_domains">>})),
+        %% R04（IMBOY_Internal_API_ROOT）：App（ib_int_）腿在认证分发处
+        %% fail-closed，可信回调不得运行；Journal wire 的跨域隔离性质仍在
+        %% ibs_ 腿内以 App wire 为"他域"样本验证（机器级性质，非认证面）。
+        Use = fun(#{source_kind := integration_system} = Ctx, Value, Exp) ->
+            ?assertEqual(
+                accepted, get({nonce, integration_system, <<"qa_signed_nonce_both_domains">>})
+            ),
             ?assertEqual(Secret, Value),
             ?assertEqual(Expiry, Exp),
-            Wire =
-                case Domain of
-                    application -> App;
-                    integration_system -> Integration
-                end,
-            Other =
-                case Domain of
-                    application -> Integration;
-                    integration_system -> App
-                end,
+            Wire = Integration,
+            Other = App,
             NowMs = erlang:system_time(millisecond),
             ExpiresMs = min(NowMs + 3600000, elib_dt:rfc3339_to(Exp, millisecond)),
-            {BoundCtx, OrgFence} =
-                case Domain of
-                    application ->
-                        {Ctx#{organization_binding => {18, 0}}, {18, 0}};
-                    integration_system ->
-                        {Ctx#{organization_binding => {8, ExpiresMs}}, {8, ExpiresMs}}
-                end,
+            BoundCtx = Ctx#{organization_binding => {8, ExpiresMs}},
+            OrgFence = {8, ExpiresMs},
             {ok, Cipher} = msg_journal_enterprise_credential:seal_wire(
                 Wire, BoundCtx#{organization_revision => 17}, Value, ExpiresMs, NowMs, 99, 5, 7
             ),
@@ -115,10 +104,12 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
             ),
             {ok, Ctx}
         end,
-        ?assertMatch(
-            {ok, #{source_kind := application, organization_id := 92}},
+        MustNotRun = fun(_, _, _) -> error(callback_after_rejection) end,
+        %% R04：ib_int_ 凭证（即使真实存在且 active）→ invalid_credential
+        ?assertEqual(
+            {error, invalid_credential},
             enterprise_internal_auth:with_signed_authority_tx(
-                conn, <<"POST">>, Path, <<>>, <<"{}">>, App, Use
+                conn, <<"POST">>, Path, <<>>, <<"{}">>, App, MustNotRun
             )
         ),
         ?assertMatch(
@@ -127,7 +118,6 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
                 conn, <<"POST">>, Path, <<>>, <<"{}">>, Integration, Use
             )
         ),
-        MustNotRun = fun(_, _, _) -> error(callback_after_rejection) end,
         ?assertEqual(
             {error, invalid_credential},
             enterprise_internal_auth:with_signed_authority_tx(
@@ -137,10 +127,10 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
         ?assertEqual(
             {error, invalid_credential},
             enterprise_internal_auth:with_signed_authority_tx(
-                conn, <<"POST">>, Path, <<>>, <<"changed">>, Integration, MustNotRun
+                conn, <<"POST">>, Path, <<>>, <<"{}">>, Integration, MustNotRun
             )
         ),
-        Fresh = App#{nonce := <<"qa_distinct_signed_nc">>},
+        Fresh = Integration#{nonce := <<"qa_distinct_signed_nc">>},
         FreshSigned = Fresh#{
             signature := enterprise_internal_signature:sign(
                 Secret, <<"POST">>, Path, <<>>, <<"{}">>, Fresh

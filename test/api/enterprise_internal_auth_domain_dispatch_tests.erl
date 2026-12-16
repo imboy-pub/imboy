@@ -379,32 +379,11 @@ parse_dispatch_test() ->
 %%% ② App 域回归钉（ADR-10：七历史键逐字 + 追加双键）
 %%%===================================================================
 
+%% R04（IMBOY_Internal_API_ROOT）：ib_int_ 无兼容、无回退——即使是
+%% 真实存在且 active 的应用凭证行也在认证分发处 fail-closed（invalid_credential
+%% + 0NONCE + 不触 last_used）。取代原 App 域 Ctx 回归钉（其键集已不存在）。
 t_app_ctx_regression(C) ->
     F = seed_app_fixture(C),
-    {ok, Ctx} = auth_app(C, F),
-    ?assertEqual(hmac, maps:get(authentication, Ctx)),
-    ?assertEqual(?ORG_A, maps:get(organization_id, Ctx)),
-    ?assertEqual(?ORG_A, maps:get(application_organization_id, Ctx)),
-    ?assertEqual(maps:get(app_id, F), maps:get(application_id, Ctx)),
-    ?assertEqual(maps:get(credential_id, F), maps:get(credential_id, Ctx)),
-    ?assertEqual(application, maps:get(source_kind, Ctx)),
-    ?assertEqual(maps:get(app_id, F), maps:get(source_id, Ctx)),
-    %% 七历史键 + source 双键；无 integration 键混入
-    ?assertEqual(
-        [
-            application_id,
-            application_key,
-            application_organization_id,
-            authentication,
-            credential_id,
-            organization_id,
-            principal_user_id,
-            source_id,
-            source_kind
-        ],
-        lists:sort(maps:keys(Ctx))
-    ),
-    %% nonce 恰 1 行 + last_used 触碰（再跑一次用例内固定头组的认证）
     Headers = signed_headers(
         maps:get(prefix, F),
         maps:get(secret, F),
@@ -415,15 +394,18 @@ t_app_ctx_regression(C) ->
         #{},
         now_ts()
     ),
+    ?assertEqual(
+        {error, invalid_credential},
+        run_auth(C, <<"GET">>, <<"/api/internal/v1/application">>, Headers)
+    ),
     Nonce = maps:get(<<"x-imboy-nonce">>, Headers),
-    {ok, _} = run_auth(C, <<"GET">>, <<"/api/internal/v1/application">>, Headers),
-    ?assertEqual(1, nonce_count(C, maps:get(credential_id, F), Nonce)),
+    ?assertEqual(0, nonce_count(C, maps:get(credential_id, F), Nonce)),
     LastUsed = one(
         C,
         <<"SELECT last_used_at FROM enterprise_application_credential WHERE id = $1">>,
         [maps:get(credential_id, F)]
     ),
-    ?assertNotEqual(null, maps:get(<<"last_used_at">>, LastUsed)),
+    ?assertEqual(null, maps:get(<<"last_used_at">>, LastUsed)),
     ok.
 
 %%%===================================================================
@@ -815,21 +797,28 @@ route_domain_gate_test() ->
         H = intbe02_http_support:signed_headers(
             <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
-        %% App Ctx 打 App 路由（缺省域）→ 照常放行（回归钉）
+        %% R04：ib_int_ 域退役——App Ctx 打任何路由 → resource_not_found
+        %% （域门收敛，fail-closed 无 oracle）
         AppCtx = #{
             authentication => hmac,
             source_kind => application,
             application_id => 1,
             organization_id => null
         },
-        ?assertMatch(
-            {ok, #{route_id := <<"INT-01">>}},
-            enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end)
-        ),
-        %% integration Ctx 打 App 路由 → resource_not_found（fail-closed 无 oracle）
-        SysCtx = #{authentication => hmac, source_kind => integration_system, source_id => 7},
         ?assertEqual(
             {error, resource_not_found},
+            enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end)
+        ),
+        %% ibs_ Ctx 打缺省域路由（现全表 integration_system）→ 照常放行
+        SysCtx = #{
+            authentication => hmac,
+            source_kind => integration_system,
+            source_id => 7,
+            credential_id => 7,
+            organization_id => 91
+        },
+        ?assertMatch(
+            {ok, #{route_id := <<"INT-01">>}},
             enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, SysCtx} end)
         ),
         application:unset_env(imboy, enterprise_internal_rate_limits),
@@ -857,12 +846,12 @@ t_route_domain_flip_be15c1(C) ->
     SysId = seed_system(C, <<"be15c1-sys">>),
     Key = seed_key(C, SysId, ?SYS_A_KEY_SECRET),
     seed_binding(C, SysId, <<"EXT-B15C1">>, ?ORG_A, true, future),
-    %% 注册表级：四条 route domain 键=application_and_integration（翻转直钉）
+    %% 注册表级：R04 后全表唯一凭证域——四条 route domain 键=integration_system
     lists:foreach(
         fun({Id, Method, Path}) ->
             {ok, Route} = enterprise_internal_routes:match(Method, Path),
             ?assertEqual(Id, maps:get(id, Route)),
-            ?assertEqual(application_and_integration, maps:get(domain, Route))
+            ?assertEqual(integration_system, maps:get(domain, Route))
         end,
         be15c1_flipped_routes()
     ),
