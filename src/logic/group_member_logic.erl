@@ -40,6 +40,8 @@
     % 获取群组容量信息
     get_group_capacity/1,
     allows_public_join/1,
+    % F-1：群是否已 cutover（Journal 权威）及其世代探测
+    journal_group_epoch/1,
     % 查询指定群成员记录
     find_by_gid_and_uid/3,
     % 分页获取群成员列表（含用户信息）
@@ -64,6 +66,12 @@
 %% ===================================================================
 
 allows_public_join(Gid) -> group_invite_logic:allows_public_join(Gid).
+
+%% F-1：cutover 探测转发（handler → logic → ds → repo）。unowned = 未
+%% cutover（走既有 PG 直写路径）；{error,_} = fence 读不可达（调用方显式 503）。
+-spec journal_group_epoch(integer()) -> {ok, pos_integer()} | unowned | {error, term()}.
+journal_group_epoch(Gid) ->
+    group_member_ds:journal_group_epoch(Gid).
 
 %% 获取群成员列表（最多 50000）
 -spec list_member(integer()) -> {ok, [map()]} | {error, term()}.
