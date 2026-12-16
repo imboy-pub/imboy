@@ -430,7 +430,9 @@ resolve_active_human(_Conn, _Ctx, _ExternalUserId) ->
 %% + user 正常）两侧共用——影子服务账号（account_type=3）据此天然不可作收件人。
 -spec resolve_active_identity(any(), map(), binary()) ->
     {ok, integer()} | {error, {binary(), term()}}.
-resolve_active_identity(Conn, Ctx, ExternalUserId) ->
+resolve_active_identity(Conn, Ctx, ExternalUserId) when
+    is_binary(ExternalUserId), ExternalUserId =/= <<>>
+->
     case maps:get(source_kind, Ctx, application) of
         integration_system ->
             OrgId = maps:get(organization_id, Ctx),
@@ -452,7 +454,12 @@ resolve_active_identity(Conn, Ctx, ExternalUserId) ->
             end;
         _ ->
             resolve_active_human(Conn, Ctx, ExternalUserId)
-    end.
+    end;
+resolve_active_identity(_Conn, _Ctx, _ExternalUserId) ->
+    %% R08：缺/非法的 recipient_user_id 是参数形状错误（400 invalid_request），
+    %% 与 application 腿 resolve_active_human/3 的守卫同形——不得落成
+    %% identity_not_mapped（422 仅用于已给出合法形状的外部标识但未映射）。
+    {error, {<<"invalid_request">>, invalid_external_user_id}}.
 
 active_human_fact(Conn, OrgId, Uid) ->
     case enterprise_org_member_repo:find_membership_with_user_tx(Conn, OrgId, Uid) of
