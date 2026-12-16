@@ -7,12 +7,33 @@
 
 %% Login proves an identity, not directory write authority. Keep unauthorized
 %% memberships pending; only project memberships from a current trusted source.
+claim_login_tx(
+    Conn, #{source_kind := integration_system, source_id := SysId} = Ctx, ExternalId, UserId
+) ->
+    %% IMBOY_Internal_API_ROOT R05b/R07：系统源登录投影臂——签发方在环
+    %% 校验换 authority_system_tx（system+key+binding pinned org），
+    %% claim/projection 走 scope 通用入口。App 臂逐字保留。
+    _ = must(
+        enterprise_oa_login_repo:authority_system_tx(
+            Conn, SysId, maps:get(credential_id, Ctx), maps:get(organization_id, Ctx)
+        )
+    ),
+    Source = {<<"integration_system">>, SysId},
+    Person = must(enterprise_source_person_repo:claim_tx(Conn, Source, ExternalId, UserId)),
+    Sources = must(enterprise_directory_source_repo:login_projections_tx(Conn, Source, ExternalId)),
+    Pending = claim_login_project(Conn, Ctx, ExternalId, Person, Sources, UserId),
+    {ok, Person#{<<"projection_pending">> => Pending > 0}};
 claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
     AppId = maps:get(application_id, Ctx),
     _ = must(enterprise_oa_login_repo:authority_tx(Conn, AppId, maps:get(credential_id, Ctx))),
-    Person = must(enterprise_source_person_repo:claim_tx(Conn, AppId, ExternalId, UserId)),
-    Sources = must(enterprise_directory_source_repo:login_projections_tx(Conn, AppId, ExternalId)),
-    Pending = lists:foldl(
+    Source = AppId,
+    Person = must(enterprise_source_person_repo:claim_tx(Conn, Source, ExternalId, UserId)),
+    Sources = must(enterprise_directory_source_repo:login_projections_tx(Conn, Source, ExternalId)),
+    Pending = claim_login_project(Conn, Ctx, ExternalId, Person, Sources, UserId),
+    {ok, Person#{<<"projection_pending">> => Pending > 0}}.
+
+claim_login_project(Conn, Ctx, ExternalId, Person, Sources, UserId) ->
+    lists:foldl(
         fun(Source, Count) ->
             case maps:get(<<"source_current">>, Source) of
                 true -> ok;
@@ -36,8 +57,7 @@ claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
         end,
         0,
         Sources
-    ),
-    {ok, Person#{<<"projection_pending">> => Pending > 0}}.
+    ).
 
 claim_and_project_tx(Conn, Ctx, ExternalId, UserId) ->
     _ = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
