@@ -218,3 +218,9 @@
 - DONE: P12 终审（FINAL_REPORT.md 16 项统计对账；RUN_STATE 终态行；RUN **CLOSED_CANDIDATE**）
 - 全程对账: T-00..T-12 全 DONE；57/57 op；480 例真 HTTP 绿；37 commits（worktree 干净）；未 push/PR（待属主）
 - 下一步唯一动作: 呈属主——FINAL_REPORT.md + 6 条 IMPLEMENTATION_DEFECT + CD-031..037 裁决；push/PR 待令
+
+## 2026-12-17T06:3xZ — CP-32（R05c，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R05c——INT-64/65 参数级真实 HTTP 矩阵（EVD-038：INT-64 10 例 + INT-65 12 例 = 22 例 EXECUTED_PASS；catalog 58→60 op，余 INT-66/67 两 op 归 R08 补齐）
+- 坑账新增：绑定的 ibs_ 源 sync 须预种目录组织源行；跨源同 external_id 部门 name 唯一；池连接 jsonb 回文本需解码（详见 EVD-038）
+- 下一步唯一动作: R06——group 家族四套件（param/roles_archive/read_patch/list_members）换 sys_headers 腿 + enterprise_group_source_grant 授权清理
