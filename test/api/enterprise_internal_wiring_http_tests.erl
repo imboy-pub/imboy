@@ -942,14 +942,15 @@ positive_chain(S) ->
     #{<<"workspace_id">> := WsA1} = assert_ok_json(R25),
     cover(<<"INT-25">>),
 
-    %% ---- INT-26 GET /groups（origin=本 App：企业群可见、人类群不可见）----
+    %% ---- INT-26 GET /groups（R06：org 域行集——绑定 org 全量 active
+    %% workspace-scope 群，企业群与人类群均可见；与 INT-28 projects 同判）----
     R26 = enterprise_internal_audit_http_checks:http(
         C, Port, <<"GET">>, <<"/api/internal/v1/groups">>, <<>>, A
     ),
     #{<<"items">> := Items26} = assert_page(R26),
     Gids26 = [maps:get(<<"group_id">>, M) || M <- Items26],
     ?assert(lists:member(Gid, Gids26)),
-    ?assertNot(lists:member(GrpHuman, Gids26)),
+    ?assert(lists:member(GrpHuman, Gids26)),
     cover(<<"INT-26">>),
 
     %% ---- INT-28 GET /projects?workspace_id（W 必填过滤）----

@@ -1,14 +1,15 @@
 -module(enterprise_group_source_read_guard).
--moduledoc "企业群来源**读**权判定（T06 ENTERPRISE_48H-RUN1，INT-18/27）。".
+-moduledoc "企业群来源**读**门（R06 改判：org 绑定 + 存在性掩蔽；显式授权依赖已删除）。".
 %%%
 % enterprise_group_source_read_guard 是 INT-18 群详情 / INT-27 成员列表的
-% 来源读权门（logic 层；独立成模块以守住 enterprise_group_logic 的文件
+% 读门（logic 层；独立成模块以守住 enterprise_group_logic 的文件
 % 行数 ratchet：已超限文件只许缩小）。
 %
-% 判定（C0 D-C-01 / D-C-07）：仅 integration_system（ibs_）域收紧——
-% enterprise_group_source_grant 现查 creator|manage 且 status='active'
-%（撤权即时生效，无缓存通道）；无权 → resource_not_found/group_not_found
-%（与不存在的群字节级同响应，不泄露存在性，AC-I3-2）。
+% 判定（R06 IMBOY_Internal_API_ROOT，契约 §5 显式授权依赖删除）：读权 =
+% org 绑定 + 目标一致性——locate_group/members_gate 已按绑定 org 定位，
+% 跨 org 目标在定位层即 resource_not_found/group_not_found（与不存在的群
+% 字节级同响应，不泄露存在性，AC-I3-2 语义保持）。既有
+% enterprise_group_source_grant creator|manage 现查全部移除；
 % application（ib_int_）域行为现状保持——不加断言，ok 直通。
 %
 % 群定位经 Locator 注入（fun (Conn, GroupId) -> {ok, Group} |
@@ -28,21 +29,12 @@
 
 -export_type([scope/0, gate/0]).
 
-%% @doc INT-18 来源读权断言（locate_group 之后调用）：
-%% App（integer scope）→ ok；ibs_ → can_read_tx 现查归一。
+%% @doc INT-18 来源读权断言（locate_group 之后调用）：org 绑定定位已由
+%% 调用方完成（跨 org 在定位层 404 掩蔽）——本断言 R06 起恒 ok（显式授权
+%% 依赖删除，契约 §5）。
 -spec assert_read_tx(any(), integer(), pos_integer(), scope()) -> gate().
-assert_read_tx(_Conn, _OrgId, _Gid, AppId) when is_integer(AppId) ->
-    ok;
-assert_read_tx(Conn, OrgId, Gid, {<<"integration_system">>, SystemId}) ->
-    case
-        enterprise_group_source_grant_repo:can_read_tx(
-            Conn, Gid, OrgId, <<"integration_system">>, SystemId
-        )
-    of
-        {ok, true} -> ok;
-        {ok, false} -> {error, {<<"resource_not_found">>, group_not_found}};
-        {error, Reason} -> {error, {<<"internal_error">>, Reason}}
-    end.
+assert_read_tx(_Conn, _OrgId, _Gid, _Scope) ->
+    ok.
 
 %% @doc INT-27 前置门（cursor resolve 之后、成员分页之前调用）：
 %% 仅 ibs_ 域做 locate_group + assert_read_tx（不存在/跨 org/无权统一

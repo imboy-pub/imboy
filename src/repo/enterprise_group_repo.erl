@@ -469,28 +469,37 @@ internal_member_page_tx(Conn, Gid, Pivot, Limit) when
         {error, Reason} -> {error, Reason}
     end.
 
-%% INT-26 行集按来源分支（T06 ENTERPRISE_48H-RUN1，C0 决策 D-C-07）：
-%%   * integration_system（ibs_）：本系统 creator|manage active 授权行
-%%     （enterprise_group_source_grant 现查 status='active'，撤权即时生效）
-%%     join 群/ws active——无归属自然空集（BE06 N-5 原「恒空集 fail-closed」
-%%     由真实归属查询替代，空集语义由 SQL 自然保持）；
+%% INT-26 行集（R06 IMBOY_Internal_API_ROOT，契约 §5 显式授权依赖删除）：
+%%   * integration_system（ibs_）：绑定 org 全量 active workspace-scope 群
+%%     （org 域 keyset，与 INT-28 projects 同判：org 绑定 + 目标一致性，
+%%     无 per-群授权/归属过滤）；
 %%   * application（App）：BE06 N-5 既有 origin 归属 join 逐字保持
-%%    （行集定义上=本 App 归属群，存量行为零变化）。
-%% 两分支 SELECT 均追加 g.status（group_view 纯追加键，旧键不动）。
+%%    （行集定义上=本 App 归属群；R04 后 HTTP 面仅 ibs_ 可达，本分支由
+%%     logic 层 App 回归夹具消费，存量行为零变化）。
+%% 两分支投影/排序/keyset 逐字一致（g.status 纯追加键，旧键不动）。
 internal_signature_page_tx(
     Conn,
     #{authentication := hmac, source_kind := integration_system} = Ctx,
     Pivot,
     Limit
 ) ->
-    enterprise_group_source_grant_repo:page_by_source_tx(
-        Conn,
-        maps:get(organization_id, Ctx),
-        <<"integration_system">>,
-        maps:get(source_id, Ctx),
-        Pivot,
-        Limit
-    );
+    OrgId = maps:get(organization_id, Ctx),
+    {Keyset, Params} =
+        case Pivot of
+            undefined -> {<<>>, []};
+            {Created, Id} -> {<<" AND (g.created_at,g.id)<($2,$3)">>, [Created, Id]}
+        end,
+    Sql = <<
+        "SELECT g.id,g.workspace_id,g.title,g.member_count,g.status,g.created_at "
+        "FROM public.\"group\" g "
+        "JOIN public.workspace w ON w.id=g.workspace_id "
+        "AND w.organization_id=$1 AND w.status='active' "
+        "WHERE g.scope='workspace' AND g.status=1",
+        Keyset/binary,
+        " ORDER BY g.created_at DESC,g.id DESC LIMIT $",
+        (integer_to_binary(2 + length(Params)))/binary
+    >>,
+    elib_pg:query(Conn, Sql, [OrgId] ++ Params ++ [Limit]);
 internal_signature_page_tx(Conn, #{authentication := hmac} = Ctx, Pivot, Limit) ->
     case enterprise_internal_access_repo:organization_tx(Conn, Ctx) of
         ok ->

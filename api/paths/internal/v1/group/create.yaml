@@ -24,9 +24,9 @@ get:
     - Application（ib_int_）：本 Application origin 建立
       （enterprise_group_origin active）的群——人类自建群/他应用建群/
       已归档群不可见（存量行为不变）；
-    - Integration system（ibs_）：本系统 creator|manage 且 active 的授权行
-      对应的群（enterprise_group_source_grant 现查，撤权即时生效），
-      无归属时为空列表；他系统/人类自建群不可见。
+    - Integration system（ibs_）：绑定组织全量 active workspace 内
+      scope=workspace 的群（org 域行集，与 projects 列表同判；R06 契约 §5
+      显式授权依赖删除，无 per-群授权/归属过滤）。
     item 键 group_id/workspace_id/title/member_count/status（1=active）/
     created_at。分页为 CURSOR-V2 签名游标（非法/过期/foreign 一律
     400 invalid_request，客户端从首页重启）。

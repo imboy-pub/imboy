@@ -358,9 +358,9 @@ routes() ->
             rate_bucket => internal_read,
             idempotency => not_required,
             sender_mode => none,
-            %% T06（ENTERPRISE_48H-RUN1）：双域翻转；ibs_ 行集 =
-            %% enterprise_group_source_grant creator|manage active 现查
-            %%（page_by_source_tx；无归属自然空集）。
+            %% R06（IMBOY_Internal_API_ROOT）：显式授权依赖删除（契约 §5）；
+            %% ibs_ 行集 = 绑定 org 全量 active workspace-scope 群（org 域
+            %% keyset，与 INT-28 projects 同判）。
             domain => integration_system
         },
         %% INT-27 群成员列表（只读 keyset；group W 边界）

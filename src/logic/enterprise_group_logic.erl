@@ -438,23 +438,12 @@ origin_view(Conn, Gid, _OrgId, AppId) when is_integer(AppId) ->
 
 -spec own_origin(any(), pos_integer(), integer(), integer() | {binary(), integer()}) ->
     ok | {error, {binary(), term()}}.
-%% R06（IMBOY_Internal_API_ROOT）：系统来源治理归属 = creator/manage grant
-%% 行判定（BE06 留白的治理卡；建群同事务 register_creator_tx，无 origin 行
-%% ——BE06 契约「系统来源不建 App 归属行」不变，不冒充 application 归属）。
-%% 「恢复」仍冻结为不存在（归档终态，无恢复端点=现状合同）。
-own_origin(Conn, Gid, OrgId, {<<"integration_system">>, SystemId}) ->
-    case
-        enterprise_group_source_grant_repo:can_manage_tx(
-            Conn, Gid, OrgId, <<"integration_system">>, SystemId
-        )
-    of
-        {ok, true} ->
-            ok;
-        {ok, false} ->
-            {error, {<<"invalid_request">>, not_group_owner_application}};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end;
+%% R06（IMBOY_Internal_API_ROOT）：显式授权依赖删除（契约 §5）。系统来源治理
+%% 归属 = org 绑定 + 目标一致性（调用方决定业务授权；locate_group 已保证目标
+%% 落在绑定 org 内，跨来源可操作）。「恢复」仍冻结为不存在（归档终态，无恢复
+%% 端点=现状合同）。
+own_origin(_Conn, _Gid, _OrgId, {<<"integration_system">>, _SystemId}) ->
+    ok;
 own_origin(Conn, Gid, OrgId, AppId) when is_integer(AppId) ->
     case enterprise_group_origin_repo:owns_tx(Conn, Gid, OrgId, AppId) of
         {ok, true} ->
@@ -640,13 +629,13 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
 %%   * Application membership（FULL-02，逐字不变）：App 来源登记 origin 行
 %%     （migration 00000140 触发器：行禁止物理删除、归档单向）；ibs_ 来源无
 %%     origin 行（no_origin_row，既有语义）。
-%%   * 来源 creator 授权行：仅 ibs_ 分支同事务写 enterprise_group_source_grant
-%%     creator 行（source_kind=integration_system，migration 00000380）——
-%%     INT-05/06/20 管理、T06 读面与 INT-26 系统行集的判定基础；App 分支
-%%     **不写镜像行**（origin 表已承载 App 归属，App 建群路径逐字不变）。
+%%   * R06（IMBOY_Internal_API_ROOT）：来源 creator 授权行写入已删除（契约
+%%     §5 显式授权依赖删除；migration 00000380 表随迁移 392 落幕）——
+%%     INT-05/06/20 管理与 T06 读面改判 org 绑定 + 目标一致性；INT-26 行集
+%%     改 org 域 keyset；App 分支**不写镜像行**（origin 表已承载 App 归属）。
 %%   * 响应：App 既有键不变（origin_application_id=AppId）；ibs_ 分支追加
-%%     origin_source（kind/id），origin_application_id=null 既有键保留
-%%    （合同样例 ibs_int04_create_ok wire）。
+%%     origin_source（kind/id，纯回显），origin_application_id=null 既有键
+%%     保留（合同样例 ibs_int04_create_ok wire）。
 -spec register_source_and_reply(
     any(),
     pos_integer(),
@@ -681,27 +670,20 @@ register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
     end.
 
 %% App 域：不写 grant 行、响应无 origin_source 键（D-T04-1：App 建群路径
-%% 逐字不变，不写镜像行）。ibs_ 域：同事务写 creator 行并回 origin_source。
+%% 逐字不变，不写镜像行）。R06（IMBOY_Internal_API_ROOT）：ibs_ 域不再写
+%% creator 授权行（显式授权依赖删除，契约 §5）——origin_source 响应键由
+%% 调用来源 scope 直接派生（纯回显，无归属行、无 DB 写）。
 -spec register_source_creator_tx(
     any(), pos_integer(), integer(), integer() | {binary(), integer()}, integer()
 ) ->
     {ok, map()} | {error, term()}.
 register_source_creator_tx(_Conn, _Gid, _OrgId, AppId, _WsId) when is_integer(AppId) ->
     {ok, #{}};
-register_source_creator_tx(Conn, Gid, OrgId, {<<"integration_system">>, SystemId}, WsId) ->
-    case
-        enterprise_group_source_grant_repo:register_creator_tx(
-            Conn, Gid, OrgId, WsId, <<"integration_system">>, SystemId
-        )
-    of
-        {ok, _} ->
-            {ok, #{
-                <<"origin_source">> =>
-                    #{<<"kind">> => <<"integration_system">>, <<"id">> => SystemId}
-            }};
-        {error, Reason} ->
-            {error, Reason}
-    end.
+register_source_creator_tx(_Conn, _Gid, _OrgId, {<<"integration_system">>, SystemId}, _WsId) ->
+    {ok, #{
+        <<"origin_source">> =>
+            #{<<"kind">> => <<"integration_system">>, <<"id">> => SystemId}
+    }}.
 
 %% BE06 FP-06-5：App 归属行仅 App 来源登记（insert_tx 仅 App 分支调用，禁止
 %% system 行伪装，pack §B 红线）；系统来源不建归属行——origin 留 NULL（无行），
@@ -767,30 +749,16 @@ mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
             Err
     end.
 
-%% T04（D-T04-1）：来源管理权断言**只针对 integration_system（ibs_）域**——
-%% enterprise_group_source_grant 现查 creator|manage 且 status='active'
-%%（撤权即时生效，无缓存）；无权 → resource_not_found/group_not_found
-%%（与不存在同响应，不泄露存在性，AC-I3-2）。application（ib_int_）域
-%% 行为保持现状（org+workspace 边界即管理边界，不加断言）。
+%% R06（IMBOY_Internal_API_ROOT）：来源管理权断言的显式授权依赖删除（契约
+%% §5）——org 绑定 + 目标一致性即管理边界（调用方决定业务授权）；调用方均
+%% 先 locate_group（org 定位，跨 org 不存在性掩蔽保持）后到达本断言。
+%% application（ib_int_）域行为保持现状（不加断言）。
 -spec assert_source_manage_tx(
     any(), integer(), pos_integer(), integer() | {binary(), pos_integer()}
 ) ->
     ok | {error, {binary(), term()}}.
-assert_source_manage_tx(_Conn, _OrgId, _Gid, AppId) when is_integer(AppId) ->
-    ok;
-assert_source_manage_tx(Conn, OrgId, Gid, {<<"integration_system">>, SystemId}) ->
-    case
-        enterprise_group_source_grant_repo:can_manage_tx(
-            Conn, Gid, OrgId, <<"integration_system">>, SystemId
-        )
-    of
-        {ok, true} ->
-            ok;
-        {ok, false} ->
-            {error, {<<"resource_not_found">>, group_not_found}};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end.
+assert_source_manage_tx(_Conn, _OrgId, _Gid, _Scope) ->
+    ok.
 
 %% INT-20 断言后段（原 set_member_roles_tx locate 后逻辑，语义逐字迁移）。
 -spec set_member_roles_checked(

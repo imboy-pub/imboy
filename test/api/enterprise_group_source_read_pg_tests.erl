@@ -1,30 +1,30 @@
-%%% @doc T06（ENTERPRISE_48H-RUN1）来源隔离查询 —— 真实 ibs_ 签名 HTTP
-%%% 集成测试（AC-I3-1 / AC-I3-2）。
+%%% @doc R06（IMBOY_Internal_API_ROOT）群域读面 —— 真实 ibs_ 签名 HTTP
+%%% 集成测试（原 T06 ENTERPRISE_48H-RUN1 套件随契约 §5 翻转重写）。
 %%%
-%%% 断言基准 = handler/logic/repo 实际行为（域翻转 INT-18/26/27 双域 +
-%%% enterprise_group_source_grant 来源读断言 + INT-26 ibs_ 行集）：
+%%% 断言基准 = handler/logic/repo 实际行为（显式授权依赖删除；读权 = org
+%%% 绑定定位；INT-26 ibs_ 行集 = org 域全量 active workspace-scope 群）：
 %%%   * S1（sso system 995901，intbe02_sso_support 真实 ibs_ 全凭证 HMAC
 %%%     签名链）经 INT-04 建群 → INT-26 列表含己建群且 item 带 status 键
 %%%    （AC-I3-1：群 ID/名称/成员数/状态可分页）；
-%%%   * S2（本卡专有系统 995911，无任何归属）列表恒空集；读 S1 群
-%%%     INT-18/27 → 404 且响应体与读不存在的群 ID **逐字节相同**（不泄露
-%%%     存在性，AC-I3-2）；
-%%%   * 显式 manage 授权（repo grant_tx，C0 D-C-04）→ S2 立即可读且出现
-%%%     在 S2 列表；revoke_tx → 立即 404 并从列表消失（现查 active，
-%%%     无缓存通道）；
+%%%   * S2（本卡专有系统 995911）与 S1 同 org 域行集；读 S1 群 INT-18/27
+%%%     → 200（org 绑定）；跨组织群 ID 仍在定位层 404（不泄露存在性，
+%%%     AC-I3-2 语义保持）；
+%%%   * 显式授权通道整体不存在（repo 模块 non_existing + 表落幕机械断言）；
 %%%   * S2 重放 S1 的 next_cursor → 400 invalid_request（CURSOR-V2
-%%%     source_binds 既有机制，本卡补测试锁定）；
-%%%   * 跨组织群 ID → 404；INT-27 升序 keyset 多页不重不漏；
-%%%   * App（ib_int_）域读行为与现状一致（回归：D-C-01 不加断言；列表
-%%%     origin 行集不含 ibs_ 群；读响应纯追加 status 键）。
+%%%     source_binds 既有机制，锁定保持）；
+%%%   * INT-27 升序 keyset 多页不重不漏；
+%%%   * R06（IMBOY_Internal_API_ROOT，契约 §5 显式授权依赖删除）：读权 =
+%%%     org 绑定定位（跨 org 404 掩蔽保持）；INT-26 ibs_ 行集=org 域全量
+%%%     active workspace-scope 群（与 INT-28 projects 同判）；
+%%%   * App（ib_int_）凭证在 internal 面 = 认证拒绝（R04 语义，必要拒绝
+%%%     测试；contract §5 允许保留）。
 %%%
 %%% 载体：复用 intbe02_sso_support 基座（disposable marker PG
 %%% INTBE02_INTTEST + 真 cowboy listener + 真中间件链 + 真签名客户端；
 %%% 套件级 meck/S3 替身同 intbe02 全家），setup 阶段幂等补种本卡专有
 %%% 夹具（9959 段 S2 系统/绑定/access key + S1 侧两条成员映射）。
-%%% 执行：`bash /tmp/ent48h-c0/withlock http gmake eunit
-%%% t=enterprise_group_source_read_pg_tests EUNIT_CONFIG=...`（真实监听
-%%% 型套件走 withlock http 互斥）；PG env 门 `c_pg_env INTBE02_INTTEST`。
+%%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
+%%% gmake eunit t=enterprise_group_source_read_pg_tests`。
 -module(enterprise_group_source_read_pg_tests).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -44,10 +44,6 @@
 -define(SYS_B_KEY_ID, 995912).
 -define(SYS_B_KEY_PREFIX, <<"ibs_995912">>).
 -define(SYS_B_SECRET, <<"ent48h_t06_secret_b_0123456789abcdefgh">>).
-
-%% S1 侧补种映射（sso 已有 intapi-sso-ext-sub → H_A1）。
--define(SYS_EXT_M2, <<"ent48h-t06-ext-sub-m2">>).
--define(SYS_EXT_M3, <<"ent48h-t06-ext-sub-m3">>).
 
 %% 不存在的群 ID（ghost；984 段外空号，断言 404 同体）。
 -define(GHOST_GROUP_ID, 995399999).
@@ -82,17 +78,14 @@ build_cases(State) ->
         {<<"T06-001 S1 INT-26 lists own new group with status key">>, fun() ->
             t_s1_list_own(State)
         end},
-        {<<"T06-002 S2 INT-26 empty set without attribution">>, fun() ->
-            t_s2_list_empty(State)
+        {<<"R06-002 S2 INT-26 org-wide rowset (same set as S1)">>, fun() ->
+            t_s2_list_org_wide(State)
         end},
-        {<<"T06-003 S2 INT-18/INT-27 404 body byte-equal to ghost">>, fun() ->
-            t_s2_denied_equals_ghost(State)
+        {<<"R06-003 S2 INT-18/INT-27 read S1 group by org binding">>, fun() ->
+            t_s2_reads_by_org_binding(State)
         end},
-        {<<"T06-004 explicit manage grant -> S2 readable + listed">>, fun() ->
-            t_grant_enables(State)
-        end},
-        {<<"T06-005 revoke -> S2 immediately 404 and delisted">>, fun() ->
-            t_revoke_immediate(State)
+        {<<"R06-004 no explicit grant channel exists (repo + table retired)">>, fun() ->
+            t_no_grant_channel(State)
         end},
         {<<"T06-006 S2 replay of S1 next_cursor -> 400 invalid_request">>, fun() ->
             t_cross_source_cursor(State)
@@ -101,8 +94,8 @@ build_cases(State) ->
         {<<"T06-008 INT-27 ascending keyset pages no-dup no-loss">>, fun() ->
             t_members_pagination(State)
         end},
-        {<<"T06-009 App domain read status quo locked (D-C-01)">>, fun() ->
-            t_app_status_quo(State)
+        {<<"R06-009 app credential on internal surface -> auth rejected">>, fun() ->
+            t_app_credential_rejected(State)
         end}
     ].
 
@@ -143,29 +136,9 @@ seed_t06(State) ->
         >>,
         [?SYS_B_KEY_ID, ?SYS_B_ID, ?SYS_B_KEY_PREFIX, SecretEnc]
     ),
-    %% S1 侧补两条成员映射（INT-04 多成员建群 / INT-27 多页用；
-    %% H_A2/H_A3 已是 WS_A1 active 成员——intbe02 种子矩阵）
-    H2 = intbe02_http_support:fixture(h_a2, State),
-    H3 = intbe02_http_support:fixture(h_a3, State),
-    SysAId = 995901,
-    sql_q(
-        State,
-        <<
-            "INSERT INTO enterprise_external_identity"
-            " (id, organization_id, integration_system_id, external_user_id, user_id, status)"
-            " VALUES ($1,$2,$3,$4,$5,'active')"
-        >>,
-        [elib_tsid:generate(enterprise_external_identity), OrgA, SysAId, ?SYS_EXT_M2, H2]
-    ),
-    sql_q(
-        State,
-        <<
-            "INSERT INTO enterprise_external_identity"
-            " (id, organization_id, integration_system_id, external_user_id, user_id, status)"
-            " VALUES ($1,$2,$3,$4,$5,'active')"
-        >>,
-        [elib_tsid:generate(enterprise_external_identity), OrgA, SysAId, ?SYS_EXT_M3, H3]
-    ),
+    %% S1 侧多成员映射由 intbe02_sso_support 种子承载（ext_h2→H_A2、
+    %% ext_h3→H_A3 同源 995901；uq_eesp_source_user 源内唯一——勿再补种
+    %% 第二 ext 撞同用户）
     ok.
 
 encrypted_secret(Secret) ->
@@ -181,7 +154,9 @@ encrypted_secret(Secret) ->
 %%%===================================================================
 
 t_s1_list_own(State) ->
-    {Gid, _} = sys_create_group(State, s1(), <<"t06-list-own">>, [s1_ext(), ?SYS_EXT_M2]),
+    {Gid, _} = sys_create_group(State, s1(), <<"t06-list-own">>, [
+        s1_ext(), intbe02_http_support:fixture(ext_h2, State)
+    ]),
     R = sys_req(State, s1(), <<"GET">>, ?PATH_GROUPS, <<"?limit=50">>),
     ?assertEqual(200, maps:get(status, R), {r, R}),
     Json = json(R),
@@ -201,97 +176,54 @@ t_s1_list_own(State) ->
     ),
     ok.
 
-t_s2_list_empty(State) ->
-    _ = sys_create_group(State, s1(), <<"t06-s2-empty">>, [s1_ext()]),
+t_s2_list_org_wide(State) ->
+    {Gid, _} = sys_create_group(State, s1(), <<"t06-s2-orgwide">>, [s1_ext()]),
     R = sys_req(State, s2(), <<"GET">>, ?PATH_GROUPS, <<"?limit=50">>),
     ?assertEqual(200, maps:get(status, R), {r, R}),
     Json = json(R),
-    %% S2 无归属：空集语义由 SQL 自然保持（不再硬编码空集）
-    ?assertEqual([], maps:get(<<"items">>, Json)),
-    ?assertEqual(false, maps:get(<<"has_more">>, Json)),
-    ?assertEqual(null, maps:get(<<"next_cursor">>, Json)),
+    %% R06：S2 与 S1 同 org 域行集（无 per-群归属过滤；与 INT-28 projects 同判）
+    Items = maps:get(<<"items">>, Json),
+    Item = own_item(Items, Gid),
+    ?assertEqual(Gid, maps:get(<<"group_id">>, Item)),
+    ?assertEqual(1, maps:get(<<"status">>, Item)),
     ok.
 
 %%%===================================================================
-%%% T06-003：无权读 = 404 与不存在同体（AC-I3-2）
+%%% R06-003：org 绑定读权（跨 org 掩蔽由 locate 层保持）
 %%%===================================================================
 
-t_s2_denied_equals_ghost(State) ->
-    {Gid, _} = sys_create_group(State, s1(), <<"t06-ghost-eq">>, [s1_ext()]),
+t_s2_reads_by_org_binding(State) ->
+    {Gid, _} = sys_create_group(State, s1(), <<"t06-org-binding">>, [s1_ext()]),
     GidBin = integer_to_binary(Gid),
     GhostBin = integer_to_binary(?GHOST_GROUP_ID),
-    %% INT-18 详情：S2 读 S1 群 vs ghost —— body 逐字节相同
+    %% INT-18 详情：S2 读 S1 群 → 200（org 绑定）；ghost 仍 404 同体
     R18 = sys_req(State, s2(), <<"GET">>, group_path(GidBin), <<"">>),
-    R18G = sys_req(State, s2(), <<"GET">>, group_path(GhostBin), <<"">>),
-    ?assertEqual(404, maps:get(status, R18), {r, R18}),
-    ?assertEqual(404, maps:get(status, R18G), {r, R18G}),
-    ?assertEqual(maps:get(body, R18G), maps:get(body, R18), {int18_body_diff, R18, R18G}),
-    ?assertEqual(<<"resource_not_found">>, error_code(R18)),
-    %% INT-27 成员：同判同体
-    R27 = sys_req(State, s2(), <<"GET">>, members_path(GidBin), <<"?limit=50">>),
-    R27G = sys_req(State, s2(), <<"GET">>, members_path(GhostBin), <<"?limit=50">>),
-    ?assertEqual(404, maps:get(status, R27), {r, R27}),
-    ?assertEqual(404, maps:get(status, R27G), {r, R27G}),
-    ?assertEqual(maps:get(body, R27G), maps:get(body, R27), {int27_body_diff, R27, R27G}),
-    ok.
-
-%%%===================================================================
-%%% T06-004/005：显式授权 / 撤权即时生效（现查 active，无缓存）
-%%%===================================================================
-
-t_grant_enables(State) ->
-    {Gid, WsId} = sys_create_group(State, s1(), <<"t06-grant-on">>, [s1_ext()]),
-    GidBin = integer_to_binary(Gid),
-    %% 授权前：S2 读 404、不在 S2 列表
-    ?assertEqual(
-        404, maps:get(status, sys_req(State, s2(), <<"GET">>, group_path(GidBin), <<"">>))
-    ),
-    %% 显式 manage 授权（repo 原语；C0 D-C-04：HTTP 管理面未交付，测试直写）
-    {ok, _} =
-        enterprise_group_source_grant_repo:grant_tx(
-            conn(State), Gid, org_a(State), WsId, <<"integration_system">>, ?SYS_B_ID, <<"manage">>
-        ),
-    %% 授权后立即可读（INT-18 详情 200 + status 键 + origin=null）
-    R = sys_req(State, s2(), <<"GET">>, group_path(GidBin), <<"">>),
-    ?assertEqual(200, maps:get(status, R), {r, R}),
-    Detail = json(R),
+    ?assertEqual(200, maps:get(status, R18), {r, R18}),
+    Detail = json(R18),
     ?assertEqual(Gid, maps:get(<<"group_id">>, Detail)),
     ?assertEqual(1, maps:get(<<"status">>, Detail)),
     ?assertEqual(null, maps:get(<<"origin">>, Detail)),
-    ?assert(maps:is_key(<<"member_count">>, Detail)),
-    ?assert(maps:is_key(<<"members">>, Detail)),
-    %% 且出现在 S2 列表（creator ∨ active manage 授权行集）
-    RL = sys_req(State, s2(), <<"GET">>, ?PATH_GROUPS, <<"?limit=50">>),
-    Items = maps:get(<<"items">>, json(RL)),
-    Item = own_item(Items, Gid),
-    ?assertEqual(1, maps:get(<<"status">>, Item)),
-    %% INT-27 同步放行
-    RM = sys_req(State, s2(), <<"GET">>, members_path(GidBin), <<"?limit=50">>),
-    ?assertEqual(200, maps:get(status, RM), {r, RM}),
+    R18G = sys_req(State, s2(), <<"GET">>, group_path(GhostBin), <<"">>),
+    ?assertEqual(404, maps:get(status, R18G), {r, R18G}),
+    ?assertEqual(<<"resource_not_found">>, error_code(R18G)),
+    %% INT-27 成员：org 绑定放行
+    R27 = sys_req(State, s2(), <<"GET">>, members_path(GidBin), <<"?limit=50">>),
+    ?assertEqual(200, maps:get(status, R27), {r, R27}),
     ok.
 
-t_revoke_immediate(State) ->
-    {Gid, WsId} = sys_create_group(State, s1(), <<"t06-revoke">>, [s1_ext()]),
-    GidBin = integer_to_binary(Gid),
-    {ok, created} =
-        enterprise_group_source_grant_repo:grant_tx(
-            conn(State), Gid, org_a(State), WsId, <<"integration_system">>, ?SYS_B_ID, <<"manage">>
+%%%===================================================================
+%%% R06-004：显式授权通道整体不存在（契约 §5 允许的机械断言）
+%%%===================================================================
+
+t_no_grant_channel(State) ->
+    ?assertEqual(non_existing, code:which(enterprise_group_source_grant_repo)),
+    {ok, _, [{0}]} =
+        epgsql:equery(
+            conn(State),
+            "SELECT count(*)::int FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_name='enterprise_group_source_grant'",
+            []
         ),
-    ?assertEqual(
-        200,
-        maps:get(status, sys_req(State, s2(), <<"GET">>, group_path(GidBin), <<"">>))
-    ),
-    %% revoke（幂等）→ 判定现查 status='active'：立即 404 + 从列表消失
-    {ok, revoked} =
-        enterprise_group_source_grant_repo:revoke_tx(
-            conn(State), Gid, <<"integration_system">>, ?SYS_B_ID, <<"manage">>
-        ),
-    RR = sys_req(State, s2(), <<"GET">>, group_path(GidBin), <<"">>),
-    ?assertEqual(404, maps:get(status, RR), {r, RR}),
-    ?assertEqual(<<"resource_not_found">>, error_code(RR)),
-    RL = sys_req(State, s2(), <<"GET">>, ?PATH_GROUPS, <<"?limit=50">>),
-    Items = maps:get(<<"items">>, json(RL)),
-    ?assertEqual(false, lists:member(Gid, [maps:get(<<"group_id">>, I) || I <- Items])),
     ok.
 
 %%%===================================================================
@@ -335,7 +267,9 @@ t_cross_org(State) ->
 t_members_pagination(State) ->
     {Gid, _} =
         sys_create_group(State, s1(), <<"t06-pages">>, [
-            s1_ext(), ?SYS_EXT_M2, ?SYS_EXT_M3
+            s1_ext(),
+            intbe02_http_support:fixture(ext_h2, State),
+            intbe02_http_support:fixture(ext_h3, State)
         ]),
     Path = members_path(integer_to_binary(Gid)),
     All = page_all_members(State, Path, <<"?limit=1">>, [], 0),
@@ -376,34 +310,25 @@ page_all_members(_State, _Path, _Qs, _Acc, _N) ->
     erlang:error(t06_pagination_not_terminating).
 
 %%%===================================================================
-%%% T06-009：App 域回归（现状锁定）
+%%% R06-009：App 凭证 internal 面 = 认证拒绝（R04/R01 §3.3，必要拒绝测试）
 %%%===================================================================
 
-t_app_status_quo(State) ->
+t_app_credential_rejected(State) ->
     {Gid, _Ws} = sys_create_group(State, s1(), <<"t06-app-quo">>, [s1_ext()]),
     GidBin = integer_to_binary(Gid),
-    HumanGid = intbe02_http_support:fixture(grp_human, State),
-    HumanBin = integer_to_binary(HumanGid),
-    %% App 列表：origin 行集不含 ibs_ 群与人类群（存量行为零变化）；
-    %% item 纯追加 status 键（is_key 兼容，旧键不动）
-    RA = app_req(State, <<"GET">>, ?PATH_GROUPS, <<"?limit=50">>),
-    ?assertEqual(200, maps:get(status, RA), {r, RA}),
-    Items = maps:get(<<"items">>, json(RA)),
-    Gids = [maps:get(<<"group_id">>, I) || I <- Items],
-    ?assertEqual(false, lists:member(Gid, Gids), {ibs_group_in_app_list, Gids}),
-    ?assertEqual(false, lists:member(HumanGid, Gids), {human_group_in_app_list, Gids}),
-    lists:foreach(fun(I) -> ?assert(maps:is_key(<<"status">>, I)) end, Items),
-    %% App 详情：org+ws 边界即读（现状不加来源断言）——ibs_ 群与人类群
-    %% 均 200；详情响应纯追加 status 键
-    RD1 = app_req(State, <<"GET">>, group_path(GidBin), <<"">>),
-    ?assertEqual(200, maps:get(status, RD1), {r, RD1}),
-    ?assertEqual(1, maps:get(<<"status">>, json(RD1))),
-    RD2 = app_req(State, <<"GET">>, group_path(HumanBin), <<"">>),
-    ?assertEqual(200, maps:get(status, RD2), {r, RD2}),
-    ?assertEqual(1, maps:get(<<"status">>, json(RD2))),
-    %% App 成员列表：现状不加断言 → 200
-    RM = app_req(State, <<"GET">>, members_path(GidBin), <<"?limit=50">>),
-    ?assertEqual(200, maps:get(status, RM), {r, RM}),
+    %% ib_int_ 凭证无兼容、无回退：internal 面唯一凭证域 = ibs_
+    lists:foreach(
+        fun({Path, Qs}) ->
+            RA = app_req(State, <<"GET">>, Path, Qs),
+            ?assertEqual(401, maps:get(status, RA), {r, RA}),
+            ?assertEqual(<<"invalid_credential">>, error_code(RA))
+        end,
+        [
+            {?PATH_GROUPS, <<"?limit=50">>},
+            {group_path(GidBin), <<"">>},
+            {members_path(GidBin), <<"?limit=50">>}
+        ]
+    ),
     ok.
 
 %%%===================================================================

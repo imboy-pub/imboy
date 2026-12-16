@@ -373,3 +373,18 @@
 - `enterprise_workspace_governance_param_http_tests` 12/12（INT-65 工作区成员治理）：valid suspend/restore + DB + integration 审计（actor_role=enterprise_integration_system、source 双键、无 origin_application_id）、缺幂等键/缺 action/未知 action/多余 application_id 键/NUL 400、未映射 422、未知工作区 404、owner 目标 400、同键重放/同键异体 409。
 - 环境：隔离 PG18（intapi-root-pg18:15433）一次性 marker 库，ibs_ 腿（intbe02_sso_support 种子系统）。日志 `run/main/r05c_dept_param.log`、`run/main/r05c_gov_param.log`。
 - 种子配方新增坑账：①已绑定 ibs_ 源的 INT-43 sync 不走 bootstrap（仅 org-less Ctx 开放）——须预种 `enterprise_directory_organization_source` 行（uq_edos_source_org 源内首行）；②同 org 跨源同 external_id 部门 name 唯一（第二系统须换部门名，先例 directory_sources 的 A/B 部门名）；③池连接仅装时间戳 codec——jsonb 列回文本需 jsone:decode。
+
+## EVD-039 — R06 群域显式授权依赖删除（2026-12-17）
+
+- 产品面（契约 §5「群显式授权依赖」删除）：`own_origin`/`assert_source_manage_tx`/`assert_read_tx` 三门改判 org 绑定 + 目标一致性（调用方决定业务授权；跨 org 掩蔽在 locate 层保持）；INT-04 停写 creator 授权行（`origin_source` 响应键改调用来源 scope 纯回显）；INT-26 ibs_ 行集 = 绑定 org 全量 active workspace-scope 群（与 INT-28 projects 同判；App 分支逐字保留，R04 后 HTTP 面仅 ibs_ 可达）。`enterprise_group_source_grant_repo` 模块删除；迁移 392 落幕表/触发器/三索引（down 按 380 对称重建空表）。
+- 文档同步：manifest INT-18/26/27（grant 措辞 → org 定位措辞，actor 对齐 R04 后 ibs_-only）；OpenAPI 叶子 group/detail、create(list)、members；endpoints.md 群读段；`flatten_internal.py` 重生成 bundle（46 paths / 62 operations，`enterprise_group_source_grant` 残留 0）；data-disposition 条目改「已落幕」。
+- 测试（隔离 PG18 intapi-root-pg18:15433，全部 exit 0）：
+  - `enterprise_group_source_decouple_pg_tests` 13/13：R06 翻转重写——跨来源治理/读/成员操作 org 绑定放行（含 App 归属群与人类群归档 200）、INT-26 org 域行集（S1=S2 同集、App 行集不变）、grant 通道不存在机械断言（code:which non_existing + information_schema 零表）、跨 org/幽灵群 404 掩蔽保持、游标跨来源拒绝保持、b01 建群未映射 identity_not_mapped 保持。
+  - `enterprise_group_param_http_tests` 26/26：全套件腿迁移 sso 系统腿（NON_WS 锚直插模式）。
+  - `enterprise_group_read_patch_param_http_tests` 21/21：ibs_ 读系统建群 origin=null 断言 + owner 推导随 sso 映射（ext_h1→prin_a）。
+  - `enterprise_group_list_members_param_http_tests` 14/14：INT-26 org 域行集翻转（人类群可见）。
+  - `enterprise_group_roles_archive_param_http_tests` 21/21：人类群归档 200 翻转、sys 建群无 origin 行断言。
+  - `enterprise_group_source_read_pg_tests` 8/8：重写——org 绑定读权（S2 读 S1 群 200）、App 凭证 internal 面 401 invalid_credential 拒绝测试（契约 §5 允许的必要拒绝测试）、no-grant 机械断言、游标跨来源/跨 org 掩蔽保持。
+  - `enterprise_internal_wiring_http_tests` 9/9：62-op conformance 回归（INT-26 人类群可见断言翻转）。
+- 坑账新增：①BE06 系套件有独立 env 门 `BE06_INTTEST_PG_*`（marker 库 provision 凭据，从隔离容器口令注入，勿裸跑——裸跑会静默 0 tests）；②`uq_eesp_source_user`——R05b sso 种子已占 ext_h1/2/3→prin_a/h_a2/h_a3（源 995901），T06 时代套件自补种 M2/M3 同源同用户必撞 23505，须复用种子 ext id；③`bind_tx` 是 App 域原语（写 application_id FK），ibs_ 映射种子用直插模式；④R06 翻转在 logic 级套件走 BEGIN/ROLLBACK 每例隔离，HTTP 套件各自独占 marker 库。
+- 日志：`run/main/r06_decouple.log`、`r06_group_param.log`、`r06_read_patch.log`、`r06_list_members.log`、`r06_roles_archive.log`、`r06_source_read.log`、`r06_wiring.log`。

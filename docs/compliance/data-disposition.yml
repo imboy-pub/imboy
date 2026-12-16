@@ -2228,7 +2228,7 @@ exclusions:
   enterprise_external_identity:
     reason: 外部身份与组织成员的绑定（企业集成所需）；user_id 经 fk_eei_member 绑到 organization_member，随组织成员移除/offboarding 处置，不随个人账号删除级联
   enterprise_group_source_grant:
-    reason: 集成系统对组织群的治理授权；迁移 380 禁止物理删除授权行，使用 status=revoked 撤销
+    reason: 已落幕（R06 契约 §5 显式授权依赖删除，迁移 392 DROP TABLE，392.down 对称重建空表）；群治理/读权/行集改判 org 绑定 + 目标一致性，无授权行数据留存
   enterprise_announcement_target_grant:
     reason: 集成系统的组织公告目标授权配置；仅记录系统、组织、目标类型及目标 ID，无用户列，随组织绑定管理
   enterprise_application_grant:

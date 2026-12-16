@@ -120,16 +120,14 @@ cases(State) ->
         {"app_int26_cursor_wire_regression",
             with_tx(State, fun a02_app_int26_cursor_wire_regression/1)},
         {"sys_group_create_fail_closed", with_tx(State, fun b01_sys_group_create_fail_closed/1)},
-        {"sys_group_archive_fail_closed", with_tx(State, fun b02_sys_group_archive_fail_closed/1)},
+        {"sys_group_archive_org_binding", with_tx(State, fun b02_sys_group_archive_org_binding/1)},
         {"sys_group_detail_origin_null", with_tx(State, fun b03_sys_group_detail_origin_null/1)},
-        {"sys_int26_lists_own_groups", with_tx(State, fun b04_sys_int26_lists_own_groups/1)},
-        {"sys_member_ops_deferred_be05", with_tx(State, fun b05_sys_member_ops_deferred_be05/1)},
-        {"t04_creator_row_written_ibs_only",
-            with_tx(State, fun t04_creator_row_written_ibs_only/1)},
-        {"t04_s2_cannot_operate_s1_group", with_tx(State, fun t04_s2_cannot_operate_s1_group/1)},
-        {"t04_explicit_grant_enables_manage",
-            with_tx(State, fun t04_explicit_grant_enables_manage/1)},
-        {"t04_revoke_immediate_effect", with_tx(State, fun t04_revoke_immediate_effect/1)},
+        {"sys_int26_org_wide_rowset", with_tx(State, fun b04_sys_int26_org_wide_rowset/1)},
+        {"sys_member_ops_org_binding", with_tx(State, fun b05_sys_member_ops_org_binding/1)},
+        {"t04_creator_grant_rows_retired", with_tx(State, fun t04_creator_grant_rows_retired/1)},
+        {"t04_s2_operates_s1_group_org_binding",
+            with_tx(State, fun t04_s2_operates_s1_group_org_binding/1)},
+        {"t04_no_grant_channel_exists", with_tx(State, fun t04_no_grant_channel_exists/1)},
         {"t04_app_domain_status_quo_locked",
             with_tx(State, fun t04_app_domain_status_quo_locked/1)},
         {"cursor_cross_source_non_replay",
@@ -286,16 +284,6 @@ sys_owned_group(C) ->
         title => <<"t04-sys-group">>,
         members => [?EXT_A1]
     }).
-
-%% grant 表行计数（任意过滤谓词直查，供行数不变断言）。
-grant_count(C, Gid) ->
-    {ok, _, [{N}]} =
-        epgsql:equery(
-            C,
-            "SELECT count(*)::int FROM enterprise_group_source_grant WHERE group_id=$1",
-            [Gid]
-        ),
-    N.
 
 %% 人类自建群（无归属行）：直接落 "group" 行（scope='workspace'，不触 origin）。
 seed_human_group(C, Gid, WsId, OwnerUid) ->
@@ -479,7 +467,7 @@ b01_sys_group_create_fail_closed(State) ->
     ?assertEqual(BeforeOrigin, AfterOrigin),
     ok.
 
-b02_sys_group_archive_fail_closed(State) ->
+b02_sys_group_archive_org_binding(State) ->
     C = conn(State),
     Ctx = app_ctx(State),
     AppId = maps:get(app_id, State),
@@ -489,28 +477,30 @@ b02_sys_group_archive_fail_closed(State) ->
             workspace_id => ?WS_A1, title => <<"be06-archive-target">>, members => [?EXT_A1]
         }),
     Gid = maps:get(<<"group_id">>, Created),
-    %% FP-06-6：系统来源归档 App 归属群 → not_group_owner_application（fail-closed）
-    ?assertMatch(
-        {error, {<<"invalid_request">>, not_group_owner_application}},
-        enterprise_group_logic:archive_group_tx(C, sys_a_ctx(State), Gid)
-    ),
+    %% R06 翻转（契约 §5 显式授权依赖删除）：系统来源归档绑定 org 内群
+    %% （含 App 归属群）→ 成功；origin 行随归档单向 archived（既有归档
+    %% 纪律不变）。
+    {ok, A1} = enterprise_group_logic:archive_group_tx(C, sys_a_ctx(State), Gid),
+    ?assertEqual(true, maps:get(<<"archived">>, A1)),
+    ?assertEqual(false, maps:get(<<"already">>, A1)),
     {ok, _, [{1}]} =
-        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=1", [Gid]),
-    {ok, _, [{<<"active">>}]} =
+        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=0", [Gid]),
+    {ok, _, [{<<"archived">>}]} =
         epgsql:equery(
             C,
             "SELECT status FROM enterprise_group_origin WHERE group_id=$1",
             [Gid]
         ),
-    %% 人类自建群（无归属行）同判：稳定拒绝码一致
+    %% 人类自建群（无归属行）同判：org 绑定即归档边界
     HGid = 984801,
     seed_human_group(C, HGid, ?WS_A1, ?OWNER_A),
-    ?assertMatch(
-        {error, {<<"invalid_request">>, not_group_owner_application}},
-        enterprise_group_logic:archive_group_tx(C, sys_b_ctx(State), HGid)
-    ),
+    {ok, A2} = enterprise_group_logic:archive_group_tx(C, sys_b_ctx(State), HGid),
+    ?assertEqual(true, maps:get(<<"archived">>, A2)),
     {ok, _, [{1}]} =
-        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=1", [HGid]),
+        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=0", [HGid]),
+    %% 归档幂等：already=true（既有语义保持）
+    {ok, A3} = enterprise_group_logic:archive_group_tx(C, sys_a_ctx(State), Gid),
+    ?assertEqual(true, maps:get(<<"already">>, A3)),
     %% 归档终态无恢复端点=现状冻结：本套件不新增恢复路径（机械断言：路由表
     %% 面 group_logic 无 unarchive 导出）
     ?assertNot(lists:member({unarchive_group_tx, 3}, enterprise_group_logic:module_info(exports))),
@@ -526,20 +516,14 @@ b03_sys_group_detail_origin_null(State) ->
             workspace_id => ?WS_A1, title => <<"be06-origin-view">>, members => [?EXT_A1]
         }),
     Gid = maps:get(<<"group_id">>, Created),
-    %% T06（ENTERPRISE_48H-RUN1，AC-I3-2）：无 creator|manage active 授权的
-    %% 系统调用方读 App 建群 → resource_not_found/group_not_found（与不存在
-    %% 同响应；原「无授权 200 直读」被来源读断言收紧——合同
-    %% domain_behavior_matrix：跨来源一切 404）。
+    %% R06 翻转（契约 §5）：系统来源读绑定 org 内 App 建群 → 200；跨 org
+    %% 目标仍在 locate 层 404 掩蔽（AC-I3-2 语义保持，无 oracle）。
     ?assertMatch(
         {error, {<<"resource_not_found">>, group_not_found}},
-        enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), Gid)
+        enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), 984999)
     ),
-    %% 显式 manage 授权后：FP-06-5 §5 特性保持——系统调用方 origin=null
-    %%（与人类自建群同形，不可区分性；读权限由 grant 表判定，不依赖 origin）
-    {ok, created} =
-        enterprise_group_source_grant_repo:grant_tx(
-            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_A, <<"manage">>
-        ),
+    %% FP-06-5 §5 特性保持——系统调用方 origin=null（与人类自建群同形，
+    %% 不可区分性；归属表示不冒充 application）
     {ok, SysDetail} = enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), Gid),
     ?assertEqual(null, maps:get(<<"origin">>, SysDetail)),
     ?assertEqual(<<"be06-origin-view">>, maps:get(<<"title">>, SysDetail)),
@@ -550,14 +534,13 @@ b03_sys_group_detail_origin_null(State) ->
     ?assertEqual(true, maps:get(<<"mine">>, Origin)),
     ok.
 
-%% T06（ENTERPRISE_48H-RUN1，D-C-07）改写（原 b04_sys_int26_empty_fail_closed）：
-%% N-5「系统侧恒空集 fail-closed」由真实来源授权行集替代——「无归属为空、
-%% 有归属可见」。INT-26 行集=creator|manage active 现查（page_by_source_tx）：
+%% R06（IMBOY_Internal_API_ROOT）改写（原 b04_sys_int26_lists_own_groups）：
+%% 契约 §5 显式授权依赖删除——INT-26 ibs_ 行集=绑定 org 全量 active
+%% workspace-scope 群（org 域 keyset，与 INT-28 projects 同判）：
 %%   * S1 经 INT-04 建群 → S1 列表含己建群（item 追加 status 键=1）；
-%%   * S2（同 org 第二系统）无归属 → 空集（语义由 SQL 自然保持）；
-%%   * 显式 manage 授权 → S2 列表立即可见；revoke → 立即消失（现查无缓存）；
+%%   * S2（同 org 第二系统）可见同一 org 域行集（无 per-群归属过滤）；
 %%   * App origin 行集不变：App 列表仍不含 ibs_ 建群（存量行为零变化）。
-b04_sys_int26_lists_own_groups(State) ->
+b04_sys_int26_org_wide_rowset(State) ->
     C = conn(State),
     {ok, Created} = sys_owned_group(C),
     Gid = maps:get(<<"group_id">>, Created),
@@ -569,9 +552,9 @@ b04_sys_int26_lists_own_groups(State) ->
     ?assertEqual(Gid, maps:get(<<"group_id">>, S1Item)),
     ?assertEqual(1, maps:get(<<"status">>, S1Item)),
     ?assertEqual(false, maps:get(<<"has_more">>, S1Page)),
-    %% S2：无归属 → 空集（同 org 第二系统不借 A 的任何可见性）
-    ?assertMatch(
-        {ok, #{<<"items">> := [], <<"has_more">> := false, <<"next_cursor">> := null}},
+    %% S2：org 域行集同一（同 org 第二系统看见全部绑定 org 群）
+    ?assertEqual(
+        {ok, S1Page},
         enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10})
     ),
     %% App origin 行集不变：App 列表不含 ibs_ 建群（系统群无 App 归属行）
@@ -583,33 +566,13 @@ b04_sys_int26_lists_own_groups(State) ->
             Gid, [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, AppPage)]
         )
     ),
-    %% 显式 manage 授权 → S2 立即可见（现查 active）
-    {ok, created} =
-        enterprise_group_source_grant_repo:grant_tx(
-            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    {ok, S2Page} = enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10}),
-    S2Items = maps:get(<<"items">>, S2Page),
-    ?assertEqual(1, length(S2Items)),
-    ?assertEqual(Gid, maps:get(<<"group_id">>, hd(S2Items))),
-    %% revoke → 立即从列表消失（现查 status='active'，无缓存通道）
-    {ok, revoked} =
-        enterprise_group_source_grant_repo:revoke_tx(
-            C, Gid, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    ?assertMatch(
-        {ok, #{<<"items">> := []}},
-        enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10})
-    ),
     ok.
 
-%% T04（D-T04-1）转正（DESIGN §3.6 指示）：原 DEFERRED-BE05 占位断言
-%%（ibs_ 成员操作 fail-closed identity_not_mapped）被来源管理权收紧取代——
-%% S1/S2 对**非本系统来源群**（App 建群，无 ibs_ creator/manage 授权行）
-%% 一律 resource_not_found/group_not_found（与不存在同响应，先于成员解析）；
-%% ibs_ 对**自己建的群**（t04_creator_row_written_ibs_only 夹具）未映射
-%% ext 的 identity_not_mapped 稳定码语义保持。
-b05_sys_member_ops_deferred_be05(State) ->
+%% R06（IMBOY_Internal_API_ROOT）改写（原 b05_sys_member_ops_deferred_be05）：
+%% 契约 §5 显式授权依赖删除——跨来源成员治理按 org 绑定放行：S1/S2 对
+%% App 建群 add/roles 成功（目标成员须先经本来源映射解析）；跨 org/不存在
+%% 群仍在 locate 层 404 掩蔽。
+b05_sys_member_ops_org_binding(State) ->
     C = conn(State),
     Ctx = app_ctx(State),
     AppId = maps:get(app_id, State),
@@ -619,19 +582,23 @@ b05_sys_member_ops_deferred_be05(State) ->
             workspace_id => ?WS_A1, title => <<"be06-members">>, members => [?EXT_A1]
         }),
     Gid = maps:get(<<"group_id">>, Created),
-    %% INT-05：S1 对 App 建群无来源授权 → 404 同不存在（不泄露存在性）
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
-        enterprise_group_logic:add_members_tx(C, sys_a_ctx(State), Gid, [?EXT_A2])
-    ),
-    %% INT-20：S2 同判
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
+    %% S1 对 App 建群 add（EXT_A2 经 SYS_A 映射解析）→ 成功
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A2, ?H_A2),
+    {ok, Add1} = enterprise_group_logic:add_members_tx(C, sys_a_ctx(State), Gid, [?EXT_A2]),
+    ?assertEqual(1, maps:get(<<"added">>, Add1)),
+    %% S2 对同群 roles（EXT_A2 经 SYS_B 自有映射解析；目标非群 owner）→ 成功
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A2, ?H_A2),
+    {ok, Roles} =
         enterprise_group_logic:set_member_roles_tx(
             C, sys_b_ctx(State), Gid, [#{external_user_id => ?EXT_A2, role => 2}]
-        )
+        ),
+    ?assertEqual(1, maps:get(<<"updated">>, Roles)),
+    %% 不存在群仍 404（不泄露存在性）
+    ?assertMatch(
+        {error, {<<"resource_not_found">>, group_not_found}},
+        enterprise_group_logic:add_members_tx(C, sys_a_ctx(State), 984999, [?EXT_A2])
     ),
-    {ok, _, [{1}]} =
+    {ok, _, [{2}]} =
         epgsql:equery(
             C,
             "SELECT count(*)::int FROM group_member WHERE group_id=$1 AND status=1",
@@ -643,150 +610,75 @@ b05_sys_member_ops_deferred_be05(State) ->
 %%% T04 群来源归属（migration 00000380 + assert_source_manage_tx）
 %%%===================================================================
 
-%% ibs_ INT-04 建群写 creator 行（唯一 App-外归属载体）+ 响应 origin_source；
-%% App 建群对照：不写 grant 行（D-T04-1：App 路径逐字不变，不写镜像行）。
-t04_creator_row_written_ibs_only(State) ->
+%% R06（IMBOY_Internal_API_ROOT，契约 §5）：creator 授权行写入已删除——
+%% 建群 origin_source 响应键改由调用来源 scope 纯回显；grant 表随迁移 392
+%% 落幕（机械断言 information_schema 零表）；App 建群对照逐字不变。
+t04_creator_grant_rows_retired(State) ->
     C = conn(State),
     {ok, Created} = sys_owned_group(C),
-    Gid = maps:get(<<"group_id">>, Created),
     ?assertEqual(null, maps:get(<<"origin_application_id">>, Created)),
     OriginSource = maps:get(<<"origin_source">>, Created),
     ?assertEqual(<<"integration_system">>, maps:get(<<"kind">>, OriginSource)),
     ?assertEqual(?SYS_A, maps:get(<<"id">>, OriginSource)),
-    {ok, _, [{1}]} =
+    {ok, _, [{0}]} =
         epgsql:equery(
             C,
-            "SELECT count(*)::int FROM enterprise_group_source_grant "
-            "WHERE group_id=$1 AND organization_id=$2 AND workspace_id=$3 "
-            "AND source_kind='integration_system' AND source_id=$4 "
-            "AND grant_kind='creator' AND status='active' AND revoked_at IS NULL",
-            [Gid, ?ORG_A, ?WS_A1, ?SYS_A]
+            "SELECT count(*)::int FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_name='enterprise_group_source_grant'",
+            []
         ),
-    %% App 建群对照：origin_application_id=AppId 既有键保留、无 origin_source、
-    %% grant 零行。
+    %% App 建群对照：origin_application_id=AppId 既有键保留、无 origin_source。
     AppId = maps:get(app_id, State),
     ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
     {ok, AppCreated} =
         enterprise_group_logic:create_group_tx(C, app_ctx(State), #{
             workspace_id => ?WS_A1, title => <<"t04-app-group">>, members => [?EXT_A1]
         }),
-    AppGid = maps:get(<<"group_id">>, AppCreated),
     ?assertEqual(AppId, maps:get(<<"origin_application_id">>, AppCreated)),
     ?assertEqual(false, maps:is_key(<<"origin_source">>, AppCreated)),
-    ?assertEqual(0, grant_count(C, AppGid)),
     ok.
 
-%% S2 对 S1 群 add/remove/roles 三路由 404，且与不存在群同响应（不泄露存在性）。
-t04_s2_cannot_operate_s1_group(State) ->
+%% R06 翻转：S2 对 S1 群 add/remove/roles 三路由 org 绑定放行（各来源自有
+%% 映射解析成员）；不存在群仍逐值同响应（不泄露存在性）。
+t04_s2_operates_s1_group_org_binding(State) ->
     C = conn(State),
     {ok, Created} = sys_owned_group(C),
     Gid = maps:get(<<"group_id">>, Created),
     GhostGid = 984998,
     B = sys_b_ctx(State),
-    %% 三路由均 404 group_not_found
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
-        enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2])
-    ),
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
-        enterprise_group_logic:remove_members_tx(C, B, Gid, [?EXT_A1])
-    ),
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A2, ?H_A2),
+    %% 三路由均放行（EXT_A2 经 SYS_B 映射解析；remove EXT_A1 需 SYS_B 侧映射）
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A1, ?H_A1),
+    {ok, Add1} = enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2]),
+    ?assertEqual(1, maps:get(<<"added">>, Add1)),
+    {ok, Roles} =
         enterprise_group_logic:set_member_roles_tx(
-            C, B, Gid, [#{external_user_id => ?EXT_A1, role => 2}]
-        )
-    ),
-    %% 与不存在群逐值同响应（Term 相等，不泄露存在性）
+            C, B, Gid, [#{external_user_id => ?EXT_A2, role => 2}]
+        ),
+    ?assertEqual(1, maps:get(<<"updated">>, Roles)),
+    {ok, Rm} = enterprise_group_logic:remove_members_tx(C, B, Gid, [?EXT_A2]),
+    ?assertEqual(1, maps:get(<<"removed">>, Rm)),
+    %% 与不存在群逐值同响应（两个幽灵 id Term 相等，不泄露存在性）
     ?assertEqual(
         enterprise_group_logic:add_members_tx(C, B, GhostGid, [?EXT_A2]),
-        enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2])
-    ),
-    ?assertEqual(
-        enterprise_group_logic:remove_members_tx(C, B, GhostGid, [?EXT_A1]),
-        enterprise_group_logic:remove_members_tx(C, B, Gid, [?EXT_A1])
-    ),
-    ?assertEqual(
-        enterprise_group_logic:set_member_roles_tx(
-            C, B, GhostGid, [#{external_user_id => ?EXT_A1, role => 2}]
-        ),
-        enterprise_group_logic:set_member_roles_tx(
-            C, B, Gid, [#{external_user_id => ?EXT_A1, role => 2}]
-        )
+        enterprise_group_logic:add_members_tx(C, B, 984997, [?EXT_A2])
     ),
     ok.
 
-%% 显式 manage 授权后 S2 可操作 S1 群（grant_tx 幂等 upsert + can_manage/read）。
-t04_explicit_grant_enables_manage(State) ->
+%% R06：显式授权通道整体不存在——repo 模块未加载（code:which non_existing）
+%% 且 grant 表已落幕；跨来源治理无需任何授权行。
+t04_no_grant_channel_exists(State) ->
     C = conn(State),
-    {ok, Created} = sys_owned_group(C),
-    Gid = maps:get(<<"group_id">>, Created),
-    B = sys_b_ctx(State),
-    %% S2 侧成员映射（resolve 走到时需要；404 断言先于解析）
-    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A2, ?H_A2),
-    %% 授权前 S2 404
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
-        enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2])
+    ?assertEqual(
+        non_existing,
+        code:which(enterprise_group_source_grant_repo)
     ),
-    %% 显式 manage 授权（repo 原语；幂等首插 created）
-    {ok, created} =
-        enterprise_group_source_grant_repo:grant_tx(
-            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    {ok, true} =
-        enterprise_group_source_grant_repo:can_manage_tx(
-            C, Gid, ?ORG_A, <<"integration_system">>, ?SYS_B
-        ),
-    {ok, true} =
-        enterprise_group_source_grant_repo:can_read_tx(
-            C, Gid, ?ORG_A, <<"integration_system">>, ?SYS_B
-        ),
-    %% 授权后 S2 add 成功（EXT_A2→H_A2 是 WS_A1 active 成员，precheck 过）
-    {ok, Added} = enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2]),
-    ?assertEqual(1, maps:get(<<"added">>, Added)),
-    %% 重复 grant 幂等（already_active；行数不增）
-    {ok, already_active} =
-        enterprise_group_source_grant_repo:grant_tx(
-            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    ?assertEqual(2, grant_count(C, Gid)),
-    ok.
-
-%% 撤权即时生效：revoke 提交后（同连接新查询）判定现查 status='active' → 404。
-t04_revoke_immediate_effect(State) ->
-    C = conn(State),
-    {ok, Created} = sys_owned_group(C),
-    Gid = maps:get(<<"group_id">>, Created),
-    B = sys_b_ctx(State),
-    %% S2 侧成员映射（resolve 走到时需要；404 断言先于解析）
-    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A2, ?H_A2),
-    {ok, created} =
-        enterprise_group_source_grant_repo:grant_tx(
-            C, Gid, ?ORG_A, ?WS_A1, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    {ok, Added} = enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2]),
-    ?assertEqual(1, maps:get(<<"added">>, Added)),
-    %% revoke（幂等：revoked → already_revoked 不改行）
-    {ok, revoked} =
-        enterprise_group_source_grant_repo:revoke_tx(
-            C, Gid, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    {ok, already_revoked} =
-        enterprise_group_source_grant_repo:revoke_tx(
-            C, Gid, <<"integration_system">>, ?SYS_B, <<"manage">>
-        ),
-    %% 撤权后操作立即 404（无缓存通道；roles 用已群内成员验证断言先于解析）
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, group_not_found}},
-        enterprise_group_logic:set_member_roles_tx(
-            C, B, Gid, [#{external_user_id => ?EXT_A2, role => 1}]
-        )
-    ),
-    {ok, false} =
-        enterprise_group_source_grant_repo:can_manage_tx(
-            C, Gid, ?ORG_A, <<"integration_system">>, ?SYS_B
+    {ok, _, [{0}]} =
+        epgsql:equery(
+            C,
+            "SELECT count(*)::int FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_name='enterprise_group_source_grant'",
+            []
         ),
     ok.
 
@@ -813,8 +705,6 @@ t04_app_domain_status_quo_locked(State) ->
     ?assertEqual(1, maps:get(<<"updated">>, Roles)),
     {ok, Rm} = enterprise_group_logic:remove_members_tx(C, Ctx, Gid, [?EXT_A2]),
     ?assertEqual(1, maps:get(<<"removed">>, Rm)),
-    %% App 建群不写 grant 行（零镜像）
-    ?assertEqual(0, grant_count(C, Gid)),
     %% App 对人类自建群（无任何归属/授权行）add：org+ws 边界即现状管理边界
     HGid = 984802,
     seed_human_group(C, HGid, ?WS_A1, ?OWNER_A),

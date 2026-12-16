@@ -21,9 +21,9 @@ get:
     （created_at ASC, id ASC）。群定位跨 Org/个人群/已归档一律
     resource_not_found（不泄露存在性）；同 Org 但群所属工作空间不符合业务归属
     → organization_boundary_violation（403）。
-    （T06 ENTERPRISE_48H-RUN1：Integration system（ibs_）调用方须持本群
-    creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查，
-    撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found。）
+    （R06 IMBOY_Internal_API_ROOT：显式授权依赖删除（契约 §5）——读权 =
+    org 绑定定位 + 目标一致性；无权与不存在同响应
+    resource_not_found/group_not_found。）
     分页为 CURSOR-V2 签名游标（非法/过期/跨群游标一律 400 invalid_request）。
   security:
     - ibIntHmacCredential: []

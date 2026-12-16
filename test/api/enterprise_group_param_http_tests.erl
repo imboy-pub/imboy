@@ -37,28 +37,36 @@ group_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
-    %% 已映射但非 ws 成员锚：新 ext↔ALICE 绑到 AppA（bind_tx 自带 classify，
-    %% 要求 org 成员——ALICE=org 成员、非 ws 成员、AppA 未映射，恰为负例锚；
-    %% FR_A 非 org 成员会被 bind_tx invalid_member 拒）
-    {ok, _} =
-        enterprise_external_identity_repo:bind_tx(
-            maps:get(conn, State0),
+    State0 = intbe02_sso_support:setup_all(),
+    %% R06 腿迁移（IMBOY_Internal_API_ROOT）：App 域凭证腿已删，全套件换
+    %% ibs_ 系统腿（sso 种子系统）。
+    %% 已映射但非 ws 成员锚：新 ext↔ALICE 映射到 sso 系统（直插模式同
+    %% sso_seed；ALICE=org 成员、非 ws 成员——负例锚语义保持）
+    ok = intbe02_http_support:sql_exec(
+        maps:get(conn, State0),
+        <<
+            "INSERT INTO enterprise_external_identity"
+            " (id,organization_id,integration_system_id,external_user_id,user_id,status)"
+            " VALUES($1,$2,$3,$4,$5,'active')"
+        >>,
+        [
+            elib_tsid:generate(enterprise_external_identity),
             intbe02_http_support:fixture(org_a, State0),
-            maps:get(app_a, State0),
+            maps:get(system_id, maps:get(sso, State0)),
             ?NON_WS_EXT,
             intbe02_http_support:fixture(alice, State0)
-        ),
-    %% INT-05/06 夹具群：经真实 INT-04 建群（owner=EXT_H1 自动落 role=4 成员行
-    %% ——harness 既有 grp_human 无 owner 角色行，任意 remove 撞
-    %% last_owner_not_removable，r2 实证），仅 EXT_H1 一人
+        ]
+    ),
+    %% INT-05/06 夹具群：经真实 INT-04 建群（owner=EXT_H1→PRIN_A 自动落
+    %% role=4 成员行——harness 既有 grp_human 无 owner 角色行，任意 remove
+    %% 撞 last_owner_not_removable，r2 实证），仅 EXT_H1 一人
     CreateBody = #{
         <<"workspace_id">> => intbe02_http_support:fixture(ws_a1, State0),
         <<"title">> => <<"intapi-p04f-owner-group">>,
         <<"members">> => [intbe02_http_support:fixture(ext_h1, State0)]
     },
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State0)),
+        intbe02_sso_support:sys_headers(State0),
         intbe02_http_support:idem(<<"intapi-p04f-setup-group">>)
     ),
     CR = intbe02_http_support:http(
@@ -277,7 +285,7 @@ t04_foreign_ws(State) ->
     ok.
 
 t04_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R = intbe02_http_support:http(
         maps:get(port, State), <<"POST">>, ?PATH_CREATE, base_create(), Headers
     ),
@@ -516,7 +524,7 @@ members_path(GroupId) ->
 
 send(State, Method, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).

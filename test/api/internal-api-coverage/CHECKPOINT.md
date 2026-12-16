@@ -224,3 +224,9 @@
 - DONE: R05c——INT-64/65 参数级真实 HTTP 矩阵（EVD-038：INT-64 10 例 + INT-65 12 例 = 22 例 EXECUTED_PASS；catalog 58→60 op，余 INT-66/67 两 op 归 R08 补齐）
 - 坑账新增：绑定的 ibs_ 源 sync 须预种目录组织源行；跨源同 external_id 部门 name 唯一；池连接 jsonb 回文本需解码（详见 EVD-038）
 - 下一步唯一动作: R06——group 家族四套件（param/roles_archive/read_patch/list_members）换 sys_headers 腿 + enterprise_group_source_grant 授权清理
+
+## 2026-12-17T07:0xZ — CP-33（R06，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R06——群域显式授权依赖删除（契约 §5）：三门改判 org 绑定、INT-26 org 域行集、迁移 392 落幕 grant 表、manifest/叶子/bundle/endpoints/disposition 同步（EVD-039：七套件 112 例全绿，含 62-op conformance 回归）
+- 坑账新增：BE06 系 env 门、uq_eesp_source_user 与 sso 种子冲突、bind_tx 仅 App 域（详见 EVD-039）
+- 下一步唯一动作: R07——身份/目录/SSO 家族套件腿迁移（identity/directory sync/provision/source_read/resolved 等仍 App 腿）+ GI-31 复测
