@@ -69,7 +69,7 @@ c2g_ack_zero_update_requires_persisted_receipt_test_() ->
 
 self_leave_fenced_group_test_() ->
     [
-        ?_test(check_leave(Scope, Result, Expected))
+        pure_mock_fixture:isolated(fun() -> check_leave(Scope, Result, Expected) end)
      || {Scope, Result, Expected} <- [
             {true, {ok, revoked, 2}, ok},
             {true, {ok, already_revoked, 2}, ok},
