@@ -588,12 +588,9 @@ forward_c2g_send_rejected_propagates_error_test_() ->
             {group_ds, [
                 {'is_member', 2, fun(_Uid, _Gid) -> true end}
             ]},
-            %% msg_c2g_logic:c2g/3 走真实代码，只 mock 限流器与禁言判定
+            %% msg_c2g_logic:c2g/3 走真实代码，使用全局限速拒绝分支验证带外错误帧
             {msg_rate_logic, [
-                {'check_and_record', 1, fun(_Uid) -> ok end}
-            ]},
-            {group_member_logic, [
-                {'send_precheck', 2, fun(_Gid, _Uid) -> muted end}
+                {'check_and_record', 1, fun(_Uid) -> {error, muted} end}
             ]},
             {elib_uuid, [{'gen_v7', 0, fun() -> <<"018f0000-0000-7000-8000-000987654321">> end}]},
             {elib_dt, [
@@ -607,7 +604,7 @@ forward_c2g_send_rejected_propagates_error_test_() ->
         ],
         fun() ->
             Result = msg_forward_logic:forward([<<"msg_123">>], 123, 1001, <<"c2g">>),
-            ?assertMatch({error, {forward_rejected, <<"You are muted in this group">>}}, Result),
+            ?assertMatch({error, {forward_rejected, <<"Message rate limit exceeded">>}}, Result),
             %% 带外帧必须被消费掉，不留在进程邮箱里当死信
             ?assertEqual([], drain_reply_frames())
         end
