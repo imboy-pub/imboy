@@ -113,6 +113,12 @@ paths:
   /api/v1/organizations: { $ref: './paths/api/v1/organization/organizations.yaml' }
   /api/v1/organizations/mine: { $ref: './paths/api/v1/organization/mine.yaml' }
   /api/v1/organizations/{organization_id}: { $ref: './paths/api/v1/organization/detail.yaml' }
+  /api/v1/organizations/{organization_id}/direct-conversations: { $ref: './paths/api/v1/organization/direct-conversations.yaml' }
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages: { $ref: './paths/api/v1/organization/direct-conversation-messages.yaml' }
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/search: { $ref: './paths/api/v1/organization/direct-conversation-search.yaml' }
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/read: { $ref: './paths/api/v1/organization/direct-conversation-read.yaml' }
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages/revoke: { $ref: './paths/api/v1/organization/direct-conversation-message-revoke.yaml' }
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages/delete: { $ref: './paths/api/v1/organization/direct-conversation-message-delete.yaml' }
   /api/v1/organizations/{organization_id}/members: { $ref: './paths/api/v1/organization/members.yaml' }
   /api/v1/organizations/{organization_id}/members/transfer_owner: { $ref: './paths/api/v1/organization/owner-transfer.yaml' }
   /api/v1/organizations/{organization_id}/members/{user_id}/role: { $ref: './paths/api/v1/organization/member-role.yaml' }
@@ -253,6 +259,7 @@ paths:
   /api/v1/group/remark: { $ref: './paths/api/v1/group/remark.yaml' }
   /api/v1/group/transfer: { $ref: './paths/api/v1/group/transfer.yaml' }
   /api/v1/group_member/join: { $ref: './paths/api/v1/group-member/join.yaml' }
+  /api/v1/group_member/eligibility: { $ref: './paths/api/v1/group-member/eligibility.yaml' }
   /api/v1/group_member/leave: { $ref: './paths/api/v1/group-member/leave.yaml' }
   /api/v1/group_member/page: { $ref: './paths/api/v1/group-member/page.yaml' }
   /api/v1/group_member/alias: { $ref: './paths/api/v1/group-member/alias.yaml' }
@@ -569,6 +576,9 @@ paths:
   /api/v1/organizations/{organization_id}/invitations/accept: { $ref: './paths/api/v1/organization/invitation-accept.yaml' }
   /api/v1/organizations/{organization_id}/invitations/{invitation_id}/reject: { $ref: './paths/api/v1/organization/invitation-reject.yaml' }
   /api/v1/organizations/{organization_id}/invitations/{invitation_id}/revoke: { $ref: './paths/api/v1/organization/invitation-revoke.yaml' }
+  /api/v1/organizations/{organization_id}/announcements: { $ref: './paths/api/v1/organization/announcements.yaml' }
+  /api/v1/organizations/{organization_id}/announcements/{message_id}: { $ref: './paths/api/v1/organization/announcement.yaml' }
+  /api/v1/organizations/{organization_id}/announcements/{message_id}/read: { $ref: './paths/api/v1/organization/announcement-read.yaml' }
   /api/v1/organizations/{organization_id}/departments: { $ref: './paths/api/v1/organization/departments.yaml' }
   /api/v1/organizations/{organization_id}/departments/{department_id}: { $ref: './paths/api/v1/organization/department.yaml' }
   /api/v1/organizations/{organization_id}/departments/{department_id}/move: { $ref: './paths/api/v1/organization/department-move.yaml' }

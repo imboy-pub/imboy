@@ -138,6 +138,8 @@ error_map(claim_evidence_required) ->
     {?ERR_FORBIDDEN, <<"缺少可信 Owner 认领证据：目录来源数据中没有可映射的 owner 标记"/utf8>>};
 error_map(already_claimed) ->
     {?ERR_CONFLICT, <<"该企业已完成 Owner 认领"/utf8>>};
+error_map(resource_conflict) ->
+    {?ERR_CONFLICT, <<"仅可认领启用中的企业"/utf8>>};
 error_map(initial_owner_conflict) ->
     {?ERR_CONFLICT, <<"指定用户已是当前 Owner"/utf8>>};
 error_map(confirmed_human_owner_required) ->

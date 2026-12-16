@@ -154,6 +154,13 @@ claim_projects_pending_membership_and_departments_test() ->
             ),
             ?assertEqual(
                 1, meck:num_calls(enterprise_directory_source_repo, department_members_tx, '_')
+            ),
+            %% T03 挂点：投影成功后同事务补默认工作区成员（组织 10、用户 42，恰一次）。
+            ?assertEqual(
+                1,
+                meck:num_calls(organization_first_entry_app, ensure_default_member_tx, [
+                    conn, 10, 42
+                ])
             )
         after
             meck:unload(organization_department_pg)
@@ -436,9 +443,18 @@ machine_departure_reuses_cleanup_test() ->
             elib_pg,
             %% The Journal member revision is fenced before the removal; its
             %% guard has its own suite and is a no-op for this file's assertions.
-            msg_journal_organization_member_revision
+            msg_journal_organization_member_revision,
+            %% The post-removal direct-conversation audit runs on its own
+            %% SAVEPOINT; the stubbed connection has no clause for it and the
+            %% audit is not what this case asserts (F-B-02).
+            organization_direct_conversation_audit
         ],
         fun() ->
+            meck:expect(organization_direct_conversation_audit, record_tx, fun(
+                _, _, _, _, _, _, _, _, _
+            ) ->
+                {ok, 1}
+            end),
             meck:expect(msg_journal_organization_member_revision, prepare_change_tx, fun(
                 conn, _, _
             ) ->
@@ -511,11 +527,14 @@ department_connection_test() ->
         meck:expect(elib_pg, query, fun(conn, _, [10, 20, 42, null]) ->
             {ok, [#{<<"user_id">> => 42}]}
         end),
-        meck:expect(elib_pg, execute, fun(conn, _, [20, 42]) -> {ok, 1} end),
+        meck:expect(elib_pg, execute, fun(conn, Sql, [20, 42, 7]) ->
+            ?assertNotEqual(nomatch, binary:match(Sql, <<"admin_source_system_id=$3">>)),
+            {ok, 1}
+        end),
         ?assertMatch(
             {ok, _, added}, organization_department_pg:insert_member_tx(conn, 10, 20, 42, null)
         ),
-        ?assertEqual({ok, removed}, organization_department_pg:delete_member_tx(conn, 20, 42)),
+        ?assertEqual({ok, removed}, organization_department_pg:delete_member_tx(conn, 20, 42, 7)),
         ?assertEqual(0, meck:num_calls(elib_pg, query, ['_', '_']))
     end).
 
@@ -769,9 +788,15 @@ with_sync_mocks(Fun) ->
             organization_member_logic,
             %% The Journal directory revision is fenced before the PG commit; the
             %% fence has its own suite and is a no-op for this file's assertions.
-            enterprise_application_directory_revision
+            enterprise_application_directory_revision,
+            %% T03 首次进入挂点（C 写入 claim_login_tx / claim_and_project_tx）：
+            %% 默认工作区成员补齐有自己的 PG 套件，本文件只断言挂点被调用。
+            organization_first_entry_app
         ],
         fun() ->
+            meck:expect(organization_first_entry_app, ensure_default_member_tx, fun(conn, _, _) ->
+                ok
+            end),
             meck:expect(enterprise_application_directory_revision, prepare_tx, fun(conn, _) ->
                 ok
             end),

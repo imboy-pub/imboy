@@ -60,6 +60,16 @@ setup() ->
             connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
         }),
     C = maps:get(conn, State),
+    %% T05：enterprise_group_logic 建群/加人经 group_member_admission_ds:admit_batch_tx/5 →
+    %% workspace_guard:ensure_writable_tx/2 的 autocommit 归属解析（elib_pg:one → query_ro
+    %% seam）；本套件直连 marker 连接、eunit VM 无 app PG 池（FULL02/V324/EPGZ03 同款）——
+    %% 套件级 mock resolver 恒等返回 {workspace, WsId} → {ok, WsId}
+    %% （守卫的归档判定与行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
     ok = exec(C, <<"BEGIN">>),
     try
         AppId = seed_matrix(C),
@@ -68,11 +78,13 @@ setup() ->
     catch
         Class:Reason:Stack ->
             _ = exec_quiet(C, <<"ROLLBACK">>),
+            catch meck:unload(workspace_resolver),
             inttest_marker_db:release(State),
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end.
 
 cleanup(State) ->
+    catch meck:unload(workspace_resolver),
     inttest_marker_db:release(State),
     ok.
 
@@ -269,10 +281,11 @@ a04_be06_backfill(State) ->
         }),
     Gid = maps:get(<<"group_id">>, Created),
     ?assertEqual(null, maps:get(<<"origin_application_id">>, Created)),
-    %% INT-05：ibs_ 添加成员（SYS_B 无该映射 → identity_not_mapped 来源隔离）
+    %% INT-05：ibs_ 添加成员（T04 来源管理权：SYS_B 对 SYS_A 所建群无 manage 授权 →
+    %% 与不存在同响应 resource_not_found/group_not_found，不泄露存在性）
     {ok, _} =
         enterprise_group_logic:add_members_tx(C, SysCtx, Gid, [?EXT_A1]),
-    {error, {<<"identity_not_mapped">>, _}} =
+    {error, {<<"resource_not_found">>, group_not_found}} =
         enterprise_group_logic:add_members_tx(C, sys_ctx(?SYS_B), Gid, [?EXT_SYS1]),
     %% INT-20：ibs_ roles
     %% 非 owner 成员（owner 角色不可变更不变式）

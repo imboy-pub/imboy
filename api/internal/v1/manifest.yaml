@@ -145,11 +145,11 @@ routes:
     method: POST
     path: /api/internal/v1/groups/{group_id}/messages
     resource: enterprise hosted group message/file; NON-E2EE
-    actor: application
+    actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
-    sender_mode: application|human
-    sender_constraints: same as INT-09
+    sender_mode: application|human|system
+    sender_constraints: active mapped Human must be a group member; system requires active organization binding and an explicit group grant
 
   - id: INT-11
     method: POST
@@ -231,11 +231,12 @@ routes:
   - id: INT-18
     method: GET
     path: /api/internal/v1/groups/{group_id}
-    resource: enterprise group detail
-    actor: application
+    resource: enterprise group detail (response adds status key; ibs_ read requires an active creator|manage grant, denial = 404 same as missing)
+    actor: application and integration system
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T06 flip ENTERPRISE_48H-RUN1; ibs_ org via SD-01 binding; source-read assert in logic)
 
   - id: INT-19
     method: PATCH
@@ -287,38 +288,42 @@ routes:
   - id: INT-24
     method: GET
     path: /api/internal/v1/workspaces
-    resource: workspace keyset list (archived invisible)
+    resource: workspace keyset list (archived invisible; items carry status + is_default)
     actor: application
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T02 flip; ibs_ org via SD-01 binding)
 
   - id: INT-25
     method: GET
     path: /api/internal/v1/workspaces/{workspace_id}
-    resource: workspace detail (path W boundary)
+    resource: workspace detail (path W boundary; carries status + is_default)
     actor: application
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T02 flip; ibs_ org via SD-01 binding)
 
   - id: INT-26
     method: GET
     path: /api/internal/v1/groups
-    resource: enterprise group keyset list
-    actor: application
+    resource: enterprise group keyset list (item adds status key; App = origin-attributed rows unchanged, ibs_ = own creator|manage active grant rows, empty when no attribution)
+    actor: application and integration system
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T06 flip ENTERPRISE_48H-RUN1; ibs_ org via SD-01 binding)
 
   - id: INT-27
     method: GET
     path: /api/internal/v1/groups/{group_id}/members
-    resource: enterprise group member keyset list (group W boundary)
-    actor: application
+    resource: enterprise group member keyset list (group W boundary; ibs_ read requires an active creator|manage grant, denial = 404 same as missing)
+    actor: application and integration system
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T06 flip ENTERPRISE_48H-RUN1; ibs_ org via SD-01 binding; source-read assert in logic)
 
   - id: INT-28
     method: GET
@@ -457,6 +462,7 @@ routes:
     method: POST
     path: /api/internal/v1/directory/sync
     resource: directory
+    notes: Optional department_admin_changes requires ibs_ HMAC.
     actor: application | integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
@@ -511,11 +517,11 @@ routes:
     method: POST
     path: /api/internal/v1/channels/{channel_id}/messages
     resource: enterprise hosted Workspace channel message; NON-E2EE
-    actor: application | integration system (ibs_ HMAC, system sender); audit actor is the application
+    actor: application | integration system (ibs_ HMAC, system sender)
     idempotency: required
     rate: internal_write
-    sender_mode: application|human
-    sender_constraints: active application principal; human additionally requires active source mapping, member and channel subscription
+    sender_mode: application|human|system
+    sender_constraints: active application principal; human additionally requires active source mapping, member and channel subscription; system requires active organization binding and explicit channel grant
     resource_constraints: matching organization attribution; scope=workspace; active channel and Workspace
 
   - id: INT-51
@@ -589,6 +595,46 @@ routes:
     sender_mode: none
     sender_constraints: active integration system (BE03 auth gate); body persons 1..100 exact-key objects
     resource_constraints: org binding resolved by header; person must be previously synced by INT-43; whole-batch single TX; no owner writes (owner stays pending_claim)
+
+  - id: INT-64
+    method: GET
+    path: /api/internal/v1/directory/department-admins
+    resource: department administrators and appointment audit
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    resource_constraints: active organization binding and department mapped by this system
+
+  - id: INT-65
+    method: POST
+    path: /api/internal/v1/workspaces/{workspace_id}/members/governance
+    resource: workspace membership governance
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    resource_constraints: active bound organization and workspace; target must be locally mapped by the source and remain an active organization member; primary workspace Owner cannot be modified
+
+  - id: INT-66
+    method: POST
+    path: /api/internal/v1/announcements/{announcement_id}
+    resource: enterprise announcement delivery per target
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    resource_constraints: active organization binding and explicit grant per target
+
+  - id: INT-67
+    method: GET
+    path: /api/internal/v1/announcements/{announcement_id}
+    resource: enterprise announcement delivery results
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    resource_constraints: active organization binding; only results recorded by the caller
 
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,

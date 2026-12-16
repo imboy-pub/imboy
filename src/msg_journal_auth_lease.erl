@@ -23,6 +23,7 @@ check (or append) before acting. Issuance never registers or revives a fence.
     ordinary_session
     | web_c2c_receive
     | {ordinary_c2c_text, pos_integer()}
+    | {organization_direct_text, pos_integer(), pos_integer()}
     | {webrtc, pos_integer(), binary()}.
 -type purpose() :: issue_purpose() | ordinary_group_text.
 -opaque lease() :: {map(), binary()}.
@@ -195,6 +196,10 @@ restricted_offline_purpose(_) -> ordinary_session.
 
 read_authorization(web_c2c_receive, #{device_session_id := Row}, Uid, Did, Ep, 0, Deadline) ->
     msg_journal_lease_repo:read_web_session(Uid, Did, Ep, Row, Deadline);
+read_authorization(
+    {organization_direct_text, Conv, _}, _State, Uid, Did, Ep, Peer, Deadline
+) ->
+    msg_journal_lease_repo:read_organization_direct(Uid, Did, Ep, Peer, Conv, Deadline);
 read_authorization({webrtc, _, _}, _State, Uid, Did, Ep, Peer, Deadline) ->
     msg_journal_lease_repo:read_rtc(Uid, Did, Ep, Peer, Deadline);
 read_authorization(_, _State, Uid, Did, Ep, Peer, Deadline) ->
@@ -278,6 +283,11 @@ identity(
         {ordinary_c2c_text, Peer} ->
             require(positive(Peer) andalso Peer =/= Uid, invalid_scope),
             {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
+        {organization_direct_text, Conv, Peer} ->
+            require(
+                positive(Conv) andalso positive(Peer) andalso Peer =/= Uid, invalid_scope
+            ),
+            {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
         {webrtc, Peer, CallId} ->
             require(
                 positive(Peer) andalso Peer =/= Uid andalso is_binary(CallId) andalso
@@ -314,6 +324,7 @@ authorized_surface(State, _) ->
     maps:get(surface, State, native) =/= web_human.
 
 purpose_binding(web_c2c_receive, #{device_session_id := Row}) -> {web_c2c_receive, Row};
+purpose_binding({organization_direct_text, Conv, Peer}, _) -> {organization_direct, Conv, Peer};
 purpose_binding({webrtc, _Peer, CallId}, _) -> {webrtc, CallId};
 purpose_binding(_, _) -> chat.
 
@@ -350,6 +361,8 @@ policy(ordinary_session, _) ->
     undefined;
 policy({ordinary_c2c_text, _}, Facts) ->
     encryption_modes(Facts);
+policy({organization_direct_text, _, _}, Facts) ->
+    encryption_modes(Facts);
 policy({webrtc, _, _}, #{
     profile := Profile, capabilities := Capabilities, features := Features
 }) when is_list(Features) ->
@@ -383,6 +396,10 @@ check_policy(ordinary_group_text, _) ->
     error({deny, plaintext_policy_unavailable});
 check_policy({ordinary_c2c_text, _}, Modes) ->
     require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden);
+%% Enterprise direct conversations decide plaintext vs ciphertext per message
+%% according to the deployment policy at admission; both forms share this lease.
+check_policy({organization_direct_text, _, _}, _Modes) ->
+    ok;
 check_policy({webrtc, _, _}, Modes) ->
     require(Modes =:= #{rtc => true}, rtc_unavailable).
 

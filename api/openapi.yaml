@@ -99,6 +99,18 @@ paths:
     $ref: './paths/api/v1/organization/mine.yaml'
   /api/v1/organizations/{organization_id}:
     $ref: './paths/api/v1/organization/detail.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations:
+    $ref: './paths/api/v1/organization/direct-conversations.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages:
+    $ref: './paths/api/v1/organization/direct-conversation-messages.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/search:
+    $ref: './paths/api/v1/organization/direct-conversation-search.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/read:
+    $ref: './paths/api/v1/organization/direct-conversation-read.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages/revoke:
+    $ref: './paths/api/v1/organization/direct-conversation-message-revoke.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages/delete:
+    $ref: './paths/api/v1/organization/direct-conversation-message-delete.yaml'
   /api/v1/organizations/{organization_id}/members:
     $ref: './paths/api/v1/organization/members.yaml'
   /api/v1/organizations/{organization_id}/members/transfer_owner:
@@ -379,6 +391,8 @@ paths:
     $ref: './paths/api/v1/group/transfer.yaml'
   /api/v1/group_member/join:
     $ref: './paths/api/v1/group-member/join.yaml'
+  /api/v1/group_member/eligibility:
+    $ref: './paths/api/v1/group-member/eligibility.yaml'
   /api/v1/group_member/leave:
     $ref: './paths/api/v1/group-member/leave.yaml'
   /api/v1/group_member/page:
@@ -999,6 +1013,12 @@ paths:
     $ref: './paths/api/v1/organization/invitation-reject.yaml'
   /api/v1/organizations/{organization_id}/invitations/{invitation_id}/revoke:
     $ref: './paths/api/v1/organization/invitation-revoke.yaml'
+  /api/v1/organizations/{organization_id}/announcements:
+    $ref: './paths/api/v1/organization/announcements.yaml'
+  /api/v1/organizations/{organization_id}/announcements/{message_id}:
+    $ref: './paths/api/v1/organization/announcement.yaml'
+  /api/v1/organizations/{organization_id}/announcements/{message_id}/read:
+    $ref: './paths/api/v1/organization/announcement-read.yaml'
   /api/v1/organizations/{organization_id}/departments:
     $ref: './paths/api/v1/organization/departments.yaml'
   /api/v1/organizations/{organization_id}/departments/{department_id}:
@@ -1715,6 +1735,8 @@ paths:
     $ref: './paths/adm/v1/cs-ai/stats.yaml'
   /api/adm/cs/ai/preview:
     $ref: './paths/adm/v1/cs-ai/preview.yaml'
+  /api/adm/enterprise/integration/systems/{system_id}/organizations/{organization_id}/announcement-targets:
+    $ref: './paths/adm/v1/enterprise/announcement-targets.yaml'
   /api/adm/enterprise/organizations/{org_id}/applications:
     $ref: './paths/adm/v1/enterprise/applications.yaml'
   /api/adm/enterprise/organizations/{org_id}/applications/{application_id}:
@@ -1937,6 +1959,8 @@ paths:
     $ref: './paths/internal/v1/identity/directory.yaml'
   /api/internal/v1/directory/organizations:
     $ref: './paths/internal/v1/directory/organizations.yaml'
+  /api/internal/v1/directory/department-admins:
+    $ref: './paths/internal/v1/directory/department-admins.yaml'
   /api/internal/v1/directory/departments:
     $ref: './paths/internal/v1/directory/departments.yaml'
   /api/internal/v1/directory/memberships:
@@ -1983,6 +2007,10 @@ paths:
     $ref: './paths/internal/v1/oa-sso/exchange.yaml'
   /api/internal/v1/workspaces:
     $ref: './paths/internal/v1/workspace/list.yaml'
+  /api/internal/v1/workspaces/{workspace_id}/members/governance:
+    $ref: './paths/internal/v1/workspace/member-governance.yaml'
+  /api/internal/v1/announcements/{announcement_id}:
+    $ref: './paths/internal/v1/announcements.yaml'
   /api/internal/v1/workspaces/{workspace_id}:
     $ref: './paths/internal/v1/workspace/detail.yaml'
   /api/internal/v1/projects:

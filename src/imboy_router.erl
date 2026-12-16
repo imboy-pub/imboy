@@ -337,6 +337,9 @@ get_routes() ->
                 {"/api/v1/group/category/sort", group_category_handler, #{action => sort}},
 
                 {"/api/v1/group_member/join", group_member_handler, #{action => join}},
+                {"/api/v1/group_member/eligibility", group_member_eligibility_handler, #{
+                    action => eligibility
+                }},
                 {"/api/v1/group_member/leave", group_member_handler, #{action => leave}},
                 {"/api/v1/group_member/page", group_member_handler, #{action => page}},
                 {"/api/v1/group_member/alias", group_member_handler, #{action => alias}},
@@ -686,27 +689,14 @@ get_routes() ->
                 % → Garage；需 JWT 认证；confirm 仍是唯一落库真源）
                 {"/api/v1/attachment/upload", attach_handler, #{action => upload}},
 
-                %% ============================================================
-                %% 工作区 / 项目 / 任务（双体验 v2.5.2 WP3+WP4）
-                %% T7 统一注册：按 workspace_handler / project_handler /
-                %% project_task_handler 三个文件顶部路由片段清单合并（唯一一次
-                %% router 修改）；全部走 /api/v1/* JWT 默认门。
-                %% mine / join 固定路径必须注册在 :workspace_id 通配之前防遮蔽；
-                %% branding / projects / tasks 集合路径同路径双语义由
-                %% handler 按 method 分派。
-                %% ============================================================
+                %% Workspace/project/task routes use the standard /api/v1 JWT gate.
+                %% Register fixed mine/join routes before :workspace_id; handlers
+                %% dispatch collection methods for branding, projects and tasks.
                 {"/api/v1/organizations", organization_handler, #{action => collection}},
                 {"/api/v1/organizations/mine", organization_handler, #{action => mine}},
-                %% ============================================================
-                %% Organization V1（ORG-10 一次性集中注册）：
-                %% lifecycle / invitation / department / default-workspace v2 面。
-                %% 术语冻结（Core Contract C18）：invite / accept / reject /
-                %% revoke / restore / member / department / archive 严格区分；
-                %% 既有 POST /organizations/:id/members 为 legacy direct-add
-                %% adapter（C11 TRANSITION），观测归零后移除，不在 v2 重复暴露。
-                %% 固定路径（deletion-preflight）必须注册在 :organization_id
-                %% 通配之前防遮蔽（同 channel/qrcode 先例）。
-                %% ============================================================
+                %% Organization V1: lifecycle, invitation, department and default workspace.
+                %% Keep deletion-preflight before :organization_id. The legacy direct
+                %% member-add adapter stays separate during the C11 transition.
                 {"/api/v1/organizations/deletion-preflight", organization_handler, #{
                     action => deletion_preflight
                 }},
@@ -757,6 +747,12 @@ get_routes() ->
                 }},
                 %% invitation（C11：invite / accept / reject / revoke / list 是
                 %% 不同 command；同路径 GET=list（org 治理面）/ POST=create）
+                {"/api/v1/organizations/:organization_id/announcements",
+                    enterprise_organization_announcement_handler, #{}},
+                {"/api/v1/organizations/:organization_id/announcements/:message_id",
+                    enterprise_organization_announcement_handler, #{}},
+                {"/api/v1/organizations/:organization_id/announcements/:message_id/read",
+                    enterprise_organization_announcement_handler, #{action => mark_read}},
                 {"/api/v1/organizations/:organization_id/invitations", organization_api_handler, #{
                     action => invitation_collection
                 }},
@@ -819,6 +815,28 @@ get_routes() ->
                 {"/api/v1/organizations/:organization_id/directory/search",
                     organization_directory_handler, #{
                         action => directory_search
+                    }},
+                {"/api/v1/organizations/:organization_id/direct-conversations",
+                    organization_direct_conversation_handler, #{}},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/messages",
+                    organization_direct_conversation_history_handler, #{
+                        action => messages
+                    }},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/search",
+                    organization_direct_conversation_history_handler, #{
+                        action => search
+                    }},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/read",
+                    organization_direct_conversation_handler, #{
+                        action => read
+                    }},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/messages/revoke",
+                    organization_direct_conversation_message_action_handler, #{
+                        action => revoke
+                    }},
+                {"/api/v1/organizations/:organization_id/direct-conversations/:conversation_id/messages/delete",
+                    organization_direct_conversation_message_action_handler, #{
+                        action => delete
                     }},
                 %% default workspace（C05：显式 default relation，GET 读 /
                 %% POST set / DELETE clear 同路径按 method 分派）
@@ -1452,23 +1470,16 @@ get_routes() ->
             enterprise_platform_routes() ++
             %% CS-02：客服平台运营面 6 条（同款编译期物理裁剪，helper 见文件底部）
             customer_service_platform_routes() ++
-            %% FULL-08：Admin 企业应用治理面 A-01..A-14（/api/adm/enterprise/*）。
-            %% 与 enterprise_platform_routes()（/api/adm/enterprise-business/*）是
-            %% **两个前缀不相交的 surface**：本族只服务 Application/Credential/
-            %% Webhook/审计治理，**不经 feature 门**——理由与
-            %% enterprise_internal_routes() 一致（企业集成平台是核心交付面，
-            %% 新增 feature key 会改 IMBOY_PRODUCT_FEATURE_MANIFEST_HASH）。
-            %% 鉴权：/api/adm 前缀的 adm_auth_middleware（Admin Cookie 会话）+
-            %% handler 内按方法强制 adm_acl 权限位；与 OA Credential 的
-            %% /api/internal/v1/* 链路不可互换。
+            %% Application governance at /api/adm/enterprise/* is independent of
+            %% the enterprise-business feature. Admin cookies and method ACLs
+            %% protect this surface; internal OA credentials use a separate
+            %% middleware chain.
             enterprise_application_governance_routes() ++
             %% GI-01..13 使用同一 Admin Cookie 会话和 ACL，
             %% 与 /api/internal/v1/* 的 HMAC 鉴权分离。
             enterprise_integration_governance_routes() ++
-            %% BE17 (ADR-000-14 F-4)：Owner 认领治理面 GI-24/25/26（INT01-FROZEN）。
-            %% RESIDUAL（第 4 窗锤死）：原追加行落在 AdmRoutes 列表字面量之后
-            %% （独立表达式，结果被丢弃）——claim 族自 BE17 起全环境 404；
-            %% 现移入链内（同前缀 /api/adm/enterprise/*，同 Admin Cookie 会话/ACL）。
+            %% Owner-claim governance must be appended to the Admin route list.
+            %% It uses the same Admin session and ACL as integration governance.
             enterprise_owner_claim_routes(),
     %% ---------------------------------------------------------------------------
     %% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
@@ -1482,13 +1493,9 @@ get_routes() ->
         enterprise_wire(imboy_feature:compiled_routes(admin, AdmRoutes))
     ),
     CompiledPluginRoutes = imboy_feature:compiled_routes(api, plugin_routes()),
-    %% EPGZ-08 W4：企业 internal 面（/api/internal/v1/*，Application Credential
-    %% 认证）挂进 CoreRoutes。**不经 feature 门**：它是 OA 集成面的冻结白名单
-    %% （A0 control/internal-api-manifest.yaml，14 条），与 enterprise_business
-    %% 的租户/运营面是两套 surface；新增 feature key 会改动
-    %% IMBOY_PRODUCT_FEATURE_MANIFEST_HASH，超出 EPGZ-08「只做集成」范围。
-    %% 匿名可达性由 auth_middleware 的前缀分支 + enterprise_internal_middleware
-    %% 认证链保证（open()/option() 均不含该前缀）。
+    %% OA internal routes are always mounted, independently of enterprise_business.
+    %% auth_middleware delegates their prefix to enterprise_internal_middleware;
+    %% the paths are absent from both anonymous allowlists.
     CoreRoutes =
         MainRoutes ++ CompiledApiRoutes ++ web_human_routes(CompiledApiRoutes) ++
             CompiledAdmRoutes ++ enterprise_internal_routes(),
@@ -1948,14 +1955,9 @@ moment_admin_routes() ->
 %% EB-09：企业面 route 装配
 %% ===================================================================
 
-%% @doc 给企业面的路由注入三个**面级**不变量键。
-%%
-%% 为什么集中注入而不是逐路由手写：`surface`（由 handler 决定）、`feature`
-%% （恒为 enterprise_business）与 `auth_facts`（本面的只读事实装配：租户面
-%% `eb_pg_auth_facts`、平台面 `eb_platform_auth_facts`）在同一个面上**恒等**，
-%% 30 条路由逐条手写只会制造漂移面。逐条**可变**的键（path / handler / action /
-%% auth_context / required_*）仍全部字面登记在路由表里，可直接机械核对
-%% （EB-09-A01 的核对套件读的是 `imboy_router:get_routes/0` 的运行时结果）。
+%% @doc Add each enterprise surface, feature and auth-fact provider once.
+%% Paths, handlers, actions and per-route requirements remain literal so
+%% runtime route contract tests can verify them.
 -spec enterprise_wire(list()) -> list().
 enterprise_wire(Routes) ->
     [enterprise_wire_route(Route) || Route <- Routes].
@@ -1979,22 +1981,11 @@ enterprise_wire_route(Route) ->
 customer_service_wire(Routes) ->
     imboy_route_wiring:customer_service(Routes).
 
-%% ===================================================================
-%% EB-10 / BUILD-00R：enterprise_business 路由段的**编译期物理裁剪** helper
-%% ===================================================================
-%% 为什么另开 helper 而不是把 16+10 条直接写在 ApiV1Routes/AdmRoutes 里：
-%% 未选中 enterprise_business 时，`-ifdef(IMBOY_FEATURE_ENTERPRISE_BUSINESS)`
-%% 让整个函数体在预处理阶段被剔除 —— 企业路由的**路径字符串不进
-%% imboy_router.beam**（物理裁剪，不是运行时开关），与
-%% imboy_feature:route_feature/3 + compiled_routes/2 的运行时过滤构成双保险。
-%% 依据：plan §8 EB-10、docs/adr/0007-feature-slice-architecture.md、
-%% docs/architecture/feature-slice-rules.md；与 moment_api_routes/0 同款。
-%% 注意：路由条目本身（path/handler/action/auth_context/required_*）与 EB-09
-%% 逐字一致，仅位置与缩进变化（契约核对仍读 imboy_router:get_routes/0）。
-%% 契约侧：`scripts/checks/contracts/contract_gate.py:extract_routes/1` 用 SCOPE_MARKERS 做文本
-%% 窗口切片，窗口不含本段 —— 故同批加了 2 条**精确 enterprise 行**把本段并入
-%% tenant/platform 两面，否则 `.contract/api_contract.json` 会丢掉这 26 条路由。
-%% ===================================================================
+%% Enterprise business paths are excluded from the BEAM when the feature is
+%% disabled; compiled_routes also filters at runtime. See ADR-0007 and
+%% docs/architecture/feature-slice-rules.md. contract_gate.py explicitly
+%% inventories both helpers because they are outside the literal scope slices.
+%% Keep path, handler, action, auth context and requirements in each route.
 -ifdef(IMBOY_FEATURE_ENTERPRISE_BUSINESS).
 
 -spec enterprise_tenant_routes() -> list().
@@ -2266,6 +2257,8 @@ enterprise_integration_governance_routes() ->
         %% GI-03 详情（GET，含密钥元数据数组——无 secret）
         {"/api/adm/enterprise/integration/systems/:system_id", adm_enterprise_integration_handler,
             #{action => system_detail}},
+        {"/api/adm/enterprise/integration/systems/:system_id/organizations/:organization_id/announcement-targets",
+            adm_enterprise_integration_handler, #{action => announcement_targets}},
         %% GI-04 生命周期迁移（POST，CAS expected_version）
         {"/api/adm/enterprise/integration/systems/:system_id/status",
             adm_enterprise_integration_handler, #{action => system_status}},
@@ -2928,6 +2921,9 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/directory/departments", enterprise_directory_handler, #{
             action => departments
         }},
+        {"/api/internal/v1/directory/department-admins", enterprise_directory_handler, #{
+            action => department_admins
+        }},
         {"/api/internal/v1/directory/persons", enterprise_directory_handler, #{action => persons}},
         {"/api/internal/v1/directory/persons/provision", enterprise_directory_handler, #{
             action => provision
@@ -2956,6 +2952,10 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/customer-service/seats/:business_identity_id",
             enterprise_cs_seat_handler, #{action => seat}},
         {"/api/internal/v1/workspaces", enterprise_workspace_handler, #{action => workspaces}},
+        {"/api/internal/v1/workspaces/:workspace_id/members/governance",
+            enterprise_workspace_member_handler, #{}},
+        {"/api/internal/v1/announcements/:announcement_id",
+            enterprise_announcement_delivery_handler, #{}},
         {"/api/internal/v1/workspaces/:workspace_id", enterprise_workspace_handler, #{
             action => workspace
         }},

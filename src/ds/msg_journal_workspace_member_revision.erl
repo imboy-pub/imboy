@@ -50,7 +50,7 @@ take_batch(0, Rest, Acc) -> {lists:reverse(Acc), Rest};
 take_batch(_, [], Acc) -> {lists:reverse(Acc), []};
 take_batch(Count, [Member | Rest], Acc) -> take_batch(Count - 1, Rest, [Member | Acc]).
 
--spec upsert_active_tx(pid(), pos_integer(), pos_integer(), binary(), pos_integer() | nil) ->
+-spec upsert_active_tx(pid(), pos_integer(), pos_integer(), binary(), pos_integer() | null) ->
     {ok, changed | unchanged | role_conflict, map()} | {error, term()}.
 upsert_active_tx(Conn, Workspace, User, Role, InvitedBy) ->
     ok = prepare_change_tx(Conn, Workspace, User),

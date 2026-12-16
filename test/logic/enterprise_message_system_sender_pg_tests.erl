@@ -100,6 +100,9 @@ cases(State) ->
             with_tx(State, fun a03_source_required_and_not_active/1)},
         {"group_channel_scope_denied_fail_closed",
             with_tx(State, fun a04_group_channel_scope_denied/1)},
+        {"authorized_empty_group_writes_nothing", with_tx(State, fun a05_empty_group/1)},
+        {"group_scope_authorized_then_revoked",
+            with_tx(State, fun a05_group_scope_authorized_then_revoked/1)},
         {"gi15_display_name_cas", with_tx(State, fun b01_gi15_display_name_cas/1)},
         {"shadow_account_mint_and_chains", with_tx(State, fun b02_shadow_mint_and_chains/1)}
     ].
@@ -427,6 +430,62 @@ a04_group_channel_scope_denied(State) ->
         }),
     ok.
 
+a05_empty_group(State) ->
+    Conn = conn(State),
+    ok = seed_group_access_key(Conn),
+    Group = 985901,
+    Context = sys_ctx(State, ?SYS_CTX_SYS_ID),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(
+        Conn, ?SYS_CTX_SYS_ID, ?ORG_A, [{group, Group}]
+    ),
+    Input = #{sender_mode => <<"system">>, msg_type => <<"text">>, content => <<"Empty group">>},
+    ?assertEqual(
+        {error, {<<"invalid_request">>, no_recipients}},
+        enterprise_message_logic:group_tx(Conn, Context, Group, Input)
+    ),
+    Key = msg_archive_repo:conv_key(<<"c2g">>, 0, Group),
+    Sql = <<
+        "SELECT"
+        " (SELECT count(*) FROM msg_store_seq WHERE conv_key=$2) AS seq,"
+        " (SELECT count(*) FROM msg_c2g WHERE to_id=$1) AS messages,"
+        " (SELECT count(*) FROM msg_c2g_recipient_snapshot WHERE to_gid=$1) AS snapshots,"
+        " (SELECT count(*) FROM msg_store WHERE conv_key=$2) AS archive"
+    >>,
+    ?assertMatch(
+        {ok, [#{<<"seq">> := 0, <<"messages">> := 0, <<"snapshots">> := 0, <<"archive">> := 0}]},
+        elib_pg:query(Conn, Sql, [Group, Key])
+    ).
+
+a05_group_scope_authorized_then_revoked(State) ->
+    C = conn(State),
+    ok = seed_group_access_key(C),
+    Group = 985901,
+    SysCtx = sys_ctx(State, ?SYS_CTX_SYS_ID),
+    Input = #{
+        sender_mode => <<"system">>, msg_type => <<"text">>, content => <<"T10 group fixture">>
+    },
+    Count = fun() ->
+        {ok, [#{<<"total">> := Total}]} =
+            elib_pg:query(C, <<"SELECT count(*) AS total FROM msg_c2g WHERE to_id=$1">>, [Group]),
+        Total
+    end,
+    Before = Count(),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(C, ?SYS_CTX_SYS_ID, ?ORG_A, [
+        {group, Group}
+    ]),
+    seed_group_recipient(C, Group),
+    ?assertMatch(
+        {ok, #{<<"integration_system_id">> := ?SYS_CTX_SYS_ID}},
+        enterprise_message_logic:group_tx(C, SysCtx, Group, Input)
+    ),
+    ?assertEqual(Before + 1, Count()),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(C, ?SYS_CTX_SYS_ID, ?ORG_A, []),
+    ?assertMatch(
+        {error, {<<"organization_boundary_violation">>, system_group_scope_denied}},
+        enterprise_message_logic:group_tx(C, SysCtx, Group, Input)
+    ),
+    ?assertEqual(Before + 1, Count()).
+
 %%%===================================================================
 %%% ⑤ GI-15 display_name CAS
 %%%===================================================================
@@ -615,6 +674,37 @@ seed_group_and_channel(C) ->
         [?OWNER_A, ?WS_A1]
     ),
     ok.
+
+seed_group_access_key(C) ->
+    exec_params(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_access_key"
+            " (id,integration_system_id,credential_prefix,status,signing_secret_enc)"
+            " VALUES($1,$2,'ibs_985401','active',$3)"
+        >>,
+        [?KEY_A, ?SYS_CTX_SYS_ID, crypto:strong_rand_bytes(48)]
+    ).
+
+seed_group_recipient(C, Group) ->
+    ok = exec_params(
+        C,
+        <<
+            "INSERT INTO workspace_member"
+            " (workspace_id,user_id,role,status,joined_at,created_at,updated_at)"
+            " VALUES ($1,$2,'member','active',NOW(),NOW(),NOW())"
+        >>,
+        [?WS_A1, ?H_A1]
+    ),
+    ok = exec_params(
+        C,
+        <<
+            "INSERT INTO group_member"
+            " (id,group_id,user_id,role,is_join,status,created_at,updated_at)"
+            " VALUES (985903,$1,$2,1,true,1,NOW(),NOW())"
+        >>,
+        [Group, ?H_A1]
+    ).
 
 seed_system(C) ->
     exec_params(

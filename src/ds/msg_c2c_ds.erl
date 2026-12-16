@@ -231,14 +231,14 @@ read_msg(ToUid, Limit) ->
 -spec read_msg(any(), integer(), undefined | integer() | binary()) -> [map()].
 read_msg(ToUid, Limit, undefined) ->
     % 使用安全的参数化查询，避免SQL注入
-    Where = <<"to_id = $1">>,
+    Where = <<"to_id = $1 AND conversation_kind IS NULL">>,
     read_msg_filter(Where, Limit, [ToUid]);
 %
 read_msg(ToUid, Limit, Ts) ->
     % 使用 elib_dt:to_rfc3339/1 统一转换时间戳为 RFC3339 格式
     FixedTs = elib_dt:to_rfc3339(Ts),
     % 使用安全的参数化查询，避免SQL注入
-    Where = <<"to_id = $1 AND created_at >= $2">>,
+    Where = <<"to_id = $1 AND created_at >= $2 AND conversation_kind IS NULL">>,
     read_msg_filter(Where, Limit, [ToUid, FixedTs]).
 
 %% @doc 读取指定设备尚未确认的离线消息（T03/P0-1 按设备送达）
@@ -268,8 +268,12 @@ count_offline_pending(ToUid, Since, DID) ->
 device_read_filter(ToUid, DID, Ts) ->
     {Base, Args} =
         case Ts of
-            undefined -> {<<"to_id = $1">>, [ToUid]};
-            _ -> {<<"to_id = $1 AND created_at >= $2">>, [ToUid, elib_dt:to_rfc3339(Ts)]}
+            undefined ->
+                {<<"to_id = $1 AND conversation_kind IS NULL">>, [ToUid]};
+            _ ->
+                {<<"to_id = $1 AND created_at >= $2 AND conversation_kind IS NULL">>, [
+                    ToUid, elib_dt:to_rfc3339(Ts)
+                ]}
         end,
     case DID of
         <<>> ->
@@ -292,11 +296,15 @@ device_read_filter(ToUid, DID, Ts) ->
 %% @returns list(map())
 -spec read_msg_for_conversation(integer(), integer(), undefined | integer() | binary()) -> [map()].
 read_msg_for_conversation(Uid, Limit, undefined) ->
-    read_conversation_rows(<<"(to_id = $1 OR from_id = $1)">>, Limit, [Uid]);
+    read_conversation_rows(
+        <<"(to_id = $1 OR from_id = $1) AND conversation_kind IS NULL">>, Limit, [Uid]
+    );
 read_msg_for_conversation(Uid, Limit, Ts) ->
     FixedTs = elib_dt:to_rfc3339(Ts),
     read_conversation_rows(
-        <<"(to_id = $1 OR from_id = $1) AND created_at >= $2">>, Limit, [Uid, FixedTs]
+        <<"(to_id = $1 OR from_id = $1) AND created_at >= $2 AND conversation_kind IS NULL">>,
+        Limit,
+        [Uid, FixedTs]
     ).
 
 %% Only the conversation projection excludes offline read-control rows. Run

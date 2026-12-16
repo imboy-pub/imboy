@@ -5,8 +5,8 @@ get:
   operationId: getOfflineMessages
   description: 返回 c2c/c2g/s2c 三个消息桶。HTTP 行结构与 WS 离线推送不同：C2C/C2G 同时有内部行 id:int64 和业务 msg_id:string；S2C 把 msg_id 移到
     id:string，并返回 action。没有统一的顶层 type/ver。from/to 都是十进制字符串。C2C/S2C 可用 did 排除本设备已确认行；C2G 仍按接收者代次/群成员权限过滤，送达 ACK 不代表已读。C2G
-    分页优先使用 next_cursor，客户端落库且 offline_ack 成功后保存游标。 / Bucketed HTTP rows; distinct from realtime envelope IDs and
-    categories.
+    分页优先使用 next_cursor，客户端落库且 offline_ack 成功后保存游标。C2C 桶只包含个人单聊（conversation_kind IS NULL），企业单聊消息不出现在本接口，改由企业单聊会话历史/补拉接口读取。 /
+    Bucketed HTTP rows; distinct from realtime envelope IDs and categories. The C2C bucket excludes organization direct rows (conversation_kind IS NULL).
   parameters:
   - in: query
     name: limit

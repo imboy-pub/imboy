@@ -726,9 +726,16 @@ department_members_tx(Conn, Source, OrgId, UserId, DeptIds) ->
 
 reconcile_departments(Conn, Source, OrgId, UserId, Existing, Desired) ->
     {Kind, SourceId} = enterprise_source_scope:parts(Source),
+    SourceSystemId =
+        case Kind of
+            <<"integration_system">> -> SourceId;
+            _ -> null
+        end,
     lists:foreach(
         fun(DeptId) ->
-            case organization_department_pg:delete_member_tx(Conn, DeptId, UserId) of
+            case
+                organization_department_pg:delete_member_tx(Conn, DeptId, UserId, SourceSystemId)
+            of
                 {ok, removed} -> ok;
                 {ok, not_present} -> ensure_no_admin(Conn, DeptId, UserId);
                 {error, Reason} -> throw({abort_tx, Reason})

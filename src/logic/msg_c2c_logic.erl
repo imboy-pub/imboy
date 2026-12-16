@@ -23,10 +23,9 @@
 %% 直接约束边界语义（== 窗口在窗内，> 窗口过期）与低可信回退行为。
 -export([trusted_window_decision/2]).
 -export([journal_cutover_route/2]).
+-export([journal_text_context/4]).
 -ifdef(TEST).
 -export([trusted_window_decision/3, journal_plain_text/3]).
-%% PG30-ACTIONS-24H T-D：quote/burn 白名单扩展 EUnit 直测入口
--export([journal_text_context/4]).
 -endif.
 
 -include("chat.hrl").
@@ -157,18 +156,33 @@ append_owned_c2c(Context, #{cutover_epoch := Epoch}, Proof, Timeout) ->
 
 -spec c2c_send(binary(), integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
-    case journal_cutover_route(CurrentUid, ToId) of
-        {journal, Mapping} ->
-            journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
-        unowned ->
-            send_with_new_cutover(MsgId, CurrentUid, To, ToId, Data);
-        unavailable ->
-            journal_c2c_unavailable(MsgId, To)
+    case organization_direct_conversation_message_logic:owns_frame(Data) of
+        true ->
+            organization_direct_conversation_message_logic:send(
+                MsgId, CurrentUid, To, ToId, Data
+            );
+        false ->
+            case journal_cutover_route(CurrentUid, ToId) of
+                {journal, Mapping} ->
+                    journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
+                unowned ->
+                    send_with_new_cutover(MsgId, CurrentUid, To, ToId, Data);
+                unavailable ->
+                    journal_c2c_unavailable(MsgId, To)
+            end
     end.
 
-send_with_new_cutover(MsgId, _Uid, To, _Peer, #{journal_only := true}) ->
-    journal_c2c_unavailable(MsgId, To);
 send_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
+    case organization_direct_conversation_message_logic:owns_frame(Data) of
+        true ->
+            organization_direct_conversation_message_logic:send(MsgId, Uid, To, Peer, Data);
+        false ->
+            send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data)
+    end.
+
+send_personal_with_new_cutover(MsgId, _Uid, To, _Peer, #{journal_only := true}) ->
+    journal_c2c_unavailable(MsgId, To);
+send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
     Timeout = journal_timeout(),
     case
@@ -325,10 +339,12 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
         accepted_at_rfc := AcceptedAt,
         expire_at_rfc := ExpireAt
     } = Timestamps,
-    ValidReply = Reply =:= none orelse is_ok_reply_reference(Reply),
+    ValidReply = Reply =:= none orelse msg_c2c_journal_payload:is_ok_reply_reference(Reply),
     MessageClass = MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
+    ConversationKeys = msg_c2c_journal_payload:conversation_context_keys(Data),
     case
-        journal_plain_text(JournalPayload, ToId, SenderDid) andalso
+        ConversationKeys =/= error andalso
+            journal_plain_text(JournalPayload, ToId, SenderDid) andalso
             MessageClass andalso Action =:= <<>> andalso E2EE =:= null andalso
             ValidReply andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0
@@ -339,7 +355,7 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
                     {ok, Id} -> {Id, null, null};
                     none -> {null, null, null}
                 end,
-            Context = #{
+            Context0 = #{
                 msg_id => MsgId,
                 from_id => From,
                 to_id => ToId,
@@ -356,6 +372,7 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
                 reply_to_from_id => ReplyToFromId,
                 reply_snippet => ReplySnippet
             },
+            Context = maps:merge(Context0, ConversationKeys),
             case msg_journal_c2c_event:encode(Context) of
                 {ok, Event} -> {ok, Context, Event};
                 {error, _} = Error -> Error
@@ -364,12 +381,9 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
             {error, unsupported_journal_c2c_message}
     end.
 
-is_ok_reply_reference({ok, Id}) -> is_binary(Id) andalso byte_size(Id) > 0;
-is_ok_reply_reference(_) -> false.
-
 -spec journal_plain_text(map(), integer(), term()) -> boolean().
 journal_plain_text(Payload, ToId, SenderDid) ->
-    Text = journal_payload_text(Payload),
+    Text = msg_c2c_journal_payload:journal_payload_text(Payload),
     Allowed = [
         <<"text">>,
         <<"content">>,
@@ -392,22 +406,6 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         map_size(maps:without(Allowed, Payload)) =:= 0 andalso PeerMatches andalso
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
         is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
-
-%% 正文键：普通 text 消息为 text/content 二选一；quote 消息为 quote_text
-%% （三键互斥，两键及以上并存视为不支持形态）。
-journal_payload_text(Payload) ->
-    case
-        {
-            maps:find(<<"text">>, Payload),
-            maps:find(<<"content">>, Payload),
-            maps:find(<<"quote_text">>, Payload)
-        }
-    of
-        {{ok, Value}, error, error} -> Value;
-        {error, {ok, Value}, error} -> Value;
-        {error, error, {ok, Value}} -> Value;
-        _ -> undefined
-    end.
 
 journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
     case

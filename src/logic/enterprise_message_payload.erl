@@ -116,7 +116,7 @@ with_confirmed_attachment(Conn, Ctx, Input, SenderKind, SenderUid, Key, Extra) -
 build_link_card(Ctx, Input, SenderKind, SenderUid, Extra) ->
     case card_text(Input, title, <<"title">>, 200) of
         {ok, Title} ->
-            case required_url(Input, url) of
+            case link_card_url(Input, SenderKind) of
                 {ok, Url} ->
                     Card0 = #{<<"title">> => Title, <<"url">> => Url},
                     Card1 = optional_text(Card0, description, Input, <<"description">>, 2000),
@@ -199,6 +199,28 @@ optional_text(Card, Key, Input, Bin, MaxLen) ->
             %% 必填键才走硬失败）
             Card
     end.
+
+link_card_url(Input, <<"system">>) ->
+    case required_url(Input, url) of
+        {ok, Url} when byte_size(Url) =< ?MAX_URL_LEN ->
+            case uri_string:parse(Url) of
+                #{scheme := Scheme, host := Host} = Uri when
+                    (Scheme =:= <<"http">> orelse Scheme =:= <<"https">>), byte_size(Host) > 0
+                ->
+                    case maps:is_key(userinfo, Uri) of
+                        true -> {error, {<<"invalid_request">>, {invalid_field, <<"url">>}}};
+                        false -> {ok, Url}
+                    end;
+                _ ->
+                    {error, {<<"invalid_request">>, {invalid_field, <<"url">>}}}
+            end;
+        {ok, _} ->
+            {error, {<<"invalid_request">>, {invalid_field, <<"url">>}}};
+        {error, _} = Error ->
+            Error
+    end;
+link_card_url(Input, _) ->
+    required_url(Input, url).
 
 required_url(Input, Key) ->
     case maps:get(Key, Input, undefined) of

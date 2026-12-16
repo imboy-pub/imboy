@@ -184,7 +184,9 @@ leave(Uid, OrgId) ->
                     talk_record_delete_logic:ensure_departure_responsibility_tx(Conn, Uid, OrgId)
             end
         end,
-        fun(Conn, _Org, {_, Status}) -> remove_active_tx(Conn, OrgId, Uid, Status) end,
+        fun(Conn, _Org, {_, Status}) ->
+            remove_active_tx(Conn, OrgId, Uid, <<"permission.member_leave">>, Uid, Status)
+        end,
         self_leave,
         <<"退出失败，请稍后重试"/utf8>>
     ),
@@ -356,9 +358,9 @@ remove_by_role_tx(Conn, Uid, Org, OrgId, TargetUid, Status, Member) ->
             abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
         <<"admin">> ->
             ensure_primary_owner(Uid, Org),
-            remove_active_tx(Conn, OrgId, TargetUid, Status);
+            remove_active_tx(Conn, OrgId, Uid, <<"permission.member_remove">>, TargetUid, Status);
         _MemberLike ->
-            remove_active_tx(Conn, OrgId, TargetUid, Status)
+            remove_active_tx(Conn, OrgId, Uid, <<"permission.member_remove">>, TargetUid, Status)
     end.
 
 -spec directory_remove_tx(any(), map(), pos_integer(), pos_integer()) -> {ok, map()}.
@@ -418,7 +420,7 @@ directory_member_org_tx(Conn, Scope, OrgId) when is_integer(Scope) ->
 directory_member_org_tx(Conn, _, OrgId) ->
     organization_repo:find_for_no_key_update_tx(Conn, OrgId).
 
-remove_active_tx(Conn, OrgId, TargetUid, Status) ->
+remove_active_tx(Conn, OrgId, Actor, Action, TargetUid, Status) ->
     ok = msg_journal_organization_member_revision:prepare_change_tx(Conn, OrgId, TargetUid),
     Workspaces = workspace_ds:remove_organization_memberships_tx(Conn, OrgId, TargetUid),
     Result =
@@ -428,6 +430,21 @@ remove_active_tx(Conn, OrgId, TargetUid, Status) ->
         end,
     {ok, Member} = remove_row_tx(Conn, OrgId, TargetUid, Result),
     ok = project_talk_record_departure_tx(Conn, OrgId, TargetUid),
+    _ = organization_direct_conversation_audit:record_tx(
+        Conn,
+        OrgId,
+        null,
+        Action,
+        Actor,
+        TargetUid,
+        ok,
+        null,
+        #{
+            <<"target_user_id">> => TargetUid,
+            <<"from_status">> => Status,
+            <<"to_status">> => <<"removed">>
+        }
+    ),
     {ok, Member#{affected_workspaces => Workspaces}}.
 
 project_talk_record_departure_tx(Conn, OrgId, Uid) ->
@@ -488,7 +505,7 @@ suspend(Uid, OrgId, TargetUid) when
         TargetUid,
         suspend,
         fun(_Org) -> ok end,
-        fun(Conn) -> suspend_tx(Conn, OrgId, TargetUid) end,
+        fun(Conn) -> suspend_tx(Conn, OrgId, Uid, TargetUid) end,
         <<"暂停失败，请稍后重试"/utf8>>
     ),
     case Result of
@@ -520,7 +537,7 @@ restore(Uid, OrgId, TargetUid) when
         TargetUid,
         restore,
         fun(_Org) -> ok end,
-        fun(Conn) -> restore_tx(Conn, OrgId, TargetUid) end,
+        fun(Conn) -> restore_tx(Conn, OrgId, Uid, TargetUid) end,
         <<"恢复失败，请稍后重试"/utf8>>
     ),
     case Result of
@@ -531,7 +548,7 @@ restore(Uid, OrgId, TargetUid) when
 restore(_, _, _) ->
     {error, {400, <<"organization_id 和 user_id 必须是正整数"/utf8>>}}.
 
-restore_tx(Conn, OrgId, TargetUid) ->
+restore_tx(Conn, OrgId, Actor, TargetUid) ->
     case
         organization_member_repo:find_for_update_tx(
             Conn, OrgId, TargetUid, <<"role,status">>
@@ -544,6 +561,21 @@ restore_tx(Conn, OrgId, TargetUid) ->
                 )
             of
                 ok ->
+                    _ = organization_direct_conversation_audit:record_tx(
+                        Conn,
+                        OrgId,
+                        null,
+                        <<"permission.member_restore">>,
+                        Actor,
+                        TargetUid,
+                        ok,
+                        null,
+                        #{
+                            <<"target_user_id">> => TargetUid,
+                            <<"from_status">> => <<"suspended">>,
+                            <<"to_status">> => <<"active">>
+                        }
+                    ),
                     {ok, member_result(OrgId, TargetUid, Role, <<"active">>)};
                 {error, Reason} ->
                     throw({abort_tx, {internal, Reason}})
@@ -556,7 +588,7 @@ restore_tx(Conn, OrgId, TargetUid) ->
             throw({abort_tx, {internal, Reason}})
     end.
 
-suspend_tx(Conn, OrgId, TargetUid) ->
+suspend_tx(Conn, OrgId, Actor, TargetUid) ->
     case
         organization_member_repo:find_for_update_tx(
             Conn, OrgId, TargetUid, <<"role,status">>
@@ -568,6 +600,21 @@ suspend_tx(Conn, OrgId, TargetUid) ->
             case set_member_status_tx(Conn, OrgId, TargetUid, <<"active">>, <<"suspended">>) of
                 ok ->
                     ok = project_talk_record_departure_tx(Conn, OrgId, TargetUid),
+                    _ = organization_direct_conversation_audit:record_tx(
+                        Conn,
+                        OrgId,
+                        null,
+                        <<"permission.member_suspend">>,
+                        Actor,
+                        TargetUid,
+                        ok,
+                        null,
+                        #{
+                            <<"target_user_id">> => TargetUid,
+                            <<"from_status">> => <<"active">>,
+                            <<"to_status">> => <<"suspended">>
+                        }
+                    ),
                     {ok, member_result(OrgId, TargetUid, Role, <<"suspended">>)};
                 {error, Reason} ->
                     throw({abort_tx, {internal, Reason}})

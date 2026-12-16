@@ -1,7 +1,46 @@
 -module(msg_journal_c2g_event).
 -moduledoc "Decode WAL group message bodies for projection and socket delivery.".
 
--export([decode/2, decode_event/1]).
+-export([decode/2, decode_event/1, normalize_history_text/1]).
+
+%% Older projected Journal rows can contain content without text. Adapt only
+%% outgoing plaintext group messages, leaving their stored snapshots intact.
+-spec normalize_history_text(map()) -> map().
+normalize_history_text(#{<<"chat_type">> := Type} = Row) when Type =/= <<"c2g">> ->
+    Row;
+normalize_history_text(#{<<"status">> := Status} = Row) when
+    is_integer(Status), Status >= 30, Status =< 39
+->
+    Row;
+normalize_history_text(#{<<"msg_type">> := <<"text">>, <<"payload">> := Payload} = Row) when
+    not is_map_key(<<"history_action">>, Row)
+->
+    case maps:get(<<"e2ee">>, Row, null) of
+        Empty when Empty =:= null; Empty =:= undefined; Empty =:= <<>> ->
+            case legacy_text_payload(Payload) of
+                {ok, Projected} -> Row#{<<"payload">> := Projected};
+                unchanged -> Row
+            end;
+        _ ->
+            Row
+    end;
+normalize_history_text(Row) ->
+    Row.
+
+legacy_text_payload(#{<<"content">> := Content} = Payload) when
+    is_binary(Content),
+    byte_size(Content) > 0,
+    not is_map_key(<<"text">>, Payload),
+    not is_map_key(<<"action">>, Payload)
+->
+    {ok, Payload#{<<"text">> => Content}};
+legacy_text_payload(Payload) when is_binary(Payload) ->
+    case jsone:try_decode(Payload, [{object_format, map}]) of
+        {ok, Map, <<>>} when is_map(Map) -> legacy_text_payload(Map);
+        _ -> unchanged
+    end;
+legacy_text_payload(_) ->
+    unchanged.
 
 -spec decode(integer(), binary()) -> {ok, map()} | {error, invalid_c2g_journal_event}.
 decode(Version, Payload) ->
@@ -157,7 +196,7 @@ human_origin(_, _) ->
     invalid.
 
 message_payload(1, _, #{<<"text">> := Text}) when is_binary(Text), byte_size(Text) > 0 ->
-    {<<"text">>, #{<<"content">> => Text}};
+    {<<"text">>, #{<<"content">> => Text, <<"text">> => Text}};
 message_payload(2, Group, #{
     <<"msg_type">> := <<"groupNotice">>,
     <<"notice_id">> := NoticeId,

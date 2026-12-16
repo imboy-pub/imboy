@@ -1,0 +1,67 @@
+post:
+  tags: [organization]
+  operationId: organizationDirectConversationDeleteMessage
+  summary: 删除企业单聊消息 / Delete an organization direct message
+  description: |
+    由消息发送者删除自己发送且属于该组织单聊会话的可见消息。写入组织域历史墓碑并从活动
+    msg_c2c 行移除，历史/搜索/未读/已读目标立即按同一墓碑隔离；重复请求幂等返回
+    duplicate=true；非成员、非会话参与人、非发送者、不可见或不存在一律拒绝。成功/重复/拒绝
+    记录元数据审计（无正文）。个人 C2C 消息不受影响。
+    Lets the sender delete their own visible message in this organization direct conversation.
+    The organization-scoped tombstone hides the message from history, search, unread and read
+    targets and removes the active row; duplicate requests are idempotent. Denials are
+    fail-closed. Metadata-only audit is recorded; personal C2C semantics are untouched.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: conversation_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [msg_id]
+          properties:
+            msg_id:
+              type: string
+              minLength: 1
+              maxLength: 128
+  responses:
+    '200':
+      description: 已删除或幂等重复 / Deleted or idempotent duplicate
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [organization_id, conversation_id, msg_id, action, duplicate, deleted_at]
+                  properties:
+                    organization_id: { type: integer, format: int64, minimum: 1 }
+                    conversation_id: { type: integer, format: int64, minimum: 1 }
+                    msg_id: { type: string }
+                    action: { type: string, enum: [delete] }
+                    duplicate: { type: boolean }
+                    deleted_at: { type: integer, format: int64, minimum: 0 }
+    '400':
+      description: 参数非法 / Invalid parameters
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 非成员、非参与人或非发送者 / Ineligible or not the sender
+    '404':
+      description: 消息不存在或不在该企业单聊会话 / Message not found in this conversation
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储暂不可用 / Conversation storage unavailable

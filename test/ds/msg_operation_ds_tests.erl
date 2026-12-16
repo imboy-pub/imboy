@@ -20,7 +20,12 @@ delete_c2c_msg_success_test_() ->
         msg_c2c_repo,
         [
             {'delete_msg', 2, fun(Where, [MsgId, FromId]) ->
-                ?assertEqual(<<"WHERE msg_id = $1 AND from_id = $2">>, Where),
+                %% Personal delete never touches organization direct rows.
+                ?assertEqual(
+                    <<"WHERE msg_id = $1 AND from_id = $2",
+                        " AND conversation_kind IS DISTINCT FROM 'organization_direct'">>,
+                    Where
+                ),
                 ?assertEqual(<<"msg123">>, MsgId),
                 ?assertEqual(100, FromId),
                 {ok, 1}

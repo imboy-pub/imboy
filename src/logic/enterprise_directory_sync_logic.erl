@@ -22,6 +22,11 @@ claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
             case enterprise_directory_source_repo:authorize_tx(Conn, TxCtx) of
                 {ok, _} ->
                     project_claim(Conn, Ctx, ExternalId, Person, Source),
+                    %% T03 首次进入：投影成功后同事务补默认工作区成员
+                    %% （缺失/已有行均 ok 跳过；失败 abort_tx 整体回滚认证写）。
+                    ok = organization_first_entry_app:ensure_default_member_tx(
+                        Conn, maps:get(<<"organization_id">>, Source), UserId
+                    ),
                     Count;
                 {error, organization_boundary_violation} ->
                     Count + 1;
@@ -43,7 +48,11 @@ claim_and_project_tx(Conn, Ctx, ExternalId, UserId) ->
     ),
     lists:foreach(
         fun(Source) ->
-            project_claim(Conn, Ctx, ExternalId, Person, Source)
+            project_claim(Conn, Ctx, ExternalId, Person, Source),
+            %% T03 首次进入：投影成功后同事务补默认工作区成员（对称挂点）。
+            ok = organization_first_entry_app:ensure_default_member_tx(
+                Conn, maps:get(<<"organization_id">>, Source), UserId
+            )
         end,
         Sources
     ),
@@ -91,6 +100,7 @@ sync_tx(Conn, Ctx0, Key, Body) ->
     %% D-04：域感知预检必须在 admit/锁之前、且以显式 400 拒绝（不能只靠 DB
     %% CHECK —— 23514 会变成 500/静默失败）。
     precheck_role(Ctx0, Body),
+    require_admin_change_source(Ctx0, Body),
     case enterprise_internal_idempotency:valid_key(Key) of
         true -> ok;
         false -> fail(invalid_idempotency_key)
@@ -266,6 +276,10 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
             ])
         )
     ),
+    Changes = maps:get(<<"department_admin_changes">>, Body, []),
+    lists:foreach(
+        fun(Change) -> apply_admin_change(Conn, Scope, OrgId, Change) end, lists:sort(Changes)
+    ),
     Response = jsone:encode(#{<<"organization_id">> => OrgId, <<"synced">> => true}),
     _ = must(
         enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
@@ -283,6 +297,55 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
         )
     ),
     {ok, applied, #{resource_id => OrgId, response_code => 200, response_body => Response}}.
+
+apply_admin_change(Conn, Scope, OrgId, #{
+    <<"department_external_id">> := DeptExt,
+    <<"external_user_id">> := UserExt,
+    <<"is_admin">> := Flag
+}) ->
+    #{<<"department_id">> := DeptId} = must(
+        enterprise_directory_source_repo:department_tx(Conn, Scope, OrgId, DeptExt)
+    ),
+    case must(enterprise_directory_source_repo:membership_tx(Conn, Scope, OrgId, UserExt)) of
+        #{<<"status">> := <<"active">>, <<"projected_user_id">> := UserId} when
+            is_integer(UserId)
+        ->
+            set_source_admin(Conn, Scope, OrgId, DeptId, UserId, Flag);
+        _ ->
+            fail(resource_conflict)
+    end.
+
+set_source_admin(Conn, {<<"integration_system">>, SystemId}, OrgId, DeptId, UserId, Flag) ->
+    case
+        must(
+            organization_department_pg:set_source_admin_tx(
+                Conn, OrgId, DeptId, UserId, SystemId, Flag
+            )
+        )
+    of
+        unchanged ->
+            ok;
+        changed ->
+            _ = must(
+                enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
+                    resource_type => <<"department_admin">>,
+                    resource_id => DeptId,
+                    actor_role => <<"enterprise_integration_system">>,
+                    action => <<"department_admin.changed">>,
+                    detail => #{
+                        <<"system_id">> => SystemId, <<"user_id">> => UserId, <<"is_admin">> => Flag
+                    }
+                })
+            ),
+            ok
+    end.
+
+require_admin_change_source(#{source_kind := integration_system}, _) ->
+    ok;
+require_admin_change_source(_, #{<<"department_admin_changes">> := [_ | _]}) ->
+    fail(directory_only_application_required);
+require_admin_change_source(_, _) ->
+    ok.
 
 update_org_name(_, #{source_kind := integration_system}, _, _) ->
     %% System labels are imported source data and do not overwrite the shared
@@ -596,7 +659,12 @@ version(#{<<"source_version">> := Current} = Source, Spec) ->
 
 validate(Body) ->
     try
-        keys(Body, [<<"organization">>, <<"departments">>, <<"persons">>]),
+        keys(maps:remove(<<"department_admin_changes">>, Body), [
+            <<"organization">>, <<"departments">>, <<"persons">>
+        ]),
+        Changes = maps:get(<<"department_admin_changes">>, Body, []),
+        bounded(Changes),
+        unique(lists:map(fun valid_admin_change/1, Changes)),
         Org = maps:get(<<"organization">>, Body),
         validate_org(Org, Body),
         Departments = maps:get(<<"departments">>, Body),
@@ -611,6 +679,15 @@ validate(Body) ->
     catch
         _:_ -> {error, invalid_request}
     end.
+
+valid_admin_change(Change) ->
+    keys(Change, [<<"department_external_id">>, <<"external_user_id">>, <<"is_admin">>]),
+    Dept = maps:get(<<"department_external_id">>, Change),
+    User = maps:get(<<"external_user_id">>, Change),
+    text(Dept, 256),
+    text(User, 256),
+    true = is_boolean(maps:get(<<"is_admin">>, Change)),
+    {Dept, User}.
 
 valid_department(Dept) ->
     keys(Dept, [

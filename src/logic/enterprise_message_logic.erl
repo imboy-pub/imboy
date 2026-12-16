@@ -3,7 +3,7 @@
 -moduledoc "企业 OA 代发消息业务逻辑（EPGZ-04 INT-09/10）—— 企业托管非 E2EE：direct / Workspace 企业群。".
 
 -export([direct_tx/3, prepare_direct_tx/3, group_tx/4, prepare_group_tx/4]).
--export([push_after_commit/2]).
+-export([push_after_commit/2, online_system_group_after_commit/1]).
 -export([with_principal_tx/2, fetch_row_id_tx/3]).
 %% V3-23 企业频道通道（INT-50）复用判定链：sender 解析 / payload 构造 /
 %% 受理收尾（origin + 审计 + webhook 事件同事务）。
@@ -116,17 +116,24 @@ group_tx(Conn, Ctx, GroupId, Input) ->
             origin_extra := Extra
         }} ->
             MsgId = next_msg_id(),
-            case
-                enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, GroupId, Type, Payload)
-            of
+            case insert_hosted_group(Conn, Kind, MsgId, Sender, GroupId, Type, Payload) of
                 {ok, RowId} ->
                     finish_accept(Conn, Ctx, Kind, Sender, <<"msg_c2g">>, RowId, MsgId, Extra);
+                {error, group_not_pg_owned} ->
+                    {error, {<<"security_gate_closed">>, group_not_pg_owned}};
+                {error, no_recipients} ->
+                    {error, {<<"invalid_request">>, no_recipients}};
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
         Error ->
             Error
     end.
+
+insert_hosted_group(Conn, <<"system">>, MsgId, Sender, Group, Type, Payload) ->
+    enterprise_message_repo:insert_system_group_tx(Conn, MsgId, Sender, Group, Type, Payload);
+insert_hosted_group(Conn, _, MsgId, Sender, Group, Type, Payload) ->
+    enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, Group, Type, Payload).
 
 %% Resolve enterprise policy and payload before the caller selects the write path.
 -spec prepare_group_tx(any(), map(), integer(), map()) ->
@@ -144,7 +151,9 @@ prepare_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(Group
                     case enterprise_group_repo:find_workspace_in_org_tx(Conn, OrgId, WsId) of
                         {ok, #{<<"status">> := <<"active">>}} ->
                             case
-                                sender_group_authorized(Conn, SenderKind, SenderUid, WsId, GroupId)
+                                sender_group_authorized(
+                                    Conn, Ctx, SenderKind, SenderUid, WsId, GroupId
+                                )
                             of
                                 ok ->
                                     prepare_group_payload(
@@ -463,18 +472,18 @@ active_human_fact(Conn, OrgId, Uid) ->
 
 %% human sender：群消息还须是目标 Workspace 权限下的群 active 成员
 %% （群成员 ⊆ Workspace 成员，A3 选型 4）。
-sender_group_authorized(_Conn, <<"application">>, _SenderUid, _WsId, _GroupId) ->
+sender_group_authorized(_Conn, _Ctx, <<"application">>, _SenderUid, _WsId, _GroupId) ->
     ok;
-%% BE08（BE08-OPEN-2 缺省语义 = fail-closed）：system 态群/频道目标范围白名单
-%% 的配置面（存放位置/配置端点）仍为 INT01 开放点（int01-freeze-checklist b2
-%% OPEN-2 行，建议值「白名单空=拒 + 挂系统级 + GI 族只读投影」）。配置面未落
-%% 地前等价于白名单恒空集——按该缺省语义显式拒绝，码走既有稳定码
-%% organization_boundary_violation + detail 原子 system_group_scope_denied
-%% （「既有稳定码 + detail 表达」纪律，E 表 #8 的最小膨胀形态；INT01 定名
-%% 独立稳定码时仅需改本 detail）。拒绝路径不产生任何写行。
-sender_group_authorized(_Conn, <<"system">>, _SenderUid, _WsId, _GroupId) ->
-    {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
-sender_group_authorized(Conn, <<"human">>, SenderUid, WsId, GroupId) ->
+sender_group_authorized(Conn, Ctx, <<"system">>, _SenderUid, _WsId, GroupId) ->
+    case enterprise_announcement_send_scope:authorize_tx(Conn, Ctx, group, GroupId) of
+        ok ->
+            ok;
+        {error, denied} ->
+            {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end;
+sender_group_authorized(Conn, _Ctx, <<"human">>, SenderUid, WsId, GroupId) ->
     case enterprise_group_repo:non_ws_member_uids_tx(Conn, WsId, [SenderUid]) of
         {ok, []} ->
             case enterprise_group_repo:group_member_status_tx(Conn, GroupId, SenderUid) of
@@ -852,22 +861,88 @@ push_after_commit_tx(Conn, <<"msg_c2c">>, MsgId) ->
     end;
 push_after_commit_tx(Conn, <<"msg_c2g">>, MsgId) ->
     case enterprise_message_repo:find_group_tx(Conn, MsgId) of
-        {ok, #{<<"from_id">> := FromId, <<"to_id">> := GroupId}} ->
-            case enterprise_group_repo:active_member_uids_tx(Conn, GroupId) of
-                {ok, MemberUids} ->
-                    %% 发送者剔除与离线判定在 push_notification_logic 内单点实现
-                    %% （c2g 的发送者永不自收）。
-                    push_notification_logic:maybe_push_for_enterprise_c2g(
-                        FromId, GroupId, MemberUids
-                    );
+        {ok, #{<<"from_id">> := FromId, <<"to_id">> := GroupId, <<"payload">> := Raw} = Row} ->
+            Payload = jsone:decode(Raw),
+            case maps:get(<<"origin">>, Payload, #{}) of
+                #{<<"sender_kind">> := <<"system">>} ->
+                    deliver_system_group(Conn, Row, Payload);
                 _ ->
-                    ok
+                    case enterprise_group_repo:active_member_uids_tx(Conn, GroupId) of
+                        {ok, Uids} ->
+                            push_notification_logic:maybe_push_for_enterprise_c2g(
+                                FromId, GroupId, Uids
+                            );
+                        _ ->
+                            ok
+                    end
             end;
         _ ->
             ok
     end;
 push_after_commit_tx(_Conn, _Table, _MsgId) ->
     ok.
+
+%% INT-66 delivery uses the committed recipient snapshot for an online frame
+%% only. Its offline dispatch policy remains separate from INT-10 push.
+-spec online_system_group_after_commit(binary()) -> ok.
+online_system_group_after_commit(MsgId) ->
+    try
+        _ = elib_pg:with_tx(fun(Conn) ->
+            case enterprise_message_repo:find_group_tx(Conn, MsgId) of
+                {ok, #{<<"payload">> := Raw} = Row} ->
+                    case jsone:decode(Raw) of
+                        #{<<"origin">> := #{<<"sender_kind">> := <<"system">>}} = Payload ->
+                            send_system_group_frame(Conn, Row, Payload);
+                        _ ->
+                            ok
+                    end;
+                _ ->
+                    ok
+            end
+        end),
+        ok
+    catch
+        Class:Reason ->
+            ?ERROR_LOG(["enterprise announcement online delivery failed", MsgId, Class, Reason]),
+            ok
+    end.
+
+deliver_system_group(Conn, #{<<"from_id">> := From, <<"to_id">> := Group} = Row, Payload) ->
+    case send_system_group_frame(Conn, Row, Payload) of
+        {ok, Uids} -> push_notification_logic:maybe_push_for_enterprise_c2g(From, Group, Uids);
+        _ -> ok
+    end.
+
+send_system_group_frame(
+    Conn,
+    #{
+        <<"msg_id">> := MsgId,
+        <<"from_id">> := From,
+        <<"to_id">> := Group,
+        <<"msg_type">> := Type,
+        <<"server_ts">> := Timestamp
+    },
+    Payload
+) ->
+    case enterprise_message_repo:group_recipients_for_message_tx(Conn, Group, MsgId) of
+        {ok, #{<<"conv_seq">> := Seq, <<"recipient_uids">> := Uids}} ->
+            At = elib_dt:rfc3339_to(Timestamp),
+            Frame = jsone:encode(#{
+                <<"id">> => MsgId,
+                <<"from">> => integer_to_binary(From),
+                <<"to">> => integer_to_binary(Group),
+                <<"type">> => <<"C2G">>,
+                <<"msg_type">> => Type,
+                <<"payload">> => Payload,
+                <<"conv_seq">> => Seq,
+                <<"created_at">> => At,
+                <<"server_ts">> => At
+            }),
+            ok = message_ds:send_group_next(Uids, MsgId, Frame, [0]),
+            {ok, Uids};
+        _ ->
+            ok
+    end.
 
 %% principal 预取（application 发送主体；human 模式不依赖，缺省即拒）。
 %% find_tx/3 以 (organization_id, id) 定位（Org 边界在 SQL 内强制，F2 修复：

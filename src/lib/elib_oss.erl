@@ -269,6 +269,9 @@ scope_segment(<<"talk_record">>, _) ->
     %% talk_record_attachment_adapter 的记录 ACL 链，与段名无关。
     %% 缺此子句 → presign 生成 object_key 崩溃（控制器预集成实测，channel/moment 同款先例）。
     <<"talk_record">>;
+scope_segment(<<"org_dm">>, _) ->
+    %% 企业单聊附件（T25）：固定段名，桶复用默认私桶；读鉴权走 attachment.scope_ref。
+    <<"org_dm">>;
 scope_segment(<<"group">>, undefined) ->
     %% 原 to_bin(undefined) function_clause 隐式崩；显式化后语义不变（fail-closed）
     erlang:error(bad_scope_ref);

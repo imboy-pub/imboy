@@ -79,7 +79,13 @@
 `roles: [{external_user_id, role}]`，role 为整数 1/2/3/5（普通成员/嘉宾/管理员/副群主）。
 标识须映射到本组织有效用户；群主角色不由该接口调整。跨组织 `group_id`
 一律 `resource_not_found`（平台侧不区分「不存在」与「不归你」）。
-签名请求无需为群详情或成员分页另配读取权限。
+应用凭证（ib_int_）无需为群详情或成员分页另配读取权限；
+集成系统凭证（ibs_）读群列表/详情/成员（INT-26/18/27）须持该群
+`creator|manage` 且 active 的来源授权（enterprise_group_source_grant
+现查，撤权即时生效），无权与不存在同响应 `resource_not_found` 404
+（不泄露存在性）；INT-26 行集=本系统 creator|manage active 授权群
+（无归属为空列表），列表与详情 item 均含 `status` 键（1=active）。
+（T06 ENTERPRISE_48H-RUN1）
 
 ## Workspace
 
@@ -88,7 +94,7 @@
 | INT-24 | `GET /api/internal/v1/workspaces` | read | — |
 | INT-25 | `GET /api/internal/v1/workspaces/{workspace_id}` | read | — |
 
-Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集，已归档 Workspace 不可见。写操作 INT-37..39 已实现。
+Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集，已归档 Workspace 不可见。T02 起凭证域双域（application + integration；ibs_ 系统凭证经 SD-01 绑定解析组织），响应纯追加 `status`（恒 `"active"`）与 `is_default`（默认工作区标识，无需调用方提供 workspace_id）；只读链路，无懒创建写副作用。写操作 INT-37..39 已实现。
 
 ## 企业项目（只读）
 
@@ -133,6 +139,7 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 - 请求显式声明 `sender_mode=application | human`：
   两种模式均使用 HMAC；`human` 还必须指定本组织已映射、已启用的发送者
   （不接受别名参数，平台侧强制校验），不另设逐接口 scope 权限。
+- INT-10 另支持 `sender_mode=system`。有效的集成系统须绑定当前组织并获授权发送到目标群，系统展示名取服务端快照。
 - 消息为**企业托管、固定非端到端加密**；幂等窗口内相同请求重放首次结果。
 - 响应 `msg_id` 为 UUID v7 字符串，`webhook_resource_id` 为 JSON int64 行 ID；
   `accepted_at` 为 Unix 毫秒。三者不能互换。
@@ -144,6 +151,8 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 `resource_not_found`。`application` 使用本应用有效 principal，无订阅要求；
 `human` 的 `sender_user_id` 必须是本来源有效映射的 **OA 外部标识字符串**，
 映射用户须为有效 Human/企业成员且具有该频道 `status=1` 的订阅。
+`system` 要求当前组织有效绑定和明确的频道授权，且不会触发群聊推送。
+INT-10/50 的系统链接卡片接受带主机且无用户信息的 HTTP/HTTPS OA 链接。
 `as_user_id`、`actor_user_id` 出现即 400，即使值为 null。
 
 | msg_type | 必填字段 | 可选字段及校验 |
@@ -228,6 +237,9 @@ INT-23 分页为 CURSOR-V2 签名游标（`cursor` / `page_size`，缺省 20 上
 | INT-37 | `POST /api/internal/v1/workspaces` | write | K |
 | INT-38 | `PATCH /api/internal/v1/workspaces/{workspace_id}` | write | K |
 | INT-39 | `DELETE /api/internal/v1/workspaces/{workspace_id}` | write | K |
+| INT-65 | `POST /api/internal/v1/workspaces/{workspace_id}/members/governance` | write | K |
+
+INT-65 仅接受绑定当前组织的 `ibs_` 签名。请求包含 `action` 与来源人员标识 `external_user_id`。支持纳入、暂停、移出和显式恢复，禁止修改工作区主 Owner。暂停和移出撤销工作区访问。显式恢复重验组织资格，只恢复工作区成员关系。
 
 
 ## 企业频道写管理（INT-40..42）
@@ -256,6 +268,11 @@ English summary: Three channel write operations are implemented with HMAC authen
 | INT-46 | GET /directory/departments | internal_read | — |
 | INT-47 | GET /directory/persons | internal_read | — |
 | INT-57 | POST /directory/persons/provision | internal_write | 必需 |
+| INT-64 | GET /directory/department-admins | internal_read | — |
+
+INT-43 可由 `ibs_` 签名请求追加 `department_admin_changes`。每项包含 `department_external_id`、`external_user_id` 和布尔值 `is_admin`。同键重放返回原回执，整批任撤与目录同步同事务。
+
+INT-64 使用 `ibs_` 签名和 `X-IMBoy-Organization`，仅能核对本来源已映射的部门。必传 `external_department_id`，默认 `view=admins`，可切换 `view=audit`。游标绑定系统、组织、部门和视图。
 
 INT-46/47 必传 external_organization_id；分页 page_size=1..100（默认 50）、cursor。
 INT-46 可按 external_department_id/status 过滤；INT-47 可按 external_user_id、source_status、
@@ -276,3 +293,13 @@ source reconciliation. Human login exchange/link/register remain outside the Int
 INT-48 必传 external_organization_id、external_user_id，返回成员版本及离职阻塞计数。
 INT-49 使用相同外部标识、status=active/suspended、expected_member_version；仅来源托管普通成员，
 恢复必须匹配来源暂停标记。离职先暂停、人工交接，再由 INT-43 显式移除任职。详见 README 的 OA 企业与成员生命周期。
+
+
+### 公告逐目标投递
+
+| 编号 | 接口 | 限流 | 幂等 |
+|---|---|---|---|
+| INT-66 | `POST /api/internal/v1/announcements/{announcement_id}` | write | K |
+| INT-67 | `GET /api/internal/v1/announcements/{announcement_id}` | read | — |
+
+投递按组织、集成系统、业务 ID 和目标记录。相同正文重放成功结果，异体返回该目标冲突。失败目标可以单独重试，不影响已完成目标。状态查询仅返回当前来源和组织的结果。

@@ -21,7 +21,9 @@
     page_mappings_tx/5,
     page_members_tx/5,
     page_members_in_workspace_tx/6,
-    max_page/0
+    max_page/0,
+    page_department_admins_tx/6,
+    page_department_admin_audit_tx/6
 ]).
 
 %% 每页硬上限（logic 层超出即拒，绝不静默截断）。
@@ -142,3 +144,36 @@ page_members_in_workspace_tx(Conn, OrgId, AppId, WsId, AfterUid, Limit0) when
         {ok, Rows} -> {ok, Rows};
         {error, Reason} -> {error, Reason}
     end.
+
+%% The authenticated system must own a directory mapping for this department.
+page_department_admins_tx(Conn, OrgId, SystemId, DeptId, AfterId, Limit) ->
+    Sql = <<
+        "SELECT dm.user_id AS id, dm.user_id, dm.department_id,"
+        " CASE WHEN dm.admin_source_system_id IS NULL THEN 'local' ELSE 'integration_system' END AS source,"
+        " dm.admin_source_system_id AS system_id"
+        " FROM enterprise_directory_department_source ds"
+        " JOIN organization_department d ON d.organization_id=ds.organization_id AND d.id=ds.department_id"
+        " JOIN organization_department_member dm ON dm.organization_id=d.organization_id AND dm.department_id=d.id"
+        " JOIN organization_member om ON om.organization_id=dm.organization_id AND om.user_id=dm.user_id"
+        " WHERE ds.organization_id=$1 AND ds.integration_system_id=$2 AND ds.department_id=$3"
+        " AND d.status='active' AND dm.is_admin AND om.status='active' AND dm.user_id>$4"
+        " ORDER BY dm.user_id LIMIT $5"
+    >>,
+    elib_pg:query(Conn, Sql, [OrgId, SystemId, DeptId, AfterId, clamp(Limit)]).
+
+page_department_admin_audit_tx(Conn, OrgId, SystemId, DeptId, BeforeId, Limit) ->
+    Sql = <<
+        "SELECT e.id,e.resource_id AS department_id,e.actor_user_id,e.actor_role,"
+        " NULLIF(e.detail->>'system_id','')::bigint AS system_id,"
+        " NULLIF(e.detail->>'user_id','')::bigint AS user_id,"
+        " (e.detail->>'is_admin')::boolean AS is_admin,"
+        " e.action,(extract(epoch from e.created_at)*1000)::bigint AS created_at"
+        " FROM enterprise_audit_event e"
+        " WHERE e.organization_id=$1 AND e.resource_type='department_admin' AND e.resource_id=$3"
+        " AND ($4::bigint IS NULL OR e.id<$4) AND EXISTS ("
+        " SELECT 1 FROM enterprise_directory_department_source ds"
+        " WHERE ds.organization_id=e.organization_id AND ds.department_id=e.resource_id"
+        " AND ds.integration_system_id=$2)"
+        " ORDER BY e.id DESC LIMIT $5"
+    >>,
+    elib_pg:query(Conn, Sql, [OrgId, SystemId, DeptId, BeforeId, clamp(Limit)]).

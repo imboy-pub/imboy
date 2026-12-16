@@ -7,7 +7,7 @@
 
 -include("log.hrl").
 
--export([send_to_user/3]).
+-export([send_to_user/3, send_organization_announcement/4]).
 -export([send_to_user_with_data/4]).
 -export([send_to_users/3, send_to_group_users/4]).
 -export([send_fcm/3]).
@@ -48,6 +48,73 @@ send_to_user_with_data(Uid, Title, Body, Data) when is_map(Data) ->
         {error, Reason} ->
             ?ERROR_LOG(["push_notification_ds: list_by_uid failed", Uid, Reason]),
             ok
+    end.
+
+%% A worker records the outcome once. External transport retries after an
+%% uncertain result can duplicate system notifications, so this path does not
+%% invoke the generic async retry wrapper.
+-spec send_organization_announcement(pos_integer(), pos_integer(), pos_integer(), fun(
+    () -> boolean()
+)) ->
+    provider_accepted | skipped | unknown.
+send_organization_announcement(User, Org, Message, Eligible) ->
+    case push_token_repo:list_by_uid(User) of
+        {ok, Rows} ->
+            Data = #{
+                <<"notify_type">> => <<"organization_announcement">>,
+                <<"organization_id">> => integer_to_binary(Org),
+                <<"message_id">> => integer_to_binary(Message)
+            },
+            Results = [send_announcement_to_device(User, Row, Data, Eligible) || Row <- Rows],
+            announcement_push_result(Results);
+        {error, _} ->
+            unknown
+    end.
+
+send_announcement_to_device(User, Row, Data, Eligible) ->
+    case Eligible() andalso still_bound(User, Row) of
+        true ->
+            {Provider, Token} = extract_push_info(Row),
+            Title = <<"企业公告"/utf8>>,
+            Body = <<"打开 IMBoy 查看公告"/utf8>>,
+            try
+                case Provider of
+                    <<"fcm">> -> send_fcm(Token, Title, Body, Data);
+                    <<"apns">> -> send_apns(Token, Title, Body, Data);
+                    <<"jpush">> -> push_provider_jpush:send(Token, Title, Body, Data);
+                    _ -> {error, not_configured}
+                end
+            catch
+                _:_ -> {error, unknown}
+            end;
+        false ->
+            {error, ineligible}
+    end.
+
+still_bound(User, Row) ->
+    case push_token_repo:list_by_uid(User) of
+        {ok, Current} -> lists:member(Row, Current);
+        {error, _} -> error(announcement_push_token_lookup_failed)
+    end.
+
+announcement_push_result(Results) ->
+    case lists:member(ok, Results) of
+        true ->
+            provider_accepted;
+        false ->
+            case
+                lists:all(
+                    fun
+                        ({error, not_configured}) -> true;
+                        ({error, ineligible}) -> true;
+                        (_) -> false
+                    end,
+                    Results
+                )
+            of
+                true -> skipped;
+                false -> unknown
+            end
     end.
 
 %% @doc 向多个用户发送推送通知

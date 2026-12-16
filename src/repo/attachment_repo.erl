@@ -37,6 +37,8 @@
 
 %% @doc 根据 object_key(path) 查找附件（不带 uid，读鉴权按 scope 在 logic 层判定）
 -export([find_by_path/1, find_by_path_for_update_tx/2]).
+%% @doc 只读附件创建时间（毫秒），供组织单聊附件可见起点比较
+-export([find_created_at_ms/1]).
 -export([verify_direct_winner_tx/2]).
 
 -export([find_path_by_id/1]).
@@ -541,6 +543,21 @@ find_by_path(ObjectKey) ->
         <<" WHERE path = $1 AND status >= 0 LIMIT 1">>
     ],
     query_one(Sql, [ObjectKey]).
+
+%% @doc Read-only created_at lookup used by org_dm attachment visibility checks.
+-spec find_created_at_ms(binary()) -> {ok, integer()} | {error, not_found | term()}.
+find_created_at_ms(Path) when is_binary(Path), byte_size(Path) > 0 ->
+    Tb = tablename(),
+    Sql =
+        <<"SELECT floor(extract(epoch FROM created_at)*1000)::bigint AS ms FROM ", Tb/binary,
+            " WHERE path = $1 AND status >= 0 LIMIT 1">>,
+    case query_one(Sql, [Path]) of
+        {ok, #{<<"ms">> := Ms}} when is_integer(Ms) -> {ok, Ms};
+        {ok, _} -> {error, not_found};
+        {error, _} = Error -> Error
+    end;
+find_created_at_ms(_) ->
+    {error, not_found}.
 
 %% Serialize public copying with lifecycle transitions on the attachment row.
 find_by_path_for_update_tx(Conn, ObjectKey) ->

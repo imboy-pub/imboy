@@ -1318,7 +1318,7 @@
               ]
             },
             "header": [],
-            "description": "读取群标题、成员数等元数据。无请求体。",
+            "description": "读取群标题、成员数等元数据。无请求体。（T06：响应含 status 键（1=active）。ibs_ 集成系统调用方须持本群 creator|manage 且 active 的来源授权（现查，撤权即时生效），无权与不存在同响应 resource_not_found 404，不泄露存在性。）",
             "auth": {
               "type": "noauth"
             }
@@ -1690,7 +1690,7 @@
               ]
             },
             "header": [],
-            "description": "分页查看本应用可访问的企业群（origin app + 业务归属匹配过滤）。无请求体。",
+            "description": "分页查看来源作用域内的企业群。App 凭证（ib_int_）：本应用 origin 建立的群（origin app + 业务归属匹配过滤，存量行为不变）。ibs_ 凭证：本系统 creator|manage 且 active 的授权群（现查，撤权即时生效），无归属时为空列表。item 含 status 键（1=active）。（T06 ENTERPRISE_48H-RUN1）",
             "auth": {
               "type": "noauth"
             }
@@ -1775,7 +1775,7 @@
               ]
             },
             "header": [],
-            "description": "分页查看企业群成员（须在本应用 业务归属匹配的群内）。无请求体。",
+            "description": "分页查看企业群成员（须在本应用 业务归属匹配的群内）。无请求体。（T06：ibs_ 集成系统调用方须持本群 creator|manage 且 active 的来源授权（现查，撤权即时生效），无权与不存在同响应 resource_not_found 404，不泄露存在性。）",
             "auth": {
               "type": "noauth"
             }
@@ -1858,7 +1858,7 @@
               ]
             },
             "header": [],
-            "description": "分页查看当前凭证可见（业务归属匹配）的工作区；已归档不可见。无请求体。",
+            "description": "分页查看当前凭证可见（业务归属匹配）的工作区；已归档不可见。无请求体。（T02：凭证域双域 application+integration——ibs_ 系统凭证经 SD-01 绑定解析组织；item 纯追加 status（恒 \"active\"）与 is_default（默认工作区标识）；只读链路无懒创建写副作用）",
             "auth": {
               "type": "noauth"
             }
@@ -1942,7 +1942,7 @@
               ]
             },
             "header": [],
-            "description": "读取单个工作区详情（须在本应用 业务归属匹配内）。无请求体。",
+            "description": "读取单个工作区详情（须在本应用 业务归属匹配内）。无请求体。（T02：凭证域双域 application+integration——ibs_ 系统凭证经 SD-01 绑定解析组织；响应纯追加 status 与 is_default；跨组织/不存在/已归档同码 404）",
             "auth": {
               "type": "noauth"
             }
@@ -4312,6 +4312,323 @@
               }
             }
           ]
+        },
+        {
+          "name": "INT-65 工作区成员治理",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/workspaces/{{workspace_id}}/members/governance",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "workspaces",
+                ":workspace_id",
+                "members",
+                "governance"
+              ],
+              "variable": [
+                {
+                  "key": "workspace_id",
+                  "value": "{{workspace_id}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"admit\",\n  \"external_user_id\": \"{{directory_external_user_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "仅 ibs_ 域。对当前来源映射的有效组织成员执行纳入、暂停、移出或显式恢复。工作区主 Owner 不可操作。"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// HMAC-SHA256 for both credential domains. Never place the full credential in a shared collection.",
+                  "const credential = pm.variables.get('credential');",
+                  "if (!credential || !/^ibs_[0-9]+\\\\..+$/.test(credential)) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error(\"Set an issued ibs_ credential in your private environment.\");",
+                  "}",
+                  "const dot = credential.indexOf('.');",
+                  "const prefix = credential.slice(0, dot), secret = credential.slice(dot + 1);",
+                  "const isSystemCredential = prefix.startsWith('ibs_');",
+                  "const organization = isSystemCredential",
+                  "    ? (pm.variables.get('directory_external_organization_id') || '')",
+                  "    : (pm.variables.get('target_organization_id') || '');",
+                  "if (isSystemCredential && !organization) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set directory_external_organization_id for ibs_ system credentials.');",
+                  "}",
+                  "pm.request.headers.remove('Authorization');",
+                  "pm.request.url.update(pm.variables.replaceIn(pm.request.url.toString()));",
+                  "const target = pm.request.url.getPathWithQuery();",
+                  "const q = target.indexOf('?');",
+                  "const path = q < 0 ? target : target.slice(0, q);",
+                  "const query = q < 0 ? '' : target.slice(q + 1);",
+                  "pm.request.headers.remove('X-Imboy-Organization');",
+                  "if (organization) pm.request.headers.upsert({key: 'X-Imboy-Organization', value: String(organization)});",
+                  "const contentType = pm.variables.replaceIn(pm.request.headers.get('Content-Type') || 'application/json');",
+                  "pm.request.headers.upsert({key: 'Content-Type', value: contentType});",
+                  "const idem = pm.variables.replaceIn(pm.request.headers.get('Idempotency-Key') || '');",
+                  "if (idem) pm.request.headers.upsert({key: 'Idempotency-Key', value: idem});",
+                  "const body = pm.request.body && pm.request.body.mode === 'raw'",
+                  "    ? pm.variables.replaceIn(pm.request.body.raw || '') : '';",
+                  "if (pm.request.body && pm.request.body.mode === 'raw') pm.request.body.raw = body;",
+                  "const timestamp = String(Math.floor(Date.now() / 1000));",
+                  "const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');",
+                  "const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));",
+                  "const utf8 = value => new TextEncoder().encode(value);",
+                  "const bodyHash = hex(await crypto.subtle.digest('SHA-256', utf8(body)));",
+                  "const canonical = ['IMBOY-INTERNAL-V1', 'sha256', prefix, String(organization),",
+                  "    pm.request.method, path, query, contentType, idem, bodyHash, timestamp, nonce].join('\\\\n');",
+                  "const key = await crypto.subtle.importKey('raw', utf8(secret),",
+                  "    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);",
+                  "const signature = hex(await crypto.subtle.sign('HMAC', key, utf8(canonical)));",
+                  "for (const [key, value] of Object.entries({'X-Imboy-Credential': prefix,",
+                  "    'X-Imboy-Timestamp': timestamp, 'X-Imboy-Nonce': nonce,",
+                  "    'X-Imboy-Signature': 'sha256=' + signature})) pm.request.headers.upsert({key, value});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"workspace membership admitted\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"active\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "INT-66 公告逐目标受理",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/announcements/{{announcement_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "announcements",
+                ":announcement_id"
+              ],
+              "variable": [
+                {
+                  "key": "announcement_id",
+                  "value": "{{announcement_id}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Maintenance\",\n  \"body\": \"Review the OA notice.\",\n  \"url\": \"https://oa.example.test/notice\",\n  \"targets\": [{\"type\": \"group\", \"id\": {{group_id}}}]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "用 ibs_ 签名，目标须明确授权。复用公告业务标识可逐目标重试。"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// HMAC-SHA256 for both credential domains. Never place the full credential in a shared collection.",
+                  "const credential = pm.variables.get('credential');",
+                  "if (!credential || !/^ibs_[0-9]+\\\\..+$/.test(credential)) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error(\"Set an issued ibs_ credential in your private environment.\");",
+                  "}",
+                  "const dot = credential.indexOf('.');",
+                  "const prefix = credential.slice(0, dot), secret = credential.slice(dot + 1);",
+                  "const isSystemCredential = prefix.startsWith('ibs_');",
+                  "const organization = isSystemCredential",
+                  "    ? (pm.variables.get('directory_external_organization_id') || '')",
+                  "    : (pm.variables.get('target_organization_id') || '');",
+                  "if (isSystemCredential && !organization) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set directory_external_organization_id for ibs_ system credentials.');",
+                  "}",
+                  "pm.request.headers.remove('Authorization');",
+                  "pm.request.url.update(pm.variables.replaceIn(pm.request.url.toString()));",
+                  "const target = pm.request.url.getPathWithQuery();",
+                  "const q = target.indexOf('?');",
+                  "const path = q < 0 ? target : target.slice(0, q);",
+                  "const query = q < 0 ? '' : target.slice(q + 1);",
+                  "pm.request.headers.remove('X-Imboy-Organization');",
+                  "if (organization) pm.request.headers.upsert({key: 'X-Imboy-Organization', value: String(organization)});",
+                  "const contentType = pm.variables.replaceIn(pm.request.headers.get('Content-Type') || 'application/json');",
+                  "pm.request.headers.upsert({key: 'Content-Type', value: contentType});",
+                  "const idem = pm.variables.replaceIn(pm.request.headers.get('Idempotency-Key') || '');",
+                  "if (idem) pm.request.headers.upsert({key: 'Idempotency-Key', value: idem});",
+                  "const body = pm.request.body && pm.request.body.mode === 'raw'",
+                  "    ? pm.variables.replaceIn(pm.request.body.raw || '') : '';",
+                  "if (pm.request.body && pm.request.body.mode === 'raw') pm.request.body.raw = body;",
+                  "const timestamp = String(Math.floor(Date.now() / 1000));",
+                  "const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');",
+                  "const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));",
+                  "const utf8 = value => new TextEncoder().encode(value);",
+                  "const bodyHash = hex(await crypto.subtle.digest('SHA-256', utf8(body)));",
+                  "const canonical = ['IMBOY-INTERNAL-V1', 'sha256', prefix, String(organization),",
+                  "    pm.request.method, path, query, contentType, idem, bodyHash, timestamp, nonce].join('\\\\n');",
+                  "const key = await crypto.subtle.importKey('raw', utf8(secret),",
+                  "    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);",
+                  "const signature = hex(await crypto.subtle.sign('HMAC', key, utf8(canonical)));",
+                  "for (const [key, value] of Object.entries({'X-Imboy-Credential': prefix,",
+                  "    'X-Imboy-Timestamp': timestamp, 'X-Imboy-Nonce': nonce,",
+                  "    'X-Imboy-Signature': 'sha256=' + signature})) pm.request.headers.upsert({key, value});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"workspace membership admitted\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"active\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "INT-67 公告逐目标结果",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/announcements/{{announcement_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "announcements",
+                ":announcement_id"
+              ],
+              "variable": [
+                {
+                  "key": "announcement_id",
+                  "value": "{{announcement_id}}"
+                }
+              ]
+            },
+            "description": "查询当前组织和当前集成系统的已记录逐目标结果。"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// HMAC-SHA256 for both credential domains. Never place the full credential in a shared collection.",
+                  "const credential = pm.variables.get('credential');",
+                  "if (!credential || !/^ibs_[0-9]+\\\\..+$/.test(credential)) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error(\"Set an issued ibs_ credential in your private environment.\");",
+                  "}",
+                  "const dot = credential.indexOf('.');",
+                  "const prefix = credential.slice(0, dot), secret = credential.slice(dot + 1);",
+                  "const isSystemCredential = prefix.startsWith('ibs_');",
+                  "const organization = isSystemCredential",
+                  "    ? (pm.variables.get('directory_external_organization_id') || '')",
+                  "    : (pm.variables.get('target_organization_id') || '');",
+                  "if (isSystemCredential && !organization) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set directory_external_organization_id for ibs_ system credentials.');",
+                  "}",
+                  "pm.request.headers.remove('Authorization');",
+                  "pm.request.url.update(pm.variables.replaceIn(pm.request.url.toString()));",
+                  "const target = pm.request.url.getPathWithQuery();",
+                  "const q = target.indexOf('?');",
+                  "const path = q < 0 ? target : target.slice(0, q);",
+                  "const query = q < 0 ? '' : target.slice(q + 1);",
+                  "pm.request.headers.remove('X-Imboy-Organization');",
+                  "if (organization) pm.request.headers.upsert({key: 'X-Imboy-Organization', value: String(organization)});",
+                  "const contentType = pm.variables.replaceIn(pm.request.headers.get('Content-Type') || 'application/json');",
+                  "pm.request.headers.upsert({key: 'Content-Type', value: contentType});",
+                  "const idem = pm.variables.replaceIn(pm.request.headers.get('Idempotency-Key') || '');",
+                  "if (idem) pm.request.headers.upsert({key: 'Idempotency-Key', value: idem});",
+                  "const body = pm.request.body && pm.request.body.mode === 'raw'",
+                  "    ? pm.variables.replaceIn(pm.request.body.raw || '') : '';",
+                  "if (pm.request.body && pm.request.body.mode === 'raw') pm.request.body.raw = body;",
+                  "const timestamp = String(Math.floor(Date.now() / 1000));",
+                  "const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');",
+                  "const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));",
+                  "const utf8 = value => new TextEncoder().encode(value);",
+                  "const bodyHash = hex(await crypto.subtle.digest('SHA-256', utf8(body)));",
+                  "const canonical = ['IMBOY-INTERNAL-V1', 'sha256', prefix, String(organization),",
+                  "    pm.request.method, path, query, contentType, idem, bodyHash, timestamp, nonce].join('\\\\n');",
+                  "const key = await crypto.subtle.importKey('raw', utf8(secret),",
+                  "    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);",
+                  "const signature = hex(await crypto.subtle.sign('HMAC', key, utf8(canonical)));",
+                  "for (const [key, value] of Object.entries({'X-Imboy-Credential': prefix,",
+                  "    'X-Imboy-Timestamp': timestamp, 'X-Imboy-Nonce': nonce,",
+                  "    'X-Imboy-Signature': 'sha256=' + signature})) pm.request.headers.upsert({key, value});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"workspace membership admitted\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql(\"active\");",
+                  "});"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -4812,6 +5129,119 @@
           ]
         },
         {
+          "name": "INT-64 部门管理员与任命审计",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/internal/v1/directory/department-admins?external_department_id={{directory_external_department_id}}&view=admins&page_size=50",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "internal",
+                "v1",
+                "directory",
+                "department-admins"
+              ],
+              "query": [
+                {
+                  "key": "external_department_id",
+                  "value": "{{directory_external_department_id}}",
+                  "disabled": false
+                },
+                {
+                  "key": "view",
+                  "value": "admins",
+                  "disabled": false
+                },
+                {
+                  "key": "page_size",
+                  "value": "50",
+                  "disabled": false
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{directory_cursor}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "以 ibs_ 签名查询已映射部门的管理员。切换 view=audit 读取本地与 OA 的任命、撤销审计。"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"source page\", function () { pm.response.to.have.status(200); pm.expect(pm.response.json().items).to.be.an(\"array\"); });"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// HMAC-SHA256 for both credential domains. Never place the full credential in a shared collection.",
+                  "const credential = pm.variables.get('credential');",
+                  "if (!credential || !/^(?:ib_int_|ibs_)[0-9]+\\\\..+$/.test(credential)) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set a valid issued ib_int_ or ibs_ credential in your private environment.');",
+                  "}",
+                  "if (!credential.startsWith('ibs_')) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('INT-64 requires an ibs_ credential.');",
+                  "}",
+                  "const dot = credential.indexOf('.');",
+                  "const prefix = credential.slice(0, dot), secret = credential.slice(dot + 1);",
+                  "const isSystemCredential = prefix.startsWith('ibs_');",
+                  "const organization = isSystemCredential",
+                  "    ? (pm.variables.get('directory_external_organization_id') || '')",
+                  "    : (pm.variables.get('target_organization_id') || '');",
+                  "if (isSystemCredential && !organization) {",
+                  "    pm.execution.skipRequest();",
+                  "    throw new Error('Set directory_external_organization_id for ibs_ system credentials.');",
+                  "}",
+                  "pm.request.headers.remove('Authorization');",
+                  "pm.request.url.update(pm.variables.replaceIn(pm.request.url.toString()));",
+                  "const target = pm.request.url.getPathWithQuery();",
+                  "const q = target.indexOf('?');",
+                  "const path = q < 0 ? target : target.slice(0, q);",
+                  "const query = q < 0 ? '' : target.slice(q + 1);",
+                  "pm.request.headers.remove('X-Imboy-Organization');",
+                  "if (organization) pm.request.headers.upsert({key: 'X-Imboy-Organization', value: String(organization)});",
+                  "const contentType = pm.variables.replaceIn(pm.request.headers.get('Content-Type') || 'application/json');",
+                  "pm.request.headers.upsert({key: 'Content-Type', value: contentType});",
+                  "const idem = pm.variables.replaceIn(pm.request.headers.get('Idempotency-Key') || '');",
+                  "if (idem) pm.request.headers.upsert({key: 'Idempotency-Key', value: idem});",
+                  "const body = pm.request.body && pm.request.body.mode === 'raw'",
+                  "    ? pm.variables.replaceIn(pm.request.body.raw || '') : '';",
+                  "if (pm.request.body && pm.request.body.mode === 'raw') pm.request.body.raw = body;",
+                  "const timestamp = String(Math.floor(Date.now() / 1000));",
+                  "const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');",
+                  "const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));",
+                  "const utf8 = value => new TextEncoder().encode(value);",
+                  "const bodyHash = hex(await crypto.subtle.digest('SHA-256', utf8(body)));",
+                  "const canonical = ['IMBOY-INTERNAL-V1', 'sha256', prefix, String(organization),",
+                  "    pm.request.method, path, query, contentType, idem, bodyHash, timestamp, nonce].join('\\\\n');",
+                  "const key = await crypto.subtle.importKey('raw', utf8(secret),",
+                  "    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);",
+                  "const signature = hex(await crypto.subtle.sign('HMAC', key, utf8(canonical)));",
+                  "for (const [key, value] of Object.entries({'X-Imboy-Credential': prefix,",
+                  "    'X-Imboy-Timestamp': timestamp, 'X-Imboy-Nonce': nonce,",
+                  "    'X-Imboy-Signature': 'sha256=' + signature})) pm.request.headers.upsert({key, value});"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "INT-46 来源departments核对",
           "request": {
             "method": "GET",
@@ -5219,7 +5649,7 @@
                 "bindings"
               ]
             },
-            "description": "绑定 intake 幂等重放面。"
+            "description": "ibs_ 请求可额外提交 department_admin_changes，每项包含 department_external_id、external_user_id、is_admin。绑定 intake 幂等重放面。"
           },
           "event": [
             {

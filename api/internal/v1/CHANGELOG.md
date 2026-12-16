@@ -1,5 +1,18 @@
 # Internal API v1 — 变更记录
 
+## Unreleased — INT-24/25 双域与工作区默认标志（T02）
+
+- INT-24（Workspace 列表）与 INT-25（Workspace 详情）凭证域翻转为双域
+  （application + integration；BE15-c1 翻转先例同款）：ibs_ 系统凭证经
+  SD-01 绑定解析组织后可读本组织工作区，无需调用方提供 workspace_id。
+- 响应纯追加 `status`（恒 `"active"`；列表/详情 WHERE 过滤已归档）与
+  `is_default`（organization_default_workspace 默认关系命中）两键；
+  既有键不动，application 域响应向后兼容。
+- 只读链路零写副作用：未设默认的组织重复读取不产生任何懒创建写行为。
+- 游标（CURSOR-V2）按组织+来源双重绑定：跨租户重放一律 400 invalid_request
+  （既有语义，本次补负例测试锁定）。
+- manifest、端点参考、OpenAPI 真源、确定性 bundle 与 Postman 集合已同步。
+
 ## Unreleased — Integration directory reconciliation authority
 
 - Align integration-system directory reads with the binding authorization contract: an enabled, non-revoked, unexpired binding to an active organization is sufficient; Owner confirmation remains an optional governance/claim path and is not a read prerequisite.

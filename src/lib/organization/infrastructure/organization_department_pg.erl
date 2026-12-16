@@ -27,8 +27,9 @@
     insert_member/5,
     insert_member_tx/5,
     delete_member/3,
-    delete_member_tx/3,
+    delete_member_tx/4,
     set_admin/5,
+    set_source_admin_tx/6,
     list_members/2,
     count_members/2,
     is_department_admin/3,
@@ -600,15 +601,16 @@ insert_member_tx(Conn, OrgId, DeptId, UserId, ActorId) ->
         {error, Reason} -> {error, Reason}
     end.
 
-delete_member_tx(Conn, DeptId, UserId) ->
+delete_member_tx(Conn, DeptId, UserId, SourceSystemId) ->
     case
         elib_pg:execute(
             Conn,
             <<
                 "DELETE FROM organization_department_member"
-                " WHERE department_id=$1 AND user_id=$2 AND NOT is_admin"
+                " WHERE department_id=$1 AND user_id=$2"
+                " AND (NOT is_admin OR admin_source_system_id=$3)"
             >>,
-            [DeptId, UserId]
+            [DeptId, UserId, SourceSystemId]
         )
     of
         {ok, 1} -> {ok, removed};
@@ -633,24 +635,115 @@ delete_member(DeptId, UserId, _Ctx) ->
         {error, Reason} -> {error, Reason}
     end.
 
-%% @doc 设置/取消局部目录管理员标记（只改本行 is_admin，不触任何权限表）。
-%% ActorId 仅占位：app 层负责 actor 审计，约定传 none（本函数不写审计列）。
--spec set_admin(integer(), integer(), boolean(), none | integer() | undefined, term()) ->
-    ok | {error, not_member} | {error, term()}.
-set_admin(DeptId, UserId, IsAdmin, _ActorId, _Ctx) when is_boolean(IsAdmin) ->
-    %% 注意参数序：调用方 app 层负责 actor 审计；本函数只做标记位翻转
+%% Local takeover/release of a source appointment requires an active organization manager.
+-spec set_admin(integer(), integer(), boolean(), integer(), term()) ->
+    {ok, changed | unchanged} | {error, term()}.
+set_admin(DeptId, UserId, IsAdmin, ActorId, _Ctx) ->
+    elib_pg:with_tx(fun(Conn) -> set_local_admin_tx(Conn, DeptId, UserId, IsAdmin, ActorId) end).
+
+set_local_admin_tx(Conn, DeptId, UserId, IsAdmin, ActorId) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT dm.organization_id, dm.is_admin, dm.admin_source_system_id, EXISTS ("
+                " SELECT 1 FROM organization_member a WHERE a.organization_id = dm.organization_id"
+                " AND a.user_id = $3 AND a.status = 'active' AND a.role IN ('owner','admin')"
+                ") AS can_take_over FROM organization_department_member dm"
+                " JOIN organization_department d ON d.id = dm.department_id AND d.status = 'active'"
+                " JOIN organization_member m ON m.organization_id = dm.organization_id"
+                " AND m.user_id = dm.user_id AND m.status = 'active'"
+                " WHERE dm.department_id = $1 AND dm.user_id = $2 FOR UPDATE OF dm"
+            >>,
+            [DeptId, UserId, ActorId]
+        )
+    of
+        {ok, []} ->
+            {error, not_member};
+        {ok, [#{<<"is_admin">> := IsAdmin, <<"admin_source_system_id">> := null}]} ->
+            {ok, unchanged};
+        {ok, [#{<<"admin_source_system_id">> := Source, <<"can_take_over">> := false}]} when
+            is_integer(Source)
+        ->
+            {error, {actor_not_permitted, ActorId}};
+        {ok, [#{<<"organization_id">> := OrgId}]} ->
+            write_local_admin_tx(Conn, OrgId, DeptId, UserId, IsAdmin, ActorId);
+        {error, _} = Err ->
+            Err
+    end.
+
+write_local_admin_tx(Conn, OrgId, DeptId, UserId, IsAdmin, ActorId) ->
     case
         elib_pg:execute(
+            Conn,
             <<
-                "UPDATE organization_department_member SET is_admin = $3, updated_at = CURRENT_TIMESTAMP"
-                " WHERE department_id = $1 AND user_id = $2"
+                "UPDATE organization_department_member SET is_admin = $3, admin_source_system_id = NULL,"
+                " updated_at = CURRENT_TIMESTAMP WHERE department_id = $1 AND user_id = $2"
             >>,
             [DeptId, UserId, IsAdmin]
         )
     of
-        {ok, 1} -> ok;
-        {ok, 0} -> {error, not_member};
-        {error, Reason} -> {error, Reason}
+        {ok, 1} ->
+            case
+                enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
+                    resource_type => <<"department_admin">>,
+                    resource_id => DeptId,
+                    action => <<"department_admin.changed">>,
+                    actor_user_id => ActorId,
+                    actor_role => <<"human">>,
+                    detail => #{<<"user_id">> => UserId, <<"is_admin">> => IsAdmin}
+                })
+            of
+                {ok, _} -> {ok, changed};
+                {error, Reason} -> throw({abort_tx, Reason})
+            end;
+        {error, _} = Err ->
+            Err
+    end.
+
+set_source_admin_tx(Conn, OrgId, DeptId, UserId, SystemId, Flag) ->
+    Row = elib_pg:query(
+        Conn,
+        <<
+            "SELECT dm.is_admin, dm.admin_source_system_id FROM organization_department_member dm"
+            " JOIN organization_department d ON d.id=dm.department_id AND d.status='active'"
+            " JOIN organization_member m ON m.organization_id=dm.organization_id"
+            " AND m.user_id=dm.user_id AND m.status='active'"
+            " WHERE dm.organization_id=$1 AND dm.department_id=$2 AND dm.user_id=$3"
+            " FOR UPDATE OF dm FOR SHARE OF d, m"
+        >>,
+        [OrgId, DeptId, UserId]
+    ),
+    case Row of
+        {ok, [#{<<"is_admin">> := true, <<"admin_source_system_id">> := Other}]} when
+            Other =/= SystemId
+        ->
+            {error, resource_conflict};
+        {ok, [#{<<"is_admin">> := Flag}]} ->
+            {ok, unchanged};
+        {ok, [_]} ->
+            Source =
+                case Flag of
+                    true -> SystemId;
+                    false -> null
+                end,
+            case
+                elib_pg:execute(
+                    Conn,
+                    <<
+                        "UPDATE organization_department_member SET is_admin=$3, admin_source_system_id=$4,"
+                        " updated_at=CURRENT_TIMESTAMP WHERE department_id=$1 AND user_id=$2"
+                    >>,
+                    [DeptId, UserId, Flag, Source]
+                )
+            of
+                {ok, 1} -> {ok, changed};
+                {error, _} = Error -> Error
+            end;
+        {ok, []} ->
+            {error, resource_conflict};
+        {error, _} = Error ->
+            Error
     end.
 
 -spec list_members(integer(), term()) -> {ok, [map()]} | {error, term()}.

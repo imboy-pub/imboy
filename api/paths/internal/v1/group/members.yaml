@@ -9,7 +9,9 @@
 # 凭证域：INT-05/06 domain dual（application and integration；BE15-c1 翻转，
 # 路由真源 src/api/enterprise_internal_routes.erl；ibs_ 组织头走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
-# GET    /api/internal/v1/groups/{group_id}/members — 成员列表（INT-27，V2.1 新增；只读）
+# GET    /api/internal/v1/groups/{group_id}/members — 成员列表（INT-27，V2.1 新增；
+#        只读；T06 ENTERPRISE_48H-RUN1 domain dual：ibs_ 读权须 creator|manage
+#        active 授权，无权 404 同不存在）
 # ----------------------------------------------------------------------------
 get:
   tags: [internal]
@@ -18,8 +20,11 @@ get:
     群 active（status=1）成员 keyset 列表——§10.2 唯一升序 family
     （created_at ASC, id ASC）。群定位跨 Org/个人群/已归档一律
     resource_not_found（不泄露存在性）；同 Org 但群所属工作空间不符合业务归属
-    → organization_boundary_violation（403）。分页为 CURSOR-V2 签名游标
-    （非法/过期/跨群游标一律 400 invalid_request）。
+    → organization_boundary_violation（403）。
+    （T06 ENTERPRISE_48H-RUN1：Integration system（ibs_）调用方须持本群
+    creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查，
+    撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found。）
+    分页为 CURSOR-V2 签名游标（非法/过期/跨群游标一律 400 invalid_request）。
   security:
     - ibIntHmacCredential: []
       ibIntHmacTimestamp: []
@@ -93,6 +98,9 @@ put:
   summary: 向企业群添加成员（幂等）
   description: |
     成员须为本组织已映射用户；已在群（active）计入 already_member，不重复开世代。
+    成员若尚未加入工作区且为本组织 active Human，则在同一事务自动补齐
+    workspace_member(role=member, status=active)（T05；跨企/guest/removed/非 Human
+    整批拒绝零残留）；回执 backfilled_workspace_members 为本次补齐数量。
     群 owner 不可被移除（owner invariant 由 INT-06 强制）。
   security:
     - ibIntHmacCredential: []
@@ -139,6 +147,7 @@ put:
               member_count: { type: integer }
               added: { type: integer, description: 本次新开世代数 }
               already_member: { type: integer, description: 已在群的数量 }
+              backfilled_workspace_members: { type: integer, description: 本次同事务自动补齐为工作区成员（active member）的数量（T05：未加入工作区的本企业 active Human 自动补齐） }
       headers:
         Idempotent-Replayed:
           description: 重放首次已提交的 HTTP 状态与正文时为 true；首次响应不带此头。

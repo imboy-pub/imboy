@@ -1,0 +1,39 @@
+get:
+  tags: [organization]
+  operationId: organizationAnnouncementsList
+  summary: 读取组织全员公告
+  description: JWT 登录的有效 Human 组织成员可读，无需加入工作区或频道。
+  security: [{bearerAuth: []}]
+  parameters:
+    - name: organization_id
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    - name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 99, default: 20}
+    - name: cursor
+      in: query
+      schema: {type: string}
+      description: 使用前一页的 next_cursor。
+  responses:
+    '200':
+      description: 公告及下一页游标。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  payload:
+                    type: object
+                    required: [items, next_cursor]
+                    properties:
+                      items:
+                        type: array
+                        items: {$ref: ../../../../components/schemas/client/OrganizationAnnouncement.yaml}
+                      next_cursor: {type: [string, 'null']}
+    '400': {description: 请求不合法。}
+    '401': {description: 未认证。}
+    '404': {description: 组织或读取资格不存在。}

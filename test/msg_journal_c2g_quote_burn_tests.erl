@@ -195,6 +195,30 @@ append_group_text_rejects_invalid_meta_shape_test() ->
 %%% 读出边：decode 透出可选元数据；非法形态 fail-closed。
 %%%===================================================================
 
+archived_group_text_is_normalized_at_read_time_test() ->
+    Payload = #{<<"content">> => <<"legacy">>, <<"origin">> => #{<<"kind">> => <<"fixture">>}},
+    Legacy = #{<<"msg_type">> => <<"text">>, <<"payload">> => Payload},
+    Modern = Legacy#{<<"payload">> := Payload#{<<"text">> => <<"legacy">>}},
+    ?assertEqual(Modern, msg_journal_c2g_event:normalize_history_text(Legacy)),
+    ?assertEqual(
+        Modern,
+        msg_journal_c2g_event:normalize_history_text(Legacy#{<<"payload">> := jsone:encode(Payload)})
+    ),
+    Retained = [
+        Legacy#{<<"payload">> := Payload#{<<"text">> => <<"preferred">>}},
+        Legacy#{<<"e2ee">> => #{<<"ciphertext">> => <<"opaque">>}},
+        Legacy#{<<"status">> => 30},
+        Legacy#{<<"history_action">> => <<"revoke">>},
+        Legacy#{<<"payload">> := Payload#{<<"action">> => <<"message_revoke_ack">>}},
+        Legacy#{<<"payload">> := Payload#{<<"content">> => <<>>}},
+        Legacy#{<<"msg_type">> := <<"link_card">>},
+        Legacy#{<<"chat_type">> => <<"c2c">>}
+    ],
+    lists:foreach(
+        fun(Row) -> ?assertEqual(Row, msg_journal_c2g_event:normalize_history_text(Row)) end,
+        Retained
+    ).
+
 decode_surfaces_burn_and_reply_meta_test() ->
     Body = jsone:encode(#{
         <<"group_id">> => 20,
@@ -211,7 +235,10 @@ decode_surfaces_burn_and_reply_meta_test() ->
     ?assertEqual(#{msg_id => <<"gsrc-1">>, from_id => 9}, maps:get(reply_to, Decoded)),
     %% 基础字段保持
     ?assertEqual(<<"text">>, maps:get(msg_type, Decoded)),
-    ?assertEqual(#{<<"content">> => <<"hello group">>}, maps:get(payload, Decoded)).
+    ?assertEqual(
+        #{<<"content">> => <<"hello group">>, <<"text">> => <<"hello group">>},
+        maps:get(payload, Decoded)
+    ).
 
 decode_without_meta_matches_legacy_shape_test() ->
     Body = jsone:encode(#{

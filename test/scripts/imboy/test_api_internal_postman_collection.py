@@ -74,12 +74,12 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
                 invalid.append(f"{item['name']}: {error}")
         self.assertEqual(invalid, [], f"Invalid Postman JSON body templates: {invalid}")
 
-    def test_internal_requests_have_dual_domain_hmac_script(self):
+    def test_internal_requests_have_expected_hmac_domains(self):
         internal = [
             item for item in self.requests
             if "/api/internal/v1/" in item.get("request", {}).get("url", {}).get("raw", "")
         ]
-        self.assertEqual(len(internal), 57, "56 INT operations + provisional GI-31")
+        self.assertEqual(len(internal), 62, "61 INT operations + provisional GI-31")
         missing = []
         for item in internal:
             scripts = [
@@ -88,15 +88,16 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
                 if event.get("listen") == "prerequest"
             ]
             source = "\n".join(line for script in scripts for line in script)
+            system_only = item["name"].startswith(("INT-65 ", "INT-66 ", "INT-67 "))
             if not (
                 "ibs_" in source
-                and "ib_int_" in source
+                and ("ib_int_" not in source if system_only else "ib_int_" in source)
                 and "directory_external_organization_id" in source
                 and "X-Imboy-Signature" in source
                 and "crypto.subtle.sign" in source
             ):
                 missing.append(item["name"])
-        self.assertEqual(missing, [], f"Internal requests missing dual-domain HMAC: {missing}")
+        self.assertEqual(missing, [], f"Internal requests have incorrect HMAC domains: {missing}")
 
     def test_human_companion_requests_are_not_internal_hmac_requests(self):
         human = [

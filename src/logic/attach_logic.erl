@@ -23,7 +23,7 @@
 
 -ifdef(TEST).
 %% 纯函数，导出仅为可直接验收「不做套件协商」这一 fail-closed 语义
--export([confirm_v5_tx/8]).
+-export([confirm_v5_tx/8, can_upload/3]).
 -endif.
 
 -include("log.hrl").
@@ -894,8 +894,8 @@ can_upload(_Uid, <<"moment">>, _ScopeRef) ->
 %% creator 语义绕过记录 ACL。
 can_upload(Uid, <<"talk_record">>, ScopeRef) ->
     talk_record_attachment_adapter:can_upload(Uid, ScopeRef);
-can_upload(_Uid, _Scope, _ScopeRef) ->
-    {error, forbidden}.
+can_upload(Uid, Scope, ScopeRef) ->
+    attach_logic_scope_adapter:can_upload(Uid, Scope, ScopeRef).
 
 %% ===================================================================
 %% 读取鉴权 view_url/2 + authorize/2（六分支全就位）
@@ -1232,8 +1232,8 @@ authorize(<<"moment">>, Uid, Rec) ->
 %% 通用用户附件授权（private 按 creator）不构成旁路。无引用 fail-closed。
 authorize(<<"talk_record">>, Uid, Rec) ->
     talk_record_attachment_adapter:authorize(Uid, Rec);
-authorize(_Scope, _Uid, _Rec) ->
-    false.
+authorize(Scope, Uid, Rec) ->
+    attach_logic_scope_adapter:authorize(Scope, Uid, Rec).
 
 %% V5 前存量频道头像落库 scope=private（creator=上传者），而 v5 身份守卫禁止
 %% 事后改 scope。读侧补一条窄兼容：仅当该 private 附件确被某活跃频道

@@ -1,0 +1,68 @@
+get:
+  tags: [organization]
+  operationId: organizationDirectConversationMessages
+  summary: 读取企业单聊会话历史 / Read organization direct conversation history
+  description: |
+    返回调用者参与的企业单聊会话中 conv_seq 大于 after_seq 的消息，按 conv_seq 升序。
+    每次请求重新校验调用者的组织成员资格与可见性起点：重新入职后只能看到起点之后
+    接受的消息。会话必须属于路径组织且调用者是会话双方之一。个人单聊消息不会出现在
+    此响应中。
+    Returns messages of one organization direct conversation after after_seq in
+    ascending conv_seq order. Membership and the visibility start are checked on
+    every request; messages accepted before a regained visibility start are hidden.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: conversation_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: after_seq
+    in: query
+    required: false
+    description: 排他 conv_seq 下界，首次为 0 / Exclusive conversation sequence lower bound
+    schema: { type: integer, format: int64, minimum: 0, default: 0 }
+  - name: limit
+    in: query
+    required: false
+    schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+  responses:
+    '200':
+      description: 会话历史分页 / Conversation history page
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [organization_id, conversation_id, messages, next_seq, has_more]
+                  properties:
+                    organization_id: { type: integer, format: int64, minimum: 1 }
+                    conversation_id: { type: integer, format: int64, minimum: 1 }
+                    messages:
+                      type: array
+                      items:
+                        allOf:
+                        - $ref: ../../../../components/schemas/client/ArchivedMessage.yaml
+                        - type: object
+                          properties:
+                            conversation_kind: { type: string, enum: [organization_direct] }
+                            conversation_id: { type: integer, format: int64, minimum: 1 }
+                    next_seq: { type: integer, format: int64, minimum: 0 }
+                    has_more: { type: boolean }
+    '400':
+      description: 参数非法 / Invalid path or query parameters
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 组织、调用者或会话不匹配 / Organization, caller or conversation ineligible
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储暂不可用 / Conversation storage unavailable

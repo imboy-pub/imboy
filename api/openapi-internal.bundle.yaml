@@ -14,8 +14,8 @@ info:
   x-stability: stable
   summary: IMBoy 企业内部集成 API（Internal API v1，冻结）
   description: |
-    本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 43 条
-    path（58 个操作）。受众为企业 OA / 第三方集成系统开发者。
+    本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 46 条
+    path（62 个操作）。受众为企业 OA / 第三方集成系统开发者。
 
     **认证**：仅使用 HMAC-SHA256 请求签名。
     签名头为 X-Imboy-Credential、X-Imboy-Timestamp、X-Imboy-Nonce、X-Imboy-Signature；
@@ -2410,6 +2410,170 @@ paths:
                       code:
                         enum:
                         - security_gate_closed
+  /api/internal/v1/directory/department-admins:
+    get:
+      tags:
+      - internal
+      summary: INT-64 部门管理员与任命审计
+      description: 仅接受 ibs_ 集成系统。X-IMBoy-Organization 必须指向本来源当前有效的组织绑定，部门必须已由本来源映射。管理员列表只返回有效组织成员在活动部门的任命。审计视图保留历史任命及撤销。游标绑定系统、组织、部门和视图。
+      operationId: internalDepartmentAdminReconciliation
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_read
+      x-imboy-idempotency: not_required
+      parameters:
+      - name: X-IMBoy-Organization
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: external_department_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: view
+        in: query
+        schema:
+          type: string
+          enum:
+          - admins
+          - audit
+          default: admins
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: cursor
+        in: query
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 8192
+      responses:
+        '200':
+          description: 只读分页
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page_size
+                - has_more
+                - next_cursor
+                properties:
+                  items:
+                    type: array
+                    items:
+                      oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required:
+                        - department_id
+                        - user_id
+                        - source
+                        - system_id
+                        properties:
+                          department_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          user_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          source:
+                            type: string
+                            enum:
+                            - local
+                            - integration_system
+                          system_id:
+                            type:
+                            - integer
+                            - 'null'
+                            format: int64
+                            minimum: 1
+                      - type: object
+                        additionalProperties: false
+                        required:
+                        - department_id
+                        - user_id
+                        - system_id
+                        - actor_user_id
+                        - actor_role
+                        - action
+                        - is_admin
+                        - created_at
+                        properties:
+                          department_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          user_id:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          system_id:
+                            type:
+                            - integer
+                            - 'null'
+                            format: int64
+                            minimum: 1
+                          actor_user_id:
+                            type:
+                            - integer
+                            - 'null'
+                            format: int64
+                            minimum: 1
+                          actor_role:
+                            type: string
+                            enum:
+                            - human
+                            - enterprise_integration_system
+                          action:
+                            type: string
+                            const: department_admin.changed
+                          is_admin:
+                            type: boolean
+                          created_at:
+                            type: integer
+                            format: int64
+                            description: UTC Unix 毫秒
+                  page_size:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                  has_more:
+                    type: boolean
+                  next_cursor:
+                    type:
+                    - string
+                    - 'null'
+        '400':
+          description: 非法或重复的查询参数，或游标绑定不匹配
+        '401':
+          description: 签名凭据无效或已过期
+        '403':
+          description: 系统域或组织绑定不允许
+        '404':
+          description: 此来源未映射指定部门
+        '429':
+          description: 请求超过限流
+        '503':
+          description: 依赖不可用
   /api/internal/v1/directory/departments:
     get:
       tags:
@@ -4854,6 +5018,28 @@ paths:
               - departments
               - persons
               properties:
+                department_admin_changes:
+                  type: array
+                  maxItems: 100
+                  description: 仅 ibs_ 集成系统可提交。省略或空数组不改变任命。目标必须为本来源已映射的同组织在职部门成员。任撤与目录同步同事务，不能覆盖本地或其他来源的任命。部门与人员外部 ID 组合必须唯一。
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - department_external_id
+                    - external_user_id
+                    - is_admin
+                    properties:
+                      department_external_id:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      external_user_id:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                      is_admin:
+                        type: boolean
                 organization:
                   type: object
                   additionalProperties: false
@@ -5783,13 +5969,20 @@ paths:
     get:
       tags:
       - internal
-      summary: 本应用建立的企业群列表
+      summary: 企业群列表（来源作用域）
       description: |
-        本 Application origin 建立（enterprise_group_origin active）的企业群
-        keyset 列表（created_at DESC, id DESC）。行集收窄为 active workspace 内
-        scope=workspace 且组织归属匹配的 W（收窄谓词在服务端列表 SQL 内）。
-        人类自建群/他应用建群/已归档群不可见。分页为 CURSOR-V2 签名游标
-        （非法/过期/foreign 一律 400 invalid_request，客户端从首页重启）。
+        按调用方凭证域给出来源作用域内的企业群 keyset 列表（created_at DESC,
+        id DESC），行集收窄为 active workspace 内 scope=workspace 且组织归属
+        匹配的 W（收窄谓词在服务端列表 SQL 内）：
+        - Application（ib_int_）：本 Application origin 建立
+          （enterprise_group_origin active）的群——人类自建群/他应用建群/
+          已归档群不可见（存量行为不变）；
+        - Integration system（ibs_）：本系统 creator|manage 且 active 的授权行
+          对应的群（enterprise_group_source_grant 现查，撤权即时生效），
+          无归属时为空列表；他系统/人类自建群不可见。
+        item 键 group_id/workspace_id/title/member_count/status（1=active）/
+        created_at。分页为 CURSOR-V2 签名游标（非法/过期/foreign 一律
+        400 invalid_request，客户端从首页重启）。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -5845,6 +6038,7 @@ paths:
                       - workspace_id
                       - title
                       - member_count
+                      - status
                       - created_at
                       additionalProperties: false
                       properties:
@@ -5858,6 +6052,9 @@ paths:
                           type: string
                         member_count:
                           type: integer
+                        status:
+                          type: integer
+                          description: 群状态（1=active；列表恒 active 行）
                         created_at:
                           type: string
                           description: RFC3339 时间戳
@@ -6671,7 +6868,9 @@ paths:
       tags:
       - internal
       summary: 读取企业群详情
-      description: 读取本组织工作空间内的群资料，跨组织或不存在均返回 resource_not_found；执行当前资源归属检查。
+      description: 读取本组织工作空间内的群资料，跨组织或不存在均返回 resource_not_found；执行当前资源归属检查。 （T06 ENTERPRISE_48H-RUN1 domain dual：Integration
+        system（ibs_）调用方须持 本群 creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查， 撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found，
+        不泄露存在性；响应新增 status 键（1=active），其余键不变。）
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -6704,6 +6903,7 @@ paths:
                 - title
                 - owner_user_id
                 - member_count
+                - status
                 - members
                 - origin
                 additionalProperties: false
@@ -6721,6 +6921,9 @@ paths:
                     format: int64
                   member_count:
                     type: integer
+                  status:
+                    type: integer
+                    description: 群状态（1=active；详情仅可达 active 群）
                   members:
                     type: array
                     items:
@@ -7975,8 +8178,11 @@ paths:
         群 active（status=1）成员 keyset 列表——§10.2 唯一升序 family
         （created_at ASC, id ASC）。群定位跨 Org/个人群/已归档一律
         resource_not_found（不泄露存在性）；同 Org 但群所属工作空间不符合业务归属
-        → organization_boundary_violation（403）。分页为 CURSOR-V2 签名游标
-        （非法/过期/跨群游标一律 400 invalid_request）。
+        → organization_boundary_violation（403）。
+        （T06 ENTERPRISE_48H-RUN1：Integration system（ibs_）调用方须持本群
+        creator|manage 且 active 的来源授权（enterprise_group_source_grant 现查，
+        撤权即时生效），无权与不存在同响应 resource_not_found/group_not_found。）
+        分页为 CURSOR-V2 签名游标（非法/过期/跨群游标一律 400 invalid_request）。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -8399,6 +8605,9 @@ paths:
       summary: 向企业群添加成员（幂等）
       description: |
         成员须为本组织已映射用户；已在群（active）计入 already_member，不重复开世代。
+        成员若尚未加入工作区且为本组织 active Human，则在同一事务自动补齐
+        workspace_member(role=member, status=active)（T05；跨企/guest/removed/非 Human
+        整批拒绝零残留）；回执 backfilled_workspace_members 为本次补齐数量。
         群 owner 不可被移除（owner invariant 由 INT-06 强制）。
       security:
       - ibIntHmacCredential: []
@@ -8462,6 +8671,9 @@ paths:
                   already_member:
                     type: integer
                     description: 已在群的数量
+                  backfilled_workspace_members:
+                    type: integer
+                    description: 本次同事务自动补齐为工作区成员（active member）的数量（T05：未加入工作区的本企业 active Human 自动补齐）
           headers:
             Idempotent-Replayed:
               description: 重放首次已提交的 HTTP 状态与正文时为 true；首次响应不带此头。
@@ -9942,6 +10154,9 @@ paths:
       description: |
         发送到企业群。HMAC 无需 Scope。
         human 发送者必须是该群 active 成员；企业托管消息固定非端到端加密。
+        system 仅接受有效的集成系统签名及同组织绑定，且必须获授权发送到目标群。
+        系统身份及展示名快照由服务端生成，传入发送者身份或展示名会被拒绝。
+        白名单为空或撤销后拒绝发送，不写入消息或投递事件。
         **as_user_id / actor_user_id 别名参数出现即拒**（INV-5）。
       security:
       - ibIntHmacCredential: []
@@ -10011,12 +10226,21 @@ paths:
                   properties:
                     object_key:
                       type: string
+              - if:
+                  properties:
+                    msg_type:
+                      const: link_card
+                then:
+                  required:
+                  - title
+                  - url
               properties:
                 sender_mode:
                   type: string
                   enum:
                   - application
                   - human
+                  - system
                 sender_user_id:
                   type: string
                   description: human 模式必填；OA 侧标识（须该群 active 成员）
@@ -10025,11 +10249,24 @@ paths:
                   enum:
                   - text
                   - file
+                  - link_card
                 content:
                   type: string
                   minLength: 1
                   maxLength: 4000
                   description: msg_type=text 必填；UTF-8 编码 1..4000 字节
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                description:
+                  type: string
+                  maxLength: 2000
+                url:
+                  type: string
+                  format: uri
+                  maxLength: 2048
+                  description: 链接卡片必填。系统公告仅接受带主机的 HTTP/HTTPS 链接，且不接受 URL 用户信息。
                 object_key:
                   type: string
                   description: msg_type=file 必填（本 org/app 已 confirm 附件）
@@ -10065,6 +10302,7 @@ paths:
                     enum:
                     - application
                     - human
+                    - system
                   sender_user_id:
                     type:
                     - integer
@@ -10074,9 +10312,16 @@ paths:
                     type: string
                     enum:
                     - enterprise_application
+                    - integration_system
                   origin_application_id:
+                    type:
+                    - integer
+                    - 'null'
+                    format: int64
+                  integration_system_id:
                     type: integer
                     format: int64
+                    description: 集成系统来源时返回
                   accepted_at:
                     type: integer
                     format: int64
@@ -15622,7 +15867,13 @@ paths:
       tags:
       - internal
       summary: Workspace 列表（业务组织归属）
-      description: 当前组织业务归属内的活跃工作空间列表。分页使用签名游标，游标绑定组织、应用及筛选条件。
+      description: |
+        当前组织业务归属内的活跃工作空间列表（T02 起凭证域双域：application 与
+        integration——ibs_ 系统凭证经 SD-01 绑定解析组织，X-Imboy-Organization
+        为来源侧外部组织 ID）。分页使用签名游标，游标绑定组织、来源及筛选条件
+        （跨租户重放一律 400 invalid_request）。行投影纯追加 status 与
+        is_default（默认工作区标识无需调用方提供 workspace_id）；本端点为只读
+        链路，不产生任何懒创建写副作用。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -15679,6 +15930,8 @@ paths:
                       - owner_id
                       - created_at
                       - version
+                      - status
+                      - is_default
                       additionalProperties: false
                       properties:
                         workspace_id:
@@ -15692,6 +15945,14 @@ paths:
                         created_at:
                           type: string
                           description: RFC3339 时间戳
+                        status:
+                          type: string
+                          enum:
+                          - active
+                          description: 行集恒为 active（列表过滤已归档，T02 追加显式键）
+                        is_default:
+                          type: boolean
+                          description: 该工作区是否为当前组织的默认工作区（organization_default_workspace 关系命中）
                         version:
                           type: integer
                           format: int64
@@ -16480,12 +16741,1331 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 200
+  /api/internal/v1/workspaces/{workspace_id}/members/governance:
+    post:
+      tags:
+      - internal
+      summary: INT-65 工作区成员治理
+      description: |
+        仅接受当前组织绑定的集成系统签名。目标须通过本系统来源人员 ID 定位。
+        主 Owner 不可操作。暂停和移出撤销工作区及其下级资源资格；
+        显式纳入与恢复须复核目标仍是有效组织成员，不恢复旧群关系或频道订阅。
+        暂停和移出要求 PostgreSQL 持有回执写入权威。Ra 回执权威封存后，这两项操作拒绝执行且不写入状态。
+      operationId: internalWorkspaceMemberGovernance
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
+      parameters:
+      - name: workspace_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+      - name: X-IMBoy-Organization
+        in: header
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - action
+              - external_user_id
+              properties:
+                action:
+                  type: string
+                  enum:
+                  - admit
+                  - suspend
+                  - remove
+                  - restore
+                external_user_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: 本系统来源人员标识，UTF-8 编码最多 256 字节且不含 NUL。
+      responses:
+        '200':
+          description: 成员治理完成或返回同键同载荷的原结果。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - workspace_id
+                - external_user_id
+                - action
+                - status
+                properties:
+                  workspace_id:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  external_user_id:
+                    type: string
+                  action:
+                    type: string
+                    enum:
+                    - admit
+                    - suspend
+                    - remove
+                    - restore
+                  status:
+                    type: string
+                    enum:
+                    - active
+                    - removed
+        '400':
+          description: 请求参数/形状非法
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - invalid_request
+        '401':
+          description: 凭证缺失、格式或签名无效、已撤销，或凭证已过期。
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - invalid_credential
+                        - credential_expired
+        '403':
+          description: 应用或组织停用，或目标业务组织归属不允许访问。
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - application_disabled
+                        - organization_disabled
+                        - organization_boundary_violation
+        '404':
+          description: 资源不存在或不属于本组织（不区分「不存在」与「不归你」）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - resource_not_found
+        '409':
+          description: 坐席已存在
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - resource_conflict
+        '429':
+          description: 触发限流（fail-closed）
+          headers:
+            Retry-After:
+              description: 重试等待秒数（delta-seconds）＝当前窗口剩余时间向上取整（≥1）。
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - rate_limited
+        '500':
+          description: 内部错误（安全兜底：未列入稳定表的码一律收敛为此值）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - internal_error
+        '503':
+          description: 平台安全闸关闭（暂时拒绝服务）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - security_gate_closed
+  /api/internal/v1/announcements/{announcement_id}:
+    parameters:
+    - name: announcement_id
+      in: path
+      required: true
+      description: 集成系统在当前组织使用的稳定公告业务标识。
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
+    post:
+      tags:
+      - internal
+      operationId: internalAnnouncementDeliver
+      summary: 按目标受理系统公告
+      description: |
+        仅接受当前组织的有效集成系统签名。向业务请求中明确提供且已独立授权的目标投递。
+        每个目标独立提交；同组织、系统、业务 ID、目标组合重复同体保留原结果，
+        不同正文返回该目标的 conflict。失败结果可按同组合、同正文单独重试。
+        重要公告选择组织目标时为当前有效 Human 组织成员排入离线触达队列。群和频道目标各自交付；频道离线兜底须在授权范围内明确加入组织目标。
+        请求受理和设备收到、已读是不同状态。单目标事务提交结果不明时返回 unknown；
+        可用相同业务 ID 重试查证。群/频道的 PostgreSQL 写入权威关闭时拒绝该目标。
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_write
+      x-imboy-idempotency: required
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: X-IMBoy-Organization
+        in: header
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: 请求关联键。逐目标重放与冲突按公告业务 ID、组织、系统和目标判定。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - title
+              - body
+              - url
+              - targets
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                url:
+                  type: string
+                  format: uri
+                  maxLength: 2048
+                important:
+                  type: boolean
+                  default: false
+                targets:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  uniqueItems: true
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - type
+                    - id
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                        - organization
+                        - group
+                        - channel
+                      id:
+                        type: integer
+                        format: int64
+                        minimum: 1
+      responses:
+        '200':
+          description: 逐目标结果。部分失败仍返回本批次的结果列表。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - announcement_id
+                - targets
+                properties:
+                  announcement_id:
+                    type: string
+                  targets:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - target_type
+                      - target_id
+                      - state
+                      properties:
+                        target_type:
+                          type: string
+                          enum:
+                          - organization
+                          - group
+                          - channel
+                        target_id:
+                          type: integer
+                          format: int64
+                          minimum: 1
+                        state:
+                          type: string
+                          enum:
+                          - succeeded
+                          - failed
+                          - conflict
+                          - unknown
+                        message_id:
+                          type:
+                          - integer
+                          - 'null'
+                          format: int64
+                          minimum: 1
+                        finished_at:
+                          type:
+                          - string
+                          - 'null'
+                          format: date-time
+                        failure_code:
+                          type:
+                          - string
+                          - 'null'
+                        retryable:
+                          type: boolean
+        '400':
+          description: 请求参数/形状非法
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - invalid_request
+        '401':
+          description: 凭证缺失、格式或签名无效、已撤销，或凭证已过期。
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - invalid_credential
+                        - credential_expired
+        '403':
+          description: 应用或组织停用，或目标业务组织归属不允许访问。
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - application_disabled
+                        - organization_disabled
+                        - organization_boundary_violation
+        '429':
+          description: 触发限流（fail-closed）
+          headers:
+            Retry-After:
+              description: 重试等待秒数（delta-seconds）＝当前窗口剩余时间向上取整（≥1）。
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - rate_limited
+        '500':
+          description: 内部错误（安全兜底：未列入稳定表的码一律收敛为此值）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - internal_error
+        '503':
+          description: 平台安全闸关闭（暂时拒绝服务）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - security_gate_closed
+    get:
+      tags:
+      - internal
+      operationId: internalAnnouncementDeliveryStatus
+      summary: 查询当前系统的公告逐目标结果
+      description: 仅返回当前组织和当前集成系统的已记录受理结果。
+      x-imboy-authentication: hmac
+      x-imboy-rate-bucket: internal_read
+      x-imboy-idempotency: not_required
+      security:
+      - ibIntHmacCredential: []
+        ibIntHmacTimestamp: []
+        ibIntHmacNonce: []
+        ibIntHmacSignature: []
+      parameters:
+      - name: X-IMBoy-Organization
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 逐目标结果。部分失败仍返回本批次的结果列表。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - announcement_id
+                - targets
+                properties:
+                  announcement_id:
+                    type: string
+                  targets:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - target_type
+                      - target_id
+                      - state
+                      properties:
+                        target_type:
+                          type: string
+                          enum:
+                          - organization
+                          - group
+                          - channel
+                        target_id:
+                          type: integer
+                          format: int64
+                          minimum: 1
+                        state:
+                          type: string
+                          enum:
+                          - succeeded
+                          - failed
+                          - conflict
+                          - unknown
+                        message_id:
+                          type:
+                          - integer
+                          - 'null'
+                          format: int64
+                          minimum: 1
+                        finished_at:
+                          type:
+                          - string
+                          - 'null'
+                          format: date-time
+                        failure_code:
+                          type:
+                          - string
+                          - 'null'
+                        retryable:
+                          type: boolean
+        '400':
+          description: 请求参数/形状非法
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - invalid_request
+        '401':
+          description: 凭证缺失、格式或签名无效、已撤销，或凭证已过期。
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - invalid_credential
+                        - credential_expired
+        '403':
+          description: 应用或组织停用，或目标业务组织归属不允许访问。
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - application_disabled
+                        - organization_disabled
+                        - organization_boundary_violation
+        '404':
+          description: 资源不存在或不属于本组织（不区分「不存在」与「不归你」）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - resource_not_found
+        '429':
+          description: 触发限流（fail-closed）
+          headers:
+            Retry-After:
+              description: 重试等待秒数（delta-seconds）＝当前窗口剩余时间向上取整（≥1）。
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - rate_limited
+        '500':
+          description: 内部错误（安全兜底：未列入稳定表的码一律收敛为此值）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - internal_error
+        '503':
+          description: 平台安全闸关闭（暂时拒绝服务）
+          content:
+            application/json:
+              schema:
+                allOf:
+                - type: object
+                  required:
+                  - error
+                  properties:
+                    error:
+                      type: object
+                      required:
+                      - code
+                      - message
+                      properties:
+                        code:
+                          type: string
+                          description: 机器可读稳定错误码（snake_case，长期稳定，勿按 message 做逻辑）
+                          enum:
+                          - invalid_request
+                          - invalid_credential
+                          - credential_expired
+                          - application_disabled
+                          - integration_system_disabled
+                          - organization_disabled
+                          - organization_boundary_violation
+                          - resource_not_found
+                          - idempotency_conflict
+                          - identity_not_mapped
+                          - rate_limited
+                          - security_gate_closed
+                          - internal_error
+                          - version_conflict
+                          - resource_conflict
+                          - seat_limit_exceeded
+                          - cs_session_required
+                        message:
+                          type: string
+                          description: 人类可读说明（文案不保证稳定）
+                properties:
+                  error:
+                    properties:
+                      code:
+                        enum:
+                        - security_gate_closed
   /api/internal/v1/workspaces/{workspace_id}:
     get:
       tags:
       - internal
       summary: Workspace 详情
-      description: 读取当前组织内的活跃工作空间。跨组织、不存在和已归档资源均返回 resource_not_found。
+      description: |
+        读取当前组织内的活跃工作空间（T02 起凭证域双域：application 与
+        integration——ibs_ 系统凭证经 SD-01 绑定解析组织）。跨组织、不存在和
+        已归档资源均返回 resource_not_found（不泄露存在性）。响应纯追加
+        status 与 is_default；只读链路，无懒创建写副作用。
       security:
       - ibIntHmacCredential: []
         ibIntHmacTimestamp: []
@@ -16518,6 +18098,8 @@ paths:
                 - owner_id
                 - created_at
                 - version
+                - status
+                - is_default
                 additionalProperties: false
                 properties:
                   workspace_id:
@@ -16531,6 +18113,14 @@ paths:
                   created_at:
                     type: string
                     description: RFC3339 时间戳
+                  status:
+                    type: string
+                    enum:
+                    - active
+                    description: 详情仅返回 active 工作区（T02 追加显式键）
+                  is_default:
+                    type: boolean
+                    description: 该工作区是否为当前组织的默认工作区（organization_default_workspace 关系命中）
                   version:
                     type: integer
                     format: int64
@@ -20999,13 +22589,16 @@ paths:
     post:
       tags:
       - internal
-      summary: 企业托管频道消息（应用直发 / 人类代发）
+      summary: 企业托管频道消息（应用直发 / 人类代发 / 系统公告）
       description: |
         向业务归属匹配的 Workspace 企业频道发送固定非端到端加密的消息。
         频道必须 scope=workspace、status=1，且所属 Workspace 有效；个人频道、
         已归档频道和不匹配的业务归属统一返回 resource_not_found。
         application 模式使用本应用的有效 principal；human 模式另须本来源的有效
         Human 映射、有效企业成员身份，以及目标频道 status=1 的订阅。
+        system 须使用当前组织有效绑定的集成系统身份，并单独获得目标频道授权。
+        群授权不适用于频道；发送者展示名来自服务端可信快照。
+        系统公告的 HTTP/HTTPS 链接必须有主机，最多 2048 字节，且不得包含用户信息。
         as_user_id / actor_user_id 字段一旦出现即拒绝，包括 null。
 
         消息、origin、受理审计及幂等结果在同一事务提交。相同幂等键、方法、
@@ -21061,8 +22654,9 @@ paths:
                   enum:
                   - application
                   - human
+                  - system
                 sender_user_id:
-                  description: human 模式必填 OA 外部用户标识字符串；application 模式忽略此字段。
+                  description: human 模式必填 OA 外部用户标识字符串；application 与 system 模式出现此字段即拒绝。
                 msg_type:
                   type: string
                   enum:
@@ -21250,21 +22844,31 @@ paths:
                     enum:
                     - application
                     - human
+                    - system
                   sender_user_id:
-                    type: integer
+                    type:
+                    - integer
+                    - 'null'
                     format: int64
                     minimum: 1
                     maximum: 9223372036854775807
-                    description: application 模式为应用 principal 的平台用户 ID；human 模式为已映射 Human 的平台用户 ID，均不为 null。
+                    description: application 模式为应用 principal 的平台用户 ID；human 模式为已映射 Human 的平台用户 ID；system 模式为 null。
                   origin_kind:
                     type: string
                     enum:
                     - enterprise_application
+                    - integration_system
                   origin_application_id:
-                    type: integer
+                    type:
+                    - integer
+                    - 'null'
                     format: int64
                     minimum: 1
                     maximum: 9223372036854775807
+                  integration_system_id:
+                    type: integer
+                    format: int64
+                    description: 集成系统来源时返回
                   accepted_at:
                     type: integer
                     format: int64

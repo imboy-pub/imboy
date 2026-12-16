@@ -519,7 +519,7 @@ submit_channel(
             case imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
                 {ok, {ready, ReceiptEpoch, _, _}, _} ->
                     MsgId = elib_uuid:gen_v7(),
-                    RowId = elib_tsid:generate(enterprise_channel_message),
+                    RowId = elib_tsid:generate(channel_message),
                     Body = #{
                         <<"kind">> => <<"publish">>,
                         <<"actor_id">> => Actor,

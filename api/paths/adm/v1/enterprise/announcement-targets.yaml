@@ -1,0 +1,142 @@
+parameters:
+- name: system_id
+  in: path
+  required: true
+  description: 集成系统 TSID
+  schema:
+    type: string
+    pattern: '^[1-9][0-9]{0,18}$'
+- name: organization_id
+  in: path
+  required: true
+  description: 绑定组织 TSID
+  schema:
+    type: string
+    pattern: '^[1-9][0-9]{0,18}$'
+get:
+  operationId: admEnterpriseAnnouncementTargetsGet
+  summary: 读取集成系统公告目标
+  description: 需 enterprise_business:read。已配置但已停用或归档的目标仍返回，标记为不可用。指定 candidate_type 时需另有 enterprise_business:write，仅返回当前有效绑定内的活动群或频道候选，并要求 page 与 size。
+  parameters:
+  - name: candidate_type
+    in: query
+    schema: {type: string, enum: [group, channel]}
+  - name: page
+    in: query
+    schema: {type: integer, minimum: 1, maximum: 100000}
+  - name: size
+    in: query
+    schema: {type: integer, minimum: 1, maximum: 100}
+  tags: [admin]
+  security: &adminSecurity
+  - adminSessionId: []
+    adminSessionSignature: []
+  responses: &responses
+    '200':
+      description: 配置快照或业务错误。业务码 409 和消息 version_conflict 表示需重新加载。
+      content:
+        application/json:
+          schema:
+            anyOf:
+            - allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  code:
+                    const: 0
+                  payload:
+                    type: object
+                    required: [configuration_version, targets]
+                    properties:
+                      configuration_version:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                      targets:
+                        type: array
+                        maxItems: 200
+                        items:
+                          type: object
+                          required: [type, id, label, available]
+                          properties:
+                            type:
+                              type: string
+                              enum: [group, channel, organization]
+                            id:
+                              type: integer
+                              format: int64
+                              minimum: 1
+                            label:
+                              type: string
+                            available:
+                              type: boolean
+            - allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  code:
+                    const: 0
+                  payload:
+                    type: object
+                    required: [items, page, size, total, total_pages]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [type, id, label, available]
+                          properties:
+                            type: {type: string, enum: [group, channel]}
+                            id: {type: integer, format: int64, minimum: 1}
+                            label: {type: string}
+                            available: {const: true}
+                      page: {type: integer, minimum: 1}
+                      size: {type: integer, minimum: 1}
+                      total: {type: integer, minimum: 0}
+                      total_pages: {type: integer, minimum: 0}
+            - $ref: ../../../../components/schemas/BusinessErrorEnvelope.yaml
+    '401':
+      description: 管理员会话缺失或无效
+      content:
+        application/json:
+          schema:
+            $ref: ../../../../components/schemas/Envelope.yaml
+post:
+  operationId: admEnterpriseAnnouncementTargetsPost
+  summary: 替换集成系统公告目标
+  description: 需 enterprise_business:write。按读取版本替换整个目标集。空集撤销所有授权，任一目标不属于该组织或不可用则拒绝整次替换。
+  tags: [admin]
+  security: *adminSecurity
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          additionalProperties: false
+          required: [expected_version, targets]
+          properties:
+            expected_version:
+              type: integer
+              format: int64
+              minimum: 1
+            targets:
+              type: array
+              uniqueItems: true
+              maxItems: 200
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type:
+                    type: string
+                    enum: [group, channel, organization]
+                  id:
+                    oneOf:
+                    - type: integer
+                      format: int64
+                      minimum: 1
+                    - type: string
+                      pattern: '^[1-9][0-9]{0,18}$'
+  responses: *responses
