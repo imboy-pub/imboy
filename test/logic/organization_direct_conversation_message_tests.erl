@@ -39,13 +39,7 @@ plaintext_default_build_is_accepted_with_conversation_keys_test() ->
         ?assertEqual(
             1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
         ),
-        receive
-            {journal_commit_ack, Ack} ->
-                ?assertEqual(<<"org-msg-1">>, maps:get(<<"id">>, Ack)),
-                ?assertEqual(55, maps:get(<<"conv_seq">>, Ack))
-        after 100 ->
-            error(missing_journal_commit_ack)
-        end
+        assert_ack(<<"org-msg-1">>)
     end).
 
 encrypted_deployment_accepts_e2ee_envelope_test() ->
@@ -55,6 +49,7 @@ encrypted_deployment_accepts_e2ee_envelope_test() ->
         ?assertEqual(
             ok, ?LOGIC:send(<<"org-enc-1">>, ?SENDER, <<"202">>, ?PEER, Data)
         ),
+        assert_ack(<<"org-enc-1">>),
         Context = get(captured_context),
         ?assertEqual(?KIND, maps:get(conversation_kind, Context)),
         ?assertEqual(?CONV, maps:get(conversation_id, Context)),
@@ -73,6 +68,7 @@ encrypted_attachments_are_admitted_without_an_outer_payload_test() ->
                 ?assertEqual(
                     ok, ?LOGIC:send(<<"org-attachment">>, ?SENDER, <<"202">>, ?PEER, Data)
                 ),
+                assert_ack(<<"org-attachment">>),
                 Context = get(captured_context),
                 ?assertEqual(Type, maps:get(msg_type, Context)),
                 ?assertEqual(<<>>, maps:get(payload_json, Context)),
@@ -170,6 +166,7 @@ new_commit_records_body_free_send_audit_test() ->
         ?assertEqual(
             ok, ?LOGIC:send(<<"org-audit-1">>, ?SENDER, <<"202">>, ?PEER, base_data())
         ),
+        assert_ack(<<"org-audit-1">>),
         ?assertEqual(
             {
                 ?ORG,
@@ -195,6 +192,7 @@ new_commit_schedules_constant_body_push_once_test() ->
         ?assertEqual(
             ok, ?LOGIC:send(<<"org-push-1">>, ?SENDER, <<"202">>, ?PEER, base_data())
         ),
+        assert_ack(<<"org-push-1">>),
         ?assertEqual(
             {?PEER, ?ORG, ?CONV, <<"org-push-1">>},
             get(captured_push)
@@ -205,6 +203,15 @@ new_commit_schedules_constant_body_push_once_test() ->
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
+
+assert_ack(MsgId) ->
+    receive
+        {journal_commit_ack, Ack} ->
+            ?assertEqual(MsgId, maps:get(<<"id">>, Ack)),
+            ?assertEqual(55, maps:get(<<"conv_seq">>, Ack))
+    after 100 ->
+        error(missing_journal_commit_ack)
+    end.
 
 with_mocks(Fun) ->
     Mods = [

@@ -8,6 +8,7 @@ s2cdel_dispatches_to_tombstone_projection_test() ->
     ok = meck:new(msg_s2c_delete_projection, [non_strict, no_link]),
     ok = meck:new(msg_journal_s2c_delete_projection, [non_strict, no_link]),
     Self = self(),
+    Ref = make_ref(),
     ok = meck:expect(elib_pg, with_tx, 1, fun(F) -> F(fake_conn) end),
     ok = meck:expect(elib_pg, execute, 3, fun(_C, _Sql, _Params) -> {ok, 1} end),
     ok = meck:expect(
@@ -26,7 +27,7 @@ s2cdel_dispatches_to_tombstone_projection_test() ->
         project,
         5,
         fun(_C, _Consumer, _P, _Seq, _Event) ->
-            Self ! tombstone_lane,
+            Self ! {Ref, tombstone_lane},
             ok
         end
     ),
@@ -35,7 +36,7 @@ s2cdel_dispatches_to_tombstone_projection_test() ->
         project,
         4,
         fun(_C, _P, _Seq, _Event) ->
-            Self ! legacy_lane,
+            Self ! {Ref, legacy_lane},
             ok
         end
     ),
@@ -55,7 +56,7 @@ s2cdel_dispatches_to_tombstone_projection_test() ->
         ?assertEqual(
             tombstone_lane,
             receive
-                X -> X
+                {Ref, Lane} -> Lane
             after 500 -> none
             end
         ),
