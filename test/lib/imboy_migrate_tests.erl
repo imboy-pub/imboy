@@ -387,7 +387,7 @@ deferred_status_lifecycle_test() ->
     end,
     ?assertEqual(done, imboy_migrate:deferred_status()).
 
-%% 启动期入口 migrate_or_defer/1（imboy_app:maybe_migrate/0 的 true 分支）：成功 → ok
+%% 启动期入口 migrate_or_defer/1（imboy_migrate:maybe_migrate/0 的 true 分支）：成功 → ok
 %% 且不进入延迟态；PG 此刻不可达 → ok 并降级为后台延迟重试（状态置 pending）；
 %% 其余失败原样 raise（拒绝启动）。
 migrate_or_defer_test() ->

@@ -303,7 +303,7 @@ check_var "POSTGRE_AES_KEY"
 check_var "ADM_COOKIE_SECRET"
 check_var "IMBOY_SOLIDIFIED_KEY"
 check_var "IMBOY_SOLIDIFIED_KEY_IV"
-# password_salt 是 imboy_app:validate_runtime_config/0 的 ensure_required_secret 强制项，
+# password_salt 是 imboy_boot_config:validate_runtime_config/0 的 imboy_secret_policy:ensure_required_secret 强制项，
 # 但此前 .env.example / preflight / compose 三处都没有它 —— 后端会以
 # {missing_required_config, password_salt} 启动失败，且报错只在容器日志里。
 check_var "IMBOY_PASSWORD_SALT"

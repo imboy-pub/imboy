@@ -850,7 +850,7 @@ imboy_native_base_config() {
         %% 客户端 init 响应加密 + HMAC 签名密钥
         %% solidified_key : AES-256-CBC / HMAC-SHA512，必须 32 字节
         %% solidified_key_iv: AES-256-CBC IV，必须 16 字节
-        %% dev/local 留空 — 使用 imboy_app:ensure_solidified_keys/0 的稳定默认值
+        %% dev/local 留空 — 使用 imboy_secret_policy:ensure_solidified_keys/0 的稳定默认值
         %%           （与 Flutter 客户端硬编码一致，见 imboyapp/lib/service/encrypter.dart）
         %% prod 必须通过 IMBOY_SOLIDIFIED_KEY / IMBOY_SOLIDIFIED_KEY_IV 注入，否则启动 fail-fast
         {solidified_key, <<>>},

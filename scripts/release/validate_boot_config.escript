@@ -45,7 +45,7 @@
 %% 退出码：全部通过 0，否则 1。每行只含判定、键名与路径，单行可打印 ASCII。
 %%
 %% 背景（2026-12-14 alpha.86 停机事故）：#145 清理后 Journal 随 backend 无条件启动，
-%% imboy_app:validate_journal_runtime_config/0 对缺省的相对 data_dir fail-fast 拒启；
+%% imboy_journal_boot:validate_journal_runtime_config/0 对缺省的相对 data_dir fail-fast 拒启；
 %% 服务器 sys.pro.config（release sys.config 的 overlay 真源）没有 {imboy_journal, ...}
 %% 块，而部署预检只认 {imboy, Env} 的键。离线升级在停旧节点、迁移之后才首次启动
 %% 候选，拒启即停机且不回退。本守卫把「backend 启动期会拒绝的配置形状」前置到
@@ -435,7 +435,7 @@ lease_tenant_rules(Env) ->
         _Other -> {error, journal_lease_tenant_not_dedicated}
     end.
 
-%% 与 imboy_app:validate_journal_runtime_config/0 同判（data_dir 绝对路径、mode、
+%% 与 imboy_journal_boot:validate_journal_runtime_config/0 同判（data_dir 绝对路径、mode、
 %% cluster 成员拓扑；node() 相关断言在此无法求值故省略），另加 release 构建下
 %% projector 的消费者契约。
 journal_rules(Journal, Consumer) ->

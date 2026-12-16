@@ -231,7 +231,7 @@ identity(Namespace, Container, Key) ->
 -spec driver_module(binary()) -> module() | {error, unsupported_driver}.
 driver_module(<<"garage">>) -> attachment_storage_garage;
 %% V3-20 退役：disk driver 分支删除——disk root 一律 unsupported（fail-closed），
-%% 显式 disk registry 配置由启动校验拒绝（imboy_app:validate_attachment_registry）。
+%% 显式 disk registry 配置由启动校验拒绝（attachment_storage_boot:validate_attachment_registry）。
 driver_module(_) -> {error, unsupported_driver}.
 
 %% NULL 历史定位只能走兼容读取，不能据此取得可清理身份。
