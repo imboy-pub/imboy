@@ -12,7 +12,7 @@
 -export([notify_offline_user/3]).
 -export([notify_offline_user/4]).
 -export([notify_offline_users/3]).
--export([maybe_push_for_c2c/4, notify_organization_direct/5]).
+-export([maybe_push_for_c2c/4, notify_organization_direct/6]).
 -export([maybe_push_for_c2g/4]).
 -export([maybe_push_for_enterprise_c2c/2]).
 -export([maybe_push_for_enterprise_c2g/3]).
@@ -133,9 +133,9 @@ notify_organization_announcement(User, Org, Message, StillAuthorized) ->
 
 %% Called from the asynchronous post-commit worker. Only the digest goes on the wire.
 -spec notify_organization_direct(
-    pos_integer(), pos_integer(), pos_integer(), binary(), pos_integer()
+    pos_integer(), pos_integer(), pos_integer(), binary(), pos_integer(), integer()
 ) -> ok.
-notify_organization_direct(User, Org, Conv, MsgId, Sender) ->
+notify_organization_direct(User, Org, Conv, MsgId, Sender, AcceptedAtMs) ->
     Eligible = fun() -> imboy_syn:count_user(User) =:= 0 andalso not dnd_muted(User) end,
     case Eligible() of
         false ->
@@ -156,8 +156,13 @@ notify_organization_direct(User, Org, Conv, MsgId, Sender) ->
                 User, ?PUSH_TITLE, ?PUSH_BODY, Key, fun() ->
                     Eligible() andalso
                         case organization_direct_conversation_access_ds:admit(Org, Sender, User) of
-                            {ok, _} -> msg_read_repo:get_read_status(MsgId, Sender) =:= {ok, []};
-                            _ -> false
+                            {ok, _} ->
+                                organization_direct_conversation_access_ds:deliver(
+                                    Org, User, AcceptedAtMs
+                                ) =:= ok andalso
+                                    msg_read_repo:get_read_status(MsgId, Sender) =:= {ok, []};
+                            _ ->
+                                false
                         end
                 end
             )

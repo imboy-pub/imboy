@@ -306,7 +306,12 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, 
                                     Org,
                                     Conv,
                                     MsgId,
-                                    maps:get(from_id, Context)
+                                    maps:get(from_id, Context),
+                                    calendar:rfc3339_to_system_time(
+                                        binary_to_list(maps:get(accepted_at, Context)), [
+                                            {unit, millisecond}
+                                        ]
+                                    )
                                 )
                             catch
                                 _:_ -> ok

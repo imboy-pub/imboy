@@ -199,7 +199,7 @@ new_commit_schedules_constant_body_push_once_test() ->
             {?PEER, ?ORG, ?CONV, <<"org-push-1">>},
             get(captured_push)
         ),
-        ?assertEqual(1, meck:num_calls(push_notification_logic, notify_organization_direct, 5))
+        ?assertEqual(1, meck:num_calls(push_notification_logic, notify_organization_direct, 6))
     end).
 
 %%%===================================================================
@@ -294,8 +294,9 @@ expect_all() ->
     end),
     meck:expect(billing_meter, meter, fun(_, _) -> ok end),
     meck:expect(push_notification_logic, notify_organization_direct, fun(
-        User, Org, Conv, MsgId, _Sender
+        User, Org, Conv, MsgId, _Sender, AcceptedAtMs
     ) ->
+        ?assert(is_integer(AcceptedAtMs) andalso AcceptedAtMs > 0),
         put(captured_push, {User, Org, Conv, MsgId}),
         ok
     end),

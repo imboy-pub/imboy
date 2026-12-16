@@ -736,6 +736,9 @@ organization_direct_read_key_test() ->
             meck:expect(organization_direct_conversation_access_ds, admit, fun(9001, 101, 202) ->
                 {ok, #{}}
             end),
+            meck:expect(organization_direct_conversation_access_ds, deliver, fun(9001, 202, 123456) ->
+                ok
+            end),
             meck:expect(msg_read_repo, get_read_status, fun(<<"org-push-1">>, 101) -> {ok, []} end),
             meck:expect(push_notification_ds, send_organization_direct, fun(
                 202, Title, Body, Key, Guard
@@ -751,6 +754,17 @@ organization_direct_read_key_test() ->
                 end),
                 ?assertNot(Guard()),
                 meck:expect(msg_read_repo, get_read_status, fun(_, _) -> {ok, []} end),
+                meck:expect(organization_direct_conversation_access_ds, deliver, fun(
+                    9001, 202, 123456
+                ) ->
+                    {error, not_visible}
+                end),
+                ?assertNot(Guard()),
+                meck:expect(organization_direct_conversation_access_ds, deliver, fun(
+                    9001, 202, 123456
+                ) ->
+                    ok
+                end),
                 meck:expect(organization_direct_conversation_access_ds, admit, fun(_, _, _) ->
                     {error, revoked}
                 end),
@@ -759,7 +773,7 @@ organization_direct_read_key_test() ->
             end),
             Send = fun() ->
                 push_notification_logic:notify_organization_direct(
-                    202, 9001, 424242, <<"org-push-1">>, 101
+                    202, 9001, 424242, <<"org-push-1">>, 101, 123456
                 )
             end,
             ?assertEqual(ok, Send()),
