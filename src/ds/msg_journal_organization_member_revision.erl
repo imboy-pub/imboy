@@ -20,7 +20,12 @@ prepare_change_tx(Conn, Organization, User) ->
 prepare_enterprise_change_tx(Conn, Organization, User) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
         {ok, pg} ->
-            ok;
+            %% The internal API may use PG while organization DMs already
+            %% read these revisions from the dedicated Journal tenant.
+            case application:get_env(imboy, journal_lease_tenant) of
+                {ok, {dedicated, _}} -> prepare_once_tx(Conn, Organization, User);
+                _ -> ok
+            end;
         {ok, {ra, Epoch}} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             case msg_journal_enterprise_nonce:check_ready_epoch(Epoch, Timeout) of
