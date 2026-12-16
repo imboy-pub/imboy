@@ -8,6 +8,14 @@ else ifneq ($(filter-out undefined,$(foreach name,t EUNIT_CONFIG EUNIT_MODS EUNI
 IMBOY_EUNIT_ROUTE := legacy
 endif
 
+# 质量门控制目录解析，与 scripts/quality.escript resolve_control_dir/0 同源：
+# 显式 IMBOY_QUALITY_CTRL 优先，否则 <git-common-dir>/zcode-tasks/IMBOY_ERLANG_QUALITY。
+# 门控任务已于 2026-11-18 closeout 归档（RUNTIME_LOCATION.json CLOSED_ARCHIVED），
+# 活跃 STATE.json 不再存在；缺失时裸 make eunit 不得撞 quality-full 的
+# badmatch enoent（2026-12-17 main 实证），降级 eunit-local-legacy。
+IMBOY_QUALITY_CTRL_DIR ?= $(if $(IMBOY_QUALITY_CTRL),$(IMBOY_QUALITY_CTRL),$(shell git rev-parse --git-common-dir 2>/dev/null)/zcode-tasks/IMBOY_ERLANG_QUALITY)
+IMBOY_QUALITY_GATE_READY := $(if $(wildcard $(IMBOY_QUALITY_CTRL_DIR)/STATE.json),1,0)
+
 ifeq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:quality_full)
 EUNIT = imboy_quality
 tests:: eunit
@@ -98,12 +106,24 @@ endif
 
 eunit-legacy: eunit-local-legacy
 ifeq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:quality_full)
+ifeq ($(IMBOY_QUALITY_GATE_READY),1)
 eunit eunit-local: quality-full
+else
+eunit eunit-local: quality-gate-absent
+endif
 else ifeq ($(IMBOY_EUNIT_ROUTE),backend_acceptance)
 eunit eunit-local: backend-acceptance
 else ifneq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:native)
 eunit-local: eunit-local-legacy
 endif
+
+# 门控 STATE.json 缺失时的显式降级入口：提示后走 legacy 裸跑轨道。
+# 不改 quality-full 语义——门控就绪时仍原样进入，fail-closed 不变。
+.PHONY: quality-gate-absent
+quality-gate-absent:
+	@echo "== quality gate 未供给：$(IMBOY_QUALITY_CTRL_DIR)/STATE.json 不存在（IMBOY_ERLANG_QUALITY 已于 2026-11-18 归档）==" >&2
+	@echo "== 裸 make eunit 降级 eunit-local-legacy；需要门控时供给 STATE.json 或设 IMBOY_QUALITY_CTRL ==" >&2
+	@$(MAKE) eunit-local-legacy
 
 # 构建选项经环境直传；内容指纹与逐 BEAM 收据验证命中，失败则重建。
 export IMBOY_QUALITY_PROJECT = $(PROJECT)
