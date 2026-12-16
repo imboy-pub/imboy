@@ -1,5 +1,12 @@
 -module(isolated_pg_fixture).
--export([run/1, run/2, run_case/1, test/1, test/2, setup_single_node_cache/2]).
+-export([
+    test_with_journal/1,
+    run_with_journal/1,
+    run/1, run/2,
+    run_case/1,
+    test/1, test/2,
+    setup_single_node_cache/2
+]).
 -behaviour(eunit_listener).
 -export([start/1, init/1, handle_begin/3, handle_end/3, handle_cancel/3, terminate/2]).
 
@@ -9,8 +16,14 @@ test(Generator) when is_function(Generator, 0) -> test(Generator, 900).
 
 %% Seconds include peer boot/shutdown; existing callers keep the 900/880 budget.
 test(Generator, Seconds) when is_function(Generator, 0), is_integer(Seconds), Seconds > 20 ->
+    test(Generator, Seconds, fun run/2).
+
+test_with_journal(Generator) when is_function(Generator, 0) ->
+    test(Generator, 900, fun(Fun, Seconds) -> run(fun() -> with_journal(Fun) end, Seconds) end).
+
+test(Generator, Seconds, Runner) ->
     {timeout, Seconds, fun() ->
-        {Result, Summary} = run(fun() -> run_tests(Generator) end, Seconds),
+        {Result, Summary} = Runner(fun() -> run_tests(Generator) end, Seconds),
         {module, Module} = erlang:fun_info(Generator, module),
         {name, Name} = erlang:fun_info(Generator, name),
         io:format(user, "[isolated_pg_fixture] ~p:~p result=~p counts=~0p~n", [
@@ -74,6 +87,29 @@ handle_cancel(_Type, _Data, State) -> State.
 terminate(Result, {Owner, Ref}) ->
     Owner ! {Ref, Result},
     ok.
+
+%% Start Journal only in peers whose request paths also need the local WAL.
+run_with_journal(TestFun) when is_function(TestFun, 0) ->
+    run(fun() -> with_journal(TestFun) end).
+
+with_journal(TestFun) ->
+    Root = filename:join(
+        os:getenv("TMPDIR", "/tmp"),
+        "imboy-peer-journal-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12)))
+    ),
+    ok = file:make_dir(Root),
+    try
+        ok = application:load(imboy_journal),
+        ok = application:set_env(imboy_journal, data_dir, Root),
+        {ok, _} = application:ensure_all_started(imboy_journal),
+        try
+            TestFun()
+        after
+            ok = application:stop(imboy_journal)
+        end
+    after
+        ok = file:del_dir_r(Root)
+    end.
 
 %% Each PG case owns a fresh BEAM: TSID and named pools cannot reuse App state.
 run(TestFun) when is_function(TestFun, 0) -> run(TestFun, 900).
