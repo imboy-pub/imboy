@@ -531,7 +531,7 @@ device_ack_never_touches_projector_checkpoint_test() ->
         <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,
         <<"src/repo/msg_journal_c2c_projector_callback.erl">>,
         <<"src/repo/msg_journal_c2g_action_projection.erl">>,
-        <<"src/features/customer_service/infrastructure/cs_pg_journal_history.erl">>,
+        <<"src/repo/cs_pg_journal_history.erl">>,
         <<"src/lib/imboy_pg_connection.erl">>,
         <<"src/msg_journal_channel_removal_relay.erl">>,
         <<"src/repo/channel_message_repo.erl">>,
