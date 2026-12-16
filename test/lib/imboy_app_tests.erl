@@ -46,7 +46,7 @@ journal_storage_engine_key_is_inert() ->
     application:set_env(imboy_journal, storage_engine, legacy),
     application:set_env(imboy_journal, mode, single),
     application:set_env(imboy_journal, data_dir, "/private/tmp/imboy-journal-validation"),
-    ?assertEqual(ok, imboy_app:validate_journal_runtime_config()).
+    ?assertEqual(ok, imboy_journal_boot:validate_journal_runtime_config()).
 
 journal_rejects_relative_data_dir() ->
     application:set_env(imboy_journal, enabled, false),
@@ -54,7 +54,7 @@ journal_rejects_relative_data_dir() ->
     application:set_env(imboy_journal, data_dir, "data/imboy_journal"),
     ?assertError(
         {invalid_config, journal_data_dir_must_be_absolute, "data/imboy_journal"},
-        imboy_app:start_journal()
+        imboy_journal_boot:start_journal()
     ).
 
 listener_bind_test_() ->

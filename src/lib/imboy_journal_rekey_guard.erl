@@ -49,7 +49,7 @@ ensure_journal_loaded() ->
     case application:load(imboy_journal) of
         ok -> ok;
         {error, {already_loaded, imboy_journal}} -> ok;
-        %% 加载失败由随后的 imboy_app:start_journal/0 报 journal_load_failed；守卫只负责
+        %% 加载失败由随后的 imboy_journal_boot:start_journal/0 报 journal_load_failed；守卫只负责
         %% 在能读到的配置上做 fail-closed 检查，不掩盖真实加载错误。
         {error, _} -> ok
     end.

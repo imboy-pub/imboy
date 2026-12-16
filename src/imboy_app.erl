@@ -3,20 +3,21 @@
 
 -export([start/2]).
 -export([prep_stop/1, stop/1, accepting_requests/0, readiness/0]).
--export([start_journal/0]).
 
 %% 导出供纯 HTTP 链套件复刻启动语义（enterprise_mobile_bootstrap_http_tests
 %% 等不起 imboy app 的 marker DB 套件需显式准备 RSA env）；幂等，纯 env/文件操作。
 %% F 拆分（2026-12-16）：实现在 imboy_secret_policy:ensure_rsa_keys/0。
 
--ifdef(TEST).
--export([start_clear/2, start_tls/2, start_runtime/2, validate_journal_runtime_config/0]).
--endif.
-
 % -include("log.hrl").
 -include_lib("public_key/include/public_key.hrl").
 %% BE-W01：特性裁剪宏（eb_keyring_file 跨裁剪调用的 -ifdef 保护，F-EB10-1 同款）
 -include("generated/imboy_product_features.hrl").
+
+-ifdef(TEST).
+%% 供协议/监听器套件直调（imboy_app_tests listener_bind 等）；
+%% validate_journal_runtime_config 已随 A 步迁往 imboy_journal_boot。
+-export([start_clear/2, start_tls/2, start_runtime/2]).
+-endif.
 
 %% @doc 启动 application 回调
 -spec start(term(), term()) -> {ok, pid()} | {ok, pid(), term()} | {error, term()}.
@@ -59,7 +60,7 @@ start(_Type, _Args) ->
     ok = imboy_journal_rekey_guard:guard(),
     ok = imboy_migrate:maybe_migrate(),
     %% Journal is a normal OTP application; startup validates its persistent topology and data directory.
-    ok = start_journal(),
+    ok = imboy_journal_boot:start_journal(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
     %% 内部异常自吞，不阻断主启动链
     ok = imboy_telemetry:init(),
@@ -100,55 +101,6 @@ start(_Type, _Args) ->
     % cowboy_router:dispatch_rules()
     Dispatch = cowboy_router:compile(Routes),
     start_runtime(Dispatch, config_ds:env(start_mode, http)).
-
--spec start_journal() -> ok.
-start_journal() ->
-    case application:load(imboy_journal) of
-        ok -> ok;
-        {error, {already_loaded, imboy_journal}} -> ok;
-        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-    end,
-    ok = validate_journal_runtime_config(),
-    case application:ensure_all_started(imboy_journal) of
-        {ok, _Started} -> ok;
-        {error, Reason} -> erlang:error({journal_start_failed, Reason})
-    end.
-
-validate_journal_runtime_config() ->
-    %% WAL-only 唯一架构（#145 清理 Legacy 残留）：storage_engine 双引擎选择词
-    %% 已随 Journal main 删除，Backend 不再校验该键（配置里写它也无效果）。
-    case application:get_env(imboy_journal, mode, single) of
-        single -> ok;
-        cluster -> validate_journal_members();
-        OtherMode -> erlang:error({invalid_config, journal_mode, OtherMode})
-    end,
-    DataDir = application:get_env(imboy_journal, data_dir, "data/imboy_journal"),
-    case filename:pathtype(DataDir) of
-        absolute -> ok;
-        _ -> erlang:error({invalid_config, journal_data_dir_must_be_absolute, DataDir})
-    end.
-
-%% Match the pinned Journal's three-member topology before starting the Ra app.
-validate_journal_members() ->
-    Members = application:get_env(imboy_journal, cluster_members, []),
-    Seed = application:get_env(imboy_journal, cluster_seed_node, undefined),
-    ValidNode = fun
-        (N) when is_atom(N), N =/= nonode@nohost ->
-            case string:split(atom_to_list(N), "@", all) of
-                [Name, Host] when Name =/= [], Host =/= [] -> true;
-                _ -> false
-            end;
-        (_) ->
-            false
-    end,
-    case
-        is_list(Members) andalso length(Members) =:= 3 andalso
-            lists:all(ValidNode, Members) andalso length(lists:usort(Members)) =:= 3 andalso
-            lists:member(node(), Members) andalso lists:member(Seed, Members)
-    of
-        true -> ok;
-        false -> erlang:error({invalid_config, journal_cluster_members, Members, Seed})
-    end.
 
 start_listener(Dispatch, StartMode) ->
     ListenerResult =
@@ -276,7 +228,7 @@ readiness() ->
             Available = lists:all(fun(Name) -> is_pid(whereis(Name)) end, Required),
             case
                 Available andalso imboy_cache_sync:status() =:= ready andalso limiter_ready() andalso
-                    group_event_subscription:ready() andalso journal_ready() andalso
+                    group_event_subscription:ready() andalso imboy_journal_boot:journal_ready() andalso
                     imboy_migrate:deferred_status() =:= done
             of
                 true -> ready;
@@ -286,14 +238,6 @@ readiness() ->
             draining;
         _ ->
             starting
-    end.
-
-journal_ready() ->
-    case imboy_journal:health() of
-        {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
-            true;
-        _ ->
-            false
     end.
 
 limiter_ready() ->
