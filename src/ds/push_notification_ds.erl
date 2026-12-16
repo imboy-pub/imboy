@@ -8,7 +8,7 @@
 -include("log.hrl").
 
 -export([send_to_user/3, send_organization_announcement/4]).
--export([send_to_user_with_data/4]).
+-export([send_to_user_with_data/4, send_organization_direct/5]).
 -export([send_to_users/3, send_to_group_users/4]).
 -export([send_fcm/3]).
 -export([send_fcm/4]).
@@ -47,6 +47,24 @@ send_to_user_with_data(Uid, Title, Body, Data) when is_map(Data) ->
             ok;
         {error, Reason} ->
             ?ERROR_LOG(["push_notification_ds: list_by_uid failed", Uid, Reason]),
+            ok
+    end.
+
+-spec send_organization_direct(pos_integer(), binary(), binary(), binary(), fun(() -> boolean())) ->
+    ok.
+send_organization_direct(User, Title, Body, Key, Eligible) when byte_size(Key) =:= 64 ->
+    Data = #{<<"notify_type">> => <<"organization_direct">>, <<"read_key">> => Key},
+    case push_token_repo:list_by_uid(User) of
+        {ok, Rows} ->
+            lists:foreach(
+                fun(Row) ->
+                    Guard = fun() -> Eligible() andalso still_bound(User, Row) end,
+                    do_send_push(Row, Title, Body, Data, Guard)
+                end,
+                Rows
+            );
+        {error, Reason} ->
+            ?ERROR_LOG(["organization direct push lookup failed", Reason]),
             ok
     end.
 

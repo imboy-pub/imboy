@@ -301,11 +301,12 @@ committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, 
                                 #{<<"msg_id">> => MsgId}
                             ),
                             try
-                                push_notification_logic:maybe_push_for_c2c(
-                                    maps:get(from_id, Context),
+                                push_notification_logic:notify_organization_direct(
                                     maps:get(to_id, Context),
-                                    <<"organization_direct">>,
-                                    <<>>
+                                    Org,
+                                    Conv,
+                                    MsgId,
+                                    maps:get(from_id, Context)
                                 )
                             catch
                                 _:_ -> ok

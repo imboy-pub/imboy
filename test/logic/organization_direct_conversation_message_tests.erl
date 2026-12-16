@@ -196,10 +196,10 @@ new_commit_schedules_constant_body_push_once_test() ->
             ok, ?LOGIC:send(<<"org-push-1">>, ?SENDER, <<"202">>, ?PEER, base_data())
         ),
         ?assertEqual(
-            {?SENDER, ?PEER, <<"organization_direct">>, <<>>},
+            {?PEER, ?ORG, ?CONV, <<"org-push-1">>},
             get(captured_push)
         ),
-        ?assertEqual(1, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4))
+        ?assertEqual(1, meck:num_calls(push_notification_logic, notify_organization_direct, 5))
     end).
 
 %%%===================================================================
@@ -293,8 +293,10 @@ expect_all() ->
         end
     end),
     meck:expect(billing_meter, meter, fun(_, _) -> ok end),
-    meck:expect(push_notification_logic, maybe_push_for_c2c, fun(From, To, Type, Payload) ->
-        put(captured_push, {From, To, Type, Payload}),
+    meck:expect(push_notification_logic, notify_organization_direct, fun(
+        User, Org, Conv, MsgId, _Sender
+    ) ->
+        put(captured_push, {User, Org, Conv, MsgId}),
         ok
     end),
     meck:expect(msg_journal_c2c_delivery, after_append, fun(_, _, _) -> ok end),
