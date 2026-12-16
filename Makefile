@@ -265,10 +265,21 @@ CT_ERL_ARGS = -config $(CT_CONFIG_BASE_ABS) -eval 'application:load(imboy)' -eva
 CT_OPTS += -erl_args $(CT_ERL_ARGS)
 
 # REST 测试使用隔离数据库与随机 HTTP 端口；凭据来自 REST_*/IMBOY_* 环境。
+# engineering-guardrails §7：缺省 4323 是共享 dev PG（imboy_pg18）——未显式
+# 放行（IMBOY_ALLOW_SHARED_PG=1，仅限人审场景；CI runner 由 GITHUB_ACTIONS
+# 豁免且不经过本目标）即在此拒绝，防误写他会话 dev 库。
 REST_PG_PORT ?= 4323
 .PHONY: rest-api-test rest-contract-check s2c-inventory-check wal-switch-check
 rest-api-test:
-	@REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
+	@case '$(REST_PG_PORT)' in \
+	  4323|15432) \
+	    if [ "$${IMBOY_ALLOW_SHARED_PG:-}" != "1" ]; then \
+	      echo "ERROR: REST_PG_PORT=$(REST_PG_PORT) points at the shared dev PG; refused (guardrails §7)." >&2; \
+	      echo "Point REST_PG_PORT at an isolated PG, or set IMBOY_ALLOW_SHARED_PG=1 after human review." >&2; \
+	      exit 2; \
+	    fi ;; \
+	esac; \
+	REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
 
 rest-contract-check:
 	@bash scripts/checks/contracts/check_rest_contract_coverage.sh

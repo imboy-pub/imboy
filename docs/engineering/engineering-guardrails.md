@@ -1,6 +1,6 @@
 # 工程守则（跨车道硬规则 / engineering-guardrails）
 
-> 版本 1.2 | 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）| 2026-12-15 增补 §6（生产发布停机事故实证：同目录 [deploy-outage-2026-12-14.md](./deploy-outage-2026-12-14.md)）
+> 版本 1.3 | 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）| 2026-12-15 增补 §6（生产发布停机事故实证：同目录 [deploy-outage-2026-12-14.md](./deploy-outage-2026-12-14.md)）| 2026-12-16 增补 §7（共享 PG 数据卷事故实证）
 > 证据链：同目录 `r0-capacity-remediation-design.md`（§11 勘误）、`r0-capacity-test-results.md`（六态总账）、`r0-capacity-status.json`；实施 PR #78（merge commit `62ebb54ed`）。
 > 根级 `AGENTS.md`「AI 使用指引」第 9 条指向本文件。修改任一条前先复核证据是否仍然成立。
 
@@ -78,3 +78,17 @@
 - 恢复旧节点用脚本拼装的启动环境，或照部署手册的完整命令执行，不凭记忆手敲：`IMBOY_E2EE_MODE` 这类值缺省回落会直接改变线上行为（回落到库里的 `required` 即拒收明文消息）。
 - 迁移含 contract 或挂在存量表上的围栏触发器时，视作不可回退的发布：必须附「旧 release × 新 schema」兼容性证明，或经批准的离线升级计划。
 - 演练栈不得用补丁注入配置来绕过安装 / 部署路径；演练必须走与生产相同的发布命令和配置形状。
+
+## 7. 共享 dev PG 与裸名卷禁碰：合成栈先过隔离检查，测试默认拒绝共享库
+
+**规则**：并行会话共机开发时，（1）任何 compose 项目**必须先过 `scripts/checks/check_resource_isolation.sh compose-check`** 才允许 `up`，跑完后用 `verify -p <项目>` 留存判定；禁止把容器挂到「已存在且无本项目 `com.docker.compose.project` 标签」的命名卷上，禁止发布保留端口（4323/15432/9800/9801/9706/3900/3901/63603/15447）或他人已发布的宿主端口。（2）任何测试/工具**默认拒绝连接共享 dev PG**（imboy_pg18@127.0.0.1:4323、oa-sandbox-pg18@15432）：连接前即失败（`{shared_pg_refused, Port}`），必须显式 `IMBOY_ALLOW_SHARED_PG=1` 才放行；**AI 车道一律禁止设置该变量**。compose 顶层无显式 `name:` 的裸名卷声明，跨项目复用时等价于共享卷——按上一条检查而不是靠 compose 的告警。
+
+**背景（2026-12-16 共享 PG 数据卷事故实证）**：一轮子 Agent 的 compose 把 PG 跑在了他会话 dev 容器 `imboy_pg18` 的数据卷 `imboy_pg18_data` 上：两个 postgres 实例在同一数据目录并存，他会话 dev PG 服务中断约 3.5 秒（旧实例检测到 `postmaster.pid` 失效被迫 immediate shutdown，容器 unless-stopped 重启后从对方停库点恢复）。独立核验另发现：共享库上残留 25 个测试库约 16.4 GB（`attv5_chain_cs15cap` 等钉名库由硬编码 4323 的套件反复创建，事故之后仍在被建）；`pg_database` 里 `directory_sync_demo@4323`、`t6_adm_demo@4323` 等更早的钉名残留早有登记。伤害不是损坏（checksums=on 零告警），而是**边界外的服务扰动与持续误用**。
+
+**操作要求**：
+
+- 合成栈：`compose-check -p <项目> -f <文件>…` → `up`（或脚本 `up` 包装器）→ 结束后 `verify -p <项目>` 存证。compose 顶层卷显式 `name:` 命名空间化；bind 源不得与任何运行容器重叠。
+- 测试侧汇合点已挂闸（`test/common/test_pg_guard.erl`）：`inttest_marker_db`（全部 marker 套件、intbe02 等的 resolve/safe_connect）、`test_config:get_test_db_config/0`、`scripts/quality.escript`（full/ct 数据面）、`Makefile rest-api-test`（REST_PG_PORT 缺省 4323）。指向 4323/15432 未放行一律在**连接前**报 `{shared_pg_refused, Port}`。
+- 放行只有两条口径：人审场景 `IMBOY_ALLOW_SHARED_PG=1`（自担风险；AI 车道禁止设置）；CI runner `GITHUB_ACTIONS=true` 豁免（CI 的 4323 是 job 自建一次性容器 `imboy_pg_eunit`，不是共享 dev 库）。
+- eunit relay（`pg_relay.py`，VM 连 15432 → 转发 4323）属于共享库使用：同样需要 `IMBOY_ALLOW_SHARED_PG=1` 显式放行； relay 存在的意义（楔死 fork 子进程的按进程拦截）不能替代隔离库。
+- DB-backed 套件一律走 `inttest_marker_db:provision`（env 前缀 + 一次性 marker 库 + release 整库 DROP）；禁止硬编码 dev 库 4323 账号与钉名库（两个 cs 套件已不再使用钉名库；共享 dev PG 内的残留库 `attv5_chain_cs15cap` 仍在，待属主授权删除）。残留清理属属主授权操作，测试只增删自己 lifecycle 内的 marker 库。

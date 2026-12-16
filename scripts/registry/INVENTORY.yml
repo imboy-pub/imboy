@@ -376,6 +376,12 @@
   purpose: "INTAPI 参数级覆盖率门禁（P11）：CASE_CATALOG 零占位、57/57 op 覆盖对齐、状态门前缀语义"
   evidence: "test/api/internal-api-coverage/CASE_CATALOG.tsv; RUN intapi-cov-20261208T1250Z"
 
+- path: scripts/checks/check_resource_isolation.sh
+  category: core
+  disposition: keep
+  purpose: "强制资源隔离检查（guardrails §7，2026-12-16 共享 PG 数据卷事故）：compose-check 拦外来裸名卷/保留端口/bind 重叠/容器名冲突；verify 事后存证；pg-check 默认拒绝共享 dev PG 4323/15432（IMBOY_ALLOW_SHARED_PG=1 显式放行）；--self-test 自建自清 pg30v5-a6-selftest-* 资源"
+  evidence: "docs/engineering/engineering-guardrails.md §7; test/common/test_pg_guard.erl（同口径测试侧闸）; scripts/quality.escript refuse_shared_pg; Makefile:rest-api-test"
+
 - path: scripts/check_scripts_registry.py
   category: core
   disposition: keep

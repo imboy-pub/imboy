@@ -29,7 +29,7 @@
 %%   %% State 内 conn 字段为已连接 epgsql pid；测试体自行 BEGIN/ROLLBACK。
 %%   %% 可选 migration_target => 正整数：fresh 库 goto 指定版本；不得与 reuse 联用。
 
--export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1]).
+-export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1, connect_opts/2]).
 -ifdef(TEST).
 -export([await_connect/4, v5_tls_extra/2]).
 -endif.
@@ -343,11 +343,14 @@ resolve_server(Prefix, ConnectExtra) ->
         _ ->
             ok
     end,
+    Host = env_or(<<Prefix/binary, "_PG_HOST">>, maps:get(host, Defaults, "127.0.0.1")),
+    Port = normalize_port(env_or(<<Prefix/binary, "_PG_PORT">>, maps:get(port, Defaults, 5432))),
+    %% engineering-guardrails §7：共享 dev PG（4323/15432）未显式放行时在
+    %% 连接前拒绝，而不是连上去再被迁移守卫兜底（2026-12-16 共享卷事故）。
+    ok = test_pg_guard:refuse_shared_pg(Host, Port),
     #{
-        host => env_or(<<Prefix/binary, "_PG_HOST">>, maps:get(host, Defaults, "127.0.0.1")),
-        port => normalize_port(
-            env_or(<<Prefix/binary, "_PG_PORT">>, maps:get(port, Defaults, 5432))
-        ),
+        host => Host,
+        port => Port,
         username => User,
         password => Pass,
         maint_db => maint_db(Prefix),
@@ -443,6 +446,13 @@ marker_db_name(Prefix) ->
     Rand = rand:uniform(16#FFFFFFFF),
     <<"inttest_", Stem/binary, "_", (integer_to_binary(Ts))/binary, "_",
         (integer_to_binary(Rand))/binary>>.
+
+%% @doc server map（resolve_server 产物）+ 库名 → epgsql connect opts。
+%% 供不经由 provision 主连接的调用方（pooler start_mfa、套件内额外直连）
+%% 复用同一连接目标语义；connect_extra 由调用方按需自行附加。
+-spec connect_opts(map(), binary()) -> map().
+connect_opts(Server, Db) when is_map(Server), is_binary(Db) ->
+    conn_opts(Server, Db).
 
 conn_opts(#{host := Host, port := Port, username := User, password := Pass} = Server, Db) ->
     %% 调用方附加连接参数（如 timestamptz rfc3339 binary codec）最后合并，
@@ -569,6 +579,12 @@ safe_connect(Opts) ->
     %% gate-exported environment (connect_retry); raw callers cannot carry it
     %% past this extraction, which strips it before epgsql sees the map.
     Plain = maps:without([marker_db_provisioned], Opts),
+    %% Same shared-PG refusal as resolve_server: raw callers through this
+    %% public entry get the connection refused before epgsql sees the map.
+    ok = test_pg_guard:refuse_shared_pg(
+        maps:get(host, Opts, "127.0.0.1"),
+        maps:get(port, Opts, 0)
+    ),
     ok = authorize_connection_target(DbIdentity),
     ok = require_connection_identity(DbIdentity, Opts),
     Parent = self(),

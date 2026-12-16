@@ -16,10 +16,15 @@
 %% ===================================================================
 
 %% @doc 获取测试数据库配置
+%% engineering-guardrails §7：目标端口为共享 dev PG（4323/15432）且未显式
+%% 放行（IMBOY_ALLOW_SHARED_PG=1；CI runner 豁免）时，连接前即拒绝。
 get_test_db_config() ->
+    Host = application:get_env(imboy, test_db_host, "localhost"),
+    Port = application:get_env(imboy, test_db_port, 4323),
+    ok = test_pg_guard:refuse_shared_pg(Host, Port),
     #{
-        host => application:get_env(imboy, test_db_host, "localhost"),
-        port => application:get_env(imboy, test_db_port, 4323),
+        host => Host,
+        port => Port,
         database => application:get_env(imboy, test_db_name, "imboy_v1"),
         username => application:get_env(imboy, test_db_user, "imboy_user"),
         password => application:get_env(imboy, test_db_password, "abc54321"),

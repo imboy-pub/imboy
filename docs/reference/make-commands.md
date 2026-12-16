@@ -55,7 +55,7 @@ Bare make retains the existing test-build default. Test compilation requires GNU
 | `make quality-group g=模块1,模块2` | 质量诊断分组，只产生部分执行结果 |
 | `make e2ee-verify` | E2EE 全套验证（安全门禁 + 专项 EUnit 套件） |
 | `make ct` | Common Test（`CT_CONFIG ?= config/sys.config`，`TEST_HTTP_PORT ?= 0`） |
-| `make rest-api-test` | REST API 黑盒测试（runner 自持隔离 scratch DB，容器 `imboy_pg18` 127.0.0.1:4323；`REST_PG_PORT` 可覆盖） |
+| `make rest-api-test` | REST API 黑盒测试（runner 自持隔离 scratch DB，容器 `imboy_pg18` 127.0.0.1:4323；`REST_PG_PORT` 可覆盖；缺省 4323 未显式放行即拒绝，见 guardrails §7） |
 | `make rest-contract-check` | REST 契约覆盖检查（`scripts/checks/contracts/check_rest_contract_coverage.sh`） |
 
 > 单模块跑 DB 注入用例须给 EUnit VM 传 `EUNIT_ERL_OPTS`（含 `-config`），`make eunit-local t=<模块>` 已封装该口径，无需手工拼参。
