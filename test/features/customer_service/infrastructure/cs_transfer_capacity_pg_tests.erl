@@ -236,7 +236,7 @@ sql(C, Query) ->
 
 cs_transfer_capacity_eunit_test_() ->
     {timeout, 600,
-        {setup, fun cs_cap_setup/0, fun cs_cap_cleanup/1, fun({C, _Db}) ->
+        {setup, fun cs_cap_setup/0, fun cs_cap_cleanup/1, fun({State, C, _Db}) ->
             cases(C, cs_cap_counter()) ++ be15_cases(C)
         end}}.
 
@@ -246,22 +246,19 @@ cs_cap_counter() ->
     Counter.
 
 cs_cap_setup() ->
-    % 裸库（attv5_chain_* 白名单命名空间）：harness 的最小 CS schema 与
-    % 生产迁移链的 organization/workspace 同名不同列——必须用无迁移库，
-    % 每次 DROP+CREATE 保证幂等。
-    Base = #{
-        host => "127.0.0.1",
-        port => 4323,
-        username => "imboy_user",
-        password => "abc54321"
-    },
-    Db = <<"attv5_chain_cs15cap">>,
-    {ok, Maint} = epgsql:connect(Base#{database => "postgres"}),
-    {ok, _, _} = epgsql:squery(Maint, <<"DROP DATABASE IF EXISTS ", Db/binary>>),
-    {ok, _, _} = epgsql:squery(Maint, <<"CREATE DATABASE ", Db/binary>>),
-    epgsql:close(Maint),
-    Connect = fun() -> epgsql:connect(Base#{database => binary_to_list(Db)}) end,
-    {ok, C} = Connect(),
+    % 一次性 marker 库（guardrails §7：原先钉名直连共享 dev 4323 的
+    % attv5_chain_cs15cap 已禁）：连接目标由 env 前缀 CS15CAP 解析
+    % （CS15CAP_PG_HOST/_PG_PORT/_PG_USER/_PG_PASSWORD 可覆盖，回落 eunit
+    % VM 配置）。harness 的最小 CS schema 与生产迁移链的 organization/
+    % workspace 同名不同列——仍用无迁移库（schema_mode => empty），
+    % release 时整库 DROP，不再残留钉名库。
+    State = inttest_marker_db:provision(#{
+        env_prefix => <<"CS15CAP">>,
+        schema_mode => empty,
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+    }),
+    #{conn := C, db := Db, server := Server} = State,
+    Connect = fun() -> epgsql:connect(inttest_marker_db:connect_opts(Server, Db)) end,
     fixture(C),
     meck:new(config_ds, [non_strict, no_link]),
     meck:expect(config_ds, env, fun(sql_driver) -> pgsql end),
@@ -280,11 +277,12 @@ cs_cap_setup() ->
     meck:expect(pooler, return_member, fun(pgsql, Conn, _) -> epgsql:close(Conn) end),
     meck:new(cs_tsid, [non_strict, no_link]),
     meck:expect(cs_tsid, new_id, fun(_) -> erlang:unique_integer([positive, monotonic]) end),
-    {C, Db}.
+    {State, C, Db}.
 
-cs_cap_cleanup({C, _Db}) ->
+cs_cap_cleanup({State, C, _Db}) ->
     meck:unload(),
-    epgsql:close(C).
+    epgsql:close(C),
+    inttest_marker_db:release(State).
 
 be15_cases(C) ->
     [

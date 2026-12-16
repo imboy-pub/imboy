@@ -690,7 +690,11 @@ full_env(Repo) ->
             _:_ -> #{port => 4323}
         end,
     Host = maps:get(host, Args, "127.0.0.1"),
-    PortS = integer_to_list(maps:get(port, Args, 4323)),
+    Port = maps:get(port, Args, 4323),
+    %% engineering-guardrails §7：缺省/配置缺省指向共享 dev PG（4323/15432）
+    %% 且未显式放行时在此拒绝（报错退出），防误写他会话 dev 库。
+    refuse_shared_pg(Host, Port),
+    PortS = integer_to_list(Port),
     User = maps:get(username, Args, "imboy_user"),
     Pass = maps:get(password, Args, ""),
     [
@@ -779,6 +783,8 @@ ct_critical(Ctrl) ->
     Args = imboy_quality_fixture:pg_args_from_config(
         filename:join(Repo, "config/sys.local.config")
     ),
+    %% engineering-guardrails §7：ct 轨道的数据面同样先过共享 PG 拒绝闸。
+    refuse_shared_pg(maps:get(host, Args, "127.0.0.1"), maps:get(port, Args, 4323)),
     {ok, C} = imboy_quality_fixture:connect(Args#{database => "postgres"}),
     Tpl = imboy_quality_resources:ensure_candidate_template(C, Args, Repo),
     Template = maps:get(name, Tpl),
@@ -804,6 +810,34 @@ ct_drop_clone(C, _Args, Db) ->
         iolist_to_binary(["DROP DATABASE IF EXISTS ", Db, " WITH (FORCE)"]),
         []
     ),
+    ok.
+
+%% engineering-guardrails §7（2026-12-16 共享 PG 数据卷事故）：
+%% quality 工具的数据面目标为共享 dev PG（imboy_pg18@4323 / oa-sandbox@15432）
+%% 且未显式放行时，直接报错退出（不连、不建库）。放行只有两条口径：
+%%   * IMBOY_ALLOW_SHARED_PG=1（人审场景自担风险；AI 车道禁止设置）；
+%%   * GITHUB_ACTIONS=true（CI runner 上的 4323 是 job 自建一次性容器，
+%%     backend-ci/nightly 的 imboy_pg_eunit，不是共享 dev 库）。
+refuse_shared_pg(_Host, Port) when is_integer(Port) ->
+    Shared = Port =:= 4323 orelse Port =:= 15432,
+    Allowed =
+        os:getenv("IMBOY_ALLOW_SHARED_PG") =:= "1" orelse
+            os:getenv("GITHUB_ACTIONS") =:= "true",
+    case Shared andalso not Allowed of
+        true ->
+            io:format(
+                standard_error,
+                "REFUSED: target PG port ~p is the shared dev PG (4323/15432); "
+                "guardrails §7 forbids writing it without opt-in.~n"
+                "Point this run at an isolated PG, or set IMBOY_ALLOW_SHARED_PG=1 "
+                "after human review (AI lanes must not set it).~n",
+                [Port]
+            ),
+            halt(2);
+        false ->
+            ok
+    end;
+refuse_shared_pg(_Host, _Port) ->
     ok.
 
 ct_apply_config(Path) ->
