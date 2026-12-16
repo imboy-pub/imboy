@@ -1,12 +1,17 @@
 -module(group_journal_rejoin_logic).
 -moduledoc "Submit a durably staged group rejoin and recover ambiguous Journal results.".
 
+-include_lib("epgsql/include/epgsql.hrl").
+
 -export([
     submit/2,
     join_invited/4,
     stage_channel_tx/5,
     submit_channel_admission/1,
-    recover_channel_admissions/1
+    recover_channel_admissions/1,
+    join_admission/5,
+    submit_member_admission/2,
+    recover_member_admissions/1
 ]).
 
 %% The QR route supplies only a verified issuer, never an issuer from raw
@@ -357,6 +362,252 @@ retry_at_current_position(Tenant, {Group, Epoch, Uid, Version} = Key, Capacity, 
             {error, Reason};
         _ ->
             {error, group_rejoin_unavailable}
+    end.
+
+%% ===================================================================
+%% F-1：已 cutover 普通群的 join 入口（Journal admission）
+%% PG intent 暂存（事务内，含邀请授权/工作区资格/容量预留）→ 事务提交后
+%% WAL set_group_member（成员权威）→ SECURITY DEFINER 投影行。
+%% 停库/权威不可达显式拒绝（group_member_admission_unavailable），不静默。
+%% 语义按现有合同：已在群 = 幂等成功；被踢/退出（revoked/retained 行）=
+%% group_member_requires_rejoin（指定路径为 QR rejoin）；retained 行 +
+%% Journal absent = group_member_history_conflict。
+%% ===================================================================
+
+%% Batch staging commits atomically (any failed target aborts the whole
+%% batch, matching join_members_tx). WAL submission and projection then run
+%% per member after the commit; a mid-batch failure returns the explicit
+%% error while earlier members stay durably admitted — a retry converges
+%% because already-admitted members take the idempotent active/0 path.
+-spec join_admission(pos_integer(), [pos_integer()], binary(), map(), pos_integer()) ->
+    {ok, [pos_integer()]} | {error, term()}.
+join_admission(Gid, Uids, JoinMode, Authorization, Epoch) ->
+    case
+        elib_pg:with_tx(
+            fun(Conn) ->
+                stage_member_admissions_tx(Conn, Gid, Uids, JoinMode, Authorization, Epoch)
+            end,
+            [{reraise, false}]
+        )
+    of
+        {ok, Intents} -> settle_member_admissions(lease_tenant(), Gid, Epoch, Intents, []);
+        {rollback, {abort_tx, Reason}} -> {error, Reason};
+        {rollback, {rollback, Reason}} -> {error, Reason};
+        {rollback, Reason} -> {error, Reason};
+        {error, _} = Error -> Error;
+        _ -> {error, group_member_admission_unavailable}
+    end.
+
+stage_member_admissions_tx(_Conn, _Gid, [], _JoinMode, _Authorization, _Epoch) ->
+    elib_pg:abort({abort_tx, group_member_admission_empty});
+stage_member_admissions_tx(Conn, Gid, Uids, JoinMode, Authorization, Epoch) ->
+    {ok,
+        lists:map(
+            fun(Uid) ->
+                case
+                    group_member_ds:stage_member_admission_tx(Conn, Gid, Epoch, Uid, Authorization#{
+                        join_mode => JoinMode
+                    })
+                of
+                    {ok, already_member} -> {Uid, already_member};
+                    {ok, Intent} -> Intent;
+                    {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                end
+            end,
+            Uids
+        )}.
+
+settle_member_admissions(_Tenant, _Gid, _Epoch, [], Admitted) ->
+    {ok, lists:reverse(Admitted)};
+settle_member_admissions(Tenant, Gid, Epoch, [{_Uid, already_member} | Rest], Admitted) ->
+    settle_member_admissions(Tenant, Gid, Epoch, Rest, Admitted);
+settle_member_admissions(Tenant, Gid, Epoch, [{Uid, Capacity, Token, NeedsWal} | Rest], Admitted) ->
+    case submit_member_admission(Tenant, {Gid, Epoch, Uid, Capacity, Token, NeedsWal}) of
+        {ok, admitted} ->
+            settle_member_admissions(Tenant, Gid, Epoch, Rest, [Uid | Admitted]);
+        {error, _} = Error ->
+            Error
+    end.
+
+%% WAL set_group_member (when the member is still absent) then the SECURITY
+%% DEFINER projection. Both stages are idempotent: the WAL command tolerates
+%% an ambiguous earlier commit (active → straight to projection), and the
+%% projection function returns 0 for an already-projected member.
+-spec submit_member_admission(
+    binary(), {pos_integer(), pos_integer(), pos_integer(), pos_integer(), binary(), boolean()}
+) -> {ok, admitted} | {error, term()}.
+submit_member_admission(
+    Tenant, {Gid, Epoch, Uid, _Capacity, Token, NeedsWal} = _Intent
+) when is_binary(Tenant) ->
+    case needs_wal_status(Tenant, Gid, Epoch, Uid, NeedsWal) of
+        {ok, absent} ->
+            case
+                imboy_journal:set_group_member(
+                    Gid,
+                    Tenant,
+                    Epoch,
+                    Uid,
+                    #{version => 1, status => active, muted_until_ms => 0},
+                    timeout()
+                )
+            of
+                {ok, ok, _} -> project_member_admission(Gid, Epoch, Uid, Token);
+                {ok, {error, Reason}, _} -> {error, Reason};
+                _ -> {error, group_member_admission_unavailable}
+            end;
+        {ok, active} ->
+            project_member_admission(Gid, Epoch, Uid, Token);
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+needs_wal_status(_Tenant, _Gid, _Epoch, _Uid, false) ->
+    {ok, active};
+needs_wal_status(Tenant, Gid, Epoch, Uid, true) ->
+    case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+        {ok, {ok, absent}, _} -> {ok, absent};
+        {ok, {ok, active, _}, _} -> {ok, active};
+        {ok, {ok, revoked, _}, _} -> {error, group_member_requires_rejoin};
+        _ -> {error, group_member_admission_unavailable}
+    end.
+
+project_member_admission(Gid, Epoch, Uid, Token) ->
+    case
+        elib_pg:with_tx(
+            fun(Conn) -> project_member_admission_tx(Conn, Gid, Epoch, Uid, Token) end,
+            [{reraise, false}]
+        )
+    of
+        {ok, ok} -> {ok, admitted};
+        {rollback, {rollback, Reason}} -> projection_error(Reason);
+        {rollback, Reason} -> projection_error(Reason);
+        {error, _} = Error -> Error;
+        _ -> {error, group_member_admission_unavailable}
+    end.
+
+project_member_admission_tx(Conn, Gid, Epoch, Uid, Token) ->
+    MemberId = elib_tsid:generate(group_member),
+    Sql =
+        <<"SELECT public.fn_msg_journal_c2g_project_member_admission($1,$2,$3,$4,$5) AS projected">>,
+    case elib_pg:query(Conn, Sql, [Gid, Epoch, Uid, Token, MemberId]) of
+        {ok, [#{<<"projected">> := Projected}]} when Projected =:= 0; Projected =:= 1 ->
+            ok = refresh_admission_member_count(Conn, Gid),
+            ok = msg_journal_c2g_member_admission_repo:delete_tx(Conn, Gid, Epoch, Uid),
+            elib_pg:after_commit(Conn, {group_members, Gid}, fun() ->
+                _ = group_ds:join(Uid, Gid),
+                ok
+            end),
+            {ok, ok};
+        {ok, [#{<<"projected">> := null}]} ->
+            elib_pg:abort({rollback, group_member_admission_intent_changed});
+        {error, Reason} ->
+            elib_pg:abort({rollback, {group_member_admission_projection_failed, Reason}});
+        _ ->
+            elib_pg:abort({rollback, group_member_admission_projection_mismatch})
+    end.
+
+refresh_admission_member_count(Conn, Group) ->
+    Sql = <<"SELECT public.fn_msg_journal_c2g_refresh_member_count($1) AS updated">>,
+    case elib_pg:query(Conn, Sql, [Group]) of
+        {ok, [#{<<"updated">> := true}]} -> ok;
+        Other -> elib_pg:abort({rollback, {c2g_member_count_projection_failed, Other}})
+    end.
+
+projection_error(
+    {group_member_admission_projection_failed, #error{
+        code = <<"55000">>, message = <<"member admission capacity exceeded">>
+    }}
+) ->
+    {error, group_capacity_reached};
+projection_error(group_member_admission_intent_changed) ->
+    {error, group_member_admission_intent_changed};
+projection_error(_) ->
+    {error, group_member_admission_unavailable}.
+
+%% Recovery sweep: intents left over after a crash between staging and the
+%% WAL/projected outcome. Journal status decides the leg: absent → WAL then
+%% projection; active → projection only; revoked → the admission is dead
+%% (contract moved on), release the intent and log.
+recover_member_admissions(Tenant) when is_binary(Tenant) ->
+    Sql =
+        <<"SELECT a.group_id,a.cutover_epoch,a.user_id,a.token ",
+            "FROM public.msg_journal_c2g_member_admission_intent a ",
+            "WHERE NOT EXISTS (SELECT 1 FROM public.group_member gm ",
+            "WHERE gm.group_id=a.group_id AND gm.user_id=a.user_id) ",
+            "ORDER BY a.group_id,a.user_id LIMIT 16">>,
+    case elib_pg:query(Sql, []) of
+        {ok, Rows} ->
+            lists:foreach(
+                fun(Row) ->
+                    recover_member_admission(Tenant, Row)
+                end,
+                Rows
+            );
+        {error, Reason} ->
+            logger:debug("member admission recovery deferred reason=~p", [Reason])
+    end.
+
+recover_member_admission(Tenant, #{
+    <<"group_id">> := Gid, <<"cutover_epoch">> := Epoch, <<"user_id">> := Uid, <<"token">> := Token
+}) ->
+    case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+        {ok, {ok, absent}, _} ->
+            case
+                imboy_journal:set_group_member(
+                    Gid,
+                    Tenant,
+                    Epoch,
+                    Uid,
+                    #{version => 1, status => active, muted_until_ms => 0},
+                    timeout()
+                )
+            of
+                {ok, ok, _} ->
+                    project_member_admission(Gid, Epoch, Uid, Token);
+                {ok, {error, Reason}, _} ->
+                    logger:debug("member admission WAL deferred group=~p user=~p reason=~p", [
+                        Gid, Uid, Reason
+                    ]);
+                _ ->
+                    logger:debug("member admission WAL unavailable group=~p user=~p", [Gid, Uid])
+            end;
+        {ok, {ok, active, _}, _} ->
+            case project_member_admission(Gid, Epoch, Uid, Token) of
+                {ok, admitted} ->
+                    ok;
+                {error, Reason} ->
+                    logger:debug(
+                        "member admission projection deferred group=~p user=~p reason=~p", [
+                            Gid, Uid, Reason
+                        ]
+                    )
+            end;
+        {ok, {ok, revoked, _}, _} ->
+            release_dead_admission(Gid, Epoch, Uid);
+        _ ->
+            logger:debug("member admission recovery unavailable group=~p user=~p", [Gid, Uid])
+    end;
+recover_member_admission(_Tenant, _Row) ->
+    ok.
+
+release_dead_admission(Gid, Epoch, Uid) ->
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            msg_journal_c2g_member_admission_repo:delete_tx(Conn, Gid, Epoch, Uid)
+        end)
+    of
+        {ok, _} ->
+            logger:debug("member admission released group=~p user=~p (authority revoked)", [
+                Gid, Uid
+            ]);
+        _ ->
+            logger:debug("member admission release deferred group=~p user=~p", [Gid, Uid])
+    end.
+
+lease_tenant() ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 -> Tenant;
+        _ -> undefined
     end.
 
 timeout() ->
