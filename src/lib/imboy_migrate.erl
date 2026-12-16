@@ -7,6 +7,7 @@
 -export([migrate/1]).
 -export([migrate/2]).
 -export([migrate_or_defer/1]).
+-export([maybe_migrate/0]).
 -export([deferred_retry/0]).
 -export([deferred_status/0]).
 -export([deferred_reset/0]).
@@ -485,4 +486,29 @@ expand_project_dir(Path) ->
         _ ->
             % 没有 $PROJECT_DIR，直接返回
             Path
+    end.
+
+%% ===================================================================
+%% Boot 编排（imboy_app 拆出，2026-12-16）
+%% ===================================================================
+
+%% @doc 按启动配置决定是否自动迁移。
+%% 蓝绿部署必须关闭自动迁移，由部署脚本在切流后显式调用 db migrate；
+%% 默认 true 保留本地开发、首次安装及既有手工启动行为。
+-spec maybe_migrate() -> ok.
+maybe_migrate() ->
+    ok = deferred_reset(),
+    case config_ds:env(auto_migrate, true) of
+        true ->
+            %% migrate/1 失败以 raise（migration_failed/dirty）拒绝启动：半迁移
+            %% schema 继续服务会把故障推迟到更难排查的运行期。PG 此刻不可达由
+            %% migrate_or_defer 降级为后台延迟重试（W-1 停库冷启动）。
+            ok = migrate_or_defer(fun migrate/0);
+        false ->
+            logger:warning(
+                "[imboy_app] automatic migrations disabled; waiting for explicit db migrate"
+            ),
+            ok;
+        Other ->
+            erlang:error({invalid_config, auto_migrate, Other})
     end.

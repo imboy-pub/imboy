@@ -3,7 +3,7 @@
 
 -export([start/2]).
 -export([prep_stop/1, stop/1, accepting_requests/0, readiness/0]).
--export([maybe_migrate/0, start_journal/0]).
+-export([start_journal/0]).
 
 %% 导出供纯 HTTP 链套件复刻启动语义（enterprise_mobile_bootstrap_http_tests
 %% 等不起 imboy app 的 marker DB 套件需显式准备 RSA env）；幂等，纯 env/文件操作。
@@ -57,7 +57,7 @@ start(_Type, _Args) ->
     ok = imboy_secret_policy:ensure_alipay_keys(),
     %% PG30-V5 A4：rekey-txn 只读启动守卫，须先于 maybe_migrate（拒启时不先改动 schema）。
     ok = imboy_journal_rekey_guard:guard(),
-    ok = maybe_migrate(),
+    ok = imboy_migrate:maybe_migrate(),
     %% Journal is a normal OTP application; startup validates its persistent topology and data directory.
     ok = start_journal(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
@@ -302,27 +302,6 @@ limiter_ready() ->
         _ -> false
     catch
         _:_ -> false
-    end.
-
-%% @doc 按启动配置决定是否自动迁移。
-%% 蓝绿部署必须关闭自动迁移，由部署脚本在切流后显式调用 db migrate；
-%% 默认 true 保留本地开发、首次安装及既有手工启动行为。
--spec maybe_migrate() -> ok.
-maybe_migrate() ->
-    ok = imboy_migrate:deferred_reset(),
-    case config_ds:env(auto_migrate, true) of
-        true ->
-            %% migrate/1 失败以 raise（migration_failed/dirty）拒绝启动：半迁移
-            %% schema 继续服务会把故障推迟到更难排查的运行期。PG 此刻不可达由
-            %% imboy_migrate 降级为后台延迟重试（W-1 停库冷启动）。
-            ok = imboy_migrate:migrate_or_defer(fun imboy_migrate:migrate/0);
-        false ->
-            logger:warning(
-                "[imboy_app] automatic migrations disabled; waiting for explicit db migrate"
-            ),
-            ok;
-        Other ->
-            erlang:error({invalid_config, auto_migrate, Other})
     end.
 
 %% @doc 停止 application 回调

@@ -1582,7 +1582,7 @@ if [ -n "$OLD_TSID_DC_ID" ] && [ "$CURRENT_COLOR" != legacy ]; then
   [ "$OLD_TSID_DC_ID" -ne "$TSID_DC_ID" ] || [ "$OLD_TSID_NODE_ID" -ne "$TSID_NODE_ID" ] \
     || fail "候选 TSID 身份与活动实例相同，拒绝并行 writer"
 fi
-# 显式 opt-in：让新节点 boot migration（imboy_app:maybe_migrate/0 在 sup 树之前）
+# 显式 opt-in：让新节点 boot migration（imboy_migrate:maybe_migrate/0 在 sup 树之前）
 # 原子应用未登记迁移并写台账。仅用于明确批准的 additive 迁移，
 # 不涉及 TSID 游标/fence/bootstrap；切流后的 db migrate 按台账继续。
 if [ "${IMBOY_DEPLOY_START_AUTO_MIGRATE:-false}" = true ]; then

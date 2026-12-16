@@ -358,7 +358,7 @@ do_ensure_cache() ->
 %% 共享测试库会被并发会话/本套件的迁移churn测试（cs_pg_widget_tests
 %% a01_roundtrip 对共享库跑 erlang_migrate:down 20+ 步 DDL 再 up，见其
 %% 139-168 行）短暂置 dirty，churn 完成自动复清，窗口可达 60-120s；此间
-%% 所有 app boot 在 imboy_app 的 maybe_migrate() 处中止（早于 TSID/syn
+%% 所有 app boot 在 imboy_migrate:maybe_migrate() 处中止（早于 TSID/syn
 %% init，下游呈 TSID not_registered / syn badarg 误导形态——final5 全量
 %% 实证 342 次失败）。长预算 25×3s≈75s+启动耗时 < setup 120s 超时，
 %% 等 churn 自然让出；真·死 dirty（迁移被杀无人恢复）也只是更慢地失败

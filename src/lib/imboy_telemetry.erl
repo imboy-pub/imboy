@@ -8,7 +8,7 @@
 %%% 设计约束 / Design:
 %%%   1. 零侵入：IMBOY_UPTRACE_DSN 未配置时 init/0 直接返回，不启动任何
 %%%      otel 组件，未对接 Uptrace 的环境行为与此前完全一致。
-%%%   2. 不阻断启动：init 由 imboy_app:start/2 在 maybe_migrate 之后调用，
+%%%   2. 不阻断启动：init 由 imboy_app:start/2 在迁移（imboy_migrate:maybe_migrate）之后调用，
 %%%      内部异常全部捕获并记日志，遥测故障不影响 IM 主链路。
 %%%   3. 敏感值不落仓：DSN（含项目 token）只经 IMBOY_UPTRACE_DSN 环境变量
 %%%      注入（imboy_env:override_from_env/0），sys.config 不携带。

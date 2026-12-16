@@ -460,3 +460,59 @@ restore_migrate_env(undefined) ->
     application:unset_env(imboy, migrate_call_timeout_ms);
 restore_migrate_env({ok, Value}) ->
     application:set_env(imboy, migrate_call_timeout_ms, Value).
+
+%% 启动编排入口 maybe_migrate/0（自 imboy_app 迁入，2026-12-16）：auto_migrate
+%% 三态。经 config_ds 打桩而非 meck 本模块（passthrough 自调用不走 mock 的
+%% 项目已知坑）：disabled 时 epgsql.connect 零调用证明跳过迁移。
+maybe_migrate_gate_test_() ->
+    {timeout, 60, fun() -> pure_mock_fixture:run(fun maybe_migrate_gate_case/0) end}.
+
+maybe_migrate_gate_case() ->
+    ok = imboy_migrate:deferred_reset(),
+    Disabled =
+        {config_ds, [
+            {env, 1, fun(_) -> #{} end},
+            {env, 2, fun(_Attr, _Default) -> false end}
+        ]},
+    pure_mock_fixture:with_mocks(
+        [Disabled, {epgsql, [{connect, 1, {error, econnrefused}}]}],
+        fun() ->
+            ?assertEqual(ok, imboy_migrate:maybe_migrate()),
+            ?assertEqual(0, meck:num_calls(epgsql, connect, ['_']))
+        end
+    ),
+    Invalid =
+        {config_ds, [
+            {env, 1, fun(_) -> #{} end},
+            {env, 2, fun
+                (auto_migrate, _Default) -> enabled;
+                (_Attr, Default) -> Default
+            end}
+        ]},
+    pure_mock_fixture:with_mocks(
+        [Invalid],
+        fun() ->
+            ?assertError(
+                {invalid_config, auto_migrate, enabled}, imboy_migrate:maybe_migrate()
+            )
+        end
+    ),
+    EnabledPgDown =
+        {config_ds, [
+            {env, 1, fun
+                (super_account) -> #{host => "127.0.0.1", port => 1};
+                (_) -> #{}
+            end},
+            {env, 2, fun(_Attr, Default) -> Default end}
+        ]},
+    pure_mock_fixture:with_mocks(
+        [
+            EnabledPgDown,
+            {epgsql, [{connect, 1, {error, econnrefused}}]}
+        ],
+        fun() ->
+            ?assertEqual(ok, imboy_migrate:maybe_migrate()),
+            ?assertEqual(pending, imboy_migrate:deferred_status())
+        end
+    ),
+    ok = imboy_migrate:deferred_reset().

@@ -28,32 +28,6 @@ restore_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value).
 restore_env(App, Key, undefined) -> application:unset_env(App, Key);
 restore_env(App, Key, {ok, Value}) -> application:set_env(App, Key, Value).
 
-auto_migrate_gate_test_() ->
-    {foreach, fun setup/0, fun cleanup/1, [
-        fun enabled_runs_migration/0,
-        fun disabled_skips_migration/0,
-        fun invalid_config_fails_fast/0
-    ]}.
-
-enabled_runs_migration() ->
-    application:set_env(imboy, auto_migrate, true),
-    meck:expect(imboy_migrate, migrate, fun() -> ok end),
-    ?assertEqual(ok, imboy_app:maybe_migrate()),
-    ?assertEqual(1, meck:num_calls(imboy_migrate, migrate, [])).
-
-disabled_skips_migration() ->
-    application:set_env(imboy, auto_migrate, false),
-    meck:expect(imboy_migrate, migrate, fun() -> ok end),
-    ?assertEqual(ok, imboy_app:maybe_migrate()),
-    ?assertEqual(0, meck:num_calls(imboy_migrate, migrate, [])).
-
-invalid_config_fails_fast() ->
-    application:set_env(imboy, auto_migrate, enabled),
-    ?assertError(
-        {invalid_config, auto_migrate, enabled},
-        imboy_app:maybe_migrate()
-    ).
-
 journal_startup_config_test_() ->
     {foreach, fun journal_setup/0, fun cleanup/1, [
         fun journal_storage_engine_key_is_inert/0,
