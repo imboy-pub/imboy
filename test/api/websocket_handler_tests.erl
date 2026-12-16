@@ -194,12 +194,25 @@ online_register_failure_closes_with_1013_test() ->
     end.
 
 websocket_handle_ping_text_test_() ->
-    ?TEST_SIMPLE(fun() ->
-        {reply, {text, <<"pong">>}, #{}, hibernate} = websocket_handler:websocket_handle(
-            {text, <<"ping">>}, #{}
-        ),
-        ok
-    end).
+    State = #{current_uid => 123, did => <<"heartbeat-device">>},
+    Renewed = State#{fixture_renewed => true},
+    ?WITH_MECKS(
+        [
+            {msg_journal_ws_session, [
+                {'renew_heartbeat', 1, fun(Seen) ->
+                    ?assertEqual(State, Seen),
+                    {active, Renewed}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {reply, {text, <<"pong">>}, Renewed, hibernate},
+                websocket_handler:websocket_handle({text, <<"ping">>}, State)
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_ws_session, renew_heartbeat, 1))
+        end
+    ).
 
 websocket_handle_client_ack_success_test_() ->
     ?WITH_MECKS(
