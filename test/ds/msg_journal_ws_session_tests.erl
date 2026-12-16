@@ -308,3 +308,56 @@ heartbeat_and_attach_reanchor_cached_peers_only_when_pg_issuance_succeeds_test()
         meck:unload(msg_journal_auth_lease),
         restore_tenant(PreviousTenant)
     end.
+
+%% PG30 W-1：冷节点（缓存/peer 都无证明）+ PG 不可用的重连，凭 Journal(Ra) 已记录的
+%% active fence 受限重签 → 以「受限会话」准入（与缓存租约分支同形），不是全功能会话。
+%% 撤权 fence / 全新会话被 Ra 拒绝；温会话路径（attach/1、heartbeat(active, _)）
+%% 不走降级，保持上面两条既有契约。
+cold_node_reconnect_degrades_to_restricted_session_from_ra_fences_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
+    Modules = [imboy_cache, imboy_cluster, msg_journal_auth_lease, imboy_journal],
+    lists:foreach(fun(Module) -> meck:new(Module, [non_strict]) end, Modules),
+    try
+        Identity = #{
+            current_uid => 123,
+            auth_did => <<"did">>,
+            journal_session_id => binary:copy(<<"s">>, 64)
+        },
+        Proof = #{expires_at_ms => erlang:system_time(millisecond) + 15000},
+        meck:expect(imboy_cache, get, 1, undefined),
+        meck:expect(imboy_cache, set, fun(_, _, _) -> ok end),
+        meck:expect(imboy_cluster, get_cluster_nodes_from_config, fun() -> [] end),
+        meck:expect(msg_journal_auth_lease, issue, 4, {error, lease_storage_unavailable}),
+        meck:expect(msg_journal_auth_lease, issue_restricted_offline, 3, {ok, degraded_lease}),
+        meck:expect(msg_journal_auth_lease, verify, 3, {ok, Proof}),
+        meck:expect(imboy_journal, check_session_lease, 2, {ok, ok, member}),
+        Restricted = Identity#{journal_session_lease => degraded_lease, journal_restricted => true},
+        Degraded = fun() ->
+            meck:num_calls(msg_journal_auth_lease, issue_restricted_offline, '_')
+        end,
+        ?assertEqual({ok, Restricted}, msg_journal_ws_session:reconnect_http(Identity)),
+        ?assertEqual(1, Degraded()),
+        ?assertEqual({ok, Restricted}, msg_journal_ws_session:reconnect(Identity)),
+        %% 受限会话的 attach 只做 Ra 复核，不再向 PG 重签，也不降级重签
+        ?assertEqual({ok, Restricted}, msg_journal_ws_session:attach(Restricted)),
+        ?assertEqual(2, Degraded()),
+        %% HTTP 面复用同一降级租约（经 reconnect_http，去掉受限标记）
+        ?assertEqual(
+            {ok, maps:remove(journal_restricted, Restricted)},
+            msg_journal_ws_session:authorize_http(Identity)
+        ),
+        %% 无 fence（全新会话）或撤权 fence：Ra 不给版本 → 拒绝（fail-closed）
+        meck:expect(msg_journal_auth_lease, issue_restricted_offline, 3, {error, denied}),
+        ?assertEqual({error, unavailable}, msg_journal_ws_session:reconnect_http(Identity)),
+        %% Ra 复核判撤权：revoked
+        meck:expect(msg_journal_auth_lease, issue_restricted_offline, 3, {ok, revoked_fence_lease}),
+        meck:expect(
+            imboy_journal, check_session_lease, 2, {ok, {error, lease_fence_mismatch}, member}
+        ),
+        ?assertEqual({error, revoked}, msg_journal_ws_session:reconnect_http(Identity)),
+        ?assertEqual({error, unavailable}, msg_journal_ws_session:reconnect(Identity))
+    after
+        lists:foreach(fun meck:unload/1, Modules),
+        restore_tenant(PreviousTenant)
+    end.

@@ -19,6 +19,7 @@
 
 -ifdef(TEST).
 -export([start_clear/2, start_tls/2, start_runtime/2, validate_journal_runtime_config/0]).
+-export([guard_journal_rekey_txn/0, journal_rekey_hits/2]).
 -endif.
 
 % -include("log.hrl").
@@ -63,6 +64,11 @@ start(_Type, _Args) ->
     ok = imboy_secret_policy:ensure_dev_defaults(),
     ok = ensure_rsa_keys(),
     ok = ensure_alipay_keys(),
+    %% IMBOY-PG30-V5（A4，与 A2 重签工具落盘契约一致）：Journal 打开前的只读守卫——
+    %% 数据目录下 rekey-txn/ 存在未完成/损坏的重签事务时拒绝启动，防止节点带着
+    %% 半迁移身份打开 Journal。只读，不创建、不写、不清理任何文件。放在 maybe_migrate
+    %% 之前：拒绝启动时不先改动数据库 schema。
+    ok = guard_journal_rekey_txn(),
     ok = maybe_migrate(),
     %% Journal is a normal OTP application; startup validates its persistent topology and data directory.
     ok = start_journal(),
@@ -133,6 +139,107 @@ validate_journal_runtime_config() ->
         absolute -> ok;
         _ -> erlang:error({invalid_config, journal_data_dir_must_be_absolute, DataDir})
     end.
+
+%% ===================================================================
+%% IMBOY-PG30-V5（A4）：Journal 打开前的 rekey-txn 只读启动守卫
+%% ===================================================================
+
+%% @doc <journal_data_dir>/rekey-txn/ 的只读启动守卫（与 A2 的重签工具
+%% scripts/release/journal_node_rekey.escript 及 imboy-journal/tools 副本对
+%% 「未完成事务」的结构性判定同义，三处实现必须一致）：
+%%   * 目录不存在 → 无事务（含「Journal 尚未初始化」的正常首启路径）；
+%%   * 存在任何不可解析 / 非 map / `state` ≠ `complete` 的 *.json → 未完成或损坏；
+%%   * 存在任何 `*.backup` 条目 → 未完成；
+%%   * 存在 `lock` → 未完成（不论持有者）。
+%% 命中即拒绝启动并打出目录、命中文件与处置提示；目录不可读等异常按
+%% fail-closed 处理。守卫只读：不创建、不写、不清理任何文件。
+-spec guard_journal_rekey_txn() -> ok.
+guard_journal_rekey_txn() ->
+    %% 先加载 imboy_journal：OTP 只在应用加载时把 sys.config 的 env 应用到
+    %% application:get_env；未加载就读 env 会拿到缺省相对路径，守卫会检查错目录。
+    ok = ensure_journal_loaded_for_guard(),
+    DataDir = application:get_env(imboy_journal, data_dir, "data/imboy_journal"),
+    TxnDir = filename:join(DataDir, "rekey-txn"),
+    case file:list_dir(TxnDir) of
+        {error, enoent} ->
+            %% 无事务目录：Journal 未初始化或没有进行中的重签——正常路径。
+            ok;
+        {error, ListReason} ->
+            refuse_journal_rekey_txn(
+                TxnDir,
+                DataDir,
+                {txn_dir_unreadable, ListReason},
+                "cannot prove the absence of an unfinished journal rekey transaction"
+            ),
+            erlang:error({journal_rekey_txn_guard, {txn_dir_unreadable, TxnDir, ListReason}});
+        {ok, Entries} ->
+            case journal_rekey_hits(TxnDir, Entries) of
+                [] ->
+                    ok;
+                Hits ->
+                    refuse_journal_rekey_txn(
+                        TxnDir,
+                        DataDir,
+                        {unfinished_txn, Hits},
+                        "opening the Journal with an unfinished rekey could fork or "
+                        "corrupt the transaction"
+                    ),
+                    erlang:error({journal_rekey_txn_guard, {unfinished_txn, TxnDir, Hits}})
+            end
+    end.
+
+%% 纯判定：条目列表 → 未完成事务命中清单（导出供测试直调；重签工具同义实现）。
+journal_rekey_hits(TxnDir, Entries) ->
+    LockHits = [{lock_found, E} || E <- Entries, is_lock_entry(E)],
+    BackupHits = [{backup_found, E} || E <- Entries, is_backup_entry(E)],
+    LockHits ++ BackupHits ++
+        lists:filtermap(fun(E) -> maybe_incomplete_txn_json(TxnDir, E) end, Entries).
+
+is_lock_entry(E) -> E =:= "lock".
+is_backup_entry(E) -> lists:suffix(".backup", E).
+
+maybe_incomplete_txn_json(TxnDir, E) ->
+    case lists:suffix(".json", E) of
+        false ->
+            false;
+        true ->
+            case txn_json_verdict(TxnDir, E) of
+                none -> false;
+                Hit -> {true, Hit}
+            end
+    end.
+
+txn_json_verdict(TxnDir, E) ->
+    case file:read_file(filename:join(TxnDir, E)) of
+        {ok, Bin} ->
+            try json:decode(Bin) of
+                #{<<"state">> := <<"complete">>} -> none;
+                #{<<"state">> := OtherState} -> {txn_state, E, OtherState};
+                Map when is_map(Map) -> {txn_missing_state, E};
+                _NotMap -> {txn_not_map, E}
+            catch
+                _Class:_Reason -> {txn_unparseable, E}
+            end;
+        {error, Reason} ->
+            {txn_unreadable, E, Reason}
+    end.
+
+ensure_journal_loaded_for_guard() ->
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok;
+        %% 加载失败由随后的 start_journal/0 报 journal_load_failed；守卫只负责
+        %% 在能读到的配置上做 fail-closed 检查，不掩盖真实加载错误。
+        {error, _} -> ok
+    end.
+
+refuse_journal_rekey_txn(TxnDir, DataDir, Detail, Why) ->
+    logger:error(
+        "[imboy] journal rekey guard refused startup: ~tp in ~ts (~ts). "
+        "Resume or inspect the transaction with: "
+        "escript scripts/release/journal_node_rekey.escript resume ~ts",
+        [Detail, TxnDir, Why, DataDir]
+    ).
 
 %% Match the pinned Journal's three-member topology before starting the Ra app.
 validate_journal_members() ->
@@ -282,7 +389,8 @@ readiness() ->
             Available = lists:all(fun(Name) -> is_pid(whereis(Name)) end, Required),
             case
                 Available andalso imboy_cache_sync:status() =:= ready andalso limiter_ready() andalso
-                    group_event_subscription:ready() andalso journal_ready()
+                    group_event_subscription:ready() andalso journal_ready() andalso
+                    imboy_migrate:deferred_status() =:= done
             of
                 true -> ready;
                 false -> degraded
@@ -323,11 +431,26 @@ maybe_activate_limiter() ->
 %% 默认 true 保留本地开发、首次安装及既有手工启动行为。
 -spec maybe_migrate() -> ok.
 maybe_migrate() ->
+    ok = imboy_migrate:deferred_reset(),
     case config_ds:env(auto_migrate, true) of
         true ->
             %% migrate/1 失败以 raise（migration_failed/dirty）拒绝启动：半迁移
             %% schema 继续服务会把故障推迟到更难排查的运行期。
-            ok = imboy_migrate:migrate();
+            try imboy_migrate:migrate() of
+                ok -> ok
+            catch
+                error:{migration_pg_unavailable, PgReason} ->
+                    %% PG30 W-1（停库冷启动验收）：PG 不可达 ≠ schema 故障——
+                    %% 停库窗内节点必须能起 listener/Journal 会话面，迁移降级为
+                    %% 后台延迟重试，PG 恢复后自动补齐；其余迁移失败仍拒绝启动。
+                    logger:warning(
+                        "[imboy_app] PG unavailable at boot (~p); deferring migration "
+                        "to background retry (W-1 cold start)",
+                        [PgReason]
+                    ),
+                    _ = imboy_migrate:deferred_retry(),
+                    ok
+            end;
         false ->
             logger:warning(
                 "[imboy_app] automatic migrations disabled; waiting for explicit db migrate"

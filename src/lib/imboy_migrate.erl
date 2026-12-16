@@ -6,11 +6,27 @@
 -export([migrate/0]).
 -export([migrate/1]).
 -export([migrate/2]).
+-export([deferred_retry/0]).
+-export([deferred_status/0]).
+-export([deferred_reset/0]).
 -export([migrate_to_msg_v2/0]).
 -export([set_max_id_seq/0]).
 -export([migrate_msg_payload_plaintext/0]).
 
 -export([get_scripts_path/0]).
+
+-ifdef(TEST).
+%% 延迟重试判定为纯函数，PG 探测只做 TCP connect，EUnit 直测（见 imboy_migrate_tests）。
+-export([retry_outcome/1, pg_listening/0]).
+-endif.
+
+%% W-1 延迟迁移 worker 的重试间隔与「仍在等待」日志节律（每 20 次 ≈ 5 分钟一条）。
+-define(DEFERRED_RETRY_MS, 15000).
+-define(DEFERRED_RETRY_LOG_EVERY, 20).
+-define(PG_PROBE_TIMEOUT_MS, 2000).
+%% 延迟迁移状态（imboy_app:readiness/0 据此在补齐完成前保持 degraded）：
+%% done | pending | failed；默认 done（非延迟启动路径）。
+-define(DEFERRED_STATUS_KEY, {?MODULE, deferred_status}).
 
 -ifdef(EUNIT).
 -include_lib("eunit/include/eunit.hrl").
@@ -85,12 +101,221 @@ migrate() ->
 %% 不传路径时同 migrate/0（读 scripts_path 配置，即 release 内 priv/migrations）。
 -spec migrate(file:filename_all()) -> ok.
 migrate(Path) ->
+    %% epgsql:connect/1 把连接进程 link 到调用方，而连接失败时该进程以非 normal 原因
+    %% 退出：不 trap_exit 的调用方（延迟 worker、rpc 执行进程）会被这条 link 直接
+    %% 杀死，分类结果根本传不回去——延迟迁移 worker 因此在第一次重试就静默死亡
+    %% （boot 路径只是因为 application master 自带 trap_exit 才侥幸存活）。故
+    %% 「连接 + 迁移」整体在独立进程里执行，调用方只 monitor 不 link，异常原样重抛。
+    Caller = self(),
+    Ref = erlang:make_ref(),
+    Helper = spawn(fun() -> migrate_isolated(Caller, Ref, Path) end),
+    Monitor = erlang:monitor(process, Helper),
+    receive
+        {Ref, Result} ->
+            erlang:demonitor(Monitor, [flush]),
+            case Result of
+                ok -> ok;
+                {crash, Class, Reason, Stack} -> erlang:raise(Class, Reason, Stack)
+            end;
+        {'DOWN', Monitor, process, Helper, Reason} ->
+            erlang:error({migration_worker_died, Reason})
+    end.
+
+migrate_isolated(Caller, Ref, Path) ->
+    process_flag(trap_exit, true),
+    Result =
+        try
+            migrate_connected(Path)
+        catch
+            Class:Reason:Stack -> {crash, Class, Reason, Stack}
+        end,
+    Caller ! {Ref, Result}.
+
+migrate_connected(Path) ->
     Conf = config_ds:env(super_account),
-    {ok, Conn} = epgsql:connect(Conf),
+    %% PG 不可达与 schema/配置故障必须可区分：PG 不可达 raise migration_pg_unavailable，
+    %% 由调用方（imboy_app W-1 停库冷启动）选择降级；凭据/库名/权限等配置故障 raise
+    %% migration_connect_failed 拒绝启动；schema 类故障仍走 migration_failed/dirty。
+    case epgsql:connect(Conf) of
+        {ok, Conn} ->
+            try
+                migrate(Conn, Path)
+            catch
+                Class:Reason:Stack ->
+                    %% 连上后迁移中途断连（PG 抖动/重启）与连接失败同类：连接已死即按
+                    %% PG 不可达处理，让延迟 worker 继续重试；连接仍存活才是真实
+                    %% schema/lineage 故障，原样 raise（拒绝启动 / 停止重试）。
+                    case connection_alive(Conn) of
+                        true -> erlang:raise(Class, Reason, Stack);
+                        false -> erlang:error({migration_pg_unavailable, {connection_lost, Reason}})
+                    end
+            after
+                epgsql:close(Conn)
+            end;
+        {error, ConnectReason} ->
+            connect_error(ConnectReason)
+    end.
+
+%% 连接失败分类：只有「PG 此刻不可达」才允许 W-1 降级为延迟迁移。凭据/库名/权限类
+%% 故障是配置错误，必须保持 fail-fast 拒启——否则节点会带着未迁移 schema 静默服务。
+connect_error(Reason) ->
+    case pg_unreachable(Reason) of
+        true -> erlang:error({migration_pg_unavailable, Reason});
+        false -> erlang:error({migration_connect_failed, Reason})
+    end.
+
+%% 网络层原因白名单，加服务器 ErrorResponse 中瞬时 SQLSTATE 类。ErrorResponse 即
+%% epgsql 的 #error{} 记录（按位置匹配：{error, Severity, Code, Codename, Msg, Extra}）：
+%% 08 连接异常 / 53 资源不足（含 53300 连接数打满）/ 57 管理员干预（57P01/57P02/
+%% 57P03——PG 崩溃或重启后仍在恢复期即此形态）。认证 28*、库不存在 3D000、权限
+%% 42501 等不在列 → 配置故障。
+%% 用 lists:member 判定而非逐原子子句：epgsql:connect/1 的规格把错误类型写窄成
+%% 认证类，网络层原因（econnrefused 等）运行时确实返回（W3/T7 实证），逐原子
+%% 模式会被 dialyzer 误判为 can never match。
+pg_unreachable(Reason) ->
+    lists:member(Reason, [
+        econnrefused,
+        econnreset,
+        econnaborted,
+        enetunreach,
+        ehostunreach,
+        ehostdown,
+        enetdown,
+        enotconn,
+        epipe,
+        closed,
+        timeout,
+        nxdomain,
+        eaddrnotavail,
+        enoent
+    ]) orelse
+        transient_sqlstate(Reason).
+
+transient_sqlstate({error, _, <<Class:2/binary, _/binary>>, _, _, _}) ->
+    Class =:= <<"08">> orelse Class =:= <<"53">> orelse Class =:= <<"57">>;
+transient_sqlstate(_) ->
+    false.
+
+%% 迁移失败后连接是否仍可用：进程已死或探针查询非 {ok,_,_} 均视为断连。
+connection_alive(Conn) ->
+    (not is_pid(Conn) orelse is_process_alive(Conn)) andalso
+        try epgsql:squery(Conn, <<"SELECT 1">>) of
+            {ok, _, _} -> true;
+            _ -> false
+        catch
+            _:_ -> false
+        end.
+
+%% @doc 当前延迟迁移状态（done | pending | failed）。readiness/0 只在 done 时报告
+%% ready：PG 恢复后、补齐完成前节点保持 degraded；永久失败后同样保持 degraded（有
+%% error 日志），不会以未迁移 schema 对外宣称 ready。
+-spec deferred_status() -> done | pending | failed.
+deferred_status() ->
+    persistent_term:get(?DEFERRED_STATUS_KEY, done).
+
+%% @doc 新一轮启动开始时清掉上一轮遗留的延迟状态（默认 done）。
+-spec deferred_reset() -> ok.
+deferred_reset() ->
+    persistent_term:erase(?DEFERRED_STATUS_KEY),
+    ok.
+
+%% @doc PG30 W-1 停库冷启动：boot 时 PG 不可达的延迟迁移 worker。
+%% 每 15s 重试一次直到成功；只有「PG 不可达 / 迁移锁被占」继续重试，其余任何失败
+%% （schema 故障、凭据错误、未预期的 exit/throw）都停止重试并留 error 日志——worker
+%% 永不静默退出。worker 监视启动它的进程（application master）：应用停止或重启时
+%% 自动退出，不会变成孤儿或被重启后重复拉起。
+-spec deferred_retry() -> pid().
+deferred_retry() ->
+    persistent_term:put(?DEFERRED_STATUS_KEY, pending),
+    Parent = self(),
+    spawn(fun() ->
+        Ref = erlang:monitor(process, Parent),
+        deferred_retry_loop(fun migrate/0, 1, Ref)
+    end).
+
+%% 等待下一轮，同时响应父进程（application master）退出。
+wait_next_retry(Ref) ->
+    receive
+        {'DOWN', Ref, process, _, _} -> parent_down
+    after ?DEFERRED_RETRY_MS -> ok
+    end.
+
+deferred_retry_loop(Attempt, N, Ref) ->
+    case wait_next_retry(Ref) of
+        parent_down ->
+            ok;
+        ok ->
+            case pg_listening() of
+                false ->
+                    %% PG 端口未监听：直接续等，不拉起 epgsql 连接进程（每次连接失败都会
+                    %% 让 epgsql 的连接进程异常退出并刷出一份 SASL 崩溃报告，30 分钟停库窗
+                    %% 内每 15s 一轮会淹没日志）。
+                    maybe_log_still_waiting(N),
+                    deferred_retry_loop(Attempt, N + 1, Ref);
+                true ->
+                    case retry_outcome(Attempt) of
+                        done ->
+                            persistent_term:put(?DEFERRED_STATUS_KEY, done),
+                            ?LOG_INFO(
+                                "[imboy_migrate] deferred migration succeeded after PG recovery"
+                            ),
+                            ok;
+                        retry ->
+                            maybe_log_still_waiting(N),
+                            deferred_retry_loop(Attempt, N + 1, Ref);
+                        {permanent, Class, Reason} ->
+                            persistent_term:put(?DEFERRED_STATUS_KEY, failed),
+                            ?LOG_ERROR(
+                                "[imboy_migrate] deferred migration failed permanently (~p:~p); "
+                                "stop retrying, node stays degraded until fixed and restarted",
+                                [Class, Reason]
+                            )
+                    end
+            end
+    end.
+
+%% 静默探测 super_account 的 PG 端口是否可连（只做 TCP connect，立即关闭）：只用于
+%% 延迟 worker 决定「值不值得发起真正的迁移连接」。host/port 缺失或探测本身异常时
+%% 返回 true——无从探测就按可达处理，交给真实连接去分类，绝不因探测误判而永不等。
+-spec pg_listening() -> boolean().
+pg_listening() ->
     try
-        migrate(Conn, Path)
-    after
-        epgsql:close(Conn)
+        case config_ds:env(super_account) of
+            #{host := Host0, port := Port} when is_integer(Port) ->
+                Host =
+                    case Host0 of
+                        H when is_binary(H) -> binary_to_list(H);
+                        H when is_list(H) -> H
+                    end,
+                case gen_tcp:connect(Host, Port, [], ?PG_PROBE_TIMEOUT_MS) of
+                    {ok, Socket} ->
+                        gen_tcp:close(Socket),
+                        true;
+                    _ ->
+                        false
+                end;
+            _ ->
+                true
+        end
+    catch
+        _:_ -> true
+    end.
+
+maybe_log_still_waiting(N) when N rem ?DEFERRED_RETRY_LOG_EVERY =:= 0 ->
+    ?LOG_WARNING("[imboy_migrate] PG still unavailable; deferred migration retry #~p", [N]);
+maybe_log_still_waiting(_) ->
+    ok.
+
+%% 延迟重试判定（纯函数）：ok=完成；PG 不可达与迁移锁超时（他人正在迁移，如运维
+%% 手工 db migrate）可重试；其余 Class:Reason 一律永久失败。
+-spec retry_outcome(fun(() -> ok)) -> done | retry | {permanent, atom(), term()}.
+retry_outcome(Attempt) ->
+    try Attempt() of
+        ok -> done
+    catch
+        error:{migration_pg_unavailable, _} -> retry;
+        error:{migration_failed, lock_timeout} -> retry;
+        Class:Reason -> {permanent, Class, Reason}
     end.
 
 -spec migrate(epgsql:connection(), file:filename_all()) -> ok.

@@ -4,7 +4,7 @@ Internal session, Web C2C receipt and ordinary human C2C-text authorization leas
 Verify authenticates a proof. The consumer must perform its ordered Journal
 check (or append) before acting. Issuance never registers or revives a fence.
 """.
--export([issue/4, issue/5, issue_heartbeat/3, verify/3, ra_proof/2]).
+-export([issue/4, issue/5, issue_heartbeat/3, issue_restricted_offline/3, verify/3, ra_proof/2]).
 -on_load(init/0).
 
 -ifdef(TEST).
@@ -116,6 +116,78 @@ issue_with_read_budget(State, Purpose, WantedVersions, Ttl, Timeout, ReadBudget)
     end;
 issue_with_read_budget(_, _, _, _, _, _) ->
     {error, invalid_request}.
+
+%% PG30 W-1 停库冷重连（IMBOY-PG30-RELEASE-REKEY-20261215）：PG 不可读时无法
+%% 走 read_authorization 事实门，但「Ra fence 已为该会话记录 active 版本」本身
+%% 就是该会话曾在 PG 校验通过并签发过租约的机器状态证明。此时凭
+%% current_lease_versions 的当前 fence 版本重签受限会话租约：
+%% - 任一 fence 为 {V, revoked} 或缺失（含全新会话）→ read_versions 返回
+%%   lease_fence_mismatch → {error, denied}（fail-closed，撤权永不复活）；
+%% - c2c 发送面不受此租约影响：c2c_send 租约需要 PG 事实（subject/relation
+%%   fence），停库期不可签发，冷会话发送保持拒绝。
+%% 目的按 surface 取：native 会话 → ordinary_session；web_human 会话 → web_c2c_receive
+%% （两类会话共用 session fences，binding 取各自的 purpose_binding；web 冷重连在
+%% auth_ds web_reconnect 路径也调用 reconnect_http → 本函数，不能再用 ordinary_session
+%% 造成 invalid_session）。policy 对两者均为 undefined（会话租约不带策略字段）。
+-spec issue_restricted_offline(map(), pos_integer(), pos_integer()) ->
+    {ok, lease()} | {error, term()}.
+issue_restricted_offline(State, Ttl, Timeout) when
+    is_integer(Ttl),
+    Ttl > 0,
+    Ttl =< ?MAX_GRANT_SECONDS,
+    is_integer(Timeout),
+    Timeout > 0
+->
+    try
+        Mono = erlang:monotonic_time(millisecond),
+        Deadline = Mono + Timeout,
+        Wall = erlang:system_time(millisecond),
+        Purpose = restricted_offline_purpose(State),
+        {Scope, Ep, TkExp, _Peer} = identity(State, Purpose),
+        Key = signing_key(),
+        case imboy_journal:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
+            %% wal_owner_command 形态：{ok, MachineReply, Leader}
+            {ok, {ok, Versions}, _Leader} when is_map(Versions), map_size(Versions) > 0 ->
+                validate_versions(Scope, Versions),
+                Iat = Wall,
+                Exp = min(Iat + Ttl * 1000, TkExp * 1000),
+                Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
+                Claims = #{
+                    proof => Proof,
+                    binding => purpose_binding(Purpose, State),
+                    policy => undefined,
+                    session_epoch => Ep,
+                    access_expires_at => TkExp,
+                    boot => persistent_term:get({?MODULE, boot}),
+                    until_mono => Mono + Exp - Wall
+                },
+                ok = check_time(Claims),
+                Remaining = Deadline - erlang:monotonic_time(millisecond),
+                require(Remaining > 0, unavailable),
+                ok = active(ra_proof(Proof, Wall), Remaining),
+                require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
+                ok = check_time(Claims),
+                {ok, {Claims, signature(Claims, Key)}};
+            {ok, {error, lease_fence_mismatch}, _Leader} ->
+                %% 撤权 fence 或全新会话：一律拒绝（fail-closed）。
+                {error, denied};
+            {ok, {error, unavailable}, _Leader} ->
+                {error, lease_storage_unavailable};
+            {ok, {error, Reason}, _Leader} ->
+                {error, Reason};
+            _Other ->
+                %% wal-owner/transport 层失败（选举、超时等）：停库语义不可得。
+                {error, lease_storage_unavailable}
+        end
+    catch
+        error:{deny, Why} -> {error, Why};
+        _:_ -> {error, unavailable}
+    end;
+issue_restricted_offline(_, _, _) ->
+    {error, invalid_request}.
+
+restricted_offline_purpose(#{surface := web_human}) -> web_c2c_receive;
+restricted_offline_purpose(_) -> ordinary_session.
 
 read_authorization(web_c2c_receive, #{device_session_id := Row}, Uid, Did, Ep, 0, Deadline) ->
     msg_journal_lease_repo:read_web_session(Uid, Did, Ep, Row, Deadline);

@@ -8,6 +8,8 @@ Journal notifications. A heartbeat does not grant permission to send a message.
 A send renews an expired lease only from PG-backed facts, as a heartbeat does.
 A successful attach or heartbeat also re-anchors cached per-peer C2C leases
 from the same PG-backed facts so they span a 30 min outage.
+A cold node admits a reconnecting session restricted by re-issuing its handle
+from the Journal's own active fences; a revoked or unknown fence is refused.
 """.
 -define(C2C_REANCHOR_BUDGET_MS, 1000).
 -export([
@@ -137,12 +139,47 @@ reconnect(Identity) ->
 reconnect_http(Identity) ->
     case reconnect_lease(Identity) of
         {ok, State} ->
-            case check_lease_authority(State) of
-                {active, Verified} -> {ok, Verified};
-                Reason -> {error, Reason}
-            end;
-        {error, unavailable} = Error ->
-            Error
+            restricted_or_error(State);
+        {error, unavailable} ->
+            %% W-1 冷节点（PG30 验收）：缓存与 peer 都没有证明 → 先按常规向 PG 重签发；
+            %% PG 事实门不可用时凭 Journal（Ra）已为该会话记录的 active fence 受限重签
+            %% ——那正是它曾在 PG 校验通过并签发过的机器状态证明。撤权 fence 或全新
+            %% 会话（无 fence）被 Ra 拒绝，fail-closed 不变；温会话心跳不在此列
+            %% （PG 失败只进受限态，见 heartbeat/2）。
+            %% 不经 issue_http_lease：那会在 Journal 也宕机时与 reconnect_http
+            %% 互相递归（issue_http_lease 对 lease_storage_unavailable 又调回
+            %% reconnect_http）。
+            case attach_session(Identity) of
+                {ok, State} ->
+                    confirm_http_lease(State);
+                {error, lease_storage_unavailable} ->
+                    case issue_restricted_offline(Identity) of
+                        {ok, State} -> restricted_or_error(State);
+                        _ -> {error, unavailable}
+                    end;
+                _ ->
+                    {error, unavailable}
+            end
+        %% reconnect_lease/1 的成功类型只有 {ok, _} | {error, unavailable}，不保留
+        %% 不可达的 {error, _} 兜底子句（dialyzer can-never-match，同
+        %% imboy_app:stop_listener/1 先例）：出现新错误形态时应显式扩其返回类型。
+    end.
+
+%% 受限会话 = 租约仍有效且 Ra 多数派确认 fence active；Ra 判撤权即 revoked。
+restricted_or_error(State) ->
+    case check_lease_authority(State) of
+        {active, Verified} -> {ok, Verified};
+        Reason -> {error, Reason}
+    end.
+
+issue_restricted_offline(State) ->
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
+    case msg_journal_auth_lease:issue_restricted_offline(State, Ttl, timeout()) of
+        {ok, Lease} ->
+            remember_http_lease(State, Lease),
+            {ok, State#{journal_session_lease => Lease}};
+        _ ->
+            {error, unavailable}
     end.
 
 reconnect_lease(#{journal_session_id := Sid} = Identity) ->
