@@ -15,7 +15,8 @@ department_admin_pg_test_() ->
                 ?_test(source_requires_same_organization_binding(State)),
                 ?_test(departure_clears_appointment(State)),
                 {timeout, 60, ?_test(previous_head_roundtrip())},
-                ?_test(scoped_department_admin_reads(State))
+                ?_test(scoped_department_admin_reads(State)),
+                ?_test(directory_role_does_not_grant_resource_access(State))
             ]
         end}}.
 
@@ -186,6 +187,49 @@ seed_legacy_local_appointment(Conn) ->
             " VALUES(374002,374003,374001,true)"
         >>
     ).
+
+directory_role_does_not_grant_resource_access(#{conn := Conn, port := Port} = State) ->
+    {Org, Owner, Dept, Uid} = member_fixture(State, <<"resource-authorization">>, alice),
+    Workspace = integer_to_binary(?SUPPORT:fixture(ws_a1, State)),
+    Group = integer_to_binary(?SUPPORT:fixture(grp_human, State)),
+    Channel = integer_to_binary(?SUPPORT:fixture(chn_a1, State)),
+    Paths = [
+        <<"/api/v1/workspaces/", Workspace/binary, "/members">>,
+        <<"/api/v1/group/detail?gid=", Group/binary>>,
+        <<"/api/v1/channel/", Channel/binary, "/messages">>
+    ],
+    Device = <<"department-auth-test-device">>,
+    Version = <<"dept-auth">>,
+    Platform = <<"synthetic">>,
+    Package = <<"test.dept">>,
+    SignKey = <<"synthetic-department-auth-test-key">>,
+    ok = app_version_ds:set_sign_key(Platform, Version, Package, SignKey),
+    Signature = elib_hasher:hmac_sha256(
+        <<Device/binary, "|", Version/binary, "|", Platform/binary, "|", Package/binary>>,
+        SignKey
+    ),
+    Headers = maps:merge(?SUPPORT:auth(token_ds:encrypt_token(Uid)), #{
+        <<"cos">> => Platform,
+        <<"vsn">> => Version,
+        <<"pkg">> => Package,
+        <<"did">> => Device,
+        <<"method">> => <<"sha256">>,
+        <<"sign">> => Signature
+    }),
+    CheckNoAccess = fun() ->
+        lists:foreach(
+            fun(Path) ->
+                Response = ?SUPPORT:http(Port, <<"GET">>, Path, undefined, Headers),
+                Body = jsone:decode(maps:get(body, Response)),
+                ?assertMatch({Path, 403}, {Path, maps:get(<<"code">>, Body)})
+            end,
+            Paths
+        )
+    end,
+    CheckNoAccess(),
+    ?assertMatch({ok, #{is_admin := true}}, set_local(Org, Dept, Uid, Owner, true)),
+    ?assertMatch(#{<<"is_admin">> := true}, appointment(Conn, Dept, Uid)),
+    CheckNoAccess().
 
 member_fixture(#{conn := Conn} = State, Name, User) ->
     Org = ?SUPPORT:fixture(org_a, State),
