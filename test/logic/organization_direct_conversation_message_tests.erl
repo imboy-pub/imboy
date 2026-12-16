@@ -65,6 +65,39 @@ encrypted_deployment_accepts_e2ee_envelope_test() ->
         )
     end).
 
+encrypted_attachments_are_admitted_without_an_outer_payload_test() ->
+    lists:foreach(
+        fun(Type) ->
+            with_mocks(fun() ->
+                Data = attachment_data(Type),
+                ?assertEqual(
+                    ok, ?LOGIC:send(<<"org-attachment">>, ?SENDER, <<"202">>, ?PEER, Data)
+                ),
+                Context = get(captured_context),
+                ?assertEqual(Type, maps:get(msg_type, Context)),
+                ?assertEqual(<<>>, maps:get(payload_json, Context)),
+                ?assertEqual(?CONV, maps:get(conversation_id, Context))
+            end)
+        end,
+        [<<"file">>, <<"image">>]
+    ).
+
+attachments_with_visible_payload_are_rejected_test() ->
+    with_mocks(fun() ->
+        Data = (attachment_data(<<"file">>))#{<<"payload">> => <<"plain">>},
+        {reply, Reply} = ?LOGIC:send(<<"org-attachment">>, ?SENDER, <<"202">>, ?PEER, Data),
+        ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(undefined, get(captured_context))
+    end).
+
+attachment_data(Type) ->
+    Base = encrypted_data(),
+    Envelope = maps:get(<<"e2ee">>, Base),
+    Base#{
+        <<"msg_type">> => Type,
+        <<"e2ee">> => Envelope#{<<"meta_version">> => 3}
+    }.
+
 encrypted_deployment_rejects_plaintext_test() ->
     with_mocks(fun() ->
         put(e2ee_disabled, false),

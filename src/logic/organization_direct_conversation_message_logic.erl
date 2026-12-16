@@ -169,7 +169,7 @@ encrypted_context(MsgId, Uid, ToId, Conv, Data, E2EE) ->
     ReplyTo = maps:get(<<"reply_to">>, Data, undefined),
     ExpireSecs = maps:get(<<"expire_secs">>, Data, undefined),
     ValidShape =
-        (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+        valid_encrypted_message_type(MsgType, E2EE, PayloadBin) andalso
             Action =:= <<>> andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0 andalso
             (ReplyTo =:= undefined orelse ReplyTo =:= null) andalso
@@ -207,6 +207,15 @@ encrypted_context(MsgId, Uid, ToId, Conv, Data, E2EE) ->
         false ->
             {error, invalid_encrypted_message}
     end.
+
+valid_encrypted_message_type(<<"text">>, _E2EE, _Payload) ->
+    true;
+valid_encrypted_message_type(<<"quote">>, _E2EE, _Payload) ->
+    true;
+valid_encrypted_message_type(Type, #{<<"meta_version">> := 3}, <<>>) ->
+    Type =:= <<"file">> orelse Type =:= <<"image">>;
+valid_encrypted_message_type(_, _, _) ->
+    false.
 
 deliver_to_journal(MsgId, Uid, To, ToId, Conv, Org, Context, Event, Data) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
