@@ -16,7 +16,9 @@ down. PostgreSQL is needed only to initialize a fence that does not exist yet
 and to read a visibility start that is not cached yet.
 """.
 
--export([admit/3, conversation_org/3, deliver/3, deliver_conversation/4, member/2]).
+-export([
+    admit/3, conversation_org/3, deliver/3, deliver_conversation/4, member/2, attachment_member/2
+]).
 
 -define(VISIBILITY_TTL_SECONDS, 3600).
 -define(CONVERSATION_ORG_TTL_SECONDS, 86400).
@@ -126,6 +128,24 @@ member(Org, User) when Org > 0, User > 0 ->
             %% No fence exists yet (or one cannot be settled): initialize it
             %% from the authoritative row under the same advisory lock.
             initialize(Org, User);
+        {error, _} ->
+            {error, unavailable}
+    end.
+
+%% A new attachment grant already requires PostgreSQL. Check the committed
+%% membership and visibility rather than relying on a still-active Journal
+%% revision to grant access to an object.
+-spec attachment_member(pos_integer(), pos_integer()) -> {ok, member()} | {error, refusal()}.
+attachment_member(Org, User) ->
+    case organization_member_repo:find_active(Org, User, <<"role">>) of
+        {ok, _} ->
+            case {member(Org, User), read_visible_since(Org, User)} of
+                {{ok, State}, {ok, Since}} -> {ok, State#{visible_since := Since}};
+                {{error, _} = Error, _} -> Error;
+                {_, {error, _} = Error} -> Error
+            end;
+        {error, not_found} ->
+            {error, revoked};
         {error, _} ->
             {error, unavailable}
     end.

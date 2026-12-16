@@ -23,7 +23,7 @@ can_upload(Uid, <<"org_dm">>, ScopeRef) ->
     case parse_org_dm_ref(ScopeRef) of
         {ok, Org, Conv} ->
             case org_dm_participant(Uid, Org, Conv) of
-                true -> ok;
+                {ok, _Since} -> ok;
                 false -> {error, forbidden}
             end;
         error ->
@@ -38,9 +38,9 @@ can_upload(_Uid, _Scope, _ScopeRef) ->
 authorize(<<"org_dm">>, Uid, Rec) ->
     case {parse_org_dm_ref(scope_ref(Rec)), maps:get(<<"path">>, Rec, undefined)} of
         {{ok, Org, Conv}, Path} when is_binary(Path), Path =/= <<>> ->
-            case organization_direct_conversation_access_ds:member(Org, Uid) of
-                {ok, #{visible_since := Since}} ->
-                    org_dm_attachment_visible(Uid, Org, Conv, Since, Path);
+            case org_dm_participant(Uid, Org, Conv) of
+                {ok, Since} ->
+                    org_dm_attachment_visible(Since, Path);
                 _ ->
                     false
             end;
@@ -78,10 +78,10 @@ positive_decimal(_) ->
     error.
 
 org_dm_participant(Uid, Org, Conv) when is_integer(Uid), Uid > 0 ->
-    case organization_direct_conversation_access_ds:member(Org, Uid) of
+    case organization_direct_conversation_access_ds:attachment_member(Org, Uid) of
         {ok, #{visible_since := Since}} when Since =/= never ->
             case organization_direct_conversation_repo:conversation_peer(Org, Conv, Uid) of
-                {ok, Peer} when is_integer(Peer), Peer > 0 -> true;
+                {ok, Peer} when is_integer(Peer), Peer > 0 -> {ok, Since};
                 _ -> false
             end;
         _ ->
@@ -90,23 +90,15 @@ org_dm_participant(Uid, Org, Conv) when is_integer(Uid), Uid > 0 ->
 org_dm_participant(_, _, _) ->
     false.
 
-org_dm_attachment_visible(Uid, Org, Conv, Since, Path) ->
-    case org_dm_participant(Uid, Org, Conv) of
-        false ->
-            false;
-        true ->
-            case Since of
-                unbounded ->
-                    true;
-                {since, SinceMs} when is_integer(SinceMs) ->
-                    case attachment_ds:find_created_at_ms(Path) of
-                        {ok, CreatedMs} when is_integer(CreatedMs) -> CreatedMs >= SinceMs;
-                        _ -> false
-                    end;
-                _ ->
-                    false
-            end
-    end.
+org_dm_attachment_visible(unbounded, _Path) ->
+    true;
+org_dm_attachment_visible({since, SinceMs}, Path) when is_integer(SinceMs) ->
+    case attachment_ds:find_created_at_ms(Path) of
+        {ok, CreatedMs} when is_integer(CreatedMs) -> CreatedMs >= SinceMs;
+        _ -> false
+    end;
+org_dm_attachment_visible(_, _) ->
+    false.
 
 scope_ref(Rec) ->
     case maps:get(<<"scope_ref">>, Rec, undefined) of

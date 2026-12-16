@@ -126,7 +126,7 @@ with_mocks(Fun) ->
         put(member_result, {ok, #{visible_since => unbounded}}),
         put(peer_result, {ok, 202}),
         put(created_result, {ok, 20_000}),
-        meck:expect(organization_direct_conversation_access_ds, member, fun(_Org, _Uid) ->
+        meck:expect(organization_direct_conversation_access_ds, attachment_member, fun(_Org, _Uid) ->
             get(member_result)
         end),
         meck:expect(organization_direct_conversation_repo, conversation_peer, fun(
