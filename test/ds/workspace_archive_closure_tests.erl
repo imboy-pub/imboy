@@ -73,6 +73,13 @@ tx_fun() ->
 
 %%% 归档 workspace + 全资源可解析的 mock 基座
 archived_mocks() ->
+    archived_mocks(undefined).
+
+%% OrgRow = undefined | null | integer()。T05 起 workspace 建群事务先无锁读
+%% workspace.organization_id：null = 个人域工作区（保持原归档守卫先行）；整数 =
+%% 组织归属（归档守卫由 group_member_admission_ds:admit_batch_tx/5 承担）。
+%% undefined = 不应答该读取（仅供不走建群事务的用例使用）。
+archived_mocks(OrgRow) ->
     [
         attachment_parent_member_mock(),
         {workspace_resolver, [
@@ -109,6 +116,10 @@ archived_mocks() ->
                 {ok, #{<<"status">> => <<"archived">>}}
             end},
             {'query', 3, fun
+                (fake_conn, <<"SELECT organization_id FROM workspace", _/binary>>, _) when
+                    OrgRow =/= undefined
+                ->
+                    {ok, [#{<<"organization_id">> => OrgRow}]};
                 (fake_conn, <<"SELECT status FROM workspace", _/binary>>, _) ->
                     {ok, [#{<<"status">> => <<"archived">>}]};
                 %% attachment confirm（attachment_ds:359）走 ensure_writable_tx_retryable：
@@ -520,25 +531,54 @@ group_closure_test_() ->
                 )
             end)
         end},
-        {"workspace group creation rejected 980 (workspace_add_tx)", fun() ->
-            MustNot = [
-                {workspace_logic, [
-                    {'ensure_can_create_resource', 2, fun(_, _) -> ok end}
-                ]},
-                {group_ds, [
-                    {'create_scoped_group', 7, fun(_, _, _, _, _, _, _) ->
-                        {error, must_not_create}
-                    end}
-                ]}
-            ],
-            run_with_mocks(archived_mocks() ++ MustNot, fun() ->
-                ?assertEqual(
-                    {error, ?ERR_WORKSPACE_ARCHIVED},
-                    %% add/5 的 scope 参数现行形状为 {<<"workspace">>, WsId}
-                    group_logic:add(0, ?UID, 2, [], {<<"workspace">>, ?WS_ID})
-                )
-            end)
-        end},
+        {"workspace group creation rejected 980 (personal-domain workspace: archive guard first)",
+            fun() ->
+                MustNot = [
+                    {workspace_logic, [
+                        {'ensure_can_create_resource', 2, fun(_, _) -> ok end}
+                    ]},
+                    {group_ds, [
+                        {'create_scoped_group', 7, fun(_, _, _, _, _, _, _) ->
+                            {error, must_not_create}
+                        end}
+                    ]}
+                ],
+                run_with_mocks(archived_mocks(null) ++ MustNot, fun() ->
+                    ?assertEqual(
+                        {error, ?ERR_WORKSPACE_ARCHIVED},
+                        %% add/5 的 scope 参数现行形状为 {<<"workspace">>, WsId}
+                        group_logic:add(0, ?UID, 2, [], {<<"workspace">>, ?WS_ID})
+                    )
+                end)
+            end},
+        {"T05: org-owned archived workspace group creation rejected 980 by the admission primitive, no group row",
+            fun() ->
+                MustNot = [
+                    {workspace_logic, [
+                        {'ensure_can_create_resource', 2, fun(_, _) -> ok end}
+                    ]},
+                    {group_ds, [
+                        {'create_scoped_group', 7, fun(_, _, _, _, _, _, _) ->
+                            put(create_scoped_group_called, true),
+                            {error, must_not_create}
+                        end}
+                    ]},
+                    {group_member_admission_ds, [
+                        {'admit_batch_tx', 5, fun(_, _, _, _, _) ->
+                            {error, {workspace_archived, ?WS_ID}}
+                        end}
+                    ]}
+                ],
+                run_with_mocks(archived_mocks(700001) ++ MustNot, fun() ->
+                    %% 归档守卫由准入原语承担：拒绝必须发生在建群行之前
+                    erase(create_scoped_group_called),
+                    ?assertEqual(
+                        {error, ?ERR_WORKSPACE_ARCHIVED},
+                        group_logic:add(0, ?UID, 2, [], {<<"workspace">>, ?WS_ID})
+                    ),
+                    ?assertEqual(undefined, get(create_scoped_group_called))
+                end)
+            end},
         {"personal group profile update passes without workspace lock", fun() ->
             RepoOk = [
                 {group_repo, [
