@@ -262,6 +262,98 @@ webrtc_call_binding() ->
         )
     end).
 
+%% F-7 修复验证: features=[]（config 表无 features 行）不再落入
+%% #{rtc => false} catch-all，而是走 setting([], features, #{}) →
+%% application env 缺省策略（与 encryption_modes/1 同源）。
+webrtc_empty_features_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun webrtc_empty_features/0) end}.
+
+webrtc_empty_features() ->
+    Versions = #{actor => 1, device => 2, session => 3, subject => 4, forward => 5, reverse => 6},
+    State = #{
+        current_uid => 17,
+        auth_did => <<"did">>,
+        journal_session_id => binary:copy(<<"a">>, 64),
+        token_type => <<"tk">>,
+        session_epoch => 2,
+        token_expire_at => erlang:system_time(second) + 60
+    },
+    Purpose = {webrtc, 18, <<"call-empty-features">>},
+    application:set_env(imboy, features, #{<<"rtc">> => true}),
+    Mocks = [
+        {msg_journal_lease_repo, [
+            {read_rtc, 5, fun(17, <<"did">>, 2, 18, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    profile => [],
+                    capabilities => [],
+                    features => []
+                }}
+            end}
+        ]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, fun(c2c_send, #{actor := 17, subject := 18}, _) ->
+                {ok, {ok, Versions}, leader}
+            end},
+            {check_c2c_lease, 2, fun(#{versions := V}, _) when V =:= Versions -> {ok, ok, leader}
+            end}
+        ]},
+        {imboy_policy, [{lease_rtc_enabled, 3, fun(_, _, #{<<"rtc">> := Enabled}) -> Enabled end}]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        {ok, Lease} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertMatch({ok, #{subject := 18}}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        %% features=[] + app env features=#{rtc=>true} → 缺省 rtc=true → 通过
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(Lease, State, Purpose))
+    end),
+    %% 清理 app env 避免影响后续测试
+    application:unset_env(imboy, features).
+
+webrtc_features_missing_row_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun webrtc_features_missing_row/0) end}.
+
+webrtc_features_missing_row() ->
+    Versions = #{actor => 1, device => 2, session => 3, subject => 4, forward => 5, reverse => 6},
+    State = #{
+        current_uid => 17,
+        auth_did => <<"did">>,
+        journal_session_id => binary:copy(<<"a">>, 64),
+        token_type => <<"tk">>,
+        session_epoch => 2,
+        token_expire_at => erlang:system_time(second) + 60
+    },
+    Purpose = {webrtc, 18, <<"call-missing-row">>},
+    Mocks = [
+        {msg_journal_lease_repo, [
+            {read_rtc, 5, fun(17, <<"did">>, 2, 18, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    profile => [],
+                    capabilities => [],
+                    features => []
+                }}
+            end}
+        ]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, fun(c2c_send, #{actor := 17, subject := 18}, _) ->
+                {ok, {ok, Versions}, leader}
+            end},
+            {check_c2c_lease, 2, fun(#{versions := V}, _) when V =:= Versions -> {ok, ok, leader}
+            end}
+        ]},
+        {imboy_policy, [{lease_rtc_enabled, 3, fun(_, _, _) -> true end}]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        application:unset_env(imboy, features),
+        {ok, Lease} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertMatch({ok, #{subject := 18}}, msg_journal_auth_lease:verify(Lease, State, Purpose))
+    end),
+    application:unset_env(imboy, features).
+
 web_c2c_receive_lease_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun web_c2c_receive_lease/0) end}.
 

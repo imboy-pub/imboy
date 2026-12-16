@@ -351,8 +351,8 @@ policy(ordinary_session, _) ->
 policy({ordinary_c2c_text, _}, Facts) ->
     encryption_modes(Facts);
 policy({webrtc, _, _}, #{
-    profile := Profile, capabilities := Capabilities, features := [_] = Features
-}) ->
+    profile := Profile, capabilities := Capabilities, features := Features
+}) when is_list(Features) ->
     case setting(Features, features, #{}) of
         FeatureConfig when is_map(FeatureConfig) ->
             #{
