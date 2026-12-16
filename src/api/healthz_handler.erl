@@ -42,6 +42,9 @@
 %% tsid_readiness/0 供探针/部署脚本直调；probe/2 为纯决策
 %% 函数，EUnit 合同测试与端点逻辑共用同一判据。
 -export([tsid_readiness/0, probe/2]).
+%% probe_body/9 为纯 JSON 编码函数，导出供 EUnit/验收脚本核对 /healthz
+%% 契约（T3 动态节点名合同：顶层 node 字段断言入口）。
+-export([probe_body/9]).
 
 %% T02 探针独立预算：elib_pg:with_conn/2 的第二参数是**初始重试 sleep**
 %% （T01 语义），池耗尽时公共路径会累计约 1+2+3 秒等待；epgsql 的
@@ -87,7 +90,20 @@ init(Req0, State) ->
         end,
     Nodes = nodes_json(lists:usort([node() | nodes()])),
     Tsid = tsid_readiness(),
-    {Code, Body} = probe_body(probe_db(), Tsid, Vsn, Nodes, imboy_app:readiness(), Otp, Erts, Os),
+    %% T3 动态节点名合同：顶层 node 字段返回实际运行 node()（不是配置字符串），
+    %% 发布后用它核对「vm.args / node() / Journal 落盘成员」三者一致。加法兼容。
+    NodeBin = atom_to_binary(node(), utf8),
+    {Code, Body} = probe_body(
+        probe_db(),
+        Tsid,
+        Vsn,
+        Nodes,
+        imboy_app:readiness(),
+        Otp,
+        Erts,
+        Os,
+        NodeBin
+    ),
     Headers = #{
         <<"content-type">> => <<"application/json; charset=utf-8">>,
         %% 探针结果绝不能被任何中间层缓存，否则挂了还一直返 200
@@ -111,7 +127,7 @@ journal_local_capabilities(Headers) ->
         <<"x-imboy-s2c-archive-contract">> => <<"1">>
     }.
 
-probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os) ->
+probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os, NodeBin) ->
     {Code, _} = probe(ready, #{db => Db, tsid => Tsid, runtime => Runtime}),
     StatusBin =
         case Code of
@@ -128,8 +144,8 @@ probe_body(Db, Tsid, Vsn, Nodes, Runtime, Otp, Erts, Os) ->
     {Code,
         <<"{\"status\":\"", StatusBin/binary, "\",\"db\":\"", DbBin/binary, "\",\"tsid\":\"",
             TsidBin/binary, "\",\"runtime\":\"", RuntimeBin/binary, "\",\"nodes\":", Nodes/binary,
-            ",\"version\":\"", Vsn/binary, "\",\"otp\":\"", Otp/binary, "\",\"erts\":\"",
-            Erts/binary, "\",\"os\":\"", Os/binary, "\"}">>}.
+            ",\"node\":\"", NodeBin/binary, "\",\"version\":\"", Vsn/binary, "\",\"otp\":\"",
+            Otp/binary, "\",\"erts\":\"", Erts/binary, "\",\"os\":\"", Os/binary, "\"}">>}.
 
 %% @doc TSID readiness：V10 无 guard 进程，runtime 已发布（sup init 内
 %% 完成）即 ready；未初始化即 not_initialized（不可发号，503）。
