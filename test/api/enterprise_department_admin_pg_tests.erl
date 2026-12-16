@@ -139,26 +139,49 @@ scoped_department_admin_reads(#{conn := Conn} = State) ->
 
 previous_head_roundtrip() ->
     State = inttest_marker_db:provision(#{
-        env_prefix => <<"INTBE02_INTTEST">>, migration_target => 373
+        env_prefix => <<"INTBE02_INTTEST">>, migration_target => 388
     }),
     Conn = maps:get(conn, State),
     try
         ok = seed_legacy_local_appointment(Conn),
         Config = #{conn => Conn, dir => imboy_migrate:get_scripts_path(), strict => true},
         ok = erlang_migrate:up(Config, 1),
-        ?assertEqual({ok, 374, false}, erlang_migrate:version(Config)),
+        ?assertEqual({ok, 389, false}, erlang_migrate:version(Config)),
         ?assertEqual(
             #{<<"is_admin">> => true, <<"admin_source_system_id">> => null},
             appointment(Conn, 374003, 374001)
         ),
         ok = erlang_migrate:down(Config, 1),
-        ?assertEqual({ok, 373, false}, erlang_migrate:version(Config)),
+        ?assertEqual({ok, 388, false}, erlang_migrate:version(Config)),
+        ?assertMatch(
+            {ok, _, []},
+            epgsql:equery(
+                Conn,
+                <<"SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND column_name=$3">>,
+                [<<"public">>, <<"organization_department_member">>, <<"admin_source_system_id">>]
+            )
+        ),
         ?assertEqual(
             #{<<"is_admin">> => true},
             ?SUPPORT:one(
                 Conn,
                 <<"SELECT is_admin FROM organization_department_member WHERE department_id=374003 AND user_id=374001">>
             )
+        ),
+        ok = erlang_migrate:up(Config, 1),
+        System = source_binding(Conn, 374002, 374001, <<"rollback-guard">>),
+        ok = seed_appointment(Conn, 374003, 374001, System),
+        {error, Reason} = erlang_migrate:down(Config, 1),
+        ?assertNotEqual(
+            nomatch,
+            binary:match(
+                iolist_to_binary(io_lib:format("~0p", [Reason])),
+                <<"Rollback would convert source appointments into local appointments">>
+            )
+        ),
+        ?assertEqual(
+            #{<<"is_admin">> => true, <<"admin_source_system_id">> => System},
+            appointment(Conn, 374003, 374001)
         )
     after
         inttest_marker_db:release(State)
