@@ -1347,6 +1347,20 @@ tables:
     mechanism: delete rows by user ownership column
     review: self-evident
     retention: n/a
+  enterprise_organization_announcement_read:
+    action: delete
+    owner: enterprise
+    reason: 企业公告个人已读回执
+    mechanism: 迁移 388 的 user_id 与 message_id 外键 ON DELETE CASCADE
+    review: self-evident
+    retention: n/a
+  enterprise_organization_announcement_push:
+    action: delete
+    owner: enterprise
+    reason: 企业公告面向单个用户的推送记录
+    mechanism: 迁移 388 的 user_id 与 message_id 外键 ON DELETE CASCADE
+    review: self-evident
+    retention: n/a
   enterprise_asset:
     action: delete
     owner: enterprise
@@ -1871,7 +1885,274 @@ tables:
     review: pending-owner
     retention: 当前按记录治理保留且拒绝无归档回滚；结果正文和身份的保留期限及注销处置待负责人确认，不代表隐私验收通过
 
+  attachment_talk_part_proof:
+    action: retain
+    owner: attachments
+    reason: 谈话录制分片的对象键、摘要、大小及验证记录
+    mechanism: 迁移 295 无用户删除级联；对象证明随附件流程管理，注销与关联对象释放待复核
+    review: pending-owner
+    retention: unknown
+  c2c_device_receipt:
+    action: retain
+    owner: messaging
+    reason: 单聊已接收事件的用户与设备去重事实
+    mechanism: 迁移 324 无用户删除级联；保留去重事实，设备及用户注销处置待复核
+    review: pending-owner
+    retention: unknown
+  c2g_action_journal:
+    action: retain
+    owner: messaging
+    reason: 群消息动作序号、操作者、目标事件及动作数据
+    mechanism: 迁移 325 的群操作投影无用户删除级联；账号注销及动作内容留存待复核
+    review: pending-owner
+    retention: unknown
+  c2g_device_receipt:
+    action: retain
+    owner: messaging
+    reason: 群聊已接收事件的用户与设备去重事实
+    mechanism: 迁移 323 无用户删除级联；保留群去重事实，设备及用户注销处置待复核
+    review: pending-owner
+    retention: unknown
+  cs_journal_legacy_inventory:
+    action: retain
+    owner: customer-service
+    reason: 工作区客服会话的旧请求键与归属登记
+    mechanism: 迁移 365 归属复合外键 RESTRICT，并有表写保护；随客服会话治理，账号注销处置待复核
+    review: pending-owner
+    retention: unknown
+  cs_journal_message_position:
+    action: retain
+    owner: customer-service
+    reason: 客服事件、消息、会话及 Journal 位置绑定
+    mechanism: 迁移 373 客服事件外键 RESTRICT，随客服事件治理；账号注销处置待复核
+    review: pending-owner
+    retention: unknown
+  device_sync_cursor:
+    action: retain
+    owner: messaging
+    reason: 按用户与设备保存的分区同步水位
+    mechanism: 迁移 316 无用户删除级联；保留重连水位，账号或设备注销的清理待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_announcement_delivery:
+    action: retain
+    owner: enterprise
+    reason: 公告任务的外部 ID、目标、载荷摘要、状态和结果引用
+    mechanism: 迁移 387 组织集成绑定外键 RESTRICT；当前作为组织投递与重放台账保留，外部标识留存待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_contact_human_binding:
+    action: anonymize
+    owner: enterprise
+    reason: 企业联系人与用户绑定及退役记录
+    mechanism: 迁移 312 用户外键 ON DELETE SET NULL，触发器退役绑定；只解除用户引用，未将整行匿名化，剩余联系人信息独立治理
+    review: pending-owner
+    retention: unknown
+  enterprise_directory_pending_link:
+    action: delete
+    owner: enterprise
+    reason: 临时目录关联申请，持用户、外部 ID 和规范化手机号
+    mechanism: 迁移 320 用户外键 ON DELETE CASCADE；到期或消费状态按目录关联合同处理
+    review: self-evident
+    retention: n/a
+  enterprise_external_receipt_admission:
+    action: retain
+    owner: enterprise
+    reason: 外部请求接纳的事务上下文，含来源、幂等键及摘要
+    mechanism: 迁移 351 产生事务上下文，正常流程按事务 ID 清除；该事实不等同于账号注销动作
+    review: pending-owner
+    retention: unknown
+  enterprise_external_receipt_outcome:
+    action: retain
+    owner: enterprise
+    reason: 外部请求结算的事务结果，含组织、来源、幂等键及摘要
+    mechanism: 迁移 351 持久化结果及过期时间供 Ra 结算核验；物理清理与账号注销待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_integration_binding_replay:
+    action: retain
+    owner: enterprise
+    reason: 组织集成绑定幂等回执，含请求摘要、响应及到期时间
+    mechanism: 迁移 302 系统外键 ON DELETE CASCADE；到期只描述重放窗口，个人数据处置待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_integration_org_binding:
+    action: retain
+    owner: enterprise
+    reason: 组织对集成系统的授权确认与配置，含确认组织所有者及配置管理员
+    mechanism: 迁移 299 组织、系统、确认用户与管理员外键 RESTRICT；配置由治理流程托管，用户注销解除引用待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_internal_assertion_nonce:
+    action: retain
+    owner: enterprise
+    reason: 系统断言重放防护 nonce 与到期时间
+    mechanism: enterprise_sso_repo 显式清除过期 nonce；与个人账号删除独立
+    review: pending-owner
+    retention: unknown
+  enterprise_organization_announcement:
+    action: retain
+    owner: enterprise
+    reason: 组织公告外部 ID、公告 JSON 载荷与重要标记
+    mechanism: 迁移 387 组织集成绑定外键 RESTRICT；当前由组织治理保留，正文与个人标识的留存待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_source_identity_link:
+    action: retain
+    owner: enterprise
+    reason: 双边集成身份关联、目录来源与确认和撤销记录
+    mechanism: 迁移 308 两侧身份、系统、组织与治理管理员均 RESTRICT；保留来源谱系及撤销状态，注销待复核
+    review: pending-owner
+    retention: unknown
+  enterprise_sso_login_ticket:
+    action: retain
+    owner: enterprise
+    reason: 组织 SSO 票据摘要、外部主体、挑战和消费与到期时间
+    mechanism: 迁移 310 在消费时记录 consumed_at，已过期票据拒绝使用；未确认物理清理与外部主体留存期限
+    review: pending-owner
+    retention: unknown
+  enterprise_user_notice:
+    action: delete
+    owner: enterprise
+    reason: 面向单个用户的企业通知及已读信息，含标题、正文和详情
+    mechanism: 迁移 321 用户外键 ON DELETE CASCADE
+    review: self-evident
+    retention: n/a
+  group_notice_card_outbox:
+    action: retain
+    owner: messaging
+    reason: 群公告卡片待投递记录，含发布者、标题及正文
+    mechanism: 迁移 319 随对应群公告外键 ON DELETE CASCADE；发布者账号删除与公告内容策略待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2c_cutover:
+    action: retain
+    owner: messaging
+    reason: 单聊 Journal 分区切换世代、顺序与起始水位
+    mechanism: 迁移 313 切换激活后限制修改和删除；分区键可能由主体派生，注销处理待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_channel_admission:
+    action: retain
+    owner: messaging
+    reason: 频道讨论群的成员已接纳事件、用户、版本及位置
+    mechanism: 迁移 340 引用群切换事实且无用户删除级联；接纳历史保留，注销策略待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_channel_admission_intent:
+    action: retain
+    owner: messaging
+    reason: 频道讨论群接纳操作的用户、token 与限制值
+    mechanism: 迁移 340 建立短流程意图；确认接纳后按 token 删除，滞留和账号注销待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_cutover:
+    action: retain
+    owner: messaging
+    reason: 群 Journal 切换边界及成员基线快照
+    mechanism: 迁移 317 成员基线可能含用户 ID，无账号删除级联；切换与注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_dissolution:
+    action: retain
+    owner: messaging
+    reason: 群解散事件和操作者事实
+    mechanism: 迁移 328 引用群切换事实且无用户删除级联；解散记录的注销留存待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_member_rejoin:
+    action: retain
+    owner: messaging
+    reason: 群成员重入的用户、版本和顺序事实
+    mechanism: 迁移 329 引用群切换事实且无用户删除级联；重入事实的注销留存待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_member_rejoin_intent:
+    action: retain
+    owner: messaging
+    reason: 群重入意图，含成员、授权者、版本与请求 ID
+    mechanism: 迁移 329 引用群切换事实且无用户删除级联；未决意图的保留及注销待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_member_revocation:
+    action: retain
+    owner: messaging
+    reason: 群成员撤权的用户、版本及位置事实
+    mechanism: 迁移 317 无用户删除级联；撤权事实供顺序与撤销复核，注销策略待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_c2g_parent_authority_intent:
+    action: retain
+    owner: messaging
+    reason: 群上级权限修订与授权快照意图
+    mechanism: 迁移 333 的授权载荷在发布时清除，状态行保留；待处理授权与账号注销范围待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_projector_checkpoint:
+    action: retain
+    owner: messaging
+    reason: 消费者所见的 Journal 分区水位
+    mechanism: 迁移 314 以消费者与分区定位，分区键可能关联主体；水位用于恢复，注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_s2c_delete_tombstone:
+    action: retain
+    owner: messaging
+    reason: 系统消息的删除去重标记，含受影响用户与消息引用
+    mechanism: 迁移 322 无用户删除级联；保留已隐藏事实防止重放复活，注销策略待复核
+    review: pending-owner
+    retention: unknown
+  organization_direct_conversation:
+    action: retain
+    owner: enterprise
+    reason: 组织内单聊标识、组成会话的两位用户及建立时间
+    mechanism: 迁移 377 仅组织删除级联；成员离职后能否读消息由访问控制决定，永久注销策略待复核
+    review: pending-owner
+    retention: unknown
+  organization_direct_conversation_visibility:
+    action: retain
+    owner: enterprise
+    reason: 组织单聊按用户记录的可见起点与离职状态
+    mechanism: 迁移 385 由组织成员事件写入可见上下界；不以离职等同注销，永久注销策略待复核
+    review: pending-owner
+    retention: unknown
+  organization_journal_departure:
+    action: retain
+    owner: organization
+    reason: 按组织成员离开操作登记用户、目标及完成状态
+    mechanism: 迁移 338 持久化撤权步骤，完成置 completed；账号注销后的留存待复核
+    review: pending-owner
+    retention: unknown
+  organization_member_role_grant:
+    action: retain
+    owner: organization
+    reason: 组织成员角色以及授予、来源和撤销信息
+    mechanism: 迁移 320 随组织成员复合外键 ON DELETE CASCADE；不假定账号注销会直接删除组织成员
+    review: pending-owner
+    retention: unknown
+  workspace_journal_departure:
+    action: retain
+    owner: workspace
+    reason: 按工作区成员离开操作登记用户、目标及完成状态
+    mechanism: 迁移 335 持久化撤权步骤，完成置 completed；账号注销后的留存待复核
+    review: pending-owner
+    retention: unknown
+
 exclusions:
+  enterprise_integration_access_key:
+    reason: 集成系统签名凭证及密文、摘要、到期和撤销状态，依附组织系统与配置管理员；由集成凭证轮换和撤销管理
+  enterprise_integration_sso_audience:
+    reason: 组织集成的 SSO audience 白名单，不含用户列，系统外键 ON DELETE CASCADE
+  enterprise_integration_system:
+    reason: 组织集成系统注册、状态与配置版本；管理员引用 RESTRICT，由集成管理流程处置
+  enterprise_nonce_wal_cutover:
+    reason: 系统内断言 nonce WAL 切换单例，记录世代、冻结时间和数量，跨用户共享
+  enterprise_receipt_wal_cutover:
+    reason: 系统内回执 WAL 切换单例，记录权威服务、世代、冻结、摘要和数量，跨用户共享
+  enterprise_webhook_config:
+    reason: 组织集成 webhook 端点、事件集合、状态和密钥轮换配置；归属集成系统和组织，依组织端点治理
+  msg_journal_c2g_policy_fence:
+    reason: 群 Journal 切换的全局冻结单例，只有单例标识与冻结位，无用户或群标识
   adm_role:
     reason: 管理端 RBAC 角色配置，非终端用户数据
   adm_user:
@@ -1939,6 +2220,10 @@ exclusions:
     reason: 组织集成应用的凭证行（只存 sha256 digest 与状态），生命周期绑定所属应用，随应用移除/轮换处置
   enterprise_external_identity:
     reason: 外部身份与组织成员的绑定（企业集成所需）；user_id 经 fk_eei_member 绑到 organization_member，随组织成员移除/offboarding 处置，不随个人账号删除级联
+  enterprise_group_source_grant:
+    reason: 集成系统对组织群的治理授权；迁移 380 禁止物理删除授权行，使用 status=revoked 撤销
+  enterprise_announcement_target_grant:
+    reason: 集成系统的组织公告目标授权配置；仅记录系统、组织、目标类型及目标 ID，无用户列，随组织绑定管理
   enterprise_application_grant:
     reason: 组织级授权 Grant（组织治理资产，非用户数据）；授权行被 00000139 触发器禁止物理删除，撤销走 status=revoked 以保留授权 lineage 并保证撤权即时生效
   enterprise_application_grant_scope:
