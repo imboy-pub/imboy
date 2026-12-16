@@ -20,6 +20,9 @@
 %%%===================================================================
 
 no_journal_authorize_runs_once_before_any_write_test() ->
+    pure_mock_fixture:run(fun no_journal_authorize_runs_once_before_any_write_case/0).
+
+no_journal_authorize_runs_once_before_any_write_case() ->
     Result = departure_result(),
     pure_mock_fixture:with_mocks(
         [
@@ -52,6 +55,9 @@ no_journal_authorize_runs_once_before_any_write_test() ->
     ).
 
 no_journal_authorize_rejection_writes_nothing_test() ->
+    pure_mock_fixture:run(fun no_journal_authorize_rejection_writes_nothing_case/0).
+
+no_journal_authorize_rejection_writes_nothing_case() ->
     pure_mock_fixture:with_mocks(
         [
             {elib_pg, [with_tx_mock()]},
@@ -82,6 +88,9 @@ no_journal_authorize_rejection_writes_nothing_test() ->
     ).
 
 no_journal_on_committed_sees_result_and_can_abort_test() ->
+    pure_mock_fixture:run(fun no_journal_on_committed_sees_result_and_can_abort_case/0).
+
+no_journal_on_committed_sees_result_and_can_abort_case() ->
     Result = departure_result(),
     pure_mock_fixture:with_mocks(
         [
@@ -123,6 +132,9 @@ no_journal_on_committed_sees_result_and_can_abort_test() ->
 %%%===================================================================
 
 journal_authorize_runs_in_both_transactions_test() ->
+    pure_mock_fixture:run(fun journal_authorize_runs_in_both_transactions_case/0).
+
+journal_authorize_runs_in_both_transactions_case() ->
     ParentResult = #{
         workspace_id => 27,
         user_id => 8,
@@ -225,6 +237,9 @@ journal_authorize_runs_in_both_transactions_test() ->
     ).
 
 journal_tx2_authorize_rejection_completes_nothing_test() ->
+    pure_mock_fixture:run(fun journal_tx2_authorize_rejection_completes_nothing_case/0).
+
+journal_tx2_authorize_rejection_completes_nothing_case() ->
     Plan = journal_plan([[11, 1, 3]]),
     with_journal_fixture(
         [
@@ -298,6 +313,9 @@ journal_tx2_authorize_rejection_completes_nothing_test() ->
 %%%===================================================================
 
 already_removed_calls_no_commit_hook_test() ->
+    pure_mock_fixture:run(fun already_removed_calls_no_commit_hook_case/0).
+
+already_removed_calls_no_commit_hook_case() ->
     Plan = (journal_plan([[11, 1, 3]]))#{completed => true},
     pure_mock_fixture:with_mocks(
         [
@@ -336,6 +354,9 @@ already_removed_calls_no_commit_hook_test() ->
     ).
 
 slash_two_behaves_as_empty_opts_test() ->
+    pure_mock_fixture:run(fun slash_two_behaves_as_empty_opts_case/0).
+
+slash_two_behaves_as_empty_opts_case() ->
     Result = departure_result(),
     pure_mock_fixture:with_mocks(
         [
@@ -450,6 +471,9 @@ drain() ->
 %%%===================================================================
 
 pending_departure_reports_pending_targets_test() ->
+    pure_mock_fixture:run(fun pending_departure_reports_pending_targets_case/0).
+
+pending_departure_reports_pending_targets_case() ->
     Targets = [[11, 1, 3]],
     pure_mock_fixture:with_mocks(
         [
@@ -466,6 +490,9 @@ pending_departure_reports_pending_targets_test() ->
     ).
 
 pending_departure_none_and_error_pass_through_test() ->
+    pure_mock_fixture:run(fun pending_departure_none_and_error_pass_through_case/0).
+
+pending_departure_none_and_error_pass_through_case() ->
     pure_mock_fixture:with_mocks(
         [
             {elib_pg, [with_tx_mock()]},
