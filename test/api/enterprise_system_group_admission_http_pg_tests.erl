@@ -102,6 +102,26 @@ member_admission_case(#{conn := Conn, port := Port} = State) ->
             <<"SELECT role,status FROM workspace_member WHERE workspace_id=$1 AND user_id=$2">>,
             [Workspace, Guest]
         )
+    ),
+    Allowed = ?H:fixture(h_a2, State),
+    AllowedExt = <<"admission-eligible">>,
+    {ok, _} = enterprise_identity_logic:bind_mapping_tx(Conn, Ctx, AllowedExt, Allowed),
+    AllowedBody = jsone:encode(#{<<"external_user_ids">> => [AllowedExt]}),
+    AllowedHeaders = Headers#{<<"idempotency-key">> => <<"admission-add-control">>},
+    AllowedWire = ?H:signed_headers(
+        Credential, <<"PUT">>, AddPath, AllowedBody, AllowedHeaders, sha256
+    ),
+    #{status := 200, body := AllowedResult} = ?H:http(
+        Port, <<"PUT">>, AddPath, AllowedBody, AllowedWire
+    ),
+    ?assertMatch(#{<<"added">> := 1}, jsone:decode(AllowedResult)),
+    ?assertMatch(
+        #{<<"total">> := 1},
+        ?H:one(
+            Conn,
+            <<"SELECT count(*) AS total FROM group_member WHERE group_id=$1 AND user_id=$2">>,
+            [Group, Allowed]
+        )
     ).
 
 assert_admission_denied(#{status := Status, body := Body}) ->

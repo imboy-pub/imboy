@@ -229,6 +229,10 @@ directory_role_does_not_grant_resource_access(#{conn := Conn, port := Port} = St
     CheckNoAccess(),
     ?assertMatch({ok, #{is_admin := true}}, set_local(Org, Dept, Uid, Owner, true)),
     ?assertMatch(#{<<"is_admin">> := true}, appointment(Conn, Dept, Uid)),
+    OrgBin = integer_to_binary(Org),
+    Directory = <<"/api/v1/organizations/", OrgBin/binary, "/directory/departments">>,
+    DirectoryResponse = ?SUPPORT:http(Port, <<"GET">>, Directory, undefined, Headers),
+    ?assertMatch(#{<<"code">> := 0}, jsone:decode(maps:get(body, DirectoryResponse))),
     CheckNoAccess().
 
 member_fixture(#{conn := Conn} = State, Name, User) ->
