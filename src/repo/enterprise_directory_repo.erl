@@ -13,7 +13,7 @@
 %   * 每页最多 ?MAX_PAGE 行由 logic 层强制（本层只接受已校验的 Limit）；
 %     多取一行（Limit+1）用于判定 has_more，调用方不得把它当数据返回。
 %   * 只返回**最小字段**（id 与状态），不含姓名/手机号/邮箱/头像等 PII。
-%   * 全部查询按 (organization_id, application_id) 复合过滤：跨 Org/跨 App
+%   * 映射查询按组织和来源复合过滤：跨组织或跨来源
 %     的键在 SQL 内即不可见（IDOR 的 DB 层兜底）。
 %%%
 
@@ -49,24 +49,32 @@ max_page() ->
 %% @doc 映射目录一页（keyset：external_user_id 严格递增）。
 %% 只取 active 行与最小字段（external_user_id / user_id / status）。
 %% AfterExt 为上一页最后一个 external_user_id（首页传 undefined）。
--spec page_mappings_tx(any(), integer(), integer(), undefined | binary(), pos_integer()) ->
-    {ok, [map()]} | {error, term()}.
-page_mappings_tx(Conn, OrgId, AppId, AfterExt, Limit0) when is_integer(Limit0), Limit0 > 0 ->
+-spec page_mappings_tx(
+    any(),
+    integer(),
+    integer() | {integration_system, integer()},
+    undefined | binary(),
+    pos_integer()
+) -> {ok, [map()]} | {error, term()}.
+page_mappings_tx(Conn, OrgId, Source, AfterExt, Limit0) when is_integer(Limit0), Limit0 > 0 ->
     Limit = clamp(Limit0),
+    {Kind, Id} =
+        case Source of
+            {integration_system, SystemId} -> {<<"integration_system">>, SystemId};
+            AppId when is_integer(AppId) -> {<<"application">>, AppId}
+        end,
     Base = <<
         "SELECT external_user_id, user_id, status FROM enterprise_external_identity"
-        " WHERE organization_id = $1 AND application_id = $2 AND status = 'active'"
+        " WHERE organization_id = $1 AND source_kind = $2 AND source_id = $3 AND status = 'active'"
     >>,
     {Sql, Params} =
         case AfterExt of
             undefined ->
-                {<<Base/binary, " ORDER BY external_user_id LIMIT $3">>, [OrgId, AppId, Limit]};
+                {<<Base/binary, " ORDER BY external_user_id LIMIT $4">>, [OrgId, Kind, Id, Limit]};
             Ext when is_binary(Ext) ->
-                {
-                    <<Base/binary,
-                        " AND external_user_id > $3 ORDER BY external_user_id LIMIT $4">>,
-                    [OrgId, AppId, Ext, Limit]
-                }
+                {<<Base/binary, " AND external_user_id > $4 ORDER BY external_user_id LIMIT $5">>, [
+                    OrgId, Kind, Id, Ext, Limit
+                ]}
         end,
     case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> {ok, Rows};

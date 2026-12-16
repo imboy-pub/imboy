@@ -33,7 +33,7 @@ page_mappings_tx(Conn, Ctx, Opts) when is_map(Opts) ->
             with_page(Conn, Ctx, Opts, ws_filter(WsId), ?FAMILY_MAPPINGS, fun(After, Limit) ->
                 case
                     enterprise_directory_repo:page_mappings_tx(
-                        Conn, org_id(Ctx), app_id(Ctx), After, Limit
+                        Conn, org_id(Ctx), mapping_source(Ctx), After, Limit
                     )
                 of
                     {ok, Rows} ->
@@ -148,11 +148,7 @@ reply_page(Conn, Ctx, Filter, Family, Items, PageSize, HasMore) ->
         {error, _} = Err ->
             Err;
         _ ->
-            case
-                enterprise_application_usage_repo:bump_tx(
-                    Conn, org_id(Ctx), app_id(Ctx), <<"directory.page">>
-                )
-            of
+            case record_page(Conn, Ctx) of
                 ok ->
                     {ok, #{
                         <<"items">> => Items,
@@ -164,6 +160,16 @@ reply_page(Conn, Ctx, Filter, Family, Items, PageSize, HasMore) ->
                     {error, {<<"internal_error">>, Reason}}
             end
     end.
+
+mapping_source(#{source_kind := integration_system, source_id := Id}) when is_integer(Id) ->
+    {integration_system, Id};
+mapping_source(Ctx) ->
+    app_id(Ctx).
+
+record_page(_, #{source_kind := integration_system}) ->
+    ok;
+record_page(Conn, Ctx) ->
+    enterprise_application_usage_repo:bump_tx(Conn, org_id(Ctx), app_id(Ctx), <<"directory.page">>).
 
 %% @doc 下一页 keyset sort_tuple（§10.2 族标签不同 → 键列不同；只含键不含 PII）。
 -spec sort_tuple(binary(), [map()]) -> [term()].
@@ -223,8 +229,8 @@ binds_current(Payload, Family, Ctx, Filter) ->
         maps:get(<<"family">>, Payload, undefined) =:= Family andalso
             maps:get(<<"organization_id">>, Payload, undefined) =:=
                 maps:get(organization_id, Ctx, undefined) andalso
-            maps:get(<<"application_id">>, Payload, undefined) =:=
-                maps:get(application_id, Ctx, undefined) andalso
+            maps:with([<<"application_id">>, <<"source_kind">>, <<"source_id">>], Payload) =:=
+                cursor_source(Ctx) andalso
             maps:get(<<"filter">>, Payload, undefined) =:= Filter,
     case Binds of
         true ->
@@ -251,14 +257,14 @@ pivot_of(_Family, _SortTuple) ->
 sign_page_cursor(Ctx, Filter, Family, SortTuple) ->
     case enterprise_cursor_v2:signing_key() of
         {ok, Key} ->
-            Payload = enterprise_cursor_v2:build_payload(
-                Family,
-                maps:get(organization_id, Ctx, undefined),
-                maps:get(application_id, Ctx, undefined),
-                Filter,
-                SortTuple,
-                os:system_time(second)
-            ),
+            Payload = (cursor_source(Ctx))#{
+                <<"v">> => 2,
+                <<"family">> => Family,
+                <<"organization_id">> => org_id(Ctx),
+                <<"filter">> => Filter,
+                <<"sort_tuple">> => SortTuple,
+                <<"issued_at">> => os:system_time(second)
+            },
             case enterprise_cursor_v2:sign(Payload, Key) of
                 {ok, Cursor} when is_binary(Cursor) ->
                     Cursor;
@@ -307,3 +313,8 @@ org_id(Ctx) ->
 -spec app_id(map()) -> integer().
 app_id(Ctx) ->
     maps:get(application_id, Ctx).
+
+cursor_source(#{source_kind := integration_system, source_id := Id}) ->
+    #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => Id};
+cursor_source(Ctx) ->
+    #{<<"application_id">> => app_id(Ctx)}.

@@ -1,9 +1,7 @@
 %%% @doc P10：安全专项 ibs_ 域参数卡（IDEFC-001/002 HTTP 复现+域边界）。
 %%%
 %%% 断言基准 = handler/logic 实际行为：
-%%%  * IDEFC-001（CANDIDATE→CONFIRMED）：ibs_ 凭证调 INT-16
-%%%    /identity-mappings/directory → page_mappings_tx 硬取 application_id
-%%%    （ibs_ Ctx 无此键）→ badarg → **500 internal_error**（合同应 200/400）；
+%%%  * IDEFC-001：无 application_id 的系统凭据可读取映射目录。
 %%%  * IDEFC-002（复现）：App 域 INT-16 带 workspace_id=WS_B1（Org_B）→
 %%%    **200 照常受理**（INT-16 无 per-workspace 边界，与 INT-17 同场景 403
 %%%    不对称——CD-037 新账；行集窄化失效由空集+受理面留证）；
@@ -42,11 +40,14 @@ build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-16">>, State),
     ok = intbe02_http_support:cover(<<"INT-17">>, State),
     [
-        {<<"P10-IBS-001 ibs_ INT-16 empty body -> 500 (IDEFC-001 crash)">>, fun() ->
-            t_ibs_dir_500(State, #{})
+        {<<"P10-IBS-001 ibs_ INT-16 empty body -> 200">>, fun() ->
+            t_ibs_dir(State, #{})
         end},
-        {<<"P10-IBS-002 ibs_ INT-16 valid body -> 500 (IDEFC-001 x2)">>, fun() ->
-            t_ibs_dir_500(State, #{<<"page_size">> => 10})
+        {<<"P10-IBS-002 ibs_ INT-16 valid body -> 200">>, fun() ->
+            t_ibs_dir(State, #{<<"page_size">> => 10})
+        end},
+        {<<"INT-16 system keyset pagination">>, fun() ->
+            t_system_pages(State)
         end},
         {<<"P10-APP-003 App INT-16 foreign workspace_id -> 200 accepted (CD-037)">>, fun() ->
             t_app_foreign_ws(State)
@@ -66,13 +67,70 @@ build_cases(State) ->
 %%% Cases
 %%%===================================================================
 
-t_ibs_dir_500(State, Body) ->
-    %% 真值（r1 实证）：page_mappings_tx 硬取 application_id → ibs_ Ctx 无键
-    %% → badarg → 500 internal_error（IDEFC-001 升 CONFIRMED；修复后改断 200）
+t_ibs_dir(State, Body) ->
     R = intbe02_sso_support:sys_http(State, <<"POST">>, ?P_DIR, Body, #{}),
-    ?assertEqual(500, maps:get(status, R), {case_id, <<"P10-IBS-001">>, r, R}),
-    ?assertEqual(<<"internal_error">>, error_code(R)),
+    ?assertEqual(200, maps:get(status, R)),
+    Json = json(R),
+    ?assertEqual(maps:get(<<"page_size">>, Body, 50), maps:get(<<"page_size">>, Json)),
+    ?assertEqual(
+        [
+            #{
+                <<"external_user_id">> => maps:get(ext_sub, maps:get(sso, State)),
+                <<"user_id">> => intbe02_http_support:fixture(h_a1, State)
+            }
+        ],
+        maps:get(<<"items">>, Json)
+    ),
     ok.
+
+t_system_pages(State) ->
+    #{system_id := System, ext_sub := First} = maps:get(sso, State),
+    Second = <<"z-second">>,
+    Org = intbe02_http_support:fixture(org_a, State),
+    User = intbe02_http_support:fixture(h_a2, State),
+    Id = elib_tsid:generate(enterprise_external_identity),
+    ok = intbe02_sso_support:sql_q(
+        State,
+        <<
+            "INSERT INTO enterprise_external_identity"
+            " (id, organization_id, integration_system_id, external_user_id, user_id, status)"
+            " VALUES ($1,$2,$3,$4,$5,'active')"
+        >>,
+        [Id, Org, System, Second, User]
+    ),
+    try
+        Page = fun(Opts) ->
+            R = intbe02_sso_support:sys_http(
+                State,
+                <<"POST">>,
+                ?P_DIR,
+                Opts#{<<"page_size">> => 1},
+                #{}
+            ),
+            ?assertEqual(200, maps:get(status, R)),
+            json(R)
+        end,
+        #{
+            <<"items">> := [#{<<"external_user_id">> := First}],
+            <<"has_more">> := true,
+            <<"next_cursor">> := Cursor
+        } = Page(#{}),
+        ?assert(is_binary(Cursor)),
+        ?assertMatch(
+            #{
+                <<"items">> := [#{<<"external_user_id">> := Second, <<"user_id">> := User}],
+                <<"has_more">> := false,
+                <<"next_cursor">> := null
+            },
+            Page(#{<<"cursor">> => Cursor})
+        )
+    after
+        ok = intbe02_sso_support:sql_q(
+            State,
+            <<"DELETE FROM enterprise_external_identity WHERE id=$1">>,
+            [Id]
+        )
+    end.
 
 t_app_foreign_ws(State) ->
     %% IDEFC-002 复现：INT-16 无 per-workspace 边界——Org_B workspace 被照常

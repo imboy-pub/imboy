@@ -432,3 +432,28 @@ repo_calls() ->
             meck:num_calls(enterprise_directory_repo, page_members_in_workspace_tx, 6)
         ]
     ).
+
+system_mapping_cursor_test_() ->
+    {setup, fun setup/0, fun teardown/1, fun() ->
+        Ctx = #{organization_id => ?ORG, source_kind => integration_system, source_id => 771},
+        meck:expect(enterprise_directory_repo, page_mappings_tx, fun
+            (_, ?ORG, {integration_system, 771}, undefined, 2) ->
+                {ok, [map_row(<<"a">>, 101), map_row(<<"b">>, 102)]};
+            (_, ?ORG, {integration_system, 771}, <<"a">>, 2) ->
+                {ok, [map_row(<<"b">>, 102)]}
+        end),
+        Page = fun(C, Opts) ->
+            enterprise_directory_logic:page_mappings_tx(test_conn, C, Opts#{page_size => 1})
+        end,
+        {ok, #{<<"next_cursor">> := Cursor, <<"has_more">> := true}} = Page(Ctx, #{}),
+        Next = #{cursor => Cursor},
+        ?assertMatch({error, {<<"invalid_request">>, _}}, Page(Ctx#{source_id => 772}, Next)),
+        ?assertMatch(
+            {ok, #{
+                <<"items">> := [#{<<"user_id">> := 102}],
+                <<"next_cursor">> := null
+            }},
+            Page(Ctx, Next)
+        ),
+        ?assertEqual(0, meck:num_calls(enterprise_application_usage_repo, bump_tx, 4))
+    end}.
