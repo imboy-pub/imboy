@@ -388,3 +388,16 @@
   - `enterprise_internal_wiring_http_tests` 9/9：62-op conformance 回归（INT-26 人类群可见断言翻转）。
 - 坑账新增：①BE06 系套件有独立 env 门 `BE06_INTTEST_PG_*`（marker 库 provision 凭据，从隔离容器口令注入，勿裸跑——裸跑会静默 0 tests）；②`uq_eesp_source_user`——R05b sso 种子已占 ext_h1/2/3→prin_a/h_a2/h_a3（源 995901），T06 时代套件自补种 M2/M3 同源同用户必撞 23505，须复用种子 ext id；③`bind_tx` 是 App 域原语（写 application_id FK），ibs_ 映射种子用直插模式；④R06 翻转在 logic 级套件走 BEGIN/ROLLBACK 每例隔离，HTTP 套件各自独占 marker 库。
 - 日志：`run/main/r06_decouple.log`、`r06_group_param.log`、`r06_read_patch.log`、`r06_list_members.log`、`r06_roles_archive.log`、`r06_source_read.log`、`r06_wiring.log`。
+
+## EVD-040 — R07 身份/目录/SSO 家族套件 ibs_ 腿迁移（2026-12-17）
+
+- 六套件腿迁移（App 凭证腿已随 R04 退役，全部换 `intbe02_sso_support:setup_all()` 系统腿，隔离 PG18 intapi-root-pg18:15433，全部 exit 0）：
+  - `enterprise_directory_sync_param_http_tests` 15/15（INT-43）：setup 换 sso 腿 + 预种 `enterprise_directory_organization_source` 行（绑定的 ibs_ 源无 bootstrap 路径，见 EVD-038 坑①）+ org_map external_id 对齐 `intapi-sso-ext-org` + source 行按 `integration_system_id` 查询；第二系统跨源用例部门名参数化（同 org 跨源 name 唯一，坑②）。
+  - `enterprise_identity_bind_param_http_tests` 17/17（INT-01）：绑定 payload 重锚 5 键（integration_system_id/organization_id/credential_id/authentication/integration_system）；DB 断言 `integration_system_id`。
+  - `enterprise_identity_resolve_param_http_tests` 7/7（INT-02）：post helper → `sys_headers`；ext_h1 在 sso 种子下解析到 prin_a。
+  - `enterprise_identity_revoke_directory_param_http_tests` 15/15（INT-03）：bind_tx 为 App 域原语（写 application_id FK）→ 直插映射模式（EVD-039 坑③）；断言列 `integration_system_id`。
+  - `enterprise_directory_source_read_param_http_tests` 20/20（INT-15）：ext-org-1 → `intapi-sso-ext-org`。
+  - `enterprise_oa_sso_exchange_param_http_tests` 13/13（INT-16）：仅 setup+auth 换腿——exchange logic 的 ibs_ 分支为 any_application，code 行仍按 App 归属（语义未翻转，注释在案）。
+- 两套件纯复验（R05b 时代已在 ibs_ 腿）：`enterprise_sso_issue_param_http_tests` 21/21（GI-31；目录 23 行含 BLOCKED/NA 各 1）；`enterprise_directory_provision_param_http_tests` 24/24（INT-57）。
+- 语义翻转一处：INT-57-PARAM-013 App 凭证负例——原断言「域门 404」，R04 删除 App 凭证腿后认证层即拒 `invalid_credential`（401），域门不可达；用例更名 `t_app_credential_401`，负例意图不变（App 腿不可达本域面）断言前移；目录行 scenario+receipt（EVD-034→EVD-040）同步。
+- 日志：`run/main/r07_sync.log`、`r07_bind.log`、`r07_identity_resolve.log`、`r07_identity_revoke_directory.log`、`r07_directory_source_read.log`、`r07_oa_sso_exchange.log`、`r07_sso_issue.log`、`r07_directory_provision.log`。

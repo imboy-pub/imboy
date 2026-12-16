@@ -9,7 +9,7 @@
 %%%  * 未映射 id 静默缺席（resolve 只回命中对，200）——read-only 无 DUPLICATE
 %%%    场景（NOT_APPLICABLE：无副作用可重复）。
 %%%
-%%% 载体：intbe02_http_support（App 域 cred_a + EXT_H1↔H_A1 映射 + marker PG）。
+%%% 载体：intbe02_sso_support（R07 腿迁移：sso 系统腿；sso 种子 EXT_H1↔PRIN_A）。
 %%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
 %%% make eunit t=enterprise_identity_resolve_param_http_tests`。
 -module(enterprise_identity_resolve_param_http_tests).
@@ -26,7 +26,8 @@ resolve_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    %% R07 腿迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已删 → sso 系统腿
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -118,8 +119,9 @@ t_valid_partial(State) ->
         {maps:get(<<"external_user_id">>, M), maps:get(<<"user_id">>, M)}
      || M <- Mappings
     ],
+    %% R07：sso 种子 ext_h1→PRIN_A（App 时代 ext_h1↔H_A1 映射已不可见）
     ?assert(
-        lists:member({Known, intbe02_http_support:fixture(h_a1, State)}, Pairs),
+        lists:member({Known, intbe02_http_support:fixture(prin_a, State)}, Pairs),
         {known_pair_missing, Pairs}
     ),
     false = lists:keymember(<<"definitely-unmapped-id">>, 1, Pairs),
@@ -131,10 +133,9 @@ t_valid_partial(State) ->
 
 post(State, Body, IdemKey) ->
     Port = maps:get(port, State),
-    CredA = maps:get(cred_a, State),
-    Headers = maps:merge(intbe02_http_support:idem(IdemKey), #{
-        signed_credential => CredA
-    }),
+    Headers = maps:merge(
+        intbe02_sso_support:sys_headers(State), intbe02_http_support:idem(IdemKey)
+    ),
     intbe02_http_support:http(Port, <<"POST">>, ?PATH, Body, Headers).
 
 error_code(R) ->

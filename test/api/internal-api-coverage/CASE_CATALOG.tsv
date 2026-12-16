@@ -487,7 +487,7 @@ INT-57-PARAM-009	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(
 INT-57-PARAM-010	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(missing idempotency key -> 400)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
 INT-57-PARAM-011	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(envelope violations -> 400)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
 INT-57-PARAM-012	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(batch >100 -> 400)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
-INT-57-PARAM-013	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(application credential -> 404 (domain gate))	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
+INT-57-PARAM-013	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(application credential retired (R04) -> 401 invalid_credential)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-040
 INT-57-PARAM-014	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(unknown external org header -> 403)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
 INT-57-PARAM-015	INT-57	POST	/api/internal/v1/directory/persons/provision	PARAM(audit row written)	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	EVD-034
 INT-44-PARAM-001	INT-44	POST	/api/internal/v1/oa/login/tickets	PARAM	enterprise_oa_login_http_tests.erl	EXECUTED_PASS	EVD-034

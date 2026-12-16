@@ -37,7 +37,10 @@ oa_sso_exchange_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    %% R07 腿迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已删 → sso 系统腿
+    %%（R05 家族语义：ibs_ exchange 不按调用方 App 过滤，票据行 application
+    %% 即权威——code 种子保持 App 归属，响应 application_id 断言不变）
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -249,7 +252,7 @@ body(Code, Redirect, Nonce) ->
     }.
 
 exchange(State, Body) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     intbe02_http_support:http(maps:get(port, State), <<"POST">>, ?PATH, Body, Headers).
 
 %% 种子 code 行：Mode=normal（未来过期）/expired（已过期）。明文 code 返回。

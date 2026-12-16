@@ -230,3 +230,8 @@
 - DONE: R06——群域显式授权依赖删除（契约 §5）：三门改判 org 绑定、INT-26 org 域行集、迁移 392 落幕 grant 表、manifest/叶子/bundle/endpoints/disposition 同步（EVD-039：七套件 112 例全绿，含 62-op conformance 回归）
 - 坑账新增：BE06 系 env 门、uq_eesp_source_user 与 sso 种子冲突、bind_tx 仅 App 域（详见 EVD-039）
 - 下一步唯一动作: R07——身份/目录/SSO 家族套件腿迁移（identity/directory sync/provision/source_read/resolved 等仍 App 腿）+ GI-31 复测
+
+## 2026-12-17T07:3xZ — CP-34（R07，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R07——身份/目录/SSO 家族八套件全绿（132 例；六套件腿迁移 + 两套件纯复验；INT-57-PARAM-013 App 凭证负例翻转 404→401 invalid_credential；EVD-040）
+- 下一步唯一动作: R08——消息、公告、客服家族腿迁移 + INT-66/67 PARAM 补齐（目录收口到 62 op）

@@ -16,7 +16,7 @@
 %%%  * INT-48：external_organization_id+external_user_id 双必填（缺 → 400）；
 %%%    未知目标 → 404 resource_not_found。
 %%%
-%%% 载体：App 域（cred_a）；source 行集空=合法正例形态。
+%%% 载体：R07 腿迁移 sso 系统腿（intapi-sso-ext-org）；source 行集空=合法正例形态。
 %%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
 %%% make eunit t=enterprise_directory_source_read_param_http_tests`。
 -module(enterprise_directory_source_read_param_http_tests).
@@ -36,7 +36,8 @@ directory_source_read_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    %% R07 腿迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已删 → sso 系统腿
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -172,7 +173,7 @@ t45_bad_cursor(State) ->
 %% 真值（r1 HTTP 实证）：external_organization_id 为资源定位（source 表
 %% 无行 → 404 而非空页；正例留给 P08b sync 卡读后验）
 t46_valid(State) ->
-    R = get_qs(State, ?P_DEPTS, <<"?external_organization_id=ext-org-1">>),
+    R = get_qs(State, ?P_DEPTS, <<"?external_organization_id=intapi-sso-ext-org">>),
     ?assertEqual(404, maps:get(status, R), {case_id, <<"INT-46-PARAM-001">>, r, R}),
     ?assertEqual(<<"resource_not_found">>, error_code(R)),
     ok.
@@ -184,20 +185,20 @@ t46_missing_org(State) ->
     ok.
 
 t46_bad_status(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&status=bogus">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&status=bogus">>,
     R = get_qs(State, ?P_DEPTS, Qs),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-46-PARAM-003">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
 t46_status_removed(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&status=removed">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&status=removed">>,
     R = get_qs(State, ?P_DEPTS, Qs),
     ?assertEqual(404, maps:get(status, R), {case_id, <<"INT-46-PARAM-004">>, r, R}),
     ok.
 
 t46_ps_zero(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&page_size=0">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&page_size=0">>,
     R = get_qs(State, ?P_DEPTS, Qs),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-46-PARAM-005">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -208,7 +209,7 @@ t46_ps_zero(State) ->
 %%%===================================================================
 
 t47_valid(State) ->
-    R = get_qs(State, ?P_PERSONS, <<"?external_organization_id=ext-org-1">>),
+    R = get_qs(State, ?P_PERSONS, <<"?external_organization_id=intapi-sso-ext-org">>),
     ?assertEqual(404, maps:get(status, R), {case_id, <<"INT-47-PARAM-001">>, r, R}),
     ?assertEqual(<<"resource_not_found">>, error_code(R)),
     ok.
@@ -220,21 +221,21 @@ t47_missing_org(State) ->
     ok.
 
 t47_bad_source_status(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&source_status=bogus">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&source_status=bogus">>,
     R = get_qs(State, ?P_PERSONS, Qs),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-47-PARAM-003">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
 t47_bad_projection(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&projection_status=bogus">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&projection_status=bogus">>,
     R = get_qs(State, ?P_PERSONS, Qs),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-47-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
 t47_projection_ok(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&projection_status=projected">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&projection_status=projected">>,
     R = get_qs(State, ?P_PERSONS, Qs),
     ?assertEqual(404, maps:get(status, R), {case_id, <<"INT-47-PARAM-005">>, r, R}),
     ok.
@@ -250,13 +251,13 @@ t48_missing_org(State) ->
     ok.
 
 t48_missing_user(State) ->
-    R = get_qs(State, ?P_MEMBERS, <<"?external_organization_id=ext-org-1">>),
+    R = get_qs(State, ?P_MEMBERS, <<"?external_organization_id=intapi-sso-ext-org">>),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-48-PARAM-002">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
 t48_unknown(State) ->
-    Qs = <<"?external_organization_id=ext-org-1&external_user_id=nobody-x">>,
+    Qs = <<"?external_organization_id=intapi-sso-ext-org&external_user_id=nobody-x">>,
     R = get_qs(State, ?P_MEMBERS, Qs),
     ?assertEqual(404, maps:get(status, R), {case_id, <<"INT-48-PARAM-003">>, r, R}),
     ?assertEqual(<<"resource_not_found">>, error_code(R)),
@@ -274,7 +275,7 @@ t48_unknown_qs(State) ->
 %%%===================================================================
 
 get_qs(State, Path, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     intbe02_http_support:http(
         maps:get(port, State), <<"GET">>, <<Path/binary, Qs/binary>>, #{}, Headers
     ).

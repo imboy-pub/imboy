@@ -30,7 +30,8 @@ identity_revoke_directory_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    %% R07 腿迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已删 → sso 系统腿
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -94,16 +95,23 @@ build_cases(State) ->
 %%%===================================================================
 
 t15_valid(State) ->
-    %% 先经 repo bind 临时 ext↔ALICE（INT-02 同语义），再 HTTP 撤销
+    %% 先直插临时 ext↔ALICE 映射（ibs_ 源；INT-02 同语义），再 HTTP 撤销
     Ext = <<"intapi-t15-revoke-me">>,
-    {ok, _} =
-        enterprise_external_identity_repo:bind_tx(
-            maps:get(conn, State),
+    ok = intbe02_http_support:sql_exec(
+        maps:get(conn, State),
+        <<
+            "INSERT INTO enterprise_external_identity"
+            " (id,organization_id,integration_system_id,external_user_id,user_id,status)"
+            " VALUES($1,$2,$3,$4,$5,'active')"
+        >>,
+        [
+            elib_tsid:generate(enterprise_external_identity),
             intbe02_http_support:fixture(org_a, State),
-            maps:get(app_a, State),
+            maps:get(system_id, maps:get(sso, State)),
             Ext,
             intbe02_http_support:fixture(alice, State)
-        ),
+        ]
+    ),
     R = del(State, #{<<"external_user_id">> => Ext}, <<"intapi-t15-k1">>),
     ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-15-PARAM-001">>, r, R}),
     Json = json(R),
@@ -116,12 +124,12 @@ t15_valid(State) ->
             maps:get(conn, State),
             <<
                 "SELECT status FROM enterprise_external_identity"
-                " WHERE organization_id = $1 AND application_id = $2"
+                " WHERE organization_id = $1 AND integration_system_id = $2"
                 "   AND external_user_id = $3"
             >>,
             [
                 intbe02_http_support:fixture(org_a, State),
-                maps:get(app_a, State),
+                maps:get(system_id, maps:get(sso, State)),
                 Ext
             ]
         ),
@@ -160,7 +168,7 @@ t15_unknown(State) ->
     ok.
 
 t15_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R = intbe02_http_support:http(
         maps:get(port, State),
         <<"DELETE">>,
@@ -259,7 +267,7 @@ post_dir(State, Body, IdemKey) ->
 
 send(State, Method, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).

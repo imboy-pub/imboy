@@ -80,9 +80,10 @@ build_cases(State) ->
             t_envelope_400(State)
         end},
         {<<"INT-57-PARAM-012 batch >100 -> 400">>, fun() -> t_over_100(State) end},
-        {<<"INT-57-PARAM-013 application credential -> 404 (domain gate)">>, fun() ->
-            t_app_domain_404(State)
-        end},
+        {<<"INT-57-PARAM-013 application credential retired (R04) -> 401 invalid_credential">>,
+            fun() ->
+                t_app_credential_401(State)
+            end},
         {<<"INT-57-PARAM-014 unknown external org header -> 403">>, fun() ->
             t_unknown_org_404(State)
         end},
@@ -372,7 +373,10 @@ t_over_100(State) ->
     ?assertEqual(400, maps:get(status, R)),
     ok.
 
-t_app_domain_404(State) ->
+t_app_credential_401(State) ->
+    %% R04 腿迁移：App（ib_int_）凭证已整体退役 → 认证层即拒
+    %% invalid_credential（401），原域门 404 不可达；负例意图不变
+    %% （App 腿不可达本域面），断言前移到认证层。
     Headers = maps:merge(
         intbe02_http_support:auth(maps:get(cred_a, State)),
         intbe02_http_support:idem(<<"p3-k14">>)
@@ -385,7 +389,8 @@ t_app_domain_404(State) ->
             persons([{<<"p3-app">>, <<"13800000012">>}]),
             Headers
         ),
-    ?assertEqual(404, maps:get(status, R), {r, R}),
+    ?assertEqual(401, maps:get(status, R), {r, R}),
+    ?assertEqual(<<"invalid_credential">>, error_code(R)),
     ok.
 
 t_unknown_org_404(State) ->
@@ -915,6 +920,10 @@ pending_row(Conn, Ext) ->
 
 json(R) ->
     jsone:decode(maps:get(body, R)).
+
+error_code(R) ->
+    Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),
+    maps:get(<<"code">>, Error).
 
 conn(State) ->
     maps:get(conn, State).
