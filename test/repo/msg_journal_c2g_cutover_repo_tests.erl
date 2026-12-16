@@ -3,7 +3,12 @@
 
 %% The repo only reads the committed fence; classifying it and activating the
 %% Journal baseline is covered by msg_journal_c2g_cutover_logic_tests.
-committed_fence_reads_the_committed_baseline_row_test() ->
+committed_fence_reads_the_committed_baseline_row_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun committed_fence_reads_the_committed_baseline_row/0)
+    end}.
+
+committed_fence_reads_the_committed_baseline_row() ->
     pure_mock_fixture:with_mocks(
         [
             {elib_pg, [

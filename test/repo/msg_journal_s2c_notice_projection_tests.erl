@@ -871,7 +871,14 @@ due_notice_ra_timeout_is_retryable_test() ->
         )
     end).
 
-parent_revocation_projects_exact_generation_without_self_leave_notice_test() ->
+parent_revocation_projects_exact_generation_without_self_leave_notice_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(
+            fun parent_revocation_projects_exact_generation_without_self_leave_notice/0
+        )
+    end}.
+
+parent_revocation_projects_exact_generation_without_self_leave_notice() ->
     {ok, #{partition_key := Partition} = Event} =
         imboy_journal_parent_auth:revocation_event(12, 3, 7, 5),
     pure_mock_fixture:with_mocks(

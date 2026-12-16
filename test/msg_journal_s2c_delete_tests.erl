@@ -615,7 +615,12 @@ offline_wal_page_includes_verified_recipient_notice_test() ->
         end
     end).
 
-offline_pg_down_deferred_edit_preserves_other_notices_test() ->
+offline_pg_down_deferred_edit_preserves_other_notices_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun offline_pg_down_deferred_edit_preserves_other_notices/0)
+    end}.
+
+offline_pg_down_deferred_edit_preserves_other_notices() ->
     with_mocks(fun() ->
         Auth = #{current_uid => ?UID, auth_did => ?DID},
         Id = <<"s2cnotice:personal-group">>,
@@ -695,7 +700,12 @@ offline_pg_down_deferred_edit_preserves_other_notices_test() ->
         )
     end).
 
-offline_group_edit_requires_scope_and_exact_member_test() ->
+offline_group_edit_requires_scope_and_exact_member_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun offline_group_edit_requires_scope_and_exact_member/0)
+    end}.
+
+offline_group_edit_requires_scope_and_exact_member() ->
     with_mocks(fun() ->
         Original = application:get_env(imboy, journal_lease_tenant),
         application:set_env(imboy, journal_lease_tenant, {dedicated, ?TENANT}),

@@ -180,7 +180,12 @@ check(Mode) ->
         end
     end.
 
-publish_replay_keeps_sequence_and_unread_test() ->
+publish_replay_keeps_sequence_and_unread_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun publish_replay_keeps_sequence_and_unread/0)
+    end}.
+
+publish_replay_keeps_sequence_and_unread() ->
     At = <<"2026-12-12T00:00:00Z">>,
     Event = #{
         <<"kind">> => <<"publish">>,

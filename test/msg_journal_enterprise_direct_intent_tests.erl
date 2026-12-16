@@ -1415,7 +1415,12 @@ unsupported_attachment_does_not_enter_cold_pg_preparation_test() ->
         meck:unload(Mods)
     end.
 
-enterprise_group_provisions_only_owned_human_route_test() ->
+enterprise_group_provisions_only_owned_human_route_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun enterprise_group_provisions_only_owned_human_route/0)
+    end}.
+
+enterprise_group_provisions_only_owned_human_route() ->
     Resource = #{
         sender_kind => <<"human">>,
         sender_uid => 101,
@@ -1514,7 +1519,12 @@ enterprise_group_provisions_only_owned_human_route_test() ->
 restore_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);
 restore_env(Key, undefined) -> application:unset_env(imboy, Key).
 
-enterprise_group_writer_binds_snapshot_and_notifies_once_test() ->
+enterprise_group_writer_binds_snapshot_and_notifies_once_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun enterprise_group_writer_binds_snapshot_and_notifies_once/0)
+    end}.
+
+enterprise_group_writer_binds_snapshot_and_notifies_once() ->
     Tenant = <<"isolated-group">>,
     Expiry = erlang:system_time(millisecond) + 60000,
     Resource = #{
@@ -1592,7 +1602,12 @@ enterprise_group_writer_binds_snapshot_and_notifies_once_test() ->
         restore_env(journal_lease_tenant, PreviousTenant)
     end.
 
-enterprise_group_intent_requires_exact_signed_workspace_scope_test() ->
+enterprise_group_intent_requires_exact_signed_workspace_scope_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun enterprise_group_intent_requires_exact_signed_workspace_scope/0)
+    end}.
+
+enterprise_group_intent_requires_exact_signed_workspace_scope() ->
     Ctx = #{
         organization_id => 9,
         source_kind => application,
