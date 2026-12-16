@@ -28,4 +28,14 @@ validate_rejects_unknown_mode_test() ->
     application:unset_env(imboy_journal, mode).
 
 projector_specs_always_include_journal_test() ->
-    ?assertMatch([#{id := msg_journal_projector}], imboy_sup:journal_projector_specs()).
+    %% 契约：journal projector 恒挂（不随 feature 门控消失）。a5f0af282 起
+    %% group_parent_authority_recovery 与其在同一非门控列表恒挂，原先的
+    %% 「恰好一个 spec」断言过期——改为包含式断言，两者都锁住。
+    Specs = imboy_sup:journal_projector_specs(),
+    ?assertMatch([#{id := msg_journal_projector} | _], Specs),
+    ?assert(
+        lists:any(
+            fun(#{id := Id}) -> Id =:= group_parent_authority_recovery end,
+            Specs
+        )
+    ).
