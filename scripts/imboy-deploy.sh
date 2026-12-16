@@ -44,7 +44,7 @@ usage() {
   echo "用法: bash scripts/imboy-deploy.sh <all|api|admin|cs|web|migrate|rollback> [-v|--verbose] [-l|--local] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh all -l                    # 全量：api + admin + cs + web（后端恰一次）"
   echo "      bash scripts/imboy-deploy.sh all --offline -l          # 全量，后端走离线升级时序（Journal 固定节点名）"
-  echo "      注：api/all 探测到 Journal 落盘成员时会自动固定该节点名并改用离线升级时序"
+  echo "      注：api/all 探测到 Journal 落盘成员后按 T3 节点名合同决策（显式名权威；换名/同名自动走离线时序）"
   echo "      bash scripts/imboy-deploy.sh migrate --offline [-v] [-l] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH] [--c2g-backfill]"
   echo "      bash scripts/imboy-deploy.sh cs --skip-backend          # 仅发布 CS 面（后端不动）"
@@ -816,26 +816,151 @@ case "$COMPONENT" in
     ;;
 esac
 
-# Journal 落盘后节点名是这台服务器的持久身份（Ra 成员配置绑定 node()）。
-# 发布配置里的 DEPLOY_NODE_NAME（或自动生成的临时名字）与落盘成员不一致时，
-# 以落盘成员为准并自动改用离线升级时序（停旧节点 → 迁移 → 同名启动），
-# 让 `all -l` / `api` 不再因为节点名漂移在停机前被拒。
-if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${JOURNAL_MEMBER_NODE:-}" ]]; then
-  journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
-  journal_member_host="${JOURNAL_MEMBER_NODE#*@}"
-  journal_node_host="${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}"
-  [[ "$journal_member_host" == "$journal_node_host" ]] \
-    || fail "Journal 落盘成员 $JOURNAL_MEMBER_NODE 与部署节点主机 $journal_node_host 不一致，拒绝自动切换节点名"
-  if [[ -n "${DEPLOY_NODE_NAME:-}" && "$DEPLOY_NODE_NAME" != "$journal_member_name" ]]; then
-    log "Journal 数据目录落盘成员为 $JOURNAL_MEMBER_NODE：忽略配置节点名 $DEPLOY_NODE_NAME，改用固定节点名 $journal_member_name"
-  elif [[ -z "${DEPLOY_NODE_NAME:-}" ]]; then
-    log "Journal 数据目录落盘成员为 $JOURNAL_MEMBER_NODE：使用固定节点名 $journal_member_name"
+# T3 动态节点名合同：DEPLOY_NODE_NAME 是本次发布节点名的权威输入（禁止自动覆盖）。
+# 1) 显式指定且与 Journal 落盘成员一致 → 原名复用、不重签（同一发布事务重试保持身份
+#    稳定）。候选与活动节点同名，两者不能并存，所以同样走离线升级时序。
+# 2) 显式指定且不一致 → 变长一律拒绝（原地重签要求等长名，变长需整体重写 snapshot
+#    body，无安全实现；此拒绝发生在任何节点启停之前）；等长默认就走离线重签时序
+#    （停旧节点 → preflight/plan → 原地重签身份元数据 → verify → 新名启动）。
+#    不设额外开关：显式 DEPLOY_NODE_NAME 是产品需求，禁止靠固定旧名或开关默认拒绝。
+# 3) 未显式指定 → 生成与落盘成员等长的确定性新名，且区分三种情形：
+#    a. 同一发布事务重试（中断续跑）：复用服务器侧事务标记
+#       $DEPLOY_PROJECT_DIR/.imboy-deploy-node-name（内容 "source_head name"）里的名字，
+#       标记在成功发布收尾时清除——续跑不漂移；
+#    b. 一次新发布：imboy + hex(sha256("source_head:member")) 截断为落盘成员等长
+#       （成员名长度 <9 时拒发并提示显式指定；碰撞则换盐重算），并写入事务标记；
+#    c. 同一源码 SHA 再次独立发布：上次发布成功已重签且标记已清，本次按当前落盘成员
+#       重新派生 → 得到与上次不同的新名（不能靠 Git SHA 前缀同名）。
+if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) ]]; then
+  # 事务标记独立于落盘成员探测读取：同一候选中断续跑时，守卫因未完成重签事务
+  # 探不到落盘成员（check_prod_config 放行该形态），必须靠标记恢复节点名。
+  deploy_txn_marker="$DEPLOY_PROJECT_DIR/.imboy-deploy-node-name"
+  txn_name=""; txn_head=""
+  txn_state="$(ssh_cap "cat '$deploy_txn_marker' 2>/dev/null" 2>/dev/null || true)"
+  if [[ -n "$txn_state" ]]; then
+    txn_head="${txn_state%% *}"; txn_name="${txn_state#* }"
+    if [[ "$txn_state" != *" "* || ! "$txn_head" =~ ^[0-9a-f]{40}$ || ! "$txn_name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+      warn "发布事务节点名标记内容异常（忽略并继续，必要时人工删除 $deploy_txn_marker）"
+      txn_name=""; txn_head=""
+    fi
   fi
-  DEPLOY_NODE_NAME="$journal_member_name"
-  if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
-    OFFLINE_UPGRADE=1
-    DEPLOY_ARGS+=(--offline)
-    log "Journal 落盘成员与候选节点同名：自动改用离线升级时序（停旧节点→迁移→同名启动）"
+
+  if [[ -z "${JOURNAL_MEMBER_NODE:-}" ]]; then
+    # 探不到落盘成员：首次安装（新目录）或重签事务未收敛的续跑。
+    if [[ -n "$txn_name" && "$txn_head" == "$BACKEND_SOURCE_HEAD" ]]; then
+      # 同一源码的续跑：复用标记名（无论本次是否显式传了 --offline——初始运行可能
+      # 内部强制离线，同命令重试不应因预检顺序被拒）。显式指定了不同名字时拒绝，
+      # 绝不覆盖权威输入。
+      if [[ -n "${DEPLOY_NODE_NAME:-}" && "$DEPLOY_NODE_NAME" != "$txn_name" ]]; then
+        fail "存在发布事务节点名标记（$txn_name，源码 $txn_head），与本轮显式 DEPLOY_NODE_NAME（$DEPLOY_NODE_NAME）不一致。
+  请先以标记候选完成该次发布，或人工核查后删除 $deploy_txn_marker 与 $DEPLOY_PROJECT_DIR/.imboy-offline-upgrade 再换名；禁止覆盖遗留事务目标。"
+      fi
+      DEPLOY_NODE_NAME="$txn_name"
+      if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+        OFFLINE_UPGRADE=1
+        DEPLOY_ARGS+=(--offline)
+      fi
+      log "Journal 落盘成员暂不可探测（重签事务未收敛）：按本发布事务标记续跑，节点名 $DEPLOY_NODE_NAME（源码 $txn_head）"
+    elif [[ -n "$txn_name" ]]; then
+      fail "存在发布事务节点名标记（$txn_name，源码 $txn_head），与本次源码 $BACKEND_SOURCE_HEAD 不一致。
+  请先以标记对应的候选完成该次 api --offline 发布，或人工核查后删除 $deploy_txn_marker 与
+  $DEPLOY_PROJECT_DIR/.imboy-offline-upgrade；禁止在遗留事务未收敛时换源码发布。"
+    elif [[ "${TXN_INCOMPLETE_RETRY:-0}" == "1" ]]; then
+      # 预检探到未完成重签事务（check_prod_config 放行信号）但没有标记：只允许
+      # 显式指定候选名（--offline 或决策块将强制离线）；自动名无从得知遗留事务
+      # 目标，fail-closed 拒绝。
+      if [[ -z "${DEPLOY_NODE_NAME:-}" ]]; then
+        fail "Journal 数据目录存在未完成的重签事务，但没有发布事务节点名标记且未显式指定 DEPLOY_NODE_NAME。
+  请人工核查 $DEPLOY_PROJECT_DIR/.imboy-offline-upgrade 与 Journal 数据目录 rekey-txn/ 后重试。"
+      fi
+      if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+        OFFLINE_UPGRADE=1
+        DEPLOY_ARGS+=(--offline)
+        log "Journal 重签事务未收敛：强制离线时序续跑（候选 $DEPLOY_NODE_NAME），启动前守卫将核对清单目标后 resume"
+      fi
+    fi
+    # 无标记且探不到落盘成员 = 全新安装：维持首次安装语义（决策块无事可做）。
+  else
+    journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
+    journal_member_host="${JOURNAL_MEMBER_NODE#*@}"
+    journal_node_host="${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}"
+    [[ "$journal_member_host" == "$journal_node_host" ]] \
+      || fail "Journal 落盘成员 $JOURNAL_MEMBER_NODE 与部署节点主机 $journal_node_host 不一致，拒绝自动切换节点名"
+    # 标记名已上盘（=当前落盘成员）说明上次发布实际完成、仅清除失败 → 标记失效。
+    [[ "$txn_name" != "$journal_member_name" ]] || { txn_name=""; txn_head=""; }
+    txn_conflict() {
+      fail "存在未完成的发布事务（节点名标记 $txn_name，源码 $txn_head，维护标记/候选目录属它）。
+  请先用同一候选完成该次发布（同一命令重试会自动复用 $txn_name），或人工核查后删除
+  $deploy_txn_marker 与 $DEPLOY_PROJECT_DIR/.imboy-offline-upgrade 再以新节点名发布；
+  禁止在遗留事务未收敛时悄悄换轨。"
+    }
+
+    # 自动节点名：imboy + hex(sha256("<source_head>:<member>:<salt>")) 截断为等长。
+    # 同一 (源码, 落盘成员) 恒同名；再次独立发布时落盘成员已变 → 派生输入变 → 新名。
+    auto_gen_node_name() {
+      local want_len=${#journal_member_name} salt=1 digest
+      GEN_NODE_NAME=""
+      while [[ "$salt" -le 3 ]]; do
+        digest="$(printf '%s:%s:%s' "$BACKEND_SOURCE_HEAD" "$journal_member_name" "$salt" \
+          | shasum -a 256 2>/dev/null | awk '{print $1}')"
+        [[ "$digest" =~ ^[0-9a-f]{64}$ ]] \
+          || digest="$(printf '%s:%s:%s' "$BACKEND_SOURCE_HEAD" "$journal_member_name" "$salt" \
+               | openssl dgst -sha256 2>/dev/null | awk '{print $NF}')"
+        [[ "$digest" =~ ^[0-9a-f]{64}$ ]] \
+          || fail "无法计算 sha256（shasum 与 openssl 均不可用），请显式指定 DEPLOY_NODE_NAME"
+        GEN_NODE_NAME="imboy${digest:0:$((want_len - 5))}"
+        [[ "$GEN_NODE_NAME" != "$journal_member_name" ]] && break
+        salt=$((salt + 1))
+      done
+      [[ -n "$GEN_NODE_NAME" && "$GEN_NODE_NAME" != "$journal_member_name" ]] \
+        || fail "自动节点名与落盘成员同名（派生异常），请显式指定 DEPLOY_NODE_NAME"
+      [[ "$GEN_NODE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]] \
+        || fail "自动生成节点名非法: $GEN_NODE_NAME"
+    }
+
+    if [[ -n "${DEPLOY_NODE_NAME:-}" ]]; then
+      if [[ "$DEPLOY_NODE_NAME" == "$journal_member_name" ]]; then
+        log "节点名与 Journal 落盘成员一致（$journal_member_name）：同名复用，不重签"
+        [[ -z "$txn_name" || "$txn_name" == "$DEPLOY_NODE_NAME" ]] || txn_conflict
+        if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+          OFFLINE_UPGRADE=1
+          DEPLOY_ARGS+=(--offline)
+          log "Journal 已落盘且候选与活动节点同名（两者不能并存）：自动改用离线升级时序（停旧节点→迁移→同名启动）"
+        fi
+      elif [[ "${#DEPLOY_NODE_NAME}" -ne "${#journal_member_name}" ]]; then
+        fail "显式节点名 $DEPLOY_NODE_NAME（${#DEPLOY_NODE_NAME} 字符）与 Journal 落盘成员 $journal_member_name（${#journal_member_name} 字符）长度不同：原地重签要求等长名，拒绝发布（此拒绝发生在任何节点启停之前；确需变长名须按 Journal 运维流程迁移数据目录）"
+      else
+        log "Journal 落盘成员 $journal_member_name → 本次发布节点名 $DEPLOY_NODE_NAME（离线重签换名）"
+        [[ -z "$txn_name" || "$txn_name" == "$DEPLOY_NODE_NAME" ]] || txn_conflict
+        if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+          OFFLINE_UPGRADE=1
+          DEPLOY_ARGS+=(--offline)
+        fi
+      fi
+    else
+      # 自动名 = "imboy" 前缀(5) + 至少 4 位 sha256 摘要字符：成员名 <9 时摘料不足
+      # （6≤L<9 无法在保留可读前缀与碰撞余量下生成，5 字符的 compose/helm 固定名
+      # imboy 同拒——该形态本就不换名），一律拒发并提示显式指定。
+      if [[ "${#journal_member_name}" -lt 9 ]]; then
+        fail "Journal 落盘成员名过短（${#journal_member_name} 字符，自动生成要求 ≥9），无法自动生成等长新名；请显式指定 DEPLOY_NODE_NAME"
+      fi
+      if [[ -n "$txn_name" && "$txn_head" == "$BACKEND_SOURCE_HEAD" ]]; then
+        DEPLOY_NODE_NAME="$txn_name"
+        log "未指定节点名：复用本发布事务标记名 $DEPLOY_NODE_NAME（源码 $txn_head，中断续跑不漂移）"
+      else
+        auto_gen_node_name
+        DEPLOY_NODE_NAME="$GEN_NODE_NAME"
+        log "未指定节点名：按落盘成员等长自动生成 $DEPLOY_NODE_NAME（落盘成员 $journal_member_name，sha256(source_head:member) 确定性截断），本次发布走离线重签换名"
+      fi
+      if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+        OFFLINE_UPGRADE=1
+        DEPLOY_ARGS+=(--offline)
+      fi
+      # 服务器侧持久化本次发布事务的节点名（0600）：中断重试时决策块复用同一名字；
+      # 成功发布由 blue_green_deploy.sh 收尾清除。写入失败即拒绝（重试漂移比拒绝更危险）。
+      ssh_exec "umask 077 && printf '%s\n' '$BACKEND_SOURCE_HEAD $DEPLOY_NODE_NAME' > '$deploy_txn_marker'" \
+        || fail "无法写入发布事务节点名标记 $deploy_txn_marker，拒绝继续"
+    fi
   fi
 fi
 

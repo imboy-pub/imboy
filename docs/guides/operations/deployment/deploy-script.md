@@ -100,10 +100,11 @@ DB_PORT=5182                   # 宿主机映射端口
 > `.env.deploy` 已加入 `.gitignore`，不会提交到仓库。
 
 旧命令中的服务器地址和版本号分别迁移为 `SERVER_HOST`、`DEPLOY_VSN`；
-节点名优先读取 `DEPLOY_NODE_NAME`；留空时由统一入口按时间自动生成（`api --offline` 为
-`upgrade_<源码头>`）。**含 Journal 的部署（alpha.86 起）不要留空**：数据目录的 Ra 成员绑定落盘时的
-节点名，换名候选会被启动前门禁拒绝；从第一次发布起固定一个值，之后走 `api --offline`
-（见常见问题「Journal 数据目录与节点名」）。旧 `-v` 对应统一入口末尾的 `-v`。
+节点名以 `DEPLOY_NODE_NAME` 为权威输入：显式同名走离线同名升级；显式异名（等长）默认就走
+离线重签换名（没有额外开关，2026-12-16 起 `DEPLOY_ALLOW_REKEY` 已删除）；显式变长名在
+任何节点启停之前被拒绝（原地重签要求等长名）。留空时由统一入口确定性地自动生成（同一发布
+事务重试复用事务标记，新发布按 `sha256(source_head:member)` 等长截断，详见常见问题
+「Journal 数据目录与节点名」）。旧 `-v` 对应统一入口末尾的 `-v`。
 `api/all --local` 会在 SSH 前把本地 `VERSION`、`relx.config` 和
 `DEPLOY_RELX_CONFIG`（默认 `relxpro.config`）同步为 `DEPLOY_VSN`，再上传同一版本源码。
 销售版还必须为每套客户配置独立的 `DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE`：
@@ -294,8 +295,8 @@ SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has
 |------|------|
 | SSH ControlMaster | 整个部署只握手一次，所有命令复用同一 TCP 连接 |
 | 远端编译 | `git pull` + `make rel` 在服务器上执行，避免本地环境差异 |
-| 节点命名 | `DEPLOY_NODE_NAME@127.0.0.1`；留空时使用 `MMDDHHmm@127.0.0.1`（`api --offline` 为 `upgrade_<源码头 12 位>@127.0.0.1`）。Journal 落盘之后必须固定，见常见问题「Journal 数据目录与节点名」 |
-| Journal 落盘身份 | 启动前门禁带候选节点名，只读核对数据目录的 `ra/<uid>/config` 与 `identity/<cluster>.term`：节点名、选民集、保留策略任一与候选不一致即拒绝，未启停任何节点；续跑路径在候选启动前做同一核对 |
+| 节点命名 | `DEPLOY_NODE_NAME@127.0.0.1` 是权威输入：显式同名→离线同名升级；显式异名（等长）→默认离线重签换名（无额外开关）；显式变长名→任何启停之前拒绝。留空时确定性自动生成：同一发布事务重试复用服务器侧事务标记（`.imboy-deploy-node-name`，成功后清除），新发布为 `imboy` + hex(sha256(source_head:member)) 等长截断（成员名 <9 字符拒发（"imboy" 前缀 5 + 至少 4 位摘要字符；compose/helm 固定名 `imboy` 5 字符属此列，但该形态本就不换名），请显式指定）。Journal 落盘之后换名必须走离线重签，见常见问题「Journal 数据目录与节点名」 |
+| Journal 落盘身份 | 启动前门禁带候选节点名，只读核对数据目录的 `ra/<uid>/config` 与 `identity/<cluster>.term`：节点名、选民集、保留策略任一与候选不一致即拒绝，未启停任何节点；`api --offline` 时序另传 `--rekey-pending`：落盘身份自洽而候选名不同时放行为 `JOURNAL_STORE=REKEY_REQUIRED`（停旧节点后原地重签），变长名且目录含 RASN `.dat` 则 `journal_rekey_length_mismatch_with_rasn_files` 提前拒绝；任何未完成重签事务（`rekey-txn` 残留）一律 `journal_rekey_txn_incomplete` 拒绝；续跑路径在候选启动前做同一核对，重签之后以目标完整名严格复核才启动候选 |
 | 就绪检测 | 新节点就绪检测用 40s 轮询（每 2s 探 `GET /healthz`，需 HTTP 200 且自报 `version` 与目标版本一致才判就绪，见 `scripts/lib/blue_green_deploy.sh` 的 `wait_for_health/2`），替代固定 sleep，慢服务器不误报 |
 | 依赖 pin 对齐 | 编译前 `scripts/lib/sync_pinned_deps.sh` 让服务器 `deps/` 的检出与 `include/deps.mk` 的 pin 一致（erlang.mk 只在依赖目录缺失时才拉取，pin 升级本身不触发），编译后 `--check` 复核。无漂移时零开销；有漂移时该次发布把漂移的依赖一次性升到 pin 并重编，构建明显变长 |
 | 输入校验 | `SERVER_HOST`、`VSN`、`COOKIE` 等均有正则校验，防注入 |
@@ -382,19 +383,35 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
 
 - `JOURNAL_STORE=NEW data_dir=<dir>`：数据目录还没有落盘成员，候选以自己的节点名建库；
 - `JOURNAL_STORE=BOUND node=<name@host>`：落盘成员与候选节点名一致；
+- `JOURNAL_STORE=REKEY_REQUIRED persisted=<old@host> candidate=<new@host>`：仅 `api --offline`
+  时序（守卫收到 `--rekey-pending`）且落盘身份本身完全自洽而候选名不同——发布链在停旧节点
+  之后对数据目录原地重签（等长名前提，见下），再以目标完整名**严格**复核（不带该标志），
+  通过才允许启动候选；蓝绿并存模式不带该标志，候选≠落盘成员照旧拒绝；
 - `BOOT_CONFIG=FAIL journal_member_node_mismatch`（节点名）、`journal_member_retention_mismatch`
-  （保留策略）、`journal_member_voters_mismatch`（集群选民集）等：不一致，拒绝。
+  （保留策略）、`journal_member_voters_mismatch`（集群选民集）、
+  `journal_rekey_length_mismatch_with_rasn_files`（变长名且目录含 RASN `.dat`，原地重签需重写
+  文件体，已在停旧节点之前拒绝，目录零修改）、`journal_rekey_txn_incomplete`（数据目录有未
+  完成的重签事务：锁/备份/未完成清单——**凡未完成事务，启动路径必须拒绝**）等：拒绝。
 
 处置要点：
 
-- **从第一次含 Journal 的发布起固定 `DEPLOY_NODE_NAME`，之后不再改。** 留空自动生成的名字
-  （时间戳、`upgrade_<源码头>`）每次发布都不同；数据目录一旦落盘，下一次发布就会被拒绝。
-  `api` / `all` 发布时会先只读探测落盘成员：若 `.env.deploy` 里的节点名与之不同，会忽略配置值、
-  改用落盘成员节点名继续发布（日志给出提示），不会再在停机前因节点名漂移失败。
-- 与旧节点同名时两者不能并存（同名注册冲突）：固定节点名之后，后端发布须走离线升级
-  （停旧节点 → 迁移 → 同名启动，一次受控的短暂重启，不是零停机蓝绿）。`api` / `all` 一旦
-  探测到 Journal 落盘成员，会自动采用离线升级时序并给子命令补 `--offline`；也可显式传
-  `all --offline`（`all` 其余 admin/cs/web 组件照常继续）。
+- **`DEPLOY_NODE_NAME` 是权威输入，入口不会覆盖它。** 显式与落盘成员同名 → 不重签，但候选与
+  活动节点同名不能并存，自动改走离线升级（停旧节点 → 迁移 → 同名启动，一次受控的短暂重启，
+  不是零停机蓝绿）；显式异名且与落盘成员**等长** → 默认就走离线重签换名（停旧节点 → 工具
+  preflight/plan → 事务化原地重签 → verify → 严格复核 → 新名启动；2026-12-16 起不再需要
+  `DEPLOY_ALLOW_REKEY`，该开关已删除）；显式**变长**名 → 在任何节点启停之前拒绝（原地重签
+  要求等长名，变长需整体重写 snapshot body，无安全实现；确需变长名须按 Journal 运维流程
+  迁移数据目录）。`api` / `all` 一旦探测到 Journal 落盘成员且决策涉及换名/同名，会自动给
+  子命令补 `--offline`；也可显式传 `all --offline`（`all` 其余 admin/cs/web 组件照常继续）。
+- 留空时的自动命名区分三种情形：**同一发布事务重试**（中断续跑）复用服务器侧事务标记
+  `​$DEPLOY_PROJECT_DIR/.imboy-deploy-node-name`（内容「源码头 节点名」，成功发布收尾时清除，
+  与维护标记同生命周期）；**一次新发布**按 `imboy` + hex(sha256(source_head:member)) 截断为
+  落盘成员等长（确定性，不靠时间随机值）；**同一源码 SHA 再次独立发布**在上次成功后落盘成员
+  已是新名 → 派生输入变化 → 得到不同的新名。成员名短于 9 字符（如 compose/helm 固定名
+  `imboy`）无法自动生成等长新名，直接拒发并提示显式指定——该形态本就不换名，不受影响。
+- 遗留事务约束：决策块发现事务标记与本候选冲突时 fail-closed（先以标记候选完成该次发布，
+  或人工核查后删除标记与维护标记）；中断在重签阶段时，同一候选重试 `api --offline` 会在
+  启动前守卫处自动 `resume` 收敛后重跑守卫。
 - release 目录名是 `imboy-<版本>-<节点名>`。同版本换源码时，离线升级会自动给候选目录追加
   源码头短 sha 后缀（`imboy-<版本>-<节点名>-<sha9>`），不改活动目录，因此 `all -l` 无需
   先手改 `DEPLOY_VSN` 也能成功；仍建议正式发版时升版本号。

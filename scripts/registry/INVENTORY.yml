@@ -1112,6 +1112,12 @@
   purpose: "销售发布配置校验"
   evidence: "lib/blue_green_deploy.sh"
 
+- path: scripts/release/journal_node_rekey.escript
+  category: optional
+  disposition: keep
+  purpose: "Journal 原地重签工具（换节点名时只改写 ra/identity/meta 身份；事务清单与崩溃恢复；权威副本在 imboy-journal/tools，两份须字节一致）"
+  evidence: "lib/blue_green_deploy.sh（rekey_journal_identity 与恢复处理器）"
+
 - path: scripts/release/validate_boot_config.escript
   category: optional
   disposition: keep

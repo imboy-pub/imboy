@@ -33,6 +33,12 @@ for last_arg in "$@"; do :; done
 cmd="${last_arg:-}"
 
 case "$cmd" in
+  *"mindepth 1 -type d 2>/dev/null | sort -V"*)
+    # 恢复点守卫：定位被拉起目录的版本目录（桩返回该目录自己的 $TEST_VSN）。
+    dir=$(printf '%s\n' "$cmd" | sed -n "s/^find '\([^']*\)'.*/\1/p")
+    printf '%s\n' "$dir/releases/$TEST_VSN"
+    exit 0
+    ;;
   *": imboy-journal-store-gate"*)
     # 续跑前核对 Journal 落盘成员身份（只读）：默认与候选节点名一致；旋钮打开时报不一致。
     echo STORE_GATE >>"$MOCK_LOG"
@@ -42,6 +48,30 @@ case "$cmd" in
     else
       printf '%s\n' 'BOOT_CONFIG=PASS mode=single' 'JOURNAL_STORE=BOUND node=testnode@127.0.0.1'
     fi
+    exit 0
+    ;;
+  *": imboy-recovery-point-guard"*)
+    # 恢复点守卫（txn/身份两点）：默认 PASS；旋钮注入未完成事务或名字不一致。
+    if [ "${MOCK_RECOVERY_TXN_FAIL:-0}" = 1 ]; then
+      printf '%s\n' CONFIG_KEYS_OK 'BOOT_CONFIG=FAIL journal_rekey_txn_incomplete lock_present'         'journal_data_dir=/var/lib/imboy/journal' 'JOURNAL_STORE=REKEY_TXN_PENDING'
+    elif [ "${MOCK_RECOVERY_NAME_MISMATCH:-0}" = 1 ]; then
+      printf '%s\n' CONFIG_KEYS_OK         'BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_old@127.0.0.1 candidate prod_other@127.0.0.1'
+    else
+      printf '%s\n' CONFIG_KEYS_OK 'BOOT_CONFIG=PASS mode=single'         'journal_data_dir=/var/lib/imboy/journal' 'JOURNAL_STORE=BOUND node=testnode@127.0.0.1'
+    fi
+    exit 0
+    ;;
+  *": imboy-post-rekey-strict-gate"*)
+    # 重签后、启动前的严格复核（不带 --rekey-pending）：桩返回候选同名 BOUND PASS。
+    candidate=$(printf '%s\n' "$cmd" | sed -n "s/.*--node-name '\([^']*\)'.*/\1/p" | head -1)
+    printf '%s\n' CONFIG_KEYS_OK 'BOOT_CONFIG=PASS mode=single' \
+      'journal_data_dir=/var/lib/imboy/journal' "JOURNAL_STORE=BOUND node=$candidate"
+    exit 0
+    ;;
+  *"sed -n 's/^-name"*)
+    # 活动槽 release 的 vm.args 节点名（同源码续跑是否复用活动目录的判据）：
+    # 桩按测试约定返回候选同名 testnode@127.0.0.1（可复用）。
+    printf '%s\n' 'testnode@127.0.0.1'
     exit 0
     ;;
   *": imboy-offline-state"*)
@@ -544,6 +574,33 @@ for failure in offline_probe offline_backup offline_migrate health; do
   fi
   rm -f -- "$MOCK_LOG.upgrade"
 done
+
+# 【恢复点守卫】恢复链拉起非候选目录前必须过 txn/身份两点核对：
+#   未完成重签事务 → 不拉起（RECOVER_OLD 缺席）且有处置提示；
+#   vm.args -name ≠ Journal 落盘成员 → 不得作为恢复点。
+if ! MOCK_RECOVERY_TXN_FAIL=1 run_deploy offline_backup blue --offline; then
+  assert_absent '恢复点守卫拒绝未完成事务时不拉起旧节点' RECOVER_OLD
+  if grep -q '恢复点守卫' "$TMP_ROOT/output.log" \
+     && grep -q 'journal_rekey_txn_incomplete' "$TMP_ROOT/output.log"; then
+    ok '恢复点守卫输出未完成事务处置提示'
+  else
+    bad '恢复点守卫处置提示缺失（未完成事务）'
+  fi
+else
+  bad '恢复点守卫未拦截未完成事务'
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+if ! MOCK_RECOVERY_NAME_MISMATCH=1 run_deploy offline_backup blue --offline; then
+  assert_absent '恢复点守卫拒绝名字不一致时不拉起旧节点' RECOVER_OLD
+  if grep -q '不得作为恢复点' "$TMP_ROOT/output.log"; then
+    ok '恢复点守卫输出名字不一致处置提示'
+  else
+    bad '恢复点守卫处置提示缺失（名字不一致）'
+  fi
+else
+  bad '恢复点守卫未拦截名字不一致'
+fi
+rm -f -- "$MOCK_LOG.upgrade"
 
 if ! run_deploy health blue --offline \
    && MOCK_NGINX_COLOR=green MOCK_RELEASE_EXISTS=1 \

@@ -23,13 +23,25 @@
 %% --node-name <name@host>：候选节点的 node()。配置规则通过之后，只读地核对 Journal
 %% 数据目录的落盘成员身份（ra/<uid>/config 与 identity/<cluster>.term）能否被这个节点名
 %% 打开：库打开既有存储时逐项比对成员 id、选民集与保留策略，任一不同即拒启。不给则不判。
+%%   给了 --node-name 时先判 rekey 事务状态：<data_dir>/rekey-txn/ 里存在任何
+%%   state≠complete / 不可解析的 *.json 清单、任何 *.backup 或 lock 文件即
+%%   BOOT_CONFIG=FAIL journal_rekey_txn_incomplete（凡未完成事务，启动路径必须拒绝）。
+%% --rekey-pending：只在离线升级时序（api --offline）传入。落盘成员与候选名不同、但落盘
+%%   身份本身完全一致合法（单成员、选民集、保留策略、旁证逐项按落盘节点名自洽）时，
+%%   输出 BOOT_CONFIG=PASS + JOURNAL_STORE=REKEY_REQUIRED persisted=<old@host>
+%%   candidate=<new@host>（换名由发布链在停旧节点之后原地重签）；变长名且目录里存在
+%%   RASN *.dat 文件时不得 PASS（BOOT_CONFIG=FAIL journal_rekey_length_mismatch_with_rasn_files，
+%%   确保在停旧节点之前拒绝）。不带该标志时对落盘身份的判定与既有行为完全一致（严格）。
 %%
 %% 输出契约 / Output contract（每项一行，调用方按前缀解析）：
 %%   CONFIG_KEYS_OK | CONFIG_KEYS_FAIL missing=[..] empty_binary=[..] | CONFIG_KEYS_ERROR <reason>
 %%   BOOT_CONFIG=PASS mode=<single|cluster>，随后一行 journal_data_dir=<dir>
-%%   BOOT_CONFIG=FAIL <reason>（CONFIG_KEYS_* 未通过时不输出）
+%%   BOOT_CONFIG=FAIL <reason>（CONFIG_KEYS_* 未通过时不输出；journal_rekey_* 类失败
+%%     另补一行 journal_data_dir=<dir> 供发布链 resume 定位）
 %%   JOURNAL_STORE=NEW data_dir=<dir> | JOURNAL_STORE=BOUND node=<name@host>
 %%     （仅给了 --node-name 且 BOOT_CONFIG=PASS 时输出；落盘身份不符归入 BOOT_CONFIG=FAIL）
+%%   JOURNAL_STORE=REKEY_REQUIRED persisted=<old@host> candidate=<new@host>
+%%     （仅 --rekey-pending 且候选≠落盘成员但落盘身份自洽时输出）
 %% 退出码：全部通过 0，否则 1。每行只含判定、键名与路径，单行可打印 ASCII。
 %%
 %% 背景（2026-12-14 alpha.86 停机事故）：#145 清理后 Journal 随 backend 无条件启动，
@@ -79,10 +91,10 @@ main(["--self-test"]) ->
 main(Args) ->
     case options(Args) of
         %% --write 只对「给了写入选项」有意义：没给写入选项而只给 --write，一律视为用法错误。
-        {ok, Dir, Tenant, Node, OutPath, [Path | RequiredKeys]} when
-            Dir =/= undefined; Tenant =/= undefined; Node =/= undefined; OutPath =:= undefined
+        {ok, Dir, Tenant, Node, Pending, OutPath, [Path | RequiredKeys]} when
+            Dir =/= undefined; Tenant =/= undefined; Node =/= undefined; Pending =/= none; OutPath =:= undefined
         ->
-            run(Path, [list_to_atom(K) || K <- RequiredKeys], Dir, Tenant, Node, OutPath);
+            run(Path, [list_to_atom(K) || K <- RequiredKeys], Dir, Tenant, Node, Pending, OutPath);
         _ ->
             usage()
     end.
@@ -90,33 +102,35 @@ main(Args) ->
 %% 选项可出现在任意位置（值缺失、重复或未知选项一律拒绝，不猜）；其余参数
 %% 依次为 <sys.config> 与必需键。
 options(Args) ->
-    options(Args, undefined, undefined, undefined, undefined, []).
+    options(Args, undefined, undefined, undefined, none, undefined, []).
 
-options(["--journal-data-dir", Value | Rest], undefined, Tenant, Node, OutPath, Acc) ->
-    options(Rest, Value, Tenant, Node, OutPath, Acc);
-options(["--journal-lease-tenant", Value | Rest], Dir, undefined, Node, OutPath, Acc) ->
-    options(Rest, Dir, Value, Node, OutPath, Acc);
-options(["--node-name", Value | Rest], Dir, Tenant, undefined, OutPath, Acc) ->
-    options(Rest, Dir, Tenant, Value, OutPath, Acc);
-options(["--write", Value | Rest], Dir, Tenant, Node, undefined, Acc) ->
-    options(Rest, Dir, Tenant, Node, Value, Acc);
-options(["--" ++ _ | _], _Dir, _Tenant, _Node, _OutPath, _Acc) ->
+options(["--journal-data-dir", Value | Rest], undefined, Tenant, Node, Pending, OutPath, Acc) ->
+    options(Rest, Value, Tenant, Node, Pending, OutPath, Acc);
+options(["--journal-lease-tenant", Value | Rest], Dir, undefined, Node, Pending, OutPath, Acc) ->
+    options(Rest, Dir, Value, Node, Pending, OutPath, Acc);
+options(["--node-name", Value | Rest], Dir, Tenant, undefined, Pending, OutPath, Acc) ->
+    options(Rest, Dir, Tenant, Value, Pending, OutPath, Acc);
+options(["--rekey-pending" | Rest], Dir, Tenant, Node, none, OutPath, Acc) ->
+    options(Rest, Dir, Tenant, Node, pending, OutPath, Acc);
+options(["--write", Value | Rest], Dir, Tenant, Node, Pending, undefined, Acc) ->
+    options(Rest, Dir, Tenant, Node, Pending, Value, Acc);
+options(["--" ++ _ | _], _Dir, _Tenant, _Node, _Pending, _OutPath, _Acc) ->
     error;
-options([Arg | Rest], Dir, Tenant, Node, OutPath, Acc) ->
-    options(Rest, Dir, Tenant, Node, OutPath, [Arg | Acc]);
-options([], Dir, Tenant, Node, OutPath, Acc) ->
-    {ok, Dir, Tenant, Node, OutPath, lists:reverse(Acc)}.
+options([Arg | Rest], Dir, Tenant, Node, Pending, OutPath, Acc) ->
+    options(Rest, Dir, Tenant, Node, Pending, OutPath, [Arg | Acc]);
+options([], Dir, Tenant, Node, Pending, OutPath, Acc) ->
+    {ok, Dir, Tenant, Node, Pending, OutPath, lists:reverse(Acc)}.
 
 usage() ->
     io:format(
         standard_error,
         "usage: validate_boot_config.escript [--journal-data-dir <dir>] [--journal-lease-tenant <name>] "
-        "[--node-name <name@host>] [--write <tmp>] <sys.config> [RequiredKey ...] | --self-test~n",
+        "[--node-name <name@host>] [--rekey-pending] [--write <tmp>] <sys.config> [RequiredKey ...] | --self-test~n",
         []
     ),
     halt(2).
 
-run(Path, RequiredKeys, Dir, Tenant, Node, OutPath) ->
+run(Path, RequiredKeys, Dir, Tenant, Node, Pending, OutPath) ->
     %% 任何意外异常都不得把配置项带进崩溃报告：统一收敛为一行判定。
     %% 结果统一为 {{必需键判定, 启动判定}, 落盘身份判定}，不适用的一律是 skip。
     try
@@ -125,7 +139,8 @@ run(Path, RequiredKeys, Dir, Tenant, Node, OutPath) ->
                 {ok, Bin, Terms} ->
                     case with_overrides(Bin, Terms, Dir, Tenant) of
                         {ok, FinalBin, FinalTerms} ->
-                            {Verdict, Store} = store_check(evaluate(FinalTerms, RequiredKeys), FinalTerms, Node),
+                            {Verdict, Store} =
+                                store_check(evaluate(FinalTerms, RequiredKeys), FinalTerms, Node, Pending),
                             ok = maybe_write(Verdict, FinalBin, OutPath),
                             {Verdict, Store};
                         %% 写入阶段给出的明确判定（如租户不一致）：沿用原配置的必需键结论。
@@ -510,17 +525,39 @@ check_members(JEnv) ->
 %% ---------------------------------------------------------------------------
 
 %% 配置规则全过之后才看落盘存储；没给 --node-name 的调用方（对配置真源的预检）不判。
-store_check({keys_ok, {boot_pass, _, DataDir}} = Passed, Terms, Node) when Node =/= undefined ->
+store_check({keys_ok, {boot_pass, _, DataDir}} = Passed, Terms, Node, Pending) when Node =/= undefined ->
     {ok, JEnv} = app_env(imboy_journal, lists:flatten(Terms)),
-    case store_rules(DataDir, JEnv, Node) of
+    case store_rules(DataDir, JEnv, Node, Pending) of
         {ok, Store} -> {Passed, Store};
-        {error, Reason} -> {{keys_ok, {boot_fail, Reason}}, skip}
+        %% journal_rekey_* 类失败把数据目录一并回传（发布链 resume 要用）；其余保持 skip。
+        {error, Reason} ->
+            case is_rekey_fail(Reason) of
+                true -> {{keys_ok, {boot_fail, Reason}}, {store_fail_dir, DataDir}};
+                false -> {{keys_ok, {boot_fail, Reason}}, skip}
+            end
     end;
-store_check(Evaluation, _Terms, _Node) ->
+store_check(Evaluation, _Terms, _Node, _Pending) ->
     {Evaluation, skip}.
 
+is_rekey_fail({journal_rekey_txn_incomplete, _}) -> true;
+is_rekey_fail(journal_rekey_txn_incomplete) -> true;
+is_rekey_fail({journal_rekey_length_mismatch_with_rasn_files, _, _, _, _}) -> true;
+is_rekey_fail(_) -> false.
+
+%% 兼容入口：不带 --rekey-pending 即严格模式（与既有行为完全一致）。
 store_rules(DataDir, JEnv, Node) ->
+    store_rules(DataDir, JEnv, Node, none).
+
+%% 落盘存储身份（只读）。Pending=pending（--rekey-pending）时：候选≠落盘成员但落盘身份
+%% 自洽 → REKEY_REQUIRED（发布链停旧节点后原地重签）；变长且存在 RASN dat → 拒。
+store_rules(DataDir, JEnv, Node, Pending) ->
     try
+        %% 未完成事务最先判（含严格模式）：凡判定未完成，启动路径必须拒绝。
+        case txn_status(DataDir) of
+            none -> ok;
+            complete -> ok;
+            {incomplete, Detail} -> throw({journal_rekey_txn_incomplete, Detail})
+        end,
         Candidate = check_node(Node),
         System = proplists:get_value(ra_system, JEnv, imboy_journal),
         Cluster = proplists:get_value(cluster_name, JEnv, imboy_journal),
@@ -544,29 +581,40 @@ store_rules(DataDir, JEnv, Node) ->
                 case read_member_config(filename:join(RaDir, Member)) of
                     {ok, #{id := Id, uid := Uid, initial_members := Ids,
                            cluster_name := Cluster, machine := Machine}} ->
-                        %% 节点差异最先报：它的处置最明确（换回落盘成员的节点名）。
-                        Id =:= ServerId orelse throw({journal_member_node_mismatch, persisted, node_of(Id), candidate, Candidate}),
-                        lists:sort(Ids) =:= Voters orelse throw(journal_member_voters_mismatch),
-                        Stored =
-                            case Machine of
-                                {module, imboy_journal_wal_machine, S} -> S;
-                                _ -> throw(journal_member_config_invalid)
-                            end,
-                        Wanted = retention_policy(candidate_machine_config(JEnv)),
-                        case retention_policy(Stored) =:= Wanted of
-                            true ->
-                                ok;
-                            false ->
-                                throw(
-                                    {journal_member_retention_mismatch, [
-                                        K
-                                     || K <- ?RETENTION_KEYS,
-                                        maps:get(K, retention_policy(Stored), undefined) =/= maps:get(K, Wanted, undefined)
-                                    ]}
-                                )
-                        end,
-                        ok = check_sidecar(Sidecar, System, Cluster, ServerId, Uid, Members),
-                        {ok, {store_bound, Node}};
+                        case Id of
+                            ServerId ->
+                                ok = verify_member_voters_retention(Id, Ids, Voters, Machine, JEnv, Sidecar, System, Cluster, Uid, Members),
+                                {ok, {store_bound, Node}};
+                            %% 节点差异最先报：它的处置最明确（换回落盘成员的节点名）。
+                            _ ->
+                                PersistedNode = node_of(Id),
+                                case
+                                    Pending =:= pending
+                                    andalso is_atom(PersistedNode)
+                                of
+                                    true ->
+                                        %% 变长 + RASN：原地重签要求等长名，必须在停旧节点之前拒绝。
+                                        case
+                                            length(atom_to_list(PersistedNode)) =/= length(atom_to_list(Candidate))
+                                            andalso rasn_dat_files(RaDir, Uid) =/= []
+                                        of
+                                            true ->
+                                                throw({journal_rekey_length_mismatch_with_rasn_files,
+                                                    persisted, PersistedNode, candidate, Candidate});
+                                            false ->
+                                                %% 以落盘节点名为期望重验选民集/保留策略/旁证：
+                                                %% 只有落盘身份本身完全自洽才允许 REKEY_REQUIRED。
+                                                ok = verify_member_voters_retention(
+                                                    Id, Ids, [Id], Machine, JEnv,
+                                                    Sidecar, System, Cluster, Uid, [PersistedNode]),
+                                                %% candidate 用原始字符串形态（与 store_bound 同约定）。
+                                                {ok, {store_rekey_pending, PersistedNode, Node, DataDir}}
+                                        end;
+                                    _ ->
+                                        throw({journal_member_node_mismatch,
+                                            persisted, PersistedNode, candidate, Candidate})
+                                end
+                        end;
                     %% 形状不认识：库一律拒启；带 id 时仍把节点差异报出来。
                     {ok, #{id := Id}} ->
                         Id =:= ServerId orelse throw({journal_member_node_mismatch, persisted, node_of(Id), candidate, Candidate}),
@@ -583,6 +631,99 @@ store_rules(DataDir, JEnv, Node) ->
         throw:Thrown -> {error, Thrown};
         _:_ -> {error, journal_store_check_failed}
     end.
+
+%% 选民集、保留策略与身份旁证的逐项核对（严格与 rekey-pending 两条路径共用同一套判定，
+%% 差别只在期望的 ServerId/Members 取谁）。
+verify_member_voters_retention(Id, Ids, Voters, Machine, JEnv, Sidecar, System, Cluster, Uid, Members) ->
+    lists:sort(Ids) =:= lists:sort(Voters) orelse throw(journal_member_voters_mismatch),
+    Stored =
+        case Machine of
+            {module, imboy_journal_wal_machine, S} -> S;
+            _ -> throw(journal_member_config_invalid)
+        end,
+    Wanted = retention_policy(candidate_machine_config(JEnv)),
+    case retention_policy(Stored) =:= Wanted of
+        true ->
+            ok;
+        false ->
+            throw(
+                {journal_member_retention_mismatch, [
+                    K
+                 || K <- ?RETENTION_KEYS,
+                    maps:get(K, retention_policy(Stored), undefined) =/= maps:get(K, Wanted, undefined)
+                ]}
+            )
+    end,
+    ok = check_sidecar(Sidecar, System, Cluster, Id, Uid, Members),
+    ok.
+
+%% 重签工具的事务残留（<data_dir>/rekey-txn/，只读判定，语义与工具 status 同一合同）：
+%%   目录不存在 ⇒ none；任何 *.json 清单不可解析/非 map/state≠complete ⇒ 未完成或损坏；
+%%   任何 *.backup 条目 ⇒ 未完成；lock 文件 ⇒ 未完成（不管持有者是否存活）；
+%%   仅剩 state=complete 的清单（无备份无锁）⇒ complete。
+txn_status(DataDir) ->
+    TxnDir = filename:join(DataDir, "rekey-txn"),
+    case file:list_dir(TxnDir) of
+        %% 仅 enoent ⇒ 无事务；其余（eacces/enotdir/…）一律未完成——目录读不出
+        %% 就无法证明「无未完成事务」，放行即 fail-open（形态 18/19：chmod 000 目录
+        %% 与 rekey-txn 为普通文件都会被误判为 none，停旧节点前的门禁误过）。
+        {error, enoent} ->
+            none;
+        {error, R} ->
+            {incomplete, {txn_dir_unreadable, R}};
+        {ok, Entries} ->
+            HasLock = lists:member("lock", Entries),
+            HasBackup = lists:any(fun(E) -> filename:extension(E) =:= ".backup" end, Entries),
+            Manifests = [E || E <- Entries, filename:extension(E) =:= ".json"],
+            ManifestVerdict =
+                case lists:foldl(fun(_, {incomplete, _} = Acc) -> Acc;
+                                    (M, Acc) -> manifest_status(filename:join(TxnDir, M), Acc)
+                                 end, none, Manifests)
+                of
+                    none when Manifests =/= [] -> complete;
+                    Other -> Other
+                end,
+            if
+                HasLock -> {incomplete, lock_present};
+                HasBackup -> {incomplete, backup_present};
+                ManifestVerdict =:= complete -> complete;
+                ManifestVerdict =:= none -> none;
+                true -> ManifestVerdict
+            end
+    end.
+
+%% 单个清单：读不出/解析失败/非 map ⇒ 损坏；state≠complete ⇒ 未完成。
+manifest_status(Path, Acc) ->
+    Status =
+        case file:read_file(Path) of
+            {error, _} ->
+                {incomplete, manifest_unreadable};
+            {ok, Bin} ->
+                try json:decode(Bin) of
+                    M when is_map(M) ->
+                        case maps:get(<<"state">>, M, undefined) of
+                            <<"complete">> -> none;
+                            _ -> {incomplete, manifest_state_not_complete}
+                        end;
+                    _ ->
+                        {incomplete, manifest_not_a_map}
+                catch
+                    _:_ -> {incomplete, manifest_unparsable}
+                end
+        end,
+    case {Acc, Status} of
+        {none, Next} -> Next;
+        {_, none} -> Acc;
+        {Prev, _} -> Prev
+    end.
+
+%% RASN 文件（ra/<uid>/ 下任意 *.dat）存在性：变长名 + 有 RASN = 原地重签必拒。
+rasn_dat_files(RaDir, Uid) ->
+    filelib:wildcard(filename:join([RaDir, uid_to_list(Uid), "**", "*.dat"])).
+
+uid_to_list(U) when is_binary(U) -> unicode:characters_to_list(U);
+uid_to_list(U) when is_atom(U) -> atom_to_list(U);
+uid_to_list(U) when is_list(U) -> U.
 
 %% 节点名会进判定行，也用于构造 atom：只接受 name@host 形态的部署标识字符。
 check_node(Node) when is_list(Node), length(Node) =< 128 ->
@@ -996,10 +1137,15 @@ render({boot_pass, Mode, DataDir}) ->
     ["BOOT_CONFIG=PASS mode=", flat(Mode, " "), $\n, "journal_data_dir=", DataDir];
 render({boot_fail, Reason}) ->
     ["BOOT_CONFIG=FAIL ", flat(Reason, " ")];
+render({store_fail_dir, DataDir}) ->
+    ["journal_data_dir=", DataDir];
 render({store_new, DataDir}) ->
     ["JOURNAL_STORE=NEW data_dir=", DataDir];
 render({store_bound, Node}) ->
-    ["JOURNAL_STORE=BOUND node=", Node].
+    ["JOURNAL_STORE=BOUND node=", Node];
+render({store_rekey_pending, Persisted, Candidate, _DataDir}) ->
+    ["JOURNAL_STORE=REKEY_REQUIRED persisted=", flat(Persisted, " "),
+        " candidate=", printable(Candidate)].
 
 %% 判定必须单行且只含可打印 ASCII：~p 会把长项折行，路径等自由文本不得破坏日志行。
 flat(Term, _Sep) when is_tuple(Term); is_atom(Term); is_integer(Term); is_binary(Term) ->
@@ -1434,9 +1580,20 @@ store_self_test() ->
                 [
                     {{store_new, "/var/lib/imboy/journal"}, <<"JOURNAL_STORE=NEW data_dir=/var/lib/imboy/journal">>},
                     {{store_bound, "prod_a@127.0.0.1"}, <<"JOURNAL_STORE=BOUND node=prod_a@127.0.0.1">>},
+                    {{store_rekey_pending, 'prod_a833bb49f@127.0.0.1', "prod_1289b2f6d@127.0.0.1", "/d"},
+                        <<"JOURNAL_STORE=REKEY_REQUIRED persisted=prod_a833bb49f@127.0.0.1 "
+                          "candidate=prod_1289b2f6d@127.0.0.1">>},
+                    {{store_fail_dir, "/var/lib/imboy/journal"},
+                        <<"journal_data_dir=/var/lib/imboy/journal">>},
                     {NodeMismatch,
                         <<"BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_a833bb49f@127.0.0.1 "
-                          "candidate prod_1289b2f6d@127.0.0.1">>}
+                          "candidate prod_1289b2f6d@127.0.0.1">>},
+                    {{boot_fail, {journal_rekey_txn_incomplete, lock_present}},
+                        <<"BOOT_CONFIG=FAIL journal_rekey_txn_incomplete lock_present">>},
+                    {{boot_fail, {journal_rekey_length_mismatch_with_rasn_files,
+                        persisted, 'prod_a833bb49f@127.0.0.1', candidate, "shorty@h"}},
+                        <<"BOOT_CONFIG=FAIL journal_rekey_length_mismatch_with_rasn_files "
+                          "persisted prod_a833bb49f@127.0.0.1 candidate shorty@h">>}
                 ],
             iolist_to_binary(render(Got)) =/= Want
         ] ++
@@ -1444,12 +1601,96 @@ store_self_test() ->
     Failed =
         [
             {Name, {got, Got, expected, Expect}}
-         || {Name, Got, Expect} <- store_results(Root),
+         || {Name, Got, Expect} <- store_results(Root) ++ store_pending_results(Root),
             Got =/= Expect
         ] ++
         Rendered,
     rm_rf(Root),
     Failed.
+
+%% --rekey-pending 模式的落盘判定用例：候选≠落盘成员但身份自洽 → REKEY_REQUIRED；
+%% 变长 + RASN / 混合身份 / 保留策略不符 / 未完成事务 一律照拒（不得放宽）。
+store_pending_cases() ->
+    {A, B, Member, Sidecar, Default, Single} = store_kit(),
+    EqualLenCandidate = "prod_1289b2f6d@127.0.0.1",
+    UnequalCandidate = "shorty@h",
+    [
+        {"store_pending_bound_same_node", {members, [Member(A, [A], Default)], Sidecar(A, [A])},
+            A, Single, {ok, {bound, A}}},
+        {"store_pending_rekey_required", {members, [Member(A, [A], Default)], Sidecar(A, [A])},
+            B, Single, {ok, {rekey_required, A, B}}},
+        {"store_pending_rekey_required_no_sidecar", {members, [Member(A, [A], Default)], undefined},
+            B, Single, {ok, {rekey_required, A, B}}},
+        {"store_pending_length_mismatch_with_rasn",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, rasn_dat},
+            UnequalCandidate, Single, {error, {journal_rekey_length_mismatch_with_rasn_files,
+                persisted, list_to_atom(A), candidate, list_to_atom(UnequalCandidate)}}},
+        {"store_pending_mixed_identity_refused",
+            {members, [Member(A, [A], Default)], Sidecar(B, [B])},
+            EqualLenCandidate, Single,
+            {error, {journal_member_node_mismatch, persisted, list_to_atom(B), candidate, list_to_atom(A)}}},
+        {"store_pending_retention_mismatch_refused",
+            {members, [Member(A, [A], Default ++ [{max_pending_payload_bytes, 536870912}])], Sidecar(A, [A])},
+            B, Single, {error, {journal_member_retention_mismatch, [max_pending_payload_bytes]}}},
+        {"store_pending_txn_incomplete_refused",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, {txn, incomplete}},
+            B, Single, {error, {journal_rekey_txn_incomplete, manifest_state_not_complete}}},
+        {"store_pending_txn_corrupt_refused",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, {txn, corrupt}},
+            B, Single, {error, {journal_rekey_txn_incomplete, manifest_unparsable}}},
+        {"store_pending_txn_backup_refused",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, {txn, backup}},
+            B, Single, {error, {journal_rekey_txn_incomplete, backup_present}}},
+        %% 形态 19（主控三方差分）：rekey-txn 是普通文件（enotdir）——list_dir
+        %% 非 enoent 错误一律按未完成拒绝，绝不 fail-open 判「无事务」。
+        {"store_pending_txn_notdir_refused",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, {txn, notdir}},
+            B, Single, {error, {journal_rekey_txn_incomplete, {txn_dir_unreadable, enotdir}}}},
+        {"store_pending_txn_complete_ok",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, {txn, complete}},
+            B, Single, {ok, {rekey_required, A, B}}}
+    ].
+
+store_pending_results(Root) ->
+    Cases =
+        [
+            begin
+                Dir = filename:join(Root, Name),
+                ok = store_fixture(Dir, Fixture),
+                Before = snapshot(Dir),
+                Got = {store_rules(Dir, EnvOf(Dir), Node, pending), snapshot(Dir) =:= Before},
+                Expect =
+                    case Expect0 of
+                        {ok, {bound, Node}} -> {ok, {store_bound, Node}};
+                        {ok, {rekey_required, P, C}} -> {ok, {store_rekey_pending, list_to_atom(P), C, Dir}};
+                        {error, _} = Error -> Error
+                    end,
+                {Name, Got, {Expect, true}}
+            end
+         || {Name, Fixture, Node, EnvOf, Expect0} <- store_pending_cases()
+        ],
+    %% 严格模式对同一 REKEY 场景保持原判（不带标志行为完全不变）。
+    {A, B, Member, Sidecar, Default, Single} = store_kit(),
+    Dir = filename:join(Root, "store_strict_unchanged"),
+    ok = store_fixture(Dir, {members, [Member(A, [A], Default)], Sidecar(A, [A])}),
+    StrictExpect =
+        {error, {journal_member_node_mismatch, persisted, list_to_atom(A), candidate, list_to_atom(B)}},
+    %% 形态 18（chmod 000 目录，eacces）独立序列：先快照→降权→判定→恢复→再快照比对
+    %% （root 下 chmod 不构成访问控制，该用例仅在非 root 环境有效；root 以形态 19 为准）。
+    Unr = filename:join(Root, "store_pending_txn_dir_unreadable_refused"),
+    ok = store_fixture(Unr, {members, [Member(A, [A], Default)], Sidecar(A, [A])}),
+    ok = store_fixture(Unr, {txn, dir_unreadable_soft}),
+    UnrBefore = snapshot(Unr),
+    ok = file:change_mode(filename:join(Unr, "rekey-txn"), 0),
+    UnrGot = {store_rules(Unr, Single(Unr), B, pending), begin
+                  ok = file:change_mode(filename:join(Unr, "rekey-txn"), 8#755),
+                  snapshot(Unr) =:= UnrBefore
+              end},
+    %% 细节带 OS 原因（非 root macOS = eacces；判定出口只取外层 journal_rekey_txn_incomplete）。
+    UnrExpect = {{error, {journal_rekey_txn_incomplete, {txn_dir_unreadable, eacces}}}, true},
+    Cases ++ [{"store_strict_mode_unchanged",
+        {store_rules(Dir, Single(Dir), B), true}, {StrictExpect, true}},
+        {"store_pending_txn_dir_unreadable_refused", UnrGot, UnrExpect}].
 
 %% {落盘成员 A 的节点名, 换名后的候选 B, 成员配置, 身份旁证, 库缺省的保留策略}。
 store_kit() ->
@@ -1592,11 +1833,44 @@ store_results(Root) ->
     ConfigFailed = {{keys_error, missing_imboy_application_config}, skip},
     Cases ++
         [
-            {"store_check_skipped_without_node", store_check(Passed, Terms, undefined), {Passed, skip}},
-            {"store_check_flips_pass_on_node_mismatch", store_check(Passed, Terms, B), Mismatch},
-            {"store_check_reports_bound_store", store_check(Passed, Terms, A), {Passed, {store_bound, A}}},
-            {"store_check_skipped_when_config_failed", store_check(ConfigFailed, Terms, B), {ConfigFailed, skip}}
-        ].
+            {"store_check_skipped_without_node", store_check(Passed, Terms, undefined, none), {Passed, skip}},
+            {"store_check_flips_pass_on_node_mismatch", store_check(Passed, Terms, B, none), Mismatch},
+            {"store_check_reports_bound_store", store_check(Passed, Terms, A, none), {Passed, {store_bound, A}}},
+            {"store_check_skipped_when_config_failed", store_check(ConfigFailed, Terms, B, none), {ConfigFailed, skip}}
+        ] ++
+        %% --rekey-pending 接线：候选≠落盘成员但落盘身份自洽 → PASS + REKEY_REQUIRED 判定；
+        %% 未完成事务一律翻成 boot_fail 并回传数据目录（发布链 resume 定位用）。
+        begin
+            %% store_check 的落盘目录取自 boot_pass 判定、JEnv 取自 Terms：两者必须同一目录。
+            JournalTerms =
+                fun(Dir) ->
+                    [[{imboy, []},
+                        {imboy_journal, [
+                            {mode, single},
+                            {data_dir, Dir},
+                            {required_consumers, [<<"postgres-projector-v1">>]}
+                        ]}]]
+                end,
+            PendingBound = filename:join(Root, "store_check_pending"),
+            ok = store_fixture(PendingBound, {members, [Member(A, [A], Default)], Sidecar(A, [A])}),
+            PassPending = {keys_ok, {boot_pass, single, PendingBound}},
+            RekeyRequired =
+                {{keys_ok, {boot_pass, single, PendingBound}},
+                    {store_rekey_pending, list_to_atom(A), B, PendingBound}},
+            TxnDir = filename:join(Root, "store_check_txn"),
+            ok = store_fixture(TxnDir, {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, {txn, lock}}),
+            PassTxn = {keys_ok, {boot_pass, single, TxnDir}},
+            TxnFail = {{keys_ok, {boot_fail, {journal_rekey_txn_incomplete, lock_present}}},
+                {store_fail_dir, TxnDir}},
+            [
+                {"store_check_rekey_required_pass",
+                    store_check(PassPending, JournalTerms(PendingBound), B, pending), RekeyRequired},
+                {"store_check_txn_incomplete_fails_strict",
+                    store_check(PassTxn, JournalTerms(TxnDir), A, none), TxnFail},
+                {"store_check_txn_incomplete_fails_pending",
+                    store_check(PassTxn, JournalTerms(TxnDir), B, pending), TxnFail}
+            ]
+        end.
 
 %% 夹具落盘形态：成员目录 ra/UID<n>/config 写 ~p. 文本，旁证 identity/<cluster>.term 写
 %% term_to_binary；scaffold 是从未成为成员的节点也会有的脚手架。
@@ -1624,7 +1898,46 @@ store_fixture(Dir, {raw, Text, SidecarTerm}) ->
     ok = file:write_file(filename:join([Dir, "ra", "UID1", "config"]), Text),
     store_sidecar(Dir, SidecarTerm);
 store_fixture(Dir, {sidecar_only, SidecarTerm}) ->
-    store_sidecar(Dir, SidecarTerm).
+    store_sidecar(Dir, SidecarTerm);
+%% 组合夹具：成员目录 + 重签工具事务残留（rekey-txn/）或 RASN dat 文件。
+store_fixture(Dir, {both, Base, Extra}) ->
+    ok = store_fixture(Dir, Base),
+    ok = store_fixture(Dir, Extra);
+store_fixture(Dir, {txn, complete}) ->
+    write_txn_manifest(Dir, <<"complete">>);
+store_fixture(Dir, {txn, incomplete}) ->
+    write_txn_manifest(Dir, <<"running">>);
+store_fixture(Dir, {txn, corrupt}) ->
+    P = filename:join([Dir, "rekey-txn", "broke.json"]),
+    ok = filelib:ensure_dir(P),
+    ok = file:write_file(P, <<"{not json">>);
+%% 形态 18 准备：只建 started 清单，chmod 0 由用例独立序列施加（夹具内 chmod
+%% 会卡住通用 snapshot；root 下 chmod 不构成访问控制，root 环境以形态 19 为准）。
+store_fixture(Dir, {txn, dir_unreadable_soft}) ->
+    P = filename:join([Dir, "rekey-txn"]),
+    ok = filelib:ensure_dir(P),
+    write_txn_manifest(Dir, <<"started">>);
+%% 形态 19：rekey-txn 是普通文件（enotdir）。
+store_fixture(Dir, {txn, notdir}) ->
+    ok = file:write_file(filename:join(Dir, "rekey-txn"), <<"not a dir">>);
+store_fixture(Dir, {txn, lock}) ->
+    P = filename:join([Dir, "rekey-txn", "lock"]),
+    ok = filelib:ensure_dir(P),
+    ok = file:write_file(P, <<"pg30v5-selftest">>);
+store_fixture(Dir, {txn, backup}) ->
+    P = filename:join([Dir, "rekey-txn", "identity.term.backup"]),
+    ok = filelib:ensure_dir(P),
+    ok = file:write_file(P, <<"stale-backup">>);
+store_fixture(Dir, rasn_dat) ->
+    P = filename:join([Dir, "ra", "UID1", "wal", "1.dat"]),
+    ok = filelib:ensure_dir(P),
+    ok = file:write_file(P, <<"RASN", 1:8, 0:32, 0:32>>).
+
+write_txn_manifest(Dir, State) ->
+    P = filename:join([Dir, "rekey-txn", "txn-a1b2c3.json"]),
+    ok = filelib:ensure_dir(P),
+    Body = <<"{\"txn\":\"a1b2c3\",\"state\":\"", State/binary, "\"}">>,
+    ok = file:write_file(P, Body).
 
 store_sidecar(_Dir, undefined) ->
     ok;

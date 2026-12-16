@@ -103,19 +103,29 @@ class DeploymentScriptPathTest(unittest.TestCase):
         self.assertIn('if [[ "$COMPONENT" == web || "$COMPONENT" == all ]]; then', cli)
 
     def test_journal_member_node_overrides_config_and_auto_uses_offline_upgrade(self):
-        # 配置里的节点名与 Journal 落盘成员不一致时，以落盘成员为准并自动走离线升级。
+        # 2026-12-16 v5 合同：DEPLOY_NODE_NAME 是权威输入（禁止覆盖、禁止额外开关默认拒绝）。
+        # 同名 → 不重签但强制离线时序；异名等长 → 默认离线重签；变长 → 任何启停之前拒绝；
+        # 未指定 → 事务标记复用（中断续跑不漂移）或 sha256(source_head:member) 确定性等长名。
         cli = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
         self.assertIn("PROBE_JOURNAL_MEMBER=1 check_prod_config", cli)
-        resolve = cli.index(
-            'if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${JOURNAL_MEMBER_NODE:-}" ]]; then'
-        )
+        resolve = cli.index('if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) ]]; then')
         tail = cli[resolve:]
-        self.assertIn('DEPLOY_NODE_NAME="$journal_member_name"', tail)
+        # 变长名在决策块（任何节点启停之前）拒绝。
+        self.assertIn("长度不同：原地重签要求等长名，拒绝发布", tail)
+        # 显式异名等长不再要求 DEPLOY_ALLOW_REKEY；同名复用自动转离线时序。
+        self.assertNotIn("DEPLOY_ALLOW_REKEY", cli)
+        self.assertIn("自动改用离线升级时序", tail)
         self.assertIn("DEPLOY_ARGS+=(--offline)", tail)
-        self.assertIn("all) OFFLINE_UPGRADE=1; DEPLOY_ARGS+=(--offline) ;;", cli)
+        # 自动名 = 等长确定性派生 + 服务器侧事务标记（成功后由 blue_green_deploy.sh 清除）。
+        self.assertIn("auto_gen_node_name", tail)
+        self.assertIn("sha256(source_head:member)", tail)
+        self.assertIn("printf '%s\\n' '$BACKEND_SOURCE_HEAD $DEPLOY_NODE_NAME' > '$deploy_txn_marker'", tail)
+        self.assertIn('rm -f \'$PROJECT_DIR/.imboy-deploy-node-name\'',
+                      (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8"))
+        # 同源码换名绝不能复用活动 release 目录（幂等路径会吞掉重签发布）。
         lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
-        # 同版本同固定节点名的离线升级：活动目录源码已变时给候选加源码头短 sha 后缀。
         self.assertIn('RELEASE_DIR="${RELEASE_DIR}-${SOURCE_HEAD:0:9}"', lib)
+        self.assertIn("active_release_node_is", lib)
 
 
 class BootConfigGuardTest(unittest.TestCase):
@@ -178,20 +188,30 @@ class BootConfigGuardTest(unittest.TestCase):
         # 离线升级先停旧节点、跑迁移才启动候选：启动级校验必须排在任何启停之前。
         source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
         gate = source.index("escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript'")
-        offline_stop = source.index("\n  stop_old_node\n  offline_upgrade_db migrate")
+        offline_branch = source.index('if [ "$OFFLINE_UPGRADE" -eq 1 ]; then\n  START_AUTO_MIGRATE=false')
+        offline_stop = source.index("stop_old_node\n", offline_branch)
+        offline_migrate = source.index("offline_upgrade_db migrate", offline_branch)
         first_start = source.index('start_candidate "$APP_PORT"')
         self.assertLess(gate, offline_stop)
         self.assertLess(gate, first_start)
         # 缺 PASS 判定必须失败，不得静默跳过（overlay 曾因 test 恒 false 被静默跳过）。
         self.assertIn("grep -q '^BOOT_CONFIG=PASS'", source)
         # 2026-12-15 第二次停机：候选换了节点名，Journal 落盘成员打不开，旧节点停掉之后才崩。
-        # 启动前门禁与续跑路径都必须带上候选节点名核对落盘身份。
-        main_gate = source.index('BOOT_GUARD_OUT="$(ssh_capture "')
+        # 启动前门禁（--rekey-pending 仅离线时序）与续跑路径都必须带上候选节点名核对落盘身份。
+        main_gate = source.index('boot_guard_run() {')
         self.assertIn("--node-name '${NODE_NAME}@${NODE_HOST}'", source[main_gate:offline_stop])
         resume_start = source.index('start_candidate "$OLD_PORT"')
         resume_gate = source.index("journal_store_gate || fail")
         self.assertLess(resume_gate, resume_start)
         self.assertIn("JOURNAL_STORE=", source[main_gate:offline_stop])
+        # 2026-12-16 v5 重签时序：--rekey-pending 只在离线时序传给守卫（蓝绿并存不得带）；
+        # 重签之后、启动候选之前以目标完整名严格复核（不带标志），未完成事务一律拒绝。
+        rekey_flag = source.index('REKEY_FLAG=""')
+        self.assertIn('REKEY_FLAG="--rekey-pending"', source[rekey_flag:main_gate])
+        strict_gate = source.index(": imboy-post-rekey-strict-gate")
+        self.assertLess(offline_stop, strict_gate)
+        self.assertLess(strict_gate, offline_migrate)
+        self.assertLess(offline_migrate, first_start)
 
     def test_guard_self_test_passes(self):
         self.require_escript()
@@ -484,13 +504,12 @@ class BootConfigGuardTest(unittest.TestCase):
         return "[\n    " + ",\n    ".join(blocks) + "\n].\n"
 
     def run_gate(self, case, sys_config_text, journal_dir=None, node_name=None):
-        """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段，ssh_capture
-        换成本地 bash，release 树是假的，守卫用仓库真身。返回 (进程结果, 版本目录)。"""
+        """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段（REKEY_FLAG 起、
+        成功 ok 行止，含 boot_guard_run 与遗留事务 resume 重试），ssh_capture 换成本地
+        bash，release 树是假的，守卫用仓库真身。返回 (进程结果, 版本目录)。"""
         self.require_escript()
         source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
-        start = source.index(
-            'BOOT_GUARD_OUT="$(ssh_capture "\n  set -eu\n  REL_VSN_DIR='
-        )
+        start = source.index('REKEY_FLAG=""')
         tail = source[start:]
         gate = tail[: tail.index("\n", tail.index('ok "Journal 落盘存储身份校验通过'))]
         release = self.root / case / "release"
@@ -520,8 +539,11 @@ class BootConfigGuardTest(unittest.TestCase):
                 f"""\
                 set -Eeuo pipefail
                 ssh_capture() {{ bash -c "$1"; }}
+                ssh_exec() {{ bash -c "$1"; }}
+                log()   {{ echo "LOG $*"; }}
                 fail() {{ echo "FAIL $*" >&2; exit 1; }}
                 ok()   {{ echo "OK $*"; }}
+                OFFLINE_UPGRADE=0
                 UPGRADE_MARKER=/unused/offline/marker
                 UPGRADE_PENDING=0
                 UPGRADE_HINT=""
