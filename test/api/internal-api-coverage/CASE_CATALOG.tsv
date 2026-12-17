@@ -2,7 +2,7 @@
 GI-31-PARAM-001	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
 GI-31-PARAM-002	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
 GI-31-PARAM-003	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
-GI-31-PARAM-004	GI-31	POST	/api/internal/v1/sso/login/tickets	MISSING	enterprise_sso_issue_param_http_tests.erl	BLOCKED_IDEFC-004	t12a_final7.log crash report
+GI-31-PARAM-004	GI-31	POST	/api/internal/v1/sso/login/tickets	MISSING	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	R2-SSO-ISSUE-20261217
 GI-31-PARAM-005	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
 GI-31-PARAM-006	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
 GI-31-PARAM-007	GI-31	POST	/api/internal/v1/sso/login/tickets	PARAM	enterprise_sso_issue_param_http_tests.erl	EXECUTED_PASS	EVD-005
@@ -549,3 +549,8 @@ INT-67-PARAM-003	INT-67	GET	/api/internal/v1/announcements/{announcement_id}	PAR
 INT-67-PARAM-004	INT-67	GET	/api/internal/v1/announcements/{announcement_id}	PARAM(other system cannot read results -> 404 resource_not_found)	enterprise_announcement_delivery_param_http_tests.erl	EXECUTED_PASS	EVD-041
 INT-67-PARAM-005	INT-67	GET	/api/internal/v1/announcements/{announcement_id}	PARAM(pending-only results not visible -> 404 resource_not_found)	enterprise_announcement_delivery_param_http_tests.erl	EXECUTED_PASS	EVD-041
 INT-67-PARAM-006	INT-67	GET	/api/internal/v1/announcements/{announcement_id}	PARAM(unbound organization header -> 403 organization_boundary_violation)	enterprise_announcement_delivery_param_http_tests.erl	EXECUTED_PASS	EVD-041
+INT-57-PARAM-023	INT-57	POST	/api/internal/v1/directory/persons/provision	57	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	R2-DIR-PROVISION-20261217
+INT-57-PARAM-024	INT-57	POST	/api/internal/v1/directory/persons/provision	57	enterprise_directory_provision_param_http_tests.erl	EXECUTED_PASS	R2-DIR-PROVISION-20261217
+INT-12-PARAM-011	INT-12	PUT	/api/internal/v1/webhook	12	enterprise_webhook_app_param_http_tests.erl	EXECUTED_PASS	R2-WEBHOOK-APP-20261217
+INT-24-PARAM-007	INT-24	GET	/api/internal/v1/workspaces	24	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	R2-WORKSPACE-READ-20261217
+INT-25-PARAM-006	INT-25	GET	/api/internal/v1/workspaces/{workspace_id}	25	enterprise_workspace_read_param_http_tests.erl	EXECUTED_PASS	R2-WORKSPACE-READ-20261217
