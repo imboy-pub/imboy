@@ -101,7 +101,8 @@
    限流/幂等/审计链完整。`X-Imboy-Organization` 经 `(system, external_organization_id) ->
    organization_id` 绑定行**仅作标识映射**；绑定的 `enabled`、`revoked_at`、
    `authorization_expires_at` 不再作为 Root 访问门（admin 绑定页面仍可维护/巡检这些字段，但
-   撤销系统访问应撤销/停用其凭据）。无映射或映射未钉住组织仍 fail-closed
+   管理后台已明确标注：启停/解绑绑定或修改绑定有效期只影响目标定位与业务映射，**不撤销系统 Root 凭据**；
+   撤销系统访问应停用系统或撤销凭据）。无映射或映射未钉住组织仍 fail-closed
    `organization_boundary_violation`（403，无 oracle）。
 2. **目标/归属/生命周期/一致性仍保留**：目标组织必须存在且处于业务可操作状态；workspace/group/
    channel 等资源仍按组织归属与生命周期 fail-closed；跨来源同名外部 ID 不串用（source-scoped
@@ -115,3 +116,6 @@
 5. **旧 ibs_ 不静默升级**：迁移 `00000394` 一次性退役升级前创建的 active `ibs_` 访问密钥
    （cutover 标记保证后续 up/down 幂等，不误伤新签发密钥）；升级后需重新签发新 `ibs_` 密钥。
 6. **验证**：第二轮行为矩阵与回归证据见 `_task_packages/IMBOY_Internal_API_ROOT/run/round2/`。
+7. **管理后台操作语义（F02）**：绑定面板顶部固定提示“组织绑定仅用于资源定位与业务映射；停用、解绑或
+   修改绑定有效期不会撤销系统 Root 凭据”；停用确认标题为“停用绑定（非撤销凭据）”，解绑/停用/有效期
+   确认均说明不改变系统凭据生命周期。撤销访问操作应从接入系统/密钥生命周期入口执行。
