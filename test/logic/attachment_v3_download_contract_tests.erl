@@ -36,13 +36,14 @@ contract_test_() ->
     {foreach,
         fun() ->
             application:set_env(imboy, jwt_key, ?JWT_KEY),
-            meck:new([elib_pg, attachment_ds, attachment_storage, attachment_repo], [
+            meck:new([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds], [
                 passthrough, no_link
             ]),
+            meck:expect(channel_ds, find_ids_by_avatar, fun(_) -> {ok, []} end),
             ok
         end,
         fun(_) ->
-            meck:unload([elib_pg, attachment_ds, attachment_storage, attachment_repo]),
+            meck:unload([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds]),
             application:unset_env(imboy, jwt_key),
             ok
         end,

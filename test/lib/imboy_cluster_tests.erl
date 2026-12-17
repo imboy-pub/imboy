@@ -197,18 +197,24 @@ run_with_mocks(MockConfigs, TestFun) ->
 distribution_fragmented_payload_rpc_roundtrip_test_() ->
     {timeout, 45, fun() ->
         Suffix = integer_to_list(erlang:unique_integer([positive])),
-        OriginName = list_to_atom("imboy_otp_origin_" ++ Suffix),
-        PeerName = list_to_atom("imboy_otp_peer_" ++ Suffix),
+        OriginName = list_to_atom("imboy_otp_origin_" ++ Suffix ++ "@127.0.0.1"),
+        PeerName = list_to_atom("imboy_otp_peer_" ++ Suffix ++ "@127.0.0.1"),
         Cookie = list_to_atom("imboy_otp_cookie_" ++ Suffix),
         ok = ensure_epmd_started(),
-        {ok, _NetKernel} = net_kernel:start([OriginName, shortnames]),
+        %% Use long names over loopback: some hosts resolve their short hostname
+        %% to a fake-IP proxy address, which makes local erl_dist fail even
+        %% though both nodes listen locally. 127.0.0.1 keeps this a real
+        %% Erlang distribution roundtrip without depending on hostname DNS.
+        {ok, _NetKernel} = net_kernel:start([OriginName, longnames]),
         try
             true = erlang:set_cookie(node(), Cookie),
             Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
             Opts = #{
                 name => PeerName,
                 connection => standard_io,
-                args => ["+S", "2", "-setcookie", atom_to_list(Cookie), "-pa" | lists:reverse(Paths)]
+                args => [
+                    "+S", "2", "-setcookie", atom_to_list(Cookie), "-pa" | lists:reverse(Paths)
+                ]
             },
             {ok, Peer, PeerNode} = peer:start_link(Opts),
             try
@@ -232,7 +238,6 @@ distribution_fragmented_payload_rpc_roundtrip_test_() ->
             net_kernel:stop()
         end
     end}.
-
 
 ensure_epmd_started() ->
     Epmd =
