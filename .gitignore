@@ -153,6 +153,9 @@ tmp
 # AI 密钥经 {env, ...} 环境变量解析，无明文真实密钥，但仍不入仓
 /config/sys.fixturefix*.config
 /config/sys.soak*.config
+# IMBOY_Internal_API_ROOT 隔离测试配置（从 sys.config 派生、测试库口令；
+# untracked by design，2026-12-17 清理误入库）
+/config/sys.intapi-test.config
 docs/design/**/evidence/
 
 # Execution evidence belongs outside the repository.
