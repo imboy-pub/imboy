@@ -161,6 +161,15 @@ manifest_file_parses_test() ->
     true = lists:member(anonymize, Actions),
     true = lists:member(exclude, Actions).
 
+%% Migration 392 retires this table; preserve its historical note in the manifest,
+%% but not a stale key in the live schema inventory.
+retired_group_source_grant_not_in_live_inventory_test() ->
+    {ok, Dispositions} = data_disposition:parse_file(?MANIFEST),
+    false = lists:any(
+        fun(D) -> maps:get(table, D) =:= <<"enterprise_group_source_grant">> end,
+        Dispositions
+    ).
+
 %% Read positions disappear with their generation, without deleting another one.
 read_cursor_generation_cascade_test_() ->
     ?TEST_WITH_DB(fun() ->

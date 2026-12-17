@@ -17,6 +17,10 @@
 #   3. 群/工作区/频道所有权：转移给继任成员，无继任则删除/关闭
 #   4. 钱包：余额必须为 0 才能完成删除；财务流水法定留存并匿名化
 
+# 历史：enterprise_group_source_grant 已由迁移 392 DROP TABLE 退役，392.down 对称重建空表。
+# R06 契约 §5 改由 org 绑定 + 目标一致性判定群治理/读权/行集，无授权行数据留存。
+# 该说明保留历史，不登记为当前活表。
+
 meta:
   schema_version: 1
   retired_product_note: 墨芽空表通过迁移 224 移除；非空审计与业务数据须先迁出，不授权删除。
@@ -2227,8 +2231,6 @@ exclusions:
     reason: 组织集成应用的凭证行（只存 sha256 digest 与状态），生命周期绑定所属应用，随应用移除/轮换处置
   enterprise_external_identity:
     reason: 外部身份与组织成员的绑定（企业集成所需）；user_id 经 fk_eei_member 绑到 organization_member，随组织成员移除/offboarding 处置，不随个人账号删除级联
-  enterprise_group_source_grant:
-    reason: 已落幕（R06 契约 §5 显式授权依赖删除，迁移 392 DROP TABLE，392.down 对称重建空表）；群治理/读权/行集改判 org 绑定 + 目标一致性，无授权行数据留存
   enterprise_announcement_target_grant:
     reason: 集成系统的组织公告目标授权配置；仅记录系统、组织、目标类型及目标 ID，无用户列，随组织绑定管理
   enterprise_application_grant:
