@@ -190,7 +190,7 @@ app_id(Ctx) ->
     maps:get(application_id, Ctx).
 
 %% BE05（N-2 机械键替换 / FP-05-4 对照表）：认证来源作用域二元组。
-%% application（ib_int_ Ctx）→ {application, AppId}；
+%% 历史 Application Ctx → {application, AppId}；
 %% integration_system（ibs_ Ctx）→ {integration_system, SystemId}。
 %% 跨来源取数在 SQL 层不可能（resolve 按 (org, source_kind, source_id)
 %% 三元作用域，FP-05-1 来源内自治、无切换操作）。

@@ -288,7 +288,6 @@ wire_locator(#{credential_domain := Domain, prefix := Prefix, headers := Headers
 wire_locator(_) ->
     {error, invalid_grant}.
 
-prefix_digits(application, <<"ib_int_", Digits/binary>>) -> digits(Digits);
 prefix_digits(integration_system, <<"ibs_", Digits/binary>>) -> digits(Digits);
 prefix_digits(_, _) -> false.
 

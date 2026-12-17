@@ -341,10 +341,9 @@ application_sender(Conn, Ctx) ->
 %% BE08 system 模式（ADR-05：发送者=认证后的来源系统，展示名恒取系统注册
 %% 受控配置，请求体永不采信）：
 %%   1. 身份 fail-closed：Ctx 必须是 BE03 认证层解析的 ibs_ 来源系统
-%%      （source_kind=integration_system + source_id）。ib_int_ 凭证误用
-%%      system 态 / 缺系统身份 → system_source_required（route domain 翻转后
-%%      App 凭证可进路由，由本判定收口——route_domain_allows 是服务端产物
-%%      纪律，请求字段永不影响该门）。
+%%      （source_kind=integration_system + source_id）。历史 Application 凭证
+%%      已在认证层拒绝；缺系统身份 → system_source_required（route domain
+%%      由服务端产物决定，请求字段永不影响该门）。
 %%   2. sender_user_id 禁止（system 态零 Human 字段，出现即拒）。
 %%   3. 发送事务内复核 status='active'（禁用系统即拒 system_not_active，镜像
 %%      application_principal_inactive；谓词措辞以 DDL 枚举 'active' 为准），

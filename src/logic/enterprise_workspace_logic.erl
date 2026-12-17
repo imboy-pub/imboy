@@ -74,7 +74,7 @@ detail_tx(_Conn, _Ctx, Row) ->
 
 %% T02（ENT48H-RUN1）：纯追加 <<"status">>（列表/详情 WHERE 恒 active）与
 %% <<"is_default">>（organization_default_workspace 关系命中）两键；
-%% 既有键不动——App(ib_int_) 域响应向后兼容。
+%% 既有键不动——历史 Application 域响应向后兼容。
 -spec workspace_view(map()) -> map().
 workspace_view(Row) ->
     #{

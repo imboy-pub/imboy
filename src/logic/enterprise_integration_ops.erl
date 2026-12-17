@@ -7,7 +7,7 @@
 % 镜像 enterprise_internal_ops 的 App Credential 管线（create/issue/rotate/
 % revoke/CAS 状态），差异：
 %   * 归属是平台级 enterprise_integration_system（无 organization_id 维）；
-%   * 凭证前缀是 `ibs_` 域（App 域 `ib_int_` 一字不动——确定性单域路由，
+%   * 凭证前缀是 `ibs_` 域（历史 Application 域已退役——确定性单域路由，
 %     禁止 A-then-B fallthrough，ADR-01）；
 %   * 轮换/撤销不触发企业绑定与员工身份映射重建（绑定挂 system 不挂 key，
 %     PRD §3.2——表结构直接保证：绑定表 FK 引 integration_system_id，

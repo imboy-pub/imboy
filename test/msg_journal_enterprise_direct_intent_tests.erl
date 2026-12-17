@@ -864,7 +864,10 @@ enterprise_application_send_notifies_recipient_test() ->
 %% 准入占用（只由最后的 Ra 追加消费），之后 Journal 仍是唯一权威。
 cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
     Request = signed_direct_request(),
-    Signed = #{credential_domain => application, headers => #{}},
+    Signed = #{
+        credential_domain => integration_system,
+        headers => #{<<"x-imboy-organization">> => <<"org">>}
+    },
     Witness = #{admitted => true},
     Env = application:get_env(imboy, journal_lease_tenant),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"admission">>}),
@@ -876,6 +879,7 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
         enterprise_internal_signature_repo,
         msg_journal_enterprise_nonce,
         enterprise_application_directory_revision,
+        enterprise_binding_revision,
         journal_revision_guard,
         msg_journal_organization_lifecycle_revision,
         msg_journal_enterprise_credential,
@@ -889,12 +893,18 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
         ),
         ok = meck:expect(elib_pg, with_tx, fun(Body) -> Body(conn) end),
         ok = meck:expect(enterprise_internal_signature, parse, fun(#{}, _) -> {ok, Signed} end),
+        ok = meck:expect(enterprise_internal_auth, organization_target, fun(_) ->
+            {ok, <<"org">>}
+        end),
+        ok = meck:expect(enterprise_binding_revision, verified_tx, fun(conn, 7, <<"org">>) ->
+            {ok, {<<"binding-key">>, 4, <<1, 9:64, 0:64>>}, 9, null}
+        end),
         ok = meck:expect(enterprise_internal_auth, with_unreserved_authority_tx, fun(
             conn, <<"POST">>, _Path, <<>>, <<"{}">>, #{headers := #{}}, Use
         ) ->
             Use(
                 #{
-                    source_kind => application,
+                    source_kind => integration_system,
                     source_id => 7,
                     credential_id => 8,
                     organization_id => 9
@@ -1074,16 +1084,21 @@ credential_refresh_outcomes_test() ->
 credential_reader_names_the_states_postgresql_can_decide_test() ->
     Now = erlang:system_time(millisecond),
     Request = signed_direct_request(),
-    Signed = #{credential_domain => application, headers => #{}, nonce => <<"n">>, seconds => 1},
-    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Signed = #{
+        credential_domain => integration_system,
+        headers => #{},
+        nonce => <<"n">>,
+        seconds => 1
+    },
+    Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Grant = #{signing_secret => <<"secret">>, expires_at_ms => Now + 60000, source_id => 7},
     Lease = #{tenant => <<"reader">>, actor => 100, subject => 101, expires_at_ms => Now + 60000},
-    CredentialKey = enterprise_credential_revision:key(application, 8),
+    CredentialKey = enterprise_credential_revision:key(integration_system, 8),
     Resolved = #{
         CredentialKey => {resolved, 4, <<1>>},
-        enterprise_source_revision:key(application, 7) => {resolved, 6, <<1>>},
+        enterprise_source_revision:key(integration_system, 7) => {resolved, 6, <<1>>},
         msg_journal_organization_lifecycle_revision:key(9) => {resolved, 5, <<"active">>},
-        enterprise_application_directory_revision:key(7) => {resolved, 2, <<"mapping-v1">>}
+        enterprise_binding_revision:key(7, <<"org">>) => {resolved, 2, <<1, 9:64, 0:64>>}
     },
     Env = application:get_env(imboy, journal_lease_tenant),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"reader">>}),
@@ -1110,7 +1125,7 @@ credential_reader_names_the_states_postgresql_can_decide_test() ->
         meck:expect(msg_journal_enterprise_nonce, nonce_key, fun(_, _, _) -> <<"nonce-key">> end),
         meck:expect(msg_journal_enterprise_credential, wire_key, fun(_) -> {ok, <<"wire-key">>} end),
         meck:expect(msg_journal_enterprise_credential, open_wire, fun(_, _, _, _) ->
-            {ok, Binding, Grant, 3, 4, 6, 5, {2, null}, 0}
+            {ok, Binding, Grant, 3, 4, 6, 5, {2, 0}, 0}
         end),
         Read =
             fun() ->
@@ -1179,7 +1194,7 @@ signed_direct_request() ->
         path => <<"/api/internal/v1/messages/direct">>,
         query => <<>>,
         body => <<"{}">>,
-        headers => #{}
+        headers => #{<<"x-imboy-organization">> => <<"org">>}
     }.
 
 %% 按进程字典里的队列依次给出读结果；队列耗尽即让用例失败。

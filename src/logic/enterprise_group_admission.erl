@@ -33,7 +33,7 @@ add_admit_tx(Conn, WsId, Gid, Uids, Scope) ->
         {error, _} = Err -> error_result(Err)
     end.
 
-%% 准入 opts：App/ib_int_ 域 scope=app_jwt；ibs_ 系统域 scope=internal。
+%% 准入 opts：历史 Application 域 scope=app_jwt；ibs_ 系统域 scope=internal。
 %% restore_removed 不设置——建群/加人的自动补齐永不恢复 removed 行。
 -spec opts(integer() | {binary(), integer()}) -> map().
 opts(Scope) when is_integer(Scope) -> #{scope => app_jwt};

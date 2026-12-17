@@ -10,7 +10,7 @@
 % 跨 org 目标在定位层即 resource_not_found/group_not_found（与不存在的群
 % 字节级同响应，不泄露存在性，AC-I3-2 语义保持）。既有
 % enterprise_group_source_grant creator|manage 现查全部移除；
-% application（ib_int_）域行为现状保持——不加断言，ok 直通。
+% 历史 Application 域行为现状保持（非 internal 认证可达）——不加断言，ok 直通。
 %
 % 群定位经 Locator 注入（fun (Conn, GroupId) -> {ok, Group} |
 % {error, {binary(), term()}}，enterprise_group_logic:locate_group/2 同形），

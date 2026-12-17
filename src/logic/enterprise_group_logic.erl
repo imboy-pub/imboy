@@ -740,7 +740,7 @@ mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
 %% R06（IMBOY_Internal_API_ROOT）：来源管理权断言的显式授权依赖删除（契约
 %% §5）——org 绑定 + 目标一致性即管理边界（调用方决定业务授权）；调用方均
 %% 先 locate_group（org 定位，跨 org 不存在性掩蔽保持）后到达本断言。
-%% application（ib_int_）域行为保持现状（不加断言）。
+%% 历史 Application 域行为保持现状（非 internal 认证可达）。
 -spec assert_source_manage_tx(
     any(), integer(), pos_integer(), integer() | {binary(), pos_integer()}
 ) ->
