@@ -3,6 +3,15 @@
 -include("micro_community_test.hrl").
 -include("imboy_frame.hrl").
 
+ack_prefix_keeps_original_payload_test() ->
+    Tail = <<"C2C,AbC123">>,
+    ?assertEqual({ok, Tail}, websocket_handler:split_ci_client_ack(<<"CLIENT_ACK,", Tail/binary>>)),
+    ?assertEqual({ok, Tail}, websocket_handler:split_ci_client_ack(<<"cLiEnT_aCk,", Tail/binary>>)),
+    ?assertEqual(error, websocket_handler:split_ci_client_ack(<<"CLIENT_ACK,">>)),
+    ?assertEqual(
+        error, websocket_handler:split_ci_client_ack(<<"{\"type\":\"C2C\",\"payload\":{}}">>)
+    ).
+
 binary_protocol_bytes_test_() ->
     [
         {atom_to_list(Protocol) ++ "/" ++ atom_to_list(Framing), fun() ->

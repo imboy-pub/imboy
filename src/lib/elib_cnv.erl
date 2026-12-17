@@ -8,6 +8,7 @@
 % elib_cnv:json_maybe(<<"[1,2,3]">>).
 %%%
 
+-export([ascii_lower/1]).
 -export([json_maybe/1]).
 
 -export([implode/2]).
@@ -20,19 +21,25 @@
 % elib_cnv:convert_at_timestamps(List).
 -export([convert_at_timestamps/1]).
 
+%% @doc Lowercase only ASCII bytes; preserve UTF-8, opaque IDs and non-text bytes.
+%% This deliberately does not implement Unicode case folding.
+-spec ascii_lower(binary()) -> binary().
+ascii_lower(Bytes) when is_binary(Bytes) ->
+    elib_str:to_lower(Bytes).
+
 %% @doc 将 map 转换为 URL 查询字符串
 %% @param Map 键值对映射
 %% @returns URL 查询字符串（如 <<"a=1&b=2">>）
 -spec map_to_query(map()) -> binary().
 
-
-
 %% @example
 %% elib_cnv:map_to_query(#{d=>4, a => 1, b => 2, c => 3}).
 map_to_query(Map) ->
-    Pairs = [[ec_cnv:to_list(Key), "=", ec_cnv:to_list(Value)] || {Key, Value} <- maps:to_list(Map)],
+    Pairs = [
+        [ec_cnv:to_list(Key), "=", ec_cnv:to_list(Value)]
+     || {Key, Value} <- maps:to_list(Map)
+    ],
     list_to_binary(string:join(Pairs, "&")).
-
 
 %% @doc 如果是 JSON 类型的字符串则解码，否则保持原数据类型
 %% @param B 输入数据（binary、list 或其他类型）
@@ -54,7 +61,6 @@ json_maybe(S) when is_list(S) ->
 json_maybe(Val) ->
     Val.
 
-
 %% @doc 用字符串连接数组元素，类似 PHP 的 implode 函数
 %% @param S 分隔符（支持 float、integer、binary）
 %% @param Li 要连接的列表
@@ -69,9 +75,8 @@ implode(S, Li) when is_float(S) ->
 implode(S, Li) when is_integer(S) ->
     implode(integer_to_binary(S), Li);
 implode(Separator, Li) ->
-    Li2 = [ [Separator, ec_cnv:to_binary(I)] || I <- Li ],
+    Li2 = [[Separator, ec_cnv:to_binary(I)] || I <- Li],
     iolist_to_binary(string:replace(iolist_to_binary(Li2), Separator, "")).
-
 
 %% @doc 从 list 中移除重复的元素
 %% @param List 输入列表
@@ -80,26 +85,26 @@ implode(Separator, Li) ->
 remove_dups([]) ->
     [];
 remove_dups([H | T]) ->
-    [H | [ X || X <- remove_dups(T), X /= H ]].
-
+    [H | [X || X <- remove_dups(T), X /= H]].
 
 %% @doc 从版本号中提取主版本号
 %% @param Vsn 版本号（binary、integer 或 tuple 格式）
 %% @returns 主版本号的二进制表示
 -spec vsn_major(binary() | integer() | tuple()) -> binary().
 vsn_major(Vsn) ->
-    Major2 = case ec_semver:parse(Vsn) of
-        {{Major, _, _, _}, _} ->
-            Major;
-        {{Major, _, _}, _} ->
-            Major;
-        {{Major, _}, _} ->
-            Major;
-        {Major, _} when is_integer(Major) ->
-            Major;
-        {Major, _} ->
-            Major
-    end,
+    Major2 =
+        case ec_semver:parse(Vsn) of
+            {{Major, _, _, _}, _} ->
+                Major;
+            {{Major, _, _}, _} ->
+                Major;
+            {{Major, _}, _} ->
+                Major;
+            {Major, _} when is_integer(Major) ->
+                Major;
+            {Major, _} ->
+                Major
+        end,
     ec_cnv:to_binary(Major2).
 
 %% @doc 递归处理数据结构，转换以_at结尾的字段时间格式
@@ -110,39 +115,46 @@ convert_at_timestamps([]) ->
 convert_at_timestamps(Map) when is_map(Map) andalso map_size(Map) == 0 ->
     #{};
 convert_at_timestamps(Map) when is_map(Map) ->
-    maps:fold(fun(K, V, Acc) ->
-        Acc#{K => process_key_value(K, V)}
-    end, #{}, Map);
-
-convert_at_timestamps([{_, _}|_] = Proplist) ->
+    maps:fold(
+        fun(K, V, Acc) ->
+            Acc#{K => process_key_value(K, V)}
+        end,
+        #{},
+        Map
+    );
+convert_at_timestamps([{_, _} | _] = Proplist) ->
     [{K, process_key_value(K, V)} || {K, V} <- Proplist];
-
 convert_at_timestamps(List) when is_list(List) ->
     [process_item(Elem) || Elem <- List];
-
-convert_at_timestamps(Value) -> Value.
+convert_at_timestamps(Value) ->
+    Value.
 
 %% @doc 处理列表中的单个元素
 -spec process_item(any()) -> any().
-process_item({K, V}) -> {K, process_key_value(K, V)};
+process_item({K, V}) ->
+    {K, process_key_value(K, V)};
 process_item(Item) when is_map(Item); is_list(Item) ->
     convert_at_timestamps(Item);
-process_item(Item) -> Item.
+process_item(Item) ->
+    Item.
 
 %% @doc 处理键值对
 -spec process_key_value(any(), any()) -> any().
 process_key_value(Key, Value) ->
     K = ec_cnv:to_binary(Key),
     case elib_str:endswith(<<"_at">>, K) or elib_str:endswith(<<"_ts">>, K) of
-        true  -> elib_dt:rfc3339_to(Value);       % 时间字段转换
-        false -> convert_structured(Value)      % 结构化数据处理
+        % 时间字段转换
+        true -> elib_dt:rfc3339_to(Value);
+        % 结构化数据处理
+        false -> convert_structured(Value)
     end.
 
 %% @doc 处理结构化数据的递归转换
 -spec convert_structured(any()) -> any().
 convert_structured(V) when is_map(V); is_list(V) ->
     convert_at_timestamps(V);
-convert_structured(V) -> V.
+convert_structured(V) ->
+    V.
 
 %% @doc 安全地将任意类型转换为二进制，支持复杂的错误结构
 %% 优先使用 ec_cnv:to_binary 处理基本类型，遇到复杂结构时特殊处理
@@ -162,8 +174,10 @@ safe_to_binary(Term) ->
             erlang:list_to_binary(lists:flatten(io_lib:format("~p", [Term])));
         Class:Reason:Stacktrace ->
             % 兜底处理其他所有异常情况
-            error_logger:warning_msg("safe_to_binary unexpected error: ~p:~p~nStacktrace: ~p~nInput: ~p~n",
-                                   [Class, Reason, Stacktrace, Term]),
+            error_logger:warning_msg(
+                "safe_to_binary unexpected error: ~p:~p~nStacktrace: ~p~nInput: ~p~n",
+                [Class, Reason, Stacktrace, Term]
+            ),
             erlang:list_to_binary(lists:flatten(io_lib:format("~p", [Term])))
     end.
 

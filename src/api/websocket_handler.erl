@@ -9,6 +9,10 @@
 -export([websocket_info/2]).
 -export([terminate/3]).
 
+-ifdef(TEST).
+-export([split_ci_client_ack/1]).
+-endif.
+
 -include("log.hrl").
 -include("chat.hrl").
 -include("imboy_frame.hrl").
