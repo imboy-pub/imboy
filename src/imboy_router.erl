@@ -2871,11 +2871,11 @@ enterprise_internal_routes() ->
         }},
         %% INT-11 代 Human 发起好友申请（只发起，无自动接受/确认）
         {"/api/internal/v1/friend-requests", enterprise_friend_request_handler, #{action => create}},
-        %% INT-12/13 Webhook 配置与仅本 Application 的 replay
-        {"/api/internal/v1/webhook", enterprise_webhook_handler, #{action => configure}},
-        {"/api/internal/v1/webhook/deliveries/:delivery_id/replay", enterprise_webhook_handler, #{
-            action => replay
-        }},
+        %% INT-12/13/23/32（R09 语义清理：与 INT-52..55 共用
+        %% enterprise_webhook_system_handler 单一实现；旧 App 域配置语义已删）
+        {"/api/internal/v1/webhook", enterprise_webhook_system_handler, #{action => configure}},
+        {"/api/internal/v1/webhook/deliveries/:delivery_id/replay",
+            enterprise_webhook_system_handler, #{action => replay}},
         %% BE11 INT-52..55（INT01-FROZEN）：system 腿
         %% Webhook 自服务新路径族（F-4 冻结；App 路由零改写——ADR-10 红线）。
         {"/api/internal/v1/integration/webhook", enterprise_webhook_system_handler, #{
@@ -2939,11 +2939,11 @@ enterprise_internal_routes() ->
         %% INT-22 附件留存/hold/purge 治理
         {"/api/internal/v1/files/governance", enterprise_asset_handler, #{action => governance}},
         %% INT-23 投递列表 + 健康度摘要（FULL-03；只读，无 payload）
-        {"/api/internal/v1/webhook/deliveries", enterprise_webhook_handler, #{
+        {"/api/internal/v1/webhook/deliveries", enterprise_webhook_system_handler, #{
             action => deliveries
         }},
         %% INT-32 测试投递（v1.1.1 追加）：合成 webhook.ping 事件出站
-        {"/api/internal/v1/webhook/test-delivery", enterprise_webhook_handler, #{
+        {"/api/internal/v1/webhook/test-delivery", enterprise_webhook_system_handler, #{
             action => test_delivery
         }},
         %% ---- V2.1 INT-24..31 资源只读面（A2 实现；A0 机械接线）----

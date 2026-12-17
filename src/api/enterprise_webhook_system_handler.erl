@@ -48,7 +48,7 @@ configure(<<"PUT">>, Req0, State) ->
     IdemKey = idempotency_key(Req0),
     case
         enterprise_internal_idempotency:request_digest(
-            <<"PUT">>, <<"/api/internal/v1/integration/webhook">>, Params
+            <<"PUT">>, cowboy_req:path(Req0), Params
         )
     of
         {ok, Digest} -> configure_tx(Req0, Ctx0, IdemKey, Digest, Params);
@@ -119,10 +119,7 @@ replay(<<"POST">>, Req0, State) ->
     IdemKey = idempotency_key(Req0),
     case
         enterprise_internal_idempotency:request_digest(
-            <<"POST">>,
-            <<"/api/internal/v1/integration/webhook/deliveries/", (to_bin(DeliveryId))/binary,
-                "/replay">>,
-            #{}
+            <<"POST">>, cowboy_req:path(Req0), #{}
         )
     of
         {ok, Digest} -> replay_tx(Req0, Ctx0, DeliveryId, IdemKey, Digest);
@@ -192,7 +189,7 @@ test_delivery(<<"POST">>, Req0, State) ->
     IdemKey = idempotency_key(Req0),
     case
         enterprise_internal_idempotency:request_digest(
-            <<"POST">>, <<"/api/internal/v1/integration/webhook/test-delivery">>, #{}
+            <<"POST">>, cowboy_req:path(Req0), #{}
         )
     of
         {ok, Digest} -> test_delivery_tx(Req0, Ctx0, IdemKey, Digest);
@@ -256,6 +253,19 @@ test_delivery_tx(Req0, Ctx0, IdemKey, Digest) ->
 deliveries(<<"GET">>, Req0, State) ->
     Ctx0 = maps:get(enterprise_internal, State, #{}),
     Qs = maps:from_list(cowboy_req:parse_qs(Req0)),
+    %% R09（IMBOY_Internal_API_ROOT）：重复语义清理——两路径族共用同一
+    %% handler，旧 offset 参数门（page/size 任一出现 → versioned 400
+    %% cursor_required_v1）在两族一致生效（DEC-INT23-COMPAT）。
+    case legacy_offset_qs(Qs) of
+        true ->
+            reply_versioned_400(Req0);
+        false ->
+            deliveries_page(Req0, Ctx0, Qs)
+    end;
+deliveries(_, Req0, _State) ->
+    cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
+
+deliveries_page(Req0, Ctx0, Qs) ->
     Params = #{
         cursor => maps:get(<<"cursor">>, Qs, undefined),
         page_size => page_size_of(Qs, 20),
@@ -284,9 +294,7 @@ deliveries(<<"GET">>, Req0, State) ->
         {error, Reason} ->
             ?ERROR_LOG("ewh system deliveries error: ~p~n", [Reason]),
             reply_error(Req0, <<"internal_error">>)
-    end;
-deliveries(_, Req0, _State) ->
-    cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0).
+    end.
 
 %% ===================================================================
 %% Internal
@@ -297,6 +305,8 @@ deliveries(_, Req0, _State) ->
 %% conflict / system_not_found / version_conflict）不在 ?STABLE_CODES——
 %% 统一直构，BE15 错误码总表归一后切 enterprise_internal_error。
 -spec reply_error(cowboy_req:req(), binary()) -> cowboy_req:req().
+reply_error(Req0, <<"cursor_required_v1">>) ->
+    reply_versioned_400(Req0);
 reply_error(Req0, Code) ->
     Body =
         jsone:encode(#{
@@ -312,6 +322,7 @@ reply_error(Req0, Code) ->
 
 error_status(<<"invalid_request">>) -> 400;
 error_status(<<"endpoint_not_configured">>) -> 400;
+error_status(<<"security_gate_closed">>) -> 503;
 error_status(<<"version_conflict">>) -> 409;
 error_status(<<"idempotency_conflict">>) -> 409;
 error_status(<<"webhook_config_conflict">>) -> 409;
@@ -323,6 +334,8 @@ error_status(_) -> 500.
 
 error_message(<<"invalid_request">>) ->
     <<"invalid request">>;
+error_message(<<"security_gate_closed">>) ->
+    <<"security gate closed">>;
 error_message(<<"endpoint_not_configured">>) ->
     <<"webhook endpoint not configured">>;
 error_message(<<"version_conflict">>) ->
@@ -381,6 +394,35 @@ idempotency_key(Req0) ->
         K when is_binary(K), K =/= <<>> -> K;
         _ -> undefined
     end.
+
+%% 旧 offset 参数门（DEC-INT23-COMPAT）：page/size 任一出现即 versioned 400；
+%% 与 legacy handler 同码同文案（R09 双路径族统一语义）。
+legacy_offset_qs(Qs) ->
+    maps:is_key(<<"page">>, Qs) orelse maps:is_key(<<"size">>, Qs).
+
+%% versioned 400（DEC-INT23-COMPAT）：与 internal 错误信封同形态，code 为
+%% 读面专属迁移码 cursor_required_v1——不进 enterprise_internal_error 的 13
+%% 个 stable 码。
+-spec reply_versioned_400(cowboy_req:req()) -> cowboy_req:req().
+reply_versioned_400(Req0) ->
+    ?WARN_LOG([
+        enterprise_webhook_pagination_migrated,
+        #{
+            code => <<"cursor_required_v1">>,
+            method => cowboy_req:method(Req0),
+            path => cowboy_req:path(Req0)
+        }
+    ]),
+    Body = jsone:encode(#{
+        <<"error">> => #{
+            <<"code">> => <<"cursor_required_v1">>,
+            <<"message">> =>
+                <<"pagination migrated to signed cursor; use page_size and next_cursor">>
+        }
+    }),
+    cowboy_req:reply(
+        400, #{<<"content-type">> => <<"application/json">>}, Body, Req0
+    ).
 
 page_size_of(Qs, Default) ->
     case maps:get(<<"page_size">>, Qs, undefined) of

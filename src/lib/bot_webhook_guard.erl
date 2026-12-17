@@ -106,28 +106,39 @@ validate_stored_pin(Endpoint, IP, AllowLoopback) ->
     end.
 
 %% 解析并全量校验：任一 IP 落禁区即整体拒绝（防 rebinding 混合解析）。
+%% R09（IDEFC-006）：IP 字面量 host 先经 inet:parse_address 直判（不触发
+%% 域名解析路径；之前依赖 getaddrs 在修饰过的 DNS 替身/字面量分支上可崩
+%% 为 500，合同应为 400 invalid_request {ssrf_or_invalid_url}）。
 resolve_pin(Host, AllowLoopback) ->
-    case inet:getaddrs(binary_to_list(Host), inet) of
-        {ok, IPs} when is_list(IPs), IPs =/= [] ->
-            Bad = [
-                IP
-             || IP <- IPs,
-                is_private_ip(IP),
-                not (AllowLoopback andalso is_loopback_ip(IP))
-            ],
-            case Bad of
-                [] ->
-                    {ok, hd(IPs)};
+    case inet:parse_address(binary_to_list(Host)) of
+        {ok, IP} ->
+            pin_from_ips([IP], Host, AllowLoopback);
+        {error, _} ->
+            case inet:getaddrs(binary_to_list(Host), inet) of
+                {ok, IPs} when is_list(IPs), IPs =/= [] ->
+                    pin_from_ips(IPs, Host, AllowLoopback);
                 _ ->
-                    ?WARN_LOG(
-                        "[WH01] forbidden host ~ts resolved into ~p banned "
-                        "ips~n",
-                        [Host, length(Bad)]
-                    ),
-                    {error, forbidden_host}
-            end;
+                    {error, dns_failure}
+            end
+    end.
+
+pin_from_ips(IPs, Host, AllowLoopback) ->
+    Bad = [
+        IP
+     || IP <- IPs,
+        is_private_ip(IP),
+        not (AllowLoopback andalso is_loopback_ip(IP))
+    ],
+    case Bad of
+        [] ->
+            {ok, hd(IPs)};
         _ ->
-            {error, dns_failure}
+            ?WARN_LOG(
+                "[WH01] forbidden host ~ts resolved into ~p banned "
+                "ips~n",
+                [Host, length(Bad)]
+            ),
+            {error, forbidden_host}
     end.
 
 is_loopback_host(Host) ->

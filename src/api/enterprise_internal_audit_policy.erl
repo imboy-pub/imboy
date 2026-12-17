@@ -5,8 +5,8 @@
 % enterprise_internal_audit_policy 是 /api/internal/v1/* 写操作（mutation）
 % 的**逐项审计政策冻结表**（INT-BE-03 / 验收 INT-API-02B）。
 %
-% 覆盖口径：enterprise_internal_routes:routes() 中全部非 GET 操作（31 条 =
-% 27 条必审 + 4 条登记豁免）。GET 只读操作天然无审计需求，不进本表；本表与路由表的一致性
+% 覆盖口径：enterprise_internal_routes:routes() 中全部非 GET 操作（42 条 =
+% 36 条必审 + 6 条登记豁免）。GET 只读操作天然无审计需求，不进本表；本表与路由表的一致性
 % （非 GET 全覆盖、无表外条目）由测试机械比对，任一侧漏登记即红灯。
 %
 % verdict 两值：
@@ -35,11 +35,11 @@
 -export_type([verdict/0]).
 
 %%%===================================================================
-%%% 冻结政策表（路由表全部 39 条非 GET；REQUIRED 30 + REGISTERED_-
-%%% DEVIATION 9 —— 后者含 BE10/BE11 欠账五条 GI-31/INT-52/54/55/56）
+%%% 冻结政策表（路由表全部 42 条非 GET；REQUIRED 36 + REGISTERED_-
+%%% DEVIATION 6 —— R09 升格 INT-52/54/55；余含 BE10 BE11 欠账 GI-31/INT-56）
 %%%===================================================================
 
-%% @doc 逐项审计政策（39 条；顺序无关，测试按 id 比对）。
+%% @doc 逐项审计政策（42 条；顺序无关，测试按 id 比对）。
 -spec policies() -> [map(), ...].
 policies() ->
     [
@@ -264,7 +264,7 @@ policies() ->
                     "与 INT-13 重放同等改变投递面，必须留痕"/utf8
                 >>
         },
-        %% ---- REGISTERED_DEVIATION（4 条）----
+        %% ---- REGISTERED_DEVIATION（6 条）----
         #{
             id => <<"INT-03">>,
             method => <<"POST">>,
@@ -436,40 +436,33 @@ policies() ->
             id => <<"INT-52">>,
             method => <<"PUT">>,
             path => <<"/api/internal/v1/integration/webhook">>,
-            verdict => registered_deviation,
-            audit_action => null,
-            audit_resource_type => null,
-            reason =>
-                <<
-                    "BE11 落地即无审计；system 腿自服务配置（INT-12 App 腿"
-                    "已有 webhook.configured）。升格前需补演练腿"/utf8
-                >>
+            %% R09（IMBOY_Internal_API_ROOT）：升格 required_audit——配置/轮换
+            %% 决定全部出站目标，configure_system_tx 同事务落审计
+            %% （action/resource 与 INT-12 同口径，演练腿见 wiring 审计矩阵）。
+            verdict => required_audit,
+            audit_action => <<"webhook.configured">>,
+            audit_resource_type => <<"enterprise_webhook_config">>,
+            reason => <<"Webhook 端点配置/轮换决定后续全部出站投递目标，必须留痕"/utf8>>
         },
         #{
             id => <<"INT-54">>,
             method => <<"POST">>,
             path => <<"/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay">>,
-            verdict => registered_deviation,
-            audit_action => null,
-            audit_resource_type => null,
-            reason =>
-                <<
-                    "BE11 落地即无审计；system 腿重投（INT-13 App 腿已有"
-                    " webhook.delivery.replayed）。升格前需补演练腿"/utf8
-                >>
+            %% R09：升格 required_audit——重放产生新的出站投递行，必须留痕。
+            verdict => required_audit,
+            audit_action => <<"webhook.delivery.replayed">>,
+            audit_resource_type => <<"bot_delivery">>,
+            reason => <<"重放产生新的出站投递行（事件重新外发），必须留痕"/utf8>>
         },
         #{
             id => <<"INT-55">>,
             method => <<"POST">>,
             path => <<"/api/internal/v1/integration/webhook/test-delivery">>,
-            verdict => registered_deviation,
-            audit_action => null,
-            audit_resource_type => null,
-            reason =>
-                <<
-                    "BE11 落地即无审计；system 腿试投（INT-32 App 腿已有"
-                    " webhook.test_delivered）。升格前需补演练腿"/utf8
-                >>
+            %% R09：升格 required_audit——合成 webhook.ping 出站入箱，必须留痕。
+            verdict => required_audit,
+            audit_action => <<"webhook.test_delivered">>,
+            audit_resource_type => <<"bot_delivery">>,
+            reason => <<"测试投递会触发真实出站 ping，必须留痕"/utf8>>
         },
         #{
             id => <<"INT-56">>,
@@ -497,12 +490,12 @@ verdict(Id) ->
         false -> erlang:error({audit_policy_missing, Id})
     end.
 
-%% @doc REQUIRED 条目的 operation id 集合（27 条：原 25 条 + INT-43/44）。
+%% @doc REQUIRED 条目的 operation id 集合（36 条）。
 -spec required_ids() -> [binary()].
 required_ids() ->
     [maps:get(id, P) || P <- policies(), maps:get(verdict, P) =:= required_audit].
 
-%% @doc DEVIATION 条目的 operation id 集合（4 条）。
+%% @doc DEVIATION 条目的 operation id 集合（6 条）。
 -spec deviation_ids() -> [binary()].
 deviation_ids() ->
     [maps:get(id, P) || P <- policies(), maps:get(verdict, P) =:= registered_deviation].

@@ -1313,7 +1313,12 @@ with_public_dns(Fun) ->
     end,
     try
         ok = meck:expect(
-            inet, getaddrs, fun("oa.customer.example.com", inet) -> {ok, [?PUBLIC_IP]} end
+            inet,
+            getaddrs,
+            fun
+                ("oa.customer.example.com", inet) -> {ok, [?PUBLIC_IP]};
+                (Host, Family) -> meck:passthrough([Host, Family])
+            end
         )
     catch
         _:_ -> ok

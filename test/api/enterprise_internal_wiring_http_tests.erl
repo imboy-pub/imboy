@@ -363,10 +363,10 @@ run_conformance(S) ->
     #{status := 200} = enterprise_internal_audit_http_checks:announcement_delivery(S),
     cover(<<"INT-66">>),
     cover(<<"INT-67">>),
-    %% BE10/BE11 六条新面（GI-31 + INT-52..56）：覆盖登记走真实 HTTP 腿
-    %% （无凭据 → 401 invalid_credential，证明 dispatch+中间件链贯通、
-    %% 非裸 404）；正例业务腿随审计演练腿一并补齐（见
-    %% enterprise_internal_audit_policy 欠账登记）。
+    %% 三条无凭据探针（GI-31 + INT-53 + INT-56）：覆盖
+    %% 登记走真实 HTTP 腿（无凭据 → 401 invalid_credential，证明
+    %% dispatch+中间件链贯通、非裸 404）；INT-52/54/55 已由上面正例链
+    %% 带审计演练补齐真实凭据腿，此处不重复 cover。
     Port1 = maps:get(port, S),
     lists:foreach(
         fun({M, P}) ->
@@ -377,10 +377,7 @@ run_conformance(S) ->
         end,
         [
             {<<"POST">>, <<"/api/internal/v1/sso/login/tickets">>},
-            {<<"PUT">>, <<"/api/internal/v1/integration/webhook">>},
             {<<"GET">>, <<"/api/internal/v1/integration/webhook/deliveries">>},
-            {<<"POST">>, <<"/api/internal/v1/integration/webhook/deliveries/1/replay">>},
-            {<<"POST">>, <<"/api/internal/v1/integration/webhook/test-delivery">>},
             {<<"POST">>, <<"/api/internal/v1/conversations/1/notifications">>}
         ]
     ),
@@ -397,21 +394,39 @@ run_conformance(S) ->
 %% （replay_finalize 会重新 validate_and_pin 当前端点）。
 seed_delivery_row(C, S) ->
     SysBin = integer_to_binary(maps:get(system_id, maps:get(sso, S))),
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
-        <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
-        <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
-        <<" created_at, updated_at) VALUES ('intbe02-dlv-0001', 'esys:">>,
-        SysBin,
-        <<"',">>,
-        <<" 'file.confirmed', '{}', 'intbe02-corr-0001', 'intbe02-dlv-idem-0001',">>,
-        <<" 'https://oa.customer.example.com/intbe02/hook',">>,
-        <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
-        SysBin,
-        <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
-    ]),
+    lists:foreach(
+        fun({Id, Corr, Idem}) ->
+            ok = intbe02_http_support:sql_exec(C, [
+                <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
+                <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
+                <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
+                <<" created_at, updated_at) VALUES ('">>,
+                Id,
+                <<"', 'esys:">>,
+                SysBin,
+                <<"',">>,
+                <<" 'file.confirmed', '{}', '">>,
+                Corr,
+                <<"', '">>,
+                Idem,
+                <<"',">>,
+                <<" 'https://oa.customer.example.com/intbe02/hook',">>,
+                <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
+                SysBin,
+                <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
+            ])
+        end,
+        [
+            {<<"intbe02-dlv-0001">>, <<"intbe02-corr-0001">>, <<"intbe02-dlv-idem-0001">>},
+            {<<"intbe02-dlv-0002">>, <<"intbe02-corr-0002">>, <<"intbe02-dlv-idem-0002">>}
+        ]
+    ),
     ok = intbe02_http_support:sql_exec(
-        C, <<"UPDATE bot_delivery SET status = 'success' WHERE delivery_id = 'intbe02-dlv-0001'">>
+        C,
+        <<
+            "UPDATE bot_delivery SET status = 'success'"
+            " WHERE delivery_id IN ('intbe02-dlv-0001','intbe02-dlv-0002')"
+        >>
     ),
     ok.
 
@@ -785,6 +800,51 @@ positive_chain(S) ->
         <<"delivery_id">> := _
     } = assert_ok_json(R32),
     cover(<<"INT-32">>),
+
+    %% ---- INT-52/54/55（R09：升格 required_audit 后的审计演练腿——与
+    %%      INT-12/13/32 同 action；两路径族共用同一 system 实现）----
+    R52 = with_dns(fun() ->
+        enterprise_internal_audit_http_checks:http(
+            C,
+            Port,
+            <<"PUT">>,
+            <<"/api/internal/v1/integration/webhook">>,
+            Body12,
+            maps:merge(A, intbe02_http_support:idem(<<"intbe02-idem-52">>))
+        )
+    end),
+    #{<<"url">> := _, <<"events">> := _} = assert_ok_json(R52),
+    cover(<<"INT-52">>),
+
+    R54 = with_dns(fun() ->
+        enterprise_internal_audit_http_checks:http(
+            C,
+            Port,
+            <<"POST">>,
+            <<"/api/internal/v1/integration/webhook/deliveries/intbe02-dlv-0002/replay">>,
+            #{},
+            maps:merge(A, intbe02_http_support:idem(<<"intbe02-idem-54">>))
+        )
+    end),
+    #{<<"replayed">> := true} = assert_ok_json(R54),
+    cover(<<"INT-54">>),
+
+    R55 = with_dns(fun() ->
+        enterprise_internal_audit_http_checks:http(
+            C,
+            Port,
+            <<"POST">>,
+            <<"/api/internal/v1/integration/webhook/test-delivery">>,
+            #{},
+            maps:merge(A, intbe02_http_support:idem(<<"intbe02-idem-55">>))
+        )
+    end),
+    #{
+        <<"enqueued">> := true,
+        <<"event_type">> := <<"webhook.ping">>,
+        <<"delivery_id">> := _
+    } = assert_ok_json(R55),
+    cover(<<"INT-55">>),
 
     %% ---- INT-14 POST oa/sso/exchange（真签发真消费；code 一次性）----
     {ok, #{<<"code">> := SsoCode}} =

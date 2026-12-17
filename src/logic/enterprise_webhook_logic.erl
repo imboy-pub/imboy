@@ -1564,35 +1564,39 @@ deliveries_application_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
         false ->
             OrgId = maps:get(organization_id, Ctx),
             AppId = maps:get(application_id, Ctx),
-            Status = status_filter(maps:get(status, Params, undefined)),
-            case page_size_opts(Params, DefaultSize) of
-                {ok, PageSize} ->
-                    case resolve_cursor(maps:get(cursor, Params, undefined), Ctx, Status) of
-                        {ok, After} ->
-                            case
-                                enterprise_webhook_repo:page_deliveries_tx(
-                                    Conn, OrgId, AppId, Status, After, PageSize + 1
-                                )
-                            of
-                                {ok, Rows} when length(Rows) > PageSize ->
-                                    {Items, _Extra} = lists:split(PageSize, Rows),
-                                    reply_deliveries_page(
-                                        Conn, Ctx, Status, Items, PageSize, true
-                                    );
-                                {ok, Rows} ->
-                                    reply_deliveries_page(
-                                        Conn, Ctx, Status, Rows, PageSize, false
-                                    );
-                                {error, Reason} ->
-                                    {error, {<<"internal_error">>, Reason}}
+            case status_filter_strict(maps:get(status, Params, undefined)) of
+                {error, invalid_status} ->
+                    {error, {<<"invalid_request">>, invalid_status}};
+                {ok, Status} ->
+                    case page_size_opts(Params, DefaultSize) of
+                        {ok, PageSize} ->
+                            case resolve_cursor(maps:get(cursor, Params, undefined), Ctx, Status) of
+                                {ok, After} ->
+                                    case
+                                        enterprise_webhook_repo:page_deliveries_tx(
+                                            Conn, OrgId, AppId, Status, After, PageSize + 1
+                                        )
+                                    of
+                                        {ok, Rows} when length(Rows) > PageSize ->
+                                            {Items, _Extra} = lists:split(PageSize, Rows),
+                                            reply_deliveries_page(
+                                                Conn, Ctx, Status, Items, PageSize, true
+                                            );
+                                        {ok, Rows} ->
+                                            reply_deliveries_page(
+                                                Conn, Ctx, Status, Rows, PageSize, false
+                                            );
+                                        {error, Reason} ->
+                                            {error, {<<"internal_error">>, Reason}}
+                                    end;
+                                {error, {<<"security_gate_closed">>, _}} = Gate ->
+                                    Gate;
+                                {error, Detail} ->
+                                    {error, {<<"invalid_request">>, Detail}}
                             end;
-                        {error, {<<"security_gate_closed">>, _}} = Gate ->
-                            Gate;
                         {error, Detail} ->
                             {error, {<<"invalid_request">>, Detail}}
-                    end;
-                {error, Detail} ->
-                    {error, {<<"invalid_request">>, Detail}}
+                    end
             end
     end;
 deliveries_application_tx(_Conn, _Ctx, _Params, _DefaultSize) ->
@@ -1797,15 +1801,17 @@ purgeable_tx(Conn, Ctx, Days) ->
         {error, Reason} -> {error, {<<"internal_error">>, Reason}}
     end.
 
-status_filter(undefined) ->
-    undefined;
-status_filter(Status) when is_binary(Status) ->
+%% R09：status 过滤严格枚举（与 OpenAPI enum 对齐——非法值 400 invalid_request，
+%% 不再静默折 undefined 不过滤；见 CD-013/026/036 合同漂移收口）。
+status_filter_strict(undefined) ->
+    {ok, undefined};
+status_filter_strict(Status) when is_binary(Status) ->
     case lists:member(Status, [<<"pending">>, <<"retry">>, <<"success">>, <<"dead">>]) of
-        true -> Status;
-        false -> undefined
+        true -> {ok, Status};
+        false -> {error, invalid_status}
     end;
-status_filter(_) ->
-    undefined.
+status_filter_strict(_) ->
+    {error, invalid_status}.
 
 %%%===================================================================
 %%% Internal
@@ -1852,6 +1858,11 @@ valid_events(_) ->
 
 status_of(enabled) -> enabled;
 status_of(disabled) -> disabled;
+%% R09（IMBOY_Internal_API_ROOT）：HTTP JSON 请求的 status 值为 binary
+%% （<<"enabled">>|<</"disabled">>）——原实现仅匹配原子导致合法枚举恒 400
+%% （IDEFC-003）。修正为 binary 同义归一（App/系统两腿共用）。
+status_of(<<"enabled">>) -> enabled;
+status_of(<<"disabled">>) -> disabled;
 status_of(_) -> invalid.
 
 new_secret() ->
@@ -2092,38 +2103,39 @@ configure_system_guarded(Conn, Ctx, Url, Events, Status, Rotate) ->
     StatusInt = status_int(Status),
     case enterprise_webhook_config_repo:find_live_tx(Conn, org(Ctx), system_id(Ctx)) of
         {ok, Row} ->
-            %% upsert 更新腿：rotate=true 时先换密钥（E-2 立即失效，无双
-            %% 密钥并行窗），endpoint 更新随后（同事务）。
-            SecretOnce =
-                case Rotate of
-                    true -> rotate_system_secret(Conn, Row);
-                    false -> {ok, no_rotation}
-                end,
-            case SecretOnce of
-                {ok, Secret0} ->
-                    case
-                        enterprise_webhook_config_repo:update_endpoint_tx(
-                            Conn,
-                            maps:get(<<"id">>, Row),
-                            Url,
-                            jsone:encode(Events),
-                            StatusInt,
-                            maps:get(<<"configuration_version">>, Row)
-                        )
-                    of
-                        {ok, bumped} ->
+            %% upsert 更新腿：先 CAS 更新端点（带当前 version），再按需 rotate
+            %% secret。R09 修复：原顺序先 rotate（内部已 bump version）后用旧
+            %% ExpectedVersion 更新端点 → 既有配置上 rotate=true 必 409
+            %% version_conflict（语义缺陷）。
+            RowId = maps:get(<<"id">>, Row),
+            ExpectedVersion = maps:get(<<"configuration_version">>, Row),
+            case
+                enterprise_webhook_config_repo:update_endpoint_tx(
+                    Conn, RowId, Url, jsone:encode(Events), StatusInt, ExpectedVersion
+                )
+            of
+                {ok, bumped} ->
+                    case Rotate of
+                        true ->
+                            case rotate_system_secret(Conn, Row) of
+                                {ok, Secret} ->
+                                    finish_system_configure(
+                                        Conn, Ctx, Row, Url, Events, Status, true, Secret
+                                    );
+                                {error, {Code, _}} = Err when is_binary(Code) ->
+                                    Err;
+                                {error, Reason} ->
+                                    {error, {<<"internal_error">>, Reason}}
+                            end;
+                        false ->
                             finish_system_configure(
-                                Conn, Ctx, Row, Url, Events, Status, Rotate, Secret0
-                            );
-                        {error, version_conflict} ->
-                            %% 自服务 upsert 无 expected_version 入参——并发
-                            %% 版本漂移按 409 语义外抛（提示重读后重试）。
-                            {error, {<<"version_conflict">>, configuration_version_conflict}};
-                        {error, Reason} ->
-                            {error, {<<"internal_error">>, Reason}}
+                                Conn, Ctx, Row, Url, Events, Status, false, no_rotation
+                            )
                     end;
-                {error, {Code, _}} = Err when is_binary(Code) ->
-                    Err;
+                {error, version_conflict} ->
+                    %% 自服务 upsert 无 expected_version 入参——并发
+                    %% 版本漂移按 409 语义外抛（提示重读后重试）。
+                    {error, {<<"version_conflict">>, configuration_version_conflict}};
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
@@ -2186,7 +2198,14 @@ rotate_system_secret(Conn, Row) ->
 finish_system_configure(Conn, Ctx, Row, Url, Events, Status, Rotate, Secret) ->
     case audit_system_configure(Conn, Ctx, Url, Events, Status, Rotate) of
         ok ->
-            {ok, system_configure_result(Row, Events, Status, Rotate, Secret)};
+            %% R09：update/rotate 已推进 configuration_version（及代际），
+            %% 响应须回读最新行——旧行只含更新前的版本/代际（语义漂移）。
+            FreshRow =
+                case enterprise_webhook_config_repo:find_by_id_tx(Conn, maps:get(<<"id">>, Row)) of
+                    {ok, Current} -> Current;
+                    _ -> Row
+                end,
+            {ok, system_configure_result(FreshRow, Events, Status, Rotate, Secret)};
         {error, Reason} ->
             {error, {<<"internal_error">>, {audit, Reason}}}
     end.
@@ -2321,35 +2340,43 @@ deliveries_system_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
         false ->
             OrgId = maps:get(organization_id, Ctx),
             SysId = maps:get(integration_system_id, Ctx),
-            Status = status_filter(maps:get(status, Params, undefined)),
-            case page_size_opts(Params, DefaultSize) of
-                {ok, PageSize} ->
-                    case resolve_cursor_system(maps:get(cursor, Params, undefined), Ctx, Status) of
-                        {ok, After} ->
+            case status_filter_strict(maps:get(status, Params, undefined)) of
+                {error, invalid_status} ->
+                    {error, {<<"invalid_request">>, invalid_status}};
+                {ok, Status} ->
+                    case page_size_opts(Params, DefaultSize) of
+                        {ok, PageSize} ->
                             case
-                                enterprise_webhook_repo:page_deliveries_system_tx(
-                                    Conn, OrgId, SysId, Status, After, PageSize + 1
+                                resolve_cursor_system(
+                                    maps:get(cursor, Params, undefined), Ctx, Status
                                 )
                             of
-                                {ok, Rows} when length(Rows) > PageSize ->
-                                    {Items, _Extra} = lists:split(PageSize, Rows),
-                                    reply_deliveries_system_page(
-                                        Conn, Ctx, Status, Items, PageSize, true
-                                    );
-                                {ok, Rows} ->
-                                    reply_deliveries_system_page(
-                                        Conn, Ctx, Status, Rows, PageSize, false
-                                    );
-                                {error, Reason} ->
-                                    {error, {<<"internal_error">>, Reason}}
+                                {ok, After} ->
+                                    case
+                                        enterprise_webhook_repo:page_deliveries_system_tx(
+                                            Conn, OrgId, SysId, Status, After, PageSize + 1
+                                        )
+                                    of
+                                        {ok, Rows} when length(Rows) > PageSize ->
+                                            {Items, _Extra} = lists:split(PageSize, Rows),
+                                            reply_deliveries_system_page(
+                                                Conn, Ctx, Status, Items, PageSize, true
+                                            );
+                                        {ok, Rows} ->
+                                            reply_deliveries_system_page(
+                                                Conn, Ctx, Status, Rows, PageSize, false
+                                            );
+                                        {error, Reason} ->
+                                            {error, {<<"internal_error">>, Reason}}
+                                    end;
+                                {error, {<<"security_gate_closed">>, _}} = Gate ->
+                                    Gate;
+                                {error, Detail} ->
+                                    {error, {<<"invalid_request">>, Detail}}
                             end;
-                        {error, {<<"security_gate_closed">>, _}} = Gate ->
-                            Gate;
                         {error, Detail} ->
                             {error, {<<"invalid_request">>, Detail}}
-                    end;
-                {error, Detail} ->
-                    {error, {<<"invalid_request">>, Detail}}
+                    end
             end
     end;
 deliveries_system_tx(_Conn, _Ctx, _Params, _DefaultSize) ->

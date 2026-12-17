@@ -189,7 +189,8 @@ update_endpoint_tx(Conn, Id, Url, EventsJson, Status, ExpectedVersion) ->
             "UPDATE ",
             Tb/binary,
             " SET url = $2, events = $3::jsonb, status = $4,"
-            " configuration_version = configuration_version + 1, updated_at = now()"
+            " configuration_version = configuration_version + 1,"
+            " endpoint_generation = endpoint_generation + 1, updated_at = now()"
             " WHERE id = $1 AND configuration_version = $5 AND deleted_at IS NULL"
         >>,
     case elib_pg:execute_count(Conn, Sql, [Id, Url, EventsJson, Status, ExpectedVersion]) of

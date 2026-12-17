@@ -20,7 +20,8 @@ reset() ->
 
 assert_complete() ->
     Required = enterprise_internal_audit_policy:required_ids(),
-    ?assertEqual(33, length(Required)),
+    %% R09：INT-52/54/55 升格 required_audit（33 → 36）。
+    ?assertEqual(36, length(Required)),
     Seen = seen(),
     ?assertEqual(
         lists:sort(Required),

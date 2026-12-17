@@ -1847,10 +1847,39 @@ repair_int09_handler(C, State) ->
         end
     end).
 
+%% R09（IMBOY_Internal_API_ROOT）：旧 INT-12/23 HTTP 面已收敛到 system 腿，
+%% handler 壳测试改走 ibs_ integration_system Ctx + 配置表（旧 App 域 ctx 不再
+%% 是 internal 面合法主体）；legacy 模块保留薄委托，仍经其 init/2 验证分派链。
+-define(REPAIR_SYS_ID, 991701).
+
+seed_repair_system(C) ->
+    {ok, _} = elib_pg:query(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_system (id, name, display_name, status)"
+            " VALUES ($1, $2, $2, 'active')"
+        >>,
+        [?REPAIR_SYS_ID, <<"epgz04-wh-sys">>]
+    ),
+    ?REPAIR_SYS_ID.
+
+repair_system_ctx(SysId) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => SysId,
+        integration_system_id => SysId,
+        organization_id => ?ORG_A,
+        principal_user_id => null,
+        credential_id => 0
+    }.
+
 %% INT-12 PUT /api/internal/v1/webhook（configure）：
-%% 修前在 with_principal/2 → find_tx(Conn, AppId) 处 undef → 500。
-repair_int12_handler(C, State) ->
-    Ctx = repair_ctx(C, State),
+%% 修前在 with_principal/2 → find_tx(Conn, AppId) 处 undef → 500；R09 起为
+%% system 配置语义（secret_once 外壳）。
+repair_int12_handler(C, _State) ->
+    SysId = seed_repair_system(C),
+    Ctx = repair_system_ctx(SysId),
     Body =
         jsone:encode(#{
             <<"url">> => <<"https://oa.example.com/hook">>,
@@ -1866,7 +1895,8 @@ repair_int12_handler(C, State) ->
                     }),
                 {200, Decoded} = reply_captured(),
                 ?assertEqual(<<"https://oa.example.com/hook">>, maps:get(<<"url">>, Decoded)),
-                Secret = maps:get(<<"secret">>, Decoded),
+                ?assertEqual(true, maps:get(<<"rotated">>, Decoded)),
+                #{<<"secret">> := Secret} = maps:get(<<"secret_once">>, Decoded),
                 ?assert(is_binary(Secret) andalso byte_size(Secret) > 40)
             after
                 meck:unload(cowboy_req)
@@ -1874,13 +1904,23 @@ repair_int12_handler(C, State) ->
         end)
     end).
 
-%% INT-23 GET /api/internal/v1/webhook/deliveries（投递列表 + 健康度摘要）：
+%% INT-23 GET /api/internal/v1/webhook/deliveries（投递列表）：
 %% 修前在 delivery_ctx/2 → find_tx(Conn, AppId) 处 undef → 500。
-%% CP-CON-02：CURSOR-V2 keyset 读面（DEC-INT23-COMPAT）——形状为
-%% {items, page_size, has_more, next_cursor, summary}；旧 page/size query
-%% 出现即 versioned 400 cursor_required_v1（进事务前拒绝）。
-repair_int23_handler(C, State) ->
-    Ctx = repair_ctx(C, State),
+%% CP-CON-02：CURSOR-V2 keyset 读面（DEC-INT23-COMPAT）——R09 统一 system
+%% 语义信封 {items, page_size, has_more, next_cursor}（无 summary）；旧 page/size
+%% query 出现即 versioned 400 cursor_required_v1（进事务前拒绝）。
+repair_int23_handler(C, _State) ->
+    SysId = seed_repair_system(C),
+    Ctx = repair_system_ctx(SysId),
+    {ok, _} = enterprise_webhook_config_repo:insert_tx(C, #{
+        id => enterprise_webhook_config_repo:next_id(),
+        organization_id => ?ORG_A,
+        integration_system_id => SysId,
+        url => <<"https://oa.example.com/hook">>,
+        events_json => jsone:encode([<<"file.confirmed">>]),
+        status => 1,
+        signing_secret_enc => <<"dummy-enc">>
+    }),
     with_pool_shim(C, fun() ->
         mock_cowboy(<<"GET">>, #{qs => []}),
         try
@@ -1889,11 +1929,10 @@ repair_int23_handler(C, State) ->
                     action => deliveries, enterprise_internal => Ctx
                 }),
             {200, Decoded} = reply_captured(),
-            %% 形状：CURSOR-V2 页（items/page_size/has_more/next_cursor）+
-            %% summary（健康度摘要），见 enterprise_webhook_repo:
-            %% page_deliveries_tx/6（CP-CON-02 keyset）。
+            %% 形状：CURSOR-V2 页（items/page_size/has_more/next_cursor），见
+            %% enterprise_webhook_repo:page_deliveries_system_tx（R09 统一语义）。
             ?assert(is_list(maps:get(<<"items">>, Decoded))),
-            ?assert(is_map(maps:get(<<"summary">>, Decoded))),
+            ?assertNot(maps:is_key(<<"summary">>, Decoded)),
             ?assertEqual(false, maps:get(<<"has_more">>, Decoded)),
             ?assertEqual(null, maps:get(<<"next_cursor">>, Decoded)),
             ?assertEqual(20, maps:get(<<"page_size">>, Decoded))

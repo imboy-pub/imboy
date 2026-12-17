@@ -12,17 +12,18 @@
 %%%    reason/reason 201B → 400 invalid_request；未知 object_key → 404
 %%%    resource_not_found（file_not_confirmed no-oracle）；已 purged 再
 %%%    purge → 400（终态）；缺幂等键 → 400；重放存证/异 body → 409；
-%%%  * INT-23（幂等 not_required，自家方言分页）：valid 默认 → 200 items+
-%%%    page_size=20+has_more+next_cursor+summary{status_counts,...}；
+%%%  * INT-23（幂等 not_required，R09 统一 system 腿语义）：valid 默认 → 200
+%%%    items+page_size=20+has_more+next_cursor（无 summary，同 INT-53）；
 %%%    page_size 0/51/非整数/垃圾 cursor → 400 invalid_request；**page/size
 %%%    任一出现 → 400 cursor_required_v1（versioned 迁移码）**；status=dead →
-%%%    200 过滤形；status=未知值 → 200（status_filter 静默折 undefined 不过滤
-%%%    ——openapi enum 未声明 400，CD-036 drift 候选记录）。
+%%%    200 过滤形；status=未知值 → 400 invalid_request（R09 严格枚举，CD-036 收口）。
 %%%
-%%% 载体：setup_all 自带 garage_mode=stub（meck 拦 httpc:request）；每正例经
+%%% 载体：intbe02_sso_support setup（ibs_ 系统凭据 + binding→ORG_A）；
+%%% setup 经 INT-52 自服务配置种 enterprise_webhook_config 行（INT-23
+%%% delivery_ctx_tx 前提）；garage_mode=stub（meck 拦 httpc:request），每正例经
 %%% presign→httpc PUT→confirm 造独立 confirmed 文件（client_upload_id 程序化
-%%% 唯一 UUID 形）；AppA principal=PRIN_A 由基架种（INT-23 delivery_ctx 依赖）。
-%%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
+%%% 唯一 UUID 形）。
+%%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
 %%% make eunit t=enterprise_governance_deliveries_param_http_tests`。
 -module(enterprise_governance_deliveries_param_http_tests).
 
@@ -41,7 +42,9 @@ governance_deliveries_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    %% R09：INT-22/23 套件统一迁移 system 腿（intbe02_sso_support setup）。
+    State0 = intbe02_sso_support:setup_all(),
+    ok = seed_webhook_config(State0),
     %% IDEM 三例共用同一 confirmed 文件（digest 按 body；同 key 异 body 才 409）
     GovFile = confirmed_file(State0),
     State0#{
@@ -50,7 +53,26 @@ setup() ->
     }.
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
+
+%% R09：system 腿 INT-23 投递列表要求 (org, system) 活配置存在（delivery_ctx_tx
+%% 无配置 → 404，no-oracle）；种子一份配置（订阅本套件不会触发的
+%% user.mapping.changed，避免 confirmed_file 产生额外投递噪声）。
+seed_webhook_config(State) ->
+    R = intbe02_http_support:with_public_dns(fun() ->
+        intbe02_sso_support:sys_http(
+            State,
+            <<"PUT">>,
+            <<"/api/internal/v1/integration/webhook">>,
+            #{
+                <<"url">> => <<"https://oa.customer.example.com/governance-bootstrap">>,
+                <<"events">> => [<<"user.mapping.changed">>]
+            },
+            intbe02_http_support:idem(<<"gov-webhook-bootstrap">>)
+        )
+    end),
+    ?assertEqual(200, maps:get(status, R), {seed_webhook_config, R}),
+    ok.
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-22">>, State),
@@ -134,7 +156,7 @@ build_cases(State) ->
         {<<"INT-23-PARAM-008 status=dead -> 200 filter shape">>, fun() ->
             t23_status_dead(State)
         end},
-        {<<"INT-23-PARAM-009 status unknown value -> 200 (silently unfiltered, CD-036)">>, fun() ->
+        {<<"INT-23-PARAM-009 status unknown value -> 400 invalid_request (R09 strict)">>, fun() ->
             t23_status_unknown(State)
         end}
     ].
@@ -394,7 +416,7 @@ t22_repurge(State) ->
 
 t22_no_idem(State) ->
     #{object_key := ObjectKey} = confirmed_file(State),
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State),
@@ -475,11 +497,11 @@ t23_valid(State) ->
     Json = json(R),
     lists:foreach(
         fun(Key) -> ?assert(maps:is_key(Key, Json), {field_missing, Key}) end,
-        [<<"items">>, <<"page_size">>, <<"has_more">>, <<"next_cursor">>, <<"summary">>]
+        [<<"items">>, <<"page_size">>, <<"has_more">>, <<"next_cursor">>]
     ),
     ?assertEqual(20, maps:get(<<"page_size">>, Json)),
-    Summary = maps:get(<<"summary">>, Json),
-    ?assert(maps:is_key(<<"status_counts">>, Summary), {summary_shape, Summary}),
+    %% R09 统一 system 语义：信封键集封闭（无 summary——见 system 族契约）。
+    ?assertNot(maps:is_key(<<"summary">>, Json)),
     ok.
 
 t23_ps_zero(State) ->
@@ -525,16 +547,16 @@ t23_status_dead(State) ->
     Json = json(R),
     lists:foreach(
         fun(Key) -> ?assert(maps:is_key(Key, Json), {field_missing, Key}) end,
-        [<<"items">>, <<"page_size">>, <<"summary">>]
+        [<<"items">>, <<"page_size">>, <<"has_more">>, <<"next_cursor">>]
     ),
     ok.
 
 t23_status_unknown(State) ->
-    %% 真值（params-b :1789-1793 冻结）：未知 status 静默折 undefined 不过滤
-    %% → 200（openapi enum 未声明 400 行为——CD-036 drift 候选记录）
+    %% R09 接口语义清理：status 过滤严格枚举（与 OpenAPI enum 对齐）——
+    %% 未知值 400 invalid_request（不再静默折 undefined 不过滤，CD-036 收口）。
     R = get_qs(State, <<"?status=definitely-not-a-status">>),
-    ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-23-PARAM-009">>, r, R}),
-    ?assert(maps:is_key(<<"items">>, json(R))),
+    ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-23-PARAM-009">>, r, R}),
+    ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
 %%%===================================================================
@@ -649,14 +671,14 @@ gov(State, Body, IdemKey) ->
     post(State, ?PATH_GOVERNANCE, Body, IdemKey).
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     intbe02_http_support:http(
         maps:get(port, State), <<"GET">>, <<?PATH_DELIVERIES/binary, Qs/binary>>, #{}, Headers
     ).
 
 post(State, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), <<"POST">>, Path, Body, Headers).

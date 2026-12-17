@@ -67,7 +67,7 @@ build_cases(State) ->
         end},
         {<<"INT-52-PARAM-005 events unknown value -> 400">>, fun() -> t52_unknown_event(State) end},
         {<<"INT-52-PARAM-006 url >2048B -> 400">>, fun() -> t52_url_too_long(State) end},
-        {<<"INT-52-PARAM-007 legal enum status=\"enabled\" -> CURRENT-400 (IDEFC-003 repro)"/utf8>>,
+        {<<"INT-52-PARAM-007 legal enum status=\"enabled\" -> 200 (IDEFC-003 fixed)"/utf8>>,
             fun() -> t52_status_enum(State) end},
         {<<"INT-52-IDEM-001 same key same body replay -> 200 same version, no bump">>, fun() ->
             t52_idem_replay(State)
@@ -371,22 +371,24 @@ t52_url_too_long(State) ->
     ok.
 
 t52_status_enum(State) ->
-    %% IDEFC-003 HTTP 复现：合法枚举 enabled 的 JSON binary 被 status_of/1
-    %% 拒（仅原子匹配）。按当前实现真值断言 400；缺陷修复后本例应改断 200。
-    R = intbe02_sso_support:sys_http(
-        State,
-        <<"PUT">>,
-        config_path(),
-        #{
-            <<"url">> => cb_url(),
-            <<"events">> => valid_events(),
-            <<"status">> => <<"enabled">>
-        },
-        intbe02_http_support:idem(<<"intapi-t52-status-enum">>)
-    ),
+    %% R09（IDEFC-003 修复）：status_of/1 接受 JSON binary 枚举值
+    %% （<<"enabled">>|<</"disabled">>）——合法 status 不再恒 400。
+    R = intbe02_http_support:with_public_dns(fun() ->
+        intbe02_sso_support:sys_http(
+            State,
+            <<"PUT">>,
+            config_path(),
+            #{
+                <<"url">> => cb_url(),
+                <<"events">> => valid_events(),
+                <<"status">> => <<"enabled">>
+            },
+            intbe02_http_support:idem(<<"intapi-t52-status-enum">>)
+        )
+    end),
     Status = maps:get(status, R),
-    io:format(user, "~nT52STATUSDBG body=~p~n", [maps:get(body, R)]),
-    ?assertEqual(400, Status, {case_id, <<"INT-52-PARAM-007">>, idefc003_repro, R}),
+    ?assertEqual(200, Status, {case_id, <<"INT-52-PARAM-007">>, r, R}),
+    ?assertEqual(<<"enabled">>, maps:get(<<"status">>, json(R))),
     ok.
 
 t52_idem_replay(State) ->
@@ -455,9 +457,10 @@ t53_legacy(State) ->
         <<>>,
         #{}
     ),
-    %% 真值：INT-53 system 腿未挂 App 族 page/size 拒收门（App INT-23 才有
-    %% cursor_required_v1）——page=1 被静默忽略返 200（CD-029）
-    ?assertEqual(200, maps:get(status, R), {legacy_gate_system_leg, R}),
+    %% R09：两路径族共用同一 handler，page/size 旧 offset 门在 INT-53 同样
+    %% 生效 → 400 cursor_required_v1（DEC-INT23-COMPAT 全族一致）。
+    ?assertEqual(400, maps:get(status, R), {legacy_gate_system_leg, R}),
+    ?assertEqual(<<"cursor_required_v1">>, error_code(R)),
     ok.
 
 %% ---- INT-54 ----
