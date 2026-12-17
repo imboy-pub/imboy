@@ -89,7 +89,7 @@ await_application_lock(C, Deadline) ->
     {ok, _} = elib_pg:query(C, <<"SELECT pg_stat_clear_snapshot()">>, []),
     {ok, [#{<<"waiting">> := Waiting}]} = elib_pg:query(
         C,
-        <<"SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%FOR SHARE OF o,s,c,b%') AS waiting">>,
+        <<"SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%FOR SHARE OF o,s,c%') AS waiting">>,
         []
     ),
     case Waiting of
