@@ -609,7 +609,14 @@ docker compose -f docker-compose.prod.yml -f "$business_policy" logs -f imboy_ba
    Grant）。未配置该项 = 不登记，App 工作台静默隐藏 OA 入口（不报错）。
    兼容通道：OS 环境变量 `IMBOY_OA_REDIRECT_URI` 等价项仍可用（app env 优先）。
 
-2. **签发 OA 侧凭证**（OA 后端要调 exchange 时执行，credential 明文不进日志）：
+2. **签发 OA 侧凭证（`ibs_` 系统级凭证）**：
+
+   OA 后端调用 IMBoy Internal API 仅接受 `ibs_` 系统级凭证（旧应用凭证已退役，
+   internal 面按无效凭证拒绝）。由 IMBoy 管理员在管理后台「系统集成」创建接入
+   系统、绑定目标组织并签发/轮换密钥：secret 明文**仅展示一次**，通过安全渠道
+   转交 OA 团队，IMBoy 侧不落明文日志。
+
+   如启动期未自动登记默认 OA 应用或需幂等补齐回调白名单，可执行：
 
    \`\`\`bash
    PG_HOST=... PG_PORT=... PG_USER=... PG_PASSWORD=... PG_DATABASE=... \
@@ -617,8 +624,8 @@ docker compose -f docker-compose.prod.yml -f "$business_policy" logs -f imboy_ba
    \`\`\`
 
    脚本自动从 `config/sys.pro.config` 读取 `{oa_redirect_uri, ...}`（与节点同源；
-   也可用 `IMBOY_OA_REDIRECT_URI` env 覆盖）。幂等：应用已存在则只补缺口；
-   新签发 credential 的明文**仅打印一次**，通过安全渠道转交 OA 团队。
+   也可用 `IMBOY_OA_REDIRECT_URI` env 覆盖）。幂等：应用已存在则只补 allowlist
+   缺口。该脚本仅维护默认 OA 应用登记，不签发凭证。
 
 **验证**：App 重新进入工作台 → 打开 OA 联调页（`https://www.imboy.pub/test_oa.html`）
 → 「检测免登能力」应返回 supported；「获取一次性 code」应成功取码。

@@ -8,8 +8,8 @@
 %%
 %% 本脚本在 **run-owned scratch 库**（`imboy_full07_runbook_<ts>`，跑完即 DROP）
 %% 上用**生产模块**（erlang_migrate / enterprise_webhook_repo /
-%% enterprise_internal_ops / enterprise_application_credential_repo /
-%% enterprise_application_repo / bot_webhook_delivery_repo）逐条真跑，
+%% enterprise_integration_ops / enterprise_application_repo /
+%% bot_webhook_delivery_repo）逐条真跑，
 %% 每条打印 PASS/FAIL 与关键数字。
 %%
 %% 四条演练：
@@ -19,15 +19,15 @@
 %%                   单调递增（旧 generation 的签名不再被接受是本脚本断言的
 %%                   generation 语义；HMAC 验签链由
 %%                   enterprise_webhook_governance_pg_tests 覆盖）。
-%%   D3 credential emergency revoke：一次事务内撤销该应用**全部** active
-%%                   credential（签名立即失效，下一个请求即 401），且 credential
+%%   D3 credential emergency revoke：一次事务内撤销该集成系统**全部** active
+%%                   access key（ibs_ 签名立即失效，下一个请求即 401），且 key
 %%                   行保留为 revoked（审计可见，不是物理删除）。
 %%   D4 worker restart：投递 worker 在持租约时崩溃（事务 ROLLBACK）→ 行仍可被
 %%                   下一次认领（不丢投递）；正常提交租约后 → 不再被重复认领
 %%                   （不重复投递）。两条合起来 = 重启语义的正确性。
 %%
 %% 用法（在 imboy 仓根）：
-%%   PG_USER=... PG_PASSWORD=... PG_PORT=4323 scripts/full07_runbook_drill.escript
+%%   PG_USER=... PG_PASSWORD=... PG_PORT=4323 scripts/release/drills/full07_runbook_drill.escript
 %% 环境变量前缀：FULL07_DRILL_PG_{HOST,PORT,USER,PASSWORD}
 %% ============================================================
 
@@ -175,19 +175,25 @@ secret_cipher(Conn, Principal) ->
     end.
 
 %% ------------------------------------------------------------------
-%% D3 credential emergency revoke（一次事务内撤全部 active credential）
+%% D3 credential emergency revoke（一次事务内撤全部 active access key）
 %% ------------------------------------------------------------------
 d3_emergency_revoke(Conn) ->
-    {OrgId, AppId, _Principal} = seed_org_app(Conn, <<"full07drill-revoke">>),
+    {ok, SysRow} = enterprise_integration_ops:create_system_tx(
+        Conn, <<"full07drill-revoke-sys">>, <<"Full07 revoke drill">>, null
+    ),
+    SysId = maps:get(<<"id">>, SysRow),
     Saved = [begin
-        {ok, #{credential_id := Id}} = enterprise_internal_ops:issue_credential_tx(Conn, OrgId, AppId, undefined),
+        {ok, #{key_id := Id}} = enterprise_integration_ops:issue_key_tx(
+            Conn, SysId, undefined, null
+        ),
         Id
     end || _ <- lists:seq(1, 3)],
     {ok, []} = elib_pg:query(Conn, <<"BEGIN">>, []),
-    [ok = enterprise_application_credential_repo:revoke_tx(Conn, OrgId, Id) || Id <- Saved],
+    [ok = enterprise_integration_ops:revoke_key_tx(Conn, SysId, Id) || Id <- Saved],
     {ok, []} = elib_pg:query(Conn, <<"COMMIT">>, []),
     {ok, Rows} = elib_pg:query(Conn,
-        <<"SELECT id,status FROM enterprise_application_credential WHERE application_id=$1">>, [AppId]),
+        <<"SELECT id,status FROM enterprise_integration_access_key"
+          " WHERE integration_system_id=$1">>, [SysId]),
     Revoked = length([R || R <- Rows, maps:get(<<"status">>, R) =:= <<"revoked">>]),
     report("D3 credential emergency revoke", [{"credentials_revoked", Revoked}], [Revoked =:= 3]).
 
