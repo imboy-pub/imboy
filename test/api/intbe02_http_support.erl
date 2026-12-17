@@ -892,12 +892,9 @@ seed_mapping(C, OrgId, AppId, Ext, Uid) ->
 issue_credential(C, OrgId, AppId, Secret) ->
     %% R10：产品面应用凭证签发入口已删除；本夹具只在测试库直接写入一条
     %% 历史形状行，供旧凭证域拒绝断言/历史数据回放使用（不得进入产品路径）。
-    PreId = enterprise_application_credential_repo:next_id(),
-    Prefix = <<"ib_int_", (integer_to_binary(PreId))/binary>>,
-    {ok, _Row} = enterprise_application_credential_repo:create_tx(
-        C, OrgId, AppId, Prefix, Secret, undefined
-    ),
-    <<Prefix/binary, ".", Secret/binary>>.
+    {ok, #{credential := Credential}} =
+        legacy_app_credential_fixture:issue_tx(C, OrgId, AppId, Secret),
+    Credential.
 
 app_id(C, Key) ->
     maps:get(

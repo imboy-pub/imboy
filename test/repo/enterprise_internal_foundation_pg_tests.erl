@@ -14,8 +14,8 @@
 %%      替换/清空、默认空、非法元素（http/非 https scheme/无 host/空串/
 %%      fragment/重复/超 20 个）触发器 23514 拒绝、exact match 语义
 %%      （= ANY 逐字节：尾斜杠/查询参数变体不相等）
-%%   ② credential：digest/prefix 落库、按 prefix 查找、全局 prefix 唯一拒绝、
-%%      复合 org 约束（跨 Org application 引用 23503 拒绝）、revoke 幂等
+%%   ② credential（R10/R2 起仅历史表）：原始 SQL 验证 prefix 唯一、复合 org
+%%      约束、状态/撤销时间 CHECK 与历史行可读；签发/认证/轮换 API 已删除
 %%   ③ identity mapping：bind/resolve/unbind、双向唯一拒绝、
 %%      非 member / 非 Human / suspended member 的 bind 一律 23514 拒绝
 %%   ④ idempotency：record 首插/重放/同键异 body、claim 单次、过期标记
@@ -134,8 +134,7 @@ foundation_pg_test_() ->
                     with_tx(C, fun application_oracle/1)},
                 {"application_redirect_uri_allowlist_domain",
                     with_tx(C, fun application_redirect_oracle/1)},
-                {"credential_encrypted_key_prefix_and_org_boundary",
-                    with_tx(C, fun credential_oracle/1)},
+                {"credential_legacy_table_constraints", with_tx(C, fun credential_oracle/1)},
                 {"identity_mapping_bind_resolve_guards", with_tx(C, fun identity_oracle/1)},
                 {"idempotency_record_claim_expiry", with_tx(C, fun idempotency_oracle/1)},
                 {"sso_code_issue_consume_single_use", with_tx(C, fun sso_code_oracle/1)},
@@ -357,93 +356,100 @@ application_redirect_oracle(C) ->
 %%%===================================================================
 
 credential_oracle(C) ->
+    %% R10/R2：产品签发/认证 API 已删除；历史表仍需保留 DB 约束，供拒绝/退役
+    %% 断言依赖。本 oracle 仅以原始 SQL 验证历史表约束与数据保留语义。
     ok = seed_org(C, ?ORG_A, ?OWNER_A),
     ok = seed_org(C, ?ORG_B, ?OWNER_B),
     {ok, AppA} = enterprise_application_repo:create_tx(C, ?ORG_A, <<"oa-gz-a">>, <<"a_org"/utf8>>),
     {ok, AppB} = enterprise_application_repo:create_tx(C, ?ORG_B, <<"oa-b">>, <<"b_org"/utf8>>),
     AppAId = maps:get(<<"id">>, AppA),
-    Secret = <<"high_entropy_secret_0123456789abcdef">>,
+    AppBId = maps:get(<<"id">>, AppB),
+    Digest = binary:copy(<<"a">>, 64),
     Prefix = <<"ib_int_cred_a1">>,
-    %% 创建：digest 落库且非明文
-    {ok, Cred} = enterprise_application_credential_repo:create_tx(
-        C, ?ORG_A, AppAId, Prefix, Secret
+    %% 合法历史行（issuance secret 列为空：历史 digest-only 形态）
+    {ok, [CredRow]} = elib_pg:query(
+        C,
+        <<
+            "INSERT INTO enterprise_application_credential "
+            "(id, organization_id, application_id, credential_prefix, secret_digest, status) "
+            "VALUES (987301, $1, $2, $3, $4, 'active') RETURNING id, status"
+        >>,
+        [?ORG_A, AppAId, Prefix, Digest]
     ),
-    CredId = maps:get(<<"id">>, Cred),
-    ?assertEqual({ok, Secret}, enterprise_application_credential_repo:signing_secret(Cred)),
-    ?assertNotEqual(Secret, maps:get(<<"signing_secret_enc">>, Cred)),
-    ?assertNot(maps:is_key(<<"secret_digest">>, Cred)),
-    ?assertEqual(<<"active">>, maps:get(<<"status">>, Cred)),
-    %% 按 prefix 查找（全局定位键；marker 库直连模式只用 _tx 变体）
-    {ok, Found} = enterprise_application_credential_repo:find_by_prefix_tx(C, Prefix),
-    ?assertEqual(CredId, maps:get(<<"id">>, Found)),
-    {ok, ActiveFound} = enterprise_application_credential_repo:find_active_by_prefix_tx(C, Prefix),
-    ?assertEqual(false, maps:get(<<"expired">>, ActiveFound)),
-    %% prefix 全局唯一拒绝
-    ?assertEqual(
-        {error, prefix_conflict},
+    ?assertEqual(987301, maps:get(<<"id">>, CredRow)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, CredRow)),
+    %% prefix 全局唯一
+    ?assertMatch(
+        {error, #error{code = <<"23505">>}},
         in_savepoint(C, fun() ->
-            enterprise_application_credential_repo:create_tx(
-                C, ?ORG_A, AppAId, Prefix, <<"another_secret">>
+            elib_pg:query(
+                C,
+                <<
+                    "INSERT INTO enterprise_application_credential "
+                    "(id, organization_id, application_id, credential_prefix, secret_digest, status) "
+                    "VALUES (987302, $1, $2, $3, $4, 'active')"
+                >>,
+                [?ORG_A, AppAId, Prefix, Digest]
             )
         end)
     ),
-    %% 复合 org 约束：ORG_B + AppA（A 机构的 application）→ 23503 拒绝
+    %% 复合 org 约束：ORG_B + AppA（A 机构的 application）→ 23503
     ?assertMatch(
         {error, #error{code = <<"23503">>}},
         in_savepoint(C, fun() ->
-            enterprise_application_credential_repo:create_tx(
-                C, ?ORG_B, AppAId, <<"ib_int_cred_cross">>, Secret
+            elib_pg:query(
+                C,
+                <<
+                    "INSERT INTO enterprise_application_credential "
+                    "(id, organization_id, application_id, credential_prefix, secret_digest, status) "
+                    "VALUES (987303, $1, $2, $3, $4, 'active')"
+                >>,
+                [?ORG_B, AppAId, <<"ib_int_cred_cross">>, Digest]
             )
         end)
     ),
-    %% 空 secret 前置拒绝（不产生 DB 写入）
-    ?assertEqual(
-        {error, invalid_secret},
-        enterprise_application_credential_repo:create_tx(
-            C, ?ORG_A, AppAId, <<"ib_int_empty">>, <<>>
-        )
-    ),
-    %% 带 expires_at 的创建 + revoked 幂等
-    Future = <<"2035-01-01T00:00:00+00:00">>,
-    {ok, Cred2} = enterprise_application_credential_repo:create_tx(
-        C, ?ORG_A, AppAId, <<"ib_int_cred_a2">>, Secret, Future
-    ),
-    ok = enterprise_application_credential_repo:revoke_tx(C, ?ORG_A, maps:get(<<"id">>, Cred2)),
-    ?assertEqual(
-        {error, not_active},
-        enterprise_application_credential_repo:revoke_tx(C, ?ORG_A, maps:get(<<"id">>, Cred2))
-    ),
-    %% 吊销后 active 查找不再命中
-    ?assertEqual(
-        {error, not_found},
-        enterprise_application_credential_repo:find_active_by_prefix_tx(C, <<"ib_int_cred_a2">>)
-    ),
-    %% 已过期的 active 凭证：active 查找命中但 expired = true
-    Past = <<"2020-01-01T00:00:00+00:00">>,
-    {ok, _Cred3} = enterprise_application_credential_repo:create_tx(
-        C, ?ORG_A, AppAId, <<"ib_int_cred_a3">>, Secret, Past
-    ),
-    {ok, ExpiredFound} = enterprise_application_credential_repo:find_active_by_prefix_tx(
-        C, <<"ib_int_cred_a3">>
-    ),
-    ?assertEqual(true, maps:get(<<"expired">>, ExpiredFound)),
-    %% last_used 记录（active 凭证命中；已吊销凭证 not_found）
-    ok = enterprise_application_credential_repo:touch_last_used_tx(C, CredId),
-    ?assertEqual(
-        {error, not_found},
-        enterprise_application_credential_repo:touch_last_used_tx(C, maps:get(<<"id">>, Cred2))
-    ),
-    %% 不存在的 application 归属（AppB 属于 ORG_B，ORG_A 引用它）→ 23503
+    %% 不存在的 application 归属 → 23503
     ?assertMatch(
         {error, #error{code = <<"23503">>}},
         in_savepoint(C, fun() ->
-            enterprise_application_credential_repo:create_tx(
-                C, ?ORG_A, maps:get(<<"id">>, AppB), <<"ib_int_cred_orphan">>, Secret
+            elib_pg:query(
+                C,
+                <<
+                    "INSERT INTO enterprise_application_credential "
+                    "(id, organization_id, application_id, credential_prefix, secret_digest, status) "
+                    "VALUES (987304, $1, $2, $3, $4, 'active')"
+                >>,
+                [?ORG_A, AppBId, <<"ib_int_cred_orphan">>, Digest]
             )
         end)
-    ).
-
-%%%===================================================================
+    ),
+    %% 状态/撤销时间一致性约束
+    ?assertMatch(
+        {error, #error{code = <<"23514">>}},
+        in_savepoint(C, fun() ->
+            elib_pg:query(
+                C,
+                <<
+                    "INSERT INTO enterprise_application_credential "
+                    "(id, organization_id, application_id, credential_prefix, secret_digest, status, revoked_at) "
+                    "VALUES (987305, $1, $2, $3, $4, 'revoked', NULL)"
+                >>,
+                [?ORG_A, AppAId, <<"ib_int_cred_bad_revoke">>, Digest]
+            )
+        end)
+    ),
+    %% 历史 expired/revoked 行数据保持可读（不依赖已删除的签发/查找 API）
+    {ok, [Row]} = elib_pg:query(
+        C,
+        <<
+            "SELECT status, expired_flag FROM (SELECT status, "
+            "(expires_at IS NOT NULL AND expires_at <= clock_timestamp()) AS expired_flag "
+            "FROM enterprise_application_credential WHERE id=987301) t"
+        >>,
+        []
+    ),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Row)),
+    ?assertEqual(false, maps:get(<<"expired_flag">>, Row)).
 %%% ③ enterprise_external_identity
 %%%===================================================================
 
@@ -852,8 +858,8 @@ migration_cycle(_HeadState) ->
             {ok, AppA} = enterprise_application_repo:create_tx(
                 Conn, ?ORG_A, <<"oa-gz-a">>, <<"rebuilt"/utf8>>
             ),
-            {ok, _} = enterprise_application_credential_repo:create_tx(
-                Conn, ?ORG_A, maps:get(<<"id">>, AppA), <<"ib_int_rebuilt">>, <<"secret-987">>
+            {ok, _} = legacy_app_credential_fixture:issue_tx(
+                Conn, ?ORG_A, maps:get(<<"id">>, AppA), <<"secret-987">>
             ),
             %% 触发器守卫同样重建：非 member 绑定仍被拒绝
             ?assertEqual(

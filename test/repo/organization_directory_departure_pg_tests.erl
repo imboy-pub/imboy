@@ -243,10 +243,9 @@ seed(Conn) ->
 create_source(Conn, Key, ExternalOrg) ->
     {ok, App} = enterprise_application_repo:create_tx(Conn, ?ORG, Key, Key, null),
     AppId = maps:get(<<"id">>, App),
-    {ok, Credential} = enterprise_application_credential_repo:create_tx(
-        Conn, ?ORG, AppId, Key, <<"synthetic-fixture-secret">>
+    {ok, #{credential_id := CredId}} = legacy_app_credential_fixture:issue_tx(
+        Conn, ?ORG, AppId, <<"synthetic-fixture-secret">>
     ),
-    CredId = maps:get(<<"id">>, Credential),
     exec(
         Conn,
         <<

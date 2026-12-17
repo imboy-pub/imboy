@@ -423,12 +423,8 @@ seed(Conn) ->
         Conn, 977100, <<"directory-fixture">>, <<"Directory">>, null
     ),
     AppId = maps:get(<<"id">>, App),
-    {ok, Credential} = enterprise_application_credential_repo:create_tx(
-        Conn,
-        977100,
-        AppId,
-        <<"directory-fixture">>,
-        <<"synthetic-fixture-secret">>
+    {ok, #{credential_id := CredId}} = legacy_app_credential_fixture:issue_tx(
+        Conn, 977100, AppId, <<"synthetic-fixture-secret">>
     ),
     {ok, _} = elib_pg:query(
         Conn,
@@ -441,7 +437,7 @@ seed(Conn) ->
     ),
     #{
         application_id => AppId,
-        credential_id => maps:get(<<"id">>, Credential),
+        credential_id => CredId,
         organization_id => 977100,
         authentication => hmac,
         application_organization_id => 977100

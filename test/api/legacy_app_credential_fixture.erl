@@ -1,6 +1,6 @@
 %% Test-only fixture for historical application credential rows.
-%% R10 retired the product issuance path (ib_int_); this helper lets legacy
-%% suites seed a datastore row directly so rejection/retirement assertions can
+%% R10 retired the product issuance path (ib_int_); this helper seeds legacy
+%% datastore rows directly with raw SQL so rejection/retirement assertions can
 %% still exercise real credential rows. Never used by product code.
 -module(legacy_app_credential_fixture).
 
@@ -9,23 +9,38 @@
 issue_tx(Conn, OrgId, AppId, Secret) ->
     issue_tx(Conn, OrgId, AppId, Secret, undefined).
 
-issue_tx(Conn, OrgId, AppId, Secret, ExpiresAt) ->
+issue_tx(Conn, OrgId, AppId, Secret, ExpiresAt) when
+    is_binary(Secret), byte_size(Secret) > 0
+->
     PreId = enterprise_application_credential_repo:next_id(),
     Prefix = <<"ib_int_", (integer_to_binary(PreId))/binary>>,
-    case
-        enterprise_application_credential_repo:create_tx(
-            Conn, OrgId, AppId, Prefix, Secret, ExpiresAt
-        )
-    of
-        {ok, Row} ->
+    Digest = binary:encode_hex(crypto:hash(sha256, Secret), lowercase),
+    ExpiresParam =
+        case ExpiresAt of
+            undefined -> null;
+            Bin when is_binary(Bin) -> Bin
+        end,
+    Sql = <<
+        "INSERT INTO enterprise_application_credential "
+        "(id, organization_id, application_id, credential_prefix, secret_digest, "
+        " status, expires_at, created_at) "
+        "VALUES ($1, $2, $3, $4, $5, 'active', $6::timestamptz, CURRENT_TIMESTAMP) "
+        "RETURNING id"
+    >>,
+    case elib_pg:query(Conn, Sql, [PreId, OrgId, AppId, Prefix, Digest, ExpiresParam]) of
+        {ok, [Row | _]} ->
             {ok, #{
                 credential_id => maps:get(<<"id">>, Row),
                 credential => <<Prefix/binary, ".", Secret/binary>>,
                 expires_at => ExpiresAt
             }};
+        {ok, []} ->
+            {error, insert_empty_result};
         {error, Reason} ->
             {error, Reason}
-    end.
+    end;
+issue_tx(_, _, _, _, _) ->
+    {error, invalid_secret}.
 
 issue(OrgId, AppId, Secret, ExpiresAt) ->
     case elib_pg:with_tx(fun(C) -> issue_tx(C, OrgId, AppId, Secret, ExpiresAt) end) of
@@ -44,11 +59,7 @@ rotate_row_tx(Conn, OrgId, OldCredId) ->
                     NewSecret = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
                     case issue_tx(Conn, OrgId, AppId, NewSecret, undefined) of
                         {ok, _} = Ok ->
-                            case
-                                enterprise_application_credential_repo:revoke_tx(
-                                    Conn, CredOrg, OldCredId
-                                )
-                            of
+                            case revoke_tx(Conn, CredOrg, OldCredId) of
                                 ok -> Ok;
                                 {error, Reason} -> throw({rollback, Reason})
                             end;
@@ -68,12 +79,34 @@ revoke_row_tx(Conn, OrgId, CredId) ->
         {ok, Row} ->
             case enterprise_credential_revision:prepare_revoke_tx(Conn, application, CredId) of
                 ok ->
-                    enterprise_application_credential_repo:revoke_tx(
-                        Conn, maps:get(<<"organization_id">>, Row), CredId
-                    );
+                    revoke_tx(Conn, maps:get(<<"organization_id">>, Row), CredId);
                 {error, _} = Error ->
                     Error
             end;
         {error, Reason} ->
             {error, Reason}
     end.
+
+revoke_tx(Conn, OrgId, Id) when
+    (is_integer(OrgId) orelse OrgId =:= null), is_integer(Id)
+->
+    Sql = <<
+        "UPDATE enterprise_application_credential "
+        "SET status = 'revoked', revoked_at = CURRENT_TIMESTAMP "
+        "WHERE organization_id IS NOT DISTINCT FROM $1 AND id = $2 AND status = 'active' "
+        "RETURNING id"
+    >>,
+    case elib_pg:query(Conn, Sql, [OrgId, Id]) of
+        {ok, [_Row | _]} ->
+            ok;
+        {ok, []} ->
+            case enterprise_application_credential_repo:find_tx(Conn, OrgId, Id) of
+                {ok, _} -> {error, not_active};
+                {error, not_found} -> {error, not_found};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end;
+revoke_tx(_Conn, OrgId, _Arg3) when not is_integer(OrgId), OrgId =/= null ->
+    {error, {invalid_organization_id, OrgId}}.
