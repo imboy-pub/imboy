@@ -2156,6 +2156,8 @@ exclusions:
     reason: 组织集成的 SSO audience 白名单，不含用户列，系统外键 ON DELETE CASCADE
   enterprise_integration_system:
     reason: 组织集成系统注册、状态与配置版本；管理员引用 RESTRICT，由集成管理流程处置
+  enterprise_integration_access_key_root_cutover:
+    reason: 迁移 394 一次性 Root 凭据退役 cutover 标记（singleton、applied_at），无用户 PII，跨用户共享
   enterprise_nonce_wal_cutover:
     reason: 系统内断言 nonce WAL 切换单例，记录世代、冻结时间和数量，跨用户共享
   enterprise_receipt_wal_cutover:
