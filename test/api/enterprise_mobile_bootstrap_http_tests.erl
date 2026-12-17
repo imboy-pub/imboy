@@ -229,7 +229,7 @@ run() ->
     %% 池，setup_all 的 ensure_pool 随后 rm+重建指向 marker 库——池名 pgsql
     %% 全程唯一，套件内池化路径只落 marker 库，隔离不变。
     _ = eunit_runner:eunit_setup(),
-    H = ?HTTP:setup_all(),
+    H = intbe02_sso_support:setup_all(),
     Old = [
         {K, application:get_env(imboy, K)}
      || K <- [
@@ -345,12 +345,12 @@ oa_issue(Port, Params, Auth) ->
     maps:get(<<"code">>, maps:get(<<"payload">>, Issued)).
 
 oa_exchange(H, Body) ->
-    ?HTTP:http(
-        maps:get(port, H),
+    intbe02_sso_support:sys_http(
+        H,
         <<"POST">>,
         <<"/api/internal/v1/oa/sso/exchange">>,
         Body,
-        ?HTTP:auth(maps:get(cred_sso, H))
+        #{}
     ).
 
 assert_oa_after_leave(#{port := Port} = H, Params, Auth, Unused) ->
