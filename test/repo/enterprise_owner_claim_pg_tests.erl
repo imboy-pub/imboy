@@ -85,7 +85,7 @@ cases(_State) ->
         {timeout, 120, fun() -> with_conn(fun f1_claimed_domain_verbatim/1) end},
         {timeout, 120, fun() -> with_conn(fun f3_bootstrap_single_tx/1) end},
         {timeout, 120, fun() -> with_conn(fun f3_bootstrap_read_without_owner_confirmation/1) end},
-        {timeout, 120, fun() -> with_conn(fun f3b_binding_lifecycle_rejects_read/1) end},
+        {timeout, 120, fun() -> with_conn(fun f3b_binding_fields_do_not_gate_root_read/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_conflicts_fail_explicit/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_same_name_new_org/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_evidence_fail_closed/1) end},
@@ -406,10 +406,11 @@ restore_application_env(Key, undefined) ->
 
 %%%===================================================================
 %%% 绑定生命周期 × 目录读（G1 配对面：可读已由 f3 钉死；本例钉"绑定
-%%% 不可用即不可读"——disabled/revoked/过期授权一律 fail-closed）
+%%% 不可用即不可读"——第二轮契约改为：绑定字段是标识映射元数据，
+%%% enabled/revoked/authorization_expires_at 均不再作为实例级 Root 的访问门）
 %%%===================================================================
 
-f3b_binding_lifecycle_rejects_read(Conn) ->
+f3b_binding_fields_do_not_gate_root_read(Conn) ->
     PreviousAesKey = application:get_env(imboy, postgre_aes_key),
     PreviousCursorKey = application:get_env(imboy, enterprise_internal_cursor_signing_key),
     try
@@ -438,23 +439,23 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                 organization_id => OrgId
             },
             DepartmentsQuery = #{<<"external_organization_id">> => <<"ext-read-org-2">>},
-            RejectOrgs =
+            ExpectOrgs =
                 fun() ->
                     ?assertMatch(
-                        {ok, #{<<"items">> := []}},
+                        {ok, #{<<"items">> := [_ | _]}},
                         enterprise_directory_source_read_logic:page_tx(C, Ctx, organizations, #{})
                     )
                 end,
-            RejectDepartments =
+            ExpectDepartments =
                 fun() ->
-                    ?assertEqual(
-                        {error, resource_not_found},
+                    ?assertMatch(
+                        {ok, _},
                         enterprise_directory_source_read_logic:page_tx(
                             C, Ctx, departments, DepartmentsQuery
                         )
                     )
                 end,
-            %% disabled：enabled=false → 读拒（organizations 空页/departments 404）
+            %% disabled：enabled=false 不再阻断 Root 读（映射仍存在）
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -462,10 +463,9 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                     " WHERE system_id=902061 AND external_organization_id='ext-read-org-2'",
                     []
                 ),
-            RejectOrgs(),
-            RejectDepartments(),
-            %% revoked：撤销（表约束 ck_eiob_revoked_disabled 要求 revoked ⇒ enabled=false）
-            %% → b.revoked_at IS NULL 失效 → 读拒
+            ExpectOrgs(),
+            ExpectDepartments(),
+            %% revoked：撤销绑定字段同样不是 Root 访问门
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -474,9 +474,9 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                     " WHERE system_id=902061 AND external_organization_id='ext-read-org-2'",
                     []
                 ),
-            RejectOrgs(),
-            RejectDepartments(),
-            %% expired：清撤销但授权窗过期（enabled 恢复以隔离过期维度）→ 读拒
+            ExpectOrgs(),
+            ExpectDepartments(),
+            %% expired：清撤销但授权窗过期（enabled 恢复）→ 实例级 Root 仍可读
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -486,9 +486,17 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                     " WHERE system_id=902061 AND external_organization_id='ext-read-org-2'",
                     []
                 ),
-            RejectOrgs(),
-            RejectDepartments(),
-            %% 对照：恢复有效授权窗 → 可读恢复（f3 语义仍成立）
+            ?assertMatch(
+                [#{<<"external_organization_id">> := <<"ext-read-org-2">>}],
+                maps:get(
+                    <<"items">>,
+                    element(
+                        2,
+                        enterprise_directory_source_read_logic:page_tx(C, Ctx, organizations, #{})
+                    )
+                )
+            ),
+            %% 对照：清除授权窗后仍可读（映射与系统/key 生命周期不变）
             {ok, _} =
                 epgsql:equery(
                     C,

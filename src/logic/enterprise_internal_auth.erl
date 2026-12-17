@@ -44,11 +44,8 @@ authenticate_signed(Method, Path, Query, Body, Headers) ->
             Error
     end.
 
-%% Deterministic single-domain dispatch (ADR-01, BE03): the credential
-%% prefix chosen by signature:parse routes to exactly one credential table.
-%% The application branch below is byte-identical to the pre-BE03 chain; the
-%% integration_system branch grows in parallel (no A-then-B fallthrough — an
-%% unknown domain value fails closed).
+%% Single-domain dispatch: signature:parse accepts only ibs_ system Root
+%% credentials; the integration-system chain is the sole authentication path.
 authenticate_signed_tx(Conn, Method, Path, Query, Body, Signed) ->
     with_signed_authority_tx(
         Conn,
@@ -151,26 +148,15 @@ signed_authority_tx(Conn, Method, Path, Query, Body, Signed) ->
         integration_system ->
             authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed);
         _LegacyOrUnknownDomain ->
-            %% R04（IMBOY_Internal_API_ROOT；R01 冻结契约 §3.3）：ib_int_ 无兼容、
-            %% 无回退——internal 面唯一凭证域 = 新签发 ibs_ 系统密钥。
-            %% 旧应用凭证在此 fail-closed（invalid_credential，无 oracle），
-            %% 应用凭证生命周期仍由 /api/adm 治理面管理（R10/R11 负责清退）。
+            %% 唯一凭证域 = ibs_ 系统 Root 密钥；解析层已拒绝其他前缀，
+            %% 此处保留 fail-closed 防御（无回退、无 oracle）。
             {error, invalid_credential}
     end.
 
-%% App (ib_int_) domain accept path REMOVED at R04 (IMBOY_Internal_API_ROOT;
-%% R01 frozen contract §3.3): the application-credential chain (credential
-%% lookup, AEAD verify, app org fallback) no longer exists on the internal
-%% surface. ib_int_ requests fail closed in signed_authority_tx with
-%% invalid_credential before any table lookup. Admin-side application
-%% credential lifecycle remains on /api/adm until R10/R11 retire it.
-
-%% Integration system (ibs_) domain — parallel growth (ADR-01/ADR-10): same
-%% HMAC algorithm, its own credential table (enterprise_integration_access_key,
-%% AEAD signing_secret), its own status/expiry/system gates. The shared
-%% canonical/signature verification makes cross-domain signature replay
-%% impossible: the prefix is line 3 of the canonical string and each domain
-%% looks its secret up in a physically separate table.
+%% Integration system (ibs_) Root domain: same HMAC algorithm, its own
+%% credential table (enterprise_integration_access_key, AEAD signing_secret),
+%% its own status/expiry/system gates. Prefix is line 3 of the canonical
+%% string and is the only registered credential shape.
 authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed) ->
     case enterprise_integration_access_key_repo:find_by_prefix_tx(Conn, maps:get(prefix, Signed)) of
         {ok, Row} ->
@@ -367,8 +353,7 @@ touch_last_used(Conn, #{source_kind := integration_system} = Ctx) ->
     enterprise_integration_access_key_repo:touch_last_used_tx(
         Conn, maps:get(credential_id, Ctx)
     );
-%% R04：internal 面 ibs_-only 后不再有 App 域凭证行可触；此处仅剩
-%% 认证产物 Ctx（恒 integration_system）——其他形态 fail-closed。
+%% internal 面 ibs_-only：认证产物 Ctx 恒为 integration_system，其他形态 fail-closed。
 touch_last_used(_Conn, _Ctx) ->
     {error, invalid_credential}.
 

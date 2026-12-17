@@ -113,7 +113,7 @@ t_rate_fail_closed() ->
     Method = <<"GET">>,
     Path = <<"/api/internal/v1/application">>,
     H = intbe02_http_support:signed_headers(
-        <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
+        <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
     ),
     try
         %% 无来源 Ctx（伪造不了：Ctx 是服务端认证产物）→ fail-closed 拒绝，

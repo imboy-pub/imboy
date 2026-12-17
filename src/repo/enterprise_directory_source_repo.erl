@@ -441,7 +441,9 @@ login_projections_tx(Conn, Source, ExternalId) ->
     elib_pg:query(
         Conn,
         <<
-            "SELECT m.*, (o.enabled AND (o.authorization_expires_at IS NULL OR o.authorization_expires_at>clock_timestamp())) "
+            "SELECT m.*, CASE WHEN $3 = 'integration_system' THEN true ELSE "
+            "(o.enabled AND (o.authorization_expires_at IS NULL "
+            "OR o.authorization_expires_at>clock_timestamp())) END "
             "AS source_current FROM enterprise_directory_membership_source m "
             "JOIN enterprise_directory_organization_source o USING(source_kind,source_id,organization_id) "
             "WHERE m.source_id=$1 AND m.source_kind=$3 AND m.external_user_id=$2 AND m.status='active' "
@@ -457,8 +459,10 @@ pending_projections_tx(Conn, Source, ExternalId) ->
         <<
             "SELECT m.* FROM enterprise_directory_membership_source m"
             " JOIN enterprise_directory_organization_source o USING(source_kind,source_id,organization_id)"
-            " WHERE m.source_id=$1 AND m.source_kind=$3 AND m.external_user_id=$2 AND o.enabled"
-            " AND (o.authorization_expires_at IS NULL OR o.authorization_expires_at>clock_timestamp())"
+            " WHERE m.source_id=$1 AND m.source_kind=$3 AND m.external_user_id=$2 "
+            "AND (CASE WHEN $3 = 'integration_system' THEN true ELSE "
+            "(o.enabled AND (o.authorization_expires_at IS NULL "
+            "OR o.authorization_expires_at>clock_timestamp())) END)"
             " AND m.status='active' AND m.projected_user_id IS NULL"
             " ORDER BY m.organization_id FOR UPDATE OF o,m"
         >>,

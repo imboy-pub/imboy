@@ -483,7 +483,7 @@ middleware_rate_fail_closed_test() ->
                 enterprise_internal_auth:decide(
                     <<"GET">>,
                     <<"/api/internal/v1/application">>,
-                    headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
+                    headers(#{prefix => <<"ibs_1">>, secret => <<"synthetic">>}),
                     AuthFun
                 ),
                 "限流配置缺失必须 fail-closed（INV-9），不得 fail-open"

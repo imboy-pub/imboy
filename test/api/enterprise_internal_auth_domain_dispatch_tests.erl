@@ -244,11 +244,17 @@ signed_headers(CredentialPrefix, Secret, Method, Path, Query, Body, Extra, Times
         },
         Extra
     ),
-    {ok, Signed0} = enterprise_internal_signature:parse(Headers0, erlang:system_time(second)),
-    Hex = enterprise_internal_signature:sign(
-        Secret, Method, Path, Query, Body, Signed0#{headers => Headers0}
-    ),
-    Headers0#{<<"x-imboy-signature">> => <<"sha256=", Hex/binary>>}.
+    case enterprise_internal_signature:parse(Headers0, erlang:system_time(second)) of
+        {ok, Signed0} ->
+            Hex = enterprise_internal_signature:sign(
+                Secret, Method, Path, Query, Body, Signed0#{headers => Headers0}
+            ),
+            Headers0#{<<"x-imboy-signature">> => <<"sha256=", Hex/binary>>};
+        {error, _} ->
+            %% 已退役前缀（ib_int_ 等）不再进入签名解析；保留原头用于
+            %% “拒绝且零副作用”断言。
+            Headers0
+    end.
 
 auth_ibs(C, SysId0, ExternalOrg, Key) ->
     auth_ibs(C, SysId0, ExternalOrg, Key, <<"GET">>, <<"/api/internal/v1/application">>, #{}).
@@ -351,8 +357,11 @@ parse_dispatch_test() ->
                     <<"sha256=", (binary:copy(<<"0">>, 64))/binary>>
             }
         end,
-        {ok, AppSigned} = enterprise_internal_signature:parse(H(<<"ib_int_1001">>), Now),
-        ?assertEqual(application, maps:get(credential_domain, AppSigned)),
+        %% ib_int_ 前缀已彻底退役：不再进入 parse（无兼容解析入口）。
+        ?assertEqual(
+            {error, invalid_credential},
+            enterprise_internal_signature:parse(H(<<"ib_int_1001">>), Now)
+        ),
         {ok, SysSigned} = enterprise_internal_signature:parse(H(<<"ibs_1001">>), Now),
         ?assertEqual(integration_system, maps:get(credential_domain, SysSigned)),
         %% 未知/异形前缀与非法字符集 → invalid_credential（禁 fallthrough）
@@ -364,9 +373,14 @@ parse_dispatch_test() ->
          || Bad <-
                 [<<"ix_int_1001">>, <<"IB_INT_1001">>, <<"ibs_abc">>, <<"ib_int_">>, <<"ibs_">>]
         ],
-        %% canonical 域隔离：prefix 是 canonical 第 3 行，同 secret 双域签名必不同
+        %% canonical 绑定 prefix（第 3 行）：同 secret 下不同 prefix 签名必不同
         Sig1 = enterprise_internal_signature:sign(
-            <<"k">>, <<"GET">>, <<"/p">>, <<>>, <<>>, AppSigned#{headers => H(<<"ib_int_1001">>)}
+            <<"k">>,
+            <<"GET">>,
+            <<"/p">>,
+            <<>>,
+            <<>>,
+            SysSigned#{prefix => <<"ib_int_1001">>, headers => H(<<"ib_int_1001">>)}
         ),
         Sig2 = enterprise_internal_signature:sign(
             <<"k">>, <<"GET">>, <<"/p">>, <<>>, <<>>, SysSigned#{headers => H(<<"ibs_1001">>)}
@@ -755,14 +769,24 @@ t_binding_negatives(C) ->
     %% SYS-B：EXT-OTHER（他系统命名空间，SYS-A 未绑）
     seed_binding(C, SysB, <<"EXT-OTHER">>, ?ORG_D, true, future),
     Path = <<"/api/internal/v1/application">>,
-    %% 五连拒：一律 organization_boundary_violation（不给 oracle，不可区分）
+    %% 无映射/pending(org 未钉)/他来源 → 同一 organization_boundary_violation。
+    %% 第二轮契约：绑定字段（enabled/revoked/authorization_expires_at）不再
+    %% 作为 Root 访问门；只有标识映射本身（system, external org -> org）参与。
     [
         ?assertEqual(
             {error, organization_boundary_violation},
             auth_ibs(C, SysA, Ext, KeyA, <<"GET">>, Path, #{})
         )
-     || Ext <- [<<"EXT-RANDOM">>, <<"EXT-PENDING">>, <<"EXT-DIS">>, <<"EXT-EXP">>, <<"EXT-OTHER">>]
+     || Ext <- [<<"EXT-RANDOM">>, <<"EXT-PENDING">>, <<"EXT-OTHER">>]
     ],
+    ?assertMatch(
+        {ok, #{organization_id := ?ORG_B}},
+        auth_ibs(C, SysA, <<"EXT-DIS">>, KeyA, <<"GET">>, Path, #{})
+    ),
+    ?assertMatch(
+        {ok, #{organization_id := ?ORG_C}},
+        auth_ibs(C, SysA, <<"EXT-EXP">>, KeyA, <<"GET">>, Path, #{})
+    ),
     %% 对照腿：SYS-B 打自己的 EXT-OTHER 通过（证明 EXT-OTHER 本身有效，
     %% SYS-A 的拒因严格限本来源作用域——负例 #9 隔离语义）
     ?assertMatch(
@@ -795,10 +819,11 @@ route_domain_gate_test() ->
         Method = <<"GET">>,
         Path = <<"/api/internal/v1/application">>,
         H = intbe02_http_support:signed_headers(
-            <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
+            <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
-        %% R04：ib_int_ 域退役——App Ctx 打任何路由 → resource_not_found
-        %% （域门收敛，fail-closed 无 oracle）
+        %% 路由域门仍在：服务端认证产物 Ctx.source_kind=application 打任何已注册
+        %% 路由 → resource_not_found（fail-closed 无 oracle）。真实 ib_int_ 请求
+        %% 已在 parse 阶段 invalid_credential，不能到达该门。
         AppCtx = #{
             authentication => hmac,
             source_kind => application,

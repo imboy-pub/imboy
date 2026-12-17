@@ -7,17 +7,12 @@
 %% their reconciliation authority, including instance-wide listing.
 authority(#{source_kind := integration_system}) ->
     <<
-        " o.integration_system_id=$1 AND o.organization_id=$3 AND o.enabled"
-        " AND (o.authorization_expires_at IS NULL OR o.authorization_expires_at>clock_timestamp())"
+        " o.integration_system_id=$1 AND o.organization_id=$3"
         " AND EXISTS(SELECT 1 FROM organization org WHERE org.id=o.organization_id AND org.status='active')"
         " AND EXISTS(SELECT 1 FROM enterprise_integration_system s "
         " JOIN enterprise_integration_access_key c ON c.integration_system_id=s.id"
-        " JOIN enterprise_integration_org_binding b ON b.system_id=s.id"
         " WHERE s.id=$1 AND c.id=$2 AND s.status='active' AND c.status='active'"
-        " AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())"
-        " AND b.organization_id=o.organization_id AND b.external_organization_id=o.external_organization_id"
-        " AND b.enabled AND b.revoked_at IS NULL"
-        " AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()))"
+        " AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()))"
     >>;
 authority(_) ->
     <<

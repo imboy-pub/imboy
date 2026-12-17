@@ -112,8 +112,7 @@ authority_system_tx(C, SysId, KeyId, Org) ->
                 "WHERE s.id=$1 AND c.id=$2 AND b.organization_id=$3 "
                 "AND s.status='active' AND c.status='active' "
                 "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
-                "AND b.enabled AND b.revoked_at IS NULL AND b.organization_id IS NOT NULL "
-                "AND (b.authorization_expires_at IS NULL OR b.authorization_expires_at>clock_timestamp()) "
+                "AND b.organization_id IS NOT NULL "
                 "FOR UPDATE OF s FOR SHARE OF c, b"
             >>,
             [SysId, KeyId, Org]

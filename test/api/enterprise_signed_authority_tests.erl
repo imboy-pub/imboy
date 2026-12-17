@@ -159,7 +159,24 @@ signed(Prefix, Path, Secret) ->
         <<"x-imboy-nonce">> => <<"qa_signed_nonce_both_domains">>,
         <<"x-imboy-signature">> => <<"sha256=", (binary:copy(<<"0">>, 64))/binary>>
     },
-    {ok, Parsed} = enterprise_internal_signature:parse(Headers, binary_to_integer(Now)),
+    Parsed =
+        case enterprise_internal_signature:parse(Headers, binary_to_integer(Now)) of
+            {ok, Ok} ->
+                Ok;
+            {error, _} ->
+                %% Retired ib_int_ prefix no longer parses; build the historical
+                %% Signed shape directly so the rejection/non-interference
+                %% assertions can still feed it into the authority helper.
+                #{
+                    prefix => Prefix,
+                    credential_domain => application,
+                    timestamp => Now,
+                    seconds => binary_to_integer(Now),
+                    nonce => <<"qa_signed_nonce_both_domains">>,
+                    algorithm => sha256,
+                    signature => <<>>
+                }
+        end,
     Signed = Parsed#{headers => Headers},
     Signed#{
         signature := enterprise_internal_signature:sign(

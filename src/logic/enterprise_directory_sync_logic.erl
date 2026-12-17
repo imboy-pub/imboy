@@ -59,6 +59,25 @@ claim_login_project(Conn, Ctx, ExternalId, Person, Sources, UserId) ->
         Sources
     ).
 
+claim_and_project_tx(
+    Conn, #{source_kind := integration_system, source_id := SysId} = Ctx, ExternalId, UserId
+) ->
+    _ = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
+    Source = {<<"integration_system">>, SysId},
+    Person = must(enterprise_source_person_repo:claim_tx(Conn, Source, ExternalId, UserId)),
+    Sources = must(
+        enterprise_directory_source_repo:pending_projections_tx(Conn, Source, ExternalId)
+    ),
+    lists:foreach(
+        fun(Projection) ->
+            project_claim(Conn, Ctx, ExternalId, Person, Projection),
+            ok = organization_first_entry_app:ensure_default_member_tx(
+                Conn, maps:get(<<"organization_id">>, Projection), UserId
+            )
+        end,
+        Sources
+    ),
+    {ok, Person};
 claim_and_project_tx(Conn, Ctx, ExternalId, UserId) ->
     _ = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
     AppId = maps:get(application_id, Ctx),
@@ -98,15 +117,26 @@ project_claim(Conn, Ctx, ExternalId, Person, Source) ->
             resource_type => <<"directory_sync">>,
             resource_id => OrgId,
             action => <<"directory.claim_projected">>,
-            actor_role => <<"directory_source">>,
-            detail => #{
-                <<"application_id">> => maps:get(application_id, Ctx),
-                <<"user_id">> => maps:get(<<"user_id">>, Person)
-            }
+            actor_role => claim_actor_role(Ctx),
+            detail => claim_audit_detail(Ctx, Person)
         })
     ),
     _ = must(enterprise_directory_source_repo:authorize_tx(Conn, TxCtx)),
     ok.
+
+claim_actor_role(#{source_kind := integration_system}) -> <<"enterprise_integration_system">>;
+claim_actor_role(_) -> <<"directory_source">>.
+
+claim_audit_detail(#{source_kind := integration_system} = Ctx, Person) ->
+    #{
+        <<"integration_system_id">> => maps:get(source_id, Ctx),
+        <<"user_id">> => maps:get(<<"user_id">>, Person)
+    };
+claim_audit_detail(Ctx, Person) ->
+    #{
+        <<"application_id">> => maps:get(application_id, Ctx),
+        <<"user_id">> => maps:get(<<"user_id">>, Person)
+    }.
 
 sync(Ctx, Key, Body) ->
     case validate(Body) of

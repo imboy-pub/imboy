@@ -246,7 +246,7 @@ lifecycle(#{conn := C} = S) ->
             Admin
         )
     ),
-    assert_denied(C, Sys, Key, Ext),
+    #{organization_id := Org} = resolve(C, Sys, Key, Ext),
     ?assertEqual(
         0,
         admin_code(
@@ -272,7 +272,7 @@ lifecycle(#{conn := C} = S) ->
             Admin
         )
     ),
-    assert_denied(C, Sys, Key, Ext),
+    #{organization_id := Org} = resolve(C, Sys, Key, Ext),
     ?assertEqual(
         0,
         admin_code(
@@ -286,7 +286,7 @@ lifecycle(#{conn := C} = S) ->
     #{organization_id := Org} = resolve(C, Sys, Key, Ext),
     ?assertEqual(0, admin_code(S, <<"DELETE">>, Base, <<>>, Admin)),
     ?assertEqual(0, admin_code(S, <<"DELETE">>, Base, <<>>, Admin)),
-    assert_denied(C, Sys, Key, Ext),
+    #{organization_id := Org} = resolve(C, Sys, Key, Ext),
     ?assertEqual(
         <<"resource_conflict">>,
         internal_error(begin_binding(S, Credential, Ext, Ext, <<"after-revoke">>))
@@ -723,8 +723,10 @@ directory_sources(#{conn := C} = S) ->
     assert_directory_cursor(S, CredA, CredB, Ext, Person),
     verify_two_admin_batch(S, CredA, A, Ext, Person),
     ?assertEqual(0, admin_code(S, <<"DELETE">>, binding_path(A, Ext), <<>>, Admin)),
+    %% 第二轮契约：binding 撤销只是标识映射生命周期；Root 访问由凭据生命周期
+    %% 决定，目录来源按系统作用域仍可读。
     ?assertEqual(
-        403,
+        200,
         maps:get(
             status,
             directory_http(

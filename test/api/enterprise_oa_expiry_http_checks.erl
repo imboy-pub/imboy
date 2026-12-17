@@ -201,8 +201,6 @@ revoke_during_exchange_ok(S, {Name, Table, Column, Revoked, Active, Where}) ->
 authority_revocation(S) ->
     SysWhere = <<"id=", (integer_to_binary(sys_id(S)))/binary>>,
     KeyWhere = <<"id=", (integer_to_binary(key_id(S)))/binary>>,
-    BindWhere =
-        <<"system_id=", (integer_to_binary(sys_id(S)))/binary, " AND organization_id=995101">>,
     Facts = [
         %% R05b：系统停用由认证中间件先拒（R04 check_integration_system
         %% fail-closed）——integration_system_disabled → 403，不入业务锁。
@@ -212,13 +210,6 @@ authority_revocation(S) ->
             403,
             %% 实证（本轮 r1）：org 决议 JOIN s.status='active' 先于系统状态
             %% 细分码——停用系统在 auth 面按 organization_boundary_violation 拒。
-            <<"organization_boundary_violation">>
-        },
-        {
-            {"binding", <<"enterprise_integration_org_binding">>, <<"enabled">>, false, true,
-                BindWhere},
-            403,
-            %% 实证（本轮 r2）：binding 停用同卡 auth 面 org 决议（403）。
             <<"organization_boundary_violation">>
         },
         {
@@ -234,15 +225,10 @@ authority_revocation(S) ->
     lists:foreach(
         fun({Fact, Status, Code}) -> revoke_during_exchange(S, Fact, Status, Code) end, Facts
     ),
-    %% INT-14 定位修订（ADR 2026-10-12）在 ibs_ 域同构保留：org 归属仅寻址、
-    %% 非授权边界——非拒绝性 binding 行更新（updated_at touch）先取行锁时
-    %% 在途交换等待，提交后交换按 binding/system/key 现行事实继续 → 成功。
-    TouchWhere =
-        <<"system_id=", (integer_to_binary(sys_id(S)))/binary, " AND organization_id=995101">>,
-    TouchFact =
-        {"binding-touch", <<"enterprise_integration_org_binding">>, <<"updated_at">>,
-            <<"clock_timestamp()">>, <<"clock_timestamp()">>, TouchWhere},
-    revoke_during_exchange_ok(S, TouchFact).
+    %% 第二轮契约：binding 行字段（enabled/revoked/authorization_expires_at）
+    %% 不再是实例级 Root 的访问门，也不再参与 OA 交换 authority 判定；
+    %% 权限只由 system + access key 生命周期决定（上方 Facts 两腿）。
+    ok.
 
 %% R05b：按占位符自适应参数——含 $2 = 旧两参臂（[Digest, Value]）；仅 $1 =
 %% ibs_ 事实臂（[Value]）；全无 = binding touch（[]）。
