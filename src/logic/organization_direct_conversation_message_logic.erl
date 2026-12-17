@@ -129,8 +129,8 @@ admit(Conv, Uid, Peer) ->
                     {error, boundary, Org};
                 {error, organization_inactive} ->
                     {error, boundary, Org};
-                {error, not_visible} ->
-                    {error, boundary, Org};
+                %% `not_visible` is produced only by deliver/3 (visibility
+                %% window), never by admit/3; no clause is needed here.
                 {error, _} ->
                     {error, unavailable}
             end;

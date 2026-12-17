@@ -14,6 +14,13 @@ never return message bodies, E2EE envelopes, descriptors or keys.
 
 -export([record/8, record_tx/9, record_member_change/8, replay/3, replay_org/2]).
 
+-type actor() ::
+    integer()
+    | null
+    | undefined
+    | {user, pos_integer()}
+    | {directory_source, enterprise_source_scope:scope()}.
+
 -define(RESOURCE, <<"organization_direct_conversation">>).
 -define(MAX_PAGE_SIZE, 100).
 -define(FORBIDDEN_DETAIL_KEYS, [
@@ -43,7 +50,7 @@ never return message bodies, E2EE envelopes, descriptors or keys.
 %% change the caller's primary result; they are logged with metadata only.
 -spec record(
     integer(),
-    integer() | null | undefined,
+    actor(),
     binary(),
     integer() | null | undefined,
     integer() | null | undefined,
@@ -67,7 +74,7 @@ record(_, _, _, _, _, _, _, _) ->
     integer(),
     integer() | null | undefined,
     binary(),
-    integer() | null | undefined,
+    actor(),
     integer() | null | undefined,
     atom() | binary(),
     binary() | null | undefined,
@@ -110,7 +117,7 @@ audit_tx_failed(Conn, Reason) ->
 -spec record_member_change(
     integer(),
     binary(),
-    integer() | null | undefined,
+    actor(),
     integer() | null | undefined,
     binary() | null | undefined,
     binary() | null | undefined,
@@ -120,7 +127,7 @@ audit_tx_failed(Conn, Reason) ->
 record_member_change(Org, Action, Actor, Target, FromStatus, ToStatus, Result, Reason) when
     is_binary(Action), byte_size(Action) > 0
 ->
-    record(Org, null, Action, valid_actor(Actor), Target, Result, Reason, #{
+    record(Org, null, Action, Actor, Target, Result, Reason, #{
         <<"target_user_id">> => nullable(Target),
         <<"from_status">> => nullable(FromStatus),
         <<"to_status">> => nullable(ToStatus)
@@ -129,25 +136,29 @@ record_member_change(_, _, _, _, _, _, _, _) ->
     ok.
 
 build_event(Org, Conv, Action, Actor, Peer, Result, Reason, Extra) ->
+    {ActorUserId, ActorRole, ActorExtra} = actor_identity(Actor),
     Detail = maps:merge(
-        #{
-            <<"organization_id">> => Org,
-            <<"conversation_id">> => nullable(Conv),
-            <<"actor_user_id">> => valid_actor(Actor),
-            <<"peer_user_id">> => nullable(Peer),
-            <<"action">> => Action,
-            <<"result">> => result_bin(Result),
-            <<"reason">> => nullable(Reason),
-            <<"occurred_at_ms">> => elib_dt:millisecond()
-        },
-        metadata_extra(Extra)
+        maps:merge(
+            #{
+                <<"organization_id">> => Org,
+                <<"conversation_id">> => nullable(Conv),
+                <<"actor_user_id">> => ActorUserId,
+                <<"peer_user_id">> => nullable(Peer),
+                <<"action">> => Action,
+                <<"result">> => result_bin(Result),
+                <<"reason">> => nullable(Reason),
+                <<"occurred_at_ms">> => elib_dt:millisecond()
+            },
+            metadata_extra(Extra)
+        ),
+        ActorExtra
     ),
     #{
         resource_type => ?RESOURCE,
         resource_id => nullable(Conv),
         action => Action,
-        actor_user_id => valid_actor(Actor),
-        actor_role => <<"human">>,
+        actor_user_id => ActorUserId,
+        actor_role => ActorRole,
         detail => Detail
     }.
 
@@ -253,8 +264,28 @@ nullable(null) -> null;
 nullable(undefined) -> null;
 nullable(Value) -> Value.
 
-valid_actor(Actor) when is_integer(Actor), Actor > 0 -> Actor;
-valid_actor(_) -> null.
+%% Resolve an audit actor without inventing a user id. Human actors (plain
+%% uid or {user, Uid}) keep user attribution; directory removals carry an
+%% explicit {directory_source, Scope} mapped to the same actor_role /
+%% source_kind / source_id vocabulary as enterprise_internal_auth.
+actor_identity(Actor) when is_integer(Actor), Actor > 0 ->
+    {Actor, <<"human">>, #{}};
+actor_identity({user, Uid}) when is_integer(Uid), Uid > 0 ->
+    {Uid, <<"human">>, #{}};
+actor_identity({directory_source, Scope}) when is_integer(Scope), Scope > 0 ->
+    {null, <<"enterprise_application">>, #{
+        <<"source_kind">> => <<"application">>, <<"source_id">> => Scope
+    }};
+actor_identity({directory_source, {<<"integration_system">>, SourceId}}) when
+    is_integer(SourceId), SourceId > 0
+->
+    {null, <<"enterprise_integration_system">>, #{
+        <<"source_kind">> => <<"integration_system">>, <<"source_id">> => SourceId
+    }};
+actor_identity({directory_source, _InvalidScope}) ->
+    {null, <<"directory_source">>, #{}};
+actor_identity(_) ->
+    {null, <<"human">>, #{}}.
 
 result_bin(Value) when is_atom(Value) -> atom_to_binary(Value, utf8);
 result_bin(Value) when is_binary(Value) -> Value;
@@ -262,13 +293,12 @@ result_bin(_) -> <<"unknown">>.
 
 %% Defense in depth for replay output: even if a legacy/other audit writer
 %% stored a body-like key, replay never returns those keys to callers.
-sanitize_detail(Map) when is_map(Map) ->
+%% `decode_json/1` always returns a map, so no non-map clause is needed.
+sanitize_detail(Map) ->
     maps:filter(
         fun(Key, _Value) -> not lists:member(Key, ?FORBIDDEN_DETAIL_KEYS) end,
         Map
-    );
-sanitize_detail(Value) ->
-    Value.
+    ).
 
 decode_json(Value) when is_binary(Value) ->
     try jsone:decode(Value, [{object_format, map}]) of

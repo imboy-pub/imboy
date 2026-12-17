@@ -28,6 +28,8 @@
 
 -include("log.hrl").
 
+-type actor() :: pos_integer() | {directory_source, enterprise_source_scope:scope()}.
+
 -spec list(integer(), integer(), integer(), integer()) ->
     {ok, map()} | {error, {integer(), binary()}}.
 list(Uid, OrgId, Page0, Size0) when
@@ -335,14 +337,15 @@ validate_remove_tx(Conn, Actor, Org, OrgId, Target) ->
             throw({abort_tx, {internal, Reason}})
     end.
 
-remove_tx(Conn, Uid, Org, OrgId, TargetUid) ->
+-spec remove_tx(any(), actor(), map(), pos_integer(), pos_integer()) -> {ok, map()}.
+remove_tx(Conn, Actor, Org, OrgId, TargetUid) ->
     case
         organization_member_repo:find_for_update_tx(
             Conn, OrgId, TargetUid, <<"role,status">>
         )
     of
         {ok, #{<<"status">> := Status} = Member} when ?REMOVABLE_SOURCE(Status) ->
-            remove_by_role_tx(Conn, Uid, Org, OrgId, TargetUid, Status, Member);
+            remove_by_role_tx(Conn, Actor, Org, OrgId, TargetUid, Status, Member);
         {ok, _} ->
             member_not_active();
         {error, not_found} ->
@@ -351,17 +354,42 @@ remove_tx(Conn, Uid, Org, OrgId, TargetUid) ->
             throw({abort_tx, {internal, Reason}})
     end.
 
-%% 角色规则逐条保持原样（主 Owner 一律 409；Admin 需主 Owner 执行；其余直接移除）。
-remove_by_role_tx(Conn, Uid, Org, OrgId, TargetUid, Status, Member) ->
+%% 角色规则：主 Owner 一律 409；Admin 需主 Owner 执行（目录源显式
+%% `{directory_source, Scope}` actor 经 authorize_tx/authorize_member_tx 授权后
+%% 放行，不伪造 uid）；其余直接移除。
+-spec remove_by_role_tx(any(), actor(), map(), pos_integer(), pos_integer(), binary(), map()) ->
+    {ok, map()}.
+remove_by_role_tx(Conn, Actor, Org, OrgId, TargetUid, Status, Member) ->
+    ensure_not_primary_owner(TargetUid, Org),
     case maps:get(<<"role">>, Member, undefined) of
         <<"owner">> ->
             abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
         <<"admin">> ->
-            ensure_primary_owner(Uid, Org),
-            remove_active_tx(Conn, OrgId, Uid, <<"permission.member_remove">>, TargetUid, Status);
+            ensure_admin_removal_allowed(Actor, Org),
+            remove_active_tx(
+                Conn, OrgId, Actor, <<"permission.member_remove">>, TargetUid, Status
+            );
         _MemberLike ->
-            remove_active_tx(Conn, OrgId, Uid, <<"permission.member_remove">>, TargetUid, Status)
+            remove_active_tx(
+                Conn, OrgId, Actor, <<"permission.member_remove">>, TargetUid, Status
+            )
     end.
+
+%% 主 Owner 保护的显式数据守卫：正常数据由 trg_organization_primary_owner_member_guard
+%% 与 role=owner 分支双重拒绝；若 role 投影与 organization.owner_id 暂不一致，
+%% 移除前仍显式 409，避免 DB 23514 被泛化成 500。
+ensure_not_primary_owner(TargetUid, #{<<"owner_id">> := TargetUid}) ->
+    abort(409, <<"主 Owner 不能被移除，请先转移 Owner"/utf8>>);
+ensure_not_primary_owner(_, _) ->
+    ok.
+
+%% 人工移除 Admin 仍要求主 Owner；目录源移除的授权已由
+%% directory_remove_authorized_tx 的 authorize_tx + authorize_member_tx 在锁下
+%% 验证，来源 actor 不是人类用户，不映射为任何伪造 uid。
+ensure_admin_removal_allowed({directory_source, _Scope}, _Org) ->
+    ok;
+ensure_admin_removal_allowed(Uid, Org) when is_integer(Uid) ->
+    ensure_primary_owner(Uid, Org).
 
 -spec directory_remove_tx(any(), map(), pos_integer(), pos_integer()) -> {ok, map()}.
 directory_remove_tx(Conn, #{application_id := AppId} = Ctx, OrgId, TargetUid) when
@@ -378,6 +406,7 @@ directory_remove_tx(
 directory_remove_tx(_, _, _, _) ->
     throw({abort_tx, invalid_source_context}).
 
+-spec directory_remove_authorized_tx(any(), map(), pos_integer(), pos_integer()) -> {ok, map()}.
 directory_remove_authorized_tx(Conn, Ctx, OrgId, TargetUid) when
     is_integer(OrgId),
     OrgId > 0,
@@ -435,17 +464,31 @@ remove_active_tx(Conn, OrgId, Actor, Action, TargetUid, Status) ->
         OrgId,
         null,
         Action,
-        Actor,
+        audit_actor(Actor),
         TargetUid,
         ok,
         null,
-        #{
-            <<"target_user_id">> => TargetUid,
-            <<"from_status">> => Status,
-            <<"to_status">> => <<"removed">>
-        }
+        maps:merge(
+            #{
+                <<"target_user_id">> => TargetUid,
+                <<"from_status">> => Status,
+                <<"to_status">> => <<"removed">>
+            },
+            audit_extra(Actor)
+        )
     ),
     {ok, Member#{affected_workspaces => Workspaces}}.
+
+audit_actor({directory_source, _Scope} = Actor) ->
+    Actor;
+audit_actor(Uid) when is_integer(Uid), Uid > 0 ->
+    Uid.
+
+audit_extra({directory_source, Scope}) ->
+    {Kind, SourceId} = enterprise_source_scope:parts(Scope),
+    #{<<"source_kind">> => Kind, <<"source_id">> => SourceId};
+audit_extra(Uid) when is_integer(Uid) ->
+    #{}.
 
 project_talk_record_departure_tx(Conn, OrgId, Uid) ->
     case talk_record_delete_logic:project_departure_custody_tx(Conn, Uid, OrgId) of
