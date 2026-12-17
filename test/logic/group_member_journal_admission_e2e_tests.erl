@@ -3,8 +3,9 @@
 F-1 端到端（真节点）：建群 → cutover（真 Ra Journal 权威）→ 经现有产品入口
 （cowboy /api/v1/group_member/join，真 JWT 中间件）加入新成员 → 投影行落 PG
 → 新成员经真实 WAL 通道发送群文本（真 session lease proof）。
-所有断言在车道独占 PG（INTTEST_PG_*，a0n_suite 注入）上执行；裸 make eunit
-无该环境时按仓库惯例静默让位（空清单）。
+显式提供 GMA_PG_SYSTEM_ID 与独占 INTTEST_PG_*；缺 GMA_PG_SYSTEM_ID 时只跑
+无连接配置断言。目标在创建 marker 库之前校验；peer 不继承旧车道配置。
+
 """.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -17,52 +18,90 @@ F-1 端到端（真节点）：建群 → cutover（真 Ra Journal 权威）→ 
 -define(U1, 88210001).
 %% 新成员
 -define(U2, 88210002).
--define(HTTP_PORT, 26803).
 
 admission_e2e_test_() ->
-    case os:getenv("INTTEST_PG_PORT") of
+    case os:getenv("GMA_PG_SYSTEM_ID") of
         false -> [];
         "" -> [];
-        _ -> {timeout, 900, fun run_e2e/0}
+        SystemId -> {timeout, 900, fun() -> run_e2e(list_to_binary(SystemId)) end}
     end.
 
-run_e2e() ->
+run_e2e(SystemId) ->
+    Target = explicit_target(SystemId),
+    ok = verify_database_identity(Target, SystemId),
+    run_marker_peer(Target, SystemId).
+
+explicit_target(SystemId) ->
     Host = os:getenv("INTTEST_PG_HOST", "127.0.0.1"),
-    Port = list_to_integer(os:getenv("INTTEST_PG_PORT")),
-    User = os:getenv("INTTEST_PG_USER", "imboy_user"),
-    Password = os:getenv("INTTEST_PG_PASSWORD", ""),
-    %% fresh VM 的 unique_integer 恒定（同值撞遗留库）：掺 os pid 与毫秒钟。
-    DbName =
-        <<"gma_e2e_", (integer_to_binary(elib_dt:millisecond()))/binary, $_,
-            (list_to_binary(os:getpid()))/binary>>,
-    AdminOpts = #{
+    PortText = required_env("INTTEST_PG_PORT"),
+    Port = list_to_integer(PortText),
+    ok = verify_test_target(Host, Port, SystemId),
+    #{
         host => Host,
         port => Port,
-        username => User,
-        password => Password,
+        username => required_env("INTTEST_PG_USER"),
+        password => required_env("INTTEST_PG_PASSWORD"),
         database => <<"postgres">>,
-        ssl => false,
-        timeout => 15000
-    },
-    PeerEnv = [
-        {"GMA_PG_HOST", Host},
-        {"GMA_PG_PORT", integer_to_list(Port)},
-        {"GMA_PG_USER", User},
-        {"GMA_PG_PASSWORD", Password},
-        {"GMA_PG_DB", binary_to_list(DbName)}
-    ],
-    {ok, Admin} = epgsql:connect(AdminOpts),
-    epgsql:squery(Admin, ["DROP DATABASE IF EXISTS ", binary_to_list(DbName)]),
-    {ok, _, []} = epgsql:squery(Admin, ["CREATE DATABASE ", binary_to_list(DbName)]),
-    epgsql:close(Admin),
-    JournalDir = filename:join(
-        "/tmp", "gma-e2e-journal-" ++ integer_to_list(erlang:unique_integer([positive]))
-    ),
-    ok = filelib:ensure_dir(filename:join(JournalDir, "keep")),
+        timeout => 10000
+    }.
+
+required_env(Key) ->
+    case os:getenv(Key) of
+        Value when is_list(Value), Value =/= [] -> Value;
+        _ -> error({gma_missing_environment, Key})
+    end.
+
+verify_test_target("127.0.0.1", Port, Id) when is_integer(Port), Port > 1024, Port =< 65535 ->
+    case test_pg_guard:shared_pg_port(Port) orelse Port =:= 5432 of
+        true -> error(gma_shared_pg_port);
+        false -> ok
+    end,
+    case re:run(Id, <<"^[0-9]{1,20}$">>, [{capture, none}]) of
+        match -> ok;
+        nomatch -> error(gma_invalid_pg_system_id)
+    end;
+verify_test_target(_, _, _) ->
+    error(gma_requires_dedicated_loopback_pg).
+
+require_same_server(#{host := Host, port := Port, username := User}, #{
+    host := Host, port := Port, username := User, database := <<"inttest_", _/binary>>
+}) ->
+    ok;
+require_same_server(_, _) ->
+    error(gma_marker_target_mismatch).
+
+verify_database_identity(#{database := Name} = Opts, SystemId) ->
+    {ok, Conn} = inttest_marker_db:safe_connect(Opts),
     try
-        {ok, Peer, AliasRoot} = start_peer(),
+        case
+            epgsql:squery(
+                Conn,
+                <<
+                    "SELECT system_identifier::text, current_database()::text, "
+                    "current_setting('server_version_num') FROM pg_control_system()"
+                >>
+            )
+        of
+            {ok, _, [{SystemId, Name, Version}]} when is_binary(Version) ->
+                case binary_to_integer(Version) div 10000 of
+                    18 -> ok;
+                    _ -> error(gma_requires_pg18)
+                end;
+            _ ->
+                error(gma_pg_cluster_or_database_mismatch)
+        end
+    after
+        epgsql:close(Conn)
+    end.
+
+run_marker_peer(Runtime, SystemId) ->
+    Root = test_root(),
+    JournalDir = filename:join(Root, "journal"),
+    try
+        ok = file:make_dir(JournalDir),
+        {ok, Peer} = start_peer(Root),
         try
-            Facts = peer:call(Peer, ?MODULE, e2e_main, [PeerEnv, JournalDir], 700000),
+            Facts = peer:call(Peer, ?MODULE, e2e_main, [{Runtime, SystemId}, JournalDir], 700000),
             case Facts of
                 {e2e_failed, C, R, Stack} ->
                     io:format(user, "[e2e-fail] ~p:~p~nstack=~p~n", [C, R, Stack]),
@@ -71,16 +110,47 @@ run_e2e() ->
                     assert_facts(Facts)
             end
         after
-            catch peer:stop(Peer),
-            catch file:delete(filename:join(AliasRoot, "imboy")),
-            catch file:del_dir(AliasRoot),
-            ok = file:del_dir_r(JournalDir)
+            stop_owned_peer(Peer)
         end
     after
-        {ok, Admin2} = epgsql:connect(AdminOpts),
-        epgsql:squery(Admin2, ["DROP DATABASE ", binary_to_list(DbName), " WITH (FORCE)"]),
-        epgsql:close(Admin2)
+        case file:delete(filename:join(Root, "imboy")) of
+            ok -> ok;
+            {error, enoent} -> ok
+        end,
+        ok = file:del_dir_r(Root)
     end.
+
+stop_owned_peer(Peer) ->
+    try
+        peer:stop(Peer)
+    catch
+        exit:{noproc, _} -> ok
+    end.
+
+test_root() ->
+    Id = integer_to_list(erlang:system_time(microsecond)) ++ "-" ++ os:getpid(),
+    Root = filename:join(os:getenv("TMPDIR", "/tmp"), "gma-e2e-" ++ Id),
+    ok = file:make_dir(Root),
+    ok = file:change_mode(Root, 8#700),
+    Root.
+
+fixture_target_validation_test() ->
+    ?assertEqual(ok, verify_test_target("127.0.0.1", 25871, <<"7720132797098655787">>)),
+    ?assertError(gma_shared_pg_port, verify_test_target("127.0.0.1", 4323, <<"1">>)),
+    ?assertError(gma_shared_pg_port, verify_test_target("127.0.0.1", 15432, <<"1">>)),
+    ?assertError(gma_shared_pg_port, verify_test_target("127.0.0.1", 5432, <<"1">>)),
+    ?assertError(gma_invalid_pg_system_id, verify_test_target("127.0.0.1", 25871, <<"bad">>)),
+    ?assertError(gma_requires_dedicated_loopback_pg, verify_test_target("db", 25871, <<"1">>)),
+    Base = #{host => "127.0.0.1", port => 25871, username => "fixture"},
+    ?assertEqual(ok, require_same_server(Base, Base#{database => <<"inttest_fresh">>})),
+    ?assertError(
+        gma_marker_target_mismatch,
+        require_same_server(Base, Base#{database => <<"imboy_v1">>})
+    ),
+    ?assertError(
+        gma_marker_target_mismatch,
+        require_same_server(Base, Base#{port => 25872, database => <<"inttest_fresh">>})
+    ).
 
 assert_facts(Facts) ->
     #{
@@ -100,72 +170,70 @@ assert_facts(Facts) ->
 %%--------------------------------------------------------------------
 %% peer 引导（复刻 imboy_real_lifecycle_tests：priv_dir alias 软链）
 %%--------------------------------------------------------------------
-start_peer() ->
+start_peer(Root) ->
     Paths = [filename:absname(P) || P <- code:get_path()],
     BuildRoot = filename:dirname(filename:dirname(code:which(imboy_app))),
-    AliasRoot = filename:join(
-        os:getenv("TMPDIR", "/tmp"),
-        "gma-e2e-peer-" ++ integer_to_list(erlang:unique_integer([positive]))
-    ),
-    ok = filelib:ensure_dir(filename:join(AliasRoot, "keep")),
-    LinkPath = filename:join(AliasRoot, "imboy"),
-    case file:make_symlink(BuildRoot, LinkPath) of
-        ok ->
-            ok;
-        {error, eexist} ->
-            %% 上一轮异常收尾留下的同名链接：删除重建即本轮语义。
-            ok = file:delete(LinkPath),
-            ok = file:make_symlink(BuildRoot, LinkPath)
-    end,
-    AliasEbin = filename:join([AliasRoot, "imboy", "ebin"]),
+    LinkPath = filename:join(Root, "imboy"),
+    ok = file:make_symlink(BuildRoot, LinkPath),
+    AliasEbin = filename:join(LinkPath, "ebin"),
     PaArgs = lists:append([["-pa", P] || P <- [AliasEbin | Paths]]),
     {ok, Peer, _Node} = peer:start_link(#{
         connection => standard_io,
-        %% 与 make run 同机制：加载车道真实 sys.a3n.config（完整键集）。
-        args => [
-            "-no_dot_erlang",
-            "-config",
-            os:getenv("GMA_LANE_ROOT", "/private/tmp/pg30v5-a3n/gate/imboy") ++
-                "/config/sys.a3n"
-            | PaArgs
-        ],
-        %% 车道 OS env 带 IMBOYENV=a3n（strict fail-fast）；peer 子进程继承
-        %% 完整 env 并仅把 IMBOYENV 覆盖为 test 宽松环境（无真实 secret 体系），
-        %% 生产语义不受影响。
-        env => [{"IMBOYENV", "test"} | parent_os_env_without_imboyenv()],
+        args => ["-no_dot_erlang", "+S", "2:2" | PaArgs],
+        env => [{"IMBOYENV", "test"}, {"ERL_AFLAGS", ""}, {"ERL_FLAGS", ""}, {"ERL_ZFLAGS", ""}],
         wait_boot => 15000
     }),
-    {ok, Peer, AliasRoot}.
+    {ok, Peer}.
 
 %%--------------------------------------------------------------------
 %% 在 peer VM 内执行（真 app、真迁移、真 Journal Ra、真 cowboy）
 %%--------------------------------------------------------------------
-e2e_main(PeerEnv, JournalDir) ->
+e2e_main({Target, SystemId}, JournalDir) ->
     try
-        e2e_main_impl(PeerEnv, JournalDir)
+        ok = sanitize_peer_overrides(),
+        ok = verify_database_identity(Target, SystemId),
+        %% inttest_marker_db needs an application fallback. Declare it only
+        %% inside the dedicated peer and use the already checked target.
+        ok = application:load(imboy),
+        ok = application:set_env(imboy, pg_conf, fixture_pool(Target)),
+        Marker = inttest_marker_db:provision(#{env_prefix => <<"INTTEST">>}),
+        try
+            #{db := Db, server := Server} = Marker,
+            Runtime = (inttest_marker_db:connect_opts(Server, Db))#{
+                codecs => [{epgsql_codec_rfc3339_bin, []}]
+            },
+            ok = require_same_server(Target, Runtime),
+            ok = verify_database_identity(Runtime, SystemId),
+            e2e_main_impl(Runtime, SystemId, JournalDir)
+        after
+            ok = stop_fixture_app(),
+            inttest_marker_db:release(Marker)
+        end
     catch
         Class:Reason:Stack ->
             {e2e_failed, Class, Reason, lists:sublist(Stack, 8)}
     end.
 
-e2e_main_impl(PeerEnv, JournalDir) ->
-    io:format(user, "[e2e] boot begin imboyenv=~p~n", [os:getenv("IMBOYENV")]),
-    ConnOpts = #{
-        host => os:getenv("GMA_PG_HOST", "127.0.0.1"),
-        port => list_to_integer(os:getenv("GMA_PG_PORT", "0")),
-        username => os:getenv("GMA_PG_USER", "imboy_user"),
-        password => os:getenv("GMA_PG_PASSWORD", ""),
-        database => list_to_binary(os:getenv("GMA_PG_DB", "")),
-        ssl => false,
-        timeout => 15000,
-        codecs => [{epgsql_codec_rfc3339_bin, []}]
-    },
+stop_fixture_app() ->
+    ok = stop_owned_app(imboy),
+    %% pgsql lives under pooler_sup rather than the imboy supervision tree.
+    stop_owned_app(pooler).
+
+stop_owned_app(App) ->
+    case application:stop(App) of
+        ok -> ok;
+        {error, {not_started, App}} -> ok;
+        Error -> error({gma_cannot_stop_fixture_before_release, Error})
+    end.
+
+e2e_main_impl(ConnOpts, SystemId, JournalDir) ->
     ok = logger:set_primary_config(level, warning),
     io:format(user, "[e2e] configure~n", []),
     ok = load_and_configure(ConnOpts, JournalDir),
     io:format(user, "[e2e] ensure_all_started(imboy)~n", []),
     {ok, _Apps} = application:ensure_all_started(imboy),
     ok = await_ready(erlang:monotonic_time(millisecond) + 120000),
+    ok = verify_running_pool(ConnOpts, SystemId),
     {ok, _} = application:ensure_all_started(inets),
 
     %% --- 建群（真 create 入口）---
@@ -187,19 +255,22 @@ e2e_main_impl(PeerEnv, JournalDir) ->
     io:format(user, "[e2e] precheck absent ok~n", []),
 
     %% --- 经现有产品入口 join（真 cowboy + 真 JWT 中间件 + fence/admission 全链）---
-    Token = token_ds:encrypt_token(?U1),
+    Headers = group_join_headers(),
     Body = jsone:encode(#{<<"gid">> => Gid, <<"member_uids">> => [?U2]}),
     Url =
-        "http://127.0.0.1:" ++ integer_to_list(?HTTP_PORT) ++ "/api/v1/group_member/join",
+        "http://127.0.0.1:" ++ integer_to_list(ranch:get_port(imboy_listener)) ++
+            "/api/v1/group_member/join",
     {ok, {{_, Status, _}, _Headers, RespBody}} = httpc:request(
         post,
-        {Url, [{"authorization", "Bearer " ++ binary_to_list(Token)}], "application/json",
-            binary_to_list(Body)},
+        {Url, Headers, "application/json", binary_to_list(Body)},
         [],
         []
     ),
     {ok, Resp, _} = jsone:try_decode(list_to_binary(RespBody), []),
-    0 = maps:get(<<"code">>, Resp),
+    case maps:get(<<"code">>, Resp) of
+        0 -> ok;
+        Code -> error({gma_join_failed, Status, Code, maps:with([<<"msg">>, <<"reason">>], Resp)})
+    end,
     Payload = maps:get(<<"payload">>, Resp),
     JoinedUids = [U || #{<<"user_id">> := U} <- maps:get(<<"member_list">>, Payload, [])],
     true = lists:member(?U2, JoinedUids),
@@ -259,27 +330,82 @@ e2e_main_impl(PeerEnv, JournalDir) ->
         wal_recipients => Recipients
     }.
 
+group_join_headers() ->
+    Did = <<"gma-e2e-owner-device">>,
+    Vsn = <<"1.0.0">>,
+    Os = <<"macos">>,
+    Pkg = <<"pub.imboy.gma.fixture">>,
+    Key = binary:encode_hex(crypto:strong_rand_bytes(32)),
+    ok = ensure_native_device(?U1, Did),
+    _ = app_version_ds:set_sign_key(Os, Vsn, Pkg, Key),
+    Sign = elib_hasher:hmac_sha256(
+        <<Did/binary, "|", Vsn/binary, "|", Os/binary, "|", Pkg/binary>>, Key
+    ),
+    Token = token_ds:encrypt_token(?U1, Did),
+    [
+        {"authorization", "Bearer " ++ binary_to_list(Token)},
+        {"did", binary_to_list(Did)},
+        {"vsn", binary_to_list(Vsn)},
+        {"cos", binary_to_list(Os)},
+        {"pkg", binary_to_list(Pkg)},
+        {"method", "sha256"},
+        {"sign", binary_to_list(Sign)}
+    ].
+
 %%--------------------------------------------------------------------
 %% app env（复刻 imboy_real_lifecycle_tests load_and_configure + journal 键）
 %%--------------------------------------------------------------------
-load_and_configure(_ConnOpts, JournalDir) ->
-    %% 车道真实 sys.a3n.config 已由 peer 的 -config 启动参数加载（与
-    %% make run 同机制，不外读/不打印内容，遵守密钥纪律），这里只覆盖
-    %% E2E 专属键。PG/HTTP 端口、journal 等以车道配置为准。
-    ok = application:load(imboy),
+sanitize_peer_overrides() ->
+    lists:foreach(
+        fun({Key, _}) ->
+            case lists:prefix("IMBOY_", Key) orelse Key =:= "HTTP_PORT" of
+                true -> true = os:unsetenv(Key);
+                false -> ok
+            end
+        end,
+        os:env()
+    ),
+    ok.
+
+fixture_pool(ConnOpts) ->
+    #{name => pgsql, init_count => 2, max_count => 10, start_mfa => {epgsql, connect, [ConnOpts]}}.
+
+load_and_configure(ConnOpts, JournalDir) ->
     ok = application:load(imboy_journal),
-    %% --- E2E 覆盖（其余键保持车道配置原值）---
+    ok = application:load(throttle),
+    %% This is the canonical group-join rate from sys.config.example.
+    ok = application:set_env(throttle, rates, [{three_second_once, 1, 3000}]),
+    PgConf = fixture_pool(ConnOpts),
+    %% The marker fixture owns schema provisioning. No migration path from app startup.
+    ok = application:set_env(imboy, pg_conf, PgConf),
+    ok = application:set_env(imboy, super_account, maps:without([codecs], ConnOpts)),
+    ok = application:set_env(imboy, sql_driver, pgsql),
     ok = application:set_env(imboy, env, <<"test">>),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, ?TENANT}),
-    ok = application:set_env(imboy, http_port, ?HTTP_PORT),
-    ok = application:set_env(imboy, auto_migrate, true),
+    ok = application:set_env(imboy, projector_callback, msg_journal_c2c_projector_callback),
+    ok = application:set_env(imboy, http_port, 0),
+    ok = application:set_env(imboy, http_port_adm, 0),
+    ok = application:set_env(imboy, listen_ip, {127, 0, 0, 1}),
+    ok = application:set_env(imboy, start_mode, http),
+    ok = application:set_env(imboy, auto_migrate, false),
     ok = application:set_env(imboy, drain_timeout_ms, 2000),
     ok = application:set_env(imboy, cluster_nodes, []),
     ok = application:set_env(imboy, dsync_enabled, false),
-    %% journal 数据目录隔离（绝对路径，避免与未来 make run 共享同一 Ra 数据）。
     ok = application:set_env(imboy_journal, mode, single),
     ok = application:set_env(imboy_journal, data_dir, JournalDir),
+    ok = application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
     ok.
+
+verify_running_pool(#{database := Db}, SystemId) ->
+    case
+        elib_pg:query_ro(
+            <<"SELECT system_identifier::text AS id, current_database()::text AS db FROM pg_control_system()">>,
+            []
+        )
+    of
+        {ok, [#{<<"id">> := SystemId, <<"db">> := Db}]} -> ok;
+        _ -> error(gma_runtime_pool_target_mismatch)
+    end.
 
 await_ready(Deadline) ->
     case imboy_app:readiness() of
@@ -340,28 +466,6 @@ member_rows(Gid, Uid) ->
             "WHERE group_id=$1 AND user_id=$2">>,
         [Gid, Uid]
     ).
-
-%% os:cmd("env") 采集完整父环境（剥离 IMBOYENV）；剥离 bash 函数导出等伪条目。
-parent_os_env_without_imboyenv() ->
-    Lines = string:split(os:cmd("env"), "\n", all),
-    [
-        {K, V}
-     || Line <- Lines,
-        {K, V} <- [env_pair(Line)],
-        K =/= [],
-        K =/= "IMBOYENV"
-    ].
-
-env_pair(Line) ->
-    case string:split(Line, "=") of
-        [K, V] when is_list(K), is_list(V) ->
-            case re:run(K, "^[A-Za-z_][A-Za-z0-9_]*$", [{capture, none}]) of
-                match -> {K, V};
-                _ -> {[], []}
-            end;
-        _ ->
-            {[], []}
-    end.
 
 session_state(Uid, Did) ->
     #{
