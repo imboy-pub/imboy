@@ -314,17 +314,18 @@ do_purge(Conn, Ctx, AttId, Att) ->
                         ok ->
                             %% R05b：应用计量仅 application 槽位（系统腿无应用
                             %% 行可计量，旁路跳过——与 confirm_side_effects 同口径）。
-                            case subject(Ctx) of
-                                {application, AppId} ->
-                                    _ = enterprise_application_usage_repo:bump_tx(
-                                        Conn,
-                                        maps:get(organization_id, Ctx),
-                                        AppId,
-                                        <<"file.confirmed">>
-                                    );
-                                {integration_system, _SysId} ->
-                                    ok
-                            end,
+                            _ =
+                                case subject(Ctx) of
+                                    {application, AppId} ->
+                                        _ = enterprise_application_usage_repo:bump_tx(
+                                            Conn,
+                                            maps:get(organization_id, Ctx),
+                                            AppId,
+                                            <<"file.confirmed">>
+                                        );
+                                    {integration_system, _SysId} ->
+                                        ok
+                                end,
                             Base = base_reply(AttId, Att, PurgedAt),
                             {ok, Base#{<<"purged">> => true, <<"held">> => false}};
                         {error, Reason} ->

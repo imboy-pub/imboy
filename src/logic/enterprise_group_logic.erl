@@ -197,10 +197,8 @@ group_detail_tx(Conn, Ctx, GroupId) ->
             %% App 域现状保持（D-C-01）。判定原语见
             %% enterprise_group_source_read_guard。
             Gid = maps:get(<<"id">>, Group),
-            case enterprise_group_source_read_guard:assert_read_tx(Conn, OrgId, Gid, Scope) of
-                ok -> group_detail_checked(Conn, Ctx, Scope, Group);
-                {error, _} = Err -> Err
-            end;
+            ok = enterprise_group_source_read_guard:assert_read_tx(Conn, OrgId, Gid, Scope),
+            group_detail_checked(Conn, Ctx, Scope, Group);
         {error, _} = Err ->
             Err
     end.
@@ -388,10 +386,8 @@ set_member_roles_tx(Conn, Ctx, GroupId, Roles) ->
                     Gid = maps:get(<<"id">>, Group),
                     %% T04：ibs_ 来源管理权收紧（creator|manage active 现查；
                     %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
-                    case assert_source_manage_tx(Conn, OrgId, Gid, Scope) of
-                        ok -> set_member_roles_checked(Conn, Ctx, Scope, Group, Gid, Wanted);
-                        {error, _} = Err -> Err
-                    end;
+                    ok = assert_source_manage_tx(Conn, OrgId, Gid, Scope),
+                    set_member_roles_checked(Conn, Ctx, Scope, Group, Gid, Wanted);
                 {error, _} = Err ->
                     Err
             end;
@@ -649,22 +645,18 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
 register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
     case register_origin_tx(Conn, Gid, OrgId, Scope, WsId) of
         {ok, _} ->
-            case register_source_creator_tx(Conn, Gid, OrgId, Scope, WsId) of
-                {ok, Extra} ->
-                    {ok,
-                        maps:merge(
-                            #{
-                                <<"group_id">> => Gid,
-                                <<"workspace_id">> => WsId,
-                                <<"owner_user_id">> => OwnerUid,
-                                <<"member_count">> => length(UidRoles),
-                                <<"origin_application_id">> => origin_app_id(Scope)
-                            },
-                            Extra
-                        )};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, {group_source_grant, Reason}}}
-            end;
+            {ok, Extra} = register_source_creator_tx(Conn, Gid, OrgId, Scope, WsId),
+            {ok,
+                maps:merge(
+                    #{
+                        <<"group_id">> => Gid,
+                        <<"workspace_id">> => WsId,
+                        <<"owner_user_id">> => OwnerUid,
+                        <<"member_count">> => length(UidRoles),
+                        <<"origin_application_id">> => origin_app_id(Scope)
+                    },
+                    Extra
+                )};
         {error, Reason} ->
             {error, {<<"internal_error">>, {group_origin, Reason}}}
     end.
@@ -676,7 +668,7 @@ register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
 -spec register_source_creator_tx(
     any(), pos_integer(), integer(), integer() | {binary(), integer()}, integer()
 ) ->
-    {ok, map()} | {error, term()}.
+    {ok, map()}.
 register_source_creator_tx(_Conn, _Gid, _OrgId, AppId, _WsId) when is_integer(AppId) ->
     {ok, #{}};
 register_source_creator_tx(_Conn, _Gid, _OrgId, {<<"integration_system">>, SystemId}, _WsId) ->
@@ -734,16 +726,12 @@ mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
         {ok, Group} ->
             %% T04：ibs_ 来源管理权收紧（creator|manage active 现查；
             %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
-            case assert_source_manage_tx(Conn, OrgId, maps:get(<<"id">>, Group), Scope) of
-                ok ->
-                    case enterprise_group_input:parse_member_list(ExternalIds) of
-                        {ok, Members} ->
-                            mutate_checked(Conn, OrgId, Scope, Group, lists:usort(Members), Op);
-                        {error, Detail} ->
-                            {error, {<<"invalid_request">>, Detail}}
-                    end;
-                {error, _} = Err ->
-                    Err
+            ok = assert_source_manage_tx(Conn, OrgId, maps:get(<<"id">>, Group), Scope),
+            case enterprise_group_input:parse_member_list(ExternalIds) of
+                {ok, Members} ->
+                    mutate_checked(Conn, OrgId, Scope, Group, lists:usort(Members), Op);
+                {error, Detail} ->
+                    {error, {<<"invalid_request">>, Detail}}
             end;
         {error, _} = Err ->
             Err
@@ -756,7 +744,7 @@ mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
 -spec assert_source_manage_tx(
     any(), integer(), pos_integer(), integer() | {binary(), pos_integer()}
 ) ->
-    ok | {error, {binary(), term()}}.
+    ok.
 assert_source_manage_tx(_Conn, _OrgId, _Gid, _Scope) ->
     ok.
 

@@ -32,7 +32,7 @@
 %% @doc INT-18 来源读权断言（locate_group 之后调用）：org 绑定定位已由
 %% 调用方完成（跨 org 在定位层 404 掩蔽）——本断言 R06 起恒 ok（显式授权
 %% 依赖删除，契约 §5）。
--spec assert_read_tx(any(), integer(), pos_integer(), scope()) -> gate().
+-spec assert_read_tx(any(), integer(), pos_integer(), scope()) -> ok.
 assert_read_tx(_Conn, _OrgId, _Gid, _Scope) ->
     ok.
 

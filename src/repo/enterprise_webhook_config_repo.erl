@@ -181,7 +181,7 @@ insert_tx(Conn, Row) when is_map(Row) ->
 
 %% @doc 端点更新（INT-52 upsert 的更新腿）：url/events/status + 版本推进。
 -spec update_endpoint_tx(any(), integer(), binary(), binary(), integer(), integer()) ->
-    {ok, integer()} | {error, term()}.
+    {ok, bumped} | {error, term()}.
 update_endpoint_tx(Conn, Id, Url, EventsJson, Status, ExpectedVersion) ->
     Tb = tablename(),
     Sql =

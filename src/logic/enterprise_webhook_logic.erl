@@ -347,9 +347,7 @@ configure_application_tx(Conn, Ctx, Input) when is_map(Input) ->
             end;
         false ->
             {error, {<<"invalid_request">>, invalid_webhook_config}}
-    end;
-configure_application_tx(_Conn, _Ctx, _Input) ->
-    {error, {<<"invalid_request">>, input_not_map}}.
+    end.
 
 configure_principal(Conn, Ctx, Url, Events, Status, Rotate) ->
     Principal = maps:get(principal_user_id, Ctx, undefined),
@@ -1598,9 +1596,7 @@ deliveries_application_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
                             {error, {<<"invalid_request">>, Detail}}
                     end
             end
-    end;
-deliveries_application_tx(_Conn, _Ctx, _Params, _DefaultSize) ->
-    {error, {<<"invalid_request">>, invalid_params}}.
+    end.
 
 %% 旧 offset 参数门（DEC-INT23-COMPAT）：page/size 任一出现即拒——
 %% versioned 400 提示迁移到 cursor/page_size（handler 与 logic 双侧守门）。
