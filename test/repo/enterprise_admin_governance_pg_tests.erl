@@ -205,8 +205,7 @@ all_test_() ->
     {setup, fun setup_conn/0, fun close_conn/1, fun(State) ->
         C = maps:get(conn, State),
         {inorder, [
-            {"credential_metadata_never_carries_secret",
-                with_tx(C, fun credential_metadata_oracle/1)},
+            {"credential_admin_surface_removed", credential_admin_surface_removed()},
             {"application_status_cas_and_cross_org",
                 with_tx(C, fun application_status_cas_oracle/1)},
             {"audit_write_and_read_platform_admin", with_tx(C, fun audit_oracle/1)}
@@ -217,31 +216,40 @@ all_test_() ->
 %%% ① credential 元数据面
 %%%===================================================================
 
-credential_metadata_oracle(C) ->
-    Rows = enterprise_internal_ops:list_credentials(C, ?ORG_A, ?APP_A_ID),
-    ?assertEqual(2, length(Rows)),
-    lists:foreach(
-        fun(Row) ->
-            Keys = maps:keys(Row),
-            %% 键集合封闭：既不含 secret/digest，也不多出未声明的列
-            ?assertEqual(
-                [],
-                [K || K <- ?FORBIDDEN_KEYS, lists:member(K, Keys)]
-            ),
-            ?assert(lists:member(<<"created_at">>, Keys)),
-            ?assert(lists:member(<<"credential_prefix">>, Keys)),
-            ?assert(lists:member(<<"status">>, Keys)),
-            ?assertNot(lists:member(<<"secret_digest">>, Keys)),
-            %% 值层面再验一次：任何值都不允许等于库里的 digest
+credential_admin_surface_removed() ->
+    ?_test(begin
+        {module, enterprise_internal_ops} = code:ensure_loaded(enterprise_internal_ops),
+        {module, enterprise_admin_governance_logic} =
+            code:ensure_loaded(enterprise_admin_governance_logic),
+        [
             ?assertEqual(
                 false,
-                lists:member(binary:copy(<<"a">>, 64), maps:values(Row))
+                erlang:function_exported(enterprise_internal_ops, F, A),
+                {unexpected_export, F, A}
             )
-        end,
-        Rows
-    ),
-    %% 跨应用不可见（B 组织的应用查不到 A 的 credential）
-    ?assertEqual([], enterprise_internal_ops:list_credentials(C, ?ORG_B, ?APP_B_ID)).
+         || {F, A} <- [
+                {list_credentials, 2},
+                {list_credentials, 3},
+                {issue_credential, 3},
+                {rotate_credential, 2},
+                {revoke_credential, 2},
+                {application_status, 2}
+            ]
+        ],
+        [
+            ?assertEqual(
+                false,
+                erlang:function_exported(enterprise_admin_governance_logic, F, A),
+                {unexpected_export, F, A}
+            )
+         || {F, A} <- [
+                {list_credentials, 2},
+                {issue_credential, 4},
+                {rotate_credential, 4},
+                {revoke_credential, 4}
+            ]
+        ]
+    end).
 
 %%%===================================================================
 %%% ② Application 生命周期 CAS + 跨 Org IDOR

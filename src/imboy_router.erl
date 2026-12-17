@@ -2205,11 +2205,9 @@ enterprise_application_governance_routes() ->
         {"/api/adm/enterprise/directory/connections", adm_enterprise_directory_handler, #{
             action => create_connection
         }},
-        {"/api/adm/enterprise/directory/applications/:application_id/credentials",
-            adm_enterprise_directory_handler, #{action => issue_credential}},
         {"/api/adm/enterprise/directory/applications/:application_id/sources",
             adm_enterprise_directory_handler, #{action => configure_source}},
-        %% A-01 列表（GET）
+        %% A-01 列表（GET}
         {"/api/adm/enterprise/organizations/:org_id/applications",
             adm_enterprise_application_handler, #{action => applications}},
         %% A-02 详情（GET）
@@ -2218,15 +2216,8 @@ enterprise_application_governance_routes() ->
         %% A-03 生命周期迁移（POST，CAS）
         {"/api/adm/enterprise/organizations/:org_id/applications/:application_id/status",
             adm_enterprise_application_handler, #{action => application_status}},
-        %% A-05 列表（GET）/ A-06 签发（POST，唯一回显 secret 的响应）
-        {"/api/adm/enterprise/organizations/:org_id/applications/:application_id/credentials",
-            adm_enterprise_application_handler, #{action => credentials}},
-        %% A-07 轮换（POST，唯一回显 secret 的响应）
-        {"/api/adm/enterprise/organizations/:org_id/applications/:application_id/credentials/:credential_id/rotate",
-            adm_enterprise_application_handler, #{action => credential_rotate}},
-        %% A-08 撤销（DELETE）
-        {"/api/adm/enterprise/organizations/:org_id/applications/:application_id/credentials/:credential_id",
-            adm_enterprise_application_handler, #{action => credential_revoke}},
+        %% R10：A-05..A-08 application 凭证列表/签发/轮换/撤销路由已删除
+        %% （凭证域退役；历史行只读保留，迁移 00000393 统一 revoked）。
         %% A-09 列表（GET）/ A-10 新增（POST）
         %% A-16 身份映射列表（GET）/ A-17 绑定（POST）/ A-18 解绑（DELETE，
         %% query external_user_id）——OA 按需免登的工作台可见性与签发前提

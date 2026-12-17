@@ -143,7 +143,7 @@ seed_app_fixture(C) ->
     AppId = maps:get(<<"id">>, App),
     Secret = <<"epgz02_high_entropy_secret_0123456789">>,
     {ok, #{credential_id := CredId, credential := Full}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppId, Secret, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppId, Secret, undefined),
     Prefix = prefix_of(Full),
     #{
         org => ?ORG_A,
@@ -275,7 +275,6 @@ enterprise_internal_pg_test_() ->
                 {"ops_credential_plaintext_once", with_tx(C, fun ops_credential_plaintext_once/1)},
                 {"ops_rotate_new_works_old_revoked", with_tx(C, fun ops_rotate/1)},
                 {"ops_revoke", with_tx(C, fun ops_revoke/1)},
-                {"ops_status_no_digest_leak", with_tx(C, fun ops_status_no_digest_leak/1)},
                 %% ⑧ redaction
                 {"redaction_log_and_envelope", with_tx(C, fun redaction_log_and_envelope/1)}
             ]
@@ -887,7 +886,7 @@ ops_credential_plaintext_once(C) ->
 ops_rotate(C) ->
     F = seed_app_fixture(C),
     {ok, #{credential := NewFull}} =
-        enterprise_internal_ops:rotate_credential_tx(C, ?ORG_A, maps:get(credential_id, F)),
+        legacy_app_credential_fixture:rotate_row_tx(C, ?ORG_A, maps:get(credential_id, F)),
     NewPrefix = prefix_of(NewFull),
     <<"ib_int_", _/binary>> = NewPrefix,
     %% 轮换原子终态：旧行 revoked、新行 active（同事务提交态）
@@ -921,7 +920,7 @@ ops_rotate(C) ->
 
 ops_revoke(C) ->
     F = seed_app_fixture(C),
-    ok = enterprise_internal_ops:revoke_credential_tx(C, ?ORG_A, maps:get(credential_id, F)),
+    ok = legacy_app_credential_fixture:revoke_row_tx(C, ?ORG_A, maps:get(credential_id, F)),
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
@@ -929,20 +928,7 @@ ops_revoke(C) ->
     %% 幂等吊销
     ?assertEqual(
         {error, not_active},
-        enterprise_internal_ops:revoke_credential_tx(C, ?ORG_A, maps:get(credential_id, F))
-    ).
-
-ops_status_no_digest_leak(C) ->
-    F = seed_app_fixture(C),
-    {ok, Status} = enterprise_internal_ops:application_status_tx(C, ?ORG_A, maps:get(app_id, F)),
-    ?assertMatch(#{application := #{}, credentials := [_ | _]}, Status),
-    lists:foreach(
-        fun(Cred) ->
-            ?assertEqual(false, maps:is_key(<<"secret_digest">>, Cred), "status 不得泄露 digest"),
-            ?assertEqual(false, maps:is_key(secret_digest, Cred)),
-            ?assertEqual(false, maps:is_key(credential, Cred), "status 不得泄露明文凭证")
-        end,
-        maps:get(credentials, Status)
+        legacy_app_credential_fixture:revoke_row_tx(C, ?ORG_A, maps:get(credential_id, F))
     ).
 
 %%%===================================================================
@@ -1081,7 +1067,7 @@ ops_application_lifecycle(C) ->
     ),
     Id = maps:get(<<"id">>, App),
     ok = enterprise_internal_ops:set_application_status_tx(C, ?ORG_A, Id, <<"disabled">>),
-    {ok, #{application := #{status := <<"disabled">>}}} = enterprise_internal_ops:application_status_tx(
+    {ok, #{<<"status">> := <<"disabled">>}} = enterprise_application_repo:find_tx(
         C, ?ORG_A, Id
     ),
     ok = enterprise_internal_ops:set_application_status_tx(C, ?ORG_A, Id, <<"active">>).

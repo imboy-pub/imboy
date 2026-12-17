@@ -35,12 +35,6 @@ dispatch(application_detail, Method, Req0, State) ->
     application_detail_action(Method, Req0, State);
 dispatch(application_status, Method, Req0, State) ->
     application_status_action(Method, Req0, State);
-dispatch(credentials, Method, Req0, State) ->
-    credentials_action(Method, Req0, State);
-dispatch(credential_rotate, Method, Req0, State) ->
-    credential_rotate_action(Method, Req0, State);
-dispatch(credential_revoke, Method, Req0, State) ->
-    credential_revoke_action(Method, Req0, State);
 dispatch(identities, Method, Req0, State) ->
     identities_action(Method, Req0, State);
 dispatch(delivery_stats, Method, Req0, State) ->
@@ -159,101 +153,12 @@ application_status_action(<<"POST">>, Req0, State) ->
 application_status_action(_, Req0, _State) ->
     method_not_allowed(Req0).
 
-%% ===================================================================
-%% A-05 列表 / A-06 签发（同路径，按 method 分）
-%% ===================================================================
-
--spec credentials_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
-credentials_action(<<"GET">>, Req0, State) ->
-    with_read(Req0, State, fun(Req1) ->
-        case both_ids(Req1) of
-            error ->
-                bad_id(Req1);
-            {ok, OrgId, AppId} ->
-                {ok, Metas} = enterprise_admin_governance_logic:list_credentials(OrgId, AppId),
-                elib_response:success(Req1, Metas)
-        end
-    end);
-credentials_action(<<"POST">>, Req0, State) ->
-    with_write(Req0, State, fun(Req1) ->
-        case both_ids(Req1) of
-            error ->
-                bad_id(Req1);
-            {ok, OrgId, AppId} ->
-                case read_body_map(Req1) of
-                    {error, Msg} ->
-                        elib_response:error(Req1, Msg, ?ERR_BAD_REQUEST);
-                    {ok, Body} ->
-                        ExpiresAt =
-                            case bin_field(Body, <<"expires_at">>) of
-                                <<>> -> undefined;
-                                E -> E
-                            end,
-                        case
-                            enterprise_admin_governance_logic:issue_credential(
-                                OrgId, AppId, ExpiresAt, actor(State)
-                            )
-                        of
-                            {ok, Once} -> elib_response:success(Req1, Once);
-                            {error, Reason} -> reply_error(Req1, Reason)
-                        end
-                end
-        end
-    end);
-credentials_action(_, Req0, _State) ->
-    method_not_allowed(Req0).
-
-%% ===================================================================
-%% A-07 轮换 / A-08 撤销
-%% ===================================================================
-
--spec credential_rotate_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
-credential_rotate_action(<<"POST">>, Req0, State) ->
-    with_write(Req0, State, fun(Req1) ->
-        case credential_ids(Req1) of
-            error ->
-                bad_id(Req1);
-            {ok, OrgId, AppId, CredId} ->
-                case
-                    enterprise_admin_governance_logic:rotate_credential(
-                        OrgId, AppId, CredId, actor(State)
-                    )
-                of
-                    {ok, Once} -> elib_response:success(Req1, Once);
-                    {error, Reason} -> reply_error(Req1, Reason)
-                end
-        end
-    end);
-credential_rotate_action(_, Req0, _State) ->
-    method_not_allowed(Req0).
-
--spec credential_revoke_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
-credential_revoke_action(<<"DELETE">>, Req0, State) ->
-    with_write(Req0, State, fun(Req1) ->
-        case credential_ids(Req1) of
-            error ->
-                bad_id(Req1);
-            {ok, OrgId, AppId, CredId} ->
-                case
-                    enterprise_admin_governance_logic:revoke_credential(
-                        OrgId, AppId, CredId, actor(State)
-                    )
-                of
-                    ok -> elib_response:success(Req1, #{<<"ok">> => true});
-                    {error, Reason} -> reply_error(Req1, Reason)
-                end
-        end
-    end);
-credential_revoke_action(_, Req0, _State) ->
-    method_not_allowed(Req0).
-
-%% ===================================================================
-%% A-09 列表 / A-10 签发 / A-11 CAS 增删
-%% ===================================================================
+%% R10（IMBOY_Internal_API_ROOT）：A-05..A-08 application 凭证生命周期
+%% （列出/签发/轮换/撤销）已删除——应用凭证域退役，历史凭证由迁移 00000393
+%% 统一 revoked 只读保留；内部 API 只接受 ibs_ 系统级 Root。
 
 %% ===================================================================
 %% A-16 身份映射列表 / A-17 绑定 / A-18 解绑
-%% ===================================================================
 
 -spec identities_action(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
 identities_action(<<"GET">>, Req0, State) ->
@@ -426,13 +331,6 @@ parse_id(Req, Key) ->
 both_ids(Req) ->
     case {parse_id(Req, org_id), parse_id(Req, application_id)} of
         {{ok, OrgId}, {ok, AppId}} -> {ok, OrgId, AppId};
-        _ -> error
-    end.
-
--spec credential_ids(cowboy_req:req()) -> {ok, integer(), integer(), integer()} | error.
-credential_ids(Req) ->
-    case {both_ids(Req), parse_id(Req, credential_id)} of
-        {{ok, OrgId, AppId}, {ok, CredId}} -> {ok, OrgId, AppId, CredId};
         _ -> error
     end.
 

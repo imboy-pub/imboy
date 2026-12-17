@@ -154,7 +154,7 @@ seed_sso_fixture(C) ->
     ),
     AppAId = maps:get(<<"id">>, AppA),
     {ok, #{credential := FullA}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppAId, ?SECRET_A, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppAId, ?SECRET_A, undefined),
     {ok, _} = enterprise_external_identity_repo:bind_tx(
         C, ?ORG_A, AppAId, <<"ext-alice">>, ?ALICE
     ),
@@ -166,13 +166,13 @@ seed_sso_fixture(C) ->
     ),
     AppBId = maps:get(<<"id">>, AppB),
     {ok, #{credential := FullB}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppBId, ?SECRET_B, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppBId, ?SECRET_B, undefined),
     %% 空 allowlist app（NEG-H05：空 allowlist fail-closed）
     {ok, AppEmpty} = enterprise_application_repo:create_tx(
         C, ?ORG_A, ?APP_KEY_EMPTY, <<"epgz05 oa empty"/utf8>>, null
     ),
     %% 过期 credential（挂 app A；NEG-10）
-    {ok, #{credential := FullE}} = enterprise_internal_ops:issue_credential_tx(
+    {ok, #{credential := FullE}} = legacy_app_credential_fixture:issue_tx(
         C, ?ORG_A, AppAId, ?SECRET_E, <<"2020-01-01T00:00:00Z">>
     ),
     %% org B + credential（原 NEG-05 跨 org；定位修订后 org 不再是绑定
@@ -187,7 +187,7 @@ seed_sso_fixture(C) ->
     AppBBId = maps:get(<<"id">>, AppBB),
     SecretBB = <<"epgz05_high_entropy_secret_BB_012345678">>,
     {ok, #{credential := FullBB}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_B, AppBBId, SecretBB, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_B, AppBBId, SecretBB, undefined),
     #{
         org => ?ORG_A,
         org_b => ?ORG_B,

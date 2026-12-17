@@ -160,7 +160,7 @@ seed_app_fixture(C) ->
     ),
     AppId = maps:get(<<"id">>, App),
     {ok, #{credential_id := CredId, credential := Full}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppId, ?APP_SECRET, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppId, ?APP_SECRET, undefined),
     [Prefix, Secret] = binary:split(Full, <<".">>),
     #{org => ?ORG_A, app_id => AppId, credential_id => CredId, prefix => Prefix, secret => Secret}.
 

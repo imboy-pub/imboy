@@ -74,7 +74,7 @@ locked_revoke_and_rotation_test() ->
             enterprise_credential_revision:key(integration_system, 41)
         ),
         put(authority, {ok, pg}),
-        ?assertEqual(ok, enterprise_internal_ops:revoke_credential_tx(conn, 28, 41)),
+        ?assertEqual(ok, legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)),
         ?assertEqual(ok, enterprise_integration_ops:revoke_key_tx(conn, 38, 41)),
         ?assertEqual(0, meck:num_calls(Guard, prepare_tx, 3)),
         ?assertEqual(0, meck:num_calls(msg_journal_enterprise_nonce, check_ready_epoch, 2)),
@@ -84,7 +84,7 @@ locked_revoke_and_rotation_test() ->
         put(ready_epoch, 2),
         ?assertEqual(
             {error, security_gate_closed},
-            enterprise_internal_ops:revoke_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)
         ),
         ?assertEqual(
             {error, security_gate_closed},
@@ -95,7 +95,7 @@ locked_revoke_and_rotation_test() ->
         put(fence_available, true),
         ?assertMatch(
             {ok, #{credential_id := 51}},
-            enterprise_internal_ops:rotate_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:rotate_row_tx(conn, 28, 41)
         ),
         erase(fence),
         ?assertMatch(
@@ -107,7 +107,7 @@ locked_revoke_and_rotation_test() ->
         put(integration_system_status, <<"active">>),
         ?assertEqual(
             {error, security_gate_closed},
-            enterprise_internal_ops:revoke_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)
         ),
         ?assertEqual(
             {error, security_gate_closed},
@@ -115,7 +115,7 @@ locked_revoke_and_rotation_test() ->
         ),
         ?assertThrow(
             {rollback, security_gate_closed},
-            enterprise_internal_ops:rotate_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:rotate_row_tx(conn, 28, 41)
         ),
         ?assertThrow(
             {rollback, security_gate_closed},

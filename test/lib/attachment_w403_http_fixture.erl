@@ -251,7 +251,7 @@ seed(S) ->
             Actor
         ),
         AppId = maps:get(<<"id">>, App),
-        {ok, #{credential := Cred}} = enterprise_internal_ops:issue_credential_tx(
+        {ok, #{credential := Cred}} = legacy_app_credential_fixture:issue_tx(
             C, Org, AppId, binary:encode_hex(crypto:strong_rand_bytes(32), lowercase), undefined
         ),
         {ok, Cred}

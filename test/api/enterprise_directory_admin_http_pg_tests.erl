@@ -3,13 +3,13 @@
 -include_lib("eunit/include/eunit.hrl").
 
 directory_http_test_() ->
-    {setup, fun intbe02_http_support:setup_all/0, fun teardown/1, fun(State) ->
+    {setup, fun intbe02_sso_support:setup_all/0, fun teardown/1, fun(State) ->
         [{timeout, 600, fun() -> exercise(State) end}]
     end}.
 
 teardown(State) ->
     try
-        intbe02_http_support:teardown_all(State)
+        intbe02_sso_support:teardown_all(State)
     after
         inttest_marker_db:release(State)
     end.
@@ -41,11 +41,8 @@ exercise(State) ->
     pending_owner_blocked(Conn, Owner, binary_to_integer(AppId)),
     Conflict = request(State, <<Path/binary, "/sources">>, Configuration, Headers),
     ?assertEqual(409, maps:get(<<"code">>, Conflict)),
-    Credential = payload(request(State, <<Path/binary, "/credentials">>, #{}, Headers)),
-    Machine = #{
-        signed_credential => maps:get(<<"secret">>, Credential),
-        <<"idempotency-key">> => <<"directory-http-sync-1">>
-    },
+    %% R10：应用凭证管理入口已移除，管理侧非 admin / 旧凭证头一律拒绝。
+    Machine = #{},
     %% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 机器凭证腿随 R04 从
     %% internal 面退役——sync 腿换 ibs_ 系统凭证（sys_headers）；admin 侧
     %% App 连接 CRUD/授权续期/非 admin 凭证拒绝保持 App 域原样。
@@ -65,7 +62,7 @@ exercise(State) ->
     SourceDenied = request(State, <<Path/binary, "/sources">>, Configuration, Machine),
     ?assertNotEqual(0, maps:get(<<"code">>, SourceDenied, -1)),
     revoke_and_verify(
-        State, Conn, Path, Configuration#{<<"expected_version">> => 2}, Headers, Machine, AppId
+        State, Conn, Path, Configuration#{<<"expected_version">> => 2}, Headers, AppId
     ).
 
 pending_owner_blocked(Conn, Owner, AppId) ->
@@ -121,7 +118,7 @@ pending_owner_blocked(Conn, Owner, AppId) ->
         [AppId]
     ).
 
-revoke_and_verify(State, Conn, Path, Configuration, Headers, Machine, AppId) ->
+revoke_and_verify(State, Conn, Path, Configuration, Headers, AppId) ->
     Disabled = payload(
         request(
             State,

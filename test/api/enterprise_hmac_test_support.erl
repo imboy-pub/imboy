@@ -24,7 +24,7 @@ context_tx(C, Org, App) ->
                     Key when is_list(Key), Key =/= [] -> ok;
                     _ -> application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32))
                 end,
-                {ok, #{credential_id := Id}} = enterprise_internal_ops:issue_credential_tx(
+                {ok, #{credential_id := Id}} = legacy_app_credential_fixture:issue_tx(
                     C, maps:get(<<"organization_id">>, Row), App, undefined
                 ),
                 Id
