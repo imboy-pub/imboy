@@ -18,7 +18,7 @@
 
 -ifdef(TEST).
 %% 延迟重试判定为纯函数，PG 探测只做 TCP connect，EUnit 直测（见 imboy_migrate_tests）。
--export([retry_outcome/1, pg_listening/0]).
+-export([retry_outcome/1, deferred_outcome/2, pg_listening/0]).
 -endif.
 
 %% W-1 延迟迁移 worker 的重试间隔与「仍在等待」日志节律（每 20 次 ≈ 5 分钟一条）。
@@ -190,7 +190,7 @@ deferred_reset() ->
     ok.
 
 %% @doc PG30 W-1 停库冷启动：boot 时 PG 不可达的延迟迁移 worker。
-%% 每 15s 重试一次直到成功；只有「PG 不可达 / 迁移锁被占」继续重试，其余任何失败
+%% 每 15s 重试一次直到成功；PG 不可达 / 迁移锁被占继续重试，握手断开仅多等一轮；其余失败
 %% （schema 故障、凭据错误、未预期的 exit/throw）都停止重试并留 error 日志——worker
 %% 永不静默退出。worker 监视启动它的进程（application master）：应用停止或重启时
 %% 自动退出，不会变成孤儿或被重启后重复拉起。
@@ -200,7 +200,7 @@ deferred_retry() ->
     Parent = self(),
     spawn(fun() ->
         Ref = erlang:monitor(process, Parent),
-        deferred_retry_loop(fun migrate/0, 1, Ref)
+        deferred_retry_loop(fun migrate/0, 1, Ref, 1)
     end).
 
 %% @doc PG30 W-1 停库冷启动的启动期入口：Attempt 成功 → ok；PG 此刻不可达 → 降级为
@@ -230,7 +230,7 @@ wait_next_retry(Ref) ->
     after ?DEFERRED_RETRY_MS -> ok
     end.
 
-deferred_retry_loop(Attempt, N, Ref) ->
+deferred_retry_loop(Attempt, N, Ref, SocketBudget) ->
     case wait_next_retry(Ref) of
         parent_down ->
             ok;
@@ -241,18 +241,18 @@ deferred_retry_loop(Attempt, N, Ref) ->
                     %% 让 epgsql 的连接进程异常退出并刷出一份 SASL 崩溃报告，30 分钟停库窗
                     %% 内每 15s 一轮会淹没日志）。
                     maybe_log_still_waiting(N),
-                    deferred_retry_loop(Attempt, N + 1, Ref);
+                    deferred_retry_loop(Attempt, N + 1, Ref, SocketBudget);
                 true ->
-                    case retry_outcome(Attempt) of
+                    case deferred_outcome(Attempt, SocketBudget) of
                         done ->
                             persistent_term:put(?DEFERRED_STATUS_KEY, done),
                             ?LOG_INFO(
                                 "[imboy_migrate] deferred migration succeeded after PG recovery"
                             ),
                             ok;
-                        retry ->
+                        {retry, Remaining} ->
                             maybe_log_still_waiting(N),
-                            deferred_retry_loop(Attempt, N + 1, Ref);
+                            deferred_retry_loop(Attempt, N + 1, Ref, Remaining);
                         {permanent, Class, Reason} ->
                             persistent_term:put(?DEFERRED_STATUS_KEY, failed),
                             ?LOG_ERROR(
@@ -295,6 +295,20 @@ maybe_log_still_waiting(N) when N rem ?DEFERRED_RETRY_LOG_EVERY =:= 0 ->
     ?LOG_WARNING("[imboy_migrate] PG still unavailable; deferred migration retry #~p", [N]);
 maybe_log_still_waiting(_) ->
     ok.
+
+%% PG 重启时 TCP 已监听，握手却仍可能被关闭。仅已延迟的 worker 可多等一个周期；
+%% 全生命周期只给一次，不因探测失败或锁超时重新计数。不改变迁移中途断连的既有分类。
+-spec deferred_outcome(fun(() -> ok), 0 | 1) ->
+    done | {retry, 0 | 1} | {permanent, atom(), term()}.
+deferred_outcome(Attempt, SocketBudget) ->
+    case retry_outcome(Attempt) of
+        {permanent, error, {migration_connect_failed, sock_closed}} when SocketBudget =:= 1 ->
+            {retry, 0};
+        retry ->
+            {retry, SocketBudget};
+        Other ->
+            Other
+    end.
 
 %% 延迟重试判定（纯函数）：ok=完成；PG 不可达与迁移锁超时（他人正在迁移，如运维
 %% 手工 db migrate）可重试；其余 Class:Reason 一律永久失败。

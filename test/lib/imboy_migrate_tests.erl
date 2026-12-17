@@ -345,6 +345,54 @@ migrate_env_mock() ->
         {env, 2, fun(_Attr, Default) -> Default end}
     ]}.
 
+%% PG30：端口探测成功后、PG 真正接受启动报文前，连接可能只返回 sock_closed。
+%% 延迟 worker 的特例不能放宽初次启动，也不能让重复断连无限循环。
+deferred_socket_close_budget_test() ->
+    Failure = {migration_connect_failed, sock_closed},
+    Closed = fun() -> error(Failure) end,
+    ?assertError(Failure, imboy_migrate:migrate_or_defer(Closed)),
+    ?assertEqual({permanent, error, Failure}, imboy_migrate:retry_outcome(Closed)),
+    ?assertEqual({retry, 0}, imboy_migrate:deferred_outcome(Closed, 1)),
+    ?assertEqual(done, imboy_migrate:deferred_outcome(fun() -> ok end, 0)),
+    lists:foreach(
+        fun(Budget) ->
+            lists:foreach(
+                fun(Reason) ->
+                    ?assertEqual(
+                        {retry, Budget},
+                        imboy_migrate:deferred_outcome(fun() -> error(Reason) end, Budget)
+                    )
+                end,
+                [{migration_pg_unavailable, econnrefused}, {migration_failed, lock_timeout}]
+            )
+        end,
+        [0, 1]
+    ),
+    ?assertEqual({permanent, error, Failure}, imboy_migrate:deferred_outcome(Closed, 0)).
+
+deferred_socket_close_scope_test() ->
+    lists:foreach(
+        fun(Reason) ->
+            ?assertEqual(
+                {permanent, error, Reason},
+                imboy_migrate:deferred_outcome(fun() -> error(Reason) end, 1)
+            )
+        end,
+        [
+            {migration_connect_failed, invalid_password},
+            {migration_connect_failed,
+                {error, error, <<"42501">>, insufficient_privilege, <<>>, []}},
+            {migration_dirty, <<"dirty schema">>},
+            {migration_failed, sock_closed},
+            {migration_timeout, 50},
+            sock_closed
+        ]
+    ),
+    ?assertEqual(
+        {permanent, exit, sock_closed},
+        imboy_migrate:deferred_outcome(fun() -> exit(sock_closed) end, 1)
+    ).
+
 %% 延迟重试判定：PG 不可达/迁移锁超时继续重试；schema 故障、配置故障与未预期异常类
 %% （exit/throw）永久失败并上报——worker 永不静默致死。纯函数直测（TEST 宏导出）。
 deferred_retry_outcome_test() ->
