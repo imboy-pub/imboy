@@ -1130,6 +1130,18 @@
   purpose: "启动级配置校验（Journal 块；部署预检与候选启动前共用）"
   evidence: "lib/check_prod_config.sh / lib/blue_green_deploy.sh"
 
+- path: scripts/release/journal_machine_version.escript
+  category: optional
+  disposition: keep
+  purpose: "B-31 Journal 机器版本只读探针（release 版本 / 落盘有效版本 / --self-test；与启动守卫同口径，读取失败返回 unknown）"
+  evidence: "lib/blue_green_deploy.sh（备份清单与 rollback 降版判定）; docs/guides/operations/deployment/deploy-script.md"
+
+- path: scripts/release/journal_backup_manifest.escript
+  category: optional
+  disposition: keep
+  purpose: "B-31 升级前 Journal 备份清单生成与恢复前校验（write/verify/sum/--self-test；fail-closed，历史清单兼容规则显式标记）"
+  evidence: "lib/blue_green_deploy.sh（backup_journal_before_upgrade / b31_rollback_restore）; docs/guides/operations/deployment/deploy-script.md"
+
 - path: scripts/release/validation/check_enterprise_release_manifest.py
   category: acceptance
   disposition: keep
@@ -2356,6 +2368,12 @@
   disposition: keep
   purpose: "脚本/文档/.qa 锚定门禁"
   evidence: "customer_service_deploy_test.sh"
+
+- path: test/scripts/imboy/journal_upgrade_backup_test.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Journal 升级前备份清单/恢复校验/机器版本守卫回归测试（S2/S1/P0-03）"
+  evidence: "scripts/release/journal_backup_manifest.escript; scripts/release/validate_boot_config.escript"
 
 - path: test/scripts/imboy/dev_compose_test.sh
   category: core

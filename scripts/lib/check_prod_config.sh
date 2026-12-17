@@ -182,6 +182,15 @@ journal_fail_hint() {
     *journal_rekey_length_mismatch*)
       printf '%s' "候选节点名与落盘成员长度不同且目录含 RASN .dat 文件（原地重签需重写文件体，拒绝）。
   改用与落盘成员等长的 DEPLOY_NODE_NAME，或按 Journal 运维流程迁移数据目录" ;;
+    *journal_machine_version_release_*|*journal_machine_version_override_*)
+      printf '%s' "候选 release 的 Journal 机器版本无法确定或与 --release-machine-version 声明值不一致；
+  重建/重装携带有效 imboy_journal_wal_machine.beam 的候选 release，禁止伪报版本号绕过守卫" ;;
+    *journal_machine_version_ahead_of_release*)
+      printf '%s' "落盘 Journal 有效机器版本高于候选 release 机器版本；升级须用 >= 落盘版本的候选 release，
+  回滚须走升级前备份恢复（rollback 校验 .preupgrade-* 清单后还原），禁止删除/改名数据目录" ;;
+    *journal_machine_version_on_disk_*|*journal_storage_format_*)
+      printf '%s' "已有 Journal 落盘成员但机器版本/持久化格式无法确定（unknown/none 或格式标记缺失/非法），
+  无法证明与候选兼容；保留现场，按部署手册「Journal 数据目录与节点名 / 机器版本只升不降」核查" ;;
     *)
       printf '%s' "按 config/sys.config.example 的 {imboy_journal, [...]} 段核对" ;;
   esac

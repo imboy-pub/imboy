@@ -42,6 +42,25 @@
 %%     （仅给了 --node-name 且 BOOT_CONFIG=PASS 时输出；落盘身份不符归入 BOOT_CONFIG=FAIL）
 %%   JOURNAL_STORE=REKEY_REQUIRED persisted=<old@host> candidate=<new@host>
 %%     （仅 --rekey-pending 且候选≠落盘成员但落盘身份自洽时输出）
+%%   journal_machine_version=release=<n|unknown|invalid|mismatch|override_unverified>
+%%     on_disk=<n|none|unknown>（给了 --node-name 且进入存储判定时输出；部署链按该行
+%%     判定是否需要升级前整库备份）
+%%
+%% B-31 机器版本守卫（fail-closed，2026-12-17 V5.2）：
+%%   * release 侧：候选 release 的 imboy_journal_wal_machine.beam 缺失/加载失败/
+%%     version() 非整数 ⇒ BOOT_CONFIG=FAIL journal_machine_version_release_unknown|
+%%     _invalid；--release-machine-version 必须与实际加载值一致，否则
+%%     journal_machine_version_override_mismatch；实际侧加载失败而只给声明值 ⇒
+%%     journal_machine_version_override_unverified。
+%%   * 落盘侧（已有成员目录/重签待定路径）：落盘机器版本 unknown（读取/解析失败）⇒
+%%     journal_machine_version_on_disk_unknown；有成员目录但无任何版本信号（none）⇒
+%%     journal_machine_version_on_disk_none；落盘 > release ⇒
+%%     journal_machine_version_ahead_of_release；落盘 =< release 放行（<= 中 < 为升级
+%%     路径，是否备份由部署链按 release>on_disk 决定）。
+%%   * 持久化格式标记（.imboy_journal_storage_format / 旧 .imboy_journal_storage_engine）：
+%%     既有成员目录标记缺失/非法/不可读 ⇒ journal_storage_format_* 拒绝；全新目录
+%%     （store_new）无落盘版本可比，仅在调用方提供了 release 侧输入（--release-lib-dir
+%%     推导/显式或 --release-machine-version）时核对 release 元数据。
 %% 退出码：全部通过 0，否则 1。每行只含判定、键名与路径，单行可打印 ASCII。
 %%
 %% 背景（2026-12-14 alpha.86 停机事故）：#145 清理后 Journal 随 backend 无条件启动，
@@ -116,7 +135,8 @@ options(["--rekey-pending" | Rest], Dir, Tenant, Node, none, OutPath, RelLib, Re
 options(["--write", Value | Rest], Dir, Tenant, Node, Pending, undefined, RelLib, RelMv, Acc) ->
     options(Rest, Dir, Tenant, Node, Pending, Value, RelLib, RelMv, Acc);
 %% B-31 机器版本守卫的输入：候选 release 的 lib 目录（缺省从 sys.config 路径推出
-%% <release>/releases/<vsn>/../lib），以及显式机器版本覆盖（自测/部署链已知值）。
+%% <release>/releases/<vsn>/../lib），以及显式机器版本覆盖（仅作与实际加载 beam 的
+%% 交叉核对；不一致/无法核对即拒绝，不能伪报版本号绕过）。
 options(["--release-lib-dir", Value | Rest], Dir, Tenant, Node, Pending, OutPath, undefined, RelMv, Acc) ->
     options(Rest, Dir, Tenant, Node, Pending, OutPath, Value, RelMv, Acc);
 options(["--release-machine-version", Value | Rest], Dir, Tenant, Node, Pending, OutPath, RelLib, undefined, Acc) ->
@@ -583,8 +603,9 @@ store_rules(DataDir, JEnv, Node, Pending) ->
 
 %% 落盘存储身份（只读）。Pending=pending（--rekey-pending）时：候选≠落盘成员但落盘身份
 %% 自洽 → REKEY_REQUIRED（发布链停旧节点后原地重签）；变长且存在 RASN dat → 拒。
-%% RelLib / MvOverride：B-31 机器版本守卫的输入（候选 release 的 lib 目录与显式版本覆盖），
-%% 均可为 undefined——此时 release 侧版本按 unknown 处理，守卫只对「可证明落后」拒绝。
+%% RelLib / MvOverride：B-31 机器版本守卫的输入（候选 release 的 lib 目录与显式版本覆盖）。
+%% 既有落盘成员路径下 release 侧无法判定（含 undefined）一律拒绝（fail-closed）；全新目录
+%% 仅在调用方提供了 release 侧输入时核对 release 元数据。
 store_rules(DataDir, JEnv, Node, Pending, RelLib, MvOverride) ->
     try
         %% 未完成事务最先判（含严格模式）：凡判定未完成，启动路径必须拒绝。
@@ -606,13 +627,22 @@ store_rules(DataDir, JEnv, Node, Pending, RelLib, MvOverride) ->
         RaDir = filename:join(DataDir, "ra"),
         SidecarFile = file:read_file(filename:join([DataDir, "identity", atom_to_list(Cluster) ++ ".term"])),
         case {member_dirs(RaDir), SidecarFile} of
-            %% 从未成为成员的目录：候选以自己的节点名建库。
+            %% 从未成为成员的目录：候选以自己的节点名建库。全新目录没有落盘机器版本
+            %% 需要比较（store_new 不受机器版本守卫影响）；持久化格式标记若存在仍需合法。
             {[], {error, enoent}} ->
+                ok = check_storage_format(DataDir, fresh),
+                %% 全新目录没有落盘版本可比；但若调用方给了 release 侧输入
+                %% （--release-lib-dir 推导/显式或 --release-machine-version），
+                %% release 版本元数据缺失/损坏/覆盖不一致仍必须拒绝（fail-closed）。
+                ok = check_release_only(RelLib, MvOverride),
                 {ok, {store_new, DataDir}};
             %% 有身份旁证却没有成员目录（库判 existing_store_missing_identity）：不是新库。
             {[], {ok, _}} ->
                 {error, journal_store_identity_missing};
             {[Member], Sidecar} ->
+                %% 既有成员目录必须带可识别的持久化格式（库启动时同判）；标记缺失/非法/
+                %% 不可读一律拒绝，不能把无法证明格式的目录当兼容存储放行。
+                ok = check_storage_format(DataDir, existing),
                 case read_member_config(filename:join(RaDir, Member)) of
                     {ok, #{id := Id, uid := Uid, initial_members := Ids,
                            cluster_name := Cluster, machine := Machine}} ->
@@ -775,6 +805,36 @@ check_node(_) ->
 node_of({_, N}) when is_atom(N) -> N;
 node_of(Other) -> Other.
 
+%% 持久化格式标记（与 imboy_journal_cluster:ensure_storage_format_marker/2 同判）：
+%% 现格式 <data_dir>/.imboy_journal_storage_format = <<"wal-v1">>；旧标记
+%% .imboy_journal_storage_engine = <<"wal">> 由库启动时自动迁移，接受；既有成员目录
+%% 两者皆无 = 未标记的存量存储（库拒启 unmarked_existing_store_requires_migration），
+%% 标记内容不符/不可读同样拒绝。全新目录（fresh）允许两标记皆缺。
+check_storage_format(DataDir, Fresh) ->
+    Marker = filename:join(DataDir, ".imboy_journal_storage_format"),
+    OldMarker = filename:join(DataDir, ".imboy_journal_storage_engine"),
+    case file:read_file(Marker) of
+        {ok, <<"wal-v1">>} ->
+            ok;
+        {ok, _Other} ->
+            throw(journal_storage_format_invalid);
+        {error, enoent} ->
+            case file:read_file(OldMarker) of
+                {ok, <<"wal">>} ->
+                    ok;
+                {ok, _Other} ->
+                    throw(journal_storage_format_invalid);
+                {error, enoent} when Fresh =:= fresh ->
+                    ok;
+                {error, enoent} ->
+                    throw(journal_storage_format_missing);
+                {error, Reason} ->
+                    throw({journal_storage_format_unreadable, Reason})
+            end;
+        {error, Reason} ->
+            throw({journal_storage_format_unreadable, Reason})
+    end.
+
 %% 与 imboy_journal_cluster:member_directory_present/1 同判：只有 ra/ 下除 wal 之外的
 %% 子目录才算落盘成员；names.dets、meta.dets、wal/ 是从未成为成员的节点也会有的脚手架。
 member_dirs(RaDir) ->
@@ -854,90 +914,188 @@ check_sidecar({error, Reason}, _System, _Cluster, _ServerId, _Uid, _Members) ->
     throw({journal_identity_unreadable, Reason}).
 
 %% ---------------------------------------------------------------------------
-%% B-31 机器版本只升不降：低版本 release 打开「已生效更高机器版本」的存储时，
-%% Ra 会把它的有效版本置为高位并停止应用之后的任何条目（状态冻结、写入只进
-%% 日志、调用超时，见 imboy-journal 运维手册第 6 节）。这里在启动前只读判定：
+%% B-31 机器版本只升不降（fail-closed）：低版本 release 打开「已生效更高机器版本」
+%% 的存储时，Ra 会把它的有效版本置为高位并停止应用之后的任何条目（状态冻结、
+%% 写入只进日志、调用超时，见 imboy-journal 运维手册第 6 节）。这里在启动前只读
+%% 判定：
 %%   release 侧 = 候选 release 的 imboy_journal_wal_machine:version()（权威；
-%%   从 RelLib 加载一个纯模块读常量，--release-machine-version 可显式覆盖）。
+%%   从 RelLib 加载一个纯模块读常量，--release-machine-version 仅作交叉核对：
+%%   声明值必须与实际加载值一致，实际侧加载失败时拒绝，禁止伪报版本号绕过）。
 %%   落盘侧   = 与落盘身份同一套只读口径：成员目录下 RASN 文件（快照/恢复检查点/
-%%   dat 段）meta 里的 machine_version 与 ra/wal/*.wal 里 {machine_version, Old,
-%%   New} 升级条目（ETF atom 字节特征 + 整数解码）的最大值。
-%% 仅当两侧都可判定且落盘 > release 时拒绝（journal_machine_version_ahead_of_release）；
-%% 任一侧未知（如从未升级过的目录没有升级条目也没有快照）不拦——版本只升不降，
-%% 未知不能证明「已在更高版本」，放行即新库按候选代码版本建库/旧库继续升级。
+%%   dat 段）meta 里的 machine_version 与 ra/wal/*.wal、成员目录 .segment 里的
+%%   机器版本升级条目（ETF atom 字节特征 + 整数解码）的最大值。
+%% 判定（fail-closed）：
+%%   * release 缺失/损坏/beam 缺失/加载失败/版本非整数/覆盖声明不一致 → 拒绝；
+%%   * 既有落盘版本 unknown（读不出/格式无法确定）或 none（有成员目录但无任何版本
+%%     信号，无法证明兼容）→ 拒绝；
+%%   * 两侧可比较且落盘 > release → journal_machine_version_ahead_of_release 拒绝；
+%%   * 落盘 =< release → 放行（落盘 < release 是升级路径，升级前备份由部署链决定）；
+%%   * 全新目录（store_new，无成员目录）不进入本判定。
 %% ---------------------------------------------------------------------------
+%% 全新目录（store_new）路径：没有落盘版本需要比较；只有调用方提供了 release 侧
+%% 输入时才核对 release 版本元数据（未提供时兼容配置真源预检，不因缺少 release
+%% 路径而拒绝首次安装）。
+check_release_only(undefined, undefined) ->
+    ok;
+check_release_only(RelLib, MvOverride) ->
+    Release = release_machine_version(RelLib, MvOverride),
+    io:format("journal_machine_version=release=~s on_disk=none~n", [mv_label(Release)]),
+    case release_verdict(Release) of
+        {ok, _} -> ok;
+        {error, Reason} -> throw(Reason)
+    end.
+
 check_machine_version(RaDir, Uid, RelLib, MvOverride) ->
     OnDisk = on_disk_machine_version(RaDir, Uid),
     Release = release_machine_version(RelLib, MvOverride),
     io:format("journal_machine_version=release=~s on_disk=~s~n",
         [mv_label(Release), mv_label(OnDisk)]),
-    case {OnDisk, Release} of
-        {{ok, D}, {ok, R}} when D > R ->
-            throw({journal_machine_version_ahead_of_release, persisted, D, release, R});
-        _ ->
-            ok
+    check_machine_version_verdict(OnDisk, Release).
+
+check_machine_version_verdict(OnDisk, Release) ->
+    case release_verdict(Release) of
+        {ok, R} ->
+            case OnDisk of
+                {ok, D} when is_integer(D), D >= 0 ->
+                    case D > R of
+                        true ->
+                            throw({journal_machine_version_ahead_of_release, persisted, D, release, R});
+                        false ->
+                            ok
+                    end;
+                none ->
+                    throw({journal_machine_version_on_disk_none, member_present});
+                {unknown, Reason} ->
+                    throw({journal_machine_version_on_disk_unknown, Reason});
+                _ ->
+                    throw({journal_machine_version_on_disk_unknown, invalid_value})
+            end;
+        {error, Reason} ->
+            throw(Reason)
     end.
+
+release_verdict({ok, N}) when is_integer(N), N >= 0 ->
+    {ok, N};
+release_verdict({unknown, Reason}) ->
+    {error, {journal_machine_version_release_unknown, Reason}};
+release_verdict(unknown) ->
+    {error, {journal_machine_version_release_unknown, no_release_lib}};
+release_verdict({invalid, Detail}) ->
+    {error, {journal_machine_version_release_invalid, Detail}};
+release_verdict({mismatch, Declared, Actual}) ->
+    {error, {journal_machine_version_override_mismatch, declared, Declared, actual, Actual}};
+release_verdict({override_unverified, Declared}) ->
+    {error, {journal_machine_version_override_unverified, declared, Declared}}.
 
 mv_label({ok, N}) when is_integer(N) -> integer_to_list(N);
 mv_label(none) -> <<"none">>;
+mv_label(unknown) -> <<"unknown">>;
+mv_label({unknown, _}) -> <<"unknown">>;
+mv_label({invalid, _}) -> <<"invalid">>;
+mv_label({mismatch, _, _}) -> <<"mismatch">>;
+mv_label({override_unverified, _}) -> <<"override_unverified">>;
 mv_label(_) -> <<"unknown">>.
 
-%% release 侧：候选 release 自带 beam 里的版本常量。显式覆盖优先；缺目录/加载失败
-%% 按 unknown，不因环境缺件把守卫变成硬失败（启动路径另有身份与事务守卫兜底）。
-release_machine_version(_RelLib, Override) when is_integer(Override) ->
-    {ok, Override};
-release_machine_version(undefined, undefined) ->
-    unknown;
-release_machine_version(RelLib, undefined) ->
-    try
-        EbinDir = hd(filelib:wildcard(filename:join(RelLib, "imboy_journal-*/ebin"))),
-        Beam = filename:join(EbinDir, "imboy_journal_wal_machine.beam"),
-        case filelib:is_file(Beam) of
-            true ->
-                true = code:add_patha(EbinDir),
-                Res =
-                    try {ok, imboy_journal_wal_machine:version()}
-                    catch _:_ -> unknown
-                    after
-                        _ = code:del_path(EbinDir),
-                        code:purge(imboy_journal_wal_machine),
-                        code:delete(imboy_journal_wal_machine)
-                    end,
-                case Res of
-                    {ok, N} -> {ok, N};
-                    _ -> unknown
-                end;
-            false ->
-                unknown
-        end
-    catch
-        _:_ -> unknown
+%% release 侧：候选 release 自带 beam 里的版本常量。显式覆盖必须与实际加载值一致
+%% （实际侧加载失败时不允许只凭声明值放行）。
+release_machine_version(RelLib, Override) ->
+    Actual = load_release_machine_version(RelLib),
+    case {Override, Actual} of
+        {undefined, _} ->
+            Actual;
+        {N, {ok, N}} when is_integer(N) ->
+            {ok, N};
+        {N, {ok, A}} when is_integer(N) ->
+            {mismatch, N, A};
+        {N, {unknown, _}} when is_integer(N) ->
+            {override_unverified, N};
+        {_N, Invalid} ->
+            Invalid
     end.
 
-%% 落盘侧最大有效版本：成员目录全部 RASN 文件的 meta machine_version + ra/wal/*.wal
-%% 的升级条目，取最大；没有任何信号返回 none。大文件分块扫描（块间 1MB 重叠覆盖
-%% 跨界特征），内存占用有界；扫描期间不写任何文件。
+load_release_machine_version(undefined) ->
+    {unknown, no_release_lib};
+load_release_machine_version(RelLib) ->
+    try
+        EbinDirs = lists:sort(filelib:wildcard(filename:join(RelLib, "imboy_journal-*/ebin"))),
+        case EbinDirs of
+            [] ->
+                {unknown, release_lib_empty};
+            _ ->
+                EbinDir = lists:last(EbinDirs),
+                Beam = filename:join(EbinDir, "imboy_journal_wal_machine.beam"),
+                case filelib:is_file(Beam) of
+                    false ->
+                        {unknown, beam_missing};
+                    true ->
+                        unload_release_machine(),
+                        _ = code:del_path(EbinDir),
+                        _ = code:add_patha(EbinDir),
+                        Res =
+                            try {ok, imboy_journal_wal_machine:version()}
+                            catch _:_ -> {unknown, beam_load_failed}
+                            after
+                                _ = code:del_path(EbinDir),
+                                unload_release_machine()
+                            end,
+                        case Res of
+                            {ok, N} when is_integer(N), N >= 0 -> {ok, N};
+                            {ok, N} when is_integer(N) -> {invalid, negative};
+                            {ok, _} -> {invalid, non_integer};
+                            {unknown, _} = Unknown -> Unknown
+                        end
+                end
+        end
+    catch
+        _:_ -> {unknown, release_lib_error}
+    end.
+
+unload_release_machine() ->
+    _ = code:purge(imboy_journal_wal_machine),
+    _ = code:delete(imboy_journal_wal_machine),
+    _ = code:purge(imboy_journal_wal_machine),
+    ok.
+
+%% 落盘侧最大有效版本：成员目录全部 RASN 文件的 meta machine_version + 成员目录
+%% .segment 与 ra/wal/*.wal 的升级条目，取最大；没有任何信号返回 none。
+%% 任何读取/解析失败（目录/文件不可读、RASN 头或 meta 损坏、WAL 读错误、非常规文件）
+%% 一律返回 {unknown, Reason}——无法证明兼容即拒绝，不降级为 none。
 on_disk_machine_version(RaDir, Uid) ->
     MemberDir = filename:join(RaDir, uid_to_list(Uid)),
-    Files =
-        case list_all_files(MemberDir) of
-            {ok, Fs} -> Fs;
-            {error, _} -> []
-        end,
-    RasnMax = fold_max([R || {ok, _} = R <- [rasn_meta_machine_version(F) || F <- Files]]),
-    %% ra 段的 term_to_binary 条目（升级 noop 条目常在 .segment 里）。
-    SegmentMax = fold_max(
-        [R || F <- Files, filename:extension(F) =:= ".segment",
-              {ok, _} = R <- [wal_scan_machine_versions(F)]]),
-    WalFiles =
-        case file:list_dir(filename:join(RaDir, "wal")) of
-            {ok, Entries} ->
-                [filename:join([RaDir, "wal", E]) || E <- Entries, filename:extension(E) =:= ".wal"];
-            {error, _} ->
-                []
-        end,
-    WalMax = fold_max([R || {ok, _} = R <- [wal_scan_machine_versions(F) || F <- WalFiles]]),
-    fold_max([RasnMax, SegmentMax, WalMax]).
+    case list_all_files(MemberDir) of
+        {error, Reason} ->
+            {unknown, {member_dir_unreadable, Reason}};
+        {ok, Files} ->
+            Rasn = [rasn_meta_machine_version(F) || F <- Files],
+            Segments = [
+                wal_scan_machine_versions(F)
+             || F <- Files, filename:extension(F) =:= ".segment"
+            ],
+            case file:list_dir(filename:join(RaDir, "wal")) of
+                {error, enoent} ->
+                    combine_mv_results(Rasn ++ Segments);
+                {error, Reason} ->
+                    {unknown, {wal_dir_unreadable, Reason}};
+                {ok, Entries} ->
+                    WalFiles = [
+                        filename:join([RaDir, "wal", E])
+                     || E <- Entries, filename:extension(E) =:= ".wal"
+                    ],
+                    Wal = [wal_scan_machine_versions(F) || F <- WalFiles],
+                    combine_mv_results(Rasn ++ Segments ++ Wal)
+            end
+    end.
+
+combine_mv_results(Results) ->
+    case [R || {unknown, _} = R <- Results] of
+        [First | _] ->
+            First;
+        [] ->
+            case fold_max([R || {ok, _} = R <- Results]) of
+                {ok, N} -> {ok, N};
+                none -> none
+            end
+    end.
 
 fold_max(List) ->
     fold_max(List, none).
@@ -959,55 +1117,72 @@ list_all_files(_Root, [], Acc) ->
     {ok, Acc};
 list_all_files(Root, [E | Rest], Acc0) ->
     Path = filename:join(Root, E),
-    Acc =
-        case filelib:is_dir(Path) of
-            true ->
-                case list_all_files(Path) of
-                    {ok, Sub} -> Acc0 ++ Sub;
-                    {error, _} -> Acc0
-                end;
-            false ->
-                [Path | Acc0]
-        end,
-    list_all_files(Root, Rest, Acc).
+    case file:read_link_info(Path) of
+        {ok, #file_info{type = directory}} ->
+            case list_all_files(Path) of
+                {ok, Sub} -> list_all_files(Root, Rest, Acc0 ++ Sub);
+                {error, Reason} -> {error, {subdir_unreadable, Reason}}
+            end;
+        {ok, #file_info{type = regular}} ->
+            list_all_files(Root, Rest, [Path | Acc0]);
+        {ok, _} ->
+            {error, unsupported_file_type};
+        {error, Reason} ->
+            {error, {entry_unreadable, Reason}}
+    end.
 
 %% RASN 头：magic(4) + version(1) + crc(4) + metaLen(4)，meta 为 term_to_binary 的
 %% map，含 machine_version（与 journal_node_rekey.escript dat_meta 同口径）。
+%% 非 RASN 文件（config/dets/…) 返回 none；RASN 头/meta 异常返回 unknown。
 rasn_meta_machine_version(Path) ->
     case file:open(Path, [read, binary, raw]) of
         {ok, Fd} ->
             try
                 case file:pread(Fd, 0, 13) of
+                    eof ->
+                        none;
                     {ok, <<"RASN", _V:8, _Crc:32, MetaSize:32/unsigned>>}
                         when MetaSize > 0, MetaSize =< 1048576 ->
                         case file:pread(Fd, 13, MetaSize) of
-                            {ok, MetaBin} ->
+                            {ok, MetaBin} when byte_size(MetaBin) =:= MetaSize ->
                                 %% 与 journal_node_rekey.escript dat_meta 同口径：
                                 %% 不带 [safe]（escript VM 未加载 ra 的 atom 表，
                                 %% [safe] 会把合法 meta 误判为 corrupt）。
                                 case try binary_to_term(MetaBin) catch _:_ -> corrupt end of
                                     #{machine_version := MV} when is_integer(MV), MV >= 0 ->
                                         {ok, MV};
+                                    #{machine_version := _} ->
+                                        {unknown, rasn_meta_invalid};
+                                    Map when is_map(Map) ->
+                                        none;
                                     _ ->
-                                        none
+                                        {unknown, rasn_meta_corrupt}
                                 end;
-                            _ ->
-                                none
+                            {ok, _} ->
+                                {unknown, rasn_meta_truncated};
+                            eof ->
+                                {unknown, rasn_meta_truncated};
+                            {error, Reason} ->
+                                {unknown, {rasn_read_failed, Reason}}
                         end;
-                    _ ->
-                        none
+                    {ok, <<"RASN", _/binary>>} ->
+                        {unknown, rasn_header_invalid};
+                    {ok, _} ->
+                        none;
+                    {error, Reason} ->
+                        {unknown, {rasn_read_failed, Reason}}
                 end
             after
                 ok = file:close(Fd)
             end;
-        {error, _} ->
-            none
+        {error, Reason} ->
+            {unknown, {file_open_failed, Reason}}
     end.
 
-%% ra/wal/*.wal：条目体是 term_to_binary。ra 3.3 机器版本升级条目是
-%% {noop, #{ts => T}, MacVer}（当选 leader 追加，MacVer = 代码版本；本仓 vendored
-%% ra c5a8934 v3.3.0 实证）。旧版 {machine_version, Old, New} 形态一并扫描兼容。
-%% 解码不了按无信号处理（版本只升不降，无信号与全新目录同判）。
+%% ra/wal/*.wal 与成员目录 .segment：条目体是 term_to_binary。ra 3.3 机器版本升级
+%% 条目是 {noop, #{ts => T}, MacVer}（当选 leader 追加，MacVer = 代码版本；本仓
+%% vendored ra c5a8934 v3.3.0 实证）。旧版 {machine_version, Old, New} 形态一并扫描
+%% 兼容。读错误返回 unknown（fail-closed）；读得到但没有匹配特征按无信号 none。
 wal_scan_machine_versions(Path) ->
     %% 分块读（4MB 块 + 128B 重叠）避免大日志/大段文件整读内存；条目跨越块边界
     %% 由重叠兜住（升级条目字节长度 < 128）。
@@ -1018,8 +1193,8 @@ wal_scan_machine_versions(Path) ->
             after
                 ok = file:close(Fd)
             end;
-        {error, _} ->
-            none
+        {error, Reason} ->
+            {unknown, {file_open_failed, Reason}}
     end.
 
 scan_chunks(Fd, Carry, Acc) ->
@@ -1032,8 +1207,8 @@ scan_chunks(Fd, Carry, Acc) ->
             scan_chunks(Fd, NextCarry, NextAcc);
         eof ->
             Acc;
-        {error, _} ->
-            Acc
+        {error, Reason} ->
+            {unknown, {wal_read_failed, Reason}}
     end.
 
 fold_bin_mvs(Bin, Acc) ->
@@ -1840,6 +2015,17 @@ apply_rejections(Pass) ->
 
 store_self_test() ->
     Root = filename:join([os:getenv("TMPDIR", "/tmp"), ?STORE_SELFTEST_PREFIX ++ os:getpid()]),
+    %% 机器版本守卫的 release 侧夹具：真实编译出的 imboy_journal_wal_machine.beam
+    %% 放在 <root>/lib/imboy_journal-*/ebin 下（与 release 布局一致，走同一加载路径）。
+    Rels = #{
+        58 => make_release_fixture(Root, "release-58", 58),
+        60 => make_release_fixture(Root, "release-60", 60),
+        61 => make_release_fixture(Root, "release-61", 61),
+        invalid => make_release_fixture(Root, "release-invalid", {literal, <<"not_an_integer">>}),
+        missing => filename:join(Root, "release-missing"),
+        nobeam => make_release_nobeam(Root, "release-nobeam")
+    },
+    Rel60 = maps:get(60, Rels),
     NodeMismatch =
         {boot_fail,
             {journal_member_node_mismatch, persisted, 'prod_a833bb49f@127.0.0.1', candidate,
@@ -1877,8 +2063,8 @@ store_self_test() ->
     Failed =
         [
             {Name, {got, Got, expected, Expect}}
-         || {Name, Got, Expect} <- store_results(Root) ++ store_pending_results(Root)
-                ++ mv_results(Root),
+         || {Name, Got, Expect} <- store_results(Root, Rel60) ++ store_pending_results(Root, Rel60)
+                ++ mv_results(Root, Rels),
             Got =/= Expect
         ] ++
         Rendered,
@@ -1928,14 +2114,15 @@ store_pending_cases() ->
             B, Single, {ok, {rekey_required, A, B}}}
     ].
 
-store_pending_results(Root) ->
+store_pending_results(Root, RelLib) ->
     Cases =
         [
             begin
                 Dir = filename:join(Root, Name),
                 ok = store_fixture(Dir, Fixture),
                 Before = snapshot(Dir),
-                Got = {store_rules(Dir, EnvOf(Dir), Node, pending), snapshot(Dir) =:= Before},
+                Got = {store_rules(Dir, EnvOf(Dir), Node, pending, RelLib, undefined),
+                       snapshot(Dir) =:= Before},
                 Expect =
                     case Expect0 of
                         {ok, {bound, Node}} -> {ok, {store_bound, Node}};
@@ -1959,14 +2146,14 @@ store_pending_results(Root) ->
     ok = store_fixture(Unr, {txn, dir_unreadable_soft}),
     UnrBefore = snapshot(Unr),
     ok = file:change_mode(filename:join(Unr, "rekey-txn"), 0),
-    UnrGot = {store_rules(Unr, Single(Unr), B, pending), begin
+    UnrGot = {store_rules(Unr, Single(Unr), B, pending, RelLib, undefined), begin
                   ok = file:change_mode(filename:join(Unr, "rekey-txn"), 8#755),
                   snapshot(Unr) =:= UnrBefore
               end},
     %% 细节带 OS 原因（非 root macOS = eacces；判定出口只取外层 journal_rekey_txn_incomplete）。
     UnrExpect = {{error, {journal_rekey_txn_incomplete, {txn_dir_unreadable, eacces}}}, true},
     Cases ++ [{"store_strict_mode_unchanged",
-        {store_rules(Dir, Single(Dir), B), true}, {StrictExpect, true}},
+        {store_rules(Dir, Single(Dir), B, none, RelLib, undefined), true}, {StrictExpect, true}},
         {"store_pending_txn_dir_unreadable_refused", UnrGot, UnrExpect}].
 
 %% {落盘成员 A 的节点名, 换名后的候选 B, 成员配置, 身份旁证, 库缺省的保留策略}。
@@ -2072,7 +2259,7 @@ store_cases() ->
             {error, journal_node_name_invalid}}
     ].
 
-store_results(Root) ->
+store_results(Root, RelLib) ->
     {A, B, Member, Sidecar, Default, _Single} = store_kit(),
     Cases =
         [
@@ -2080,7 +2267,8 @@ store_results(Root) ->
                 Dir = filename:join(Root, Name),
                 ok = store_fixture(Dir, Fixture),
                 Before = snapshot(Dir),
-                Got = {store_rules(Dir, EnvOf(Dir), Node), snapshot(Dir) =:= Before},
+                Got = {store_rules(Dir, EnvOf(Dir), Node, none, RelLib, undefined),
+                       snapshot(Dir) =:= Before},
                 Expect =
                     case Expect0 of
                         {ok, new} -> {ok, {store_new, Dir}};
@@ -2110,10 +2298,14 @@ store_results(Root) ->
     ConfigFailed = {{keys_error, missing_imboy_application_config}, skip},
     Cases ++
         [
-            {"store_check_skipped_without_node", store_check(Passed, Terms, undefined, none), {Passed, skip}},
-            {"store_check_flips_pass_on_node_mismatch", store_check(Passed, Terms, B, none), Mismatch},
-            {"store_check_reports_bound_store", store_check(Passed, Terms, A, none), {Passed, {store_bound, A}}},
-            {"store_check_skipped_when_config_failed", store_check(ConfigFailed, Terms, B, none), {ConfigFailed, skip}}
+            {"store_check_skipped_without_node",
+                store_check(Passed, Terms, undefined, none, RelLib, undefined), {Passed, skip}},
+            {"store_check_flips_pass_on_node_mismatch",
+                store_check(Passed, Terms, B, none, RelLib, undefined), Mismatch},
+            {"store_check_reports_bound_store",
+                store_check(Passed, Terms, A, none, RelLib, undefined), {Passed, {store_bound, A}}},
+            {"store_check_skipped_when_config_failed",
+                store_check(ConfigFailed, Terms, B, none, RelLib, undefined), {ConfigFailed, skip}}
         ] ++
         %% --rekey-pending 接线：候选≠落盘成员但落盘身份自洽 → PASS + REKEY_REQUIRED 判定；
         %% 未完成事务一律翻成 boot_fail 并回传数据目录（发布链 resume 定位用）。
@@ -2141,11 +2333,12 @@ store_results(Root) ->
                 {store_fail_dir, TxnDir}},
             [
                 {"store_check_rekey_required_pass",
-                    store_check(PassPending, JournalTerms(PendingBound), B, pending), RekeyRequired},
+                    store_check(PassPending, JournalTerms(PendingBound), B, pending, RelLib, undefined),
+                    RekeyRequired},
                 {"store_check_txn_incomplete_fails_strict",
-                    store_check(PassTxn, JournalTerms(TxnDir), A, none), TxnFail},
+                    store_check(PassTxn, JournalTerms(TxnDir), A, none, RelLib, undefined), TxnFail},
                 {"store_check_txn_incomplete_fails_pending",
-                    store_check(PassTxn, JournalTerms(TxnDir), B, pending), TxnFail}
+                    store_check(PassTxn, JournalTerms(TxnDir), B, pending, RelLib, undefined), TxnFail}
             ]
         end.
 
@@ -2158,24 +2351,31 @@ store_fixture(Dir, scaffold) ->
     ok = filelib:ensure_dir(filename:join([Dir, "ra", "wal", "x"])),
     ok = file:write_file(filename:join([Dir, "ra", "names.dets"]), <<>>);
 store_fixture(Dir, {members, Configs, SidecarTerm}) ->
-    Ra = filename:join(Dir, "ra"),
-    lists:foldl(
-        fun(Config, N) ->
-            Member = filename:join(Ra, "UID" ++ integer_to_list(N)),
-            ok = filelib:ensure_dir(filename:join(Member, "config")),
-            ok = file:write_file(filename:join(Member, "config"), io_lib:format("~p.", [Config])),
-            N + 1
-        end,
-        1,
-        Configs
-    ),
-    store_sidecar(Dir, SidecarTerm);
+    ok = write_member_fixture(Dir, Configs, SidecarTerm),
+    %% 既有落盘成员总带持久化格式标记与机器版本信号（v58 基线升级条目）；
+    %% 具体机器版本用例用 {both, Base, {mv_*, ...}} 追加/覆盖更高版本。
+    ok = write_storage_marker(Dir, <<"wal-v1">>),
+    store_fixture(Dir, {mv_wal_noop, 58});
+store_fixture(Dir, {members_no_mv, Configs, SidecarTerm}) ->
+    %% 有成员目录但无任何机器版本信号（用于验证 none + 成员 => 拒绝）。
+    ok = write_member_fixture(Dir, Configs, SidecarTerm),
+    write_storage_marker(Dir, <<"wal-v1">>);
 store_fixture(Dir, {raw, Text, SidecarTerm}) ->
     ok = filelib:ensure_dir(filename:join([Dir, "ra", "UID1", "config"])),
     ok = file:write_file(filename:join([Dir, "ra", "UID1", "config"]), Text),
+    ok = write_storage_marker(Dir, <<"wal-v1">>),
     store_sidecar(Dir, SidecarTerm);
 store_fixture(Dir, {sidecar_only, SidecarTerm}) ->
     store_sidecar(Dir, SidecarTerm);
+store_fixture(Dir, storage_format_missing) ->
+    file:delete(filename:join(Dir, ".imboy_journal_storage_format"));
+store_fixture(Dir, {storage_format, Value}) ->
+    write_storage_marker(Dir, Value);
+store_fixture(Dir, corrupt_rasn) ->
+    %% RASN 头合法（metaLen=8）但 meta 不是合法 ETF：持久化格式无法确定 => unknown。
+    P = filename:join([Dir, "ra", "UID1", "snapshots", "broken.rasn"]),
+    ok = filelib:ensure_dir(P),
+    ok = file:write_file(P, [<<"RASN", 1:8, 0:32, 8:32/integer>>, binary:copy(<<255>>, 8)]);
 %% 组合夹具：成员目录 + 重签工具事务残留（rekey-txn/）或 RASN dat 文件。
 store_fixture(Dir, {both, Base, Extra}) ->
     ok = store_fixture(Dir, Base),
@@ -2235,38 +2435,58 @@ store_fixture(Dir, {mv_segment_noop, New}) ->
     ok = filelib:ensure_dir(P),
     ok = file:write_file(P, [<<"RASG", 0:16>>, Term]).
 
-%% B-31 用例：落盘有效机器版本 vs 候选 release 机器版本。只有「落盘可证明更高且
-%% release 可判定」才拒；任一侧未知不拦（版本只升不降，未知不等于已升级）。
-mv_cases(Base) ->
+%% B-31 用例：落盘有效机器版本 vs 候选 release 机器版本（fail-closed）：
+%% release 不可判定/覆盖不一致/落盘 unknown/none/D>R 一律拒绝；D=<R 放行（D<R 升级路径）；
+%% 全新目录（store_new）不受机器版本守卫影响。
+mv_cases(Base, NoMvBase, Rels) ->
     {A, _B, _Member, _Sidecar, _Default, _Single} = store_kit(),
+    Rel = fun(K) -> maps:get(K, Rels) end,
+    Ahead = {error, {journal_machine_version_ahead_of_release, persisted, 60, release, 58}},
     [
-        {"mv_snapshot_ahead_refused", {both, Base, {mv_snapshot, 60}}, A, 58, undefined,
-            {error, {journal_machine_version_ahead_of_release, persisted, 60, release, 58}}},
-        {"mv_snapshot_same_release_ok", {both, Base, {mv_snapshot, 60}}, A, 60, undefined,
-            {ok, bound}},
-        {"mv_snapshot_higher_release_ok", {both, Base, {mv_snapshot, 60}}, A, 61, undefined,
-            {ok, bound}},
-        {"mv_wal_upgrade_entry_refused", {both, Base, {mv_wal, 58, 60}}, A, 58, undefined,
-            {error, {journal_machine_version_ahead_of_release, persisted, 60, release, 58}}},
-        {"mv_wal_old_entry_ok", {both, Base, {mv_wal, 23, 24}}, A, 58, undefined,
-            {ok, bound}},
-        {"mv_wal_noop_upgrade_entry_refused", {both, Base, {mv_wal_noop, 60}}, A, 58, undefined,
-            {error, {journal_machine_version_ahead_of_release, persisted, 60, release, 58}}},
-        {"mv_wal_noop_same_release_ok", {both, Base, {mv_wal_noop, 58}}, A, 58, undefined,
-            {ok, bound}},
-        {"mv_segment_noop_upgrade_refused", {both, Base, {mv_segment_noop, 60}}, A, 58, undefined,
-            {error, {journal_machine_version_ahead_of_release, persisted, 60, release, 58}}},
-        {"mv_no_signal_ok", Base, A, 58, undefined, {ok, bound}},
-        {"mv_release_unknown_ok", {both, Base, {mv_snapshot, 60}}, A, undefined, undefined,
-            {ok, bound}},
+        {"mv_snapshot_ahead_refused", {both, Base, {mv_snapshot, 60}}, A, undefined, Rel(58), Ahead},
+        {"mv_snapshot_same_release_ok", {both, Base, {mv_snapshot, 60}}, A, undefined, Rel(60), {ok, bound}},
+        {"mv_snapshot_higher_release_ok", {both, Base, {mv_snapshot, 60}}, A, undefined, Rel(61), {ok, bound}},
+        {"mv_upgrade_lower_on_disk_ok", {both, Base, {mv_snapshot, 58}}, A, undefined, Rel(60), {ok, bound}},
+        {"mv_wal_upgrade_entry_refused", {both, Base, {mv_wal, 58, 60}}, A, undefined, Rel(58), Ahead},
+        {"mv_wal_old_entry_ok", {both, Base, {mv_wal, 23, 24}}, A, undefined, Rel(58), {ok, bound}},
+        {"mv_wal_noop_upgrade_entry_refused", {both, Base, {mv_wal_noop, 60}}, A, undefined, Rel(58), Ahead},
+        {"mv_wal_noop_same_release_ok", {both, Base, {mv_wal_noop, 58}}, A, undefined, Rel(58), {ok, bound}},
+        {"mv_segment_noop_upgrade_refused", {both, Base, {mv_segment_noop, 60}}, A, undefined, Rel(58), Ahead},
         {"mv_max_wins_over_snapshot", {both, {both, Base, {mv_snapshot, 58}}, {mv_wal, 58, 60}},
-            A, 58, undefined,
-            {error, {journal_machine_version_ahead_of_release, persisted, 60, release, 58}}}
+            A, undefined, Rel(58), Ahead},
+        {"mv_no_signal_refused", NoMvBase, A, undefined, Rel(60),
+            {error, {journal_machine_version_on_disk_none, member_present}}},
+        {"mv_release_lib_undefined_refused", {both, Base, {mv_snapshot, 60}}, A, undefined, undefined,
+            {error, {journal_machine_version_release_unknown, no_release_lib}}},
+        {"mv_release_lib_empty_refused", {both, Base, {mv_snapshot, 60}}, A, undefined, Rel(missing),
+            {error, {journal_machine_version_release_unknown, release_lib_empty}}},
+        {"mv_release_beam_missing_refused", {both, Base, {mv_snapshot, 60}}, A, undefined, Rel(nobeam),
+            {error, {journal_machine_version_release_unknown, beam_missing}}},
+        {"mv_release_non_integer_refused", {both, Base, {mv_snapshot, 60}}, A, undefined, Rel(invalid),
+            {error, {journal_machine_version_release_invalid, non_integer}}},
+        {"mv_override_matches_actual_ok", {both, Base, {mv_snapshot, 60}}, A, 60, Rel(60), {ok, bound}},
+        {"mv_override_mismatch_refused", {both, Base, {mv_snapshot, 60}}, A, 60, Rel(58),
+            {error, {journal_machine_version_override_mismatch, declared, 60, actual, 58}}},
+        {"mv_override_unverified_refused", {both, Base, {mv_snapshot, 60}}, A, 60, Rel(missing),
+            {error, {journal_machine_version_override_unverified, declared, 60}}},
+        {"mv_on_disk_unknown_refused", {both, Base, corrupt_rasn}, A, undefined, Rel(60),
+            {error, {journal_machine_version_on_disk_unknown, rasn_meta_corrupt}}},
+        {"mv_format_missing_refused", {both, Base, storage_format_missing}, A, undefined, Rel(60),
+            {error, journal_storage_format_missing}},
+        {"mv_format_invalid_refused", {both, Base, {storage_format, <<"wal-v2">>}}, A, undefined, Rel(60),
+            {error, journal_storage_format_invalid}},
+        {"mv_fresh_release_lib_missing_refused", absent, A, undefined, Rel(missing),
+            {error, {journal_machine_version_release_unknown, release_lib_empty}}},
+        {"mv_fresh_override_mismatch_refused", absent, A, 61, Rel(60),
+            {error, {journal_machine_version_override_mismatch, declared, 61, actual, 60}}},
+        {"mv_fresh_override_unverified_refused", absent, A, 60, undefined,
+            {error, {journal_machine_version_override_unverified, declared, 60}}}
     ].
 
-mv_results(Root) ->
+mv_results(Root, Rels) ->
     {A, _B, Member, Sidecar, Default, Single} = store_kit(),
     Base = {members, [Member(A, [A], Default)], Sidecar(A, [A])},
+    NoMvBase = {members_no_mv, [Member(A, [A], Default)], Sidecar(A, [A])},
     [
         begin
             Dir = filename:join(Root, Name),
@@ -2281,8 +2501,56 @@ mv_results(Root) ->
                 end,
             {Name, Got, {Expect, true}}
         end
-     || {Name, Fixture, Node, Override, RelLib, Expect0} <- mv_cases(Base)
+     || {Name, Fixture, Node, Override, RelLib, Expect0} <- mv_cases(Base, NoMvBase, Rels)
     ].
+
+write_member_fixture(Dir, Configs, SidecarTerm) ->
+    Ra = filename:join(Dir, "ra"),
+    lists:foldl(
+        fun(Config, N) ->
+            Member = filename:join(Ra, "UID" ++ integer_to_list(N)),
+            ok = filelib:ensure_dir(filename:join(Member, "config")),
+            ok = file:write_file(filename:join(Member, "config"), io_lib:format("~p.", [Config])),
+            N + 1
+        end,
+        1,
+        Configs
+    ),
+    store_sidecar(Dir, SidecarTerm).
+
+write_storage_marker(Dir, Value) ->
+    ok = filelib:ensure_dir(filename:join(Dir, "ra")),
+    file:write_file(filename:join(Dir, ".imboy_journal_storage_format"), Value).
+
+%% 编译一个最小 imboy_journal_wal_machine 模块（真实 beam），放到 release 形态目录
+%% <root>/<name>/lib/imboy_journal-1.0.0/ebin/ 下；版本由 Version 指定（整数或字面量）。
+make_release_fixture(Root, Name, Version) ->
+    ReleaseRoot = filename:join(Root, Name),
+    Ebin = filename:join([ReleaseRoot, "lib", "imboy_journal-1.0.0", "ebin"]),
+    ok = filelib:ensure_dir(filename:join(Ebin, "x")),
+    SrcDir = filename:join([Root, "src", Name]),
+    ok = filelib:ensure_dir(filename:join(SrcDir, "x")),
+    Src = filename:join(SrcDir, "imboy_journal_wal_machine.erl"),
+    VerExpr =
+        case Version of
+            {literal, Text} -> Text;
+            N when is_integer(N) -> integer_to_binary(N)
+        end,
+    Body = [
+        <<"-module(imboy_journal_wal_machine).\n-export([version/0]).\nversion() -> ">>,
+        VerExpr,
+        <<".\n">>
+    ],
+    ok = file:write_file(Src, Body),
+    {ok, imboy_journal_wal_machine} = compile:file(Src, [{outdir, Ebin}, return_errors]),
+    %% 与 CLI 的 RelLib 口径一致：<release>/lib（其下 imboy_journal-*/ebin）。
+    filename:join(ReleaseRoot, "lib").
+
+make_release_nobeam(Root, Name) ->
+    ReleaseRoot = filename:join(Root, Name),
+    Ebin = filename:join([ReleaseRoot, "lib", "imboy_journal-1.0.0", "ebin"]),
+    ok = filelib:ensure_dir(filename:join(Ebin, "x")),
+    filename:join(ReleaseRoot, "lib").
 
 write_txn_manifest(Dir, State) ->
     P = filename:join([Dir, "rekey-txn", "txn-a1b2c3.json"]),

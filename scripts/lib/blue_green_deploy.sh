@@ -138,6 +138,10 @@ PROD_ENV_FILE="${IMBOY_DEPLOY_PROD_ENV_FILE:-/usr/local/imboy-prod.env}"
 # .env.deploy 的 DEPLOY_JOURNAL_DATA_DIR：候选 release 的 {imboy_journal, data_dir}
 # （空 = 以服务器 sys.pro.config 真源为准）。
 JOURNAL_DATA_DIR="${IMBOY_DEPLOY_JOURNAL_DATA_DIR:-}"
+# A3 S5/B-07: 可配置且有上限的新节点健康等待（默认 40s，范围 10..1800s）。
+HEALTH_TIMEOUT_SECS="${IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS:-40}"
+# A3 S5 测量钩子（可选；仅在显式设置环境变量时由远端执行）。
+# 钩子参数固定为：<journal_dir> <new_node> <stage>。
 TSID_DC_ID="${IMBOY_DEPLOY_TSID_DC_ID:-1}"
 TSID_DC_BITS="${IMBOY_DEPLOY_TSID_DC_BITS:-3}"
 TSID_BLUE_NODE_ID="${IMBOY_DEPLOY_TSID_BLUE_NODE_ID:-}"
@@ -271,6 +275,10 @@ fi
 # 该路径会原样拼进远端 shell 与 sys.config：只放行不改变 shell 语义的字符。
 if [[ -n "$JOURNAL_DATA_DIR" && ( ! "$JOURNAL_DATA_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ || "$JOURNAL_DATA_DIR" == *..* ) ]]; then
   echo "IMBOY_DEPLOY_JOURNAL_DATA_DIR 必须是无 .. 的安全绝对路径 / unsafe journal data dir" >&2
+  exit 1
+fi
+if [[ ! "$HEALTH_TIMEOUT_SECS" =~ ^[0-9]+$ ]] || [ "$HEALTH_TIMEOUT_SECS" -lt 10 ] || [ "$HEALTH_TIMEOUT_SECS" -gt 1800 ]; then
+  echo "IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS 必须是 10..1800 的整数（秒）/ must be 10..1800 seconds" >&2
   exit 1
 fi
 # 远端 POSIX sh 片段，拼在每个 ./bin/imboy daemon 之前：存在则 source 并
@@ -600,10 +608,23 @@ cleanup_inactive_target() {
 #     - HTTP 200  ⇒ 进程真的能服务（且 PG 可达，见 C-49 的 503 语义）
 #     - version 匹配 ⇒ 端口后面站着的确实是这次要发的那个版本
 # 缺任何一条都判失败，宁可部署中止也不要把流量切到错误的进程上。
+# A3 S5 测量钩子入口：仅当对应环境变量非空时在远端执行；固定参数
+# <journal_dir> <new_node> <stage>。默认不设置即完全无行为变化。
+run_deploy_hook() {
+  local env_name=$1 stage=$2 hook jdir
+  hook="${!env_name:-}"
+  [ -n "$hook" ] || return 0
+  jdir="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  [ -n "$jdir" ] || fail "测量 hook $env_name 缺少 journal_data_dir，拒绝继续"
+  log "执行测量 hook ($stage): $env_name"
+  ssh_exec "$hook '$jdir' '${NODE_NAME}@${NODE_HOST}' '$stage'" \
+    || fail "测量 hook 失败 ($stage): $env_name"
+}
+
 wait_for_health() {
-  local port=$1 expect_vsn=$2
+  local port=$1 expect_vsn=$2 max_iters=$(( (HEALTH_TIMEOUT_SECS + 1) / 2 ))
   ssh_exec "
-    for i in \$(seq 1 20); do
+    for i in \$(seq 1 $max_iters); do
       BODY=\$(curl -fsS --max-time 3 \"http://127.0.0.1:$port/healthz\" 2>/dev/null || true)
       case \"\$BODY\" in
         *'\"status\":\"ok\"'*)
@@ -838,6 +859,8 @@ backup_journal_before_upgrade() {
   [ -n "$JDIR" ] || { echo "BACKUP_ERROR: 无法确定 Journal 数据目录，拒绝继续" >&2; return 1; }
   ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_machine_version.escript'" \
     || { echo "BACKUP_ERROR: 机器版本探针缺失（远端 $PROJECT_DIR/scripts/release/），拒绝继续" >&2; return 1; }
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'" \
+    || { echo "BACKUP_ERROR: 备份清单工具缺失（远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript），拒绝继续" >&2; return 1; }
   log "Journal 升级前一致性备份: $JDIR ..."
   local B31_OUT
   B31_OUT="$(ssh_capture "
@@ -845,6 +868,7 @@ backup_journal_before_upgrade() {
     : imboy-journal-preupgrade-backup
     JDIR='$JDIR'
     PROBE='$PROJECT_DIR/scripts/release/journal_machine_version.escript'
+    MANIFEST_TOOL='$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'
     REL_ROOT='$RELEASE_DIR'
     STAMP=\$(date -u +%Y%m%dT%H%M%SZ)
     # 只备份已落盘成员的目录：全新安装（无成员）没有机器版本状态可回滚。
@@ -853,16 +877,30 @@ backup_journal_before_upgrade() {
       echo 'journal_backup=skip reason=fresh_store'
       exit 0
     fi
+    command -v escript >/dev/null 2>&1 || { echo 'journal_backup=manifest_tool_missing reason=no_escript'; exit 7; }
+    [ -f \"\$MANIFEST_TOOL\" ] || { echo 'journal_backup=manifest_tool_missing'; exit 7; }
     TOTAL_KB=\$(du -sk \"\$JDIR\" | cut -f1)
-    AVAIL_KB=\$(df -k --output=avail \"\$(dirname \"\$JDIR\")\" | tail -1 | tr -d '[:space:]')
+    # GNU coreutils 用 --output=avail；BusyBox/macOS 回退 POSIX df -kP（Avail 第 4 列）。
+    AVAIL_KB=\$(df -k --output=avail \"\$(dirname \"\$JDIR\")\" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)
+    case \"\${AVAIL_KB:-}\" in
+      ''|*[!0-9]*) AVAIL_KB=\$(df -kP \"\$(dirname \"\$JDIR\")\" 2>/dev/null | awk 'NR == 2 {print \$4}' | tr -d '[:space:]' || true) ;;
+    esac
+    case \"\${TOTAL_KB:-}\" in
+      ''|*[!0-9]*) echo 'journal_backup=disk_probe_failed'; exit 3 ;;
+    esac
+    case \"\${AVAIL_KB:-}\" in
+      ''|*[!0-9]*) echo 'journal_backup=insufficient_disk need_kb=unknown avail_kb=unknown'; exit 3 ;;
+    esac
     NEED_KB=\$((TOTAL_KB + TOTAL_KB / 10 + 1024))
-    if [ -z \"\$AVAIL_KB\" ] || [ \"\$AVAIL_KB\" -lt \"\$NEED_KB\" ]; then
-      echo \"journal_backup=insufficient_disk need_kb=\$NEED_KB avail_kb=\${AVAIL_KB:-unknown}\"
+    if [ \"\$AVAIL_KB\" -lt \"\$NEED_KB\" ]; then
+      echo \"journal_backup=insufficient_disk need_kb=\$NEED_KB avail_kb=\$AVAIL_KB\"
       exit 3
     fi
     BK=\"\${JDIR}.preupgrade-\$STAMP\"
-    [ -e \"\$BK\" ] && { echo \"journal_backup=target_exists \$BK\"; exit 4; }
+    if [ -e \"\$BK\" ]; then echo \"journal_backup=target_exists \$BK\"; exit 4; fi
     TMP=\"\${JDIR}.preupgrade-tmp.\$\$\"
+    cleanup_tmp() { [ -z \"\${TMP:-}\" ] || rm -rf -- \"\$TMP\"; }
+    trap cleanup_tmp EXIT
     rm -rf -- \"\$TMP\"
     mkdir -p -- \"\$TMP\"
     if ! cp -a -- \"\$JDIR/.\" \"\$TMP/\"; then
@@ -870,9 +908,11 @@ backup_journal_before_upgrade() {
       echo 'journal_backup=copy_failed'
       exit 5
     fi
-    # 一致性核验：副本与源目录的文件数、总字节数一致；清单逐文件 sha256。
-    SRC_COUNT=\$(find \"\$JDIR\" -type f | wc -l)
-    DST_COUNT=\$(find \"\$TMP\" -type f | wc -l)
+    # 一致性核验：副本与源目录的文件数一致；清单逐文件 size/sha256 与 total_bytes
+    # 由 journal_backup_manifest.escript 生成（Erlang 整数累加，不依赖 find -printf，
+    # >4GiB 不溢出）。
+    SRC_COUNT=\$(find \"\$JDIR\" -type f | wc -l | tr -d '[:space:]')
+    DST_COUNT=\$(find \"\$TMP\" -type f | wc -l | tr -d '[:space:]')
     if [ \"\$SRC_COUNT\" -ne \"\$DST_COUNT\" ]; then
       rm -rf -- \"\$TMP\"
       echo \"journal_backup=count_mismatch src=\$SRC_COUNT dst=\$DST_COUNT\"
@@ -880,55 +920,194 @@ backup_journal_before_upgrade() {
     fi
     MV_STORE=\$(escript \"\$PROBE\" store \"\$JDIR\" 2>/dev/null | sed -n 's/^JOURNAL_ON_DISK_VERSION=//p' | head -n 1)
     MV_RELEASE=\$(escript \"\$PROBE\" release \"\$REL_ROOT\" 2>/dev/null | sed -n 's/^RELEASE_MACHINE_VERSION=//p' | head -n 1)
-    TOTAL_BYTES=\$(find \"\$TMP\" -type f -printf '%s\\n' | awk '{s+=\$0} END{printf \"%d\", s+0}')
-    MANIFEST=\"\$TMP/preupgrade-manifest.json\"
-    {
-      printf '{\\n'
-      printf '  \"created_at_utc\": \"%s\",\\n' \"\$STAMP\"
-      printf '  \"source_dir\": \"%s\",\\n' \"\$JDIR\"
-      printf '  \"candidate_release\": \"%s\",\\n' \"\$REL_ROOT\"
-      case \"\${MV_STORE:-}\" in \"\"|[!0-9]*) MV_STORE_JSON=null ;; *) MV_STORE_JSON=\$MV_STORE ;; esac
-      case \"\${MV_RELEASE:-}\" in \"\"|[!0-9]*) MV_RELEASE_JSON=null ;; *) MV_RELEASE_JSON=\$MV_RELEASE ;; esac
-      printf '  \"machine_version_on_disk\": %s,\\n' \"\$MV_STORE_JSON\"
-      printf '  \"candidate_machine_version\": %s,\\n' \"\$MV_RELEASE_JSON\"
-      printf '  \"file_count\": %s,\\n' \"\$DST_COUNT\"
-      printf '  \"total_bytes\": %s,\\n' \"\$TOTAL_BYTES\"
-      printf '  \"files\": ['
-      FIRST=1
-      cd \"\$TMP\"
-      find . -type f ! -path './preupgrade-manifest.json' | sort | while IFS= read -r F; do
-        P=\${F#./}
-        SZ=\$(stat -c '%s' \"\$F\")
-        SHA=\$(sha256sum \"\$F\" | cut -d' ' -f1)
-        [ \"\$FIRST\" -eq 1 ] || printf ','
-        FIRST=0
-        printf '\\n    {\"path\":\"%s\",\"size\":%s,\"sha256\":\"%s\"}' \"\$P\" \"\$SZ\" \"\$SHA\"
-      done
-      printf '\\n  ]\\n}\\n'
-    } > \"\$MANIFEST\"
+    case \"\${MV_STORE:-}\" in ''|*[!0-9]*) echo \"journal_backup=machine_version_unknown store=\${MV_STORE:-unknown}\"; exit 7 ;; esac
+    case \"\${MV_RELEASE:-}\" in ''|*[!0-9]*) echo \"journal_backup=machine_version_unknown release=\${MV_RELEASE:-unknown}\"; exit 7 ;; esac
+    WRITE_OUT=\$(escript \"\$MANIFEST_TOOL\" write \"\$TMP\" \"\$JDIR\" \"\$REL_ROOT\" \"\$STAMP\" \"\$MV_STORE\" \"\$MV_RELEASE\" \"\$DST_COUNT\" 2>/dev/null || true)
+    case \"\$WRITE_OUT\" in
+      BACKUP_MANIFEST_WRITE=ok\\ *) : ;;
+      *)
+        rm -rf -- \"\$TMP\"
+        echo \"journal_backup=manifest_failed \${WRITE_OUT:-no_output}\"
+        exit 7
+        ;;
+    esac
+    FILE_COUNT=\$(printf '%s\\n' \"\$WRITE_OUT\" | sed -n 's/.* file_count=\\([0-9]*\\).*/\\1/p' | head -n 1)
+    TOTAL_BYTES=\$(printf '%s\\n' \"\$WRITE_OUT\" | sed -n 's/.* total_bytes=\\([0-9]*\\).*/\\1/p' | head -n 1)
+    case \"\${FILE_COUNT:-}\" in ''|*[!0-9]*) echo 'journal_backup=manifest_failed file_count_unparsed'; exit 7 ;; esac
+    case \"\${TOTAL_BYTES:-}\" in ''|*[!0-9]*) echo 'journal_backup=manifest_failed total_bytes_unparsed'; exit 7 ;; esac
+    if [ \"\$FILE_COUNT\" -ne \"\$DST_COUNT\" ]; then
+      rm -rf -- \"\$TMP\"
+      echo \"journal_backup=count_mismatch src=\$SRC_COUNT dst=\$FILE_COUNT\"
+      exit 6
+    fi
     # 原子落名：恢复点以完整目录出现在 <JDIR>.preupgrade-<ts>。
     mv -T -- \"\$TMP\" \"\$BK\"
-    echo \"journal_backup=\$BK machine_version=\${MV_STORE:-unknown} file_count=\$DST_COUNT total_bytes=\$TOTAL_BYTES manifest=preupgrade-manifest.json\"
+    echo \"journal_backup=\$BK machine_version=\$MV_STORE file_count=\$FILE_COUNT total_bytes=\$TOTAL_BYTES manifest=preupgrade-manifest.json\"
   " 2>/dev/null || true)" || B31_OUT=""
   printf '%s\n' "${B31_OUT:-}" | grep -q '^journal_backup=' \
     || { echo "BACKUP_ERROR: 备份未产出判定行（远端脚本失败），拒绝继续升级：
 ${B31_OUT:-（无输出）}" >&2; return 1; }
-  case "$(printf '%s\n' "$B31_OUT" | sed -n 's/^journal_backup=//p' | cut -d' ' -f1)" in
+  local kind
+  kind="$(printf '%s\n' "$B31_OUT" | sed -n 's/^journal_backup=//p' | head -n 1 | cut -d' ' -f1)"
+  case "$kind" in
     skip)
       log "Journal 数据目录为全新安装（无落盘成员），跳过升级前备份"
       ;;
-    insufficient_disk)
-      fail "Journal 升级前备份磁盘不足（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=insufficient_disk')），候选未启动。
-  处置：清理磁盘（备份需要约目录大小 +10%% 的余量）后以同一候选重试 api --offline。"
+    insufficient_disk|disk_probe_failed)
+      fail "Journal 升级前备份磁盘不足或容量探测失败（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=' | head -1)），候选未启动。
+  处置：清理磁盘（备份需要约目录大小 +10%% + 1MiB 的余量）后以同一候选重试 api --offline。"
       ;;
-    target_exists|copy_failed|count_mismatch)
+    target_exists|copy_failed|count_mismatch|manifest_failed|manifest_tool_missing|machine_version_unknown)
       fail "Journal 升级前备份失败（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=' | head -1)），候选未启动。
-  处置：清理同名残留（<journal_dir>.preupgrade-*）或核查磁盘/权限后以同一候选重试 api --offline。"
+  处置：清理同名残留（<journal_dir>.preupgrade-* / .preupgrade-tmp.*）或核查磁盘/权限/清单工具后以同一候选重试 api --offline。"
       ;;
-    *)
+    /*)
+      JOURNAL_UPGRADE_BACKUP_DIR="$kind"
       ok "Journal 升级前备份完成: $(printf '%s\n' "$B31_OUT" | grep '^journal_backup=')"
       ;;
+    *)
+      fail "Journal 升级前备份输出异常（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=' | head -1)），候选未启动。
+  处置：保留现场，人工核查 Journal 数据目录与备份目录后重试。"
+      ;;
   esac
+  return 0
+}
+
+# =============================================================================
+# 是否需要「升级前整库备份」的判定（P0-03）：
+#   旧行为无条件对既有落盘成员目录做整库 cp -a 备份，导致同版本普通升级/换名
+#   发布也复制整个 Journal 目录，违反产品合同（A/B 类禁止创建整套备份或复制
+#   整个数据目录）。机器版本只升不降 ⇒ 只有 candidate machine version >
+#   on-disk machine version（C 类升级）才需要升级前整库备份；同版本（A/B）跳过，
+#   直接进入身份重签（只改身份元数据）。
+#   输入取自启动守卫（boot_guard_run）的判定行：
+#     JOURNAL_STORE=NEW|BOUND ... 与 journal_machine_version=release=<r> on_disk=<d>
+#   不可判定（判定行缺失 / unknown / none 且已有成员 / release<on_disk）⇒ 返回非零：
+#   调用方必须在停旧节点之前 fail-closed（正常路径已由启动守卫先拒绝）。
+# =============================================================================
+JOURNAL_BACKUP_NEEDED=0
+JOURNAL_BACKUP_REASON=""
+journal_upgrade_backup_decision() {
+  local store mv release on_disk
+  JOURNAL_BACKUP_NEEDED=0
+  JOURNAL_BACKUP_REASON=""
+  store="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^JOURNAL_STORE=//p' | head -n 1)"
+  if [ -z "$store" ]; then
+    echo "journal_upgrade_backup=undecidable reason=missing_journal_store_verdict"
+    return 1
+  fi
+  case "$store" in
+    NEW*)
+      JOURNAL_BACKUP_NEEDED=0
+      JOURNAL_BACKUP_REASON=fresh_store
+      echo "journal_upgrade_backup=skip reason=fresh_store"
+      echo "journal_backup=skip reason=fresh_store"
+      return 0
+      ;;
+  esac
+  mv="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" \
+    | sed -n 's/^journal_machine_version=release=\([^ ]*\) on_disk=\([^ ]*\)$/\1 \2/p' | head -n 1)"
+  if [ -z "$mv" ]; then
+    echo "journal_upgrade_backup=undecidable reason=missing_machine_version_verdict"
+    return 1
+  fi
+  release="${mv%% *}"
+  on_disk="${mv#* }"
+  case "$release" in
+    ''|*[!0-9]*)
+      echo "journal_upgrade_backup=undecidable reason=release_machine_version_unknown release=$release on_disk=$on_disk"
+      return 1
+      ;;
+  esac
+  case "$on_disk" in
+    ''|*[!0-9]*)
+      echo "journal_upgrade_backup=undecidable reason=on_disk_machine_version_unknown release=$release on_disk=$on_disk"
+      return 1
+      ;;
+  esac
+  if [ "$release" -gt "$on_disk" ]; then
+    JOURNAL_BACKUP_NEEDED=1
+    JOURNAL_BACKUP_REASON=machine_version_upgrade
+    echo "journal_upgrade_backup=needed reason=machine_version_upgrade release=$release on_disk=$on_disk"
+  elif [ "$release" -eq "$on_disk" ]; then
+    JOURNAL_BACKUP_NEEDED=0
+    JOURNAL_BACKUP_REASON=same_version
+    echo "journal_upgrade_backup=skip reason=same_version release=$release on_disk=$on_disk"
+    echo "journal_backup=skip reason=same_version"
+  else
+    echo "journal_upgrade_backup=undecidable reason=on_disk_machine_version_ahead release=$release on_disk=$on_disk"
+    return 1
+  fi
+  return 0
+}
+
+# =============================================================================
+# S6：升级后基线（post-upgrade baseline）与写入守卫
+#   升级前备份是升级前的快照；v60 候选升级成功后如已接受新业务写入（WAL/segment
+#   前进、文件变化/新增等），恢复升级前备份会静默丢失这些写入。离线 C 类升级在
+#   候选健康就绪、切流之前记录升级后基线（sidecar 文件，位于 Journal 目录与备份目录
+#   之外，不修改 Journal 数据目录本身）：
+#     <journal_dir>.postupgrade-baseline-<stamp>.json
+#   与备份 <journal_dir>.preupgrade-<stamp> 通过同一时间戳关联；baseline 内容为
+#   Journal 数据目录的文件级指纹（文件集合 + size + sha256，由
+#   journal_backup_manifest.escript fingerprint 生成），可检出任何业务写入/文件变化。
+#   rollback 恢复备份前用 verify-baseline 校验当前 store 与基线一致（无升级后写入）
+#   才允许自动恢复；基线缺失/损坏/不可判定或指纹变化一律默认拒绝（fail-closed），
+#   不停止当前槽、不换入、不产生 .postupgrade-*。
+# =============================================================================
+JOURNAL_UPGRADE_BACKUP_DIR=""
+
+journal_baseline_path_for_backup() {
+  local jdir=$1 bk=$2 stamp
+  case "$bk" in
+    "$jdir".preupgrade-*)
+      stamp="${bk#"$jdir".preupgrade-}"
+      case "$stamp" in
+        ''|*/*|*..*) return 1 ;;
+      esac
+      printf '%s\n' "${jdir}.postupgrade-baseline-${stamp}.json"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+record_journal_postupgrade_baseline() {
+  local JDIR BK BASELINE STAMP OUT RA_EBIN
+  [ "$JOURNAL_BACKUP_NEEDED" -eq 1 ] || { log "Journal 升级后基线跳过（无升级前备份：A/B 同版本或全新 store）"; return 0; }
+  JDIR="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  [ -n "$JDIR" ] || { echo "BASELINE_ERROR: 无法确定 Journal 数据目录" >&2; return 1; }
+  BK="${JOURNAL_UPGRADE_BACKUP_DIR:-}"
+  [ -n "$BK" ] || { echo "BASELINE_ERROR: 未记录升级前备份路径，无法写升级后基线" >&2; return 1; }
+  BASELINE="$(journal_baseline_path_for_backup "$JDIR" "$BK")" \
+    || { echo "BASELINE_ERROR: 备份目录名不符合 <journal_dir>.preupgrade-<stamp>：$BK" >&2; return 1; }
+  STAMP="${BK#"$JDIR".preupgrade-}"
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'" \
+    || { echo "BASELINE_ERROR: 指纹工具缺失（远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript）" >&2; return 1; }
+  RA_EBIN="$(ssh_capture "ls -d '$RELEASE_DIR'/lib/ra-*/ebin 2>/dev/null | sort -V | tail -1" || true)"
+  log "记录 Journal 升级后基线: $BASELINE ..."
+  OUT="$(ssh_capture "
+    set -eu
+    : imboy-journal-postupgrade-baseline
+    JDIR='$JDIR'
+    BASELINE='$BASELINE'
+    BK='$BK'
+    STAMP='$STAMP'
+    RA_EBIN='$RA_EBIN'
+    TOOL='$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'
+    [ -d \"\$BK\" ] || { echo 'POSTUPGRADE_BASELINE_WRITE=FAIL reason=backup_missing'; exit 1; }
+    [ -f \"\$TOOL\" ] || { echo 'POSTUPGRADE_BASELINE_WRITE=FAIL reason=tool_missing'; exit 1; }
+    OUT=\$(escript \"\$TOOL\" fingerprint \"\$JDIR\" \"\$BASELINE\" \"\$BK\" \"\$STAMP\" \"\$RA_EBIN\" 2>/dev/null || true)
+    printf '%s\\n' \"\$OUT\"
+    case \"\$OUT\" in
+      POSTUPGRADE_BASELINE_WRITE=ok\\ *) exit 0 ;;
+      *) exit 1 ;;
+    esac
+  " 2>/dev/null || true)" || OUT=""
+  printf '%s\n' "${OUT:-}" | grep -q '^POSTUPGRADE_BASELINE_WRITE=ok ' \
+    || { echo "BASELINE_ERROR: 升级后基线写入失败（${OUT:-无输出}），拒绝切流" >&2; return 1; }
+  ok "Journal 升级后基线已记录: $(printf '%s\n' "$OUT" | grep '^POSTUPGRADE_BASELINE_WRITE=ok ' | head -n 1)"
   return 0
 }
 
@@ -956,7 +1135,8 @@ stopped_release_resumable() {
   verdict="$(ssh_capture "
     : imboy-recovery-point-guard
     command -v escript >/dev/null 2>&1 || exit 9
-    escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' --node-name '$name' '$rel_vsn/sys.config' 2>&1 \
+    escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' --node-name '$name' \
+      --release-lib-dir '$dir/lib' '$rel_vsn/sys.config' 2>&1 \
       | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true
   " 2>/dev/null || true)"
   if printf '%s\n' "$verdict" | grep -q '^BOOT_CONFIG='; then
@@ -1355,6 +1535,34 @@ EOF
   数据目录，不要手工改动落盘文件。
 EOF
       ;;
+    journal_machine_version_release_unknown|journal_machine_version_release_invalid)
+      cat <<EOF
+  原因：候选 release 的 Journal 机器版本无法确定（$reason：机器版本 beam 缺失/加载失败/版本非整数）。
+  处置：按发布流程重建/重装候选 release，确认 lib/imboy_journal-*/ebin/imboy_journal_wal_machine.beam
+  存在且 version() 返回整数；禁止用 --release-machine-version 伪报版本绕过守卫。
+EOF
+      ;;
+    journal_machine_version_override_mismatch|journal_machine_version_override_unverified)
+      cat <<EOF
+  原因：--release-machine-version 声明值与实际加载到的候选 release beam 版本不一致或无法核对（$reason）。
+  处置：移除错误的版本覆盖输入，使用候选 release 自带 beam 的真实版本；禁止通过降级/伪报版本号绕过守卫。
+EOF
+      ;;
+    journal_machine_version_on_disk_unknown|journal_machine_version_on_disk_none|journal_storage_format_*)
+      cat <<EOF
+  原因：Journal 落盘机器版本/持久化格式无法确定（$reason）——已有落盘成员但读不出机器版本、
+  无任何版本信号，或 .imboy_journal_storage_format 标记缺失/非法/不可读；无法证明与候选兼容。
+  处置：保留现场，不要删除或改名数据目录；按部署手册「Journal 数据目录与节点名 / 机器版本只升不降」
+  核查数据目录可读性与格式标记后，按 Journal 运维流程处置。
+EOF
+      ;;
+    journal_machine_version_ahead_of_release)
+      cat <<EOF
+  原因：落盘 Journal 有效机器版本高于候选 release 机器版本（$reason），低版本 release 打开高版本存储
+  会状态冻结。升级必须使用机器版本 >= 落盘的候选 release；回滚必须走升级前备份恢复
+  （rollback 会校验 <journal_dir>.preupgrade-* 清单并还原），禁止删除/改名数据目录绕过。
+EOF
+      ;;
     journal_member_*|journal_store_*|journal_identity_*|journal_node_name_invalid)
       cat <<EOF
   原因：Journal 数据目录的落盘成员身份无法核对（$reason），库同样会拒启。
@@ -1373,6 +1581,7 @@ journal_store_gate() {
     REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
     command -v escript >/dev/null 2>&1 || { echo GUARD_NO_ESCRIPT; exit 1; }
     escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' --node-name '${NODE_NAME}@${NODE_HOST}' \
+      --release-lib-dir '$RELEASE_DIR/lib' \
       \"\$REL_VSN_DIR/sys.config\" 2>&1 | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|JOURNAL_STORE=|journal_machine_version=)' || true
   ")" || return 1
   [ -n "$JOURNAL_STORE_OUT" ] || return 1
@@ -1452,7 +1661,7 @@ release_health_contract() {
 # 可能已重签为候选名，按身份走的启动守卫会先报节点差异，机器版本判定必须先行。
 # =============================================================================
 b31_rollback_restore() {
-  local RB_DIR MV_REL MV_STORE JDIR BK
+  local RB_DIR MV_REL MV_STORE JDIR BK VERIFY_OUT BASELINE BASELINE_CHECK BASELINE_POST BASELINE_REASON RA_EBIN
   RB_DIR="$(find_stopped_release_for_port "$RB_PORT" 2>/dev/null || true)"
   [ -n "$RB_DIR" ] || { echo "B31_ROLLBACK: 目标槽端口无已停 release 目录，无法做 Journal 降版恢复" >&2; return 1; }
   safe_release_dir "$RB_DIR" || { echo "B31_ROLLBACK: 目标 release 目录不符合安全模板: $RB_DIR" >&2; return 1; }
@@ -1465,15 +1674,23 @@ b31_rollback_restore() {
   MV_STORE="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_machine_version.escript' store '$JDIR' 2>/dev/null | sed -n 's/^JOURNAL_ON_DISK_VERSION=//p' | head -n 1" || true)"
   log "B31 降版判定: 目标 release 机器版本=${MV_REL:-unknown} 落盘有效版本=${MV_STORE:-unknown}（$JDIR）"
   case "${MV_STORE:-unknown}" in
-    [0-9]*) : ;;
-    *) echo "B31_ROLLBACK: 落盘有效版本不可判定（${MV_STORE:-unknown}，无升级条目/快照信号），不执行备份恢复" >&2; return 1 ;;
+    ''|*[!0-9]*)
+      echo "B31_ROLLBACK: 落盘有效版本不可判定（${MV_STORE:-unknown}，无升级条目/快照信号或读取失败），拒绝降版恢复；禁止猜测" >&2
+      return 1 ;;
   esac
   case "${MV_REL:-unknown}" in
-    [0-9]*) : ;;
-    *) echo "B31_ROLLBACK: 目标 release 机器版本不可判定（${MV_REL:-unknown}，beam 缺失或加载失败），不执行备份恢复" >&2; return 1 ;;
+    ''|*[!0-9]*)
+      echo "B31_ROLLBACK: 目标 release 机器版本不可判定（${MV_REL:-unknown}，beam 缺失/加载失败/版本非整数），拒绝降版恢复；禁止猜测" >&2
+      return 1 ;;
   esac
-  [ "$MV_STORE" -gt "$MV_REL" ] \
-    || { echo "B31_ROLLBACK: 落盘版本 $MV_STORE 不高于目标 release $MV_REL，无需降版恢复" >&2; return 1; }
+  if [ "$MV_STORE" -eq "$MV_REL" ]; then
+    echo "B31_ROLLBACK: 目标 release 机器版本 $MV_REL 等于落盘版本 $MV_STORE：同版本回滚不执行降版备份恢复（走反向重签/既有蓝绿）" >&2
+    return 1
+  fi
+  if [ "$MV_STORE" -lt "$MV_REL" ]; then
+    echo "B31_ROLLBACK: 目标 release 机器版本 $MV_REL 高于落盘版本 $MV_STORE：无需降版恢复" >&2
+    return 1
+  fi
   # 最新升级前备份：<JDIR>.preupgrade-<ts>（清单 preupgrade-manifest.json 在目录内）。
   BK="$(ssh_capture "ls -dt '${JDIR}'.preupgrade-* 2>/dev/null | grep -v 'preupgrade-tmp\.' | head -n 1" || true)"
   BK="${BK%$'\r'}"
@@ -1482,6 +1699,60 @@ b31_rollback_restore() {
   v58/v59 无法读取 v60 生效后的快照与升级条目，直接拉起旧 release 必然状态冻结（写入只进日志、调用超时）。
   恢复必须使用升级前一致性备份（<journal_dir>.preupgrade-*，本次升级链未生成；禁止以删目录/换目录绕过——
   其中有未归档 WAL 与群接管归属）。数据丢失风险须人工评估后按 Journal 运维流程处置。"
+  # S2：恢复前校验备份清单（fail-closed）——在任何停槽/换入之前执行，校验失败不中断现网。
+  ssh_exec "test -d '$BK' && test ! -L '$BK'" \
+    || fail "B-31 回滚被拒：升级前备份目录不存在、不可读或为符号链接（$BK），拒绝恢复。
+  处置：保留现场，人工核查 <journal_dir>.preupgrade-* 目录与权限；禁止恢复未校验目录。"
+  # S6：升级后写入守卫（停止当前槽/换入之前）。仅当升级后基线存在且当前 store 与
+  # 基线逐文件一致（无新业务写入/存储未前进）才允许自动恢复升级前备份；基线缺失/
+  # 损坏/不可判定或指纹变化一律默认拒绝（fail-closed），不停止当前槽、不换入、
+  # 不产生 .postupgrade-*。
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'" \
+    || fail "B-31 回滚被拒：journal_postupgrade_baseline_unverified——升级后基线/清单校验工具缺失（远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript），拒绝自动恢复。
+  恢复升级前备份可能静默丢失升级后已接受的写入；处置：保留现场，先备份/导出当前高版本 store，
+  按 Journal 运维流程人工处置。"
+  BASELINE="$(journal_baseline_path_for_backup "$JDIR" "$BK")" \
+    || fail "B-31 回滚被拒：journal_postupgrade_baseline_missing——备份目录名无法关联升级后基线（$BK）；无法证明升级后无业务写入，拒绝自动恢复。
+  恢复升级前备份可能静默丢失升级后已接受的写入；处置：保留现场，先备份/导出当前高版本 store，
+  按 Journal 运维流程人工处置。"
+  RA_EBIN="$(ssh_capture "ls -d '$RB_DIR'/lib/ra-*/ebin 2>/dev/null | sort -V | tail -1" || true)"
+  BASELINE_CHECK="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript' verify-baseline '$JDIR' '$BASELINE' '$RA_EBIN' 2>&1" || true)"
+  case "$BASELINE_CHECK" in
+    POSTUPGRADE_BASELINE=UNCHANGED*)
+      ok "B-31 升级后基线一致（无新增业务写入）: $(printf '%s\n' "$BASELINE_CHECK" | grep '^POSTUPGRADE_BASELINE=UNCHANGED ' | head -n 1)"
+      ;;
+    POSTUPGRADE_BASELINE=CHANGED*)
+      fail "B-31 回滚被拒：journal_postupgrade_writes_present——升级后 Journal 存储已前进/存在新的业务写入（$(printf '%s\n' "$BASELINE_CHECK" | grep '^POSTUPGRADE_BASELINE=CHANGED ' | head -n 1)）。
+  恢复升级前备份会静默丢失升级后已接受的写入（msg/event/payload），默认拒绝自动恢复。
+  恢复路径：保留现场与当前高版本 store；先为当前 v60 存储做一致性备份/导出，若确需回退必须由运维
+  显式确认数据丢失或使用兼容当前 v60 存储格式的恢复/导出包，按 Journal 运维流程人工处置；
+  不自动删除任何数据/备份。"
+      ;;
+    POSTUPGRADE_BASELINE=INVALID*)
+      if printf '%s\n' "$BASELINE_CHECK" | grep -q 'reason=baseline_missing'; then
+        BASELINE_REASON=journal_postupgrade_baseline_missing
+      else
+        BASELINE_REASON=journal_postupgrade_baseline_invalid
+      fi
+      fail "B-31 回滚被拒：$BASELINE_REASON——升级后基线缺失/损坏/不可判定（$(printf '%s\n' "$BASELINE_CHECK" | grep '^POSTUPGRADE_BASELINE=INVALID ' | head -n 1)）。
+  无法证明升级后未接受新业务写入；恢复升级前备份可能静默丢失升级后写入（msg/event/payload），默认拒绝自动恢复。
+  恢复路径：保留现场与当前高版本 store；先为当前 v60 存储做一致性备份/导出，若确需回退必须由运维
+  显式确认数据丢失或使用兼容当前 v60 存储格式的恢复/导出包，按 Journal 运维流程人工处置；
+  不自动删除任何数据/备份。"
+      ;;
+    *)
+      fail "B-31 回滚被拒：journal_postupgrade_baseline_unverified——升级后基线校验未产出判定行（${BASELINE_CHECK:-无输出}）。
+  无法证明升级后未接受新业务写入，默认拒绝自动恢复；处置：保留现场，先备份/导出当前高版本 store，
+  按 Journal 运维流程人工处置。"
+      ;;
+  esac
+  VERIFY_OUT="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript' verify '$BK' '$JDIR' 2>&1" || true)"
+  printf '%s\n' "${VERIFY_OUT:-}" | grep -q '^BACKUP_MANIFEST=OK ' \
+    || fail "B-31 回滚被拒：升级前备份清单校验未通过（${VERIFY_OUT:-无输出}），拒绝恢复。
+  判定：备份目录 $BK 须含可解析且完整的 preupgrade-manifest.json（file_count/total_bytes 与 entries
+  一致，且逐文件 size/sha256 与备份目录实际内容一致）；缺失/损坏/内容变更一律拒绝（fail-closed）。
+  处置：保留现场，人工核查备份目录与磁盘；不要手工修改清单或恢复未通过校验的目录。"
+  ok "B-31 备份清单校验通过: $(printf '%s\n' "${VERIFY_OUT:-}" | grep '^BACKUP_MANIFEST=OK ' | head -n 1)"
   log "B31 降版恢复: 停当前槽节点 → 还原备份 $BK → 拉起 $RB_DIR"
   # 当前槽（候选）必须先停：Journal 目录被其占用且它是 writer；恢复点守卫与 TSID
   # 身份沿用恢复链同一判定，任何一步不过即拒绝，绝不半恢复。
@@ -1509,6 +1780,21 @@ b31_rollback_restore() {
       " || { echo "B31_ROLLBACK: 当前槽端口 $CUR_PORT 的进程未能在 20s 内停止，拒绝半恢复状态" >&2; return 1; }
     fi
   fi
+  # S6 二次校验（关闭「预校验→停槽」之间的 TOCTOU 窗口）：当前槽已停止、store 静止后
+  # 再核对一次基线；若期间仍有新业务写入落地则拒绝换入（当前高版本 store 保留，不恢复）。
+  BASELINE_POST="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript' verify-baseline '$JDIR' '$BASELINE' '$RA_EBIN' 2>&1" || true)"
+  case "$BASELINE_POST" in
+    POSTUPGRADE_BASELINE=UNCHANGED*)
+      log "B31 停当前槽后基线复核一致：升级后无新业务写入"
+      ;;
+    POSTUPGRADE_BASELINE=CHANGED*)
+      fail "B-31 回滚被拒：journal_postupgrade_writes_present——停止当前槽后发现升级后 Journal 存储再次前进/存在新业务写入（$(printf '%s\n' "$BASELINE_POST" | grep '^POSTUPGRADE_BASELINE=CHANGED ' | head -n 1)）。
+  已拒绝换入升级前备份（未执行恢复、未产生 .postupgrade-*）；当前 store 保留，请人工核查后按 Journal 运维流程处置。"
+      ;;
+    *)
+      fail "B-31 回滚被拒：journal_postupgrade_baseline_unverified——停止当前槽后升级后基线复核失败（${BASELINE_POST:-无输出}）；拒绝换入，当前 store 保留待人工处置。"
+      ;;
+  esac
   # 顺序说明：恢复点守卫必须在备份换入之后跑——换名升级后的落盘身份是候选名，
   # 目标 release（旧名）在换入前过不了身份门；备份还原正是把身份一并回退的操作。
   # 原子换入：v60 现场改名保留（.postupgrade-<ts>，供人工核查），备份顶替数据目录。
@@ -1519,6 +1805,9 @@ b31_rollback_restore() {
     [ -e \"\$POST\" ] && { echo journal_restore=target_exists; exit 4; }
     mv -T -- '${JDIR}' \"\$POST\"
     mv -T -- '$BK' '${JDIR}'
+    # 备份清单只属于 .preupgrade-* 目录；还原后不得留在现网数据目录内（否则下次备份
+    # 扫描会把 preupgrade-manifest.json 当 store 成员/排除导致 count_mismatch）。
+    rm -f -- '${JDIR}/preupgrade-manifest.json'
     echo \"journal_restore=ok backup='$BK' kept=\$POST\"
   " 2>/dev/null || true)"
   printf '%s\n' "${RESTORE_OUT:-}" | grep -q '^journal_restore=ok' \
@@ -1873,8 +2162,19 @@ if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
     || fail "目标槽端口不可用或 Nginx 配置无效"
   if [ "$LOCAL_MODE" -eq 1 ]; then
     LOCAL_SNAPSHOT=$(mktemp -d)
-    git -C "$LOCAL_SRC_DIR" archive "$SOURCE_HEAD" | tar -xf - -C "$LOCAL_SNAPSHOT" \
-      || fail "无法导出本次升级的 Git 候选"
+    if [ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" = "1" ]; then
+      # A3 S5 opt-in (no-commit candidate window): export the current local working
+      # tree instead of git archive HEAD, so an explicitly allowed dirty candidate
+      # (A1 V5.2 patch was merged uncommitted per controller instruction) is synced.
+      rsync -a --exclude='.git' --exclude='deps' --exclude='_build' --exclude='_rel' \
+        --exclude='/ebin/' --exclude='.erlang.mk' --exclude='log/' \
+        "$LOCAL_SRC_DIR/" "$LOCAL_SNAPSHOT/" \
+        || fail "无法导出本次升级的工作树候选"
+      log "OFFLINE_LOCAL_SOURCE=worktree (IMBOY_DEPLOY_OFFLINE_WORKTREE=1; source_head=$SOURCE_HEAD + worktree)"
+    else
+      git -C "$LOCAL_SRC_DIR" archive "$SOURCE_HEAD" | tar -xf - -C "$LOCAL_SNAPSHOT" \
+        || fail "无法导出本次升级的 Git 候选"
+    fi
     LOCAL_SRC_DIR=$LOCAL_SNAPSHOT
   fi
 fi
@@ -2117,6 +2417,7 @@ boot_guard_run() {
     trap 'rm -f \"\$JTMP\"' EXIT
     JOUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
       --journal-data-dir '$JOURNAL_DATA_DIR' --node-name '${NODE_NAME}@${NODE_HOST}' \
+      --release-lib-dir '$RELEASE_DIR/lib' \
       $REKEY_FLAG --write \"\$JTMP\" \"\$REL_SYS\" 2>&1 \
       | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true)
     if [ -z \"\$JOUT\" ]; then echo GUARD_APPLY_NO_VERDICT; exit 1; fi
@@ -2134,7 +2435,8 @@ boot_guard_run() {
     fi
   fi
   GUARD_OUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
-    --node-name '${NODE_NAME}@${NODE_HOST}' $REKEY_FLAG \"\$REL_SYS\" 2>&1 \
+    --node-name '${NODE_NAME}@${NODE_HOST}' --release-lib-dir '$RELEASE_DIR/lib' \
+    $REKEY_FLAG \"\$REL_SYS\" 2>&1 \
     | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true)
   JOURNAL_DIR=\$(printf '%s\n' \"\$GUARD_OUT\" | sed -n 's/^journal_data_dir=//p')
   if ! printf '%s\n' \"\$GUARD_OUT\" | grep -q '^BOOT_CONFIG=PASS' || [ -z \"\$JOURNAL_DIR\" ]; then
@@ -2150,7 +2452,7 @@ boot_guard_run() {
   install -d -m 0700 -- \"\$JOURNAL_DIR\" 2>&1 || { echo \"journal_data_dir_create_failed \$JOURNAL_DIR\"; exit 1; }
   test -w \"\$JOURNAL_DIR\" || { echo \"journal_data_dir_unwritable \$JOURNAL_DIR\"; exit 1; }
   printf 'journal_data_dir=%s\n' \"\$JOURNAL_DIR\"
-  printf '%s\n' \"\$GUARD_OUT\" | grep -E '^JOURNAL_STORE=' || true
+  printf '%s\n' \"\$GUARD_OUT\" | grep -E '^(JOURNAL_STORE=|journal_machine_version=)' || true
   "
 }
 BOOT_GUARD_OK=0
@@ -2218,17 +2520,35 @@ ssh_exec "rm -rf -- '$BUILD_OUTPUT_DIR'" || log "警告：本次构建目录清�
 phase "迁移预检与新节点启动"
 if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
   START_AUTO_MIGRATE=false
+  # P0-03：停旧节点之前判定是否需要升级前整库备份。仅 C 类升级
+  # （candidate MV > on-disk MV）需要；A/B 同版本换名/普通升级跳过整库备份。
+  # 不可判定（unknown/none 且已有成员）必须在停旧节点前拒绝（正常已由启动守卫拒绝）。
+  if ! journal_upgrade_backup_decision; then
+    fail "无法在停旧节点之前判定是否需要 Journal 升级前备份（journal_upgrade_backup=undecidable）：
+$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | grep -E '^(BOOT_CONFIG=|JOURNAL_STORE=|journal_machine_version=)' || true)
+  处置：按启动守卫判定行核对 release/on_disk 机器版本；unknown/none 且已有落盘成员一律拒绝，
+  禁止停旧节点或绕过守卫。修复 release/数据目录可读性后以同一候选重试 api --offline。"
+  fi
   offline_upgrade_db probe || fail "候选数据库预检未通过"
   if [ "$OLD_NODE_STOPPED" -eq 0 ]; then UPGRADE_STOPPED_ACTIVE=1; fi
   stop_old_node
-  # B-31 ①：旧节点已停、候选未启动——此刻目录静止，先做一致性备份（先于重签：
-  # 恢复点同时保住升级前的落盘身份与机器版本状态）。磁盘不足或备份失败即中止，
-  # 候选不启动；此时维护标记尚未写入，fail() 自动恢复链可拉回旧节点。
-  backup_journal_before_upgrade || fail "Journal 升级前一致性备份失败，候选未启动；数据目录未做任何变更。按上方提示处置后以同一候选重试 api --offline"
+  run_deploy_hook IMBOY_DEPLOY_POST_STOP_HOOK post_stop
+  # B-31 ①：仅 C 类升级（candidate machine version > on-disk）做升级前一致性备份；
+  # 同版本（A/B）跳过整库备份（不 cp -a 整个 Journal 目录、不产生 .preupgrade-*），
+  # 直接进入身份重签（只改身份元数据）。备份先于重签：恢复点同时保住升级前身份与
+  # 机器版本状态。磁盘不足或备份失败即中止，候选不启动；维护标记尚未写入时 fail()
+  # 自动恢复链可拉回旧节点。
+  if [ "$JOURNAL_BACKUP_NEEDED" -eq 1 ]; then
+    backup_journal_before_upgrade || fail "Journal 升级前一致性备份失败，候选未启动；数据目录未做任何变更。按上方提示处置后以同一候选重试 api --offline"
+  else
+    log "Journal 升级前整库备份跳过（$JOURNAL_BACKUP_REASON）；同版本发布不复制整库数据目录，仅做身份重签"
+  fi
+  run_deploy_hook IMBOY_DEPLOY_PRE_REKEY_HOOK pre_rekey
   # T3 动态节点名合同：Journal 落盘成员与候选节点名不一致时，在离线窗口内对
   # 数据目录做原地身份重签（等长名、事务化、可 resume）。失败即中止发布，
   # 不允许以旧身份或半完成状态启动候选。
   rekey_journal_identity || fail "Journal 原地重签失败，未启动新节点；数据目录保留原状，可按上方提示 resume 后重试"
+  run_deploy_hook IMBOY_DEPLOY_POST_REKEY_HOOK post_rekey
   # 重签后、启动前的严格复核：目标完整名 + 不带 --rekey-pending——落盘成员必须是候选名
   # 本身，且任何未完成重签事务都会在此拒绝（凡未完成事务，启动路径必须拒绝）。
   STRICT_OUT="$(ssh_capture "
@@ -2237,12 +2557,13 @@ if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
     REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
     command -v escript >/dev/null 2>&1 || exit 1
     escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
-      --node-name '${NODE_NAME}@${NODE_HOST}' \"\$REL_VSN_DIR/sys.config\" 2>&1 \
+      --node-name '${NODE_NAME}@${NODE_HOST}' --release-lib-dir '$RELEASE_DIR/lib' \
+      \"\$REL_VSN_DIR/sys.config\" 2>&1 \
       | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true
   ")" || STRICT_OUT=""
   printf '%s\n' "${STRICT_OUT:-}" | grep -q '^BOOT_CONFIG=PASS' \
     || fail "重签后严格校验未通过（目标 ${NODE_NAME}@${NODE_HOST}），候选未启动：
-${STRICT_OUT:-（守卫未产出判定行）}
+${STRICT_OUT:-（守卫未产出判定行）}$(journal_store_hint "${STRICT_OUT:-}")$UPGRADE_HINT
   落盘成员不是候选名本身或存在未完成重签事务时都会在此拒绝；处置见部署手册「重签中断」。"
   ok "重签后严格校验通过（候选 ${NODE_NAME}@${NODE_HOST}）: $(printf '%s\n' "${STRICT_OUT:-}" | sed -n 's/^JOURNAL_STORE=//p')"
   offline_upgrade_db migrate || fail "离线迁移失败，未启动新节点"
@@ -2272,15 +2593,25 @@ start_candidate "$APP_PORT" "$TSID_NODE_ENV"
 # 直接写出来能省掉一轮排查。
 wait_for_health "$APP_PORT" "$VSN" || {
   dump_new_node_boot_logs
-  fail "新节点 40s 内未就绪或版本不符 / Node not ready or version mismatch within 40s (port=$APP_PORT, expect=$VSN)。
+  fail "新节点 ${HEALTH_TIMEOUT_SECS}s 内未就绪或版本不符 / Node not ready or version mismatch within ${HEALTH_TIMEOUT_SECS}s (port=$APP_PORT, expect=$VSN)。
   常见原因：新版本启动即崩（见上方日志摘录，如 strict 校验缺配置拒启）；
   或目标色端口上有上一次部署的残留进程（排查：ssh -p $SERVER_PORT $SERVER_HOST \"ss -tlnp 'sport = :$APP_PORT'\" 并确认进程的 -root 目录）。
   完整日志：$RELEASE_DIR/log/"
 }
 ok "新节点已就绪且版本匹配 (port=$APP_PORT, vsn=$VSN) / New node ready, version verified"
+run_deploy_hook IMBOY_DEPLOY_POST_HEALTH_HOOK post_health
 if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
   [ "$(find_running_release_for_port "$APP_PORT")" = "$RELEASE_DIR" ] \
     || fail "候选端口监听进程与安装包不匹配"
+fi
+# S6：离线 C 类升级在候选已就绪、切流之前记录升级后基线（文件指纹 sidecar）。
+# 之后任何业务写入都会使 rollback 的 verify-baseline 失败并拒绝自动恢复，避免
+# 恢复升级前备份静默丢失升级后已接受的写入。
+if [ "$OFFLINE_UPGRADE" -eq 1 ] && [ "$JOURNAL_BACKUP_NEEDED" -eq 1 ]; then
+  record_journal_postupgrade_baseline \
+    || fail "记录 Journal 升级后基线失败，拒绝切流；候选已就绪但未切流，维护状态保留。
+  处置：核查远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript 与 Journal 数据目录
+  可读性后，以同一候选重试 api --offline 续跑；禁止删除备份或数据目录绕过。"
 fi
 
 if [ "$BOUNDARY_SCHEMA_REQUIRED" -eq 1 ] && [ -n "$OLD_PORT" ]; then

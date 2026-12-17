@@ -421,26 +421,109 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
 - 回滚目标同理：含 Journal 的旧 release 只有带着同一个节点名才起得来。
 - **机器版本只升不降**：候选打开 Journal 并生效更高机器版本之后（当前 pin 为 v60；确认口径是
   `ra:member_overview/2` 的 `effective_machine_version`），v58/v59 的旧 release 读不懂 v60 快照，
-  遇到升级条目后状态冻结（写入只进日志、调用超时）。部署链对该场景做了最小机制化
-  （B-31，2026-12-16）：
-  - **升级前一致性备份**：离线升级（`api --offline`）在「旧节点已停、候选未启动」窗口内
-    （停旧节点之后、身份重签之前）对 Journal 数据目录做整目录 + 清单备份：
-    `<journal_dir>.preupgrade-<UTC 时间戳>/`，内含 `preupgrade-manifest.json`（落盘机器版本、
-    文件数、总字节数与逐文件 sha256）。磁盘不足（需要约目录大小 +10% 余量）或复制/核验失败时
-    候选不启动，保留维护状态并给出明确信息；全新安装（无落盘成员）跳过。
-  - **启动守卫**：`validate_boot_config.escript`（同层新增只读探针
+  遇到升级条目后状态冻结（写入只进日志、调用超时）。部署链对该场景做了机制化（B-31，2026-12-16；
+  V5.2 2026-12-17 收口为 fail-closed + 同版本零整库备份）：
+  - **四类发布路径**：
+    | 路径 | 机器版本 | 升级前整库备份 | 行为 |
+    |---|---|---|---|
+    | A 同版本换名 | candidate = on-disk | **禁止**（跳过，不 `cp -a` 整库、不产生 `.preupgrade-*`） | 停旧节点 → 原地重签身份元数据 → 严格复核 → 启动 |
+    | B 同版本普通升级 | candidate = on-disk | **禁止**（同上） | 停旧节点 → 同名校验/启动 |
+    | C 升级（旧→新） | candidate > on-disk | 需要：先整目录 + manifest 备份，再重签/迁移 | 停旧节点 → 备份 → 重签 → 严格复核 → 迁移 → 启动 |
+    | D 降版/未知 | candidate < on-disk 或未知 | 不进入（停旧节点前拒绝） | `journal_machine_version_ahead_of_release` / `_release_unknown` 等 fail-closed |
+  - **升级前一致性备份（仅 C 类）**：离线升级（`api --offline`）在停旧节点之前依据启动守卫判定行
+    `journal_machine_version=release=<r> on_disk=<d>` 决定是否需要备份，并输出
+    `journal_upgrade_backup=needed|skip reason=...`；同版本（A/B）同时输出
+    `journal_backup=skip reason=same_version`，不创建备份目录。需要备份时在「旧节点已停、候选未启动」
+    窗口内（停旧节点之后、身份重签之前）对 Journal 数据目录做整目录 + 清单备份：
+    `<journal_dir>.preupgrade-<UTC 时间戳>/`，内含 `preupgrade-manifest.json`（`manifest_version`、
+    `status: complete`、`completed: true`、落盘/候选机器版本、文件数、总字节数与逐文件 size/sha256；
+    清单由 `scripts/release/journal_backup_manifest.escript` 生成，不依赖 `find -printf`，Erlang
+    整数累加 >4GiB 不溢出）。磁盘不足（需要约目录大小 +10% + 1MiB 余量）或复制/核验/清单生成
+    失败时候选不启动、清理临时目录并保留维护状态与旧节点自动恢复语义；全新安装（无落盘成员）
+    跳过（`journal_backup=skip reason=fresh_store`）。
+  - **启动守卫（fail-closed）**：`validate_boot_config.escript`（同层只读探针
     `scripts/release/journal_machine_version.escript`）在启动前比对「落盘有效机器版本」与
-    「候选 release 机器版本」（同一口径：rash/segment 里的升级条目与 RASN 快照 meta 的
+    「候选 release 机器版本」（同一口径：成员目录/`ra/wal` 的升级条目与 RASN 快照 meta 的
     `machine_version` 取最大；ra 3.3 的 `{noop, #{ts => T}, MacVer}` 与旧式
-    `{machine_version,Old,New}` 均识别）。落盘可证明更高而候选更低时以
-    `BOOT_CONFIG=FAIL journal_machine_version_ahead_of_release persisted <n> release <n>` 拒绝。
-  - **`rollback` 降版恢复**：`rollback` 目标槽未运行/不健康时，若目标 release 的机器版本低于
-    落盘有效版本且存在升级前备份，先停当前槽、把当前目录改名保留
-    `<journal_dir>.postupgrade-<ts>`、还原最新 `.preupgrade-*` 备份（同时回退升级前落盘身份），
-    再经恢复点守卫/TSID 校验后拉起旧 release；无备份时明确拒绝
-    （`journal_machine_downgrade_without_backup`），不会盲拉旧 release。
-  - **备份不是长期归档**：升级成功后 `.preupgrade-*` 目录仍留在 Journal 目录旁，确认新版本稳定
-    后可由人工清理；`.postupgrade-*` 是降版恢复时保留的升级现场，供核查后人工清理。
+    `{machine_version,Old,New}` 均识别）。部署链在 `boot_guard_run` 显式传
+    `--release-lib-dir "<release>/lib"` 并带 `--rekey-pending`（离线）或严格模式（蓝绿），
+    以下任一情况均在停旧节点之前拒绝：
+    * release 版本不可判定：beam 缺失/加载失败/version() 非整数
+      （`journal_machine_version_release_unknown|_invalid`）；
+    * `--release-machine-version` 声明值 ≠ 实际加载 beam 版本或无法核对
+      （`journal_machine_version_override_mismatch|_unverified`）；
+    * 落盘版本读不出/格式损坏（`journal_machine_version_on_disk_unknown`）或已有落盘成员却无任何
+      机器版本信号（`journal_machine_version_on_disk_none`）；
+    * 持久化格式标记缺失/非法/不可读（`journal_storage_format_*`）；
+    * 落盘 > 候选（`journal_machine_version_ahead_of_release persisted <n> release <n>`）。
+    全新目录（`JOURNAL_STORE=NEW`，无成员目录）不做落盘版本比较；若调用方给了 release 侧输入仍
+    核对 release 元数据。
+  - **`rollback` 降版恢复**：`rollback` 目标槽未运行/不健康时，只当目标 release 机器版本 <
+    落盘有效版本才恢复备份；目标 ≥ 落盘（含同版本）不恢复（同版本回滚走反向重签/既有蓝绿）。
+    恢复前**先校验**最新 `.preupgrade-*` 备份清单（`journal_backup_manifest.escript verify`）：
+    目录可读、manifest 可解析、`file_count`/`total_bytes` 与 entries 一致、entries 与实际文件集合
+    完全一致、逐文件 size/sha256 匹配；任何异常拒绝恢复且不停止当前槽（fail-closed）。校验通过后
+    停当前槽、把当前目录改名保留 `<journal_dir>.postupgrade-<ts>`、还原备份（同时回退升级前落盘
+    身份），再经恢复点守卫/TSID 校验后拉起旧 release；无备份时明确拒绝
+    （`journal_machine_downgrade_without_backup`）。
+  - **升级后写入守卫（S6，2026-12-17）**：候选升级成功并已接受新业务写入后，恢复升级前备份会
+    **静默丢失升级后已接受的写入（msg/event/payload）**，因此默认禁止自动恢复：
+    * 升级后基线：离线 C 类升级（已生成 `.preupgrade-*`）在候选健康就绪、**切流之前**记录一份
+      Journal 业务日志指纹 sidecar：`<journal_dir>.postupgrade-baseline-<stamp>.json`
+      （与备份 `<journal_dir>.preupgrade-<stamp>` 用同一 `<stamp>` 关联；位于 Journal 数据目录
+      与备份目录之外，不修改 Journal 业务内容）。
+      判据为 `journal_business_log_v1`：只读扫描 `<journal_dir>/ra` 下全部 Ra WAL 与 segment
+      日志条目，按日志 idx 去重，过滤 Ra/后台内部条目（`noop`、`machine_version`、
+      `group_control_ready`、`due_recipient_hints`、`complete_recipient_hint`），对其余 `$usr`
+      业务条目（`append` 事件及业务变更命令）计算聚合 sha256 与条数。sidecar 字段包括
+      `manifest_version`、`kind=postupgrade-baseline`、`criterion=journal_business_log_v1`、
+      `created_at_utc`、`source_dir`、`upgrade_backup`、`business_entry_count`、
+      `business_log_sha256`、`ignored_internal_entry_count`、`max_log_index`；由
+      `journal_backup_manifest.escript fingerprint/verify-baseline` 生成与校验。
+      基线记录失败即拒绝切流（fail-closed）。
+      说明：V5.2 真实沙箱实测发现，文件级 sha256 全量指纹会被 Ra 后台内部条目的周期性写入
+      （如 `due_recipient_hints`/`group_control_ready`）与 `ra/meta.dets` 瞬时改写触发假阳性；
+      业务日志指纹在无业务写入时保持稳定，而在任何业务 append/命令到来时必然变化。
+      该判据只覆盖 Ra 日志（WAL + segment）；若期间发生快照截断/日志回收或出现工具未识别的
+      内部条目，会表现为指纹变化并 fail-closed 拒绝自动恢复（转人工核对），不会静默放行。
+    * 恢复前校验：`b31_rollback_restore` 在停止当前槽/换入之前对当前 store 执行
+      `verify-baseline`；若基线缺失/损坏/不可判定 → 拒绝并报
+      `journal_postupgrade_baseline_missing` / `journal_postupgrade_baseline_invalid` /
+      `journal_postupgrade_baseline_unverified`；若指纹变化（业务日志条目集合/内容变化，
+      即升级后已前进/有新业务写入）→ 拒绝并报 `journal_postupgrade_writes_present`
+      （`verify-baseline` 输出 `POSTUPGRADE_BASELINE=CHANGED reason=business_log_changed ...`）。
+      拒绝时不停止当前槽、不换入、不产生 `.postupgrade-*`；只有基线一致（升级后无新业务写入）
+      才允许原恢复流程（manifest verify → 停当前槽 → 换入 → 恢复点守卫 → 起旧 release）。
+      停当前槽后还会再复核一次基线以关闭「预校验→停槽」窗口；若期间出现写入同样拒绝换入
+      （当前高版本 store 保留）。
+    * 人工恢复路径：拒绝后保留现场与当前高版本 store；先为当前 v60 存储做一致性备份/导出，
+      若确需回退必须由运维显式确认可接受数据丢失，或使用兼容当前 v60 存储格式的恢复/导出包，
+      按 Journal 运维流程人工处置；脚本不自动删除任何数据、备份或基线文件。
+    * 基线缺失的历史升级（如 V5.1 之前生成的 `.preupgrade-*`）不能自动恢复：需先人工核对当前
+      store 是否有升级后写入/是否需要兼容当前格式的恢复包。
+  - **历史 manifest 兼容规则**（`verify`）：无 `manifest_version`/`status`/`completed` 三字段的旧清单
+    视为旧版 schema；旧版 `total_bytes` 缺失或为 0 而 entries 之和 > 0 时，**仍逐文件全量校验
+    size/sha256 与文件集合**后才允许恢复，并在输出标记 `compat=legacy_total_bytes_missing` /
+    `compat=legacy_total_bytes_zero`；旧版非零 total_bytes 与 entries 之和不符、或新版清单任何
+    total_bytes 不一致/缺失 ⇒ 一律拒绝。禁止未经校验自动采信旧清单。
+  - **`.preupgrade-*` 运维管理**（本轮不自动删除任何真实备份，代码亦不引入自动清理）：
+    * 保留：升级成功后 `.preupgrade-*` 目录仍留在 Journal 目录旁，作为 C 类升级期间唯一降版恢复点；
+      确认新版本稳定（建议至少观察跨一个业务低峰/无回滚窗口）前不得清理。
+    * 校验：`escript scripts/release/journal_backup_manifest.escript verify <journal_dir>.preupgrade-<ts> <journal_dir>`
+      输出 `BACKUP_MANIFEST=OK ...` 才可视为可用恢复点；失败输出 `BACKUP_MANIFEST=FAIL reason=...`。
+    * 识别未完成备份：无 `preupgrade-manifest.json`、清单 `status≠complete`/`completed≠true`、
+      `verify` 失败、或残留 `<journal_dir>.preupgrade-tmp.*`（备份中断/被强杀）⇒ 不可用于恢复；
+      残留临时目录需人工确认无进程占用后清理，不要把它改名为正式备份。
+    * 升级后基线文件：`<journal_dir>.postupgrade-baseline-<stamp>.json` 与对应 `.preupgrade-<stamp>`
+      成对保留/清理；删除或损坏基线会使该备份的自动恢复被拒绝（`journal_postupgrade_baseline_missing|
+      _invalid`），需要人工按 Journal 运维流程处置，禁止把缺失基线当作“无写入”放行。
+    * 降版恢复成功换入后，脚本会移除现网 `<journal_dir>/preupgrade-manifest.json`（该清单只属于备份目录；
+      不得残留在现网数据目录中，否则会被下一次升级备份扫描/排除导致计数不一致）。
+    * 磁盘容量：备份需要约 Journal 目录大小 +10% + 1MiB 的余量；不足时离线发布会在停旧节点后、
+      备份阶段失败并自动拉回旧节点，清理磁盘后可同一候选重试。
+    * 清理：确认新版本稳定且不再需要该恢复点后，由人工 `rm -rf <journal_dir>.preupgrade-<ts>`
+      （先核实对应版本已无需回滚且备份未被任何待执行回滚引用）；`.postupgrade-*` 是降版恢复时保留
+      的升级现场，供核查后人工清理。脚本不会自动删除任何 `.preupgrade-*`/`.postupgrade-*`。
 
 自检（只输出判定与节点名，不写任何东西）：
 

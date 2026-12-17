@@ -35,7 +35,7 @@ cmd="${last_arg:-}"
 case "$cmd" in
   *"mindepth 1 -type d 2>/dev/null | sort -V"*)
     # 恢复点守卫：定位被拉起目录的版本目录（桩返回该目录自己的 $TEST_VSN）。
-    dir=$(printf '%s\n' "$cmd" | sed -n "s/^find '\([^']*\)'.*/\1/p")
+    dir=$(printf '%s\n' "$cmd" | sed -n "s/.*find '\([^']*\)'.*/\1/p")
     printf '%s\n' "$dir/releases/$TEST_VSN"
     exit 0
     ;;
@@ -66,6 +66,68 @@ case "$cmd" in
     candidate=$(printf '%s\n' "$cmd" | sed -n "s/.*--node-name '\([^']*\)'.*/\1/p" | head -1)
     printf '%s\n' CONFIG_KEYS_OK 'BOOT_CONFIG=PASS mode=single' \
       'journal_data_dir=/var/lib/imboy/journal' "JOURNAL_STORE=BOUND node=$candidate"
+    exit 0
+    ;;
+  *validate_boot_config.escript*)
+    # 启动前守卫（boot_guard_run）：默认落盘 BOUND + release=60/on_disk=58（C 类升级，
+    # 需要升级前备份）；旋钮可模拟同版本（A/B）、全新 store、fail-closed 判定行。
+    echo BOOT_GUARD >>"$MOCK_LOG"
+    printf '%s\n' CONFIG_KEYS_OK
+    if [ -n "${MOCK_JOURNAL_GUARD_FAIL:-}" ]; then
+      printf '%s\n' "$MOCK_JOURNAL_GUARD_FAIL"
+      exit 1
+    fi
+    printf '%s\n' 'BOOT_CONFIG=PASS mode=single'
+    printf 'journal_data_dir=%s\n' "${MOCK_JOURNAL_DIR:-/var/lib/imboy/journal}"
+    [ -z "${MOCK_JOURNAL_STORE_LINE:-}" ] || printf '%s\n' "$MOCK_JOURNAL_STORE_LINE"
+    [ -z "${MOCK_JOURNAL_MV_LINE:-}" ] || printf '%s\n' "$MOCK_JOURNAL_MV_LINE"
+    exit 0
+    ;;
+  *": imboy-journal-preupgrade-backup"*)
+    # 备份遥控命令：记录事件并按旋钮返回成功/失败判定行（不真正复制数据）。
+    echo JOURNAL_BACKUP >>"$MOCK_LOG"
+    if [ "${MOCK_JOURNAL_BACKUP_FAIL:-0}" = 1 ]; then
+      exit 1
+    fi
+    printf '%s\n' "${MOCK_JOURNAL_BACKUP_OUT:-journal_backup=/var/lib/imboy/journal.preupgrade-20261216T000000Z machine_version=58 file_count=1 total_bytes=10 manifest=preupgrade-manifest.json}"
+    exit 0
+    ;;
+  *": imboy-journal-postupgrade-baseline"*)
+    # S6：升级后基线记录（候选健康就绪、切流前）；默认成功。
+    echo POSTUPGRADE_BASELINE >>"$MOCK_LOG"
+    if [ "${MOCK_POSTUPGRADE_BASELINE_FAIL:-0}" = 1 ]; then
+      exit 1
+    fi
+    printf '%s\n' "${MOCK_POSTUPGRADE_BASELINE_OUT:-POSTUPGRADE_BASELINE_WRITE=ok path=/var/lib/imboy/journal.postupgrade-baseline-20261216T000000Z.json business_entries=1 business_log_sha256=abc ignored_internal=1 max_log_index=1}"
+    exit 0
+    ;;
+  *journal_machine_version.escript*store*)
+    printf '%s\n' "${MOCK_RB_MV_STORE:-}"
+    exit 0
+    ;;
+  *journal_machine_version.escript*release*)
+    printf '%s\n' "${MOCK_RB_MV_REL:-}"
+    exit 0
+    ;;
+  *"ls -dt"*".preupgrade-"*)
+    [ -z "${MOCK_RB_BACKUP:-}" ] || printf '%s\n' "$MOCK_RB_BACKUP"
+    exit 0
+    ;;
+  *journal_backup_manifest.escript*verify-baseline*)
+    printf '%s\n' "${MOCK_RB_BASELINE_OUT:-POSTUPGRADE_BASELINE=UNCHANGED business_entries=1 business_log_sha256=abc}"
+    exit 0
+    ;;
+  *journal_backup_manifest.escript*verify*)
+    printf '%s\n' "${MOCK_RB_MANIFEST_OUT:-BACKUP_MANIFEST=OK file_count=1 total_bytes=10 compat=none}"
+    exit 0
+    ;;
+  *"journal_restore=ok"*)
+    echo ROLLBACK_RESTORE >>"$MOCK_LOG"
+    printf '%s\n' "journal_restore=ok backup='${MOCK_RB_BACKUP:-}' kept=${MOCK_RB_JDIR:-/var/lib/imboy/journal}.postupgrade-test"
+    exit 0
+    ;;
+  *journal_node_rekey.escript*status*)
+    printf '%s\n' "${MOCK_REKEY_TXN:-NONE}"
     exit 0
     ;;
   *"sed -n 's/^-name"*)
@@ -458,6 +520,15 @@ run_deploy() {
     MOCK_FIND_RELEASE_FAIL="${MOCK_FIND_RELEASE_FAIL:-0}" \
     MOCK_SOURCE_HEAD_MATCH="${MOCK_SOURCE_HEAD_MATCH:-1}" \
     MOCK_REMOTE_SOURCE_HEAD="${MOCK_REMOTE_SOURCE_HEAD:-}" \
+    MOCK_JOURNAL_GUARD_FAIL="${MOCK_JOURNAL_GUARD_FAIL:-}" \
+    MOCK_JOURNAL_DIR="${MOCK_JOURNAL_DIR:-/var/lib/imboy/journal}" \
+    MOCK_JOURNAL_STORE_LINE="${MOCK_JOURNAL_STORE_LINE-JOURNAL_STORE=BOUND node=testnode@127.0.0.1}" \
+    MOCK_JOURNAL_MV_LINE="${MOCK_JOURNAL_MV_LINE-journal_machine_version=release=60 on_disk=58}" \
+    MOCK_JOURNAL_BACKUP_FAIL="${MOCK_JOURNAL_BACKUP_FAIL:-0}" \
+    MOCK_JOURNAL_BACKUP_OUT="${MOCK_JOURNAL_BACKUP_OUT:-}" \
+    MOCK_REKEY_TXN="${MOCK_REKEY_TXN:-NONE}" \
+    MOCK_POSTUPGRADE_BASELINE_FAIL="${MOCK_POSTUPGRADE_BASELINE_FAIL:-0}" \
+    MOCK_POSTUPGRADE_BASELINE_OUT="${MOCK_POSTUPGRADE_BASELINE_OUT:-}" \
     TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" \
     TEST_VSN="$TEST_VSN" \
     IMBOY_DEPLOY_USER=tester \
@@ -499,6 +570,15 @@ run_rollback() {
     MOCK_LOG="$MOCK_LOG" \
     MOCK_FAIL_AT="$fail_at" \
     MOCK_NGINX_COLOR="$nginx_color" \
+    MOCK_RB_MV_REL="${MOCK_RB_MV_REL:-}" \
+    MOCK_RB_MV_STORE="${MOCK_RB_MV_STORE:-}" \
+    MOCK_RB_BACKUP="${MOCK_RB_BACKUP:-}" \
+    MOCK_RB_JDIR="${MOCK_RB_JDIR:-}" \
+    MOCK_RB_BASELINE_OUT="${MOCK_RB_BASELINE_OUT:-}" \
+    MOCK_RB_MANIFEST_OUT="${MOCK_RB_MANIFEST_OUT:-}" \
+    IMBOY_DEPLOY_JOURNAL_DATA_DIR="${MOCK_RB_JDIR:-}" \
+    TEST_VSN="$TEST_VSN" \
+    TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" \
     IMBOY_DEPLOY_USER=tester \
     IMBOY_DEPLOY_PORT=2222 \
     IMBOY_DEPLOY_PROJECT_DIR=/srv/imboy \
@@ -1168,6 +1248,67 @@ else
   ok "Nginx reload 失败会恢复备份配置"
 fi
 
+# ---------------------------------------------------------------------------
+# S6：rollback 升级后写入守卫（b31_rollback_restore）
+#   无写入（基线一致）→ 允许恢复；有写入/基线缺失 → 拒绝且不换入/不 ROLLBACK。
+# ---------------------------------------------------------------------------
+if ( MOCK_RB_MV_REL=58 MOCK_RB_MV_STORE=60 MOCK_RB_JDIR=/var/lib/imboy/journal \
+      MOCK_RB_BACKUP=/var/lib/imboy/journal.preupgrade-20261216T000000Z \
+      MOCK_RB_BASELINE_OUT='POSTUPGRADE_BASELINE=UNCHANGED business_entries=1 business_log_sha256=abc' \
+      run_rollback rollback_health green ) \
+   && grep -qx ROLLBACK_RESTORE "$MOCK_LOG" \
+   && grep -qx ROLLBACK "$MOCK_LOG" \
+   && grep -q 'B-31 升级后基线一致' "$TMP_ROOT/output.log" \
+   && grep -q 'B-31 降版恢复完成' "$TMP_ROOT/output.log"; then
+  ok 'rollback 升级后无业务写入（基线一致）允许恢复并切回旧槽'
+else
+  bad 'rollback 无写入恢复路径失败' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+
+if ( MOCK_RB_MV_REL=58 MOCK_RB_MV_STORE=60 MOCK_RB_JDIR=/var/lib/imboy/journal \
+      MOCK_RB_BACKUP=/var/lib/imboy/journal.preupgrade-20261216T000000Z \
+      MOCK_RB_BASELINE_OUT='POSTUPGRADE_BASELINE=CHANGED reason=business_log_changed baseline_entries=1 current_entries=2 baseline_sha256=abc current_sha256=def max_log_index=2' \
+      run_rollback rollback_health green ); then
+  bad 'rollback 有升级后新写入仍被放行' "$(cat "$TMP_ROOT/output.log")"
+else
+  assert_absent '有写入时拒绝恢复不执行换入' ROLLBACK_RESTORE
+  assert_absent '有写入时拒绝回滚不切换 Nginx' ROLLBACK
+  if grep -q 'journal_postupgrade_writes_present' "$TMP_ROOT/output.log" \
+     && grep -q '升级后 Journal 存储已前进/存在新的业务写入' "$TMP_ROOT/output.log"; then
+    ok 'rollback 升级后有新业务写入被拒绝（journal_postupgrade_writes_present）'
+  else
+    bad '写入拒绝文案缺失' "$(cat "$TMP_ROOT/output.log")"
+  fi
+fi
+
+if ( MOCK_RB_MV_REL=58 MOCK_RB_MV_STORE=60 MOCK_RB_JDIR=/var/lib/imboy/journal \
+      MOCK_RB_BACKUP=/var/lib/imboy/journal.preupgrade-20261216T000000Z \
+      MOCK_RB_BASELINE_OUT='POSTUPGRADE_BASELINE=INVALID reason=baseline_missing' \
+      run_rollback rollback_health green ); then
+  bad 'rollback 基线缺失仍被放行' "$(cat "$TMP_ROOT/output.log")"
+else
+  assert_absent '基线缺失拒绝恢复不执行换入' ROLLBACK_RESTORE
+  if grep -q 'journal_postupgrade_baseline_missing' "$TMP_ROOT/output.log"; then
+    ok 'rollback 升级后基线缺失被拒绝（journal_postupgrade_baseline_missing）'
+  else
+    bad '基线缺失拒绝文案缺失' "$(cat "$TMP_ROOT/output.log")"
+  fi
+fi
+
+if ( MOCK_RB_MV_REL=58 MOCK_RB_MV_STORE=60 MOCK_RB_JDIR=/var/lib/imboy/journal \
+      MOCK_RB_BACKUP=/var/lib/imboy/journal.preupgrade-20261216T000000Z \
+      MOCK_RB_BASELINE_OUT='POSTUPGRADE_BASELINE=INVALID reason=baseline_unparsable' \
+      run_rollback rollback_health green ); then
+  bad 'rollback 基线损坏仍被放行' "$(cat "$TMP_ROOT/output.log")"
+else
+  assert_absent '基线损坏拒绝恢复不执行换入' ROLLBACK_RESTORE
+  if grep -q 'journal_postupgrade_baseline_invalid' "$TMP_ROOT/output.log"; then
+    ok 'rollback 升级后基线损坏被拒绝（journal_postupgrade_baseline_invalid）'
+  else
+    bad '基线损坏拒绝文案缺失' "$(cat "$TMP_ROOT/output.log")"
+  fi
+fi
+
 echo
 if run_deploy enumerate_target blue; then
   bad "release 残留枚举失败必须终止发布" ""
@@ -1269,6 +1410,142 @@ else
   wait "$test_deploy_job" || true
   bad "中断测试未进入构建阶段" "$(cat "$TMP_ROOT/output.log")"
 fi
+
+# ---------------------------------------------------------------------------
+# P0-03 / S1：Journal 升级前备份条件化（A/B 跳过、C 备份、D/未知 fail-closed）
+# 与启动守卫 release 侧输入（boot_guard_run 带 --release-lib-dir）。
+# ---------------------------------------------------------------------------
+# C 类升级（release=60 > on-disk=58）：需要整库备份，且备份先于重签。
+rm -f -- "$MOCK_LOG.upgrade"
+if run_deploy '' blue --offline \
+   && grep -q 'journal_upgrade_backup=needed reason=machine_version_upgrade release=60 on_disk=58' "$TMP_ROOT/output.log" \
+   && grep -qx JOURNAL_BACKUP "$MOCK_LOG" \
+   && grep -q 'Journal 升级前备份完成' "$TMP_ROOT/output.log" \
+   && grep -qx POSTUPGRADE_BASELINE "$MOCK_LOG" \
+   && grep -q 'Journal 升级后基线已记录' "$TMP_ROOT/output.log"; then
+  ok 'C 类升级（v58→v60）执行升级前整库备份并记录升级后基线'
+else
+  bad 'C 类升级未执行升级前整库备份' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# S6：升级后基线写入失败 → 拒绝切流（fail-closed，不 SWITCH）。
+if ! MOCK_POSTUPGRADE_BASELINE_FAIL=1 run_deploy '' blue --offline; then
+  assert_absent '升级后基线写入失败不切流' SWITCH
+  if grep -q '记录 Journal 升级后基线失败' "$TMP_ROOT/output.log"; then
+    ok '升级后基线写入失败拒绝切流并保留现场'
+  else
+    bad '升级后基线写入失败处置文案缺失' "$(cat "$TMP_ROOT/output.log")"
+  fi
+else
+  bad '升级后基线写入失败未被拒绝' "$(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# B 类：同版本同节点普通升级（release=60 == on-disk=60）→ 跳过整库备份，仍做身份校验/重签。
+if MOCK_JOURNAL_MV_LINE='journal_machine_version=release=60 on_disk=60' \
+   run_deploy '' blue --offline \
+   && grep -q 'journal_upgrade_backup=skip reason=same_version release=60 on_disk=60' "$TMP_ROOT/output.log" \
+   && grep -q 'journal_backup=skip reason=same_version' "$TMP_ROOT/output.log" \
+   && ! grep -qx JOURNAL_BACKUP "$MOCK_LOG" \
+   && grep -q 'Journal 落盘成员与候选节点同名' "$TMP_ROOT/output.log"; then
+  ok 'B 类同版本普通升级跳过整库备份（不产生 .preupgrade-*）'
+else
+  bad 'B 类同版本普通升级仍触发整库备份' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# A 类：同版本换名（release=60 == on-disk=60，BOUND→REKEY_REQUIRED）→ 跳过备份，原地重签。
+if MOCK_JOURNAL_MV_LINE='journal_machine_version=release=60 on_disk=60' \
+   MOCK_JOURNAL_STORE_LINE='JOURNAL_STORE=REKEY_REQUIRED persisted=prod_old@127.0.0.1 candidate=testnode@127.0.0.1' \
+   run_deploy '' blue --offline \
+   && grep -q 'journal_upgrade_backup=skip reason=same_version release=60 on_disk=60' "$TMP_ROOT/output.log" \
+   && ! grep -qx JOURNAL_BACKUP "$MOCK_LOG" \
+   && grep -q 'Journal 原地重签' "$TMP_ROOT/output.log"; then
+  ok 'A 类同版本换名跳过整库备份并进入身份重签'
+else
+  bad 'A 类同版本换名仍触发整库备份或未重签' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# 全新 store（JOURNAL_STORE=NEW，无 journal_machine_version 行）→ 跳过备份，不重签。
+if MOCK_JOURNAL_STORE_LINE='JOURNAL_STORE=NEW data_dir=/var/lib/imboy/journal' \
+   MOCK_JOURNAL_MV_LINE='' \
+   run_deploy '' blue --offline \
+   && grep -q 'journal_upgrade_backup=skip reason=fresh_store' "$TMP_ROOT/output.log" \
+   && ! grep -qx JOURNAL_BACKUP "$MOCK_LOG" \
+   && grep -q 'Journal 未绑定落盘成员' "$TMP_ROOT/output.log"; then
+  ok '全新 Journal store 跳过升级前备份与重签'
+else
+  bad '全新 Journal store 仍触发备份或重签' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# D 类：落盘版本高于候选（v60→v58）→ 启动守卫在停旧节点前拒绝，要求走备份恢复。
+if ! MOCK_JOURNAL_GUARD_FAIL='BOOT_CONFIG=FAIL journal_machine_version_ahead_of_release persisted 60 release 58' \
+     run_deploy '' blue --offline; then
+  assert_absent 'D 类降版在停旧节点前被拒（不 STOP）' STOP
+  assert_absent 'D 类降版不进入备份' JOURNAL_BACKUP
+  if grep -q 'journal_machine_version_ahead_of_release' "$TMP_ROOT/output.log" \
+     && grep -q '回滚必须走升级前备份恢复' "$TMP_ROOT/output.log"; then
+    ok 'D 类降版拒绝文案给出备份恢复路径'
+  else
+    bad 'D 类降版拒绝文案缺少处置提示' "$(cat "$TMP_ROOT/output.log")"
+  fi
+else
+  bad 'D 类降版未被启动守卫拒绝' "$(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# release 版本未知（beam 缺失/加载失败/非整数）→ fail-closed，停旧节点前拒绝；蓝绿模式同样拒绝。
+if ! MOCK_JOURNAL_GUARD_FAIL='BOOT_CONFIG=FAIL journal_machine_version_release_unknown no_release_lib' \
+     run_deploy '' blue; then
+  assert_absent '蓝绿模式 release 未知不启动候选' DAEMON
+  assert_absent '蓝绿模式 release 未知不切流' SWITCH
+  if grep -q 'journal_machine_version_release_unknown' "$TMP_ROOT/output.log" \
+     && grep -q '候选 release 的 Journal 机器版本无法确定' "$TMP_ROOT/output.log"; then
+    ok '蓝绿模式 release 机器版本 unknown 在启停前拒绝'
+  else
+    bad 'release 机器版本 unknown 拒绝文案不完整' "$(cat "$TMP_ROOT/output.log")"
+  fi
+else
+  bad 'release 机器版本 unknown 未被拒绝（fail-open）' "$(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# override 与实际 beam 版本不一致 / 无法核对 → fail-closed。
+if ! MOCK_JOURNAL_GUARD_FAIL='BOOT_CONFIG=FAIL journal_machine_version_override_mismatch declared 60 actual 58' \
+     run_deploy '' blue; then
+  assert_absent 'override 不一致不启动候选' DAEMON
+  if grep -q 'journal_machine_version_override_mismatch' "$TMP_ROOT/output.log" \
+     && grep -q '禁止通过降级/伪报版本号绕过守卫' "$TMP_ROOT/output.log"; then
+    ok 'override 版本不一致被拒绝并给出处置'
+  else
+    bad 'override 版本不一致处置文案缺失' "$(cat "$TMP_ROOT/output.log")"
+  fi
+else
+  bad 'override 版本不一致未被拒绝' "$(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# 落盘 unknown/none（已有成员）→ fail-closed，停旧节点前拒绝。
+if ! MOCK_JOURNAL_GUARD_FAIL='BOOT_CONFIG=FAIL journal_machine_version_on_disk_none member_present' \
+     run_deploy '' blue --offline; then
+  assert_absent '落盘 none 不 STOP' STOP
+  if grep -q 'journal_machine_version_on_disk_none' "$TMP_ROOT/output.log" \
+     && grep -q '无法证明与候选兼容' "$TMP_ROOT/output.log"; then
+    ok '落盘机器版本 none/unknown 被拒绝并说明'
+  else
+    bad '落盘机器版本 none/unknown 处置文案缺失' "$(cat "$TMP_ROOT/output.log")"
+  fi
+else
+  bad '落盘机器版本 none/unknown 未被拒绝' "$(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# 恢复测试旋钮默认值，避免临时 env 赋值残留影响后续用例。
+unset MOCK_JOURNAL_GUARD_FAIL MOCK_JOURNAL_STORE_LINE MOCK_JOURNAL_MV_LINE
+unset MOCK_JOURNAL_BACKUP_FAIL MOCK_JOURNAL_BACKUP_OUT MOCK_REKEY_TXN
 
 # 用真实 Makefile 配方检查 RELX_OUTPUT_DIR，无 Erlang/依赖/共享目录副作用。
 if (
