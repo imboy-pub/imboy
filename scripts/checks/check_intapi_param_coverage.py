@@ -25,8 +25,8 @@ import yaml
 
 # 模块有意缺省的豁免行（gen_intapi_case_catalog.py EXTRA_ROWS 之一）：
 # (case_id, status 前缀)。BLOCKED / NOT_APPLICABLE 必须保持可见，不算 PASS。
+# GI-31-PARAM-004（IDEFC-004）已于第二轮修复并转为真实用例。
 ALLOWED_NON_PASS_PREFIXES = {
-    "GI-31-PARAM-004": "BLOCKED",
     "GI-31-PARAM-021": "NOT_APPLICABLE",
 }
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}

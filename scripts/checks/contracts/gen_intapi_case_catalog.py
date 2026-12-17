@@ -40,14 +40,6 @@ ROUTE_INDEX = load_route_index()
 # better than silent omission; skip must not count as PASS).
 EXTRA_ROWS = [
     (
-        'GI-31-PARAM-004',
-        (
-            'GI-31-PARAM-004\tGI-31\tPOST\t/api/internal/v1/sso/login/tickets\tMISSING\t'
-            'enterprise_sso_issue_param_http_tests.erl\tBLOCKED_IDEFC-004\t'
-            't12a_final7.log crash report'
-        ),
-    ),
-    (
         'GI-31-PARAM-021',
         (
             'GI-31-PARAM-021\tGI-31\tPOST\t/api/internal/v1/sso/login/tickets\tDUPLICATE\t'

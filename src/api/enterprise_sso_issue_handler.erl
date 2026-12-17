@@ -27,16 +27,16 @@ issue(<<"POST">>, Req0, State) ->
     AssertionSig = maps:get(<<"assertion_signature">>, Params, undefined),
     CodeChallenge = maps:get(<<"code_challenge">>, Params, undefined),
     CCM = maps:get(<<"code_challenge_method">>, Params, undefined),
+    %% Short-circuit guards: a missing/non-binary code_challenge must be a
+    %% 400 assertion_format_invalid, never byte_size(undefined) -> 500.
     case
-        {
-            is_binary(Assertion),
-            is_binary(AssertionSig),
-            is_binary(CodeChallenge),
-            byte_size(CodeChallenge) =:= 43,
+        is_binary(Assertion) andalso
+            is_binary(AssertionSig) andalso
+            is_binary(CodeChallenge) andalso
+            byte_size(CodeChallenge) =:= 43 andalso
             CCM =:= <<"S256">>
-        }
     of
-        {true, true, true, true, true} ->
+        true ->
             Res =
                 elib_pg:with_tx(fun(Conn) ->
                     enterprise_sso_logic:issue_ticket_tx(
@@ -60,7 +60,7 @@ issue(<<"POST">>, Req0, State) ->
                 {error, Reason} ->
                     reply_error(Req0, <<"internal_error">>, Reason)
             end;
-        _ ->
+        false ->
             reply_error(Req0, <<"assertion_format_invalid">>, <<"400">>)
     end;
 issue(_, Req0, _State) ->
