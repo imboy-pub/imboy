@@ -3,7 +3,7 @@
 
 Usage: python3 pg30v52_reconcile.py --run-dir <run_dir> [common lane options]
 Reads plan.json / ledger.jsonl / meta.json from the run dir, queries PG projection
-rows and Journal partition checkpoints, and writes reconcile.json. Read-only
+rows and Journal partition checkpoints, and writes a new reconcile-rerun.json without replacing the original. Read-only
 towards the database and node.
 """
 import sys

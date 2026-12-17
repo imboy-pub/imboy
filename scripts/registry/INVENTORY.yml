@@ -3204,6 +3204,96 @@
   purpose: "Private Ra and PG Backend admission/projection runner"
   evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
 
+- path: test/acceptance/delivery/pg30v52/README.md
+  category: acceptance
+  disposition: keep
+  purpose: "PG30 synthetic fixture and verification contract"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/fixture_seed.sql
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic identities, devices and group fixture for the PG30 core matrix"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_admission.py
+  category: acceptance
+  disposition: keep
+  purpose: "Pure PG30 acceptance and Docker target evidence rules"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_controller.py
+  category: acceptance
+  disposition: keep
+  purpose: "Scoped PG outage driver, WebSocket matrix and per-event evidence"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_journal_probe.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Read-only release binary, cluster, lease and journal probe"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_reconcile.py
+  category: acceptance
+  disposition: keep
+  purpose: "Diagnostic PG30 projection reconciliation without modifying the run receipt"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/run_negative_controls.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Run harness fault controls against a dedicated synthetic fixture"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/run_short_rehearsal.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Short PG30 rehearsal against a dedicated synthetic fixture"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/s7_lm_chat_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic before/after-rekey C2C continuity probe"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/s7_rtc_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic RTC signaling probe across short PG outage"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/s7_schedule_remind_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic protocol-level schedule reminder probe"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/send_matrix.json
+  category: acceptance
+  disposition: keep
+  purpose: "Machine-readable PG30 business phases, events and controls"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_rtc_sidecar.py
+  category: acceptance
+  disposition: keep
+  purpose: "Signed RTC signaling-only observer for a dedicated, independently driven PG30 fixture"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
+- path: test/acceptance/delivery/pg30v52/rtc_fixture_seed.sql
+  category: acceptance
+  disposition: keep
+  purpose: "Owned synthetic RTC pair with exact PG system/database and existing A5 fixture guards"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
+- path: test/scripts/test_pg30v52_rtc_sidecar.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline RTC sidecar provenance, timing and rejection adjudication tests"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
 - path: test/acceptance/delivery/pg30acc/bootstrap_stack.sh
   category: acceptance
   disposition: keep

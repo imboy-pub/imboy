@@ -21,7 +21,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import fcntl
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -29,10 +31,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, quote as urlquote, unquote
+
+from pg30v52_admission import (
+    CANDIDATE_BEAMS, MIN_OUTAGE_S, MIN_UNITS_PER_PHASE, PROJECTION_BUDGET_S, RESERVED_PORTS,
+    check_long_evidence, check_observation, pg_container_identity,
+)
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_MATRIX = HERE / "send_matrix.json"
@@ -380,6 +389,21 @@ class PG:
             cur = conn.execute(sql, params)
             return cur.fetchall()
 
+    def ping_status(self) -> str:
+        from psycopg import pq
+        from psycopg.conninfo import make_conninfo
+        conninfo = make_conninfo(host=self.host, port=self.port, user=self.user, dbname=self.db,
+                                 connect_timeout=2)
+        return pq.Ping(pq.PGconn.ping(conninfo.encode())).name
+
+    def system_identity(self) -> str:
+        [(sysid, version, db)] = self.query(
+            "SELECT system_identifier::text, current_setting('server_version_num'), current_database() "
+            "FROM pg_control_system()")
+        if not re.fullmatch(r"[0-9]{1,20}", sysid) or int(version) // 10000 != 18 or db != self.db:
+            raise RuntimeError("require a readable PG18 system identifier in the target test database")
+        return sysid
+
     def ready(self, timeout=1) -> bool:
         try:
             with self.connect(connect_timeout=timeout) as conn:
@@ -400,20 +424,85 @@ def docker_inspect(container: str) -> dict:
     return data[0]
 
 
-def validate_lane_container(container: str, expected_id: str | None) -> dict:
-    info = docker_inspect(container)
-    cid = info.get("Id", "")
-    if not re.fullmatch(r"[0-9a-f]{64}", cid):
-        raise RuntimeError("docker inspect returned no immutable container ID")
-    if expected_id and cid != expected_id:
-        raise RuntimeError("PG container ID mismatch; refusing to operate on another container")
-    policy = (info.get("HostConfig", {}).get("RestartPolicy") or {}).get("Name", "")
-    if policy not in ("", "no"):
-        raise RuntimeError(f"PG container restart policy is {policy!r}; outage evidence requires 'no'")
-    return info
+def safe_endpoints(cfg):
+    for url, scheme in ((cfg.http_base, "http"), (cfg.ws_url, "ws")):
+        target = urlsplit(url)
+        if (target.scheme != scheme or target.hostname != "127.0.0.1" or not target.port
+                or target.port in RESERVED_PORTS or target.username or target.password
+                or target.port == cfg.pg_port):
+            raise RuntimeError("synthetic HTTP and WS must use unreserved loopback ports")
+    if urlsplit(cfg.http_base).port != urlsplit(cfg.ws_url).port:
+        raise RuntimeError("HTTP/WS probes must target the same candidate port")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+@127[.]0[.]0[.]1", cfg.node):
+        raise RuntimeError("Journal probe requires a named IPv4 loopback BEAM node")
 
 
-def wait_http_readyz(base: str, deadline_s: float = 90.0) -> bool:
+def find_pg_target(cfg, pg, long_run):
+    endpoint = os.environ.get("DOCKER_HOST")
+    if not endpoint:
+        endpoint = subprocess.run(
+            ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+            check=True, capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+    if not endpoint.startswith("unix:///"):
+        raise RuntimeError("outage runner requires a local Docker Unix socket")
+    if long_run and not cfg.pg_owner:
+        raise RuntimeError("long profile requires an explicit --pg-owner for isolation")
+    info = docker_inspect(cfg.pg_container)
+    cid = pg_container_identity(info, cfg.pg_container_id, cfg.pg_host, cfg.pg_port, cfg.pg_owner)
+    if cfg.pg_owner:
+        for mount in info.get("Mounts") or ():
+            if mount.get("Type") == "volume":
+                result = subprocess.run(
+                    ["docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + mount["Name"]],
+                    check=True, capture_output=True, text=True, timeout=10,
+                )
+                if set(result.stdout.split()) != {cid}:
+                    raise RuntimeError("PG fixture volume is not exclusively attached")
+    sysid = pg.system_identity()
+    control = subprocess.run(
+        ["docker", "exec", "-e", "LC_ALL=C", cid, "sh", "-c",
+         'test -n "$PGDATA" && exec pg_controldata "$PGDATA"'],
+        check=True, capture_output=True, text=True, timeout=10,
+    ).stdout
+    if not any(line.partition(":")[0].strip() == "Database system identifier"
+               and line.partition(":")[2].strip() == sysid for line in control.splitlines()):
+        raise RuntimeError("configured PG cluster does not match exact Docker fixture")
+    return info, sysid
+
+
+def probe_candidate_db(cfg, sysid):
+    cookie = Path(cfg.cookie_file).read_text(encoding="utf-8").strip()
+    if run_probe([cfg.node, cookie, "db_identity"], cfg.epmd_port) != [f"DB_IDENTITY\t{sysid}\t{cfg.pg_db}"]:
+        raise RuntimeError("candidate live PG pool differs from isolated PG cluster/database")
+
+
+def bind_runtime_candidate(cfg):
+    if not cfg.candidate_tar:
+        return None
+    if not cfg.candidate_sha256 or not re.fullmatch(r"[0-9a-f]{64}", cfg.candidate_sha256):
+        raise RuntimeError("supply reviewed --candidate-sha256 together with --candidate-tar")
+    with open(cfg.candidate_tar, "rb") as fh:
+        archive_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+        if archive_sha != cfg.candidate_sha256:
+            raise RuntimeError("frozen release archive SHA-256 differs")
+        fh.seek(0)
+        with tarfile.open(fileobj=fh, mode="r:gz") as tar:
+            beams = {}
+            for name in CANDIDATE_BEAMS:
+                entries = [m for m in tar.getmembers() if m.isfile()
+                           and m.name.startswith("lib/") and m.name.endswith(f"/ebin/{name}.beam")]
+                if len(entries) != 1:
+                    raise RuntimeError(f"frozen release must have exactly one {name}.beam")
+                beams[name] = hashlib.file_digest(tar.extractfile(entries[0]), "sha256").hexdigest()
+    cookie = Path(cfg.cookie_file).read_text(encoding="utf-8").strip()
+    lines = run_probe([cfg.node, cookie, "beam_hash", *CANDIDATE_BEAMS], cfg.epmd_port)
+    if lines != [f"BEAM_SHA256\t{name}\t{sha}" for name, sha in beams.items()]:
+        raise RuntimeError("runtime BEAM object codes do not match the frozen archive")
+    return {"tar_sha256": archive_sha, "beam_sha256": beams}
+
+
+def wait_http_readyz(base: str, node: str, deadline_s: float = 90.0) -> bool:
     end = time.monotonic() + deadline_s
     while time.monotonic() < end:
         try:
@@ -421,10 +510,12 @@ def wait_http_readyz(base: str, deadline_s: float = 90.0) -> bool:
             conn = http.client.HTTPConnection(u.hostname, u.port, timeout=3)
             conn.request("GET", "/readyz")
             resp = conn.getresponse()
-            body = resp.read()
+            body = resp.read(16 * 1024)
             conn.close()
-            if resp.status == 200 and b'"status":"ok"' in body:
-                return True
+            if resp.status == 200:
+                result = json.loads(body)
+                if result.get("status") == "ok" and result.get("node") == node:
+                    return True
         except Exception:
             pass
         time.sleep(0.5)
@@ -500,9 +591,31 @@ def probe_leases(cfg, pairs: list[tuple[str, str, str]], now_epoch: float | None
 # --------------------------------------------------------------------------- #
 # WebSocket client + protocol helpers
 # --------------------------------------------------------------------------- #
+def fixture_signing_key(path):
+    if not path:
+        return None
+    p = Path(path)
+    if p.is_symlink() or not p.is_file() or p.stat().st_mode & 0o077:
+        raise ValueError("fixture HTTP signing key must be a private regular file")
+    key = p.read_bytes().strip()
+    if len(key) < 32:
+        raise ValueError("fixture HTTP signing key is too short")
+    return key
+
+
+def fixture_headers(token, did, signing_key=None):
+    headers = {"authorization": f"Bearer {token}", "did": did, "cos": "mac", "vsn": "1.0.0"}
+    if signing_key:
+        pkg = "pub.imboy.apk"
+        payload = f"{did}|1.0.0|mac|{pkg}".encode()
+        sig = base64.b64encode(hmac.digest(signing_key, payload, "sha512")).decode()
+        headers.update({"method": "sha512", "sign": sig, "pkg": pkg})
+    return headers
+
+
 class WSClient:
     def __init__(self, role: str, uid: int, did: str, token: str, ws_url: str,
-                 raw_dir: Path, drop_deliveries: bool = False):
+                 raw_dir: Path, drop_deliveries: bool = False, signing_key: bytes | None = None):
         self.role, self.uid, self.did, self.token = role, int(uid), str(did), token
         self.ws_url = ws_url
         self.raw_dir = raw_dir
@@ -516,13 +629,11 @@ class WSClient:
         self.closed = False
         self.error = None
         self.drop_deliveries = drop_deliveries
+        self.signing_key = signing_key
         self.send_count = 0
 
     def headers(self):
-        return {
-            "authorization": f"Bearer {self.token}",
-            "did": self.did, "cos": "mac", "vsn": "1.0.0",
-        }
+        return fixture_headers(self.token, self.did, self.signing_key)
 
     def raw_record(self, direction: str, frame, trace_id=None, note=None):
         rec = {
@@ -637,6 +748,8 @@ class RunCtx:
         self.t_stop = t_stop
         self.t_stop_epoch = time.time() + (t_stop - time.monotonic())
         self.recovery_shift = 0.0
+        self.outage_shift = 0.0
+        self.outage_confirmed = asyncio.Event()
         self.recovery_ready = asyncio.Event()
         self.recovery_ready_epoch = None
         self.violations: list[dict] = []
@@ -1159,7 +1272,12 @@ async def exec_control(ctx: RunCtx, unit: dict, result: dict, timeout: float):
               "msg_type": "text", "created_at": int(time.time() * 1000),
               "payload": {"content": content}}
         treply, _ = await req_reply(alice, tf, target, timeout)
+        result["sent_count"] += 1
         tok, _why = is_accepted_reply(treply, "c2c_send", {"msg_id": target})
+        if not tok:
+            result["outcome"] = "error"
+            result["errors"].append("non_author_control_target_not_seeded")
+            return
         if tok:
             result["messages"].append({"kind": "c2c", "msg_id": target, "conv_seq": treply.get("conv_seq"),
                                        "from": str(BODY_UID["alice"]), "to": str(BODY_UID["bob"]),
@@ -1210,10 +1328,10 @@ async def exec_control(ctx: RunCtx, unit: dict, result: dict, timeout: float):
 # --------------------------------------------------------------------------- #
 # offline catch-up + API helpers
 # --------------------------------------------------------------------------- #
-def http_json(base: str, method: str, path: str, token: str, did: str, body=None, timeout=10):
+def http_json(base: str, method: str, path: str, token: str, did: str, body=None, timeout=10, *, signing_key=None):
     u = urlsplit(base)
     conn = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
-    headers = {"authorization": f"Bearer {token}", "did": did, "cos": "mac", "vsn": "1.0.0"}
+    headers = fixture_headers(token, did, signing_key)
     if body is not None:
         headers["content-type"] = "application/json"
         conn.request(method, path, body=json.dumps(body), headers=headers)
@@ -1234,6 +1352,11 @@ def offline_catchup(cfg, plan: dict, ledger_records: list[dict], tokens: dict) -
     bob2 = tokens["bob2"]
     base = cfg.http_base
     did = BOB_OFFLINE_DID
+    key = fixture_signing_key(getattr(cfg, "sign_key_file", None))
+
+    def request(method, uri, body=None):
+        return http_json(base, method, uri, bob2["token"], did, body, signing_key=key)
+
     expected_c2c = {}
     for rec in ledger_records:
         if rec.get("event") != "unit_finished":
@@ -1266,8 +1389,7 @@ def offline_catchup(cfg, plan: dict, ledger_records: list[dict], tokens: dict) -
         "error": None,
     }
     try:
-        status, page, raw = http_json(base, "GET", f"/api/v1/msg/offline?limit=200&did={did}&c2c_cursor=wal:start",
-                                      bob2["token"], did)
+        status, page, raw = request("GET", f"/api/v1/msg/offline?limit=200&did={did}&c2c_cursor=wal:start")
         if status != 200 or not isinstance(page, dict) or page.get("code") != 0:
             result["error"] = f"offline_get_failed status={status} code={page.get('code') if isinstance(page,dict) else None}"
             return result
@@ -1281,8 +1403,7 @@ def offline_catchup(cfg, plan: dict, ledger_records: list[dict], tokens: dict) -
         while c2c_sec.get("has_more") and c2c_sec.get("next_cursor") and guard < 20:
             guard += 1
             cursor = urlquote(str(c2c_sec["next_cursor"]))
-            st2, p2, _ = http_json(base, "GET", f"/api/v1/msg/offline?limit=200&did={did}&c2c_cursor={cursor}",
-                                   bob2["token"], did)
+            st2, p2, _ = request("GET", f"/api/v1/msg/offline?limit=200&did={did}&c2c_cursor={cursor}")
             if st2 != 200 or not isinstance(p2, dict) or p2.get("code") != 0:
                 break
             pl2 = p2.get("payload", {})
@@ -1297,8 +1418,7 @@ def offline_catchup(cfg, plan: dict, ledger_records: list[dict], tokens: dict) -
                 break
             guard += 1
             cursor = urlquote(str(nxt))
-            st2, p2, _ = http_json(base, "GET", f"/api/v1/msg/offline?limit=200&did={did}&c2g_cursor={cursor}",
-                                   bob2["token"], did)
+            st2, p2, _ = request("GET", f"/api/v1/msg/offline?limit=200&did={did}&c2g_cursor={cursor}")
             if st2 != 200 or not isinstance(p2, dict) or p2.get("code") != 0:
                 break
             pl2 = p2.get("payload", {})
@@ -1350,34 +1470,25 @@ def offline_catchup(cfg, plan: dict, ledger_records: list[dict], tokens: dict) -
         result["missing_c2g"] = [mid for mid in expected_c2g if mid not in c2g_ids]
         result["duplicate_c2g"] = sorted({i for i in c2g_ids if c2g_ids.count(i) > 1})
 
-        # ACK all c2c rows currently on the page (including pre-run backlog) so the
-        # dedicated offline device starts clean for the next run; verify processed_count.
-        if c2c_ids:
-            st, ack, _ = http_json(base, "POST", "/api/v1/msg/offline_ack",
-                                   bob2["token"], did, {"type": "c2c", "msg_ids": c2c_ids, "did": did})
-            result["c2c_ack_ok"] = bool(st == 200 and isinstance(ack, dict) and ack.get("code") == 0
-                                          and ack.get("payload", {}).get("processed_count") == len(c2c_ids))
-            st, ack2, _ = http_json(base, "POST", "/api/v1/msg/offline_ack",
-                                    bob2["token"], did, {"type": "c2c", "msg_ids": c2c_ids, "did": did})
-            result["c2c_repeat_ack_ok"] = bool(st == 200 and isinstance(ack2, dict) and ack2.get("code") == 0
-                                                and ack2.get("payload", {}).get("processed_count") == len(c2c_ids))
-        else:
-            result["c2c_ack_ok"] = result["c2c_repeat_ack_ok"] = True
+        # Product ACK contract caps each request at 200; a full window
+        # has more C2C messages than a single batch. Confirm each batch and replay.
+        for family, ids in (("c2c", c2c_ids), ("s2c", s2c_ids)):
+            ack_ok = repeat_ok = True
+            for offset in range(0, len(ids), 200):
+                batch = ids[offset:offset + 200]
+                payload = {"type": family, "msg_ids": batch, "did": did}
+                replies = [request("POST", "/api/v1/msg/offline_ack", payload)
+                           for _ in range(2)]
+                ok, repeated = (
+                    st == 200 and isinstance(ack, dict) and ack.get("code") == 0
+                    and (ack.get("payload") or {}).get("processed_count") == len(batch)
+                    for st, ack, _ in replies)
+                ack_ok = ack_ok and ok
+                repeat_ok = repeat_ok and repeated
+            result[f"{family}_ack_ok"] = ack_ok
+            result[f"{family}_repeat_ack_ok"] = repeat_ok
 
-        if s2c_ids:
-            st, ack, _ = http_json(base, "POST", "/api/v1/msg/offline_ack",
-                                   bob2["token"], did, {"type": "s2c", "msg_ids": s2c_ids, "did": did})
-            result["s2c_ack_ok"] = bool(st == 200 and isinstance(ack, dict) and ack.get("code") == 0
-                                          and ack.get("payload", {}).get("processed_count") == len(s2c_ids))
-            st, ack2, _ = http_json(base, "POST", "/api/v1/msg/offline_ack",
-                                    bob2["token"], did, {"type": "s2c", "msg_ids": s2c_ids, "did": did})
-            result["s2c_repeat_ack_ok"] = bool(st == 200 and isinstance(ack2, dict) and ack2.get("code") == 0
-                                                and ack2.get("payload", {}).get("processed_count") == len(s2c_ids))
-        else:
-            result["s2c_ack_ok"] = result["s2c_repeat_ack_ok"] = True
-
-        st, page2, _ = http_json(base, "GET", f"/api/v1/msg/offline?limit=200&did={did}&c2c_cursor=wal:start",
-                                 bob2["token"], did)
+        st, page2, _ = request("GET", f"/api/v1/msg/offline?limit=200&did={did}&c2c_cursor=wal:start")
         if st == 200 and isinstance(page2, dict) and page2.get("code") == 0:
             rem_c2c = {r.get("id") for r in (page2["payload"].get("c2c") or {}).get("list", [])}
             rem_s2c = {r.get("id") for r in (page2["payload"].get("s2c") or {}).get("list", [])}
@@ -1415,10 +1526,15 @@ def reconcile_postgres(cfg, plan: dict, ledger_records: list[dict], meta: dict,
         c2g_device_acks.extend(rec.get("c2g_device_acks", []))
     deleted_targets = {d["target_msg_id"] for d in deletes}
     revoked_targets = {a["target_msg_id"] for a in actions if a.get("action_kind") == "revoke"}
+    rejected = {r["unit_key"] for r in finished if r.get("family") == "control" and r.get("rejected")}
+    rejected_controls = [u for u in plan["units"] if u["unit_key"] in rejected]
 
     bias = int(cfg.wrong_checkpoint_bias) if wrong_checkpoint else 0
     timeout = float(cfg.projection_timeout_s)
     start = time.monotonic()
+    pg_ready_mono = meta.get("pg_ready_mono")
+    if cfg.profile == "long_default" and pg_ready_mono is not None:
+        timeout = min(timeout, max(0.0, pg_ready_mono + PROJECTION_BUDGET_S - start))
     failures = []
     checks = []
     last_snapshot = {}
@@ -1478,7 +1594,20 @@ def reconcile_postgres(cfg, plan: dict, ledger_records: list[dict], meta: dict,
                 else:
                     if m["content"] not in payload_text:
                         fail("message_missing", f"msg_c2g content mismatch {mid}")
-        # 3. S2C delete tombstones + checkpoints
+        # 3. Rejected controls must have no recovery projection for the refused action.
+        for unit in rejected_controls:
+            if unit["kind"] == "control_revoked_member_c2g":
+                blocked_id = unit["msg_id"]
+                unexpected = pquery("SELECT 1 FROM public.msg_c2g WHERE msg_id=%s LIMIT 1", (blocked_id,))
+            else:
+                blocked_id = unit["target_msg_id"]
+                unexpected = pquery(
+                    "SELECT 1 FROM public.msg_s2c_delete_tombstone WHERE msg_id=%s LIMIT 1", (blocked_id,))
+            if unexpected:
+                fail("revoked_request_unexpectedly_succeeded", f"rejected operation projected: {unit['unit_key']}")
+            checks.append({"type": "rejected_control", "unit_key": unit["unit_key"],
+                           "projection_absent": not unexpected})
+        # 4. S2C delete tombstones + checkpoints
         for d in deletes:
             rows = pquery(
                 "SELECT event_id, conv_key, conv_seq, hidden_for_uid FROM public.msg_s2c_delete_tombstone "
@@ -1504,7 +1633,7 @@ def reconcile_postgres(cfg, plan: dict, ledger_records: list[dict], meta: dict,
                      f"s2cdel checkpoint {d['partition_key']} < {d['s2c_seq']} (cp={cp[0][0] if cp else None})")
             checks.append({"type": "s2c_delete", "target": d["target_msg_id"],
                            "event_id": d["event_id"], "s2c_seq": d["s2c_seq"], "checkpoint": cp[0][0] if cp else None})
-        # 4. C2G action projection rows + checkpoints
+        # 5. C2G action projection rows + checkpoints
         for a in actions:
             rows = pquery(
                 "SELECT event_id, action_kind, partition_seq, request_id, target_event_id "
@@ -1529,7 +1658,7 @@ def reconcile_postgres(cfg, plan: dict, ledger_records: list[dict], meta: dict,
                      f"c2gact checkpoint {a['partition_key']} < {a['group_seq']} (cp={cp[0][0] if cp else None})")
             checks.append({"type": "c2g_action", "operation": a["operation_id"], "event_id": a["event_id"],
                            "group_seq": a["group_seq"], "checkpoint": cp[0][0] if cp else None})
-        # 5. C2C device ACK receipts
+        # 6. C2C device ACK receipts
         seen_ack = set()
         for ack in device_acks:
             key = (ack["msg_id"], ack["did"])
@@ -1619,6 +1748,8 @@ def reconcile_postgres(cfg, plan: dict, ledger_records: list[dict], meta: dict,
         "wrong_checkpoint_bias": bias,
         "elapsed_poll_s": round(time.monotonic() - start, 3),
         "projection_catchup_wall_s": wall_s,
+        "pg_ready_to_reconcile_s": time.monotonic() - pg_ready_mono
+            if pg_ready_mono is not None and not failures else None,
         "timeout_s": timeout,
     }
     return out
@@ -1692,7 +1823,7 @@ def evaluate_acceptance(plan: dict, ledger_records: list[dict], reconcile: dict 
         if rec is None:
             continue
         fp = rec.get("plan_fingerprint")
-        if fp and fp != sha256_hex(canonical_json(u)):
+        if fp != sha256_hex(canonical_json(u)):
             add("actual_input_differs_from_planned_matrix",
                 f"unit fingerprint differs: {u['unit_key']}", unit_key=u["unit_key"])
 
@@ -1708,7 +1839,7 @@ def evaluate_acceptance(plan: dict, ledger_records: list[dict], reconcile: dict 
             continue
         sent = int(rec.get("sent_count", 0) or 0)
         actual_sends[key] = actual_sends.get(key, 0) + sent
-        if rec.get("outcome") == "accepted" or rec.get("accepted"):
+        if sent > 0 and (rec.get("outcome") == "accepted" or rec.get("accepted")):
             accepted[key] = accepted.get(key, 0) + 1
         if rec.get("outcome") == "accepted_partial":
             add("message_missing", f"partial unit outcome: {u['unit_key']} errors={rec.get('errors')}")
@@ -1756,6 +1887,9 @@ def evaluate_acceptance(plan: dict, ledger_records: list[dict], reconcile: dict 
             code = "revoked_request_unexpectedly_succeeded" if u.get("control_id") == "revoked_member_c2g_send" \
                 else "revoked_request_unexpectedly_succeeded"
             add(code, f"rejected control accepted: {u['unit_key']}", unit_key=u["unit_key"])
+        if (plan.get("profile") == "long_default" and (rec.get("rejected") is not True
+                                                      or int(rec.get("sent_count", 0) or 0) == 0)):
+            add("expected_continue_rejected", f"rejected control not proved: {u['unit_key']}")
         if rec.get("outcome") in ("unknown", "error") or rec.get("errors") and any(
                 str(e).startswith("no_reply") for e in rec.get("errors", [])):
             add("expected_continue_rejected", f"reject control inconclusive: {u['unit_key']}",
@@ -1805,6 +1939,29 @@ def evaluate_acceptance(plan: dict, ledger_records: list[dict], reconcile: dict 
     else:
         add("recovery_projection_not_caught_up", "reconciliation not run")
 
+    if plan.get("profile") == "long_default":
+        for group, count in planned_by_fp.items():
+            if count < MIN_UNITS_PER_PHASE:
+                add("planned_sends_zero", f"insufficient formal matrix units for {group}: {count}")
+        if plan.get("outage_seconds", 0) < MIN_OUTAGE_S:
+            add("outage_below_minimum", "requested window is below 1800s")
+        if not offline or any(offline.get(k) is not True for k in (
+                "c2c_ack_ok", "s2c_ack_ok", "c2c_repeat_ack_ok", "s2c_repeat_ack_ok",
+                "drained_c2c", "drained_s2c")):
+            add("message_missing", "offline outcomes/ACK/drain evidence missing")
+        for r in ledger_records:
+            if r.get("event") == "violation":
+                add(r.get("code", "outage_evidence_incomplete"), r.get("detail", "runtime violation"))
+            if r.get("event") in ("baseline_heartbeat", "recovery_heartbeat") and r.get("pong") is not True:
+                add("lease_evidence_incomplete", f"{r.get('event')} did not obtain pong")
+        check_long_evidence(plan, ledger_records, reconcile, pre_recovery, ROLES, BODY_UID, add)
+    elif plan.get("profile") == "short_rehearsal":
+        interval = check_observation(ledger_records, add, minimum=plan["outage_seconds"], require_candidate=False)
+        if interval and interval[2] - interval[0] > 120:
+            add("outage_outside_rehearsal_budget", "short rehearsal exceeded 120s PG recovery window")
+        if not pre_recovery or pre_recovery.get("pending_unit_count") != 0:
+            add("outage_pending_units", "short rehearsal did not prove all pre-recovery work finished")
+
     # dedupe violations by (code, detail)
     dedup = {}
     for v in violations:
@@ -1821,6 +1978,24 @@ def evaluate_acceptance(plan: dict, ledger_records: list[dict], reconcile: dict 
         }
     return {"verdict": verdict, "violations": violations, "counts": counts,
             "planned_total": total_planned, "actual_sent_total": total_sent}
+
+
+def baseline_failure(plan, ledger_records, preheat_ok):
+    if preheat_ok is not True:
+        return "bidirectional C2C peer lease preheat failed"
+    heartbeats = {r.get("role"): r.get("pong") for r in ledger_records
+                  if r.get("event") == "baseline_heartbeat"}
+    if any(heartbeats.get(role) is not True for role in ROLES):
+        return "one or more required baseline pongs were not observed"
+    results = {r.get("unit_key"): r for r in ledger_records if r.get("event") == "unit_finished"}
+    for unit in plan["units"]:
+        if unit["phase"] != "baseline":
+            continue
+        observed = results.get(unit["unit_key"], {})
+        outcome = "rejected" if unit["family"] == "control" else "accepted"
+        if observed.get(outcome) is not True or not observed.get("sent_count") or observed.get("errors"):
+            return f"baseline business outcome did not meet its contract: {unit['unit_key']}"
+    return None
 
 
 def stage_is_outage(plan: dict, phase: str) -> bool:
@@ -1906,8 +2081,7 @@ async def pre_recovery_scan(ctx: RunCtx) -> dict:
                             "error": "expected_delivery_not_observed", "offset_s": ctx.offset()})
     cutoff = float(ctx.plan["outage_seconds"])
     planned = [u for u in ctx.plan["units"]
-               if u.get("family") != "control" and not phase_is_post_recovery(ctx.plan, u["phase"])
-               and u["planned_offset_s"] <= cutoff - 1.0]
+               if not phase_is_post_recovery(ctx.plan, u["phase"]) and u["planned_offset_s"] < cutoff]
     done = {r.get("unit_key") for r in records if r.get("event") == "unit_finished"}
     pending_units = [u["unit_key"] for u in planned if u["unit_key"] not in done]
     out = {"at_offset_s": ctx.offset(), "missing_deliveries": missing, "violations": violations,
@@ -1950,9 +2124,12 @@ async def lease_probe_task(ctx: RunCtx, stage: str, meta: dict, pairs: list[tupl
 async def run_controller(cfg, plan: dict) -> int:
     run_dir = Path(cfg.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "raw").mkdir(parents=True, exist_ok=True)
+    if (run_dir / "ledger.jsonl").exists() or (run_dir / "receipt.json").exists():
+        raise RuntimeError("run evidence directory already used; choose a fresh run ID/directory")
+    (run_dir / "raw").mkdir(parents=True, exist_ok=False)
     # plan file
-    (run_dir / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+    with (run_dir / "plan.json").open("x", encoding="utf-8") as f:
+        json.dump(plan, f, ensure_ascii=False, indent=2)
     tokens = load_json(Path(cfg.tokens_file))
     ledger = Ledger(run_dir)
     fault = parse_fault(cfg.fault)
@@ -1970,10 +2147,22 @@ async def run_controller(cfg, plan: dict) -> int:
 
     # Container guard only when outage will actually be executed.
     container_info = None
+    long_run = plan["profile"] == "long_default"
+    safe_endpoints(cfg)
+    pg = PG(cfg.pg_host, cfg.pg_port, cfg.pg_user, cfg.pg_db, cfg.pg_password_file)
+    candidate = None
+    key = fixture_signing_key(cfg.sign_key_file)
+    if long_run and (cfg.fault or not cfg.candidate_tar or not cfg.confirm_long_outage or not key):
+        raise RuntimeError("formal outage requires a frozen archive, local signing key, confirmation, and no injected fault")
     if not fault.get("omit_sender"):
-        container_info = validate_lane_container(cfg.pg_container, cfg.pg_container_id)
-        ledger.emit("pg_container_confirmed", container=cfg.pg_container,
-                    container_id=container_info["Id"], restart_policy="no")
+        if not await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 8.0):
+            raise RuntimeError("candidate's local readyz node does not match the exact test node")
+        container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
+        probe_candidate_db(cfg, pg_sysid)
+        candidate = bind_runtime_candidate(cfg)
+        ledger.emit("pg_target_bound", container=cfg.pg_container, owner=cfg.pg_owner,
+                    container_id=container_info["Id"], pg_system_id=pg_sysid, pg_database=cfg.pg_db,
+                    candidate=candidate, signed_client_requests=bool(key))
 
     roles_started = []
     missing_roles = []
@@ -1997,7 +2186,7 @@ async def run_controller(cfg, plan: dict) -> int:
             continue
         raw_dir = run_dir / "raw"
         clients[role] = WSClient(role, info["uid"], info["did"], info["token"], cfg.ws_url,
-                                 raw_dir, drop_deliveries=(drop_role == role))
+                                 raw_dir, drop_deliveries=(drop_role == role), signing_key=key)
         try:
             await clients[role].connect()
             roles_started.append(role)
@@ -2008,7 +2197,8 @@ async def run_controller(cfg, plan: dict) -> int:
 
     # token expiry check
     now = time.time()
-    total_span = float(plan["outage_seconds"]) + 300
+    total_span = (float(plan["outage_seconds"]) + PROJECTION_BUDGET_S + 60 if long_run
+                  else float(plan["outage_seconds"]) + 300)
     token_expired = []
     for role in roles_started:
         claims = decode_token_claims(tokens[role]["token"])
@@ -2028,7 +2218,14 @@ async def run_controller(cfg, plan: dict) -> int:
         "roles_started": roles_started, "missing_roles": missing_roles,
         "checks": {"token_expired_early": token_expired or None},
         "offline_device_did": BOB_OFFLINE_DID,
+        "candidate": candidate,
     }
+    if token_expired and not missing_roles:
+        for c in clients.values():
+            await c.close()
+        ledger.emit("violation", code="token_or_lease_expired_early", detail="token preflight failed")
+        ledger.close()
+        return 2
     if missing_roles:
         ledger.emit("violation", code="sender_or_recipient_not_started",
                     detail=f"roles not started: {missing_roles}")
@@ -2067,20 +2264,22 @@ async def run_controller(cfg, plan: dict) -> int:
     ledger.emit("schedule_started", run_id=plan["run_id"], t0_utc=utc_now(),
                 t_stop_epoch=ctx.t_stop_epoch)
 
-    # preheat C2C peer lease while PG is healthy
+    # Formal continuity requires both independently signed peer directions.
     if plan.get("preheat_c2c_leases", True) and "skip_sends" not in fault:
-        alice = clients["alice"]
-        # Message ids are contract-bounded; keep the synthetic preheat id short.
-        preheat_id = "preheat-" + sha_short(plan["run_id"], "preheat-c2c", length=24)
-        frame = {"id": preheat_id, "type": "C2C", "from": str(BODY_UID["alice"]), "to": str(BODY_UID["bob"]),
-                 "msg_type": "text", "action": "journal_c2c_lease",
-                 "created_at": int(time.time() * 1000), "payload": {}}
-        reply, _ = await req_reply(alice, frame, preheat_id, float(cfg.reply_timeout_s))
-        ok = isinstance(reply, dict) and reply.get("type") == "C2C_SERVER_ACK"
-        meta.setdefault("checks", {})["preheat_ok"] = ok
-        ledger.emit("preheat_c2c_lease", ok=ok, reply=summarize_reply(reply))
-        if not ok:
-            ctx.add_violation("expected_continue_rejected", "C2C peer lease preheat failed")
+        results = []
+        for from_role, to_role in (("alice", "bob"), ("bob", "alice")):
+            preheat_id = "preheat-" + sha_short(plan["run_id"], from_role, to_role, length=24)
+            frame = {"id": preheat_id, "type": "C2C", "from": str(BODY_UID[from_role]),
+                     "to": str(BODY_UID[to_role]), "msg_type": "text", "action": "journal_c2c_lease",
+                     "created_at": int(time.time() * 1000), "payload": {}}
+            reply, _ = await req_reply(clients[from_role], frame, preheat_id, float(cfg.reply_timeout_s))
+            ok = isinstance(reply, dict) and reply.get("type") == "C2C_SERVER_ACK"
+            results.append(ok)
+            ledger.emit("preheat_c2c_lease", from_role=from_role, to_role=to_role,
+                        ok=ok, reply=summarize_reply(reply))
+            if not ok:
+                ctx.add_violation("expected_continue_rejected", f"C2C peer lease preheat failed: {from_role}")
+        meta.setdefault("checks", {})["preheat_ok"] = all(results)
 
     # heartbeat tasks + unit tasks + outage driver start immediately so blocking
     # node probes can never delay baseline scheduling or the outage stop.
@@ -2088,7 +2287,8 @@ async def run_controller(cfg, plan: dict) -> int:
     hb_interval = float(plan.get("heartbeat_interval_s", 60))
     hb_tasks = [asyncio.create_task(heartbeat_loop(ctx, c, hb_interval, stop_hb)) for c in clients.values()]
     pairs = [(r, str(tokens[r]["uid"]), tokens[r]["did"]) for r in roles_started]
-    lease_tasks = [asyncio.create_task(lease_probe_task(ctx, "baseline_before_outage", meta, pairs))]
+    baseline_lease = asyncio.create_task(lease_probe_task(ctx, "baseline_before_outage", meta, pairs))
+    lease_tasks = [baseline_lease]
 
     # baseline heartbeat immediately after connect (lease renewal)
     async def baseline_heartbeats():
@@ -2109,6 +2309,9 @@ async def run_controller(cfg, plan: dict) -> int:
         if phase_is_post_recovery(plan, unit["phase"]):
             await ctx.recovery_ready.wait()
             due = ctx.t_stop + float(unit["planned_offset_s"]) + ctx.recovery_shift
+        elif unit["phase"].startswith("outage_"):
+            await ctx.outage_confirmed.wait()
+            due = ctx.t_stop + ctx.outage_shift + float(unit["planned_offset_s"])
         else:
             due = ctx.t_stop + float(unit["planned_offset_s"])
         if "skip_sends" in fault:
@@ -2127,79 +2330,141 @@ async def run_controller(cfg, plan: dict) -> int:
     pre_recovery_info = {"missing_deliveries": [], "violations": [], "missing_units": []}
     outage_meta = {}
 
+    async def docker_action(*args):
+        return await asyncio.to_thread(
+            subprocess.run, ["docker", *args], check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+    async def stopped_uninterrupted(stage):
+        info = await asyncio.to_thread(docker_inspect, container_info["Id"])
+        old_state, state = container_info["State"], info["State"]
+        if (state.get("Running") is not False or state.get("Status") != "exited"
+                or old_state.get("StartedAt") != state.get("StartedAt")
+                or container_info.get("RestartCount") != info.get("RestartCount")):
+            raise RuntimeError("fixture restarted, paused, or was replaced during outage")
+        ledger.emit(stage, container_id=info["Id"], started_at=state["StartedAt"],
+                    finished_at=state["FinishedAt"], restart_count=info["RestartCount"])
+
+    async def sample_down():
+        status = await asyncio.to_thread(pg.ping_status)
+        ledger.emit("pg_sample", pg_status=status, reachable=status != "NO_RESPONSE", offset_s=ctx.offset())
+        if status != "NO_RESPONSE":
+            raise RuntimeError("PG answered or a down probe was inconclusive")
+
+    async def hold_outage(down_mono):
+        deadline = down_mono + float(plan["outage_seconds"]) + 0.025
+        start = asyncio.create_task(lease_probe_task(ctx, "outage_start", meta, pairs))
+        lease_tasks.append(start)
+        mid = boundary = None
+        while True:
+            await sample_down()
+            now = time.monotonic()
+            if long_run and now >= down_mono + 900 and mid is None:
+                mid = asyncio.create_task(lease_probe_task(ctx, "outage_mid", meta, pairs))
+                lease_tasks.append(mid)
+            if long_run and now >= deadline - 12 and boundary is None:
+                boundary = asyncio.create_task(lease_probe_task(
+                    ctx, "outage_boundary_before_restore", meta, pairs))
+                lease_tasks.append(boundary)
+            if now >= deadline and (boundary is None or boundary.done() or now >= deadline + 4):
+                break
+            await asyncio.sleep(1)
+
     async def outage_driver():
         nonlocal outage_meta, pre_recovery_info
         await ctx.sleep_until(ctx.t_stop)
+        cid = container_info["Id"]
+        current = await asyncio.to_thread(docker_inspect, cid)
+        pg_container_identity(current, cfg.pg_container_id, cfg.pg_host, cfg.pg_port, cfg.pg_owner)
+        if current["State"]["StartedAt"] != container_info["State"]["StartedAt"]:
+            raise RuntimeError("fixture restarted after target preflight")
+        if await asyncio.to_thread(pg.system_identity) != pg_sysid:
+            raise RuntimeError("PG identity changed before stop")
+        if plan["profile"] != "negative_control":
+            problem = baseline_failure(plan, read_ledger(ledger.path), meta["checks"].get("preheat_ok"))
+            if problem:
+                raise RuntimeError(f"PG stop refused: {problem}")
+        if long_run:
+            if not baseline_lease.done():
+                raise RuntimeError("synthetic baseline lease probe did not finish before stop")
+            initial = baseline_lease.result()
+            if sorted(x.get("role") for x in initial) != sorted(ROLES):
+                raise RuntimeError("required baseline leases missing; refusing to stop PG")
+            required_end = (time.time() + MIN_OUTAGE_S + 30) * 1000
+            for session in initial:
+                role = session["role"]
+                if session.get("lease_ok") is not True or session.get("expires_at_ms", 0) <= required_end:
+                    raise RuntimeError(f"baseline lease does not cover the formal window: {role}")
+                if role in ("alice", "bob"):
+                    other = BODY_UID["bob" if role == "alice" else "alice"]
+                    peer = (session.get("peer_leases") or {}).get(other, {})
+                    if peer.get("expires_at_ms", 0) <= required_end:
+                        raise RuntimeError(f"baseline C2C peer lease does not cover the formal window: {role}")
         outage_meta["stop_command_epoch"] = time.time()
         ledger.emit("pg_stop_command_started", container=cfg.pg_container,
-                    container_id=container_info["Id"], offset_s=ctx.offset())
-        await asyncio.to_thread(subprocess.run, ["docker", "stop", "--time", "3", container_info["Id"]],
-                                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        pg = PG(cfg.pg_host, cfg.pg_port, cfg.pg_user, cfg.pg_db, cfg.pg_password_file)
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if not await asyncio.to_thread(pg.ready):
-                break
-            await asyncio.sleep(0.1)
-        outage_meta["pg_down_detected_epoch"] = time.time()
-        outage_meta["pg_down_offset_s"] = ctx.offset()
-        ledger.emit("pg_down_detected", offset_s=ctx.offset(), epoch=time.time())
-        # lease snapshot shortly after PG is down (restricted state)
-        await asyncio.sleep(0.8)
-        lease_tasks.append(asyncio.create_task(lease_probe_task(ctx, "outage_start", meta, pairs)))
-
-        # sample PG unavailability through the planned window
-        restore_at_offset = float(plan["outage_seconds"])
-        while ctx.offset() < restore_at_offset - 0.25:
-            reachable = await asyncio.to_thread(pg.ready)
-            ledger.emit("pg_sample", offset_s=ctx.offset(), reachable=reachable)
-            if reachable:
-                meta["checks"]["pg_reachable_during_outage"] = True
-                ctx.add_violation("expected_continue_rejected", "PG reachable during declared outage")
-            await asyncio.sleep(min(1.0, max(0.05, restore_at_offset - ctx.offset())))
-        # wait briefly for pre-recovery units to finish their replies
-        deadline = time.monotonic() + 2.5
-        while time.monotonic() < deadline:
-            done = {r.get("unit_key") for r in read_ledger(ledger.path) if r.get("event") == "unit_finished"}
-            pending = [u for u in plan["units"]
-                       if u.get("family") != "control" and not phase_is_post_recovery(plan, u["phase"])
-                       and u["unit_key"] not in done]
-            if not pending:
-                break
-            await asyncio.sleep(0.1)
-        pre_recovery_info = await pre_recovery_scan(ctx)
-        # lease snapshot at boundary (before restore), async so restore is never delayed
-        lease_tasks.append(asyncio.create_task(lease_probe_task(ctx, "outage_boundary_before_restore", meta, pairs)))
-
-        # restore PG
-        outage_meta["restore_command_epoch"] = time.time()
-        ledger.emit("pg_restart_command_started", container=cfg.pg_container,
-                    container_id=container_info["Id"], offset_s=ctx.offset())
-        await asyncio.to_thread(subprocess.run, ["docker", "start", container_info["Id"]],
-                                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        t_restore = time.monotonic()
+                    container_id=cid, offset_s=ctx.offset())
+        stop = asyncio.create_task(docker_action("stop", "--time", "3", cid))
+        try:
+            await asyncio.shield(stop)
+            await stopped_uninterrupted("pg_stopped_before_sampling")
+            down_ping = await asyncio.to_thread(pg.ping_status)
+            if down_ping != "NO_RESPONSE":
+                raise RuntimeError("PG did not stay down on the bound endpoint after container stop")
+            down_mono = time.monotonic()
+            outage_meta["pg_down_detected_epoch"] = time.time()
+            outage_meta["pg_down_offset_s"] = ctx.offset()
+            ledger.emit("pg_down_detected", offset_s=ctx.offset(), pg_status=down_ping,
+                        epoch=outage_meta["pg_down_detected_epoch"])
+            ctx.outage_shift = down_mono - ctx.t_stop
+            ctx.outage_confirmed.set()
+            await hold_outage(down_mono)
+            await stopped_uninterrupted("pg_stopped_after_sampling")
+            pre_recovery_info = await pre_recovery_scan(ctx)
+            if not long_run:
+                lease_tasks.append(asyncio.create_task(lease_probe_task(
+                    ctx, "outage_boundary_before_restore", meta, pairs)))
+            await sample_down()
+        finally:
+            # The command can time out after actually stopping the container.
+            # Wait for that command, then restore this exact ID before returning.
+            await asyncio.gather(stop, return_exceptions=True)
+            if not (await asyncio.to_thread(docker_inspect, cid))["State"]["Running"]:
+                outage_meta["restore_command_epoch"] = time.time()
+                outage_meta["restore_command_mono"] = time.monotonic()
+                ledger.emit("pg_restart_command_started", container=cfg.pg_container, container_id=cid,
+                            offset_s=ctx.offset(), epoch=outage_meta["restore_command_epoch"])
+                await docker_action("start", cid)
         deadline = time.monotonic() + 90
-        while time.monotonic() < deadline and not await asyncio.to_thread(pg.ready):
+        while not await asyncio.to_thread(pg.ready):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("PG did not become SQL-ready after restore")
             await asyncio.sleep(0.1)
+        ready_mono = time.monotonic()
+        if await asyncio.to_thread(pg.system_identity) != pg_sysid:
+            raise RuntimeError("PG cluster identity differs after recovery")
         outage_meta["pg_ready_epoch"] = time.time()
         outage_meta["pg_ready_offset_s"] = ctx.offset()
-        outage_meta["outage_measured_seconds"] = round(outage_meta["pg_ready_epoch"] - outage_meta["pg_down_detected_epoch"], 3)
+        outage_meta["confirmed_unavailability_s"] = round(
+            outage_meta["restore_command_mono"] - down_mono, 3)
+        outage_meta["outage_measured_seconds"] = round(ready_mono - down_mono, 3)
         ledger.emit("pg_ready", offset_s=ctx.offset(), epoch=outage_meta["pg_ready_epoch"],
+                    pg_system_id=pg_sysid, observed_mono=ready_mono,
                     outage_measured_seconds=outage_meta["outage_measured_seconds"])
-        ready_ok = await asyncio.to_thread(wait_http_readyz, cfg.http_base, 90.0)
+        meta["pg_ready_mono"] = ready_mono
+        meta["pg_ready_epoch"] = outage_meta["pg_ready_epoch"]
+        ready_ok = await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 90.0)
         outage_meta["readyz_epoch"] = time.time()
         outage_meta["readyz_offset_s"] = ctx.offset()
         meta["readyz_epoch"] = outage_meta["readyz_epoch"]
-        meta["pg_ready_epoch"] = outage_meta["pg_ready_epoch"]
         ledger.emit("node_readyz", ok=ready_ok, offset_s=ctx.offset())
         if not ready_ok:
-            ctx.add_violation("expected_continue_rejected", "node /readyz did not recover after PG restore")
+            raise RuntimeError("candidate /readyz did not recover after PG restore")
+        await asyncio.to_thread(probe_candidate_db, cfg, pg_sysid)
         rec_phase_start = float(plan["phase_offsets_s"]["recovery_projection"][0])
-        planned_recovery_at = ctx.t_stop + rec_phase_start
-        ctx.recovery_shift = max(0.0, time.monotonic() - planned_recovery_at)
+        planned_recovery_at = ctx.t_stop + ctx.outage_shift + rec_phase_start
+        ctx.recovery_shift = max(ctx.outage_shift, time.monotonic() - planned_recovery_at + ctx.outage_shift)
         ledger.emit("recovery_schedule_shift", shift_s=round(ctx.recovery_shift, 3),
                     readyz_offset_s=ctx.offset())
-        # post-recovery heartbeat (lease renewal / peer re-anchor)
         for client in clients.values():
             mark = client.mark()
             t0 = time.monotonic()
@@ -2216,29 +2481,24 @@ async def run_controller(cfg, plan: dict) -> int:
 
     outage_task = asyncio.create_task(outage_driver())
 
-    # wait for all unit tasks (bounded by unit_deadline)
-    remaining = max(1.0, ctx.unit_deadline - time.monotonic())
+    # Fail promptly on an outage-driver preflight/error; do not wait for
+    # downstream units whose readiness events can no longer arrive.
+    units = asyncio.gather(*unit_tasks, return_exceptions=True)
+    deadline = ctx.unit_deadline + (90 if long_run else 15)
     try:
-        await asyncio.wait_for(asyncio.gather(*unit_tasks, return_exceptions=True), timeout=remaining)
-    except asyncio.TimeoutError:
-        pending = [t for t in unit_tasks if not t.done()]
-        ledger.emit("controller_stopped_scheduling", pending_tasks=len(pending))
-        meta["checks"]["controller_stopped"] = f"unit tasks pending after deadline: {len(pending)}"
-        for t in pending:
-            t.cancel()
-    # ensure outage driver finished (should have completed before recovery phases)
-    try:
-        await asyncio.wait_for(outage_task, timeout=max(5.0, ctx.unit_deadline - time.monotonic() + 30))
+        await asyncio.wait_for(asyncio.shield(outage_task), timeout=max(1.0, deadline - time.monotonic()))
+        await asyncio.wait_for(units, timeout=max(1.0, deadline - time.monotonic()))
     except Exception as exc:
         ledger.emit("outage_driver_error", error=f"{type(exc).__name__}:{exc}")
-        meta["checks"]["controller_stopped"] = f"outage driver error: {exc}"
-        # best effort restore if it was stopped
-        try:
-            if container_info:
-                subprocess.run(["docker", "start", container_info["Id"]],
-                               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        except Exception:
-            pass
+        meta["checks"]["controller_stopped"] = f"outage driver/scheduling failure: {exc}"
+        outage_task.cancel()
+        units.cancel()
+        await asyncio.gather(outage_task, units, return_exceptions=True)
+    except asyncio.CancelledError:
+        outage_task.cancel()
+        units.cancel()
+        await asyncio.gather(outage_task, units, return_exceptions=True)
+        raise
 
     stop_hb.set()
     for t in hb_tasks:
@@ -2302,8 +2562,11 @@ async def run_controller(cfg, plan: dict) -> int:
         "reconcile_ok": reconcile_result.get("ok") if reconcile_result else None,
         "projection_catchup_wall_s": reconcile_result.get("projection_catchup_wall_s") if reconcile_result else None,
         "pre_recovery_missing": len(pre_recovery_info.get("missing_deliveries", [])),
-        "lease_check_1800s_continuity": "NOT_RUN (short rehearsal; 1800s continuity reserved for final long window)"
-            if plan["profile"] != "long_default" else "CHECKED_IN_RUN",
+        "lease_check_1800s_continuity": "NOT_RUN" if not long_run
+            else ("VERIFIED" if evaluation["verdict"] == "PASS" else "NOT_VERIFIED"),
+        "candidate": candidate,
+        "pg_ready_to_reconcile_s": reconcile_result.get("pg_ready_to_reconcile_s")
+            if reconcile_result else None,
         "raw_logs": {
             "ledger": str(ledger.path),
             "frames_dir": str(run_dir / "raw"),
@@ -2341,7 +2604,9 @@ def make_cfg(args):
         pg_host=args.pg_host, pg_port=args.pg_port, pg_user=args.pg_user, pg_db=args.pg_db,
         pg_password_file=args.pg_password_file,
         pg_container=args.pg_container, pg_container_id=args.pg_container_id,
-        tokens_file=args.tokens_file, fault=args.fault,
+        pg_owner=args.pg_owner, candidate_tar=args.candidate_tar, candidate_sha256=args.candidate_sha256,
+        confirm_long_outage=getattr(args, "confirm_long_outage", False),
+        tokens_file=args.tokens_file, fault=args.fault, sign_key_file=args.sign_key_file,
         reply_timeout_s=args.reply_timeout_s, projection_timeout_s=args.projection_timeout_s,
         wrong_checkpoint_bias=args.wrong_checkpoint_bias,
     )
@@ -2367,10 +2632,14 @@ def build_parser():
     common.add_argument("--pg-password-file", default="/private/tmp/pg30v52-a5/acc/pg.pw")
     common.add_argument("--pg-container", default="pg30v52-a5-pg18")
     common.add_argument("--pg-container-id", default=None)
+    common.add_argument("--pg-owner", default=None, help="explicit org.imboy.pg30.owner label")
+    common.add_argument("--candidate-tar", default=None)
+    common.add_argument("--candidate-sha256", default=None)
     common.add_argument("--tokens-file", default="/private/tmp/pg30v52-a5/acc/session.json")
+    common.add_argument("--sign-key-file", help="private native signing key for this synthetic fixture")
     common.add_argument("--fault", default=None)
     common.add_argument("--reply-timeout-s", type=float, default=8.0)
-    common.add_argument("--projection-timeout-s", type=float, default=90.0)
+    common.add_argument("--projection-timeout-s", type=float)
     common.add_argument("--wrong-checkpoint-bias", type=int, default=100000)
 
     pp = sub.add_parser("plan", parents=[common])
@@ -2380,6 +2649,8 @@ def build_parser():
 
     pr = sub.add_parser("run", parents=[common])
     pr.add_argument("--run-dir", required=True)
+    pr.add_argument("--confirm-long-outage", action="store_true",
+                    help="confirm interruption of this exact synthetic PG cluster")
 
     pc = sub.add_parser("reconcile", parents=[common])
     pc.add_argument("--run-dir", required=True)
@@ -2406,21 +2677,72 @@ def cmd_plan(args):
 
 def cmd_reconcile(args):
     cfg = make_cfg(args)
+    safe_endpoints(cfg)
+    if cfg.pg_host != "127.0.0.1" or cfg.pg_port in RESERVED_PORTS:
+        raise RuntimeError("refusing to reconcile against a non-fixture PG endpoint")
     run_dir = Path(args.run_dir)
     plan = load_json(run_dir / "plan.json")
     meta = load_json(run_dir / "meta.json")
     records = read_ledger(run_dir / "ledger.jsonl")
     result = reconcile_postgres(cfg, plan, records, meta, bool(args.wrong_checkpoint))
-    (run_dir / "reconcile.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    out = run_dir / "reconcile-rerun.json"
+    with out.open("x", encoding="utf-8") as f:
+        json.dump(result, f, indent=2)
     print(json.dumps({"ok": result["ok"], "failures": result["failures"],
                       "projection_catchup_wall_s": result.get("projection_catchup_wall_s"),
-                      "out": str(run_dir / "reconcile.json")}, ensure_ascii=False))
+                      "out": str(out)}, ensure_ascii=False))
     return 0 if result["ok"] else 1
+
+
+def validate_run_plan(plan, fault):
+    profile = plan["profile"]
+    if profile == "long_default":
+        counts = plan["counts_per_family_per_phase"]
+        if (plan["outage_seconds"] != MIN_OUTAGE_S or set(counts) != set(FAMILIES)
+                or any(type(n) is not int or n < MIN_UNITS_PER_PHASE for n in counts.values())):
+            raise ValueError("formal window requires 1800s and at least 20 units per family per phase")
+    elif profile == "short_rehearsal":
+        if not 90 <= plan["outage_seconds"] <= 120 or fault:
+            raise ValueError("short rehearsal must be 90–120s and cannot inject failures")
+    elif profile == "negative_control":
+        if not 0 < plan["outage_seconds"] <= 60 or not fault:
+            raise ValueError("negative-control profile requires injected failures and at most 60s")
+    else:
+        raise ValueError("unknown outage run profile")
+    shipped = load_json(DEFAULT_MATRIX)
+    phases = {phase["id"] for phase in shipped["phases"]}
+    if set(plan["phase_offsets_s"]) != phases:
+        raise ValueError("outage plan must cover all canonical phase IDs")
+    units = plan["units"]
+    if len(units) != len({unit["unit_key"] for unit in units}):
+        raise ValueError("duplicate unit identity in outage input")
+    if profile == "long_default" and any(plan[k] != shipped["profiles"][profile][k] for k in (
+            "phase_offsets_s", "lease_check", "heartbeat_interval_s")):
+        raise ValueError("formal window must use canonical time/lease/heartbeat controls")
+
+
+def guarded_run(cfg, plan):
+    cid = cfg.pg_container_id or ""
+    if not re.fullmatch(r"[0-9a-f]{64}", cid):
+        raise ValueError("supply an independently verified full PG container ID; names are not authority")
+    # Do not unlink a lock inode while another process can still hold it.
+    path = Path(tempfile.gettempdir()) / f"imboy-pg30-{cid}.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("another PG30 runner owns this immutable local fixture") from exc
+        return asyncio.run(run_controller(cfg, plan))
+    finally:
+        os.close(fd)
 
 
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.projection_timeout_s is None:
+        args.projection_timeout_s = PROJECTION_BUDGET_S if args.profile == "long_default" else 90.0
     cfg = make_cfg(args)
     if args.cmd == "plan":
         return cmd_plan(args)
@@ -2431,14 +2753,15 @@ def main(argv=None):
             args.run_id = f"pg30v52-{args.profile}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
         cfg.run_id = args.run_id
         matrix = load_json(Path(args.matrix))
-        plan_path = Path(args.run_dir) / "plan.json"
-        if plan_path.is_file() and not getattr(args, "regen_plan", False):
-            plan = load_json(plan_path)
-            if plan.get("run_id") != args.run_id or plan.get("profile") != args.profile:
-                plan = build_plan(matrix, args.profile, args.run_id, args.group_id, args.run_dir)
-        else:
-            plan = build_plan(matrix, args.profile, args.run_id, args.group_id, args.run_dir)
-        return asyncio.run(run_controller(cfg, plan))
+        plan = build_plan(matrix, args.profile, args.run_id, args.group_id, args.run_dir)
+        try:
+            validate_run_plan(plan, cfg.fault)
+            if not cfg.projection_timeout_s > 0:
+                parser.error("--projection-timeout-s must be positive")
+            return guarded_run(cfg, plan)
+        except (RuntimeError, ValueError) as exc:
+            print(f"PG30_RUN_REFUSED: {exc}", file=sys.stderr)
+            return 2
     return 2
 
 

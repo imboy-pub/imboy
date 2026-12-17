@@ -7,21 +7,20 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${PY:-python3}"
-EV_DIR="${EV_DIR:-/private/tmp/pg30v52-a5/evidence/negative-controls}"
-CONTAINER="${PG30V52_CONTAINER:-pg30v52-a5-pg18}"
-CID="${PG30V52_CONTAINER_ID:-$(docker inspect --format '{{.Id}}' "$CONTAINER")}"
-PROFILE="${PG30V52_NEG_PROFILE:-negative_control}"
+EV_DIR="${EV_DIR:?required fresh evidence directory}"
+CONTAINER="${PG30V52_CONTAINER:?required fixture name}"
+CID="${PG30V52_CONTAINER_ID:?required verified full container ID}"
+EXTRA=("$@")
 NODE="${PG30V52_NODE:-a5reky@127.0.0.1}"
 RUN_SUFFIX="${PG30V52_NEG_SUFFIX:-$(date -u +%H%M%S)}"
-mkdir -p "$EV_DIR"
+mkdir "$EV_DIR"
 
 run_case() {
   local name="$1" fault="$2" proj_timeout="${3:-30}"
   local rd="$EV_DIR/$name"
-  rm -rf "$rd"
   set +e
-  "$PY" "$HERE/pg30v52_controller.py" run \
-    --profile "$PROFILE" --run-id "neg-$name-$RUN_SUFFIX" --run-dir "$rd" \
+  "$PY" -B "$HERE/pg30v52_controller.py" run ${EXTRA[@]+"${EXTRA[@]}"} \
+    --profile negative_control --run-id "neg-$name-$RUN_SUFFIX" --run-dir "$rd" \
     --node "$NODE" --pg-container "$CONTAINER" --pg-container-id "$CID" \
     --fault "$fault" --projection-timeout-s "$proj_timeout" \
     > "$EV_DIR/$name.controller.out" 2>&1

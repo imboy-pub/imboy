@@ -19,6 +19,7 @@ live node/PG:
 import copy
 import importlib.util
 import json
+import sys
 import unittest
 from pathlib import Path
 
@@ -27,9 +28,11 @@ REPO = HERE.parent.parent
 CTRL_PATH = REPO / "test/acceptance/delivery/pg30v52/pg30v52_controller.py"
 MATRIX_PATH = REPO / "test/acceptance/delivery/pg30v52/send_matrix.json"
 
+sys.path.insert(0, str(CTRL_PATH.parent))
 spec = importlib.util.spec_from_file_location("pg30v52_controller", CTRL_PATH)
 ctrl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ctrl)
+sys.path.pop(0)
 
 ALL_CODES = [
     "planned_sends_zero",
@@ -256,6 +259,234 @@ class EvaluatorFailureConditionsTest(unittest.TestCase):
             "actual_input_differs_from_planned_matrix",
         }
         self.assertEqual(exercised, set(ALL_CODES))
+
+
+class LongWindowEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = ctrl.build_plan(json.loads(MATRIX_PATH.read_text()), "long_default",
+                                    "synthetic-long", "900500000001", "/tmp/ut-long")
+        self.meta = base_meta(self.plan)
+        self.meta["candidate"] = {
+            "tar_sha256": "b" * 64,
+            "beam_sha256": {m: "c" * 64 for m in ctrl.CANDIDATE_BEAMS},
+        }
+        self.base = 100.0
+        self.stop = 1900.0
+        self.ready = 1902.0
+        self.wall_base = 1_700_000_000.0
+        cid = "a" * 64
+        sid = "7720132797098655787"
+        stop_identity = dict(container_id=cid, started_at="started-fixture",
+                             finished_at="finished-fixture", restart_count=0)
+        self.pre = {"pending_unit_count": 0, "pending_units": [], "missing_deliveries": []}
+        self.reconcile = dict(base_reconcile(), journal_domain_partitions={"c2c": 42},
+                              checkpoint_lag=[], pg_ready_to_reconcile_s=600.0)
+        self.records = [
+            self.event("pg_target_bound", 30, pg_system_id=sid, container_id=cid,
+                       candidate=self.meta["candidate"], signed_client_requests=True),
+            self.event("pg_stop_command_started", 99, container_id=cid),
+            self.event("pg_stopped_before_sampling", self.base - .1, **stop_identity),
+            self.event("pg_down_detected", self.base, pg_status="NO_RESPONSE"),
+            *(self.event("pg_sample", t, pg_status="NO_RESPONSE")
+              for t in range(int(self.base) + 2, int(self.stop) + 1, 2)),
+            self.event("pg_stopped_after_sampling", self.stop - .02, **stop_identity),
+            self.event("pre_recovery_check", self.stop - 0.01, **self.pre),
+            self.event("pg_restart_command_started", self.stop, container_id=cid,
+                       epoch=self.wall_base + self.stop - self.base),
+            self.event("pg_ready", self.ready, pg_system_id=sid, observed_mono=self.ready),
+            self.event("node_readyz", self.ready + 3, ok=True),
+            self.event("reconcile_finished", self.ready + 600, ok=True),
+        ]
+        for role in ctrl.ROLES:
+            self.records.append(self.event("baseline_heartbeat", 91, role=role, pong=True))
+            self.records.extend(self.event("heartbeat_ok", t, role=role)
+                                for t in range(120, 1901, 60))
+            self.records.append(self.event("recovery_heartbeat", 1907, role=role, pong=True))
+        from pg30v52_admission import REQUIRED_LEASE_STAGES
+        for stage, stamp in zip(REQUIRED_LEASE_STAGES, (90, 101, 1000, 1894, 1908, 2503)):
+            self.records.append(self.event("lease_snapshot", stamp, stage=stage,
+                                           sessions=[self.lease(role, stamp) for role in ctrl.ROLES]))
+        for unit, record in zip(self.plan["units"], base_ledger(self.plan)):
+            stamp = self.base + unit["planned_offset_s"]
+            self.records.append(self.event("unit_started", stamp, unit_key=unit["unit_key"]))
+            self.records.append(dict(record, ts_mono=stamp + .1))
+        self.records.sort(key=lambda r: r["ts_mono"])
+
+    @staticmethod
+    def event(name, stamp, **fields):
+        return {"event": name, "ts_mono": stamp, **fields}
+
+    def lease(self, role, stamp):
+        uid = ctrl.BODY_UID[role]
+        start = int(self.wall_base - 11) * 1000
+        until = start + (2040 if stamp < self.ready else 4080) * 1000
+        peer = {"alice": ctrl.BODY_UID["bob"], "bob": ctrl.BODY_UID["alice"]}.get(role)
+        return dict(role=role, uid=uid, did=ctrl.BODY_DID[role], pid=f"<0.{uid}.0>", present=True,
+                    lease_ok=True, issued_at_ms=start, expires_at_ms=until,
+                    node_now_ms=int((self.wall_base + stamp - self.base) * 1000),
+                    restricted=101 <= stamp < self.stop,
+                    peer_leases={peer: {"expires_at_ms": until}} if peer else {})
+
+    def record(self, event):
+        return next(r for r in self.records if r["event"] == event)
+
+    def evaluate(self):
+        return ctrl.evaluate_acceptance(self.plan, self.records, self.reconcile, self.meta, self.pre)
+
+    def require_failure(self, code):
+        result = self.evaluate()
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn(code, {v["code"] for v in result["violations"]})
+
+    def test_boundary_1800_and_catchup_600_pass(self):
+        self.assertEqual(self.plan["planned_send_total"], 840)
+        result = self.evaluate()
+        self.assertEqual(result["verdict"], "PASS", result["violations"])
+
+    def test_short_rehearsal_cannot_reuse_long_timing(self):
+        self.plan["profile"] = "short_rehearsal"
+        self.require_failure("outage_outside_rehearsal_budget")
+
+    def test_1799_observed_fails_even_if_pg_ready_after_1800(self):
+        self.records = [r for r in self.records if not (
+            r["event"] == "pg_sample" and r["ts_mono"] == self.stop)]
+        self.records.append(self.event("pg_sample", self.stop - 1, pg_status="NO_RESPONSE"))
+        self.require_failure("outage_below_minimum")
+
+    def test_unobserved_pg_gap_fails(self):
+        self.records = [r for r in self.records if r["event"] != "pg_sample"
+                        or not 306 <= r["ts_mono"] <= 312]
+        self.require_failure("outage_sampling_gap")
+
+    def test_reachable_and_inconclusive_pg_fail(self):
+        for status in ("OK", "REJECT", "NO_ATTEMPT", None):
+            with self.subTest(status=status):
+                self.record("pg_sample")["pg_status"] = status
+                self.require_failure("outage_pg_reachable")
+
+    def test_wrong_recovered_pg_fails(self):
+        self.record("pg_ready")["pg_system_id"] = "1"
+        self.require_failure("outage_wrong_database")
+
+    def test_601s_after_actual_sql_ready_fails_even_if_readyz_recent(self):
+        self.record("reconcile_finished")["ts_mono"] += 1
+        self.record("node_readyz")["ts_mono"] += 59
+        self.reconcile["pg_ready_to_reconcile_s"] = 601
+        self.require_failure("recovery_projection_deadline_exceeded")
+
+    def test_container_restart_invalidates_down_proof(self):
+        self.record("pg_stopped_after_sampling")["restart_count"] = 1
+        self.require_failure("outage_wrong_database")
+
+    def test_missing_tar_to_live_candidate_binding_fails(self):
+        self.record("pg_target_bound")["candidate"] = None
+        self.require_failure("outage_candidate_unbound")
+
+    def test_formal_outage_requires_signed_fixture(self):
+        self.record("pg_target_bound")["signed_client_requests"] = False
+        self.require_failure("outage_candidate_unbound")
+
+    def test_expected_reject_requires_actual_send(self):
+        rec = next(r for r in self.records if r["event"] == "unit_finished"
+                   and r.get("family") == "control")
+        rec["sent_count"] = 0
+        rec["rejected"] = False
+        self.require_failure("expected_continue_rejected")
+
+    def test_missing_observed_sql_ready_fails(self):
+        self.record("pg_ready").pop("observed_mono")
+        self.require_failure("outage_evidence_incomplete")
+
+    def test_missing_or_invalid_lease_fails(self):
+        self.record("lease_snapshot")["sessions"][0]["present"] = False
+        self.require_failure("lease_evidence_incomplete")
+
+    def test_failed_lease_probe_fails(self):
+        self.records.append(self.event("lease_probe_failed", 115, stage="outage_start"))
+        self.require_failure("lease_evidence_incomplete")
+
+    def test_lost_heartbeat_fails_even_if_other_final_data_green(self):
+        self.records.append(self.event("heartbeat_failed", 115, role="alice"))
+        self.require_failure("lease_evidence_incomplete")
+
+    def test_missing_heartbeats_fail_even_if_each_lease_probe_survives(self):
+        self.records = [r for r in self.records if not (
+            r["event"] == "heartbeat_ok" and r.get("role") == "bob")]
+        self.require_failure("lease_evidence_incomplete")
+
+    def test_pending_before_restore_fails(self):
+        self.pre["pending_unit_count"] = 1
+        self.pre["pending_units"] = ["late"]
+        self.require_failure("outage_pending_units")
+
+    def test_send_after_recovery_cannot_be_counted_as_outage(self):
+        record = next(r for r in self.records if r["event"] == "unit_finished"
+                      and r.get("phase") == "outage_1800_boundary")
+        record["ts_mono"] = self.ready
+        self.require_failure("outage_unit_outside_window")
+
+    def test_missing_partition_reconciliation_does_not_pass(self):
+        self.reconcile["journal_domain_partitions"] = {}
+        self.require_failure("recovery_projection_not_caught_up")
+
+
+class TargetIdentityTest(unittest.TestCase):
+    def setUp(self):
+        self.owner = "pg30v52-owner01"
+        self.cid = "d" * 64
+        publish = {"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "25871"}]}
+        self.info = {
+            "Id": self.cid, "Name": f"/{self.owner}-pg18",
+            "State": {"Running": True, "Paused": False},
+            "Config": {"Labels": {"org.imboy.pg30.owner": self.owner}},
+            "HostConfig": {"PortBindings": publish, "RestartPolicy": {"Name": "no"}},
+            "NetworkSettings": {"Ports": publish},
+            "Mounts": [{"Type": "volume", "Name": f"{self.owner}-pgdata"}],
+        }
+
+    def test_exact_target(self):
+        self.assertEqual(ctrl.pg_container_identity(self.info, self.cid, "127.0.0.1", 25871,
+                                                    self.owner), self.cid)
+
+    def test_reject_wrong_id_host_port_or_owner(self):
+        for args in ((None, "127.0.0.1", 25871, self.owner),
+                     (self.cid[:12], "127.0.0.1", 25871, self.owner),
+                     (self.cid, "127.0.0.2", 25871, self.owner),
+                     (self.cid, "127.0.0.1", 4323, self.owner),
+                     (self.cid, "127.0.0.1", 25872, self.owner),
+                     (self.cid, "127.0.0.1", 25871, "pg30v52-other01")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                ctrl.pg_container_identity(self.info, *args)
+
+    def test_reject_shared_mount_and_automatic_restart(self):
+        self.info["Mounts"] = [{"Type": "volume", "Name": "imboy_pg18_data"}]
+        with self.assertRaises(ValueError):
+            ctrl.pg_container_identity(self.info, self.cid, "127.0.0.1", 25871, self.owner)
+        self.info["Mounts"] = []
+        self.info["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+        with self.assertRaises(ValueError):
+            ctrl.pg_container_identity(self.info, self.cid, "127.0.0.1", 25871, self.owner)
+
+
+class BaselineStopPreflightTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = base_plan()
+        self.records = base_ledger(self.plan) + [
+            {"event": "baseline_heartbeat", "role": role, "pong": True} for role in ctrl.ROLES
+        ]
+
+    def test_healthy_baseline_allows_stop(self):
+        self.assertIsNone(ctrl.baseline_failure(self.plan, self.records, True))
+
+    def test_failed_preheat_prevents_any_stop(self):
+        self.assertIn("preheat failed", ctrl.baseline_failure(self.plan, self.records, False))
+
+    def test_failed_pong_or_send_prevents_any_stop(self):
+        missing_pong = [r for r in self.records if r.get("role") != "alice"]
+        self.assertIn("pongs", ctrl.baseline_failure(self.plan, missing_pong, True))
+        bad = next(r for r in self.records if r.get("phase") == "baseline")
+        bad["sent_count"] = 0
+        self.assertIn("business outcome", ctrl.baseline_failure(self.plan, self.records, True))
 
 
 class MatrixPlanTest(unittest.TestCase):

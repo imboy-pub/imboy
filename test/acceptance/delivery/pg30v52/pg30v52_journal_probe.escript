@@ -10,10 +10,14 @@ main([NodeStr, CookieStr, "partitions" | _]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> print_partitions(Node) end);
 main([NodeStr, CookieStr, "projector" | _]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> print_projector(Node) end);
+main([NodeStr, CookieStr, "db_identity"]) ->
+    with_node(NodeStr, CookieStr, fun print_db_identity/1);
+main([NodeStr, CookieStr, "beam_hash" | Modules]) ->
+    with_node(NodeStr, CookieStr, fun(Node) -> [print_beam_hash(Node, M) || M <- Modules], ok end);
 main([NodeStr, CookieStr, "leases" | Specs]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> [print_leases(Node, S) || S <- Specs], ok end);
 main(_) ->
-    io:format(standard_error, "usage: probe <node> <cookie> partitions|projector|leases ...~n", []),
+    io:format(standard_error, "usage: probe <node> <cookie> partitions|projector|leases|db_identity|beam_hash ...~n", []),
     halt(2).
 
 with_node(NodeStr, CookieStr, Fun) ->
@@ -26,6 +30,34 @@ with_node(NodeStr, CookieStr, Fun) ->
         pang ->
             io:format(standard_error, "NODE_UNREACHABLE ~s~n", [NodeStr]),
             halt(3)
+    end.
+
+%% Read through the candidate application pool; print only evidence scalars.
+print_db_identity(Node) ->
+    Query = <<"SELECT system_identifier::text AS id, current_database() AS db FROM pg_control_system()">>,
+    case rpc:call(Node, elib_pg, query_ro, [Query, []], 7000) of
+        {ok, [#{<<"id">> := Id, <<"db">> := Db}]} when is_binary(Id), is_binary(Db) ->
+            io:format("DB_IDENTITY\t~ts\t~ts~n", [Id, Db]);
+        _ ->
+            io:format(standard_error, "DB_IDENTITY_UNAVAILABLE~n", []),
+            halt(5)
+    end.
+
+print_beam_hash(Node, Name) ->
+    Mod = list_to_atom(Name),
+    case rpc:call(Node, code, get_object_code, [Mod], 5000) of
+        {Mod, Bin, _} when is_binary(Bin) ->
+            case {beam_lib:md5(Bin), rpc:call(Node, Mod, module_info, [md5], 5000)} of
+                {{ok, {Mod, Md5}}, Md5} ->
+                    Hash = string:lowercase(binary_to_list(binary:encode_hex(crypto:hash(sha256, Bin)))),
+                    io:format("BEAM_SHA256\t~s\t~s~n", [Name, Hash]);
+                _ ->
+                    io:format(standard_error, "BEAM_LOADED_CODE_DIFFERS ~s~n", [Name]),
+                    halt(6)
+            end;
+        _ ->
+            io:format(standard_error, "BEAM_HASH_UNAVAILABLE ~s~n", [Name]),
+            halt(6)
     end.
 
 print_partitions(Node) ->
@@ -119,10 +151,17 @@ print_session(Node, Role, Uid, DidStr, Pid, Now) ->
             false ->
                 {0, ""}
         end,
-    io:format(
-        "SESSION\t~s\t~s\t~s\t~p\t~p\t~B\t~B\t~p\t~B\t~p\t~ts~n",
-        [Role, integer_to_list(Uid), DidStr, Pid, LeaseOk, Issued, Expires, Restricted, RemainingS, Now, PeerInfo]
-    ).
+    %% pid_to_list on its owner uses a stable local representation across probes.
+    StablePid = rpc:call(Node, erlang, pid_to_list, [Pid], 1500),
+    case is_list(StablePid) of
+        true ->
+            io:format(
+                "SESSION\t~s\t~s\t~s\t~s\t~p\t~B\t~B\t~p\t~B\t~p\t~ts~n",
+                [Role, integer_to_list(Uid), DidStr, StablePid, LeaseOk, Issued, Expires, Restricted, RemainingS, Now, PeerInfo]
+            );
+        false ->
+            io:format("LEASE_ERROR\t~s\tpid_unavailable~n", [Role])
+    end.
 
 peer_leases(Node, Pid, Now) ->
     case rpc:call(Node, erlang, process_info, [Pid, dictionary], 1500) of
