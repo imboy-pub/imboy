@@ -15,6 +15,9 @@ issue_tx(Conn, OrgId, AppId, Secret, ExpiresAt) when
     PreId = enterprise_application_credential_repo:next_id(),
     Prefix = <<"ib_int_", (integer_to_binary(PreId))/binary>>,
     Digest = binary:encode_hex(crypto:hash(sha256, Secret), lowercase),
+    %% Opaque historical AEAD-material shape (never used for auth after R10;
+    %% the retired ib_int_ parser rejects the prefix before any decrypt).
+    Opaque = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
     ExpiresParam =
         case ExpiresAt of
             undefined -> null;
@@ -23,11 +26,11 @@ issue_tx(Conn, OrgId, AppId, Secret, ExpiresAt) when
     Sql = <<
         "INSERT INTO enterprise_application_credential "
         "(id, organization_id, application_id, credential_prefix, secret_digest, "
-        " status, expires_at, created_at) "
-        "VALUES ($1, $2, $3, $4, $5, 'active', $6::timestamptz, CURRENT_TIMESTAMP) "
+        " signing_secret_enc, status, expires_at, created_at) "
+        "VALUES ($1, $2, $3, $4, $5, $6, 'active', $7::timestamptz, CURRENT_TIMESTAMP) "
         "RETURNING id"
     >>,
-    case elib_pg:query(Conn, Sql, [PreId, OrgId, AppId, Prefix, Digest, ExpiresParam]) of
+    case elib_pg:query(Conn, Sql, [PreId, OrgId, AppId, Prefix, Digest, Opaque, ExpiresParam]) of
         {ok, [Row | _]} ->
             {ok, #{
                 credential_id => maps:get(<<"id">>, Row),
