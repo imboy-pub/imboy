@@ -42,6 +42,15 @@ organization_mapping_is_bound_to_scoped_key_and_expiry_is_not_a_gate_test() ->
         meck:unload([elib_pg, journal_revision_guard])
     end.
 
+binding_revision_key_is_utf8_safe_test() ->
+    lists:foreach(
+        fun(Alias) ->
+            Key = enterprise_binding_revision:key(7, Alias),
+            ?assert(is_binary(unicode:characters_to_binary(Key)))
+        end,
+        [<<"FINAL-UPGRADE-EXT">>, <<"org-alias">>, <<"合成-外部组织"/utf8>>]
+    ).
+
 binding_prepare_requires_exact_ready_nonce_epoch_test() ->
     Modules = [
         enterprise_internal_signature_repo, msg_journal_enterprise_nonce, journal_revision_guard

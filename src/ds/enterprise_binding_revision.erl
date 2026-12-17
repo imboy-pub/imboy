@@ -47,7 +47,9 @@ verified_tx(Conn, System, External) ->
 
 -spec key(pos_integer(), binary()) -> binary().
 key(System, External) when is_integer(System), System > 0, is_binary(External) ->
-    Digest = crypto:hash(sha256, External),
+    %% Journal/PG revision locks pass this key as text parameters; hex keeps
+    %% arbitrary external-organization byte sequences UTF-8 safe.
+    Digest = binary:encode_hex(crypto:hash(sha256, External), lowercase),
     <<"enterprise-organization-binding:", (integer_to_binary(System))/binary, $:, Digest/binary>>.
 
 %% The legacy absolute-expiry slot is retained in the revision value shape as
