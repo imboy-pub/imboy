@@ -21,7 +21,7 @@
 %%%    异 body → 存证回放原样（digest 恒 {} 的 body-ignored 语义实证，
 %%%    与 INT-21 族形成对照）**；缺幂等键 → 400。
 %%%
-%%% 载体：基架 chn_a1(ws_a1)/chn_a2(ws_a2) 现成；AppA principal=PRIN_A。
+%%% 载体：基架 chn_a1(ws_a1)/chn_a2(ws_a2) 现成；ibs_ 系统腿（intbe02_sso_support 995901）。
 %%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
 %%% make eunit t=enterprise_channel_webhook_read_param_http_tests`。
 -module(enterprise_channel_webhook_read_param_http_tests).
@@ -42,7 +42,7 @@ channel_webhook_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -240,15 +240,9 @@ t31_unknown(State) ->
     ok.
 
 t31_non_numeric(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    R =
-        intbe02_http_support:http(
-            maps:get(port, State),
-            <<"GET">>,
-            <<?PATH_CHANNELS/binary, "/abc">>,
-            #{},
-            Headers
-        ),
+    R = intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_CHANNELS/binary, "/abc">>, #{}, #{}
+    ),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-31-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
@@ -310,11 +304,7 @@ t32_valid(State) ->
     ok.
 
 t32_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    R =
-        intbe02_http_support:http(
-            maps:get(port, State), <<"POST">>, ?PATH_PING, #{}, Headers
-        ),
+    R = intbe02_sso_support:sys_http(State, <<"POST">>, ?PATH_PING, #{}, #{}),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-32-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
@@ -345,20 +335,14 @@ t32_body_ignored(State) ->
 %%%===================================================================
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"GET">>, <<?PATH_CHANNELS/binary, Qs/binary>>, #{}, Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_CHANNELS/binary, Qs/binary>>, #{}, #{}
     ).
 
 get_detail(State, ChnId) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     ChnBin = integer_to_binary(ChnId),
-    intbe02_http_support:http(
-        maps:get(port, State),
-        <<"GET">>,
-        <<?PATH_CHANNELS/binary, "/", ChnBin/binary>>,
-        #{},
-        Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_CHANNELS/binary, "/", ChnBin/binary>>, #{}, #{}
     ).
 
 %% ping 走 SSRF guard：host 须 DNS 可解析——必须包 with_public_dns 健康窗
@@ -369,11 +353,9 @@ ping(State, Body, IdemKey) ->
     end).
 
 send(State, Method, Path, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).
+    intbe02_sso_support:sys_http(
+        State, Method, Path, Body, intbe02_http_support:idem(IdemKey)
+    ).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

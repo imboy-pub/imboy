@@ -12,7 +12,8 @@
 %%%    workspace_id/description）；未知 → 404（locate join workspace active
 %%%    deny-precedence）；非数字段 → 400。
 %%%
-%%% 载体：基架 prj_a1=995401（挂 ws_a1，owner=H_A1，status='active'）现成。
+%%% 载体：基架 prj_a1=995401（挂 ws_a1，owner=H_A1，status='active'）现成；
+%%% 调用方为 ibs_ 系统腿（intbe02_sso_support 995901）。
 %%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
 %%% make eunit t=enterprise_project_read_param_http_tests`。
 -module(enterprise_project_read_param_http_tests).
@@ -29,7 +30,7 @@ project_read_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -233,15 +234,9 @@ t29_unknown(State) ->
     ok.
 
 t29_non_numeric(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    R =
-        intbe02_http_support:http(
-            maps:get(port, State),
-            <<"GET">>,
-            <<?PATH_LIST/binary, "/abc">>,
-            #{},
-            Headers
-        ),
+    R = intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_LIST/binary, "/abc">>, #{}, #{}
+    ),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-29-PARAM-003">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
@@ -251,20 +246,14 @@ t29_non_numeric(State) ->
 %%%===================================================================
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, #{}, Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, #{}, #{}
     ).
 
 get_detail(State, PrjId) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     PrjBin = integer_to_binary(PrjId),
-    intbe02_http_support:http(
-        maps:get(port, State),
-        <<"GET">>,
-        <<?PATH_LIST/binary, "/", PrjBin/binary>>,
-        #{},
-        Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_LIST/binary, "/", PrjBin/binary>>, #{}, #{}
     ).
 
 error_code(R) ->
