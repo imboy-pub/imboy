@@ -60,10 +60,7 @@ rate_context(
         authentication => hmac,
         verified_witness => Witness
     },
-    case Domain of
-        application -> Ctx#{application_id => Source};
-        integration_system -> Ctx#{integration_system_id => Source}
-    end.
+    Ctx#{integration_system_id => Source}.
 
 send_with_route(Request, Witness, Deadline) ->
     case read_or_prepare_route(Request, Witness, Deadline) of
@@ -304,7 +301,7 @@ submit_group(
     is_map(Receipt),
     is_list(Rules),
     Rules =/= [],
-    (Domain =:= application orelse Domain =:= integration_system),
+    Domain =:= integration_system,
     is_integer(Source),
     Source > 0,
     is_integer(Org),
@@ -502,7 +499,7 @@ submit_channel(
     Org > 0,
     is_integer(Source),
     Source > 0,
-    (Domain =:= application orelse Domain =:= integration_system),
+    Domain =:= integration_system,
     is_map(Receipt),
     is_map(Witness),
     is_list(Rules),
@@ -596,7 +593,7 @@ channel_result({timeout, _}) -> {error, outcome_unknown};
 channel_result(_) -> {error, security_gate_closed}.
 
 response_body(
-    #{sender_kind := Kind, sender_uid := Sender, source_kind := Domain, source_id := Source},
+    #{sender_kind := Kind, sender_uid := Sender, source_id := Source},
     MsgId,
     RowId,
     Now
@@ -613,18 +610,10 @@ response_body(
         <<"sender_user_id">> => SenderId,
         <<"accepted_at">> => Now
     },
-    case Domain of
-        application ->
-            Body#{
-                <<"origin_kind">> => <<"enterprise_application">>,
-                <<"origin_application_id">> => Source
-            };
-        integration_system ->
-            Body#{
-                <<"origin_kind">> => <<"integration_system">>,
-                <<"origin_application_id">> => null,
-                <<"integration_system_id">> => Source
-            }
-    end.
+    Body#{
+        <<"origin_kind">> => <<"integration_system">>,
+        <<"origin_application_id">> => null,
+        <<"integration_system_id">> => Source
+    }.
 
 remaining(Deadline) -> max(1, Deadline - erlang:monotonic_time(millisecond)).

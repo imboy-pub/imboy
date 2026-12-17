@@ -586,7 +586,9 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
     Witness = #{
         organization_id => 9,
         grant_key => <<"credential">>,
-        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        binding => #{
+            credential_domain => integration_system, organization_id => 9, credential_id => 8
+        },
         grant => #{source_id => 7}
     },
     Intent = #{
@@ -594,7 +596,7 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
         recipient_uid => 101,
         msg_type => <<"text">>,
         payload => #{<<"content">> => <<"body">>, <<"origin">> => #{}},
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
         organization_id => 9,
         sender_kind => <<"human">>,
@@ -659,7 +661,9 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
             decide,
             fun(<<"POST">>, <<"/api/internal/v1/messages/direct">>, #{}, Authenticate) ->
                 {ok, Ctx} = Authenticate(),
-                ?assertMatch(#{application_id := 7, organization_id := 9, credential_id := 8}, Ctx),
+                ?assertMatch(
+                    #{integration_system_id := 7, organization_id := 9, credential_id := 8}, Ctx
+                ),
                 {ok, Ctx}
             end
         ),
@@ -760,16 +764,18 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
         end
     end.
 
-%% 应用代发此前只落 WAL、不触发在线投递（端上要重进会话才出现）；
+%% 历史应用代发测试已收敛为系统来源：企业来源消息此前只落 WAL、不触发在线投递；
 %% 现在与 human 走同一条 after_enterprise_append 链。
-enterprise_application_send_notifies_recipient_test() ->
+enterprise_system_send_notifies_recipient_test() ->
     Request = #{
         method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
     },
     Witness = #{
         organization_id => 9,
         grant_key => <<"credential">>,
-        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        binding => #{
+            credential_domain => integration_system, organization_id => 9, credential_id => 8
+        },
         grant => #{source_id => 7}
     },
     Lease = #{
@@ -783,10 +789,10 @@ enterprise_application_send_notifies_recipient_test() ->
         recipient_uid => 101,
         msg_type => <<"text">>,
         payload => #{<<"content">> => <<"body">>, <<"origin">> => #{}},
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
         organization_id => 9,
-        sender_kind => <<"application">>,
+        sender_kind => <<"system">>,
         expires_at_ms => erlang:system_time(millisecond) + 60000,
         receipt => #{key => <<"receipt">>},
         resource_revisions => [{<<"resource">>, 1, <<1>>}],
@@ -1550,7 +1556,7 @@ enterprise_group_writer_binds_snapshot_and_notifies_once() ->
         payload => #{<<"content">> => <<"hello">>},
         expires_at_ms => Expiry,
         route => {7, #{tenant => Tenant, actor => 101, expires_at_ms => Expiry}},
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 1,
         organization_id => 9,
         receipt => #{key => <<"receipt">>},
