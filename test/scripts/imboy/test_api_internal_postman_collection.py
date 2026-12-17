@@ -1,7 +1,7 @@
 """Postman collection structural contract for IMBoy Internal API v1.
 
 This test protects the handoff collection from silently losing request URLs or
-its dual-domain HMAC pre-request signing behavior.
+its ibs_ system-credential HMAC pre-request signing behavior (ib_int_ retired).
 """
 
 import json
@@ -79,7 +79,7 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
             item for item in self.requests
             if "/api/internal/v1/" in item.get("request", {}).get("url", {}).get("raw", "")
         ]
-        self.assertEqual(len(internal), 62, "61 INT operations + provisional GI-31")
+        self.assertEqual(len(internal), 62, "all registered internal operations + GI-31")
         missing = []
         for item in internal:
             scripts = [
@@ -88,10 +88,9 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
                 if event.get("listen") == "prerequest"
             ]
             source = "\n".join(line for script in scripts for line in script)
-            system_only = item["name"].startswith(("INT-65 ", "INT-66 ", "INT-67 "))
             if not (
                 "ibs_" in source
-                and ("ib_int_" not in source if system_only else "ib_int_" in source)
+                and "ib_int_" not in source
                 and "directory_external_organization_id" in source
                 and "X-Imboy-Signature" in source
                 and "crypto.subtle.sign" in source

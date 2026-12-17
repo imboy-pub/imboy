@@ -17,9 +17,12 @@ info:
     本文件是 IMBoy **surface internal**（企业集成）的编辑真源，桥接 46 条
     path（62 个操作）。受众为企业 OA / 第三方集成系统开发者。
 
-    **认证**：仅使用 HMAC-SHA256 请求签名。
+    **认证**：仅使用 HMAC-SHA256 请求签名；认证主体仅限新签发 `ibs_` 系统级凭证
+    （integration system）。旧 `ib_int_` 应用凭证已从本面退役（无兼容、无回退，按无效凭证拒绝），
+    Human JWT 不可调用本面。
     签名头为 X-Imboy-Credential、X-Imboy-Timestamp、X-Imboy-Nonce、X-Imboy-Signature；
-    可选的 X-Imboy-Organization 选择经平台校验的业务组织，并参与签名。
+    X-Imboy-Organization 在 org_policy 要求的端点上必填，经平台绑定解析目标业务组织并参与签名。
+    `application_id` 仅为可选业务归属（缺省=无应用归属，非通配），不充当凭据。
     算法、12 行签名原文、300 秒窗口及升级轮换要求见 api/internal/v1/README.md §3。
 
     **响应模型**：除 OA login tickets 使用 `{code,msg,sv_ts,payload}` 成功信封外，
@@ -5974,12 +5977,10 @@ paths:
         按调用方凭证域给出来源作用域内的企业群 keyset 列表（created_at DESC,
         id DESC），行集收窄为 active workspace 内 scope=workspace 且组织归属
         匹配的 W（收窄谓词在服务端列表 SQL 内）：
-        - Application（ib_int_）：本 Application origin 建立
-          （enterprise_group_origin active）的群——人类自建群/他应用建群/
-          已归档群不可见（存量行为不变）；
-        - Integration system（ibs_）：绑定组织全量 active workspace 内
-          scope=workspace 的群（org 域行集，与 projects 列表同判；R06 契约 §5
-          显式授权依赖删除，无 per-群授权/归属过滤）。
+        仅接受 ibs_ 系统级凭证（integration system）：返回绑定组织全量 active
+        workspace 内 scope=workspace 的群（org 域行集，与 projects 列表同判；
+        R06 契约 §5 已删除显式授权依赖，无 per-群授权/归属过滤）；已归档群与
+        跨组织群不可见。
         item 键 group_id/workspace_id/title/member_count/status（1=active）/
         created_at。分页为 CURSOR-V2 签名游标（非法/过期/foreign 一律
         400 invalid_request，客户端从首页重启）。
@@ -25350,7 +25351,8 @@ components:
       type: apiKey
       in: header
       name: X-Imboy-Credential
-      description: 服务端签发的 ib_int_ 加 1..24 位十进制数字定位符；不发送 secret，也不使用 Authorization 头。
+      description: 服务端签发的 ibs_ 系统级凭证定位符（加 1..24 位十进制数字，完整凭证形如 ibs_<id>.<secret>）；此处只发送定位符，不发送 secret，也不使用 Authorization 头。旧
+        ib_int_ 应用凭证已退役，本面按无效凭证拒绝。
     ibIntHmacTimestamp:
       type: apiKey
       in: header

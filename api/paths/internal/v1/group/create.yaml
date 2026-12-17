@@ -6,13 +6,14 @@
 # Handler：src/api/enterprise_group_handler.erl + enterprise_group_logic create_group_tx
 # 请求/响应字段实证：logic 模块注释（workspace_id/title/members/owner/introduction；
 # 返回 {group_id, workspace_id, owner_user_id, member_count}）
-# 凭证域：POST(INT-04) domain dual（application and integration；BE15-c1 翻转，
-# 路由真源 src/api/enterprise_internal_routes.erl；ibs_ 组织头走 SD-01 绑定解析）
+# 凭证域：POST(INT-04) 仅 ibs_ 系统级凭证（integration_system domain；R01 冻结
+# 契约 §3：ib_int_ 无兼容无回退，路由真源 src/api/enterprise_internal_routes.erl；
+# 组织头 X-Imboy-Organization 走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
 # GET    /api/internal/v1/groups — 企业群列表（INT-26，V2.1 新增；只读；
-#        T06 ENTERPRISE_48H-RUN1 domain dual：App=origin 归属行集不变；
-#        ibs_=本系统 creator|manage active 授权行集（无归属自然空集），
-#        item 纯追加 status 键）
+#        仅 ibs_ 系统级凭证：绑定组织全量 active workspace 内 scope=workspace
+#        的群（org 域行集，R06 契约 §5 删除显式授权依赖；无归属为空集），
+#        item 含 status 键）
 # ----------------------------------------------------------------------------
 get:
   tags: [internal]
@@ -21,12 +22,10 @@ get:
     按调用方凭证域给出来源作用域内的企业群 keyset 列表（created_at DESC,
     id DESC），行集收窄为 active workspace 内 scope=workspace 且组织归属
     匹配的 W（收窄谓词在服务端列表 SQL 内）：
-    - Application（ib_int_）：本 Application origin 建立
-      （enterprise_group_origin active）的群——人类自建群/他应用建群/
-      已归档群不可见（存量行为不变）；
-    - Integration system（ibs_）：绑定组织全量 active workspace 内
-      scope=workspace 的群（org 域行集，与 projects 列表同判；R06 契约 §5
-      显式授权依赖删除，无 per-群授权/归属过滤）。
+    仅接受 ibs_ 系统级凭证（integration system）：返回绑定组织全量 active
+    workspace 内 scope=workspace 的群（org 域行集，与 projects 列表同判；
+    R06 契约 §5 已删除显式授权依赖，无 per-群授权/归属过滤）；已归档群与
+    跨组织群不可见。
     item 键 group_id/workspace_id/title/member_count/status（1=active）/
     created_at。分页为 CURSOR-V2 签名游标（非法/过期/foreign 一律
     400 invalid_request，客户端从首页重启）。

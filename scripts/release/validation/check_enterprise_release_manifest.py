@@ -384,11 +384,13 @@ def main() -> int:
             r'<<"([a-z_]+)">>',
             err_src.split("-define(STABLE_CODES,")[1].split("]).")[0],
         )
-        manifest_codes = re.findall(
-            r"stable_error_codes:\s*\[([^\]]+)\]",
-            mf.read_text(encoding="utf-8"),
-        )
-        manifest_set = sorted(re.findall(r"[a-z_]+", "".join(manifest_codes)))
+        manifest_doc = yaml.load(mf.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+        declared_codes = manifest_doc.get("stable_error_codes")
+        if not isinstance(declared_codes, list) or not all(
+            isinstance(code, str) for code in declared_codes
+        ):
+            raise ValueError("manifest.stable_error_codes must be a list of strings")
+        manifest_set = sorted(declared_codes)
         envelope = yaml.safe_load(
             (repo / "api/components/schemas/internal/ErrorEnvelope.yaml").read_text(encoding="utf-8")
         )

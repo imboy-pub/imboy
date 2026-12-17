@@ -32,10 +32,12 @@ class ManifestTest(unittest.TestCase):
         self.run_gate(0)
 
     def test_routes_misplaced_under_assertions(self):
+        total = len(self.document['routes'])
         moved = self.document['routes'][15:]
         self.document['routes'] = self.document['routes'][:15]
         self.document['mechanical_assertions'].extend(moved)
-        self.assertEqual(len(moved), 29)
+        self.assertGreater(total, 15)
+        self.assertEqual(len(moved), total - 15)
         self.run_gate(1)
 
     def test_missing_route(self):

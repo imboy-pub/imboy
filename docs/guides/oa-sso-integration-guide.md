@@ -9,7 +9,7 @@
 > ① **开箱即用**——应用登记与默认授权由 IMBoy 部署自动完成（启动期
 > bootstrap，OA 团队零内部前置，见第 5 章）；② 应用与授权**全程不涉及
 > organization**，`enterprise_application.application_key` 实例内全局唯一；
-> ③ Application Credential 的签发与交付渠道明确（IMBoy 管理员经运维工具
+> ③ 集成系统凭证（`ibs_`）的签发与交付渠道明确（IMBoy 管理员经集成系统管理者
 > 签发、安全渠道交付，见 14.2）；④ 多域名登记说明（见 5.2）；
 > ⑤ v1.1 的四条修订（映射可选回退 / `identity_not_mapped` 收窄 /
 > exchange 不再返回 `organization_disabled` / 去组织化登记）已并入正文。
@@ -148,7 +148,7 @@ OA 只需要拿到：
 │ OA 后端       │
 └──────┬───────┘
        │
-       │ ④ code + nonce + Application Credential
+       │ ④ code + nonce + ibs_ 系统凭证
        │    （服务器对服务器，用户看不见）
        ▼
 ┌──────────────┐
@@ -259,7 +259,7 @@ IMBoy 部署侧登记（二选一，均由 IMBoy 管理员/运维完成）
 ② 管理面登记：换地址、加地址或建多个应用时，
    由 IMBoy 管理员经管理接口登记（每个应用最多 20 条回调地址）
         ↓
-Application Credential 由 IMBoy 管理员签发，安全渠道交付给 OA（见 14.2）
+集成系统凭证（`ibs_`）由 IMBoy 管理员在集成系统管理中签发，安全渠道交付给 OA（见 14.2）
 ```
 
 ### 5.2 多个域名怎么登记
@@ -377,7 +377,8 @@ OA 后端向 IMBoy 发一个服务器对服务器的请求（员工浏览器和�
 
 ```http
 POST /api/internal/v1/oa/sso/exchange
-X-Imboy-Credential: ib_int_<credential_id>
+X-Imboy-Credential: ibs_<integration_key_id>
+X-Imboy-Organization: <OA 来源侧外部企业ID>
 X-Imboy-Timestamp: <Unix秒>
 X-Imboy-Nonce: <16到128位随机字符串>
 X-Imboy-Signature: sha256=<64位小写hex>
@@ -688,9 +689,9 @@ OA 后端 → IMBoy exchange 接口
 
 都必须 HTTPS。
 
-### 14.2 Application Credential 只能放服务端
+### 14.2 集成系统凭证（`ibs_`）只能放服务端
 
-Application Credential 是整个对接中最重要的东西，可以理解为：
+集成系统凭证（`ibs_`，旧 `ib_int_` 应用凭证已从 Internal 面退役）是整个对接中最重要的东西，可以理解为：
 
 > **OA 后端调用 IMBoy 的"服务端密码"。**
 
@@ -703,7 +704,7 @@ OA 后端 → IMBoy 后端
 的服务器之间通信。格式类似：
 
 ```text
-ib_int_123456.secret_xxxxxxxxx
+ibs_123456.secret_xxxxxxxxx
 ```
 
 只能存在 OA 服务端（环境变量、密钥管理系统）。绝对不要放在：
@@ -791,7 +792,8 @@ OA 后端收到 `code=oa_sso_AAAA`、`state=XYZ123`，服务端调用 IMBoy：
 
 ```http
 POST /api/internal/v1/oa/sso/exchange
-X-Imboy-Credential: ib_int_<credential_id>
+X-Imboy-Credential: ibs_<integration_key_id>
+X-Imboy-Organization: <OA 来源侧外部企业ID>
 X-Imboy-Timestamp: <Unix秒>
 X-Imboy-Nonce: <16到128位随机字符串>
 X-Imboy-Signature: sha256=<64位小写hex>
@@ -872,7 +874,7 @@ Location: https://oa.example.com/
 | 4 | 等待超过 60 秒后再完成核实 | 登录失败（code 过期） |
 | 5 | 修改 `state` 一个字符再核实 | 登录失败 |
 | 6 | 修改 `redirect_uri`（如加尾斜杠）再核实 | 登录失败 |
-| 7 | 使用错误的 Application Credential | 401 失败并记录告警 |
+| 7 | 使用错误的集成系统凭证（`ibs_`） | 401 失败并记录告警 |
 | 8 | 未登记映射的员工从 IMBoy 进入 | **登录成功**（2026-10-12 起），`external_user_id` = IMBoy `user_id` 字符串 |
 | 9 | OA 已停用的员工登录 | 不允许登录 |
 | 10 | 登录前浏览器已有旧 Cookie | 登录成功后 Session ID 已更换 |
@@ -903,7 +905,7 @@ Location: https://oa.example.com/
 
 不需要长期保存。收到以后原样作为 `nonce` 交给 IMBoy。
 
-**Q4：OA 需要保存 Application Credential 吗？**
+**Q4：OA 需要保存集成系统凭证（`ibs_`）吗？**
 
 需要，但只保存在 OA 服务端安全配置中。
 
@@ -997,7 +999,7 @@ Location: https://oa.example.com/
 | **redirect_uri** | OA 接收登录请求的回调地址 |
 | **exchange** | OA 拿 code 向 IMBoy"验票"的过程 |
 | **exact 匹配** | 逐字符完全一致（大小写、尾斜杠、参数都算差异） |
-| **Application Credential** | OA 服务端访问 IMBoy 的"密码"（格式 `ib_int_…`） |
+| **集成系统凭证（`ibs_`）** | OA 服务端访问 IMBoy 的"服务端密钥"（格式 `ibs_…`；旧 `ib_int_` 已退役） |
 | **external_user_id** | 双方约定的员工唯一标识，例如工号 `E10023` |
 | **Session（会话）** | OA 用来表示"这个浏览器已经登录"的状态 |
 | **Cookie** | 浏览器保存的一小段数据，OA 通常用它保存 Session 编号 |
@@ -1027,7 +1029,7 @@ Location: https://oa.example.com/
 
 - [ ] exchange 接口完整地址（测试环境）
 - [ ] **OA 应用已登记**（部署即开通；部署配置的回调地址与 OA 提供值逐字符一致）
-- [ ] Application Credential（安全渠道交付，见 14.2）
+- [ ] 集成系统凭证 `ibs_`（安全渠道交付，见 14.2）
 - [ ] 测试员工账号（**未登记映射也可联调**——免登自动回退 `user_id`）
 - [ ] 错误响应格式（本文第 10 节即最终格式）
 
@@ -1057,7 +1059,7 @@ OA 对接时，请至少保证：
 
 ```text
 HTTPS（双向）
-  + Application Credential 只在服务端
+  + 集成系统凭证 `ibs_` 只在服务端
   + code 不进日志
   + state 不进日志
   + code 60 秒有效、只能成功一次（IMBoy 侧保证，OA 不要试图复用）

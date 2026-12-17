@@ -1,6 +1,8 @@
-# Internal API v1 — 端点参考（57 个编号 INT 操作）
+# Internal API v1 — 端点参考（62 个已注册操作）
 
-> 本文列出 57 个编号 INT 操作，与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致。OpenAPI 当前另含 1 个 provisional GI-31 操作，因此为 43 paths / 58 operations；GI-31 不计入本页正式 INT 操作数。
+> 本文列出 62 个已注册操作：61 个编号 INT 操作（INT-01..57、INT-64..67）+ 1 个 GI-31，与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致，为 46 paths / 62 operations（Human 侧对照 HUMAN-SSO-01 不在本面）。
+>
+> **认证**：仅新签发 `ibs_` 系统级凭证（HMAC-SHA256）；`ib_int_` 应用凭证已退役（无兼容、无回退，按 `invalid_credential` 拒绝）；Human JWT 不可调用本面。
 >
 > 字段级机器契约见 `../../openapi-internal.yaml`（编辑真源，
 > `../../paths/internal/v1/`）与 `../../openapi-internal.bundle.yaml`（bundle 单文件）。
@@ -29,7 +31,7 @@
 
 超界拒绝，不静默截断；`has_more=false` 时 `next_cursor=null`。
 写请求按端点的幂等要求调用，资源版本、来源与业务归属由平台复核。
-应用生命周期和凭证治理通过 Admin 管理面处理。
+集成系统与 `ibs_` 密钥生命周期（新建/轮换/停用/吊销/过期）通过 Admin 集成系统管理面处理；旧应用凭据管理入口已移除。
 
 `scope=workspace` 是资源业务归属字段，不是授权枚举。
 
@@ -93,7 +95,7 @@ INT-28 projects 同判），列表与详情 item 均含 `status` 键（1=active�
 | INT-24 | `GET /api/internal/v1/workspaces` | read | — |
 | INT-25 | `GET /api/internal/v1/workspaces/{workspace_id}` | read | — |
 
-Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集，已归档 Workspace 不可见。T02 起凭证域双域（application + integration；ibs_ 系统凭证经 SD-01 绑定解析组织），响应纯追加 `status`（恒 `"active"`）与 `is_default`（默认工作区标识，无需调用方提供 workspace_id）；只读链路，无懒创建写副作用。写操作 INT-37..39 已实现。
+Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集，已归档 Workspace 不可见。仅接受 `ibs_` 系统凭证（经 SD-01 绑定解析组织），响应纯追加 `status`（恒 `"active"`）与 `is_default`（默认工作区标识，无需调用方提供 workspace_id）；只读链路，无懒创建写副作用。写操作 INT-37..39 已实现。
 
 ## 企业项目（只读）
 
@@ -135,10 +137,10 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 | INT-50 | `POST /api/internal/v1/channels/{channel_id}/messages` | write | K |
 
 - INT-09 单聊直发；INT-10 群发到企业群；INT-50 发送到有效 Workspace 企业频道。
-- 请求显式声明 `sender_mode=application | human`：
-  两种模式均使用 HMAC；`human` 还必须指定本组织已映射、已启用的发送者
+- 请求显式声明 `sender_mode=human | system`（`application` 在 `ibs_` 根下无 principal，返回 400 `invalid_request`）：
+  两种模式均使用 `ibs_` HMAC；`human` 还必须指定本组织已映射、已启用的发送者
   （不接受别名参数，平台侧强制校验），不另设逐接口 scope 权限。
-- INT-10 另支持 `sender_mode=system`。有效的集成系统须绑定当前组织并获授权发送到目标群，系统展示名取服务端快照。
+- INT-10/50 另支持 `sender_mode=system`。有效的集成系统须绑定当前组织并定位目标群/频道（R06 已删除显式授权依赖），系统展示名取服务端快照。
 - 消息为**企业托管、固定非端到端加密**；幂等窗口内相同请求重放首次结果。
 - 响应 `msg_id` 为 UUID v7 字符串，`webhook_resource_id` 为 JSON int64 行 ID；
   `accepted_at` 为 Unix 毫秒。三者不能互换。
@@ -147,10 +149,10 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 
 `channel_id` 为频道 TSID。频道须业务归属匹配、`scope=workspace`、`status=1`，
 所属 Workspace 也须有效。个人频道、归属不匹配或已归档资源统一返回
-`resource_not_found`。`application` 使用本应用有效 principal，无订阅要求；
+`resource_not_found`。`application` 模式在 `ibs_` 根下无 principal，返回 400 `invalid_request`；
 `human` 的 `sender_user_id` 必须是本来源有效映射的 **OA 外部标识字符串**，
 映射用户须为有效 Human/企业成员且具有该频道 `status=1` 的订阅。
-`system` 要求当前组织有效绑定和明确的频道授权，且不会触发群聊推送。
+`system` 要求当前组织有效绑定且频道位于绑定组织内（R06 已删除显式授权依赖），且不会触发群聊推送。
 INT-10/50 的系统链接卡片接受带主机且无用户信息的 HTTP/HTTPS OA 链接。
 `as_user_id`、`actor_user_id` 出现即 400，即使值为 null。
 
@@ -169,10 +171,12 @@ INT-10/50 的系统链接卡片接受带主机且无用户信息的 HTTP/HTTPS O
 OpenAPI 的字符数上界不能代替服务端 UTF-8/JSON 字节数检查。
 
 HTTP 200 为裸对象，包含 `msg_id`、`webhook_resource_id`、`sender_kind`、
-`sender_user_id`、`origin_kind`、`origin_application_id`、`accepted_at` 七个字段。
-响应 `sender_user_id` 在 application 模式为 principal 的平台用户 ID，在 human
-模式为映射后平台用户 ID，均是非 null 的 JSON int64；与请求的外部标识字符串不同。
-`origin_kind=enterprise_application`。`webhook_resource_id` 是 `msg_channel` 行 ID；
+`sender_user_id`、`origin_kind`、`origin_application_id`、`accepted_at` 七个字段
+（system 模式另含 `integration_system_id`）。
+响应 `sender_user_id` 在 human 模式为映射后平台用户 ID（非 null JSON int64），
+在 system 模式为 null；与请求的外部标识字符串不同。
+`origin_kind` 在 human/system 模式为 `integration_system`、`origin_application_id` 为 null。
+`webhook_resource_id` 是 `msg_channel` 行 ID；
 OA JavaScript 调用方须无损解析数值 ID，不能经由 `Number` 丢失精度。
 
 消息、origin、受理审计及幂等结果共用事务。相同 key、方法、具体频道路径与
@@ -182,9 +186,8 @@ OA JavaScript 调用方须无损解析数值 ID，不能经由 `Number` 丢失�
 
 English: INT-50 supports text, file, image, link cards and business action cards.
 Human senders need an active source mapping, membership and channel subscription;
-application senders use the current principal. The bare response contains numeric
-platform IDs, distinct from the external sender string in a human-mode request.
-Acceptance does not confirm subscriber delivery or display.
+system senders use the authenticated integration system (origin_kind=integration_system,
+sender_user_id=null). Acceptance does not confirm subscriber delivery or display.
 
 ## 好友申请（只发起，平台不自动通过）
 
@@ -215,6 +218,27 @@ INT-23 分页为 CURSOR-V2 签名游标（`cursor` / `page_size`，缺省 20 上
 排序 `created_at DESC, delivery_id DESC`）。**旧 offset 参数 `page`/`size`
 任一出现即 400 `cursor_required_v1`**（versioned 迁移错误，DEC-INT23-COMPAT）；
 游标篡改/跨页族/换过滤/过期（>24h）一律 400 `invalid_request`。
+
+## 集成系统自服务与系统通知（INT-51..56）
+
+| ID | 方法与路径 | 限流桶 | 幂等 |
+|---|---|---|---|
+| INT-51 | `POST /api/internal/v1/integration/bindings` | write | K |
+| INT-52 | `PUT /api/internal/v1/integration/webhook` | write | K |
+| INT-53 | `GET /api/internal/v1/integration/webhook/deliveries` | read | — |
+| INT-54 | `POST /api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay` | write | K |
+| INT-55 | `POST /api/internal/v1/integration/webhook/test-delivery` | write | K |
+| INT-56 | `POST /api/internal/v1/conversations/{conversation_id}/notifications` | write | K |
+
+- 全部仅接受 `ibs_` 系统级凭证。INT-51 为系统自服务绑定重放（org_policy=none，
+  首次绑定无既有组织绑定可解析）；其余按绑定组织解析（SD-01）。
+- INT-52..55 为集成系统自服务 webhook 配置/投递查询/重放/连通性测试；
+  INT-12/13/23/32 旧路径族与这四条统一绑定同一 system 实现（R09），
+  响应均为系统信封（items/page_size/has_more/next_cursor，无 summary）。
+  INT-53 的 `status` 过滤为严格枚举（pending/retry/success/dead，未知值 400）。
+  旧 offset 参数 `page`/`size` 返回 400 `cursor_required_v1`。
+- INT-56 为系统自动通知写入顾客服务会话（ADR-07 门：会话非 closed），
+  请求零身份字段（INV-5：body 携带身份别名即 400）。
 
 ## OA SSO
 
@@ -253,7 +277,7 @@ POST 必需 workspace_id、creator_user_id、name，可选 description、avatar�
 
 PATCH 必需 expected_version，并至少修改 name/description/avatar 一项；DELETE 必需 expected_version，为 status=0 软归档。scope、workspace_id、creator_user_id、策略与未知字段拒绝；旧版本 409 version_conflict。GET 返回治理 version，旧用户/Admin 入口的资料与状态变更也受版本触发器保护，订阅计数变化不增加治理版本。归档保留历史消息、订阅及管理员关系。
 
-资源变更、带 application_id/correlation_id 且 actor_user_id=NULL 的应用审计，以及幂等结果共用事务。资源实际归属仍为工作空间所在企业；审计记录应用来源。重试必须复用同业务 key、方法、路径及相同规范化 JSON 内容；重放前验证当前凭证与业务归属，停用后拒绝。幂等键为 1..128 个可打印 ASCII 字符，有效期默认 24 小时且可配置，统一规则见 README §5。
+资源变更、审计（actor_role/detail 经统一来源归因）以及幂等结果共用事务。资源实际归属仍为工作空间所在企业。重试必须复用同业务 key、方法、路径及相同规范化 JSON 内容；重放前验证当前凭证与业务归属，停用后拒绝。幂等键为 1..128 个可打印 ASCII 字符，有效期默认 24 小时且可配置，统一规则见 README §5。
 
 English summary: Three channel write operations are implemented with HMAC authentication and Workspace business attribution, eligible Human creator membership, non-public visibility, quota, optimistic governance versions, atomic application audit and authorized idempotent replay. Soft archive preserves channel history and identity relations.
 

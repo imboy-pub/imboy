@@ -2,7 +2,7 @@
 
 > **版本**：v1.0（冻结）｜ **受众**：企业 OA / 第三方集成系统开发者
 > **Base Path**：`/api/internal/v1`
-> **机器契约**：`api/openapi-internal.yaml`（编辑真源，43 paths / 58 operations：57 个编号 INT 操作 + 1 个 provisional GI-31，
+> **机器契约**：`api/openapi-internal.yaml`（编辑真源，46 paths / 62 operations：61 个编号 INT 操作（INT-01..57、INT-64..67）+ 1 个 GI-31，
 > 字段级 schema 逐端点实证自 handler）；`api/openapi-internal.bundle.yaml`
 > （bundle 单文件，可直接导入 Postman / Apifox / openapi-generator）。
 > 本目录是面向集成方的交付文档。路由与合同由静态机械断言
@@ -12,7 +12,8 @@
 Base URL（协议/域名/端口）由部署方提供，本文档只约定路径与协议语义。
 
 > **不要把 Admin 菜单接口等同于 Internal API**：运营后台使用 Admin Cookie +
-> `/api/adm/*`；本目录使用 Application Credential + `/api/internal/v1/*`。
+> `/api/adm/*`；本目录使用 `ibs_` 系统级集成凭证 + `/api/internal/v1/*`
+> （旧 `ib_int_` 应用凭证已从本面退役，无兼容、无回退）。
 > 两者不能互换。组织、Workspace、项目、企业频道、客服坐席等运营治理资源的
 > 当前覆盖范围，见 [endpoints.md 的资源覆盖范围](./endpoints.md#资源覆盖范围)。
 
@@ -20,7 +21,7 @@ Base URL（协议/域名/端口）由部署方提供，本文档只约定路径�
 
 ## 1. 你能集成什么
 
-企业应用通过 IMBoy 签发的**集成凭证（Credential）**，以本 API 完成以下集成域：
+企业集成系统通过 IMBoy 签发的 **`ibs_` 系统级凭证（Credential）**，以本 API 完成以下集成域（旧 `ib_int_` 应用凭证已退役）：
 
 | 域 | 能力 |
 |---|---|
@@ -58,10 +59,11 @@ Base URL（协议/域名/端口）由部署方提供，本文档只约定路径�
 
 ## 2. 快速开始
 
-1. 平台管理员创建 OA 连接或系统集成并签发对应凭证。
-   应用凭证形如 `ib_int_<数字定位符>.<secret>`；系统凭证形如 `ibs_<数字定位符>.<secret>`。
-   secret 仅在签发/轮换时返回一次。两种凭证均使用 HMAC-SHA256，但认证域、归属解析和组织头语义不同。
-2. 设置部署方提供的 `BASE_URL` 和环境变量 `IMBOY_CREDENTIAL`。下列标准库示例演示应用凭证（`ib_int_`）；系统凭证（`ibs_`）还必须发送并签名 `X-Imboy-Organization`，值为 OA 来源侧外部企业 ID。
+1. 平台管理员在集成系统管理中创建/启用集成系统并签发系统级凭证（`ibs_` 系统密钥）。
+   凭证形如 `ibs_<数字定位符>.<secret>`；secret 仅在签发/轮换时返回一次。
+   认证主体只能是集成系统，旧 `ib_int_` 应用凭证已退役（internal 面按无效凭证拒绝，无回退）。
+2. 设置部署方提供的 `BASE_URL` 和环境变量 `IMBOY_CREDENTIAL`、`IMBOY_ORGANIZATION`。
+   下列标准库示例演示 `ibs_` 系统凭证；必须在 `X-Imboy-Organization` 发送并签名 OA 来源侧外部企业 ID（org_policy=none 路由仅做形态校验）。
    正式环境使用 HTTPS；secret 留在 OA 服务端，不放进浏览器或移动端。
 3. 之后按 [endpoints.md](./endpoints.md) 与 `../../openapi-internal.yaml` 开发。
    随附 Postman 集合自动生成签名，每次发送均使用新 nonce。
@@ -70,19 +72,20 @@ Base URL（协议/域名/端口）由部署方提供，本文档只约定路径�
 import hashlib, hmac, os, secrets, time, urllib.request
 
 credential, secret = os.environ["IMBOY_CREDENTIAL"].split(".", 1)
+organization = os.environ["IMBOY_ORGANIZATION"]  # OA 来源侧外部企业 ID
 algorithm = "sha256"
 method, path, query = "GET", "/api/internal/v1/application", ""
 body, content_type, idempotency_key = b"", "application/json", ""
 timestamp, nonce = str(int(time.time())), secrets.token_urlsafe(24)
 canonical = "\n".join([
-    "IMBOY-INTERNAL-V1", algorithm, credential, "", method, path, query,
+    "IMBOY-INTERNAL-V1", algorithm, credential, organization, method, path, query,
     content_type, idempotency_key, hashlib.sha256(body).hexdigest(), timestamp, nonce,
 ]).encode("utf-8")
 signature = hmac.new(secret.encode("utf-8"), canonical, algorithm).hexdigest()
 headers = {
     "Content-Type": content_type, "X-Imboy-Credential": credential,
-    "X-Imboy-Timestamp": timestamp, "X-Imboy-Nonce": nonce,
-    "X-Imboy-Signature": algorithm + "=" + signature,
+    "X-Imboy-Organization": organization, "X-Imboy-Timestamp": timestamp,
+    "X-Imboy-Nonce": nonce, "X-Imboy-Signature": algorithm + "=" + signature,
 }
 if idempotency_key:
     headers["Idempotency-Key"] = idempotency_key
@@ -103,7 +106,7 @@ with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as resp
 
 | 头 | 内容 |
 |---|---|
-| `X-Imboy-Credential` | 应用凭证为 `ib_int_<数字定位符>`；系统凭证为 `ibs_<数字定位符>`；只发送完整凭证第一个 `.` 之前的定位符 |
+| `X-Imboy-Credential` | 系统级凭证 `ibs_<数字定位符>`；只发送完整凭证第一个 `.` 之前的定位符（旧 `ib_int_` 已退役，按无效凭证拒绝） |
 | `X-Imboy-Timestamp` | Unix 秒，十进制、无前导零；与服务端时间相差不超过 300 秒 |
 | `X-Imboy-Nonce` | 每请求随机生成，16..128 字符，仅 `A-Z a-z 0-9 _ -` |
 | `X-Imboy-Signature` | `sha256=<64位小写hex>` |
@@ -131,7 +134,7 @@ X-Imboy-Nonce
 - query 不排序、不解码，正文不重新格式化；空正文使用 `SHA256(b"")`。
 - 同一凭证与 nonce 只接受一次，去重由 PostgreSQL 原子执行，跨进程、跨节点有效。
   过期、未来超过窗口、重放、签名错误均返回 `invalid_credential`（401）。
-- 平台检查凭证有效期、撤销状态与应用状态；应用停用/归档仍返回 `application_disabled`（403）。
+- 平台检查集成系统与密钥状态：密钥过期返回 `credential_expired`（401）；密钥撤销/停用或集成系统停用/归档返回 403（`integration_system_disabled` 等，按层级 fail-closed）。
 - secret 使用已有数据库主密钥 AES-GCM 加密保存，不返回、不写日志；不可逆摘要不作为 HMAC key。
   主密钥未配置时不能签发新的签名凭证；配置沿用 `postgre_aes_key`，轮换兼容 `postgre_aes_key_old`。
 
@@ -141,12 +144,10 @@ idempotency key and body are signed.
 
 ## 4. 业务数据校验
 
-`X-Imboy-Organization` 的含义取决于凭证域，且始终参与签名：
+`X-Imboy-Organization` 始终参与签名（空值时签名原文该行为空行）：
 
-- `ib_int_` 应用凭证：可选，填写目标业务组织的十进制内部 ID。未指定时使用应用业务归属；来源连接的多组织选择按应用凭证规则处理。平台只接受应用原归属或管理员配置且当前有效的来源组织。
-- `ibs_` 系统凭证：**必填**，填写 OA 来源侧的外部企业 ID（1..255 字节、无控制字符），不是 IMBoy 内部 organization_id。平台按当前系统的有效绑定解析为内部组织；不允许使用应用凭证的自动组织回退。目录同步 INT-43 首次建企时，可信来源策略 A 允许在尚无绑定时受控 bootstrap。
-
-不能把两种凭证的组织头互换，也不能仅修改凭证前缀模拟另一个认证域。
+- `ibs_` 系统凭证：在 org_policy=required 端点**必填**，填写 OA 来源侧的外部企业 ID（1..255 字节、无控制字符），不是 IMBoy 内部 organization_id。平台按当前系统的有效绑定解析为内部组织（SD-01）；外部企业 ID 与绑定不匹配返回 `organization_boundary_violation`（403）。org_policy=none 路由（如 INT-51 绑定发起）仅做形态校验。目录同步 INT-43 首次建企时，可信来源策略 A 允许在尚无绑定时受控 bootstrap。
+- 旧 `ib_int_` 应用凭证无兼容、无回退：internal 面按 `invalid_credential`（401）拒绝。
 
 签名验证通过后即可调用本集成的 Internal API，无逐接口权限表、无通配权限配置。
 平台继续校验资源所属组织/工作区、应用创建来源、成员有效状态、版本和幂等关系。
@@ -166,7 +167,7 @@ v1.1.1 起提供）；具体阈值由部署配置，
 
 **幂等**：所有标记 `required` 的操作必须携带 `Idempotency-Key` 头，
 key 为 **1..128 个可打印 ASCII 字符**（`0x20..0x7E`，不含控制字符）。
-幂等作用域为 `(organization_id, application_id, key)`，默认有效期 **24 小时**；
+幂等作用域为 `(organization_id, source_kind, source_id, idempotency_key)`（`ibs_` 调用即 `(organization_id, integration_system, system_id, key)`；旧键含 application_id 仅作历史保留，不再由 `ibs_` 产生），默认有效期 **24 小时**；
 部署可通过 `enterprise_internal_idempotency_ttl_seconds` 设置正整数秒数。
 窗口到期后，相同 key 的下一次请求会被视为新请求，不能依赖它永久去重。
 
@@ -193,18 +194,21 @@ INT-14 的 code 本身一次性（`single_use_code`）；INT-44 不要求该头�
 
 | sender_mode | 语义 | 身份校验 |
 |---|---|---|
-| `application` | 以应用身份发出（展示为应用/机器人） | 本应用的有效 principal |
-| `human` | 应用**代**某企业用户发出（该用户须为本组织已映射、已启用用户） | 本来源映射且当前有效的 Human |
+| `human` | 集成系统**代**某企业用户发出（该用户须为本组织已映射、已启用用户） | 本来源映射且当前有效的 Human |
+| `system` | 以集成系统身份发出（展示为系统注册快照名） | 认证后的 ibs_ 集成系统（body 零身份字段；INT-10/50） |
+
+`sender_mode=application` 在 `ibs_` 根下没有 principal，返回 400 `invalid_request`（应用凭证域退役）；不再存在「以应用 principal 发出」的合法路径。
 
 硬性约束：
 
 - 发送者归属校验在平台侧强制：**不接受** `actor_user_id` / `as_user_id` 之类的
   别名参数；跨组织、未映射、已停用用户一律拒绝。
 - 企业托管消息**固定非端到端加密**，不会写入人类用户间 E2EE 消息存储；
-  审计与合规视图永久保留「由应用发出 / 应用代发」的事实。
+  审计与合规视图永久保留来源系统与操作者（human / system）事实。
 - **频道消息（INT-50）**只面向有效 Workspace 企业频道；human 发送者还须是该频道
-  的有效订阅者，application principal 无订阅要求。请求的 `sender_user_id` 为 OA
-  外部标识字符串；响应同名字段为 principal 或 Human 的平台 JSON int64，均不为 null。
+  的有效订阅者，system 发送者由有效 ibs_ 集成系统与目标组织定位决定。请求的
+  `sender_user_id` 为 OA 外部标识字符串；响应同名字段在 human 模式为平台 JSON int64，
+  system 模式为 null（`origin_kind=integration_system` + `integration_system_id`）。
   五类消息字段、字节上限与裸响应见 [端点参考](./endpoints.md#int-50-企业频道消息字段与身份)。
 - **好友申请（INT-11）只能以 `human` 形态发起**：仅可对同组织已映射用户发起，
   平台**不会**自动通过/确认，也**不提供**删除好友、批量加好友的能力。
@@ -224,8 +228,8 @@ INT-14 的 code 本身一次性（`single_use_code`）；INT-44 不要求该头�
 | `invalid_request` | 400 | 请求参数/形状非法 |
 | `invalid_credential` | 401 | 凭证缺失/格式错/不存在的 locator |
 | `credential_expired` | 401 | 凭证已过期 |
-| `application_disabled` | 403 | 应用被停用/归档 |
-| `integration_system_disabled` | 403 | 应用被停用/归档 |
+| `application_disabled` | 403 | 旧应用域保留稳定错误码（Internal 面已不接受 ib_int_，不再由本面产生） |
+| `integration_system_disabled` | 403 | 集成系统被停用/归档 |
 | `organization_disabled` | 403 | 所属组织被停用 |
 | `organization_boundary_violation` | 403 | 跨组织访问（IDOR 防线） |
 | `resource_not_found` | 404 | 资源不存在或不属于本组织 |
@@ -311,7 +315,7 @@ Human 客户端使用 JWT 调用 `GET /api/v1/workbench/entries` 发现实例内
 
 Human JWT 调用 `POST /api/v1/oa/sso/code`，提交 application_key、预注册 redirect_uri
 与随机 nonce，取得 60 秒一次性 code。支持按需取码的 App 容器也可经 getAuthCode 获取。
-OA 服务端以该应用 Credential 调 INT-14，提交 code、相同 redirect_uri、nonce。
+OA 服务端以 `ibs_` 系统集成凭证调 INT-14，提交 code、相同 redirect_uri、nonce。
 code 绑定应用、用户、redirect 和 nonce，单次消费；不强制组织或外部映射。
 
 INT-14 成功返回裸身份事实，保留 organization_id 字段：有业务归属时为精确 JSON int64，
@@ -337,7 +341,7 @@ pending_token，完成窗口 5 分钟且重试不续期。后续二选一：
 目录投影依据可信来源与当前人员状态；来源尚未就绪时，返回 projection_pending=true。
 
 Internal 签票成功使用 `{code:0,msg,sv_ts,payload}` 信封；错误使用 Internal error 信封。
-三个 Human 入口使用客户端业务信封及各自认证要求，不能向它们传 Application Credential。
+三个 Human 入口使用客户端业务信封及各自认证要求，不能向它们传 `ibs_` Internal 系统凭证。
 
 English: Outbound SSO and inbound OA login are separate protocols. Organization ownership is optional;
 source-directory access still requires a current, trusted source configuration. Tickets use client-generated PKCE S256,
@@ -354,7 +358,7 @@ application and device binding, short expiration and one-time consumption. Never
   标注。工具导入用 bundle 单文件。
 - **动手联调**：[IMBoy-Internal-API-v1.postman_collection.json](./IMBoy-Internal-API-v1.postman_collection.json)
   —— 导入 Postman / Apifox 的请求示例集合；目录结构、变量配置、推荐联调顺序和当前集合使用限制见 [Postman 集合使用指南](./POSTMAN_COLLECTION_GUIDE.md)。
-  —— Postman / Apifox 直接导入（Collection v2.1），含 57 个编号 INT 操作、1 个 provisional GI-31 请求和 3 个 Human 侧伴随请求；请求按功能分文件夹，示例请求体及 base_url / credential 等变量已配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
+  —— Postman / Apifox 直接导入（Collection v2.1），含 61 个编号 INT 操作（INT-01..57、INT-64..67）、1 个 GI-31 请求和 3 个 Human 侧伴随请求；请求按功能分文件夹，示例请求体及 base_url / credential 等变量已配置。目录外部组织标识须对应可信来源配置，不能只替换域名即全量运行。
   集合收录全部 Internal 冻结路由及上述 Human 伴随请求，不包含尚未实现的接口。
   注意：示例体为合成数据（ID / 域名 / object_key 均为占位值，替换后使用）；
   首页请求省略 cursor，翻页时填上一次真实响应的 next_cursor。

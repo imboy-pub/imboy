@@ -22,11 +22,18 @@ TEST_DIR = REPO / 'test' / 'api'
 OUT = TEST_DIR / 'internal-api-coverage' / 'CASE_CATALOG.tsv'
 
 CASE_RE = re.compile(r'<<"((?:GI-\d+|INT-\d+)-(?:PARAM|COMB|SEC|IDEM|DB|AUTH)-\d+)[^"]*"')
-METHOD_PATH = {
-    'GI-31': ('POST', '/api/internal/v1/sso/login/tickets'),
-    'INT-03': ('POST', '/api/internal/v1/identity-mappings/resolve'),
-    'INT-54': ('POST', '/api/internal/v1/integration/webhook/deliveries/{id}/replay'),
-}
+def load_route_index():
+    """api_id -> (method, path) 从冻结 manifest 派生（不手工维护映射表）。"""
+    import yaml
+    document = yaml.safe_load((REPO / 'api/internal/v1/manifest.yaml').read_text(encoding='utf-8'))
+    return {
+        row['id']: (row['method'], row['path'])
+        for row in document['routes']
+        if str(row['id']).startswith(('INT-', 'GI-'))
+    }
+
+
+ROUTE_INDEX = load_route_index()
 
 # Intentionally module-absent rows: BLOCKED / NOT_APPLICABLE must stay visible
 # in the catalog even though no test descriptor exists for them (BLOCKED is
@@ -81,8 +88,8 @@ def main():
             seen.add(cid)
             if cid in existing:
                 continue  # preserve operator-filled row verbatim
-            op = 'GI-31' if cid.startswith('GI-') else cid.split('-')[0]
-            method, path = METHOD_PATH.get(op, ('?', '?'))
+            op = '-'.join(cid.split('-')[:2])
+            method, path = ROUTE_INDEX.get(op, ('?', '?'))
             scenario = cid.split('-')[1]
             row = '\t'.join([cid, op, method, path, scenario, f.name, 'IMPL', ''])
             existing[cid] = row
