@@ -36,8 +36,16 @@
 -define(ENH_FILE, "priv/textguard/enhancement.example.json").
 
 %% 共享导出（textguard_publisher_tests 复用本套件的 PG 夹具）
--export([pg_setup/0, pg_teardown/1, owned_pg_setup/0, owned_pg_setup/1, owned_pg_teardown/1,
-    seed_fixed/0, trunc/0, insert_word/4, delete_word/1]).
+-export([
+    pg_setup/0,
+    pg_teardown/1,
+    owned_pg_setup/0, owned_pg_setup/1,
+    owned_pg_teardown/1,
+    seed_fixed/0,
+    trunc/0,
+    insert_word/4,
+    delete_word/1
+]).
 
 %% ===================================================================
 %% PG 夹具
@@ -59,8 +67,12 @@ owned_pg_setup(FixtureOpts) ->
     %% Fail before provisioning or changing any existing pool.
     false = pool_exists(),
     State = inttest_marker_db:provision(FixtureOpts#{env_prefix => <<"TG16">>}),
-    Opts = (maps:merge(maps:with([host, port, username, password], maps:get(server, State)),
-        maps:get(connect_extra, FixtureOpts, #{})))#{database => maps:get(db, State)},
+    Opts = (maps:merge(
+        maps:with([host, port, username, password], maps:get(server, State)),
+        maps:get(connect_extra, FixtureOpts, #{})
+    ))#{
+        database => maps:get(db, State)
+    },
     try
         ok = application:set_env(imboy, sql_driver, pgsql),
         ok = application:set_env(imboy, tg16_fixture_conn_opts, Opts),
@@ -73,8 +85,11 @@ owned_pg_setup(FixtureOpts) ->
         }),
         PoolPid = whereis(?POOL),
         true = is_pid(PoolPid),
-        ok = application:set_env(imboy, tg16_fixture_pool_owner,
-            #{pid => PoolPid, db => maps:get(db, State)}),
+        ok = application:set_env(
+            imboy,
+            tg16_fixture_pool_owner,
+            #{pid => PoolPid, db => maps:get(db, State)}
+        ),
         State
     catch
         Class:Reason:Stack ->
@@ -84,10 +99,13 @@ owned_pg_setup(FixtureOpts) ->
 
 -spec owned_pg_teardown(map()) -> ok.
 owned_pg_teardown(State) ->
-    try remove_pool()
+    try
+        remove_pool()
     after
-        try clear_fixture_env()
-        after inttest_marker_db:release(State)
+        try
+            clear_fixture_env()
+        after
+            inttest_marker_db:release(State)
         end
     end.
 
@@ -99,8 +117,11 @@ clear_fixture_env() ->
 
 remove_pool() ->
     case pool_exists() of
-        true -> pooler:rm_pool(?POOL), ok;
-        false -> ok
+        true ->
+            pooler:rm_pool(?POOL),
+            ok;
+        false ->
+            ok
     end.
 
 -spec pool_exists() -> boolean().
@@ -160,7 +181,6 @@ pg_teardown(ok) ->
     end,
     application:unset_env(imboy, sql_driver),
     ok.
-
 
 -spec ensure_table() -> ok.
 ensure_table() ->
@@ -675,24 +695,25 @@ t_concurrent_snapshot() ->
      || {W, Pairs} <- Owners
     ],
     %% 并发写期间反复导出：每个包做完整一致性校验
-    Packages = try
-        [
-            begin
-                {ok, E} = textguard_export:export_package(#{t2s_table_id => <<"test-t2s-v1">>}),
-                maps:get(package, E)
-            end
-         || _ <- lists:seq(1, 20)
-        ]
-    after
-        [W ! stop || W <- Writers],
-        [
-            receive
-                {writer_done, _} -> ok
-            after 5000 -> error(writer_not_done)
-            end
-         || _ <- Writers
-        ]
-    end,
+    Packages =
+        try
+            [
+                begin
+                    {ok, E} = textguard_export:export_package(#{t2s_table_id => <<"test-t2s-v1">>}),
+                    maps:get(package, E)
+                end
+             || _ <- lists:seq(1, 20)
+            ]
+        after
+            [W ! stop || W <- Writers],
+            [
+                receive
+                    {writer_done, _} -> ok
+                after 5000 -> error(writer_not_done)
+                end
+             || _ <- Writers
+            ]
+        end,
     ?assertEqual(20, length(Packages)),
     lists:foreach(
         fun(Pkg) ->
@@ -751,8 +772,10 @@ assert_static_rows(Pkg) ->
 -spec writer_loop(non_neg_integer(), [{integer(), integer()}], map()) -> ok.
 writer_loop(W, Pairs, ConnOpts) ->
     {ok, Conn} = inttest_marker_db:safe_connect(ConnOpts),
-    try writer_loop(Conn, W, Pairs, 0)
-    after epgsql:close(Conn)
+    try
+        writer_loop(Conn, W, Pairs, 0)
+    after
+        epgsql:close(Conn)
     end.
 
 writer_loop(Conn, W, Pairs, Gen) ->
@@ -776,8 +799,8 @@ writer_loop(Conn, W, Pairs, Gen) ->
                     {ok, 2} = epgsql:equery(
                         Conn,
                         "INSERT INTO public.sensitive_word (id, word, category, severity, created_at)"
-                        " VALUES ($1, $3 || '-' || $1::text || '-g' || $2, 'stress', 'medium', NOW()),"
-                        " ($4, $3 || '-' || $4::text || '-g' || $2, 'stress', 'medium', NOW())",
+                        " VALUES ($1::bigint, $3 || '-' || $1::text || '-g' || $2, 'stress', 'medium', NOW()),"
+                        " ($4::bigint, $3 || '-' || $4::text || '-g' || $2, 'stress', 'medium', NOW())",
                         [A, GenBin, Prefix, B]
                     );
                 _ ->
