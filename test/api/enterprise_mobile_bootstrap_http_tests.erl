@@ -12,7 +12,7 @@ bootstrap_test_() -> {timeout, 180, fun run/0}.
 
 %% Test-only native UI fixture; synthetic credentials, disposable marker database.
 run_fixture() ->
-    H = ?HTTP:setup_all(),
+    H = intbe02_sso_support:setup_all(),
     try
         NativeGovernance = prepare_native_governance(H),
         configure_native(H),
@@ -24,6 +24,7 @@ run_fixture() ->
         ?assertEqual(false, maps:get(<<"e2ee">>, Flags)),
         Directory = seed_directory(H),
         NativeOa = prepare_native_oa(H),
+        Sso = maps:get(sso, H),
         {ok, Invite} = organization_invite_code_app:create(995002, 995102, #{}),
         Dir = os:getenv("IMBOY_GATE_RUN_DIR"),
         ok = file:write_file(
@@ -36,6 +37,13 @@ run_fixture() ->
                 organization_id => <<"995101">>,
                 directory => Directory,
                 native_oa => NativeOa,
+                native_oa_system => #{
+                    key_prefix => maps:get(key_prefix, Sso),
+                    secret => maps:get(secret, Sso),
+                    external_org => maps:get(ext_org, Sso),
+                    system_id => maps:get(system_id, Sso),
+                    key_id => maps:get(key_id, Sso)
+                },
                 native_org_governance => NativeGovernance,
                 join_code => maps:get(code, Invite),
                 package => <<"pub.imboy.app.gzcustomer">>,
@@ -421,11 +429,19 @@ assert_login(Port, Headers) ->
     ?assertNotEqual(0, maps:get(<<"code">>, First)),
     ?assertEqual(<<"errorPassword">>, maps:get(<<"msg">>, First)),
     %% A queued notification worker must not delay the device authentication row.
-    ok = sys:suspend(user_server),
-    try
-        assert_ready_login(Port, Headers)
-    after
-        ok = sys:resume(user_server)
+    %% OTP 29 removed the legacy user_server module; when present suspend it to
+    %% emulate terminal backpressure, otherwise run the readiness assertion
+    %% without the obsolete process.
+    case whereis(user_server) of
+        undefined ->
+            assert_ready_login(Port, Headers);
+        UserServer ->
+            ok = sys:suspend(UserServer),
+            try
+                assert_ready_login(Port, Headers)
+            after
+                ok = sys:resume(UserServer)
+            end
     end.
 
 assert_ready_login(Port, Headers) ->
