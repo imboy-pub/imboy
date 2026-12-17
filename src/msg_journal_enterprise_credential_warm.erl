@@ -246,8 +246,10 @@ bind_organization(
     case enterprise_internal_auth:organization_target(Signed) of
         {ok, Alias} ->
             case enterprise_binding_revision:verified_tx(Conn, Source, Alias) of
-                {ok, {_, Revision, <<1, Org:64, Expiry:64>>}, Org, Expires} ->
-                    {Ctx#{organization_binding => {Revision, Expiry}}, Expires};
+                {ok, {_, Revision, <<1, Org:64, Expiry:64>>}, Org, null} ->
+                    %% Second-round contract: bindings carry no absolute
+                    %% authorization expiry, so verified_tx returns null.
+                    {Ctx#{organization_binding => {Revision, Expiry}}, null};
                 _ ->
                     throw(security_gate_closed)
             end;
@@ -315,16 +317,13 @@ grant_expiry(Now, {CredentialExpires, BindingExpires}) ->
     Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
     case is_integer(Ttl) andalso Ttl > 0 andalso Ttl =< 36000 of
         true ->
-            min(
-                Now + Ttl * 1000,
-                min(credential_expiry(CredentialExpires), binding_expiry(BindingExpires))
-            );
+            _ = BindingExpires,
+            %% Organization bindings no longer carry an authorization expiry
+            %% (instance-level Root); only credential expiry bounds a grant.
+            min(Now + Ttl * 1000, credential_expiry(CredentialExpires));
         false ->
             throw(security_gate_closed)
     end.
-
-binding_expiry(null) -> 16#7fffffffffffffff;
-binding_expiry(Expires) -> Expires.
 
 credential_expiry(null) ->
     16#7fffffffffffffff;
