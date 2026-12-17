@@ -198,19 +198,29 @@ pg_failure_fail_closed_real_dead_connection_test_() ->
         process_flag(trap_exit, false),
         try
             meck:new(pooler, [no_link, passthrough]),
-            %% elib_pg_deadline:checkout/3 now borrows through take_member/2
-            %% in its lease-owner process. Mock that active API (not the old
-            %% legacy take_member/1 path), and keep the synthetic dead member
-            %% out of the real pool when the lease owner discards it.
-            meck:expect(pooler, take_member, fun(pgsql, _Timeout) -> Conn end),
-            meck:expect(pooler, return_member, fun(_, _, _) -> ok end),
+            %% A compatibility pool tries take_member/1 first. Only this caller
+            %% should see an empty fast path and retry through take_member/2.
+            %% LEE-5's bounded checkout must never use the legacy fast path.
+            Owner = self(),
+            Legacy = application:get_env(imboy, dependency_guards, false) =:= false,
+            meck:expect(pooler, take_member, fun
+                (pgsql) when self() =:= Owner, Legacy -> error_no_members;
+                (Pool) -> meck:passthrough([Pool])
+            end),
+            meck:expect(pooler, take_member, fun
+                (pgsql, _) when not Legacy; self() =:= Owner -> Conn;
+                (Pool, Wait) -> meck:passthrough([Pool, Wait])
+            end),
+            meck:expect(pooler, return_member, fun
+                (pgsql, Dead, _) when Dead =:= Conn -> ok;
+                (Pool, Member, Status) -> meck:passthrough([Pool, Member, Status])
+            end),
             install_transport_observer(),
             ?assertMatch(
                 {error, {pg_error, _}},
                 qr_login_session_repo:claim_login_token(ST)
             ),
-            %% Guard against silently regressing to the legacy pooler API:
-            %% the bounded checkout path must have consumed the dead fixture.
+            %% Both modes must actually consume the dead member.
             ?assert(meck:num_calls(pooler, take_member, 2) > 0),
             ?assertMatch(
                 {error, {pg_error, _}},

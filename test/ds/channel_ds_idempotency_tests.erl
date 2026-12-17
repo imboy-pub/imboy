@@ -102,6 +102,27 @@ publish_inserted_message_increments_unread_in_tx_test_() ->
                 %% 未读累加 + 作者查看边界推进（均事务内 execute/3）
                 {'execute', 3, fun(_C, _Sql, _Params) -> {ok, 1} end}
             ]},
+            {channel_subscription_repo, [
+                {list_by_channel_tx, 2, fun(fake_conn, 11) ->
+                    {ok, [#{<<"user_id">> => 1002, <<"activation_version">> => 7}]}
+                end}
+            ]},
+            {msg_s2c_ds, [
+                {send_tx, 6, fun(
+                    fake_conn,
+                    0,
+                    [
+                        {1002, #{
+                            <<"channel_edit_generation">> := 7, <<"channel_edit_recipient">> := 1002
+                        }}
+                    ],
+                    <<"channel_message">>,
+                    #{<<"channel_id">> := 11, <<"message_id">> := 100},
+                    _
+                ) ->
+                    ok
+                end}
+            ]},
             {channel_message_repo, [
                 {'add_with_request_id', 3, fun(_Conn, _Data, <<"req-2">>) ->
                     {ok, 100, inserted}
@@ -124,6 +145,7 @@ publish_inserted_message_increments_unread_in_tx_test_() ->
                     <<"req-2">>
                 )
             ),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send_tx, 6)),
             %% 未读累加与作者边界推进均在事务内（execute/3 各一次）
             ?assert(meck:num_calls(elib_pg, execute, 3) >= 2)
         end

@@ -145,8 +145,14 @@ web_upgrade_reports_authority_outage_as_retryable_test() ->
     with_mocks(fun() ->
         Previous = application:get_env(imboy, journal_lease_tenant),
         meck:new(msg_journal_ws_session, [passthrough, no_link]),
+        meck:new(msg_journal_lease_repo, [no_link]),
         try
             application:set_env(imboy, journal_lease_tenant, {dedicated, <<"test-tenant">>}),
+            meck:expect(msg_journal_lease_repo, read_web_session, fun(
+                123, <<"trusted-device">>, 2, 456, Deadline
+            ) when is_integer(Deadline) ->
+                {error, unavailable}
+            end),
             Req = request(valid_protocol()),
             Env = #{handler_opts => opts()},
             %% auth_ds do_authorization 的 web_reconnect 分支（f2e20b715 起）
@@ -183,6 +189,7 @@ web_upgrade_reports_authority_outage_as_retryable_test() ->
             Check({error, revoked}, 403),
             ?assertEqual(3, meck:num_calls(msg_journal_ws_session, reconnect_http, '_'))
         after
+            meck:unload(msg_journal_lease_repo),
             meck:unload(msg_journal_ws_session),
             case Previous of
                 {ok, Value} -> application:set_env(imboy, journal_lease_tenant, Value);

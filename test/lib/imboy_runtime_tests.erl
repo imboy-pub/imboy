@@ -222,12 +222,14 @@ trapping_user_worker_shutdown_test() ->
 
 runtime_start_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> check_start(Mode) end))
+        pure_mock_fixture:isolated(fun() -> check_start(Mode) end)
      || Mode <- [success, core_failure, listener_failure]
     ].
 
 check_start(Mode) ->
-    Modules = [imboy_sup, login_attempt_ds, group_event_handler, enterprise_oa_bootstrap, cowboy],
+    Modules = [
+        config_ds, imboy_sup, login_attempt_ds, group_event_handler, enterprise_oa_bootstrap, cowboy
+    ],
     [meck:new(M, [passthrough, no_link]) || M <- Modules],
     meck:expect(imboy_sup, start_link, fun() ->
         case Mode of
@@ -239,6 +241,7 @@ check_start(Mode) ->
                 {ok, Sup}
         end
     end),
+    meck:expect(config_ds, warm_policy_values, fun() -> ok end),
     meck:expect(login_attempt_ds, activate_empty, fun(_) -> ok end),
     meck:expect(group_event_handler, attach, fun() -> ok end),
     meck:expect(enterprise_oa_bootstrap, maybe_seed, fun() -> ok end),

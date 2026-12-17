@@ -108,7 +108,7 @@ facade_presign(Scope, Actor, Opts) ->
     ).
 
 facade_confirm(Scope, Actor, UploadRef, ConversationId) ->
-    enterprise_business_facade:confirm_asset(
+    eb_asset_stub_confirmation:confirm(
         maps:get(org_id, Scope),
         (base_params(Scope, Actor, #{}))#{
             upload_ref => UploadRef,

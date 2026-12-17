@@ -87,6 +87,7 @@ cases({ok, _Conn}) ->
         {timeout, 60, fun unit_upload_ref_expiry_is_enforced/0},
         {timeout, 60, fun unit_mime_size_hash_validation_is_fail_closed/0},
         {timeout, 60, fun unit_cleanup_classifies_skips/0},
+        {timeout, 60, fun stub_rejects_same_size_overwrite/0},
         {timeout, 60, fun csb02s_d6_visitor_presign_put_confirm_positive/0},
         {timeout, 60, fun csb02s_d6_visitor_scope_negatives/0},
         %% BE-S01b：访客 content proxy 的 contact 分支 + 绑定作用域门
@@ -98,16 +99,16 @@ cases({ok, _Conn}) ->
         %% V5.5 收尾（W2-02 confirmed-content-immutable EB 叶；real-Garage）：
         %% seat / visitor_session 主体各 5 场景；缺 W202_GARAGE_* 时逐用例 skip
         %%（描述符仍列出，计数可见、不空转）。
-        {timeout, 120, fun eb_garage_seat_old_capability_put_b_case/0},
-        {timeout, 120, fun eb_garage_seat_overwrite_between_stat_and_confirm_case/0},
-        {timeout, 120, fun eb_garage_seat_inflight_same_content_after_confirm_case/0},
-        {timeout, 120, fun eb_garage_seat_hash_mismatch_no_confirm_case/0},
-        {timeout, 120, fun eb_garage_seat_crash_after_pin_before_put_resume_case/0},
-        {timeout, 120, fun eb_garage_widget_old_capability_put_b_case/0},
-        {timeout, 120, fun eb_garage_widget_overwrite_between_stat_and_confirm_case/0},
-        {timeout, 120, fun eb_garage_widget_inflight_same_content_after_confirm_case/0},
-        {timeout, 120, fun eb_garage_widget_hash_mismatch_no_confirm_case/0},
-        {timeout, 120, fun eb_garage_widget_crash_after_pin_before_put_resume_case/0}
+        eb_garage_seat_old_capability_put_b_case(),
+        eb_garage_seat_overwrite_between_stat_and_confirm_case(),
+        eb_garage_seat_inflight_same_content_after_confirm_case(),
+        eb_garage_seat_hash_mismatch_no_confirm_case(),
+        eb_garage_seat_crash_after_pin_before_put_resume_case(),
+        eb_garage_widget_old_capability_put_b_case(),
+        eb_garage_widget_overwrite_between_stat_and_confirm_case(),
+        eb_garage_widget_inflight_same_content_after_confirm_case(),
+        eb_garage_widget_hash_mismatch_no_confirm_case(),
+        eb_garage_widget_crash_after_pin_before_put_resume_case()
     ];
 cases(_Skipped) ->
     %% 裸 {skip,_} 从 instantiator 返回是非法 descriptor（eunit 报
@@ -176,7 +177,7 @@ csb02s_d6_visitor_presign_put_confirm_positive() ->
             key_ref => eb_asset_it_lib:key_ref(Scope)
         }),
         %% confirm（重新鉴权仍走访客分支）。
-        {ok, Confirmed} = enterprise_business_facade:confirm_asset(Org, #{
+        {ok, Confirmed} = eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             upload_ref => Ref,
             actor_contact_id => Contact,
@@ -340,7 +341,7 @@ bes01b_visitor_upload(Scope, Conv, Contact, MsgId, Payload) ->
         key_ref => eb_asset_it_lib:key_ref(Scope)
     }),
     {ok, Confirmed} =
-        enterprise_business_facade:confirm_asset(Org, #{
+        eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             upload_ref => Ref,
             actor_contact_id => Contact,
@@ -562,6 +563,23 @@ tamper(Bin) when byte_size(Bin) > 4 ->
 %% W2-02：confirm 幂等重放 + asset_id 恢复（不要求持久化 upload_ref）
 %% ===================================================================
 
+stub_rejects_same_size_overwrite() ->
+    Scope = eb_asset_it_lib:new_scope(),
+    eb_asset_it_lib:with_scope(Scope, fun(_) ->
+        {Org, Ws} = eb_asset_it_lib:tenant(Scope),
+        Actor = maps:get(actor_user_id, Scope),
+        Id = eb_asset_it_lib:seed_pending(Scope, Actor, <<"stub-integrity">>, fresh),
+        Key = eb_pg_asset_meta:object_key(Org, Ws, Id),
+        Prefix = eb_asset_object_stub:key_prefix(Org, Ws),
+        {ok, #{bytes := <<Byte, Rest/binary>>}} = eb_asset_object_stub:get(Key, Prefix),
+        ok = eb_asset_object_stub:put(Key, <<(Byte bxor 1), Rest/binary>>, #{}),
+        Params = #{workspace_id => Ws, actor_user_id => Actor, asset_id => Id},
+        ?assertEqual(
+            {error, object_proof_required}, eb_asset_stub_confirmation:confirm(Org, Params)
+        ),
+        ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, Id))
+    end).
+
 %% @doc 重放：已 active 资产的 confirm 返回与首确认相同的视图（同一
 %% asset id、status=active），不再视为 conflict；跃迁/审计只在首确认一次。
 w202_confirm_replay_idempotent_active() ->
@@ -599,13 +617,13 @@ w202_confirm_replay_idempotent_active() ->
             actor_contact_id => Contact,
             key_ref => eb_asset_it_lib:key_ref(Scope)
         },
-        {ok, First} = enterprise_business_facade:confirm_asset(Org, ConfirmParams),
+        {ok, First} = eb_asset_stub_confirmation:confirm(Org, ConfirmParams),
         ?assertEqual(AssetId, maps:get(asset_id, First)),
         ?assertEqual(active, maps:get(status, First)),
         %% 100 次重放：同一 asset 视图（幂等成功，非 conflict）
         lists:foreach(
             fun(_) ->
-                {ok, Replay} = enterprise_business_facade:confirm_asset(Org, ConfirmParams),
+                {ok, Replay} = eb_asset_stub_confirmation:confirm(Org, ConfirmParams),
                 ?assertEqual(
                     maps:get(asset_id, First), maps:get(asset_id, Replay)
                 )
@@ -648,7 +666,7 @@ w202_confirm_by_asset_id_recovery() ->
             key_ref => eb_asset_it_lib:key_ref(Scope)
         }),
         %% 不带 upload_ref：仅 workspace_id + asset_id + 主体
-        {ok, Recovered} = enterprise_business_facade:confirm_asset(Org, #{
+        {ok, Recovered} = eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             asset_id => AssetId,
             actor_contact_id => Contact,
@@ -656,7 +674,7 @@ w202_confirm_by_asset_id_recovery() ->
         }),
         ?assertEqual(active, maps:get(status, Recovered)),
         %% 恢复后再以原 ref 重放：同一视图（同 id 幂等）
-        {ok, Replay} = enterprise_business_facade:confirm_asset(Org, #{
+        {ok, Replay} = eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             upload_ref => Ref,
             actor_contact_id => Contact,

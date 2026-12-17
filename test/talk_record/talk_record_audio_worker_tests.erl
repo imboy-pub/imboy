@@ -157,18 +157,19 @@ worker_upload_timeout() ->
         object_key => <<"unique-staging-key">>,
         deadline_ms => 20000
     },
-    spawn(fun() -> Parent ! {upload_result, attachment_worker_port:upload_file(Task)} end),
+    Uploader = spawn(fun() -> Parent ! {upload_result, attachment_worker_port:upload_file(Task)} end),
     try
-        receive
-            {put_started, <<"PUT ", _/binary>>} -> ok
-        after 5000 -> error(put_not_started)
-        end,
+        %% 先在端口启动时核对任务，避免 PUT 到达时超时清理已删除任务文件。
+        Pid = worker_pid(Uploader, erlang:monotonic_time(millisecond) + 2000),
         [TaskFile] = filelib:wildcard(filename:join([Dir, "imboy-worker-*", "worker.task"])),
         {ok, #file_info{mode = Mode}} = file:read_file_info(filename:dirname(TaskFile)),
         ?assertEqual(8#700, Mode band 8#777),
         {ok, Encoded} = file:read_file(TaskFile),
         ?assertEqual(2000, maps:get(deadline_ms, binary_to_term(base64:decode(Encoded)))),
-        Pid = worker_pid(TaskFile),
+        receive
+            {put_started, <<"PUT ", _/binary>>} -> ok
+        after 5000 -> error(put_not_started)
+        end,
         receive
             {upload_result, Result} -> ?assertEqual({error, worker_outcome_unknown}, Result)
         after 5000 -> error(worker_timeout_not_reported)
@@ -202,21 +203,38 @@ worker_upload_timeout() ->
         file:del_dir(Dir)
     end.
 
-worker_pid(TaskFile) ->
-    Lines = string:split(os:cmd("ps -axo pid=,args="), "\n", all),
-    [Line] = [L || L <- Lines, string:find(L, TaskFile) =/= nomatch],
-    [Pid | _] = string:lexemes(Line, " "),
-    list_to_integer(Pid).
+worker_pid(Uploader, Deadline) ->
+    %% 直接定位本次上传进程持有的 OS 端口，不依赖 ps 是否截断命令行。
+    Pids = [
+        OsPid
+     || Port <- erlang:ports(),
+        erlang:port_info(Port, connected) =:= {connected, Uploader},
+        {os_pid, OsPid} <- [erlang:port_info(Port, os_pid)],
+        is_integer(OsPid),
+        OsPid > 0
+    ],
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    case Pids of
+        [Pid] ->
+            Pid;
+        [] when Remaining > 0 ->
+            timer:sleep(20),
+            worker_pid(Uploader, Deadline);
+        _ ->
+            error({unexpected_upload_workers, Pids})
+    end.
 
 process_exists(Pid, Attempts) ->
-    Command = "ps -p " ++ integer_to_list(Pid) ++ " -o stat=",
-    case string:trim(os:cmd(Command)) of
-        "" ->
+    %% Signal 0 只检查进程是否存在。权限错误不能当作进程退出。
+    Command = "export LC_ALL=C; kill -0 " ++ integer_to_list(Pid) ++ " 2>&1",
+    State = string:trim(os:cmd(Command)),
+    case string:find(State, "No such process") of
+        "No such process" ->
             false;
         _ when Attempts > 0 ->
             timer:sleep(100),
             process_exists(Pid, Attempts - 1);
-        State ->
+        _ ->
             {alive, State}
     end.
 

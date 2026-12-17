@@ -107,7 +107,7 @@ fanout(Mode) ->
 
 member_lookup_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> member_lookup(Result) end))
+        pure_mock_fixture:isolated(fun() -> member_lookup(Result) end)
      || Result <- [{ok, [#{<<"id">> => 77}]}, {ok, []}, {error, synthetic_database_failure}]
     ].
 
@@ -134,8 +134,8 @@ member_lookup(Result) ->
         meck:unload(config_ds)
     end.
 
-leave_lookup_error_is_not_absence_test() ->
-    pure_mock_fixture:run(fun() ->
+leave_lookup_error_is_not_absence_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         meck:new(group_member_repo, [no_link, non_strict]),
         meck:new(micro_community_access_repo, [no_link, passthrough]),
         Conn = self(),
@@ -157,8 +157,8 @@ leave_lookup_error_is_not_absence_test() ->
         end
     end).
 
-already_active_join_does_not_publish_test() ->
-    pure_mock_fixture:run(fun() ->
+already_active_join_does_not_publish_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         Modules = [group_member_ds, elib_pg, workspace_guard, imboy_domain_event],
         [meck:new(M, [no_link, non_strict]) || M <- Modules],
         meck:expect(group_member_ds, join_group, fun(_, _, _, _, _) -> {ok, 0} end),
@@ -176,7 +176,7 @@ already_active_join_does_not_publish_test() ->
 
 strict_role_update_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> strict_role_update(Result) end))
+        pure_mock_fixture:isolated(fun() -> strict_role_update(Result) end)
      || Result <- [{ok, 1}, {ok, 0}, {error, synthetic_role_update_failure}]
     ].
 
@@ -255,7 +255,7 @@ transfer_member_race(Op, Target) ->
 
 durable_notice_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> durable_notice(Mode) end))
+        pure_mock_fixture:isolated(fun() -> durable_notice(Mode) end)
      || Mode <- [removed, transfer, lookup_error]
     ].
 
@@ -402,8 +402,8 @@ business_atomicity(Op, Mode) ->
         [meck:unload(M) || M <- Modules]
     end.
 
-notice_replay_membership_generation_test() ->
-    pure_mock_fixture:run(fun() ->
+notice_replay_membership_generation_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         meck:new(group_history_access_repo, [no_link, non_strict]),
         try
             meck:expect(group_history_access_repo, authorize_strict, fun(2, 10) ->
@@ -429,7 +429,10 @@ notice_replay_membership_generation_test() ->
         end
     end).
 
-publication_reads_effective_pg_generation_and_ra_version_test() ->
+publication_reads_effective_pg_generation_and_ra_version_test_() ->
+    pure_mock_fixture:isolated(fun publication_versions/0).
+
+publication_versions() ->
     pure_mock_fixture:with_mocks(
         [
             {elib_pg, [
@@ -458,7 +461,7 @@ publication_reads_effective_pg_generation_and_ra_version_test() ->
 
 publication_requires_exact_publisher_tenure_test_() ->
     [
-        ?_test(publication_requires_exact_publisher_tenure(Result))
+        pure_mock_fixture:isolated(fun() -> publication_requires_exact_publisher_tenure(Result) end)
      || Result <- [ok, {error, denied}, {error, {storage_unavailable, timeout}}]
     ].
 

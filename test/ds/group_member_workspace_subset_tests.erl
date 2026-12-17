@@ -79,11 +79,12 @@ join_group_subset_body() ->
         ),
         ?assertEqual(900009, erase(t_gm_added)),
 
-        %% non-existent group falls through to legacy flow
-        ?assertMatch(
-            {ok, _},
+        %% Missing groups pass the workspace check but fail the capacity row lock.
+        ?assertEqual(
+            {error, group_not_found},
             group_member_ds:join_group(fake_conn, <<"invite">>, ?UID, 1, #{})
         ),
+        ?assertEqual(undefined, get(t_gm_added)),
         ok
     end.
 
@@ -94,6 +95,18 @@ subset_query(<<"SELECT id FROM public.channel", _/binary>>, _) ->
     {ok, []};
 subset_query(<<"SELECT id FROM public.\"group\"", _/binary>>, _) ->
     {ok, []};
+subset_query(<<"SELECT member_max FROM public.group WHERE id = $1 AND status = 1 FOR UPDATE">>, [1]) ->
+    {ok, []};
+subset_query(
+    <<"SELECT member_max FROM public.group WHERE id = $1 AND status = 1 FOR UPDATE">>, [Gid]
+) when
+    Gid =:= ?GID; Gid =:= 777099
+->
+    {ok, [#{<<"member_max">> => 10}]};
+subset_query(<<"SELECT COUNT(*) AS active_count,", _/binary>>, [Gid, Uid]) when
+    {Gid, Uid} =:= {?GID, ?UID}; {Gid, Uid} =:= {777099, 900009}
+->
+    {ok, [#{<<"active_count">> => 1, <<"self_count">> => 0}]};
 subset_query(Sql, [Gid, Uid]) when
     {Gid, Uid} =:= {?GID, ?UID}; {Gid, Uid} =:= {777099, 900009}; {Gid, Uid} =:= {1, ?UID}
 ->

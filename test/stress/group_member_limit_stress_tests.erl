@@ -165,33 +165,77 @@ test_large_group_broadcast() ->
     % 包一层 catch+短重试（不改变最终成功率断言，仍为 95%）。
     lists:foreach(
         fun(MemberId) ->
-            stress_add_member(Group, MemberId, 3)
+            ok = stress_add_member(Group, MemberId, 3)
         end,
         lists:sublist(Members, ?LARGE_GROUP_SIZE)
     ),
 
     io:format("群成员数: ~p~n", [?LARGE_GROUP_SIZE]),
 
+    {ok, #{<<"cutover_epoch">> := Epoch}} = msg_journal_c2g_cutover_repo:prepare(Group),
+    {ok, _} = msg_journal_c2g_cutover_logic:activate(Group, Epoch, 15000),
+    Did = <<"stress-", (integer_to_binary(Owner))/binary>>,
+    DeviceId = elib_tsid:generate(user_device),
+    {ok, 1} = elib_pg:execute(
+        <<"INSERT INTO public.user_device (id,user_id,device_type,device_id,status) ",
+            "VALUES ($1,$2,'phone',$3,1)">>,
+        [DeviceId, Owner, Did]
+    ),
+    try
+        broadcast_messages(Group, Owner, attach_sender(Owner, Did))
+    after
+        {ok, 1} = elib_pg:execute(
+            <<"DELETE FROM public.user_device WHERE id=$1 AND user_id=$2 AND device_id=$3">>,
+            [DeviceId, Owner, Did]
+        )
+    end.
+
+attach_sender(Owner, Did) ->
+    {ok, Auth} = msg_journal_ws_session:attach(#{
+        current_uid => Owner,
+        auth_did => Did,
+        token_type => <<"tk">>,
+        session_epoch => 1,
+        journal_session_id => binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
+        token_expire_at => erlang:system_time(second) + 3600
+    }),
+    {ok, #{actor := Owner}} = msg_journal_ws_session:group_text_proof(Auth),
+    Auth.
+
+broadcast_messages(Group, Owner, Auth) ->
     % 2. 发送多条群消息测试广播性能
     MessageCount = 10,
     BroadcastTimes = lists:map(
         fun(N) ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
             MsgData = #{
-                <<"payload">> => <<N/integer, "群广播测试"/utf8>>,
+                <<"payload">> => #{
+                    <<"content">> => <<"群广播测试"/utf8, (integer_to_binary(N))/binary>>
+                },
                 <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
+                journal_auth_context => Auth,
                 <<"created_at">> => elib_dt:millisecond()
             },
 
-            StartTime = erlang:monotonic_time(millisecond),
+            StartTime = erlang:monotonic_time(microsecond),
             Result = msg_c2g_logic:c2g(MsgId, Owner, MsgData#{<<"to">> => integer_to_binary(Group)}),
-            EndTime = erlang:monotonic_time(millisecond),
-
-            case Result of
-                ok -> {success, EndTime - StartTime};
-                _ -> {failure, EndTime - StartTime}
-            end
+            Outcome =
+                case Result of
+                    ok ->
+                        receive
+                            {journal_commit_ack, #{
+                                <<"id">> := MsgId,
+                                <<"type">> := <<"C2G_SERVER_ACK">>,
+                                <<"conv_seq">> := Seq
+                            }} when is_integer(Seq), Seq > 0 ->
+                                success
+                        after 1000 ->
+                            error(missing_group_commit_ack)
+                        end;
+                    _ ->
+                        failure
+                end,
+            {Outcome, (erlang:monotonic_time(microsecond) - StartTime) / 1000}
         end,
         lists:seq(1, MessageCount)
     ),
@@ -227,8 +271,10 @@ test_member_limit_boundary() ->
     Candidates = lists:sublist(Members, Limit + 1),
     Results = [group_member_ds:add_member(Group, Uid) || Uid <- Candidates],
     ?assertEqual(Limit - 1, length([ok || ok <- Results])),
-    ?assertEqual(length(Candidates) - Limit + 1,
-        length([full || {error, group_capacity_reached} <- Results])),
+    ?assertEqual(
+        length(Candidates) - Limit + 1,
+        length([full || {error, group_capacity_reached} <- Results])
+    ),
     {ok, FinalMembers} = group_member_ds:list_members(Group),
     ?assertEqual(Limit, length(FinalMembers)),
     %% A repeat of an active relation still succeeds when no slot remains.

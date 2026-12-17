@@ -387,12 +387,17 @@ a03(Scope) ->
 %% ===================================================================
 
 a04(Scope) ->
+    eb_direct_test_support:with_direct_asset_fixture(fun() -> direct_scope_checks(Scope) end).
+
+direct_scope_checks(Scope) ->
     {Org, Ws} = ?L:tenant(Scope),
     OtherOrg = maps:get(other_org_id, Scope),
     OtherWs = maps:get(other_workspace_id, Scope),
     Actor = maps:get(actor_user_id, Scope),
 
-    {ok, AssetId, _Ref} = ?L:upload_and_confirm(Scope, Actor, <<"EB07-A04-scope">>),
+    Payload = <<"EB07-A04-scope">>,
+    Hash = ?L:sha256_hex(Payload),
+    AssetId = eb_direct_test_support:upload_canonical(Scope, Actor, Payload, Hash),
     Guessed = eb_pg_test_fixture:id(),
 
     check(<<"EB-07-A04.1">>, <<"跨 Org 读取（同 asset id / 同 actor）被拒"/utf8>>, fun() ->
@@ -446,8 +451,9 @@ a04(Scope) ->
         Binary = iolist_to_binary(io_lib:format("~p", [Stream])),
         case binary:match(Binary, Key) of
             nomatch ->
-                %% V3-17：redirect_url（自家边缘）是视图合法组成，深扫剥离
+                %% Verify the signed GET and reject unsigned access before excluding the URL.
                 Url = maps:get(redirect_url, Stream, undefined),
+                ok = eb_direct_test_support:assert_owned_direct_download(Url, Payload, Hash),
                 ?L:no_storage_reference(Stream, Org, Ws, AssetId, [Url]);
             _ ->
                 {error, {object_key_leaked, Key}}

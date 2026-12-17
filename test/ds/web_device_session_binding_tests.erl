@@ -17,6 +17,7 @@ setup() ->
     end),
     meck:expect(auth_session_ds, current_epoch, fun(123) -> {ok, 2} end),
     meck:expect(auth_session_ds, revoked, fun(123, 2) -> false end),
+    meck:expect(auth_session_ds, epoch_status, fun(123, 2) -> active end),
     meck:expect(elib_pg_sql, public_tablename, fun(_) -> <<"public.user_device">> end),
     meck:expect(elib_pg, query, fun(Sql, Args) ->
         Native = binary:match(Sql, <<"IS DISTINCT FROM 'web'">>) =/= nomatch,

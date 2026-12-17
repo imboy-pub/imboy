@@ -378,6 +378,9 @@ channel_receipt_recover_only_test_() ->
 channel_receipt_delete_and_expiry_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
         cleanup_test_rows(),
+        Prior = application:get_env(imboy, journal_lease_tenant),
+        %% 删除与 channel_deleted 通知同事务，通知必须绑定独立租户。
+        ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"channel-recovery">>}),
         try
             seed_test_rows(),
             %% workspace scope：创建者为 Owner（资格成立）
@@ -464,6 +467,10 @@ channel_receipt_delete_and_expiry_test_() ->
             %% receipt 事实仍在：同键不产生第二个资源
             ?assertEqual(2, receipt_count())
         after
+            case Prior of
+                undefined -> application:unset_env(imboy, journal_lease_tenant);
+                {ok, Tenant} -> application:set_env(imboy, journal_lease_tenant, Tenant)
+            end,
             cleanup_test_rows()
         end
     end).
