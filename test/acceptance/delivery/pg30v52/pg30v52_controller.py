@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -42,6 +43,10 @@ from urllib.parse import urlsplit, quote as urlquote, unquote
 from pg30v52_admission import (
     CANDIDATE_BEAMS, MIN_OUTAGE_S, MIN_UNITS_PER_PHASE, PROJECTION_BUDGET_S, RESERVED_PORTS,
     check_long_evidence, check_observation, number, pg_container_identity,
+)
+
+from pg30v52_loopback_tls import (
+    FixtureTLS, TLSRefused, exact_tls_pair, reject_redirect, require_ip_san, secure_offline_path,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -425,7 +430,38 @@ def docker_inspect(container: str) -> dict:
     return data[0]
 
 
+def tls_requested(cfg):
+    return (getattr(cfg, "loopback_tls_ca", None) is not None
+            or getattr(cfg, "loopback_tls_ca_sha256", None) is not None
+            or cfg.http_base.startswith("https:") or cfg.ws_url.startswith("wss:"))
+
+
+def prod_rendezvous_requested(cfg):
+    short_name = cfg.node.partition("@")[0]
+    return bool(re.match(r"prod(?:$|[_-])", short_name, re.IGNORECASE)) or any(
+        getattr(cfg, name, None) is not None for name in (
+            "rtc_production_sidecar", "rtc_release_manifest", "rtc_release_manifest_sha256",
+        )
+    )
+
+
 def safe_endpoints(cfg):
+    secure = tls_requested(cfg)
+    if prod_rendezvous_requested(cfg) and not secure:
+        raise TLSRefused("prod_lab_requires_same_run_strict_tls")
+    if secure:
+        # Secure transport is deliberately narrower than the legacy plain test
+        # runner: it participates only in the existing exact owned rendezvous.
+        if not (getattr(cfg, "rtc_production_sidecar", None)
+                and getattr(cfg, "rtc_release_manifest", None)
+                and getattr(cfg, "rtc_release_manifest_sha256", None)
+                and getattr(cfg, "pg_owner", None) and getattr(cfg, "pg_container_id", None)
+                and getattr(cfg, "candidate_tar", None)
+                and re.fullmatch(r"prod_[a-f0-9]{9}@127[.]0[.]0[.]1", cfg.node)):
+            raise TLSRefused("tls_exact_owned_prod_lab_rendezvous_required")
+        return FixtureTLS.load(cfg.http_base, cfg.ws_url, getattr(cfg, "loopback_tls_ca", None),
+                               getattr(cfg, "loopback_tls_ca_sha256", None),
+                               owner=cfg.pg_owner, pg_port=cfg.pg_port)
     for url, scheme in ((cfg.http_base, "http"), (cfg.ws_url, "ws")):
         target = urlsplit(url)
         if (target.scheme != scheme or target.hostname != "127.0.0.1" or not target.port
@@ -472,8 +508,8 @@ def rtc_read_object(path, *, private=False, digest=None):
 
 
 def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profile,
-                        node, http_base, ws_url, pg_owner, container_id):
-    """Reuse the reviewed T6 package manifest and the core candidate hash contract."""
+                        node, http_base, ws_url, pg_owner, container_id, *, fixture_tls=None):
+    """Compile reviewed package metadata; runtime separately requires strict TLS."""
     def sha256(value):
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
 
@@ -495,18 +531,26 @@ def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profil
     if not (isinstance(pg_owner, str) and re.fullmatch(r"pg30(?:v[0-9]+)?-[a-z0-9-]{6,}", pg_owner)
             and sha256(container_id)):
         raise ValueError("rtc_exact_fixture_owner_required")
-    u = urlsplit(http_base)
-    port = u.port
-    if (not port or not 1024 <= port <= 65535 or port in RESERVED_PORTS
-            or http_base != f"http://127.0.0.1:{port}"
-            or ws_url != f"ws://127.0.0.1:{port}/api/v1/ws"):
-        raise ValueError("rtc_exact_loopback_pair_required")
+    transport = {}
+    if fixture_tls is not None:
+        exact_tls_pair(http_base, ws_url)
+        if (http_base, ws_url, pg_owner) != (fixture_tls.http_base, fixture_tls.ws_url, fixture_tls.owner):
+            raise TLSRefused("tls_rendezvous_endpoint_mismatch")
+        transport = {"tls_transport": fixture_tls.receipt_field()}
+    else:
+        u = urlsplit(http_base)
+        port = u.port
+        if (not port or not 1024 <= port <= 65535 or port in RESERVED_PORTS
+                or http_base != f"http://127.0.0.1:{port}"
+                or ws_url != f"ws://127.0.0.1:{port}/api/v1/ws"):
+            raise ValueError("rtc_exact_loopback_pair_required")
     return {
         "protocol": RTC_PROD_HANDOFF, "run_id": run_id, "profile": profile,
         "node": node, "http_base": http_base, "ws_url": ws_url,
         "pg_owner": pg_owner, "container_id": container_id,
         "source_head": source, "manifest_sha256": manifest_sha,
         "candidate": {"tar_sha256": archive_sha, "beam_sha256": beams},
+        **transport,
     }
 
 
@@ -628,22 +672,40 @@ def probe_candidate_source_head(cfg, expected):
         raise RuntimeError("RTC live release full Git SHA differs from the reviewed candidate")
 
 
-def wait_http_readyz(base: str, node: str, deadline_s: float = 90.0) -> bool:
+def _http_connection(base, timeout, fixture_tls):
+    if fixture_tls is not None:
+        return fixture_tls.secure_http(base, timeout=timeout)
+    u = urlsplit(base)
+    if u.scheme != "http":
+        raise TLSRefused("tls_explicit_policy_required")
+    return http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
+
+
+def wait_http_readyz(base: str, node: str, deadline_s: float = 90.0, *, fixture_tls=None) -> bool:
     end = time.monotonic() + deadline_s
     while time.monotonic() < end:
+        conn = None
         try:
-            u = urlsplit(base)
-            conn = http.client.HTTPConnection(u.hostname, u.port, timeout=3)
+            conn = _http_connection(base, 3, fixture_tls)
+            if fixture_tls is not None:
+                conn.connect()
+                require_ip_san(conn.sock)
             conn.request("GET", "/readyz")
             resp = conn.getresponse()
+            if fixture_tls is not None:
+                reject_redirect(resp)
             body = resp.read(16 * 1024)
-            conn.close()
             if resp.status == 200:
                 result = json.loads(body)
                 if result.get("status") == "ok" and result.get("node") == node:
                     return True
+        except (TLSRefused, ssl.SSLError):
+            return False  # a TLS verification/refusal is never retried as HTTP
         except Exception:
             pass
+        finally:
+            if conn is not None:
+                conn.close()
         time.sleep(0.5)
     return False
 
@@ -739,11 +801,40 @@ def fixture_headers(token, did, signing_key=None):
     return headers
 
 
+async def connect_fixture_ws(url, *, fixture_tls=None, **options):
+    from websockets.asyncio.client import connect
+
+    class NoRedirect(connect):
+        def process_redirect(self, exc):
+            return exc  # preserve original failure, never forward signed handshake
+
+    if fixture_tls is None:
+        u = urlsplit(url)
+        if u.scheme != "ws":
+            raise TLSRefused("tls_explicit_policy_required")
+        if (u.hostname != "127.0.0.1" or not u.port or u.port in RESERVED_PORTS
+                or u.username or u.password):
+            raise RuntimeError("synthetic WS requires unreserved IPv4 loopback")
+        return await NoRedirect(url, proxy=None, **options)
+    try:
+        ws = await NoRedirect(url, **fixture_tls.ws_kwargs(url), **options)
+    except ssl.SSLError:
+        raise TLSRefused("tls_wss_peer_verification_or_protocol_failed") from None
+    try:
+        require_ip_san(ws.transport.get_extra_info("ssl_object"))
+    except TLSRefused:
+        ws.transport.abort()
+        raise
+    return ws
+
+
 class WSClient:
     def __init__(self, role: str, uid: int, did: str, token: str, ws_url: str,
-                 raw_dir: Path, drop_deliveries: bool = False, signing_key: bytes | None = None):
+                 raw_dir: Path, drop_deliveries: bool = False, signing_key: bytes | None = None,
+                 *, fixture_tls=None):
         self.role, self.uid, self.did, self.token = role, int(uid), str(did), token
         self.ws_url = ws_url
+        self.fixture_tls = fixture_tls
         self.raw_dir = raw_dir
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         self.raw_path = self.raw_dir / f"{role}-{did}.jsonl"
@@ -775,9 +866,9 @@ class WSClient:
         self.raw_fh.flush()
 
     async def connect(self):
-        from websockets.asyncio.client import connect
-        self.ws = await connect(
-            self.ws_url, subprotocols=["imboy-json"], additional_headers=self.headers(),
+        self.ws = await connect_fixture_ws(
+            self.ws_url, fixture_tls=self.fixture_tls,
+            subprotocols=["imboy-json"], additional_headers=self.headers(),
             open_timeout=8, ping_interval=None, max_size=10 * 1024 * 1024,
         )
         self.reader_task = asyncio.create_task(self._reader())
@@ -1454,18 +1545,29 @@ async def exec_control(ctx: RunCtx, unit: dict, result: dict, timeout: float):
 # --------------------------------------------------------------------------- #
 # offline catch-up + API helpers
 # --------------------------------------------------------------------------- #
-def http_json(base: str, method: str, path: str, token: str, did: str, body=None, timeout=10, *, signing_key=None):
-    u = urlsplit(base)
-    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
-    headers = fixture_headers(token, did, signing_key)
-    if body is not None:
-        headers["content-type"] = "application/json"
-        conn.request(method, path, body=json.dumps(body), headers=headers)
-    else:
-        conn.request(method, path, headers=headers)
-    resp = conn.getresponse()
-    data = resp.read().decode("utf-8", "replace")
-    conn.close()
+def http_json(base: str, method: str, path: str, token: str, did: str, body=None, timeout=10, *,
+              signing_key=None, fixture_tls=None):
+    if fixture_tls is not None:
+        secure_offline_path(method, path)
+    conn = _http_connection(base, timeout, fixture_tls)
+    try:
+        if fixture_tls is not None:
+            conn.connect()  # verify peer and IP identity before writing signed headers
+            require_ip_san(conn.sock)
+        headers = fixture_headers(token, did, signing_key)
+        if body is not None:
+            headers["content-type"] = "application/json"
+            conn.request(method, path, body=json.dumps(body), headers=headers)
+        else:
+            conn.request(method, path, headers=headers)
+        resp = conn.getresponse()
+        if fixture_tls is not None:
+            reject_redirect(resp)
+        data = resp.read().decode("utf-8", "replace")
+    except ssl.SSLError:
+        raise TLSRefused("tls_peer_verification_or_protocol_failed") from None
+    finally:
+        conn.close()
     try:
         parsed = json.loads(data)
     except Exception:
@@ -1481,7 +1583,13 @@ def offline_catchup(cfg, plan: dict, ledger_records: list[dict], tokens: dict) -
     key = fixture_signing_key(getattr(cfg, "sign_key_file", None))
 
     def request(method, uri, body=None):
-        return http_json(base, method, uri, bob2["token"], did, body, signing_key=key)
+        tls = getattr(cfg, "fixture_tls", None)
+        try:
+            options = {"fixture_tls": tls} if tls is not None else {}
+            return http_json(base, method, uri, bob2["token"], did, body, signing_key=key, **options)
+        except TLSRefused:
+            return 0, {}, ""  # explicit failed request; never retry via HTTP
+
 
     expected_c2c = {}
     for rec in ledger_records:
@@ -2250,6 +2358,11 @@ async def lease_probe_task(ctx: RunCtx, stage: str, meta: dict, pairs: list[tupl
 async def run_controller(cfg, plan: dict) -> int:
     run_dir = Path(cfg.run_dir)
     sidecar_dir = getattr(cfg, "rtc_production_sidecar", None)
+    checked_early = prod_rendezvous_requested(cfg) or tls_requested(cfg)
+    tls = safe_endpoints(cfg) if checked_early else None
+    cfg.fixture_tls = tls
+    tls_args = {"fixture_tls": tls} if tls is not None else {}
+    transport = {"tls_transport": tls.receipt_field()} if tls is not None else {}
     run_dir.mkdir(mode=0o700 if sidecar_dir else 0o777, parents=True, exist_ok=True)
     if sidecar_dir:
         st = run_dir.lstat()
@@ -2281,7 +2394,8 @@ async def run_controller(cfg, plan: dict) -> int:
 
     # Container guard only when outage will actually be executed.
     long_run = plan["profile"] == "long_default"
-    safe_endpoints(cfg)
+    if not checked_early:
+        safe_endpoints(cfg)
     pg = PG(cfg.pg_host, cfg.pg_port, cfg.pg_user, cfg.pg_db, cfg.pg_password_file)
     candidate = None
     key = fixture_signing_key(cfg.sign_key_file)
@@ -2298,14 +2412,14 @@ async def run_controller(cfg, plan: dict) -> int:
         try:
             binding = rtc_release_binding(
                 manifest_path, manifest_sha, cfg.candidate_sha256, plan["run_id"], plan["profile"],
-                cfg.node, cfg.http_base, cfg.ws_url, cfg.pg_owner, cfg.pg_container_id)
+                cfg.node, cfg.http_base, cfg.ws_url, cfg.pg_owner, cfg.pg_container_id, **tls_args)
             pending = rtc_read_pending(sidecar_dir, run_dir, binding)
         except OSError:
             raise ValueError("RTC manifest or waiting handoff is absent or inaccessible") from None
     if not fault.get("omit_sender"):
         if pending:
             container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
-        if not await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 8.0):
+        if not await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 8.0, **tls_args):
             raise RuntimeError("candidate's local readyz node does not match the exact test node")
         if not pending:
             container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
@@ -2355,7 +2469,7 @@ async def run_controller(cfg, plan: dict) -> int:
             continue
         raw_dir = run_dir / "raw"
         clients[role] = WSClient(role, info["uid"], info["did"], info["token"], cfg.ws_url,
-                                 raw_dir, drop_deliveries=(drop_role == role), signing_key=key)
+                                 raw_dir, drop_deliveries=(drop_role == role), signing_key=key, **tls_args)
         try:
             await clients[role].connect()
             roles_started.append(role)
@@ -2388,6 +2502,7 @@ async def run_controller(cfg, plan: dict) -> int:
         "checks": {"token_expired_early": token_expired or None},
         "offline_device_did": BOB_OFFLINE_DID,
         "candidate": candidate,
+        **transport,
     }
     if token_expired and not missing_roles:
         for c in clients.values():
@@ -2621,11 +2736,11 @@ async def run_controller(cfg, plan: dict) -> int:
                     outage_measured_seconds=outage_meta["outage_measured_seconds"])
         meta["pg_ready_mono"] = ready_mono
         meta["pg_ready_epoch"] = outage_meta["pg_ready_epoch"]
-        ready_ok = await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 90.0)
+        ready_ok = await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 90.0, **tls_args)
         outage_meta["readyz_epoch"] = time.time()
         outage_meta["readyz_offset_s"] = ctx.offset()
         meta["readyz_epoch"] = outage_meta["readyz_epoch"]
-        ledger.emit("node_readyz", ok=ready_ok, offset_s=ctx.offset())
+        ledger.emit("node_readyz", ok=ready_ok, offset_s=ctx.offset(), **transport)
         if not ready_ok:
             raise RuntimeError("candidate /readyz did not recover after PG restore")
         await asyncio.to_thread(probe_candidate_db, cfg, pg_sysid)
@@ -2734,6 +2849,7 @@ async def run_controller(cfg, plan: dict) -> int:
         "lease_check_1800s_continuity": "NOT_RUN" if not long_run
             else ("VERIFIED" if evaluation["verdict"] == "PASS" else "NOT_VERIFIED"),
         "candidate": candidate,
+        **transport,
         "pg_ready_to_reconcile_s": reconcile_result.get("pg_ready_to_reconcile_s")
             if reconcile_result else None,
         "raw_logs": {
@@ -2778,6 +2894,8 @@ def make_cfg(args):
         rtc_production_sidecar=getattr(args, "rtc_production_sidecar", None),
         rtc_release_manifest=getattr(args, "rtc_release_manifest", None),
         rtc_release_manifest_sha256=getattr(args, "rtc_release_manifest_sha256", None),
+        loopback_tls_ca=getattr(args, "loopback_tls_ca", None),
+        loopback_tls_ca_sha256=getattr(args, "loopback_tls_ca_sha256", None),
         tokens_file=args.tokens_file, fault=args.fault, sign_key_file=args.sign_key_file,
         reply_timeout_s=args.reply_timeout_s, projection_timeout_s=args.projection_timeout_s,
         wrong_checkpoint_bias=args.wrong_checkpoint_bias,
@@ -2827,6 +2945,8 @@ def build_parser():
                     help="optional private sibling RTC gate for an exact prod-shaped lab release")
     pr.add_argument("--rtc-release-manifest", type=Path, help="reviewed T6 packaged-candidate manifest")
     pr.add_argument("--rtc-release-manifest-sha256", help="reviewed SHA-256 of the T6 manifest")
+    pr.add_argument("--loopback-tls-ca", type=Path, help="dedicated reviewed local CA PEM (exact prod-lab RTC only)")
+    pr.add_argument("--loopback-tls-ca-sha256", help="operator-reviewed SHA-256 of that CA PEM")
 
     pc = sub.add_parser("reconcile", parents=[common])
     pc.add_argument("--run-dir", required=True)
@@ -2859,6 +2979,8 @@ def cmd_reconcile(args):
     run_dir = Path(args.run_dir)
     plan = load_json(run_dir / "plan.json")
     meta = load_json(run_dir / "meta.json")
+    if meta.get("tls_transport") is not None:
+        raise TLSRefused("tls_run_uses_its_original_bound_reconciliation")
     records = read_ledger(run_dir / "ledger.jsonl")
     result = reconcile_postgres(cfg, plan, records, meta, bool(args.wrong_checkpoint))
     out = run_dir / "reconcile-rerun.json"
@@ -2923,7 +3045,11 @@ def main(argv=None):
     if args.cmd == "plan":
         return cmd_plan(args)
     if args.cmd == "reconcile":
-        return cmd_reconcile(args)
+        try:
+            return cmd_reconcile(args)
+        except TLSRefused as exc:
+            print(f"PG30_RECONCILE_REFUSED: {exc}", file=sys.stderr)
+            return 2
     if args.cmd == "run":
         if not args.run_id:
             args.run_id = f"pg30v52-{args.profile}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
