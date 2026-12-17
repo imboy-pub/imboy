@@ -252,7 +252,7 @@ t31_non_numeric(State) ->
 %%%===================================================================
 
 t32_unconfigured(State) ->
-    %% App 分支：principal=PRIN_A>0 过 → current_url 空 → 400
+    %% ibs_ 系统分支：system_url 空 → 400
     %% endpoint_not_configured（套件首例=配置前执行）
     R = ping(State, #{}, <<"intapi-t32-k1">>),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-32-PARAM-001">>, r, R}),

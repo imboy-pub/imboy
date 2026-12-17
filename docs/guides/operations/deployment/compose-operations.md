@@ -612,9 +612,10 @@ docker compose -f docker-compose.prod.yml -f "$business_policy" logs -f imboy_ba
 2. **签发 OA 侧凭证（`ibs_` 系统级凭证）**：
 
    OA 后端调用 IMBoy Internal API 仅接受 `ibs_` 系统级凭证（旧应用凭证已退役，
-   internal 面按无效凭证拒绝）。由 IMBoy 管理员在管理后台「系统集成」创建接入
-   系统、绑定目标组织并签发/轮换密钥：secret 明文**仅展示一次**，通过安全渠道
-   转交 OA 团队，IMBoy 侧不落明文日志。
+   internal 面按无效凭证拒绝）。由 IMBoy 管理员在管理后台「系统集成接入」创建
+   接入系统并签发/轮换密钥：secret 明文**仅展示一次**，通过安全渠道转交 OA
+   团队，IMBoy 侧不落明文日志。组织绑定由接入系统经 INT-51 自服务发起，管理员
+   在后台完成确认/启停治理。
 
    如启动期未自动登记默认 OA 应用或需幂等补齐回调白名单，可执行：
 

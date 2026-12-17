@@ -12,7 +12,7 @@
 %%   2. redirect_uri 由部署配置注入 allowlist（未配置则跳过 seed，
 %%      OA 入口静默隐藏——不报错）；
 %%   3. OA 服务端调用 IMBoy Internal API 的凭证为 ibs_ 系统级凭证，由管理员
-%%      在管理后台「系统集成」签发/轮换（本脚本不签发旧应用凭证）。
+%%      在管理后台「系统集成接入」签发/轮换（本脚本不签发旧应用凭证）。
 %%
 %% 幂等：按 application_key 定位应用，已存在则只补齐 allowlist 缺口；
 %% 重复部署零副作用。
@@ -168,10 +168,10 @@ adopt_application(Conn, OrgId, App, RedirectUri) ->
     AppId.
 
 %% 凭证说明：Internal API 仅接受 ibs_ 系统级凭证（旧应用凭证已退役），
-%% 由管理员在管理后台「系统集成」中创建接入系统并签发/轮换密钥。
+%% 由管理员在管理后台「系统集成接入」中创建接入系统并签发/轮换密钥。
 report(#{org_id := OrgId, application_id := AppId, application_key := Key}) ->
     io:format("OK: 默认 OA 应用就绪（org=~p, app=~p, key=~s）——"
-        "OA 入口已可用；OA 侧调用凭证请由管理员在管理后台「系统集成」"
+        "OA 入口已可用；OA 侧调用凭证请由管理员在管理后台「系统集成接入」"
         "签发 ibs_ 系统级凭证并安全交付。~n", [OrgId, AppId, Key]).
 
 %% ---- 基础设施 ----
