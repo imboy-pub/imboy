@@ -446,6 +446,7 @@ def render(
         route_imports.extend([
             "import 'package:imboy/config/routes.dart';",
             "import 'package:imboy/modules/moment_social/public.dart';",
+            "import 'package:imboy/page/moment/moment_create_page.dart';",
         ])
     if "location" in features:
         route_imports.extend([
@@ -483,8 +484,12 @@ def render(
   GoRoute(
     path: AppRoutes.momentCreate,
     name: 'moment_create',
-    pageBuilder: (context, state) =>
-        CupertinoPage(key: state.pageKey, child: const MomentCreatePage()),
+    pageBuilder: (context, state) => CupertinoPage(
+      key: state.pageKey,
+      child: MomentCreatePage(
+        initialText: state.extra is String ? state.extra as String : '',
+      ),
+    ),
   ),
   GoRoute(
     path: '/moment_notify',
@@ -677,28 +682,11 @@ const channelOrderWidgetFeatures = {route_feature_list};
       </PermissionRoute>
     )} />""")
 
-    if "channel_invitation" in features:
-        add_admin_page("ChannelInvitationPage", "@/pages/channels/ChannelInvitationPage")
-        admin_routes.append("""    <Route path="/channels/:id/invitations" element={(
-      <PermissionRoute permission="channels:read" roles={['1', '2']}>
-        <FeatureRoute feature="channel_invitation"><ChannelInvitationPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />""")
-
-    if "channel_order" in features:
-        add_admin_page("ChannelOrderPage", "@/pages/channels/ChannelOrderPage")
-        add_admin_page("PaidChannelOpsPage", "@/pages/channels/PaidChannelOpsPage")
-        admin_routes.append("""    <Route path="/channels/paid" element={(
-      <PermissionRoute permission="channels:read" roles={['1', '2']}>
-        <FeatureRoute feature="channel_order"><PaidChannelOpsPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />
-    <Route path="/channels/:id/orders" element={(
-      <PermissionRoute permission="channels:read" roles={['1', '2']}>
-        <FeatureRoute feature="channel_order"><ChannelOrderPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />""")
-
+    # imboyadmin 8fc3fa9 (cleanup + dead-code pruning) removed the unrouted
+    # ChannelInvitationPage / ChannelOrderPage / PaidChannelOpsPage /
+    # ComplianceKeyPage UI chain; do not emit lazy imports/routes to modules
+    # that no longer exist in imboyadmin. Feature keys stay in
+    # productFeatures.ts for runtime gating/back-compat.
     for feature, pages, route_text in (
         ("group_vote", ("GroupVoteManagePage",), """    <Route path="/groups/:id/votes" element={(
       <PermissionRoute permission="groups:vote:read" roles={['1', '2']}>
@@ -725,14 +713,6 @@ const channelOrderWidgetFeatures = {route_feature_list};
             for page in pages:
                 add_admin_page(page, f"@/pages/groups/{page}")
             admin_routes.append(route_text)
-
-    if "e2ee" in features:
-        add_admin_page("ComplianceKeyPage", "@/pages/settings/ComplianceKeyPage")
-        admin_routes.append("""    <Route path="/settings/compliance-keys" element={(
-      <PermissionRoute permission="settings:view" roles={['1']}>
-        <FeatureRoute feature="e2ee"><ComplianceKeyPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />""")
 
     admin_imports = "import type { ReactNode } from 'react'"
     if admin_lazy_pages:

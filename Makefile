@@ -207,6 +207,22 @@ test-build::
 		-o $(IMBOY_FEATURE_TEST_EBIN) $(ERLC_EXCLUDE_PATHS)
 endif
 
+# 切换产品 profile 前做确定性清理：不同 profile 的 ERLC_EXCLUDE、feature-test-ebin、
+# ebin 与同版本 release 会互相残留（前档被排除模块的 beam 缺失，后档若复用旧 .app
+# 或旧 release 目录则 relx 报 module_not_found）。矩阵脚本每档开始前调用本目标。
+.PHONY: profile-clean
+profile-clean:
+	@rm -f ebin/$(PROJECT).app
+	@rm -f ebin/*.beam
+	@rm -f $(TEST_DIR)/*.beam
+	@rm -f $(ERLANG_MK_TMP)/$(PROJECT).test
+	@rm -f $(ERLANG_MK_TMP)/$(PROJECT).last-testdir-build
+	@rm -f $(ERLANG_MK_TMP)/$(PROJECT).erlc-exclude
+	@rm -f $(PROJECT).d
+	@rm -rf $(IMBOY_FEATURE_TEST_EBIN)
+	@rm -rf $(PROJECT_BEAM_CACHE_DIR)
+	@rm -rf "$(RELX_OUTPUT_DIR)/$(PROJECT)"
+
 # app → prune → relx：清理旧 BEAM 和同版本 release，避免 profile 切换残留。
 relx-rel relx-relup: imboy-prune-excluded-beams
 

@@ -68,7 +68,9 @@ class ProductFeatureArtifactTest(unittest.TestCase):
             self.assertEqual(payloads["flutter"], b"flutter-debug")
 
     def _probe_payloads(self, with_moment):
-        markers = b"moment_create moment_detail moment_feed"
+        markers = b" ".join(
+            MODULE.PROBE_FEATURE_ASSETS["moment"]["flutter_payload_markers"]
+        )
         return {
             "backend": b"sha256:test channel core",
             "flutter": b"sha256:test channel core " + (markers if with_moment else b""),
