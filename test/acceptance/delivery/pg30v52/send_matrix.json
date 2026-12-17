@@ -1,0 +1,563 @@
+{
+  "schema_version": 1,
+  "matrix_id": "pg30v52-send-matrix-v1",
+  "task": "IMBOY-PG30-RELEASE-REKEY-V52-20261217",
+  "description": "PG30 V5.2 S8/S9 业务发送矩阵规范：默认长窗口计划（1800s 连续停库）与短窗口预演计划（100s 以内停库）共用同一控制器、探针与对账器。时间参数压缩只改调度，不修改产品运行时 TTL 或任何业务合同。",
+  "default_count_note": "长窗口默认每族每时相 20 条受控事件（负责人授权长窗口时可调整 profiles.long_default.counts_per_family_per_phase）；一次性/配对动作按合同在同一时相内配对目标消息，避免产生互相冲突的无效事件。",
+  "profiles": {
+    "long_default": {
+      "description": "正式 1800s 单次连续停库默认计划。本 V5.2 轮不执行正式长窗（配额已耗尽且明令禁止第二次）。",
+      "outage_seconds": 1800,
+      "phase_offsets_s": {
+        "baseline": [
+          -60,
+          0
+        ],
+        "outage_start": [
+          0,
+          180
+        ],
+        "outage_mid": [
+          180,
+          1200
+        ],
+        "outage_tail": [
+          1500,
+          1740
+        ],
+        "outage_1800_boundary": [
+          1740,
+          1795
+        ],
+        "recovery_projection": [
+          1820,
+          1880
+        ],
+        "projection_catchup": [
+          1880,
+          2120
+        ]
+      },
+      "counts_per_family_per_phase": {
+        "c2c": 20,
+        "c2g": 20,
+        "s2c_notice": 20,
+        "action": 20,
+        "device_ack": 20,
+        "revoke_delete": 20
+      },
+      "duplicate_replay_every": 5,
+      "preheat_c2c_leases": true,
+      "heartbeat_interval_s": 60,
+      "offline_device_dids": [
+        "88021"
+      ],
+      "lease_check": {
+        "journal_lease_ttl_seconds": 2040,
+        "required_remaining_at_outage_start_s": 1800,
+        "note": "停库开始瞬间各会话租约剩余必须 > 1800s；短预演无法证明 1800s 租约连续性，该项保留至最终长窗。"
+      }
+    },
+    "short_rehearsal": {
+      "description": "短窗口预演：停库 95s，压缩 phase 偏移与每族事件数；同一控制器/业务探针/对账器。",
+      "outage_seconds": 95,
+      "phase_offsets_s": {
+        "baseline": [
+          -10,
+          0
+        ],
+        "outage_start": [
+          0,
+          20
+        ],
+        "outage_mid": [
+          20,
+          50
+        ],
+        "outage_tail": [
+          50,
+          75
+        ],
+        "outage_1800_boundary": [
+          75,
+          92
+        ],
+        "recovery_projection": [
+          100,
+          120
+        ],
+        "projection_catchup": [
+          120,
+          155
+        ]
+      },
+      "counts_per_family_per_phase": {
+        "c2c": 4,
+        "c2g": 3,
+        "s2c_notice": 2,
+        "action": 2,
+        "device_ack": 3,
+        "revoke_delete": 2
+      },
+      "duplicate_replay_every": 2,
+      "preheat_c2c_leases": true,
+      "heartbeat_interval_s": 5,
+      "offline_device_dids": [
+        "88021"
+      ],
+      "lease_check": {
+        "journal_lease_ttl_seconds": 2040,
+        "required_remaining_at_outage_start_s": 1800,
+        "note": "短预演仅核对真实到期/签发/最后续签/心跳/剩余续航（按实际签发值），1800s 连续租约保留至最终长窗，记 NOT_RUN/不得声称通过。"
+      }
+    },
+    "negative_control": {
+      "description": "验收工具负对照专用压缩档（仅工具自检；不作为产品验收/长窗证据）",
+      "outage_seconds": 5,
+      "phase_offsets_s": {
+        "baseline": [
+          -2,
+          0
+        ],
+        "outage_start": [
+          0,
+          1.2
+        ],
+        "outage_mid": [
+          1.2,
+          2.2
+        ],
+        "outage_tail": [
+          2.2,
+          3.2
+        ],
+        "outage_1800_boundary": [
+          3.2,
+          4.0
+        ],
+        "recovery_projection": [
+          8,
+          9
+        ],
+        "projection_catchup": [
+          9,
+          12
+        ]
+      },
+      "counts_per_family_per_phase": {
+        "c2c": 1,
+        "c2g": 1,
+        "s2c_notice": 1,
+        "action": 1,
+        "device_ack": 1,
+        "revoke_delete": 1
+      },
+      "duplicate_replay_every": 999,
+      "preheat_c2c_leases": true,
+      "heartbeat_interval_s": 2,
+      "offline_device_dids": [
+        "88021"
+      ],
+      "lease_check": {
+        "journal_lease_ttl_seconds": 2040,
+        "required_remaining_at_outage_start_s": 1800,
+        "note": "负对照档仅检查工具失败判定，不声称租约/长窗证据"
+      }
+    }
+  },
+  "phases": [
+    {
+      "id": "baseline",
+      "label": "停机前正常基线",
+      "outage_relative": false,
+      "expectation": "全部族正常受理/拒绝控制符合预期；C2C 每 peer 租约与 group cutover 在此完成预热"
+    },
+    {
+      "id": "outage_start",
+      "label": "停机窗口开始阶段",
+      "outage_relative": true,
+      "expectation": "持续业务继续受理（SERVER_ACK/CLIENT_ACK/Action accepted）；受限/撤权请求显式拒绝；PG 采样确认不可用"
+    },
+    {
+      "id": "outage_mid",
+      "label": "停机窗口中段",
+      "outage_relative": true,
+      "expectation": "同 outage_start；漏收设备（离线 DID）不得收到在线帧；心跳/会话租约保持"
+    },
+    {
+      "id": "outage_tail",
+      "label": "停机窗口尾部",
+      "outage_relative": true,
+      "expectation": "同 outage_start；目标消息与窗口动作（revoke <=120s, edit <=24h, read 0）符合合同"
+    },
+    {
+      "id": "outage_1800_boundary",
+      "label": "1800 秒边界附近",
+      "outage_relative": true,
+      "expectation": "长窗：停库窗口尾部至 +1800s 边界内仍受理；会话租约真实剩余 > 窗口终点；短预演仅按压缩边界执行，不据此声称 1800s 租约连续性"
+    },
+    {
+      "id": "recovery_projection",
+      "label": "PG 恢复阶段",
+      "outage_relative": true,
+      "expectation": "PG 恢复后 readyz/healthz 正常；已受理消息/动作/删除开始投影；未 ACK 消息仍可补拉；拒绝项无副作用"
+    },
+    {
+      "id": "projection_catchup",
+      "label": "投影追平阶段",
+      "outage_relative": true,
+      "expectation": "逐条对账：原始消息/通知/tombstone/动作投影/checkpoint 全部追平；离线设备补拉 + ACK 排空；记录实际投影追平墙钟耗时与超时边界"
+    }
+  ],
+  "identities": {
+    "alice": {
+      "role": "primary_sender",
+      "uid": 900101,
+      "primary_did": "88011",
+      "devices": [
+        "88011"
+      ],
+      "online": true
+    },
+    "bob": {
+      "role": "primary_recipient",
+      "uid": 900102,
+      "primary_did": "88012",
+      "devices": [
+        "88012",
+        "88021"
+      ],
+      "online": true,
+      "offline_devices": [
+        "88021"
+      ],
+      "note": "88012 在线接收；88021 停机期间不连接，恢复后经 /api/v1/msg/offline 补拉并 ACK"
+    },
+    "carol": {
+      "role": "group_member_recipient",
+      "uid": 900103,
+      "primary_did": "88013",
+      "devices": [
+        "88013"
+      ],
+      "online": true
+    },
+    "dave": {
+      "role": "revoked_non_member",
+      "uid": 900104,
+      "primary_did": "88014",
+      "devices": [
+        "88014"
+      ],
+      "online": true,
+      "note": "群成员移除（产品撤权路径）后仍在线的身份；其 C2G 发送必须被显式拒绝"
+    },
+    "group": {
+      "gid_placeholder": "<fixture-gid>",
+      "members": [
+        "alice",
+        "bob",
+        "carol"
+      ],
+      "removed_member": "dave",
+      "cutover_required": true,
+      "note": "独占合成群；创建后经 imboy_ctl db c2g-backfill 激活 Journal cutover；dave 先入群后经产品 leave/kick 路径移除形成撤权身份"
+    }
+  },
+  "families": {
+    "c2c": {
+      "classification": "continuous",
+      "label": "C2C 文本消息",
+      "description": "Journal-owned C2C 文本发送；停库前用 journal_c2c_lease 预热每 peer 租约。",
+      "sender": "alice",
+      "recipient": "bob",
+      "device_identity": {
+        "sender_did": "88011",
+        "online_recipient_did": "88012",
+        "offline_recipient_did": "88021"
+      },
+      "event_type": "C2C",
+      "message_or_event_type": "text",
+      "action": null,
+      "expect": "accepted",
+      "server_ack": {
+        "type": "C2C_SERVER_ACK",
+        "assert": [
+          "in_reply_to == id",
+          "conv_seq is positive integer",
+          "content envelope matches"
+        ]
+      },
+      "client_device_ack": {
+        "online_device": "CLIENT_ACK,C2C,<msg_id>,88012 -> CLIENT_ACK_CONFIRM",
+        "offline_device": "after recovery: GET /api/v1/msg/offline?did=88021&c2c_cursor=wal:start -> POST /api/v1/msg/offline_ack {type:c2c, msg_ids:[...], did:88021}"
+      },
+      "expected_terminal_display": "bob 在线设备收到 C2C 帧（同 id/content/conv_seq）；bob 离线设备恢复后离线页逐条出现且 ACK 后排空，无重复无缺失",
+      "recovery_projection_assertion": {
+        "type": "sql",
+        "assert": "msg_c2c 中 (msg_id,from_id,to_id) 恰 1 行且 conv_seq/payload 与 SERVER_ACK/发送一致；msg_journal_c2c_cutover active 映射存在；msg_journal_projector_checkpoint >= 对应 WAL seq；同一幂等键无第二条 Journal 事件"
+      },
+      "idempotency": {
+        "key": "<run_id>:c2c:<phase>:<index>",
+        "replay_policy": "每 duplicate_replay_every 条重发同一 id 一次；必须返回同一 C2C_SERVER_ACK(conv_seq) 且 PG 仍仅 1 行、Journal 仅 1 事件"
+      },
+      "raw_log_location": "<run_dir>/ledger.jsonl (family=c2c)"
+    },
+    "c2g": {
+      "classification": "continuous",
+      "label": "C2G 群消息",
+      "description": "已激活 Journal cutover 的合成群文本发送；成员 alice/bob/carol。",
+      "sender": "alice",
+      "recipient": [
+        "bob",
+        "carol"
+      ],
+      "device_identity": {
+        "sender_did": "88011",
+        "recipient_dids": {
+          "bob": "88012",
+          "carol": "88013"
+        }
+      },
+      "event_type": "C2G",
+      "message_or_event_type": "text",
+      "action": null,
+      "expect": "accepted",
+      "server_ack": {
+        "type": "C2G_SERVER_ACK",
+        "assert": [
+          "in_reply_to == id",
+          "conv_seq is positive integer"
+        ]
+      },
+      "client_device_ack": {
+        "online_device": "CLIENT_ACK,C2G,<msg_id>,<recipient_did> -> CLIENT_ACK_CONFIRM (bob 88012, carol 88013)"
+      },
+      "expected_terminal_display": "bob/carol 在线设备收到 C2G 帧；bob 离线设备恢复后补拉包含该消息且无重复",
+      "recovery_projection_assertion": {
+        "type": "sql",
+        "assert": "msg_c2g 恰 1 行；msg_c2g_recipient_snapshot 成员行完整；msg_journal_projector_checkpoint 覆盖 c2g:<gid> 来源位置；无重复事件"
+      },
+      "idempotency": {
+        "key": "<run_id>:c2g:<phase>:<index>",
+        "replay_policy": "同 id 重发返回同 C2G_SERVER_ACK/conv_seq；PG 仅 1 行"
+      },
+      "raw_log_location": "<run_dir>/ledger.jsonl (family=c2g)"
+    },
+    "s2c_notice": {
+      "classification": "continuous",
+      "label": "S2C 通知（durable delete 通知）",
+      "description": "同一时相内先发送 C2C 目标消息（alice→bob），随后 alice 发起 S2C C2C_DEL_EVERYONE；通知/墓碑经 Journal 受理并在恢复后投影到设备收件箱。",
+      "sender": "alice",
+      "recipient": "bob",
+      "device_identity": {
+        "sender_did": "88011",
+        "recipient_dids": [
+          "88012",
+          "88021"
+        ]
+      },
+      "event_type": "S2C",
+      "message_or_event_type": "action=C2C_DEL_EVERYONE",
+      "action": "C2C_DEL_EVERYONE",
+      "target_message_type": "C2C text (same phase, paired before delete)",
+      "expect": "accepted",
+      "server_ack": {
+        "type": "S2C",
+        "action": "C2C_DEL_EVERYONE",
+        "assert": [
+          "status == accepted",
+          "id == operation",
+          "to == bob_uid",
+          "target_msg_id == target",
+          "journal_event_id matches ^s2cdel:[0-9A-F]{64}$",
+          "partition_key == s2cdel:c2c:<low>:<high>",
+          "s2c_seq positive integer"
+        ]
+      },
+      "client_device_ack": {
+        "online_device": "CLIENT_ACK,S2C,<notification_id>,<did> -> CLIENT_ACK_CONFIRM",
+        "offline_device": "GET /api/v1/msg/offline?s2c_delete_cursor=wal:start + POST /api/v1/msg/offline_ack {type:s2c, msg_ids, did}"
+      },
+      "expected_terminal_display": "bob 设备收件箱得到唯一通知（id=s2c-<sha256(event_id|uid)[:32]>），payload.old_msg_id == target、action == C2C_DEL_EVERYONE；ACK 后清空；重复拉取同一通知身份",
+      "recovery_projection_assertion": {
+        "type": "sql",
+        "assert": "msg_s2c_delete_tombstone 恰 1 行且 (event_id, conv_key, conv_seq, hidden_for_uid=0) 匹配回执与原消息 conv_seq；原 msg_c2c 行按 DEL_EVERYONE 语义隐藏/删除；msg_journal_projector_checkpoint >= s2c_seq；幂等重放同 receipt 且无第二条事件"
+      },
+      "idempotency": {
+        "key": "<run_id>:s2c_notice:<phase>:<index>:delete",
+        "replay_policy": "同 operation id 重发返回同一 journal_event_id/partition_key/s2c_seq；无重复墓碑/通知"
+      },
+      "raw_log_location": "<run_dir>/ledger.jsonl (family=s2c_notice)"
+    },
+    "action": {
+      "classification": "continuous",
+      "label": "Action（durable 群动作/读/编辑）",
+      "description": "同一时相内先发送 C2G 目标消息，再由 bob 发送 journal_message_read（或 journal_message_edit）动作；经 WAL 受理后恢复投影。",
+      "sender": "bob",
+      "recipient": "group",
+      "device_identity": {
+        "sender_did": "88012",
+        "target_author_did": "88011"
+      },
+      "event_type": "C2G",
+      "message_or_event_type": "action=journal_message_read (paired target: C2G text)",
+      "action": "journal_message_read",
+      "target_message_type": "C2G text (same phase, paired before action)",
+      "expect": "accepted",
+      "server_ack": {
+        "type": "S2C",
+        "action": "journal_action_accepted",
+        "assert": [
+          "status == accepted",
+          "action_kind == read",
+          "target_msg_id == target",
+          "partition_key == c2gact:<gid>",
+          "journal_event_id present",
+          "group_seq positive integer"
+        ]
+      },
+      "client_device_ack": {
+        "online_device": "target message delivered to group members; CLIENT_ACK,C2G from bob/carol confirmed"
+      },
+      "expected_terminal_display": "动作回执 journal_action_accepted 与 action_kind 匹配；成员收到动作投影/离线动作页（若适用）",
+      "recovery_projection_assertion": {
+        "type": "sql",
+        "assert": "群动作投影落 PG 读模型（read 游标/编辑内容/撤回状态按动作合同）；msg_journal_projector_checkpoint >= group_seq；无重复动作事件"
+      },
+      "idempotency": {
+        "key": "<run_id>:action:<phase>:<index>:action",
+        "replay_policy": "同 action id 重放返回同一 journal_event_id/group_seq，不重复执行"
+      },
+      "raw_log_location": "<run_dir>/ledger.jsonl (family=action)"
+    },
+    "device_ack": {
+      "classification": "continuous",
+      "label": "设备 ACK",
+      "description": "同一时相内先发送 C2C 目标消息（alice→bob），bob 在线设备发送文本 CLIENT_ACK,C2C,<msg_id>,88012；离线设备在恢复后经 offline_ack 确认。",
+      "sender": "bob",
+      "recipient": "alice",
+      "device_identity": {
+        "sender_did": "88012",
+        "offline_did": "88021",
+        "alice_did": "88011"
+      },
+      "event_type": "CLIENT_ACK",
+      "message_or_event_type": "CLIENT_ACK,C2C,<target_msg_id>,88012",
+      "action": null,
+      "target_message_type": "C2C text (same phase, paired before ACK)",
+      "expect": "accepted",
+      "server_ack": {
+        "type": "CLIENT_ACK_CONFIRM",
+        "assert": [
+          "id == target_msg_id",
+          "in_reply_to == target_msg_id",
+          "action == CLIENT_ACK_CONFIRM"
+        ]
+      },
+      "client_device_ack": {
+        "online_device": "CLIENT_ACK_CONFIRM",
+        "offline_device": "POST /api/v1/msg/offline_ack processed_count == len(msg_ids)"
+      },
+      "expected_terminal_display": "在线设备收到 CLIENT_ACK_CONFIRM；重复 ACK 幂等（仍 CONFIRM，无 CLIENT_ACK_ERROR）；离线设备 ACK 后收件箱排空",
+      "recovery_projection_assertion": {
+        "type": "sql",
+        "assert": "journal device ack 事件投影到 PG 设备确认状态（如 msg_delivery/device_sync_cursor 按实际合同），checkpoint >= 对应 WAL seq；同一 ACK 不产生重复副作用"
+      },
+      "idempotency": {
+        "key": "<run_id>:device_ack:<phase>:<index>:ack",
+        "replay_policy": "同一 CLIENT_ACK 重发一次仍返回 CLIENT_ACK_CONFIRM，无错误、无重复事件"
+      },
+      "raw_log_location": "<run_dir>/ledger.jsonl (family=device_ack)"
+    },
+    "revoke_delete": {
+      "classification": "continuous",
+      "label": "撤回/删除（C2G revoke + C2C delete 配对）",
+      "description": "同一时相内先发送目标 C2G 消息，由 alice 发送 journal_message_revoke（<=120s 受理窗口）；目标消息在本时相内创建以满足窗口合同。",
+      "sender": "alice",
+      "recipient": "group",
+      "device_identity": {
+        "sender_did": "88011"
+      },
+      "event_type": "C2G",
+      "message_or_event_type": "action=journal_message_revoke (paired target: C2G text)",
+      "action": "journal_message_revoke",
+      "target_message_type": "C2G text (same phase, paired before revoke)",
+      "expect": "accepted",
+      "server_ack": {
+        "type": "S2C",
+        "action": "journal_action_accepted",
+        "assert": [
+          "status == accepted",
+          "action_kind == revoke",
+          "target_msg_id == target",
+          "partition_key == c2gact:<gid>",
+          "journal_event_id present",
+          "group_seq positive integer"
+        ]
+      },
+      "client_device_ack": {
+        "online_device": "revoked target hidden/updated for group members per projection contract"
+      },
+      "expected_terminal_display": "成员收到撤回投影/动作回执；原消息按撤回合同不可见/已标记；离线动作页可补拉",
+      "recovery_projection_assertion": {
+        "type": "sql",
+        "assert": "目标 C2G 消息投影为撤回状态（按 msg_c2g 投影合同）；无第二条撤回事件；checkpoint 覆盖 group_seq"
+      },
+      "idempotency": {
+        "key": "<run_id>:revoke_delete:<phase>:<index>:revoke",
+        "replay_policy": "同 action id 重放返回同一 journal_event_id/group_seq，不重复执行"
+      },
+      "raw_log_location": "<run_dir>/ledger.jsonl (family=revoke_delete)"
+    }
+  },
+  "expected_reject_controls": [
+    {
+      "id": "revoked_member_c2g_send",
+      "description": "群成员移除后的 dave 仍保持在线会话，其 C2G 文本发送必须被显式拒绝（不得意外成功）",
+      "sender": "dave",
+      "recipient": "group",
+      "event_type": "C2G",
+      "expect": "rejected",
+      "expected_reply": "S2C rejection or C2G_ERROR (e.g. permission_denied/not_member/group_member_revoked)",
+      "failure_if": "accepted (server ack / committed message)"
+    },
+    {
+      "id": "non_author_delete",
+      "description": "bob 对 alice 的 C2C 消息发起 C2C_DEL_EVERYONE 必须被拒绝",
+      "sender": "bob",
+      "recipient": "alice",
+      "event_type": "S2C",
+      "action": "C2C_DEL_EVERYONE",
+      "expect": "rejected",
+      "expected_reply": "S2C status=rejected",
+      "failure_if": "accepted"
+    }
+  ],
+  "failure_conditions": [
+    "planned_sends_zero",
+    "actual_sends_zero",
+    "accepted_below_expected",
+    "expected_continue_rejected",
+    "revoked_request_unexpectedly_succeeded",
+    "sender_or_recipient_not_started",
+    "controller_stopped_scheduling",
+    "token_or_lease_expired_early",
+    "duplicate_event_executed_twice",
+    "message_missing",
+    "recovery_projection_not_caught_up",
+    "actual_input_differs_from_planned_matrix"
+  ],
+  "state_words": [
+    "VERIFIED",
+    "INHERITED",
+    "PARTIAL",
+    "FAIL",
+    "BLOCKED",
+    "NOT_RUN"
+  ],
+  "not_run_in_v52": [
+    "long_default 正式 1800s 停库窗（配额耗尽且明令禁止第二次；禁止把短窗拼接或改名当长窗）",
+    "1800s 连续租约连续性（短预演无法证明，保留至最终长窗）"
+  ]
+}
