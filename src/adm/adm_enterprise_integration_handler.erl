@@ -401,7 +401,7 @@ sso_audience_item_action(_, Req0, _State) ->
     method_not_allowed(Req0).
 
 binding_aud(Req) ->
-    case cowboy_req:binding(<<"aud">>, Req) of
+    case cowboy_req:binding(aud, Req) of
         V when is_binary(V) -> V;
         _ -> <<>>
     end.

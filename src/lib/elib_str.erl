@@ -9,6 +9,7 @@
 -export([replace_single_quote/1]).
 -export([trunc/2, trunc/3]).
 -export([normalize_binary/1]).
+-export([to_lower/1]).
 
 %%====================================================================
 %% @doc trunc/2
@@ -176,3 +177,13 @@ normalize_binary(Value) when is_integer(Value) ->
     integer_to_binary(Value);
 normalize_binary(_) ->
     <<>>.
+
+%% @doc ASCII lowercase for binary tokens (replacement for cowboy_bstr:to_lower/1,
+%% removed in Cowboy 2.22). Keeps non-ASCII bytes untouched, matching the old
+%% Cowboy helper's byte-wise behavior used by protocol type comparisons.
+-spec to_lower(binary()) -> binary().
+to_lower(Bin) when is_binary(Bin) ->
+    <<<<(lower_byte(C))>> || <<C>> <= Bin>>.
+
+lower_byte(C) when C >= $A, C =< $Z -> C + 32;
+lower_byte(C) -> C.

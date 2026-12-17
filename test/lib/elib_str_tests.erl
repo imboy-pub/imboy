@@ -337,3 +337,15 @@ normalize_binary_not_double_encoded_test_() ->
         DoubleEncoded = unicode:characters_to_binary(binary_to_list(Input)),
         ?assertNotEqual(DoubleEncoded, elib_str:normalize_binary(Input))
     end).
+
+%% Cowboy 2.22 removed cowboy_bstr:to_lower/1; keep exact ASCII byte-wise semantics.
+to_lower_ascii_and_bytes_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        ?assertEqual(<<"client_ack">>, elib_str:to_lower(<<"CLIENT_ACK">>)),
+        ?assertEqual(<<"c2g">>, elib_str:to_lower(<<"C2G">>)),
+        ?assertEqual(<<>>, elib_str:to_lower(<<>>)),
+        Utf8 = <<"系统ABC"/utf8>>,
+        ?assertEqual(<<"系统abc"/utf8>>, elib_str:to_lower(Utf8)),
+        %% non-ASCII bytes stay untouched (byte-wise, not unicode case folding)
+        ?assertEqual(<<255, 254, $a>>, elib_str:to_lower(<<255, 254, $A>>))
+    end).

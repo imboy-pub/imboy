@@ -37,7 +37,7 @@
 route(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
     Action = maps:get(<<"action">>, Data, <<>>),
     Ack =
-        lists:member(cowboy_bstr:to_lower(Type), [<<"c2c">>, <<"c2g">>]) andalso
+        lists:member(elib_str:to_lower(Type), [<<"c2c">>, <<"c2g">>]) andalso
             lists:member(Action, [
                 <<"message_revoke_ack">>, <<"message_edit_ack">>, <<"message_read_ack">>
             ]),
@@ -83,7 +83,7 @@ journal_s2c_delete(_) -> false.
 route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
     %% v2.0: action 在顶层
     Action = maps:get(<<"action">>, Data, <<>>),
-    TypeLower = cowboy_bstr:to_lower(Type),
+    TypeLower = elib_str:to_lower(Type),
 
     case {TypeLower, Action} of
         {<<"s2c">>, _} ->
@@ -91,7 +91,7 @@ route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
             route_normal_message(MsgId, CurrentUid, Data, Type, OriginalMsg);
         {_, ActionBin} when is_binary(ActionBin), ActionBin =/= <<>> ->
             %% action 消息（撤销、编辑等）
-            ActionLower = cowboy_bstr:to_lower(ActionBin),
+            ActionLower = elib_str:to_lower(ActionBin),
             route_action_message(ActionLower, MsgId, CurrentUid, Data, Type);
         _ ->
             %% 普通消息（无 action）
@@ -109,7 +109,7 @@ route_accepted(MsgId, CurrentUid, Data, Type, OriginalMsg) ->
 %% @private
 -spec route_normal_message(binary(), integer(), map(), binary(), binary()) -> ok | {reply, map()}.
 route_normal_message(MsgId, CurrentUid, Data, Type, _OriginalMsg) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"c2c">> ->
             %% 单聊消息
             msg_c2c_logic:c2c(MsgId, CurrentUid, Data);
@@ -153,7 +153,7 @@ route_normal_message(MsgId, CurrentUid, Data, Type, _OriginalMsg) ->
 %% @private
 -spec route_action_message(binary(), binary(), integer(), map(), binary()) -> ok | {reply, map()}.
 route_action_message(Action, MsgId, CurrentUid, Data, Type) ->
-    TypeLower = cowboy_bstr:to_lower(Type),
+    TypeLower = elib_str:to_lower(Type),
 
     case TypeLower of
         <<"c2c">> ->

@@ -1320,7 +1320,7 @@ is_valid_peer_id(_) -> false.
 %% @doc 判断是否为 WebRTC 信令类型
 -spec is_webrtc_type(binary()) -> boolean().
 is_webrtc_type(Type) when is_binary(Type) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"webrtc_", _Rest/binary>> -> true;
         _ -> false
     end.

@@ -319,7 +319,7 @@ offer_delivery(Members, EventId, Frame, Proof) ->
 notify_journal_siblings(
     EventId, #{<<"type">> := Type} = Frame, #{actor := Callee, device := Winner} = Proof
 ) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"webrtc_answer">> ->
             lists:foreach(
                 fun
@@ -378,7 +378,7 @@ do_send_next(ToUid, MsgId, Msg) ->
 is_webrtc_offer(Msg) when is_binary(Msg) ->
     try jsone:decode(Msg) of
         #{<<"type">> := Type} when is_binary(Type) ->
-            cowboy_bstr:to_lower(Type) =:= <<"webrtc_offer">>;
+            elib_str:to_lower(Type) =:= <<"webrtc_offer">>;
         _ ->
             false
     catch
@@ -390,7 +390,7 @@ is_webrtc_offer(Msg) when is_binary(Msg) ->
 is_webrtc_answer(Msg) when is_binary(Msg) ->
     try jsone:decode(Msg) of
         #{<<"type">> := Type} when is_binary(Type) ->
-            cowboy_bstr:to_lower(Type) =:= <<"webrtc_answer">>;
+            elib_str:to_lower(Type) =:= <<"webrtc_answer">>;
         _ ->
             false
     catch
