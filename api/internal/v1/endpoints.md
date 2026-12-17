@@ -152,7 +152,7 @@ Workspace keyset 列表与详情；签名请求按目标业务组织收窄行集
 `resource_not_found`。`application` 模式在 `ibs_` 根下无 principal，返回 400 `invalid_request`；
 `human` 的 `sender_user_id` 必须是本来源有效映射的 **OA 外部标识字符串**，
 映射用户须为有效 Human/企业成员且具有该频道 `status=1` 的订阅。
-`system` 要求当前组织有效绑定且频道位于绑定组织内（R06 已删除显式授权依赖），且不会触发群聊推送。
+`system` 要求目标组织经来源标识映射解析且频道位于该组织内（R06 已删除显式授权依赖；绑定字段不作为 Root 访问门），且不会触发群聊推送。
 INT-10/50 的系统链接卡片接受带主机且无用户信息的 HTTP/HTTPS OA 链接。
 `as_user_id`、`actor_user_id` 出现即 400，即使值为 null。
 

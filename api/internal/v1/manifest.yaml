@@ -14,6 +14,9 @@
 #   and ownership), absent -> no application attribution (not an error, not metered);
 #   never a credential, never a default identity, never a forged placeholder.
 # Organization lifecycle is not a credential auth gate (ADR 2026-10-12); resource governance remains.
+# Instance-level Root (round 2): the organization binding is an identifier mapping only;
+# binding enabled/revoked/authorization_expires_at are not Root access gates. Permissions
+# follow credential lifecycle + route domain; the caller manages business permissions.
 # Hard invariants:
 #   INV-1  /api/open/v1/* production routes, aliases, handlers, migrations == 0 (verified at BASE-00: grep=0)
 #   INV-2  ibs_ credentials may ONLY call /api/internal/v1/*; against /api/adm/* and Human /api/v1/* they MUST get 401/403; ib_int_ is rejected on every internal operation

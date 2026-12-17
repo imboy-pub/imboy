@@ -146,7 +146,7 @@ idempotency key and body are signed.
 
 `X-Imboy-Organization` 始终参与签名（空值时签名原文该行为空行）：
 
-- `ibs_` 系统凭证：在 org_policy=required 端点**必填**，填写 OA 来源侧的外部企业 ID（1..255 字节、无控制字符），不是 IMBoy 内部 organization_id。平台按当前系统的有效绑定解析为内部组织（SD-01）；外部企业 ID 与绑定不匹配返回 `organization_boundary_violation`（403）。org_policy=none 路由（如 INT-51 绑定发起）仅做形态校验。目录同步 INT-43 首次建企时，可信来源策略 A 允许在尚无绑定时受控 bootstrap。
+- `ibs_` 系统凭证：在 org_policy=required 端点**必填**，填写 OA 来源侧的外部企业 ID（1..255 字节、无控制字符），不是 IMBoy 内部 organization_id。平台按当前系统的来源绑定解析为内部组织（标识映射，SD-01）；无映射/映射缺失返回 `organization_boundary_violation`（403）。组织的 `enabled` / `revoked` / `authorization_expires_at` 不再是实例级 Root 的访问门（调用方负责业务权限）；组织/资源生命周期与归属一致性校验仍保留。org_policy=none 路由（如 INT-51 绑定发起）仅做形态校验。目录同步 INT-43 首次建企时，可信来源策略 A 允许在尚无绑定时受控 bootstrap。
 - 旧 `ib_int_` 应用凭证无兼容、无回退：internal 面按 `invalid_credential`（401）拒绝。
 
 签名验证通过后即可调用本集成的 Internal API，无逐接口权限表、无通配权限配置。
@@ -391,7 +391,7 @@ Owner/任职状态冲突为对应 403/409；数据库未知故障仍为 500。�
 INT-45..47 为 GET，经 HMAC-SHA256 签名认证，只要求当前有效的来源配置与应用/凭据实时状态，不设独立读写权限：
 organizations 返回已建立组织且来源配置当前有效 的本来源组织；
 departments/persons 必传 external_organization_id。尚未 bootstrap 的来源配置仅在可信 Admin 查看。
-逐请求及 SQL 读取时复核应用、凭据、来源、授权有效期与目标组织状态，撤权后的旧 cursor 也重验。
+逐请求及 SQL 读取时复核系统、凭据、来源作用域与目标组织归属，撤权后的旧 cursor 也重验；授权有效期（application/binding 旧字段）不作为实例级 Root 访问门。
 
 分页使用 page_size（默认 50、最大 100）和不透明 cursor，按外部 ID 的 UTF-8 字节序升序。
 返回 items/page_size/has_more/next_cursor；游标绑定来源应用、组织、页族与完整过滤，24 小时有效。

@@ -3,8 +3,8 @@ get:
   - internal
   summary: Workspace 详情
   description: |
-    读取当前组织内的活跃工作空间（T02 起凭证域双域：application 与
-    integration——ibs_ 系统凭证经 SD-01 绑定解析组织）。跨组织、不存在和
+    读取当前组织内的活跃工作空间（当前内部面仅 ibs_ 系统凭证；
+    凭证经来源标识映射解析组织，绑定字段不作为 Root 访问门）。跨组织、不存在和
     已归档资源均返回 resource_not_found（不泄露存在性）。响应纯追加
     status 与 is_default；只读链路，无懒创建写副作用。
   security:

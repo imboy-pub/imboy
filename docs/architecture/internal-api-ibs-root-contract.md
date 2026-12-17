@@ -90,3 +90,28 @@
 | G-3 | 升级重放：空库+旧库迁移后业务数据、审计保留，旧凭据失效 | R10 |
 | G-4 | 集合相等：manifest == OpenAPI == 注册表 == 工具派生集 | R13 |
 | G-5 | 真实 HTTP 矩阵：62 op 逐条行为断言 | R14 |
+
+## 8. 第二轮收口修订（2026-12-17，IMBOY_Internal_API_ROOT_R2）
+
+用户再次确认：`/api/internal/v1/*` 是**实例级系统 Root API**，多个独立系统凭据权限等级统一，
+调用方负责业务权限管理；不建设 Scope、应用授权矩阵、群显式授权体系。据本轮源码与真实库核查，
+将以下边界明确为现行有效口径（不改写历史记录）：
+
+1. **权限只由凭据生命周期 + 路由域门决定**：系统 active + access key active/未过期 + HMAC/防重放/
+   限流/幂等/审计链完整。`X-Imboy-Organization` 经 `(system, external_organization_id) ->
+   organization_id` 绑定行**仅作标识映射**；绑定的 `enabled`、`revoked_at`、
+   `authorization_expires_at` 不再作为 Root 访问门（admin 绑定页面仍可维护/巡检这些字段，但
+   撤销系统访问应撤销/停用其凭据）。无映射或映射未钉住组织仍 fail-closed
+   `organization_boundary_violation`（403，无 oracle）。
+2. **目标/归属/生命周期/一致性仍保留**：目标组织必须存在且处于业务可操作状态；workspace/group/
+   channel 等资源仍按组织归属与生命周期 fail-closed；跨来源同名外部 ID 不串用（source-scoped
+   唯一键、查询与游标绑定来源）。
+3. **目录来源**：系统域目录读取/同步按 `integration_system_id` 作用域与源行存在性定位；
+   旧 `enterprise_directory_organization_source.enabled` / `authorization_expires_at` 不再作为
+   Root 访问门。应用域历史查询仍保留既有语义（Application 业务实体保留不变）。
+4. **旧前缀**：`enterprise_internal_signature:parse/2` 不再解析 `ib_int_`（`invalid_credential`，
+   无兼容解析入口）；Journal 凭据读取/预热的 application 域接受路径删除（历史 grant 编解码
+   仅作只读历史证据，永不授权）。
+5. **旧 ibs_ 不静默升级**：迁移 `00000394` 一次性退役升级前创建的 active `ibs_` 访问密钥
+   （cutover 标记保证后续 up/down 幂等，不误伤新签发密钥）；升级后需重新签发新 `ibs_` 密钥。
+6. **验证**：第二轮行为矩阵与回归证据见 `_task_packages/IMBOY_Internal_API_ROOT/run/round2/`。

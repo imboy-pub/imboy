@@ -15868,8 +15868,8 @@ paths:
       - internal
       summary: Workspace 列表（业务组织归属）
       description: |
-        当前组织业务归属内的活跃工作空间列表（T02 起凭证域双域：application 与
-        integration——ibs_ 系统凭证经 SD-01 绑定解析组织，X-Imboy-Organization
+        当前组织业务归属内的活跃工作空间列表（当前内部面仅 ibs_ 系统凭证；
+        凭证经来源标识映射解析组织，绑定字段不作为 Root 访问门，X-Imboy-Organization
         为来源侧外部组织 ID）。分页使用签名游标，游标绑定组织、来源及筛选条件
         （跨租户重放一律 400 invalid_request）。行投影纯追加 status 与
         is_default（默认工作区标识无需调用方提供 workspace_id）；本端点为只读
@@ -18062,8 +18062,8 @@ paths:
       - internal
       summary: Workspace 详情
       description: |
-        读取当前组织内的活跃工作空间（T02 起凭证域双域：application 与
-        integration——ibs_ 系统凭证经 SD-01 绑定解析组织）。跨组织、不存在和
+        读取当前组织内的活跃工作空间（当前内部面仅 ibs_ 系统凭证；
+        凭证经来源标识映射解析组织，绑定字段不作为 Root 访问门）。跨组织、不存在和
         已归档资源均返回 resource_not_found（不泄露存在性）。响应纯追加
         status 与 is_default；只读链路，无懒创建写副作用。
       security:
@@ -22596,7 +22596,8 @@ paths:
         已归档频道和不匹配的业务归属统一返回 resource_not_found。
         application 模式使用本应用的有效 principal；human 模式另须本来源的有效
         Human 映射、有效企业成员身份，以及目标频道 status=1 的订阅。
-        system 须使用当前组织有效绑定的集成系统身份，并单独获得目标频道授权。
+        system 须使用经当前组织来源标识映射解析出的集成系统身份；目标频道须在
+        该组织/工作区业务归属内且处于可发送状态（平台不建设额外频道授权矩阵）。
         群授权不适用于频道；发送者展示名来自服务端可信快照。
         系统公告的 HTTP/HTTPS 链接必须有主机，最多 2048 字节，且不得包含用户信息。
         as_user_id / actor_user_id 字段一旦出现即拒绝，包括 null。

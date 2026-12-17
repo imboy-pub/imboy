@@ -3,8 +3,8 @@ get:
   - internal
   summary: Workspace 列表（业务组织归属）
   description: |
-    当前组织业务归属内的活跃工作空间列表（T02 起凭证域双域：application 与
-    integration——ibs_ 系统凭证经 SD-01 绑定解析组织，X-Imboy-Organization
+    当前组织业务归属内的活跃工作空间列表（当前内部面仅 ibs_ 系统凭证；
+    凭证经来源标识映射解析组织，绑定字段不作为 Root 访问门，X-Imboy-Organization
     为来源侧外部组织 ID）。分页使用签名游标，游标绑定组织、来源及筛选条件
     （跨租户重放一律 400 invalid_request）。行投影纯追加 status 与
     is_default（默认工作区标识无需调用方提供 workspace_id）；本端点为只读

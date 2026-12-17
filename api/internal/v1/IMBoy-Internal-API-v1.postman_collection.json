@@ -1794,7 +1794,7 @@
               ]
             },
             "header": [],
-            "description": "分页查看当前凭证可见（业务归属匹配）的工作区；已归档不可见。无请求体。（T02：凭证域双域 application+integration——ibs_ 系统凭证经 SD-01 绑定解析组织；item 纯追加 status（恒 \"active\"）与 is_default（默认工作区标识）；只读链路无懒创建写副作用）",
+            "description": "分页查看当前凭证可见（业务归属匹配）的工作区；已归档不可见。无请求体。（当前仅 ibs_ 系统凭证，经来源标识映射解析组织；绑定字段不作为 Root 访问门；item 含 status（恒 \"active\"）与 is_default（默认工作区标识）；只读链路无懒创建写副作用）",
             "auth": {
               "type": "noauth"
             }
@@ -1874,7 +1874,7 @@
               ]
             },
             "header": [],
-            "description": "读取单个工作区详情（须在本应用 业务归属匹配内）。无请求体。（T02：凭证域双域 application+integration——ibs_ 系统凭证经 SD-01 绑定解析组织；响应纯追加 status 与 is_default；跨组织/不存在/已归档同码 404）",
+            "description": "读取单个工作区详情（须在业务归属匹配内）。无请求体。（当前仅 ibs_ 系统凭证，经来源标识映射解析组织；绑定字段不作为 Root 访问门；响应含 status 与 is_default；跨组织/不存在/已归档同码 404）",
             "auth": {
               "type": "noauth"
             }
