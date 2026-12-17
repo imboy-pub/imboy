@@ -23,8 +23,6 @@ roundtrip_and_bound_test() ->
                 ?assertNotEqual(Value, OtherValue)
             end,
             [
-                {application, 73, #{application_organization_id => 15}},
-                {application, null, #{application_organization_id => 15}},
                 {integration_system, null, #{}}
             ]
         )
@@ -32,8 +30,16 @@ roundtrip_and_bound_test() ->
 
 scope_and_expiry_are_authenticated_test() ->
     with_config(fun() ->
-        Binding = binding(application),
-        Grant = (grant(73, 43))#{application_organization_id => 15},
+        Binding = binding(integration_system),
+        Grant = grant(null, 43),
+        %% Application credential domain is retired from Journal grants.
+        ?assertEqual(
+            {error, invalid_grant}, msg_journal_enterprise_credential:key(binding(application))
+        ),
+        ?assertEqual(
+            {error, invalid_grant},
+            msg_journal_enterprise_credential:seal(binding(application), Grant, ?NOW)
+        ),
         {ok, Value} = msg_journal_enterprise_credential:seal(Binding, Grant, ?NOW),
         {ok, Key} = msg_journal_enterprise_credential:key(Binding),
         lists:foreach(
@@ -45,7 +51,7 @@ scope_and_expiry_are_authenticated_test() ->
                 )
             end,
             [
-                Binding#{credential_domain := integration_system},
+                Binding#{credential_domain := application},
                 Binding#{organization_id := 16},
                 Binding#{credential_id := 12}
             ]
