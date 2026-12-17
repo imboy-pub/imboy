@@ -9,15 +9,15 @@
 # redirect; the tag below is verified to match the mirror.
 # https://github.com/hexpm/hex_core.git
 # dep_hex_core = hex 0.11.0
-dep_hex_core = git https://github.com/hexpm/hex_core.git v0.19.0
+dep_hex_core = git https://github.com/hexpm/hex_core.git v0.22.0
 
 # https://erlang.mk/guide/deps.html
 # https://github.com/ninenines/ranch/tags
 # Ranch is a socket acceptor pool for TCP protocols.
-dep_ranch = git https://github.com/ninenines/ranch.git 2.3.0
-dep_cowlib = git https://github.com/ninenines/cowlib.git 2.20.0
-dep_cowboy = git https://github.com/ninenines/cowboy.git 2.19.0
-dep_gun = git https://github.com/ninenines/gun.git 2.6.0
+dep_ranch = git https://github.com/ninenines/ranch.git 2.5.0
+dep_cowlib = git https://github.com/ninenines/cowlib.git 2.23.0
+dep_cowboy = git https://github.com/ninenines/cowboy.git 2.22.0
+dep_gun = git https://github.com/ninenines/gun.git 2.9.0
 
 # gen_smtp Email服务端、客户端
 # https://github.com/gen-smtp/gen_smtp.git
@@ -29,7 +29,7 @@ dep_jsone = git https://github.com/sile/jsone.git 1.9.0
 
 # depcache is an in-memory caching server for Erlang with dependency checks, cache expiration and local in process memoization of lookups.
 # https://github.com/zotonic/depcache.git
-dep_depcache = git https://github.com/zotonic/depcache.git 2.0.0
+dep_depcache = git https://github.com/zotonic/depcache.git 2.1.1
 
 # JSON 统一走 jsone（2026-09 收敛，原 jsx 直用已全部迁移；兼容契约见
 # test/lib/json_codec_equivalence_tests.erl——decode 默认 binary-key map、
@@ -58,7 +58,7 @@ dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
 # 原 jwerl 兼容 shim（src/jwerl.erl）已于 2026-09-28 移除。
 # OTP29 实证：IS_DEP=1 时 erlang.mk 剥离 -Werror，22 处 catch 弃用警告不阻断构建
 # 上游 tag 1.11.12 指向 c8b669c86d73300d2af377c7c0f08b4df06fedbe。
-dep_jose = git https://github.com/potatosalad/erlang-jose.git 1.11.12
+dep_jose = git https://github.com/potatosalad/erlang-jose.git 1.11.13
 
 # goldrush 提供了快速的事件流处理
 # 6years
@@ -75,7 +75,7 @@ dep_hnc_csv = git https://github.com/hnc-agency/hnc-csv main
 # syn 全局进程注册表和进程组管理器，能够自动管理动态集群（添加/删除节点）并从网络分裂中恢复。
 # Syn 是 Erlang/OTP global的 registry 和 pg模块的替代品。Syn 实现了 强最终一致性。
 # https://github.com/ostinelli/syn
-dep_syn = git https://github.com/ostinelli/syn.git 3.4.2
+dep_syn = git https://github.com/ostinelli/syn.git 3.7.0
 
 # erlware_commons 为与 Erlang 一起分发的 stdlib 应用程序的扩展，被 qdate 依赖
 # https://github.com/erlware/erlware_commons.git
@@ -139,7 +139,7 @@ dep_fs = git https://github.com/synrc/fs.git 6.1
 dep_sync = git https://github.com/rustyio/sync.git v0.4.1
 # telemetry 用于指标和仪器的动态调度库。
 # 3months
-dep_telemetry = git https://github.com/beam-telemetry/telemetry.git v1.4.2
+dep_telemetry = git https://github.com/beam-telemetry/telemetry.git v1.4.3
 # 8months
 dep_system_monitor = git https://gitee.com/imboy-tripartite-deps/system_monitor.git 2.2.6
 # erlang tracing debugger
@@ -149,7 +149,7 @@ dep_redbug = git https://github.com/massemanet/redbug.git 2.0.10
 # PropEr：一个受 QuickCheck 启发的 Erlang 基于属性的测试工具
 # 6months https://github.com/proper-testing/proper.git
 dep_proper = git https://github.com/proper-testing/proper.git 5640d0715d4b346676267504d8e84398e2a29f75
-dep_meck = git https://github.com/eproxus/meck.git v1.2.0
+dep_meck = git https://github.com/eproxus/meck.git v1.2.1
 # 第一个完整实现的 Aho-Corasick 算法的 erlang 版本。
 # 6years
 dep_aho_corasick = git https://gitee.com/imboy-tripartite-deps/aho-corasick.git master
@@ -224,7 +224,7 @@ dep_rtps = git https://gitee.com/imboy-tripartite-deps/rtps.git master
 
 # gpb - Google Protocol Buffers compiler for Erlang
 # https://github.com/tomas-abrahamsson/gpb
-dep_gpb = git https://github.com/tomas-abrahamsson/gpb.git 5.0.0
+dep_gpb = git https://github.com/tomas-abrahamsson/gpb.git 5.0.1
 
 # --- OpenTelemetry（OTLP/HTTP 上报 Uptrace，见 src/lib/imboy_telemetry.erl）---
 # opentelemetry-erlang 是 rebar3 umbrella 仓库（apps/ 布局），无法走 git dep，
@@ -233,7 +233,7 @@ dep_gpb = git https://github.com/tomas-abrahamsson/gpb.git 5.0.0
 # 必须在此全部显式声明，否则编译期 undefined function。
 # 运行时走 OTLP/HTTP（httpc），grpcbox 仅编译期在位、不启动。
 # https://github.com/open-telemetry/opentelemetry-erlang
-dep_opentelemetry_api = hex 1.5.0
+dep_opentelemetry_api = hex 1.5.1
 dep_opentelemetry = hex 1.7.0
 dep_opentelemetry_exporter = hex 1.11.0
 dep_grpcbox = hex 0.18.0
@@ -244,6 +244,6 @@ dep_ctx = hex 0.6.0
 dep_acceptor_pool = hex 1.0.1
 dep_gproc = hex 1.3.0
 # tls_certificate_check 传递依赖
-dep_ssl_verify_fun = hex 1.1.7
+dep_ssl_verify_fun = hex 1.1.9
 
 dep_hird_runtime = git https://github.com/no-materials/hird.git 2bb12f35a8209915849b5e103b44349c5c2a5595
