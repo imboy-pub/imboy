@@ -19,6 +19,10 @@
 
 -export([init/2]).
 
+-ifdef(TEST).
+-export([binding_aud/1]).
+-endif.
+
 -include("log.hrl").
 -include("common.hrl").
 -include("error_code.hrl").

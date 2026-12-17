@@ -314,6 +314,7 @@ do_purge(Conn, Ctx, AttId, Att) ->
                         ok ->
                             %% R05b：应用计量仅 application 槽位（系统腿无应用
                             %% 行可计量，旁路跳过——与 confirm_side_effects 同口径）。
+                            %% 保留既有尽力计量，不改变 purge/audit 的事务口径。
                             _ =
                                 case subject(Ctx) of
                                     {application, AppId} ->

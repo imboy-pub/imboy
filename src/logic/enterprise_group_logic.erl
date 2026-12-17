@@ -645,7 +645,6 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
 register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
     case register_origin_tx(Conn, Gid, OrgId, Scope, WsId) of
         {ok, _} ->
-            {ok, Extra} = register_source_creator_tx(Conn, Gid, OrgId, Scope, WsId),
             {ok,
                 maps:merge(
                     #{
@@ -655,7 +654,7 @@ register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
                         <<"member_count">> => length(UidRoles),
                         <<"origin_application_id">> => origin_app_id(Scope)
                     },
-                    Extra
+                    source_creation_reply(Scope)
                 )};
         {error, Reason} ->
             {error, {<<"internal_error">>, {group_origin, Reason}}}
@@ -665,17 +664,14 @@ register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
 %% 逐字不变，不写镜像行）。R06（IMBOY_Internal_API_ROOT）：ibs_ 域不再写
 %% creator 授权行（显式授权依赖删除，契约 §5）——origin_source 响应键由
 %% 调用来源 scope 直接派生（纯回显，无归属行、无 DB 写）。
--spec register_source_creator_tx(
-    any(), pos_integer(), integer(), integer() | {binary(), integer()}, integer()
-) ->
-    {ok, map()}.
-register_source_creator_tx(_Conn, _Gid, _OrgId, AppId, _WsId) when is_integer(AppId) ->
-    {ok, #{}};
-register_source_creator_tx(_Conn, _Gid, _OrgId, {<<"integration_system">>, SystemId}, _WsId) ->
-    {ok, #{
+-spec source_creation_reply(integer() | {binary(), integer()}) -> map().
+source_creation_reply(AppId) when is_integer(AppId) ->
+    #{};
+source_creation_reply({<<"integration_system">>, SystemId}) ->
+    #{
         <<"origin_source">> =>
             #{<<"kind">> => <<"integration_system">>, <<"id">> => SystemId}
-    }}.
+    }.
 
 %% BE06 FP-06-5：App 归属行仅 App 来源登记（insert_tx 仅 App 分支调用，禁止
 %% system 行伪装，pack §B 红线）；系统来源不建归属行——origin 留 NULL（无行），
