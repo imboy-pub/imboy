@@ -6,18 +6,23 @@
 %%   escript pg30v52_journal_probe.escript <node> <cookie> partitions
 %%   escript pg30v52_journal_probe.escript <node> <cookie> leases <role:uid:did> ...
 %%   escript pg30v52_journal_probe.escript <node> <cookie> projector
+%%   escript pg30v52_journal_probe.escript <node> <cookie> release_source_head
+-include_lib("kernel/include/file.hrl").
+
 main([NodeStr, CookieStr, "partitions" | _]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> print_partitions(Node) end);
 main([NodeStr, CookieStr, "projector" | _]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> print_projector(Node) end);
 main([NodeStr, CookieStr, "db_identity"]) ->
     with_node(NodeStr, CookieStr, fun print_db_identity/1);
+main([NodeStr, CookieStr, "release_source_head"]) ->
+    with_node(NodeStr, CookieStr, fun print_release_source_head/1);
 main([NodeStr, CookieStr, "beam_hash" | Modules]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> [print_beam_hash(Node, M) || M <- Modules], ok end);
 main([NodeStr, CookieStr, "leases" | Specs]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> [print_leases(Node, S) || S <- Specs], ok end);
 main(_) ->
-    io:format(standard_error, "usage: probe <node> <cookie> partitions|projector|leases|db_identity|beam_hash ...~n", []),
+    io:format(standard_error, "usage: probe <node> <cookie> partitions|projector|leases|db_identity|beam_hash|release_source_head ...~n", []),
     halt(2).
 
 with_node(NodeStr, CookieStr, Fun) ->
@@ -42,6 +47,38 @@ print_db_identity(Node) ->
             io:format(standard_error, "DB_IDENTITY_UNAVAILABLE~n", []),
             halt(5)
     end.
+
+%% The deploy wrapper writes precisely "<40 hex>\n" at this fixed release path.
+%% Do not accept an arbitrary argument, symlink, config path or arbitrary output.
+print_release_source_head(Node) ->
+    case rpc:call(Node, code, root_dir, [], 3000) of
+        Root when is_list(Root) ->
+            Etc = filename:join(Root, "etc"),
+            Path = filename:join(Etc, "source-head"),
+            case {filename:pathtype(Root),
+                  rpc:call(Node, file, read_link_info, [Etc], 3000),
+                  rpc:call(Node, file, read_link_info, [Path], 3000)} of
+                {absolute, {ok, #file_info{type = directory}},
+                 {ok, #file_info{type = regular, size = 41}}} ->
+                    case rpc:call(Node, file, read_file, [Path], 3000) of
+                        {ok, <<Head:40/binary, $\n>>} ->
+                            case re:run(Head, <<"^[0-9a-f]{40}$">>, [{capture, none}]) of
+                                match -> io:format("RELEASE_SOURCE_HEAD\t~ts~n", [Head]), ok;
+                                nomatch -> release_source_head_failed()
+                            end;
+                        _ ->
+                            release_source_head_failed()
+                    end;
+                _ ->
+                    release_source_head_failed()
+            end;
+        _ ->
+            release_source_head_failed()
+    end.
+
+release_source_head_failed() ->
+    io:format(standard_error, "RELEASE_SOURCE_HEAD_UNAVAILABLE~n", []),
+    halt(7).
 
 print_beam_hash(Node, Name) ->
     Mod = list_to_atom(Name),

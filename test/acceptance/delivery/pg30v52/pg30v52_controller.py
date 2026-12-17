@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -40,7 +41,7 @@ from urllib.parse import urlsplit, quote as urlquote, unquote
 
 from pg30v52_admission import (
     CANDIDATE_BEAMS, MIN_OUTAGE_S, MIN_UNITS_PER_PHASE, PROJECTION_BUDGET_S, RESERVED_PORTS,
-    check_long_evidence, check_observation, pg_container_identity,
+    check_long_evidence, check_observation, number, pg_container_identity,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -437,6 +438,124 @@ def safe_endpoints(cfg):
         raise RuntimeError("Journal probe requires a named IPv4 loopback BEAM node")
 
 
+RTC_PROD_HANDOFF = "pg30v52_rtc_prod_v1"
+RTC_PROD_PENDING = "waiting-for-core.json"
+RTC_PROD_ARMED = "armed.json"
+RTC_PROD_WAIT_S = 76
+RTC_PROD_MARKER_LIMIT = 128 * 1024
+
+
+def rtc_read_object(path, *, private=False, digest=None):
+    """Read a bounded local JSON object, never a symlink/FIFO or duplicate key."""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate_rtc_binding_field")
+        return result
+
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= RTC_PROD_MARKER_LIMIT:
+            raise ValueError("invalid_rtc_binding_file")
+        if private and (st.st_uid != os.getuid() or st.st_mode & 0o077):
+            raise ValueError("rtc_binding_file_not_private")
+        raw = fh.read(RTC_PROD_MARKER_LIMIT + 1)
+    if len(raw) > RTC_PROD_MARKER_LIMIT:
+        raise ValueError("invalid_rtc_binding_file")
+    if digest is not None and hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("rtc_release_manifest_digest")
+    result = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(result, dict):
+        raise ValueError("invalid_rtc_binding_object")
+    return result
+
+
+def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profile,
+                        node, http_base, ws_url, pg_owner, container_id):
+    """Reuse the reviewed T6 package manifest and the core candidate hash contract."""
+    def sha256(value):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+
+    if not sha256(manifest_sha):
+        raise ValueError("rtc_reviewed_manifest_digest_required")
+    if (not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", run_id)
+            or profile not in ("short_rehearsal", "long_default")):
+        raise ValueError("rtc_handoff_run_profile_invalid")
+    doc = rtc_read_object(manifest_path, digest=manifest_sha)
+    source = doc.get("backend_head")
+    if (not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source)
+            or node != f"prod_{source[:9]}@127.0.0.1"):
+        raise ValueError("rtc_release_source_node_mismatch")
+    beams = doc.get("archive_beam_sha256")
+    if (doc.get("profile") != "pro" or not sha256(archive_sha)
+            or doc.get("archive_sha256") != archive_sha or not isinstance(beams, dict)
+            or set(beams) != set(CANDIDATE_BEAMS) or not all(sha256(h) for h in beams.values())):
+        raise ValueError("rtc_release_archive_or_beams_mismatch")
+    if not (isinstance(pg_owner, str) and re.fullmatch(r"pg30(?:v[0-9]+)?-[a-z0-9-]{6,}", pg_owner)
+            and sha256(container_id)):
+        raise ValueError("rtc_exact_fixture_owner_required")
+    u = urlsplit(http_base)
+    port = u.port
+    if (not port or not 1024 <= port <= 65535 or port in RESERVED_PORTS
+            or http_base != f"http://127.0.0.1:{port}"
+            or ws_url != f"ws://127.0.0.1:{port}/api/v1/ws"):
+        raise ValueError("rtc_exact_loopback_pair_required")
+    return {
+        "protocol": RTC_PROD_HANDOFF, "run_id": run_id, "profile": profile,
+        "node": node, "http_base": http_base, "ws_url": ws_url,
+        "pg_owner": pg_owner, "container_id": container_id,
+        "source_head": source, "manifest_sha256": manifest_sha,
+        "candidate": {"tar_sha256": archive_sha, "beam_sha256": beams},
+    }
+
+
+def rtc_read_pending(directory, run_dir, binding):
+    """Accept only a fresh sidecar in a separate private sibling directory."""
+    st = directory.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
+            or directory.parent.resolve() != run_dir.parent.resolve()
+            or directory.resolve() == run_dir.resolve()
+            or (directory / RTC_PROD_ARMED).is_symlink()
+            or (directory / RTC_PROD_ARMED).exists()):
+        raise ValueError("rtc_sidecar_directory_not_fresh")
+    pending = rtc_read_object(directory / RTC_PROD_PENDING, private=True)
+    nonce = pending.get("nonce")
+    started = pending.get("waiting_mono")
+    if (set(pending) != {"binding", "nonce", "waiting_mono"} or pending.get("binding") != binding
+            or not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce)
+            or not number(started) or not 0 <= time.monotonic() - started < RTC_PROD_WAIT_S):
+        raise ValueError("rtc_waiting_handoff_mismatch")
+    return pending
+
+
+def rtc_check_armed(armed, pending, bound_seq, bound_mono, now):
+    stamp = armed.get("ts_mono")
+    if (set(armed) != {"run_id", "profile", "call_id", "ts_mono", "rtc_binding", "bound_seq"}
+            or armed.get("rtc_binding") != pending or armed.get("bound_seq") != bound_seq
+            or armed.get("run_id") != pending["binding"]["run_id"]
+            or armed.get("profile") != pending["binding"]["profile"]
+            or not isinstance(armed.get("call_id"), str)
+            or not re.fullmatch(r"t7rtc-[0-9a-f]{32}", armed["call_id"])
+            or not number(stamp) or not bound_mono <= stamp <= now + 0.001
+            or not 0 <= now - pending["waiting_mono"] < RTC_PROD_WAIT_S):
+        raise ValueError("rtc_armed_handoff_mismatch")
+
+
+async def rtc_wait_armed(directory, pending, bound_seq, bound_mono):
+    while time.monotonic() < pending["waiting_mono"] + RTC_PROD_WAIT_S:
+        if directory.is_symlink():
+            raise ValueError("rtc_sidecar_directory_changed")
+        try:
+            armed = rtc_read_object(directory / RTC_PROD_ARMED, private=True)
+        except FileNotFoundError:
+            await asyncio.sleep(0.2)
+            continue
+        rtc_check_armed(armed, pending, bound_seq, bound_mono, time.monotonic())
+        return
+    raise ValueError("rtc_production_sidecar_arm_timeout")
+
+
 def find_pg_target(cfg, pg, long_run):
     endpoint = os.environ.get("DOCKER_HOST")
     if not endpoint:
@@ -500,6 +619,13 @@ def bind_runtime_candidate(cfg):
     if lines != [f"BEAM_SHA256\t{name}\t{sha}" for name, sha in beams.items()]:
         raise RuntimeError("runtime BEAM object codes do not match the frozen archive")
     return {"tar_sha256": archive_sha, "beam_sha256": beams}
+
+
+def probe_candidate_source_head(cfg, expected):
+    cookie = Path(cfg.cookie_file).read_text(encoding="utf-8").strip()
+    if run_probe([cfg.node, cookie, "release_source_head"], cfg.epmd_port) != [
+            f"RELEASE_SOURCE_HEAD\t{expected}"]:
+        raise RuntimeError("RTC live release full Git SHA differs from the reviewed candidate")
 
 
 def wait_http_readyz(base: str, node: str, deadline_s: float = 90.0) -> bool:
@@ -2123,15 +2249,23 @@ async def lease_probe_task(ctx: RunCtx, stage: str, meta: dict, pairs: list[tupl
 
 async def run_controller(cfg, plan: dict) -> int:
     run_dir = Path(cfg.run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
+    sidecar_dir = getattr(cfg, "rtc_production_sidecar", None)
+    run_dir.mkdir(mode=0o700 if sidecar_dir else 0o777, parents=True, exist_ok=True)
+    if sidecar_dir:
+        st = run_dir.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
+                or st.st_mode & 0o077 or any(run_dir.iterdir())):
+            raise ValueError("RTC production core evidence requires a fresh private directory")
     if (run_dir / "ledger.jsonl").exists() or (run_dir / "receipt.json").exists():
         raise RuntimeError("run evidence directory already used; choose a fresh run ID/directory")
     (run_dir / "raw").mkdir(parents=True, exist_ok=False)
     # plan file
     with (run_dir / "plan.json").open("x", encoding="utf-8") as f:
         json.dump(plan, f, ensure_ascii=False, indent=2)
-    tokens = load_json(Path(cfg.tokens_file))
+    tokens = None if sidecar_dir else load_json(Path(cfg.tokens_file))
     ledger = Ledger(run_dir)
+    if sidecar_dir:
+        os.fchmod(ledger.fh.fileno(), 0o600)
     fault = parse_fault(cfg.fault)
     ledger.emit("run_start", run_id=plan["run_id"], profile=plan["profile"], fault=cfg.fault,
                 matrix_id=plan["matrix_id"], planned_digest=plan["planned_digest"],
@@ -2146,23 +2280,58 @@ async def run_controller(cfg, plan: dict) -> int:
         return 2
 
     # Container guard only when outage will actually be executed.
-    container_info = None
     long_run = plan["profile"] == "long_default"
     safe_endpoints(cfg)
     pg = PG(cfg.pg_host, cfg.pg_port, cfg.pg_user, cfg.pg_db, cfg.pg_password_file)
     candidate = None
     key = fixture_signing_key(cfg.sign_key_file)
+    manifest_path = getattr(cfg, "rtc_release_manifest", None)
+    manifest_sha = getattr(cfg, "rtc_release_manifest_sha256", None)
     if long_run and (cfg.fault or not cfg.candidate_tar or not cfg.confirm_long_outage or not key):
         raise RuntimeError("formal outage requires a frozen archive, local signing key, confirmation, and no injected fault")
+    pending = None
+    if sidecar_dir or manifest_path or manifest_sha:
+        if not (sidecar_dir and manifest_path and manifest_sha and key and cfg.candidate_tar
+                and not cfg.fault):
+            raise RuntimeError("RTC production handoff requires owned signed archive and all binding arguments")
+        sidecar_dir = Path(sidecar_dir)
+        try:
+            binding = rtc_release_binding(
+                manifest_path, manifest_sha, cfg.candidate_sha256, plan["run_id"], plan["profile"],
+                cfg.node, cfg.http_base, cfg.ws_url, cfg.pg_owner, cfg.pg_container_id)
+            pending = rtc_read_pending(sidecar_dir, run_dir, binding)
+        except OSError:
+            raise ValueError("RTC manifest or waiting handoff is absent or inaccessible") from None
     if not fault.get("omit_sender"):
+        if pending:
+            container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
         if not await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 8.0):
             raise RuntimeError("candidate's local readyz node does not match the exact test node")
-        container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
+        if not pending:
+            container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
         probe_candidate_db(cfg, pg_sysid)
         candidate = bind_runtime_candidate(cfg)
-        ledger.emit("pg_target_bound", container=cfg.pg_container, owner=cfg.pg_owner,
-                    container_id=container_info["Id"], pg_system_id=pg_sysid, pg_database=cfg.pg_db,
-                    candidate=candidate, signed_client_requests=bool(key))
+        rtc_info = {}
+        if pending:
+            if candidate != pending["binding"]["candidate"]:
+                raise RuntimeError("RTC production handoff differs from verified runtime BEAM/archive identity")
+            source = pending["binding"]["source_head"]
+            probe_candidate_source_head(cfg, source)
+            rtc_info = {"rtc_binding": pending, "live_source_head": source}
+        bound = ledger.emit("pg_target_bound", container=cfg.pg_container, owner=cfg.pg_owner,
+                            container_id=container_info["Id"], pg_system_id=pg_sysid, pg_database=cfg.pg_db,
+                            candidate=candidate, signed_client_requests=bool(key), **rtc_info)
+        if pending:
+            try:
+                await rtc_wait_armed(sidecar_dir, pending, bound["seq"], bound["ts_mono"])
+            except (OSError, ValueError):
+                detail = "sidecar did not prove matched RTC baseline; PG was not touched"
+                ledger.emit("violation", code="rtc_sidecar_not_armed", detail=detail)
+                ledger.emit("run_finished", verdict="FAIL",
+                            violations=[{"code": "rtc_sidecar_not_armed", "detail": detail}])
+                ledger.close()
+                return 2
+            tokens = load_json(Path(cfg.tokens_file))
 
     roles_started = []
     missing_roles = []
@@ -2606,6 +2775,9 @@ def make_cfg(args):
         pg_container=args.pg_container, pg_container_id=args.pg_container_id,
         pg_owner=args.pg_owner, candidate_tar=args.candidate_tar, candidate_sha256=args.candidate_sha256,
         confirm_long_outage=getattr(args, "confirm_long_outage", False),
+        rtc_production_sidecar=getattr(args, "rtc_production_sidecar", None),
+        rtc_release_manifest=getattr(args, "rtc_release_manifest", None),
+        rtc_release_manifest_sha256=getattr(args, "rtc_release_manifest_sha256", None),
         tokens_file=args.tokens_file, fault=args.fault, sign_key_file=args.sign_key_file,
         reply_timeout_s=args.reply_timeout_s, projection_timeout_s=args.projection_timeout_s,
         wrong_checkpoint_bias=args.wrong_checkpoint_bias,
@@ -2651,6 +2823,10 @@ def build_parser():
     pr.add_argument("--run-dir", required=True)
     pr.add_argument("--confirm-long-outage", action="store_true",
                     help="confirm interruption of this exact synthetic PG cluster")
+    pr.add_argument("--rtc-production-sidecar", type=Path,
+                    help="optional private sibling RTC gate for an exact prod-shaped lab release")
+    pr.add_argument("--rtc-release-manifest", type=Path, help="reviewed T6 packaged-candidate manifest")
+    pr.add_argument("--rtc-release-manifest-sha256", help="reviewed SHA-256 of the T6 manifest")
 
     pc = sub.add_parser("reconcile", parents=[common])
     pc.add_argument("--run-dir", required=True)

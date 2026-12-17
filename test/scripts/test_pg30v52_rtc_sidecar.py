@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance/delivery/pg30v52"))
 import pg30v52_rtc_sidecar as rtc
+import pg30v52_controller as ctrl
 from pg30v52_admission import CANDIDATE_BEAMS
 
 
@@ -39,6 +41,250 @@ class Fixture(unittest.TestCase):
         self.cfg.sign_key_file.write_text("offline-fixture-never-use-for-live" * 2)
         for path in (self.cfg.sign_key_file, self.cfg.tokens_file):
             path.chmod(0o600)
+
+    def prod_manifest(self):
+        cfg = self.cfg
+        self.head = "49d58edec92f4371a3d58b1513f9a83410d12a5a"
+        cfg.node = f"prod_{self.head[:9]}@127.0.0.1"
+        cfg.pg_owner = "pg30v52-rtcowner01"
+        cfg.rtc_release_manifest = cfg.run_dir.parent / "package.json"
+        doc = {"backend_head": self.head, "profile": "pro", "archive_sha256": cfg.candidate_sha256,
+               "archive_beam_sha256": {m: hashlib.sha256(m.encode()).hexdigest() for m in CANDIDATE_BEAMS}}
+        self.write_manifest(doc)
+        return doc
+
+    def write_manifest(self, doc):
+        raw = json.dumps(doc).encode()
+        self.cfg.rtc_release_manifest.write_bytes(raw)
+        self.cfg.rtc_release_manifest_sha256 = hashlib.sha256(raw).hexdigest()
+
+    def pending(self, binding):
+        return {"binding": binding, "nonce": "1" * 32, "waiting_mono": time.monotonic() - 1}
+
+    def test_prod_manifest_is_exact_reviewed_t6_and_not_a_credential_gate_bypass(self):
+        cfg = self.cfg
+        doc = self.prod_manifest()
+        with patch.object(rtc, "private_fixture") as fixture:
+            binding = rtc.validate_target(cfg)
+            self.assertEqual(binding["source_head"], self.head)
+            self.assertEqual(binding["node"], cfg.node)
+            self.assertEqual(binding["http_base"], "http://127.0.0.1:26822")
+            self.assertEqual(binding["ws_url"], "ws://127.0.0.1:26822/api/v1/ws")
+            self.assertEqual(binding["candidate"]["beam_sha256"], doc["archive_beam_sha256"])
+            with self.assertRaisesRegex(rtc.Invalid, "rtc_core_binding_required"):
+                rtc.validate(cfg)
+            fixture.assert_not_called()
+
+        for key, value in (
+            ("node", "prod_abcdef123@127.0.0.1"),
+            ("node", "prod_49d58edec@127.0.0.2"),
+            ("node", "prod_49d58edec@localhost"),
+            ("node", "pg30qa@127.0.0.1"),  # cannot silently enter old flow with production options
+            ("rtc_release_manifest_sha256", "c" * 64),
+            ("rtc_release_manifest", None),
+            ("pg_owner", None),
+            ("pg_owner", "some-prod"),
+            ("candidate_sha256", "d" * 64),
+            ("port", 9800),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaises(rtc.Invalid):
+                rtc.validate_target(SimpleNamespace(**{**vars(cfg), key: value}))
+
+    def test_manifest_rejects_bad_source_archive_beams_and_duplicate_keys(self):
+        doc = self.prod_manifest()
+        broken_beams = dict(doc["archive_beam_sha256"])
+        del broken_beams[CANDIDATE_BEAMS[-1]]
+        for patch in (
+            {"backend_head": self.head[:9]}, {"backend_head": self.head.upper()}, {"profile": "dev"},
+            {"archive_sha256": "f" * 64}, {"archive_beam_sha256": broken_beams},
+            {"archive_beam_sha256": {**doc["archive_beam_sha256"], "unexpected": "f" * 64}},
+        ):
+            with self.subTest(patch=patch), self.assertRaisesRegex(rtc.Invalid, "rtc_release_binding_invalid"):
+                self.write_manifest({**doc, **patch})
+                rtc.validate_target(self.cfg)
+        cfg = self.cfg
+        raw = cfg.rtc_release_manifest.read_bytes().replace(b"{", b'{"backend_head":"duplicate",', 1)
+        cfg.rtc_release_manifest.write_bytes(raw)
+        cfg.rtc_release_manifest_sha256 = hashlib.sha256(raw).hexdigest()
+        with self.assertRaisesRegex(rtc.Invalid, "rtc_release_binding_invalid"):
+            rtc.validate_target(cfg)
+
+    def test_core_release_probe_rejects_a_different_full_sha_under_same_prefix(self):
+        self.prod_manifest()
+        cfg = self.cfg
+        cfg.cookie_file = cfg.sign_key_file  # entirely synthetic temporary input
+        cfg.epmd_port = 27571
+        other = self.head[:9] + "0" * 31
+        with patch.object(ctrl, "run_probe", return_value=[f"RELEASE_SOURCE_HEAD\t{other}"]) as probe:
+            with self.assertRaisesRegex(RuntimeError, "full Git SHA differs"):
+                ctrl.probe_candidate_source_head(cfg, self.head)
+            self.assertEqual(probe.call_args.args[0][0], cfg.node)
+            self.assertEqual(probe.call_args.args[0][2], "release_source_head")
+        with patch.object(ctrl, "run_probe", return_value=[f"RELEASE_SOURCE_HEAD\t{self.head}"]):
+            self.assertIsNone(ctrl.probe_candidate_source_head(cfg, self.head))
+
+    def test_rtc_core_binding_checks_owner_source_beams_and_does_not_schedule_early(self):
+        self.prod_manifest()
+        binding = rtc.validate_target(self.cfg)
+        self.ledger()
+        pending = self.pending(binding)
+        pending["waiting_mono"] = self.t0 - 32
+        self.rows[1].update(owner=binding["pg_owner"], candidate=binding["candidate"],
+                            live_source_head=self.head, rtc_binding=pending)
+        for failure in (
+            {"rtc_binding": None},
+            {"rtc_binding": {**pending, "nonce": "2" * 32}},
+            {"rtc_binding": {**pending, "binding": {**binding, "ws_url": binding["ws_url"] + "?other"}}},
+            {"owner": "pg30v52-otherowner"},
+            {"live_source_head": self.head[:9] + "f" * 31},
+            {"pg_system_id": "bad"},
+            {"candidate": {**binding["candidate"], "beam_sha256": {"other": "a" * 64}}},
+        ):
+            with self.subTest(failure=failure), self.assertRaisesRegex(rtc.Invalid, "rtc_core_binding_mismatch"):
+                core = rtc.Core(self.cfg, self.t0 - 32, pending)
+                core.accept(self.rows[0])
+                core.accept({**self.rows[1], **failure})
+        core = rtc.Core(self.cfg, self.t0 - 32, pending)
+        core.accept(self.rows[0])
+        core.accept(self.rows[1])
+        with self.assertRaisesRegex(rtc.Invalid, "rtc_core_scheduled_before_arming"):
+            core.accept(self.rows[2])
+
+    def test_valid_private_prod_core_evidence_finishes_with_same_release(self):
+        self.prod_manifest()
+        binding = rtc.validate_target(self.cfg)
+        self.ledger()
+        cfg = self.cfg
+        pending = self.pending(binding)
+        pending["waiting_mono"] = self.t0 - 32
+        self.rows[1].update(owner=binding["pg_owner"], candidate=binding["candidate"],
+                            live_source_head=self.head, rtc_binding=pending)
+        self.core = rtc.Core(cfg, self.t0 - 32, pending)
+        self.core.ready_to_schedule = True
+        self.write_rows()
+        self.core.path.chmod(0o600)
+        path = cfg.run_dir / "meta.json"
+        path.write_text(json.dumps({**rtc.load_json(path), "candidate": binding["candidate"],
+                                    "http_base": binding["http_base"]}))
+        path = cfg.run_dir / "receipt.json"
+        path.write_text(json.dumps({**rtc.load_json(path), "candidate": binding["candidate"]}))
+        cfg.run_dir.chmod(0o755)
+        with self.assertRaisesRegex(rtc.Invalid, "rtc_core_directory_not_private"):
+            self.core.finish(self.spans)
+        cfg.run_dir.chmod(0o700)
+        self.core.path.chmod(0o644)
+        with self.assertRaisesRegex(rtc.Invalid, "rtc_core_ledger_not_private"):
+            self.core.finish(self.spans)
+        self.core.path.chmod(0o600)
+        self.assertEqual(self.core.finish(self.spans)["pg_ready_mono"], self.t0 + 96)
+        path = cfg.run_dir / "meta.json"
+        path.write_text(json.dumps({**rtc.load_json(path), "http_base": "http://127.0.0.1:26823"}))
+        with self.assertRaisesRegex(rtc.Invalid, "rtc_core_meta_binding_mismatch"):
+            self.core.finish(self.spans)
+
+    def test_core_does_not_create_ws_or_schedule_without_matching_prod_armed_marker(self):
+        self.prod_manifest()
+        cfg = self.cfg
+        binding = rtc.validate_target(cfg)
+        pending = self.pending(binding)
+        cfg.out_dir.mkdir(mode=0o700)
+        rtc.write_marker(cfg.out_dir, ctrl.RTC_PROD_PENDING, pending)
+        cfg.rtc_production_sidecar = cfg.out_dir
+        cfg.http_base, cfg.ws_url = binding["http_base"], binding["ws_url"]
+        cfg.fault = None
+        cfg.pg_host, cfg.pg_port, cfg.pg_user, cfg.pg_db = "127.0.0.1", 25872, "fixture", "fixture"
+        cfg.pg_password_file, cfg.pg_container = cfg.run_dir.parent / "unused", cfg.pg_owner + "-pg18"
+        cfg.candidate_tar = cfg.run_dir.parent / "unused.tar.gz"
+        plan = ctrl.build_plan(rtc.load_json(rtc.DEFAULT_MATRIX), cfg.profile, cfg.run_id,
+                               "900500000001", str(cfg.run_dir))
+        with (patch.object(ctrl, "wait_http_readyz", return_value=True),
+              patch.object(ctrl, "find_pg_target", return_value=({"Id": cfg.pg_container_id}, "101")),
+              patch.object(ctrl, "probe_candidate_db"),
+              patch.object(ctrl, "probe_candidate_source_head") as source,
+              patch.object(ctrl, "bind_runtime_candidate", return_value=binding["candidate"]),
+              patch.object(ctrl, "rtc_wait_armed", side_effect=ValueError("simulated absent arm")),
+              patch.object(ctrl, "WSClient", side_effect=AssertionError("unexpected WS")) as ws):
+            self.assertEqual(asyncio.run(ctrl.run_controller(cfg, plan)), 2)
+            source.assert_called_once_with(cfg, self.head)
+            ws.assert_not_called()
+        rows = ctrl.read_ledger(cfg.run_dir / "ledger.jsonl")
+        self.assertEqual([r["event"] for r in rows],
+                         ["run_start", "pg_target_bound", "violation", "run_finished"])
+        self.assertEqual(rows[-1]["verdict"], "FAIL")
+        self.assertEqual(rows[1]["rtc_binding"], pending)
+
+    def test_core_armed_ticket_does_not_accept_wrong_run_nonce_sequence_or_old_time(self):
+        self.prod_manifest()
+        binding = rtc.validate_target(self.cfg)
+        pending = self.pending(binding)
+        now = time.monotonic()
+        stamp = now - .5
+        good = {"run_id": binding["run_id"], "profile": binding["profile"], "ts_mono": stamp,
+                "call_id": "t7rtc-" + "c" * 32, "rtc_binding": pending, "bound_seq": 2}
+        self.assertIsNone(ctrl.rtc_check_armed(good, pending, 2, stamp, now))
+        for bad in (
+            {"run_id": "another"}, {"profile": "long_default"}, {"bound_seq": 1},
+            {"rtc_binding": {**pending, "nonce": "2" * 32}},
+            {"ts_mono": stamp - .1}, {"ts_mono": now + .01}, {"call_id": "mismatch"},
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "rtc_armed_handoff_mismatch"):
+                ctrl.rtc_check_armed({**good, **bad}, pending, 2, stamp, now)
+        with self.assertRaisesRegex(ValueError, "rtc_armed_handoff_mismatch"):
+            ctrl.rtc_check_armed(good, pending, 2, stamp, now + ctrl.RTC_PROD_WAIT_S)
+
+    def test_both_prod_waiters_accept_one_fresh_local_file_rendezvous(self):
+        self.prod_manifest()
+        cfg = self.cfg
+        binding = rtc.validate_target(cfg)
+        cfg.out_dir.mkdir(mode=0o700)
+        log = SimpleNamespace(emit=lambda event, **kwargs: None)
+
+        async def exercise():
+            observer = asyncio.create_task(rtc.await_production_core(cfg, binding, log))
+            while not (cfg.out_dir / ctrl.RTC_PROD_PENDING).exists():
+                await asyncio.sleep(0)
+            pending = ctrl.rtc_read_pending(cfg.out_dir, cfg.run_dir, binding)
+            cfg.run_dir.mkdir(mode=0o700)
+            ledger = ctrl.Ledger(cfg.run_dir)
+            ledger.path.chmod(0o600)
+            try:
+                ledger.emit("run_start", run_id=cfg.run_id, profile=cfg.profile,
+                            matrix_id=rtc.load_json(rtc.DEFAULT_MATRIX)["matrix_id"],
+                            outage_seconds=rtc.WINDOW[cfg.profile], fault=None)
+                row = ledger.emit(
+                    "pg_target_bound", container_id=cfg.pg_container_id, pg_system_id="101",
+                    owner=cfg.pg_owner, candidate=binding["candidate"], signed_client_requests=True,
+                    rtc_binding=pending, live_source_head=self.head)
+                controller = asyncio.create_task(ctrl.rtc_wait_armed(
+                    cfg.out_dir, pending, row["seq"], row["ts_mono"]))
+                sidecar = await observer
+                self.assertFalse(controller.done())
+                rtc.write_marker(cfg.out_dir, ctrl.RTC_PROD_ARMED, {
+                    "run_id": cfg.run_id, "profile": cfg.profile, "call_id": "t7rtc-" + "c" * 32,
+                    "ts_mono": time.monotonic(), "rtc_binding": pending, "bound_seq": row["seq"],
+                })
+                await controller
+                self.assertEqual(sidecar.marks["pg_target_bound"]["rtc_binding"], pending)
+            finally:
+                ledger.close()
+
+        asyncio.run(asyncio.wait_for(exercise(), 3))
+
+    def test_prod_rtc_does_not_read_credentials_or_open_sockets_if_core_binding_fails(self):
+        self.prod_manifest()
+        with (patch.object(rtc, "await_production_core", side_effect=rtc.Invalid("rtc_core_binding_timeout")),
+              patch.object(rtc, "private_fixture") as fixture,
+              patch.object(rtc, "wait_http_readyz") as http,
+              patch.object(rtc, "Peer") as peer,
+              patch("builtins.print")):
+            self.assertEqual(asyncio.run(rtc.run(self.cfg)), 1)
+            fixture.assert_not_called()
+            http.assert_not_called()
+            peer.assert_not_called()
+        result = rtc.load_json(self.cfg.out_dir / "receipt.json")
+        self.assertEqual((result["verdict"], result["reason"]), ("FAIL", "rtc_core_binding_timeout"))
+        self.assertEqual((result["media"], result["devices"]), ("NOT_RUN", "NOT_RUN"))
+        self.assertFalse((self.cfg.out_dir / ctrl.RTC_PROD_ARMED).exists())
 
     def test_private_pair_only(self):
         self.assertEqual(rtc.validate(self.cfg)[1], self.tokens)
