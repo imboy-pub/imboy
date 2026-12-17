@@ -238,25 +238,6 @@ warm_verified(
 warm_verified(_, _, _, _, _, _) ->
     {error, security_gate_closed}.
 
-bind_organization(Conn, #{source_kind := application} = Ctx, #{headers := Headers}) ->
-    Target = maps:get(<<"x-imboy-organization">>, Headers, undefined),
-    case enterprise_application_directory_revision:verified_target_tx(Conn, Ctx, Target) of
-        {ok, Revision, Expires, SelectionRevision} ->
-            WireExpiry =
-                case Expires of
-                    null -> 0;
-                    _ -> Expires
-                end,
-            {
-                Ctx#{
-                    organization_binding => {Revision, WireExpiry},
-                    organization_selection_revision => SelectionRevision
-                },
-                Expires
-            };
-        _ ->
-            throw(security_gate_closed)
-    end;
 bind_organization(
     Conn,
     #{source_kind := integration_system, source_id := Source, organization_id := Org} = Ctx,

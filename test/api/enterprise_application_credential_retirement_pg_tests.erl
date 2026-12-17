@@ -1,5 +1,5 @@
 %%% R10（IMBOY_Internal_API_ROOT）迁移 00000393 真库验证：
-%%%   ① 空库全链迁移到 head（393）后可回滚 393 并重放；
+%%%   ① 空库全链迁移到 head 后可回滚 393 并重放；
 %%%   ② 从 392 旧库升级：历史 active 应用凭据行转为 revoked（revoked_at
 %%%      仅补空），既有 revoked 行时间不变；历史票据 FK、审计事件、凭证
 %%%      归属与唯一键均保留；down 不复活 active；再次 up 幂等。
@@ -25,7 +25,9 @@ empty_db_full_up_and_393_roundtrip_test_() ->
             Conn = maps:get(conn, State),
             Config = #{conn => Conn, dir => imboy_migrate:get_scripts_path(), strict => true},
             try
-                ?assertEqual({ok, 393, false}, erlang_migrate:version(Config)),
+                {ok, Head, false} = erlang_migrate:version(Config),
+                ?assertEqual(inttest_marker_db:migration_head(), Head),
+                ?assert(Head >= 393),
                 ?assertEqual(
                     0,
                     scalar(
@@ -34,10 +36,10 @@ empty_db_full_up_and_393_roundtrip_test_() ->
                         []
                     )
                 ),
-                ok = erlang_migrate:down(Config, 1),
+                ok = erlang_migrate:down(Config, Head - 392),
                 ?assertEqual({ok, 392, false}, erlang_migrate:version(Config)),
-                ok = erlang_migrate:up(Config, 1),
-                ?assertEqual({ok, 393, false}, erlang_migrate:version(Config)),
+                ok = erlang_migrate:up(Config, Head - 392),
+                ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
                 ?assertEqual(
                     true,
                     binary:match(
@@ -61,15 +63,16 @@ legacy_upgrade_replay_393_test_() ->
             try
                 ?assertEqual({ok, 392, false}, erlang_migrate:version(Config)),
                 seed_legacy_rows(Conn),
-                ok = erlang_migrate:up(Config, 1),
-                ?assertEqual({ok, 393, false}, erlang_migrate:version(Config)),
+                Head = inttest_marker_db:migration_head(),
+                ok = erlang_migrate:up(Config, Head - 392),
+                ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
                 assert_retired(Conn),
-                ok = erlang_migrate:down(Config, 1),
+                ok = erlang_migrate:down(Config, Head - 392),
                 ?assertEqual({ok, 392, false}, erlang_migrate:version(Config)),
                 %% 回滚边界：旧 active 行不得被恢复为 active，既有时间不改写
                 assert_retired(Conn),
-                ok = erlang_migrate:up(Config, 1),
-                ?assertEqual({ok, 393, false}, erlang_migrate:version(Config)),
+                ok = erlang_migrate:up(Config, Head - 392),
+                ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
                 assert_retired(Conn)
             after
                 inttest_marker_db:release(State)

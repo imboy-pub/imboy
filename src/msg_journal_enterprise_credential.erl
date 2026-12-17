@@ -166,7 +166,7 @@ seal_wire(
                     case seal_bound(Scope, Domain, Expires, Grant, Now) of
                         {ok, Cipher} ->
                             Header =
-                                <<7, Credential:64, Organization:64, Epoch:64, Revision:64,
+                                <<8, Credential:64, Organization:64, Epoch:64, Revision:64,
                                     SourceRevision:64, OrgRevision:64, BindingRevision:64,
                                     BindingExpiry:64, Selection:64>>,
                             wire_envelope(Header, base64:decode(Cipher));
@@ -224,7 +224,7 @@ wire_envelope(_, _) ->
 open_wire(
     Signed,
     Expires,
-    <<7, Credential:64, Organization:64, Epoch:64, Revision:64, SourceRevision:64, OrgRevision:64,
+    <<8, Credential:64, Organization:64, Epoch:64, Revision:64, SourceRevision:64, OrgRevision:64,
         BindingRevision:64, BindingExpiry:64, Selection:64, Cipher/binary>> = Value,
     Now
 ) when

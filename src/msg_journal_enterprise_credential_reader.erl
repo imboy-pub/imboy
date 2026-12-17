@@ -58,9 +58,7 @@ verify_scoped_authority(Request, #{credential_domain := integration_system} = Si
     case enterprise_internal_auth:organization_target(Signed) of
         {ok, _} -> verify_authority(Request, Signed, Timeout);
         _ -> {error, invalid_credential}
-    end;
-verify_scoped_authority(Request, Signed, Timeout) ->
-    verify_authority(Request, Signed, Timeout).
+    end.
 
 verify_authority(Request, Signed, Timeout) ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
@@ -81,6 +79,27 @@ verify_authority(Request, Signed, Timeout) ->
     end.
 
 verify_grant(
+    Tenant,
+    Key,
+    Request,
+    Signed,
+    Expires,
+    Value,
+    Deadline
+) ->
+    case Value of
+        <<7, _/binary>> ->
+            %% Pre-Root wire grants (v7) are not trusted: force one PostgreSQL
+            %% re-admission so retired keys cannot be resurrected from the
+            %% Journal cache; keys still valid refresh to v8.
+            {error, credential_grant_stale};
+        _ ->
+            verify_grant_v8(
+                Tenant, Key, Request, Signed, Expires, Value, Deadline
+            )
+    end.
+
+verify_grant_v8(
     Tenant,
     Key,
     #{method := Method, path := Path, query := Query, body := Body} = Request,
@@ -182,8 +201,6 @@ selection_rules(Revision) ->
         }
     ]}.
 
-organization_revisions(application, Source, _, _, {Revision, _}) ->
-    [{enterprise_application_directory_revision:key(Source), Revision, <<"mapping-v1">>}];
 organization_revisions(integration_system, Source, Org, Headers, {Revision, Expiry}) ->
     External = maps:get(<<"x-imboy-organization">>, Headers),
     [{enterprise_binding_revision:key(Source, External), Revision, <<1, Org:64, Expiry:64>>}].

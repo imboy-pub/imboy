@@ -194,13 +194,13 @@ wire_envelope_binds_locator_and_database_identity_test() ->
                 wire(application, <<"ib_int_12345">>, absent)
             ]
         ),
-        <<7, 11:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>> = Value,
+        <<8, 11:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>> = Value,
         ?assertEqual(
             {error, invalid_grant},
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 12:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 12:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -209,7 +209,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 16:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 16:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -218,7 +218,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 15:64, 100:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 15:64, 100:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -227,7 +227,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 15:64, 99:64, 6:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 15:64, 99:64, 6:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -236,7 +236,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 15:64, 99:64, 5:64, 8:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 15:64, 99:64, 5:64, 8:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),

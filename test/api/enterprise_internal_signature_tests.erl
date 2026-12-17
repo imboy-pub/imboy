@@ -77,7 +77,7 @@ malformed_and_stale_test() ->
 
 fixture(Algorithm) ->
     H = #{
-        <<"x-imboy-credential">> => <<"ib_int_1001">>,
+        <<"x-imboy-credential">> => <<"ibs_1001">>,
         <<"x-imboy-timestamp">> => <<"1800000000">>,
         <<"x-imboy-nonce">> => <<"synthetic_nonce_123">>,
         <<"x-imboy-signature">> => <<"sha256=", (binary:copy(<<"0">>, 64))/binary>>,
@@ -85,7 +85,7 @@ fixture(Algorithm) ->
         <<"idempotency-key">> => <<"synthetic-operation">>
     },
     #{
-        prefix => <<"ib_int_1001">>,
+        prefix => <<"ibs_1001">>,
         timestamp => <<"1800000000">>,
         nonce => <<"synthetic_nonce_123">>,
         algorithm => Algorithm,
@@ -106,7 +106,7 @@ known_wire_vectors_test() ->
             )
         )
      || {Algorithm, Expected} <- [
-            {sha256, <<"c82fc3eaf85886142fb3543e2076f30ed1549b075bd6230bdbc5fd467da27389">>}
+            {sha256, <<"f0f964a8c4f7f07fde82a83df7c86aac76301d9d4b3db015f7c33b206018fd13">>}
         ]
     ].
 
