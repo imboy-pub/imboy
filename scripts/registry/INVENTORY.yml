@@ -3234,6 +3234,12 @@
   purpose: "Read-only release binary, cluster, lease and journal probe"
   evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
 
+- path: test/acceptance/delivery/pg30v52/pg30v52_loopback_tls.py
+  category: acceptance
+  disposition: keep
+  purpose: "Exact local HTTPS/WSS CA and endpoint policy for the owned PG30 rehearsal"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_loopback_tls.py"
+
 - path: test/acceptance/delivery/pg30v52/pg30v52_reconcile.py
   category: acceptance
   disposition: keep
@@ -3286,6 +3292,12 @@
   category: acceptance
   disposition: keep
   purpose: "Owned synthetic RTC pair with exact PG system/database and existing A5 fixture guards"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
+- path: test/scripts/test_pg30v52_loopback_tls.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline PG30 TLS admission, trust, transport and handoff tests"
   evidence: "test/acceptance/delivery/pg30v52/README.md"
 
 - path: test/scripts/test_pg30v52_rtc_sidecar.py

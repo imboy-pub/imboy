@@ -24,9 +24,10 @@ import uuid
 from pg30v52_admission import RESERVED_PORTS, check_observation, number
 from pg30v52_controller import (
     DEFAULT_MATRIX, Ledger, RTC_PROD_ARMED, RTC_PROD_PENDING, RTC_PROD_WAIT_S,
-    WSClient, decode_token_claims, fixture_signing_key, load_json, rtc_release_binding,
+    WSClient, connect_fixture_ws, decode_token_claims, fixture_signing_key, load_json, rtc_release_binding,
     wait_http_readyz,
 )
+from pg30v52_loopback_tls import FixtureTLS
 
 ROLES = {"rtc_a": (900201, "88111"), "rtc_b": (900202, "88112")}
 WINDOW = {"short_rehearsal": 95, "long_default": 1800}
@@ -65,15 +66,22 @@ def validate_target(cfg):
     manifest = getattr(cfg, "rtc_release_manifest", None)
     digest = getattr(cfg, "rtc_release_manifest_sha256", None)
     owner = getattr(cfg, "pg_owner", None)
+    ca = getattr(cfg, "loopback_tls_ca", None)
+    ca_sha = getattr(cfg, "loopback_tls_ca_sha256", None)
+    tls_requested = ca is not None or ca_sha is not None
+    cfg.fixture_tls = None
     if not is_prod:
-        require(not (manifest or digest or owner), "rtc_release_arguments_require_prod_shape")
+        require(not (manifest or digest or owner or tls_requested), "rtc_release_arguments_require_prod_shape")
         return None
+    require(ca and ca_sha, "rtc_prod_lab_requires_same_run_strict_tls")
     require(manifest and digest and owner, "rtc_release_binding_required")
     try:
+        base = f"https://127.0.0.1:{cfg.port}"
+        ws = f"wss://127.0.0.1:{cfg.port}/api/v1/ws"
+        cfg.fixture_tls = FixtureTLS.load(base, ws, ca, ca_sha, owner=owner)
         return rtc_release_binding(
             manifest, digest, cfg.candidate_sha256, cfg.run_id, cfg.profile, cfg.node,
-            f"http://127.0.0.1:{cfg.port}", f"ws://127.0.0.1:{cfg.port}/api/v1/ws",
-            owner, cfg.pg_container_id)
+            base, ws, owner, cfg.pg_container_id, fixture_tls=cfg.fixture_tls)
     except (OSError, ValueError):
         raise Invalid("rtc_release_binding_invalid") from None
 
@@ -102,14 +110,9 @@ def validate(cfg):
 
 class Peer(WSClient):
     async def connect(self):
-        from websockets.asyncio.client import connect
-
-        class LocalOnly(connect):
-            def process_redirect(self, exc):
-                return exc  # do not forward a signed fixture handshake
-
-        self.ws = await LocalOnly(
-            self.ws_url, proxy=None, subprotocols=["imboy-json"], additional_headers=self.headers(),
+        self.ws = await connect_fixture_ws(
+            self.ws_url, fixture_tls=self.fixture_tls,
+            subprotocols=["imboy-json"], additional_headers=self.headers(),
             open_timeout=8, close_timeout=3, ping_interval=None, max_size=128 * 1024,
         )
         self.reader_task = asyncio.create_task(self._reader())
@@ -260,6 +263,9 @@ class Core:
             require(row.get("pg_status") == "NO_RESPONSE", "pg_not_confirmed_down")
         elif event == "node_readyz":
             require(row.get("ok") is True, "recovery_not_ready")
+            transport = self.pending["binding"].get("tls_transport") if self.pending else None
+            if transport is not None:
+                require(row.get("tls_transport") == transport, "rtc_recovery_tls_binding_mismatch")
         elif event == "run_finished":
             require(row.get("verdict") == "PASS" and row.get("violations") == [], "core_failed")
         self.records.append(row)
@@ -308,6 +314,10 @@ class Core:
             require(meta.get("http_base") == self.pending["binding"]["http_base"]
                     and meta.get("candidate") == self.pending["binding"]["candidate"],
                     "rtc_core_meta_binding_mismatch")
+            transport = self.pending["binding"].get("tls_transport")
+            if transport is not None:
+                require(meta.get("tls_transport") == receipt.get("tls_transport") == transport,
+                        "rtc_core_tls_receipt_mismatch")
         require(receipt["run_id"] == self.cfg.run_id and receipt["profile"] == self.cfg.profile
                 and receipt["planned_digest"] == start["planned_digest"]
                 and receipt["candidate"] == bound["candidate"] and receipt["verdict"] == "PASS"
@@ -447,7 +457,9 @@ async def run(cfg):
     binding = validate_target(cfg)
     if not binding:
         key, tokens = private_fixture(cfg)
-    cfg.ws_url = f"ws://127.0.0.1:{cfg.port}/api/v1/ws"
+    base = binding["http_base"] if binding else f"http://127.0.0.1:{cfg.port}"
+    cfg.ws_url = binding["ws_url"] if binding else f"ws://127.0.0.1:{cfg.port}/api/v1/ws"
+    tls_args = {"fixture_tls": cfg.fixture_tls} if cfg.fixture_tls is not None else {}
     cfg.out_dir.mkdir(mode=0o700, exist_ok=False)
     log = Ledger(cfg.out_dir)
     result = {"scope": "rtc_signaling_only", "media": "NOT_RUN", "devices": "NOT_RUN",
@@ -457,8 +469,8 @@ async def run(cfg):
     peers = []
     try:
         core = await await_production_core(cfg, binding, log) if binding else None
-        require(await asyncio.to_thread(wait_http_readyz, f"http://127.0.0.1:{cfg.port}",
-                                        cfg.node, 5), "wrong_node_or_not_ready")
+        require(await asyncio.to_thread(wait_http_readyz, base, cfg.node, 5, **tls_args),
+                "wrong_node_or_not_ready")
         if binding:
             core.poll()
             require(time.monotonic() < core.pending["waiting_mono"] + RTC_PROD_WAIT_S,
@@ -467,9 +479,11 @@ async def run(cfg):
             result.update(release_source_head=binding["source_head"],
                           release_manifest_sha256=binding["manifest_sha256"],
                           pg_owner=binding["pg_owner"])
+            if cfg.fixture_tls is not None:
+                result["tls_transport"] = binding["tls_transport"]
         for role, (uid, did) in ROLES.items():
             peer = Peer(role, uid, did, tokens[role]["token"], cfg.ws_url,
-                        cfg.out_dir / "frames", signing_key=key)
+                        cfg.out_dir / "frames", signing_key=key, **tls_args)
             peers.append(peer)
             await peer.connect()
         result.update(await observe(cfg, peers, log, core))
@@ -496,6 +510,8 @@ def main():
     parser.add_argument("--pg-owner", help="explicit PG30 owner required for a prod-shaped lab node")
     parser.add_argument("--rtc-release-manifest", type=Path, help="reviewed T6 packaged-candidate manifest")
     parser.add_argument("--rtc-release-manifest-sha256", help="reviewed SHA-256 of the T6 manifest")
+    parser.add_argument("--loopback-tls-ca", type=Path, help="same reviewed dedicated CA as the exact prod-lab core")
+    parser.add_argument("--loopback-tls-ca-sha256", help="operator-reviewed SHA-256 of that CA PEM")
     parser.add_argument("--port", type=int, required=True)
     cfg = parser.parse_args()
     os.umask(0o077)

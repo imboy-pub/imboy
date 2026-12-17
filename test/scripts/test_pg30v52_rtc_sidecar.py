@@ -19,6 +19,30 @@ import pg30v52_controller as ctrl
 from pg30v52_admission import CANDIDATE_BEAMS
 
 
+# Public offline PEM type models only. The ephemeral generating keys were
+# discarded; these are not, and must never become, real fixture credentials.
+CA_PEM = b"""-----BEGIN CERTIFICATE-----
+MIIDIzCCAgugAwIBAgIUZ5NwBmY5M5FtmtXBranVhP8MrHcwDQYJKoZIhvcNAQEL
+BQAwKDEmMCQGA1UEAwwdSU1Cb3kgUEczMCBwZzMwdjUyLXJ0Y293bmVyMDEwHhcN
+MjYxMjE3MTA0MjA4WhcNMjYxMjE4MTA0MjA4WjAoMSYwJAYDVQQDDB1JTUJveSBQ
+RzMwIHBnMzB2NTItcnRjb3duZXIwMTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCC
+AQoCggEBAKAUbPEVGARAe+gE2vemIrOSeGvPKYMCiCJSpz8uJ8qE8DPh4qoHuZSV
+QF+sSNCsA3N4cnTQxGnORu+LroDznoV29EAU9/8GYJP4Jyy1TW+v0CIzrR3GL6wm
+0ostF9+y1QOwZAgj7BcaicI5m7X1Lzq3qvB2Sc+g2Xm4RTxB1KBPioqS3LeLZKfK
+G4qTYZbWbTEKwkCi5+JLouBTfgM0UjRz5/kUq7tuTQpR9a336SOVUva/v+oitWET
+ZXtow/LusNAUTDxlVsCQB9VVw2ba3ROkfJ87jaz/KmdzWOqxUaZ5r/3bEXlahsPG
+do2axQSAGuPu4Pq2J8oG1369rz4jVdUCAwEAAaNFMEMwHQYDVR0OBBYEFGeQNTUq
+bpmCaH9zMP1ulv8aC8NtMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQD
+AgEGMA0GCSqGSIb3DQEBCwUAA4IBAQBS+C+E1hIKBvKbtO1eHXxTx4nW2cTO1You
+M/N5JZYU22RzrsithhFJ1X/pV94oz89gU65dT1CArXL6Ko1quc94D+8BpYQZkzM2
+n5RtBUNt6FgeWfzgl10+UK+xCxFngmnMJPiHJtuoeJIWOOxjTM3VX7N60mShh+dz
+2vgauwUg3by9Otf+qIwUq460xYolhgqkwGqF+wBU0tG+F/todBM85SmSNId0kehh
+Wm4ZZ1uZDWApzp1RLpH3YsQ4HIZhugIAGiEHym4abfErgQS4ftiMeDrD00msGEnx
+gSB3NXjoAvfRccw/IEW+5yEYnck6aJLDoShPGD/yXKjhcNgHEfll
+-----END CERTIFICATE-----
+"""
+
+
 def token(uid, did, exp):
     payload = json.dumps(dict(uid=uid, did=did, exp=exp)).encode()
     return "offline." + base64.urlsafe_b64encode(payload).decode() + ".not-signed"
@@ -48,6 +72,11 @@ class Fixture(unittest.TestCase):
         cfg.node = f"prod_{self.head[:9]}@127.0.0.1"
         cfg.pg_owner = "pg30v52-rtcowner01"
         cfg.rtc_release_manifest = cfg.run_dir.parent / "package.json"
+        cfg.loopback_tls_ca = cfg.run_dir.parent / "model-public-ca.pem"
+        cfg.loopback_tls_ca.write_bytes(CA_PEM)
+        cfg.loopback_tls_ca.chmod(0o600)
+        cfg.loopback_tls_ca_sha256 = hashlib.sha256(CA_PEM).hexdigest()
+        cfg.ws_url = f"wss://127.0.0.1:{cfg.port}/api/v1/ws"
         doc = {"backend_head": self.head, "profile": "pro", "archive_sha256": cfg.candidate_sha256,
                "archive_beam_sha256": {m: hashlib.sha256(m.encode()).hexdigest() for m in CANDIDATE_BEAMS}}
         self.write_manifest(doc)
@@ -68,9 +97,10 @@ class Fixture(unittest.TestCase):
             binding = rtc.validate_target(cfg)
             self.assertEqual(binding["source_head"], self.head)
             self.assertEqual(binding["node"], cfg.node)
-            self.assertEqual(binding["http_base"], "http://127.0.0.1:26822")
-            self.assertEqual(binding["ws_url"], "ws://127.0.0.1:26822/api/v1/ws")
+            self.assertEqual(binding["http_base"], "https://127.0.0.1:26822")
+            self.assertEqual(binding["ws_url"], "wss://127.0.0.1:26822/api/v1/ws")
             self.assertEqual(binding["candidate"]["beam_sha256"], doc["archive_beam_sha256"])
+            self.assertEqual(binding["tls_transport"]["ca_sha256"], cfg.loopback_tls_ca_sha256)
             with self.assertRaisesRegex(rtc.Invalid, "rtc_core_binding_required"):
                 rtc.validate(cfg)
             fixture.assert_not_called()
@@ -135,6 +165,10 @@ class Fixture(unittest.TestCase):
             {"rtc_binding": None},
             {"rtc_binding": {**pending, "nonce": "2" * 32}},
             {"rtc_binding": {**pending, "binding": {**binding, "ws_url": binding["ws_url"] + "?other"}}},
+            {"rtc_binding": {**pending, "binding": {
+                **{k: v for k, v in binding.items() if k != "tls_transport"},
+                "http_base": "http://127.0.0.1:26822", "ws_url": "ws://127.0.0.1:26822/api/v1/ws",
+            }}},
             {"owner": "pg30v52-otherowner"},
             {"live_source_head": self.head[:9] + "f" * 31},
             {"pg_system_id": "bad"},
@@ -159,15 +193,18 @@ class Fixture(unittest.TestCase):
         pending["waiting_mono"] = self.t0 - 32
         self.rows[1].update(owner=binding["pg_owner"], candidate=binding["candidate"],
                             live_source_head=self.head, rtc_binding=pending)
+        self.rows[-2]["tls_transport"] = binding["tls_transport"]
         self.core = rtc.Core(cfg, self.t0 - 32, pending)
         self.core.ready_to_schedule = True
         self.write_rows()
         self.core.path.chmod(0o600)
         path = cfg.run_dir / "meta.json"
         path.write_text(json.dumps({**rtc.load_json(path), "candidate": binding["candidate"],
-                                    "http_base": binding["http_base"]}))
+                                    "http_base": binding["http_base"],
+                                    "tls_transport": binding["tls_transport"]}))
         path = cfg.run_dir / "receipt.json"
-        path.write_text(json.dumps({**rtc.load_json(path), "candidate": binding["candidate"]}))
+        path.write_text(json.dumps({**rtc.load_json(path), "candidate": binding["candidate"],
+                                    "tls_transport": binding["tls_transport"]}))
         cfg.run_dir.chmod(0o755)
         with self.assertRaisesRegex(rtc.Invalid, "rtc_core_directory_not_private"):
             self.core.finish(self.spans)
