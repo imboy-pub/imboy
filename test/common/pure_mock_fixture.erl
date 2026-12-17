@@ -1,19 +1,40 @@
 -module(pure_mock_fixture).
--export([run/1, with_mocks/2]).
+-export([run/1, isolated/1, with_mocks/2]).
 
 %% Standard-I/O peer transport creates no distributed node or application listener.
 run(TestFun) when is_function(TestFun, 0) ->
-    Paths = [filename:absname(P) || P <- code:get_path()],
-    {ok, Peer, _} = peer:start(#{
-        connection => standard_io,
-        args => ["-no_dot_erlang", "-pa" | lists:reverse(Paths)],
-        wait_boot => 10000
-    }),
+    Peer = start_peer(),
     try
-        peer:call(Peer, erlang, apply, [TestFun, []], 20000)
+        call(Peer, TestFun)
     after
         peer:stop(Peer)
     end.
+
+%% Keep VM startup outside EUnit's per-case timer. Each case still owns a
+%% fresh peer, and EUnit stops it even when the test process times out.
+isolated(TestFun) when is_function(TestFun, 0) ->
+    {setup, fun start_peer/0, fun peer:stop/1, fun(Peer) ->
+        fun() -> call(Peer, TestFun) end
+    end}.
+
+start_peer() ->
+    Paths = [filename:absname(P) || P <- code:get_path()],
+    {ok, Peer, _} = peer:start(#{
+        connection => standard_io,
+        args => ["-no_dot_erlang", "+S", "2:2", "+SDio", "1"],
+        wait_boot => 10000
+    }),
+    try
+        true = peer:call(Peer, code, set_path, [Paths, cache], 20000),
+        Peer
+    catch
+        Class:Reason:Stack ->
+            peer:stop(Peer),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+call(Peer, TestFun) ->
+    peer:call(Peer, erlang, apply, [TestFun, []], 20000).
 
 with_mocks(Configs, TestFun) ->
     false = lists:keymember(imboy, 1, application:which_applications()),

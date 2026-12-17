@@ -43,6 +43,7 @@
     %% 同一 store 的其余资源写读（canonical 事务 / EB-05+ 复用；同样租户贯穿）
     insert_contact/3,
     ensure_contact_in/5,
+    bind_contact_human_tx/4,
     fetch_contact/3,
     insert_contact_identity/3,
     fetch_contact_identity/3,
@@ -712,6 +713,9 @@ list_assignments(OrgId, WorkspaceId) ->
 %% ===================================================================
 %% contact / contact_identity
 %% ===================================================================
+
+bind_contact_human_tx(Conn, OrgId, ContactId, UserId) ->
+    eb_pg_contact_human:bind_tx(Conn, OrgId, ContactId, UserId).
 
 %% 复用既有 ON CONFLICT DO NOTHING，冲突不会使调用方事务进入 aborted 状态。
 ensure_contact_in(Conn, OrgId, WorkspaceId, Contact, Identity) ->

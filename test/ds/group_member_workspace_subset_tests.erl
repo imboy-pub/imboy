@@ -193,13 +193,24 @@ handler_join_409_test_() ->
             {throttle, [
                 {'check', 2, fun(_, _) -> {ok, 99, 1000} end}
             ]},
+            {group_logic, [
+                {find_by_id, 2, fun(?GID, <<"scope,workspace_id">>) ->
+                    #{<<"scope">> => <<"workspace">>, <<"workspace_id">> => ?WS_ID}
+                end}
+            ]},
             {group_member_logic, [
+                {journal_group_epoch, 1, fun(?GID) -> unowned end},
+                {admit_workspace_invite_batch_tx, 5, fun(fake_conn, ?WS_ID, ?GID, [900009], ?UID) ->
+                    put(t_gm_batch_admitted, true),
+                    ok
+                end},
                 {'find_by_gid_and_uid', 3, fun(_, _, _) -> #{<<"id">> => 1} end},
                 {'get_group_capacity', 1, fun(_) ->
                     #{<<"member_max">> => 100, <<"member_count">> => 1}
                 end},
                 {'list_member', 2, fun(_, _) -> {ok, []} end},
                 {'join_group', 5, fun(_Conn, _Mode, Uid, Gid, _) ->
+                    ?assertEqual(true, erase(t_gm_batch_admitted)),
                     put(t_gm_ds_join, {Uid, Gid}),
                     throw({abort_tx, workspace_membership_required})
                 end}

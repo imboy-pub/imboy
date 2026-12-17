@@ -92,13 +92,14 @@ init_save_converts_payload_and_calls_logic_test_() ->
                     2010003
                 end},
                 {'save', 1, fun(Data) ->
-                    ?assertEqual(33, maps:get(id, Data)),
-                    ?assertEqual(<<"us">>, maps:get(region_code, Data)),
-                    ?assertEqual(<<"android">>, maps:get(type, Data)),
-                    ?assertEqual(2010003, maps:get(sort, Data)),
-                    ?assertEqual(true, maps:get(force_update, Data)),
-                    ?assertEqual(2, maps:get(status, Data)),
-                    ok
+                    ?assertEqual(33, maps:get(<<"id">>, Data)),
+                    ?assertEqual(<<"us">>, maps:get(<<"region_code">>, Data)),
+                    ?assertEqual(<<"android">>, maps:get(<<"type">>, Data)),
+                    ?assertEqual(2010003, maps:get(<<"sort">>, Data)),
+                    ?assertEqual(true, maps:get(<<"force_update">>, Data)),
+                    ?assertEqual(2, maps:get(<<"status">>, Data)),
+                    ?assertEqual(<<"sig-k">>, maps:get(<<"sign_key">>, Data)),
+                    {ok, 1}
                 end}
             ]},
             {elib_response, [

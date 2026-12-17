@@ -106,7 +106,7 @@ assert_generations(C, G, Total, Open) ->
 
 %% A distinct coverage case; original run/1 is never invoked by this generator.
 preserve_b_personal_http_test_() ->
-    isolated_pg_fixture:test(fun preserve_b_personal_http_fixture/0).
+    isolated_pg_fixture:test_with_journal(fun preserve_b_personal_http_fixture/0).
 
 preserve_b_personal_http_fixture() ->
     {timeout, 900,

@@ -1,7 +1,10 @@
 -module(msg_journal_c2c_guarded_projection_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-guarded_projection_test() ->
+guarded_projection_test_() ->
+    pure_mock_fixture:isolated(fun guarded_projection/0).
+
+guarded_projection() ->
     ok = meck:new(imboy_journal, [non_strict, no_link]),
     ok = meck:new(c2c_action_receipt_repo, [non_strict, no_link]),
     Partition = <<"c2cmut:11:12">>,
@@ -51,7 +54,12 @@ guarded_projection_test() ->
         meck:unload(imboy_journal)
     end.
 
-guarded_read_projects_entire_batch_under_checkpoint_transaction_test() ->
+guarded_read_projects_entire_batch_under_checkpoint_transaction_test_() ->
+    pure_mock_fixture:isolated(
+        fun guarded_read_projects_entire_batch_under_checkpoint_transaction/0
+    ).
+
+guarded_read_projects_entire_batch_under_checkpoint_transaction() ->
     Modules = [imboy_journal, msg_read_repo, msg_journal_enterprise_read_stage],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Modules),
     Partition = <<"c2cmut:12:11">>,
@@ -100,7 +108,10 @@ guarded_read_projects_entire_batch_under_checkpoint_transaction_test() ->
         lists:foreach(fun meck:unload/1, Modules)
     end.
 
-group_role_control_batch_requires_dedicated_transaction_test() ->
+group_role_control_batch_requires_dedicated_transaction_test_() ->
+    pure_mock_fixture:isolated(fun group_role_control_batch_requires_dedicated_transaction/0).
+
+group_role_control_batch_requires_dedicated_transaction() ->
     Partition = <<"c2gctl:10">>,
     Consumer = <<"postgres-projector-v1">>,
     Role = #{event_type => <<"group.member.role.changed">>},

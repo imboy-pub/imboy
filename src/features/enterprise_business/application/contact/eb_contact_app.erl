@@ -917,4 +917,6 @@ is_non_empty_binary(Value) ->
     {ok, inserted | already_linked, map()}
     | {error, slot_retired | term()}.
 bind_human_tx(Conn, OrgId, ContactId, UserId) ->
-    eb_pg_contact_human:bind_tx(Conn, OrgId, ContactId, UserId).
+    with_store(#{}, fun(Store) ->
+        Store:bind_contact_human_tx(Conn, OrgId, ContactId, UserId)
+    end).

@@ -28,6 +28,7 @@ setup() ->
     meck:expect(channel_logic_notify, notify_order_refunded, fun(_, _, _) -> ok end),
     %% 默认：mark_refunding 成功（CAS 抢占成功）
     meck:expect(channel_order_ds, mark_refunding, fun(_OrderNo) -> {ok, 1} end),
+    meck:expect(channel_order_ds, record_refund_success, fun(_, _) -> {ok, 1} end),
     meck:expect(channel_order_ds, finalize_refund, fun(_, _, _) -> ok end),
     meck:expect(channel_order_ds, release_refunding, fun(_) -> {ok, 1} end),
     meck:expect(channel_order_ds, find_by_order_no, fun(OrderNo) ->
@@ -64,6 +65,7 @@ refund_test_() ->
         fun gateway_failure_releases_refunding/0,
         fun gateway_failure_allows_retry/0,
         fun refund_notifies_payment_transaction/0,
+        fun receipt_failure_stops_finalization/0,
         fun refund_already_refunded_returns_error/0,
         fun refund_already_refunding_returns_error/0,
         fun admin_refund_uses_same_primitive/0,
@@ -223,4 +225,14 @@ duplicate_refund_does_not_emit_s2c() ->
     expect_refunded_s2c_capture(),
     meck:expect(channel_order_ds, mark_refunding, fun(_OrderNo) -> {ok, 0} end),
     ?assertMatch({error, _}, channel_logic_order:refund_order(?UID, ?ORDER_NO)),
+    ?assertEqual(0, meck:num_calls(channel_logic_notify, notify_order_refunded, '_')).
+
+receipt_failure_stops_finalization() ->
+    meck:expect(channel_order_ds, record_refund_success, fun(?ORDER_NO, _) -> {ok, 0} end),
+    ?assertEqual(
+        {error, <<"订单状态异常，退款无法完成"/utf8>>},
+        channel_logic_order:refund_order(?UID, ?ORDER_NO)
+    ),
+    ?assertEqual(1, meck:num_calls(payment_gateway, refund, '_')),
+    ?assertEqual(0, meck:num_calls(channel_order_ds, finalize_refund, '_')),
     ?assertEqual(0, meck:num_calls(channel_logic_notify, notify_order_refunded, '_')).
